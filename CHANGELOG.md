@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Fail-closed harness verification gates (163-S / 155-F):** CI gains a fail-closed `markdownlint`
+  job and the checked-in pre-push hook treats a missing markdownlint as a failure; the shared scope
+  script `scripts/markdownlint-changed.{sh,ps1}` selects changed Markdown against the merge-base
+  (excluding `.backlogit/`). The pre-push generator templates carry the same required-gate branch, and
+  P-019 gains an additive required-gate carve-out (the general warn-and-skip rule stays; markdownlint is
+  the only required gate). `gsd verify-workspace` gains a fail-closed `agent_skill_references` check that
+  resolves every installed-agent skill reference to `INSTALLED`, `KNOWN_TEMPLATE` or `DANGLING` (only
+  `DANGLING` fails, with file and line). The docs frontmatter guard now also detects silent space-hash
+  truncation. Existing workspaces pick up the new hook text through tune-harness.
 - **Stage and harvest producer declaration contract (218-S / 211-F):** the harvest skill and Stage agent
   (templates and installed mirrors) now require exactly one `harness-surface:harness-architect` or
   `harness-surface:none` label on every task at creation (mixed-budget tasks that touch production code
