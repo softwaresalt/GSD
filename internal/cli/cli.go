@@ -1680,6 +1680,10 @@ func runHarnessVerdict(args []string, stdout, stderr io.Writer) int {
 				}
 				val = args[i]
 			}
+			if _, dup := vals[name]; dup {
+				writef(stderr, "%s\nerror: duplicate argument: %s\n", harnessVerdictUsage, name)
+				return 2
+			}
 			vals[name] = val
 		default:
 			writef(stderr, "%s\nerror: unrecognized arguments: %s\n", harnessVerdictUsage, arg)
@@ -1712,6 +1716,13 @@ func readBoundedPath(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
 	return harnesssurfaces.ReadBoundedFile(f)
 }
 

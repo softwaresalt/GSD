@@ -416,7 +416,11 @@ before the Claim below. T1 to T3 do not depend on a member being `queued`: a bac
   `accepted <state> <reason_code> <exit_code>` (exit 0) or `resolver-not-observed <sub-code>`; the verdict command's
   exits 0, 1 and 2 are kept distinct and are never collapsed or inferred from the resolver's own output. After the
   verdict is read, delete both capture files. On `resolver-not-observed` or any exit other than 0, Ship halts the task
-  with no T2, T3 or Claim and reports the printed line.
+  with no T2, T3 or Claim and reports the printed line. When the line is `accepted`, route on its `<state>` token:
+  `UNRESOLVED` halts the task with no T2, T3 or Claim; `HARNESS_READY` proceeds to T2 and T3 for a task that declares
+  the surface; `NO_HARNESS` proceeds straight to Claim. Deleting the two capture files is limited to Git-ignored
+  scratch files under `.proof-scratch/harness-resolve/` that Ship itself created for this task; it needs no further
+  approval and never extends to any other path.
 * **T2: Harness scaffold.** T2 invokes **harness-architect** for the current task when it declares the surface (route
   label `harness-ready` for code or non-prose tasks; `harness-verification-gated` for a qualifying docs-only task).
   Invoke it with exactly ONE task ID plus its covering feature or chore (multiple task IDs halt). Require a compilable
@@ -427,7 +431,9 @@ before the Claim below. T1 to T3 do not depend on a member being `queued`: a bac
   RED record halts as a P-002/P-004 violation and is not claimed. A docs-route task has no RED record; its
   `harness-verification-gated` route instead requires a valid verification record, checked at intake.
 
-A `harness-surface:none` task skips T2 and T3 and proceeds from T1 straight to Claim.
+A `harness-surface:none` task skips T2 and T3 and proceeds from T1 straight to Claim, except that a docs-route
+candidate (which also declares `harness-surface:none`) still takes harness-architect's label-only path to receive its
+route label and its verification-record check at intake.
 
 1. **Claim**: Move the task to active via `backlogit_move_item` when `features.scheduler_baseline_claim` is false or absent, or the task is `queued`. A claim-assigned task is never moved again.
    <!-- P-002.8:BEGIN ship step 4.1 start record -->
