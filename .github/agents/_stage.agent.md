@@ -478,16 +478,16 @@ operator to Ship without a shipment ID is a **P-005 policy violation**.
    emitted by this harvest MUST be excluded, even if they appear unassigned and
    ready. Never expand scope by searching the queue for unassigned items.
 4. **Add items in parent-first, dependency order**: feature first, then each task
-   in dependency order, then subtasks immediately after their parent. Skip and
+   in dependency order; keep subtasks under their parent tasks but out of shipment membership (the harness resolver accepts only feature and task members). Skip and
    record any item that cannot be added (duplicate/blocked); do not abort over one item.
 5. **Verify the manifest** by reading the shipment back with `backlogit_get_shipment`
    and confirming the item count matches the harvested hierarchy. Report discrepancies.
 
    **Resolver preflight (mandatory, read-only)**: after the read-back, run `gsd harness resolve --workspace . --shipment <shipment_id> --json` and branch on its `state` and `exit_code`:
    1. `state == "HARNESS_READY"` (`exit_code == 0`): proceed to the Ship handoff.
-   2. `state == "UNRESOLVED"` (`exit_code == 2`) on a Group 3 declaration reason code (`FEATURE_DECLARES_SURFACE`, `DECLARATION_MISSING`, `DECLARATION_MALFORMED`, `DECLARATION_DUPLICATE`, `DECLARATION_MIXED`, `SURFACE_UNSUPPORTED`): Stage MUST repair the offending labels, only on tasks or features in this harvest's `harvest_ids` (any other item needs operator confirmation), by inspecting each file budget and never assigning `harness-surface:none` merely to turn the resolver green, then re-run `gsd harness resolve`. After 3 failed re-runs, halt and report.
+   2. `state == "UNRESOLVED"` (`exit_code == 2`) on a Group 3 declaration reason code (`FEATURE_DECLARES_SURFACE`, `DECLARATION_MISSING`, `DECLARATION_MALFORMED`, `DECLARATION_DUPLICATE`, `DECLARATION_MIXED`, `SURFACE_UNSUPPORTED`): Stage MUST repair the offending labels, only on tasks or features in this harvest's `harvest_ids` (any other item needs operator confirmation), by inspecting each file budget and never assigning `harness-surface:none` merely to turn the resolver green, then re-run `gsd harness resolve`. Count the initial failure: halt and report after the third consecutive resolver failure with the same reason code.
    3. `state == "NO_HARNESS"` (`exit_code == 1`; Group 7 codes `MANIFEST_ENTRY_NOT_FOUND`, `INSTALLED_NOT_FOUND`, `CHECKSUM_MISMATCH`, `RENDER_MISMATCH`): preserve the assembled shipment (member declarations passed Group 3), mark the handoff as blocked, and report the workspace harness installation or tuning blocker to the operator before Ship claims the shipment.
-   4. Any other result (`UNRESOLVED` on `NO_TASK_MEMBERS` or any Group 1, 1b, 2, 5 or 6 reason code, or an unrecognized state): halt assembly and report the `state` and `reason_code` to the operator. Make no label repair; `NO_TASK_MEMBERS` means the shipment membership needs fixing, and `INPUT_CHANGED_DURING_RESOLUTION` may be retried once.
+   4. Any other result (`UNRESOLVED` on `NO_TASK_MEMBERS` or any Group 1, 1b, 2, 5 or 6 reason code, or an unrecognized state): halt assembly and report the `state` and `reason_code` to the operator. Make no label repair; `NO_TASK_MEMBERS` means the shipment membership needs fixing, and `INPUT_CHANGED_DURING_RESOLUTION` may be retried once. Subtasks are not valid resolver members (`MEMBER_KIND_UNSUPPORTED`): keep them under their parent tasks and out of the shipment membership, and count only features and tasks when confirming the manifest.
 6. **Record `shipment_id`** in the session memory checkpoint and summary as the
    authoritative handoff to Ship.
 
