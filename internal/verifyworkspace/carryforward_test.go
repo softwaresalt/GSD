@@ -158,3 +158,32 @@ func TestCarryForwardSkillLifecycleWording(t *testing.T) {
 		}
 	}
 }
+
+func TestCarryForwardPolicyAndShipWordingParity(t *testing.T) {
+	files := []string{
+		"templates/policies/workflow-policies.md.tmpl",
+		".github/policies/workflow-policies.md",
+		"templates/agents/_ship.agent.md.tmpl",
+		".github/agents/_ship.agent.md",
+	}
+	required := []string{
+		".gsd/carry-forward.yaml",
+		"committed `HEAD` copy",
+		"builtin-fallback",
+		"carry_forward_source",
+		"MUST name every carried path",
+	}
+	for _, f := range files {
+		body := string(readHomeFile(t, f))
+		for _, want := range required {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s missing carry-forward wording %q", f, want)
+			}
+		}
+	}
+	for _, f := range files[:2] {
+		if !strings.Contains(string(readHomeFile(t, f)), "| 1.40.0 ") {
+			t.Errorf("%s missing version-history row 1.40.0", f)
+		}
+	}
+}
