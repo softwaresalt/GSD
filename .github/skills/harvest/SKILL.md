@@ -202,6 +202,11 @@ If `${input:dry_run}` is `false`:
    `features.sizing` is absent or `false`, embed both values as prose in the
    description at creation time instead. Validate both values per the enum
    validation gate above before any write, structured or prose.
+   **Harness-surface declaration mandatory at task creation (P-004 / T1 resolver
+   contract)**: supply exactly one `harness-surface:*` label on the `create_task`
+   call's labels parameter (or in a dedicated labels-only `update_task` call during
+   repair), never inside the separate `size` or `complexity` `update_task` calls.
+   See the Guardrails section for the assignment rule.
 4. Create granular subtasks under each task.
 5. Wire dependencies when the backlog tool supports dependency operations
    (check the backlog registry for availability).
@@ -226,6 +231,22 @@ If `${input:dry_run}` is `false`:
 * Never combine `size` and `complexity` into one field or derive one axis from
   the other. This rule is fully stated above and does not require any external
   file to be present in the installed workspace.
+* **Harness-surface declaration (P-004 / T1 resolver contract)**: every task (`-T`)
+  MUST receive exactly one `harness-surface:*` label chosen from its file budget.
+  Declare `harness-surface:harness-architect` when any path in the file budget adds
+  or modifies production code (for example `internal/`, `cmd/`, `src/`, or the
+  target workspace's production source modules). Mixed-budget precedence: if any
+  path touches production code, the task MUST declare
+  `harness-surface:harness-architect` even when paired with test, fixture, or
+  documentation files. Declare `harness-surface:none` only when the file budget
+  touches nothing but templates, installed mirrors, documentation, registries or
+  manifests, `.gitattributes`, CI workflows, spike findings, or test and fixture
+  files. Feature items (`-F`) MUST NEVER carry any `harness-surface:*` label
+  (`FEATURE_DECLARES_SURFACE` is a fail-closed error in `gsd harness resolve`).
+  The resolver never defaults a missing declaration to `harness-surface:none`:
+  omitting the label makes Ship's T1 gate halt with `UNRESOLVED` /
+  `DECLARATION_MISSING`. Apply the label through the labels parameter only, never
+  combined with the mutually exclusive `size` or `complexity` update calls.
 * **Docs-route candidates (P-002 docs-only route)**: when a candidate task's file
   budget qualifies as docs-only (explicit owned paths, prose `.md` under the docs
   root only, no deny-list path), declare `harness-surface:none` on it and say in
