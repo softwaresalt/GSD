@@ -3,7 +3,6 @@ package verifyworkspace
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -72,11 +71,16 @@ func TestStageAndHarvestSurfaceDeclarationContract(t *testing.T) {
 
 	for _, rel := range []string{stageTemplatePath, stageInstalledPath} {
 		text := string(files[rel])
+		// Groups 5-6 resolve UNRESOLVED (exit 2); only Group 7 is NO_HARNESS.
+		if strings.Contains(text, "Group 5-6") {
+			t.Errorf("%s must not classify Group 5-6 codes under the NO_HARNESS preflight outcome", rel)
+		}
 		for _, want := range []string{
 			"gsd harness resolve --workspace . --shipment <shipment_id> --json",
 			"HARNESS_READY",
 			"UNRESOLVED",
 			"NO_HARNESS",
+			"Group 7",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s missing resolver preflight token %q", rel, want)
@@ -111,11 +115,21 @@ func TestStageAndHarvestSurfaceDeclarationContract(t *testing.T) {
 	}
 
 	checksums := map[string]string{}
-	artifacts, _ := manifest["artifacts"].([]any)
+	artifacts, ok := manifest["artifacts"].([]any)
+	if !ok {
+		t.Fatalf("manifest has no artifacts list")
+	}
 	for _, a := range artifacts {
-		if m, _ := a.(map[string]any); m != nil {
-			checksums[fmt.Sprintf("%v", m["path"])] = fmt.Sprintf("%v", m["checksum"])
+		m, ok := a.(map[string]any)
+		if !ok {
+			t.Fatalf("manifest artifact entry is not a mapping: %T", a)
 		}
+		path, _ := m["path"].(string)
+		sum, _ := m["checksum"].(string)
+		if _, dup := checksums[path]; dup && path != "" {
+			t.Errorf("manifest has duplicate artifact entries for %s", path)
+		}
+		checksums[path] = sum
 	}
 	for _, rel := range []string{harvestInstalledPath, stageInstalledPath} {
 		got, found := checksums[rel]

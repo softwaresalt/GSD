@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Stage and harvest producer declaration contract (218-S / 211-F):** the harvest skill and Stage agent
+  (templates and installed mirrors) now require exactly one `harness-surface:harness-architect` or
+  `harness-surface:none` label on every task at creation (mixed-budget tasks that touch production code
+  declare `harness-surface:harness-architect`; features never carry one; a missing declaration is never
+  defaulted), and Stage Step 5.5 runs a read-only `gsd harness resolve` preflight after shipment assembly
+  with explicit `HARNESS_READY`, `UNRESOLVED` and `NO_HARNESS` handling. A new verifyworkspace contract
+  test pins the clauses, the harvest template/mirror parity, the manifest checksums and queue-wide
+  `HARNESS_READY` resolution. Existing workspaces pick the new text up through tune-harness.
 - **Ship lifecycle Unit D (197-S / 191-F):** `gsd harness verdict --shipment ID --status INT
   --stdout-file PATH --stderr-file PATH` is the Ship-side validated-document consumer for a captured
   `gsd harness resolve --json` run. It accepts only one schema-valid (`harness-resolution` 1.0.0)
