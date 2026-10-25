@@ -220,6 +220,16 @@ generated artifacts:
 Record the result under `drift_report.checksum_scan{}` so later proposals can
 distinguish broken installs from intentional local customization.
 
+**Intentional divergence: P-019 required-gate carve-out.** The generated
+`pre-push-quality-gates.{sh,ps1}` hooks intentionally differ from the general
+warn-and-skip default: the required markdownlint gate fails on a missing tool.
+Classification rule: a required-gate fail-on-missing branch present in generated
+output is **conformant, not drift**; a generated hook that has **reverted** a
+required gate to warn-and-skip **is drift** and must be reported (never
+"repaired" by regenerating the fail-open form). The carve-out is narrow to the
+required-gate branch only: do not suppress drift detection for the rest of these
+files.
+
 #### Step 1.3b: New Artifact Detection (Uninstalled Templates)
 
 The checksum scan in Step 1.3 only re-hashes artifacts already recorded in the

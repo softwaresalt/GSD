@@ -12,6 +12,10 @@
 #   * Absent gates are omitted at install time (only discovered gates appear).
 #   * If a gate's tool is not installed on this machine, the gate is SKIPPED
 #     with a warning (tool-not-found -> warn+skip), never a hard failure.
+#   * EXCEPTION (P-019 required-gate carve-out): a gate declared REQUIRED
+#     (run_required_gate) FAILS when its tool is absent, naming the install
+#     command and the `git push --no-verify` escape. markdownlint is the
+#     first and only required gate.
 #   * Single deterministic pass — NO retry loop, so the hook cannot spin
 #     (circuit-breaker compatible). A failing gate surfaces immediately.
 #
@@ -79,6 +83,32 @@ run_gate() {
   fi
 }
 
+# run_required_gate <label> <probe_tool> <install_command> <command>
+# P-019 required-gate carve-out: identical to run_gate EXCEPT that an absent
+# <probe_tool> is a FAILURE (not a skip). The failure names the install command
+# and the `git push --no-verify` escape so a missing tool can never silently
+# pass a gate that has been declared required.
+run_required_gate() {
+  label="$1"
+  probe="$2"
+  install_cmd="$3"
+  cmd="$4"
+
+  if ! command -v "$probe" >/dev/null 2>&1; then
+    echo "ERROR: required tool '$probe' not found — $label gate cannot run (P-019)." >&2
+    echo "       Install with: $install_cmd" >&2
+    echo "       Or bypass this gate with: git push --no-verify" >&2
+    FAILED=1
+    return 0
+  fi
+
+  echo "[$label] $cmd"
+  if ! sh -c "$cmd"; then
+    echo "ERROR: $label gate failed — push blocked (P-019)." >&2
+    FAILED=1
+  fi
+}
+
 echo "Running local pre-push quality gates..."
 
 run_gate "Lint" "{{LINT_TOOL}}" "{{LINT_COMMAND}}"
@@ -86,6 +116,23 @@ run_gate "Format" "{{FORMAT_TOOL}}" "{{FORMAT_CHECK_COMMAND}}"
 run_gate "Typecheck" "{{TYPECHECK_TOOL}}" "{{TYPECHECK_COMMAND}}"
 run_gate "Test" "{{TEST_TOOL}}" "{{TEST_COMMAND}}"
 run_gate "Build" "{{BUILD_TOOL}}" "{{BUILD_CHECK_COMMAND}}"
+
+# Markdown lint (P-019 REQUIRED gate, P-008). Scope S1 — identical to CI so the
+# local hook and CI cannot disagree: Markdown files changed vs the merge-base
+# with the default branch, config .markdownlint.json, one pinned
+# markdownlint-cli version. A missing linter FAILS the push (required gate).
+if [ -f .markdownlint.json ]; then
+  md_base="$(git merge-base "origin/{{DEFAULT_BRANCH}}" HEAD 2>/dev/null || true)"
+  if [ -n "$md_base" ]; then
+    md_list="git diff --name-only --diff-filter=ACMR $md_base HEAD -- '*.md' ':(exclude).backlogit'"
+  else
+    md_list="git ls-files -- '*.md' ':(exclude).backlogit'"
+  fi
+  if [ -n "$(sh -c "$md_list")" ]; then
+    run_required_gate "Docs" "markdownlint" "npm install -g markdownlint-cli@0.49.1" \
+      "$md_list | xargs markdownlint --config .markdownlint.json"
+  fi
+fi
 
 # Pipeline-topology gate (P-001/P-016 ambient invariant check).
 #

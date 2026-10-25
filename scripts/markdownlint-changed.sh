@@ -23,7 +23,7 @@ base="$(git merge-base "$BASE_REF" HEAD 2>/dev/null)" || {
   exit 1
 }
 
-changed="$(git diff --name-only --diff-filter=ACMR "$base" HEAD -- '*.md')"
+changed="$(git diff --name-only --diff-filter=ACMR "$base" HEAD -- '*.md' ':(exclude).backlogit')"
 
 if [ "${1:-}" = "--list" ]; then
   [ -n "$changed" ] && printf '%s\n' "$changed"

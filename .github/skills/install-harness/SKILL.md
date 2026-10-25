@@ -198,6 +198,18 @@ Derive all template variables from the profile. The variable resolution table de
 > script (e.g. `mypy`, `ruff`), otherwise `python`. Keep the example values above
 > consistent with each gate's command column. When `{{*_TOOL}}` is empty the hook
 > falls back to the command's leading real token (env prefixes skipped).
+>
+> **Required-gate carve-out (P-019).** The skip-on-absence rule above applies to
+> the discovered `run_gate` / `Invoke-Gate` gates only. The hook templates also
+> emit one **required** gate, markdownlint (`run_required_gate` /
+> `Invoke-RequiredGate`), whose absent tool is a **failure** naming the install
+> command (`npm install -g markdownlint-cli@0.49.1`) and the
+> `git push --no-verify` escape. Do not rewrite the required gate to
+> warn-and-skip, and do not add other gates to the required set: markdownlint is
+> the first and only required gate. Its file set follows the shared scope S1
+> (changed Markdown files versus the merge-base with the default branch,
+> `.markdownlint.json`, one pinned markdownlint-cli version) so local hooks and CI
+> agree.
 
 > **Hook gate composition (`{{PRE_PUSH_GATES}}`).** The pre-push hook templates
 > ship the full gate menu (Lint / Format / Typecheck / Test / Build call sites).

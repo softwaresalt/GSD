@@ -11,6 +11,10 @@
 #   * Absent gates are omitted at install time (only discovered gates appear).
 #   * If a gate's tool is not installed on this machine, the gate is SKIPPED
 #     with a warning (tool-not-found -> warn+skip), never a hard failure.
+#   * EXCEPTION (P-019 required-gate carve-out): a gate declared REQUIRED
+#     (Invoke-RequiredGate) FAILS when its tool is absent, naming the install
+#     command and the `git push --no-verify` escape. markdownlint is the
+#     first and only required gate.
 #   * Single deterministic pass — NO retry loop, so the hook cannot spin
 #     (circuit-breaker compatible). A failing gate surfaces immediately.
 #
@@ -83,6 +87,32 @@ function Invoke-Gate {
     }
 }
 
+# Invoke-RequiredGate <label> <tool> <install> <command>
+# P-019 required-gate carve-out: identical to Invoke-Gate EXCEPT that an absent
+# <tool> is a FAILURE (not a skip), naming the install command and the
+# `git push --no-verify` escape.
+function Invoke-RequiredGate {
+    param(
+        [string]$Label,
+        [string]$Tool,
+        [string]$Install,
+        [string]$Command
+    )
+
+    if (-not (Get-Command $Tool -ErrorAction SilentlyContinue)) {
+        Write-Error "required tool '$Tool' not found -- $Label gate cannot run (P-019). Install with: $Install. Or bypass this gate with: git push --no-verify"
+        $script:Failed = $true
+        return
+    }
+
+    Write-Host "[$Label] $Command"
+    Invoke-Expression $Command
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "$Label gate failed -- push blocked (P-019)."
+        $script:Failed = $true
+    }
+}
+
 Write-Host "Running local pre-push quality gates..."
 
 Invoke-Gate "Lint" "{{LINT_TOOL}}" "{{LINT_COMMAND}}"
@@ -90,6 +120,23 @@ Invoke-Gate "Format" "{{FORMAT_TOOL}}" "{{FORMAT_CHECK_COMMAND}}"
 Invoke-Gate "Typecheck" "{{TYPECHECK_TOOL}}" "{{TYPECHECK_COMMAND}}"
 Invoke-Gate "Test" "{{TEST_TOOL}}" "{{TEST_COMMAND}}"
 Invoke-Gate "Build" "{{BUILD_TOOL}}" "{{BUILD_CHECK_COMMAND}}"
+
+# Markdown lint (P-019 REQUIRED gate, P-008). Scope S1 -- identical to CI so the
+# local hook and CI cannot disagree: Markdown files changed vs the merge-base
+# with the default branch, config .markdownlint.json, one pinned
+# markdownlint-cli version. A missing linter FAILS the push (required gate).
+if (Test-Path '.markdownlint.json') {
+    $mdBase = (& git merge-base "origin/{{DEFAULT_BRANCH}}" HEAD 2>$null)
+    if ($mdBase) {
+        $mdFiles = @(& git diff --name-only --diff-filter=ACMR $mdBase HEAD -- '*.md' ':(exclude).backlogit')
+    } else {
+        $mdFiles = @(& git ls-files -- '*.md' ':(exclude).backlogit')
+    }
+    if ($mdFiles.Count -gt 0) {
+        $mdArgs = ($mdFiles | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ' '
+        Invoke-RequiredGate "Docs" "markdownlint" "npm install -g markdownlint-cli@0.49.1" "markdownlint --config .markdownlint.json $mdArgs"
+    }
+}
 
 # Pipeline-topology gate (P-001/P-016 ambient invariant check).
 #
