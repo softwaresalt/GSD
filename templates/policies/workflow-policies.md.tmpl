@@ -409,7 +409,7 @@ P-005 violation in the session output and record it via P-005 telemetry.
 **Edge cases**:
 - If already on the correct shipment branch: proceed without creating a new branch, still applying step 6
 - If on a wrong non-default branch: halt and require operator instruction
-- If worktree is dirty outside the carry-forward set (backlog state and stash-referenced companion documents) before branch creation: halt and do not create branch
+- If worktree is dirty outside the carry-forward set (built-ins, the configured `.gsd/carry-forward.yaml` set, and stash-referenced companion documents) before branch creation: halt and do not create branch
 - Mid-cycle intake: at a task boundary only (after a task's commit, before the next claim, with no other uncommitted work), new stash entries and the stash-referenced documents they cite that appear while the shipment branch is active are committed on that branch as an isolated `chore(backlog): carry forward stash intake` commit; `pre_claim` classification is unavailable once the shipment is active, so Ship confirms each document against the gate's rules itself (new regular `docs/` file, exact whole-token reference in an active entry, containment) and leaves any unconfirmed document uncommitted and reported; never on a dedicated branch or PR, and never triaged or added to the shipment's scope
 - If `git pull` refuses because carried-forward backlog state conflicts with incoming changes: halt and hand off to the operator; do not stash, discard, or force
 - If any additional worktree is attached and is not an explicit Stage spike/research worktree allowed by P-016: halt and do not claim or mutate
