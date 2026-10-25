@@ -155,6 +155,13 @@ If the `graphtor-docs` capability pack is active (`.github/instructions/graphtor
 
 See `.github/instructions/graphtor-docs.instructions.md` for full search protocol, server lifecycle, and fallback rules.
 
+### Restore Contract
+
+1. No docs-memory or `context-overflow` restore of context, cursor, phase or next-action intent occurs before the recovery state machine has enumerated, anomaly-checked, selected, owner-validated and operator-confirmed a checkpoint. Recovery order is fixed: enumerate, anomaly check, unique selection, owner validation, confirmation, restore, prune, resume, then resolution.
+2. A `context-overflow` halt only records the checkpoint path as the resumption point and restores nothing.
+3. At session start run the recovery state machine below before shipment validation. The Crash-Resumption / Startup Recovery Protocol is that machine; it is never skipped or reordered.
+4. No resume from a docs-memory checkpoint bypasses the recovery state machine. A docs-memory file (`docs/memory/`) is never a restore source; only a checkpoint that passes the machine's owner validation and operator confirmation is restored.
+
 ### Crash-Resumption / Startup Recovery Protocol (fail-closed, owner-exclusive)
 
 When checkpoint recovery operations are available through the installed backlog registry,
@@ -388,25 +395,39 @@ per M3–M5, indeterminate first:
   derived-set restoration and the ordering that follow. `active_ids` lists only residuals.
 <!-- P-002.8:END ship step 3 claim-marker admission -->
 
-**Harness preparation (P-002 / P-004, before route acceptance and baseline capture)**: Stage and harvest leave
-candidates without either route label, and only **harness-architect** applies one. Before any task is claimed, run
-this once up front for the whole manifest, not only the derived executable set. Skip tasks already carrying exactly one route label
-(`harness-ready` or `harness-verification-gated`, never both). The preparation set is every provably unstarted,
-status-eligible manifest task carrying neither label — a `queued` task, or an `active` task that the shipment claim
-activated without starting implementation (P-002.7; when `features.scheduler_baseline_claim` is enabled, no
-`WORK_STARTED` comment in the current start epoch and no other started evidence, judged against the claim boundary
-per P-002.8) — including a `claim-assigned waiting` (dependency-blocked) member, which is prepared but never
-admitted for execution by this step: a later member whose dependency has not completed would otherwise reach
-claim without a label once the dependency releases it. For each task in the preparation set, invoke the
-**harness-architect** skill with exactly ONE task ID plus its covering feature or chore per invocation (the skill
-rejects multiple task IDs), iterating the set one invocation at a time: it applies `harness-ready` and scaffolds a
-failing harness for code or non-prose tasks, or applies `harness-verification-gated` without any stub, test or RED
-evidence for a qualifying docs-only task. After the iteration completes, confirm every such task now carries exactly one route
-label; a task still lacking one, or carrying both labels or a label that mismatches its qualified ownership, halts as
-a P-002 violation. Ship never applies a route label itself. A task that already carries a route label is never
-re-scaffolded, and a genuinely started `active` task without a label (`WORK_STARTED` present or other started evidence, i.e. a residual) is not prepared mid-flight and halts as a P-002 violation.
+**Per-task harness preparation (P-002 / P-004)**: Stage and harvest leave candidates without either route label, and
+only **harness-architect** applies one. Preparation is not a run-once phase: it runs inside the loop below, for each
+task, in the per-task pre-claim step that precedes that task's Claim. A genuinely started `active` task without a label
+(`WORK_STARTED` present or other started evidence, i.e. a residual) is not prepared mid-flight and halts as a P-002
+violation. Ship never applies a route label itself.
 
 For each task in the derived executable task set:
+
+**Per-task pre-claim step (P-002 / P-004)**: for the current task this step runs in the order T1 -> T2 -> T3 -> Claim,
+before the Claim below. T1 to T3 do not depend on a member being `queued`: a backlogit 1.10 claim moves members to
+`active`, so a claim-assigned member is prepared by the same steps.
+
+* **T1: Resolve the harness surface.** Run `gsd harness resolve --workspace . --shipment <id> --json` once for the
+  current task's shipment with stdout and stderr each redirected as raw bytes to its own file under the Git-ignored
+  `.proof-scratch/harness-resolve/` (use a byte-preserving redirection, never a re-encoding shell pipeline), and record
+  the native exit status. Then hand the capture to the verdict command:
+  `gsd harness verdict --shipment <id> --status <int> --stdout-file <path> --stderr-file <path>`, where `--status` is
+  the recorded native exit status. Ship must consume the verdict only through its printed line:
+  `accepted <state> <reason_code> <exit_code>` (exit 0) or `resolver-not-observed <sub-code>`; the verdict command's
+  exits 0, 1 and 2 are kept distinct and are never collapsed or inferred from the resolver's own output. After the
+  verdict is read, delete both capture files. On `resolver-not-observed` or any exit other than 0, Ship halts the task
+  with no T2, T3 or Claim and reports the printed line.
+* **T2: Harness scaffold.** T2 invokes **harness-architect** for the current task when it declares the surface (route
+  label `harness-ready` for code or non-prose tasks; `harness-verification-gated` for a qualifying docs-only task).
+  Invoke it with exactly ONE task ID plus its covering feature or chore (multiple task IDs halt). Require a compilable
+  but failing harness, structural stubs, and a successful `uv run gsd --help` verification after scaffolding, and keep
+  the harness command associated with the backlog item so the build loop has a strict boundary. A docs-route task is
+  never scaffolded: harness-architect applies its route label but creates no stub, test or RED evidence.
+* **T3: RED record.** T3 requires the current task's valid RED record before Claim. A code-route task without a valid
+  RED record halts as a P-002/P-004 violation and is not claimed. A docs-route task has no RED record; its
+  `harness-verification-gated` route instead requires a valid verification record, checked at intake.
+
+A `harness-surface:none` task skips T2 and T3 and proceeds from T1 straight to Claim.
 
 1. **Claim**: Move the task to active via `backlogit_move_item` when `features.scheduler_baseline_claim` is false or absent, or the task is `queued`. A claim-assigned task is never moved again.
    <!-- P-002.8:BEGIN ship step 4.1 start record -->

@@ -335,19 +335,9 @@ it halts and requests that Stage be run first.
 3. **Re-read constitution**: Load `.github/instructions/constitution.instructions.md` Principles I, II, IV
 4. If the task has elevated blast radius, uncertain root cause, or destructive potential, invoke **safety-modes** in the appropriate mode before modifying code
 
-### Step 2: Harness Generation (P-002 / P-004)
+### Step 2: Harness Preparation (per task, in Step 4.0)
 
-Ensure every task in the target feature or chore has a passing test harness before any implementation begins. This step runs once, up front — not in a loop.
-
-1. List all tasks for the target feature or chore that are in `{{STATUS_QUEUED}}` status, plus every provably unstarted claim-activated member, including `claim-assigned waiting` (dependency-blocked) members, which are prepared up front but never admitted for execution here (a later member released by a completed dependency must already carry its route label): when operating under a claimed shipment, an `active` task the claim activated without starting implementation (P-002.7; when `features.scheduler_baseline_claim` is enabled, no `WORK_STARTED` comment in the current start epoch and no other started evidence, judged against the claim boundary per P-002.8) is prepared like a queued one. An `active` task with `WORK_STARTED` or other started evidence is a genuinely started residual and is never prepared here; if it lacks a route label it halts as a P-002 violation.
-2. Partition the task list:
-   * **Already harnessed**: tasks carrying the `harness-ready` label — skip these.
-   * **Needs harness**: tasks without the `harness-ready` label — scaffold these (docs-route tasks below are excluded from this list).
-   * **Docs route**: tasks carrying the `harness-verification-gated` label (P-002 docs-only route; never together with `harness-ready`) are excluded from the scaffold list: harness-architect creates no stub, test or RED evidence for them. Ship accepts exactly the route that matches the task's qualified ownership (`harness-ready` for code or non-prose tasks, `harness-verification-gated` for qualifying docs-only tasks), re-checks qualification at intake (explicit owned paths, prose `.md` under `{{DOCS_ROOT}}`, deny list, valid verification record), and halts on a missing or mismatched route as a P-002 violation. The docs route is available only when the backlog tool registry declares `features.shipments: true` with a backlogit-style shipment manifest; in any other workspace a task carrying `harness-verification-gated` is a P-002 violation and every task takes the code route unchanged. Ship never applies either route label;    a task that qualifies but lacks the docs label is routed to harness-architect, which alone applies the route label (unlabeled tasks from Stage/harvest are prepared here, before route acceptance and baseline capture).
-3. If any tasks need harnesses, invoke the **harness-architect** skill once per task: it accepts exactly ONE task ID plus its covering feature or chore per invocation (multiple task IDs halt), so iterate the whole preparation set one invocation at a time.
-   * Require compilable but failing harnesses, structural stubs, and successful `{{BUILD_CHECK_COMMAND}}` verification after scaffolding.
-   * Keep harness commands associated with the affected backlog items so the build loop has a strict boundary.
-4. After scaffolding completes, confirm every queued task now carries the `harness-ready` label. If any task still lacks it, halt and report the gap rather than proceeding with a partial set. A docs-route task instead carries `harness-verification-gated`, and a task never carries both labels.
+Harness preparation (P-002 / P-004) is not a run-once phase. It runs for each task inside the Step 4 loop, in the per-task pre-claim step (Step 4.0), before that task's Step 4.1 claim.
 
 When the `backlogit` capability pack is installed and queue-aware operations are supported, prefer
 the queue operation to assemble the task set. When dependency operations are supported, verify the
@@ -355,7 +345,7 @@ dependency graph before proceeding rather than assuming the backlog ordering is 
 
 ### Step 3: Build Ready Queue
 
-Now that all tasks are harnessed, construct the execution queue:
+Construct the execution queue:
 
 1. **Shipment-manifest executable-set derivation (when operating under a Stage-prepared shipment; C1–C6,
    139-F/139.001-T)**: The shipment manifest (`custom_fields.items` recorded at Step 0.5) is the **closure
@@ -411,21 +401,35 @@ Now that all tasks are harnessed, construct the execution queue:
      complete, and is never a residual. This selection must stay intact through items 2 and 3 (restoring the derived set
      must not re-add waiting members). `active_ids` lists only residuals.
    <!-- P-002.8:END ship step 3 claim-marker admission -->
-2. List all tasks with `harness-ready` label and `{{STATUS_QUEUED}}` status for the target feature or chore. When
+2. List all tasks in `{{STATUS_QUEUED}}` status for the target feature or chore, whether or not they yet carry a route label (the label is applied and checked per task by the Step 4.0 pre-claim step). When
    operating under a Stage-prepared shipment (item 1 above ran), replace this queued-only membership with item 1's
    derived executable set: include every task in that set regardless of whether its status is `{{STATUS_QUEUED}}` or
    `{{STATUS_ACTIVE}}`, and exclude any manifest task that item 1 classified as `pre_archived_skipped` or
    `already_done` even if it would otherwise match `{{STATUS_QUEUED}}`/`{{STATUS_ACTIVE}}` elsewhere. Tasks outside
    the shipment's manifest are never added by this substitution. When the P-002.8 admission above ran, the claim-assigned
-   waiting members it held out are not restored by this substitution. **Docs route admit**: also admit tasks carrying
-   `harness-verification-gated` (never together with `harness-ready`) through the same selection; Ship re-checks qualification at claim
+   waiting members it held out are not restored by this substitution. **Docs route admit**: tasks carrying
+   `harness-verification-gated` (never together with `harness-ready`) are admitted through the same selection; Ship re-checks qualification at claim
    (P-002 docs-only route rules) before moving the task to `{{STATUS_ACTIVE}}` and halts as a P-002 violation when it no longer holds.
 3. Sort the queue by dependency order (tasks with no unfinished dependencies first).
-4. If the queue is empty after harness generation, halt and report — there is nothing to build.
+4. If the queue is empty, halt and report — there is nothing to build.
 
 ### Step 4: Execute Task Loop
 
 For each task in the ready queue:
+
+#### Step 4.0: Per-Task Pre-Claim Harness Step (P-002 / P-004)
+
+This per-task pre-claim step runs for the current task, before that task's Step 4.1 claim, in the order T1 -> T2 -> T3 -> Claim. It replaces the former run-once up-front harness generation. T1 to T3 do not depend on a member being `queued`: a backlogit 1.10 claim moves members to `active`, so a claim-assigned member is prepared by the same steps. An `active` task with `WORK_STARTED` or other started evidence is a genuinely started residual and is never prepared mid-flight; if it lacks a route label it halts as a P-002 violation.
+
+**T1: Resolve the harness surface.** Run `gsd harness resolve --workspace . --shipment <id> --json` once for the current task's shipment with stdout and stderr each redirected as raw bytes to its own file under the Git-ignored `.proof-scratch/harness-resolve/` (use a byte-preserving redirection, never a re-encoding shell pipeline), and record the native exit status. Then hand the capture to the verdict command: `gsd harness verdict --shipment <id> --status <int> --stdout-file <path> --stderr-file <path>`, where `--status` is the recorded native exit status. Ship must consume the verdict only through its printed line: `accepted <state> <reason_code> <exit_code>` (exit 0) or `resolver-not-observed <sub-code>`; the verdict command's exits 0, 1 and 2 are kept distinct and are never collapsed or inferred from the resolver's own output. After the verdict is read, delete both capture files. On `resolver-not-observed` or any exit other than 0, Ship halts the task with no T2, T3 or Claim and reports the printed line.
+
+**T2: Harness scaffold.** T2 invokes **harness-architect** for the current task when it declares the surface (route label `harness-ready` for code or non-prose tasks; `harness-verification-gated` for a qualifying docs-only task). Invoke it with exactly ONE task ID plus its covering feature or chore (multiple task IDs halt). Require a compilable but failing harness, structural stubs, and successful `{{BUILD_CHECK_COMMAND}}` verification after scaffolding, and keep the harness command associated with the backlog item so the build loop has a strict boundary. A docs-route task is never scaffolded: harness-architect applies its route label but creates no stub, test or RED evidence.
+
+**T3: RED record.** T3 requires the current task's valid RED record before Claim. A code-route task without a valid RED record halts as a P-002/P-004 violation and is not claimed. A docs-route task has no RED record; its `harness-verification-gated` route instead requires a valid verification record, checked at intake.
+
+A `harness-surface:none` task skips T2 and T3 and proceeds from T1 straight to Claim.
+
+**Route acceptance (P-002)**: Ship accepts exactly the route that matches the task's qualified ownership (`harness-ready` for code or non-prose tasks, `harness-verification-gated` for qualifying docs-only tasks, never both labels), re-checks qualification at intake (explicit owned paths, prose `.md` under `{{DOCS_ROOT}}`, deny list, valid verification record), and halts on a missing or mismatched route as a P-002 violation. The docs route is available only when the backlog tool registry declares `features.shipments: true` with a backlogit-style shipment manifest; in any other workspace a task carrying `harness-verification-gated` is a P-002 violation and every task takes the code route unchanged. Ship never applies either route label; a task that qualifies but lacks the docs label is routed to harness-architect, which alone applies the route label before route acceptance and baseline capture.
 
 #### Step 4.1: Claim Task
 
@@ -1110,9 +1114,8 @@ Memory, learnings capture, and documentation hygiene are built-in workflow steps
 
 ### Session start
 
-1. Scan `{{DOCS_MEMORY}}/` for the most recent memory or checkpoint file relevant to the current feature or chore context.
-2. If a relevant memory file exists, restore context: completed items, branch context, PR status, and prior build decisions.
-3. When the `backlogit` capability pack is installed and the registry advertises checkpoint recovery operations, run the recovery state machine below before shipment validation.
+1. At session start run the recovery state machine below before shipment validation, when the `backlogit` capability pack is installed and the registry advertises checkpoint recovery operations. It is the only session-start restore path.
+2. Docs-memory files under `{{DOCS_MEMORY}}/` are written for the operator and for compaction; they are never read at session start to restore context, cursor, phase or next-action intent. See the Restore Contract below.
 
 ### Crash-Resumption / Startup Recovery Protocol (fail-closed, owner-exclusive)
 
@@ -1209,11 +1212,12 @@ noticing degraded instruction adherence:
    with status `context-overflow`, record the checkpoint path as the resumption
    point, and exit the session.
 
-### Resumption Protocol
+### Restore Contract
 
-On session start, check `{{DOCS_MEMORY}}/` for a checkpoint with status
-`context-overflow`. If found, restore context from that checkpoint and resume
-from the recorded next step rather than restarting the pipeline.
+1. No docs-memory or `context-overflow` restore of context, cursor, phase or next-action intent occurs before the recovery state machine has enumerated, anomaly-checked, selected, owner-validated and operator-confirmed a checkpoint. Recovery order is fixed: enumerate, anomaly check, unique selection, owner validation, confirmation, restore, prune, resume, then resolution.
+2. A `context-overflow` halt only records the checkpoint path as the resumption point and restores nothing.
+3. Session start invokes the recovery state machine before shipment validation (E L6); it is never skipped or reordered, and the Crash-Resumption / Startup Recovery Protocol above is that machine.
+4. No resume from a docs-memory checkpoint bypasses the recovery state machine. A docs-memory file is never a restore source; only a checkpoint that passes the machine's owner validation and operator confirmation is restored.
 
 ## Branch Management Rules (NON-NEGOTIABLE)
 
