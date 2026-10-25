@@ -163,6 +163,20 @@ func TestCompareMemberSnapshotsArchiveResidentDoneTask(t *testing.T) {
 	if m := compareMemberSnapshots(pre, []MemberEvidenceSnapshot{bad}); len(m) != 1 {
 		t.Fatalf("body change must be flagged, got %v", m)
 	}
+	// Unfinished (active) task with stale archived_status must not pass as closed.
+	shipped := "shipped"
+	active := []MemberEvidenceSnapshot{
+		{ItemID: "190.001-T", Location: "archive", Status: "active", ArchivedStatus: &done, SHA256: "aaa", BodySHA256: "b1", ParentID: "190-F"},
+	}
+	if m := compareMemberSnapshots(active, post); len(m) != 1 {
+		t.Fatalf("active pre-status task must be flagged, got %v", m)
+	}
+	// Provenance mismatch: done -> archived/shipped must be flagged.
+	wrongProv := post[0]
+	wrongProv.ArchivedStatus = &shipped
+	if m := compareMemberSnapshots(pre, []MemberEvidenceSnapshot{wrongProv}); len(m) != 1 {
+		t.Fatalf("archived_status provenance mismatch must be flagged, got %v", m)
+	}
 }
 
 func TestCascadeClassifierActiveTaskOnlyShipmentNotEligible(t *testing.T) {

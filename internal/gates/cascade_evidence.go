@@ -248,7 +248,8 @@ func compareMemberSnapshots(pre, post []MemberEvidenceSnapshot) []string {
 			if postSnap.Location != "archive" {
 				mutations = append(mutations, fmt.Sprintf("Member '%s' moved out of archive/ to %s/.", postSnap.ItemID, postSnap.Location))
 			} else if postSnap.SHA256 != preSnap.SHA256 &&
-				(preSnap.Status != "archived" || strings.HasSuffix(postSnap.ItemID, "-F")) &&
+				(strings.HasSuffix(postSnap.ItemID, "-F") ||
+					(preSnap.Status != "archived" && isTerminalStatus(preSnap.Status) && postArch == preSnap.Status)) &&
 				(isTerminalStatus(preArch) || isTerminalStatus(preSnap.Status)) &&
 				isTerminalStatus(postArch) && postSnap.Status == "archived" &&
 				postSnap.BodySHA256 != "" && postSnap.BodySHA256 == preSnap.BodySHA256 &&
