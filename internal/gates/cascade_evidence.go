@@ -247,13 +247,18 @@ func compareMemberSnapshots(pre, post []MemberEvidenceSnapshot) []string {
 			}
 			if postSnap.Location != "archive" {
 				mutations = append(mutations, fmt.Sprintf("Member '%s' moved out of archive/ to %s/.", postSnap.ItemID, postSnap.Location))
-			} else if postSnap.SHA256 != preSnap.SHA256 && strings.HasSuffix(postSnap.ItemID, "-F") &&
+			} else if postSnap.SHA256 != preSnap.SHA256 &&
+				(strings.HasSuffix(postSnap.ItemID, "-F") ||
+					(preSnap.Status != "archived" && isTerminalStatus(preSnap.Status) && postArch == preSnap.Status)) &&
 				(isTerminalStatus(preArch) || isTerminalStatus(preSnap.Status)) &&
 				isTerminalStatus(postArch) && postSnap.Status == "archived" &&
 				postSnap.BodySHA256 != "" && postSnap.BodySHA256 == preSnap.BodySHA256 &&
 				postSnap.ParentID == preSnap.ParentID {
 				// Engine re-archives explicit feature members (setArtifactStatus done);
 				// updated_at/commit changes are expected (155-S / PR #407 contract).
+				// Members relocated to archive/ with status: done (not yet truly
+				// archived, R-1) are likewise transitioned to status: archived by
+				// the cascade; truly pre-archived non-feature members stay byte-identical.
 				continue
 			} else if postSnap.SHA256 != preSnap.SHA256 {
 				mutations = append(mutations, fmt.Sprintf(

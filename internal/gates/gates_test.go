@@ -139,6 +139,46 @@ func TestCompareMemberSnapshotsAllowsFeatureReArchive(t *testing.T) {
 	}
 }
 
+func TestCompareMemberSnapshotsArchiveResidentDoneTask(t *testing.T) {
+	done := "done"
+	pre := []MemberEvidenceSnapshot{
+		{ItemID: "190.001-T", Location: "archive", Status: "done", SHA256: "aaa", BodySHA256: "b1", ParentID: "190-F"},
+	}
+	post := []MemberEvidenceSnapshot{
+		{ItemID: "190.001-T", Location: "archive", Status: "archived", ArchivedStatus: &done, SHA256: "bbb", BodySHA256: "b1", ParentID: "190-F"},
+	}
+	if m := compareMemberSnapshots(pre, post); len(m) != 0 {
+		t.Fatalf("archive-resident done task archived by cascade must pass, got %v", m)
+	}
+	// Truly pre-archived non-feature task changing bytes must fail closed.
+	preArch := []MemberEvidenceSnapshot{
+		{ItemID: "190.001-T", Location: "archive", Status: "archived", ArchivedStatus: &done, SHA256: "aaa", BodySHA256: "b1", ParentID: "190-F"},
+	}
+	if m := compareMemberSnapshots(preArch, post); len(m) != 1 {
+		t.Fatalf("pre-archived task mutation must be flagged, got %v", m)
+	}
+	// Body change on a done->archived transition is still flagged.
+	bad := post[0]
+	bad.BodySHA256 = "zzz"
+	if m := compareMemberSnapshots(pre, []MemberEvidenceSnapshot{bad}); len(m) != 1 {
+		t.Fatalf("body change must be flagged, got %v", m)
+	}
+	// Unfinished (active) task with stale archived_status must not pass as closed.
+	shipped := "shipped"
+	active := []MemberEvidenceSnapshot{
+		{ItemID: "190.001-T", Location: "archive", Status: "active", ArchivedStatus: &done, SHA256: "aaa", BodySHA256: "b1", ParentID: "190-F"},
+	}
+	if m := compareMemberSnapshots(active, post); len(m) != 1 {
+		t.Fatalf("active pre-status task must be flagged, got %v", m)
+	}
+	// Provenance mismatch: done -> archived/shipped must be flagged.
+	wrongProv := post[0]
+	wrongProv.ArchivedStatus = &shipped
+	if m := compareMemberSnapshots(pre, []MemberEvidenceSnapshot{wrongProv}); len(m) != 1 {
+		t.Fatalf("archived_status provenance mismatch must be flagged, got %v", m)
+	}
+}
+
 func TestCascadeClassifierActiveTaskOnlyShipmentNotEligible(t *testing.T) {
 	tmp := t.TempDir()
 	qDir := filepath.Join(tmp, ".backlogit", "queue")
