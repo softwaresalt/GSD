@@ -52,6 +52,7 @@ Usage:
   gsd telemetry begin    Create a pre-execution telemetry context artifact
   gsd telemetry record  Record an execution epoch to the configured sink(s)
   gsd harness resolve   Resolve a shipment's harness surfaces to one JSON document
+  gsd harness verdict   Accept or reject a captured harness resolve run (one-line verdict)
   gsd harness docs-only-check  Fail-closed baseline/completion check for the docs-only task route
   gsd routing resolve   Resolve a site's model route (read-only, fail-closed) to one JSON document
   gsd bundle            Build or read directly from the gsd-assets.zip content bundle
@@ -1585,7 +1586,7 @@ func runTelemetryEvent(args []string, stdout, stderr io.Writer) int {
 
 func runHarness(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		writeln(stdout, "Usage: gsd harness {resolve,docs-only-check} ...")
+		writeln(stdout, "Usage: gsd harness {resolve,verdict,docs-only-check} ...")
 		return 0
 	}
 	sub := args[0]
@@ -1593,10 +1594,12 @@ func runHarness(args []string, stdout, stderr io.Writer) int {
 	switch sub {
 	case "resolve":
 		return runHarnessResolve(rest, stdout, stderr)
+	case "verdict":
+		return runHarnessVerdict(rest, stdout, stderr)
 	case "docs-only-check":
 		return runHarnessDocsOnlyCheck(rest, stdout, stderr)
 	default:
-		writef(stderr, "usage: gsd harness {resolve,docs-only-check}\ngsd harness: error: invalid choice: %q\n", sub)
+		writef(stderr, "usage: gsd harness {resolve,verdict,docs-only-check}\ngsd harness: error: invalid choice: %q\n", sub)
 		return 2
 	}
 }
@@ -1652,6 +1655,64 @@ func runHarnessResolve(args []string, stdout, stderr io.Writer) int {
 	b, _ := json.Marshal(res.ToDocument())
 	_, _ = stdout.Write(append(b, '\n'))
 	return res.ExitCode
+}
+
+const harnessVerdictUsage = "usage: gsd harness verdict --shipment ID --status INT --stdout-file PATH --stderr-file PATH"
+
+// runHarnessVerdict prints one line: "accepted <state> <reason_code> <exit_code>"
+// (exit 0) or "resolver-not-observed <sub-code>" (exit 1; usage errors exit 2).
+func runHarnessVerdict(args []string, stdout, stderr io.Writer) int {
+	vals := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--help" || arg == "-h" {
+			writeln(stdout, "Usage: gsd harness verdict --shipment ID --status INT --stdout-file PATH --stderr-file PATH")
+			return 0
+		}
+		name, val, hasEq := strings.Cut(arg, "=")
+		switch name {
+		case "--shipment", "--status", "--stdout-file", "--stderr-file":
+			if !hasEq {
+				i++
+				if i >= len(args) {
+					writeln(stderr, harnessVerdictUsage)
+					return 2
+				}
+				val = args[i]
+			}
+			vals[name] = val
+		default:
+			writef(stderr, "%s\nerror: unrecognized arguments: %s\n", harnessVerdictUsage, arg)
+			return 2
+		}
+	}
+	status, err := strconv.Atoi(vals["--status"])
+	if len(vals) != 4 || vals["--shipment"] == "" || err != nil {
+		writeln(stderr, harnessVerdictUsage)
+		return 2
+	}
+	outBytes, outErr := readBoundedPath(vals["--stdout-file"])
+	errBytes, errErr := readBoundedPath(vals["--stderr-file"])
+	var v harnesssurfaces.Verdict
+	if outErr != nil || errErr != nil {
+		v = harnesssurfaces.Verdict{NotObserved: &harnesssurfaces.NotObserved{SubCode: "capture-unreadable"}}
+	} else {
+		v = harnesssurfaces.AcceptResolution(vals["--shipment"], status, outBytes, errBytes)
+	}
+	writeln(stdout, harnesssurfaces.FormatVerdictLine(v))
+	if v.Accepted != nil {
+		return 0
+	}
+	return 1
+}
+
+func readBoundedPath(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return harnesssurfaces.ReadBoundedFile(f)
 }
 
 func runHarnessDocsOnlyCheck(args []string, stdout, stderr io.Writer) int {
