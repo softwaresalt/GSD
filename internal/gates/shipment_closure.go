@@ -715,12 +715,20 @@ func EvaluateShipmentCascadeEligibility(workspace, shipmentID string, storageRoo
 	sort.Strings(linkedDelibs)
 
 	allMembersInert := len(members) > 0
+	hasRootFeature := false
 	for _, m := range members {
 		if !m.EngineInert || len(m.BlockingReasons) > 0 {
 			allMembersInert = false
 			break
 		}
+		if m.ArtifactType == "feature" && m.ParentID == nil {
+			hasRootFeature = true
+		}
 	}
+	// An active (not-yet-shipped) shipment is cascade-eligible only when it
+	// delivers a qualifying root feature (P-015 INV-11); task-only intermediate
+	// deliveries use single-artifact closure.
+	shipStatusOK := shipStatus == "shipped" || (shipStatus == "active" && hasRootFeature)
 
 	var eligible bool
 	var winningReason, recommendedPath, summary string
@@ -733,7 +741,7 @@ func EvaluateShipmentCascadeEligibility(workspace, shipmentID string, storageRoo
 		eligible = false
 		recommendedPath = "abort_blocked"
 		summary = fmt.Sprintf("Shipment %s is blocked from cascade closure (%s).", shipmentID, winningReason)
-	} else if allMembersInert && shipLoc == "queue" && (shipStatus == "active" || shipStatus == "shipped") && len(unsafeExtraLiveChildren) == 0 {
+	} else if allMembersInert && shipLoc == "queue" && shipStatusOK && len(unsafeExtraLiveChildren) == 0 {
 		winningReason = "ELIGIBLE_CASCADE_SHIP"
 		reasonCodes = []string{"ELIGIBLE_CASCADE_SHIP"}
 		eligible = true
