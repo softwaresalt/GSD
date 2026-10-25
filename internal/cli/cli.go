@@ -1711,6 +1711,14 @@ func runHarnessVerdict(args []string, stdout, stderr io.Writer) int {
 }
 
 func readBoundedPath(path string) ([]byte, error) {
+	// Check the target type before opening: opening a FIFO blocks until a writer connects.
+	pre, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !pre.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err

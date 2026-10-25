@@ -407,7 +407,8 @@ For each task in the derived executable task set:
 before the Claim below. T1 to T3 do not depend on a member being `queued`: a backlogit 1.10 claim moves members to
 `active`, so a claim-assigned member is prepared by the same steps.
 
-* **T1: Resolve the harness surface.** Run `gsd harness resolve --workspace . --shipment <id> --json` once for the
+* **T1: Resolve the harness surface.** When the task runs under a claimed shipment, run
+  `gsd harness resolve --workspace . --shipment <id> --json` once for the
   current task's shipment with stdout and stderr each redirected as raw bytes to its own file under the Git-ignored
   `.proof-scratch/harness-resolve/` (use a byte-preserving redirection, never a re-encoding shell pipeline), and record
   the native exit status. Then hand the capture to the verdict command:
@@ -417,14 +418,20 @@ before the Claim below. T1 to T3 do not depend on a member being `queued`: a bac
   exits 0, 1 and 2 are kept distinct and are never collapsed or inferred from the resolver's own output. After the
   verdict is read, delete both capture files. On `resolver-not-observed` or any exit other than 0, Ship halts the task
   with no T2, T3 or Claim and reports the printed line. When the line is `accepted`, route on its `<state>` token:
-  `UNRESOLVED` halts the task with no T2, T3 or Claim; `HARNESS_READY` proceeds to T2 and T3 for a task that declares
-  the surface; `NO_HARNESS` proceeds straight to Claim. Deleting the two capture files is limited to Git-ignored
+  `UNRESOLVED` and `NO_HARNESS` halt the task with no T2, T3 or Claim (`NO_HARNESS` means a required harness skill is
+  missing or stale and needs installation or tuning repair; a task needing no harness surface resolves as
+  `HARNESS_READY` with `NO_SURFACES_REQUIRED`); only `HARNESS_READY` proceeds to T2 and T3 for a task that declares
+  the surface. A bare queued task with no shipment (Step 0.5 item 1) has no shipment to resolve: T1 is skipped for
+  it and T2 and T3 apply from the task's own labels. Deleting the two capture files is limited to Git-ignored
   scratch files under `.proof-scratch/harness-resolve/` that Ship itself created for this task; it needs no further
   approval and never extends to any other path.
 * **T2: Harness scaffold.** T2 invokes **harness-architect** for the current task when it declares the surface (route
-  label `harness-ready` for code or non-prose tasks; `harness-verification-gated` for a qualifying docs-only task).
+  label `harness-ready` for code or non-prose tasks; `harness-verification-gated` for a qualifying docs-only task),
+  unless the task already carries exactly one route label with valid preparation evidence (for example after an
+  interruption between scaffolding and Claim), in which case that preparation is validated and reused, never
+  re-scaffolded.
   Invoke it with exactly ONE task ID plus its covering feature or chore (multiple task IDs halt). Require a compilable
-  but failing harness, structural stubs, and a successful `uv run gsd --help` verification after scaffolding, and keep
+  but failing harness, structural stubs, and a successful `go build ./...` verification after scaffolding, and keep
   the harness command associated with the backlog item so the build loop has a strict boundary. A docs-route task is
   never scaffolded: harness-architect applies its route label but creates no stub, test or RED evidence.
 * **T3: RED record.** T3 requires the current task's valid RED record before Claim. A code-route task without a valid
@@ -433,7 +440,8 @@ before the Claim below. T1 to T3 do not depend on a member being `queued`: a bac
 
 A `harness-surface:none` task skips T2 and T3 and proceeds from T1 straight to Claim, except that a docs-route
 candidate (which also declares `harness-surface:none`) still takes harness-architect's label-only path to receive its
-route label and its verification-record check at intake.
+route label and its verification-record check at intake. A non-docs `harness-surface:none` task (tests, fixtures or
+agent text only) carries no route label, and the Route acceptance check below does not apply to it.
 
 1. **Claim**: Move the task to active via `backlogit_move_item` when `features.scheduler_baseline_claim` is false or absent, or the task is `queued`. A claim-assigned task is never moved again.
    <!-- P-002.8:BEGIN ship step 4.1 start record -->
@@ -450,7 +458,8 @@ route label and its verification-record check at intake.
    **Route acceptance (P-002)**: Ship accepts exactly the route that matches the task's qualified ownership —
    `harness-ready` for code or non-prose tasks, `harness-verification-gated` for qualifying docs-only tasks (never
    both labels). It re-checks qualification at intake and at claim, never applies either route label, and halts on a
-   missing or mismatched route as a P-002 violation. The docs route is available only when the backlog tool registry
+   missing or mismatched route as a P-002 violation (this applies to a task that declares a harness surface or
+   qualifies for the docs route, not to a non-docs `harness-surface:none` task). The docs route is available only when the backlog tool registry
    declares `features.shipments: true` with a backlogit-style shipment manifest; otherwise a task carrying
    `harness-verification-gated` is a P-002 violation and every task takes the code route unchanged. A docs-route
    task is never scaffolded: no stub, test or RED
