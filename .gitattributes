@@ -39,6 +39,11 @@ templates/skills/file-lock/scripts/acquire_lock.ps1 text eol=lf
 templates/skills/file-lock/scripts/acquire_lock.sh text eol=lf
 templates/skills/file-lock/scripts/release_lock.ps1 text eol=lf
 templates/skills/file-lock/scripts/release_lock.sh text eol=lf
+# IM-10: the harness-architect template is the byte-exact render-parity
+# surface for .github/skills/harness-architect/SKILL.md (raw-byte equality with
+# its installed mirror), so it carries the same explicit per-path LF pin as
+# the file-lock scripts above, independent of the broader templates/** glob.
+templates/skills/harness-architect/SKILL.md.tmpl text eol=lf
 
 # Root markdownlint config: manifest-checksummed so tune-harness can detect
 # rule weakening or deletion deterministically, therefore it needs the same
