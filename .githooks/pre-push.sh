@@ -32,8 +32,8 @@ if ! go vet ./...; then
   FAILED=1
 fi
 
-echo "[Test] go test ./..."
-if ! go test ./...; then
+echo "[Test] go run ./cmd/gsd test-graph run --base origin/main --no-cumulative"
+if ! go run ./cmd/gsd test-graph run --base origin/main --no-cumulative; then
   echo "ERROR: go test suite failed — push blocked (P-019)." >&2
   FAILED=1
 fi

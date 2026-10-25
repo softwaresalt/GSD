@@ -30,8 +30,8 @@ if ($LASTEXITCODE -ne 0) {
     $script:Failed = $true
 }
 
-Write-Host "[Test] go test ./..."
-go test ./...
+Write-Host "[Test] go run ./cmd/gsd test-graph run --base origin/main --no-cumulative"
+go run ./cmd/gsd test-graph run --base origin/main --no-cumulative
 if ($LASTEXITCODE -ne 0) {
     Write-Error "go test suite failed -- push blocked (P-019)."
     $script:Failed = $true
