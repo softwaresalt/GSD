@@ -132,6 +132,14 @@ var SchemaContracts = map[string]ContractSpec{
 		KnownVersions:      []string{"1.0.0"},
 		CompatibilityModel: "versioned-contract",
 	},
+	"carry-forward": {
+		ContractName:       "carry-forward",
+		SchemaFile:         "carry-forward.schema.json",
+		VersionedSchemaDir: "carry-forward",
+		CurrentVersion:     "1.0.0",
+		KnownVersions:      []string{"1.0.0"},
+		CompatibilityModel: "versioned-contract",
+	},
 }
 
 // MigrationRule defines a migration proposal rule.

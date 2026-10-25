@@ -1,10 +1,89 @@
 package schemacontracts
 
 import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
+	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/version"
 )
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+}
+
+func TestCarryForwardContractRegistration(t *testing.T) {
+	spec, ok := SchemaContracts["carry-forward"]
+	if !ok {
+		t.Fatal("carry-forward contract is not registered")
+	}
+	if spec.CurrentVersion != "1.0.0" || spec.CompatibilityModel != "versioned-contract" ||
+		spec.SchemaFile != "carry-forward.schema.json" || spec.VersionedSchemaDir != "carry-forward" ||
+		len(spec.KnownVersions) != 1 || spec.KnownVersions[0] != "1.0.0" {
+		t.Fatalf("unexpected carry-forward spec: %+v", spec)
+	}
+	root := repoRoot(t)
+	data := map[string]any{"schema_version": "1.0.0"}
+	if got := ResolveContractSchemaPath("carry-forward", root, data); got != filepath.Join(root, "schemas", "carry-forward", "1.0.0.schema.json") {
+		t.Fatalf("unexpected resolved schema path %q", got)
+	}
+	if _, err := ReadContractSchemaBytes("carry-forward", root, data); err != nil {
+		t.Fatalf("ReadContractSchemaBytes: %v", err)
+	}
+}
+
+func TestCarryForwardRootMirrorMatchesVersionedSchema(t *testing.T) {
+	root := repoRoot(t)
+	versioned, err := os.ReadFile(filepath.Join(root, "schemas", "carry-forward", "1.0.0.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirror, err := os.ReadFile(filepath.Join(root, "schemas", "carry-forward.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(versioned, mirror) {
+		t.Fatal("schemas/carry-forward.schema.json must be byte-identical to schemas/carry-forward/1.0.0.schema.json")
+	}
+}
+
+func TestCarryForwardSchemaSharedFixtures(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "tests", "fixtures", "carry_forward_cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name  string         `json:"name"`
+		Valid bool           `json:"valid"`
+		Doc   map[string]any `json:"doc"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) < 30 {
+		t.Fatalf("expected the shared fixture set, got %d cases", len(cases))
+	}
+	schemaPath := filepath.Join(root, "schemas", "carry-forward", "1.0.0.schema.json")
+	for _, c := range cases {
+		errs, err := jsonschema.ValidateFile(schemaPath, c.Doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (len(errs) == 0) != c.Valid {
+			t.Errorf("%s: schema valid=%v, want %v (errors: %+v)", c.Name, len(errs) == 0, c.Valid, errs)
+		}
+	}
+}
 
 func TestSchemaContractsSummaryAndMigrations(t *testing.T) {
 	home := version.Home()
