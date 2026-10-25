@@ -998,6 +998,37 @@ func runPortabilityScan(workspacePath string) []map[string]any {
 	return findings
 }
 
+// checkCarryForwardConfig validates the operator-owned .gsd/carry-forward.yaml, when present,
+// against the carry-forward contract. A missing file is valid; findings are advisory warnings.
+func checkCarryForwardConfig(workspacePath, gsdHome string) (map[string]any, []map[string]any) {
+	rel := ".gsd/carry-forward.yaml"
+	// "ok" stays true: findings are advisory and must not fail the report (ReportHasFailures).
+	check := map[string]any{"path": rel, "present": false, "ok": true, "valid": true, "errors": []string{}}
+	cfPath := filepath.Join(workspacePath, filepath.FromSlash(rel))
+	if _, err := os.Stat(cfPath); err != nil {
+		return check, nil
+	}
+	check["present"] = true
+	var errs []string
+	if data, err := loadYAMLFile(cfPath); err != nil {
+		errs = []string{err.Error()}
+	} else if rawSchema, sErr := schemacontracts.ReadContractSchemaBytes("carry-forward", gsdHome, data); sErr != nil {
+		errs = []string{fmt.Sprintf("unable to read carry-forward schema: %v", sErr)}
+	} else {
+		errs = schemaErrorsFromBytes(rawSchema, "carry-forward", data)
+	}
+	if len(errs) == 0 {
+		return check, nil
+	}
+	check["valid"] = false
+	check["errors"] = errs
+	return check, []map[string]any{{
+		"kind":    "carry-forward-schema-invalid",
+		"path":    cfPath,
+		"message": "carry-forward.yaml does not validate against carry-forward 1.0.0; the P-011 gate fails closed to its built-in carry-forward set: " + strings.Join(errs, "; "),
+	}}
+}
+
 func checkCopilotCodeReviewInstruction(report map[string]any, workspacePath string, manifest map[string]any, gsdHome string) {
 	rel := ".github/instructions/copilot-code-review.instructions.md"
 	p := filepath.Join(workspacePath, filepath.FromSlash(rel))
@@ -1599,6 +1630,10 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 
 	checkCopilotCodeReviewInstruction(report, wsAbs, manifest, homeAbs)
 	checkCapabilityPackEnforcement(report, wsAbs, manifest, config)
+
+	cfCheck, cfWarnings := checkCarryForwardConfig(wsAbs, homeAbs)
+	targetedChecks["carry_forward_config"] = cfCheck
+	warnings = append(warnings, cfWarnings...)
 
 	if registry["tool_name"] == "backlogit" {
 		surfErrs := backlogsuf.RegistryCLISurfaceErrors(registry, nil)
