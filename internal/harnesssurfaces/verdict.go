@@ -116,7 +116,12 @@ func AcceptResolution(requestedShipment string, processStatus int, stdout, stder
 	if err != nil {
 		return notObserved("exit-code-out-of-range")
 	}
-	if doc["shipment_id"] != requestedShipment {
+	// A syntactically invalid requested ID yields SHIPMENT_ID_INVALID with a null shipment_id.
+	var expectShipment any = requestedShipment
+	if !shipmentIDRe.MatchString(requestedShipment) {
+		expectShipment = nil
+	}
+	if doc["shipment_id"] != expectShipment {
 		return notObserved("shipment-mismatch")
 	}
 	state, _ := doc["state"].(string)

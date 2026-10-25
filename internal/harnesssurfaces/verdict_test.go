@@ -80,6 +80,21 @@ func TestAcceptResolutionGenuinePerState(t *testing.T) {
 	}
 }
 
+func TestAcceptResolutionInvalidShipmentID(t *testing.T) {
+	res, err := ResolveShipment(fixtureWorkspace(t, "ready"), "bad", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(res.ToDocument())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := AcceptResolution("bad", res.ExitCode, append(b, '\n'), nil)
+	if v.Accepted == nil || v.Accepted.ReasonCode != "SHIPMENT_ID_INVALID" {
+		t.Fatalf("genuine SHIPMENT_ID_INVALID outcome not accepted: %+v", v)
+	}
+}
+
 func TestAcceptResolutionNotObserved(t *testing.T) {
 	good, exit := genuineDoc(t, "ready")
 	body := bytes.TrimSuffix(good, []byte("\n"))

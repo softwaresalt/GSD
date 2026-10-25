@@ -515,13 +515,13 @@ The skill runs a 5-attempt harness loop: execute tests, capture errors, fix, rep
 
 #### Step 4.3: Quality Gates
 
-After the build-feature skill reports success:
+After the build-feature skill reports success, or after the inline implementation-first route for a non-docs `harness-surface:none` task passes its recorded verification commands:
 
 1. **Lint**: `{{LINT_COMMAND}}`
 2. **Format**: `{{FORMAT_CHECK_COMMAND}}`
 3. **Full Test Suite**: `{{TEST_COMMAND}}`
 
-If any gate fails, return to the build-feature skill for a fix iteration.
+If any gate fails, return to the build-feature skill for a fix iteration; for a non-docs `harness-surface:none` task, repair inline within the same bounded 5-attempt route instead.
 
 When the `agent-engram` capability pack is installed, prefer `list_symbols`, `map_code`, or
 `impact_analysis` before broad file scans when diagnosing repeated failures or validating the blast
@@ -1211,12 +1211,13 @@ noticing degraded instruction adherence:
 2. Invoke the `compact-context` skill to reclaim space.
 3. If compact-context cannot reclaim sufficient capacity, halt the current task
    with status `context-overflow`, record the checkpoint path as the resumption
-   point, and exit the session.
+   point, create and retain a Ship-owned active CheckpointV1 for the unfinished
+   work (see the Restore Contract), and exit the session.
 
 ### Restore Contract
 
 1. No docs-memory or `context-overflow` restore of context, cursor, phase or next-action intent occurs before the recovery state machine has enumerated, anomaly-checked, selected, owner-validated and operator-confirmed a checkpoint. Recovery order is fixed: enumerate, anomaly check, unique selection, owner validation, confirmation, restore, prune, resume, then resolution.
-2. A `context-overflow` halt only records the checkpoint path as the resumption point and restores nothing.
+2. A `context-overflow` halt only records the checkpoint path as the resumption point and restores nothing. Before exiting on unfinished work, Ship also creates and retains a Ship-owned active CheckpointV1 (never only a docs-memory file) through the backlog tool's checkpoint operation, so the next session's recovery state machine can find it; that checkpoint is restored only through the recovery state machine.
 3. Session start invokes the recovery state machine before shipment validation; it is never skipped or reordered, and the Crash-Resumption / Startup Recovery Protocol above is that machine.
 4. No resume from a docs-memory checkpoint bypasses the recovery state machine. A docs-memory file is never a restore source; only a checkpoint that passes the machine's owner validation and operator confirmation is restored.
 

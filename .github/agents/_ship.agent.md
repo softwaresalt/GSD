@@ -158,7 +158,7 @@ See `.github/instructions/graphtor-docs.instructions.md` for full search protoco
 ### Restore Contract
 
 1. No docs-memory or `context-overflow` restore of context, cursor, phase or next-action intent occurs before the recovery state machine has enumerated, anomaly-checked, selected, owner-validated and operator-confirmed a checkpoint. Recovery order is fixed: enumerate, anomaly check, unique selection, owner validation, confirmation, restore, prune, resume, then resolution.
-2. A `context-overflow` halt only records the checkpoint path as the resumption point and restores nothing.
+2. A `context-overflow` halt only records the checkpoint path as the resumption point and restores nothing. Before exiting on unfinished work, Ship also creates and retains a Ship-owned active CheckpointV1 (never only a docs-memory file) through the backlog tool's checkpoint operation, so the next session's recovery state machine can find it; that checkpoint is restored only through the recovery state machine.
 3. At session start run the recovery state machine below before shipment validation. The Crash-Resumption / Startup Recovery Protocol is that machine; it is never skipped or reordered.
 4. No resume from a docs-memory checkpoint bypasses the recovery state machine. A docs-memory file (`docs/memory/`) is never a restore source; only a checkpoint that passes the machine's owner validation and operator confirmation is restored.
 
