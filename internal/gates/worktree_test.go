@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -278,5 +279,132 @@ func TestWorktreeCleanlinessBackwardCompatibleReaders(t *testing.T) {
 	cfWrite(t, dir, ".backlogit/queue/009-T.md", "n\n")
 	if c := WorktreeCleanlinessCheck(dir, legacy); c.Token != TokenCarryForwardEligible {
 		t.Fatalf("legacy backlog-prefix behaviour must be preserved: %+v", c)
+	}
+}
+
+func TestWorktreeCleanlinessSubdirectoryWorkspaceUnavailable(t *testing.T) {
+	dir := wtRepo(t)
+	cfWrite(t, dir, "sub/x.txt", "x\n")
+	cfCommit(t, dir)
+	sub := filepath.Join(dir, "sub")
+	c := WorktreeCleanlinessCheck(sub, &FilesystemTopologyReaders{Workspace: sub, BacklogPrefix: ".backlogit/"})
+	if c.Token != TokenWorktreeStatusUnavailable || c.Status != "blocked" {
+		t.Fatalf("a subdirectory workspace must yield WORKTREE_STATUS_UNAVAILABLE: %+v", c)
+	}
+}
+
+func TestWorktreeCleanlinessStagedModeChangeRevertedBlocks(t *testing.T) {
+	dir := wtRepo(t)
+	cfRunGit(t, dir, "", "config", "core.filemode", "true")
+	cfRunGit(t, dir, "", "update-index", "--chmod=+x", ".gsd/config.yaml")
+	// Add a content change so the path reports as staged (mode) + modified, then revert the content.
+	cfWrite(t, dir, ".gsd/config.yaml", "a: 1\n")
+	c := wtCheck(dir)
+	if c.Token != TokenWorktreeDirty || !reflect.DeepEqual(wtDetailStrings(t, c, "divergent_paths"), []string{".gsd/config.yaml"}) {
+		t.Fatalf("staged mode change that differs from the working tree must block: %+v", c)
+	}
+}
+
+func TestWorktreeCleanlinessStagedDeletionPlusRecreatedBlocks(t *testing.T) {
+	dir := wtRepo(t)
+	cfRunGit(t, dir, "", "rm", "--cached", "-q", ".gsd/config.yaml")
+	c := wtCheck(dir)
+	if c.Token != TokenWorktreeDirty || !reflect.DeepEqual(wtDetailStrings(t, c, "divergent_paths"), []string{".gsd/config.yaml"}) {
+		t.Fatalf("staged deletion plus untracked recreation must block once: %+v", c)
+	}
+	if got := wtDetailStrings(t, c, "carry_forward_paths"); len(got) != 0 {
+		t.Fatalf("path must not be carried: %v", got)
+	}
+}
+
+const wtStash = `{"id":"A1","text":"see docs/req.md for details and docs/other.md.","created_at":"x"}` + "\n" +
+	`{"id":"A2","status":"archived","text":"docs/archived.md","created_at":"x"}` + "\n"
+
+func TestWorktreeCleanlinessStashReferencedDocs(t *testing.T) {
+	dir := wtRepo(t)
+	cfWrite(t, dir, ".backlogit/stash.jsonl", wtStash)
+	cfCommit(t, dir)
+	cfWrite(t, dir, ".backlogit/stash.jsonl", wtStash+`{"id":"A3","text":"new (docs/new.md), also docs/other.md.","created_at":"x"}`+"\n")
+	cfWrite(t, dir, "docs/new.md", "n\n")
+	cfWrite(t, dir, "docs/other.md", "o\n")
+	c := wtCheck(dir)
+	if c.Token != TokenCarryForwardEligible {
+		t.Fatalf("unexpected: %+v", c)
+	}
+	if got := wtDetailStrings(t, c, "stash_referenced_paths"); !reflect.DeepEqual(got, []string{"docs/new.md", "docs/other.md"}) {
+		t.Fatalf("stash_referenced_paths = %v", got)
+	}
+	if got := wtDetailStrings(t, c, "carry_forward_paths"); len(got) != 3 {
+		t.Fatalf("carry_forward_paths = %v", got)
+	}
+}
+
+func TestWorktreeCleanlinessStashDocsNotQualifying(t *testing.T) {
+	dir := wtRepo(t)
+	cfWrite(t, dir, "docs/tracked.md", "t\n")
+	cfWrite(t, dir, ".backlogit/stash.jsonl", `{"id":"A","text":"docs/tracked.md docs/req.md **docs/bold.md** src/x.go","created_at":"x"}`+"\n"+`{"id":"B","status":"archived","text":"docs/archived.md"}`+"\n")
+	cfCommit(t, dir)
+	cfWrite(t, dir, "docs/tracked.md", "changed\n")
+	cfWrite(t, dir, "docs/unreferenced.md", "u\n")
+	cfWrite(t, dir, "docs/archived.md", "a\n")
+	cfWrite(t, dir, "docs/bold.md", "b\n")
+	cfWrite(t, dir, "src/x.go", "package x\n")
+	c := wtCheck(dir)
+	want := []string{"docs/archived.md", "docs/bold.md", "docs/tracked.md", "docs/unreferenced.md", "src/x.go"}
+	got := append([]string(nil), wtDetailStrings(t, c, "blocking_paths")...)
+	sort.Strings(got)
+	if c.Token != TokenWorktreeDirty || !reflect.DeepEqual(got, want) {
+		t.Fatalf("blocking = %v, want %v (%+v)", got, want, c)
+	}
+	if len(wtDetailStrings(t, c, "stash_referenced_paths")) != 0 {
+		t.Fatalf("nothing should qualify: %+v", c.Details)
+	}
+}
+
+func TestWorktreeCleanlinessStashMalformedOrSymlinkedQualifiesNothing(t *testing.T) {
+	cases := map[string]func(t *testing.T, dir string){
+		"malformed": func(t *testing.T, dir string) {
+			cfWrite(t, dir, ".backlogit/stash.jsonl", "{not json\n")
+		},
+		"no-text": func(t *testing.T, dir string) {
+			cfWrite(t, dir, ".backlogit/stash.jsonl", `{"id":"A"}`+"\n")
+		},
+		"missing": func(t *testing.T, dir string) {},
+		"symlink": func(t *testing.T, dir string) {
+			cfWrite(t, dir, "real-stash.jsonl", `{"id":"A","text":"docs/req.md"}`+"\n")
+			p := filepath.Join(dir, ".backlogit", "stash.jsonl")
+			_ = os.Remove(p)
+			if err := os.Symlink(filepath.Join(dir, "real-stash.jsonl"), p); err != nil {
+				t.Skipf("cannot create symlink: %v", err)
+			}
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := wtRepo(t)
+			cfWrite(t, dir, "docs/req.md", "r\n")
+			setup(t, dir)
+			c := wtCheck(dir)
+			if name == "symlink" || name == "missing" {
+				// stash.jsonl itself may be reported as dirt; the document must still block.
+				if c.Token != TokenWorktreeDirty {
+					t.Fatalf("unexpected: %+v", c)
+				}
+			}
+			if c.Token != TokenWorktreeDirty || len(wtDetailStrings(t, c, "stash_referenced_paths")) != 0 {
+				t.Fatalf("unexpected: %+v", c)
+			}
+			if c.Details["stash_reference_warning"] == nil {
+				t.Fatalf("expected stash_reference_warning: %+v", c.Details)
+			}
+			blocking := wtDetailStrings(t, c, "blocking_paths")
+			found := false
+			for _, p := range blocking {
+				found = found || p == "docs/req.md"
+			}
+			if !found {
+				t.Fatalf("docs/req.md must block: %v", blocking)
+			}
+		})
 	}
 }

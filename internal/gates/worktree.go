@@ -1,6 +1,7 @@
 package gates
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -8,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
 
 // WorktreeEntry is one record from `git status --porcelain=v1 -z --untracked-files=all --no-renames`.
@@ -95,6 +98,17 @@ func (r *FilesystemTopologyReaders) CarryForwardConfigInfo() (string, string, st
 
 // WorktreeStatus reads uncommitted and untracked paths with fixed-argv git.
 func (r *FilesystemTopologyReaders) WorktreeStatus() ([]WorktreeEntry, error) {
+	// Porcelain paths are repository-root-relative, so Workspace must be the top level.
+	top, err := carryForwardGit(r.Workspace, 4096, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, err
+	}
+	topDir := strings.TrimRight(string(top), "\r\n")
+	topInfo, terr := os.Stat(topDir)
+	wsInfo, werr := os.Stat(r.Workspace)
+	if topDir == "" || terr != nil || werr != nil || !os.SameFile(topInfo, wsInfo) {
+		return nil, fmt.Errorf("workspace %q is not the repository top level %q", r.Workspace, topDir)
+	}
 	out, err := carryForwardGit(r.Workspace, 16<<20, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
 	if err != nil {
 		return nil, err
@@ -128,24 +142,106 @@ func (r *FilesystemTopologyReaders) StagedDiverges(e WorktreeEntry) (bool, error
 	if e.Worktree == 'D' || e.Worktree == 'T' {
 		return true, nil
 	}
-	idx, err := carryForwardGit(r.Workspace, 4096, "ls-files", "-s", "-z", "--", e.Path)
-	if err != nil {
-		return true, err
-	}
-	records := strings.Split(strings.TrimRight(string(idx), "\x00"), "\x00")
-	if len(records) != 1 {
+	// A literal-path index-vs-worktree diff compares content and (per core.filemode) the mode,
+	// which blob-hash equality alone would miss. Exit 0 = identical; any non-zero exit (differences,
+	// unmerged entry, or failure) is treated as divergent (fail closed).
+	if _, err := carryForwardGit(r.Workspace, 4096, "--no-optional-locks", "--literal-pathspecs", "diff", "--quiet", "--exit-code", "--", e.Path); err != nil {
 		return true, nil
 	}
-	meta, _, _ := strings.Cut(records[0], "\t")
-	fields := strings.Fields(meta)
-	if len(fields) != 3 || fields[2] != "0" {
-		return true, nil
+	return false, nil
+}
+
+// StashReferencedPaths returns the offered candidate paths whose exact path is a whole token in the
+// text of an active entry of the working-copy stash.jsonl. A missing, unsafe, unreadable or
+// malformed stash qualifies nothing and yields a warning.
+func (r *FilesystemTopologyReaders) StashReferencedPaths(candidates []string) ([]string, string) {
+	prefix := r.BacklogPrefix
+	if prefix == "" {
+		prefix = ".backlogit/"
 	}
-	wt, err := carryForwardGit(r.Workspace, 256, "hash-object", "--", e.Path)
+	rel := strings.TrimSuffix(prefix, "/") + "/stash.jsonl"
+	if !pathNoLinks(r.Workspace, rel) {
+		return nil, "stash.jsonl is missing, not a regular file, or reached through a symlink"
+	}
+	full := filepath.Join(r.Workspace, filepath.FromSlash(rel))
+	info, err := os.Lstat(full)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, "stash.jsonl is missing or not a regular file"
+	}
+	if info.Size() > 8<<20 {
+		return nil, "stash.jsonl is too large"
+	}
+	raw, err := os.ReadFile(full)
 	if err != nil {
-		return true, err
+		return nil, "stash.jsonl could not be read: " + err.Error()
 	}
-	return strings.TrimSpace(string(wt)) != fields[1], nil
+	if !utf8.Valid(raw) {
+		return nil, "stash.jsonl is not valid UTF-8"
+	}
+	want := make(map[string]bool, len(candidates))
+	for _, c := range candidates {
+		want[c] = true
+	}
+	found := map[string]bool{}
+	for i, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			return nil, fmt.Sprintf("stash.jsonl line %d is malformed", i+1)
+		}
+		text, ok := entry["text"].(string)
+		if !ok {
+			return nil, fmt.Sprintf("stash.jsonl line %d has no string text", i+1)
+		}
+		if st, _ := entry["status"].(string); st == "archived" {
+			continue
+		}
+		tokens := strings.FieldsFunc(text, func(c rune) bool {
+			return unicode.IsSpace(c) || c == '`' || c == '"' || c == '\'' || c == '(' || c == ')'
+		})
+		for _, tok := range tokens {
+			tok = strings.TrimRight(tok, ".,;:")
+			if want[tok] {
+				found[tok] = true
+			}
+		}
+	}
+	var accepted []string
+	for _, c := range candidates {
+		if found[c] {
+			accepted = append(accepted, c)
+		}
+	}
+	return accepted, ""
+}
+
+type stashReferenceReader interface {
+	StashReferencedPaths(candidates []string) ([]string, string)
+}
+
+// stashDocCandidate reports whether a status record is a new regular file under docs/ that passes
+// the lexical and symlink/reparse-point rules (the stash reference is checked separately).
+func stashDocCandidate(workspace string, e WorktreeEntry) bool {
+	newFile := (e.Index == '?' && e.Worktree == '?') || (e.Index == 'A' && (e.Worktree == ' ' || e.Worktree == 'M'))
+	if !newFile || !strings.HasPrefix(e.Path, "docs/") || len(e.Path) == len("docs/") {
+		return false
+	}
+	if strings.ContainsAny(e.Path, "\\:") {
+		return false
+	}
+	for _, seg := range strings.Split(e.Path, "/") {
+		if strings.EqualFold(seg, ".git") {
+			return false
+		}
+	}
+	if !pathNoLinks(workspace, e.Path) {
+		return false
+	}
+	info, err := os.Lstat(filepath.Join(workspace, filepath.FromSlash(e.Path)))
+	return err == nil && info.Mode().IsRegular()
 }
 
 // WorktreeCleanlinessCheck classifies dirty paths against the carry-forward set. workspace is only
@@ -184,12 +280,57 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 		exactSet[p] = true
 	}
 
+	// Correlate records by path: a path with several records (for example a staged deletion plus a
+	// recreated untracked file) has index and working-tree states that cannot be staged faithfully.
+	byPath := map[string][]WorktreeEntry{}
+	var order []string
+	for _, e := range entries {
+		if _, seen := byPath[e.Path]; !seen {
+			order = append(order, e.Path)
+		}
+		byPath[e.Path] = append(byPath[e.Path], e)
+	}
+
+	// Stash-referenced companion documents: independent qualification of new docs/ files.
+	stashPaths := []string{}
+	stashWarning := ""
+	stashOK := map[string]bool{}
+	if sr, ok := readers.(stashReferenceReader); ok {
+		var cands []string
+		for _, p := range order {
+			g := byPath[p]
+			if len(g) == 1 && !matchesCarryForward(p, prefixes, exactSet) && stashDocCandidate(workspace, g[0]) {
+				cands = append(cands, p)
+			}
+		}
+		if len(cands) > 0 {
+			accepted, warn := sr.StashReferencedPaths(cands)
+			stashWarning = warn
+			offered := map[string]bool{}
+			for _, c := range cands {
+				offered[c] = true
+			}
+			for _, p := range accepted {
+				if offered[p] && !stashOK[p] {
+					stashOK[p] = true
+					stashPaths = append(stashPaths, p)
+				}
+			}
+		}
+	}
+
 	carried := []string{}
 	blocking := []string{}
 	divergent := []string{}
-	for _, e := range entries {
-		if !matchesCarryForward(e.Path, prefixes, exactSet) || !carryForwardPathSafe(workspace, e.Path) {
+	for _, path := range order {
+		group := byPath[path]
+		e := group[0]
+		if !stashOK[path] && (!matchesCarryForward(e.Path, prefixes, exactSet) || !carryForwardPathSafe(workspace, e.Path)) {
 			blocking = append(blocking, e.Path)
+			continue
+		}
+		if len(group) > 1 {
+			divergent = append(divergent, e.Path)
 			continue
 		}
 		diverges := e.Index != ' ' && e.Index != '?' && e.Worktree != ' '
@@ -208,6 +349,10 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 	d["carry_forward_paths"] = carried
 	d["carry_forward_prefixes"] = nonNilStrs(prefixes)
 	d["carry_forward_files"] = nonNilStrs(exact)
+	d["stash_referenced_paths"] = stashPaths
+	if stashWarning != "" {
+		d["stash_reference_warning"] = stashWarning
+	}
 	if ir, ok := readers.(carryForwardInfoReader); ok {
 		source, sha, warning := ir.CarryForwardConfigInfo()
 		d["carry_forward_source"] = source
@@ -228,6 +373,9 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 		if len(divergent) > 0 {
 			d["divergent_paths"] = divergent
 			parts = append(parts, "staged content differs from the working tree: "+summarizePaths(divergent))
+		}
+		if stashWarning != "" {
+			parts = append(parts, "stash reference warning: "+stashWarning)
 		}
 		check.Message = "worktree is dirty (" + strings.Join(parts, "; ") + ")"
 	case len(carried) > 0:
@@ -270,6 +418,12 @@ func carryForwardPathSafe(workspace, rel string) bool {
 	if !strings.HasPrefix(rel, carryForwardRoot) {
 		return true
 	}
+	return pathNoLinks(workspace, rel)
+}
+
+// pathNoLinks reports whether no component of rel below workspace is a symlink or reparse point and
+// the final component is a regular file or absent.
+func pathNoLinks(workspace, rel string) bool {
 	parts := strings.Split(rel, "/")
 	cur := workspace
 	for i, part := range parts {

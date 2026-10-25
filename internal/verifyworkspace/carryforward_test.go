@@ -36,12 +36,22 @@ func carryForwardSchemaErrors(t *testing.T, raw []byte) []string {
 	return schemaErrorsFromBytes(schema, "carry-forward", doc)
 }
 
-func TestCarryForwardTemplateDogfoodParityAndSchema(t *testing.T) {
-	tmpl := readHomeFile(t, carryForwardTemplateRel)
-	dogfood := readHomeFile(t, carryForwardDogfoodRel)
-	if !bytes.Equal(tmpl, dogfood) {
-		t.Fatal("dogfood .gsd/carry-forward.yaml must match templates/foundation/carry-forward.yaml.tmpl")
+// The dogfood file is operator-owned: it is validated independently and may be customized freely.
+func TestCarryForwardDogfoodFileValidAgainstSchema(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(version.Home(), filepath.FromSlash(carryForwardDogfoodRel)))
+	if err != nil {
+		t.Fatalf("read %s: %v", carryForwardDogfoodRel, err)
 	}
+	if bytes.Contains(raw, []byte("\r")) {
+		t.Fatalf("%s must use LF line endings", carryForwardDogfoodRel)
+	}
+	if errs := carryForwardSchemaErrors(t, raw); len(errs) != 0 {
+		t.Fatalf("%s is not valid against carry-forward 1.0.0: %v", carryForwardDogfoodRel, errs)
+	}
+}
+
+func TestCarryForwardTemplateDefaultsAndSchema(t *testing.T) {
+	tmpl := readHomeFile(t, carryForwardTemplateRel)
 	if bytes.Contains(tmpl, []byte("{{")) {
 		t.Fatal("carry-forward template must not carry template variables")
 	}
