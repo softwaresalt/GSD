@@ -178,8 +178,8 @@ artifacts:
   - path: ".github/skills/verify-harness/SKILL.md"
     primitive: 7
     template: "global skill definition"
-    checksum: "072c428077cfe38b1b918b2a3b3be983e5ccdc225d17ff8feca6ee4465f56909"
-    note: "pre-existing, source-controlled global artifact; checksum refreshed 199-S/193.003-T (skill name: frontmatter key); checksum refreshed 199-S/193.006-T (frontmatter_conformity deterministic check documented); checksum refreshed again 199-S/193.007-T (checksum-status wording aligned with the tuning guide); checksum refreshed 216-S/209.018-T (the dark factory event contract now points at the P-017 Dark Factory Visibility Protocol in workflow-policies.md)"
+    checksum: "817b8db39f1a479b9baa2f77426ede61e7053672319b4267fe9b93f249d80b9d"
+    note: "pre-existing, source-controlled global artifact; checksum refreshed 199-S/193.003-T (skill name: frontmatter key); checksum refreshed 199-S/193.006-T (frontmatter_conformity deterministic check documented); checksum refreshed again 199-S/193.007-T (checksum-status wording aligned with the tuning guide); checksum refreshed 216-S/209.018-T (the dark factory event contract now points at the P-017 Dark Factory Visibility Protocol in workflow-policies.md); checksum refreshed 163-S/155.002-T (agent_skill_references deterministic check documented; LF-normalized SHA-256)"
   - path: ".github/skills/compact-context/SKILL.md"
     primitive: 1
     template: "skills/compact-context/SKILL.md.tmpl"

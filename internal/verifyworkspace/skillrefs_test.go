@@ -135,6 +135,17 @@ func TestSkillRefsMissingSkillsDirFailsClosed(t *testing.T) {
 	}
 }
 
+func TestSkillRefsLiveWorkspaceHasNoDangling(t *testing.T) {
+	root, _ := filepath.Abs(repoRootRel)
+	rep := CheckAgentSkillReferences(root, root)
+	if len(rep.Failures) != 0 {
+		t.Fatalf("live workspace dangling/enumeration failures: %v", rep.Failures)
+	}
+	if len(rep.Refs) == 0 {
+		t.Fatal("live workspace produced zero references (vacuous)")
+	}
+}
+
 func TestSkillRefsMissingAgentsDirFailsClosed(t *testing.T) {
 	ws := skillRefWorkspace(t)
 	root, _ := filepath.Abs(repoRootRel)
