@@ -1002,10 +1002,10 @@ func runPortabilityScan(workspacePath string) []map[string]any {
 
 const carryForwardMaxBytes = 64 * 1024
 
-// loadCarryForwardYAML reads the carry-forward file defensively: the .gsd directory and the file
-// must not be links (symlink or reparse point), the file must be regular, the read is capped at
-// 64 KiB, and the content must be exactly one YAML document with a mapping root.
-func loadCarryForwardYAML(workspacePath, path string) (map[string]any, error) {
+// safeCarryForwardBytes reads the carry-forward file defensively: neither the .gsd directory nor
+// the file may be a link (symlink or reparse point), the file must be regular, and the read is
+// capped at 64 KiB.
+func safeCarryForwardBytes(workspacePath, path string) ([]byte, error) {
 	for _, p := range []string{filepath.Join(workspacePath, ".gsd"), path} {
 		fi, err := os.Lstat(p)
 		if err != nil {
@@ -1033,6 +1033,16 @@ func loadCarryForwardYAML(workspacePath, path string) (map[string]any, error) {
 	}
 	if len(raw) > carryForwardMaxBytes {
 		return nil, fmt.Errorf("carry-forward file exceeds %d bytes", carryForwardMaxBytes)
+	}
+	return raw, nil
+}
+
+// loadCarryForwardYAML reads the file via safeCarryForwardBytes and requires exactly one YAML
+// document with a mapping root.
+func loadCarryForwardYAML(workspacePath, path string) (map[string]any, error) {
+	raw, err := safeCarryForwardBytes(workspacePath, path)
+	if err != nil {
+		return nil, err
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	var loaded any
@@ -1532,6 +1542,18 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 					"kind":    "missing-installed-artifact",
 					"path":    relPath,
 					"message": "Manifest-listed artifact is missing from the workspace.",
+				})
+			} else if relPath == ".gsd/carry-forward.yaml" && func() bool {
+				_, uerr := safeCarryForwardBytes(wsAbs, wsFile)
+				return uerr != nil
+			}() {
+				// Operator-owned file: never follow links or read FIFOs/oversized content for the checksum.
+				checksumStatus = "unreadable"
+				checksumScan = append(checksumScan, map[string]any{"path": relPath, "status": "unreadable", "reason": "unsafe or oversized carry-forward file"})
+				warnings = append(warnings, map[string]any{
+					"kind":    "unsafe-installed-artifact",
+					"path":    relPath,
+					"message": "Carry-forward file is a link, non-regular, or oversized; checksum not computed.",
 				})
 			} else {
 				fileBytes, _ := os.ReadFile(wsFile)
