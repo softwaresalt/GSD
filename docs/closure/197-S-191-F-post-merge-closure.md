@@ -1,0 +1,46 @@
+---
+shipment_id: "197-S"
+feature_id: "191-F"
+closure_status: "READY"
+compaction_status: "done"
+merge_commit_sha: "a9aa1123c2957031e20e77027134511b0cf13990"
+close_path: "cascade"
+close_evidence: "docs/closure/evidence/197-S-191-F-close-evidence.json"
+---
+
+# Post-Merge Closure: 197-S / 191-F
+
+Ship lifecycle Unit D: the `gsd harness verdict` validated-document consumer (`191.001-T`), Ship structural tests (`191.002-T`), Ship activation of the per-task pre-claim step and Restore Contract (`191.003-T`), and the post-activation recovery state-machine fixture (`191.004-T`).
+
+## Summary
+
+- Feature PR #5 merged to `main` as `a9aa1123c2957031e20e77027134511b0cf13990` (merge commit, two parents `bc96341a` and `b530b8aa`, P-009).
+- Shipment `197-S` closed via the P-015 `CASCADE` path (`gsd shipment cascade-close`); postcondition verdict `pass`.
+- `197-S` is archived with `archived_status: shipped`; `191-F` and `191.001-T` through `191.004-T` are archived with `archived_status: done`.
+- Skill reconcile pre-mode `PROCEED` (`.backlogit/reconcile/197-S-pre-20261025T204200Z.md`); post-mode `PROCEED` (`.backlogit/reconcile/197-S-post-20261025T204600Z.md`). Step 0(d) agreement check: `agreed`.
+- Linked-deliberation disposition: none linked.
+- No `source_stash_id` was recorded on the shipment or feature; no source stash retirement was needed.
+
+## Activation record (plan Runtime Verification row D)
+
+- Activation commit (D3): `templates/agents/_ship.agent.md.tmpl`, `.github/agents/_ship.agent.md` and `.gsd/harness-manifest.yaml` in one commit (feature branch `feat/ship-lifecycle-unit-d`, merged by merge commit). Five Copilot review rounds then changed the same three paths in follow-up review-fix commits, each refreshing the Ship mirror checksum from the raw staged blob (`git cat-file blob :.github/agents/_ship.agent.md`).
+- Final Ship mirror checksum (SHA-256 of the LF blob): `ad323a84d079ef058f168a56d0d6487bc8797691ec9be6243a1edc505be8a08e`, equal to the `.gsd/harness-manifest.yaml` entry.
+- D3 preflight (4) was satisfied before activation: `gsd harness resolve` over `197-S` returned `HARNESS_READY / 0 / ALL_SURFACES_PRESENT`, accepted by `gsd harness verdict`; `196-S` was shipped.
+- Rollback trigger: Ship misroutes or halts a valid task at T1 through T3, or a recovery regression. Rollback is one change with fresh operator approval bound to the listed SHAs: revert the D4 commit, the activation commit and its review-fix follow-ups, then D2's test commit, in that order; replay checksums from `HEAD:<path>`; land by `chore/` branch PR with a merge commit. D1 stays (inert without the activated text).
+- Owner: the operator. Post-activation monitoring (the first three Ship sessions record each T1 outcome) is recorded in Ship's `docs/memory/` session notes and does not hold this shipment open.
+
+## Review and scope notes
+
+- Pre-PR multi-persona adversarial review (Correctness, Security, Maintainability, Architecture, Constitution, Template Integrity, Schema-CLI-Docs) found one P1 (verdict-state routing) and several P2/P3 items; all in-scope items were fixed.
+- Copilot review ran five rounds (7, 4, 3, 3 findings, then none); every thread was replied to and resolved, `gsd gate copilot-review` returned `PASS`, and CI was green on the merged HEAD.
+- Deferred scope expansions (P-021 C2): `CA0C7331`, `32C6017E`, `8A318465`, `611D6314`, `04617213`, `D919D5D3`.
+- D1 tests were written alongside the implementation (no separate RED record). The plan's Python `test_harness_noclaim_audit.py` inventory has no Go equivalent in this repository.
+- IM-14 shipment merge-diff audit: the merge diff touched 13 non-backlog files (verdict consumer and CLI, embedded schema, two Ship surfaces, manifest, changelog, tests and fixtures); no changes outside the plan's Unit D surfaces. The resolver observation ledger is a Unit B concept and is not applicable to this diff.
+
+## Compaction (P-020)
+
+`compact-context` `target: all`: `docs/memory/` held 0 files before the closure session note (below the 40-file / 500 KB threshold); Tier-1 scan-only no-op. `compaction_status: done`.
+
+## Releasability
+
+Agent-text, CLI and test change only; no runtime services touched. Monitoring: first three Ship sessions record T1 outcomes. Rollback: as above. Owner: operator. Follow-ups: the deferred stash entries listed above.
