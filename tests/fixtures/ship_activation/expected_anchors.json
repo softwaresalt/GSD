@@ -1,0 +1,77 @@
+{
+  "_comment": "Anchors for the post-activation Ship text (plan Unit D2). Matching is case-sensitive over whitespace-collapsed text. 'text' applies to both surfaces; 'template' or 'mirror' override it for one surface (the template uses {{VAR}} placeholders, the mirror is resolved). kind 'present' = the anchor must exist; kind 'absent' = it must not. 'preserved' anchors exist before activation and must survive; the rest are the activation gap.",
+  "surfaces": {
+    "template": "templates/agents/_ship.agent.md.tmpl",
+    "mirror": ".github/agents/_ship.agent.md"
+  },
+  "recovery_order": [
+    "ZERO-CANDIDATE NORMAL STARTUP",
+    "Fail closed on validation/quarantine anomalies FIRST",
+    "EXPLICIT OPERATOR SELECTION",
+    "OWNER VALIDATION",
+    "OPERATOR-CONFIRMED RESTORE",
+    "Apply bounded prune-on-restore per",
+    "Resume from the recorded phase",
+    "OWNER-SCOPED RESOLUTION"
+  ],
+  "claim_marker": {
+    "template": "#### Step 4.1: Claim Task",
+    "mirror": "1. **Claim**: Move the task to active"
+  },
+  "anchors": [
+    {"id": "PRESERVED-RECOVERY-PROTOCOL", "kind": "present", "preserved": true, "description": "Crash-Resumption / Startup Recovery Protocol heading kept", "text": "### Crash-Resumption / Startup Recovery Protocol (fail-closed, owner-exclusive)"},
+    {"id": "PRESERVED-RECOVERY-BEFORE-VALIDATION", "kind": "present", "preserved": true, "description": "Recovery lifecycle runs before shipment validation (E L6)", "text": "before shipment validation"},
+    {"id": "PRESERVED-NO-AUTO-RESUME", "kind": "present", "preserved": true, "description": "No automatic resume under any condition", "text": "no automatic resume under any condition"},
+    {"id": "PRESERVED-NO-FRESH-START", "kind": "present", "preserved": true, "description": "Fail closed, no fresh-start fallback", "text": "FAIL CLOSED — NO FRESH-START FALLBACK"},
+    {"id": "PRESERVED-C1C6", "kind": "present", "preserved": true, "description": "C1-C6 executable-set derivation wiring (E O4)", "text": "C1–C6"},
+    {"id": "PRESERVED-C-PRE-ARCHIVED", "kind": "present", "preserved": true, "description": "pre_archived_skipped / already_done distinct outcomes", "text": "`already_done` and `pre_archived_skipped` are distinct reported outcomes"},
+    {"id": "PRESERVED-C-WAITING", "kind": "present", "preserved": true, "description": "claim-assigned waiting held out of the set", "text": "`claim-assigned waiting`"},
+    {"id": "PRESERVED-P002-8-ADMISSION", "kind": "present", "preserved": true, "description": "P-002.8 claim-marker admission block", "text": "<!-- P-002.8:BEGIN ship step 3 claim-marker admission -->"},
+    {"id": "PRESERVED-P002-8-START-RECORD", "kind": "present", "preserved": true, "description": "P-002.8 start record block", "text": "<!-- P-002.8:BEGIN ship step 4.1 start record -->"},
+    {"id": "PRESERVED-WAVE-HALTS", "kind": "present", "preserved": true, "description": "Claim-marker halts", "text": "WAVE_CLAIM_STATE_INDETERMINATE"},
+    {"id": "PRESERVED-DOCS-ROUTE", "kind": "present", "preserved": true, "description": "Docs-only verification-gated route", "text": "`harness-verification-gated`"},
+    {"id": "PRESERVED-P011", "kind": "present", "preserved": true, "description": "P-011 carry-forward", "text": "Carry-forward commit"},
+    {"id": "PRESERVED-P018", "kind": "present", "preserved": true, "description": "P-018 copilot-review gate", "text": "gsd gate copilot-review"},
+    {"id": "PRESERVED-P020", "kind": "present", "preserved": true, "description": "P-020 compaction", "text": "P-020"},
+    {"id": "PRESERVED-P021", "kind": "present", "preserved": true, "description": "P-021 defer-capture procedure", "text": "P-021 Scope Classification and Defer-Capture Procedure"},
+    {"id": "PRESERVED-CONTEXT-OVERFLOW-HALT", "kind": "present", "preserved": true, "description": "Template keeps the context-overflow halt recording the checkpoint path as the resumption point (rule 2)", "template": "record the checkpoint path as the resumption point"},
+
+    {"id": "REMOVED-STEP2-RUN-ONCE", "kind": "absent", "description": "Run-once up-front Step 2 harness generation removed (template)", "template": "### Step 2: Harness Generation (P-002 / P-004)"},
+    {"id": "REMOVED-STEP2-UP-FRONT-SENTENCE", "kind": "absent", "description": "'runs once, up front — not in a loop' removed (template)", "template": "This step runs once, up front — not in a loop."},
+    {"id": "REMOVED-STEP2-PARTITION", "kind": "absent", "description": "Already-harnessed / needs-harness partition removed (template)", "template": "**Already harnessed**"},
+    {"id": "REMOVED-STEP3-PREFILTER", "kind": "absent", "description": "harness-ready prefilter of Step 3 removed (template)", "template": "List all tasks with `harness-ready` label and"},
+    {"id": "REMOVED-STEP3-ALL-HARNESSED", "kind": "absent", "description": "'Now that all tasks are harnessed' premise removed (template)", "template": "Now that all tasks are harnessed"},
+    {"id": "REMOVED-MIRROR-UPFRONT-PREPARATION", "kind": "absent", "description": "Mirror's whole-manifest up-front harness preparation before any claim removed", "mirror": "Before any task is claimed, run this once up front for the whole manifest"},
+    {"id": "REMOVED-SESSION-START-SCAN", "kind": "absent", "description": "Template session-start memory scan removed (rule 4)", "template": "Scan `{{DOCS_MEMORY}}/` for the most recent memory or checkpoint file"},
+    {"id": "REMOVED-SESSION-START-RESTORE", "kind": "absent", "description": "Template session-start memory restore removed (rules 1, 4)", "template": "If a relevant memory file exists, restore context"},
+    {"id": "REMOVED-RESUMPTION-PROTOCOL", "kind": "absent", "description": "Template '### Resumption Protocol' removed", "text": "### Resumption Protocol"},
+    {"id": "REMOVED-RESUMPTION-RESTORE", "kind": "absent", "description": "Template context-overflow memory restore sentence removed", "template": "restore context from that checkpoint and resume from the recorded next step rather than restarting the pipeline"},
+    {"id": "REMOVED-HARNESS-READY-QUEUE-SELECTION", "kind": "absent", "description": "Ready queue never selected by harness-ready label (template item 2 wording)", "template": "tasks with `harness-ready` label and `{{STATUS_QUEUED}}` status"},
+
+    {"id": "PRECLAIM-ORDER", "kind": "present", "description": "Per-task pre-claim step states the order T1 -> T2 -> T3 -> Claim", "text": "T1 -> T2 -> T3 -> Claim"},
+    {"id": "PRECLAIM-PER-TASK", "kind": "present", "description": "Pre-claim step runs for each task, before that task's Claim", "text": "per-task pre-claim step"},
+    {"id": "T1-RESOLVE-COMMAND", "kind": "present", "description": "T1 runs harness resolve with --json", "text": "harness resolve"},
+    {"id": "T1-RAW-BYTES-OWN-FILE", "kind": "present", "description": "T1 redirects stdout and stderr each as raw bytes to its own file", "text": "stdout and stderr each redirected as raw bytes to its own file"},
+    {"id": "T1-SCRATCH-PATH", "kind": "present", "description": "Capture files live under .proof-scratch/harness-resolve/", "text": ".proof-scratch/harness-resolve/"},
+    {"id": "T1-GIT-IGNORED", "kind": "present", "description": "Capture directory is Git-ignored", "text": "Git-ignored `.proof-scratch/harness-resolve/`"},
+    {"id": "T1-NATIVE-EXIT-STATUS", "kind": "present", "description": "Native exit status of the resolver is recorded", "text": "record the native exit status"},
+    {"id": "T1-VERDICT-COMMAND", "kind": "present", "description": "T1 hands the capture to gsd harness verdict with --shipment/--status/--stdout-file/--stderr-file", "text": "gsd harness verdict --shipment <id> --status <int> --stdout-file <path> --stderr-file <path>"},
+    {"id": "T1-ACCEPTED-LINE", "kind": "present", "description": "Verdict consumed only through the printed accepted line", "text": "accepted <state> <reason_code> <exit_code>"},
+    {"id": "T1-NOT-OBSERVED-LINE", "kind": "present", "description": "resolver-not-observed printed line", "text": "resolver-not-observed <sub-code>"},
+    {"id": "T1-PRINTED-LINE-ONLY", "kind": "present", "description": "Only the printed line is consumed", "text": "consume the verdict only through its printed line"},
+    {"id": "T1-EXITS-DISTINCT", "kind": "present", "description": "Verdict exits 0, 1 and 2 kept distinct", "text": "exits 0, 1 and 2 are kept distinct"},
+    {"id": "T1-CLEANUP", "kind": "present", "description": "Both capture files deleted afterward", "text": "delete both capture files"},
+    {"id": "T1-HALT-NO-T2-T3-CLAIM", "kind": "present", "description": "resolver-not-observed or any exit other than 0 halts the task with no T2, T3 or Claim", "text": "halts the task with no T2, T3 or Claim"},
+    {"id": "T1-HALT-ON-NONZERO", "kind": "present", "description": "Halt covers resolver-not-observed and any verdict exit other than 0", "text": "On `resolver-not-observed` or any exit other than 0"},
+    {"id": "T2-HARNESS-ARCHITECT", "kind": "present", "description": "T2 invokes harness-architect for the current task when it declares the surface", "text": "T2 invokes **harness-architect** for the current task when it declares the surface"},
+    {"id": "T3-RED-RECORD", "kind": "present", "description": "T3 requires the current task's valid RED record before Claim", "text": "T3 requires the current task's valid RED record before Claim"},
+    {"id": "SURFACE-NONE-SKIPS", "kind": "present", "description": "A harness-surface:none task skips T2 and T3", "text": "A `harness-surface:none` task skips T2 and T3"},
+    {"id": "NOT-QUEUED-DEPENDENT", "kind": "present", "description": "T1-T3 do not depend on a member being queued", "text": "T1 to T3 do not depend on a member being `queued`"},
+    {"id": "CLAIM-MOVES-ACTIVE", "kind": "present", "description": "backlogit 1.10 claim moves members to active", "text": "a backlogit 1.10 claim moves members to `active`"},
+
+    {"id": "RESTORE-RULE-1", "kind": "present", "description": "Restore contract rule 1: no memory, cursor, phase or next-action restore before the recovery machine's validate-and-resolve sequence", "text": "No docs-memory or `context-overflow` restore of context, cursor, phase or next-action intent occurs before the recovery state machine has enumerated, anomaly-checked, selected, owner-validated and operator-confirmed a checkpoint"},
+    {"id": "RESTORE-RULE-2", "kind": "present", "description": "Restore contract rule 2: context-overflow halt only records the checkpoint path as the resumption point", "text": "A `context-overflow` halt only records the checkpoint path as the resumption point and restores nothing"},
+    {"id": "RESTORE-RULE-3", "kind": "present", "description": "Restore contract rule 3: session start invokes the recovery state machine before shipment validation (E L6)", "text": "At session start run the recovery state machine below before shipment validation"},
+    {"id": "RESTORE-RULE-4", "kind": "present", "description": "Restore contract rule 4: no resume bypasses the recovery machine; docs memory is never a restore source", "text": "No resume from a docs-memory checkpoint bypasses the recovery state machine"}
+  ]
+}
