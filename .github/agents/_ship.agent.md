@@ -158,7 +158,7 @@ See `.github/instructions/graphtor-docs.instructions.md` for full search protoco
 ### Restore Contract
 
 1. No docs-memory or `context-overflow` restore of context, cursor, phase or next-action intent occurs before the recovery state machine has enumerated, anomaly-checked, selected, owner-validated and operator-confirmed a checkpoint. Recovery order is fixed: enumerate, anomaly check, unique selection, owner validation, confirmation, restore, prune, resume, then resolution.
-2. A `context-overflow` halt only records the checkpoint path as the resumption point and restores nothing. Before exiting on unfinished work, Ship also creates and retains a Ship-owned active CheckpointV1 (never only a docs-memory file) through the backlog tool's checkpoint operation, so the next session's recovery state machine can find it; that checkpoint is restored only through the recovery state machine.
+2. A `context-overflow` halt only records the checkpoint path as the resumption point and restores nothing. Before exiting on unfinished work, when the registry advertises checkpoint operations Ship also creates and retains a Ship-owned active CheckpointV1 (never only a docs-memory file) through the backlog tool's checkpoint operation, so the next session's recovery state machine can find it; when it does not, Ship ends with an explicit non-resuming operator handoff naming the unfinished work. A checkpoint is restored only through the recovery state machine.
 3. At session start run the recovery state machine below before shipment validation. The Crash-Resumption / Startup Recovery Protocol is that machine; it is never skipped or reordered.
 4. No resume from a docs-memory checkpoint bypasses the recovery state machine. A docs-memory file (`docs/memory/`) is never a restore source; only a checkpoint that passes the machine's owner validation and operator confirmation is restored.
 
@@ -418,7 +418,9 @@ before the Claim below. T1 to T3 do not depend on a member being `queued`: a bac
   `accepted <state> <reason_code> <exit_code>` (exit 0) or `resolver-not-observed <sub-code>`; the verdict command's
   exits 0, 1 and 2 are kept distinct and are never collapsed or inferred from the resolver's own output. After the
   verdict is read, delete both capture files. On `resolver-not-observed` or any exit other than 0, Ship halts the task
-  with no T2, T3 or Claim and reports the printed line. When the line is `accepted`, route on its `<state>` token:
+  with no T2, T3 or Claim and reports the printed line. An `UNRESOLVED` outcome such as `DECLARATION_MISSING` (a task
+  with no `harness-surface:*` declaration) is repaired by the operator or Stage assigning the declaration; Ship never
+  defaults a missing declaration to `none`. When the line is `accepted`, route on its `<state>` token:
   `UNRESOLVED` and `NO_HARNESS` halt the task with no T2, T3 or Claim (`NO_HARNESS` means a required harness skill is
   missing or stale and needs installation or tuning repair; a task needing no harness surface resolves as
   `HARNESS_READY` with `NO_SURFACES_REQUIRED`); only `HARNESS_READY` proceeds to T2 and T3 for a task that declares

@@ -98,6 +98,27 @@
       "events": [{"type": "memory_restore"}]
     },
     {
+      "id": "L4-memory_restore-after-full-recovery",
+      "expect": "reject",
+      "reason": "docs_memory_restore_forbidden",
+      "rule": "Restore Contract rule 4: a docs-memory file is never a restore source, even after a complete confirmed recovery",
+      "events": [
+        {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
+        {"type": "confirm"}, {"type": "restore"}, {"type": "prune"}, {"type": "resume"}, {"type": "resolve"},
+        {"type": "memory_restore"}
+      ]
+    },
+    {
+      "id": "L4-memory_restore-after-prune",
+      "expect": "reject",
+      "reason": "docs_memory_restore_forbidden",
+      "rule": "Restore Contract rule 4",
+      "events": [
+        {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
+        {"type": "confirm"}, {"type": "restore"}, {"type": "prune"}, {"type": "memory_restore"}
+      ]
+    },
+    {
       "id": "L4-next_action_restore-after-validation",
       "expect": "accept",
       "rule": "Restore Contract rule 1: next-step intent may be restored once a checkpoint is selected, owner-validated and confirmed",

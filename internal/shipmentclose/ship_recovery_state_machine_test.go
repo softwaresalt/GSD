@@ -92,6 +92,9 @@ func recoveryCheck(f recFixture, events []recEvent) string {
 			if last < stage["prune"] {
 				return "memory_restore_before_restore_and_prune"
 			}
+			if e.Type == "memory_restore" {
+				return "docs_memory_restore_forbidden"
+			}
 			continue
 		}
 		s := stage[e.Type]
