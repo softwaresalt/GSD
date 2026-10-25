@@ -4,29 +4,34 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/pypiprobe"
 )
 
-func main() {
-	pkg := flag.String("package", "gsd", "PyPI package name")
-	ver := flag.String("version", "", "Package version (if empty, read from --pyproject)")
-	pyproject := flag.String("pyproject", "pyproject.toml", "Path to pyproject.toml")
-	githubOutput := flag.String("github-output", os.Getenv("GITHUB_OUTPUT"), "Path to GITHUB_OUTPUT file")
-	emitJSON := flag.Bool("json", false, "Emit JSON verdict")
-	retries := flag.Int("retries", pypiprobe.DefaultMaxRetries, "Max retries")
-	timeoutSec := flag.Int("timeout", pypiprobe.DefaultTimeoutSeconds, "HTTP timeout in seconds")
-	flag.Parse()
+func run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("pypi-probe", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	pkg := fs.String("package", "gsd", "PyPI package name")
+	ver := fs.String("version", "", "Package version (if empty, read from --pyproject)")
+	pyproject := fs.String("pyproject", "pyproject.toml", "Path to pyproject.toml")
+	githubOutput := fs.String("github-output", os.Getenv("GITHUB_OUTPUT"), "Path to GITHUB_OUTPUT file")
+	emitJSON := fs.Bool("json", false, "Emit JSON verdict")
+	retries := fs.Int("retries", pypiprobe.DefaultMaxRetries, "Max retries")
+	timeoutSec := fs.Int("timeout", pypiprobe.DefaultTimeoutSeconds, "HTTP timeout in seconds")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
 
 	pkgName := *pkg
 	verStr := *ver
 	if verStr == "" {
 		extractedName, extractedVer, err := pypiprobe.ExtractPyprojectMetadata(*pyproject)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error reading pyproject metadata: %v\n", err)
-			os.Exit(2)
+			_, _ = fmt.Fprintf(stderr, "Error reading pyproject metadata: %v\n", err)
+			return 2
 		}
 		if pkgName == "" {
 			pkgName = extractedName
@@ -39,9 +44,13 @@ func main() {
 		_ = pypiprobe.WriteGitHubOutput(verdict, *githubOutput)
 	}
 	if *emitJSON {
-		fmt.Print(verdict.FormatJSON())
+		_, _ = fmt.Fprint(stdout, verdict.FormatJSON())
 	} else {
-		fmt.Println(verdict.Message)
+		_, _ = fmt.Fprintln(stdout, verdict.Message)
 	}
-	os.Exit(verdict.ExitCode)
+	return verdict.ExitCode
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }

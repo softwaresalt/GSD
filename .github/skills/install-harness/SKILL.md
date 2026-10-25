@@ -15,7 +15,7 @@ Invoke this skill after workspace-discovery has produced a profile, or let the A
 
 ## Inputs
 
-* `gsd_home`: (Required) Absolute path to the gsd installation (contains `templates/`, `schemas/`). Resolved by the invoking agent via: `GSD_HOME` env var → `gsd home` CLI → agent directory traversal → `~/.gsd/`.
+* `gsd_home`: (Required) Path to the gsd installation — either the two-file zip bundle (`gsd-assets.zip`, or a directory containing `gsd.exe`/`gsd` + `gsd-assets.zip`) or a source repository directory (containing `templates/` and `schemas/`). Resolved by the invoking agent via: `GSD_HOME` env var → `gsd home` CLI → `~/.gsd/gsd-assets.zip` → `~/.gsd/`.
 * `workspace_path`: (Required) Absolute path to the target workspace root. Must be a different directory from `gsd_home`.
 * `profile_path`: (Required) Path to workspace profile YAML (typically `{workspace_path}/.gsd/workspace-profile.yaml`).
 * `preset`: (Optional, default `standard`) One of `starter`, `standard`, or `full`. Presets define the default primitive set and capability-pack defaults.
@@ -36,17 +36,19 @@ Invoke this skill after workspace-discovery has produced a profile, or let the A
 
 #### Step 1.0: Validate gsd Home
 
-Verify the `gsd_home` path contains the expected structure:
+Verify the `gsd_home` bundle or directory contains the expected structure without unpacking `gsd-assets.zip`:
 
-* `{gsd_home}/templates/` — template files
-* `{gsd_home}/schemas/` — JSON schemas for validation
-* `{gsd_home}/templates/backlog/registries/` — pre-built backlog tool registries
+* When `gsd_home` is `gsd-assets.zip` (or a directory containing `gsd-assets.zip`), run `gsd bundle list --gsd-home {gsd_home}` and read entries directly via `gsd bundle read <entry-path> --gsd-home {gsd_home}` (for example `gsd bundle read templates/AGENTS.md.tmpl --gsd-home {gsd_home}`) — **never unpack `gsd-assets.zip` to disk**.
+* Verify that the bundle contains:
+  * `templates/` — template files
+  * `schemas/` — JSON schemas for validation
+  * `templates/backlog/registries/` — pre-built backlog tool registries
 
 If any are missing, halt and report the issue. The gsd installation may be corrupt or incomplete.
 
 Verify that `workspace_path` is NOT inside `gsd_home` and vice versa. If `workspace_path` equals `gsd_home` (same directory), do **not** halt immediately — flag for self-install evaluation and continue to load the workspace profile in Step 1.1 first. The self-install mode decision requires the profile and is evaluated in Step 1.1b.
 
-All template reads in subsequent phases use `{gsd_home}/templates/` as the base path. All artifact writes use `{workspace_path}` as the base path.
+All template reads in subsequent phases read from `templates/...` via `gsd bundle read <entry-path> --gsd-home {gsd_home}` (or direct file reads when `gsd_home` is an unpacked source checkout). All artifact writes use `{workspace_path}` as the base path.
 
 **First-install snapshot**: at install start, before Step 1.2 and therefore before Step 3.3 creates the manifest, record `first_install = not exists(.gsd/harness-manifest.yaml)` for the target workspace. Every later step (including the Step 1.2 fresh-install Ship seed) reads this snapshot and must never re-probe the manifest.
 
@@ -507,20 +509,6 @@ The anchor review route is always object-shaped (`model_provider`, `model_family
 
 Resolution order: (1) operator `.gsd/config.yaml` `ai_tools.copilot_cli.exe_path` → (2) schema default `copilot` (expects it on PATH).
 `exe_path` must be an executable path only. The generated scripts validate this at runtime.
-
-**Deploy-Harness Script Variables** (used only in `deploy-harness.ps1` / `deploy-harness.sh` generation, on `full` preset):
-
-| Template Variable | Source | Default | Description |
-|---|---|---|---|
-| `{{DEFAULT_PRESET}}` | Selected preset from Step 1.3 | `full` | Default `-Preset`/`--preset` baked into the generated deploy script |
-| `{{DEFAULT_REGISTER_ENV}}` | Operator AI environment recorded by workspace-discovery (`register`-phase default) | `copilot-cli` | Default `-Register`/`--register` environment (`vscode`\|`copilot-cli`\|`claude`\|`codex`\|`none`) |
-| `{{DEFAULT_INSTALL_METHOD}}` | Operator preference / profile | `pip` | Default `-InstallMethod`/`--install-method` (`pip`\|`clone`) |
-| `{{GSD_HOME_DEFAULT}}` | Conventional global-install fallback path | `$HOME/.gsd` | Fallback `gsd_home` used when `GSD_HOME` / `gsd home` do not resolve |
-| `{{PACK_REGISTRY_PATH}}` | Fixed path under `gsd_home` | `templates/packs/capability-pack-registry.yaml` | Registry file the deploy script reads to enumerate "all packs" |
-
-`{{PROJECT_NAME}}` (shared) also resolves in these scripts. The deploy scripts
-never resolve `{{VARIABLE}}` templates themselves — composition is handed off to
-the `auto-mergeinstall` agent.
 
 **Capability-Pack Variables** (derived from `capability_packs` and integration signals in the profile):
 
@@ -1397,23 +1385,6 @@ Also generate the workspace-local environment file:
    and `.env.local` already exists without a `GRAPHTOR_EMBED_MODEL_DIR` line, append
    the entry rather than overwriting the file.
 
-**Deploy-harness scripts (`full` preset, optional):** When the install preset is
-`full`, optionally generate the scripted install/deploy tool at
-`{workspace}/scripts/deploy-harness.ps1` and `{workspace}/scripts/deploy-harness.sh`
-from `{gsd_home}/templates/scripts/deploy-harness.ps1.tmpl` and
-`deploy-harness.sh.tmpl`. These deterministic scripts run preflight → bootstrap →
-register → scaffold → compose-handoff → verify: they bootstrap gsd,
-register the operator's AI environment, and scaffold `.gsd/config.yaml`
-with the preset's resolved capability packs (an omitted `--packs`/`-Packs` input
-resolves to the preset's `default_in_preset` members; explicit `all` selects every
-pack) from
-`{gsd_home}/templates/packs/capability-pack-registry.yaml`, then hand off
-template composition to the `auto-mergeinstall` agent (they never resolve
-`{{VARIABLE}}` templates). Resolve `{{DEFAULT_PRESET}}`, `{{DEFAULT_REGISTER_ENV}}`,
-`{{DEFAULT_INSTALL_METHOD}}`, `{{GSD_HOME_DEFAULT}}`, and
-`{{PACK_REGISTRY_PATH}}` per the Deploy-Harness Script Variables table. Set execute
-permission on the `.sh` after install: `chmod +x scripts/deploy-harness.sh`.
-
 ### Phase 3: Installation
 
 #### Step 3.1: Staging
@@ -1441,7 +1412,6 @@ Write generated artifacts to the target workspace. Use the following directory m
 | Skills | `{workspace}/.github/skills/{name}/SKILL.md` |
 | Scripts (when Primitive 5 or 6 selected) | `{workspace}/scripts/` — copy all `.ps1` and `.sh` files from `{gsd_home}/templates/skills/{skill-name}/scripts/` for each skill that includes scripts (file-lock, skill-search) |
 | Startup scripts | `{workspace}/start.ps1`, `{workspace}/start.sh` — generated from `{gsd_home}/templates/scripts/start.ps1.tmpl` and `start.sh.tmpl`; always installed at workspace root regardless of preset |
-| Deploy-harness scripts (`full` preset, optional) | `{workspace}/scripts/deploy-harness.ps1`, `{workspace}/scripts/deploy-harness.sh` — generated from `{gsd_home}/templates/scripts/deploy-harness.ps1.tmpl` and `deploy-harness.sh.tmpl`; enumerate packs from `{gsd_home}/templates/packs/capability-pack-registry.yaml`; set execute permission on `.sh`: `chmod +x scripts/deploy-harness.sh` |
 | Local environment file | `{workspace}/.env.local` — generated from `{gsd_home}/templates/scripts/.env.local.tmpl`; seeds `workspaceFolder={{WORKSPACE_ROOT}}`. Gitignored per-developer secrets file — **write only if it does not already exist**; never overwrite an existing `.env.local` |
 | Markdownlint config (when `tools.markdownlint` detected or operator opt-in) | `{workspace}/.markdownlint.json` — resolved from `{gsd_home}/templates/scripts/.markdownlint.json.tmpl` (no variables to resolve; copy as-is) |
 | Markdownlint pre-commit hooks (when markdownlint config installed) | `{workspace}/scripts/pre-commit-markdownlint.sh`, `{workspace}/scripts/pre-commit-markdownlint.ps1` — copied from `{gsd_home}/templates/scripts/pre-commit-markdownlint.sh.tmpl` and `pre-commit-markdownlint.ps1.tmpl`; set execute permission on `.sh` after copy: `chmod +x scripts/pre-commit-markdownlint.sh` |

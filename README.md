@@ -82,25 +82,16 @@ See [Capability Packs](docs/capability-packs.md) for the full overlay contract a
 
 ## Quick Start
 
-Install gsd globally, then compose a harness into your workspace. Full
-install instructions — the scripted one-command deploy and the manual
-pip/clone/plugin paths — live in the **[Installation](docs/installation.md)**
-guide.
+GSD ships as a **two-file package**: the compiled `gsd` executable (`gsd.exe` on Windows) and `gsd-assets.zip`. `gsd` reads templates, schemas, agents, and skills directly from `gsd-assets.zip` in memory without unpacking it. Full installation details live in the **[Installation](docs/installation.md)** guide.
 
 ```bash
-# Fastest manual install (pick one)
-python -m pip install gsd                         # Python CLI
-gsd setup-copilot-cli   # Copilot CLI: add marketplace
-gsd setup-copilot-cli            # Copilot CLI: install plugin
+# Bootstrap or update the global two-file package (~/.gsd/gsd + ~/.gsd/gsd-assets.zip)
+gsd update
 
-# Upgrade an existing Python CLI install
-python -m pip install --upgrade gsd
+# Or bootstrap, register your AI environment, and scaffold .gsd/config.yaml in one command:
+gsd install --bootstrap --preset full
 
-# Or use the scripted one-command deploy (bootstraps + registers + scaffolds)
-./scripts/deploy-harness.sh --bootstrap --preset full     # bash
-./scripts/deploy-harness.ps1 -Bootstrap -Preset full      # PowerShell
-
-# Compose a harness (from the target workspace)
+# Compose a harness (from the target workspace — reads directly from gsd-assets.zip without unpacking)
 /install-harness preset=standard
 
 # Run the full Stage -> Ship lifecycle through the Orchestrator

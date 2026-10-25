@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: The authoritative install path for gsd — scripted one-command deploy and manual pip/clone/plugin
+description: The authoritative install path for gsd — two-file executable + gsd-assets.zip package with native gsd install and gsd update
 doc_type: guide
 source: docs/installation.md
 supersedes:
@@ -11,210 +11,123 @@ supersedes:
 
 ## Overview
 
-gsd is installed **once to a global location** and invoked against target
-workspaces. The target workspace receives only the generated harness artifacts —
-never gsd engine files, templates, or schemas.
+gsd is installed **once to a global location** as a **two-file package** and invoked against target workspaces. The target workspace receives only the generated harness artifacts — never gsd engine files, templates, or schemas.
 
 ```text
 ┌──────────────────────────┐       ┌──────────────────────────┐
-│  gsd (global)    │       │  target workspace        │
-│  ~/.gsd/         │       │  ~/projects/my-app/      │
-│                          │──────▶│  AGENTS.md               │
-│  templates/ schemas/     │ reads │  .github/agents/ ...     │
-│  .github/agents/ skills/ │ tmpl, │  .backlog/  .gsd/│
+│  gsd (global two-file)   │       │  target workspace        │
+│  ~/.gsd/                 │       │  ~/projects/my-app/      │
+│    gsd (.exe)            │──────▶│  AGENTS.md               │
+│    gsd-assets.zip        │ reads │  .github/agents/ ...     │
+│  (read directly in-mem)  │ zip,  │  .backlog/  .gsd/        │
 └──────────────────────────┘ output└──────────────────────────┘
 ```
 
-There are two supported install paths:
+GSD installs and updates as a **simple two-file combination** — with no `.ps1` or `.sh` installer scripts required:
 
-* **Scripted (recommended)** — the `deploy-harness` script collapses the
-  install → register → configure → hand-off sequence into one idempotent command.
-* **Manual** — run the individual `pip`, `git clone`, or Copilot-plugin steps
-  yourself.
+1. `gsd` (`gsd.exe` on Windows) — the standalone compiled Go executable
+2. `gsd-assets.zip` — the single Zip archive containing all templates, schemas, agents, skills, instructions, policies, and scripts
 
-Both paths end at the same place: an agent installer (`/install-harness`) that
-composes the tailored harness. The scripts never resolve `{{VARIABLE}}` templates
-themselves — template composition and adversarial verification are always the
-AI agent's job.
+`gsd` reads templates, schemas, and assets **directly from `gsd-assets.zip` in memory** without unpacking the Zip file anywhere on disk (`gsd install`, `gsd update`, `gsd bundle list`, `gsd bundle read`, `gsd verify-workspace`, `gsd routing resolve`, `gsd setup-*`). To install or update GSD on any machine, simply place those two files (`gsd.exe` + `gsd-assets.zip`) into a directory on `PATH` (such as `~/.gsd/`) or run `gsd update`.
 
-## Scripted Install (Recommended)
+## One-Command Native Install (`gsd install`)
 
-gsd ships cross-platform deploy scripts and generates them into a target
-workspace on the `full` preset:
+Run `gsd install` directly from the `gsd` executable in any target workspace:
 
-* `scripts/deploy-harness.ps1` (PowerShell, Windows/macOS/Linux)
-* `scripts/deploy-harness.sh` (bash, macOS/Linux)
+```bash
+gsd install --bootstrap --preset full
+```
 
-To bootstrap from scratch, obtain the script from the gsd repository
-(`scripts/deploy-harness.ps1` / `scripts/deploy-harness.sh`) or from a workspace
-where a `full`-preset harness was already installed, place it at your workspace
-root, then run it from the workspace directory.
+### What `gsd install` does (six phases)
 
-### What the script does (six phases)
-
-The script runs a deterministic, single-pass sequence (no internal retry loop):
+`gsd install` executes a deterministic, single-pass sequence natively inside the Go binary:
 
 | Phase | Action | Safety |
 |---|---|---|
-| **preflight** | Verify prerequisites (`python`, `git`; optional `gh` and the target CLI). Fail closed on missing hard prerequisites. Also detects per-pack **presence and version** for `backlogit`/`engram`/`graphtor-docs` (`<tool> --version`; graphtor-docs also checks the workspace-local `.graphtor/bin/` path) — detection only, no install/upgrade. | Read-only |
-| **checklist** *(additive, non-D2)* | Pre-merge-install checklist: prints a REPORT-ONLY per-pack recommended action (`retain-present` / `needs-install (deferred)` / `unsupported-undetectable`) from the preflight detection results, plus an explicit reminder that runtime provisioning (when implemented) must occur **before** merge-install composition. Default is non-interactive (headless/CI-safe); pass `-Interactive`/`--interactive` to opt into check/uncheck prompts. Performs **no** install/upgrade/provisioning. | Read-only / report |
-| **bootstrap** | Locate or acquire `gsd_home` (the **global** install). | Out-of-cwd; gated behind explicit `-Bootstrap`/`--bootstrap` |
-| **register** | Register the AI environment (`setup-vscode`, `copilot plugin install`, `setup-claude`, `setup-codex`). | Per-environment config |
-| **scaffold** | Write `.gsd/config.yaml` with the preset and its resolved capability packs (an omitted `--packs` resolves to the preset's `default_in_preset` members; explicit `all` selects every registry pack). | cwd-only; backup-before-overwrite; never clobbers `.env.local` |
-| **compose** | **Handoff only** — prints the `/install-harness` command. No template resolution happens here. | cwd-only |
-| **verify** | Optional `gsd verify-workspace`. | cwd-only |
+| **preflight** | Verify prerequisites (`git`; optional `gh` and the target CLI). Fail closed on missing hard prerequisites. Also detects per-pack **presence and version** for `backlogit`/`engram`/`graphtor-docs` (`<tool> --version`; graphtor-docs also checks `.graphtor/bin/`). | Read-only |
+| **checklist** | Pre-merge-install checklist: prints a REPORT-ONLY per-pack recommended action (`retain-present` / `needs-install (deferred)` / `unsupported-undetectable`). Pass `--interactive` to opt into interactive prompts. | Read-only / report |
+| **bootstrap** | Locate `gsd-assets.zip` (`gsd_home`), or when `--bootstrap` is passed, install/copy the two-file package (`gsd` + `gsd-assets.zip`) into `~/.gsd/`. | Out-of-cwd; gated behind explicit `--bootstrap` |
+| **register** | Register the AI environment (`setup-vscode`, `setup-copilot-cli`, `setup-claude`, `setup-codex`) directly from `gsd-assets.zip`. | Per-environment config |
+| **scaffold** | Read `templates/packs/capability-pack-registry.yaml` directly from `gsd-assets.zip` in memory and write `.gsd/config.yaml` with the preset and its resolved capability packs. | cwd-only; backup-before-overwrite; never clobbers `.env.local` |
+| **compose** | **Handoff only** — prints `/install-harness preset=<preset>`. Template composition is performed by the AI agent reading directly from `gsd-assets.zip`. | cwd-only |
+| **verify** | Runs `gsd verify-workspace` directly against `gsd-assets.zip` when `.gsd/harness-manifest.yaml` is present. | cwd-only |
 
-The **scaffold** and **verify** phases write only inside the current workspace.
-The **bootstrap** phase installs a global tool outside the workspace **by design**
-and is therefore gated behind an explicit `-Bootstrap`/`--bootstrap` opt-in.
-For workspaces that enable JavaScript-based MCP tools, install Bun and ensure
-both `bun` and `bunx` are on `PATH`; native MCP servers such as backlogit,
-Engram, and graphtor-docs remain separate binary prerequisites. If a launcher is
-kept as bare `bunx` because `bunx --bun` compatibility was not verified, keep
-Node available too.
+### Flags (`gsd install`)
 
-**Capability-pack runtime provisioning order**: selected pack runtimes must be
-provisioned **before** merge-install composition. The scripted deploy path's
-`checklist` phase reports per-pack presence/version and a recommended action
-category, but it does **not** execute any install or upgrade — actual
-provisioning execution, plus every supply-chain/source/version-channel/
-OS-matrix/elevation/offline/model-provisioning/rollback/CI-parity design
-decision, remains explicitly **deferred to the operator**. See
-[`docs/decisions/2026-08-07-capability-pack-runtime-installer-deliberation.md`](decisions/2026-08-07-capability-pack-runtime-installer-deliberation.md)
-for the recorded open questions.
-
-### Flags
-
-The PowerShell and shell scripts mirror the same flags and semantics:
-
-| PowerShell | Shell | Default | Purpose |
-|---|---|---|---|
-| `-Preset` | `--preset` | `full` | Install shape: `starter`, `standard`, `full` |
-| `-Packs` | `--packs` | *(preset defaults)* | Omitted resolves to the preset's default packs; `all` selects every registry pack; or pass a comma-separated subset |
-| `-Register` | `--register` | `copilot-cli` | AI environment: `vscode`, `copilot-cli`, `claude`, `codex`, `none` |
-| `-InstallMethod` | `--install-method` | `pip` | Global install method for bootstrap: `pip`, `clone` |
-| `-Home` | `--home` | *(auto)* | Explicit `gsd_home` override |
-| `-Bootstrap` | `--bootstrap` | off | Opt in to the out-of-cwd **global** install |
-| `-Interactive` | `--interactive` | off | Opt in to interactive check/uncheck prompts in the pre-merge-install checklist phase (report only; never installs) |
-| `-DryRun` | `--dry-run` | off | Print the plan without mutating anything |
-| `-Force` | `--force` | off | Overwrite an existing `.gsd/config.yaml` (a timestamped backup is written first) |
+| Flag | Default | Purpose |
+|---|---|---|
+| `--workspace`, `-w` | `.` | Target workspace root |
+| `--preset` | `full` | Install shape: `starter`, `standard`, `full` |
+| `--packs` | *(preset defaults)* | Omitted resolves to the preset's default packs; `all` selects every registry pack; or pass a comma-separated subset |
+| `--register` | `copilot-cli` | AI environment: `vscode`, `copilot-cli`, `claude`, `codex`, `none` |
+| `--home`, `--gsd-home` | *(auto)* | Explicit `gsd-assets.zip` (or directory) override |
+| `--bootstrap` | off | Opt in to populating `~/.gsd/` with `gsd` + `gsd-assets.zip` |
+| `--interactive` | off | Opt in to interactive check/uncheck prompts in the pre-merge-install checklist phase |
+| `--dry-run` | off | Print the plan without mutating anything |
+| `--force` | off | Overwrite an existing `.gsd/config.yaml` (a timestamped backup is written first) |
+| `--json` | off | Emit structured JSON report |
 
 ### Examples
 
 Preview the full plan without changing anything:
 
-```powershell
-./scripts/deploy-harness.ps1 -DryRun
+```bash
+gsd install --dry-run
 ```
+
+First-time bootstrap and workspace scaffold:
 
 ```bash
-./scripts/deploy-harness.sh --dry-run
+gsd install --bootstrap --preset full --register copilot-cli
 ```
 
-First-time bootstrap (install the global tool, register Copilot CLI, scaffold a
-`full` harness config, then hand off to the agent installer):
+Exit codes: `0` success, `1` preflight, `2` bootstrap, `3` register, `4` scaffold, `5` verify.
 
-```powershell
-./scripts/deploy-harness.ps1 -Bootstrap -Preset full -Register copilot-cli -InstallMethod pip
-```
+## Installing or Updating the Two-File Package (`gsd update`)
+
+To install or update the global two-file package (`~/.gsd/gsd` + `~/.gsd/gsd-assets.zip`) and refresh your AI environment registration:
 
 ```bash
-./scripts/deploy-harness.sh --bootstrap --preset full --register copilot-cli --install-method pip
+# Update ~/.gsd/gsd and ~/.gsd/gsd-assets.zip and register Copilot CLI
+gsd update
+
+# Update from a local source checkout or zip bundle
+gsd update --source . --target-dir ~/.gsd
 ```
 
-The script is idempotent: an existing `gsd_home` is detected and reused,
-an existing `.gsd/config.yaml` is backed up before overwrite (and only
-replaced with `-Force`/`--force`), and an existing `.env.local` is never touched.
-
-After the script finishes, run the `/install-harness` command it prints to let
-the agent installer compose and verify the harness.
-
-Exit codes: `0` success, `1` preflight, `2` bootstrap, `3` register, `4` scaffold,
-`5` verify.
-
-## Manual Install
-
-### With pip (recommended)
+Or copy the two files (`gsd` / `gsd.exe` and `gsd-assets.zip`) directly into any directory on `PATH` and run:
 
 ```bash
-python -m pip install gsd
+gsd setup-copilot-cli   # or setup-vscode, setup-claude, setup-codex
 ```
-
-This installs `gsd` as a global CLI tool. Agents resolve the install path
-by running `gsd home`.
-
-If you previously installed from the Git URL or `uv tool`, switch once:
-
-```bash
-python -m pip uninstall gsd   # if installed from a pip Git URL
-uv tool uninstall gsd         # if installed with uv tool
-python -m pip install gsd
-```
-
-Use the Git URL only when you need an unreleased snapshot from the repository tip
-instead of the stable PyPI release. Update with
-`python -m pip install --upgrade gsd`.
-
-### With git clone (alternative)
-
-```bash
-git clone https://github.com/softwaresalt/GSD.git ~/.gsd
-```
-
-Update with `cd ~/.gsd && git pull`. Or use a custom location and set the
-environment variable:
-
-```bash
-git clone https://github.com/softwaresalt/GSD.git ~/tools/gsd
-export GSD_HOME=~/tools/gsd            # bash/zsh
-$env:GSD_HOME = "$HOME\tools\gsd"      # PowerShell
-```
-
-### With the Copilot CLI plugin
-
-For Copilot CLI users who do not need the Python CLI:
-
-```bash
-gsd setup-copilot-cli
-gsd setup-copilot-cli
-```
-
-The plugin path gives Copilot CLI users built-in versioning and update management
-with no Python dependency. The Python CLI is still needed for `setup-vscode`,
-`verify-workspace`, and registering with Claude Code or Codex.
 
 ## Verify the Installation
 
 ```bash
-gsd home      # prints the installation path
-gsd version   # prints the version
+gsd home          # prints the path to gsd-assets.zip (or source directory)
+gsd version       # prints the version
+gsd bundle list   # lists entries inside gsd-assets.zip without unpacking
 ```
 
-### How agents find gsd
+### How agents and CLI commands find `gsd-assets.zip`
 
 The `gsd_home` path is resolved in this order:
 
-1. `GSD_HOME` environment variable
-2. Output of `gsd home` (if on PATH)
-3. Directory traversal from the agent definition file
-4. `~/.gsd/` default
+1. `GSD_HOME` environment variable (pointing to `gsd-assets.zip` or its directory)
+2. `gsd-assets.zip` alongside the `gsd` (`gsd.exe`) executable
+3. Output of `gsd home` (if on `PATH`)
+4. `~/.gsd/gsd-assets.zip` (or `~/.gsd/`) default
 
 ## After Installing
 
-1. **Configure your workspace (optional)** — create `.gsd/config.yaml`
-   to persist preset, packs, and preferences. See
-   [Getting Started → Configure Your Workspace](getting-started.md#step-2-configure-your-workspace-optional).
-2. **Register your AI environment** — VS Code, Copilot CLI, Claude Code, Codex,
-   or Cursor. See [Environment Setup](environment-setup.md). The scripted path's
-   `register` phase performs this automatically.
-3. **Compose a harness** — run the agent installer against your workspace:
+1. **Configure your workspace (optional)** — `gsd install` scaffolds `.gsd/config.yaml` automatically, or you can customize it manually. See [Getting Started → Configure Your Workspace](getting-started.md#step-2-configure-your-workspace-optional).
+2. **Compose a harness** — run the agent installer against your workspace:
 
    ```text
    /install-harness preset=standard
    ```
 
-   See [Getting Started → Install a Harness](getting-started.md#step-3-install-a-harness-into-a-target-workspace)
-   for the full walkthrough, selective installation, and dry-run options.
+   See [Getting Started → Install a Harness](getting-started.md#step-3-install-a-harness-into-a-target-workspace) for the full walkthrough.
 
 ## Next Steps
 

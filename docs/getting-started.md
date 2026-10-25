@@ -28,18 +28,14 @@ gsd is installed once to a global location and invoked against target workspaces
 
 ## Step 1: Install gsd Globally
 
-Install mechanics — the scripted one-command deploy and the manual
-pip/clone/plugin paths — live in the authoritative
-**[Installation](installation.md)** guide. In short:
+GSD is distributed as a two-file package (`gsd` / `gsd.exe` + `gsd-assets.zip`) with native `gsd install` and `gsd update` commands — no `.ps1` or `.sh` installer scripts required. Full details live in the authoritative **[Installation](installation.md)** guide. In short:
 
 ```bash
-python -m pip install gsd   # global CLI; agents resolve it via `gsd home`
-python -m pip install --upgrade gsd   # upgrade an existing install
+gsd update                              # install or update ~/.gsd/gsd + ~/.gsd/gsd-assets.zip
+gsd install --bootstrap --preset full   # bootstrap, register environment, and scaffold .gsd/config.yaml
 ```
 
-Then verify with `gsd home` and `gsd version`. For the scripted
-deploy path, cross-platform script details, the `gsd_home` resolution
-order, and alternative install methods, see [Installation](installation.md).
+Then verify with `gsd home` and `gsd version`. See [Installation](installation.md) for all flags and `gsd_home` resolution order.
 
 ## Step 2: Configure Your Workspace (Optional)
 

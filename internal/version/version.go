@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/softwaresalt/GSD/internal/bundle"
 )
 
 // Version is the current release version of gsd.
@@ -17,16 +19,17 @@ var (
 	manifestVersionRe = regexp.MustCompile(`(?m)^gsd_version:\s*"([^"]+)"`)
 )
 
-// Home resolves the gsd home directory containing templates/, schemas/, etc.
+// Home resolves the gsd home location (either a path to gsd-assets.zip or a directory
+// containing templates/ and schemas/).
 func Home() string {
 	if env := os.Getenv("GSD_HOME"); env != "" {
-		return env
-	}
-	if _, file, _, ok := runtime.Caller(0); ok {
-		repoRoot := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
-		if isGSDHome(repoRoot) {
-			return repoRoot
+		if bundle.IsZipPath(env) {
+			return env
 		}
+		if z := bundle.ResolveArchiveInDir(env); z != "" {
+			return z
+		}
+		return env
 	}
 	if exe, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exe)
@@ -39,6 +42,18 @@ func Home() string {
 			if isGSDHome(candidate) {
 				return candidate
 			}
+			if z := bundle.ResolveArchiveInDir(candidate); z != "" {
+				return z
+			}
+		}
+	}
+	if _, file, _, ok := runtime.Caller(0); ok {
+		repoRoot := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+		if isGSDHome(repoRoot) {
+			return repoRoot
+		}
+		if z := bundle.ResolveArchiveInDir(repoRoot); z != "" {
+			return z
 		}
 	}
 	if cwd, err := os.Getwd(); err == nil {
@@ -47,11 +62,23 @@ func Home() string {
 			if isGSDHome(dir) {
 				return dir
 			}
+			if z := bundle.ResolveArchiveInDir(dir); z != "" {
+				return z
+			}
 			parent := filepath.Dir(dir)
 			if parent == dir {
 				break
 			}
 			dir = parent
+		}
+	}
+	if uh, err := os.UserHomeDir(); err == nil && uh != "" {
+		globalDir := filepath.Join(uh, ".gsd")
+		if z := bundle.ResolveArchiveInDir(globalDir); z != "" {
+			return z
+		}
+		if isGSDHome(globalDir) {
+			return globalDir
 		}
 	}
 	return "."

@@ -25,7 +25,7 @@ Invoke this skill periodically or when significant codebase changes occur:
 
 ## Inputs
 
-* `gsd_home`: (Required) Absolute path to the gsd installation (contains `templates/`, `schemas/`). Resolved by the invoking agent via: `GSD_HOME` env var → `gsd home` CLI → agent directory traversal → `~/.gsd/`.
+* `gsd_home`: (Required) Path to the gsd installation — either the two-file zip bundle (`gsd-assets.zip`, or a directory containing `gsd.exe`/`gsd` + `gsd-assets.zip`) or a source repository directory (containing `templates/` and `schemas/`). Resolved by the invoking agent via: `GSD_HOME` env var → `gsd home` CLI → `~/.gsd/gsd-assets.zip` → `~/.gsd/`.
 * `workspace_path`: (Required) Absolute path to the target workspace root.
 * `scope`: (Optional) Comma-separated list of tune targets: `instructions`, `agents`, `skills`, `policies`, `constitution`, `all`. Defaults to `all`.
 * `auto_apply`: (Optional, default false) When true, apply proposed changes without interactive review. `auto_apply` only covers file updates; it does not authorize committing or pushing those changes, especially not to the repository's default branch.
@@ -40,12 +40,12 @@ Invoke this skill periodically or when significant codebase changes occur:
 
 ### Phase 0: Validate gsd Home
 
-Verify the `gsd_home` path contains the expected structure:
+Verify the `gsd_home` bundle or directory contains the expected structure without unpacking `gsd-assets.zip`:
 
-* `{gsd_home}/templates/` — template files for artifact regeneration
-* `{gsd_home}/schemas/` — JSON schemas for validation
+* `templates/` — template files for artifact regeneration (read via `gsd bundle read templates/... --gsd-home {gsd_home}`)
+* `schemas/` — JSON schemas for validation (read via `gsd bundle read schemas/... --gsd-home {gsd_home}`)
 
-If any are missing, halt and report the issue. All template reads for regenerating artifacts use `{gsd_home}/templates/` as the base path.
+If any are missing, halt and report the issue. All template reads for regenerating artifacts read directly from `gsd-assets.zip` via `gsd bundle read` (or from `{gsd_home}/templates/` when operating against a source checkout).
 
 ### Phase 0c: Enforce Branch Safety for Tune Output
 

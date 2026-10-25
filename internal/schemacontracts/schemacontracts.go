@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/softwaresalt/GSD/internal/bundle"
 	"gopkg.in/yaml.v3"
 )
 
@@ -401,12 +402,57 @@ func lookupNested(data map[string]any, dottedPath string) (bool, any) {
 	return true, cur
 }
 
+func versionedSchemaRelPath(contract ContractSpec, version string) string {
+	return "schemas/" + contract.VersionedSchemaDir + "/" + version + ".schema.json"
+}
+
 func versionedSchemaPath(contract ContractSpec, gsdHome, version string) string {
 	return filepath.Join(gsdHome, "schemas", contract.VersionedSchemaDir, version+".schema.json")
 }
 
+// ResolveContractSchemaRelPath resolves the bundle-relative schema path (e.g. "schemas/versions/harness-config/1.2.0.schema.json").
+func ResolveContractSchemaRelPath(kind string, data map[string]any, b *bundle.Bundle) string {
+	contract := SchemaContracts[kind]
+	obs := observedSchemaVersion(data)
+	known := make(map[string]bool, len(contract.KnownVersions))
+	for _, v := range contract.KnownVersions {
+		known[v] = true
+	}
+	if obs != nil && *obs != "" && known[*obs] {
+		cand := versionedSchemaRelPath(contract, *obs)
+		if b == nil || b.Exists(cand) {
+			return cand
+		}
+	}
+	curCand := versionedSchemaRelPath(contract, contract.CurrentVersion)
+	if b == nil || b.Exists(curCand) {
+		return curCand
+	}
+	return "schemas/" + contract.SchemaFile
+}
+
+// ReadContractSchemaBytes reads the resolved contract schema JSON bytes from gsdHome (zip bundle or directory).
+func ReadContractSchemaBytes(kind, gsdHome string, data map[string]any) ([]byte, error) {
+	b, err := bundle.Open(gsdHome)
+	if err == nil {
+		defer func() { _ = b.Close() }()
+		rel := ResolveContractSchemaRelPath(kind, data, b)
+		return b.ReadFile(rel)
+	}
+	sp := ResolveContractSchemaPath(kind, gsdHome, data)
+	return os.ReadFile(sp)
+}
+
 // ResolveContractSchemaPath resolves the best schema path for an observed contract instance.
 func ResolveContractSchemaPath(kind, gsdHome string, data map[string]any) string {
+	if b, err := bundle.Open(gsdHome); err == nil {
+		defer func() { _ = b.Close() }()
+		rel := ResolveContractSchemaRelPath(kind, data, b)
+		if b.IsZip() {
+			return b.SourcePath() + "::" + rel
+		}
+		return filepath.Join(b.SourcePath(), filepath.FromSlash(rel))
+	}
 	contract := SchemaContracts[kind]
 	obs := observedSchemaVersion(data)
 	known := make(map[string]bool, len(contract.KnownVersions))

@@ -124,7 +124,7 @@ if ($enabledSidecars -contains "engram") {
     $engramCmd = Get-Command engram -ErrorAction SilentlyContinue
     if ($engramCmd) {
         try {
-            Write-Host "Synchronizing Engram index — Direct pre-warm before Copilot startup"
+            Write-Host "Synchronizing Engram index -- Direct pre-warm before Copilot startup"
             & $engramCmd.Source --format text sync --timeout 300 --direct
             if ($LASTEXITCODE -ne 0) {
                 throw "engram sync failed with exit code $LASTEXITCODE."
@@ -133,7 +133,7 @@ if ($enabledSidecars -contains "engram") {
             Write-Warning "engram direct pre-warm failed; retrying via daemon sync: $_"
             try {
                 & $engramCmd.Source --format text bind
-                Write-Host "Synchronizing Engram index — Daemon-backed pre-warm fallback"
+                Write-Host "Synchronizing Engram index -- Daemon-backed pre-warm fallback"
                 & $engramCmd.Source --format text sync --timeout 300
                 if ($LASTEXITCODE -ne 0) {
                     throw "engram sync failed with exit code $LASTEXITCODE."

@@ -6,6 +6,9 @@
 *.dylib
 *.test
 *.out
+gsd-assets.zip
+gsd.zip
+dist/
 coverage.*
 !coverage.go
 *.coverprofile

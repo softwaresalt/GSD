@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/backlogsuf"
+	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/frontmatter"
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/modelrouting"
@@ -202,14 +203,10 @@ func loadYAMLFile(path string) (map[string]any, error) {
 	return m, nil
 }
 
-func schemaErrors(schemaPath string, data map[string]any) []string {
-	raw, err := os.ReadFile(schemaPath)
-	if err != nil {
-		return []string{fmt.Sprintf("<root>: unable to read schema %s: %v", schemaPath, err)}
-	}
+func schemaErrorsFromBytes(raw []byte, label string, data map[string]any) []string {
 	var schema map[string]any
 	if err := json.Unmarshal(raw, &schema); err != nil {
-		return []string{fmt.Sprintf("<root>: invalid schema JSON %s: %v", schemaPath, err)}
+		return []string{fmt.Sprintf("<root>: invalid schema JSON %s: %v", label, err)}
 	}
 	vErrs := jsonschema.Validate(schema, data)
 	out := make([]string, len(vErrs))
@@ -886,32 +883,32 @@ func renderTemplate(source string, variables map[string]string) string {
 	return rendered
 }
 
-func resolveSourceTemplate(gsdHome, workspacePath string, artifact map[string]any) (string, string) {
+func resolveSourceTemplate(gsdHome, workspacePath string, artifact map[string]any) (string, string, string) {
 	tmpl := strings.TrimSpace(fmt.Sprintf("%v", artifact["template"]))
 	if artifact["template"] == nil || tmpl == "" {
-		return "", ""
+		return "", "", ""
 	}
 	artRel := fmt.Sprintf("%v", artifact["path"])
 	artName := filepath.Base(filepath.FromSlash(artRel))
 
 	if strings.HasPrefix(tmpl, "templates/") {
-		return filepath.Join(gsdHome, filepath.FromSlash(tmpl)), "template"
+		return filepath.Join(gsdHome, filepath.FromSlash(tmpl)), tmpl, "template"
 	}
 	for _, suf := range []string{".tmpl", ".yaml", ".json", ".md", ".ps1", ".sh"} {
 		if strings.HasSuffix(tmpl, suf) {
-			return filepath.Join(gsdHome, "templates", filepath.FromSlash(tmpl)), "template"
+			return filepath.Join(gsdHome, "templates", filepath.FromSlash(tmpl)), "templates/" + strings.ReplaceAll(tmpl, "\\", "/"), "template"
 		}
 	}
 	if tmpl == "concurrency pack script" {
-		return filepath.Join(gsdHome, "templates", "skills", "file-lock", "scripts", artName), "copy"
+		return filepath.Join(gsdHome, "templates", "skills", "file-lock", "scripts", artName), "templates/skills/file-lock/scripts/" + artName, "copy"
 	}
 	if tmpl == "skill-search pack script" {
-		return filepath.Join(gsdHome, "templates", "skills", "skill-search", "scripts", artName), "copy"
+		return filepath.Join(gsdHome, "templates", "skills", "skill-search", "scripts", artName), "templates/skills/skill-search/scripts/" + artName, "copy"
 	}
 	if workspaceSourceTemplates[tmpl] {
-		return filepath.Join(workspacePath, filepath.FromSlash(artRel)), "workspace"
+		return filepath.Join(workspacePath, filepath.FromSlash(artRel)), "", "workspace"
 	}
-	return "", ""
+	return "", "", ""
 }
 
 func findUnresolvedPlaceholders(path string) []map[string]any {
@@ -1364,8 +1361,14 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 				reportedSites[k] = true
 			}
 		}
-		sp := schemacontracts.ResolveContractSchemaPath(t.kind, homeAbs, t.data)
-		for _, se := range schemaErrors(sp, t.data) {
+		rawSchema, sErr := schemacontracts.ReadContractSchemaBytes(t.kind, homeAbs, t.data)
+		var sErrs []string
+		if sErr != nil {
+			sErrs = []string{fmt.Sprintf("<root>: unable to read schema for %s: %v", t.kind, sErr)}
+		} else {
+			sErrs = schemaErrorsFromBytes(rawSchema, t.kind, t.data)
+		}
+		for _, se := range sErrs {
 			cls, payload := schemacontracts.ClassifySchemaError(t.kind, t.path, t.data, se)
 			if cls == "warning" {
 				if sk := schemacontracts.RemovedPackSiteKey(payload); sk != "" {
@@ -1405,6 +1408,12 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	var overridesMap map[string]any
 	if configAuthoritative {
 		overridesMap, _ = config["overrides"].(map[string]any)
+	}
+
+	var homeBundle *bundle.Bundle
+	if b, bErr := bundle.Open(homeAbs); bErr == nil {
+		homeBundle = b
+		defer func() { _ = homeBundle.Close() }()
 	}
 
 	if arts, ok := manifest["artifacts"].([]any); ok {
@@ -1488,7 +1497,7 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 				}
 			}
 
-			srcPath, mode := resolveSourceTemplate(homeAbs, wsAbs, art)
+			srcPath, bundleRel, mode := resolveSourceTemplate(homeAbs, wsAbs, art)
 			if srcPath == "" || mode == "" {
 				skipped = append(skipped, map[string]any{
 					"path":     relPath,
@@ -1497,7 +1506,16 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 				})
 				continue
 			}
-			if _, err := os.Stat(srcPath); err != nil {
+			var srcBytes []byte
+			var srcReadErr error
+			if mode == "workspace" {
+				srcBytes, srcReadErr = os.ReadFile(srcPath)
+			} else if homeBundle != nil && bundleRel != "" {
+				srcBytes, srcReadErr = homeBundle.ReadFile(bundleRel)
+			} else {
+				srcBytes, srcReadErr = os.ReadFile(srcPath)
+			}
+			if srcReadErr != nil {
 				if mode == "workspace" {
 					skipped = append(skipped, map[string]any{
 						"path":     relPath,
@@ -1517,7 +1535,6 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 
 			stagePath := filepath.Join(stagingRoot, filepath.FromSlash(relPath))
 			_ = os.MkdirAll(filepath.Dir(stagePath), 0o755)
-			srcBytes, _ := os.ReadFile(srcPath)
 			srcContent := string(srcBytes)
 			var renderMode string
 			if strings.HasSuffix(srcPath, ".tmpl") || mode == "template" {

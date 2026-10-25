@@ -1,0 +1,241 @@
+package deploy
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/softwaresalt/GSD/internal/bundle"
+	"github.com/softwaresalt/GSD/internal/version"
+)
+
+func TestRunInstallFromZipBundle(t *testing.T) {
+	repoRoot := version.Home()
+	isolatedInstallDir := t.TempDir()
+	zipPath := filepath.Join(isolatedInstallDir, bundle.DefaultBundleFilename)
+	if _, err := bundle.BuildZip(repoRoot, zipPath); err != nil {
+		t.Fatalf("BuildZip failed: %v", err)
+	}
+
+	targetWs := t.TempDir()
+	var registeredTarget, registeredHome string
+	var out, errBuf bytes.Buffer
+
+	rep, code := RunInstall(InstallOptions{
+		Workspace: targetWs,
+		Preset:    "full",
+		Register:  "copilot-cli",
+		HomePath:  zipPath,
+		RegisterFn: func(reg, home string, _, _ io.Writer) int {
+			registeredTarget = reg
+			registeredHome = home
+			return 0
+		},
+	}, &out, &errBuf)
+	if code != ExitOK || rep == nil {
+		t.Fatalf("RunInstall failed: code=%d err=%s out=%s", code, errBuf.String(), out.String())
+	}
+	if registeredTarget != "copilot-cli" || registeredHome != zipPath {
+		t.Fatalf("expected RegisterFn called with copilot-cli and %s, got %s / %s", zipPath, registeredTarget, registeredHome)
+	}
+	if len(rep.SelectedPacks) != 8 {
+		t.Fatalf("expected 8 default packs for full preset, got %v", rep.SelectedPacks)
+	}
+
+	cfgBytes, err := os.ReadFile(filepath.Join(targetWs, ".gsd", "config.yaml"))
+	if err != nil {
+		t.Fatalf("expected .gsd/config.yaml written: %v", err)
+	}
+	cfgText := string(cfgBytes)
+	if !strings.Contains(cfgText, `schema_version: "1.3.0"`) || !strings.Contains(cfgText, "preset: full") || !strings.Contains(cfgText, "- backlogit") {
+		t.Fatalf("unexpected config.yaml content:\n%s", cfgText)
+	}
+
+	// Second run without --force should back up existing config.yaml and not overwrite
+	out.Reset()
+	errBuf.Reset()
+	_, code2 := RunInstall(InstallOptions{
+		Workspace: targetWs,
+		Preset:    "starter",
+		Register:  "none",
+		HomePath:  zipPath,
+	}, &out, &errBuf)
+	if code2 != ExitOK {
+		t.Fatalf("second RunInstall failed: code=%d err=%s", code2, errBuf.String())
+	}
+	cfgBytesAfter, _ := os.ReadFile(filepath.Join(targetWs, ".gsd", "config.yaml"))
+	if !strings.Contains(string(cfgBytesAfter), "preset: full") {
+		t.Fatalf("expected config.yaml preserved without --force, got:\n%s", string(cfgBytesAfter))
+	}
+
+	// Unknown pack should fail closed with ExitScaffold (4)
+	out.Reset()
+	errBuf.Reset()
+	_, codeBad := RunInstall(InstallOptions{
+		Workspace: targetWs,
+		Preset:    "standard",
+		Packs:     "nonexistent-pack-xyz",
+		Register:  "none",
+		HomePath:  zipPath,
+	}, &out, &errBuf)
+	if codeBad != ExitScaffold {
+		t.Fatalf("expected ExitScaffold (%d) on unknown pack, got %d", ExitScaffold, codeBad)
+	}
+}
+
+func TestRunUpdateProducesTwoFileInstall(t *testing.T) {
+	repoRoot := version.Home()
+	targetDir := t.TempDir()
+	var out, errBuf bytes.Buffer
+
+	rep, code := RunUpdate(UpdateOptions{
+		TargetDir: targetDir,
+		SourceDir: repoRoot,
+		Register:  "none",
+	}, &out, &errBuf)
+	if code != 0 || rep == nil {
+		t.Fatalf("RunUpdate failed: code=%d err=%s", code, errBuf.String())
+	}
+	if _, err := os.Stat(rep.BinaryPath); err != nil {
+		t.Fatalf("expected binary installed at %s: %v", rep.BinaryPath, err)
+	}
+	if _, err := os.Stat(rep.BundlePath); err != nil {
+		t.Fatalf("expected zip bundle installed at %s: %v", rep.BundlePath, err)
+	}
+}
+
+func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
+	ws := t.TempDir()
+	envLocal := filepath.Join(ws, ".env.local")
+	_ = os.WriteFile(envLocal, []byte("# comment\nGSD_TEST_ENV_ONE=\"quoted_val\"\nGSD_TEST_ENV_TWO='single_quoted'\n"), 0o644)
+	_ = os.Unsetenv("GSD_TEST_ENV_ONE")
+	_ = os.Unsetenv("GSD_TEST_ENV_TWO")
+	t.Cleanup(func() {
+		_ = os.Unsetenv("GSD_TEST_ENV_ONE")
+		_ = os.Unsetenv("GSD_TEST_ENV_TWO")
+	})
+
+	LoadEnvLocal(ws)
+	if os.Getenv("GSD_TEST_ENV_ONE") != "quoted_val" || os.Getenv("GSD_TEST_ENV_TWO") != "single_quoted" {
+		t.Fatalf("unexpected env values: %q / %q", os.Getenv("GSD_TEST_ENV_ONE"), os.Getenv("GSD_TEST_ENV_TWO"))
+	}
+
+	repoRoot := version.Home()
+	var out, errBuf bytes.Buffer
+
+	// Invalid preset and invalid register fail preflight
+	if _, code := RunInstall(InstallOptions{Workspace: ws, Preset: "invalid"}, &out, &errBuf); code != ExitPreflight {
+		t.Fatalf("expected ExitPreflight for invalid preset, got %d", code)
+	}
+	if _, code := RunInstall(InstallOptions{Workspace: ws, Preset: "starter", Register: "invalid"}, &out, &errBuf); code != ExitPreflight {
+		t.Fatalf("expected ExitPreflight for invalid register, got %d", code)
+	}
+
+	// Interactive mode with --packs all and --force overwrite
+	out.Reset()
+	errBuf.Reset()
+	rep, code := RunInstall(InstallOptions{
+		Workspace:   ws,
+		Preset:      "standard",
+		Packs:       "all",
+		Register:    "none",
+		HomePath:    repoRoot,
+		Interactive: true,
+		Force:       true,
+		Stdin:       strings.NewReader("y\nn\ny\n"),
+	}, &out, &errBuf)
+	if code != ExitOK || rep == nil || len(rep.SelectedPacks) < 8 {
+		t.Fatalf("expected --packs all to select >=8 packs, got code=%d rep=%+v", code, rep)
+	}
+
+	// Explicit packs with retired agent-intercom skipped
+	out.Reset()
+	errBuf.Reset()
+	rep2, code2 := RunInstall(InstallOptions{
+		Workspace: ws,
+		Preset:    "standard",
+		Packs:     "backlogit,agent-intercom",
+		Register:  "none",
+		HomePath:  repoRoot,
+		Force:     true,
+	}, &out, &errBuf)
+	if code2 != ExitOK || len(rep2.SelectedPacks) != 1 || rep2.SelectedPacks[0] != "backlogit" {
+		t.Fatalf("expected retired pack skipped leaving [backlogit], got code=%d packs=%v", code2, rep2.SelectedPacks)
+	}
+
+	// DryRun mode does not mutate a fresh workspace
+	dryWs := t.TempDir()
+	out.Reset()
+	errBuf.Reset()
+	repDry, codeDry := RunInstall(InstallOptions{
+		Workspace: dryWs,
+		Preset:    "starter",
+		Register:  "copilot-cli",
+		HomePath:  repoRoot,
+		DryRun:    true,
+	}, &out, &errBuf)
+	if codeDry != ExitOK || repDry == nil || !repDry.DryRun {
+		t.Fatalf("expected DryRun success, got code=%d", codeDry)
+	}
+	if _, err := os.Stat(filepath.Join(dryWs, ".gsd", "config.yaml")); err == nil {
+		t.Fatalf("expected no config.yaml written in DryRun")
+	}
+}
+
+func TestRunUpdateFromReleaseServerAndDryRun(t *testing.T) {
+	repoRoot := version.Home()
+	zipDir := t.TempDir()
+	zipPath := filepath.Join(zipDir, bundle.DefaultBundleFilename)
+	if _, err := bundle.BuildZip(repoRoot, zipPath); err != nil {
+		t.Fatalf("BuildZip failed: %v", err)
+	}
+	zipBytes, _ := os.ReadFile(zipPath)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, bundle.DefaultBundleFilename) {
+			_, _ = w.Write(zipBytes)
+			return
+		}
+		_, _ = w.Write([]byte("fake-binary-bytes"))
+	}))
+	defer srv.Close()
+
+	targetDir := t.TempDir()
+	var out, errBuf bytes.Buffer
+
+	// DryRun update
+	repDry, codeDry := RunUpdate(UpdateOptions{
+		TargetDir:  targetDir,
+		ReleaseURL: srv.URL,
+		Register:   "none",
+		DryRun:     true,
+	}, &out, &errBuf)
+	if codeDry != 0 || repDry == nil || !repDry.DryRun {
+		t.Fatalf("expected DryRun update to succeed, got code=%d", codeDry)
+	}
+
+	// Live HTTP release download update
+	out.Reset()
+	errBuf.Reset()
+	var regCalled bool
+	rep, code := RunUpdate(UpdateOptions{
+		TargetDir:  targetDir,
+		ReleaseURL: srv.URL,
+		Register:   "copilot-cli",
+		RegisterFn: func(reg, home string, _, _ io.Writer) int {
+			regCalled = true
+			return 0
+		},
+	}, &out, &errBuf)
+	if code != 0 || rep == nil || !regCalled {
+		t.Fatalf("expected live release update to succeed and register, got code=%d err=%s", code, errBuf.String())
+	}
+	if _, err := os.Stat(rep.BundlePath); err != nil {
+		t.Fatalf("expected downloaded bundle at %s: %v", rep.BundlePath, err)
+	}
+}

@@ -19,21 +19,21 @@ $script:Failed = $false
 Write-Host "[Build] go build ./..."
 go build ./...
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "go build failed — push blocked (P-019)."
+    Write-Error "go build failed -- push blocked (P-019)."
     $script:Failed = $true
 }
 
 Write-Host "[Vet] go vet ./..."
 go vet ./...
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "go vet failed — push blocked (P-019)."
+    Write-Error "go vet failed -- push blocked (P-019)."
     $script:Failed = $true
 }
 
 Write-Host "[Test] go test ./..."
 go test ./...
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "go test suite failed — push blocked (P-019)."
+    Write-Error "go test suite failed -- push blocked (P-019)."
     $script:Failed = $true
 }
 
@@ -41,11 +41,11 @@ if (Get-Command markdownlint -ErrorAction SilentlyContinue) {
     Write-Host "[Docs] markdownlint '**/*.md'"
     markdownlint "**/*.md"
     if ($LASTEXITCODE -ne 0) {
-        Write-Error "markdownlint failed (P-008) — push blocked."
+        Write-Error "markdownlint failed (P-008) -- push blocked."
         $script:Failed = $true
     }
 } else {
-    Write-Warning "markdownlint not found — skipping Markdown lint gate."
+    Write-Warning "markdownlint not found -- skipping Markdown lint gate."
     Write-Warning "Install with: npm install -g markdownlint-cli"
 }
 

@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -64,5 +66,149 @@ func TestStripJSONC(t *testing.T) {
 	}
 	if parsed["url"] != "https://example.com//not-a-comment" {
 		t.Fatalf("unexpected url: %v", parsed["url"])
+	}
+}
+
+func TestTwoFileZipBundleEndToEnd(t *testing.T) {
+	repoRoot := version.Home()
+	isolatedInstallDir := t.TempDir()
+	zipPath := filepath.Join(isolatedInstallDir, "gsd-assets.zip")
+
+	// 1. Build gsd-assets.zip via `gsd bundle build`
+	var out, errBuf bytes.Buffer
+	rc := Run([]string{"bundle", "build", "--source", repoRoot, "--output", zipPath, "--json"}, &out, &errBuf)
+	if rc != 0 {
+		t.Fatalf("bundle build failed: rc=%d err=%s", rc, errBuf.String())
+	}
+
+	// Ensure isolatedInstallDir contains ONLY gsd-assets.zip (no templates/ or schemas/ unpacked)
+	entries, err := os.ReadDir(isolatedInstallDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "gsd-assets.zip" {
+		t.Fatalf("expected only gsd-assets.zip in isolated dir, got %v", entries)
+	}
+
+	// 2. Test `gsd bundle list` directly against gsd-assets.zip
+	out.Reset()
+	errBuf.Reset()
+	rc = Run([]string{"bundle", "list", "--prefix", "schemas", "--gsd-home", zipPath, "--json"}, &out, &errBuf)
+	if rc != 0 {
+		t.Fatalf("bundle list failed: rc=%d err=%s", rc, errBuf.String())
+	}
+	var listDoc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &listDoc); err != nil {
+		t.Fatalf("bundle list invalid JSON: %v", err)
+	}
+	if listDoc["is_zip"] != true {
+		t.Fatalf("expected is_zip=true, got %+v", listDoc)
+	}
+
+	// 3. Test `gsd bundle read` directly against gsd-assets.zip
+	out.Reset()
+	errBuf.Reset()
+	rc = Run([]string{"bundle", "read", "templates/packs/capability-pack-registry.yaml", "--gsd-home", zipPath}, &out, &errBuf)
+	if rc != 0 || !strings.Contains(out.String(), "backlogit") {
+		t.Fatalf("bundle read failed: rc=%d err=%s out=%s", rc, errBuf.String(), out.String())
+	}
+
+	// 4. Test `gsd verify-workspace` using ONLY the isolated directory (with gsd-assets.zip, zero unpacked files)
+	out.Reset()
+	errBuf.Reset()
+	rc = Run([]string{"verify-workspace", "--workspace", repoRoot, "--gsd-home", isolatedInstallDir, "--json"}, &out, &errBuf)
+	if rc != 0 {
+		t.Fatalf("verify-workspace from zip bundle failed: rc=%d err=%s out=%s", rc, errBuf.String(), out.String())
+	}
+	var verifyDoc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &verifyDoc); err != nil {
+		t.Fatalf("verify-workspace invalid JSON: %v", err)
+	}
+	blockers, _ := verifyDoc["blockers"].([]any)
+	rendered, _ := verifyDoc["rendered"].([]any)
+	if len(blockers) != 0 || len(rendered) < 50 {
+		t.Fatalf("expected 0 blockers and >=50 rendered templates from zip bundle, got blockers=%d rendered=%d", len(blockers), len(rendered))
+	}
+
+	// 5. Test `gsd setup-copilot-cli` and `gsd routing resolve` with GSD_HOME pointing to gsd-assets.zip
+	copilotDir := t.TempDir()
+	t.Setenv("GSD_HOME", zipPath)
+	t.Setenv("COPILOT_HOME", copilotDir)
+
+	out.Reset()
+	errBuf.Reset()
+	rc = Run([]string{"setup-copilot-cli"}, &out, &errBuf)
+	if rc != 0 {
+		t.Fatalf("setup-copilot-cli from zip bundle failed: rc=%d err=%s", rc, errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(copilotDir, "agents", "auto-mergeinstall.agent.md")); err != nil {
+		t.Fatalf("expected auto-mergeinstall.agent.md copied from zip bundle: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(copilotDir, "skills", "install-harness", "SKILL.md")); err != nil {
+		t.Fatalf("expected install-harness/SKILL.md copied from zip bundle: %v", err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	rc = Run([]string{"routing", "resolve", "--workspace", repoRoot, "--site", "stage", "--json"}, &out, &errBuf)
+	if rc != 0 {
+		t.Fatalf("routing resolve with zip GSD_HOME failed: rc=%d out=%s err=%s", rc, out.String(), errBuf.String())
+	}
+
+	// 6. Test native `gsd install` against a fresh workspace using only gsd-assets.zip
+	freshWs := t.TempDir()
+	out.Reset()
+	errBuf.Reset()
+	rc = Run([]string{"install", "--workspace", freshWs, "--preset", "full", "--register", "copilot-cli", "--home", zipPath, "--json"}, &out, &errBuf)
+	if rc != 0 {
+		t.Fatalf("gsd install from zip bundle failed: rc=%d out=%s err=%s", rc, out.String(), errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(freshWs, ".gsd", "config.yaml")); err != nil {
+		t.Fatalf("expected .gsd/config.yaml created by gsd install: %v", err)
+	}
+
+	// 7. Test `gsd bundle extract-file`, `gsd update --dry-run --json`, `gsd setup-claude`, `gsd setup-codex`, and subcommand help
+	extractedFile := filepath.Join(t.TempDir(), "AGENTS.md")
+	out.Reset()
+	errBuf.Reset()
+	if rc := Run([]string{"bundle", "extract-file", "AGENTS.md", "--output", extractedFile, "--gsd-home", zipPath}, &out, &errBuf); rc != 0 {
+		t.Fatalf("bundle extract-file failed: rc=%d err=%s", rc, errBuf.String())
+	}
+	if _, err := os.Stat(extractedFile); err != nil {
+		t.Fatalf("expected extracted AGENTS.md: %v", err)
+	}
+
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	out.Reset()
+	errBuf.Reset()
+	if rc := Run([]string{"setup-claude"}, &out, &errBuf); rc != 0 {
+		t.Fatalf("setup-claude failed: rc=%d", rc)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if rc := Run([]string{"setup-codex"}, &out, &errBuf); rc != 0 {
+		t.Fatalf("setup-codex failed: rc=%d", rc)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if rc := Run([]string{"update", "--dry-run", "--json"}, &out, &errBuf); rc != 0 {
+		t.Fatalf("update --dry-run --json failed: rc=%d err=%s", rc, errBuf.String())
+	}
+
+	for _, helpArgs := range [][]string{
+		{"install", "--help"},
+		{"update", "--help"},
+		{"bundle", "--help"},
+		{"gate", "--help"},
+		{"shipment", "--help"},
+		{"telemetry", "--help"},
+		{"harness", "--help"},
+		{"routing", "--help"},
+		{"eval", "--help"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if rc := Run(helpArgs, &out, &errBuf); rc != 0 || out.Len() == 0 {
+			t.Fatalf("help for %v failed: rc=%d", helpArgs, rc)
+		}
 	}
 }

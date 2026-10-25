@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/softwaresalt/GSD/internal/bundle"
+	"github.com/softwaresalt/GSD/internal/deploy"
 	"github.com/softwaresalt/GSD/internal/detectors"
 	"github.com/softwaresalt/GSD/internal/detectors/art"
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
@@ -35,6 +37,8 @@ const Usage = `gsd — agent harness framework
 Usage:
   gsd home              Print the gsd installation path
   gsd version           Print the installed version
+  gsd install           Bootstrap, register, scaffold .gsd/config.yaml, and verify a workspace
+  gsd update            Install or update the two-file (gsd + gsd-assets.zip) global package
   gsd verify-workspace  Deterministically verify an installed workspace harness
   gsd gate check        Run deterministic validation gates on modified files
   gsd gate size         Estimate a task's T-shirt size and write it back
@@ -48,6 +52,7 @@ Usage:
   gsd harness resolve   Resolve a shipment's harness surfaces to one JSON document
   gsd harness docs-only-check  Fail-closed baseline/completion check for the docs-only task route
   gsd routing resolve   Resolve a site's model route (read-only, fail-closed) to one JSON document
+  gsd bundle            Build or read directly from the gsd-assets.zip content bundle
   gsd eval              Headless evaluation (frozen-state runner + reviewer matrix)
   gsd setup-vscode      Write agent discovery entries to VS Code user settings
   gsd setup-copilot-cli Copy agents and skills into the Copilot CLI global config dir
@@ -95,6 +100,33 @@ Usage:
   gsd eval review --base <ref> [--head <ref>] [--workspace <path>] [--json]
 `
 
+// BundleUsage is the `gsd bundle` usage text.
+const BundleUsage = `gsd bundle — build or read directly from the gsd-assets.zip content archive without unpacking
+
+Usage:
+  gsd bundle build [--source <dir>] [--output <zip-path>] [--json]
+  gsd bundle list [--prefix <prefix>] [--gsd-home <path>] [--json]
+  gsd bundle read <entry-path> [--gsd-home <path>]
+  gsd bundle extract-file <entry-path> --output <dest-path> [--gsd-home <path>]
+`
+
+// InstallUsage is the `gsd install` (alias `gsd deploy`) usage text.
+const InstallUsage = `gsd install — native workspace bootstrap, registration, config scaffolding, and verification
+
+Usage:
+  gsd install [--workspace <path>] [--preset starter|standard|full] [--packs all|a,b]
+              [--register vscode|copilot-cli|claude|codex|none] [--home <path>]
+              [--bootstrap] [--interactive] [--dry-run] [--force] [--json]
+`
+
+// UpdateUsage is the `gsd update` usage text.
+const UpdateUsage = `gsd update — install or update the two-file (gsd + gsd-assets.zip) package
+
+Usage:
+  gsd update [--target-dir <dir>] [--source <dir-or-zip>] [--release-url <base-url>]
+             [--register vscode|copilot-cli|claude|codex|none] [--dry-run] [--json]
+`
+
 func write(w io.Writer, a ...any) {
 	_, _ = fmt.Fprint(w, a...)
 }
@@ -122,6 +154,10 @@ func Run(argv []string, stdout, stderr io.Writer) int {
 	case "version":
 		writeln(stdout, version.Version)
 		return 0
+	case "install", "deploy":
+		return runInstall(rest, stdout, stderr)
+	case "update", "self-update":
+		return runUpdate(rest, stdout, stderr)
 	case "verify-workspace":
 		return runVerifyWorkspace(rest, stdout, stderr)
 	case "gate":
@@ -134,6 +170,8 @@ func Run(argv []string, stdout, stderr io.Writer) int {
 		return runHarness(rest, stdout, stderr)
 	case "routing":
 		return runRouting(rest, stdout, stderr)
+	case "bundle":
+		return runBundle(rest, stdout, stderr)
 	case "eval":
 		return runEval(rest, stdout, stderr)
 	case "setup-vscode":
@@ -1808,8 +1846,7 @@ func loadRoutingConfig(workspace string) (map[string]any, []string) {
 		return nil, []string{fmt.Sprintf("CONFIG_UNPARSEABLE: %s", *guard.ParseError)}
 	}
 	home := version.Home()
-	sp := schemacontracts.ResolveContractSchemaPath("config", home, data)
-	rawSchema, err := os.ReadFile(sp)
+	rawSchema, err := schemacontracts.ReadContractSchemaBytes("config", home, data)
 	if err != nil {
 		return nil, []string{"CONFIG_SCHEMA_UNAVAILABLE: OSError"}
 	}
@@ -2204,45 +2241,466 @@ func reportCopy(stdout io.Writer, label string, added, updated []string) {
 	writeln(stdout)
 }
 
-func runSetupCopilotCLI(stdout, stderr io.Writer) int {
-	home := version.Home()
+func copyFromBundleOrTree(home, bundlePrefix, dstDir, matchName string) ([]string, []string) {
+	if b, err := bundle.Open(home); err == nil {
+		defer func() { _ = b.Close() }()
+		entries, lErr := b.List(bundlePrefix)
+		if lErr == nil && len(entries) > 0 {
+			var added, updated []string
+			p := strings.Trim(strings.ReplaceAll(bundlePrefix, "\\", "/"), "/") + "/"
+			for _, relEntry := range entries {
+				baseName := filepath.Base(filepath.FromSlash(relEntry))
+				matched, _ := filepath.Match(matchName, baseName)
+				if !matched {
+					continue
+				}
+				rel := strings.TrimPrefix(relEntry, p)
+				relOS := filepath.FromSlash(rel)
+				dstFile := filepath.Join(dstDir, relOS)
+				_ = os.MkdirAll(filepath.Dir(dstFile), 0o755)
+				_, statErr := os.Stat(dstFile)
+				existed := statErr == nil
+				raw, rErr := b.ReadFile(relEntry)
+				if rErr == nil {
+					_ = os.WriteFile(dstFile, raw, 0o644)
+					if existed {
+						updated = append(updated, "  "+relOS)
+					} else {
+						added = append(added, "  "+relOS)
+					}
+				}
+			}
+			return added, updated
+		}
+	}
+	return copyTree(filepath.Join(home, filepath.FromSlash(bundlePrefix)), dstDir, matchName)
+}
+
+func runSetupCopilotCLIWithHome(home string, stdout, _ io.Writer) int {
+	if home == "" {
+		home = version.Home()
+	}
 	cfgDir := os.Getenv("COPILOT_HOME")
 	if cfgDir == "" {
 		uh, _ := os.UserHomeDir()
 		cfgDir = filepath.Join(uh, ".copilot")
 	}
 	writef(stdout, "Copilot CLI config dir: %s\n\n", cfgDir)
-	a, u := copyTree(filepath.Join(home, ".github", "agents"), filepath.Join(cfgDir, "agents"), "*.md")
+	a, u := copyFromBundleOrTree(home, ".github/agents", filepath.Join(cfgDir, "agents"), "*.md")
 	reportCopy(stdout, "Agents", a, u)
-	a, u = copyTree(filepath.Join(home, ".github", "skills"), filepath.Join(cfgDir, "skills"), "SKILL.md")
+	a, u = copyFromBundleOrTree(home, ".github/skills", filepath.Join(cfgDir, "skills"), "SKILL.md")
 	reportCopy(stdout, "Skills", a, u)
 	return 0
 }
 
-func runSetupClaude(stdout, stderr io.Writer) int {
-	home := version.Home()
+func runSetupCopilotCLI(stdout, stderr io.Writer) int {
+	return runSetupCopilotCLIWithHome(version.Home(), stdout, stderr)
+}
+
+func runSetupClaudeWithHome(home string, stdout, _ io.Writer) int {
+	if home == "" {
+		home = version.Home()
+	}
 	cfgDir := os.Getenv("CLAUDE_CONFIG_DIR")
 	if cfgDir == "" {
 		uh, _ := os.UserHomeDir()
 		cfgDir = filepath.Join(uh, ".claude")
 	}
 	writef(stdout, "Claude Code config dir: %s\n\n", cfgDir)
-	a, u := copyTree(filepath.Join(home, ".github", "agents"), filepath.Join(cfgDir, "agents"), "*.md")
+	a, u := copyFromBundleOrTree(home, ".github/agents", filepath.Join(cfgDir, "agents"), "*.md")
 	reportCopy(stdout, "Agents", a, u)
-	a, u = copyTree(filepath.Join(home, ".github", "skills"), filepath.Join(cfgDir, "skills"), "SKILL.md")
+	a, u = copyFromBundleOrTree(home, ".github/skills", filepath.Join(cfgDir, "skills"), "SKILL.md")
 	reportCopy(stdout, "Skills", a, u)
 	return 0
 }
 
-func runSetupCodex(stdout, stderr io.Writer) int {
-	home := version.Home()
+func runSetupClaude(stdout, stderr io.Writer) int {
+	return runSetupClaudeWithHome(version.Home(), stdout, stderr)
+}
+
+func runSetupCodexWithHome(home string, stdout, _ io.Writer) int {
+	if home == "" {
+		home = version.Home()
+	}
 	cfgDir := os.Getenv("CODEX_HOME")
 	if cfgDir == "" {
 		uh, _ := os.UserHomeDir()
 		cfgDir = filepath.Join(uh, ".codex")
 	}
 	writef(stdout, "Codex config dir: %s\n\n", cfgDir)
-	a, u := copyTree(filepath.Join(home, ".github", "skills"), filepath.Join(cfgDir, "skills"), "SKILL.md")
+	a, u := copyFromBundleOrTree(home, ".github/skills", filepath.Join(cfgDir, "skills"), "SKILL.md")
 	reportCopy(stdout, "Skills", a, u)
 	return 0
+}
+
+func runSetupCodex(stdout, stderr io.Writer) int {
+	return runSetupCodexWithHome(version.Home(), stdout, stderr)
+}
+
+func registerEnvironment(target, homePath string, stdout, stderr io.Writer) int {
+	switch target {
+	case "vscode":
+		return runSetupVSCode(stdout, stderr)
+	case "copilot-cli":
+		return runSetupCopilotCLIWithHome(homePath, stdout, stderr)
+	case "claude":
+		return runSetupClaudeWithHome(homePath, stdout, stderr)
+	case "codex":
+		return runSetupCodexWithHome(homePath, stdout, stderr)
+	case "none":
+		return 0
+	default:
+		writef(stderr, "Unknown registration target: %s\n", target)
+		return 1
+	}
+}
+
+func runInstall(args []string, stdout, stderr io.Writer) int {
+	opts := deploy.InstallOptions{
+		Workspace:  ".",
+		Preset:     "full",
+		Register:   "copilot-cli",
+		RegisterFn: registerEnvironment,
+		Stdin:      os.Stdin,
+	}
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--help", "-h", "help":
+			write(stdout, InstallUsage)
+			return 0
+		case "--workspace", "-w":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 1
+			}
+			opts.Workspace = args[i]
+		case "--preset":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --preset")
+				return 1
+			}
+			opts.Preset = args[i]
+		case "--packs":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --packs")
+				return 1
+			}
+			opts.Packs = args[i]
+		case "--register":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --register")
+				return 1
+			}
+			opts.Register = args[i]
+		case "--home", "--gsd-home":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --home")
+				return 1
+			}
+			opts.HomePath = args[i]
+		case "--bootstrap":
+			opts.Bootstrap = true
+		case "--interactive":
+			opts.Interactive = true
+		case "--dry-run":
+			opts.DryRun = true
+		case "--force":
+			opts.Force = true
+		case "--json":
+			opts.EmitJSON = true
+		default:
+			writef(stderr, "Unknown argument for install: %s\n", args[i])
+			write(stderr, InstallUsage)
+			return 1
+		}
+	}
+	rep, code := deploy.RunInstall(opts, stdout, stderr)
+	if opts.EmitJSON && rep != nil {
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		writeln(stdout, string(b))
+	}
+	return code
+}
+
+func runUpdate(args []string, stdout, stderr io.Writer) int {
+	opts := deploy.UpdateOptions{
+		Register:   "copilot-cli",
+		RegisterFn: registerEnvironment,
+	}
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--help", "-h", "help":
+			write(stdout, UpdateUsage)
+			return 0
+		case "--target-dir", "-t":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --target-dir")
+				return 2
+			}
+			opts.TargetDir = args[i]
+		case "--source", "-s":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --source")
+				return 2
+			}
+			opts.SourceDir = args[i]
+		case "--release-url":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --release-url")
+				return 2
+			}
+			opts.ReleaseURL = args[i]
+		case "--register":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --register")
+				return 2
+			}
+			opts.Register = args[i]
+		case "--dry-run":
+			opts.DryRun = true
+		case "--json":
+			opts.EmitJSON = true
+		default:
+			writef(stderr, "Unknown argument for update: %s\n", args[i])
+			write(stderr, UpdateUsage)
+			return 2
+		}
+	}
+	rep, code := deploy.RunUpdate(opts, stdout, stderr)
+	if opts.EmitJSON && rep != nil {
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		writeln(stdout, string(b))
+	}
+	return code
+}
+
+func runBundle(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		write(stdout, BundleUsage)
+		return 0
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "build":
+		srcDir := "."
+		outZip := bundle.DefaultBundleFilename
+		emitJSON := false
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--source", "-s":
+				i++
+				if i >= len(rest) {
+					writeln(stderr, "Missing value for --source")
+					return 2
+				}
+				srcDir = rest[i]
+			case "--output", "-o":
+				i++
+				if i >= len(rest) {
+					writeln(stderr, "Missing value for --output")
+					return 2
+				}
+				outZip = rest[i]
+			case "--json":
+				emitJSON = true
+			case "--help", "-h":
+				write(stdout, BundleUsage)
+				return 0
+			default:
+				writef(stderr, "Unknown flag for bundle build: %s\n", rest[i])
+				return 2
+			}
+		}
+		res, err := bundle.BuildZip(srcDir, outZip)
+		if err != nil {
+			writef(stderr, "Error building bundle: %v\n", err)
+			return 1
+		}
+		if emitJSON {
+			b, _ := json.MarshalIndent(res, "", "  ")
+			writeln(stdout, string(b))
+		} else {
+			writef(stdout, "Built %s (%d files, %d bytes, sha256:%s)\n", res.OutputPath, res.FileCount, res.TotalBytes, res.SHA256)
+		}
+		return 0
+
+	case "list":
+		prefix := ""
+		gsdHome := version.Home()
+		emitJSON := false
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--prefix", "-p":
+				i++
+				if i >= len(rest) {
+					writeln(stderr, "Missing value for --prefix")
+					return 2
+				}
+				prefix = rest[i]
+			case "--gsd-home":
+				i++
+				if i >= len(rest) {
+					writeln(stderr, "Missing value for --gsd-home")
+					return 2
+				}
+				gsdHome = rest[i]
+			case "--json":
+				emitJSON = true
+			case "--help", "-h":
+				write(stdout, BundleUsage)
+				return 0
+			default:
+				if !strings.HasPrefix(rest[i], "-") && prefix == "" {
+					prefix = rest[i]
+				} else {
+					writef(stderr, "Unknown flag for bundle list: %s\n", rest[i])
+					return 2
+				}
+			}
+		}
+		b, err := bundle.Open(gsdHome)
+		if err != nil {
+			writef(stderr, "Error opening bundle at %s: %v\n", gsdHome, err)
+			return 1
+		}
+		defer func() { _ = b.Close() }()
+		entries, err := b.List(prefix)
+		if err != nil {
+			writef(stderr, "Error listing bundle: %v\n", err)
+			return 1
+		}
+		if emitJSON {
+			payload := map[string]any{
+				"source":  b.SourcePath(),
+				"is_zip":  b.IsZip(),
+				"prefix":  prefix,
+				"count":   len(entries),
+				"entries": entries,
+			}
+			enc, _ := json.MarshalIndent(payload, "", "  ")
+			writeln(stdout, string(enc))
+		} else {
+			for _, e := range entries {
+				writeln(stdout, e)
+			}
+		}
+		return 0
+
+	case "read":
+		entryPath := ""
+		gsdHome := version.Home()
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--gsd-home":
+				i++
+				if i >= len(rest) {
+					writeln(stderr, "Missing value for --gsd-home")
+					return 2
+				}
+				gsdHome = rest[i]
+			case "--help", "-h":
+				write(stdout, BundleUsage)
+				return 0
+			default:
+				if !strings.HasPrefix(rest[i], "-") && entryPath == "" {
+					entryPath = rest[i]
+				} else {
+					writef(stderr, "Unknown argument for bundle read: %s\n", rest[i])
+					return 2
+				}
+			}
+		}
+		if entryPath == "" {
+			writeln(stderr, "Missing <entry-path> for bundle read")
+			write(stderr, BundleUsage)
+			return 2
+		}
+		b, err := bundle.Open(gsdHome)
+		if err != nil {
+			writef(stderr, "Error opening bundle at %s: %v\n", gsdHome, err)
+			return 1
+		}
+		defer func() { _ = b.Close() }()
+		raw, err := b.ReadFile(entryPath)
+		if err != nil {
+			writef(stderr, "Error reading %s from bundle: %v\n", entryPath, err)
+			return 1
+		}
+		_, _ = stdout.Write(raw)
+		return 0
+
+	case "extract-file":
+		entryPath := ""
+		outPath := ""
+		gsdHome := version.Home()
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--output", "-o":
+				i++
+				if i >= len(rest) {
+					writeln(stderr, "Missing value for --output")
+					return 2
+				}
+				outPath = rest[i]
+			case "--gsd-home":
+				i++
+				if i >= len(rest) {
+					writeln(stderr, "Missing value for --gsd-home")
+					return 2
+				}
+				gsdHome = rest[i]
+			case "--help", "-h":
+				write(stdout, BundleUsage)
+				return 0
+			default:
+				if !strings.HasPrefix(rest[i], "-") && entryPath == "" {
+					entryPath = rest[i]
+				} else {
+					writef(stderr, "Unknown argument for bundle extract-file: %s\n", rest[i])
+					return 2
+				}
+			}
+		}
+		if entryPath == "" || outPath == "" {
+			writeln(stderr, "bundle extract-file requires <entry-path> and --output <dest-path>")
+			write(stderr, BundleUsage)
+			return 2
+		}
+		b, err := bundle.Open(gsdHome)
+		if err != nil {
+			writef(stderr, "Error opening bundle at %s: %v\n", gsdHome, err)
+			return 1
+		}
+		defer func() { _ = b.Close() }()
+		raw, err := b.ReadFile(entryPath)
+		if err != nil {
+			writef(stderr, "Error reading %s from bundle: %v\n", entryPath, err)
+			return 1
+		}
+		if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+			writef(stderr, "Error creating parent directory for %s: %v\n", outPath, err)
+			return 1
+		}
+		if err := os.WriteFile(outPath, raw, 0o644); err != nil {
+			writef(stderr, "Error writing %s: %v\n", outPath, err)
+			return 1
+		}
+		writef(stdout, "Extracted %s -> %s (%d bytes)\n", entryPath, outPath, len(raw))
+		return 0
+
+	default:
+		writef(stderr, "Unknown bundle subcommand: %s\n", sub)
+		write(stderr, BundleUsage)
+		return 2
+	}
 }

@@ -63,13 +63,14 @@ jobs:
 
           echo "notes_file=${notes_file}" >> "$GITHUB_OUTPUT"
 
-      - name: Build cross-platform gsd binaries
+      - name: Build cross-platform gsd binaries and gsd-assets.zip bundle
         run: |
           mkdir -p dist
           GOOS=linux GOARCH=amd64 go build -o dist/gsd-linux-amd64 ./cmd/gsd
           GOOS=darwin GOARCH=arm64 go build -o dist/gsd-darwin-arm64 ./cmd/gsd
           GOOS=windows GOARCH=amd64 go build -o dist/gsd-windows-amd64.exe ./cmd/gsd
           ./dist/gsd-linux-amd64 version
+          ./dist/gsd-linux-amd64 bundle build --source . --output dist/gsd-assets.zip
 
       - name: Create or update GitHub Release
         env:

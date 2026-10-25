@@ -71,14 +71,14 @@ function Invoke-Gate {
     }
 
     if ($probe -and -not (Get-Command $probe -ErrorAction SilentlyContinue)) {
-        Write-Warning "'$probe' not found — skipping $Label gate."
+        Write-Warning "'$probe' not found -- skipping $Label gate."
         return
     }
 
     Write-Host "[$Label] $Command"
     Invoke-Expression $Command
     if ($LASTEXITCODE -ne 0) {
-        Write-Error "$Label gate failed — push blocked (P-019)."
+        Write-Error "$Label gate failed -- push blocked (P-019)."
         $script:Failed = $true
     }
 }
@@ -111,15 +111,15 @@ if (Get-Command gsd -ErrorAction SilentlyContinue) {
     gsd gate pipeline-topology --mode manual --phase ambient
     if ($LASTEXITCODE -ne 0) {
         if ($env:GSD_TOPOLOGY_GATE_BLOCKING -eq 'true') {
-            Write-Error "pipeline-topology gate failed — push blocked (P-001/P-016)."
+            Write-Error "pipeline-topology gate failed -- push blocked (P-001/P-016)."
             $script:Failed = $true
         } else {
-            Write-Warning "pipeline-topology gate failed (advisory) — push not blocked."
+            Write-Warning "pipeline-topology gate failed (advisory) -- push not blocked."
             Write-Warning "  Set `$env:GSD_TOPOLOGY_GATE_BLOCKING = 'true' to enforce, or push --no-verify to bypass entirely."
         }
     }
 } else {
-    Write-Warning "'gsd' not found — skipping pipeline-topology gate."
+    Write-Warning "'gsd' not found -- skipping pipeline-topology gate."
 }
 
 if ($script:Failed) {

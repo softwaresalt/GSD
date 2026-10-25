@@ -44,7 +44,7 @@ $RepoRoot = & git rev-parse --show-toplevel
 Set-Location $RepoRoot
 
 if (-not (Get-Command gsd -ErrorAction SilentlyContinue)) {
-    Write-Warning "'gsd' not found — skipping pipeline-topology gate."
+    Write-Warning "'gsd' not found -- skipping pipeline-topology gate."
     exit 0
 }
 
@@ -52,10 +52,10 @@ Write-Host "[Pipeline-Topology] gsd gate pipeline-topology --mode manual --phase
 gsd gate pipeline-topology --mode manual --phase ambient
 if ($LASTEXITCODE -ne 0) {
     if ($env:GSD_TOPOLOGY_GATE_BLOCKING -eq 'true') {
-        Write-Error "pipeline-topology gate failed — commit blocked (P-001/P-016)."
+        Write-Error "pipeline-topology gate failed -- commit blocked (P-001/P-016)."
         exit 1
     }
-    Write-Warning "pipeline-topology gate failed (advisory) — commit not blocked."
+    Write-Warning "pipeline-topology gate failed (advisory) -- commit not blocked."
     Write-Warning "  Set `$env:GSD_TOPOLOGY_GATE_BLOCKING = 'true' to enforce, or commit --no-verify to bypass entirely."
 }
 

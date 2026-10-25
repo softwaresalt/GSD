@@ -2,8 +2,7 @@
 #
 # Machine-readable catalog of every gsd capability pack. This is the
 # single enumerable source that makes "all capability packs" concrete for the
-# scripted deploy path (templates/scripts/deploy-harness.{ps1,sh}.tmpl) and the
-# consolidated installation guide (docs/installation.md).
+# native `gsd install` CLI and the consolidated installation guide (docs/installation.md).
 #
 # This registry is ADDITIVE. The closed pack enums in
 # schemas/harness-config.schema.json, schemas/harness-manifest.schema.json, and
