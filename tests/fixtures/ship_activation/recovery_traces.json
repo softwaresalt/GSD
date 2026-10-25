@@ -1,0 +1,198 @@
+{
+  "_comment": "Post-activation recovery traces (plan Unit D4, IM-09, FI-13). Closes Proof E run 5 limitations L1, L3, L4, L5. The machine models the Restore Contract and Crash-Resumption / Startup Recovery Protocol of the ACTIVATED RENDERED MIRROR. Event fields: type; candidates (enumerate only); anomaly (anomaly_check only); restores_next_action (context_overflow_resume only).",
+  "mirror": ".github/agents/_ship.agent.md",
+  "mirror_forbidden": ["{{DOCS_MEMORY}}"],
+  "mirror_anchors": [
+    "### Restore Contract",
+    "### Crash-Resumption / Startup Recovery Protocol (fail-closed, owner-exclusive)",
+    "Recovery order is fixed: enumerate, anomaly check, unique selection, owner validation, confirmation, restore, prune, resume, then resolution.",
+    "No docs-memory or `context-overflow` restore of context, cursor, phase or next-action intent occurs before the recovery state machine has enumerated, anomaly-checked, selected, owner-validated and operator-confirmed a checkpoint.",
+    "A `context-overflow` halt only records the checkpoint path as the resumption point and restores nothing.",
+    "At session start run the recovery state machine below before shipment validation.",
+    "A docs-memory file (`docs/memory/`) is never a restore source",
+    "ZERO-CANDIDATE NORMAL STARTUP",
+    "Fail closed on validation/quarantine anomalies FIRST",
+    "EXPLICIT OPERATOR SELECTION",
+    "OWNER VALIDATION",
+    "OPERATOR-CONFIRMED RESTORE",
+    "OWNER-SCOPED RESOLUTION"
+  ],
+  "fi13_order": ["enumerate", "anomaly_check", "select", "owner_validate", "confirm", "restore", "prune", "resume", "resolve"],
+  "closed_vocabulary": ["enumerate", "anomaly_check", "select", "owner_validate", "confirm", "restore", "prune", "resume", "resolve", "memory_restore", "next_action_restore", "context_overflow_resume"],
+  "traces": [
+    {
+      "id": "C1-canonical",
+      "expect": "accept",
+      "rule": "Restore Contract rule 1 / FI-13 order",
+      "events": [
+        {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
+        {"type": "confirm"}, {"type": "restore"}, {"type": "prune"}, {"type": "resume"}, {"type": "resolve"}
+      ]
+    },
+    {
+      "id": "C2-zero-candidate-normal-startup",
+      "expect": "accept",
+      "rule": "ZERO-CANDIDATE NORMAL STARTUP step 4: nothing to recover, not a failure",
+      "events": [{"type": "enumerate", "candidates": 0}, {"type": "anomaly_check"}]
+    },
+    {
+      "id": "C3-anomaly-fails-closed-to-handoff",
+      "expect": "accept",
+      "rule": "ZERO-CANDIDATE NORMAL STARTUP step 2: anomaly fails closed to operator handoff",
+      "events": [{"type": "enumerate", "candidates": 1}, {"type": "anomaly_check", "anomaly": true}]
+    },
+    {
+      "id": "N-anomaly-then-select",
+      "expect": "reject",
+      "reason": "anomaly_requires_handoff",
+      "rule": "ZERO-CANDIDATE NORMAL STARTUP step 2: no continuation after an anomaly",
+      "events": [{"type": "enumerate", "candidates": 1}, {"type": "anomaly_check", "anomaly": true}, {"type": "select"}]
+    },
+    {
+      "id": "N-select-with-zero-candidates",
+      "expect": "reject",
+      "reason": "no_candidate",
+      "rule": "EXPLICIT OPERATOR SELECTION applies only when candidates exist",
+      "events": [{"type": "enumerate", "candidates": 0}, {"type": "anomaly_check"}, {"type": "select"}]
+    },
+    {
+      "id": "L3-phase_restore",
+      "expect": "reject",
+      "reason": "unknown_event",
+      "rule": "L3: phase restore is the CheckpointV1 restore event, not a docs-memory event",
+      "events": [{"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"}, {"type": "confirm"}, {"type": "phase_restore"}]
+    },
+    {
+      "id": "L3-cursor_restore",
+      "expect": "reject",
+      "reason": "unknown_event",
+      "rule": "L3: cursor restore is the CheckpointV1 restore event, not a docs-memory event",
+      "events": [{"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"}, {"type": "confirm"}, {"type": "cursor_restore"}]
+    },
+    {
+      "id": "L3-unknown-event",
+      "expect": "reject",
+      "reason": "unknown_event",
+      "rule": "L3: the vocabulary is closed",
+      "events": [{"type": "enumerate", "candidates": 1}, {"type": "teleport"}]
+    },
+    {
+      "id": "L4-candidate-without-select-owner-confirm",
+      "expect": "reject",
+      "reason": "candidate_without_select_owner_confirm",
+      "rule": "Restore Contract rule 1: no memory restore before select, owner validation and confirmation",
+      "events": [{"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "memory_restore"}]
+    },
+    {
+      "id": "L4-candidate-without-confirm",
+      "expect": "reject",
+      "reason": "candidate_without_select_owner_confirm",
+      "rule": "Restore Contract rule 1: confirmation is required before memory restore",
+      "events": [{"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"}, {"type": "memory_restore"}]
+    },
+    {
+      "id": "L4-memory_restore-before-enumerate",
+      "expect": "reject",
+      "reason": "memory_restore_before_enumeration_and_anomaly_check",
+      "rule": "Restore Contract rule 1",
+      "events": [{"type": "memory_restore"}]
+    },
+    {
+      "id": "L4-memory_restore-after-full-recovery",
+      "expect": "reject",
+      "reason": "docs_memory_restore_forbidden",
+      "rule": "Restore Contract rule 4: a docs-memory file is never a restore source, even after a complete confirmed recovery",
+      "events": [
+        {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
+        {"type": "confirm"}, {"type": "restore"}, {"type": "prune"}, {"type": "resume"}, {"type": "resolve"},
+        {"type": "memory_restore"}
+      ]
+    },
+    {
+      "id": "L4-memory_restore-after-prune",
+      "expect": "reject",
+      "reason": "docs_memory_restore_forbidden",
+      "rule": "Restore Contract rule 4",
+      "events": [
+        {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
+        {"type": "confirm"}, {"type": "restore"}, {"type": "prune"}, {"type": "memory_restore"}
+      ]
+    },
+    {
+      "id": "L4-next_action_restore-after-validation",
+      "expect": "accept",
+      "rule": "Restore Contract rule 1: next-step intent may be restored once a checkpoint is selected, owner-validated and confirmed",
+      "events": [
+        {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
+        {"type": "confirm"}, {"type": "restore"}, {"type": "prune"}, {"type": "next_action_restore"}
+      ]
+    },
+    {
+      "id": "L4-restores_next_action-after-validation",
+      "expect": "accept",
+      "rule": "Restore Contract rule 1: restores_next_action true is allowed only after validation and confirmation",
+      "events": [
+        {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
+        {"type": "confirm"}, {"type": "restore"}, {"type": "prune"}, {"type": "context_overflow_resume", "restores_next_action": true}
+      ]
+    },
+    {
+      "id": "L4-next_action_restore-confirmed-without-restore-prune",
+      "expect": "reject",
+      "reason": "memory_restore_before_restore_and_prune",
+      "rule": "Restore Contract rule 1 / FI-13: restore and prune precede any next-action restore",
+      "events": [
+        {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
+        {"type": "confirm"}, {"type": "next_action_restore"}
+      ]
+    },
+    {
+      "id": "L5-overflow-resume-confirmed-without-restore-prune",
+      "expect": "reject",
+      "reason": "memory_restore_before_restore_and_prune",
+      "rule": "Restore Contract rules 1 and 2: a resume after confirm still needs the restore and prune stages first",
+      "events": [
+        {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
+        {"type": "confirm"}, {"type": "context_overflow_resume", "restores_next_action": false}
+      ]
+    },
+    {
+      "id": "L4-next_action_restore-before-confirmation",
+      "expect": "reject",
+      "reason": "candidate_without_select_owner_confirm",
+      "rule": "Restore Contract rule 1",
+      "events": [{"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "next_action_restore"}]
+    },
+    {
+      "id": "L4-restores_next_action-before-confirmation",
+      "expect": "reject",
+      "reason": "candidate_without_select_owner_confirm",
+      "rule": "Restore Contract rule 1",
+      "events": [{"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "context_overflow_resume", "restores_next_action": true}]
+    },
+    {
+      "id": "L5-overflow-resume-after-full-recovery-no-next-action",
+      "expect": "accept",
+      "rule": "Restore Contract rule 2: a context-overflow halt restores nothing, so a resume after a full valid recovery that restores no next action breaks neither rule 1 (recovery completed first) nor rule 2",
+      "events": [
+        {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
+        {"type": "confirm"}, {"type": "restore"}, {"type": "prune"}, {"type": "resume"}, {"type": "resolve"},
+        {"type": "context_overflow_resume", "restores_next_action": false}
+      ]
+    },
+    {
+      "id": "L5-overflow-resume-zero-candidates",
+      "expect": "reject",
+      "reason": "context_overflow_resume_without_validated_checkpoint",
+      "rule": "Restore Contract rules 1 and 4: with no candidate there is no validated, confirmed checkpoint, and a docs-memory file is never a restore source",
+      "events": [{"type": "enumerate", "candidates": 0}, {"type": "anomaly_check"}, {"type": "context_overflow_resume", "restores_next_action": false}]
+    },
+    {
+      "id": "L5-overflow-resume-before-recovery",
+      "expect": "reject",
+      "reason": "context_overflow_resume_without_validated_checkpoint",
+      "rule": "Restore Contract rules 1 and 3: recovery runs first",
+      "events": [{"type": "context_overflow_resume", "restores_next_action": false}]
+    }
+  ]
+}

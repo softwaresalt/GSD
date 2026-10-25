@@ -4,6 +4,16 @@
 
 ### Added
 
+- **Ship lifecycle Unit D (197-S / 191-F):** `gsd harness verdict --shipment ID --status INT
+  --stdout-file PATH --stderr-file PATH` is the Ship-side validated-document consumer for a captured
+  `gsd harness resolve --json` run. It accepts only one schema-valid (`harness-resolution` 1.0.0)
+  UTF-8 JSON document with consistent shipment, state, reason, integer `exit_code` and process status
+  and an empty stderr, printing `accepted <state> <reason_code> <exit_code>` (exit 0) or
+  `resolver-not-observed <sub-code>` (exit 1; usage errors exit 2). The Ship agent (template and
+  installed mirror) now runs a per-task pre-claim step T1 -> T2 -> T3 -> Claim (captures under the
+  Git-ignored `.proof-scratch/harness-resolve/`) in place of the run-once harness preparation, and
+  replaces session-start docs-memory restore with a Restore Contract (rules 1-4) that routes every
+  restore through the recovery state machine. Structural and recovery-trace tests cover both surfaces.
 - **Configurable P-011 carry-forward (210-F / 217-S):** the operator-owned `.gsd/carry-forward.yaml`
   (schema `carry-forward` 1.0.0) lists exact files and directory prefixes under `.gsd/` that the
   `pre_claim` `worktree_cleanliness` check carries onto the shipment branch instead of blocking. The
