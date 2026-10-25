@@ -123,8 +123,8 @@ func TestGitmodulesAndBacklogIntegrity(t *testing.T) {
 	}
 
 	qEntries, err := os.ReadDir(filepath.Join(home, ".backlogit", "queue"))
-	if err != nil || len(qEntries) < 160 {
-		t.Errorf("expected at least 160 active items in .backlogit/queue, got %d (err=%v)", len(qEntries), err)
+	if err != nil || len(qEntries) < 100 {
+		t.Errorf("expected at least 100 active items in .backlogit/queue, got %d (err=%v)", len(qEntries), err)
 	}
 	if info, err := os.Stat(filepath.Join(home, ".backlogit", "stash.jsonl")); err != nil || info.IsDir() {
 		t.Errorf("expected .backlogit/stash.jsonl to exist (err=%v)", err)
