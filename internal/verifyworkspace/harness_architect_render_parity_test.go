@@ -22,15 +22,25 @@ const (
 
 var harnessArchitectPlaceholderRE = regexp.MustCompile(`\{\{[^{}]*\}\}`)
 
-// TestInstalledEqualsTemplateRenderByteExact asserts that the installed
-// harness-architect mirror is the byte-exact render of its template, resolved
-// only from the manifest's top-level variables_used map, and that the manifest
-// checksum equals the SHA-256 of the installed bytes (IM-10).
-func TestInstalledEqualsTemplateRenderByteExact(t *testing.T) {
+func harnessArchitectRepoRoot(t *testing.T) string {
+	t.Helper()
 	repo, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatalf("resolve repo root: %v", err)
 	}
+	return repo
+}
+
+// TestInstalledEqualsTemplateRenderByteExact asserts that the installed
+// harness-architect mirror is the byte-exact render of its template, resolved
+// only from the manifest's top-level variables_used map, and that the manifest
+// checksum equals the SHA-256 of the installed bytes (IM-10). It deliberately
+// shares renderTemplate and loadYAMLFile with verify-workspace and renders from
+// variables_used only (no derived defaults). On failure after a legitimate
+// template edit, re-render the mirror from the template with the manifest
+// variables_used and refresh the manifest checksum (SHA-256 of the LF bytes).
+func TestInstalledEqualsTemplateRenderByteExact(t *testing.T) {
+	repo := harnessArchitectRepoRoot(t)
 
 	tmplRaw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(harnessArchitectTemplatePath)))
 	if err != nil {
@@ -71,12 +81,17 @@ func TestInstalledEqualsTemplateRenderByteExact(t *testing.T) {
 	}
 
 	var checksum string
+	found := false
 	artifacts, _ := manifest["artifacts"].([]any)
 	for _, a := range artifacts {
 		m, _ := a.(map[string]any)
 		if m != nil && fmt.Sprintf("%v", m["path"]) == harnessArchitectInstalledPath {
 			checksum = fmt.Sprintf("%v", m["checksum"])
+			found = true
 		}
+	}
+	if !found {
+		t.Fatalf("manifest has no artifact entry for %s", harnessArchitectInstalledPath)
 	}
 	sum := sha256.Sum256(installed)
 	if want := hex.EncodeToString(sum[:]); checksum != want {
@@ -84,11 +99,16 @@ func TestInstalledEqualsTemplateRenderByteExact(t *testing.T) {
 	}
 }
 
+// TestHarnessArchitectTemplatePinnedLF characterizes the explicit per-path LF
+// pin for the harness-architect template (IM-10). The broader templates/** glob
+// currently also satisfies it; the explicit pin is kept intentionally so the
+// byte-exact render-parity surface does not depend on that glob. Do not delete
+// it as redundant.
 func TestHarnessArchitectTemplatePinnedLF(t *testing.T) {
-	repo, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatalf("resolve repo root: %v", err)
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found on PATH")
 	}
+	repo := harnessArchitectRepoRoot(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
