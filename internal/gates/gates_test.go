@@ -79,6 +79,82 @@ func TestClosureEvidenceAndNamingContract(t *testing.T) {
 	}
 }
 
+func TestCascadeClassifierActiveShipmentWithArchivedFeature(t *testing.T) {
+	tmp := t.TempDir()
+	qDir := filepath.Join(tmp, ".backlogit", "queue")
+	aDir := filepath.Join(tmp, ".backlogit", "archive")
+	_ = os.MkdirAll(qDir, 0o755)
+	_ = os.MkdirAll(aDir, 0o755)
+	shipMD := "---\nid: 060-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 060-F\n    - 060.001-T\n---\nBody\n"
+	featMD := "---\nid: 060-F\nartifact_type: feature\nstatus: active\nchildren:\n  - 060.001-T\n---\nBody\n"
+	taskMD := "---\nid: 060.001-T\nartifact_type: task\nparent_id: 060-F\nstatus: archived\narchived_status: done\n---\nBody\n"
+	_ = os.WriteFile(filepath.Join(qDir, "060-S.md"), []byte(shipMD), 0o644)
+	_ = os.WriteFile(filepath.Join(qDir, "060-F.md"), []byte(featMD), 0o644)
+	_ = os.WriteFile(filepath.Join(aDir, "060.001-T.md"), []byte(taskMD), 0o644)
+
+	elig := EvaluateShipmentCascadeEligibility(tmp, "060-S", "")
+	if !elig.EligibleForCascadeShip || elig.ReasonCode != "ELIGIBLE_CASCADE_SHIP" {
+		t.Fatalf("expected ELIGIBLE_CASCADE_SHIP for active shipment, got %+v", elig)
+	}
+}
+
+func TestCompareMemberSnapshotsAllowsFeatureReArchive(t *testing.T) {
+	done := "done"
+	pre := []MemberEvidenceSnapshot{
+		{ItemID: "060-F", Location: "archive", Status: "archived", ArchivedStatus: &done, SHA256: "aaa", BodySHA256: "b1"},
+		{ItemID: "060.001-T", Location: "archive", Status: "archived", ArchivedStatus: &done, SHA256: "bbb", BodySHA256: "b2"},
+	}
+	post := []MemberEvidenceSnapshot{
+		{ItemID: "060-F", Location: "archive", Status: "archived", ArchivedStatus: &done, SHA256: "ccc", BodySHA256: "b1"},
+		{ItemID: "060.001-T", Location: "archive", Status: "archived", ArchivedStatus: &done, SHA256: "bbb", BodySHA256: "b2"},
+	}
+	if m := compareMemberSnapshots(pre, post); len(m) != 0 {
+		t.Fatalf("feature re-archive must be tolerated, got %v", m)
+	}
+	// Declared status done with no archived_status pre-state is a legitimate re-archive.
+	pre[0].ArchivedStatus = nil
+	pre[0].Status = "done"
+	if m := compareMemberSnapshots(pre, post); len(m) != 0 {
+		t.Fatalf("done-without-archived_status feature re-archive must be tolerated, got %v", m)
+	}
+	// Body change, parent change, or post-close non-archived status must be flagged.
+	bad := post[0]
+	bad.BodySHA256 = "zzz"
+	if m := compareMemberSnapshots(pre, []MemberEvidenceSnapshot{bad, post[1]}); len(m) != 1 {
+		t.Fatalf("feature body change must be flagged, got %v", m)
+	}
+	bad = post[0]
+	bad.ParentID = "other"
+	if m := compareMemberSnapshots(pre, []MemberEvidenceSnapshot{bad, post[1]}); len(m) != 1 {
+		t.Fatalf("feature parent change must be flagged, got %v", m)
+	}
+	bad = post[0]
+	bad.Status = "active"
+	if m := compareMemberSnapshots(pre, []MemberEvidenceSnapshot{bad, post[1]}); len(m) != 1 {
+		t.Fatalf("feature post-close active status must be flagged, got %v", m)
+	}
+	post[1].SHA256 = "ddd"
+	if m := compareMemberSnapshots(pre, post); len(m) != 1 {
+		t.Fatalf("task mutation must be flagged, got %v", m)
+	}
+}
+
+func TestCascadeClassifierActiveTaskOnlyShipmentNotEligible(t *testing.T) {
+	tmp := t.TempDir()
+	qDir := filepath.Join(tmp, ".backlogit", "queue")
+	aDir := filepath.Join(tmp, ".backlogit", "archive")
+	_ = os.MkdirAll(qDir, 0o755)
+	_ = os.MkdirAll(aDir, 0o755)
+	shipMD := "---\nid: 061-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 061.001-T\n---\nBody\n"
+	taskMD := "---\nid: 061.001-T\nartifact_type: task\nparent_id: 061-F\nstatus: archived\narchived_status: done\n---\nBody\n"
+	_ = os.WriteFile(filepath.Join(qDir, "061-S.md"), []byte(shipMD), 0o644)
+	_ = os.WriteFile(filepath.Join(aDir, "061.001-T.md"), []byte(taskMD), 0o644)
+	elig := EvaluateShipmentCascadeEligibility(tmp, "061-S", "")
+	if elig.EligibleForCascadeShip {
+		t.Fatalf("task-only active shipment must not be cascade-eligible, got %+v", elig)
+	}
+}
+
 func TestDAGReadinessAndShipmentCascadeClassifier(t *testing.T) {
 	items := []map[string]any{
 		{"id": "001-F", "artifact_type": "feature", "status": "in_progress"},

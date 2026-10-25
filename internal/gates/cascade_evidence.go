@@ -46,7 +46,36 @@ type MemberEvidenceSnapshot struct {
 	Status         string  `json:"status"`
 	ArchivedStatus *string `json:"archived_status"`
 	SHA256         string  `json:"sha256"`
+	// BodySHA256 and ParentID are in-process only (not serialized into evidence);
+	// they let the comparator verify that a tolerated feature re-archive changed
+	// only engine-controlled frontmatter metadata.
+	BodySHA256 string `json:"-"`
+	ParentID   string `json:"-"`
 }
+
+// bodySHA256File returns the SHA-256 of the file body with frontmatter stripped
+// and line endings normalized; empty when unreadable.
+func bodySHA256File(path string) string {
+	if path == "" || backlogroot.IsSymlinkOrReparsePoint(path) {
+		return ""
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	s := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	if strings.HasPrefix(s, "---\n") {
+		if idx := strings.Index(s[4:], "\n---\n"); idx >= 0 {
+			s = s[4+idx+5:]
+		} else if strings.HasSuffix(s, "\n---") {
+			s = ""
+		}
+	}
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func isTerminalStatus(s string) bool { return s == "done" || s == "shipped" }
 
 // ToMap serializes MemberEvidenceSnapshot to a map.
 func (s MemberEvidenceSnapshot) ToMap() map[string]any {
@@ -174,8 +203,14 @@ func CaptureMemberSnapshots(storageRoot string, manifestIDs []string) []MemberEv
 			archStatus = &s
 		}
 		digest := ""
+		bodyDigest := ""
+		parent := ""
 		if fpath != "" {
 			digest = sha256File(fpath)
+			bodyDigest = bodySHA256File(fpath)
+		}
+		if loc != "missing" && loc != "corrupt" && fm["parent_id"] != nil {
+			parent = strings.TrimSpace(fmt.Sprintf("%v", fm["parent_id"]))
 		}
 		snapshots = append(snapshots, MemberEvidenceSnapshot{
 			ItemID:         itemID,
@@ -183,6 +218,8 @@ func CaptureMemberSnapshots(storageRoot string, manifestIDs []string) []MemberEv
 			Status:         status,
 			ArchivedStatus: archStatus,
 			SHA256:         digest,
+			BodySHA256:     bodyDigest,
+			ParentID:       parent,
 		})
 	}
 	return snapshots
@@ -210,6 +247,14 @@ func compareMemberSnapshots(pre, post []MemberEvidenceSnapshot) []string {
 			}
 			if postSnap.Location != "archive" {
 				mutations = append(mutations, fmt.Sprintf("Member '%s' moved out of archive/ to %s/.", postSnap.ItemID, postSnap.Location))
+			} else if postSnap.SHA256 != preSnap.SHA256 && strings.HasSuffix(postSnap.ItemID, "-F") &&
+				(isTerminalStatus(preArch) || isTerminalStatus(preSnap.Status)) &&
+				isTerminalStatus(postArch) && postSnap.Status == "archived" &&
+				postSnap.BodySHA256 != "" && postSnap.BodySHA256 == preSnap.BodySHA256 &&
+				postSnap.ParentID == preSnap.ParentID {
+				// Engine re-archives explicit feature members (setArtifactStatus done);
+				// updated_at/commit changes are expected (155-S / PR #407 contract).
+				continue
 			} else if postSnap.SHA256 != preSnap.SHA256 {
 				mutations = append(mutations, fmt.Sprintf(
 					"Already-archived member '%s' was unexpectedly mutated during cascade close (sha256 %s -> %s).",

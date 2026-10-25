@@ -409,7 +409,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		}
 	}
 
-	shipArgv := []string{opts.Resolved.Path, "shipment", "ship", opts.ShipmentID, "--message", opts.Message, "--author", opts.Author}
+	shipArgv := []string{opts.Resolved.Path, "shipment", "ship", opts.ShipmentID, "--sha", opts.MergeSHA, "--message", opts.Message, "--author", opts.Author}
 	journal, jDir, err := CreateJournal(opts.Workspace, opts.ShipmentID, opts.FeatureID, opts.MergeSHA, mode, timeout, opts.CallerWaitSeconds, shipArgv)
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
