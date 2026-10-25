@@ -739,8 +739,8 @@ func EvaluateShipmentCascadeEligibility(workspace, shipmentID string, storageRoo
 		eligible = true
 		recommendedPath = "cascade_ship_shipment"
 		summary = fmt.Sprintf(
-			"Shipment %s is stuck in queue/ with status='shipped' while all %d manifest member(s) are already engine-inert; P-015 narrow backlogit_ship_shipment exception is eligible.",
-			shipmentID, len(members),
+			"Shipment %s is in queue/ with status=%q while all %d manifest member(s) are engine-inert; P-015 narrow backlogit_ship_shipment exception is eligible.",
+			shipmentID, shipStatus, len(members),
 		)
 	} else {
 		winningReason = "STANDARD_CLOSURE_SUFFICIENT"
