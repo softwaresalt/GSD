@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/softwaresalt/GSD/schemas/carry-forward.schema.json",
+  "title": "CarryForward",
+  "description": "carry-forward 1.0.0: the operator-editable .gsd/carry-forward.yaml that widens the P-011 carry-forward set (docs/decisions/2026-10-15-p011-carry-forward-config-deliberation.md). files lists exact paths; directories lists prefixes with a trailing slash. Every entry is confined to the .gsd/ root, uses only [A-Za-z0-9._-] segments (no globs, backslashes, drive letters, colons, empty or dot segments, or .git), and excludes the trust-bearing paths .gsd/backlog-registry.yaml, .gsd/stage-worktree-marker.yaml and .gsd/gates/ (matched case-insensitively). A bare .gsd/ directory is rejected. The effective set is read from the committed HEAD copy only; the backlog directory and the file's own path are built in.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "files": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/filePath" }
+    },
+    "directories": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/directoryPath" }
+    }
+  },
+  "$defs": {
+    "filePath": {
+      "type": "string",
+      "allOf": [
+        { "pattern": "^\\.gsd/([A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$" },
+        { "$ref": "#/$defs/safeSegments" },
+        { "$ref": "#/$defs/notDenied" }
+      ]
+    },
+    "directoryPath": {
+      "type": "string",
+      "allOf": [
+        { "pattern": "^\\.gsd/([A-Za-z0-9._-]+/)+$" },
+        { "$ref": "#/$defs/safeSegments" },
+        { "$ref": "#/$defs/notDenied" }
+      ]
+    },
+    "safeSegments": {
+      "not": { "pattern": "(^|/)(\\.\\.?|\\.[gG][iI][tT])(/|$)" }
+    },
+    "notDenied": {
+      "not": {
+        "pattern": "^\\.[gG][sS][dD]/([bB][aA][cC][kK][lL][oO][gG]-[rR][eE][gG][iI][sS][tT][rR][yY]\\.[yY][aA][mM][lL]|[sS][tT][aA][gG][eE]-[wW][oO][rR][kK][tT][rR][eE][eE]-[mM][aA][rR][kK][eE][rR]\\.[yY][aA][mM][lL]|[gG][aA][tT][eE][sS](/.*)?)$"
+      }
+    }
+  }
+}

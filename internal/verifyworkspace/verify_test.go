@@ -24,7 +24,7 @@ func TestVerifyWorkspaceOnRepository(t *testing.T) {
 	}
 	rend, _ := report.Raw["rendered"].([]map[string]any)
 	skip, _ := report.Raw["skipped"].([]map[string]any)
-	if len(rend) != 63 || len(skip) != 12 {
-		t.Fatalf("expected 63 rendered and 12 skipped artifacts, got rendered=%d, skipped=%d", len(rend), len(skip))
+	if len(rend) != 64 || len(skip) != 12 {
+		t.Fatalf("expected 64 rendered and 12 skipped artifacts, got rendered=%d, skipped=%d", len(rend), len(skip))
 	}
 }

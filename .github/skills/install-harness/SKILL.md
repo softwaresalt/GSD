@@ -1573,6 +1573,10 @@ The installed config includes: `schema_version`, `preset`,
 `backlog` (tool, directory, suffix_map), `docs` (root, subdirectories),
 `continuous_learning`, `model_routing` (including any operator `routes` and `bindings`), and any `overrides` that were applied.
 
+#### Step 3.5: Create the Operator-Owned Carry-Forward File
+
+`.gsd/carry-forward.yaml` is the operator-owned P-011 carry-forward configuration (schema `schemas/carry-forward/1.0.0.schema.json`). Create it from `templates/foundation/carry-forward.yaml.tmpl` (no variables) **only when it is absent**, and record it in the manifest with the LF-normalized SHA-256 of the installed default. If the file already exists, never overwrite, merge into, or re-render it: it belongs to the operator, and a re-install or merge install leaves its content untouched. Edits take effect only once committed, because the gate reads the committed HEAD copy.
+
 ### Phase 4: Verification
 
 Use `gsd verify-workspace --workspace {workspace_path}` as the deterministic verification engine for this phase. The command stages renderable artifacts into `.gsd/staging/`, runs a portability scan to flag hardcoded environment-specific paths in installed artifacts (surfaced as P1 warnings), and produces JSON plus Markdown reports before adversarial review runs.

@@ -771,6 +771,79 @@ the one-task-one-commit boundary, the baseline listing in the task comment, the 
 self-digest detects corruption of the record; it is not a defense against Ship itself, whose actions stay auditable
 through the recorded baseline (deliberation 042-DL D-3 and AS-8).
 
+## P-011 Carry-Forward Configuration
+
+The P-011 clean-worktree check (`worktree_cleanliness` in the `pre_claim` phase of the
+[pipeline-topology gate](pipeline-topology-gate.md)) treats a fixed set of dirty paths as
+*carried forward* instead of blocking: they ride onto the shipment branch and are committed as the
+isolated first commit. The operator widens that set with `.gsd/carry-forward.yaml`.
+
+### Schema
+
+The file validates against [`carry-forward` 1.0.0](../schemas/carry-forward/1.0.0.schema.json):
+
+```yaml
+schema_version: "1.0.0"
+files:        # exact paths
+  - .gsd/config.yaml
+directories:  # prefixes, trailing slash required
+  - .gsd/notes/
+```
+
+Both lists are optional and hold at most 32 unique entries. Every entry must start with `.gsd/`,
+use only `[A-Za-z0-9._-]` path segments, and contain no glob, backslash, drive letter, colon,
+empty or dot segment, or `.git` segment. A bare `.gsd/` directory is rejected.
+
+### Built-ins and the implicit self entry
+
+Two entries are always carried and are never listed in the file: the resolved backlog directory
+prefix, and `.gsd/carry-forward.yaml` itself. The self entry lets a new or edited config travel in
+the same isolated commit it governs.
+
+### Allowlist and denylist
+
+The configured entries are an allowlist of exact files and directory prefixes; there is no glob or
+other widening. A denylist wins over the allowlist and is matched case-insensitively:
+`.gsd/backlog-registry.yaml`, `.gsd/stage-worktree-marker.yaml`, and everything under `.gsd/gates/`
+can never be carried, because they carry trust decisions.
+
+### Trust and fail-closed behaviour
+
+The gate reads the **committed `HEAD` copy** of the file, never the working-tree copy. A missing,
+unreadable, malformed, or schema-invalid committed copy fails closed to the built-ins only, so a bad
+config can narrow the carry-forward set but never widen it.
+
+### Details keys
+
+The `worktree_cleanliness` check reports:
+
+| Key | Meaning |
+|---|---|
+| `carry_forward_paths` | The carried dirty paths Ship commits |
+| `carry_forward_prefixes` / `carry_forward_files` | The effective directory prefixes and exact files |
+| `carry_forward_source` | `head` when the committed config was valid, otherwise `builtin-fallback` |
+| `carry_forward_head_sha` | The `HEAD` commit the config was read from |
+| `carry_forward_config_warning` | Present when the config was ignored; names the reason |
+
+Ship names every carried path and `carry_forward_source` in the isolated first-commit message.
+`verify-workspace` warns (`carry-forward-schema-invalid`) when a present file fails the schema; a
+missing file is not a finding.
+
+### Operator workflow
+
+1. Edit `.gsd/carry-forward.yaml` and commit the change. Until it is committed, a new entry does not
+   take effect, because the gate reads `HEAD`.
+2. The uncommitted edit itself is carried by the self entry, so it does not block a claim.
+3. Install creates the file from the default template only when it is absent; tune never overwrites
+   an existing file, and its manifest checksum drifting is an expected operator edit.
+
+### Config bundle warning
+
+Carry-forward only clears P-011 for `.gsd/config.yaml`; it does not make the edit safe to ship on
+its own. A `model_routing` edit still cascades: route-pin tests, the installed Stage and Ship
+mirrors, the manifest checksums, and `config_hash` must ship together with it (see
+[the 2026-10-10 learning](compound/2026-10-10-operator-staged-config-carry-forward-and-route-pin-cascade.md)).
+
 ## References
 
 * [Copilot-Review Merge Gate Reference](copilot-review-gate.md) — the separate fail-closed `gsd gate copilot-review` CLI and P-018

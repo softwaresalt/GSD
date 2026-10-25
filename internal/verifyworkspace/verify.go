@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -998,6 +1000,100 @@ func runPortabilityScan(workspacePath string) []map[string]any {
 	return findings
 }
 
+const carryForwardMaxBytes = 64 * 1024
+
+// safeCarryForwardBytes reads the carry-forward file defensively: neither the .gsd directory nor
+// the file may be a link (symlink or reparse point), the file must be regular, and the read is
+// capped at 64 KiB.
+func safeCarryForwardBytes(workspacePath, path string) ([]byte, error) {
+	for _, p := range []string{filepath.Join(workspacePath, ".gsd"), path} {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return nil, err
+		}
+		if fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return nil, fmt.Errorf("unsafe carry-forward path (link or reparse point): %s", p)
+		}
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("carry-forward file is not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, carryForwardMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > carryForwardMaxBytes {
+		return nil, fmt.Errorf("carry-forward file exceeds %d bytes", carryForwardMaxBytes)
+	}
+	return raw, nil
+}
+
+// loadCarryForwardYAML reads the file via safeCarryForwardBytes and requires exactly one YAML
+// document with a mapping root.
+func loadCarryForwardYAML(workspacePath, path string) (map[string]any, error) {
+	raw, err := safeCarryForwardBytes(workspacePath, path)
+	if err != nil {
+		return nil, err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	var loaded any
+	if err := dec.Decode(&loaded); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("carry-forward file must contain exactly one YAML document")
+	}
+	if loaded == nil {
+		return map[string]any{}, nil
+	}
+	m, ok := loaded.(map[string]any)
+	if !ok {
+		return nil, errors.New("expected YAML mapping at root of carry-forward file")
+	}
+	return m, nil
+}
+
+// checkCarryForwardConfig validates the operator-owned .gsd/carry-forward.yaml, when present,
+// against the carry-forward contract. A missing file is valid; findings are advisory warnings.
+func checkCarryForwardConfig(workspacePath, gsdHome string) (map[string]any, []map[string]any) {
+	rel := ".gsd/carry-forward.yaml"
+	// "ok" stays true: findings are advisory and must not fail the report (ReportHasFailures).
+	check := map[string]any{"path": rel, "present": false, "ok": true, "valid": true, "errors": []string{}}
+	cfPath := filepath.Join(workspacePath, filepath.FromSlash(rel))
+	if _, err := os.Lstat(cfPath); errors.Is(err, os.ErrNotExist) {
+		return check, nil
+	}
+	check["present"] = true
+	var errs []string
+	if data, err := loadCarryForwardYAML(workspacePath, cfPath); err != nil {
+		errs = []string{err.Error()}
+	} else if rawSchema, sErr := schemacontracts.ReadContractSchemaBytes("carry-forward", gsdHome, data); sErr != nil {
+		errs = []string{fmt.Sprintf("unable to read carry-forward schema: %v", sErr)}
+	} else {
+		errs = schemaErrorsFromBytes(rawSchema, "carry-forward", data)
+	}
+	if len(errs) == 0 {
+		return check, nil
+	}
+	check["valid"] = false
+	check["errors"] = errs
+	return check, []map[string]any{{
+		"kind":    "carry-forward-schema-invalid",
+		"path":    cfPath,
+		"message": "carry-forward.yaml does not validate against carry-forward 1.0.0; the P-011 gate fails closed to its built-in carry-forward set: " + strings.Join(errs, "; "),
+	}}
+}
+
 func checkCopilotCodeReviewInstruction(report map[string]any, workspacePath string, manifest map[string]any, gsdHome string) {
 	rel := ".github/instructions/copilot-code-review.instructions.md"
 	p := filepath.Join(workspacePath, filepath.FromSlash(rel))
@@ -1447,6 +1543,18 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 					"path":    relPath,
 					"message": "Manifest-listed artifact is missing from the workspace.",
 				})
+			} else if relPath == ".gsd/carry-forward.yaml" && func() bool {
+				_, uerr := safeCarryForwardBytes(wsAbs, wsFile)
+				return uerr != nil
+			}() {
+				// Operator-owned file: never follow links or read FIFOs/oversized content for the checksum.
+				checksumStatus = "unreadable"
+				checksumScan = append(checksumScan, map[string]any{"path": relPath, "status": "unreadable", "reason": "unsafe or oversized carry-forward file"})
+				warnings = append(warnings, map[string]any{
+					"kind":    "unsafe-installed-artifact",
+					"path":    relPath,
+					"message": "Carry-forward file is a link, non-regular, or oversized; checksum not computed.",
+				})
 			} else {
 				fileBytes, _ := os.ReadFile(wsFile)
 				actChecksum := sha256Bytes(fileBytes)
@@ -1599,6 +1707,10 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 
 	checkCopilotCodeReviewInstruction(report, wsAbs, manifest, homeAbs)
 	checkCapabilityPackEnforcement(report, wsAbs, manifest, config)
+
+	cfCheck, cfWarnings := checkCarryForwardConfig(wsAbs, homeAbs)
+	targetedChecks["carry_forward_config"] = cfCheck
+	warnings = append(warnings, cfWarnings...)
 
 	if registry["tool_name"] == "backlogit" {
 		surfErrs := backlogsuf.RegistryCLISurfaceErrors(registry, nil)

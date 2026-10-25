@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Configurable P-011 carry-forward (210-F / 217-S):** the operator-owned `.gsd/carry-forward.yaml`
+  (schema `carry-forward` 1.0.0) lists exact files and directory prefixes under `.gsd/` that the
+  `pre_claim` `worktree_cleanliness` check carries onto the shipment branch instead of blocking. The
+  backlog directory and the file's own path are built in. The set is read only from the committed
+  `HEAD` copy and fails closed to the built-ins on a missing or invalid copy; the trust-bearing
+  `.gsd/backlog-registry.yaml`, `.gsd/stage-worktree-marker.yaml`, and `.gsd/gates/` can never be
+  configured. Install creates the file from `templates/foundation/carry-forward.yaml.tmpl` only when
+  absent, tune never overwrites it, `verify-workspace` validates it (advisory
+  `carry-forward-schema-invalid`), and Ship names every carried path and `carry_forward_source` in the
+  isolated first-commit message (workflow-policies 1.40.0). Documented in `docs/gates-reference.md`.
+  Warning: carry-forward only clears P-011 for `.gsd/config.yaml`; a `model_routing` edit still
+  requires route pins, installed Stage/Ship mirrors, manifest checksums, and `config_hash` to ship
+  together.
+
 ## 1.6.0 - 2026-10-23
 
 ### Added
