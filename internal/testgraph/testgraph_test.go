@@ -1,0 +1,222 @@
+package testgraph
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/softwaresalt/GSD/internal/version"
+)
+
+func writeFile(t *testing.T, root, rel, content string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", p, err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", p, err)
+	}
+}
+
+func setupGoWorkspaceFixture(t *testing.T) string {
+	t.Helper()
+	ws := t.TempDir()
+	writeFile(t, ws, "go.mod", "module example.com/demo\n\ngo 1.24.0\n")
+
+	// pkg/a: leaf package
+	writeFile(t, ws, "pkg/a/a.go", "package a\n\nfunc ValueA() int { return 1 }\n")
+	writeFile(t, ws, "pkg/a/a_test.go", "package a\n\nimport \"testing\"\n\nfunc TestValueA(t *testing.T) {\n\tif ValueA() != 1 { t.Fatal(\"bad\") }\n}\n")
+
+	// pkg/b: imports pkg/a
+	writeFile(t, ws, "pkg/b/b.go", "package b\n\nimport \"example.com/demo/pkg/a\"\n\nfunc ValueB() int { return a.ValueA() + 1 }\n")
+	writeFile(t, ws, "pkg/b/b_test.go", "package b\n\nimport \"testing\"\n\nfunc TestValueB(t *testing.T) {\n\tif ValueB() != 2 { t.Fatal(\"bad\") }\n}\n")
+
+	// pkg/c: imports pkg/b (transitively depends on pkg/a)
+	writeFile(t, ws, "pkg/c/c.go", "package c\n\nimport \"example.com/demo/pkg/b\"\n\nfunc ValueC() int { return b.ValueB() + 1 }\n")
+	writeFile(t, ws, "pkg/c/c_test.go", "package c\n\nimport \"testing\"\n\nfunc TestValueC(t *testing.T) {\n\tif ValueC() != 3 { t.Fatal(\"bad\") }\n}\n")
+
+	// pkg/isolated: completely independent package
+	writeFile(t, ws, "pkg/isolated/iso.go", "package isolated\n\nfunc Iso() string { return \"ok\" }\n")
+	writeFile(t, ws, "pkg/isolated/iso_test.go", "package isolated\n\nimport \"testing\"\n\nfunc TestIso(t *testing.T) {\n\tif Iso() != \"ok\" { t.Fatal(\"bad\") }\n}\n")
+
+	return ws
+}
+
+func TestBuildGoDependencyGraphAndTransitiveImpact(t *testing.T) {
+	ws := setupGoWorkspaceFixture(t)
+
+	g, err := Build(ws, "240-S", "")
+	if err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+	if g.Language != "go" || g.ShipmentID != "240-S" {
+		t.Fatalf("unexpected graph metadata: lang=%q shipment=%q", g.Language, g.ShipmentID)
+	}
+	if len(g.Nodes) != 4 {
+		t.Fatalf("expected 4 Go package nodes, got %d: %+v", len(g.Nodes), g.Nodes)
+	}
+
+	// Touching pkg/a/a.go should transitively impact pkg/a, pkg/b, and pkg/c, but NOT pkg/isolated
+	sel := SelectImpacted(g, []string{"pkg/a/a.go"}, false, "")
+	if sel.FullSuiteFallback {
+		t.Fatalf("unexpected full_suite_fallback: %s", sel.FallbackReason)
+	}
+	expectedSelected := []string{"./pkg/a", "./pkg/b", "./pkg/c"}
+	if !slices.Equal(sel.SelectedTests, expectedSelected) {
+		t.Fatalf("expected SelectedTests=%v, got %v", expectedSelected, sel.SelectedTests)
+	}
+	expectedSkipped := []string{"./pkg/isolated"}
+	if !slices.Equal(sel.SkippedTests, expectedSkipped) {
+		t.Fatalf("expected SkippedTests=%v, got %v", expectedSkipped, sel.SkippedTests)
+	}
+	if !strings.Contains(sel.Command, "go test ./pkg/a ./pkg/b ./pkg/c") {
+		t.Fatalf("unexpected selective command: %q", sel.Command)
+	}
+
+	// Touching pkg/c/c.go should ONLY impact pkg/c (skipping pkg/a, pkg/b, pkg/isolated — 75% reduction!)
+	selC := SelectImpacted(g, []string{"pkg/c/c.go"}, false, "")
+	if !slices.Equal(selC.SelectedTests, []string{"./pkg/c"}) {
+		t.Fatalf("expected only [./pkg/c] selected when touching leaf dependent pkg/c, got %v", selC.SelectedTests)
+	}
+	if len(selC.SkippedTests) != 3 || selC.ReductionRatio < 0.74 {
+		t.Fatalf("expected 3 skipped tests and ~0.75 reduction ratio, got skipped=%v ratio=%v", selC.SkippedTests, selC.ReductionRatio)
+	}
+
+	// Touching only docs/README.md should result in NoTestsImpacted=true and Command=""
+	selDocs := SelectImpacted(g, []string{"docs/README.md"}, false, "")
+	if !selDocs.NoTestsImpacted || selDocs.Command != "" || len(selDocs.SelectedTests) != 0 {
+		t.Fatalf("expected NoTestsImpacted=true for docs-only change, got %+v", selDocs)
+	}
+}
+
+func TestShipmentGraphPersistenceAndCumulativeTouches(t *testing.T) {
+	ws := setupGoWorkspaceFixture(t)
+
+	// Task 1 in shipment 240-S modifies pkg/c/c.go
+	res1, err := RunSelective(ws, "240-S", "", []string{"pkg/c/c.go"}, true, "")
+	if err != nil {
+		t.Fatalf("RunSelective task 1 failed: %v", err)
+	}
+	if !res1.Passed || !res1.Executed {
+		t.Fatalf("expected task 1 selective run to pass, got %+v", res1)
+	}
+	if !slices.Equal(res1.Selection.SelectedTests, []string{"./pkg/c"}) {
+		t.Fatalf("expected task 1 to run only ./pkg/c, got %v", res1.Selection.SelectedTests)
+	}
+
+	// Task 2 in shipment 240-S adds a brand-new package pkg/newfeature with its own test
+	writeFile(t, ws, "pkg/newfeature/nf.go", "package newfeature\n\nfunc Feature() bool { return true }\n")
+	writeFile(t, ws, "pkg/newfeature/nf_test.go", "package newfeature\n\nimport \"testing\"\n\nfunc TestFeature(t *testing.T) {\n\tif !Feature() { t.Fatal(\"fail\") }\n}\n")
+
+	res2, err := RunSelective(ws, "240-S", "", []string{"pkg/newfeature/nf.go", "pkg/newfeature/nf_test.go"}, true, "")
+	if err != nil {
+		t.Fatalf("RunSelective task 2 failed: %v", err)
+	}
+	if !res2.Passed {
+		t.Fatalf("expected task 2 selective run to pass: stderr=%s", res2.Stderr)
+	}
+	// Cumulative shipment regression should include ./pkg/c AND ./pkg/newfeature, while still skipping ./pkg/a, ./pkg/b, ./pkg/isolated
+	expectedCumulative := []string{"./pkg/c", "./pkg/newfeature"}
+	if !slices.Equal(res2.Selection.SelectedTests, expectedCumulative) {
+		t.Fatalf("expected cumulative shipment tests %v, got %v", expectedCumulative, res2.Selection.SelectedTests)
+	}
+
+	// Verify persisted graph file exists at .gsd/test-graphs/240-S.json and has 2 execution log entries
+	loaded, err := Load(ws, "240-S")
+	if err != nil {
+		t.Fatalf("Load persisted shipment graph failed: %v", err)
+	}
+	if len(loaded.ExecutionLog) != 2 {
+		t.Fatalf("expected 2 execution log records in persisted shipment graph, got %d", len(loaded.ExecutionLog))
+	}
+}
+
+func TestGlobalConfigChangeTriggersFullSuiteFallback(t *testing.T) {
+	ws := setupGoWorkspaceFixture(t)
+	g, err := Build(ws, "240-S", "")
+	if err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+
+	sel := SelectImpacted(g, []string{"go.mod"}, false, "")
+	if !sel.FullSuiteFallback || sel.FallbackReason == "" {
+		t.Fatalf("expected FullSuiteFallback when go.mod changes, got %+v", sel)
+	}
+	if len(sel.SelectedTests) != 4 {
+		t.Fatalf("expected all 4 test packages selected on fallback, got %v", sel.SelectedTests)
+	}
+}
+
+func TestPythonAndTypeScriptDependencyGraphSelection(t *testing.T) {
+	// 1. Python workspace fixture
+	pyWs := t.TempDir()
+	writeFile(t, pyWs, "pyproject.toml", "[project]\nname = \"pydemo\"\n")
+	writeFile(t, pyWs, "app/core.py", "def add(x, y):\n    return x + y\n")
+	writeFile(t, pyWs, "app/service.py", "from app.core import add\n\ndef compute(x):\n    return add(x, 10)\n")
+	writeFile(t, pyWs, "app/unrelated.py", "def noop():\n    return True\n")
+	writeFile(t, pyWs, "tests/test_service.py", "from app.service import compute\n\ndef test_compute():\n    assert compute(5) == 15\n")
+	writeFile(t, pyWs, "tests/test_unrelated.py", "from app.unrelated import noop\n\ndef test_noop():\n    assert noop()\n")
+
+	pyGraph, err := Build(pyWs, "py-S", "")
+	if err != nil {
+		t.Fatalf("Python Build failed: %v", err)
+	}
+	if pyGraph.Language != "python" {
+		t.Fatalf("expected language=python, got %q", pyGraph.Language)
+	}
+	pySel := SelectImpacted(pyGraph, []string{"app/core.py"}, false, "")
+	if !slices.Equal(pySel.SelectedTests, []string{"tests/test_service.py"}) {
+		t.Fatalf("expected Python transitive impact to select [tests/test_service.py], got %v", pySel.SelectedTests)
+	}
+	if !slices.Equal(pySel.SkippedTests, []string{"tests/test_unrelated.py"}) {
+		t.Fatalf("expected [tests/test_unrelated.py] skipped, got %v", pySel.SkippedTests)
+	}
+
+	// 2. TypeScript workspace fixture
+	tsWs := t.TempDir()
+	writeFile(t, tsWs, "package.json", `{"name": "tsdemo"}`)
+	writeFile(t, tsWs, "src/math.ts", "export const double = (n: number) => n * 2;\n")
+	writeFile(t, tsWs, "src/calc.ts", "import { double } from './math';\nexport const quad = (n: number) => double(double(n));\n")
+	writeFile(t, tsWs, "src/other.ts", "export const hello = () => 'hi';\n")
+	writeFile(t, tsWs, "src/calc.test.ts", "import { quad } from './calc';\n")
+	writeFile(t, tsWs, "src/other.test.ts", "import { hello } from './other';\n")
+
+	tsGraph, err := Build(tsWs, "ts-S", "")
+	if err != nil {
+		t.Fatalf("TypeScript Build failed: %v", err)
+	}
+	if tsGraph.Language != "typescript" {
+		t.Fatalf("expected language=typescript, got %q", tsGraph.Language)
+	}
+	tsSel := SelectImpacted(tsGraph, []string{"src/math.ts"}, false, "")
+	if !slices.Equal(tsSel.SelectedTests, []string{"src/calc.test.ts"}) {
+		t.Fatalf("expected TS transitive impact to select [src/calc.test.ts], got %v", tsSel.SelectedTests)
+	}
+	if !slices.Equal(tsSel.SkippedTests, []string{"src/other.test.ts"}) {
+		t.Fatalf("expected [src/other.test.ts] skipped, got %v", tsSel.SkippedTests)
+	}
+}
+
+func TestDogfoodGSDWorkspaceSelectiveGraph(t *testing.T) {
+	repoRoot := version.Home()
+	g, err := Build(repoRoot, "dogfood-S", "")
+	if err != nil {
+		t.Fatalf("Build on GSD repo failed: %v", err)
+	}
+	if len(g.Nodes) < 23 {
+		t.Fatalf("expected >= 23 Go package nodes in GSD repo, got %d", len(g.Nodes))
+	}
+
+	// Touching internal/detectors/art/art01.go should impact ONLY ./cmd/gsd, ./internal/cli, and ./internal/detectors/art
+	sel := SelectImpacted(g, []string{"internal/detectors/art/art01.go"}, false, "")
+	expected := []string{"./cmd/gsd", "./internal/cli", "./internal/detectors/art"}
+	if !slices.Equal(sel.SelectedTests, expected) {
+		t.Fatalf("expected touching internal/detectors/art/art01.go to select %v, got %v", expected, sel.SelectedTests)
+	}
+	if sel.ReductionRatio < 0.80 {
+		t.Fatalf("expected >80%% test target reduction for leaf package change, got %.2f", sel.ReductionRatio)
+	}
+}

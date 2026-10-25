@@ -1,4 +1,5 @@
 sessions
+test-graphs
 
 supervise/session.guard
 supervise/session.record

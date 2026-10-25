@@ -308,7 +308,7 @@ artifacts:
   - path: ".github/instructions/coding-discipline.instructions.md"
     primitive: 6
     template: "instructions/coding-discipline.instructions.md.tmpl"
-    checksum: "84aa2e5a1735a91bcde536c98ed3d4a61c0035e8acb84e6bfd072a5b92141060"
+    checksum: "e03c5f1790f2040f76ce037bdcede96dcdbee39ce5bf7de1caa3fb582d19e6c9"
     note: "coding discipline injection instruction (previously unrecorded)"
   - path: ".github/instructions/github-pr-automation.instructions.md"
     primitive: 10

@@ -26,6 +26,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/schemacontracts"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/telemetry"
+	"github.com/softwaresalt/GSD/internal/testgraph"
 	"github.com/softwaresalt/GSD/internal/verifyworkspace"
 	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
@@ -40,6 +41,7 @@ Usage:
   gsd install           Bootstrap, register, scaffold .gsd/config.yaml, and verify a workspace
   gsd update            Install or update the two-file (gsd + gsd-assets.zip) global package
   gsd verify-workspace  Deterministically verify an installed workspace harness
+  gsd test-graph        Build, select, or run shipment-scoped dependency-graph selective tests
   gsd gate check        Run deterministic validation gates on modified files
   gsd gate size         Estimate a task's T-shirt size and write it back
   gsd gate copilot-review    Fail-closed pre-merge gate: Copilot review complete + threads resolved + body findings dispositioned
@@ -127,6 +129,15 @@ Usage:
              [--register vscode|copilot-cli|claude|codex|none] [--dry-run] [--json]
 `
 
+// TestGraphUsage is the `gsd test-graph` usage text.
+const TestGraphUsage = `gsd test-graph — shipment-scoped dependency graph and selective regression runner
+
+Usage:
+  gsd test-graph build [--shipment <id>] [--workspace <path>] [--base <ref>] [--json]
+  gsd test-graph select [--shipment <id>] [--workspace <path>] [--base <ref>] [--files <f1,f2>] [--runner <cmd>] [--no-cumulative] [--json]
+  gsd test-graph run [--shipment <id>] [--workspace <path>] [--base <ref>] [--files <f1,f2>] [--runner <cmd>] [--no-cumulative] [--json]
+`
+
 func write(w io.Writer, a ...any) {
 	_, _ = fmt.Fprint(w, a...)
 }
@@ -160,6 +171,8 @@ func Run(argv []string, stdout, stderr io.Writer) int {
 		return runUpdate(rest, stdout, stderr)
 	case "verify-workspace":
 		return runVerifyWorkspace(rest, stdout, stderr)
+	case "test-graph":
+		return runTestGraph(rest, stdout, stderr)
 	case "gate":
 		return runGate(rest, stdout, stderr)
 	case "shipment":
@@ -315,12 +328,13 @@ func runGateCheck(args []string, stdout, stderr io.Writer) int {
 		write(stdout, GateUsage)
 		return 0
 	}
-	var baseRef, taskID string
+	var baseRef, taskID, shipmentID string
 	headRef := "HEAD"
 	workspace := "."
 	emitJSON := false
 	force := false
 	noCount := false
+	selective := false
 
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -338,6 +352,15 @@ func runGateCheck(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			taskID = args[i]
+		case "--shipment":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --shipment")
+				return 2
+			}
+			shipmentID = args[i]
+		case "--selective":
+			selective = true
 		case "--head":
 			i++
 			if i >= len(args) {
@@ -389,6 +412,21 @@ func runGateCheck(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	changed := gates.DiscoverChangedFiles(workspace, false, baseRef)
+	if selective || shipmentID != "" {
+		if g, bErr := testgraph.Build(workspace, shipmentID, baseRef); bErr == nil {
+			for idx := range cfg.Checks {
+				if cfg.Checks[idx].CheckType == "test" {
+					sel := testgraph.SelectImpacted(g, changed, shipmentID != "", cfg.Checks[idx].Command)
+					if sel.NoTestsImpacted {
+						cfg.Checks[idx].PathGlobs = []string{"__no_tests_impacted_in_dependency_graph__"}
+					} else if sel.Command != "" {
+						cfg.Checks[idx].Command = sel.Command
+					}
+				}
+			}
+			_, _ = testgraph.Save(g)
+		}
+	}
 	passed, results := gates.RunAllGates(cfg, workspace, changed, nil, false)
 	if emitJSON {
 		write(stdout, gates.FormatGateReportJSON(results, 1, cfg.AttemptCeiling))
@@ -2481,6 +2519,171 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		writeln(stdout, string(b))
 	}
 	return code
+}
+
+func runTestGraph(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		write(stdout, TestGraphUsage)
+		return 0
+	}
+	sub := args[0]
+	rest := args[1:]
+	if hasHelpFlag(rest) {
+		write(stdout, TestGraphUsage)
+		return 0
+	}
+
+	workspace := "."
+	shipmentID := ""
+	baseRef := ""
+	filesCSV := ""
+	runnerCmd := ""
+	cumulative := true
+	emitJSON := false
+
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case "--workspace", "-w":
+			i++
+			if i >= len(rest) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			workspace = rest[i]
+		case "--shipment", "-s":
+			i++
+			if i >= len(rest) {
+				writeln(stderr, "Missing value for --shipment")
+				return 2
+			}
+			shipmentID = rest[i]
+		case "--base":
+			i++
+			if i >= len(rest) {
+				writeln(stderr, "Missing value for --base")
+				return 2
+			}
+			baseRef = rest[i]
+		case "--files":
+			i++
+			if i >= len(rest) {
+				writeln(stderr, "Missing value for --files")
+				return 2
+			}
+			filesCSV = rest[i]
+		case "--runner":
+			i++
+			if i >= len(rest) {
+				writeln(stderr, "Missing value for --runner")
+				return 2
+			}
+			runnerCmd = rest[i]
+		case "--no-cumulative":
+			cumulative = false
+		case "--json":
+			emitJSON = true
+		default:
+			writef(stderr, "Unknown test-graph argument: %s\n", rest[i])
+			write(stderr, TestGraphUsage)
+			return 2
+		}
+	}
+
+	var explicitFiles []string
+	if filesCSV != "" {
+		for _, f := range strings.Split(filesCSV, ",") {
+			if tf := strings.TrimSpace(f); tf != "" {
+				explicitFiles = append(explicitFiles, tf)
+			}
+		}
+	}
+
+	switch sub {
+	case "build":
+		g, err := testgraph.Build(workspace, shipmentID, baseRef)
+		if err != nil {
+			writef(stderr, "Error building test graph: %v\n", err)
+			return 1
+		}
+		gp, err := testgraph.Save(g)
+		if err != nil {
+			writef(stderr, "Error saving test graph: %v\n", err)
+			return 1
+		}
+		if emitJSON {
+			b, _ := json.MarshalIndent(g, "", "  ")
+			writeln(stdout, string(b))
+		} else {
+			writef(stdout, "Built test dependency graph for %s (%s, %d nodes) -> %s\n", g.ShipmentID, g.Language, len(g.Nodes), gp)
+		}
+		return 0
+
+	case "select":
+		g, err := testgraph.Build(workspace, shipmentID, baseRef)
+		if err != nil {
+			writef(stderr, "Error building test graph: %v\n", err)
+			return 1
+		}
+		touched := explicitFiles
+		if len(touched) == 0 {
+			ref := baseRef
+			if ref == "" {
+				ref = g.BaseRef
+			}
+			touched = gates.DiscoverChangedFiles(g.Workspace, false, ref)
+		}
+		sel := testgraph.SelectImpacted(g, touched, cumulative, runnerCmd)
+		_, _ = testgraph.Save(g)
+		if emitJSON {
+			b, _ := json.MarshalIndent(sel, "", "  ")
+			writeln(stdout, string(b))
+		} else {
+			writef(stdout, "Shipment: %s (%s)\n", sel.ShipmentID, sel.Language)
+			writef(stdout, "Touched files: %d\n", len(sel.TouchedFiles))
+			writef(stdout, "Selected tests (%d/%d, %.0f%% skipped): %s\n",
+				len(sel.SelectedTests), sel.TotalTestTargets, sel.ReductionRatio*100, strings.Join(sel.SelectedTests, " "))
+			if sel.Command != "" {
+				writef(stdout, "Command: %s\n", sel.Command)
+			} else {
+				writeln(stdout, "No tests impacted.")
+			}
+		}
+		return 0
+
+	case "run":
+		res, err := testgraph.RunSelective(workspace, shipmentID, baseRef, explicitFiles, cumulative, runnerCmd)
+		if err != nil {
+			writef(stderr, "Error running selective tests: %v\n", err)
+			return 1
+		}
+		if emitJSON {
+			b, _ := json.MarshalIndent(res, "", "  ")
+			writeln(stdout, string(b))
+		} else {
+			writef(stdout, "Selected %d/%d test targets (%.0f%% skipped)\n",
+				len(res.Selection.SelectedTests), res.Selection.TotalTestTargets, res.Selection.ReductionRatio*100)
+			if res.Executed {
+				writef(stdout, "Command: %s\n", res.Selection.Command)
+				if res.Stdout != "" {
+					write(stdout, res.Stdout)
+				}
+				if res.Stderr != "" {
+					write(stderr, res.Stderr)
+				}
+			} else {
+				writeln(stdout, "No tests impacted; skipped test execution.")
+			}
+		}
+		if !res.Passed {
+			return 1
+		}
+		return 0
+
+	default:
+		writef(stderr, "Unknown test-graph subcommand: %s\n", sub)
+		write(stderr, TestGraphUsage)
+		return 2
+	}
 }
 
 func runBundle(args []string, stdout, stderr io.Writer) int {

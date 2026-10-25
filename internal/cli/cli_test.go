@@ -212,3 +212,44 @@ func TestTwoFileZipBundleEndToEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestCLITestGraphSubcommands(t *testing.T) {
+	ws := t.TempDir()
+	_ = os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module example.com/tgcli\n\ngo 1.24.0\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(ws, "pkg", "core"), 0o755)
+	_ = os.WriteFile(filepath.Join(ws, "pkg", "core", "core.go"), []byte("package core\n\nfunc Hello() string { return \"hi\" }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(ws, "pkg", "core", "core_test.go"), []byte("package core\n\nimport \"testing\"\n\nfunc TestHello(t *testing.T) {\n\tif Hello() != \"hi\" { t.Fatal(\"fail\") }\n}\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(ws, "pkg", "unused"), 0o755)
+	_ = os.WriteFile(filepath.Join(ws, "pkg", "unused", "unused.go"), []byte("package unused\n\nfunc X() int { return 42 }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(ws, "pkg", "unused", "unused_test.go"), []byte("package unused\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {\n\tif X() != 42 { t.Fatal(\"fail\") }\n}\n"), 0o644)
+
+	var out, errBuf bytes.Buffer
+	// 1. gsd test-graph build
+	if rc := Run([]string{"test-graph", "build", "--workspace", ws, "--shipment", "245-S", "--json"}, &out, &errBuf); rc != 0 {
+		t.Fatalf("test-graph build failed: rc=%d err=%s", rc, errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".gsd", "test-graphs", "245-S.json")); err != nil {
+		t.Fatalf("expected persisted 245-S.json graph: %v", err)
+	}
+
+	// 2. gsd test-graph select
+	out.Reset()
+	errBuf.Reset()
+	if rc := Run([]string{"test-graph", "select", "--workspace", ws, "--shipment", "245-S", "--files", "pkg/core/core.go", "--json"}, &out, &errBuf); rc != 0 {
+		t.Fatalf("test-graph select failed: rc=%d err=%s", rc, errBuf.String())
+	}
+	var selDoc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &selDoc); err != nil {
+		t.Fatalf("invalid select JSON: %v", err)
+	}
+	if !strings.Contains(selDoc["command"].(string), "./pkg/core") || strings.Contains(selDoc["command"].(string), "./pkg/unused") {
+		t.Fatalf("expected only ./pkg/core in command, got %v", selDoc["command"])
+	}
+
+	// 3. gsd test-graph run
+	out.Reset()
+	errBuf.Reset()
+	if rc := Run([]string{"test-graph", "run", "--workspace", ws, "--shipment", "245-S", "--files", "pkg/core/core.go", "--json"}, &out, &errBuf); rc != 0 {
+		t.Fatalf("test-graph run failed: rc=%d err=%s out=%s", rc, errBuf.String(), out.String())
+	}
+}

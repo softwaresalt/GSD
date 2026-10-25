@@ -1,0 +1,1086 @@
+// Package testgraph implements shipment-scoped dependency graph construction,
+// transitive reverse-dependency impact analysis, and selective test execution.
+package testgraph
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/softwaresalt/GSD/internal/gates"
+)
+
+// SchemaVersion is the schema version for persisted shipment test dependency graphs.
+const SchemaVersion = "1.0.0"
+
+// Node represents a code module/package/file node in the dependency graph.
+type Node struct {
+	ID         string   `json:"id"`
+	Language   string   `json:"language"`
+	ImportPath string   `json:"import_path,omitempty"`
+	Dir        string   `json:"dir"`
+	Files      []string `json:"files"`
+	TestFiles  []string `json:"test_files"`
+	HasTests   bool     `json:"has_tests"`
+	DependsOn  []string `json:"depends_on"`
+	DependedBy []string `json:"depended_by"`
+}
+
+// RunRecord records a selective test execution event on a shipment graph.
+type RunRecord struct {
+	Timestamp     string   `json:"timestamp"`
+	TouchedFiles  []string `json:"touched_files"`
+	SelectedTests []string `json:"selected_tests"`
+	Command       string   `json:"command"`
+	Passed        bool     `json:"passed"`
+	ExitCode      int      `json:"exit_code"`
+	DurationMs    float64  `json:"duration_ms"`
+}
+
+// Graph is the persisted dependency graph and cumulative touch state for a shipment.
+type Graph struct {
+	SchemaVersion string            `json:"schema_version"`
+	ShipmentID    string            `json:"shipment_id"`
+	Workspace     string            `json:"workspace"`
+	Language      string            `json:"language"`
+	ModulePath    string            `json:"module_path,omitempty"`
+	BaseRef       string            `json:"base_ref,omitempty"`
+	CreatedAt     string            `json:"created_at"`
+	UpdatedAt     string            `json:"updated_at"`
+	Nodes         map[string]*Node  `json:"nodes"`
+	FileHashes    map[string]string `json:"file_hashes"`
+	TouchedFiles  []string          `json:"touched_files"`
+	ImpactedNodes []string          `json:"impacted_nodes"`
+	SelectedTests []string          `json:"selected_tests"`
+	ExecutionLog  []RunRecord       `json:"execution_log,omitempty"`
+}
+
+// SelectionResult is the result of resolving impacted tests for a set of touched files.
+type SelectionResult struct {
+	SchemaVersion     string   `json:"schema_version"`
+	ShipmentID        string   `json:"shipment_id"`
+	Language          string   `json:"language"`
+	TouchedFiles      []string `json:"touched_files"`
+	ImpactedNodes     []string `json:"impacted_nodes"`
+	SelectedTests     []string `json:"selected_tests"`
+	SkippedTests      []string `json:"skipped_tests"`
+	TotalTestTargets  int      `json:"total_test_targets"`
+	ReductionRatio    float64  `json:"reduction_ratio"`
+	FullSuiteFallback bool     `json:"full_suite_fallback"`
+	FallbackReason    string   `json:"fallback_reason,omitempty"`
+	NoTestsImpacted   bool     `json:"no_tests_impacted"`
+	Command           string   `json:"command"`
+}
+
+// RunResult is the result of executing the selected tests.
+type RunResult struct {
+	Selection  SelectionResult `json:"selection"`
+	Executed   bool            `json:"executed"`
+	Passed     bool            `json:"passed"`
+	ExitCode   int             `json:"exit_code"`
+	Stdout     string          `json:"stdout"`
+	Stderr     string          `json:"stderr"`
+	DurationMs float64         `json:"duration_ms"`
+	GraphPath  string          `json:"graph_path,omitempty"`
+}
+
+var (
+	goModuleLineRe = regexp.MustCompile(`(?m)^\s*module\s+(\S+)`)
+	pyImportRe     = regexp.MustCompile(`(?m)^\s*(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.,\s]+))`)
+	tsImportRe     = regexp.MustCompile(`(?m)(?:import\s+(?:[^'"]+from\s+)?|export\s+[^'"]+from\s+|require\s*\(\s*)['"]([^'"]+)['"]`)
+	rustModUseRe   = regexp.MustCompile(`(?m)^\s*(?:pub\s+)?(?:mod\s+([A-Za-z0-9_]+)\s*;|use\s+(?:crate|super)::([A-Za-z0-9_]+))`)
+	safeIDRe       = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+)
+
+var globalTriggerFiles = map[string]bool{
+	"go.mod":            true,
+	"go.sum":            true,
+	"pyproject.toml":    true,
+	"setup.py":          true,
+	"setup.cfg":         true,
+	"requirements.txt":  true,
+	"package.json":      true,
+	"package-lock.json": true,
+	"pnpm-lock.yaml":    true,
+	"yarn.lock":         true,
+	"tsconfig.json":     true,
+	"Cargo.toml":        true,
+	"Cargo.lock":        true,
+	".gsd/gates.yaml":   true,
+	".gsd/config.yaml":  true,
+}
+
+var ignoredWalkDirs = map[string]bool{
+	".git":         true,
+	".gsd":         true,
+	".backlogit":   true,
+	".backlog":     true,
+	".engram":      true,
+	".graphtor":    true,
+	".github":      true,
+	"vendor":       true,
+	"node_modules": true,
+	"dist":         true,
+	"build":        true,
+	"target":       true,
+	"__pycache__":  true,
+	".venv":        true,
+	"venv":         true,
+	"templates":    true,
+	"schemas":      true,
+	"docs":         true,
+}
+
+func normalizeRelPath(p string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	s = strings.TrimPrefix(s, "./")
+	return s
+}
+
+func sanitizeShipmentID(shipmentID string) string {
+	s := strings.TrimSpace(shipmentID)
+	if s == "" {
+		return "workspace"
+	}
+	return safeIDRe.ReplaceAllString(s, "_")
+}
+
+// GraphFilePath returns the path to the persisted graph JSON file for shipmentID in workspace.
+func GraphFilePath(workspace, shipmentID string) string {
+	wsAbs, err := filepath.Abs(workspace)
+	if err != nil {
+		wsAbs = workspace
+	}
+	return filepath.Join(wsAbs, ".gsd", "test-graphs", sanitizeShipmentID(shipmentID)+".json")
+}
+
+func sha256File(p string) string {
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func detectWorkspaceLanguage(wsAbs string) string {
+	if _, err := os.Stat(filepath.Join(wsAbs, "go.mod")); err == nil {
+		return "go"
+	}
+	if _, err := os.Stat(filepath.Join(wsAbs, "Cargo.toml")); err == nil {
+		return "rust"
+	}
+	for _, pyMarker := range []string{"pyproject.toml", "setup.py", "requirements.txt"} {
+		if _, err := os.Stat(filepath.Join(wsAbs, pyMarker)); err == nil {
+			return "python"
+		}
+	}
+	for _, tsMarker := range []string{"tsconfig.json", "package.json"} {
+		if _, err := os.Stat(filepath.Join(wsAbs, tsMarker)); err == nil {
+			return "typescript"
+		}
+	}
+	counts := map[string]int{}
+	_ = filepath.WalkDir(wsAbs, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != wsAbs && ignoredWalkDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		switch strings.ToLower(filepath.Ext(d.Name())) {
+		case ".go":
+			counts["go"]++
+		case ".py":
+			counts["python"]++
+		case ".ts", ".tsx", ".js", ".jsx":
+			counts["typescript"]++
+		case ".rs":
+			counts["rust"]++
+		}
+		return nil
+	})
+	bestLang := "go"
+	bestCount := 0
+	for _, lang := range []string{"go", "python", "typescript", "rust"} {
+		if counts[lang] > bestCount {
+			bestCount = counts[lang]
+			bestLang = lang
+		}
+	}
+	return bestLang
+}
+
+func readGoModulePath(wsAbs string) string {
+	raw, err := os.ReadFile(filepath.Join(wsAbs, "go.mod"))
+	if err != nil {
+		return ""
+	}
+	if m := goModuleLineRe.FindSubmatch(raw); m != nil {
+		return strings.TrimSpace(string(m[1]))
+	}
+	return ""
+}
+
+func uniqueSorted(items []string) []string {
+	if len(items) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]bool, len(items))
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func goNodeIDForDir(relDir string) string {
+	if relDir == "" || relDir == "." {
+		return "."
+	}
+	return "./" + strings.TrimPrefix(strings.ReplaceAll(relDir, "\\", "/"), "./")
+}
+
+func buildGoGraph(wsAbs string, g *Graph) error {
+	modPath := readGoModulePath(wsAbs)
+	g.ModulePath = modPath
+
+	type rawPkg struct {
+		nodeID     string
+		relDir     string
+		importPath string
+		files      []string
+		testFiles  []string
+		imports    map[string]bool
+	}
+	pkgsByDir := map[string]*rawPkg{}
+	importPathToNodeID := map[string]string{}
+	fset := token.NewFileSet()
+
+	err := filepath.WalkDir(wsAbs, func(p string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != wsAbs && (ignoredWalkDirs[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") {
+			return nil
+		}
+		rel, err := filepath.Rel(wsAbs, p)
+		if err != nil {
+			return nil
+		}
+		relSlash := normalizeRelPath(rel)
+		g.FileHashes[relSlash] = sha256File(p)
+
+		relDir := normalizeRelPath(filepath.Dir(rel))
+		if relDir == "." {
+			relDir = ""
+		}
+		nodeID := goNodeIDForDir(relDir)
+		pkg, exists := pkgsByDir[relDir]
+		if !exists {
+			impPath := modPath
+			if relDir != "" {
+				if modPath != "" {
+					impPath = modPath + "/" + relDir
+				} else {
+					impPath = relDir
+				}
+			}
+			pkg = &rawPkg{
+				nodeID:     nodeID,
+				relDir:     relDir,
+				importPath: impPath,
+				imports:    map[string]bool{},
+			}
+			pkgsByDir[relDir] = pkg
+			if impPath != "" {
+				importPathToNodeID[impPath] = nodeID
+			}
+		}
+		if strings.HasSuffix(d.Name(), "_test.go") {
+			pkg.testFiles = append(pkg.testFiles, relSlash)
+		} else {
+			pkg.files = append(pkg.files, relSlash)
+		}
+
+		if astFile, pErr := parser.ParseFile(fset, p, nil, parser.ImportsOnly); pErr == nil {
+			for _, imp := range astFile.Imports {
+				if imp.Path != nil {
+					unquoted, uErr := strconv.Unquote(imp.Path.Value)
+					if uErr == nil {
+						pkg.imports[unquoted] = true
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	for _, pkg := range pkgsByDir {
+		dirStr := pkg.relDir
+		if dirStr == "" {
+			dirStr = "."
+		}
+		g.Nodes[pkg.nodeID] = &Node{
+			ID:         pkg.nodeID,
+			Language:   "go",
+			ImportPath: pkg.importPath,
+			Dir:        dirStr,
+			Files:      uniqueSorted(pkg.files),
+			TestFiles:  uniqueSorted(pkg.testFiles),
+			HasTests:   len(pkg.testFiles) > 0,
+			DependsOn:  []string{},
+			DependedBy: []string{},
+		}
+	}
+
+	for _, pkg := range pkgsByDir {
+		srcNode := g.Nodes[pkg.nodeID]
+		for imp := range pkg.imports {
+			if targetID, ok := importPathToNodeID[imp]; ok && targetID != pkg.nodeID {
+				srcNode.DependsOn = append(srcNode.DependsOn, targetID)
+				if dstNode, exists := g.Nodes[targetID]; exists {
+					dstNode.DependedBy = append(dstNode.DependedBy, pkg.nodeID)
+				}
+			}
+		}
+	}
+
+	for _, n := range g.Nodes {
+		n.DependsOn = uniqueSorted(n.DependsOn)
+		n.DependedBy = uniqueSorted(n.DependedBy)
+	}
+	return nil
+}
+
+func isPythonTestFile(relSlash string) bool {
+	base := path.Base(relSlash)
+	if base == "__init__.py" || base == "conftest.py" {
+		return false
+	}
+	return strings.HasPrefix(base, "test_") || strings.HasSuffix(base, "_test.py") || strings.HasPrefix(relSlash, "tests/")
+}
+
+func buildPythonGraph(wsAbs string, g *Graph) error {
+	modToNodeID := map[string]string{}
+	fileImports := map[string][]string{}
+
+	err := filepath.WalkDir(wsAbs, func(p string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != wsAbs && (ignoredWalkDirs[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".py") {
+			return nil
+		}
+		rel, err := filepath.Rel(wsAbs, p)
+		if err != nil {
+			return nil
+		}
+		relSlash := normalizeRelPath(rel)
+		g.FileHashes[relSlash] = sha256File(p)
+
+		isTest := isPythonTestFile(relSlash)
+		node := &Node{
+			ID:         relSlash,
+			Language:   "python",
+			Dir:        normalizeRelPath(filepath.Dir(rel)),
+			Files:      []string{},
+			TestFiles:  []string{},
+			HasTests:   isTest,
+			DependsOn:  []string{},
+			DependedBy: []string{},
+		}
+		if isTest {
+			node.TestFiles = []string{relSlash}
+		} else {
+			node.Files = []string{relSlash}
+		}
+		g.Nodes[relSlash] = node
+
+		noExt := strings.TrimSuffix(relSlash, ".py")
+		dotted := strings.ReplaceAll(noExt, "/", ".")
+		modToNodeID[dotted] = relSlash
+		if strings.HasPrefix(dotted, "src.") {
+			modToNodeID[strings.TrimPrefix(dotted, "src.")] = relSlash
+		}
+		if strings.HasSuffix(dotted, ".__init__") {
+			pkgMod := strings.TrimSuffix(dotted, ".__init__")
+			modToNodeID[pkgMod] = relSlash
+		}
+
+		if raw, rErr := os.ReadFile(p); rErr == nil {
+			for _, m := range pyImportRe.FindAllStringSubmatch(string(raw), -1) {
+				if m[1] != "" {
+					fileImports[relSlash] = append(fileImports[relSlash], strings.TrimSpace(m[1]))
+				}
+				if m[2] != "" {
+					for _, part := range strings.Split(m[2], ",") {
+						tok := strings.Fields(strings.TrimSpace(part))
+						if len(tok) > 0 {
+							fileImports[relSlash] = append(fileImports[relSlash], tok[0])
+						}
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	for nodeID, imps := range fileImports {
+		srcNode := g.Nodes[nodeID]
+		for _, imp := range imps {
+			cand := imp
+			for cand != "" {
+				if targetID, ok := modToNodeID[cand]; ok && targetID != nodeID {
+					srcNode.DependsOn = append(srcNode.DependsOn, targetID)
+					if dstNode, exists := g.Nodes[targetID]; exists {
+						dstNode.DependedBy = append(dstNode.DependedBy, nodeID)
+					}
+					break
+				}
+				if idx := strings.LastIndex(cand, "."); idx > 0 {
+					cand = cand[:idx]
+				} else {
+					break
+				}
+			}
+		}
+	}
+
+	for _, n := range g.Nodes {
+		n.DependsOn = uniqueSorted(n.DependsOn)
+		n.DependedBy = uniqueSorted(n.DependedBy)
+	}
+	return nil
+}
+
+func isTSTestFile(relSlash string) bool {
+	lower := strings.ToLower(relSlash)
+	for _, suf := range []string{".test.ts", ".spec.ts", ".test.tsx", ".spec.tsx", ".test.js", ".spec.js", ".test.jsx", ".spec.jsx"} {
+		if strings.HasSuffix(lower, suf) {
+			return true
+		}
+	}
+	return strings.Contains(lower, "/__tests__/") || strings.HasPrefix(lower, "__tests__/")
+}
+
+func buildTSGraph(wsAbs string, g *Graph) error {
+	fileImports := map[string][]string{}
+	validExts := []string{".ts", ".tsx", ".js", ".jsx", ".mjs"}
+	extSet := map[string]bool{".ts": true, ".tsx": true, ".js": true, ".jsx": true, ".mjs": true}
+
+	err := filepath.WalkDir(wsAbs, func(p string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != wsAbs && (ignoredWalkDirs[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		if !extSet[ext] {
+			return nil
+		}
+		rel, err := filepath.Rel(wsAbs, p)
+		if err != nil {
+			return nil
+		}
+		relSlash := normalizeRelPath(rel)
+		g.FileHashes[relSlash] = sha256File(p)
+
+		isTest := isTSTestFile(relSlash)
+		node := &Node{
+			ID:         relSlash,
+			Language:   "typescript",
+			Dir:        normalizeRelPath(filepath.Dir(rel)),
+			Files:      []string{},
+			TestFiles:  []string{},
+			HasTests:   isTest,
+			DependsOn:  []string{},
+			DependedBy: []string{},
+		}
+		if isTest {
+			node.TestFiles = []string{relSlash}
+		} else {
+			node.Files = []string{relSlash}
+		}
+		g.Nodes[relSlash] = node
+
+		if raw, rErr := os.ReadFile(p); rErr == nil {
+			for _, m := range tsImportRe.FindAllStringSubmatch(string(raw), -1) {
+				if m[1] != "" {
+					fileImports[relSlash] = append(fileImports[relSlash], m[1])
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	for nodeID, specs := range fileImports {
+		srcNode := g.Nodes[nodeID]
+		baseDir := path.Dir(nodeID)
+		for _, spec := range specs {
+			if !strings.HasPrefix(spec, ".") {
+				continue
+			}
+			joined := normalizeRelPath(path.Clean(path.Join(baseDir, spec)))
+			var candidates []string
+			candidates = append(candidates, joined)
+			for _, ext := range validExts {
+				candidates = append(candidates, joined+ext, joined+"/index"+ext)
+			}
+			for _, cand := range candidates {
+				if dstNode, exists := g.Nodes[cand]; exists && cand != nodeID {
+					srcNode.DependsOn = append(srcNode.DependsOn, cand)
+					dstNode.DependedBy = append(dstNode.DependedBy, nodeID)
+					break
+				}
+			}
+		}
+	}
+
+	for _, n := range g.Nodes {
+		n.DependsOn = uniqueSorted(n.DependsOn)
+		n.DependedBy = uniqueSorted(n.DependedBy)
+	}
+	return nil
+}
+
+func buildRustGraph(wsAbs string, g *Graph) error {
+	modRefs := map[string][]string{}
+	stemToNodeID := map[string]string{}
+
+	err := filepath.WalkDir(wsAbs, func(p string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != wsAbs && (ignoredWalkDirs[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".rs") {
+			return nil
+		}
+		rel, err := filepath.Rel(wsAbs, p)
+		if err != nil {
+			return nil
+		}
+		relSlash := normalizeRelPath(rel)
+		g.FileHashes[relSlash] = sha256File(p)
+
+		raw, _ := os.ReadFile(p)
+		text := string(raw)
+		hasTest := strings.Contains(text, "#[test]") || strings.Contains(text, "#[cfg(test)]") || strings.HasPrefix(relSlash, "tests/")
+
+		node := &Node{
+			ID:         relSlash,
+			Language:   "rust",
+			Dir:        normalizeRelPath(filepath.Dir(rel)),
+			Files:      []string{relSlash},
+			TestFiles:  []string{},
+			HasTests:   hasTest,
+			DependsOn:  []string{},
+			DependedBy: []string{},
+		}
+		if hasTest {
+			node.TestFiles = []string{relSlash}
+		}
+		g.Nodes[relSlash] = node
+
+		stem := strings.TrimSuffix(path.Base(relSlash), ".rs")
+		if stem != "lib" && stem != "main" && stem != "mod" {
+			stemToNodeID[stem] = relSlash
+		}
+		for _, m := range rustModUseRe.FindAllStringSubmatch(text, -1) {
+			if m[1] != "" {
+				modRefs[relSlash] = append(modRefs[relSlash], m[1])
+			}
+			if m[2] != "" {
+				modRefs[relSlash] = append(modRefs[relSlash], m[2])
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	for nodeID, refs := range modRefs {
+		srcNode := g.Nodes[nodeID]
+		for _, r := range refs {
+			if targetID, ok := stemToNodeID[r]; ok && targetID != nodeID {
+				srcNode.DependsOn = append(srcNode.DependsOn, targetID)
+				if dstNode, exists := g.Nodes[targetID]; exists {
+					dstNode.DependedBy = append(dstNode.DependedBy, nodeID)
+				}
+			}
+		}
+	}
+
+	for _, n := range g.Nodes {
+		n.DependsOn = uniqueSorted(n.DependsOn)
+		n.DependedBy = uniqueSorted(n.DependedBy)
+	}
+	return nil
+}
+
+// Build constructs or updates a dependency Graph for workspace and optional shipmentID.
+func Build(workspace, shipmentID, baseRef string) (*Graph, error) {
+	wsAbs, err := filepath.Abs(workspace)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(wsAbs)
+	if err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("workspace directory not found: %s", wsAbs)
+	}
+
+	if shipmentID == "" {
+		shipmentID = "workspace"
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	var prior *Graph
+	if existing, lErr := Load(wsAbs, shipmentID); lErr == nil {
+		prior = existing
+	}
+
+	lang := detectWorkspaceLanguage(wsAbs)
+	g := &Graph{
+		SchemaVersion: SchemaVersion,
+		ShipmentID:    shipmentID,
+		Workspace:     wsAbs,
+		Language:      lang,
+		BaseRef:       baseRef,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Nodes:         map[string]*Node{},
+		FileHashes:    map[string]string{},
+		TouchedFiles:  []string{},
+		ImpactedNodes: []string{},
+		SelectedTests: []string{},
+	}
+	if prior != nil {
+		if prior.CreatedAt != "" {
+			g.CreatedAt = prior.CreatedAt
+		}
+		if g.BaseRef == "" && prior.BaseRef != "" {
+			g.BaseRef = prior.BaseRef
+		}
+		g.TouchedFiles = append(g.TouchedFiles, prior.TouchedFiles...)
+		g.ExecutionLog = prior.ExecutionLog
+	}
+
+	switch lang {
+	case "go":
+		err = buildGoGraph(wsAbs, g)
+	case "python":
+		err = buildPythonGraph(wsAbs, g)
+	case "typescript":
+		err = buildTSGraph(wsAbs, g)
+	case "rust":
+		err = buildRustGraph(wsAbs, g)
+	default:
+		err = buildGoGraph(wsAbs, g)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	// Detect hash-modified or newly added source/test files since prior snapshot
+	if prior != nil && len(prior.FileHashes) > 0 {
+		for fileRel, newHash := range g.FileHashes {
+			if oldHash, existed := prior.FileHashes[fileRel]; !existed || oldHash != newHash {
+				g.TouchedFiles = append(g.TouchedFiles, fileRel)
+			}
+		}
+	}
+	g.TouchedFiles = uniqueSorted(g.TouchedFiles)
+	return g, nil
+}
+
+// Save writes the Graph to its canonical path under <workspace>/.gsd/test-graphs/.
+func Save(g *Graph) (string, error) {
+	if g == nil {
+		return "", fmt.Errorf("cannot save nil Graph")
+	}
+	g.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	p := GraphFilePath(g.Workspace, g.ShipmentID)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return "", err
+	}
+	raw, err := json.MarshalIndent(g, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(p, append(raw, '\n'), 0o644); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
+// Load reads an existing shipment Graph from <workspace>/.gsd/test-graphs/<shipmentID>.json.
+func Load(workspace, shipmentID string) (*Graph, error) {
+	if shipmentID == "" {
+		shipmentID = "workspace"
+	}
+	p := GraphFilePath(workspace, shipmentID)
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	var g Graph
+	if err := json.Unmarshal(raw, &g); err != nil {
+		return nil, err
+	}
+	if g.Nodes == nil {
+		g.Nodes = map[string]*Node{}
+	}
+	if g.FileHashes == nil {
+		g.FileHashes = map[string]string{}
+	}
+	return &g, nil
+}
+
+func defaultRunnerCommand(lang string) string {
+	switch lang {
+	case "go":
+		return "go test"
+	case "python":
+		return "pytest"
+	case "typescript":
+		return "npx vitest run"
+	case "rust":
+		return "cargo test"
+	default:
+		return "go test"
+	}
+}
+
+func normalizeBaseRunner(lang, baseRunnerCmd string) string {
+	trimmed := strings.TrimSpace(baseRunnerCmd)
+	if trimmed == "" {
+		return defaultRunnerCommand(lang)
+	}
+	if lang == "go" && strings.HasSuffix(trimmed, "./...") {
+		trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, "./..."))
+	}
+	return trimmed
+}
+
+func isCodeFileForLanguage(lang, relSlash string) bool {
+	ext := strings.ToLower(path.Ext(relSlash))
+	switch lang {
+	case "go":
+		return ext == ".go"
+	case "python":
+		return ext == ".py"
+	case "typescript":
+		return ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs"
+	case "rust":
+		return ext == ".rs"
+	default:
+		return false
+	}
+}
+
+func allTestNodes(g *Graph) []string {
+	var all []string
+	for id, n := range g.Nodes {
+		if n.HasTests {
+			all = append(all, id)
+		}
+	}
+	sort.Strings(all)
+	return all
+}
+
+// SelectImpacted resolves the transitive reverse-dependency closure and impacted test targets
+// for the given touchedFiles (merged with cumulative shipment touches when cumulative is true).
+func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunnerCmd string) SelectionResult {
+	var combined []string
+	if cumulative {
+		combined = append(combined, g.TouchedFiles...)
+	}
+	for _, f := range touchedFiles {
+		norm := normalizeRelPath(f)
+		if norm != "" {
+			combined = append(combined, norm)
+		}
+	}
+	combined = uniqueSorted(combined)
+	if cumulative {
+		g.TouchedFiles = combined
+	}
+
+	allTests := allTestNodes(g)
+	runnerPrefix := normalizeBaseRunner(g.Language, baseRunnerCmd)
+
+	// 1. Fail-closed check for global dependency/config files
+	for _, f := range combined {
+		base := path.Base(f)
+		if globalTriggerFiles[f] || globalTriggerFiles[base] {
+			cmd := ""
+			if len(allTests) > 0 {
+				cmd = runnerPrefix + " " + strings.Join(allTests, " ")
+			}
+			return SelectionResult{
+				SchemaVersion:     SchemaVersion,
+				ShipmentID:        g.ShipmentID,
+				Language:          g.Language,
+				TouchedFiles:      combined,
+				ImpactedNodes:     allTests,
+				SelectedTests:     allTests,
+				SkippedTests:      []string{},
+				TotalTestTargets:  len(allTests),
+				ReductionRatio:    0,
+				FullSuiteFallback: true,
+				FallbackReason:    fmt.Sprintf("GLOBAL_DEPENDENCY_CHANGED: %s", f),
+				NoTestsImpacted:   len(allTests) == 0,
+				Command:           cmd,
+			}
+		}
+	}
+
+	// 2. Map touched files to starting graph nodes
+	var startNodes []string
+	for _, f := range combined {
+		if !isCodeFileForLanguage(g.Language, f) {
+			continue
+		}
+		var nodeID string
+		if g.Language == "go" {
+			dir := path.Dir(f)
+			nodeID = goNodeIDForDir(dir)
+		} else {
+			nodeID = f
+		}
+		if _, exists := g.Nodes[nodeID]; !exists {
+			cmd := ""
+			if len(allTests) > 0 {
+				cmd = runnerPrefix + " " + strings.Join(allTests, " ")
+			}
+			return SelectionResult{
+				SchemaVersion:     SchemaVersion,
+				ShipmentID:        g.ShipmentID,
+				Language:          g.Language,
+				TouchedFiles:      combined,
+				ImpactedNodes:     allTests,
+				SelectedTests:     allTests,
+				SkippedTests:      []string{},
+				TotalTestTargets:  len(allTests),
+				ReductionRatio:    0,
+				FullSuiteFallback: true,
+				FallbackReason:    fmt.Sprintf("UNMAPPED_CODE_FILE: %s", f),
+				NoTestsImpacted:   len(allTests) == 0,
+				Command:           cmd,
+			}
+		}
+		startNodes = append(startNodes, nodeID)
+	}
+	startNodes = uniqueSorted(startNodes)
+
+	// 3. BFS over DependedBy (reverse dependency edges)
+	visited := make(map[string]bool, len(startNodes))
+	queue := append([]string{}, startNodes...)
+	for _, s := range startNodes {
+		visited[s] = true
+	}
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		n, ok := g.Nodes[curr]
+		if !ok {
+			continue
+		}
+		for _, depBy := range n.DependedBy {
+			if !visited[depBy] {
+				visited[depBy] = true
+				queue = append(queue, depBy)
+			}
+		}
+	}
+
+	var impactedNodes, selectedTests, skippedTests []string
+	for id := range visited {
+		impactedNodes = append(impactedNodes, id)
+	}
+	sort.Strings(impactedNodes)
+
+	for _, testID := range allTests {
+		if visited[testID] {
+			selectedTests = append(selectedTests, testID)
+		} else {
+			skippedTests = append(skippedTests, testID)
+		}
+	}
+	if selectedTests == nil {
+		selectedTests = []string{}
+	}
+	if skippedTests == nil {
+		skippedTests = []string{}
+	}
+	if impactedNodes == nil {
+		impactedNodes = []string{}
+	}
+
+	total := len(allTests)
+	var ratio float64
+	if total > 0 {
+		ratio = float64(len(skippedTests)) / float64(total)
+	}
+
+	cmd := ""
+	noTests := len(selectedTests) == 0
+	if !noTests {
+		cmd = runnerPrefix + " " + strings.Join(selectedTests, " ")
+	}
+
+	g.ImpactedNodes = impactedNodes
+	g.SelectedTests = selectedTests
+
+	return SelectionResult{
+		SchemaVersion:     SchemaVersion,
+		ShipmentID:        g.ShipmentID,
+		Language:          g.Language,
+		TouchedFiles:      combined,
+		ImpactedNodes:     impactedNodes,
+		SelectedTests:     selectedTests,
+		SkippedTests:      skippedTests,
+		TotalTestTargets:  total,
+		ReductionRatio:    ratio,
+		FullSuiteFallback: false,
+		NoTestsImpacted:   noTests,
+		Command:           cmd,
+	}
+}
+
+// RunSelective builds/loads the shipment graph, selects impacted tests for explicitFiles (or git diff vs baseRef),
+// executes the selective test command, appends a RunRecord, and saves the updated shipment graph.
+func RunSelective(workspace, shipmentID, baseRef string, explicitFiles []string, cumulative bool, baseRunnerCmd string) (*RunResult, error) {
+	g, err := Build(workspace, shipmentID, baseRef)
+	if err != nil {
+		return nil, err
+	}
+
+	touched := append([]string{}, explicitFiles...)
+	if len(touched) == 0 {
+		ref := baseRef
+		if ref == "" {
+			ref = g.BaseRef
+		}
+		touched = gates.DiscoverChangedFiles(g.Workspace, false, ref)
+	}
+
+	sel := SelectImpacted(g, touched, cumulative, baseRunnerCmd)
+	res := &RunResult{
+		Selection: sel,
+	}
+
+	if sel.NoTestsImpacted || sel.Command == "" {
+		res.Executed = false
+		res.Passed = true
+		res.ExitCode = 0
+		if gp, sErr := Save(g); sErr == nil {
+			res.GraphPath = gp
+		}
+		return res, nil
+	}
+
+	argv, err := gates.SplitCommandArgv(sel.Command)
+	if err != nil || len(argv) == 0 {
+		return nil, fmt.Errorf("invalid selective test command %q: %v", sel.Command, err)
+	}
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir = g.Workspace
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+
+	runErr := cmd.Run()
+	durMs := float64(time.Since(start).Microseconds()) / 1000.0
+	exitCode := 0
+	passed := true
+	if runErr != nil {
+		passed = false
+		if exitErr, ok := runErr.(*exec.ExitError); ok {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = 1
+		}
+	}
+
+	res.Executed = true
+	res.Passed = passed
+	res.ExitCode = exitCode
+	res.Stdout = stdoutBuf.String()
+	res.Stderr = stderrBuf.String()
+	res.DurationMs = durMs
+
+	g.ExecutionLog = append(g.ExecutionLog, RunRecord{
+		Timestamp:     time.Now().UTC().Format(time.RFC3339),
+		TouchedFiles:  sel.TouchedFiles,
+		SelectedTests: sel.SelectedTests,
+		Command:       sel.Command,
+		Passed:        passed,
+		ExitCode:      exitCode,
+		DurationMs:    durMs,
+	})
+
+	if gp, sErr := Save(g); sErr == nil {
+		res.GraphPath = gp
+	}
+	return res, nil
+}
