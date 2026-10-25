@@ -3,7 +3,7 @@ type: session-memory
 date: 2026-10-25
 shipment: 218-S
 feature: 211-F
-status: in-progress
+status: complete
 ---
 
 # Session Memory - 218-S / 211-F (Stage and harvest producer declaration contract)
@@ -30,3 +30,9 @@ status: in-progress
 * Deviation: harvest render parity is asserted structurally (ordered literal segments),
   because `OP_*` and `FIELD_*` placeholders resolve from the backlog registry, not
   `variables_used`.
+
+## Outcome
+
+* PR #8 merged as b741eb280510eff372280d4929b8e466cb745691 after 2 Copilot rounds (round 1: 3 findings, 2 fixed, 1 deferred to stash 03C806FD; round 2 clean).
+* Shipment closed through CASCADE; 043-DL is not a linked deliberation and was left queued.
+* Compaction: scan-only no-op (3 memory files).
