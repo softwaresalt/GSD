@@ -134,8 +134,14 @@ func readCommittedCarryForward(workspace, headSHA string) (files, dirs []string,
 // parseCarryForward decodes and validates config bytes against the carry-forward 1.0.0 contract.
 func parseCarryForward(data []byte) (files, dirs []string, err error) {
 	var doc any
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
 		return nil, nil, fmt.Errorf("invalid YAML: %w", err)
+	}
+	// Exactly one document: any further document or trailing invalid YAML fails closed.
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, nil, errors.New("invalid YAML: exactly one document is allowed")
 	}
 	return validateCarryForward(doc)
 }

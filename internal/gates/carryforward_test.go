@@ -243,3 +243,18 @@ func TestCarryForwardSchemaValidatorParity(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCarryForwardRejectsMultiDocumentAndTrailingInvalid(t *testing.T) {
+	valid := "schema_version: \"1.0.0\"\nfiles:\n  - .gsd/config.yaml\n"
+	if _, _, err := parseCarryForward([]byte(valid)); err != nil {
+		t.Fatalf("valid single document rejected: %v", err)
+	}
+	for name, data := range map[string]string{
+		"second document":  valid + "---\nother: 1\n",
+		"trailing invalid": valid + "---\n: : [\n",
+	} {
+		if _, _, err := parseCarryForward([]byte(data)); err == nil {
+			t.Errorf("%s: expected rejection", name)
+		}
+	}
+}

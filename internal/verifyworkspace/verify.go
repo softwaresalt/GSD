@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -998,6 +1000,59 @@ func runPortabilityScan(workspacePath string) []map[string]any {
 	return findings
 }
 
+const carryForwardMaxBytes = 64 * 1024
+
+// loadCarryForwardYAML reads the carry-forward file defensively: the .gsd directory and the file
+// must not be links (symlink or reparse point), the file must be regular, the read is capped at
+// 64 KiB, and the content must be exactly one YAML document with a mapping root.
+func loadCarryForwardYAML(workspacePath, path string) (map[string]any, error) {
+	for _, p := range []string{filepath.Join(workspacePath, ".gsd"), path} {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return nil, err
+		}
+		if fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return nil, fmt.Errorf("unsafe carry-forward path (link or reparse point): %s", p)
+		}
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("carry-forward file is not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, carryForwardMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > carryForwardMaxBytes {
+		return nil, fmt.Errorf("carry-forward file exceeds %d bytes", carryForwardMaxBytes)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	var loaded any
+	if err := dec.Decode(&loaded); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("carry-forward file must contain exactly one YAML document")
+	}
+	if loaded == nil {
+		return map[string]any{}, nil
+	}
+	m, ok := loaded.(map[string]any)
+	if !ok {
+		return nil, errors.New("expected YAML mapping at root of carry-forward file")
+	}
+	return m, nil
+}
+
 // checkCarryForwardConfig validates the operator-owned .gsd/carry-forward.yaml, when present,
 // against the carry-forward contract. A missing file is valid; findings are advisory warnings.
 func checkCarryForwardConfig(workspacePath, gsdHome string) (map[string]any, []map[string]any) {
@@ -1010,7 +1065,7 @@ func checkCarryForwardConfig(workspacePath, gsdHome string) (map[string]any, []m
 	}
 	check["present"] = true
 	var errs []string
-	if data, err := loadYAMLFile(cfPath); err != nil {
+	if data, err := loadCarryForwardYAML(workspacePath, cfPath); err != nil {
 		errs = []string{err.Error()}
 	} else if rawSchema, sErr := schemacontracts.ReadContractSchemaBytes("carry-forward", gsdHome, data); sErr != nil {
 		errs = []string{fmt.Sprintf("unable to read carry-forward schema: %v", sErr)}
