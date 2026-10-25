@@ -36,3 +36,14 @@ func TestSafeCarryForwardBytesRejectsOversizedAndNonRegular(t *testing.T) {
 		t.Fatal("multi-document file accepted")
 	}
 }
+
+func TestCheckCarryForwardConfigUnsafeIsWarnedNotAbsent(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".gsd", "carry-forward.yaml"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check, warnings := checkCarryForwardConfig(ws, "")
+	if check["present"] != true || check["valid"] != false || len(warnings) != 1 {
+		t.Fatalf("unsafe path must be present+invalid with a warning: %v %v", check, warnings)
+	}
+}

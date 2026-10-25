@@ -1070,7 +1070,7 @@ func checkCarryForwardConfig(workspacePath, gsdHome string) (map[string]any, []m
 	// "ok" stays true: findings are advisory and must not fail the report (ReportHasFailures).
 	check := map[string]any{"path": rel, "present": false, "ok": true, "valid": true, "errors": []string{}}
 	cfPath := filepath.Join(workspacePath, filepath.FromSlash(rel))
-	if _, err := os.Stat(cfPath); err != nil {
+	if _, err := os.Lstat(cfPath); errors.Is(err, os.ErrNotExist) {
 		return check, nil
 	}
 	check["present"] = true
