@@ -30,4 +30,4 @@ status: complete
 
 * D1: no separate RED step was run (deviation recorded).
 * The plan's Python noclaim-audit inventory has no Go equivalent in this port.
-* IM-14 audit note: harvest non-merge commit audit is not applicable to this Go-port run.
+* IM-14 audit note: the harvest non-merge commit audit and the D3 readiness-record audit were not performed as discrete records in this autonomous run (no operator exemption; residual risk). Only the merge-diff review was done at closure; D3's lines were covered by the multi-persona and Copilot reviews. See the closure artifact.

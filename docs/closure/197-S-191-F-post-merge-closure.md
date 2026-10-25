@@ -15,7 +15,7 @@ Ship lifecycle Unit D: the `gsd harness verdict` validated-document consumer (`1
 ## Summary
 
 - Feature PR #5 merged to `main` as `a9aa1123c2957031e20e77027134511b0cf13990` (merge commit, two parents `bc96341a` and `b530b8aa`, P-009).
-- Shipment `197-S` closed via the P-015 `CASCADE` path (`gsd shipment cascade-close`); postcondition verdict `pass`.
+- Shipment `197-S` closed via the P-015 `CASCADE` path, invoked only through the mutating `gsd shipment cascade-close`, which runs the engine's `backlogit shipment ship 197-S` as recorded in the evidence (`verification_mode: execute_cascade_ship`); postcondition verdict `pass`. The qualifying feature `191-F` was archived by that cascade (`active` -> `archived`, `archived_status: done`).
 - `197-S` is archived with `archived_status: shipped`; `191-F` and `191.001-T` through `191.004-T` are archived with `archived_status: done`.
 - Skill reconcile pre-mode `PROCEED` (`.backlogit/reconcile/197-S-pre-20261025T204200Z.md`); post-mode `PROCEED` (`.backlogit/reconcile/197-S-post-20261025T204600Z.md`). Step 0(d) agreement check: `agreed`.
 - Linked-deliberation disposition: none linked.
@@ -34,8 +34,8 @@ Ship lifecycle Unit D: the `gsd harness verdict` validated-document consumer (`1
 - Pre-PR multi-persona adversarial review (Correctness, Security, Maintainability, Architecture, Constitution, Template Integrity, Schema-CLI-Docs) found one P1 (verdict-state routing) and several P2/P3 items; all in-scope items were fixed.
 - Copilot review ran five rounds (7, 4, 3, 3 findings, then none); every thread was replied to and resolved, `gsd gate copilot-review` returned `PASS`, and CI was green on the merged HEAD.
 - Deferred scope expansions (P-021 C2): `CA0C7331`, `32C6017E`, `8A318465`, `611D6314`, `04617213`, `D919D5D3`.
-- D1 tests were written alongside the implementation (no separate RED record). The plan's Python `test_harness_noclaim_audit.py` inventory has no Go equivalent in this repository.
-- IM-14 shipment merge-diff audit: the merge diff touched 13 non-backlog files (verdict consumer and CLI, embedded schema, two Ship surfaces, manifest, changelog, tests and fixtures); no changes outside the plan's Unit D surfaces. The resolver observation ledger is a Unit B concept and is not applicable to this diff.
+- D1 tests were written alongside the implementation (no separate RED record); no operator waiver of the D1 RED obligation was obtained, so this is recorded as a residual risk. The plan's Python `test_harness_noclaim_audit.py` inventory has no Go equivalent in this repository, so no noclaim-audit FLOOR was grown or checked.
+- IM-14 audits, stated plainly: the shipment merge diff was reviewed at closure (13 non-backlog files: verdict consumer and CLI, embedded schema, two Ship surfaces, manifest, changelog, tests and fixtures; nothing outside the Unit D surfaces). The separate IM-14 non-merge harvest-commit audit and the D3 readiness-record audit were NOT performed as discrete records in this autonomous run; D3's template and mirror lines were instead covered by the pre-PR multi-persona review and five Copilot review rounds. No operator exemption exists for this, so it is residual risk. No IM-14 LEDGER artifact exists in this repository, so there is no LEDGER count to record; the resolver observation ledger is a Unit B concept and is not produced by this diff. The closure PR diff is reviewed in this PR's readiness record.
 
 ## Compaction (P-020)
 
