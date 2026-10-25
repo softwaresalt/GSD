@@ -1,0 +1,253 @@
+# .gsd/workspace-profile.yaml
+schema_version: "1.1.0"
+generated_at: "2026-05-08T09:42:00-07:00"
+workspace_path: "."
+
+languages:
+  primary: "go"
+  secondary:
+    - "markdown"
+    - "yaml"
+    - "json"
+  file_counts:
+    go: 44
+    md: 80
+    yaml: 10
+    json: 21
+
+frameworks:
+  list: []
+  mcp_sdk: null
+  mcp_transport: null
+
+primary_stack_pack: "cli-tool"
+stack_packs:
+  - "cli-tool"
+
+build:
+  tool: "go"
+  command: "go build -o gsd.exe ./cmd/gsd"
+
+test:
+  runner: "go test"
+  command: "go test ./..."
+  directory: "internal"
+
+lint:
+  tool: "golangci-lint"
+  command: "golangci-lint run"
+
+format:
+  tool: "gofmt"
+  command: "gofmt -w cmd internal"
+
+ci:
+  platform: "github-actions"
+  pipeline_steps:
+    - "checkout"
+    - "setup-go"
+    - "build"
+    - "test"
+    - "release"
+  quality_gates: []
+
+structure:
+  source_layout: "cmd/gsd, internal"
+  test_layout: "internal"
+  doc_layout: "docs"
+
+runtime_surfaces:
+  cli: true
+  web_ui: false
+  public_api: false
+  background_jobs: false
+  browser_tooling: []
+  deployment_manifests: []
+
+runtime_validation:
+  validator_manifest:
+    surfaces:
+      - surface: "cli"
+        adapter_hint: "command"
+        probe_hints:
+          - id: "cli-help"
+            kind: "command"
+            target: "gsd --help"
+            command: "go run ./cmd/gsd --help"
+            url: null
+            route: null
+            expected_signal: "Command exits successfully and prints CLI help text"
+            required: true
+            evidence_types:
+              - "stdout"
+              - "exit-code"
+            notes: "Smoke-check the packaged CLI entrypoint before treating a release as validated"
+        manual_checkpoints: []
+  validation_expectations:
+    required: true
+    surfaces_expected:
+      - "cli"
+    minimum_verdict: "PASS"
+    preserve_invariants:
+      - "The gsd CLI starts without import, packaging, or option-parsing failures"
+    release_blockers:
+      - "The CLI help smoke check fails"
+  releasability:
+    required: false
+    status_when_satisfied: "READY"
+    required_evidence: []
+
+conventions:
+  code_style:
+    linter: null
+    formatter: null
+    editor_config: false
+    pre_commit: false
+  git:
+    branch_pattern: "feat/*, chore/*"
+    commit_style: "conventional"
+    pr_template: false
+    merge_strategy: "merge-commit"
+  documentation:
+    readme: true
+    changelog: false
+    api_docs: false
+    architecture_docs: true
+
+distribution:
+  is_global_tool: true
+  global_agents_dir: ".github/agents"
+  local_agents_dir: null
+
+tools:
+  markdownlint: false
+  markdownlint_config: null
+
+harness_recommendations:
+  preset: "full"
+  capability_packs:
+    - "backlogit"
+    - "agent-engram"
+    - "graphtor-docs"
+  install_layers: []
+  recommendation_reasons:
+    preset:
+      - "gsd is the harness framework itself — full preset ensures all primitives are exercised"
+    capability_packs:
+      - item: "backlogit"
+        because: "MCP server configured and .backlogit/ directory present with full config"
+        signals:
+          - ".vscode/mcp.json"
+          - ".backlogit/config.yaml"
+      - item: "agent-engram"
+        because: "Engram MCP server configured in .vscode/mcp.json and .cursor/mcp.json, and .engram/ directory present"
+        signals:
+          - ".vscode/mcp.json"
+          - ".cursor/mcp.json"
+          - ".engram/config.toml"
+      - item: "graphtor-docs"
+        because: "graphtor-docs binary present at .graphtor/bin/graphtor-docs.exe and sources configured at .graphtor/config/sources.yaml"
+        signals:
+          - ".graphtor/bin/graphtor-docs.exe"
+          - ".graphtor/config/sources.yaml"
+    install_layers: []
+
+agent_engram:
+  detected: true
+  mcp_configured: true
+  config_paths:
+    - ".vscode/mcp.json"
+    - ".cursor/mcp.json"
+  instruction_markers:
+    - "<!-- engram:start -->"
+  recommended: true
+
+graphtor_docs:
+  detected: true
+  mcp_configured: true
+  config_paths:
+    - ".cursor/mcp.json"
+  sources_path: ".graphtor/config/sources.yaml"
+  binary_path: null
+  instruction_markers: []
+  recommended: true
+
+agent_native:
+  detected: false
+  mcp_sdk_present: false
+  mcp_transport: null
+  agent_tooling_markers: []
+  user_agent_parity_required: false
+  recommended_reviewer: false
+
+existing_harness:
+  has_harness: true
+  artifacts:
+    - path: ".github/agents/auto-mergeinstall.agent.md"
+      type: "agent"
+      description: "Global install orchestration agent"
+    - path: ".github/agents/auto-tune.agent.md"
+      type: "agent"
+      description: "Global tuning orchestration agent"
+    - path: ".github/agents/_stage.agent.md"
+      type: "agent"
+      description: "Dogfood Stage workflow agent checked into the source tree"
+    - path: ".github/agents/_ship.agent.md"
+      type: "agent"
+      description: "Dogfood Ship workflow agent checked into the source tree"
+    - path: ".github/agents/_orchestrator.agent.md"
+      type: "agent"
+      description: "Dogfood Orchestrator workflow agent checked into the source tree"
+    - path: ".github/skills/install-harness/SKILL.md"
+      type: "skill"
+      description: "Harness installation workflow skill"
+    - path: ".github/skills/tune-harness/SKILL.md"
+      type: "skill"
+      description: "Harness tuning workflow skill"
+    - path: ".github/skills/workspace-discovery/SKILL.md"
+      type: "skill"
+      description: "Workspace discovery workflow skill"
+    - path: ".github/skills/verify-harness/SKILL.md"
+      type: "skill"
+      description: "Harness verification workflow skill"
+    - path: ".github/instructions/harness-architecture.instructions.md"
+      type: "instruction"
+      description: "Repository architecture instruction"
+    - path: ".github/copilot-instructions.md"
+      type: "instruction"
+      description: "Repository-wide Copilot guidance"
+    - path: "AGENTS.md"
+      type: "foundation"
+      description: "Repository-wide agent operating guide"
+
+backlog_tool:
+  detected: true
+  tool_name: "backlogit"
+  directory: ".backlogit"
+  tool_type: "mcp"
+  mcp_registered: true
+  cli_available: true
+  config_path: ".backlogit/config.yaml"
+  registry_path: null
+  status_values:
+    - "queued"
+    - "active"
+    - "blocked"
+    - "review"
+    - "done"
+    - "accepted"
+    - "rejected"
+    - "archived"
+  features:
+    sql_query: true
+    milestones: false
+    documents: false
+    telemetry: false
+    shipments: true
+
+vscode:
+  detected: true
+  user_settings_path: null
+  has_agent_settings: false
+
+drift_report: null

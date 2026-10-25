@@ -1,0 +1,117 @@
+package gates
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestGlobMatchAndSafeCommand(t *testing.T) {
+	if !GlobMatch("internal/gates/core.go", "internal/**/*.go") {
+		t.Fatal("expected GlobMatch to match internal/**/*.go")
+	}
+	if GlobMatch("docs/README.md", "internal/**/*.go") {
+		t.Fatal("expected GlobMatch not to match docs/README.md")
+	}
+
+	argv, err := ValidateSafeCommand(`go test "./internal/..."`)
+	if err != nil || len(argv) != 3 || argv[2] != "./internal/..." {
+		t.Fatalf("unexpected ValidateSafeCommand: %v, %v", argv, err)
+	}
+
+	if _, err := ValidateSafeCommand("go test; rm -rf /"); err == nil {
+		t.Fatal("expected shell metacharacter command to be rejected")
+	}
+}
+
+func TestSizingAndCopilotReviewEvaluation(t *testing.T) {
+	est, err := EstimateTaskSize(2, 100, 1, 1, "L")
+	if err != nil || est.Size != SizeS || est.SplitRequired {
+		t.Fatalf("unexpected size estimate: %+v, %v", est, err)
+	}
+	estXL, err := EstimateTaskSize(20, 1000, 4, 6, "L")
+	if err != nil || estXL.Size != SizeXL || !estXL.SplitRequired {
+		t.Fatalf("expected XL with split_required, got %+v, %v", estXL, err)
+	}
+
+	reviews := []map[string]any{
+		{
+			"id":    "101",
+			"state": "COMMENTED",
+			"body":  "- [high] Fix SQL injection in query builder",
+			"user":  map[string]any{"login": "copilot-pull-request-reviewer[bot]"},
+		},
+	}
+	res := EvaluateReviewPayload(42, reviews, nil, true)
+	if res.Passed || res.UnresolvedBlocking != 1 {
+		t.Fatalf("expected blocking review finding to fail gate, got %+v", res)
+	}
+}
+
+func TestClosureEvidenceAndNamingContract(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	cf := map[string]any{
+		"closure_evidence": map[string]any{
+			"schema_version":  "1.0.0",
+			"task_id":         "200.001-T",
+			"commit_sha":      sha,
+			"verified_at_utc": "2026-04-12T12:00:00Z",
+			"all_verified":    true,
+			"checks": map[string]any{
+				"unit_tests": map[string]any{
+					"status":  "pass",
+					"summary": "All unit tests passed.",
+				},
+			},
+		},
+	}
+	v := EvaluateTaskClosureEvidence("200.001-T", cf, sha, false, nil)
+	if !v.Passed || v.ReasonCode != "CLOSURE_EVIDENCE_VALID" {
+		t.Fatalf("expected CLOSURE_EVIDENCE_VALID, got %+v", v)
+	}
+
+	if !AttributeClosureCandidate("175-S-167-F-post-merge-closure.md", "175-S") {
+		t.Fatal("expected canonical closure filename to attribute to 175-S")
+	}
+	if !AttributeClosureCandidate("2026-09-17-175-s-feature-closure.md", "175-S") {
+		t.Fatal("expected legacy closure filename to attribute case-insensitively to 175-S")
+	}
+}
+
+func TestDAGReadinessAndShipmentCascadeClassifier(t *testing.T) {
+	items := []map[string]any{
+		{"id": "001-F", "artifact_type": "feature", "status": "in_progress"},
+		{"id": "001.001-T", "artifact_type": "task", "parent_id": "001-F", "status": "done"},
+		{"id": "001.002-T", "artifact_type": "task", "parent_id": "001-F", "status": "pending", "dependencies": []any{"001.001-T"}},
+	}
+	nodes, err := LoadDAGFromDicts(items)
+	if err != nil {
+		t.Fatalf("LoadDAGFromDicts failed: %v", err)
+	}
+	dagRes := ValidateDAGReadiness(nodes, nil, true)
+	if !dagRes.Passed || len(dagRes.TopologicalWaves) != 2 {
+		t.Fatalf("unexpected DAG validation: %+v", dagRes)
+	}
+	elRes := SelectNextEligibleTasks(nodes, nil)
+	if len(elRes.EligibleTasks) != 1 || elRes.EligibleTasks[0] != "001.002-T" {
+		t.Fatalf("expected 001.002-T eligible, got %+v", elRes)
+	}
+
+	// Shipment cascade eligibility (P-015)
+	tmp := t.TempDir()
+	qDir := filepath.Join(tmp, ".backlogit", "queue")
+	aDir := filepath.Join(tmp, ".backlogit", "archive")
+	_ = os.MkdirAll(qDir, 0o755)
+	_ = os.MkdirAll(aDir, 0o755)
+
+	shipMD := "---\nid: 050-S\nartifact_type: shipment\nstatus: shipped\ncustom_fields:\n  items:\n    - 050.001-T\n---\nBody\n"
+	memMD := "---\nid: 050.001-T\nartifact_type: task\nstatus: archived\narchived_status: shipped\n---\nBody\n"
+	_ = os.WriteFile(filepath.Join(qDir, "050-S.md"), []byte(shipMD), 0o644)
+	_ = os.WriteFile(filepath.Join(aDir, "050.001-T.md"), []byte(memMD), 0o644)
+
+	elig := EvaluateShipmentCascadeEligibility(tmp, "050-S", "")
+	if !elig.EligibleForCascadeShip || elig.ReasonCode != "ELIGIBLE_CASCADE_SHIP" {
+		t.Fatalf("expected ELIGIBLE_CASCADE_SHIP, got %+v", elig)
+	}
+}

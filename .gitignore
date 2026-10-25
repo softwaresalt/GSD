@@ -1,33 +1,73 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Binaries for programs and plugins
+# Go binaries and test artifacts
 *.exe
 *.exe~
 *.dll
 *.so
 *.dylib
-
-# Test binary, built with `go test -c`
 *.test
-
-# Code coverage profiles and other test artifacts
 *.out
 coverage.*
 !coverage.go
 *.coverprofile
 profile.cov
-
-# Dependency directories (remove the comment below to include it)
-# vendor/
-
-# Go workspace file
 go.work
 go.work.sum
 
-# env file
-.env
+*.prj
+*.pui
+*.code-workspace
+*.copilot
+*.pyc
+.gsd/staging/
+.gsd/gates/
+.gsd/metrics/
+.worktrees/
+.proof-scratch/
+docs/scratch/
+.backlogit/*.db
+.backlogit/hooks_queue.jsonl
+.backlogit/*.db-shm
+.backlogit/*.db-wal
+.backlogit/runtime/
+.backlogit/logs/
+.github/copilot/
 
-# Editor/IDE
-# .idea/
-# .vscode/
+# 088-F throwaway compression experiment — brainspace CCR store (never
+# committed; see experiments/088-compression-experiment/README.md). The
+# store is anchored to the Copilot CLI session cwd (which may be a
+# subdirectory of the repo, not just the repo root), so these patterns must
+# match at any nesting depth, not only at the repo root.
+**/.gsd/cache/brainspace/*.sqlite3
+**/.gsd/cache/brainspace/*.sqlite3-wal
+**/.gsd/cache/brainspace/*.sqlite3-shm
+**/.gsd/cache/brainspace/*.sqlite3-journal
+internal/__pycache__/*.pyc
+.*.lock
+**/.*.lock
+
+# MCP configuration
+# The root .mcp.json is the canonical shared workspace config and is tracked.
+# Editor-specific mcp.json files are legacy/local compatibility fallbacks and should not be committed.
+.vscode/mcp.json
+.cursor/mcp.json
+.claude/mcp.json
+
+# graphtor-docs — managed by graphtor-docs install
+.graphtor/
+
+# Engram runtime data (keep templates/, config.toml, registry.yaml, .version)
+.engram/*
+!.engram/.version
+!.engram/config.toml
+!.engram/registry.yaml
+!.engram/templates/
+!.engram/templates/**
+.engram-bkp/
+
+# Local environment files (secrets) — never commit. Only .env.example may be tracked.
+.env
+.env.*
+!.env.example
+# The .env.local template ships as a tracked harness artifact (it is rendered
+# into a gitignored .env.local at install time, so the output stays ignored).
+!templates/scripts/.env.local.tmpl

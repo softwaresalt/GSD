@@ -1,0 +1,78 @@
+package docsonlycheck
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestFrontmatterFingerprintsAndCheckOwnedPaths(t *testing.T) {
+	doc1 := []byte("---\nid: 001.001-T\ntitle: Docs task\nstatus: pending\nlabels:\n  - docs\n  - harness-verification-gated\ncustom_fields:\n  harness_status: pending\n  owner_note: keep\n---\nBody content\r\n")
+	doc2 := []byte("---\nid: 001.001-T\ntitle: Docs task\nstatus: done\nupdated_at: '2026-04-12T00:00:00Z'\nlabels:\n  - docs\ncustom_fields:\n  harness_status: ready\n  owner_note: keep\n---\nBody content\n")
+
+	b1, p1, err := FrontmatterFingerprints("001.001-T.md", doc1)
+	if err != nil {
+		t.Fatalf("FrontmatterFingerprints doc1 failed: %v", err)
+	}
+	b2, p2, err := FrontmatterFingerprints("001.001-T.md", doc2)
+	if err != nil {
+		t.Fatalf("FrontmatterFingerprints doc2 failed: %v", err)
+	}
+	if b1 != b2 || p1 != p2 {
+		t.Fatalf("expected identical body and protected frontmatter fingerprints across mutable transitions: (%s,%s) vs (%s,%s)", b1, p1, b2, p2)
+	}
+
+	tmp := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(tmp, "docs", "design-docs"), 0o755)
+	resOK := CheckOwnedPaths(tmp, []string{"docs/design-docs/arch.md"}, "docs", ".backlogit")
+	if resOK.ExitCode() != 0 {
+		t.Fatalf("expected pass for valid docs markdown path, got %+v", resOK)
+	}
+
+	resDenied := CheckOwnedPaths(tmp, []string{".github/agents/_ship.agent.md", "docs/AGENTS.md", "src/main.go"}, "docs", ".backlogit")
+	if resDenied.ExitCode() != 1 || len(resDenied.Violations) != 3 {
+		t.Fatalf("expected 3 violations on denied paths, got %+v", resDenied)
+	}
+}
+
+func TestBaselineAndCompletionPhasesInGitRepo(t *testing.T) {
+	tmp := t.TempDir()
+	runCmd := func(args ...string) {
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir = tmp
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v failed: %v (%s)", args, err, string(out))
+		}
+	}
+	runCmd("git", "init")
+	runCmd("git", "config", "user.email", "test@example.com")
+	runCmd("git", "config", "user.name", "Test")
+
+	_ = os.MkdirAll(filepath.Join(tmp, "docs"), 0o755)
+	_ = os.MkdirAll(filepath.Join(tmp, ".backlogit", "queue"), 0o755)
+	_ = os.WriteFile(filepath.Join(tmp, "docs", "guide.md"), []byte("# Guide\nInitial\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, ".backlogit", "queue", "010-F.md"), []byte("---\nid: 010-F\nartifact_type: feature\nstatus: in_progress\n---\nFeature body\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, ".backlogit", "queue", "010.001-T.md"), []byte("---\nid: 010.001-T\nartifact_type: task\nparent_id: 010-F\nstatus: in_progress\n---\nTask body\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, ".backlogit", "queue", "010-S.md"), []byte("---\nid: 010-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 010-F\n    - 010.001-T\n---\nShipment body\n"), 0o644)
+
+	runCmd("git", "add", ".")
+	runCmd("git", "commit", "-m", "initial")
+
+	baseRes := BaselinePhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit")
+	if baseRes.ExitCode() != 0 {
+		t.Fatalf("BaselinePhase failed: %+v", baseRes)
+	}
+	if !VerifySelfDigest(baseRes.Record) {
+		t.Fatal("VerifySelfDigest returned false on fresh baseline record")
+	}
+
+	// Edit owned doc and mutable task status
+	_ = os.WriteFile(filepath.Join(tmp, "docs", "guide.md"), []byte("# Guide\nUpdated\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, ".backlogit", "queue", "010.001-T.md"), []byte("---\nid: 010.001-T\nartifact_type: task\nparent_id: 010-F\nstatus: done\n---\nTask body\n"), 0o644)
+
+	compRes := CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+	if compRes.ExitCode() != 0 {
+		t.Fatalf("expected CompletionPhase pass, got %+v", compRes)
+	}
+}

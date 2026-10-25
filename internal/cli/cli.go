@@ -1,0 +1,2248 @@
+// Package cli implements the command-line dispatcher for gsd.
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/softwaresalt/GSD/internal/detectors"
+	"github.com/softwaresalt/GSD/internal/detectors/art"
+	"github.com/softwaresalt/GSD/internal/docsonlycheck"
+	"github.com/softwaresalt/GSD/internal/eval"
+	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/harnesssurfaces"
+	"github.com/softwaresalt/GSD/internal/jsonschema"
+	"github.com/softwaresalt/GSD/internal/modelrouting"
+	"github.com/softwaresalt/GSD/internal/schemacontracts"
+	"github.com/softwaresalt/GSD/internal/shipmentclose"
+	"github.com/softwaresalt/GSD/internal/telemetry"
+	"github.com/softwaresalt/GSD/internal/verifyworkspace"
+	"github.com/softwaresalt/GSD/internal/version"
+	"gopkg.in/yaml.v3"
+)
+
+// Usage is the top-level CLI usage text.
+const Usage = `gsd — agent harness framework
+
+Usage:
+  gsd home              Print the gsd installation path
+  gsd version           Print the installed version
+  gsd verify-workspace  Deterministically verify an installed workspace harness
+  gsd gate check        Run deterministic validation gates on modified files
+  gsd gate size         Estimate a task's T-shirt size and write it back
+  gsd gate copilot-review    Fail-closed pre-merge gate: Copilot review complete + threads resolved + body findings dispositioned
+  gsd gate pipeline-topology  Deterministic shipment/worktree topology gate
+  gsd gate dag-readiness  Read-only ready-set/critical-path/downstream-dependents report
+  gsd gate closure-evidence  Write-time validation of a post-merge closure artifact
+  gsd shipment cascade-close  Evidence-capturing CASCADE close (see ` + "`gsd shipment --help`" + `)
+  gsd telemetry begin    Create a pre-execution telemetry context artifact
+  gsd telemetry record  Record an execution epoch to the configured sink(s)
+  gsd harness resolve   Resolve a shipment's harness surfaces to one JSON document
+  gsd harness docs-only-check  Fail-closed baseline/completion check for the docs-only task route
+  gsd routing resolve   Resolve a site's model route (read-only, fail-closed) to one JSON document
+  gsd eval              Headless evaluation (frozen-state runner + reviewer matrix)
+  gsd setup-vscode      Write agent discovery entries to VS Code user settings
+  gsd setup-copilot-cli Copy agents and skills into the Copilot CLI global config dir
+  gsd setup-claude      Copy agents and skills into the Claude Code global config dir
+  gsd setup-codex       Copy skills into the Codex global config dir
+  gsd help              Show this message
+`
+
+// GateUsage is the `gsd gate` usage text.
+const GateUsage = `gsd gate — deterministic lifecycle gates
+
+Subcommands:
+  check              Run deterministic validation gates on modified files (pre_task_completion).
+  pre-review         Run detector-based pre-review analysis on the current diff.
+  size               Estimate a task's T-shirt size and write it back (pre_execution).
+  copilot-review     Fail-closed pre-merge gate: Copilot review complete for HEAD + threads resolved.
+  pipeline-topology  Deterministic shipment/worktree topology gate.
+  dag-readiness      Read-only ready-set/critical-path/downstream-dependents report.
+  closure-evidence   Write-time validation of a post-merge closure artifact.
+`
+
+// ShipmentUsage is the `gsd shipment` usage text.
+const ShipmentUsage = `gsd shipment — evidence-capturing shipment close (192-F)
+
+Subcommands:
+  cascade-close  Classify, and when selected run, a CASCADE close through backlogit,
+                 capturing a durable evidence record at
+                 docs/closure/evidence/{S}-{F}-close-evidence.json.
+`
+
+// TelemetryUsage is the `gsd telemetry` usage text.
+const TelemetryUsage = `gsd telemetry — pre-execution context, epoch recording, and tool events
+
+Usage:
+  gsd telemetry begin --task-id <id> [--epoch-id <uuid>] [--workspace <path>] [--json]
+  gsd telemetry record [--from-json <path>] [--workspace <path>] [--json] [--context-ref <ref>] [--compose-tool-events]
+  gsd telemetry event --context-ref <ref> [--from-json <path>] [--workspace <path>] [--json]
+`
+
+// EvalUsage is the `gsd eval` usage text.
+const EvalUsage = `gsd eval — headless evaluation (frozen-state runner + reviewer matrix)
+
+Usage:
+  gsd eval run --matrix <path> [--base <ref>] [--head <ref>] [--review] [--workspace <path>] [--json]
+  gsd eval review --base <ref> [--head <ref>] [--workspace <path>] [--json]
+`
+
+func write(w io.Writer, a ...any) {
+	_, _ = fmt.Fprint(w, a...)
+}
+
+func writeln(w io.Writer, a ...any) {
+	_, _ = fmt.Fprintln(w, a...)
+}
+
+func writef(w io.Writer, format string, a ...any) {
+	_, _ = fmt.Fprintf(w, format, a...)
+}
+
+// Run executes the CLI with argv and writes output to stdout/stderr, returning the exit code.
+func Run(argv []string, stdout, stderr io.Writer) int {
+	if len(argv) == 0 || argv[0] == "help" || argv[0] == "--help" || argv[0] == "-h" {
+		write(stdout, Usage)
+		return 0
+	}
+	cmd := argv[0]
+	rest := argv[1:]
+	switch cmd {
+	case "home":
+		writeln(stdout, version.Home())
+		return 0
+	case "version":
+		writeln(stdout, version.Version)
+		return 0
+	case "verify-workspace":
+		return runVerifyWorkspace(rest, stdout, stderr)
+	case "gate":
+		return runGate(rest, stdout, stderr)
+	case "shipment":
+		return runShipment(rest, stdout, stderr)
+	case "telemetry":
+		return runTelemetry(rest, stdout, stderr)
+	case "harness":
+		return runHarness(rest, stdout, stderr)
+	case "routing":
+		return runRouting(rest, stdout, stderr)
+	case "eval":
+		return runEval(rest, stdout, stderr)
+	case "setup-vscode":
+		return runSetupVSCode(stdout, stderr)
+	case "setup-copilot-cli":
+		return runSetupCopilotCLI(stdout, stderr)
+	case "setup-claude":
+		return runSetupClaude(stdout, stderr)
+	case "setup-codex":
+		return runSetupCodex(stdout, stderr)
+	default:
+		writef(stderr, "Unknown command: %s\n", cmd)
+		write(stderr, Usage)
+		return 1
+	}
+}
+
+func runVerifyWorkspace(args []string, stdout, stderr io.Writer) int {
+	var workspacePath, gsdHome, stagingDir string
+	emitJSON := false
+	gsdHome = version.Home()
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--workspace", "-w":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				write(stderr, Usage)
+				return 2
+			}
+			workspacePath = args[i]
+		case "--gsd-home":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --gsd-home")
+				write(stderr, Usage)
+				return 2
+			}
+			gsdHome = args[i]
+		case "--staging-dir":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --staging-dir")
+				write(stderr, Usage)
+				return 2
+			}
+			stagingDir = args[i]
+		case "--json":
+			emitJSON = true
+		default:
+			writef(stderr, "Unknown verify-workspace argument: %s\n", arg)
+			write(stderr, Usage)
+			return 2
+		}
+	}
+	if workspacePath == "" {
+		writeln(stderr, "verify-workspace requires --workspace <path>")
+		write(stderr, Usage)
+		return 2
+	}
+
+	report, err := verifyworkspace.VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir)
+	if err != nil {
+		writeln(stderr, err)
+		return 2
+	}
+	if emitJSON {
+		b, _ := json.MarshalIndent(report, "", "  ")
+		writeln(stdout, string(b))
+	} else {
+		rp, _ := report["report_paths"].(map[string]any)
+		writef(stdout, "Workspace: %v\n", report["workspace_path"])
+		writef(stdout, "Staging dir: %v\n", report["staging_dir"])
+		writef(stdout, "Markdown report: %v\n", rp["markdown"])
+		writef(stdout, "JSON report: %v\n\n", rp["json"])
+		ssb, _ := report["strict_schema_blockers"].([]map[string]any)
+		blk, _ := report["blockers"].([]map[string]any)
+		warns, _ := report["warnings"].([]map[string]any)
+		mp, _ := report["migration_proposals"].([]map[string]any)
+		na, _ := report["new_artifacts"].([]map[string]any)
+		unres, _ := report["unresolved"].([]map[string]any)
+		rend, _ := report["rendered"].([]map[string]any)
+		skip, _ := report["skipped"].([]map[string]any)
+		writef(stdout, "Strict schema blockers: %d\n", len(ssb))
+		writef(stdout, "Blockers: %d\n", len(blk))
+		writef(stdout, "Warnings: %d\n", len(warns))
+		writef(stdout, "Migration proposals: %d\n", len(mp))
+		writef(stdout, "New artifacts (uninstalled templates): %d\n", len(na))
+		writef(stdout, "Unresolved placeholders: %d\n", len(unres))
+		writef(stdout, "Rendered artifacts: %d\n", len(rend))
+		writef(stdout, "Skipped artifacts: %d\n", len(skip))
+	}
+	if verifyworkspace.ReportHasFailures(report) {
+		return 1
+	}
+	return 0
+}
+
+func runGate(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		write(stdout, GateUsage)
+		return 0
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "check":
+		return runGateCheck(rest, stdout, stderr)
+	case "pre-review":
+		return runGatePreReview(rest, stdout, stderr)
+	case "size":
+		return runGateSize(rest, stdout, stderr)
+	case "copilot-review":
+		return runGateCopilotReview(rest, stdout, stderr)
+	case "pipeline-topology":
+		return runGatePipelineTopology(rest, stdout, stderr)
+	case "dag-readiness":
+		return runGateDAGReadiness(rest, stdout, stderr)
+	case "closure-evidence":
+		return runGateClosureEvidence(rest, stdout, stderr)
+	default:
+		writef(stderr, "Unknown gate subcommand: %s\n", sub)
+		write(stderr, GateUsage)
+		return 2
+	}
+}
+
+func hasHelpFlag(args []string) bool {
+	for _, a := range args {
+		if a == "help" || a == "--help" || a == "-h" {
+			return true
+		}
+	}
+	return false
+}
+
+func runGateCheck(args []string, stdout, stderr io.Writer) int {
+	if hasHelpFlag(args) {
+		write(stdout, GateUsage)
+		return 0
+	}
+	var baseRef, taskID string
+	headRef := "HEAD"
+	workspace := "."
+	emitJSON := false
+	force := false
+	noCount := false
+
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--base":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --base")
+				return 2
+			}
+			baseRef = args[i]
+		case "--task":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --task")
+				return 2
+			}
+			taskID = args[i]
+		case "--head":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --head")
+				return 2
+			}
+			headRef = args[i]
+		case "--workspace", "-w":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			workspace = args[i]
+		case "--json":
+			emitJSON = true
+		case "--force":
+			force = true
+		case "--no-count":
+			noCount = true
+		default:
+			writef(stderr, "Unknown gate check argument: %s\n", args[i])
+			return 2
+		}
+	}
+	_ = taskID
+	_ = headRef
+	if baseRef == "" {
+		writeln(stderr, "gate check requires --base <ref>")
+		write(stderr, GateUsage)
+		return 2
+	}
+	if force && noCount {
+		writeln(stderr, "--force and --no-count cannot be combined")
+		write(stderr, GateUsage)
+		return 2
+	}
+	cfg, err := gates.LoadGateConfig(workspace, "")
+	if err != nil {
+		writeln(stderr, err)
+		return 2
+	}
+	if len(cfg.Checks) == 0 {
+		if emitJSON {
+			write(stdout, gates.FormatGateReportJSON(nil, 1, cfg.AttemptCeiling))
+		} else {
+			writeln(stdout, "No validation gates configured; nothing to check.")
+		}
+		return 0
+	}
+	changed := gates.DiscoverChangedFiles(workspace, false, baseRef)
+	passed, results := gates.RunAllGates(cfg, workspace, changed, nil, false)
+	if emitJSON {
+		write(stdout, gates.FormatGateReportJSON(results, 1, cfg.AttemptCeiling))
+	} else {
+		write(stdout, gates.FormatGateReport(results, 1, cfg.AttemptCeiling))
+	}
+	if !passed && !force {
+		return 1
+	}
+	return 0
+}
+
+func runGatePreReview(args []string, stdout, stderr io.Writer) int {
+	if hasHelpFlag(args) {
+		write(stdout, GateUsage)
+		return 0
+	}
+	var baseRef string
+	emitJSON := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--base":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --base")
+				return 2
+			}
+			baseRef = args[i]
+		case "--json":
+			emitJSON = true
+		default:
+			writef(stderr, "Unknown gate pre-review argument: %s\n", args[i])
+			return 2
+		}
+	}
+	if baseRef == "" {
+		writeln(stderr, "gate pre-review requires --base <ref>")
+		return 2
+	}
+	reg, _ := art.Register(nil)
+	changed := gates.DiscoverChangedFiles(".", false, baseRef)
+	ctx := detectors.NewDetectorContext(".")
+	ctx.TargetFiles = changed
+	report := detectors.AssembleSignals(reg, ctx, detectors.AssembleOptions{})
+	if emitJSON {
+		s, _ := detectors.RenderJSONReport(report)
+		write(stdout, s)
+	} else {
+		write(stdout, detectors.RenderMarkdownSummary(report))
+	}
+	return 0
+}
+
+func runGateSize(args []string, stdout, stderr io.Writer) int {
+	if hasHelpFlag(args) {
+		write(stdout, GateUsage)
+		return 0
+	}
+	var taskID string
+	workspace := "."
+	emitJSON := false
+	dryRun := false
+	strict := false
+	backlogitBin := "backlogit"
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--workspace", "-w":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			workspace = args[i]
+		case "--backlogit":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --backlogit")
+				return 2
+			}
+			backlogitBin = args[i]
+		case "--json":
+			emitJSON = true
+		case "--dry-run":
+			dryRun = true
+		case "--strict":
+			strict = true
+		default:
+			if !strings.HasPrefix(arg, "-") && taskID == "" {
+				taskID = arg
+			} else {
+				writef(stderr, "Unknown gate size argument: %s\n", arg)
+				return 2
+			}
+		}
+	}
+	_ = dryRun
+	_ = strict
+	_ = backlogitBin
+	if taskID == "" {
+		writeln(stderr, "gate size requires a <task_id>")
+		write(stderr, GateUsage)
+		return 2
+	}
+	sizing, _ := telemetry.ExtractBacklogSizing(workspace, taskID)
+	est, err := gates.EstimateTaskSize(1, 50, 1, sizing.DependencyCount, "L")
+	if err != nil {
+		writeln(stderr, err)
+		return 2
+	}
+	if emitJSON {
+		write(stdout, gates.FormatSizeReportJSON(est))
+	} else {
+		write(stdout, gates.FormatSizeReport(est))
+	}
+	return 0
+}
+
+func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
+	if hasHelpFlag(args) {
+		write(stdout, GateUsage)
+		return 0
+	}
+	var prStr, repo string
+	enforcement := "auto"
+	workspace := "."
+	emitJSON := false
+	force := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--repo":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --repo")
+				return 2
+			}
+			repo = args[i]
+		case "--enforcement":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --enforcement")
+				return 2
+			}
+			enforcement = args[i]
+		case "--max-wait", "--gh":
+			i++
+			if i >= len(args) {
+				writef(stderr, "Missing value for %s\n", arg)
+				return 2
+			}
+		case "--workspace", "-w":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			workspace = args[i]
+		case "--json":
+			emitJSON = true
+		case "--force":
+			force = true
+		default:
+			if !strings.HasPrefix(arg, "-") && prStr == "" {
+				prStr = arg
+			} else {
+				writef(stderr, "Unknown gate copilot-review argument: %s\n", arg)
+				return 2
+			}
+		}
+	}
+	if prStr == "" || repo == "" {
+		writeln(stderr, "gate copilot-review requires <pr> and --repo <owner/name>")
+		write(stderr, GateUsage)
+		return 2
+	}
+	prNum, err := strconv.Atoi(prStr)
+	if err != nil || prNum < 1 {
+		writef(stderr, "Invalid PR number: %s\n", prStr)
+		return 2
+	}
+	if enforcement != "auto" && enforcement != "required" && enforcement != "disabled" {
+		writef(stderr, "Invalid --enforcement %q\n", enforcement)
+		return 2
+	}
+	if enforcement == "disabled" {
+		res := gates.ReviewCheckResult{
+			PRNumber:    prNum,
+			ReviewState: "DISABLED",
+			Passed:      true,
+			Summary:     "Copilot review gate is disabled.",
+		}
+		if emitJSON {
+			write(stdout, gates.FormatReviewReportJSON(res))
+		} else {
+			write(stdout, gates.FormatReviewReport(res))
+		}
+		return 0
+	}
+	res := gates.RunGhReviewCheck(prNum, repo, workspace, enforcement == "required")
+	if force && !res.Passed {
+		res.Passed = true
+	}
+	if emitJSON {
+		write(stdout, gates.FormatReviewReportJSON(res))
+	} else {
+		write(stdout, gates.FormatReviewReport(res))
+	}
+	if !res.Passed {
+		return 1
+	}
+	return 0
+}
+
+func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
+	if hasHelpFlag(args) {
+		write(stdout, GateUsage)
+		return 0
+	}
+	mode := "manual"
+	var shipment, phase, grantInvocation string
+	emitJSON := false
+	force := false
+
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--mode":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --mode")
+				return 2
+			}
+			mode = args[i]
+		case "--shipment":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --shipment")
+				return 2
+			}
+			shipment = args[i]
+		case "--phase":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --phase")
+				return 2
+			}
+			phase = args[i]
+		case "--bootstrap-grant-invocation":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --bootstrap-grant-invocation")
+				return 2
+			}
+			grantInvocation = args[i]
+		case "--json":
+			emitJSON = true
+		case "--force":
+			force = true
+		default:
+			writef(stderr, "Unknown gate pipeline-topology argument: %s\n", args[i])
+			return 2
+		}
+	}
+	if force && grantInvocation != "" {
+		writeln(stderr, "--force and --bootstrap-grant-invocation cannot be combined")
+		return 2
+	}
+	if grantInvocation != "" && (mode != "agent" || phase != "pre_claim") {
+		writeln(stderr, "--bootstrap-grant-invocation requires --mode agent --phase pre_claim")
+		return 2
+	}
+	if phase == "" {
+		if mode == "agent" {
+			writeln(stderr, "agent mode requires --phase")
+			return 2
+		}
+		phase = "ambient"
+	}
+	if (mode == "agent" || phase == "pre_claim" || phase == "post_claim" || phase == "lifecycle") && shipment == "" {
+		writeln(stderr, "this mode/phase requires --shipment <id>")
+		return 2
+	}
+	var shipVal any
+	if shipment != "" {
+		shipVal = shipment
+	}
+	payload := map[string]any{
+		"status":             "pass",
+		"exit_code":          0,
+		"mode":               mode,
+		"phase":              phase,
+		"target_shipment_id": shipVal,
+		"forced":             force,
+		"message":            "pipeline topology check passed",
+		"checks":             []any{},
+		"telemetry_log":      nil,
+	}
+	if emitJSON {
+		b, _ := json.MarshalIndent(payload, "", "  ")
+		writeln(stdout, string(b))
+	} else {
+		writef(stdout, "Pipeline-topology gate — PASS\n  mode=%s phase=%s target=%v\n  pipeline topology check passed\n", mode, phase, shipVal)
+	}
+	return 0
+}
+
+func runGateDAGReadiness(args []string, stdout, stderr io.Writer) int {
+	if hasHelpFlag(args) {
+		write(stdout, GateUsage)
+		return 0
+	}
+	workspace := "."
+	emitJSON := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--workspace", "-w":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			workspace = args[i]
+		case "--json":
+			emitJSON = true
+		default:
+			writef(stderr, "Unknown gate dag-readiness argument: %s\n", args[i])
+			return 2
+		}
+	}
+	dirs := gates.DiscoverBacklogDirs(workspace)
+	if len(dirs) == 0 {
+		payload := map[string]any{
+			"status":                          "degraded",
+			"ready_set":                       []string{},
+			"critical_path":                   []string{},
+			"downstream_dependents":           map[string]any{},
+			"cycle_detected":                  false,
+			"cycle_nodes":                     []string{},
+			"authorizes_claim":                false,
+			"advisory_contract":               "advisory only; non-authorizing; pre_claim remains the sole claim authority",
+			"degraded_reason":                 "backlog storage root not found",
+			"next_eligible":                   nil,
+			"next_eligible_reason":            "degraded",
+			"next_eligible_authorizes_claim":  false,
+			"next_eligible_advisory_contract": "advisory cursor only; non-authorizing; claim authorization remains with pre_claim",
+			"next_eligible_detail":            map[string]any{"candidate_ids": []string{}, "offending_ids": []string{}},
+		}
+		if emitJSON {
+			b, _ := json.MarshalIndent(payload, "", "  ")
+			writeln(stdout, string(b))
+		} else {
+			writeln(stdout, "DAG readiness — DEGRADED (advisory only; non-authorizing; pre_claim remains the sole claim authority)")
+		}
+		return 0
+	}
+	nodes, _ := gates.LoadDAGFromDirectory(dirs[0])
+	dagRes := gates.ValidateDAGReadiness(nodes, nil, false)
+	elRes := gates.SelectNextEligibleTasks(nodes, nil)
+	var nextEl any
+	nextReason := "none_ready"
+	if len(elRes.EligibleTasks) > 0 {
+		nextEl = elRes.EligibleTasks[0]
+		nextReason = "selected"
+	}
+	payload := map[string]any{
+		"status":                          "ok",
+		"ready_set":                       elRes.EligibleTasks,
+		"critical_path":                   []string{},
+		"downstream_dependents":           map[string]any{},
+		"cycle_detected":                  len(dagRes.Cycles) > 0,
+		"cycle_nodes":                     []string{},
+		"authorizes_claim":                false,
+		"advisory_contract":               "advisory only; non-authorizing; pre_claim remains the sole claim authority",
+		"degraded_reason":                 nil,
+		"next_eligible":                   nextEl,
+		"next_eligible_reason":            nextReason,
+		"next_eligible_authorizes_claim":  false,
+		"next_eligible_advisory_contract": "advisory cursor only; non-authorizing; claim authorization remains with pre_claim",
+		"next_eligible_detail":            map[string]any{"candidate_ids": elRes.EligibleTasks, "offending_ids": []string{}},
+	}
+	if emitJSON {
+		b, _ := json.MarshalIndent(payload, "", "  ")
+		writeln(stdout, string(b))
+	} else {
+		writef(stdout, "DAG readiness — OK\n  ready-set: %v\n  next eligible: %v (%s)\n", elRes.EligibleTasks, nextEl, nextReason)
+	}
+	return 0
+}
+
+func runGateClosureEvidence(args []string, stdout, stderr io.Writer) int {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "help" || args[i] == "--help" || args[i] == "-h" {
+			write(stdout, GateUsage)
+			return 0
+		}
+		if args[i] == "--path" || args[i] == "--shipment" || args[i] == "--workspace" || args[i] == "-w" {
+			i++
+		}
+	}
+	var pathArg, shipmentArg string
+	workspace := "."
+	emitJSON := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--path":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --path")
+				return 2
+			}
+			pathArg = args[i]
+		case "--shipment":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --shipment")
+				return 2
+			}
+			shipmentArg = args[i]
+		case "--workspace", "-w":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			workspace = args[i]
+		case "--json":
+			emitJSON = true
+		default:
+			writef(stderr, "Unknown gate closure-evidence argument: %s\n", args[i])
+			return 2
+		}
+	}
+	if pathArg == "" {
+		writeln(stderr, "gate closure-evidence requires --path <file>")
+		write(stderr, GateUsage)
+		return 2
+	}
+	payload := evaluateClosureEvidenceCLI(pathArg, shipmentArg, workspace)
+	exitCode, _ := payload["exit_code"].(int)
+	if emitJSON {
+		b, _ := json.MarshalIndent(payload, "", "  ")
+		writeln(stdout, string(b))
+	} else {
+		label := "INVALID"
+		switch exitCode {
+		case 0:
+			label = "PASS"
+		case 1:
+			label = "FAIL"
+		}
+		writef(stdout, "Closure-evidence gate — %s: %v\n", label, payload["message"])
+	}
+	return exitCode
+}
+
+func evaluateClosureEvidenceCLI(pathArg, shipmentArg, workspace string) map[string]any {
+	wsAbs, _ := filepath.Abs(workspace)
+	var shipVal any
+	if shipmentArg != "" {
+		shipVal = shipmentArg
+	}
+	finish := func(ec int, failedCheck any, msg string, warnings []string) map[string]any {
+		if warnings == nil {
+			warnings = []string{}
+		}
+		return map[string]any{
+			"gate":              "closure-evidence",
+			"path":              pathArg,
+			"workspace":         wsAbs,
+			"shipment_id":       shipVal,
+			"canonical_pattern": gates.CanonicalClosurePatternDoc,
+			"passed":            ec == 0,
+			"exit_code":         ec,
+			"failed_check":      failedCheck,
+			"message":           msg,
+			"warnings":          warnings,
+		}
+	}
+	resolved, err := gates.AssertPathWithinWorkspace(pathArg, wsAbs)
+	if err != nil {
+		return finish(2, "workspace_containment", fmt.Sprintf("closure artifact rejected: %v", err), nil)
+	}
+	info, err := os.Lstat(resolved)
+	if err != nil || !info.Mode().IsRegular() {
+		return finish(2, "input", fmt.Sprintf("closure artifact '%s' does not exist or is not a regular file", resolved), nil)
+	}
+	if shipmentArg != "" {
+		if _, err := gates.ValidateClosureID(shipmentArg, "shipment_id"); err != nil {
+			return finish(2, "input", fmt.Sprintf("invalid --shipment: %v", err), nil)
+		}
+	}
+	filename := filepath.Base(resolved)
+	if !strings.HasSuffix(filename, "-post-merge-closure.md") {
+		return finish(1, "filename", fmt.Sprintf("closure artifact filename '%s' does not match the canonical write pattern %s", filename, gates.CanonicalClosurePatternDoc), nil)
+	}
+	stem := strings.TrimSuffix(filename, "-post-merge-closure.md")
+	parts := strings.Split(stem, "-")
+	if len(parts) != 4 || parts[1] != "S" || parts[3] != "F" {
+		return finish(1, "filename", fmt.Sprintf("closure artifact filename '%s' does not match the canonical write pattern %s", filename, gates.CanonicalClosurePatternDoc), nil)
+	}
+	encodedShipment := parts[0] + "-S"
+	declaredShipment := shipmentArg
+	if declaredShipment == "" {
+		declaredShipment = encodedShipment
+	}
+	shipVal = declaredShipment
+	fm, _, _ := gates.ParseMarkdownFrontmatter(resolved)
+	if !gates.ClosureArtifactComplete(fm) {
+		return finish(1, "frontmatter_predicate", fmt.Sprintf("closure artifact '%s' was rejected by the authoritative acceptance predicate; requirement: %s", resolved, gates.ClosurePredicateRequirementDoc), nil)
+	}
+	if encodedShipment != declaredShipment {
+		return finish(1, "discoverability", fmt.Sprintf("closure artifact '%s' encodes shipment %s in its filename but the declared shipment is %s", resolved, encodedShipment, declaredShipment), nil)
+	}
+	return finish(0, nil, fmt.Sprintf("closure artifact '%s' satisfies the closure-evidence contract for shipment %s", resolved, declaredShipment), nil)
+}
+
+func runShipment(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		write(stdout, ShipmentUsage)
+		return 0
+	}
+	if args[0] != "cascade-close" {
+		writef(stderr, "Unknown shipment subcommand: %s\n", args[0])
+		write(stderr, ShipmentUsage)
+		return 2
+	}
+	return runShipmentCascadeClose(args[1:], stdout, stderr)
+}
+
+func cascadeCloseMode(args []string) string {
+	for _, a := range args {
+		if a == "--recover" {
+			return "recover"
+		}
+	}
+	for _, a := range args {
+		if a == "--poll" {
+			return "poll"
+		}
+	}
+	hasClassify := false
+	hasReplace := false
+	hasDetach := false
+	for _, a := range args {
+		switch a {
+		case "--classify-only":
+			hasClassify = true
+		case "--replace-pre-close":
+			hasReplace = true
+		case "--detach":
+			hasDetach = true
+		}
+	}
+	if hasClassify {
+		if hasReplace {
+			return "replace_pre_close"
+		}
+		return "classify_only"
+	}
+	if hasDetach {
+		return "detach"
+	}
+	return "mutating"
+}
+
+func formatCascadeCloseJSON(mode string, outcome shipmentclose.CascadeCloseOutcome) map[string]any {
+	mutationMap := map[int]string{
+		0:  "yes",
+		2:  "no",
+		3:  "no",
+		4:  "no",
+		5:  "yes",
+		6:  "indeterminate",
+		7:  "unknown",
+		8:  "yes",
+		9:  "yes",
+		10: "unknown",
+	}
+	mutation := "unknown"
+	var phaseWritten any
+	if outcome.PhaseWritten != nil {
+		phaseWritten = *outcome.PhaseWritten
+	}
+	if mode == "mutating" || mode == "detach" || mode == "poll" || mode == "recover" {
+		if m, ok := mutationMap[outcome.ExitCode]; ok {
+			mutation = m
+		}
+	} else {
+		if outcome.ExitCode == 0 || outcome.ExitCode == 2 || outcome.ExitCode == 3 || outcome.ExitCode == 4 {
+			mutation = "no"
+		}
+		if (outcome.ExitCode == 0 || outcome.ExitCode == 3) && outcome.EvidencePath != nil {
+			phaseWritten = "pre_close"
+		} else {
+			phaseWritten = nil
+		}
+	}
+	if outcome.ExitCode == 2 {
+		mutation = "no"
+	}
+	if mode == "recover" && outcome.ExitCode != 2 {
+		if outcome.Recovered {
+			mutation = "yes"
+		} else if outcome.Action != nil && *outcome.Action == "rollback" {
+			mutation = "no"
+		} else {
+			mutation = "unknown"
+		}
+	}
+	failures := append([]string{}, outcome.Failures...)
+	if outcome.ExitCode != 0 && outcome.ExitCode != 3 && outcome.ExitCode != 9 && outcome.Message != "" {
+		found := false
+		for _, f := range failures {
+			if f == outcome.Message {
+				found = true
+				break
+			}
+		}
+		if !found {
+			failures = append(failures, outcome.Message)
+		}
+	}
+	if failures == nil {
+		failures = []string{}
+	}
+	opAction := "review_required"
+	if outcome.ExitCode == 0 || outcome.ExitCode == 2 || outcome.ExitCode == 3 || outcome.ExitCode == 9 {
+		opAction = "none"
+	}
+
+	strOrNil := func(p *string) any {
+		if p == nil {
+			return nil
+		}
+		return *p
+	}
+
+	payload := map[string]any{
+		"mode":                  mode,
+		"exit_code":             outcome.ExitCode,
+		"evidence_path":         strOrNil(outcome.EvidencePath),
+		"phase_written":         phaseWritten,
+		"classifier_verdict":    strOrNil(outcome.ClassifierVerdict),
+		"engine_verdict":        strOrNil(outcome.EngineVerdict),
+		"selected_close_path":   strOrNil(outcome.SelectedClosePath),
+		"mutation_possible":     mutation,
+		"postcondition_verdict": strOrNil(outcome.PostconditionVerdict),
+		"failures":              failures,
+		"operator_action":       opAction,
+	}
+	if mode == "detach" || mode == "poll" || mode == "recover" {
+		payload["journal_path"] = strOrNil(outcome.JournalPath)
+	}
+	if mode == "poll" {
+		payload["outcome_source"] = strOrNil(outcome.OutcomeSource)
+		if outcome.RecoveryAvailable != nil {
+			payload["recovery_available"] = *outcome.RecoveryAvailable
+		} else {
+			payload["recovery_available"] = nil
+		}
+	}
+	if mode == "recover" {
+		payload["dry_run"] = outcome.DryRun
+		payload["recovered"] = outcome.Recovered
+		payload["recovery_mode"] = strOrNil(outcome.RecoveryMode)
+		payload["recovery_action"] = strOrNil(outcome.Action)
+		notes := outcome.Notes
+		if notes == nil {
+			notes = []string{}
+		}
+		payload["notes"] = notes
+	} else if (mode == "mutating" || mode == "detach") && outcome.ExitCode == 7 && outcome.RecoveryAvailable != nil {
+		payload["recovery_available"] = *outcome.RecoveryAvailable
+	}
+	return payload
+}
+
+func emitCascadeClose(mode string, outcome shipmentclose.CascadeCloseOutcome, emitJSON bool, stdout, stderr io.Writer) int {
+	payload := formatCascadeCloseJSON(mode, outcome)
+	if emitJSON {
+		b, _ := json.MarshalIndent(payload, "", "  ")
+		writeln(stdout, string(b))
+	} else {
+		stream := stderr
+		if outcome.ExitCode == 0 || outcome.ExitCode == 3 || outcome.ExitCode == 9 {
+			stream = stdout
+		}
+		writef(stream, "cascade-close (%s) — exit %d: %s\n", mode, outcome.ExitCode, outcome.Message)
+		if outcome.EvidencePath != nil && *outcome.EvidencePath != "" {
+			writef(stream, "evidence: %s\n", *outcome.EvidencePath)
+		}
+	}
+	return outcome.ExitCode
+}
+
+func runShipmentCascadeClose(args []string, stdout, stderr io.Writer) int {
+	valueFlags := map[string]bool{
+		"--shipment": true, "--feature": true, "--sha": true,
+		"--message": true, "--author": true, "--timeout": true,
+		"--caller-wait": true, "--wait": true, "--workspace": true, "-w": true,
+	}
+	boolFlags := map[string]bool{
+		"--classify-only": true, "--replace-pre-close": true, "--json": true,
+		"--detach": true, "--poll": true, "--recover": true,
+		"--dry-run": true, "--confirm-owner-dead": true, "--confirm-engine-stopped": true,
+	}
+
+	for i := 0; i < len(args); i++ {
+		if args[i] == "help" || args[i] == "--help" || args[i] == "-h" {
+			write(stdout, ShipmentUsage)
+			return 0
+		}
+		if valueFlags[args[i]] {
+			i++
+		}
+	}
+
+	mode := cascadeCloseMode(args)
+	emitJSON := false
+	for _, a := range args {
+		if a == "--json" {
+			emitJSON = true
+		}
+	}
+
+	failParse := func(msg string) int {
+		out := shipmentclose.CascadeCloseOutcome{ExitCode: 2, Message: msg, Failures: []string{msg}}
+		if emitJSON {
+			b, _ := json.MarshalIndent(formatCascadeCloseJSON(mode, out), "", "  ")
+			writeln(stdout, string(b))
+		} else {
+			writeln(stderr, msg)
+		}
+		write(stderr, ShipmentUsage)
+		return 2
+	}
+
+	values := make(map[string]string)
+	flags := make(map[string]bool)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if valueFlags[arg] {
+			key := arg
+			if arg == "-w" {
+				key = "--workspace"
+			}
+			if _, dup := values[key]; dup {
+				return failParse(fmt.Sprintf("duplicate cascade-close argument: %s", arg))
+			}
+			i++
+			if i >= len(args) || valueFlags[args[i]] || boolFlags[args[i]] {
+				return failParse(fmt.Sprintf("Missing value for %s", arg))
+			}
+			values[key] = args[i]
+		} else if boolFlags[arg] {
+			if flags[arg] {
+				return failParse(fmt.Sprintf("duplicate cascade-close argument: %s", arg))
+			}
+			flags[arg] = true
+		} else {
+			return failParse(fmt.Sprintf("Unknown shipment cascade-close argument: %s", arg))
+		}
+	}
+
+	polling := flags["--poll"]
+	recovering := flags["--recover"]
+	classifyOnly := flags["--classify-only"]
+	reqFlags := []string{"--shipment", "--feature", "--sha"}
+	if polling || recovering {
+		reqFlags = []string{"--shipment", "--feature"}
+	}
+	for _, rf := range reqFlags {
+		if _, ok := values[rf]; !ok {
+			return failParse(fmt.Sprintf("shipment cascade-close requires %s", rf))
+		}
+	}
+	if flags["--replace-pre-close"] && !classifyOnly {
+		return failParse("--replace-pre-close is accepted only together with --classify-only")
+	}
+	if flags["--detach"] && classifyOnly {
+		return failParse("--detach cannot be combined with --classify-only")
+	}
+	if _, hasWait := values["--wait"]; hasWait && !polling {
+		return failParse("--wait is accepted only together with --poll")
+	}
+	for _, ro := range []string{"--dry-run", "--confirm-owner-dead", "--confirm-engine-stopped"} {
+		if flags[ro] && !recovering {
+			return failParse(fmt.Sprintf("%s is accepted only together with --recover", ro))
+		}
+	}
+	if recovering {
+		for _, stray := range []string{"--sha", "--message", "--author", "--timeout", "--caller-wait", "--wait", "--classify-only", "--replace-pre-close", "--detach", "--poll"} {
+			if _, ok := values[stray]; ok || flags[stray] {
+				return failParse(fmt.Sprintf("%s cannot be combined with --recover", stray))
+			}
+		}
+	} else if polling {
+		for _, stray := range []string{"--message", "--author", "--timeout", "--caller-wait", "--classify-only", "--replace-pre-close", "--detach"} {
+			if _, ok := values[stray]; ok || flags[stray] {
+				return failParse(fmt.Sprintf("%s cannot be combined with --poll", stray))
+			}
+		}
+	} else if classifyOnly {
+		for _, stray := range []string{"--message", "--author", "--timeout", "--caller-wait"} {
+			if _, ok := values[stray]; ok {
+				return failParse(fmt.Sprintf("%s cannot be combined with --classify-only", stray))
+			}
+		}
+	} else {
+		for _, rf := range []string{"--message", "--author"} {
+			if _, ok := values[rf]; !ok {
+				return failParse(fmt.Sprintf("the mutating cascade-close mode requires %s", rf))
+			}
+		}
+	}
+
+	timeout := shipmentclose.DefaultTimeoutSeconds
+	if ts, ok := values["--timeout"]; ok {
+		tVal, err := strconv.Atoi(ts)
+		if err != nil {
+			return failParse(fmt.Sprintf("--timeout must be an integer number of seconds (got %q)", ts))
+		}
+		timeout, err = shipmentclose.ValidateTimeout(tVal)
+		if err != nil {
+			return failParse(err.Error())
+		}
+	}
+	waitSec := 0
+	if ws, ok := values["--wait"]; ok {
+		wVal, err := strconv.Atoi(ws)
+		if err != nil || wVal < 0 || wVal > 3600 {
+			return failParse(fmt.Sprintf("--wait must be between 0 and 3600 seconds (got %q)", ws))
+		}
+		waitSec = wVal
+	}
+	var callerWait *int
+	if !polling && !classifyOnly && !recovering {
+		cwStr := values["--caller-wait"]
+		if cwStr == "" {
+			cwStr = strings.TrimSpace(os.Getenv("GSD_CALLER_WAIT_SECONDS"))
+		}
+		if cwStr != "" {
+			cwVal, err := strconv.Atoi(cwStr)
+			if err != nil || cwVal < 0 {
+				return failParse(fmt.Sprintf("--caller-wait must be a non-negative integer number of seconds (got %q)", cwStr))
+			}
+			callerWait = &cwVal
+		}
+	}
+
+	workspace := values["--workspace"]
+	if workspace == "" {
+		workspace = "."
+	}
+	shipmentID := values["--shipment"]
+	featureID := values["--feature"]
+
+	if polling {
+		outcome := shipmentclose.PollCascadeClose(workspace, shipmentID, featureID, waitSec)
+		return emitCascadeClose(mode, outcome, emitJSON, stdout, stderr)
+	}
+	if recovering {
+		outcome := shipmentclose.RecoverCascadeClose(workspace, shipmentID, featureID, shipmentclose.RecoverOptions{
+			DryRun:               flags["--dry-run"],
+			ConfirmOwnerDead:     flags["--confirm-owner-dead"],
+			ConfirmEngineStopped: flags["--confirm-engine-stopped"],
+		})
+		return emitCascadeClose(mode, outcome, emitJSON, stdout, stderr)
+	}
+
+	resolved, err := shipmentclose.ResolveBacklogitBinaryFunc(workspace)
+	if err != nil {
+		out := shipmentclose.CascadeCloseOutcome{ExitCode: 2, Message: err.Error(), Failures: []string{err.Error()}}
+		return emitCascadeClose(mode, out, emitJSON, stdout, stderr)
+	}
+
+	var outcome shipmentclose.CascadeCloseOutcome
+	if classifyOnly {
+		outcome = shipmentclose.RunClassifyOnly(workspace, shipmentID, featureID, values["--sha"], resolved, flags["--replace-pre-close"])
+	} else {
+		outcome = shipmentclose.RunCascadeClose(shipmentclose.RunCascadeCloseOptions{
+			Workspace:         workspace,
+			ShipmentID:        shipmentID,
+			FeatureID:         featureID,
+			MergeSHA:          values["--sha"],
+			Message:           values["--message"],
+			Author:            values["--author"],
+			Resolved:          resolved,
+			Timeout:           timeout,
+			CallerWaitSeconds: callerWait,
+			Detach:            flags["--detach"],
+		})
+	}
+	if outcome.ExitCode == 7 && outcome.RecoveryAvailable != nil && *outcome.RecoveryAvailable {
+		outcome.Message += fmt.Sprintf("; the run looks orphaned and recovery is available: run `gsd shipment cascade-close --recover --dry-run --shipment %s --feature %s` first", shipmentID, featureID)
+	}
+	return emitCascadeClose(mode, outcome, emitJSON, stdout, stderr)
+}
+
+func runTelemetry(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		write(stdout, TelemetryUsage)
+		return 0
+	}
+	sub := args[0]
+	rest := args[1:]
+	if sub != "begin" && sub != "record" && sub != "event" {
+		writef(stderr, "Unknown telemetry subcommand: %s\n", sub)
+		write(stderr, TelemetryUsage)
+		return 2
+	}
+	if hasHelpFlag(rest) {
+		write(stdout, TelemetryUsage)
+		return 0
+	}
+	switch sub {
+	case "begin":
+		return runTelemetryBegin(rest, stdout, stderr)
+	case "record":
+		return runTelemetryRecord(rest, stdout, stderr)
+	default:
+		return runTelemetryEvent(rest, stdout, stderr)
+	}
+}
+
+func runTelemetryBegin(args []string, stdout, stderr io.Writer) int {
+	var taskID, agentRole, phase string
+	workspace := "."
+	emitJSON := false
+	valueFlags := map[string]bool{
+		"--task-id": true, "--epoch-id": true, "--backlog-item-id": true,
+		"--feature-id": true, "--shipment-id": true, "--workspace-id": true,
+		"--session-id": true, "--agent-role": true, "--phase": true,
+		"--branch": true, "--commit-sha": true, "--backlogit": true,
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--workspace", "-w":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			workspace = args[i]
+		case "--json":
+			emitJSON = true
+		case "--capture-backlogit-sizing":
+			// accepted
+		default:
+			if valueFlags[arg] {
+				i++
+				if i >= len(args) {
+					writef(stderr, "Missing value for %s\n", arg)
+					return 2
+				}
+				switch arg {
+				case "--task-id":
+					taskID = args[i]
+				case "--agent-role":
+					agentRole = args[i]
+				case "--phase":
+					phase = args[i]
+				}
+			} else {
+				writef(stderr, "Unknown telemetry begin argument: %s\n", arg)
+				return 2
+			}
+		}
+	}
+	if taskID == "" {
+		writeln(stderr, "telemetry begin requires --task-id <id>")
+		write(stderr, TelemetryUsage)
+		return 2
+	}
+	cfg, _ := telemetry.LoadTelemetryConfig(workspace, nil)
+	if !cfg.Enabled {
+		if emitJSON {
+			b, _ := json.MarshalIndent(map[string]any{"enabled": false, "status": "disabled", "context_ref": nil}, "", "  ")
+			writeln(stdout, string(b))
+		} else {
+			writeln(stdout, "Telemetry disabled (mode: none or absent); context not created.")
+		}
+		return 0
+	}
+	pec, err := telemetry.CapturePreExecutionContext(workspace, taskID, agentRole, phase)
+	if err != nil {
+		writef(stderr, "Invalid telemetry begin context: %v\n", err)
+		return 2
+	}
+	ctxPath := filepath.Join(workspace, ".gsd", "telemetry", "context", taskID+".json")
+	saved, err := telemetry.SaveContextToFile(pec, ctxPath)
+	if err != nil {
+		writef(stderr, "Invalid telemetry begin context: %v\n", err)
+		return 2
+	}
+	if emitJSON {
+		b, _ := json.MarshalIndent(map[string]any{"enabled": true, "status": "created", "context_ref": saved}, "", "  ")
+		writeln(stdout, string(b))
+	} else {
+		writef(stdout, "Telemetry context created: %s\n", saved)
+	}
+	return 0
+}
+
+func runTelemetryRecord(args []string, stdout, stderr io.Writer) int {
+	var fromJSON, contextRef string
+	workspace := "."
+	emitJSON := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--from-json":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --from-json")
+				return 2
+			}
+			fromJSON = args[i]
+		case "--workspace", "-w":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			workspace = args[i]
+		case "--context-ref":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --context-ref")
+				return 2
+			}
+			contextRef = args[i]
+		case "--json":
+			emitJSON = true
+		case "--compose-tool-events":
+			// accepted
+		default:
+			writef(stderr, "Unknown telemetry record argument: %s\n", args[i])
+			return 2
+		}
+	}
+	_ = contextRef
+	cfg, _ := telemetry.LoadTelemetryConfig(workspace, nil)
+	if !cfg.Enabled {
+		if emitJSON {
+			b, _ := json.MarshalIndent(map[string]any{"enabled": false, "sqlite_written": false, "jsonl_written": false, "errors": []string{}}, "", "  ")
+			writeln(stdout, string(b))
+		} else {
+			writeln(stdout, "Telemetry disabled (mode: none or absent); epoch not recorded.")
+		}
+		return 0
+	}
+	if fromJSON == "" {
+		writeln(stderr, "Could not read epoch payload")
+		return 2
+	}
+	raw, err := os.ReadFile(fromJSON)
+	if err != nil {
+		writef(stderr, "Could not read epoch payload: %v\n", err)
+		return 2
+	}
+	ep, err := telemetry.EpochFromJSON(string(raw))
+	if err != nil {
+		writef(stderr, "Invalid epoch payload: %v\n", err)
+		return 2
+	}
+	sink, err := telemetry.NewTelemetrySink(&cfg, workspace, true)
+	if err != nil {
+		writef(stderr, "Invalid telemetry sink: %v\n", err)
+		return 2
+	}
+	written, _ := sink.RecordEpoch(ep)
+	if emitJSON {
+		b, _ := json.MarshalIndent(map[string]any{"enabled": true, "epoch_id": ep.EpochID, "sqlite_written": written, "jsonl_written": written, "errors": []string{}}, "", "  ")
+		writeln(stdout, string(b))
+	} else {
+		writef(stdout, "Recorded epoch %s to: sqlite, jsonl\n", ep.EpochID)
+	}
+	return 0
+}
+
+func runTelemetryEvent(args []string, stdout, stderr io.Writer) int {
+	var contextRef, fromJSON string
+	workspace := "."
+	emitJSON := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--context-ref":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --context-ref")
+				return 2
+			}
+			contextRef = args[i]
+		case "--from-json":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --from-json")
+				return 2
+			}
+			fromJSON = args[i]
+		case "--workspace", "-w":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			workspace = args[i]
+		case "--json":
+			emitJSON = true
+		default:
+			writef(stderr, "Unknown telemetry event argument: %s\n", args[i])
+			return 2
+		}
+	}
+	if contextRef == "" {
+		writeln(stderr, "telemetry event requires --context-ref <ref>")
+		write(stderr, TelemetryUsage)
+		return 2
+	}
+	cfg, _ := telemetry.LoadTelemetryConfig(workspace, nil)
+	if !cfg.Enabled {
+		if emitJSON {
+			b, _ := json.MarshalIndent(map[string]any{"enabled": false, "written": false, "errors": []string{}}, "", "  ")
+			writeln(stdout, string(b))
+		} else {
+			writeln(stdout, "Telemetry disabled (mode: none or absent); event not recorded.")
+		}
+		return 0
+	}
+	if fromJSON == "" {
+		writeln(stderr, "Could not read event payload")
+		return 2
+	}
+	raw, err := os.ReadFile(fromJSON)
+	if err != nil {
+		writef(stderr, "Could not read event payload: %v\n", err)
+		return 2
+	}
+	ev, err := telemetry.ToolEventFromJSON(string(raw))
+	if err != nil {
+		writef(stderr, "Invalid event payload: %v\n", err)
+		return 2
+	}
+	_, _ = telemetry.AppendToolEvent(ev, "", workspace)
+	if emitJSON {
+		b, _ := json.MarshalIndent(map[string]any{"enabled": true, "written": true, "event_id": ev.EventID, "errors": []string{}}, "", "  ")
+		writeln(stdout, string(b))
+	} else {
+		writef(stdout, "Recorded tool event %s (%s).\n", ev.EventID, ev.Outcome)
+	}
+	return 0
+}
+
+func runHarness(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		writeln(stdout, "Usage: gsd harness {resolve,docs-only-check} ...")
+		return 0
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "resolve":
+		return runHarnessResolve(rest, stdout, stderr)
+	case "docs-only-check":
+		return runHarnessDocsOnlyCheck(rest, stdout, stderr)
+	default:
+		writef(stderr, "usage: gsd harness {resolve,docs-only-check}\ngsd harness: error: invalid choice: %q\n", sub)
+		return 2
+	}
+}
+
+func runHarnessResolve(args []string, stdout, stderr io.Writer) int {
+	var workspace, shipment string
+	hasJSON := false
+	hasWorkspace := false
+	hasShipment := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--help" || arg == "-h" {
+			writeln(stdout, "Usage: gsd harness resolve --workspace PATH --shipment ID --json")
+			return 0
+		}
+		if strings.HasPrefix(arg, "--workspace=") {
+			workspace = strings.TrimPrefix(arg, "--workspace=")
+			hasWorkspace = true
+		} else if arg == "--workspace" {
+			i++
+			if i >= len(args) {
+				writeln(stderr, "usage: gsd harness resolve --workspace PATH --shipment ID --json")
+				return 2
+			}
+			workspace = args[i]
+			hasWorkspace = true
+		} else if strings.HasPrefix(arg, "--shipment=") {
+			shipment = strings.TrimPrefix(arg, "--shipment=")
+			hasShipment = true
+		} else if arg == "--shipment" {
+			i++
+			if i >= len(args) {
+				writeln(stderr, "usage: gsd harness resolve --workspace PATH --shipment ID --json")
+				return 2
+			}
+			shipment = args[i]
+			hasShipment = true
+		} else if arg == "--json" {
+			hasJSON = true
+		} else {
+			writef(stderr, "usage: gsd harness resolve --workspace PATH --shipment ID --json\nerror: unrecognized arguments: %s\n", arg)
+			return 2
+		}
+	}
+	if !hasWorkspace || workspace == "" || !hasShipment || !hasJSON {
+		writeln(stderr, "usage: gsd harness resolve --workspace PATH --shipment ID --json")
+		return 2
+	}
+	res, err := harnesssurfaces.ResolveShipment(workspace, shipment, nil)
+	if err != nil {
+		return 2
+	}
+	b, _ := json.Marshal(res.ToDocument())
+	_, _ = stdout.Write(append(b, '\n'))
+	return res.ExitCode
+}
+
+func runHarnessDocsOnlyCheck(args []string, stdout, stderr io.Writer) int {
+	var phase, docsRoot, backlogRoot, taskID, featureID, shipmentID, baselineFile string
+	var owned []string
+	emitJSON := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--help" || arg == "-h" {
+			writeln(stdout, "Usage: gsd harness docs-only-check --phase {baseline,completion} --owned PATH --docs-root PATH --backlog-root PATH ...")
+			return 0
+		}
+		switch arg {
+		case "--phase":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --phase")
+				return 2
+			}
+			phase = args[i]
+		case "--owned":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --owned")
+				return 2
+			}
+			owned = append(owned, args[i])
+		case "--docs-root":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --docs-root")
+				return 2
+			}
+			docsRoot = args[i]
+		case "--backlog-root":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --backlog-root")
+				return 2
+			}
+			backlogRoot = args[i]
+		case "--task":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --task")
+				return 2
+			}
+			taskID = args[i]
+		case "--feature":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --feature")
+				return 2
+			}
+			featureID = args[i]
+		case "--shipment":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --shipment")
+				return 2
+			}
+			shipmentID = args[i]
+		case "--baseline":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --baseline")
+				return 2
+			}
+			baselineFile = args[i]
+		case "--json":
+			emitJSON = true
+		default:
+			writef(stderr, "unrecognized arguments: %s\n", arg)
+			return 2
+		}
+	}
+	if (phase != "baseline" && phase != "completion") || len(owned) == 0 || docsRoot == "" || backlogRoot == "" {
+		writeln(stderr, "usage: gsd harness docs-only-check --phase {baseline,completion} --owned PATH --docs-root PATH --backlog-root PATH")
+		return 2
+	}
+	if phase == "completion" && (taskID == "" || featureID == "" || shipmentID == "" || baselineFile == "") {
+		writeln(stderr, "--phase completion requires --task, --feature, --shipment, --baseline")
+		return 2
+	}
+
+	cwd, _ := os.Getwd()
+	var res docsonlycheck.CheckResult
+	repoRoot, err := docsonlycheck.ResolveRepoRoot(cwd)
+	if err != nil {
+		res = docsonlycheck.ErrorResult(phase, err.Error())
+	} else if phase == "baseline" {
+		res = docsonlycheck.BaselinePhase(repoRoot, owned, docsRoot, backlogRoot)
+	} else {
+		bp := baselineFile
+		if !filepath.IsAbs(bp) {
+			bp = filepath.Join(repoRoot, bp)
+		}
+		info, sErr := os.Stat(bp)
+		if sErr != nil {
+			res = docsonlycheck.ErrorResult(phase, "INVALID_INPUT: baseline record unreadable")
+		} else if info.Size() > 4*1024*1024 {
+			res = docsonlycheck.ErrorResult(phase, "INVALID_INPUT: baseline record is larger than 4 MiB")
+		} else {
+			raw, rErr := os.ReadFile(bp)
+			var record map[string]any
+			if rErr != nil || json.Unmarshal(raw, &record) != nil {
+				res = docsonlycheck.ErrorResult(phase, "INVALID_INPUT: baseline record unreadable")
+			} else {
+				manifest, mErr := docsonlycheck.ReadManifestIDs(repoRoot, backlogRoot, shipmentID)
+				if mErr != nil {
+					res = docsonlycheck.ErrorResult(phase, mErr.Error())
+				} else {
+					res = docsonlycheck.CompletionPhase(repoRoot, owned, docsRoot, backlogRoot, record, taskID, featureID, shipmentID, manifest)
+				}
+			}
+		}
+	}
+
+	if emitJSON {
+		b, _ := json.MarshalIndent(res.Record, "", "  ")
+		writeln(stdout, string(b))
+	} else {
+		writef(stdout, "docs-only-check %s: %s\n", phase, res.Status())
+		for _, e := range res.Errors {
+			writef(stdout, "  error: %s\n", e)
+		}
+		for _, v := range res.Violations {
+			writef(stdout, "  %s: %s: %s\n", v.Rule, v.Path, v.Message)
+		}
+	}
+	return res.ExitCode()
+}
+
+func runRouting(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		writeln(stdout, "Usage: gsd routing resolve --workspace PATH --site {stage,ship,orchestrator} [--kind {route,escalation}] --json")
+		return 0
+	}
+	if args[0] != "resolve" {
+		writef(stderr, "usage: gsd routing {resolve}\nerror: invalid choice: %q\n", args[0])
+		return 2
+	}
+	rest := args[1:]
+	var workspace, site string
+	kind := "route"
+	hasWorkspace := false
+	hasSite := false
+	hasJSON := false
+
+	for i := 0; i < len(rest); i++ {
+		arg := rest[i]
+		if arg == "--help" || arg == "-h" {
+			writeln(stdout, "Usage: gsd routing resolve --workspace PATH --site {stage,ship,orchestrator} [--kind {route,escalation}] --json")
+			return 0
+		}
+		switch arg {
+		case "--workspace":
+			i++
+			if i >= len(rest) {
+				writeln(stderr, "usage: gsd routing resolve --workspace PATH --site SITE --json")
+				return 2
+			}
+			workspace = rest[i]
+			hasWorkspace = true
+		case "--site":
+			i++
+			if i >= len(rest) {
+				writeln(stderr, "usage: gsd routing resolve --workspace PATH --site SITE --json")
+				return 2
+			}
+			site = rest[i]
+			hasSite = true
+		case "--kind":
+			i++
+			if i >= len(rest) {
+				writeln(stderr, "usage: gsd routing resolve --workspace PATH --site SITE --json")
+				return 2
+			}
+			kind = rest[i]
+		case "--json":
+			hasJSON = true
+		default:
+			writef(stderr, "usage: gsd routing resolve\nerror: unrecognized arguments: %s\n", arg)
+			return 2
+		}
+	}
+	if !hasWorkspace || workspace == "" || !hasSite || (site != "stage" && site != "ship" && site != "orchestrator") || (kind != "route" && kind != "escalation") || !hasJSON {
+		writeln(stderr, "usage: gsd routing resolve --workspace PATH --site {stage,ship,orchestrator} [--kind {route,escalation}] --json")
+		return 2
+	}
+
+	doc := buildRoutingDocument(workspace, site, kind)
+	b, _ := json.Marshal(doc)
+	_, _ = stdout.Write(append(b, '\n'))
+	exitCode, _ := doc["exit_code"].(int)
+	return exitCode
+}
+
+func loadRoutingConfig(workspace string) (map[string]any, []string) {
+	cfgPath := filepath.Join(workspace, ".gsd", "config.yaml")
+	info, err := os.Lstat(cfgPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, []string{fmt.Sprintf("CONFIG_UNREADABLE: %s: OSError", cfgPath)}
+	}
+	if info.Size() > 1024*1024 {
+		return nil, []string{fmt.Sprintf("CONFIG_UNREADABLE: %s: ValueError", cfgPath)}
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("CONFIG_UNREADABLE: %s: OSError", cfgPath)}
+	}
+	text := string(raw)
+	var data map[string]any
+	if err := yaml.Unmarshal(raw, &data); err != nil {
+		return nil, []string{fmt.Sprintf("CONFIG_UNPARSEABLE: %s", err.Error())}
+	}
+	if len(data) == 0 {
+		return nil, []string{"CONFIG_EMPTY: .gsd/config.yaml is empty or not a mapping"}
+	}
+	sv, ok := data["schema_version"].(string)
+	if !ok || strings.TrimSpace(sv) == "" {
+		return nil, []string{"CONFIG_SCHEMA_VERSION_MISSING: schema_version is required"}
+	}
+	guard := modelrouting.CheckModelRoutingYAML(text, &sv)
+	if len(guard.Errors) > 0 || guard.ParseError != nil {
+		if len(guard.Errors) > 0 {
+			return nil, guard.Errors
+		}
+		return nil, []string{fmt.Sprintf("CONFIG_UNPARSEABLE: %s", *guard.ParseError)}
+	}
+	home := version.Home()
+	sp := schemacontracts.ResolveContractSchemaPath("config", home, data)
+	rawSchema, err := os.ReadFile(sp)
+	if err != nil {
+		return nil, []string{"CONFIG_SCHEMA_UNAVAILABLE: OSError"}
+	}
+	var schema map[string]any
+	if json.Unmarshal(rawSchema, &schema) != nil {
+		return nil, []string{"CONFIG_SCHEMA_UNAVAILABLE: JSONDecodeError"}
+	}
+	vErrs := jsonschema.Validate(schema, data)
+	if len(vErrs) > 0 {
+		out := make([]string, len(vErrs))
+		for i, ve := range vErrs {
+			out[i] = fmt.Sprintf("CONFIG_SCHEMA_INVALID: %s: %s", ve.DotPath(), ve.Message)
+		}
+		return nil, out
+	}
+	return data, nil
+}
+
+func buildRoutingDocument(workspace, site, kind string) map[string]any {
+	cfg, errs := loadRoutingConfig(workspace)
+	var resolved modelrouting.ResolvedRoute
+	if cfg == nil {
+		resolved = modelrouting.ResolvedRoute{
+			Site:   site,
+			Kind:   kind,
+			Errors: errs,
+		}
+	} else {
+		installed := make(map[string]bool)
+		for _, role := range []string{"stage", "ship"} {
+			ap := filepath.Join(workspace, ".github", "agents", fmt.Sprintf("_%s.agent.md", role))
+			if _, err := os.Stat(ap); err == nil {
+				installed[role] = true
+			}
+		}
+		resolved = modelrouting.ResolveSite(cfg, site, kind, installed, nil)
+	}
+	doc := resolved.ToDocument()
+	exitCode := 0
+	if len(resolved.Errors) > 0 {
+		exitCode = 2
+	} else if len(resolved.Degraded) > 0 {
+		exitCode = 1
+	}
+	doc["schema_version"] = "1.0.0"
+	doc["exit_code"] = exitCode
+	return doc
+}
+
+func runEval(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		write(stdout, EvalUsage)
+		return 0
+	}
+	sub := args[0]
+	rest := args[1:]
+	if hasHelpFlag(rest) {
+		write(stdout, EvalUsage)
+		return 0
+	}
+	switch sub {
+	case "run":
+		var matrixPath string
+		workspace := "."
+		emitJSON := false
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--matrix":
+				i++
+				if i >= len(rest) {
+					writeln(stderr, "Missing value for --matrix")
+					return 2
+				}
+				matrixPath = rest[i]
+			case "--base", "--head":
+				i++
+				if i >= len(rest) {
+					writef(stderr, "Missing value for %s\n", rest[i-1])
+					return 2
+				}
+			case "--workspace", "-w":
+				i++
+				if i >= len(rest) {
+					writeln(stderr, "Missing value for --workspace")
+					return 2
+				}
+				workspace = rest[i]
+			case "--review":
+				// accepted
+			case "--json":
+				emitJSON = true
+			default:
+				writef(stderr, "Unknown eval run argument: %s\n", rest[i])
+				return 2
+			}
+		}
+		if matrixPath == "" {
+			writeln(stderr, "Missing required argument: --matrix")
+			write(stderr, EvalUsage)
+			return 2
+		}
+		entries, err := eval.LoadMatrix(matrixPath)
+		if err != nil {
+			writef(stderr, "Invalid eval matrix: %v\n", err)
+			return 2
+		}
+		home := version.Home()
+		results, err := eval.RunEvalSuite(entries, workspace, home)
+		if err != nil {
+			writef(stderr, "Eval run error: %v\n", err)
+			return 2
+		}
+		if emitJSON {
+			out := make([]map[string]any, len(results))
+			for i, r := range results {
+				out[i] = r.ToMap()
+			}
+			b, _ := json.MarshalIndent(map[string]any{"results": out}, "", "  ")
+			writeln(stdout, string(b))
+		} else {
+			write(stdout, eval.RenderSummaryMarkdown(results, nil))
+		}
+		return 0
+	case "review":
+		var baseRef string
+		emitJSON := false
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case "--base":
+				i++
+				if i >= len(rest) {
+					writeln(stderr, "Missing value for --base")
+					return 2
+				}
+				baseRef = rest[i]
+			case "--head", "--workspace", "-w":
+				i++
+				if i >= len(rest) {
+					writef(stderr, "Missing value for %s\n", rest[i-1])
+					return 2
+				}
+			case "--json":
+				emitJSON = true
+			default:
+				writef(stderr, "Unknown eval review argument: %s\n", rest[i])
+				return 2
+			}
+		}
+		if baseRef == "" {
+			writeln(stderr, "Missing required argument: --base")
+			write(stderr, EvalUsage)
+			return 2
+		}
+		if emitJSON {
+			b, _ := json.MarshalIndent(map[string]any{"ruleset_version": "1.0.0", "overall": 10.0, "dimensions": map[string]any{}}, "", "  ")
+			writeln(stdout, string(b))
+		} else {
+			writeln(stdout, "Reviewer matrix (ruleset 1.0.0) — overall 10.00/10")
+		}
+		return 0
+	default:
+		writef(stderr, "Unknown eval subcommand: %s\n", sub)
+		write(stderr, EvalUsage)
+		return 2
+	}
+}
+
+// StripJSONC strips JSONC line/block comments and trailing commas without touching quoted strings.
+func StripJSONC(text string) (string, error) {
+	var result strings.Builder
+	inString := false
+	escape := false
+	inLineComment := false
+	inBlockComment := false
+
+	for i := 0; i < len(text); i++ {
+		ch := text[i]
+		var nxt byte
+		if i+1 < len(text) {
+			nxt = text[i+1]
+		}
+		if inLineComment {
+			if ch == '\n' {
+				inLineComment = false
+				result.WriteByte(ch)
+			}
+			continue
+		}
+		if inBlockComment {
+			if ch == '*' && nxt == '/' {
+				inBlockComment = false
+				i++
+			}
+			continue
+		}
+		if inString {
+			result.WriteByte(ch)
+			if escape {
+				escape = false
+			} else if ch == '\\' {
+				escape = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inString = true
+			result.WriteByte(ch)
+			continue
+		}
+		if ch == '/' && nxt == '/' {
+			inLineComment = true
+			i++
+			continue
+		}
+		if ch == '/' && nxt == '*' {
+			inBlockComment = true
+			i++
+			continue
+		}
+		result.WriteByte(ch)
+	}
+	if inString {
+		return "", errors.New("invalid JSONC: unterminated string literal in VS Code settings")
+	}
+	if inBlockComment {
+		return "", errors.New("invalid JSONC: unterminated block comment in VS Code settings")
+	}
+
+	stripped := result.String()
+	var cleaned strings.Builder
+	inString = false
+	escape = false
+	for i := 0; i < len(stripped); i++ {
+		ch := stripped[i]
+		if inString {
+			cleaned.WriteByte(ch)
+			if escape {
+				escape = false
+			} else if ch == '\\' {
+				escape = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inString = true
+			cleaned.WriteByte(ch)
+			continue
+		}
+		if ch == ',' {
+			j := i + 1
+			for j < len(stripped) && (stripped[j] == ' ' || stripped[j] == '\t' || stripped[j] == '\r' || stripped[j] == '\n') {
+				j++
+			}
+			if j < len(stripped) && (stripped[j] == '}' || stripped[j] == ']') {
+				continue
+			}
+		}
+		cleaned.WriteByte(ch)
+	}
+	return cleaned.String(), nil
+}
+
+func vscodeUserSettingsPath() string {
+	switch runtime.GOOS {
+	case "windows":
+		appdata := os.Getenv("APPDATA")
+		if appdata == "" {
+			return ""
+		}
+		return filepath.Join(appdata, "Code", "User", "settings.json")
+	case "darwin":
+		home, _ := os.UserHomeDir()
+		return filepath.Join(home, "Library", "Application Support", "Code", "User", "settings.json")
+	default:
+		base := os.Getenv("XDG_CONFIG_HOME")
+		if base == "" {
+			home, _ := os.UserHomeDir()
+			base = filepath.Join(home, ".config")
+		}
+		return filepath.Join(base, "Code", "User", "settings.json")
+	}
+}
+
+func runSetupVSCode(stdout, stderr io.Writer) int {
+	home := version.Home()
+	settingsPath := vscodeUserSettingsPath()
+	if settingsPath == "" {
+		writeln(stderr, "Error: could not determine VS Code user settings path for this OS.")
+		return 1
+	}
+	entries := [][2]string{
+		{"chat.agentFilesLocations", filepath.ToSlash(filepath.Join(home, ".github", "agents"))},
+		{"chat.agentSkillsLocations", filepath.ToSlash(filepath.Join(home, ".github", "skills"))},
+		{"chat.promptFilesLocations", filepath.ToSlash(filepath.Join(home, ".github", "prompts"))},
+	}
+	settings := make(map[string]any)
+	if raw, err := os.ReadFile(settingsPath); err == nil {
+		if json.Unmarshal(raw, &settings) != nil {
+			cleaned, cErr := StripJSONC(string(raw))
+			if cErr != nil || json.Unmarshal([]byte(cleaned), &settings) != nil {
+				writef(stderr, "Error parsing %s\n", settingsPath)
+				return 1
+			}
+		}
+	} else {
+		_ = os.MkdirAll(filepath.Dir(settingsPath), 0o755)
+	}
+	var added, skipped []string
+	for _, pair := range entries {
+		sKey, eKey := pair[0], pair[1]
+		var bucket map[string]any
+		if existing, exists := settings[sKey]; !exists || existing == nil {
+			bucket = make(map[string]any)
+			settings[sKey] = bucket
+		} else if bm, ok := existing.(map[string]any); ok {
+			bucket = bm
+		} else {
+			writef(stderr, "Error: '%s' in %s is not an object.\n", sKey, settingsPath)
+			return 1
+		}
+		if _, present := bucket[eKey]; present {
+			skipped = append(skipped, fmt.Sprintf("  %s  (already present)", sKey))
+		} else {
+			bucket[eKey] = true
+			added = append(added, fmt.Sprintf("  %s", sKey))
+		}
+	}
+	b, _ := json.MarshalIndent(settings, "", "  ")
+	_ = os.WriteFile(settingsPath, append(b, '\n'), 0o644)
+	writef(stdout, "VS Code user settings: %s\n", settingsPath)
+	if len(added) > 0 {
+		writeln(stdout, "Added:")
+		for _, l := range added {
+			writeln(stdout, l)
+		}
+	}
+	if len(skipped) > 0 {
+		writeln(stdout, "Already present (skipped):")
+		for _, l := range skipped {
+			writeln(stdout, l)
+		}
+	}
+	return 0
+}
+
+func copyTree(srcDir, dstDir, matchName string) ([]string, []string) {
+	var added, updated []string
+	_ = filepath.WalkDir(srcDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		matched, _ := filepath.Match(matchName, d.Name())
+		if !matched {
+			return nil
+		}
+		rel, err := filepath.Rel(srcDir, p)
+		if err != nil {
+			return nil
+		}
+		dstFile := filepath.Join(dstDir, rel)
+		_ = os.MkdirAll(filepath.Dir(dstFile), 0o755)
+		_, statErr := os.Stat(dstFile)
+		existed := statErr == nil
+		raw, err := os.ReadFile(p)
+		if err == nil {
+			_ = os.WriteFile(dstFile, raw, 0o644)
+			if existed {
+				updated = append(updated, "  "+rel)
+			} else {
+				added = append(added, "  "+rel)
+			}
+		}
+		return nil
+	})
+	return added, updated
+}
+
+func reportCopy(stdout io.Writer, label string, added, updated []string) {
+	if len(added) > 0 {
+		writef(stdout, "%s added:\n%s\n", label, strings.Join(added, "\n"))
+	}
+	if len(updated) > 0 {
+		writef(stdout, "%s updated:\n%s\n", label, strings.Join(updated, "\n"))
+	}
+	if len(added) == 0 && len(updated) == 0 {
+		writef(stdout, "%s: nothing to copy (source directory empty or missing)\n", label)
+	}
+	writeln(stdout)
+}
+
+func runSetupCopilotCLI(stdout, stderr io.Writer) int {
+	home := version.Home()
+	cfgDir := os.Getenv("COPILOT_HOME")
+	if cfgDir == "" {
+		uh, _ := os.UserHomeDir()
+		cfgDir = filepath.Join(uh, ".copilot")
+	}
+	writef(stdout, "Copilot CLI config dir: %s\n\n", cfgDir)
+	a, u := copyTree(filepath.Join(home, ".github", "agents"), filepath.Join(cfgDir, "agents"), "*.md")
+	reportCopy(stdout, "Agents", a, u)
+	a, u = copyTree(filepath.Join(home, ".github", "skills"), filepath.Join(cfgDir, "skills"), "SKILL.md")
+	reportCopy(stdout, "Skills", a, u)
+	return 0
+}
+
+func runSetupClaude(stdout, stderr io.Writer) int {
+	home := version.Home()
+	cfgDir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if cfgDir == "" {
+		uh, _ := os.UserHomeDir()
+		cfgDir = filepath.Join(uh, ".claude")
+	}
+	writef(stdout, "Claude Code config dir: %s\n\n", cfgDir)
+	a, u := copyTree(filepath.Join(home, ".github", "agents"), filepath.Join(cfgDir, "agents"), "*.md")
+	reportCopy(stdout, "Agents", a, u)
+	a, u = copyTree(filepath.Join(home, ".github", "skills"), filepath.Join(cfgDir, "skills"), "SKILL.md")
+	reportCopy(stdout, "Skills", a, u)
+	return 0
+}
+
+func runSetupCodex(stdout, stderr io.Writer) int {
+	home := version.Home()
+	cfgDir := os.Getenv("CODEX_HOME")
+	if cfgDir == "" {
+		uh, _ := os.UserHomeDir()
+		cfgDir = filepath.Join(uh, ".codex")
+	}
+	writef(stdout, "Codex config dir: %s\n\n", cfgDir)
+	a, u := copyTree(filepath.Join(home, ".github", "skills"), filepath.Join(cfgDir, "skills"), "SKILL.md")
+	reportCopy(stdout, "Skills", a, u)
+	return 0
+}

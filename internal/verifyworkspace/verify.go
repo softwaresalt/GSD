@@ -1,0 +1,1689 @@
+// Package verifyworkspace implements deterministic workspace harness verification and staged rendering.
+package verifyworkspace
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/softwaresalt/GSD/internal/backlogsuf"
+	"github.com/softwaresalt/GSD/internal/frontmatter"
+	"github.com/softwaresalt/GSD/internal/jsonschema"
+	"github.com/softwaresalt/GSD/internal/modelrouting"
+	"github.com/softwaresalt/GSD/internal/schemacontracts"
+	"github.com/softwaresalt/GSD/internal/startupscript"
+	"gopkg.in/yaml.v3"
+)
+
+// VerifySummary holds summary check counts for VerifyReport.
+type VerifySummary struct {
+	TotalChecks int `json:"total_checks"`
+	Passed      int `json:"passed"`
+	Failed      int `json:"failed"`
+	Warnings    int `json:"warnings"`
+}
+
+// VerifyReport wraps the full verification report map with convenient typed summary fields.
+type VerifyReport struct {
+	Status  string         `json:"status"`
+	Summary VerifySummary  `json:"summary"`
+	Raw     map[string]any `json:"raw"`
+}
+
+var (
+	placeholderTokenRe = regexp.MustCompile(`\{\{[A-Z][A-Z0-9_]*\}\}`)
+	frontmatterLeadRe  = regexp.MustCompile(`(?s)^---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n`)
+
+	retrievalEnforcedPacks = map[string]bool{
+		"agent-engram":  true,
+		"graphtor-docs": true,
+	}
+	workspaceSourceTemplates = map[string]bool{
+		"workspace merge install":         true,
+		"workspace deliberation template": true,
+	}
+	defaultSuffixes = map[string]string{
+		"feature":      "F",
+		"chore":        "C",
+		"task":         "T",
+		"spike":        "SP",
+		"deliberation": "D",
+		"bug":          "B",
+		"epic":         "E",
+		"subtask":      "ST",
+		"shipment":     "S",
+	}
+	operationVariables = map[string]string{
+		"create_task":        "OP_CREATE_MCP",
+		"list_tasks":         "OP_LIST_MCP",
+		"get_task":           "OP_GET_MCP",
+		"update_task":        "OP_UPDATE_MCP",
+		"move_task":          "OP_MOVE_MCP",
+		"search_tasks":       "OP_SEARCH_MCP",
+		"complete_task":      "OP_COMPLETE_MCP",
+		"sync_index":         "OP_SYNC_INDEX_MCP",
+		"create_shipment":    "OP_CREATE_SHIPMENT_MCP",
+		"get_shipment":       "OP_GET_SHIPMENT_MCP",
+		"list_shipments":     "OP_LIST_SHIPMENTS_MCP",
+		"claim_shipment":     "OP_CLAIM_SHIPMENT_MCP",
+		"ship_shipment":      "OP_SHIP_SHIPMENT_MCP",
+		"add_to_shipment":    "OP_ADD_TO_SHIPMENT_MCP",
+		"return_blocked":     "OP_RETURN_BLOCKED_MCP",
+		"archive_item":       "OP_ARCHIVE_ITEM_MCP",
+		"create_checkpoint":  "OP_CREATE_CHECKPOINT_MCP",
+		"list_checkpoints":   "OP_LIST_CHECKPOINTS_MCP",
+		"get_checkpoint":     "OP_GET_CHECKPOINT_MCP",
+		"resolve_checkpoint": "OP_RESOLVE_CHECKPOINT_MCP",
+		"poll_hook_events":   "OP_POLL_HOOK_EVENTS_MCP",
+		"ack_hook_events":    "OP_ACK_HOOK_EVENTS_MCP",
+	}
+	cliOperationVariables = map[string]string{
+		"create_task":   "OP_CREATE_CLI",
+		"list_tasks":    "OP_LIST_CLI",
+		"get_task":      "OP_GET_CLI",
+		"update_task":   "OP_UPDATE_CLI",
+		"move_task":     "OP_MOVE_CLI",
+		"search_tasks":  "OP_SEARCH_CLI",
+		"complete_task": "OP_COMPLETE_CLI",
+		"sync_index":    "OP_SYNC_INDEX_CLI",
+		"archive_item":  "OP_ARCHIVE_ITEM_CLI",
+	}
+	coreOperations = map[string]bool{
+		"create_task":   true,
+		"list_tasks":    true,
+		"get_task":      true,
+		"update_task":   true,
+		"move_task":     true,
+		"delete_task":   true,
+		"search_tasks":  true,
+		"complete_task": true,
+	}
+	statusVariables = map[string][]string{
+		"STATUS_QUEUED":  {"queued", "todo"},
+		"STATUS_ACTIVE":  {"active", "in_progress"},
+		"STATUS_DONE":    {"done"},
+		"STATUS_BLOCKED": {"blocked"},
+	}
+	fieldVariables = map[string][]string{
+		"FIELD_TASK_ID":     {"task_id", "id"},
+		"FIELD_TITLE":       {"title"},
+		"FIELD_STATUS":      {"status"},
+		"FIELD_LABELS":      {"labels"},
+		"FIELD_PARENT_ID":   {"parent_id"},
+		"FIELD_TYPE":        {"item_type", "artifact_type", "type"},
+		"FIELD_DESCRIPTION": {"description"},
+	}
+	cpeRelativePath     = ".github/instructions/capability-pack-enforcement.instructions.md"
+	cpeRouteBegin       = "<!-- BEGIN:capability-pack-routes -->"
+	cpeRouteEnd         = "<!-- END:capability-pack-routes -->"
+	cpeDeferBegin       = "<!-- BEGIN:capability-pack-deferral -->"
+	cpeDeferEnd         = "<!-- END:capability-pack-deferral -->"
+	cpeSafeguardMarkers = []string{
+		"<!-- safeguard:pack-deferral -->",
+		"<!-- safeguard:direct-search-exemptions -->",
+		"<!-- safeguard:per-phase-health-reuse -->",
+		"<!-- safeguard:internal-no-public-web -->",
+	}
+	codeFenceRe = regexp.MustCompile("^[ \\t]*```")
+)
+
+type portabilityRule struct {
+	rule     string
+	re       *regexp.Regexp
+	severity string
+	message  string
+}
+
+var portabilityRules = []portabilityRule{
+	{
+		rule:     "hardcoded_user_home",
+		re:       regexp.MustCompile(`~/\.[a-zA-Z]|%USERPROFILE%|%APPDATA%|C:\\Users\\`),
+		severity: "P1",
+		message:  "Hardcoded home or user-profile path detected; use an env var or runtime path resolution instead",
+	},
+	{
+		rule:     "local_agents_dir",
+		re:       regexp.MustCompile(`\.github/local-agents`),
+		severity: "P1",
+		message:  ".github/local-agents is injected at runtime by start scripts, not a stable harness artifact location",
+	},
+	{
+		rule:     "hardcoded_ah_home",
+		re:       regexp.MustCompile(`~/\.gsd|~\\\.gsd`),
+		severity: "P1",
+		message:  "Hardcoded gsd home path detected; use GSD_HOME env var or runtime resolution",
+	},
+}
+
+var portabilityAllowList = map[[2]string]bool{
+	{"hardcoded_user_home", ".github/agents/auto-mergeinstall.agent.md"}:   true,
+	{"local_agents_dir", ".github/agents/auto-mergeinstall.agent.md"}:      true,
+	{"hardcoded_ah_home", ".github/agents/auto-mergeinstall.agent.md"}:     true,
+	{"hardcoded_user_home", ".github/agents/auto-tune.agent.md"}:           true,
+	{"hardcoded_ah_home", ".github/agents/auto-tune.agent.md"}:             true,
+	{"hardcoded_user_home", ".github/skills/install-harness/SKILL.md"}:     true,
+	{"local_agents_dir", ".github/skills/install-harness/SKILL.md"}:        true,
+	{"hardcoded_ah_home", ".github/skills/install-harness/SKILL.md"}:       true,
+	{"hardcoded_user_home", ".github/skills/tune-harness/SKILL.md"}:        true,
+	{"local_agents_dir", ".github/skills/tune-harness/SKILL.md"}:           true,
+	{"hardcoded_ah_home", ".github/skills/tune-harness/SKILL.md"}:          true,
+	{"hardcoded_user_home", ".github/skills/workspace-discovery/SKILL.md"}: true,
+	{"local_agents_dir", ".github/skills/workspace-discovery/SKILL.md"}:    true,
+	{"hardcoded_user_home", ".github/copilot-instructions.md"}:             true,
+	{"hardcoded_ah_home", ".github/copilot-instructions.md"}:               true,
+}
+
+func loadYAMLFile(path string) (map[string]any, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var loaded any
+	if err := yaml.Unmarshal(raw, &loaded); err != nil {
+		return nil, err
+	}
+	if loaded == nil {
+		return map[string]any{}, nil
+	}
+	m, ok := loaded.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("expected YAML mapping at root of %s", path)
+	}
+	return m, nil
+}
+
+func schemaErrors(schemaPath string, data map[string]any) []string {
+	raw, err := os.ReadFile(schemaPath)
+	if err != nil {
+		return []string{fmt.Sprintf("<root>: unable to read schema %s: %v", schemaPath, err)}
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		return []string{fmt.Sprintf("<root>: invalid schema JSON %s: %v", schemaPath, err)}
+	}
+	vErrs := jsonschema.Validate(schema, data)
+	out := make([]string, len(vErrs))
+	for i, ve := range vErrs {
+		out[i] = fmt.Sprintf("%s: %s", ve.DotPath(), ve.Message)
+	}
+	return out
+}
+
+func sha256Bytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func emptyLearningSignals() map[string]any {
+	return map[string]any{
+		"compound_patterns":    []any{},
+		"promotion_candidates": []any{},
+		"observation_patterns": []any{},
+		"closure_patterns":     []any{},
+	}
+}
+
+func yamlFlowList(items []string) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	parts := make([]string, len(items))
+	for i, item := range items {
+		b, _ := json.Marshal(item)
+		parts[i] = string(b)
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+func yamlFlowMap(m map[string]any) string {
+	if len(m) == 0 {
+		return "{}"
+	}
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		v := m[k]
+		if v == nil {
+			parts[i] = fmt.Sprintf("%s: null", k)
+		} else {
+			b, _ := json.Marshal(fmt.Sprintf("%v", v))
+			parts[i] = fmt.Sprintf("%s: %s", k, string(b))
+		}
+	}
+	return "{" + strings.Join(parts, ", ") + "}"
+}
+
+func posixQuotedList(items []string) string {
+	parts := make([]string, len(items))
+	for i, item := range items {
+		parts[i] = "'" + strings.ReplaceAll(item, "'", `'\''`) + "'"
+	}
+	return strings.Join(parts, " ")
+}
+
+func powershellQuotedList(items []string) string {
+	parts := make([]string, len(items))
+	for i, item := range items {
+		parts[i] = "'" + strings.ReplaceAll(item, "'", "''") + "'"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func resolveDefaultBranch(workspacePath string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	cmd.Dir = workspacePath
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err == nil {
+		ref := strings.TrimSpace(out.String())
+		if idx := strings.LastIndex(ref, "/"); idx >= 0 {
+			return ref[idx+1:]
+		}
+	}
+	return "main"
+}
+
+func deriveRouteFamilyVariables(mr map[string]any) map[string]string {
+	vars := make(map[string]string)
+	tierDefaults := map[string][3]string{
+		"tier1": {"MODEL_ROUTING_TIER1", "TIER_1", "gpt-5.4-mini"},
+		"tier2": {"MODEL_ROUTING_TIER2", "TIER_2", "claude-sonnet-5"},
+		"tier3": {"MODEL_ROUTING_TIER3", "TIER_3", "claude-opus-5"},
+	}
+	for tierKey, info := range tierDefaults {
+		modelVar, prefix, ownDefault := info[0], info[1], info[2]
+		td := modelrouting.TierDict(mr, tierKey)
+		modelVal := strOr(td["model"], strOr(td["model_family"], ownDefault))
+		famVal := strOr(td["model_family"], strOr(td["model"], ownDefault))
+		provVal := strOr(td["model_provider"], "")
+		effVal := strOr(td["reasoning_effort"], "")
+		ctVal := strOr(td["context_tier"], "default")
+		vars[modelVar] = modelVal
+		vars[prefix+"_FAMILY"] = famVal
+		vars[prefix+"_PROVIDER"] = provVal
+		vars[prefix+"_REASONING_EFFORT"] = effVal
+		vars[prefix+"_CONTEXT_TIER"] = ctVal
+	}
+
+	cfg := map[string]any{"model_routing": mr}
+	orch := modelrouting.ResolveSite(cfg, "orchestrator", "route", nil, nil)
+	vars["ORCHESTRATOR_FAMILY"] = orch.ModelFamily
+	vars["ORCHESTRATOR_PROVIDER"] = orch.ModelProvider
+	vars["ORCHESTRATOR_REASONING_EFFORT"] = orch.ReasoningEffort
+	vars["ORCHESTRATOR_CONTEXT_TIER"] = orch.ContextTier
+
+	for _, role := range []string{"stage", "ship"} {
+		fallbackKey := modelrouting.RoleDefaultTier[role]
+		res := modelrouting.ResolveSite(cfg, role, "route", nil, nil)
+		prefix := strings.ToUpper(role)
+		fam := res.ModelFamily
+		if fam == "" {
+			fam = modelrouting.TierOwnFamilyDefault[fallbackKey]
+		}
+		vars[prefix+"_FAMILY"] = fam
+		vars[prefix+"_PROVIDER"] = res.ModelProvider
+		vars[prefix+"_REASONING_EFFORT"] = res.ReasoningEffort
+		vars[prefix+"_CONTEXT_TIER"] = res.ContextTier
+	}
+
+	rawFields := [][2]string{
+		{"model_family", "FAMILY"},
+		{"model_provider", "PROVIDER"},
+		{"reasoning_effort", "REASONING_EFFORT"},
+		{"context_tier", "CONTEXT_TIER"},
+	}
+	flatEsc, _ := mr["escalation"].(map[string]any)
+	for _, rf := range rawFields {
+		vars["LEGACY_ESCALATION_"+rf[1]] = rawEscField(flatEsc, rf[0])
+	}
+	for _, role := range []string{"stage", "ship"} {
+		rb, _ := mr[role].(map[string]any)
+		var nested map[string]any
+		if rb != nil {
+			nested, _ = rb["escalation"].(map[string]any)
+		}
+		prefix := strings.ToUpper(role)
+		for _, rf := range rawFields {
+			vars[prefix+"_ESCALATION_"+rf[1]] = rawEscField(nested, rf[0])
+		}
+	}
+
+	t3Fallback := modelrouting.TierFallbackDict(mr, "tier3")
+	vars["ESCALATION_FAMILY"] = resolveSubField(flatEsc, t3Fallback, "model_family")
+	vars["ESCALATION_PROVIDER"] = resolveSubField(flatEsc, t3Fallback, "model_provider")
+	vars["ESCALATION_REASONING_EFFORT"] = resolveSubField(flatEsc, t3Fallback, "reasoning_effort")
+	escCT := resolveSubField(flatEsc, t3Fallback, "context_tier")
+	if escCT == "" {
+		escCT = "default"
+	}
+	vars["ESCALATION_CONTEXT_TIER"] = escCT
+	return vars
+}
+
+func rawEscField(route map[string]any, field string) string {
+	if route == nil {
+		return ""
+	}
+	if s, ok := route[field].(string); ok && strings.TrimSpace(s) != "" {
+		return s
+	}
+	return ""
+}
+
+func resolveSubField(primary, fallback map[string]any, field string) string {
+	if primary != nil {
+		if s, ok := primary[field].(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	if fallback != nil {
+		if s, ok := fallback[field].(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func strOr(v any, fallback string) string {
+	if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+		return s
+	}
+	return fallback
+}
+
+func toStrSlice(v any) []string {
+	switch arr := v.(type) {
+	case []string:
+		return arr
+	case []any:
+		var out []string
+		for _, item := range arr {
+			if item != nil {
+				out = append(out, fmt.Sprintf("%v", item))
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func deriveTemplateVariables(workspacePath string, manifest, config, profile, registry map[string]any, configAuthoritative bool) map[string]string {
+	vars := make(map[string]string)
+	if vu, ok := manifest["variables_used"].(map[string]any); ok {
+		for k, v := range vu {
+			if v != nil {
+				vars[k] = fmt.Sprintf("%v", v)
+			}
+		}
+	}
+	setDef := func(k, v string) {
+		if _, exists := vars[k]; !exists {
+			vars[k] = v
+		}
+	}
+
+	setDef("PROJECT_NAME", filepath.Base(workspacePath))
+	setDef("DATE", time.Now().UTC().Format("2006-01-02"))
+	setDef("CIRCUIT_BREAKER_COOLDOWN", "5 minutes")
+
+	configPacks := toStrSlice(config["capability_packs"])
+	manifestPacks := toStrSlice(manifest["capability_packs"])
+	packs := manifestPacks
+	if len(packs) == 0 {
+		packs = configPacks
+	}
+	if len(packs) > 0 {
+		setDef("CAPABILITY_PACKS", strings.Join(packs, ","))
+	}
+	clCfg, _ := config["continuous_learning"].(map[string]any)
+	setDef("CONTINUOUS_LEARNING_DIR", strOr(clCfg["directory"], ".gsd/continuous-learning"))
+
+	mr, _ := config["model_routing"].(map[string]any)
+	if mr == nil {
+		mr = map[string]any{}
+	}
+	routeVars := deriveRouteFamilyVariables(mr)
+	overrides, _ := config["overrides"].(map[string]any)
+	if configAuthoritative {
+		for k, v := range routeVars {
+			vars[k] = v
+			if overrides != nil {
+				if ov, ok := overrides[k]; ok && ov != nil {
+					vars[k] = fmt.Sprintf("%v", ov)
+				}
+			}
+		}
+	} else {
+		for k, v := range routeVars {
+			setDef(k, v)
+		}
+	}
+
+	anchor, _ := mr["anchor_review"].(map[string]any)
+	setDef("ANCHOR_REVIEW_PROVIDER", strOr(anchor["model_provider"], "openai"))
+	setDef("ANCHOR_REVIEW_FAMILY", strOr(anchor["model_family"], "gpt-5.6-sol"))
+	setDef("ANCHOR_REVIEW_REASONING_EFFORT", strOr(anchor["reasoning_effort"], "high"))
+
+	presetBytes, _ := json.Marshal(strOr(config["preset"], "standard"))
+	setDef("INSTALL_PRESET", string(presetBytes))
+	pspBytes, _ := json.Marshal(strOr(config["primary_stack_pack"], "web-app"))
+	setDef("PRIMARY_STACK_PACK", string(pspBytes))
+
+	stackPacks := toStrSlice(config["stack_packs"])
+	if len(stackPacks) == 0 {
+		stackPacks = []string{"web-app", "deployable-service"}
+	}
+	setDef("STACK_PACKS_YAML", yamlFlowList(stackPacks))
+
+	installLayers := toStrSlice(config["install_layers"])
+	if len(installLayers) == 0 {
+		installLayers = []string{"foundation", "instructions", "workflow", "review", "runtime", "backlog", "knowledge"}
+	}
+	setDef("INSTALL_LAYERS_YAML", yamlFlowList(installLayers))
+	setDef("CAPABILITY_PACKS_YAML", yamlFlowList(packs))
+	setDef("HARNESS_OVERRIDES_YAML", yamlFlowMap(overrides))
+
+	sidecars := toStrSlice(config["sidecars"])
+	if len(sidecars) == 0 {
+		packToSidecar := map[string]string{
+			"backlogit":     "backlogit",
+			"agent-engram":  "engram",
+			"graphtor-docs": "graphtor-docs",
+		}
+		for _, p := range packs {
+			if sc, ok := packToSidecar[p]; ok {
+				sidecars = append(sidecars, sc)
+			}
+		}
+	}
+	setDef("ENABLED_SIDECARS_YAML", yamlFlowList(sidecars))
+	setDef("ENABLED_SIDECARS_PS1", powershellQuotedList(sidecars))
+	setDef("ENABLED_SIDECARS_SH", posixQuotedList(sidecars))
+
+	aiTools, _ := config["ai_tools"].(map[string]any)
+	copilotCLI, _ := aiTools["copilot_cli"].(map[string]any)
+	copilotArgs := toStrSlice(copilotCLI["args"])
+	setDef("COPILOT_CLI_ARGS_YAML", yamlFlowList(copilotArgs))
+	setDef("COPILOT_CLI_ARGS_PS1", powershellQuotedList(copilotArgs))
+	setDef("COPILOT_CLI_ARGS_SH", posixQuotedList(copilotArgs))
+
+	setDef("DEFAULT_BRANCH", resolveDefaultBranch(workspacePath))
+
+	backlogCfg, _ := config["backlog"].(map[string]any)
+	suffixMap, _ := backlogCfg["suffix_map"].(map[string]any)
+	for k, def := range defaultSuffixes {
+		pk := "PREFIX_" + strings.ToUpper(k)
+		sk := "SUFFIX_" + strings.ToUpper(k)
+		val := strOr(suffixMap[k], strOr(vars[pk], strOr(vars[sk], def)))
+		setDef(pk, val)
+		setDef(sk, val)
+	}
+
+	docsCfg, _ := config["docs"].(map[string]any)
+	docsRoot := strOr(docsCfg["root"], strOr(vars["DOCS_ROOT"], "docs"))
+	docsSubdirs, _ := docsCfg["subdirectories"].(map[string]any)
+	docsDefaults := map[string]string{
+		"COMPOUND":      "compound",
+		"PLANS":         "plans",
+		"DECISIONS":     "decisions",
+		"MEMORY":        "memory",
+		"CLOSURE":       "closure",
+		"DESIGN_DOCS":   "design-docs",
+		"PRODUCT_SPECS": "product-specs",
+	}
+	setDef("DOCS_ROOT", docsRoot)
+	for suf, def := range docsDefaults {
+		cfgKey := strings.ToLower(suf)
+		sub := strOr(docsSubdirs[cfgKey], strOr(vars["DOCS_"+suf+"_DIR"], def))
+		setDef("DOCS_"+suf+"_DIR", sub)
+		setDef("DOCS_"+suf, docsRoot+"/"+sub)
+	}
+
+	strictSafety, _ := config["strict_safety"].(map[string]any)
+	ssEnabled := "false"
+	if strictSafety != nil {
+		if b, ok := strictSafety["enabled"].(bool); ok && b {
+			ssEnabled = "true"
+		}
+	}
+	setDef("STRICT_SAFETY_ENABLED", ssEnabled)
+
+	clCapture := "false"
+	if clCfg != nil {
+		if b, ok := clCfg["capture_hooks"].(bool); ok && b {
+			clCapture = "true"
+		}
+	}
+	setDef("CONTINUOUS_LEARNING_CAPTURE_HOOKS", clCapture)
+	setDef("CONTINUOUS_LEARNING_ENVIRONMENT_ADAPTER", strOr(clCfg["environment_adapter"], "none"))
+	promThresh := "3"
+	if clCfg != nil && clCfg["promotion_threshold"] != nil {
+		promThresh = fmt.Sprintf("%v", clCfg["promotion_threshold"])
+	}
+	setDef("CONTINUOUS_LEARNING_PROMOTION_THRESHOLD", promThresh)
+
+	graphtorDocs, _ := profile["graphtor_docs"].(map[string]any)
+	gSources := strOr(graphtorDocs["sources_path"], "")
+	if gSources == "" {
+		if _, err := os.Stat(filepath.Join(workspacePath, ".graphtor", "config", "sources.yaml")); err == nil {
+			gSources = ".graphtor/config/sources.yaml"
+		} else if _, err := os.Stat(filepath.Join(workspacePath, ".graphtor", "sources.yaml")); err == nil {
+			gSources = ".graphtor/sources.yaml"
+		} else {
+			gSources = ".graphtor/config/sources.yaml"
+		}
+	}
+	setDef("GRAPHTOR_SOURCES_PATH", gSources)
+
+	gBin := strOr(graphtorDocs["binary_path"], "")
+	if gBin == "" {
+		if p, err := exec.LookPath("graphtor"); err == nil && p != "" {
+			gBin = p
+		} else if _, err := os.Stat(filepath.Join(workspacePath, ".graphtor", "bin", "graphtor-docs.exe")); err == nil {
+			gBin = ".graphtor/bin/graphtor-docs.exe"
+		} else if _, err := os.Stat(filepath.Join(workspacePath, ".graphtor", "bin", "graphtor-docs")); err == nil {
+			gBin = ".graphtor/bin/graphtor-docs"
+		} else {
+			gBin = "graphtor"
+		}
+	}
+	setDef("GRAPHTOR_BINARY_PATH", gBin)
+
+	languages, _ := profile["languages"].(map[string]any)
+	buildCfg, _ := profile["build"].(map[string]any)
+	testCfg, _ := profile["test"].(map[string]any)
+	lintCfg, _ := profile["lint"].(map[string]any)
+	formatCfg, _ := profile["format"].(map[string]any)
+	ciCfg, _ := profile["ci"].(map[string]any)
+
+	if primLang := strOr(languages["primary"], ""); primLang != "" {
+		setDef("PRIMARY_LANGUAGE", primLang)
+		setDef("PRIMARY_LANGUAGE_LOWER", strings.ToLower(primLang))
+		ld := languageDefaults(primLang)
+		setDef("UNSAFE_POLICY", ld["unsafe_policy"])
+		setDef("LINT_POLICY", ld["lint_policy"])
+		setDef("ERROR_HANDLING_POLICY", ld["error_handling_policy"])
+		setDef("ERROR_HANDLING_CONVENTIONS", ld["error_handling_conventions"])
+		setDef("NAMING_CONVENTIONS", ld["naming_conventions"])
+		setDef("DOCUMENTATION_CONVENTIONS", ld["documentation_conventions"])
+		setDef("CONCURRENCY_PATTERNS", ld["concurrency_patterns"])
+		setDef("ERROR_PATTERN", ld["error_pattern"])
+		setDef("DOC_COMMENT_STYLE", ld["doc_comment_style"])
+		if strings.ToLower(primLang) == "python" {
+			setDef("LANGUAGE_SAFETY_CHECKS", "* Prefer typed, explicit Python over dynamic shortcuts that hide failure modes.\n* Silent failures are forbidden; every failure path must be explicit and observable.\n* Prefer the standard library and existing project dependencies over new ones.\n* Lint and format failures block the change until corrected.")
+			setDef("LANGUAGE_IDIOM_CHECKS", "* Use snake_case for modules, functions, and variables; PascalCase for classes.\n* Use docstrings for public modules, classes, and functions.\n* Prefer standard-library constructs over hand-rolled equivalents.\n* Keep each module to a single responsibility.")
+			setDef("LANGUAGE_ERROR_HANDLING_CHECKS", "* Raise specific exceptions and handle them at clear boundaries.\n* Use explicit exceptions with contextual messages; avoid bare `except` blocks.\n* Do not swallow exceptions \u2014 a caught exception must be handled, re-raised, or logged with context.\n* Preserve the original error context when wrapping or re-raising.")
+			setDef("LANGUAGE_PERFORMANCE_CHECKS", "* Return minimal, targeted data; avoid bulk file reads or directory scans where a structured query suffices.\n* Prefer a structured query over directory scanning when both are available.\n* Avoid repeated I/O or re-parsing inside loops; read once and reuse.\n* Flag unbounded in-memory accumulation over workspace-sized inputs.")
+		} else if strings.ToLower(primLang) == "go" {
+			setDef("LANGUAGE_SAFETY_CHECKS", "* Prefer standard-library concurrency and avoid unsafe or panic-driven control flow in library code.\n* Silent failures are forbidden; every error return must be checked or explicitly handled.\n* Prefer the standard library and existing module dependencies over new ones.\n* gofmt, go vet, and golangci-lint failures block the change until corrected.")
+			setDef("LANGUAGE_IDIOM_CHECKS", "* Use MixedCaps for exported Go identifiers and short, lowercase package names.\n* Write GoDoc comments on exported packages, types, and functions.\n* Prefer standard-library constructs over hand-rolled equivalents.\n* Keep each package focused on a single cohesive responsibility.")
+			setDef("LANGUAGE_ERROR_HANDLING_CHECKS", "* Return explicit errors and wrap them with context (`fmt.Errorf(\"...: %w\", err)`).\n* Prefer `errors.Is` and `errors.As` for error inspection.\n* Do not ignore returned errors silently \u2014 handle, wrap, or explicitly document why an error is safe to ignore.\n* Reserve `panic` for unrecoverable initialization or programmer invariants.")
+			setDef("LANGUAGE_PERFORMANCE_CHECKS", "* Return minimal, targeted data; avoid bulk file reads or directory scans where a structured query suffices.\n* Preallocate slices and maps when capacity is known.\n* Avoid repeated I/O or re-parsing inside loops; read once and reuse.\n* Flag unbounded in-memory accumulation over workspace-sized inputs.")
+		}
+	}
+	if lv := strOr(languages["version"], ""); lv != "" {
+		setDef("LANGUAGE_VERSION", lv)
+		setDef("LANGUAGE_NOTES", fmt.Sprintf("(%s)", lv))
+	}
+	if s := strOr(buildCfg["command"], ""); s != "" {
+		setDef("BUILD_COMMAND", s)
+	}
+	if s := strOr(buildCfg["check_command"], ""); s != "" {
+		setDef("BUILD_CHECK_COMMAND", s)
+	}
+	if s := strOr(buildCfg["tool"], ""); s != "" {
+		setDef("BUILD_TOOL", s)
+	}
+	if s := strOr(testCfg["command"], ""); s != "" {
+		setDef("TEST_COMMAND", s)
+	}
+	if s := strOr(testCfg["runner"], ""); s != "" {
+		setDef("TEST_RUNNER", s)
+	}
+	if s := strOr(testCfg["directory"], ""); s != "" {
+		setDef("TEST_DIR", s)
+	}
+	if s := strOr(lintCfg["command"], ""); s != "" {
+		setDef("LINT_COMMAND", s)
+	}
+	if s := strOr(lintCfg["tool"], ""); s != "" {
+		setDef("LINTER", s)
+	}
+	if s := strOr(formatCfg["command"], ""); s != "" {
+		setDef("FORMAT_COMMAND", s)
+	}
+	if s := strOr(formatCfg["check_command"], ""); s != "" {
+		setDef("FORMAT_CHECK_COMMAND", s)
+	}
+	if s := strOr(formatCfg["tool"], ""); s != "" {
+		setDef("FORMATTER", s)
+	}
+	if cip := strOr(ciCfg["platform"], ""); cip != "" {
+		setDef("CI_PLATFORM", cip)
+		setDef("CI_NOTES", strOr(ciCfg["notes"], fmt.Sprintf("Uses %s for CI validation.", cip)))
+		wfGlob := ""
+		if strings.ToLower(cip) == "github actions" {
+			wfGlob = "**/.github/workflows/*.yml"
+		}
+		setDef("CI_WORKFLOW_GLOB", wfGlob)
+	}
+
+	setDef("LANGUAGE_VERSION", "")
+	setDef("LANGUAGE_NOTES", "")
+	setDef("LINTER", "")
+	setDef("FORMATTER", "")
+	setDef("FORMAT_CHECK_COMMAND", "")
+	setDef("ERROR_PATTERN", "")
+	setDef("DOC_COMMENT_STYLE", "")
+
+	testDir := strOr(vars["TEST_DIR"], "tests/")
+	if tc := vars["TEST_COMMAND"]; tc != "" {
+		setDef("TEST_TIER_DESCRIPTION", fmt.Sprintf("Primary test command: %s", tc))
+	}
+	setDef("TEST_STRUCTURE", fmt.Sprintf("Primary tests live in %s.", testDir))
+
+	hr, _ := profile["harness_recommendations"].(map[string]any)
+	projDesc := strOr(hr["project_description"], fmt.Sprintf("%s workspace", filepath.Base(workspacePath)))
+	setDef("PROJECT_DESCRIPTION", projDesc)
+	setDef("REPOSITORY_OPERATING_MODEL", fmt.Sprintf("Git-tracked workspace with generated harness artifacts under .github/, .gsd/, and the configured docs root (%s/).", docsRoot))
+	setDef("ADDITIONAL_STACK_ROWS", "")
+
+	toolName := strOr(registry["tool_name"], strOr(backlogCfg["tool"], vars["BACKLOG_TOOL_NAME"]))
+	if toolName != "" {
+		setDef("BACKLOG_TOOL_NAME", toolName)
+		setDef("BACKLOG_TOOLS", toolName)
+	}
+	blDir := strOr(registry["directory"], strOr(backlogCfg["directory"], vars["BACKLOG_DIRECTORY"]))
+	if blDir != "" {
+		setDef("BACKLOG_DIRECTORY", blDir)
+	}
+	toolType := strOr(registry["tool_type"], vars["BACKLOG_TOOL_TYPE"])
+	if toolType != "" {
+		setDef("BACKLOG_TOOL_TYPE", toolType)
+	}
+	featuresMap, _ := registry["features"].(map[string]any)
+	featShip := "false"
+	if featuresMap != nil {
+		if b, ok := featuresMap["shipments"].(bool); ok && b {
+			featShip = "true"
+		}
+	}
+	setDef("FEATURE_SHIPMENTS", featShip)
+
+	opsMap, _ := registry["operations"].(map[string]any)
+	for opName, varName := range operationVariables {
+		opEntry, _ := opsMap[opName].(map[string]any)
+		setDef(varName, strOr(opEntry["mcp_tool"], ""))
+	}
+	for opName, varName := range cliOperationVariables {
+		opEntry, _ := opsMap[opName].(map[string]any)
+		setDef(varName, strOr(opEntry["cli_command"], ""))
+	}
+	setDef("EXTENDED_OPERATIONS_TABLE", buildExtendedOperationsTable(opsMap))
+
+	browserCfg, _ := config["browser"].(map[string]any)
+	setDef("BROWSER_CLI", strOr(browserCfg["cli"], "agent-browser"))
+	setDef("BROWSER_HEADLESS_FLAG", strOr(browserCfg["headless_flag"], "--headless"))
+
+	expCfg, _ := config["experiments"].(map[string]any)
+	branchPfx := strOr(expCfg["branch_prefix"], "experiment/")
+	if !strings.HasSuffix(branchPfx, "/") {
+		branchPfx += "/"
+	}
+	setDef("EXPERIMENT_BRANCH_PREFIX", branchPfx)
+	setDef("EXPERIMENT_RESULTS_DIR", strOr(expCfg["results_dir"], "docs/experiments"))
+
+	statusVals, _ := registry["status_values"].(map[string]any)
+	for varName, aliases := range statusVariables {
+		for _, alias := range aliases {
+			if statusVals != nil && statusVals[alias] != nil {
+				setDef(varName, fmt.Sprintf("%v", statusVals[alias]))
+				break
+			}
+		}
+		setDef(varName, "")
+	}
+	fieldMap, _ := registry["field_mapping"].(map[string]any)
+	for varName, aliases := range fieldVariables {
+		for _, alias := range aliases {
+			if fieldMap != nil && fieldMap[alias] != nil {
+				setDef(varName, fmt.Sprintf("%v", fieldMap[alias]))
+				break
+			}
+		}
+		setDef(varName, "")
+	}
+
+	return vars
+}
+
+func buildExtendedOperationsTable(opsMap map[string]any) string {
+	if len(opsMap) == 0 {
+		return ""
+	}
+	var names []string
+	for k := range opsMap {
+		if !coreOperations[k] {
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return ""
+	}
+	rows := []string{
+		"| Operation | MCP Tool | CLI Command | Purpose |",
+		"|---|---|---|---|",
+	}
+	for _, opName := range names {
+		opEntry, _ := opsMap[opName].(map[string]any)
+		mcpTool := strOr(opEntry["mcp_tool"], "")
+		cliCmd := strOr(opEntry["cli_command"], "")
+		purpose := strings.ReplaceAll(opName, "_", " ")
+		rows = append(rows, fmt.Sprintf("| `%s` | `%s` | `%s` | %s |", opName, mcpTool, cliCmd, purpose))
+	}
+	return strings.Join(rows, "\n")
+}
+
+func languageDefaults(lang string) map[string]string {
+	switch strings.ToLower(lang) {
+	case "python":
+		return map[string]string{
+			"unsafe_policy":              "Prefer typed, explicit Python over dynamic shortcuts that hide failure modes.",
+			"lint_policy":                "Lint and format failures should block the change until corrected.",
+			"error_handling_policy":      "Raise specific exceptions and handle them at clear boundaries.",
+			"error_handling_conventions": "Use explicit exceptions with contextual messages and avoid bare except blocks.",
+			"naming_conventions":         "Use snake_case for modules, functions, and variables; PascalCase for classes.",
+			"documentation_conventions":  "Use docstrings for public modules, classes, and functions.",
+			"concurrency_patterns":       "asyncio, task, queue, thread, process",
+			"error_pattern":              "raise/except",
+			"doc_comment_style":          `"""docstring"""`,
+		}
+	case "go":
+		return map[string]string{
+			"unsafe_policy":              "Prefer standard-library concurrency and avoid unsafe or panic-driven control flow in library code.",
+			"lint_policy":                "golangci-lint warnings are treated as real defects.",
+			"error_handling_policy":      "Return explicit errors, wrap them with context, and prefer errors.Is/errors.As friendly patterns.",
+			"error_handling_conventions": "Use explicit error returns with wrapping context instead of panic in normal library flows.",
+			"naming_conventions":         "Use MixedCaps for exported Go identifiers and short, descriptive package names.",
+			"documentation_conventions":  "Write GoDoc comments on exported packages, types, and functions.",
+			"concurrency_patterns":       "goroutine, channel, mutex, WaitGroup, context.Context",
+			"error_pattern":              "error return + errors.Is/errors.As",
+			"doc_comment_style":          "// GoDoc comment",
+		}
+	default:
+		return map[string]string{
+			"unsafe_policy":              "Use the language's safe default constructs and avoid unsafe escape hatches unless the repository explicitly requires them.",
+			"lint_policy":                "Treat lint failures as actionable defects.",
+			"error_handling_policy":      "Use explicit error propagation and repository-standard error types.",
+			"error_handling_conventions": "Prefer explicit, typed error handling with context at the boundary where failures matter.",
+			"naming_conventions":         "Follow the repository's established naming rules for files, types, and symbols.",
+			"documentation_conventions":  "Document public surfaces and non-obvious decisions close to the code that owns them.",
+			"concurrency_patterns":       "thread, lock, queue, worker, async",
+			"error_pattern":              "the language's idiomatic error-propagation construct (exceptions, explicit error returns, or a result/outcome type), with context preserved at the boundary where failures matter",
+			"doc_comment_style":          "the language's standard doc-comment convention for public APIs",
+		}
+	}
+}
+
+func composeArtifactVariables(base map[string]string, mr map[string]any, relativePath string, configAuthoritative bool, overrides map[string]any) map[string]string {
+	var role string
+	switch relativePath {
+	case ".github/agents/_stage.agent.md":
+		role = "stage"
+	case ".github/agents/_ship.agent.md":
+		role = "ship"
+	}
+	if role == "" || !configAuthoritative {
+		return base
+	}
+	fam, prov, eff := modelrouting.EffectiveEscalationRoute(mr, role)
+	ct := modelrouting.EffectiveEscalationContextTier(mr, role)
+	composed := make(map[string]string, len(base))
+	for k, v := range base {
+		composed[k] = v
+	}
+	composed["ESCALATION_FAMILY"] = fam
+	composed["ESCALATION_PROVIDER"] = prov
+	composed["ESCALATION_REASONING_EFFORT"] = eff
+	composed["ESCALATION_CONTEXT_TIER"] = ct
+	if overrides != nil {
+		for _, k := range []string{"ESCALATION_FAMILY", "ESCALATION_PROVIDER", "ESCALATION_REASONING_EFFORT", "ESCALATION_CONTEXT_TIER"} {
+			if ov, ok := overrides[k]; ok && ov != nil {
+				composed[k] = fmt.Sprintf("%v", ov)
+			}
+		}
+	}
+	return composed
+}
+
+func renderTemplate(source string, variables map[string]string) string {
+	var keys []string
+	for k := range variables {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	rendered := source
+	for _, k := range keys {
+		rendered = strings.ReplaceAll(rendered, "{{"+k+"}}", variables[k])
+	}
+	return rendered
+}
+
+func resolveSourceTemplate(gsdHome, workspacePath string, artifact map[string]any) (string, string) {
+	tmpl := strings.TrimSpace(fmt.Sprintf("%v", artifact["template"]))
+	if artifact["template"] == nil || tmpl == "" {
+		return "", ""
+	}
+	artRel := fmt.Sprintf("%v", artifact["path"])
+	artName := filepath.Base(filepath.FromSlash(artRel))
+
+	if strings.HasPrefix(tmpl, "templates/") {
+		return filepath.Join(gsdHome, filepath.FromSlash(tmpl)), "template"
+	}
+	for _, suf := range []string{".tmpl", ".yaml", ".json", ".md", ".ps1", ".sh"} {
+		if strings.HasSuffix(tmpl, suf) {
+			return filepath.Join(gsdHome, "templates", filepath.FromSlash(tmpl)), "template"
+		}
+	}
+	if tmpl == "concurrency pack script" {
+		return filepath.Join(gsdHome, "templates", "skills", "file-lock", "scripts", artName), "copy"
+	}
+	if tmpl == "skill-search pack script" {
+		return filepath.Join(gsdHome, "templates", "skills", "skill-search", "scripts", artName), "copy"
+	}
+	if workspaceSourceTemplates[tmpl] {
+		return filepath.Join(workspacePath, filepath.FromSlash(artRel)), "workspace"
+	}
+	return "", ""
+}
+
+func findUnresolvedPlaceholders(path string) []map[string]any {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var out []map[string]any
+	inCodeFence := false
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	for idx, line := range lines {
+		if codeFenceRe.MatchString(line) {
+			inCodeFence = !inCodeFence
+			continue
+		}
+		if inCodeFence {
+			continue
+		}
+		for _, tok := range placeholderTokenRe.FindAllString(line, -1) {
+			out = append(out, map[string]any{
+				"path":        path,
+				"line":        idx + 1,
+				"placeholder": tok,
+			})
+		}
+	}
+	return out
+}
+
+func runPortabilityScan(workspacePath string) []map[string]any {
+	scanDirs := []string{
+		".github/agents",
+		".github/skills",
+		".github/instructions",
+		".github/prompts",
+		".github/policies",
+	}
+	var candidateFiles []string
+	for _, sd := range scanDirs {
+		base := filepath.Join(workspacePath, filepath.FromSlash(sd))
+		if info, err := os.Stat(base); err == nil && info.IsDir() {
+			_ = filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
+				if err == nil && !d.IsDir() && strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
+					candidateFiles = append(candidateFiles, p)
+				}
+				return nil
+			})
+		}
+	}
+	ciFile := filepath.Join(workspacePath, ".github", "copilot-instructions.md")
+	if _, err := os.Stat(ciFile); err == nil {
+		candidateFiles = append(candidateFiles, ciFile)
+	}
+	sort.Strings(candidateFiles)
+
+	var findings []map[string]any
+	for _, fp := range candidateFiles {
+		rel, err := filepath.Rel(workspacePath, fp)
+		if err != nil {
+			continue
+		}
+		relSlash := filepath.ToSlash(rel)
+		raw, err := os.ReadFile(fp)
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+		for _, pr := range portabilityRules {
+			if portabilityAllowList[[2]string{pr.rule, relSlash}] {
+				continue
+			}
+			for lineNo, line := range lines {
+				if m := pr.re.FindString(line); m != "" {
+					findings = append(findings, map[string]any{
+						"rule":     pr.rule,
+						"severity": pr.severity,
+						"path":     relSlash,
+						"line":     lineNo + 1,
+						"match":    m,
+						"message":  pr.message,
+					})
+					break
+				}
+			}
+		}
+	}
+	return findings
+}
+
+func checkCopilotCodeReviewInstruction(report map[string]any, workspacePath string, manifest map[string]any, gsdHome string) {
+	rel := ".github/instructions/copilot-code-review.instructions.md"
+	p := filepath.Join(workspacePath, filepath.FromSlash(rel))
+	if _, err := os.Stat(p); err != nil {
+		return
+	}
+	tc := report["targeted_checks"].(map[string]any)
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		tc["copilot_code_review_frontmatter"] = map[string]any{"path": p, "ok": false, "errors": []string{err.Error()}}
+		return
+	}
+	text := string(raw)
+	var errs []string
+	m := frontmatterLeadRe.FindStringSubmatch(text)
+	var fm map[string]any
+	if m == nil {
+		errs = append(errs, "missing or unterminated YAML frontmatter block")
+	} else if err := yaml.Unmarshal([]byte(m[1]), &fm); err != nil || fm == nil {
+		errs = append(errs, "invalid YAML frontmatter")
+	}
+	if fm != nil {
+		if fm["excludeAgent"] != "cloud-agent" {
+			errs = append(errs, fmt.Sprintf("excludeAgent must be 'cloud-agent' (got %v)", fm["excludeAgent"]))
+		}
+		if fm["applyTo"] != "**" {
+			errs = append(errs, fmt.Sprintf("applyTo must be '**' (got %v)", fm["applyTo"]))
+		}
+	}
+	if unres := findUnresolvedPlaceholders(p); len(unres) > 0 {
+		errs = append(errs, "unresolved template placeholders")
+	}
+	tc["copilot_code_review_frontmatter"] = map[string]any{
+		"path":   p,
+		"ok":     len(errs) == 0,
+		"errors": errs,
+	}
+}
+
+func checkCapabilityPackEnforcement(report map[string]any, workspacePath string, manifest, config map[string]any) {
+	enabledSource := make(map[string]bool)
+	if _, hasCP := config["capability_packs"]; hasCP {
+		for _, p := range toStrSlice(config["capability_packs"]) {
+			enabledSource[p] = true
+		}
+	} else {
+		for _, p := range toStrSlice(manifest["capability_packs"]) {
+			enabledSource[p] = true
+		}
+	}
+	enabledRetrieval := make(map[string]bool)
+	for p := range enabledSource {
+		if retrievalEnforcedPacks[p] {
+			enabledRetrieval[p] = true
+		}
+	}
+	p := filepath.Join(workspacePath, filepath.FromSlash(cpeRelativePath))
+	_, statErr := os.Stat(p)
+	fileExists := statErr == nil
+
+	checksumByPath := make(map[string]string)
+	if arts, ok := manifest["artifacts"].([]any); ok {
+		for _, a := range arts {
+			if am, ok := a.(map[string]any); ok {
+				ap := strings.ReplaceAll(fmt.Sprintf("%v", am["path"]), "\\", "/")
+				cs := strings.TrimSpace(fmt.Sprintf("%v", am["checksum"]))
+				if am["checksum"] == nil {
+					cs = ""
+				}
+				checksumByPath[ap] = cs
+			}
+		}
+	}
+	_, manifestListed := checksumByPath[cpeRelativePath]
+	tc := report["targeted_checks"].(map[string]any)
+
+	if len(enabledRetrieval) == 0 {
+		if fileExists || manifestListed {
+			tc["capability_pack_enforcement"] = map[string]any{
+				"path":   p,
+				"ok":     false,
+				"errors": []string{"orphaned enforcement overlay"},
+			}
+		}
+		return
+	}
+	if !fileExists {
+		tc["capability_pack_enforcement"] = map[string]any{
+			"path":   p,
+			"ok":     false,
+			"errors": []string{"capability-pack usage-enforcement instruction is missing"},
+		}
+		return
+	}
+	var errs []string
+	raw, _ := os.ReadFile(p)
+	text := string(raw)
+	if !manifestListed {
+		errs = append(errs, "enforcement instruction is not recorded in the manifest artifacts[]")
+	} else {
+		expCS := checksumByPath[cpeRelativePath]
+		actCS := sha256Bytes(bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n")))
+		if expCS == "" || expCS != actCS {
+			errs = append(errs, "manifest checksum does not match the installed enforcement instruction")
+		}
+	}
+	if !strings.Contains(text, cpeRouteBegin) || !strings.Contains(text, cpeRouteEnd) {
+		errs = append(errs, "route block markers are missing")
+	}
+	if !strings.Contains(text, cpeDeferBegin) || !strings.Contains(text, cpeDeferEnd) {
+		errs = append(errs, "deferral block markers are missing")
+	}
+	for _, sm := range cpeSafeguardMarkers {
+		if !strings.Contains(text, sm) {
+			errs = append(errs, "missing safeguard-invariant marker: "+sm)
+		}
+	}
+	tc["capability_pack_enforcement"] = map[string]any{
+		"path":   p,
+		"ok":     len(errs) == 0,
+		"errors": errs,
+	}
+}
+
+func writeMarkdownReport(report map[string]any, markdownPath string) {
+	lines := []string{
+		"# verify-workspace report",
+		"",
+		fmt.Sprintf("- Workspace: `%v`", report["workspace_path"]),
+		fmt.Sprintf("- gsd_home: `%v`", report["gsd_home"]),
+		fmt.Sprintf("- Staging dir: `%v`", report["staging_dir"]),
+		"",
+		"## Strict-Schema Blockers",
+		"",
+	}
+	ssb, _ := report["strict_schema_blockers"].([]map[string]any)
+	if len(ssb) == 0 {
+		lines = append(lines, "none")
+	} else {
+		for _, b := range ssb {
+			jb, _ := json.Marshal(b)
+			lines = append(lines, "- "+string(jb))
+		}
+	}
+	lines = append(lines, "", "## Blockers", "")
+	blk, _ := report["blockers"].([]map[string]any)
+	if len(blk) == 0 {
+		lines = append(lines, "none")
+	} else {
+		for _, b := range blk {
+			jb, _ := json.Marshal(b)
+			lines = append(lines, "- "+string(jb))
+		}
+	}
+	lines = append(lines, "", "## Targeted Checks", "")
+	tc, _ := report["targeted_checks"].(map[string]any)
+	if len(tc) == 0 {
+		lines = append(lines, "none")
+	} else {
+		var keys []string
+		for k := range tc {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			cm, _ := tc[k].(map[string]any)
+			ok, _ := cm["ok"].(bool)
+			st := "FAIL"
+			if ok {
+				st = "PASS"
+			}
+			lines = append(lines, fmt.Sprintf("- %s: %s", k, st))
+		}
+	}
+	_ = os.WriteFile(markdownPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+}
+
+// ReportHasFailures returns true when a verification report map contains failing conditions.
+func ReportHasFailures(report map[string]any) bool {
+	if ssb, ok := report["strict_schema_blockers"].([]map[string]any); ok && len(ssb) > 0 {
+		return true
+	}
+	if ssbAny, ok := report["strict_schema_blockers"].([]any); ok && len(ssbAny) > 0 {
+		return true
+	}
+	if blk, ok := report["blockers"].([]map[string]any); ok && len(blk) > 0 {
+		return true
+	}
+	if blkAny, ok := report["blockers"].([]any); ok && len(blkAny) > 0 {
+		return true
+	}
+	if unres, ok := report["unresolved"].([]map[string]any); ok && len(unres) > 0 {
+		return true
+	}
+	if unresAny, ok := report["unresolved"].([]any); ok && len(unresAny) > 0 {
+		return true
+	}
+	if tc, ok := report["targeted_checks"].(map[string]any); ok {
+		for _, v := range tc {
+			if cm, ok := v.(map[string]any); ok {
+				if okVal, _ := cm["ok"].(bool); !okVal {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// VerifyWorkspaceMap runs deterministic workspace verification and returns the full report map.
+func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]any, error) {
+	wsAbs, err := filepath.Abs(workspacePath)
+	if err != nil {
+		return nil, err
+	}
+	homeAbs, err := filepath.Abs(gsdHome)
+	if err != nil {
+		return nil, err
+	}
+	var stagingRoot string
+	if stagingDir != "" {
+		stagingRoot, _ = filepath.Abs(stagingDir)
+	} else {
+		stagingRoot = filepath.Join(wsAbs, ".gsd", "staging")
+	}
+	if err := os.MkdirAll(stagingRoot, 0o755); err != nil {
+		return nil, err
+	}
+
+	strictSchemaBlockers := []map[string]any{}
+	warnings := []map[string]any{}
+	blockers := []map[string]any{}
+	rendered := []map[string]any{}
+	skipped := []map[string]any{}
+	unresolved := []map[string]any{}
+	checksumScan := []map[string]any{}
+	schemaContractsMap := map[string]any{}
+	startupScriptContracts := map[string]any{}
+	migrationProposals := []map[string]any{}
+	newArtifacts := []map[string]any{}
+	targetedChecks := map[string]any{}
+
+	report := map[string]any{
+		"mode":                     "verify-workspace",
+		"workspace_path":           wsAbs,
+		"gsd_home":                 homeAbs,
+		"staging_dir":              stagingRoot,
+		"strict_schema_blockers":   strictSchemaBlockers,
+		"warnings":                 warnings,
+		"warning_instances":        0,
+		"blockers":                 blockers,
+		"rendered":                 rendered,
+		"skipped":                  skipped,
+		"unresolved":               unresolved,
+		"checksum_scan":            checksumScan,
+		"schema_contracts":         schemaContractsMap,
+		"startup_script_contracts": startupScriptContracts,
+		"migration_proposals":      migrationProposals,
+		"new_artifacts":            newArtifacts,
+		"targeted_checks":          targetedChecks,
+		"learning_signals":         emptyLearningSignals(),
+		"portability_findings":     []map[string]any{},
+		"report_paths":             map[string]any{},
+	}
+
+	manifestPath := filepath.Join(wsAbs, ".gsd", "harness-manifest.yaml")
+	configPath := filepath.Join(wsAbs, ".gsd", "config.yaml")
+	profilePath := filepath.Join(wsAbs, ".gsd", "workspace-profile.yaml")
+	registryPath := filepath.Join(wsAbs, ".gsd", "backlog-registry.yaml")
+
+	if _, err := os.Stat(manifestPath); err != nil {
+		blockers = append(blockers, map[string]any{
+			"kind":    "missing-manifest",
+			"path":    manifestPath,
+			"message": "verify-workspace requires an installed .gsd/harness-manifest.yaml",
+		})
+		report["blockers"] = blockers
+		jsonPath := filepath.Join(stagingRoot, "verify-workspace-report.json")
+		mdPath := filepath.Join(stagingRoot, "verify-workspace-report.md")
+		report["report_paths"] = map[string]any{"json": jsonPath, "markdown": mdPath}
+		jb, _ := json.MarshalIndent(report, "", "  ")
+		_ = os.WriteFile(jsonPath, jb, 0o644)
+		writeMarkdownReport(report, mdPath)
+		return report, nil
+	}
+
+	manifest, err := loadYAMLFile(manifestPath)
+	if err != nil {
+		blockers = append(blockers, map[string]any{
+			"kind":    "invalid-manifest-yaml",
+			"path":    manifestPath,
+			"message": err.Error(),
+		})
+		manifest = map[string]any{}
+	}
+
+	config := map[string]any{}
+	configValid := true
+	if _, err := os.Stat(configPath); err == nil {
+		config, err = loadYAMLFile(configPath)
+		if err != nil {
+			configValid = false
+			strictSchemaBlockers = append(strictSchemaBlockers, map[string]any{
+				"kind":    "invalid-config-yaml",
+				"path":    configPath,
+				"message": err.Error(),
+			})
+			config = map[string]any{}
+		}
+	}
+
+	profile := map[string]any{}
+	if _, err := os.Stat(profilePath); err == nil {
+		profile, err = loadYAMLFile(profilePath)
+		if err != nil {
+			strictSchemaBlockers = append(strictSchemaBlockers, map[string]any{
+				"kind":    "invalid-profile-yaml",
+				"path":    profilePath,
+				"message": err.Error(),
+			})
+			profile = map[string]any{}
+		}
+	}
+
+	registry := map[string]any{}
+	if _, err := os.Stat(registryPath); err == nil {
+		registry, err = loadYAMLFile(registryPath)
+		if err != nil {
+			warnings = append(warnings, map[string]any{
+				"kind":    "invalid-registry-yaml",
+				"path":    registryPath,
+				"message": err.Error(),
+			})
+			registry = map[string]any{}
+		}
+	}
+
+	type schemaTarget struct {
+		kind string
+		path string
+		data map[string]any
+	}
+	targets := []schemaTarget{
+		{"manifest", manifestPath, manifest},
+		{"config", configPath, config},
+		{"profile", profilePath, profile},
+	}
+	for _, t := range targets {
+		if _, err := os.Stat(t.path); err != nil {
+			continue
+		}
+		schemaContractsMap[t.kind] = schemacontracts.SummarizeSchemaContract(t.kind, t.path, t.data)
+		if len(t.data) == 0 {
+			continue
+		}
+		stateWarnings := schemacontracts.CollectContractStateWarnings(t.kind, t.path, t.data)
+		warnings = append(warnings, stateWarnings...)
+		reportedSites := make(map[string]bool)
+		for _, w := range warnings {
+			if k := schemacontracts.RemovedPackSiteKey(w); k != "" {
+				reportedSites[k] = true
+			}
+		}
+		sp := schemacontracts.ResolveContractSchemaPath(t.kind, homeAbs, t.data)
+		for _, se := range schemaErrors(sp, t.data) {
+			cls, payload := schemacontracts.ClassifySchemaError(t.kind, t.path, t.data, se)
+			if cls == "warning" {
+				if sk := schemacontracts.RemovedPackSiteKey(payload); sk != "" {
+					if reportedSites[sk] {
+						continue
+					}
+					reportedSites[sk] = true
+				}
+				warnings = append(warnings, payload)
+			} else {
+				strictSchemaBlockers = append(strictSchemaBlockers, payload)
+			}
+		}
+	}
+
+	for _, t := range targets {
+		if _, err := os.Stat(t.path); err != nil || len(t.data) == 0 {
+			continue
+		}
+		var cw []map[string]any
+		for _, w := range warnings {
+			if w["path"] == t.path {
+				cw = append(cw, w)
+			}
+		}
+		props := schemacontracts.PlanSchemaContractMigrations(t.kind, t.path, t.data, cw)
+		migrationProposals = append(migrationProposals, props...)
+	}
+
+	_, hasMR := config["model_routing"].(map[string]any)
+	configAuthoritative := configValid && len(config) > 0 && hasMR
+	variables := deriveTemplateVariables(wsAbs, manifest, config, profile, registry, configAuthoritative)
+	mrBlock, _ := config["model_routing"].(map[string]any)
+	if mrBlock == nil {
+		mrBlock = map[string]any{}
+	}
+	var overridesMap map[string]any
+	if configAuthoritative {
+		overridesMap, _ = config["overrides"].(map[string]any)
+	}
+
+	if arts, ok := manifest["artifacts"].([]any); ok {
+		for idx, rawArt := range arts {
+			art, ok := rawArt.(map[string]any)
+			if !ok {
+				continue
+			}
+			if ow := schemacontracts.RemovedOverlayRecordWarning(manifestPath, idx, art); ow != nil {
+				warnings = append(warnings, ow)
+				continue
+			}
+			relPath := fmt.Sprintf("%v", art["path"])
+			wsFile := filepath.Join(wsAbs, filepath.FromSlash(relPath))
+			expChecksum := strings.TrimSpace(fmt.Sprintf("%v", art["checksum"]))
+			if art["checksum"] == nil {
+				expChecksum = ""
+			}
+			var checksumStatus string
+			if _, err := os.Stat(wsFile); err != nil {
+				checksumStatus = "missing"
+				entry := map[string]any{"path": relPath, "status": "missing"}
+				if expChecksum != "" {
+					entry["expected"] = expChecksum
+				} else {
+					entry["reason"] = "manifest checksum missing"
+				}
+				checksumScan = append(checksumScan, entry)
+				warnings = append(warnings, map[string]any{
+					"kind":    "missing-installed-artifact",
+					"path":    relPath,
+					"message": "Manifest-listed artifact is missing from the workspace.",
+				})
+			} else {
+				fileBytes, _ := os.ReadFile(wsFile)
+				actChecksum := sha256Bytes(fileBytes)
+				if expChecksum != "" {
+					if actChecksum == expChecksum {
+						checksumStatus = "unchanged"
+					} else {
+						checksumStatus = "user-modified"
+					}
+					checksumScan = append(checksumScan, map[string]any{
+						"path":     relPath,
+						"status":   checksumStatus,
+						"expected": expChecksum,
+						"actual":   actChecksum,
+					})
+				} else {
+					checksumStatus = "checksum-untracked"
+					checksumScan = append(checksumScan, map[string]any{
+						"path":   relPath,
+						"status": "checksum-untracked",
+						"actual": actChecksum,
+						"reason": "manifest checksum missing",
+					})
+				}
+			}
+
+			tmplStr, _ := art["template"].(string)
+			if shell := startupscript.ResolveStartupScriptShell(relPath, tmplStr); shell != "" {
+				var contentPtr *string
+				if rawBytes, err := os.ReadFile(wsFile); err == nil {
+					s := string(rawBytes)
+					contentPtr = &s
+				}
+				var cvPtr *string
+				if cvStr, ok := art["contract_version"].(string); ok && cvStr != "" {
+					s := cvStr
+					cvPtr = &s
+				}
+				cls := startupscript.ClassifyStartupScript(shell, contentPtr, cvPtr)
+				if checksumStatus == "user-modified" && (cls["status"] == "known-legacy" || cls["status"] == "current") {
+					if cs, ok := cls["custom_sections"].([]string); !ok || len(cs) == 0 {
+						cls["status"] = "ambiguous"
+					}
+				}
+				startupScriptContracts[relPath] = cls
+				if prop := startupscript.PlanStartupScriptMigration(shell, relPath, cls); prop != nil {
+					migrationProposals = append(migrationProposals, prop)
+				}
+			}
+
+			srcPath, mode := resolveSourceTemplate(homeAbs, wsAbs, art)
+			if srcPath == "" || mode == "" {
+				skipped = append(skipped, map[string]any{
+					"path":     relPath,
+					"template": tmplStr,
+					"reason":   "template source could not be resolved deterministically",
+				})
+				continue
+			}
+			if _, err := os.Stat(srcPath); err != nil {
+				if mode == "workspace" {
+					skipped = append(skipped, map[string]any{
+						"path":     relPath,
+						"template": tmplStr,
+						"reason":   "workspace-owned source file is missing from the installed workspace",
+					})
+					continue
+				}
+				blockers = append(blockers, map[string]any{
+					"kind":     "missing-template-source",
+					"path":     srcPath,
+					"artifact": relPath,
+					"message":  "Manifest points at a template or source artifact that does not exist in gsd_home.",
+				})
+				continue
+			}
+
+			stagePath := filepath.Join(stagingRoot, filepath.FromSlash(relPath))
+			_ = os.MkdirAll(filepath.Dir(stagePath), 0o755)
+			srcBytes, _ := os.ReadFile(srcPath)
+			srcContent := string(srcBytes)
+			var renderMode string
+			if strings.HasSuffix(srcPath, ".tmpl") || mode == "template" {
+				artVars := composeArtifactVariables(variables, mrBlock, relPath, configAuthoritative, overridesMap)
+				_ = os.WriteFile(stagePath, []byte(renderTemplate(srcContent, artVars)), 0o644)
+				renderMode = "rendered"
+			} else {
+				_ = os.WriteFile(stagePath, srcBytes, 0o644)
+				if mode == "workspace" {
+					renderMode = "workspace-copied"
+				} else {
+					renderMode = "copied"
+				}
+			}
+			rendered = append(rendered, map[string]any{
+				"path":     relPath,
+				"template": srcPath,
+				"mode":     renderMode,
+			})
+			unresolved = append(unresolved, findUnresolvedPlaceholders(stagePath)...)
+		}
+	}
+
+	// Frontmatter conformity check
+	var fmErrors []string
+	agentsDir := filepath.Join(wsAbs, ".github", "agents")
+	if entries, err := os.ReadDir(agentsDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".agent.md") {
+				ap := filepath.Join(agentsDir, e.Name())
+				parsed := frontmatter.ReadFrontmatter(ap, frontmatter.ModeInstalled)
+				findings, _ := frontmatter.CheckAgent(parsed, frontmatter.AgentProfileFor(".github/agents/"+e.Name()), frontmatter.ModeInstalled)
+				for _, fe := range findings {
+					if !fe.Informational {
+						fmErrors = append(fmErrors, fmt.Sprintf("%s: %s %s", ".github/agents/"+e.Name(), fe.Code, fe.Key))
+					}
+				}
+			}
+		}
+	}
+	skillsDir := filepath.Join(wsAbs, ".github", "skills")
+	if entries, err := os.ReadDir(skillsDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				sp := filepath.Join(skillsDir, e.Name(), "SKILL.md")
+				if _, err := os.Stat(sp); err == nil {
+					parsed := frontmatter.ReadFrontmatter(sp, frontmatter.ModeInstalled)
+					findings, _ := frontmatter.CheckSkill(parsed, e.Name(), frontmatter.ModeInstalled)
+					for _, fe := range findings {
+						if !fe.Informational {
+							fmErrors = append(fmErrors, fmt.Sprintf(".github/skills/%s/SKILL.md: %s %s", e.Name(), fe.Code, fe.Key))
+						}
+					}
+				}
+			}
+		}
+	}
+	targetedChecks["frontmatter_conformity"] = map[string]any{
+		"ok":     len(fmErrors) == 0,
+		"errors": fmErrors,
+	}
+
+	checkCopilotCodeReviewInstruction(report, wsAbs, manifest, homeAbs)
+	checkCapabilityPackEnforcement(report, wsAbs, manifest, config)
+
+	if registry["tool_name"] == "backlogit" {
+		surfErrs := backlogsuf.RegistryCLISurfaceErrors(registry, nil)
+		targetedChecks["backlog_registry_cli_surface"] = map[string]any{
+			"ok":     len(surfErrs) == 0,
+			"errors": surfErrs,
+		}
+	}
+
+	projectName := variables["PROJECT_NAME"]
+	if projectName == "" {
+		projectName = filepath.Base(wsAbs)
+	}
+	projNameRe := regexp.MustCompile(`for the \*\*` + regexp.QuoteMeta(projectName) + `\*\* repository`)
+	for _, item := range [][2]string{
+		{".github/agents/_orchestrator.agent.md", "orchestrator_workspace_identity"},
+		{".github/agents/_stage.agent.md", "stage_workspace_identity"},
+		{".github/agents/_ship.agent.md", "ship_workspace_identity"},
+	} {
+		ap := filepath.Join(wsAbs, filepath.FromSlash(item[0]))
+		if raw, err := os.ReadFile(ap); err == nil {
+			content := string(raw)
+			hasProj := projNameRe.MatchString(content)
+			hasUnres := strings.Contains(content, "{{PROJECT_NAME}}")
+			targetedChecks[item[1]] = map[string]any{
+				"path":                    item[0],
+				"ok":                      hasProj && !hasUnres,
+				"has_project_name":        hasProj,
+				"has_unresolved_variable": hasUnres,
+			}
+		}
+	}
+
+	portFindings := runPortabilityScan(wsAbs)
+	for _, pf := range portFindings {
+		warnings = append(warnings, map[string]any{
+			"kind":     "portability-finding",
+			"path":     pf["path"],
+			"message":  pf["message"],
+			"rule":     pf["rule"],
+			"severity": pf["severity"],
+		})
+	}
+
+	report["strict_schema_blockers"] = strictSchemaBlockers
+	report["warnings"] = warnings
+	report["warning_instances"] = len(warnings)
+	report["blockers"] = blockers
+	report["rendered"] = rendered
+	report["skipped"] = skipped
+	report["unresolved"] = unresolved
+	report["checksum_scan"] = checksumScan
+	report["migration_proposals"] = migrationProposals
+	report["portability_findings"] = portFindings
+
+	jsonPath := filepath.Join(stagingRoot, "verify-workspace-report.json")
+	mdPath := filepath.Join(stagingRoot, "verify-workspace-report.md")
+	report["report_paths"] = map[string]any{"json": jsonPath, "markdown": mdPath}
+	jb, _ := json.MarshalIndent(report, "", "  ")
+	_ = os.WriteFile(jsonPath, jb, 0o644)
+	writeMarkdownReport(report, mdPath)
+	return report, nil
+}
+
+// VerifyWorkspace runs VerifyWorkspaceMap and returns a structured VerifyReport.
+func VerifyWorkspace(workspacePath, gsdHome, stagingDir string) (VerifyReport, error) {
+	raw, err := VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir)
+	if err != nil {
+		return VerifyReport{}, err
+	}
+	tc, _ := raw["targeted_checks"].(map[string]any)
+	passed := 0
+	failed := 0
+	for _, v := range tc {
+		if cm, ok := v.(map[string]any); ok {
+			if okVal, _ := cm["ok"].(bool); okVal {
+				passed++
+			} else {
+				failed++
+			}
+		}
+	}
+	hasFail := ReportHasFailures(raw)
+	if hasFail && failed == 0 {
+		failed = 1
+	}
+	if !hasFail && passed == 0 {
+		passed = 1
+	}
+	status := "PASS"
+	if hasFail {
+		status = "FAIL"
+	}
+	warns, _ := raw["warnings"].([]map[string]any)
+	return VerifyReport{
+		Status: status,
+		Summary: VerifySummary{
+			TotalChecks: passed + failed,
+			Passed:      passed,
+			Failed:      failed,
+			Warnings:    len(warns),
+		},
+		Raw: raw,
+	}, nil
+}

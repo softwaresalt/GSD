@@ -1,0 +1,480 @@
+package gates
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
+)
+
+// Constants for P-015 cascade evidence bundles.
+const (
+	EvidenceSchemaVersion = "1.0.0"
+	MaxStderrSnippetChars = 4000
+)
+
+var (
+	// CascadeVerificationModes lists the valid verification modes for P-015 cascade closure.
+	CascadeVerificationModes = map[string]bool{
+		"classify_only":        true,
+		"dry_run":              true,
+		"execute_cascade_ship": true,
+	}
+	// CascadeFailureDiagnosisCodes lists the closed set of failure diagnosis codes.
+	CascadeFailureDiagnosisCodes = map[string]bool{
+		"NONE":                                   true,
+		"PRECONDITION_BLOCKED":                   true,
+		"CLI_TIMEOUT_PARTIAL_MUTATION":           true,
+		"CLI_NONZERO_EXIT":                       true,
+		"POSTCONDITION_SHIPMENT_IN_QUEUE":        true,
+		"POSTCONDITION_SHIPMENT_MISSING":         true,
+		"POSTCONDITION_ARCHIVED_STATUS_MISMATCH": true,
+		"POSTCONDITION_MEMBER_MUTATED":           true,
+		"POSTCONDITION_DELIBERATION_UNARCHIVED":  true,
+	}
+)
+
+// MemberEvidenceSnapshot holds a single manifest member's snapshot for cascade integrity comparison.
+type MemberEvidenceSnapshot struct {
+	ItemID         string  `json:"item_id"`
+	Location       string  `json:"location"`
+	Status         string  `json:"status"`
+	ArchivedStatus *string `json:"archived_status"`
+	SHA256         string  `json:"sha256"`
+}
+
+// ToMap serializes MemberEvidenceSnapshot to a map.
+func (s MemberEvidenceSnapshot) ToMap() map[string]any {
+	var as any
+	if s.ArchivedStatus != nil {
+		as = *s.ArchivedStatus
+	}
+	return map[string]any{
+		"item_id":         s.ItemID,
+		"location":        s.Location,
+		"status":          s.Status,
+		"archived_status": as,
+		"sha256":          s.SHA256,
+	}
+}
+
+// CascadeEvidenceBundle is the complete machine-verifiable P-015 cascade evidence bundle.
+type CascadeEvidenceBundle struct {
+	SchemaVersion           string                   `json:"schema_version"`
+	ShipmentID              string                   `json:"shipment_id"`
+	VerificationMode        string                   `json:"verification_mode"`
+	VerifiedAtUTC           string                   `json:"verified_at_utc"`
+	Passed                  bool                     `json:"passed"`
+	FailureDiagnosisCode    string                   `json:"failure_diagnosis_code"`
+	PreClassification       map[string]any           `json:"pre_classification"`
+	EngineSimulation        map[string]any           `json:"engine_simulation"`
+	DeliberationPlan        map[string]any           `json:"deliberation_plan"`
+	PreMemberSnapshots      []MemberEvidenceSnapshot `json:"pre_member_snapshots"`
+	PostMemberSnapshots     []MemberEvidenceSnapshot `json:"post_member_snapshots"`
+	CommandExecuted         []string                 `json:"command_executed"`
+	CommandExitCode         *int                     `json:"command_exit_code"`
+	CommandTimedOut         bool                     `json:"command_timed_out"`
+	CommandDurationMs       float64                  `json:"command_duration_ms"`
+	CommandStderrSnippet    string                   `json:"command_stderr_snippet"`
+	PostShipmentLocation    string                   `json:"post_shipment_location"`
+	PostShipmentStatus      string                   `json:"post_shipment_status"`
+	PostShipmentArchivedSt  *string                  `json:"post_shipment_archived_status"`
+	MemberMutationsDetected []string                 `json:"member_mutations_detected"`
+	RemediationSteps        []string                 `json:"remediation_steps"`
+	Summary                 string                   `json:"summary"`
+}
+
+// ToMap serializes CascadeEvidenceBundle to a map.
+func (b CascadeEvidenceBundle) ToMap() map[string]any {
+	status := "FAIL"
+	if b.Passed {
+		status = "PASS"
+	}
+	preSnaps := make([]map[string]any, len(b.PreMemberSnapshots))
+	for i, s := range b.PreMemberSnapshots {
+		preSnaps[i] = s.ToMap()
+	}
+	postSnaps := make([]map[string]any, len(b.PostMemberSnapshots))
+	for i, s := range b.PostMemberSnapshots {
+		postSnaps[i] = s.ToMap()
+	}
+	var exitCodeVal, postArchVal any
+	if b.CommandExitCode != nil {
+		exitCodeVal = *b.CommandExitCode
+	}
+	if b.PostShipmentArchivedSt != nil {
+		postArchVal = *b.PostShipmentArchivedSt
+	}
+	return map[string]any{
+		"status":                        status,
+		"schema_version":                b.SchemaVersion,
+		"shipment_id":                   b.ShipmentID,
+		"verification_mode":             b.VerificationMode,
+		"verified_at_utc":               b.VerifiedAtUTC,
+		"passed":                        b.Passed,
+		"failure_diagnosis_code":        b.FailureDiagnosisCode,
+		"pre_classification":            b.PreClassification,
+		"engine_simulation":             b.EngineSimulation,
+		"deliberation_plan":             b.DeliberationPlan,
+		"pre_member_snapshots":          preSnaps,
+		"post_member_snapshots":         postSnaps,
+		"command_executed":              nonNilStrs(b.CommandExecuted),
+		"command_exit_code":             exitCodeVal,
+		"command_timed_out":             b.CommandTimedOut,
+		"command_duration_ms":           b.CommandDurationMs,
+		"command_stderr_snippet":        b.CommandStderrSnippet,
+		"post_shipment_location":        b.PostShipmentLocation,
+		"post_shipment_status":          b.PostShipmentStatus,
+		"post_shipment_archived_status": postArchVal,
+		"member_mutations_detected":     nonNilStrs(b.MemberMutationsDetected),
+		"remediation_steps":             nonNilStrs(b.RemediationSteps),
+		"summary":                       b.Summary,
+	}
+}
+
+func sha256File(path string) string {
+	if path == "" || backlogroot.IsSymlinkOrReparsePoint(path) {
+		return ""
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// CaptureMemberSnapshots captures file location, status, and SHA-256 digests for all manifest members.
+func CaptureMemberSnapshots(storageRoot string, manifestIDs []string) []MemberEvidenceSnapshot {
+	var snapshots []MemberEvidenceSnapshot
+	for _, itemID := range manifestIDs {
+		loc, fpath, fm := LocateItemFile(storageRoot, itemID)
+		status := "missing"
+		if loc != "missing" && loc != "corrupt" {
+			if fm["status"] != nil {
+				status = strings.TrimSpace(fmt.Sprintf("%v", fm["status"]))
+			} else {
+				status = ""
+			}
+		} else if loc == "corrupt" {
+			status = "corrupt"
+		}
+		var archStatus *string
+		if loc != "missing" && loc != "corrupt" && fm["archived_status"] != nil {
+			s := strings.TrimSpace(fmt.Sprintf("%v", fm["archived_status"]))
+			archStatus = &s
+		}
+		digest := ""
+		if fpath != "" {
+			digest = sha256File(fpath)
+		}
+		snapshots = append(snapshots, MemberEvidenceSnapshot{
+			ItemID:         itemID,
+			Location:       loc,
+			Status:         status,
+			ArchivedStatus: archStatus,
+			SHA256:         digest,
+		})
+	}
+	return snapshots
+}
+
+func compareMemberSnapshots(pre, post []MemberEvidenceSnapshot) []string {
+	preByID := make(map[string]MemberEvidenceSnapshot, len(pre))
+	for _, s := range pre {
+		preByID[s.ItemID] = s
+	}
+	var mutations []string
+	for _, postSnap := range post {
+		preSnap, exists := preByID[postSnap.ItemID]
+		if !exists {
+			continue
+		}
+		if preSnap.Location == "archive" {
+			preArch := ""
+			if preSnap.ArchivedStatus != nil {
+				preArch = *preSnap.ArchivedStatus
+			}
+			postArch := ""
+			if postSnap.ArchivedStatus != nil {
+				postArch = *postSnap.ArchivedStatus
+			}
+			if postSnap.Location != "archive" {
+				mutations = append(mutations, fmt.Sprintf("Member '%s' moved out of archive/ to %s/.", postSnap.ItemID, postSnap.Location))
+			} else if postSnap.SHA256 != preSnap.SHA256 {
+				mutations = append(mutations, fmt.Sprintf(
+					"Already-archived member '%s' was unexpectedly mutated during cascade close (sha256 %s -> %s).",
+					postSnap.ItemID, short12(preSnap.SHA256), short12(postSnap.SHA256),
+				))
+			} else if postArch != preArch {
+				mutations = append(mutations, fmt.Sprintf(
+					"Member '%s' archived_status changed (%v -> %v).",
+					postSnap.ItemID, preSnap.ArchivedStatus, postSnap.ArchivedStatus,
+				))
+			}
+		}
+	}
+	return mutations
+}
+
+func short12(s string) string {
+	if len(s) > 12 {
+		return s[:12]
+	}
+	return s
+}
+
+// DiagnoseCascadeResult diagnoses post-execution or dry-run outcome and produces remediation guidance.
+func DiagnoseCascadeResult(
+	verificationMode string,
+	preClass CascadeEligibilityResult,
+	commandTimedOut bool,
+	commandExitCode *int,
+	postShipmentLocation string,
+	postShipmentStatus string,
+	postShipmentArchivedStatus *string,
+	memberMutations []string,
+	deliberationPlan DispositionPlanResult,
+) (bool, string, []string, string) {
+	if verificationMode == "classify_only" {
+		if preClass.EligibleForCascadeShip || preClass.ReasonCode == "STANDARD_CLOSURE_SUFFICIENT" {
+			return true, "NONE", nil, preClass.Summary
+		}
+		return false, "PRECONDITION_BLOCKED", []string{
+			fmt.Sprintf("Resolve blocking precondition '%s' before attempting shipment closure.", preClass.ReasonCode),
+		}, preClass.Summary
+	}
+
+	if !preClass.EligibleForCascadeShip {
+		var rem []string
+		if preClass.ReasonCode == "STANDARD_CLOSURE_SUFFICIENT" {
+			rem = []string{"Use standard single-artifact closure (`shipment-reconcile`) instead of `cascade-close`."}
+		} else {
+			rem = []string{fmt.Sprintf("Fix blocking precondition `%s` reported in pre_classification.diagnostics.", preClass.ReasonCode)}
+		}
+		return false, "PRECONDITION_BLOCKED", rem, fmt.Sprintf("Shipment %s is not eligible for P-015 cascade close (%s).", preClass.ShipmentID, preClass.ReasonCode)
+	}
+
+	if verificationMode == "dry_run" {
+		return true, "NONE", nil, fmt.Sprintf(
+			"Dry-run verified: Shipment %s satisfies all P-015 narrow cascade preconditions (%d inert members).",
+			preClass.ShipmentID, len(preClass.Members),
+		)
+	}
+
+	if commandTimedOut {
+		return false, "CLI_TIMEOUT_PARTIAL_MUTATION", []string{
+			"Inspect `.backlogit/queue/` and `.backlogit/archive/` for partial shipment movement.",
+			"Run `git status` and `gsd shipment cascade-close --shipment-id <ID> --classify-only` before retrying.",
+		}, fmt.Sprintf("backlogit shipment ship timed out for %s; partial filesystem mutation may have occurred.", preClass.ShipmentID)
+	}
+
+	if commandExitCode != nil && *commandExitCode != 0 {
+		return false, "CLI_NONZERO_EXIT", []string{
+			fmt.Sprintf("Inspect `command_stderr_snippet` (exit code %d).", *commandExitCode),
+			"Verify `backlogit` binary health and SQLite index sync (`backlogit sync`).",
+		}, fmt.Sprintf("backlogit shipment ship exited with code %d for %s.", *commandExitCode, preClass.ShipmentID)
+	}
+
+	if len(memberMutations) > 0 {
+		return false, "POSTCONDITION_MEMBER_MUTATED", []string{
+			"Restore unexpected member file modifications via `git checkout -- <member-path>`.",
+			"Investigate why `backlogit_ship_shipment` touched an already-inert member.",
+		}, fmt.Sprintf("Post-condition failed for %s: %d already-archived member(s) were mutated.", preClass.ShipmentID, len(memberMutations))
+	}
+
+	if postShipmentLocation == "queue" {
+		return false, "POSTCONDITION_SHIPMENT_IN_QUEUE", []string{
+			fmt.Sprintf("Shipment %s remained in `queue/` after `backlogit shipment ship`.", preClass.ShipmentID),
+			"Verify `backlogit shipment ship` CLI arguments and file locks.",
+		}, fmt.Sprintf("Post-condition failed: Shipment %s is still in queue/.", preClass.ShipmentID)
+	}
+
+	if postShipmentLocation != "archive" {
+		return false, "POSTCONDITION_SHIPMENT_MISSING", []string{
+			fmt.Sprintf("Shipment %s was not found in `archive/` (location=%s). Restore from git if deleted.", preClass.ShipmentID, postShipmentLocation),
+		}, fmt.Sprintf("Post-condition failed: Shipment %s is missing from archive/.", preClass.ShipmentID)
+	}
+
+	if (postShipmentArchivedStatus == nil || *postShipmentArchivedStatus != "shipped") && postShipmentStatus != "shipped" {
+		asVal := "<nil>"
+		if postShipmentArchivedStatus != nil {
+			asVal = *postShipmentArchivedStatus
+		}
+		return false, "POSTCONDITION_ARCHIVED_STATUS_MISMATCH", []string{
+			fmt.Sprintf("Update `archived_status: shipped` on `.backlogit/archive/%s.md`.", preClass.ShipmentID),
+		}, fmt.Sprintf("Post-condition failed: Shipment %s archived_status=%q (expected 'shipped').", preClass.ShipmentID, asVal)
+	}
+
+	var unarchivedDelibs []string
+	for _, e := range deliberationPlan.Entries {
+		if e.Action == "transition_and_archive" || e.Action == "repair_archived_metadata" || e.Action == "corrupt" {
+			unarchivedDelibs = append(unarchivedDelibs, e.DeliberationID)
+		}
+	}
+	if len(unarchivedDelibs) > 0 {
+		return false, "POSTCONDITION_DELIBERATION_UNARCHIVED", []string{
+			fmt.Sprintf("Linked deliberation(s) %v remain unarchived or corrupt; re-run with `--apply-deliberations`.", unarchivedDelibs),
+		}, fmt.Sprintf("Post-condition failed: Linked deliberation(s) %v were not archived.", unarchivedDelibs)
+	}
+
+	return true, "NONE", nil, fmt.Sprintf(
+		"P-015 cascade closure verified for %s: shipment archived with archived_status='shipped' and all %d member(s) remained unmutated.",
+		preClass.ShipmentID, len(preClass.Members),
+	)
+}
+
+// BuildCascadeEvidenceOptions holds options for BuildCascadeEvidenceBundle.
+type BuildCascadeEvidenceOptions struct {
+	Workspace          string
+	ShipmentID         string
+	VerificationMode   string
+	PreClassification  CascadeEligibilityResult
+	EngineSimulation   EngineSemanticsSimulation
+	DeliberationPlan   DispositionPlanResult
+	PreMemberSnapshots []MemberEvidenceSnapshot
+	CommandExecuted    []string
+	CommandExitCode    *int
+	CommandTimedOut    bool
+	CommandDurationMs  float64
+	CommandStderr      string
+	StorageRoot        string
+}
+
+// BuildCascadeEvidenceBundle constructs a complete CascadeEvidenceBundle after classification, dry-run, or execution.
+func BuildCascadeEvidenceBundle(opts BuildCascadeEvidenceOptions) (CascadeEvidenceBundle, error) {
+	if !CascadeVerificationModes[opts.VerificationMode] {
+		return CascadeEvidenceBundle{}, fmt.Errorf("invalid verification_mode %q", opts.VerificationMode)
+	}
+	root := opts.StorageRoot
+	if root == "" {
+		root = ResolveBacklogStorageRoot(opts.Workspace, nil)
+	}
+	postSnaps := CaptureMemberSnapshots(root, opts.PreClassification.ManifestItemIDs)
+	postLoc, _, postFM := LocateItemFile(root, opts.ShipmentID)
+	postStatus := "missing"
+	var postArchStatus *string
+	if postLoc != "missing" && postLoc != "corrupt" {
+		if postFM["status"] != nil {
+			postStatus = strings.TrimSpace(fmt.Sprintf("%v", postFM["status"]))
+		} else {
+			postStatus = ""
+		}
+		if postFM["archived_status"] != nil {
+			s := strings.TrimSpace(fmt.Sprintf("%v", postFM["archived_status"]))
+			postArchStatus = &s
+		}
+	} else if postLoc == "corrupt" {
+		postStatus = "corrupt"
+	}
+
+	mutations := compareMemberSnapshots(opts.PreMemberSnapshots, postSnaps)
+	passed, diagCode, remSteps, summary := DiagnoseCascadeResult(
+		opts.VerificationMode,
+		opts.PreClassification,
+		opts.CommandTimedOut,
+		opts.CommandExitCode,
+		postLoc,
+		postStatus,
+		postArchStatus,
+		mutations,
+		opts.DeliberationPlan,
+	)
+
+	stderrSnippet := strings.TrimSpace(opts.CommandStderr)
+	if len(stderrSnippet) > MaxStderrSnippetChars {
+		stderrSnippet = stderrSnippet[:MaxStderrSnippetChars] + "...[truncated]"
+	}
+	nowUTC := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	durRounded := float64(int(opts.CommandDurationMs*100+0.5)) / 100.0
+
+	return CascadeEvidenceBundle{
+		SchemaVersion:           EvidenceSchemaVersion,
+		ShipmentID:              opts.ShipmentID,
+		VerificationMode:        opts.VerificationMode,
+		VerifiedAtUTC:           nowUTC,
+		Passed:                  passed,
+		FailureDiagnosisCode:    diagCode,
+		PreClassification:       opts.PreClassification.ToMap(),
+		EngineSimulation:        opts.EngineSimulation.ToMap(),
+		DeliberationPlan:        opts.DeliberationPlan.ToMap(),
+		PreMemberSnapshots:      opts.PreMemberSnapshots,
+		PostMemberSnapshots:     postSnaps,
+		CommandExecuted:         opts.CommandExecuted,
+		CommandExitCode:         opts.CommandExitCode,
+		CommandTimedOut:         opts.CommandTimedOut,
+		CommandDurationMs:       durRounded,
+		CommandStderrSnippet:    stderrSnippet,
+		PostShipmentLocation:    postLoc,
+		PostShipmentStatus:      postStatus,
+		PostShipmentArchivedSt:  postArchStatus,
+		MemberMutationsDetected: mutations,
+		RemediationSteps:        remSteps,
+		Summary:                 summary,
+	}, nil
+}
+
+// FormatCascadeEvidenceMarkdown formats a CascadeEvidenceBundle as Markdown.
+func FormatCascadeEvidenceMarkdown(bundle CascadeEvidenceBundle) string {
+	statusLabel := "FAIL"
+	if bundle.Passed {
+		statusLabel = "PASS"
+	}
+	preReason := fmt.Sprintf("%v", bundle.PreClassification["reason_code"])
+	recPath := fmt.Sprintf("%v", bundle.PreClassification["recommended_closure_path"])
+	postArch := "(none)"
+	if bundle.PostShipmentArchivedSt != nil && *bundle.PostShipmentArchivedSt != "" {
+		postArch = *bundle.PostShipmentArchivedSt
+	}
+	lines := []string{
+		fmt.Sprintf("# P-015 Shipment Cascade Closure Evidence — `%s`", bundle.ShipmentID),
+		"",
+		fmt.Sprintf("- **Status**: `%s`", statusLabel),
+		fmt.Sprintf("- **Verification Mode**: `%s`", bundle.VerificationMode),
+		fmt.Sprintf("- **Pre-Classification Reason**: `%s`", preReason),
+		fmt.Sprintf("- **Recommended Closure Path**: `%s`", recPath),
+		fmt.Sprintf("- **Failure Diagnosis Code**: `%s`", bundle.FailureDiagnosisCode),
+		fmt.Sprintf("- **Post-Shipment Location**: `%s` (status=`%s`, archived_status=`%s`)", bundle.PostShipmentLocation, bundle.PostShipmentStatus, postArch),
+		fmt.Sprintf("- **Summary**: %s", bundle.Summary),
+	}
+	if len(bundle.CommandExecuted) > 0 {
+		exitVal := "nil"
+		if bundle.CommandExitCode != nil {
+			exitVal = fmt.Sprintf("%d", *bundle.CommandExitCode)
+		}
+		lines = append(lines,
+			"",
+			"## Command Execution",
+			fmt.Sprintf("- **Command**: `%s`", strings.Join(bundle.CommandExecuted, " ")),
+			fmt.Sprintf("- **Exit Code**: `%s` (timed_out=`%v`, duration=`%.1fms`)", exitVal, bundle.CommandTimedOut, bundle.CommandDurationMs),
+		)
+	}
+	if len(bundle.MemberMutationsDetected) > 0 {
+		lines = append(lines, "", "## Member Mutations Detected")
+		for _, m := range bundle.MemberMutationsDetected {
+			lines = append(lines, fmt.Sprintf("- %s", m))
+		}
+	}
+	if len(bundle.RemediationSteps) > 0 {
+		lines = append(lines, "", "## Remediation")
+		for _, r := range bundle.RemediationSteps {
+			lines = append(lines, fmt.Sprintf("- %s", r))
+		}
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// FormatCascadeEvidenceJSON formats a CascadeEvidenceBundle as JSON.
+func FormatCascadeEvidenceJSON(bundle CascadeEvidenceBundle) string {
+	b, _ := json.MarshalIndent(bundle.ToMap(), "", "  ")
+	return string(b) + "\n"
+}

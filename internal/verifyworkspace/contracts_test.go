@@ -1,0 +1,132 @@
+package verifyworkspace
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/softwaresalt/GSD/internal/frontmatter"
+	"github.com/softwaresalt/GSD/internal/version"
+	"gopkg.in/yaml.v3"
+)
+
+func TestAllTemplateFrontmatterConformity(t *testing.T) {
+	home := version.Home()
+	agentsTmplDir := filepath.Join(home, "templates", "agents")
+	err := filepath.WalkDir(agentsTmplDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if !strings.HasSuffix(d.Name(), ".agent.md.tmpl") {
+			return nil
+		}
+		parsed := frontmatter.ReadFrontmatter(p, frontmatter.ModeTemplate)
+		findings, cErr := frontmatter.CheckAgent(parsed, frontmatter.ProfileTierRouted, frontmatter.ModeTemplate)
+		if cErr != nil {
+			t.Errorf("%s: CheckAgent error: %v", p, cErr)
+		}
+		for _, f := range findings {
+			if !f.Informational {
+				t.Errorf("template %s frontmatter violation: %s (%s): %s", p, f.Code, f.Key, f.Message)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WalkDir templates/agents failed: %v", err)
+	}
+
+	skillsTmplDir := filepath.Join(home, "templates", "skills")
+	entries, err := os.ReadDir(skillsTmplDir)
+	if err != nil {
+		t.Fatalf("ReadDir templates/skills failed: %v", err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		sp := filepath.Join(skillsTmplDir, e.Name(), "SKILL.md.tmpl")
+		if _, err := os.Stat(sp); err != nil {
+			continue
+		}
+		parsed := frontmatter.ReadFrontmatter(sp, frontmatter.ModeTemplate)
+		findings, cErr := frontmatter.CheckSkill(parsed, e.Name(), frontmatter.ModeTemplate)
+		if cErr != nil {
+			t.Errorf("%s: CheckSkill error: %v", sp, cErr)
+		}
+		for _, f := range findings {
+			if !f.Informational {
+				t.Errorf("skill template %s frontmatter violation: %s (%s): %s", sp, f.Code, f.Key, f.Message)
+			}
+		}
+	}
+}
+
+func TestWorkflowPoliciesAndDarkFactoryContracts(t *testing.T) {
+	home := version.Home()
+	policiesPath := filepath.Join(home, ".github", "policies", "workflow-policies.md")
+	raw, err := os.ReadFile(policiesPath)
+	if err != nil {
+		t.Fatalf("failed to read workflow-policies.md: %v", err)
+	}
+	text := string(raw)
+	requiredTokens := []string{
+		"P-001", "P-009", "P-010", "P-012", "P-013", "P-014", "P-015",
+		"P-016", "P-017", "P-018", "P-020", "P-021",
+		"DARK_MODE_ACTIVE",
+		"LOCAL_REVIEW_READY",
+		"backlogit_ship_shipment",
+		"DEFERRED SCOPE EXPANSION",
+	}
+	for _, tok := range requiredTokens {
+		if !strings.Contains(text, tok) {
+			t.Errorf("workflow-policies.md missing required policy token %q", tok)
+		}
+	}
+}
+
+func TestCircuitBreakerYAMLSafetyRegressionCases(t *testing.T) {
+	cases := []string{
+		`say "hi"`,
+		`C:\path\file`,
+		`ends\`,
+		`key: value`,
+		`note #1`,
+	}
+	for _, rawVal := range cases {
+		jsonEncoded, err := json.Marshal(rawVal)
+		if err != nil {
+			t.Fatalf("json.Marshal(%q) failed: %v", rawVal, err)
+		}
+		yamlDoc := "skill: " + string(jsonEncoded) + "\n"
+		var parsed map[string]any
+		if err := yaml.Unmarshal([]byte(yamlDoc), &parsed); err != nil {
+			t.Fatalf("YAML unmarshal failed for %q (%s): %v", rawVal, yamlDoc, err)
+		}
+		if parsed["skill"] != rawVal {
+			t.Errorf("YAML round-trip mismatch for %q: got %q", rawVal, parsed["skill"])
+		}
+	}
+}
+
+func TestGitmodulesAndBacklogIntegrity(t *testing.T) {
+	home := version.Home()
+	gmRaw, err := os.ReadFile(filepath.Join(home, ".gitmodules"))
+	if err != nil {
+		t.Fatalf("failed to read .gitmodules: %v", err)
+	}
+	gmCount := strings.Count(string(gmRaw), "[submodule ")
+	if gmCount != 15 {
+		t.Errorf("expected 15 submodules in .gitmodules, got %d", gmCount)
+	}
+
+	qEntries, err := os.ReadDir(filepath.Join(home, ".backlogit", "queue"))
+	if err != nil || len(qEntries) < 160 {
+		t.Errorf("expected at least 160 active items in .backlogit/queue, got %d (err=%v)", len(qEntries), err)
+	}
+	if info, err := os.Stat(filepath.Join(home, ".backlogit", "archive")); err != nil || !info.IsDir() {
+		t.Errorf("expected .backlogit/archive directory to exist (err=%v)", err)
+	}
+}

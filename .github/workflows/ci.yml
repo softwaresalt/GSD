@@ -1,0 +1,167 @@
+name: CI
+
+# gsd dogfood instance of the unified CI + local-gating primitive
+# (templates/ci/ci.yml.tmpl). Four jobs:
+#   1. changes         — always-runs, fail-closed detection of code vs docs/backlog.
+#   2. test            — the expensive gate: runs the unittest suite. Runs
+#                         whenever `changes` reports code == 'true'; skipped only
+#                         for docs/backlog-only PRs (path impact is the sole
+#                         condition).
+#   3. topology-check  — always-running pipeline-topology CI backstop (Gate C,
+#                         109.014-T / P-001 / P-016), required-vs-advisory via the
+#                         `PIPELINE_TOPOLOGY_GATE_REQUIRED` repository variable.
+#                         See docs/pipeline-topology-gate.md and
+#                         docs/pipeline-topology-gate-ci-rollout.md.
+#   4. ci-gate         — always-runs aggregation gate (check name `ci gate`). It
+#                         runs no build; it simply summarizes the needed jobs,
+#                         failing only when a needed job failed or was cancelled
+#                         and treating a skipped test job as OK.
+#
+# Regular PR/push CI is Linux-only. Cross-OS (macOS/Windows) verification and
+# publishing live in release.yml (tag-triggered) — this workflow does NOT
+# duplicate release.yml. gsd has no ruff/pyright/pytest configured; the
+# only real gates are the stdlib unittest suite (here) and markdownlint (the
+# pre-commit/pre-push hooks). No lint/format/typecheck steps are invented.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Lightweight always-running gate. predicate-quantifier 'every' makes the '!'
+  # negations exclude docs/backlog/harness state per file; any code/config/
+  # unknown-type change fails CLOSED into the test gate below.
+  changes:
+    name: detect code changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Detect code changes
+        id: filter
+        uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3.0.3
+        with:
+          predicate-quantifier: 'every'
+          # Fail-closed denylist under predicate-quantifier 'every': a changed
+          # file counts as code unless it lives in a positively-identified
+          # docs/state directory. Markdown is executable product in this repo
+          # (agent/skill/instruction files under .github/), so it is NOT excluded
+          # by extension — only these specific directories are.
+          filters: |
+            code:
+              - '**'
+              - '!docs/**'
+              - '!.backlogit/**'
+              - '!.gsd/**'
+
+  test:
+    name: test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version-file: 'go.mod'
+      - name: Build gsd CLI
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          go build -o "$RUNNER_TEMP/bin/gsd" ./cmd/gsd
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Linux-native containment gate (IM-01)
+        shell: bash
+        timeout-minutes: 10
+        env:
+          JOB_CHECK_RUN_ID: ${{ job.check_run_id }}
+        run: |
+          set -euo pipefail
+          export TMPDIR="$RUNNER_TEMP"
+          checkout_fs="$(stat -f -c %T "$GITHUB_WORKSPACE")"
+          fixture_fs="$(stat -f -c %T "$RUNNER_TEMP")"
+          echo "checkout filesystem: ${checkout_fs} (${GITHUB_WORKSPACE})"
+          echo "fixture root filesystem: ${fixture_fs}"
+          for fs in "$checkout_fs" "$fixture_fs"; do
+            case "$fs" in
+              ext2/ext3|xfs|btrfs) ;;
+              *) echo "::error::filesystem type '${fs}' is not Linux-native"; exit 1 ;;
+            esac
+          done
+          go test -v -count=1 ./internal/harnessread ./internal/harnesssurfaces
+          echo "IM-01 evidence: Linux-native containment modules passed with zero skips"
+      - name: Install backlogit (pinned v1.9.0, checksum-verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o backlogit-linux-amd64 https://github.com/softwaresalt/backlogit/releases/download/v1.9.0/backlogit-linux-amd64
+          echo "5bf29fdacb6a927d2cb2d255eceb979078e09ae1adcafba93433b22049ce87de  backlogit-linux-amd64" | sha256sum -c -
+          chmod +x backlogit-linux-amd64
+          mkdir -p "$RUNNER_TEMP/bin"
+          mv backlogit-linux-amd64 "$RUNNER_TEMP/bin/backlogit"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Run Go vet and test suite
+        run: |
+          go vet ./...
+          go test -v -count=1 ./...
+
+  topology-check:
+    name: pipeline-topology (ambient)
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ vars.PIPELINE_TOPOLOGY_GATE_REQUIRED != 'true' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version-file: 'go.mod'
+      - name: Install gsd
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          go build -o "$RUNNER_TEMP/bin/gsd" ./cmd/gsd
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Run CI topology-check entrypoint
+        run: bash scripts/ci-topology-check.sh
+
+  # Always-reporting aggregation gate. Runs no build — it only summarizes the
+  # needed jobs. Passes unless a needed job failed or was cancelled (a skipped
+  # test job is OK).
+  ci-gate:
+    name: ci gate
+    if: always()
+    needs: [changes, test, topology-check]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify no required job failed
+        run: |
+          results="${{ needs.changes.result }} ${{ needs.test.result }} ${{ needs['topology-check'].result }}"
+          echo "job results: $results"
+          for r in $results; do
+            if [ "$r" = "failure" ] || [ "$r" = "cancelled" ]; then
+              echo "::error::A required job did not succeed: $r"
+              exit 1
+            fi
+          done
+          echo "All required jobs passed or were intentionally skipped."
