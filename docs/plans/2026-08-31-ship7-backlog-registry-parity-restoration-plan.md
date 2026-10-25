@@ -73,10 +73,26 @@ plus the entire sizing field map (`size`, `complexity`, `size_source`,
 **`sizing: true`** *(source declares 22 features, installed 15; installed-only =
 0)*.
 
-**No unknown additive change is permitted.** Task 1's re-derived diff must
-reconcile **exactly** to 23 operations, 7 features, 0 installed-only keys, and the
-sizing field map. Any key present in the diff and not named here is an unknown
-additive change: halt, record it, and do not regenerate until it is accounted for.
+**No unknown additive change is permitted (reconciled for 2026-10-25 zero-delta
+baseline).** At the `2026-08-31` baseline (`2661c1c8` / `1c50b0a8`), Task 1's
+re-derived diff reconciled to 23 additive operations, 7 additive features, 0
+installed-only keys, and the sizing field map. Following shipments `212-S`
+(which added `features.scheduler_baseline_claim: false`, bringing `features` to
+23 keys) and `221-S` (`cli_command` peer entries and registry alignment),
+`.gsd/backlog-registry.yaml` and
+`templates/backlog/registries/backlogit.registry.yaml` are already 460 lines and
+byte-identical at current HEAD (`2026-10-25`). Accordingly, the historical
+requirement to add 23 operations and 7 features (or halt on a count mismatch
+against 23/7) is **superseded**: a **verified zero-delta outcome** (0
+additive/missing, 0 value-changed, 0 removed, 0 installed-only keys) is
+explicitly valid and expected when Task 1 re-derives the diff and confirms that
+all 54 operations (including the 23 historical additions and `stash_remove`),
+all 23 features (including the 7 historical additions with `sizing: true` plus
+`scheduler_baseline_claim: false`), and the sizing field map (`size`,
+`complexity`, `size_source`, `size_ruleset_version` in both `update_task.params`
+and `field_mapping`) are already present and equal in both files. Any
+value-changed key, removed key, or unaccounted non-template key still halts the
+task.
 
 This is the mechanical cause of three symptoms that have been reported
 separately:
@@ -134,11 +150,19 @@ demoted-but-supported tool must still have a correct command and an honest,
 Triggered: the registry is the resolution substrate for every generated agent.
 
 * **H1 (binding).** The installed registry must be **regenerated from the
-  template**, not hand-merged. A hand-merge reproduces the drift class.
-* **H2 (binding).** Regeneration must be verified to be **purely additive** for
-  this workspace: no existing operation's `mcp_tool`, `cli_command`, or `params`
-  mapping may change value, and no feature flag may flip from `true` to `false`.
-  Any non-additive delta halts the task for explicit review.
+  template** (or verified byte-identical / key-equal to the template when a
+  prior shipment has already restored parity), not hand-merged. A hand-merge
+  reproduces the drift class.
+* **H2 (binding).** Regeneration (or parity verification) must be verified to be
+  **purely additive or zero-delta** for this workspace: no existing operation's
+  `mcp_tool`, `cli_command`, or `params` mapping may change value, and no
+  feature flag may flip from `true` to `false`. Any value-changed, removed, or
+  unaccounted delta halts the task for explicit review; a **verified zero-delta
+  outcome** where `.gsd/backlog-registry.yaml` already matches
+  `templates/backlog/registries/backlogit.registry.yaml` across all 54
+  operations, 23 features (including `sizing: true` and
+  `scheduler_baseline_claim: false`), and the sizing field map satisfies **H2**
+  without halting.
 * **H3 (binding).** The parity test must compare **installed ⊇ template** for the
   active tool's operations and feature keys and must **fail closed** if either
   file is unreadable or unparseable. A parity test that skips on a missing file
@@ -269,20 +293,26 @@ Triggered: the registry is the resolution substrate for every generated agent.
   **every subsequent `verify-harness` run fails** on manifest integrity. This is a
   current **P0** blocker on task 1, not a hygiene nicety. Required, in strict order,
   **within the same unit of work**:
-  1. Regenerate the registry from template (**H1**), after the **H2** additive-only
-     diff gate has passed.
+  1. Regenerate the registry from template (**H1**) after the **H2**
+     additive-only/zero-delta diff gate has passed (or, when the diff is a
+     verified zero-delta because `.gsd/backlog-registry.yaml` is already
+     byte-identical to the template after `212-S`/`221-S`, retain the
+     byte-identical file).
   2. **Refresh** the recorded checksum for `.gsd/backlog-registry.yaml`
-     through the harness's own manifest-refresh path — never by hand-computing and
-     pasting a digest.
+     through the harness's own manifest-refresh path if modified — never by
+     hand-computing and pasting a digest (under a verified zero-delta outcome,
+     verify or idempotently refresh the existing manifest entry).
   3. **Verify the coupling** by re-reading the manifest entry and confirming it
-     matches the regenerated file on disk.
-  4. Run `verify-harness` and confirm it passes.
+     matches the file on disk.
+  4. Run `verify-harness` (`gsd verify-harness`) and confirm it passes.
 
-  The before/after checksum pair is recorded as evidence so the refresh is
-  auditable rather than asserted. **Splitting the checksum refresh into a later
-  task is forbidden** — the two are one atomic change. The same coupling applies to
-  SHIP-3 task 3 and SHIP-5's `155.004-T`; it is called out as P0 here because this
-  regeneration is unconditional.
+  The before/after checksum pair is recorded as evidence (`before == after` is
+  expected and valid on a verified zero-delta outcome) so the coupling is
+  auditable rather than asserted. **Splitting the checksum verification/refresh
+  into a later task is forbidden** — registry parity and manifest coupling are
+  one atomic unit of work. The same coupling applies to SHIP-3 task 3 and
+  SHIP-5's `155.004-T`; it is called out as P0 here because this check is
+  unconditional.
 
 ## Tasks
 
@@ -313,7 +343,7 @@ resolution only — no install performed).
 
 | # | Persona | Sev | Finding | Resolution |
 |---|---|---|---|---|
-| 1 | Correctness | **P0** | Regenerating the installed registry could **overwrite legitimate workspace-local customization** that was deliberately made and is not represented in the template. Blind regeneration would silently destroy it. | **Resolved.** **H2** is elevated to a hard precondition: task 1 must first produce and record a full key-level diff, classify every delta as additive / value-changed / removed, and **halt** on any value-changed or removed key rather than proceeding. Only a purely-additive delta may be applied automatically. The measured delta for this workspace is additive-only (23 operations, one field map, seven flags — all absent, none conflicting, and zero installed-only keys), but the task must re-derive that rather than trust this plan, and must reconcile the re-derived diff exactly against the recorded inventory, halting on any unaccounted key. |
+| 1 | Correctness | **P0** | Regenerating the installed registry could **overwrite legitimate workspace-local customization** that was deliberately made and is not represented in the template. Blind regeneration would silently destroy it. | **Resolved.** **H2** is elevated to a hard precondition: task 1 must first produce and record a full key-level diff, classify every delta as additive / value-changed / removed, and **halt** on any value-changed or removed key rather than proceeding. Only a purely-additive delta (or a verified zero-delta parity outcome on the post-`212-S`/`221-S` baseline) may proceed automatically. At `2026-08-31` the measured delta was additive-only (23 operations, one field map, seven flags — all absent, none conflicting, and zero installed-only keys); at `2026-10-25` after `212-S` and `221-S`, both files are already 460 lines and byte-identical (54 operations, 23 features including `sizing: true` and `scheduler_baseline_claim: false`, and the sizing field map), so re-deriving a verified zero-delta diff and confirming all expected keys are present satisfies this gate without halting. |
 | 2 | Security | **P1** | Enabling seven feature flags at once expands the operation surface agents will use, including `merge_sync`, `doctor` and `cleanup_checkpoints`, which mutate tool-managed state. | **Resolved.** The flags describe **tool capabilities**, not grants of authority; role boundaries (P-010) and destructive-command approval (Constitution VII) are unchanged and continue to govern who may call what. Task 1's acceptance explicitly records that no policy, role, or approval surface is modified. Additionally, restoring the declarations makes these operations *visible to the gate* rather than reached by ad-hoc fallback — a net reduction in exposure. |
 | 3 | Architecture | **P1** | If the installed registry drifted once, the **install/tune path that produces it** is the real defect, and regenerating is treating a symptom. | **Accepted, partially resolved.** Task 2's parity test converts the symptom into a **detected** condition, which is the honest available fix inside this scope. Diagnosing *why* the installer emitted a truncated registry is genuinely a different contract surface; it is captured as compliant P-021 deferred entry `CE441101` and explicitly not attempted here. The parity test guarantees the question cannot be forgotten, because the next drift fails a test instead of passing silently. |
 | 4 | Schema/CLI/docs coupling | **P1** | `features.sizing: true` becoming visible will change generated Stage agents' documented behaviour in **existing** installs on their next tune. | **Resolved.** That is the intended outcome of `2E67938C` and is exactly why **H4** sequences SHIP-7 before SHIP-8. Task 1's acceptance requires the compatibility matrix and the operating-model doc to state that sizing is advertised and what the enforcement consequence is, so the behaviour change is documented rather than discovered. |
@@ -385,7 +415,14 @@ raised against this shipment.*
 
 | # | Persona | Sev | Finding | Resolution |
 |---|---|---|---|---|
-| 5-6 | Correctness | **P1** | **The approved additive inventory was incomplete, and its incompleteness was silent.** `157.001-T` enumerated the operations to restore but **omitted the template operation `stash_remove`**. An approved-list restoration that silently drops a member does not restore parity — it *ratifies* a narrower registry while claiming parity, and the omission is invisible precisely because the list is the thing being trusted. | **Resolved by recomputing the delta mechanically and forbidding unknown additions.** Measured at HEAD: the source template (`templates/backlog/registries/backlogit.registry.yaml`, 460 lines) declares **54** operations and **22** features; the installed registry (`.gsd/backlog-registry.yaml`, 269 lines) declares **31** and **15**. The exact delta is therefore **23 additive operations** (the previously-stated 22 **plus `stash_remove`**), **7 additive features**, and — checked in the other direction — **0 installed-only** operations or features, so nothing is being dropped. **Deprecation is dispositioned explicitly rather than assumed**: `stash_remove` is deprecated in favour of `stash_archive` (the live MCP tool description reads *"[Deprecated: use backlogit_stash_archive]"*), yet **the source template carries no deprecation marker for it** — recorded as a finding in its own right, since the template is the parity authority. Parity therefore **includes** `stash_remove`, so the installed registry matches its template exactly; suppressing it would create a new, undeclared divergence in the opposite direction. A **halt rule** is added: any additive operation or feature not on the recomputed list stops the task rather than being absorbed silently. The plan's operations list, count-correction paragraph, "nineteen other operations" wording and risk-table row are all updated in place. |
+| 5-6 | Correctness | **P1** | **The approved additive inventory was incomplete, and its incompleteness was silent.** `157.001-T` enumerated the operations to restore but **omitted the template operation `stash_remove`**. An approved-list restoration that silently drops a member does not restore parity — it *ratifies* a narrower registry while claiming parity, and the omission is invisible precisely because the list is the thing being trusted. | **Resolved by recomputing the delta mechanically and forbidding unknown additions (reconciled for the 2026-10-25 post-`212-S`/`221-S` zero-delta baseline).** Measured at `2026-08-31` (`1c50b0a8`): the source template (`templates/backlog/registries/backlogit.registry.yaml`, 460 lines) declared **54** operations and **22** features; the installed registry (`.gsd/backlog-registry.yaml`, 269 lines) declared **31** and **15**. The historical delta was therefore **23 additive operations** (the previously-stated 22 **plus `stash_remove`**), **7 additive features**, and **0 installed-only** operations or features. Following `212-S` (`scheduler_baseline_claim: false`) and `221-S` (`cli_command` peer entries and registry alignment), `.gsd/backlog-registry.yaml` and `templates/backlog/registries/backlogit.registry.yaml` are already 460 lines and byte-identical (54 operations, 23 features, sizing field map). **Deprecation is dispositioned explicitly rather than assumed**: `stash_remove` is deprecated in favour of `stash_archive` (the live MCP tool description reads *"[Deprecated: use backlogit_stash_archive]"*), yet **the source template carries no deprecation marker for it** — recorded as a finding in its own right, since the template is the parity authority. Parity therefore **includes** `stash_remove`, so the installed registry matches its template exactly. The **halt rule** applies to any value-changed, removed, or unaccounted key, while explicitly allowing a **verified zero-delta outcome** on the current 54-operation / 23-feature baseline (superseding the historical 23/7 count-mismatch halt). |
 
 **Verdict after cycle 5: PASS.** Cycle 5: 1 P1 raised, resolved. Cumulative:
 **zero unresolved P0/P1**.
+
+---
+
+## Post-Go-Port Baseline Reconciliation (2026-10-25)
+
+* **Python-to-Go mapping:** Legacy Python references (`internal/verify_workspace.py`, `src/autoharness/...`, `PYTHONPATH=src python -m unittest discover -s tests`) map to their Go counterparts (`internal/verifyworkspace/verify.go`, `internal/gates/`, `cmd/gsd`, `go test ./...`, and `gsd verify-harness`).
+* **Zero-delta baseline supersession (`157.001-T`):** Shipments `212-S` (`features.scheduler_baseline_claim: false`) and `221-S` (`cli_command` peer entries and registry sync) landed after `2026-08-31` and already aligned `.gsd/backlog-registry.yaml` with `templates/backlog/registries/backlogit.registry.yaml` (both 460 lines, byte-identical, 54 operations, 23 features, full sizing field map). The historical `2026-08-31` requirement that `157.001-T` add exactly 23 operations and 7 features or halt on a count mismatch is **explicitly superseded**: a **verified zero-delta outcome** satisfies `157.001-T` when the re-derived key-level diff confirms 0 missing/additive, 0 value-changed, 0 removed, and 0 installed-only keys across all 54 operations (including the 23 historical additions and `stash_remove`), all 23 features (including the 7 historical additions with `sizing: true` plus `scheduler_baseline_claim: false`), and the sizing field map (`size`, `complexity`, `size_source`, `size_ruleset_version` in `update_task.params` and `field_mapping`), while retaining all parity, `.gsd/harness-manifest.yaml` checksum coupling (`before == after` recorded on zero-delta), `gsd verify-harness`, `stash_remove` deprecation-finding, and documentation (`features.sizing`) acceptance checks.
