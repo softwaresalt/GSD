@@ -89,6 +89,9 @@ func recoveryCheck(f recFixture, events []recEvent) string {
 			if !confirmed {
 				return "candidate_without_select_owner_confirm"
 			}
+			if last < stage["prune"] {
+				return "memory_restore_before_restore_and_prune"
+			}
 			continue
 		}
 		s := stage[e.Type]

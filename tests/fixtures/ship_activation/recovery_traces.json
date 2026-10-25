@@ -103,7 +103,7 @@
       "rule": "Restore Contract rule 1: next-step intent may be restored once a checkpoint is selected, owner-validated and confirmed",
       "events": [
         {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
-        {"type": "confirm"}, {"type": "next_action_restore"}
+        {"type": "confirm"}, {"type": "restore"}, {"type": "prune"}, {"type": "next_action_restore"}
       ]
     },
     {
@@ -112,7 +112,27 @@
       "rule": "Restore Contract rule 1: restores_next_action true is allowed only after validation and confirmation",
       "events": [
         {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
-        {"type": "confirm"}, {"type": "context_overflow_resume", "restores_next_action": true}
+        {"type": "confirm"}, {"type": "restore"}, {"type": "prune"}, {"type": "context_overflow_resume", "restores_next_action": true}
+      ]
+    },
+    {
+      "id": "L4-next_action_restore-confirmed-without-restore-prune",
+      "expect": "reject",
+      "reason": "memory_restore_before_restore_and_prune",
+      "rule": "Restore Contract rule 1 / FI-13: restore and prune precede any next-action restore",
+      "events": [
+        {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
+        {"type": "confirm"}, {"type": "next_action_restore"}
+      ]
+    },
+    {
+      "id": "L5-overflow-resume-confirmed-without-restore-prune",
+      "expect": "reject",
+      "reason": "memory_restore_before_restore_and_prune",
+      "rule": "Restore Contract rules 1 and 2: a resume after confirm still needs the restore and prune stages first",
+      "events": [
+        {"type": "enumerate", "candidates": 1}, {"type": "anomaly_check"}, {"type": "select"}, {"type": "owner_validate"},
+        {"type": "confirm"}, {"type": "context_overflow_resume", "restores_next_action": false}
       ]
     },
     {

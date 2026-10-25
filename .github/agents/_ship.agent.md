@@ -399,7 +399,8 @@ per M3–M5, indeterminate first:
 only **harness-architect** applies one. Preparation is not a run-once phase: it runs inside the loop below, for each
 task, in the per-task pre-claim step that precedes that task's Claim. A genuinely started `active` task without a label
 (`WORK_STARTED` present or other started evidence, i.e. a residual) is not prepared mid-flight and halts as a P-002
-violation. Ship never applies a route label itself.
+violation, except that a validated non-docs `harness-surface:none` residual carries no route label and is exempt from
+this halt (it is resumed only under the operator-confirmed recovery admission checks and is never re-scaffolded). Ship never applies a route label itself.
 
 For each task in the derived executable task set:
 
@@ -501,6 +502,10 @@ agent text only) carries no route label, and the Route acceptance check below do
    - **Multi-pack routing**: Use Engram for code relationships and impact analysis; use graphtor-docs for documentation lookup, API references, and concept research. See `.github/instructions/agent-engram.instructions.md` and `.github/instructions/graphtor-docs.instructions.md`.
 4. **Execute**: Perform the template authoring, schema change, skill
    development, or documentation work. Any `harness_cmd` lookup from harness-ready metadata is code-route-only;
+   for a non-docs `harness-surface:none` task (no route label, no `harness_cmd`), do not delegate to build-feature:
+   make the requested change first, then run the task's recorded verification commands exactly as recorded, repair
+   failures only by correcting the change (never by weakening a recorded gate), bounded by 5 attempts and the
+   circuit breaker, and commit only after those commands pass;
    for a docs-route task, do not delegate to build-feature (it is not installed in this workspace) and execute the
    docs protocol inline: (a) implementation first — make the requested docs change to the task's owned prose `.md`
    paths before any verification, and never decide that implementation is unnecessary; (b) run the task's recorded

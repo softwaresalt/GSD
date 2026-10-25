@@ -121,6 +121,7 @@ func TestAcceptResolutionNotObserved(t *testing.T) {
 		{"oversized", exit, append(append([]byte(`{"x":"`), bytes.Repeat([]byte("a"), MaxVerdictInputBytes)...), []byte(`"}`)...), nil, "100-S"},
 		{"duplicate keys", exit, mutate(`"state":"HARNESS_READY"`, `"state":"HARNESS_READY","state":"HARNESS_READY"`), nil, "100-S"},
 		{"NaN", exit, mutate(`"exit_code":0`, `"exit_code":NaN`), nil, "100-S"},
+		{"diagnostics out-of-range number", exit, mutate(`"diagnostics":[]`, `"diagnostics":[1e1000]`), nil, "100-S"},
 		{"Infinity", exit, mutate(`"exit_code":0`, `"exit_code":Infinity`), nil, "100-S"},
 		{"second trailing LF", exit, append(append([]byte{}, good...), '\n'), nil, "100-S"},
 		{"CRLF", exit, append(append([]byte{}, body...), '\r', '\n'), nil, "100-S"},

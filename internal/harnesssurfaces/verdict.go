@@ -105,7 +105,11 @@ func AcceptResolution(requestedShipment string, processStatus int, stdout, stder
 	if err != nil {
 		return notObserved("schema-unavailable")
 	}
-	if errs := jsonschema.Validate(schema, numbersToFloat(doc)); len(errs) != 0 {
+	numeric, err := numbersToFloat(doc)
+	if err != nil {
+		return notObserved("number-out-of-range")
+	}
+	if errs := jsonschema.Validate(schema, numeric); len(errs) != 0 {
 		return notObserved("schema-invalid")
 	}
 	exit, err := exitTok.Int64()
@@ -261,24 +265,32 @@ func decodeStrictValue(dec *json.Decoder, depth int) (any, error) {
 	}
 }
 
-func numbersToFloat(v any) any {
+func numbersToFloat(v any) (any, error) {
 	switch t := v.(type) {
 	case json.Number:
 		f, err := t.Float64()
 		if err != nil {
-			return t.String()
+			return nil, err
 		}
-		return f
+		return f, nil
 	case map[string]any:
 		for k, x := range t {
-			t[k] = numbersToFloat(x)
+			c, err := numbersToFloat(x)
+			if err != nil {
+				return nil, err
+			}
+			t[k] = c
 		}
-		return t
+		return t, nil
 	case []any:
 		for i, x := range t {
-			t[i] = numbersToFloat(x)
+			c, err := numbersToFloat(x)
+			if err != nil {
+				return nil, err
+			}
+			t[i] = c
 		}
-		return t
+		return t, nil
 	}
-	return v
+	return v, nil
 }
