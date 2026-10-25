@@ -122,7 +122,9 @@ func TestDocsFrontmatterDecodesWithoutTruncation(t *testing.T) {
 		t.Fatalf("walk docs: %v", err)
 	}
 	sort.Strings(files)
-
+	if len(files) == 0 {
+		t.Fatal("no docs/*.md files found: guard would pass vacuously")
+	}
 	for _, path := range files {
 		data, err := os.ReadFile(path)
 		if err != nil {

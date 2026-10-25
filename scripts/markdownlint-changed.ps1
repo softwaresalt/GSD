@@ -36,7 +36,7 @@ if (-not (Get-Command markdownlint -ErrorAction SilentlyContinue)) {
 $rc = 0
 if ($changed.Count -gt 0) {
     Write-Host "[Docs] markdownlint (changed vs $BaseRef)"
-    markdownlint --config $MarkdownlintConfig @changed
+    markdownlint --config $MarkdownlintConfig -- @changed
     if ($LASTEXITCODE -ne 0) { $rc = 1 }
 }
 

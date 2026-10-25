@@ -84,6 +84,7 @@ type hookVariant struct {
 	name, tmpl string
 	interp     []string
 	requiredFn string
+	body       string
 	call       func(label, tool, install, cmd string) string
 	skipGate   func(tool, cmd string) map[string]string
 	pipeline   string
@@ -93,7 +94,7 @@ func hookVariants() []hookVariant {
 	return []hookVariant{
 		{
 			name: "sh", tmpl: "pre-push-quality-gates.sh.tmpl", interp: []string{"bash"},
-			requiredFn: "run_required_gate()",
+			requiredFn: "run_required_gate()", body: "echo hi",
 			call: func(l, tool, inst, cmd string) string {
 				return `run_required_gate "` + l + `" "` + tool + `" "` + inst + `" "` + cmd + `"` + "\n"
 			},
@@ -104,9 +105,9 @@ func hookVariants() []hookVariant {
 		},
 		{
 			name: "ps1", tmpl: "pre-push-quality-gates.ps1.tmpl", interp: []string{"pwsh", "-NoProfile", "-File"},
-			requiredFn: "function Invoke-RequiredGate",
+			requiredFn: "function Invoke-RequiredGate", body: "{ echo hi }",
 			call: func(l, tool, inst, cmd string) string {
-				return `Invoke-RequiredGate "` + l + `" "` + tool + `" "` + inst + `" "` + cmd + `"` + "\n"
+				return `Invoke-RequiredGate "` + l + `" "` + tool + `" "` + inst + `" ` + cmd + "\n"
 			},
 			skipGate: func(tool, cmd string) map[string]string {
 				return map[string]string{"LINT_TOOL": tool, "LINT_COMMAND": cmd}
@@ -135,7 +136,7 @@ func TestPrePushRequiredGateAbsentToolFails(t *testing.T) {
 	for _, v := range hookVariants() {
 		t.Run(v.name, func(t *testing.T) {
 			script := renderPrePush(t, v.tmpl, nil)
-			inject := v.call("Docs", "absent-tool-xyz-gsd", "install-it-now", "echo hi") + v.pipeline
+			inject := v.call("Docs", "absent-tool-xyz-gsd", "install-it-now", v.body) + v.pipeline
 			script = strings.Replace(script, v.pipeline, inject, 1)
 			out, code := runHook(t, v.interp, script, gitRepo(t))
 			if code == 0 {
@@ -171,7 +172,7 @@ func TestPrePushNonRequiredGateAbsentToolStillSkips(t *testing.T) {
 func TestRequiredGateDriftClassification(t *testing.T) {
 	for _, v := range hookVariants() {
 		t.Run(v.name+"/conformant", func(t *testing.T) {
-			if RequiredGateDrift(renderPrePush(t, v.tmpl, nil)) {
+			if requiredGateDrift(renderPrePush(t, v.tmpl, nil)) {
 				t.Fatal("hook with required-gate fail-on-missing branch must NOT be drift")
 			}
 		})
@@ -179,7 +180,7 @@ func TestRequiredGateDriftClassification(t *testing.T) {
 			out := renderPrePush(t, v.tmpl, nil)
 			out = strings.ReplaceAll(out, "run_required_gate", "run_gate")
 			out = strings.ReplaceAll(out, "Invoke-RequiredGate", "Invoke-Gate")
-			if !RequiredGateDrift(out) {
+			if !requiredGateDrift(out) {
 				t.Fatal("hook with required gate reverted to warn-and-skip MUST be drift")
 			}
 		})
@@ -207,4 +208,27 @@ func TestPrePushHooksHonourSharedScopeS1(t *testing.T) {
 			t.Errorf("%s: hook does not follow S1 (config + merge-base)", v.name)
 		}
 	}
+}
+
+// requiredGateDrift classifies a rendered pre-push hook against the P-019
+// required-gate carve-out. It returns true (DRIFT) when the hook has reverted
+// the required markdownlint gate to warn-and-skip, i.e. it lacks the
+// fail-on-missing required-gate branch or invokes the markdown gate through the
+// skip-on-absence helper. A hook carrying the required-gate branch is
+// conformant (false). The carve-out is narrow: only this branch is examined.
+func requiredGateDrift(rendered string) bool {
+	hasRequiredFn := strings.Contains(rendered, "run_required_gate()") || strings.Contains(rendered, "function Invoke-RequiredGate")
+	if !hasRequiredFn {
+		return true
+	}
+	for _, line := range strings.Split(rendered, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "#") {
+			continue
+		}
+		if strings.Contains(t, "markdownlint") && (strings.HasPrefix(t, "run_gate ") || strings.HasPrefix(t, "Invoke-Gate ")) {
+			return true
+		}
+	}
+	return !(strings.Contains(rendered, `run_required_gate "Docs"`) || strings.Contains(rendered, `Invoke-RequiredGate "Docs"`))
 }

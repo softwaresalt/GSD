@@ -585,7 +585,7 @@ Neither condition may be waived by the agent. Green CI alone is not approval. Op
 
 **Evidence-class note.** CLASSIFIER LAW and ENGINE LAW are disjoint. Any invocation of this exception MUST cite the specific path-scoped comparison that verifies Proposition (1) for this workspace's own artifacts — for example, `git diff --stat <verified-commit-a> <verified-commit-b> -- <archived-artifact-path-a> <archived-artifact-path-b>` returning empty, and `git rev-parse <verified-commit-a>:<path>` / `git rev-parse <verified-commit-b>:<path>` returning identical blob OIDs for each path. `returned_ids` contents and `parent_id` clearing remain indicative and unproven rationale only; they may never be stated as measured fact and may never authorize `CASCADE`. Under the verified engine-semantics line the exception rests on two engine propositions: (1) **inert archived descendants** — an already-archived out-of-manifest `parent_id` descendant is left untouched by the cascade, proven by the path-scoped comparison above; and (2) **backlogit 1.11.x leaves linked deliberations independent** — the cascade never archives a linked deliberation that is not an explicit manifest member, proven by the engine source at `v1.11.0` (L716-751), the engine test `TestUArchiveCandidateFlat_UnlistedLinkedDeliberationIsUntouched`, and the 190-S closure observation. `archive_item` single-artifact semantics is a verified-line **assumption**, not a third proven proposition; its generalization is owned by a durable active stash entry local to this workspace's own backlog (the backlogit engine-behavior compatibility registry).
 
-#### D1a — Scope vocabulary
+### D1a — Scope vocabulary
 
 | Set | Definition | Role |
 |---|---|---|

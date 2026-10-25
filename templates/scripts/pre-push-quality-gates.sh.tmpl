@@ -124,13 +124,16 @@ run_gate "Build" "{{BUILD_TOOL}}" "{{BUILD_CHECK_COMMAND}}"
 if [ -f .markdownlint.json ]; then
   md_base="$(git merge-base "origin/{{DEFAULT_BRANCH}}" HEAD 2>/dev/null || true)"
   if [ -n "$md_base" ]; then
-    md_list="git diff --name-only --diff-filter=ACMR $md_base HEAD -- '*.md' ':(exclude).backlogit'"
+    md_files="$(git diff --name-only --diff-filter=ACMR "$md_base" HEAD -- '*.md' ':(exclude).backlogit')"
+    md_z="git diff -z --name-only --diff-filter=ACMR $md_base HEAD -- '*.md' ':(exclude).backlogit'"
   else
-    md_list="git ls-files -- '*.md' ':(exclude).backlogit'"
+    md_files="$(git ls-files -- '*.md' ':(exclude).backlogit')"
+    md_z="git ls-files -z -- '*.md' ':(exclude).backlogit'"
   fi
-  if [ -n "$(sh -c "$md_list")" ]; then
+  # NUL-delimited list + `--` so file names can never be parsed as options or split.
+  if [ -n "$md_files" ]; then
     run_required_gate "Docs" "markdownlint" "npm install -g markdownlint-cli@0.49.1" \
-      "$md_list | xargs markdownlint --config .markdownlint.json"
+      "$md_z | xargs -0 markdownlint --config .markdownlint.json --"
   fi
 fi
 

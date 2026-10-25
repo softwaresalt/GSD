@@ -585,7 +585,7 @@ Neither condition may be waived by the agent. Green CI alone is not approval. Op
 
 **Evidence-class note.** CLASSIFIER LAW and ENGINE LAW are disjoint. The evidence for Proposition (1) on this surface is the path-scoped comparison between immutable commits `358b63b4` and `e4ca20e5`: `git diff --stat 358b63b4 e4ca20e5 -- .backlogit/archive/165.007-T.md .backlogit/archive/165.010-T.md` is empty, and `git rev-parse 358b63b4:<path>` / `git rev-parse e4ca20e5:<path>` return identical blob OIDs for both paths. `returned_ids` contents and `parent_id` clearing remain indicative and unproven rationale only; they may never be stated as measured fact and may never authorize `CASCADE`. Under the verified engine-semantics line the exception rests on two engine propositions: (1) **inert archived descendants** — an already-archived out-of-manifest `parent_id` descendant is left untouched by the cascade, proven by the path-scoped comparison above; and (2) **backlogit 1.11.x leaves linked deliberations independent** — the cascade never archives a linked deliberation that is not an explicit manifest member, proven by the engine source at `v1.11.0` (L716-751), the engine test `TestUArchiveCandidateFlat_UnlistedLinkedDeliberationIsUntouched`, and the 190-S closure observation. `archive_item` single-artifact semantics is a verified-line **assumption**, not a third proven proposition; its generalization is owned by general registry `8928EC67`.
 
-#### D1a — Scope vocabulary
+### D1a — Scope vocabulary
 
 | Set | Definition | Role |
 |---|---|---|

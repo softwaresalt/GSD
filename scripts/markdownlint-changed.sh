@@ -41,7 +41,7 @@ rc=0
 if [ -n "$changed" ]; then
   echo "[Docs] markdownlint (changed vs $BASE_REF)"
   mapfile -t files <<<"$changed"
-  markdownlint --config "$MARKDOWNLINT_CONFIG" "${files[@]}" || rc=1
+  markdownlint --config "$MARKDOWNLINT_CONFIG" -- "${files[@]}" || rc=1
 fi
 
 echo "[Docs] markdownlint (repository-wide, baseline zero)"
