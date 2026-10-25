@@ -643,7 +643,11 @@ func EvaluateShipmentCascadeEligibility(workspace, shipmentID string, storageRoo
 				engineInert = true
 			}
 		} else {
-			if EngineCascadeMutationSet[status] {
+			if artType == "feature" && parentID == nil && (status == "active" || status == "done") {
+				// Qualifying root feature: the engine re-archives it as done on ship;
+				// inert provided no unsafe live children (checked in the child loop).
+				engineInert = true
+			} else if EngineCascadeMutationSet[status] {
 				engineInert = false
 				if status != "done" {
 					addReason("MANIFEST_MEMBER_NOT_TERMINAL")
@@ -729,7 +733,7 @@ func EvaluateShipmentCascadeEligibility(workspace, shipmentID string, storageRoo
 		eligible = false
 		recommendedPath = "abort_blocked"
 		summary = fmt.Sprintf("Shipment %s is blocked from cascade closure (%s).", shipmentID, winningReason)
-	} else if allMembersInert && shipLoc == "queue" && shipStatus == "shipped" && len(unsafeExtraLiveChildren) == 0 {
+	} else if allMembersInert && shipLoc == "queue" && (shipStatus == "active" || shipStatus == "shipped") && len(unsafeExtraLiveChildren) == 0 {
 		winningReason = "ELIGIBLE_CASCADE_SHIP"
 		reasonCodes = []string{"ELIGIBLE_CASCADE_SHIP"}
 		eligible = true

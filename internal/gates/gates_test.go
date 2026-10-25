@@ -79,6 +79,44 @@ func TestClosureEvidenceAndNamingContract(t *testing.T) {
 	}
 }
 
+func TestCascadeClassifierActiveShipmentWithArchivedFeature(t *testing.T) {
+	tmp := t.TempDir()
+	qDir := filepath.Join(tmp, ".backlogit", "queue")
+	aDir := filepath.Join(tmp, ".backlogit", "archive")
+	_ = os.MkdirAll(qDir, 0o755)
+	_ = os.MkdirAll(aDir, 0o755)
+	shipMD := "---\nid: 060-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 060-F\n    - 060.001-T\n---\nBody\n"
+	featMD := "---\nid: 060-F\nartifact_type: feature\nstatus: active\nchildren:\n  - 060.001-T\n---\nBody\n"
+	taskMD := "---\nid: 060.001-T\nartifact_type: task\nparent_id: 060-F\nstatus: archived\narchived_status: done\n---\nBody\n"
+	_ = os.WriteFile(filepath.Join(qDir, "060-S.md"), []byte(shipMD), 0o644)
+	_ = os.WriteFile(filepath.Join(qDir, "060-F.md"), []byte(featMD), 0o644)
+	_ = os.WriteFile(filepath.Join(aDir, "060.001-T.md"), []byte(taskMD), 0o644)
+
+	elig := EvaluateShipmentCascadeEligibility(tmp, "060-S", "")
+	if !elig.EligibleForCascadeShip || elig.ReasonCode != "ELIGIBLE_CASCADE_SHIP" {
+		t.Fatalf("expected ELIGIBLE_CASCADE_SHIP for active shipment, got %+v", elig)
+	}
+}
+
+func TestCompareMemberSnapshotsAllowsFeatureReArchive(t *testing.T) {
+	done := "done"
+	pre := []MemberEvidenceSnapshot{
+		{ItemID: "060-F", Location: "archive", ArchivedStatus: &done, SHA256: "aaa"},
+		{ItemID: "060.001-T", Location: "archive", ArchivedStatus: &done, SHA256: "bbb"},
+	}
+	post := []MemberEvidenceSnapshot{
+		{ItemID: "060-F", Location: "archive", ArchivedStatus: &done, SHA256: "ccc"},
+		{ItemID: "060.001-T", Location: "archive", ArchivedStatus: &done, SHA256: "bbb"},
+	}
+	if m := compareMemberSnapshots(pre, post); len(m) != 0 {
+		t.Fatalf("feature re-archive must be tolerated, got %v", m)
+	}
+	post[1].SHA256 = "ddd"
+	if m := compareMemberSnapshots(pre, post); len(m) != 1 {
+		t.Fatalf("task mutation must be flagged, got %v", m)
+	}
+}
+
 func TestDAGReadinessAndShipmentCascadeClassifier(t *testing.T) {
 	items := []map[string]any{
 		{"id": "001-F", "artifact_type": "feature", "status": "in_progress"},

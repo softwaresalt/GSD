@@ -210,6 +210,11 @@ func compareMemberSnapshots(pre, post []MemberEvidenceSnapshot) []string {
 			}
 			if postSnap.Location != "archive" {
 				mutations = append(mutations, fmt.Sprintf("Member '%s' moved out of archive/ to %s/.", postSnap.ItemID, postSnap.Location))
+			} else if postSnap.SHA256 != preSnap.SHA256 && strings.HasSuffix(postSnap.ItemID, "-F") &&
+				(postArch == "done" || postArch == "shipped") {
+				// Engine re-archives explicit feature members (setArtifactStatus done);
+				// updated_at/commit changes are expected (155-S / PR #407 contract).
+				continue
 			} else if postSnap.SHA256 != preSnap.SHA256 {
 				mutations = append(mutations, fmt.Sprintf(
 					"Already-archived member '%s' was unexpectedly mutated during cascade close (sha256 %s -> %s).",
