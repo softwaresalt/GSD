@@ -109,6 +109,88 @@ func TestSchemaContractsSummaryAndMigrations(t *testing.T) {
 	}
 }
 
+func TestFoldedCoreCapabilityPacksLegacyTolerance(t *testing.T) {
+	folded := []string{"browser-verification", "continuous-learning", "strict-safety", "release-observability", "adversarial-review"}
+	if len(FoldedCoreCapabilityPacks) != len(folded) {
+		t.Fatalf("expected %d folded packs, got %v", len(folded), FoldedCoreCapabilityPacks)
+	}
+	asAny := func() []any {
+		out := []any{"backlogit"}
+		for _, p := range folded {
+			out = append(out, p)
+		}
+		return out
+	}
+	docs := map[string]map[string]any{
+		"manifest": {
+			"schema_version":           "1.1.0",
+			"capability_packs":         asAny(),
+			"capability_pack_overlays": []any{map[string]any{"pack": "strict-safety"}},
+		},
+		"config": {"schema_version": "1.3.0", "capability_packs": asAny()},
+		"profile": {
+			"schema_version": "1.1.0",
+			"harness_recommendations": map[string]any{
+				"capability_packs": asAny(),
+				"recommendation_reasons": map[string]any{
+					"capability_packs": []any{map[string]any{"item": "adversarial-review"}},
+				},
+			},
+		},
+	}
+	for kind, data := range docs {
+		path := "x/" + kind + ".yaml"
+		warnings := CollectContractStateWarnings(kind, path, data)
+		wantKind := "legacy-" + kind + "-capability-pack"
+		seen := map[string]bool{}
+		for _, w := range warnings {
+			if w["kind"] != wantKind {
+				t.Errorf("%s: unexpected warning kind %v", kind, w["kind"])
+				continue
+			}
+			if RemovedPackSiteKey(w) == "" {
+				t.Errorf("%s: empty site key for %v", kind, w)
+			}
+			seen[w["legacy_value"].(string)] = true
+		}
+		for _, p := range folded {
+			if !seen[p] {
+				t.Errorf("%s: no warning for folded pack %s", kind, p)
+			}
+		}
+		if seen["backlogit"] {
+			t.Errorf("%s: backlogit must not warn", kind)
+		}
+		proposals := PlanSchemaContractMigrations(kind, path, data, warnings)
+		found := false
+		for _, p := range proposals {
+			if p["proposal_id"] == "normalize-legacy-"+kind+"-capability-packs" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: missing normalize-legacy migration proposal in %+v", kind, proposals)
+		}
+	}
+
+	if _, retired := RemovedCapabilityPacks["strict-safety"]; retired {
+		t.Error("folded packs must not be in RemovedCapabilityPacks")
+	}
+	for _, p := range folded {
+		if !LegacyUnsupportedPacks[p] {
+			t.Errorf("LegacyUnsupportedPacks missing %s", p)
+		}
+	}
+	cls, payload := ClassifySchemaError("config", ".gsd/config.yaml", map[string]any{"schema_version": "1.3.0"},
+		"capability_packs.0: 'strict-safety' is not one of ['agent-engram', 'backlogit']")
+	if cls != "warning" || payload["kind"] != "legacy-config-capability-pack" {
+		t.Fatalf("expected non-blocking legacy warning, got %s %+v", cls, payload)
+	}
+	if RemovedPackSiteKey(payload) != ".gsd/config.yaml|capability_packs.0|strict-safety" {
+		t.Fatalf("unexpected site key %q", RemovedPackSiteKey(payload))
+	}
+}
+
 func TestClassifySchemaError(t *testing.T) {
 	data := map[string]any{"schema_version": "1.3.0"}
 	cls, payload := ClassifySchemaError(

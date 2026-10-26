@@ -3,7 +3,7 @@ name: workspace-discovery
 description: "Discover target workspace technology stack, conventions, build tools, test runners, CI/CD pipelines, and project structure to generate a workspace profile for harness composition"
 ---
 
-## Workspace Discovery
+# Workspace Discovery
 
 Scan a target workspace to produce a structured workspace profile that drives harness template composition. The profile captures everything the installer needs to customize agents, skills, instructions, and policies for the target environment.
 
@@ -217,6 +217,10 @@ runtime_validation:
 
 `agent-intercom` is a retired capability pack. Discovery never detects it, never records an `agent_intercom{}` block, and never recommends it: do not scan for `.intercom/settings.json` or for intercom markers, tool names or workflow references, and do not add the pack to `harness_recommendations.capability_packs` or any recommendation reason. When an existing profile (tuning mode) still carries an `agent_intercom{}` block or lists the pack, do not carry either forward into the new profile and do not treat them as signals; the legacy entries are reported and cleaned up by `tune-harness` (see its retired-pack cleanup step). If the operator asks for the pack by name, report `RETIRED_PACK: agent-intercom ignored` and continue discovery.
 
+#### Step 1.5c-2: Folded Core Pack Handling
+
+`browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review` are no longer capability packs; they are part of the core harness and are always installed. Discovery never recommends them in `harness_recommendations.capability_packs`. When an existing profile lists one, or the operator requests one by name, report `FOLDED_CORE_PACK: <pack> is now part of the core harness (ignored as capability pack)`, omit it from the new profile's `capability_packs`, and continue discovery. Only the external-tool capability packs (`agent-engram`, `backlogit`, `graphtor-docs`) are recommended.
+
 #### Step 1.5d: Agent-Engram Detection
 
 Detect whether the workspace is already configured for agent-engram or a closely related indexed-search workflow:
@@ -327,10 +331,11 @@ stack_packs: []
 #### Step 1.5g: Capability Pack Signal Detection
 
 Scan for signals that indicate specific capability packs should be recommended.
-This step covers packs whose eligibility depends on workspace characteristics
-beyond what earlier steps already detect (agent-engram and
-backlogit are detected through their tool markers; browser-verification is
-detected through `runtime_surfaces.browser_tooling`).
+This step records runtime, safety, observability, and learning signals as core
+primitive configuration signals. They tune core harness protocols
+(browser-verification, strict-safety, release-observability) and never produce
+capability-pack recommendations; agent-engram, backlogit, and graphtor-docs are
+the only recommended capability packs and are detected through their tool markers.
 
 **strict-safety signals**:
 
@@ -710,13 +715,13 @@ The summary MUST include:
 * Primary stack pack and additive stack packs detected from the workspace
 * Recommended preset (`starter`, `standard`, or `full`)
 * Recommended install layers derived from preset, stack packs, runtime surfaces, and overlays
-* Recommended capability packs based on runtime surfaces (for example `browser-verification` when `web_ui: true` and browser tooling is present)
+* Recommended external-tool capability packs only (`agent-engram`, `backlogit`, `graphtor-docs`); runtime-surface signals such as browser tooling configure core protocols instead
 * Runtime validator expectations — which surfaces are expected, which probe hints were detected, and whether releasability evidence is required before Ship treats runtime validation as complete
 * Whether the `agent-engram` pack is recommended because engram markers or indexed-search workflow signals were detected
 * Whether the `graphtor-docs` pack is recommended because graphtor markers or indexed local-documentation workflow signals were detected
 * Whether the `backlogit` pack is recommended because backlogit was detected and its advanced workflow features are available
-* Whether the `strict-safety` pack is recommended because security-sensitive, migration, or high-blast-radius signals were detected
-* Whether the `release-observability` pack is recommended because deployment infrastructure and runtime surfaces were detected
+* Whether security-sensitive, migration, or high-blast-radius signals were detected (emphasizing the core strict-safety protocol)
+* Whether deployment infrastructure and runtime surfaces were detected (emphasizing the core release-observability protocol)
 * Whether the conditional agent-native parity reviewer is recommended because MCP or parity-sensitive agent tooling surfaces were detected
 * Whether Primitive 10 should be emphasized because deployment or runtime surfaces were detected
 * Plain-language reasons for the recommended preset, packs, and install layers rather than only the final names

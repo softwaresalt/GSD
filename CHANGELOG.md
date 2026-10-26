@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Changed
+
+- **Core harness consolidation and external-only capability packs (219-S / 212-F, 044-DL):** capability
+  packs are now strictly the external-tool integrations `agent-engram`, `backlogit`, and `graphtor-docs`.
+  `browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, and
+  `adversarial-review` are part of the core harness: their 5 core instruction files, the
+  `adversarial-review` subagent, and all 14 remaining template skills install with every preset, and
+  consumer templates (AGENTS, copilot-instructions, `runtime-verification`, `review`,
+  `operational-closure`, `plan-harden`) activate them by surface or primitive condition. Legacy pack
+  names are tolerated with `FOLDED_CORE_PACK` and tuned as non-blocking `legacy-*-capability-pack`
+  drift. The install, tune, and discovery skills, docs, and manifest checksums are updated, and
+  `TestStandardPresetNoCapabilityPacksCoreProtocolsActive` verifies a `standard` install with
+  `capability_packs: []`.
+
 ### Added
 
 - **Fail-closed harness verification gates (163-S / 155-F):** CI gains a fail-closed `markdownlint`

@@ -76,6 +76,36 @@ func TestSkillRefsTemplateSkillsResolveKnown(t *testing.T) {
 	}
 }
 
+func TestSkillRefsAllCoreTemplateSkillsResolveInstalled(t *testing.T) {
+	ws := skillRefWorkspace(t)
+	root, _ := filepath.Abs(repoRootRel)
+	names, err := CoreTemplateSkillNames(root, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 29 {
+		t.Fatalf("expected 29 core template skills, got %d: %v", len(names), names)
+	}
+	var b strings.Builder
+	for _, n := range names {
+		mustWrite(t, filepath.Join(ws, ".github", "skills", n, "SKILL.md"), "---\nname: "+n+"\n---\n")
+		fmt.Fprintf(&b, "Invoke the `%s` skill now.\n", n)
+	}
+	writeAgent(t, ws, b.String())
+	rep := CheckAgentSkillReferences(ws, root)
+	if len(rep.Failures) != 0 {
+		t.Fatalf("unexpected failures: %v", rep.Failures)
+	}
+	if len(rep.Refs) != len(names) {
+		t.Fatalf("refs=%d want %d", len(rep.Refs), len(names))
+	}
+	for _, r := range rep.Refs {
+		if r.Status != SkillRefInstalled {
+			t.Errorf("%s: status %s, want INSTALLED", r.Skill, r.Status)
+		}
+	}
+}
+
 func TestSkillRefsGlobalSkillsResolveInstalled(t *testing.T) {
 	ws := skillRefWorkspace(t)
 	globals := []string{"install-harness", "tune-harness", "verify-harness", "workspace-discovery"}
@@ -143,6 +173,11 @@ func TestSkillRefsLiveWorkspaceHasNoDangling(t *testing.T) {
 	}
 	if len(rep.Refs) == 0 {
 		t.Fatal("live workspace produced zero references (vacuous)")
+	}
+	for _, r := range rep.Refs {
+		if r.Status != SkillRefInstalled {
+			t.Errorf("%s:%d %s resolves %s, want INSTALLED (no KNOWN_TEMPLATE exemptions)", r.File, r.Line, r.Skill, r.Status)
+		}
 	}
 }
 

@@ -11,7 +11,9 @@ gsd operates as a global tool: templates and schemas live in the gsd installatio
 
 ## Capability-Pack Overlay Pattern
 
-Capability packs are optional **overlay compositions** applied on top of the 10 primitives. They are not additional primitives and must not be treated as substitute architecture layers.
+Capability packs are optional **overlay compositions** applied on top of the 10 primitives, and they are strictly external-tooling integrations (`agent-engram`, `backlogit`, `graphtor-docs`). They are not additional primitives and must not be treated as substitute architecture layers.
+
+`browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review`, and the `observe` / `learn` / `evolve` skills are **core primitive capabilities**: they ship with every install, are activated by surface or primitive conditions rather than by capability-pack presence, and legacy references to them as pack names are tolerated as `FOLDED_CORE_PACK`.
 
 ### Overlay Rules
 
@@ -43,7 +45,7 @@ The `backlogit` pack is a model overlay because it changes how the harness behav
 
 This is why `backlogit` must be woven through the harness rather than installed as a single detached add-on.
 
-`browser-verification`, `continuous-learning`, and `strict-safety` follow the same rule:
+The core protocols below follow the same weaving rule, even though they are not capability packs:
 
 * `browser-verification` deepens Primitive 4 and 10 by weaving browser-specific
   verification discipline through foundation docs, instructions, runtime
@@ -89,7 +91,7 @@ through several primitives at once, and must stay coherent across them:
 * `compact-context/SKILL.md` — Mandatory workflow step: consolidates memory, plans, and closure artifacts in the docs root; archives verbose originals to docs/archive/
 * `compound/SKILL.md` — Captures institutional knowledge to `docs/compound/` (default; configurable)
 * `compound-refresh/SKILL.md` — Maintains existing compound entries so stale or overlapping learnings are refreshed instead of silently drifting
-* `observe/SKILL.md`, `learn/SKILL.md`, `evolve/SKILL.md` — Optional `continuous-learning` overlay skills for capturing recurring practice and promoting mature patterns into explicit learned artifacts
+* `observe/SKILL.md`, `learn/SKILL.md`, `evolve/SKILL.md` — Core skills for capturing recurring practice and promoting mature patterns into explicit learned artifacts
 
 **Design Rules**:
 
@@ -181,7 +183,7 @@ RESIDUAL LIMITATION: this exception's verifier checks DECLARATIONS IN SKILL TEXT
 * `constitution.instructions.md` — Principles III-V (workspace isolation, containment, destructive approval)
 * `workflow-policies.md` — P-001 through P-017
 * `safety-modes/SKILL.md` — Interactive careful / freeze-scope / investigate-first workflows
-* `strict-safety.instructions.md` — Optional overlay instructions that make risky actions explicit and reviewable
+* `strict-safety.instructions.md` — Core instructions that make risky actions explicit and reviewable
 * `role-enforcement.instructions.md` — Pre-mutation role boundary check protocol for the two-agent model (conditional — installed when both stage and ship agents are present)
 * Custom architectural linters — Enforce dependency direction, naming, and layering (generated per workspace)
 
@@ -189,7 +191,7 @@ RESIDUAL LIMITATION: this exception's verifier checks DECLARATIONS IN SKILL TEXT
 
 * File creation and modification proceed directly (non-destructive)
 * Safety modes are explicit and user-legible when risk increases
-* Optional strict-safety overlays classify risky work as `ProposedAction`, `ActionRisk`, and `ActionResult`
+* Core strict-safety guidance classifies risky work as `ProposedAction`, `ActionRisk`, and `ActionResult`
 * Destructive operations (deletion, directory removal) require approval workflow
 * CLI workspace containment: no writes outside cwd
 * Feature flags gate new agent-generated modules to prevent system instability
@@ -239,7 +241,7 @@ RESIDUAL LIMITATION: this exception's verifier checks DECLARATIONS IN SKILL TEXT
 * Findings use a 4-level severity system (P0-P3) with action classes (safe_auto, gated_auto, manual, advisory)
 * Cross-model diversity is preferred (different models for different personas) but not blocking
 * Compound learnings capture hard-won solutions for future reference
-* Optional continuous-learning workflows may capture recurring practice as observations, cluster them into instincts, and promote mature patterns into explicit learned artifacts
+* Core continuous-learning workflows may capture recurring practice as observations, cluster them into instincts, and promote mature patterns into explicit learned artifacts
 * Tune should perform deterministic checksum-based artifact scans so missing or user-modified harness files are treated as first-class maintenance signals
 * Entropy management: the ship agent's post-merge closure scans for pattern deviations, updates quality grades, and applies documentation fixes
 * Cleanup functions as garbage collection — paying down technical debt continuously in small increments
@@ -304,7 +306,7 @@ RESIDUAL LIMITATION: this exception's verifier checks DECLARATIONS IN SKILL TEXT
 
 * Green tests are necessary but not sufficient; runtime validation requirements must be explicit
 * Runtime verification emits structured validator evidence — surface adapters, probe hints, manual checkpoint evidence, verdicts, and blocked prerequisites — instead of report-oriented runtime checks
-* When the `browser-verification` overlay is enabled, runtime verification and closure explicitly model server readiness, route selection, headed/headless choice, and human checkpoints for external flows
+* When verifying browser-visible UI flows, runtime verification and closure explicitly model server readiness, route selection, headed/headless choice, and human checkpoints for external flows
 * Operational closure converts validator evidence plus monitoring/rollback requirements into explicit releasability evidence (`READY`, `READY_WITH_CONDITIONS`, or `BLOCKED`)
 * Closure artifacts record healthy signals, failure signals, validation windows, rollback triggers, and owner
 * Runtime findings feed back into compound learnings, documentation updates, and tuning proposals

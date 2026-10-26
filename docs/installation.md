@@ -48,7 +48,7 @@ gsd install --bootstrap --preset full
 | **checklist** | Pre-merge-install checklist: prints a REPORT-ONLY per-pack recommended action (`retain-present` / `needs-install (deferred)` / `unsupported-undetectable`). Pass `--interactive` to opt into interactive prompts. | Read-only / report |
 | **bootstrap** | Locate `gsd-assets.zip` (`gsd_home`), or when `--bootstrap` is passed, install/copy the two-file package (`gsd` + `gsd-assets.zip`) into `~/.gsd/`. | Out-of-cwd; gated behind explicit `--bootstrap` |
 | **register** | Register the AI environment (`setup-vscode`, `setup-copilot-cli`, `setup-claude`, `setup-codex`) directly from `gsd-assets.zip`. | Per-environment config |
-| **scaffold** | Read `templates/packs/capability-pack-registry.yaml` directly from `gsd-assets.zip` in memory and write `.gsd/config.yaml` with the preset and its resolved capability packs. | cwd-only; backup-before-overwrite; never clobbers `.env.local` |
+| **scaffold** | Read `templates/packs/capability-pack-registry.yaml` directly from `gsd-assets.zip` in memory and write `.gsd/config.yaml` with the preset and its resolved capability packs. Capability packs are external tool integrations (`agent-engram`, `backlogit`, `graphtor-docs`); `standard` and `starter` resolve to `capability_packs: []`, and all internal skills and guardrails install with the core harness. | cwd-only; backup-before-overwrite; never clobbers `.env.local` |
 | **compose** | **Handoff only** — prints `/install-harness preset=<preset>`. Template composition is performed by the AI agent reading directly from `gsd-assets.zip`. | cwd-only |
 | **verify** | Runs `gsd verify-workspace` directly against `gsd-assets.zip` when `.gsd/harness-manifest.yaml` is present. | cwd-only |
 
@@ -58,7 +58,7 @@ gsd install --bootstrap --preset full
 |---|---|---|
 | `--workspace`, `-w` | `.` | Target workspace root |
 | `--preset` | `full` | Install shape: `starter`, `standard`, `full` |
-| `--packs` | *(preset defaults)* | Omitted resolves to the preset's default packs; `all` selects every registry pack; or pass a comma-separated subset |
+| `--packs` | *(preset defaults)* | Omitted resolves to the preset's default packs; `all` selects every registry pack (`agent-engram`, `backlogit`, `graphtor-docs`); or pass a comma-separated subset. Folded core pack names (`browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review`) are ignored with `FOLDED_CORE_PACK` because they are part of the core harness |
 | `--register` | `copilot-cli` | AI environment: `vscode`, `copilot-cli`, `claude`, `codex`, `none` |
 | `--home`, `--gsd-home` | *(auto)* | Explicit `gsd-assets.zip` (or directory) override |
 | `--bootstrap` | off | Opt in to populating `~/.gsd/` with `gsd` + `gsd-assets.zip` |

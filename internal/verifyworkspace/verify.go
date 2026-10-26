@@ -406,6 +406,90 @@ func strOr(v any, fallback string) string {
 	return fallback
 }
 
+// SupportedCapabilityPacks lists the external-tool capability packs; it must match
+// templates/packs/capability-pack-registry.yaml.
+var SupportedCapabilityPacks = map[string]bool{
+	"agent-engram":  true,
+	"backlogit":     true,
+	"graphtor-docs": true,
+}
+
+// FoldedCorePacks lists the former internal packs folded into the core harness.
+var FoldedCorePacks = schemacontracts.FoldedCoreCapabilityPacks
+
+// IsSupportedCapabilityPack reports whether packID is an external-tool capability pack.
+func IsSupportedCapabilityPack(packID string) bool {
+	return SupportedCapabilityPacks[packID]
+}
+
+// IsFoldedCorePack reports whether packID is a folded core pack rather than a capability pack.
+func IsFoldedCorePack(packID string) bool {
+	return schemacontracts.FoldedCoreCapabilityPacks[packID]
+}
+
+// deriveSourceGlob builds the source glob across every source root declared in the
+// workspace profile structure block, falling back to the single SOURCE_DIR.
+func deriveSourceGlob(profile map[string]any, sourceDir, fileExt string) string {
+	structure, _ := profile["structure"].(map[string]any)
+	rawRoots := toStrSlice(structure["source_dirs"])
+	if len(rawRoots) == 0 {
+		if layout, ok := structure["source_layout"].(string); ok {
+			rawRoots = strings.Split(layout, ",")
+		}
+	}
+	var roots []string
+	seen := map[string]bool{}
+	for _, r := range rawRoots {
+		r = strings.TrimSuffix(strings.TrimSpace(filepath.ToSlash(r)), "/")
+		if r != "" && !seen[r] {
+			seen[r] = true
+			roots = append(roots, r)
+		}
+	}
+	ext := fileExt
+	if strings.ToLower(strOr(languagesPrimary(profile), "")) == "typescript" {
+		ext = "{ts,tsx}"
+	}
+	if len(roots) > 1 {
+		return "{" + strings.Join(roots, ",") + "}/**/*." + ext
+	}
+	return strings.TrimSuffix(strOr(sourceDir, "src"), "/") + "/**/*." + ext
+}
+
+func languagesPrimary(profile map[string]any) string {
+	languages, _ := profile["languages"].(map[string]any)
+	return strOr(languages["primary"], "")
+}
+
+func securityDefaults(lang string) (string, string) {
+	const common = "No hardcoded credentials or tokens; least-privilege workflow permissions; input validation on instruction and hook surfaces"
+	switch strings.ToLower(lang) {
+	case "go":
+		return common, "Command injection via exec.Command; path traversal and symlink or reparse escapes; unsafe deserialization; hardcoded secrets; SSRF in HTTP clients"
+	case "python":
+		return common, "Code execution via eval, exec, or os.system; unsafe deserialization via pickle.loads or yaml.load; subprocess with shell=True; path traversal; hardcoded secrets; SSRF in HTTP clients"
+	case "typescript":
+		return common, "XSS via innerHTML or dangerouslySetInnerHTML; command injection via child_process.exec; eval or new Function; prototype pollution; path traversal; hardcoded secrets; SSRF in HTTP clients"
+	case "rust":
+		return common, "Memory-safety violations in unsafe blocks; command injection via std::process::Command; path traversal and symlink escapes; unsafe deserialization; hardcoded secrets; SSRF in HTTP clients"
+	}
+	return common, "Command or code injection; path traversal and symlink escapes; unsafe deserialization; hardcoded secrets; SSRF in HTTP clients"
+}
+
+func fileExtForLanguage(lang string) string {
+	switch strings.ToLower(lang) {
+	case "go":
+		return "go"
+	case "python":
+		return "py"
+	case "rust":
+		return "rs"
+	case "typescript":
+		return "ts"
+	}
+	return "*"
+}
+
 func toStrSlice(v any) []string {
 	switch arr := v.(type) {
 	case []string:
@@ -682,6 +766,24 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 		}
 		setDef("CI_WORKFLOW_GLOB", wfGlob)
 	}
+
+	setDef("FORMAT_FIX_COMMAND", strOr(formatCfg["fix_command"], strOr(formatCfg["command"], "")))
+	altDoc, _ := mr["alt_doc_review"].(map[string]any)
+	setDef("ALT_DOC_REVIEW_PROVIDER", strOr(altDoc["model_provider"], "none"))
+	setDef("ALT_DOC_REVIEW_FAMILY", strOr(altDoc["model_family"], "none"))
+	altRev, _ := mr["alt_review"].(map[string]any)
+	setDef("ALT_REVIEW_PROVIDER", strOr(altRev["model_provider"], "none"))
+	setDef("ALT_REVIEW_FAMILY", strOr(altRev["model_family"], "none"))
+	harnessCfg, _ := config["harness"].(map[string]any)
+	setDef("HARNESS_MANIFEST_PATH", strOr(harnessCfg["manifest_path"], ".gsd/harness-manifest.yaml"))
+	setDef("GSD_VERSION", strOr(manifest["gsd_version"], "1.6.0"))
+	setDef("DOCS_SECURITY", docsRoot+"/security")
+	setDef("AGENTIC_CONFIG_GLOB", ".github/**,.vscode/**")
+	setDef("FILE_EXT", fileExtForLanguage(strOr(languages["primary"], "")))
+	setDef("SOURCE_GLOB", deriveSourceGlob(profile, vars["SOURCE_DIR"], vars["FILE_EXT"]))
+	secRules, secPatterns := securityDefaults(strOr(languages["primary"], ""))
+	setDef("SECURITY_CONFIG_RULES", secRules)
+	setDef("SECURITY_OWASP_PATTERNS", secPatterns)
 
 	setDef("LANGUAGE_VERSION", "")
 	setDef("LANGUAGE_NOTES", "")

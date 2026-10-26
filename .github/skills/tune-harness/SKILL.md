@@ -198,6 +198,7 @@ Classify each detected change by impact and urgency:
 | **Degrading** | Harness works but is suboptimal | New framework added without instructions, new test patterns without review persona, config key renamed but old key still present, suffix_map missing entries that schema defines |
 | **Cosmetic** | Function unaffected | Minor version bumps, additional config files |
 | **Growth** | New capabilities to harness | New languages in project, new documentation patterns, uninstalled `gsd_home` templates surfaced in `new_artifacts[]` |
+| **Folded core pack (`legacy-*-capability-pack`)** | A legacy config, manifest, or profile still lists one of the 5 folded pack names (`browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review`) as a capability pack | Non-blocking compatibility drift (`legacy-browser-verification-capability-pack`, `legacy-continuous-learning-capability-pack`, `legacy-strict-safety-capability-pack`, `legacy-release-observability-capability-pack`, `legacy-adversarial-review-capability-pack`); print `FOLDED_CORE_PACK`, propose removing the redundant `capability_packs` list entry, and keep the 5 core instructions, `.github/agents/subagents/adversarial-review.agent.md`, and core skills installed |
 | **Retired capability pack** | A capability pack recorded in the installed profile, manifest, config or woven text has been removed from gsd; the recording is inert | Reported as its own category (see Step 1.6b); `verify-workspace` classifies the recording as P1 degrading compatibility drift, and tune offers a proposal-only cleanup and never re-weaves the pack |
 
 Include any config-key migration and config-entry backfill proposals from Step 0b.1 as **Degrading** drift entries. Config migrations and backfills are applied in Phase 4 alongside other accepted proposals.
@@ -279,10 +280,10 @@ For each installed artifact, check:
   If any of these four checks fail, flag as P1 Degrading drift.
 * **Agent-engram weaving**: If engram markers exist, do AGENTS.md, copilot-instructions, relevant agents, and relevant skills consistently reference engram-first search, workspace binding, and freshness / fallback behavior?
 * **backlogit weaving**: If backlogit is the selected backlog tool, do instructions and backlog-aware agents consistently reference queue, query, dependency, memory, checkpoint, or traceability behaviors?
-* **Browser-verification weaving**: If browser tooling and web UI surfaces exist, do AGENTS.md, copilot-instructions, runtime verification, operational closure, and the browser-verification instruction file consistently reference server readiness, route selection, headed/headless choice, human checkpoints, validator evidence, and manual checkpoint evidence?
-* **Continuous-learning weaving**: If the pack is enabled, do AGENTS.md, copilot-instructions, the continuous-learning instruction file, and the `observe` / `learn` / `evolve` skills consistently reference observation capture, instinct formation, and promotion thresholds?
-* **Strict-safety weaving**: If the pack is enabled, do AGENTS.md, copilot-instructions, `strict-safety.instructions.md`, `safety-modes`, `plan-harden`, review, and closure workflows consistently reference `ProposedAction`, `ActionRisk`, `ActionResult`, and approval expectations?
-* **Release-observability weaving**: If the pack is enabled, do AGENTS.md, copilot-instructions, `release-observability.instructions.md`, operational-closure, and runtime-verification consistently reference monitoring plans, observation windows, rollback triggers, validator evidence, and releasability evidence?
+* **Browser-verification weaving (core protocol)**: If browser tooling and web UI surfaces exist, do AGENTS.md, copilot-instructions, runtime verification, operational closure, and the browser-verification instruction file consistently reference server readiness, route selection, headed/headless choice, human checkpoints, validator evidence, and manual checkpoint evidence?
+* **Continuous-learning weaving (core protocol)**: Do AGENTS.md, copilot-instructions, the continuous-learning instruction file, and the `observe` / `learn` / `evolve` skills consistently reference observation capture, instinct formation, and promotion thresholds?
+* **Strict-safety weaving (core protocol)**: Do AGENTS.md, copilot-instructions, `strict-safety.instructions.md`, `safety-modes`, `plan-harden`, review, and closure workflows consistently reference `ProposedAction`, `ActionRisk`, `ActionResult`, and approval expectations?
+* **Release-observability weaving (core protocol)**: Do AGENTS.md, copilot-instructions, `release-observability.instructions.md`, operational-closure, and runtime-verification consistently reference monitoring plans, observation windows, rollback triggers, validator evidence, and releasability evidence?
 * **Agent-native parity reviewer**: If MCP or parity-sensitive agent tooling is now present, does the review layer install and route `agent-native-parity-reviewer.agent.md` where appropriate?
 * **Copilot code-review focus instruction**: When the workspace is hosted on GitHub, verify `copilot-code-review.instructions.md` is present in the instructions directory and still carries `applyTo: '**'`, `excludeAgent: 'cloud-agent'`, the FOCUS-on-high-value-concerns framing, the de-prioritize-harness-enforced section, and the weakened-enforcement review guidance. Flag as P1 Degrading drift if the file is missing, if `excludeAgent` was changed to `code-review` (which would wrongly silence the reviewer) or `coding-agent` (invalid — GitHub accepts only `code-review` or `cloud-agent`), or if the FOCUS framing degraded into a blanket-suppression instruction. Refresh via generate-when-absent / back-up-and-refresh-when-diverged, and preserve intentional operator edits (respect `.gsd/drift-ignore`) rather than clobbering them. **Base-branch activation caveat**: GitHub Copilot code review reads instruction files from the pull request's base branch, so a refreshed instruction only governs code review after the tuning pull request is merged to the base branch — the tuning pull request itself is validated structurally only, and the Settings → Copilot → Code review custom-instructions toggle is an advisory prerequisite, not a hard tuning gate.
 * **Script artifacts**: For each manifest-recorded script artifact (acquire_lock.ps1/.sh, release_lock.ps1/.sh, search.ps1/.sh):
@@ -557,10 +558,10 @@ current workspace profile recommendations:
 | Installed pack no longer matches runtime surfaces | Cosmetic or Degrading | Propose disabling or retargeting the pack |
 | agent-engram markers detected but `agent-engram` pack missing | Growth or Degrading | Propose enabling the pack and weaving engram-first search guidance through the harness |
 | backlogit detected as the active backlog tool but `backlogit` pack missing | Growth or Degrading | Propose enabling the pack and weaving backlogit-native workflows through the harness |
-| Browser tooling and web UI detected but `browser-verification` pack missing | Growth or Degrading | Propose enabling the pack and weaving browser-verification guidance through runtime verification and closure |
+| Browser tooling and web UI detected but core browser-verification guidance missing or stale | Growth or Degrading | Propose re-rendering the core browser-verification instruction and runtime verification and closure weaving |
 | `runtime_validation.validator_manifest` or `runtime_validation.releasability` missing/stale for detected runtime surfaces | Degrading | Propose rerunning workspace-discovery and rewiring Ship/runtime/closure artifacts to the validator evidence / releasability evidence model |
-| Recurring observation/learning workflow desired but `continuous-learning` pack missing | Growth | Propose enabling the pack and installing observe / learn / evolve workflows |
-| Elevated runtime, migration, or security risk detected but `strict-safety` pack missing | Growth or Degrading | Propose enabling the pack and weaving explicit action classification through risky workflows |
+| Core continuous-learning instruction or `observe` / `learn` / `evolve` skills missing | Growth | Propose installing the core continuous-learning instruction and skills |
+| Elevated runtime, migration, or security risk detected but core strict-safety guidance missing or stale | Growth or Degrading | Propose re-rendering the core strict-safety instruction and weaving explicit action classification through risky workflows |
 | Risky-plan hardening guidance missing or stale | Degrading | Propose retuning stage, plan-harden, and plan-review together so risky plans are hardened before harvest |
 | Starter preset on a repo that now has complex runtime surfaces | Growth | Propose moving to `standard` or `full` |
 | `.graphtor/` directory or graphtor MCP tools detected but `graphtor-docs` pack missing | Growth | Propose enabling the pack and weaving indexed local documentation retrieval guidance through research and knowledge-retrieval workflows |
@@ -717,7 +718,8 @@ than 3 entries (insufficient data for pattern detection).
 
 ##### Step 1.8.2: Observation and Instinct Analysis
 
-If the `continuous-learning` capability pack is enabled, read:
+If the core continuous-learning protocol is installed and
+`{workspace_path}/.gsd/continuous-learning/` exists, read:
 
 * Observation files from `{workspace_path}/.gsd/continuous-learning/observations/`
 * Instinct files from `{workspace_path}/.gsd/continuous-learning/instincts/`
@@ -758,8 +760,8 @@ learning_signals:
       suggested_action: "Strengthen build-feature skill or add build-specific instructions"
 ```
 
-Skip this sub-step if the `continuous-learning` pack is not enabled or no
-observation files exist.
+Skip this sub-step if the core continuous-learning protocol is not installed
+or no observation files exist.
 
 ##### Step 1.8.3: Closure Artifact Mining
 
@@ -983,10 +985,10 @@ Scan for workspace patterns that suggest missing harness capabilities:
 * Web UI or API runtime surfaces without matching runtime verification or operational closure guidance
 * agent-engram markers or `.engram/` state without matching engram-first search guidance in the harness
 * backlogit-specific features available without matching backlogit-native guidance in the harness
-* Browser automation tooling without the browser-verification overlay
+* Browser automation tooling without the core browser-verification protocol
 * MCP or agent-facing product surfaces without the agent-native parity reviewer
-* Repeated recurring-practice evidence without the continuous-learning overlay
-* High-risk runtime or migration work without strict-safety or plan-hardening guidance
+* Repeated recurring-practice evidence without the core continuous-learning protocol
+* High-risk runtime or migration work without core strict-safety or plan-hardening guidance
 
 #### Step 2.4: Dynamic Policy Proposal Generation
 

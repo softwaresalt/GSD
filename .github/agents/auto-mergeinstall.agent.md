@@ -159,7 +159,7 @@ Artifacts to generate:
   AGENTS.md:        1 file   (quality gates, conventions)
   Instructions:     {{N}} files ({{language}}, commit, markdown, git, PR, style, prompts)
   Agents:           {{N}} files (pipeline + support + expert + review orchestrators + review personas)
-  Skills:           {{N}} files (brainstorm, deliberate, spike, build, compact, compound, compound-refresh, fix-ci, impl-plan, plan-harden, runtime-verification, operational-closure, safety-modes, plus observe/learn/evolve when continuous-learning is enabled)
+  Skills:           {{N}} files (brainstorm, deliberate, spike, build, compact, compound, compound-refresh, fix-ci, impl-plan, plan-harden, runtime-verification, operational-closure, safety-modes, plus observe/learn/evolve, which are core skills)
   Policies:         1 file   (5 workflow policies)
   Prompts:          {{N}} files (feature-flow routing shims, gated on Primitive 4 / P-017)
   Backlog:          2 dirs  (queue, archive) + config.yml + .stash.md
@@ -169,7 +169,7 @@ Artifacts to generate:
 Wait for user confirmation before proceeding. The user may request:
 
 * Select a preset (`starter`, `standard`, `full`)
-* Add capability packs (`agent-engram`, `backlogit`, `browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review`, `graphtor-docs`)
+* Add external-tool capability packs (`agent-engram`, `backlogit`, `graphtor-docs`); the former internal packs are part of the core harness (`FOLDED_CORE_PACK` legacy names are ignored)
 * Exclude specific primitives (e.g., "skip model routing" or "no review personas")
 * Customize specific values (e.g., "our test command is `make test`")
 * Override composition signals (for example primary stack pack or explicit install layers)
@@ -202,10 +202,10 @@ After installation completes, provide the user with:
 8. **Engram reminder**: Point out the `agent-engram` instruction file and the need to verify the engram daemon / MCP surface and workspace binding before relying on indexed lookup workflows
 9. **Graphtor-docs reminder**: Point out the `graphtor-docs` instruction file and the need to verify the graphtor-docs server / MCP surface and indexed sources before relying on indexed documentation retrieval workflows
 10. **backlogit reminder**: Point out the `backlogit` instruction file and the need to verify the backlogit MCP or CLI path before relying on queue, SQL query, checkpoint, or traceability workflows
-11. **Browser-verification reminder**: Point out the `browser-verification` instruction file and the need to verify server readiness plus browser tooling before relying on browser-backed runtime confidence
-12. **Continuous-learning reminder**: Point out the `continuous-learning` instruction file plus the `observe`, `learn`, and `evolve` skills when the pack is enabled
-13. **Strict-safety reminder**: Point out the `strict-safety` instruction file plus the `plan-harden` and `safety-modes` workflows when the pack is enabled
-14. **Release-observability reminder**: Point out the `release-observability` instruction file and the monitoring plan, observation window, and rollback trigger expectations when the pack is enabled
+11. **Browser-verification reminder (core protocol)**: Point out the `browser-verification` instruction file and the need to verify server readiness plus browser tooling before relying on browser-backed runtime confidence
+12. **Continuous-learning reminder (core protocol)**: Point out the `continuous-learning` instruction file plus the `observe`, `learn`, and `evolve` skills
+13. **Strict-safety reminder (core protocol)**: Point out the `strict-safety` instruction file plus the `plan-harden` and `safety-modes` workflows
+14. **Release-observability reminder (core protocol)**: Point out the `release-observability` instruction file and the monitoring plan, observation window, and rollback trigger expectations for runtime-affecting release units
 15. **Agent-native reviewer reminder**: Point out the `agent-native-parity-reviewer` persona when discovery recommended parity-sensitive review for MCP or agent-facing product surfaces
 16. **Copilot code-review focus reminder**: When the workspace is hosted on GitHub, point out the installed `copilot-code-review.instructions.md` focus surface (`applyTo: '**'`, `excludeAgent: 'cloud-agent'`). Explain that GitHub Copilot code review reads instruction files from the pull request's **base branch**, so the installing pull request is validated structurally only — the guidance governs subsequent pull requests once it is merged to the base branch. Note that enabling Copilot code review in repository Settings → Copilot → Code review is an advisory per-repository toggle, not a hard install gate.
 

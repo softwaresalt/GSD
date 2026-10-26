@@ -85,7 +85,7 @@ directly into context. Do not search for them — you already know the name.
 * `harness-architect`, `build-feature`, `review`, `fix-ci`, `pr-lifecycle`
 * `runtime-verification`, `operational-closure`, `compound`, `compound-refresh`
 * `compact-context`, `safety-modes`
-* `observe`, `learn`, `evolve` (when `continuous-learning` capability pack is installed)
+* `observe`, `learn`, `evolve` (core recurring-practice protocol)
 
 ### Discovery skills (use skill-search when the capability is unknown)
 
@@ -638,7 +638,7 @@ where `{baseline_record_path}` is the Step 4.1 baseline record saved from the ta
 4. If the `backlogit` capability pack is installed and commit-tracking is supported, associate the commit with the task
 5. Write a memory checkpoint to `{{DOCS_MEMORY}}/`
 6. If the task required 3+ attempts, invoke the compound skill to capture learnings
-7. When the `continuous-learning` capability pack is installed, invoke the **observe** skill for any recurring patterns encountered during the task — repeated review findings, recurring build failures, operator corrections, or workarounds that kept appearing. Skip if the task was routine.
+7. Per the core continuous-learning protocol, invoke the **observe** skill for any recurring patterns encountered during the task — repeated review findings, recurring build failures, operator corrections, or workarounds that kept appearing. Skip if the task was routine.
 
 When the `backlogit` capability pack is installed and comments are supported, append a concise
 task comment summarizing the outcome.
@@ -1024,7 +1024,7 @@ lifecycle to transition out of. See
     ownership-eligible (see the `a0.` topology-gate lifecycle marker above), so a subsequent cursor-advance or
     ambient hook check does not depend on this step having run first. Leaving the checkout on a stale
     `post-merge/*` branch indefinitely after its PR has merged is still undesirable workspace hygiene.
-11. When the `continuous-learning` capability pack is installed, invoke the **learn** skill with `scope: recent` to cluster observations accumulated during this session into instincts. If any instinct has reached the promotion threshold (`{{CONTINUOUS_LEARNING_PROMOTION_THRESHOLD}}`), invoke the **evolve** skill in `mode: propose` for each mature instinct and include the proposal paths in the session summary.
+11. Per the core continuous-learning protocol, invoke the **learn** skill with `scope: recent` to cluster observations accumulated during this session into instincts. If any instinct has reached the promotion threshold (`{{CONTINUOUS_LEARNING_PROMOTION_THRESHOLD}}`), invoke the **evolve** skill in `mode: propose` for each mature instinct and include the proposal paths in the session summary.
 
 ## Circuit Breakers
 
@@ -1190,7 +1190,7 @@ After build execution (Step 4) and CI remediation, evaluate whether the work unc
 * novel error resolutions, unexpected gotchas, or pattern discoveries that would save time on future occurrences
 * invoke the `compound` skill to capture these in `{{DOCS_COMPOUND}}/` while context is fresh
 * do not capture routine work that follows established patterns
-* when the `continuous-learning` capability pack is installed, also invoke the **observe** skill for any recurring workflow signals — repeated fixes, stable conventions, or environment-specific patterns worth tracking
+* per the core continuous-learning protocol, also invoke the **observe** skill for any recurring workflow signals — repeated fixes, stable conventions, or environment-specific patterns worth tracking
 
 ### Session end
 

@@ -8,7 +8,7 @@ argument-hint: "[mode:autofix|mode:report-only] [branch name or file paths]"
 
 Reviews code changes using dynamically selected reviewer personas. Spawns persona subagents that return structured findings, then merges and deduplicates into a unified report.
 
-When the `strict-safety` capability pack is installed, also follow
+Follow
 `.github/instructions/strict-safety.instructions.md`: for high-risk diffs, call
 out the `ProposedAction`, `ActionRisk`, approval, and rollback gaps that should
 be visible before merge or deployment.
@@ -195,9 +195,11 @@ security-sensitive edits, or other high-blast-radius work, include an explicit
 recommendation for whether strict-safety action classification or approval
 follow-up is required before merge or deployment.
 
-When the `adversarial-review` capability pack is installed and this review surfaces 3 or more
-P0/P1 findings, recommend escalation to the `adversarial-review` agent for multi-model consensus
-validation before blocking the build.
+When this review surfaces 3 or more P0/P1 findings (or the diff touches security-sensitive or
+compliance-critical surfaces), recommend escalation to the `adversarial-review` agent
+(`.github/agents/subagents/adversarial-review.agent.md`, following
+`.github/instructions/adversarial-review.instructions.md`) for multi-model consensus validation
+before blocking the build.
 
 ## Quality Criteria
 
