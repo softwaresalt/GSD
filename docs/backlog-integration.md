@@ -21,7 +21,7 @@ gsd supports pluggable backlog tools through a registry abstraction layer that k
 ### backlog-md status: keep but demote
 
 `backlog-md` remains supported but is demoted relative to `backlogit`. Its MCP
-launcher is `bunx backlog.md mcp`. The npm package name contains a dot
+launcher is `bunx backlog.md mcp start`. The npm package name contains a dot
 (`backlog.md`), and `bunx` resolves package names, so `bunx backlog-md` does not
 resolve the tool. The registry declares only a limited capability surface (11
 mapped operations) and explicitly sets `features.shipments: false`. It has no

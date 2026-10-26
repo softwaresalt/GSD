@@ -8,7 +8,7 @@
   `.gsd/backlog-registry.yaml` is byte-identical to the backlogit registry template (zero delta; 54
   operations, 23 features including `sizing: true`) with its manifest checksum coupled, and added
   `internal/verifyworkspace/backlog_registry_parity_test.go`, a fail-closed value-parity guard with a closed
-  override allow-list. The `backlog-md` registry now uses the correct MCP launcher `bunx backlog.md mcp`
+  override allow-list. The `backlog-md` registry now uses the correct MCP launcher `bunx backlog.md mcp start`
   and explicitly declares `features.shipments: false` (keep-but-demote; limited capability surface).
   `stash_remove` is documented as deprecated in favor of `stash_archive`.
 

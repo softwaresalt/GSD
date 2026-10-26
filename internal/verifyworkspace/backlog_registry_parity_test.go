@@ -350,8 +350,8 @@ func TestRegistryParityAllowListIsClosed(t *testing.T) {
 func TestBacklogMdRegistryCommandAndShipmentsDeclaration(t *testing.T) {
 	doc := loadRegistryFile(t, "templates/backlog/registries/backlog-md.registry.yaml")
 	mcp, _ := doc["mcp_server"].(map[string]any)
-	if got := mcp["command"]; got != "bunx backlog.md mcp" {
-		t.Fatalf("backlog-md mcp_server.command = %v, want %q", got, "bunx backlog.md mcp")
+	if got := mcp["command"]; got != "bunx backlog.md mcp start" {
+		t.Fatalf("backlog-md mcp_server.command = %v, want %q", got, "bunx backlog.md mcp start")
 	}
 	features, _ := doc["features"].(map[string]any)
 	v, ok := features["shipments"]
