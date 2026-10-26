@@ -23,6 +23,7 @@ SHIP-7 installed backlog-registry parity restoration and drift guard.
 - `shipment-reconcile` `mode: pre` (`expected_status: done`) ran under the shipment lock before any closure mutation and wrote `.backlogit/reconcile/165-S-pre-20261026T052723Z.md` (`reconstructed: false`): classifier `CASCADE`, qualifying feature set `[157-F]`, `PROCEED`.
 - Step 0(d) agreement check: `agreed`. The standalone `gsd shipment cascade-close --classify-only` run (exit 0, `CASCADE`, engine `VERIFIED`, evidence phase `pre_close`) agrees with the Pre-Mode report, and ran before the mutating invocation. The Pre-Mode report was written at 05:27:23Z, before the evidence `pre_close.captured_at` of 05:27:38Z and the mutating `backlogit shipment ship` call.
 - Close path `cascade`: the mutating `gsd shipment cascade-close` (`--detach`, exit 0, engine `VERIFIED`, postcondition verdict `pass`) ran `backlogit shipment ship 165-S`; `165-S` archived with `archived_status: shipped` and `157-F` archived (`archived_status: done`, the feature was still `active` when the ship archived it; the evidence classes it `inert_non_cascade_status`). Tasks `157.001-T` to `157.003-T` were already archived `done`. The evidence file is tool output and is not hand-edited.
+- Engine-semantics evidence: the generated evidence JSON records `engine_verdict: VERIFIED` but no probe fields (the tool assigns the label; gap captured as stash `AE9B9055`). A contemporaneous probe on the CLI surface the close used, `backlogit version --no-update-check --format json` at closure, returned version `1.11.0`, commit `131577c`, which is the verified line `1.11` in `docs/engine-line-verification.md`. The evidence JSON is preserved unedited.
 - Linked-Deliberation Disposition: `DISPOSITION_COMPLETE`, empty. The evidence record carries `pre_close.pre_classification.linked_deliberation_ids == []` and an empty dry-run `deliberation_plan`.
 - `mode: post` returned `PROCEED` (`.backlogit/reconcile/165-S-post-20261026T052814Z.md`); no archive deletions.
 - `gsd gate closure-evidence --path docs/closure/165-S-157-F-post-merge-closure.md --shipment 165-S --json` returned exit 0 (`passed: true`) with the finalized frontmatter.
@@ -46,6 +47,7 @@ All left active for Stage triage; owner Stage.
 
 - Stash `37CE0C32` (`DEFERRED SCOPE EXPANSION`): stale `bunx backlog-md` in `schemas/backlog-tool-registry.schema.json` and the workspace-discovery skill probe.
 - Stash `BFB71C49` (`DEFERRED SCOPE EXPANSION`, needs deliberation): harden the parity guard (validate override values, fail on installed-only operations and features).
+- Stash `AE9B9055` (`DEFERRED SCOPE EXPANSION`): cascade-close evidence records no engine-version probe fields (Copilot PR #18 finding).
 - Stash `A0CB7681` (`DEFERRED SCOPE EXPANSION`): the CI paths-filter excludes `.gsd/**`, so registry-only PRs skip the parity test.
 
 ## Compaction (P-020)
