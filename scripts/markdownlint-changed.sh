@@ -23,10 +23,10 @@ base="$(git merge-base "$BASE_REF" HEAD 2>/dev/null)" || {
   exit 1
 }
 
-changed="$(git diff --name-only --diff-filter=ACMR "$base" HEAD -- '*.md' ':(exclude).backlogit')"
+mapfile -d '' files < <(git diff --name-only -z --diff-filter=ACMR "$base" HEAD -- '*.md' ':(exclude).backlogit')
 
 if [ "${1:-}" = "--list" ]; then
-  [ -n "$changed" ] && printf '%s\n' "$changed"
+  [ "${#files[@]}" -gt 0 ] && printf '%s\n' "${files[@]}"
   exit 0
 fi
 
@@ -38,9 +38,8 @@ if ! command -v markdownlint >/dev/null 2>&1; then
 fi
 
 rc=0
-if [ -n "$changed" ]; then
+if [ "${#files[@]}" -gt 0 ]; then
   echo "[Docs] markdownlint (changed vs $BASE_REF)"
-  mapfile -t files <<<"$changed"
   markdownlint --config "$MARKDOWNLINT_CONFIG" -- "${files[@]}" || rc=1
 fi
 

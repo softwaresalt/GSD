@@ -19,7 +19,8 @@ if ($LASTEXITCODE -ne 0 -or -not $base) {
     exit 1
 }
 
-$changed = @(& git diff --name-only --diff-filter=ACMR $base HEAD -- '*.md' ':(exclude).backlogit')
+$changedRaw = (& git diff --name-only -z --diff-filter=ACMR $base HEAD -- '*.md' ':(exclude).backlogit') -join ''
+$changed = @($changedRaw -split "`0" | Where-Object { $_ })
 
 if ($List) {
     $changed

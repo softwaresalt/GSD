@@ -39,6 +39,7 @@ func leadingSpaces(s string) int {
 func findSpaceHashTruncations(lines []string) []string {
 	var flagged []string
 	blockIndent := -1
+	plainIndent := -1
 	for _, line := range lines {
 		if blockIndent >= 0 {
 			if strings.TrimSpace(line) == "" || leadingSpaces(line) > blockIndent {
@@ -58,9 +59,17 @@ func findSpaceHashTruncations(lines []string) []string {
 		} else if strings.HasPrefix(trimmed, "- ") {
 			value = strings.TrimSpace(trimmed[2:])
 			indent = leadingSpaces(line)
+		} else if plainIndent >= 0 && leadingSpaces(line) > plainIndent {
+			// Continuation of a multi-line plain scalar: YAML truncates it at " #" too.
+			if strings.Contains(trimmed, " #") || strings.Contains(trimmed, "\t#") {
+				flagged = append(flagged, line)
+			}
+			continue
 		} else {
+			plainIndent = -1
 			continue
 		}
+		plainIndent = -1
 		if value == "" {
 			continue
 		}
@@ -73,6 +82,7 @@ func findSpaceHashTruncations(lines []string) []string {
 		case '#':
 			continue
 		}
+		plainIndent = indent
 		if strings.Contains(value, " #") || strings.Contains(value, "\t#") {
 			flagged = append(flagged, line)
 		}
@@ -96,6 +106,8 @@ func TestFindSpaceHashTruncations(t *testing.T) {
 		{"comment only", []string{"# a # comment", "  # indented # comment", "key: value"}, 0},
 		{"block ends then flagged", []string{"d: |", "  a # b", "x: y #z"}, 1},
 		{"flow list", []string{"tags: [a, b # c]"}, 0},
+		{"plain continuation truncated", []string{"title: Fix", "  issue #12 now"}, 1},
+		{"plain continuation clean", []string{"title: Fix", "  issue now", "next: ok #c"}, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

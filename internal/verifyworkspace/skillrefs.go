@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/softwaresalt/GSD/internal/bundle"
 )
 
 var (
@@ -64,12 +66,15 @@ func installedSkillSet(dir string) (map[string]bool, error) {
 	return set, nil
 }
 
-func findTemplateSkill(name string, roots []string) string {
-	for _, r := range roots {
-		p := filepath.Join(r, "templates", "skills", name, "SKILL.md.tmpl")
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return filepath.ToSlash(filepath.Join("templates", "skills", name, "SKILL.md.tmpl"))
-		}
+func findTemplateSkill(name string, home *bundle.Bundle, workspacePath string) string {
+	rel := "templates/skills/" + name + "/SKILL.md.tmpl"
+	// The gsd home may be a directory or a two-file zip bundle (gsd-assets.zip).
+	if home != nil && home.Exists(rel) {
+		return rel
+	}
+	p := filepath.Join(workspacePath, filepath.FromSlash(rel))
+	if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+		return rel
 	}
 	return ""
 }
@@ -99,9 +104,15 @@ func CheckAgentSkillReferences(workspacePath, gsdHome string) SkillRefReport {
 		if err != nil {
 			return err
 		}
-		if !d.IsDir() && strings.HasSuffix(path, ".agent.md") {
-			agentFiles = append(agentFiles, path)
+		if d.IsDir() || !strings.HasSuffix(path, ".agent.md") {
+			return nil
 		}
+		if !d.Type().IsRegular() {
+			// Symlinks, FIFOs and devices are rejected (fail closed): never followed out of the workspace.
+			rep.Failures = append(rep.Failures, fmt.Sprintf("rejected non-regular agent file %s (symlink or special file)", filepath.ToSlash(path)))
+			return nil
+		}
+		agentFiles = append(agentFiles, path)
 		return nil
 	})
 	if walkErr != nil {
@@ -114,7 +125,13 @@ func CheckAgentSkillReferences(workspacePath, gsdHome string) SkillRefReport {
 	}
 	sort.Strings(agentFiles)
 
-	roots := []string{gsdHome, workspacePath}
+	var homeBundle *bundle.Bundle
+	if gsdHome != "" {
+		if b, bErr := bundle.Open(gsdHome); bErr == nil {
+			homeBundle = b
+			defer func() { _ = homeBundle.Close() }()
+		}
+	}
 	for _, path := range agentFiles {
 		f, err := os.Open(path)
 		if err != nil {
@@ -148,7 +165,7 @@ func CheckAgentSkillReferences(workspacePath, gsdHome string) SkillRefReport {
 				case installed[name]:
 					ref.Status = SkillRefInstalled
 				default:
-					if tp := findTemplateSkill(name, roots); tp != "" {
+					if tp := findTemplateSkill(name, homeBundle, workspacePath); tp != "" {
 						ref.Status = SkillRefKnownTemplate
 						ref.TemplatePath = tp
 					} else {

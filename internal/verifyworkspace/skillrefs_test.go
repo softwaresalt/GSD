@@ -146,6 +146,21 @@ func TestSkillRefsLiveWorkspaceHasNoDangling(t *testing.T) {
 	}
 }
 
+func TestSkillRefsSymlinkAgentRejected(t *testing.T) {
+	ws := skillRefWorkspace(t)
+	writeAgent(t, ws, "Invoke the `placeholder` skill.\n")
+	target := filepath.Join(t.TempDir(), "outside.md")
+	mustWrite(t, target, "Invoke the `placeholder` skill.\n")
+	if err := os.Symlink(target, filepath.Join(ws, ".github", "agents", "link.agent.md")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	root, _ := filepath.Abs(repoRootRel)
+	rep := CheckAgentSkillReferences(ws, root)
+	if len(rep.Failures) == 0 || !strings.Contains(strings.Join(rep.Failures, "\n"), "non-regular") {
+		t.Fatalf("symlinked agent must be rejected, failures=%v", rep.Failures)
+	}
+}
+
 func TestSkillRefsMissingAgentsDirFailsClosed(t *testing.T) {
 	ws := skillRefWorkspace(t)
 	root, _ := filepath.Abs(repoRootRel)

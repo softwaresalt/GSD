@@ -56,7 +56,7 @@ func TestSharedScopeEquivalence(t *testing.T) {
 		t.Fatalf("config path differs: sh=%s ps1=%s", shCfg, psCfg)
 	}
 
-	selector := "git diff --name-only --diff-filter=ACMR"
+	selector := "git diff --name-only -z --diff-filter=ACMR"
 	for _, rel := range []string{sh, ps} {
 		body := read(t, rel)
 		if !strings.Contains(body, selector) || !strings.Contains(body, "git merge-base") || !strings.Contains(body, "'*.md'") {
