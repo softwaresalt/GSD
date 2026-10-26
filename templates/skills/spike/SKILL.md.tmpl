@@ -249,12 +249,14 @@ When the `backlogit` capability pack is installed and `create_task` is available
 6. If `linked_parent_work_item` was provided, set `parent_id` to link the spike to its
   feature or chore
 
+{{#TOOL_SCOPE backlog-md}}
 When `backlog-md` is the installed backlog tool:
 
 * If promoting to queue, create a spike item using `{{OP_CREATE_MCP}}` with
   `{{FIELD_TITLE}}` from the goal question (shortened to 5-10 words),
   `{{FIELD_DESCRIPTION}}` linking to the findings artifact path,
   `{{FIELD_STATUS}}: "{{STATUS_DONE}}"`, and `{{FIELD_LABELS}}: ["spike"]`.
+{{/TOOL_SCOPE}}
 
 When no backlog tool is available:
 

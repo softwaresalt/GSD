@@ -827,16 +827,9 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 	}
 	setDef("FEATURE_SHIPMENTS", featShip)
 
-	opsMap, _ := registry["operations"].(map[string]any)
-	for opName, varName := range operationVariables {
-		opEntry, _ := opsMap[opName].(map[string]any)
-		setDef(varName, strOr(opEntry["mcp_tool"], ""))
+	for k, v := range registryScopedVariables(registry) {
+		setDef(k, v)
 	}
-	for opName, varName := range cliOperationVariables {
-		opEntry, _ := opsMap[opName].(map[string]any)
-		setDef(varName, strOr(opEntry["cli_command"], ""))
-	}
-	setDef("EXTENDED_OPERATIONS_TABLE", buildExtendedOperationsTable(opsMap))
 
 	browserCfg, _ := config["browser"].(map[string]any)
 	setDef("BROWSER_CLI", strOr(browserCfg["cli"], "agent-browser"))
@@ -849,27 +842,6 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 	}
 	setDef("EXPERIMENT_BRANCH_PREFIX", branchPfx)
 	setDef("EXPERIMENT_RESULTS_DIR", strOr(expCfg["results_dir"], "docs/experiments"))
-
-	statusVals, _ := registry["status_values"].(map[string]any)
-	for varName, aliases := range statusVariables {
-		for _, alias := range aliases {
-			if statusVals != nil && statusVals[alias] != nil {
-				setDef(varName, fmt.Sprintf("%v", statusVals[alias]))
-				break
-			}
-		}
-		setDef(varName, "")
-	}
-	fieldMap, _ := registry["field_mapping"].(map[string]any)
-	for varName, aliases := range fieldVariables {
-		for _, alias := range aliases {
-			if fieldMap != nil && fieldMap[alias] != nil {
-				setDef(varName, fmt.Sprintf("%v", fieldMap[alias]))
-				break
-			}
-		}
-		setDef(varName, "")
-	}
 
 	return vars
 }
@@ -1641,8 +1613,10 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	}
 
 	var homeBundle *bundle.Bundle
+	var toolCtx *ToolScopeContext
 	if b, bErr := bundle.Open(homeAbs); bErr == nil {
 		homeBundle = b
+		toolCtx = LoadToolScopeContext(homeBundle)
 		defer func() { _ = homeBundle.Close() }()
 	}
 
@@ -1781,7 +1755,17 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 			var renderMode string
 			if strings.HasSuffix(srcPath, ".tmpl") || mode == "template" {
 				artVars := composeArtifactVariables(variables, mrBlock, relPath, configAuthoritative, overridesMap)
-				_ = os.WriteFile(stagePath, []byte(renderTemplate(srcContent, artVars)), 0o644)
+				outText, renderErr := RenderTemplateWithToolScopes(srcPath, srcContent, artVars, toolCtx)
+				if renderErr != nil {
+					blockers = append(blockers, map[string]any{
+						"kind":     "render-error",
+						"path":     srcPath,
+						"artifact": relPath,
+						"message":  renderErr.Error(),
+					})
+					continue
+				}
+				_ = os.WriteFile(stagePath, []byte(outText), 0o644)
 				renderMode = "rendered"
 			} else {
 				_ = os.WriteFile(stagePath, srcBytes, 0o644)

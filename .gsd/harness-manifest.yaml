@@ -473,7 +473,7 @@ artifacts:
   - path: ".github/skills/brainstorm/SKILL.md"
     primitive: 4
     template: "skills/brainstorm/SKILL.md.tmpl"
-    checksum: "328dedf5140866f6ceab3917091faabc75ea4f6759e7c74af3e9e59c13123228"
+    checksum: "6d43e74afdc8bf6c71ac3df55753b40193672f9da7d26a0f627deb631757fb02"
     note: "installed 212.002-T (core harness consolidation U2): rendered from the core template; LF-only SHA-256 over raw file bytes"
   - path: ".github/skills/browser-automation/SKILL.md"
     primitive: 10

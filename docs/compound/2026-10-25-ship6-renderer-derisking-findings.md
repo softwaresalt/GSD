@@ -69,7 +69,7 @@ tool enum in the schemas. Measured values:
 
 | Schema | Property | Enum values |
 |---|---|---|
-| `schemas/workspace-profile.schema.json` | `backlog.tool_name` | `backlogit`, `backlog-md`, `manual`, `null` |
+| `schemas/workspace-profile.schema.json` | `backlog_tool.tool_name` | `backlogit`, `backlog-md`, `manual`, `null` |
 | `schemas/harness-config.schema.json` | `backlog.tool` | `backlogit`, `backlog-md`, `manual` |
 
 The schemas agree on the three names. They differ only in that
