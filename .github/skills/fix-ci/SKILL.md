@@ -11,7 +11,11 @@ Detect CI failures and code review comments on the current branch's PR, reproduc
 
 * Git repository with a remote tracked branch and an open PR
 * Access to CI pipeline status via `gh` CLI or equivalent tool
-* Local tools required by this skill must be available in PATH, including the configured quality gates `markdownlint "**/*.md"`–`# no fourth quality gate configured`; if formatting fixes are applied during remediation, `gofmt -w cmd internal` must also be available
+* Local tools required by this skill must be available in PATH
+* The configured quality gate `markdownlint "**/*.md"` must be runnable
+* The configured quality gate `go test ./...` must be runnable
+* The configured quality gate `bash scripts/ci-topology-check.sh` must be runnable
+* If formatting fixes are applied during remediation, `gofmt -w cmd internal` must also be available
 * Backlog tool configured when defect logging is enabled (circuit breaker halt path)
 
 ## Quick Start
@@ -302,7 +306,6 @@ Run the full quality gate sequence:
 markdownlint "**/*.md"
 go test ./...
 bash scripts/ci-topology-check.sh
-# no fourth quality gate configured
 ```
 
 All gates must pass before pushing.

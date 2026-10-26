@@ -980,7 +980,7 @@ func renderTemplate(source string, variables map[string]string) string {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	rendered := source
+	rendered := omitUnconfiguredGateLines(source, variables)
 	for _, k := range keys {
 		rendered = strings.ReplaceAll(rendered, "{{"+k+"}}", variables[k])
 	}

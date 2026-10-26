@@ -223,7 +223,7 @@ artifacts:
   - path: ".github/skills/fix-ci/SKILL.md"
     primitive: 4
     template: "skills/fix-ci/SKILL.md.tmpl"
-    checksum: "89be46c92f01d4df43f93e6e75d07250bed7b874f382749b301567d7fb77b396"
+    checksum: "2744b5f83bb95a6746ceb7efa078363170d78caabeca8f1fee6f149dfac7c3ec"
     note: "installed by scoped merge-install (stash 8AC574F1) closing a pre-existing install gap: this skill is invoked by the installed pipeline agents but had never been rendered into this dogfood workspace, so every invocation was a dangling reference; quality-gate variables resolved from this repository's real CI job set in .github/workflows/ci.yml rather than the stale/empty profile fields: LINT_COMMAND=markdownlint \"**/*.md\", TEST_COMMAND=PYTHONPATH=src python -m unittest discover -s tests, QUALITY_GATE_3=bash scripts/ci-topology-check.sh; no formatter is configured so FORMAT_CHECK/FORMAT_FIX resolve to the '# no ... configured' form already used by the installed github-pr-automation.instructions.md; written LF-only and checksum computed with S    HA-256 over the raw LF file bytes; checksum refreshed 199-S/193.003-T (skill name: frontmatter key); checksum refreshed 216-S/209.015-T (agent-intercom removal: Required Protocol intercom paragraph replaced by the native-approval sentence and the Intercom Events table replaced by a Session-Output Reports section; template and mirror changed atomically)"
   - path: ".github/skills/harvest/SKILL.md"
     primitive: 4
