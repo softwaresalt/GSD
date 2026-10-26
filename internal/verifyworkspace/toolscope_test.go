@@ -10,12 +10,7 @@ import (
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
-)
-
-const (
-	registriesDir      = "templates/backlog/registries"
-	workspaceProfileSc = "schemas/workspace-profile.schema.json"
-	harnessConfigSc    = "schemas/harness-config.schema.json"
+	"gopkg.in/yaml.v3"
 )
 
 // memFS is an in-memory SourceFS used to build fixtures (including synthetic
@@ -51,11 +46,11 @@ func realFS(t *testing.T) memFS {
 	}
 	t.Cleanup(func() { _ = b.Close() })
 	fs := memFS{}
-	names, err := b.List(registriesDir)
+	names, err := b.List(registriesPath)
 	if err != nil {
 		t.Fatalf("list registries: %v", err)
 	}
-	for _, n := range append(names, workspaceProfileSc, harnessConfigSc) {
+	for _, n := range append(names, workspaceProfileSch, harnessConfigSch) {
 		raw, err := b.ReadFile(n)
 		if err != nil {
 			t.Fatalf("read %s: %v", n, err)
@@ -104,12 +99,8 @@ func blockSrc(tool, body string) string {
 
 func registryCreateOp(t *testing.T, fs memFS, file string) string {
 	t.Helper()
-	tmp := filepath.Join(t.TempDir(), "r.yaml")
-	if err := os.WriteFile(tmp, []byte(fs[file]), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	m, err := loadYAMLFile(tmp)
-	if err != nil {
+	var m map[string]any
+	if err := yaml.Unmarshal([]byte(fs[file]), &m); err != nil {
 		t.Fatalf("parse %s: %v", file, err)
 	}
 	ops, _ := m["operations"].(map[string]any)
@@ -124,7 +115,7 @@ func TestToolScopeBlockResolvesAgainstDeclaredTool(t *testing.T) {
 	if ctx.Err != nil {
 		t.Fatalf("156.002-T:declared-tool: context error: %v", ctx.Err)
 	}
-	want := registryCreateOp(t, fs, registriesDir+"/backlog-md.registry.yaml")
+	want := registryCreateOp(t, fs, registriesPath+"/backlog-md.registry.yaml")
 	got, err := RenderTemplateWithToolScopes("x.tmpl", blockSrc("backlog-md", "use `{{OP_CREATE_MCP}}`"), activeVars(nil), ctx)
 	if err != nil {
 		t.Fatalf("156.002-T:declared-tool: %v", err)
@@ -153,7 +144,7 @@ func TestToolScopeFailsClosedOnUnboundOrUnknownTool(t *testing.T) {
 	}
 	_, err = RenderTemplateWithToolScopes("b.tmpl", blockSrc("no-such-tool", "x"), activeVars(nil), ctx)
 	if err == nil || !strings.Contains(err.Error(), "b.tmpl") || !strings.Contains(err.Error(), "no-such-tool") ||
-		!strings.Contains(err.Error(), registriesDir) || !strings.Contains(err.Error(), "schema") {
+		!strings.Contains(err.Error(), registriesPath) || !strings.Contains(err.Error(), "schema") {
 		t.Fatalf("156.002-T:H1-unknown: want error naming file, tool and both sources, got %v", err)
 	}
 }
@@ -181,7 +172,7 @@ func TestToolScopeNoRegistrySentinel(t *testing.T) {
 // H6a: a synthetic registry with a NEW tool_name resolves with no code edit.
 func TestToolScopeDerivesAcceptedSetFromRegistries(t *testing.T) {
 	fs := realFS(t)
-	fs[registriesDir+"/synthetic.registry.yaml"] = syntheticRegistry("synthetic-tool", "SYN_CREATE", "  shipments: true")
+	fs[registriesPath+"/synthetic.registry.yaml"] = syntheticRegistry("synthetic-tool", "SYN_CREATE", "  shipments: true")
 	ctx := LoadToolScopeContext(fs)
 	if ctx.Err != nil {
 		t.Fatalf("156.002-T:H6a: context error: %v", ctx.Err)
@@ -196,11 +187,11 @@ func TestToolScopeDerivesAcceptedSetFromRegistries(t *testing.T) {
 // fails closed, naming the value and both sources.
 func TestToolScopeSchemaEnumDivergenceFailsClosed(t *testing.T) {
 	fs := realFS(t)
-	fs[harnessConfigSc] = strings.Replace(fs[harnessConfigSc], `"manual"`, `"manual",
+	fs[harnessConfigSch] = strings.Replace(fs[harnessConfigSch], `"manual"`, `"manual",
             "rogue-tool"`, 1)
 	ctx := LoadToolScopeContext(fs)
 	if ctx.Err == nil || !strings.Contains(ctx.Err.Error(), "rogue-tool") ||
-		!strings.Contains(ctx.Err.Error(), registriesDir) || !strings.Contains(ctx.Err.Error(), "schema") {
+		!strings.Contains(ctx.Err.Error(), registriesPath) || !strings.Contains(ctx.Err.Error(), "schema") {
 		t.Fatalf("156.002-T:H6a-divergence: got %v", ctx.Err)
 	}
 	if _, err := RenderTemplateWithToolScopes("d.tmpl", blockSrc("backlog-md", "x"), activeVars(nil), ctx); err == nil {
@@ -212,7 +203,7 @@ func TestToolScopeSchemaEnumDivergenceFailsClosed(t *testing.T) {
 func TestToolScopeIgnoresFeatureFlags(t *testing.T) {
 	render := func(features string) string {
 		fs := realFS(t)
-		fs[registriesDir+"/synthetic.registry.yaml"] = syntheticRegistry("synthetic-tool", "SYN_CREATE", features)
+		fs[registriesPath+"/synthetic.registry.yaml"] = syntheticRegistry("synthetic-tool", "SYN_CREATE", features)
 		ctx := LoadToolScopeContext(fs)
 		got, err := RenderTemplateWithToolScopes("f.tmpl", blockSrc("synthetic-tool", "{{OP_CREATE_MCP}}"), activeVars(nil), ctx)
 		if err != nil {
@@ -244,6 +235,26 @@ func TestToolScopeFailsClosedOnNestingAndMalformedMarkers(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "n.tmpl") || !strings.Contains(err.Error(), "line") {
 			t.Errorf("156.002-T:H6c-%s: want a named error with a line, got %v", name, err)
 		}
+	}
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// A token the tool's registry leaves empty must fail closed inside a block.
+func TestToolScopeFailsClosedOnEmptyRegistryValue(t *testing.T) {
+	fs := realFS(t)
+	fs[registriesPath+"/synthetic.registry.yaml"] = syntheticRegistry("synthetic-tool", "SYN_CREATE", "  shipments: true")
+	ctx := LoadToolScopeContext(fs)
+	_, err := RenderTemplateWithToolScopes("e.tmpl", blockSrc("synthetic-tool", "{{FIELD_TITLE}}"), activeVars(map[string]string{"FIELD_TITLE": "ACTIVE_TITLE"}), ctx)
+	if err == nil || !strings.Contains(err.Error(), "e.tmpl") || !strings.Contains(err.Error(), "FIELD_TITLE") {
+		t.Fatalf("156.002-T:empty-value: want a named error, got %v", err)
 	}
 }
 
@@ -327,10 +338,10 @@ func TestToolScopeWholeCorpusParity(t *testing.T) {
 			t.Errorf("156.002-T:H3: %s: %v", rel, err)
 			continue
 		}
-		want := renderTemplate(src, vars)
-		if !strings.Contains(src, omitMarker) {
-			want = legacyRender(src, vars)
-		}
+		// Independent reference: plain sorted substitution. A template that opts
+		// into line omission is compared with every gate configured, where the
+		// only difference allowed is the removed marker prefix.
+		want := legacyRender(strings.ReplaceAll(src, omitMarker, ""), vars)
 		if got != want {
 			t.Errorf("156.002-T:H3: %s is not byte-identical to the reference render", rel)
 		}
@@ -355,7 +366,7 @@ func TestToolScopedTemplatesRenderForEveryBinding(t *testing.T) {
 			t.Fatalf("read %s: %v", rel, err)
 		}
 		src := strings.ReplaceAll(string(raw), "\r\n", "\n")
-		for _, tool := range []string{"backlogit", "backlog-md"} {
+		for _, tool := range sortedKeys(ctx.Vars) {
 			vars := varsFor(src)
 			vars["BACKLOG_TOOL_NAME"] = tool
 			for k, v := range ctx.Vars[tool] {

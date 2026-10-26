@@ -182,7 +182,7 @@ func LoadToolScopeContext(src SourceFS) *ToolScopeContext {
 	}
 	m := noRegistryRe.FindStringSubmatch(wpDesc)
 	if m == nil {
-		ctx.Err = fmt.Errorf("%s: backlog tool enum description declares no no-registry sentinel", workspaceProfileSch)
+		ctx.Err = fmt.Errorf("%s: backlog tool enum description declares no no-registry sentinel (expected the sentence \"When '<name>', no registry is expected\")", workspaceProfileSch)
 		return ctx
 	}
 	sentinel := m[1]
@@ -307,6 +307,11 @@ func RenderTemplateWithToolScopes(file, source string, variables map[string]stri
 				vars[k] = v
 			}
 			vars["BACKLOG_TOOL_NAME"] = s.tool
+		}
+		for _, m := range placeholderNameRe.FindAllStringSubmatch(body, -1) {
+			if ctx.ScopedKeys[m[1]] && vars[m[1]] == "" {
+				return "", fmt.Errorf("%s: line %d: tool-scoped block for %q uses {{%s}} but that tool's registry defines no value for it", file, s.start, s.tool, m[1])
+			}
 		}
 		out := renderTemplate(body, vars)
 		if left := placeholderTokenRe.FindAllString(out, -1); len(left) != 0 {

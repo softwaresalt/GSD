@@ -123,7 +123,8 @@ comment lifecycle.
 
 Run the failing CI steps locally in order:
 
-1. `gofmt -l cmd internal` → if fails, run `gofmt -w cmd internal`
+1. `gofmt -l cmd internal` → if fails, fix the formatting violations
+   * Auto-fix after `gofmt -l cmd internal` fails: `gofmt -w cmd internal`
 2. `markdownlint "**/*.md"` → fix violations
 3. `go test ./...` → fix failing tests
 

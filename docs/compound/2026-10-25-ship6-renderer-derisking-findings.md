@@ -10,7 +10,11 @@ tags: [ship-6, renderer, tool-scoped-branches, h5, h6a]
 
 Task 156.003-T (SHIP-6 plan H5 de-risking prerequisite). This task records four
 measured findings and makes no production edit. Task 156.002-T consumes all four.
-Measured at repository HEAD `77748cc` on 2026-10-25.
+Measured at repository HEAD `77748cc` on 2026-10-25. This is a dated snapshot of
+the pre-SHIP-6 renderer: Deliverable 1 and the baseline digests describe that
+HEAD and are superseded by
+`2026-10-25-template-tool-scope-and-gate-omission-authoring.md` for current
+behavior (the brainstorm and fix-ci digests below changed by design in SHIP-6).
 
 ## Deliverable 1: current substitution mechanism
 
@@ -47,7 +51,7 @@ phrasing (the only phrasing in use):
 | `templates/skills/spike/SKILL.md.tmpl` | 252 | `backlog-md` |
 | `templates/skills/deliberate/SKILL.md.tmpl` | 202 | `backlog-md` |
 
-Five templates, 10 branch occurrences. This is the corpus the H3 parity test must
+Five templates, 9 branch occurrences. This is the corpus the H3 parity test must
 enumerate. `templates/skills/runtime-verification/SKILL.md.tmpl:39` matches only
 the word "manual" in unrelated prose and is not a tool-scoped branch.
 

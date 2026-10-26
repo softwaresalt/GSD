@@ -4,6 +4,19 @@
 
 ### Changed
 
+- **Template variable-resolution correctness (164-S / 156-F, SHIP-6):** the renderer gains two opt-in
+  template constructs and no template output changes unless a template uses one. `{{OMIT_IF_UNCONFIGURED}}`
+  drops a whole line whose quality-gate variable is unconfigured (so sentinel strings such as
+  `# no fourth quality gate configured` no longer reach rendered prose; applied to `fix-ci`).
+  `{{#TOOL_SCOPE <tool>}}...{{/TOOL_SCOPE}}` binds the generic `{{OP_*}}`/`{{STATUS_*}}`/`{{FIELD_*}}`
+  tokens inside a block to the block's declared backlog tool instead of the active tool (applied to the
+  `backlog-md` branches of `brainstorm`, `deliberate`, `spike`, `_stage` and `_ship`; the `brainstorm`
+  branch now renders `To Do`). The accepted tool names are derived at check time from
+  `templates/backlog/registries/*.registry.yaml` plus the schema-declared no-registry sentinel. An
+  unbound, unknown, nested or malformed block makes `gsd verify-workspace` (and `gsd install`) report a
+  new `render-error` blocker (fields `kind`, `path`, `artifact`, `message`) naming the file and line.
+  See `docs/compound/2026-10-25-template-tool-scope-and-gate-omission-authoring.md`.
+
 - **Core harness consolidation and external-only capability packs (219-S / 212-F, 044-DL):** capability
   packs are now strictly the external-tool integrations `agent-engram`, `backlogit`, and `graphtor-docs`.
   `browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, and

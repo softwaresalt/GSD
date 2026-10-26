@@ -17,13 +17,18 @@ const omitMarker = "{{OMIT_IF_UNCONFIGURED}}"
 var (
 	placeholderNameRe = regexp.MustCompile(`\{\{([A-Z0-9_]+)\}\}`)
 	orderedItemRe     = regexp.MustCompile(`^(\s*)(\d+)\. `)
+	// gateNameRe names the variables whose absence means "no gate configured".
+	// An absent variable outside this shape is an authoring error and is left in
+	// place so the unresolved-placeholder scan reports it, never silently dropped.
+	gateNameRe = regexp.MustCompile(`^(QUALITY_GATE_[0-9]+|[A-Z0-9]+(_[A-Z0-9]+)*_COMMAND)$`)
 )
 
-// isUnconfiguredValue reports whether a variable value means "no gate is
-// configured": absent, blank, or a sentinel comment such as "# no gate".
-func isUnconfiguredValue(v string, present bool) bool {
+// isUnconfiguredValue reports whether a variable means "no gate is configured":
+// a gate-shaped name that is absent, or a value that is blank or a sentinel
+// comment such as "# no gate".
+func isUnconfiguredValue(name, v string, present bool) bool {
 	if !present {
-		return true
+		return gateNameRe.MatchString(name)
 	}
 	t := strings.TrimSpace(v)
 	return t == "" || strings.HasPrefix(t, "#")
@@ -45,7 +50,7 @@ func omitUnconfiguredGateLines(source string, variables map[string]string) strin
 		lines[i] = body
 		for _, m := range placeholderNameRe.FindAllStringSubmatch(body, -1) {
 			v, ok := variables[m[1]]
-			if isUnconfiguredValue(v, ok) {
+			if isUnconfiguredValue(m[1], v, ok) {
 				drop[i] = true
 				break
 			}
@@ -73,7 +78,9 @@ func renumberAfterOmission(lines []string, drop []bool) string {
 		anyDrop := false
 		for j < len(lines) {
 			mj := orderedItemRe.FindStringSubmatch(lines[j])
-			if mj == nil || mj[1] != indent {
+			isItem := mj != nil && mj[1] == indent
+			isDeeper := mj == nil && strings.TrimSpace(lines[j]) != "" && strings.HasPrefix(lines[j], indent+" ")
+			if !isItem && !isDeeper {
 				break
 			}
 			if drop[j] {
@@ -86,7 +93,8 @@ func renumberAfterOmission(lines []string, drop []bool) string {
 			if drop[k] {
 				continue
 			}
-			if !anyDrop {
+			mk := orderedItemRe.FindStringSubmatch(lines[k])
+			if !anyDrop || mk == nil || mk[1] != indent {
 				out = append(out, lines[k])
 				continue
 			}

@@ -34,7 +34,7 @@ func TestOmitUnconfiguredGateSentinelLineDropped(t *testing.T) {
 
 // Empty and absent values are equally unconfigured.
 func TestOmitUnconfiguredGateEmptyAndAbsentDropped(t *testing.T) {
-	src := omitMarker + "* run `{{FORMAT_FIX_COMMAND}}`\n" + omitMarker + "* run `{{NOT_DEFINED_ANYWHERE}}`\nkept\n"
+	src := omitMarker + "* run `{{FORMAT_FIX_COMMAND}}`\n" + omitMarker + "* run `{{QUALITY_GATE_9}}`\nkept\n"
 	got := renderTemplate(src, gateVars())
 	if got != "kept\n" {
 		t.Fatalf("156.001-T:empty-absent-dropped: got %q", got)
@@ -66,6 +66,26 @@ func TestOmitUnconfiguredGateUnmarkedLineUntouched(t *testing.T) {
 	got := renderTemplate(src, gateVars())
 	if got != "run `` now\n1. x\n3. y\n" {
 		t.Fatalf("156.001-T:unmarked-untouched: got %q", got)
+	}
+}
+
+// An absent variable outside the gate-name shape is an authoring error: the line
+// is kept so the unresolved-placeholder scan reports it.
+func TestOmitUnconfiguredGateAbsentNonGateTokenKept(t *testing.T) {
+	src := omitMarker + "* uses `{{TYPO_NOT_A_GATE}}`\n"
+	got := renderTemplate(src, gateVars())
+	if got != "* uses `{{TYPO_NOT_A_GATE}}`\n" {
+		t.Fatalf("156.001-T:absent-non-gate: got %q", got)
+	}
+}
+
+// A dropped item's own sub-bullet may be dropped too; later items renumber.
+func TestOmitUnconfiguredGateRenumbersAcrossSubBullets(t *testing.T) {
+	src := omitMarker + "1. `{{FORMAT_CHECK_COMMAND}}`\n" + omitMarker + "   * fix `{{FORMAT_FIX_COMMAND}}`\n" + "2. `{{LINT_COMMAND}}`\n" + "3. `{{TEST_COMMAND}}`\n"
+	got := renderTemplate(src, gateVars())
+	want := "1. `markdownlint \"**/*.md\"`\n2. `go test ./...`\n"
+	if got != want {
+		t.Fatalf("156.001-T:renumber-sub-bullets: got %q want %q", got, want)
 	}
 }
 
@@ -121,8 +141,8 @@ func assertStructurallySound(t *testing.T, label, rendered string) {
 	}
 }
 
-// fixCISentinelVars returns variables for the fix-ci template in which every
-// gate is unconfigured through a different route (sentinel, empty, absent).
+// fixCIVariants returns variables for the fix-ci template in which gates are
+// unconfigured through different routes (sentinel, empty, absent).
 func fixCIVariants() map[string]map[string]string {
 	all := gateVars()
 	none := map[string]string{

@@ -124,7 +124,8 @@ comment lifecycle.
 
 Run the failing CI steps locally in order:
 
-{{OMIT_IF_UNCONFIGURED}}1. `{{FORMAT_CHECK_COMMAND}}` → if fails, run `{{FORMAT_FIX_COMMAND}}`
+{{OMIT_IF_UNCONFIGURED}}1. `{{FORMAT_CHECK_COMMAND}}` → if fails, fix the formatting violations
+{{OMIT_IF_UNCONFIGURED}}   * Auto-fix after `{{FORMAT_CHECK_COMMAND}}` fails: `{{FORMAT_FIX_COMMAND}}`
 {{OMIT_IF_UNCONFIGURED}}2. `{{LINT_COMMAND}}` → fix violations
 {{OMIT_IF_UNCONFIGURED}}3. `{{TEST_COMMAND}}` → fix failing tests
 
