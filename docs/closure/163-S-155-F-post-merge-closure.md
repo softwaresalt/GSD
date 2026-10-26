@@ -22,7 +22,9 @@ SHIP-5 fail-closed harness verification gates.
 - Post-mode reconcile: not run as a separate report; the cascade command's postcondition gate (`pass`) and the evidence
   record are the closure verification (same as 218-S). Archive presence verified: `.backlogit/archive/` holds the
   shipment and all 8 members, with no archive deletions.
-- Pre-mode reconcile report: `.backlogit/reconcile/163-S-pre-20261026T005500Z.md` (`PROCEED`, no orphans).
+- Pre-mode reconcile report: `.backlogit/reconcile/163-S-pre-20261026T005500Z.md` (`PROCEED`, no orphans). It was
+  written before the mutating cascade-close (its `timestamp` is approximate; the filename timestamp is nominal and
+  later than the close) and records the live pre-close state.
 - Linked-deliberation disposition: none (`linked_deliberation_ids` empty, empty deliberation plan).
 - Copilot review: 3 rounds on PR #10 (7 + 2 + 3 findings, all fixed, replied and resolved); P-018 gate `PASS` before merge.
 - Operator ruling honoured: pack attribution dropped (155.002-T uses `INSTALLED` / `KNOWN_TEMPLATE` / `DANGLING`);
