@@ -20,22 +20,24 @@ SHIP-7 installed backlog-registry parity restoration and drift guard.
 - Local multi-persona review (correctness, security, maintainability, architecture, constitution, template integrity, schema/CLI/docs coupling): 0 P0, 0 P1. In-scope findings were fixed; out-of-scope findings were captured as stash entries.
 - Copilot review: 2 findings. The launcher finding was fixed in `9183809` and resolved. The CI-filter finding was deferred to stash `A0CB7681` with a reply citing the entry and resolved. `gsd gate copilot-review 17` returned `PASS`.
 - Topology gate `gsd gate pipeline-topology --mode agent --shipment 165-S --phase lifecycle` passed before closure.
-- `shipment-reconcile` `mode: pre` (`expected_status: done`) ran under the shipment lock before any closure mutation and wrote `.backlogit/reconcile/165-S-pre-20261026T053900Z.md` (`reconstructed: false`): classifier `CASCADE`, qualifying feature set `[157-F]`, `PROCEED`.
-- Step 0(d) agreement check: `agreed`. The standalone `gsd shipment cascade-close --classify-only` run (exit 0, `CASCADE`, engine `VERIFIED`, evidence phase `pre_close`) agrees with the Pre-Mode report, and ran before the mutating invocation.
-- Close path `cascade`: the mutating `gsd shipment cascade-close` (`--detach`, exit 0, engine `VERIFIED`, postcondition verdict `pass`) ran `backlogit shipment ship 165-S`; `165-S` archived with `archived_status: shipped` and `157-F` archived. Tasks `157.001-T` to `157.003-T` were already archived `done`. The evidence file is tool output and is not hand-edited.
+- `shipment-reconcile` `mode: pre` (`expected_status: done`) ran under the shipment lock before any closure mutation and wrote `.backlogit/reconcile/165-S-pre-20261026T052723Z.md` (`reconstructed: false`): classifier `CASCADE`, qualifying feature set `[157-F]`, `PROCEED`.
+- Step 0(d) agreement check: `agreed`. The standalone `gsd shipment cascade-close --classify-only` run (exit 0, `CASCADE`, engine `VERIFIED`, evidence phase `pre_close`) agrees with the Pre-Mode report, and ran before the mutating invocation. The Pre-Mode report was written at 05:27:23Z, before the evidence `pre_close.captured_at` of 05:27:38Z and the mutating `backlogit shipment ship` call.
+- Close path `cascade`: the mutating `gsd shipment cascade-close` (`--detach`, exit 0, engine `VERIFIED`, postcondition verdict `pass`) ran `backlogit shipment ship 165-S`; `165-S` archived with `archived_status: shipped` and `157-F` archived (`archived_status: done`, the feature was still `active` when the ship archived it; the evidence classes it `inert_non_cascade_status`). Tasks `157.001-T` to `157.003-T` were already archived `done`. The evidence file is tool output and is not hand-edited.
 - Linked-Deliberation Disposition: `DISPOSITION_COMPLETE`, empty. The evidence record carries `pre_close.pre_classification.linked_deliberation_ids == []` and an empty dry-run `deliberation_plan`.
-- `mode: post` returned `PROCEED` (`.backlogit/reconcile/165-S-post-20261026T054800Z.md`); no archive deletions.
+- `mode: post` returned `PROCEED` (`.backlogit/reconcile/165-S-post-20261026T052814Z.md`); no archive deletions.
+- `gsd gate closure-evidence --path docs/closure/165-S-157-F-post-merge-closure.md --shipment 165-S --json` returned exit 0 (`passed: true`) with the finalized frontmatter.
 
 ## Source artifact cleanup
 
 | Source artifact | Outcome |
 | --- | --- |
-| Stash `2E67938C`, `6443A499`, `0A86267A`, `56803680` | absent from the active stash at closure (already retired); nothing to archive |
+| Stash `2E67938C`, `6443A499`, `0A86267A`, `56803680` | no active line with those ids in `.backlogit/stash.jsonl` at closure (already retired); nothing to archive |
 
 ## Decisions
 
 - The zero-delta baseline satisfied the diff and regeneration steps; the historical 23-operation and 7-feature count gate was superseded.
 - The parity guard follows the task contract literally; tightening it is a deferred follow-up.
+- The `backlog-md` launcher fix went one step beyond the task text (`mcp start`, not bare `mcp`), because Copilot showed upstream registers the server only under `mcp start`; this stays within the same contract surface (the launcher command).
 - `stash_remove` stays declared for parity. It is deprecated in favor of `stash_archive`; the template carries no machine-readable deprecation marker (documented as a finding).
 
 ## Follow-ups
@@ -52,6 +54,6 @@ All left active for Stage triage; owner Stage.
 
 ## Releasability
 
-READY. The change touches a Go test, one registry template and docs; no runtime service surfaces, so `runtime-verification` was not applicable.
+READY. The change touches a Go test, the `backlog-md` registry template (the backlogit registry template and installed registry are unchanged) and docs; no runtime service surfaces, so `runtime-verification` was not applicable.
 Monitoring: `go test ./...` runs the parity guard (except for registry-only PRs, see `A0CB7681`). Rollback: revert merge commit `12d79c7`.
 Owner: Ship/operator. Validation window: next Stage harvest. Follow-ups: see above.

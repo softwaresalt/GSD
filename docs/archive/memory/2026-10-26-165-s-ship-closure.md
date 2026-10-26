@@ -16,7 +16,7 @@ Ship executed 165-S end to end (AFK, operator-authorized). Feature PR #17 merged
 ## Decisions
 
 * 157.001-T verified a ZERO-DELTA baseline: `.gsd/backlog-registry.yaml` and the backlogit registry template are
-  byte-identical (474 lines, SHA-256 `f1fe8ea86d5da6b09e20cdddbad79f53159dd518847a3ce7516b78da7b4b41d8`, 54
+  byte-identical (474 lines on disk; the 460-line figure in the task text was a stale count, SHA-256 `f1fe8ea86d5da6b09e20cdddbad79f53159dd518847a3ce7516b78da7b4b41d8`, 54
   operations, 23 features, sizing field map in `update_task.params` and `field_mapping`). The manifest checksum
   already matched, so no regeneration or checksum refresh was needed.
 * The parity guard follows the task contract literally (installed-only paths are INFO; the four machine-local fields
