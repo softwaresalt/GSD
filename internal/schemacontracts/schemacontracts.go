@@ -21,10 +21,25 @@ var (
 	missingSchemaVersionErrorRe = regexp.MustCompile(`^(?:<root>|schema_version): 'schema_version' is a required property$`)
 )
 
+// FoldedCoreCapabilityPacks lists the former internal capability packs now folded
+// into the core harness install set; they are not capability packs any longer.
+var FoldedCoreCapabilityPacks = map[string]bool{
+	"browser-verification":  true,
+	"continuous-learning":   true,
+	"strict-safety":         true,
+	"release-observability": true,
+	"adversarial-review":    true,
+}
+
 // LegacyUnsupportedPacks lists legacy capability packs degraded to warnings.
 var LegacyUnsupportedPacks = map[string]bool{
-	"circuit-breaker": true,
-	"concurrency":     true,
+	"circuit-breaker":       true,
+	"concurrency":           true,
+	"browser-verification":  true,
+	"continuous-learning":   true,
+	"strict-safety":         true,
+	"release-observability": true,
+	"adversarial-review":    true,
 }
 
 // LegacyDriftCategories lists legacy drift_report categories degraded to warnings.
@@ -518,6 +533,23 @@ func SummarizeSchemaContract(kind, path string, data map[string]any) map[string]
 	}
 }
 
+func legacyPackWarning(kind, path, field, pack string) map[string]any {
+	contract := SchemaContracts[kind]
+	return map[string]any{
+		"kind":            fmt.Sprintf("legacy-%s-capability-pack", kind),
+		"path":            path,
+		"field":           field,
+		"legacy_value":    pack,
+		"contract":        contract.ContractName,
+		"current_version": contract.CurrentVersion,
+		"message": fmt.Sprintf(
+			"Installed %s still records legacy capability pack '%s'. verify-workspace treats this as compatibility drift instead of a hard schema failure.",
+			contract.ContractName, pack,
+		),
+		"suggested_action": "Tune the installed artifact to replace legacy capability-pack records with current pack names or overlay signals.",
+	}
+}
+
 func removedPackWarning(kind, path, field, pack string) map[string]any {
 	contract := SchemaContracts[kind]
 	return map[string]any{
@@ -554,17 +586,24 @@ func RemovedOverlayRecordWarning(path string, index int, artifact map[string]any
 	return nil
 }
 
-// RemovedPackSiteKey returns a dedupe key for a removed-capability-pack warning, or "".
+// RemovedPackSiteKey returns a dedupe key for a removed-capability-pack or
+// legacy-{manifest,config,profile}-capability-pack warning, or "".
 func RemovedPackSiteKey(warning map[string]any) string {
-	if warning == nil || warning["kind"] != RemovedPackWarningKind {
+	if warning == nil {
 		return ""
 	}
-	return fmt.Sprintf("%v|%v|%v", warning["path"], warning["field"], warning["legacy_value"])
+	kind, _ := warning["kind"].(string)
+	switch kind {
+	case RemovedPackWarningKind, "legacy-manifest-capability-pack", "legacy-config-capability-pack", "legacy-profile-capability-pack":
+		return fmt.Sprintf("%v|%v|%v", warning["path"], warning["field"], warning["legacy_value"])
+	}
+	return ""
 }
 
 type packSite struct {
-	Field string
-	Pack  string
+	Field  string
+	Pack   string
+	Folded bool
 }
 
 func removedPackSites(kind string, data map[string]any) []packSite {
@@ -587,12 +626,14 @@ func removedPackSites(kind string, data map[string]any) []packSite {
 				}
 			}
 			if s, ok := val.(string); ok {
-				if _, retired := RemovedCapabilityPacks[s]; retired {
+				_, retired := RemovedCapabilityPacks[s]
+				folded := FoldedCoreCapabilityPacks[s]
+				if retired || folded {
 					suffix := ""
 					if itemKey != "" {
 						suffix = "." + itemKey
 					}
-					sites = append(sites, packSite{Field: fmt.Sprintf("%s.%d%s", prefix, idx, suffix), Pack: s})
+					sites = append(sites, packSite{Field: fmt.Sprintf("%s.%d%s", prefix, idx, suffix), Pack: s, Folded: folded && !retired})
 				}
 			}
 		}
@@ -722,19 +763,7 @@ func ClassifySchemaError(kind, path string, data map[string]any, errText string)
 				return "warning", removedPackWarning(kind, path, fieldPath, pack)
 			}
 			if LegacyUnsupportedPacks[pack] {
-				return "warning", map[string]any{
-					"kind":            fmt.Sprintf("legacy-%s-capability-pack", kind),
-					"path":            path,
-					"field":           fieldPath,
-					"legacy_value":    pack,
-					"contract":        contract.ContractName,
-					"current_version": contract.CurrentVersion,
-					"message": fmt.Sprintf(
-						"Installed %s still records legacy capability pack '%s'. verify-workspace treats this as compatibility drift instead of a hard schema failure.",
-						contract.ContractName, pack,
-					),
-					"suggested_action": "Tune the installed artifact to replace legacy capability-pack records with current pack names or overlay signals.",
-				}
+				return "warning", legacyPackWarning(kind, path, fieldPath, pack)
 			}
 		}
 	}
@@ -773,6 +802,10 @@ func ClassifySchemaError(kind, path string, data map[string]any, errText string)
 func CollectContractStateWarnings(kind, path string, data map[string]any) []map[string]any {
 	var warnings []map[string]any
 	for _, site := range removedPackSites(kind, data) {
+		if site.Folded {
+			warnings = append(warnings, legacyPackWarning(kind, path, site.Field, site.Pack))
+			continue
+		}
 		warnings = append(warnings, removedPackWarning(kind, path, site.Field, site.Pack))
 	}
 	if kind == "config" {

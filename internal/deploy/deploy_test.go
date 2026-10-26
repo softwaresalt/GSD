@@ -43,8 +43,8 @@ func TestRunInstallFromZipBundle(t *testing.T) {
 	if registeredTarget != "copilot-cli" || registeredHome != zipPath {
 		t.Fatalf("expected RegisterFn called with copilot-cli and %s, got %s / %s", zipPath, registeredTarget, registeredHome)
 	}
-	if len(rep.SelectedPacks) != 8 {
-		t.Fatalf("expected 8 default packs for full preset, got %v", rep.SelectedPacks)
+	if len(rep.SelectedPacks) != 3 {
+		t.Fatalf("expected 3 default external packs for full preset, got %v", rep.SelectedPacks)
 	}
 
 	cfgBytes, err := os.ReadFile(filepath.Join(targetWs, ".gsd", "config.yaml"))
@@ -149,8 +149,53 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 		Force:       true,
 		Stdin:       strings.NewReader("y\nn\ny\n"),
 	}, &out, &errBuf)
-	if code != ExitOK || rep == nil || len(rep.SelectedPacks) < 8 {
-		t.Fatalf("expected --packs all to select >=8 packs, got code=%d rep=%+v", code, rep)
+	if code != ExitOK || rep == nil || len(rep.SelectedPacks) != 3 {
+		t.Fatalf("expected --packs all to select exactly the 3 external packs, got code=%d rep=%+v", code, rep)
+	}
+	for _, want := range []string{"agent-engram", "backlogit", "graphtor-docs"} {
+		found := false
+		for _, p := range rep.SelectedPacks {
+			found = found || p == want
+		}
+		if !found {
+			t.Fatalf("--packs all missing %s: %v", want, rep.SelectedPacks)
+		}
+	}
+
+	// Folded core packs are skipped with a FOLDED_CORE_PACK warning, not ExitScaffold
+	out.Reset()
+	errBuf.Reset()
+	repF, codeF := RunInstall(InstallOptions{
+		Workspace: ws,
+		Preset:    "standard",
+		Packs:     "backlogit,strict-safety,continuous-learning",
+		Register:  "none",
+		HomePath:  repoRoot,
+		Force:     true,
+	}, &out, &errBuf)
+	if codeF != ExitOK || repF == nil || len(repF.SelectedPacks) != 1 || repF.SelectedPacks[0] != "backlogit" {
+		t.Fatalf("expected folded packs skipped leaving [backlogit], got code=%d rep=%+v err=%s", codeF, repF, errBuf.String())
+	}
+	if !strings.Contains(out.String()+errBuf.String(), "FOLDED_CORE_PACK: strict-safety") {
+		t.Fatalf("expected FOLDED_CORE_PACK warning, out=%s err=%s", out.String(), errBuf.String())
+	}
+
+	// standard and starter presets select no packs by default
+	for _, preset := range []string{"starter", "standard"} {
+		out.Reset()
+		errBuf.Reset()
+		repP, codeP := RunInstall(InstallOptions{Workspace: t.TempDir(), Preset: preset, Register: "none", HomePath: repoRoot}, &out, &errBuf)
+		if codeP != ExitOK || repP == nil || len(repP.SelectedPacks) != 0 {
+			t.Fatalf("%s: expected no default packs, got code=%d rep=%+v", preset, codeP, repP)
+		}
+		if strings.Contains(out.String()+errBuf.String(), "Could not enumerate") {
+			t.Fatalf("%s: unexpected enumeration warning: %s", preset, out.String()+errBuf.String())
+		}
+	}
+
+	// isFoldedCorePack delegates to the verifier's folded set
+	if !isFoldedCorePack("adversarial-review") || isFoldedCorePack("backlogit") {
+		t.Fatal("isFoldedCorePack misclassified")
 	}
 
 	// Explicit packs with retired agent-intercom skipped

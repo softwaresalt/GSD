@@ -203,6 +203,10 @@ func loadPackRegistry(homePath string) ([]registryEntry, error) {
 	return doc.Packs, nil
 }
 
+func isFoldedCorePack(packID string) bool {
+	return verifyworkspace.IsFoldedCorePack(packID)
+}
+
 // RegistryPacks returns all pack IDs defined in capability-pack-registry.yaml inside homePath.
 func RegistryPacks(homePath string) []string {
 	entries, err := loadPackRegistry(homePath)
@@ -493,8 +497,8 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 	switch packsTrimmed {
 	case "":
 		selectedPacks = PresetDefaultPacks(resolvedHome, opts.Preset)
-		if opts.Preset == "starter" {
-			logf("  [..]   starter preset with no explicit packs: no capability packs by default.\n")
+		if opts.Preset == "starter" || opts.Preset == "standard" {
+			logf("  [..]   %s preset with no explicit packs: no capability packs by default.\n", opts.Preset)
 		} else if len(selectedPacks) == 0 {
 			warnf("Could not enumerate preset defaults from the registry; writing config with no packs.")
 		} else {
@@ -502,7 +506,7 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 		}
 	case "all":
 		for _, p := range RegistryPacks(resolvedHome) {
-			if !isRetiredPack(p) {
+			if !isRetiredPack(p) && !isFoldedCorePack(p) {
 				selectedPacks = append(selectedPacks, p)
 			}
 		}
@@ -527,6 +531,10 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 			}
 			if isRetiredPack(p) {
 				warnf("RETIRED_PACK: %s ignored", p)
+				continue
+			}
+			if isFoldedCorePack(p) {
+				warnf("FOLDED_CORE_PACK: %s is now part of the core harness (ignored as capability pack)", p)
 				continue
 			}
 			if len(regSet) > 0 && !regSet[p] {

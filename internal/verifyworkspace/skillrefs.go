@@ -78,6 +78,48 @@ func findTemplateSkill(name string, home *bundle.Bundle, workspacePath string) s
 	return ""
 }
 
+// CoreTemplateSkillNames returns the sorted names of every skill directory in
+// templates/skills that carries a SKILL.md.tmpl, from the gsd home (directory or
+// zip bundle) or, failing that, the workspace.
+func CoreTemplateSkillNames(gsdHome, workspacePath string) ([]string, error) {
+	var names []string
+	if gsdHome != "" {
+		if b, err := bundle.Open(gsdHome); err == nil {
+			defer func() { _ = b.Close() }()
+			if files, lErr := b.List("templates/skills"); lErr == nil {
+				seen := map[string]bool{}
+				for _, f := range files {
+					parts := strings.Split(strings.TrimPrefix(f, "templates/skills/"), "/")
+					if len(parts) == 2 && parts[1] == "SKILL.md.tmpl" && !seen[parts[0]] {
+						seen[parts[0]] = true
+						names = append(names, parts[0])
+					}
+				}
+			}
+		}
+	}
+	if len(names) == 0 {
+		dir := filepath.Join(workspacePath, "templates", "skills")
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, fmt.Errorf("cannot enumerate template skills at %s: %w", dir, err)
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			if st, sErr := os.Stat(filepath.Join(dir, e.Name(), "SKILL.md.tmpl")); sErr == nil && st.Mode().IsRegular() {
+				names = append(names, e.Name())
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("no template skills found")
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
 // CheckAgentSkillReferences resolves every structured skill invocation
 // reference ("invoke the <name> skill" or an explicit skills/<name>/SKILL.md
 // path) in installed agents (.github/agents/**/*.agent.md). Each reference is
