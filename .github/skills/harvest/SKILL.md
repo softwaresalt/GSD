@@ -169,8 +169,11 @@ reports, and the operator or Stage decomposes.
    The split triggers are checked conditions, not advice: a `size` implying
    more than 2 hours of human-equivalent effort forces a split regardless of
    `complexity`, and `complexity: high` forces a split or an explicit
-   de-risking step regardless of `size`; a task tripping either halts.
-3. **Write sequence (exactly three calls)**: (1) create the task with no
+   de-risking step regardless of `size`; a task tripping the size trigger
+   always halts, and a `complexity: high` task halts unless the explicit
+   de-risking step is recorded in its description.
+3. **Write sequence (for a registry with the backlogit seam shape, exactly
+   three calls; the registry's declared `params` stay authoritative)**: (1) create the task with no
    sizing params; (2) one update call setting `size` together with
    `size_source: agent` and a non-empty `size_ruleset_version`; (3) a separate
    update call setting `complexity`. These seams are mutually exclusive and
@@ -183,8 +186,7 @@ reports, and the operator or Stage decomposes.
    degradation explicitly in the harvest report so operators know structured
    provenance is unavailable. The degradation is never silently skipped, and
    it applies even if the operation surface accepts sizing params, because
-   only the registry
-   flag arms the gate (item 1). Degradation does not halt task creation.
+   only the registry flag arms the gate (item 1). Degradation does not halt task creation.
 
 **Two-axis granularity gate (extends the 2-hour rule, P-003):** The 2-hour
 rule from shaping rule 1 above is evaluated on BOTH axes independently, never

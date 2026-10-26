@@ -28,7 +28,7 @@ import (
 const (
 	harvestBlockStart = "**sizing gate arming and fail-closed contract"
 	harvestBlockEnd   = "**two-axis granularity gate"
-	stageBlockStart   = "size-composition read-back gate"
+	stageBlockStart   = "**size-composition read-back gate ("
 	stageBlockEnd     = "\n6. **record"
 )
 
@@ -160,8 +160,8 @@ func TestHarvestSizingGateDegradesLoudlyWhenOmitted(t *testing.T) {
 	}
 }
 
-// stageSizingSurfaces returns the rendered Stage template and the installed
-// mirror, as raw (un-normalised) text blocks keyed by path.
+// stageSizingBlocks returns the size-composition block of the rendered Stage
+// template and of the installed mirror, keyed by path.
 func stageSizingBlocks(t *testing.T) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -219,11 +219,15 @@ func TestStageStep5SizeCompositionBoundaryClauses(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%s/class%s", rel, c.id, c.class), func(t *testing.T) {
 				clause := clauseText(block, c.id)
 				if c.class == "C" {
-					// Characterization: a PASS disposition. Vacuously satisfied while
-					// no clause exists; once a clause exists it must still say PASS
-					// and must never fail-close (over-rejection guard).
+					// Characterization: a PASS disposition. Vacuously satisfied at the
+					// unmodified baseline, where the whole block is absent. Once the
+					// block exists the clause must be present, must say PASS and must
+					// never fail-close (over-rejection guard).
 					if clause == "" {
-						return
+						if block == "" {
+							return
+						}
+						t.Fatalf("%s: PASS clause [SC-%s] missing from a present size-composition block", rel, c.id)
 					}
 					requireTokens(t, rel+" "+c.id, clause, c.tokens)
 					if strings.Contains(clause, "fail closed") {
@@ -241,7 +245,8 @@ func TestStageStep5SizeCompositionBoundaryClauses(t *testing.T) {
 }
 
 // TestStageStep5SizeCompositionPreamble pins the validate-before-equality
-// contract that surrounds the eleven clauses.
+// contract that surrounds the twelve clause entries (B1-B11, with B11 split
+// into the absent and non-mapping cases).
 func TestStageStep5SizeCompositionPreamble(t *testing.T) {
 	tokens := []string{
 		"read back after assembly",
@@ -286,10 +291,17 @@ func TestStageStep5SizeCompositionTemplateMirrorParity(t *testing.T) {
 	if tmpl != mirror {
 		t.Errorf("template and mirror disagree on the Step 5 size-composition block (%d vs %d bytes)", len(tmpl), len(mirror))
 	}
-	// Harvest sizing block parity (T1/T3 surface).
+}
+
+// TestHarvestSizingGateTemplateMirrorParity asserts the rendered harvest template
+// and the installed mirror agree on the sizing gate block.
+func TestHarvestSizingGateTemplateMirrorParity(t *testing.T) {
 	h := harvestSurfaces(t)
 	ht := sizingBlock(h[harvestTemplatePath], harvestBlockStart, harvestBlockEnd)
 	hm := sizingBlock(h[harvestInstalledPath], harvestBlockStart, harvestBlockEnd)
+	if ht == "" || hm == "" {
+		t.Fatalf("harvest sizing gate block missing (template %d bytes, mirror %d bytes)", len(ht), len(hm))
+	}
 	if ht != hm {
 		t.Errorf("harvest template and mirror disagree on the sizing gate block (%d vs %d bytes)", len(ht), len(hm))
 	}
