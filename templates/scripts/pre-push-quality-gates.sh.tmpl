@@ -122,7 +122,16 @@ run_gate "Build" "{{BUILD_TOOL}}" "{{BUILD_CHECK_COMMAND}}"
 # with the default branch, config .markdownlint.json, one pinned
 # markdownlint-cli version. A missing linter FAILS the push (required gate).
 if [ -f .markdownlint.json ]; then
-  md_base="$(git merge-base "origin/{{DEFAULT_BRANCH}}" HEAD 2>/dev/null || true)"
+  # Default-branch ref is resolved at RUN time and passed only through quoted
+  # variables: a branch name is never rendered into the script text.
+  md_ref="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+  if [ -z "$md_ref" ]; then
+    for cand in origin/main origin/master; do
+      if git rev-parse --verify --quiet "$cand" >/dev/null 2>&1; then md_ref="$cand"; break; fi
+    done
+  fi
+  md_base=""
+  if [ -n "$md_ref" ]; then md_base="$(git merge-base "$md_ref" HEAD 2>/dev/null || true)"; fi
   if [ -n "$md_base" ]; then
     md_files="$(git diff --name-only --diff-filter=ACMR "$md_base" HEAD -- '*.md' ':(exclude).backlogit')"
     md_z="git diff -z --name-only --diff-filter=ACMR $md_base HEAD -- '*.md' ':(exclude).backlogit'"

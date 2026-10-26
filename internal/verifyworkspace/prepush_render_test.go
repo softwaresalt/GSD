@@ -124,6 +124,9 @@ func TestPrePushRenderNoUnresolvedPlaceholders(t *testing.T) {
 		if m := placeholderRe.FindAllString(out, -1); len(m) != 0 {
 			t.Errorf("%s: unresolved placeholders %v", v.name, m)
 		}
+		if strings.Contains(out, "DEFAULT_BRANCH") {
+			t.Errorf("%s: branch names must be resolved at run time, never rendered into the hook", v.name)
+		}
 		if !strings.Contains(out, v.requiredFn) {
 			t.Errorf("%s: required-gate helper missing", v.name)
 		}

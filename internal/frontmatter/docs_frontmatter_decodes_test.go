@@ -55,7 +55,7 @@ func findSpaceHashTruncations(lines []string) []string {
 		var indent int
 		if m := keyValueLine.FindStringSubmatch(line); m != nil {
 			value = strings.TrimSpace(m[3])
-			indent = leadingSpaces(line)
+			indent = len(m[1]) // key column, including any leading "- " sequence marker
 		} else if strings.HasPrefix(trimmed, "- ") {
 			value = strings.TrimSpace(trimmed[2:])
 			indent = leadingSpaces(line)
@@ -107,6 +107,7 @@ func TestFindSpaceHashTruncations(t *testing.T) {
 		{"block ends then flagged", []string{"d: |", "  a # b", "x: y #z"}, 1},
 		{"flow list", []string{"tags: [a, b # c]"}, 0},
 		{"plain continuation truncated", []string{"title: Fix", "  issue #12 now"}, 1},
+		{"sequence mapping block then sibling", []string{"items:", "  - description: |", "      text # ok", "    title: Fix issue #12"}, 1},
 		{"plain continuation clean", []string{"title: Fix", "  issue now", "next: ok #c"}, 1},
 	}
 	for _, tc := range cases {
