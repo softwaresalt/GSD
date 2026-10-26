@@ -108,8 +108,15 @@ function Invoke-RequiredGate {
 
     Write-Host "[$Label] $Tool"
     $global:LASTEXITCODE = 0
-    & $Run
-    if ($LASTEXITCODE -ne 0) {
+    $ok = $true
+    try {
+        & $Run
+        if (-not $? -or $LASTEXITCODE -ne 0) { $ok = $false }
+    } catch {
+        Write-Warning "$Label gate invocation error: $_"
+        $ok = $false
+    }
+    if (-not $ok) {
         Write-Error "$Label gate failed -- push blocked (P-019)."
         $script:Failed = $true
     }

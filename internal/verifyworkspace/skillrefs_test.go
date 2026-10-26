@@ -161,6 +161,31 @@ func TestSkillRefsSymlinkAgentRejected(t *testing.T) {
 	}
 }
 
+func TestSkillRefsWrappedInvocationDangling(t *testing.T) {
+	ws := skillRefWorkspace(t)
+	writeAgent(t, ws, "# Agent\n\nPlease invoke the\n`no-such-skill`\nskill when done.\n\nAlso invoke the `placeholder`\nskill.\n")
+	root, _ := filepath.Abs(repoRootRel)
+	rep := CheckAgentSkillReferences(ws, root)
+	if len(rep.Failures) != 1 || !strings.Contains(rep.Failures[0], "x.agent.md:3") {
+		t.Fatalf("wrapped dangling reference must fail once at its start line: %v", rep.Failures)
+	}
+}
+
+func TestSkillRefsSymlinkedSubtreeRejected(t *testing.T) {
+	ws := skillRefWorkspace(t)
+	writeAgent(t, ws, "Invoke the `placeholder` skill.\n")
+	outside := t.TempDir()
+	mustWrite(t, filepath.Join(outside, "y.agent.md"), "Invoke the `no-such-skill` skill.\n")
+	if err := os.Symlink(outside, filepath.Join(ws, ".github", "agents", "subagents")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	root, _ := filepath.Abs(repoRootRel)
+	rep := CheckAgentSkillReferences(ws, root)
+	if len(rep.Failures) == 0 {
+		t.Fatal("symlinked subtree must fail closed")
+	}
+}
+
 func TestSkillRefsMissingAgentsDirFailsClosed(t *testing.T) {
 	ws := skillRefWorkspace(t)
 	root, _ := filepath.Abs(repoRootRel)

@@ -1,7 +1,6 @@
 package verifyworkspace
 
 import (
-	"bufio"
 	"fmt"
 	"io/fs"
 	"os"
@@ -104,12 +103,16 @@ func CheckAgentSkillReferences(workspacePath, gsdHome string) SkillRefReport {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || !strings.HasSuffix(path, ".agent.md") {
+		if d.IsDir() {
 			return nil
 		}
 		if !d.Type().IsRegular() {
-			// Symlinks, FIFOs and devices are rejected (fail closed): never followed out of the workspace.
-			rep.Failures = append(rep.Failures, fmt.Sprintf("rejected non-regular agent file %s (symlink or special file)", filepath.ToSlash(path)))
+			// Symlinks (including a symlinked subtree), FIFOs and devices are rejected
+			// before any name filtering so no subtree can be silently unenumerated.
+			rep.Failures = append(rep.Failures, fmt.Sprintf("rejected non-regular entry %s (symlink or special file)", filepath.ToSlash(path)))
+			return nil
+		}
+		if !strings.HasSuffix(path, ".agent.md") {
 			return nil
 		}
 		agentFiles = append(agentFiles, path)
@@ -133,7 +136,7 @@ func CheckAgentSkillReferences(workspacePath, gsdHome string) SkillRefReport {
 		}
 	}
 	for _, path := range agentFiles {
-		f, err := os.Open(path)
+		raw, err := os.ReadFile(path)
 		if err != nil {
 			rep.Failures = append(rep.Failures, fmt.Sprintf("cannot read agent %s: %v", path, err))
 			continue
@@ -143,43 +146,47 @@ func CheckAgentSkillReferences(workspacePath, gsdHome string) SkillRefReport {
 			rel = path
 		}
 		rel = filepath.ToSlash(rel)
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		line := 0
-		for sc.Scan() {
-			line++
-			text := sc.Text()
-			seen := map[string]bool{}
-			var names []string
-			for _, re := range []*regexp.Regexp{skillInvokeRe, skillPathRe} {
-				for _, m := range re.FindAllStringSubmatch(text, -1) {
-					if !seen[m[1]] {
-						seen[m[1]] = true
-						names = append(names, m[1])
-					}
+		// Match over the whole text so an invocation wrapped across Markdown lines
+		// is still found; the reported line is where the match starts.
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		type hit struct {
+			name string
+			line int
+		}
+		seen := map[hit]bool{}
+		var hits []hit
+		for _, re := range []*regexp.Regexp{skillInvokeRe, skillPathRe} {
+			for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+				h := hit{name: text[m[2]:m[3]], line: 1 + strings.Count(text[:m[0]], "\n")}
+				if !seen[h] {
+					seen[h] = true
+					hits = append(hits, h)
 				}
 			}
-			for _, name := range names {
-				ref := SkillRef{File: rel, Line: line, Skill: name}
-				switch {
-				case installed[name]:
-					ref.Status = SkillRefInstalled
-				default:
-					if tp := findTemplateSkill(name, homeBundle, workspacePath); tp != "" {
-						ref.Status = SkillRefKnownTemplate
-						ref.TemplatePath = tp
-					} else {
-						ref.Status = SkillRefDangling
-						rep.Failures = append(rep.Failures, fmt.Sprintf("%s:%d: DANGLING skill reference %q (absent from .github/skills and templates/skills)", rel, line, name))
-					}
-				}
-				rep.Refs = append(rep.Refs, ref)
+		}
+		sort.Slice(hits, func(i, j int) bool {
+			if hits[i].line != hits[j].line {
+				return hits[i].line < hits[j].line
 			}
+			return hits[i].name < hits[j].name
+		})
+		for _, h := range hits {
+			name, line := h.name, h.line
+			ref := SkillRef{File: rel, Line: line, Skill: name}
+			switch {
+			case installed[name]:
+				ref.Status = SkillRefInstalled
+			default:
+				if tp := findTemplateSkill(name, homeBundle, workspacePath); tp != "" {
+					ref.Status = SkillRefKnownTemplate
+					ref.TemplatePath = tp
+				} else {
+					ref.Status = SkillRefDangling
+					rep.Failures = append(rep.Failures, fmt.Sprintf("%s:%d: DANGLING skill reference %q (absent from .github/skills and templates/skills)", rel, line, name))
+				}
+			}
+			rep.Refs = append(rep.Refs, ref)
 		}
-		if err := sc.Err(); err != nil {
-			rep.Failures = append(rep.Failures, fmt.Sprintf("cannot scan agent %s: %v", rel, err))
-		}
-		_ = f.Close()
 	}
 	return rep
 }

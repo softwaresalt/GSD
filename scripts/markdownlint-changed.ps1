@@ -37,12 +37,24 @@ if (-not (Get-Command markdownlint -ErrorAction SilentlyContinue)) {
 $rc = 0
 if ($changed.Count -gt 0) {
     Write-Host "[Docs] markdownlint (changed vs $BaseRef)"
-    markdownlint --config $MarkdownlintConfig -- @changed
-    if ($LASTEXITCODE -ne 0) { $rc = 1 }
+    $global:LASTEXITCODE = 0
+    try {
+        & markdownlint --config $MarkdownlintConfig -- @changed
+        if (-not $? -or $LASTEXITCODE -ne 0) { $rc = 1 }
+    } catch {
+        [Console]::Error.WriteLine("ERROR: markdownlint invocation failed: $_")
+        $rc = 1
+    }
 }
 
 Write-Host "[Docs] markdownlint (repository-wide, baseline zero)"
-markdownlint --config $MarkdownlintConfig --ignore node_modules '**/*.md'
-if ($LASTEXITCODE -ne 0) { $rc = 1 }
+$global:LASTEXITCODE = 0
+try {
+    & markdownlint --config $MarkdownlintConfig --ignore node_modules '**/*.md'
+    if (-not $? -or $LASTEXITCODE -ne 0) { $rc = 1 }
+} catch {
+    [Console]::Error.WriteLine("ERROR: markdownlint invocation failed: $_")
+    $rc = 1
+}
 
 exit $rc
