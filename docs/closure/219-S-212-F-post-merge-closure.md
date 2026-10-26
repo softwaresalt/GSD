@@ -18,9 +18,9 @@ Core Harness Consolidation and External-Tool-Only Capability Packs (stash 8DEEF0
 - Copilot review: round 1 raised 6 findings, all fixed in `eda85f7` and resolved.
 - Topology gate `gsd gate pipeline-topology --mode agent --shipment 219-S --phase lifecycle` passed (exit 0).
 - `shipment-reconcile` `mode: pre` (`expected_status: done`) reported `PROCEED`: classifier `CASCADE`, qualifying feature set `[212-F]`. The persisted Pre-Mode and Post-Mode reports under `.backlogit/reconcile/` were hand-written after the close, following the 217-S format, and are marked `reconstructed: true`; they are not run-time evidence of the skill's gating sequence, which is recorded only by the close evidence JSON.
-- Step 0(d) agreement check: `agreed` (the evidence record's `CASCADE` verdict and the manifest's single feature member `212-F` match the reconstructed Pre-Mode report).
+- Step 0(d) agreement check: `unverified`. The only Pre-Mode report is a reconstructed one written after the cascade finished, so the retrospective comparison (the evidence record's `CASCADE` verdict and the single feature member `212-F`) cannot establish that the check ran before mutation; no contemporaneous pre-close report is cited.
 - Close path `cascade`: `gsd shipment cascade-close` (engine `VERIFIED`, exit 0) ran `backlogit shipment ship 219-S`; postcondition verdict `pass`; `219-S` archived with `archived_status: shipped` and `212-F` archived. Tasks `212.001-T` to `212.003-T` were already in `archive/`; the ship normalised their metadata (status `archived`, `archived_status: done`, commit stamped).
-- Linked-Deliberation Disposition: `DISPOSITION_COMPLETE` with `linked_deliberation_disposition: []`; the Step 0(c) snapshot was empty, so nothing was archived.
+- Linked-Deliberation Disposition: `DISPOSITION_COMPLETE` with an empty machine result (`linked_deliberation_disposition: []`), nothing archived. Advisory: `044-DL` is referenced in the descriptions of all four manifest members, so the empty result does not establish complete disposition coverage; the raw snapshot JSON was not preserved.
 - `mode: post` returned `PROCEED`; no archive deletions.
 
 ## Source artifact cleanup
@@ -29,11 +29,11 @@ Core Harness Consolidation and External-Tool-Only Capability Packs (stash 8DEEF0
 | --- | --- |
 | Stash `8DEEF042` | not found in the stash (already retired); nothing to archive |
 | Stash `0F6B2B3B` | not found in the stash (already retired); nothing to archive |
-| Deliberation `044-DL` | not a classifier-linked deliberation; left queued, disposition deferred to Stage |
+| Deliberation `044-DL` | referenced by all manifest members but absent from the empty machine disposition result; not auto-archived, left queued as an outstanding advisory for Stage |
 
 ## Decisions
 
-- Followed the skill's CASCADE routing exactly; no direct `backlogit shipment ship` call and no lock deletion.
+- Followed the skill's CASCADE routing via the mutating `gsd shipment cascade-close` (the contemporaneous pre-close classification is the `--classify-only` evidence record); no direct `backlogit shipment ship` call and no lock deletion. Step 0(d) is recorded as unverified above.
 - Did not touch the deferred stash entries below.
 
 ## Follow-ups

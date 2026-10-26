@@ -30,7 +30,7 @@ status: complete
 
 * Closed through the P-015 `CASCADE` path via `gsd shipment cascade-close` (engine `VERIFIED`,
   postcondition `pass`); evidence at `docs/closure/evidence/219-S-212-F-close-evidence.json`.
-* Linked-deliberation disposition set was empty; `044-DL` was left queued for Stage.
+* Linked-deliberation disposition machine result was empty, but `044-DL` is referenced in all four manifest members' descriptions, so coverage is not established; it was left queued as an outstanding advisory for Stage (not auto-archived).
 * Source stashes `8DEEF042` and `0F6B2B3B` no longer exist in the stash (already retired), so no
   stash archive was needed.
 
