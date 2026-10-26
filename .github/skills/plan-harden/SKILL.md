@@ -39,7 +39,7 @@ When the `agent-engram` capability pack is installed, follow
 `.github/instructions/agent-engram.instructions.md`: prefer indexed search when
 retrieving related modules, prior closure artifacts, or implementation patterns.
 
-When the `strict-safety` capability pack is installed, also follow
+Follow
 `.github/instructions/strict-safety.instructions.md`: classify risky actions,
 approval boundaries, and expected rollback states explicitly rather than leaving
 them implicit.

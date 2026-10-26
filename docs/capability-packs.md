@@ -126,16 +126,29 @@ Partially woven overlays should be treated as a real harness-quality problem.
 
 ## Current packs in gsd
 
+Capability packs are strictly external-tool integrations. The former internal packs are part of the core harness (see [Folded into the Core Harness Set](#folded-into-the-core-harness-set-219-s--212-f)).
+
 | Pack | Primary Purpose | Typical Primitive Impact |
 |---|---|---|
 | `agent-engram` | Engram-first indexed search, code graph lookup, and workspace context retrieval | 1, 4, 6, 9 |
 | `backlogit` | backlogit-native query, queue, dependencies, memory, checkpoints, traceability, and source-artifact lifecycle guidance | 1, 2, 4, 7, 8, 9 |
-| `browser-verification` | Browser-backed runtime confidence for web-facing work | 4, 7, 10 |
-| `continuous-learning` | Observation capture, instinct formation, and promotion into explicit learned artifacts | 1, 6, 7, 9, 10 |
-| `strict-safety` | Stronger default safety posture for risky work with explicit action classification | 5, 6, 8, 10 |
-| `release-observability` | Richer monitoring and closure expectations | 7, 10 |
-| `adversarial-review` | Multi-model parallel review with consensus-weighted findings and remediation queue | 7, 10 |
 | `graphtor-docs` | Indexed local documentation search and semantic retrieval via graphtor-docs MCP server | 1, 6, 9 |
+
+## Folded into the Core Harness Set (219-S / 212-F)
+
+`browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review` are no longer capability packs. They ship with every install as core protocols, activated by surface or primitive conditions rather than by pack presence. The core harness set includes:
+
+* the 5 core instruction files `.github/instructions/{browser-verification,continuous-learning,strict-safety,release-observability,adversarial-review}.instructions.md`
+* the multi-model review subagent `.github/agents/subagents/adversarial-review.agent.md`
+* all 14 remaining template skills, including `observe`, `learn`, `evolve`, and `browser-automation`
+
+Legacy tolerance is non-blocking:
+
+* `verify-workspace` accepts a folded pack name in `capability_packs` of the profile, manifest, or config without a blocker and reports it as `FOLDED_CORE_PACK` compatibility drift.
+* `gsd install` and `install-harness` print `FOLDED_CORE_PACK: <pack> is now part of the core harness (ignored as capability pack)`, drop the name from the resolved list, and continue.
+* `tune-harness` reports `legacy-*-capability-pack` drift and proposes removing the redundant list entry while keeping the core artifacts installed.
+
+The `Example:` sections later in this document describe the original overlay-weaving pattern for these protocols and remain useful as design history; they no longer describe optional packs.
 
 ## Retired packs
 

@@ -20,7 +20,7 @@ Invoke this skill after workspace-discovery has produced a profile, or let the A
 * `profile_path`: (Required) Path to workspace profile YAML (typically `{workspace_path}/.gsd/workspace-profile.yaml`).
 * `preset`: (Optional, default `standard`) One of `starter`, `standard`, or `full`. Presets define the default primitive set and capability-pack defaults.
 * `primitives`: (Optional) Comma-separated list of primitive numbers (1-10) to install. Defaults to the selected preset.
-* `capability_packs`: (Optional) Comma-separated list of capability packs: `agent-engram`, `backlogit`, `browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review`, `graphtor-docs`.
+* `capability_packs`: (Optional) Comma-separated list of external-tool capability packs: `agent-engram`, `backlogit`, `graphtor-docs`. The former internal packs (`browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review`) are part of the core harness install set and are not capability packs; see Folded Core Packs below.
 * `dry_run`: (Optional, default false) When true, generate artifacts to a staging directory without installing.
 
 ## Output
@@ -529,10 +529,10 @@ Resolution order: (1) operator `.gsd/config.yaml` `ai_tools.copilot_cli.exe_path
 | `{{AGENT_ENGRAM_ENABLED}}` | `capability_packs` contains `agent-engram` | `true` | `false` |
 | `{{AGENT_ENGRAM_DETECTED}}` | `agent_engram.detected` | `true` | `false` |
 | `{{AGENT_ENGRAM_CONFIG_PATHS}}` | `agent_engram.config_paths[]` | `.mcp.json, .engram/config.toml` | empty |
-| `{{BROWSER_VERIFICATION_ENABLED}}` | `capability_packs` contains `browser-verification` | `true` | `false` |
-| `{{CONTINUOUS_LEARNING_ENABLED}}` | `capability_packs` contains `continuous-learning` | `true` | `false` |
+| `{{BROWSER_VERIFICATION_ENABLED}}` | core harness (always active) | `true` | `true` |
+| `{{CONTINUOUS_LEARNING_ENABLED}}` | core harness (always active) | `true` | `true` |
 | `{{AGENT_NATIVE_REVIEWER_RECOMMENDED}}` | `agent_native.recommended_reviewer` | `true` | `false` |
-| `{{AGENT_ADVERSARIAL_REVIEW_ENABLED}}` | `capability_packs` contains `adversarial-review` | `true` | `false` |
+| `{{AGENT_ADVERSARIAL_REVIEW_ENABLED}}` | core harness (always active) | `true` | `true` |
 | `{{GRAPHTOR_DOCS_ENABLED}}` | `capability_packs` contains `graphtor-docs` | `true` | `false` |
 | `{{GRAPHTOR_DOCS_DETECTED}}` | `graphtor_docs.detected` | `true` | `false` |
 | `{{GRAPHTOR_SOURCES_PATH}}` | `graphtor_docs.sources_path` or operator `graphtor_docs.sources_path` | `.graphtor/config/sources.yaml` | `.graphtor/config/sources.yaml` |
@@ -565,7 +565,8 @@ Resolution notes for alternate model variables:
 * The harness config schema accepts `config.model_routing.alt_review` and `config.model_routing.alt_doc_review` as object-shaped routes with `model_provider` and `model_family`; unknown fields are rejected so misspelled provider settings do not silently disappear.
 * `{{ALT_REVIEW_PROVIDER}}` / `{{ALT_REVIEW_FAMILY}}` replace Reviewer-B (Tier 2 slot) in the adversarial-review agent's reviewer pool. This ensures cross-provider diversity without requiring additional reviewer count.
 * `{{ALT_DOC_REVIEW_PROVIDER}}` / `{{ALT_DOC_REVIEW_FAMILY}}` determine the model used for the entire doc-review skill pass. When empty, doc-review uses Tier 2.
-* These variables resolve to the empty string when the operator has not configured an alternate model. Templates that reference them must degrade gracefully to Tier 2 defaults when the variables are empty.
+* `{{ALT_DOC_REVIEW_PROVIDER}}` / `{{ALT_DOC_REVIEW_FAMILY}}` and `{{ALT_REVIEW_PROVIDER}}` / `{{ALT_REVIEW_FAMILY}}` default to `"none"` (or the empty string) when the operator has not configured an alternate model. Both `"none"` and the empty string trigger the Tier 2 fallback, and templates that reference them must degrade gracefully to Tier 2 defaults.
+* `{{SOURCE_GLOB}}` derives a brace-expanded pattern across all declared `structure.source_dirs` / `structure.source_layout` roots when multiple source directories exist.
 
 **Community template variables** — used by templates in `templates/community/` when selected during Step 1.3a:
 
@@ -604,14 +605,22 @@ Preset defaults:
 | Preset | Default Primitives | Default Capability Packs | Best For |
 |---|---|---|---|
 | `starter` | 1, 2, 4, 5, 6, 8, 9 | none | First-time adoption, smaller repos |
-| `standard` | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review` | Most repositories |
-| `full` | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | Standard packs plus `agent-engram`, `backlogit`, `browser-verification`, `graphtor-docs` | Higher-operational-maturity teams |
+| `standard` | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | none (`capability_packs: []`) | Most repositories |
+| `full` | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | `agent-engram`, `backlogit`, `graphtor-docs` | Higher-operational-maturity teams |
 
-If `capability_packs` input is provided explicitly, use it as-is regardless of preset (after dropping retired packs, see below). If `capability_packs` input is omitted: for `full`, install all standard packs (`continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review`) plus `agent-engram`, `backlogit`, `browser-verification`, and `graphtor-docs`; for `standard`, install `continuous-learning`, `strict-safety`, `release-observability`, and `adversarial-review`; for `starter`, apply no optional packs.
+If `capability_packs` input is provided explicitly, use it as-is regardless of preset (after dropping retired and folded packs, see below). If `capability_packs` input is omitted: for `full`, install `agent-engram`, `backlogit`, and `graphtor-docs`; for `standard` and `starter`, apply no capability packs (`capability_packs: []`).
+
+Every preset's core harness install set includes the 5 former internal packs' core instruction files (`browser-verification.instructions.md`, `continuous-learning.instructions.md`, `strict-safety.instructions.md`, `release-observability.instructions.md`, `adversarial-review.instructions.md`), the standalone multi-model review subagent (`.github/agents/subagents/adversarial-review.agent.md`), and all 14 remaining template skills, independent of `capability_packs`.
 
 #### Retired capability packs
 
 `agent-intercom` was retired and is no longer a capability pack: discovery never detects or recommends it, no preset installs it, and no overlay is woven for it. When an operator passes it explicitly (`capability_packs=agent-intercom`, or a retained config or profile still lists it), print `RETIRED_PACK: agent-intercom ignored`, drop it from the resolved `capability_packs` list, and continue the install with the remaining packs. Never write it to the new profile, manifest or config, and never re-weave its overlay. An already-installed workspace that still records it is handled by `tune-harness`, which reports the retired pack and offers cleanup.
+
+#### Folded Core Packs
+
+`browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review` are no longer capability packs; they are part of the core harness. When an operator passes one explicitly, or a retained config, profile, or manifest still lists it, print `FOLDED_CORE_PACK: <pack> is now part of the core harness (ignored as capability pack)`, drop it from the resolved `capability_packs` list, and continue the install. The pack's core instruction file, the `adversarial-review` subagent, and the core skills are installed regardless. This is non-blocking legacy tolerance.
+
+Verification of a `standard` install with `capability_packs: []` has three separate layers: (a) `gsd install --preset standard` only scaffolds `.gsd/config.yaml` and prints the composition handoff, skipping verification because no `.gsd/harness-manifest.yaml` exists yet; (b) this skill's composition step must write the core artifacts and `.gsd/harness-manifest.yaml` before checking rendered artifacts and running `gsd verify-workspace`; (c) `TestStandardPresetNoCapabilityPacksCoreProtocolsActive` in `internal/verifyworkspace/verify_test.go` is the deterministic Go fixture.
 
 #### Pack-scope markers
 
@@ -656,17 +665,12 @@ If operator-specified `install_layers` contradict the selected primitive set,
 halt and ask for correction rather than silently producing an incoherent
 composition.
 
-Capability-pack overlays:
+Capability-pack overlays (external-tool integrations only; the former internal packs are core harness protocols activated by surface/primitive condition):
 
 | Capability Pack | Overlay Behavior |
 |---|---|
 | `agent-engram` | Installs `agent-engram.instructions.md` and threads engram-first indexed search, workspace binding, freshness checks, and code-graph-driven analysis through foundation docs and analysis-heavy workflows |
 | `backlogit` | Installs `backlogit.instructions.md`, `backlogit-sql-schema.instructions.md`, and `backlogit-yaml-header-tooling.instructions.md`, and threads backlogit-native query, queue, dependency, memory, checkpoint, comment, commit-trace, and source-artifact-cleanup workflows through backlog-aware artifacts |
-| `browser-verification` | Installs `browser-verification.instructions.md` and threads server readiness, route selection, headed/headless choice, and human-checkpoint handling through runtime verification and closure workflows |
-| `continuous-learning` | Installs `continuous-learning.instructions.md` and `observe` / `learn` / `evolve` skills so recurring workflow practice can be captured, clustered, and promoted into explicit learned artifacts |
-| `strict-safety` | Installs `strict-safety.instructions.md` and threads explicit `ProposedAction` / `ActionRisk` / `ActionResult` guidance through risky planning, safety, review, and closure workflows |
-| `release-observability` | Installs `release-observability.instructions.md` and threads monitoring plan, pre-deploy audit, observation window, and rollback trigger expectations through operational closure and runtime verification workflows |
-| `adversarial-review` | Enables the standalone multi-model adversarial-review agent and review escalation path for higher-confidence consensus findings |
 | `graphtor-docs` | Installs `graphtor-docs.instructions.md` and threads indexed local documentation retrieval — keyword search, semantic search, topic research, doc-graph traversal — through research, planning, and knowledge-retrieval workflows so agents resolve domain concepts and APIs from indexed sources before falling back to broad web or filesystem search. Also weaves a `GRAPHTOR_EMBED_MODEL_DIR` entry into the workspace-root `.env.local` (via `{{GRAPHTOR_ENV_BLOCK}}`) so the local embedding model directory is available for offline vector search |
 
 #### Step 1.3a: Community Template Selection
@@ -1017,21 +1021,21 @@ Generate the constitutional foundation first, as all other artifacts reference i
 
 If the `agent-engram` capability pack is enabled, weave the engram-first search operating model into both files so indexed lookup, workspace binding, and freshness / fallback behavior become part of the normal harness narrative.
 
-If the `browser-verification` capability pack is enabled, weave browser
+When browser-visible UI flows exist, weave browser
 verification discipline into both files so server readiness, route selection,
 headed/headless choice, and human-checkpoint expectations become part of the
 normal harness narrative.
 
-If the `continuous-learning` capability pack is enabled, weave recurring-practice
+As a core protocol, weave recurring-practice
 capture into both files so observation storage, evidence-backed instincts, and
 promotion into explicit learned artifacts become part of the normal harness
 narrative.
 
-If the `strict-safety` capability pack is enabled, weave explicit risky-action
+For elevated-risk work, weave explicit risky-action
 classification into both files so `ProposedAction`, `ActionRisk`, approval, and
 `ActionResult` language becomes part of the normal harness narrative.
 
-If the `release-observability` capability pack is enabled, weave monitoring plan,
+For runtime-affecting release units, weave monitoring plan,
 pre-deploy audit, observation window, and rollback trigger expectations into both
 files so structured release confidence becomes part of the normal harness narrative.
 
@@ -1064,11 +1068,11 @@ Generate instruction files. These use `applyTo` patterns to scope their rules:
 
 4. **Capability-pack instructions**: When `agent-engram` is enabled, install `agent-engram.instructions.md` and use it as the authoritative reference for engram-first search, workspace binding, index freshness, and indexed-search fallback workflows.
    When `backlogit` is enabled, install `backlogit.instructions.md`, `backlogit-sql-schema.instructions.md`, and `backlogit-yaml-header-tooling.instructions.md` and use them as the authoritative references for backlogit-native query, queue, dependency, memory, checkpoint, comment, traceability, SQL lookup, YAML frontmatter coverage, and source-artifact-cleanup workflows.
-   When `browser-verification` is enabled, install `browser-verification.instructions.md` and use it as the authoritative reference for browser-ready server checks, route selection, headed/headless choice, and human checkpoints.
-   When `continuous-learning` is enabled, install `continuous-learning.instructions.md` and use it as the authoritative reference for observation capture, instinct formation, and learned-artifact promotion.
-   When `strict-safety` is enabled, install `strict-safety.instructions.md` and use it as the authoritative reference for `ProposedAction`, `ActionRisk`, `ActionResult`, approval routing, and risky-work legibility.
-   When `release-observability` is enabled, install `release-observability.instructions.md` and use it as the authoritative reference for monitoring plans, pre-deploy audits, observation windows, and rollback trigger discipline.
-   When `adversarial-review` is enabled, install `adversarial-review.instructions.md` and use it as the authoritative reference for multi-model dispatch, consensus assembly, confidence tiers, and remediation queue structure.
+   Core protocol (always installed): install `browser-verification.instructions.md` and use it as the authoritative reference for browser-ready server checks, route selection, headed/headless choice, and human checkpoints.
+   Core protocol (always installed): install `continuous-learning.instructions.md` and use it as the authoritative reference for observation capture, instinct formation, and learned-artifact promotion.
+   Core protocol (always installed): install `strict-safety.instructions.md` and use it as the authoritative reference for `ProposedAction`, `ActionRisk`, `ActionResult`, approval routing, and risky-work legibility.
+   Core protocol (always installed): install `release-observability.instructions.md` and use it as the authoritative reference for monitoring plans, pre-deploy audits, observation windows, and rollback trigger discipline.
+   Core protocol (always installed): install `adversarial-review.instructions.md` and use it as the authoritative reference for multi-model dispatch, consensus assembly, confidence tiers, and remediation queue structure.
    When `graphtor-docs` is enabled, install `graphtor-docs.instructions.md` and use it as the authoritative reference for indexed local documentation search, semantic retrieval, doc-graph traversal, and server lifecycle workflows. Resolve `{{GRAPHTOR_SOURCES_PATH}}` from the workspace profile's `graphtor_docs.sources_path` (defaulting to `.graphtor/config/sources.yaml`) and `{{GRAPHTOR_BINARY_PATH}}` from `graphtor_docs.binary_path` when present; otherwise fall back to `graphtor` on PATH and then `.graphtor/bin/graphtor-docs.exe` or `.graphtor/bin/graphtor-docs`, with final default `graphtor` (assumes PATH).
 
 5. **Two-agent model instructions** (conditional — auto-detected): When both `_stage.agent.md` and `_ship.agent.md` are being installed (indicating the two-agent Stage/Ship workflow model), install `role-enforcement.instructions.md` from `role-enforcement.instructions.md.tmpl`. This instruction defines the pre-mutation check protocol that teaches each agent to self-check against its own `## Role Boundary (NON-NEGOTIABLE)` table before executing tool calls. Skip this instruction when only one agent (or neither) is installed — role enforcement is only meaningful in the two-agent model.
@@ -1165,9 +1169,9 @@ scope.
     * If P-017 dark factory guidance is present, ensure dark-mode events (`DARK_MODE_START`, `DARK_MODE_SCOPE`, `BRAINSTORM_HANDOFF_READY`, `LOCAL_REVIEW_READY`, `DARK_MODE_MERGE_AUTHORIZED`, `ADMIN_FALLBACK_ATTEMPTED`, `DARK_MODE_HALTED`, `DARK_MODE_COMPLETE`) are reported as self-contained session-output summaries that include scope, decisions, brainstorm/requirements handoff state, gates, reviewed HEADs, outcomes, and next actions (the P-017 Dark Factory Visibility Protocol in `workflow-policies.md`).
     * When `agent-engram` is enabled, add explicit workflow guidance for engram-first search, workspace binding/index verification, and code-graph or impact-analysis style diagnostics
     * When `backlogit` is enabled, add explicit workflow guidance for queue-first work selection, dependency-aware planning, checkpoint persistence, and commit traceability
-    * When `strict-safety` is enabled, keep risky planning and approval vocabulary visible through stage, review, verification, and closure handoffs
+    * Keep risky planning and approval vocabulary visible through stage, review, verification, and closure handoffs
     * When runtime validation is in scope, ensure Ship, runtime-verification, and operational-closure carry `runtime_validation.validator_manifest`, `runtime_validation.validation_expectations`, validator evidence, and releasability evidence rather than report-oriented runtime notes
-    * When `release-observability` is enabled, ensure operational-closure and runtime-verification carry monitoring plan, observation window, rollback trigger expectations, and releasability evidence requirements
+    * For runtime-affecting release units, ensure operational-closure and runtime-verification carry monitoring plan, observation window, rollback trigger expectations, and releasability evidence requirements
     * When `graphtor-docs` is enabled, add explicit workflow guidance for indexed local documentation search using graphtor-docs MCP tools (`search_local_docs`, `search_semantic`, `research_topic`) before falling back to broad filesystem or web search
     * When both stage and ship agents are being installed (two-agent model), ensure both agent definitions contain a `## Role Boundary (NON-NEGOTIABLE)` section with Allowed/Forbidden tables. The role-enforcement instruction (Step 2.2, item 5) references these tables at runtime.
 
@@ -1241,8 +1245,8 @@ Generate skill files:
     * `security-audit/SKILL.md` — Install when Primitive 5 or Primitive 7 is selected. Resolves security surface variables: `{{AGENTIC_CONFIG_GLOB}}`, `{{SOURCE_GLOB}}`, `{{PRIMARY_LANGUAGE}}`, `{{DOCS_SECURITY}}`, `{{SECURITY_CONFIG_RULES}}`, `{{SECURITY_OWASP_PATTERNS}}`.
     * `runtime-verification/SKILL.md` — Install when the `runtime` layer is active (normally because Primitive 10 is selected)
     * `operational-closure/SKILL.md` — Install when the `runtime` layer is active (normally because Primitive 10 is selected)
-    * `observe/SKILL.md`, `learn/SKILL.md`, `evolve/SKILL.md` — Install when `continuous-learning` is enabled
-    * `browser-automation/SKILL.md` — Install when `browser-verification` is enabled. Resolves browser variables: `{{BROWSER_CLI}}`, `{{BROWSER_HEADLESS_FLAG}}`. This is an explicit browser-verification overlay target, not an optional add-on.
+    * `observe/SKILL.md`, `learn/SKILL.md`, `evolve/SKILL.md` — Core skills; install with the core harness
+    * `browser-automation/SKILL.md` — Core skill; install with the core harness. Resolves browser variables: `{{BROWSER_CLI}}`, `{{BROWSER_HEADLESS_FLAG}}`. This is a core skill, not an optional add-on.
     * `iterative-experiment/SKILL.md` — Install when the `workflow` layer is active. Resolves experiment variables: `{{EXPERIMENT_BRANCH_PREFIX}}`, `{{EXPERIMENT_RESULTS_DIR}}`.
 
 3. **Always-installed skills** (install with every preset, regardless of primitive or layer selection):
@@ -1250,18 +1254,18 @@ Generate skill files:
 
 When `agent-engram` is enabled, weave indexed-search guidance into research, planning, build, and repair skills rather than treating it as a generic footnote.
 
-When `browser-verification` is enabled, install `browser-automation/SKILL.md` as an explicit overlay target and weave browser-specific guidance into runtime verification and operational closure rather than leaving browser work as an implicit manual step.
+Install `browser-automation/SKILL.md` as a core skill and weave browser-specific guidance into runtime verification and operational closure rather than leaving browser work as an implicit manual step.
 
-When `continuous-learning` is enabled, install and reference the observation
+Install and reference the observation
 lifecycle skills rather than relying on invisible prompt behavior.
 
-When `strict-safety` is enabled, weave the action contract through `plan-harden`,
-`safety-modes`, review, and closure skills rather than treating the pack as a
+Weave the strict-safety action contract through `plan-harden`,
+`safety-modes`, review, and closure skills rather than treating it as a
 single isolated instruction file.
 
-When `release-observability` is enabled, weave monitoring plan and rollback trigger
+Weave monitoring plan and rollback trigger
 expectations through `runtime-verification` and `operational-closure` rather than
-treating the pack as a standalone instruction file.
+treating release-observability as a standalone instruction file.
 
 When `graphtor-docs` is enabled, weave indexed documentation retrieval guidance into
 research, planning, and knowledge-retrieval workflows. Agents should resolve domain

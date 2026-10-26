@@ -237,3 +237,133 @@ func TestDeriveTemplateVariablesCoreDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestStandardPresetNoCapabilityPacksCoreProtocolsActive(t *testing.T) {
+	home := version.Home()
+	ws := t.TempDir()
+	gsdDir := filepath.Join(ws, ".gsd")
+	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := map[string]any{"preset": "standard", "capability_packs": []any{}}
+	cfgBytes, err := yaml.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gsdDir, "config.yaml"), cfgBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	type core struct{ path, tmpl string }
+	coreArtifacts := []core{
+		{"AGENTS.md", "foundation/AGENTS.md.tmpl"},
+		{".github/copilot-instructions.md", "foundation/copilot-instructions.md.tmpl"},
+		{".github/agents/subagents/adversarial-review.agent.md", "agents/adversarial-review.agent.md.tmpl"},
+	}
+	coreInstructions := []string{"browser-verification", "continuous-learning", "strict-safety", "release-observability", "adversarial-review"}
+	for _, n := range coreInstructions {
+		coreArtifacts = append(coreArtifacts, core{".github/instructions/" + n + ".instructions.md", "instructions/" + n + ".instructions.md.tmpl"})
+	}
+	for _, n := range []string{"runtime-verification", "review", "operational-closure", "plan-harden", "safety-modes"} {
+		coreArtifacts = append(coreArtifacts, core{".github/skills/" + n + "/SKILL.md", "skills/" + n + "/SKILL.md.tmpl"})
+	}
+
+	baseManifest := manifestMap(t, home)
+	manifest := map[string]any{
+		"schema_version":       "1.1.0",
+		"installed_at":         "2026-10-26T00:00:00Z",
+		"gsd_version":          "1.6.0",
+		"profile_hash":         strings.Repeat("0", 64),
+		"install_preset":       "standard",
+		"capability_packs":     []any{},
+		"primitives_installed": baseManifest["primitives_installed"],
+		"variables_used":       baseManifest["variables_used"],
+	}
+	profileBytes, err := os.ReadFile(filepath.Join(home, ".gsd", "workspace-profile.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gsdDir, "workspace-profile.yaml"), profileBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var profile map[string]any
+	if err := yaml.Unmarshal(profileBytes, &profile); err != nil {
+		t.Fatal(err)
+	}
+	vars := deriveTemplateVariables(ws, manifest, config, profile, map[string]any{}, false)
+	arts := []any{}
+	rendered := map[string]string{}
+	for _, c := range coreArtifacts {
+		raw, err := os.ReadFile(filepath.Join(home, "templates", filepath.FromSlash(c.tmpl)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := renderTemplate(strings.ReplaceAll(string(raw), "\r\n", "\n"), vars)
+		rendered[c.path] = out
+		dest := filepath.Join(ws, filepath.FromSlash(c.path))
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, []byte(out), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		arts = append(arts, map[string]any{"path": c.path, "template": c.tmpl, "primitive": 1, "checksum": sha256Bytes([]byte(out))})
+	}
+	manifest["artifacts"] = arts
+	mBytes, err := yaml.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gsdDir, "harness-manifest.yaml"), mBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := VerifyWorkspace(ws, home, t.TempDir())
+	if err != nil {
+		t.Fatalf("VerifyWorkspace failed: %v", err)
+	}
+	if report.Status != "PASS" {
+		t.Fatalf("expected PASS, got %s (blockers=%v, strict=%v, unresolved=%v, checks=%v)", report.Status,
+			report.Raw["blockers"], report.Raw["strict_schema_blockers"], report.Raw["unresolved"], report.Raw["targeted_checks"])
+	}
+	if b, _ := report.Raw["blockers"].([]map[string]any); len(b) != 0 {
+		t.Errorf("expected 0 blockers, got %v", b)
+	}
+	if u, _ := report.Raw["unresolved"].([]map[string]any); len(u) != 0 {
+		t.Errorf("expected 0 unresolved placeholders, got %v", u)
+	}
+
+	for _, rel := range []string{".github/agents/subagents/adversarial-review.agent.md"} {
+		if _, err := os.Stat(filepath.Join(ws, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("%s missing: %v", rel, err)
+		}
+	}
+	for _, n := range coreInstructions {
+		if _, err := os.Stat(filepath.Join(ws, ".github", "instructions", n+".instructions.md")); err != nil {
+			t.Errorf("core instruction %s missing: %v", n, err)
+		}
+	}
+
+	guards := []string{"capability pack is installed", "capability pack is enabled", "enabled the `"}
+	for rel, out := range rendered {
+		for _, pack := range coreInstructions {
+			for _, g := range guards {
+				if strings.Contains(out, "`"+pack+"` capability pack") && strings.Contains(out, g) {
+					t.Errorf("%s gates folded core protocol %s on a capability pack", rel, pack)
+				}
+			}
+		}
+	}
+}
+func manifestMap(t *testing.T, home string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(home, ".gsd", "harness-manifest.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := yaml.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
