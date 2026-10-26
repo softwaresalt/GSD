@@ -1133,6 +1133,38 @@ func checkCopilotCodeReviewInstruction(report map[string]any, workspacePath stri
 	}
 }
 
+// checkAgentSkillReferences records the agent_skill_references targeted check.
+// It applies only to a workspace that carries an installed harness surface
+// (.github/agents or .github/skills); within one, an absent or empty set fails
+// closed. A workspace with neither is not an installed harness and is skipped.
+func checkAgentSkillReferences(report map[string]any, workspacePath, gsdHome string, manifest map[string]any) {
+	_, aErr := os.Stat(filepath.Join(workspacePath, ".github", "agents"))
+	_, sErr := os.Stat(filepath.Join(workspacePath, ".github", "skills"))
+	declared := false
+	if arts, ok := manifest["artifacts"].([]any); ok {
+		for _, a := range arts {
+			if am, ok := a.(map[string]any); ok {
+				p, _ := am["path"].(string)
+				if strings.HasPrefix(p, ".github/agents/") || strings.HasPrefix(p, ".github/skills/") {
+					declared = true
+					break
+				}
+			}
+		}
+	}
+	if aErr != nil && sErr != nil && !declared {
+		return
+	}
+	rep := CheckAgentSkillReferences(workspacePath, gsdHome)
+	tc := report["targeted_checks"].(map[string]any)
+	tc["agent_skill_references"] = map[string]any{
+		"ok":       len(rep.Failures) == 0,
+		"refs":     len(rep.Refs),
+		"failures": rep.Failures,
+		"details":  rep.Refs,
+	}
+}
+
 func checkCapabilityPackEnforcement(report map[string]any, workspacePath string, manifest, config map[string]any) {
 	enabledSource := make(map[string]bool)
 	if _, hasCP := config["capability_packs"]; hasCP {
@@ -1707,7 +1739,7 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 
 	checkCopilotCodeReviewInstruction(report, wsAbs, manifest, homeAbs)
 	checkCapabilityPackEnforcement(report, wsAbs, manifest, config)
-
+	checkAgentSkillReferences(report, wsAbs, homeAbs, manifest)
 	cfCheck, cfWarnings := checkCarryForwardConfig(wsAbs, homeAbs)
 	targetedChecks["carry_forward_config"] = cfCheck
 	warnings = append(warnings, cfWarnings...)

@@ -103,6 +103,27 @@ Adversarial reviewers treat this check's verdict as authoritative for
 frontmatter key conformity: report a failing `frontmatter_conformity` check as a
 deterministic defect rather than re-deriving key rules by hand.
 
+### Deterministic Check: `agent_skill_references`
+
+`gsd verify-workspace` runs the `agent_skill_references` targeted check on any
+workspace carrying an installed harness surface (`.github/agents` or
+`.github/skills`). It scans `.github/agents/**/*.agent.md` for structured skill
+invocation references only: the `invoke the <name> skill` form and explicit
+`skills/<name>/SKILL.md` paths. Each reference resolves to exactly one of:
+
+* `INSTALLED`: `.github/skills/<name>/SKILL.md` exists (pass).
+* `KNOWN_TEMPLATE`: absent from `.github/skills/` but a
+  `templates/skills/<name>/SKILL.md.tmpl` source exists (pass; the template path
+  is reported).
+* `DANGLING`: present in neither place (fail; the failure names the exact
+  referencing file and line).
+
+The check fails closed: an absent or empty `.github/skills/` or
+`.github/agents/` fails rather than passing vacuously. It is reported at
+`targeted_checks.agent_skill_references` with `ok`, `refs`, `failures[]`, and
+`details[]`. The check never installs a skill to satisfy itself, and it covers
+exactly one edge type (installed agent to named skill).
+
 ## Required Protocol
 
 ### Phase 1: Assemble Review Payload

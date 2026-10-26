@@ -8,7 +8,9 @@ Linux-only, running the gates locally before push is the primary safety net.
 The hook runs gsd's real gates and blocks the push on failure:
 
 * the stdlib unittest suite — `go test ./...`
-* `markdownlint "**/*.md"` — skipped with a warning when not installed
+* `scripts/markdownlint-changed.*` — markdownlint (pinned `markdownlint-cli@0.49.1`); the push
+  **fails** if markdownlint is missing (`npm install -g markdownlint-cli@0.49.1`, or bypass with
+  `git push --no-verify`)
 
 It is a single deterministic pass (no retry loop, circuit-breaker compatible).
 
