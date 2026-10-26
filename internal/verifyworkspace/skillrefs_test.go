@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const repoRootRel = "..\\.."
+const repoRootRel = "../.."
 
 func mustWrite(t *testing.T, path, content string) {
 	t.Helper()
