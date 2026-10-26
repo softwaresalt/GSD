@@ -114,7 +114,7 @@ directly into context. Do not search for them — you already know the name.
 
 * `deliberate`, `spike`, `impl-plan`, `plan-harden`, `plan-review`, `harvest`
 * `compound`, `compact-context`, `safety-modes`
-* `observe`, `learn`, `evolve` (when `continuous-learning` capability pack is installed)
+* `observe`, `learn`, `evolve` (core recurring-practice protocol)
 
 ### Discovery skills (use skill-search when the capability is unknown)
 
@@ -734,7 +734,7 @@ Present the session summary:
 * Deferred stash entries and the reason each was not processed this session
 * Estimated total effort based on task count × 2 hours
 
-When the `continuous-learning` capability pack is installed, invoke the **observe** skill for any
+Per the core continuous-learning protocol, invoke the **observe** skill for any
 recurring triage patterns, review findings, or planning decisions that appeared during this staging
 session — repeated scope issues, common decomposition mistakes, or stable conventions that kept
 helping. Skip if the session was routine.
@@ -873,7 +873,7 @@ When the `backlogit` capability pack is installed and `{{OP_CREATE_CHECKPOINT_MC
 2. When the `backlogit` capability pack is installed and the registry advertises checkpoint recovery operations, resolve any still-active checkpoints from the current session with `{{OP_RESOLVE_CHECKPOINT_MCP}}`. When the next action must survive a context-window shutdown, leave at most one final best-effort checkpoint written via `{{OP_CREATE_CHECKPOINT_MCP}}` with a clear `resume_hint`. Any such checkpoint MUST conform to the Checkpoint Payload Contract (`schema_version: 1`, official create operation, domain data under `context`).
 3. If tracking context has accumulated beyond thresholds, invoke the `compact-context` skill.
 4. Capture compound learnings via the compound skill when hard-won solutions were discovered.
-5. When the `continuous-learning` capability pack is installed, invoke the **learn** skill with `scope: recent` to cluster observations accumulated during this session into instincts. If any instinct has reached the promotion threshold (`{{CONTINUOUS_LEARNING_PROMOTION_THRESHOLD}}`), invoke the **evolve** skill in `mode: propose` for each mature instinct and include the proposal paths in the session summary.
+5. Per the core continuous-learning protocol, invoke the **learn** skill with `scope: recent` to cluster observations accumulated during this session into instincts. If any instinct has reached the promotion threshold (`{{CONTINUOUS_LEARNING_PROMOTION_THRESHOLD}}`), invoke the **evolve** skill in `mode: propose` for each mature instinct and include the proposal paths in the session summary.
 
 ### Context Overflow Protocol
 

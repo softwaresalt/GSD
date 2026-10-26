@@ -473,7 +473,7 @@ artifacts:
   - path: ".github/skills/brainstorm/SKILL.md"
     primitive: 4
     template: "skills/brainstorm/SKILL.md.tmpl"
-    checksum: "9a1fe46a4b4cc71bafbb9715f16c88157815011d2e7fc1e3ed240975c6c215c4"
+    checksum: "328dedf5140866f6ceab3917091faabc75ea4f6759e7c74af3e9e59c13123228"
     note: "installed 212.002-T (core harness consolidation U2): rendered from the core template; LF-only SHA-256 over raw file bytes"
   - path: ".github/skills/browser-automation/SKILL.md"
     primitive: 10
@@ -543,12 +543,12 @@ artifacts:
   - path: "scripts/search.ps1"
     primitive: 6
     template: "skill-search pack script"
-    checksum: "402d99a385c1157e503ff8b1621bef06ebafd46b9679f1ac1fd104e46cea8424"
+    checksum: "c5263eecfdd57e6f08b444d6c18ed163a0f262864a366a441fa29d105e015add"
     note: "installed 212.002-T (core harness consolidation U2): skill-search companion script copied from templates/skills/skill-search/scripts; LF-only SHA-256 over raw file bytes"
   - path: "scripts/search.sh"
     primitive: 6
     template: "skill-search pack script"
-    checksum: "43b464100063496fa1965e3e312c127d22aeb0c0ec9209906972a4ade465d430"
+    checksum: "3d97a8e4acc2d9bb173297e8496a93935b54963a115d59161c4051663dc666f5"
     note: "installed 212.002-T (core harness consolidation U2): skill-search companion script copied from templates/skills/skill-search/scripts; LF-only SHA-256 over raw file bytes"
   - path: ".github/instructions/browser-verification.instructions.md"
     primitive: 7

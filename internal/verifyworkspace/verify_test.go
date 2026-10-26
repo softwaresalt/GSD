@@ -211,6 +211,45 @@ func TestDeriveTemplateVariablesMultiRootSourceGlob(t *testing.T) {
 	}
 }
 
+func TestDeriveTemplateVariablesTypeScriptSourceGlob(t *testing.T) {
+	manifest := map[string]any{"variables_used": map[string]any{"SOURCE_DIR": "src"}}
+	profile := map[string]any{"languages": map[string]any{"primary": "TypeScript"}}
+	vars := deriveTemplateVariables(t.TempDir(), manifest, map[string]any{}, profile, map[string]any{}, false)
+	if vars["SOURCE_GLOB"] != "src/**/*.{ts,tsx}" {
+		t.Errorf("SOURCE_GLOB = %q", vars["SOURCE_GLOB"])
+	}
+	if vars["FILE_EXT"] != "ts" {
+		t.Errorf("FILE_EXT = %q, want single extension ts", vars["FILE_EXT"])
+	}
+}
+
+func TestSecurityDefaultsByLanguage(t *testing.T) {
+	cases := map[string]string{
+		"Go":         "exec.Command",
+		"Python":     "pickle.loads",
+		"TypeScript": "innerHTML",
+		"Rust":       "unsafe",
+		"Java":       "Command or code injection",
+		"":           "Command or code injection",
+	}
+	for lang, want := range cases {
+		profile := map[string]any{"languages": map[string]any{"primary": lang}}
+		vars := deriveTemplateVariables(t.TempDir(), map[string]any{}, map[string]any{}, profile, map[string]any{}, false)
+		got := vars["SECURITY_OWASP_PATTERNS"]
+		if !strings.Contains(got, want) {
+			t.Errorf("%q: SECURITY_OWASP_PATTERNS = %q, want substring %q", lang, got, want)
+		}
+		if lang != "Go" && strings.Contains(got, "exec.Command") {
+			t.Errorf("%q: contains Go-specific guidance: %q", lang, got)
+		}
+		for _, k := range []string{"SECURITY_CONFIG_RULES", "SECURITY_OWASP_PATTERNS"} {
+			if v := vars[k]; v == "" || strings.ContainsAny(v, "`|\n") {
+				t.Errorf("%q: %s must be single-line, backtick-free, pipe-free: %q", lang, k, v)
+			}
+		}
+	}
+}
+
 func TestDeriveTemplateVariablesCoreDefaults(t *testing.T) {
 	vars := deriveTemplateVariables(t.TempDir(), map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}, false)
 	for k, want := range map[string]string{

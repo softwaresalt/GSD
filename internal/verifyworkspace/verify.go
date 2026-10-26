@@ -446,10 +446,34 @@ func deriveSourceGlob(profile map[string]any, sourceDir, fileExt string) string 
 			roots = append(roots, r)
 		}
 	}
-	if len(roots) > 1 {
-		return "{" + strings.Join(roots, ",") + "}/**/*." + fileExt
+	ext := fileExt
+	if strings.ToLower(strOr(languagesPrimary(profile), "")) == "typescript" {
+		ext = "{ts,tsx}"
 	}
-	return strings.TrimSuffix(strOr(sourceDir, "src"), "/") + "/**/*." + fileExt
+	if len(roots) > 1 {
+		return "{" + strings.Join(roots, ",") + "}/**/*." + ext
+	}
+	return strings.TrimSuffix(strOr(sourceDir, "src"), "/") + "/**/*." + ext
+}
+
+func languagesPrimary(profile map[string]any) string {
+	languages, _ := profile["languages"].(map[string]any)
+	return strOr(languages["primary"], "")
+}
+
+func securityDefaults(lang string) (string, string) {
+	const common = "No hardcoded credentials or tokens; least-privilege workflow permissions; input validation on instruction and hook surfaces"
+	switch strings.ToLower(lang) {
+	case "go":
+		return common, "Command injection via exec.Command; path traversal and symlink or reparse escapes; unsafe deserialization; hardcoded secrets; SSRF in HTTP clients"
+	case "python":
+		return common, "Code execution via eval, exec, or os.system; unsafe deserialization via pickle.loads or yaml.load; subprocess with shell=True; path traversal; hardcoded secrets; SSRF in HTTP clients"
+	case "typescript":
+		return common, "XSS via innerHTML or dangerouslySetInnerHTML; command injection via child_process.exec; eval or new Function; prototype pollution; path traversal; hardcoded secrets; SSRF in HTTP clients"
+	case "rust":
+		return common, "Memory-safety violations in unsafe blocks; command injection via std::process::Command; path traversal and symlink escapes; unsafe deserialization; hardcoded secrets; SSRF in HTTP clients"
+	}
+	return common, "Command or code injection; path traversal and symlink escapes; unsafe deserialization; hardcoded secrets; SSRF in HTTP clients"
 }
 
 func fileExtForLanguage(lang string) string {
@@ -757,8 +781,9 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 	setDef("AGENTIC_CONFIG_GLOB", ".github/**,.vscode/**")
 	setDef("FILE_EXT", fileExtForLanguage(strOr(languages["primary"], "")))
 	setDef("SOURCE_GLOB", deriveSourceGlob(profile, vars["SOURCE_DIR"], vars["FILE_EXT"]))
-	setDef("SECURITY_CONFIG_RULES", "No hardcoded credentials or tokens; least-privilege workflow permissions; input validation on instruction and hook surfaces")
-	setDef("SECURITY_OWASP_PATTERNS", "Command injection via exec.Command; path traversal and symlink or reparse escapes; unsafe deserialization; hardcoded secrets; SSRF in HTTP clients")
+	secRules, secPatterns := securityDefaults(strOr(languages["primary"], ""))
+	setDef("SECURITY_CONFIG_RULES", secRules)
+	setDef("SECURITY_OWASP_PATTERNS", secPatterns)
 
 	setDef("LANGUAGE_VERSION", "")
 	setDef("LANGUAGE_NOTES", "")

@@ -219,7 +219,7 @@ brainstorm requirements doc
   `brainstorm-outcome` label. When `backlog-md` is the installed backlog tool,
   create the entry using `task_create` with `title` derived from
   the topic, `description` linking the requirements-artifact path,
-  `status: "To Do"`, and
+  `status: "queued"`, and
   `labels: ["brainstorm-outcome"]`. When no backlog tool is available
   (manual backlog mode), append a structured entry to
   `.backlogit/queue/.stash.md`
