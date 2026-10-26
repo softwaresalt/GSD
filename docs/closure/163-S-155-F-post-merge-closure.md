@@ -17,7 +17,11 @@ SHIP-5 fail-closed harness verification gates.
 - Feature PR #10 merged to `main` as `157826293b5663ac039bbda37f49ac89b90dc956` (merge commit, two parents).
 - Shipment `163-S` closed via the P-015 `CASCADE` path: `gsd shipment cascade-close` (classify-only, then mutating
   `--detach`, `--timeout 1808`) ran `backlogit shipment ship 163-S` (`verification_mode: execute_cascade_ship`);
-  postcondition verdict `pass`, all 8 members archived, shipment `archived_status: shipped`.
+  postcondition verdict `pass`; shipment `archived_status: shipped`. Seven tasks were already archived (`done`) before the
+  close; the ship command archived `155-F` and the shipment record.
+- Post-mode reconcile: not run as a separate report; the cascade command's postcondition gate (`pass`) and the evidence
+  record are the closure verification (same as 218-S). Archive presence verified: `.backlogit/archive/` holds the
+  shipment and all 8 members, with no archive deletions.
 - Pre-mode reconcile report: `.backlogit/reconcile/163-S-pre-20261026T005500Z.md` (`PROCEED`, no orphans).
 - Linked-deliberation disposition: none (`linked_deliberation_ids` empty, empty deliberation plan).
 - Copilot review: 3 rounds on PR #10 (7 + 2 + 3 findings, all fixed, replied and resolved); P-018 gate `PASS` before merge.
