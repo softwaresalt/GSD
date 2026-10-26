@@ -212,7 +212,7 @@ Runtime facts verified for this workspace:
 | `.mcp.json` `context7` | `bunx --bun @upstash/context7-mcp` | Verified with `bunx --bun`; Bun-only launcher. |
 | `.mcp.json` `tavily` | `bunx tavily-mcp@latest` inside the existing PowerShell guard | `bunx --bun` could not be verified because package-manifest download was refused during the bounded probe; keep Node available conservatively. |
 | `.mcp.json` `github` | `bunx --bun @modelcontextprotocol/server-github` inside the existing PowerShell token wrapper | Verified with `bunx --bun`; Bun-only launcher. The deprecated package target and PowerShell wrapper remain intentionally unchanged for 077-F. |
-| backlog-md registry | `bunx backlog.md mcp` | `bunx --bun` could not be verified because package-manifest download was refused during the bounded probe; keep Node available conservatively. |
+| backlog-md registry | `bunx backlog.md mcp` | The launcher was corrected from the unresolvable `backlog-md` name. `bunx --bun` could not be verified because package-manifest download was refused during the bounded probe; keep Node available conservatively. |
 
 Bare `bunx` can still honor a package's `#!/usr/bin/env node` shebang and
 delegate to Node. `bunx --bun` forces the Bun runtime; only claim Node is not

@@ -155,20 +155,29 @@ func collectInstalledOnly(path string, tv, iv any, res *parityResult) {
 	}
 }
 
-// loadRegistryFile reads and parses a registry, failing closed on any error.
-func loadRegistryFile(t *testing.T, rel string) map[string]any {
-	t.Helper()
-	p := filepath.Join("..", "..", filepath.FromSlash(rel))
+// readRegistry reads and parses a registry file. Any read or parse failure, or
+// an empty document, is an error so callers fail closed (binding H3).
+func readRegistry(p string) (map[string]any, error) {
 	b, err := os.ReadFile(p)
 	if err != nil {
-		t.Fatalf("fail-closed: cannot read %s: %v", rel, err)
+		return nil, fmt.Errorf("cannot read %s: %w", p, err)
 	}
 	var doc map[string]any
 	if err := yaml.Unmarshal(b, &doc); err != nil {
-		t.Fatalf("fail-closed: cannot parse %s: %v", rel, err)
+		return nil, fmt.Errorf("cannot parse %s: %w", p, err)
 	}
 	if len(doc) == 0 {
-		t.Fatalf("fail-closed: %s parsed to an empty document", rel)
+		return nil, fmt.Errorf("%s parsed to an empty document", p)
+	}
+	return doc, nil
+}
+
+// loadRegistryFile loads a repo-relative registry, failing the test closed.
+func loadRegistryFile(t *testing.T, rel string) map[string]any {
+	t.Helper()
+	doc, err := readRegistry(filepath.Join("..", "..", filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatalf("fail-closed: %v", err)
 	}
 	return doc
 }
@@ -192,12 +201,43 @@ func TestInstalledBacklogitRegistryParity(t *testing.T) {
 }
 
 func TestRegistryParityFailsClosedOnUnreadableInputs(t *testing.T) {
-	if _, err := os.ReadFile(filepath.Join("..", "..", ".gsd", "no-such-registry.yaml")); err == nil {
+	dir := t.TempDir()
+	if _, err := readRegistry(filepath.Join(dir, "missing.yaml")); err == nil {
 		t.Fatal("expected a read error for a missing registry file")
 	}
-	var doc map[string]any
-	if err := yaml.Unmarshal([]byte("operations: [unclosed"), &doc); err == nil {
+	bad := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(bad, []byte("operations: [unclosed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRegistry(bad); err == nil {
 		t.Fatal("expected a parse error for malformed YAML")
+	}
+	empty := filepath.Join(dir, "empty.yaml")
+	if err := os.WriteFile(empty, []byte("# nothing\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRegistry(empty); err == nil {
+		t.Fatal("expected an error for an empty registry document")
+	}
+}
+
+func TestRegistryTemplateBaselineCounts(t *testing.T) {
+	bl := loadRegistryFile(t, "templates/backlog/registries/backlogit.registry.yaml")
+	ops, _ := bl["operations"].(map[string]any)
+	feats, _ := bl["features"].(map[string]any)
+	if len(ops) != 54 || len(feats) != 23 {
+		t.Fatalf("backlogit template baseline changed: %d operations, %d features (want 54, 23); update the docs that state these counts", len(ops), len(feats))
+	}
+	if feats["sizing"] != true || feats["scheduler_baseline_claim"] != false {
+		t.Fatalf("backlogit features.sizing/scheduler_baseline_claim = %v/%v, want true/false", feats["sizing"], feats["scheduler_baseline_claim"])
+	}
+	if _, ok := ops["stash_remove"]; !ok {
+		t.Fatal("stash_remove must stay declared for registry parity")
+	}
+	md := loadRegistryFile(t, "templates/backlog/registries/backlog-md.registry.yaml")
+	mdOps, _ := md["operations"].(map[string]any)
+	if len(mdOps) != 11 {
+		t.Fatalf("backlog-md declares %d operations, want 11; update docs/backlog-integration.md", len(mdOps))
 	}
 }
 

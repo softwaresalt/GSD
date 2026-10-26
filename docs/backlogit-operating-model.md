@@ -60,7 +60,8 @@ machine-local fields `mcp_server.command`, `mcp_server.transport`,
 
 Because `features.sizing: true` is advertised, generated Stage agents document
 and enforce structured sizing (`size`, `complexity`, `size_source`,
-`size_ruleset_version`) the next time the harness is tuned. SHIP-8 treats the
+`size_ruleset_version`) the next time the harness is tuned. Sizing is applied
+through `update_task`, never `create_task`. SHIP-8 treats the
 advertised flag as its sole gate signal. Feature flags describe tool
 capabilities and grant no authority: P-010 role boundaries and destructive
 command approval are unchanged.
