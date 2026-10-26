@@ -3,7 +3,7 @@ name: brainstorm
 description: "Front-door requirements intake — frame the problem, elicit stable requirements, define success criteria and scope, separate blocking from deferred questions, and hand a durable requirements artifact to impl-plan before any implementation"
 ---
 
-## Brainstorm
+# Brainstorm
 
 Explore WHAT to build and WHY as a product-shaped requirements intake, before
 `impl-plan` decides HOW. Brainstorm produces a durable requirements artifact —
@@ -217,9 +217,9 @@ brainstorm requirements doc
   through the backlog tool with a title derived from the topic, a description
   linking the artifact path, status `{{STATUS_QUEUED}}`, and a
   `brainstorm-outcome` label. When `backlog-md` is the installed backlog tool,
-  create the entry using `{{OP_CREATE_MCP}}` with `{{FIELD_TITLE}}` derived from
+  create the entry using `task_create` with `{{FIELD_TITLE}}` derived from
   the topic, `{{FIELD_DESCRIPTION}}` linking the requirements-artifact path,
-  `{{FIELD_STATUS}}: "{{STATUS_QUEUED}}"`, and
+  `{{FIELD_STATUS}}: "To Do"`, and
   `{{FIELD_LABELS}}: ["brainstorm-outcome"]`. When no backlog tool is available
   (manual backlog mode), append a structured entry to
   `{{BACKLOG_DIRECTORY}}/queue/.stash.md`

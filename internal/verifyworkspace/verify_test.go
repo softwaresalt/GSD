@@ -29,8 +29,94 @@ func TestVerifyWorkspaceOnRepository(t *testing.T) {
 	}
 	rend, _ := report.Raw["rendered"].([]map[string]any)
 	skip, _ := report.Raw["skipped"].([]map[string]any)
-	if len(rend) < 64 || len(skip) != 12 || len(rend)+len(skip) != len(manifestArtifacts(t, home)) {
-		t.Fatalf("expected >=64 rendered, 12 skipped, and rendered+skipped == manifest artifacts, got rendered=%d, skipped=%d", len(rend), len(skip))
+	if len(rend) != 86 || len(skip) != 12 || len(rend)+len(skip) != 98 {
+		t.Fatalf("expected exactly 86 rendered + 12 skipped = 98 artifacts, got rendered=%d, skipped=%d", len(rend), len(skip))
+	}
+	arts := manifestArtifacts(t, home)
+	if len(arts) != 98 {
+		t.Fatalf("expected 98 manifest artifacts, got %d", len(arts))
+	}
+	registered := map[string]bool{}
+	for _, a := range arts {
+		if m, ok := a.(map[string]any); ok {
+			registered[strings.TrimSpace(m["path"].(string))] = true
+		}
+	}
+	names, err := CoreTemplateSkillNames(home, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 29 {
+		t.Fatalf("expected 29 core template skills, got %d", len(names))
+	}
+	required := []string{
+		".github/instructions/browser-verification.instructions.md",
+		".github/instructions/continuous-learning.instructions.md",
+		".github/instructions/strict-safety.instructions.md",
+		".github/instructions/release-observability.instructions.md",
+		".github/instructions/adversarial-review.instructions.md",
+		".github/agents/subagents/adversarial-review.agent.md",
+		"scripts/search.ps1",
+		"scripts/search.sh",
+	}
+	for _, n := range names {
+		required = append(required, ".github/skills/"+n+"/SKILL.md")
+	}
+	for _, rel := range required {
+		if _, err := os.Stat(filepath.Join(home, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("%s missing on disk: %v", rel, err)
+		}
+	}
+	for _, rel := range required[:8] {
+		if !registered[rel] {
+			t.Errorf("%s missing from manifest artifacts", rel)
+		}
+	}
+	for _, n := range names {
+		if rel := ".github/skills/" + n + "/SKILL.md"; !registered[rel] {
+			t.Errorf("%s missing from manifest artifacts", rel)
+		}
+	}
+}
+
+func TestAgentSkillReferencesDogfoodWorkspace(t *testing.T) {
+	home := version.Home()
+	names, err := CoreTemplateSkillNames(home, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 29 {
+		t.Fatalf("expected 29 template skills, got %d", len(names))
+	}
+	global := []string{"install-harness", "tune-harness", "verify-harness", "workspace-discovery"}
+	coreTemplate := []string{
+		"brainstorm", "browser-automation", "build-feature", "compound", "compound-refresh",
+		"doc-review", "evolve", "harness-architect", "harness-doctor", "iterative-experiment",
+		"learn", "observe", "safety-modes", "security-audit", "skill-search",
+	}
+	if len(coreTemplate)+len(global) != 19 {
+		t.Fatalf("core skill table must hold 19 skills")
+	}
+	all := append(append([]string{}, names...), global...)
+	if len(all) != 33 {
+		t.Fatalf("expected 33 skills, got %d", len(all))
+	}
+	for _, n := range append(append([]string{}, all...), coreTemplate...) {
+		if _, err := os.Stat(filepath.Join(home, ".github", "skills", n, "SKILL.md")); err != nil {
+			t.Errorf("skill %s not installed: %v", n, err)
+		}
+	}
+	rep := CheckAgentSkillReferences(home, home)
+	if len(rep.Failures) != 0 {
+		t.Fatalf("skill reference failures: %v", rep.Failures)
+	}
+	if len(rep.Refs) == 0 {
+		t.Fatal("no skill references found (vacuous)")
+	}
+	for _, r := range rep.Refs {
+		if r.Status != SkillRefInstalled {
+			t.Errorf("%s:%d %s resolves %s, want INSTALLED", r.File, r.Line, r.Skill, r.Status)
+		}
 	}
 }
 

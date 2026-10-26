@@ -174,6 +174,11 @@ func TestSkillRefsLiveWorkspaceHasNoDangling(t *testing.T) {
 	if len(rep.Refs) == 0 {
 		t.Fatal("live workspace produced zero references (vacuous)")
 	}
+	for _, r := range rep.Refs {
+		if r.Status != SkillRefInstalled {
+			t.Errorf("%s:%d %s resolves %s, want INSTALLED (no KNOWN_TEMPLATE exemptions)", r.File, r.Line, r.Skill, r.Status)
+		}
+	}
 }
 
 func TestSkillRefsSymlinkAgentRejected(t *testing.T) {
