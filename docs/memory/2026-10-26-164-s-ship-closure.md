@@ -21,7 +21,8 @@ status: complete
 
 * PR #15 merged as `37f9acc4efffd9b111ceaacafec2babc1883f6db` (merge commit, two parents); CI green.
 * Seven review personas (no shell, diff file under `.proof-scratch/`): 0 P0/P1; in-scope P2/P3 fixed in
-  `44f8cd0`; three out-of-scope items captured as stash `B28063A9`, `6AE84DE7`, `89BCBAB3`.
+  `44f8cd0`; four out-of-scope items captured as stash `B28063A9`, `6AE84DE7`, `89BCBAB3` (feature PR) and
+  `808566C7` (closure review).
 * Copilot round 1: 1 finding (no-registry check skipped for the active tool), fixed in `1b7989c`, thread
   resolved. Round 2: body-only note on install-harness marker handling, dispositioned to `B28063A9`.
 
