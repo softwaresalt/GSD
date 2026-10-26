@@ -140,6 +140,30 @@ list **only** `agent-engram`, `backlogit`, and `graphtor-docs`.
   `adversarial-review` are no longer capability packs; their instruction templates, review
   subagents, and workflow guidance are part of the standard core harness install set (Primitives
   1, 4, 5, 6, 7, 8, 9, 10).
+* **4 Core Instruction Files Rendered/Installed into `.github/instructions/` and Consumer Activation Conditions Migrated**:
+  * Update the opening headers of `templates/instructions/browser-verification.instructions.md.tmpl`,
+    `templates/instructions/continuous-learning.instructions.md.tmpl`,
+    `templates/instructions/strict-safety.instructions.md.tmpl`, and
+    `templates/instructions/release-observability.instructions.md.tmpl` (plus
+    `templates/instructions/adversarial-review.instructions.md.tmpl`) from `"Use these rules when
+    the workspace has enabled the <pack> capability pack"` to state that they are core harness
+    instructions applicable whenever the corresponding runtime surface, safety, observability,
+    learning, or multi-model review primitive is in play.
+  * Render and install `.github/instructions/browser-verification.instructions.md`,
+    `.github/instructions/continuous-learning.instructions.md`,
+    `.github/instructions/strict-safety.instructions.md`, and
+    `.github/instructions/release-observability.instructions.md` in the dogfood workspace and
+    register their LF-normalized SHA-256 checksums in `.gsd/harness-manifest.yaml`.
+  * Migrate consumer activation conditions in `templates/foundation/AGENTS.md.tmpl` (+ `AGENTS.md`),
+    `templates/foundation/copilot-instructions.md.tmpl`,
+    `templates/skills/runtime-verification/SKILL.md.tmpl` (+ `.github/skills/runtime-verification/SKILL.md`),
+    `templates/skills/review/SKILL.md.tmpl` (+ `.github/skills/review/SKILL.md`),
+    `templates/skills/operational-closure/SKILL.md.tmpl` (+ `.github/skills/operational-closure/SKILL.md`),
+    `templates/skills/plan-harden/SKILL.md.tmpl` (+ `.github/skills/plan-harden/SKILL.md`), and
+    `templates/skills/safety-modes/SKILL.md.tmpl` (+ `.github/skills/safety-modes/SKILL.md`) from
+    `"when the <pack> capability pack is installed/enabled"` to core surface/primitive activation
+    conditions, ensuring core protocols remain active on a fresh `standard` installation with no
+    capability packs (`capability_packs: []`).
 * **14 Remaining Template Skills (+ 2 `skill-search` Companion Scripts) Installed as Core**:
   Render and install all 14 previously uninstalled skill templates from `templates/skills/<name>/SKILL.md.tmpl`
   into `.github/skills/<name>/SKILL.md` (plus `templates/skills/skill-search/scripts/search.{ps1,sh}`
@@ -150,11 +174,17 @@ list **only** `agent-engram`, `backlogit`, and `graphtor-docs`.
   `safety-modes`, `security-audit`, and `skill-search`.
   With `harness-architect` and the other 14 template skills already installed (plus the 4 global
   skills `install-harness`, `tune-harness`, `verify-harness`, `workspace-discovery`), all 19
-  skills from the `155.005-T` audit table and all 29 template skills in `templates/skills/`
-  (33 total skills in `.github/skills/`) are `INSTALLED` in the dogfood workspace. `CheckAgentSkillReferences`
-  retains `SkillRefKnownTemplate` for partial/starter target workspaces (where only a subset of
-  primitives is installed), while in the dogfood repository all 29 core template skills are
-  installed on disk and all live agent-to-skill references resolve `SkillRefInstalled`.
+  skills from the `155.005-T` audit table (`15` template skills + `4` global skills) and all 29
+  template skills in `templates/skills/` (`33` total skills in `.github/skills/`) are `INSTALLED`
+  in the dogfood workspace, bringing `.gsd/harness-manifest.yaml` to `84` rendered artifacts +
+  `12` skipped artifacts = `96` total manifest entries. `CheckAgentSkillReferences` retains
+  `SkillRefKnownTemplate` for partial/starter target workspaces (where only a subset of primitives
+  is installed), while in the dogfood repository `internal/verifyworkspace/verify_test.go`
+  unconditionally asserts the exact final post-U2 counts (`84` rendered, `12` skipped, `96`
+  manifest entries) and `TestAgentSkillReferencesDogfoodWorkspace` unconditionally asserts that
+  all 19 core skills (`15` template + `4` global) and all 29 `CoreTemplateSkillNames` exist on
+  disk in `.github/skills/` and resolve `SkillRefInstalled` (`"INSTALLED"`) with zero
+  `KNOWN_TEMPLATE` exemptions.
 * **`0F6B2B3B` Superseded**:
   Because every internal skill is now part of the core harness install set and external capability
   packs (`agent-engram`, `backlogit`, `graphtor-docs`) are governed by their MCP/instruction
