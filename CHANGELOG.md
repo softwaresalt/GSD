@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **Installed backlog-registry parity and drift guard (165-S / 157-F, SHIP-7):** verified
+  `.gsd/backlog-registry.yaml` is byte-identical to the backlogit registry template (zero delta; 54
+  operations, 23 features including `sizing: true`) with its manifest checksum coupled, and added
+  `internal/verifyworkspace/backlog_registry_parity_test.go`, a fail-closed value-parity guard with a closed
+  override allow-list. The `backlog-md` registry now uses the correct MCP launcher `bunx backlog.md mcp`
+  and explicitly declares `features.shipments: false` (keep-but-demote; limited capability surface).
+  `stash_remove` is documented as deprecated in favor of `stash_archive`.
+
 - **Template variable-resolution correctness (164-S / 156-F, SHIP-6):** the renderer gains two opt-in
   template constructs and no template output changes unless a template uses one. `{{OMIT_IF_UNCONFIGURED}}`
   drops a whole line whose quality-gate variable is unconfigured (so sentinel strings such as
