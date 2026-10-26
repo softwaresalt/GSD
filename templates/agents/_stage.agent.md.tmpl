@@ -701,8 +701,10 @@ triaged, routed through deliberation/planning, and promoted to backlog items.
 2. For each consumed stash entry:
    * When `backlogit` is the installed backlog tool: invoke `{{OP_COMPLETE_MCP}}` with
      the stash entry ID to move it from the stash to the archive.
+{{#TOOL_SCOPE backlog-md}}
    * When `backlog-md` is the installed backlog tool: invoke `{{OP_COMPLETE_MCP}}` with
      the consumed entry ID to complete and archive it.
+{{/TOOL_SCOPE}}
    * When no backlog tool is installed: strike through the entry in
      `{{BACKLOG_DIRECTORY}}/queue/.stash.md` with the promotion target ID.
 3. Do NOT archive stash entries that were deferred (not selected for this session) — they

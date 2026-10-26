@@ -11,7 +11,12 @@ Detect CI failures and code review comments on the current branch's PR, reproduc
 
 * Git repository with a remote tracked branch and an open PR
 * Access to CI pipeline status via `gh` CLI or equivalent tool
-* Local tools required by this skill must be available in PATH, including the configured quality gates `{{QUALITY_GATE_1}}`–`{{QUALITY_GATE_4}}`; if formatting fixes are applied during remediation, `{{FORMAT_FIX_COMMAND}}` must also be available
+* Local tools required by this skill must be available in PATH
+{{OMIT_IF_UNCONFIGURED}}* The configured quality gate `{{QUALITY_GATE_1}}` must be runnable
+{{OMIT_IF_UNCONFIGURED}}* The configured quality gate `{{QUALITY_GATE_2}}` must be runnable
+{{OMIT_IF_UNCONFIGURED}}* The configured quality gate `{{QUALITY_GATE_3}}` must be runnable
+{{OMIT_IF_UNCONFIGURED}}* The configured quality gate `{{QUALITY_GATE_4}}` must be runnable
+{{OMIT_IF_UNCONFIGURED}}* If formatting fixes are applied during remediation, `{{FORMAT_FIX_COMMAND}}` must also be available
 * Backlog tool configured when defect logging is enabled (circuit breaker halt path)
 
 ## Quick Start
@@ -65,9 +70,9 @@ detail extraction via check-run annotations (§2.5).
 
 **CI Pipeline Order** (fix in this order):
 
-1. Format check (`{{FORMAT_CHECK_COMMAND}}`)
-2. Lint (`{{LINT_COMMAND}}`)
-3. Test (`{{TEST_COMMAND}}`)
+{{OMIT_IF_UNCONFIGURED}}1. Format check (`{{FORMAT_CHECK_COMMAND}}`)
+{{OMIT_IF_UNCONFIGURED}}2. Lint (`{{LINT_COMMAND}}`)
+{{OMIT_IF_UNCONFIGURED}}3. Test (`{{TEST_COMMAND}}`)
 
 ### Step 2.5: Copilot Review Comment Detection
 
@@ -119,9 +124,10 @@ comment lifecycle.
 
 Run the failing CI steps locally in order:
 
-1. `{{FORMAT_CHECK_COMMAND}}` → if fails, run `{{FORMAT_FIX_COMMAND}}`
-2. `{{LINT_COMMAND}}` → fix violations
-3. `{{TEST_COMMAND}}` → fix failing tests
+{{OMIT_IF_UNCONFIGURED}}1. `{{FORMAT_CHECK_COMMAND}}` → if fails, fix the formatting violations
+{{OMIT_IF_UNCONFIGURED}}   * Auto-fix after `{{FORMAT_CHECK_COMMAND}}` fails: `{{FORMAT_FIX_COMMAND}}`
+{{OMIT_IF_UNCONFIGURED}}2. `{{LINT_COMMAND}}` → fix violations
+{{OMIT_IF_UNCONFIGURED}}3. `{{TEST_COMMAND}}` → fix failing tests
 
 ### Step 5: Fix
 
@@ -299,10 +305,10 @@ push any commit if any thread remains unreplied.**
 Run the full quality gate sequence:
 
 ```text
-{{QUALITY_GATE_1}}
-{{QUALITY_GATE_2}}
-{{QUALITY_GATE_3}}
-{{QUALITY_GATE_4}}
+{{OMIT_IF_UNCONFIGURED}}{{QUALITY_GATE_1}}
+{{OMIT_IF_UNCONFIGURED}}{{QUALITY_GATE_2}}
+{{OMIT_IF_UNCONFIGURED}}{{QUALITY_GATE_3}}
+{{OMIT_IF_UNCONFIGURED}}{{QUALITY_GATE_4}}
 ```
 
 All gates must pass before pushing.
@@ -396,7 +402,7 @@ approaches before escalating to the operator.
 
 | Pattern | When to apply | When to escalate |
 |---|---|---|
-| Run auto-fix command | Formatting diff exists and auto-fix is configured (`{{FORMAT_FIX_COMMAND}}`) | Auto-fix introduces semantic changes or breaks tests |
+{{OMIT_IF_UNCONFIGURED}}| Run auto-fix command | Formatting diff exists and auto-fix is configured (`{{FORMAT_FIX_COMMAND}}`) | Auto-fix introduces semantic changes or breaks tests |
 | Align editor config | Consistent style violations across many files (trailing spaces, indentation) | Different files require different styles (legacy code) |
 | Add format ignore annotation | Generated or vendored file that should not be formatted | More than 10% of files need ignore annotations |
 

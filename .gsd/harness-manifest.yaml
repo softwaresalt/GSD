@@ -223,8 +223,8 @@ artifacts:
   - path: ".github/skills/fix-ci/SKILL.md"
     primitive: 4
     template: "skills/fix-ci/SKILL.md.tmpl"
-    checksum: "89be46c92f01d4df43f93e6e75d07250bed7b874f382749b301567d7fb77b396"
-    note: "installed by scoped merge-install (stash 8AC574F1) closing a pre-existing install gap: this skill is invoked by the installed pipeline agents but had never been rendered into this dogfood workspace, so every invocation was a dangling reference; quality-gate variables resolved from this repository's real CI job set in .github/workflows/ci.yml rather than the stale/empty profile fields: LINT_COMMAND=markdownlint \"**/*.md\", TEST_COMMAND=PYTHONPATH=src python -m unittest discover -s tests, QUALITY_GATE_3=bash scripts/ci-topology-check.sh; no formatter is configured so FORMAT_CHECK/FORMAT_FIX resolve to the '# no ... configured' form already used by the installed github-pr-automation.instructions.md; written LF-only and checksum computed with S    HA-256 over the raw LF file bytes; checksum refreshed 199-S/193.003-T (skill name: frontmatter key); checksum refreshed 216-S/209.015-T (agent-intercom removal: Required Protocol intercom paragraph replaced by the native-approval sentence and the Intercom Events table replaced by a Session-Output Reports section; template and mirror changed atomically)"
+    checksum: "43251b0d4b0de53e1612d245bf2befdeff4311944b1ff4bd846662d00a584088"
+    note: "installed by scoped merge-install (stash 8AC574F1) closing a pre-existing install gap: this skill is invoked by the installed pipeline agents but had never been rendered into this dogfood workspace, so every invocation was a dangling reference; quality-gate variables resolved from this repository's real CI job set in .github/workflows/ci.yml rather than the stale/empty profile fields: LINT_COMMAND=markdownlint \"**/*.md\", TEST_COMMAND=PYTHONPATH=src python -m unittest discover -s tests, QUALITY_GATE_3=bash scripts/ci-topology-check.sh; no formatter is configured so FORMAT_CHECK/FORMAT_FIX resolve to the '# no ... configured' form already used by the installed github-pr-automation.instructions.md; written LF-only and checksum computed with S    HA-256 over the raw LF file bytes; checksum refreshed 199-S/193.003-T (skill name: frontmatter key); checksum refreshed 216-S/209.015-T (agent-intercom removal: Required Protocol intercom paragraph replaced by the native-approval sentence and the Intercom Events table replaced by a Session-Output Reports section; template and mirror changed atomically); checksum refreshed 164-S/156.001-T (SHIP-6: the prerequisite and gate bullets became one-gate-per-line {{OMIT_IF_UNCONFIGURED}} lines, the unconfigured fourth quality gate sentinel is omitted instead of rendered, the format step is split into a check item and an auto-fix sub-bullet; the mirror renders this repository's gates gofmt -l/-w cmd internal and go test ./..., superseding the earlier no-formatter statement above; template and mirror changed atomically; LF-only SHA-256)"
   - path: ".github/skills/harvest/SKILL.md"
     primitive: 4
     template: "skills/harvest/SKILL.md.tmpl"
@@ -473,7 +473,7 @@ artifacts:
   - path: ".github/skills/brainstorm/SKILL.md"
     primitive: 4
     template: "skills/brainstorm/SKILL.md.tmpl"
-    checksum: "328dedf5140866f6ceab3917091faabc75ea4f6759e7c74af3e9e59c13123228"
+    checksum: "6d43e74afdc8bf6c71ac3df55753b40193672f9da7d26a0f627deb631757fb02"
     note: "installed 212.002-T (core harness consolidation U2): rendered from the core template; LF-only SHA-256 over raw file bytes"
   - path: ".github/skills/browser-automation/SKILL.md"
     primitive: 10
