@@ -718,7 +718,8 @@ than 3 entries (insufficient data for pattern detection).
 
 ##### Step 1.8.2: Observation and Instinct Analysis
 
-If the `continuous-learning` capability pack is enabled, read:
+If the core continuous-learning protocol is installed and
+`{workspace_path}/.gsd/continuous-learning/` exists, read:
 
 * Observation files from `{workspace_path}/.gsd/continuous-learning/observations/`
 * Instinct files from `{workspace_path}/.gsd/continuous-learning/instincts/`
@@ -759,8 +760,8 @@ learning_signals:
       suggested_action: "Strengthen build-feature skill or add build-specific instructions"
 ```
 
-Skip this sub-step if the `continuous-learning` pack is not enabled or no
-observation files exist.
+Skip this sub-step if the core continuous-learning protocol is not installed
+or no observation files exist.
 
 ##### Step 1.8.3: Closure Artifact Mining
 
