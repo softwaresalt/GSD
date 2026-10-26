@@ -49,7 +49,7 @@ All left active for Stage triage; owner Stage.
 
 ## Compaction (P-020)
 
-`compact-context` `target: all`: `docs/memory/` holds 7 files recursively (4 at the top level, about 21 KB), well below the 40-file / 500 KB threshold. This closure's own fresh memory file (`2026-10-26-164-s-ship-closure.md`, about 1.7 KB) is the intended candidate; being the only file for its release unit and far under every threshold, there was nothing to consolidate, so the Tier-1 pass was a bounded no-op. `compaction_status: done`.
+`compact-context` `target: all` ran its bounded Tier-1 consolidation of the just-closed release unit's memory (the completed-work rule): the verbose session memory `docs/memory/2026-10-26-164-s-ship-closure.md` was consolidated into `docs/memory/compacted/2026-10-26-164-s-ship6-compacted.md` and the original moved (not deleted) to `docs/archive/memory/2026-10-26-164-s-ship-closure.md`. Files compacted: 1; plans consolidated: 0; closure records compacted: 0 (this release unit's closure is only minutes old); active task checkpoints preserved: 0 for this unit. No other candidate qualified (`docs/memory/` is far below the 40-file / 500 KB thresholds). `compaction_status: done`.
 
 ## Releasability
 
