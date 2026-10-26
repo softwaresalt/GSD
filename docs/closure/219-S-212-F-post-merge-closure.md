@@ -17,9 +17,9 @@ Core Harness Consolidation and External-Tool-Only Capability Packs (stash 8DEEF0
 - Feature PR #13 merged to `main` as `a17be1b169ef2c15a2536ec1679977838d265b9a` (merge commit); CI green.
 - Copilot review: round 1 raised 6 findings, all fixed in `eda85f7` and resolved.
 - Topology gate `gsd gate pipeline-topology --mode agent --shipment 219-S --phase lifecycle` passed (exit 0).
-- `shipment-reconcile` `mode: pre` (`expected_status: done`) returned `PROCEED`: classifier `CASCADE`, qualifying feature set `[212-F]`.
-- Step 0(d) agreement check: `agreed` (the evidence record's `CASCADE` verdict and the manifest's single feature member `212-F` match the Pre-Mode report).
-- Close path `cascade`: `gsd shipment cascade-close` (engine `VERIFIED`, `--detach`, exit 0) ran `backlogit shipment ship 219-S`; postcondition verdict `pass`; `219-S` archived with `archived_status: shipped`, `212-F` archived, tasks `212.001-T` to `212.003-T` unmutated.
+- `shipment-reconcile` `mode: pre` (`expected_status: done`) reported `PROCEED`: classifier `CASCADE`, qualifying feature set `[212-F]`. The persisted Pre-Mode and Post-Mode reports under `.backlogit/reconcile/` were hand-written after the close, following the 217-S format, and are marked `reconstructed: true`; they are not run-time evidence of the skill's gating sequence, which is recorded only by the close evidence JSON.
+- Step 0(d) agreement check: `agreed` (the evidence record's `CASCADE` verdict and the manifest's single feature member `212-F` match the reconstructed Pre-Mode report).
+- Close path `cascade`: `gsd shipment cascade-close` (engine `VERIFIED`, exit 0) ran `backlogit shipment ship 219-S`; postcondition verdict `pass`; `219-S` archived with `archived_status: shipped` and `212-F` archived. Tasks `212.001-T` to `212.003-T` were already in `archive/`; the ship normalised their metadata (status `archived`, `archived_status: done`, commit stamped).
 - Linked-Deliberation Disposition: `DISPOSITION_COMPLETE` with `linked_deliberation_disposition: []`; the Step 0(c) snapshot was empty, so nothing was archived.
 - `mode: post` returned `PROCEED`; no archive deletions.
 
@@ -45,7 +45,7 @@ Core Harness Consolidation and External-Tool-Only Capability Packs (stash 8DEEF0
 
 ## Compaction (P-020)
 
-`compact-context` `target: all`: `docs/memory/` holds 6 files (about 20 KB), below the 40-file / 500 KB threshold; no memory or closure candidate qualified, so the run was a Tier-1 scan-only no-op that noted the plan candidate above. `compaction_status: done`.
+`compact-context` `target: all`: `docs/memory/` holds 3 files (well under 20 KB), below the 40-file / 500 KB threshold; no memory or closure candidate qualified, so the run was a Tier-1 scan-only no-op that noted the plan candidate above. `compaction_status: done`.
 
 ## Releasability
 
