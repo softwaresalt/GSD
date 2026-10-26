@@ -169,6 +169,17 @@ func TestToolScopeNoRegistrySentinel(t *testing.T) {
 	}
 }
 
+// A no-registry tool that is also the active tool must still reject registry-bound
+// tokens, even when the manifest retained non-empty registry values.
+func TestToolScopeNoRegistryToolActiveRejectsRegistryTokens(t *testing.T) {
+	ctx := LoadToolScopeContext(realFS(t))
+	vars := activeVars(map[string]string{"BACKLOG_TOOL_NAME": "manual", "OP_CREATE_MCP": "retained_op"})
+	_, err := RenderTemplateWithToolScopes("m2.tmpl", blockSrc("manual", "use {{OP_CREATE_MCP}}"), vars, ctx)
+	if err == nil || !strings.Contains(err.Error(), "no registry") {
+		t.Fatalf("156.002-T:sentinel-active: want fail-closed error, got %v", err)
+	}
+}
+
 // H6a: a synthetic registry with a NEW tool_name resolves with no code edit.
 func TestToolScopeDerivesAcceptedSetFromRegistries(t *testing.T) {
 	fs := realFS(t)

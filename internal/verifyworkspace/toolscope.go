@@ -290,15 +290,15 @@ func RenderTemplateWithToolScopes(file, source string, variables map[string]stri
 			continue
 		}
 		vars := variables
-		if variables["BACKLOG_TOOL_NAME"] != s.tool {
-			rv, hasRegistry := ctx.Vars[s.tool]
-			if !hasRegistry {
-				for _, m := range placeholderNameRe.FindAllStringSubmatch(body, -1) {
-					if ctx.ScopedKeys[m[1]] {
-						return "", fmt.Errorf("%s: line %d: block for no-registry tool %q uses registry-bound token {{%s}} but that tool has no registry", file, s.start, s.tool, m[1])
-					}
+		rv, hasRegistry := ctx.Vars[s.tool]
+		if !hasRegistry {
+			for _, m := range placeholderNameRe.FindAllStringSubmatch(body, -1) {
+				if ctx.ScopedKeys[m[1]] {
+					return "", fmt.Errorf("%s: line %d: block for no-registry tool %q uses registry-bound token {{%s}} but that tool has no registry", file, s.start, s.tool, m[1])
 				}
 			}
+		}
+		if variables["BACKLOG_TOOL_NAME"] != s.tool {
 			vars = make(map[string]string, len(variables)+len(rv)+1)
 			for k, v := range variables {
 				vars[k] = v
