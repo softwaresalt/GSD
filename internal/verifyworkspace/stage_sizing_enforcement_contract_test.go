@@ -32,7 +32,7 @@ const (
 	stageBlockEnd     = "\n6. **record"
 )
 
-var stageClauseStartRE = regexp.MustCompile(`(?m)^\s*- \[SC-([A-Za-z0-9]+)\]`)
+var stageClauseStartRE = regexp.MustCompile(`(?mi)^\s*- \[SC-([A-Za-z0-9]+)\]`)
 
 func sizingNormalize(s string) string {
 	return strings.ToLower(strings.Join(strings.Fields(s), " "))
