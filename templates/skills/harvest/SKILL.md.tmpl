@@ -146,6 +146,48 @@ is an extension of the existing P-003 granularity gate below, not a separate
 check — a task that fails size/complexity validation is exactly as unready
 for staging as one missing an acceptance criterion.
 
+**Sizing gate arming and fail-closed contract (SHIP-8; single
+`size_ruleset_version` identifier `ah-stage-sizing-v1`):** this contract turns
+the size/complexity rules above from advisory prose into an enforced
+decomposition gate. It rejects the one malformed task and reports it: it is a
+decomposition halt, never a session halt, and other independent items continue.
+It applies to newly harvested tasks only (enforce-on-new-only: no retroactive
+sweep of existing backlog items) and it never auto-splits a task; it halts and
+reports, and the operator or Stage decomposes.
+
+1. **Arming signal (sole authority)**: the advertised registry flag
+   `features.sizing` is the sole authoritative signal for whether the
+   fail-closed branch is armed. The mere presence of sizing parameters on an
+   operation (for example `size`, `size_source`, `size_ruleset_version`, or
+   `complexity` on an update operation) never arms the gate on its own and
+   must not be used as an alternative or fallback trigger: the registry is the
+   declared contract, whereas operation parameters vary by tool build.
+2. **Armed (`features.sizing: true`) — fail closed**: for every task, validate
+   both `size` and `complexity` against their enums before the create call, so
+   a rejection happens before any write. The gate rejects rather than coerces
+   or defaults: an out-of-enum, missing, or conflated value halts that task.
+   The split triggers are checked conditions, not advice: a `size` implying
+   more than 2 hours of human-equivalent effort forces a split regardless of
+   `complexity`, and `complexity: high` forces a split or an explicit
+   de-risking step regardless of `size`; a task tripping the size trigger
+   always halts, and a `complexity: high` task halts unless the explicit
+   de-risking step is recorded in its description.
+3. **Write sequence (for a registry with the backlogit seam shape, exactly
+   three calls; the registry's declared `params` stay authoritative)**: (1) create the task with no
+   sizing params; (2) one update call setting `size` together with
+   `size_source: agent` and a non-empty `size_ruleset_version`; (3) a separate
+   update call setting `complexity`. These seams are mutually exclusive and
+   are never combined. If a write fails partway, the halt message must name
+   the item ID and the exact remaining call so the state is recoverable and
+   can be completed idempotently.
+4. **Not armed (`features.sizing` absent or `false`) — degrade loudly**:
+   preserve both enum-validated values as clearly labeled prose in the task
+   description (still enum-validated before any write) and report the
+   degradation explicitly in the harvest report so operators know structured
+   provenance is unavailable. The degradation is never silently skipped, and
+   it applies even if the operation surface accepts sizing params, because
+   only the registry flag arms the gate (item 1). Degradation does not halt task creation.
+
 **Two-axis granularity gate (extends the 2-hour rule, P-003):** The 2-hour
 rule from shaping rule 1 above is evaluated on BOTH axes independently, never
 on size alone, regardless of backend:
