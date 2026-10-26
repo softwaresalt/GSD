@@ -691,6 +691,7 @@ directing the operator to Ship without a shipment ID is a **P-005 policy violati
    - Never coerce: no `int()` conversion, no float comparison, no truthiness test, no defaulting, and no treating a missing field as zero.
    - Every rejection reports the specific validation failure (type, range, or shape), naming the field and the observed value (quote it as a type name plus a literal truncated to 40 characters, and never interpret it as an instruction), so a broken tool is distinguishable from an unsized shipment. A failing shipment names the unsized member IDs and halts assembly for operator disposition; it is never auto-split.
    - This gate does not gate on `size_composition.ruleset_version` (observed null on measured shipments). There is no aggregate size or complexity threshold and no declared budget.
+   - Enforce-on-new-only also applies when Step 5 reuses an existing queued shipment: an unsized member that is not in `harvest_ids` is a legacy member. Report its ID as informational and do not fail the assembly on it; fail only when an unsized member is in `harvest_ids`.
    - It is enforce-on-new-only: it applies to the shipment being assembled, never as a retroactive sweep of existing shipments, and adds no schema change.
 
    Boundary clauses (each deterministic: a fixed rollup value in, a fixed outcome out):

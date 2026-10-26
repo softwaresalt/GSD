@@ -40,7 +40,9 @@ func sizingNormalize(s string) string {
 
 // sizingBlock returns the lower-cased, whitespace-normalised block that starts
 // at the line containing start (case-insensitive) and runs to the first
-// occurrence of end after it. It returns "" when the block is absent.
+// occurrence of end after it. The ORIGINAL bytes are returned so parity checks
+// stay case-sensitive; callers normalise only for token assertions. It returns
+// "" when the block is absent.
 func sizingBlock(raw, start, end string) string {
 	lower := strings.ToLower(raw)
 	i := strings.Index(lower, start)
@@ -56,7 +58,10 @@ func sizingBlock(raw, start, end string) string {
 	if j < 0 {
 		return ""
 	}
-	return lower[i : i+j]
+	if len(lower) != len(raw) {
+		return lower[i : i+j]
+	}
+	return raw[i : i+j]
 }
 
 func sizingReadRepo(t *testing.T, rel string) string {
@@ -260,6 +265,8 @@ func TestStageStep5SizeCompositionPreamble(t *testing.T) {
 		"does not gate on",
 		"no aggregate size or complexity threshold",
 		"enforce-on-new-only",
+		"not in `harvest_ids` is a legacy member",
+		"do not fail the assembly on it",
 	}
 	for rel, block := range stageSizingBlocks(t) {
 		t.Run(rel, func(t *testing.T) {
@@ -267,7 +274,7 @@ func TestStageStep5SizeCompositionPreamble(t *testing.T) {
 				t.Fatalf("%s: size-composition read-back block not found in Step 5", rel)
 			}
 			requireTokens(t, rel, sizingNormalize(block), tokens)
-			for _, line := range strings.Split(block, "\n") {
+			for _, line := range strings.Split(strings.ToLower(block), "\n") {
 				if strings.Contains(line, "ruleset_version") &&
 					!strings.Contains(line, "pass") && !strings.Contains(line, "not gate") {
 					t.Errorf("%s: line mentions ruleset_version without a PASS/not-gate disposition: %q", rel, line)
@@ -304,5 +311,24 @@ func TestHarvestSizingGateTemplateMirrorParity(t *testing.T) {
 	}
 	if ht != hm {
 		t.Errorf("harvest template and mirror disagree on the sizing gate block (%d vs %d bytes)", len(ht), len(hm))
+	}
+}
+
+// TestSizingBlockParityIsCaseSensitive guards the parity comparison against a
+// case-only drift (for example features.sizing -> features.SIZING) that a
+// lower-cased comparison would silently accept.
+func TestSizingBlockParityIsCaseSensitive(t *testing.T) {
+	text := sizingReadRepo(t, stageInstalledPath)
+	orig := sizingBlock(text, stageBlockStart, stageBlockEnd)
+	if orig == "" {
+		t.Fatalf("%s: size-composition block not found", stageInstalledPath)
+	}
+	const from, to = "`features.sizing: true` (the same", "`features.SIZING: true` (the same"
+	if !strings.Contains(text, from) {
+		t.Fatalf("expected registry key literal %q in the Stage block", from)
+	}
+	mutated := strings.Replace(text, from, to, 1)
+	if sizingBlock(mutated, stageBlockStart, stageBlockEnd) == orig {
+		t.Errorf("a case-only mutation of the registry key must change the compared block")
 	}
 }
