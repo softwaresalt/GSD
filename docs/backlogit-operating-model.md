@@ -49,6 +49,27 @@ documented, and wired through the existing capability-pack overlay.
 | Source artifact cleanup via `source_stash_id` / `source_deliberation_id` | Yes | backlogit-specific ship and closure guidance can retire consumed source artifacts without heuristic backlog sweeps |
 | Current backlogit multi-agent workflow | Yes | reference operating model for deep backlogit guidance |
 
+### Installed registry parity and sizing advertisement
+
+The installed `.gsd/backlog-registry.yaml` must stay value-equal to its template
+`templates/backlog/registries/backlogit.registry.yaml`, apart from the
+machine-local fields `mcp_server.command`, `mcp_server.transport`,
+`cli.binary`, and `directory`. The verified baseline declares 54 operations and
+23 features, including `features.sizing: true` and
+`features.scheduler_baseline_claim: false`.
+
+Because `features.sizing: true` is advertised, generated Stage agents document
+and enforce structured sizing (`size`, `complexity`, `size_source`,
+`size_ruleset_version`) the next time the harness is tuned. Sizing is applied
+through `update_task`, never `create_task`. SHIP-8 treats the
+advertised flag as its sole gate signal. Feature flags describe tool
+capabilities and grant no authority: P-010 role boundaries and destructive
+command approval are unchanged.
+
+`stash_remove` is deprecated in favor of `stash_archive`. It remains declared so
+the installed registry matches its template; agents should prefer
+`stash_archive`.
+
 These are the capabilities that the `backlogit` capability pack should continue
 to deepen through:
 

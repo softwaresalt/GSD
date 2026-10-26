@@ -18,6 +18,32 @@ gsd supports pluggable backlog tools through a registry abstraction layer that k
 | **backlogit** | Go binary | `.backlog/` (default) or legacy `.backlogit/` | MCP (stdio) + CLI | SQL query engine, telemetry, memory/checkpoints, sections |
 | **backlog-md** | Bun/`bunx` launcher; keep Node if bare `bunx` is retained | `backlog/` | MCP (stdio) + CLI | Milestones, documents, Definition of Done, workflow guides |
 
+### backlog-md status: keep but demote
+
+`backlog-md` remains supported but is demoted relative to `backlogit`. Its MCP
+launcher is `bunx backlog.md mcp start`. The npm package name contains a dot
+(`backlog.md`), and `bunx` resolves package names, so `bunx backlog-md` does not
+resolve the tool. The registry declares only a limited capability surface (11
+mapped operations) and explicitly sets `features.shipments: false`. It has no
+stash, shipment, queue, checkpoint, memory, comment, commit-tracking,
+index-sync, or doctor operations, and its dependency support is partial. No new
+feature flags are added for these gaps.
+
+### Registry parity and the `FEATURE_SHIPMENTS` default
+
+The installed backlog registry is guarded by a fail-closed parity test
+(`internal/verifyworkspace/backlog_registry_parity_test.go`) that walks every
+leaf of the template registry and requires an equal value at the same path in
+`.gsd/backlog-registry.yaml`. Only `mcp_server.command`, `mcp_server.transport`,
+`cli.binary`, and `directory` may differ. Flipping a `features.*` flag from
+`true` to `false` is reported explicitly.
+
+When a registry omits `features.shipments`, the renderer resolves
+`{{FEATURE_SHIPMENTS}}` to `false`, which is the correct value. The
+resolution site is in `internal/verifyworkspace/verify.go`; an absent key never
+leaves the placeholder unresolved. Registries may still declare the key
+explicitly, as `backlog-md` now does.
+
 ## How Detection and Registry Abstraction Works
 
 1. **Detection**: The workspace-discovery skill scans for backlog tool markers (config files, directories, MCP registrations)

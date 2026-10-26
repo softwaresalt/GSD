@@ -4,7 +4,7 @@ tool_type: "both"
 directory: "backlog"
 
 mcp_server:
-  command: "bunx backlog-md mcp"
+  command: "bunx backlog.md mcp start"
   transport: "stdio"
 
 cli:
@@ -123,4 +123,5 @@ features:
   dependencies: true
   sections: false
   templates: false
+  shipments: false
   sizing: false
