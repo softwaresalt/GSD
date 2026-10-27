@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **Hosted-review pattern learning (170-S / 162-F, SHIP-12):** the review skill gains Step 1.5 Review-Pattern
+  Retrieval, a conditional Evidence Consistency Reviewer persona (10-point, branch-tree-only checklist), a bounded
+  Post-Fix Delta Check (RC-9 to RC-12, not a review-fix cycle), and a Stage-run report-only analysis posture;
+  pr-lifecycle gains Step 3c (threaded and suppressed finding inventory) and Step 6b (bounded compound-promotion
+  checkpoint and five metrics); github-pr-automation section 1.3 requires suppressed-findings enumeration; Ship gains
+  pattern-retrieval recording and a Stage-handback rule for Stage-owned data-currency gaps; harness manifest
+  checksums and template/dogfood parity tests cover all of it.
+
 - **Installed backlog-registry parity and drift guard (165-S / 157-F, SHIP-7):** verified
   `.gsd/backlog-registry.yaml` is byte-identical to the backlogit registry template (zero delta; 54
   operations, 23 features including `sizing: true`) with its manifest checksum coupled, and added

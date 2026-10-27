@@ -127,6 +127,38 @@ same table above. The overview risk line (for example `Needs a closer look`) is 
 risk note, not a finding, and items under `resolved since last review` are not
 findings.
 
+**Suppressed-findings enumeration (REQUIRED)**: thread-only reads miss findings that a hosted
+review lists only inside its review body. Every categorization pass MUST also enumerate review
+bodies with this GraphQL query, replacing `{owner}`, `{repo}`, and `{number}` with the PR's values:
+
+```graphql
+query($cursor: String) {
+  repository(owner: "{owner}", name: "{repo}") {
+    pullRequest(number: {number}) {
+      reviews(last:50, before: $cursor){pageInfo{hasPreviousPage startCursor} nodes{id databaseId body submittedAt commit{oid} author{login}}}
+    }
+  }
+}
+```
+
+Start with no `$cursor`; while `pageInfo.hasPreviousPage` is true, re-run with `$cursor` set to the returned
+`startCursor` until every review has been read.
+
+Parse each review `body` for a `### Suppressed comments (N)` heading and extract every `path:line`
+plus the bullet text beneath it. Classify each extracted item with the table above, exactly like a
+thread comment. Evidence: PR 436 read clean five times (one round generated zero comments and rounds
+7-9 opened zero threads) while carrying 36 suppressed findings, 64 percent of all its finding
+utterances, all invisible to thread-only reads.
+
+**A ROUND IS NOT CLEAN UNTIL BOTH THREAD COUNT AND SUPPRESSED COUNT ARE ZERO.**
+
+The thread count is the number of unresolved review threads; the suppressed count is the number of suppressed
+findings not yet dispositioned (fixed with a commit, deferred with a P-021 stash ID, or declined with
+rationale, per §1.6.1) across ALL reviews on the PR, whichever commit each review covered. A finding stays
+counted until its §1.6.1 disposition marker is recorded, including a finding fixed by a later push; only
+review-completion freshness is specific to the current `headRefOid`. Findings already dispositioned stay in the
+pr-lifecycle Step 3c inventory but do not keep a round dirty.
+
 ### 1.4 Address and Fix Comments
 
 For each comment requiring a fix:
