@@ -1,0 +1,13 @@
+{
+  "classifier_verdict": "CASCADE",
+  "engine_verdict": "VERIFIED",
+  "evidence_path": "C:\\Source\\GitHub\\GSD\\docs\\closure\\evidence\\167-S-159-F-close-evidence.json",
+  "exit_code": 0,
+  "failures": [],
+  "mode": "classify_only",
+  "mutation_possible": "no",
+  "operator_action": "none",
+  "phase_written": "pre_close",
+  "postcondition_verdict": null,
+  "selected_close_path": "cascade"
+}
