@@ -127,6 +127,28 @@ same table above. The overview risk line (for example `Needs a closer look`) is 
 risk note, not a finding, and items under `resolved since last review` are not
 findings.
 
+**Suppressed-findings enumeration (REQUIRED)**: thread-only reads miss findings that a hosted
+review lists only inside its review body. Every categorization pass MUST also enumerate review
+bodies with this GraphQL query, replacing `{owner}`, `{repo}`, and `{number}` with the PR's values:
+
+```graphql
+query {
+  repository(owner: "{owner}", name: "{repo}") {
+    pullRequest(number: {number}) {
+      reviews(last:50){nodes{id body submittedAt commit{oid} author{login}}}
+    }
+  }
+}
+```
+
+Parse each review `body` for a `### Suppressed comments (N)` heading and extract every `path:line`
+plus the bullet text beneath it. Classify each extracted item with the table above, exactly like a
+thread comment. Evidence: PR 436 read clean five times (one round generated zero comments and rounds
+7-9 opened zero threads) while carrying 36 suppressed findings, 64 percent of all its finding
+utterances, all invisible to thread-only reads.
+
+**A ROUND IS NOT CLEAN UNTIL BOTH THREAD COUNT AND SUPPRESSED COUNT ARE ZERO.**
+
 ### 1.4 Address and Fix Comments
 
 For each comment requiring a fix:
