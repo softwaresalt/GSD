@@ -10,3 +10,6 @@ node_modules/
 build/
 dist/
 htmlcov/
+
+# Single-line machine-readable gate artifact (exactly one I1_GATE: line by contract, no heading allowed)
+docs/spikes/2026-09-18-conformance-isolation-i1-gate.md
