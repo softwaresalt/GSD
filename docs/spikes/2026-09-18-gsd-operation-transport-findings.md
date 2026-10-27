@@ -34,7 +34,8 @@ dependency.
 Rationale, in measured terms (F1–F3 below):
 
 * The hand-rolled server adds **0 new Go modules** and **59,904 bytes**
-  (plain build) / **39,936 bytes** (`-s -w`) to the binary; the SDK adds **13
+  (plain build) / **39,936 bytes** (`-s -w`) to the binary (prototype-only scratch
+  measurements, F2); the SDK adds **13
   modules**, **7,541,760 bytes** / **5,250,048 bytes**, and raises the `go`
   directive from `1.24.0` to `1.25.0`.
 * The implemented surface is small and closed: `initialize`, `tools/list`,
@@ -230,7 +231,29 @@ Both transports resolved the same operation set and the same parameter names
 (`max_len`, `title`) for the one registered function, and returned identical
 results.
 
+**Limit of this evidence, and an open contract tension.** The comparison was
+made over the MCP-projected set (`spike_slug`); `spike_unlisted` was CLI-only
+by design, so full-registry parity was not demonstrated. The consuming plan
+(`docs/plans/2026-09-18-operation-substrate-transport-plan.md`, Composed-state
+check) defines `PARITY_BROKEN` as any operation exposed by one transport only,
+which the projection model in F7 would trip for every unflagged operation.
+This spike does not amend that plan. The two contracts must be reconciled by
+Stage at `184-S` re-harvest, either by declaring explicit CLI-only operations in the
+parity rule or by allowlisting every registered operation and separating the
+authorization probe from the parity assertion. The tension is captured as deferred
+stash entry `E171A457` (P-021).
+
 ## F6 — Distribution contract impact stated
+
+All size and dependency deltas in this section are **prototype-only
+measurements** from separate scratch builds (F2) of a toy CLI baseline plus
+the throwaway registry, not paired builds against the shipped CLI; the
+real module graph already contains `golang.org/x/sys` (as an indirect
+requirement), so the SDK's addition there would be an upgrade. The binary
+growth the real distribution would see is expected to be the same order of
+magnitude (+7.5 MB against 19,595,776 bytes today for the SDK, about 38
+percent); `184-S` must re-measure it against the real binary.
+
 
 **Recommended transport (hand-rolled JSON-RPC-over-stdio) does not change the
 distribution contract:** it does not change the Go floor (`go 1.24.0` stays),
@@ -273,7 +296,12 @@ rejection of an allowlist entry with no flagged operation. With those in place a
 newly registered operation is **not callable** until it is both flagged and
 committed in the allowlist. The server-side enforcement is derived from the same registry flag as the projection,
 so it is registry-flag enforcement rather than a fully independent second
-layer; it does protect against a stale or widened client-side `tools` array.
+layer, and its guarantee is limited to that: it reads no workspace configuration,
+so a newer binary can expose an operation flagged `MCP = true` that the workspace's
+committed client `tools` array omits, and only the client-side filter (plus
+the drift check, if it is run as a CI or start-up gate) then prevents its use. Server-side enforcement of
+the workspace allowlist at start-up was **not demonstrated** and is a
+design decision for `184-S`; no stronger runtime-refusal claim is made here.
 
 **(3) Observed default for a registered-but-not-allowlisted operation: NOT
 CALLABLE (fail closed).** Observed against the running prototype registration

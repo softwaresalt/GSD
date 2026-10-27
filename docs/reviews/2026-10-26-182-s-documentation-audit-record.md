@@ -30,8 +30,10 @@ the PR body (`## Local Review Readiness`), per the instruction's anti-self-refer
   channel were under-stated; drift-check and orphan-entry behaviours were worded as observed when they are
   design requirements for the consuming unit; the hand-rolled and SDK observations were asymmetric and unqualified;
   the frontmatter local date and the UTC verdict date were not reconciled.
-* **Out-of-scope findings captured**: none.
-* **Deferred follow-up IDs**: none. The advisory P3 stash entry `711CA657` was addressed in the findings artifact
+* **Out-of-scope findings captured**: hosted-review round 1 raised a conflict between the consuming plan's parity
+  rule and the findings' registry-projection allowlist; amending that plan is out of scope (P-021 C1) and was captured
+  as deferred stash entry `E171A457`. The other two round 1 threads were in-scope wording fixes.
+* **Deferred follow-up IDs**: `E171A457`. The advisory P3 stash entry `711CA657` was addressed in the findings artifact
   (J3/J4 sentences) without modifying the plan or tasks.
 * **Note on lifecycle wording**: the shipment and feature records are `active` and the five tasks `done` until the
   post-merge closure sequence; this is the expected pre-merge state, not an inconsistency.
