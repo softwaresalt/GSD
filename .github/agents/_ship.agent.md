@@ -668,6 +668,16 @@ Both paths preserve identically: the mandatory capture-first ordering, the full 
 
 **C3 symmetric guard**: (i) a same-contract-surface completion of the authorized change IS in scope and MUST be fixed, not deferred; AND (ii) deferring such a completion WITHOUT a captured deferred entry and a residual-risk record is itself a P-021 violation, actioned per C7.
 
+#### Pre-Readiness Documentation Consistency Audit
+
+Before claiming PR readiness (and before the P-014 Local Review Readiness Gate or the `## Local Review Readiness` block is written), run the shipment documentation consistency audit. The audit obligation is **unconditional per shipment**; its categories, checkable predicates, recorded outcomes, anti-self-referential readiness rule and finding-routing rule live only in `.github/instructions/shipment-documentation-audit.instructions.md`. Read that instruction and apply it; do not restate or paraphrase its category list here, in the PR body, or in any other surface.
+
+1. **Invoke**: apply the instruction to every documentation and evidence artifact the shipment created or touched, routing the **Evidence Consistency Reviewer** persona (`evidence-consistency-reviewer.agent.md`) for the branch-tree reading with the review caller's candidate revision. When the shipment demonstrably touches no documentation surface the invocation may fast-path, but the outcome is still recorded.
+2. **Record the outcome** in the shipment's evidence record (and carry only the verdict, an evidence-record pointer and deferred follow-up IDs into the PR body): one of the outcomes the instruction defines, including an explicit no documentation surface touched result, so an unrecorded audit stays distinguishable from one that never ran.
+3. **Fix in-scope findings before readiness**: a finding whose fix only completes the authorized change (P-021 C1) is fixed and the affected check re-applied before readiness is claimed.
+4. **Route out-of-scope findings through P-021**: capture each out-of-scope finding as a deferred entry per the P-021 Scope Classification and Defer-Capture Procedure above before disposition. This step introduces no new deferral mechanism and no new circuit breaker; audit fixes count within the existing review-fix cycle budget.
+5. **Current-HEAD readiness stays on mutable surfaces**: committed evidence names only an immutable `last_code_affecting_head` or an explicitly named observed revision, never its own commit (the instruction's anti-self-referential rule).
+
 ### Step 4: PR Lifecycle
 
 1. **TOPOLOGY_GATE: lifecycle (before build)** — before running the full local build below, run

@@ -27,7 +27,12 @@ tags:
   - self-inflicted-regression
   - suppressed-findings-first-class
   - self-referential-fixed-point-identity
+  - universal-documentation-audit
+  - ten-category-audit
+  - delivery-paradox
+  - pr-body-concision
 citations:
+  - "shipment 172-S / feature 164-F: ten-category universal audit; normative carrier .github/instructions/shipment-documentation-audit.instructions.md (PR #439 self-referential fixed-point, PR #440 deleted PR-body checklist)"
   - "PR #436 (chore: post-merge closure for 151-F), 22 Copilot reviews total (16 through round 15 at HEAD `fdcf91e2`, 17th is the round-16 review at HEAD `e075de26` that caught F30-F32, 18th is the round-17 review at HEAD `0b45caf8` that caught the identical RC-9 conflation recurring in round 16's own header, 19th is the round-17-continuation review at HEAD `8711bca1` that caught F34, 20th is the round-17 second-continuation review at HEAD `e0a14f5c` that caught F35 (the F34 fix's own root_cause count going stale one field away) and F36 (a same-round narrative citing 2 P-021 stash captures that existed only in the local working tree, not on the branch), 21st is the round-17 third-continuation review at HEAD `ee207be7` (auto-triggered) that caught F37/F38 (two genuinely new, correctly deferred closure-artifact gaps), 22nd is the round-17 fourth-continuation review at HEAD `fbb28218` (explicitly requested) that caught F39 (a same-contract-surface defect in this session's own circuit-breaker continuity record — an unsupported 'waiver' framing contradicting governing circuit-breaker policy, fixed) and F40/F41 (two further genuinely new but out-of-scope closure/memory-artifact gaps, deferred) — tripping a circuit breaker resolved by a structural naming contract rather than a further SHA substitution), 34 threads (34 resolved), 43+ suppressed findings"
   - "docs/reviews/2026-09-07-pr-436-copilot-finding-inventory.md (full per-finding evidence trail, updated through round 17's fourth continuation/F37-F41)"
   - "docs/reviews/2026-09-07-pr-436-adversarial-review.md (independent re-review at HEAD 659c8e75; round-15/round-16/round-17/round-17-continuation through fourth continuation disposition appended)"
@@ -631,3 +636,66 @@ Metrics (workflow evidence, recorded once at closure; definitions as in the metr
 
 Deferred as P-021 entries rather than expanded: `67FC2F7C`, `77052F07`, `AFB84344`, `C8C7198D`, `9D61A77E`,
 `D9A877B6` (the last is a taxonomy packaging gap for fresh workspaces, a genuinely new gap rather than a new class).
+
+## 172-S addendum — the ten-category universal audit (feature 164-F)
+
+The 12 root-cause classes above describe *how* hosted-review findings arise. The operator's requirement, raised
+after PR #440, is that the documentation consistency audit that exposed them run on **every shipment in every
+installed workspace**, not only where a conditional trigger happens to fire. The audit is therefore stated once, in
+its ten-category universal form, in the normative instruction
+`.github/instructions/shipment-documentation-audit.instructions.md` (template
+`templates/instructions/shipment-documentation-audit.instructions.md.tmpl`). That instruction, not this document, is
+the operative carrier; this section is the consolidated memory of why it exists and how it maps onto the taxonomy.
+
+### Mapping: six inherited categories, four new
+
+| Audit category | Origin in this taxonomy |
+|---|---|
+| 1 Lifecycle/temporal consistency | RC-11 |
+| 2 Status consistency | RC-2, RC-5 |
+| 3 Immutable evidence semantics | RC-9 and the round-17 addendum (PR #439) |
+| 4 PR/commit/branch/task/shipment identity | RC-1, RC-2 |
+| 7 Path/cross-reference integrity | RC-10 |
+| 10 Stale TODO/pending/conditional language | RC-5 and the `2026-08-18` checkpoint index-sync learning |
+| **5 Quantitative consistency** | **New** — counts of tests, findings, items and rounds repeated across artifacts |
+| **6 Ownership/role attribution consistency** | **New** — who did, owns or approved a step, stated differently across artifacts |
+| **8 Scope/distribution wording consistency** | **New** — what ships, and to which workspaces, described inconsistently |
+| **9 Frontmatter schema consistency** | **New** — the taxonomy above only checks an artifact's prose against its *own* frontmatter; the audit also checks keys and value shapes against the canonical *neighbouring* artifacts of the same kind |
+
+The taxonomy's reusable evidence-consistency checklist (above) remains the branch-tree evidence-graph *method* used
+by the Evidence Consistency Reviewer; the ten categories are the *audit scope*. They are complementary, and no
+surface other than the instruction restates the ten categories.
+
+### New evidence
+
+* **PR #439 — self-referential `reviewed_head` fixed-point loop.** A rule required a committed file to name the
+  commit that contains it. Each push changed that commit, so repeated SHA substitution chased a value that cannot
+  exist inside the commit that holds it. The resolution was structural, not another substitution: mutable surfaces
+  (the PR body and external gates) own current-HEAD readiness, and committed evidence records only an immutable
+  `last_code_affecting_head` or an explicitly named observed revision. This became audit category 3 and the
+  instruction's Anti-Self-Referential Readiness rule.
+* **PR #440 — recurring documentation inconsistencies and the deleted checklist.** The ten-point checklist was
+  carried in the PR body and deleted before merge: the audit worked, but its delivery vector did not survive. The
+  operator's opening requirement was that a PR body not carry a ten-point checklist. This became the PR-Body
+  Concision Contract (verdict, evidence-record pointer and deferred follow-up IDs only, with an affirmative
+  prohibition on pasting the category list).
+
+### The delivery paradox (record so a future session does not repeat the attempt)
+
+No mechanism propagates `docs/compound/` content into an installed workspace: the compound skill authors into the
+*target's own* initially empty compound library, and no install layer bundles learning content. The requirement
+therefore splits across two vectors, and conflating them cannot deliver:
+
+| Vector | Carrier | Reaches |
+|---|---|---|
+| **Memory** — why the audit exists | `docs/compound/` (this entry) | This repository only |
+| **Behaviour** — the audit itself | Normative **template** surfaces (the instruction and its references) | Every installed workspace |
+
+Do not attempt to ship compound content into target workspaces. This delivery paradox is resolved by carrying the
+behaviour in templates and keeping this entry as repository memory.
+
+### Consolidation rule
+
+This taxonomy is the single compound entry for the audit. Creating a competing entry with a different category
+count would itself be an instance of audit categories 2 (status consistency) and 9 (schema consistency with
+neighbours); extend this entry in place instead.

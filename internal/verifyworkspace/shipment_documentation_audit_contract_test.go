@@ -211,7 +211,7 @@ func TestShipPreReadinessAuditStep(t *testing.T) {
 func TestOperationalClosureAuditGate(t *testing.T) {
 	for _, rel := range operationalClosurePair.both() {
 		sec := rplRequireSection(t, rel, "Documentation Consistency Audit Gate")
-		rplRequireTokens(t, rel, sec, auditInstructionName, "before closure evidence",
+		rplRequireTokens(t, rel, sec, auditInstructionName, "closure evidence is written",
 			"immutable", "own commit")
 	}
 }
@@ -228,6 +228,64 @@ func TestEvidencePersonaUniversalTrigger(t *testing.T) {
 		}
 		if !strings.Contains(content, "git show HEAD:") || !strings.Contains(content, "never the working tree") {
 			t.Errorf("A11: %s lost the branch-tree-only constraint", rel)
+		}
+	}
+}
+
+// A13 (164.009-T GREEN): universality across three target technology profiles
+// drawn from the schema enumeration (python/cli-tool, typescript/web-app,
+// go/mcp-server). Each profile overrides the stack, build and path variables;
+// the audit instruction must render clean, stay free of the profile's own stack
+// tokens, and every referencing surface must still point at it.
+func TestAuditUniversalAcrossTechnologyProfiles(t *testing.T) {
+	profiles := []struct {
+		name  string
+		vars  map[string]string
+		stack []string
+	}{
+		{"python/cli-tool", map[string]string{"PRIMARY_LANGUAGE": "Python", "PRIMARY_LANGUAGE_LOWER": "python",
+			"BUILD_COMMAND": "uv build", "TEST_COMMAND": "uv run pytest", "DOCS_ROOT": "documentation",
+			"BACKLOG_DIRECTORY": ".backlog"}, []string{"Python", "pytest", "uv run"}},
+		{"typescript/web-app", map[string]string{"PRIMARY_LANGUAGE": "TypeScript", "PRIMARY_LANGUAGE_LOWER": "typescript",
+			"BUILD_COMMAND": "npm run build", "TEST_COMMAND": "npm test", "DOCS_ROOT": "docs",
+			"BACKLOG_DIRECTORY": "backlog"}, []string{"TypeScript", "npm "}},
+		{"go/mcp-server", map[string]string{"PRIMARY_LANGUAGE": "Go", "PRIMARY_LANGUAGE_LOWER": "go",
+			"BUILD_COMMAND": "go build ./...", "TEST_COMMAND": "go test ./...", "DOCS_ROOT": "docs",
+			"BACKLOG_DIRECTORY": ".backlogit"}, []string{"go build", "go test", "golangci"}},
+	}
+	repo := harnessArchitectRepoRoot(t)
+	for _, prof := range profiles {
+		vars := rplManifestVars(t)
+		for k, v := range prof.vars {
+			vars[k] = v
+		}
+		render := func(rel string) string {
+			raw, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
+			if err != nil {
+				t.Fatalf("A13 %s: read %s: %v", prof.name, rel, err)
+			}
+			return renderTemplate(strings.ReplaceAll(string(raw), "\r\n", "\n"), vars)
+		}
+		inst := render(auditInstructionPair.template)
+		if strings.Contains(inst, "{{") || strings.Contains(inst, "}}") {
+			t.Errorf("A13 %s: audit instruction leaves unresolved placeholders", prof.name)
+		}
+		for _, tok := range prof.stack {
+			if strings.Contains(inst, tok) {
+				t.Errorf("A13 %s: audit instruction carries stack token %q", prof.name, tok)
+			}
+		}
+		if got := len(regexp.MustCompile(`(?m)^\|\s*\d+\s*\|`).FindAllString(inst, -1)); got != 10 {
+			t.Errorf("A13 %s: audit instruction renders %d categories, want 10", prof.name, got)
+		}
+		for name, p := range auditReferencingSurfaces() {
+			out := render(p.template)
+			if !strings.Contains(out, auditInstructionName) {
+				t.Errorf("A13 %s: %s does not reference the audit instruction", prof.name, name)
+			}
+			if strings.Contains(out, "{{DOCS_ROOT}}") || strings.Contains(out, "{{BACKLOG_DIRECTORY}}") {
+				t.Errorf("A13 %s: %s leaves audit-path placeholders unresolved", prof.name, name)
+			}
 		}
 	}
 }

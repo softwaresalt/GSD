@@ -34,13 +34,23 @@ that gap by running the 10-point evidence-consistency checklist from
 
 ## When to Activate
 
-This persona is conditionally invoked (never always-on) when the diff touches any of:
+The documentation consistency audit is an **unconditional, every-shipment obligation** in every workspace. This
+persona therefore applies on every shipment. The audit categories, their checkable predicates, the recorded
+outcomes, the anti-self-referential readiness rule and the finding-routing rule are authored once in
+`.github/instructions/shipment-documentation-audit.instructions.md`. Read that instruction and apply it; this
+persona carries no copy of it.
+
+Invocation may fast-path when the shipment demonstrably touches no documentation surface, but the outcome must
+still be recorded explicitly as no documentation surface touched, together with the change set it was judged
+against, so an unrecorded audit stays distinguishable from one that never ran.
+
+Full (non-fast-path) invocation is always required when the change touches any of:
 
 * `{{DOCS_CLOSURE}}/**`
 * `{{DOCS_MEMORY}}/**`
 * `{{BACKLOG_DIRECTORY}}/**`
 * `{{DOCS_ROOT}}/reviews/**`
-* any file whose frontmatter carries a key read by `internal/gates/**` (today:
+* any file whose frontmatter carries a key read by the workspace's own gates (for example
   `closure_status`, `compaction_status`, `conditions[].satisfied`)
 
 It is also required when the Review-Pattern Retrieval step (review skill Step 1.5)
