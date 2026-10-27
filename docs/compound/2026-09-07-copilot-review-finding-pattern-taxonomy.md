@@ -600,3 +600,33 @@ record as one-off.
 
 Each pass should shrink the next PR's hosted-review round count. That is the
 compounding mechanism, and it is measurable with the metrics above.
+
+## 170-S addendum — first application of the loop to its own PR (PR #21)
+
+Applied by Ship at closure (pr-lifecycle Step 3c inventory, Step 6b promotion). Copilot raised 19 thread
+comments across rounds 1-3 (8, 9, 2; round 4 on `a4b2df7` raised none) after local multi-persona and anchor
+review had already fixed 3 P1 and 6 P2. Promotion signal met by recurrence (>=2) for three classes:
+
+* **RC-9 (current-HEAD drift) x3** — the new `head_sha_parity` check was reworded three times: a parent-SHA
+  exception contradicted the PR-body current-HEAD rule; pre-PR versus post-push timing was undefined; the pre-push
+  candidate SHA and the post-push `headRefOid` had to be the same value. Lesson: state which SHA is being
+  compared at which moment, and keep a historical `reviewed_subject_sha` separate from the PR-body current-HEAD value.
+* **RC-10 (cross-surface propagation) x3** — hard-coded `docs/compound/`, `docs/closure/`, `.backlogit/` and
+  `docs/reviews/` paths in templates instead of the configured variables. Lesson: any new path in a template
+  must use the existing variable, and parity tests must compare rendered output, not placeholder text.
+* **RC-3 (unsatisfied producer contract) x3** — the review enumeration query lacked pagination and
+  `databaseId` (the identifier section 1.6.1 consumes), and the pre-commit docs-route review could not see
+  unstaged changes via `git write-tree`. Lesson: enumerate the consumer's required inputs before writing the producer.
+
+Metrics (workflow evidence, recorded once at closure):
+
+| Metric | Value |
+|---|---|
+| Recurrence rate | 9 of 16 distinct Copilot findings fell in a recurring class (56%) |
+| First-detected phase | local review: 9 findings; hosted review: 16 distinct findings |
+| Escaped-to-hosted-review count | 16 (a listed proactive check would have caught 6: RC-10 path variables, RC-3 `databaseId`, RC-9 SHA contract) |
+| Time-to-disposition | all non-negative; every thread dispositioned within one fix cycle (minutes) |
+| Class coverage | 12 of 12 classes have an active proactive check wired into the review skill or the persona |
+
+Deferred as P-021 entries rather than expanded: `67FC2F7C`, `77052F07`, `AFB84344`, `C8C7198D`, `9D61A77E`,
+`D9A877B6` (the last is a taxonomy packaging gap for fresh workspaces, a genuinely new gap rather than a new class).
