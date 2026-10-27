@@ -25,7 +25,17 @@ Universal shipment documentation consistency audit: the ten-category audit promo
 ## Documentation audit
 
 - Outcome: `AUDIT_FINDINGS_RESOLVED`; evidence record `docs/reviews/2026-10-26-172-s-documentation-audit-record.md`; deferred follow-up IDs: none.
-- Post-audit documentation created by closure (this record, the reconcile reports, the compound addendum and the compacted memory) was covered by the instruction's bounded Delta Re-Audit against the candidate tree before it was committed; this record names only the immutable feature merge commit above and never the commit that contains it.
+- Post-audit documentation created by closure (this record, the reconcile reports, the compound addendum and the compacted memory) was covered by the instruction's bounded Delta Re-Audit before the closure PR was opened. Delta scope: the 7 files that `git diff main...HEAD` listed for the closure branch at review time outside the archived backlog-item state (this record, the close evidence, the two reconcile reports, the compound addendum, the compacted memory and its archived original) against base `95858a53d0999c9d84e5a27fb10fe0bfd22f03ea`. Outcome: one P2 (reconcile report timestamps post-dated the close) was found and fixed before PR creation; no other finding. The checked candidate revision is recorded in PR #24's readiness block, because a committed record cannot name the commit or tree that contains it. This record names only the immutable feature merge commit above.
+
+## Destructive action record
+
+- Action: mutating `gsd shipment cascade-close` (`backlogit shipment ship 172-S`), `ActionRisk`: high (destructive; archives the shipment, the feature and ten tasks, 12 backlog artifacts). Reversible by reverting the closure PR; no data outside `.backlogit/` changed.
+- Approval reference: the operator's dark-factory invocation for this session (`DARK_MODE_ACTIVE`, scope `172-S`) explicitly pre-authorized the full post-merge closure sequence, naming `shipment-reconcile` pre-mode, `gsd shipment cascade-close`, linked-deliberation disposition and post-mode. It does not waive any gate; the classify-only run, the pre-mode report and the engine-semantics gate all ran first.
+- `ActionResult`: exit 0, `postcondition_verdict: pass`, every member snapshot unmutated apart from the expected archive move, shipment `archived_status: shipped`.
+
+## Engine verification evidence gap
+
+The evidence record's `engine_verdict: VERIFIED` is assigned by `gsd shipment cascade-close` itself; the record carries the binary path and SHA-256 and the engine simulation but no recorded probe surface, version or engine commit. That gap is the command's, not this shipment's, and was already captured as deferred entry `AE9B9055` (reused, not duplicated). This closure certifies the tool-reported postcondition (`pass`) and the unmutated member snapshots, not an independent engine probe; the gap is not re-run (re-running the destructive close cannot recover historical proof). Stage owns `AE9B9055`.
 
 ## Review
 
