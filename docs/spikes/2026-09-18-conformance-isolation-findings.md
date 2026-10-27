@@ -1,7 +1,8 @@
 # Conformance Isolation Spike Findings (177-F / 183-S)
 
 Source 7F9CB5E9. Plan `docs/plans/2026-09-18-conformance-isolation-spike-plan.md`
-(plan_id conformance-isolation-spike, revision 7). Determined: 2026-10-27, on
+(plan_id conformance-isolation-spike, revision 7). Determined: 2026-10-27 (UTC; local
+commit dates read 2026-10-26), on
 GitHub-hosted `ubuntu-24.04` runners (image `ubuntu24/20261012.334.1`).
 
 This artifact **transcribes** verdicts observed by the four determining tasks and
@@ -24,7 +25,15 @@ not exist on the default branch (`main`). The operator explicitly approved
 probe is selected from the `workflow_dispatch` input **or** from a
 `[probe:<name>]` tag in the head commit message; a push with no tag exits cleanly.
 All four probe runs below were executed by `push` events on that branch. The
-workflow keeps `permissions: {}`, receives no secrets and performs no checkout.
+workflow keeps `permissions: {}` (the runner still mints a `GITHUB_TOKEN`, but with
+no scopes beyond metadata read; the I1 inventory shows no token-named variable
+reaches a step), receives no explicitly passed secrets and performs no checkout.
+The commit message and dispatch input reach the shell only through `env:`
+variables, are matched against a fixed allowlist regex, and are never interpolated
+into a `run:` script. "Branch-scoped" is a name filter only: anyone with write
+access to that branch could trigger it. The workflow file and the four run logs remain
+in branch history and in public Actions history; with the required merge-commit
+strategy the creation and removal commits enter `main` history (not its tree).
 The workflow is removed in the same commit that lands this artifact, so the
 deviation never reaches `main`. The plan's `workflow_dispatch`-only constraint was
 therefore relaxed for this branch only, with operator approval.
@@ -36,7 +45,9 @@ one line, token `ACHIEVABLE`:
 
 `I1_GATE: ACHIEVABLE | verdict=DETERMINED | mechanism=env-i-scrub-and-docker-network-none-no-checkout-permissions-empty | checked=2026-10-27`
 
-The gate was OPEN. 177.005-T and 177.002-T each read it as their first action.
+The gate was OPEN before any gated probe dispatched (gate file commit 38f2120
+precedes the I7, I2/I3 and I4-I6 probe commits). 177.005-T and 177.002-T read it
+as their first action; 177.001-T inherited the precedence through 177.005-T.
 
 ## Property verdicts
 
@@ -58,8 +69,9 @@ Run `i1-credentials`, run_id 40462584417
   `/home/runner/.credentials`, `/home/runner/.credentials_rsaparams`,
   `/home/runner/runners`, `/opt/runner/.credentials`, `/etc/docker/config.json` and
   `/root/.docker/config.json` ABSENT. `/home/runner/.docker/config.json` was
-  PRESENT on the raw runner (presence only; content not read). This is the one
-  credential-bearing path present on the raw runner, so the untrusted work must not
+  PRESENT on the raw runner (presence only; content not read, so it is
+  potentially credential-bearing rather than known to be). It is the one path
+  with that potential present on the raw runner, so the untrusted work must not
   run in the raw step environment or mount that home directory.
 - Git config: `credential.helper` and `http.extraheader` ABSENT at system and global scope.
 - Scrubbed `env -i` subshell: names `HOME, PATH, PWD, SHLVL, _`; credential-named count 0.
@@ -112,6 +124,9 @@ Same run, 40463335333.
   (`I5_EXECUTED_VERIFIED_HANDLE`, exit 0) while execution by path ran the substitute
   (contrast exit 1). Descriptor is close-on-exec.
 - Mechanism: execute via `fexecve`/`execve(fd)` on the verified descriptor, never by path.
+  Scope: the attempt replaced the path by rename (a different inode); an in-place
+  write to the verified inode was not tested (the 0700 directory and read-only open
+  are the controls there), and descriptor execution suits native binaries, not scripts.
 
 ### I6 - hardlink and symlink substitution resistance: ACHIEVABLE
 
@@ -121,7 +136,9 @@ Same run, 40463335333.
 - Pre-planted symlink: `O_CREAT|O_EXCL|O_NOFOLLOW` refused `EEXIST`; open with
   `O_NOFOLLOW` refused `ELOOP`; decoy unchanged.
 - Pre-planted hardlink: `O_CREAT|O_EXCL` refused `EEXIST`; decoy unchanged.
-- Another local user (`nobody`) could not plant into the directory (`DENIED`).
+- Another local user (`nobody`) could not plant into the directory (`DENIED`). The
+  `protected_*` sysctls apply to sticky world-writable directories; in this 0700
+  directory the real controls are the mode and `O_EXCL|O_NOFOLLOW`.
 - Clean exclusive creation succeeded.
 
 ### I7 - redirect rule derived from observed acquisition: ACHIEVABLE
@@ -144,9 +161,12 @@ exactly one `302` to `release-assets.githubusercontent.com` (terminal, `200`);
 reject any other host, any scheme downgrade, and more than one redirect; verify the
 SHA-256 against the published `SHA256SUMS` before use.
 
-Limitation disclosed: stability was observed across the trace request and the
-download request within one job (two requests, identical chain), not across two
-separate job runs.
+Limitation disclosed: this is a single-observation rule for one asset on one date.
+Stability was observed across the trace request and the download request within
+one job (two requests, identical chain), not across two separate job runs, and
+the rule's CDN host should be re-probed before it is hard-coded. The expected
+SHA-256 came from `SHA256SUMS` on the same release host, so it is not an
+independent source from the asset.
 
 ## Coverage Ledger
 
@@ -169,6 +189,11 @@ never consumes an artifact produced by another job. The I2 observation is
 therefore in-job post-acquisition, and the 177.005-T job is not reused.
 
 ## Cleanup Evidence
+
+In the block below, `CLEANUP_DISPATCH` is the plan-mandated label; all four runs
+were push-triggered (event `push`), not `workflow_dispatch`, per the Option A1
+deviation above. The I1 gate file (commit 38f2120) precedes every gated probe
+commit (efdd3a8, 646a8ca, 1b6f5c3). Review 5E45691A is a stash entry ID.
 
 CLEANUP_WORKFLOW_PATH: .github/workflows/spike-177-isolation-probe.yml
 CLEANUP_CREATED_COMMIT: 7a9298d8776115d245aff847337e5d10491c02ba
