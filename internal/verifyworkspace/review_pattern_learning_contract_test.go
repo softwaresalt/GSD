@@ -198,7 +198,7 @@ func TestPRLifecycleFindingInventoryAndCompoundCheckpoint(t *testing.T) {
 
 func TestPRAutomationSuppressedFindingsEnumeration(t *testing.T) {
 	for _, rel := range prAutomationPair.both() {
-		sec := rplRequireSection(t, rel, "1.3 Categorize Review Comments")
+		sec := rplRequireSection(t, rel, "1.3 Categorize")
 		rplRequireTokens(t, rel+" 1.3", sec,
 			"reviews(last:50)", "### Suppressed comments (N)", "path:line",
 			"A ROUND IS NOT CLEAN UNTIL BOTH THREAD COUNT AND SUPPRESSED COUNT ARE ZERO")
