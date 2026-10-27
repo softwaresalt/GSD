@@ -154,8 +154,8 @@ hosted round at a time.
 
 1. Derive a class query from the changed-file categories identified in Step 1 (for example closure
    or memory evidence, backlog data, review histories, gate-read frontmatter, skill or instruction text).
-2. Search `docs/compound/` by `problem_type`, `category`, `root_cause`, and `tags`, prioritising
-   `docs/compound/2026-09-07-copilot-review-finding-pattern-taxonomy.md` (the 12 root-cause classes
+2. Search `{{DOCS_COMPOUND}}/` by `problem_type`, `category`, `root_cause`, and `tags`, prioritising
+   `{{DOCS_COMPOUND}}/2026-09-07-copilot-review-finding-pattern-taxonomy.md` (the 12 root-cause classes
    RC-1 to RC-12 and the 10-point evidence-consistency checklist).
 3. Emit `PATTERN_RETRIEVAL_OK {n} classes` when one or more classes match, or
    `PATTERN_RETRIEVAL_EMPTY` when none match. Empty is non-blocking.
@@ -164,7 +164,10 @@ hosted round at a time.
 5. Degraded mode: when search tooling is unavailable, log
    `TOOL_DEGRADED: pattern-retrieval — falling back to reading the taxonomy file directly` and read
    the taxonomy file. Never silently skip this step.
-6. Carry the result (`PATTERN_RETRIEVAL_OK`, `PATTERN_RETRIEVAL_EMPTY`, or the degraded record) into the
+6. Taxonomy absent: when the taxonomy file is not present in this workspace's compound library, emit
+   `PATTERN_RETRIEVAL_EMPTY` noting `taxonomy unavailable`, route the Evidence Consistency Reviewer by its
+   file-path triggers alone, and rely on the persona's embedded 10-point checklist.
+7. Carry the result (`PATTERN_RETRIEVAL_OK`, `PATTERN_RETRIEVAL_EMPTY`, or the degraded record) into the
    readiness summary so the caller can record it in the PR readiness block.
 
 ### Step 2: Route Personas
@@ -174,7 +177,7 @@ hosted round at a time.
    * Select **Security Reviewer** (`security-reviewer.agent.md`) when the diff touches: authentication or authorization code, public endpoint handlers, user input processing, permission or role checks, secret or credential management, or files matching `{{SECURITY_REVIEW_PATTERNS}}`
    * Select **Template Integrity Reviewer** (`template-integrity-reviewer.agent.md`) when the diff touches template files, Markdown harness artifacts, review/policy/instruction assets, or generated-artifact reference tables
    * Select **Schema-CLI-Docs Coupling Reviewer** (`schema-cli-docs-coupling-reviewer.agent.md`) when the diff spans schema files, `src/` verification logic, install/tune skills, or operator-facing documentation in the same change set
-   * Select **Evidence Consistency Reviewer** (`evidence-consistency-reviewer.agent.md`) when the diff touches `docs/closure/**`, `docs/memory/**`, `.backlogit/**`, `docs/reviews/**`, or any file whose frontmatter carries a key read by `internal/gates/**` (`closure_status`, `compaction_status`, `conditions[].satisfied`), or when Step 1.5 marked it required. It reads the branch tree (`git show HEAD:<path>`, `git grep ... HEAD`), never the working tree
+   * Select **Evidence Consistency Reviewer** (`evidence-consistency-reviewer.agent.md`) when the diff touches `docs/closure/**`, `docs/memory/**`, `.backlogit/**`, `docs/reviews/**`, or any file whose frontmatter carries a key read by `internal/gates/**` (`closure_status`, `compaction_status`, `conditions[].satisfied`), or when Step 1.5 marked it required. It reads the branch tree (`git show <rev>:<path>`, `git grep ... <rev>`), never the working tree. The review caller passes the candidate revision `<rev>`: `HEAD` for a committed branch, or, for a pre-commit review (such as the docs-route review that runs before the task commit while `HEAD` is still the baseline), the staged tree from `git write-tree` so the persona sees the newly added evidence rather than the old documents
 3. When `model_routing.anchor_review` is dispatchable and the diff touches high-risk template, policy, review-surface, or schema/skill contracts, assign the anchor reviewer to one triggered conditional persona (Template Integrity Reviewer by default, otherwise Schema-CLI-Docs Coupling Reviewer). If model-specific dispatch is unavailable, record `TOOL_DEGRADED: model-specific-review-routing — declared fallback: same-model rubric pass` and apply the same rubric.
 
 ### Step 3: Spawn Persona Subagents
@@ -242,7 +245,7 @@ verifies exactly four drift-prone classes:
 
 | Check | Class | Rule |
 |---|---|---|
-| `head_sha_parity` | RC-9 | The readiness block's reviewed SHA equals `git rev-parse HEAD` at push time. A commit cannot contain its own SHA, so when the fix commit edits only the readiness block itself, the block names the reviewed subject commit (its parent) and states that explicitly instead of chasing a fixed point. |
+| `head_sha_parity` | RC-9 | The PR body's current-HEAD readiness value equals `git rev-parse HEAD` (the PR `headRefOid`) at push time, exactly as pr-lifecycle Step 5c and §1.9.4 Check 1 require. A committed evidence artifact cannot contain its own SHA, so it records a separate historical `reviewed_subject_sha` (the commit it reviewed, which may be a parent) and says so explicitly; that historical value is never substituted for the PR-body current-HEAD value. |
 | `identifier_propagation` | RC-10 | `git grep` each corrected identifier (stash ID, shipment ID, verdict token); every hit agrees. |
 | `chronology_verbs` | RC-11 | Every before / prior-to / immediately-before mutation claim resolves to evidence whose commit precedes the mutation, OR the same paragraph contains the word `reconstructed`. This enforces disclosure, not prohibition. |
 | `date_ordering` | RC-12 | Every disposition date is on or after the `created_at` of the entity it dispositions. |
@@ -252,8 +255,8 @@ Emit a 4-line pass/fail block (one line per check) into the PR Review History.
 Binding scope rules:
 
 * The delta check is **NOT a review-fix cycle** and does **not** consume circuit-breaker budget; it only
-  verifies the fix just made. See `docs/compound/093-S-review-loop-convergence.md` and
-  `docs/compound/2026-08-16-bounded-review-fix-cycle-scope-and-mechanical-consequence-judgment.md`.
+  verifies the fix just made. See `{{DOCS_COMPOUND}}/093-S-review-loop-convergence.md` and
+  `{{DOCS_COMPOUND}}/2026-08-16-bounded-review-fix-cycle-scope-and-mechanical-consequence-judgment.md`.
 * A failing check is corrected as part of the same fix (same contract surface, P-021 C1) and re-run once; it
   is never expanded into out-of-scope work.
 * Owner: Ship, during its review-fix loop. Stage may run it in the report-only analysis posture. It is never

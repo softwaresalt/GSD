@@ -553,7 +553,9 @@ and Evidence Consistency Reviewer routing before persona routing. Before claimin
 record its result (`PATTERN_RETRIEVAL_OK {n} classes`, `PATTERN_RETRIEVAL_EMPTY`, or the
 `TOOL_DEGRADED: pattern-retrieval` record) in the PR readiness block. After each review-fix commit, run
 the review skill's Post-Fix Delta Check before push; it is not a review-fix cycle and
-does not consume circuit-breaker budget.
+does not consume circuit-breaker budget. When routing the Evidence Consistency Reviewer, pass it the
+candidate revision: `HEAD` for committed work, or the staged tree from `git write-tree` for the docs
+route's pre-commit review, so it validates the new evidence rather than the baseline.
 
 #### Stage-Handback Rule (Stage-owned data-currency gaps)
 
@@ -1022,7 +1024,7 @@ lifecycle to transition out of. See
    In dark mode, the closure summary must list decisions, gates, reviewed HEADs,
    merge/fallback status, admin fallback result if any, **compaction status (P-020)**,
    closure status, and follow-up items before `DARK_MODE_COMPLETE` can be emitted.
-3. Evaluate whether documentation or compound learnings need updates for the shipped scope. Also run the `pr-lifecycle` Step 6b compound checkpoint: apply the bounded 5-signal promotion threshold to the Step 3c inventory, append promotable classes to the matching `docs/compound/` entry (a new file only for a genuinely new class), and record the five review metrics in the closure record's review section:
+3. Evaluate whether documentation or compound learnings need updates for the shipped scope. Also run the `pr-lifecycle` Step 6b compound checkpoint: apply the bounded 5-signal promotion threshold to the Step 3c inventory, append promotable classes to the matching `{{DOCS_COMPOUND}}/` entry (a new file only for a genuinely new class), and record the five review metrics in the closure record's review section:
    * `{{DOCS_ROOT}}/ARCHITECTURE.md` for structural changes
    * `AGENTS.md` for agent or skill changes
    * `{{DOCS_DESIGN_DOCS}}/` for graduated design decisions

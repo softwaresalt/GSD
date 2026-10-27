@@ -130,14 +130,17 @@ review lists only inside its review body. Every categorization pass MUST also en
 bodies with this GraphQL query, replacing `{owner}`, `{repo}`, and `{number}` with the PR's values:
 
 ```graphql
-query {
+query($cursor: String) {
   repository(owner: "{owner}", name: "{repo}") {
     pullRequest(number: {number}) {
-      reviews(last:50){nodes{id body submittedAt commit{oid} author{login}}}
+      reviews(last:50, before: $cursor){pageInfo{hasPreviousPage startCursor} nodes{id body submittedAt commit{oid} author{login}}}
     }
   }
 }
 ```
+
+Start with no `$cursor`; while `pageInfo.hasPreviousPage` is true, re-run with `$cursor` set to the returned
+`startCursor` until every review has been read.
 
 Parse each review `body` for a `### Suppressed comments (N)` heading and extract every `path:line`
 plus the bullet text beneath it. Classify each extracted item with the table above, exactly like a
@@ -150,8 +153,7 @@ utterances, all invisible to thread-only reads.
 The thread count is the number of unresolved review threads; the suppressed count is the number of suppressed
 findings not yet dispositioned (fixed with a commit, deferred with a P-021 stash ID, or declined with
 rationale, per §1.6.1) across the reviews submitted on the current `headRefOid`. Findings dispositioned in
-earlier rounds stay in the pr-lifecycle Step 3c inventory but do not keep a round dirty. When the PR has
-more than 50 reviews, page the query with a `before` cursor until every review has been read.
+earlier rounds stay in the pr-lifecycle Step 3c inventory but do not keep a round dirty.
 
 ### 1.4 Address and Fix Comments
 

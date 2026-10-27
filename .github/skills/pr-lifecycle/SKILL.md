@@ -173,7 +173,8 @@ inventory so recurring classes are visible instead of rediscovered one round at 
    `.github/instructions/github-pr-automation.instructions.md`.
 2. Classify each finding into one of the 12 taxonomy root-cause classes (RC-1 through RC-12) defined in
    `docs/compound/2026-09-07-copilot-review-finding-pattern-taxonomy.md`. A finding that fits no class is
-   recorded as `unclassified` and is a candidate for a genuinely new class at Step 6b.
+   recorded as `unclassified` and is a candidate for a genuinely new class at Step 6b. When the taxonomy file is
+   absent from this workspace's compound library, record every finding as `unclassified` instead of inventing classes.
 3. Record one inventory row per finding: round and reviewed HEAD, source (`thread` or `suppressed`),
    root-cause class, severity, and disposition (fixed with commit SHA, deferred with the P-021 stash ID, or
    declined with rationale).

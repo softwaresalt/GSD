@@ -7,6 +7,7 @@ package verifyworkspace
 // (docs/compound/2026-08-21-ast-based-structural-regression-guards-beat-line-regex.md).
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -36,6 +37,29 @@ var (
 
 func (p surfacePair) both() []string { return []string{p.installed, p.template} }
 
+func rplManifestVars(t *testing.T) map[string]string {
+	t.Helper()
+	repo := harnessArchitectRepoRoot(t)
+	manifest, err := loadYAMLFile(filepath.Join(repo, ".gsd", "harness-manifest.yaml"))
+	if err != nil {
+		t.Fatalf("load manifest: %v", err)
+	}
+	vu, ok := manifest["variables_used"].(map[string]any)
+	if !ok {
+		t.Fatalf("manifest has no top-level variables_used map")
+	}
+	vars := map[string]string{}
+	for k, v := range vu {
+		if v != nil {
+			vars[k] = fmt.Sprintf("%v", v)
+		}
+	}
+	return vars
+}
+
+// rplReadRepoFile returns LF-normalised file content. Template files (.tmpl)
+// are rendered with the manifest's variables_used so that installed and
+// template copies compare as rendered output, not as placeholder text.
 func rplReadRepoFile(t *testing.T, rel string) string {
 	t.Helper()
 	repo := harnessArchitectRepoRoot(t)
@@ -43,7 +67,11 @@ func rplReadRepoFile(t *testing.T, rel string) string {
 	if err != nil {
 		t.Fatalf("read %s: %v", rel, err)
 	}
-	return strings.ReplaceAll(string(raw), "\r\n", "\n")
+	content := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	if strings.HasSuffix(rel, ".tmpl") {
+		content = renderTemplate(content, rplManifestVars(t))
+	}
+	return content
 }
 
 func rplHeadingLevel(line string) int {
@@ -214,7 +242,7 @@ func TestPRAutomationSuppressedFindingsEnumeration(t *testing.T) {
 	for _, rel := range prAutomationPair.both() {
 		sec := rplRequireSection(t, rel, "1.3 Categorize")
 		rplRequireTokens(t, rel+" 1.3", sec,
-			"reviews(last:50)", "### Suppressed comments (N)", "path:line",
+			"reviews(last:50", "pageInfo{hasPreviousPage startCursor}", "$cursor", "### Suppressed comments (N)", "path:line",
 			"A ROUND IS NOT CLEAN UNTIL BOTH THREAD COUNT AND SUPPRESSED COUNT ARE ZERO")
 	}
 }
