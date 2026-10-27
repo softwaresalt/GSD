@@ -35,7 +35,7 @@ Universal shipment documentation consistency audit: the ten-category audit promo
 
 ## Engine verification evidence gap
 
-The evidence record's `engine_verdict: VERIFIED` is assigned by `gsd shipment cascade-close` itself; the record carries the binary path and SHA-256 and the engine simulation but no recorded probe surface, version or engine commit. That gap is the command's, not this shipment's, and was already captured as deferred entry `AE9B9055` (reused, not duplicated). This closure certifies the tool-reported postcondition (`pass`) and the unmutated member snapshots, not an independent engine probe; the gap is not re-run (re-running the destructive close cannot recover historical proof). Stage owns `AE9B9055`.
+The evidence record's `engine_verdict: VERIFIED` is assigned by `gsd shipment cascade-close` itself; the record carries the executable path (`post_close.bundle.command_executed`) and the engine simulation, but no binary SHA-256 (every `sha256` field fingerprints a backlog member, and the classify-only record's tool data is not retained in the final record), no probe surface, no version and no engine commit, so the historical executable's identity cannot be verified from this evidence. That gap is the command's, not this shipment's, and was already captured as deferred entry `AE9B9055` (reused, not duplicated). This closure certifies the tool-reported postcondition (`pass`) and the unmutated member snapshots, not an independent engine probe; the gap is not re-run (re-running the destructive close cannot recover historical proof). Stage owns `AE9B9055`.
 
 ## Review
 
