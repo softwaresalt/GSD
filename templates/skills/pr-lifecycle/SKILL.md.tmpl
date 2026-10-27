@@ -161,6 +161,25 @@ advisory shadow mode immediately after PR creation or after pushing new commits:
      SINGLE-WRITE CAPTURE INVARIANT and LATE-SURFACING THREAD rule (both
      authored in 134.004-T).
 
+### Step 3c: Hosted-review finding inventory
+
+After each hosted review round completes (and again before the merge approval gate), build a finding
+inventory so recurring classes are visible instead of rediscovered one round at a time:
+
+1. Enumerate findings from BOTH sources: the `reviewThreads` of the PR AND the `body` field of every
+   hosted review (the "Suppressed comments" lists inside a review body never open a thread; thread-only
+   reads miss them). Use the §1.3 enumeration recipe in
+   `.github/instructions/github-pr-automation.instructions.md`.
+2. Classify each finding into one of the 12 taxonomy root-cause classes (RC-1 through RC-12) defined in
+   `docs/compound/2026-09-07-copilot-review-finding-pattern-taxonomy.md`. A finding that fits no class is
+   recorded as `unclassified` and is a candidate for a genuinely new class at Step 6b.
+3. Record one inventory row per finding: round and reviewed HEAD, source (`thread` or `suppressed`),
+   root-cause class, severity, and disposition (fixed with commit SHA, deferred with the P-021 stash ID, or
+   declined with rationale).
+4. A round is not clean until both the thread count and the suppressed-finding count are zero.
+
+The inventory is workflow evidence only: no runtime telemetry engine, no new schema, and no new CLI surface.
+
 ### Step 4: Handle CI failures
 
 1. If CI fails, invoke the `fix-ci` skill with the active PR or branch
@@ -184,7 +203,10 @@ is enabled:
    §1.7.
 2. Poll for the new review using the same back-off cadence.
 3. Resolve any remaining bot-authored threads per §1.6.
-4. Repeat until the review is clean or the review-fix cycle limit is
+4. Run the review skill's Post-Fix Delta Check after each review-fix commit and before the push. It is
+   not a review-fix cycle and does not consume circuit-breaker budget; paste its 4-line result into the PR
+   Review History.
+5. Repeat until the review is clean or the review-fix cycle limit is
    reached.
 
 ### Step 5: Merge approval gate
@@ -296,6 +318,24 @@ After a user-approved merge:
    already part of the chosen PR flow.
 4. Summarize any follow-up items, release notes, or residual risks
    that remain after merge.
+
+### Step 6b: Compound checkpoint and review metrics
+
+Runs during post-merge closure, using the Step 3c inventory. It is bounded: it promotes only classes
+that earn promotion and writes no new schema, CLI surface, or telemetry engine.
+
+1. Apply the 5-signal promotion threshold to each inventoried class. A class is promotable when at
+   least one signal holds: (a) recurrence of two or more findings in the class; (b) a
+   cross-contract invariant was violated; (c) the finding escaped both local review and CI; (d) the finding was P0/P1
+   or concerned a fail-closed gate; (e) the reviewer-declared recurrence.
+2. For each promotable class, APPEND to the existing `docs/compound/` entry whose `root_cause` matches
+   (start from `docs/compound/2026-09-07-copilot-review-finding-pattern-taxonomy.md`). Create a new
+   file ONLY for a genuinely new class that matches no existing entry.
+3. Emit five workflow-evidence metrics into the review section of the closure record: recurrence
+   rate, first-detected phase, escaped-to-hosted-review count, time-to-disposition (which MUST be
+   >= 0; a negative value is a date-ordering defect to fix, not to record), and class coverage.
+4. Record the promoted classes and metric values in the closure record. When nothing meets the
+   threshold, record that explicitly rather than omitting the section.
 
 ## Completion Criteria
 
