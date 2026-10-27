@@ -590,6 +590,27 @@ agent text only) carries no route label, and the Route acceptance check below do
    its reviewed HEAD into the PR readiness block; do not rely on hosted review as a
    substitute while the operator is AFK.
 3. Circuit breaker: max 3 review-fix cycles per task.
+4. **Review-pattern retrieval record**: the `review` skill performs Step 1.5 Review-Pattern Retrieval
+   and Evidence Consistency Reviewer routing before persona routing. Before claiming local readiness,
+   record its result (`PATTERN_RETRIEVAL_OK {n} classes`, `PATTERN_RETRIEVAL_EMPTY`, or the
+   `TOOL_DEGRADED: pattern-retrieval` record) in the PR readiness block. After each review-fix commit, run
+   the review skill's Post-Fix Delta Check before push; it is not a review-fix cycle and does not consume
+   circuit-breaker budget.
+
+#### Stage-Handback Rule (Stage-owned data-currency gaps)
+
+Some data-currency gaps are Stage-owned: a stale stash entry, an unpublished or out-of-date backlog
+record, or similar planning data that Ship may not edit under P-021 capture-only. Ship still captures
+the gap per P-021 and does not edit stash entries or publish backlog records (P-001/P-010 preserved). Ship also
+declines to claim clean readiness while the gap stands:
+
+* Record the gap as a **named blocker routed to Stage** in the readiness block and follow-up handling.
+* The readiness outcome is `READY_WITH_FOLLOWUPS` plus that named blocker. It is not a hard halt.
+* Single exception: when the gap contradicts a machine-readable gate field (a value a gate in
+  `internal/gates/**` reads, such as `closure_status`, `compaction_status`, or `conditions[].satisfied`),
+  the gap is a blocking contradiction and Ship halts as for any unresolved P0/P1 finding.
+* The blocker is cleared only when Stage publishes the corrected data; Ship then re-runs readiness for the
+  current HEAD.
 
 #### P-021 Scope Classification and Defer-Capture Procedure
 
@@ -701,6 +722,12 @@ Both paths preserve identically: the mandatory capture-first ordering, the full 
      `.gsd/gates/`) may override. For `UNDISPOSITIONED_BODY_FINDINGS`, handle each finding per github-pr-automation §1.6.1, post the disposition comment (`Copilot-Review-Body-Disposition: <review id>`), re-run; `--admin` does not bypass it.
    - This gate re-runs whenever the branch HEAD advances (each push re-arms Copilot),
      exactly like the §1.9 readiness gate.
+
+   **Hosted-review finding inventory (pr-lifecycle Step 3c)**: after each hosted review round
+   completes, invoke the `pr-lifecycle` Step 3c inventory. It enumerates findings from both
+   `reviewThreads` and review bodies (suppressed findings), classifies each into the RC-1 to RC-12
+   taxonomy classes, and records round/HEAD, source, class, severity, and disposition. A round is not clean
+   until both the thread count and the suppressed count are zero.
 4. **Runtime validator handoff (NON-NEGOTIABLE)**: When work touches runtime surfaces or rollout-sensitive behavior, read `.gsd/workspace-profile.yaml` and carry `runtime_validation.validator_manifest` plus `runtime_validation.validation_expectations` into `runtime-verification`. Emit validator evidence for probe outcomes, manual checkpoint evidence, and blocked prerequisites. Never fake unsupported automation.
 5. **Operational closure handoff**: Invoke `operational-closure` with the validator evidence plus `runtime_validation.releasability` so the closure artifact becomes explicit releasability evidence (`READY`, `READY_WITH_CONDITIONS`, or `BLOCKED`) covering monitoring, rollback, owner, validation window, and follow-up requirements.
 6. **Operator approval gate**: After the §1.9 gate passes and the releasability evidence is in hand, present the PR readiness summary
@@ -936,7 +963,10 @@ updated the safe-close algorithm. Backlogit 1.8.0 supports only `queued -> activ
    `HALT — linked-deliberation disposition failed {id}`, Ship halts without
    running post-mode or committing, and the skill's own halt handling governs
    any rollback.
-3. Write compound learnings for hard-won solutions.
+3. Write compound learnings for hard-won solutions. Also run the `pr-lifecycle` Step 6b compound
+   checkpoint: apply the bounded 5-signal promotion threshold to the Step 3c inventory, append promotable
+   classes to the matching `docs/compound/` entry (a new file only for a genuinely new class), and record
+   the five review metrics in the closure record's review section.
 4. Update documentation if templates changed significantly.
 5. Write session memory to `docs/memory/`. When the `backlogit` capability pack is
    installed and `backlogit_create_checkpoint` is available, also persist a
