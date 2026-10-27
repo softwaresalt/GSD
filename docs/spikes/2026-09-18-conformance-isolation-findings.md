@@ -178,3 +178,7 @@ CLEANUP_DISPATCH: i2-i3-egress | run_id=40463144264 | url=https://github.com/sof
 CLEANUP_DISPATCH: i4-i6-containment | run_id=40463335333 | url=https://github.com/softwaresalt/GSD/actions/runs/40463335333
 CLEANUP_REMOVED_COMMIT: 69468593b24eed605fbb100224310907b06eec3b
 CLEANUP_TIP_OBSERVATION: WORKFLOW_ABSENT | observed_tip=69468593b24eed605fbb100224310907b06eec3b | path_clean_at_observation=yes | observed_at=2026-10-27
+
+## Composed State
+
+COMPOSED_STATE: ISOLATION_CHARACTERIZED | determined=7 | floor_invoked=0 | absent=0 | cleanup=PROVEN | checked=2026-10-27
