@@ -61,8 +61,10 @@ Run `i1-credentials`, run_id 40462584417
 - Mechanism: `permissions: {}`, no secrets passed, `actions/checkout` omitted (so no
   credential persistence is possible; the persist-credentials setting is
   not-applicable because checkout is absent), plus execution of untrusted work only
-  inside `env -i PATH=/usr/bin:/bin` or a `docker run --network none` container that
-  mounts nothing.
+  inside a `docker run --network none` container that mounts nothing. `env -i` is
+  environment-variable scrubbing only: it keeps the runner UID and filesystem access, so
+  `/home/runner/.docker/config.json` stays reachable by absolute path. `env -i` is
+  therefore a complement to, never an alternative to, the filesystem-isolating container.
 - Raw runner step environment: variable names present, all runner or toolchain metadata
   (for example `CI`, `GITHUB_*`, `RUNNER_*`, `JAVA_HOME*`, `PATH`). No name matching
   `token|secret|password|passwd|credential|api_key|apikey|auth` was present.
@@ -126,9 +128,13 @@ Same run, 40463335333.
   (`I5_EXECUTED_VERIFIED_HANDLE`, exit 0) while execution by path ran the substitute
   (contrast exit 1). Descriptor is close-on-exec.
 - Mechanism: execute via `fexecve`/`execve(fd)` on the verified descriptor, never by path.
-  Scope: the attempt replaced the path by rename (a different inode); an in-place
-  write to the verified inode was not tested (the 0700 directory and read-only open
-  are the controls there), and descriptor execution suits native binaries, not scripts.
+  Scope: the property as defined is resistance to path substitution between verify and
+  execute, and that is what was observed (rename replaces the path with a different
+  inode). Byte-immutability of the verified inode against a same-UID in-place write
+  was NOT probed and is not claimed: `O_RDONLY` and a 0700 directory do not prevent
+  it. A sealing mechanism (for example a sealed `memfd` copy made before verification)
+  is untested and recorded as deferred follow-up `A5D05CAC`. Descriptor execution suits native
+  binaries, not scripts.
 
 ### I6 - hardlink and symlink substitution resistance: ACHIEVABLE
 
@@ -154,9 +160,12 @@ Observed chain (verbatim, hosts only; query strings never printed), request
 1. hop 1: host `github.com`, status `302`, redirects to host `release-assets.githubusercontent.com`
 2. hop 2: host `release-assets.githubusercontent.com`, status `200` (terminal host)
 
-Download: `final_http_code=200 num_redirects=1 size_download=17531172`; computed
+Download (GET): `final_http_code=200 num_redirects=1 size_download=17531172`; the GET
+log records only the final status, redirect count and size, not per-hop hosts, so
+the per-hop chain above comes from the `curl -I` header trace alone. The GET's
+`num_redirects=1` is consistent with that chain but does not independently
+establish its hosts. Computed
 SHA-256 equalled the published SHA-256 (`d77d9028...dffd4`); asset not executed.
-The header trace and the download observed the same single-redirect shape.
 
 Redirect rule read off: allow HTTPS only; first hop must be `github.com`; permit
 exactly one `302` to `release-assets.githubusercontent.com` (terminal, `200`);
@@ -164,9 +173,10 @@ reject any other host, any scheme downgrade, and more than one redirect; verify 
 SHA-256 against the published `SHA256SUMS` before use.
 
 Limitation disclosed: this is a single-observation rule for one asset on one date.
-Stability was observed across the trace request and the download request within
-one job (two requests, identical chain), not across two separate job runs, and
-the rule's CDN host should be re-probed before it is hard-coded. The expected
+The per-hop chain was observed by one header trace; the GET download is only
+consistent with it (one redirect), and no second job run repeated it. The rule's
+CDN host should be re-probed, with per-hop GET evidence, before it is hard-coded
+(deferred follow-up `16E0FDC9`). The expected
 SHA-256 came from `SHA256SUMS` on the same release host, so it is not an
 independent source from the asset.
 

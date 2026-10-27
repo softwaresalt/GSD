@@ -32,9 +32,12 @@ the PR body (`## Local Review Readiness`), per the instruction's anti-self-refer
   disclosure; `CLEANUP_DISPATCH` label clarified as push-triggered; gate-ordering wording tied to commits; CI
   markdownlint MD041 failure on the heading-free gate file resolved by adding a `# I1 Gate` heading (one `I1_GATE:`
   line preserved; the plan's literal "exactly one line" wording deviated and is disclosed in the findings).
-* **Out-of-scope findings**: none requiring capture. The missing verdict manifest reference
+* **Out-of-scope findings captured**: hosted-review round 1 raised two probe-expansion requests (I5 byte-immutability
+  probe; I7 per-hop GET and second-run re-probe), captured as deferred stash entries `A5D05CAC` and `16E0FDC9`
+  (P-021 C1). Their in-scope wording fixes (`env -i` scoped to variable scrubbing, I5 and I7 scope statements) were
+  applied. The missing verdict manifest reference
   (`docs/reviews/2026-09-18-conformance-isolation-spike-plan-review.md`) is cited only by archived task bodies, not by
   this shipment's artifacts, and is a Stage-owned data-currency note (no deferred entry created).
-* **Deferred follow-up IDs**: none.
+* **Deferred follow-up IDs**: `A5D05CAC`, `16E0FDC9`.
 * **Note on lifecycle wording**: the shipment and feature records are `active` until the post-merge closure
   sequence; this is the expected pre-merge state. Task completion moved task files to `.backlogit/archive/`.
