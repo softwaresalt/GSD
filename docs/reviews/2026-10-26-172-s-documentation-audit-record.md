@@ -6,7 +6,7 @@ date: 2026-10-26
 shipment: "172-S"
 feature: "164-F"
 audit_outcome: "AUDIT_FINDINGS_RESOLVED"
-last_code_affecting_head: "09c3ada685c95fc01a50efa5902100749d951f41"
+last_code_affecting_head: "9bd7d89a055bd32dacd902b65b389ae3de7972ff"
 ---
 
 # Documentation Audit Record: `172-S` (`164-F`)
@@ -28,6 +28,6 @@ the PR body (`## Local Review Readiness`), per the instruction's anti-self-refer
   now also scans the review skill case-insensitively; the manifest file-count assertion moved from 99 to 100 for the
   new installed instruction; manifest checksums were recomputed over LF blobs; hosted-review round 1 added the audit
   instruction to the installer's universal instruction set and a direct-audit fallback in the Ship step for installs
-  without the review persona.
+  without the review persona; round 2 moved the Ship audit step outside the per-task loop (once per shipment).
 * **Out-of-scope findings captured**: none.
 * **Deferred follow-up IDs**: none.
