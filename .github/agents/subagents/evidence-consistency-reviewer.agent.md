@@ -59,7 +59,7 @@ to the working tree silently.
 
 The review caller supplies the candidate revision: `HEAD` for a committed branch, or, for a
 pre-commit review (the docs-route review that runs before the task commit while `HEAD` is still the
-baseline), the staged tree from `git write-tree`. Substitute it for `HEAD` in every command above. When
+baseline), a candidate tree built from a temporary index (`git write-tree` over `GIT_INDEX_FILE=<scratch path>`, as the review skill specifies). Substitute it for `HEAD` in every command above. When
 the diff is uncommitted and no candidate revision was supplied, report `candidate revision missing`
 and ask the caller to re-run after the commit instead of validating stale documents.
 

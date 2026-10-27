@@ -596,7 +596,8 @@ agent text only) carries no route label, and the Route acceptance check below do
    `TOOL_DEGRADED: pattern-retrieval` record) in the PR readiness block. After each review-fix commit, run
    the review skill's Post-Fix Delta Check before push; it is not a review-fix cycle and
    does not consume circuit-breaker budget. When routing the Evidence Consistency Reviewer, pass it the
-   candidate revision: `HEAD` for committed work, or the staged tree from `git write-tree` for the docs
+   candidate revision: `HEAD` for committed work, or a candidate tree built from a temporary index (see
+   review skill Step 2; it includes pending changes without touching the real index) for the docs
    route's pre-commit review, so it validates the new evidence rather than the baseline.
 
 #### Stage-Handback Rule (Stage-owned data-currency gaps)
