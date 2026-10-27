@@ -25,7 +25,7 @@ predicate is checkable: it names two statements or sources that must agree.
 
 | # | Category | Checkable predicate |
 |---|---|---|
-| 1 | **Lifecycle/temporal consistency** | Every before/after, "merged", "shipped" or "completed" claim agrees with real commit order and timestamps, and no artifact describes a state that postdates or predates its own record. |
+| 1 | **Lifecycle/temporal consistency** | Every before/after, "merged", "shipped" or "completed" claim agrees with real commit order and timestamps, and no artifact asserts a state as current that its own record time shows was not yet true; historical observations explicitly stated as such are valid. |
 | 2 | **Status consistency across frontmatter/headings/conditions/summaries/follow-ups/verdicts** | A status or verdict stated in frontmatter, headings, condition lists, summaries, follow-up lists and verdict sentences is the same value everywhere in the artifact. |
 | 3 | **Immutable evidence semantics** | Committed evidence names only an immutable observed state (the `last_code_affecting_head` or an explicitly named observed revision), never the current PR HEAD and never its own commit. |
 | 4 | **PR/commit/branch/task/shipment identity consistency** | Every PR number, commit, branch, task ID and shipment ID cited resolves to the same entity everywhere it appears. |
@@ -79,7 +79,7 @@ entry is itself a violation of the same contract.
 
 ## PR-Body Concision Contract
 
-A pull request body is a mutable surface and carries only:
+A pull request body is a mutable surface. For the audit it carries only:
 
 * the audit verdict (the recorded outcome above),
 * a pointer to the committed audit evidence record, and

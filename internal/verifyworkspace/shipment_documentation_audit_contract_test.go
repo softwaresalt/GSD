@@ -290,6 +290,23 @@ func TestAuditUniversalAcrossTechnologyProfiles(t *testing.T) {
 	}
 }
 
+// A14: the review skill's persona routing agrees with the universal trigger and
+// stays free of repository-specific gate paths (adversarial review fix).
+func TestReviewSkillRoutingUniversalAndAgnostic(t *testing.T) {
+	for _, rel := range reviewSkillPair.both() {
+		content := rplReadRepoFile(t, rel)
+		step2 := rplRequireSection(t, rel, "Step 2: Route Personas")
+		rplRequireTokens(t, rel, step2, auditInstructionName, "fast-path")
+		step15 := rplRequireSection(t, rel, "Step 1.5")
+		rplRequireTokens(t, rel, step15, "universal per-shipment audit obligation")
+		for _, line := range strings.Split(content, "\n") {
+			if strings.Contains(line, "Evidence Consistency Reviewer") && strings.Contains(line, "internal/gates") {
+				t.Errorf("A14: %s: Evidence Consistency routing carries a repository-specific gate path: %s", rel, strings.TrimSpace(line))
+			}
+		}
+	}
+}
+
 // A12: the compound taxonomy is consolidated in place (no competing entry) and
 // points at the normative instruction.
 func TestCompoundTaxonomyConsolidated(t *testing.T) {
