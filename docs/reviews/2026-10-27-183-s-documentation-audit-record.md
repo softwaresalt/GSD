@@ -33,11 +33,11 @@ the PR body (`## Local Review Readiness`), per the instruction's anti-self-refer
   markdownlint MD041 failure on the heading-free gate file resolved by adding a `# I1 Gate` heading (one `I1_GATE:`
   line preserved; the plan's literal "exactly one line" wording deviated and is disclosed in the findings).
 * **Out-of-scope findings captured**: hosted-review round 1 raised two probe-expansion requests (I5 byte-immutability
-  probe; I7 per-hop GET and second-run re-probe; I5/I6 re-run inside the sandbox), captured as deferred stash entries `A5D05CAC`, `16E0FDC9` and `E03C7881`
+  probe; I7 per-hop GET and second-run re-probe; I5/I6 re-run inside the sandbox), captured as deferred stash entries `A5D05CAC`, `16E0FDC9`, `E03C7881` and `5B65BA9C`
   (P-021 C1). Their in-scope wording fixes (`env -i` scoped to variable scrubbing, I5 and I7 scope statements) were
   applied. The missing verdict manifest reference
   (`docs/reviews/2026-09-18-conformance-isolation-spike-plan-review.md`) is cited only by archived task bodies, not by
   this shipment's artifacts, and is a Stage-owned data-currency note (no deferred entry created).
-* **Deferred follow-up IDs**: `A5D05CAC`, `16E0FDC9`, `E03C7881`.
+* **Deferred follow-up IDs**: `A5D05CAC`, `16E0FDC9`, `E03C7881`, `5B65BA9C`.
 * **Note on lifecycle wording**: the shipment and feature records are `active` until the post-merge closure
   sequence; this is the expected pre-merge state. Task completion moved task files to `.backlogit/archive/`.

@@ -48,7 +48,16 @@ file failed CI, and exempting it would have triggered the code-change test lane)
 `I1_GATE: ACHIEVABLE | verdict=DETERMINED | mechanism=env-i-scrub-and-docker-network-none-no-checkout-permissions-empty | checked=2026-10-27`
 
 The gate was OPEN before any gated probe dispatched (gate file commit 38f2120
-precedes the I7, I2/I3 and I4-I6 probe commits). 177.005-T and 177.002-T read it
+precedes the I7, I2/I3 and I4-I6 probe commits). Acquisition-boundary disclosure: the
+release-asset downloads of runs 40462799836 (I7) and 40463144264 (I2) were made by
+`curl` in the raw runner step, not inside the credential-free container. That step
+had no token-named variable, no checkout, `permissions: {}`, and the asset was never
+executed; but the raw runner home does contain the unread, potentially
+credential-bearing `/home/runner/.docker/config.json` (see I1). The I1 verdict
+therefore establishes a credential-free boundary for handling and executing untrusted
+bytes (container and scrubbed shell), not that the acquiring step itself was
+credential-free. Acquisition inside the container boundary is deferred follow-up
+`5B65BA9C`.  177.005-T and 177.002-T read it
 as their first action; 177.001-T inherited the precedence through 177.005-T.
 
 ## Property verdicts
