@@ -664,7 +664,9 @@ the operative carrier; this section is the consolidated memory of why it exists 
 
 The taxonomy's reusable evidence-consistency checklist (above) remains the branch-tree evidence-graph *method* used
 by the Evidence Consistency Reviewer; the ten categories are the *audit scope*. They are complementary, and no
-surface other than the instruction restates the ten categories.
+operative surface other than the instruction restates the ten categories. The mapping table above is repository
+memory recording each category's origin; it is explicitly not an operative copy, and the instruction remains the
+only carrier the harness applies.
 
 ### New evidence
 

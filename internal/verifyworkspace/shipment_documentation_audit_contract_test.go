@@ -121,11 +121,13 @@ func TestAuditReferencingSurfacesPointAtInstruction(t *testing.T) {
 // guard is meaningful), and no referencing surface may restate a category title.
 func TestAuditNoSurfaceRestatesCategories(t *testing.T) {
 	auditRequireInstruction(t, auditInstructionPair.template)
-	for name, p := range auditReferencingSurfaces() {
+	surfaces := auditReferencingSurfaces()
+	surfaces["review skill"] = reviewSkillPair
+	for name, p := range surfaces {
 		for _, rel := range p.both() {
-			norm := rplNorm(rplReadRepoFile(t, rel))
+			norm := strings.ToLower(rplNorm(rplReadRepoFile(t, rel)))
 			for _, title := range auditCategoryTitles {
-				if strings.Contains(norm, title) {
+				if strings.Contains(norm, strings.ToLower(title)) {
 					t.Errorf("A4: %s (%s) restates audit category %q; reference the instruction instead", name, rel, title)
 				}
 			}
