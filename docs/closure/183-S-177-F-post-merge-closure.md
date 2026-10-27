@@ -14,12 +14,12 @@ Precursor spike on network-denied Linux container conformance isolation (source 
 
 ## Summary
 
-- Feature PR #27 merged to `main` as `f38bb63852f6ee3774361e2a73c434fd46d652db` (merge commit, `--merge`; two parents verified); CI green (markdownlint, pipeline-topology, ci gate; `test` skipped by change detection) on the final head `d086881`.
+- Feature PR #27 merged to `main` as `f38bb63852f6ee3774361e2a73c434fd46d652db` (merge commit, `--merge`; two parents verified); CI green (markdownlint, pipeline-topology, ci gate; `test` skipped by change detection) on the final head `d086881` (CI run 40466616648).
 - Verdict emitted by the spike: `COMPOSED_STATE: ISOLATION_CHARACTERIZED | determined=7 | floor_invoked=0 | absent=0 | cleanup=PROVEN | checked=2026-10-27`. Shipping the spike does not harvest `181-S`; Stage owns that in a new session.
 - Topology gates: `pre_claim`, `post_claim` and lifecycle passed.
 - `shipment-reconcile` `mode: pre` (`expected_status: done`) wrote `.backlogit/reconcile/183-S-pre-20261027T072552Z.md`. Its timestamp (07:25:52Z) is the start of the standalone `gsd shipment cascade-close --classify-only` run (exit 0, `CASCADE`, engine `VERIFIED`, `mutation_possible: no`), whose stdout is retained verbatim in `docs/closure/evidence/183-S-177-F-classify-only-output.json`.
 - Step 0(d) agreement check: `agreed`. The standalone classify-only result agrees with the Pre-Mode report and ran before the mutating invocation.
-- Close: the mutating `gsd shipment cascade-close --detach` (default `--timeout`; N = 8 members, budget B = ceil(1.5 * (800 + 45 * 8)) = 1740 s, within the 1800 s default) started at 07:27:00Z, captured its `pre_close` baseline at 07:27:01Z, and returned exit 0 with `postcondition_verdict: pass` before 07:30:48Z (when the archive state was verified); `183-S` is archived with `archived_status: shipped` and `177-F` with `archived_status: done`. Evidence: `docs/closure/evidence/183-S-177-F-close-evidence.json` (tool output, not hand-edited).
+- Close: the mutating `gsd shipment cascade-close --detach` (default `--timeout`; for N = 8 members the budget by the skill's formula, B = ceil(1.5 * (800 + 45 * 8)) = 1740 s, is within the 1800 s default; the evidence record itself stores no budget or timeout value, only `timed_out: false`) captured its `pre_close` baseline at 07:27:01Z (`started_at` 07:27:01.30Z) and returned exit 0 with `postcondition_verdict: pass`; the evidence records the archive state verified at 07:30:44Z (`post_close.bundle.verified_at_utc`). `183-S` is archived with `archived_status: shipped` and `177-F` with `archived_status: done`. Evidence: `docs/closure/evidence/183-S-177-F-close-evidence.json` (tool output, not hand-edited).
 - Linked-Deliberation Disposition: `DISPOSITION_COMPLETE`, empty set (`linked_deliberation_ids: []`).
 - `mode: post` returned `PROCEED` (`.backlogit/reconcile/183-S-post-20261027T073100Z.md`, written at 07:31:00Z after the close returned); no archive deletions.
 
@@ -40,7 +40,7 @@ The evidence record's `engine_verdict: VERIFIED` is assigned by `gsd shipment ca
 
 ## Pre-close evidence provenance
 
-The standalone `--classify-only` run (started 07:25:52Z, exit 0) wrote the evidence record's `pre_close` section and its stdout is retained verbatim in the classify-only output file. The mutating run then re-captured `pre_close` at 07:27:01Z immediately before invoking the cascade, so the committed evidence record's `pre_close.captured_at` is 07:27:01Z, not 07:25:52Z. Both runs report the same verdict (`CASCADE`), qualifying feature set (`[177-F]`) and engine verdict (`VERIFIED`). The classify-only output file carries no timestamp; 07:25:52Z is the console start time recorded before the run.
+The standalone `--classify-only` run (started 07:25:52Z, exit 0) wrote a `pre_close` section and its stdout is retained verbatim in the classify-only output file; that earlier write was overwritten and is not in the committed evidence. The mutating run re-captured `pre_close` at 07:27:01Z immediately before invoking the cascade, so the committed evidence record's `pre_close.captured_at` is 07:27:01Z, not 07:25:52Z. Both runs report the same verdict (`CASCADE`), qualifying feature set (`[177-F]`) and engine verdict (`VERIFIED`). The classify-only output file carries no timestamp; 07:25:52Z is the console start time recorded before the run.
 
 ## Review
 
