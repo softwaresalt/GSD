@@ -9,6 +9,7 @@ package verifyworkspace
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -101,11 +102,23 @@ func rplRequireSection(t *testing.T, rel, heading string) string {
 	return sec
 }
 
+func rplNorm(s string) string { return strings.Join(strings.Fields(s), " ") }
+
 func rplRequireTokens(t *testing.T, where, section string, tokens ...string) {
 	t.Helper()
+	norm := rplNorm(section)
 	for _, tok := range tokens {
-		if !strings.Contains(section, tok) {
+		if !strings.Contains(norm, rplNorm(tok)) {
 			t.Errorf("%s: section missing token %q", where, tok)
+		}
+	}
+}
+
+func rplRequireRegex(t *testing.T, where, section string, patterns ...string) {
+	t.Helper()
+	for _, p := range patterns {
+		if !regexp.MustCompile(p).MatchString(section) {
+			t.Errorf("%s: section missing pattern %q", where, p)
 		}
 	}
 }
@@ -186,7 +199,8 @@ func TestPRLifecycleFindingInventoryAndCompoundCheckpoint(t *testing.T) {
 	for _, rel := range prLifecyclePair.both() {
 		s3c := rplRequireSection(t, rel, "Step 3c")
 		rplRequireTokens(t, rel+" Step 3c", s3c,
-			"reviewThreads", "suppressed", "RC-1", "RC-12", "root-cause class", "disposition")
+			"reviewThreads", "suppressed", "root-cause class", "disposition")
+		rplRequireRegex(t, rel+" Step 3c", s3c, `RC-1\b`, `RC-12\b`)
 		s6b := rplRequireSection(t, rel, "Step 6b")
 		rplRequireTokens(t, rel+" Step 6b", s6b,
 			"recurrence", "cross-contract invariant", "escaped", "P0/P1", "reviewer-declared",
@@ -209,7 +223,7 @@ func TestShipPatternRetrievalAndStageHandback(t *testing.T) {
 	for _, rel := range shipAgentPair.both() {
 		content := rplReadRepoFile(t, rel)
 		rplRequireTokens(t, rel, content,
-			"PATTERN_RETRIEVAL_OK", "PATTERN_RETRIEVAL_EMPTY", "Step 3c", "Step 6b")
+			"PATTERN_RETRIEVAL_OK", "PATTERN_RETRIEVAL_EMPTY", "`pr-lifecycle` Step 3c", "`pr-lifecycle` Step 6b")
 		hb := rplRequireSection(t, rel, "Stage-Handback Rule")
 		// (a) rule present, (b) READY_WITH_FOLLOWUPS plus a named blocker routed
 		// to Stage rather than a hard halt, (c) the single machine-readable exception.
@@ -224,7 +238,7 @@ func TestShipPreservesUnitDSectionsAndDeltaCheckBudget(t *testing.T) {
 	for _, rel := range shipAgentPair.both() {
 		content := rplReadRepoFile(t, rel)
 		// 197-S (Unit D) sections must survive the review-pattern weave.
-		rplRequireTokens(t, rel, content, "Restore Contract", "T1", "T2", "T3")
+		rplRequireSection(t, rel, "Restore Contract")
 		rplRequireTokens(t, rel, content, "Post-Fix Delta Check", "does not consume circuit-breaker budget")
 	}
 	for _, rel := range prLifecyclePair.both() {

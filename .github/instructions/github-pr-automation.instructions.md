@@ -147,6 +147,12 @@ utterances, all invisible to thread-only reads.
 
 **A ROUND IS NOT CLEAN UNTIL BOTH THREAD COUNT AND SUPPRESSED COUNT ARE ZERO.**
 
+The thread count is the number of unresolved review threads; the suppressed count is the number of suppressed
+findings not yet dispositioned (fixed with a commit, deferred with a P-021 stash ID, or declined with
+rationale, per §1.6.1) across the reviews submitted on the current `headRefOid`. Findings dispositioned in
+earlier rounds stay in the pr-lifecycle Step 3c inventory but do not keep a round dirty. When the PR has
+more than 50 reviews, page the query with a `before` cursor until every review has been read.
+
 ### 1.4 Address and Fix Comments
 
 For each comment requiring a fix:

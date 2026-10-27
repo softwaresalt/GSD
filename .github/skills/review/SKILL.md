@@ -218,7 +218,7 @@ As each persona returns:
 **Report-only mode:**
 
 1. Return structured findings and the readiness outcome to caller
-2. No side effects: no edits, no review artifact, no follow-up items
+2. No side effects: no edits, no review artifact, no follow-up items (the Stage-run analysis posture above is the only exception)
 
 When the diff changes runtime surfaces, include an explicit recommendation for whether follow-up runtime verification is required and which mode (`manual`, `api`, `browser`) is appropriate.
 
@@ -242,7 +242,7 @@ verifies exactly four drift-prone classes:
 
 | Check | Class | Rule |
 |---|---|---|
-| `head_sha_parity` | RC-9 | The readiness block's SHA equals `git rev-parse HEAD`. |
+| `head_sha_parity` | RC-9 | The readiness block's reviewed SHA equals `git rev-parse HEAD` at push time. A commit cannot contain its own SHA, so when the fix commit edits only the readiness block itself, the block names the reviewed subject commit (its parent) and states that explicitly instead of chasing a fixed point. |
 | `identifier_propagation` | RC-10 | `git grep` each corrected identifier (stash ID, shipment ID, verdict token); every hit agrees. |
 | `chronology_verbs` | RC-11 | Every before / prior-to / immediately-before mutation claim resolves to evidence whose commit precedes the mutation, OR the same paragraph contains the word `reconstructed`. This enforces disclosure, not prohibition. |
 | `date_ordering` | RC-12 | Every disposition date is on or after the `created_at` of the entity it dispositions. |

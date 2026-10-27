@@ -605,10 +605,13 @@ the gap per P-021 and does not edit stash entries or publish backlog records (P-
 declines to claim clean readiness while the gap stands:
 
 * Record the gap as a **named blocker routed to Stage** in the readiness block and follow-up handling.
-* The readiness outcome is `READY_WITH_FOLLOWUPS` plus that named blocker. It is not a hard halt.
+* The readiness outcome is `READY_WITH_FOLLOWUPS` plus that named blocker. It is not a hard halt: the
+  blocker does not by itself stop the merge gates, but it must be listed in the readiness block, the PR
+  follow-up handling, and the operator approval summary so it is never presented as clean readiness.
 * Single exception: when the gap contradicts a machine-readable gate field (a value a gate in
   `internal/gates/**` reads, such as `closure_status`, `compaction_status`, or `conditions[].satisfied`),
-  the gap is a blocking contradiction and Ship halts as for any unresolved P0/P1 finding.
+  the gap is a blocking contradiction: Ship records the readiness outcome as `BLOCKED` and halts as for
+  any unresolved P0/P1 finding.
 * The blocker is cleared only when Stage publishes the corrected data; Ship then re-runs readiness for the
   current HEAD.
 
@@ -727,7 +730,7 @@ Both paths preserve identically: the mandatory capture-first ordering, the full 
    completes, invoke the `pr-lifecycle` Step 3c inventory. It enumerates findings from both
    `reviewThreads` and review bodies (suppressed findings), classifies each into the RC-1 to RC-12
    taxonomy classes, and records round/HEAD, source, class, severity, and disposition. A round is not clean
-   until both the thread count and the suppressed count are zero.
+   until both the unresolved thread count and the undispositioned suppressed count are zero.
 4. **Runtime validator handoff (NON-NEGOTIABLE)**: When work touches runtime surfaces or rollout-sensitive behavior, read `.gsd/workspace-profile.yaml` and carry `runtime_validation.validator_manifest` plus `runtime_validation.validation_expectations` into `runtime-verification`. Emit validator evidence for probe outcomes, manual checkpoint evidence, and blocked prerequisites. Never fake unsupported automation.
 5. **Operational closure handoff**: Invoke `operational-closure` with the validator evidence plus `runtime_validation.releasability` so the closure artifact becomes explicit releasability evidence (`READY`, `READY_WITH_CONDITIONS`, or `BLOCKED`) covering monitoring, rollback, owner, validation window, and follow-up requirements.
 6. **Operator approval gate**: After the §1.9 gate passes and the releasability evidence is in hand, present the PR readiness summary

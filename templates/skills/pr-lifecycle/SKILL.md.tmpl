@@ -111,7 +111,8 @@ advisory shadow mode immediately after PR creation or after pushing new commits:
    circuit-breaker limits.
 3. For non-GitHub repositories, apply bounded fixes directly when they
    are clearly actionable and pass the same P-021 C1 test.
-4. Re-run the relevant validation after each fix cycle.
+4. Re-run the relevant validation after each fix cycle, including the review skill's Post-Fix Delta Check
+   before each review-fix commit is pushed (this applies whether or not shadow review is enabled; see Step 4b item 4).
 5. Before every code-changing fix push, require successful full local build
    evidence. Documentation-only/backlog-only fixes may record full-build
    non-applicability. Halt on missing or failed build evidence.
@@ -176,7 +177,8 @@ inventory so recurring classes are visible instead of rediscovered one round at 
 3. Record one inventory row per finding: round and reviewed HEAD, source (`thread` or `suppressed`),
    root-cause class, severity, and disposition (fixed with commit SHA, deferred with the P-021 stash ID, or
    declined with rationale).
-4. A round is not clean until both the thread count and the suppressed-finding count are zero.
+4. A round is not clean until both the unresolved thread count and the undispositioned suppressed-finding
+   count (for the current HEAD) are zero; earlier-round dispositioned findings stay in the inventory.
 
 The inventory is workflow evidence only: no runtime telemetry engine, no new schema, and no new CLI surface.
 
