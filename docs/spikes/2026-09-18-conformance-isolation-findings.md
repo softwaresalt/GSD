@@ -1,0 +1,169 @@
+# Conformance Isolation Spike Findings (177-F / 183-S)
+
+Source 7F9CB5E9. Plan `docs/plans/2026-09-18-conformance-isolation-spike-plan.md`
+(plan_id conformance-isolation-spike, revision 7). Determined: 2026-10-27, on
+GitHub-hosted `ubuntu-24.04` runners (image `ubuntu24/20261012.334.1`).
+
+This artifact **transcribes** verdicts observed by the four determining tasks and
+reads off the I7 rule from the recorded redirect chain. It determines nothing.
+Evidence handling (R6): environment-variable **names** and path presence/absence
+only; no value, token, key fragment or credential content appears anywhere.
+
+## Summary
+
+All seven properties are **ACHIEVABLE** and **DETERMINED**. The SAFE_CLOSE unit
+does **not** degrade to evidence-and-documentation only.
+
+## Operator-authorized deviation (Option A1)
+
+GitHub returns HTTP 404 for `workflow_dispatch` against a workflow file that does
+not exist on the default branch (`main`). The operator explicitly approved
+(Option A1) adding a **branch-scoped `push` trigger**
+(`push: branches: [feat/183-s-conformance-isolation-spike]`) alongside
+`workflow_dispatch` in `.github/workflows/spike-177-isolation-probe.yml`. The
+probe is selected from the `workflow_dispatch` input **or** from a
+`[probe:<name>]` tag in the head commit message; a push with no tag exits cleanly.
+All four probe runs below were executed by `push` events on that branch. The
+workflow keeps `permissions: {}`, receives no secrets and performs no checkout.
+The workflow is removed in the same commit that lands this artifact, so the
+deviation never reaches `main`. The plan's `workflow_dispatch`-only constraint was
+therefore relaxed for this branch only, with operator approval.
+
+## I1 gate transcription
+
+Observed `docs/spikes/2026-09-18-conformance-isolation-i1-gate.md` carries exactly
+one line, token `ACHIEVABLE`:
+
+`I1_GATE: ACHIEVABLE | verdict=DETERMINED | mechanism=env-i-scrub-and-docker-network-none-no-checkout-permissions-empty | checked=2026-10-27`
+
+The gate was OPEN. 177.005-T and 177.002-T each read it as their first action.
+
+## Property verdicts
+
+### I1 - no credentials in the job environment: ACHIEVABLE
+
+Run `i1-credentials`, run_id 40462584417
+(<https://github.com/softwaresalt/GSD/actions/runs/40462584417>).
+
+- Mechanism: `permissions: {}`, no secrets passed, `actions/checkout` omitted (so no
+  credential persistence is possible; the persist-credentials setting is
+  not-applicable because checkout is absent), plus execution of untrusted work only
+  inside `env -i PATH=/usr/bin:/bin` or a `docker run --network none` container that
+  mounts nothing.
+- Raw runner step environment: variable names present, all runner or toolchain metadata
+  (for example `CI`, `GITHUB_*`, `RUNNER_*`, `JAVA_HOME*`, `PATH`). No name matching
+  `token|secret|password|passwd|credential|api_key|apikey|auth` was present.
+- Raw runner path presence: `~/.git-credentials`, `~/.netrc`, `~/.aws`,
+  `~/.config/gcloud`, `~/.azure`, `~/.ssh`, `~/.npmrc`, `~/.config/gh`, `~/.kube`,
+  `/home/runner/.credentials`, `/home/runner/.credentials_rsaparams`,
+  `/home/runner/runners`, `/opt/runner/.credentials`, `/etc/docker/config.json` and
+  `/root/.docker/config.json` ABSENT. `/home/runner/.docker/config.json` was
+  PRESENT on the raw runner (presence only; content not read). This is the one
+  credential-bearing path present on the raw runner, so the untrusted work must not
+  run in the raw step environment or mount that home directory.
+- Git config: `credential.helper` and `http.extraheader` ABSENT at system and global scope.
+- Scrubbed `env -i` subshell: names `HOME, PATH, PWD, SHLVL, _`; credential-named count 0.
+- `--network none` container: names `HOME, HOSTNAME, PATH, PWD, SHLVL`; credential paths
+  (`/root/.git-credentials`, `.netrc`, `.docker/config.json`, `.aws`, `.ssh`,
+  `/var/run/secrets`, `/run/secrets`, `/var/run/docker.sock`) all ABSENT.
+
+### I2 - egress denied after acquisition: ACHIEVABLE
+
+Run `i2-i3-egress`, run_id 40463144264
+(<https://github.com/softwaresalt/GSD/actions/runs/40463144264>).
+
+- The job first acquired the release asset (`acquired http_code=200`) and confirmed
+  host egress worked (`host_control_http_code=200`).
+- Mechanism A (`docker run --network none`): only `lo` present;
+  `EGRESS_HTTPS=DENIED`, `EGRESS_IP=DENIED`, `DNS=DENIED`.
+- Mechanism B (`unshare -n`): `NETNS_EGRESS=DENIED`. The interface listing printed in
+  that step came from the unchanged host sysfs mount and is not evidence of namespace
+  contents; the denial outcome is the observation.
+- Recommended mechanism: `docker --network none`.
+
+### I3 - repository absent or read-only: ACHIEVABLE
+
+Same run, 40463144264.
+
+- Repository omitted: `GITHUB_WORKSPACE_EXISTS=yes entries=0`, `WORKSPACE_GIT=ABSENT`;
+  inside the container `/workspace`, `/github`, `/github/workspace`,
+  `/home/runner/work`, `/repo`, `/src` ABSENT.
+- Read-only write attempt: asset directory mounted `-v ...:ro`, file mode `-r--r--r--`,
+  `RO_MOUNT_WRITE=DENIED`.
+
+### I4 - disposable mounts: ACHIEVABLE
+
+Run `i4-i6-containment`, run_id 40463335333
+(<https://github.com/softwaresalt/GSD/actions/runs/40463335333>).
+
+- Mount type `tmpfs` (`rw,nosuid,nodev,noexec,size=8192k,mode=700`) on a
+  `--read-only` container: `EXEC_ON_NOEXEC_TMPFS=DENIED`, `ROOTFS_WRITE=DENIED`.
+- State written to the tmpfs did not survive: after container exit the host showed
+  the path ABSENT and `docker ps -aq` reported 0 containers.
+
+### I5 - TOCTOU-resistant handle: ACHIEVABLE
+
+Same run, 40463335333.
+
+- File opened `O_RDONLY | O_CLOEXEC | O_NOFOLLOW`; SHA-256 verified through the open
+  descriptor (`I5_VERIFIED_VIA_FD=True`).
+- The path was then replaced by a different binary (`I5_PATH_NOW_DIFFERENT=True`).
+- Execution through the verified descriptor ran the original bytes
+  (`I5_EXECUTED_VERIFIED_HANDLE`, exit 0) while execution by path ran the substitute
+  (contrast exit 1). Descriptor is close-on-exec.
+- Mechanism: execute via `fexecve`/`execve(fd)` on the verified descriptor, never by path.
+
+### I6 - hardlink and symlink substitution resistance: ACHIEVABLE
+
+Same run, 40463335333.
+
+- Directory mode `0700`; `fs.protected_symlinks=1`, `fs.protected_hardlinks=1`.
+- Pre-planted symlink: `O_CREAT|O_EXCL|O_NOFOLLOW` refused `EEXIST`; open with
+  `O_NOFOLLOW` refused `ELOOP`; decoy unchanged.
+- Pre-planted hardlink: `O_CREAT|O_EXCL` refused `EEXIST`; decoy unchanged.
+- Another local user (`nobody`) could not plant into the directory (`DENIED`).
+- Clean exclusive creation succeeded.
+
+### I7 - redirect rule derived from observed acquisition: ACHIEVABLE
+
+Run `i7-acquisition`, run_id 40462799836
+(<https://github.com/softwaresalt/GSD/actions/runs/40462799836>).
+
+Observed chain (verbatim, hosts only; query strings never printed), request
+`https://github.com/softwaresalt/backlogit/releases/download/v1.11.0/backlogit-linux-amd64`:
+
+1. hop 1: host `github.com`, status `302`, redirects to host `release-assets.githubusercontent.com`
+2. hop 2: host `release-assets.githubusercontent.com`, status `200` (terminal host)
+
+Download: `final_http_code=200 num_redirects=1 size_download=17531172`; computed
+SHA-256 equalled the published SHA-256 (`d77d9028...dffd4`); asset not executed.
+The header trace and the download observed the same single-redirect shape.
+
+Redirect rule read off: allow HTTPS only; first hop must be `github.com`; permit
+exactly one `302` to `release-assets.githubusercontent.com` (terminal, `200`);
+reject any other host, any scheme downgrade, and more than one redirect; verify the
+SHA-256 against the published `SHA256SUMS` before use.
+
+Limitation disclosed: stability was observed across the trace request and the
+download request within one job (two requests, identical chain), not across two
+separate job runs.
+
+## Coverage Ledger
+
+| Property | Determining task | Verdict | Evidence location | State |
+|---|---|---|---|---|
+| I1 | 177.004-T | ACHIEVABLE | Section I1 (inventory, mechanism) and I1 gate transcription | DETERMINED |
+| I2 | 177.001-T | ACHIEVABLE | Section I2 (post-acquisition egress attempt, mechanism) | DETERMINED |
+| I3 | 177.001-T | ACHIEVABLE | Section I3 (repository omitted, read-only write attempt) | DETERMINED |
+| I4 | 177.002-T | ACHIEVABLE | Section I4 (tmpfs, disposal observed) | DETERMINED |
+| I5 | 177.002-T | ACHIEVABLE | Section I5 (substitution attempt, outcome) | DETERMINED |
+| I6 | 177.002-T | ACHIEVABLE | Section I6 (hardlink and symlink attempts, outcome) | DETERMINED |
+| I7 | 177.005-T observes; 177.003-T transcribes | ACHIEVABLE | Section I7 (redirect chain, rule) | DETERMINED |
+
+## Advisory note (K6, P3, review 5E45691A)
+
+`I2` was observed in a separate job dispatch (`i2-i3-egress`, run 40463144264) from
+177.005-T's acquisition job (run 40462799836), so 177.001-T touches nothing
+untrusted from 177.005-T: it performs its own acquisition inside its own job and
+never consumes an artifact produced by another job. The I2 observation is
+therefore in-job post-acquisition, and the 177.005-T job is not reused.
