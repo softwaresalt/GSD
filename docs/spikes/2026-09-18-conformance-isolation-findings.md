@@ -167,3 +167,14 @@ separate job runs.
 untrusted from 177.005-T: it performs its own acquisition inside its own job and
 never consumes an artifact produced by another job. The I2 observation is
 therefore in-job post-acquisition, and the 177.005-T job is not reused.
+
+## Cleanup Evidence
+
+CLEANUP_WORKFLOW_PATH: .github/workflows/spike-177-isolation-probe.yml
+CLEANUP_CREATED_COMMIT: 7a9298d8776115d245aff847337e5d10491c02ba
+CLEANUP_DISPATCH: i1-credentials | run_id=40462584417 | url=https://github.com/softwaresalt/GSD/actions/runs/40462584417
+CLEANUP_DISPATCH: i7-acquisition | run_id=40462799836 | url=https://github.com/softwaresalt/GSD/actions/runs/40462799836
+CLEANUP_DISPATCH: i2-i3-egress | run_id=40463144264 | url=https://github.com/softwaresalt/GSD/actions/runs/40463144264
+CLEANUP_DISPATCH: i4-i6-containment | run_id=40463335333 | url=https://github.com/softwaresalt/GSD/actions/runs/40463335333
+CLEANUP_REMOVED_COMMIT: 69468593b24eed605fbb100224310907b06eec3b
+CLEANUP_TIP_OBSERVATION: WORKFLOW_ABSENT | observed_tip=69468593b24eed605fbb100224310907b06eec3b | path_clean_at_observation=yes | observed_at=2026-10-27
