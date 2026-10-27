@@ -138,7 +138,12 @@ Same run, 40463335333.
 
 ### I6 - hardlink and symlink substitution resistance: ACHIEVABLE
 
-Same run, 40463335333.
+Same run, 40463335333. Execution context: the I5 and I6 Python probes ran on the runner
+host (as the unprivileged runner user, after the `--network none` container of I4
+exited), not inside that container. They exercise kernel filesystem semantics
+(`O_EXCL`, `O_NOFOLLOW`, `execve(fd)`), but their outcome inside the credential-free,
+network-denied sandbox was not separately observed; re-running them there is deferred
+follow-up `E03C7881`.
 
 - Directory mode `0700`; `fs.protected_symlinks=1`, `fs.protected_hardlinks=1`.
 - Pre-planted symlink: `O_CREAT|O_EXCL|O_NOFOLLOW` refused `EEXIST`; open with
