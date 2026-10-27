@@ -32,8 +32,8 @@ SHIP-12 hosted-review pattern learning: proactive detection before PR and bounde
 
 - Local review before PR: report-only Adversarial Review agent, code-review on the anchor route (`gpt-6.1-sol`) three times, Template Integrity Reviewer, Correctness Reviewer. Fixed 3 P1 and 6 P2 findings; readiness `READY_WITH_FOLLOWUPS` with zero unresolved P0/P1.
 - Pattern retrieval: `PATTERN_RETRIEVAL_OK 1 classes`.
-- Copilot (PR #21): 19 thread comments in rounds 1-3 (8, 9, 2), every one fixed with a commit SHA (`68818d0`, `1ee428e`, `2fe6642`, `a4b2df7`) or deferred with a stash ID, and every thread resolved via GraphQL; round 4 on the final head `a4b2df7` raised no findings. `gsd gate copilot-review 21 --repo softwaresalt/GSD --enforcement required` returned `PASS` (0 unresolved, 20 resolved) before the merge.
-- Compound promotion (pr-lifecycle Step 6b, applied for the first time to its own PR): RC-9, RC-10 and RC-3 met the recurrence signal and were appended to `docs/compound/2026-09-07-copilot-review-finding-pattern-taxonomy.md` with the five metrics (recurrence rate 56%, hosted-review escapes 16, class coverage 12 of 12, time-to-disposition non-negative).
+- Copilot (PR #21): 20 raw threads across four finding-bearing reviews (8, 6, 4, 2) followed by a clean fifth review on the final head `a4b2df7`; deduplicating installed/template pairs gives 17 distinct findings. Every thread was fixed with a commit SHA (`68818d0`, `2fe6642`, `a4b2df7`; `1ee428e` fixed the equivalent local anchor finding) or deferred with a stash ID, and every thread was resolved via GraphQL. `gsd gate copilot-review 21 --repo softwaresalt/GSD --enforcement required` returned `PASS` (0 unresolved, 20 resolved) before the merge.
+- Compound promotion (pr-lifecycle Step 6b, applied for the first time to its own PR): RC-9, RC-10 and RC-3 met the recurrence signal and were appended to `docs/compound/2026-09-07-copilot-review-finding-pattern-taxonomy.md` with the five metrics (recurrence rate 20/17 = 1.18; 5 of 16 hosted-first findings map to a listed proactive check; class coverage 12 of 12; time-to-disposition pending Stage triage of the deferred entries).
 
 ## Source artifact cleanup
 
@@ -44,7 +44,7 @@ SHIP-12 hosted-review pattern learning: proactive detection before PR and bounde
 ## Decisions
 
 - Stage-handback strength (162.011-T, plan hardening RA-2) was implemented exactly as the task specification states: `READY_WITH_FOLLOWUPS` plus a named blocker routed to Stage, not a hard halt, except a gap that contradicts a machine-readable gate field, which is `BLOCKED`. Plan hardening RA-2 and task 162.011-T require operator confirmation of that strength before execution. Ship did not obtain it: the operator was AFK under `DARK_MODE_ACTIVE`, and Ship proceeded on the specified strength. That is a deviation from the checkpoint, so this record is `READY_WITH_CONDITIONS` with condition `RA-2` unsatisfied and closure is not declared complete until the operator ratifies (or amends) the strength and the condition is flipped to `satisfied: true` with a dated citation of that disposition.
-- Review-fix cycle limit: Copilot rounds 1-3 used the three allowed review-comment fix cycles; round 4 was clean, so no finding was left unaddressed.
+- Review-fix cycle limit: four fix pushes followed Copilot or local review activity on PR #21 (`68818d0`, `1ee428e`, `2fe6642`, `a4b2df7`). `1ee428e` answered a local anchor finding rather than a Copilot comment, so three pushes were Copilot-driven; but counting it, the push total exceeds the three-cycle limit and no operator extension was recorded. The overrun is disclosed here rather than recorded as compliance. The fifth Copilot review was clean, so no finding was left unaddressed.
 
 ## Follow-ups
 
@@ -66,4 +66,4 @@ All left active for Stage triage; owner Stage.
 
 READY_WITH_CONDITIONS (condition RA-2 unmet; see Decisions). This shipment changes harness templates, installed skills and agents, an instruction file, a Go contract test and the harness manifest; it has no runtime service surfaces, so `runtime-verification` was not applicable.
 Monitoring: `go test ./...` runs `review_pattern_learning_contract_test.go` and `verify_test.go`; `gsd verify-workspace --workspace .` verifies manifest checksums. Rollback: revert merge commit `3cd9a81`.
-Owner: Ship/operator. Validation window: the next Ship shipment that opens a PR. Follow-ups: see above.
+Owner: Ship/operator. Validation window: the next full CI run on `main` after this merge AND the next PR whose diff triggers the Evidence Consistency Reviewer (both must occur; opening any PR alone does not close the window). Follow-ups: see above.

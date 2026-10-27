@@ -27,7 +27,7 @@ status: complete
 * Local rounds: Adversarial Review agent (single-reviewer, no shell), code-review on the anchor route (gpt-6.1-sol)
   x3, Template Integrity Reviewer, Correctness Reviewer. Fixed 3 P1 + 6 P2 (persona git access, head_sha_parity fixed
   point, Stage-handback vs merge gate, clean-round scoping, delta-check timing, test hardening).
-* Copilot PR 21 rounds 1-3: 19 threads (8, 9, 2), all dispositioned; round 4 on `a4b2df7` raised zero findings.
+* Copilot PR 21: 20 raw threads across four finding-bearing reviews (8, 6, 4, 2; 17 distinct), all dispositioned; the fifth review on `a4b2df7` raised zero findings.
   Fix commits: `68818d0`, `1ee428e`, `2fe6642`, `a4b2df7`. Deferred (P-021 C2): `67FC2F7C`, `77052F07`,
   `AFB84344`, `C8C7198D`, `9D61A77E`, `D9A877B6`.
 * Merged as `3cd9a8109a1f295b539b29ae7e5ad97153680a66` (merge commit, two parents).

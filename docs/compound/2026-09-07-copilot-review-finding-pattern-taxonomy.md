@@ -603,9 +603,10 @@ compounding mechanism, and it is measurable with the metrics above.
 
 ## 170-S addendum — first application of the loop to its own PR (PR #21)
 
-Applied by Ship at closure (pr-lifecycle Step 3c inventory, Step 6b promotion). Copilot raised 19 thread
-comments across rounds 1-3 (8, 9, 2; round 4 on `a4b2df7` raised none) after local multi-persona and anchor
-review had already fixed 3 P1 and 6 P2. Promotion signal met by recurrence (>=2) for three classes:
+Applied by Ship at closure (pr-lifecycle Step 3c inventory, Step 6b promotion). Raw Copilot threads: 20 across four
+finding-bearing reviews (8, 6, 4, 2 threads), followed by a clean fifth review on `a4b2df7`; deduplicating the
+installed/template pairs gives 17 distinct findings. Local multi-persona and anchor review had already fixed
+3 P1 and 6 P2 before the PR. Promotion signal met by recurrence (>=2) for three classes:
 
 * **RC-9 (current-HEAD drift) x3** — the new `head_sha_parity` check was reworded three times: a parent-SHA
   exception contradicted the PR-body current-HEAD rule; pre-PR versus post-push timing was undefined; the pre-push
@@ -618,14 +619,14 @@ review had already fixed 3 P1 and 6 P2. Promotion signal met by recurrence (>=2)
   `databaseId` (the identifier section 1.6.1 consumes), and the pre-commit docs-route review could not see
   unstaged changes via `git write-tree`. Lesson: enumerate the consumer's required inputs before writing the producer.
 
-Metrics (workflow evidence, recorded once at closure):
+Metrics (workflow evidence, recorded once at closure; definitions as in the metrics table above):
 
 | Metric | Value |
 |---|---|
-| Recurrence rate | 9 of 16 distinct Copilot findings fell in a recurring class (56%) |
-| First-detected phase | local review: 9 findings; hosted review: 16 distinct findings |
-| Escaped-to-hosted-review count | 16 (a listed proactive check would have caught 6: RC-10 path variables, RC-3 `databaseId`, RC-9 SHA contract) |
-| Time-to-disposition | all non-negative; every thread dispositioned within one fix cycle (minutes) |
+| Recurrence rate | manifestations / distinct findings = 20 / 17 = **1.18** (PR #436 baseline 2.33) |
+| First-detected phase | 16 of 17 distinct findings first detected at hosted review; 1 (the pre-commit docs-route snapshot that cannot see unstaged changes) was first detected at local review by the anchor reviewer |
+| Escaped-to-hosted-review count | 5 of the 16 hosted-first findings map to a listed proactive check: RC-10 x3 (`DOCS_COMPOUND` templating, configured path variables, `docs.root` destination) and RC-3 x2 (pagination cursor, `databaseId`); the RC-9 findings were design contradictions in the new check text, not mechanical misses |
+| Time-to-disposition | pending: the five Copilot-origin deferred entries and `67FC2F7C` are active for Stage triage and have no dated operator/Stage disposition yet; record the durations (must be >= 0) when Stage dispositions them |
 | Class coverage | 12 of 12 classes have an active proactive check wired into the review skill or the persona |
 
 Deferred as P-021 entries rather than expanded: `67FC2F7C`, `77052F07`, `AFB84344`, `C8C7198D`, `9D61A77E`,
