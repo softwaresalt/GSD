@@ -309,6 +309,28 @@ func TestReviewSkillRoutingUniversalAndAgnostic(t *testing.T) {
 	}
 }
 
+// A15: installation coverage (Copilot review round 1). The install workflow lists
+// the audit instruction as universal, and Ship carries a direct-audit fallback
+// for installs without the review layer (no persona).
+func TestAuditInstallCoverage(t *testing.T) {
+	const installer = ".github/skills/install-harness/SKILL.md"
+	step := rplRequireSection(t, installer, "Step 2.2: Instruction Layer")
+	rplRequireTokens(t, installer, step, "shipment-documentation-audit.instructions.md", "Universal (install as-is)",
+		"regardless of preset")
+	for _, rel := range shipAgentPair.both() {
+		sec := rplRequireSection(t, rel, "Pre-Readiness Documentation Consistency Audit")
+		rplRequireTokens(t, rel, sec, "persona is not installed", "starter", "Ship applies the instruction directly")
+	}
+	repo := harnessArchitectRepoRoot(t)
+	manifest, err := os.ReadFile(filepath.Join(repo, ".gsd", "harness-manifest.yaml"))
+	if err != nil {
+		t.Fatalf("A15: read manifest: %v", err)
+	}
+	if !strings.Contains(string(manifest), `path: ".github/instructions/shipment-documentation-audit.instructions.md"`) {
+		t.Errorf("A15: manifest lacks the audit instruction entry")
+	}
+}
+
 // A12: the compound taxonomy is consolidated in place (no competing entry) and
 // points at the normative instruction.
 func TestCompoundTaxonomyConsolidated(t *testing.T) {
