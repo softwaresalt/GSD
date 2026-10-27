@@ -6,7 +6,7 @@ date: 2026-10-27
 shipment: "183-S"
 feature: "177-F"
 audit_outcome: "AUDIT_FINDINGS_RESOLVED"
-last_code_affecting_head: "b5a713a9985e74084b6d658f5aa2fe7a7a57688d"
+last_code_affecting_head: "d086881ca689bf39ac03d06a48acbc200d5d96a9"
 ---
 
 # Documentation Audit Record: `183-S` (`177-F`)
@@ -16,8 +16,7 @@ the PR body (`## Local Review Readiness`), per the instruction's anti-self-refer
 
 * **Outcome**: `AUDIT_FINDINGS_RESOLVED`. The categories are defined only in
   `.github/instructions/shipment-documentation-audit.instructions.md` and are not restated here.
-* **Observed revision**: `last_code_affecting_head` in the frontmatter, the commit that landed the review-fix edits
-  to the findings artifact.
+* **Observed revision**: `last_code_affecting_head` in the frontmatter, the final feature head (the last commit that changed the findings artifact before merge). The record originally named `b5a713a`, which predated the Copilot round 1-3 corrections (`2bf6587`, `64f923b`, `d086881`: `env -i` scope, I5/I7 scope, I5/I6 host-execution and acquisition-boundary disclosures); the closure PR re-names it to the corrected revision and the bounded delta re-audit of those corrections is recorded here. The closure PR additionally corrects the `protected_symlinks`/`protected_hardlinks` scope wording (Copilot review `5663519730`), covered by the closure's own delta re-audit.
 * **Surfaces audited**: `docs/spikes/2026-09-18-conformance-isolation-findings.md`,
   `docs/spikes/2026-09-18-conformance-isolation-i1-gate.md`, the shipment and task backlog records, and this record.
   The probe workflow existed only between commits `7a9298d` (creation) and `6946859` (removal), so the branch tree

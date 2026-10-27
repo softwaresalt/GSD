@@ -159,8 +159,11 @@ follow-up `E03C7881`.
   `O_NOFOLLOW` refused `ELOOP`; decoy unchanged.
 - Pre-planted hardlink: `O_CREAT|O_EXCL` refused `EEXIST`; decoy unchanged.
 - Another local user (`nobody`) could not plant into the directory (`DENIED`). The
-  `protected_*` sysctls apply to sticky world-writable directories; in this 0700
-  directory the real controls are the mode and `O_EXCL|O_NOFOLLOW`.
+  `protected_symlinks` applies to sticky world-writable directories, while
+  `protected_hardlinks` is enforced by file ownership and access checks and also
+  applies in ordinary directories; in this 0700 directory the symlink sysctl is not
+  the operative control (the mode and `O_EXCL|O_NOFOLLOW` are), and the hardlink
+  sysctl remains a defense in depth.
 - Clean exclusive creation succeeded.
 
 ### I7 - redirect rule derived from observed acquisition: ACHIEVABLE
