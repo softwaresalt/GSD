@@ -701,3 +701,26 @@ behaviour in templates and keeping this entry as repository memory.
 This taxonomy is the single compound entry for the audit. Creating a competing entry with a different category
 count would itself be an instance of audit categories 2 (status consistency) and 9 (schema consistency with
 neighbours); extend this entry in place instead.
+
+### Review-pattern checkpoint for PR #23 (172-S, Step 6b)
+
+Raw Copilot threads: 5 across four finding-bearing reviews (2, 1, 1, 1), followed by a fifth review with no open issues
+on the final head; every thread was distinct. Local multi-persona and anchor review had already fixed 1 P1 and 5 P2
+findings before the PR. Promotion signal met by recurrence (>=2) for one class:
+
+* **RC-3 (unsatisfied producer contract) x4** — the new instruction was required by Ship and closure but absent from
+  the installer's instruction list; the Ship step required a persona that a `starter` install does not provide; the
+  closure gate accepted a pre-readiness verdict that could not cover evidence created later; the first fix for that
+  still restricted revalidation to closure. Lesson: before writing a consumer that requires an artifact, enumerate
+  every producer path (installer layers, presets, later phases) and confirm each supplies it; state the delta rule
+  once in the normative instruction rather than per surface.
+* RC-6 (contract misreading) x1 — the audit step was first placed inside the per-task loop; a once-per-shipment step is
+  a sibling of the loop, not a subsection of it.
+
+| Metric | Value |
+|---|---|
+| Recurrence rate | manifestations / distinct findings = 5 / 5 = **1.00** |
+| First-detected phase | 5 of 5 distinct hosted-review findings first detected at hosted review; the 6 local findings were fixed before the PR |
+| Escaped-to-hosted-review count | 4 of the 5 map to a listed proactive check (RC-3 enumerate the consumer's required inputs); the RC-6 finding does not |
+| Time-to-disposition | each thread was dispositioned in the same session within minutes of the review (>= 0) |
+| Class coverage | 12 of 12 classes have an active proactive check; no new class |
