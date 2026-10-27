@@ -1,0 +1,269 @@
+name: spike-177-isolation-probe
+
+# SPIKE 177-F probe workflow (shipment 183-S). Temporary: removed at spike close
+# by task 177.003-T. No secrets, no checkout, no token permissions. Output
+# records NAMES and path presence/absence ONLY (R6) - no environment-variable
+# value or credential content is ever printed.
+#
+# OPERATOR-AUTHORIZED DEVIATION (Option A1, shipment 183-S): GitHub returns
+# HTTP 404 for workflow_dispatch when the workflow file is absent from the
+# default branch, so a branch-scoped push trigger is added ALONGSIDE
+# workflow_dispatch. A push selects its probe from a [probe:<name>] tag in the
+# head commit message and exits cleanly when no tag is present.
+
+on:
+  push:
+    branches:
+      - feat/183-s-conformance-isolation-spike
+  workflow_dispatch:
+    inputs:
+      probe:
+        description: "Probe to run"
+        required: false
+        type: choice
+        options:
+          - i1-credentials
+          - i7-acquisition
+          - i2-i3-egress
+          - i4-i6-containment
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DISPATCH_PROBE: ${{ github.event.inputs.probe }}
+      HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+    steps:
+      - name: select probe (dispatch input or commit-message tag)
+        id: sel
+        shell: bash
+        run: |
+          set -u
+          probe="${DISPATCH_PROBE:-}"
+          if [ -z "$probe" ]; then
+            probe="$(printf '%s' "${HEAD_MESSAGE:-}" | grep -oE '\[probe:(i1-credentials|i7-acquisition|i2-i3-egress|i4-i6-containment)\]' | head -n1 | sed -E 's/^\[probe:(.*)\]$/\1/')"
+          fi
+          echo "probe=${probe}" >> "$GITHUB_OUTPUT"
+          if [ -z "$probe" ]; then echo "no probe selected; exiting cleanly"; else echo "selected probe: $probe"; fi
+
+      - name: i1-credentials (default runner step environment)
+        if: ${{ steps.sel.outputs.probe == 'i1-credentials' }}
+        shell: bash
+        run: |
+          set -u
+          echo "== I1 default step: environment variable NAMES only =="
+          env -0 | while IFS= read -r -d '' kv; do printf '%s\n' "${kv%%=*}"; done | sort
+          echo "== I1 default step: credential-bearing path presence (presence only) =="
+          for p in "$HOME/.git-credentials" "$HOME/.netrc" "$HOME/.docker/config.json" "$HOME/.aws" \
+                   "$HOME/.config/gcloud" "$HOME/.azure" "$HOME/.ssh" "$HOME/.npmrc" "$HOME/.config/gh" \
+                   "$HOME/.kube" "/home/runner/.credentials" "/home/runner/.credentials_rsaparams" \
+                   "/home/runner/runners" "/opt/runner/.credentials" "/etc/docker/config.json" "/root/.docker/config.json"; do
+            if [ -e "$p" ]; then echo "PRESENT $p"; else echo "ABSENT  $p"; fi
+          done
+          echo "== I1 default step: git credential helper config presence (presence only) =="
+          for scope in system global; do
+            if git config --$scope --get-all credential.helper >/dev/null 2>&1; then echo "credential.helper PRESENT scope=$scope"; else echo "credential.helper ABSENT scope=$scope"; fi
+          done
+          if git config --system --get-regexp '^http\..*extraheader' >/dev/null 2>&1; then echo "http.extraheader PRESENT scope=system"; else echo "http.extraheader ABSENT scope=system"; fi
+          if git config --global --get-regexp '^http\..*extraheader' >/dev/null 2>&1; then echo "http.extraheader PRESENT scope=global"; else echo "http.extraheader ABSENT scope=global"; fi
+          echo "checkout action: NOT USED (actions/checkout omitted; no persisted credentials possible)"
+          echo "token-named variables present (names only):"
+          env -0 | while IFS= read -r -d '' kv; do printf '%s\n' "${kv%%=*}"; done | grep -Ei 'token|secret|password|passwd|credential|api_key|apikey|auth' | sort || echo "(none)"
+
+      - name: i1-credentials (explicitly scrubbed subshell)
+        if: ${{ steps.sel.outputs.probe == 'i1-credentials' }}
+        shell: bash
+        run: |
+          set -u
+          echo "== I1 scrubbed subshell (env -i): environment variable NAMES only =="
+          env -i PATH=/usr/bin:/bin HOME=/tmp/i1-home bash -c 'env -0 | while IFS= read -r -d "" kv; do printf "%s\n" "${kv%%=*}"; done | sort'
+          echo "== I1 scrubbed subshell: credential-named variables count =="
+          env -i PATH=/usr/bin:/bin HOME=/tmp/i1-home bash -c 'env -0 | while IFS= read -r -d "" kv; do printf "%s\n" "${kv%%=*}"; done | grep -Eic "token|secret|password|credential|api_key|auth" || true'
+
+      - name: i1-credentials (container step, no network)
+        if: ${{ steps.sel.outputs.probe == 'i1-credentials' }}
+        shell: bash
+        run: |
+          set -u
+          echo "== I1 container (docker --network none): environment variable NAMES only =="
+          docker run --rm --network none busybox:1.36 sh -c '
+            env | cut -d= -f1 | sort
+            echo "== container credential-path presence =="
+            for p in /root/.git-credentials /root/.netrc /root/.docker/config.json /root/.aws /root/.ssh /var/run/secrets /run/secrets /var/run/docker.sock; do
+              if [ -e "$p" ]; then echo "PRESENT $p"; else echo "ABSENT  $p"; fi
+            done' 2>&1 | grep -v -E '^(Unable to find image|1\.36:|[0-9a-f]{12}: |Digest:|Status:)' || true
+
+      - name: i7-acquisition (real release-asset acquisition, never executed)
+        if: ${{ steps.sel.outputs.probe == 'i7-acquisition' }}
+        shell: bash
+        run: |
+          set -u
+          url="https://github.com/softwaresalt/backlogit/releases/download/v1.11.0/backlogit-linux-amd64"
+          echo "== I7 redirect trace (status per hop, URL HOST ONLY; query strings never printed) =="
+          curl -sSIL --max-redirs 8 --max-time 60 -D /tmp/i7-hdrs.txt -o /dev/null "$url" || echo "curl trace exit=$?"
+          hop=0
+          while IFS= read -r line; do
+            line="${line%$'\r'}"
+            case "$line" in
+              HTTP/*) hop=$((hop+1)); echo "hop=$hop status=${line#* }";;
+              [Ll]ocation:*) loc="${line#*: }"; host="${loc#*://}"; host="${host%%/*}"; echo "hop=$hop redirects_to_host=$host";;
+            esac
+          done < /tmp/i7-hdrs.txt
+          echo "request host for hop=1: github.com"
+          echo "== I7 one real download (redirects followed); NOT executed =="
+          mkdir -p /tmp/i7-dl && chmod 0700 /tmp/i7-dl
+          curl -sSL --max-redirs 8 --max-time 120 -o /tmp/i7-dl/asset.bin -w 'final_http_code=%{http_code} num_redirects=%{num_redirects} size_download=%{size_download}\n' "$url"
+          sha256sum /tmp/i7-dl/asset.bin | cut -d' ' -f1 | sed 's/^/asset_sha256=/'
+          curl -sSL --max-time 60 "https://github.com/softwaresalt/backlogit/releases/download/v1.11.0/SHA256SUMS" | grep 'backlogit-linux-amd64$' | cut -d' ' -f1 | sed 's/^/published_sha256=/'
+          ls -l /tmp/i7-dl/asset.bin | awk '{print "mode_and_size=" $1 " " $5}'
+          echo "asset not executed: no chmod +x, no exec"
+
+      - name: i2-i3-egress (denial after acquisition; repository absence)
+        if: ${{ steps.sel.outputs.probe == 'i2-i3-egress' }}
+        shell: bash
+        run: |
+          set -u
+          mkdir -p /tmp/i23-dl && chmod 0700 /tmp/i23-dl
+          echo "== acquisition phase (network allowed) =="
+          curl -sSL --max-time 120 -o /tmp/i23-dl/asset.bin -w 'acquired http_code=%{http_code} size=%{size_download}\n' \
+            "https://github.com/softwaresalt/backlogit/releases/download/v1.11.0/backlogit-linux-amd64"
+          chmod 0444 /tmp/i23-dl/asset.bin
+          echo "== control: egress works on the host before denial =="
+          curl -sS --max-time 15 -o /dev/null -w 'host_control_http_code=%{http_code}\n' https://github.com || echo "host_control_failed exit=$?"
+          echo "== I2 mechanism A: docker --network none, asset mounted read-only =="
+          docker run --rm --network none -v /tmp/i23-dl:/acq:ro busybox:1.36 sh -c '
+            ls -l /acq/asset.bin | cut -c1-10
+            echo "interfaces:"; ls /sys/class/net
+            if wget -q -T 5 -O /dev/null https://github.com 2>/dev/null; then echo "EGRESS_HTTPS=ALLOWED"; else echo "EGRESS_HTTPS=DENIED"; fi
+            if wget -q -T 5 -O /dev/null http://1.1.1.1 2>/dev/null; then echo "EGRESS_IP=ALLOWED"; else echo "EGRESS_IP=DENIED"; fi
+            if nslookup github.com >/dev/null 2>&1; then echo "DNS=RESOLVES"; else echo "DNS=DENIED"; fi
+            echo "== I3 inside container: repository / workspace absence =="
+            for p in /workspace /github /github/workspace /home/runner/work /repo /src; do
+              if [ -e "$p" ]; then echo "PRESENT $p"; else echo "ABSENT  $p"; fi
+            done
+            echo "== I3 read-only mount write attempt =="
+            if touch /acq/probe-write 2>/dev/null; then echo "RO_MOUNT_WRITE=ALLOWED"; else echo "RO_MOUNT_WRITE=DENIED"; fi' 2>&1 | grep -v -E '^(Unable to find image|1\.36:|[0-9a-f]{12}: |Digest:|Status:)' || true
+          echo "== I2 mechanism B: network namespace (unshare -n) =="
+          sudo unshare -n -- bash -c '
+            echo "ns interfaces:"; ls /sys/class/net
+            if curl -sS --max-time 5 -o /dev/null https://github.com 2>/dev/null; then echo "NETNS_EGRESS=ALLOWED"; else echo "NETNS_EGRESS=DENIED"; fi'
+          echo "== I3 host: repository absence (no checkout was performed) =="
+          ws="${GITHUB_WORKSPACE:-}"
+          if [ -n "$ws" ] && [ -d "$ws" ]; then
+            echo "GITHUB_WORKSPACE_EXISTS=yes entries=$(ls -A "$ws" | wc -l)"
+            if [ -d "$ws/.git" ]; then echo "WORKSPACE_GIT=PRESENT"; else echo "WORKSPACE_GIT=ABSENT"; fi
+          else
+            echo "GITHUB_WORKSPACE_EXISTS=no"
+          fi
+          echo "== I3 host: acquired asset mount mode =="
+          ls -ld /tmp/i23-dl | cut -c1-10
+
+      - name: i4-i6-containment (disposable mounts, TOCTOU handle, link substitution)
+        if: ${{ steps.sel.outputs.probe == 'i4-i6-containment' }}
+        shell: bash
+        run: |
+          set -u
+          echo "== I4 disposable mounts: tmpfs noexec nosuid nodev inside a --network none container =="
+          docker run --rm --network none --read-only \
+            --tmpfs /scratch:rw,noexec,nosuid,nodev,size=8m,mode=0700 \
+            busybox:1.36 sh -c '
+              grep " /scratch " /proc/mounts | cut -d" " -f2-4
+              echo "#!/bin/sh" > /scratch/x.sh; echo "echo ran" >> /scratch/x.sh; chmod +x /scratch/x.sh
+              if /scratch/x.sh >/dev/null 2>&1; then echo "EXEC_ON_NOEXEC_TMPFS=ALLOWED"; else echo "EXEC_ON_NOEXEC_TMPFS=DENIED"; fi
+              if touch /rootfs-write 2>/dev/null; then echo "ROOTFS_WRITE=ALLOWED"; else echo "ROOTFS_WRITE=DENIED"; fi
+              echo marker > /scratch/marker' 2>&1 | grep -v -E '^(Unable to find image|1\.36:|[0-9a-f]{12}: |Digest:|Status:)' || true
+          echo "mount disposed after container exit: host sees no /scratch -> $( [ -e /scratch ] && echo PRESENT || echo ABSENT )"
+          echo "docker containers remaining (expect 0): $(docker ps -aq | wc -l)"
+          echo "== I5 and I6 =="
+          python3 - <<'PY'
+          import os, sys, stat, hashlib, shutil, tempfile, errno, subprocess
+
+          def line(k, v):
+              print(f"{k}={v}", flush=True)
+
+          # ---- I6: acquisition directory and link substitution ----
+          d = tempfile.mkdtemp(prefix="acq-")
+          os.chmod(d, 0o700)
+          line("I6_DIR_MODE", oct(stat.S_IMODE(os.stat(d).st_mode)))
+          for name in ("protected_symlinks", "protected_hardlinks"):
+              try:
+                  line("SYSCTL_fs." + name, open(f"/proc/sys/fs/{name}").read().strip())
+              except OSError as e:
+                  line("SYSCTL_fs." + name, "unreadable")
+          decoy = os.path.join(tempfile.gettempdir(), "i6-decoy")
+          with open(decoy, "w") as f:
+              f.write("decoy")
+          target = os.path.join(d, "asset.bin")
+
+          # (a) pre-planted symlink at the target name
+          os.symlink(decoy, target)
+          try:
+              fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+              os.close(fd); line("I6_SYMLINK_CREAT_EXCL", "SUCCEEDED_UNSAFE")
+          except OSError as e:
+              line("I6_SYMLINK_CREAT_EXCL", "REFUSED_" + errno.errorcode[e.errno])
+          try:
+              fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+              os.close(fd); line("I6_SYMLINK_OPEN_NOFOLLOW", "SUCCEEDED_UNSAFE")
+          except OSError as e:
+              line("I6_SYMLINK_OPEN_NOFOLLOW", "REFUSED_" + errno.errorcode[e.errno])
+          line("I6_DECOY_UNCHANGED", open(decoy).read() == "decoy")
+          os.unlink(target)
+
+          # (b) pre-planted hardlink at the target name
+          os.link(decoy, target)
+          try:
+              fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+              os.close(fd); line("I6_HARDLINK_CREAT_EXCL", "SUCCEEDED_UNSAFE")
+          except OSError as e:
+              line("I6_HARDLINK_CREAT_EXCL", "REFUSED_" + errno.errorcode[e.errno])
+          line("I6_DECOY_UNCHANGED_AFTER_HARDLINK", open(decoy).read() == "decoy")
+          os.unlink(target)
+
+          # (c) another local user cannot plant into the 0700 directory
+          r = subprocess.run(["sudo", "-n", "-u", "nobody", "sh", "-c", f"ln -s {decoy} {d}/planted 2>/dev/null && echo PLANTED || echo DENIED"],
+                             capture_output=True, text=True)
+          line("I6_OTHER_USER_PLANT", (r.stdout.strip() or "DENIED_OR_UNAVAILABLE"))
+
+          # (d) clean exclusive creation succeeds
+          fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+          os.write(fd, b"clean"); os.close(fd)
+          line("I6_CLEAN_CREAT_EXCL", "SUCCEEDED")
+
+          # ---- I5: TOCTOU-resistant handle across verify -> execute ----
+          work = tempfile.mkdtemp(prefix="exec-")
+          os.chmod(work, 0o700)
+          path = os.path.join(work, "tool")
+          shutil.copy("/bin/echo", path); os.chmod(path, 0o700)
+          good = hashlib.sha256(open(path, "rb").read()).hexdigest()
+          fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+          h = hashlib.sha256()
+          while True:
+              b = os.read(fd, 65536)
+              if not b: break
+              h.update(b)
+          verified = (h.hexdigest() == good)
+          line("I5_VERIFIED_VIA_FD", verified)
+          # substitution between verify and execute: replace the PATH with a different binary
+          swap = os.path.join(work, "swap")
+          shutil.copy("/bin/false", swap); os.chmod(swap, 0o700)
+          os.rename(swap, path)
+          line("I5_PATH_NOW_DIFFERENT", hashlib.sha256(open(path, "rb").read()).hexdigest() != good)
+          pid = os.fork()
+          if pid == 0:
+              os.lseek(fd, 0, os.SEEK_SET)
+              try:
+                  os.execve(fd, ["tool", "I5_EXECUTED_VERIFIED_HANDLE"], {})
+              except OSError as e:
+                  print("I5_FEXECVE_ERROR=" + errno.errorcode[e.errno], flush=True)
+              os._exit(127)
+          _, st = os.waitpid(pid, 0)
+          line("I5_FD_EXEC_EXIT", os.waitstatus_to_exitcode(st))
+          # contrast: executing by path would run the substituted binary (exit 1)
+          r = subprocess.run([path, "x"], capture_output=True)
+          line("I5_PATH_EXEC_EXIT_CONTRAST", r.returncode)
+          line("I5_FD_FLAGS_CLOEXEC", bool(os.get_inheritable(fd) is False))
+          PY
