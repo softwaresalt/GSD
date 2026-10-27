@@ -34,6 +34,14 @@ Precursor spike on the `gsd` operation transport: MCP/sidecar feasibility, tool 
 - Approval reference: the operator's dark-factory invocation for this session (`DARK_MODE_ACTIVE`, scope `182-S`, `183-S`, `167-S`) explicitly pre-authorized the full post-merge closure sequence, naming `shipment-reconcile` pre-mode, `gsd shipment cascade-close`, linked-deliberation disposition and post-mode. It waives no gate; the classify-only run, the pre-mode report and the engine-semantics gate all ran first.
 - `ActionResult`: exit 0, `postcondition_verdict: pass`, every member snapshot unmutated apart from the expected archive move, shipment `archived_status: shipped`.
 
+## Engine verification evidence gap
+
+The evidence record's `engine_verdict: VERIFIED` is assigned by `gsd shipment cascade-close` itself; the record carries the executable path and the engine simulation, but no binary SHA-256, no probe surface, no version and no engine commit, so the engine's identity cannot be verified from the committed evidence. That gap is the command's, not this shipment's, and is already captured as deferred entry `AE9B9055` (reused, not duplicated; Stage owns it). This closure certifies the tool-reported postcondition (`pass`) and the unmutated member snapshots, not an independent engine probe. The destructive close is not re-run and the generated verdict is not hand-edited to reconstruct the missing proof. `closure_status: READY` is retained on the same footing as the prior cascade closures; the operator may dispose otherwise.
+
+## Pre-close evidence provenance
+
+The standalone `--classify-only` run (06:05:34Z, exit 0, `CASCADE`, engine `VERIFIED`) was observed on the console; its output was not separately retained. The committed `pre_close` section was written by the mutating run (`pre_close` captured at 06:05:53Z, immediately before the cascade invocation), and is the only retained pre-mutation record. The Pre-Mode report and the Step 0(d) agreement check therefore rest on the standalone run's console result plus that later retained baseline, which reports the same verdict (`CASCADE`), qualifying feature set (`[176-F]`) and engine verdict. The 06:05:34Z time is the standalone run's observed time, not a claim that the committed snapshot was captured then.
+
 ## Review
 
 - Local review before PR: Evidence Consistency Reviewer and Correctness Reviewer personas (read-only). Found 2 P2 and 4 P3 at the first pass; all fixed in scope before PR; readiness `READY`, zero unresolved P0/P1.
@@ -58,6 +66,7 @@ Precursor spike on the `gsd` operation transport: MCP/sidecar feasibility, tool 
 ## Follow-ups
 
 - `E171A457` (deferred, P-021): reconcile the 184-S `PARITY_BROKEN` rule with the F7 registry-projection allowlist; Stage-owned, to be resolved at 184-S re-harvest.
+- `AE9B9055` (existing, reused): the cascade-close evidence record does not retain engine probe identity; Stage-owned.
 
 ## Compaction (P-020)
 
