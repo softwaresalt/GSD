@@ -16,11 +16,11 @@ Precursor spike on the `gsd` operation transport: MCP/sidecar feasibility, tool 
 
 - Feature PR #25 merged to `main` as `52eae3f80fdec2a08a33fc0d722167d85f33a59a` (merge commit, `--merge`); CI green (detect code changes, markdownlint, pipeline-topology, ci gate; the `test` job was skipped by the workflow's change detection) on the final head.
 - `pre_claim` (declared root), `post_claim` and lifecycle topology gates passed.
-- `shipment-reconcile` `mode: pre` (`expected_status: done`) wrote `.backlogit/reconcile/182-S-pre-20261027T060600Z.md` (classifier `CASCADE`, qualifying feature set `[176-F]`, `PROCEED`).
-- Step 0(d) agreement check: `agreed`. The standalone `gsd shipment cascade-close --classify-only` run (exit 0, `CASCADE`, engine `VERIFIED`) agrees with the Pre-Mode report and ran before the mutating invocation.
-- Close: the mutating `gsd shipment cascade-close --detach` (default `--timeout`; budget B = ceil(1.5 * (800 + 45 * 7)) = 1673 s for N = 7, within the 1800 s default) returned exit 0 immediately with `postcondition_verdict: pass`; `182-S` is archived with `archived_status: shipped` and `176-F` with `archived_status: done`. Evidence: `docs/closure/evidence/182-S-176-F-close-evidence.json` (tool output, not hand-edited).
+- `shipment-reconcile` `mode: pre` (`expected_status: done`) wrote `.backlogit/reconcile/182-S-pre-20261027T060534Z.md` from the pre-mutation observation captured by the standalone `--classify-only` run at 06:05:34Z (classifier `CASCADE`, qualifying feature set `[176-F]`, `PROCEED`); the mutating invocation started afterwards at 06:05:53Z.
+- Step 0(d) agreement check: `agreed`. The standalone `gsd shipment cascade-close --classify-only` run (exit 0, `CASCADE`, engine `VERIFIED`) agrees with the Pre-Mode report and ran before the mutating invocation; its output is the `pre_close` section of the committed evidence record.
+- Close: the mutating `gsd shipment cascade-close --detach` (default `--timeout`; budget B = ceil(1.5 * (800 + 45 * 7)) = 1673 s for N = 7, within the 1800 s default) completed inside the acknowledgement window (about 49 s) with exit 0 and `postcondition_verdict: pass`; `182-S` is archived with `archived_status: shipped` and `176-F` with `archived_status: done`. Evidence: `docs/closure/evidence/182-S-176-F-close-evidence.json` (tool output, not hand-edited).
 - Linked-Deliberation Disposition: `DISPOSITION_COMPLETE`, empty set (`linked_deliberation_ids: []`).
-- `mode: post` returned `PROCEED` (`.backlogit/reconcile/182-S-post-20261027T061000Z.md`); no archive deletions.
+- `mode: post` returned `PROCEED` (`.backlogit/reconcile/182-S-post-20261027T060800Z.md`); no archive deletions.
 - Verdict emitted by the spike: `COMPOSED_STATE: TRANSPORT_DECIDED | absent=0 | fallback=0 | checked=2026-10-27`. Shipping the spike does not harvest `184-S`; Stage owns that in a new session.
 
 ## Documentation audit
@@ -30,7 +30,7 @@ Precursor spike on the `gsd` operation transport: MCP/sidecar feasibility, tool 
 
 ## Destructive action record
 
-- Action: mutating `gsd shipment cascade-close` (`backlogit shipment ship 182-S`), `ActionRisk`: high (destructive; archives the shipment, the feature and five tasks, 7 backlog artifacts). Reversible by reverting the closure PR; no data outside `.backlogit/` changed.
+- Action: mutating `gsd shipment cascade-close` (`backlogit shipment ship 182-S`), `ActionRisk`: high (destructive; moves the shipment and the feature from queue to archive and re-stamps five already-archived tasks, 7 backlog artifacts touched). Reversible by reverting the closure PR; no data outside `.backlogit/` changed.
 - Approval reference: the operator's dark-factory invocation for this session (`DARK_MODE_ACTIVE`, scope `182-S`, `183-S`, `167-S`) explicitly pre-authorized the full post-merge closure sequence, naming `shipment-reconcile` pre-mode, `gsd shipment cascade-close`, linked-deliberation disposition and post-mode. It waives no gate; the classify-only run, the pre-mode report and the engine-semantics gate all ran first.
 - `ActionResult`: exit 0, `postcondition_verdict: pass`, every member snapshot unmutated apart from the expected archive move, shipment `archived_status: shipped`.
 
