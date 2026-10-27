@@ -12,11 +12,11 @@
       "args": ["shim"],
       "tools": ["*"]
     },
-    "graphtor-docs": {
+    "kbdb": {
       "type": "stdio",
-      "command": "bun",
-      "args": ["scripts/graphtor-mcp-shim.cjs", "graphtor-docs", "serve", "--read-only"],
-      "x-graphtor-managed": true,
+      "command": "kbdb",
+      "args": ["serve"],
+      "x-kbdb-managed": true,
       "tools": ["*"]
     },
     "context7": {

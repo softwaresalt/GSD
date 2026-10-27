@@ -56,8 +56,8 @@ internal/__pycache__/*.pyc
 .cursor/mcp.json
 .claude/mcp.json
 
-# graphtor-docs — managed by graphtor-docs install
-.graphtor/
+# kbdb — managed by kbdb install
+.kbdb/
 
 # Engram runtime data (keep templates/, config.toml, registry.yaml, .version)
 .engram/*
