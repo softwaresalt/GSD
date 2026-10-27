@@ -184,6 +184,8 @@ func TestAuditInstructionCarriesPolicyRules(t *testing.T) {
 			"last_code_affecting_head", "MALFORMED", "restructured", "never re-substituted")
 		rplRequireTokens(t, rel+" Finding Routing", rplRequireSection(t, rel, "Finding Routing"),
 			"P-021", "before readiness", "deferred", "before disposition")
+		rplRequireTokens(t, rel+" Delta Re-Audit", rplRequireSection(t, rel, "Delta Re-Audit"),
+			"bounded delta re-audit", "review fixes", "post-merge closure", "candidate", "never as the commit")
 		rplRequireTokens(t, rel+" PR-Body", rplRequireSection(t, rel, "PR-Body Concision Contract"),
 			"audit verdict", "evidence record", "deferred follow-up")
 	}
@@ -206,7 +208,7 @@ func TestShipPreReadinessAuditStep(t *testing.T) {
 		sec := rplRequireSection(t, rel, "Pre-Readiness Documentation Consistency Audit")
 		rplRequireTokens(t, rel, sec, auditInstructionName, "no documentation surface touched",
 			"P-021", "before readiness", "Evidence Consistency Reviewer",
-			"once per shipment", "not part of the per-task loop")
+			"once per shipment", "not part of the per-task loop", "delta re-audit")
 	}
 }
 
@@ -215,7 +217,7 @@ func TestOperationalClosureAuditGate(t *testing.T) {
 	for _, rel := range operationalClosurePair.both() {
 		sec := rplRequireSection(t, rel, "Documentation Consistency Audit Gate")
 		rplRequireTokens(t, rel, sec, auditInstructionName, "closure evidence is written",
-			"immutable", "own commit", "bounded delta audit", "candidate")
+			"immutable", "own commit", "bounded delta re-audit", "candidate")
 	}
 }
 

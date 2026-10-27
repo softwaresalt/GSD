@@ -77,6 +77,16 @@ this audit adds no new deferral mechanism.
 The inverse also holds: deferring an in-scope inconsistency without a captured
 entry is itself a violation of the same contract.
 
+## Delta Re-Audit
+
+The recorded outcome covers the documentation and evidence that existed when the audit ran. Any documentation or
+evidence created or changed afterwards (during PR preparation, review fixes, post-merge closure or any later phase)
+is covered by a **bounded delta re-audit** of only those new or changed artifacts, run against the candidate being
+committed (the branch tree, or a candidate tree built from a temporary index when it is not yet committed) before it
+is committed. The delta re-audit applies the same categories, recorded outcomes and finding routing, and records
+which candidate was checked as a named observed revision or candidate tree, never as the commit that contains the
+record itself.
+
 ## PR-Body Concision Contract
 
 A pull request body is a mutable surface. For the audit it carries only:
