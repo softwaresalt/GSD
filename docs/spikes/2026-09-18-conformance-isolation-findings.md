@@ -41,7 +41,9 @@ therefore relaxed for this branch only, with operator approval.
 ## I1 gate transcription
 
 Observed `docs/spikes/2026-09-18-conformance-isolation-i1-gate.md` carries exactly
-one line, token `ACHIEVABLE`:
+one `I1_GATE:` line, token `ACHIEVABLE` (preceded by a one-line `# I1 Gate` heading
+that the repository's markdownlint MD041 rule requires; a heading-free single-line
+file failed CI, and exempting it would have triggered the code-change test lane):
 
 `I1_GATE: ACHIEVABLE | verdict=DETERMINED | mechanism=env-i-scrub-and-docker-network-none-no-checkout-permissions-empty | checked=2026-10-27`
 
