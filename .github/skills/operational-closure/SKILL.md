@@ -65,6 +65,27 @@ Collect:
 * Invariants that must remain true after release
 * Data, migration, or rollout-sensitive behavior that could require extra monitoring
 
+### Step 1b: Documentation Consistency Audit Gate
+
+Before closure evidence is written, the shipment's documentation consistency audit outcome must be **present and
+satisfied**. The audit is defined once in `.github/instructions/shipment-documentation-audit.instructions.md`; read
+the recorded outcome it prescribes and do not restate its categories here.
+
+* If the outcome is absent, or records unresolved in-scope findings, halt closure and return to the audit; do not
+  write closure evidence on an unrecorded audit. An explicit no documentation surface touched outcome is a valid,
+  satisfied outcome.
+* Out-of-scope findings must already be captured as deferred entries under the scope-expansion contract; carry those
+  entry IDs into the closure artifact as follow-ups.
+* Closure records only immutable observed state: a `last_code_affecting_head` or an explicitly named observed
+  revision. A closure condition whose satisfaction depends on the SHA of its own commit is malformed; restructure it
+  so a mutable surface carries the current-HEAD claim rather than substituting a new value after every push.
+* The pre-readiness verdict covers only what existed at readiness. Closure evidence created in Step 2 is itself new
+  documentation, so before committing it run the instruction's bounded delta re-audit of only the new or changed closure
+  documentation against the candidate being committed (the branch tree, or a candidate tree built from a temporary
+  index when it is not yet committed), applying the same instruction directly when the review persona is not
+  installed. Record which candidate was checked as an explicitly named observed revision or candidate tree, never
+  as the commit that will contain the closure record.
+
 ### Step 2: Build the Closure Checklist
 
 The closure artifact MUST include:

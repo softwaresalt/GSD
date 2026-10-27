@@ -29,12 +29,12 @@ func TestVerifyWorkspaceOnRepository(t *testing.T) {
 	}
 	rend, _ := report.Raw["rendered"].([]map[string]any)
 	skip, _ := report.Raw["skipped"].([]map[string]any)
-	if len(rend) != 87 || len(skip) != 12 || len(rend)+len(skip) != 99 {
-		t.Fatalf("expected exactly 87 rendered + 12 skipped = 99 artifacts, got rendered=%d, skipped=%d", len(rend), len(skip))
+	if len(rend) != 88 || len(skip) != 12 || len(rend)+len(skip) != 100 {
+		t.Fatalf("expected exactly 88 rendered + 12 skipped = 100 artifacts, got rendered=%d, skipped=%d", len(rend), len(skip))
 	}
 	arts := manifestArtifacts(t, home)
-	if len(arts) != 99 {
-		t.Fatalf("expected 99 manifest artifacts, got %d", len(arts))
+	if len(arts) != 100 {
+		t.Fatalf("expected 100 manifest artifacts, got %d", len(arts))
 	}
 	registered := map[string]bool{}
 	for _, a := range arts {

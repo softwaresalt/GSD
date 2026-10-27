@@ -184,6 +184,23 @@ inventory so recurring classes are visible instead of rediscovered one round at 
 
 The inventory is workflow evidence only: no runtime telemetry engine, no new schema, and no new CLI surface.
 
+### PR-Body Concision Contract
+
+The PR body is a **mutable surface** and therefore the owner of current-HEAD readiness claims. Committed evidence
+records only an immutable `last_code_affecting_head` or an explicitly named observed revision and never names its own
+commit; this split prevents the self-referential `reviewed_head` fixed-point loop. The documentation consistency
+audit is defined once in `.github/instructions/shipment-documentation-audit.instructions.md`.
+
+For the audit, a PR body carries ONLY:
+
+* the audit verdict (the recorded outcome),
+* a pointer to the committed audit evidence record, and
+* any deferred follow-up IDs.
+
+A PR body MUST NOT contain the audit category list or any paraphrase of it, and an agent MUST NOT paste the
+checklist into a PR body or restore one that was removed. State the verdict and point at the instruction instead.
+Omitting the list is not enough to prevent recurrence; this prohibition is the rule.
+
 ### Step 4: Handle CI failures
 
 1. If CI fails, invoke the `fix-ci` skill with the active PR or branch

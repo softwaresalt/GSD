@@ -1052,6 +1052,7 @@ Generate instruction files. These use `applyTo` patterns to scope their rules:
    * `coding-discipline.instructions.md` — Behavioral coding guardrails: think before coding, simplicity first, surgical changes, and goal-driven verification. Universal (install as-is).
    * `git-merge.instructions.md` — Universal (install as-is)
    * `pull-request.instructions.md` — Universal (install as-is)
+   * `shipment-documentation-audit.instructions.md` — Universal (install as-is): the single normative source for the per-shipment documentation consistency audit that the Ship agent, operational-closure, pr-lifecycle and the pull-request instruction reference. Technology-agnostic and introduces no new variables. Always install it wherever Ship, operational-closure or pr-lifecycle is installed, regardless of preset.
    * `prompt-builder.instructions.md` — Universal (install as-is)
    * `circuit-breaker.instructions.md` — Anti-spinning protocol with retry thresholds, escalation, error logging, and a below-threshold cooldown delay with no auto-reset or post-trip probe. Universal (install as-is). Resolve `{{CIRCUIT_BREAKER_COOLDOWN}}` with default `5 minutes`. Referenced by the constitution's Stop Conditions section.
    * `concurrency.instructions.md` — File operation locking protocol for multi-agent and human+agent concurrency control. Universal (install as-is). Requires the `file-lock` skill scripts to be installed alongside.
