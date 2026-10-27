@@ -1,11 +1,16 @@
 ---
 shipment_id: "170-S"
 feature_id: "162-F"
-closure_status: "READY"
+closure_status: "READY_WITH_CONDITIONS"
 compaction_status: "done"
 merge_commit_sha: "3cd9a8109a1f295b539b29ae7e5ad97153680a66"
 close_path: "cascade"
 close_evidence: "docs/closure/evidence/170-S-162-F-close-evidence.json"
+conditions:
+  - id: "RA-2"
+    description: "Operator confirmation of the Stage-handback strength (plan hardening RA-2, task 162.011-T) was required before execution and was not obtained while the operator was AFK"
+    satisfied: false
+    evidence: "docs/plans/2026-09-07-review-pattern-learning-methodology-plan.md (RA-2); PR #21 body 'Operator-visible items'"
 ---
 
 # Post-Merge Closure: 170-S / 162-F
@@ -21,7 +26,7 @@ SHIP-12 hosted-review pattern learning: proactive detection before PR and bounde
 - Step 0(d) agreement check: `agreed`. The standalone `gsd shipment cascade-close --classify-only` run (exit 0, `CASCADE`, engine `VERIFIED`) agrees with the Pre-Mode report and ran before the mutating invocation.
 - Close: the mutating `gsd shipment cascade-close` exited 0 with `postcondition_verdict: pass`; `170-S` is archived with `archived_status: shipped` and `162-F` with `archived_status: done`. Evidence: `docs/closure/evidence/170-S-162-F-close-evidence.json` (tool output, not hand-edited).
 - Linked-Deliberation Disposition: `DISPOSITION_COMPLETE`, empty set (no validated linked deliberation).
-- `mode: post` returned `PROCEED` (`.backlogit/reconcile/170-S-post-20261027T022000Z.md`); no archive deletions.
+- `mode: post` returned `PROCEED` (`.backlogit/reconcile/170-S-post-20261027T021400Z.md`); no archive deletions.
 
 ## Review
 
@@ -38,7 +43,7 @@ SHIP-12 hosted-review pattern learning: proactive detection before PR and bounde
 
 ## Decisions
 
-- Stage-handback strength (162.011-T, plan hardening RA-2) was implemented exactly as the task specification states: `READY_WITH_FOLLOWUPS` plus a named blocker routed to Stage, not a hard halt, except a gap that contradicts a machine-readable gate field, which is `BLOCKED`. The task asked for operator confirmation of that strength; none was obtainable while the operator was AFK. Operator: please confirm or amend.
+- Stage-handback strength (162.011-T, plan hardening RA-2) was implemented exactly as the task specification states: `READY_WITH_FOLLOWUPS` plus a named blocker routed to Stage, not a hard halt, except a gap that contradicts a machine-readable gate field, which is `BLOCKED`. Plan hardening RA-2 and task 162.011-T require operator confirmation of that strength before execution. Ship did not obtain it: the operator was AFK under `DARK_MODE_ACTIVE`, and Ship proceeded on the specified strength. That is a deviation from the checkpoint, so this record is `READY_WITH_CONDITIONS` with condition `RA-2` unsatisfied and closure is not declared complete until the operator ratifies (or amends) the strength and the condition is flipped to `satisfied: true` with a dated citation of that disposition.
 - Review-fix cycle limit: Copilot rounds 1-3 used the three allowed review-comment fix cycles; round 4 was clean, so no finding was left unaddressed.
 
 ## Follow-ups
@@ -59,6 +64,6 @@ All left active for Stage triage; owner Stage.
 
 ## Releasability
 
-READY. This shipment changes harness templates, installed skills and agents, an instruction file, a Go contract test and the harness manifest; it has no runtime service surfaces, so `runtime-verification` was not applicable.
+READY_WITH_CONDITIONS (condition RA-2 unmet; see Decisions). This shipment changes harness templates, installed skills and agents, an instruction file, a Go contract test and the harness manifest; it has no runtime service surfaces, so `runtime-verification` was not applicable.
 Monitoring: `go test ./...` runs `review_pattern_learning_contract_test.go` and `verify_test.go`; `gsd verify-workspace --workspace .` verifies manifest checksums. Rollback: revert merge commit `3cd9a81`.
 Owner: Ship/operator. Validation window: the next Ship shipment that opens a PR. Follow-ups: see above.
