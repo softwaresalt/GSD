@@ -6,7 +6,7 @@ date: 2026-10-27
 shipment: "183-S"
 feature: "177-F"
 audit_outcome: "AUDIT_FINDINGS_RESOLVED"
-last_code_affecting_head: "b5c5965189c4695ddb185e9c1b628d578759c94c"
+last_code_affecting_head: "b5a713a9985e74084b6d658f5aa2fe7a7a57688d"
 ---
 
 # Documentation Audit Record: `183-S` (`177-F`)
@@ -29,7 +29,9 @@ the PR body (`## Local Review Readiness`), per the instruction's anti-self-refer
 * **Findings resolved before readiness (in scope)**: UTC/local date note; push-trigger security posture (token,
   allowlisted env-only message handling, branch-name filter, history retention); `~/.docker/config.json` wording
   (presence only, content unread); I5 and I6 scope qualifiers; I7 single-observation and non-independent checksum
-  disclosure; `CLEANUP_DISPATCH` label clarified as push-triggered; gate-ordering wording tied to commits.
+  disclosure; `CLEANUP_DISPATCH` label clarified as push-triggered; gate-ordering wording tied to commits; CI
+  markdownlint MD041 failure on the heading-free gate file resolved by adding a `# I1 Gate` heading (one `I1_GATE:`
+  line preserved; the plan's literal "exactly one line" wording deviated and is disclosed in the findings).
 * **Out-of-scope findings**: none requiring capture. The missing verdict manifest reference
   (`docs/reviews/2026-09-18-conformance-isolation-spike-plan-review.md`) is cited only by archived task bodies, not by
   this shipment's artifacts, and is a Stage-owned data-currency note (no deferred entry created).
