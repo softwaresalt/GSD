@@ -16,11 +16,11 @@ Universal shipment documentation consistency audit: the ten-category audit promo
 
 - Feature PR #23 merged to `main` as `95858a53d0999c9d84e5a27fb10fe0bfd22f03ea` (merge commit, two parents verified); CI green (detect code changes, markdownlint, pipeline-topology, test, ci gate) on the final head.
 - `pre_claim`, `post_claim` and lifecycle topology gates passed; predecessor `170-S` was shipped and archived.
-- `shipment-reconcile` `mode: pre` (`expected_status: done`) wrote `.backlogit/reconcile/172-S-pre-20261027T035000Z.md` (classifier `CASCADE`, qualifying feature set `[164-F]`, `PROCEED`).
+- `shipment-reconcile` `mode: pre` (`expected_status: done`) wrote `.backlogit/reconcile/172-S-pre-20261027T034354Z.md` (classifier `CASCADE`, qualifying feature set `[164-F]`, `PROCEED`).
 - Step 0(d) agreement check: `agreed`. The standalone `gsd shipment cascade-close --classify-only` run (exit 0, `CASCADE`, engine `VERIFIED`) agrees with the Pre-Mode report and ran before the mutating invocation.
 - Close: the mutating `gsd shipment cascade-close --detach` (`--timeout 2010`, budget B = ceil(1.5 * (800 + 45 * 12)) for N = 12) exited 0 with `postcondition_verdict: pass`; `172-S` is archived with `archived_status: shipped` and `164-F` with `archived_status: done`. Evidence: `docs/closure/evidence/172-S-164-F-close-evidence.json` (tool output, not hand-edited).
 - Linked-Deliberation Disposition: `DISPOSITION_COMPLETE`, empty set (`linked_deliberation_ids: []`).
-- `mode: post` returned `PROCEED` (`.backlogit/reconcile/172-S-post-20261027T035800Z.md`); no archive deletions.
+- `mode: post` returned `PROCEED` (`.backlogit/reconcile/172-S-post-20261027T034623Z.md`); no archive deletions.
 
 ## Documentation audit
 
