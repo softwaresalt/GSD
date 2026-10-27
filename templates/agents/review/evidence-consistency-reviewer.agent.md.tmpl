@@ -67,7 +67,7 @@ Apply every point to each evidence-bearing file in the diff:
 4. **Producer/consumer naming.** Every file the narrative promises to exist must exist at the exact path the consumer globs for. Verify the glob, not the intent.
 5. **Temporal ordering.** Every before/after claim is checked against real commit SHAs and timestamps. Every disposition postdates its finding.
 6. **Cross-references.** Every referenced ID or path exists on the remote branch. Local untracked files do not count.
-7. **Current HEAD.** The readiness block's SHA equals `git rev-parse HEAD` at push time.
+7. **Current HEAD.** The readiness block's SHA equals `git rev-parse HEAD` at push time. Exception: a commit cannot contain its own SHA, so a fix commit that edits only the readiness block may name its parent as the reviewed subject commit when it says so explicitly; flag a mismatch only when that disclosure is missing.
 8. **Operator dispositions.** Every disposition is quoted or cited with a date, and the entity it dispositions reflects it in committed data.
 9. **Propagation sweep.** `git grep` each corrected identifier against `HEAD`; reconcile every hit.
 10. **Withdrawn claims.** Anything retracted in an earlier round is searched for and removed everywhere, including downstream summaries.

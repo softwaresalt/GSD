@@ -438,7 +438,7 @@ artifacts:
   - path: ".github/agents/subagents/evidence-consistency-reviewer.agent.md"
     primitive: 7
     template: "agents/review/evidence-consistency-reviewer.agent.md.tmpl"
-    checksum: "65dade17db2a0606814391b9a6a9c9a9543c521aa3ea2fc64e41267626231812"
+    checksum: "69ae03694f6e588640f93a200b8378ba055669902d496102463dfda6b6f2a240"
     note: "installed 170-S/162.004-T (162-F): conditional evidence-consistency review persona (10-point branch-tree-only checklist from the 2026-09-07 hosted-review taxonomy). TIER_2_REASONING_EFFORT='high', TIER_2_PROVIDER='anthropic', TIER_2_FAMILY='claude-sonnet-5.5', TIER_2_CONTEXT_TIER='long_context' bound from config.model_routing.tier2. Zero unresolved placeholders (no output-schema placeholders). Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/schema-cli-docs-coupling-reviewer.agent.md"
     primitive: 7
