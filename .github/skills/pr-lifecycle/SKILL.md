@@ -179,7 +179,8 @@ inventory so recurring classes are visible instead of rediscovered one round at 
    root-cause class, severity, and disposition (fixed with commit SHA, deferred with the P-021 stash ID, or
    declined with rationale).
 4. A round is not clean until both the unresolved thread count and the undispositioned suppressed-finding
-   count (for the current HEAD) are zero; earlier-round dispositioned findings stay in the inventory.
+   count are zero, counted across ALL reviews on the PR until each finding's §1.6.1 disposition marker is
+   recorded (only review-completion freshness is specific to the current HEAD); dispositioned findings stay in the inventory.
 
 The inventory is workflow evidence only: no runtime telemetry engine, no new schema, and no new CLI surface.
 
@@ -328,7 +329,9 @@ After a user-approved merge:
 Runs during post-merge closure, using the Step 3c inventory. It is bounded: it promotes only classes
 that earn promotion and writes no new schema, CLI surface, or telemetry engine.
 
-1. Apply the 5-signal promotion threshold (any one signal suffices) to each inventoried class. A class is promotable when at
+1. Apply the 5-signal promotion threshold (any one signal suffices) to each inventoried class, counting
+   only confirmed Valid findings and the confirmed portion of Partial findings; Invalid or declined reports stay in the
+   inventory for audit only and never count toward promotion or become future review guidance. A class is promotable when at
    least one signal holds: (a) recurrence of two or more findings in the class; (b) a
    cross-contract invariant was violated; (c) the finding escaped both local review and CI; (d) the finding was P0/P1
    or concerned a fail-closed gate; (e) the reviewer-declared recurrence.

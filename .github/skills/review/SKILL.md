@@ -257,6 +257,10 @@ Binding scope rules:
 * The delta check is **NOT a review-fix cycle** and does **not** consume circuit-breaker budget; it only
   verifies the fix just made. See `docs/compound/093-S-review-loop-convergence.md` and
   `docs/compound/2026-08-16-bounded-review-fix-cycle-scope-and-mechanical-consequence-judgment.md`.
+* Timing: before a PR exists (local review-fix commits during Ship's build loop), `head_sha_parity` validates the
+  local readiness record against `git rev-parse HEAD`, and the 4-line result is retained in the session output.
+  After the PR is created or pushed, the same check compares the actual PR body readiness value with the remote
+  `headRefOid` and the result goes into the PR Review History. The check never weakens the §1.9 merge gate.
 * A failing check is corrected as part of the same fix (same contract surface, P-021 C1) and re-run once; it
   is never expanded into out-of-scope work.
 * Owner: Ship, during its review-fix loop. Stage may run it in the report-only analysis posture. It is never

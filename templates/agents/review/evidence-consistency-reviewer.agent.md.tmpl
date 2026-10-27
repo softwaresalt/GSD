@@ -36,10 +36,10 @@ that gap by running the 10-point evidence-consistency checklist from
 
 This persona is conditionally invoked (never always-on) when the diff touches any of:
 
-* `docs/closure/**`
-* `docs/memory/**`
-* `.backlogit/**`
-* `docs/reviews/**`
+* `{{DOCS_CLOSURE}}/**`
+* `{{DOCS_MEMORY}}/**`
+* `{{BACKLOG_DIRECTORY}}/**`
+* `{{DOCS_ROOT}}/reviews/**`
 * any file whose frontmatter carries a key read by `internal/gates/**` (today:
   `closure_status`, `compaction_status`, `conditions[].satisfied`)
 

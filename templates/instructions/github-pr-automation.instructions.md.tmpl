@@ -135,7 +135,7 @@ bodies with this GraphQL query, replacing `{owner}`, `{repo}`, and `{number}` wi
 query($cursor: String) {
   repository(owner: "{owner}", name: "{repo}") {
     pullRequest(number: {number}) {
-      reviews(last:50, before: $cursor){pageInfo{hasPreviousPage startCursor} nodes{id body submittedAt commit{oid} author{login}}}
+      reviews(last:50, before: $cursor){pageInfo{hasPreviousPage startCursor} nodes{id databaseId body submittedAt commit{oid} author{login}}}
     }
   }
 }
@@ -154,8 +154,10 @@ utterances, all invisible to thread-only reads.
 
 The thread count is the number of unresolved review threads; the suppressed count is the number of suppressed
 findings not yet dispositioned (fixed with a commit, deferred with a P-021 stash ID, or declined with
-rationale, per §1.6.1) across the reviews submitted on the current `headRefOid`. Findings dispositioned in
-earlier rounds stay in the pr-lifecycle Step 3c inventory but do not keep a round dirty.
+rationale, per §1.6.1) across ALL reviews on the PR, whichever commit each review covered. A finding stays
+counted until its §1.6.1 disposition marker is recorded, including a finding fixed by a later push; only
+review-completion freshness is specific to the current `headRefOid`. Findings already dispositioned stay in the
+pr-lifecycle Step 3c inventory but do not keep a round dirty.
 
 ### 1.4 Address and Fix Comments
 
