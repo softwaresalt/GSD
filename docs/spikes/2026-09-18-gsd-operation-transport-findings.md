@@ -3,7 +3,7 @@ title: "Findings — gsd operation transport: MCP/sidecar feasibility, tool auth
 description: "Findings artifact of the bounded transport spike 182-S / 176-F. Compares a hand-rolled JSON-RPC-over-stdio MCP server against an MCP SDK runtime dependency with measured distribution cost in both the Go terms this repository now ships in and the legacy Python wheel terms the governing plan names; records the byte-exact .mcp.json registration entry, the CLI/MCP parity strategy with recorded output, the per-tool authority allowlist with its projection rule and observed fail-closed default, the distribution-contract statement, the prototype teardown, and the completed required-findings ledger with the composed-state verdict."
 doc_type: spike
 source: docs/spikes/2026-09-18-gsd-operation-transport-findings.md
-date: 2026-09-18
+date: 2026-10-26
 status: complete
 timebox: "per-task bounds from the plan (45/90/45/45/20 minutes)"
 shipment_id: 182-S
