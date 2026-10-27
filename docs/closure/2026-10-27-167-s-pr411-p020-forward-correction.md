@@ -58,7 +58,7 @@ into the skill text.
 
 | # | Assertion on the skill's reported output |
 |---|---|
-| A1 | The report states one measurement row per target directory: `docs/memory/`, `docs/plans/` and `docs/closure/`. A report omitting a directory is non-conforming |
+| A1 | The report states one measurement row per directory in the effective `target` (`target: all` means `docs/memory/`, `docs/plans/` and `docs/closure/`; `target: memory` or `target: plans` means only that directory). A report omitting a directory that is in its effective target is non-conforming; no row is required, and no scan is forced, outside the requested target |
 | A2 | Every row counts recursively (all files in all subdirectories), never root-only, and states file count and total size KB |
 | A3 | Every row is compared against `max_files` and `max_size_kb` separately and reports each trigger result on its own |
 | A4 | A no-op or "no further file qualifies" statement is made per directory with that directory's own Phase 2 criterion, and never generalized from another directory's result |
