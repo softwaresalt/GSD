@@ -1,0 +1,31 @@
+---
+title: "Documentation Audit Record: 172-S universal shipment documentation consistency audit (164-F)"
+description: "Committed audit evidence record for shipment 172-S, produced under .github/instructions/shipment-documentation-audit.instructions.md"
+doc_type: review
+date: 2026-10-26
+shipment: "172-S"
+feature: "164-F"
+audit_outcome: "AUDIT_FINDINGS_RESOLVED"
+last_code_affecting_head: "d057ebcb62d9639a0b5db831086b55254b9a8ea3"
+---
+
+# Documentation Audit Record: `172-S` (`164-F`)
+
+This record names only immutable observed state. It never names its own commit; current-HEAD readiness is owned by
+the PR body (`## Local Review Readiness`), per the instruction's anti-self-referential rule.
+
+* **Outcome**: `AUDIT_FINDINGS_RESOLVED`. The audit was applied to every documentation and evidence surface the
+  shipment touched; the categories are defined only in
+  `.github/instructions/shipment-documentation-audit.instructions.md` and are not restated here.
+* **Observed revision**: `last_code_affecting_head` in the frontmatter (the last commit that changed a template,
+  mirror, test, compound entry or manifest entry before this record was written).
+* **Surfaces audited**: the audit instruction and its mirror, the ship agent, operational-closure, pr-lifecycle,
+  review skill, pull-request instruction and Evidence Consistency Reviewer persona (each template and mirror), the
+  taxonomy compound entry, and the harness manifest entries for these files.
+* **Findings resolved before readiness (in scope)**: review-skill routing and its taxonomy-absent fallback still
+  carried the conditional-only trigger and a repository-specific gate path; the PR-body restriction was scoped to the
+  audit portion; the temporal predicate wording admits stated historical observations; the anti-duplication guard
+  now also scans the review skill case-insensitively; the manifest file-count assertion moved from 99 to 100 for the
+  new installed instruction; manifest checksums were recomputed over LF blobs.
+* **Out-of-scope findings captured**: none.
+* **Deferred follow-up IDs**: none.
