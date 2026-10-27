@@ -38,15 +38,19 @@ Rationale, in measured terms (F1–F3 below):
   modules**, **7,541,760 bytes** / **5,250,048 bytes**, and raises the `go`
   directive from `1.24.0` to `1.25.0`.
 * The implemented surface is small and closed: `initialize`, `tools/list`,
-  `tools/call` and a method-not-found reply, about 90 lines in the prototype.
-* The hand-rolled server proved CLI/MCP parity and the fail-closed authority
-  default in the prototype (F5, F7).
+  `tools/call` and a method-not-found reply (the prototype's `hand/main.go` serve
+  loop is roughly 90 lines; the line count is an estimate from the throwaway source, which is not retained).
+* The hand-rolled server's CLI/MCP parity (F5) and its fail-closed authority
+  default (F7) were demonstrated in the prototype. The SDK twin was demonstrated for parity only;
+  its refusal of an unlisted tool was not separately observed, so the F7 observation is for the hand-rolled server.
 
 **Rejected alternative: an MCP SDK runtime dependency** (`github.com/modelcontextprotocol/go-sdk`
 v1.8.0, and its Python counterpart `mcp` 2.3.0). Reason: it forces a Go floor
-raise (`go 1.25.0` against this repository's `go 1.24.0`), adds 13 transitive Go
-modules (including OAuth and JWT stacks the server never uses), and grows the
-binary by roughly 7.5 MB (160 percent of the CLI-only prototype). Its only
+raise (`go 1.25.0` against this repository's `go 1.24.0`), adds 13 modules to the
+module graph (the SDK plus 12 others, including OAuth and JWT modules that, on the
+evidence of the module graph, this server would not use), and grows the
+binary by roughly 7.5 MB (about 162 percent of the CLI-only prototype, and about
+38 percent of the 19,595,776-byte binary built from `./cmd/gsd` today). Its only
 advantage, protocol-evolution tracking, is a maintenance trade-off recorded
 under F1, not a capability the operation substrate needs today. The SDK twin of
 the prototype did pass the same parity test, so the rejection is on cost, not
@@ -89,7 +93,7 @@ spike grants.
 | Option | Added runtime dependencies | Maintenance surface | Measurement source command |
 |---|---|---|---|
 | A. Hand-rolled JSON-RPC-over-stdio | None. Go: 0 added modules (`go list -m all` = 4 entries for `cli` and 4 for `hand`, both including the throwaway registry itself). Python: 0 added wheels | Owned protocol code: `initialize`, `tools/list`, `tools/call` and error shaping, about 90 lines; protocol revisions are tracked by hand; no OAuth, HTTP or resource and prompt features | `go list -m all` and `go list -deps ./...` in `hand`; `pip download jsonschema PyYAML --only-binary=:all: --python-version 3.10 --platform win_amd64 --platform any -d base` |
-| B. MCP SDK runtime dependency | Go: `github.com/modelcontextprotocol/go-sdk` v1.8.0 plus 12 transitive modules (13 added, `go list -m all` = 17 entries for `sdk`): `cloud.google.com/go/compute/metadata`, `golang-jwt/jwt/v5`, `google/go-cmp`, `google/jsonschema-go`, `segmentio/asm`, `segmentio/encoding`, `yosida95/uritemplate/v3`, `golang.org/x/oauth2`, `golang.org/x/sync`, `golang.org/x/sys`, `golang.org/x/time`, `golang.org/x/tools`, `gopkg.in/check.v1`. Python: `mcp` 2.3.0 plus 23 transitive wheels | Protocol evolution tracked upstream; adds an upstream release cadence, a transitive supply-chain surface and a Go floor that follows upstream | `go get github.com/modelcontextprotocol/go-sdk@v1.8.0; go mod tidy; go list -m all` in `sdk`; `pip download jsonschema PyYAML mcp --only-binary=:all: --python-version 3.10 --platform win_amd64 --platform any -d withmcp` |
+| B. MCP SDK runtime dependency | Go: `github.com/modelcontextprotocol/go-sdk` v1.8.0 plus 12 other modules new to the baseline graph (13 added, `go list -m all` = 17 entries for `sdk`; counts are scratch-graph entries, not modules linked into the shipped binary, and `golang.org/x/sys` would be a version upgrade rather than an addition in this repository's real `go.mod`): `cloud.google.com/go/compute/metadata`, `golang-jwt/jwt/v5`, `google/go-cmp`, `google/jsonschema-go`, `segmentio/asm`, `segmentio/encoding`, `yosida95/uritemplate/v3`, `golang.org/x/oauth2`, `golang.org/x/sync`, `golang.org/x/sys`, `golang.org/x/time`, `golang.org/x/tools`. Python: `mcp` 2.3.0 plus 23 transitive wheels | Protocol evolution tracked upstream; adds an upstream release cadence, a transitive supply-chain surface and a Go floor that follows upstream | `go get github.com/modelcontextprotocol/go-sdk@v1.8.0; go mod tidy; go list -m all` in `sdk`; `pip download jsonschema PyYAML mcp --only-binary=:all: --python-version 3.10 --platform win_amd64 --platform any -d withmcp` |
 
 `github.com/mark3labs/mcp-go` v1.4.0 was also inspected: its `go` directive is
 `1.25.5`, a stricter floor than the official SDK. It was not prototyped and is
@@ -179,8 +183,14 @@ single projected operation name as the literal allowlist value, is:
 ```
 
 In `184-S` the `tools` array is the generated projection of the operation
-registry (see F7), not the throwaway name. The entry sets no `env`; the server
-derives its own allowlist from the registry projection and rejects `"*"`.
+registry (see F7), not the throwaway name. The entry sets no `env` and passes no
+configuration to the server: the server derives its enforced allowlist from the
+registry projection compiled into the binary, so the client-side `tools` array
+and the server's enforcement are two declarations of the same registry-derived
+value that must be kept equal by the drift check (a `184-S` requirement, see
+F7). The server's refusal of a `"*"` allowlist was observed only through the
+`GSD_MCP_ALLOW` test override the prototype exposes; the committed entry
+carries no such override.
 
 ## F5 — Parity strategy determined
 
@@ -253,12 +263,17 @@ observation (hardening H7).
 **(2) Projection rule.** The allowlist is a pure function of the operation
 registry: `allowlist = sorted({ op.name : op registered with MCP = true })`.
 `MCP` defaults to `false`; an operation becomes callable over MCP only by an
-explicit, reviewable registration flag. A generated check (`gsd op allowlist`
-compared to the `tools` array in `.mcp.json`) fails when they drift, so a newly
-registered operation is **not callable** until it is both flagged and
-committed in the allowlist, and an allowlist entry without a flagged operation
-is rejected. The server also enforces the allowlist itself, so the client-side
-`tools` array is a second, independent layer rather than the only control.
+explicit, reviewable registration flag. **Observed in the prototype:** the
+registry projection (`gsd op allowlist` output `[spike_slug]`) and the server's
+registry-flag enforcement (an unflagged registered operation and an unknown
+name both return `NOT CALLABLE`). **Design requirements for `184-S`, not
+observed in this spike:** a generated drift check comparing `gsd op allowlist`
+with the `tools` array in `.mcp.json` that fails on any difference, and
+rejection of an allowlist entry with no flagged operation. With those in place a
+newly registered operation is **not callable** until it is both flagged and
+committed in the allowlist. The server-side enforcement is derived from the same registry flag as the projection,
+so it is registry-flag enforcement rather than a fully independent second
+layer; it does protect against a stale or widened client-side `tools` array.
 
 **(3) Observed default for a registered-but-not-allowlisted operation: NOT
 CALLABLE (fail closed).** Observed against the running prototype registration
@@ -328,7 +343,9 @@ authority at once.
   returns to Stage, which decides any follow-up; `176.005-T` neither retries nor
   re-opens a finding.
 * **J4.** The `COMPOSED_STATE` line uses a real ISO-8601 UTC date
-  (`checked=2026-10-27`), not the placeholder `2026-09-DD`.
+  (`checked=2026-10-27`), not the placeholder `2026-09-DD`. The frontmatter
+  `date` (2026-10-26) is the local authoring date; the verdict date is the UTC
+  date of the validation, so the two differ by the time-zone day boundary.
 
 ## Required-findings ledger
 
