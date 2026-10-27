@@ -79,6 +79,12 @@ the recorded outcome it prescribes and do not restate its categories here.
 * Closure records only immutable observed state: a `last_code_affecting_head` or an explicitly named observed
   revision. A closure condition whose satisfaction depends on the SHA of its own commit is malformed; restructure it
   so a mutable surface carries the current-HEAD claim rather than substituting a new value after every push.
+* The pre-readiness verdict covers only what existed at readiness. Closure evidence created in Step 2 is itself new
+  documentation, so before committing it run a **bounded delta audit** of only the new or changed closure
+  documentation against the candidate being committed (the branch tree, or a candidate tree built from a temporary
+  index when it is not yet committed), applying the same instruction directly when the review persona is not
+  installed. Record which candidate was checked as an explicitly named observed revision or candidate tree, never
+  as the commit that will contain the closure record.
 
 ### Step 2: Build the Closure Checklist
 

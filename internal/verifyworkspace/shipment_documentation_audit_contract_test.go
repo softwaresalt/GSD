@@ -215,7 +215,7 @@ func TestOperationalClosureAuditGate(t *testing.T) {
 	for _, rel := range operationalClosurePair.both() {
 		sec := rplRequireSection(t, rel, "Documentation Consistency Audit Gate")
 		rplRequireTokens(t, rel, sec, auditInstructionName, "closure evidence is written",
-			"immutable", "own commit")
+			"immutable", "own commit", "bounded delta audit", "candidate")
 	}
 }
 
