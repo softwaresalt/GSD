@@ -6,7 +6,7 @@ date: 2026-10-26
 shipment: "172-S"
 feature: "164-F"
 audit_outcome: "AUDIT_FINDINGS_RESOLVED"
-last_code_affecting_head: "9fc8f648d7506f3bdfd2a5ee414d0256d5a1b98c"
+last_code_affecting_head: "44750088a9d6063f3970dfdadac7e153fd89dedb"
 ---
 
 # Documentation Audit Record: `172-S` (`164-F`)
@@ -29,6 +29,9 @@ the PR body (`## Local Review Readiness`), per the instruction's anti-self-refer
   new installed instruction; manifest checksums were recomputed over LF blobs; hosted-review round 1 added the audit
   instruction to the installer's universal instruction set and a direct-audit fallback in the Ship step for installs
   without the review persona; round 2 moved the Ship audit step outside the per-task loop (once per shipment); round 3
-  added a bounded closure delta audit to operational-closure before closure evidence is committed.
+  added a bounded closure delta audit to operational-closure before closure evidence is committed; round 4 generalized
+  that into the instruction's Delta Re-Audit rule covering any documentation or evidence changed after the audit.
+  This record is itself such a post-audit change and was re-audited as a delta against the candidate tree before its
+  commit.
 * **Out-of-scope findings captured**: none.
 * **Deferred follow-up IDs**: none.
