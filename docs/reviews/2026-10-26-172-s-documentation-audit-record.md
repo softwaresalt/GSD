@@ -6,7 +6,7 @@ date: 2026-10-26
 shipment: "172-S"
 feature: "164-F"
 audit_outcome: "AUDIT_FINDINGS_RESOLVED"
-last_code_affecting_head: "d057ebcb62d9639a0b5db831086b55254b9a8ea3"
+last_code_affecting_head: "09c3ada685c95fc01a50efa5902100749d951f41"
 ---
 
 # Documentation Audit Record: `172-S` (`164-F`)
@@ -26,6 +26,8 @@ the PR body (`## Local Review Readiness`), per the instruction's anti-self-refer
   carried the conditional-only trigger and a repository-specific gate path; the PR-body restriction was scoped to the
   audit portion; the temporal predicate wording admits stated historical observations; the anti-duplication guard
   now also scans the review skill case-insensitively; the manifest file-count assertion moved from 99 to 100 for the
-  new installed instruction; manifest checksums were recomputed over LF blobs.
+  new installed instruction; manifest checksums were recomputed over LF blobs; hosted-review round 1 added the audit
+  instruction to the installer's universal instruction set and a direct-audit fallback in the Ship step for installs
+  without the review persona.
 * **Out-of-scope findings captured**: none.
 * **Deferred follow-up IDs**: none.
