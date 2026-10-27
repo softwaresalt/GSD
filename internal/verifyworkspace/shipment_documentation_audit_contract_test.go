@@ -205,7 +205,8 @@ func TestShipPreReadinessAuditStep(t *testing.T) {
 	for _, rel := range shipAgentPair.both() {
 		sec := rplRequireSection(t, rel, "Pre-Readiness Documentation Consistency Audit")
 		rplRequireTokens(t, rel, sec, auditInstructionName, "no documentation surface touched",
-			"P-021", "before readiness", "Evidence Consistency Reviewer")
+			"P-021", "before readiness", "Evidence Consistency Reviewer",
+			"once per shipment", "not part of the per-task loop")
 	}
 }
 
