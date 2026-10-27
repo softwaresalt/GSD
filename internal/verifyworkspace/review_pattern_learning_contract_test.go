@@ -220,6 +220,19 @@ func TestShipPatternRetrievalAndStageHandback(t *testing.T) {
 	rplRequireSectionParity(t, shipAgentPair, "Stage-Handback Rule")
 }
 
+func TestShipPreservesUnitDSectionsAndDeltaCheckBudget(t *testing.T) {
+	for _, rel := range shipAgentPair.both() {
+		content := rplReadRepoFile(t, rel)
+		// 197-S (Unit D) sections must survive the review-pattern weave.
+		rplRequireTokens(t, rel, content, "Restore Contract", "T1", "T2", "T3")
+		rplRequireTokens(t, rel, content, "Post-Fix Delta Check", "does not consume circuit-breaker budget")
+	}
+	for _, rel := range prLifecyclePair.both() {
+		sec := rplRequireSection(t, rel, "Step 4b")
+		rplRequireTokens(t, rel+" Step 4b", sec, "Post-Fix Delta Check", "does not consume circuit-breaker budget")
+	}
+}
+
 func TestEvidenceConsistencyReviewerPersonaPair(t *testing.T) {
 	for _, rel := range evidencePersonaPair.both() {
 		content := rplReadRepoFile(t, rel)

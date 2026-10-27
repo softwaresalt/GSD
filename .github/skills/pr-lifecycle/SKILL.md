@@ -203,7 +203,8 @@ is enabled:
    §1.7.
 2. Poll for the new review using the same back-off cadence.
 3. Resolve any remaining bot-authored threads per §1.6.
-4. Run the review skill's Post-Fix Delta Check after each review-fix commit and before the push. It is
+4. For each review-fix commit, run the review skill's Post-Fix Delta Check before that commit is pushed (if a
+   fix was already pushed, run it against the pushed commit and push any correction as a follow-up commit). It is
    not a review-fix cycle and does not consume circuit-breaker budget; paste its 4-line result into the PR
    Review History.
 5. Repeat until the review is clean or the review-fix cycle limit is
@@ -324,7 +325,7 @@ After a user-approved merge:
 Runs during post-merge closure, using the Step 3c inventory. It is bounded: it promotes only classes
 that earn promotion and writes no new schema, CLI surface, or telemetry engine.
 
-1. Apply the 5-signal promotion threshold to each inventoried class. A class is promotable when at
+1. Apply the 5-signal promotion threshold (any one signal suffices) to each inventoried class. A class is promotable when at
    least one signal holds: (a) recurrence of two or more findings in the class; (b) a
    cross-contract invariant was violated; (c) the finding escaped both local review and CI; (d) the finding was P0/P1
    or concerned a fail-closed gate; (e) the reviewer-declared recurrence.

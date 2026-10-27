@@ -552,8 +552,8 @@ When a docs-route task (`harness-verification-gated`) is in flight, run this rev
 and Evidence Consistency Reviewer routing before persona routing. Before claiming local readiness,
 record its result (`PATTERN_RETRIEVAL_OK {n} classes`, `PATTERN_RETRIEVAL_EMPTY`, or the
 `TOOL_DEGRADED: pattern-retrieval` record) in the PR readiness block. After each review-fix commit, run
-the review skill's Post-Fix Delta Check before push; it is not a review-fix cycle and does not consume
-circuit-breaker budget.
+the review skill's Post-Fix Delta Check before push; it is not a review-fix cycle and
+does not consume circuit-breaker budget.
 
 #### Stage-Handback Rule (Stage-owned data-currency gaps)
 

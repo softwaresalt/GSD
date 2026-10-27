@@ -53,7 +53,9 @@ file and `git grep <pattern> HEAD` (or `git grep ... HEAD -- <pathspec>`) to sea
 Untracked or uncommitted local artifacts are invisible to hosted reviewers and to the
 default branch, so they never count as evidence. If a referenced file exists only in the
 working tree, report that as a finding. Never use a plain filesystem read or
-a working-tree `grep` to establish a fact.
+a working-tree `grep` to establish a fact. When git is not available to this persona, report
+`TOOL_DEGRADED: branch-tree-read` and mark every finding as unverified rather than falling back
+to the working tree silently.
 
 ## The 10-Point Checklist
 
