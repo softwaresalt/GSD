@@ -37,6 +37,10 @@ assessing one target directory's criterion and generalizing the no-op to the oth
 each directory has its own Phase 2 criterion, and counting `docs/memory` root-only rather than
 recursively.
 
+The 65 file and 642 KB figures are historical values quoted from the task charter and cannot be
+re-measured on the present tree; the later table reflects the tree after `208400a`. `supersedes_claim_in`
+in the frontmatter names a path that no longer resolves (see the next paragraph).
+
 Observation at the time of this correction: the file `docs/closure/pr411-p020-context-compaction-closure.md`
 is no longer present on the tree (removed by the Go-port history cleanup `208400a`), so the
 correction cannot be appended inside it and is recorded here instead. The original claim text
@@ -48,7 +52,9 @@ above is quoted from the 159.002-T task charter.
 count. Per plan review finding 2 the guard is therefore an assertion on the skill's own reported
 output, so guard and skill cannot drift. Every Phase 1 assessment report and every Phase 2
 candidate report produced by `compact-context` MUST satisfy all of these assertions. This note
-changes no compact-context threshold or trigger.
+changes no compact-context threshold or trigger. Until the deferred verifier (below) lands, this
+table is a documentation-only contract: nothing mechanically enforces it, and it is not wired
+into the skill text.
 
 | # | Assertion on the skill's reported output |
 |---|---|
@@ -56,7 +62,7 @@ changes no compact-context threshold or trigger.
 | A2 | Every row counts recursively (all files in all subdirectories), never root-only, and states file count and total size KB |
 | A3 | Every row is compared against `max_files` and `max_size_kb` separately and reports each trigger result on its own |
 | A4 | A no-op or "no further file qualifies" statement is made per directory with that directory's own Phase 2 criterion, and never generalized from another directory's result |
-| A5 | Any candidate named by Phase 2 criteria is listed, even when the total result is a no-op for the other directory triggers |
+| A5 | Every artifact that meets a directory's Phase 2 candidate criteria is listed, regardless of whether another directory's triggers produced a no-op |
 
 ## Measurement at this correction (2026-10-27, branch `feat/167-s-backlog-docs-traceability-hygiene`)
 

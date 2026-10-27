@@ -29,24 +29,47 @@ Historical statements below are observations at that point, not claims about lat
 | Evidence item | Observation |
 |---|---|
 | Candidate (c) "a background Verification & Compaction layer" | Still explicitly DEFERRED, tracked as "living tracker 34D50F2D", in `docs/design-docs/crash-resumption-prune-on-restore-protocol.md` (section "Deferred (living tracker 34D50F2D)"), `.github/agents/_orchestrator.agent.md` and `templates/agents/_orchestrator.agent.md.tmpl` |
-| Archived `34D50F2D` payload | Absent. `.backlogit/archive/stash.jsonl` holds 4 entries, none with this ID, and `git log -S"34D50F2D"` over that file returns nothing; `208400a` pruned the pre-Go-port archive |
+| Archived `34D50F2D` payload | Absent. `.backlogit/archive/stash.jsonl` holds 4 entries at this tree, none with this ID; the Go-port commit `208400a` pruned the pre-Go-port archive |
 | Active stash | No entry with ID `34D50F2D` |
 | `docs/archive/deprecated-supervisor-design/` | Not present in the tree (removed by `208400a`) |
 
 The task charter binds a fail-safe rule: if the evidence is ambiguous, record the ambiguity and
 leave the archival standing; no stash entry is mutated until the evidence is recorded and the
-decision is written down. The original `34D50F2D` text cannot be recovered from the tree, so
-reactivating it would require reconstructing its text from memory, which is fabrication. The
-evidence is therefore treated as ambiguous and the fail-safe direction applies.
+decision is written down. The ambiguity here is not whether candidate (c) is still deferred (it
+is, on three live references) but whether the entry can be reactivated faithfully: the payload
+of `34D50F2D` is absent from both the active and the archived stash, so its text cannot be
+recovered from the tree, and reactivating it would require reconstructing the text from memory,
+which is fabrication. The fail-safe direction therefore applies. Observed state: `34D50F2D` is
+not present in the active or archived stash at this tree, so it is a tracker name whose
+payload is unresolvable, not an entry this shipment can show was archived on a given date; the
+archival is left as found. The original concern that an archive may have been premature is left
+unresolved, and the durable design-doc tracker below is the mitigation.
+
+### Part B disposition (repointing three dangling references)
+
+**Not applicable.** The repointing duty in `159.001-T` applies only if the entry is reactivated,
+and it is not. Its target `docs/archive/deprecated-supervisor-design/` is absent. No reference
+was repointed.
 
 ### Consequences
 
-* `34D50F2D` remains retired/archived; no repointing of its references was performed.
-* The three in-tree references to `34D50F2D` (the design doc, the dogfood Orchestrator agent and
-  the Orchestrator template) are unchanged and out of this shipment's `docs/**` and
-  `.backlogit/**` blast radius where they live outside `docs/`.
+* No stash mutation, no repointing.
+* References to `34D50F2D` in the design doc, the dogfood Orchestrator agent and the
+  Orchestrator template (the three locations named by the task) are unchanged. Other mentions
+  exist in planning and decision records (`docs/plans/`, `docs/decisions/`) and
+  `.backlogit/memories.json` as historical context. The design doc is inside `docs/**` but is
+  not edited because there is no new target ID to repoint to; the agent and template are
+  outside this shipment's `docs/**` and `.backlogit/**` blast radius.
 * `docs/design-docs/crash-resumption-prune-on-restore-protocol.md` continues to serve as the
   durable tracker for deferred candidate (c).
+
+## Decision 1b - Shipment dependency repoint (167-S)
+
+`167-S` previously depended on `168-S`, which no longer exists in `.backlogit/queue/` or
+`.backlogit/archive/`. The operator authorized repointing `dependencies` to `183-S`, giving the
+chain `182-S` then `183-S` then `167-S`. `183-S` is shipped and archived. This is a P-011
+carry-forward backlog change committed before the claim; it is a recorded deviation from the
+plan, which predates the retirement of `168-S`.
 
 ## Decision 2 - P-020 Phase 2 re-assessment (159.003-T Part A)
 
@@ -62,7 +85,10 @@ The four named candidates were checked on the branch tree:
 | `docs/memory/098-S-closure.md` | No (retired by `208400a`) |
 
 Measured per-directory recursive counts, taken before the `167-S` artifacts were added
-(compact-context defaults `max_files` 40, `max_size_kb` 500):
+(compact-context defaults `max_files` 40, `max_size_kb` 500). This is the canonical table;
+other `167-S` records cite it. Sizes are working-tree bytes (CRLF line endings on this
+checkout); committed-blob sizes are about 1735.5 KB, 27.9 KB and 286.2 KB for plans, memory and
+closure respectively, and no trigger conclusion differs between the two methods.
 
 | Directory | Files (recursive) | Size KB (recursive) | Files trigger | Size trigger |
 |---|---|---|---|---|
