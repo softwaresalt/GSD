@@ -245,7 +245,7 @@ verifies exactly four drift-prone classes:
 
 | Check | Class | Rule |
 |---|---|---|
-| `head_sha_parity` | RC-9 | The PR body's current-HEAD readiness value equals `git rev-parse HEAD` (the PR `headRefOid`) at push time, exactly as pr-lifecycle Step 5c and §1.9.4 Check 1 require. A committed evidence artifact cannot contain its own SHA, so it records a separate historical `reviewed_subject_sha` (the commit it reviewed, which may be a parent) and says so explicitly; that historical value is never substituted for the PR-body current-HEAD value. |
+| `head_sha_parity` | RC-9 | The PR body's current-HEAD readiness value equals the SHA being pushed: `git rev-parse HEAD` before the push, then the PR `headRefOid` once the push succeeds, exactly as pr-lifecycle Step 5c and §1.9.4 Check 1 require. A committed evidence artifact cannot contain its own SHA, so it records a separate historical `reviewed_subject_sha` (the commit it reviewed, which may be a parent) and says so explicitly; that historical value is never substituted for the PR-body current-HEAD value. |
 | `identifier_propagation` | RC-10 | `git grep` each corrected identifier (stash ID, shipment ID, verdict token); every hit agrees. |
 | `chronology_verbs` | RC-11 | Every before / prior-to / immediately-before mutation claim resolves to evidence whose commit precedes the mutation, OR the same paragraph contains the word `reconstructed`. This enforces disclosure, not prohibition. |
 | `date_ordering` | RC-12 | Every disposition date is on or after the `created_at` of the entity it dispositions. |
@@ -257,10 +257,10 @@ Binding scope rules:
 * The delta check is **NOT a review-fix cycle** and does **not** consume circuit-breaker budget; it only
   verifies the fix just made. See `{{DOCS_COMPOUND}}/093-S-review-loop-convergence.md` and
   `{{DOCS_COMPOUND}}/2026-08-16-bounded-review-fix-cycle-scope-and-mechanical-consequence-judgment.md`.
-* Timing: before a PR exists (local review-fix commits during Ship's build loop), `head_sha_parity` validates the
-  local readiness record against `git rev-parse HEAD`, and the 4-line result is retained in the session output.
-  After the PR is created or pushed, the same check compares the actual PR body readiness value with the remote
-  `headRefOid` and the result goes into the PR Review History. The check never weakens the §1.9 merge gate.
+* Timing: validate the local candidate SHA (`git rev-parse HEAD`) against the local readiness record before the
+  push, and retain the 4-line result in the session output (this is the only check possible before a PR exists).
+  After a successful push, verify that the PR body readiness value and the remote `headRefOid` equal that same
+  SHA, and record the result in the PR Review History. The check never weakens the §1.9 merge gate.
 * A failing check is corrected as part of the same fix (same contract surface, P-021 C1) and re-run once; it
   is never expanded into out-of-scope work.
 * Owner: Ship, during its review-fix loop. Stage may run it in the report-only analysis posture. It is never
