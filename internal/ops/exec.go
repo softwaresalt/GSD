@@ -122,7 +122,13 @@ func rejectScriptExecutable(exe, dir string) error {
 		}
 		resolved = exe
 		if !filepath.IsAbs(resolved) && dir != "" {
-			resolved = filepath.Join(dir, resolved)
+			// The OS resolves Dir (including "..") after following symlinks;
+			// canonicalize it the same way so the inspected file is the executed one.
+			rd, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				return fmt.Errorf("%w: cannot canonicalize working directory %q: %v", ErrExecShellForbidden, dir, err)
+			}
+			resolved = filepath.Join(rd, resolved)
 		}
 	} else if p, err := exec.LookPath(exe); err == nil {
 		resolved = p
