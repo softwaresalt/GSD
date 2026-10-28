@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"strings"
@@ -112,7 +113,45 @@ func runCheckpointCreate(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runCheckpointScan is a RED-phase structural stub (172.012-T); implemented by 172.013-T.
+// runCheckpointScan classifies the whole store. --json emits the Report JSON
+// (identical to the MCP operation's data); a non-empty blocking set exits 3.
 func runCheckpointScan(args []string, stdout, stderr io.Writer) int {
-	panic("not implemented:runCheckpointScan")
+	asJSON := false
+	for _, a := range args {
+		switch a {
+		case "--json":
+			asJSON = true
+		case "-h", "--help":
+			write(stdout, CheckpointUsage)
+			return 0
+		default:
+			return checkpointUsageError(stderr, "scan: unknown argument %q", a)
+		}
+	}
+	ws, err := os.Getwd()
+	if err != nil {
+		writeln(stderr, "gsd checkpoint: working directory could not be determined")
+		return 1
+	}
+	rep, err := checkpoint.Scan(ws)
+	if err != nil {
+		writef(stderr, "%s: %v\n", checkpoint.OutcomeScanError, err)
+		return 1
+	}
+	if asJSON {
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		writeln(stdout, string(b))
+	} else {
+		writef(stdout, "records: %d  valid: %d  legacy (reported, non-blocking): %d  blocking: %d\n",
+			rep.Total, rep.Valid.Count, rep.Legacy.Count, rep.Blocking.Count)
+		for _, f := range rep.Legacy.Files {
+			writef(stdout, "  legacy   %s\n", f)
+		}
+		for _, r := range rep.Records {
+			if r.Blocking {
+				writef(stdout, "  BLOCKING %s %s: %s\n", r.File, r.Token, r.Reason)
+			}
+		}
+	}
+	return rep.ExitCode()
 }

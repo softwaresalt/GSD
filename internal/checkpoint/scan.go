@@ -2,13 +2,31 @@ package checkpoint
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 // ScanExitBlocking is the distinct exit condition a startup surface branches on
 // when the blocking set is non-empty.
 const ScanExitBlocking = 3
+
+// Scan outcome tokens.
+const (
+	OutcomeScanClean    = "SCAN_CLEAN"
+	OutcomeScanBlocking = "SCAN_BLOCKING"
+	OutcomeScanError    = "SCAN_ERROR"
+)
+
+// scanLimits bound each historical record read.
+var scanLimits = ops.BoundedLimits{MaxBytes: 1 << 20, MaxDepth: 64}
 
 // RecordResult is one classified record.
 type RecordResult struct {
@@ -42,12 +60,73 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
-// Scan classifies every record under the workspace's checkpoint store with
-// origin bound internally to "historical". It never rewrites a record.
-//
-// RED-phase structural stub (172.012-T); implemented by 172.013-T.
+func classifyFile(path string) Outcome {
+	if res := ops.ReadBoundedJSON(path, scanLimits); res.Quarantine != nil {
+		q := res.Quarantine
+		return malformed("unreadable or unparseable record (%s): %s", q.Reason, q.Detail)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return malformed("record could not be read: %v", err)
+	}
+	return ClassifyBytes(data, OriginHistorical)
+}
+
+// Scan classifies EVERY record under the workspace's checkpoint store with the
+// origin bound internally to "historical". No record is skipped, none is left
+// unclassified, and none is rewritten. A missing store is an empty corpus.
 func Scan(workspace string) (Report, error) {
-	panic("not implemented:Scan")
+	rep := Report{Records: []RecordResult{}, Valid: Bucket{Files: []string{}}, Legacy: Bucket{Files: []string{}}, Blocking: Bucket{Files: []string{}}}
+	root, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return rep, fmt.Errorf("checkpoint store unavailable: %w", err)
+	}
+	dir := filepath.Join(root, "checkpoints")
+	if st, serr := os.Stat(dir); serr != nil || !st.IsDir() {
+		return rep, nil
+	}
+	var rels []string
+	walkErr := filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if d.IsDir() || !strings.EqualFold(filepath.Ext(d.Name()), ".json") {
+			return nil
+		}
+		rel, rerr := filepath.Rel(dir, p)
+		if rerr != nil {
+			return rerr
+		}
+		rels = append(rels, filepath.ToSlash(rel))
+		return nil
+	})
+	if walkErr != nil {
+		return rep, fmt.Errorf("checkpoint store could not be enumerated: %w", walkErr)
+	}
+	sort.Strings(rels)
+	for _, rel := range rels {
+		out := classifyFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		rep.Records = append(rep.Records, RecordResult{File: rel, Class: out.Class, Token: out.Token, Blocking: out.Blocking, Reason: out.Reason})
+		switch {
+		case out.Blocking:
+			rep.Blocking.Files = append(rep.Blocking.Files, rel)
+		case out.Class == ClassLegacyNoSchemaVersion:
+			rep.Legacy.Files = append(rep.Legacy.Files, rel)
+		default:
+			rep.Valid.Files = append(rep.Valid.Files, rel)
+		}
+	}
+	rep.Total = len(rep.Records)
+	rep.Valid.Count, rep.Legacy.Count, rep.Blocking.Count = len(rep.Valid.Files), len(rep.Legacy.Files), len(rep.Blocking.Files)
+	return rep, nil
+}
+
+// ToMap renders the report as the JSON object both front ends emit.
+func (r Report) ToMap() map[string]any {
+	b, _ := json.Marshal(r)
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	return m
 }
 
 // ScanSpec is the guarded, read-only scan operation (MCP-projectable). It accepts
@@ -58,8 +137,21 @@ func ScanSpec() ops.OperationSpec {
 		Name:        "scan",
 		Description: "Classify every checkpoint record under the store (read-only); reports valid, legacy and blocking sets.",
 		MCP:         true,
-		Handler: func(ctx context.Context, _ map[string]any) (ops.OperationResult, error) {
-			panic("not implemented:ScanSpec.Handler")
+		Handler: func(_ context.Context, _ map[string]any) (ops.OperationResult, error) {
+			ws, err := os.Getwd()
+			if err != nil {
+				return ops.OperationResult{Outcome: OutcomeScanError, Code: "WORKSPACE_UNAVAILABLE", Message: "working directory could not be determined"}, nil
+			}
+			rep, err := Scan(ws)
+			if err != nil {
+				return ops.OperationResult{Outcome: OutcomeScanError, Code: "STORE_UNAVAILABLE", Message: err.Error()}, nil
+			}
+			res := ops.OperationResult{Outcome: OutcomeScanClean, OK: true, Data: rep.ToMap()}
+			if rep.Blocking.Count > 0 {
+				res.Outcome, res.OK = OutcomeScanBlocking, false
+				res.Message = fmt.Sprintf("%d blocking record(s); startup must fail closed to operator handoff", rep.Blocking.Count)
+			}
+			return res, nil
 		},
 	}
 }
