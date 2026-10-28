@@ -8,7 +8,7 @@ close_path: "cascade"
 close_evidence: "docs/closure/evidence/186-S-180-F-close-evidence.json"
 conditions:
   - condition: "Disclose that the cascade ran on backlogit 1.12.0, outside the verified 1.11 engine line, and that the runner's engine_verdict is hard-coded VERIFIED (so it is not a verification), and track operator validation of the 1.12.0 cascade semantics as a separate follow-up (stash D1B35CEC, opened by the 185-S closure). This condition is satisfied by the disclosure and the follow-up only; operator validation of the engine line is NOT recorded and is not claimed."
-      satisfied: true
+    satisfied: true
     evidence: "docs/closure/186-S-180-F-post-merge-closure.md#close-path-and-engine-verification-deviation"
   - condition: "Manifest-fixture reconstruction disclosed: only four live verdict manifests exist in this checkout and they form a fourth shape. Two Family-A fixtures and the Family-B fixture are reconstructed and the Family-C fixture is synthetic. The disclosure is satisfied; it does not claim the historical originals were pinned."
     satisfied: true
