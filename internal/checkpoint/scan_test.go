@@ -1,0 +1,127 @@
+package checkpoint
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"testing"
+)
+
+// corpus writes a fixture store and returns the workspace and a content-hash map.
+func corpus(t *testing.T, files map[string]string) (string, map[string]string) {
+	t.Helper()
+	ws := t.TempDir()
+	hashes := map[string]string{}
+	for name, body := range files {
+		p := filepath.Join(ws, ".backlogit", "checkpoints", filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte(body))
+		hashes[p] = hex.EncodeToString(sum[:])
+	}
+	return ws, hashes
+}
+
+var fixtureCorpus = map[string]string{
+	"valid.json":             rec(1, "resolved", "Resume at 172.005-T."),
+	"legacy-hintless.json":   rec(1, "shipped", nil),
+	"legacy-no-schema.json":  rec(nil, "abandoned", "ok"),
+	"active-hintless.json":   rec(1, "active", " "),
+	"queued-hintless.json":   rec(1, "queued", nil),
+	"future-schema.json":     rec(2, "resolved", "h"),
+	"torn.json":              `{"schema_version":1,"agent":"ship","context":{"a":`,
+	"archive/old-valid.json": rec(1, "resolved", "archived hint"),
+	"archive/old-torn.json":  `{"schema_version":1,"status":"re`,
+	"unknown-status.json":    rec(1, "paused", "h"),
+	"duplicate-keys.json":    `{"schema_version":1,"schema_version":1,"status":"active","agent":"ship","session_id":"s","phase":"p","resume_hint":"h"}`,
+}
+
+func TestScanClassifiesEveryRecordIntoExactlyOneBucket(t *testing.T) {
+	ws, _ := corpus(t, fixtureCorpus)
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Total != len(fixtureCorpus) || len(rep.Records) != len(fixtureCorpus) {
+		t.Fatalf("no record may be skipped: total=%d records=%d want=%d", rep.Total, len(rep.Records), len(fixtureCorpus))
+	}
+	if rep.Valid.Count+rep.Legacy.Count+rep.Blocking.Count != rep.Total {
+		t.Fatalf("buckets must partition the corpus: %+v", rep)
+	}
+	for _, r := range rep.Records {
+		if !validClass(r.Class) {
+			t.Errorf("unclassified record %+v", r)
+		}
+	}
+	wantLegacy := []string{"legacy-hintless.json", "legacy-no-schema.json"}
+	got := append([]string(nil), rep.Legacy.Files...)
+	sort.Strings(got)
+	if !reflect.DeepEqual(got, wantLegacy) || rep.Legacy.Count != 2 {
+		t.Fatalf("legacy set enumerated by filename and count: got %v (%d), want %v", got, rep.Legacy.Count, wantLegacy)
+	}
+	tokens := map[string]Token{}
+	for _, r := range rep.Records {
+		tokens[r.File] = r.Token
+	}
+	if tokens["active-hintless.json"] != TokenActiveHintless || tokens["queued-hintless.json"] != TokenActiveHintless {
+		t.Errorf("non-terminal hintless must be CHECKPOINT_ACTIVE_HINTLESS: %v", tokens)
+	}
+	for _, f := range []string{"future-schema.json", "torn.json", "unknown-status.json", "duplicate-keys.json", "archive/old-torn.json"} {
+		if tokens[f] != TokenRecordMalformed {
+			t.Errorf("%s must be CHECKPOINT_RECORD_MALFORMED, got %q", f, tokens[f])
+		}
+	}
+	if rep.Blocking.Count != 7 || rep.ExitCode() != ScanExitBlocking {
+		t.Fatalf("blocking set must cover both branches with the distinct exit: %+v exit=%d", rep.Blocking, rep.ExitCode())
+	}
+}
+
+func TestScanNeverRewritesAndIsDeterministic(t *testing.T) {
+	ws, hashes := corpus(t, fixtureCorpus)
+	a, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := Scan(ws)
+	if !reflect.DeepEqual(a, b) {
+		t.Fatal("scan must be deterministic over the same corpus")
+	}
+	for p, want := range hashes {
+		body, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("record removed: %s", p)
+		}
+		sum := sha256.Sum256(body)
+		if hex.EncodeToString(sum[:]) != want {
+			t.Fatalf("historical record rewritten: %s", p)
+		}
+	}
+}
+
+func TestScanCleanCorpusExitsZero(t *testing.T) {
+	ws, _ := corpus(t, map[string]string{
+		"a.json": rec(1, "resolved", "hint"),
+		"b.json": rec(1, "shipped", nil),
+	})
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Blocking.Count != 0 || rep.ExitCode() != 0 || rep.Legacy.Count != 1 || rep.Valid.Count != 1 {
+		t.Fatalf("unexpected report %+v", rep)
+	}
+}
+
+func TestScanOriginIsNotAParameter(t *testing.T) {
+	spec := ScanSpec()
+	if !spec.MCP || len(spec.Params) != 0 {
+		t.Fatalf("scan must be MCP-projectable with no parameters: %+v", spec)
+	}
+}
