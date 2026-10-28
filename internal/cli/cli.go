@@ -60,6 +60,7 @@ Usage:
   gsd routing resolve   Resolve a site's model route (read-only, fail-closed) to one JSON document
   gsd op                List and run registered agent-safe operations
   gsd mcp               Serve projected operations as an MCP stdio (JSON-RPC 2.0) server
+  gsd checkpoint        Guarded checkpoint create/scan (see "gsd checkpoint help")
   gsd bundle            Build or read directly from the gsd-assets.zip content bundle
   gsd eval              Headless evaluation (frozen-state runner + reviewer matrix)
   gsd setup-vscode      Write agent discovery entries to VS Code user settings
@@ -250,6 +251,8 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 		return runRouting(rest, stdout, stderr)
 	case "op":
 		return runOp(rest, stdout, stderr, reg)
+	case "checkpoint":
+		return runCheckpoint(rest, stdout, stderr)
 	case "mcp":
 		return runMCP(rest, stdin, stdout, stderr, reg)
 	case "bundle":
@@ -869,6 +872,8 @@ func init() {
 	if err := ops.DefaultRegistry().Register(gitops.Spec()); err != nil {
 		panic(err)
 	}
+	// checkpoint/create (CLI-only) and checkpoint/scan (MCP-projected) register
+	// themselves from the checkpoint package's init.
 }
 
 func runGateDAGReadiness(args []string, stdout, stderr io.Writer) int {

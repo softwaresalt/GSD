@@ -4,6 +4,19 @@
 
 ### Changed
 
+- **Guarded checkpoint producer path (172-F / 180-S, SHIP-22, 71200CBB):** checkpoints are now created only through
+  `gsd checkpoint create (--state-dump-file <path> | --state-dump-json <json>)`, which validates a specific
+  `resume_hint` and the closed V1 namespace strictly pre-write (mutually exclusive inputs, no public `--origin`,
+  workspace-contained regular-file input, independent size/depth/string/collection bounds, fixed-argv delegation to the
+  official backlogit create call) and writes nothing on any failure. `gsd checkpoint scan [--json]` (and the MCP
+  `checkpoint_scan` operation) classify every historical record (`VALID`, `LEGACY_NO_SCHEMA_VERSION`, `QUARANTINED`) with
+  the tokens `CHECKPOINT_LEGACY_HINTLESS_RESOLVED`, `CHECKPOINT_ACTIVE_HINTLESS` and `CHECKPOINT_RECORD_MALFORMED`, exit 3
+  on a non-empty blocking set, and never rewrite a record. The Checkpoint Payload Contract, Stage and Ship (templates and
+  installed mirrors), both backlog registries (`create_checkpoint` now maps to the guarded adapter), `.mcp.json` (the
+  `backlogit` server grant is an enumerated list without raw `backlogit_create_checkpoint`; the `gsd` server projects
+  `checkpoint_scan`) and the Ship/Stage tool declarations (`{{BACKLOG_TOOLS_GUARDED}}`) changed together in one
+  activation commit. A typed producer inventory (`schemas/checkpoint-producer-inventory.json`) with bounded markers
+  reconciles every producer surface.
 - **Harvest review gate is fail-closed (180-F):** the previous ADVISORY-with-operator-authorization path in harvest is
   removed; an ADVISORY verdict now yields `HARVEST_REFUSED`. Harvest admission also validates the canonical manifest
   and cross-checks the roster entry for the latest attempt.

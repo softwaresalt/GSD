@@ -20,6 +20,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogsuf"
 	"github.com/softwaresalt/GSD/internal/bundle"
+	"github.com/softwaresalt/GSD/internal/checkpoint"
 	"github.com/softwaresalt/GSD/internal/frontmatter"
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/modelrouting"
@@ -841,6 +842,13 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 	if toolName != "" {
 		setDef("BACKLOG_TOOL_NAME", toolName)
 		setDef("BACKLOG_TOOLS", toolName)
+		guardedTools := toolName
+		if toolName == "backlogit" {
+			// Stage/Ship never declare the raw create tool; checkpoints are created
+			// only through the guarded adapter (gsd checkpoint create).
+			guardedTools = checkpoint.BacklogitToolDeclarations()
+		}
+		setDef("BACKLOG_TOOLS_GUARDED", guardedTools)
 	}
 	blDir := strOr(registry["directory"], strOr(backlogCfg["directory"], vars["BACKLOG_DIRECTORY"]))
 	if blDir != "" {

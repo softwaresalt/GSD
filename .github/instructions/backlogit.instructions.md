@@ -163,10 +163,13 @@ A backlogit structured checkpoint payload MUST:
 1. declare `"schema_version": 1` as a top-level field — without it backlogit
    skips V1 validation and auto-population entirely and writes the payload
    through unvalidated;
-2. be written through the official create operation — MCP
-   `backlogit_create_checkpoint` (`state_dump`) or CLI
-   `backlogit checkpoint create --state-dump` — never by writing a file into
-   the checkpoints directory directly;
+2. be written only through the guarded adapter `gsd checkpoint create`
+   (`--state-dump-file <path>` or `--state-dump-json <json>`, mutually
+   exclusive), which validates the closed V1 namespace and a specific
+   `resume_hint` strictly pre-write and then performs the official create
+   operation itself — a producer never calls the raw create operation directly
+   (neither the MCP tool nor the backlogit CLI form), and never writes a file
+   into the checkpoints directory directly;
 3. carry `agent` (`stage` or `ship`), `session_id`, `phase`, and a
    `resume_hint` specific enough to support a later recovery decision;
 4. nest all domain data (feature/shipment/stash IDs, artifact paths, branch
@@ -189,6 +192,46 @@ A backlogit structured checkpoint payload MUST:
   }
 }
 ```
+
+### Historical Checkpoint Classification Policy
+
+This policy is the vocabulary for classifying checkpoint records that already
+exist. It adds no prohibition of its own: it classifies and reports, and it never
+rewrites a historical record. Producer enforcement lives in rule 2 of the
+Checkpoint Payload Contract above and in the guarded adapter
+`gsd checkpoint create`; the executable form of this policy is
+`gsd checkpoint scan --json`.
+
+**Outcome set (total over every record):**
+
+| Outcome | Severity | Meaning |
+|---|---|---|
+| `CHECKPOINT_LEGACY_HINTLESS_RESOLVED` | reported, non-blocking | A record in a TERMINAL status carrying no usable `resume_hint`. Excluded from the recovery candidate set and enumerated by filename, so the exemption is visible rather than silent. |
+| `CHECKPOINT_ACTIVE_HINTLESS` | BLOCKING | A record in a NON-TERMINAL status with a missing, empty, or whitespace-only `resume_hint`. Fails closed to operator handoff. |
+| `CHECKPOINT_RECORD_MALFORMED` | BLOCKING | Any record that cannot be classified structurally. Fails closed to operator handoff. |
+
+**Status partition (total across every accepted status).** The accepted status
+enum is `queued`, `active`, `shipped`, `abandoned`, and `resolved`. NON-TERMINAL
+is `{active, queued}`. TERMINAL is `{shipped, abandoned, resolved}`. `abandoned`
+is named explicitly and is terminal: a record for deliberately stopped work never
+enters the blocking bucket and never halts startup.
+
+**Malformed classes (enumerated, not inferred).** Each of the following is
+`CHECKPOINT_RECORD_MALFORMED` and BLOCKS: an unparseable or truncated document;
+duplicate keys; a non-object root; a missing `status`; a wrong-typed `status`; an
+unrecognized `status` value outside the accepted enum; a `schema_version` this
+implementation does not understand (a FUTURE version blocks rather than
+degrades); a required field present with the wrong type; and a record that has no
+`schema_version` while in a NON-TERMINAL status. A terminal record with no
+`schema_version` is reported in the legacy bucket (`LEGACY_NO_SCHEMA_VERSION`)
+and is non-blocking. For historical records a JSON `null` in an optional field is
+treated as absent, not as a wrong type.
+
+**Totality.** No record is ever unclassified and no record falls through to a
+silent pass. Every record resolves to exactly one of `VALID`,
+`LEGACY_NO_SCHEMA_VERSION` (the reported legacy bucket, including
+`CHECKPOINT_LEGACY_HINTLESS_RESOLVED`), or `QUARANTINED` (blocking:
+`CHECKPOINT_ACTIVE_HINTLESS` or `CHECKPOINT_RECORD_MALFORMED`).
 
 ## Traceability Protocol
 

@@ -275,6 +275,7 @@ Derive all template variables from the profile. The variable resolution table de
 | `{{FIELD_TYPE}}` | Registry `field_mapping.item_type` | `type` | `type` |
 | `{{FIELD_DESCRIPTION}}` | Registry `field_mapping.description` | `description` | `description` |
 | `{{BACKLOG_TOOLS}}` | Backlog MCP server name from registry | `backlog` | `backlog` |
+| `{{BACKLOG_TOOLS_GUARDED}}` | Agent tool declaration for Stage/Ship: equals `{{BACKLOG_TOOLS}}` except for the `backlogit` tool, where it is the enumerated `backlogit/<tool>` list that excludes the raw `backlogit_create_checkpoint` (checkpoints are created only through the guarded adapter `gsd checkpoint create`) | _(enumerated list without raw create)_ | `backlog` |
 | `{{EXTENDED_OPERATIONS_TABLE}}` | Registry `advanced_operations` formatted as Markdown table | _(backlogit-specific ops table)_ | _(empty string if not supported)_ |
 | `{{FEATURE_SHIPMENTS}}` | Registry `features.shipments` | `true` | `false` |
 | `{{OP_CREATE_SHIPMENT_MCP}}` | Registry `operations.create_shipment.mcp_tool` | `backlogit_create_shipment` | _(empty string)_ |
@@ -286,7 +287,7 @@ Derive all template variables from the profile. The variable resolution table de
 | `{{OP_SHIP_SHIPMENT_MCP}}` | Registry `operations.ship_shipment.mcp_tool` | `backlogit_ship_shipment` | _(empty string)_ |
 | `{{OP_ADD_TO_SHIPMENT_MCP}}` | Registry `operations.add_to_shipment.mcp_tool` | `backlogit_add_to_shipment` | _(empty string)_ |
 | `{{OP_RETURN_BLOCKED_MCP}}` | Registry `operations.return_blocked.mcp_tool` | `backlogit_return_blocked` | _(empty string)_ |
-| `{{OP_CREATE_CHECKPOINT_MCP}}` | Registry `operations.create_checkpoint.mcp_tool` | `backlogit_create_checkpoint` | _(empty string)_ |
+| `{{OP_CREATE_CHECKPOINT_MCP}}` | Registry `operations.create_checkpoint.mcp_tool` | _(empty string; the guarded adapter `gsd checkpoint create` is CLI-only)_ | _(empty string)_ |
 | `{{OP_LIST_CHECKPOINTS_MCP}}` | Registry `operations.list_checkpoints.mcp_tool` | `backlogit_list_checkpoints` | _(empty string)_ |
 | `{{OP_GET_CHECKPOINT_MCP}}` | Registry `operations.get_checkpoint.mcp_tool` | `backlogit_get_checkpoint` | _(empty string)_ |
 | `{{OP_RESOLVE_CHECKPOINT_MCP}}` | Registry `operations.resolve_checkpoint.mcp_tool` | `backlogit_resolve_checkpoint` | _(empty string)_ |
@@ -797,7 +798,7 @@ Example overlay target map for `agent-engram`:
 **Eligibility signals** (when to recommend backlogit):
 * `.vscode/mcp.json` or `.mcp.json` configures the `backlogit` MCP server
 * `.backlogit/` directory present with a config file
-* `AGENTS.md` or agent files reference backlogit tool names (`backlogit_query_sql`, `backlogit_get_queue`, `backlogit_create_checkpoint`)
+* `AGENTS.md` or agent files reference backlogit tool names (`backlogit_query_sql`, `backlogit_get_queue`, `backlogit_resolve_checkpoint`)
 
 **Recommendation logic**: Recommend when `backlog_tool.detected: true` and `backlog_tool.tool_name` is `backlogit` in the workspace profile.
 

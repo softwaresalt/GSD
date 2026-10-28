@@ -3,7 +3,7 @@ name: _Ship
 id: gsd/pipeline/ship
 description: "Manages the backlog-to-shipped pipeline for gsd template development: build, review, CI, and PR lifecycle"
 maturity: stable
-tools: vscode, execute, read, agent, edit, search, web, 'microsoft-docs/*', 'backlogit/*', ms-python.python/getPythonEnvironmentInfo, ms-python.python/getPythonExecutableCommand, ms-python.python/installPythonPackage, ms-python.python/configurePythonEnvironment, todo
+tools: vscode, execute, read, agent, edit, search, web, 'microsoft-docs/*', backlogit/backlogit_abandon_checkpoint, backlogit/backlogit_ack_hook_events, backlogit/backlogit_add_dependency, backlogit/backlogit_add_link, backlogit/backlogit_add_to_shipment, backlogit/backlogit_adopt_item, backlogit/backlogit_append_comment, backlogit/backlogit_archive_item, backlogit/backlogit_block_shipment, backlogit/backlogit_claim_shipment, backlogit/backlogit_cleanup_checkpoints, backlogit/backlogit_correct_stash_provenance, backlogit/backlogit_create_item, backlogit/backlogit_create_shipment, backlogit/backlogit_delete_item, backlogit/backlogit_deliberate, backlogit/backlogit_dispose_shipment, backlogit/backlogit_docs_classify, backlogit/backlogit_docs_lint, backlogit/backlogit_docs_migrate, backlogit/backlogit_docs_scope, backlogit/backlogit_doctor, backlogit/backlogit_export_command_map, backlogit/backlogit_fetch_stash, backlogit/backlogit_get_checkpoint, backlogit/backlogit_get_dependencies, backlogit/backlogit_get_item, backlogit/backlogit_get_links, backlogit/backlogit_get_metadata_catalog, backlogit/backlogit_get_queue, backlogit/backlogit_get_shipment, backlogit/backlogit_get_version, backlogit/backlogit_get_wit_metadata, backlogit/backlogit_harvest_stash, backlogit/backlogit_list_checkpoints, backlogit/backlogit_list_items, backlogit/backlogit_list_shipments, backlogit/backlogit_list_templates, backlogit/backlogit_list_types, backlogit/backlogit_log_telemetry, backlogit/backlogit_merge_sync, backlogit/backlogit_move_item, backlogit/backlogit_normalize_blocked_shipment, backlogit/backlogit_poll_hook_events, backlogit/backlogit_quarantine_checkpoint, backlogit/backlogit_query_sql, backlogit/backlogit_reconcile_archived_lifecycle, backlogit/backlogit_remove_dependency, backlogit/backlogit_remove_link, backlogit/backlogit_resolve_checkpoint, backlogit/backlogit_return_blocked, backlogit/backlogit_save_memory, backlogit/backlogit_search_items, backlogit/backlogit_ship_shipment, backlogit/backlogit_stash, backlogit/backlogit_stash_archive, backlogit/backlogit_stash_edit, backlogit/backlogit_stash_get, backlogit/backlogit_stash_remove, backlogit/backlogit_sync_index, backlogit/backlogit_telemetry_harvest, backlogit/backlogit_track_commit, backlogit/backlogit_unblock_shipment, backlogit/backlogit_update_item, ms-python.python/getPythonEnvironmentInfo, ms-python.python/getPythonExecutableCommand, ms-python.python/installPythonPackage, ms-python.python/configurePythonEnvironment, todo
 max_subagent_tier: 3
 reasoning_effort: "medium"
 model_provider: "anthropic"
@@ -179,6 +179,7 @@ is prohibited (P-001 role separation).
 
 **ZERO-CANDIDATE NORMAL STARTUP**
 1. Call `backlogit_list_checkpoints` with `consumer_id: "ship"` and NO `status` or `agent` filter (enumerate ALL checkpoint summaries). A `status`/`agent` filter applied at the API call is unsafe for this fail-closed scan: a parse-failure or schema-invalid checkpoint record is commonly returned as a quarantined summary with an empty `agent`/`status`, and such filters would silently exclude it — letting Ship incorrectly report zero candidates and begin fresh work while an unresolved malformed checkpoint exists.
+1a. **Historical-record scan (executable contract)**: invoke the command `gsd checkpoint scan --json` and branch on its structured JSON output. This section deliberately restates no classification predicate; the command is the single decision procedure. The JSON enumerates every record with its bucket, reports the legacy set by filename and count (`CHECKPOINT_LEGACY_HINTLESS_RESOLVED`, a terminal-status record with no usable `resume_hint`, EXCLUDED from the candidate set and surfaced in the session output so the exemption is visible), and reports the blocking set (`CHECKPOINT_ACTIVE_HINTLESS` for a non-terminal record with a missing, empty, or whitespace-only `resume_hint`, and `CHECKPOINT_RECORD_MALFORMED` for a structurally unclassifiable record). A non-empty blocking set (exit 3) halts startup and FAILS CLOSED to operator handoff; any other non-zero exit (the scan could not complete) also FAILS CLOSED. The classification is total and deterministic over the corpus: no record is left unclassified.
 2. **Fail closed on validation/quarantine anomalies FIRST**: inspect every enumerated summary for a validation error, quarantine flag, or missing/malformed required field, regardless of its (possibly empty) `agent`/`status` value. If ANY such anomaly is present, FAIL CLOSED to operator handoff immediately — surface the anomaly, do not continue to normal shipment validation, and do not proceed to the zero-candidate check below. This check runs on the full enumeration, never on a pre-filtered subset.
 3. Only after step 2 finds no anomalies, partition the valid records to entries whose `agent` field is exactly `ship` AND `status` is `active` (Ship's own active candidates only; no age bound — an unresolved active checkpoint remains a candidate regardless of age, since age alone can never prove a prior session dead). Stale-checkpoint cleanup is a separate, explicit hygiene operation and never a filter on candidate enumeration here.
 4. If NO active `ship`-owned checkpoint exists among the valid records, there is nothing to recover. Continue directly to normal shipment validation (Step 0.5 below). This is EXPLICITLY NOT a failure and NOT an operator handoff — it is the expected steady state on most session starts.
@@ -988,15 +989,24 @@ updated the safe-close algorithm. Backlogit 1.8.0 supports only `queued -> activ
    the five review metrics in the closure record's review section.
 4. Update documentation if templates changed significantly.
 5. Write session memory to `docs/memory/`. When the `backlogit` capability pack is
-   installed and `backlogit_create_checkpoint` is available, also persist a
-   phase-tagged structured checkpoint through backlogit, conforming to the
-   Checkpoint Payload Contract (`schema_version: 1`, written only through the
-   official create operation, all domain data nested under `context`) — see
+   installed and the registry advertises checkpoint operations, also persist a
+   phase-tagged structured checkpoint by invoking the guarded adapter
+   `gsd checkpoint create --state-dump-file <path>` (never the raw backlogit create
+   operation), conforming to the Checkpoint Payload Contract (`schema_version: 1`, all
+   domain data nested under `context`, a specific `resume_hint`) — see
    `.github/instructions/backlogit.instructions.md`. Resolve any still-active
+   <!-- checkpoint-producer: id=ship-closure via=adapter -->
    checkpoints from the current session with `backlogit_resolve_checkpoint`
    before ending the session; leave at most one final best-effort checkpoint
    only when closure work must survive a context-window shutdown, and never
    leave an active recovery candidate for completed work.
+   **Producer `resume_hint` guarantee (Ship)**: every Ship-authored checkpoint emits a
+   top-level `resume_hint` specific enough to support a later recovery decision. The hint
+   names the next actionable step or states explicitly that no re-entry is required; a
+   generic or empty string does not satisfy the guarantee. This explicitly includes the
+   minimal end-of-session completion checkpoint, the shape in which the historical gap
+   was first observed: a completion checkpoint is exactly the case an author is most
+   likely to treat as not needing a hint, and it needs one.
 6. **Mandatory (P-020)**: Invoke **compact-context** with `target: all` to consolidate
    memory checkpoints, finalize any decided-plans, and compact closure artifacts, then
    record the outcome as the operational-closure artifact's compaction status.
