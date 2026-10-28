@@ -26,7 +26,24 @@ func refuse(code, msg string) ops.OperationResult {
 }
 
 func runGit(ctx context.Context, workspace string, argv ...string) (ops.ExecResult, error) {
-	return ops.ExecFixedArgv(ctx, ops.ExecSpec{Allowlist: gitAllowlist, Argv: append([]string{"git"}, argv...), Dir: workspace})
+	return ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: gitAllowlist,
+		Argv:      append([]string{"git"}, argv...),
+		Dir:       workspace,
+		Env:       gates.SanitizedGitEnv(), // no GIT_DIR / GIT_WORK_TREE repository redirection
+	})
+}
+
+// workspaceIsRepoTop reports whether workspace is itself the repository top
+// level, so a nested directory can never make git modify an ancestor repository.
+func workspaceIsRepoTop(ctx context.Context, workspace string) bool {
+	top, err := runGit(ctx, workspace, "rev-parse", "--show-toplevel")
+	if err != nil || top.ExitCode != 0 {
+		return false
+	}
+	a, errA := os.Stat(workspace)
+	b, errB := os.Stat(strings.TrimSpace(string(top.Stdout)))
+	return errA == nil && errB == nil && os.SameFile(a, b)
 }
 
 // EnsureBranch resolves the shipment's workspace-authoritative branch, validates
@@ -50,6 +67,9 @@ func EnsureBranch(ctx context.Context, workspace, shipmentID string) ops.Operati
 	name := resolved.SelectedBranch
 	if name == "" || gates.ValidateBranchShortName(name) != nil || gates.IsOptionLike(name) {
 		return refuse("BRANCH_NAME_REJECTED", "resolved branch name failed validation")
+	}
+	if !workspaceIsRepoTop(ctx, workspace) {
+		return refuse("WORKSPACE_NOT_REPO_TOP", "the workspace is not the top level of its git repository")
 	}
 	chk, err := runGit(ctx, workspace, "check-ref-format", "--branch", name)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -189,20 +190,77 @@ func ResolveExpectedBranches(s ShipmentBranchState) (BranchResolution, error) {
 
 var shipmentIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
+// Additional gate tokens.
+const (
+	TokenShipmentNotFound = "SHIPMENT_NOT_FOUND"
+	TokenBranchUnknown    = "BRANCH_UNKNOWN"
+)
+
+// SanitizedGitEnv returns the process environment without variables that
+// redirect git to a different repository, work tree, index or object store.
+func SanitizedGitEnv() []string {
+	drop := map[string]bool{
+		"GIT_DIR": true, "GIT_WORK_TREE": true, "GIT_INDEX_FILE": true, "GIT_COMMON_DIR": true,
+		"GIT_NAMESPACE": true, "GIT_OBJECT_DIRECTORY": true, "GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
+		"GIT_CEILING_DIRECTORIES": true, "GIT_DISCOVERY_ACROSS_FILESYSTEM": true, "GIT_PREFIX": true,
+	}
+	var out []string
+	for _, kv := range os.Environ() {
+		name := kv
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			name = kv[:i]
+		}
+		if !drop[strings.ToUpper(name)] {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// containedRegularFile reads cand only when it is a regular file (never a
+// link) whose fully resolved path stays inside base after resolving symlinks,
+// junctions and reparse points in every parent component.
+func containedRegularFile(base, cand string) ([]byte, error) {
+	li, err := os.Lstat(cand)
+	if err != nil {
+		return nil, err
+	}
+	if !li.Mode().IsRegular() {
+		return nil, errors.New("shipment record is not a regular file (links are rejected)")
+	}
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return nil, err
+	}
+	realCand, err := filepath.EvalSymlinks(cand)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(realBase, realCand)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, errors.New("shipment record resolves outside the backlog root")
+	}
+	return os.ReadFile(realCand)
+}
+
 // LoadShipmentBranchState reads the shipment record from the workspace backlog
 // (queue, then archive). found is false when no record exists or the id is not
-// a plain identifier; an existing but unparseable record returns an error.
+// a plain identifier; an existing record that is a link, escapes its root, is
+// not a shipment, carries a different id, or is unparseable returns an error.
 func LoadShipmentBranchState(workspace, shipmentID string) (ShipmentBranchState, bool, error) {
 	if !shipmentIDRe.MatchString(shipmentID) {
 		return ShipmentBranchState{}, false, nil
 	}
 	for _, d := range DiscoverBacklogDirs(workspace) {
 		cand := filepath.Join(d, shipmentID+".md")
-		info, err := os.Stat(cand)
-		if err != nil || !info.Mode().IsRegular() {
+		if _, err := os.Lstat(cand); err != nil {
 			continue
 		}
-		raw, err := os.ReadFile(cand)
+		base := workspace
+		if os.Getenv("BACKLOGIT_WORKSPACE_DIR") != "" {
+			base = filepath.Dir(d) // operator-designated backlog root override
+		}
+		raw, err := containedRegularFile(base, cand)
 		if err != nil {
 			return ShipmentBranchState{}, true, err
 		}
@@ -213,6 +271,12 @@ func LoadShipmentBranchState(workspace, shipmentID string) (ShipmentBranchState,
 		var parsed map[string]any
 		if err := yaml.Unmarshal(m[1], &parsed); err != nil || parsed == nil {
 			return ShipmentBranchState{}, true, errors.New("shipment record frontmatter is not parseable")
+		}
+		if at, _ := parsed["artifact_type"].(string); at != "shipment" {
+			return ShipmentBranchState{}, true, errors.New("record is not a shipment artifact")
+		}
+		if id := strings.TrimSpace(fmt.Sprint(parsed["id"])); id != shipmentID {
+			return ShipmentBranchState{}, true, errors.New("shipment record id does not match the requested identifier")
 		}
 		st := ShipmentBranchState{ID: shipmentID}
 		if t, ok := parsed["title"].(string); ok {
@@ -250,52 +314,82 @@ func hasAliasOwnerPrefix(id, branch string) bool {
 	return strings.HasPrefix(branch, "feat/"+sl+"-") || strings.HasPrefix(branch, "chore/"+sl+"-")
 }
 
+// workspaceDefaultBranches returns the workspace's actual default branch
+// (origin/HEAD) and only falls back to main/master when it cannot be determined.
+func workspaceDefaultBranches(workspace string) []string {
+	cmd := exec.Command("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+	cmd.Dir = workspace
+	cmd.Env = SanitizedGitEnv()
+	if out, err := cmd.Output(); err == nil {
+		if name := strings.TrimPrefix(strings.TrimSpace(string(out)), "origin/"); name != "" {
+			return []string{name}
+		}
+	}
+	return []string{"main", "master"}
+}
+
 // EvaluateBranchTopology resolves the expected branches for shipmentID through
 // the single resolver and checks branch ownership of currentBranch. The three
 // resolution fields are populated on both the pass and the block path in every
 // phase. pre_claim never enforces ownership (the branch is created after it).
+// Under title_alias an already-owned branch (an expected alias or an id-prefixed
+// branch) is preserved as selected_branch so a supported resumption is not
+// halted; an explicit contract is always exact.
 func EvaluateBranchTopology(workspace, shipmentID, phase, currentBranch string) BranchTopologyResult {
 	res := BranchTopologyResult{Status: "pass", ResolutionSource: ResolutionTitleAlias, ExpectedBranches: []string{}}
 	if shipmentID == "" {
 		return res
 	}
-	state, found, err := LoadShipmentBranchState(workspace, shipmentID)
-	if err != nil {
-		res.Status, res.Token = "block", TokenShipmentRecordUnreadable
-		res.Message = "shipment record unreadable: " + err.Error()
+	block := func(token, msg string) BranchTopologyResult {
+		res.Status, res.Token, res.Message = "block", token, msg
 		return res
 	}
+	state, found, err := LoadShipmentBranchState(workspace, shipmentID)
+	if err != nil {
+		return block(TokenShipmentRecordUnreadable, "shipment record unreadable: "+err.Error())
+	}
 	if !found {
-		state = ShipmentBranchState{ID: shipmentID}
+		return block(TokenShipmentNotFound, "no shipment record could be resolved for the supplied shipment")
 	}
 	r, err := ResolveExpectedBranches(state)
 	res.ResolutionSource = r.ResolutionSource
 	if err != nil {
-		res.Status, res.Token, res.Message = "block", TokenImplementationBranchMalformed, err.Error()
-		return res
+		return block(TokenImplementationBranchMalformed, err.Error())
 	}
 	res.SelectedBranch = r.SelectedBranch
 	if r.ExpectedBranches != nil {
 		res.ExpectedBranches = r.ExpectedBranches
 	}
-	if !found || phase == "pre_claim" || currentBranch == "" || currentBranch == "HEAD" {
+	owned := false
+	for _, e := range res.ExpectedBranches {
+		if e == currentBranch && currentBranch != "" {
+			owned = true
+		}
+	}
+	if !owned && r.ResolutionSource == ResolutionTitleAlias && hasAliasOwnerPrefix(shipmentID, currentBranch) {
+		owned = true
+	}
+	if owned && r.ResolutionSource == ResolutionTitleAlias {
+		res.SelectedBranch = currentBranch
+	}
+	if phase == "pre_claim" {
 		return res
 	}
-	for _, e := range res.ExpectedBranches {
-		if e == currentBranch {
-			return res
-		}
+	if currentBranch == "" {
+		return block(TokenBranchUnknown, "the current branch could not be determined; ownership cannot be verified")
+	}
+	if currentBranch == "HEAD" || owned { // deliberate detached-HEAD exemption (CI checkouts)
+		return res
 	}
 	if (phase == "ambient" || phase == "lifecycle") && strings.HasPrefix(currentBranch, "post-merge/") {
 		return res
 	}
-	if phase == "ambient" && (currentBranch == "main" || currentBranch == "master") {
-		return res
+	if phase == "ambient" {
+		for _, d := range workspaceDefaultBranches(workspace) {
+			if currentBranch == d {
+				return res
+			}
+		}
 	}
-	if r.ResolutionSource == ResolutionTitleAlias && hasAliasOwnerPrefix(shipmentID, currentBranch) {
-		return res
-	}
-	res.Status, res.Token = "block", TokenBranchMismatch
-	res.Message = fmt.Sprintf("current branch %q is not an expected branch (resolution_source=%s)", currentBranch, res.ResolutionSource)
-	return res
+	return block(TokenBranchMismatch, fmt.Sprintf("current branch %q is not an expected branch (resolution_source=%s)", currentBranch, res.ResolutionSource))
 }

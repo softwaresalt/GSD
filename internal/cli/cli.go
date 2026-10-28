@@ -796,9 +796,23 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	// gates.EvaluateBranchTopology (never a second derivation path).
 	br := gates.EvaluateBranchTopology(workspace, shipment, phase, currentGitBranch(workspace))
 	status, exitCode, message := "pass", 0, "pipeline topology check passed"
+	var forceAuditLog any
 	if br.Status == "block" {
 		message = br.Message
-		if !force {
+		if force {
+			// An override of a real BLOCK must leave durable evidence; fail closed otherwise.
+			path, err := gates.AppendForceAudit(workspace, map[string]any{
+				"gate": "pipeline-topology", "phase": phase, "mode": mode, "shipment": shipment,
+				"overridden_token": br.Token, "message": br.Message,
+				"resolution_source": br.ResolutionSource, "selected_branch": br.SelectedBranch,
+			})
+			if err != nil {
+				writef(stderr, "force audit could not be written (%v); the BLOCK stands\n", err)
+				status, exitCode = "block", 1
+			} else {
+				forceAuditLog = path
+			}
+		} else {
 			status, exitCode = "block", 1
 		}
 	}
@@ -815,6 +829,9 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		"resolution_source":  br.ResolutionSource,
 		"selected_branch":    br.SelectedBranch,
 		"expected_branches":  br.ExpectedBranches,
+	}
+	if forceAuditLog != nil {
+		payload["force_audit_log"] = forceAuditLog
 	}
 	if br.Token != "" {
 		payload["token"] = br.Token
@@ -839,6 +856,7 @@ func currentGitBranch(workspace string) string {
 		Allowlist: []string{"git"},
 		Argv:      []string{"git", "rev-parse", "--abbrev-ref", "HEAD"},
 		Dir:       workspace,
+		Env:       gates.SanitizedGitEnv(),
 	})
 	if err != nil || res.ExitCode != 0 {
 		return ""

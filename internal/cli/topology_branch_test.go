@@ -101,6 +101,32 @@ func TestGatePipelineTopologyAmbientOnMainStaysPassing(t *testing.T) {
 	}
 }
 
+func TestGatePipelineTopologyForceOverridesBlockOnlyWithDurableAudit(t *testing.T) {
+	ws := topoFixture(t, "feat/wrong", "    implementation_branch: feat/nine-explicit\n")
+	var out, errb bytes.Buffer
+	rc := Run([]string{"gate", "pipeline-topology", "--workspace", ws, "--mode", "agent", "--shipment", "9-S", "--phase", "post_claim", "--force", "--json"}, &out, &errb)
+	if rc != 0 {
+		t.Fatalf("audited force should override: rc=%d %s %s", rc, out.String(), errb.String())
+	}
+	var p map[string]any
+	_ = json.Unmarshal(out.Bytes(), &p)
+	path, _ := p["force_audit_log"].(string)
+	b, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(b), "BRANCH_MISMATCH") {
+		t.Fatalf("force audit not durable: %v %s", err, b)
+	}
+	// Audit location unwritable -> the BLOCK stands.
+	ws2 := topoFixture(t, "feat/wrong", "    implementation_branch: feat/nine-explicit\n")
+	if err := os.WriteFile(filepath.Join(ws2, ".gsd"), []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	if rc := Run([]string{"gate", "pipeline-topology", "--workspace", ws2, "--mode", "agent", "--shipment", "9-S", "--phase", "post_claim", "--force", "--json"}, &out, &errb); rc != 1 {
+		t.Fatalf("force without a durable audit must fail closed: rc=%d %s", rc, out.String())
+	}
+}
+
 func TestGitEnsureBranchRegisteredInDefaultRegistryWithoutMCPProjection(t *testing.T) {
 	spec, ok := ops.DefaultRegistry().Get("git", "ensure-branch")
 	if !ok {

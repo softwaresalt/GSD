@@ -190,10 +190,21 @@ field behaves exactly as before (the no-field compatibility invariant).
 **Ownership.** `pre_claim` never enforces ownership (the branch is created
 after it). In the other phases the current branch must be in
 `expected_branches`; under `title_alias` a branch with the id-prefixed shape
-`feat/<id>-…` or `chore/<id>-…` is also owned. `lifecycle` and `ambient` accept
-`post-merge/*`; `ambient` also accepts the default branch, and a detached
-`HEAD` is not blocked. An explicit contract is authoritative: only an exact match
-passes.
+`feat/<id>-…` or `chore/<id>-…` is also owned, and an already-owned branch is
+preserved as `selected_branch` so a supported resumption is not halted.
+`lifecycle` and `ambient` accept `post-merge/*`; `ambient` also accepts the
+workspace's actual default branch (`origin/HEAD`, falling back to `main`/`master`
+only when it cannot be determined). A detached `HEAD` is a deliberate exemption,
+but an undeterminable current branch blocks with `BRANCH_UNKNOWN`. A supplied
+shipment that cannot be resolved blocks with `SHIPMENT_NOT_FOUND`. An explicit
+contract is authoritative: only an exact match passes. The shipment record is
+read only when it is a regular file inside the backlog root (links and reparse
+points are rejected), is an artifact of type `shipment`, and carries the
+requested id.
+
+An operator `--force` that overrides one of these blocks appends a record to
+`.gsd/gates/pipeline-topology-force.jsonl` and reports it as `force_audit_log`;
+when the record cannot be written the block stands.
 
 ### Emitted fields
 
@@ -202,7 +213,7 @@ passes.
 | `resolution_source` | `explicit_contract` \| `title_alias` | The authority that produced the expectation. Emitted on pass **and** block, every phase. |
 | `selected_branch` | string | The single branch Ship compares against and creates. Empty only when resolution failed. |
 | `expected_branches` | ordered string list | The ordered expectation list; never `null`. |
-| `token` | string | Present on a block: `IMPLEMENTATION_BRANCH_MALFORMED`, `BRANCH_MISMATCH` or `SHIPMENT_RECORD_UNREADABLE`. |
+| `token` | string | Present on a block: `IMPLEMENTATION_BRANCH_MALFORMED`, `BRANCH_MISMATCH`, `BRANCH_UNKNOWN`, `SHIPMENT_NOT_FOUND` or `SHIPMENT_RECORD_UNREADABLE`. |
 
 ### Validation rules V1–V12 and the option-like invariant
 
@@ -256,7 +267,9 @@ passes a shipment identifier and never holds the branch name: the operation
 resolves it inside Go, validates it with `git check-ref-format --branch`, runs
 `git switch --create <name>` (or `git switch <name>`) as fixed argv with no
 shell, asserts `git rev-parse --abbrev-ref HEAD` equals the name **after** the
-attempt, and returns `BRANCH_ENSURED` or `BRANCH_REFUSED`. A dirty worktree
+attempt, and returns `BRANCH_ENSURED` or `BRANCH_REFUSED`. git runs with the
+repository-redirecting `GIT_*` variables removed and only when the workspace is
+the repository top level. A dirty worktree
 conflict is a refusal; the switch is never forced. A blocked gate produces a
 halt, never a derived fallback name.
 

@@ -125,6 +125,32 @@ func TestEnsureBranchRefusesOnConflictingDirtyWorktree(t *testing.T) {
 	}
 }
 
+func TestEnsureBranchRefusesNestedWorkspaceAndIgnoresGitDirOverride(t *testing.T) {
+	ws := fixture(t, "5-S", "feat/nested")
+	sub := filepath.Join(ws, "sub")
+	if err := os.MkdirAll(filepath.Join(sub, ".backlogit", "queue"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(ws, ".backlogit", "queue", "5-S.md"))
+	if err := os.WriteFile(filepath.Join(sub, ".backlogit", "queue", "5-S.md"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := EnsureBranch(context.Background(), sub, "5-S"); res.Outcome != OutcomeRefused || res.Code != "WORKSPACE_NOT_REPO_TOP" {
+		t.Fatalf("nested workspace must be refused: %+v", res)
+	}
+	if head(t, ws) != "main" {
+		t.Fatalf("ancestor repository was modified: %s", head(t, ws))
+	}
+	other := fixture(t, "6-S", "feat/other")
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+	if res := EnsureBranch(context.Background(), ws, "5-S"); res.Outcome == OutcomeEnsured && head(t, other) != "main" {
+		t.Fatalf("GIT_DIR must not redirect the operation: other=%s", head(t, other))
+	}
+	t.Setenv("GIT_DIR", "")
+	t.Setenv("GIT_WORK_TREE", "")
+}
+
 func TestSpecShape(t *testing.T) {
 	s := Spec()
 	if s.Namespace != "git" || s.Name != "ensure-branch" || s.MCP || s.Handler == nil {
