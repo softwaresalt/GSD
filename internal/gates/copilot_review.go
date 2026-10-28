@@ -1001,6 +1001,57 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 		}
 	}
 
+	// A push or Copilot re-review request may land while paginating; re-read the
+	// mutable metadata and fail closed if it no longer matches what was evaluated.
+	// reviewRequests are paginated to exhaustion here exactly like the initial fetch.
+	latestHead := ""
+	latestRequested := false
+	reqCursor := ""
+	for page := 0; ; page++ {
+		if page >= maxReviewPages {
+			return fail("re-check reviewRequests pagination exceeded %d pages", maxReviewPages)
+		}
+		rvars := [][2]string{{"owner", owner}, {"name", name}, {"prNumber", strconv.Itoa(prNumber)}}
+		if reqCursor != "" {
+			rvars = append(rvars, [2]string{"requestsCursor", reqCursor})
+		}
+		recheck, err := runQuery(BuildGraphQLReviewThreadsQuery(), rvars)
+		if err != nil {
+			return fail("%v", err)
+		}
+		latest := asMap(asMap(asMap(recheck["data"])["repository"])["pullRequest"])
+		if latest == nil {
+			return fail("pullRequest missing from GraphQL re-check response")
+		}
+		if page == 0 {
+			latestHead, _ = latest["headRefOid"].(string)
+		} else if h, _ := latest["headRefOid"].(string); h != latestHead {
+			latestHead = h // head moved mid re-check; mismatch is reported below
+		}
+		block := asMap(latest["reviewRequests"])
+		if block == nil {
+			return fail("re-check reviewRequests connection missing")
+		}
+		for _, rawN := range nodesOf(block) {
+			login, _ := asMap(asMap(rawN)["requestedReviewer"])["login"].(string)
+			if isCopilotRequester(login) {
+				latestRequested = true
+			}
+		}
+		pi := asMap(block["pageInfo"])
+		if pi == nil {
+			return fail("re-check reviewRequests pageInfo missing")
+		}
+		if next, _ := pi["hasNextPage"].(bool); !next {
+			break
+		}
+		end, _ := pi["endCursor"].(string)
+		if end == "" || end == reqCursor {
+			return fail("re-check reviewRequests pagination cannot advance (empty or repeated endCursor)")
+		}
+		reqCursor = end
+	}
+
 	assembled := map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
 		"reviews":       map[string]any{"nodes": conns["reviews"].nodes},
 		"reviewThreads": map[string]any{"nodes": conns["reviewThreads"].nodes},
@@ -1028,6 +1079,17 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 			"author_association": assoc,
 			"body":               body,
 		})
+	}
+	if latestHead != head {
+		res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: head changed during review pagination (%s -> %s); re-run the gate against the new head.", prNumber, head, latestHead))
+		res.HeadRefOID = latestHead
+		return res, nil
+	}
+	if latestRequested && !meta.CopilotRequested {
+		res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: a Copilot review was requested during review pagination; re-run the gate once it completes.", prNumber))
+		res.HeadRefOID = head
+		res.CopilotReviewPending = true
+		return res, nil
 	}
 	return EvaluateReviewPayload(prNumber, reviews, comments, requireCopilotReview, meta), nil
 }
@@ -1110,6 +1172,28 @@ func RunGhReviewCheckContext(ctx context.Context, prNumber int, repo, workspace 
 		r["commit_oid"] = idString(r["commit_id"])
 	}
 	meta.IssueComments = issueComments
+	rc, out, stderr, err = runGh(ctx, []string{"gh", "api", fmt.Sprintf("repos/%s/pulls/%d", repoSlug, prNumber)}, workspace, 60*time.Second)
+	if err != nil || rc != 0 {
+		return fail("unable to re-fetch the PR resource: %s", strings.TrimSpace(stderr))
+	}
+	var latestDoc map[string]any
+	if err := decodeJSON(out, &latestDoc); err != nil {
+		return fail("invalid PR JSON on re-check: %v", err)
+	}
+	if latestHead, _ := asMap(latestDoc["head"])["sha"].(string); latestHead != head {
+		res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: head changed during review pagination (%s -> %s); re-run the gate against the new head.", prNumber, head, latestHead))
+		res.HeadRefOID = latestHead
+		return res
+	}
+	latestRequested, _ := latestDoc["requested_reviewers"].([]any)
+	for _, rr := range latestRequested {
+		if login, _ := asMap(rr)["login"].(string); isCopilotRequester(login) && !meta.CopilotRequested {
+			res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: a Copilot review was requested during review pagination; re-run the gate once it completes.", prNumber))
+			res.HeadRefOID = head
+			res.CopilotReviewPending = true
+			return res
+		}
+	}
 	for _, c := range comments {
 		if isCopilotAuthor(extractAuthorLogin(c)) {
 			res := verifyFailed(prNumber, head, "REST fallback cannot verify inline review thread resolution (GraphQL is required); Copilot inline review comments are present.")

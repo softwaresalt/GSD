@@ -113,6 +113,13 @@ func ExecFixedArgv(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 func rejectScriptExecutable(exe, dir string) error {
 	var resolved string
 	if strings.ContainsAny(exe, `/\`) {
+		// Join cleans ".." lexically while the OS resolves it after symlinks,
+		// so inspection and execution could target different files.
+		for _, el := range strings.FieldsFunc(exe, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if el == ".." {
+				return fmt.Errorf("%w: ambiguous path %q", ErrExecShellForbidden, exe)
+			}
+		}
 		resolved = exe
 		if !filepath.IsAbs(resolved) && dir != "" {
 			resolved = filepath.Join(dir, resolved)

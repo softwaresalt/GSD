@@ -527,6 +527,106 @@ func TestRESTFallbackStaleAndRequestedWait(t *testing.T) {
 	}
 }
 
+// mutateOnNth wraps the installed fake so that mutate runs just before the nth call matching pred.
+func mutateOnNth(f *ghFake, pred func(args []string) bool, nth int, mutate func()) {
+	orig := RunGhSubprocessFunc
+	n := 0
+	RunGhSubprocessFunc = func(ctx context.Context, args []string, cwd string, d time.Duration) (int, string, string, error) {
+		if pred(args) {
+			n++
+			if n == nth {
+				mutate()
+			}
+		}
+		return orig(ctx, args, cwd, d)
+	}
+}
+
+func isMainGraphQL(args []string) bool {
+	if len(args) < 4 || args[2] != "graphql" {
+		return false
+	}
+	return !strings.Contains(strings.Join(args, " "), "threadId=")
+}
+
+func TestGraphQLMetadataChangeDuringPaginationFailsClosed(t *testing.T) {
+	cur := gqlReview(22, "R", "COMMENTED", testHead, "", copilotBot)
+	newHead := "ffffffffffffffffffffffffffffffffffffffff"
+	mk := func() *ghFake {
+		return &ghFake{head: testHead, reviews: [][]any{{cur}, {gqlReview(23, "H", "COMMENTED", testHead, "", "human")}}}
+	}
+
+	f := mk()
+	install(t, f)
+	res, _ := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+	if !res.Passed {
+		t.Fatalf("stable metadata must pass, got %+v", res)
+	}
+
+	f = mk()
+	install(t, f)
+	mutateOnNth(f, isMainGraphQL, 3, func() { f.head = newHead })
+	res, _ = RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+	if res.Passed || (res.ReviewState != "WAITING_FOR_REVIEW" && res.ReviewState != "ERROR") || !strings.Contains(res.Summary, "changed") {
+		t.Fatalf("head change during pagination must fail closed, got %+v", res)
+	}
+
+	f = mk()
+	install(t, f)
+	mutateOnNth(f, isMainGraphQL, 3, func() {
+		f.requests = [][]any{{map[string]any{"requestedReviewer": map[string]any{"__typename": "Bot", "login": "copilot-pull-request-reviewer"}}}}
+	})
+	res, _ = RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+	if res.Passed || (res.ReviewState != "WAITING_FOR_REVIEW" && res.ReviewState != "ERROR") {
+		t.Fatalf("Copilot request during pagination must fail closed, got %+v", res)
+	}
+
+	// A Copilot request that lands on page 2 of the re-check's reviewRequests must be seen.
+	f = mk()
+	install(t, f)
+	mutateOnNth(f, isMainGraphQL, 3, func() {
+		f.requests = [][]any{
+			{map[string]any{"requestedReviewer": map[string]any{"__typename": "User", "login": "someone"}}},
+			{map[string]any{"requestedReviewer": map[string]any{"__typename": "Bot", "login": "copilot-pull-request-reviewer"}}},
+		}
+	})
+	res, _ = RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+	if res.Passed || (res.ReviewState != "WAITING_FOR_REVIEW" && res.ReviewState != "ERROR") {
+		t.Fatalf("Copilot request on re-check page 2 must fail closed, got %+v", res)
+	}
+}
+
+func TestRESTMetadataChangeDuringPaginationFailsClosed(t *testing.T) {
+	ok := [][]any{{restReview(9, testHead, "", copilotBot)}}
+	isPR := func(args []string) bool {
+		return len(args) >= 3 && args[1] == "api" && strings.HasSuffix(args[2], "/pulls/7")
+	}
+
+	f := restFake(testHead, ok, nil, nil)
+	install(t, f)
+	if res := RunGhReviewCheck(7, "o/r", ".", false); !res.Passed {
+		t.Fatalf("stable REST metadata must pass, got %+v", res)
+	}
+
+	f = restFake(testHead, ok, nil, nil)
+	install(t, f)
+	mutateOnNth(f, isPR, 2, func() {
+		f.restPR = `{"head":{"sha":"ffffffffffffffffffffffffffffffffffffffff"},"requested_reviewers":[]}`
+	})
+	if res := RunGhReviewCheck(7, "o/r", ".", false); res.Passed {
+		t.Fatalf("REST head change during pagination must fail closed, got %+v", res)
+	}
+
+	f = restFake(testHead, ok, nil, nil)
+	install(t, f)
+	mutateOnNth(f, isPR, 2, func() {
+		f.restPR = `{"head":{"sha":"` + testHead + `"},"requested_reviewers":[{"login":"Copilot"}]}`
+	})
+	if res := RunGhReviewCheck(7, "o/r", ".", false); res.Passed {
+		t.Fatalf("REST Copilot request during pagination must fail closed, got %+v", res)
+	}
+}
+
 func TestClosureEvidenceAndNamingContract(t *testing.T) {
 	sha := strings.Repeat("a", 40)
 	cf := map[string]any{
