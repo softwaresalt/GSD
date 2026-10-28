@@ -217,6 +217,36 @@ func TestDeriveTemplateVariablesKBDBAndLegacyFallback(t *testing.T) {
 	}
 }
 
+func TestDeriveTemplateVariablesSeedsKBDBFromLegacyManifestVariables(t *testing.T) {
+	manifest := map[string]any{"variables_used": map[string]any{
+		"GRAPHTOR_SOURCES_PATH": "legacy/sources.yaml",
+		"GRAPHTOR_BINARY_PATH":  "legacy/bin/graphtor",
+		"GRAPHTOR_ENV_BLOCK":    "\n# graphtor\nX=1",
+		"KBDB_BINARY_PATH":      "canonical/kbdb",
+	}}
+	vars := deriveTemplateVariables(t.TempDir(), manifest, map[string]any{}, map[string]any{}, map[string]any{}, false)
+	want := map[string]string{
+		"KBDB_SOURCES_PATH": "legacy/sources.yaml",
+		"KBDB_BINARY_PATH":  "canonical/kbdb",
+		"KBDB_ENV_BLOCK":    "\n# graphtor\nX=1",
+	}
+	for k, v := range want {
+		if vars[k] != v {
+			t.Errorf("%s = %q, want %q", k, vars[k], v)
+		}
+	}
+	// Pack-disabled legacy manifests (empty recorded block) and manifests without the block resolve to empty.
+	for _, m := range []map[string]any{
+		{"variables_used": map[string]any{"GRAPHTOR_ENV_BLOCK": ""}},
+		{},
+	} {
+		v := deriveTemplateVariables(t.TempDir(), m, map[string]any{}, map[string]any{}, map[string]any{}, false)
+		if got, ok := v["KBDB_ENV_BLOCK"]; !ok || got != "" {
+			t.Errorf("KBDB_ENV_BLOCK = %q (present=%v), want empty", got, ok)
+		}
+	}
+}
+
 func TestFoldedCorePackDelegation(t *testing.T) {
 	if len(schemacontracts.FoldedCoreCapabilityPacks) != 5 || len(FoldedCorePacks) != 5 {
 		t.Fatalf("expected 5 folded packs, got %d/%d", len(schemacontracts.FoldedCoreCapabilityPacks), len(FoldedCorePacks))

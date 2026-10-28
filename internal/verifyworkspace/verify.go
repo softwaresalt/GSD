@@ -522,6 +522,15 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 		}
 	}
 
+	// Legacy manifests record GRAPHTOR_* values; seed any missing canonical KBDB_* variable from its
+	// saved legacy equivalent so existing installations keep rendering the operator-resolved values.
+	for k, v := range vars {
+		if rest, ok := strings.CutPrefix(k, "GRAPHTOR_"); ok {
+			setDef("KBDB_"+rest, v)
+		}
+	}
+	// The rendered .env.local kbdb block is empty unless a recorded value supplies it.
+	setDef("KBDB_ENV_BLOCK", "")
 	setDef("PROJECT_NAME", filepath.Base(workspacePath))
 	setDef("DATE", time.Now().UTC().Format("2006-01-02"))
 	setDef("CIRCUIT_BREAKER_COOLDOWN", "5 minutes")
@@ -685,13 +694,25 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 		kBin = "kbdb"
 		if p, err := exec.LookPath("kbdb"); err == nil && p != "" {
 			kBin = p
-		} else if p, err := exec.LookPath("graphtor"); err == nil && p != "" {
-			kBin = p
 		} else {
-			for _, cand := range []string{".kbdb/bin/kbdb.exe", ".kbdb/bin/kbdb", ".graphtor/bin/graphtor-docs.exe", ".graphtor/bin/graphtor-docs"} {
+			found := false
+			for _, cand := range []string{".kbdb/bin/kbdb.exe", ".kbdb/bin/kbdb"} {
 				if _, err := os.Stat(filepath.Join(workspacePath, filepath.FromSlash(cand))); err == nil {
 					kBin = cand
+					found = true
 					break
+				}
+			}
+			if !found {
+				if p, err := exec.LookPath("graphtor"); err == nil && p != "" {
+					kBin = p
+				} else {
+					for _, cand := range []string{".graphtor/bin/graphtor-docs.exe", ".graphtor/bin/graphtor-docs"} {
+						if _, err := os.Stat(filepath.Join(workspacePath, filepath.FromSlash(cand))); err == nil {
+							kBin = cand
+							break
+						}
+					}
 				}
 			}
 		}
