@@ -36,6 +36,12 @@
       "command": "github-mcp-server.exe",
       "args": ["stdio"],
       "tools": ["*"]
+    },
+    "gsd": {
+      "type": "stdio",
+      "command": "gsd",
+      "args": ["mcp"],
+      "tools": []
     }
   }
 }
