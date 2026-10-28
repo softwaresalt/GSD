@@ -129,6 +129,42 @@ func TestEvaluateHarvestAdmission(t *testing.T) {
 	}
 }
 
+func TestEvaluateHarvestAdmission_RosterIsAuthoritative(t *testing.T) {
+	entryFor := func(m *CanonicalReviewManifest) map[string]any {
+		for _, e := range m.Attempts {
+			if en, ok := e.(map[string]any); ok && en["attempt"] == *m.LatestAttempt {
+				return en
+			}
+		}
+		t.Fatal("no roster entry for latest attempt")
+		return nil
+	}
+	cases := []struct {
+		name   string
+		mutate func(m *CanonicalReviewManifest)
+		rev    int
+	}{
+		{"roster FAIL with top-level PASS", func(m *CanonicalReviewManifest) { entryFor(m)["verdict"] = "FAIL" }, 4},
+		{"roster entry missing", func(m *CanonicalReviewManifest) {
+			n := 9
+			m.LatestAttempt = &n
+		}, 4},
+		{"roster entry without attempt numbers", func(m *CanonicalReviewManifest) { m.Attempts = []any{"x"} }, 4},
+		{"roster entry has no artifact", func(m *CanonicalReviewManifest) { delete(entryFor(m), "artifact") }, 4},
+		{"stale top-level plan_revision", func(m *CanonicalReviewManifest) { r := 5; m.PlanRevision = &r }, 5},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := mustNormalize(t, fixtureAPass)
+			tc.mutate(&m)
+			got, reason := EvaluateHarvestAdmission(ReviewManifestResult{Manifest: m}, tc.rev)
+			if got != HarvestRefused {
+				t.Errorf("= %s (%s), want %s", got, reason, HarvestRefused)
+			}
+		})
+	}
+}
+
 func TestEvaluateHarvestAdmission_PassWithoutAttemptIsRefused(t *testing.T) {
 	m := mustNormalize(t, fixtureC)
 	m.Verdict = "PASS"

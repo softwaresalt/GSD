@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 )
 
 // Validation errors. A raw record is never validated: only canonical output of
@@ -168,15 +169,53 @@ func EvaluateHarvestAdmission(res ReviewManifestResult, planRevision int) (Harve
 	if !m.normalized {
 		return HarvestRefused, "no normalized manifest was provided"
 	}
+	if err := ValidateCanonicalReviewManifest(m); err != nil {
+		return HarvestRefused, fmt.Sprintf("manifest is not canonically valid: %v", err)
+	}
+	planRev := m.PlanRevision
+	if m.Family == ManifestFamilyA && m.LatestAttempt != nil {
+		entry := rosterEntry(m.Attempts, *m.LatestAttempt)
+		if entry == nil {
+			return HarvestRefused, fmt.Sprintf("roster has no entry for latest attempt %d", *m.LatestAttempt)
+		}
+		if v, _ := entry["verdict"].(string); strings.TrimSpace(v) != "PASS" {
+			return HarvestRefused, fmt.Sprintf("roster verdict for attempt %d is %q, not PASS", *m.LatestAttempt, v)
+		}
+		if a, _ := entry["artifact"].(string); a == "" {
+			return HarvestRefused, fmt.Sprintf("roster entry for attempt %d has no artifact", *m.LatestAttempt)
+		}
+		rev, ok := asNonNegativeInt(entry["plan_revision"])
+		switch {
+		case !ok:
+			planRev = nil
+		case m.PlanRevision != nil && *m.PlanRevision != rev:
+			return HarvestRefused, fmt.Sprintf("top-level plan_revision %d disagrees with roster revision %d for attempt %d", *m.PlanRevision, rev, *m.LatestAttempt)
+		default:
+			planRev = &rev
+		}
+	}
 	switch {
 	case m.LatestAttempt == nil:
 		return HarvestRefused, "plan has not been reviewed (no latest attempt)"
 	case m.Verdict != "PASS":
 		return HarvestRefused, fmt.Sprintf("latest attempt %d verdict is %q, not PASS", *m.LatestAttempt, m.Verdict)
-	case m.PlanRevision == nil:
+	case planRev == nil:
 		return HarvestRefused, fmt.Sprintf("attempt %d PASS does not record the plan revision it reviewed", *m.LatestAttempt)
-	case *m.PlanRevision != planRevision:
-		return HarvestRefused, fmt.Sprintf("attempt %d PASS reviewed revision %d, plan is at revision %d", *m.LatestAttempt, *m.PlanRevision, planRevision)
+	case *planRev != planRevision:
+		return HarvestRefused, fmt.Sprintf("attempt %d PASS reviewed revision %d, plan is at revision %d", *m.LatestAttempt, *planRev, planRevision)
 	}
 	return HarvestAdmitted, fmt.Sprintf("attempt %d PASS reviewed plan revision %d", *m.LatestAttempt, planRevision)
+}
+
+func rosterEntry(attempts []any, attempt int) map[string]any {
+	for _, e := range attempts {
+		entry, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		if n, ok := asNonNegativeInt(entry["attempt"]); ok && n == attempt {
+			return entry
+		}
+	}
+	return nil
 }

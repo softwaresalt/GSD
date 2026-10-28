@@ -176,6 +176,22 @@ func TestNormalizeReviewManifest_NoFieldSilentlyDropped(t *testing.T) {
 	}
 }
 
+func TestNormalizeReviewManifest_RoundTripsEverySourceKey(t *testing.T) {
+	m, q := NormalizeReviewManifest([]byte("review_cycle: 2\nlatest_attempt: 5\ndecision: PASS\nplan_id: p\n"))
+	if q != nil {
+		t.Fatal(q.Detail)
+	}
+	core := map[string]bool{"plan_id": m.PlanID != "", "review_cycle": m.LatestAttempt != nil && *m.LatestAttempt == 2, "decision": m.Verdict == "PASS"}
+	for _, k := range []string{"plan_id", "review_cycle", "decision", "latest_attempt"} {
+		if _, inExtras := m.Extras[k]; !core[k] && !inExtras {
+			t.Errorf("source key %q is in neither core nor Extras", k)
+		}
+	}
+	if v, ok := m.Extras["latest_attempt"]; !ok || v != 5 {
+		t.Errorf("extras[latest_attempt] = %v (present=%v), want 5", v, ok)
+	}
+}
+
 func TestNormalizeReviewManifest_FamilyAExtrasSurvive(t *testing.T) {
 	m, q := NormalizeReviewManifest(readFixture(t, "2026-09-02-reconstructed-family-a-roster-plan-review.yaml"))
 	if q != nil {

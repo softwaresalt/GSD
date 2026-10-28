@@ -135,14 +135,6 @@ func normalizeReviewManifest(raw []byte) (CanonicalReviewManifest, *QuarantineRe
 	}
 
 	c := CanonicalReviewManifest{NormalizerVersion: NormalizerVersion, Family: family, Body: body, Extras: map[string]any{}}
-	for k, v := range top {
-		switch k {
-		case "plan_id", "latest_attempt", "verdict", "latest_artifact", "attempts":
-		default:
-			c.Extras[k] = v
-		}
-	}
-
 	var err error
 	if c.PlanID, err = optString(top, "plan_id"); err != nil {
 		return fail(QuarantineWrongType, "%v", err)
@@ -209,6 +201,17 @@ func normalizeReviewManifest(raw []byte) (CanonicalReviewManifest, *QuarantineRe
 	}
 	if family == ManifestFamilyA && c.LatestAttempt == nil && len(c.Attempts) == 0 && c.LatestArtifact == "" {
 		c.Family = ManifestFamilyC
+	}
+	// Only keys that populated a core field leave Extras; a latest_attempt
+	// that lost to review_cycle/cycles is preserved there.
+	consumed := map[string]bool{
+		"plan_id": true, "latest_artifact": true, "verdict": true, "attempts": true,
+		"latest_attempt": attemptKey == "latest_attempt",
+	}
+	for k, v := range top {
+		if !consumed[k] {
+			c.Extras[k] = v
+		}
 	}
 	c.normalized = true
 	return c, nil
