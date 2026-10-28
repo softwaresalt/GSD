@@ -17,9 +17,11 @@ Executed dark-mode (`P-017`, `DARK_MODE_ACTIVE`) Stage session with resolved mod
 
 * **Deliberation Artifact (P-021 C5/C6)**: `docs/decisions/2026-10-28-track8-substrate-verification-and-hygiene-deliberation.md`
   * Includes explicit P-021 C2/C6 source-reference carry-forward table, unconditional duplicate scan (Obligation A: `CLEAN DUPLICATE SCAN` for `04617213`, `13E449B2`, `7FAD9511`, `5939715B`, `FCC31BAB`, and paired consolidation of `D5BEB6E2` + `AD3ED956`), and late-identifier reconciliation (Obligation B: reconciled `7FAD9511` to `PR #13` from `docs/closure/219-S-212-F-post-merge-closure.md` and `AD3ED956` to `PR #36` / `PRRC_kwDOVWDC_s8AAAABBlZ4Ag` from `docs/closure/221-S-214-F-post-merge-closure.md`; terminal `N/A` confirmed for `5939715B` review-thread ID).
-* **Implementation Plan (`impl-plan` + `plan-harden`)**: `docs/plans/2026-10-28-track8-substrate-verification-and-hygiene-plan.md` (`plan_id: track8-substrate-verification-and-hygiene`, `revision: 1`, `status: reviewed`, `requires_plan_hardening: "yes"`, `plan_hardening_status: "hardened"`, includes `## Plan Hardening` and `## Plan Review`).
-* **Review Verdict Manifest (`plan-review`)**: `docs/reviews/2026-10-28-track8-substrate-verification-and-hygiene-plan-review.md` (Canonical Family-A manifest, `verdict: PASS`, `latest_attempt: 1`, `plan_revision: 1`, `dispatch_mode: single-agent-declared-degradation`).
-* **Immutable Review Attempt Record**: `docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-01.md`.
+* **Implementation Plan (`impl-plan` + `plan-harden`)**: `docs/plans/2026-10-28-track8-substrate-verification-and-hygiene-plan.md` (`plan_id: track8-substrate-verification-and-hygiene`, `revision: 2`, `plan_review_cycles: 2`, `status: reviewed`, `requires_plan_hardening: "yes"`, `plan_hardening_status: "hardened"`, includes `## Plan Hardening` and `## Plan Review`; updated to `revision: 2` to remediate PR #48 Copilot review threads `PRRT_kwDOVWDC_s6xXHrL`, `PRRT_kwDOVWDC_s6xXHq7`, and `PRRT_kwDOVWDC_s6xXHqg`).
+* **Review Verdict Manifest (`plan-review`)**: `docs/reviews/2026-10-28-track8-substrate-verification-and-hygiene-plan-review.md` (Canonical Family-A manifest, `verdict: PASS`, `latest_attempt: 2`, `plan_revision: 2`, `dispatch_mode: single-agent-declared-degradation`).
+* **Immutable Review Attempt Records**:
+  * `docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-01.md` (`plan_revision: 1`, `verdict: PASS`)
+  * `docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-02.md` (`plan_revision: 2`, `verdict: PASS`)
 
 ## Harvested Backlog Hierarchy (`harvest_ids`)
 
@@ -41,7 +43,7 @@ Executed dark-mode (`P-017`, `DARK_MODE_ACTIVE`) Stage session with resolved mod
 ## Gate Verifications
 
 * **Size-Composition Read-Back Gate (`ah-stage-sizing-v1`)**: `PASS` (`unsized: 0`, `histogram: {"M": 4, "S": 1}`).
-* **Harness Resolver Preflight**: `gsd harness resolve --workspace . --shipment 223-S --json` -> `state: "HARNESS_READY"`, `reason_code: "ALL_SURFACES_PRESENT"`, `exit_code: 0`, `inputs_sha256: "6d4894fd5d86a4702ea0e62a3065e2a9c3535bbd62d84ac9cc3de4179a0857c5"`.
+* **Harness Resolver Preflight**: `gsd harness resolve --workspace . --shipment 223-S --json` -> `state: "HARNESS_READY"`, `reason_code: "ALL_SURFACES_PRESENT"`, `exit_code: 0`, `inputs_sha256: "f9495e42669409211dc4bafe833ddc6240662ba9698f82994f58f4f014c824cc"`.
 * **Pipeline-Topology Pre-Claim Gate**: `gsd gate pipeline-topology --mode agent --shipment 223-S --phase pre_claim --json` -> `status: "pass"`, `exit_code: 0`, `selected_branch: "feat/216-f-track-8-operation-substrate-projection-ins"`.
 
 ## Next Steps

@@ -4,7 +4,8 @@ description: "Deliver installed-workspace template resolution in harnesssurfaces
 doc_type: plan
 date: 2026-10-28
 plan_id: "track8-substrate-verification-and-hygiene"
-revision: 1
+revision: 2
+plan_review_cycles: 2
 status: "reviewed"
 requires_plan_hardening: "yes"
 plan_hardening_status: "hardened"
@@ -15,6 +16,8 @@ review_manifest: "docs/reviews/2026-10-28-track8-substrate-verification-and-hygi
 source_history:
   - "created revision 1 from deliberation docs/decisions/2026-10-28-track8-substrate-verification-and-hygiene-deliberation.md covering stash entries 04617213, 13E449B2, 7FAD9511, 5939715B, D5BEB6E2, AD3ED956, and FCC31BAB"
   - "review attempt 1: PASS (plan revision 1) -> docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-01.md"
+  - "updated to revision 2 remediating PR #48 Copilot review threads PRRT_kwDOVWDC_s6xXHrL (Unit 2 fresh-registry test isolation vs CLI populated-registry assertion), PRRT_kwDOVWDC_s6xXHq7 (Unit 4 dotted-ID clause boundary and task-only stash hold test), and PRRT_kwDOVWDC_s6xXHqg (Unit 4 bidirectional hold propagation and container-only hold test)"
+  - "review attempt 2: PASS (plan revision 2) -> docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-02.md"
 ---
 
 # Implementation Plan: Track 8 — Operation Substrate Projection, Installed-Workspace Surface Resolution, Verify-Workspace Containment, Hold-Aware Eligibility, and Deliberation Hygiene (`223-S` / `216-F`)
@@ -81,7 +84,7 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
   * `internal/ops/reviewops.go` (new)
   * `internal/ops/reviewops_test.go` (new)
   * `internal/cli/cli.go`
-  * `internal/checkpoint/activation_test.go`
+  * `internal/cli/cli_test.go`
 * **Changes Required**:
   1. **`internal/ops/reviewops.go`**:
      - Define `ReviewRecordResultSpec() OperationSpec` (`Namespace: "review"`, `Name: "record-result"`, `MCP: true`, canonical name `"review_record-result"`):
@@ -102,10 +105,12 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
          - `manifest_path` (`ParamString`, required): workspace-relative path to the review manifest file.
          - `workspace` (`ParamString`, optional): workspace directory (defaults to `"."`).
        - Handler calls `RecoverReviewRecording(ws, manifestPath)` and returns `OperationResult{Outcome: "RECOVERED", OK: true, Code: string(outcome), Message: ..., Data: map[string]any{"manifest_path": manifestPath, "recovery_outcome": string(outcome)}}` on success, or `OperationResult{Outcome: "REFUSED", OK: false, Code: "RECOVERY_FAILED", Message: err.Error()}` on error.
-  2. **`internal/cli/cli.go`**:
-     - In `init()`, register `ops.ReviewRecordResultSpec()` and `ops.ReviewRecoverRecordingSpec()` on `ops.DefaultRegistry()`.
-  3. **`internal/checkpoint/activation_test.go`**:
-     - Ensure `TestMCPConfigNarrowedToTheSameEnumeratedSet` checks that `checkpoint_scan` is present and `checkpoint_create` is absent (which it already does via `containsString`), and add an assertion in `internal/ops/reviewops_test.go` that `ops.DefaultRegistry().ProjectionAllowlist()` contains `"checkpoint_scan"`, `"review_record-result"`, and `"review_recover-recording"`.
+     - Define idempotent registration helper `RegisterReviewOperations(reg *Registry) error` that registers `ReviewRecordResultSpec()` and `ReviewRecoverRecordingSpec()` on `reg` (skipping if already registered on `reg`), without registering anything in an `internal/ops` `init()` so `ops.DefaultRegistry()` remains empty when `go test ./internal/ops` runs alone (`internal/ops/registry_test.go:252-258`).
+  2. **`internal/ops/reviewops_test.go`**:
+     - Keep all unit tests in `package ops` focused on `RegisterReviewOperations(NewRegistry())` against a **fresh `ops.NewRegistry()`** and direct `ReviewRecordResultSpec()` / `ReviewRecoverRecordingSpec()` handler validation (never mutating `ops.DefaultRegistry()`, preserving `TestDefaultRegistryIsStableAndEmpty` in `internal/ops/registry_test.go:252-258`).
+  3. **`internal/cli/cli.go` and `internal/cli/cli_test.go`**:
+     - In `internal/cli/cli.go`'s `init()`, call `ops.RegisterReviewOperations(ops.DefaultRegistry())` (panicking on error).
+     - In `internal/cli/cli_test.go`, add a CLI integration test asserting that the populated production `ops.DefaultRegistry().ProjectionAllowlist()` (and `gsd op allowlist --json`) equals `[]string{"checkpoint_scan", "review_record-result", "review_recover-recording"}` because `internal/cli` links both `internal/checkpoint`'s `init()` and `internal/cli`'s `init()`.
 * **Verification**:
   * `go test -v ./internal/ops/... ./internal/cli/... ./internal/checkpoint/...`
 
@@ -122,7 +127,7 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
   * `internal/shipmentclose/shipmentclose_test.go`
 * **Changes Required**:
   1. **`internal/verifyworkspace/verify.go` (`7FAD9511` — Path Containment)**:
-     - Import `"github.com/softwaresalt/GSD/internal/ops"`.
+     - Import `"github.com/softwaresalt/GSD/internal/ops"` (and call `ops.RegisterReviewOperations(ops.DefaultRegistry())` in `verify.go`'s `init()` so `TestOperationSubstrateActivationContract` in `internal/verifyworkspace/operation_substrate_contract_test.go` also observes the full `ProjectionAllowlist()` when `go test ./internal/verifyworkspace` runs in isolation).
      - Add `resolveContainedVerifyPath(root, relPath string) (string, error)` that checks `relPath != ""`, `!strings.ContainsRune(relPath, ':')`, `!strings.HasPrefix(relPath, "/")`, `!strings.HasPrefix(relPath, `\`)`, `filepath.IsLocal(filepath.FromSlash(relPath))`, and calls `ops.ResolveContainedPath(root, relPath)` (plus `os.Lstat` rejecting symlinks/reparse points on the leaf when it exists on disk).
      - In `VerifyWorkspaceMap`:
        - Validate each manifest artifact's `relPath` against both `wsAbs` (`wsFile, wsErr := resolveContainedVerifyPath(wsAbs, relPath)`) and `stagingRoot` (`stagePath, stageErr := resolveContainedVerifyPath(stagingRoot, relPath)`). If either fails, append a blocker `map[string]any{"kind": "unsafe-artifact-path", "path": relPath, "message": ...}` to `blockers` and `continue` before any `os.Stat`, `os.ReadFile`, `os.MkdirAll`, or `os.WriteFile`.
@@ -167,22 +172,24 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
      - Define `HoldRecord struct { TargetID string; Source string; Reason string }` and `EvaluateWorkspaceHolds(workspace string) (map[string][]HoldRecord, error)`:
        - Inspect all queued backlog items in `<backlog_dir>/queue/*.md`:
          - If an item has label `"hold"`, `"on-hold"`, `"held"`, or `"hold:*"` (case-insensitive), or `custom_fields.hold` / `custom_fields.on_hold` set to `true` or a non-empty string (other than `"false"` / `"none"`), record a `HoldRecord` on that item's `ID`.
-         - If a queued shipment's title begins with `"HOLD GATE"` (case-insensitive, e.g., `"HOLD GATE - 168-S ..."`), extract every shipment/feature/task ID (`\b\d+(?:\.\d+)*-(?:S|F|T)\b`) referenced in its title or description (excluding its own ID) and record a `HoldRecord` on each referenced target ID (`Source: "hold_gate:" + shipmentID`), as well as on the `HOLD GATE` shipment itself.
-         - Propagate member holds to their parent/containing queued shipment: if any manifest member (`custom_fields.items`) of a queued shipment `S` carries a `HoldRecord`, also record a `HoldRecord` on `S` (`Source: "member:" + memberID + " (" + rec.Source + ")"`).
+         - If a queued shipment's title begins with `"HOLD GATE"` (case-insensitive, e.g., `"HOLD GATE - 168-S ..."`), extract every shipment/feature/task ID (`\b\d+(?:\.\d+)*-(?:S|F|T|ST)\b`) referenced in its title or description (excluding its own ID) and record a `HoldRecord` on each referenced target ID (`Source: "hold_gate:" + shipmentID`), as well as on the `HOLD GATE` shipment itself.
        - Perform an untruncated scan of active entries (`status != "archived"`) in `<backlog_dir>/stash.jsonl` (using `ops.ResolveContainedPath` and bounded size check `<= 8 MiB`, failing closed with an error if `stash.jsonl` is a symlink, unreadable, invalid UTF-8, or malformed JSONL):
-         - For each active stash entry whose text contains an explicit hold clause (`(?i)\bHOLD:\s*([^\n.|]+)` or `(?i)\bmust not be claimed\b` / `\bdo not claim\b` within a `HOLD` clause), extract target IDs (`\b\d+(?:\.\d+)*-(?:S|F|T)\b`) named in that hold clause.
-         - For each extracted target ID that is currently **live in `queue/`** (skipping historical references to shipments/items already in `archive/` so resolved historical holds on archived items do not false-positive), record a `HoldRecord` (`Source: "stash:" + entryID`) on that target ID (and on any queued shipment whose manifest contains that target feature/task ID).
+         - For each active stash entry whose text contains an explicit hold clause (`(?i)\bHOLD:\s*((?:[^\r\n;|.]|\.\d)+)` or `(?i)\bmust not be claimed\b` / `\bdo not claim\b` within a clause delimited only by newlines, `;`, `|`, or sentence-ending periods not followed by a digit `[0-9]`, so dotted task/subtask IDs such as `216.004-T` are preserved intact and never split at `.`), extract target IDs (`\b\d+(?:\.\d+)*-(?:S|F|T|ST)\b`) named in that hold clause.
+         - For each extracted target ID that is currently **live in `queue/`** (skipping historical references to shipments/items already in `archive/` so resolved historical holds on archived items do not false-positive), record a `HoldRecord` (`Source: "stash:" + entryID`) on that target ID.
+       - Apply **bidirectional hold propagation** across the queued hierarchy (`parent_id` edges and shipment `custom_fields.items` manifests):
+         - **Upward propagation (member/child -> parent feature & covering shipment)**: if any child task/subtask or feature carries a `HoldRecord`, propagate that hold upward to its `parent_id` ancestors (`Source: "child:" + childID + " (" + rec.Source + ")"`) and to every queued shipment `S` whose manifest (`custom_fields.items`) contains that item or its parent feature (`Source: "member:" + memberID + " (" + rec.Source + ")"`), so `pre_claim` on `S` blocks with `SHIPMENT_ON_HOLD`.
+         - **Downward propagation (container shipment & parent feature -> manifest members & descendant tasks/subtasks)**: if a queued shipment `S` carries a direct hold (via label, `custom_fields.hold`, `HOLD GATE`, or stash `HOLD:` clause), propagate that hold downward to every manifest member (`custom_fields.items`) of `S` (`Source: "shipment:" + shipmentID + " (" + rec.Source + ")"`); and if a feature or parent task `P` carries a direct or shipment-propagated hold, propagate that hold downward to all of its child/descendant tasks and subtasks whose `parent_id` resolves to `P` (`Source: "parent:" + parentID + " (" + rec.Source + ")"`).
   2. **`internal/cli/cli.go` (`runGatePipelineTopology` & `runGateDAGReadiness`) & `internal/gates/topology.go`**:
      - In `runGatePipelineTopology`: when `phase == "pre_claim"` and `br.Status == "pass"`, call `EvaluateWorkspaceHolds(workspace)`.
        - If `EvaluateWorkspaceHolds` returns an error, block with `TokenStashHoldScanUnavailable` (`status: "block"`, `exit_code: 1`, `checks: [{"name": "hold_eligibility", "status": "blocked", "token": "STASH_HOLD_SCAN_UNAVAILABLE", "message": err.Error()}]`).
        - If `holds[shipment]` is non-empty, block with `TokenShipmentOnHold` (`status: "block"`, `exit_code: 1`, `checks: [{"name": "hold_eligibility", "status": "blocked", "token": "SHIPMENT_ON_HOLD", "message": ...}]`, unless `--force` is passed with durable `AppendForceAudit`).
      - In `SelectNextEligibleTasksWithHolds` / `runGateDAGReadiness`:
        - Call `EvaluateWorkspaceHolds(workspace)`. If an error occurs, report `status: "degraded"`, `degraded_reason: err.Error()`, `ready_set: []string{}`.
-       - Exclude any held item from `ready_set` / `next_eligible`, add `hold:<source>` to `blocked_tasks[id]`, include `"held_items"` in the JSON payload, and if all otherwise-ready candidates are held, set `next_eligible: nil` and `next_eligible_reason: "held"`.
+       - When filtering candidate tasks/subtasks for `ready_set` and `next_eligible`, check whether the candidate's own ID, its `parent_id` ancestor feature/task, or any covering queued shipment ID carries a `HoldRecord` (enforced both by downward propagation in `EvaluateWorkspaceHolds` and by explicit ancestor/container lookup in `SelectNextEligibleTasksWithHolds`). Exclude any held candidate from `ready_set` / `next_eligible`, add `hold:<source>` to `blocked_tasks[id]`, include `"held_items"` in the JSON payload, and if all otherwise-ready candidates are held, set `next_eligible: nil` and `next_eligible_reason: "held"`.
   3. **Unit Tests (`internal/gates/holds_test.go`, `internal/cli/topology_branch_test.go`)**:
-     - Test holds from: (a) `labels: [hold]` on shipment, (b) `custom_fields.hold: "awaiting deliberation"` on a manifest task, (c) `HOLD GATE` shipment in `queue/`, and (d) a 5 KB active stash entry where `HOLD: shipment 9-S must not be claimed` appears at byte offset > 3.5 KB (proving untruncated scan).
+     - Test holds from: (a) `labels: [hold]` on a container shipment (`9-S` / `223-S`) or parent feature (`216-F`) where individual tasks carry no direct hold (verifying downward propagation removes all member/child tasks from `ready_set` and `next_eligible`), (b) `custom_fields.hold: "awaiting deliberation"` on a manifest task (verifying upward propagation blocks `pre_claim` on the covering shipment with `SHIPMENT_ON_HOLD`), (c) `HOLD GATE` shipment in `queue/`, (d) a 5 KB active stash entry where `HOLD: shipment 9-S must not be claimed` appears at byte offset > 3.5 KB (proving untruncated scan and downward propagation to `9-S`'s tasks), and (e) a dotted task-only stash hold (`HOLD: task 216.004-T do not claim until deliberation. Follow-up note`) proving clause boundary extraction preserves `216.004-T` without splitting on the `.` between digits and propagates upward to `216-F` and `223-S`.
      - Verify `gsd gate pipeline-topology --mode agent --shipment 9-S --phase pre_claim --json` returns `status: "block"`, `exit_code: 1`, `token: "SHIPMENT_ON_HOLD"`.
-     - Verify `gsd gate dag-readiness --workspace <ws> --json` excludes held tasks from `ready_set` and reports `held_items`.
+     - Verify `gsd gate dag-readiness --workspace <ws> --json` excludes both directly held tasks and container-held tasks (held via covering shipment or parent feature) from `ready_set` and `next_eligible`, and reports `held_items`.
 * **Verification**:
   * `go test -v ./internal/gates/... ./internal/cli/...`
 
@@ -266,14 +273,14 @@ Requires plan hardening: yes
   * *Invariant P-SURF-1*: `classifySingleSurface` MUST record exactly one `StageTemplate` entry in `ledger` per surface whether the template is read from `TrustRootWorkspace` or `TrustRootGSDHome`, so `runRecheck` re-reads the same root and `computeInputsSHA256` remains deterministic.
   * *Invariant P-SURF-2*: Engine templates MUST NEVER be copied into target workspaces; fallback reads directly from `gsd_home/templates/` or `gsd_home/gsd-assets.zip`.
 * **Trigger 2 (`13E449B2` — Operation Registry & MCP Projection Lockstep, Units 2 & 5)**:
-  * *Invariant P-OPS-1*: `ops.DefaultRegistry().ProjectionAllowlist()` MUST equal `.mcp.json`'s `mcpServers.gsd.tools` after Unit 5 (`["checkpoint_scan", "review_record-result", "review_recover-recording"]`).
+  * *Invariant P-OPS-1*: `ops.DefaultRegistry()` MUST remain empty when `go test ./internal/ops` runs in isolation (`internal/ops/registry_test.go:252-258`), while `ops.DefaultRegistry().ProjectionAllowlist()` in `internal/cli` (and `cmd/gsd`) MUST equal `.mcp.json`'s `mcpServers.gsd.tools` after Unit 5 (`["checkpoint_scan", "review_record-result", "review_recover-recording"]`).
   * *Invariant P-OPS-2*: `review_record-result` MUST enforce `ops.ResolveContainedPath` on `plan_path`, `manifest_path`, `artifact_path`, and `artifact_body_file` (when supplied), and `TestDiscoverReviewVerdictConsumers_RepositoryHasExactlyFourSurfaces` MUST continue to pass with the exact 4-surface list.
 * **Trigger 3 (`7FAD9511` & `5939715B` — Verify-Workspace Path Containment & Self-Install Contract, Unit 3)**:
   * *Invariant P-VER-1*: `VerifyWorkspaceMap` MUST validate every manifest `artifacts[].path` with `filepath.IsLocal` and `ops.ResolveContainedPath` against both `wsAbs` and `stagingRoot`, and every template path against `homeAbs` (or `wsAbs` for workspace-sourced templates), before any filesystem read or write.
   * *Invariant P-VER-2*: After Units 3 and 5, `gsd verify-workspace --workspace . --json` MUST report `blockers: 0`, `strict_schema_blockers: 0`, `warnings: 0`, `skipped: 0`, and `migration_proposals: 0`.
 * **Trigger 4 (`FCC31BAB` — Hold-Aware Eligibility & Untruncated Stash Scan, Units 4 & 5)**:
-  * *Invariant P-HOLD-1*: `EvaluateWorkspaceHolds` MUST read the full `.backlogit/stash.jsonl` (up to the 8 MiB safety bound, never truncating individual entries or stopping at 25 matches) and fail closed (`STASH_HOLD_SCAN_UNAVAILABLE`) if `stash.jsonl` is a symlink, unreadable, or malformed.
-  * *Invariant P-HOLD-2*: Historical stash entries whose `HOLD:` clause names only already-archived shipments/items (`archive/`) MUST NOT block active/queued shipments, whereas any active stash `HOLD:` clause or frontmatter `hold` label/`custom_fields.hold` naming a live queued shipment or its manifest members MUST block `pre_claim` with `SHIPMENT_ON_HOLD` and exclude the item from `dag-readiness` `ready_set`.
+  * *Invariant P-HOLD-1*: `EvaluateWorkspaceHolds` MUST read the full `.backlogit/stash.jsonl` (up to the 8 MiB safety bound, never truncating individual entries or stopping at 25 matches), preserve dotted task/subtask IDs (`216.004-T`) across `HOLD:` clause boundary extraction (`(?i)\bHOLD:\s*((?:[^\r\n;|.]|\.\d)+)`), and fail closed (`STASH_HOLD_SCAN_UNAVAILABLE`) if `stash.jsonl` is a symlink, unreadable, or malformed.
+  * *Invariant P-HOLD-2*: Historical stash entries whose `HOLD:` clause names only already-archived shipments/items (`archive/`) MUST NOT block active/queued shipments, whereas any active stash `HOLD:` clause or frontmatter `hold` label/`custom_fields.hold` naming a live queued shipment, feature, or task MUST propagate bidirectionally (upward from member/child to parent feature and covering shipment to block `pre_claim` with `SHIPMENT_ON_HOLD`, and downward from container shipment and parent feature to manifest members and descendant tasks/subtasks to exclude them from `dag-readiness` `ready_set` and `next_eligible`).
 * **Trigger 5 (D2 Atomic Activation & Checksum Parity, Unit 5)**:
   * *Invariant P-ACT-1*: Unit 5 (`216.005-T`) carries `harness-surface:none`, touches zero Go files, and updates `.mcp.json`, `.gsd/config.yaml`, templates, installed mirrors, and `.gsd/harness-manifest.yaml` checksums (`config_hash` + artifact checksums computed from LF-normalized staged blobs) in a single atomic commit.
 
@@ -305,9 +312,10 @@ Requires plan hardening: yes
 * `dispatch_mode: single-agent-declared-degradation`
 * `decision: PASS`
 * **Declared Degradation (P-012)**: `TOOL_DEGRADED: reviewer-subagent-dispatch — declared fallback: single-agent persona pass`
-* **Manifest Authority**: `docs/reviews/2026-10-28-track8-substrate-verification-and-hygiene-plan-review.md` (`latest_attempt: 1`, `verdict: PASS`, `plan_revision: 1`)
-* **Immutable Attempt Artifact**:
+* **Manifest Authority**: `docs/reviews/2026-10-28-track8-substrate-verification-and-hygiene-plan-review.md` (`latest_attempt: 2`, `verdict: PASS`, `plan_revision: 2`)
+* **Immutable Attempt Artifacts**:
   * Attempt 1 (`plan_revision: 1`): `docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-01.md`
+  * Attempt 2 (`plan_revision: 2`): `docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-02.md`
 * **Plan Hardening Gate (P-006)**: Required (`Requires plan hardening: yes`) and satisfied (`## Plan Hardening` present with protected invariants P-SURF-1..P-ACT-1 and `strict-safety` `ProposedAction` / `ActionRisk` table).
 
 ### Persona Coverage
@@ -315,19 +323,23 @@ Requires plan hardening: yes
 | Persona | Installed Identity File | Execution Mode | Findings | Verdict |
 |---|---|---|---|---|
 | **Constitution Reviewer** | `.github/agents/subagents/constitution-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
-| **Go Reviewer** | `.github/agents/subagents/correctness-reviewer.agent.md` | Inline persona pass | 1 P3 (`P3-1`) | PASS |
+| **Go Reviewer** | `.github/agents/subagents/correctness-reviewer.agent.md` | Inline persona pass | 0 open (`P3-1` + PR #48 Unit 2/4 fixes verified) | PASS |
 | **Scope Boundary Auditor** | `.github/agents/subagents/scope-boundary-auditor.agent.md` | Inline persona pass | 0 findings | PASS |
 | **Learnings Researcher** | `.github/agents/subagents/learnings-researcher.agent.md` | Inline persona pass | 0 findings | PASS |
 | **Architecture Strategist** | `.github/agents/subagents/architecture-strategist.agent.md` | Inline persona pass | 0 findings | PASS |
 | **Agent-Native Parity Reviewer** | `.github/agents/subagents/agent-native-parity-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
-| **Security Lens Reviewer** | `.github/agents/subagents/security-lens-reviewer.agent.md` | Inline persona pass | 1 P3 (`P3-2`) | PASS |
+| **Security Lens Reviewer** | `.github/agents/subagents/security-lens-reviewer.agent.md` | Inline persona pass | 0 open (`P3-2` + PR #48 Unit 4 fixes verified) | PASS |
 | **Template Integrity Reviewer** | `.github/agents/subagents/template-integrity-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
 | **Schema-CLI-Docs Coupling Reviewer** | `.github/agents/subagents/schema-cli-docs-coupling-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
 
 ### Findings by Severity
 
 * **P0 / P1 / P2**: None (0 open).
-* **P3 (Advisory)**:
+* **Remediated in Revision 2 (PR #48 Copilot Review Threads)**:
+  * **`PRRT_kwDOVWDC_s6xXHrL` (Unit 2 `216.002-T`)**: Kept `internal/ops/reviewops_test.go` focused on `RegisterReviewOperations(NewRegistry())` against a fresh registry so `ops.DefaultRegistry()` remains empty when `go test ./internal/ops` runs alone (`internal/ops/registry_test.go:252-258`), and moved the populated `ops.DefaultRegistry().ProjectionAllowlist()` assertion (`checkpoint_scan`, `review_record-result`, `review_recover-recording`) to `internal/cli/cli_test.go` (included in Unit 2's 4-file scope).
+  * **`PRRT_kwDOVWDC_s6xXHq7` (Unit 4 `216.004-T`)**: Replaced the naive `[^\n.|]+` clause regex with `(?i)\bHOLD:\s*((?:[^\r\n;|.]|\.\d)+)` so periods inside dotted task/subtask IDs (`216.004-T`) are preserved, and added a required regression test for `HOLD: task 216.004-T do not claim until deliberation`.
+  * **`PRRT_kwDOVWDC_s6xXHqg` (Unit 4 `216.004-T`)**: Specified bidirectional hold propagation (upward from member/child to parent feature and covering shipment; downward from container shipment and parent feature to manifest members and descendant tasks/subtasks) and ancestor/container hold checks in `SelectNextEligibleTasksWithHolds` / `dag-readiness`, plus a required regression test proving a container-only hold on a shipment (`223-S` / `9-S`) or feature (`216-F`) removes its tasks from `ready_set` and `next_eligible`.
+* **P3 (Advisory, Revision 1 — Already Incorporated)**:
   * **`P3-1` (Go Reviewer — Unit 1 `internal/harnesssurfaces/surfaces.go`)**: When selecting between `TrustRootWorkspace` and `TrustRootGSDHome` for `StageTemplate`, select the trust root before calling `ledgeredRead` so that an installed-only workspace does not record a failed `TrustRootWorkspace` read in `ledger` or consume two `filesClaimed` slots for a single surface template. (Already incorporated into Unit 1's specification.)
   * **`P3-2` (Security Lens Reviewer — Unit 4 `internal/gates/holds.go`)**: When scanning `.backlogit/stash.jsonl` for `HOLD:` clauses, verify that the target ID referenced in the hold clause corresponds to a live item in `queue/` (or a manifest member of a live shipment in `queue/`) so historical hold clauses on already-archived shipments (such as `3FC709F9` on archived `208-S`) do not block unrelated live work, while any hold naming a live queued shipment/feature/task blocks fail-closed. (Already incorporated into Unit 4's specification.)
 * **Runtime Verification & Operational Closure**: Plan-level runtime verification probes and operational closure expectations are specified above; execution is **pending Ship's implementation and closure of `223-S`**.
