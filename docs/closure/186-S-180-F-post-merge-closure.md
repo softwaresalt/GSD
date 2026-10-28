@@ -7,8 +7,8 @@ merge_commit_sha: "6249f46551c088069c7a6ffb5e116c79ad120e0d"
 close_path: "cascade"
 close_evidence: "docs/closure/evidence/186-S-180-F-close-evidence.json"
 conditions:
-  - condition: "Engine-version deviation disclosed (disclosure only, not a verification): the cascade ran on backlogit 1.12.0, outside the verified 1.11 engine line; the runner's engine_verdict is hard-coded VERIFIED. The disclosure obligation is satisfied here; it is NOT a verification. Operator validation of the 1.12.0 cascade semantics remains outstanding and is tracked by stash D1B35CEC (opened by the 185-S closure)."
-    satisfied: true
+  - condition: "Disclose that the cascade ran on backlogit 1.12.0, outside the verified 1.11 engine line, and that the runner's engine_verdict is hard-coded VERIFIED (so it is not a verification), and track operator validation of the 1.12.0 cascade semantics as a separate follow-up (stash D1B35CEC, opened by the 185-S closure). This condition is satisfied by the disclosure and the follow-up only; operator validation of the engine line is NOT recorded and is not claimed."
+      satisfied: true
     evidence: "docs/closure/186-S-180-F-post-merge-closure.md#close-path-and-engine-verification-deviation"
   - condition: "Manifest-fixture reconstruction disclosed: only four live verdict manifests exist in this checkout and they form a fourth shape. Two Family-A fixtures and the Family-B fixture are reconstructed and the Family-C fixture is synthetic. The disclosure is satisfied; it does not claim the historical originals were pinned."
     satisfied: true
@@ -30,7 +30,7 @@ PRECURSOR FOUNDATION-3 - review-authority compatibility and atomic recording, ab
 - Local Correctness review: one P1 (admission skipped canonical validation) and one P2 (normalizer dropped an alternate-key source field) fixed with tests; three P3 recorder hardening items deferred as stash `9C62388C`. Evidence-consistency audit: two documentation findings fixed.
 - Copilot review on PR #39: 4 medium findings. Three fixed in `6d099a1`, replied to and resolved; one (recorder exposure through the global tool) deferred under P-021 C2 as stash `13E449B2`, replied to and resolved. P-018 `gsd gate copilot-review --enforcement required` returned PASS on the final HEAD. CI (`ci gate`, `test`, `markdownlint`, `pipeline-topology`) green.
 - Pre-close reconciliation (`mode: pre`, `expected_status: done`, report `.backlogit/reconcile/186-S-pre-20261028T152500Z.md`): all eleven manifest members declared as expected, zero orphans, shipment record `active` (`record-consistent`); classifier `CASCADE`, qualifying feature set `[180-F]`. Outcome `PROCEED`.
-- Step 0(d) agreement check: `agreed`, compared by Ship; the pre report's `classifier_verdict` (`CASCADE`) and `qualifying_feature_ids` (`[180-F]`) equal the evidence record's. The mutating run also performed its own in-process revalidation, which is distinct from this check.
+- Step 0(d) agreement check: NOT verified (evidence gap). The close-evidence record has no `pre_close.classifier_verdict` or `pre_close.qualifying_feature_ids`, the inputs Step 0(d) prescribes, so the prescribed comparison cannot be claimed. Informal observation only, not a substitute: the record's top-level `classifier_verdict` (`CASCADE`) and its `feature_id` (`180-F`, the only feature member) are consistent with the pre report. The mutating run also performed its own in-process revalidation, which is distinct from this check.
 - Close path `cascade`: `gsd shipment cascade-close --classify-only` exited 0; the mutating `--detach --timeout 2010` run exited 0 with postcondition verdict `pass`. `186-S` is archived with `archived_status: shipped` and `180-F` is archived. No direct `backlogit shipment ship` call was made by Ship.
 - Post-mode check (report `.backlogit/reconcile/186-S-post-20261028T154000Z.md`): archive files present for the shipment and all eleven members, no deleted archive files. Outcome `PROCEED`.
 
