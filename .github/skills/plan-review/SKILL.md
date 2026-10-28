@@ -32,13 +32,25 @@ If no path is provided, search `docs/plans/` for the most recent `*-plan.md` fil
 
 ## Output
 
-Review findings are **appended to the plan file** as a `## Plan Review` section,
-not written as a separate file. The plan-review skill produces a gate decision
-(`PASS`, `ADVISORY`, or `FAIL`) that is recorded in the appended section. The
-appended section MUST also include literal `dispatch_mode:` and `decision:` marker
-lines so `harvest` can fail closed when review dispatch was skipped or the gate did
-not produce a machine-readable verdict. When the compact-context skill later
-consolidates the plan, it merges the plan and appended reviews into a decided-plan.
+Review results are **recorded in the plan's verdict manifest** — the single review
+authority — through the atomic review-result recorder contract (`RecordReviewResult`,
+reference implementation in `internal/ops`). One recording writes the immutable
+per-attempt review artifact, the manifest roster entry together with the top-level
+selection fields (`latest_attempt`, `latest_artifact`, `verdict`, `plan_revision`),
+and the plan's `review_manifest` and `source_history` reference, so no interruption
+leaves a manifest pointing at a missing artifact or an artifact without a roster
+entry; an interrupted recording is resolved with `RecoverReviewRecording`. The
+recorder refuses to overwrite an existing artifact, requires the next attempt number,
+and rejects paths outside the workspace root. Pass `dispatch_mode` as a roster extra.
+The plan-review skill produces a gate decision (`PASS`, `ADVISORY`, or `FAIL`) that is
+the recorded `verdict`.
+
+A human-readable `## Plan Review` section is still **appended to the plan file** as a
+summary of the recorded attempt. It MUST include literal `dispatch_mode:` and
+`decision:` marker lines matching the manifest, but it is not the authority: `harvest`
+reads the manifest (`HARVEST_ADMITTED` / `HARVEST_REFUSED` / `MANIFEST_QUARANTINED`),
+never this section. When the compact-context skill later consolidates the plan, it
+merges the plan and appended reviews into a decided-plan.
 
 ## Dispatch Capability and Declared Degradation
 
@@ -177,9 +189,19 @@ As each persona returns:
 
 Report the gate decision in the session output.
 
-### Step 5: Append Review to Plan
+### Step 5: Record the Review
 
-Append a `## Plan Review` section to the plan file with:
+Record the attempt through the atomic review-result recorder contract first, then
+append the human-readable summary to the plan file.
+
+1. Record via `RecordReviewResult`: the immutable review artifact (full findings), the
+   manifest roster entry and selection fields (`verdict` = gate decision,
+   `plan_revision` = the plan revision reviewed, `dispatch_mode` as a roster extra), and
+   the plan's `review_manifest` / `source_history` reference. Do not write the manifest,
+   the artifact, or the plan reference by any other path. If recording fails, report the
+   failure and do not present the plan as harvest-ready; resolve an interrupted
+   recording with `RecoverReviewRecording` before retrying.
+2. Append a `## Plan Review` summary section to the plan file with:
 
 * `dispatch_mode: multi-agent`, `dispatch_mode: single-agent-declared-degradation`, or `dispatch_mode: same-model-declared-degradation`
 * `decision: PASS`, `decision: ADVISORY`, or `decision: FAIL`
@@ -191,9 +213,9 @@ Append a `## Plan Review` section to the plan file with:
 * Acknowledgment of P2/P3 items for awareness
 * Runtime verification and operational closure gaps called out explicitly when missing
 
-The review is appended (not written as a separate file) so that the plan and its
-review travel together as a single artifact. The compact-context skill later
-consolidates this into a decided-plan.
+The summary is appended so that the plan and its review travel together as a single
+artifact; the manifest, not the summary, is what `harvest` reads. The compact-context
+skill later consolidates this into a decided-plan.
 
 ## Quality Criteria
 
@@ -201,8 +223,9 @@ consolidates this into a decided-plan.
 * Every selected persona is covered in both multi-agent dispatch and single-agent declared-degradation modes
 * The gate decision correctly reflects finding severities
 * Findings include actionable recommendations
-* The review is appended to the plan before the gate decision is communicated
-* The appended review includes literal `dispatch_mode:` and `decision:` markers
+* The review is recorded in the manifest before the gate decision is communicated
+* The manifest verdict, the appended summary's `decision:` marker, and the recorded artifact agree
+* The appended summary includes literal `dispatch_mode:` and `decision:` markers
 * Plans with hardening signals are failed when hardening is missing or materially incomplete
 * Plans that touch runtime surfaces are checked for verification and closure readiness
 
