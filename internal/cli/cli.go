@@ -250,6 +250,8 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 		return runRouting(rest, stdout, stderr)
 	case "op":
 		return runOp(rest, stdout, stderr, reg)
+	case "checkpoint":
+		return runCheckpoint(rest, stdout, stderr)
 	case "mcp":
 		return runMCP(rest, stdin, stdout, stderr, reg)
 	case "bundle":
