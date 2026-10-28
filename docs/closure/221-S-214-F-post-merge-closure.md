@@ -24,17 +24,17 @@ PRECURSOR FOUNDATION-1 - agent-safe operation substrate: registry, `gsd op` CLI,
 - Feature PR #35 merged to `main` as `a0674c3f160e14ca9e83825a4202fec57ef6cb80` (merge commit, two parents); reviewed HEAD `2ec4daf8f03fd41d8607a78a62c07caac146b4b7`.
 - Tasks `214.001-T`..`214.006-T` completed and archived; the ACTIVATE commit `1a93dd9` passed the 8-step index-snapshot gate (staged set exactly 6 files, tree `24f801e` equal to `HEAD^{tree}`).
 - Local Correctness review: 0 P0/P1; P2/P3 fixes in `9cb8031`. Copilot review on PR #35: 3 medium findings, all fixed in `2ec4daf` and resolved; P-018 `gsd gate copilot-review` returned PASS. CI (`ci gate`, `test`, `markdownlint`, `pipeline-topology`) green.
-- Documentation audit: `AUDIT_CLEAN` (`docs/reviews/2026-10-28-221-s-documentation-audit-record.md`).
+- Documentation audit (ship-time audit): `AUDIT_CLEAN` (`docs/reviews/2026-10-28-221-s-documentation-audit-record.md`); the post-merge delta audit is recorded below.
 - `shipment-reconcile` `mode: pre` (`expected_status: done`) returned `PROCEED` (`.backlogit/reconcile/221-S-pre-20261028T132915Z.md`): classifier `CASCADE`, qualifying feature set `[214-F]`.
 - Step 0(d) agreement check: `agreed`.
-- Close path `cascade`: `gsd shipment cascade-close --classify-only` exited 0; the mutating `--detach` run exited 0 with postcondition verdict `pass`. `221-S` is archived with `archived_status: shipped` and `214-F` is archived; no direct `backlogit shipment ship` call was made.
+- Close path `cascade`: `gsd shipment cascade-close --classify-only` exited 0; the mutating `--detach` run exited 0 with postcondition verdict `pass`. `221-S` is archived with `archived_status: shipped` and `214-F` is archived; no direct `backlogit shipment ship` call was made by the operator or Ship (it was invoked only by the cascade runner).
 - `mode: post` returned `PROCEED` (`.backlogit/reconcile/221-S-post-20261028T133600Z.md`).
 
 ## Close path and engine verification deviation
 
 - P-015 verifies engine semantics only on the `1.11` line. The session's `backlogit` reports `1.12.0`, and the cascade runner sets `engine_verdict` to the constant `VERIFIED`, so that field is not a verification of 1.12.0 (same deviation as the `220-S` closure).
 - Independent evidence of correct behavior is the postcondition verdict `pass` (all seven members archived, `221-S` `archived_status: shipped`, no member mutation detected). This checks outcome, not the engine line, so closure is `READY_WITH_CONDITIONS`.
-- Operator validation outstanding: stash `7B196DD3`.
+- Operator validation outstanding: stash `7B196DD3` (captured during the `220-S` closure and inherited here; it covers the same 1.12.0 engine-line deviation).
 
 ## Linked-deliberation disposition
 
@@ -77,7 +77,7 @@ Verdict: `PASS`; no release blocker. No manual checkpoints are declared for the 
 
 ## Documentation audit (bounded delta re-audit)
 
-Outcome `AUDIT_FOLLOWUPS`: applied to the closure artifact, session memory (archived), compacted memory, decided plan, plan relocation stub and reconcile reports against the post-merge branch tree. No in-scope inconsistency remains. Out-of-scope follow-ups are carried by stash `20AAEB7B` and `AD3ED956`.
+Outcome `AUDIT_FOLLOWUPS` (post-merge delta audit, distinct from the ship-time `AUDIT_CLEAN` above): applied to the closure artifact, session memory (archived), compacted memory, decided plan, plan relocation stub and reconcile reports against the post-merge branch tree. No in-scope inconsistency remains. The follow-ups, stash `20AAEB7B` and `AD3ED956`, are out-of-scope captures and not defects in the audited documents.
 
 ## Decisions
 
