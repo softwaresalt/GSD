@@ -209,6 +209,7 @@ func TestParseBoundedJSON_RejectsSurrogatesAndDuplicateKeys(t *testing.T) {
 	bad := []string{
 		`{"a":"\uD800"}`, `{"a":"\uD800x"}`, `{"a":"\uDC00"}`, `["\uDBFF\u0041"]`,
 		`{"a":1,"a":2}`, `{"o":{"x":{"k":1,"k":2}}}`, `[{"k":1,"\u006b":2}]`,
+		`{"pad":1e1000,"a":1,"a":2}`, `{"o":{"pad":[1e1000,-1e999],"a":1,"a":2}}`, `{"pad":1e1000,"o":{"k":1,"k":2}}`,
 	}
 	for _, d := range bad {
 		res := ParseBoundedJSON([]byte(d), "mem", defaultLimits)
@@ -223,6 +224,15 @@ func TestParseBoundedJSON_RejectsSurrogatesAndDuplicateKeys(t *testing.T) {
 		if res := ParseBoundedJSON([]byte(d), "mem", defaultLimits); res.Quarantine != nil {
 			t.Fatalf("%s: unexpected quarantine %+v", d, res.Quarantine)
 		}
+	}
+}
+
+func TestFindDuplicateKey_TokenErrorFailsClosed(t *testing.T) {
+	if _, _, err := findDuplicateKey([]byte(`{"a":1,"b":`)); err == nil {
+		t.Fatal("expected a non-EOF token error to be reported, not treated as no duplicate")
+	}
+	if _, dup, err := findDuplicateKey([]byte(`{"pad":1e1000,"a":1}`)); dup || err != nil {
+		t.Fatalf("out-of-range number must scan cleanly: dup=%v err=%v", dup, err)
 	}
 }
 

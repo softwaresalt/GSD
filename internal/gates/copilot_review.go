@@ -812,8 +812,8 @@ func ParseGraphQLReviewThreadsResponse(payload map[string]any) ([]map[string]any
 }
 
 // RunGhSubprocessFunc is an injectable seam for gh CLI execution in copilot review checks.
-var RunGhSubprocessFunc = func(args []string, cwd string, timeout time.Duration) (int, string, string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+var RunGhSubprocessFunc = func(ctx context.Context, args []string, cwd string, timeout time.Duration) (int, string, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = cwd
@@ -831,6 +831,14 @@ var RunGhSubprocessFunc = func(args []string, cwd string, timeout time.Duration)
 	return 0, stdout.String(), stderr.String(), nil
 }
 
+// runGh refuses to start a subprocess once ctx is done, then runs it under ctx.
+func runGh(ctx context.Context, args []string, cwd string, timeout time.Duration) (int, string, string, error) {
+	if err := ctx.Err(); err != nil {
+		return 127, "", err.Error(), err
+	}
+	return RunGhSubprocessFunc(ctx, args, cwd, timeout)
+}
+
 func decodeJSON(s string, v any) error {
 	dec := json.NewDecoder(strings.NewReader(s))
 	dec.UseNumber()
@@ -844,11 +852,16 @@ func ghErrorResult(prNumber int, state, summary string) ReviewCheckResult {
 // RunGhGraphQLReviewCheck queries GitHub PR reviews and reviewThreads via `gh api graphql`,
 // following cursors to exhaustion. Any fetch or pagination failure fails closed (ERROR + error).
 func RunGhGraphQLReviewCheck(prNumber int, repo, workspace string, requireCopilotReview bool) (ReviewCheckResult, error) {
+	return RunGhGraphQLReviewCheckContext(context.Background(), prNumber, repo, workspace, requireCopilotReview)
+}
+
+// RunGhGraphQLReviewCheckContext is RunGhGraphQLReviewCheck bounded by ctx across every gh request.
+func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, workspace string, requireCopilotReview bool) (ReviewCheckResult, error) {
 	var owner, name string
 	if strings.Contains(repo, "/") {
 		owner, name, _ = strings.Cut(repo, "/")
 	} else {
-		rc, out, _, err := RunGhSubprocessFunc([]string{"gh", "repo", "view", "--json", "owner,name"}, workspace, 30*time.Second)
+		rc, out, _, err := runGh(ctx, []string{"gh", "repo", "view", "--json", "owner,name"}, workspace, 30*time.Second)
 		if err != nil || rc != 0 {
 			return ReviewCheckResult{}, fmt.Errorf("unable to determine repository owner/name")
 		}
@@ -877,7 +890,7 @@ func RunGhGraphQLReviewCheck(prNumber int, repo, workspace string, requireCopilo
 			}
 			args = append(args, flag, kv[0]+"="+kv[1])
 		}
-		rc, out, stderr, err := RunGhSubprocessFunc(args, workspace, 60*time.Second)
+		rc, out, stderr, err := runGh(ctx, args, workspace, 60*time.Second)
 		if err != nil || rc != 0 {
 			return nil, fmt.Errorf("gh api graphql failed: %s", strings.TrimSpace(stderr))
 		}
@@ -1020,10 +1033,10 @@ func RunGhGraphQLReviewCheck(prNumber int, repo, workspace string, requireCopilo
 }
 
 // restPaginate fetches every page of a REST list endpoint (?per_page=100&page=N) or fails.
-func restPaginate(endpoint, workspace string) ([]map[string]any, error) {
+func restPaginate(ctx context.Context, endpoint, workspace string) ([]map[string]any, error) {
 	var all []map[string]any
 	for page := 1; page <= maxReviewPages; page++ {
-		rc, out, stderr, err := RunGhSubprocessFunc([]string{"gh", "api", fmt.Sprintf("%s?per_page=100&page=%d", endpoint, page)}, workspace, 60*time.Second)
+		rc, out, stderr, err := runGh(ctx, []string{"gh", "api", fmt.Sprintf("%s?per_page=100&page=%d", endpoint, page)}, workspace, 60*time.Second)
 		if err != nil || rc != 0 {
 			return nil, fmt.Errorf("%s page %d: %s", endpoint, page, strings.TrimSpace(stderr))
 		}
@@ -1041,8 +1054,16 @@ func restPaginate(endpoint, workspace string) ([]map[string]any, error) {
 
 // RunGhReviewCheck queries GitHub PR reviews and comments via `gh` CLI (GraphQL first, REST fallback).
 func RunGhReviewCheck(prNumber int, repo, workspace string, requireCopilotReview bool) ReviewCheckResult {
-	if gqlRes, err := RunGhGraphQLReviewCheck(prNumber, repo, workspace, requireCopilotReview); err == nil {
+	return RunGhReviewCheckContext(context.Background(), prNumber, repo, workspace, requireCopilotReview)
+}
+
+// RunGhReviewCheckContext is RunGhReviewCheck bounded by ctx: GraphQL pagination, REST fallback and gh subprocesses.
+func RunGhReviewCheckContext(ctx context.Context, prNumber int, repo, workspace string, requireCopilotReview bool) ReviewCheckResult {
+	if gqlRes, err := RunGhGraphQLReviewCheckContext(ctx, prNumber, repo, workspace, requireCopilotReview); err == nil {
 		return gqlRes
+	}
+	if ctx.Err() != nil {
+		return verifyFailed(prNumber, "", "review check aborted: "+ctx.Err().Error())
 	}
 	repoSlug := repo
 	if repoSlug == "" {
@@ -1052,7 +1073,7 @@ func RunGhReviewCheck(prNumber int, repo, workspace string, requireCopilotReview
 		return verifyFailed(prNumber, "", "REST fallback failed closed: "+fmt.Sprintf(format, a...))
 	}
 
-	rc, out, stderr, err := RunGhSubprocessFunc([]string{"gh", "api", fmt.Sprintf("repos/%s/pulls/%d", repoSlug, prNumber)}, workspace, 60*time.Second)
+	rc, out, stderr, err := runGh(ctx, []string{"gh", "api", fmt.Sprintf("repos/%s/pulls/%d", repoSlug, prNumber)}, workspace, 60*time.Second)
 	if err != nil || rc != 0 {
 		return fail("unable to fetch the PR resource: %s", strings.TrimSpace(stderr))
 	}
@@ -1072,15 +1093,15 @@ func RunGhReviewCheck(prNumber int, repo, workspace string, requireCopilotReview
 		}
 	}
 
-	reviews, err := restPaginate(fmt.Sprintf("repos/%s/pulls/%d/reviews", repoSlug, prNumber), workspace)
+	reviews, err := restPaginate(ctx, fmt.Sprintf("repos/%s/pulls/%d/reviews", repoSlug, prNumber), workspace)
 	if err != nil {
 		return fail("%v", err)
 	}
-	comments, err := restPaginate(fmt.Sprintf("repos/%s/pulls/%d/comments", repoSlug, prNumber), workspace)
+	comments, err := restPaginate(ctx, fmt.Sprintf("repos/%s/pulls/%d/comments", repoSlug, prNumber), workspace)
 	if err != nil {
 		return fail("%v", err)
 	}
-	issueComments, err := restPaginate(fmt.Sprintf("repos/%s/issues/%d/comments", repoSlug, prNumber), workspace)
+	issueComments, err := restPaginate(ctx, fmt.Sprintf("repos/%s/issues/%d/comments", repoSlug, prNumber), workspace)
 	if err != nil {
 		return fail("%v", err)
 	}

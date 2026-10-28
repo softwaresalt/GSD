@@ -139,8 +139,12 @@ func ParseBoundedJSON(data []byte, path string, limits BoundedLimits) (res ReadR
 	if detail := scanSurrogates(data); detail != "" {
 		return quarantine(QuarantineMalformed, path, n, detail, data)
 	}
-	if key, dup := findDuplicateKey(data); dup {
-		return quarantine(QuarantineMalformed, path, n, fmt.Sprintf("duplicate object key %q", key), data)
+	if key, dup, err := findDuplicateKey(data); dup || err != nil {
+		detail := fmt.Sprintf("duplicate object key %q", key)
+		if err != nil {
+			detail = "duplicate-key scan failed: " + err.Error()
+		}
+		return quarantine(QuarantineMalformed, path, n, detail, data)
 	}
 	return ReadResult{Value: v}
 }
@@ -254,8 +258,9 @@ func scanSurrogates(data []byte) string {
 // findDuplicateKey walks the token stream and reports the first object key
 // repeated within the same object, at any depth (keys are compared after
 // escape decoding).
-func findDuplicateKey(data []byte) (string, bool) {
+func findDuplicateKey(data []byte) (string, bool, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
 	type frame struct {
 		isObj     bool
 		expectKey bool
@@ -265,7 +270,10 @@ func findDuplicateKey(data []byte) (string, bool) {
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			return "", false
+			if errors.Is(err, io.EOF) && len(stack) == 0 {
+				return "", false, nil
+			}
+			return "", false, err
 		}
 		if d, ok := tok.(json.Delim); ok {
 			switch d {
@@ -289,7 +297,7 @@ func findDuplicateKey(data []byte) (string, bool) {
 		if top.expectKey {
 			key, _ := tok.(string)
 			if _, dup := top.seen[key]; dup {
-				return key, true
+				return key, true, nil
 			}
 			top.seen[key] = struct{}{}
 			top.expectKey = false

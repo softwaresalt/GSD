@@ -1,6 +1,7 @@
 package gates
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -221,7 +222,7 @@ func (f *ghFake) page(pages [][]any, cursor string) map[string]any {
 	return map[string]any{"pageInfo": map[string]any{"hasNextPage": next, "endCursor": end}, "nodes": pages[idx]}
 }
 
-func (f *ghFake) run(args []string, _ string, _ time.Duration) (int, string, string, error) {
+func (f *ghFake) run(_ context.Context, args []string, _ string, _ time.Duration) (int, string, string, error) {
 	f.calls = append(f.calls, strings.Join(args[:min(len(args), 4)], " ")+" "+strings.Join(args[min(len(args), 4):], " "))
 	if len(args) >= 3 && args[2] == "graphql" {
 		if f.gqlDown {
@@ -321,6 +322,29 @@ func human(n int) []any {
 		out[i] = gqlReview(1000+i, fmt.Sprintf("H%d", i), "COMMENTED", testHead, "", "human")
 	}
 	return out
+}
+
+func TestReviewCheckContextPropagatedAndCancelled(t *testing.T) {
+	type ctxKey struct{}
+	var seen []context.Context
+	orig := RunGhSubprocessFunc
+	t.Cleanup(func() { RunGhSubprocessFunc = orig })
+	RunGhSubprocessFunc = func(ctx context.Context, args []string, _ string, _ time.Duration) (int, string, string, error) {
+		seen = append(seen, ctx)
+		return 1, "", "boom", nil
+	}
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), ctxKey{}, "v"))
+	RunGhReviewCheckContext(ctx, 7, "o/r", ".", false)
+	if len(seen) == 0 || seen[0].Value(ctxKey{}) != "v" {
+		t.Fatalf("ctx must reach the gh subprocess seam, seen=%d", len(seen))
+	}
+
+	cancel()
+	seen = nil
+	res := RunGhReviewCheckContext(ctx, 7, "o/r", ".", false)
+	if len(seen) != 0 || res.Passed {
+		t.Fatalf("no gh request may start after cancellation: seen=%d res=%+v", len(seen), res)
+	}
 }
 
 func TestGraphQLPaginationPage2ReviewsAndDisposition(t *testing.T) {

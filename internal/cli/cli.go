@@ -621,7 +621,7 @@ func runGateSize(args []string, stdout, stderr io.Writer) int {
 
 // Seams for hermetic copilot-review gate tests (check, sleep, clock).
 var (
-	gateReviewCheckFunc                  = gates.RunGhReviewCheck
+	gateReviewCheckFunc                  = gates.RunGhReviewCheckContext
 	gateSleepFunc                        = time.Sleep
 	gateNowFunc                          = time.Now
 	gateReviewPollInterval time.Duration = 15 * time.Second
@@ -722,19 +722,38 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	res := gateReviewCheckFunc(prNum, repo, workspace, enforcement == "required")
-	if maxWaitSec > 0 && res.ReviewState == "WAITING_FOR_REVIEW" {
-		deadline := gateNowFunc().Add(time.Duration(maxWaitSec) * time.Second)
-		for res.ReviewState == "WAITING_FOR_REVIEW" {
-			remaining := deadline.Sub(gateNowFunc())
-			if remaining <= 0 {
-				res.ReviewState = "REVIEW_TIMEOUT"
-				res.Passed = false
-				res.Summary = fmt.Sprintf("Timed out after %ds waiting for a completed Copilot review of the current head: %s", maxWaitSec, res.Summary)
+	required := enforcement == "required"
+	ctx := context.Background()
+	var deadline time.Time
+	if maxWaitSec > 0 {
+		wait := time.Duration(maxWaitSec) * time.Second
+		deadline = gateNowFunc().Add(wait)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, wait)
+		defer cancel()
+	}
+	res := gateReviewCheckFunc(ctx, prNum, repo, workspace, required)
+	if maxWaitSec > 0 {
+		expired := func() bool { return !gateNowFunc().Before(deadline) }
+		timeout := func() {
+			res.ReviewState = "REVIEW_TIMEOUT"
+			res.Passed = false
+			res.Summary = fmt.Sprintf("Timed out after %ds waiting for a completed Copilot review of the current head: %s", maxWaitSec, res.Summary)
+		}
+		for {
+			if expired() {
+				timeout()
 				break
 			}
-			gateSleepFunc(min(gateReviewPollInterval, remaining))
-			res = gateReviewCheckFunc(prNum, repo, workspace, enforcement == "required")
+			if res.ReviewState != "WAITING_FOR_REVIEW" {
+				break
+			}
+			gateSleepFunc(min(gateReviewPollInterval, deadline.Sub(gateNowFunc())))
+			if expired() {
+				timeout()
+				break
+			}
+			res = gateReviewCheckFunc(ctx, prNum, repo, workspace, required)
 		}
 	}
 	if force && !res.Passed {
