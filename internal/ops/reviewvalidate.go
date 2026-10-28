@@ -76,6 +76,17 @@ func ValidateCanonicalReviewManifest(m CanonicalReviewManifest) error {
 // the top-level selection fields.
 func validateRosterEntry(m CanonicalReviewManifest, bad func(string, ...any) error) error {
 	numbered := false
+	seen := map[int]bool{}
+	for _, e := range m.Attempts {
+		if entry, ok := e.(map[string]any); ok {
+			if n, ok := asNonNegativeInt(entry["attempt"]); ok {
+				if seen[n] {
+					return bad("roster has duplicate entry for attempt %d", n)
+				}
+				seen[n] = true
+			}
+		}
+	}
 	for _, e := range m.Attempts {
 		if entry, ok := e.(map[string]any); ok {
 			if n, ok := asNonNegativeInt(entry["attempt"]); ok && n > *m.LatestAttempt {

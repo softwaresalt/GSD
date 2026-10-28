@@ -39,7 +39,8 @@ PRECURSOR FOUNDATION-1 - agent-safe operation substrate: registry, `gsd op` CLI,
 ## Linked-deliberation disposition not validated
 
 - The close evidence JSON has no `pre_close.linked_deliberation_disposition` snapshot; its empty `deliberation_plan.entries` and `linked_deliberation_ids: []` are the Go planner's output (`discoverLinkedDeliberations` does not scan description text), not that snapshot. The evidence therefore does not substantiate a completed disposition, and `DISPOSITION_COMPLETE` is not claimed here.
-- Observed, unverified by a snapshot: manifest member descriptions mention `046-DL`, and the skill step retained it (`retained_description_mention`; the post-reconcile report records the same observation). `046-DL` stays `queued`; no archive was performed. Any later verification must be labeled retrospective.
+- `046-DL` was omitted from planner discovery and its disposition is unverified (stash `AD3ED956` / `D5BEB6E2`); this closure does not certify a `retained_description_mention` evaluation. Manifest member descriptions mention `046-DL`, but that is an unverified observation, not a completed disposition. `046-DL` stays `queued`; no archive was performed. Any later verification must be labeled retrospective.
+- Read-only verification (task `215.006-T`): `backlogit stash get AD3ED956` and `backlogit stash get D5BEB6E2` both return the Stage-authored wording that `046-DL` was omitted from planner discovery with disposition unverified, and that `discoverLinkedDeliberations` (`internal/shipmentclose`) must be updated and verified to support `custom_fields.source_deliberation_id` before that field is recommended or relied on. `.backlogit/stash.jsonl` was not modified by Ship.
 - Ship archives a linked deliberation only through the sanctioned disposition step, so Stage decides. Follow-up: stash `AD3ED956` (single-write, so its remediation hint is corrected by stash `D5BEB6E2`, which records that setting `source_deliberation_id` does not fix planner discovery).
 
 ## Source artifact cleanup
@@ -58,7 +59,7 @@ Status `READY_WITH_CONDITIONS`. The change adds a CLI surface (`gsd op`, `gsd mc
 - Post-deploy checks: `gsd op list`, `gsd op allowlist`, `gsd mcp` `tools/list` return empty sets; `verify-workspace` exits 0.
 - Risky action record: cascade close via `gsd shipment cascade-close`, `ActionRisk` moderate, operator pre-authorized by dark mode (P-017), `ActionResult` applied; postcondition `pass`.
 - Healthy signals: `go test ./...` and CI pass on `main`. Failure signals: `TestOperationSubstrateActivationContract` or parity test failures.
-- Monitoring plan: CI on `main`. Rollback trigger: contract or parity regression traced to this shipment. Rollback procedure: `git revert` the ACTIVATE commit `1a93dd9` (restores all six commit members together), or revert merge commit `a0674c3`.
+- Monitoring plan: CI on `main`. Rollback trigger: contract or parity regression traced to this shipment. Rollback procedure: `git revert` the ACTIVATE commit `1a93dd9` (restores all six commit members together), or revert the whole feature merge commit with `git revert -m 1 a0674c3f160e14ca9e83825a4202fec57ef6cb80`.
 - Validation window: until the next Stage harvest (`185-S`). Owner: Ship/operator.
 
 ### Validator evidence (runtime-verification)

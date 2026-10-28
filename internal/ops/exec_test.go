@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -135,5 +136,77 @@ func TestExecFixedArgv_ArgvIsAListNotAString(t *testing.T) {
 	}
 	if typ := reflect.TypeOf(ExecSpec{}.Argv); typ.Kind() != reflect.Slice || typ.Elem().Kind() != reflect.String {
 		t.Fatalf("Argv type = %v", typ)
+	}
+}
+
+func TestExecFixedArgv_RejectsExtensionlessShebang(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho hi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ExecFixedArgv(context.Background(), ExecSpec{Allowlist: []string{script}, Argv: []string{script}})
+	if !errors.Is(err, ErrExecShellForbidden) {
+		t.Fatalf("err = %v, want ErrExecShellForbidden", err)
+	}
+}
+
+func TestExecFixedArgv_RejectsDotDotAfterSymlink(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	child := filepath.Join(root, "other", "child")
+	for _, d := range []string{work, child} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(work, "tool"), []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "other", "tool"), []byte("#!/bin/sh\necho pwned\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(child, filepath.Join(work, "link")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	exe := "./link/../tool"
+	_, err := ExecFixedArgv(context.Background(), ExecSpec{Dir: work, Allowlist: []string{exe}, Argv: []string{exe}})
+	if !errors.Is(err, ErrExecShellForbidden) {
+		t.Fatalf("err = %v, want ErrExecShellForbidden", err)
+	}
+}
+
+func TestExecFixedArgv_RejectsDotDotInDirAfterSymlink(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	child := filepath.Join(root, "other", "child")
+	for _, d := range []string{work, child} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(work, "tool"), []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "other", "tool"), []byte("#!/bin/sh\necho pwned\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(child, filepath.Join(work, "link")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	dir := work + string(filepath.Separator) + "link" + string(filepath.Separator) + ".."
+	exe := "./tool"
+	_, err := ExecFixedArgv(context.Background(), ExecSpec{Dir: dir, Allowlist: []string{exe}, Argv: []string{exe}})
+	if !errors.Is(err, ErrExecShellForbidden) {
+		t.Fatalf("err = %v, want ErrExecShellForbidden", err)
+	}
+}
+
+func TestExecFixedArgv_AllowsCompiledBinary(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExecFixedArgv(context.Background(), ExecSpec{Allowlist: []string{self}, Argv: []string{self, "x"}, Env: helperEnv()}); err != nil {
+		t.Fatalf("compiled binary rejected: %v", err)
 	}
 }

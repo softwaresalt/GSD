@@ -2,12 +2,15 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/version"
 )
 
@@ -251,5 +254,168 @@ func TestCLITestGraphSubcommands(t *testing.T) {
 	errBuf.Reset()
 	if rc := Run([]string{"test-graph", "run", "--workspace", ws, "--shipment", "245-S", "--files", "pkg/core/core.go", "--json"}, &out, &errBuf); rc != 0 {
 		t.Fatalf("test-graph run failed: rc=%d err=%s out=%s", rc, errBuf.String(), out.String())
+	}
+}
+
+type fakeGateClock struct {
+	now    time.Time
+	sleeps []time.Duration
+	calls  int
+	ctxs   []context.Context
+	// checkCost advances the fake clock while a check runs (indexed by call).
+	checkCost map[int]time.Duration
+	// sleepOvershoot is added to every sleep to simulate a slow wake-up.
+	sleepOvershoot time.Duration
+}
+
+// installGateSeams swaps the copilot-review check, sleep and clock seams; results are returned in order (last repeats).
+func installGateSeams(t *testing.T, results []gates.ReviewCheckResult) *fakeGateClock {
+	t.Helper()
+	clk := &fakeGateClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	origCheck, origSleep, origNow := gateReviewCheckFunc, gateSleepFunc, gateNowFunc
+	t.Cleanup(func() { gateReviewCheckFunc, gateSleepFunc, gateNowFunc = origCheck, origSleep, origNow })
+	gateReviewCheckFunc = func(ctx context.Context, pr int, repo, ws string, req bool) gates.ReviewCheckResult {
+		i := clk.calls
+		clk.calls++
+		clk.ctxs = append(clk.ctxs, ctx)
+		clk.now = clk.now.Add(clk.checkCost[i])
+		if i >= len(results) {
+			i = len(results) - 1
+		}
+		return results[i]
+	}
+	gateSleepFunc = func(d time.Duration) {
+		clk.sleeps = append(clk.sleeps, d)
+		clk.now = clk.now.Add(d + clk.sleepOvershoot)
+	}
+	gateNowFunc = func() time.Time { return clk.now }
+	return clk
+}
+
+func runReviewJSON(t *testing.T, args ...string) (int, map[string]any) {
+	t.Helper()
+	var out, errBuf bytes.Buffer
+	rc := Run(append([]string{"gate", "copilot-review", "7", "--repo", "o/r", "--json"}, args...), &out, &errBuf)
+	var doc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("invalid JSON: %v (%s)", err, out.String())
+	}
+	return rc, doc
+}
+
+func TestGateCopilotReviewDeadlineContextPropagated(t *testing.T) {
+	clk := installGateSeams(t, []gates.ReviewCheckResult{{PRNumber: 7, ReviewState: "COMMENTED", Passed: true}})
+	runReviewJSON(t, "--max-wait", "40")
+	if len(clk.ctxs) != 1 {
+		t.Fatalf("calls=%d", len(clk.ctxs))
+	}
+	dl, ok := clk.ctxs[0].Deadline()
+	if !ok || time.Until(dl) <= 0 || time.Until(dl) > 40*time.Second {
+		t.Fatalf("expected a ~40s deadline on the check context, got %v ok=%v", dl, ok)
+	}
+
+	clk = installGateSeams(t, []gates.ReviewCheckResult{{PRNumber: 7, ReviewState: "COMMENTED", Passed: true}})
+	runReviewJSON(t)
+	if _, ok := clk.ctxs[0].Deadline(); ok {
+		t.Fatal("--max-wait 0 must not impose a deadline")
+	}
+}
+
+func TestGateCopilotReviewSlowFirstCheckPastDeadlineRejected(t *testing.T) {
+	clk := installGateSeams(t, []gates.ReviewCheckResult{{PRNumber: 7, ReviewState: "COMMENTED", Passed: true}})
+	clk.checkCost = map[int]time.Duration{0: time.Hour}
+	rc, doc := runReviewJSON(t, "--max-wait", "40")
+	if rc != 1 || doc["review_state"] != "REVIEW_TIMEOUT" || doc["status"] != "FAIL" || len(clk.sleeps) != 0 {
+		t.Fatalf("late first result must be rejected: rc=%d doc=%v sleeps=%v", rc, doc, clk.sleeps)
+	}
+}
+
+func TestGateCopilotReviewLateResultRejected(t *testing.T) {
+	clk := installGateSeams(t, []gates.ReviewCheckResult{
+		{PRNumber: 7, ReviewState: "WAITING_FOR_REVIEW"},
+		{PRNumber: 7, ReviewState: "COMMENTED", Passed: true},
+	})
+	clk.checkCost = map[int]time.Duration{1: time.Hour}
+	rc, doc := runReviewJSON(t, "--max-wait", "40")
+	if rc != 1 || doc["review_state"] != "REVIEW_TIMEOUT" || clk.calls != 2 {
+		t.Fatalf("late result must be rejected: rc=%d doc=%v calls=%d", rc, doc, clk.calls)
+	}
+}
+
+func TestGateCopilotReviewNoCheckStartsAfterDeadline(t *testing.T) {
+	clk := installGateSeams(t, []gates.ReviewCheckResult{{PRNumber: 7, ReviewState: "WAITING_FOR_REVIEW"}})
+	clk.sleepOvershoot = time.Hour
+	rc, doc := runReviewJSON(t, "--max-wait", "40")
+	if rc != 1 || doc["review_state"] != "REVIEW_TIMEOUT" || clk.calls != 1 {
+		t.Fatalf("no check may start after the deadline: rc=%d doc=%v calls=%d", rc, doc, clk.calls)
+	}
+}
+
+func TestGateCopilotReviewMaxWaitInvalid(t *testing.T) {
+	for _, v := range []string{"abc", "-1", "1.5"} {
+		installGateSeams(t, []gates.ReviewCheckResult{{ReviewState: "WAITING_FOR_REVIEW"}})
+		var out, errBuf bytes.Buffer
+		if rc := Run([]string{"gate", "copilot-review", "7", "--repo", "o/r", "--max-wait", v}, &out, &errBuf); rc != 2 {
+			t.Fatalf("--max-wait %q: expected exit 2, got %d", v, rc)
+		}
+	}
+}
+
+func TestGateCopilotReviewMaxWaitZeroDoesNotPoll(t *testing.T) {
+	clk := installGateSeams(t, []gates.ReviewCheckResult{{PRNumber: 7, ReviewState: "WAITING_FOR_REVIEW"}})
+	var out, errBuf bytes.Buffer
+	rc := Run([]string{"gate", "copilot-review", "7", "--repo", "o/r", "--json"}, &out, &errBuf)
+	if rc != 1 || clk.calls != 1 || len(clk.sleeps) != 0 {
+		t.Fatalf("expected single check and exit 1, rc=%d calls=%d sleeps=%v", rc, clk.calls, clk.sleeps)
+	}
+}
+
+func TestGateCopilotReviewMaxWaitPollsUntilComplete(t *testing.T) {
+	clk := installGateSeams(t, []gates.ReviewCheckResult{
+		{PRNumber: 7, ReviewState: "WAITING_FOR_REVIEW"},
+		{PRNumber: 7, ReviewState: "WAITING_FOR_REVIEW"},
+		{PRNumber: 7, ReviewState: "COMMENTED", Passed: true},
+	})
+	var out, errBuf bytes.Buffer
+	rc := Run([]string{"gate", "copilot-review", "7", "--repo", "o/r", "--max-wait", "120", "--json"}, &out, &errBuf)
+	if rc != 0 || clk.calls != 3 || len(clk.sleeps) != 2 {
+		t.Fatalf("expected pass after 3 checks, rc=%d calls=%d sleeps=%v out=%s", rc, clk.calls, clk.sleeps, out.String())
+	}
+	for _, s := range clk.sleeps {
+		if s > 15*time.Second {
+			t.Fatalf("poll interval exceeds 15s: %v", s)
+		}
+	}
+}
+
+func TestGateCopilotReviewMaxWaitTimeout(t *testing.T) {
+	clk := installGateSeams(t, []gates.ReviewCheckResult{{PRNumber: 7, ReviewState: "WAITING_FOR_REVIEW", Summary: "waiting"}})
+	var out, errBuf bytes.Buffer
+	rc := Run([]string{"gate", "copilot-review", "7", "--repo", "o/r", "--max-wait", "40", "--json"}, &out, &errBuf)
+	if rc != 1 {
+		t.Fatalf("expected exit 1 on timeout, got %d", rc)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if doc["review_state"] != "REVIEW_TIMEOUT" || doc["status"] != "FAIL" {
+		t.Fatalf("expected REVIEW_TIMEOUT/FAIL, got %v", doc)
+	}
+	var total time.Duration
+	for _, s := range clk.sleeps {
+		total += s
+	}
+	if total != 40*time.Second {
+		t.Fatalf("expected total sleep capped to deadline (40s), got %v (%v)", total, clk.sleeps)
+	}
+}
+
+func TestGateCopilotReviewMaxWaitDoesNotPollOtherBlocks(t *testing.T) {
+	clk := installGateSeams(t, []gates.ReviewCheckResult{{PRNumber: 7, ReviewState: "UNRESOLVED_THREADS"}})
+	var out, errBuf bytes.Buffer
+	rc := Run([]string{"gate", "copilot-review", "7", "--repo", "o/r", "--max-wait", "60"}, &out, &errBuf)
+	if rc != 1 || clk.calls != 1 {
+		t.Fatalf("expected one check and exit 1, rc=%d calls=%d", rc, clk.calls)
 	}
 }

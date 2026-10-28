@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -61,7 +60,11 @@ func DiscoverReviewVerdictConsumers(root string) ([]string, error) {
 		if rel == "" || !onSurfaceRoot(rel) || excludedByRule(rel) {
 			continue
 		}
-		data, err := readBounded(filepath.Join(root, filepath.FromSlash(rel)))
+		abs, err := ResolveContainedPath(root, rel)
+		if err != nil {
+			return nil, fmt.Errorf("discover consumers: %s: %w", rel, err)
+		}
+		data, err := readBounded(abs)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			continue // tracked but absent from the work tree (deleted): not a consumer

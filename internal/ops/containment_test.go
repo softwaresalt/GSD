@@ -172,3 +172,18 @@ func makeJunction(t *testing.T, link, target string) bool {
 	}
 	return exec.Command("cmd", "/c", "mklink", "/J", link, target).Run() == nil
 }
+
+func TestContainedPath_RejectsDriveLessRooted(t *testing.T) {
+	root := t.TempDir()
+	for _, cand := range []string{`\Windows\win.ini`, "/Windows/win.ini"} {
+		if filepath.IsAbs(cand) {
+			continue
+		}
+		if err := CheckContainedPath(root, cand); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("CheckContainedPath(%q) = %v, want ErrPathEscape", cand, err)
+		}
+		if _, err := ResolveContainedPath(root, cand); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("ResolveContainedPath(%q) = %v, want ErrPathEscape", cand, err)
+		}
+	}
+}

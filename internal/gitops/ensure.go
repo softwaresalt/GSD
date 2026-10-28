@@ -92,8 +92,8 @@ func EnsureBranch(ctx context.Context, workspace, shipmentID string) ops.Operati
 			return refuse("SWITCH_FAILED", "git could not switch to the resolved branch (dirty worktree conflict or other refusal); nothing was forced")
 		}
 	}
-	head, err := runGit(ctx, workspace, "rev-parse", "--abbrev-ref", "HEAD")
-	if err != nil || head.ExitCode != 0 || strings.TrimSpace(string(head.Stdout)) != name {
+	head, err := runGit(ctx, workspace, "branch", "--show-current")
+	if err != nil || head.ExitCode != 0 || strings.TrimRight(string(head.Stdout), "\r\n") != name {
 		return refuse("POSTCONDITION_FAILED", "HEAD is not on the resolved branch after the attempt")
 	}
 	return ops.OperationResult{Outcome: OutcomeEnsured, OK: true, Message: "HEAD is on the resolved shipment branch"}

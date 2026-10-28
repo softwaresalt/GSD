@@ -58,7 +58,7 @@ func TestLiveCorpusInvariants(t *testing.T) {
 
 	// 3. Every legacy record is TERMINAL; a non-terminal record is never legacy.
 	for _, f := range rep.Legacy.Files {
-		status := recordStatus(t, filepath.Join(repoRoot, ".backlogit", "checkpoints", filepath.FromSlash(f)))
+		status := recordStatus(t, filepath.Join(repoRoot, ".backlogit", filepath.FromSlash(f)))
 		if !IsTerminalStatus(status) {
 			t.Errorf("legacy record %s is in non-terminal status %q", f, status)
 		}
@@ -134,12 +134,12 @@ func TestSyntheticCorpusCoversEveryShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]Token{
-		"valid.json":                 TokenNone,
-		"non-terminal-hintless.json": TokenActiveHintless,
-		"whitespace-hint.json":       TokenActiveHintless,
-		"abandoned.json":             TokenLegacyHintlessResolved,
-		"legacy-no-schema.json":      TokenNone,
-		"future-schema.json":         TokenRecordMalformed,
+		"checkpoints/valid.json":                 TokenNone,
+		"checkpoints/non-terminal-hintless.json": TokenActiveHintless,
+		"checkpoints/whitespace-hint.json":       TokenActiveHintless,
+		"checkpoints/abandoned.json":             TokenLegacyHintlessResolved,
+		"checkpoints/legacy-no-schema.json":      TokenNone,
+		"checkpoints/future-schema.json":         TokenRecordMalformed,
 	}
 	for _, r := range rep.Records {
 		if r.Token != want[r.File] {
@@ -151,7 +151,7 @@ func TestSyntheticCorpusCoversEveryShape(t *testing.T) {
 	}
 	// Abandoned is terminal: legacy (reported), never blocking.
 	for _, f := range rep.Blocking.Files {
-		if f == "abandoned.json" || f == "legacy-no-schema.json" || f == "valid.json" {
+		if f == "checkpoints/abandoned.json" || f == "checkpoints/legacy-no-schema.json" || f == "checkpoints/valid.json" {
 			t.Errorf("%s must never block", f)
 		}
 	}

@@ -42,7 +42,7 @@ func newRecorderWorkspace(t *testing.T, withManifest string) string {
 	}
 	writeRel(t, root, recPlanRel, []byte(recPlanBody))
 	if withManifest != "" {
-		writeRel(t, root, recManifestRel, readFixture(t, withManifest))
+		writeRel(t, root, recManifestRel, rebindManifest(readFixture(t, withManifest), "demo", recPlanRel))
 		if res := ReadReviewManifest(root, recManifestRel); res.Quarantine == nil && !res.Absent {
 			for _, e := range res.Manifest.Attempts {
 				if m, ok := e.(map[string]any); ok {
@@ -57,6 +57,49 @@ func newRecorderWorkspace(t *testing.T, withManifest string) string {
 		}
 	}
 	return root
+}
+
+// rebindManifest points a fixture manifest at the plan under test.
+func rebindManifest(data []byte, planID, planPath string) []byte {
+	lines := strings.Split(string(data), "\n")
+	for i, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "plan_id:"):
+			lines[i] = "plan_id: " + planID
+		case strings.HasPrefix(l, "plan_path:"):
+			lines[i] = "plan_path: " + planPath
+		}
+	}
+	return []byte(strings.Join(lines, "\n"))
+}
+
+func TestRecordReviewResult_ForeignPlanManifestIsRefused(t *testing.T) {
+	for name, tc := range map[string]struct{ id, path string }{
+		"foreign plan_id":   {"other", recPlanRel},
+		"foreign plan_path": {"demo", "docs/plans/other-plan.md"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newRecorderWorkspace(t, fixtureAFail)
+			writeRel(t, root, recManifestRel, rebindManifest(readFixture(t, fixtureAFail), tc.id, tc.path))
+			before := snapshotTree(t, root)
+			err := RecordReviewResult(root, baseResult(2, "PASS"))
+			if !errors.Is(err, ErrManifestNotRecordable) {
+				t.Fatalf("err = %v, want ErrManifestNotRecordable", err)
+			}
+			assertSnapshotEqual(t, snapshotTree(t, root), before)
+		})
+	}
+}
+
+func TestRecordReviewResult_CreatesMissingReviewHistoryDir(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(recArtifactDir))); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordReviewResult(root, baseResult(1, "FAIL")); err != nil {
+		t.Fatal(err)
+	}
+	assertConsistent(t, root, false)
 }
 
 func writeRel(t *testing.T, root, rel string, data []byte) {
@@ -201,7 +244,7 @@ func TestRecordReviewResult_SecondAttemptAppendsAndPreservesExtras(t *testing.T)
 	if m.LatestAttempt == nil || *m.LatestAttempt != 2 || m.Verdict != "PASS" || len(m.Attempts) != 2 {
 		t.Fatalf("unexpected: %+v", m)
 	}
-	if m.PlanID != "reconstructed-roster-two" {
+	if m.PlanID != "demo" {
 		t.Errorf("existing plan_id overwritten: %s", m.PlanID)
 	}
 	for _, k := range []string{"gate_result", "p0_open", "review_terminal", "remediation_authorization", "latest_remediation_revision"} {

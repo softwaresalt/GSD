@@ -145,6 +145,7 @@ If cross-model invocation is not available, run all personas with the caller's m
 2. Extract implementation units, dependency graph, decisions, risks, hardening signals, and whether a `## Plan Hardening` section is present.
 3. When `strict-safety` is enabled and the plan contains a `## Plan Hardening` section, also extract any `ProposedAction` / `ActionRisk` entries.
 4. If the plan references an origin document, read that too for context.
+5. Verify the plan frontmatter carries a positive integer `revision`; if it is missing, non-integer, or not positive, return the plan to `impl-plan` before reviewing.
 
 ### Step 2: Spawn or Apply Reviewer Personas
 
@@ -192,7 +193,9 @@ Report the gate decision in the session output.
 ### Step 5: Record the Review
 
 Record the attempt through the atomic review-result recorder contract first, then
-append the human-readable summary to the plan file.
+append the human-readable summary to the plan file. Whenever the plan is edited between
+review attempts, increment its frontmatter integer `revision` so each attempt binds to
+the exact revision reviewed.
 
 1. Record via `RecordReviewResult`: the immutable review artifact (full findings), the
    manifest roster entry and selection fields (`verdict` = gate decision,

@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/deploy"
@@ -618,6 +619,14 @@ func runGateSize(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// Seams for hermetic copilot-review gate tests (check, sleep, clock).
+var (
+	gateReviewCheckFunc                  = gates.RunGhReviewCheckContext
+	gateSleepFunc                        = time.Sleep
+	gateNowFunc                          = time.Now
+	gateReviewPollInterval time.Duration = 15 * time.Second
+)
+
 func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 	if hasHelpFlag(args) {
 		write(stdout, GateUsage)
@@ -628,6 +637,7 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 	workspace := "."
 	emitJSON := false
 	force := false
+	maxWaitSec := 0
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -646,7 +656,19 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			enforcement = args[i]
-		case "--max-wait", "--gh":
+		case "--max-wait":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --max-wait")
+				return 2
+			}
+			n, convErr := strconv.Atoi(args[i])
+			if convErr != nil || n < 0 {
+				writef(stderr, "Invalid --max-wait %q: expected a non-negative integer number of seconds\n", args[i])
+				return 2
+			}
+			maxWaitSec = n
+		case "--gh":
 			i++
 			if i >= len(args) {
 				writef(stderr, "Missing value for %s\n", arg)
@@ -700,7 +722,40 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	res := gates.RunGhReviewCheck(prNum, repo, workspace, enforcement == "required")
+	required := enforcement == "required"
+	ctx := context.Background()
+	var deadline time.Time
+	if maxWaitSec > 0 {
+		wait := time.Duration(maxWaitSec) * time.Second
+		deadline = gateNowFunc().Add(wait)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, wait)
+		defer cancel()
+	}
+	res := gateReviewCheckFunc(ctx, prNum, repo, workspace, required)
+	if maxWaitSec > 0 {
+		expired := func() bool { return !gateNowFunc().Before(deadline) }
+		timeout := func() {
+			res.ReviewState = "REVIEW_TIMEOUT"
+			res.Passed = false
+			res.Summary = fmt.Sprintf("Timed out after %ds waiting for a completed Copilot review of the current head: %s", maxWaitSec, res.Summary)
+		}
+		for {
+			if expired() {
+				timeout()
+				break
+			}
+			if res.ReviewState != "WAITING_FOR_REVIEW" {
+				break
+			}
+			gateSleepFunc(min(gateReviewPollInterval, deadline.Sub(gateNowFunc())))
+			if expired() {
+				timeout()
+				break
+			}
+			res = gateReviewCheckFunc(ctx, prNum, repo, workspace, required)
+		}
+	}
 	if force && !res.Passed {
 		res.Passed = true
 	}
@@ -852,21 +907,37 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	return exitCode
 }
 
-// currentGitBranch returns the checked-out branch name of workspace, or "" when
-// it cannot be determined (not a repository, git missing). Fixed argv, no shell.
+// currentGitBranch returns the checked-out branch name of workspace, "HEAD" for
+// a detached HEAD, or "" when it cannot be determined (not a repository, git
+// missing, unborn or invalid HEAD). Fixed argv, no shell; only the trailing
+// line terminator is stripped so legal non-ASCII branch characters survive.
 func currentGitBranch(workspace string) string {
-	res, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
-		Allowlist: []string{"git"},
-		Argv:      []string{"git", "rev-parse", "--abbrev-ref", "HEAD"},
-		Dir:       workspace,
-		Env:       gates.SanitizedGitEnv(),
-	})
-	if err != nil || res.ExitCode != 0 {
+	git := func(argv ...string) (ops.ExecResult, bool) {
+		res, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+			Allowlist: []string{"git"},
+			Argv:      append([]string{"git"}, argv...),
+			Dir:       workspace,
+			Env:       gates.SanitizedGitEnv(),
+		})
+		return res, err == nil
+	}
+	res, ok := git("branch", "--show-current")
+	if !ok || res.ExitCode != 0 {
 		return ""
 	}
-	return strings.TrimSpace(string(res.Stdout))
+	if name := strings.TrimRight(string(res.Stdout), "\r\n"); name != "" {
+		return name
+	}
+	// Empty output is a detached HEAD only when HEAD is not a symbolic ref and
+	// still resolves to a commit.
+	if sym, ok := git("symbolic-ref", "-q", "HEAD"); !ok || sym.ExitCode == 0 {
+		return ""
+	}
+	if ver, ok := git("rev-parse", "--verify", "-q", "HEAD"); ok && ver.ExitCode == 0 {
+		return "HEAD"
+	}
+	return ""
 }
-
 func init() {
 	// git/ensure-branch is CLI-only (MCP:false): .mcp.json tools stays unchanged.
 	if err := ops.DefaultRegistry().Register(gitops.Spec()); err != nil {

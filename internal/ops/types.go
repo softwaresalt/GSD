@@ -53,6 +53,9 @@ func ValidateResult(res OperationResult) error {
 	if strings.TrimSpace(res.Outcome) == "" {
 		return errors.New("operation result has an empty outcome token")
 	}
+	if _, err := json.Marshal(res); err != nil {
+		return fmt.Errorf("operation result is not JSON-serializable: %w", err)
+	}
 	return nil
 }
 
