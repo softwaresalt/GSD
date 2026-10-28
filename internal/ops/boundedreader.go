@@ -1,0 +1,156 @@
+package ops
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+// QuarantineReason classifies why untrusted input was not accepted.
+type QuarantineReason string
+
+// Quarantine reasons.
+const (
+	QuarantineEmpty     QuarantineReason = "empty"
+	QuarantineTruncated QuarantineReason = "truncated"
+	QuarantineMalformed QuarantineReason = "malformed"
+	QuarantineOversized QuarantineReason = "oversized"
+	QuarantineTooDeep   QuarantineReason = "too_deep"
+	QuarantineReadError QuarantineReason = "read_error"
+)
+
+// BoundedLimits bounds untrusted JSON input.
+type BoundedLimits struct {
+	MaxBytes int64
+	MaxDepth int
+}
+
+// QuarantineRecord is the typed classification returned instead of an
+// exception for malformed or partially written input. Raw preserves the bytes
+// read (up to MaxBytes) so nothing is silently dropped.
+type QuarantineRecord struct {
+	Reason  QuarantineReason
+	Path    string
+	ByteLen int64
+	Detail  string
+	Raw     []byte
+}
+
+// ReadResult holds either a decoded Value or a Quarantine record.
+type ReadResult struct {
+	Value      any
+	Quarantine *QuarantineRecord
+}
+
+// ReadBoundedJSON reads path with explicit bounds and never panics or returns an
+// error: every failure is a QuarantineRecord. Oversized files are not fully read.
+func ReadBoundedJSON(path string, limits BoundedLimits) ReadResult {
+	f, err := os.Open(path)
+	if err != nil {
+		return quarantine(QuarantineReadError, path, 0, err.Error(), nil)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return quarantine(QuarantineReadError, path, 0, err.Error(), nil)
+	}
+	if st.IsDir() {
+		return quarantine(QuarantineReadError, path, 0, "path is a directory", nil)
+	}
+	if limits.MaxBytes > 0 && st.Size() > limits.MaxBytes {
+		head, _ := io.ReadAll(io.LimitReader(f, limits.MaxBytes))
+		return quarantine(QuarantineOversized, path, st.Size(),
+			fmt.Sprintf("size %d exceeds max %d", st.Size(), limits.MaxBytes), head)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limits.MaxBytes+1))
+	if err != nil {
+		return quarantine(QuarantineReadError, path, st.Size(), err.Error(), data)
+	}
+	return ParseBoundedJSON(data, path, limits)
+}
+
+// ParseBoundedJSON classifies and decodes data. It never panics.
+func ParseBoundedJSON(data []byte, path string, limits BoundedLimits) (res ReadResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			res = quarantine(QuarantineMalformed, path, int64(len(data)), fmt.Sprintf("decoder panic: %v", r), data)
+		}
+	}()
+	n := int64(len(data))
+	if limits.MaxBytes > 0 && n > limits.MaxBytes {
+		return quarantine(QuarantineOversized, path, n, fmt.Sprintf("size %d exceeds max %d", n, limits.MaxBytes), data[:limits.MaxBytes])
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return quarantine(QuarantineEmpty, path, n, "no content", data)
+	}
+	if limits.MaxDepth > 0 {
+		if d := exceedsDepth(data, limits.MaxDepth); d {
+			return quarantine(QuarantineTooDeep, path, n, fmt.Sprintf("nesting depth exceeds max %d", limits.MaxDepth), data)
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return quarantine(classifyDecodeErr(err), path, n, err.Error(), data)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		detail := "trailing data after top-level value"
+		if err != nil {
+			detail += ": " + err.Error()
+		}
+		return quarantine(QuarantineMalformed, path, n, detail, data)
+	}
+	return ReadResult{Value: v}
+}
+
+func classifyDecodeErr(err error) QuarantineReason {
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || strings.Contains(err.Error(), "unexpected end of JSON input") {
+		return QuarantineTruncated
+	}
+	return QuarantineMalformed
+}
+
+// exceedsDepth scans bytes iteratively (string-aware) and reports whether the
+// nesting depth ever exceeds max. It never recurses.
+func exceedsDepth(data []byte, max int) bool {
+	depth := 0
+	inStr, esc := false, false
+	for _, b := range data {
+		if inStr {
+			switch {
+			case esc:
+				esc = false
+			case b == '\\':
+				esc = true
+			case b == '"':
+				inStr = false
+			}
+			continue
+		}
+		switch b {
+		case '"':
+			inStr = true
+		case '{', '[':
+			depth++
+			if depth > max {
+				return true
+			}
+		case '}', ']':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return false
+}
+
+func quarantine(reason QuarantineReason, path string, n int64, detail string, raw []byte) ReadResult {
+	return ReadResult{Quarantine: &QuarantineRecord{
+		Reason: reason, Path: path, ByteLen: n, Detail: detail, Raw: append([]byte(nil), raw...),
+	}}
+}

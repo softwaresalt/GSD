@@ -1,0 +1,139 @@
+package ops
+
+import (
+	"context"
+	"errors"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestMain doubles as the helper process: when GSD_OPS_EXEC_HELPER is set the
+// test binary prints its arguments one per line and exits, so ExecFixedArgv can
+// be exercised against a real executable without any shell.
+func TestMain(m *testing.M) {
+	if os.Getenv("GSD_OPS_EXEC_HELPER") == "1" {
+		for _, a := range os.Args[1:] {
+			os.Stdout.WriteString(a + "\n")
+		}
+		if os.Getenv("GSD_OPS_EXEC_FAIL") == "1" {
+			os.Exit(3)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func helperEnv() []string {
+	return append(os.Environ(), "GSD_OPS_EXEC_HELPER=1")
+}
+
+func TestExecFixedArgv_RunsAllowlistedExecutable(t *testing.T) {
+	exe := os.Args[0]
+	res, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{exe},
+		Argv:      []string{exe, "alpha", "beta"},
+		Env:       helperEnv(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(res.Stdout)); !reflect.DeepEqual(got, []string{"alpha", "beta"}) {
+		t.Fatalf("stdout args = %v", got)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("exit = %d", res.ExitCode)
+	}
+}
+
+func TestExecFixedArgv_RejectsExecutableNotOnAllowlist(t *testing.T) {
+	_, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{"git"},
+		Argv:      []string{os.Args[0], "x"},
+		Env:       helperEnv(),
+	})
+	if !errors.Is(err, ErrExecNotAllowed) {
+		t.Fatalf("err = %v, want ErrExecNotAllowed", err)
+	}
+}
+
+func TestExecFixedArgv_RejectsEmptyArgvAndEmptyAllowlist(t *testing.T) {
+	if _, err := ExecFixedArgv(context.Background(), ExecSpec{Allowlist: []string{"git"}}); err == nil {
+		t.Fatal("empty argv accepted")
+	}
+	if _, err := ExecFixedArgv(context.Background(), ExecSpec{Argv: []string{"git"}}); !errors.Is(err, ErrExecNotAllowed) {
+		t.Fatalf("empty allowlist: err = %v", err)
+	}
+}
+
+func TestExecFixedArgv_RejectsShellInterpreters(t *testing.T) {
+	for _, sh := range []string{"sh", "bash", "cmd", "cmd.exe", "powershell", "pwsh", "/bin/sh"} {
+		_, err := ExecFixedArgv(context.Background(), ExecSpec{
+			Allowlist: []string{sh}, // even when allowlisted
+			Argv:      []string{sh, "-c", "echo hi"},
+		})
+		if !errors.Is(err, ErrExecShellForbidden) {
+			t.Fatalf("%s: err = %v, want ErrExecShellForbidden", sh, err)
+		}
+	}
+}
+
+func TestExecFixedArgv_ShellMetacharactersAndHyphenArgsStayPlainArgv(t *testing.T) {
+	exe := os.Args[0]
+	args := []string{"--force", "-rf", "a; echo pwned", "$(whoami)", "`id`", "x && y", "| z", "> out.txt", "%PATH%"}
+	res, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{exe},
+		Argv:      append([]string{exe}, args...),
+		Env:       helperEnv(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(string(res.Stdout), "\r\n", "\n"), "\n"), "\n")
+	if !reflect.DeepEqual(lines, args) {
+		t.Fatalf("args mangled by interpretation:\n got %q\nwant %q", lines, args)
+	}
+}
+
+func TestExecFixedArgv_NonZeroExitIsResultNotError(t *testing.T) {
+	exe := os.Args[0]
+	res, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{exe},
+		Argv:      []string{exe},
+		Env:       append(helperEnv(), "GSD_OPS_EXEC_FAIL=1"),
+	})
+	if err != nil {
+		t.Fatalf("non-zero exit must not be an error: %v", err)
+	}
+	if res.ExitCode != 3 {
+		t.Fatalf("exit = %d, want 3", res.ExitCode)
+	}
+}
+
+func TestExecFixedArgv_RespectsContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	exe := os.Args[0]
+	_, err := ExecFixedArgv(ctx, ExecSpec{Allowlist: []string{exe}, Argv: []string{exe}, Env: helperEnv()})
+	if err == nil {
+		t.Fatal("cancelled context did not fail")
+	}
+	_ = time.Second
+}
+
+func TestExecFixedArgv_ArgvIsAListNotAString(t *testing.T) {
+	// Structural guarantee: the spec field is []string, so a single string that
+	// merely contains spaces is ONE executable name, never split or shell-parsed.
+	_, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{"git status"},
+		Argv:      []string{"git status"},
+	})
+	if err == nil {
+		t.Fatal("space-bearing single token must not be split into a command")
+	}
+	if typ := reflect.TypeOf(ExecSpec{}.Argv); typ.Kind() != reflect.Slice || typ.Elem().Kind() != reflect.String {
+		t.Fatalf("Argv type = %v", typ)
+	}
+}
