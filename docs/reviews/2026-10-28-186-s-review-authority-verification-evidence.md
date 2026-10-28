@@ -2,8 +2,15 @@
 
 * Shipment: `186-S` (feature `180-F`, tasks `180.001-T`..`180.010-T`)
 * Package: `internal/ops` (`reviewmanifest.go`, `reviewvalidate.go`, `reviewrecord.go`, `reviewconsumers.go`)
-* VERIFY changes no behaviour and activates nothing. The `180.010-T` activation edits are prepared in the working tree
-  but are not part of any commit this record covers.
+* VERIFY changes no behaviour and activates nothing. This record was authored before `180.010-T`; the activation landed
+  in a subsequent commit that changes five files (the four consumers plus the `.gsd/harness-manifest.yaml` checksum
+  refresh of the two `.github` skills). That commit is not named here because a record cannot name its own commit
+  or a later one.
+* Reviewed-subject note (historical): the evidence covers the tree at `27f948e`, the commit before this evidence
+  commit. The GREEN run covered that tree and was re-run after activation: the full `go test ./...` passed on the
+  post-activation tree, and the consumer-count test asserts four after activation.
+* Behaviour change (deliberate): the previous ADVISORY-with-operator-authorization path in harvest is removed;
+  ADVISORY now yields `HARVEST_REFUSED` (fail-closed).
 * Builds on the `185-S` primitives (`AtomicWriteFile`, `ResolveContainedPath`, `ExecFixedArgv`, `QuarantineRecord`).
 
 ## Exported surface
@@ -122,7 +129,7 @@ The rule is mechanical: tracked files (`git ls-files`) on a harness-surface root
 instructions}/`, `.github/{skills,agents,instructions}/`) that contain a verdict marker (`decision: PASS`,
 `## Plan Review`, `review_manifest`), minus the named exclusion `.gsd/staging/`. Documentation, plans, backlog state,
 Go sources and fixtures are outside the surface roots by rule because they describe or test the gate rather than
-execute it. The count was observed at four both before and after the prepared `180.010-T` edits.
+execute it. The count was observed at four both before and after the `180.010-T` activation edits.
 
 ## Commits
 
@@ -136,3 +143,5 @@ execute it. The count was observed at four both before and after the prepared `1
 | `180.006-T` | `df0844e` |
 | `180.007-T` | `f6ba923` |
 | `180.008-T` | `0eb783e` (test), `27f948e` (rule) |
+
+Commits for `180.009-T` and `180.010-T` are intentionally omitted: a record cannot name its own commit.
