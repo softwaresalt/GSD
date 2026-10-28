@@ -10,9 +10,9 @@ conditions:
   - condition: "Engine-version deviation disclosed: the cascade ran on backlogit 1.12.0, outside the verified 1.11 engine line; the runner's engine_verdict is hard-coded VERIFIED. The disclosure is satisfied here; operator validation of the 1.12.0 cascade semantics remains outstanding (stash 7B196DD3)."
     satisfied: true
     evidence: "docs/closure/221-S-214-F-post-merge-closure.md#close-path-and-engine-verification-deviation"
-  - condition: "Linked deliberation 046-DL was retained (queued, not archived) by the Linked-Deliberation Disposition step as a description-only mention; the Stage follow-up is captured. The capture is satisfied; archival of 046-DL is not claimed."
+  - condition: "Linked-deliberation disposition for 046-DL is NOT validated: the close evidence has no pre_close linked_deliberation_disposition snapshot (empty deliberation plan), so DISPOSITION_COMPLETE is not claimed. 046-DL was left queued (not archived); the Stage follow-up and the planner-discovery mismatch are captured. The capture is satisfied; the disposition itself is not validated or claimed."
     satisfied: true
-    evidence: ".backlogit/stash.jsonl entry AD3ED956 and docs/closure/221-S-214-F-post-merge-closure.md#linked-deliberation-disposition"
+    evidence: ".backlogit/stash.jsonl entries AD3ED956 and D5BEB6E2 and docs/closure/221-S-214-F-post-merge-closure.md#linked-deliberation-disposition-not-validated"
 ---
 
 # Post-Merge Closure: 221-S / 214-F
@@ -36,17 +36,18 @@ PRECURSOR FOUNDATION-1 - agent-safe operation substrate: registry, `gsd op` CLI,
 - Independent evidence of correct behavior is the postcondition verdict `pass` (all seven members archived, `221-S` `archived_status: shipped`, no member mutation detected). This checks outcome, not the engine line, so closure is `READY_WITH_CONDITIONS`.
 - Operator validation outstanding: stash `7B196DD3` (captured during the `220-S` closure and inherited here; it covers the same 1.12.0 engine-line deviation).
 
-## Linked-deliberation disposition
+## Linked-deliberation disposition not validated
 
-- Disposition step result: `DISPOSITION_COMPLETE`, with `046-DL` classified `retained_description_mention` (manifest member descriptions mention it but `custom_fields.source_deliberation_id` is unset, and the evidence snapshot has `linked_deliberation_ids: []`). `046-DL` stays `queued`; no archive was performed.
-- Ship archives a linked deliberation only through the sanctioned disposition step, so Stage decides. Follow-up: stash `AD3ED956`.
+- The close evidence JSON has no `pre_close.linked_deliberation_disposition` snapshot; its empty `deliberation_plan.entries` and `linked_deliberation_ids: []` are the Go planner's output (`discoverLinkedDeliberations` does not scan description text), not that snapshot. The evidence therefore does not substantiate a completed disposition, and `DISPOSITION_COMPLETE` is not claimed here.
+- Observed, unverified by a snapshot: manifest member descriptions mention `046-DL`, and the skill step retained it (`retained_description_mention`; the post-reconcile report records the same observation). `046-DL` stays `queued`; no archive was performed. Any later verification must be labeled retrospective.
+- Ship archives a linked deliberation only through the sanctioned disposition step, so Stage decides. Follow-up: stash `AD3ED956` (single-write, so its remediation hint is corrected by stash `D5BEB6E2`, which records that setting `source_deliberation_id` does not fix planner discovery).
 
 ## Source artifact cleanup
 
 | Source artifact | Outcome |
 | --- | --- |
 | Stash `86498B64`, `14F4D6F3`, `71200CBB`, `76EBDE6D`, `E171A457` | already harvested and retired before execution; nothing further archived |
-| Deliberation `046-DL` | retained (`retained_description_mention`), left queued (stash `AD3ED956`) |
+| Deliberation `046-DL` | disposition not validated against a snapshot; left queued, not archived (stash `AD3ED956`, `D5BEB6E2`) |
 
 ## Releasability
 
@@ -87,7 +88,7 @@ Outcome `AUDIT_FOLLOWUPS` (post-merge delta audit, distinct from the ship-time `
 
 ## Follow-ups
 
-- Stash `20AAEB7B` (low): `gsd op`/`gsd mcp` flag-parsing polish. Stash `AD3ED956` (low): `046-DL` left queued. Stash `7B196DD3` (low): backlogit 1.12.0 engine-line validation. Owner: Stage.
+- Stash `20AAEB7B` (low): `gsd op`/`gsd mcp` flag-parsing polish. Stash `AD3ED956` (low): `046-DL` left queued. Stash `D5BEB6E2` (medium): planner/skill deliberation-field mismatch. Stash `7B196DD3` (low): backlogit 1.12.0 engine-line validation. Owner: Stage.
 
 ## Compaction (P-020)
 
