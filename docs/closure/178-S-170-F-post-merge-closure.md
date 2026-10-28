@@ -7,7 +7,7 @@ merge_commit_sha: "a785941c0264fe175a811733a569c1d125237eb9"
 close_path: "cascade"
 close_evidence: "docs/closure/evidence/178-S-170-F-close-evidence.json"
 conditions:
-  - condition: "Disclose that the cascade ran on backlogit 1.12.0, outside the verified 1.11 engine line, and that the runner's engine_verdict is hard-coded VERIFIED (so it is not a verification); operator validation of the 1.12.0 cascade semantics remains tracked by stash D1B35CEC (opened by the 185-S closure). This condition is satisfied by the disclosure and the existing follow-up only; operator validation is NOT recorded and is not claimed."
+  - condition: "DISCLOSURE ONLY, not engine validation: the cascade ran on backlogit 1.12.0, outside the verified 1.11 engine line, and the runner's engine_verdict is hard-coded VERIFIED. satisfied: true records only that this deviation is disclosed and tracked as stash D1B35CEC (opened by the 185-S closure); it is NOT a verification and does not discharge the P-015 engine-semantics prerequisite, which remains an operator-owned open item (operator validation of the engine line is not recorded and is not claimed)."
     satisfied: true
     evidence: "docs/closure/178-S-170-F-post-merge-closure.md#close-path-and-engine-verification-deviation"
   - condition: "Disclose the process deviation: tasks 170.001-T, 170.002-T, 170.003-T, 170.004-T and 170.010-T declare harness-surface:harness-architect but received no per-task harness-architect route label; Ship authored the RED tests and structural stubs in 170.011-T and observed them failing (commit 99d2103) before any implementation. Captured as stash 43FE0525 for Stage; the routing question itself is outstanding."
@@ -37,7 +37,7 @@ SHIP-20 - workspace-authoritative implementation-branch resolution (stashes 8649
 ## Close path and engine verification deviation
 
 - P-015 verifies engine semantics only on the `1.11` line. The session's `backlogit` reports `1.12.0`, and the runner sets `engine_verdict` to the constant `VERIFIED`, so that field is not a verification of 1.12.0 (same deviation as the `185-S` and `186-S` closures).
-- Independent evidence is the postcondition verdict `pass`. It checks outcome, not the engine line, so closure is `READY_WITH_CONDITIONS`. Operator validation outstanding: stash `D1B35CEC`.
+- Independent evidence is the postcondition verdict `pass`. It checks outcome, not the engine line, so closure is `READY_WITH_CONDITIONS`, and the first closure condition is a disclosure-only record, not a verification. The engine-semantics prerequisite stays open until the operator validates the line or records an explicit disposition; marking it unsatisfied here would hold every later dark-mode shipment behind a prerequisite no agent can discharge. Operator validation outstanding: stash `D1B35CEC`.
 
 ## Process deviation
 
