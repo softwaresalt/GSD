@@ -276,7 +276,7 @@ if (Test-Path -LiteralPath $activeWsDir -PathType Container) {
             }
             $candidateSourceExe = $BinaryPath
         } else {
-            $releaseExe = Join-Path $workspaceRoot 'target\release\kbdb.exe'
+            $releaseExe = Join-Path $workspaceRoot 'target/release/kbdb.exe'
             Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $releaseExe
             if (Test-Path -LiteralPath $releaseExe -PathType Leaf) { $candidateSourceExe = $releaseExe }
         }
@@ -325,9 +325,9 @@ if (Test-Path -LiteralPath $gitignorePath -PathType Leaf) {
 # ── 4. Update MCP client configuration files ─────────────────────────────────
 $mcpCandidates = @(
     '.mcp.json',
-    '.vscode\mcp.json',
-    '.cursor\mcp.json',
-    '.github\copilot\mcp.json'
+    '.vscode/mcp.json',
+    '.cursor/mcp.json',
+    '.github/copilot/mcp.json'
 )
 
 foreach ($relMcp in $mcpCandidates) {
