@@ -1324,7 +1324,7 @@
           "type": "null"
         }
       ],
-      "description": "Retrieval capability pack name such as agent-engram, graphtor-docs, or backlogit."
+      "description": "Retrieval capability pack name such as agent-engram, kbdb, or backlogit."
     },
     "expected_tool": {
       "anyOf": [

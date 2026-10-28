@@ -157,14 +157,62 @@ func TestSupportedCapabilityPacksMatchRegistry(t *testing.T) {
 	if len(ids) != 3 || len(SupportedCapabilityPacks) != 3 {
 		t.Fatalf("expected exactly 3 packs, registry=%v supported=%v", ids, SupportedCapabilityPacks)
 	}
-	for _, want := range []string{"agent-engram", "backlogit", "graphtor-docs"} {
+	for _, want := range []string{"agent-engram", "backlogit", "kbdb"} {
 		if !ids[want] || !SupportedCapabilityPacks[want] {
 			t.Errorf("missing %s", want)
 		}
 	}
+	if ids["graphtor-docs"] || SupportedCapabilityPacks["graphtor-docs"] {
+		t.Error("graphtor-docs was renamed to kbdb and must not be a supported or registry pack")
+	}
 	for p := range schemacontracts.FoldedCoreCapabilityPacks {
 		if SupportedCapabilityPacks[p] || ids[p] {
 			t.Errorf("folded pack %q must not be a supported or registry pack", p)
+		}
+	}
+}
+
+func TestDeriveTemplateVariablesKBDBAndLegacyFallback(t *testing.T) {
+	for _, key := range []string{"kbdb", "graphtor_docs"} {
+		profile := map[string]any{key: map[string]any{"sources_path": "docs/src.yaml", "binary_path": "tools/kb"}}
+		vars := deriveTemplateVariables(t.TempDir(), map[string]any{}, map[string]any{}, profile, map[string]any{}, false)
+		for _, v := range []string{"KBDB_SOURCES_PATH", "GRAPHTOR_SOURCES_PATH"} {
+			if vars[v] != "docs/src.yaml" {
+				t.Errorf("%s: %s = %q", key, v, vars[v])
+			}
+		}
+		for _, v := range []string{"KBDB_BINARY_PATH", "GRAPHTOR_BINARY_PATH"} {
+			if vars[v] != "tools/kb" {
+				t.Errorf("%s: %s = %q", key, v, vars[v])
+			}
+		}
+	}
+
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".kbdb", "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".kbdb", "config", "sources.yaml"), []byte("sources: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vars := deriveTemplateVariables(ws, map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}, false)
+	if vars["KBDB_SOURCES_PATH"] != ".kbdb/config/sources.yaml" {
+		t.Errorf("KBDB_SOURCES_PATH = %q", vars["KBDB_SOURCES_PATH"])
+	}
+
+	// Legacy manifest template path falls back to the kbdb template once the legacy file is gone.
+	home := t.TempDir()
+	kbdbTmpl := filepath.Join(home, "templates", "instructions", "kbdb.instructions.md.tmpl")
+	if err := os.MkdirAll(filepath.Dir(kbdbTmpl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kbdbTmpl, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tmpl := range []string{"instructions/graphtor-docs.instructions.md.tmpl", "templates/instructions/graphtor-docs.instructions.md.tmpl"} {
+		p, rel, _ := resolveSourceTemplate(home, ws, map[string]any{"template": tmpl, "path": ".github/instructions/graphtor-docs.instructions.md"}, nil)
+		if p != kbdbTmpl || rel != "templates/instructions/kbdb.instructions.md.tmpl" {
+			t.Errorf("%s: resolved %q %q", tmpl, p, rel)
 		}
 	}
 }

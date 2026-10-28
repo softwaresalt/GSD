@@ -64,7 +64,7 @@
       "description": "Optional capability packs enabled during installation",
       "items": {
         "type": "string",
-        "enum": ["agent-engram", "backlogit", "browser-verification", "continuous-learning", "strict-safety", "release-observability", "adversarial-review", "graphtor-docs"]
+        "enum": ["agent-engram", "backlogit", "browser-verification", "continuous-learning", "strict-safety", "release-observability", "adversarial-review", "kbdb"]
       }
     },
     "community_templates": {
@@ -112,7 +112,7 @@
         "properties": {
             "pack": {
               "type": "string",
-              "enum": ["agent-engram", "backlogit", "browser-verification", "continuous-learning", "strict-safety", "release-observability", "adversarial-review", "graphtor-docs"]
+              "enum": ["agent-engram", "backlogit", "browser-verification", "continuous-learning", "strict-safety", "release-observability", "adversarial-review", "kbdb"]
             },
           "overlay_targets": {
             "type": "array",

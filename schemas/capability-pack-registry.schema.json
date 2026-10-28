@@ -45,7 +45,7 @@
             "strict-safety",
             "release-observability",
             "adversarial-review",
-            "graphtor-docs"
+            "kbdb"
           ]
         },
         "title": {
