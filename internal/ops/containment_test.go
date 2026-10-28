@@ -1,0 +1,174 @@
+package ops
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestResolveContainedPath_AcceptsInsidePaths(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, cand := range []string{"a.txt", "sub/b.txt", "./sub/../c.txt", "new/deep/file.txt"} {
+		got, err := ResolveContainedPath(root, cand)
+		if err != nil {
+			t.Fatalf("%q: unexpected error %v", cand, err)
+		}
+		if !filepath.IsAbs(got) {
+			t.Fatalf("%q: result %q not absolute", cand, got)
+		}
+		if !isWithin(t, root, got) {
+			t.Fatalf("%q: result %q escapes root", cand, got)
+		}
+	}
+}
+
+func TestResolveContainedPath_RejectsParentTraversal(t *testing.T) {
+	root := t.TempDir()
+	for _, cand := range []string{"..", "../x", "sub/../../x", "a/../../../etc/passwd"} {
+		if _, err := ResolveContainedPath(root, cand); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("%q: err = %v, want ErrPathEscape", cand, err)
+		}
+	}
+}
+
+func TestResolveContainedPath_RejectsAbsoluteOutsideRoot(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if _, err := ResolveContainedPath(root, filepath.Join(outside, "x")); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("err = %v, want ErrPathEscape", err)
+	}
+	// Absolute inside root is fine.
+	if _, err := ResolveContainedPath(root, filepath.Join(root, "ok.txt")); err != nil {
+		t.Fatalf("absolute inside root rejected: %v", err)
+	}
+}
+
+func TestResolveContainedPath_RejectsSiblingPrefixRoot(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "ws")
+	sibling := filepath.Join(base, "ws-evil")
+	for _, d := range []string{root, sibling} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ResolveContainedPath(root, filepath.Join(sibling, "x")); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("string-prefix sibling accepted: %v", err)
+	}
+}
+
+func TestResolveContainedPath_RejectsSymlinkEscapeAfterResolution(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		if !makeJunction(t, link, outside) {
+			t.Skipf("cannot create symlink or junction: %v", err)
+		}
+	}
+	// The lexical path looks contained; only resolution reveals the escape.
+	for _, cand := range []string{"link/secret.txt", "link/new/dir/file.txt"} {
+		if _, err := ResolveContainedPath(root, cand); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("%q: err = %v, want ErrPathEscape", cand, err)
+		}
+	}
+}
+
+func TestResolveContainedPath_AcceptsSymlinkStayingInside(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "alias")
+	if err := os.Symlink(real, link); err != nil {
+		if !makeJunction(t, link, real) {
+			t.Skipf("cannot create symlink or junction: %v", err)
+		}
+	}
+	if _, err := ResolveContainedPath(root, "alias/f.txt"); err != nil {
+		t.Fatalf("in-root link rejected: %v", err)
+	}
+}
+
+func TestResolveContainedPath_LinkThenDotDotResolvesLikeTheOS(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	sub := filepath.Join(outside, "subdir")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(sub, link); err != nil {
+		if !makeJunction(t, link, sub) {
+			t.Skipf("cannot create symlink or junction: %v", err)
+		}
+	}
+	// OS opens outside/record.json, not root/record.json.
+	if _, err := ResolveContainedPath(root, "link/../record.json"); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("ResolveContainedPath err = %v, want ErrPathEscape", err)
+	}
+	if err := CheckContainedPath(root, "link/../record.json"); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("CheckContainedPath err = %v, want ErrPathEscape", err)
+	}
+}
+
+func TestResolveContainedPath_RejectsEmptyAndNulInputs(t *testing.T) {
+	root := t.TempDir()
+	if _, err := ResolveContainedPath("", "x"); err == nil {
+		t.Fatal("empty root accepted")
+	}
+	if _, err := ResolveContainedPath(root, "a\x00b"); err == nil {
+		t.Fatal("NUL byte accepted")
+	}
+	if _, err := ResolveContainedPath(filepath.Join(root, "missing-root"), "x"); err == nil {
+		t.Fatal("nonexistent root accepted")
+	}
+}
+
+func TestResolveContainedPath_WindowsCrossVolumeAndUNC(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("windows only")
+	}
+	root := t.TempDir()
+	for _, cand := range []string{`\\server\share\x`, `\\?\C:\Windows\x`, `Z:\other\x`, `Z:x`} {
+		if _, err := ResolveContainedPath(root, cand); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("%q: err = %v, want ErrPathEscape", cand, err)
+		}
+	}
+}
+
+func TestCheckContainedPath_ReportsWithoutReturningPath(t *testing.T) {
+	root := t.TempDir()
+	if err := CheckContainedPath(root, "ok.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckContainedPath(root, "../no"); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func isWithin(t *testing.T, root, p string) bool {
+	t.Helper()
+	r, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(r, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func makeJunction(t *testing.T, link, target string) bool {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	return exec.Command("cmd", "/c", "mklink", "/J", link, target).Run() == nil
+}
