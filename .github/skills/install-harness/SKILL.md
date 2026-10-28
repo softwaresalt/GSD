@@ -20,7 +20,7 @@ Invoke this skill after workspace-discovery has produced a profile, or let the A
 * `profile_path`: (Required) Path to workspace profile YAML (typically `{workspace_path}/.gsd/workspace-profile.yaml`).
 * `preset`: (Optional, default `standard`) One of `starter`, `standard`, or `full`. Presets define the default primitive set and capability-pack defaults.
 * `primitives`: (Optional) Comma-separated list of primitive numbers (1-10) to install. Defaults to the selected preset.
-* `capability_packs`: (Optional) Comma-separated list of external-tool capability packs: `agent-engram`, `backlogit`, `graphtor-docs`. The former internal packs (`browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review`) are part of the core harness install set and are not capability packs; see Folded Core Packs below.
+* `capability_packs`: (Optional) Comma-separated list of external-tool capability packs: `agent-engram`, `backlogit`, `kbdb` (the legacy name `graphtor-docs` is accepted as an alias for `kbdb`, logs `LEGACY_PACK_ALIAS`, and is normalized to `kbdb`). The former internal packs (`browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review`) are part of the core harness install set and are not capability packs; see Folded Core Packs below.
 * `dry_run`: (Optional, default false) When true, generate artifacts to a staging directory without installing.
 
 ## Output
@@ -516,8 +516,8 @@ The anchor review route is always object-shaped (`model_provider`, `model_family
 | `{{COPILOT_EXE_PATH}}` | `config.ai_tools.copilot_cli.exe_path` | `copilot` | Path to the Copilot CLI executable only (no arguments); resolved into `start.ps1` and `start.sh` |
 | `{{COPILOT_CLI_ARGS_PS1}}` | `config.ai_tools.copilot_cli.args` | (empty) | Comma-separated, PowerShell-quoted array literal contents baked into `start.ps1`'s `$copilotArguments = @(...)` (e.g. `"--remote"`), always passed before the operator's own argv |
 | `{{COPILOT_CLI_ARGS_SH}}` | `config.ai_tools.copilot_cli.args` | (empty) | Space-separated, POSIX-quoted array literal contents baked into `start.sh`'s `copilot_arguments=(...)` (e.g. `"--remote"`) |
-| `{{ENABLED_SIDECARS_PS1}}` | Derived from enabled capability packs | `"backlogit", "engram", "graphtor-docs"` | Comma-separated, PowerShell-quoted array literal contents baked into `start.ps1`'s `$enabledSidecars = @(...)`, naming which sidecar syncs the script performs before launch. Include `"backlogit"` when the `backlogit` pack is selected, `"engram"` when `agent-engram` is selected, `"graphtor-docs"` when `graphtor-docs` is selected. A capability pack not selected is simply omitted -- its sidecar sync is skipped entirely rather than probed. |
-| `{{ENABLED_SIDECARS_SH}}` | Derived from enabled capability packs | `"backlogit" "engram" "graphtor-docs"` | Space-separated, POSIX-quoted array literal contents baked into `start.sh`'s `enabled_sidecars=(...)`, same semantics as `{{ENABLED_SIDECARS_PS1}}` |
+| `{{ENABLED_SIDECARS_PS1}}` | Derived from enabled capability packs | `"backlogit", "engram", "kbdb"` | Comma-separated, PowerShell-quoted array literal contents baked into `start.ps1`'s `$enabledSidecars = @(...)`, naming which sidecar syncs the script performs before launch. Include `"backlogit"` when the `backlogit` pack is selected, `"engram"` when `agent-engram` is selected, `"kbdb"` when `kbdb` is selected (a legacy `"graphtor-docs"` entry is still honored by the startup scripts as an alias for `"kbdb"`). A capability pack not selected is simply omitted -- its sidecar sync is skipped entirely rather than probed. |
+| `{{ENABLED_SIDECARS_SH}}` | Derived from enabled capability packs | `"backlogit" "engram" "kbdb"` | Space-separated, POSIX-quoted array literal contents baked into `start.sh`'s `enabled_sidecars=(...)`, same semantics as `{{ENABLED_SIDECARS_PS1}}` |
 
 Resolution order: (1) operator `.gsd/config.yaml` `ai_tools.copilot_cli.exe_path` → (2) schema default `copilot` (expects it on PATH).
 `exe_path` must be an executable path only. The generated scripts validate this at runtime.
@@ -533,12 +533,12 @@ Resolution order: (1) operator `.gsd/config.yaml` `ai_tools.copilot_cli.exe_path
 | `{{CONTINUOUS_LEARNING_ENABLED}}` | core harness (always active) | `true` | `true` |
 | `{{AGENT_NATIVE_REVIEWER_RECOMMENDED}}` | `agent_native.recommended_reviewer` | `true` | `false` |
 | `{{AGENT_ADVERSARIAL_REVIEW_ENABLED}}` | core harness (always active) | `true` | `true` |
-| `{{GRAPHTOR_DOCS_ENABLED}}` | `capability_packs` contains `graphtor-docs` | `true` | `false` |
-| `{{GRAPHTOR_DOCS_DETECTED}}` | `graphtor_docs.detected` | `true` | `false` |
-| `{{GRAPHTOR_SOURCES_PATH}}` | `graphtor_docs.sources_path` or operator `graphtor_docs.sources_path` | `.graphtor/config/sources.yaml` | `.graphtor/config/sources.yaml` |
-| `{{GRAPHTOR_BINARY_PATH}}` | binary path from `graphtor_docs` detection or operator `graphtor_docs.binary_path` | `.graphtor/bin/graphtor-docs` | `.graphtor/bin/graphtor-docs` |
-| `{{GRAPHTOR_EMBED_MODEL_DIR}}` | operator `graphtor_docs.embed_model_dir` or profile `graphtor_docs.embed_model_dir`, else default `{{WORKSPACE_ROOT}}` joined with `.graphtor/models/all-MiniLM-L6-v2` using the workspace-native path separator | `C:\Source\my-app\.graphtor\models\all-MiniLM-L6-v2` | `/srv/my-api/.graphtor/models/all-MiniLM-L6-v2` |
-| `{{GRAPHTOR_ENV_BLOCK}}` | `.env.local` graphtor block — when `{{GRAPHTOR_DOCS_ENABLED}}` is `true`, resolves to a leading blank line, a short comment, and `GRAPHTOR_EMBED_MODEL_DIR={{GRAPHTOR_EMBED_MODEL_DIR}}`; otherwise resolves to an empty string | `\n# graphtor-docs: ...\nGRAPHTOR_EMBED_MODEL_DIR=...` | `` (empty) |
+| `{{KBDB_ENABLED}}` | `capability_packs` contains `kbdb` (legacy `graphtor-docs` is normalized to `kbdb`) | `true` | `false` |
+| `{{KBDB_DETECTED}}` | `kbdb.detected` (legacy fallback: `graphtor_docs.detected`) | `true` | `false` |
+| `{{KBDB_SOURCES_PATH}}` | `kbdb.sources_path` or operator `kbdb.sources_path` (legacy fallback: `graphtor_docs.sources_path`) | `.kbdb/config/sources.yaml` | `.kbdb/config/sources.yaml` |
+| `{{KBDB_BINARY_PATH}}` | binary path from `kbdb` detection or operator `kbdb.binary_path` (legacy fallback: `graphtor_docs.binary_path`) | `.kbdb/bin/kbdb` | `.kbdb/bin/kbdb` |
+| `{{KBDB_EMBED_MODEL_DIR}}` | operator `kbdb.embed_model_dir` or profile `kbdb.embed_model_dir`, else default `{{WORKSPACE_ROOT}}` joined with `.kbdb/models/all-MiniLM-L6-v2` using the workspace-native path separator | `C:\Source\my-app\.kbdb\models\all-MiniLM-L6-v2` | `/srv/my-api/.kbdb/models/all-MiniLM-L6-v2` |
+| `{{KBDB_ENV_BLOCK}}` | `.env.local` kbdb block — when `{{KBDB_ENABLED}}` is `true`, resolves to a leading blank line, a short comment, and `KBDB_EMBED_MODEL_DIR={{KBDB_EMBED_MODEL_DIR}}`; otherwise resolves to an empty string | `\n# kbdb: ...\nKBDB_EMBED_MODEL_DIR=...` | `` (empty) |
 
 Note: These capability-pack and reviewer-selection variables are used internally by the installer during overlay composition. They drive conditional template selection and pack weaving logic. They are not emitted into installed artifact text — a capability pack's effects appear through the overlay content woven into templates, not through literal variable substitution.
 
@@ -606,9 +606,9 @@ Preset defaults:
 |---|---|---|---|
 | `starter` | 1, 2, 4, 5, 6, 8, 9 | none | First-time adoption, smaller repos |
 | `standard` | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | none (`capability_packs: []`) | Most repositories |
-| `full` | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | `agent-engram`, `backlogit`, `graphtor-docs` | Higher-operational-maturity teams |
+| `full` | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 | `agent-engram`, `backlogit`, `kbdb` | Higher-operational-maturity teams |
 
-If `capability_packs` input is provided explicitly, use it as-is regardless of preset (after dropping retired and folded packs, see below). If `capability_packs` input is omitted: for `full`, install `agent-engram`, `backlogit`, and `graphtor-docs`; for `standard` and `starter`, apply no capability packs (`capability_packs: []`).
+If `capability_packs` input is provided explicitly, use it as-is regardless of preset (after dropping retired and folded packs, see below). If `capability_packs` input is omitted: for `full`, install `agent-engram`, `backlogit`, and `kbdb`; for `standard` and `starter`, apply no capability packs (`capability_packs: []`).
 
 Every preset's core harness install set includes the 5 former internal packs' core instruction files (`browser-verification.instructions.md`, `continuous-learning.instructions.md`, `strict-safety.instructions.md`, `release-observability.instructions.md`, `adversarial-review.instructions.md`), the standalone multi-model review subagent (`.github/agents/subagents/adversarial-review.agent.md`), and all 14 remaining template skills, independent of `capability_packs`.
 
@@ -671,7 +671,7 @@ Capability-pack overlays (external-tool integrations only; the former internal p
 |---|---|
 | `agent-engram` | Installs `agent-engram.instructions.md` and threads engram-first indexed search, workspace binding, freshness checks, and code-graph-driven analysis through foundation docs and analysis-heavy workflows |
 | `backlogit` | Installs `backlogit.instructions.md`, `backlogit-sql-schema.instructions.md`, and `backlogit-yaml-header-tooling.instructions.md`, and threads backlogit-native query, queue, dependency, memory, checkpoint, comment, commit-trace, and source-artifact-cleanup workflows through backlog-aware artifacts |
-| `graphtor-docs` | Installs `graphtor-docs.instructions.md` and threads indexed local documentation retrieval — keyword search, semantic search, topic research, doc-graph traversal — through research, planning, and knowledge-retrieval workflows so agents resolve domain concepts and APIs from indexed sources before falling back to broad web or filesystem search. Also weaves a `GRAPHTOR_EMBED_MODEL_DIR` entry into the workspace-root `.env.local` (via `{{GRAPHTOR_ENV_BLOCK}}`) so the local embedding model directory is available for offline vector search |
+| `kbdb` | Installs `kbdb.instructions.md` and threads indexed local documentation retrieval — keyword search, semantic search, topic research, doc-graph traversal — through research, planning, and knowledge-retrieval workflows so agents resolve domain concepts and APIs from indexed sources before falling back to broad web or filesystem search. Also weaves a `KBDB_EMBED_MODEL_DIR` entry into the workspace-root `.env.local` (via `{{KBDB_ENV_BLOCK}}`) so the local embedding model directory is available for offline vector search |
 
 #### Step 1.3a: Community Template Selection
 
@@ -814,7 +814,7 @@ Example overlay target map for `agent-engram`:
 * Fallback: backlogit unreachable at restore → operator handoff, no auto-resume; `agent-engram` installed but unreachable while pruning → operator handoff, no prune/resume (this is distinct from `agent-engram` simply not being installed, which is the supported no-prune path above, never a fallback/degraded condition)
 * Hygiene ordering: `cleanup_checkpoints` (retention-based archival, which can remove still-`active` records purely for age) is sequenced AFTER every active checkpoint has reached ACTUAL resolution (`resolve_checkpoint` after a confirmed successful resume) or a separate, explicit, named operator archival/abandonment decision — a fail-closed operator handoff is NEITHER of these and does NOT satisfy this gate, since handoff by design performs no resolve and deliberately leaves the checkpoint active/unresolved to preserve it for the next session; `cleanup_checkpoints` is never called against a checkpoint population that hasn't yet reached one of these two explicit dispositions
 
-**Manifest registration** (standard first-party single-`checksum` contract — mirrors the `agent-engram`/`graphtor-docs` overlay artifact entries; NOT the community-template `installed_checksum`/`source_checksum` pair):
+**Manifest registration** (standard first-party single-`checksum` contract — mirrors the `agent-engram`/`kbdb` overlay artifact entries; NOT the community-template `installed_checksum`/`source_checksum` pair):
 1. Record `.github/instructions/backlogit.instructions.md` under `artifacts:` with `path`, `primitive`, `template: "instructions/backlogit.instructions.md.tmpl"`, and a single `checksum` field computed from the installed (variable-resolved) file content.
 2. Resolve every `{{VARIABLE}}` customization point at install time — no unresolved placeholder may remain in the installed file.
 3. Add a `capability_pack_overlays[]` entry for `pack: "backlogit"` (or extend the existing one) with a `verification_checks` row: `"backlogit.instructions.md installed at .github/instructions/"`, consistent with its existing `overlay_targets: instructions`.
@@ -832,55 +832,57 @@ Example overlay target map for `agent-engram`:
 * `backlogit.instructions.md` checksum vs. the manifest `artifacts[].checksum` entry — refresh both the file (re-render from template, re-resolving variables) and the recorded checksum together whenever the template changes
 * `capability_pack_overlays[]` `backlogit` entry retains its `"backlogit.instructions.md installed at .github/instructions/"` verification-check row
 
-#### Formal Overlay Contract: `graphtor-docs`
+#### Formal Overlay Contract: `kbdb`
 
-**Eligibility signals** (when to recommend graphtor-docs):
-* `.mcp.json` (root, canonical shared config) references `graphtor` or `graphtor-docs` server
-* legacy editor-local MCP settings still reference graphtor-docs tool names (compatibility fallback only)
-* `.graphtor/` directory present at workspace root, OR `.graphtor/config/sources.yaml` or `.graphtor/config/` exists
-* `AGENTS.md` or agent files reference graphtor-docs tool names (`search_local_docs`, `search_semantic`, `research_topic`, `get_status`)
-* `graphtor-docs` binary present on PATH or at `.graphtor/bin/`
+`kbdb` was renamed from `graphtor-docs` (deliberation `045-DL`). Existing workspaces whose config, manifest, or profile still list `graphtor-docs` / `graphtor_docs` are tolerated as non-blocking legacy aliases; tune normalizes them to `kbdb`.
 
-**Recommendation logic**: Recommend when `graphtor_docs.mcp_configured: true` OR `graphtor_docs.detected: true` in the workspace profile.
+**Eligibility signals** (when to recommend kbdb):
+* `.mcp.json` (root, canonical shared config) references the `kbdb` server
+* legacy editor-local MCP settings still reference kbdb tool names (compatibility fallback only)
+* `.kbdb/` directory present at workspace root, OR `.kbdb/config/sources.yaml` or `.kbdb/config/` exists
+* `AGENTS.md` or agent files reference kbdb tool names (`search_local_docs`, `search_semantic`, `research_topic`, `get_status`)
+* `kbdb` binary present on PATH or at `.kbdb/bin/`
+
+**Recommendation logic**: Recommend when `kbdb.mcp_configured: true` OR `kbdb.detected: true` in the workspace profile (legacy `graphtor_docs.*` keys are read as a fallback).
 
 **Overlay targets**:
-* `graphtor-docs.instructions.md` — primary instruction file (two template variables require discovery-first resolution)
+* `kbdb.instructions.md` — primary instruction file (two template variables require discovery-first resolution)
 * `pipeline-agents` — _stage.agent.md, _ship.agent.md: session-start server check, pre-planning doc research, pre-build doc search, multi-pack routing note
-* `research-skills` — any research or learnings-retrieval skill: prefer graphtor-docs for doc lookup over broad grep
-* `workspace-profile` — requires `graphtor_docs` section with `sources_path` and `binary_path` (string|null)
+* `research-skills` — any research or learnings-retrieval skill: prefer kbdb for doc lookup over broad grep
+* `workspace-profile` — requires `kbdb` section with `sources_path` and `binary_path` (string|null)
 
 **Behavior deltas**:
-* Session start: `get_status` check once per session — log `GRAPHTOR_OK` or `GRAPHTOR_UNAVAILABLE`
+* Session start: `get_status` check once per session — log `KBDB_OK` or `KBDB_UNAVAILABLE`
 * Before planning: `research_topic` or `search_local_docs` before impl-plan for domain concepts and API references
 * Before build: `search_local_docs` or `search_semantic` for documentation questions
-* Routing split when Engram is also active: Engram handles code relationships, impact analysis, and git history; graphtor-docs handles documentation lookup, API references, and concept research
-* Fallback: `GRAPHTOR_UNAVAILABLE` — grep/view over `docs/` directory; do not halt session
+* Routing split when Engram is also active: Engram handles code relationships, impact analysis, and git history; kbdb handles documentation lookup, API references, and concept research
+* Fallback: `KBDB_UNAVAILABLE` — grep/view over `docs/` directory; do not halt session
 
-**Variable resolution for `graphtor-docs.instructions.md`**:
+**Variable resolution for `kbdb.instructions.md`**:
 
 This is the only pack in the current instruction set that produces a workspace-specific installed file — both template variables require discovery before rendering:
 
 | Variable | Resolution Order | Example |
 |---|---|---|
-| `{{GRAPHTOR_SOURCES_PATH}}` | 1. Check `.graphtor/config/sources.yaml`; 2. Check `.graphtor/sources.yaml`; 3. Default: `.graphtor/config/sources.yaml` | `.graphtor/config/sources.yaml` |
-| `{{GRAPHTOR_BINARY_PATH}}` | 1. `graphtor` on PATH (`which graphtor`); 2. `.graphtor/bin/graphtor-docs.exe` or `.graphtor/bin/graphtor-docs`; 3. Default: `graphtor` (assumes PATH) | `.graphtor/bin/graphtor-docs.exe` |
+| `{{KBDB_SOURCES_PATH}}` | 1. Check `.kbdb/config/sources.yaml`; 2. Check `.kbdb/sources.yaml`; 3. Legacy: `.graphtor/config/sources.yaml` or `.graphtor/sources.yaml`; 4. Default: `.kbdb/config/sources.yaml` | `.kbdb/config/sources.yaml` |
+| `{{KBDB_BINARY_PATH}}` | 1. `kbdb` on PATH (`which kbdb`); 2. `.kbdb/bin/kbdb.exe` or `.kbdb/bin/kbdb`; 3. Legacy: `graphtor` on PATH or `.graphtor/bin/graphtor-docs(.exe)`; 4. Default: `kbdb` (assumes PATH) | `.kbdb/bin/kbdb.exe` |
 
 After resolution, verify no `{{...}}` remain in the rendered file before recording the artifact checksum.
 
 **Verification checks** (installation-time):
-* `graphtor-docs.instructions.md` installed at `.github/instructions/` with valid YAML frontmatter
-* Zero `{{VARIABLE}}` placeholders in installed file (both `GRAPHTOR_SOURCES_PATH` and `GRAPHTOR_BINARY_PATH` must be resolved)
-* _stage.agent.md and _ship.agent.md contain `GRAPHTOR_UNAVAILABLE` reference
-* workspace-profile.yaml has `graphtor_docs` section with `sources_path` and `binary_path` (string|null)
+* `kbdb.instructions.md` installed at `.github/instructions/` with valid YAML frontmatter
+* Zero `{{VARIABLE}}` placeholders in installed file (both `KBDB_SOURCES_PATH` and `KBDB_BINARY_PATH` must be resolved)
+* _stage.agent.md and _ship.agent.md contain `KBDB_UNAVAILABLE` reference
+* workspace-profile.yaml has `kbdb` section with `sources_path` and `binary_path` (string|null)
 
 **Tuning drift checks**:
-* `graphtor-docs.instructions.md` checksum comparison: note that because template variables are resolved at install time, the installed checksum is workspace-specific — the tuner should compare the rendered content against a fresh render from the template (re-resolving variables), NOT against the raw template file. If both `GRAPHTOR_SOURCES_PATH` and `GRAPHTOR_BINARY_PATH` are unchanged, checksums will match; if the paths changed, the tuner should flag for re-render.
-* _stage.agent.md and _ship.agent.md contain `GRAPHTOR_UNAVAILABLE` reference (text search)
-* workspace-profile.yaml contains `graphtor_docs` section (structural check)
+* `kbdb.instructions.md` checksum comparison: note that because template variables are resolved at install time, the installed checksum is workspace-specific — the tuner should compare the rendered content against a fresh render from the template (re-resolving variables), NOT against the raw template file. If both `KBDB_SOURCES_PATH` and `KBDB_BINARY_PATH` are unchanged, checksums will match; if the paths changed, the tuner should flag for re-render.
+* _stage.agent.md and _ship.agent.md contain `KBDB_UNAVAILABLE` reference (text search)
+* workspace-profile.yaml contains `kbdb` section (structural check)
 
 #### Capability-Pack Usage-Enforcement Coordinator (retrieval-enforced packs)
 
-When at least one **retrieval-enforced** pack — `agent-engram` or `graphtor-docs`
+When at least one **retrieval-enforced** pack — `agent-engram` or `kbdb`
 (the packs marked `retrieval_enforced: true` in
 `templates/packs/capability-pack-registry.yaml`) — is selected, the installer
 MUST additionally install the coordinator instruction
@@ -896,14 +898,14 @@ mechanics to the individual pack instruction files.
 **Install rules**:
 * Render the route block so `<!-- route:{id} -->` rows represent **EXACTLY** the
   enabled retrieval-enforced set — one row when only `agent-engram` or only
-  `graphtor-docs` is selected, both rows when both are selected. Never emit a
+  `kbdb` is selected, both rows when both are selected. Never emit a
   route row for a pack that was not selected.
 * Render the deferral block (`<!-- BEGIN:capability-pack-deferral -->` /
   `<!-- END:capability-pack-deferral -->`) so its `<!-- defer:{id} -->` bullets
   represent the **SAME** enabled set as the route rows. A single-pack install
   MUST drop the non-selected pack's deferral bullet; otherwise the coordinator
   would defer to a pack instruction file (`agent-engram.instructions.md` or
-  `graphtor-docs.instructions.md`) that was never installed — a broken
+  `kbdb.instructions.md`) that was never installed — a broken
   cross-reference. The verifier fails when the deferral set and the enabled set
   diverge.
 * Preserve all four safeguard-invariant markers verbatim:
@@ -1074,7 +1076,7 @@ Generate instruction files. These use `applyTo` patterns to scope their rules:
    Core protocol (always installed): install `strict-safety.instructions.md` and use it as the authoritative reference for `ProposedAction`, `ActionRisk`, `ActionResult`, approval routing, and risky-work legibility.
    Core protocol (always installed): install `release-observability.instructions.md` and use it as the authoritative reference for monitoring plans, pre-deploy audits, observation windows, and rollback trigger discipline.
    Core protocol (always installed): install `adversarial-review.instructions.md` and use it as the authoritative reference for multi-model dispatch, consensus assembly, confidence tiers, and remediation queue structure.
-   When `graphtor-docs` is enabled, install `graphtor-docs.instructions.md` and use it as the authoritative reference for indexed local documentation search, semantic retrieval, doc-graph traversal, and server lifecycle workflows. Resolve `{{GRAPHTOR_SOURCES_PATH}}` from the workspace profile's `graphtor_docs.sources_path` (defaulting to `.graphtor/config/sources.yaml`) and `{{GRAPHTOR_BINARY_PATH}}` from `graphtor_docs.binary_path` when present; otherwise fall back to `graphtor` on PATH and then `.graphtor/bin/graphtor-docs.exe` or `.graphtor/bin/graphtor-docs`, with final default `graphtor` (assumes PATH).
+   When `kbdb` is enabled, install `kbdb.instructions.md` and use it as the authoritative reference for indexed local documentation search, semantic retrieval, doc-graph traversal, and server lifecycle workflows. Resolve `{{KBDB_SOURCES_PATH}}` from the workspace profile's `kbdb.sources_path` (legacy fallback `graphtor_docs.sources_path`, defaulting to `.kbdb/config/sources.yaml`) and `{{KBDB_BINARY_PATH}}` from `kbdb.binary_path` when present; otherwise fall back to `kbdb` on PATH and then `.kbdb/bin/kbdb.exe` or `.kbdb/bin/kbdb`, with final default `kbdb` (assumes PATH).
 
 5. **Two-agent model instructions** (conditional — auto-detected): When both `_stage.agent.md` and `_ship.agent.md` are being installed (indicating the two-agent Stage/Ship workflow model), install `role-enforcement.instructions.md` from `role-enforcement.instructions.md.tmpl`. This instruction defines the pre-mutation check protocol that teaches each agent to self-check against its own `## Role Boundary (NON-NEGOTIABLE)` table before executing tool calls. Skip this instruction when only one agent (or neither) is installed — role enforcement is only meaningful in the two-agent model.
 
@@ -1173,7 +1175,7 @@ scope.
     * Keep risky planning and approval vocabulary visible through stage, review, verification, and closure handoffs
     * When runtime validation is in scope, ensure Ship, runtime-verification, and operational-closure carry `runtime_validation.validator_manifest`, `runtime_validation.validation_expectations`, validator evidence, and releasability evidence rather than report-oriented runtime notes
     * For runtime-affecting release units, ensure operational-closure and runtime-verification carry monitoring plan, observation window, rollback trigger expectations, and releasability evidence requirements
-    * When `graphtor-docs` is enabled, add explicit workflow guidance for indexed local documentation search using graphtor-docs MCP tools (`search_local_docs`, `search_semantic`, `research_topic`) before falling back to broad filesystem or web search
+    * When `kbdb` is enabled, add explicit workflow guidance for indexed local documentation search using kbdb MCP tools (`search_local_docs`, `search_semantic`, `research_topic`) before falling back to broad filesystem or web search
     * When both stage and ship agents are being installed (two-agent model), ensure both agent definitions contain a `## Role Boundary (NON-NEGOTIABLE)` section with Allowed/Forbidden tables. The role-enforcement instruction (Step 2.2, item 5) references these tables at runtime.
 
 2. **Support agents**: prompt-builder
@@ -1268,9 +1270,9 @@ Weave monitoring plan and rollback trigger
 expectations through `runtime-verification` and `operational-closure` rather than
 treating release-observability as a standalone instruction file.
 
-When `graphtor-docs` is enabled, weave indexed documentation retrieval guidance into
+When `kbdb` is enabled, weave indexed documentation retrieval guidance into
 research, planning, and knowledge-retrieval workflows. Agents should resolve domain
-concepts, API references, and architectural context from graphtor-docs indexed sources
+concepts, API references, and architectural context from kbdb indexed sources
 before falling back to broad web search or raw filesystem scan.
 
 #### Step 2.6: Policy Layer
@@ -1353,7 +1355,7 @@ Reviews are appended to the plan they review (not separate files). The compact-c
 
 Generate workspace-root startup scripts from `{gsd_home}/templates/scripts/`:
 
-1. **`start.ps1`** (from `start.ps1.tmpl`) — self-contained PowerShell startup script; loads `.env.local`, sets `COPILOT_HOME`/`ENGRAM_DATA_DIR` and other AI tool env vars to workspace-local directories, resolves GitHub tokens, runs the enabled sidecar syncs (backlogit/Engram/graphtor-docs), then launches the selected AI CLI tool -- all natively in this one PowerShell host, with no delegation to any other process for bootstrap or launch.
+1. **`start.ps1`** (from `start.ps1.tmpl`) — self-contained PowerShell startup script; loads `.env.local`, sets `COPILOT_HOME`/`ENGRAM_DATA_DIR` and other AI tool env vars to workspace-local directories, resolves GitHub tokens, runs the enabled sidecar syncs (backlogit/Engram/kbdb), then launches the selected AI CLI tool -- all natively in this one PowerShell host, with no delegation to any other process for bootstrap or launch.
 2. **`start.sh`** (from `start.sh.tmpl`) — Bash equivalent. Set execute permission after install: `chmod +x start.sh`.
 
 Both scripts redirect AI tool state to workspace-local hidden directories (`.copilot`, `.claude`, etc.) so that agent memories, checkpoints, and database files are git-visible and project-scoped rather than shared across all workspaces. Sections for GitHub Copilot CLI, Claude Code, and OpenAI Codex are included; only the relevant section is active — the others are commented out for reference.
@@ -1371,7 +1373,7 @@ script's own syntax), otherwise empty.
 Resolve `{{ENABLED_SIDECARS_PS1}}`/`{{ENABLED_SIDECARS_SH}}` by mapping each capability
 pack selected for this install to its sidecar name (rendered as quoted array-literal
 elements in the target script's own syntax): `backlogit` -> `"backlogit"`, `agent-engram`
--> `"engram"`, `graphtor-docs` -> `"graphtor-docs"`. A pack not selected contributes no
+-> `"engram"`, `kbdb` -> `"kbdb"` (a legacy `graphtor-docs` pack also maps to `"kbdb"`). A pack not selected contributes no
 entry, so the startup script skips that sidecar's sync entirely rather than probing
 for a tool the workspace deliberately does not use.
 
@@ -1390,16 +1392,16 @@ Also generate the workspace-local environment file:
    developer secrets). Confirm the workspace `.gitignore` ignores `.env.local`
    (the `.env.*` pattern, excluding `.env.example`) so it is never committed.
 
-   **Graphtor-docs block (`{{GRAPHTOR_ENV_BLOCK}}`):** when the `graphtor-docs`
-   capability pack is selected (`{{GRAPHTOR_DOCS_ENABLED}}` is `true`), resolve
-   `{{GRAPHTOR_ENV_BLOCK}}` to a `GRAPHTOR_EMBED_MODEL_DIR={{GRAPHTOR_EMBED_MODEL_DIR}}`
+   **KBDB block (`{{KBDB_ENV_BLOCK}}`):** when the `kbdb`
+   capability pack is selected (`{{KBDB_ENABLED}}` is `true`), resolve
+   `{{KBDB_ENV_BLOCK}}` to a `KBDB_EMBED_MODEL_DIR={{KBDB_EMBED_MODEL_DIR}}`
    entry (preceded by a blank line and a short comment). Resolve
-   `{{GRAPHTOR_EMBED_MODEL_DIR}}` from operator/profile `graphtor_docs.embed_model_dir`
+   `{{KBDB_EMBED_MODEL_DIR}}` from operator/profile `kbdb.embed_model_dir`
    when set, otherwise default to `{{WORKSPACE_ROOT}}` joined with
-   `.graphtor/models/all-MiniLM-L6-v2` using the workspace-native path separator.
-   When the pack is not selected, resolve `{{GRAPHTOR_ENV_BLOCK}}` to an empty
-   string. If graphtor-docs is added to an existing workspace during a later tune
-   and `.env.local` already exists without a `GRAPHTOR_EMBED_MODEL_DIR` line, append
+   `.kbdb/models/all-MiniLM-L6-v2` using the workspace-native path separator.
+   When the pack is not selected, resolve `{{KBDB_ENV_BLOCK}}` to an empty
+   string. If kbdb is added to an existing workspace during a later tune
+   and `.env.local` already exists without a `KBDB_EMBED_MODEL_DIR` line, append
    the entry rather than overwriting the file.
 
 ### Phase 3: Installation

@@ -69,7 +69,7 @@ This file defines the authoritative rules for working in the gsd repository.
 
 ## Enabled Capability Packs
 
-Capability packs are strictly external-tool integrations (`backlogit`, `agent-engram`, `graphtor-docs`). Core workflow protocols (`browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review`) are always active as part of the core harness and are not capability packs.
+Capability packs are strictly external-tool integrations (`backlogit`, `agent-engram`, `kbdb`). Core workflow protocols (`browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review`) are always active as part of the core harness and are not capability packs.
 
 This dogfood harness has the following capability packs enabled. Each is woven through the workflow per its overlay instruction — see the linked file and the overlay blocks in `.github/copilot-instructions.md`. This is a pointer, not a manual.
 
@@ -77,4 +77,4 @@ This dogfood harness has the following capability packs enabled. Each is woven t
 |---|---|
 | `backlogit` | `.gsd/backlog-registry.yaml` |
 | `agent-engram` | `.github/instructions/agent-engram.instructions.md` |
-| `graphtor-docs` | `.github/instructions/graphtor-docs.instructions.md` |
+| `kbdb` | `.github/instructions/kbdb.instructions.md` |

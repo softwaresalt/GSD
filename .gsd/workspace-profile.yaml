@@ -128,7 +128,7 @@ harness_recommendations:
   capability_packs:
     - "backlogit"
     - "agent-engram"
-    - "graphtor-docs"
+    - "kbdb"
   install_layers: []
   recommendation_reasons:
     preset:
@@ -145,11 +145,11 @@ harness_recommendations:
           - ".vscode/mcp.json"
           - ".cursor/mcp.json"
           - ".engram/config.toml"
-      - item: "graphtor-docs"
-        because: "graphtor-docs binary present at .graphtor/bin/graphtor-docs.exe and sources configured at .graphtor/config/sources.yaml"
+      - item: "kbdb"
+        because: "kbdb binary present at .kbdb/bin/kbdb.exe and sources configured at .kbdb/config/sources.yaml"
         signals:
-          - ".graphtor/bin/graphtor-docs.exe"
-          - ".graphtor/config/sources.yaml"
+          - ".kbdb/bin/kbdb.exe"
+          - ".kbdb/config/sources.yaml"
     install_layers: []
 
 agent_engram:
@@ -162,12 +162,12 @@ agent_engram:
     - "<!-- engram:start -->"
   recommended: true
 
-graphtor_docs:
+kbdb:
   detected: true
   mcp_configured: true
   config_paths:
     - ".cursor/mcp.json"
-  sources_path: ".graphtor/config/sources.yaml"
+  sources_path: ".kbdb/config/sources.yaml"
   binary_path: null
   instruction_markers: []
   recommended: true

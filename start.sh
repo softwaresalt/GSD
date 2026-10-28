@@ -3,7 +3,7 @@
 #
 # This script is self-contained: it loads .env.local, resolves workspace-local
 # AI-tool state directories, runs the sidecar syncs enabled for this workspace
-# (backlogit/Engram/graphtor-docs), resolves the Copilot CLI executable, and
+# (backlogit/Engram/kbdb), resolves the Copilot CLI executable, and
 # launches it directly in THIS shell -- no supervising process, no
 # process-spawning layer in between. This is deliberate: an intermediate
 # process (e.g. a Python launcher) was found to change how many processes are
@@ -88,8 +88,8 @@ elif [[ ! -x "$copilot_exe" ]]; then
 fi
 
 # Sidecar syncs -- derived at install time from the capability packs enabled
-# for this workspace (backlogit/agent-engram/graphtor-docs).
-enabled_sidecars=("backlogit" "engram" "graphtor-docs")
+# for this workspace (backlogit/agent-engram/kbdb).
+enabled_sidecars=("backlogit" "engram" "kbdb")
 
 _sidecar_enabled() {
 	local name="$1"
@@ -113,15 +113,15 @@ if _sidecar_enabled "engram" && command -v engram >/dev/null 2>&1; then
 	fi
 fi
 
-if _sidecar_enabled "graphtor-docs"; then
-	graphtor_docs_exe=""
-	if command -v graphtor-docs >/dev/null 2>&1; then
-		graphtor_docs_exe="graphtor-docs"
-	elif [[ -x "$script_dir/.graphtor/bin/graphtor-docs" ]]; then
-		graphtor_docs_exe="$script_dir/.graphtor/bin/graphtor-docs"
+if _sidecar_enabled "kbdb" || _sidecar_enabled "graphtor-docs"; then
+	kbdb_exe=""
+	if command -v kbdb >/dev/null 2>&1; then
+		kbdb_exe="kbdb"
+	elif [[ -x "$script_dir/.kbdb/bin/kbdb" ]]; then
+		kbdb_exe="$script_dir/.kbdb/bin/kbdb"
 	fi
-	if [[ -n "$graphtor_docs_exe" ]]; then
-		"$graphtor_docs_exe" sync || echo "Warning: graphtor-docs sync failed (non-fatal)" >&2
+	if [[ -n "$kbdb_exe" ]]; then
+		"$kbdb_exe" sync || echo "Warning: kbdb sync failed (non-fatal)" >&2
 	fi
 fi
 

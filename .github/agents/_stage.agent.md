@@ -183,16 +183,16 @@ See `.github/instructions/agent-engram.instructions.md` for full search protocol
 
 **Destructive backlog operations** (archive, delete, terminal-state moves): follow the workspace's native approval path — the `strict-safety` classification when that capability pack is installed, otherwise local confirmation per the AGENTS.md safe-operations rules.
 
-### Step 0.1d: Graphtor-Docs Server Check
+### Step 0.1d: KBDB Server Check
 
-If the `graphtor-docs` capability pack is active (`.github/instructions/graphtor-docs.instructions.md` exists):
+If the `kbdb` capability pack is active (`.github/instructions/kbdb.instructions.md` exists):
 
 1. Call `get_status` to verify the server is reachable and the index is fresh.
-   - On success: log `GRAPHTOR_OK: index fresh` (or note staleness if reported).
-   - On failure (unreachable): log `GRAPHTOR_UNAVAILABLE — falling back to file-based doc search`. Do not halt.
-2. In `GRAPHTOR_UNAVAILABLE` mode, fall back to grep/view over `docs/` for documentation questions.
+   - On success: log `KBDB_OK: index fresh` (or note staleness if reported).
+   - On failure (unreachable): log `KBDB_UNAVAILABLE — falling back to file-based doc search`. Do not halt.
+2. In `KBDB_UNAVAILABLE` mode, fall back to grep/view over `docs/` for documentation questions.
 
-See `.github/instructions/graphtor-docs.instructions.md` for full search protocol, server lifecycle, and fallback rules.
+See `.github/instructions/kbdb.instructions.md` for full search protocol, server lifecycle, and fallback rules.
 
 ### Step 0: Session Start
 
@@ -400,9 +400,9 @@ guard prevents risky plans from silently bypassing every gate.
 
 1. **Pre-planning knowledge retrieval** (use available packs):
    - When `ENGRAM_OK`: Run `unified_search` or `impact_analysis` for code relationships, blast radius, and symbol-level context.
-   - When `GRAPHTOR_OK`: Run `research_topic` or `search_local_docs` to resolve domain concepts, architecture questions, or API references from indexed documentation.
-   - **Multi-pack routing**: Use Engram for code relationships and impact analysis; use graphtor-docs for documentation lookup and concept research. Both may be used in the same planning step for complementary perspectives.
-   - See `.github/instructions/agent-engram.instructions.md` and `.github/instructions/graphtor-docs.instructions.md` for tool guidance.
+   - When `KBDB_OK`: Run `research_topic` or `search_local_docs` to resolve domain concepts, architecture questions, or API references from indexed documentation.
+   - **Multi-pack routing**: Use Engram for code relationships and impact analysis; use kbdb for documentation lookup and concept research. Both may be used in the same planning step for complementary perspectives.
+   - See `.github/instructions/agent-engram.instructions.md` and `.github/instructions/kbdb.instructions.md` for tool guidance.
 2. **Unless `skip_plan: true`**: invoke `impl-plan` skill with the feature/chore description and relevant context. When `skip_plan: true`, use the operator-provided plan as the planning source of truth instead of generating one.
 3. **Plan Hardening Gate (P-006)**: after impl-plan completes, read the plan's
    `Requires plan hardening` conclusion. If `yes` (or the plan has elevated blast

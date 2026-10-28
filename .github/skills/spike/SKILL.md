@@ -97,9 +97,9 @@ When the `agent-engram` capability pack is installed, prefer indexed search for
 related modules, symbols, and prior context before falling back to broader
 file scans.
 
-When the `graphtor-docs` capability pack is installed, prefer graphtor-docs indexed
+When the `kbdb` capability pack is installed, prefer kbdb indexed
 documentation retrieval for concept, API, and prior-art documentation lookup before
-broad file or web search — use Engram for code relationships and graphtor-docs for
+broad file or web search — use Engram for code relationships and kbdb for
 documentation.
 
 When the `backlogit` capability pack is installed and search is supported, query
@@ -133,10 +133,10 @@ When the `agent-engram` capability pack is installed, follow
 related modules, symbols, and prior context before falling back to broader file
 scans.
 
-When the `graphtor-docs` capability pack is installed, follow
-`.github/instructions/graphtor-docs.instructions.md`: prefer graphtor-docs indexed
+When the `kbdb` capability pack is installed, follow
+`.github/instructions/kbdb.instructions.md`: prefer kbdb indexed
 documentation retrieval for concept, API, and prior-art documentation lookup before
-broad file or web search — Engram for code relationships, graphtor-docs for
+broad file or web search — Engram for code relationships, kbdb for
 documentation.
 
 #### Step 2.3: Hands-On Investigation

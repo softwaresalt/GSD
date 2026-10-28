@@ -169,7 +169,7 @@ Artifacts to generate:
 Wait for user confirmation before proceeding. The user may request:
 
 * Select a preset (`starter`, `standard`, `full`)
-* Add external-tool capability packs (`agent-engram`, `backlogit`, `graphtor-docs`); the former internal packs are part of the core harness (`FOLDED_CORE_PACK` legacy names are ignored)
+* Add external-tool capability packs (`agent-engram`, `backlogit`, `kbdb`); the former internal packs are part of the core harness (`FOLDED_CORE_PACK` legacy names are ignored)
 * Exclude specific primitives (e.g., "skip model routing" or "no review personas")
 * Customize specific values (e.g., "our test command is `make test`")
 * Override composition signals (for example primary stack pack or explicit install layers)
@@ -200,7 +200,7 @@ After installation completes, provide the user with:
 6. **Closure reminder**: Point out `runtime-verification` and `operational-closure` when the workspace has runtime surfaces
 7. **Knowledge maintenance reminder**: Point out `compound-refresh` as the workflow for refreshing stale or overlapping compound learnings after large merges or tuning passes
 8. **Engram reminder**: Point out the `agent-engram` instruction file and the need to verify the engram daemon / MCP surface and workspace binding before relying on indexed lookup workflows
-9. **Graphtor-docs reminder**: Point out the `graphtor-docs` instruction file and the need to verify the graphtor-docs server / MCP surface and indexed sources before relying on indexed documentation retrieval workflows
+9. **KBDB reminder**: Point out the `kbdb` instruction file and the need to verify the kbdb server / MCP surface and indexed sources before relying on indexed documentation retrieval workflows
 10. **backlogit reminder**: Point out the `backlogit` instruction file and the need to verify the backlogit MCP or CLI path before relying on queue, SQL query, checkpoint, or traceability workflows
 11. **Browser-verification reminder (core protocol)**: Point out the `browser-verification` instruction file and the need to verify server readiness plus browser tooling before relying on browser-backed runtime confidence
 12. **Continuous-learning reminder (core protocol)**: Point out the `continuous-learning` instruction file plus the `observe`, `learn`, and `evolve` skills

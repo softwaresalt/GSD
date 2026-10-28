@@ -167,14 +167,14 @@ Backlogit is the structured backlog tool for this workspace. The abstraction lay
 Use the workspace's registered backlogit tool names or the `backlogit` CLI fallback rather than inventing parallel markdown trackers.
 <!-- backlogit:end -->
 
-<!-- graphtor-docs:start -->
-## Graphtor-Docs Documentation Retrieval — Capability Pack Overlay
+<!-- kbdb:start -->
+## KBDB Documentation Retrieval — Capability Pack Overlay
 
-Graphtor-docs is expected to be registered through the workspace-root `.mcp.json`, the canonical shared MCP configuration surface across agent IDEs. Editor-local MCP files or settings may still exist as compatibility fallbacks, but they are not the preferred committed integration path.
+KBDB is expected to be registered through the workspace-root `.mcp.json`, the canonical shared MCP configuration surface across agent IDEs. Editor-local MCP files or settings may still exist as compatibility fallbacks, but they are not the preferred committed integration path.
 
 ### Canonical Guidance
 
-Follow `.github/instructions/graphtor-docs.instructions.md` for the authoritative graphtor-docs workflow: server lifecycle checks, indexed search routing, doc-link traversal, source configuration, and fallback behavior. Prefer indexed documentation retrieval over broad web search or raw filesystem scan when the server is reachable and sources are indexed.
+Follow `.github/instructions/kbdb.instructions.md` for the authoritative kbdb workflow: server lifecycle checks, indexed search routing, doc-link traversal, source configuration, and fallback behavior. Prefer indexed documentation retrieval over broad web search or raw filesystem scan when the server is reachable and sources are indexed.
 
 ### Common Tool Families
 
@@ -184,5 +184,5 @@ Follow `.github/instructions/graphtor-docs.instructions.md` for the authoritativ
 | `doc navigation` | `traverse_doc_links`, `get_document`, `get_chunk_by_id` |
 | `sources / status` | `list_sources`, `get_status` |
 
-Use the workspace's registered graphtor-docs tool names rather than assuming one specific client or transport.
-<!-- graphtor-docs:end -->
+Use the workspace's registered kbdb tool names rather than assuming one specific client or transport.
+<!-- kbdb:end -->
