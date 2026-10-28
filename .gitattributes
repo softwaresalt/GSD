@@ -76,3 +76,6 @@ go.sum text eol=lf
 # diff, which falsely trips the P-011 clean-worktree gate. Pinning to LF
 # removes the conversion mismatch at its source.
 .backlogit/** text eol=lf
+
+# Review-manifest fixtures (180.001-T): frozen bytes, pinned by SHA-256 in tests.
+internal/ops/testdata/manifests/** text eol=lf

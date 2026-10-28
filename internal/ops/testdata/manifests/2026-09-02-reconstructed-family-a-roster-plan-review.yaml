@@ -1,0 +1,25 @@
+title: "RECONSTRUCTED Family A attempt-roster manifest (pure YAML form, open terminal state)"
+doc_type: review
+date: 2026-09-02
+plan_id: reconstructed-roster-two
+plan_path: docs/plans/2026-09-02-reconstructed-roster-two-plan.md
+plan_revision: 2
+dispatch_mode: multi-agent
+review_terminal: false
+awaiting_attempt: 2
+gate_result: FAIL
+verdict: FAIL
+latest_attempt: 1
+latest_artifact: docs/reviews/review-history/2026-09-02-reconstructed-roster-two-plan-review-attempt-01.md
+latest_disposition: "FAIL with 1 P0 and 2 P1; remediation required"
+remediation_authorization: pending
+latest_remediation_revision: null
+p0_open: 1
+p1_open: 2
+carried_forward_context: []
+attempts:
+  - attempt: 1
+    artifact: docs/reviews/review-history/2026-09-02-reconstructed-roster-two-plan-review-attempt-01.md
+    verdict: FAIL
+    plan_revision: 2
+manifest_version: 1
