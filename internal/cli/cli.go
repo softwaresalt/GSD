@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,7 @@ Usage:
   gsd harness docs-only-check  Fail-closed baseline/completion check for the docs-only task route
   gsd routing resolve   Resolve a site's model route (read-only, fail-closed) to one JSON document
   gsd op                List and run registered agent-safe operations
+  gsd mcp               Serve projected operations as an MCP stdio (JSON-RPC 2.0) server
   gsd bundle            Build or read directly from the gsd-assets.zip content bundle
   gsd eval              Headless evaluation (frozen-state runner + reviewer matrix)
   gsd setup-vscode      Write agent discovery entries to VS Code user settings
@@ -158,6 +160,53 @@ func Run(argv []string, stdout, stderr io.Writer) int {
 	return RunWith(argv, os.Stdin, stdout, stderr, ops.DefaultRegistry())
 }
 
+// MCPUsage is the `gsd mcp` usage text.
+const MCPUsage = `gsd mcp — MCP stdio (JSON-RPC 2.0) server for projected operations
+
+Usage:
+  gsd mcp [--allow <tool>[,<tool>...]]
+  gsd mcp help
+
+Serves exactly the operations registered with MCP projection (see
+"gsd op allowlist"). --allow (or GSD_MCP_ALLOW) is validated at startup only:
+a wildcard or any tool outside the projection is rejected with exit code 2.
+`
+
+func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.Registry) int {
+	allow, haveAllow := "", false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "help" || a == "--help" || a == "-h":
+			write(stdout, MCPUsage)
+			return 0
+		case a == "--allow" || strings.HasPrefix(a, "--allow="):
+			if haveAllow {
+				write(stderr, "gsd mcp: duplicate --allow\n", MCPUsage)
+				return 2
+			}
+			haveAllow = true
+			if v, ok := strings.CutPrefix(a, "--allow="); ok {
+				allow = v
+			} else if i+1 < len(args) {
+				i++
+				allow = args[i]
+			} else {
+				write(stderr, "gsd mcp: --allow requires a value\n", MCPUsage)
+				return 2
+			}
+		default:
+			writef(stderr, "gsd mcp: unknown argument %q\n", a)
+			write(stderr, MCPUsage)
+			return 2
+		}
+	}
+	if !haveAllow {
+		allow = os.Getenv("GSD_MCP_ALLOW")
+	}
+	return ops.ServeMCP(context.Background(), reg, stdin, stdout, stderr, allow)
+}
+
 // RunWith is Run with an injected stdin and operation registry; a nil stdin
 // falls back to os.Stdin and a nil reg to ops.DefaultRegistry().
 func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.Registry) int {
@@ -167,7 +216,6 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 	if reg == nil {
 		reg = ops.DefaultRegistry()
 	}
-	_ = stdin
 	if len(argv) == 0 || argv[0] == "help" || argv[0] == "--help" || argv[0] == "-h" {
 		write(stdout, Usage)
 		return 0
@@ -201,6 +249,8 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 		return runRouting(rest, stdout, stderr)
 	case "op":
 		return runOp(rest, stdout, stderr, reg)
+	case "mcp":
+		return runMCP(rest, stdin, stdout, stderr, reg)
 	case "bundle":
 		return runBundle(rest, stdout, stderr)
 	case "eval":
