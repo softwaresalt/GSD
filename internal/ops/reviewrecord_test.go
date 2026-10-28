@@ -185,7 +185,7 @@ func TestRecordReviewResult_FirstAttemptCreatesAllFourSurfaces(t *testing.T) {
 		!strings.Contains(p, `  - "created"`) || !strings.HasSuffix(p, "# Demo plan\n") {
 		t.Errorf("plan not updated as expected:\n%s", p)
 	}
-	if got, _ := EvaluateHarvestAdmission(res, 2); got != HarvestRefused {
+	if got, _ := EvaluateHarvestAdmission(res, 2, PlanBinding{PlanID: res.Manifest.PlanID, PlanPath: res.Manifest.PlanPath}); got != HarvestRefused {
 		t.Errorf("FAIL attempt admitted: %s", got)
 	}
 }
@@ -209,7 +209,7 @@ func TestRecordReviewResult_SecondAttemptAppendsAndPreservesExtras(t *testing.T)
 			t.Errorf("extra %q lost on append", k)
 		}
 	}
-	if got, _ := EvaluateHarvestAdmission(res, 2); got != HarvestAdmitted {
+	if got, _ := EvaluateHarvestAdmission(res, 2, PlanBinding{PlanID: res.Manifest.PlanID, PlanPath: res.Manifest.PlanPath}); got != HarvestAdmitted {
 		t.Errorf("PASS at current revision not admitted: %s", got)
 	}
 }

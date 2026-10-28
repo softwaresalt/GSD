@@ -3,7 +3,9 @@ package ops
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -60,8 +62,11 @@ func DiscoverReviewVerdictConsumers(root string) ([]string, error) {
 			continue
 		}
 		data, err := readBounded(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
 			continue // tracked but absent from the work tree (deleted): not a consumer
+		case err != nil:
+			return nil, fmt.Errorf("discover consumers: %s: %w", rel, err)
 		}
 		for _, m := range ReviewVerdictMarkers {
 			if bytes.Contains(data, []byte(m)) {
@@ -94,8 +99,13 @@ func excludedByRule(rel string) bool {
 
 func readBounded(p string) ([]byte, error) {
 	st, err := os.Stat(p)
-	if err != nil || !st.Mode().IsRegular() || st.Size() > maxConsumerFileBytes {
-		return nil, fmt.Errorf("not a bounded regular file: %s", p)
+	switch {
+	case err != nil:
+		return nil, err
+	case !st.Mode().IsRegular():
+		return nil, fmt.Errorf("not a regular file: %s", p)
+	case st.Size() > maxConsumerFileBytes:
+		return nil, fmt.Errorf("file exceeds %d bytes: %s", maxConsumerFileBytes, p)
 	}
 	return os.ReadFile(p)
 }

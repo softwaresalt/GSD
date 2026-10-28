@@ -63,6 +63,9 @@ func TestValidateCanonicalReviewManifest_EnforcesCoreFields(t *testing.T) {
 		{"roster artifact mismatch", func(m *CanonicalReviewManifest) { m.LatestArtifact = "docs/other.md" }, "roster"},
 		{"extras shadow core key", func(m *CanonicalReviewManifest) { m.Extras["verdict"] = "FAIL" }, "extras"},
 		{"pre-review with artifact", func(m *CanonicalReviewManifest) { m.LatestAttempt = nil }, "latest_attempt"},
+		{"roster holds a newer attempt than latest_attempt", func(m *CanonicalReviewManifest) {
+			m.Attempts = append(m.Attempts, map[string]any{"attempt": *m.LatestAttempt + 1, "verdict": "FAIL", "artifact": "docs/x.md"})
+		}, "newer"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -118,7 +121,7 @@ func TestEvaluateHarvestAdmission(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, reason := EvaluateHarvestAdmission(tc.res, tc.rev)
+			got, reason := EvaluateHarvestAdmission(tc.res, tc.rev, bindingOf(tc.res))
 			if got != tc.want {
 				t.Errorf("= %s (%s), want %s", got, reason, tc.want)
 			}
@@ -157,7 +160,7 @@ func TestEvaluateHarvestAdmission_RosterIsAuthoritative(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := mustNormalize(t, fixtureAPass)
 			tc.mutate(&m)
-			got, reason := EvaluateHarvestAdmission(ReviewManifestResult{Manifest: m}, tc.rev)
+			got, reason := EvaluateHarvestAdmission(ReviewManifestResult{Manifest: m}, tc.rev, bindingOf(ReviewManifestResult{Manifest: m}))
 			if got != HarvestRefused {
 				t.Errorf("= %s (%s), want %s", got, reason, HarvestRefused)
 			}
@@ -168,14 +171,14 @@ func TestEvaluateHarvestAdmission_RosterIsAuthoritative(t *testing.T) {
 func TestEvaluateHarvestAdmission_PassWithoutAttemptIsRefused(t *testing.T) {
 	m := mustNormalize(t, fixtureC)
 	m.Verdict = "PASS"
-	if got, _ := EvaluateHarvestAdmission(ReviewManifestResult{Manifest: m}, 1); got != HarvestRefused {
+	if got, _ := EvaluateHarvestAdmission(ReviewManifestResult{Manifest: m}, 1, bindingOf(ReviewManifestResult{Manifest: m})); got != HarvestRefused {
 		t.Errorf("PASS with no attempt = %s, want %s", got, HarvestRefused)
 	}
 }
 
 func TestQuarantineIsNeverAbsence(t *testing.T) {
-	q, _ := EvaluateHarvestAdmission(ReviewManifestResult{Quarantine: &QuarantineRecord{Reason: QuarantineEmpty, Detail: "d"}}, 1)
-	a, _ := EvaluateHarvestAdmission(ReviewManifestResult{Absent: true}, 1)
+	q, _ := EvaluateHarvestAdmission(ReviewManifestResult{Quarantine: &QuarantineRecord{Reason: QuarantineEmpty, Detail: "d"}}, 1, PlanBinding{})
+	a, _ := EvaluateHarvestAdmission(ReviewManifestResult{Absent: true}, 1, PlanBinding{})
 	if q == a {
 		t.Errorf("quarantine and absence collapsed to %s", q)
 	}
@@ -207,5 +210,36 @@ func TestReadReviewManifest(t *testing.T) {
 		if r := ReadReviewManifest(root, rel); r.Quarantine == nil || r.Absent {
 			t.Errorf("%s: want quarantine, got %+v", rel, r)
 		}
+	}
+}
+
+// bindingOf returns the binding a caller that harvests exactly the manifest's
+// own plan would supply.
+func bindingOf(res ReviewManifestResult) PlanBinding {
+	return PlanBinding{PlanID: res.Manifest.PlanID, PlanPath: res.Manifest.PlanPath}
+}
+
+func TestEvaluateHarvestAdmission_BindsManifestToPlan(t *testing.T) {
+	m := mustNormalize(t, fixtureAPass)
+	m.PlanPath = "docs/plans/original.md"
+	res := ReviewManifestResult{Manifest: m}
+	cases := []struct {
+		name string
+		b    PlanBinding
+		want HarvestAdmission
+	}{
+		{"matching plan", PlanBinding{PlanID: m.PlanID, PlanPath: "docs/plans/original.md"}, HarvestAdmitted},
+		{"matching plan, non-canonical path", PlanBinding{PlanID: m.PlanID, PlanPath: `docs\plans\.\original.md`}, HarvestAdmitted},
+		{"copied plan, other path", PlanBinding{PlanID: m.PlanID, PlanPath: "docs/plans/copy.md"}, HarvestRefused},
+		{"copied plan, other id", PlanBinding{PlanID: "other", PlanPath: "docs/plans/original.md"}, HarvestRefused},
+		{"no expected id", PlanBinding{PlanPath: "docs/plans/original.md"}, HarvestRefused},
+		{"no expected path while manifest declares one", PlanBinding{PlanID: m.PlanID}, HarvestRefused},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, reason := EvaluateHarvestAdmission(res, 4, tc.b); got != tc.want {
+				t.Errorf("= %s (%s), want %s", got, reason, tc.want)
+			}
+		})
 	}
 }

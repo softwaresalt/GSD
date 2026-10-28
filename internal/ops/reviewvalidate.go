@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strings"
 )
 
@@ -75,6 +76,13 @@ func ValidateCanonicalReviewManifest(m CanonicalReviewManifest) error {
 // the top-level selection fields.
 func validateRosterEntry(m CanonicalReviewManifest, bad func(string, ...any) error) error {
 	numbered := false
+	for _, e := range m.Attempts {
+		if entry, ok := e.(map[string]any); ok {
+			if n, ok := asNonNegativeInt(entry["attempt"]); ok && n > *m.LatestAttempt {
+				return bad("roster records attempt %d, newer than latest_attempt %d", n, *m.LatestAttempt)
+			}
+		}
+	}
 	for _, e := range m.Attempts {
 		entry, ok := e.(map[string]any)
 		if !ok {
@@ -153,12 +161,22 @@ func ReadReviewManifest(root, rel string) ReviewManifestResult {
 	return ReviewManifestResult{Manifest: m}
 }
 
+// PlanBinding identifies the plan being harvested.
+type PlanBinding struct {
+	PlanID   string
+	PlanPath string // workspace-relative, slash or OS separators
+}
+
 // EvaluateHarvestAdmission applies the manifest gate against the plan's current
-// revision. HARVEST_ADMITTED requires verdict PASS at a real latest_attempt
+// revision and binds the manifest to the plan being harvested: the manifest's
+// plan_id must equal expect.PlanID (always required), and when the manifest
+// declares a plan_path it must equal expect.PlanPath after path cleaning. An
+// empty expected value never skips a check the manifest declares; it refuses,
+// so a copied plan cannot inherit another plan's PASS. HARVEST_ADMITTED requires verdict PASS at a real latest_attempt
 // that reviewed exactly planRevision; a PASS whose reviewed revision is
 // unknown or differs is refused. A quarantine is MANIFEST_QUARANTINED, a fail
 // state distinct from absence. The second result is a human-readable reason.
-func EvaluateHarvestAdmission(res ReviewManifestResult, planRevision int) (HarvestAdmission, string) {
+func EvaluateHarvestAdmission(res ReviewManifestResult, planRevision int, expect PlanBinding) (HarvestAdmission, string) {
 	if res.Quarantine != nil {
 		return ManifestQuarantined, fmt.Sprintf("manifest quarantined (%s): %s", res.Quarantine.Reason, res.Quarantine.Detail)
 	}
@@ -171,6 +189,12 @@ func EvaluateHarvestAdmission(res ReviewManifestResult, planRevision int) (Harve
 	}
 	if err := ValidateCanonicalReviewManifest(m); err != nil {
 		return HarvestRefused, fmt.Sprintf("manifest is not canonically valid: %v", err)
+	}
+	if expect.PlanID == "" || m.PlanID != expect.PlanID {
+		return HarvestRefused, fmt.Sprintf("manifest plan_id %q does not match the plan being harvested (%q)", m.PlanID, expect.PlanID)
+	}
+	if m.PlanPath != "" && cleanPlanPath(m.PlanPath) != cleanPlanPath(expect.PlanPath) {
+		return HarvestRefused, fmt.Sprintf("manifest plan_path %q does not match the plan being harvested (%q)", m.PlanPath, expect.PlanPath)
 	}
 	planRev := m.PlanRevision
 	if m.Family == ManifestFamilyA && m.LatestAttempt != nil {
@@ -205,6 +229,13 @@ func EvaluateHarvestAdmission(res ReviewManifestResult, planRevision int) (Harve
 		return HarvestRefused, fmt.Sprintf("attempt %d PASS reviewed revision %d, plan is at revision %d", *m.LatestAttempt, *planRev, planRevision)
 	}
 	return HarvestAdmitted, fmt.Sprintf("attempt %d PASS reviewed plan revision %d", *m.LatestAttempt, planRevision)
+}
+
+func cleanPlanPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	return path.Clean(strings.ReplaceAll(p, "\\", "/"))
 }
 
 func rosterEntry(attempts []any, attempt int) map[string]any {

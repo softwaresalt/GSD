@@ -107,3 +107,50 @@ func TestDiscoverReviewVerdictConsumers_NotAGitRepoFails(t *testing.T) {
 		t.Error("expected an error outside a git work tree")
 	}
 }
+
+func TestDiscoverReviewVerdictConsumers_PropagatesReadFailures(t *testing.T) {
+	root := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("init", "-q")
+	rel := ".github/skills/a/SKILL.md"
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("decision: PASS\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", ".github")
+
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := DiscoverReviewVerdictConsumers(root); err != nil || len(got) != 0 {
+		t.Errorf("deleted tracked file: got %v, %v; want skipped without error", got, err)
+	}
+
+	big := make([]byte, maxConsumerFileBytes+1)
+	if err := os.WriteFile(p, big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DiscoverReviewVerdictConsumers(root); err == nil {
+		t.Error("oversized tracked file was silently omitted")
+	}
+
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DiscoverReviewVerdictConsumers(root); err == nil {
+		t.Error("non-regular tracked path was silently omitted")
+	}
+}
