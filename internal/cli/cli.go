@@ -21,6 +21,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/eval"
 	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/gitops"
 	"github.com/softwaresalt/GSD/internal/harnesssurfaces"
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/modelrouting"
@@ -718,11 +719,19 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	}
 	mode := "manual"
 	var shipment, phase, grantInvocation string
+	workspace := "."
 	emitJSON := false
 	force := false
 
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--workspace", "-w":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			workspace = args[i]
 		case "--mode":
 			i++
 			if i >= len(args) {
@@ -783,24 +792,65 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	if shipment != "" {
 		shipVal = shipment
 	}
+	// Single resolver: every phase obtains its branch expectation from
+	// gates.EvaluateBranchTopology (never a second derivation path).
+	br := gates.EvaluateBranchTopology(workspace, shipment, phase, currentGitBranch(workspace))
+	status, exitCode, message := "pass", 0, "pipeline topology check passed"
+	if br.Status == "block" {
+		message = br.Message
+		if !force {
+			status, exitCode = "block", 1
+		}
+	}
 	payload := map[string]any{
-		"status":             "pass",
-		"exit_code":          0,
+		"status":             status,
+		"exit_code":          exitCode,
 		"mode":               mode,
 		"phase":              phase,
 		"target_shipment_id": shipVal,
 		"forced":             force,
-		"message":            "pipeline topology check passed",
+		"message":            message,
 		"checks":             []any{},
 		"telemetry_log":      nil,
+		"resolution_source":  br.ResolutionSource,
+		"selected_branch":    br.SelectedBranch,
+		"expected_branches":  br.ExpectedBranches,
+	}
+	if br.Token != "" {
+		payload["token"] = br.Token
 	}
 	if emitJSON {
 		b, _ := json.MarshalIndent(payload, "", "  ")
 		writeln(stdout, string(b))
 	} else {
-		writef(stdout, "Pipeline-topology gate — PASS\n  mode=%s phase=%s target=%v\n  pipeline topology check passed\n", mode, phase, shipVal)
+		label := "PASS"
+		if exitCode != 0 {
+			label = "BLOCK"
+		}
+		writef(stdout, "Pipeline-topology gate — %s\n  mode=%s phase=%s target=%v\n  %s\n", label, mode, phase, shipVal, message)
 	}
-	return 0
+	return exitCode
+}
+
+// currentGitBranch returns the checked-out branch name of workspace, or "" when
+// it cannot be determined (not a repository, git missing). Fixed argv, no shell.
+func currentGitBranch(workspace string) string {
+	res, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		Allowlist: []string{"git"},
+		Argv:      []string{"git", "rev-parse", "--abbrev-ref", "HEAD"},
+		Dir:       workspace,
+	})
+	if err != nil || res.ExitCode != 0 {
+		return ""
+	}
+	return strings.TrimSpace(string(res.Stdout))
+}
+
+func init() {
+	// git/ensure-branch is CLI-only (MCP:false): .mcp.json tools stays unchanged.
+	if err := ops.DefaultRegistry().Register(gitops.Spec()); err != nil {
+		panic(err)
+	}
 }
 
 func runGateDAGReadiness(args []string, stdout, stderr io.Writer) int {
