@@ -160,3 +160,20 @@ func TestSpecShape(t *testing.T) {
 		t.Fatalf("params: %+v", s.Params)
 	}
 }
+
+func TestEnsureBranchWithTagSharingBranchName(t *testing.T) {
+	ws := fixture(t, "2-S", "feat/shared-name")
+	git(t, ws, "tag", "feat/shared-name")
+	res := EnsureBranch(context.Background(), ws, "2-S")
+	if res.Outcome != OutcomeEnsured || !res.OK {
+		t.Fatalf("a tag sharing the branch name must not break the postcondition: %+v", res)
+	}
+}
+
+func TestEnsureBranchComparesNonASCIIBranchVerbatim(t *testing.T) {
+	ws := fixture(t, "3-S", "feat/nbsp\u00a0")
+	res := EnsureBranch(context.Background(), ws, "3-S")
+	if res.Outcome != OutcomeEnsured || !res.OK {
+		t.Fatalf("a trailing U+00A0 in the branch name must be compared verbatim: %+v", res)
+	}
+}

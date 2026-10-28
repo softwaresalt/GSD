@@ -91,6 +91,24 @@ func classifyFile(path string) Outcome {
 	return ClassifyBytes(data, OriginHistorical)
 }
 
+// inspectStoreDir reports whether dir exists as a real directory. Only a missing
+// directory is (false, nil); a symlink, reparse point, non-directory or
+// uninspectable path is an error so the scan fails closed.
+func inspectStoreDir(dir, label string) (bool, error) {
+	st, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("%s could not be inspected: %w", label, err)
+	case backlogroot.IsSymlinkOrReparsePoint(dir) || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0:
+		return false, fmt.Errorf("%s is a symlink or reparse point and is never followed", label)
+	case !st.IsDir():
+		return false, fmt.Errorf("%s is not a directory", label)
+	}
+	return true, nil
+}
+
 // Scan classifies EVERY record (every *.json file; the store holds no other
 // record type) under the workspace's checkpoint store with the origin bound
 // internally to "historical". No record is skipped, none is left unclassified,
@@ -103,64 +121,76 @@ func Scan(workspace string) (Report, error) {
 	if err != nil {
 		return rep, fmt.Errorf("checkpoint store unavailable: %w", err)
 	}
-	dir := filepath.Join(root, "checkpoints")
-	// Only a genuinely missing store is an empty corpus. Any other inspection
-	// failure, a non-directory, or a symlink/reparse-point store fails closed.
-	st, serr := os.Lstat(dir)
-	switch {
-	case errors.Is(serr, fs.ErrNotExist):
-		return rep, nil
-	case serr != nil:
-		return rep, fmt.Errorf("checkpoint store could not be inspected: %w", serr)
-	case backlogroot.IsSymlinkOrReparsePoint(dir) || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0:
-		return rep, fmt.Errorf("checkpoint store is a symlink or reparse point and is never followed")
-	case !st.IsDir():
-		return rep, fmt.Errorf("checkpoint store is not a directory")
-	}
 	type entry struct {
-		rel    string
+		id     string
+		path   string
 		forced *Outcome
 	}
 	var entries []entry
-	walkErr := filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
-		if werr != nil {
-			return werr
-		}
-		if p == dir {
-			return nil
-		}
-		rel, rerr := filepath.Rel(dir, p)
-		if rerr != nil {
-			return rerr
-		}
-		rel = filepath.ToSlash(rel)
-		// A link or reparse point is never followed and never silently skipped: it
-		// is reported as a blocking record so linked history cannot hide.
-		if d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(p) {
-			o := malformed("a symlink or reparse point is never followed; linked records cannot be examined")
-			entries = append(entries, entry{rel: rel, forced: &o})
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() || !strings.EqualFold(filepath.Ext(d.Name()), ".json") {
-			return nil
-		}
-		entries = append(entries, entry{rel: rel})
-		return nil
-	})
-	if walkErr != nil {
-		return rep, fmt.Errorf("checkpoint store could not be enumerated: %w", walkErr)
+	// Identifiers are rooted at the backlog root so the live store and the
+	// archived store can never collide, however either is nested.
+	stores := []struct{ dir, prefix string }{
+		{filepath.Join(root, "checkpoints"), "checkpoints/"},
+		{filepath.Join(root, "archive", "checkpoints"), "archive/checkpoints/"},
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].rel < entries[j].rel })
+	for _, s := range stores {
+		if s.prefix == "archive/checkpoints/" {
+			archived, err := inspectStoreDir(filepath.Join(root, "archive"), "checkpoint archive")
+			if err != nil {
+				return rep, err
+			}
+			if !archived {
+				continue
+			}
+		}
+		exists, err := inspectStoreDir(s.dir, "checkpoint store")
+		if err != nil {
+			return rep, err
+		}
+		if !exists {
+			continue
+		}
+		dir := s.dir
+		walkErr := filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			if p == dir {
+				return nil
+			}
+			rel, rerr := filepath.Rel(dir, p)
+			if rerr != nil {
+				return rerr
+			}
+			id := s.prefix + filepath.ToSlash(rel)
+			// A link or reparse point is never followed and never silently skipped: it
+			// is reported as a blocking record so linked history cannot hide.
+			if d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(p) {
+				o := malformed("a symlink or reparse point is never followed; linked records cannot be examined")
+				entries = append(entries, entry{id: id, forced: &o})
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() || !strings.EqualFold(filepath.Ext(d.Name()), ".json") {
+				return nil
+			}
+			entries = append(entries, entry{id: id, path: p})
+			return nil
+		})
+		if walkErr != nil {
+			return rep, fmt.Errorf("%s could not be enumerated: %w", "checkpoint store", walkErr)
+		}
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].id < entries[j].id })
 	for _, e := range entries {
-		rel := e.rel
+		rel := e.id
 		var out Outcome
 		if e.forced != nil {
 			out = *e.forced
 		} else {
-			out = classifyFile(filepath.Join(dir, filepath.FromSlash(rel)))
+			out = classifyFile(e.path)
 		}
 		rep.Records = append(rep.Records, RecordResult{File: rel, Class: out.Class, Token: out.Token, Blocking: out.Blocking, Reason: out.Reason})
 		switch {

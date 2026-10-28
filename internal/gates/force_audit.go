@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 // ForceAuditRelPath is the workspace-relative append-only audit log for
@@ -18,9 +21,29 @@ func AppendForceAudit(workspace string, record map[string]any) (string, error) {
 	if record == nil {
 		return "", errors.New("force audit: empty record")
 	}
-	path := filepath.Join(workspace, filepath.FromSlash(ForceAuditRelPath))
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	path, err := ops.ResolveContainedPath(workspace, ForceAuditRelPath)
+	if err != nil {
 		return "", err
+	}
+	dir, err := ops.ResolveContainedPath(workspace, filepath.ToSlash(filepath.Dir(filepath.FromSlash(ForceAuditRelPath))))
+	if err != nil {
+		return "", err
+	}
+	// The resolved leaf must be the lexical leaf, and the leaf itself must not be
+	// a link even when its target is contained.
+	lexicalPath := filepath.Join(dir, filepath.Base(ForceAuditRelPath))
+	if path != lexicalPath {
+		return "", errors.New("force audit: audit path resolves away from its lexical location")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if st, lerr := os.Lstat(lexicalPath); lerr == nil {
+		if st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(lexicalPath) {
+			return "", errors.New("force audit: audit file is a symlink or reparse point")
+		}
+	} else if !errors.Is(lerr, os.ErrNotExist) {
+		return "", lerr
 	}
 	rec := make(map[string]any, len(record)+1)
 	for k, v := range record {

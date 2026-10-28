@@ -852,21 +852,37 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	return exitCode
 }
 
-// currentGitBranch returns the checked-out branch name of workspace, or "" when
-// it cannot be determined (not a repository, git missing). Fixed argv, no shell.
+// currentGitBranch returns the checked-out branch name of workspace, "HEAD" for
+// a detached HEAD, or "" when it cannot be determined (not a repository, git
+// missing, unborn or invalid HEAD). Fixed argv, no shell; only the trailing
+// line terminator is stripped so legal non-ASCII branch characters survive.
 func currentGitBranch(workspace string) string {
-	res, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
-		Allowlist: []string{"git"},
-		Argv:      []string{"git", "rev-parse", "--abbrev-ref", "HEAD"},
-		Dir:       workspace,
-		Env:       gates.SanitizedGitEnv(),
-	})
-	if err != nil || res.ExitCode != 0 {
+	git := func(argv ...string) (ops.ExecResult, bool) {
+		res, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+			Allowlist: []string{"git"},
+			Argv:      append([]string{"git"}, argv...),
+			Dir:       workspace,
+			Env:       gates.SanitizedGitEnv(),
+		})
+		return res, err == nil
+	}
+	res, ok := git("branch", "--show-current")
+	if !ok || res.ExitCode != 0 {
 		return ""
 	}
-	return strings.TrimSpace(string(res.Stdout))
+	if name := strings.TrimRight(string(res.Stdout), "\r\n"); name != "" {
+		return name
+	}
+	// Empty output is a detached HEAD only when HEAD is not a symbolic ref and
+	// still resolves to a commit.
+	if sym, ok := git("symbolic-ref", "-q", "HEAD"); !ok || sym.ExitCode == 0 {
+		return ""
+	}
+	if ver, ok := git("rev-parse", "--verify", "-q", "HEAD"); ok && ver.ExitCode == 0 {
+		return "HEAD"
+	}
+	return ""
 }
-
 func init() {
 	// git/ensure-branch is CLI-only (MCP:false): .mcp.json tools stays unchanged.
 	if err := ops.DefaultRegistry().Register(gitops.Spec()); err != nil {

@@ -60,7 +60,7 @@ func TestScanClassifiesEveryRecordIntoExactlyOneBucket(t *testing.T) {
 			t.Errorf("unclassified record %+v", r)
 		}
 	}
-	wantLegacy := []string{"legacy-hintless.json", "legacy-no-schema.json"}
+	wantLegacy := []string{"checkpoints/legacy-hintless.json", "checkpoints/legacy-no-schema.json"}
 	got := append([]string(nil), rep.Legacy.Files...)
 	sort.Strings(got)
 	if !reflect.DeepEqual(got, wantLegacy) || rep.Legacy.Count != 2 {
@@ -70,10 +70,11 @@ func TestScanClassifiesEveryRecordIntoExactlyOneBucket(t *testing.T) {
 	for _, r := range rep.Records {
 		tokens[r.File] = r.Token
 	}
-	if tokens["active-hintless.json"] != TokenActiveHintless || tokens["queued-hintless.json"] != TokenActiveHintless {
+	if tokens["checkpoints/active-hintless.json"] != TokenActiveHintless || tokens["checkpoints/queued-hintless.json"] != TokenActiveHintless {
 		t.Errorf("non-terminal hintless must be CHECKPOINT_ACTIVE_HINTLESS: %v", tokens)
 	}
 	for _, f := range []string{"future-schema.json", "torn.json", "unknown-status.json", "duplicate-keys.json", "archive/old-torn.json"} {
+		f = "checkpoints/" + f
 		if tokens[f] != TokenRecordMalformed {
 			t.Errorf("%s must be CHECKPOINT_RECORD_MALFORMED, got %q", f, tokens[f])
 		}
@@ -165,7 +166,7 @@ func TestScanFailsClosedOnLinkedStoreAndReportsLinkedSubdirectory(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rep.Blocking.Count != 1 || rep.Blocking.Files[0] != "archive" || rep.ExitCode() != ScanExitBlocking {
+		if rep.Blocking.Count != 1 || rep.Blocking.Files[0] != "checkpoints/archive" || rep.ExitCode() != ScanExitBlocking {
 			t.Fatalf("a linked subdirectory must be reported blocking, not skipped: %+v", rep)
 		}
 	})
@@ -198,7 +199,64 @@ func TestScanClassifiesASymlinkedRecordAsBlockingNeverFollowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Total != 2 || rep.Blocking.Count != 1 || rep.Blocking.Files[0] != "linked.json" {
+	if rep.Total != 2 || rep.Blocking.Count != 1 || rep.Blocking.Files[0] != "checkpoints/linked.json" {
 		t.Fatalf("a symlinked record must be reported blocking, not followed or skipped: %+v", rep)
+	}
+}
+
+func writeAt(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScanCoversArchiveCheckpointsWithDisjointIdentifiers(t *testing.T) {
+	ws := t.TempDir()
+	root := filepath.Join(ws, ".backlogit")
+	writeAt(t, filepath.Join(root, "checkpoints", "live.json"), rec(1, "resolved", "hint"))
+	writeAt(t, filepath.Join(root, "archive", "checkpoints", "old.json"), rec(1, "active", nil))
+	writeAt(t, filepath.Join(root, "checkpoints", "archive", "checkpoints", "old.json"), rec(1, "resolved", "nested hint"))
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, r := range rep.Records {
+		ids = append(ids, r.File)
+	}
+	want := []string{"archive/checkpoints/old.json", "checkpoints/archive/checkpoints/old.json", "checkpoints/live.json"}
+	if !reflect.DeepEqual(ids, want) || rep.Total != 3 {
+		t.Fatalf("identifiers must be store-rooted and disjoint: got %v want %v", ids, want)
+	}
+	if rep.Blocking.Count != 1 || rep.Blocking.Files[0] != "archive/checkpoints/old.json" {
+		t.Fatalf("the archived hintless active record must block: %+v", rep.Blocking)
+	}
+}
+
+func TestScanFailsClosedOnLinkedArchive(t *testing.T) {
+	real := corpusDir(t, map[string]string{"a.json": rec(1, "resolved", "hint")})
+	for _, tc := range []struct{ name, link string }{
+		{"archive", "archive"},
+		{"archive/checkpoints", filepath.Join("archive", "checkpoints")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws, _ := corpus(t, map[string]string{"valid.json": rec(1, "resolved", "hint")})
+			root := filepath.Join(ws, ".backlogit")
+			if tc.name == "archive/checkpoints" {
+				if err := os.MkdirAll(filepath.Join(root, "archive"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(real, filepath.Join(root, tc.link)); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			if _, err := Scan(ws); err == nil {
+				t.Fatal("a symlinked archive must fail closed")
+			}
+		})
 	}
 }

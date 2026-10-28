@@ -132,3 +132,41 @@ func TestAppendForceAuditPersistsRecord(t *testing.T) {
 		t.Error("empty record must fail closed")
 	}
 }
+
+func TestAppendForceAuditRejectsSymlinkedGatesDirectoryEscape(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(ws, ".gsd", "gates")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := AppendForceAudit(ws, map[string]any{"overridden_token": "X"}); err == nil {
+		t.Fatal("a symlinked gates directory escaping the workspace must fail closed")
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("nothing may be written outside the workspace: %v", entries)
+	}
+}
+
+func TestAppendForceAuditRejectsLeafSymlinkToContainedFile(t *testing.T) {
+	ws := t.TempDir()
+	gates := filepath.Join(ws, ".gsd", "gates")
+	if err := os.MkdirAll(gates, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(ws, "inside.txt")
+	if err := os.WriteFile(target, []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(gates, "pipeline-topology-force.jsonl")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := AppendForceAudit(ws, map[string]any{"overridden_token": "X"}); err == nil {
+		t.Fatal("an audit-file symlink must be rejected even when its target is inside the workspace")
+	}
+	if b, _ := os.ReadFile(target); string(b) != "keep\n" {
+		t.Fatalf("symlink target was modified: %q", b)
+	}
+}
