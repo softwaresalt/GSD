@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Checkpoint producer inventory",
+  "description": "Typed inventory of every checkpoint producer surface, and the schema of its own shape. A producer is a marked, inventoried surface (a bounded 'checkpoint-producer: id=<id> via=<adapter|raw>' line comment); the verifier in internal/checkpoint reconciles markers and entries as a bijection. Exactly one entry - the adapter implementation - is raw-allowed.",
+  "type": "object",
+  "required": ["schema_version", "entries"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "raw_allowed", "surfaces"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+          "kind": { "enum": ["adapter", "agent"] },
+          "raw_allowed": { "type": "boolean" },
+          "surfaces": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+        }
+      }
+    }
+  },
+  "schema_version": 1,
+  "entries": [
+    {
+      "id": "adapter-impl",
+      "kind": "adapter",
+      "raw_allowed": true,
+      "surfaces": ["internal/checkpoint/create.go"]
+    }
+  ]
+}
