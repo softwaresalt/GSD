@@ -129,6 +129,28 @@ func TestOpRunBoolFlag(t *testing.T) {
 	}
 }
 
+func TestOpHandlerErrorEmitsTypedJSONResult(t *testing.T) {
+	r := ops.NewRegistry()
+	boom := func(context.Context, map[string]any) (ops.OperationResult, error) {
+		return ops.OperationResult{}, context.DeadlineExceeded
+	}
+	pan := func(context.Context, map[string]any) (ops.OperationResult, error) { panic("kaboom") }
+	for _, s := range []ops.OperationSpec{
+		{Namespace: "x", Name: "boom", Handler: boom},
+		{Namespace: "x", Name: "pan", Handler: pan},
+	} {
+		if err := r.Register(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"boom", "pan"} {
+		rc, out, _ := runOpCmd(t, r, "x", name, "--json")
+		if rc != 1 || !strings.Contains(out, `"outcome":"ERROR"`) || !strings.Contains(out, `"code":"HANDLER_ERROR"`) {
+			t.Fatalf("%s: rc=%d out=%s", name, rc, out)
+		}
+	}
+}
+
 func TestOpRefusalExitsOne(t *testing.T) {
 	rc, out, _ := runOpCmd(t, testRegistry(t), "spike", "unlisted", "--json")
 	if rc != 1 || !strings.Contains(out, `"outcome":"REFUSED"`) {

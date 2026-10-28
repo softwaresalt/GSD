@@ -150,6 +150,13 @@ func opRun(args []string, stdout, stderr io.Writer, reg *ops.Registry) int {
 		if errors.As(err, &pe) || errors.Is(err, ops.ErrUnknownOperation) {
 			return opUsageError(stderr, "%v", err)
 		}
+		res = ops.OperationResult{Outcome: "ERROR", Code: "HANDLER_ERROR", Message: err.Error()}
+		if asJSON {
+			// Same typed failure result the MCP transport returns (parity).
+			if rc := writeJSON(stdout, res); rc != 0 {
+				return rc
+			}
+		}
 		writef(stderr, "gsd op: %v\n", err)
 		return 1
 	}

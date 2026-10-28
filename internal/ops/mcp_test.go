@@ -60,6 +60,13 @@ func serve(t *testing.T, reg *Registry, allow string, lines ...string) (int, []r
 	return rc, resps, errOut.String()
 }
 
+func TestMCPPingReturnsEmptyResult(t *testing.T) {
+	rc, resps, _ := serve(t, mcpRegistry(t), "", `{"jsonrpc":"2.0","id":"p1","method":"ping"}`)
+	if rc != 0 || len(resps) != 1 || resps[0].Error != nil || resps[0].Result == nil || len(resps[0].Result) != 0 || string(resps[0].ID) != `"p1"` {
+		t.Fatalf("rc=%d resps=%+v", rc, resps)
+	}
+}
+
 func TestMCPInitializeAndNotification(t *testing.T) {
 	rc, resps, _ := serve(t, mcpRegistry(t), "",
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,

@@ -8,8 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -116,6 +116,29 @@ func normalize(s ParamSpec, v any) (any, error) {
 	return nil, invalid("parameter %q must be of type %s", s.Name, s.Type)
 }
 
+// jsonNumberToInt converts a JSON number literal to int using exact rational
+// arithmetic, so integrality and int bounds are decided before any conversion
+// (no float64 rounding of values such as 1.0000000000000001 or 2^53+1).
+func jsonNumberToInt(lit string) (int, bool) {
+	// Bound the literal so a huge exponent cannot force a huge allocation.
+	if lit == "" || len(lit) > 64 || strings.ContainsAny(lit, "/ ") {
+		return 0, false
+	}
+	r, ok := new(big.Rat).SetString(lit)
+	if !ok || !r.IsInt() {
+		return 0, false
+	}
+	num := r.Num()
+	if !num.IsInt64() {
+		return 0, false
+	}
+	i := num.Int64()
+	if i < math.MinInt || i > math.MaxInt {
+		return 0, false
+	}
+	return int(i), true
+}
+
 func toInt(v any) (int, bool) {
 	switch n := v.(type) {
 	case int:
@@ -126,15 +149,7 @@ func toInt(v any) (int, bool) {
 		}
 		return int(n), true
 	case json.Number:
-		i, err := strconv.ParseInt(n.String(), 10, 64)
-		if err == nil {
-			return toInt(i)
-		}
-		f, ferr := n.Float64()
-		if ferr != nil {
-			return 0, false
-		}
-		return toInt(f)
+		return jsonNumberToInt(n.String())
 	case float64:
 		if math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) {
 			return 0, false

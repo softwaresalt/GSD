@@ -159,6 +159,9 @@ func handleFrame(ctx context.Context, reg *Registry, line []byte) (rpcResponse, 
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "gsd", "version": "1.0.0"},
 		}}, true
+	case "ping":
+		// MCP utilities/ping: an empty result proves liveness.
+		return rpcResponse{ID: req.ID, Result: map[string]any{}}, true
 	case "tools/list":
 		return rpcResponse{ID: req.ID, Result: map[string]any{"tools": listTools(reg)}}, true
 	case "tools/call":
