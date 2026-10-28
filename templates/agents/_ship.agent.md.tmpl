@@ -1230,6 +1230,8 @@ Each checkpoint captures: items completed, items blocked, branch state, decision
 
 When the `backlogit` capability pack is installed and `{{OP_CREATE_CHECKPOINT_MCP}}` is available, also persist a phase-tagged structured checkpoint through backlogit. The payload MUST declare `schema_version: 1` and be written only through the official create operation. `agent`, `session_id`, `phase`, and `resume_hint` (a `resume_hint` specific enough for a later recovery decision) stay top-level; nest only the domain data — shipment or feature IDs, completed and blocked item IDs, and branch state — under `context`, never at the top level. See the backlogit overlay instruction's Checkpoint Payload Contract for the full rule set.
 
+**Producer `resume_hint` guarantee (Ship)**: every Ship-authored checkpoint emits a top-level `resume_hint` specific enough to support a later recovery decision. The hint names the next actionable step or states explicitly that no re-entry is required; a generic or empty string does not satisfy the guarantee. This explicitly includes the minimal end-of-session completion checkpoint, the shape in which the historical gap was first observed: a completion checkpoint is exactly the case an author is most likely to treat as not needing a hint, and it needs one.
+
 ### Learnings capture
 
 After build execution (Step 4) and CI remediation, evaluate whether the work uncovered reusable solutions:

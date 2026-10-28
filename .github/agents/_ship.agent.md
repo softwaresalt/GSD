@@ -998,6 +998,13 @@ updated the safe-close algorithm. Backlogit 1.8.0 supports only `queued -> activ
    before ending the session; leave at most one final best-effort checkpoint
    only when closure work must survive a context-window shutdown, and never
    leave an active recovery candidate for completed work.
+   **Producer `resume_hint` guarantee (Ship)**: every Ship-authored checkpoint emits a
+   top-level `resume_hint` specific enough to support a later recovery decision. The hint
+   names the next actionable step or states explicitly that no re-entry is required; a
+   generic or empty string does not satisfy the guarantee. This explicitly includes the
+   minimal end-of-session completion checkpoint, the shape in which the historical gap
+   was first observed: a completion checkpoint is exactly the case an author is most
+   likely to treat as not needing a hint, and it needs one.
 6. **Mandatory (P-020)**: Invoke **compact-context** with `target: all` to consolidate
    memory checkpoints, finalize any decided-plans, and compact closure artifacts, then
    record the outcome as the operational-closure artifact's compaction status.
