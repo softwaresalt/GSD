@@ -30,6 +30,8 @@ No other documentation surface (README, CHANGELOG, `docs/`) was touched by the s
 
 ## Deferred follow-ups
 
+Commit `2ec4daf` (after the audited revision) changed only Go code and tests in response to three Copilot review findings; it touched none of the audited documentation surfaces, so the audit outcome stands.
+
 None captured by this audit. Local correctness review produced P2/P3 findings: the P2 items and the invalid-id P3 were fixed
 (handler panic recovery, opaque handler errors, null id on invalid request id). The remaining P3 usability notes on
 `gsd op run` / `gsd mcp` flag parsing were captured as stash `20AAEB7B` (P-021 C2 capture, provisional priority low).
