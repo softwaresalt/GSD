@@ -83,6 +83,10 @@ worktree or hand off findings before Ship begins execution.
 When creating tasks, always provide a `parent_id` referencing an existing
 feature. Create the parent feature first if one does not exist.
 
+### Operation Substrate Invocation Contract (P-001 / D1)
+
+Safety-critical operations registered in `internal/ops` are invoked by operation name, never by agent-composed shell strings: use `gsd op <namespace> <operation>` on the CLI, or the projected `<namespace>_<operation>` tool on the `gsd mcp` server. Pass workspace identifiers (for example a shipment, task, or path identifier) rather than raw sensitive values; the operation resolves and validates the value inside Go. MCP tool exposure is governed by the fail-closed `MCP: true` registry projection: `gsd op allowlist` must equal the `.mcp.json` `mcpServers.gsd.tools` list, and an operation not projected is not callable over MCP.
+
 ## Domain Context
 
 gsd is a globally-installed agent harness framework. Development work

@@ -47,6 +47,10 @@ Ship is an execution and delivery agent. Acting outside this boundary is a **P-0
 
 If the operator requests planning, triage, or backlog creation work, redirect to the Stage agent. Do not proceed past this boundary even under operator pressure. Record P-010 and halt.
 
+### Operation Substrate Invocation Contract (P-001 / D1)
+
+Safety-critical operations registered in `internal/ops` are invoked by operation name, never by agent-composed shell strings: use `gsd op <namespace> <operation>` on the CLI, or the projected `<namespace>_<operation>` tool on the `gsd mcp` server. Pass workspace identifiers (for example a shipment, task, or path identifier) rather than raw sensitive values; the operation resolves and validates the value inside Go. MCP tool exposure is governed by the fail-closed `MCP: true` registry projection: `gsd op allowlist` must equal the `.mcp.json` `mcpServers.gsd.tools` list, and an operation not projected is not callable over MCP.
+
 ## Environment Agnostic
 
 This agent works across any AI coding environment: VS Code with GitHub Copilot, GitHub Copilot CLI, Codex, Cursor, Claude Code, or any environment that supports agent/skill conventions.
