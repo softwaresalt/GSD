@@ -550,6 +550,13 @@ Before ending a session:
    from the current session with `backlogit_resolve_checkpoint` before ending the session;
    leave at most one final best-effort checkpoint only when the next action must survive a
    context-window shutdown, and never leave an active recovery candidate for completed work.
+   **Producer `resume_hint` guarantee (Stage)**: every Stage-authored checkpoint emits a
+   top-level `resume_hint` specific enough to support a later recovery decision. The hint
+   names the next actionable step or states explicitly that no re-entry is required; a
+   generic or empty string does not satisfy the guarantee. This explicitly includes the
+   minimal end-of-session completion checkpoint, the shape in which the historical gap
+   was first observed: a completion checkpoint is exactly the case an author is most
+   likely to treat as not needing a hint, and it needs one.
 4. **End-of-session index sync**: Call `backlogit_sync_index` (or `backlogit sync` CLI fallback)
    as the final action before presenting the session summary, so it reflects any checkpoint
    just created in item 3 along with all other session mutations — new backlog items,
