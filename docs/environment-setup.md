@@ -148,7 +148,7 @@ Sections for Claude Code and OpenAI Codex are included in each script as comment
 
 JavaScript-based MCP tools require Bun and `bunx` on `PATH`. Bun supplies the
 lightweight launcher used by the committed `.mcp.json` and the backlog-md
-registry. Native-binary servers such as backlogit, Engram, and graphtor-docs
+registry. Native-binary servers such as backlogit, Engram, and kbdb
 remain separate executables and must also be installed on `PATH` when those
 packs are enabled.
 
@@ -160,7 +160,7 @@ requires an authenticated GitHub CLI (`gh auth status` succeeds) because it read
 still requires `TAVILY_API_KEY` in the environment before the server starts.
 
 **Correction (2026-08-13, 120-F runtime-defect remediation):** the native
-workspace-root entries (`backlogit`, `engram`, `graphtor-docs`) do **not**
+workspace-root entries (`backlogit`, `engram`, `kbdb`) do **not**
 use `${workspaceFolder}`-style templating in their `.mcp.json` `env` blocks.
 An earlier revision of this document (and of `.mcp.json` itself) incorrectly
 assumed the standalone `copilot` CLI would substitute `${workspaceFolder}`
@@ -168,15 +168,16 @@ against the workspace-local `.env.local` key of the same name, the way a
 VS Code-hosted MCP client resolves that editor variable. It does not:
 `copilot` passes MCP server `env` values through completely literally, so a
 committed `${workspaceFolder}` placeholder crashed Engram and graphtor-docs
+(now `kbdb`; the pack was renamed in `045-DL`)
 at launch every time (each exits immediately on the unresolved literal
 path) while Copilot and backlogit — whose own `BACKLOGIT_WORKSPACE` value
 happens to go unread — kept running, exactly matching the "Copilot is up
-but Engram/graphtor-docs never appear" symptom.
+but Engram/kbdb never appear" symptom.
 
 The fix removes those `env` overrides from `.mcp.json` entirely. Each
 native tool already falls back correctly to its own CWD-relative default
-(`backlogit`'s `--cwd`, Engram's workspace binding, graphtor-docs's
-`.graphtor/config/sources.yaml` / `.graphtor/graph.db` defaults) when the
+(`backlogit`'s `--cwd`, Engram's workspace binding, kbdb's
+`.kbdb/config/sources.yaml` / `.kbdb/graph.db` defaults) when the
 variable is unset, **provided** the parent `copilot` process's own working
 directory is the workspace root. `start.ps1`/`start.sh` now anchor that cwd
 explicitly before launching Copilot (running the script from, or `cd`'d into,
@@ -263,7 +264,7 @@ ai_tools:
 
 # Sidecar syncs start.ps1/start.sh perform before launching the tool, derived at
 # merge-install time from the capability packs enabled for this workspace.
-sidecars: ["backlogit", "engram", "graphtor-docs"]
+sidecars: ["backlogit", "engram", "kbdb"]
 ```
 
 `start.ps1`/`start.sh` load `.env.local`, run the sidecar syncs listed in

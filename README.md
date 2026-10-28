@@ -76,7 +76,7 @@ Start light and grow. Presets control the installation shape; capability packs o
 | **strict-safety** | Explicit ProposedAction / ActionRisk / ActionResult tracking |
 | **release-observability** | Richer operational closure and monitoring |
 | **adversarial-review** | Multi-model consensus review and escalation |
-| **graphtor-docs** | Indexed local documentation search and semantic retrieval |
+| **kbdb** | Indexed local documentation search and semantic retrieval (formerly `graphtor-docs`) |
 
 See [Capability Packs](docs/capability-packs.md) for the full overlay contract and pack details.
 
@@ -110,7 +110,7 @@ gsd verify-workspace --workspace .
 ### MCP runtime prerequisites
 
 Workspaces that enable JavaScript-based MCP tools need Bun and `bunx` installed
-on `PATH`. Native-binary MCP tools such as backlogit, Engram, and graphtor-docs
+on `PATH`. Native-binary MCP tools such as backlogit, Engram, and kbdb
 still need their own executables on `PATH`. If an MCP launcher must remain bare
 `bunx` instead of verified `bunx --bun`, keep Node available too because package
 shebangs may still delegate to Node.

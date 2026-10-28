@@ -144,16 +144,16 @@ If the `agent-engram` capability pack is active (`.github/instructions/agent-eng
 
 See `.github/instructions/agent-engram.instructions.md` for full search protocol, fallback rules, and freshness protocol.
 
-### Step 0.1d: Graphtor-Docs Server Check
+### Step 0.1d: KBDB Server Check
 
-If the `graphtor-docs` capability pack is active (`.github/instructions/graphtor-docs.instructions.md` exists):
+If the `kbdb` capability pack is active (`.github/instructions/kbdb.instructions.md` exists):
 
 1. Call `get_status` to verify the server is reachable and the index is fresh.
-   - On success: log `GRAPHTOR_OK: index fresh` (or note staleness if reported).
-   - On failure (unreachable): log `GRAPHTOR_UNAVAILABLE — falling back to file-based doc search`. Do not halt.
-2. In `GRAPHTOR_UNAVAILABLE` mode, fall back to grep/view over `docs/` for documentation questions.
+   - On success: log `KBDB_OK: index fresh` (or note staleness if reported).
+   - On failure (unreachable): log `KBDB_UNAVAILABLE — falling back to file-based doc search`. Do not halt.
+2. In `KBDB_UNAVAILABLE` mode, fall back to grep/view over `docs/` for documentation questions.
 
-See `.github/instructions/graphtor-docs.instructions.md` for full search protocol, server lifecycle, and fallback rules.
+See `.github/instructions/kbdb.instructions.md` for full search protocol, server lifecycle, and fallback rules.
 
 ### Restore Contract
 
@@ -500,8 +500,8 @@ agent text only) carries no route label, and the Route acceptance check below do
    `unavailable`, and `conflict`.
 3. **Pre-build knowledge retrieval** (use available packs):
    - When `ENGRAM_OK`: Run `impact_analysis` on the task's primary symbol or file scope to surface unexpected callers and assess blast radius.
-   - When `GRAPHTOR_OK`: Run `search_local_docs` or `search_semantic` to resolve any documentation questions about the feature scope before beginning implementation.
-   - **Multi-pack routing**: Use Engram for code relationships and impact analysis; use graphtor-docs for documentation lookup, API references, and concept research. See `.github/instructions/agent-engram.instructions.md` and `.github/instructions/graphtor-docs.instructions.md`.
+   - When `KBDB_OK`: Run `search_local_docs` or `search_semantic` to resolve any documentation questions about the feature scope before beginning implementation.
+   - **Multi-pack routing**: Use Engram for code relationships and impact analysis; use kbdb for documentation lookup, API references, and concept research. See `.github/instructions/agent-engram.instructions.md` and `.github/instructions/kbdb.instructions.md`.
 4. **Execute**: Perform the template authoring, schema change, skill
    development, or documentation work. Any `harness_cmd` lookup from harness-ready metadata is code-route-only;
    for a non-docs `harness-surface:none` task (no route label, no `harness_cmd`), do not delegate to build-feature:

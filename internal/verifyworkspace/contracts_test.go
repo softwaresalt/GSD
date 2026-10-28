@@ -122,9 +122,12 @@ func TestGitmodulesAndBacklogIntegrity(t *testing.T) {
 		t.Errorf("expected 15 submodules in .gitmodules, got %d", gmCount)
 	}
 
+	// Count queue plus archive: completed tasks move to the archive, so the combined total is
+	// stable across checkouts (a CI checkout only has tracked files).
 	qEntries, err := os.ReadDir(filepath.Join(home, ".backlogit", "queue"))
-	if err != nil || len(qEntries) < 100 {
-		t.Errorf("expected at least 100 active items in .backlogit/queue, got %d (err=%v)", len(qEntries), err)
+	aEntries, _ := os.ReadDir(filepath.Join(home, ".backlogit", "archive"))
+	if err != nil || len(qEntries)+len(aEntries) < 100 {
+		t.Errorf("expected at least 100 items in .backlogit/queue plus archive, got %d (err=%v)", len(qEntries)+len(aEntries), err)
 	}
 	if info, err := os.Stat(filepath.Join(home, ".backlogit", "stash.jsonl")); err != nil || info.IsDir() {
 		t.Errorf("expected .backlogit/stash.jsonl to exist (err=%v)", err)

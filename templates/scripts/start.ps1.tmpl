@@ -2,7 +2,7 @@
 #
 # This script is self-contained: it loads .env.local, resolves workspace-local
 # AI-tool state directories, runs the sidecar syncs enabled for this workspace
-# (backlogit/Engram/graphtor-docs), resolves the Copilot CLI executable, and
+# (backlogit/Engram/kbdb), resolves the Copilot CLI executable, and
 # launches it directly in THIS PowerShell host -- no supervising process, no
 # process-spawning layer in between. This is deliberate: an intermediate
 # process (e.g. a Python launcher) was found to change how many processes are
@@ -103,7 +103,7 @@ if (-not $copilotExe) {
 }
 
 # Sidecar syncs -- derived at install time from the capability packs enabled
-# for this workspace (backlogit/agent-engram/graphtor-docs).
+# for this workspace (backlogit/agent-engram/kbdb).
 $enabledSidecars = @({{ENABLED_SIDECARS_PS1}})
 
 if ($enabledSidecars -contains "backlogit") {
@@ -142,19 +142,19 @@ if ($enabledSidecars -contains "engram") {
     }
 }
 
-if ($enabledSidecars -contains "graphtor-docs") {
-    $graphtorDocsCmd = Get-Command graphtor-docs -ErrorAction SilentlyContinue
-    if (-not $graphtorDocsCmd) {
-        $localGraphtorDocs = Join-Path $PSScriptRoot ".graphtor\bin\graphtor-docs.exe"
-        if (Test-Path -LiteralPath $localGraphtorDocs -PathType Leaf) {
-            $graphtorDocsCmd = [pscustomobject]@{ Source = $localGraphtorDocs }
+if (($enabledSidecars -contains "kbdb") -or ($enabledSidecars -contains "graphtor-docs")) {
+    $kbdbCmd = Get-Command kbdb -ErrorAction SilentlyContinue
+    if (-not $kbdbCmd) {
+        $localKbdb = Join-Path $PSScriptRoot ".kbdb\bin\kbdb.exe"
+        if (Test-Path -LiteralPath $localKbdb -PathType Leaf) {
+            $kbdbCmd = [pscustomobject]@{ Source = $localKbdb }
         }
     }
-    if ($graphtorDocsCmd) {
+    if ($kbdbCmd) {
         try {
-            & $graphtorDocsCmd.Source sync
+            & $kbdbCmd.Source sync
         } catch {
-            Write-Warning "graphtor-docs sync failed (non-fatal): $_"
+            Write-Warning "kbdb sync failed (non-fatal): $_"
         }
     }
 }

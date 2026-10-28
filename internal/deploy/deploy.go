@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -247,11 +248,18 @@ func isRetiredPack(packID string) bool {
 func detectPack(workspace, packName string) PackDetection {
 	exePath, err := exec.LookPath(packName)
 	if err != nil || exePath == "" {
-		if packName == "graphtor-docs" {
-			for _, cand := range []string{
-				filepath.Join(workspace, ".graphtor", "bin", "graphtor-docs.exe"),
-				filepath.Join(workspace, ".graphtor", "bin", "graphtor-docs"),
-			} {
+		if packName == "kbdb" || packName == "graphtor-docs" {
+			cands := []string{
+				filepath.Join(workspace, ".kbdb", "bin", "kbdb.exe"),
+				filepath.Join(workspace, ".kbdb", "bin", "kbdb"),
+			}
+			if packName == "graphtor-docs" {
+				cands = append(cands,
+					filepath.Join(workspace, ".graphtor", "bin", "graphtor-docs.exe"),
+					filepath.Join(workspace, ".graphtor", "bin", "graphtor-docs"),
+				)
+			}
+			for _, cand := range cands {
 				if info, sErr := os.Stat(cand); sErr == nil && !info.IsDir() {
 					exePath = cand
 					break
@@ -386,7 +394,7 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 	}
 
 	var detections []PackDetection
-	for _, mcp := range []string{"backlogit", "engram", "graphtor-docs"} {
+	for _, mcp := range []string{"backlogit", "engram", "kbdb"} {
 		d := detectPack(wsAbs, mcp)
 		detections = append(detections, d)
 		switch d.Status {
@@ -536,6 +544,13 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 			if isFoldedCorePack(p) {
 				warnf("FOLDED_CORE_PACK: %s is now part of the core harness (ignored as capability pack)", p)
 				continue
+			}
+			if p == "graphtor-docs" {
+				warnf("LEGACY_PACK_ALIAS: graphtor-docs is now kbdb; selecting kbdb")
+				p = "kbdb"
+				if slices.Contains(selectedPacks, p) {
+					continue
+				}
 			}
 			if len(regSet) > 0 && !regSet[p] {
 				failf("Unknown pack '%s' (not in registry).", p)

@@ -89,10 +89,10 @@ When the `agent-engram` capability pack is installed, follow
 surface before relying on indexed discovery, and prefer engram-first lookup while
 scanning for prior requirements and precedent.
 
-When the `graphtor-docs` capability pack is installed, follow
-`.github/instructions/graphtor-docs.instructions.md`: prefer graphtor-docs indexed
+When the `kbdb` capability pack is installed, follow
+`.github/instructions/kbdb.instructions.md`: prefer kbdb indexed
 documentation retrieval for concept, API, and prior-art documentation lookup before
-broad grep or web search. Use Engram for code relationships and graphtor-docs for
+broad grep or web search. Use Engram for code relationships and kbdb for
 documentation, API, and concept lookup.
 
 ### Phase 1: Scope and Frame

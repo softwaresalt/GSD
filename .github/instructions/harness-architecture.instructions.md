@@ -11,7 +11,7 @@ gsd operates as a global tool: templates and schemas live in the gsd installatio
 
 ## Capability-Pack Overlay Pattern
 
-Capability packs are optional **overlay compositions** applied on top of the 10 primitives, and they are strictly external-tooling integrations (`agent-engram`, `backlogit`, `graphtor-docs`). They are not additional primitives and must not be treated as substitute architecture layers.
+Capability packs are optional **overlay compositions** applied on top of the 10 primitives, and they are strictly external-tooling integrations (`agent-engram`, `backlogit`, `kbdb`). They are not additional primitives and must not be treated as substitute architecture layers.
 
 `browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review`, and the `observe` / `learn` / `evolve` skills are **core primitive capabilities**: they ship with every install, are activated by surface or primitive conditions rather than by capability-pack presence, and legacy references to them as pack names are tolerated as `FOLDED_CORE_PACK`.
 

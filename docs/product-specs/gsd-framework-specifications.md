@@ -5,7 +5,7 @@
 The gsd framework must implement the following distinct roles and capabilities:
 
 > * **The Orchestrator (Workflow Manager):** Captures user intent, manages system state, determines the sequence of actions, and executes routing decisions using the Action/Observation loop.  
-> * **The Stage Agent (Architect / Planner):** Retrieves architectural context via tools like graphtor-docs and agent-engram, designs solutions that respect existing constraints, and decomposes high-level goals into granular implementation tasks.  
+> * **The Stage Agent (Architect / Planner):** Retrieves architectural context via tools like kbdb and agent-engram, designs solutions that respect existing constraints, and decomposes high-level goals into granular implementation tasks.  
 > * **The Ship Agent (Implementation Worker):** Executes granular, decomposed tasks provided by the Stage Agent, engaging in fast generation and rapid compile/test/fix iterations.  
 > * **The Verification & Compaction Layer:** Analyzes test results, parses compiler logs, summarizes conversational history, and prunes redundant state data in the background.
 
@@ -22,7 +22,7 @@ The harness must implement a dynamic routing layer to assign the optimal model t
 
 ## **3\. CLI & MCP Tool Integration Requirements**
 
-The gsd framework must seamlessly integrate with custom tools (backlogit, agent-engram, graphtor-docs) across identical CLI and MCP tool surfaces.
+The gsd framework must seamlessly integrate with custom tools (backlogit, agent-engram, kbdb) across identical CLI and MCP tool surfaces.
 
 > * **Tool Execution Abstraction:** Provide a unified interface for tool execution, treating CLI commands and MCP server requests as equivalent actions within the Action/Observation loop.  
 > * **MCP Schema Adherence:** The Orchestrator must strictly validate tool calls against JSON schemas provided by the respective MCP servers.  

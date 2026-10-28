@@ -4,6 +4,21 @@
 
 ### Changed
 
+- **`graphtor-docs` capability pack renamed to `kbdb` (FCD7A8CB, 045-DL):** the external documentation-retrieval pack is
+  now `kbdb` across the pack registry, JSON schemas, `schemacontracts`/`verifyworkspace`/`deploy`/`testgraph`, the
+  `kbdb.instructions.md` overlay (template and installed mirror), foundation/agent/skill/prompt/startup-script
+  templates and mirrors, `.gsd/` metadata, and active docs (`KBDB_*` variables, `.kbdb/` paths, `KBDB_OK` /
+  `KBDB_UNAVAILABLE`). Legacy `graphtor-docs` / `graphtor_docs` entries stay tolerated as non-blocking
+  `legacy-*-capability-pack` warnings with `normalize-legacy-*-capability-packs` proposals, and
+  `gsd install --packs graphtor-docs` selects `kbdb` with a `LEGACY_PACK_ALIAS` warning.
+- **`.mcp.json` read-only kbdb posture (77052F07):** `kbdb` is launched through
+  `bun scripts/graphtor-mcp-shim.cjs kbdb serve --read-only`; `start.ps1`/`start.sh` keep running `kbdb sync` first.
+- **`scripts/convert-to-kbdb.ps1` hardening (AFB84344, C8C7198D, 9D61A77E):** shared workspace-root containment and
+  ancestor symlink/junction rejection (`Assert-WorkspaceContainedPath`), both executable-name pairs
+  (`graphtor-docs.exe`/`graphtor-docs` -> `kbdb.exe`/`kbdb`) in `.kbdb/bin`, the workspace root, and
+  `target/{release,debug}`, anchored `.gitignore` rewrites (`/.graphtor/`, `.graphtor`), and `--read-only` plus
+  portable shim-path preservation in MCP configs, with regression tests.
+
 - **Hosted-review pattern learning (170-S / 162-F, SHIP-12):** the review skill gains Step 1.5 Review-Pattern
   Retrieval, a conditional Evidence Consistency Reviewer persona (10-point, branch-tree-only checklist), a bounded
   Post-Fix Delta Check (RC-9 to RC-12, not a review-fix cycle), and a Stage-run report-only analysis posture;
@@ -34,7 +49,7 @@
   See `docs/compound/2026-10-25-template-tool-scope-and-gate-omission-authoring.md`.
 
 - **Core harness consolidation and external-only capability packs (219-S / 212-F, 044-DL):** capability
-  packs are now strictly the external-tool integrations `agent-engram`, `backlogit`, and `graphtor-docs`.
+  packs are now strictly the external-tool integrations `agent-engram`, `backlogit`, and `kbdb` (renamed from `graphtor-docs`).
   `browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, and
   `adversarial-review` are part of the core harness: their 5 core instruction files, the
   `adversarial-review` subagent, and all 14 remaining template skills install with every preset, and

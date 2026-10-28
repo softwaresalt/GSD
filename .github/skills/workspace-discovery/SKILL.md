@@ -219,7 +219,7 @@ runtime_validation:
 
 #### Step 1.5c-2: Folded Core Pack Handling
 
-`browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review` are no longer capability packs; they are part of the core harness and are always installed. Discovery never recommends them in `harness_recommendations.capability_packs`. When an existing profile lists one, or the operator requests one by name, report `FOLDED_CORE_PACK: <pack> is now part of the core harness (ignored as capability pack)`, omit it from the new profile's `capability_packs`, and continue discovery. Only the external-tool capability packs (`agent-engram`, `backlogit`, `graphtor-docs`) are recommended.
+`browser-verification`, `continuous-learning`, `strict-safety`, `release-observability`, `adversarial-review` are no longer capability packs; they are part of the core harness and are always installed. Discovery never recommends them in `harness_recommendations.capability_packs`. When an existing profile lists one, or the operator requests one by name, report `FOLDED_CORE_PACK: <pack> is now part of the core harness (ignored as capability pack)`, omit it from the new profile's `capability_packs`, and continue discovery. Only the external-tool capability packs (`agent-engram`, `backlogit`, `kbdb`) are recommended.
 
 #### Step 1.5d: Agent-Engram Detection
 
@@ -242,35 +242,37 @@ agent_engram:
   recommended: true|false
 ```
 
-#### Step 1.5d2: Graphtor-Docs Detection
+#### Step 1.5d2: KBDB Detection
 
-Detect whether the workspace is configured for graphtor-docs or a closely related indexed local documentation workflow:
+Detect whether the workspace is configured for kbdb (formerly `graphtor-docs`) or a closely related indexed local documentation workflow:
 
 | Signal | Meaning |
 |--------|---------|
-| `.graphtor/` directory exists at the workspace root | Workspace has a graphtor-docs installation or persistent index state |
-| `.graphtor/config/sources.yaml` or `.graphtor/config/` directory exists | graphtor-docs source index is configured |
-| `.mcp.json` (workspace root, canonical shared config) or legacy editor settings reference `graphtor-docs`, `graphtor`, or known graphtor tool names (`search_local_docs`, `search_semantic`, `research_topic`, `traverse_doc_links`, `list_sources`, `get_chunk_by_id`, `get_document`, `get_status`) | MCP server likely configured for the workspace |
-| `graphtor-docs` binary is present on PATH or at `.graphtor/bin/` | Binary installation confirmed |
-| Existing `AGENTS.md` / `.github/copilot-instructions.md` references graphtor-docs, indexed local docs, or graphtor MCP tool names | Harness may already be partially woven for graphtor-docs |
+| `.kbdb/` directory exists at the workspace root | Workspace has a kbdb installation or persistent index state |
+| `.kbdb/config/sources.yaml` or `.kbdb/config/` directory exists | kbdb source index is configured |
+| `.mcp.json` (workspace root, canonical shared config) or legacy editor settings reference `kbdb` or known kbdb tool names (`search_local_docs`, `search_semantic`, `research_topic`, `traverse_doc_links`, `list_sources`, `get_chunk_by_id`, `get_document`, `get_status`) | MCP server likely configured for the workspace |
+| `kbdb` binary is present on PATH or at `.kbdb/bin/` | Binary installation confirmed |
+| Existing `AGENTS.md` / `.github/copilot-instructions.md` references kbdb, indexed local docs, or kbdb MCP tool names | Harness may already be partially woven for kbdb |
 
-Record: `graphtor_docs{}` with the following structure:
+Legacy `.graphtor/` state, `graphtor-docs` references, and a retained `graphtor_docs{}` profile block are tolerated as legacy aliases for `kbdb`: treat them as kbdb signals and record the result under `kbdb{}`.
+
+Record: `kbdb{}` with the following structure:
 
 ```yaml
-graphtor_docs:
+kbdb:
   detected: true|false
   mcp_configured: true|false
   config_paths: []          # paths to MCP and other non-sources config files found (normally .mcp.json)
-  sources_path: ""          # path to sources.yaml (the graphtor-docs source-index config); empty string if not found
-  binary_path: ""           # path to graphtor-docs binary; empty string if not found (e.g. .graphtor/bin/graphtor-docs.exe or absolute PATH entry)
-  embed_model_dir: ""       # path to local embedding model dir (e.g. .graphtor/models/all-MiniLM-L6-v2); empty string if not found
+  sources_path: ""          # path to sources.yaml (the kbdb source-index config); empty string if not found
+  binary_path: ""           # path to kbdb binary; empty string if not found (e.g. .kbdb/bin/kbdb.exe or absolute PATH entry)
+  embed_model_dir: ""       # path to local embedding model dir (e.g. .kbdb/models/all-MiniLM-L6-v2); empty string if not found
   instruction_markers: []   # matched phrases from AGENTS.md / copilot-instructions.md
   recommended: true|false
 ```
 
-Recommend `graphtor-docs` when:
-* `.graphtor/` is present AND either `mcp_configured` is `true` OR `binary_path` is non-empty, OR
-* Any graphtor MCP tool name is referenced in MCP config files.
+Recommend `kbdb` when:
+* `.kbdb/` is present AND either `mcp_configured` is `true` OR `binary_path` is non-empty, OR
+* Any kbdb MCP tool name is referenced in MCP config files.
 
 #### Step 1.5e: Agent-Native Surface Detection
 
@@ -334,7 +336,7 @@ Scan for signals that indicate specific capability packs should be recommended.
 This step records runtime, safety, observability, and learning signals as core
 primitive configuration signals. They tune core harness protocols
 (browser-verification, strict-safety, release-observability) and never produce
-capability-pack recommendations; agent-engram, backlogit, and graphtor-docs are
+capability-pack recommendations; agent-engram, backlogit, and kbdb are
 the only recommended capability packs and are detected through their tool markers.
 
 **strict-safety signals**:
@@ -644,7 +646,7 @@ agent_engram:
   # config_paths: [".mcp.json", ".engram/config.toml"]
   # recommended: true
 
-graphtor_docs:
+kbdb:
   detected: false
   mcp_configured: false
   config_paths: []
@@ -653,13 +655,13 @@ graphtor_docs:
   embed_model_dir: ""
   instruction_markers: []
   recommended: false
-  # Example when graphtor-docs is present:
+  # Example when kbdb is present:
   # detected: true
   # mcp_configured: true
   # config_paths: [".mcp.json"]
-  # sources_path: ".graphtor/config/sources.yaml"
-  # binary_path: ".graphtor/bin/graphtor-docs.exe"
-  # embed_model_dir: ".graphtor/models/all-MiniLM-L6-v2"
+  # sources_path: ".kbdb/config/sources.yaml"
+  # binary_path: ".kbdb/bin/kbdb.exe"
+  # embed_model_dir: ".kbdb/models/all-MiniLM-L6-v2"
   # recommended: true
 
 agent_native:
@@ -715,10 +717,10 @@ The summary MUST include:
 * Primary stack pack and additive stack packs detected from the workspace
 * Recommended preset (`starter`, `standard`, or `full`)
 * Recommended install layers derived from preset, stack packs, runtime surfaces, and overlays
-* Recommended external-tool capability packs only (`agent-engram`, `backlogit`, `graphtor-docs`); runtime-surface signals such as browser tooling configure core protocols instead
+* Recommended external-tool capability packs only (`agent-engram`, `backlogit`, `kbdb`); runtime-surface signals such as browser tooling configure core protocols instead
 * Runtime validator expectations — which surfaces are expected, which probe hints were detected, and whether releasability evidence is required before Ship treats runtime validation as complete
 * Whether the `agent-engram` pack is recommended because engram markers or indexed-search workflow signals were detected
-* Whether the `graphtor-docs` pack is recommended because graphtor markers or indexed local-documentation workflow signals were detected
+* Whether the `kbdb` pack is recommended because kbdb markers (or legacy graphtor markers) or indexed local-documentation workflow signals were detected
 * Whether the `backlogit` pack is recommended because backlogit was detected and its advanced workflow features are available
 * Whether security-sensitive, migration, or high-blast-radius signals were detected (emphasizing the core strict-safety protocol)
 * Whether deployment infrastructure and runtime surfaces were detected (emphasizing the core release-observability protocol)

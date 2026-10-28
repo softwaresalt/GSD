@@ -10,10 +10,17 @@
       2. Renames any workspace-local `graphtor-docs.exe` (or `graphtor-docs`)
          executable under `.kbdb\bin\` (or the workspace root) to `kbdb.exe`
          (using `git mv` when tracked, or `Rename-Item` otherwise), and optionally
-         updates it from a rebuilt `kbdb.exe` binary if available.
-      3. Updates `.gitignore`, `.mcp.json` (and legacy editor MCP configs),
-         `.env.local`, and `.kbdb\config\*sources.yaml` references from
-         `.graphtor` / `graphtor-docs` to `.kbdb` / `kbdb`.
+         updates it from a rebuilt `kbdb.exe` binary if available. Both executable
+         name pairs (`graphtor-docs.exe` -> `kbdb.exe`, `graphtor-docs` -> `kbdb`) are
+         handled in `.kbdb\bin\`, the workspace root, `target\release`, and `target\debug`.
+      3. Updates `.gitignore` (including anchored `/.graphtor/` and bare `.graphtor` rules),
+         `.mcp.json` (and legacy editor MCP configs; the kbdb server keeps `--read-only`
+         and the portable `scripts/graphtor-mcp-shim.cjs` path), `.env.local`, and
+         `.kbdb\config\*sources.yaml` references from `.graphtor` / `graphtor-docs`
+         to `.kbdb` / `kbdb`.
+
+    Every path touched is validated against the workspace root; symlinks or junctions
+    on the workspace root or any ancestor segment are refused before any change.
 
 .PARAMETER WorkspacePath
     Root directory of the workspace to convert. Defaults to the current directory.
@@ -51,17 +58,75 @@ function Write-WarnMsg([string]$Message) {
 }
 
 function Test-IsReparsePoint([string]$LiteralPath) {
-    if (-not (Test-Path -LiteralPath $LiteralPath)) {
+    $item = Get-Item -LiteralPath $LiteralPath -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item) {
         return $false
     }
-    $item = Get-Item -LiteralPath $LiteralPath -Force
     return [bool]($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
 }
 
-function Write-Utf8NoBom([string]$LiteralPath, [string]$Content) {
-    if (Test-IsReparsePoint $LiteralPath) {
-        throw "Refusing to write through symlink or junction: $LiteralPath"
+function Test-DirectoryCaseSensitive([string]$LiteralPath) {
+    if ([System.IO.Path]::DirectorySeparatorChar -ne '\') {
+        return $true
     }
+    try {
+        $info = & fsutil.exe file queryCaseSensitiveInfo $LiteralPath 2>$null
+        return ($LASTEXITCODE -eq 0 -and (($info -join ' ') -match '(?i)\benabled\b'))
+    } catch {
+        return $false
+    }
+}
+
+# Shared containment guard: every path (and every existing ancestor segment between the
+# workspace root and the path) must stay inside the workspace root and must not be a
+# symlink or junction, so no read, write, copy, move, delete, or rename can be redirected
+# outside the workspace.
+function Assert-WorkspaceContainedPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
+        [Parameter(Mandatory = $true)][string]$LiteralPath,
+        [switch]$AllowRoot
+    )
+    if (Test-IsReparsePoint $WorkspaceRoot) {
+        throw "Refusing to operate on symlink or junction workspace root: $WorkspaceRoot"
+    }
+    $separator = [System.IO.Path]::DirectorySeparatorChar
+    $fullRoot = [System.IO.Path]::GetFullPath($WorkspaceRoot).TrimEnd('\', '/')
+    $fullTarget = [System.IO.Path]::GetFullPath($LiteralPath).TrimEnd('\', '/')
+    $comparison = if (Test-DirectoryCaseSensitive $WorkspaceRoot) {
+        [System.StringComparison]::Ordinal
+    } else {
+        [System.StringComparison]::OrdinalIgnoreCase
+    }
+
+    if ($fullTarget.Equals($fullRoot, $comparison)) {
+        if ($AllowRoot) {
+            return
+        }
+        throw "Refusing to operate on the workspace root itself: $LiteralPath"
+    }
+    if (-not $fullTarget.StartsWith($fullRoot + $separator, $comparison)) {
+        throw "Refusing to operate on path outside workspace root '$WorkspaceRoot': $LiteralPath"
+    }
+
+    # Resolve-Path is intentionally not used to re-verify containment: it expands Windows 8.3 short
+    # names (e.g. DEWILL~1) on descendants but not on the root, which breaks prefix comparisons. Rejecting
+    # every symlink/junction (ReparsePoint) segment is what prevents redirection outside the root.
+    $current = $fullRoot
+    $relative = $fullTarget.Substring($fullRoot.Length + 1)
+    foreach ($segment in @($relative -split '[\\/]' | Where-Object { $_ -ne '' })) {
+        $current = Join-Path $current $segment
+        if (Test-IsReparsePoint $current) {
+            throw "Refusing to operate on symlink or junction along path: $current"
+        }
+        if (-not (Test-Path -LiteralPath $current)) {
+            break
+        }
+    }
+}
+
+function Write-Utf8NoBom([string]$LiteralPath, [string]$Content) {
+    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $LiteralPath
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($LiteralPath, $Content, $utf8NoBom)
 }
@@ -70,16 +135,26 @@ function Test-GitTracked([string]$RepoRoot, [string]$RelativePath) {
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         return $false
     }
-    $insideWorkTree = & git -C $RepoRoot rev-parse --is-inside-work-tree 2>$null
-    if ($LASTEXITCODE -ne 0 -or $insideWorkTree -ne 'true') {
-        return $false
+    # Windows PowerShell 5.1 turns native stderr into terminating errors under 'Stop'.
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $insideWorkTree = & git -C $RepoRoot rev-parse --is-inside-work-tree 2>$null
+        if ($LASTEXITCODE -ne 0 -or $insideWorkTree -ne 'true') {
+            return $false
+        }
+        $tracked = & git -C $RepoRoot ls-files -- $RelativePath 2>$null
+        return ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($tracked -join '')))
+    } finally {
+        $ErrorActionPreference = $previousPreference
     }
-    $tracked = & git -C $RepoRoot ls-files -- $RelativePath 2>$null
-    return ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($tracked -join '')))
 }
 
 if (-not (Test-Path -LiteralPath $WorkspacePath -PathType Container)) {
     throw "Workspace directory not found: $WorkspacePath"
+}
+if (Test-IsReparsePoint $WorkspacePath) {
+    throw "Refusing to convert a workspace root that is a symlink or junction: $WorkspacePath"
 }
 
 $workspaceRoot = (Resolve-Path -LiteralPath $WorkspacePath).Path
@@ -88,12 +163,8 @@ Write-Step "Inspecting workspace: $workspaceRoot"
 $oldDir = Join-Path $workspaceRoot '.graphtor'
 $newDir = Join-Path $workspaceRoot '.kbdb'
 
-if (Test-IsReparsePoint $oldDir) {
-    throw "Refusing to convert symlink or junction at: $oldDir"
-}
-if (Test-IsReparsePoint $newDir) {
-    throw "Refusing to convert symlink or junction at: $newDir"
-}
+Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $oldDir
+Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $newDir
 
 if ((Test-Path -LiteralPath $oldDir) -and (Test-Path -LiteralPath $newDir)) {
     throw "Both '.graphtor' and '.kbdb' exist in '$workspaceRoot'. Resolve the conflict manually before running this script."
@@ -131,10 +202,55 @@ if (Test-Path -LiteralPath $oldDir -PathType Container) {
 
 # ── 2. Rename lock file and executable to kbdb.exe ───────────────────────────
 $activeWsDir = if (Test-Path -LiteralPath $newDir -PathType Container) { $newDir } else { $oldDir }
+$exePairs = @(
+    @{ Old = 'graphtor-docs.exe'; New = 'kbdb.exe' },
+    @{ Old = 'graphtor-docs'; New = 'kbdb' }
+)
+
+function Rename-ExecutablePair {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)][string]$DirPath,
+        [AllowEmptyString()][string]$RelativeDir = '',
+        [Parameter(Mandatory = $true)][hashtable]$Pair,
+        [switch]$RemoveSuperseded
+    )
+    $oldExePath = Join-Path $DirPath $Pair.Old
+    $newExePath = Join-Path $DirPath $Pair.New
+    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $oldExePath
+    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $newExePath
+    if (-not (Test-Path -LiteralPath $oldExePath -PathType Leaf)) {
+        return
+    }
+    if (Test-Path -LiteralPath $newExePath -PathType Leaf) {
+        if ($RemoveSuperseded -and $PSCmdlet.ShouldProcess($oldExePath, "Remove superseded $($Pair.Old) alongside existing $($Pair.New)")) {
+            Remove-Item -LiteralPath $oldExePath -Force
+            Write-Step "Removed superseded $oldExePath ($($Pair.New) already present)"
+        }
+        return
+    }
+    $relPrefix = if ([string]::IsNullOrEmpty($RelativeDir)) { '' } else { ($RelativeDir -replace '\\', '/').TrimEnd('/') + '/' }
+    $relOld = $relPrefix + $Pair.Old
+    $relNew = $relPrefix + $Pair.New
+    if ($PSCmdlet.ShouldProcess($oldExePath, "Rename executable to $($Pair.New)")) {
+        if (Test-GitTracked -RepoRoot $workspaceRoot -RelativePath $relOld) {
+            & git -C $workspaceRoot mv -- $relOld $relNew
+            if ($LASTEXITCODE -ne 0) {
+                throw "'git mv $relOld $relNew' failed with exit code $LASTEXITCODE."
+            }
+        } else {
+            Rename-Item -LiteralPath $oldExePath -NewName $Pair.New
+        }
+        Write-Step "Renamed $oldExePath -> $newExePath"
+    }
+}
 
 if (Test-Path -LiteralPath $activeWsDir -PathType Container) {
+    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $activeWsDir
     $oldLock = Join-Path $activeWsDir 'graphtor.lock'
     $newLock = Join-Path $activeWsDir 'kbdb.lock'
+    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $oldLock
+    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $newLock
     if ((Test-Path -LiteralPath $oldLock -PathType Leaf) -and -not (Test-Path -LiteralPath $newLock)) {
         if ($PSCmdlet.ShouldProcess($oldLock, "Rename lock file to kbdb.lock")) {
             Rename-Item -LiteralPath $oldLock -NewName 'kbdb.lock'
@@ -143,51 +259,26 @@ if (Test-Path -LiteralPath $activeWsDir -PathType Container) {
     }
 
     $binDir = Join-Path $activeWsDir 'bin'
+    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $binDir
     if (Test-Path -LiteralPath $binDir -PathType Container) {
-        if (Test-IsReparsePoint $binDir) {
-            throw "Refusing to operate on symlinked or junctioned bin directory: $binDir"
+        $relBinDir = '.kbdb/bin'
+        foreach ($pair in $exePairs) {
+            Rename-ExecutablePair -DirPath $binDir -RelativeDir $relBinDir -Pair $pair -RemoveSuperseded
         }
-
-        $oldExe = Join-Path $binDir 'graphtor-docs.exe'
         $newExe = Join-Path $binDir 'kbdb.exe'
-        if (Test-Path -LiteralPath $oldExe -PathType Leaf) {
-            if (Test-Path -LiteralPath $newExe -PathType Leaf) {
-                if ($PSCmdlet.ShouldProcess($oldExe, "Remove superseded graphtor-docs.exe alongside existing kbdb.exe")) {
-                    Remove-Item -LiteralPath $oldExe -Force
-                    Write-Step "Removed superseded $oldExe (kbdb.exe already present)"
-                }
-            } else {
-                $relOldExe = '.kbdb/bin/graphtor-docs.exe'
-                $trackedExe = Test-GitTracked -RepoRoot $workspaceRoot -RelativePath $relOldExe
-                if ($PSCmdlet.ShouldProcess($oldExe, "Rename executable to kbdb.exe")) {
-                    if ($trackedExe) {
-                        & git -C $workspaceRoot mv -- $relOldExe '.kbdb/bin/kbdb.exe'
-                        if ($LASTEXITCODE -ne 0) {
-                            throw "'git mv $relOldExe .kbdb/bin/kbdb.exe' failed with exit code $LASTEXITCODE."
-                        }
-                    } else {
-                        Rename-Item -LiteralPath $oldExe -NewName 'kbdb.exe'
-                    }
-                    Write-Step "Renamed $oldExe -> $newExe"
-                }
-            }
-        }
-
-        $oldUnixBin = Join-Path $binDir 'graphtor-docs'
-        $newUnixBin = Join-Path $binDir 'kbdb'
-        if ((Test-Path -LiteralPath $oldUnixBin -PathType Leaf) -and -not (Test-Path -LiteralPath $newUnixBin)) {
-            if ($PSCmdlet.ShouldProcess($oldUnixBin, "Rename Unix executable to kbdb")) {
-                Rename-Item -LiteralPath $oldUnixBin -NewName 'kbdb'
-                Write-Step "Renamed $oldUnixBin -> $newUnixBin"
-            }
-        }
+        Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $newExe
 
         # If a rebuilt kbdb.exe is provided or built in target\release\kbdb.exe, update .kbdb\bin\kbdb.exe.
-        $candidateSourceExe = if (-not [string]::IsNullOrWhiteSpace($BinaryPath)) {
-            $BinaryPath
+        $candidateSourceExe = $null
+        if (-not [string]::IsNullOrWhiteSpace($BinaryPath)) {
+            if (Test-IsReparsePoint $BinaryPath) {
+                throw "Refusing to copy from a symlink or junction binary path: $BinaryPath"
+            }
+            $candidateSourceExe = $BinaryPath
         } else {
-            $releaseExe = Join-Path $workspaceRoot 'target\release\kbdb.exe'
-            if (Test-Path -LiteralPath $releaseExe -PathType Leaf) { $releaseExe } else { $null }
+            $releaseExe = Join-Path $workspaceRoot 'target/release/kbdb.exe'
+            Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $releaseExe
+            if (Test-Path -LiteralPath $releaseExe -PathType Leaf) { $candidateSourceExe = $releaseExe }
         }
 
         if ($candidateSourceExe -and (Test-Path -LiteralPath $candidateSourceExe -PathType Leaf)) {
@@ -202,28 +293,27 @@ if (Test-Path -LiteralPath $activeWsDir -PathType Container) {
     }
 }
 
-# Also check for a standalone graphtor-docs.exe directly in the workspace root or target\release.
+# Also check for standalone graphtor-docs(.exe) executables in the workspace root, target\release, and target\debug.
 foreach ($relDir in @('', 'target\release', 'target\debug')) {
     $dirPath = if ([string]::IsNullOrEmpty($relDir)) { $workspaceRoot } else { Join-Path $workspaceRoot $relDir }
+    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $dirPath -AllowRoot
     if (-not (Test-Path -LiteralPath $dirPath -PathType Container)) { continue }
-    $oldRootExe = Join-Path $dirPath 'graphtor-docs.exe'
-    $newRootExe = Join-Path $dirPath 'kbdb.exe'
-    if ((Test-Path -LiteralPath $oldRootExe -PathType Leaf) -and -not (Test-Path -LiteralPath $newRootExe -PathType Leaf)) {
-        if ($PSCmdlet.ShouldProcess($oldRootExe, "Rename executable to kbdb.exe")) {
-            Rename-Item -LiteralPath $oldRootExe -NewName 'kbdb.exe'
-            Write-Step "Renamed $oldRootExe -> $newRootExe"
-        }
+    foreach ($pair in $exePairs) {
+        Rename-ExecutablePair -DirPath $dirPath -RelativeDir $relDir -Pair $pair
     }
 }
 
 # ── 3. Update .gitignore ─────────────────────────────────────────────────────
 $gitignorePath = Join-Path $workspaceRoot '.gitignore'
+Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $gitignorePath
 if (Test-Path -LiteralPath $gitignorePath -PathType Leaf) {
     $rawGitignore = [System.IO.File]::ReadAllText($gitignorePath)
+    # Rewrite `.graphtor` rules (optionally negated, optionally anchored with a leading slash,
+    # directory or bare form) without touching look-alike names such as `.graphtor-keep`.
     $updatedGitignore = $rawGitignore `
         -replace '(?m)^# graphtor-docs — managed by graphtor-docs install\r?$', '# kbdb — managed by kbdb install' `
         -replace '(?m)^# graphtor workspace runtime \(databases, state, cloned data\)\r?$', '# kbdb workspace runtime (databases, state, cloned data)' `
-        -replace '(?m)^\.graphtor/', '.kbdb/'
+        -replace '(?m)^([ \t]*!?[ \t]*/?)\.graphtor(?=/|\r?$)', '$1.kbdb'
     if ($updatedGitignore -ne $rawGitignore) {
         if ($PSCmdlet.ShouldProcess($gitignorePath, "Update .graphtor entries to .kbdb")) {
             Write-Utf8NoBom -LiteralPath $gitignorePath -Content $updatedGitignore
@@ -235,13 +325,14 @@ if (Test-Path -LiteralPath $gitignorePath -PathType Leaf) {
 # ── 4. Update MCP client configuration files ─────────────────────────────────
 $mcpCandidates = @(
     '.mcp.json',
-    '.vscode\mcp.json',
-    '.cursor\mcp.json',
-    '.github\copilot\mcp.json'
+    '.vscode/mcp.json',
+    '.cursor/mcp.json',
+    '.github/copilot/mcp.json'
 )
 
 foreach ($relMcp in $mcpCandidates) {
     $mcpPath = Join-Path $workspaceRoot $relMcp
+    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $mcpPath
     if (-not (Test-Path -LiteralPath $mcpPath -PathType Leaf)) {
         continue
     }
@@ -250,7 +341,21 @@ foreach ($relMcp in $mcpCandidates) {
         -replace '"graphtor-docs"\s*:', '"kbdb":' `
         -replace '"x-graphtor-managed"\s*:', '"x-kbdb-managed":' `
         -replace '\.graphtor([/\\]+)', '.kbdb$1' `
-        -replace 'graphtor-docs(\.exe)?', 'kbdb$1'
+        -replace 'graphtor-docs(\.exe)?', 'kbdb$1' `
+        -replace 'scripts\\{1,2}graphtor-mcp-shim\.cjs', 'scripts/graphtor-mcp-shim.cjs'
+    # The kbdb MCP server must stay read-only: append --read-only right after "serve" when absent.
+    # The shim keeps its historical file name, so it is intentionally never renamed.
+    $updatedMcp = [System.Text.RegularExpressions.Regex]::Replace(
+        $updatedMcp,
+        '("kbdb"\s*:\s*\{[^{}]*?"args"\s*:\s*\[)([^\]]*)(\])',
+        {
+            param($m)
+            $argsText = $m.Groups[2].Value
+            if ($argsText -match '"serve"' -and $argsText -notmatch '"--read-only"') {
+                $argsText = $argsText -replace '"serve"', '"serve", "--read-only"'
+            }
+            $m.Groups[1].Value + $argsText + $m.Groups[3].Value
+        })
     if ($updatedMcp -ne $rawMcp) {
         if ($PSCmdlet.ShouldProcess($mcpPath, "Update MCP server configuration to kbdb")) {
             Write-Utf8NoBom -LiteralPath $mcpPath -Content $updatedMcp
@@ -261,6 +366,7 @@ foreach ($relMcp in $mcpCandidates) {
 
 # ── 5. Update .env.local ─────────────────────────────────────────────────────
 $envLocalPath = Join-Path $workspaceRoot '.env.local'
+Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $envLocalPath
 if (Test-Path -LiteralPath $envLocalPath -PathType Leaf) {
     $rawEnv = [System.IO.File]::ReadAllText($envLocalPath)
     $updatedEnv = $rawEnv `
@@ -278,9 +384,11 @@ if (Test-Path -LiteralPath $envLocalPath -PathType Leaf) {
 
 # ── 6. Update .kbdb\config\*sources.yaml ─────────────────────────────────────
 $configDir = Join-Path $activeWsDir 'config'
+Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $configDir
 if (Test-Path -LiteralPath $configDir -PathType Container) {
     $yamlFiles = @(Get-ChildItem -LiteralPath $configDir -Filter '*.yaml' -File -ErrorAction SilentlyContinue)
     foreach ($yamlFile in $yamlFiles) {
+        Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $yamlFile.FullName
         $rawYaml = [System.IO.File]::ReadAllText($yamlFile.FullName)
         $updatedYaml = $rawYaml `
             -replace '# graphtor-docs sources\.yaml', '# kbdb sources.yaml' `

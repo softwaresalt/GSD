@@ -49,6 +49,7 @@ var (
 
 	retrievalEnforcedPacks = map[string]bool{
 		"agent-engram":  true,
+		"kbdb":          true,
 		"graphtor-docs": true,
 	}
 	workspaceSourceTemplates = map[string]bool{
@@ -409,9 +410,9 @@ func strOr(v any, fallback string) string {
 // SupportedCapabilityPacks lists the external-tool capability packs; it must match
 // templates/packs/capability-pack-registry.yaml.
 var SupportedCapabilityPacks = map[string]bool{
-	"agent-engram":  true,
-	"backlogit":     true,
-	"graphtor-docs": true,
+	"agent-engram": true,
+	"backlogit":    true,
+	"kbdb":         true,
 }
 
 // FoldedCorePacks lists the former internal packs folded into the core harness.
@@ -521,6 +522,15 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 		}
 	}
 
+	// Legacy manifests record GRAPHTOR_* values; seed any missing canonical KBDB_* variable from its
+	// saved legacy equivalent so existing installations keep rendering the operator-resolved values.
+	for k, v := range vars {
+		if rest, ok := strings.CutPrefix(k, "GRAPHTOR_"); ok {
+			setDef("KBDB_"+rest, v)
+		}
+	}
+	// The rendered .env.local kbdb block is empty unless a recorded value supplies it.
+	setDef("KBDB_ENV_BLOCK", "")
 	setDef("PROJECT_NAME", filepath.Base(workspacePath))
 	setDef("DATE", time.Now().UTC().Format("2006-01-02"))
 	setDef("CIRCUIT_BREAKER_COOLDOWN", "5 minutes")
@@ -587,7 +597,8 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 		packToSidecar := map[string]string{
 			"backlogit":     "backlogit",
 			"agent-engram":  "engram",
-			"graphtor-docs": "graphtor-docs",
+			"graphtor-docs": "kbdb",
+			"kbdb":          "kbdb",
 		}
 		for _, p := range packs {
 			if sc, ok := packToSidecar[p]; ok {
@@ -661,32 +672,53 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 	}
 	setDef("CONTINUOUS_LEARNING_PROMOTION_THRESHOLD", promThresh)
 
-	graphtorDocs, _ := profile["graphtor_docs"].(map[string]any)
-	gSources := strOr(graphtorDocs["sources_path"], "")
-	if gSources == "" {
-		if _, err := os.Stat(filepath.Join(workspacePath, ".graphtor", "config", "sources.yaml")); err == nil {
-			gSources = ".graphtor/config/sources.yaml"
-		} else if _, err := os.Stat(filepath.Join(workspacePath, ".graphtor", "sources.yaml")); err == nil {
-			gSources = ".graphtor/sources.yaml"
-		} else {
-			gSources = ".graphtor/config/sources.yaml"
+	kbdbCfg, _ := profile["kbdb"].(map[string]any)
+	if kbdbCfg == nil {
+		kbdbCfg, _ = profile["graphtor_docs"].(map[string]any)
+	}
+	kSources := strOr(kbdbCfg["sources_path"], "")
+	if kSources == "" {
+		kSources = ".kbdb/config/sources.yaml"
+		for _, cand := range []string{".kbdb/config/sources.yaml", ".kbdb/sources.yaml", ".graphtor/config/sources.yaml", ".graphtor/sources.yaml"} {
+			if _, err := os.Stat(filepath.Join(workspacePath, filepath.FromSlash(cand))); err == nil {
+				kSources = cand
+				break
+			}
 		}
 	}
-	setDef("GRAPHTOR_SOURCES_PATH", gSources)
+	setDef("KBDB_SOURCES_PATH", kSources)
+	setDef("GRAPHTOR_SOURCES_PATH", kSources)
 
-	gBin := strOr(graphtorDocs["binary_path"], "")
-	if gBin == "" {
-		if p, err := exec.LookPath("graphtor"); err == nil && p != "" {
-			gBin = p
-		} else if _, err := os.Stat(filepath.Join(workspacePath, ".graphtor", "bin", "graphtor-docs.exe")); err == nil {
-			gBin = ".graphtor/bin/graphtor-docs.exe"
-		} else if _, err := os.Stat(filepath.Join(workspacePath, ".graphtor", "bin", "graphtor-docs")); err == nil {
-			gBin = ".graphtor/bin/graphtor-docs"
+	kBin := strOr(kbdbCfg["binary_path"], "")
+	if kBin == "" {
+		kBin = "kbdb"
+		if p, err := exec.LookPath("kbdb"); err == nil && p != "" {
+			kBin = p
 		} else {
-			gBin = "graphtor"
+			found := false
+			for _, cand := range []string{".kbdb/bin/kbdb.exe", ".kbdb/bin/kbdb"} {
+				if _, err := os.Stat(filepath.Join(workspacePath, filepath.FromSlash(cand))); err == nil {
+					kBin = cand
+					found = true
+					break
+				}
+			}
+			if !found {
+				if p, err := exec.LookPath("graphtor"); err == nil && p != "" {
+					kBin = p
+				} else {
+					for _, cand := range []string{".graphtor/bin/graphtor-docs.exe", ".graphtor/bin/graphtor-docs"} {
+						if _, err := os.Stat(filepath.Join(workspacePath, filepath.FromSlash(cand))); err == nil {
+							kBin = cand
+							break
+						}
+					}
+				}
+			}
 		}
 	}
-	setDef("GRAPHTOR_BINARY_PATH", gBin)
+	setDef("KBDB_BINARY_PATH", kBin)
+	setDef("GRAPHTOR_BINARY_PATH", kBin)
 
 	languages, _ := profile["languages"].(map[string]any)
 	buildCfg, _ := profile["build"].(map[string]any)
@@ -959,13 +991,27 @@ func renderTemplate(source string, variables map[string]string) string {
 	return rendered
 }
 
-func resolveSourceTemplate(gsdHome, workspacePath string, artifact map[string]any) (string, string, string) {
+func resolveSourceTemplate(gsdHome, workspacePath string, artifact map[string]any, homeBundle *bundle.Bundle) (string, string, string) {
 	tmpl := strings.TrimSpace(fmt.Sprintf("%v", artifact["template"]))
 	if artifact["template"] == nil || tmpl == "" {
 		return "", "", ""
 	}
 	artRel := fmt.Sprintf("%v", artifact["path"])
 	artName := filepath.Base(filepath.FromSlash(artRel))
+
+	const legacyKBDBTmpl = "instructions/graphtor-docs.instructions.md.tmpl"
+	if tmpl == legacyKBDBTmpl || tmpl == "templates/"+legacyKBDBTmpl {
+		legacyRel := "templates/" + legacyKBDBTmpl
+		legacyPresent := false
+		if homeBundle != nil {
+			legacyPresent = homeBundle.Exists(legacyRel)
+		} else if _, err := os.Stat(filepath.Join(gsdHome, filepath.FromSlash(legacyRel))); err == nil {
+			legacyPresent = true
+		}
+		if !legacyPresent {
+			tmpl = "templates/instructions/kbdb.instructions.md.tmpl"
+		}
+	}
 
 	if strings.HasPrefix(tmpl, "templates/") {
 		return filepath.Join(gsdHome, filepath.FromSlash(tmpl)), tmpl, "template"
@@ -1713,7 +1759,7 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 				}
 			}
 
-			srcPath, bundleRel, mode := resolveSourceTemplate(homeAbs, wsAbs, art)
+			srcPath, bundleRel, mode := resolveSourceTemplate(homeAbs, wsAbs, art, homeBundle)
 			if srcPath == "" || mode == "" {
 				skipped = append(skipped, map[string]any{
 					"path":     relPath,

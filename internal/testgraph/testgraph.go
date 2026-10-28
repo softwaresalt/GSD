@@ -131,6 +131,7 @@ var ignoredWalkDirs = map[string]bool{
 	".backlogit":   true,
 	".backlog":     true,
 	".engram":      true,
+	".kbdb":        true,
 	".graphtor":    true,
 	".github":      true,
 	"vendor":       true,

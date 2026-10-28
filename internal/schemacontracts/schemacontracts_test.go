@@ -191,6 +191,73 @@ func TestFoldedCoreCapabilityPacksLegacyTolerance(t *testing.T) {
 	}
 }
 
+func TestLegacyGraphtorDocsPackTolerance(t *testing.T) {
+	if RenamedCapabilityPacks["graphtor-docs"] != "kbdb" || !LegacyUnsupportedPacks["graphtor-docs"] {
+		t.Fatal("graphtor-docs must be a renamed, legacy-tolerated pack")
+	}
+	if FoldedCoreCapabilityPacks["graphtor-docs"] {
+		t.Error("graphtor-docs is renamed, not folded")
+	}
+	build := func(pack string) map[string]map[string]any {
+		return map[string]map[string]any{
+			"manifest": {
+				"schema_version":           "1.1.0",
+				"capability_packs":         []any{pack},
+				"capability_pack_overlays": []any{map[string]any{"pack": pack}},
+			},
+			"config": {"schema_version": "1.3.0", "capability_packs": []any{pack}},
+			"profile": {
+				"schema_version": "1.1.0",
+				"harness_recommendations": map[string]any{
+					"capability_packs": []any{pack},
+					"recommendation_reasons": map[string]any{
+						"capability_packs": []any{map[string]any{"item": pack}},
+					},
+				},
+			},
+		}
+	}
+	home := repoRoot(t)
+	for kind, data := range build("graphtor-docs") {
+		path := "x/" + kind + ".yaml"
+		warnings := CollectContractStateWarnings(kind, path, data)
+		if len(warnings) == 0 {
+			t.Fatalf("%s: expected legacy warnings", kind)
+		}
+		for _, w := range warnings {
+			if w["kind"] != "legacy-"+kind+"-capability-pack" || w["legacy_value"] != "graphtor-docs" {
+				t.Errorf("%s: unexpected warning %+v", kind, w)
+			}
+		}
+		found := false
+		for _, p := range PlanSchemaContractMigrations(kind, path, data, warnings) {
+			found = found || p["proposal_id"] == "normalize-legacy-"+kind+"-capability-packs"
+		}
+		if !found {
+			t.Errorf("%s: missing normalize-legacy migration proposal", kind)
+		}
+		cls, _ := ClassifySchemaError(kind, path, data, "capability_packs.0: 'graphtor-docs' is not one of ['agent-engram', 'backlogit', 'kbdb']")
+		if cls != "warning" {
+			t.Errorf("%s: schema error classified %s, want warning", kind, cls)
+		}
+	}
+	for kind, data := range build("kbdb") {
+		if w := CollectContractStateWarnings(kind, "x/"+kind+".yaml", data); len(w) != 0 {
+			t.Errorf("%s: kbdb must not warn: %+v", kind, w)
+		}
+		schema := ResolveContractSchemaPath(kind, home, data)
+		errs, err := jsonschema.ValidateFile(schema, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range errs {
+			if bytes.Contains([]byte(e.Message), []byte("kbdb")) {
+				t.Errorf("%s: schema rejects kbdb: %+v", kind, e)
+			}
+		}
+	}
+}
+
 func TestClassifySchemaError(t *testing.T) {
 	data := map[string]any{"schema_version": "1.3.0"}
 	cls, payload := ClassifySchemaError(

@@ -20,7 +20,7 @@ install_layers:
 capability_packs:
   - "backlogit"
   - "agent-engram"
-  - "graphtor-docs"
+  - "kbdb"
 
 backlog:
   tool: "backlogit"
@@ -128,6 +128,6 @@ detectors:
         - "path:.backlogit/templates/shipment.md"
       authority: "stage"
 
-sidecars: ["backlogit", "engram", "graphtor-docs"]
+sidecars: ["backlogit", "engram", "kbdb"]
 
 overrides: {}

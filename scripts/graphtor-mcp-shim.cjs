@@ -1,9 +1,9 @@
-// graphtor-mcp-shim.cjs — MCP stdio handshake proxy for graphtor-docs.
+// graphtor-mcp-shim.cjs — MCP stdio handshake proxy for kbdb (formerly graphtor-docs).
 //
 // Purpose: the Copilot CLI's MCP client can send follow-on client messages
 // (including `notifications/initialized`) before it has actually observed the
 // wrapped server's `initialize` response on stdout. Against a slower-starting
-// server such as `graphtor-docs serve`, this race caused the server to never
+// server such as `kbdb serve` (previously `graphtor-docs serve`), this race caused the server to never
 // come up live at Copilot launch (see: "fix(supervise): Engram/graphtor-docs
 // never became live at Copilot launch"). This shim sits between the MCP
 // client and the real server process, buffering client messages sent after
@@ -18,7 +18,9 @@
 // indefinitely.
 //
 // Invocation (see .mcp.json): `bun scripts/graphtor-mcp-shim.cjs <command> [args...]`
-// wraps the real server command/args, e.g. `graphtor-docs serve --read-only`.
+// wraps the real server command/args, e.g. `kbdb serve --read-only` (legacy:
+// `graphtor-docs serve --read-only`). The shim keeps its historical file name so
+// the committed `.mcp.json` path stays stable across the graphtor-docs -> kbdb rename.
 //
 // This file must live in a tracked, non-gitignored location (unlike the
 // `.copilot/` workspace-state directory) so a fresh clone has it available;

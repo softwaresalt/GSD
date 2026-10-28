@@ -102,17 +102,17 @@ When the `backlogit` capability pack is installed, agents MUST also follow
 * record meaningful comments and commit associations for traceability
 * refresh the backlog index after out-of-band edits before trusting query results
 
-### Capability Overlay — graphtor-docs
+### Capability Overlay — kbdb
 
-When the `graphtor-docs` capability pack is installed, agents MUST also follow
-`.github/instructions/graphtor-docs.instructions.md` and the corresponding
+When the `kbdb` capability pack is installed, agents MUST also follow
+`.github/instructions/kbdb.instructions.md` and the corresponding
 `Capability Overlay` section in `.github/instructions/constitution.instructions.md`:
 
-* prefer graphtor-docs indexed retrieval (`search_local_docs`, `search_semantic`, `research_topic`) for conceptual, API-oriented, or documentation questions before broad web search or raw file scanning
+* prefer kbdb indexed retrieval (`search_local_docs`, `search_semantic`, `research_topic`) for conceptual, API-oriented, or documentation questions before broad web search or raw file scanning
 * verify server reachability and index freshness with `get_status` / `list_sources` before relying on results
 * use `traverse_doc_links` to follow related documentation and `get_document` / `get_chunk_by_id` for specific content
 * fall back to grep, glob, or direct file reading only when the server is unavailable, sources are not indexed, or the query is literal-text oriented
-* treat `.graphtor/` artifacts as tool-managed state rather than files to hand-edit
+* treat `.kbdb/` artifacts as tool-managed state rather than files to hand-edit
 
 ### Core Protocol — Browser Verification
 
@@ -183,7 +183,7 @@ precedence rules to resolve conflicts:
 | Combination | Resolution |
 |---|---|
 | agent-engram + any non-retrieval overlay | Engram is a discovery method; non-retrieval overlays are independent. Use engram for code/symbol/graph search, other overlays for their domain |
-| agent-engram + graphtor-docs | Both are indexed retrieval overlays; prefer engram for code/symbol/graph discovery and graphtor-docs for documentation and API concept lookup |
+| agent-engram + kbdb | Both are indexed retrieval overlays; prefer engram for code/symbol/graph discovery and kbdb for documentation and API concept lookup |
 | strict-safety (core protocol) + any overlay | Classify risky actions via strict-safety first; then obtain operator approval through the workspace's native local confirmation path |
 | strict-safety (core protocol) + concurrency | Log lock conflicts as `ActionResult: blocked` |
 | backlogit + strict-safety (core protocol) | Persist strict-safety decisions via backlogit checkpoints when checkpoint operations are supported |

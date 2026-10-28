@@ -31,8 +31,14 @@ var FoldedCoreCapabilityPacks = map[string]bool{
 	"adversarial-review":    true,
 }
 
+// RenamedCapabilityPacks maps capability pack IDs that were renamed to their canonical successor.
+var RenamedCapabilityPacks = map[string]string{
+	"graphtor-docs": "kbdb",
+}
+
 // LegacyUnsupportedPacks lists legacy capability packs degraded to warnings.
 var LegacyUnsupportedPacks = map[string]bool{
+	"graphtor-docs":         true,
 	"circuit-breaker":       true,
 	"concurrency":           true,
 	"browser-verification":  true,
@@ -627,7 +633,8 @@ func removedPackSites(kind string, data map[string]any) []packSite {
 			}
 			if s, ok := val.(string); ok {
 				_, retired := RemovedCapabilityPacks[s]
-				folded := FoldedCoreCapabilityPacks[s]
+				_, renamed := RenamedCapabilityPacks[s]
+				folded := FoldedCoreCapabilityPacks[s] || renamed
 				if retired || folded {
 					suffix := ""
 					if itemKey != "" {

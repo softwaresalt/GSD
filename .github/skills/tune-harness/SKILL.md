@@ -564,7 +564,8 @@ current workspace profile recommendations:
 | Elevated runtime, migration, or security risk detected but core strict-safety guidance missing or stale | Growth or Degrading | Propose re-rendering the core strict-safety instruction and weaving explicit action classification through risky workflows |
 | Risky-plan hardening guidance missing or stale | Degrading | Propose retuning stage, plan-harden, and plan-review together so risky plans are hardened before harvest |
 | Starter preset on a repo that now has complex runtime surfaces | Growth | Propose moving to `standard` or `full` |
-| `.graphtor/` directory or graphtor MCP tools detected but `graphtor-docs` pack missing | Growth | Propose enabling the pack and weaving indexed local documentation retrieval guidance through research and knowledge-retrieval workflows |
+| `.kbdb/` directory or kbdb MCP tools detected but `kbdb` pack missing | Growth | Propose enabling the pack and weaving indexed local documentation retrieval guidance through research and knowledge-retrieval workflows |
+| Retained config, manifest, or profile still lists legacy `graphtor-docs` / `graphtor_docs` | Degrading | Tolerate as a non-blocking legacy alias for `kbdb`; propose the `normalize-legacy-*-capability-packs` migration |
 | Installed community template no longer in registry (removed or deprecated) | Degrading | Propose removing the installed artifact and its manifest entry |
 | Registry has new entries matching the workspace profile but not installed | Growth | Propose the new community templates to the operator for opt-in selection |
 | Installed community template's `prerequisite_packs` are no longer satisfied | Degrading | Propose removing the template or enabling the missing prerequisite pack |
@@ -641,16 +642,16 @@ agent-engram weaving drift, not a cosmetic wording difference.
 
 Flag missing or incoherent items as `backlogit_overlay_incomplete` drift. Treat a missing checksum, a mismatched checksum, or a missing crash-resumption section in any of the three agent mirrors as real backlogit weaving drift, not a cosmetic wording difference.
 
-**graphtor-docs overlay coherence checks**: When `graphtor-docs` is in the enabled pack list, verify:
+**kbdb overlay coherence checks**: When `kbdb` is in the enabled pack list, verify:
 
-1. `graphtor-docs.instructions.md` is present in the workspace's instructions directory
+1. `kbdb.instructions.md` is present in the workspace's instructions directory
 2. The instruction file references at least these 8 tool names: `search_local_docs`, `search_semantic`, `research_topic`, `traverse_doc_links`, `list_sources`, `get_chunk_by_id`, `get_document`, `get_status`
-3. The stage agent references the `graphtor-docs` pack and the `graphtor-docs.instructions.md` file
-4. The ship agent references the `graphtor-docs` pack and the `graphtor-docs.instructions.md` file
+3. The stage agent references the `kbdb` pack and the `kbdb.instructions.md` file
+4. The ship agent references the `kbdb` pack and the `kbdb.instructions.md` file
 
-Flag any missing items as `graphtor_docs_overlay_incomplete` drift.
+Flag any missing items as `kbdb_overlay_incomplete` drift. Legacy `graphtor-docs` / `graphtor_docs` entries in retained profiles and configs are normalized as legacy aliases for `kbdb`.
 
-**Capability-pack usage-enforcement coordinator checks**: When at least one retrieval-enforced pack (`agent-engram`, `graphtor-docs`) is in the enabled pack list, verify:
+**Capability-pack usage-enforcement coordinator checks**: When at least one retrieval-enforced pack (`agent-engram`, `kbdb`) is in the enabled pack list, verify:
 
 1. `capability-pack-enforcement.instructions.md` is present in the instructions directory and recorded in `harness-manifest.yaml` `artifacts[]` with a checksum matching the installed file (checksum mismatch → `user-modified` or un-refreshed manifest).
 2. Its `<!-- route:{id} -->` rows equal exactly the enabled retrieval-enforced set — route drift when a pack was added or removed without re-rendering.

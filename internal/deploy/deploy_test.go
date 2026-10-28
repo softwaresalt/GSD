@@ -152,7 +152,7 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 	if code != ExitOK || rep == nil || len(rep.SelectedPacks) != 3 {
 		t.Fatalf("expected --packs all to select exactly the 3 external packs, got code=%d rep=%+v", code, rep)
 	}
-	for _, want := range []string{"agent-engram", "backlogit", "graphtor-docs"} {
+	for _, want := range []string{"agent-engram", "backlogit", "kbdb"} {
 		found := false
 		for _, p := range rep.SelectedPacks {
 			found = found || p == want
@@ -160,6 +160,24 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 		if !found {
 			t.Fatalf("--packs all missing %s: %v", want, rep.SelectedPacks)
 		}
+	}
+
+	// Legacy graphtor-docs normalizes to kbdb with a LEGACY_PACK_ALIAS warning
+	out.Reset()
+	errBuf.Reset()
+	repL, codeL := RunInstall(InstallOptions{
+		Workspace: ws,
+		Preset:    "standard",
+		Packs:     "backlogit,graphtor-docs",
+		Register:  "none",
+		HomePath:  repoRoot,
+		Force:     true,
+	}, &out, &errBuf)
+	if codeL != ExitOK || repL == nil || len(repL.SelectedPacks) != 2 || repL.SelectedPacks[0] != "backlogit" || repL.SelectedPacks[1] != "kbdb" {
+		t.Fatalf("expected legacy alias to select [backlogit kbdb], got code=%d rep=%+v err=%s", codeL, repL, errBuf.String())
+	}
+	if !strings.Contains(out.String()+errBuf.String(), "LEGACY_PACK_ALIAS") {
+		t.Fatalf("expected LEGACY_PACK_ALIAS warning, out=%s err=%s", out.String(), errBuf.String())
 	}
 
 	// Folded core packs are skipped with a FOLDED_CORE_PACK warning, not ExitScaffold

@@ -132,7 +132,7 @@ Capability packs are strictly external-tool integrations. The former internal pa
 |---|---|---|
 | `agent-engram` | Engram-first indexed search, code graph lookup, and workspace context retrieval | 1, 4, 6, 9 |
 | `backlogit` | backlogit-native query, queue, dependencies, memory, checkpoints, traceability, and source-artifact lifecycle guidance | 1, 2, 4, 7, 8, 9 |
-| `graphtor-docs` | Indexed local documentation search and semantic retrieval via graphtor-docs MCP server | 1, 6, 9 |
+| `kbdb` | Indexed local documentation search and semantic retrieval via kbdb MCP server (renamed from `graphtor-docs`, `045-DL`) | 1, 6, 9 |
 
 ## Folded into the Core Harness Set (219-S / 212-F)
 
@@ -164,9 +164,9 @@ Workspaces that installed a retired pack keep working. The recording is inert an
 * `install-harness`, `workspace-discovery`, and the deploy wrappers ignore an explicit request for the pack, print `RETIRED_PACK: agent-intercom ignored`, and continue.
 * `tune-harness` reports the pack as the retired capability pack drift category and offers a proposal-only cleanup (list entries, overlay record, the orphan instruction file only when its checksum still matches the manifest, and stale woven sections); it never re-weaves the pack. See the [Tuning Guide](tuning-guide.md).
 
-## Retrieval-enforcement coordinator (agent-engram, graphtor-docs)
+## Retrieval-enforcement coordinator (agent-engram, kbdb)
 
-`agent-engram` and `graphtor-docs` are **retrieval-enforced** packs — each is
+`agent-engram` and `kbdb` are **retrieval-enforced** packs — each is
 marked `retrieval_enforced: true` in the capability-pack registry. When at least
 one of them is enabled, the installer additionally installs a single coordinator
 instruction, `capability-pack-enforcement.instructions.md` (`applyTo: '**'`).
@@ -482,34 +482,38 @@ alerting, and rollback discipline beyond what operational-closure provides by de
 * pack disabled but monitoring-specific overlay language remains in the harness - offer cleanup
 * workspace gained deployable-service or runtime surfaces since install - recommend enabling the pack
 
-## Example: graphtor-docs as a formal overlay
+## Example: kbdb as a formal overlay
 
-`graphtor-docs` is a pack for workspaces that use the graphtor-docs MCP server to
+`kbdb` (renamed from `graphtor-docs` in `045-DL`) is a pack for workspaces that use the kbdb MCP server to
 maintain an indexed local documentation library — covering local file trees, Git
 repository content, and external URLs — and serve it through a structured semantic
-search interface.
+search interface. Existing workspaces that still list `graphtor-docs` (or a `graphtor_docs:` profile block)
+are tolerated as non-blocking compatibility drift: `verify-workspace` reports a `legacy-*-capability-pack`
+warning with a `normalize-legacy-*-capability-packs` migration proposal, and `gsd install --packs graphtor-docs`
+selects `kbdb` with a `LEGACY_PACK_ALIAS` warning. `scripts/convert-to-kbdb.ps1` converts an existing
+`.graphtor` workspace to `.kbdb`.
 
 ### Eligibility signals
 
-* `.graphtor/` directory exists at the workspace root (indicates an active graphtor-docs installation or persisted index state)
-* `.graphtor/config/sources.yaml` declares which documentation sources to index
-* `.mcp.json` references `graphtor-docs`, `graphtor`, or any of the 8 graphtor-docs MCP tool names
-* legacy editor settings still reference graphtor-docs tool names (compatibility fallback only)
-* `graphtor-docs` binary is on PATH or at `.graphtor/bin/`
+* `.kbdb/` directory exists at the workspace root (indicates an active kbdb installation or persisted index state)
+* `.kbdb/config/sources.yaml` declares which documentation sources to index
+* `.mcp.json` references `kbdb` or any of the 8 kbdb MCP tool names
+* legacy editor settings still reference kbdb tool names (compatibility fallback only)
+* `kbdb` binary is on PATH or at `.kbdb/bin/`
 
 ### Recommendation logic
 
-* **Automatically recommended** when `.graphtor/` is present AND either `mcp_configured` is true or `binary_path` is non-null/non-empty
-* **Automatically recommended** when any graphtor MCP tool name is referenced in MCP configuration files
-* **Not recommended by default** for workspaces without a graphtor-docs installation
+* **Automatically recommended** when `.kbdb/` is present AND either `mcp_configured` is true or `binary_path` is non-null/non-empty
+* **Automatically recommended** when any kbdb MCP tool name is referenced in MCP configuration files
+* **Not recommended by default** for workspaces without a kbdb installation
 
 ### Overlay targets
 
 | Artifact | Change |
 |---|---|
-| `graphtor-docs.instructions.md` | New instruction file with lifecycle protocol, 8-tool search protocol, fallback rules, and data ownership contract |
-| `_stage.agent.md` | Add graphtor-docs pack guidance block alongside agent-engram guidance |
-| `_ship.agent.md` | Add graphtor-docs pack guidance block alongside agent-engram guidance |
+| `kbdb.instructions.md` | New instruction file with lifecycle protocol, 8-tool search protocol, fallback rules, and data ownership contract |
+| `_stage.agent.md` | Add kbdb pack guidance block alongside agent-engram guidance |
+| `_ship.agent.md` | Add kbdb pack guidance block alongside agent-engram guidance |
 | Research / planning workflows | Weave indexed documentation retrieval before web search or filesystem scan |
 
 ### Behavior deltas
@@ -520,21 +524,23 @@ search interface.
 * `research_topic` is used for multi-angle topic research
 * `traverse_doc_links` follows hyperlinks within indexed documents to trace related content
 * `list_sources`, `get_chunk_by_id`, and `get_document` are used for direct source navigation
-* agents fall back to grep / glob / file reading only when the server is unavailable (`GRAPHTOR_UNAVAILABLE`) or no indexed sources cover the query
-* `.graphtor/` artifacts are treated as tool-managed state and are not hand-edited
+* agents fall back to grep / glob / file reading only when the server is unavailable (`KBDB_UNAVAILABLE`) or no indexed sources cover the query
+* `.kbdb/` artifacts are treated as tool-managed state and are not hand-edited
+* `.mcp.json` runs the server read-only through the stdio handshake shim (`bun scripts/graphtor-mcp-shim.cjs kbdb serve --read-only`), so the startup scripts run `kbdb sync` before launching the AI CLI tool
 
 ### Verification checks
 
-* `graphtor-docs.instructions.md` is installed and references all 8 tool names
-* stage and ship agents reference the graphtor-docs pack and instruction file
+* `kbdb.instructions.md` is installed and references all 8 tool names
+* stage and ship agents reference the kbdb pack and instruction file
 * manifest records the overlay target set
 
 ### Tuning drift rules
 
-* `.graphtor/` or graphtor MCP tools detected but the pack is missing — recommend enabling it
-* pack enabled but `graphtor-docs.instructions.md` is missing — re-install it
-* pack enabled but stage or ship agents lack graphtor-docs weaving — re-weave the overlay
-* pack disabled but graphtor-docs overlay language remains in the harness — offer cleanup
+* `.kbdb/` or kbdb MCP tools detected but the pack is missing — recommend enabling it
+* pack enabled but `kbdb.instructions.md` is missing — re-install it
+* pack enabled but stage or ship agents lack kbdb weaving — re-weave the overlay
+* pack disabled but kbdb overlay language remains in the harness — offer cleanup
+* config, manifest, or profile still lists legacy `graphtor-docs` — tolerate and propose normalizing it to `kbdb`
 
 ## Conditional reviewer note
 

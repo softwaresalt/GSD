@@ -1973,11 +1973,16 @@ func loadRoutingConfig(workspace string) (map[string]any, []string) {
 		return nil, []string{"CONFIG_SCHEMA_UNAVAILABLE: JSONDecodeError"}
 	}
 	vErrs := jsonschema.Validate(schema, data)
-	if len(vErrs) > 0 {
-		out := make([]string, len(vErrs))
-		for i, ve := range vErrs {
-			out[i] = fmt.Sprintf("CONFIG_SCHEMA_INVALID: %s: %s", ve.DotPath(), ve.Message)
+	var out []string
+	for _, ve := range vErrs {
+		if cls, payload := schemacontracts.ClassifySchemaError("config", ".gsd/config.yaml", data, fmt.Sprintf("%s: %s", ve.DotPath(), ve.Message)); cls == "warning" {
+			if legacy, _ := payload["legacy_value"].(string); schemacontracts.RenamedCapabilityPacks[legacy] != "" {
+				continue
+			}
 		}
+		out = append(out, fmt.Sprintf("CONFIG_SCHEMA_INVALID: %s: %s", ve.DotPath(), ve.Message))
+	}
+	if len(out) > 0 {
 		return nil, out
 	}
 	return data, nil

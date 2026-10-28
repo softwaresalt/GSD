@@ -11,7 +11,8 @@
 # follow-up, not built here (see the decision doc, D3).
 #
 # Capability packs are external-tool integrations only (agent-engram, backlogit,
-# graphtor-docs). The five former internal packs (browser-verification,
+# kbdb; renamed from graphtor-docs in 045-DL and still tolerated as a legacy
+# alias). The five former internal packs (browser-verification,
 # continuous-learning, strict-safety, release-observability, adversarial-review)
 # are folded into the core harness install set (044-DL) and are intentionally
 # absent here; installed workspaces that still list them are tolerated as
@@ -54,16 +55,16 @@ packs:
     mcp_requirements: ["backlogit"]
     default_in_preset: ["full"]
 
-  - id: "graphtor-docs"
-    title: "Graphtor Docs"
-    purpose: "Indexed local documentation search and semantic retrieval via graphtor-docs MCP server"
+  - id: "kbdb"
+    title: "KBDB"
+    purpose: "Indexed local documentation search and semantic retrieval via kbdb MCP server"
     primitive_impact: [1, 6, 9]
     eligibility_signals:
-      - ".graphtor/ directory exists at the workspace root"
-      - ".graphtor/config/sources.yaml or .graphtor/config/ directory exists"
-      - ".mcp.json (workspace root) or legacy editor settings reference graphtor-docs or graphtor MCP tool names"
-      - "graphtor-docs binary is present on PATH or at .graphtor/bin/"
-    overlay_instruction: "templates/instructions/graphtor-docs.instructions.md.tmpl"
-    mcp_requirements: ["graphtor-docs"]
+      - ".kbdb/ directory exists at the workspace root"
+      - ".kbdb/config/sources.yaml or .kbdb/config/ directory exists"
+      - ".mcp.json (workspace root) or legacy editor settings reference kbdb or kbdb MCP tool names"
+      - "kbdb binary is present on PATH or at .kbdb/bin/"
+    overlay_instruction: "templates/instructions/kbdb.instructions.md.tmpl"
+    mcp_requirements: ["kbdb"]
     default_in_preset: ["full"]
     retrieval_enforced: true
