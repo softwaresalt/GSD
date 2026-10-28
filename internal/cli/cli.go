@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
-	"github.com/softwaresalt/GSD/internal/checkpoint"
 	"github.com/softwaresalt/GSD/internal/deploy"
 	"github.com/softwaresalt/GSD/internal/detectors"
 	"github.com/softwaresalt/GSD/internal/detectors/art"
@@ -872,10 +871,8 @@ func init() {
 	if err := ops.DefaultRegistry().Register(gitops.Spec()); err != nil {
 		panic(err)
 	}
-	// checkpoint/create is CLI-only (MCP:false): .mcp.json tools stays unchanged.
-	if err := ops.DefaultRegistry().Register(checkpoint.CreateSpec()); err != nil {
-		panic(err)
-	}
+	// checkpoint/create (CLI-only) and checkpoint/scan (MCP-projected) register
+	// themselves from the checkpoint package's init.
 }
 
 func runGateDAGReadiness(args []string, stdout, stderr io.Writer) int {

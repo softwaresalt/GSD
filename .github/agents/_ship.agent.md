@@ -3,7 +3,7 @@ name: _Ship
 id: gsd/pipeline/ship
 description: "Manages the backlog-to-shipped pipeline for gsd template development: build, review, CI, and PR lifecycle"
 maturity: stable
-tools: vscode, execute, read, agent, edit, search, web, 'microsoft-docs/*', 'backlogit/*', ms-python.python/getPythonEnvironmentInfo, ms-python.python/getPythonExecutableCommand, ms-python.python/installPythonPackage, ms-python.python/configurePythonEnvironment, todo
+tools: vscode, execute, read, agent, edit, search, web, 'microsoft-docs/*', backlogit/backlogit_abandon_checkpoint, backlogit/backlogit_ack_hook_events, backlogit/backlogit_add_dependency, backlogit/backlogit_add_link, backlogit/backlogit_add_to_shipment, backlogit/backlogit_adopt_item, backlogit/backlogit_append_comment, backlogit/backlogit_archive_item, backlogit/backlogit_block_shipment, backlogit/backlogit_claim_shipment, backlogit/backlogit_cleanup_checkpoints, backlogit/backlogit_correct_stash_provenance, backlogit/backlogit_create_item, backlogit/backlogit_create_shipment, backlogit/backlogit_delete_item, backlogit/backlogit_deliberate, backlogit/backlogit_dispose_shipment, backlogit/backlogit_docs_classify, backlogit/backlogit_docs_lint, backlogit/backlogit_docs_migrate, backlogit/backlogit_docs_scope, backlogit/backlogit_doctor, backlogit/backlogit_export_command_map, backlogit/backlogit_fetch_stash, backlogit/backlogit_get_checkpoint, backlogit/backlogit_get_dependencies, backlogit/backlogit_get_item, backlogit/backlogit_get_links, backlogit/backlogit_get_metadata_catalog, backlogit/backlogit_get_queue, backlogit/backlogit_get_shipment, backlogit/backlogit_get_version, backlogit/backlogit_get_wit_metadata, backlogit/backlogit_harvest_stash, backlogit/backlogit_list_checkpoints, backlogit/backlogit_list_items, backlogit/backlogit_list_shipments, backlogit/backlogit_list_templates, backlogit/backlogit_list_types, backlogit/backlogit_log_telemetry, backlogit/backlogit_merge_sync, backlogit/backlogit_move_item, backlogit/backlogit_normalize_blocked_shipment, backlogit/backlogit_poll_hook_events, backlogit/backlogit_quarantine_checkpoint, backlogit/backlogit_query_sql, backlogit/backlogit_reconcile_archived_lifecycle, backlogit/backlogit_remove_dependency, backlogit/backlogit_remove_link, backlogit/backlogit_resolve_checkpoint, backlogit/backlogit_return_blocked, backlogit/backlogit_save_memory, backlogit/backlogit_search_items, backlogit/backlogit_ship_shipment, backlogit/backlogit_stash, backlogit/backlogit_stash_archive, backlogit/backlogit_stash_edit, backlogit/backlogit_stash_get, backlogit/backlogit_stash_remove, backlogit/backlogit_sync_index, backlogit/backlogit_telemetry_harvest, backlogit/backlogit_track_commit, backlogit/backlogit_unblock_shipment, backlogit/backlogit_update_item, ms-python.python/getPythonEnvironmentInfo, ms-python.python/getPythonExecutableCommand, ms-python.python/installPythonPackage, ms-python.python/configurePythonEnvironment, todo
 max_subagent_tier: 3
 reasoning_effort: "medium"
 model_provider: "anthropic"
@@ -989,11 +989,13 @@ updated the safe-close algorithm. Backlogit 1.8.0 supports only `queued -> activ
    the five review metrics in the closure record's review section.
 4. Update documentation if templates changed significantly.
 5. Write session memory to `docs/memory/`. When the `backlogit` capability pack is
-   installed and `backlogit_create_checkpoint` is available, also persist a
-   phase-tagged structured checkpoint through backlogit, conforming to the
-   Checkpoint Payload Contract (`schema_version: 1`, written only through the
-   official create operation, all domain data nested under `context`) — see
+   installed and the registry advertises checkpoint operations, also persist a
+   phase-tagged structured checkpoint by invoking the guarded adapter
+   `gsd checkpoint create --state-dump-file <path>` (never the raw backlogit create
+   operation), conforming to the Checkpoint Payload Contract (`schema_version: 1`, all
+   domain data nested under `context`, a specific `resume_hint`) — see
    `.github/instructions/backlogit.instructions.md`. Resolve any still-active
+   <!-- checkpoint-producer: id=ship-closure via=adapter -->
    checkpoints from the current session with `backlogit_resolve_checkpoint`
    before ending the session; leave at most one final best-effort checkpoint
    only when closure work must survive a context-window shutdown, and never

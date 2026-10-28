@@ -3,7 +3,7 @@ name: _Stage
 id: gsd/pipeline/stage
 description: "Manages the stash-to-backlog pipeline: triage, deliberation, planning, risk hardening, review gating, and harvest orchestration"
 maturity: stable
-tools: vscode, execute, read, agent, edit, search, todo, memory, {{BACKLOG_TOOLS}}
+tools: vscode, execute, read, agent, edit, search, todo, memory, {{BACKLOG_TOOLS_GUARDED}}
 max_subagent_tier: 3
 reasoning_effort: "{{STAGE_REASONING_EFFORT}}"
 model_provider: "{{STAGE_PROVIDER}}"
@@ -894,7 +894,8 @@ Write a checkpoint to `{{DOCS_MEMORY}}/` after any of these milestones:
 
 Each checkpoint captures: stash IDs processed, artifact IDs created, decisions with rationale, and next steps.
 
-When the `backlogit` capability pack is installed and `{{OP_CREATE_CHECKPOINT_MCP}}` is available, also persist a phase-tagged structured checkpoint through backlogit. The payload MUST declare `schema_version: 1` and be written only through the official create operation. `agent`, `session_id`, `phase`, and `resume_hint` (a `resume_hint` specific enough for a later recovery decision) stay top-level; nest only the domain data — relevant stash or feature IDs and created artifact IDs — under `context`, never at the top level. See the backlogit overlay instruction's Checkpoint Payload Contract for the full rule set.
+<!-- checkpoint-producer: id=stage-step6 via=adapter -->
+When the `backlogit` capability pack is installed and the registry advertises checkpoint operations, also persist a phase-tagged structured checkpoint by invoking the guarded adapter `gsd checkpoint create --state-dump-file <path>` (never the raw backlogit create operation). The payload MUST declare `schema_version: 1`. `agent`, `session_id`, `phase`, and `resume_hint` (a `resume_hint` specific enough for a later recovery decision) stay top-level; nest only the domain data — relevant stash or feature IDs and created artifact IDs — under `context`, never at the top level. See the backlogit overlay instruction's Checkpoint Payload Contract for the full rule set.
 
 **Producer `resume_hint` guarantee (Stage)**: every Stage-authored checkpoint emits a top-level `resume_hint` specific enough to support a later recovery decision. The hint names the next actionable step or states explicitly that no re-entry is required; a generic or empty string does not satisfy the guarantee. This explicitly includes the minimal end-of-session completion checkpoint, the shape in which the historical gap was first observed: a completion checkpoint is exactly the case an author is most likely to treat as not needing a hint, and it needs one.
 
@@ -903,7 +904,7 @@ When the `backlogit` capability pack is installed and `{{OP_CREATE_CHECKPOINT_MC
 1. Write a final memory file to `{{DOCS_MEMORY}}/` capturing: stash entries processed,
    groupings proposed and selected, deliberation or plan artifacts produced, backlog IDs
    created, shipment ID(s) assembled, and deferred entries with reasoning.
-2. When the `backlogit` capability pack is installed and the registry advertises checkpoint recovery operations, resolve any still-active checkpoints from the current session with `{{OP_RESOLVE_CHECKPOINT_MCP}}`. When the next action must survive a context-window shutdown, leave at most one final best-effort checkpoint written via `{{OP_CREATE_CHECKPOINT_MCP}}` with a clear `resume_hint`. Any such checkpoint MUST conform to the Checkpoint Payload Contract (`schema_version: 1`, official create operation, domain data under `context`).
+2. When the `backlogit` capability pack is installed and the registry advertises checkpoint recovery operations, resolve any still-active checkpoints from the current session with `{{OP_RESOLVE_CHECKPOINT_MCP}}`. When the next action must survive a context-window shutdown, leave at most one final best-effort checkpoint written via the guarded adapter `gsd checkpoint create --state-dump-file <path>` with a clear `resume_hint`. Any such checkpoint MUST conform to the Checkpoint Payload Contract (`schema_version: 1`, guarded adapter only, domain data under `context`).
 3. If tracking context has accumulated beyond thresholds, invoke the `compact-context` skill.
 4. Capture compound learnings via the compound skill when hard-won solutions were discovered.
 5. Per the core continuous-learning protocol, invoke the **learn** skill with `scope: recent` to cluster observations accumulated during this session into instincts. If any instinct has reached the promotion threshold (`{{CONTINUOUS_LEARNING_PROMOTION_THRESHOLD}}`), invoke the **evolve** skill in `mode: propose` for each mature instinct and include the proposal paths in the session summary.

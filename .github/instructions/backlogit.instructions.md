@@ -163,10 +163,13 @@ A backlogit structured checkpoint payload MUST:
 1. declare `"schema_version": 1` as a top-level field — without it backlogit
    skips V1 validation and auto-population entirely and writes the payload
    through unvalidated;
-2. be written through the official create operation — MCP
-   `backlogit_create_checkpoint` (`state_dump`) or CLI
-   `backlogit checkpoint create --state-dump` — never by writing a file into
-   the checkpoints directory directly;
+2. be written only through the guarded adapter `gsd checkpoint create`
+   (`--state-dump-file <path>` or `--state-dump-json <json>`, mutually
+   exclusive), which validates the closed V1 namespace and a specific
+   `resume_hint` strictly pre-write and then performs the official create
+   operation itself — a producer never calls the raw create operation directly
+   (neither the MCP tool nor the backlogit CLI form), and never writes a file
+   into the checkpoints directory directly;
 3. carry `agent` (`stage` or `ship`), `session_id`, `phase`, and a
    `resume_hint` specific enough to support a later recovery decision;
 4. nest all domain data (feature/shipment/stash IDs, artifact paths, branch

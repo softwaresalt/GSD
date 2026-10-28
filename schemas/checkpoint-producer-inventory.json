@@ -28,6 +28,18 @@
       "kind": "adapter",
       "raw_allowed": true,
       "surfaces": ["internal/checkpoint/create.go"]
+    },
+    {
+      "id": "stage-step6",
+      "kind": "agent",
+      "raw_allowed": false,
+      "surfaces": ["templates/agents/_stage.agent.md.tmpl", ".github/agents/_stage.agent.md"]
+    },
+    {
+      "id": "ship-closure",
+      "kind": "agent",
+      "raw_allowed": false,
+      "surfaces": ["templates/agents/_ship.agent.md.tmpl", ".github/agents/_ship.agent.md"]
     }
   ]
 }

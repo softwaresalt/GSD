@@ -168,9 +168,10 @@ func TestProhibitionAssertionIsSwitchable(t *testing.T) {
 	}
 }
 
-// TestRealWorkspaceReconciles asserts the inert reconciliation over the real repository.
+// TestRealWorkspaceReconciles asserts the reconciliation over the real repository
+// with the prohibition assertion SWITCHED ON (atomic activation, 172.009-T).
 func TestRealWorkspaceReconciles(t *testing.T) {
-	vs, err := VerifyWorkspace(filepath.Join("..", ".."), VerifyOptions{EnforceProhibition: false})
+	vs, err := VerifyWorkspace(filepath.Join("..", ".."), VerifyOptions{EnforceProhibition: true})
 	if err != nil {
 		t.Fatal(err)
 	}
