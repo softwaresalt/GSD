@@ -114,7 +114,7 @@ function Assert-WorkspaceContainedPath {
     # every symlink/junction (ReparsePoint) segment is what prevents redirection outside the root.
     $current = $fullRoot
     $relative = $fullTarget.Substring($fullRoot.Length + 1)
-    foreach ($segment in $relative.Split(@('\', '/'), [System.StringSplitOptions]::RemoveEmptyEntries)) {
+    foreach ($segment in @($relative -split '[\\/]' | Where-Object { $_ -ne '' })) {
         $current = Join-Path $current $segment
         if (Test-IsReparsePoint $current) {
             throw "Refusing to operate on symlink or junction along path: $current"
