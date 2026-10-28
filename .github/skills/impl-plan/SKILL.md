@@ -19,6 +19,8 @@ Invoke when a deliberation outcome, brainstorm requirements document, or spike f
 
 A plan file at `docs/plans/{YYYY-MM-DD}-{slug}-plan.md`.
 
+The plan's YAML frontmatter MUST carry `plan_id: "{slug}"` and an integer `revision: 1` at creation; the revision is incremented on each substantive plan edit.
+
 ## Required Protocol
 
 When the `agent-engram` capability pack is installed, follow
@@ -57,7 +59,7 @@ for code relationships.
 
 ### Phase 3: Structure the Plan
 
-Produce a plan with these sections:
+Begin the plan file with YAML frontmatter containing `plan_id: "{slug}"` and an integer `revision: 1` (never a string or omitted), then produce a plan with these sections:
 
 #### Problem Frame
 

@@ -84,6 +84,22 @@ func TestScanClassifiesEveryRecordIntoExactlyOneBucket(t *testing.T) {
 	}
 }
 
+// A minimal terminal record carrying only a status is a report-only legacy
+// record (Startup Recovery Step 2 exemption), never a blocking anomaly.
+func TestScanMinimalResolvedRecordIsLegacyNotBlocking(t *testing.T) {
+	ws, _ := corpus(t, map[string]string{"minimal.json": `{"status":"resolved"}`})
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Blocking.Count != 0 || rep.ExitCode() != 0 {
+		t.Fatalf("minimal resolved record must not block: %+v exit=%d", rep.Blocking, rep.ExitCode())
+	}
+	if !reflect.DeepEqual(rep.Legacy.Files, []string{"checkpoints/minimal.json"}) {
+		t.Fatalf("minimal resolved record must be legacy: %+v", rep)
+	}
+}
+
 func TestScanNeverRewritesAndIsDeterministic(t *testing.T) {
 	ws, hashes := corpus(t, fixtureCorpus)
 	a, err := Scan(ws)
