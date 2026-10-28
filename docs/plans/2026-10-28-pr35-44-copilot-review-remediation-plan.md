@@ -4,7 +4,7 @@ description: "Remediate all unresolved Copilot inline review threads and previou
 doc_type: plan
 date: 2026-10-28
 plan_id: "pr35-44-copilot-review-remediation"
-revision: 3
+revision: 4
 status: "reviewed"
 feature_id: "215-F"
 shipment_id: "222-S"
@@ -16,6 +16,8 @@ source_history:
   - "review attempt 2: PASS (plan revision 2) -> docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-02.md"
   - "revised to revision 3 addressing PR #45 Copilot round-2 review 5688460288 (threads PRRT_kwDOVWDC_s6xSQ25, PRRT_kwDOVWDC_s6xSQ2P, PRRT_kwDOVWDC_s6xSQ3f, PRRT_kwDOVWDC_s6xSQ33)"
   - "review attempt 3: PASS (plan revision 3) -> docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-03.md"
+  - "revised to revision 4 addressing PR #45 Copilot round-3 review 5688687917 (threads PRRT_kwDOVWDC_s6xSsaZ, PRRT_kwDOVWDC_s6xSsa9)"
+  - "review attempt 4: PASS (plan revision 4) -> docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-04.md"
 ---
 
 # Implementation Plan: PR #35–#44 Copilot Review Remediation and Gate Hardening (`222-S` / `215-F`)
@@ -66,9 +68,9 @@ An end-to-end audit of PRs **#35 through #44** (`221-S`, `185-S`, `186-S`, `178-
 | R6. `ValidateCanonicalReviewManifest` / `EvaluateHarvestAdmission` rejects duplicate `attempt` numbers in `attempts` roster entries | PR #39 Thread `PRRT_kwDOVWDC_s6xMnAH` (`internal/ops/reviewvalidate.go:85`) | Unit 2 (`215.002-T`) |
 | R7. `DiscoverReviewVerdictConsumers` resolves candidate paths via `ResolveContainedPath(root, rel)` before `os.Stat` / `os.ReadFile` and propagates containment errors | PR #39 Review `5685412601` Body Finding 1 (`internal/ops/reviewconsumers.go:64`) | Unit 2 (`215.002-T`) |
 | R8. `RecordReviewResult` creates parent directory `os.MkdirAll(filepath.Dir(p.artifactAbs), 0o755)` (after containment check) before `AtomicWriteFile` writes the artifact | PR #39 Review `5685412601` Body Finding 2 (`internal/ops/reviewrecord.go:163`) | Unit 2 (`215.002-T`) |
-| R9. `AppendForceAudit` resolves `.gsd/gates/pipeline-topology-force.jsonl` via `ops.ResolveContainedPath(workspace, ForceAuditRelPath)` before `os.MkdirAll` / `os.OpenFile` and fails closed on containment error | PR #41 Thread `PRRT_kwDOVWDC_s6xN_NL` (`internal/gates/force_audit.go:24`) | Unit 3 (`215.003-T`) |
+| R9. `AppendForceAudit` resolves `.gsd/gates/pipeline-topology-force.jsonl` via `ops.ResolveContainedPath(workspace, ForceAuditRelPath)`, verifies the lexical leaf `filepath.Join(resolvedDir, filepath.Base(ForceAuditRelPath))` is not a symlink/reparse point (`os.Lstat` / `backlogroot.IsSymlinkOrReparsePoint`, `path == lexicalPath`) before `os.MkdirAll` / `os.OpenFile`, and fails closed on containment or symlink error | PR #41 Thread `PRRT_kwDOVWDC_s6xN_NL` & PR #45 Thread `PRRT_kwDOVWDC_s6xSsaZ` (`internal/gates/force_audit.go:24`) | Unit 3 (`215.003-T`) |
 | R10. `currentGitBranch` (`internal/cli/cli.go`) and `EnsureBranch` (`internal/gitops/ensure.go`) use `git branch --show-current` (with `git symbolic-ref -q HEAD` fallback in `cli.go` to return `"HEAD"` only when detached) and strip only trailing `\r\n` (`strings.TrimRight(..., "\r\n")`) | PR #41 Review `5686144839` Body Findings 1 & 2 (`internal/cli/cli.go:864`, `internal/gitops/ensure.go:95-96`) | Unit 3 (`215.003-T`) |
-| R11. `checkpoint.Scan` enumerates both `<backlog>/checkpoints` and `<backlog>/archive/checkpoints` (when present; failing closed if `<backlog>/archive` or `<backlog>/archive/checkpoints` is a symlink/reparse point or non-directory), using disjoint store-rooted identifiers (`checkpoints/<rel>` vs `archive/checkpoints/<rel>`) and migrating `corpus_audit_test.go` and `scan_test.go` | PR #43 Thread `PRRT_kwDOVWDC_s6xP74M` & PR #45 Thread `PRRT_kwDOVWDC_s6xSQ25` (`internal/checkpoint/scan.go:105`) | Unit 3 (`215.003-T`) |
+| R11. `checkpoint.Scan` enumerates both `<backlog>/checkpoints` and `<backlog>/archive/checkpoints` (when present; failing closed if `<backlog>/archive` or `<backlog>/archive/checkpoints` is a symlink/reparse point or non-directory), using disjoint store-rooted identifiers (`checkpoints/<rel>` vs `archive/checkpoints/<rel>`) and migrating `corpus_audit_test.go`, `scan_test.go`, and `internal/cli/checkpoint_scan_test.go` | PR #43 Thread `PRRT_kwDOVWDC_s6xP74M` & PR #45 Threads `PRRT_kwDOVWDC_s6xSQ25`, `PRRT_kwDOVWDC_s6xSsa9` (`internal/checkpoint/scan.go:105`) | Unit 3 (`215.003-T`) |
 | R12. `gsd gate copilot-review` closes all 5 enforcement holes (`headRefOid` + `reviewRequests` check with GraphQL cursor pagination to exhaustion and REST exhaustive page-loop pagination + fail-closed `VERIFY_FAILED` when REST encounters Copilot inline comments whose thread-resolution state is GraphQL-only, `auto` engagement detection, all unresolved Copilot inline threads blocking, HTML `<details>` + `### Suppressed comments` body parsing with `Copilot-Review-Body-Disposition: <review databaseId>` verification from `OWNER`/`MEMBER`/`COLLABORATOR`, and `--max-wait` polling in `runGateCopilotReview`) | PR #35–#44 root-cause analysis & PR #45 Threads `PRRT_kwDOVWDC_s6xRzZO`, `PRRT_kwDOVWDC_s6xRzZq`, `PRRT_kwDOVWDC_s6xSQ2P`, `PRRT_kwDOVWDC_s6xSQ3f` (`internal/gates/copilot_review.go`, `internal/cli/cli.go`) | Unit 4 (`215.004-T`) |
 | R13. `impl-plan` and `plan-review` templates + installed mirrors require integer `revision` in plan YAML frontmatter (`revision: 1` at initial creation, incremented on substantive plan edits before re-review), without adding `ReviewVerdictMarkers` to `impl-plan` | PR #39 Review `5685412601` Body Finding 3 | Unit 5 (`215.005-T`) |
 | R14. `_stage` and `_ship` agent templates + installed mirrors reconcile `backlogit checkpoint list` `filename` against `checkpoints/<filename>` and `archive/checkpoints/<filename>` in `gsd checkpoint scan --json`'s `legacy.files` (`CHECKPOINT_LEGACY_HINTLESS_RESOLVED`) bucket before Step 2's missing-field check, exempting all historically permitted omissions (`schema_version`, `resume_hint`, `agent`, `session_id`, `phase`); refresh `.gsd/harness-manifest.yaml` checksums for all 4 installed files | PR #43 Review `5687267699` Body Finding 1 & PR #45 Threads `PRRT_kwDOVWDC_s6xRzaX`, `PRRT_kwDOVWDC_s6xSQ25` | Unit 5 (`215.005-T`) |
@@ -135,6 +137,7 @@ An end-to-end audit of PRs **#35 through #44** (`221-S`, `185-S`, `186-S`, `178-
   * `internal/gates/force_audit.go`
   * `internal/gates/branch_review_test.go`
   * `internal/cli/cli.go`
+  * `internal/cli/checkpoint_scan_test.go`
   * `internal/gitops/ensure.go`
   * `internal/gitops/ensure_test.go`
   * `internal/checkpoint/scan.go`
@@ -142,17 +145,17 @@ An end-to-end audit of PRs **#35 through #44** (`221-S`, `185-S`, `186-S`, `178-
   * `internal/checkpoint/corpus_audit_test.go`
 * **Changes Required**:
   1. **`internal/gates/force_audit.go` (`AppendForceAudit`)**:
-     - Resolve the audit log destination via `path, err := ops.ResolveContainedPath(workspace, ForceAuditRelPath)` before calling `os.MkdirAll(filepath.Dir(path), 0o755)`. Also check `os.Lstat(path)` before `os.OpenFile` (if the file already exists and is a symlink or non-regular file, reject it). If containment fails (e.g., `.gsd`, `.gsd/gates`, or the audit file is a symlink escaping `workspace`), return an error so the caller (`runGatePipelineTopology`) leaves the gate `BLOCK` in place.
+     - Resolve the audit log destination via `path, err := ops.ResolveContainedPath(workspace, ForceAuditRelPath)` and also resolve its parent directory `dir, err := ops.ResolveContainedPath(workspace, filepath.ToSlash(filepath.Dir(filepath.FromSlash(ForceAuditRelPath))))` before calling `os.MkdirAll(dir, 0o755)`. Because `ops.ResolveContainedPath` returns the symlink-resolved target path, calling `os.Lstat(path)` alone would not detect an audit-file symlink pointing to another regular file inside `workspace`; therefore, construct the lexical leaf `lexicalPath := filepath.Join(dir, filepath.Base(ForceAuditRelPath))`, require `path == lexicalPath`, and inspect `lexicalPath` with `os.Lstat` and `backlogroot.IsSymlinkOrReparsePoint(lexicalPath)` before `os.OpenFile` (if the file already exists and is a symlink/reparse point or non-regular file, reject it fail-closed). If containment or the lexical leaf check fails (e.g., `.gsd`, `.gsd/gates`, or the audit file is a symlink escaping `workspace` or targeting another file inside `workspace`), return an error so the caller (`runGatePipelineTopology`) leaves the gate `BLOCK` in place.
   2. **`internal/cli/cli.go` (`currentGitBranch`) & `internal/gitops/ensure.go` (`EnsureBranch`)**:
      - In `internal/gitops/ensure.go`, replace `runGit(ctx, workspace, "rev-parse", "--abbrev-ref", "HEAD")` and `strings.TrimSpace` with `runGit(ctx, workspace, "branch", "--show-current")` and `strings.TrimRight(string(head.Stdout), "\r\n")`. This returns the exact branch name even when a tag shares the branch name (where `rev-parse --abbrev-ref HEAD` returns `heads/<name>`) and preserves legal non-ASCII branch characters such as `U+00A0`. Also use `strings.TrimRight(string(top.Stdout), "\r\n")` in `workspaceIsRepoTop`.
      - In `internal/cli/cli.go` (`currentGitBranch`), run `git branch --show-current` first and strip only `\r\n` (`strings.TrimRight(string(res.Stdout), "\r\n")`). When it exits 0 with a non-empty name, return that name. When it exits 0 with an empty string, distinguish detached `HEAD` from an unborn/broken repo by running `git symbolic-ref -q HEAD` (must exit non-zero when detached) and `git rev-parse --verify -q HEAD` (must exit 0 when `HEAD` points to a commit; if both hold, return `"HEAD"`, otherwise return `""`).
-  3. **`internal/checkpoint/scan.go` (`Scan`), `internal/checkpoint/scan_test.go`, & `internal/checkpoint/corpus_audit_test.go` (PR #43 Thread `PRRT_kwDOVWDC_s6xP74M` & PR #45 Thread `PRRT_kwDOVWDC_s6xSQ25`)**:
+  3. **`internal/checkpoint/scan.go` (`Scan`), `internal/checkpoint/scan_test.go`, `internal/checkpoint/corpus_audit_test.go`, & `internal/cli/checkpoint_scan_test.go` (PR #43 Thread `PRRT_kwDOVWDC_s6xP74M` & PR #45 Threads `PRRT_kwDOVWDC_s6xSQ25`, `PRRT_kwDOVWDC_s6xSsa9`)**:
      - Enumerate both `<backlog>/checkpoints` and `<backlog>/archive/checkpoints`.
      - Extract a helper `scanStoreDir(dir, prefix string)` that validates `dir` with `os.Lstat(dir)` and `backlogroot.IsSymlinkOrReparsePoint(dir)` (if `errors.Is(serr, fs.ErrNotExist)`, return empty entries and `nil`; if `serr != nil`, symlink/reparse point, or `!st.IsDir()`, fail closed with an error). Also check `<backlog>/archive` with `os.Lstat` + `backlogroot.IsSymlinkOrReparsePoint` when `<backlog>/archive` exists so a symlinked `archive` parent directory fails closed!
      - Use **disjoint store-rooted identifiers** relative to `<backlog>/` across all scan report fields (`Records[].File`, `Valid.Files`, `Legacy.Files`, `Blocking.Files`): prefix `<backlog>/checkpoints` entries with `"checkpoints/" + rel` and `<backlog>/archive/checkpoints` entries with `"archive/checkpoints/" + rel`. Because their first path segments (`"checkpoints"` vs `"archive"`) are disjoint, `<backlog>/checkpoints/archive/checkpoints/old.json` (`"checkpoints/archive/checkpoints/old.json"`) and `<backlog>/archive/checkpoints/old.json` (`"archive/checkpoints/old.json"`) can never collide at any nesting depth.
-     - Migrate `internal/checkpoint/corpus_audit_test.go` (joining `filepath.Join(repoRoot, ".backlogit", filepath.FromSlash(f))` instead of `filepath.Join(repoRoot, ".backlogit", "checkpoints", filepath.FromSlash(f))`) and `internal/checkpoint/scan_test.go` to the disjoint store-rooted identifiers.
+     - Migrate `internal/checkpoint/corpus_audit_test.go` (joining `filepath.Join(repoRoot, ".backlogit", filepath.FromSlash(f))` instead of `filepath.Join(repoRoot, ".backlogit", "checkpoints", filepath.FromSlash(f))`), `internal/checkpoint/scan_test.go`, and `internal/cli/checkpoint_scan_test.go` (updating `Legacy.Files[0]` expectation from `"b.json"` to `"checkpoints/b.json"`) to the disjoint store-rooted identifiers.
 * **Verification**:
-  * Unit tests in `internal/gates/branch_review_test.go` (symlinked `.gsd/gates` rejected by `AppendForceAudit`), `internal/gitops/ensure_test.go` (branch/tag name collision and `U+00A0` branch name handling), and `internal/checkpoint/scan_test.go` + `internal/checkpoint/corpus_audit_test.go` (`<backlog>/archive/checkpoints` records classified into valid/legacy/blocking buckets, collision regression test with both `<backlog>/checkpoints/archive/checkpoints/old.json` and `<backlog>/archive/checkpoints/old.json` present, and symlinked `<backlog>/archive/checkpoints` or `<backlog>/archive` failing closed).
+  * Unit tests in `internal/gates/branch_review_test.go` (both escaping symlink `.gsd/gates` and contained-target audit-file symlink rejected by `AppendForceAudit`), `internal/gitops/ensure_test.go` (branch/tag name collision and `U+00A0` branch name handling), and `internal/checkpoint/scan_test.go` + `internal/checkpoint/corpus_audit_test.go` + `internal/cli/checkpoint_scan_test.go` (`<backlog>/archive/checkpoints` records classified into valid/legacy/blocking buckets, collision regression test with both `<backlog>/checkpoints/archive/checkpoints/old.json` and `<backlog>/archive/checkpoints/old.json` present, and symlinked `<backlog>/archive/checkpoints` or `<backlog>/archive` failing closed).
 
 ### Unit 4 (`215.004-T`): Harden `gsd gate copilot-review` Against Pending Re-Reviews and Undispositioned Body Findings (`internal/gates/copilot_review.go` & `internal/cli/cli.go`)
 
@@ -339,7 +342,7 @@ Requires plan hardening: yes
 
 * **Pre-commit Index-Snapshot Verification (Unit 5)**: Before committing Unit 5, compute the LF-normalized SHA-256 of each of the 4 staged mirror blobs (`git cat-file -p :.github/skills/impl-plan/SKILL.md`, `git cat-file -p :.github/skills/plan-review/SKILL.md`, `git cat-file -p :.github/agents/_stage.agent.md`, `git cat-file -p :.github/agents/_ship.agent.md`), write those exact digests to `.gsd/harness-manifest.yaml`, stage `.gsd/harness-manifest.yaml`, and run `go test ./internal/checkpoint/... ./internal/gitops/... ./internal/verifyworkspace/... ./internal/ops/...`.
 * **Rollback Procedure**: Whole-shipment rollback via `git revert -m 1 <merge_commit_sha>`; per-unit rollback via `git revert <unit_commit_sha>`.
-* **Review-Gate Capability Risks**: Plan review must emit literal `dispatch_mode:` and `decision:` markers in both the appended `## Plan Review` section and the canonical Family-A manifest `docs/reviews/2026-10-28-pr35-44-copilot-review-remediation-plan-review.md` with `verdict: PASS`, `latest_attempt: 3`, `plan_revision: 3`, `plan_id: "pr35-44-copilot-review-remediation"`, and `plan_path: "docs/plans/2026-10-28-pr35-44-copilot-review-remediation-plan.md"`.
+* **Review-Gate Capability Risks**: Plan review must emit literal `dispatch_mode:` and `decision:` markers in both the appended `## Plan Review` section and the canonical Family-A manifest `docs/reviews/2026-10-28-pr35-44-copilot-review-remediation-plan-review.md` with `verdict: PASS`, `latest_attempt: 4`, `plan_revision: 4`, `plan_id: "pr35-44-copilot-review-remediation"`, and `plan_path: "docs/plans/2026-10-28-pr35-44-copilot-review-remediation-plan.md"`.
 * **Unresolved Operator Decisions**: None — all 6 units and their exact scope are specified by the operator prompt.
 
 ## Plan Review
@@ -347,28 +350,29 @@ Requires plan hardening: yes
 * `dispatch_mode: single-agent-declared-degradation`
 * `decision: PASS`
 * **Declared Degradation (P-012)**: `TOOL_DEGRADED: reviewer-subagent-dispatch — declared fallback: single-agent persona pass`
-* **Manifest Authority**: `docs/reviews/2026-10-28-pr35-44-copilot-review-remediation-plan-review.md` (`latest_attempt: 3`, `verdict: PASS`, `plan_revision: 3`)
+* **Manifest Authority**: `docs/reviews/2026-10-28-pr35-44-copilot-review-remediation-plan-review.md` (`latest_attempt: 4`, `verdict: PASS`, `plan_revision: 4`)
 * **Immutable Attempt Artifacts**:
   * Attempt 1 (`plan_revision: 1`): `docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-01.md`
   * Attempt 2 (`plan_revision: 2`): `docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-02.md`
   * Attempt 3 (`plan_revision: 3`): `docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-03.md`
+  * Attempt 4 (`plan_revision: 4`): `docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-04.md`
 * **Plan Hardening Gate (P-006)**: Required (`Requires plan hardening: yes`) and satisfied (`## Plan Hardening` present with protected invariants and `strict-safety` `ProposedAction` / `ActionRisk` table).
 
 ### Persona Coverage
 
-| Persona | Installed Identity File | Execution Mode | Attempt 1–2 Findings | Attempt 3 (Revision 3) Status |
+| Persona | Installed Identity File | Execution Mode | Attempt 1–3 Findings | Attempt 4 (Revision 4) Status |
 |---|---|---|---|---|
-| **Constitution Reviewer** | `.github/agents/subagents/constitution-reviewer.agent.md` | Inline persona pass | 0 findings | PASS (verified Stage-owned stash edit per P-010 & verified PR #35–#44 review `databaseId`s) |
-| **Go Reviewer** | `.github/agents/subagents/correctness-reviewer.agent.md` | Inline persona pass | 1 P3 (`P3-1`) | PASS (verified disjoint `checkpoints/` vs `archive/checkpoints/` identifiers & REST page-loop + inline-comment fail-closed `VERIFY_FAILED`) |
-| **Scope Boundary Auditor** | `.github/agents/subagents/scope-boundary-auditor.agent.md` | Inline persona pass | 0 findings | PASS (added `internal/checkpoint/corpus_audit_test.go` to Unit 3 budget; `.backlogit/stash.jsonl` excluded from Unit 6 Ship budget) |
+| **Constitution Reviewer** | `.github/agents/subagents/constitution-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
+| **Go Reviewer** | `.github/agents/subagents/correctness-reviewer.agent.md` | Inline persona pass | 1 P3 (`P3-1`) | PASS (verified `internal/cli/checkpoint_scan_test.go` migration in Unit 3) |
+| **Scope Boundary Auditor** | `.github/agents/subagents/scope-boundary-auditor.agent.md` | Inline persona pass | 0 findings | PASS (added `internal/cli/checkpoint_scan_test.go` to Unit 3 file budget) |
 | **Learnings Researcher** | `.github/agents/subagents/learnings-researcher.agent.md` | Inline persona pass | 0 findings | PASS |
 | **Architecture Strategist** | `.github/agents/subagents/architecture-strategist.agent.md` | Inline persona pass | 0 findings | PASS |
-| **Agent-Native Parity Reviewer** | `.github/agents/subagents/agent-native-parity-reviewer.agent.md` | Inline persona pass | 0 findings | PASS (verified Step 2 matches `filename` against `checkpoints/<filename>` and `archive/checkpoints/<filename>` in `legacy.files`) |
-| **Security Lens Reviewer** | `.github/agents/subagents/security-lens-reviewer.agent.md` | Inline persona pass | 1 P3 (`P3-2`) | PASS |
+| **Agent-Native Parity Reviewer** | `.github/agents/subagents/agent-native-parity-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
+| **Security Lens Reviewer** | `.github/agents/subagents/security-lens-reviewer.agent.md` | Inline persona pass | 1 P3 (`P3-2`) | PASS (verified lexical leaf `os.Lstat` / `backlogroot.IsSymlinkOrReparsePoint` check in `AppendForceAudit`) |
 
 ### Findings by Severity
 
-* **P0 / P1 / P2**: None remaining in revision 3 (all 5 round-1 findings from review `5688201548` and all 4 round-2 findings `PRRT_kwDOVWDC_s6xSQ25`, `PRRT_kwDOVWDC_s6xSQ2P`, `PRRT_kwDOVWDC_s6xSQ3f`, `PRRT_kwDOVWDC_s6xSQ33` from review `5688460288` remediated in revision 3).
+* **P0 / P1 / P2**: None remaining in revision 4 (all round-1 findings from review `5688201548`, all round-2 findings from review `5688460288`, and both round-3 findings `PRRT_kwDOVWDC_s6xSsaZ`, `PRRT_kwDOVWDC_s6xSsa9` from review `5688687917` remediated in revision 4).
 * **P3 (Advisory)**:
   * **`P3-1` (Go Reviewer — Unit 3 `internal/cli/cli.go`)**: When `git branch --show-current` exits 0 with empty stdout, verify both `git symbolic-ref -q HEAD` (exits non-zero when detached, exits 0 on an unborn branch) and `git rev-parse --verify -q HEAD` (exits 0 when `HEAD` resolves to a commit) before returning `"HEAD"`.
   * **`P3-2` (Security Lens Reviewer — Unit 1 `internal/ops/exec.go`)**: Fail closed when opening/reading an existing regular executable file for the `#!` header check fails.

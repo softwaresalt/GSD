@@ -15,12 +15,13 @@ Executed dark-mode (`P-017`, `DARK_MODE_ACTIVE`) Stage session to plan, harden, 
 
 ## Artifacts Authored & Recorded
 
-* **Implementation Plan**: `docs/plans/2026-10-28-pr35-44-copilot-review-remediation-plan.md` (`plan_id: pr35-44-copilot-review-remediation`, `revision: 3`, `status: reviewed`, includes `## Plan Hardening` and `## Plan Review`).
-* **Review Verdict Manifest**: `docs/reviews/2026-10-28-pr35-44-copilot-review-remediation-plan-review.md` (Canonical Family-A manifest, `verdict: PASS`, `latest_attempt: 3`, `plan_revision: 3`, `dispatch_mode: single-agent-declared-degradation`).
+* **Implementation Plan**: `docs/plans/2026-10-28-pr35-44-copilot-review-remediation-plan.md` (`plan_id: pr35-44-copilot-review-remediation`, `revision: 4`, `status: reviewed`, includes `## Plan Hardening` and `## Plan Review`).
+* **Review Verdict Manifest**: `docs/reviews/2026-10-28-pr35-44-copilot-review-remediation-plan-review.md` (Canonical Family-A manifest, `verdict: PASS`, `latest_attempt: 4`, `plan_revision: 4`, `dispatch_mode: single-agent-declared-degradation`).
 * **Immutable Review Attempt Artifacts**:
   * `docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-01.md` (`plan_revision: 1`)
   * `docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-02.md` (`plan_revision: 2`, addressing PR #45 Copilot review `5688201548` threads `PRRT_kwDOVWDC_s6xRzZO`, `PRRT_kwDOVWDC_s6xRzZq`, `PRRT_kwDOVWDC_s6xRzaX`, `PRRT_kwDOVWDC_s6xRzbE`, `PRRT_kwDOVWDC_s6xRzbn`)
-  * `docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-03.md` (`plan_revision: 3`, addressing PR #45 Copilot round-2 review `5688460288` threads `PRRT_kwDOVWDC_s6xSQ25`, `PRRT_kwDOVWDC_s6xSQ2P`, `PRRT_kwDOVWDC_s6xSQ3f`, `PRRT_kwDOVWDC_s6xSQ33`).
+  * `docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-03.md` (`plan_revision: 3`, addressing PR #45 Copilot round-2 review `5688460288` threads `PRRT_kwDOVWDC_s6xSQ25`, `PRRT_kwDOVWDC_s6xSQ2P`, `PRRT_kwDOVWDC_s6xSQ3f`, `PRRT_kwDOVWDC_s6xSQ33`)
+  * `docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-04.md` (`plan_revision: 4`, addressing PR #45 Copilot round-3 review `5688687917` threads `PRRT_kwDOVWDC_s6xSsaZ`, `PRRT_kwDOVWDC_s6xSsa9`).
 * **Stage-Owned Stash Edits (P-010, Thread `PRRT_kwDOVWDC_s6xRzbE`)**: Updated `.backlogit/stash.jsonl` entries `AD3ED956` and `D5BEB6E2` via `backlogit stash edit` during Stage so both state that `046-DL` was omitted from planner discovery with disposition unverified and that `discoverLinkedDeliberations` (`internal/shipmentclose`) must be updated and verified to read `custom_fields.source_deliberation_id` before recommending or relying on that field. `.backlogit/stash.jsonl` is removed from Unit 6 (`215.006-T`) Ship's file budget so Ship only verifies the Stage-authored stash state read-only.
 
 ## Harvested Backlog Hierarchy (`harvest_ids`)

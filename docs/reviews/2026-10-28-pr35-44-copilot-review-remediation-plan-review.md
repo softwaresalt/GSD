@@ -5,16 +5,16 @@ doc_type: review
 date: 2026-10-28
 plan_id: "pr35-44-copilot-review-remediation"
 plan_path: "docs/plans/2026-10-28-pr35-44-copilot-review-remediation-plan.md"
-plan_revision: 3
+plan_revision: 4
 dispatch_mode: "single-agent-declared-degradation"
 review_terminal: true
 awaiting_attempt: null
 gate_result: "PASS"
 verdict: "PASS"
 decision: "PASS"
-latest_attempt: 3
-latest_artifact: "docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-03.md"
-latest_disposition: "PASS at revision 3 after addressing PR #45 Copilot round-2 review 5688460288"
+latest_attempt: 4
+latest_artifact: "docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-04.md"
+latest_disposition: "PASS at revision 4 after addressing PR #45 Copilot round-3 review 5688687917"
 p0_open: 0
 p1_open: 0
 attempts:
@@ -32,6 +32,11 @@ attempts:
     artifact: "docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-03.md"
     verdict: "PASS"
     plan_revision: 3
+    dispatch_mode: "single-agent-declared-degradation"
+  - attempt: 4
+    artifact: "docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-04.md"
+    verdict: "PASS"
+    plan_revision: 4
     dispatch_mode: "single-agent-declared-degradation"
 manifest_version: 1
 ---
@@ -55,7 +60,7 @@ decision: PASS
 
 ## Findings Summary
 
-* **P0 / P1 / P2 Findings**: 0 remaining in revision 3 (all 5 PR #45 round-1 Copilot review `5688201548` findings and all 4 round-2 Copilot review `5688460288` findings `PRRT_kwDOVWDC_s6xSQ25`, `PRRT_kwDOVWDC_s6xSQ2P`, `PRRT_kwDOVWDC_s6xSQ3f`, `PRRT_kwDOVWDC_s6xSQ33` remediated in revision 3 and verified in attempt 3).
+* **P0 / P1 / P2 Findings**: 0 remaining in revision 4 (all 5 PR #45 round-1 Copilot review `5688201548` findings, all 4 round-2 Copilot review `5688460288` findings, and both round-3 Copilot review `5688687917` findings `PRRT_kwDOVWDC_s6xSsaZ`, `PRRT_kwDOVWDC_s6xSsa9` remediated in revision 4 and verified in attempt 4).
 * **P3 Advisory Findings**:
   1. **`P3-1` (P3 — Go Reviewer, Unit 3)**: In `currentGitBranch` (`internal/cli/cli.go`), when `git branch --show-current` exits 0 with empty stdout, require both `git symbolic-ref -q HEAD` (non-zero when detached) and `git rev-parse --verify -q HEAD` (zero when `HEAD` points to a commit) before returning `"HEAD"`.
   2. **`P3-2` (P3 — Security Lens Reviewer, Unit 1)**: In `ExecFixedArgv` (`internal/ops/exec.go`), fail closed if reading the first two bytes of an existing regular executable file fails.
