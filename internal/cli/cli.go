@@ -23,6 +23,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/harnesssurfaces"
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/modelrouting"
+	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/schemacontracts"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/telemetry"
@@ -55,6 +56,7 @@ Usage:
   gsd harness verdict   Accept or reject a captured harness resolve run (one-line verdict)
   gsd harness docs-only-check  Fail-closed baseline/completion check for the docs-only task route
   gsd routing resolve   Resolve a site's model route (read-only, fail-closed) to one JSON document
+  gsd op                List and run registered agent-safe operations
   gsd bundle            Build or read directly from the gsd-assets.zip content bundle
   gsd eval              Headless evaluation (frozen-state runner + reviewer matrix)
   gsd setup-vscode      Write agent discovery entries to VS Code user settings
@@ -153,6 +155,19 @@ func writef(w io.Writer, format string, a ...any) {
 
 // Run executes the CLI with argv and writes output to stdout/stderr, returning the exit code.
 func Run(argv []string, stdout, stderr io.Writer) int {
+	return RunWith(argv, os.Stdin, stdout, stderr, ops.DefaultRegistry())
+}
+
+// RunWith is Run with an injected stdin and operation registry; a nil stdin
+// falls back to os.Stdin and a nil reg to ops.DefaultRegistry().
+func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.Registry) int {
+	if stdin == nil {
+		stdin = os.Stdin
+	}
+	if reg == nil {
+		reg = ops.DefaultRegistry()
+	}
+	_ = stdin
 	if len(argv) == 0 || argv[0] == "help" || argv[0] == "--help" || argv[0] == "-h" {
 		write(stdout, Usage)
 		return 0
@@ -184,6 +199,8 @@ func Run(argv []string, stdout, stderr io.Writer) int {
 		return runHarness(rest, stdout, stderr)
 	case "routing":
 		return runRouting(rest, stdout, stderr)
+	case "op":
+		return runOp(rest, stdout, stderr, reg)
 	case "bundle":
 		return runBundle(rest, stdout, stderr)
 	case "eval":
