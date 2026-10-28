@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 var (
@@ -70,10 +71,14 @@ func ExecFixedArgv(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 	if isShell(exe) {
 		return ExecResult{}, fmt.Errorf("%w: %q", ErrExecShellForbidden, exe)
 	}
+	if low := strings.ToLower(exe); strings.HasSuffix(low, ".bat") || strings.HasSuffix(low, ".cmd") {
+		return ExecResult{}, fmt.Errorf("%w: batch script %q", ErrExecShellForbidden, exe)
+	}
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
 	}
 	cmd := exec.CommandContext(ctx, exe, spec.Argv[1:]...)
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Dir = spec.Dir
 	if spec.Env != nil {
 		cmd.Env = spec.Env

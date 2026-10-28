@@ -46,9 +46,30 @@ type ReadResult struct {
 	Quarantine *QuarantineRecord
 }
 
+// Default bounds applied when a limit is zero or negative: a bounded reader is
+// never unbounded.
+const (
+	DefaultMaxBytes int64 = 10 << 20
+	DefaultMaxDepth       = 128
+)
+
+func (l BoundedLimits) effective() BoundedLimits {
+	if l.MaxBytes <= 0 {
+		l.MaxBytes = DefaultMaxBytes
+	}
+	if l.MaxDepth <= 0 {
+		l.MaxDepth = DefaultMaxDepth
+	}
+	return l
+}
+
 // ReadBoundedJSON reads path with explicit bounds and never panics or returns an
 // error: every failure is a QuarantineRecord. Oversized files are not fully read.
 func ReadBoundedJSON(path string, limits BoundedLimits) ReadResult {
+	limits = limits.effective()
+	if st, err := os.Stat(path); err == nil && !st.Mode().IsRegular() {
+		return quarantine(QuarantineReadError, path, 0, "path is not a regular file", nil)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return quarantine(QuarantineReadError, path, 0, err.Error(), nil)
@@ -75,6 +96,7 @@ func ReadBoundedJSON(path string, limits BoundedLimits) ReadResult {
 
 // ParseBoundedJSON classifies and decodes data. It never panics.
 func ParseBoundedJSON(data []byte, path string, limits BoundedLimits) (res ReadResult) {
+	limits = limits.effective()
 	defer func() {
 		if r := recover(); r != nil {
 			res = quarantine(QuarantineMalformed, path, int64(len(data)), fmt.Sprintf("decoder panic: %v", r), data)

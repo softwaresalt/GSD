@@ -33,9 +33,9 @@ func AtomicWriteFunc(path string, perm fs.FileMode, fill func(w io.Writer) error
 		return fmt.Errorf("atomic write: create temp in %s: %w", dir, err)
 	}
 	tmpName := tmp.Name()
-	closed := false
+	closed, done := false, false
 	defer func() {
-		if err != nil {
+		if !done { // error return or panic inside fill
 			if !closed {
 				_ = tmp.Close()
 			}
@@ -59,5 +59,6 @@ func AtomicWriteFunc(path string, perm fs.FileMode, fill func(w io.Writer) error
 	if err = os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("atomic write: rename: %w", err)
 	}
+	done = true
 	return nil
 }

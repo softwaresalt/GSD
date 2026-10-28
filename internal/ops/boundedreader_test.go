@@ -102,6 +102,17 @@ func TestReadBoundedJSON_OversizedFileNotFullyRead(t *testing.T) {
 	}
 }
 
+func TestReadBoundedJSON_ZeroLimitsDefaultNotUnbounded(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "n.json")
+	if err := os.WriteFile(p, []byte(`{"a":12345}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := ReadBoundedJSON(p, BoundedLimits{})
+	if res.Quarantine != nil {
+		t.Fatalf("zero limits must apply defaults, got %+v", res.Quarantine)
+	}
+}
+
 func TestReadBoundedJSON_DirectoryIsQuarantined(t *testing.T) {
 	res := ReadBoundedJSON(t.TempDir(), defaultLimits)
 	if res.Quarantine == nil {
