@@ -1,0 +1,112 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/softwaresalt/GSD/internal/ops"
+)
+
+func topoFixture(t *testing.T, branch, customFields string) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ws := t.TempDir()
+	run := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = ws
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull,
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@e.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@e.invalid")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	run("init", "-b", "main")
+	run("commit", "--allow-empty", "-m", "i")
+	if branch != "main" {
+		run("switch", "--create", branch)
+	}
+	q := filepath.Join(ws, ".backlogit", "queue")
+	if err := os.MkdirAll(q, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := "---\nartifact_type: shipment\nid: 9-S\nstatus: active\ntitle: Nine\n"
+	if customFields != "" {
+		body += "custom_fields:\n" + customFields
+	}
+	body += "---\n"
+	if err := os.WriteFile(filepath.Join(q, "9-S.md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return ws
+}
+
+func runTopo(t *testing.T, ws, phase string) (map[string]any, int) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	rc := Run([]string{"gate", "pipeline-topology", "--workspace", ws, "--mode", "agent", "--shipment", "9-S", "--phase", phase, "--json"}, &out, &errb)
+	var payload map[string]any
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+		t.Fatalf("phase %s: not JSON: %v\n%s\n%s", phase, err, out.String(), errb.String())
+	}
+	return payload, rc
+}
+
+func TestGatePipelineTopologyEmitsResolutionFieldsOnPassAndBlock(t *testing.T) {
+	for _, phase := range []string{"pre_claim", "post_claim", "lifecycle"} {
+		ws := topoFixture(t, "feat/nine-explicit", "    implementation_branch: feat/nine-explicit\n")
+		p, rc := runTopo(t, ws, phase)
+		if rc != 0 || p["status"] != "pass" || p["resolution_source"] != "explicit_contract" || p["selected_branch"] != "feat/nine-explicit" {
+			t.Errorf("%s pass: rc=%d %v", phase, rc, p)
+		}
+		if eb, ok := p["expected_branches"].([]any); !ok || len(eb) != 1 || eb[0] != "feat/nine-explicit" {
+			t.Errorf("%s expected_branches: %v", phase, p["expected_branches"])
+		}
+	}
+	ws := topoFixture(t, "feat/wrong", "    implementation_branch: feat/nine-explicit\n")
+	p, rc := runTopo(t, ws, "post_claim")
+	if rc != 1 || p["status"] != "block" || p["token"] != "BRANCH_MISMATCH" || p["resolution_source"] != "explicit_contract" {
+		t.Errorf("mismatch block: rc=%d %v", rc, p)
+	}
+	ws = topoFixture(t, "feat/x", "    implementation_branch: -evil\n")
+	p, rc = runTopo(t, ws, "lifecycle")
+	if rc != 1 || p["token"] != "IMPLEMENTATION_BRANCH_MALFORMED" {
+		t.Errorf("malformed block: rc=%d %v", rc, p)
+	}
+	if _, ok := p["selected_branch"]; !ok {
+		t.Errorf("selected_branch must be emitted on the block path")
+	}
+}
+
+func TestGatePipelineTopologyAmbientOnMainStaysPassing(t *testing.T) {
+	ws := topoFixture(t, "main", "")
+	var out, errb bytes.Buffer
+	rc := Run([]string{"gate", "pipeline-topology", "--workspace", ws, "--mode", "ci", "--json"}, &out, &errb)
+	if rc != 0 {
+		t.Fatalf("ambient on main must pass (CI backstop): rc=%d %s %s", rc, out.String(), errb.String())
+	}
+	var p map[string]any
+	_ = json.Unmarshal(out.Bytes(), &p)
+	if p["resolution_source"] != "title_alias" {
+		t.Errorf("ambient fields: %v", p)
+	}
+	if strings.Contains(out.String(), "--force") {
+		t.Errorf("no --force anywhere")
+	}
+}
+
+func TestGitEnsureBranchRegisteredInDefaultRegistryWithoutMCPProjection(t *testing.T) {
+	spec, ok := ops.DefaultRegistry().Get("git", "ensure-branch")
+	if !ok {
+		t.Fatal("git/ensure-branch must be registered in the default registry")
+	}
+	if spec.MCP {
+		t.Fatal("git/ensure-branch is CLI-only (MCP:false) so .mcp.json tools stays unchanged")
+	}
+}
