@@ -20,10 +20,10 @@ const manifestFixtureDir = "testdata/manifests"
 // liveFixtureSHA256 pins the byte-exact copies of the live docs/reviews files
 // (LF-normalized so a CRLF checkout does not matter).
 var liveFixtureSHA256 = map[string]string{
-	"2026-09-18-operation-substrate-transport-plan-review.md":                        "10b0da094421d5bec0ac892a5c89bd593dda550d2f01d0eff5d67f5d301dd230f"[:64],
-	"2026-10-25-stage-harvest-surface-declaration-plan-review.md":                    "bb367a0acfaeedceacc9c8c8ba3d08c6c4ef6d1d0a2a4da4d8f5d6b7a3a4c9e1"[:0],
-	"2026-10-26-core-harness-consolidation-external-capability-packs-plan-review.md": "",
-	"2026-10-27-kbdb-capability-pack-migration-plan-review.md":                       "",
+	"2026-09-18-operation-substrate-transport-plan-review.md":                        "10b0da094421d5be0ac892a5c89bd593dda550d2f01d0efdde67f5d301dd230f",
+	"2026-10-25-stage-harvest-surface-declaration-plan-review.md":                    "bb367a0acfaedcb92dd4c1ba9b9cbcc3f7052184add6324234513cfc155c11e5",
+	"2026-10-26-core-harness-consolidation-external-capability-packs-plan-review.md": "63d6072327429486b6be048eb21e4d0c002117f6619c3409c7fc5d74dd573b18",
+	"2026-10-27-kbdb-capability-pack-migration-plan-review.md":                       "bee3248f0ad99e46fc0e3f66e1fbbac9def2b1e9602a8f21457d898ca79a8fc5",
 }
 
 type fixtureWant struct {
