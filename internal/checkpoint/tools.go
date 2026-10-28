@@ -2,13 +2,14 @@ package checkpoint
 
 import "strings"
 
-// BacklogitTools is the enumerated backlogit MCP tool set granted to the agent
-// surfaces (Stage/Ship frontmatter) and to the backlogit server entry of
-// .mcp.json. It deliberately EXCLUDES the raw `backlogit_create_checkpoint`:
+// BacklogitTools is the enumerated backlogit MCP tool set that the `.mcp.json`
+// backlogit server grant and the rendered `{{BACKLOG_TOOLS_GUARDED}}` agent
+// declaration use. It deliberately EXCLUDES the raw `backlogit_create_checkpoint`:
 // checkpoints are created only through the guarded adapter `gsd checkpoint
 // create`. Narrowing one declaration without the other would leave the raw tool
 // reachable through the surface that was not narrowed, so the structural tests
-// assert every declaration against this single list.
+// assert that no declaration contains the raw tool and that every enumerated
+// agent entry is a member of this list (an agent surface may declare a subset).
 var BacklogitTools = []string{
 	"backlogit_abandon_checkpoint", "backlogit_ack_hook_events", "backlogit_add_dependency", "backlogit_add_link",
 	"backlogit_add_to_shipment", "backlogit_adopt_item", "backlogit_append_comment", "backlogit_archive_item",

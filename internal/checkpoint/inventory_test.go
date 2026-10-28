@@ -179,3 +179,15 @@ func TestRealWorkspaceReconciles(t *testing.T) {
 		t.Fatalf("workspace inventory must reconcile, got %+v", vs)
 	}
 }
+
+func TestDuplicateMarkerIsAViolation(t *testing.T) {
+	inv := fixtureInventory()
+	m := []Marker{
+		{ID: "adapter-impl", Via: "raw", Surface: "internal/checkpoint/create.go"},
+		{ID: "adapter-impl", Via: "raw", Surface: "internal/checkpoint/create.go"},
+		{ID: "stage-step6", Via: "adapter", Surface: "templates/agents/stage.md"},
+	}
+	if !hasCode(VerifyInventory(inv, m, VerifyOptions{}), ViolationDuplicateMarker) {
+		t.Fatal("a copy-pasted duplicate marker must fail the bijection")
+	}
+}

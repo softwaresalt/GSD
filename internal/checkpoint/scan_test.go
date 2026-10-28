@@ -125,3 +125,22 @@ func TestScanOriginIsNotAParameter(t *testing.T) {
 		t.Fatalf("scan must be MCP-projectable with no parameters: %+v", spec)
 	}
 }
+
+func TestScanClassifiesASymlinkedRecordAsBlockingNeverFollowed(t *testing.T) {
+	ws, _ := corpus(t, map[string]string{"real.json": rec(1, "resolved", "hint")})
+	outside := filepath.Join(t.TempDir(), "outside.json")
+	if err := os.WriteFile(outside, []byte(rec(1, "resolved", "outside hint")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(ws, ".backlogit", "checkpoints", "linked.json")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Total != 2 || rep.Blocking.Count != 1 || rep.Blocking.Files[0] != "linked.json" {
+		t.Fatalf("a symlinked record must be reported blocking, not followed or skipped: %+v", rep)
+	}
+}

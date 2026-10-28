@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -39,16 +40,26 @@ const (
 	CodeDelegateFailed  = "DELEGATE_FAILED"
 )
 
-// backlogitAllowlist is the per-operation executable allowlist: the delegated
-// official create call is the only process this operation may start.
-var backlogitAllowlist = []string{"backlogit"}
+// The delegated official create call (`backlogit`) is the only process this
+// operation may start; defaultRunner resolves it and allowlists the resolved path.
 
 // Runner executes the delegated official backlogit create call with a FIXED
 // argument vector. It is replaceable only so tests can observe the call.
 type Runner func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error)
 
 func defaultRunner(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
-	return ops.ExecFixedArgv(ctx, ops.ExecSpec{Allowlist: backlogitAllowlist, Argv: argv, Dir: workspace})
+	if len(argv) == 0 {
+		return ops.ExecResult{}, errors.New("empty argv")
+	}
+	// Resolve the executable BEFORE the exec guard so a PATH/PATHEXT resolution to a
+	// batch shim (backlogit.cmd/.bat, which would start cmd.exe) is judged by the
+	// guard on its real name and refused.
+	exe, err := exec.LookPath(argv[0])
+	if err != nil {
+		return ops.ExecResult{}, fmt.Errorf("%s is not on PATH", argv[0])
+	}
+	resolved := append([]string{exe}, argv[1:]...)
+	return ops.ExecFixedArgv(ctx, ops.ExecSpec{Allowlist: []string{exe}, Argv: resolved, Dir: workspace})
 }
 
 var activeRunner Runner = defaultRunner
@@ -216,6 +227,11 @@ func readContainedFile(workspace, path string) ([]byte, *ops.OperationResult) {
 		return reject(CodePathRejected, "the file could not be opened")
 	}
 	defer f.Close()
+	// Close the check-then-open window: the opened handle must be the very file the
+	// component walk inspected, and must still be a regular file.
+	if fst, serr := f.Stat(); serr != nil || !fst.Mode().IsRegular() || !os.SameFile(st, fst) {
+		return reject(CodePathRejected, "the file changed between inspection and open")
+	}
 	data, err := io.ReadAll(io.LimitReader(f, MaxSerializedBytes+1))
 	if err != nil && !errors.Is(err, io.EOF) {
 		return reject(CodePathRejected, "the file could not be read")

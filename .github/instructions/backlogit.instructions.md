@@ -195,10 +195,12 @@ A backlogit structured checkpoint payload MUST:
 
 ### Historical Checkpoint Classification Policy
 
-This policy is descriptive vocabulary for classifying checkpoint records that
-already exist. It prohibits no producer path and changes no call site, registry,
-or enforcement; it classifies and reports, and it never rewrites a historical
-record.
+This policy is the vocabulary for classifying checkpoint records that already
+exist. It adds no prohibition of its own: it classifies and reports, and it never
+rewrites a historical record. Producer enforcement lives in rule 2 of the
+Checkpoint Payload Contract above and in the guarded adapter
+`gsd checkpoint create`; the executable form of this policy is
+`gsd checkpoint scan --json`.
 
 **Outcome set (total over every record):**
 
@@ -222,7 +224,8 @@ implementation does not understand (a FUTURE version blocks rather than
 degrades); a required field present with the wrong type; and a record that has no
 `schema_version` while in a NON-TERMINAL status. A terminal record with no
 `schema_version` is reported in the legacy bucket (`LEGACY_NO_SCHEMA_VERSION`)
-and is non-blocking.
+and is non-blocking. For historical records a JSON `null` in an optional field is
+treated as absent, not as a wrong type.
 
 **Totality.** No record is ever unclassified and no record falls through to a
 silent pass. Every record resolves to exactly one of `VALID`,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -60,21 +61,41 @@ func (r Report) ExitCode() int {
 	return 0
 }
 
+// classifyFile reads a record ONCE under the scan bounds (never following a
+// symlinked record) and classifies exactly those bytes.
 func classifyFile(path string) Outcome {
-	if res := ops.ReadBoundedJSON(path, scanLimits); res.Quarantine != nil {
-		q := res.Quarantine
-		return malformed("unreadable or unparseable record (%s): %s", q.Reason, q.Detail)
+	st, err := os.Lstat(path)
+	if err != nil {
+		return malformed("record could not be inspected: %v", err)
 	}
-	data, err := os.ReadFile(path)
+	if !st.Mode().IsRegular() {
+		return malformed("record is not a regular file (a symlink or special file is never followed)")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return malformed("record could not be opened: %v", err)
+	}
+	defer f.Close()
+	if fst, serr := f.Stat(); serr != nil || !os.SameFile(st, fst) {
+		return malformed("record changed while it was being read")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, scanLimits.MaxBytes+1))
 	if err != nil {
 		return malformed("record could not be read: %v", err)
+	}
+	if res := ops.ParseBoundedJSON(data, path, scanLimits); res.Quarantine != nil {
+		q := res.Quarantine
+		return malformed("unreadable or unparseable record (%s): %s", q.Reason, q.Detail)
 	}
 	return ClassifyBytes(data, OriginHistorical)
 }
 
-// Scan classifies EVERY record under the workspace's checkpoint store with the
-// origin bound internally to "historical". No record is skipped, none is left
-// unclassified, and none is rewritten. A missing store is an empty corpus.
+// Scan classifies EVERY record (every *.json file; the store holds no other
+// record type) under the workspace's checkpoint store with the origin bound
+// internally to "historical". No record is skipped, none is left unclassified,
+// and none is rewritten. A missing store is an empty corpus. A store that cannot
+// be enumerated is an error, and the caller must treat any scan error as
+// fail-closed (the CLI exits 1, distinct from the blocking exit 3).
 func Scan(workspace string) (Report, error) {
 	rep := Report{Records: []RecordResult{}, Valid: Bucket{Files: []string{}}, Legacy: Bucket{Files: []string{}}, Blocking: Bucket{Files: []string{}}}
 	root, err := backlogroot.Resolve(workspace, nil)

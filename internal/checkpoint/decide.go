@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -21,7 +22,21 @@ var (
 		"created_at": true, "updated_at": true, "context": true, "progress": true, "resume_hint": true,
 	}
 	progressKeys = map[string]bool{"tasks_completed": true, "tasks_remaining": true, "files_modified": true, "decisions": true}
+
+	historicalOptionalKeys = map[string]bool{
+		"agent": true, "session_id": true, "phase": true, "created_at": true, "updated_at": true,
+		"context": true, "progress": true, "resume_hint": true,
+	}
 )
+
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
 
 func malformed(format string, a ...any) Outcome {
 	return Outcome{Class: ClassQuarantined, Token: TokenRecordMalformed, Blocking: true, Reason: fmt.Sprintf(format, a...)}
@@ -112,9 +127,17 @@ func hintState(obj map[string]any) (present, usable, typed bool) {
 }
 
 func validateHistorical(payload any) Outcome {
-	obj, ok := payload.(map[string]any)
+	root, ok := payload.(map[string]any)
 	if !ok {
 		return malformed("root is not a JSON object")
+	}
+	// A JSON null in an optional field is absent, not a wrong type (policy).
+	obj := make(map[string]any, len(root))
+	for k, v := range root {
+		if v == nil && historicalOptionalKeys[k] {
+			continue
+		}
+		obj[k] = v
 	}
 	status, present, typed := optString(obj, "status")
 	switch {
@@ -170,7 +193,7 @@ func validateHarness(payload any) Outcome {
 	if !ok {
 		return malformed("payload is not a JSON object")
 	}
-	for k := range obj {
+	for _, k := range sortedKeys(obj) {
 		if !harnessTopLevelKeys[k] {
 			return malformed("unknown top-level key %q (closed V1 namespace; nest domain data under context)", k)
 		}
@@ -204,7 +227,7 @@ func validateHarness(payload any) Outcome {
 	if !ok {
 		return malformed("progress must be an object")
 	}
-	for k := range prog {
+	for _, k := range sortedKeys(prog) {
 		if !progressKeys[k] {
 			return malformed("unknown progress key %q", k)
 		}

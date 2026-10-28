@@ -60,6 +60,7 @@ Usage:
   gsd routing resolve   Resolve a site's model route (read-only, fail-closed) to one JSON document
   gsd op                List and run registered agent-safe operations
   gsd mcp               Serve projected operations as an MCP stdio (JSON-RPC 2.0) server
+  gsd checkpoint        Guarded checkpoint create/scan (see "gsd checkpoint help")
   gsd bundle            Build or read directly from the gsd-assets.zip content bundle
   gsd eval              Headless evaluation (frozen-state runner + reviewer matrix)
   gsd setup-vscode      Write agent discovery entries to VS Code user settings

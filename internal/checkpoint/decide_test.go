@@ -237,3 +237,34 @@ func TestHarnessClosedNamespace(t *testing.T) {
 		t.Fatalf("closed namespace with open context must pass, got %+v", out)
 	}
 }
+
+// A JSON null in an optional field of a HISTORICAL record is absent, not a wrong type.
+func TestHistoricalNullOptionalFieldIsAbsent(t *testing.T) {
+	term := ClassifyBytes([]byte(`{"schema_version":1,"status":"shipped","resume_hint":null,"context":null,"progress":null,"phase":null}`), OriginHistorical)
+	if term.Class != ClassLegacyNoSchemaVersion || term.Token != TokenLegacyHintlessResolved || term.Blocking {
+		t.Fatalf("terminal + null hint must be reported legacy, got %+v", term)
+	}
+	active := ClassifyBytes([]byte(`{"schema_version":1,"status":"active","resume_hint":null}`), OriginHistorical)
+	if active.Token != TokenActiveHintless || !active.Blocking {
+		t.Fatalf("non-terminal + null hint must block as ACTIVE_HINTLESS, got %+v", active)
+	}
+	for _, doc := range []string{`{"schema_version":1,"status":null,"resume_hint":"h"}`, `{"schema_version":null,"status":"active","resume_hint":"h"}`} {
+		if out := ClassifyBytes([]byte(doc), OriginHistorical); out.Token != TokenRecordMalformed {
+			t.Fatalf("null status/schema_version is malformed: %s -> %+v", doc, out)
+		}
+	}
+	// The harness origin stays strict.
+	if out := ClassifyBytes([]byte(rec(1, "active", nil, `"context":null`)), OriginHarness); !out.Blocking {
+		t.Fatalf("harness origin must not accept null context: %+v", out)
+	}
+}
+
+func TestHarnessUnknownKeyReasonIsDeterministic(t *testing.T) {
+	doc := rec(1, "active", "h", `"zeta":1`, `"alpha":2`)
+	first := ClassifyBytes([]byte(doc), OriginHarness).Reason
+	for i := 0; i < 20; i++ {
+		if got := ClassifyBytes([]byte(doc), OriginHarness).Reason; got != first {
+			t.Fatalf("reason varies between runs: %q vs %q", got, first)
+		}
+	}
+}

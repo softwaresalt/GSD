@@ -55,6 +55,7 @@ const (
 	ViolationMarkerMalformed      = "MARKER_MALFORMED"
 	ViolationProhibitedRaw        = "PROHIBITED_RAW_PRODUCER"
 	ViolationDuplicateEntry       = "DUPLICATE_ENTRY"
+	ViolationDuplicateMarker      = "DUPLICATE_MARKER"
 )
 
 // Violation is one verifier finding.
@@ -248,7 +249,12 @@ func VerifyInventory(inv Inventory, markers []Marker, opts VerifyOptions) []Viol
 		vs = append(vs, Violation{Code: ViolationRawAllowedCount, Detail: fmt.Sprintf("exactly one raw-allowed entry is required, found %d", rawAllowed)})
 	}
 	seen := map[string]map[string]bool{}
+	markerCount := map[[2]string]int{}
 	for _, m := range markers {
+		markerCount[[2]string{m.ID, m.Surface}]++
+		if markerCount[[2]string{m.ID, m.Surface}] == 2 {
+			vs = append(vs, Violation{Code: ViolationDuplicateMarker, ID: m.ID, Surface: m.Surface, Detail: "the same marker appears more than once on one surface"})
+		}
 		e, ok := byID[m.ID]
 		if !ok {
 			vs = append(vs, Violation{Code: ViolationMarkerWithoutEntry, ID: m.ID, Surface: m.Surface})
