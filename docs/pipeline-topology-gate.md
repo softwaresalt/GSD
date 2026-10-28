@@ -204,7 +204,7 @@ passes.
 | `expected_branches` | ordered string list | The ordered expectation list; never `null`. |
 | `token` | string | Present on a block: `IMPLEMENTATION_BRANCH_MALFORMED`, `BRANCH_MISMATCH` or `SHIPMENT_RECORD_UNREADABLE`. |
 
-### Validation rules V1–V11 and the option-like invariant
+### Validation rules V1–V12 and the option-like invariant
 
 | Rule | Rejects |
 |---|---|
@@ -219,6 +219,7 @@ passes.
 | V9 | any `/`-delimited component begins with `.` |
 | V10 | is exactly `@`, or contains `@{` |
 | V11 | any `/`-delimited component ends with `.` |
+| V12 | is the reserved name `HEAD` (git rejects it too; added so a detached `HEAD` can never be an expectation) |
 
 The **option-like invariant** (`IsOptionLike`) is asserted as its own
 property, not derived from git: `git check-ref-format --branch` cannot

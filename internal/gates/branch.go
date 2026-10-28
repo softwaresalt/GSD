@@ -93,6 +93,9 @@ func ValidateBranchShortName(name string) error {
 			return nameErr("V11", "a component ends with '.'")
 		}
 	}
+	if name == "HEAD" { // V12: reserved; git check-ref-format --branch rejects it too
+		return nameErr("V12", "is the reserved name HEAD")
+	}
 	return nil
 }
 

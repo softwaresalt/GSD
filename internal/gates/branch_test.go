@@ -81,6 +81,7 @@ func TestValidateBranchShortNameRules(t *testing.T) {
 		{"foo.lock", "V8"}, {"a/foo.lock", "V8"}, {"a.lock/b", "V8"},
 		{"a/.hidden", "V9"},
 		{"@", "V10"}, {"a@{b", "V10"}, {"@{-1}", "V10"}, {"foo@{1}", "V10"},
+		{"a./b", "V11"}, {"HEAD", "V12"},
 	}
 	for _, c := range cases {
 		err := ValidateBranchShortName(c.name)
@@ -124,7 +125,7 @@ func TestCheckRefFormatSupersetCorpusAndDivergenceSet(t *testing.T) {
 		"feat/x", "a", "a/b/c", "a-b", "a_b", "release/1.0", "foo@bar", "UPPER",
 		"", " ", "a b", "a//b", "/a", "a/", ".a", "a.", "a..b", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b",
 		"a.lock", "x/a.lock", "a.lock/x", "x/.a", "@", "a@{b", "foo@{1}", "main@{0}", "a@{b}", "@{u}", "@{upstream}",
-		"foo@{upstream}", "@{-0}", "@{-1}", "@{-2}", "@{-9}", "a\x01b",
+		"foo@{upstream}", "@{-0}", "@{-1}", "@{-2}", "@{-9}", "a\x01b", "HEAD",
 	}
 	if !gitAvailable() {
 		t.Skip("git binary unavailable: corpus skipped loudly; frozen validator corpus still asserted by TestValidateBranchShortNameRules")
