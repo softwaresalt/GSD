@@ -119,6 +119,64 @@ func TestScanCleanCorpusExitsZero(t *testing.T) {
 	}
 }
 
+func TestScanFailsClosedOnLinkedStoreAndReportsLinkedSubdirectory(t *testing.T) {
+	real := corpusDir(t, map[string]string{"a.json": rec(1, "resolved", "hint")})
+	t.Run("symlinked store root is an error", func(t *testing.T) {
+		ws := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, ".backlogit"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(real, filepath.Join(ws, ".backlogit", "checkpoints")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if _, err := Scan(ws); err == nil {
+			t.Fatal("a symlinked store must fail closed, not scan as empty")
+		}
+	})
+	t.Run("store path that is a file is an error", func(t *testing.T) {
+		ws := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, ".backlogit"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, ".backlogit", "checkpoints"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Scan(ws); err == nil {
+			t.Fatal("a non-directory store must fail closed")
+		}
+	})
+	t.Run("missing store is an empty corpus", func(t *testing.T) {
+		ws := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, ".backlogit"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := Scan(ws)
+		if err != nil || rep.Total != 0 || rep.ExitCode() != 0 {
+			t.Fatalf("only a genuinely missing store is empty: %+v %v", rep, err)
+		}
+	})
+	t.Run("symlinked subdirectory is a blocking record", func(t *testing.T) {
+		ws, _ := corpus(t, map[string]string{"valid.json": rec(1, "resolved", "hint")})
+		link := filepath.Join(ws, ".backlogit", "checkpoints", "archive")
+		if err := os.Symlink(real, link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		rep, err := Scan(ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Blocking.Count != 1 || rep.Blocking.Files[0] != "archive" || rep.ExitCode() != ScanExitBlocking {
+			t.Fatalf("a linked subdirectory must be reported blocking, not skipped: %+v", rep)
+		}
+	})
+}
+
+func corpusDir(t *testing.T, files map[string]string) string {
+	t.Helper()
+	ws, _ := corpus(t, files)
+	return filepath.Join(ws, ".backlogit", "checkpoints")
+}
+
 func TestScanOriginIsNotAParameter(t *testing.T) {
 	spec := ScanSpec()
 	if !spec.MCP || len(spec.Params) != 0 {

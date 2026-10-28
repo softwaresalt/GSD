@@ -3,6 +3,7 @@ package checkpoint
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -103,30 +104,64 @@ func Scan(workspace string) (Report, error) {
 		return rep, fmt.Errorf("checkpoint store unavailable: %w", err)
 	}
 	dir := filepath.Join(root, "checkpoints")
-	if st, serr := os.Stat(dir); serr != nil || !st.IsDir() {
+	// Only a genuinely missing store is an empty corpus. Any other inspection
+	// failure, a non-directory, or a symlink/reparse-point store fails closed.
+	st, serr := os.Lstat(dir)
+	switch {
+	case errors.Is(serr, fs.ErrNotExist):
 		return rep, nil
+	case serr != nil:
+		return rep, fmt.Errorf("checkpoint store could not be inspected: %w", serr)
+	case backlogroot.IsSymlinkOrReparsePoint(dir) || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0:
+		return rep, fmt.Errorf("checkpoint store is a symlink or reparse point and is never followed")
+	case !st.IsDir():
+		return rep, fmt.Errorf("checkpoint store is not a directory")
 	}
-	var rels []string
+	type entry struct {
+		rel    string
+		forced *Outcome
+	}
+	var entries []entry
 	walkErr := filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
 		if werr != nil {
 			return werr
 		}
-		if d.IsDir() || !strings.EqualFold(filepath.Ext(d.Name()), ".json") {
+		if p == dir {
 			return nil
 		}
 		rel, rerr := filepath.Rel(dir, p)
 		if rerr != nil {
 			return rerr
 		}
-		rels = append(rels, filepath.ToSlash(rel))
+		rel = filepath.ToSlash(rel)
+		// A link or reparse point is never followed and never silently skipped: it
+		// is reported as a blocking record so linked history cannot hide.
+		if d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(p) {
+			o := malformed("a symlink or reparse point is never followed; linked records cannot be examined")
+			entries = append(entries, entry{rel: rel, forced: &o})
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() || !strings.EqualFold(filepath.Ext(d.Name()), ".json") {
+			return nil
+		}
+		entries = append(entries, entry{rel: rel})
 		return nil
 	})
 	if walkErr != nil {
 		return rep, fmt.Errorf("checkpoint store could not be enumerated: %w", walkErr)
 	}
-	sort.Strings(rels)
-	for _, rel := range rels {
-		out := classifyFile(filepath.Join(dir, filepath.FromSlash(rel)))
+	sort.Slice(entries, func(i, j int) bool { return entries[i].rel < entries[j].rel })
+	for _, e := range entries {
+		rel := e.rel
+		var out Outcome
+		if e.forced != nil {
+			out = *e.forced
+		} else {
+			out = classifyFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		}
 		rep.Records = append(rep.Records, RecordResult{File: rel, Class: out.Class, Token: out.Token, Blocking: out.Blocking, Reason: out.Reason})
 		switch {
 		case out.Blocking:
