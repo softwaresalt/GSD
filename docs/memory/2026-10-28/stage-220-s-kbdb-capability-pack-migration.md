@@ -43,7 +43,7 @@ deliberation_id: "045-DL"
 * **Tasks**:
   * `213.001-T` (`size: M`, `complexity: medium`, `labels: ["harness-surface:harness-architect"]`) — Registry, JSON schemas, and Go packages (`internal/schemacontracts`, `internal/verifyworkspace`, `internal/deploy`, `internal/testgraph`) with legacy `graphtor-docs` tolerance.
   * `213.002-T` (`size: M`, `complexity: low`, `labels: ["harness-surface:none"]`, depends on `213.001-T`) — Templates, installed mirrors, startup scripts, and `.gsd/` metadata + checksums.
-  * `213.003-T` (`size: M`, `complexity: medium`, `labels: ["harness-surface:none"]`, depends on `213.001-T`) — `.mcp.json` `--read-only` shim (`77052F07`) and `scripts/convert-to-kbdb.ps1` hardening (`AFB84344`, `C8C7198D`, `9D61A77E`) + regression tests.
+  * `213.003-T` (`size: M`, `complexity: medium`, `labels: ["harness-surface:harness-architect"]`, depends on `213.001-T`) — `.mcp.json` `--read-only` shim (`77052F07`) and `scripts/convert-to-kbdb.ps1` hardening (`AFB84344`, `C8C7198D`, `9D61A77E`) + regression tests.
   * `213.004-T` (`size: S`, `complexity: low`, `labels: ["harness-surface:none"]`, depends on `213.002-T`, `213.003-T`) — Active operator-facing documentation and `CHANGELOG.md`.
 * **Shipment**: `220-S` (`labels: ["dag-root"]`, members: `["213-F", "213.001-T", "213.002-T", "213.003-T", "213.004-T"]`).
 * **Step 5.5 Resolver Preflight**: `HARNESS_READY` (`exit_code: 0`, `reason_code: "ALL_SURFACES_PRESENT"`).

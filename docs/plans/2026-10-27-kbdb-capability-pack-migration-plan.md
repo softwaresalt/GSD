@@ -50,7 +50,7 @@ covering stash entries `FCD7A8CB`, `77052F07`, `AFB84344`, `C8C7198D`, and `9D61
    `verify-workspace`, and `gsd install --packs` normalizes legacy `graphtor-docs` to `kbdb` with a
    `LEGACY_PACK_ALIAS` warning.
 3. **Read-Only MCP Shim Posture (`77052F07`)**: `.mcp.json` must invoke `kbdb` via the stdio
-   handshake shim with `--read-only` (`"command": "bun", "args": ["scripts\\graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"]`)
+   handshake shim with `--read-only` (`"command": "bun", "args": ["scripts/graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"]`)
    while retaining `"x-kbdb-managed": true` and `"tools": ["*"]`, and `scripts/convert-to-kbdb.ps1`
    must preserve `--read-only` when converting MCP configs.
 4. **Workspace Conversion Script Hardening (`AFB84344`, `C8C7198D`, `9D61A77E`)**:
@@ -71,7 +71,7 @@ covering stash entries `FCD7A8CB`, `77052F07`, `AFB84344`, `C8C7198D`, and `9D61
 |---|---|---|---|
 | **R1**: Rename `graphtor-docs` -> `kbdb` in `templates/packs/capability-pack-registry.yaml`, `schemas/capability-pack-registry.schema.json`, `schemas/harness-config*`, `schemas/harness-manifest*`, `schemas/workspace-profile*`, and `schemas/tool-telemetry-event*`; update `internal/schemacontracts/`, `internal/verifyworkspace/`, `internal/deploy/`, and `internal/testgraph/` with canonical `kbdb` support and non-blocking legacy `graphtor-docs` / `graphtor_docs` tolerance. | `FCD7A8CB`, `045-DL` | **U1** | `TestSupportedCapabilityPacksMatchRegistry`, `TestLegacyGraphtorDocsPackTolerance`, `TestDeriveTemplateVariablesKBDBAndLegacyFallback`, `TestLoadEnvLocalAndInstallEdgeCases` |
 | **R2**: Rename `templates/instructions/graphtor-docs.instructions.md.tmpl` -> `templates/instructions/kbdb.instructions.md.tmpl` and `.github/instructions/graphtor-docs.instructions.md` -> `.github/instructions/kbdb.instructions.md`; migrate all `graphtor-docs` / `GRAPHTOR_*` / `.graphtor/` references across foundation, instruction, agent, skill, prompt, and startup-script templates + installed mirrors (`start.ps1`, `start.sh`, `AGENTS.md`, `.github/**`) and `.gsd/{config,workspace-profile,harness-manifest}.yaml` (refreshing LF-normalized SHA-256 checksums, `profile_hash`, and `config_hash`). | `FCD7A8CB`, `045-DL` | **U2** | `go test ./internal/verifyworkspace/...`, `gsd verify-workspace --workspace . --gsd-home . --json` |
-| **R3**: Restore `--read-only` MCP posture via `scripts/graphtor-mcp-shim.cjs` in `.mcp.json` (`"args": ["scripts\\graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"]`) and `scripts/convert-to-kbdb.ps1` (`77052F07`); harden `scripts/convert-to-kbdb.ps1` with a shared workspace-root containment + ancestor reparse-point guard (`AFB84344`), dual executable-pair renames including extensionless binaries (`C8C7198D`), and anchored `.gitignore` rule rewrites (`9D61A77E`), verified by automated Go/PowerShell regression tests. | `77052F07`, `AFB84344`, `C8C7198D`, `9D61A77E`, `045-DL` | **U3** | `TestMCPJsonKBDBReadOnlyShimPosture`, `TestConvertToKBDBScriptContainmentAndConversions` |
+| **R3**: Restore `--read-only` MCP posture via `scripts/graphtor-mcp-shim.cjs` in `.mcp.json` (`"args": ["scripts/graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"]`) and `scripts/convert-to-kbdb.ps1` (`77052F07`); harden `scripts/convert-to-kbdb.ps1` with a shared workspace-root containment + ancestor reparse-point guard (`AFB84344`), dual executable-pair renames including extensionless binaries (`C8C7198D`), and anchored `.gitignore` rule rewrites (`9D61A77E`), verified by automated Go/PowerShell regression tests. | `77052F07`, `AFB84344`, `C8C7198D`, `9D61A77E`, `045-DL` | **U3** | `TestMCPJsonKBDBReadOnlyShimPosture`, `TestConvertToKBDBScriptContainmentAndConversions` |
 | **R4**: Update active operator-facing documentation (`docs/capability-packs.md`, `docs/installation.md`, `docs/environment-setup.md`, `docs/getting-started.md`, `docs/product-specs/gsd-framework-specifications.md`, `README.md`, and `CHANGELOG.md`) to `kbdb` without mutating historical records under `docs/{archive,closure,memory,plans,reviews,compound,spikes,decisions,telemetry}/` or `.backlogit/archive/`. | `FCD7A8CB`, `045-DL` | **U4** | `go test ./...`, `gsd verify-workspace --workspace . --gsd-home . --json` |
 
 ## Scope Boundaries and Multi-File Batch Sizing Rationale
@@ -88,7 +88,7 @@ covering stash entries `FCD7A8CB`, `77052F07`, `AFB84344`, `C8C7198D`, and `9D61
   * **U2 (`size: M`, `complexity: low`)**: Renaming `graphtor-docs.instructions.md(.tmpl)` -> `kbdb.instructions.md(.tmpl)` and updating the coupled templates, installed mirrors, startup scripts, and `.gsd/{config,workspace-profile,harness-manifest}.yaml` checksums must land atomically so `TestVerifyWorkspaceOnRepository` (`gsd verify-workspace`) sees zero missing templates, zero unresolved placeholders, and zero checksum drift.
   * **U3 (`size: M`, `complexity: medium`)**: Updating `.mcp.json`, `scripts/graphtor-mcp-shim.cjs`, and `scripts/convert-to-kbdb.ps1` together with `internal/verifyworkspace/kbdb_conversion_test.go` isolates all 4 PR #21 deferred scope expansions (`77052F07`, `AFB84344`, `C8C7198D`, `9D61A77E`) into one focused script/config + test unit.
   * **U4 (`size: S`, `complexity: low`)**: Updating the 7 active documentation and changelog files is a mechanical prose synchronization unit with zero code or manifest impact.
-  * Note on P-004 route labels: U1 declares `harness-surface:harness-architect` (production Go changes with a non-empty expected-RED test roster). U2, U3, and U4 declare `harness-surface:none` and take the standard code route with `harness-ready` and an empty expected-RED roster per P-004 item 4 (none of U2–U4 modifies production `.go` files, and U4 includes root `README.md` / `CHANGELOG.md` outside `docs/`).
+  * Note on P-004 route labels: U1 and U3 declare `harness-surface:harness-architect` (U1 modifies production Go packages; U3 modifies executable conversion logic and security-sensitive containment checks in `scripts/convert-to-kbdb.ps1` and `.mcp.json`, so both execute with a non-empty expected-RED test roster via `harness-architect`). U2 and U4 declare `harness-surface:none` and take the standard code route with `harness-ready` and an empty expected-RED roster per P-004 item 4 (neither U2 nor U4 modifies production code/scripts, and U4 includes root `README.md` / `CHANGELOG.md` outside `docs/`).
 
 ## Implementation Units
 
@@ -256,14 +256,14 @@ covering stash entries `FCD7A8CB`, `77052F07`, `AFB84344`, `C8C7198D`, and `9D61
 ### Unit U3: Restore `.mcp.json` `--read-only` Shim Posture (`77052F07`) and Harden `scripts/convert-to-kbdb.ps1` (`AFB84344`, `C8C7198D`, `9D61A77E`) with Automated Regression Tests
 
 * **Size / Complexity**: `M` / `medium`
-* **Declared Surface**: `harness-surface:none` (touches `.mcp.json`, `scripts/graphtor-mcp-shim.cjs`, `scripts/convert-to-kbdb.ps1`, and test file `internal/verifyworkspace/kbdb_conversion_test.go` only; zero production `.go` files modified)
+* **Declared Surface**: `harness-surface:harness-architect` (modifies executable conversion logic and security-sensitive containment checks in `scripts/convert-to-kbdb.ps1` and `.mcp.json`, verified via RED-to-GREEN tests in `internal/verifyworkspace/kbdb_conversion_test.go`)
 * **Depends On**: U1
 * **Owned Files**:
   * `.mcp.json`
   * `scripts/graphtor-mcp-shim.cjs`
   * `scripts/convert-to-kbdb.ps1`
   * `internal/verifyworkspace/kbdb_conversion_test.go`
-* **Execution Posture**: test-first (use `engram --workspace "C:\Source\GitHub\GSD" search` first; write `internal/verifyworkspace/kbdb_conversion_test.go` testing all 4 defect classes before/alongside the script and `.mcp.json` fixes)
+* **Execution Posture**: test-first (P-002 / P-004 `harness-architect` RED-to-GREEN roster; use `engram --workspace "C:\Source\GitHub\GSD" search` first; scaffold failing RED tests in `internal/verifyworkspace/kbdb_conversion_test.go` before applying the script and `.mcp.json` fixes)
 * **Changes**:
   1. **`.mcp.json` and `scripts/graphtor-mcp-shim.cjs` (`77052F07`)**:
      * In `.mcp.json`: set the `"kbdb"` server entry to:
@@ -271,7 +271,7 @@ covering stash entries `FCD7A8CB`, `77052F07`, `AFB84344`, `C8C7198D`, and `9D61
        "kbdb": {
          "type": "stdio",
          "command": "bun",
-         "args": ["scripts\\graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"],
+         "args": ["scripts/graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"],
          "x-kbdb-managed": true,
          "tools": ["*"]
        }
@@ -305,9 +305,9 @@ covering stash entries `FCD7A8CB`, `77052F07`, `AFB84344`, `C8C7198D`, and `9D61
      * **`77052F07` (MCP Config Conversion Preserving `--read-only` and `./kbdb` Root Command)**:
        * In Step 4 MCP config conversion:
          * Protect `graphtor-mcp-shim.cjs` from accidental rename while replacing `graphtor-docs(\.exe)?` -> `kbdb$1` (including `"./graphtor-docs"` -> `"./kbdb"` and `".\\graphtor-docs"` -> `".\\kbdb"`).
-         * Ensure that if an MCP server `"kbdb"` entry invokes `"serve"` without `"--read-only"` (e.g., `"args": ["serve"]` or `"args": ["scripts\\graphtor-mcp-shim.cjs", "kbdb", "serve"]`), `"--read-only"` is appended immediately after `"serve"`.
+         * Ensure that if an MCP server `"kbdb"` entry invokes `"serve"` without `"--read-only"` (e.g., `"args": ["serve"]` or `"args": ["scripts/graphtor-mcp-shim.cjs", "kbdb", "serve"]`), `"--read-only"` is appended immediately after `"serve"`, and any backslash `"scripts\\graphtor-mcp-shim.cjs"` arg is normalized to portable forward-slash `"scripts/graphtor-mcp-shim.cjs"`.
   3. **`internal/verifyworkspace/kbdb_conversion_test.go`**:
-     * Add `TestMCPJsonKBDBReadOnlyShimPosture(t *testing.T)`: parses `.mcp.json` at the repo root and asserts `mcpServers.kbdb` has `command == "bun"`, `args == ["scripts\\graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"]`, `x-kbdb-managed == true`, and `tools == ["*"]`.
+     * Add `TestMCPJsonKBDBReadOnlyShimPosture(t *testing.T)`: parses `.mcp.json` at the repo root and asserts `mcpServers.kbdb` has `command == "bun"`, `args == ["scripts/graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"]`, `x-kbdb-managed == true`, and `tools == ["*"]`.
      * Add `TestConvertToKBDBScriptContainmentAndConversions(t *testing.T)`: invokes `powershell` / `pwsh` on `scripts/convert-to-kbdb.ps1` against isolated temp workspaces to verify:
        1. `9D61A77E`: `.gitignore` with `/.graphtor/`, `.graphtor/`, `/.graphtor`, `.graphtor`, and `.graphtor-keep` rewrites the first four to `/.kbdb/`, `.kbdb/`, `/.kbdb`, `.kbdb` and leaves `.graphtor-keep` untouched.
        2. `C8C7198D`: standalone root `graphtor-docs` (no `.exe`) and `target/release/graphtor-docs` and `.graphtor/bin/graphtor-docs` are renamed to `kbdb`, alongside `.exe` variants.
@@ -376,7 +376,7 @@ Requires plan hardening: yes
 
 * **INV-KBDB-1 (Canonical External Pack Set)**: `templates/packs/capability-pack-registry.yaml` and `verifyworkspace.SupportedCapabilityPacks` contain **only** `agent-engram`, `backlogit`, and `kbdb`.
 * **INV-KBDB-2 (Non-Blocking Legacy `graphtor-docs` Tolerance)**: Any existing target workspace `.gsd/config.yaml`, `.gsd/harness-manifest.yaml`, or `.gsd/workspace-profile.yaml` listing `"graphtor-docs"` (or `graphtor_docs:`) produces a non-blocking `legacy-{config,manifest,profile}-capability-pack` warning and `normalize-legacy-{config,manifest,profile}-capability-packs` migration proposal (`ReportHasFailures == false`), and `gsd install --packs` normalizes `"graphtor-docs"` to `"kbdb"` with a `LEGACY_PACK_ALIAS` warning rather than failing with `ExitScaffold`.
-* **INV-KBDB-3 (Read-Only MCP Shim Posture)**: `.mcp.json` invokes `kbdb` through `bun scripts\graphtor-mcp-shim.cjs kbdb serve --read-only` with `"x-kbdb-managed": true` and `"tools": ["*"]`, while `start.ps1` and `start.sh` run `kbdb sync` before launching the AI CLI tool so the read-only MCP server always serves a fresh index.
+* **INV-KBDB-3 (Read-Only MCP Shim Posture)**: `.mcp.json` invokes `kbdb` through `bun scripts/graphtor-mcp-shim.cjs kbdb serve --read-only` with `"x-kbdb-managed": true` and `"tools": ["*"]`, while `start.ps1` and `start.sh` run `kbdb sync` before launching the AI CLI tool so the read-only MCP server always serves a fresh index.
 * **INV-KBDB-4 (Workspace Root Containment & Ancestor Reparse-Point Rejection)**: `scripts/convert-to-kbdb.ps1` validates every target path and every ancestor segment from `$workspaceRoot` to the target via `Assert-WorkspaceContainedPath`, refusing to read, write, copy, move, delete, or rename through any symlink or junction (`ReparsePoint`) or outside `$workspaceRoot`.
 * **INV-KBDB-5 (Historical Provenance Immutability)**: Zero files under `docs/archive/`, `docs/closure/`, `docs/memory/`, `docs/plans/` (prior plans), `docs/reviews/` (prior reviews), `docs/compound/`, `docs/spikes/`, `docs/decisions/` (prior deliberations), `docs/telemetry/`, `.backlogit/archive/`, or `tests/fixtures/` are modified.
 * **INV-KBDB-6 (Zero Unresolved Placeholders & Exact Manifest Checksums)**: Every rendered artifact in `.gsd/harness-manifest.yaml` (`88` rendered, `12` skipped, `100` total) resolves with zero `{{...}}` placeholders and matches its LF-normalized SHA-256 checksum (`0` `user-modified` entries).

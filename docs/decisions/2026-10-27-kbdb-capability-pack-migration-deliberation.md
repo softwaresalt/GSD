@@ -34,7 +34,7 @@ configuration (`.mcp.json`):
 2. **`77052F07` (`high`, `task`, `DEFERRED SCOPE EXPANSION`)**: `.mcp.json` (and
    `scripts/convert-to-kbdb.ps1`) `kbdb` rename dropped the explicit `--read-only` MCP restriction.
    `.mcp.json` must preserve `--read-only` while retaining `tools: ["*"]`, `"x-kbdb-managed": true`,
-   and the MCP stdio handshake shim (`bun scripts\graphtor-mcp-shim.cjs kbdb serve --read-only`).
+   and the MCP stdio handshake shim (`bun scripts/graphtor-mcp-shim.cjs kbdb serve --read-only`).
 3. **`AFB84344` (`medium`, `bug`, `DEFERRED SCOPE EXPANSION`)**: `scripts/convert-to-kbdb.ps1`
    validates only leaf files for reparse points, allowing writes or renames outside the workspace
    via directory symlink/junction ancestors (`.vscode`, `.kbdb/config`, `target/release`,
@@ -129,7 +129,7 @@ configuration (`.mcp.json`):
 | Option | Description | Pros | Cons |
 |---|---|---|---|
 | **Option A: Hard Cutover Without Legacy `graphtor-docs` Alias Tolerance** | Replace `graphtor-docs` with `kbdb` everywhere and treat any existing `.gsd/config.yaml`, `harness-manifest.yaml`, or `workspace-profile.yaml` containing `graphtor-docs` or `graphtor_docs` as a strict schema blocker. | Slightly less compatibility code in `internal/schemacontracts/`. | Breaks existing target workspaces on upgrade before `tune-harness` or `convert-to-kbdb.ps1` runs; violates non-destructive tuning rules. |
-| **Option B: Canonical `kbdb` Cutover + Non-Blocking Legacy `graphtor-docs` Tolerance + Read-Only MCP Shim + `convert-to-kbdb.ps1` Hardening (Chosen)** | (1) Make `kbdb` the canonical external capability pack in `capability-pack-registry.yaml`, schemas, Go packages, templates, installed mirrors, startup scripts, and `.gsd/` metadata; (2) Tolerate legacy `graphtor-docs` pack entries in `schemacontracts`, `verifyworkspace`, and `deploy` as non-blocking legacy warnings/aliases and retain `graphtor_docs` schema/variable fallback; (3) Restore `bun scripts\graphtor-mcp-shim.cjs kbdb serve --read-only` in `.mcp.json` and `convert-to-kbdb.ps1`; (4) Harden `convert-to-kbdb.ps1` with a shared containment + ancestor reparse-point guard, dual executable-pair renames, and anchored `.gitignore` rewrites. | Satisfies all 5 stash entries (`FCD7A8CB`, `77052F07`, `AFB84344`, `C8C7198D`, `9D61A77E`); preserves backward compatibility for existing target workspaces; keeps `go test ./...` and `gsd verify-workspace` green at every commit. | Requires coordinated updates across schemas, Go packages, templates, mirrors, and PowerShell conversion script. |
+| **Option B: Canonical `kbdb` Cutover + Non-Blocking Legacy `graphtor-docs` Tolerance + Read-Only MCP Shim + `convert-to-kbdb.ps1` Hardening (Chosen)** | (1) Make `kbdb` the canonical external capability pack in `capability-pack-registry.yaml`, schemas, Go packages, templates, installed mirrors, startup scripts, and `.gsd/` metadata; (2) Tolerate legacy `graphtor-docs` pack entries in `schemacontracts`, `verifyworkspace`, and `deploy` as non-blocking legacy warnings/aliases and retain `graphtor_docs` schema/variable fallback; (3) Restore `bun scripts/graphtor-mcp-shim.cjs kbdb serve --read-only` in `.mcp.json` and `convert-to-kbdb.ps1`; (4) Harden `convert-to-kbdb.ps1` with a shared containment + ancestor reparse-point guard, dual executable-pair renames, and anchored `.gitignore` rewrites. | Satisfies all 5 stash entries (`FCD7A8CB`, `77052F07`, `AFB84344`, `C8C7198D`, `9D61A77E`); preserves backward compatibility for existing target workspaces; keeps `go test ./...` and `gsd verify-workspace` green at every commit. | Requires coordinated updates across schemas, Go packages, templates, mirrors, and PowerShell conversion script. |
 | **Option C: Keep `graphtor-docs` Canonical and Only Add `kbdb` as a CLI Alias** | Leave templates, schemas, and registry named `graphtor-docs` and only accept `kbdb` as an alias in `gsd install`. | Smaller diff. | Directly contradicts operator directive `FCD7A8CB` ("all references to graphtor and graphtor-docs, including the executable and MCP server should now be changed to reference kbdb"). |
 
 ## Chosen Direction & Architectural Contract
@@ -209,7 +209,7 @@ Adopt **Option B**:
 
 * **`.mcp.json` & `scripts/graphtor-mcp-shim.cjs` (`77052F07`)**:
   * Configure `.mcp.json` `"kbdb"` entry with `"command": "bun"`,
-    `"args": ["scripts\\graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"]`,
+    `"args": ["scripts/graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"]`,
     `"x-kbdb-managed": true`, and `"tools": ["*"]`.
   * Update `scripts/graphtor-mcp-shim.cjs` comments and error diagnostics to reference `kbdb`
     (`kbdb / graphtor-docs`) while preserving the `scripts/graphtor-mcp-shim.cjs` path.
@@ -231,7 +231,7 @@ Adopt **Option B**:
     anchoring.
   * **`77052F07` (MCP `--read-only` Preservation in Conversion Script)**: Ensure MCP config
     conversion preserves/restores `"--read-only"` when rewriting `graphtor-docs` / `kbdb` `serve`
-    args and retains `scripts\\graphtor-mcp-shim.cjs`, `"x-kbdb-managed": true`, and
+    args and retains `scripts/graphtor-mcp-shim.cjs`, `"x-kbdb-managed": true`, and
     `"tools": ["*"]`.
 
 ### 4. Historical Provenance Boundary
