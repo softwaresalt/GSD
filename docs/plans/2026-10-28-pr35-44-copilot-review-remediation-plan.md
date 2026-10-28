@@ -4,7 +4,7 @@ description: "Remediate all unresolved Copilot inline review threads and previou
 doc_type: plan
 date: 2026-10-28
 plan_id: "pr35-44-copilot-review-remediation"
-revision: 1
+revision: 2
 status: "reviewed"
 feature_id: "215-F"
 shipment_id: "222-S"
@@ -12,6 +12,8 @@ review_manifest: "docs/reviews/2026-10-28-pr35-44-copilot-review-remediation-pla
 source_history:
   - "created revision 1 from post-merge audit of PRs #35..#44 and internal/gates/copilot_review.go root-cause analysis"
   - "review attempt 1: PASS (plan revision 1) -> docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-01.md"
+  - "revised to revision 2 addressing PR #45 Copilot review 5688201548 (threads PRRT_kwDOVWDC_s6xRzZO, PRRT_kwDOVWDC_s6xRzZq, PRRT_kwDOVWDC_s6xRzaX, PRRT_kwDOVWDC_s6xRzbE, PRRT_kwDOVWDC_s6xRzbn)"
+  - "review attempt 2: PASS (plan revision 2) -> docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-02.md"
 ---
 
 # Implementation Plan: PR #35–#44 Copilot Review Remediation and Gate Hardening (`222-S` / `215-F`)
@@ -65,10 +67,10 @@ An end-to-end audit of PRs **#35 through #44** (`221-S`, `185-S`, `186-S`, `178-
 | R9. `AppendForceAudit` resolves `.gsd/gates/pipeline-topology-force.jsonl` via `ops.ResolveContainedPath(workspace, ForceAuditRelPath)` before `os.MkdirAll` / `os.OpenFile` and fails closed on containment error | PR #41 Thread `PRRT_kwDOVWDC_s6xN_NL` (`internal/gates/force_audit.go:24`) | Unit 3 (`215.003-T`) |
 | R10. `currentGitBranch` (`internal/cli/cli.go`) and `EnsureBranch` (`internal/gitops/ensure.go`) use `git branch --show-current` (with `git symbolic-ref -q HEAD` fallback in `cli.go` to return `"HEAD"` only when detached) and strip only trailing `\r\n` (`strings.TrimRight(..., "\r\n")`) | PR #41 Review `5686144839` Body Findings 1 & 2 (`internal/cli/cli.go:864`, `internal/gitops/ensure.go:95-96`) | Unit 3 (`215.003-T`) |
 | R11. `checkpoint.Scan` enumerates both `<backlog>/checkpoints` and `<backlog>/archive/checkpoints` (when present; failing closed if `<backlog>/archive/checkpoints` is a symlink/reparse point or non-directory), using unambiguous relative paths (`archive/checkpoints/<rel>`) | PR #43 Thread `PRRT_kwDOVWDC_s6xP74M` (`internal/checkpoint/scan.go:105`) | Unit 3 (`215.003-T`) |
-| R12. `gsd gate copilot-review` closes all 5 enforcement holes (`headRefOid` + `reviewRequests` check, `auto` engagement detection, all unresolved Copilot inline threads blocking, HTML `<details>` + `### Suppressed comments` body parsing with `Copilot-Review-Body-Disposition: <review databaseId>` verification from `OWNER`/`MEMBER`/`COLLABORATOR`, and `--max-wait` polling in `runGateCopilotReview`) | PR #35–#44 root-cause analysis (`internal/gates/copilot_review.go`, `internal/cli/cli.go`) | Unit 4 (`215.004-T`) |
+| R12. `gsd gate copilot-review` closes all 5 enforcement holes (`headRefOid` + `reviewRequests` check with GraphQL cursor pagination to exhaustion and REST PR/issue-comment parity with no missing-HEAD exemption, `auto` engagement detection, all unresolved Copilot inline threads blocking, HTML `<details>` + `### Suppressed comments` body parsing with `Copilot-Review-Body-Disposition: <review databaseId>` verification from `OWNER`/`MEMBER`/`COLLABORATOR`, and `--max-wait` polling in `runGateCopilotReview`) | PR #35–#44 root-cause analysis & PR #45 Threads `PRRT_kwDOVWDC_s6xRzZO`, `PRRT_kwDOVWDC_s6xRzZq` (`internal/gates/copilot_review.go`, `internal/cli/cli.go`) | Unit 4 (`215.004-T`) |
 | R13. `impl-plan` and `plan-review` templates + installed mirrors require integer `revision` in plan YAML frontmatter (`revision: 1` at initial creation, incremented on substantive plan edits before re-review), without adding `ReviewVerdictMarkers` to `impl-plan` | PR #39 Review `5685412601` Body Finding 3 | Unit 5 (`215.005-T`) |
-| R14. `_stage` and `_ship` agent templates + installed mirrors reconcile `backlogit checkpoint list` against `gsd checkpoint scan --json`'s `legacy` (`CHECKPOINT_LEGACY_HINTLESS_RESOLVED`) bucket before Step 2's missing-field check; refresh `.gsd/harness-manifest.yaml` checksums for all 4 installed files | PR #43 Review `5687267699` Body Finding 1 | Unit 5 (`215.005-T`) |
-| R15. Update closure artifacts, reconcile report, memory files, and stash notes for PRs #36, #40, #42, #44, and reply/resolve/disposition all open PR #35–#44 threads and body findings on GitHub | PR #36, #40, #42, #44 findings | Unit 6 (`215.006-T`) |
+| R14. `_stage` and `_ship` agent templates + installed mirrors reconcile `backlogit checkpoint list` against `gsd checkpoint scan --json`'s `legacy` (`CHECKPOINT_LEGACY_HINTLESS_RESOLVED`) bucket before Step 2's missing-field check, exempting all historically permitted omissions (`schema_version`, `resume_hint`, `agent`, `session_id`, `phase`); refresh `.gsd/harness-manifest.yaml` checksums for all 4 installed files | PR #43 Review `5687267699` Body Finding 1 & PR #45 Thread `PRRT_kwDOVWDC_s6xRzaX` | Unit 5 (`215.005-T`) |
+| R15. Stage edits stash entries `AD3ED956` and `D5BEB6E2` before Ship handoff (per P-010); Unit 6 updates closure artifacts, reconcile report, and memory files for PRs #36, #40, #42, #44, verifies the Stage-authored stash state, and replies/resolves/dispositions all open PR #35–#44 threads and body findings on GitHub | PR #36, #40, #42, #44 findings & PR #45 Thread `PRRT_kwDOVWDC_s6xRzbE` | Stage (stash edits) + Unit 6 (`215.006-T`) |
 
 ## Implementation Units
 
@@ -159,14 +161,17 @@ An end-to-end audit of PRs **#35 through #44** (`221-S`, `185-S`, `186-S`, `178-
   * `internal/cli/cli.go`
   * `internal/cli/cli_test.go`
 * **Changes Required**:
-  1. **GraphQL Query & Parser (`BuildGraphQLReviewThreadsQuery`, `ParseGraphQLReviewThreadsResponse`)**:
-     - Fetch `headRefOid`, `reviewRequests(first: 100) { nodes { requestedReviewer { __typename ... on Bot { login } ... on User { login } } } }`, `reviews(last: 50) { nodes { id databaseId state body submittedAt commit { oid } author { login } } }`, and `comments(last: 100) { nodes { databaseId body authorAssociation author { login } } }` alongside `reviewThreads(last: 100)`.
+  1. **GraphQL Query, Cursor Pagination to Exhaustion & Parser (`BuildGraphQLReviewThreadsQuery`, `ParseGraphQLReviewThreadsResponse`, `RunGhGraphQLReviewCheck`)**:
+     - Fetch `headRefOid`, `reviewRequests(first: 100) { pageInfo { hasNextPage endCursor } nodes { requestedReviewer { __typename ... on Bot { login } ... on User { login } } } }`, `reviews(first: 100, after: $reviewsCursor) { pageInfo { hasNextPage endCursor } nodes { id databaseId state body submittedAt commit { oid } author { login } } }`, `reviewThreads(first: 100, after: $threadsCursor) { pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated path line comments(first: 100) { pageInfo { hasNextPage endCursor } nodes { id body path line author { login } } } } }`, and PR issue `comments(first: 100, after: $commentsCursor) { pageInfo { hasNextPage endCursor } nodes { databaseId body authorAssociation author { login } } }`.
+     - In `RunGhGraphQLReviewCheck`, paginate `reviews`, `reviewThreads` (including per-thread `comments` when `comments.pageInfo.hasNextPage` is true), `reviewRequests` (if `hasNextPage` is true), and PR issue `comments` to exhaustion using `pageInfo { hasNextPage endCursor }`. If any page fetch fails, returns invalid JSON, or cannot complete pagination (e.g., `hasNextPage: true` with an empty `endCursor`), fail closed immediately (`ReviewState = "ERROR"`, `Passed = false`).
      - Propagate `database_id` (preferring numeric `databaseId` when present for `id` or storing both `id` and `database_id`), `commit_oid` (`commit.oid`), `head_ref_oid`, `copilot_requested` (true if any `reviewRequests` node has a Copilot login matching `isCopilotAuthor`), and `issue_comments` (`database_id`, `author`, `author_association`, `body`).
-  2. **Current-HEAD (`headRefOid`), `reviewRequests`, and `auto` Engagement (`EvaluateReviewPayload` / `EvaluateReviewPayloadWithMeta`)**:
-     - Track `HeadRefOID`, `CopilotReviewPending` (true when Copilot is in `reviewRequests`), and `CurrentHeadReviewed` (true when at least one completed Copilot review with state `COMMENTED`, `CHANGES_REQUESTED`, or `APPROVED` has `commit_oid == headRefOid`, or when `headRefOid == ""` in legacy REST payloads without head SHA).
+  2. **Current-HEAD (`headRefOid`), `reviewRequests`, `auto` Engagement, and REST Fallback Parity (`EvaluateReviewPayload`, `RunGhReviewCheck`)**:
+     - Require freshness and engagement metadata on ALL live check paths (both GraphQL and REST fallback): in `RunGhReviewCheck`'s REST fallback, also fetch the PR resource (`repos/{owner}/{repo}/pulls/{pr}` for `head.sha` and `requested_reviewers`, paginated if needed) and PR issue comments (`repos/{owner}/{repo}/issues/{pr}/comments?per_page=100`, paginated to exhaustion).
+     - Remove the missing-HEAD (`headRefOid == ""`) exemption: if `headRefOid == ""` (or PR head/engagement metadata is missing or unreadable on any check path), fail closed (`Passed: false`, `ReviewState: "VERIFY_FAILED"` / `"ERROR"`). Update existing `gates_test.go` unit tests to supply `headRefOid` and `commit_oid` (plus dedicated tests asserting fail-closed rejection when `headRefOid` is missing).
+     - Track `HeadRefOID`, `CopilotReviewPending` (true when Copilot is in `reviewRequests`), and `CurrentHeadReviewed` (true when `headRefOid != ""` and at least one completed Copilot review with state `COMMENTED`, `CHANGES_REQUESTED`, or `APPROVED` has `commit_oid == headRefOid`).
      - Determine engagement: Copilot is engaged when `requireCopilotReview` is true (`--enforcement required`), OR `copilotPresent` (`len(copilotReviews) > 0`), OR `copilotRequested` (`reviewRequests` contains Copilot).
-     - When `enforcement == "auto"` (`!requireCopilotReview`) and Copilot is NOT engaged (`!copilotPresent && !copilotRequested`), return `ReviewState: "NOT_APPLICABLE"`, `Passed: true`.
-     - When Copilot IS engaged: if `copilotRequested` is true OR (`headRefOid != ""` and `!currentHeadReviewed`) OR `!copilotPresent`, fail closed (`Passed: false`, `ReviewState: "WAITING_FOR_REVIEW"`).
+     - When `enforcement == "auto"` (`!requireCopilotReview`) and Copilot is NOT engaged (`!copilotPresent && !copilotRequested` and `headRefOid != ""`), return `ReviewState: "NOT_APPLICABLE"`, `Passed: true`.
+     - When Copilot IS engaged: if `copilotRequested` is true OR `!currentHeadReviewed` OR `!copilotPresent`, fail closed (`Passed: false`, `ReviewState: "WAITING_FOR_REVIEW"`).
   3. **All Unresolved Copilot Inline Threads Block (`ClassifyFinding`)**:
      - For `source == "inline_thread"` (or default inline thread), set `isBlocking = !isResolved` (every unresolved Copilot inline review thread blocks merge under P-018, regardless of inferred severity keyword such as `minor`, `optional`, or `formatting`).
   4. **HTML `<details>` `previously missed` & `### Suppressed comments` Parsing + `Copilot-Review-Body-Disposition` Verification (`ParseStructuredBodyFindings` & `EvaluateReviewPayload`)**:
@@ -180,7 +185,7 @@ An end-to-end audit of PRs **#35 through #44** (`221-S`, `185-S`, `186-S`, `178-
      - Parse `--max-wait <seconds>` as an integer `maxWaitSec >= 0` (returning exit code 2 on invalid non-integer or negative values).
      - When `maxWaitSec > 0` and the initial check returns `ReviewState == "WAITING_FOR_REVIEW"` (`!res.Passed`), poll at a bounded interval (injectable sleep/clock seam for fast deterministic unit tests, default `15 * time.Second` capped to remaining deadline) until `res.ReviewState != "WAITING_FOR_REVIEW"` or the deadline expires. If the deadline expires while still `WAITING_FOR_REVIEW`, set `res.ReviewState = "REVIEW_TIMEOUT"`, `res.Passed = false`, and update `res.Summary`.
 * **Verification**:
-  * Unit tests in `internal/gates/gates_test.go` and `internal/cli/cli_test.go` covering all 5 holes: pending `reviewRequests` blocking, stale review on old commit (`commit.oid != headRefOid`) blocking, `auto` mode blocking when Copilot has reviewed or is requested and passing (`NOT_APPLICABLE`) when absent, unresolved low-severity inline thread blocking, HTML `<details>` `previously missed` and `### Suppressed comments` extraction + `Copilot-Review-Body-Disposition: <databaseId>` dispositioning (including untrusted `NONE`/`CONTRIBUTOR` rejection), and `--max-wait` polling timeout/completion.
+  * Unit tests in `internal/gates/gates_test.go` and `internal/cli/cli_test.go` covering all 5 holes plus multi-page pagination and REST fallback freshness: pending `reviewRequests` blocking, stale review on old commit (`commit.oid != headRefOid`) blocking, missing `headRefOid` failing closed (`VERIFY_FAILED` / `ERROR`) on both GraphQL and REST paths, cursor pagination across multiple pages with blockers and `Copilot-Review-Body-Disposition` markers on page 2+ (and fail-closed error when a subsequent page fetch fails), `auto` mode blocking when Copilot has reviewed or is requested and passing (`NOT_APPLICABLE`) when absent, unresolved low-severity inline thread blocking, HTML `<details>` `previously missed` and `### Suppressed comments` extraction + `Copilot-Review-Body-Disposition: <databaseId>` dispositioning (including untrusted `NONE`/`CONTRIBUTOR` rejection), and `--max-wait` polling timeout/completion.
 
 ### Unit 5 (`215.005-T`): Atomic Template, Mirror & Manifest Update for `impl-plan`, `plan-review`, `_stage`, and `_ship` (PR #39 Body Finding 3 + PR #43 Body Finding 1)
 
@@ -203,14 +208,14 @@ An end-to-end audit of PRs **#35 through #44** (`221-S`, `185-S`, `186-S`, `178-
      - **CRITICAL INVARIANT**: Do NOT introduce any of the three `ReviewVerdictMarkers` (`"decision: PASS"`, `"## Plan Review"`, `"review_manifest"`) into `templates/skills/impl-plan/SKILL.md.tmpl` or `.github/skills/impl-plan/SKILL.md`, so `TestDiscoverReviewVerdictConsumers_RepositoryHasExactlyFourSurfaces` (`internal/ops/reviewconsumers_test.go`) continues to find exactly the 4 review-verdict consumer surfaces!
   2. **`templates/skills/plan-review/SKILL.md.tmpl` & `.github/skills/plan-review/SKILL.md` (PR #39 Review `5685412601` Body Finding 3)**:
      - In `### Step 1: Load and Parse Plan` and `### Step 5: Record the Review`, require verifying that the plan frontmatter carries a positive integer `revision` before recording a review, and require incrementing the plan's frontmatter `revision` integer whenever the plan is edited between review attempts so `RecordReviewResult` and `EvaluateHarvestAdmission` bind each review attempt to the exact integer `revision` reviewed.
-  3. **`templates/agents/_stage.agent.md.tmpl`, `.github/agents/_stage.agent.md`, `templates/agents/_ship.agent.md.tmpl`, `.github/agents/_ship.agent.md` (PR #43 Review `5687267699` Body Finding 1)**:
-     - In Crash-Resumption / Startup Recovery Protocol Step 2 (`**Fail closed on validation/quarantine anomalies FIRST**`), specify that before checking enumerated `backlogit checkpoint list` summaries for missing required fields, the agent reconciles the list by filename against Step 1a's `gsd checkpoint scan --json` output: records listed in the scanner's `legacy.files` bucket (`class == "LEGACY_NO_SCHEMA_VERSION"` / `CHECKPOINT_LEGACY_HINTLESS_RESOLVED`, which are terminal historical records explicitly exempted as report-only by Step 1a) are excluded from the missing-`schema_version`/missing-`resume_hint` halt in Step 2, while any record in `blocking.files`, any record with `needs_quarantine: true` or a quarantine flag, or any record not exempted by `legacy.files` that has a validation anomaly still FAILS CLOSED to operator handoff immediately.
+  3. **`templates/agents/_stage.agent.md.tmpl`, `.github/agents/_stage.agent.md`, `templates/agents/_ship.agent.md.tmpl`, `.github/agents/_ship.agent.md` (PR #43 Review `5687267699` Body Finding 1 & PR #45 Thread `PRRT_kwDOVWDC_s6xRzaX`)**:
+     - In Crash-Resumption / Startup Recovery Protocol Step 2 (`**Fail closed on validation/quarantine anomalies FIRST**`), specify that before checking enumerated `backlogit checkpoint list` summaries for missing required fields, the agent reconciles the list by filename against Step 1a's `gsd checkpoint scan --json` output: records listed in the scanner's `legacy.files` bucket (`class == "LEGACY_NO_SCHEMA_VERSION"` / `CHECKPOINT_LEGACY_HINTLESS_RESOLVED`, which are terminal historical records explicitly classified as report-only by `internal/checkpoint/decide.go:163-184`) are exempted from ALL historically permitted omission checks (`schema_version`, `resume_hint`, `agent`, `session_id`, and `phase` — including a minimal terminal record `{"status":"resolved"}`), while any record in `blocking.files`, any record with `needs_quarantine: true` or a quarantine flag, or any record not exempted by `legacy.files` that has a validation or missing-field anomaly still FAILS CLOSED to operator handoff immediately. Include a regression test case covering a minimal `{"status":"resolved"}` legacy record alongside the Step 2 reconciliation contract.
   4. **`.gsd/harness-manifest.yaml`**:
      - Refresh the SHA-256 checksums (computed over LF-normalized staged git index blobs `git cat-file -p :<path>`) for `.github/skills/impl-plan/SKILL.md`, `.github/skills/plan-review/SKILL.md`, `.github/agents/_stage.agent.md`, and `.github/agents/_ship.agent.md` in the same atomic commit.
 * **Verification**:
   * `go test ./internal/ops/... ./internal/checkpoint/... ./internal/verifyworkspace/... ./internal/gitops/...` and `gsd verify-workspace --workspace . --json` exit 0 with zero checksum drift and zero unresolved placeholders.
 
-### Unit 6 (`215.006-T`): Closure Artifact, Memory, and Stash Corrections for PRs #36, #40, #42, #44 + GitHub Thread/Body Disposition Verification
+### Unit 6 (`215.006-T`): Closure Artifact, Memory, and Reconcile Corrections for PRs #36, #40, #42, #44 + GitHub Thread/Body Disposition Verification
 
 * **Harness Surface**: `harness-surface:none`
 * **Size / Complexity**: `M` / `low`
@@ -218,17 +223,16 @@ An end-to-end audit of PRs **#35 through #44** (`221-S`, `185-S`, `186-S`, `178-
 * **Files Affected**:
   * `docs/closure/221-S-214-F-post-merge-closure.md`
   * `.backlogit/reconcile/221-S-post-20261028T133600Z.md`
-  * `.backlogit/stash.jsonl` (via `backlogit stash edit AD3ED956` / `backlogit stash edit D5BEB6E2`)
   * `docs/closure/186-S-180-F-post-merge-closure.md`
   * `docs/closure/178-S-170-F-post-merge-closure.md`
   * `docs/closure/180-S-172-F-post-merge-closure.md`
   * `docs/memory/compacted/2026-10-28-180-s-checkpoint-producer-compacted.md`
   * `docs/archive/memory/2026-10-28-180-s-ship-closure.md`
 * **Changes Required**:
-  1. **PR #36 Remediations (`docs/closure/221-S-214-F-post-merge-closure.md`, `.backlogit/reconcile/221-S-post-20261028T133600Z.md`, `.backlogit/stash.jsonl`)**:
+  1. **PR #36 Remediations (`docs/closure/221-S-214-F-post-merge-closure.md`, `.backlogit/reconcile/221-S-post-20261028T133600Z.md`; Stage-completed `.backlogit/stash.jsonl` edits on `AD3ED956` and `D5BEB6E2`)**:
      - Update the whole-feature merge-commit rollback command in `docs/closure/221-S-214-F-post-merge-closure.md` to `git revert -m 1 a0674c3f160e14ca9e83825a4202fec57ef6cb80` (Thread `PRRT_kwDOVWDC_s6xJlki` & `5683695512` body finding 3).
      - Update `docs/closure/221-S-214-F-post-merge-closure.md` and `.backlogit/reconcile/221-S-post-20261028T133600Z.md` to state that `046-DL` was omitted from planner discovery with disposition unverified (`AD3ED956` / `D5BEB6E2`) rather than certifying a `retained_description_mention` evaluation (`5683695512` body finding 2).
-     - Update stash `AD3ED956` / `D5BEB6E2` via `backlogit stash edit` to note explicitly that `discoverLinkedDeliberations` must be updated to support `source_deliberation_id` before relying on it (`5683695512` body finding 1).
+     - **Stash ownership (P-010, Thread `PRRT_kwDOVWDC_s6xRzbE`)**: Because `backlogit stash edit` is Stage-owned and forbidden to Ship (`.github/agents/_ship.agent.md:48`), Stage has already updated stash entries `AD3ED956` and `D5BEB6E2` in `.backlogit/stash.jsonl` during staging of `222-S` to state that `046-DL` was omitted from planner discovery with disposition unverified and that `discoverLinkedDeliberations` (`internal/shipmentclose`) must be updated and verified to support `custom_fields.source_deliberation_id` before recommending or relying on it (`5683695512` body finding 1). `.backlogit/stash.jsonl` is NOT in Ship's file budget; Ship verifies that `AD3ED956` and `D5BEB6E2` carry the Stage-authored wording read-only (`backlogit stash get AD3ED956` / `backlogit stash get D5BEB6E2`) without mutating `.backlogit/stash.jsonl`.
   2. **PR #40 Remediations (`docs/closure/186-S-180-F-post-merge-closure.md`)**:
      - Record the 5 findings from PR #39's later review `5685412601` (2 inline threads `PRRT_kwDOVWDC_s6xMm_K`, `PRRT_kwDOVWDC_s6xMnAH` + 3 body findings) and their verified remediations in `222-S`, labeling the pre-merge P-018 PASS as historical prior to `5685412601`.
   3. **PR #42 Remediations (`docs/closure/178-S-170-F-post-merge-closure.md`)**:
@@ -263,8 +267,8 @@ An end-to-end audit of PRs **#35 through #44** (`221-S`, `185-S`, `186-S`, `178-
   * *Mitigation*: Unit 5 explicitly prohibits adding those three marker strings to `impl-plan/SKILL.md(.tmpl)`; `impl-plan` only specifies `plan_id` and `revision: 1`.
 * **Risk 2 (Manifest checksum drift on installed mirrors)**: Modifying `.github/skills/impl-plan/SKILL.md`, `.github/skills/plan-review/SKILL.md`, `.github/agents/_stage.agent.md`, and `.github/agents/_ship.agent.md` without refreshing `.gsd/harness-manifest.yaml` in the same commit fails `TestManifestReportsNoDriftForActivatedSurfaces` and `gsd verify-workspace`.
   * *Mitigation*: Unit 5 refreshes all 4 checksums from LF-normalized staged index blobs (`git cat-file -p :<path>`) in the same atomic commit.
-* **Risk 3 (Existing `gates_test.go` fixtures without `headRefOid`)**: Synthetic unit-test fixtures that call `EvaluateReviewPayload` directly with REST-shaped maps have no `headRefOid`.
-  * *Mitigation*: `headRefOid` matching is enforced whenever `headRefOid != ""` (all GraphQL responses carry `headRefOid`), preserving backward compatibility for direct `EvaluateReviewPayload` unit test fixtures that omit `headRefOid`.
+* **Risk 3 (Missing `headRefOid` or engagement metadata on REST fallback or direct `EvaluateReviewPayload` calls)**: If `EvaluateReviewPayload` or `RunGhReviewCheck`'s REST fallback permitted `headRefOid == ""` to bypass current-HEAD review verification, any GraphQL error falling back to REST would re-open the stale-review hole.
+  * *Mitigation*: `RunGhReviewCheck`'s REST fallback also fetches `repos/{owner}/{repo}/pulls/{pr}` (`head.sha`, `requested_reviewers`) and `repos/{owner}/{repo}/issues/{pr}/comments` (paginated), and `EvaluateReviewPayload` fails closed (`Passed = false`, `ReviewState = "VERIFY_FAILED"` / `"ERROR"`) whenever `headRefOid == ""` (updating existing `gates_test.go` callers to supply `headRefOid` and `commit_oid`).
 
 ## Plan Hardening Signals (REQUIRED)
 
@@ -303,7 +307,7 @@ Requires plan hardening: yes
   * *Invariant P-REV-2*: `RecordReviewResult` MUST reject appending to an existing manifest whose normalized `PlanID` or non-empty `PlanPath` differs from the target plan, and MUST create `filepath.Dir(p.artifactAbs)` after containment validation.
   * *Invariant P-REV-3*: `ValidateCanonicalReviewManifest` MUST reject any `attempts` roster containing duplicate non-negative integer `attempt` numbers.
 * **Trigger 3 (Hosted Review Gate Enforcement — Unit 4)**:
-  * *Invariant P-GATE-1*: When Copilot is engaged (`--enforcement required`, or `--enforcement auto` with Copilot in `reviewRequests` or `reviews`), `gsd gate copilot-review` MUST fail (`Passed = false`, `ReviewState = "WAITING_FOR_REVIEW"`) if Copilot is in `reviewRequests` OR if `headRefOid != ""` and no completed Copilot review has `commit.oid == headRefOid`.
+  * *Invariant P-GATE-1*: Both GraphQL (`RunGhGraphQLReviewCheck`, cursor-paginated to exhaustion) and REST fallback (`RunGhReviewCheck`, fetching `pulls/{pr}`, `pulls/{pr}/reviews`, `pulls/{pr}/comments`, and `issues/{pr}/comments`) MUST supply `headRefOid` and engagement metadata; missing `headRefOid` or any failed page fetch MUST fail closed (`Passed = false`, `ReviewState = "VERIFY_FAILED"` or `"ERROR"`). When Copilot is engaged (`--enforcement required`, or `--enforcement auto` with Copilot in `reviewRequests` or `reviews`), `gsd gate copilot-review` MUST fail (`Passed = false`, `ReviewState = "WAITING_FOR_REVIEW"`) if Copilot is in `reviewRequests` OR if no completed Copilot review has `commit.oid == headRefOid`.
   * *Invariant P-GATE-2*: Every unresolved Copilot inline review thread (`!IsResolved`) MUST have `IsBlocking = true`.
   * *Invariant P-GATE-3*: Every finding in a Copilot review body under `<summary><strong>...previously missed issue...</strong></summary>`, `### Suppressed comments`, or markdown `[severity]` bullets MUST block (`IsBlocking = true`) unless a PR issue comment authored by `OWNER`, `MEMBER`, or `COLLABORATOR` contains `Copilot-Review-Body-Disposition: <review databaseId>`.
 * **Trigger 4 (Atomic Template/Mirror/Manifest Activation — Unit 5)**:
@@ -330,7 +334,7 @@ Requires plan hardening: yes
 
 * **Pre-commit Index-Snapshot Verification (Unit 5)**: Before committing Unit 5, compute the LF-normalized SHA-256 of each of the 4 staged mirror blobs (`git cat-file -p :.github/skills/impl-plan/SKILL.md`, `git cat-file -p :.github/skills/plan-review/SKILL.md`, `git cat-file -p :.github/agents/_stage.agent.md`, `git cat-file -p :.github/agents/_ship.agent.md`), write those exact digests to `.gsd/harness-manifest.yaml`, stage `.gsd/harness-manifest.yaml`, and run `go test ./internal/checkpoint/... ./internal/gitops/... ./internal/verifyworkspace/... ./internal/ops/...`.
 * **Rollback Procedure**: Whole-shipment rollback via `git revert -m 1 <merge_commit_sha>`; per-unit rollback via `git revert <unit_commit_sha>`.
-* **Review-Gate Capability Risks**: Plan review must emit literal `dispatch_mode:` and `decision:` markers in both the appended `## Plan Review` section and the canonical Family-A manifest `docs/reviews/2026-10-28-pr35-44-copilot-review-remediation-plan-review.md` with `verdict: PASS`, `latest_attempt: 1`, `plan_revision: 1`, `plan_id: "pr35-44-copilot-review-remediation"`, and `plan_path: "docs/plans/2026-10-28-pr35-44-copilot-review-remediation-plan.md"`.
+* **Review-Gate Capability Risks**: Plan review must emit literal `dispatch_mode:` and `decision:` markers in both the appended `## Plan Review` section and the canonical Family-A manifest `docs/reviews/2026-10-28-pr35-44-copilot-review-remediation-plan-review.md` with `verdict: PASS`, `latest_attempt: 2`, `plan_revision: 2`, `plan_id: "pr35-44-copilot-review-remediation"`, and `plan_path: "docs/plans/2026-10-28-pr35-44-copilot-review-remediation-plan.md"`.
 * **Unresolved Operator Decisions**: None — all 6 units and their exact scope are specified by the operator prompt.
 
 ## Plan Review
@@ -338,27 +342,29 @@ Requires plan hardening: yes
 * `dispatch_mode: single-agent-declared-degradation`
 * `decision: PASS`
 * **Declared Degradation (P-012)**: `TOOL_DEGRADED: reviewer-subagent-dispatch — declared fallback: single-agent persona pass`
-* **Manifest Authority**: `docs/reviews/2026-10-28-pr35-44-copilot-review-remediation-plan-review.md` (`latest_attempt: 1`, `verdict: PASS`, `plan_revision: 1`)
-* **Immutable Attempt Artifact**: `docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-01.md`
+* **Manifest Authority**: `docs/reviews/2026-10-28-pr35-44-copilot-review-remediation-plan-review.md` (`latest_attempt: 2`, `verdict: PASS`, `plan_revision: 2`)
+* **Immutable Attempt Artifacts**:
+  * Attempt 1 (`plan_revision: 1`): `docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-01.md`
+  * Attempt 2 (`plan_revision: 2`): `docs/reviews/review-history/2026-10-28-pr35-44-copilot-review-remediation-plan-review-attempt-02.md`
 * **Plan Hardening Gate (P-006)**: Required (`Requires plan hardening: yes`) and satisfied (`## Plan Hardening` present with protected invariants and `strict-safety` `ProposedAction` / `ActionRisk` table).
 
 ### Persona Coverage
 
-| Persona | Installed Identity File | Execution Mode | Findings | Status |
+| Persona | Installed Identity File | Execution Mode | Attempt 1 Findings | Attempt 2 (Revision 2) Status |
 |---|---|---|---|---|
-| **Constitution Reviewer** | `.github/agents/subagents/constitution-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
-| **Go Reviewer** | `.github/agents/subagents/correctness-reviewer.agent.md` | Inline persona pass | 1 P3 (`P3-1`) | PASS |
-| **Scope Boundary Auditor** | `.github/agents/subagents/scope-boundary-auditor.agent.md` | Inline persona pass | 0 findings | PASS |
+| **Constitution Reviewer** | `.github/agents/subagents/constitution-reviewer.agent.md` | Inline persona pass | 0 findings | PASS (verified Stage-owned stash edit per P-010) |
+| **Go Reviewer** | `.github/agents/subagents/correctness-reviewer.agent.md` | Inline persona pass | 1 P3 (`P3-1`) | PASS (verified GraphQL cursor pagination & REST headRefOid fail-closed parity) |
+| **Scope Boundary Auditor** | `.github/agents/subagents/scope-boundary-auditor.agent.md` | Inline persona pass | 0 findings | PASS (removed `.backlogit/stash.jsonl` from Unit 6 Ship budget) |
 | **Learnings Researcher** | `.github/agents/subagents/learnings-researcher.agent.md` | Inline persona pass | 0 findings | PASS |
 | **Architecture Strategist** | `.github/agents/subagents/architecture-strategist.agent.md` | Inline persona pass | 0 findings | PASS |
-| **Agent-Native Parity Reviewer** | `.github/agents/subagents/agent-native-parity-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
+| **Agent-Native Parity Reviewer** | `.github/agents/subagents/agent-native-parity-reviewer.agent.md` | Inline persona pass | 0 findings | PASS (verified full `legacy.files` omission exemption in `_stage` and `_ship`) |
 | **Security Lens Reviewer** | `.github/agents/subagents/security-lens-reviewer.agent.md` | Inline persona pass | 1 P3 (`P3-2`) | PASS |
 
 ### Findings by Severity
 
-* **P0 / P1 / P2**: None.
+* **P0 / P1 / P2**: None remaining in revision 2 (all 5 PR #45 Copilot review findings `PRRT_kwDOVWDC_s6xRzZO`, `PRRT_kwDOVWDC_s6xRzZq`, `PRRT_kwDOVWDC_s6xRzaX`, `PRRT_kwDOVWDC_s6xRzbE`, `PRRT_kwDOVWDC_s6xRzbn` remediated in revision 2).
 * **P3 (Advisory)**:
   * **`P3-1` (Go Reviewer — Unit 3 `internal/cli/cli.go`)**: When `git branch --show-current` exits 0 with empty stdout, verify both `git symbolic-ref -q HEAD` (exits non-zero when detached, exits 0 on an unborn branch) and `git rev-parse --verify -q HEAD` (exits 0 when `HEAD` resolves to a commit) before returning `"HEAD"`.
   * **`P3-2` (Security Lens Reviewer — Unit 1 `internal/ops/exec.go`)**: Fail closed when opening/reading an existing regular executable file for the `#!` header check fails.
-* **Runtime Verification & Operational Closure**: Verified complete for all CLI/runtime surfaces touched.
+* **Runtime Verification & Operational Closure**: Plan-level runtime verification probes and operational closure expectations are specified above; execution of runtime verification and post-merge closure is **pending Ship's implementation and closure of `222-S`**.
 
