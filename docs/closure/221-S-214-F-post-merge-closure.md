@@ -1,0 +1,102 @@
+---
+shipment_id: "221-S"
+feature_id: "214-F"
+closure_status: "READY_WITH_CONDITIONS"
+compaction_status: "done"
+merge_commit_sha: "a0674c3f160e14ca9e83825a4202fec57ef6cb80"
+close_path: "cascade"
+close_evidence: "docs/closure/evidence/221-S-214-F-close-evidence.json"
+conditions:
+  - condition: "Engine-version deviation disclosed: the cascade ran on backlogit 1.12.0, outside the verified 1.11 engine line; the runner's engine_verdict is hard-coded VERIFIED. The disclosure is satisfied here; operator validation of the 1.12.0 cascade semantics remains outstanding (stash 7B196DD3)."
+    satisfied: true
+    evidence: "docs/closure/221-S-214-F-post-merge-closure.md#close-path-and-engine-verification-deviation"
+  - condition: "Linked deliberation 046-DL was retained (queued, not archived) by the Linked-Deliberation Disposition step as a description-only mention; the Stage follow-up is captured. The capture is satisfied; archival of 046-DL is not claimed."
+    satisfied: true
+    evidence: ".backlogit/stash.jsonl entry AD3ED956 and docs/closure/221-S-214-F-post-merge-closure.md#linked-deliberation-disposition"
+---
+
+# Post-Merge Closure: 221-S / 214-F
+
+PRECURSOR FOUNDATION-1 - agent-safe operation substrate: registry, `gsd op` CLI, and `gsd mcp` stdio transport (stash `86498B64`, `14F4D6F3`, `71200CBB`, `76EBDE6D`, `E171A457`; deliberation `046-DL`).
+
+## Summary
+
+- Feature PR #35 merged to `main` as `a0674c3f160e14ca9e83825a4202fec57ef6cb80` (merge commit, two parents); reviewed HEAD `2ec4daf8f03fd41d8607a78a62c07caac146b4b7`.
+- Tasks `214.001-T`..`214.006-T` completed and archived; the ACTIVATE commit `1a93dd9` passed the 8-step index-snapshot gate (staged set exactly 6 files, tree `24f801e` equal to `HEAD^{tree}`).
+- Local Correctness review: 0 P0/P1; P2/P3 fixes in `9cb8031`. Copilot review on PR #35: 3 medium findings, all fixed in `2ec4daf` and resolved; P-018 `gsd gate copilot-review` returned PASS. CI (`ci gate`, `test`, `markdownlint`, `pipeline-topology`) green.
+- Documentation audit: `AUDIT_CLEAN` (`docs/reviews/2026-10-28-221-s-documentation-audit-record.md`).
+- `shipment-reconcile` `mode: pre` (`expected_status: done`) returned `PROCEED` (`.backlogit/reconcile/221-S-pre-20261028T132915Z.md`): classifier `CASCADE`, qualifying feature set `[214-F]`.
+- Step 0(d) agreement check: `agreed`.
+- Close path `cascade`: `gsd shipment cascade-close --classify-only` exited 0; the mutating `--detach` run exited 0 with postcondition verdict `pass`. `221-S` is archived with `archived_status: shipped` and `214-F` is archived; no direct `backlogit shipment ship` call was made.
+- `mode: post` returned `PROCEED` (`.backlogit/reconcile/221-S-post-20261028T133600Z.md`).
+
+## Close path and engine verification deviation
+
+- P-015 verifies engine semantics only on the `1.11` line. The session's `backlogit` reports `1.12.0`, and the cascade runner sets `engine_verdict` to the constant `VERIFIED`, so that field is not a verification of 1.12.0 (same deviation as the `220-S` closure).
+- Independent evidence of correct behavior is the postcondition verdict `pass` (all seven members archived, `221-S` `archived_status: shipped`, no member mutation detected). This checks outcome, not the engine line, so closure is `READY_WITH_CONDITIONS`.
+- Operator validation outstanding: stash `7B196DD3`.
+
+## Linked-deliberation disposition
+
+- Disposition step result: `DISPOSITION_COMPLETE`, with `046-DL` classified `retained_description_mention` (manifest member descriptions mention it but `custom_fields.source_deliberation_id` is unset, and the evidence snapshot has `linked_deliberation_ids: []`). `046-DL` stays `queued`; no archive was performed.
+- Ship archives a linked deliberation only through the sanctioned disposition step, so Stage decides. Follow-up: stash `AD3ED956`.
+
+## Source artifact cleanup
+
+| Source artifact | Outcome |
+| --- | --- |
+| Stash `86498B64`, `14F4D6F3`, `71200CBB`, `76EBDE6D`, `E171A457` | already harvested and retired before execution; nothing further archived |
+| Deliberation `046-DL` | retained (`retained_description_mention`), left queued (stash `AD3ED956`) |
+
+## Releasability
+
+Status `READY_WITH_CONDITIONS`. The change adds a CLI surface (`gsd op`, `gsd mcp`) with an empty default registry (no operation is registered or projected), registers the `gsd` MCP server with `tools: []` in `.mcp.json`, and adds the invocation contract to the Ship/Stage agents. `runtime_surfaces.cli: true` applies, so command-validator evidence is recorded.
+
+- Invariants to preserve: `gsd op allowlist` equals `.mcp.json` `mcpServers.gsd.tools` (never `*`); MCP defaults to `false` per operation; the existing 18 CLI commands behave unchanged; `go.mod`/`go.sum` unchanged.
+- Pre-deploy audits: none. Deployment path: merge-only; already merged.
+- Post-deploy checks: `gsd op list`, `gsd op allowlist`, `gsd mcp` `tools/list` return empty sets; `verify-workspace` exits 0.
+- Risky action record: cascade close via `gsd shipment cascade-close`, `ActionRisk` moderate, operator pre-authorized by dark mode (P-017), `ActionResult` applied; postcondition `pass`.
+- Healthy signals: `go test ./...` and CI pass on `main`. Failure signals: `TestOperationSubstrateActivationContract` or parity test failures.
+- Monitoring plan: CI on `main`. Rollback trigger: contract or parity regression traced to this shipment. Rollback procedure: `git revert` the ACTIVATE commit `1a93dd9` (restores all six commit members together), or revert merge commit `a0674c3`.
+- Validation window: until the next Stage harvest (`185-S`). Owner: Ship/operator.
+
+### Validator evidence (runtime-verification)
+
+Surface adapter `command`, run on branch `post-merge/214-f-operation-substrate-transport` at merged `main` (`a0674c3`) on 2026-10-28 (UTC), Windows, Go `go1.27.0`. The required probe is `cli-help` (minimum verdict `PASS`).
+
+| Probe | Command | Result |
+| --- | --- | --- |
+| `cli-help` (required) | `.\gsd.exe --help` after `go build -o gsd.exe ./cmd/gsd` | exit 0; help lists `gsd op` and `gsd mcp` |
+| op list | `.\gsd.exe op list --json` | exit 0; `{"operations":[]}` |
+| op allowlist | `.\gsd.exe op allowlist --json` | exit 0; `{"allowlist":[]}` |
+| mcp tools/list | `gsd mcp` with a `tools/list` request on stdin | exit 0; `{"tools":[]}` |
+| workspace verify | `.\gsd.exe verify-workspace --workspace . --json` | exit 0 |
+| test suite | `go test ./...` | exit 0; every package `ok` |
+
+Verdict: `PASS`; no release blocker. No manual checkpoints are declared for the CLI surface. The built `gsd.exe` is a Git-ignored local artifact and was not committed.
+
+## Documentation audit (bounded delta re-audit)
+
+Outcome `AUDIT_FOLLOWUPS`: applied to the closure artifact, session memory (archived), compacted memory, decided plan, plan relocation stub and reconcile reports against the post-merge branch tree. No in-scope inconsistency remains. Out-of-scope follow-ups are carried by stash `20AAEB7B` and `AD3ED956`.
+
+## Decisions
+
+- Followed the skill's CASCADE routing with dark-mode destructive-command pre-authorization; the 1.12.0 engine deviation is disclosed, not rewritten as verified.
+- Did not archive `046-DL` outside the sanctioned disposition set.
+- Plan content now lives in `docs/plans/2026-10-28-operation-substrate-transport-decided-plan.md`; the original path is a relocation stub and the full revision 7 plan is archived under `docs/archive/plans/`.
+
+## Follow-ups
+
+- Stash `20AAEB7B` (low): `gsd op`/`gsd mcp` flag-parsing polish. Stash `AD3ED956` (low): `046-DL` left queued. Stash `7B196DD3` (low): backlogit 1.12.0 engine-line validation. Owner: Stage.
+
+## Compaction (P-020)
+
+`compact-context` `target: all` ran non-destructively on the just-closed release unit:
+
+| Output | Path |
+| --- | --- |
+| Compacted memory (new) | `docs/memory/compacted/2026-10-28-221-s-operation-substrate-compacted.md` |
+| Decided plan (new) | `docs/plans/2026-10-28-operation-substrate-transport-decided-plan.md` |
+| Originals archived, not deleted | `docs/archive/memory/2026-10-28-221-s-ship-closure.md`, `docs/archive/memory/2026-10-28-221-s-stage-operation-substrate-reharvest.md`, `docs/archive/plans/2026-09-18-operation-substrate-transport-plan.md` |
+
+Report: 3 files archived (2 memory, 1 plan), 1 plan consolidated, 0 closure records compacted, 0 active checkpoints affected. `compaction_status: done`.
