@@ -1,0 +1,601 @@
+package ops
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Recorder errors.
+var (
+	ErrArtifactExists        = errors.New("review artifact already exists and is immutable")
+	ErrAttemptOutOfOrder     = errors.New("review attempt is not the next attempt")
+	ErrReviewResultInvalid   = errors.New("review result is invalid")
+	ErrPlanRevisionMismatch  = errors.New("review result plan revision does not match the plan")
+	ErrManifestNotRecordable = errors.New("existing review manifest cannot be appended to")
+	ErrRecordingPending      = errors.New("a review recording is pending; run RecoverReviewRecording")
+	// errSimulatedCrash is the test seam's "process died here" signal: the
+	// recorder returns immediately without rolling back.
+	errSimulatedCrash = errors.New("simulated crash")
+)
+
+// Recorder steps, in execution order. The seam hook is called before each.
+const (
+	recordStepIntent   = "intent"
+	recordStepArtifact = "artifact"
+	recordStepManifest = "manifest"
+	recordStepPlan     = "plan"
+	recordStepFinish   = "finish"
+)
+
+var recordSteps = []string{recordStepIntent, recordStepArtifact, recordStepManifest, recordStepPlan, recordStepFinish}
+
+// ReviewResult is one review attempt to record. All paths are
+// workspace-relative and must resolve inside the workspace root.
+type ReviewResult struct {
+	PlanPath     string
+	ManifestPath string
+	// ArtifactPath is the immutable per-attempt review artifact.
+	ArtifactPath string
+	ArtifactBody []byte
+	Attempt      int
+	Verdict      string
+	PlanRevision int
+	// RosterExtras are additional keys stored on the roster entry. They never
+	// override attempt, artifact, verdict or plan_revision.
+	RosterExtras map[string]any
+}
+
+// RecoveryOutcome reports what RecoverReviewRecording did.
+type RecoveryOutcome string
+
+// Recovery outcomes.
+const (
+	RecoveryNothingPending RecoveryOutcome = "nothing_pending"
+	RecoveryRolledBack     RecoveryOutcome = "rolled_back"
+	RecoveryRolledForward  RecoveryOutcome = "rolled_forward"
+)
+
+// RecordReviewResult records one review result across the immutable artifact,
+// the manifest roster entry and top-level selection fields, and the plan's
+// review reference (review_manifest and source_history).
+//
+// DESIGN. Three files cannot be replaced in one filesystem operation, so the
+// recorder makes the unavoidable window harmless instead of pretending it is
+// absent:
+//
+//  1. Everything is computed and verified in memory first (paths contained,
+//     artifact absent, attempt is next, existing manifest recordable, new
+//     manifest re-normalizes and validates, plan edit re-parses). A failure here
+//     writes nothing.
+//  2. An intent marker (<manifest dir>/.<manifest>.review-pending.json, created
+//     O_EXCL, so it is also the mutual-exclusion lock) names the artifact, its
+//     digest, and the intended plan bytes.
+//  3. The artifact is written BEFORE the manifest, so the manifest can never
+//     point at a missing artifact. The manifest is the single commit point: its
+//     atomic replace makes the roster entry and the selection fields appear
+//     together. The plan reference follows, then the marker is removed.
+//  4. Any failure short of a crash rolls back in reverse order (plan,
+//     manifest, artifact, marker) from in-memory originals. If rollback itself
+//     fails the marker stays.
+//  5. A crash leaves the marker. An artifact with no roster entry therefore only
+//     exists while the marker that names it exists, and RecoverReviewRecording
+//     resolves it deterministically: roster entry present => roll forward
+//     (finish the plan reference), absent => roll back (delete the artifact).
+//
+// Every write goes through AtomicWriteFile, so no reader ever observes a
+// partial file. Missing parent directories of the artifact and manifest are
+// created; they are not removed on rollback. A single writer is assumed per
+// manifest; the marker enforces it.
+func RecordReviewResult(root string, r ReviewResult) error {
+	return recordReviewResult(root, r, nil)
+}
+
+func recordReviewResult(root string, r ReviewResult, hook func(step string) error) error {
+	p, err := prepareRecording(root, r)
+	if err != nil {
+		return err
+	}
+
+	var wrote struct{ intent, artifact, manifest, plan bool }
+	step := func(name string) error {
+		if hook == nil {
+			return nil
+		}
+		return hook(name)
+	}
+	rollback := func(cause error) error {
+		if errors.Is(cause, errSimulatedCrash) {
+			return cause
+		}
+		var rerrs []error
+		if wrote.plan {
+			rerrs = append(rerrs, AtomicWriteFile(p.planAbs, p.planOld, p.planPerm))
+		}
+		if wrote.manifest {
+			if p.manifestOld == nil {
+				rerrs = append(rerrs, os.Remove(p.manifestAbs))
+			} else {
+				rerrs = append(rerrs, AtomicWriteFile(p.manifestAbs, p.manifestOld, 0o644))
+			}
+		}
+		if wrote.artifact {
+			rerrs = append(rerrs, os.Remove(p.artifactAbs))
+		}
+		if joined := errors.Join(rerrs...); joined != nil {
+			return fmt.Errorf("%w; rollback incomplete, intent marker retained: %v", cause, joined)
+		}
+		if wrote.intent {
+			if err := os.Remove(p.intentAbs); err != nil {
+				return fmt.Errorf("%w; intent marker not removed: %v", cause, err)
+			}
+		}
+		return cause
+	}
+
+	if err := step(recordStepIntent); err != nil {
+		return rollback(err)
+	}
+	if err := createExclusive(p.intentAbs, p.intentBytes); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return ErrRecordingPending
+		}
+		_ = os.Remove(p.intentAbs) // a torn marker names nothing that was written
+		return fmt.Errorf("record review: write intent: %w", err)
+	}
+	wrote.intent = true
+
+	if err := step(recordStepArtifact); err != nil {
+		return rollback(err)
+	}
+	if err := AtomicWriteFile(p.artifactAbs, p.artifactBody, 0o644); err != nil {
+		return rollback(fmt.Errorf("record review: write artifact: %w", err))
+	}
+	wrote.artifact = true
+
+	if err := step(recordStepManifest); err != nil {
+		return rollback(err)
+	}
+	if err := AtomicWriteFile(p.manifestAbs, p.manifestNew, 0o644); err != nil {
+		return rollback(fmt.Errorf("record review: write manifest: %w", err))
+	}
+	wrote.manifest = true
+
+	if err := step(recordStepPlan); err != nil {
+		return rollback(err)
+	}
+	if err := AtomicWriteFile(p.planAbs, p.planNew, p.planPerm); err != nil {
+		return rollback(fmt.Errorf("record review: write plan: %w", err))
+	}
+	wrote.plan = true
+
+	if err := step(recordStepFinish); err != nil {
+		return rollback(err)
+	}
+	if err := os.Remove(p.intentAbs); err != nil {
+		return fmt.Errorf("record review: committed but intent marker not removed (run RecoverReviewRecording): %w", err)
+	}
+	return nil
+}
+
+type preparedRecording struct {
+	planAbs, manifestAbs, artifactAbs, intentAbs string
+	planOld, planNew                             []byte
+	planPerm                                     os.FileMode
+	manifestOld, manifestNew                     []byte // manifestOld is nil when the manifest did not exist
+	artifactBody, intentBytes                    []byte
+}
+
+type reviewIntent struct {
+	Version        int    `json:"version"`
+	Manifest       string `json:"manifest"`
+	Plan           string `json:"plan"`
+	Artifact       string `json:"artifact"`
+	Attempt        int    `json:"attempt"`
+	ArtifactSHA256 string `json:"artifact_sha256"`
+	PlanOldSHA256  string `json:"plan_old_sha256"`
+	PlanNew        []byte `json:"plan_new"`
+}
+
+func pendingIntentRel(manifestRel string) string {
+	return path.Join(path.Dir(manifestRel), "."+path.Base(manifestRel)+".review-pending.json")
+}
+
+func sha256Hex(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+// containedRel resolves rel inside root and returns the absolute path plus the
+// workspace-relative slash form recorded in manifests.
+func containedRel(realRoot, root, rel string) (abs, slashRel string, err error) {
+	if rel == "" {
+		return "", "", fmt.Errorf("%w: empty path", ErrReviewResultInvalid)
+	}
+	abs, err = ResolveContainedPath(root, rel)
+	if err != nil {
+		return "", "", err
+	}
+	r, err := filepath.Rel(realRoot, abs)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrPathEscape, err)
+	}
+	return abs, filepath.ToSlash(r), nil
+}
+
+func prepareRecording(root string, r ReviewResult) (*preparedRecording, error) {
+	switch {
+	case strings.TrimSpace(r.Verdict) == "":
+		return nil, fmt.Errorf("%w: verdict is required", ErrReviewResultInvalid)
+	case len(r.ArtifactBody) == 0:
+		return nil, fmt.Errorf("%w: artifact body is empty", ErrReviewResultInvalid)
+	case r.Attempt < 1:
+		return nil, fmt.Errorf("%w: attempt must be >= 1", ErrReviewResultInvalid)
+	case r.PlanRevision < 0:
+		return nil, fmt.Errorf("%w: plan revision must be >= 0", ErrReviewResultInvalid)
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("record review: resolve root: %w", err)
+	}
+	p := &preparedRecording{artifactBody: r.ArtifactBody}
+	var planRel, manifestRel, artifactRel string
+	if p.planAbs, planRel, err = containedRel(realRoot, root, r.PlanPath); err != nil {
+		return nil, err
+	}
+	if p.manifestAbs, manifestRel, err = containedRel(realRoot, root, r.ManifestPath); err != nil {
+		return nil, err
+	}
+	if p.artifactAbs, artifactRel, err = containedRel(realRoot, root, r.ArtifactPath); err != nil {
+		return nil, err
+	}
+	if planRel == manifestRel || planRel == artifactRel || manifestRel == artifactRel {
+		return nil, fmt.Errorf("%w: plan, manifest and artifact paths must be distinct", ErrReviewResultInvalid)
+	}
+	intentRel := pendingIntentRel(manifestRel)
+	if p.intentAbs, _, err = containedRel(realRoot, root, intentRel); err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(p.intentAbs); err == nil {
+		return nil, ErrRecordingPending
+	}
+
+	st, err := os.Stat(p.planAbs)
+	if err != nil {
+		return nil, fmt.Errorf("record review: read plan: %w", err)
+	}
+	p.planPerm = st.Mode().Perm()
+	if p.planOld, err = os.ReadFile(p.planAbs); err != nil {
+		return nil, fmt.Errorf("record review: read plan: %w", err)
+	}
+	planID, err := checkPlanRevision(p.planOld, r.PlanRevision)
+	if err != nil {
+		return nil, err
+	}
+
+	existing := ReadReviewManifest(root, manifestRel)
+	next := 1
+	var top map[string]any
+	var body string
+	framed := strings.EqualFold(path.Ext(manifestRel), ".md")
+	switch {
+	case existing.Quarantine != nil:
+		return nil, fmt.Errorf("%w: quarantined (%s): %s", ErrManifestNotRecordable, existing.Quarantine.Reason, existing.Quarantine.Detail)
+	case existing.Absent:
+		top = map[string]any{}
+	default:
+		m := existing.Manifest
+		if m.Family != ManifestFamilyA && m.Family != ManifestFamilyC {
+			return nil, fmt.Errorf("%w: family %s is a historical shape; only attempt-roster manifests accept new attempts", ErrManifestNotRecordable, m.Family)
+		}
+		if err := ValidateCanonicalReviewManifest(m); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrManifestNotRecordable, err)
+		}
+		if m.LatestAttempt != nil {
+			next = *m.LatestAttempt + 1
+		}
+		if p.manifestOld, err = os.ReadFile(p.manifestAbs); err != nil {
+			return nil, fmt.Errorf("record review: read manifest: %w", err)
+		}
+		var yamlText string
+		var isFramed bool
+		yamlText, body, isFramed, _ = splitFrontmatter(strings.ReplaceAll(strings.TrimPrefix(string(p.manifestOld), "\uFEFF"), "\r\n", "\n"))
+		framed = isFramed
+		if err := yaml.Unmarshal([]byte(yamlText), &top); err != nil || top == nil {
+			return nil, fmt.Errorf("%w: cannot re-read manifest mapping", ErrManifestNotRecordable)
+		}
+	}
+	if r.Attempt != next {
+		return nil, fmt.Errorf("%w: got %d, next is %d", ErrAttemptOutOfOrder, r.Attempt, next)
+	}
+	if _, err := os.Lstat(p.artifactAbs); err == nil {
+		return nil, fmt.Errorf("%w: %s", ErrArtifactExists, artifactRel)
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("record review: stat artifact: %w", err)
+	}
+
+	if s, _ := top["plan_id"].(string); s == "" {
+		if planID == "" {
+			planID = planIDFromPath(planRel)
+		}
+		top["plan_id"] = planID
+	}
+	if s, _ := top["plan_path"].(string); s == "" && top["plan"] == nil {
+		top["plan_path"] = planRel
+	}
+	entry := map[string]any{}
+	for k, v := range r.RosterExtras {
+		entry[k] = v
+	}
+	entry["attempt"], entry["artifact"], entry["verdict"], entry["plan_revision"] = r.Attempt, artifactRel, r.Verdict, r.PlanRevision
+	roster, _ := top["attempts"].([]any)
+	top["attempts"] = append(roster, entry)
+	top["latest_attempt"], top["latest_artifact"], top["verdict"], top["plan_revision"] = r.Attempt, artifactRel, r.Verdict, r.PlanRevision
+
+	out, err := yaml.Marshal(top)
+	if err != nil {
+		return nil, fmt.Errorf("%w: marshal manifest: %v", ErrReviewResultInvalid, err)
+	}
+	if framed {
+		p.manifestNew = []byte("---\n" + string(out) + "---\n" + body)
+	} else {
+		p.manifestNew = out
+	}
+	if m, q := NormalizeReviewManifest(p.manifestNew); q != nil {
+		return nil, fmt.Errorf("%w: new manifest does not re-normalize: %s", ErrReviewResultInvalid, q.Detail)
+	} else if err := ValidateCanonicalReviewManifest(m); err != nil || m.LatestAttempt == nil || *m.LatestAttempt != r.Attempt || m.LatestArtifact != artifactRel {
+		return nil, fmt.Errorf("%w: new manifest fails validation: %v", ErrReviewResultInvalid, err)
+	}
+
+	histEntry := fmt.Sprintf("review attempt %d: %s (plan revision %d) -> %s", r.Attempt, r.Verdict, r.PlanRevision, artifactRel)
+	if p.planNew, err = updatePlanReviewReference(p.planOld, manifestRel, histEntry); err != nil {
+		return nil, err
+	}
+
+	intent := reviewIntent{Version: 1, Manifest: manifestRel, Plan: planRel, Artifact: artifactRel, Attempt: r.Attempt,
+		ArtifactSHA256: sha256Hex(r.ArtifactBody), PlanOldSHA256: sha256Hex(p.planOld), PlanNew: p.planNew}
+	if p.intentBytes, err = json.Marshal(intent); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func createExclusive(p string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// frontmatterLines splits a plan into its frontmatter lines (LF) and the rest.
+func splitPlan(plan []byte) (eol string, fm []string, rest string, err error) {
+	text := string(plan)
+	eol = "\n"
+	if strings.Contains(text, "\r\n") {
+		eol = "\r\n"
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+	}
+	if !strings.HasPrefix(text, "---\n") {
+		return "", nil, "", fmt.Errorf("%w: plan has no frontmatter", ErrReviewResultInvalid)
+	}
+	lines := strings.Split(text[4:], "\n")
+	for i, l := range lines {
+		if l == "---" {
+			return eol, lines[:i], strings.Join(lines[i:], "\n"), nil
+		}
+	}
+	return "", nil, "", fmt.Errorf("%w: plan frontmatter is not closed", ErrReviewResultInvalid)
+}
+
+func checkPlanRevision(plan []byte, want int) (planID string, err error) {
+	_, fm, _, err := splitPlan(plan)
+	if err != nil {
+		return "", err
+	}
+	var top map[string]any
+	if err := yaml.Unmarshal([]byte(strings.Join(fm, "\n")), &top); err != nil {
+		return "", fmt.Errorf("%w: plan frontmatter: %v", ErrReviewResultInvalid, err)
+	}
+	if v, ok := top["revision"]; ok {
+		if n, ok := asNonNegativeInt(v); !ok || n != want {
+			return "", fmt.Errorf("%w: plan revision is %v, result says %d", ErrPlanRevisionMismatch, v, want)
+		}
+	}
+	planID, _ = top["plan_id"].(string)
+	return planID, nil
+}
+
+var topLevelKey = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*):(.*)$`)
+
+// updatePlanReviewReference sets review_manifest and appends histEntry to
+// source_history with line-level edits, so the rest of the frontmatter and the
+// body stay byte-identical.
+func updatePlanReviewReference(plan []byte, manifestRel, histEntry string) ([]byte, error) {
+	eol, fm, rest, err := splitPlan(plan)
+	if err != nil {
+		return nil, err
+	}
+	quoted, _ := json.Marshal(histEntry)
+	item := "  - " + string(quoted)
+
+	keyIdx := func(key string) int {
+		for i, l := range fm {
+			if m := topLevelKey.FindStringSubmatch(l); m != nil && m[1] == key {
+				return i
+			}
+		}
+		return -1
+	}
+	if i := keyIdx("review_manifest"); i >= 0 {
+		fm[i] = "review_manifest: " + manifestRel
+	} else {
+		fm = append(fm, "review_manifest: "+manifestRel)
+	}
+	i := keyIdx("source_history")
+	switch {
+	case i < 0:
+		fm = append(fm, "source_history:", item)
+	default:
+		val := strings.TrimSpace(topLevelKey.FindStringSubmatch(fm[i])[2])
+		if val != "" && val != "[]" {
+			return nil, fmt.Errorf("%w: source_history has an unsupported inline form", ErrReviewResultInvalid)
+		}
+		fm[i] = "source_history:"
+		last := i
+		for j := i + 1; j < len(fm); j++ {
+			l := fm[j]
+			if strings.TrimSpace(l) == "" {
+				continue
+			}
+			if !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") && !strings.HasPrefix(l, "- ") {
+				break
+			}
+			last = j
+		}
+		if last > i {
+			if ws := leadingSpace(fm[last]); ws != "" || strings.HasPrefix(fm[last], "- ") {
+				item = ws + "- " + string(quoted)
+			}
+		}
+		fm = append(fm[:last+1], append([]string{item}, fm[last+1:]...)...)
+	}
+
+	out := "---\n" + strings.Join(fm, "\n") + "\n" + rest
+	var check map[string]any
+	_, fm2, _, err := splitPlan([]byte(out))
+	if err != nil || yaml.Unmarshal([]byte(strings.Join(fm2, "\n")), &check) != nil {
+		return nil, fmt.Errorf("%w: edited plan frontmatter does not parse", ErrReviewResultInvalid)
+	}
+	hist, _ := check["source_history"].([]any)
+	if check["review_manifest"] != manifestRel || len(hist) == 0 || hist[len(hist)-1] != histEntry {
+		return nil, fmt.Errorf("%w: edited plan frontmatter lost the review reference", ErrReviewResultInvalid)
+	}
+	if eol == "\r\n" {
+		out = strings.ReplaceAll(out, "\n", "\r\n")
+	}
+	return []byte(out), nil
+}
+
+func leadingSpace(s string) string {
+	return s[:len(s)-len(strings.TrimLeft(s, " \t"))]
+}
+
+// RecoverReviewRecording resolves a recording interrupted by a crash. It is the
+// only path that acts on a pending intent marker. With a roster entry for the
+// intent's attempt in the manifest the recording is rolled forward (the plan
+// reference is completed); otherwise it is rolled back (the artifact and the
+// marker are removed). It is idempotent.
+func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return "", fmt.Errorf("recover: resolve root: %w", err)
+	}
+	_, mRel, err := containedRel(realRoot, root, manifestRel)
+	if err != nil {
+		return "", err
+	}
+	intentAbs, _, err := containedRel(realRoot, root, pendingIntentRel(mRel))
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(intentAbs)
+	if os.IsNotExist(err) {
+		return RecoveryNothingPending, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("recover: read intent: %w", err)
+	}
+	var in reviewIntent
+	if json.Unmarshal(raw, &in) != nil || in.Version != 1 || in.Manifest != mRel {
+		// The marker is created before anything else is written, so a torn or
+		// foreign one names no work to undo.
+		return RecoveryRolledBack, os.Remove(intentAbs)
+	}
+	artifactAbs, _, err := containedRel(realRoot, root, in.Artifact)
+	if err != nil {
+		return "", err
+	}
+	planAbs, _, err := containedRel(realRoot, root, in.Plan)
+	if err != nil {
+		return "", err
+	}
+
+	if rosterHas(ReadReviewManifest(root, mRel), in.Attempt, in.Artifact) {
+		art, err := os.ReadFile(artifactAbs)
+		if err != nil || sha256Hex(art) != in.ArtifactSHA256 {
+			return "", fmt.Errorf("recover: manifest references %s but the artifact is missing or altered; manual repair required", in.Artifact)
+		}
+		plan, err := os.ReadFile(planAbs)
+		if err != nil {
+			return "", fmt.Errorf("recover: read plan: %w", err)
+		}
+		switch sha256Hex(plan) {
+		case sha256Hex(in.PlanNew):
+		case in.PlanOldSHA256:
+			perm := os.FileMode(0o644)
+			if st, serr := os.Stat(planAbs); serr == nil {
+				perm = st.Mode().Perm()
+			}
+			if err := AtomicWriteFile(planAbs, in.PlanNew, perm); err != nil {
+				return "", fmt.Errorf("recover: complete plan reference: %w", err)
+			}
+		default:
+			return "", errors.New("recover: plan changed since the recording started; manual repair required")
+		}
+		return RecoveryRolledForward, os.Remove(intentAbs)
+	}
+
+	if art, err := os.ReadFile(artifactAbs); err == nil {
+		if !bytes.Equal([]byte(sha256Hex(art)), []byte(in.ArtifactSHA256)) {
+			return "", fmt.Errorf("recover: %s exists with different content than the interrupted recording; manual repair required", in.Artifact)
+		}
+		if err := os.Remove(artifactAbs); err != nil {
+			return "", fmt.Errorf("recover: remove orphan artifact: %w", err)
+		}
+	}
+	return RecoveryRolledBack, os.Remove(intentAbs)
+}
+
+func rosterHas(res ReviewManifestResult, attempt int, artifact string) bool {
+	if res.Quarantine != nil || res.Absent {
+		return false
+	}
+	for _, e := range res.Manifest.Attempts {
+		m, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		if n, ok := asNonNegativeInt(m["attempt"]); ok && n == attempt && m["artifact"] == artifact {
+			return true
+		}
+	}
+	return false
+}

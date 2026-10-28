@@ -43,6 +43,18 @@ func newRecorderWorkspace(t *testing.T, withManifest string) string {
 	writeRel(t, root, recPlanRel, []byte(recPlanBody))
 	if withManifest != "" {
 		writeRel(t, root, recManifestRel, readFixture(t, withManifest))
+		if res := ReadReviewManifest(root, recManifestRel); res.Quarantine == nil && !res.Absent {
+			for _, e := range res.Manifest.Attempts {
+				if m, ok := e.(map[string]any); ok {
+					if a, _ := m["artifact"].(string); a != "" {
+						if err := os.MkdirAll(filepath.Dir(filepath.Join(root, filepath.FromSlash(a))), 0o755); err != nil {
+							t.Fatal(err)
+						}
+						writeRel(t, root, a, []byte("prior attempt artifact\n"))
+					}
+				}
+			}
+		}
 	}
 	return root
 }
