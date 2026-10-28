@@ -35,24 +35,33 @@ plan has already been reviewed or otherwise approved for decomposition.
 
 1. Read `${input:plan}` in full.
 2. Confirm the file exists and represents an implementation plan.
-3. Locate the latest `## Plan Review` section and require literal machine-readable
-   markers: `dispatch_mode:` and `decision:`. Missing markers fail closed because
-   they may indicate reviewer dispatch was silently skipped.
-4. Interpret `decision:`:
-   * `decision: PASS` — proceed.
-   * `decision: ADVISORY` — proceed only with explicit authorization recorded in
-     the harvest invocation or plan review notes; otherwise halt and request the
-     operator decision.
-   * `decision: FAIL` or any other value — halt; the plan is not harvest-ready.
-5. Interpret `dispatch_mode:`. `multi-agent`, `single-agent-declared-degradation`,
-   and `same-model-declared-degradation` are acceptable only when the review section
+3. Resolve the plan's frontmatter `review_manifest` path (workspace-relative; it must
+   resolve inside the workspace root). Read that manifest through the review-manifest
+   normalizer contract (`ReadReviewManifest` / `NormalizeReviewManifest`, reference
+   implementation in `internal/ops`), which accepts attempt-roster, cycle-record,
+   pre-review and live frontmatter manifests. Never read a `decision:` marker from the
+   plan body: the manifest is the single review authority.
+4. Evaluate the gate against the plan's current frontmatter `revision`
+   (`EvaluateHarvestAdmission`) and report exactly one state:
+   * `HARVEST_ADMITTED` — the normalized manifest reports `verdict: PASS` at
+     `latest_attempt`, and that attempt reviewed the plan's current revision. Proceed.
+   * `HARVEST_REFUSED` — no `review_manifest` reference, manifest absent, no latest
+     attempt, a non-`PASS` verdict (including `ADVISORY` and `FAIL`), or a `PASS`
+     against a superseded or unrecorded plan revision. Halt; the plan is not
+     harvest-ready. Recommend `plan-review` (revise and re-review for `ADVISORY`).
+   * `MANIFEST_QUARANTINED` — the manifest could not be normalized (empty, truncated,
+     malformed, wrong types, unreadable, or outside the workspace). This is a fail
+     state, never absence: halt and report the quarantine reason.
+5. Interpret the latest attempt's `dispatch_mode` (roster entry, or the manifest's
+   `dispatch_mode` extra). `multi-agent`, `single-agent-declared-degradation`,
+   and `same-model-declared-degradation` are acceptable only when the review record
    states that every selected persona was covered. Missing, empty, or unavailable
    dispatch modes halt before backlog creation.
-6. Confirm the plan has already cleared the review gate or is explicitly marked ready
-   for harvesting according to the markers above.
-7. Halt if the plan is missing, unreadable, lacks review markers, has a FAIL decision,
-   has an unauthorized ADVISORY decision, or is clearly not ready for backlog
-   creation. Recommend running `plan-review` first when the review state is unclear.
+6. Confirm the plan has already cleared the review gate according to the admission
+   state above.
+7. Halt if the plan is missing, unreadable, is not `HARVEST_ADMITTED`, has an
+   unacceptable dispatch mode, or is clearly not ready for backlog creation.
+   Recommend running `plan-review` first when the review state is unclear.
 
 ### Phase 2: Parse the plan structure
 

@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **Harvest review gate is fail-closed (180-F):** the previous ADVISORY-with-operator-authorization path in harvest is
+  removed; an ADVISORY verdict now yields `HARVEST_REFUSED`. Harvest admission also validates the canonical manifest
+  and cross-checks the roster entry for the latest attempt.
+
 - **`graphtor-docs` capability pack renamed to `kbdb` (FCD7A8CB, 045-DL):** the external documentation-retrieval pack is
   now `kbdb` across the pack registry, JSON schemas, `schemacontracts`/`verifyworkspace`/`deploy`/`testgraph`, the
   `kbdb.instructions.md` overlay (template and installed mirror), foundation/agent/skill/prompt/startup-script
