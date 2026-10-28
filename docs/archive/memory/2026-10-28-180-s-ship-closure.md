@@ -18,5 +18,5 @@ Dark mode (P-017) run, 5th and final shipment of the Option A sequence `221-S`, 
 
 ## Closure
 
-- `gsd shipment cascade-close --classify-only` selected `CASCADE` (qualifying set `[172-F]`); the mutating `--detach` run exited 0 with postcondition `pass`. No direct `backlogit shipment ship` call. `180-S` archived as shipped, `172-F` archived.
+- `gsd shipment cascade-close --classify-only` selected `CASCADE` (qualifying set `[172-F]`); the mutating `--detach` run exited 0 with postcondition `pass`. No agent- or operator-issued direct `backlogit shipment ship` call; the `gsd` cascade runner invoked it itself, as recorded in the close evidence. `180-S` archived as shipped, `172-F` archived.
 - backlogit is 1.12.0 (verified engine line is 1.11): disclosure carried forward, stash `D1B35CEC`.
