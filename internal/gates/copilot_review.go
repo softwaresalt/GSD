@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Severity levels for Copilot review findings.
@@ -22,6 +23,9 @@ const (
 	SeveritySuggestion = "suggestion"
 	SeverityNit        = "nit"
 )
+
+// maxReviewPages bounds pagination loops so a misbehaving API cannot spin forever.
+const maxReviewPages = 1000
 
 var (
 	// CopilotBotLoginPrefixes identifies GitHub Copilot review bot accounts.
@@ -49,6 +53,16 @@ var (
 	lowSeverityKeywordsRe    = regexp.MustCompile(`(?i)\b(nit|nitpick|minor|typo|style|formatting|cosmetic|consider\s+renaming|optional)\b`)
 	suggestionFenceRe        = regexp.MustCompile("(?i)```suggestion\\b")
 	structuredBodyFindingRe  = regexp.MustCompile(`(?im)^\s*(?:[-*]\s+|\d+\.\s+|#{2,4}\s+)?(?:\[\s*(critical|high|medium|low|suggestion|nit|nitpick)\s*\]|\*\*\s*(critical|high|medium|low|suggestion|nit|nitpick)\s*\*\*)\s*(?::|-|—)?\s*(.+)$`)
+
+	detailsOpenRe       = regexp.MustCompile(`(?i)<details\b[^>]*>`)
+	detailsCloseRe      = regexp.MustCompile(`(?i)</details\s*>`)
+	previouslyMissedRe  = regexp.MustCompile(`(?is)<summary[^>]*>(?:\s*<[a-z][^>]*>)*([^<]*previously\s+missed[^<]*)(?:</[a-z]+>\s*)*</summary>`)
+	sectionHeadingRe    = regexp.MustCompile(`(?im)^[ ]{0,3}#{1,6}[ \t]*(?:suppressed\s+comments|previously\s+missed)\b.*$`)
+	anyHeadingRe        = regexp.MustCompile(`(?m)^[ ]{0,3}#{1,6}[ \t]`)
+	htmlTagRe           = regexp.MustCompile(`<[^>]+>`)
+	bulletLineRe        = regexp.MustCompile(`^[ ]{0,3}[-*]\s+`)
+	sectionCountRe      = regexp.MustCompile(`\((\d+)\)|^\s*(\d+)\s`)
+	dispositionMarkerRe = regexp.MustCompile(`(?i)copilot-review-body-disposition\s*:\s*([^\r\n]*)`)
 )
 
 // CopilotFinding is a single classified finding from a Copilot PR review.
@@ -70,6 +84,9 @@ type ReviewCheckResult struct {
 	PRNumber             int              `json:"pr_number"`
 	CopilotReviewPresent bool             `json:"copilot_review_present"`
 	ReviewState          string           `json:"review_state"`
+	HeadRefOID           string           `json:"head_ref_oid"`
+	CopilotReviewPending bool             `json:"copilot_review_pending"`
+	CurrentHeadReviewed  bool             `json:"current_head_reviewed"`
 	TotalFindings        int              `json:"total_findings"`
 	UnresolvedBlocking   int              `json:"unresolved_blocking"`
 	UnresolvedAdvisory   int              `json:"unresolved_advisory"`
@@ -80,6 +97,13 @@ type ReviewCheckResult struct {
 	SeverityCounts       map[string]int   `json:"severity_counts"`
 }
 
+// ReviewMeta carries PR-level freshness and engagement metadata required by every check path.
+type ReviewMeta struct {
+	HeadRefOID       string
+	CopilotRequested bool
+	IssueComments    []map[string]any
+}
+
 func isCopilotAuthor(login string) bool {
 	norm := strings.ToLower(strings.TrimSpace(login))
 	for _, p := range CopilotBotLoginPrefixes {
@@ -88,6 +112,11 @@ func isCopilotAuthor(login string) bool {
 		}
 	}
 	return false
+}
+
+// isCopilotRequester also accepts the "Copilot" display login used by REST requested_reviewers.
+func isCopilotRequester(login string) bool {
+	return isCopilotAuthor(login) || strings.EqualFold(strings.TrimSpace(login), "copilot")
 }
 
 // InferSeverityFromText infers a canonical severity level from a review comment body.
@@ -120,6 +149,25 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// idString renders JSON scalars (including json.Number and float64) as stable identifier strings.
+func idString(v any) string {
+	switch val := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return val
+	case json.Number:
+		return val.String()
+	case float64:
+		return strconv.FormatFloat(val, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(val)
+	case int64:
+		return strconv.FormatInt(val, 10)
+	}
+	return fmt.Sprintf("%v", v)
+}
+
 // ClassifyFinding classifies a single review comment dictionary into a CopilotFinding.
 func ClassifyFinding(comment map[string]any, source, threadID string) CopilotFinding {
 	body := strings.TrimSpace(fmt.Sprintf("%v", comment["body"]))
@@ -148,7 +196,6 @@ func ClassifyFinding(comment map[string]any, source, threadID string) CopilotFin
 	if severity == "" {
 		severity = InferSeverityFromText(body)
 	}
-	isBlocking := BlockingSeverities[severity] && !isResolved
 	lineVal := 0
 	if rawLine := comment["line"]; rawLine != nil {
 		lineVal = toInt(rawLine)
@@ -168,10 +215,12 @@ func ClassifyFinding(comment map[string]any, source, threadID string) CopilotFin
 	if s, ok := comment["source"].(string); ok && s != "" {
 		src = s
 	}
-	cid := ""
-	if comment["id"] != nil {
-		cid = fmt.Sprintf("%v", comment["id"])
+	// Under P-018 every unresolved Copilot inline thread blocks regardless of inferred severity.
+	isBlocking := !isResolved
+	if src != "inline_thread" {
+		isBlocking = BlockingSeverities[severity] && !isResolved
 	}
+	cid := idString(comment["id"])
 	author := extractAuthorLogin(comment)
 	pathStr, _ := comment["path"].(string)
 
@@ -195,6 +244,9 @@ func toInt(v any) int {
 		return val
 	case float64:
 		return int(val)
+	case json.Number:
+		n, _ := val.Int64()
+		return int(n)
 	case string:
 		n, _ := strconv.Atoi(val)
 		return n
@@ -219,42 +271,258 @@ func extractAuthorLogin(item map[string]any) string {
 	return ""
 }
 
-// ParseStructuredBodyFindings extracts structured severity-tagged findings from a top-level review summary body.
+type textRange struct{ start, end int }
+
+func inAnyRange(idx int, ranges []textRange) bool {
+	for _, r := range ranges {
+		if idx >= r.start && idx < r.end {
+			return true
+		}
+	}
+	return false
+}
+
+// balancedContent returns s up to the first </details> that closes an already-open outer <details>.
+func balancedContent(s string) string {
+	depth := 1
+	pos := 0
+	for pos < len(s) {
+		open := detailsOpenRe.FindStringIndex(s[pos:])
+		closeIdx := detailsCloseRe.FindStringIndex(s[pos:])
+		if open == nil && closeIdx == nil {
+			break
+		}
+		if open != nil && (closeIdx == nil || open[0] < closeIdx[0]) {
+			depth++
+			pos += open[1]
+			continue
+		}
+		depth--
+		if depth == 0 {
+			return s[:pos+closeIdx[0]]
+		}
+		pos += closeIdx[1]
+	}
+	return s
+}
+
+// nestedDetailsItems returns each top-level <details>…</details> block in s.
+func nestedDetailsItems(s string) []string {
+	var items []string
+	depth, start, pos := 0, -1, 0
+	for pos < len(s) {
+		open := detailsOpenRe.FindStringIndex(s[pos:])
+		closeIdx := detailsCloseRe.FindStringIndex(s[pos:])
+		if open == nil && closeIdx == nil {
+			break
+		}
+		if open != nil && (closeIdx == nil || open[0] < closeIdx[0]) {
+			if depth == 0 {
+				start = pos + open[0]
+			}
+			depth++
+			pos += open[1]
+			continue
+		}
+		if depth > 0 {
+			depth--
+			if depth == 0 {
+				items = append(items, s[start:pos+closeIdx[1]])
+			}
+		}
+		pos += closeIdx[1]
+	}
+	return items
+}
+
+func bulletItems(content string) []string {
+	var items, cur []string
+	flush := func() {
+		if len(cur) > 0 {
+			items = append(items, strings.Join(cur, " "))
+			cur = nil
+		}
+	}
+	for _, line := range strings.Split(content, "\n") {
+		switch {
+		case bulletLineRe.MatchString(line):
+			flush()
+			cur = []string{bulletLineRe.ReplaceAllString(line, "")}
+		case strings.TrimSpace(line) != "" && cur != nil:
+			cur = append(cur, line)
+		}
+	}
+	flush()
+	return items
+}
+
+func plainText(s string) string {
+	return strings.Join(strings.Fields(htmlTagRe.ReplaceAllString(s, " ")), " ")
+}
+
+// sectionItems splits a findings section into items: nested <details>, else bullets, else the whole text.
+func sectionItems(content, label string) []string {
+	if m := sectionCountRe.FindStringSubmatch(label); m != nil {
+		if n, err := strconv.Atoi(firstNonEmpty(m[1], m[2])); err == nil && n == 0 {
+			return nil
+		}
+	}
+	var raw []string
+	if nested := nestedDetailsItems(content); len(nested) > 0 {
+		raw = nested
+	} else if bullets := bulletItems(content); len(bullets) > 0 {
+		raw = bullets
+	} else {
+		raw = []string{content}
+	}
+	var out []string
+	for _, r := range raw {
+		if t := plainText(r); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// ParseStructuredBodyFindings extracts findings from a top-level review summary body: severity-tagged
+// markdown bullets, HTML <details> "previously missed" items, and "### Suppressed comments" sections.
 func ParseStructuredBodyFindings(reviewID, author, body string) []CopilotFinding {
 	if strings.TrimSpace(body) == "" {
 		return nil
 	}
-	var findings []CopilotFinding
-	matches := structuredBodyFindingRe.FindAllStringSubmatch(body, -1)
-	for idx, m := range matches {
-		rawSev := strings.ToLower(firstNonEmpty(m[1], m[2]))
-		if rawSev == "nitpick" {
-			rawSev = SeverityNit
+	type item struct {
+		text     string
+		severity string
+	}
+	var items []item
+	var ranges []textRange
+
+	for _, m := range previouslyMissedRe.FindAllStringSubmatchIndex(body, -1) {
+		content := balancedContent(body[m[1]:])
+		ranges = append(ranges, textRange{m[0], m[1] + len(content)})
+		for _, t := range sectionItems(content, body[m[2]:m[3]]) {
+			items = append(items, item{text: t})
 		}
-		summaryText := strings.TrimSpace(m[3])
-		isBlocking := BlockingSeverities[rawSev]
+	}
+	for _, m := range sectionHeadingRe.FindAllStringIndex(body, -1) {
+		if inAnyRange(m[0], ranges) {
+			continue
+		}
+		rest := body[m[1]:]
+		end := len(rest)
+		if h := anyHeadingRe.FindStringIndex(rest); h != nil {
+			end = h[0]
+		}
+		content := balancedContent(rest[:end])
+		ranges = append(ranges, textRange{m[0], m[1] + end})
+		for _, t := range sectionItems(content, body[m[0]:m[1]]) {
+			items = append(items, item{text: t})
+		}
+	}
+	for _, m := range structuredBodyFindingRe.FindAllStringSubmatchIndex(body, -1) {
+		if inAnyRange(m[0], ranges) {
+			continue
+		}
+		sev := ""
+		if m[2] >= 0 {
+			sev = strings.ToLower(body[m[2]:m[3]])
+		} else {
+			sev = strings.ToLower(body[m[4]:m[5]])
+		}
+		if sev == "nitpick" {
+			sev = SeverityNit
+		}
+		items = append(items, item{text: strings.TrimSpace(body[m[6]:m[7]]), severity: sev})
+	}
+
+	var findings []CopilotFinding
+	seen := map[string]bool{}
+	for _, it := range items {
+		if seen[it.text] {
+			continue
+		}
+		seen[it.text] = true
+		sev := it.severity
+		if sev == "" {
+			sev = InferSeverityFromText(it.text)
+		}
 		findings = append(findings, CopilotFinding{
-			CommentID:  fmt.Sprintf("%s:body:%d", reviewID, idx+1),
+			CommentID:  fmt.Sprintf("%s:body:%d", reviewID, len(findings)+1),
 			Author:     author,
-			Path:       "",
-			Line:       0,
-			Body:       summaryText,
-			Severity:   rawSev,
+			Body:       it.text,
+			Severity:   sev,
 			IsResolved: false,
-			IsBlocking: isBlocking,
-			ThreadID:   "",
+			IsBlocking: true,
 			Source:     "review_body",
 		})
 	}
 	return findings
 }
 
+// trustedDispositions collects review IDs named by Copilot-Review-Body-Disposition markers in
+// issue comments authored by OWNER, MEMBER, or COLLABORATOR.
+func trustedDispositions(issueComments []map[string]any) map[string]bool {
+	out := map[string]bool{}
+	for _, ic := range issueComments {
+		assoc, _ := ic["author_association"].(string)
+		if assoc == "" {
+			assoc, _ = ic["authorAssociation"].(string)
+		}
+		switch strings.ToUpper(strings.TrimSpace(assoc)) {
+		case "OWNER", "MEMBER", "COLLABORATOR":
+		default:
+			continue
+		}
+		body, _ := ic["body"].(string)
+		for _, m := range dispositionMarkerRe.FindAllStringSubmatch(body, -1) {
+			for _, tok := range strings.FieldsFunc(m[1], func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+				tok = strings.Trim(tok, "`*.;:()[]\"'")
+				if tok != "" {
+					out[strings.ToLower(tok)] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+func reviewCompleted(state string) bool {
+	switch strings.ToUpper(state) {
+	case "COMMENTED", "CHANGES_REQUESTED", "APPROVED":
+		return true
+	}
+	return false
+}
+
+func verifyFailed(prNumber int, head, summary string) ReviewCheckResult {
+	return ReviewCheckResult{
+		PRNumber:       prNumber,
+		ReviewState:    "VERIFY_FAILED",
+		HeadRefOID:     head,
+		Passed:         false,
+		Summary:        summary,
+		SeverityCounts: map[string]int{},
+	}
+}
+
 // EvaluateReviewPayload evaluates PR reviews and review comments from GitHub API JSON payloads.
-func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, requireCopilotReview bool) ReviewCheckResult {
+// It fails closed (VERIFY_FAILED) when the PR head SHA is unknown.
+func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, requireCopilotReview bool, meta ReviewMeta) ReviewCheckResult {
+	head := strings.TrimSpace(meta.HeadRefOID)
+	if head == "" {
+		return verifyFailed(prNumber, "", fmt.Sprintf("PR #%d: head commit (headRefOid) is unavailable; cannot verify Copilot review freshness.", prNumber))
+	}
 	var copilotReviews []map[string]any
+	currentHeadReviewed := false
 	for _, r := range reviews {
-		if isCopilotAuthor(extractAuthorLogin(r)) {
-			copilotReviews = append(copilotReviews, r)
+		if !isCopilotAuthor(extractAuthorLogin(r)) {
+			continue
+		}
+		copilotReviews = append(copilotReviews, r)
+		state, _ := r["state"].(string)
+		commit := firstNonEmpty(idString(r["commit_oid"]), idString(r["commit_id"]))
+		if reviewCompleted(state) && commit != "" && strings.EqualFold(commit, head) {
+			currentHeadReviewed = true
 		}
 	}
 	copilotPresent := len(copilotReviews) > 0
@@ -269,9 +537,11 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 	}
 
 	var findings []CopilotFinding
+	inlineCount := 0
 	for _, c := range comments {
 		if isCopilotAuthor(extractAuthorLogin(c)) {
 			findings = append(findings, ClassifyFinding(c, "inline_thread", ""))
+			inlineCount++
 		}
 	}
 	inlineBodySnippets := make(map[string]bool, len(findings))
@@ -280,23 +550,38 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 			inlineBodySnippets[f.Body] = true
 		}
 	}
+	dispositioned := trustedDispositions(meta.IssueComments)
+	bodyBlocking := 0
 	for _, r := range copilotReviews {
 		rAuthor := extractAuthorLogin(r)
 		rBody, _ := r["body"].(string)
-		rID := "review"
-		if r["id"] != nil {
-			rID = fmt.Sprintf("%v", r["id"])
+		rID := idString(r["id"])
+		if rID == "" {
+			rID = "review"
+		}
+		disposed := false
+		for _, cand := range []string{rID, idString(r["database_id"])} {
+			if cand != "" && dispositioned[strings.ToLower(cand)] {
+				disposed = true
+			}
 		}
 		for _, bf := range ParseStructuredBodyFindings(rID, rAuthor, rBody) {
-			if !inlineBodySnippets[bf.Body] {
-				findings = append(findings, bf)
+			if inlineBodySnippets[bf.Body] {
+				continue
 			}
+			if disposed {
+				bf.IsResolved, bf.IsBlocking = true, false
+			} else {
+				bodyBlocking++
+			}
+			findings = append(findings, bf)
 		}
 	}
 
 	unresolvedBlocking := 0
 	unresolvedAdvisory := 0
 	resolvedCount := 0
+	inlineBlocking := 0
 	sevCounts := make(map[string]int, len(SeverityOrdered))
 	for _, s := range SeverityOrdered {
 		sevCounts[s] = 0
@@ -304,6 +589,9 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 	for _, f := range findings {
 		if f.IsBlocking {
 			unresolvedBlocking++
+			if f.Source != "review_body" {
+				inlineBlocking++
+			}
 		} else if !f.IsResolved {
 			unresolvedAdvisory++
 		}
@@ -315,18 +603,30 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 		}
 	}
 
+	engaged := requireCopilotReview || copilotPresent || meta.CopilotRequested || inlineCount > 0
+	state := latestState
 	var passed bool
 	var summary string
-	if requireCopilotReview && !copilotPresent {
-		passed = false
-		summary = fmt.Sprintf("PR #%d: No Copilot automated review detected yet.", prNumber)
-	} else if unresolvedBlocking > 0 {
-		passed = false
+	switch {
+	case !engaged:
+		state, passed = "NOT_APPLICABLE", true
+		summary = fmt.Sprintf("PR #%d: Copilot review is not engaged (auto enforcement); gate not applicable.", prNumber)
+	case meta.CopilotRequested || !currentHeadReviewed:
+		state = "WAITING_FOR_REVIEW"
+		summary = fmt.Sprintf("PR #%d: waiting for a completed Copilot review of head %s (review requested: %v).", prNumber, head, meta.CopilotRequested)
+	case inlineBlocking > 0:
+		state = "UNRESOLVED_THREADS"
 		summary = fmt.Sprintf(
 			"PR #%d: %d unresolved blocking Copilot finding(s) must be addressed before merge (%d advisory, %d resolved).",
 			prNumber, unresolvedBlocking, unresolvedAdvisory, resolvedCount,
 		)
-	} else {
+	case bodyBlocking > 0:
+		state = "UNDISPOSITIONED_BODY_FINDINGS"
+		summary = fmt.Sprintf(
+			"PR #%d: %d Copilot review-body finding(s) lack a trusted Copilot-Review-Body-Disposition marker.",
+			prNumber, bodyBlocking,
+		)
+	default:
 		passed = true
 		summary = fmt.Sprintf(
 			"PR #%d: Copilot review gate PASSED (0 unresolved blocking findings, %d advisory, %d resolved).",
@@ -337,7 +637,10 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 	return ReviewCheckResult{
 		PRNumber:             prNumber,
 		CopilotReviewPresent: copilotPresent,
-		ReviewState:          latestState,
+		ReviewState:          state,
+		HeadRefOID:           head,
+		CopilotReviewPending: meta.CopilotRequested,
+		CurrentHeadReviewed:  currentHeadReviewed,
 		TotalFindings:        len(findings),
 		UnresolvedBlocking:   unresolvedBlocking,
 		UnresolvedAdvisory:   unresolvedAdvisory,
@@ -349,39 +652,61 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 	}
 }
 
-// BuildGraphQLReviewThreadsQuery returns the GraphQL query for fetching PR reviews and reviewThreads.
+// BuildGraphQLReviewThreadsQuery returns the cursor-paginated GraphQL query for PR review state.
 func BuildGraphQLReviewThreadsQuery() string {
-	return `query($owner: String!, $name: String!, $prNumber: Int!) {
+	return `query($owner: String!, $name: String!, $prNumber: Int!, $requestsCursor: String, $reviewsCursor: String, $threadsCursor: String, $commentsCursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $prNumber) {
-      reviews(last: 50) {
+      headRefOid
+      reviewRequests(first: 100, after: $requestsCursor) {
+        pageInfo { hasNextPage endCursor }
         nodes {
-          id
-          state
-          body
-          author {
-            login
+          requestedReviewer {
+            __typename
+            ... on Bot { login }
+            ... on User { login }
           }
         }
       }
-      reviewThreads(last: 100) {
+      reviews(first: 100, after: $reviewsCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          databaseId
+          state
+          body
+          submittedAt
+          commit { oid }
+          author { login }
+        }
+      }
+      reviewThreads(first: 100, after: $threadsCursor) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           id
           isResolved
           isOutdated
           path
           line
-          comments(first: 20) {
+          comments(first: 100) {
+            pageInfo { hasNextPage endCursor }
             nodes {
               id
               body
               path
               line
-              author {
-                login
-              }
+              author { login }
             }
           }
+        }
+      }
+      comments(first: 100, after: $commentsCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          databaseId
+          body
+          authorAssociation
+          author { login }
         }
       }
     }
@@ -389,56 +714,79 @@ func BuildGraphQLReviewThreadsQuery() string {
 }`
 }
 
+// BuildGraphQLThreadCommentsQuery returns the query that pages the comments of a single review thread.
+func BuildGraphQLThreadCommentsQuery() string {
+	return `query($threadId: ID!, $threadCommentsCursor: String) {
+  node(id: $threadId) {
+    ... on PullRequestReviewThread {
+      comments(first: 100, after: $threadCommentsCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          body
+          path
+          line
+          author { login }
+        }
+      }
+    }
+  }
+}`
+}
+
+func asMap(v any) map[string]any {
+	m, _ := v.(map[string]any)
+	return m
+}
+
+func nodesOf(block any) []any {
+	n, _ := asMap(block)["nodes"].([]any)
+	return n
+}
+
 // ParseGraphQLReviewThreadsResponse normalizes a GitHub GraphQL pullRequest response into (reviews, comments).
 func ParseGraphQLReviewThreadsResponse(payload map[string]any) ([]map[string]any, []map[string]any) {
-	data, _ := payload["data"].(map[string]any)
-	repo, _ := data["repository"].(map[string]any)
-	pr, _ := repo["pullRequest"].(map[string]any)
-	reviewsBlock, _ := pr["reviews"].(map[string]any)
-	reviewNodes, _ := reviewsBlock["nodes"].([]any)
-	threadsBlock, _ := pr["reviewThreads"].(map[string]any)
-	threadNodes, _ := threadsBlock["nodes"].([]any)
+	pr := asMap(asMap(asMap(payload["data"])["repository"])["pullRequest"])
 
 	var reviews []map[string]any
-	for _, rawR := range reviewNodes {
-		node, ok := rawR.(map[string]any)
-		if !ok {
+	for _, rawR := range nodesOf(pr["reviews"]) {
+		node := asMap(rawR)
+		if node == nil {
 			continue
 		}
-		authorObj, _ := node["author"].(map[string]any)
-		login, _ := authorObj["login"].(string)
+		login, _ := asMap(node["author"])["login"].(string)
 		state, _ := node["state"].(string)
 		if state == "" {
 			state = "COMMENTED"
 		}
 		body, _ := node["body"].(string)
+		oid, _ := asMap(node["commit"])["oid"].(string)
 		reviews = append(reviews, map[string]any{
-			"id":    fmt.Sprintf("%v", node["id"]),
-			"state": state,
-			"body":  body,
-			"user":  map[string]any{"login": login},
+			"id":          idString(node["id"]),
+			"database_id": idString(node["databaseId"]),
+			"state":       state,
+			"body":        body,
+			"commit_oid":  oid,
+			"user":        map[string]any{"login": login},
 		})
 	}
 
 	var comments []map[string]any
-	for _, rawT := range threadNodes {
-		thread, ok := rawT.(map[string]any)
-		if !ok {
+	for _, rawT := range nodesOf(pr["reviewThreads"]) {
+		thread := asMap(rawT)
+		if thread == nil {
 			continue
 		}
-		threadID := fmt.Sprintf("%v", thread["id"])
+		threadID := idString(thread["id"])
 		isResolved, _ := thread["isResolved"].(bool)
 		tPath, _ := thread["path"].(string)
 		tLine := toInt(thread["line"])
-		cBlock, _ := thread["comments"].(map[string]any)
-		cNodes, _ := cBlock["nodes"].([]any)
-		for _, rawC := range cNodes {
-			cNode, ok := rawC.(map[string]any)
-			if !ok {
+		for _, rawC := range nodesOf(thread["comments"]) {
+			cNode := asMap(rawC)
+			if cNode == nil {
 				continue
 			}
-			cAuthor, _ := cNode["author"].(map[string]any)
-			cLogin, _ := cAuthor["login"].(string)
+			cLogin, _ := asMap(cNode["author"])["login"].(string)
 			cPath, _ := cNode["path"].(string)
 			if cPath == "" {
 				cPath = tPath
@@ -449,7 +797,7 @@ func ParseGraphQLReviewThreadsResponse(payload map[string]any) ([]map[string]any
 			}
 			cBody, _ := cNode["body"].(string)
 			comments = append(comments, map[string]any{
-				"id":          fmt.Sprintf("%v", cNode["id"]),
+				"id":          idString(cNode["id"]),
 				"thread_id":   threadID,
 				"path":        cPath,
 				"line":        cLine,
@@ -483,7 +831,18 @@ var RunGhSubprocessFunc = func(args []string, cwd string, timeout time.Duration)
 	return 0, stdout.String(), stderr.String(), nil
 }
 
-// RunGhGraphQLReviewCheck queries GitHub PR reviews and reviewThreads via `gh api graphql`.
+func decodeJSON(s string, v any) error {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	return dec.Decode(v)
+}
+
+func ghErrorResult(prNumber int, state, summary string) ReviewCheckResult {
+	return ReviewCheckResult{PRNumber: prNumber, ReviewState: state, Passed: false, Summary: summary, SeverityCounts: map[string]int{}}
+}
+
+// RunGhGraphQLReviewCheck queries GitHub PR reviews and reviewThreads via `gh api graphql`,
+// following cursors to exhaustion. Any fetch or pagination failure fails closed (ERROR + error).
 func RunGhGraphQLReviewCheck(prNumber int, repo, workspace string, requireCopilotReview bool) (ReviewCheckResult, error) {
 	var owner, name string
 	if strings.Contains(repo, "/") {
@@ -505,24 +864,179 @@ func RunGhGraphQLReviewCheck(prNumber int, repo, workspace string, requireCopilo
 	if owner == "" || name == "" {
 		return ReviewCheckResult{}, fmt.Errorf("empty owner or repository name")
 	}
-	query := BuildGraphQLReviewThreadsQuery()
-	cmdArgs := []string{
-		"gh", "api", "graphql",
-		"-f", fmt.Sprintf("query=%s", query),
-		"-F", fmt.Sprintf("owner=%s", owner),
-		"-F", fmt.Sprintf("name=%s", name),
-		"-F", fmt.Sprintf("prNumber=%d", prNumber),
+	fail := func(format string, a ...any) (ReviewCheckResult, error) {
+		msg := fmt.Sprintf(format, a...)
+		return ghErrorResult(prNumber, "ERROR", "GraphQL review check failed closed: "+msg), errors.New(msg)
 	}
-	rc, out, stderr, err := RunGhSubprocessFunc(cmdArgs, workspace, 60*time.Second)
-	if err != nil || rc != 0 {
-		return ReviewCheckResult{}, fmt.Errorf("gh api graphql failed: %s", strings.TrimSpace(stderr))
+	runQuery := func(query string, vars [][2]string) (map[string]any, error) {
+		args := []string{"gh", "api", "graphql", "-f", "query=" + query}
+		for _, kv := range vars {
+			flag := "-f" // raw string: cursors and IDs must never be type-coerced
+			if kv[0] == "prNumber" {
+				flag = "-F"
+			}
+			args = append(args, flag, kv[0]+"="+kv[1])
+		}
+		rc, out, stderr, err := RunGhSubprocessFunc(args, workspace, 60*time.Second)
+		if err != nil || rc != 0 {
+			return nil, fmt.Errorf("gh api graphql failed: %s", strings.TrimSpace(stderr))
+		}
+		var payload map[string]any
+		if err := decodeJSON(out, &payload); err != nil {
+			return nil, fmt.Errorf("invalid GraphQL JSON: %v", err)
+		}
+		if errs, ok := payload["errors"]; ok && errs != nil {
+			return nil, fmt.Errorf("GraphQL returned errors: %v", errs)
+		}
+		return payload, nil
 	}
-	var payload map[string]any
-	if err := json.Unmarshal([]byte(out), &payload); err != nil {
-		return ReviewCheckResult{}, err
+
+	type connState struct {
+		cursorVar string
+		cursor    string
+		done      bool
+		nodes     []any
 	}
-	reviews, comments := ParseGraphQLReviewThreadsResponse(payload)
-	return EvaluateReviewPayload(prNumber, reviews, comments, requireCopilotReview), nil
+	conns := map[string]*connState{
+		"reviewRequests": {cursorVar: "requestsCursor"},
+		"reviews":        {cursorVar: "reviewsCursor"},
+		"reviewThreads":  {cursorVar: "threadsCursor"},
+		"comments":       {cursorVar: "commentsCursor"},
+	}
+	order := []string{"reviewRequests", "reviews", "reviewThreads", "comments"}
+	head := ""
+	finished := false
+	for page := 0; page < maxReviewPages && !finished; page++ {
+		vars := [][2]string{{"owner", owner}, {"name", name}, {"prNumber", strconv.Itoa(prNumber)}}
+		for _, k := range order {
+			if c := conns[k]; !c.done && c.cursor != "" {
+				vars = append(vars, [2]string{c.cursorVar, c.cursor})
+			}
+		}
+		payload, err := runQuery(BuildGraphQLReviewThreadsQuery(), vars)
+		if err != nil {
+			return fail("%v", err)
+		}
+		pr := asMap(asMap(asMap(payload["data"])["repository"])["pullRequest"])
+		if pr == nil {
+			return fail("pullRequest missing from GraphQL response")
+		}
+		if page == 0 {
+			head, _ = pr["headRefOid"].(string)
+		}
+		finished = true
+		for _, k := range order {
+			c := conns[k]
+			if c.done {
+				continue
+			}
+			block := asMap(pr[k])
+			if block == nil {
+				return fail("%s connection missing from GraphQL response", k)
+			}
+			c.nodes = append(c.nodes, nodesOf(block)...)
+			pi := asMap(block["pageInfo"])
+			if pi == nil {
+				return fail("%s pageInfo missing", k)
+			}
+			if next, _ := pi["hasNextPage"].(bool); next {
+				end, _ := pi["endCursor"].(string)
+				if end == "" || end == c.cursor {
+					return fail("%s pagination cannot advance (empty or repeated endCursor)", k)
+				}
+				c.cursor = end
+				finished = false
+			} else {
+				c.done = true
+			}
+		}
+	}
+	if !finished {
+		return fail("pagination exceeded %d pages", maxReviewPages)
+	}
+
+	for _, rawT := range conns["reviewThreads"].nodes {
+		thread := asMap(rawT)
+		cBlock := asMap(thread["comments"])
+		if cBlock == nil {
+			return fail("thread comments connection missing")
+		}
+		cursor := ""
+		for pi := asMap(cBlock["pageInfo"]); ; {
+			next, _ := pi["hasNextPage"].(bool)
+			if !next {
+				break
+			}
+			end, _ := pi["endCursor"].(string)
+			if end == "" || end == cursor {
+				return fail("thread %v comment pagination cannot advance", thread["id"])
+			}
+			cursor = end
+			payload, err := runQuery(BuildGraphQLThreadCommentsQuery(), [][2]string{{"threadId", idString(thread["id"])}, {"threadCommentsCursor", cursor}})
+			if err != nil {
+				return fail("%v", err)
+			}
+			more := asMap(asMap(asMap(payload["data"])["node"])["comments"])
+			if more == nil {
+				return fail("thread %v comments page missing", thread["id"])
+			}
+			cBlock["nodes"] = append(nodesOf(cBlock), nodesOf(more)...)
+			pi = asMap(more["pageInfo"])
+			if pi == nil {
+				return fail("thread %v comments pageInfo missing", thread["id"])
+			}
+		}
+	}
+
+	assembled := map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
+		"reviews":       map[string]any{"nodes": conns["reviews"].nodes},
+		"reviewThreads": map[string]any{"nodes": conns["reviewThreads"].nodes},
+	}}}}
+	reviews, comments := ParseGraphQLReviewThreadsResponse(assembled)
+
+	meta := ReviewMeta{HeadRefOID: head}
+	for _, rawN := range conns["reviewRequests"].nodes {
+		login, _ := asMap(asMap(rawN)["requestedReviewer"])["login"].(string)
+		if isCopilotRequester(login) {
+			meta.CopilotRequested = true
+		}
+	}
+	for _, rawN := range conns["comments"].nodes {
+		n := asMap(rawN)
+		if n == nil {
+			continue
+		}
+		login, _ := asMap(n["author"])["login"].(string)
+		assoc, _ := n["authorAssociation"].(string)
+		body, _ := n["body"].(string)
+		meta.IssueComments = append(meta.IssueComments, map[string]any{
+			"database_id":        idString(n["databaseId"]),
+			"author":             login,
+			"author_association": assoc,
+			"body":               body,
+		})
+	}
+	return EvaluateReviewPayload(prNumber, reviews, comments, requireCopilotReview, meta), nil
+}
+
+// restPaginate fetches every page of a REST list endpoint (?per_page=100&page=N) or fails.
+func restPaginate(endpoint, workspace string) ([]map[string]any, error) {
+	var all []map[string]any
+	for page := 1; page <= maxReviewPages; page++ {
+		rc, out, stderr, err := RunGhSubprocessFunc([]string{"gh", "api", fmt.Sprintf("%s?per_page=100&page=%d", endpoint, page)}, workspace, 60*time.Second)
+		if err != nil || rc != 0 {
+			return nil, fmt.Errorf("%s page %d: %s", endpoint, page, strings.TrimSpace(stderr))
+		}
+		var items []map[string]any
+		if err := decodeJSON(out, &items); err != nil {
+			return nil, fmt.Errorf("%s page %d: invalid JSON: %v", endpoint, page, err)
+		}
+		all = append(all, items...)
+		if len(items) < 100 {
+			return all, nil
+		}
+	}
+	return nil, fmt.Errorf("%s: pagination exceeded %d pages", endpoint, maxReviewPages)
 }
 
 // RunGhReviewCheck queries GitHub PR reviews and comments via `gh` CLI (GraphQL first, REST fallback).
@@ -534,44 +1048,55 @@ func RunGhReviewCheck(prNumber int, repo, workspace string, requireCopilotReview
 	if repoSlug == "" {
 		repoSlug = "{owner}/{repo}"
 	}
-	reviewsEndpoint := fmt.Sprintf("repos/%s/pulls/%d/reviews", repoSlug, prNumber)
-	commentsEndpoint := fmt.Sprintf("repos/%s/pulls/%d/comments", repoSlug, prNumber)
+	fail := func(format string, a ...any) ReviewCheckResult {
+		return verifyFailed(prNumber, "", "REST fallback failed closed: "+fmt.Sprintf(format, a...))
+	}
 
-	rc1, out1, err1Str, err1 := RunGhSubprocessFunc([]string{"gh", "api", reviewsEndpoint}, workspace, 60*time.Second)
-	rc2, out2, _, err2 := RunGhSubprocessFunc([]string{"gh", "api", commentsEndpoint}, workspace, 60*time.Second)
-	if err1 != nil || err2 != nil {
-		return ReviewCheckResult{
-			PRNumber:       prNumber,
-			ReviewState:    "ERROR",
-			Passed:         false,
-			Summary:        "Failed to invoke `gh api` (timeout or `gh` CLI not installed).",
-			SeverityCounts: map[string]int{},
+	rc, out, stderr, err := RunGhSubprocessFunc([]string{"gh", "api", fmt.Sprintf("repos/%s/pulls/%d", repoSlug, prNumber)}, workspace, 60*time.Second)
+	if err != nil || rc != 0 {
+		return fail("unable to fetch the PR resource: %s", strings.TrimSpace(stderr))
+	}
+	var prDoc map[string]any
+	if err := decodeJSON(out, &prDoc); err != nil {
+		return fail("invalid PR JSON: %v", err)
+	}
+	head, _ := asMap(prDoc["head"])["sha"].(string)
+	if strings.TrimSpace(head) == "" {
+		return fail("PR head.sha is missing")
+	}
+	meta := ReviewMeta{HeadRefOID: head}
+	requested, _ := prDoc["requested_reviewers"].([]any)
+	for _, rr := range requested {
+		if login, _ := asMap(rr)["login"].(string); isCopilotRequester(login) {
+			meta.CopilotRequested = true
 		}
 	}
-	if rc1 != 0 {
-		return ReviewCheckResult{
-			PRNumber:       prNumber,
-			ReviewState:    "ERROR",
-			Passed:         false,
-			Summary:        fmt.Sprintf("Failed to fetch PR reviews via gh api: %s", strings.TrimSpace(err1Str)),
-			SeverityCounts: map[string]int{},
+
+	reviews, err := restPaginate(fmt.Sprintf("repos/%s/pulls/%d/reviews", repoSlug, prNumber), workspace)
+	if err != nil {
+		return fail("%v", err)
+	}
+	comments, err := restPaginate(fmt.Sprintf("repos/%s/pulls/%d/comments", repoSlug, prNumber), workspace)
+	if err != nil {
+		return fail("%v", err)
+	}
+	issueComments, err := restPaginate(fmt.Sprintf("repos/%s/issues/%d/comments", repoSlug, prNumber), workspace)
+	if err != nil {
+		return fail("%v", err)
+	}
+	for _, r := range reviews {
+		r["database_id"] = idString(r["id"])
+		r["commit_oid"] = idString(r["commit_id"])
+	}
+	meta.IssueComments = issueComments
+	for _, c := range comments {
+		if isCopilotAuthor(extractAuthorLogin(c)) {
+			res := verifyFailed(prNumber, head, "REST fallback cannot verify inline review thread resolution (GraphQL is required); Copilot inline review comments are present.")
+			res.CopilotReviewPresent = true
+			return res
 		}
 	}
-	var reviews []map[string]any
-	if json.Unmarshal([]byte(out1), &reviews) != nil {
-		return ReviewCheckResult{
-			PRNumber:       prNumber,
-			ReviewState:    "ERROR",
-			Passed:         false,
-			Summary:        "Failed to parse JSON response from `gh api`.",
-			SeverityCounts: map[string]int{},
-		}
-	}
-	var comments []map[string]any
-	if rc2 == 0 && strings.TrimSpace(out2) != "" {
-		_ = json.Unmarshal([]byte(out2), &comments)
-	}
-	return EvaluateReviewPayload(prNumber, reviews, comments, requireCopilotReview)
+	return EvaluateReviewPayload(prNumber, reviews, comments, requireCopilotReview, meta)
 }
 
 // FormatReviewReport formats a ReviewCheckResult as Markdown.
@@ -662,6 +1187,9 @@ func FormatReviewReportJSON(result ReviewCheckResult) string {
 		"pr_number":              result.PRNumber,
 		"copilot_review_present": result.CopilotReviewPresent,
 		"review_state":           result.ReviewState,
+		"head_ref_oid":           result.HeadRefOID,
+		"copilot_review_pending": result.CopilotReviewPending,
+		"current_head_reviewed":  result.CurrentHeadReviewed,
 		"total_findings":         result.TotalFindings,
 		"unresolved_blocking":    result.UnresolvedBlocking,
 		"unresolved_advisory":    result.UnresolvedAdvisory,

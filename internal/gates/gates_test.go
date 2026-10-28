@@ -1,10 +1,15 @@
 package gates
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGlobMatchAndSafeCommand(t *testing.T) {
@@ -37,15 +42,464 @@ func TestSizingAndCopilotReviewEvaluation(t *testing.T) {
 
 	reviews := []map[string]any{
 		{
-			"id":    "101",
-			"state": "COMMENTED",
-			"body":  "- [high] Fix SQL injection in query builder",
-			"user":  map[string]any{"login": "copilot-pull-request-reviewer[bot]"},
+			"id":         "101",
+			"state":      "COMMENTED",
+			"body":       "- [high] Fix SQL injection in query builder",
+			"user":       map[string]any{"login": "copilot-pull-request-reviewer[bot]"},
+			"commit_oid": testHead,
 		},
 	}
-	res := EvaluateReviewPayload(42, reviews, nil, true)
+	res := EvaluateReviewPayload(42, reviews, nil, true, ReviewMeta{HeadRefOID: testHead})
 	if res.Passed || res.UnresolvedBlocking != 1 {
 		t.Fatalf("expected blocking review finding to fail gate, got %+v", res)
+	}
+}
+
+const (
+	testHead   = "headsha0000000000000000000000000000000001"
+	testStale  = "oldsha00000000000000000000000000000000002"
+	copilotBot = "copilot-pull-request-reviewer[bot]"
+)
+
+func cpReview(id string, dbID int, state, commit, body string) map[string]any {
+	return map[string]any{
+		"id": id, "database_id": strconv.Itoa(dbID), "state": state, "commit_oid": commit, "body": body,
+		"user": map[string]any{"login": copilotBot},
+	}
+}
+
+func cpInline(id, body string, resolved bool) map[string]any {
+	return map[string]any{
+		"id": id, "thread_id": "T-" + id, "body": body, "is_resolved": resolved, "source": "inline_thread",
+		"path": "a.go", "line": 3, "user": map[string]any{"login": copilotBot},
+	}
+}
+
+func issueComment(dbID int, assoc, body string) map[string]any {
+	return map[string]any{
+		"database_id": strconv.Itoa(dbID), "author_association": assoc, "body": body,
+		"author": map[string]any{"login": "someone"},
+	}
+}
+
+const detailsBody = `Overview
+
+<details>
+<summary><strong>2 previously missed issues</strong></summary>
+
+<details><summary>a.go:10 nil pointer dereference</summary>Check err first.</details>
+<details><summary>b.go:20 unchecked error</summary>Return it.</details>
+</details>
+`
+
+func TestEvaluateMissingHeadFailsClosed(t *testing.T) {
+	res := EvaluateReviewPayload(1, []map[string]any{cpReview("R1", 1, "COMMENTED", testHead, "")}, nil, true, ReviewMeta{})
+	if res.Passed || res.ReviewState != "VERIFY_FAILED" {
+		t.Fatalf("expected VERIFY_FAILED, got %+v", res)
+	}
+}
+
+func TestEvaluateStaleReviewAndPendingRequestWait(t *testing.T) {
+	stale := EvaluateReviewPayload(1, []map[string]any{cpReview("R1", 1, "COMMENTED", testStale, "")}, nil, false, ReviewMeta{HeadRefOID: testHead})
+	if stale.Passed || stale.ReviewState != "WAITING_FOR_REVIEW" || stale.CurrentHeadReviewed {
+		t.Fatalf("stale review must wait, got %+v", stale)
+	}
+	pending := EvaluateReviewPayload(1, []map[string]any{cpReview("R1", 1, "COMMENTED", testHead, "")}, nil, false, ReviewMeta{HeadRefOID: testHead, CopilotRequested: true})
+	if pending.Passed || pending.ReviewState != "WAITING_FOR_REVIEW" || !pending.CopilotReviewPending {
+		t.Fatalf("pending re-review request must wait, got %+v", pending)
+	}
+	pendingState := EvaluateReviewPayload(1, []map[string]any{cpReview("R1", 1, "PENDING", testHead, "")}, nil, false, ReviewMeta{HeadRefOID: testHead})
+	if pendingState.Passed || pendingState.ReviewState != "WAITING_FOR_REVIEW" {
+		t.Fatalf("PENDING review is not completion, got %+v", pendingState)
+	}
+}
+
+func TestEvaluateAutoEngagement(t *testing.T) {
+	na := EvaluateReviewPayload(1, nil, nil, false, ReviewMeta{HeadRefOID: testHead})
+	if !na.Passed || na.ReviewState != "NOT_APPLICABLE" {
+		t.Fatalf("auto with no Copilot must be NOT_APPLICABLE, got %+v", na)
+	}
+	req := EvaluateReviewPayload(1, nil, nil, false, ReviewMeta{HeadRefOID: testHead, CopilotRequested: true})
+	if req.Passed || req.ReviewState != "WAITING_FOR_REVIEW" {
+		t.Fatalf("auto with Copilot requested must wait, got %+v", req)
+	}
+	required := EvaluateReviewPayload(1, nil, nil, true, ReviewMeta{HeadRefOID: testHead})
+	if required.Passed || required.ReviewState != "WAITING_FOR_REVIEW" {
+		t.Fatalf("required with no review must wait, got %+v", required)
+	}
+	ok := EvaluateReviewPayload(1, []map[string]any{cpReview("R1", 1, "APPROVED", strings.ToUpper(testHead), "")}, nil, false, ReviewMeta{HeadRefOID: testHead})
+	if !ok.Passed || !ok.CurrentHeadReviewed || ok.ReviewState != "APPROVED" {
+		t.Fatalf("current-head clean review must pass, got %+v", ok)
+	}
+}
+
+func TestEvaluateEveryUnresolvedInlineThreadBlocks(t *testing.T) {
+	rv := []map[string]any{cpReview("R1", 1, "COMMENTED", testHead, "")}
+	res := EvaluateReviewPayload(1, rv, []map[string]any{cpInline("C1", "minor optional formatting nit", false)}, false, ReviewMeta{HeadRefOID: testHead})
+	if res.Passed || res.UnresolvedBlocking != 1 || res.ReviewState != "UNRESOLVED_THREADS" || !res.Findings[0].IsBlocking {
+		t.Fatalf("low-severity unresolved inline thread must block, got %+v", res)
+	}
+	resolved := EvaluateReviewPayload(1, rv, []map[string]any{cpInline("C1", "minor optional formatting nit", true)}, false, ReviewMeta{HeadRefOID: testHead})
+	if !resolved.Passed {
+		t.Fatalf("resolved thread must not block, got %+v", resolved)
+	}
+}
+
+func TestParseStructuredBodyFindingsDetailsAndSuppressed(t *testing.T) {
+	got := ParseStructuredBodyFindings("R1", copilotBot, detailsBody)
+	if len(got) != 2 || !got[0].IsBlocking || got[0].Source != "review_body" || !strings.Contains(got[0].Body, "a.go:10") || !strings.Contains(got[1].Body, "b.go:20") {
+		t.Fatalf("expected 2 blocking previously-missed findings, got %+v", got)
+	}
+	suppressed := "Looks fine.\n\n### Suppressed comments (2)\n\n- `x.go:5` first suppressed\n- `y.go:9` second suppressed\n\n### Other\n- not a finding\n"
+	got = ParseStructuredBodyFindings("R2", copilotBot, suppressed)
+	if len(got) != 2 || !strings.Contains(got[1].Body, "y.go:9") {
+		t.Fatalf("expected 2 suppressed findings, got %+v", got)
+	}
+	if clean := ParseStructuredBodyFindings("R3", copilotBot, "0 open findings\n<details><summary><strong>0 previously missed issues</strong></summary></details>"); len(clean) != 0 {
+		t.Fatalf("empty previously-missed section yields no findings, got %+v", clean)
+	}
+}
+
+func TestEvaluateBodyFindingDisposition(t *testing.T) {
+	rv := []map[string]any{cpReview("PRR_node1", 4123456789, "COMMENTED", testHead, detailsBody)}
+	eval := func(ics ...map[string]any) ReviewCheckResult {
+		return EvaluateReviewPayload(1, rv, nil, false, ReviewMeta{HeadRefOID: testHead, IssueComments: ics})
+	}
+	if r := eval(); r.Passed || r.ReviewState != "UNDISPOSITIONED_BODY_FINDINGS" || r.UnresolvedBlocking != 2 {
+		t.Fatalf("undispositioned body findings must block, got %+v", r)
+	}
+	for _, assoc := range []string{"NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", ""} {
+		if r := eval(issueComment(1, assoc, "Copilot-Review-Body-Disposition: 4123456789")); r.Passed {
+			t.Fatalf("untrusted association %q must not disposition", assoc)
+		}
+	}
+	if r := eval(issueComment(1, "OWNER", "Copilot-Review-Body-Disposition: 999")); r.Passed {
+		t.Fatal("marker for another review id must not disposition")
+	}
+	for _, assoc := range []string{"OWNER", "MEMBER", "COLLABORATOR"} {
+		r := eval(issueComment(1, assoc, "notes\ncopilot-review-body-disposition: 7, 4123456789\n"))
+		if !r.Passed || r.UnresolvedBlocking != 0 || r.ResolvedCount != 2 {
+			t.Fatalf("trusted %s marker must disposition, got %+v", assoc, r)
+		}
+	}
+	if r := eval(issueComment(1, "MEMBER", "Copilot-Review-Body-Disposition: PRR_node1")); !r.Passed {
+		t.Fatalf("node id marker must disposition, got %+v", r)
+	}
+}
+
+// ghFake serves hermetic gh responses for both the GraphQL and REST paths.
+type ghFake struct {
+	t              *testing.T
+	head           string
+	requests       [][]any
+	reviews        [][]any
+	threads        [][]any
+	comments       [][]any
+	threadComments map[string][][]any
+	gqlFailOn      string // "<var>=<cursor>" substring that makes the call fail
+	gqlEmptyCursor bool
+	gqlDown        bool
+	restPR         string
+	rest           map[string][][]any // reviews | pcomments | icomments
+	restFail       map[string]int     // suffix -> page that fails
+	calls          []string
+}
+
+func (f *ghFake) page(pages [][]any, cursor string) map[string]any {
+	idx := 0
+	if cursor != "" {
+		idx, _ = strconv.Atoi(strings.TrimPrefix(cursor, "c"))
+	}
+	if len(pages) == 0 {
+		pages = [][]any{{}}
+	}
+	next := idx+1 < len(pages)
+	end := ""
+	if next && !f.gqlEmptyCursor {
+		end = fmt.Sprintf("c%d", idx+1)
+	}
+	return map[string]any{"pageInfo": map[string]any{"hasNextPage": next, "endCursor": end}, "nodes": pages[idx]}
+}
+
+func (f *ghFake) run(args []string, _ string, _ time.Duration) (int, string, string, error) {
+	f.calls = append(f.calls, strings.Join(args[:min(len(args), 4)], " ")+" "+strings.Join(args[min(len(args), 4):], " "))
+	if len(args) >= 3 && args[2] == "graphql" {
+		if f.gqlDown {
+			return 1, "", "graphql down", nil
+		}
+		vars := map[string]string{}
+		for i := 3; i+1 < len(args); i += 2 {
+			k, v, _ := strings.Cut(args[i+1], "=")
+			vars[k] = v
+		}
+		if f.gqlFailOn != "" {
+			for k, v := range vars {
+				if k+"="+v == f.gqlFailOn {
+					return 1, "", "boom", nil
+				}
+			}
+		}
+		if tid, ok := vars["threadId"]; ok {
+			b, _ := json.Marshal(map[string]any{"data": map[string]any{"node": map[string]any{"comments": f.page(f.threadComments[tid], vars["threadCommentsCursor"])}}})
+			return 0, string(b), "", nil
+		}
+		pr := map[string]any{
+			"headRefOid":     f.head,
+			"reviewRequests": f.page(f.requests, vars["requestsCursor"]),
+			"reviews":        f.page(f.reviews, vars["reviewsCursor"]),
+			"reviewThreads":  f.page(f.threads, vars["threadsCursor"]),
+			"comments":       f.page(f.comments, vars["commentsCursor"]),
+		}
+		b, _ := json.Marshal(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pr}}})
+		return 0, string(b), "", nil
+	}
+	if len(args) >= 3 && args[1] == "api" {
+		ep, q, _ := strings.Cut(args[2], "?")
+		suffix := ep[strings.LastIndex(ep, "/")+1:]
+		if strings.HasSuffix(ep, "/pulls/7") {
+			if f.restPR == "" {
+				return 1, "", "no pr", nil
+			}
+			return 0, f.restPR, "", nil
+		}
+		key := map[string]string{"reviews": "reviews", "comments": "pcomments"}[suffix]
+		if strings.Contains(ep, "/issues/") {
+			key = "icomments"
+		}
+		if !strings.Contains(q, "per_page=100") {
+			f.t.Errorf("REST list call without per_page=100: %s", args[2])
+		}
+		page := 1
+		if p, perr := url.ParseQuery(q); perr == nil && p.Get("page") != "" {
+			page, _ = strconv.Atoi(p.Get("page"))
+		}
+		if f.restFail[key] == page {
+			return 1, "", "page fail", nil
+		}
+		pages := f.rest[key]
+		if page > len(pages) {
+			return 0, "[]", "", nil
+		}
+		b, _ := json.Marshal(pages[page-1])
+		return 0, string(b), "", nil
+	}
+	return 1, "", "unexpected", nil
+}
+
+func install(t *testing.T, f *ghFake) {
+	t.Helper()
+	f.t = t
+	orig := RunGhSubprocessFunc
+	RunGhSubprocessFunc = f.run
+	t.Cleanup(func() { RunGhSubprocessFunc = orig })
+}
+
+func gqlReview(dbID int, id, state, commit, body, login string) any {
+	return map[string]any{"id": id, "databaseId": dbID, "state": state, "body": body, "submittedAt": "2026-01-01T00:00:00Z", "commit": map[string]any{"oid": commit}, "author": map[string]any{"login": login}}
+}
+
+func gqlThread(id string, resolved bool, comments []any, hasNext bool) any {
+	end := ""
+	if hasNext {
+		end = "c1"
+	}
+	return map[string]any{"id": id, "isResolved": resolved, "path": "a.go", "line": 3, "comments": map[string]any{
+		"pageInfo": map[string]any{"hasNextPage": hasNext, "endCursor": end}, "nodes": comments}}
+}
+
+func gqlComment(id, body, login string) any {
+	return map[string]any{"id": id, "body": body, "author": map[string]any{"login": login}}
+}
+
+func gqlIssueComment(dbID int, assoc, body string) any {
+	return map[string]any{"databaseId": dbID, "body": body, "authorAssociation": assoc, "author": map[string]any{"login": "op"}}
+}
+
+func human(n int) []any {
+	out := make([]any, n)
+	for i := range out {
+		out[i] = gqlReview(1000+i, fmt.Sprintf("H%d", i), "COMMENTED", testHead, "", "human")
+	}
+	return out
+}
+
+func TestGraphQLPaginationPage2ReviewsAndDisposition(t *testing.T) {
+	f := &ghFake{head: testHead,
+		reviews: [][]any{
+			{gqlReview(11, "R-old", "COMMENTED", testStale, "", copilotBot)},
+			{gqlReview(22, "R-new", "COMMENTED", testHead, detailsBody, copilotBot)},
+		},
+		comments: [][]any{{gqlIssueComment(1, "NONE", "hi")}, {gqlIssueComment(2, "OWNER", "Copilot-Review-Body-Disposition: 22")}},
+	}
+	install(t, f)
+	res, err := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+	if err != nil || !res.Passed {
+		t.Fatalf("page-2 review + page-2 disposition must pass, err=%v res=%+v", err, res)
+	}
+	f.comments = [][]any{{gqlIssueComment(1, "NONE", "hi")}, {gqlIssueComment(2, "OWNER", "unrelated")}}
+	res, err = RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+	if err != nil || res.Passed || res.ReviewState != "UNDISPOSITIONED_BODY_FINDINGS" {
+		t.Fatalf("page-2 body findings without marker must block, err=%v res=%+v", err, res)
+	}
+}
+
+func TestGraphQLPaginationPage2ThreadsRequestsAndThreadComments(t *testing.T) {
+	cur := gqlReview(22, "R-new", "COMMENTED", testHead, "", copilotBot)
+	f := &ghFake{head: testHead,
+		reviews: [][]any{{cur}},
+		threads: [][]any{{gqlThread("T1", true, []any{gqlComment("c1", "ok", copilotBot)}, false)}, {gqlThread("T2", false, []any{gqlComment("c2", "minor nit", copilotBot)}, false)}},
+	}
+	install(t, f)
+	res, _ := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+	if res.Passed || res.ReviewState != "UNRESOLVED_THREADS" || res.UnresolvedBlocking != 1 {
+		t.Fatalf("page-2 unresolved Copilot thread must block, got %+v", res)
+	}
+
+	f = &ghFake{head: testHead, reviews: [][]any{{cur}},
+		requests: [][]any{{map[string]any{"requestedReviewer": map[string]any{"__typename": "User", "login": "bob"}}}, {map[string]any{"requestedReviewer": map[string]any{"__typename": "Bot", "login": "copilot-pull-request-reviewer"}}}}}
+	install(t, f)
+	res, _ = RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+	if res.Passed || res.ReviewState != "WAITING_FOR_REVIEW" || !res.CopilotReviewPending {
+		t.Fatalf("page-2 Copilot reviewRequest must wait, got %+v", res)
+	}
+
+	f = &ghFake{head: testHead, reviews: [][]any{{cur}},
+		threads:        [][]any{{gqlThread("T3", false, []any{gqlComment("c1", "human", "alice")}, true)}},
+		threadComments: map[string][][]any{"T3": {{gqlComment("c1", "human", "alice")}, {gqlComment("c9", "late copilot", copilotBot)}}}}
+	install(t, f)
+	res, _ = RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+	if res.Passed || res.UnresolvedBlocking != 1 {
+		t.Fatalf("page-2 thread comment by Copilot must block, got %+v", res)
+	}
+}
+
+func TestGraphQLFailsClosed(t *testing.T) {
+	cur := gqlReview(22, "R", "COMMENTED", testHead, "", copilotBot)
+	cases := map[string]*ghFake{
+		"page2 fetch fails":    {head: testHead, reviews: [][]any{{cur}, {cur}}, gqlFailOn: "reviewsCursor=c1"},
+		"empty end cursor":     {head: testHead, reviews: [][]any{{cur}, {cur}}, gqlEmptyCursor: true},
+		"missing headRefOid":   {head: "", reviews: [][]any{{cur}}},
+		"thread comments fail": {head: testHead, reviews: [][]any{{cur}}, threads: [][]any{{gqlThread("T3", false, nil, true)}}, threadComments: map[string][][]any{"T3": {{}, {}}}, gqlFailOn: "threadCommentsCursor=c1"},
+		"comments page2 fails": {head: testHead, reviews: [][]any{{cur}}, comments: [][]any{{}, {}}, gqlFailOn: "commentsCursor=c1"},
+		"requests page2 fails": {head: testHead, reviews: [][]any{{cur}}, requests: [][]any{{}, {}}, gqlFailOn: "requestsCursor=c1"},
+		"threads page2 fails":  {head: testHead, reviews: [][]any{{cur}}, threads: [][]any{{}, {}}, gqlFailOn: "threadsCursor=c1"},
+	}
+	for name, f := range cases {
+		install(t, f)
+		res, err := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+		if name == "missing headRefOid" {
+			if res.Passed || (res.ReviewState != "VERIFY_FAILED" && res.ReviewState != "ERROR") {
+				t.Errorf("%s: must fail closed, err=%v res=%+v", name, err, res)
+			}
+			continue
+		}
+		if err == nil || res.Passed || res.ReviewState != "ERROR" {
+			t.Errorf("%s: must fail closed with ERROR, err=%v res=%+v", name, err, res)
+		}
+	}
+}
+
+func restFake(head string, reviews, pcomments, icomments [][]any) *ghFake {
+	pr := `{"head":{"sha":"` + head + `"},"requested_reviewers":[]}`
+	if head == "" {
+		pr = `{"requested_reviewers":[]}`
+	}
+	return &ghFake{gqlDown: true, restPR: pr, rest: map[string][][]any{"reviews": reviews, "pcomments": pcomments, "icomments": icomments}}
+}
+
+func restReview(id int64, commit, body, login string) any {
+	return map[string]any{"id": id, "state": "COMMENTED", "commit_id": commit, "body": body, "user": map[string]any{"login": login}}
+}
+
+func restHumans(n int) []any {
+	out := make([]any, n)
+	for i := range out {
+		out[i] = restReview(int64(100+i), testHead, "", "human")
+	}
+	return out
+}
+
+func TestRESTFallbackPaginatesToExhaustion(t *testing.T) {
+	f := restFake(testHead,
+		[][]any{restHumans(100), {restReview(4123456789, testHead, detailsBody, copilotBot)}}, nil,
+		[][]any{restHumansIssue(100), {map[string]any{"id": 5, "body": "Copilot-Review-Body-Disposition: 4123456789", "author_association": "OWNER", "user": map[string]any{"login": "op"}}}})
+	install(t, f)
+	res := RunGhReviewCheck(7, "o/r", ".", false)
+	if !res.Passed {
+		t.Fatalf("REST page-2 review + page-2 disposition must pass, got %+v", res)
+	}
+	joined := strings.Join(f.calls, "\n")
+	for _, want := range []string{"pulls/7/reviews?per_page=100&page=2", "issues/7/comments?per_page=100&page=2", "pulls/7/comments?per_page=100&page=1"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected call %q in:\n%s", want, joined)
+		}
+	}
+	f.rest["icomments"] = [][]any{restHumansIssue(100), {}}
+	res = RunGhReviewCheck(7, "o/r", ".", false)
+	if res.Passed || res.ReviewState != "UNDISPOSITIONED_BODY_FINDINGS" {
+		t.Fatalf("REST body findings without marker must block, got %+v", res)
+	}
+}
+
+func restHumansIssue(n int) []any {
+	out := make([]any, n)
+	for i := range out {
+		out[i] = map[string]any{"id": 10 + i, "body": "x", "author_association": "NONE", "user": map[string]any{"login": "h"}}
+	}
+	return out
+}
+
+func TestRESTFallbackFailsClosed(t *testing.T) {
+	ok := [][]any{{restReview(9, testHead, "", copilotBot)}}
+	for _, key := range []string{"reviews", "pcomments", "icomments"} {
+		f := restFake(testHead, ok, nil, nil)
+		f.rest[key] = [][]any{restHumans(100), {}}
+		f.restFail = map[string]int{key: 2}
+		install(t, f)
+		res := RunGhReviewCheck(7, "o/r", ".", false)
+		if res.Passed || res.ReviewState != "VERIFY_FAILED" {
+			t.Errorf("page-2 failure on %s must be VERIFY_FAILED, got %+v", key, res)
+		}
+	}
+	f := restFake("", ok, nil, nil)
+	install(t, f)
+	if res := RunGhReviewCheck(7, "o/r", ".", false); res.Passed || res.ReviewState != "VERIFY_FAILED" {
+		t.Errorf("missing head.sha must be VERIFY_FAILED, got %+v", res)
+	}
+	f = restFake(testHead, ok, nil, nil)
+	f.restPR = ""
+	install(t, f)
+	if res := RunGhReviewCheck(7, "o/r", ".", false); res.Passed || res.ReviewState != "VERIFY_FAILED" {
+		t.Errorf("unreadable PR resource must be VERIFY_FAILED, got %+v", res)
+	}
+}
+
+func TestRESTFallbackCopilotInlineCommentRequiresGraphQL(t *testing.T) {
+	inline := map[string]any{"id": 77, "body": "resolved already", "path": "a.go", "line": 1, "user": map[string]any{"login": copilotBot}}
+	f := restFake(testHead, [][]any{{restReview(9, testHead, "", copilotBot)}}, [][]any{{inline}}, nil)
+	install(t, f)
+	res := RunGhReviewCheck(7, "o/r", ".", false)
+	if res.Passed || res.ReviewState != "VERIFY_FAILED" || !strings.Contains(res.Summary, "GraphQL") {
+		t.Fatalf("Copilot inline comment on REST must fail closed, got %+v", res)
+	}
+	clean := restFake(testHead, [][]any{{restReview(9, testHead, "", copilotBot)}}, nil, nil)
+	install(t, clean)
+	if res := RunGhReviewCheck(7, "o/r", ".", false); !res.Passed {
+		t.Fatalf("REST with clean current-head review and no inline comments must pass, got %+v", res)
+	}
+}
+
+func TestRESTFallbackStaleAndRequestedWait(t *testing.T) {
+	f := restFake(testHead, [][]any{{restReview(9, testStale, "", copilotBot)}}, nil, nil)
+	install(t, f)
+	if res := RunGhReviewCheck(7, "o/r", ".", false); res.Passed || res.ReviewState != "WAITING_FOR_REVIEW" {
+		t.Fatalf("stale REST review must wait, got %+v", res)
+	}
+	f = restFake(testHead, [][]any{{restReview(9, testHead, "", copilotBot)}}, nil, nil)
+	f.restPR = `{"head":{"sha":"` + testHead + `"},"requested_reviewers":[{"login":"Copilot"}]}`
+	install(t, f)
+	if res := RunGhReviewCheck(7, "o/r", ".", false); res.Passed || res.ReviewState != "WAITING_FOR_REVIEW" {
+		t.Fatalf("REST requested Copilot must wait, got %+v", res)
 	}
 }
 

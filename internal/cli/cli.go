@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/deploy"
@@ -618,6 +619,14 @@ func runGateSize(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// Seams for hermetic copilot-review gate tests (check, sleep, clock).
+var (
+	gateReviewCheckFunc                  = gates.RunGhReviewCheck
+	gateSleepFunc                        = time.Sleep
+	gateNowFunc                          = time.Now
+	gateReviewPollInterval time.Duration = 15 * time.Second
+)
+
 func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 	if hasHelpFlag(args) {
 		write(stdout, GateUsage)
@@ -628,6 +637,7 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 	workspace := "."
 	emitJSON := false
 	force := false
+	maxWaitSec := 0
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -646,7 +656,19 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			enforcement = args[i]
-		case "--max-wait", "--gh":
+		case "--max-wait":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --max-wait")
+				return 2
+			}
+			n, convErr := strconv.Atoi(args[i])
+			if convErr != nil || n < 0 {
+				writef(stderr, "Invalid --max-wait %q: expected a non-negative integer number of seconds\n", args[i])
+				return 2
+			}
+			maxWaitSec = n
+		case "--gh":
 			i++
 			if i >= len(args) {
 				writef(stderr, "Missing value for %s\n", arg)
@@ -700,7 +722,21 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	res := gates.RunGhReviewCheck(prNum, repo, workspace, enforcement == "required")
+	res := gateReviewCheckFunc(prNum, repo, workspace, enforcement == "required")
+	if maxWaitSec > 0 && res.ReviewState == "WAITING_FOR_REVIEW" {
+		deadline := gateNowFunc().Add(time.Duration(maxWaitSec) * time.Second)
+		for res.ReviewState == "WAITING_FOR_REVIEW" {
+			remaining := deadline.Sub(gateNowFunc())
+			if remaining <= 0 {
+				res.ReviewState = "REVIEW_TIMEOUT"
+				res.Passed = false
+				res.Summary = fmt.Sprintf("Timed out after %ds waiting for a completed Copilot review of the current head: %s", maxWaitSec, res.Summary)
+				break
+			}
+			gateSleepFunc(min(gateReviewPollInterval, remaining))
+			res = gateReviewCheckFunc(prNum, repo, workspace, enforcement == "required")
+		}
+	}
 	if force && !res.Passed {
 		res.Passed = true
 	}
