@@ -1,12 +1,18 @@
 ---
 shipment_id: "222-S"
 feature_id: "215-F"
-closure_status: "READY"
+closure_status: "READY_WITH_CONDITIONS"
 compaction_status: "done"
 merge_commit_sha: "b26756c3ef1672a3b8f57186effba9ecec35e373"
 close_path: "cascade"
 close_evidence: "docs/closure/evidence/222-S-215-F-close-evidence.json"
-conditions: []
+conditions:
+  - condition: "Engine-version verification gap disclosed: the cascade ran on backlogit 1.12.0 and the runner's engine_verdict is a literal VERIFIED with no recorded contemporaneous probe_surface/version/commit or matching pre-invocation re-probe. P-015 now lists 1.12 as a verified line by operator instruction, but a later probe cannot establish the pre-mutation check. The disclosure is satisfied here; operator validation of the 1.12.0 cascade semantics remains outstanding (stash 7B196DD3)."
+    satisfied: true
+    evidence: "docs/closure/222-S-215-F-post-merge-closure.md#close-path-and-verification-gaps"
+  - condition: "Linked-deliberation disposition is NOT validated: the close evidence has no pre_close linked_deliberation_disposition snapshot and the Go planner ignores description text (manifest task 215.006-T mentions 046-DL), so DISPOSITION_COMPLETE is not claimed. The capture is satisfied; the disposition itself is not validated or claimed."
+    satisfied: true
+    evidence: "docs/closure/222-S-215-F-post-merge-closure.md#close-path-and-verification-gaps"
 ---
 
 # Post-Merge Closure: 222-S / 215-F
@@ -21,18 +27,24 @@ PR #35-#44 Copilot review remediations and `gsd gate copilot-review` hardening.
 - PRs #35-#44: all 8 open inline threads (PRs #36, #37, #39, #41, #43) were replied to and resolved; `Copilot-Review-Body-Disposition` comments were posted for reviews `5679433502`, `5683695512`, `5685412601`, `5685544745`, `5686144839`, `5686364388`, `5687267699` and `5687427414`; the hardened gate returned exit 0 on all of PRs #35-#44.
 - P-015 now lists `1.11` and `1.12` as verified engine-semantics lines (operator instruction for backlogit 1.12.0); template, installed policy and manifest checksum changed together.
 - `shipment-reconcile` `mode: pre` returned `PROCEED` (`.backlogit/reconcile/222-S-pre-20261028T213531Z.md`): classifier `CASCADE`, qualifying features `[215-F]`.
-- Close path `cascade`: `gsd shipment cascade-close --classify-only` exited 0 (engine verdict `VERIFIED`); the mutating `--detach` run exited 0, postcondition `pass`. `222-S` is archived with `archived_status: shipped`, `215-F` archived. No direct `backlogit shipment ship` call was made by Ship.
-- Linked-deliberation disposition: the disposition set is empty (`linked_deliberation_ids: []`); `DISPOSITION_COMPLETE`, nothing to archive or retain.
+- Close path `cascade`: `gsd shipment cascade-close --classify-only` exited 0 (runner `engine_verdict` `VERIFIED`, see Close path and verification gaps); the mutating `--detach` run exited 0, postcondition `pass`. `222-S` is archived with `archived_status: shipped`, `215-F` archived. No direct `backlogit shipment ship` call was made by Ship.
+- Linked-deliberation disposition: **not validated** (see Close path and verification gaps); `DISPOSITION_COMPLETE` is not claimed.
 - `mode: post` returned `PROCEED` (`.backlogit/reconcile/222-S-post-20261028T214000Z.md`).
+
+## Close path and verification gaps
+
+- **Engine line**: the runner assigns `engine_verdict: VERIFIED` as a literal (`internal/shipmentclose/workflow.go`) and the evidence records no contemporaneous `probe_surface`, `version`, `commit` or pre-invocation re-probe. Adding `1.12` to P-015's verified lines is an operator policy decision and does not retroactively establish which binary ran or substitute for the pre-mutation probe; a later probe cannot. The explicit operator disposition for the 1.12.0 cascade semantics remains outstanding (stash `7B196DD3`).
+- **Postcondition scope**: the evidence summary (line 284 of the close evidence JSON, preserved unmodified) says all seven members "remained unmutated". That is not byte invariance: every recorded hash changed because the feature moved to the archive and the six tasks changed from `done` to `archived`. These are archival transitions accepted by the verifier. Do not reuse the evidence as proof that no member changed.
+- **Linked deliberations**: the close evidence has no `pre_close.linked_deliberation_disposition` snapshot, and its empty `linked_deliberation_ids: []` is the Go planner's output; the planner does not scan description text, while manifest task `215.006-T` mentions `046-DL`. Disposition is therefore unverified; `046-DL` was not archived or evaluated (stash `AD3ED956` / `D5BEB6E2`). Any later verification must be labeled retrospective.
 
 ## Releasability
 
-Status `READY`. The change hardens Go packages (`internal/ops`, `internal/gates`, `internal/gitops`, `internal/checkpoint`, `internal/cli`), skill and agent templates with their installed mirrors, and closure documentation; `runtime_surfaces.cli: true` applies.
+Status `READY_WITH_CONDITIONS` (the two conditions above are disclosed and satisfied as disclosures; neither is a verification). The change hardens Go packages (`internal/ops`, `internal/gates`, `internal/gitops`, `internal/checkpoint`, `internal/cli`), skill and agent templates with their installed mirrors, and closure documentation; `runtime_surfaces.cli: true` applies.
 
 - Invariants to preserve: `TestDiscoverReviewVerdictConsumers_RepositoryHasExactlyFourSurfaces` stays at four surfaces; manifest checksums match the installed mirrors (`verify-workspace` exit 0); the copilot-review gate fails closed on missing head metadata, pending requests and undispositioned body findings.
 - Monitoring plan: CI on `main`; `gsd gate copilot-review` on every subsequent PR. Rollback trigger: a gate false-block or containment regression traced to this shipment. Rollback procedure: `git revert -m 1 b26756c3ef1672a3b8f57186effba9ecec35e373` (whole shipment) or `git revert <unit commit>` per unit.
 - Validation window: until the next Stage harvest. Owner: Ship/operator.
-- Engine line: `1.12` is recorded as verified in P-015 by operator instruction in this shipment, so the cascade close carries no engine-line condition.
+- Engine line: see Close path and verification gaps; closure is `READY_WITH_CONDITIONS` rather than `READY` because no contemporaneous engine probe was recorded.
 
 ### Validator evidence (runtime-verification)
 
@@ -51,7 +63,7 @@ Verdict: `PASS`; no release blocker. Scratch binaries live under the Git-ignored
 
 ## Documentation audit (bounded delta re-audit)
 
-Outcome `AUDIT_CLEAN`: the closure artifact, close evidence, reconcile reports, session memory and compacted memory were checked against the merged branch tree (commit SHAs, review IDs and PR numbers exist and agree). No inconsistency found; no follow-ups captured.
+Outcome `AUDIT_FOLLOWUPS`: the closure artifact, close evidence, reconcile reports, session memory and compacted memory were checked against the merged branch tree after Copilot's review of the closure PR; the evidence-scope, disposition and engine-verification claims were corrected in all of them. Follow-ups are out-of-scope captures (below), not defects in the audited documents.
 
 ## Decisions
 
@@ -61,7 +73,7 @@ Outcome `AUDIT_CLEAN`: the closure artifact, close evidence, reconcile reports, 
 
 ## Follow-ups
 
-None.
+- Stash `7B196DD3` (low, existing): backlogit 1.12.0 engine-line validation and recording a contemporaneous probe in the cascade runner. Stash `AD3ED956` / `D5BEB6E2` (existing): planner discovery of description-text deliberation mentions. Owner: Stage.
 
 ## Compaction (P-020)
 

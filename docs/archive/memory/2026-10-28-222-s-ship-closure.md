@@ -13,7 +13,7 @@ agent: ship
 - PR #46 (feature) merged as `b26756c3ef1672a3b8f57186effba9ecec35e373` (merge commit, parents `264bde6` and `ff97a24`) after three Copilot review rounds (5 inline threads and 1 body finding, all fixed or dispositioned) and a P-018 `gsd gate copilot-review` PASS on `ff97a24` using the gate hardened in `215.004-T`.
 - Tasks `215.001-T`..`215.006-T` done: ops primitives, review-authority, force-audit/branch/archive-checkpoint scan, copilot-review gate hardening, templates/manifest, closure-doc corrections.
 - Eight inline threads on PRs #36, #37, #39, #41, #43 resolved; `Copilot-Review-Body-Disposition` comments posted on PRs #35, #36, #39, #40, #41, #42, #43, #44; the hardened gate returned exit 0 on PRs #35 to #44.
-- Close path `cascade` (classifier `CASCADE`, engine verdict `VERIFIED` on backlogit 1.12.0, postcondition `pass`); linked-deliberation disposition set empty.
+- Close path `cascade` (classifier `CASCADE`, runner `engine_verdict` `VERIFIED` on backlogit 1.12.0 — a literal in the runner, not a recorded probe; postcondition `pass`); linked-deliberation disposition unverified (planner ignores description text; no pre-close snapshot).
 - P-015 now lists `1.11` and `1.12` as verified engine-semantics lines (operator instruction; policy, template and manifest checksum changed together).
 
 ## Learnings
