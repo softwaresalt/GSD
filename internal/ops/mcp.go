@@ -141,7 +141,11 @@ func handleFrame(ctx context.Context, reg *Registry, line []byte) (rpcResponse, 
 		}
 		return rpcFail(nil, rpcInvalidRequest, "Invalid Request")
 	}
-	if req.JSONRPC != "2.0" || req.Method == "" || !validID(req.ID) {
+	if !validID(req.ID) {
+		// The id cannot be determined as valid: reply with a null id.
+		return rpcFail(nil, rpcInvalidRequest, "Invalid Request")
+	}
+	if req.JSONRPC != "2.0" || req.Method == "" {
 		return rpcFail(req.ID, rpcInvalidRequest, "Invalid Request")
 	}
 	if req.ID == nil {

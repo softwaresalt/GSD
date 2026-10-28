@@ -183,14 +183,24 @@ func (r *Registry) InvokeCanonical(ctx context.Context, canonical string, params
 	return invoke(ctx, s, params)
 }
 
-func invoke(ctx context.Context, s OperationSpec, params map[string]any) (OperationResult, error) {
+func invoke(ctx context.Context, s OperationSpec, params map[string]any) (res OperationResult, err error) {
 	valid, err := ValidateParams(s.Params, params)
 	if err != nil {
 		return OperationResult{}, err
 	}
-	res, err := s.Handler(ctx, valid)
+	// A panicking handler must not take down the caller (for example the
+	// long-lived stdio MCP server); surface it as an ordinary handler failure.
+	defer func() {
+		if rec := recover(); rec != nil {
+			res = OperationResult{}
+			err = fmt.Errorf("operation %s failed: panic: %v", s.CanonicalName(), rec)
+		}
+	}()
+	res, err = s.Handler(ctx, valid)
 	if err != nil {
-		return OperationResult{}, fmt.Errorf("operation %s failed: %w", s.CanonicalName(), err)
+		// %v (not %w): a handler-returned error, even a *ParamError, must never
+		// be mistaken for caller-side parameter validation failure.
+		return OperationResult{}, fmt.Errorf("operation %s failed: %v", s.CanonicalName(), err)
 	}
 	if err := ValidateResult(res); err != nil {
 		return OperationResult{}, fmt.Errorf("operation %s: %w", s.CanonicalName(), err)

@@ -207,6 +207,29 @@ func TestInvokeRejectsEmptyOutcomeAndHandlerError(t *testing.T) {
 	}
 }
 
+func TestInvokeRecoversPanicAndDoesNotUnwrapHandlerParamError(t *testing.T) {
+	r := NewRegistry()
+	pan := spec("a", "pan")
+	pan.Handler = func(context.Context, map[string]any) (OperationResult, error) { panic("kaboom") }
+	perr := spec("a", "perr")
+	perr.Handler = func(context.Context, map[string]any) (OperationResult, error) {
+		return OperationResult{}, &ParamError{Code: "INVALID_PARAMS", Message: "handler-side"}
+	}
+	for _, s := range []OperationSpec{pan, perr} {
+		if err := r.Register(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.Invoke(context.Background(), "a", "pan", nil); err == nil {
+		t.Error("handler panic not converted to error")
+	}
+	_, err := r.Invoke(context.Background(), "a", "perr", nil)
+	var pe *ParamError
+	if err == nil || errors.As(err, &pe) {
+		t.Errorf("handler-returned ParamError must not unwrap as caller param error: %v", err)
+	}
+}
+
 func TestRegistryDefensiveCopies(t *testing.T) {
 	r := NewRegistry()
 	s := spec("a", "b")
