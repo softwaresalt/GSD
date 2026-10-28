@@ -14,8 +14,8 @@
     },
     "kbdb": {
       "type": "stdio",
-      "command": "kbdb",
-      "args": ["serve"],
+      "command": "bun",
+      "args": ["scripts/graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"],
       "x-kbdb-managed": true,
       "tools": ["*"]
     },
