@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,6 +106,32 @@ func TestDiscoverReviewVerdictConsumers_ExcludesStagingByNamedRule(t *testing.T)
 func TestDiscoverReviewVerdictConsumers_NotAGitRepoFails(t *testing.T) {
 	if _, err := DiscoverReviewVerdictConsumers(t.TempDir()); err == nil {
 		t.Error("expected an error outside a git work tree")
+	}
+}
+
+func TestDiscoverReviewVerdictConsumers_RejectsEscapingSymlink(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	if err := os.WriteFile(outside, []byte("decision: PASS\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel := ".github/skills/a/SKILL.md"
+	link := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink creation not permitted: %v", err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", ".github"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if _, err := DiscoverReviewVerdictConsumers(root); !errors.Is(err, ErrPathEscape) {
+		t.Errorf("err = %v, want ErrPathEscape", err)
 	}
 }
 

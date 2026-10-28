@@ -168,6 +168,26 @@ func TestEvaluateHarvestAdmission_RosterIsAuthoritative(t *testing.T) {
 	}
 }
 
+func TestDuplicateAttemptNumbersAreRejected(t *testing.T) {
+	m := mustNormalize(t, fixtureAPass)
+	dup := map[string]any{}
+	for _, e := range m.Attempts {
+		if en, ok := e.(map[string]any); ok && en["attempt"] == *m.LatestAttempt {
+			for k, v := range en {
+				dup[k] = v
+			}
+		}
+	}
+	m.Attempts = append(append([]any{}, m.Attempts...), dup)
+	if err := ValidateCanonicalReviewManifest(m); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Errorf("validate err = %v, want duplicate-attempt rejection", err)
+	}
+	res := ReviewManifestResult{Manifest: m}
+	if got, reason := EvaluateHarvestAdmission(res, 4, bindingOf(res)); got != HarvestRefused {
+		t.Errorf("admission = %s (%s), want %s", got, reason, HarvestRefused)
+	}
+}
+
 func TestEvaluateHarvestAdmission_PassWithoutAttemptIsRefused(t *testing.T) {
 	m := mustNormalize(t, fixtureC)
 	m.Verdict = "PASS"

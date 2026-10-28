@@ -158,6 +158,9 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 	if err := step(recordStepArtifact); err != nil {
 		return rollback(err)
 	}
+	if err := os.MkdirAll(filepath.Dir(p.artifactAbs), 0o755); err != nil {
+		return rollback(fmt.Errorf("record review: mkdir artifact dir: %w", err))
+	}
 	if err := AtomicWriteFile(p.artifactAbs, p.artifactBody, 0o644); err != nil {
 		return rollback(fmt.Errorf("record review: write artifact: %w", err))
 	}
@@ -299,6 +302,13 @@ func prepareRecording(root string, r ReviewResult) (*preparedRecording, error) {
 		top = map[string]any{}
 	default:
 		m := existing.Manifest
+		targetPlanID := planID
+		if targetPlanID == "" {
+			targetPlanID = planIDFromPath(planRel)
+		}
+		if m.PlanID != targetPlanID || (m.PlanPath != "" && cleanPlanPath(m.PlanPath) != cleanPlanPath(planRel)) {
+			return nil, fmt.Errorf("%w: existing manifest belongs to plan %q (%q), not %q (%q)", ErrManifestNotRecordable, m.PlanID, m.PlanPath, targetPlanID, planRel)
+		}
 		if m.Family != ManifestFamilyA && m.Family != ManifestFamilyC {
 			return nil, fmt.Errorf("%w: family %s is a historical shape; only attempt-roster manifests accept new attempts", ErrManifestNotRecordable, m.Family)
 		}
