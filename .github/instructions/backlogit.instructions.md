@@ -190,6 +190,43 @@ A backlogit structured checkpoint payload MUST:
 }
 ```
 
+### Historical Checkpoint Classification Policy
+
+This policy is descriptive vocabulary for classifying checkpoint records that
+already exist. It prohibits no producer path and changes no call site, registry,
+or enforcement; it classifies and reports, and it never rewrites a historical
+record.
+
+**Outcome set (total over every record):**
+
+| Outcome | Severity | Meaning |
+|---|---|---|
+| `CHECKPOINT_LEGACY_HINTLESS_RESOLVED` | reported, non-blocking | A record in a TERMINAL status carrying no usable `resume_hint`. Excluded from the recovery candidate set and enumerated by filename, so the exemption is visible rather than silent. |
+| `CHECKPOINT_ACTIVE_HINTLESS` | BLOCKING | A record in a NON-TERMINAL status with a missing, empty, or whitespace-only `resume_hint`. Fails closed to operator handoff. |
+| `CHECKPOINT_RECORD_MALFORMED` | BLOCKING | Any record that cannot be classified structurally. Fails closed to operator handoff. |
+
+**Status partition (total across every accepted status).** The accepted status
+enum is `queued`, `active`, `shipped`, `abandoned`, and `resolved`. NON-TERMINAL
+is `{active, queued}`. TERMINAL is `{shipped, abandoned, resolved}`. `abandoned`
+is named explicitly and is terminal: a record for deliberately stopped work never
+enters the blocking bucket and never halts startup.
+
+**Malformed classes (enumerated, not inferred).** Each of the following is
+`CHECKPOINT_RECORD_MALFORMED` and BLOCKS: an unparseable or truncated document;
+duplicate keys; a non-object root; a missing `status`; a wrong-typed `status`; an
+unrecognized `status` value outside the accepted enum; a `schema_version` this
+implementation does not understand (a FUTURE version blocks rather than
+degrades); a required field present with the wrong type; and a record that has no
+`schema_version` while in a NON-TERMINAL status. A terminal record with no
+`schema_version` is reported in the legacy bucket (`LEGACY_NO_SCHEMA_VERSION`)
+and is non-blocking.
+
+**Totality.** No record is ever unclassified and no record falls through to a
+silent pass. Every record resolves to exactly one of `VALID`,
+`LEGACY_NO_SCHEMA_VERSION` (the reported legacy bucket, including
+`CHECKPOINT_LEGACY_HINTLESS_RESOLVED`), or `QUARANTINED` (blocking:
+`CHECKPOINT_ACTIVE_HINTLESS` or `CHECKPOINT_RECORD_MALFORMED`).
+
 ## Traceability Protocol
 
 When work changes backlog state materially:
