@@ -103,3 +103,13 @@ func TestValidateParamsDoesNotMutateInput(t *testing.T) {
 		t.Fatal("input map was mutated")
 	}
 }
+
+func TestValidateResultRejectsNonSerializableData(t *testing.T) {
+	for name, data := range map[string]any{
+		"nan": math.NaN(), "posinf": math.Inf(1), "chan": make(chan int), "func": func() {},
+	} {
+		if err := ValidateResult(OperationResult{Outcome: "X", Data: map[string]any{"k": data}}); err == nil {
+			t.Fatalf("%s: expected serialization error", name)
+		}
+	}
+}

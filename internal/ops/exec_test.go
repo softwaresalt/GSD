@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -135,5 +136,26 @@ func TestExecFixedArgv_ArgvIsAListNotAString(t *testing.T) {
 	}
 	if typ := reflect.TypeOf(ExecSpec{}.Argv); typ.Kind() != reflect.Slice || typ.Elem().Kind() != reflect.String {
 		t.Fatalf("Argv type = %v", typ)
+	}
+}
+
+func TestExecFixedArgv_RejectsExtensionlessShebang(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho hi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ExecFixedArgv(context.Background(), ExecSpec{Allowlist: []string{script}, Argv: []string{script}})
+	if !errors.Is(err, ErrExecShellForbidden) {
+		t.Fatalf("err = %v, want ErrExecShellForbidden", err)
+	}
+}
+
+func TestExecFixedArgv_AllowsCompiledBinary(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExecFixedArgv(context.Background(), ExecSpec{Allowlist: []string{self}, Argv: []string{self, "x"}, Env: helperEnv()}); err != nil {
+		t.Fatalf("compiled binary rejected: %v", err)
 	}
 }

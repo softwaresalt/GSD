@@ -204,3 +204,35 @@ func assertTorn(t *testing.T, name string, res ReadResult, wantLen int64) {
 		t.Fatalf("%s: Raw dropped bytes (%d)", name, len(res.Quarantine.Raw))
 	}
 }
+
+func TestParseBoundedJSON_RejectsSurrogatesAndDuplicateKeys(t *testing.T) {
+	bad := []string{
+		`{"a":"\uD800"}`, `{"a":"\uD800x"}`, `{"a":"\uDC00"}`, `["\uDBFF\u0041"]`,
+		`{"a":1,"a":2}`, `{"o":{"x":{"k":1,"k":2}}}`, `[{"k":1,"\u006b":2}]`,
+	}
+	for _, d := range bad {
+		res := ParseBoundedJSON([]byte(d), "mem", defaultLimits)
+		if res.Quarantine == nil || res.Quarantine.Reason != QuarantineMalformed {
+			t.Fatalf("%s: quarantine = %+v", d, res.Quarantine)
+		}
+		if string(res.Quarantine.Raw) != d {
+			t.Fatalf("%s: raw not preserved: %q", d, res.Quarantine.Raw)
+		}
+	}
+	for _, d := range []string{`{"a":"\uD83D\uDE00"}`, `{"a":{"k":1},"b":{"k":2}}`, `{"a":"\\uD800"}`} {
+		if res := ParseBoundedJSON([]byte(d), "mem", defaultLimits); res.Quarantine != nil {
+			t.Fatalf("%s: unexpected quarantine %+v", d, res.Quarantine)
+		}
+	}
+}
+
+func TestReadBoundedJSON_RejectsDuplicateKeys(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "d.json")
+	if err := os.WriteFile(p, []byte(`{"a":{"b":1,"b":2}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := ReadBoundedJSON(p, defaultLimits)
+	if res.Quarantine == nil || res.Quarantine.Reason != QuarantineMalformed {
+		t.Fatalf("quarantine = %+v", res.Quarantine)
+	}
+}

@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -75,6 +77,9 @@ func ExecFixedArgv(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 	if low := strings.ToLower(exe); strings.HasSuffix(low, ".bat") || strings.HasSuffix(low, ".cmd") {
 		return ExecResult{}, fmt.Errorf("%w: batch script %q", ErrExecShellForbidden, exe)
 	}
+	if err := rejectScriptExecutable(exe, spec.Dir); err != nil {
+		return ExecResult{}, err
+	}
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
 	}
@@ -100,4 +105,47 @@ func ExecFixedArgv(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 		return res, fmt.Errorf("exec: %w", runErr)
 	}
 	return res, nil
+}
+
+// rejectScriptExecutable resolves exe the way the OS would and rejects shell
+// and batch targets, including extensionless "#!" scripts. A resolved regular
+// file whose first bytes cannot be read fails closed.
+func rejectScriptExecutable(exe, dir string) error {
+	var resolved string
+	if strings.ContainsAny(exe, `/\`) {
+		resolved = exe
+		if !filepath.IsAbs(resolved) && dir != "" {
+			resolved = filepath.Join(dir, resolved)
+		}
+	} else if p, err := exec.LookPath(exe); err == nil {
+		resolved = p
+	} else {
+		return nil
+	}
+	if isShell(resolved) {
+		return fmt.Errorf("%w: %q", ErrExecShellForbidden, exe)
+	}
+	if low := strings.ToLower(resolved); strings.HasSuffix(low, ".bat") || strings.HasSuffix(low, ".cmd") {
+		return fmt.Errorf("%w: batch script %q", ErrExecShellForbidden, exe)
+	}
+	st, err := os.Stat(resolved)
+	if err != nil || !st.Mode().IsRegular() {
+		return nil
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		return fmt.Errorf("exec: inspect %q: %w", exe, err)
+	}
+	defer f.Close()
+	var magic [2]byte
+	if _, err := io.ReadFull(f, magic[:]); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil // shorter than 2 bytes cannot be a shebang
+		}
+		return fmt.Errorf("exec: inspect %q: %w", exe, err)
+	}
+	if magic[0] == '#' && magic[1] == '!' {
+		return fmt.Errorf("%w: shebang script %q", ErrExecShellForbidden, exe)
+	}
+	return nil
 }

@@ -48,6 +48,12 @@ func ResolveContainedPath(root, candidate string) (string, error) {
 		return "", fmt.Errorf("%w: %q", ErrPathEscape, candidate)
 	}
 
+	// Drive-less rooted paths ("\Windows\x", "/Windows/x") join under the root here
+	// but resolve at the drive root when opened directly.
+	if !filepath.IsAbs(candidate) && (strings.HasPrefix(candidate, "/") || strings.HasPrefix(candidate, `\`)) {
+		return "", fmt.Errorf("%w: %q", ErrPathEscape, candidate)
+	}
+
 	// Walk the candidate one component at a time, resolving each existing
 	// component (symlink, junction) BEFORE applying any ".." that follows it, so
 	// the result is the file the operating system would actually open.
