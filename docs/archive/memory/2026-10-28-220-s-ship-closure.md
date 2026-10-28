@@ -16,7 +16,7 @@ status: complete
 
 ## Closure
 
-* P-015 `CASCADE` path via `gsd shipment cascade-close` (engine `VERIFIED`, backlogit 1.12.0, postcondition `pass`); evidence at `docs/closure/evidence/220-S-213-F-close-evidence.json`.
-* Linked-deliberation disposition result was empty; `045-DL` was not in the sanctioned set and stays queued as an advisory for Stage.
+* P-015 `CASCADE` path via `gsd shipment cascade-close` (postcondition `pass`); evidence at `docs/closure/evidence/220-S-213-F-close-evidence.json`. The runner's `engine_verdict: VERIFIED` is hard-coded, not a version probe; installed backlogit is 1.12.0, outside the verified `1.11` line, so the closure is `READY_WITH_CONDITIONS`.
+* Linked-deliberation disposition was NOT validated: the evidence JSON has no `pre_close.linked_deliberation_disposition` snapshot (an empty `deliberation_plan.entries` is not that snapshot). `045-DL` is left queued (`retained_engine_unverified`); follow-up stash `7B196DD3`.
 * `213-F` declares no `source_stash_id`; the five source stash entries no longer exist in the stash.
 * Lessons: `docs/compound/2026-10-28-powershell-linux-containment-ci-counts-legacy-variable-seeding.md`.
