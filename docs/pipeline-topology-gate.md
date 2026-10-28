@@ -69,6 +69,7 @@ gsd gate pipeline-topology [--mode agent|manual|ci]
 | `--phase <p>` | `ambient` (manual/ci); none (agent) | `pre_claim` \| `post_claim` \| `lifecycle` \| `ambient` \| `audit_sequencing`. **Required** in `agent` mode. `agent` mode accepts only `pre_claim`, `post_claim`, or `lifecycle`; `audit_sequencing` is a manual/CI report phase, not an agent claim/lifecycle phase. |
 | `--bootstrap-grant-invocation <label>` | off | Agent-consumable **pre-claim only** bootstrap-grant label: `orchestrator_pre_route`, `ship_pre_branch`, or `ship_pre_claim`. Loads `.gsd/bootstrap-grants/<shipment_id>.yaml` and forces only on an exact, one-time matching grant. Cannot be combined with `--force`. |
 | `--json` | off | Emit the topology gate result as a machine-readable JSON object. |
+| `--workspace <dir>` / `-w` | `.` | Workspace whose backlog and git state the gate reads. |
 | `--force` | off | Operator-only audited override of a **BLOCK** (exit `1`) verdict. Does **not** affect a `CLAIM_NOT_OBSERVED` (exit `3`) retry-required result. Semantics are unchanged by the bootstrap-grant feature. |
 
 ### Core evaluation vs. runtime writes
@@ -157,6 +158,120 @@ shipments after a claim attempt.
 | `1` | BLOCK — the active-shipment invariant, branch ownership, worktree uniqueness, worktree cleanliness, shipment readiness, or backlog read failed for the resolved phase/target. |
 | `2` | Invalid arguments or invalid gate configuration. |
 | `3` | `CLAIM_NOT_OBSERVED` — read-only retry-required outcome. Only reachable at `post_claim` when the target shipment is still `queued` with zero active shipments after a claim attempt. |
+
+## Workspace-authoritative branch resolution
+
+The gate resolves the expected implementation branch for the target shipment
+through **one resolver** (`gates.ResolveExpectedBranches`), used identically by
+all four phases (`pre_claim`, `post_claim`, `lifecycle`, `ambient`). A
+structural test asserts there is no second derivation path.
+
+### Two-rung precedence
+
+| Rung | `resolution_source` | Input | Selected branch |
+|---|---|---|---|
+| 1 | `explicit_contract` | `custom_fields.implementation_branch` on the shipment record | the value, verbatim, after validation |
+| 2 | `title_alias` | the shipment title (then its id) when rung 1 is absent | first of `feat/<slug>`, `chore/<slug>` (slug of the title, at most 48 characters), then the id-based aliases |
+
+There is **no third rung**. The `resolution_source` enum is frozen at exactly the
+two members above. The absence of a third rung is stated as a scoped executable
+criterion rather than a repository-wide literal ban: no occurrence of the
+withdrawn rung's name under `internal/`, `schemas/` or as a `.gsd/config.yaml`
+key path; the frozen two-member enum; and every remaining mention confined to
+the identified historical set (the superseded 2026-09-17 plan, the `170-*`
+backlog records, `docs/reviews/`, `docs/decisions/`, `docs/memory/`).
+
+**Fail-closed asymmetry.** A present-but-malformed explicit value (a failed
+validation, an empty string, or a non-string value) blocks with
+`IMPLEMENTATION_BRANCH_MALFORMED` and **never** falls back to `title_alias`.
+Absence of the field falls through to rung 2 normally; a shipment without the
+field behaves exactly as before (the no-field compatibility invariant).
+
+**Ownership.** `pre_claim` never enforces ownership (the branch is created
+after it). In the other phases the current branch must be in
+`expected_branches`; under `title_alias` a branch with the id-prefixed shape
+`feat/<id>-…` or `chore/<id>-…` is also owned, and an already-owned branch is
+preserved as `selected_branch` so a supported resumption is not halted.
+`lifecycle` and `ambient` accept `post-merge/*`; `ambient` also accepts the
+workspace's actual default branch (`origin/HEAD`, falling back to `main`/`master`
+only when it cannot be determined). A detached `HEAD` is a deliberate exemption,
+but an undeterminable current branch blocks with `BRANCH_UNKNOWN`. A supplied
+shipment that cannot be resolved blocks with `SHIPMENT_NOT_FOUND`. An explicit
+contract is authoritative: only an exact match passes. The shipment record is
+read only when it is a regular file inside the backlog root (links and reparse
+points are rejected), is an artifact of type `shipment`, and carries the
+requested id.
+
+An operator `--force` that overrides one of these blocks appends a record to
+`.gsd/gates/pipeline-topology-force.jsonl` and reports it as `force_audit_log`;
+when the record cannot be written the block stands.
+
+### Emitted fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `resolution_source` | `explicit_contract` \| `title_alias` | The authority that produced the expectation. Emitted on pass **and** block, every phase. |
+| `selected_branch` | string | The single branch Ship compares against and creates. Empty only when resolution failed. |
+| `expected_branches` | ordered string list | The ordered expectation list; never `null`. |
+| `token` | string | Present on a block: `IMPLEMENTATION_BRANCH_MALFORMED`, `BRANCH_MISMATCH`, `BRANCH_UNKNOWN`, `SHIPMENT_NOT_FOUND` or `SHIPMENT_RECORD_UNREADABLE`. |
+
+### Validation rules V1–V12 and the option-like invariant
+
+| Rule | Rejects |
+|---|---|
+| V1 | empty or whitespace-only |
+| V2 | begins with `-` |
+| V3 | exactly `-`, or only `-` characters (reported before V2) |
+| V4 | begins or ends with `/`, or contains `//` |
+| V5 | begins or ends with `.`, or contains `..` |
+| V6 | contains an ASCII control character (`\x00`–`\x1F`, `\x7F`) or a space |
+| V7 | contains any of `~ ^ : ? * [` or a backslash |
+| V8 | ends with `.lock`, or any `/`-delimited component ends with `.lock` |
+| V9 | any `/`-delimited component begins with `.` |
+| V10 | is exactly `@`, or contains `@{` |
+| V11 | any `/`-delimited component ends with `.` |
+| V12 | is the reserved name `HEAD` (git rejects it too; added so a detached `HEAD` can never be an expectation) |
+
+The **option-like invariant** (`IsOptionLike`) is asserted as its own
+property, not derived from git: `git check-ref-format --branch` cannot
+unambiguously receive a leading-hyphen argument. No resolver output may begin
+with `-`, on any rung, including a title-derived alias.
+
+### Relationship to `git check-ref-format --branch`
+
+The validator is a **strict superset of rejections**, not an identical
+accept/reject set: every value it accepts git accepts, and every value git
+rejects it rejects, except for the divergence set **D**, which has exactly two
+shapes:
+
+1. the bare `@`, which git accepts and echoes back; and
+2. `@{-N}` for `N >= 1` that actually **resolves** in the invoking repository.
+
+Both are deliberately rejected under V10: a context-dependent revision
+expression evaluated against the reflog is not a durable branch identity, and a
+gate that persisted one would record an expectation whose meaning changes with
+checkout history. Normalization was considered and **not** chosen.
+
+The wider `@{...}` family is a **shared rejection**, not a divergence:
+`foo@{1}`, `main@{0}`, `a@{b}`, `@{u}`, `@{upstream}`, `foo@{upstream}` and
+`@{-0}` all exit 128 in git and are rejected by V10 here. The `@{-N}` arm is
+verified only inside a hermetic fixture repository with a scripted checkout
+history, never against the ambient reflog.
+
+### Ship consumption: `gsd op git ensure-branch --shipment <ID>`
+
+Ship compares the current branch against the gate's `selected_branch` verbatim
+and creates the branch only through the registered safe operation
+`gsd op git ensure-branch --shipment <ID>` (CLI-only, `MCP: false`). The agent
+passes a shipment identifier and never holds the branch name: the operation
+resolves it inside Go, validates it with `git check-ref-format --branch`, runs
+`git switch --create <name>` (or `git switch <name>`) as fixed argv with no
+shell, asserts `git rev-parse --abbrev-ref HEAD` equals the name **after** the
+attempt, and returns `BRANCH_ENSURED` or `BRANCH_REFUSED`. git runs with the
+repository-redirecting `GIT_*` variables removed and only when the workspace is
+the repository top level. A dirty worktree
+conflict is a refusal; the switch is never forced. A blocked gate produces a
+halt, never a derived fallback name.
 
 ## Worktree cleanliness (`pre_claim`)
 
