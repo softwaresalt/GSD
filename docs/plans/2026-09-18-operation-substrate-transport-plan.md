@@ -358,9 +358,9 @@ exit status is therefore not a checksum assertion. The owned step:
   * Implement `CanonicalName() string` (`"<namespace>_<name>"`), `Register(spec OperationSpec) error`:
     * Validates non-empty lowercase alphanumeric/hyphen/underscore `Namespace` and `Name`;
     * Rejects reserved `gsd op` CLI subcommand tokens (`"list"`, `"allowlist"`, `"run"`, `"help"`) as `Namespace` names so `gsd op <namespace> <name>` dispatch is unambiguous;
-    * Rejects nil `Handler`, duplicate `ParamSpec.Name`, or duplicate `(Namespace, Name)` registrations fail-closed.
+    * Rejects nil `Handler`, duplicate `ParamSpec.Name`, duplicate `(Namespace, Name)` registrations, or duplicate `CanonicalName()` collisions (e.g., `(Namespace="a_b", Name="c")` vs `(Namespace="a", Name="b_c")`, which both produce `"a_b_c"`) fail-closed so `LookupCanonical` and MCP dispatch remain 1-to-1 and unambiguous.
   * Implement `Get(namespace, name string)`, `LookupCanonical(canonical string)`, `List() []OperationSpec` (deterministic sorted order by `CanonicalName()`), `ProjectionAllowlist() []string` (`sorted({ op.CanonicalName() : op.MCP == true })`), and `Invoke(ctx, namespace, name, params)` / `InvokeCanonical(ctx, canonical, params)` (which run `ValidateParams` before calling `Handler` and enforce non-empty `Outcome`).
-  * Author unit tests in `internal/ops/registry_test.go` verifying registration validation, reserved-namespace rejection, duplicate rejection, default `MCP: false`, deterministic `List()` and `ProjectionAllowlist()` sorting, and `Invoke` parameter validation.
+  * Author unit tests in `internal/ops/registry_test.go` verifying registration validation, reserved-namespace rejection, duplicate `(Namespace, Name)` and canonical-name collision rejection (`("a_b","c")` vs `("a","b_c")`), default `MCP: false`, deterministic `List()` and `ProjectionAllowlist()` sorting, and `Invoke` parameter validation.
 * **Verification**: `go test ./internal/ops/...` and `go test ./...` pass with zero regressions.
 * **Execution Posture**: Test-first (RED -> GREEN within `U2`).
 
