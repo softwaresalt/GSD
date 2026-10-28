@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 // QuarantineReason classifies why untrusted input was not accepted.
@@ -87,7 +89,11 @@ func ReadBoundedJSON(path string, limits BoundedLimits) ReadResult {
 		return quarantine(QuarantineOversized, path, st.Size(),
 			fmt.Sprintf("size %d exceeds max %d", st.Size(), limits.MaxBytes), head)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, limits.MaxBytes+1))
+	lookahead := limits.MaxBytes
+	if lookahead < math.MaxInt64 {
+		lookahead++
+	}
+	data, err := io.ReadAll(io.LimitReader(f, lookahead))
 	if err != nil {
 		return quarantine(QuarantineReadError, path, st.Size(), err.Error(), data)
 	}
@@ -113,6 +119,9 @@ func ParseBoundedJSON(data []byte, path string, limits BoundedLimits) (res ReadR
 		if d := exceedsDepth(data, limits.MaxDepth); d {
 			return quarantine(QuarantineTooDeep, path, n, fmt.Sprintf("nesting depth exceeds max %d", limits.MaxDepth), data)
 		}
+	}
+	if !utf8.Valid(data) {
+		return quarantine(QuarantineMalformed, path, n, "invalid UTF-8 in input", data)
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()

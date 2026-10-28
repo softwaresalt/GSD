@@ -21,6 +21,7 @@ var (
 
 var shellNames = map[string]bool{
 	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true,
+	"ash": true, "csh": true, "tcsh": true, "rbash": true, "busybox": true,
 	"cmd": true, "powershell": true, "pwsh": true,
 }
 

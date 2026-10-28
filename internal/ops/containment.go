@@ -48,21 +48,19 @@ func ResolveContainedPath(root, candidate string) (string, error) {
 		return "", fmt.Errorf("%w: %q", ErrPathEscape, candidate)
 	}
 
-	var joined string
+	// Walk the candidate one component at a time, resolving each existing
+	// component (symlink, junction) BEFORE applying any ".." that follows it, so
+	// the result is the file the operating system would actually open.
+	start, rest := realRoot, candidate
 	if filepath.IsAbs(candidate) {
-		if !strings.EqualFold(filepath.VolumeName(candidate), filepath.VolumeName(absRoot)) {
+		vol := filepath.VolumeName(candidate)
+		if !strings.EqualFold(vol, filepath.VolumeName(absRoot)) {
 			return "", fmt.Errorf("%w: %q", ErrPathEscape, candidate)
 		}
-		joined = filepath.Clean(candidate)
-	} else {
-		// Lexical traversal check before resolution: relative path may not climb above root.
-		joined = filepath.Join(absRoot, candidate)
-		if !lexicallyWithin(absRoot, joined) {
-			return "", fmt.Errorf("%w: %q", ErrPathEscape, candidate)
-		}
+		start = vol + string(filepath.Separator)
+		rest = candidate[len(vol):]
 	}
-
-	resolved, err := resolveExistingPrefix(joined)
+	resolved, err := walkResolve(start, rest)
 	if err != nil {
 		return "", fmt.Errorf("containment: %w", err)
 	}
@@ -72,33 +70,34 @@ func ResolveContainedPath(root, candidate string) (string, error) {
 	return resolved, nil
 }
 
-// resolveExistingPrefix resolves symlinks in the deepest existing ancestor of p
-// and re-appends the not-yet-existing remainder.
-func resolveExistingPrefix(p string) (string, error) {
-	rest := ""
-	cur := p
-	for {
-		if _, err := os.Lstat(cur); err == nil {
-			real, rerr := filepath.EvalSymlinks(cur)
+// walkResolve applies the components of rest to start, following links in
+// existing components. A dangling link or unreadable component fails closed.
+func walkResolve(start, rest string) (string, error) {
+	cur := start
+	comps := strings.FieldsFunc(rest, func(r rune) bool { return r == filepath.Separator || r == '/' })
+	for _, comp := range comps {
+		switch comp {
+		case ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, comp)
+		if _, err := os.Lstat(next); err == nil {
+			real, rerr := filepath.EvalSymlinks(next)
 			if rerr != nil {
 				return "", rerr
 			}
-			if rest == "" {
-				return real, nil
-			}
-			return filepath.Join(real, rest), nil
-		} else if !os.IsNotExist(err) {
+			cur = real
+		} else if os.IsNotExist(err) {
+			cur = next
+		} else {
 			return "", err
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return "", fmt.Errorf("no existing ancestor for %q", p)
-		}
-		rest = filepath.Join(filepath.Base(cur), rest)
-		cur = parent
 	}
+	return cur, nil
 }
-
 func lexicallyWithin(root, p string) bool {
 	rel, err := filepath.Rel(root, p)
 	if err != nil { // different volumes

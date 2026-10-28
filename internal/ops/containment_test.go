@@ -98,6 +98,28 @@ func TestResolveContainedPath_AcceptsSymlinkStayingInside(t *testing.T) {
 	}
 }
 
+func TestResolveContainedPath_LinkThenDotDotResolvesLikeTheOS(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	sub := filepath.Join(outside, "subdir")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(sub, link); err != nil {
+		if !makeJunction(t, link, sub) {
+			t.Skipf("cannot create symlink or junction: %v", err)
+		}
+	}
+	// OS opens outside/record.json, not root/record.json.
+	if _, err := ResolveContainedPath(root, "link/../record.json"); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("ResolveContainedPath err = %v, want ErrPathEscape", err)
+	}
+	if err := CheckContainedPath(root, "link/../record.json"); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("CheckContainedPath err = %v, want ErrPathEscape", err)
+	}
+}
+
 func TestResolveContainedPath_RejectsEmptyAndNulInputs(t *testing.T) {
 	root := t.TempDir()
 	if _, err := ResolveContainedPath("", "x"); err == nil {

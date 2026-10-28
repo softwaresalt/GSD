@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,6 +54,26 @@ func TestParseBoundedJSON_QuarantineReasons(t *testing.T) {
 				t.Fatalf("ByteLen = %d, want %d", res.Quarantine.ByteLen, len(tc.data))
 			}
 		})
+	}
+}
+
+func TestParseBoundedJSON_InvalidUTF8Quarantined(t *testing.T) {
+	for _, in := range []string{"{\"a\xff\":1,\"a\xfe\":2}", "{\"a\":\"\xc3\x28\"}"} {
+		res := ParseBoundedJSON([]byte(in), "p", defaultLimits)
+		if res.Quarantine == nil || res.Quarantine.Reason != QuarantineMalformed || string(res.Quarantine.Raw) != in {
+			t.Fatalf("%q: got %+v", in, res)
+		}
+	}
+}
+
+func TestReadBoundedJSON_MaxInt64LimitDoesNotOverflow(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "n.json")
+	if err := os.WriteFile(p, []byte(`{"a":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := ReadBoundedJSON(p, BoundedLimits{MaxBytes: math.MaxInt64, MaxDepth: 5})
+	if res.Quarantine != nil {
+		t.Fatalf("got %+v", res.Quarantine)
 	}
 }
 

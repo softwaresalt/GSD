@@ -69,7 +69,7 @@ func TestExecFixedArgv_RejectsEmptyArgvAndEmptyAllowlist(t *testing.T) {
 }
 
 func TestExecFixedArgv_RejectsShellInterpreters(t *testing.T) {
-	for _, sh := range []string{"sh", "bash", "cmd", "cmd.exe", "powershell", "pwsh", "/bin/sh", "run.bat", "x.CMD"} {
+	for _, sh := range []string{"sh", "bash", "cmd", "cmd.exe", "powershell", "pwsh", "/bin/sh", "/bin/ash", "csh", "tcsh", "busybox", "run.bat", "x.CMD"} {
 		_, err := ExecFixedArgv(context.Background(), ExecSpec{
 			Allowlist: []string{sh}, // even when allowlisted
 			Argv:      []string{sh, "-c", "echo hi"},
