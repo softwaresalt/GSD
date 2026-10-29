@@ -896,6 +896,61 @@ func TestReviewRecording_SymlinkedLockLeafIsRejectedAndTargetUntouched(t *testin
 	check("recover", err)
 }
 
+func TestReviewRecording_ManifestAtWorkspaceRootIsRejectedBeforeLock(t *testing.T) {
+	for _, mp := range []string{".", "./", "docs/.."} {
+		t.Run(mp, func(t *testing.T) {
+			outer := t.TempDir()
+			root := filepath.Join(outer, "ws")
+			for _, d := range []string{"docs/plans", recArtifactDir} {
+				if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(d)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeRel(t, root, recPlanRel, []byte(recPlanBody))
+			// The lock path an unchecked derivation would pick: the workspace's parent.
+			escaped := filepath.Join(outer, ".ws.review.lock")
+			content := []byte("must survive\n")
+			if err := os.WriteFile(escaped, content, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			beforeFiles := snapshotTree(t, outer)
+			beforeEntries := dirNames(t, outer)
+
+			check := func(label string, err error) {
+				t.Helper()
+				if !errors.Is(err, ErrPathEscape) {
+					t.Errorf("%s: err = %v, want ErrPathEscape", label, err)
+				}
+				if got, rerr := os.ReadFile(escaped); rerr != nil || string(got) != string(content) {
+					t.Errorf("%s: file outside the workspace changed or vanished: %q, %v", label, got, rerr)
+				}
+				assertSnapshotEqual(t, snapshotTree(t, outer), beforeFiles)
+				if got := dirNames(t, outer); strings.Join(got, ",") != strings.Join(beforeEntries, ",") {
+					t.Errorf("%s: entries outside the workspace changed: %v, want %v", label, got, beforeEntries)
+				}
+			}
+			r := baseResult(1, "PASS")
+			r.ManifestPath = mp
+			check("record", RecordReviewResult(root, r))
+			_, err := RecoverReviewRecording(root, mp)
+			check("recover", err)
+		})
+	}
+}
+
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
 const (
 	relReviewsDir = "docs/reviews"
 	relPlansDir   = "docs/plans"

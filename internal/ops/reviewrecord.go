@@ -267,7 +267,15 @@ func acquireManifestLock(root, manifestPath string) (release func(), err error) 
 	if err != nil {
 		return nil, err
 	}
+	// A manifest that is the workspace root itself has its parent outside the
+	// workspace; refuse before anything is derived, created or opened there.
 	parentDirAbs := filepath.Dir(manifestAbs)
+	if mRel == "." {
+		return nil, fmt.Errorf("%w: manifest path resolves to the workspace root", ErrPathEscape)
+	}
+	if pr, relErr := filepath.Rel(realRoot, parentDirAbs); relErr != nil || pr == ".." || strings.HasPrefix(pr, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("%w: manifest directory is outside the workspace", ErrPathEscape)
+	}
 	if err := os.MkdirAll(parentDirAbs, 0o755); err != nil {
 		return nil, fmt.Errorf("record review: create manifest dir: %w", err)
 	}
