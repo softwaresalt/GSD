@@ -30,10 +30,14 @@ All 7 in-scope P-021 C2 `DEFERRED SCOPE EXPANSION` entries passed the unconditio
 ## Artifacts Produced
 
 * **Deliberation**: `docs/decisions/2026-10-29-track8-substrate-concurrency-and-hold-hardening-deliberation.md` (`status: decided`, `requires_plan_hardening: "yes"`)
-* **Implementation Plan**: `docs/plans/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan.md` (`plan_id: track8-substrate-concurrency-and-hold-hardening`, `revision: 1`, `status: reviewed`, `plan_hardening_status: hardened`)
-* **Review Manifest & Immutable Attempt**:
-  * `docs/reviews/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan-review.md` (`latest_attempt: 1`, `verdict: PASS`)
+* **Implementation Plan**: `docs/plans/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan.md` (`plan_id: track8-substrate-concurrency-and-hold-hardening`, `revision: 2`, `plan_review_cycles: 2`, `status: reviewed`, `plan_hardening_status: hardened`)
+* **Review Manifest & Immutable Attempts**:
+  * `docs/reviews/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan-review.md` (`latest_attempt: 2`, `plan_revision: 2`, `verdict: PASS`)
   * `docs/reviews/review-history/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan-review-attempt-01.md`
+  * `docs/reviews/review-history/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan-review-attempt-02.md`
+* **PR #51 Inline Copilot Review Remediations (Revision 2 / Attempt 2)**:
+  * **Thread `PRRT_kwDOVWDC_s6xryAq` (Comment `4415976076` / `PRRC_kwDOVWDC_s8AAAABBzZyjA`, `high`)**: Updated Deliberation Section 4.3, Plan Unit 3 (`217.003-T`) & `## Plan Hardening`, and `.backlogit/queue/217.003-T.md` to specify a race-safe stale-owner lock & recovery protocol on `<manifest>.review.lock` (`pid`, `started_at`, `token` JSON payload; token-verified `releaseManifestLock`; cross-platform `isProcessAlive(pid)` liveness check + initialization grace window on `os.ErrExist`; race-safe stale-lock reclaim when the owning PID is dead; and a killed-subprocess / dead-PID uncleaned-lock crash-recovery regression test in `internal/ops/reviewrecord_test.go`).
+  * **Thread `PRRT_kwDOVWDC_s6xryBc` (Comment `4415976154` / `PRRC_kwDOVWDC_s8AAAABBzZy2g`, `medium`)**: Updated Deliberation Section 4.4, Plan Unit 4 (`217.004-T`) & `## Plan Hardening`, and `.backlogit/queue/217.004-T.md` to include 100% of `02D81D6E`'s `AtomicWrite` requirements in `217.004-T` (`internal/ops/atomicwrite.go` and `internal/ops/atomicwrite_test.go` added to file budget; symlink-destination refusal via `os.Lstat` before rename; and parent-directory `fsync` via `dir.Sync()` after `os.Rename` on POSIX).
 
 ## Harvested Backlog Hierarchy & Gate Verdicts
 
@@ -41,8 +45,8 @@ All 7 in-scope P-021 C2 `DEFERRED SCOPE EXPANSION` entries passed the unconditio
 * **Tasks**:
   * `217.001-T` (`harness-surface:harness-architect`, `size: M`, `complexity: medium`): Bounded Streaming Reader API in `internal/bundle` & `internal/harnessread` (`9152666E`)
   * `217.002-T` (`harness-surface:harness-architect`, `size: M`, `complexity: medium`): Fail-Closed Queue-Item & Backlog-Root Hold Scanning in `internal/gates/holds.go` (`F7ECBA29`)
-  * `217.003-T` (`harness-surface:harness-architect`, `size: M`, `complexity: medium`): Per-Manifest Exclusive Locking & Recorder/Recovery Liveness Coordination in `internal/ops/reviewrecord.go` (`E1A8A538`, `610CBAA9`)
-  * `217.004-T` (`harness-surface:harness-architect`, `size: M`, `complexity: medium`): Harden `internal/ops` Execution & Path Containment Primitives (`02D81D6E`)
+  * `217.003-T` (`harness-surface:harness-architect`, `size: M`, `complexity: medium`): Per-Manifest Exclusive Locking, Race-Safe Stale-Owner Recovery & Recorder/Recovery Liveness Coordination in `internal/ops/reviewrecord.go` (`E1A8A538`, `610CBAA9`)
+  * `217.004-T` (`harness-surface:harness-architect`, `size: M`, `complexity: medium`): Harden `internal/ops` Execution, AtomicWrite & Path Containment Primitives (`02D81D6E`)
   * `217.005-T` (`harness-surface:none`, `size: S`, `complexity: low`, depends on `217.001-T`..`217.004-T`): Atomic Template, Mirror, and Manifest Activation for Stage MCP Review Tool Grants and Orchestrator Backlogit Tool Narrowing (`A602872A`, `730C7684`)
 * **Verification Gate Results**:
   * **Resolver Preflight (`gsd harness resolve --workspace . --shipment 224-S --json`)**: `state: "HARNESS_READY"`, `reason_code: "ALL_SURFACES_PRESENT"`, `exit_code: 0`

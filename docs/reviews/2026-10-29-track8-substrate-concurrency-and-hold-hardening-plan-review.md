@@ -1,29 +1,34 @@
 ---
-title: "Plan Review Manifest: Track 8 Follow-Up — Bounded Bundle Streaming, Hold-Scan Fail-Closed Semantics, Review-Recorder Concurrency & Liveness, Primitive Hardening, and Agent Tool Grants Plan"
-description: "Canonical Family-A review verdict manifest for docs/plans/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan.md"
-doc_type: review
-date: 2026-10-29
-plan_id: "track8-substrate-concurrency-and-hold-hardening"
-plan_path: "docs/plans/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan.md"
-plan_revision: 1
-dispatch_mode: "single-agent-declared-degradation"
-review_terminal: true
+attempts:
+    - artifact: docs/reviews/review-history/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan-review-attempt-01.md
+      attempt: 1
+      dispatch_mode: single-agent-declared-degradation
+      plan_revision: 1
+      verdict: PASS
+    - artifact: docs/reviews/review-history/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan-review-attempt-02.md
+      attempt: 2
+      dispatch_mode: single-agent-declared-degradation
+      plan_revision: 2
+      verdict: PASS
 awaiting_attempt: null
-gate_result: "PASS"
-verdict: "PASS"
-decision: "PASS"
-latest_attempt: 1
-latest_artifact: "docs/reviews/review-history/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan-review-attempt-01.md"
-latest_disposition: "PASS at revision 1 across all 9 triggered reviewer personas"
+date: 2026-10-29T00:00:00Z
+decision: PASS
+description: Canonical Family-A review verdict manifest for docs/plans/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan.md
+dispatch_mode: single-agent-declared-degradation
+doc_type: review
+gate_result: PASS
+latest_artifact: docs/reviews/review-history/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan-review-attempt-02.md
+latest_attempt: 2
+latest_disposition: PASS at revision 2 across all 9 triggered reviewer personas
+manifest_version: 1
 p0_open: 0
 p1_open: 0
-attempts:
-  - attempt: 1
-    artifact: "docs/reviews/review-history/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan-review-attempt-01.md"
-    verdict: "PASS"
-    plan_revision: 1
-    dispatch_mode: "single-agent-declared-degradation"
-manifest_version: 1
+plan_id: track8-substrate-concurrency-and-hold-hardening
+plan_path: docs/plans/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan.md
+plan_revision: 2
+review_terminal: true
+title: 'Plan Review Manifest: Track 8 Follow-Up — Bounded Bundle Streaming, Hold-Scan Fail-Closed Semantics, Review-Recorder Concurrency & Liveness, Primitive Hardening, and Agent Tool Grants Plan'
+verdict: PASS
 ---
 
 # Plan Review: Track 8 Follow-Up — Bounded Bundle Streaming, Hold-Scan Fail-Closed Semantics, Review-Recorder Concurrency & Liveness, Primitive Hardening, and Agent Tool Grants (`224-S` / `217-F`)
