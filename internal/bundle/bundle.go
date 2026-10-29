@@ -8,9 +8,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -47,6 +49,81 @@ type Bundle struct {
 	isZip      bool
 	zipEntries map[string]*zip.File
 	closer     io.Closer
+}
+
+// DefaultMaxBundleFileBytes is the per-file size limit applied by Bundle.ReadFile.
+const DefaultMaxBundleFileBytes int64 = 16 << 20
+
+// ErrEntryTooLarge reports a bundle entry that exceeds the permitted size.
+var ErrEntryTooLarge = errors.New("bundle entry exceeds size limit")
+
+// OpenFile opens relPath for streaming and returns the reader with the entry's declared size.
+// The caller must close the reader and enforce its own limits against the declared size
+// before buffering.
+func (b *Bundle) OpenFile(relPath string) (io.ReadCloser, int64, error) {
+	norm := normalizeRel(relPath)
+	if norm == "" {
+		return nil, 0, fmt.Errorf("invalid bundle relative path %q", relPath)
+	}
+	if b.isZip {
+		zf, ok := b.zipEntries[norm]
+		if !ok {
+			return nil, 0, &os.PathError{Op: "open", Path: norm, Err: os.ErrNotExist}
+		}
+		if !zf.Mode().IsRegular() {
+			return nil, 0, &os.PathError{Op: "open", Path: norm, Err: os.ErrInvalid}
+		}
+		if zf.UncompressedSize64 > math.MaxInt64 {
+			return nil, 0, fmt.Errorf("%w: %s (declared size exceeds int64)", ErrEntryTooLarge, norm)
+		}
+		rc, err := zf.Open()
+		if err != nil {
+			return nil, 0, err
+		}
+		return rc, int64(zf.UncompressedSize64), nil
+	}
+	f, err := os.Open(filepath.Join(b.sourcePath, filepath.FromSlash(norm)))
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, 0, &os.PathError{Op: "open", Path: norm, Err: os.ErrInvalid}
+	}
+	return f, info.Size(), nil
+}
+
+// ReadFileBounded reads relPath, failing with ErrEntryTooLarge when the declared or actual
+// size exceeds maxBytes. The declared size is checked before any bytes are read or allocated.
+func (b *Bundle) ReadFileBounded(relPath string, maxBytes int64) ([]byte, error) {
+	if maxBytes < 0 {
+		return nil, fmt.Errorf("invalid bundle maxBytes %d", maxBytes)
+	}
+	rc, declared, err := b.OpenFile(relPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	if declared > maxBytes {
+		return nil, fmt.Errorf("%w: %s (%d > %d)", ErrEntryTooLarge, relPath, declared, maxBytes)
+	}
+	limit := int64(math.MaxInt64)
+	if maxBytes < math.MaxInt64 {
+		limit = maxBytes + 1
+	}
+	data, err := io.ReadAll(io.LimitReader(rc, limit))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%w: %s (> %d)", ErrEntryTooLarge, relPath, maxBytes)
+	}
+	return data, nil
 }
 
 // IsZipPath reports whether p points to a .zip file on disk.
@@ -170,25 +247,9 @@ func (b *Bundle) Exists(relPath string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// ReadFile reads the raw bytes of relPath directly from the zip archive or directory.
+// ReadFile reads the raw bytes of relPath, bounded by DefaultMaxBundleFileBytes.
 func (b *Bundle) ReadFile(relPath string) ([]byte, error) {
-	norm := normalizeRel(relPath)
-	if norm == "" {
-		return nil, fmt.Errorf("invalid bundle relative path %q", relPath)
-	}
-	if b.isZip {
-		zf, ok := b.zipEntries[norm]
-		if !ok {
-			return nil, &os.PathError{Op: "open", Path: norm, Err: os.ErrNotExist}
-		}
-		rc, err := zf.Open()
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = rc.Close() }()
-		return io.ReadAll(rc)
-	}
-	return os.ReadFile(filepath.Join(b.sourcePath, filepath.FromSlash(norm)))
+	return b.ReadFileBounded(relPath, DefaultMaxBundleFileBytes)
 }
 
 // List returns all regular file paths (in forward-slash relative form) under prefix, sorted.

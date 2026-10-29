@@ -1,14 +1,20 @@
 package ops
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 const (
@@ -418,4 +424,848 @@ func TestRecordReviewResult_QuarantinedManifestAndPendingIntentAreRefused(t *tes
 		t.Errorf("pending intent: err = %v", err)
 	}
 	assertSnapshotEqual(t, snapshotTree(t, root), before)
+}
+
+const lockTestTimeout = 30 * time.Second
+
+func lockAbsFor(root, manifestRel string) string {
+	return filepath.Join(root, filepath.FromSlash(manifestLockRel(manifestRel)))
+}
+
+func readIfExists(t *testing.T, p string) ([]byte, bool) {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, true
+}
+
+func assertNoLockFile(t *testing.T, root, manifestRel string) {
+	t.Helper()
+	if _, err := os.Lstat(lockAbsFor(root, manifestRel)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("lock file %s left behind: %v", manifestLockRel(manifestRel), err)
+	}
+}
+
+// pausedRecorder runs recordReviewResult in a goroutine that blocks inside its
+// hook at pauseAt, i.e. while holding the per-manifest lock.
+type pausedRecorder struct {
+	reached chan struct{}
+	proceed chan struct{}
+	once    sync.Once
+	done    chan error
+	exited  chan struct{}
+}
+
+func startPausedRecorder(t *testing.T, root string, r ReviewResult, pauseAt string) *pausedRecorder {
+	t.Helper()
+	pr := &pausedRecorder{reached: make(chan struct{}), proceed: make(chan struct{}), done: make(chan error, 1), exited: make(chan struct{})}
+	t.Cleanup(func() {
+		pr.resume()
+		select {
+		case <-pr.exited:
+		case <-time.After(lockTestTimeout):
+			t.Error("paused recorder goroutine did not exit during cleanup")
+		}
+	})
+	go func() {
+		defer close(pr.exited)
+		pr.done <- recordReviewResult(root, r, func(step string) error {
+			if step == pauseAt {
+				close(pr.reached)
+				select {
+				case <-pr.proceed:
+				case <-time.After(lockTestTimeout):
+				}
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-pr.reached:
+	case err := <-pr.done:
+		t.Fatalf("recorder finished before reaching step %q: %v", pauseAt, err)
+	case <-time.After(lockTestTimeout):
+		t.Fatalf("recorder never reached step %q", pauseAt)
+	}
+	return pr
+}
+
+func (pr *pausedRecorder) resume() { pr.once.Do(func() { close(pr.proceed) }) }
+
+func (pr *pausedRecorder) finish(t *testing.T) error {
+	t.Helper()
+	pr.resume()
+	select {
+	case err := <-pr.done:
+		return err
+	case <-time.After(lockTestTimeout):
+		t.Fatal("paused recorder did not finish after resume")
+		return nil
+	}
+}
+
+func TestRecordReviewResult_ConcurrentRecorderIsRejectedBeforeValidation(t *testing.T) {
+	root := newRecorderWorkspace(t, fixtureAFail)
+	pr := startPausedRecorder(t, root, baseResult(2, "PASS"), recordStepIntent)
+
+	intentAbs := filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))
+	manifestBefore, _ := readIfExists(t, filepath.Join(root, filepath.FromSlash(recManifestRel)))
+	// The contender is deliberately invalid (no verdict): it must be rejected
+	// as active, proving the lock is taken before request validation.
+	invalid := baseResult(2, "")
+	if err := RecordReviewResult(root, invalid); !errors.Is(err, ErrRecordingActive) || errors.Is(err, ErrReviewResultInvalid) {
+		t.Fatalf("second recorder err = %v, want ErrRecordingActive (not a validation error)", err)
+	}
+	if _, ok := readIfExists(t, intentAbs); ok {
+		t.Error("rejected recorder wrote an intent marker")
+	}
+	if _, ok := readIfExists(t, filepath.Join(root, filepath.FromSlash(recArtifact2))); ok {
+		t.Error("rejected recorder wrote an artifact")
+	}
+	if got, _ := readIfExists(t, filepath.Join(root, filepath.FromSlash(recManifestRel))); string(got) != string(manifestBefore) {
+		t.Error("rejected recorder changed the manifest")
+	}
+
+	if err := pr.finish(t); err != nil {
+		t.Fatalf("paused recorder: %v", err)
+	}
+	assertConsistent(t, root, false)
+	assertNoLockFile(t, root, recManifestRel)
+	res := ReadReviewManifest(root, recManifestRel)
+	if res.Manifest.Verdict != "PASS" || res.Manifest.LatestAttempt == nil || *res.Manifest.LatestAttempt != 2 {
+		t.Errorf("first recorder's result was overwritten: %+v", res.Manifest)
+	}
+}
+
+func TestRecoverReviewRecording_RefusesWhileRecorderIsActive(t *testing.T) {
+	for _, pauseAt := range []string{recordStepArtifact, recordStepManifest} {
+		t.Run(pauseAt, func(t *testing.T) {
+			root := newRecorderWorkspace(t, fixtureAFail)
+			pr := startPausedRecorder(t, root, baseResult(2, "PASS"), pauseAt)
+
+			intentAbs := filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))
+			artifactAbs := filepath.Join(root, filepath.FromSlash(recArtifact2))
+			intentBefore, intentOK := readIfExists(t, intentAbs)
+			artifactBefore, artifactOK := readIfExists(t, artifactAbs)
+			if !intentOK {
+				t.Fatal("paused recorder has no intent marker")
+			}
+			if artifactOK != (pauseAt == recordStepManifest) {
+				t.Fatalf("artifact present = %v at step %s", artifactOK, pauseAt)
+			}
+
+			outcome, err := RecoverReviewRecording(root, recManifestRel)
+			if !errors.Is(err, ErrRecordingActive) || outcome != "" {
+				t.Fatalf("recover = %q, %v; want ErrRecordingActive", outcome, err)
+			}
+			intentAfter, ok := readIfExists(t, intentAbs)
+			if !ok || string(intentAfter) != string(intentBefore) {
+				t.Error("recover touched the active recorder's intent marker")
+			}
+			artifactAfter, ok := readIfExists(t, artifactAbs)
+			if ok != artifactOK || string(artifactAfter) != string(artifactBefore) {
+				t.Error("recover touched the active recorder's in-flight artifact")
+			}
+
+			if err := pr.finish(t); err != nil {
+				t.Fatalf("paused recorder: %v", err)
+			}
+			assertConsistent(t, root, false)
+			assertNoLockFile(t, root, recManifestRel)
+			if o, err := RecoverReviewRecording(root, recManifestRel); err != nil || o != RecoveryNothingPending {
+				t.Errorf("post-commit recovery = %s, %v", o, err)
+			}
+		})
+	}
+}
+
+func TestReviewRecording_AliasAndTargetShareOneLock(t *testing.T) {
+	const aliasRel = "docs/reviews/alias.md"
+	for _, tc := range []struct{ name, holder, contender string }{
+		{"holder-target-contender-alias", recManifestRel, aliasRel},
+		{"holder-alias-contender-target", aliasRel, recManifestRel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newRecorderWorkspace(t, fixtureAFail)
+			if err := os.Symlink(filepath.Base(recManifestRel), filepath.Join(root, filepath.FromSlash(aliasRel))); err != nil {
+				t.Skipf("symlink creation not permitted on this host: %v", err)
+			}
+			holder := baseResult(2, "PASS")
+			holder.ManifestPath = tc.holder
+			pr := startPausedRecorder(t, root, holder, recordStepManifest)
+
+			intentAbs := filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))
+			artifactAbs := filepath.Join(root, filepath.FromSlash(recArtifact2))
+			intentBefore, _ := readIfExists(t, intentAbs)
+			artifactBefore, _ := readIfExists(t, artifactAbs)
+
+			if _, err := RecoverReviewRecording(root, tc.contender); !errors.Is(err, ErrRecordingActive) {
+				t.Errorf("recover via %s: err = %v, want ErrRecordingActive", tc.contender, err)
+			}
+			rival := baseResult(2, "FAIL")
+			rival.ManifestPath = tc.contender
+			if err := RecordReviewResult(root, rival); !errors.Is(err, ErrRecordingActive) {
+				t.Errorf("record via %s: err = %v, want ErrRecordingActive", tc.contender, err)
+			}
+			if got, ok := readIfExists(t, intentAbs); !ok || string(got) != string(intentBefore) {
+				t.Error("contender deleted or changed the active writer's intent marker")
+			}
+			if got, ok := readIfExists(t, artifactAbs); !ok || string(got) != string(artifactBefore) {
+				t.Error("contender deleted or changed the active writer's in-flight artifact")
+			}
+			if _, err := os.Lstat(filepath.Join(root, "docs", "reviews", ".alias.md.review.lock")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a lock keyed on the alias name was created: %v", err)
+			}
+
+			if err := pr.finish(t); err != nil {
+				t.Fatalf("paused recorder: %v", err)
+			}
+			assertConsistent(t, root, false)
+			assertNoLockFile(t, root, recManifestRel)
+		})
+	}
+}
+
+// TestHelperHoldReviewRecording is the child half of the killed-subprocess
+// test: it records a review and parks inside the lock window until killed or
+// until its stdin reaches EOF (the parent died), so it can never outlive the
+// parent for long.
+func TestHelperHoldReviewRecording(t *testing.T) {
+	root := os.Getenv("GSD_REVIEW_LOCK_HELPER_ROOT")
+	if root == "" {
+		t.Skip("helper process for TestRecoverReviewRecording_AfterKilledRecorderProcess")
+	}
+	err := recordReviewResult(root, baseResult(1, "PASS"), func(step string) error {
+		if step == recordStepArtifact {
+			fmt.Println("READY")
+			eof := make(chan struct{})
+			go func() {
+				_, _ = io.Copy(io.Discard, os.Stdin)
+				close(eof)
+			}()
+			select {
+			case <-eof:
+			case <-time.After(2 * time.Minute):
+			}
+			os.Exit(3)
+		}
+		return nil
+	})
+	t.Fatalf("helper recorder was never killed: %v", err)
+}
+
+func TestRecoverReviewRecording_AfterKilledRecorderProcess(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestHelperHoldReviewRecording$")
+	cmd.Env = append(os.Environ(), "GSD_REVIEW_LOCK_HELPER_ROOT="+root)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close() // EOF lets an orphaned helper exit on its own
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	ready := make(chan bool, 1)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			if sc.Text() == "READY" {
+				ready <- true
+				return
+			}
+		}
+		ready <- false
+	}()
+	select {
+	case ok := <-ready:
+		if !ok {
+			t.Fatal("helper process exited before signalling readiness")
+		}
+	case <-time.After(lockTestTimeout):
+		t.Fatal("helper process never signalled readiness")
+	}
+
+	intentAbs := filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))
+	if _, ok := readIfExists(t, intentAbs); !ok {
+		t.Fatal("helper did not leave an intent marker")
+	}
+	if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ErrRecordingActive) {
+		t.Fatalf("recover while the child is alive: err = %v, want ErrRecordingActive", err)
+	}
+	if _, ok := readIfExists(t, intentAbs); !ok {
+		t.Fatal("recover removed the live child's intent marker")
+	}
+
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+
+	if _, err := os.Lstat(lockAbsFor(root, recManifestRel)); err != nil {
+		t.Fatalf("killed child should leave its lock file behind (no deferred release ran): %v", err)
+	}
+	outcome, err := RecoverReviewRecording(root, recManifestRel)
+	if err != nil || outcome != RecoveryRolledBack {
+		t.Fatalf("recover after kill = %s, %v", outcome, err)
+	}
+	assertConsistent(t, root, false)
+	if err := RecordReviewResult(root, baseResult(1, "PASS")); err != nil {
+		t.Fatalf("record after recovery: %v", err)
+	}
+	assertConsistent(t, root, false)
+	assertNoLockFile(t, root, recManifestRel)
+}
+
+type lockAttempt struct {
+	release func()
+	err     error
+}
+
+func TestAcquireManifestLock_TwoReclaimersNeverBothHoldIt(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	crashed := recordReviewResult(root, baseResult(1, "PASS"), func(s string) error {
+		if s == recordStepArtifact {
+			return errSimulatedCrash
+		}
+		return nil
+	})
+	if !errors.Is(crashed, errSimulatedCrash) {
+		t.Fatalf("setup crash: %v", crashed)
+	}
+	lockAbs := lockAbsFor(root, recManifestRel)
+
+	for i := 0; i < 25; i++ {
+		// The surviving, unheld lock file an abrupt crash leaves behind.
+		if err := os.WriteFile(lockAbs, []byte("stale"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		results := make(chan lockAttempt, 2)
+		for j := 0; j < 2; j++ {
+			go func() {
+				<-start
+				rel, err := acquireManifestLock(root, recManifestRel)
+				results <- lockAttempt{rel, err}
+			}()
+		}
+		close(start)
+
+		var winners, losers int
+		var held []func()
+		var unexpected error
+		for j := 0; j < 2; j++ {
+			select {
+			case a := <-results:
+				switch {
+				case a.err == nil:
+					winners++
+					held = append(held, a.release)
+				case errors.Is(a.err, ErrRecordingActive):
+					losers++
+				default:
+					unexpected = a.err
+				}
+			case <-time.After(lockTestTimeout):
+				pending := 2 - j
+				go func() {
+					for k := 0; k < pending; k++ {
+						if a := <-results; a.release != nil {
+							a.release()
+						}
+					}
+				}()
+				for _, rel := range held {
+					rel()
+				}
+				t.Fatalf("iteration %d: reclaimer did not return", i)
+			}
+		}
+		// Both attempts have returned while the winner still holds the lock.
+		for _, rel := range held {
+			rel()
+		}
+		if unexpected != nil {
+			t.Fatalf("iteration %d: unexpected error %v", i, unexpected)
+		}
+		if winners != 1 || losers != 1 {
+			t.Fatalf("iteration %d: winners=%d losers=%d, want exactly one of each", i, winners, losers)
+		}
+	}
+
+	if o, err := RecoverReviewRecording(root, recManifestRel); err != nil || o != RecoveryRolledBack {
+		t.Fatalf("recovery after the race = %s, %v", o, err)
+	}
+	assertConsistent(t, root, false)
+}
+
+func TestRecoverReviewRecording_ConcurrentReclaimersRecoverOnce(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		root := newRecorderWorkspace(t, "")
+		_ = recordReviewResult(root, baseResult(1, "PASS"), func(s string) error {
+			if s == recordStepArtifact {
+				return errSimulatedCrash
+			}
+			return nil
+		})
+		start := make(chan struct{})
+		type outcome struct {
+			o   RecoveryOutcome
+			err error
+		}
+		results := make(chan outcome, 2)
+		for j := 0; j < 2; j++ {
+			go func() {
+				<-start
+				o, err := RecoverReviewRecording(root, recManifestRel)
+				results <- outcome{o, err}
+			}()
+		}
+		close(start)
+		rolledBack := 0
+		for j := 0; j < 2; j++ {
+			select {
+			case r := <-results:
+				switch {
+				case r.err == nil && r.o == RecoveryRolledBack:
+					rolledBack++
+				case r.err == nil && r.o == RecoveryNothingPending:
+				case errors.Is(r.err, ErrRecordingActive):
+				default:
+					t.Fatalf("iteration %d: unexpected recovery result %q, %v", i, r.o, r.err)
+				}
+			case <-time.After(lockTestTimeout):
+				t.Fatalf("iteration %d: reclaimer did not return", i)
+			}
+		}
+		if rolledBack != 1 {
+			t.Fatalf("iteration %d: %d reclaimers rolled back, want exactly 1", i, rolledBack)
+		}
+		assertConsistent(t, root, false)
+		assertNoLockFile(t, root, recManifestRel)
+	}
+}
+
+func TestReviewRecording_SymlinkedLockLeafIsRejectedAndTargetUntouched(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	const targetRel = "docs/reviews/lock-target.txt"
+	targetAbs := filepath.Join(root, filepath.FromSlash(targetRel))
+	content := []byte("precious\n")
+	if err := os.WriteFile(targetAbs, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lockAbs := lockAbsFor(root, recManifestRel)
+	if err := os.Symlink(filepath.Base(targetRel), lockAbs); err != nil {
+		t.Skipf("symlink creation not permitted on this host: %v", err)
+	}
+
+	check := func(label string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrPathEscape) {
+			t.Errorf("%s: err = %v, want ErrPathEscape", label, err)
+		}
+		if got, rerr := os.ReadFile(targetAbs); rerr != nil || string(got) != string(content) {
+			t.Errorf("%s: symlink target changed or vanished: %q, %v", label, got, rerr)
+		}
+		if info, lerr := os.Lstat(lockAbs); lerr != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("%s: lock-leaf symlink was removed or replaced: %v", label, lerr)
+		}
+		if _, ok := readIfExists(t, filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))); ok {
+			t.Errorf("%s: wrote an intent marker", label)
+		}
+	}
+	check("record", RecordReviewResult(root, baseResult(1, "PASS")))
+	_, err := RecoverReviewRecording(root, recManifestRel)
+	check("recover", err)
+}
+
+func TestReviewRecording_ManifestAtWorkspaceRootIsRejectedBeforeLock(t *testing.T) {
+	for _, mp := range []string{".", "./", "docs/.."} {
+		t.Run(mp, func(t *testing.T) {
+			outer := t.TempDir()
+			root := filepath.Join(outer, "ws")
+			for _, d := range []string{"docs/plans", recArtifactDir} {
+				if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(d)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeRel(t, root, recPlanRel, []byte(recPlanBody))
+			// The lock path an unchecked derivation would pick: the workspace's parent.
+			escaped := filepath.Join(outer, ".ws.review.lock")
+			content := []byte("must survive\n")
+			if err := os.WriteFile(escaped, content, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			beforeFiles := snapshotTree(t, outer)
+			beforeEntries := dirNames(t, outer)
+
+			check := func(label string, err error) {
+				t.Helper()
+				if !errors.Is(err, ErrPathEscape) {
+					t.Errorf("%s: err = %v, want ErrPathEscape", label, err)
+				}
+				if got, rerr := os.ReadFile(escaped); rerr != nil || string(got) != string(content) {
+					t.Errorf("%s: file outside the workspace changed or vanished: %q, %v", label, got, rerr)
+				}
+				assertSnapshotEqual(t, snapshotTree(t, outer), beforeFiles)
+				if got := dirNames(t, outer); strings.Join(got, ",") != strings.Join(beforeEntries, ",") {
+					t.Errorf("%s: entries outside the workspace changed: %v, want %v", label, got, beforeEntries)
+				}
+			}
+			r := baseResult(1, "PASS")
+			r.ManifestPath = mp
+			check("record", RecordReviewResult(root, r))
+			_, err := RecoverReviewRecording(root, mp)
+			check("recover", err)
+		})
+	}
+}
+
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+const (
+	relReviewsDir = "docs/reviews"
+	relPlansDir   = "docs/plans"
+)
+
+// syncInjector replaces syncParentDir. Like the real helper it fails for a
+// directory that does not exist; fail[rel] lets tests make syncs of a directory
+// (matched by workspace-relative suffix) fail n times, or always when n < 0.
+type syncInjector struct {
+	mu    sync.Mutex
+	fail  map[string]int
+	calls []string
+}
+
+func installSyncInjector(t *testing.T) *syncInjector {
+	t.Helper()
+	s := &syncInjector{fail: map[string]int{}}
+	orig := syncParentDir
+	syncParentDir = s.sync
+	t.Cleanup(func() { syncParentDir = orig })
+	return s
+}
+
+func (s *syncInjector) sync(dir string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := filepath.ToSlash(dir)
+	s.calls = append(s.calls, d)
+	if _, err := os.Stat(dir); err != nil {
+		return err
+	}
+	for rel, n := range s.fail {
+		if n != 0 && strings.HasSuffix(d, "/"+rel) {
+			if n > 0 {
+				s.fail[rel] = n - 1
+			}
+			return fmt.Errorf("sync %s: %w", rel, errInjected)
+		}
+	}
+	return nil
+}
+
+func (s *syncInjector) failDir(rel string, times int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail[rel] = times
+}
+
+func (s *syncInjector) clearFailures() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail = map[string]int{}
+}
+
+func (s *syncInjector) resetCalls() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = nil
+}
+
+func (s *syncInjector) called(rel string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.calls {
+		if strings.HasSuffix(d, "/"+rel) {
+			return true
+		}
+	}
+	return false
+}
+
+func intentExists(root string) bool {
+	_, err := os.Lstat(filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel))))
+	return err == nil
+}
+
+func atStep(step string, do func() error) func(string) error {
+	return func(s string) error {
+		if s == step {
+			return do()
+		}
+		return nil
+	}
+}
+
+func TestRecordReviewResult_IntentParentSyncFailureAbortsBeforeArtifactWrite(t *testing.T) {
+	for _, fixture := range []string{"", fixtureAFail} {
+		attempt := 1
+		if fixture != "" {
+			attempt = 2
+		}
+		t.Run("fixture="+fixture, func(t *testing.T) {
+			root := newRecorderWorkspace(t, fixture)
+			before := snapshotTree(t, root)
+			inj := installSyncInjector(t)
+			inj.failDir(relReviewsDir, -1) // intent lives in docs/reviews, artifact in docs/reviews/review-history
+			err := RecordReviewResult(root, baseResult(attempt, "PASS"))
+			if !errors.Is(err, ErrAtomicWriteParentSync) {
+				t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
+			}
+			if inj.called(recArtifactDir) {
+				t.Error("recorder reached the artifact directory after the intent sync failed")
+			}
+			if intentExists(root) {
+				t.Error("intent marker retained after a failed intent sync")
+			}
+			assertSnapshotEqual(t, snapshotTree(t, root), before)
+		})
+	}
+}
+
+func TestRecordReviewResult_RollbackRetainsIntentUntilDirectorySyncsSucceed(t *testing.T) {
+	cases := []struct {
+		name    string
+		step    string // hook step at which the failure is armed and injected
+		failDir string
+	}{
+		{"deleted artifact in review-history", recordStepManifest, recArtifactDir},
+		{"deleted new manifest in reviews dir", recordStepPlan, relReviewsDir},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newRecorderWorkspace(t, "")
+			before := snapshotTree(t, root)
+			inj := installSyncInjector(t)
+			err := recordReviewResult(root, baseResult(1, "PASS"), atStep(tc.step, func() error {
+				inj.failDir(tc.failDir, -1)
+				return errInjected
+			}))
+			if !errors.Is(err, errInjected) || !strings.Contains(err.Error(), "intent marker retained") {
+				t.Fatalf("err = %v, want injected cause with retained intent marker", err)
+			}
+			if !intentExists(root) {
+				t.Fatal("rollback cleared the recovery marker although a directory sync failed")
+			}
+			assertConsistent(t, root, true)
+
+			if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ErrAtomicWriteParentSync) || outcome == RecoveryRolledBack {
+				t.Fatalf("recovery with failing sync = %q, %v; want ErrAtomicWriteParentSync", outcome, rerr)
+			}
+			if !intentExists(root) {
+				t.Fatal("failed recovery cleared the recovery marker")
+			}
+
+			inj.clearFailures()
+			if outcome, rerr := RecoverReviewRecording(root, recManifestRel); rerr != nil || outcome != RecoveryRolledBack {
+				t.Fatalf("recovery retry = %q, %v; want rolled_back", outcome, rerr)
+			}
+			assertConsistent(t, root, false)
+			assertSnapshotEqual(t, snapshotTree(t, root), before)
+		})
+	}
+}
+
+func TestRecordReviewResult_RollbackPlanRestoreSyncFailureRetriedByRecovery(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	before := snapshotTree(t, root)
+	inj := installSyncInjector(t)
+	err := recordReviewResult(root, baseResult(1, "PASS"), atStep(recordStepFinish, func() error {
+		inj.failDir(relPlansDir, -1) // docs/plans is a different directory from the intent and manifest
+		return errInjected
+	}))
+	if !errors.Is(err, errInjected) || !strings.Contains(err.Error(), "intent marker retained") {
+		t.Fatalf("err = %v, want retained intent marker", err)
+	}
+	if plan, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(recPlanRel))); string(plan) != recPlanBody {
+		t.Fatal("rollback did not restore the plan bytes")
+	}
+	if !intentExists(root) {
+		t.Fatal("intent cleared although the plan directory was never synced")
+	}
+
+	inj.resetCalls()
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ErrAtomicWriteParentSync) || outcome != "" {
+		t.Fatalf("recovery with failing plan-dir sync = %q, %v", outcome, rerr)
+	}
+	if !inj.called(relPlansDir) || !intentExists(root) {
+		t.Fatalf("recovery skipped the plan directory sync (called=%v) or cleared the marker", inj.called(relPlansDir))
+	}
+
+	inj.clearFailures()
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); rerr != nil || outcome != RecoveryRolledBack {
+		t.Fatalf("recovery retry = %q, %v; want rolled_back", outcome, rerr)
+	}
+	assertConsistent(t, root, false)
+	assertSnapshotEqual(t, snapshotTree(t, root), before)
+}
+
+func TestRecoverReviewRecording_MissingArtifactDirectoryIsANoOp(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(recArtifactDir))); err != nil {
+		t.Fatal(err)
+	}
+	inj := installSyncInjector(t)
+	err := recordReviewResult(root, baseResult(1, "PASS"), atStep(recordStepArtifact, func() error { return errSimulatedCrash }))
+	if !errors.Is(err, errSimulatedCrash) || !intentExists(root) {
+		t.Fatalf("setup: err = %v, intent = %v", err, intentExists(root))
+	}
+	if _, serr := os.Stat(filepath.Join(root, filepath.FromSlash(recArtifactDir))); !os.IsNotExist(serr) {
+		t.Fatal("setup: review-history exists")
+	}
+
+	inj.resetCalls()
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); rerr != nil || outcome != RecoveryRolledBack {
+		t.Fatalf("recovery = %q, %v; want rolled_back", outcome, rerr)
+	}
+	if intentExists(root) {
+		t.Fatal("intent marker retained")
+	}
+	if !inj.called(relReviewsDir) {
+		t.Error("recovery did not sync the intent parent after removing the marker")
+	}
+	if err := RecordReviewResult(root, baseResult(1, "PASS")); err != nil {
+		t.Fatalf("recording after recovery: %v", err)
+	}
+	assertConsistent(t, root, false)
+}
+
+func TestRecordReviewResult_ArtifactRenameThenSyncFailureIsRolledBack(t *testing.T) {
+	t.Run("sync keeps failing: artifact removed, intent retained", func(t *testing.T) {
+		root := newRecorderWorkspace(t, "")
+		before := snapshotTree(t, root)
+		inj := installSyncInjector(t)
+		inj.failDir(recArtifactDir, -1)
+		err := RecordReviewResult(root, baseResult(1, "PASS"))
+		if !errors.Is(err, ErrAtomicWriteParentSync) {
+			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
+		}
+		if _, serr := os.Stat(filepath.Join(root, filepath.FromSlash(recArtifact1))); !os.IsNotExist(serr) {
+			t.Error("renamed artifact was not rolled back")
+		}
+		if !intentExists(root) {
+			t.Error("intent cleared although the artifact directory could not be synced")
+		}
+		inj.clearFailures()
+		if outcome, rerr := RecoverReviewRecording(root, recManifestRel); rerr != nil || outcome != RecoveryRolledBack {
+			t.Fatalf("recovery = %q, %v", outcome, rerr)
+		}
+		assertSnapshotEqual(t, snapshotTree(t, root), before)
+	})
+	t.Run("transient sync failure: fully rolled back", func(t *testing.T) {
+		root := newRecorderWorkspace(t, "")
+		before := snapshotTree(t, root)
+		inj := installSyncInjector(t)
+		inj.failDir(recArtifactDir, 1)
+		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ErrAtomicWriteParentSync) {
+			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
+		}
+		assertConsistent(t, root, false)
+		assertSnapshotEqual(t, snapshotTree(t, root), before)
+	})
+}
+
+func TestRecordReviewResult_ManifestRenameThenSyncFailureIsRolledBack(t *testing.T) {
+	for _, fixture := range []string{"", fixtureAFail} {
+		attempt := 1
+		if fixture != "" {
+			attempt = 2
+		}
+		t.Run("fixture="+fixture, func(t *testing.T) {
+			root := newRecorderWorkspace(t, fixture)
+			before := snapshotTree(t, root)
+			inj := installSyncInjector(t)
+			err := recordReviewResult(root, baseResult(attempt, "PASS"), atStep(recordStepManifest, func() error {
+				inj.failDir(relReviewsDir, 1) // fails the manifest rename's directory sync once
+				return nil
+			}))
+			if !errors.Is(err, ErrAtomicWriteParentSync) {
+				t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
+			}
+			assertConsistent(t, root, false)
+			assertSnapshotEqual(t, snapshotTree(t, root), before)
+		})
+	}
+}
+
+func TestRecoverReviewRecording_RollForwardRetriesPlanDirectorySync(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	inj := installSyncInjector(t)
+	err := recordReviewResult(root, baseResult(1, "PASS"), atStep(recordStepPlan, func() error { return errSimulatedCrash }))
+	if !errors.Is(err, errSimulatedCrash) {
+		t.Fatal(err)
+	}
+	planAbs := filepath.Join(root, filepath.FromSlash(recPlanRel))
+	inj.failDir(relPlansDir, -1)
+
+	// Recovery #1 renames PlanNew onto the plan, then its directory sync fails.
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ErrAtomicWriteParentSync) || outcome != "" {
+		t.Fatalf("recovery #1 = %q, %v; want ErrAtomicWriteParentSync", outcome, rerr)
+	}
+	if plan, _ := os.ReadFile(planAbs); !strings.Contains(string(plan), recArtifact1) {
+		t.Fatal("recovery #1 did not rename PlanNew onto the plan")
+	}
+	if !intentExists(root) {
+		t.Fatal("recovery #1 cleared the marker")
+	}
+
+	// Recovery #2 takes the matching-hash branch and must still prove durability.
+	inj.resetCalls()
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ErrAtomicWriteParentSync) || outcome != "" {
+		t.Fatalf("recovery #2 = %q, %v; want ErrAtomicWriteParentSync", outcome, rerr)
+	}
+	if !inj.called(relPlansDir) || !intentExists(root) {
+		t.Fatalf("recovery #2 skipped the plan directory sync (called=%v) or cleared the marker", inj.called(relPlansDir))
+	}
+
+	inj.clearFailures()
+	inj.resetCalls()
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); rerr != nil || outcome != RecoveryRolledForward {
+		t.Fatalf("recovery #3 = %q, %v; want rolled_forward", outcome, rerr)
+	}
+	for _, rel := range []string{relPlansDir, relReviewsDir, recArtifactDir} {
+		if !inj.called(rel) {
+			t.Errorf("roll-forward never synced %s", rel)
+		}
+	}
+	assertConsistent(t, root, false)
 }

@@ -1049,6 +1049,10 @@ func runGateDAGReadiness(args []string, stdout, stderr io.Writer) int {
 	nodes, _ := gates.LoadDAGFromDirectory(dirs[0])
 	dagRes := gates.ValidateDAGReadiness(nodes, nil, false)
 	holds, herr := gates.EvaluateWorkspaceHolds(workspace)
+	var cov map[string][]string
+	if herr == nil {
+		cov, herr = gates.LoadShipmentCoverageChecked(workspace)
+	}
 	if herr != nil {
 		payload := map[string]any{
 			"status": "degraded", "ready_set": []string{}, "critical_path": []string{},
@@ -1071,7 +1075,7 @@ func runGateDAGReadiness(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	elRes, heldItems := gates.SelectNextEligibleTasksWithHolds(nodes, nil, holds, gates.LoadShipmentCoverage(workspace))
+	elRes, heldItems := gates.SelectNextEligibleTasksWithHolds(nodes, nil, holds, cov)
 	if elRes.EligibleTasks == nil {
 		elRes.EligibleTasks = []string{}
 	}

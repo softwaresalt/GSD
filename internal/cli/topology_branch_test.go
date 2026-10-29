@@ -220,6 +220,63 @@ func TestGatePipelineTopologyForcedBranchBlockStillEvaluatesHolds(t *testing.T) 
 	}
 }
 
+func TestGatePipelineTopologyForceNeverOverridesUnusableHoldScan(t *testing.T) {
+	task := "---\nartifact_type: task\nid: 9.001-T\nstatus: queued\ntitle: t\n---\n"
+	cases := map[string]func(t *testing.T, ws string){
+		"malformed queue YAML": func(t *testing.T, ws string) {
+			holdWriteFile(t, ws, ".backlogit/queue/9.001-T.md", task)
+			holdWriteFile(t, ws, ".backlogit/queue/bad.md", "---\nid: [unterminated\nstatus: : :\n---\n")
+		},
+		"queue item without frontmatter": func(t *testing.T, ws string) {
+			holdWriteFile(t, ws, ".backlogit/queue/bad.md", "no frontmatter\n")
+		},
+		"queue item without id": func(t *testing.T, ws string) {
+			holdWriteFile(t, ws, ".backlogit/queue/bad.md", "---\nartifact_type: task\nstatus: queued\n---\n")
+		},
+		"missing backlog root": func(t *testing.T, ws string) {
+			if err := os.RemoveAll(filepath.Join(ws, ".backlogit")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"conflicting backlog roots": func(t *testing.T, ws string) {
+			if err := os.MkdirAll(filepath.Join(ws, ".backlog", "queue"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			ws := topoFixture(t, "main", "    items:\n        - 9.001-T\n")
+			mutate(t, ws)
+			p, rc := runTopoForce(t, ws)
+			hc := holdCheck(p)
+			if rc != 1 || p["status"] != "block" || p["exit_code"] != float64(1) || p["token"] != "STASH_HOLD_SCAN_UNAVAILABLE" || hc == nil || hc["token"] != "STASH_HOLD_SCAN_UNAVAILABLE" {
+				t.Fatalf("--force must not override an unusable hold scan: rc=%d %v", rc, p)
+			}
+			if _, ok := p["force_audit_log"]; ok {
+				t.Fatalf("an unoverridable block must not write a force audit: %v", p)
+			}
+		})
+	}
+}
+
+func TestGateDAGReadinessDegradesOnUnusableQueueItem(t *testing.T) {
+	ws := t.TempDir()
+	holdWriteFile(t, ws, ".backlogit/queue/9.001-T.md", "---\nartifact_type: task\nid: 9.001-T\nstatus: queued\ntitle: t\n---\n")
+	holdWriteFile(t, ws, ".backlogit/queue/bad.md", "no frontmatter\n")
+	var out, errb bytes.Buffer
+	if rc := Run([]string{"gate", "dag-readiness", "--workspace", ws, "--json"}, &out, &errb); rc != 0 {
+		t.Fatalf("rc=%d %s", rc, errb.String())
+	}
+	var p map[string]any
+	if err := json.Unmarshal(out.Bytes(), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p["status"] != "degraded" || p["authorizes_claim"] != false || p["next_eligible"] != nil {
+		t.Fatalf("unusable queue item must degrade dag-readiness: %v", p)
+	}
+}
+
 func TestGateDAGReadinessExcludesHeldTasks(t *testing.T) {
 	ws := t.TempDir()
 	holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nartifact_type: shipment\nid: 9-S\nstatus: active\ntitle: n\nlabels:\n    - hold\ncustom_fields:\n    items:\n        - 9.001-T\n---\n")

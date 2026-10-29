@@ -40,6 +40,8 @@ func reviewErrorResult(err error) OperationResult {
 		code = "MANIFEST_NOT_RECORDABLE"
 	case errors.Is(err, ErrRecordingPending):
 		code = "RECORDING_PENDING"
+	case errors.Is(err, ErrRecordingActive):
+		code = "RECORDING_ACTIVE"
 	}
 	return reviewRefusal(code, err.Error())
 }

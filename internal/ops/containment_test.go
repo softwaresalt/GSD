@@ -173,6 +173,53 @@ func makeJunction(t *testing.T, link, target string) bool {
 	return exec.Command("cmd", "/c", "mklink", "/J", link, target).Run() == nil
 }
 
+func TestResolveContainedPath_RejectsStreamsAndReservedDeviceNamesOnAllPlatforms(t *testing.T) {
+	root := t.TempDir()
+	for _, cand := range []string{
+		"a.txt:$DATA", "sub/file.txt:secret", "a:b", "dir:x/file.txt",
+		"CON", "con", "PRN", "AUX", "NUL", "nul.txt", " Aux .md", "com1.tar.gz", "COM0", "COM9", "LPT9", "lpt1.log",
+		"CONIN$", "conout$.txt", "COM\u00b9", "com\u00b2.txt", "LPT\u00b3", "lpt\u00b3.tar.gz",
+		"sub/aux/file.txt", "sub/NUL", "x/Con.txt/y",
+		"trailing.", "trailing ", "sub/name./file", "sub/name /file", "...", "a..",
+	} {
+		if _, err := ResolveContainedPath(root, cand); !errors.Is(err, ErrPathEscape) {
+			t.Errorf("ResolveContainedPath(%q) = %v, want ErrPathEscape", cand, err)
+		}
+		if err := CheckContainedPath(root, filepath.Join(root, filepath.FromSlash(cand))); !errors.Is(err, ErrPathEscape) {
+			t.Errorf("absolute form of %q = %v, want ErrPathEscape", cand, err)
+		}
+	}
+}
+
+func TestResolveContainedPath_AcceptsRepoStyleNames(t *testing.T) {
+	root := t.TempDir()
+	for _, cand := range []string{
+		".backlogit/queue/217.004-T.md", ".github/agents/_ship.agent.md", "docs/plans/2026-10-29-plan.md",
+		"docs/reviews/.demo-review.md.review.lock", "docs/reviews/.demo-review.md.review-pending.json",
+		"$recycle", "price$.txt", "console.txt", "com10", "com", "lpt", "nullable.md", "auxiliary.md", "a..b", "..foo", "./sub/../ok.txt",
+	} {
+		if _, err := ResolveContainedPath(root, cand); err != nil {
+			t.Errorf("ResolveContainedPath(%q) = %v, want accepted", cand, err)
+		}
+	}
+}
+
+func TestResolveContainedPath_RootPrefixOfAbsoluteCandidateIsNotJudged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("reserved device names cannot be created as directories on Windows")
+	}
+	root := filepath.Join(t.TempDir(), "CON")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveContainedPath(root, filepath.Join(root, "ok.txt")); err != nil {
+		t.Fatalf("absolute candidate under a trusted root rejected: %v", err)
+	}
+	if _, err := ResolveContainedPath(root, filepath.Join(root, "NUL")); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("reserved leaf under root: err = %v, want ErrPathEscape", err)
+	}
+}
+
 func TestContainedPath_RejectsDriveLessRooted(t *testing.T) {
 	root := t.TempDir()
 	for _, cand := range []string{`\Windows\win.ini`, "/Windows/win.ini"} {

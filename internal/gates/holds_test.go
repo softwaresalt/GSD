@@ -234,6 +234,140 @@ func TestQueueEntryNonRegularFailsClosed(t *testing.T) {
 	}
 }
 
+func writeRawQueueFile(t *testing.T, ws, name, content string) {
+	t.Helper()
+	q := filepath.Join(ws, ".backlogit", "queue")
+	if err := os.MkdirAll(q, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(q, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertHoldScanFailsClosed requires both hold entry points to reject ws.
+func assertHoldScanFailsClosed(t *testing.T, ws, why string) {
+	t.Helper()
+	if _, err := EvaluateWorkspaceHolds(ws); err == nil {
+		t.Errorf("EvaluateWorkspaceHolds must fail closed: %s", why)
+	}
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("LoadShipmentCoverageChecked panicked: %v", r)
+			}
+		}()
+		if _, err := LoadShipmentCoverageChecked(ws); err == nil {
+			t.Errorf("LoadShipmentCoverageChecked must fail closed: %s", why)
+		}
+	}()
+}
+
+func TestHoldScanFailsClosedOnUnusableQueueItems(t *testing.T) {
+	cases := map[string]string{
+		"no frontmatter":     "just a body, no frontmatter\n",
+		"invalid YAML":       "---\nid: [unterminated\nstatus: : :\n---\nbody\n",
+		"empty frontmatter":  "---\n\n---\nbody\n",
+		"missing id":         "---\nartifact_type: task\nstatus: queued\n---\nbody\n",
+		"blank id":           "---\nid: \"  \"\nartifact_type: task\n---\nbody\n",
+		"null id":            "---\nid:\nartifact_type: task\n---\nbody\n",
+		"non-mapping YAML":   "---\n- a\n- b\n---\nbody\n",
+		"scalar frontmatter": "---\njust-a-string\n---\nbody\n",
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			ws := holdFixture(t)
+			writeRawQueueFile(t, ws, "bad.md", content)
+			assertHoldScanFailsClosed(t, ws, name)
+		})
+	}
+}
+
+func TestHoldScanFailsClosedOnSymlinkedQueueEntryChecked(t *testing.T) {
+	ws := holdFixture(t)
+	target := filepath.Join(ws, "outside.md")
+	if err := os.WriteFile(target, []byte("---\nid: 1-T\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(ws, ".backlogit", "queue", "link.md")); err != nil {
+		t.Skipf("symlinks not permitted: %v", err)
+	}
+	assertHoldScanFailsClosed(t, ws, "symlinked queue entry")
+}
+
+func TestHoldScanFailsClosedOnSymlinkedOrNonDirectoryQueue(t *testing.T) {
+	ws := t.TempDir()
+	realQ := filepath.Join(ws, "realq")
+	if err := os.MkdirAll(realQ, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realQ, "1-T.md"), []byte("---\nid: 1-T\nartifact_type: task\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, ".backlogit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realQ, filepath.Join(ws, ".backlogit", "queue")); err != nil {
+		t.Skipf("directory symlinks not permitted: %v", err)
+	}
+	assertHoldScanFailsClosed(t, ws, "symlinked queue directory")
+
+	ws2 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws2, ".backlogit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws2, ".backlogit", "queue"), []byte("file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	assertHoldScanFailsClosed(t, ws2, "queue is a regular file, not a directory")
+}
+
+func TestHoldScanFailsClosedOnMissingOrConflictingBacklogRoot(t *testing.T) {
+	assertHoldScanFailsClosed(t, t.TempDir(), "no backlog root")
+
+	ws := holdFixture(t)
+	if err := os.MkdirAll(filepath.Join(ws, ".backlog", "queue"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	assertHoldScanFailsClosed(t, ws, "dual .backlog + .backlogit roots")
+}
+
+func TestHoldScanToleratesMissingQueueDirectory(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".backlogit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := EvaluateWorkspaceHolds(ws); err != nil || len(h) != 0 {
+		t.Fatalf("absent queue directory is an empty queue: %v %v", h, err)
+	}
+	if cov := LoadShipmentCoverage(ws); len(cov) != 0 {
+		t.Fatalf("absent queue directory has no coverage: %v", cov)
+	}
+}
+
+func TestLoadShipmentCoverageCheckedAndWrapperAgree(t *testing.T) {
+	ws := holdFixture(t)
+	cov, err := LoadShipmentCoverageChecked(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(cov["5.001-T"], ","); got != "9-S" {
+		t.Fatalf("5.001-T coverage = %q, want 9-S: %v", got, cov)
+	}
+	if got := strings.Join(cov["7.001-T"], ","); got != "7-S" {
+		t.Fatalf("7.001-T coverage = %q, want 7-S: %v", got, cov)
+	}
+	if w := LoadShipmentCoverage(ws); strings.Join(w["5.001-T"], ",") != "9-S" {
+		t.Fatalf("wrapper must delegate: %v", w)
+	}
+
+	writeRawQueueFile(t, ws, "bad.md", "no frontmatter\n")
+	w := LoadShipmentCoverage(ws)
+	if w == nil || len(w) != 0 {
+		t.Fatalf("wrapper must return an empty non-nil map on error: %v", w)
+	}
+}
+
 func TestAbandonedShipmentExcludedFromHolds(t *testing.T) {
 	ws := holdFixture(t)
 	writeHoldItem(t, ws, "11-S", "shipment", "abandoned", "", "    - hold\n", "    items:\n        - 7.001-T\n", "")

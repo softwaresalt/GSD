@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/harnessread"
@@ -152,6 +153,68 @@ func TestResolveShipmentInstalledWorkspaceTemplateMissingEverywhere(t *testing.T
 	}
 	if res.ReasonCode != "TEMPLATE_NOT_FOUND" {
 		t.Fatalf("expected TEMPLATE_NOT_FOUND, got %+v", res)
+	}
+}
+
+func TestResolveShipmentGSDHomeZipOversizedEntryFailsClosed(t *testing.T) {
+	padded := homeTemplate + strings.Repeat("x", 900) + "\n"
+	for _, tc := range []struct {
+		name     string
+		limits   harnessread.ReadLimits
+		wantCode string
+	}{
+		{
+			name:     "per-file limit",
+			limits:   harnessread.ReadLimits{MaxFiles: 256, MaxFileBytes: 512, MaxTotalBytes: 1 << 20},
+			wantCode: "FILE_SIZE_LIMIT",
+		},
+		{
+			name:     "remaining total limit",
+			limits:   harnessread.ReadLimits{MaxFiles: 256, MaxFileBytes: 1 << 20, MaxTotalBytes: 1024},
+			wantCode: "TOTAL_SIZE_LIMIT",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := setupInstalledOnlyWorkspace(t)
+			zipPath := filepath.Join(t.TempDir(), "gsd-assets.zip")
+			f, err := os.Create(zipPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			zw := zip.NewWriter(f)
+			w, err := zw.Create("templates/skills/harness-architect/SKILL.md.tmpl")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte(padded)); err != nil {
+				t.Fatal(err)
+			}
+			if err := zw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GSD_HOME", zipPath)
+			limits := tc.limits
+			res, err := ResolveShipment(ws, "100-S", &limits)
+			if err != nil {
+				t.Fatalf("ResolveShipment failed: %v", err)
+			}
+			if res.State != StateUnresolved || res.ReasonCode != tc.wantCode {
+				t.Fatalf("expected UNRESOLVED / %s, got %+v", tc.wantCode, res)
+			}
+			wantDiag := "read_error_code=" + tc.wantCode
+			found := false
+			for _, d := range res.Diagnostics {
+				if d == wantDiag {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected diagnostic %q, got %v", wantDiag, res.Diagnostics)
+			}
+		})
 	}
 }
 

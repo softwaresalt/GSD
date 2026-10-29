@@ -1,14 +1,17 @@
 package ops
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // TestMain doubles as the helper process: when GSD_OPS_EXEC_HELPER is set the
@@ -16,6 +19,29 @@ import (
 // be exercised against a real executable without any shell.
 func TestMain(m *testing.M) {
 	if os.Getenv("GSD_OPS_EXEC_HELPER") == "1" {
+		if os.Getenv("GSD_OPS_EXEC_PWD") == "1" {
+			wd, _ := os.Getwd()
+			_, _ = os.Stdout.WriteString(wd)
+			os.Exit(0)
+		}
+		if n, err := strconv.Atoi(os.Getenv("GSD_OPS_EXEC_FLOOD_BYTES")); err == nil {
+			out := os.Stdout
+			if os.Getenv("GSD_OPS_EXEC_FLOOD") == "stderr" {
+				out = os.Stderr
+			}
+			chunk := bytes.Repeat([]byte("x"), 4096)
+			for n > 0 {
+				c := chunk
+				if n < len(c) {
+					c = c[:n]
+				}
+				if _, err := out.Write(c); err != nil {
+					os.Exit(4)
+				}
+				n -= len(c)
+			}
+			os.Exit(0)
+		}
 		for _, a := range os.Args[1:] {
 			os.Stdout.WriteString(a + "\n")
 		}
@@ -121,7 +147,6 @@ func TestExecFixedArgv_RespectsContextCancellation(t *testing.T) {
 	if err == nil {
 		t.Fatal("cancelled context did not fail")
 	}
-	_ = time.Second
 }
 
 func TestExecFixedArgv_ArgvIsAListNotAString(t *testing.T) {
@@ -208,5 +233,182 @@ func TestExecFixedArgv_AllowsCompiledBinary(t *testing.T) {
 	}
 	if _, err := ExecFixedArgv(context.Background(), ExecSpec{Allowlist: []string{self}, Argv: []string{self, "x"}, Env: helperEnv()}); err != nil {
 		t.Fatalf("compiled binary rejected: %v", err)
+	}
+}
+
+func floodEnv(stream string, n int) []string {
+	return append(helperEnv(), "GSD_OPS_EXEC_FLOOD="+stream, "GSD_OPS_EXEC_FLOOD_BYTES="+strconv.Itoa(n))
+}
+
+func TestExecFixedArgv_OutputCapOverflowOnEitherStream(t *testing.T) {
+	exe := os.Args[0]
+	for _, stream := range []string{"stdout", "stderr"} {
+		t.Run(stream, func(t *testing.T) {
+			res, err := ExecFixedArgv(context.Background(), ExecSpec{
+				Allowlist: []string{exe}, Argv: []string{exe}, Env: floodEnv(stream, 8<<20), MaxOutputBytes: 1024,
+			})
+			if !errors.Is(err, ErrExecOutputTooLarge) {
+				t.Fatalf("err = %v, want ErrExecOutputTooLarge", err)
+			}
+			if len(res.Stdout) > 1024 || len(res.Stderr) > 1024 {
+				t.Fatalf("buffered %d/%d bytes past the 1024-byte cap", len(res.Stdout), len(res.Stderr))
+			}
+		})
+	}
+}
+
+func TestExecFixedArgv_OutputExactlyAtCapIsAccepted(t *testing.T) {
+	exe := os.Args[0]
+	res, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{exe}, Argv: []string{exe}, Env: floodEnv("stdout", 1024), MaxOutputBytes: 1024,
+	})
+	if err != nil || len(res.Stdout) != 1024 {
+		t.Fatalf("len=%d err=%v, want 1024 bytes and no error", len(res.Stdout), err)
+	}
+}
+
+func TestExecFixedArgv_DefaultOutputCapApplies(t *testing.T) {
+	exe := os.Args[0]
+	res, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{exe}, Argv: []string{exe}, Env: floodEnv("stdout", int(DefaultMaxExecOutputBytes)+1),
+	})
+	if !errors.Is(err, ErrExecOutputTooLarge) {
+		t.Fatalf("err = %v, want ErrExecOutputTooLarge", err)
+	}
+	if int64(len(res.Stdout)) > DefaultMaxExecOutputBytes {
+		t.Fatalf("buffered %d bytes past the default cap", len(res.Stdout))
+	}
+}
+
+func TestExecFixedArgv_RejectsBareExecutableResolvedFromCurrentDirectory(t *testing.T) {
+	dir := t.TempDir()
+	name := "gsdhijack"
+	file := name
+	if runtime.GOOS == "windows" {
+		file += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(dir, file), []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv("PATH", ".")
+	_, err := ExecFixedArgv(context.Background(), ExecSpec{Allowlist: []string{name}, Argv: []string{name}})
+	if !errors.Is(err, ErrExecNotAllowed) {
+		t.Fatalf("err = %v, want ErrExecNotAllowed", err)
+	}
+}
+
+func TestExecFixedArgv_RunsBareExecutableFoundOnAbsolutePath(t *testing.T) {
+	dir := t.TempDir()
+	name := "gsdbaretool"
+	file := name
+	if runtime.GOOS == "windows" {
+		file += ".exe"
+	}
+	src, err := os.Open(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = src.Close() }()
+	dst, err := os.OpenFile(filepath.Join(dir, file), os.O_CREATE|os.O_WRONLY, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	res, err := ExecFixedArgv(context.Background(), ExecSpec{Allowlist: []string{name}, Argv: []string{name, "hi"}, Env: helperEnv()})
+	if err != nil || strings.TrimSpace(string(res.Stdout)) != "hi" {
+		t.Fatalf("stdout=%q err=%v", res.Stdout, err)
+	}
+}
+
+func TestExecFixedArgv_RejectsInvalidOrEscapingWorkingDirectory(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name       string
+		spec       ExecSpec
+		wantEscape bool
+	}{
+		{"missing directory", ExecSpec{Dir: filepath.Join(root, "missing")}, false},
+		{"not a directory", ExecSpec{Dir: filepath.Join(root, "file.txt")}, false},
+		{"absolute outside root", ExecSpec{Dir: outside, WorkspaceRoot: root}, true},
+		{"relative traversal out of root", ExecSpec{Dir: "..", WorkspaceRoot: root}, true},
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err == nil {
+		cases = append(cases, struct {
+			name       string
+			spec       ExecSpec
+			wantEscape bool
+		}{"symlink escaping root", ExecSpec{Dir: "escape", WorkspaceRoot: root}, true})
+	}
+	exe := os.Args[0]
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := tc.spec
+			spec.Allowlist, spec.Argv, spec.Env = []string{exe}, []string{exe, "ran"}, helperEnv()
+			res, err := ExecFixedArgv(context.Background(), spec)
+			if err == nil {
+				t.Fatalf("working directory %q accepted (stdout %q)", spec.Dir, res.Stdout)
+			}
+			if tc.wantEscape && !errors.Is(err, ErrPathEscape) {
+				t.Fatalf("err = %v, want ErrPathEscape", err)
+			}
+			if len(res.Stdout) != 0 {
+				t.Fatalf("child ran despite invalid working directory: %q", res.Stdout)
+			}
+		})
+	}
+}
+
+func TestExecFixedArgv_RejectsDotDotAfterSymlinkInWorkingDirectory(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	other := filepath.Join(root, "other", "child")
+	for _, d := range []string{work, other} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(other, filepath.Join(work, "link")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	exe := os.Args[0]
+	res, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Dir: work + string(filepath.Separator) + "link" + string(filepath.Separator) + "..", Allowlist: []string{exe}, Argv: []string{exe, "ran"}, Env: helperEnv(),
+	})
+	if !errors.Is(err, ErrPathEscape) || len(res.Stdout) != 0 {
+		t.Fatalf("err = %v stdout = %q, want ErrPathEscape and no child", err, res.Stdout)
+	}
+}
+
+// A relative Dir must run in <WorkspaceRoot>/child, never <process cwd>/child.
+func TestExecFixedArgv_RelativeDirResolvesAgainstWorkspaceRootNotCwd(t *testing.T) {
+	root, elsewhere := t.TempDir(), t.TempDir()
+	for _, d := range []string{filepath.Join(root, "child"), filepath.Join(elsewhere, "child")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(elsewhere)
+	exe := os.Args[0]
+	res, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Dir: "child", WorkspaceRoot: root, Allowlist: []string{exe}, Argv: []string{exe},
+		Env: append(helperEnv(), "GSD_OPS_EXEC_PWD=1"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := filepath.EvalSymlinks(filepath.Join(root, "child"))
+	got, _ := filepath.EvalSymlinks(strings.TrimSpace(string(res.Stdout)))
+	if got != want {
+		t.Fatalf("child ran in %q, want %q", got, want)
 	}
 }

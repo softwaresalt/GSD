@@ -2,16 +2,20 @@ package ops
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -24,6 +28,7 @@ var (
 	ErrPlanRevisionMismatch  = errors.New("review result plan revision does not match the plan")
 	ErrManifestNotRecordable = errors.New("existing review manifest cannot be appended to")
 	ErrRecordingPending      = errors.New("a review recording is pending; run RecoverReviewRecording")
+	ErrRecordingActive       = errors.New("a review recording is currently active for this manifest")
 	// errSimulatedCrash is the test seam's "process died here" signal: the
 	// recorder returns immediately without rolling back.
 	errSimulatedCrash = errors.New("simulated crash")
@@ -77,10 +82,12 @@ const (
 //  1. Everything is computed and verified in memory first (paths contained,
 //     artifact absent, attempt is next, existing manifest recordable, new
 //     manifest re-normalizes and validates, plan edit re-parses). A failure here
-//     writes nothing.
+//     writes no recording state; acquireManifestLock may already have created
+//     the manifest directory and the (transient) lock file.
 //  2. An intent marker (<manifest dir>/.<manifest>.review-pending.json, created
-//     O_EXCL, so it is also the mutual-exclusion lock) names the artifact, its
-//     digest, and the intended plan bytes.
+//     O_EXCL) records the pending work so ErrRecordingPending can be detected;
+//     it does not provide mutual exclusion (the OS-released lock does). It names
+//     the artifact, its digest, and the intended plan bytes.
 //  3. The artifact is written BEFORE the manifest, so the manifest can never
 //     point at a missing artifact. The manifest is the single commit point: its
 //     atomic replace makes the roster entry and the selection fields appear
@@ -93,15 +100,25 @@ const (
 //     resolves it deterministically: roster entry present => roll forward
 //     (finish the plan reference), absent => roll back (delete the artifact).
 //
-// Every write goes through AtomicWriteFile, so no reader ever observes a
-// partial file. Missing parent directories of the artifact and manifest are
-// created; they are not removed on rollback. A single writer is assumed per
-// manifest; the marker enforces it.
+// Every write except the exclusive intent marker (written by createExclusive)
+// goes through AtomicWriteFile, so no reader ever observes a partial file. Missing parent directories of the artifact and manifest are
+// created; they are not removed on rollback. A single writer per manifest is
+// enforced by an OS-released exclusive lock on
+// <manifest dir>/.<manifest>.review.lock (acquireManifestLock), held from before
+// the in-memory snapshot until the recording finishes or rolls back; the kernel
+// drops it if the process dies, so a crashed recording's marker is resolved only
+// by RecoverReviewRecording.
 func RecordReviewResult(root string, r ReviewResult) error {
 	return recordReviewResult(root, r, nil)
 }
 
 func recordReviewResult(root string, r ReviewResult, hook func(step string) error) error {
+	release, err := acquireManifestLock(root, r.ManifestPath)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	p, err := prepareRecording(root, r)
 	if err != nil {
 		return err
@@ -124,20 +141,28 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 		}
 		if wrote.manifest {
 			if p.manifestOld == nil {
-				rerrs = append(rerrs, os.Remove(p.manifestAbs))
+				if rmErr := os.Remove(p.manifestAbs); rmErr != nil {
+					rerrs = append(rerrs, rmErr)
+				} else {
+					rerrs = append(rerrs, syncDirDurable(filepath.Dir(p.manifestAbs)))
+				}
 			} else {
 				rerrs = append(rerrs, AtomicWriteFile(p.manifestAbs, p.manifestOld, 0o644))
 			}
 		}
 		if wrote.artifact {
-			rerrs = append(rerrs, os.Remove(p.artifactAbs))
+			if rmErr := os.Remove(p.artifactAbs); rmErr != nil {
+				rerrs = append(rerrs, rmErr)
+			} else {
+				rerrs = append(rerrs, syncDirDurable(filepath.Dir(p.artifactAbs)))
+			}
 		}
 		if joined := errors.Join(rerrs...); joined != nil {
-			return fmt.Errorf("%w; rollback incomplete, intent marker retained: %v", cause, joined)
+			return fmt.Errorf("%w; rollback incomplete, intent marker retained: %w", cause, joined)
 		}
 		if wrote.intent {
-			if err := os.Remove(p.intentAbs); err != nil {
-				return fmt.Errorf("%w; intent marker not removed: %v", cause, err)
+			if err := removeIntent(p.intentAbs); err != nil {
+				return fmt.Errorf("%w; intent marker not removed: %w", cause, err)
 			}
 		}
 		return cause
@@ -161,7 +186,10 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 	if err := os.MkdirAll(filepath.Dir(p.artifactAbs), 0o755); err != nil {
 		return rollback(fmt.Errorf("record review: mkdir artifact dir: %w", err))
 	}
+	// A parent-sync failure means the rename already took effect on disk, so
+	// rollback must undo it.
 	if err := AtomicWriteFile(p.artifactAbs, p.artifactBody, 0o644); err != nil {
+		wrote.artifact = errors.Is(err, ErrAtomicWriteParentSync)
 		return rollback(fmt.Errorf("record review: write artifact: %w", err))
 	}
 	wrote.artifact = true
@@ -170,6 +198,7 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 		return rollback(err)
 	}
 	if err := AtomicWriteFile(p.manifestAbs, p.manifestNew, 0o644); err != nil {
+		wrote.manifest = errors.Is(err, ErrAtomicWriteParentSync)
 		return rollback(fmt.Errorf("record review: write manifest: %w", err))
 	}
 	wrote.manifest = true
@@ -178,6 +207,7 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 		return rollback(err)
 	}
 	if err := AtomicWriteFile(p.planAbs, p.planNew, p.planPerm); err != nil {
+		wrote.plan = errors.Is(err, ErrAtomicWriteParentSync)
 		return rollback(fmt.Errorf("record review: write plan: %w", err))
 	}
 	wrote.plan = true
@@ -212,6 +242,84 @@ type reviewIntent struct {
 
 func pendingIntentRel(manifestRel string) string {
 	return path.Join(path.Dir(manifestRel), "."+path.Base(manifestRel)+".review-pending.json")
+}
+
+func manifestLockRel(manifestRel string) string {
+	return path.Join(path.Dir(manifestRel), "."+path.Base(manifestRel)+".review.lock")
+}
+
+// acquireManifestLock takes the per-manifest exclusive OS file lock that
+// serializes RecordReviewResult and RecoverReviewRecording. The lock path is
+// derived from the CANONICAL manifest identity, so a symlink alias and its
+// target contend on the same lock. lockAbs itself is deliberately never passed
+// through containedRel / EvalSymlinks: that would dereference a symlink planted
+// at the lock leaf and let lock metadata or release touch its target.
+func acquireManifestLock(root, manifestPath string) (release func(), err error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("record review: resolve root: %w", err)
+	}
+	manifestAbs, mRel, err := containedRel(realRoot, root, manifestPath)
+	if err != nil {
+		return nil, err
+	}
+	// A manifest that is the workspace root itself has its parent outside the
+	// workspace; refuse before anything is derived, created or opened there.
+	parentDirAbs := filepath.Dir(manifestAbs)
+	if mRel == "." {
+		return nil, fmt.Errorf("%w: manifest path resolves to the workspace root", ErrPathEscape)
+	}
+	if pr, relErr := filepath.Rel(realRoot, parentDirAbs); relErr != nil || pr == ".." || strings.HasPrefix(pr, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("%w: manifest directory is outside the workspace", ErrPathEscape)
+	}
+	if err := os.MkdirAll(parentDirAbs, 0o755); err != nil {
+		return nil, fmt.Errorf("record review: create manifest dir: %w", err)
+	}
+	if _, _, err := containedRel(realRoot, root, path.Dir(mRel)); err != nil {
+		return nil, err
+	}
+	lockAbs := filepath.Join(parentDirAbs, path.Base(manifestLockRel(filepath.Base(manifestAbs))))
+	if err := rejectUnsafeLockLeaf(lockAbs); err != nil {
+		return nil, err
+	}
+	rel, err := acquireOSLockFile(lockAbs)
+	if err != nil {
+		return nil, err
+	}
+	var once sync.Once
+	return func() { once.Do(rel) }, nil
+}
+
+// rejectUnsafeLockLeaf refuses a symlink, reparse point or any non-regular file
+// at the lock leaf without opening it. An absent leaf is fine.
+func rejectUnsafeLockLeaf(lockAbs string) error {
+	info, err := os.Lstat(lockAbs)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("record review: stat lock file: %w", err)
+	case info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular():
+		return fmt.Errorf("%w: review lock file %s is not a regular file", ErrPathEscape, filepath.Base(lockAbs))
+	}
+	return nil
+}
+
+// lockOwnerMetadata is diagnostic only; ownership is the kernel lock itself, so
+// the rand.Read and json.Marshal errors are intentionally ignored.
+func lockOwnerMetadata() []byte {
+	tok := make([]byte, 16)
+	_, _ = rand.Read(tok)
+	b, _ := json.Marshal(struct {
+		PID       int    `json:"pid"`
+		StartedAt string `json:"started_at"`
+		Token     string `json:"token"`
+	}{os.Getpid(), time.Now().UTC().Format(time.RFC3339Nano), hex.EncodeToString(tok)})
+	return b
 }
 
 func sha256Hex(b []byte) string {
@@ -398,7 +506,24 @@ func createExclusive(p string, data []byte) error {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// The marker must be durable in its directory before anything it describes is
+	// created, or a crash could leave an artifact no marker names.
+	if err := syncParentDir(filepath.Dir(p)); err != nil {
+		return fmt.Errorf("create exclusive: sync parent dir: %w: %w", ErrAtomicWriteParentSync, err)
+	}
+	return nil
+}
+
+// removeIntent deletes the intent marker and syncs its directory so the
+// removal is durable.
+func removeIntent(intentAbs string) error {
+	if err := os.Remove(intentAbs); err != nil {
+		return err
+	}
+	return syncDirDurable(filepath.Dir(intentAbs))
 }
 
 // frontmatterLines splits a plan into its frontmatter lines (LF) and the rest.
@@ -520,6 +645,12 @@ func leadingSpace(s string) string {
 // reference is completed); otherwise it is rolled back (the artifact and the
 // marker are removed). It is idempotent.
 func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
+	release, err := acquireManifestLock(root, manifestRel)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
@@ -528,7 +659,7 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 	if err != nil {
 		return "", fmt.Errorf("recover: resolve root: %w", err)
 	}
-	_, mRel, err := containedRel(realRoot, root, manifestRel)
+	manifestAbs, mRel, err := containedRel(realRoot, root, manifestRel)
 	if err != nil {
 		return "", err
 	}
@@ -547,7 +678,7 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 	if json.Unmarshal(raw, &in) != nil || in.Version != 1 || in.Manifest != mRel {
 		// The marker is created before anything else is written, so a torn or
 		// foreign one names no work to undo.
-		return RecoveryRolledBack, os.Remove(intentAbs)
+		return RecoveryRolledBack, removeIntent(intentAbs)
 	}
 	artifactAbs, _, err := containedRel(realRoot, root, in.Artifact)
 	if err != nil {
@@ -580,9 +711,15 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 		default:
 			return "", errors.New("recover: plan changed since the recording started; manual repair required")
 		}
-		return RecoveryRolledForward, os.Remove(intentAbs)
+		// The plan may already hold PlanNew from an earlier attempt whose directory
+		// sync failed, so durability is proven again before the marker goes.
+		if err := syncDirsDurable(filepath.Dir(planAbs), filepath.Dir(manifestAbs), filepath.Dir(artifactAbs)); err != nil {
+			return "", fmt.Errorf("recover: roll forward not durable, intent marker retained: %w", err)
+		}
+		return RecoveryRolledForward, removeIntent(intentAbs)
 	}
 
+	unlinked := false
 	if art, err := os.ReadFile(artifactAbs); err == nil {
 		if !bytes.Equal([]byte(sha256Hex(art)), []byte(in.ArtifactSHA256)) {
 			return "", fmt.Errorf("recover: %s exists with different content than the interrupted recording; manual repair required", in.Artifact)
@@ -590,8 +727,40 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 		if err := os.Remove(artifactAbs); err != nil {
 			return "", fmt.Errorf("recover: remove orphan artifact: %w", err)
 		}
+		unlinked = true
 	}
-	return RecoveryRolledBack, os.Remove(intentAbs)
+	// An earlier rollback or recovery may have changed these directories without
+	// a durable sync. A never-created artifact directory (crash before MkdirAll)
+	// has nothing to sync.
+	if err := syncRollbackDirs(artifactAbs, unlinked, manifestAbs, planAbs); err != nil {
+		return "", fmt.Errorf("recover: roll back not durable, intent marker retained: %w", err)
+	}
+	return RecoveryRolledBack, removeIntent(intentAbs)
+}
+
+func syncRollbackDirs(artifactAbs string, artifactUnlinked bool, manifestAbs, planAbs string) error {
+	artifactDir := filepath.Dir(artifactAbs)
+	if !artifactUnlinked {
+		if _, err := os.Stat(artifactDir); errors.Is(err, fs.ErrNotExist) {
+			return syncDirsDurable(filepath.Dir(manifestAbs), filepath.Dir(planAbs))
+		}
+	}
+	return syncDirsDurable(artifactDir, filepath.Dir(manifestAbs), filepath.Dir(planAbs))
+}
+
+// syncDirsDurable syncs each distinct directory, stopping at the first failure.
+func syncDirsDurable(dirs ...string) error {
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		if seen[d] {
+			continue
+		}
+		seen[d] = true
+		if err := syncDirDurable(d); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func rosterHas(res ReviewManifestResult, attempt int, artifact string) bool {
