@@ -1142,7 +1142,11 @@ func readSurfaceTemplate(reader *harnessread.Reader, ledger *[]ledgerEntry, temp
 	res := reader.ReadBytes(harnessread.TrustRootWorkspace, rel)
 	root := harnessread.TrustRootWorkspace
 	if res.Error == harnessread.ErrPathNotFound {
-		if home := version.Home(); home != "" && home != "." {
+		if home := version.Home(); home != "" {
+			if ledger != nil {
+				// Record the workspace absence so a template appearing before recheck is detected.
+				*ledger = append(*ledger, ledgerEntry{Stage: StageTemplate, Root: root, Path: rel, Data: res.Data, Error: res.Error, SurfaceID: sid})
+			}
 			reader.SetGSDHome(home)
 			res = reader.ReadBytes(harnessread.TrustRootGSDHome, rel)
 			root = harnessread.TrustRootGSDHome

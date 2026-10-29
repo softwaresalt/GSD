@@ -168,3 +168,53 @@ func TestHoldScanFailsClosedOnUnreadableStash(t *testing.T) {
 		t.Fatal("invalid UTF-8 must fail closed")
 	}
 }
+
+func TestHoldScanFailsClosedOnMalformedStashRecords(t *testing.T) {
+	for _, line := range []string{`null`, `[]`, `{"id":"E1"}`, `{"id":"E2","text":5}`, `{"id":"E3","text":null}`} {
+		ws := holdFixture(t)
+		writeStash(t, ws, line)
+		if _, err := EvaluateWorkspaceHolds(ws); err == nil {
+			t.Errorf("malformed record %s must fail closed", line)
+		}
+	}
+	ws := holdFixture(t)
+	writeStash(t, ws, `{"id":"E4","status":"archived"}`)
+	if _, err := EvaluateWorkspaceHolds(ws); err != nil {
+		t.Fatalf("inactive record without text is not a scan failure: %v", err)
+	}
+}
+
+func TestHeldFeatureHoldsTaskOnlyCoveringShipmentWithoutHoldingOtherMembers(t *testing.T) {
+	ws := t.TempDir()
+	writeHoldItem(t, ws, "5-F", "feature", "queued", "", "", "    hold: waiting\n", "")
+	writeHoldItem(t, ws, "5.001-T", "task", "queued", "5-F", "", "", "")
+	writeHoldItem(t, ws, "6.001-T", "task", "queued", "", "", "", "")
+	writeHoldItem(t, ws, "9-S", "shipment", "queued", "", "", "    items:\n        - 5.001-T\n        - 6.001-T\n", "")
+	h, err := EvaluateWorkspaceHolds(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasHold(h, "9-S", "member:") {
+		t.Fatalf("task-only covering shipment must be held: %v", h)
+	}
+	nodes, _ := LoadDAGFromDirectory(filepath.Join(ws, ".backlogit", "queue"))
+	_, held := SelectNextEligibleTasksWithHolds(nodes, nil, h, LoadShipmentCoverage(ws))
+	if len(held["6.001-T"]) != 0 {
+		t.Fatalf("upward shipment hold must not hold other members: %v", held)
+	}
+}
+
+func TestHoldScanResolvesRelativeWorkspace(t *testing.T) {
+	parent := t.TempDir()
+	ws := filepath.Join(parent, "target")
+	writeHoldItem(t, ws, "5.001-T", "task", "queued", "", "", "", "")
+	writeStash(t, ws, `{"id":"F1","text":"HOLD: task 5.001-T"}`)
+	t.Chdir(parent)
+	h, err := EvaluateWorkspaceHolds("target")
+	if err != nil {
+		t.Fatalf("relative workspace must not double the prefix: %v", err)
+	}
+	if !hasHold(h, "5.001-T", "stash:F1") {
+		t.Fatalf("stash hold missed: %v", h)
+	}
+}

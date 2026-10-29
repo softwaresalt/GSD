@@ -44,12 +44,16 @@ func TestReviewRecordResultOperation_RecordsRecoversAndRefuses(t *testing.T) {
 	params := map[string]any{
 		"plan_path": recPlanRel, "manifest_path": recManifestRel, "artifact_path": recArtifact1,
 		"artifact_body_file": bodyFile, "attempt": 1, "verdict": "FAIL", "plan_revision": 2,
+		"dispatch_mode": "single-agent-declared-degradation",
 	}
 	res, err := reg.Invoke(context.Background(), "review", "record-result", params)
 	if err != nil || !res.OK {
 		t.Fatalf("record: %+v %v", res, err)
 	}
 	assertConsistent(t, root, false)
+	if man, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(recManifestRel))); !strings.Contains(string(man), "dispatch_mode: single-agent-declared-degradation") {
+		t.Errorf("dispatch_mode missing from roster entry: %q", man)
+	}
 	if art, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(recArtifact1))); !strings.Contains(string(art), "Attempt body") {
 		t.Errorf("artifact body not recorded: %q", art)
 	}
@@ -58,6 +62,23 @@ func TestReviewRecordResultOperation_RecordsRecoversAndRefuses(t *testing.T) {
 	res, err = reg.Invoke(context.Background(), "review", "record-result", params)
 	if err != nil || res.OK || res.Code == "" {
 		t.Errorf("duplicate record: %+v %v", res, err)
+	}
+
+	// An unsupported dispatch mode is refused before anything is recorded.
+	badMode := map[string]any{}
+	for k, v := range params {
+		badMode[k] = v
+	}
+	badMode["artifact_path"] = recArtifact2
+	badMode["attempt"] = 2
+	badMode["dispatch_mode"] = "parallel"
+	res, err = reg.Invoke(context.Background(), "review", "record-result", badMode)
+	if err != nil || res.OK || res.Code != "RESULT_INVALID" {
+		t.Errorf("invalid dispatch_mode: %+v %v", res, err)
+	}
+	delete(badMode, "dispatch_mode")
+	if _, err = reg.Invoke(context.Background(), "review", "record-result", badMode); err == nil {
+		t.Error("missing dispatch_mode must fail validation")
 	}
 
 	// Escaping body file is refused.

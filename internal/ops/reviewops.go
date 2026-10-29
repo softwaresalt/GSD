@@ -13,6 +13,12 @@ const (
 	OutcomeReviewRefused  = "REVIEW_REFUSED"
 )
 
+var validDispatchModes = map[string]bool{
+	"multi-agent":                       true,
+	"single-agent-declared-degradation": true,
+	"same-model-declared-degradation":   true,
+}
+
 func reviewRefusal(code, msg string) OperationResult {
 	return OperationResult{Outcome: OutcomeReviewRefused, OK: false, Code: code, Message: msg}
 }
@@ -54,6 +60,7 @@ func ReviewRecordResultSpec() OperationSpec {
 			{Name: "attempt", Type: ParamInt, Required: true, Description: "Attempt number; must be the next attempt."},
 			{Name: "verdict", Type: ParamString, Required: true, Description: "Review verdict."},
 			{Name: "plan_revision", Type: ParamInt, Required: true, Description: "Plan revision that was reviewed."},
+			{Name: "dispatch_mode", Type: ParamString, Required: true, Description: "Review dispatch mode: multi-agent, single-agent-declared-degradation, or same-model-declared-degradation."},
 		},
 		MCP: true,
 		Handler: func(_ context.Context, p map[string]any) (OperationResult, error) {
@@ -78,9 +85,14 @@ func ReviewRecordResultSpec() OperationSpec {
 					return reviewRefusal("ARTIFACT_BODY_UNREADABLE", "artifact_body_file could not be read"), nil
 				}
 			}
+			mode := str("dispatch_mode")
+			if !validDispatchModes[mode] {
+				return reviewRefusal("RESULT_INVALID", "dispatch_mode must be multi-agent, single-agent-declared-degradation, or same-model-declared-degradation"), nil
+			}
 			err = RecordReviewResult(root, ReviewResult{
 				PlanPath: str("plan_path"), ManifestPath: str("manifest_path"), ArtifactPath: str("artifact_path"),
 				ArtifactBody: content, Attempt: num("attempt"), Verdict: str("verdict"), PlanRevision: num("plan_revision"),
+				RosterExtras: map[string]any{"dispatch_mode": mode},
 			})
 			if err != nil {
 				return reviewErrorResult(err), nil

@@ -207,13 +207,15 @@ the exact revision reviewed.
    the registered operation: `gsd op review record-result --plan-path <plan_path>
    --manifest-path <manifest_path> --artifact-path <artifact_path>
    (--artifact-body <text> | --artifact-body-file <path>) --attempt <n>
-   --verdict <verdict> --plan-revision <rev> --json` (MCP tool `review_record-result`;
-   exactly one of `artifact_body` or `artifact_body_file`). Recover with
+   --verdict <verdict> --plan-revision <rev> --dispatch-mode <mode> --json` (MCP tool
+   `review_record-result`; exactly one of `artifact_body` or `artifact_body_file`;
+   `dispatch_mode` is required and must be `multi-agent`,
+   `single-agent-declared-degradation`, or `same-model-declared-degradation`). Recover with
    `gsd op review recover-recording --manifest-path <manifest_path> --json` (MCP tool
    `review_recover-recording`). A refusal returns `REVIEW_REFUSED` with a typed code
    (`PATH_REJECTED`, `ARTIFACT_EXISTS`, `ATTEMPT_OUT_OF_ORDER`, `RESULT_INVALID`,
    `PLAN_REVISION_MISMATCH`, `MANIFEST_NOT_RECORDABLE`, `RECORDING_PENDING`,
-   `ARTIFACT_BODY_INVALID`, `ARTIFACT_BODY_UNREADABLE`); `RECORDING_PENDING` means run
+   `ARTIFACT_BODY_INVALID`, `ARTIFACT_BODY_UNREADABLE`; an unsupported `dispatch_mode` returns `RESULT_INVALID`); `RECORDING_PENDING` means run
    `recover-recording` first.
 2. Append a `## Plan Review` summary section to the plan file with:
 

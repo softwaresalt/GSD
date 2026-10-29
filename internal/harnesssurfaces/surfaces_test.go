@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/softwaresalt/GSD/internal/harnessread"
 )
 
 func TestReasonRegistryAndTaskIDSortKey(t *testing.T) {
@@ -164,4 +166,45 @@ func TestResolveShipmentStates(t *testing.T) {
 	if resReady.State != StateHarnessReady || resReady.ReasonCode != "ALL_SURFACES_PRESENT" || len(resReady.Surfaces) != 1 {
 		t.Fatalf("expected ALL_SURFACES_PRESENT, got %+v", resReady)
 	}
+}
+
+func TestReadSurfaceTemplateLedgersMissingWorkspaceCandidateForRecheck(t *testing.T) {
+	ws := setupInstalledOnlyWorkspace(t)
+	home := t.TempDir()
+	t.Setenv("GSD_HOME", home)
+	reader, err := harnessread.OpenReader(ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ledger []ledgerEntry
+	sid := "harness-architect"
+	readSurfaceTemplate(reader, &ledger, "skills/harness-architect/SKILL.md.tmpl", &sid)
+	if len(ledger) != 2 || ledger[0].Root != harnessread.TrustRootWorkspace || ledger[0].Error != harnessread.ErrPathNotFound || ledger[1].Root != harnessread.TrustRootGSDHome {
+		t.Fatalf("missing workspace candidate must precede the home entry: %+v", ledger)
+	}
+	p := filepath.Join(ws, "templates", "skills", "harness-architect", "SKILL.md.tmpl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(homeTemplate), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rc := runRecheck(reader, ledger); rc.ChangedStage == nil {
+		t.Fatal("a workspace template appearing before recheck must be detected as a change")
+	}
+}
+
+func TestResolveShipmentRelativeGSDHomeDotIsBound(t *testing.T) {
+	ws := setupInstalledOnlyWorkspace(t)
+	home := t.TempDir()
+	p := filepath.Join(home, "templates", "skills", "harness-architect", "SKILL.md.tmpl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(homeTemplate), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(home)
+	t.Setenv("GSD_HOME", ".")
+	assertInstalledResolved(t, ws)
 }

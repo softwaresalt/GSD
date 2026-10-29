@@ -145,7 +145,11 @@ func scanStashHolds(workspace, root string) (map[string][]string, error) {
 	if os.Getenv("BACKLOGIT_WORKSPACE_DIR") != "" {
 		base = filepath.Dir(root)
 	}
-	resolved, err := ops.ResolveContainedPath(base, path)
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("stash scan: %w", err)
+	}
+	resolved, err := ops.ResolveContainedPath(base, absPath)
 	if err != nil {
 		return nil, fmt.Errorf("stash scan: %w", err)
 	}
@@ -166,6 +170,9 @@ func scanStashHolds(workspace, root string) (map[string][]string, error) {
 		if err := json.Unmarshal([]byte(line), &e); err != nil {
 			return nil, fmt.Errorf("stash scan: malformed JSONL at line %d: %w", n+1, err)
 		}
+		if e == nil {
+			return nil, fmt.Errorf("stash scan: record at line %d is not a JSON object", n+1)
+		}
 		inactive := false
 		for _, k := range []string{"status", "state"} {
 			if s, ok := e[k].(string); ok {
@@ -175,7 +182,10 @@ func scanStashHolds(workspace, root string) (map[string][]string, error) {
 				}
 			}
 		}
-		text, _ := e["text"].(string)
+		text, textOK := e["text"].(string)
+		if !inactive && !textOK {
+			return nil, fmt.Errorf("stash scan: record at line %d has a missing or non-string text field", n+1)
+		}
 		if inactive || text == "" {
 			continue
 		}
@@ -314,9 +324,12 @@ func EvaluateWorkspaceHolds(workspace string) (map[string][]HoldRecord, error) {
 			for _, a := range chain[1:] {
 				add(HoldRecord{TargetID: a, Source: "child:" + id + " (" + rec.Source + ")", Reason: rec.Reason, Upward: true})
 			}
+			// A held container also holds shipments that manifest only its descendants.
+			covered := append([]string(nil), chain...)
+			descendants(id, map[string]bool{id: true}, &covered)
 			for _, sid := range shipments {
 				for _, m := range items[sid].members {
-					for _, c := range chain {
+					for _, c := range covered {
 						if m == c {
 							add(HoldRecord{TargetID: sid, Source: "member:" + id + " (" + rec.Source + ")", Reason: rec.Reason, Upward: true})
 						}
