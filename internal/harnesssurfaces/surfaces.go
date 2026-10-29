@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/harnessread"
 	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
@@ -1135,6 +1136,20 @@ func boundedRender(text string, variables map[string]string) (string, bool) {
 	return rendered, true
 }
 
+// resolveTemplateHome applies installation precedence for GSD_HOME: a directory
+// carrying templates/ and schemas/ wins over an archive inside it.
+func resolveTemplateHome() string {
+	if env := os.Getenv("GSD_HOME"); env != "" {
+		if b, err := bundle.Open(env); err == nil {
+			sp := b.SourcePath()
+			_ = b.Close()
+			return sp
+		}
+		return env
+	}
+	return version.Home()
+}
+
 // readSurfaceTemplate reads a surface template from the workspace and, only when it is
 // absent there (installed-only workspace), from the gsd home, recording one ledger entry.
 func readSurfaceTemplate(reader *harnessread.Reader, ledger *[]ledgerEntry, template string, sid *string) harnessread.ReadResult {
@@ -1142,7 +1157,7 @@ func readSurfaceTemplate(reader *harnessread.Reader, ledger *[]ledgerEntry, temp
 	res := reader.ReadBytes(harnessread.TrustRootWorkspace, rel)
 	root := harnessread.TrustRootWorkspace
 	if res.Error == harnessread.ErrPathNotFound {
-		if home := version.Home(); home != "" {
+		if home := resolveTemplateHome(); home != "" {
 			if ledger != nil {
 				// Record the workspace absence so a template appearing before recheck is detected.
 				*ledger = append(*ledger, ledgerEntry{Stage: StageTemplate, Root: root, Path: rel, Data: res.Data, Error: res.Error, SurfaceID: sid})

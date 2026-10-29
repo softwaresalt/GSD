@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/softwaresalt/GSD/internal/ops"
 	"gopkg.in/yaml.v3"
 )
 
@@ -303,9 +304,22 @@ func LoadDAGFromDirectory(queueDir string) (map[string]DAGNode, error) {
 	}
 	var mdFiles []string
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
-			mdFiles = append(mdFiles, filepath.Join(queueDir, e.Name()))
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
+			continue
 		}
+		path := filepath.Join(queueDir, e.Name())
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			continue
+		}
+		resolved, err := ops.ResolveContainedPath(filepath.Dir(queueDir), absPath)
+		if err != nil {
+			continue
+		}
+		mdFiles = append(mdFiles, resolved)
 	}
 	sort.Strings(mdFiles)
 

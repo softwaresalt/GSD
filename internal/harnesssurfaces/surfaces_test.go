@@ -110,6 +110,39 @@ func TestResolveShipmentInstalledWorkspaceFallsBackToGSDHomeZip(t *testing.T) {
 	assertInstalledResolved(t, ws)
 }
 
+func TestResolveShipmentGSDHomeDirPrefersTemplatesOverStaleZip(t *testing.T) {
+	ws := setupInstalledOnlyWorkspace(t)
+	home := t.TempDir()
+	p := filepath.Join(home, "templates", "skills", "harness-architect", "SKILL.md.tmpl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(homeTemplate), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "schemas"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(home, "gsd-assets.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("templates/skills/harness-architect/SKILL.md.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("# STALE {{PROJECT_NAME}}\n"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_HOME", home)
+	assertInstalledResolved(t, ws)
+}
+
 func TestResolveShipmentInstalledWorkspaceTemplateMissingEverywhere(t *testing.T) {
 	ws := setupInstalledOnlyWorkspace(t)
 	t.Setenv("GSD_HOME", t.TempDir())

@@ -211,10 +211,10 @@ func scanStashHolds(workspace, root string) (map[string][]string, error) {
 		}
 		id := fmt.Sprint(e["id"])
 		for _, clause := range holdClauseRe.FindAllString(text, -1) {
-			if loc := holdMarkRe.FindStringIndex(clause); loc != nil {
-				out[id] = append(out[id], holdIDRe.FindAllString(clause[loc[1]:], -1)...)
-			} else if holdPhraseRe.MatchString(clause) {
+			if holdPhraseRe.MatchString(clause) {
 				out[id] = append(out[id], holdIDRe.FindAllString(clause, -1)...)
+			} else if loc := holdMarkRe.FindStringIndex(clause); loc != nil {
+				out[id] = append(out[id], holdIDRe.FindAllString(clause[loc[1]:], -1)...)
 			}
 		}
 	}

@@ -266,6 +266,41 @@ func TestStashDoNotClaimDirectives(t *testing.T) {
 	}
 }
 
+func TestStashClauseWithBothDirectiveFormsHoldsAllIDs(t *testing.T) {
+	ws := holdFixture(t)
+	writeStash(t, ws,
+		`{"id":"M1","text":"Do not claim 9-S, HOLD: 7-S. Later 5-F"}`)
+	h, err := EvaluateWorkspaceHolds(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasHold(h, "9-S", "stash:M1") || !hasHold(h, "7-S", "stash:M1") {
+		t.Fatalf("both directive forms must hold both IDs: %v", h)
+	}
+	if hasHold(h, "5-F", "stash:M1") {
+		t.Fatalf("ID in the next clause must not be captured: %v", h)
+	}
+}
+
+func TestLoadDAGFromDirectorySkipsSymlinkedQueueEntry(t *testing.T) {
+	ws := t.TempDir()
+	q := filepath.Join(ws, ".backlogit", "queue")
+	if err := os.MkdirAll(q, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(ws, "outside.md")
+	if err := os.WriteFile(target, []byte("---\nid: 1-T\nartifact_type: task\nstatus: queued\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(q, "link.md")); err != nil {
+		t.Skipf("symlinks not permitted: %v", err)
+	}
+	nodes, _ := LoadDAGFromDirectory(q)
+	if _, ok := nodes["1-T"]; ok {
+		t.Fatalf("symlinked queue entry must not be read: %v", nodes)
+	}
+}
+
 func TestHeldShipmentMembersHoldOtherCoveringShipment(t *testing.T) {
 	ws := holdFixture(t)
 	writeHoldItem(t, ws, "9-S", "shipment", "active", "", "    - hold\n", "    items:\n        - 5-F\n", "")
