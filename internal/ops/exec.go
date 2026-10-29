@@ -184,6 +184,9 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 // the raw dir, must be assigned to cmd.Dir.
 func validateWorkingDir(dir, workspaceRoot string) (string, error) {
 	base := ""
+	// Failures of Abs/Getwd/EvalSymlinks here only leave base empty: base merely
+	// seeds the lexical ".."-after-link walk, and a real failure fails closed
+	// later in ResolveContainedPath / filepath.Abs / EvalSymlinks / os.Stat.
 	if workspaceRoot != "" {
 		if abs, err := filepath.Abs(workspaceRoot); err == nil {
 			base, _ = filepath.EvalSymlinks(abs)

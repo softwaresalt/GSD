@@ -82,10 +82,12 @@ const (
 //  1. Everything is computed and verified in memory first (paths contained,
 //     artifact absent, attempt is next, existing manifest recordable, new
 //     manifest re-normalizes and validates, plan edit re-parses). A failure here
-//     writes nothing.
+//     writes no recording state; acquireManifestLock may already have created
+//     the manifest directory and the (transient) lock file.
 //  2. An intent marker (<manifest dir>/.<manifest>.review-pending.json, created
-//     O_EXCL, so it is also the mutual-exclusion lock) names the artifact, its
-//     digest, and the intended plan bytes.
+//     O_EXCL) records the pending work so ErrRecordingPending can be detected;
+//     it does not provide mutual exclusion (the OS-released lock does). It names
+//     the artifact, its digest, and the intended plan bytes.
 //  3. The artifact is written BEFORE the manifest, so the manifest can never
 //     point at a missing artifact. The manifest is the single commit point: its
 //     atomic replace makes the roster entry and the selection fields appear
@@ -98,8 +100,8 @@ const (
 //     resolves it deterministically: roster entry present => roll forward
 //     (finish the plan reference), absent => roll back (delete the artifact).
 //
-// Every write goes through AtomicWriteFile, so no reader ever observes a
-// partial file. Missing parent directories of the artifact and manifest are
+// Every write except the exclusive intent marker (written by createExclusive)
+// goes through AtomicWriteFile, so no reader ever observes a partial file. Missing parent directories of the artifact and manifest are
 // created; they are not removed on rollback. A single writer per manifest is
 // enforced by an OS-released exclusive lock on
 // <manifest dir>/.<manifest>.review.lock (acquireManifestLock), held from before
@@ -156,11 +158,11 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 			}
 		}
 		if joined := errors.Join(rerrs...); joined != nil {
-			return fmt.Errorf("%w; rollback incomplete, intent marker retained: %v", cause, joined)
+			return fmt.Errorf("%w; rollback incomplete, intent marker retained: %w", cause, joined)
 		}
 		if wrote.intent {
 			if err := removeIntent(p.intentAbs); err != nil {
-				return fmt.Errorf("%w; intent marker not removed: %v", cause, err)
+				return fmt.Errorf("%w; intent marker not removed: %w", cause, err)
 			}
 		}
 		return cause
@@ -272,7 +274,7 @@ func acquireManifestLock(root, manifestPath string) (release func(), err error) 
 	if _, _, err := containedRel(realRoot, root, path.Dir(mRel)); err != nil {
 		return nil, err
 	}
-	lockAbs := filepath.Join(parentDirAbs, "."+filepath.Base(manifestAbs)+".review.lock")
+	lockAbs := filepath.Join(parentDirAbs, path.Base(manifestLockRel(filepath.Base(manifestAbs))))
 	if err := rejectUnsafeLockLeaf(lockAbs); err != nil {
 		return nil, err
 	}
@@ -299,7 +301,8 @@ func rejectUnsafeLockLeaf(lockAbs string) error {
 	return nil
 }
 
-// lockOwnerMetadata is diagnostic only; ownership is the kernel lock itself.
+// lockOwnerMetadata is diagnostic only; ownership is the kernel lock itself, so
+// the rand.Read and json.Marshal errors are intentionally ignored.
 func lockOwnerMetadata() []byte {
 	tok := make([]byte, 16)
 	_, _ = rand.Read(tok)

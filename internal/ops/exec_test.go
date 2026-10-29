@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // TestMain doubles as the helper process: when GSD_OPS_EXEC_HELPER is set the
@@ -148,7 +147,6 @@ func TestExecFixedArgv_RespectsContextCancellation(t *testing.T) {
 	if err == nil {
 		t.Fatal("cancelled context did not fail")
 	}
-	_ = time.Second
 }
 
 func TestExecFixedArgv_ArgvIsAListNotAString(t *testing.T) {

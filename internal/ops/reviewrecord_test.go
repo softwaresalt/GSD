@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -457,13 +458,22 @@ type pausedRecorder struct {
 	proceed chan struct{}
 	once    sync.Once
 	done    chan error
+	exited  chan struct{}
 }
 
 func startPausedRecorder(t *testing.T, root string, r ReviewResult, pauseAt string) *pausedRecorder {
 	t.Helper()
-	pr := &pausedRecorder{reached: make(chan struct{}), proceed: make(chan struct{}), done: make(chan error, 1)}
-	t.Cleanup(pr.resume)
+	pr := &pausedRecorder{reached: make(chan struct{}), proceed: make(chan struct{}), done: make(chan error, 1), exited: make(chan struct{})}
+	t.Cleanup(func() {
+		pr.resume()
+		select {
+		case <-pr.exited:
+		case <-time.After(lockTestTimeout):
+			t.Error("paused recorder goroutine did not exit during cleanup")
+		}
+	})
 	go func() {
+		defer close(pr.exited)
 		pr.done <- recordReviewResult(root, r, func(step string) error {
 			if step == pauseAt {
 				close(pr.reached)
@@ -505,8 +515,11 @@ func TestRecordReviewResult_ConcurrentRecorderIsRejectedBeforeValidation(t *test
 
 	intentAbs := filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))
 	manifestBefore, _ := readIfExists(t, filepath.Join(root, filepath.FromSlash(recManifestRel)))
-	if err := RecordReviewResult(root, baseResult(2, "FAIL")); !errors.Is(err, ErrRecordingActive) {
-		t.Fatalf("second recorder err = %v, want ErrRecordingActive", err)
+	// The contender is deliberately invalid (no verdict): it must be rejected
+	// as active, proving the lock is taken before request validation.
+	invalid := baseResult(2, "")
+	if err := RecordReviewResult(root, invalid); !errors.Is(err, ErrRecordingActive) || errors.Is(err, ErrReviewResultInvalid) {
+		t.Fatalf("second recorder err = %v, want ErrRecordingActive (not a validation error)", err)
 	}
 	if _, ok := readIfExists(t, intentAbs); ok {
 		t.Error("rejected recorder wrote an intent marker")
@@ -619,7 +632,9 @@ func TestReviewRecording_AliasAndTargetShareOneLock(t *testing.T) {
 }
 
 // TestHelperHoldReviewRecording is the child half of the killed-subprocess
-// test: it records a review and parks inside the lock window until killed.
+// test: it records a review and parks inside the lock window until killed or
+// until its stdin reaches EOF (the parent died), so it can never outlive the
+// parent for long.
 func TestHelperHoldReviewRecording(t *testing.T) {
 	root := os.Getenv("GSD_REVIEW_LOCK_HELPER_ROOT")
 	if root == "" {
@@ -628,7 +643,16 @@ func TestHelperHoldReviewRecording(t *testing.T) {
 	err := recordReviewResult(root, baseResult(1, "PASS"), func(step string) error {
 		if step == recordStepArtifact {
 			fmt.Println("READY")
-			time.Sleep(2 * time.Minute)
+			eof := make(chan struct{})
+			go func() {
+				_, _ = io.Copy(io.Discard, os.Stdin)
+				close(eof)
+			}()
+			select {
+			case <-eof:
+			case <-time.After(2 * time.Minute):
+			}
+			os.Exit(3)
 		}
 		return nil
 	})
@@ -647,10 +671,15 @@ func TestRecoverReviewRecording_AfterKilledRecorderProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		_ = stdin.Close() // EOF lets an orphaned helper exit on its own
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
@@ -741,6 +770,7 @@ func TestAcquireManifestLock_TwoReclaimersNeverBothHoldIt(t *testing.T) {
 
 		var winners, losers int
 		var held []func()
+		var unexpected error
 		for j := 0; j < 2; j++ {
 			select {
 			case a := <-results:
@@ -751,15 +781,29 @@ func TestAcquireManifestLock_TwoReclaimersNeverBothHoldIt(t *testing.T) {
 				case errors.Is(a.err, ErrRecordingActive):
 					losers++
 				default:
-					t.Fatalf("iteration %d: unexpected error %v", i, a.err)
+					unexpected = a.err
 				}
 			case <-time.After(lockTestTimeout):
+				pending := 2 - j
+				go func() {
+					for k := 0; k < pending; k++ {
+						if a := <-results; a.release != nil {
+							a.release()
+						}
+					}
+				}()
+				for _, rel := range held {
+					rel()
+				}
 				t.Fatalf("iteration %d: reclaimer did not return", i)
 			}
 		}
 		// Both attempts have returned while the winner still holds the lock.
 		for _, rel := range held {
 			rel()
+		}
+		if unexpected != nil {
+			t.Fatalf("iteration %d: unexpected error %v", i, unexpected)
 		}
 		if winners != 1 || losers != 1 {
 			t.Fatalf("iteration %d: winners=%d losers=%d, want exactly one of each", i, winners, losers)
