@@ -5,16 +5,16 @@ doc_type: review
 date: 2026-10-28
 plan_id: "track8-substrate-verification-and-hygiene"
 plan_path: "docs/plans/2026-10-28-track8-substrate-verification-and-hygiene-plan.md"
-plan_revision: 4
+plan_revision: 5
 dispatch_mode: "single-agent-declared-degradation"
 review_terminal: true
 awaiting_attempt: null
 gate_result: "PASS"
 verdict: "PASS"
 decision: "PASS"
-latest_attempt: 4
-latest_artifact: "docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-04.md"
-latest_disposition: "PASS at revision 4 across all 9 triggered reviewer personas after remediating PR #48 round-3 Copilot review thread PRRT_kwDOVWDC_s6xXhxO"
+latest_attempt: 5
+latest_artifact: "docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-05.md"
+latest_disposition: "PASS at revision 5 across all 9 triggered reviewer personas after remediating PR #48 round-4 Copilot review threads PRRT_kwDOVWDC_s6xXru9 and PRRT_kwDOVWDC_s6xXrvP"
 p0_open: 0
 p1_open: 0
 attempts:
@@ -37,6 +37,11 @@ attempts:
     artifact: "docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-04.md"
     verdict: "PASS"
     plan_revision: 4
+    dispatch_mode: "single-agent-declared-degradation"
+  - attempt: 5
+    artifact: "docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-05.md"
+    verdict: "PASS"
+    plan_revision: 5
     dispatch_mode: "single-agent-declared-degradation"
 manifest_version: 1
 ---
@@ -63,6 +68,9 @@ decision: PASS
 ## Findings Summary
 
 * **P0 / P1 / P2 Findings**: 0 open.
+* **Revision 5 Remediations (PR #48 Round-4 Copilot Review `5691378602`)**:
+  1. **`PRRT_kwDOVWDC_s6xXru9` (Unit 3 / `216.003-T`)**: Because `bundle.Open(gsdHome)` (`internal/bundle/bundle.go:95–105`) also returns a non-nil directory-backed `*bundle.Bundle` with `IsZip() == false` whose `ReadFile` directly calls `os.ReadFile`, Unit 3 now selects the archive-only path (`homeBundle.ReadFile(bundleRel)` without `ops.ResolveContainedPath`) strictly when `homeBundle != nil && homeBundle.IsZip()`, validates filesystem containment via `ops.ResolveContainedPath` before every read whenever `homeBundle == nil || !homeBundle.IsZip()`, and requires both zip-backed (`homeBundle.IsZip() == true`) and directory-backed (`homeBundle != nil && !homeBundle.IsZip()`) symlink regression tests in `internal/verifyworkspace/verify_test.go`.
+  2. **`PRRT_kwDOVWDC_s6xXrvP` (Unit 4 / `216.004-T`)**: Specified that `pre_claim` (`runGatePipelineTopology`) evaluates `EvaluateWorkspaceHolds(workspace)` independently of `br.Status` (never gated behind `if br.Status == "pass"`), refuses `--force` on `STASH_HOLD_SCAN_UNAVAILABLE` (`HOLD_SCAN_UNAVAILABLE`), explicitly audits all overridden blocking tokens (`BRANCH_MISMATCH` and `SHIPMENT_ON_HOLD`) in `AppendForceAudit`, and requires a regression test combining a forced branch block (`BRANCH_MISMATCH` with `--force`) with an unavailable hold scan (`STASH_HOLD_SCAN_UNAVAILABLE`) and with `SHIPMENT_ON_HOLD`.
 * **Revision 4 Remediation (PR #48 Round-3 Copilot Review `5691272102`)**:
   1. **`PRRT_kwDOVWDC_s6xXhxO` (Unit 3 / `216.003-T`)**: Separated archive-entry validation (when `homeBundle != nil` / `gsdHome` points to `gsd-assets.zip`) from filesystem directory containment (when resolving on-disk template files under a directory `gsdHome`): all template paths first validate `tmplRel` lexically (`strings.TrimSpace(tmplRel) != ""`, `!filepath.IsAbs(tmplRel)`, `filepath.VolumeName(tmplRel) == ""`, `filepath.IsLocal(filepath.FromSlash(tmplRel))`, and `io/fs.ValidPath(path.Join("templates", filepath.ToSlash(tmplRel)))` with no `..` or `\` segments) and record `unsafe-template-path` immediately on failure; when `homeBundle != nil` (including when `gsdHome` is the `gsd-assets.zip` file path itself), `bundleRel` is read via `homeBundle.ReadFile(bundleRel)` without calling `ops.ResolveContainedPath(gsdHome, ...)`; `ops.ResolveContainedPath` is invoked only when resolving templates from a directory `gsdHome` on disk (or `wsAbs` for `mode == "workspace"`). Added a required regression test in `internal/verifyworkspace/verify_test.go` passing the `gsd-assets.zip` filename itself as `gsdHome`.
 * **Revision 3 Remediations (PR #48 Round-2 Copilot Review `5691171168`)**:
