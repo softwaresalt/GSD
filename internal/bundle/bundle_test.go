@@ -1,10 +1,288 @@
 package bundle
 
 import (
+	"archive/zip"
+	"bytes"
+	"compress/flate"
+	"errors"
+	"hash/crc32"
+	"io"
+	"math"
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 )
+
+func writeTestZip(t *testing.T, fill func(zw *zip.Writer)) string {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	fill(zw)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), DefaultBundleFilename)
+	if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func addZipFile(t *testing.T, zw *zip.Writer, name string, data []byte) {
+	t.Helper()
+	w, err := zw.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// addZipFileDeclared writes a deflated entry whose central-directory uncompressed size is declared,
+// independent of the real payload length.
+func addZipFileDeclared(t *testing.T, zw *zip.Writer, name string, data []byte, declared uint64) {
+	t.Helper()
+	var comp bytes.Buffer
+	fw, err := flate.NewWriter(&comp, flate.BestCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := fw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w, err := zw.CreateRaw(&zip.FileHeader{
+		Name:               name,
+		Method:             zip.Deflate,
+		CRC32:              crc32.ChecksumIEEE(data),
+		CompressedSize64:   uint64(comp.Len()),
+		UncompressedSize64: declared,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(comp.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newFixtureZipBundle(t *testing.T) *Bundle {
+	t.Helper()
+	p := writeTestZip(t, func(zw *zip.Writer) {
+		addZipFile(t, zw, "small.txt", []byte("0123456789"))
+		addZipFile(t, zw, "empty.txt", nil)
+		addZipFileDeclared(t, zw, "declared-huge.txt", []byte("tiny"), 1<<40)
+		addZipFileDeclared(t, zw, "declared-over-int64.txt", []byte("tiny"), 1<<63)
+		addZipFileDeclared(t, zw, "actual-over-declared.txt", bytes.Repeat([]byte("a"), 100), 4)
+		hdr := &zip.FileHeader{Name: "link"}
+		hdr.SetMode(os.ModeSymlink | 0o777)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte("small.txt")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	b, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	if !b.IsZip() {
+		t.Fatal("expected zip bundle")
+	}
+	return b
+}
+
+func newFixtureDirBundle(t *testing.T) *Bundle {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "small.txt"), []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "empty.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.IsZip() {
+		t.Fatal("expected directory bundle")
+	}
+	return b
+}
+
+type boundedCase struct {
+	name        string
+	rel         string
+	max         int64
+	want        string
+	wantErr     error
+	wantAnyErr  bool
+	notTooLarge bool
+}
+
+func runBoundedCases(t *testing.T, b *Bundle, cases []boundedCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := b.ReadFileBounded(tc.rel, tc.max)
+			switch {
+			case tc.wantErr != nil:
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("expected %v, got %v", tc.wantErr, err)
+				}
+			case tc.wantAnyErr:
+				if err == nil {
+					t.Fatal("expected an error, got nil")
+				}
+			default:
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if string(data) != tc.want {
+					t.Fatalf("expected %q, got %q", tc.want, data)
+				}
+				return
+			}
+			if tc.notTooLarge && errors.Is(err, ErrEntryTooLarge) {
+				t.Fatalf("error must not be ErrEntryTooLarge: %v", err)
+			}
+			if data != nil {
+				t.Fatalf("expected nil data on error, got %d bytes", len(data))
+			}
+		})
+	}
+}
+
+func TestBundleReadFileBoundedZip(t *testing.T) {
+	b := newFixtureZipBundle(t)
+	runBoundedCases(t, b, []boundedCase{
+		{name: "within limit", rel: "small.txt", max: 100, want: "0123456789"},
+		{name: "exactly at limit", rel: "small.txt", max: 10, want: "0123456789"},
+		{name: "one byte over limit", rel: "small.txt", max: 9, wantErr: ErrEntryTooLarge},
+		{name: "empty at zero limit", rel: "empty.txt", max: 0, want: ""},
+		{name: "non-empty at zero limit", rel: "small.txt", max: 0, wantErr: ErrEntryTooLarge},
+		{name: "negative limit", rel: "small.txt", max: -1, wantAnyErr: true, notTooLarge: true},
+		{name: "min int64 limit", rel: "small.txt", max: math.MinInt64, wantAnyErr: true, notTooLarge: true},
+		{name: "max int64 limit saturates", rel: "small.txt", max: math.MaxInt64, want: "0123456789"},
+		{name: "declared size far above limit", rel: "declared-huge.txt", max: 1 << 20, wantErr: ErrEntryTooLarge},
+		{name: "declared size above int64", rel: "declared-over-int64.txt", max: math.MaxInt64, wantErr: ErrEntryTooLarge},
+		{name: "actual bytes exceed declared size", rel: "actual-over-declared.txt", max: 10, wantAnyErr: true},
+		{name: "missing entry", rel: "missing.txt", max: 100, wantErr: os.ErrNotExist},
+		{name: "traversal path", rel: "../small.txt", max: 100, wantAnyErr: true},
+		{name: "non-regular entry", rel: "link", max: 100, wantErr: os.ErrInvalid},
+	})
+}
+
+func TestBundleReadFileBoundedDir(t *testing.T) {
+	b := newFixtureDirBundle(t)
+	runBoundedCases(t, b, []boundedCase{
+		{name: "within limit", rel: "small.txt", max: 100, want: "0123456789"},
+		{name: "exactly at limit", rel: "small.txt", max: 10, want: "0123456789"},
+		{name: "one byte over limit", rel: "small.txt", max: 9, wantErr: ErrEntryTooLarge},
+		{name: "empty at zero limit", rel: "empty.txt", max: 0, want: ""},
+		{name: "negative limit", rel: "small.txt", max: -1, wantAnyErr: true, notTooLarge: true},
+		{name: "max int64 limit saturates", rel: "small.txt", max: math.MaxInt64, want: "0123456789"},
+		{name: "missing entry", rel: "missing.txt", max: 100, wantErr: os.ErrNotExist},
+		{name: "traversal path", rel: "../small.txt", max: 100, wantAnyErr: true},
+		{name: "directory entry", rel: "sub", max: 100, wantErr: os.ErrInvalid},
+	})
+}
+
+func TestBundleOpenFile(t *testing.T) {
+	zb := newFixtureZipBundle(t)
+	db := newFixtureDirBundle(t)
+
+	for _, tc := range []struct {
+		name         string
+		b            *Bundle
+		rel          string
+		wantSize     int64
+		wantContent  string
+		wantErr      error
+		wantAnyErr   bool
+		skipContents bool
+	}{
+		{name: "zip regular", b: zb, rel: "small.txt", wantSize: 10, wantContent: "0123456789"},
+		{name: "zip declared above int64", b: zb, rel: "declared-over-int64.txt", wantErr: ErrEntryTooLarge},
+		{name: "zip huge declared size is reported without reading", b: zb, rel: "declared-huge.txt", wantSize: 1 << 40, skipContents: true},
+		{name: "zip missing", b: zb, rel: "missing.txt", wantErr: os.ErrNotExist},
+		{name: "zip non-regular", b: zb, rel: "link", wantErr: os.ErrInvalid},
+		{name: "zip invalid path", b: zb, rel: "../small.txt", wantAnyErr: true},
+		{name: "dir regular", b: db, rel: "small.txt", wantSize: 10, wantContent: "0123456789"},
+		{name: "dir missing", b: db, rel: "missing.txt", wantErr: os.ErrNotExist},
+		{name: "dir non-regular", b: db, rel: "sub", wantErr: os.ErrInvalid},
+		{name: "dir invalid path", b: db, rel: "../small.txt", wantAnyErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rc, size, err := tc.b.OpenFile(tc.rel)
+			if tc.wantErr != nil || tc.wantAnyErr {
+				if err == nil {
+					_ = rc.Close()
+					t.Fatal("expected an error, got nil")
+				}
+				if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+					t.Fatalf("expected %v, got %v", tc.wantErr, err)
+				}
+				if rc != nil {
+					t.Fatal("expected nil reader on error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			defer func() { _ = rc.Close() }()
+			if size != tc.wantSize {
+				t.Fatalf("expected declared size %d, got %d", tc.wantSize, size)
+			}
+			if tc.skipContents {
+				return
+			}
+			got, err := io.ReadAll(rc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.wantContent {
+				t.Fatalf("expected %q, got %q", tc.wantContent, got)
+			}
+		})
+	}
+}
+
+func TestBundleReadFileDefaultLimit(t *testing.T) {
+	if DefaultMaxBundleFileBytes != 16<<20 {
+		t.Fatalf("DefaultMaxBundleFileBytes = %d, want 16 MiB", int64(DefaultMaxBundleFileBytes))
+	}
+	p := writeTestZip(t, func(zw *zip.Writer) {
+		addZipFile(t, zw, "at-limit.bin", make([]byte, DefaultMaxBundleFileBytes))
+		addZipFile(t, zw, "over-limit.bin", make([]byte, DefaultMaxBundleFileBytes+1))
+	})
+	b, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+
+	data, err := b.ReadFile("at-limit.bin")
+	if err != nil || int64(len(data)) != DefaultMaxBundleFileBytes {
+		t.Fatalf("ReadFile at the default limit: len=%d err=%v", len(data), err)
+	}
+	data, err = b.ReadFile("over-limit.bin")
+	if !errors.Is(err, ErrEntryTooLarge) || data != nil {
+		t.Fatalf("ReadFile above the default limit: len=%d err=%v, want ErrEntryTooLarge", len(data), err)
+	}
+}
 
 func repoRoot(t *testing.T) string {
 	t.Helper()

@@ -2,7 +2,6 @@
 package harnessread
 
 import (
-	"archive/zip"
 	"errors"
 	"io"
 	"os"
@@ -11,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"unicode"
+
+	"github.com/softwaresalt/GSD/internal/bundle"
 )
 
 // TrustRoot identifies the two static trust roots a request may name.
@@ -279,32 +280,30 @@ func resolveHomeZip(home string) string {
 }
 
 func (r *Reader) readHomeZip(components []string, displayPath string) ReadResult {
-	zr, err := zip.OpenReader(r.homeZip)
+	b, err := bundle.Open(r.homeZip)
 	if err != nil {
 		return failureResult(ErrIO, displayPath)
 	}
-	defer func() { _ = zr.Close() }()
-	want := strings.Join(components, "/")
-	var entry *zip.File
-	for _, f := range zr.File {
-		if strings.ReplaceAll(f.Name, "\\", "/") == want && !f.FileInfo().IsDir() {
-			entry = f
-			break
-		}
-	}
-	if entry == nil {
+	defer func() { _ = b.Close() }()
+	rc, declared, err := b.OpenFile(strings.Join(components, "/"))
+	switch {
+	case err == nil:
+	case errors.Is(err, os.ErrNotExist):
 		return failureResult(ErrPathNotFound, displayPath)
-	}
-	if !entry.Mode().IsRegular() {
+	case errors.Is(err, os.ErrInvalid):
 		return failureResult(ErrNotRegularFile, displayPath)
+	case errors.Is(err, bundle.ErrEntryTooLarge):
+		return failureResult(ErrFileSizeLimit, displayPath)
+	default:
+		return failureResult(ErrIO, displayPath)
 	}
+	defer func() { _ = rc.Close() }()
 	limits := r.limits
 	remaining := limits.MaxTotalBytes - r.bytesReserved
-	declared := entry.UncompressedSize64
-	if declared > uint64(limits.MaxFileBytes) {
+	if declared > int64(limits.MaxFileBytes) {
 		return failureResult(ErrFileSizeLimit, displayPath)
 	}
-	if declared > uint64(remaining) {
+	if declared > int64(remaining) {
 		return failureResult(ErrTotalSizeLimit, displayPath)
 	}
 	r.bytesReserved += int(declared)
@@ -312,11 +311,6 @@ func (r *Reader) readHomeZip(components []string, displayPath string) ReadResult
 	if remaining < bound {
 		bound = remaining
 	}
-	rc, err := entry.Open()
-	if err != nil {
-		return failureResult(ErrIO, displayPath)
-	}
-	defer func() { _ = rc.Close() }()
 	data, err := io.ReadAll(io.LimitReader(rc, int64(bound)+1))
 	if err != nil {
 		return failureResult(ErrIO, displayPath)
