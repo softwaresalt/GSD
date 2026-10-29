@@ -69,15 +69,25 @@ func customFieldHeld(v any) (bool, string) {
 }
 
 func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
-	entries, err := os.ReadDir(queueDir)
+	qInfo, err := os.Lstat(queueDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return map[string]*holdItem{}, nil
 		}
 		return nil, err
 	}
+	if qInfo.Mode()&os.ModeSymlink != 0 || !qInfo.IsDir() {
+		return nil, fmt.Errorf("queue directory %s is not a regular directory", queueDir)
+	}
+	entries, err := os.ReadDir(queueDir)
+	if err != nil {
+		return nil, err
+	}
 	items := map[string]*holdItem{}
 	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("queue entry %s is a symlink", e.Name())
+		}
 		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
 			continue
 		}
@@ -103,11 +113,14 @@ func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
 		}
 		m := frontmatterRegex.FindSubmatchIndex(raw)
 		if m == nil {
-			continue
+			return nil, fmt.Errorf("queue entry %s: missing YAML frontmatter", e.Name())
 		}
 		var fm map[string]any
-		if yaml.Unmarshal(raw[m[2]:m[3]], &fm) != nil || fm == nil || fm["id"] == nil {
-			continue
+		if err := yaml.Unmarshal(raw[m[2]:m[3]], &fm); err != nil || fm == nil {
+			return nil, fmt.Errorf("queue entry %s: malformed YAML frontmatter", e.Name())
+		}
+		if fm["id"] == nil || strings.TrimSpace(fmt.Sprint(fm["id"])) == "" {
+			return nil, fmt.Errorf("queue entry %s: missing id in frontmatter", e.Name())
 		}
 		it := &holdItem{id: strings.TrimSpace(fmt.Sprint(fm["id"])), kind: "task", status: "pending", body: string(raw[m[1]:])}
 		if s, ok := fm["artifact_type"].(string); ok && strings.TrimSpace(s) != "" {
@@ -227,8 +240,11 @@ func scanStashHolds(workspace, root string) (map[string][]string, error) {
 func EvaluateWorkspaceHolds(workspace string) (map[string][]HoldRecord, error) {
 	holds := map[string][]HoldRecord{}
 	root, rerr := backlogroot.Resolve(workspace, nil)
-	if rerr != nil || root == "" {
-		return holds, nil
+	if rerr != nil {
+		return nil, fmt.Errorf("hold scan: %w", rerr)
+	}
+	if root == "" {
+		return nil, errors.New("hold scan: backlog storage root not found")
 	}
 	items, err := loadHoldItems(filepath.Join(root, "queue"))
 	if err != nil {
@@ -377,17 +393,32 @@ func EvaluateWorkspaceHolds(workspace string) (map[string][]HoldRecord, error) {
 	return holds, nil
 }
 
-// LoadShipmentCoverage maps every queued manifest member to its covering shipments.
+// LoadShipmentCoverage maps every queued manifest member to its covering
+// shipments. It returns an empty map when the coverage cannot be established;
+// callers that must fail closed use LoadShipmentCoverageChecked.
 func LoadShipmentCoverage(workspace string) map[string][]string {
-	cov := map[string][]string{}
+	cov, err := LoadShipmentCoverageChecked(workspace)
+	if err != nil {
+		return map[string][]string{}
+	}
+	return cov
+}
+
+// LoadShipmentCoverageChecked maps every queued manifest member to its covering
+// shipments, failing closed when the backlog root or a queue item is unusable.
+func LoadShipmentCoverageChecked(workspace string) (map[string][]string, error) {
 	root, err := backlogroot.Resolve(workspace, nil)
-	if err != nil || root == "" {
-		return cov
+	if err != nil {
+		return nil, fmt.Errorf("shipment coverage: %w", err)
+	}
+	if root == "" {
+		return nil, errors.New("shipment coverage: backlog storage root not found")
 	}
 	items, err := loadHoldItems(filepath.Join(root, "queue"))
 	if err != nil {
-		return cov
+		return nil, fmt.Errorf("shipment coverage: %w", err)
 	}
+	cov := map[string][]string{}
 	for id, it := range items {
 		for _, m := range it.members {
 			cov[m] = append(cov[m], id)
@@ -396,7 +427,7 @@ func LoadShipmentCoverage(workspace string) map[string][]string {
 	for m := range cov {
 		sort.Strings(cov[m])
 	}
-	return cov
+	return cov, nil
 }
 
 // SelectNextEligibleTasksWithHolds removes held tasks from the eligible set. A
