@@ -1,8 +1,11 @@
 package verifyworkspace
 
 import (
+	"archive/zip"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -472,6 +475,147 @@ func TestStandardPresetNoCapabilityPacksCoreProtocolsActive(t *testing.T) {
 		}
 	}
 }
+func writeContainmentWorkspace(t *testing.T, artPath, tmpl string) string {
+	t.Helper()
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := "artifacts:\n  - path: " + strconv.Quote(artPath) + "\n    template: " + strconv.Quote(tmpl) + "\n"
+	if err := os.WriteFile(filepath.Join(ws, ".gsd", "harness-manifest.yaml"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return ws
+}
+
+func blockerKinds(report map[string]any) map[string]bool {
+	kinds := map[string]bool{}
+	bl, _ := report["blockers"].([]map[string]any)
+	for _, b := range bl {
+		kinds[fmt.Sprint(b["kind"])] = true
+	}
+	return kinds
+}
+
+func renderedCount(report map[string]any) int {
+	r, _ := report["rendered"].([]map[string]any)
+	return len(r)
+}
+
+func TestVerifyWorkspaceRejectsUnsafeTemplatePaths(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "templates"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "outside.tmpl"), []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	abs := filepath.Join(home, "outside.tmpl")
+	for _, tmpl := range []string{"../outside.tmpl", "templates/../outside.tmpl", "sub/../../outside.tmpl", "a/../ok.tmpl", abs} {
+		ws := writeContainmentWorkspace(t, "out.md", tmpl)
+		report, err := VerifyWorkspaceMap(ws, home, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !blockerKinds(report)["unsafe-template-path"] {
+			t.Errorf("template %q: expected unsafe-template-path blocker, got %v", tmpl, report["blockers"])
+		}
+		if renderedCount(report) != 0 {
+			t.Errorf("template %q: must not render", tmpl)
+		}
+	}
+}
+
+func TestVerifyWorkspaceRejectsUnsafeArtifactPaths(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "templates"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "templates", "ok.md.tmpl"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, art := range []string{"../evil.md", "a/../evil.md", filepath.Join(t.TempDir(), "abs.md")} {
+		ws := writeContainmentWorkspace(t, art, "ok.md.tmpl")
+		staging := t.TempDir()
+		report, err := VerifyWorkspaceMap(ws, home, staging)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !blockerKinds(report)["unsafe-artifact-path"] {
+			t.Errorf("artifact %q: expected unsafe-artifact-path blocker, got %v", art, report["blockers"])
+		}
+		if renderedCount(report) != 0 {
+			t.Errorf("artifact %q: must not render", art)
+		}
+	}
+}
+
+func TestVerifyWorkspaceDirectoryTemplateSymlinkEscape(t *testing.T) {
+	home := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.md.tmpl"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "templates"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(home, "templates", "link")); err != nil {
+		t.Skipf("symlink creation not permitted: %v", err)
+	}
+	ws := writeContainmentWorkspace(t, "out.md", "link/secret.md.tmpl")
+	report, err := VerifyWorkspaceMap(ws, home, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !blockerKinds(report)["unsafe-template-path"] {
+		t.Fatalf("expected unsafe-template-path blocker, got %v", report["blockers"])
+	}
+	if renderedCount(report) != 0 {
+		t.Fatal("escaping symlinked template must not render")
+	}
+}
+
+func TestVerifyWorkspaceZipGsdHome(t *testing.T) {
+	zipPath := filepath.Join(t.TempDir(), "gsd-assets.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("templates/ok.md.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("hello\n"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ws := writeContainmentWorkspace(t, "out.md", "ok.md.tmpl")
+	report, err := VerifyWorkspaceMap(ws, zipPath, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds := blockerKinds(report); kinds["unsafe-template-path"] || kinds["missing-template-source"] {
+		t.Fatalf("zip-backed template must resolve cleanly, got %v", report["blockers"])
+	}
+	if renderedCount(report) != 1 {
+		t.Fatalf("expected 1 rendered artifact, got %v", report["rendered"])
+	}
+
+	ws = writeContainmentWorkspace(t, "out.md", "../outside.tmpl")
+	report, err = VerifyWorkspaceMap(ws, zipPath, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !blockerKinds(report)["unsafe-template-path"] {
+		t.Fatalf("expected unsafe-template-path for zip traversal, got %v", report["blockers"])
+	}
+}
+
 func manifestMap(t *testing.T, home string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(home, ".gsd", "harness-manifest.yaml"))

@@ -16,7 +16,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/harnessread"
+	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
 )
 
@@ -688,6 +690,9 @@ type ledgerEntry struct {
 	Data      []byte
 	Error     harnessread.ReadErrorCode
 	SurfaceID *string
+	// Home is the resolved gsd home (directory or archive path) a TrustRootGSDHome
+	// read was served from, so the recheck can detect directory-vs-archive switches.
+	Home string
 }
 
 func ledgeredRead(reader *harnessread.Reader, ledger *[]ledgerEntry, root harnessread.TrustRoot, path string, stage ReadStage, surfaceID *string) harnessread.ReadResult {
@@ -1134,6 +1139,45 @@ func boundedRender(text string, variables map[string]string) (string, bool) {
 	return rendered, true
 }
 
+// resolveTemplateHome applies installation precedence for GSD_HOME: a directory
+// carrying templates/ and schemas/ wins over an archive inside it.
+func resolveTemplateHome() string {
+	if env := os.Getenv("GSD_HOME"); env != "" {
+		if b, err := bundle.Open(env); err == nil {
+			sp := b.SourcePath()
+			_ = b.Close()
+			return sp
+		}
+		return env
+	}
+	return version.Home()
+}
+
+// readSurfaceTemplate reads a surface template from the workspace and, only when it is
+// absent there (installed-only workspace), from the gsd home, recording one ledger entry.
+func readSurfaceTemplate(reader *harnessread.Reader, ledger *[]ledgerEntry, template string, sid *string) harnessread.ReadResult {
+	rel := fmt.Sprintf("%s/%s", templatesDir, template)
+	res := reader.ReadBytes(harnessread.TrustRootWorkspace, rel)
+	root := harnessread.TrustRootWorkspace
+	usedHome := ""
+	if res.Error == harnessread.ErrPathNotFound {
+		if home := resolveTemplateHome(); home != "" {
+			if ledger != nil {
+				// Record the workspace absence so a template appearing before recheck is detected.
+				*ledger = append(*ledger, ledgerEntry{Stage: StageTemplate, Root: root, Path: rel, Data: res.Data, Error: res.Error, SurfaceID: sid})
+			}
+			reader.SetGSDHome(home)
+			res = reader.ReadBytes(harnessread.TrustRootGSDHome, rel)
+			root = harnessread.TrustRootGSDHome
+			usedHome = home
+		}
+	}
+	if ledger != nil {
+		*ledger = append(*ledger, ledgerEntry{Stage: StageTemplate, Root: root, Path: rel, Data: res.Data, Error: res.Error, SurfaceID: sid, Home: usedHome})
+	}
+	return res
+}
+
 func classifySingleSurface(reader *harnessread.Reader, spec SurfaceSpec, artifacts []map[string]any, variables map[string]string, ledger *[]ledgerEntry) (SurfaceRow, *readLimitHit) {
 	var matches []map[string]any
 	for _, entry := range artifacts {
@@ -1157,7 +1201,7 @@ func classifySingleSurface(reader *harnessread.Reader, spec SurfaceSpec, artifac
 	}
 
 	sid := spec.SurfaceID
-	source := ledgeredRead(reader, ledger, harnessread.TrustRootWorkspace, fmt.Sprintf("%s/%s", templatesDir, spec.Template), StageTemplate, &sid)
+	source := readSurfaceTemplate(reader, ledger, spec.Template, &sid)
 	if readLimitCodes[source.Error] {
 		return SurfaceRow{}, &readLimitHit{Code: source.Error, Stage: StageTemplate}
 	}
@@ -1263,6 +1307,17 @@ func runRecheck(reader *harnessread.Reader, ledger []ledgerEntry) recheckPhase {
 
 	for idx, first := range ledger {
 		rm := recheckMap[first.Stage]
+		homeSwitched := false
+		if first.Root == harnessread.TrustRootGSDHome && first.Home != "" {
+			// Re-resolve installation precedence: a directory (templates/ + schemas/)
+			// appearing beside an archive switches the home away from the one read.
+			if nowHome := resolveTemplateHome(); nowHome != first.Home {
+				homeSwitched = true
+				if nowHome != "" {
+					reader.SetGSDHome(nowHome)
+				}
+			}
+		}
 		res := reader.ReadBytes(first.Root, first.Path)
 		entries = append(entries, recheckEntry{
 			Index: idx,
@@ -1280,7 +1335,7 @@ func runRecheck(reader *harnessread.Reader, ledger []ledgerEntry) recheckPhase {
 			}
 		}
 		if res.Error == "" || res.Error == harnessread.ErrPathNotFound {
-			if changed == nil && (res.Error != first.Error || string(res.Data) != string(first.Data)) {
+			if changed == nil && (homeSwitched || res.Error != first.Error || string(res.Data) != string(first.Data)) {
 				st := rm.stage
 				changed = &st
 			}

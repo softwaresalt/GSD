@@ -437,7 +437,7 @@ func discoverLinkedDeliberations(shipmentFM map[string]any, memberFMs map[string
 			record(strings.TrimSpace(pid), ownerID)
 		}
 		if cf, ok := fm["custom_fields"].(map[string]any); ok {
-			for _, key := range []string{"deliberation_id", "source_deliberation", "deliberations", "linked_deliberations"} {
+			for _, key := range []string{"deliberation_id", "source_deliberation", "source_deliberation_id", "deliberations", "linked_deliberations"} {
 				val := cf[key]
 				if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
 					record(strings.TrimSpace(s), ownerID)

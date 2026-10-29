@@ -855,13 +855,55 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	br := gates.EvaluateBranchTopology(workspace, shipment, phase, currentGitBranch(workspace))
 	status, exitCode, message := "pass", 0, "pipeline topology check passed"
 	var forceAuditLog any
+	checks := []any{}
+	type blockingCheck struct{ name, token, message string }
+	var blocking []blockingCheck
 	if br.Status == "block" {
-		message = br.Message
-		if force {
+		blocking = append(blocking, blockingCheck{"branch_ownership", br.Token, br.Message})
+	}
+	// Holds are evaluated independently of the branch verdict: a forced branch
+	// block must never skip hold detection.
+	holdUnavailable := false
+	if phase == "pre_claim" {
+		holds, herr := gates.EvaluateWorkspaceHolds(workspace)
+		switch {
+		case herr != nil:
+			holdUnavailable = true
+			blocking = append(blocking, blockingCheck{"hold_eligibility", gates.TokenStashHoldScanUnavailable, herr.Error()})
+		case len(holds[shipment]) > 0:
+			var srcs []string
+			for _, r := range holds[shipment] {
+				srcs = append(srcs, r.Source)
+			}
+			blocking = append(blocking, blockingCheck{"hold_eligibility", gates.TokenShipmentOnHold, "shipment " + shipment + " is on hold: " + strings.Join(srcs, ", ")})
+		default:
+			checks = append(checks, map[string]any{"name": "hold_eligibility", "status": "pass"})
+		}
+		if n := len(blocking); n > 0 && blocking[n-1].name == "hold_eligibility" {
+			checks = append(checks, map[string]any{"name": "hold_eligibility", "status": "blocked", "token": blocking[n-1].token, "message": blocking[n-1].message})
+		}
+	}
+	primary := blockingCheck{}
+	if len(blocking) > 0 {
+		primary = blocking[0]
+		for _, b := range blocking {
+			if b.token == gates.TokenStashHoldScanUnavailable {
+				primary = b
+			}
+		}
+		message = primary.message
+		if force && !holdUnavailable {
 			// An override of a real BLOCK must leave durable evidence; fail closed otherwise.
+			var tokens []string
+			var overridden []map[string]string
+			for _, b := range blocking {
+				tokens = append(tokens, b.token)
+				overridden = append(overridden, map[string]string{"check": b.name, "token": b.token, "message": b.message})
+			}
 			path, err := gates.AppendForceAudit(workspace, map[string]any{
 				"gate": "pipeline-topology", "phase": phase, "mode": mode, "shipment": shipment,
-				"overridden_token": br.Token, "message": br.Message,
+				"overridden_token": tokens[0], "overridden_tokens": tokens, "overridden_checks": overridden,
+				"message":           blocking[0].message,
 				"resolution_source": br.ResolutionSource, "selected_branch": br.SelectedBranch,
 			})
 			if err != nil {
@@ -871,6 +913,9 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 				forceAuditLog = path
 			}
 		} else {
+			if force {
+				writeln(stderr, "--force cannot override "+gates.TokenStashHoldScanUnavailable+"; the BLOCK stands")
+			}
 			status, exitCode = "block", 1
 		}
 	}
@@ -882,7 +927,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		"target_shipment_id": shipVal,
 		"forced":             force,
 		"message":            message,
-		"checks":             []any{},
+		"checks":             checks,
 		"telemetry_log":      nil,
 		"resolution_source":  br.ResolutionSource,
 		"selected_branch":    br.SelectedBranch,
@@ -891,7 +936,9 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	if forceAuditLog != nil {
 		payload["force_audit_log"] = forceAuditLog
 	}
-	if br.Token != "" {
+	if primary.token != "" {
+		payload["token"] = primary.token
+	} else if br.Token != "" {
 		payload["token"] = br.Token
 	}
 	if emitJSON {
@@ -941,6 +988,9 @@ func currentGitBranch(workspace string) string {
 func init() {
 	// git/ensure-branch is CLI-only (MCP:false): .mcp.json tools stays unchanged.
 	if err := ops.DefaultRegistry().Register(gitops.Spec()); err != nil {
+		panic(err)
+	}
+	if err := ops.RegisterReviewOperations(ops.DefaultRegistry()); err != nil {
 		panic(err)
 	}
 	// checkpoint/create (CLI-only) and checkpoint/scan (MCP-projected) register
@@ -998,14 +1048,43 @@ func runGateDAGReadiness(args []string, stdout, stderr io.Writer) int {
 	}
 	nodes, _ := gates.LoadDAGFromDirectory(dirs[0])
 	dagRes := gates.ValidateDAGReadiness(nodes, nil, false)
-	elRes := gates.SelectNextEligibleTasks(nodes, nil)
+	holds, herr := gates.EvaluateWorkspaceHolds(workspace)
+	if herr != nil {
+		payload := map[string]any{
+			"status": "degraded", "ready_set": []string{}, "critical_path": []string{},
+			"downstream_dependents": map[string]any{}, "cycle_detected": len(dagRes.Cycles) > 0, "cycle_nodes": []string{},
+			"authorizes_claim":                false,
+			"advisory_contract":               "advisory only; non-authorizing; pre_claim remains the sole claim authority",
+			"degraded_reason":                 herr.Error(),
+			"next_eligible":                   nil,
+			"next_eligible_reason":            "degraded",
+			"next_eligible_authorizes_claim":  false,
+			"next_eligible_advisory_contract": "advisory cursor only; non-authorizing; claim authorization remains with pre_claim",
+			"next_eligible_detail":            map[string]any{"candidate_ids": []string{}, "offending_ids": []string{}},
+			"held_items":                      map[string]any{},
+		}
+		if emitJSON {
+			b, _ := json.MarshalIndent(payload, "", "  ")
+			writeln(stdout, string(b))
+		} else {
+			writef(stdout, "DAG readiness — DEGRADED (%v)\n", herr)
+		}
+		return 0
+	}
+	elRes, heldItems := gates.SelectNextEligibleTasksWithHolds(nodes, nil, holds, gates.LoadShipmentCoverage(workspace))
+	if elRes.EligibleTasks == nil {
+		elRes.EligibleTasks = []string{}
+	}
 	var nextEl any
 	nextReason := "none_ready"
 	if len(elRes.EligibleTasks) > 0 {
 		nextEl = elRes.EligibleTasks[0]
 		nextReason = "selected"
+	} else if len(heldItems) > 0 {
+		nextReason = "held"
 	}
 	payload := map[string]any{
+		"held_items":                      heldItems,
 		"status":                          "ok",
 		"ready_set":                       elRes.EligibleTasks,
 		"critical_path":                   []string{},

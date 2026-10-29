@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -24,10 +26,19 @@ import (
 	"github.com/softwaresalt/GSD/internal/frontmatter"
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/modelrouting"
+	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/schemacontracts"
 	"github.com/softwaresalt/GSD/internal/startupscript"
 	"gopkg.in/yaml.v3"
 )
+
+// init registers the MCP-projected review operations so the production
+// registry matches the .mcp.json allowlist wherever this package is linked.
+func init() {
+	if err := ops.RegisterReviewOperations(ops.DefaultRegistry()); err != nil {
+		panic(err)
+	}
+}
 
 // VerifySummary holds summary check counts for VerifyReport.
 type VerifySummary struct {
@@ -999,6 +1010,55 @@ func renderTemplate(source string, variables map[string]string) string {
 	return rendered
 }
 
+// resolveContainedRel lexically validates a slash- or OS-separated relative path
+// and proves it resolves inside root.
+func resolveContainedRel(root, rel string) (string, error) {
+	if strings.TrimSpace(rel) == "" || rel == "<nil>" {
+		return "", errors.New("empty path")
+	}
+	native := filepath.FromSlash(rel)
+	if filepath.IsAbs(native) || filepath.VolumeName(native) != "" || !filepath.IsLocal(native) || hasDotDotComponent(native) {
+		return "", fmt.Errorf("path %q is not a local relative path", rel)
+	}
+	return ops.ResolveContainedPath(root, native)
+}
+
+// hasDotDotComponent rejects ".." segments that IsLocal tolerates when they stay inside the root.
+func hasDotDotComponent(native string) bool {
+	for _, part := range strings.FieldsFunc(native, func(r rune) bool { return r == '/' || r == filepath.Separator }) {
+		if part == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func validateTemplateRel(tmplRel string) error {
+	if strings.TrimSpace(tmplRel) == "" {
+		return errors.New("empty template path")
+	}
+	if strings.Contains(tmplRel, "\\") {
+		return fmt.Errorf("template path %q contains a backslash", tmplRel)
+	}
+	native := filepath.FromSlash(tmplRel)
+	if filepath.IsAbs(native) || filepath.VolumeName(native) != "" || strings.HasPrefix(tmplRel, "/") || !filepath.IsLocal(native) || hasDotDotComponent(native) {
+		return fmt.Errorf("template path %q is not a local relative path", tmplRel)
+	}
+	if !fs.ValidPath(path.Join("templates", filepath.ToSlash(tmplRel))) {
+		return fmt.Errorf("template path %q is not a valid archive path", tmplRel)
+	}
+	return nil
+}
+
+func unsafeTemplateBlocker(srcPath, artifact string, err error) map[string]any {
+	return map[string]any{
+		"kind":     "unsafe-template-path",
+		"path":     srcPath,
+		"artifact": artifact,
+		"message":  "Manifest template path is unsafe or escapes gsd_home: " + err.Error(),
+	}
+}
+
 func resolveSourceTemplate(gsdHome, workspacePath string, artifact map[string]any, homeBundle *bundle.Bundle) (string, string, string) {
 	tmpl := strings.TrimSpace(fmt.Sprintf("%v", artifact["template"]))
 	if artifact["template"] == nil || tmpl == "" {
@@ -1685,6 +1745,14 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 				continue
 			}
 			relPath := fmt.Sprintf("%v", art["path"])
+			if _, perr := resolveContainedRel(wsAbs, relPath); perr != nil {
+				blockers = append(blockers, map[string]any{
+					"kind":     "unsafe-artifact-path",
+					"artifact": relPath,
+					"message":  "Manifest artifact path is not contained within the workspace: " + perr.Error(),
+				})
+				continue
+			}
 			wsFile := filepath.Join(wsAbs, filepath.FromSlash(relPath))
 			expChecksum := strings.TrimSpace(fmt.Sprintf("%v", art["checksum"]))
 			if art["checksum"] == nil {
@@ -1778,12 +1846,29 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 			}
 			var srcBytes []byte
 			var srcReadErr error
+			archiveOnly := homeBundle != nil && homeBundle.IsZip()
 			if mode == "workspace" {
-				srcBytes, srcReadErr = os.ReadFile(srcPath)
-			} else if homeBundle != nil && bundleRel != "" {
-				srcBytes, srcReadErr = homeBundle.ReadFile(bundleRel)
+				if _, perr := resolveContainedRel(wsAbs, relPath); perr != nil {
+					srcReadErr = perr
+				} else {
+					srcBytes, srcReadErr = os.ReadFile(srcPath)
+				}
 			} else {
-				srcBytes, srcReadErr = os.ReadFile(srcPath)
+				tmplRel := strings.TrimPrefix(bundleRel, "templates/")
+				if perr := validateTemplateRel(tmplRel); perr != nil {
+					blockers = append(blockers, unsafeTemplateBlocker(srcPath, relPath, perr))
+					continue
+				}
+				if archiveOnly {
+					srcBytes, srcReadErr = homeBundle.ReadFile(path.Join("templates", filepath.ToSlash(tmplRel)))
+				} else {
+					contained, perr := ops.ResolveContainedPath(homeAbs, filepath.Join("templates", filepath.FromSlash(tmplRel)))
+					if perr != nil {
+						blockers = append(blockers, unsafeTemplateBlocker(srcPath, relPath, perr))
+						continue
+					}
+					srcBytes, srcReadErr = os.ReadFile(contained)
+				}
 			}
 			if srcReadErr != nil {
 				if mode == "workspace" {
@@ -1804,6 +1889,14 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 			}
 
 			stagePath := filepath.Join(stagingRoot, filepath.FromSlash(relPath))
+			if _, perr := ops.ResolveContainedPath(stagingRoot, filepath.FromSlash(relPath)); perr != nil {
+				blockers = append(blockers, map[string]any{
+					"kind":     "unsafe-artifact-path",
+					"artifact": relPath,
+					"message":  "Rendered staging path is not contained within the staging root: " + perr.Error(),
+				})
+				continue
+			}
 			_ = os.MkdirAll(filepath.Dir(stagePath), 0o755)
 			srcContent := string(srcBytes)
 			var renderMode string

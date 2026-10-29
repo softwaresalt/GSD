@@ -1,11 +1,14 @@
 package harnesssurfaces
 
 import (
+	"archive/zip"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/softwaresalt/GSD/internal/harnessread"
 )
 
 func TestReasonRegistryAndTaskIDSortKey(t *testing.T) {
@@ -21,6 +24,134 @@ func TestReasonRegistryAndTaskIDSortKey(t *testing.T) {
 	}
 	if compareTaskIDs("99.001-T", "100.001-T") >= 0 {
 		t.Fatal("expected 99.001-T to sort before 100.001-T")
+	}
+}
+
+func setupInstalledOnlyWorkspace(t *testing.T) string {
+	t.Helper()
+	tmp := t.TempDir()
+	queueDir := filepath.Join(tmp, ".backlogit", "queue")
+	if err := os.MkdirAll(queueDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shipMD := "---\nid: 100-S\nartifact_type: shipment\ncustom_fields:\n  items:\n    - 100.001-T\n---\n"
+	taskMD := "---\nid: 100.001-T\nartifact_type: task\nlabels:\n  - harness-surface:harness-architect\n---\n"
+	rendered := "# Harness Architect for Demo\n"
+	sum := sha256.Sum256([]byte(rendered))
+	manifest := "artifacts:\n  - path: .github/skills/harness-architect/SKILL.md\n    template: skills/harness-architect/SKILL.md.tmpl\n    checksum: " + hex.EncodeToString(sum[:]) + "\nvariables_used:\n  PROJECT_NAME: Demo\n"
+	files := map[string]string{
+		filepath.Join(".backlogit", "queue", "100-S.md"):                    shipMD,
+		filepath.Join(".backlogit", "queue", "100.001-T.md"):                taskMD,
+		filepath.Join(".github", "skills", "harness-architect", "SKILL.md"): rendered,
+		filepath.Join(".gsd", "harness-manifest.yaml"):                      manifest,
+	}
+	for rel, body := range files {
+		p := filepath.Join(tmp, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return tmp
+}
+
+const homeTemplate = "# Harness Architect for {{PROJECT_NAME}}\n"
+
+func assertInstalledResolved(t *testing.T, ws string) {
+	t.Helper()
+	res, err := ResolveShipment(ws, "100-S", nil)
+	if err != nil {
+		t.Fatalf("ResolveShipment failed: %v", err)
+	}
+	if res.State != StateHarnessReady || res.ReasonCode != "ALL_SURFACES_PRESENT" {
+		t.Fatalf("expected ALL_SURFACES_PRESENT, got %+v", res)
+	}
+}
+
+func TestResolveShipmentInstalledWorkspaceFallsBackToGSDHomeDir(t *testing.T) {
+	ws := setupInstalledOnlyWorkspace(t)
+	home := t.TempDir()
+	p := filepath.Join(home, "templates", "skills", "harness-architect", "SKILL.md.tmpl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(homeTemplate), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "schemas"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_HOME", home)
+	assertInstalledResolved(t, ws)
+}
+
+func TestResolveShipmentInstalledWorkspaceFallsBackToGSDHomeZip(t *testing.T) {
+	ws := setupInstalledOnlyWorkspace(t)
+	zipPath := filepath.Join(t.TempDir(), "gsd-assets.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("templates/skills/harness-architect/SKILL.md.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte(homeTemplate))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_HOME", zipPath)
+	assertInstalledResolved(t, ws)
+}
+
+func TestResolveShipmentGSDHomeDirPrefersTemplatesOverStaleZip(t *testing.T) {
+	ws := setupInstalledOnlyWorkspace(t)
+	home := t.TempDir()
+	p := filepath.Join(home, "templates", "skills", "harness-architect", "SKILL.md.tmpl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(homeTemplate), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "schemas"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(home, "gsd-assets.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("templates/skills/harness-architect/SKILL.md.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("# STALE {{PROJECT_NAME}}\n"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_HOME", home)
+	assertInstalledResolved(t, ws)
+}
+
+func TestResolveShipmentInstalledWorkspaceTemplateMissingEverywhere(t *testing.T) {
+	ws := setupInstalledOnlyWorkspace(t)
+	t.Setenv("GSD_HOME", t.TempDir())
+	res, err := ResolveShipment(ws, "100-S", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ReasonCode != "TEMPLATE_NOT_FOUND" {
+		t.Fatalf("expected TEMPLATE_NOT_FOUND, got %+v", res)
 	}
 }
 
@@ -68,4 +199,96 @@ func TestResolveShipmentStates(t *testing.T) {
 	if resReady.State != StateHarnessReady || resReady.ReasonCode != "ALL_SURFACES_PRESENT" || len(resReady.Surfaces) != 1 {
 		t.Fatalf("expected ALL_SURFACES_PRESENT, got %+v", resReady)
 	}
+}
+
+func TestReadSurfaceTemplateLedgersMissingWorkspaceCandidateForRecheck(t *testing.T) {
+	ws := setupInstalledOnlyWorkspace(t)
+	home := t.TempDir()
+	t.Setenv("GSD_HOME", home)
+	reader, err := harnessread.OpenReader(ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ledger []ledgerEntry
+	sid := "harness-architect"
+	readSurfaceTemplate(reader, &ledger, "skills/harness-architect/SKILL.md.tmpl", &sid)
+	if len(ledger) != 2 || ledger[0].Root != harnessread.TrustRootWorkspace || ledger[0].Error != harnessread.ErrPathNotFound || ledger[1].Root != harnessread.TrustRootGSDHome {
+		t.Fatalf("missing workspace candidate must precede the home entry: %+v", ledger)
+	}
+	p := filepath.Join(ws, "templates", "skills", "harness-architect", "SKILL.md.tmpl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(homeTemplate), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rc := runRecheck(reader, ledger); rc.ChangedStage == nil {
+		t.Fatal("a workspace template appearing before recheck must be detected as a change")
+	}
+}
+
+func TestRecheckDetectsHomeArchiveToDirectoryPrecedenceSwitch(t *testing.T) {
+	ws := setupInstalledOnlyWorkspace(t)
+	home := t.TempDir()
+	zf, err := os.Create(filepath.Join(home, "gsd-assets.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	w, err := zw.Create("templates/skills/harness-architect/SKILL.md.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(homeTemplate)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zf.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_HOME", home)
+	reader, err := harnessread.OpenReader(ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ledger []ledgerEntry
+	sid := "harness-architect"
+	readSurfaceTemplate(reader, &ledger, "skills/harness-architect/SKILL.md.tmpl", &sid)
+	if len(ledger) != 2 || ledger[1].Root != harnessread.TrustRootGSDHome || ledger[1].Error != "" {
+		t.Fatalf("expected a successful archive-backed home read: %+v", ledger)
+	}
+	// templates/ and schemas/ appear in the formerly archive-only home: precedence
+	// switches to the directory, whose template content is identical.
+	for _, rel := range []string{
+		filepath.Join("templates", "skills", "harness-architect", "SKILL.md.tmpl"),
+		filepath.Join("schemas", "x.json"),
+	} {
+		p := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(homeTemplate), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rc := runRecheck(reader, ledger); rc.ChangedStage == nil {
+		t.Fatal("a directory-vs-archive home precedence switch must be detected as a change")
+	}
+}
+
+func TestResolveShipmentRelativeGSDHomeDotIsBound(t *testing.T) {
+	ws := setupInstalledOnlyWorkspace(t)
+	home := t.TempDir()
+	p := filepath.Join(home, "templates", "skills", "harness-architect", "SKILL.md.tmpl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(homeTemplate), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(home)
+	t.Setenv("GSD_HOME", ".")
+	assertInstalledResolved(t, ws)
 }

@@ -2,6 +2,7 @@
 package harnessread
 
 import (
+	"archive/zip"
 	"errors"
 	"io"
 	"os"
@@ -18,6 +19,7 @@ type TrustRoot string
 const (
 	TrustRootWorkspace TrustRoot = "workspace"
 	TrustRootGSD       TrustRoot = "gsd"
+	TrustRootGSDHome   TrustRoot = "gsd_home"
 )
 
 // ReadErrorCode is the closed set of read failure codes.
@@ -208,6 +210,7 @@ var ReadChunkFunc = func(f *os.File, n int) ([]byte, error) {
 type Reader struct {
 	limits        ReadLimits
 	roots         map[TrustRoot]string
+	homeZip       string
 	filesClaimed  int
 	bytesReserved int
 }
@@ -251,6 +254,85 @@ func slicesEqual(a, b []string) bool {
 	return true
 }
 
+// SetGSDHome binds the TrustRootGSDHome root to a gsd home directory or gsd-assets.zip path.
+func (r *Reader) SetGSDHome(home string) {
+	if home == "" {
+		return
+	}
+	if zp := resolveHomeZip(home); zp != "" {
+		r.homeZip = zp
+		return
+	}
+	resolved, err := resolveRealPath(home)
+	if err != nil {
+		resolved = filepath.Clean(home)
+	}
+	r.homeZip = ""
+	r.roots[TrustRootGSDHome] = resolved
+}
+
+func resolveHomeZip(home string) string {
+	if info, err := os.Stat(home); err == nil && info.Mode().IsRegular() && strings.HasSuffix(strings.ToLower(home), ".zip") {
+		return home
+	}
+	return ""
+}
+
+func (r *Reader) readHomeZip(components []string, displayPath string) ReadResult {
+	zr, err := zip.OpenReader(r.homeZip)
+	if err != nil {
+		return failureResult(ErrIO, displayPath)
+	}
+	defer func() { _ = zr.Close() }()
+	want := strings.Join(components, "/")
+	var entry *zip.File
+	for _, f := range zr.File {
+		if strings.ReplaceAll(f.Name, "\\", "/") == want && !f.FileInfo().IsDir() {
+			entry = f
+			break
+		}
+	}
+	if entry == nil {
+		return failureResult(ErrPathNotFound, displayPath)
+	}
+	if !entry.Mode().IsRegular() {
+		return failureResult(ErrNotRegularFile, displayPath)
+	}
+	limits := r.limits
+	remaining := limits.MaxTotalBytes - r.bytesReserved
+	declared := entry.UncompressedSize64
+	if declared > uint64(limits.MaxFileBytes) {
+		return failureResult(ErrFileSizeLimit, displayPath)
+	}
+	if declared > uint64(remaining) {
+		return failureResult(ErrTotalSizeLimit, displayPath)
+	}
+	r.bytesReserved += int(declared)
+	bound := limits.MaxFileBytes
+	if remaining < bound {
+		bound = remaining
+	}
+	rc, err := entry.Open()
+	if err != nil {
+		return failureResult(ErrIO, displayPath)
+	}
+	defer func() { _ = rc.Close() }()
+	data, err := io.ReadAll(io.LimitReader(rc, int64(bound)+1))
+	if err != nil {
+		return failureResult(ErrIO, displayPath)
+	}
+	if extra := len(data) - int(declared); extra > 0 {
+		r.bytesReserved += extra
+	}
+	if len(data) > limits.MaxFileBytes {
+		return failureResult(ErrFileSizeLimit, displayPath)
+	}
+	if len(data) > remaining {
+		return failureResult(ErrTotalSizeLimit, displayPath)
+	}
+	return ReadResult{Data: data, Path: displayPath}
+}
+
 // Usage returns a monotonic snapshot of file claims and byte reservations.
 func (r *Reader) Usage() ReadUsage {
 	return ReadUsage{
@@ -261,7 +343,7 @@ func (r *Reader) Usage() ReadUsage {
 
 // ReadBytes reads one file under root.
 func (r *Reader) ReadBytes(root TrustRoot, relativePath string) ReadResult {
-	if root != TrustRootWorkspace && root != TrustRootGSD {
+	if root != TrustRootWorkspace && root != TrustRootGSD && root != TrustRootGSDHome {
 		return failureResult(ErrLexicalInvalid, redactedPath)
 	}
 	components := lexicalComponents(relativePath)
@@ -273,6 +355,9 @@ func (r *Reader) ReadBytes(root TrustRoot, relativePath string) ReadResult {
 		return failureResult(ErrFileCountLimit, displayPath)
 	}
 	r.filesClaimed++
+	if root == TrustRootGSDHome && r.homeZip != "" {
+		return r.readHomeZip(components, displayPath)
+	}
 	rootPath, ok := r.roots[root]
 	if !ok || rootPath == "" {
 		return failureResult(ErrOutsideTrustRoot, displayPath)
