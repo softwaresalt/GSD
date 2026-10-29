@@ -1017,10 +1017,20 @@ func resolveContainedRel(root, rel string) (string, error) {
 		return "", errors.New("empty path")
 	}
 	native := filepath.FromSlash(rel)
-	if filepath.IsAbs(native) || filepath.VolumeName(native) != "" || !filepath.IsLocal(native) {
+	if filepath.IsAbs(native) || filepath.VolumeName(native) != "" || !filepath.IsLocal(native) || hasDotDotComponent(native) {
 		return "", fmt.Errorf("path %q is not a local relative path", rel)
 	}
 	return ops.ResolveContainedPath(root, native)
+}
+
+// hasDotDotComponent rejects ".." segments that IsLocal tolerates when they stay inside the root.
+func hasDotDotComponent(native string) bool {
+	for _, part := range strings.FieldsFunc(native, func(r rune) bool { return r == '/' || r == filepath.Separator }) {
+		if part == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 func validateTemplateRel(tmplRel string) error {
@@ -1031,7 +1041,7 @@ func validateTemplateRel(tmplRel string) error {
 		return fmt.Errorf("template path %q contains a backslash", tmplRel)
 	}
 	native := filepath.FromSlash(tmplRel)
-	if filepath.IsAbs(native) || filepath.VolumeName(native) != "" || strings.HasPrefix(tmplRel, "/") || !filepath.IsLocal(native) {
+	if filepath.IsAbs(native) || filepath.VolumeName(native) != "" || strings.HasPrefix(tmplRel, "/") || !filepath.IsLocal(native) || hasDotDotComponent(native) {
 		return fmt.Errorf("template path %q is not a local relative path", tmplRel)
 	}
 	if !fs.ValidPath(path.Join("templates", filepath.ToSlash(tmplRel))) {

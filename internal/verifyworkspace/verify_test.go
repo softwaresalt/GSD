@@ -511,7 +511,7 @@ func TestVerifyWorkspaceRejectsUnsafeTemplatePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	abs := filepath.Join(home, "outside.tmpl")
-	for _, tmpl := range []string{"../outside.tmpl", "templates/../outside.tmpl", "sub/../../outside.tmpl", abs} {
+	for _, tmpl := range []string{"../outside.tmpl", "templates/../outside.tmpl", "sub/../../outside.tmpl", "a/../ok.tmpl", abs} {
 		ws := writeContainmentWorkspace(t, "out.md", tmpl)
 		report, err := VerifyWorkspaceMap(ws, home, t.TempDir())
 		if err != nil {
@@ -534,7 +534,7 @@ func TestVerifyWorkspaceRejectsUnsafeArtifactPaths(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "templates", "ok.md.tmpl"), []byte("ok"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, art := range []string{"../evil.md", filepath.Join(t.TempDir(), "abs.md")} {
+	for _, art := range []string{"../evil.md", "a/../evil.md", filepath.Join(t.TempDir(), "abs.md")} {
 		ws := writeContainmentWorkspace(t, art, "ok.md.tmpl")
 		staging := t.TempDir()
 		report, err := VerifyWorkspaceMap(ws, home, staging)

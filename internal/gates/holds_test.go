@@ -218,3 +218,68 @@ func TestHoldScanResolvesRelativeWorkspace(t *testing.T) {
 		t.Fatalf("stash hold missed: %v", h)
 	}
 }
+
+func TestQueueEntryNonRegularFailsClosed(t *testing.T) {
+	ws := holdFixture(t)
+	q := filepath.Join(ws, ".backlogit", "queue")
+	target := filepath.Join(ws, "outside.md")
+	if err := os.WriteFile(target, []byte("---\nid: 1-T\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(q, "link.md")); err != nil {
+		t.Skipf("symlinks not permitted: %v", err)
+	}
+	if _, err := EvaluateWorkspaceHolds(ws); err == nil {
+		t.Fatal("symlinked queue entry must fail the scan closed")
+	}
+}
+
+func TestAbandonedShipmentExcludedFromHolds(t *testing.T) {
+	ws := holdFixture(t)
+	writeHoldItem(t, ws, "11-S", "shipment", "abandoned", "", "    - hold\n", "    items:\n        - 7.001-T\n", "")
+	writeHoldItem(t, ws, "5.001-T", "task", "queued", "5-F", "    - hold\n", "", "")
+	writeHoldItem(t, ws, "12-S", "shipment", "abandoned", "", "", "    items:\n        - 5.001-T\n", "")
+	h, err := EvaluateWorkspaceHolds(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h["11-S"]) != 0 || len(h["7.001-T"]) != 0 || len(h["12-S"]) != 0 {
+		t.Fatalf("abandoned shipments are terminal: %v", h)
+	}
+}
+
+func TestStashDoNotClaimDirectives(t *testing.T) {
+	ws := holdFixture(t)
+	writeStash(t, ws,
+		`{"id":"G1","text":"Do not claim shipment 7-S"}`,
+		`{"id":"G2","text":"shipment 9-S must not be claimed"}`,
+		`{"id":"G3","text":"note. HOLD: task 5.001-T do not claim until deliberation. other 5.002-T"}`)
+	h, err := EvaluateWorkspaceHolds(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasHold(h, "7-S", "stash:G1") || !hasHold(h, "9-S", "stash:G2") || !hasHold(h, "5.001-T", "stash:G3") {
+		t.Fatalf("directives missed: %v", h)
+	}
+	if hasHold(h, "5.002-T", "stash:") {
+		t.Fatalf("ID outside the clause must not be held directly: %v", h)
+	}
+}
+
+func TestHeldShipmentMembersHoldOtherCoveringShipment(t *testing.T) {
+	ws := holdFixture(t)
+	writeHoldItem(t, ws, "9-S", "shipment", "active", "", "    - hold\n", "    items:\n        - 5-F\n", "")
+	writeHoldItem(t, ws, "10-S", "shipment", "queued", "", "", "    items:\n        - 5.001-T\n        - 7.001-T\n", "")
+	h, err := EvaluateWorkspaceHolds(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasHold(h, "5.001-T", "shipment:9-S") || !hasHold(h, "10-S", "member:") {
+		t.Fatalf("covering shipment must be held upward: %v", h)
+	}
+	nodes, _ := LoadDAGFromDirectory(filepath.Join(ws, ".backlogit", "queue"))
+	_, held := SelectNextEligibleTasksWithHolds(nodes, nil, h, LoadShipmentCoverage(ws))
+	if len(held["7.001-T"]) != 0 {
+		t.Fatalf("upward hold must not reach sibling members: %v", held)
+	}
+}

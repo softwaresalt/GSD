@@ -36,7 +36,9 @@ type HoldRecord struct {
 }
 
 var (
-	holdClauseRe = regexp.MustCompile(`(?i)\bHOLD:\s*((?:[^\r\n;|.]|\.\d)+)`)
+	holdClauseRe = regexp.MustCompile(`(?:[^\r\n;|.]|\.\d)+`)
+	holdMarkRe   = regexp.MustCompile(`(?i)\bHOLD:\s*`)
+	holdPhraseRe = regexp.MustCompile(`(?i)\bmust not be claimed\b|\bdo not claim\b`)
 	holdIDRe     = regexp.MustCompile(`\b\d+(?:\.\d+)*-(?:S|F|T|ST)\b`)
 	holdLabels   = map[string]bool{"hold": true, "on-hold": true, "held": true, "blocked-on-operator": true}
 )
@@ -47,7 +49,9 @@ type holdItem struct {
 	direct                                []HoldRecord
 }
 
-func holdTerminalStatus(s string) bool { return terminalCompletedStatuses[s] || s == "archived" }
+func holdTerminalStatus(s string) bool {
+	return terminalCompletedStatuses[s] || s == "archived" || s == "abandoned"
+}
 
 func customFieldHeld(v any) (bool, string) {
 	switch t := v.(type) {
@@ -77,9 +81,25 @@ func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
 		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(queueDir, e.Name()))
+		path := filepath.Join(queueDir, e.Name())
+		info, err := os.Lstat(path)
 		if err != nil {
-			continue
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("queue entry %s is not a regular file", e.Name())
+		}
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		resolved, err := ops.ResolveContainedPath(filepath.Dir(queueDir), absPath)
+		if err != nil {
+			return nil, fmt.Errorf("queue entry %s: %w", e.Name(), err)
+		}
+		raw, err := os.ReadFile(resolved)
+		if err != nil {
+			return nil, err
 		}
 		m := frontmatterRegex.FindSubmatchIndex(raw)
 		if m == nil {
@@ -190,8 +210,12 @@ func scanStashHolds(workspace, root string) (map[string][]string, error) {
 			continue
 		}
 		id := fmt.Sprint(e["id"])
-		for _, m := range holdClauseRe.FindAllStringSubmatch(text, -1) {
-			out[id] = append(out[id], holdIDRe.FindAllString(m[1], -1)...)
+		for _, clause := range holdClauseRe.FindAllString(text, -1) {
+			if loc := holdMarkRe.FindStringIndex(clause); loc != nil {
+				out[id] = append(out[id], holdIDRe.FindAllString(clause[loc[1]:], -1)...)
+			} else if holdPhraseRe.MatchString(clause) {
+				out[id] = append(out[id], holdIDRe.FindAllString(clause, -1)...)
+			}
 		}
 	}
 	return out, nil
@@ -231,7 +255,7 @@ func EvaluateWorkspaceHolds(workspace string) (map[string][]HoldRecord, error) {
 			src := "hold_gate:" + it.id
 			add(HoldRecord{TargetID: it.id, Source: src, Reason: "HOLD GATE shipment"})
 			for _, id := range holdIDRe.FindAllString(it.title+"\n"+it.body, -1) {
-				if _, live := items[id]; live && id != it.id {
+				if t, live := items[id]; live && id != it.id && !holdTerminalStatus(t.status) {
 					add(HoldRecord{TargetID: id, Source: src, Reason: "named by HOLD GATE shipment " + it.id})
 				}
 			}
@@ -288,6 +312,20 @@ func EvaluateWorkspaceHolds(workspace string) (map[string][]HoldRecord, error) {
 	}
 	sort.Strings(directIDs)
 
+	coverUp := func(covered []string, exclude, via string, rec HoldRecord) {
+		for _, sid := range shipments {
+			if sid == exclude || holdTerminalStatus(items[sid].status) {
+				continue
+			}
+			for _, m := range items[sid].members {
+				for _, c := range covered {
+					if m == c {
+						add(HoldRecord{TargetID: sid, Source: "member:" + via + " (" + rec.Source + ")", Reason: rec.Reason, Upward: true})
+					}
+				}
+			}
+		}
+	}
 	for _, id := range directIDs {
 		it, ok := items[id]
 		if !ok {
@@ -308,6 +346,9 @@ func EvaluateWorkspaceHolds(workspace string) (map[string][]HoldRecord, error) {
 				src := "shipment:" + id + " (" + rec.Source + ")"
 				for _, t := range targets {
 					add(HoldRecord{TargetID: t, Source: src, Reason: rec.Reason})
+					covered := []string{t}
+					descendants(t, map[string]bool{t: true}, &covered)
+					coverUp(covered, id, t, rec)
 				}
 			} else {
 				descendants(id, visited, &targets)
@@ -327,15 +368,7 @@ func EvaluateWorkspaceHolds(workspace string) (map[string][]HoldRecord, error) {
 			// A held container also holds shipments that manifest only its descendants.
 			covered := append([]string(nil), chain...)
 			descendants(id, map[string]bool{id: true}, &covered)
-			for _, sid := range shipments {
-				for _, m := range items[sid].members {
-					for _, c := range covered {
-						if m == c {
-							add(HoldRecord{TargetID: sid, Source: "member:" + id + " (" + rec.Source + ")", Reason: rec.Reason, Upward: true})
-						}
-					}
-				}
-			}
+			coverUp(covered, "", id, rec)
 		}
 	}
 	for id := range holds {
