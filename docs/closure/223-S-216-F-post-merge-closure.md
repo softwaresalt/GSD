@@ -7,10 +7,10 @@ merge_commit_sha: "b82c2710b1435860f2690b18cee969cd591b0f99"
 close_path: "cascade"
 close_evidence: "docs/closure/evidence/223-S-216-F-close-evidence.json"
 conditions:
-  - condition: "Engine-version verification gap disclosed: the cascade ran on backlogit 1.12.0 and the runner's engine_verdict is a literal VERIFIED with no recorded contemporaneous probe_surface/version/commit or matching pre-invocation re-probe. The disclosure is satisfied here; operator validation of the 1.12.0 cascade semantics remains outstanding (stash D1B35CEC / 7B196DD3)."
+  - condition: "Disclosure and Stage-owned capture of the engine-version verification gap: the cascade ran on backlogit 1.12.0 and the runner's engine_verdict is a literal VERIFIED with no recorded contemporaneous probe. This condition is satisfied only as disclosure plus capture (stash D1B35CEC / 7B196DD3); engine validation was NOT performed, is NOT claimed, and remains an open Stage/operator follow-up that closure does not assert."
     satisfied: true
     evidence: "docs/closure/223-S-216-F-post-merge-closure.md#close-path-and-verification-gaps"
-  - condition: "Linked-deliberation disposition is NOT validated: the close evidence deliberation_plan is empty (dry_run, no entries) and the Go planner ignores description text, so DISPOSITION_COMPLETE is not claimed. The capture is satisfied; the disposition itself is not validated or claimed."
+  - condition: "Disclosure that linked-deliberation disposition is NOT validated: the close evidence deliberation_plan is empty (dry_run, no entries) and the Go planner ignores description text, so DISPOSITION_COMPLETE is not claimed. This condition is satisfied only as disclosure; no disposition was verified or performed, and none is asserted."
     satisfied: true
     evidence: "docs/closure/223-S-216-F-post-merge-closure.md#close-path-and-verification-gaps"
 ---
@@ -24,7 +24,7 @@ Track 8: operation substrate projection, installed-workspace surface resolution,
 - Feature PR #49 merged to `main` as `b82c2710b1435860f2690b18cee969cd591b0f99` (merge commit, two parents); reviewed HEAD `8d7be35ef9fdeb1f942a7a72ef71c3b510a6c866`, last code-affecting HEAD `aef119579e1e0514e919acfe0a895a9abba0d987`.
 - Tasks `216.001-T`..`216.005-T` completed and archived. Per-task commits: `d585636` (installed-workspace surface resolution), `f0f93f4` (review record-result and recover-recording ops), `692cbbc` (verify-workspace containment), `ef64409` (hold-aware eligibility), `a80f905` (docs, hold-scan guidance, config 1.3.0, manifest).
 - Local review: 0 P0/P1. Copilot review on PR #49 ran four rounds; 23 findings, all fixed, resolved or dispositioned. Round 4 was operator-authorized: `6941e6a` re-resolves directory-vs-archive home precedence during the post-read recheck, and `aef1195` clears the ZIP binding in `SetGSDHome` when rebinding to a directory (a defect in the round-4 approach, fixed as a same-contract completion). The P-018 gate returned PASS (0 unresolved) on `8d7be35` immediately before merge; CI was green.
-- `shipment-reconcile` `mode: pre` returned `PROCEED` (`.backlogit/reconcile/223-S-pre-20261029T053900Z.md`): classifier `CASCADE`, qualifying features `[216-F]`.
+- `shipment-reconcile` `mode: pre` returned `PROCEED` (`.backlogit/reconcile/223-S-pre-20261029T053900Z.md`; authored immediately before the mutating cascade started at `05:30:47Z`, and the filename timestamp is nominal, not an observation time; contemporaneous evidence is the pre-close record in `docs/closure/evidence/223-S-216-F-close-evidence.json`): classifier `CASCADE`, qualifying features `[216-F]`.
 - Close path `cascade`: `gsd shipment cascade-close --classify-only` exited 0; the mutating `--detach` run exited 0, postcondition `pass`. `223-S` is archived with `archived_status: shipped`, `216-F` archived. No direct `backlogit shipment ship` call was made by Ship.
 - `mode: post` returned `PROCEED` (`.backlogit/reconcile/223-S-post-20261029T054500Z.md`).
 
@@ -36,9 +36,9 @@ Track 8: operation substrate projection, installed-workspace surface resolution,
 
 ## Releasability
 
-Status `READY_WITH_CONDITIONS` (the two conditions above are disclosed and satisfied as disclosures; neither is a verification). The change adds Go packages and operations (`internal/harnesssurfaces`, `internal/harnessread`, `internal/ops`, `internal/gates`, `internal/verifyworkspace`, `internal/cli`), agent and skill templates with their installed mirrors, and config; `runtime_surfaces.cli: true` applies.
+Status `READY_WITH_CONDITIONS`. The two conditions are satisfied only as disclosures with Stage-owned follow-up capture; neither is a verification, and `satisfied: true` in the frontmatter must not be read as engine validation or deliberation disposition, which remain unverified and unclaimed. The change adds Go packages and operations (`internal/harnesssurfaces`, `internal/harnessread`, `internal/ops`, `internal/gates`, `internal/verifyworkspace`, `internal/cli`), agent and skill templates with their installed mirrors, and config; `runtime_surfaces.cli: true` applies.
 
-- Invariants to preserve: manifest checksums match installed mirrors (`verify-workspace` exit 0); the harness surface recheck fails closed on any home-selection change; hold scans fail closed on truncated or unreadable input.
+- Invariants to preserve: manifest checksums match installed mirrors (`verify-workspace` exit 0); the harness surface recheck fails closed on any home-selection change; the implemented stash hold checks fail closed on truncated or unreadable stash input. Known remaining limitations (deferred, stash `F7ECBA29`): `loadHoldItems` skips malformed queue-item frontmatter and `EvaluateWorkspaceHolds` returns an empty successful result when backlog-root resolution fails, so a malformed queue item or an unresolved backlog root can hide a hold rather than block eligibility.
 - Monitoring plan: CI on `main`; `gsd gate copilot-review` on every subsequent PR. Rollback trigger: a gate false-block, hold-eligibility regression or containment regression traced to this shipment. Rollback procedure: `git revert -m 1 b82c2710b1435860f2690b18cee969cd591b0f99` (whole shipment) or `git revert <unit commit>` per unit.
 - Validation window: until the next Stage harvest. Owner: Ship/operator.
 
