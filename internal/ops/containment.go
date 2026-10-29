@@ -66,6 +66,12 @@ func ResolveContainedPath(root, candidate string) (string, error) {
 		start = vol + string(filepath.Separator)
 		rest = candidate[len(vol):]
 	}
+	// Name rules apply on every OS so a path accepted on one platform is never a
+	// stream or device reference on another. The trusted root prefix of an
+	// absolute candidate is not judged, only what lies below it.
+	if err := rejectUnsafeNames(untrustedSuffix(absRoot, realRoot, candidate, rest)); err != nil {
+		return "", fmt.Errorf("%w: %q: %v", ErrPathEscape, candidate, err)
+	}
 	resolved, err := walkResolve(start, rest)
 	if err != nil {
 		return "", fmt.Errorf("containment: %w", err)
@@ -74,6 +80,67 @@ func ResolveContainedPath(root, candidate string) (string, error) {
 		return "", fmt.Errorf("%w: %q", ErrPathEscape, candidate)
 	}
 	return resolved, nil
+}
+
+// untrustedSuffix returns the part of rest that is subject to the name rules.
+// For an absolute candidate lying textually under the (trusted) root, only the
+// components below the root are returned.
+func untrustedSuffix(absRoot, realRoot, candidate, rest string) string {
+	if !filepath.IsAbs(candidate) {
+		return rest
+	}
+	for _, r := range []string{absRoot, realRoot} {
+		prefix := strings.TrimRight(r, `/\`) + string(filepath.Separator)
+		if len(candidate) >= len(prefix) {
+			head := candidate[:len(prefix)]
+			if head == prefix || (runtime.GOOS == "windows" && strings.EqualFold(head, prefix)) {
+				return candidate[len(prefix):]
+			}
+		}
+	}
+	return rest
+}
+
+// rejectUnsafeNames fails closed on components that name a Windows alternate
+// data stream, a reserved device, or a name Windows silently rewrites.
+func rejectUnsafeNames(rest string) error {
+	for _, comp := range strings.FieldsFunc(rest, func(r rune) bool { return r == filepath.Separator || r == '/' || r == '\\' }) {
+		if comp == "." || comp == ".." {
+			continue
+		}
+		switch {
+		case strings.ContainsRune(comp, ':'):
+			return fmt.Errorf("component %q contains ':'", comp)
+		case strings.HasSuffix(comp, ".") || strings.HasSuffix(comp, " "):
+			return fmt.Errorf("component %q ends with '.' or space", comp)
+		case isReservedDeviceName(comp):
+			return fmt.Errorf("component %q is a reserved device name", comp)
+		}
+	}
+	return nil
+}
+
+// isReservedDeviceName reports whether the stem of name (before the first '.',
+// ignoring surrounding spaces) is a Windows reserved device name.
+func isReservedDeviceName(name string) bool {
+	stem := name
+	if i := strings.IndexByte(stem, '.'); i >= 0 {
+		stem = stem[:i]
+	}
+	stem = strings.ToUpper(strings.TrimSpace(stem))
+	switch stem {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return true
+	}
+	for _, p := range []string{"COM", "LPT"} {
+		if d, ok := strings.CutPrefix(stem, p); ok {
+			switch d {
+			case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00b9", "\u00b2", "\u00b3":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // walkResolve applies the components of rest to start, following links in

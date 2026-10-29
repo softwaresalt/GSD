@@ -851,3 +851,322 @@ func TestReviewRecording_SymlinkedLockLeafIsRejectedAndTargetUntouched(t *testin
 	_, err := RecoverReviewRecording(root, recManifestRel)
 	check("recover", err)
 }
+
+const (
+	relReviewsDir = "docs/reviews"
+	relPlansDir   = "docs/plans"
+)
+
+// syncInjector replaces syncParentDir. Like the real helper it fails for a
+// directory that does not exist; fail[rel] lets tests make syncs of a directory
+// (matched by workspace-relative suffix) fail n times, or always when n < 0.
+type syncInjector struct {
+	mu    sync.Mutex
+	fail  map[string]int
+	calls []string
+}
+
+func installSyncInjector(t *testing.T) *syncInjector {
+	t.Helper()
+	s := &syncInjector{fail: map[string]int{}}
+	orig := syncParentDir
+	syncParentDir = s.sync
+	t.Cleanup(func() { syncParentDir = orig })
+	return s
+}
+
+func (s *syncInjector) sync(dir string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := filepath.ToSlash(dir)
+	s.calls = append(s.calls, d)
+	if _, err := os.Stat(dir); err != nil {
+		return err
+	}
+	for rel, n := range s.fail {
+		if n != 0 && strings.HasSuffix(d, "/"+rel) {
+			if n > 0 {
+				s.fail[rel] = n - 1
+			}
+			return fmt.Errorf("sync %s: %w", rel, errInjected)
+		}
+	}
+	return nil
+}
+
+func (s *syncInjector) failDir(rel string, times int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail[rel] = times
+}
+
+func (s *syncInjector) clearFailures() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail = map[string]int{}
+}
+
+func (s *syncInjector) resetCalls() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = nil
+}
+
+func (s *syncInjector) called(rel string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.calls {
+		if strings.HasSuffix(d, "/"+rel) {
+			return true
+		}
+	}
+	return false
+}
+
+func intentExists(root string) bool {
+	_, err := os.Lstat(filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel))))
+	return err == nil
+}
+
+func atStep(step string, do func() error) func(string) error {
+	return func(s string) error {
+		if s == step {
+			return do()
+		}
+		return nil
+	}
+}
+
+func TestRecordReviewResult_IntentParentSyncFailureAbortsBeforeArtifactWrite(t *testing.T) {
+	for _, fixture := range []string{"", fixtureAFail} {
+		attempt := 1
+		if fixture != "" {
+			attempt = 2
+		}
+		t.Run("fixture="+fixture, func(t *testing.T) {
+			root := newRecorderWorkspace(t, fixture)
+			before := snapshotTree(t, root)
+			inj := installSyncInjector(t)
+			inj.failDir(relReviewsDir, -1) // intent lives in docs/reviews, artifact in docs/reviews/review-history
+			err := RecordReviewResult(root, baseResult(attempt, "PASS"))
+			if !errors.Is(err, ErrAtomicWriteParentSync) {
+				t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
+			}
+			if inj.called(recArtifactDir) {
+				t.Error("recorder reached the artifact directory after the intent sync failed")
+			}
+			if intentExists(root) {
+				t.Error("intent marker retained after a failed intent sync")
+			}
+			assertSnapshotEqual(t, snapshotTree(t, root), before)
+		})
+	}
+}
+
+func TestRecordReviewResult_RollbackRetainsIntentUntilDirectorySyncsSucceed(t *testing.T) {
+	cases := []struct {
+		name    string
+		step    string // hook step at which the failure is armed and injected
+		failDir string
+	}{
+		{"deleted artifact in review-history", recordStepManifest, recArtifactDir},
+		{"deleted new manifest in reviews dir", recordStepPlan, relReviewsDir},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newRecorderWorkspace(t, "")
+			before := snapshotTree(t, root)
+			inj := installSyncInjector(t)
+			err := recordReviewResult(root, baseResult(1, "PASS"), atStep(tc.step, func() error {
+				inj.failDir(tc.failDir, -1)
+				return errInjected
+			}))
+			if !errors.Is(err, errInjected) || !strings.Contains(err.Error(), "intent marker retained") {
+				t.Fatalf("err = %v, want injected cause with retained intent marker", err)
+			}
+			if !intentExists(root) {
+				t.Fatal("rollback cleared the recovery marker although a directory sync failed")
+			}
+			assertConsistent(t, root, true)
+
+			if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ErrAtomicWriteParentSync) || outcome == RecoveryRolledBack {
+				t.Fatalf("recovery with failing sync = %q, %v; want ErrAtomicWriteParentSync", outcome, rerr)
+			}
+			if !intentExists(root) {
+				t.Fatal("failed recovery cleared the recovery marker")
+			}
+
+			inj.clearFailures()
+			if outcome, rerr := RecoverReviewRecording(root, recManifestRel); rerr != nil || outcome != RecoveryRolledBack {
+				t.Fatalf("recovery retry = %q, %v; want rolled_back", outcome, rerr)
+			}
+			assertConsistent(t, root, false)
+			assertSnapshotEqual(t, snapshotTree(t, root), before)
+		})
+	}
+}
+
+func TestRecordReviewResult_RollbackPlanRestoreSyncFailureRetriedByRecovery(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	before := snapshotTree(t, root)
+	inj := installSyncInjector(t)
+	err := recordReviewResult(root, baseResult(1, "PASS"), atStep(recordStepFinish, func() error {
+		inj.failDir(relPlansDir, -1) // docs/plans is a different directory from the intent and manifest
+		return errInjected
+	}))
+	if !errors.Is(err, errInjected) || !strings.Contains(err.Error(), "intent marker retained") {
+		t.Fatalf("err = %v, want retained intent marker", err)
+	}
+	if plan, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(recPlanRel))); string(plan) != recPlanBody {
+		t.Fatal("rollback did not restore the plan bytes")
+	}
+	if !intentExists(root) {
+		t.Fatal("intent cleared although the plan directory was never synced")
+	}
+
+	inj.resetCalls()
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ErrAtomicWriteParentSync) || outcome != "" {
+		t.Fatalf("recovery with failing plan-dir sync = %q, %v", outcome, rerr)
+	}
+	if !inj.called(relPlansDir) || !intentExists(root) {
+		t.Fatalf("recovery skipped the plan directory sync (called=%v) or cleared the marker", inj.called(relPlansDir))
+	}
+
+	inj.clearFailures()
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); rerr != nil || outcome != RecoveryRolledBack {
+		t.Fatalf("recovery retry = %q, %v; want rolled_back", outcome, rerr)
+	}
+	assertConsistent(t, root, false)
+	assertSnapshotEqual(t, snapshotTree(t, root), before)
+}
+
+func TestRecoverReviewRecording_MissingArtifactDirectoryIsANoOp(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(recArtifactDir))); err != nil {
+		t.Fatal(err)
+	}
+	inj := installSyncInjector(t)
+	err := recordReviewResult(root, baseResult(1, "PASS"), atStep(recordStepArtifact, func() error { return errSimulatedCrash }))
+	if !errors.Is(err, errSimulatedCrash) || !intentExists(root) {
+		t.Fatalf("setup: err = %v, intent = %v", err, intentExists(root))
+	}
+	if _, serr := os.Stat(filepath.Join(root, filepath.FromSlash(recArtifactDir))); !os.IsNotExist(serr) {
+		t.Fatal("setup: review-history exists")
+	}
+
+	inj.resetCalls()
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); rerr != nil || outcome != RecoveryRolledBack {
+		t.Fatalf("recovery = %q, %v; want rolled_back", outcome, rerr)
+	}
+	if intentExists(root) {
+		t.Fatal("intent marker retained")
+	}
+	if !inj.called(relReviewsDir) {
+		t.Error("recovery did not sync the intent parent after removing the marker")
+	}
+	if err := RecordReviewResult(root, baseResult(1, "PASS")); err != nil {
+		t.Fatalf("recording after recovery: %v", err)
+	}
+	assertConsistent(t, root, false)
+}
+
+func TestRecordReviewResult_ArtifactRenameThenSyncFailureIsRolledBack(t *testing.T) {
+	t.Run("sync keeps failing: artifact removed, intent retained", func(t *testing.T) {
+		root := newRecorderWorkspace(t, "")
+		before := snapshotTree(t, root)
+		inj := installSyncInjector(t)
+		inj.failDir(recArtifactDir, -1)
+		err := RecordReviewResult(root, baseResult(1, "PASS"))
+		if !errors.Is(err, ErrAtomicWriteParentSync) {
+			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
+		}
+		if _, serr := os.Stat(filepath.Join(root, filepath.FromSlash(recArtifact1))); !os.IsNotExist(serr) {
+			t.Error("renamed artifact was not rolled back")
+		}
+		if !intentExists(root) {
+			t.Error("intent cleared although the artifact directory could not be synced")
+		}
+		inj.clearFailures()
+		if outcome, rerr := RecoverReviewRecording(root, recManifestRel); rerr != nil || outcome != RecoveryRolledBack {
+			t.Fatalf("recovery = %q, %v", outcome, rerr)
+		}
+		assertSnapshotEqual(t, snapshotTree(t, root), before)
+	})
+	t.Run("transient sync failure: fully rolled back", func(t *testing.T) {
+		root := newRecorderWorkspace(t, "")
+		before := snapshotTree(t, root)
+		inj := installSyncInjector(t)
+		inj.failDir(recArtifactDir, 1)
+		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ErrAtomicWriteParentSync) {
+			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
+		}
+		assertConsistent(t, root, false)
+		assertSnapshotEqual(t, snapshotTree(t, root), before)
+	})
+}
+
+func TestRecordReviewResult_ManifestRenameThenSyncFailureIsRolledBack(t *testing.T) {
+	for _, fixture := range []string{"", fixtureAFail} {
+		attempt := 1
+		if fixture != "" {
+			attempt = 2
+		}
+		t.Run("fixture="+fixture, func(t *testing.T) {
+			root := newRecorderWorkspace(t, fixture)
+			before := snapshotTree(t, root)
+			inj := installSyncInjector(t)
+			err := recordReviewResult(root, baseResult(attempt, "PASS"), atStep(recordStepManifest, func() error {
+				inj.failDir(relReviewsDir, 1) // fails the manifest rename's directory sync once
+				return nil
+			}))
+			if !errors.Is(err, ErrAtomicWriteParentSync) {
+				t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
+			}
+			assertConsistent(t, root, false)
+			assertSnapshotEqual(t, snapshotTree(t, root), before)
+		})
+	}
+}
+
+func TestRecoverReviewRecording_RollForwardRetriesPlanDirectorySync(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	inj := installSyncInjector(t)
+	err := recordReviewResult(root, baseResult(1, "PASS"), atStep(recordStepPlan, func() error { return errSimulatedCrash }))
+	if !errors.Is(err, errSimulatedCrash) {
+		t.Fatal(err)
+	}
+	planAbs := filepath.Join(root, filepath.FromSlash(recPlanRel))
+	inj.failDir(relPlansDir, -1)
+
+	// Recovery #1 renames PlanNew onto the plan, then its directory sync fails.
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ErrAtomicWriteParentSync) || outcome != "" {
+		t.Fatalf("recovery #1 = %q, %v; want ErrAtomicWriteParentSync", outcome, rerr)
+	}
+	if plan, _ := os.ReadFile(planAbs); !strings.Contains(string(plan), recArtifact1) {
+		t.Fatal("recovery #1 did not rename PlanNew onto the plan")
+	}
+	if !intentExists(root) {
+		t.Fatal("recovery #1 cleared the marker")
+	}
+
+	// Recovery #2 takes the matching-hash branch and must still prove durability.
+	inj.resetCalls()
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); !errors.Is(rerr, ErrAtomicWriteParentSync) || outcome != "" {
+		t.Fatalf("recovery #2 = %q, %v; want ErrAtomicWriteParentSync", outcome, rerr)
+	}
+	if !inj.called(relPlansDir) || !intentExists(root) {
+		t.Fatalf("recovery #2 skipped the plan directory sync (called=%v) or cleared the marker", inj.called(relPlansDir))
+	}
+
+	inj.clearFailures()
+	inj.resetCalls()
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); rerr != nil || outcome != RecoveryRolledForward {
+		t.Fatalf("recovery #3 = %q, %v; want rolled_forward", outcome, rerr)
+	}
+	for _, rel := range []string{relPlansDir, relReviewsDir, recArtifactDir} {
+		if !inj.called(rel) {
+			t.Errorf("roll-forward never synced %s", rel)
+		}
+	}
+	assertConsistent(t, root, false)
+}

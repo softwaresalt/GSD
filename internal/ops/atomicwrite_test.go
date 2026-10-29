@@ -3,9 +3,11 @@ package ops
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -156,6 +158,83 @@ func TestAtomicWriteFunc_TornCheckpointRegressions(t *testing.T) {
 			}
 			assertNoTempFiles(t, dir, 1)
 		})
+	}
+}
+
+func TestAtomicWriteFile_RefusesSymlinkDestination(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.txt")
+	link := filepath.Join(dir, "link.txt")
+	if err := os.WriteFile(target, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if err := AtomicWriteFile(link, []byte("replacement"), 0o644); err == nil {
+		t.Fatal("AtomicWriteFile replaced a symlink destination")
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink was replaced or removed: %v %v", fi, err)
+	}
+	if got, _ := os.ReadFile(target); string(got) != "original" {
+		t.Fatalf("symlink target modified: %q", got)
+	}
+	assertNoTempFiles(t, dir, 2)
+}
+
+func TestAtomicWriteFile_RefusesNonRegularDestination(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteFile(sub, []byte("x"), 0o644); err == nil {
+		t.Fatal("AtomicWriteFile accepted a directory destination")
+	}
+	assertNoTempFiles(t, dir, 1)
+}
+
+func TestAtomicWriteFile_ParentSyncFailureIsTypedAndRenameIsCommitted(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a.json")
+	if err := AtomicWriteFile(p, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var syncedDir, contentAtSync string
+	orig := syncParentDir
+	t.Cleanup(func() { syncParentDir = orig })
+	syncParentDir = func(d string) error {
+		syncedDir = d
+		b, _ := os.ReadFile(p)
+		contentAtSync = string(b)
+		return fmt.Errorf("disk on fire")
+	}
+	err := AtomicWriteFile(p, []byte("new"), 0o644)
+	if !errors.Is(err, ErrAtomicWriteParentSync) {
+		t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
+	}
+	if filepath.Clean(syncedDir) != filepath.Clean(dir) {
+		t.Fatalf("synced %q, want parent %q", syncedDir, dir)
+	}
+	if contentAtSync != "new" {
+		t.Fatalf("parent sync ran before the rename took effect (content %q)", contentAtSync)
+	}
+	if got, _ := os.ReadFile(p); string(got) != "new" {
+		t.Fatalf("committed content = %q, want new", got)
+	}
+	assertNoTempFiles(t, dir, 1)
+}
+
+func TestSyncDirectory(t *testing.T) {
+	if err := syncDirectory(t.TempDir()); err != nil {
+		t.Fatalf("sync of an existing directory failed: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		return // directory fsync is a no-op on Windows
+	}
+	if err := syncDirectory(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("sync of a missing directory reported success")
 	}
 }
 

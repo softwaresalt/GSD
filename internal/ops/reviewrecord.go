@@ -139,19 +139,27 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 		}
 		if wrote.manifest {
 			if p.manifestOld == nil {
-				rerrs = append(rerrs, os.Remove(p.manifestAbs))
+				if rmErr := os.Remove(p.manifestAbs); rmErr != nil {
+					rerrs = append(rerrs, rmErr)
+				} else {
+					rerrs = append(rerrs, syncDirDurable(filepath.Dir(p.manifestAbs)))
+				}
 			} else {
 				rerrs = append(rerrs, AtomicWriteFile(p.manifestAbs, p.manifestOld, 0o644))
 			}
 		}
 		if wrote.artifact {
-			rerrs = append(rerrs, os.Remove(p.artifactAbs))
+			if rmErr := os.Remove(p.artifactAbs); rmErr != nil {
+				rerrs = append(rerrs, rmErr)
+			} else {
+				rerrs = append(rerrs, syncDirDurable(filepath.Dir(p.artifactAbs)))
+			}
 		}
 		if joined := errors.Join(rerrs...); joined != nil {
 			return fmt.Errorf("%w; rollback incomplete, intent marker retained: %v", cause, joined)
 		}
 		if wrote.intent {
-			if err := os.Remove(p.intentAbs); err != nil {
+			if err := removeIntent(p.intentAbs); err != nil {
 				return fmt.Errorf("%w; intent marker not removed: %v", cause, err)
 			}
 		}
@@ -176,7 +184,10 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 	if err := os.MkdirAll(filepath.Dir(p.artifactAbs), 0o755); err != nil {
 		return rollback(fmt.Errorf("record review: mkdir artifact dir: %w", err))
 	}
+	// A parent-sync failure means the rename already took effect on disk, so
+	// rollback must undo it.
 	if err := AtomicWriteFile(p.artifactAbs, p.artifactBody, 0o644); err != nil {
+		wrote.artifact = errors.Is(err, ErrAtomicWriteParentSync)
 		return rollback(fmt.Errorf("record review: write artifact: %w", err))
 	}
 	wrote.artifact = true
@@ -185,6 +196,7 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 		return rollback(err)
 	}
 	if err := AtomicWriteFile(p.manifestAbs, p.manifestNew, 0o644); err != nil {
+		wrote.manifest = errors.Is(err, ErrAtomicWriteParentSync)
 		return rollback(fmt.Errorf("record review: write manifest: %w", err))
 	}
 	wrote.manifest = true
@@ -193,6 +205,7 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 		return rollback(err)
 	}
 	if err := AtomicWriteFile(p.planAbs, p.planNew, p.planPerm); err != nil {
+		wrote.plan = errors.Is(err, ErrAtomicWriteParentSync)
 		return rollback(fmt.Errorf("record review: write plan: %w", err))
 	}
 	wrote.plan = true
@@ -482,7 +495,24 @@ func createExclusive(p string, data []byte) error {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// The marker must be durable in its directory before anything it describes is
+	// created, or a crash could leave an artifact no marker names.
+	if err := syncParentDir(filepath.Dir(p)); err != nil {
+		return fmt.Errorf("create exclusive: sync parent dir: %w: %w", ErrAtomicWriteParentSync, err)
+	}
+	return nil
+}
+
+// removeIntent deletes the intent marker and syncs its directory so the
+// removal is durable.
+func removeIntent(intentAbs string) error {
+	if err := os.Remove(intentAbs); err != nil {
+		return err
+	}
+	return syncDirDurable(filepath.Dir(intentAbs))
 }
 
 // frontmatterLines splits a plan into its frontmatter lines (LF) and the rest.
@@ -618,7 +648,7 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 	if err != nil {
 		return "", fmt.Errorf("recover: resolve root: %w", err)
 	}
-	_, mRel, err := containedRel(realRoot, root, manifestRel)
+	manifestAbs, mRel, err := containedRel(realRoot, root, manifestRel)
 	if err != nil {
 		return "", err
 	}
@@ -637,7 +667,7 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 	if json.Unmarshal(raw, &in) != nil || in.Version != 1 || in.Manifest != mRel {
 		// The marker is created before anything else is written, so a torn or
 		// foreign one names no work to undo.
-		return RecoveryRolledBack, os.Remove(intentAbs)
+		return RecoveryRolledBack, removeIntent(intentAbs)
 	}
 	artifactAbs, _, err := containedRel(realRoot, root, in.Artifact)
 	if err != nil {
@@ -670,9 +700,15 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 		default:
 			return "", errors.New("recover: plan changed since the recording started; manual repair required")
 		}
-		return RecoveryRolledForward, os.Remove(intentAbs)
+		// The plan may already hold PlanNew from an earlier attempt whose directory
+		// sync failed, so durability is proven again before the marker goes.
+		if err := syncDirsDurable(filepath.Dir(planAbs), filepath.Dir(manifestAbs), filepath.Dir(artifactAbs)); err != nil {
+			return "", fmt.Errorf("recover: roll forward not durable, intent marker retained: %w", err)
+		}
+		return RecoveryRolledForward, removeIntent(intentAbs)
 	}
 
+	unlinked := false
 	if art, err := os.ReadFile(artifactAbs); err == nil {
 		if !bytes.Equal([]byte(sha256Hex(art)), []byte(in.ArtifactSHA256)) {
 			return "", fmt.Errorf("recover: %s exists with different content than the interrupted recording; manual repair required", in.Artifact)
@@ -680,8 +716,40 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 		if err := os.Remove(artifactAbs); err != nil {
 			return "", fmt.Errorf("recover: remove orphan artifact: %w", err)
 		}
+		unlinked = true
 	}
-	return RecoveryRolledBack, os.Remove(intentAbs)
+	// An earlier rollback or recovery may have changed these directories without
+	// a durable sync. A never-created artifact directory (crash before MkdirAll)
+	// has nothing to sync.
+	if err := syncRollbackDirs(artifactAbs, unlinked, manifestAbs, planAbs); err != nil {
+		return "", fmt.Errorf("recover: roll back not durable, intent marker retained: %w", err)
+	}
+	return RecoveryRolledBack, removeIntent(intentAbs)
+}
+
+func syncRollbackDirs(artifactAbs string, artifactUnlinked bool, manifestAbs, planAbs string) error {
+	artifactDir := filepath.Dir(artifactAbs)
+	if !artifactUnlinked {
+		if _, err := os.Stat(artifactDir); errors.Is(err, fs.ErrNotExist) {
+			return syncDirsDurable(filepath.Dir(manifestAbs), filepath.Dir(planAbs))
+		}
+	}
+	return syncDirsDurable(artifactDir, filepath.Dir(manifestAbs), filepath.Dir(planAbs))
+}
+
+// syncDirsDurable syncs each distinct directory, stopping at the first failure.
+func syncDirsDurable(dirs ...string) error {
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		if seen[d] {
+			continue
+		}
+		seen[d] = true
+		if err := syncDirDurable(d); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func rosterHas(res ReviewManifestResult, attempt int, artifact string) bool {

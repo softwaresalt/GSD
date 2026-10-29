@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,7 +20,14 @@ var (
 	// ErrExecShellForbidden is returned when argv[0] is a shell interpreter,
 	// even if allowlisted: no shell may appear anywhere on the exec path.
 	ErrExecShellForbidden = errors.New("shell interpreters are forbidden")
+	// ErrExecOutputTooLarge is returned when a child's stdout or stderr exceeds
+	// the configured cap.
+	ErrExecOutputTooLarge = errors.New("exec output exceeds limit")
 )
+
+// DefaultMaxExecOutputBytes caps each of stdout and stderr when
+// ExecSpec.MaxOutputBytes is not positive.
+const DefaultMaxExecOutputBytes int64 = 16 << 20
 
 var shellNames = map[string]bool{
 	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true,
@@ -36,6 +44,12 @@ type ExecSpec struct {
 	Dir       string
 	// Env, when non-nil, replaces the child environment.
 	Env []string
+	// MaxOutputBytes caps each of stdout and stderr; <= 0 selects
+	// DefaultMaxExecOutputBytes.
+	MaxOutputBytes int64
+	// WorkspaceRoot, when non-empty, requires Dir (relative Dir is resolved
+	// against it) to resolve inside it.
+	WorkspaceRoot string
 }
 
 // ExecResult is the outcome of a completed process.
@@ -77,22 +91,53 @@ func ExecFixedArgv(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 	if low := strings.ToLower(exe); strings.HasSuffix(low, ".bat") || strings.HasSuffix(low, ".cmd") {
 		return ExecResult{}, fmt.Errorf("%w: batch script %q", ErrExecShellForbidden, exe)
 	}
-	if err := rejectScriptExecutable(exe, spec.Dir); err != nil {
+	// A bare name is resolved once, here, and the absolute result is both
+	// inspected and executed, so neither PATH entries relative to the current
+	// directory nor cmd.Dir can redirect it to a different binary.
+	execPath := exe
+	if !strings.ContainsAny(exe, `/\`) {
+		p, lerr := exec.LookPath(exe)
+		switch {
+		case errors.Is(lerr, exec.ErrDot), lerr == nil && !filepath.IsAbs(p):
+			return ExecResult{}, fmt.Errorf("%w: relative PATH resolution for %q", ErrExecNotAllowed, exe)
+		case lerr == nil:
+			execPath = p
+		}
+	}
+	resolvedDir := ""
+	if spec.Dir != "" {
+		var derr error
+		if resolvedDir, derr = validateWorkingDir(spec.Dir, spec.WorkspaceRoot); derr != nil {
+			return ExecResult{}, derr
+		}
+	}
+	if err := rejectScriptExecutable(execPath, resolvedDir); err != nil {
 		return ExecResult{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
 	}
-	cmd := exec.CommandContext(ctx, exe, spec.Argv[1:]...)
+	limit := spec.MaxOutputBytes
+	if limit <= 0 {
+		limit = DefaultMaxExecOutputBytes
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var overflow atomic.Bool
+	out := &boundedBuffer{limit: limit, overflow: &overflow, cancel: cancel}
+	errb := &boundedBuffer{limit: limit, overflow: &overflow, cancel: cancel}
+	cmd := exec.CommandContext(runCtx, execPath, spec.Argv[1:]...)
 	cmd.WaitDelay = 5 * time.Second
-	cmd.Dir = spec.Dir
+	cmd.Dir = resolvedDir
 	if spec.Env != nil {
 		cmd.Env = spec.Env
 	}
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	cmd.Stdout, cmd.Stderr = out, errb
 	runErr := cmd.Run()
-	res := ExecResult{Stdout: out.Bytes(), Stderr: errb.Bytes()}
+	res := ExecResult{Stdout: out.buf.Bytes(), Stderr: errb.buf.Bytes()}
+	if overflow.Load() {
+		return res, fmt.Errorf("%w: limit %d bytes", ErrExecOutputTooLarge, limit)
+	}
 	if runErr != nil {
 		var ee *exec.ExitError
 		if errors.As(runErr, &ee) && ctx.Err() == nil {
@@ -105,6 +150,98 @@ func ExecFixedArgv(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 		return res, fmt.Errorf("exec: %w", runErr)
 	}
 	return res, nil
+}
+
+// boundedBuffer keeps at most limit bytes. On the first byte past the limit it
+// records the overflow and cancels the run so a runaway child is killed, then
+// keeps discarding so the child never blocks on a full pipe.
+type boundedBuffer struct {
+	buf      bytes.Buffer
+	limit    int64
+	overflow *atomic.Bool
+	cancel   context.CancelFunc
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	room := b.limit - int64(b.buf.Len())
+	if int64(len(p)) <= room {
+		return b.buf.Write(p)
+	}
+	if room > 0 {
+		b.buf.Write(p[:room])
+	}
+	if !b.overflow.Swap(true) {
+		b.cancel()
+	}
+	return len(p), nil
+}
+
+// validateWorkingDir resolves dir to the canonical absolute directory the child
+// will run in. With a workspaceRoot, dir (relative dirs are taken relative to
+// the root) must resolve inside it; without one it is canonicalized against
+// the process's current directory. A ".." that follows a symlink is refused
+// because lexical and OS resolution would disagree. The returned path, never
+// the raw dir, must be assigned to cmd.Dir.
+func validateWorkingDir(dir, workspaceRoot string) (string, error) {
+	base := ""
+	if workspaceRoot != "" {
+		if abs, err := filepath.Abs(workspaceRoot); err == nil {
+			base, _ = filepath.EvalSymlinks(abs)
+		}
+	} else if wd, err := os.Getwd(); err == nil {
+		base, _ = filepath.EvalSymlinks(wd)
+	}
+	if err := rejectDotDotAfterLink(base, dir); err != nil {
+		return "", err
+	}
+	var resolved string
+	if workspaceRoot != "" {
+		r, err := ResolveContainedPath(workspaceRoot, dir)
+		if err != nil {
+			return "", fmt.Errorf("exec: working directory: %w", err)
+		}
+		resolved = r
+	} else {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return "", fmt.Errorf("exec: working directory %q: %w", dir, err)
+		}
+		if resolved, err = filepath.EvalSymlinks(abs); err != nil {
+			return "", fmt.Errorf("exec: working directory %q: %w", dir, err)
+		}
+	}
+	if st, err := os.Stat(resolved); err != nil || !st.IsDir() {
+		return "", fmt.Errorf("exec: working directory %q is not an existing directory", dir)
+	}
+	return resolved, nil
+}
+
+// rejectDotDotAfterLink walks dir component by component (starting at base for
+// a relative dir) and refuses any ".." that follows a symlink or reparse point.
+func rejectDotDotAfterLink(base, dir string) error {
+	cur, rest := base, dir
+	if filepath.IsAbs(dir) {
+		vol := filepath.VolumeName(dir)
+		cur, rest = vol+string(filepath.Separator), dir[len(vol):]
+	}
+	sawLink := false
+	for _, comp := range strings.FieldsFunc(rest, func(r rune) bool { return r == '/' || r == '\\' }) {
+		switch comp {
+		case ".":
+			continue
+		case "..":
+			if sawLink {
+				return fmt.Errorf("%w: %w: ambiguous working directory %q (\"..\" after a symlink)", ErrExecShellForbidden, ErrPathEscape, dir)
+			}
+			cur = filepath.Dir(cur)
+			continue
+		}
+		cur = filepath.Join(cur, comp)
+		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			sawLink = true
+		}
+	}
+	return nil
 }
 
 // rejectScriptExecutable resolves exe the way the OS would and rejects shell
