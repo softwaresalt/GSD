@@ -203,7 +203,18 @@ the exact revision reviewed.
    the plan's `review_manifest` / `source_history` reference. Do not write the manifest,
    the artifact, or the plan reference by any other path. If recording fails, report the
    failure and do not present the plan as harvest-ready; resolve an interrupted
-   recording with `RecoverReviewRecording` before retrying.
+   recording with `RecoverReviewRecording` before retrying. Invoke the recorder through
+   the registered operation: `gsd op review record-result --plan-path <plan_path>
+   --manifest-path <manifest_path> --artifact-path <artifact_path>
+   (--artifact-body <text> | --artifact-body-file <path>) --attempt <n>
+   --verdict <verdict> --plan-revision <rev> --json` (MCP tool `review_record-result`;
+   exactly one of `artifact_body` or `artifact_body_file`). Recover with
+   `gsd op review recover-recording --manifest-path <manifest_path> --json` (MCP tool
+   `review_recover-recording`). A refusal returns `REVIEW_REFUSED` with a typed code
+   (`PATH_REJECTED`, `ARTIFACT_EXISTS`, `ATTEMPT_OUT_OF_ORDER`, `RESULT_INVALID`,
+   `PLAN_REVISION_MISMATCH`, `MANIFEST_NOT_RECORDABLE`, `RECORDING_PENDING`,
+   `ARTIFACT_BODY_INVALID`, `ARTIFACT_BODY_UNREADABLE`); `RECORDING_PENDING` means run
+   `recover-recording` first.
 2. Append a `## Plan Review` summary section to the plan file with:
 
 * `dispatch_mode: multi-agent`, `dispatch_mode: single-agent-declared-degradation`, or `dispatch_mode: same-model-declared-degradation`
