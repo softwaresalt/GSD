@@ -267,6 +267,7 @@ func (r *Reader) SetGSDHome(home string) {
 	if err != nil {
 		resolved = filepath.Clean(home)
 	}
+	r.homeZip = ""
 	r.roots[TrustRootGSDHome] = resolved
 }
 

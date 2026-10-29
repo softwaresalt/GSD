@@ -103,6 +103,34 @@ func writeHomeZip(t *testing.T, path string, files map[string]string) {
 	}
 }
 
+func TestSetGSDHomeRebindZipToDirectoryClearsArchiveBinding(t *testing.T) {
+	ws := t.TempDir()
+	dirHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dirHome, "templates"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirHome, "templates", "a.tmpl"), []byte("dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	zipHome := filepath.Join(t.TempDir(), "gsd-assets.zip")
+	writeHomeZip(t, zipHome, map[string]string{"templates/a.tmpl": "zip"})
+	r, err := OpenReader(ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.SetGSDHome(zipHome)
+	if res := r.ReadBytes(TrustRootGSDHome, "templates/a.tmpl"); string(res.Data) != "zip" {
+		t.Fatalf("expected zip content, got %+v", res)
+	}
+	r.SetGSDHome(dirHome)
+	if err := os.Remove(zipHome); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.ReadBytes(TrustRootGSDHome, "templates/a.tmpl"); res.Error != "" || string(res.Data) != "dir" {
+		t.Fatalf("expected directory content after rebind, got %+v", res)
+	}
+}
+
 func TestGSDHomeRootDirAndZipWithLimits(t *testing.T) {
 	ws := t.TempDir()
 	dirHome := t.TempDir()
