@@ -1,0 +1,303 @@
+---
+title: "Track 8 Follow-Up: Bounded Bundle Streaming, Hold-Scan Fail-Closed Semantics, Review-Recorder Concurrency & Liveness, Primitive Hardening, and Agent Tool Grants Plan"
+description: "Deliver bounded streaming reader API in internal/bundle & internal/harnessread (9152666E), fail-closed queue-item and backlog-root hold scanning in internal/gates/holds.go (F7ECBA29), per-manifest exclusive locking and recorder/recovery liveness coordination in internal/ops/reviewrecord.go (E1A8A538, 610CBAA9), execution & path containment primitive hardening in internal/ops (02D81D6E), and Stage/Orchestrator agent tool declaration updates (A602872A, 730C7684)"
+doc_type: plan
+date: 2026-10-29
+plan_id: "track8-substrate-concurrency-and-hold-hardening"
+revision: 1
+plan_review_cycles: 1
+status: "reviewed"
+requires_plan_hardening: "yes"
+plan_hardening_status: "hardened"
+feature_id: "217-F"
+shipment_id: "224-S"
+deliberation_path: "docs/decisions/2026-10-29-track8-substrate-concurrency-and-hold-hardening-deliberation.md"
+review_manifest: docs/reviews/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan-review.md
+source_history:
+  - "created revision 1 from deliberation docs/decisions/2026-10-29-track8-substrate-concurrency-and-hold-hardening-deliberation.md covering stash entries 9152666E, F7ECBA29, E1A8A538, 610CBAA9, A602872A, 730C7684, and 02D81D6E"
+  - "review attempt 1: PASS (plan revision 1) -> docs/reviews/review-history/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan-review-attempt-01.md"
+---
+
+# Implementation Plan: Track 8 Follow-Up — Bounded Bundle Streaming, Hold-Scan Fail-Closed Semantics, Review-Recorder Concurrency & Liveness, Primitive Hardening, and Agent Tool Grants (`224-S` / `217-F`)
+
+## Problem Frame
+
+Seven P-021 C2 `DEFERRED SCOPE EXPANSION` stash entries (`9152666E`, `F7ECBA29`, `E1A8A538`, `610CBAA9`, `A602872A`, `730C7684`, `02D81D6E`) were deliberated in `docs/decisions/2026-10-29-track8-substrate-concurrency-and-hold-hardening-deliberation.md`:
+
+1. **`9152666E` (`medium`, `task`, deferred from `223-S` / `216.001-T`, PR #48)**: `Bundle.ReadFile` in `internal/bundle/bundle.go` reads ZIP archive entries via an unbounded `io.ReadAll(rc)`, while `internal/harnessread/reader.go` (`readHomeZip`) opens `zip.OpenReader` directly instead of routing through a bounded streaming API on `internal/bundle`. Adding `Bundle.OpenFile` and `Bundle.ReadFileBounded` to `internal/bundle` and wiring `internal/harnessread` to use it ensures all callers enforce per-file and remaining-total byte limits before buffering a ZIP entry into memory.
+2. **`F7ECBA29` (`low`, `task`, deferred from `223-S` / `216.004-T`, PR #49)**: `loadHoldItems` in `internal/gates/holds.go` silently skips `.md` queue files with missing or unparseable YAML frontmatter or missing `id`, `EvaluateWorkspaceHolds` returns an empty hold map (`holds, nil`) when `backlogroot.Resolve` returns an error or empty root, and `LoadShipmentCoverage` swallows both root-resolution and queue-item scan errors. We must make `loadHoldItems`, `EvaluateWorkspaceHolds`, and `LoadShipmentCoverageChecked` fail closed on unreadable/unparseable queue items and unresolved backlog roots (surfacing `STASH_HOLD_SCAN_UNAVAILABLE`, which `--force` never overrides), while preserving audited operator-only `--force` behavior on `SHIPMENT_ON_HOLD`.
+3. **`E1A8A538` (`medium`, `task`, deferred from `223-S` / `216.002-T`, PR #49) + `610CBAA9` (`medium`, `task`, deferred from `223-S` / `216.002-T`, PR #49)**: `RecordReviewResult` in `internal/ops/reviewrecord.go` runs `prepareRecording` (validating `attempt`, artifact absence, and manifest state) *before* creating the exclusive `.review-pending.json` marker, allowing concurrent writers to pass `prepareRecording` on a stale snapshot and overwrite an immutable artifact/manifest once the first writer finishes. Meanwhile, `RecoverReviewRecording` does not coordinate with an active recorder, so invoking `review_recover-recording` while `RecordReviewResult` is between `recordStepIntent` and `recordStepManifest` can delete an in-flight artifact and `.review-pending.json` marker. Both must coordinate via a per-manifest exclusive lock file (`<manifest dir>/.<manifest>.review.lock`) acquired before `prepareRecording` and before recovery inspection.
+4. **`02D81D6E` (`low`, `task`, deferred from `185-S` / `179-F`, PR #37)**: Harden `internal/ops/exec.go` and `internal/ops/containment.go` beyond the initial `179-F` contract: (a) cap `ExecFixedArgv` stdout/stderr buffers (`DefaultMaxExecOutputBytes = 16 << 20`, returning `ErrExecOutputTooLarge` on overflow); (b) reject current-directory / relative `PATH` hijacks (`exec.ErrDot` or non-absolute `LookPath` result) when resolving allowlisted bare executable names in `ExecFixedArgv`; (c) validate `ExecSpec.Dir` when non-empty (requiring an existing canonical directory with no post-symlink `..` traversal, and verifying `ResolveContainedPath(spec.WorkspaceRoot, spec.Dir)` when `spec.WorkspaceRoot != ""`); and (d) reject Windows Alternate Data Streams (`:` in any path component) and Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0`..`COM9`, `LPT0`..`LPT9`, including superscript digits, with or without extensions, case-insensitively) across all platforms in `ResolveContainedPath`.
+5. **`A602872A` (`medium`, `task`, deferred from `223-S` / `216.005-T`, PR #49) + `730C7684` (`low`, `task`, deferred from `180-S` / `172.009-T`, PR #43)**: Grant `gsd/review_record-result` and `gsd/review_recover-recording` to the Stage agent's `tools:` frontmatter list in `templates/agents/_stage.agent.md.tmpl` and `.github/agents/_stage.agent.md`, narrow the Orchestrator agent's backlogit tool wildcard (`'backlogit/*'` / `{{BACKLOG_TOOLS}}`) in `templates/agents/_orchestrator.agent.md.tmpl` and `.github/agents/_orchestrator.agent.md` to `{{BACKLOG_TOOLS_GUARDED}}` / `checkpoint.BacklogitTools`, and refresh `.gsd/harness-manifest.yaml` checksums in one atomic commit.
+
+## Requirements Trace
+
+| Requirement | Source Stash / Deliberation | Target Unit |
+|---|---|---|
+| R1. Add `Bundle.OpenFile` and `Bundle.ReadFileBounded` (plus `DefaultMaxBundleFileBytes` and `ErrEntryTooLarge`) to `internal/bundle/bundle.go`, wire `internal/harnessread/reader.go` (`readHomeZip`) to stream through `bundle.Open` / `Bundle.OpenFile` with per-file and remaining-total byte limits enforced before buffering, and add oversized-ZIP-entry regression tests | `9152666E` | Unit 1 (`217.001-T`) |
+| R2. Make `loadHoldItems`, `EvaluateWorkspaceHolds`, and `LoadShipmentCoverageChecked` (`internal/gates/holds.go` and `internal/cli/cli.go`) fail closed on unreadable/unparseable queue items and unresolved/conflicting backlog roots, and verify `--force` never overrides `STASH_HOLD_SCAN_UNAVAILABLE` while preserving audited operator `--force` on `SHIPMENT_ON_HOLD` | `F7ECBA29` | Unit 2 (`217.002-T`) |
+| R3. Acquire a per-manifest exclusive lock (`<manifest dir>/.<manifest>.review.lock`) in `RecordReviewResult` before `prepareRecording` and in `RecoverReviewRecording` before inspecting `.review-pending.json` (`internal/ops/reviewrecord.go`, `internal/ops/reviewops.go`) so concurrent recorders and recovery runs fail closed with `ErrRecordingActive` (`RECORDING_ACTIVE`) | `E1A8A538`, `610CBAA9` | Unit 3 (`217.003-T`) |
+| R4. Harden `internal/ops/exec.go` (cap stdout/stderr buffers with `ErrExecOutputTooLarge`, reject relative/`ErrDot` `LookPath` resolutions for bare executables, validate `ExecSpec.Dir`) and `internal/ops/containment.go` (reject Windows ADS `:` and reserved device names across all OSes in `ResolveContainedPath`) | `02D81D6E` | Unit 4 (`217.004-T`) |
+| R5. Atomically update `templates/agents/_stage.agent.md.tmpl` + `.github/agents/_stage.agent.md` (grant `gsd/review_record-result` and `gsd/review_recover-recording`), `templates/agents/_orchestrator.agent.md.tmpl` + `.github/agents/_orchestrator.agent.md` (narrow `'backlogit/*'` / `{{BACKLOG_TOOLS}}` to `{{BACKLOG_TOOLS_GUARDED}}` / `checkpoint.BacklogitTools`), and `.gsd/harness-manifest.yaml` checksums | `A602872A`, `730C7684` | Unit 5 (`217.005-T`) |
+
+## Implementation Units
+
+### Unit 1 (`217.001-T`): `9152666E` — Bounded Streaming Reader API in `internal/bundle` & `internal/harnessread`
+
+* **Harness Surface**: `harness-surface:harness-architect`
+* **Size / Complexity**: `M` / `medium`
+* **Execution Posture**: `test-first` (write failing oversized-ZIP-entry tests in `internal/bundle/bundle_test.go` and `internal/harnesssurfaces/surfaces_test.go` before modifying `bundle.go` and `reader.go`)
+* **Files Affected**:
+  * `internal/bundle/bundle.go`
+  * `internal/bundle/bundle_test.go`
+  * `internal/harnessread/reader.go`
+  * `internal/harnesssurfaces/surfaces_test.go`
+* **Changes Required**:
+  1. **`internal/bundle/bundle.go`**:
+     - Define `DefaultMaxBundleFileBytes int64 = 16 << 20` (16 MiB) and `ErrEntryTooLarge = errors.New("bundle entry exceeds size limit")`.
+     - Add `func (b *Bundle) OpenFile(relPath string) (io.ReadCloser, int64, error)`:
+       - Normalizes `relPath` with `normalizeRel(relPath)` (rejecting empty/invalid paths).
+       - In ZIP mode (`b.isZip`): looks up `zf, ok := b.zipEntries[norm]`; returns `&os.PathError{Op: "open", Path: norm, Err: os.ErrNotExist}` when absent; returns `&os.PathError{Op: "open", Path: norm, Err: os.ErrInvalid}` when `!zf.Mode().IsRegular()`; rejects `zf.UncompressedSize64 > math.MaxInt64` with `ErrEntryTooLarge`; opens `rc, err := zf.Open()`; and returns `rc, int64(zf.UncompressedSize64), nil`.
+       - In directory mode (`!b.isZip`): opens `f, err := os.Open(filepath.Join(b.sourcePath, filepath.FromSlash(norm)))`, stats `info, err := f.Stat()`, closes `f` and returns `&os.PathError{Op: "open", Path: norm, Err: os.ErrInvalid}` if `!info.Mode().IsRegular()`, and returns `f, info.Size(), nil`.
+     - Add `func (b *Bundle) ReadFileBounded(relPath string, maxBytes int64) ([]byte, error)`:
+       - Rejects `maxBytes < 0` with `fmt.Errorf("invalid bundle maxBytes %d", maxBytes)`.
+       - Calls `rc, declared, err := b.OpenFile(relPath)` (closing `rc` via `defer`).
+       - Checks `declared > maxBytes` *before* allocating or reading, returning `fmt.Errorf("%w: %s (%d > %d)", ErrEntryTooLarge, relPath, declared, maxBytes)`.
+       - Computes `limit := maxBytes + 1` (saturated at `math.MaxInt64` when `maxBytes == math.MaxInt64`), reads `data, err := io.ReadAll(io.LimitReader(rc, limit))`, and if `int64(len(data)) > maxBytes`, returns `fmt.Errorf("%w: %s (> %d)", ErrEntryTooLarge, relPath, maxBytes)`.
+     - Update `func (b *Bundle) ReadFile(relPath string) ([]byte, error)` to delegate to `b.ReadFileBounded(relPath, DefaultMaxBundleFileBytes)`.
+  2. **`internal/harnessread/reader.go`**:
+     - Update `readHomeZip` to open `r.homeZip` via `bundle.Open(r.homeZip)` (deferring `b.Close()`) and call `rc, declared, err := b.OpenFile(want)` instead of duplicating `zip.OpenReader` loops:
+       - Maps `errors.Is(err, os.ErrNotExist)` to `failureResult(ErrPathNotFound, displayPath)`, `errors.Is(err, os.ErrInvalid)` to `failureResult(ErrNotRegularFile, displayPath)`, `errors.Is(err, bundle.ErrEntryTooLarge)` to `failureResult(ErrFileSizeLimit, displayPath)`, and any other open error to `failureResult(ErrIO, displayPath)`.
+       - Enforces `declared > int64(limits.MaxFileBytes)` (`ErrFileSizeLimit`) and `declared > int64(remaining)` (`ErrTotalSizeLimit`) before reading, charges `r.bytesReserved += int(declared)`, reads from `io.LimitReader(rc, int64(bound)+1)`, charges any excess `len(data) - int(declared)` if the stream produced more bytes than declared, and returns `ErrFileSizeLimit` / `ErrTotalSizeLimit` if `len(data)` exceeds `limits.MaxFileBytes` or `remaining`.
+  3. **Unit Tests (`internal/bundle/bundle_test.go`, `internal/harnesssurfaces/surfaces_test.go`)**:
+     - Test `Bundle.ReadFileBounded` and `Bundle.OpenFile` on a ZIP archive containing an entry whose size exceeds `maxBytes`, verifying `errors.Is(err, ErrEntryTooLarge)`.
+     - Test `ResolveShipment` in `internal/harnesssurfaces/surfaces_test.go` against a `gsd-assets.zip` bundle whose surface template entry exceeds `MaxFileBytes` (returning `UNRESOLVED` / `FILE_SIZE_LIMIT`) or `MaxTotalBytes` (returning `UNRESOLVED` / `TOTAL_SIZE_LIMIT`).
+* **Verification**:
+  * `go test -v ./internal/bundle/... ./internal/harnessread/... ./internal/harnesssurfaces/...`
+
+### Unit 2 (`217.002-T`): `F7ECBA29` — Fail-Closed Queue-Item & Backlog-Root Hold Scanning in `internal/gates/holds.go`
+
+* **Harness Surface**: `harness-surface:harness-architect`
+* **Size / Complexity**: `M` / `medium`
+* **Execution Posture**: `test-first`
+* **Files Affected**:
+  * `internal/gates/holds.go`
+  * `internal/gates/holds_test.go`
+  * `internal/cli/cli.go`
+  * `internal/cli/topology_branch_test.go`
+* **Changes Required**:
+  1. **`internal/gates/holds.go`**:
+     - In `loadHoldItems(queueDir string) (map[string]*holdItem, error)`:
+       - Inspect `queueDir` with `qInfo, err := os.Lstat(queueDir)`: if `os.IsNotExist(err)`, return `map[string]*holdItem{}, nil`; if `err != nil`, return `nil, err`; if `qInfo.Mode()&os.ModeSymlink != 0 || !qInfo.IsDir()`, return `nil, fmt.Errorf("queue directory %s is not a regular directory", queueDir)`.
+       - In the `os.ReadDir(queueDir)` loop: if `e.Type()&os.ModeSymlink != 0`, return `nil, fmt.Errorf("queue entry %s is a symlink", e.Name())`.
+       - For every `.md` regular file in `queueDir`:
+         - If `m := frontmatterRegex.FindSubmatchIndex(raw); m == nil`, return `nil, fmt.Errorf("queue entry %s: missing YAML frontmatter", e.Name())` instead of `continue`.
+         - If `err := yaml.Unmarshal(raw[m[2]:m[3]], &fm); err != nil || fm == nil`, return `nil, fmt.Errorf("queue entry %s: malformed YAML frontmatter", e.Name())` instead of `continue`.
+         - If `fm["id"] == nil || strings.TrimSpace(fmt.Sprint(fm["id"])) == ""`, return `nil, fmt.Errorf("queue entry %s: missing id in frontmatter", e.Name())` instead of `continue`.
+     - In `EvaluateWorkspaceHolds(workspace string) (map[string][]HoldRecord, error)`:
+       - When `root, rerr := backlogroot.Resolve(workspace, nil)` returns `rerr != nil`, return `nil, fmt.Errorf("hold scan: %w", rerr)`.
+       - When `root == ""`, return `nil, errors.New("hold scan: backlog storage root not found")`.
+     - Add `LoadShipmentCoverageChecked(workspace string) (map[string][]string, error)`:
+       - Returns an error when `backlogroot.Resolve(workspace, nil)` fails or returns `root == ""`, or when `loadHoldItems(filepath.Join(root, "queue"))` fails.
+       - Update `LoadShipmentCoverage(workspace string) map[string][]string` to call `LoadShipmentCoverageChecked(workspace)` and return an empty map on error for backwards compatibility with existing callers.
+  2. **`internal/cli/cli.go`**:
+     - In `runGateDAGReadiness`: call `cov, cerr := gates.LoadShipmentCoverageChecked(workspace)` after `EvaluateWorkspaceHolds(workspace)` and return the `status: "degraded"` payload if `cerr != nil`.
+     - In `runGatePipelineTopology`: preserve and verify that any error from `EvaluateWorkspaceHolds(workspace)` (including queue-item YAML parse errors and unresolved/conflicting backlog-root errors) sets `holdUnavailable = true` and emits `STASH_HOLD_SCAN_UNAVAILABLE`, which `--force` cannot override.
+  3. **Unit & CLI Tests (`internal/gates/holds_test.go`, `internal/cli/topology_branch_test.go`)**:
+     - Test in `internal/gates/holds_test.go` that `EvaluateWorkspaceHolds` and `LoadShipmentCoverageChecked` fail closed on: (a) a queue `.md` file without frontmatter, (b) a queue `.md` file with invalid YAML frontmatter, (c) a queue `.md` file missing `id`, (d) a workspace with no `.backlog`/`.backlogit` directory, and (e) a workspace with both `.backlog` and `.backlogit` present (dual-root conflict).
+     - Test in `internal/cli/topology_branch_test.go` that `gsd gate pipeline-topology --phase pre_claim --force` fails closed with `status: "block"`, `exit_code: 1`, `token: "STASH_HOLD_SCAN_UNAVAILABLE"` when a queue `.md` item has malformed YAML frontmatter or when the backlog root is missing/conflicting.
+* **Verification**:
+  * `go test -v ./internal/gates/... ./internal/cli/...`
+
+### Unit 3 (`217.003-T`): `E1A8A538` & `610CBAA9` — Per-Manifest Exclusive Locking & Recorder/Recovery Liveness Coordination in `internal/ops/reviewrecord.go`
+
+* **Harness Surface**: `harness-surface:harness-architect`
+* **Size / Complexity**: `M` / `medium`
+* **Execution Posture**: `test-first`
+* **Files Affected**:
+  * `internal/ops/reviewrecord.go`
+  * `internal/ops/reviewops.go`
+  * `internal/ops/reviewrecord_test.go`
+* **Changes Required**:
+  1. **`internal/ops/reviewrecord.go`**:
+     - Define `ErrRecordingActive = errors.New("a review recording is currently active for this manifest")`.
+     - Add `manifestLockRel(manifestRel string) string` returning `path.Join(path.Dir(manifestRel), "."+path.Base(manifestRel)+".review.lock")`.
+     - Add `acquireManifestLock(root, manifestPath string) (unlock func(), err error)`:
+       - Resolves `absRoot` and `realRoot` (`filepath.EvalSymlinks`), then resolves `_, manifestRel, err := containedRel(realRoot, root, manifestPath)` and `lockAbs, _, err := containedRel(realRoot, root, manifestLockRel(manifestRel))`.
+       - Ensures parent directory exists (`os.MkdirAll(filepath.Dir(lockAbs), 0o755)`).
+       - Creates `lockAbs` exclusively via `createExclusive(lockAbs, lockBytes)` where `lockBytes` encodes `{"pid": os.Getpid(), "created_at_unix_nano": time.Now().UnixNano(), "manifest": manifestRel}`.
+       - If `errors.Is(err, os.ErrExist)`, returns `nil, ErrRecordingActive`.
+       - Returns `unlock := func() { _ = os.Remove(lockAbs) }, nil`.
+     - In `recordReviewResult(root string, r ReviewResult, hook func(step string) error) error`:
+       - Validate `r.ManifestPath` and call `unlock, err := acquireManifestLock(root, r.ManifestPath)` **before** calling `prepareRecording(root, r)`.
+       - Defer `unlock()` so the per-manifest lock is held continuously from before `prepareRecording` through `recordStepFinish` (or rollback / `errSimulatedCrash` exit, where releasing the lock upon simulated crash exit leaves `.review-pending.json` on disk for post-crash `RecoverReviewRecording` while keeping the lock held whenever `recordReviewResult` is actively running or paused inside a `hook` callback).
+     - In `RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error)`:
+       - Acquire `unlock, err := acquireManifestLock(root, manifestRel)` (and `defer unlock()`) **before** inspecting `intentAbs` (`.review-pending.json`). While an active `RecordReviewResult` holds the per-manifest lock, `RecoverReviewRecording` immediately returns `"", ErrRecordingActive` without removing `.review-pending.json` or the in-flight artifact.
+  2. **`internal/ops/reviewops.go`**:
+     - In `reviewErrorResult(err error)`, map `case errors.Is(err, ErrRecordingActive): code = "RECORDING_ACTIVE"`.
+  3. **Unit Tests (`internal/ops/reviewrecord_test.go`)**:
+     - Test that two concurrent `RecordReviewResult` calls on the same manifest serialize/reject via `acquireManifestLock` before `prepareRecording` so neither can validate against a stale snapshot and overwrite the other's artifact or manifest.
+     - Test that calling `RecoverReviewRecording` while `recordReviewResult` is paused inside its `hook` at `recordStepArtifact` or `recordStepManifest` (after `.review-pending.json` and the artifact are written to disk) returns `ErrRecordingActive`, leaves `.review-pending.json` and the in-flight artifact untouched, and allows the paused `recordReviewResult` to complete cleanly when resumed.
+* **Verification**:
+  * `go test -v ./internal/ops/...`
+
+### Unit 4 (`217.004-T`): `02D81D6E` — Harden `internal/ops` Execution & Path Containment Primitives (`internal/ops/exec.go` and `internal/ops/containment.go`)
+
+* **Harness Surface**: `harness-surface:harness-architect`
+* **Size / Complexity**: `M` / `medium`
+* **Execution Posture**: `test-first`
+* **Files Affected**:
+  * `internal/ops/exec.go`
+  * `internal/ops/exec_test.go`
+  * `internal/ops/containment.go`
+  * `internal/ops/containment_test.go`
+* **Changes Required**:
+  1. **`internal/ops/exec.go`**:
+     - Define `DefaultMaxExecOutputBytes int64 = 16 << 20` (16 MiB) and `ErrExecOutputTooLarge = errors.New("exec output exceeds limit")`.
+     - Add optional fields `MaxOutputBytes int64` and `WorkspaceRoot string` to `ExecSpec`.
+     - Implement a `boundedBuffer` writer capping buffered bytes at `limit` (defaulting to `DefaultMaxExecOutputBytes` when `spec.MaxOutputBytes <= 0`); if either `stdout` or `stderr` exceeds `limit`, `ExecFixedArgv` returns `fmt.Errorf("%w: limit %d bytes", ErrExecOutputTooLarge, limit)`.
+     - Validate `spec.Dir` when non-empty:
+       - Reject any `..` segment after a symlink in `spec.Dir` (`validateWorkingDir(spec.Dir, spec.WorkspaceRoot)`), verify `spec.Dir` exists and is a directory after `filepath.EvalSymlinks`, and when `spec.WorkspaceRoot != ""`, verify `ResolveContainedPath(spec.WorkspaceRoot, spec.Dir)` succeeds.
+     - Harden bare executable resolution in `ExecFixedArgv` / `rejectScriptExecutable`:
+       - When `exe` contains no path separator (`/` or `\`), resolve `p, err := exec.LookPath(exe)`. If `errors.Is(err, exec.ErrDot)` or (when `err == nil`) `!filepath.IsAbs(p)`, reject with `fmt.Errorf("%w: relative PATH resolution for %q", ErrExecNotAllowed, exe)`. When `err == nil`, use the resolved absolute path `p` for both `rejectScriptExecutable` and `exec.CommandContext(ctx, execPath, spec.Argv[1:]...)` so `cmd.Dir` can never redirect a bare executable name to a binary inside `spec.Dir`.
+  2. **`internal/ops/containment.go`**:
+     - In `ResolveContainedPath(root, candidate string)` / `walkResolve(start, rest string)`:
+       - Reject any component of `rest` that contains `:` (Windows Alternate Data Stream syntax such as `file.txt:stream` or drive-colon injection inside a segment) on **all operating systems** with `ErrPathEscape`.
+       - Reject any component of `rest` that ends with a trailing `.` or ASCII space (when not `.` or `..`) or whose base stem (before the first `.`) matches a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0`..`COM9`, `LPT0`..`LPT9`, including superscript digits `\u00b9`, `\u00b2`, `\u00b3`, case-insensitively) on **all operating systems** with `ErrPathEscape`.
+  3. **Unit Tests (`internal/ops/exec_test.go`, `internal/ops/containment_test.go`)**:
+     - Test `ExecFixedArgv` stdout and stderr cap overflow returning `ErrExecOutputTooLarge`.
+     - Test `ExecFixedArgv` rejecting a bare executable resolved via `.` in `PATH` (`ErrExecNotAllowed`).
+     - Test `ExecFixedArgv` rejecting an invalid, non-directory, or escaping `ExecSpec.Dir` (when `WorkspaceRoot` is set or when `Dir` traverses `..` after a symlink).
+     - Test `ResolveContainedPath` rejecting Windows Alternate Data Streams (`a.txt:$DATA`, `sub/file.txt:secret`) and reserved device names (`CON`, `nul.txt`, ` Aux .md`, `com1.tar.gz`, `LPT9`, `trailing.`) on all platforms with `ErrPathEscape`.
+* **Verification**:
+  * `go test -v ./internal/ops/...`
+
+### Unit 5 (`217.005-T`): `A602872A` & `730C7684` — Atomic Template, Mirror, and Manifest Activation for Stage MCP Review Tool Grants and Orchestrator Backlogit Tool Narrowing
+
+* **Harness Surface**: `harness-surface:none`
+* **Size / Complexity**: `S` / `low`
+* **Dependencies**: `217.001-T`, `217.002-T`, `217.003-T`, `217.004-T` (`blocks`)
+* **Execution Posture**: `atomic-activation` (D2 `ACTIVATE` — zero `.go` files modified)
+* **Files Affected**:
+  * `templates/agents/_stage.agent.md.tmpl`
+  * `.github/agents/_stage.agent.md`
+  * `templates/agents/_orchestrator.agent.md.tmpl`
+  * `.github/agents/_orchestrator.agent.md`
+  * `.gsd/harness-manifest.yaml`
+* **Changes Required**:
+  1. **`templates/agents/_stage.agent.md.tmpl` and `.github/agents/_stage.agent.md` (`A602872A`)**:
+     - In `templates/agents/_stage.agent.md.tmpl`, update frontmatter `tools:` to include `gsd/review_record-result, gsd/review_recover-recording`:
+       `tools: vscode, execute, read, agent, edit, search, todo, memory, gsd/review_record-result, gsd/review_recover-recording, {{BACKLOG_TOOLS_GUARDED}}`
+     - In `.github/agents/_stage.agent.md`, add `gsd/review_record-result, gsd/review_recover-recording` to the frontmatter `tools:` list and align the `backlogit/*` entries with `checkpoint.BacklogitToolDeclarations()` (excluding `backlogit_create_checkpoint`).
+  2. **`templates/agents/_orchestrator.agent.md.tmpl` and `.github/agents/_orchestrator.agent.md` (`730C7684`)**:
+     - In `templates/agents/_orchestrator.agent.md.tmpl`, replace `{{BACKLOG_TOOLS}}` with `{{BACKLOG_TOOLS_GUARDED}}` on the frontmatter `tools:` line:
+       `tools: vscode, execute, read, agent, edit, search, todo, memory, {{BACKLOG_TOOLS_GUARDED}}`
+     - In `.github/agents/_orchestrator.agent.md`, replace `'backlogit/*'` on the frontmatter `tools:` line with the enumerated `checkpoint.BacklogitToolDeclarations()` list (`backlogit/backlogit_abandon_checkpoint, ..., backlogit/backlogit_update_item`), ensuring `backlogit_create_checkpoint` and `'backlogit/*'` do not appear.
+  3. **`.gsd/harness-manifest.yaml`**:
+     - Refresh the LF-normalized SHA-256 checksums (`git cat-file -p :<path>`) for `.github/agents/_stage.agent.md` and `.github/agents/_orchestrator.agent.md` in the same atomic commit.
+* **Verification**:
+  * `go test -count=1 ./...`
+  * `go run ./cmd/gsd verify-workspace --workspace . --json` (exits 0 with `blockers: 0`, `strict_schema_blockers: 0`, `warnings: 0`, `skipped: 0`).
+
+## Dependency Order
+
+* **Wave 1 (Independent Go Units — `harness-surface:harness-architect`)**:
+  * `217.001-T` (Unit 1: `internal/bundle` + `internal/harnessread` bounded streaming reader)
+  * `217.002-T` (Unit 2: `internal/gates/holds.go` + `internal/cli/cli.go` fail-closed queue-item & backlog-root hold scan)
+  * `217.003-T` (Unit 3: `internal/ops/reviewrecord.go` + `internal/ops/reviewops.go` per-manifest lock & liveness coordination)
+  * `217.004-T` (Unit 4: `internal/ops/exec.go` + `internal/ops/containment.go` execution & path containment primitive hardening)
+* **Wave 2 (Atomic Activation — `harness-surface:none`, depends on `217.001-T`..`217.004-T`)**:
+  * `217.005-T` (Unit 5: Stage & Orchestrator agent templates, installed mirrors, and `.gsd/harness-manifest.yaml` checksums)
+
+## Plan Hardening Signals (REQUIRED)
+
+* **public API, schema, or contract change**: **present** — adds `Bundle.OpenFile` and `Bundle.ReadFileBounded` to `internal/bundle`, `LoadShipmentCoverageChecked` to `internal/gates`, `ErrRecordingActive` (`RECORDING_ACTIVE`) to `internal/ops`, `ErrExecOutputTooLarge` and `MaxOutputBytes`/`WorkspaceRoot` to `internal/ops.ExecSpec`, and updates Stage/Orchestrator agent frontmatter tool declarations.
+* **security, auth, permission, or compliance-sensitive behavior**: **present** — hardens `ExecFixedArgv` against output OOM, `PATH=.` hijacks, and `ExecSpec.Dir` escapes; hardens `ResolveContainedPath` against Windows ADS (`:`) and reserved device names; enforces fail-closed hold scanning on malformed queue items; and narrows the Orchestrator's `'backlogit/*'` wildcard.
+* **migration, backfill, destructive data/config action, or irreversible step**: **absent**.
+* **external integration, operator checkpoint, or external dependency**: **present** — updates Stage and Orchestrator MCP tool grants in `.github/agents/` and `templates/agents/`.
+* **high runtime, rollout, or rollback risk**: **present** — modifies manifest-tracked installed agent mirrors (`.github/agents/_stage.agent.md`, `.github/agents/_orchestrator.agent.md`) and core `internal/ops` / `internal/gates` substrates.
+
+Requires plan hardening: yes
+
+## Runtime Verification and Closure
+
+* **Changed Runtime Surfaces**:
+  * `runtime_surfaces.cli: true` (`gsd harness resolve`, `gsd gate pipeline-topology`, `gsd gate dag-readiness`, `gsd op review record-result`, `gsd op review recover-recording`, `gsd verify-workspace`).
+* **Runtime Verification Probes**:
+  1. `go build -o gsd.exe ./cmd/gsd && .\gsd.exe --help` (exits 0).
+  2. `.\gsd.exe verify-workspace --workspace . --json` (exits 0; `blockers: 0`, `warnings: 0`, `skipped: 0`).
+  3. `.\gsd.exe checkpoint scan --json` (exits 0; `blocking.count: 0`).
+  4. `.\gsd.exe gate dag-readiness --workspace . --json` (exits 0; `status: "ok"`).
+  5. `go test -count=1 ./...` (exits 0 across all packages).
+* **Operational Closure Expectations**:
+  * Post-merge closure artifact `docs/closure/224-S-217-F-post-merge-closure.md` with runtime command validator evidence, rollback procedure (`git revert -m 1 <merge_sha>`), and P-020 context compaction.
+
+## Plan Hardening
+
+### 1. Risk Triggers and Protected Invariants
+
+* **Trigger 1 (`9152666E` — Bounded Bundle Streaming & Reader Reservation Integrity, Unit 1)**:
+  * *Invariant P-BND-1*: `Bundle.ReadFileBounded(relPath, maxBytes)` MUST check `declared > maxBytes` *before* allocating a buffer or reading from the ZIP entry stream, saturate `maxBytes + 1` at `math.MaxInt64` to prevent integer overflow, and read through `io.LimitReader(rc, limit)` so a spoofed ZIP header whose decompressed stream exceeds `maxBytes` is rejected at `maxBytes + 1` bytes.
+  * *Invariant P-BND-2*: `readHomeZip` in `internal/harnessread/reader.go` MUST preserve monotonic `filesClaimed` and `bytesReserved` accounting across all success and error paths, matching existing `harnessread` and `harnesssurfaces` contracts.
+* **Trigger 2 (`F7ECBA29` — Fail-Closed Queue-Item & Backlog-Root Hold Scan, Unit 2)**:
+  * *Invariant P-HLD-1*: `loadHoldItems` MUST fail closed on any `.md` file in `queue/` that is a symlink, lacks YAML frontmatter, has malformed YAML frontmatter, or lacks a non-empty `id`, and `EvaluateWorkspaceHolds` / `LoadShipmentCoverageChecked` MUST fail closed when `backlogroot.Resolve` returns an error or an empty root.
+  * *Invariant P-HLD-2*: In `runGatePipelineTopology`, any error returned by `EvaluateWorkspaceHolds` MUST emit `STASH_HOLD_SCAN_UNAVAILABLE` (`holdUnavailable = true`) and MUST NEVER be overridden by `--force`, whereas `SHIPMENT_ON_HOLD` remains overridable via CLI `--force` only when `AppendForceAudit` writes a durable force-audit log naming `SHIPMENT_ON_HOLD`.
+* **Trigger 3 (`E1A8A538` & `610CBAA9` — Review Recorder Lock Ordering & Recovery Liveness, Unit 3)**:
+  * *Invariant P-REC-1*: `RecordReviewResult` MUST acquire the per-manifest exclusive lock (`<manifest dir>/.<manifest>.review.lock`) *before* `prepareRecording` reads the plan, manifest, or artifact paths, and hold it until `.review-pending.json` is removed (or rolled back).
+  * *Invariant P-REC-2*: `RecoverReviewRecording` MUST acquire the same per-manifest exclusive lock *before* reading `.review-pending.json`; if an active `RecordReviewResult` holds the lock, `RecoverReviewRecording` MUST refuse with `ErrRecordingActive` (`RECORDING_ACTIVE`) without modifying `.review-pending.json` or the in-flight artifact. When `recordReviewResult` exits via `errSimulatedCrash`, the per-manifest lock is released via `defer` so post-crash recovery tests can immediately exercise `RecoverReviewRecording` on the surviving `.review-pending.json` marker.
+* **Trigger 4 (`02D81D6E` — `internal/ops` Execution & Path Containment Hardening, Unit 4)**:
+  * *Invariant P-PRM-1*: `ExecFixedArgv` MUST cap both stdout and stderr at `MaxOutputBytes` (default 16 MiB) and return `ErrExecOutputTooLarge` on overflow, reject relative or `exec.ErrDot` `LookPath` results for bare executables with `ErrExecNotAllowed`, and validate `ExecSpec.Dir` when non-empty.
+  * *Invariant P-PRM-2*: `ResolveContainedPath` MUST reject Windows Alternate Data Streams (`:` in any path component) and Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0`..`COM9`, `LPT0`..`LPT9`, with or without extensions, case-insensitively) on all platforms with `ErrPathEscape`.
+* **Trigger 5 (`A602872A` & `730C7684` — D2 Atomic Agent Tool Activation & Checksum Parity, Unit 5)**:
+  * *Invariant P-ACT-1*: Unit 5 (`217.005-T`) carries `harness-surface:none`, modifies zero `.go` files, preserves `TestNoInventoriedProducerDeclaresTheRawTool`, `TestOperationSubstrateActivationContract`, and `TestToolScopeWholeCorpusParity`, and refreshes `.gsd/harness-manifest.yaml` checksums from LF-normalized staged blobs in the same atomic commit.
+
+### 2. Reinforced Instructions and Learnings Consulted
+
+* `docs/compound/2026-10-28-safe-operation-primitive-pitfalls.md` — saturate `limit+1` lookahead and validate path components in order.
+* `docs/compound/2026-10-28-checkpoint-producer-guard-pitfalls.md` — narrow `backlogit` tool grants to `checkpoint.BacklogitTools` without adding non-producer agents to `schemas/checkpoint-producer-inventory.json`.
+* `docs/compound/2026-10-28-review-authority-admission-pitfalls.md` — preserve 3-file review recorder invariants across crash and recovery paths.
+* `docs/compound/2026-10-28-branch-resolution-gate-fail-closed-pitfalls.md` — fail closed on every gate input (`loadHoldItems`, `EvaluateWorkspaceHolds`, `LoadShipmentCoverageChecked`).
+
+### 3. Risky Action Classification (`strict-safety`)
+
+| ProposedAction | Target Surface | ActionRisk | Approval / Pre-Authorization | Rollback / Mitigation |
+|---|---|---|---|---|
+| `AddBoundedBundleReaderAndWireHarnessRead` | `internal/bundle/bundle.go`, `internal/harnessread/reader.go` | `moderate` | Pre-authorized under P-017 Dark Mode (`DARK_MODE_ACTIVE`) | Revert unit commit; unit tests verify both ZIP and directory bundle modes |
+| `FailClosedQueueAndRootHoldScan` | `internal/gates/holds.go`, `internal/cli/cli.go` | `moderate` | Pre-authorized under P-017 Dark Mode (`DARK_MODE_ACTIVE`) | Revert unit commit; unit and CLI tests verify fail-closed `STASH_HOLD_SCAN_UNAVAILABLE` |
+| `AddPerManifestReviewLockAndLivenessCheck` | `internal/ops/reviewrecord.go`, `internal/ops/reviewops.go` | `moderate` | Pre-authorized under P-017 Dark Mode (`DARK_MODE_ACTIVE`) | Revert unit commit; crash-simulation and concurrency tests verify lock lifecycle |
+| `HardenExecAndContainmentPrimitives` | `internal/ops/exec.go`, `internal/ops/containment.go` | `moderate` | Pre-authorized under P-017 Dark Mode (`DARK_MODE_ACTIVE`) | Revert unit commit; cross-platform unit tests verify output bounds, `LookPath`, `Dir`, ADS, and device names |
+| `ActivateStageAndOrchestratorToolGrants` | `templates/agents/**`, `.github/agents/**`, `.gsd/harness-manifest.yaml` | `moderate` | Pre-authorized under P-017 Dark Mode (`DARK_MODE_ACTIVE`) | LF-normalized index-blob SHA-256 verification before commit; `git revert` restores all files atomically |
+
+### 4. Added Verification, Rollback, Monitoring, and Operator-Checkpoint Detail
+
+* **Pre-commit Index-Snapshot Verification (Unit 5)**: Stage modified files first, compute SHA-256 over `git cat-file -p :<path>` (LF-normalized index blob) for `.github/agents/_stage.agent.md` and `.github/agents/_orchestrator.agent.md`, update `.gsd/harness-manifest.yaml` `artifacts[].checksum`, stage `.gsd/harness-manifest.yaml`, and verify `go test ./...` and `gsd verify-workspace --workspace . --json` before committing.
+* **Rollback Procedure**: Whole-shipment rollback via `git revert -m 1 <merge_commit_sha>`; per-unit rollback via `git revert <unit_commit_sha>`.
+* **Unresolved Operator Decisions**: None.
+
+## Plan Review
+
+* `dispatch_mode: single-agent-declared-degradation`
+* `decision: PASS`
+* **Declared Degradation (P-012)**: `TOOL_DEGRADED: reviewer-subagent-dispatch — declared fallback: single-agent persona pass`
+* **Manifest Authority**: `docs/reviews/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan-review.md` (`latest_attempt: 1`, `verdict: PASS`, `plan_revision: 1`)
+* **Immutable Attempt Artifact**:
+  * Attempt 1 (`plan_revision: 1`): `docs/reviews/review-history/2026-10-29-track8-substrate-concurrency-and-hold-hardening-plan-review-attempt-01.md`
+* **Plan Hardening Gate (P-006)**: Required (`Requires plan hardening: yes`) and satisfied (`## Plan Hardening` present with protected invariants P-BND-1..P-ACT-1 and `strict-safety` `ProposedAction` / `ActionRisk` table).
+
+### Persona Coverage
+
+| Persona | Installed Identity File | Execution Mode | Findings | Verdict |
+|---|---|---|---|---|
+| **Constitution Reviewer** | `.github/agents/subagents/constitution-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
+| **Go Reviewer** | `.github/agents/subagents/correctness-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
+| **Scope Boundary Auditor** | `.github/agents/subagents/scope-boundary-auditor.agent.md` | Inline persona pass | 0 findings | PASS |
+| **Learnings Researcher** | `.github/agents/subagents/learnings-researcher.agent.md` | Inline persona pass | 0 findings | PASS |
+| **Architecture Strategist** | `.github/agents/subagents/architecture-strategist.agent.md` | Inline persona pass | 0 findings | PASS |
+| **Agent-Native Parity Reviewer** | `.github/agents/subagents/agent-native-parity-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
+| **Security Lens Reviewer** | `.github/agents/subagents/security-lens-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
+| **Template Integrity Reviewer** | `.github/agents/subagents/template-integrity-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
+| **Schema-CLI-Docs Coupling Reviewer** | `.github/agents/subagents/schema-cli-docs-coupling-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
+
+### Findings by Severity
+
+* **P0 / P1 / P2 / P3**: None (0 open). All 5 units honor P-004 `harness-surface` width isolation (`217.001-T`..`217.004-T` carry `harness-surface:harness-architect`; `217.005-T` carries `harness-surface:none`), D2 (`PREPARE -> VERIFY -> ACTIVATE`), and the 2-hour task granularity rule.
