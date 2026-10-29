@@ -227,6 +227,57 @@ func TestReadSurfaceTemplateLedgersMissingWorkspaceCandidateForRecheck(t *testin
 	}
 }
 
+func TestRecheckDetectsHomeArchiveToDirectoryPrecedenceSwitch(t *testing.T) {
+	ws := setupInstalledOnlyWorkspace(t)
+	home := t.TempDir()
+	zf, err := os.Create(filepath.Join(home, "gsd-assets.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	w, err := zw.Create("templates/skills/harness-architect/SKILL.md.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(homeTemplate)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zf.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_HOME", home)
+	reader, err := harnessread.OpenReader(ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ledger []ledgerEntry
+	sid := "harness-architect"
+	readSurfaceTemplate(reader, &ledger, "skills/harness-architect/SKILL.md.tmpl", &sid)
+	if len(ledger) != 2 || ledger[1].Root != harnessread.TrustRootGSDHome || ledger[1].Error != "" {
+		t.Fatalf("expected a successful archive-backed home read: %+v", ledger)
+	}
+	// templates/ and schemas/ appear in the formerly archive-only home: precedence
+	// switches to the directory, whose template content is identical.
+	for _, rel := range []string{
+		filepath.Join("templates", "skills", "harness-architect", "SKILL.md.tmpl"),
+		filepath.Join("schemas", "x.json"),
+	} {
+		p := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(homeTemplate), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rc := runRecheck(reader, ledger); rc.ChangedStage == nil {
+		t.Fatal("a directory-vs-archive home precedence switch must be detected as a change")
+	}
+}
+
 func TestResolveShipmentRelativeGSDHomeDotIsBound(t *testing.T) {
 	ws := setupInstalledOnlyWorkspace(t)
 	home := t.TempDir()

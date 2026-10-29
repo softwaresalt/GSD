@@ -690,6 +690,9 @@ type ledgerEntry struct {
 	Data      []byte
 	Error     harnessread.ReadErrorCode
 	SurfaceID *string
+	// Home is the resolved gsd home (directory or archive path) a TrustRootGSDHome
+	// read was served from, so the recheck can detect directory-vs-archive switches.
+	Home string
 }
 
 func ledgeredRead(reader *harnessread.Reader, ledger *[]ledgerEntry, root harnessread.TrustRoot, path string, stage ReadStage, surfaceID *string) harnessread.ReadResult {
@@ -1156,6 +1159,7 @@ func readSurfaceTemplate(reader *harnessread.Reader, ledger *[]ledgerEntry, temp
 	rel := fmt.Sprintf("%s/%s", templatesDir, template)
 	res := reader.ReadBytes(harnessread.TrustRootWorkspace, rel)
 	root := harnessread.TrustRootWorkspace
+	usedHome := ""
 	if res.Error == harnessread.ErrPathNotFound {
 		if home := resolveTemplateHome(); home != "" {
 			if ledger != nil {
@@ -1165,10 +1169,11 @@ func readSurfaceTemplate(reader *harnessread.Reader, ledger *[]ledgerEntry, temp
 			reader.SetGSDHome(home)
 			res = reader.ReadBytes(harnessread.TrustRootGSDHome, rel)
 			root = harnessread.TrustRootGSDHome
+			usedHome = home
 		}
 	}
 	if ledger != nil {
-		*ledger = append(*ledger, ledgerEntry{Stage: StageTemplate, Root: root, Path: rel, Data: res.Data, Error: res.Error, SurfaceID: sid})
+		*ledger = append(*ledger, ledgerEntry{Stage: StageTemplate, Root: root, Path: rel, Data: res.Data, Error: res.Error, SurfaceID: sid, Home: usedHome})
 	}
 	return res
 }
@@ -1302,6 +1307,17 @@ func runRecheck(reader *harnessread.Reader, ledger []ledgerEntry) recheckPhase {
 
 	for idx, first := range ledger {
 		rm := recheckMap[first.Stage]
+		homeSwitched := false
+		if first.Root == harnessread.TrustRootGSDHome && first.Home != "" {
+			// Re-resolve installation precedence: a directory (templates/ + schemas/)
+			// appearing beside an archive switches the home away from the one read.
+			if nowHome := resolveTemplateHome(); nowHome != first.Home {
+				homeSwitched = true
+				if nowHome != "" {
+					reader.SetGSDHome(nowHome)
+				}
+			}
+		}
 		res := reader.ReadBytes(first.Root, first.Path)
 		entries = append(entries, recheckEntry{
 			Index: idx,
@@ -1319,7 +1335,7 @@ func runRecheck(reader *harnessread.Reader, ledger []ledgerEntry) recheckPhase {
 			}
 		}
 		if res.Error == "" || res.Error == harnessread.ErrPathNotFound {
-			if changed == nil && (res.Error != first.Error || string(res.Data) != string(first.Data)) {
+			if changed == nil && (homeSwitched || res.Error != first.Error || string(res.Data) != string(first.Data)) {
 				st := rm.stage
 				changed = &st
 			}
