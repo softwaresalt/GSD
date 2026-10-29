@@ -1,14 +1,19 @@
 package ops
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 const (
@@ -418,4 +423,431 @@ func TestRecordReviewResult_QuarantinedManifestAndPendingIntentAreRefused(t *tes
 		t.Errorf("pending intent: err = %v", err)
 	}
 	assertSnapshotEqual(t, snapshotTree(t, root), before)
+}
+
+const lockTestTimeout = 30 * time.Second
+
+func lockAbsFor(root, manifestRel string) string {
+	return filepath.Join(root, filepath.FromSlash(manifestLockRel(manifestRel)))
+}
+
+func readIfExists(t *testing.T, p string) ([]byte, bool) {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, true
+}
+
+func assertNoLockFile(t *testing.T, root, manifestRel string) {
+	t.Helper()
+	if _, err := os.Lstat(lockAbsFor(root, manifestRel)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("lock file %s left behind: %v", manifestLockRel(manifestRel), err)
+	}
+}
+
+// pausedRecorder runs recordReviewResult in a goroutine that blocks inside its
+// hook at pauseAt, i.e. while holding the per-manifest lock.
+type pausedRecorder struct {
+	reached chan struct{}
+	proceed chan struct{}
+	once    sync.Once
+	done    chan error
+}
+
+func startPausedRecorder(t *testing.T, root string, r ReviewResult, pauseAt string) *pausedRecorder {
+	t.Helper()
+	pr := &pausedRecorder{reached: make(chan struct{}), proceed: make(chan struct{}), done: make(chan error, 1)}
+	t.Cleanup(pr.resume)
+	go func() {
+		pr.done <- recordReviewResult(root, r, func(step string) error {
+			if step == pauseAt {
+				close(pr.reached)
+				select {
+				case <-pr.proceed:
+				case <-time.After(lockTestTimeout):
+				}
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-pr.reached:
+	case err := <-pr.done:
+		t.Fatalf("recorder finished before reaching step %q: %v", pauseAt, err)
+	case <-time.After(lockTestTimeout):
+		t.Fatalf("recorder never reached step %q", pauseAt)
+	}
+	return pr
+}
+
+func (pr *pausedRecorder) resume() { pr.once.Do(func() { close(pr.proceed) }) }
+
+func (pr *pausedRecorder) finish(t *testing.T) error {
+	t.Helper()
+	pr.resume()
+	select {
+	case err := <-pr.done:
+		return err
+	case <-time.After(lockTestTimeout):
+		t.Fatal("paused recorder did not finish after resume")
+		return nil
+	}
+}
+
+func TestRecordReviewResult_ConcurrentRecorderIsRejectedBeforeValidation(t *testing.T) {
+	root := newRecorderWorkspace(t, fixtureAFail)
+	pr := startPausedRecorder(t, root, baseResult(2, "PASS"), recordStepIntent)
+
+	intentAbs := filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))
+	manifestBefore, _ := readIfExists(t, filepath.Join(root, filepath.FromSlash(recManifestRel)))
+	if err := RecordReviewResult(root, baseResult(2, "FAIL")); !errors.Is(err, ErrRecordingActive) {
+		t.Fatalf("second recorder err = %v, want ErrRecordingActive", err)
+	}
+	if _, ok := readIfExists(t, intentAbs); ok {
+		t.Error("rejected recorder wrote an intent marker")
+	}
+	if _, ok := readIfExists(t, filepath.Join(root, filepath.FromSlash(recArtifact2))); ok {
+		t.Error("rejected recorder wrote an artifact")
+	}
+	if got, _ := readIfExists(t, filepath.Join(root, filepath.FromSlash(recManifestRel))); string(got) != string(manifestBefore) {
+		t.Error("rejected recorder changed the manifest")
+	}
+
+	if err := pr.finish(t); err != nil {
+		t.Fatalf("paused recorder: %v", err)
+	}
+	assertConsistent(t, root, false)
+	assertNoLockFile(t, root, recManifestRel)
+	res := ReadReviewManifest(root, recManifestRel)
+	if res.Manifest.Verdict != "PASS" || res.Manifest.LatestAttempt == nil || *res.Manifest.LatestAttempt != 2 {
+		t.Errorf("first recorder's result was overwritten: %+v", res.Manifest)
+	}
+}
+
+func TestRecoverReviewRecording_RefusesWhileRecorderIsActive(t *testing.T) {
+	for _, pauseAt := range []string{recordStepArtifact, recordStepManifest} {
+		t.Run(pauseAt, func(t *testing.T) {
+			root := newRecorderWorkspace(t, fixtureAFail)
+			pr := startPausedRecorder(t, root, baseResult(2, "PASS"), pauseAt)
+
+			intentAbs := filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))
+			artifactAbs := filepath.Join(root, filepath.FromSlash(recArtifact2))
+			intentBefore, intentOK := readIfExists(t, intentAbs)
+			artifactBefore, artifactOK := readIfExists(t, artifactAbs)
+			if !intentOK {
+				t.Fatal("paused recorder has no intent marker")
+			}
+			if artifactOK != (pauseAt == recordStepManifest) {
+				t.Fatalf("artifact present = %v at step %s", artifactOK, pauseAt)
+			}
+
+			outcome, err := RecoverReviewRecording(root, recManifestRel)
+			if !errors.Is(err, ErrRecordingActive) || outcome != "" {
+				t.Fatalf("recover = %q, %v; want ErrRecordingActive", outcome, err)
+			}
+			intentAfter, ok := readIfExists(t, intentAbs)
+			if !ok || string(intentAfter) != string(intentBefore) {
+				t.Error("recover touched the active recorder's intent marker")
+			}
+			artifactAfter, ok := readIfExists(t, artifactAbs)
+			if ok != artifactOK || string(artifactAfter) != string(artifactBefore) {
+				t.Error("recover touched the active recorder's in-flight artifact")
+			}
+
+			if err := pr.finish(t); err != nil {
+				t.Fatalf("paused recorder: %v", err)
+			}
+			assertConsistent(t, root, false)
+			assertNoLockFile(t, root, recManifestRel)
+			if o, err := RecoverReviewRecording(root, recManifestRel); err != nil || o != RecoveryNothingPending {
+				t.Errorf("post-commit recovery = %s, %v", o, err)
+			}
+		})
+	}
+}
+
+func TestReviewRecording_AliasAndTargetShareOneLock(t *testing.T) {
+	const aliasRel = "docs/reviews/alias.md"
+	for _, tc := range []struct{ name, holder, contender string }{
+		{"holder-target-contender-alias", recManifestRel, aliasRel},
+		{"holder-alias-contender-target", aliasRel, recManifestRel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newRecorderWorkspace(t, fixtureAFail)
+			if err := os.Symlink(filepath.Base(recManifestRel), filepath.Join(root, filepath.FromSlash(aliasRel))); err != nil {
+				t.Skipf("symlink creation not permitted on this host: %v", err)
+			}
+			holder := baseResult(2, "PASS")
+			holder.ManifestPath = tc.holder
+			pr := startPausedRecorder(t, root, holder, recordStepManifest)
+
+			intentAbs := filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))
+			artifactAbs := filepath.Join(root, filepath.FromSlash(recArtifact2))
+			intentBefore, _ := readIfExists(t, intentAbs)
+			artifactBefore, _ := readIfExists(t, artifactAbs)
+
+			if _, err := RecoverReviewRecording(root, tc.contender); !errors.Is(err, ErrRecordingActive) {
+				t.Errorf("recover via %s: err = %v, want ErrRecordingActive", tc.contender, err)
+			}
+			rival := baseResult(2, "FAIL")
+			rival.ManifestPath = tc.contender
+			if err := RecordReviewResult(root, rival); !errors.Is(err, ErrRecordingActive) {
+				t.Errorf("record via %s: err = %v, want ErrRecordingActive", tc.contender, err)
+			}
+			if got, ok := readIfExists(t, intentAbs); !ok || string(got) != string(intentBefore) {
+				t.Error("contender deleted or changed the active writer's intent marker")
+			}
+			if got, ok := readIfExists(t, artifactAbs); !ok || string(got) != string(artifactBefore) {
+				t.Error("contender deleted or changed the active writer's in-flight artifact")
+			}
+			if _, err := os.Lstat(filepath.Join(root, "docs", "reviews", ".alias.md.review.lock")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a lock keyed on the alias name was created: %v", err)
+			}
+
+			if err := pr.finish(t); err != nil {
+				t.Fatalf("paused recorder: %v", err)
+			}
+			assertConsistent(t, root, false)
+			assertNoLockFile(t, root, recManifestRel)
+		})
+	}
+}
+
+// TestHelperHoldReviewRecording is the child half of the killed-subprocess
+// test: it records a review and parks inside the lock window until killed.
+func TestHelperHoldReviewRecording(t *testing.T) {
+	root := os.Getenv("GSD_REVIEW_LOCK_HELPER_ROOT")
+	if root == "" {
+		t.Skip("helper process for TestRecoverReviewRecording_AfterKilledRecorderProcess")
+	}
+	err := recordReviewResult(root, baseResult(1, "PASS"), func(step string) error {
+		if step == recordStepArtifact {
+			fmt.Println("READY")
+			time.Sleep(2 * time.Minute)
+		}
+		return nil
+	})
+	t.Fatalf("helper recorder was never killed: %v", err)
+}
+
+func TestRecoverReviewRecording_AfterKilledRecorderProcess(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestHelperHoldReviewRecording$")
+	cmd.Env = append(os.Environ(), "GSD_REVIEW_LOCK_HELPER_ROOT="+root)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	ready := make(chan bool, 1)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			if sc.Text() == "READY" {
+				ready <- true
+				return
+			}
+		}
+		ready <- false
+	}()
+	select {
+	case ok := <-ready:
+		if !ok {
+			t.Fatal("helper process exited before signalling readiness")
+		}
+	case <-time.After(lockTestTimeout):
+		t.Fatal("helper process never signalled readiness")
+	}
+
+	intentAbs := filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))
+	if _, ok := readIfExists(t, intentAbs); !ok {
+		t.Fatal("helper did not leave an intent marker")
+	}
+	if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ErrRecordingActive) {
+		t.Fatalf("recover while the child is alive: err = %v, want ErrRecordingActive", err)
+	}
+	if _, ok := readIfExists(t, intentAbs); !ok {
+		t.Fatal("recover removed the live child's intent marker")
+	}
+
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+
+	if _, err := os.Lstat(lockAbsFor(root, recManifestRel)); err != nil {
+		t.Fatalf("killed child should leave its lock file behind (no deferred release ran): %v", err)
+	}
+	outcome, err := RecoverReviewRecording(root, recManifestRel)
+	if err != nil || outcome != RecoveryRolledBack {
+		t.Fatalf("recover after kill = %s, %v", outcome, err)
+	}
+	assertConsistent(t, root, false)
+	if err := RecordReviewResult(root, baseResult(1, "PASS")); err != nil {
+		t.Fatalf("record after recovery: %v", err)
+	}
+	assertConsistent(t, root, false)
+	assertNoLockFile(t, root, recManifestRel)
+}
+
+type lockAttempt struct {
+	release func()
+	err     error
+}
+
+func TestAcquireManifestLock_TwoReclaimersNeverBothHoldIt(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	crashed := recordReviewResult(root, baseResult(1, "PASS"), func(s string) error {
+		if s == recordStepArtifact {
+			return errSimulatedCrash
+		}
+		return nil
+	})
+	if !errors.Is(crashed, errSimulatedCrash) {
+		t.Fatalf("setup crash: %v", crashed)
+	}
+	lockAbs := lockAbsFor(root, recManifestRel)
+
+	for i := 0; i < 25; i++ {
+		// The surviving, unheld lock file an abrupt crash leaves behind.
+		if err := os.WriteFile(lockAbs, []byte("stale"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		results := make(chan lockAttempt, 2)
+		for j := 0; j < 2; j++ {
+			go func() {
+				<-start
+				rel, err := acquireManifestLock(root, recManifestRel)
+				results <- lockAttempt{rel, err}
+			}()
+		}
+		close(start)
+
+		var winners, losers int
+		var held []func()
+		for j := 0; j < 2; j++ {
+			select {
+			case a := <-results:
+				switch {
+				case a.err == nil:
+					winners++
+					held = append(held, a.release)
+				case errors.Is(a.err, ErrRecordingActive):
+					losers++
+				default:
+					t.Fatalf("iteration %d: unexpected error %v", i, a.err)
+				}
+			case <-time.After(lockTestTimeout):
+				t.Fatalf("iteration %d: reclaimer did not return", i)
+			}
+		}
+		// Both attempts have returned while the winner still holds the lock.
+		for _, rel := range held {
+			rel()
+		}
+		if winners != 1 || losers != 1 {
+			t.Fatalf("iteration %d: winners=%d losers=%d, want exactly one of each", i, winners, losers)
+		}
+	}
+
+	if o, err := RecoverReviewRecording(root, recManifestRel); err != nil || o != RecoveryRolledBack {
+		t.Fatalf("recovery after the race = %s, %v", o, err)
+	}
+	assertConsistent(t, root, false)
+}
+
+func TestRecoverReviewRecording_ConcurrentReclaimersRecoverOnce(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		root := newRecorderWorkspace(t, "")
+		_ = recordReviewResult(root, baseResult(1, "PASS"), func(s string) error {
+			if s == recordStepArtifact {
+				return errSimulatedCrash
+			}
+			return nil
+		})
+		start := make(chan struct{})
+		type outcome struct {
+			o   RecoveryOutcome
+			err error
+		}
+		results := make(chan outcome, 2)
+		for j := 0; j < 2; j++ {
+			go func() {
+				<-start
+				o, err := RecoverReviewRecording(root, recManifestRel)
+				results <- outcome{o, err}
+			}()
+		}
+		close(start)
+		rolledBack := 0
+		for j := 0; j < 2; j++ {
+			select {
+			case r := <-results:
+				switch {
+				case r.err == nil && r.o == RecoveryRolledBack:
+					rolledBack++
+				case r.err == nil && r.o == RecoveryNothingPending:
+				case errors.Is(r.err, ErrRecordingActive):
+				default:
+					t.Fatalf("iteration %d: unexpected recovery result %q, %v", i, r.o, r.err)
+				}
+			case <-time.After(lockTestTimeout):
+				t.Fatalf("iteration %d: reclaimer did not return", i)
+			}
+		}
+		if rolledBack != 1 {
+			t.Fatalf("iteration %d: %d reclaimers rolled back, want exactly 1", i, rolledBack)
+		}
+		assertConsistent(t, root, false)
+		assertNoLockFile(t, root, recManifestRel)
+	}
+}
+
+func TestReviewRecording_SymlinkedLockLeafIsRejectedAndTargetUntouched(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	const targetRel = "docs/reviews/lock-target.txt"
+	targetAbs := filepath.Join(root, filepath.FromSlash(targetRel))
+	content := []byte("precious\n")
+	if err := os.WriteFile(targetAbs, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lockAbs := lockAbsFor(root, recManifestRel)
+	if err := os.Symlink(filepath.Base(targetRel), lockAbs); err != nil {
+		t.Skipf("symlink creation not permitted on this host: %v", err)
+	}
+
+	check := func(label string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrPathEscape) {
+			t.Errorf("%s: err = %v, want ErrPathEscape", label, err)
+		}
+		if got, rerr := os.ReadFile(targetAbs); rerr != nil || string(got) != string(content) {
+			t.Errorf("%s: symlink target changed or vanished: %q, %v", label, got, rerr)
+		}
+		if info, lerr := os.Lstat(lockAbs); lerr != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("%s: lock-leaf symlink was removed or replaced: %v", label, lerr)
+		}
+		if _, ok := readIfExists(t, filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))); ok {
+			t.Errorf("%s: wrote an intent marker", label)
+		}
+	}
+	check("record", RecordReviewResult(root, baseResult(1, "PASS")))
+	_, err := RecoverReviewRecording(root, recManifestRel)
+	check("recover", err)
 }

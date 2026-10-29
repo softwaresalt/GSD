@@ -2,16 +2,20 @@ package ops
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -24,6 +28,7 @@ var (
 	ErrPlanRevisionMismatch  = errors.New("review result plan revision does not match the plan")
 	ErrManifestNotRecordable = errors.New("existing review manifest cannot be appended to")
 	ErrRecordingPending      = errors.New("a review recording is pending; run RecoverReviewRecording")
+	ErrRecordingActive       = errors.New("a review recording is currently active for this manifest")
 	// errSimulatedCrash is the test seam's "process died here" signal: the
 	// recorder returns immediately without rolling back.
 	errSimulatedCrash = errors.New("simulated crash")
@@ -95,13 +100,23 @@ const (
 //
 // Every write goes through AtomicWriteFile, so no reader ever observes a
 // partial file. Missing parent directories of the artifact and manifest are
-// created; they are not removed on rollback. A single writer is assumed per
-// manifest; the marker enforces it.
+// created; they are not removed on rollback. A single writer per manifest is
+// enforced by an OS-released exclusive lock on
+// <manifest dir>/.<manifest>.review.lock (acquireManifestLock), held from before
+// the in-memory snapshot until the recording finishes or rolls back; the kernel
+// drops it if the process dies, so a crashed recording's marker is resolved only
+// by RecoverReviewRecording.
 func RecordReviewResult(root string, r ReviewResult) error {
 	return recordReviewResult(root, r, nil)
 }
 
 func recordReviewResult(root string, r ReviewResult, hook func(step string) error) error {
+	release, err := acquireManifestLock(root, r.ManifestPath)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	p, err := prepareRecording(root, r)
 	if err != nil {
 		return err
@@ -212,6 +227,75 @@ type reviewIntent struct {
 
 func pendingIntentRel(manifestRel string) string {
 	return path.Join(path.Dir(manifestRel), "."+path.Base(manifestRel)+".review-pending.json")
+}
+
+func manifestLockRel(manifestRel string) string {
+	return path.Join(path.Dir(manifestRel), "."+path.Base(manifestRel)+".review.lock")
+}
+
+// acquireManifestLock takes the per-manifest exclusive OS file lock that
+// serializes RecordReviewResult and RecoverReviewRecording. The lock path is
+// derived from the CANONICAL manifest identity, so a symlink alias and its
+// target contend on the same lock. lockAbs itself is deliberately never passed
+// through containedRel / EvalSymlinks: that would dereference a symlink planted
+// at the lock leaf and let lock metadata or release touch its target.
+func acquireManifestLock(root, manifestPath string) (release func(), err error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("record review: resolve root: %w", err)
+	}
+	manifestAbs, mRel, err := containedRel(realRoot, root, manifestPath)
+	if err != nil {
+		return nil, err
+	}
+	parentDirAbs := filepath.Dir(manifestAbs)
+	if err := os.MkdirAll(parentDirAbs, 0o755); err != nil {
+		return nil, fmt.Errorf("record review: create manifest dir: %w", err)
+	}
+	if _, _, err := containedRel(realRoot, root, path.Dir(mRel)); err != nil {
+		return nil, err
+	}
+	lockAbs := filepath.Join(parentDirAbs, "."+filepath.Base(manifestAbs)+".review.lock")
+	if err := rejectUnsafeLockLeaf(lockAbs); err != nil {
+		return nil, err
+	}
+	rel, err := acquireOSLockFile(lockAbs)
+	if err != nil {
+		return nil, err
+	}
+	var once sync.Once
+	return func() { once.Do(rel) }, nil
+}
+
+// rejectUnsafeLockLeaf refuses a symlink, reparse point or any non-regular file
+// at the lock leaf without opening it. An absent leaf is fine.
+func rejectUnsafeLockLeaf(lockAbs string) error {
+	info, err := os.Lstat(lockAbs)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("record review: stat lock file: %w", err)
+	case info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular():
+		return fmt.Errorf("%w: review lock file %s is not a regular file", ErrPathEscape, filepath.Base(lockAbs))
+	}
+	return nil
+}
+
+// lockOwnerMetadata is diagnostic only; ownership is the kernel lock itself.
+func lockOwnerMetadata() []byte {
+	tok := make([]byte, 16)
+	_, _ = rand.Read(tok)
+	b, _ := json.Marshal(struct {
+		PID       int    `json:"pid"`
+		StartedAt string `json:"started_at"`
+		Token     string `json:"token"`
+	}{os.Getpid(), time.Now().UTC().Format(time.RFC3339Nano), hex.EncodeToString(tok)})
+	return b
 }
 
 func sha256Hex(b []byte) string {
@@ -520,6 +604,12 @@ func leadingSpace(s string) string {
 // reference is completed); otherwise it is rolled back (the artifact and the
 // marker are removed). It is idempotent.
 func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
+	release, err := acquireManifestLock(root, manifestRel)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
