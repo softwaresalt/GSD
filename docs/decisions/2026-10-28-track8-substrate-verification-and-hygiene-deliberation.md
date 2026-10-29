@@ -92,9 +92,9 @@ Inspected Ship-owned closure and residual-risk records (`docs/closure/219-S-212-
 
 * **Analysis**: `RecordReviewResult(root string, r ReviewResult)` and `RecoverReviewRecording(root, manifestRel string)` already exist in `internal/ops/reviewrecord.go`.
 * **Chosen Direction**:
-  1. **Part A — Go Registry (`216.002-T`, `harness-surface:harness-architect`)**:
+  1. **Part A — Go Registry & `.mcp.json` Lockstep Activation (`216.002-T`, `harness-surface:harness-architect`)**:
      - Create `internal/ops/reviewops.go` (and `internal/ops/reviewops_test.go`) defining `ReviewRecordResultSpec()` (`Namespace: "review"`, `Name: "record-result"`, `CanonicalName: "review_record-result"`, `MCP: true`), `ReviewRecoverRecordingSpec()` (`Namespace: "review"`, `Name: "recover-recording"`, `CanonicalName: "review_recover-recording"`, `MCP: true`), and an idempotent helper `RegisterReviewOperations(reg *ops.Registry) error`.
-     - Register both operations on `ops.DefaultRegistry()` in `internal/cli/cli.go`'s `init()` (and idempotently in `internal/verifyworkspace/verify.go`'s `init()` so package-isolated `verifyworkspace` contract tests see the same projection allowlist), while keeping `internal/ops.DefaultRegistry()` empty when `go test ./internal/ops` runs alone (`internal/ops/registry_test.go:252-258`).
+     - Register both operations on `ops.DefaultRegistry()` in `internal/cli/cli.go`'s `init()` AND in `internal/verifyworkspace/verify.go`'s `init()`, and update `.mcp.json` `mcpServers.gsd.tools` to `["checkpoint_scan", "review_record-result", "review_recover-recording"]` **in the same Unit 2 (`216.002-T`) commit** so `TestOperationSubstrateActivationContract` (`internal/verifyworkspace/operation_substrate_contract_test.go:211-212`) and `internal/cli/cli_test.go` pass immediately at the end of Unit 2 while `internal/ops.DefaultRegistry()` remains empty when `go test ./internal/ops` runs alone (`internal/ops/registry_test.go:252-258`). Unit 3 (`216.003-T`) declares an explicit `blocks` dependency on `216.002-T` so `verify.go`'s `init()` registration is already present before Unit 3 runs.
      - Parameters for `review` `record-result`:
        - `plan_path` (`ParamString`, required): workspace-relative path to the plan file.
        - `manifest_path` (`ParamString`, required): workspace-relative path to the review manifest file.
@@ -108,9 +108,9 @@ Inspected Ship-owned closure and residual-risk records (`docs/closure/219-S-212-
      - Parameters for `review` `recover-recording`:
        - `manifest_path` (`ParamString`, required): workspace-relative path to the review manifest file.
        - `workspace` (`ParamString`, optional, default `"."`): workspace root directory.
-     - Keep `internal/ops/reviewops_test.go` focused on testing `RegisterReviewOperations` and the individual `OperationSpec` handlers against a fresh `ops.NewRegistry()`, and assert the populated production `ops.DefaultRegistry().ProjectionAllowlist()` (`["checkpoint_scan", "review_record-result", "review_recover-recording"]`) in `internal/cli/cli_test.go`.
-  2. **Part B — Atomic `.mcp.json`, Skill Template/Mirror, and Manifest Activation (`216.005-T`, `harness-surface:none`)**:
-     - Update `.mcp.json` `mcpServers.gsd.tools` to `["checkpoint_scan", "review_record-result", "review_recover-recording"]` (matching `gsd op allowlist` in sorted order).
+     - Keep `internal/ops/reviewops_test.go` focused on testing `RegisterReviewOperations` and the individual `OperationSpec` handlers against a fresh `ops.NewRegistry()`, and assert the populated production `ops.DefaultRegistry().ProjectionAllowlist()` (`["checkpoint_scan", "review_record-result", "review_recover-recording"]`) in `internal/cli/cli_test.go` and via `TestOperationSubstrateActivationContract` in `internal/verifyworkspace`.
+  2. **Part B — Atomic Skill Template/Mirror, Config, and Manifest Activation (`216.005-T`, `harness-surface:none`)**:
+     - Verify `.mcp.json` `mcpServers.gsd.tools` matches `gsd op allowlist` (`["checkpoint_scan", "review_record-result", "review_recover-recording"]`, activated in Unit 2 in lockstep with `DefaultRegistry()` registration).
      - Update `templates/skills/plan-review/SKILL.md.tmpl` and `.github/skills/plan-review/SKILL.md` to document the concrete CLI (`gsd op review record-result ...` and `gsd op review recover-recording ...`) and MCP (`review_record-result`, `review_recover-recording`) invocations.
 
 ### 4.3 `7FAD9511`, `D5BEB6E2`, `AD3ED956`, and `5939715B` (Go Verifier) — `internal/verifyworkspace` Containment & Dogfood Self-Install Exemption + `internal/gates` Deliberation Discovery (`216.003-T`)
@@ -144,5 +144,5 @@ Inspected Ship-owned closure and residual-risk records (`docs/closure/219-S-212-
 ### 4.5 D2 PREPARE / VERIFY / ACTIVATE Atomicity & Task Width Isolation
 
 To honor P-004 (`harness-surface` separation) and D2 atomicity:
-* Tasks `216.001-T`..`216.004-T` touch ONLY Go code and tests under `internal/` and carry `harness-surface:harness-architect`.
-* Task `216.005-T` depends on `216.002-T` and `216.004-T`, touches ONLY templates (`templates/`), installed mirrors (`.github/`), `.mcp.json`, `.gsd/config.yaml` (`schema_version: "1.3.0"`), and `.gsd/harness-manifest.yaml` (checksums and `config_hash` refreshed in the same atomic commit), and carries `harness-surface:none`.
+* Tasks `216.001-T`..`216.004-T` carry `harness-surface:harness-architect` (`216.002-T` co-locates `internal/ops/reviewops.go`, `internal/cli/cli.go` `init()`, `internal/verifyworkspace/verify.go` `init()`, and `.mcp.json` allowlist activation so `TestOperationSubstrateActivationContract` passes immediately at the end of Unit 2; `216.003-T` and `216.004-T` both depend on `216.002-T`).
+* Task `216.005-T` depends on `216.002-T`, `216.003-T`, and `216.004-T`, touches ONLY templates (`templates/`), installed mirrors (`.github/`), `.gsd/config.yaml` (`schema_version: "1.3.0"`), and `.gsd/harness-manifest.yaml` (checksums and `config_hash` refreshed in the same atomic commit), and carries `harness-surface:none`.

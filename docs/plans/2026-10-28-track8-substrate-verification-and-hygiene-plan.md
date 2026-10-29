@@ -4,8 +4,8 @@ description: "Deliver installed-workspace template resolution in harnesssurfaces
 doc_type: plan
 date: 2026-10-28
 plan_id: "track8-substrate-verification-and-hygiene"
-revision: 2
-plan_review_cycles: 2
+revision: 3
+plan_review_cycles: 3
 status: "reviewed"
 requires_plan_hardening: "yes"
 plan_hardening_status: "hardened"
@@ -18,6 +18,8 @@ source_history:
   - "review attempt 1: PASS (plan revision 1) -> docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-01.md"
   - "updated to revision 2 remediating PR #48 Copilot review threads PRRT_kwDOVWDC_s6xXHrL (Unit 2 fresh-registry test isolation vs CLI populated-registry assertion), PRRT_kwDOVWDC_s6xXHq7 (Unit 4 dotted-ID clause boundary and task-only stash hold test), and PRRT_kwDOVWDC_s6xXHqg (Unit 4 bidirectional hold propagation and container-only hold test)"
   - "review attempt 2: PASS (plan revision 2) -> docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-02.md"
+  - "updated to revision 3 remediating PR #48 round-2 Copilot review threads PRRT_kwDOVWDC_s6xXVEY (co-locating DefaultRegistry() registration in cli.go and verify.go init() with .mcp.json allowlist activation in Unit 2 so TestOperationSubstrateActivationContract passes at the end of Unit 2) and PRRT_kwDOVWDC_s6xXVD8 (adding explicit 216.002-T blocks dependency on 216.003-T and removing RegisterReviewOperations from Unit 3)"
+  - "review attempt 3: PASS (plan revision 3) -> docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-03.md"
 ---
 
 # Implementation Plan: Track 8 — Operation Substrate Projection, Installed-Workspace Surface Resolution, Verify-Workspace Containment, Hold-Aware Eligibility, and Deliberation Hygiene (`223-S` / `216-F`)
@@ -40,12 +42,12 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
 | Requirement | Source Stash / Deliberation | Target Unit |
 |---|---|---|
 | R1. `gsd harness resolve` (`classifySingleSurface` in `internal/harnesssurfaces/surfaces.go` and `internal/harnessread/reader.go`) falls back to `gsd_home` (`version.Home()`) or the `gsd-assets.zip` bundle when `templates/<spec.Template>` is absent under `--workspace`, preserving ledger recheck and `inputs_sha256` determinism | `04617213` | Unit 1 (`216.001-T`) |
-| R2. Register `review_record-result` (`Namespace: "review"`, `Name: "record-result"`, `MCP: true`) and `review_recover-recording` (`Namespace: "review"`, `Name: "recover-recording"`, `MCP: true`) in `internal/ops` (`DefaultRegistry()`), wiring CLI (`gsd op`) and MCP (`gsd mcp`) handlers to `RecordReviewResult` and `RecoverReviewRecording` with full unit and CLI/MCP parity tests | `13E449B2` (Part A) | Unit 2 (`216.002-T`) |
+| R2. Register `review_record-result` (`Namespace: "review"`, `Name: "record-result"`, `MCP: true`) and `review_recover-recording` (`Namespace: "review"`, `Name: "recover-recording"`, `MCP: true`) in `internal/ops` (`DefaultRegistry()` via `internal/cli/cli.go` `init()` and `internal/verifyworkspace/verify.go` `init()`), update `.mcp.json` (`mcpServers.gsd.tools`) in lockstep in the same unit so `TestOperationSubstrateActivationContract` passes immediately, and wire CLI (`gsd op`) and MCP (`gsd mcp`) handlers to `RecordReviewResult` and `RecoverReviewRecording` with full unit and CLI/MCP parity tests | `13E449B2` (Part A) | Unit 2 (`216.002-T`) |
 | R3. Harden `internal/verifyworkspace/verify.go` manifest artifact path and template path handling with `filepath.IsLocal` plus `ops.ResolveContainedPath` containment checks under `stagingRoot`, `wsAbs`, and `gsdHome`, recording deterministic blockers (`unsafe-artifact-path` / `unsafe-template-path`) on traversal or symlink escape | `7FAD9511` | Unit 3 (`216.003-T`) |
 | R4. Recognize intentional dogfood self-install descriptive `template` markers (`"workspace-discovery output"`, `"global agent definition"`, `"global instruction definition"`, `"global skill definition"`, `"global prompt definition"`) in `internal/verifyworkspace/verify.go` when `install_mode == "self-install"` (or in `workspaceSourceTemplates`) and add dogfood regression assertions in `internal/verifyworkspace` | `5939715B` (Go verifier) | Unit 3 (`216.003-T`) |
 | R5. Update and verify `discoverLinkedDeliberations` (`internal/gates/shipment_closure.go`, consumed by `internal/shipmentclose`) to read `custom_fields.source_deliberation_id` in addition to `deliberation_id`, `source_deliberation`, `deliberations`, and `linked_deliberations`, with unit tests in `internal/gates` and `internal/shipmentclose` | `D5BEB6E2`, `AD3ED956` | Unit 3 (`216.003-T`) |
 | R6. Implement machine-readable hold detection (`hold` / `on-hold` / `held` labels, `custom_fields.hold` / `custom_fields.on_hold`, `HOLD GATE` shipments, and untruncated active stash `HOLD:` clauses naming a live shipment or its manifest members) in `internal/gates` and wire into `gsd gate dag-readiness` and `gsd gate pipeline-topology --phase pre_claim` | `FCC31BAB` (Part A) | Unit 4 (`216.004-T`) |
-| R7. Atomically update `.mcp.json` (`mcpServers.gsd.tools`), `templates/skills/plan-review/SKILL.md.tmpl` + `.github/skills/plan-review/SKILL.md`, `templates/agents/_orchestrator.agent.md.tmpl` + `.github/agents/_orchestrator.agent.md`, `templates/agents/_ship.agent.md.tmpl` + `.github/agents/_ship.agent.md`, upgrade `.gsd/config.yaml` `schema_version` to `"1.3.0"`, and refresh `.gsd/harness-manifest.yaml` checksums and `config_hash` in one atomic commit | `13E449B2` (Part B), `FCC31BAB` (Part B), `5939715B` (Config & Manifest) | Unit 5 (`216.005-T`) |
+| R7. Atomically update `templates/skills/plan-review/SKILL.md.tmpl` + `.github/skills/plan-review/SKILL.md`, `templates/agents/_orchestrator.agent.md.tmpl` + `.github/agents/_orchestrator.agent.md`, `templates/agents/_ship.agent.md.tmpl` + `.github/agents/_ship.agent.md`, upgrade `.gsd/config.yaml` `schema_version` to `"1.3.0"`, and refresh `.gsd/harness-manifest.yaml` checksums and `config_hash` in one atomic commit (verifying `.mcp.json` == `gsd op allowlist` read-only) | `13E449B2` (Part B), `FCC31BAB` (Part B), `5939715B` (Config & Manifest) | Unit 5 (`216.005-T`) |
 
 ## Implementation Units
 
@@ -75,7 +77,7 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
 * **Verification**:
   * `go test -v ./internal/harnessread/... ./internal/harnesssurfaces/...`
 
-### Unit 2 (`216.002-T`): `13E449B2` (Part A — Go Registry) — Register `review_record-result` and `review_recover-recording` in `internal/ops`
+### Unit 2 (`216.002-T`): `13E449B2` (Part A — Go Registry & `.mcp.json` Lockstep) — Register `review_record-result` and `review_recover-recording` in `internal/ops` and Activate `.mcp.json` Allowlist
 
 * **Harness Surface**: `harness-surface:harness-architect`
 * **Size / Complexity**: `M` / `medium`
@@ -85,6 +87,8 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
   * `internal/ops/reviewops_test.go` (new)
   * `internal/cli/cli.go`
   * `internal/cli/cli_test.go`
+  * `internal/verifyworkspace/verify.go`
+  * `.mcp.json`
 * **Changes Required**:
   1. **`internal/ops/reviewops.go`**:
      - Define `ReviewRecordResultSpec() OperationSpec` (`Namespace: "review"`, `Name: "record-result"`, `MCP: true`, canonical name `"review_record-result"`):
@@ -108,16 +112,18 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
      - Define idempotent registration helper `RegisterReviewOperations(reg *Registry) error` that registers `ReviewRecordResultSpec()` and `ReviewRecoverRecordingSpec()` on `reg` (skipping if already registered on `reg`), without registering anything in an `internal/ops` `init()` so `ops.DefaultRegistry()` remains empty when `go test ./internal/ops` runs alone (`internal/ops/registry_test.go:252-258`).
   2. **`internal/ops/reviewops_test.go`**:
      - Keep all unit tests in `package ops` focused on `RegisterReviewOperations(NewRegistry())` against a **fresh `ops.NewRegistry()`** and direct `ReviewRecordResultSpec()` / `ReviewRecoverRecordingSpec()` handler validation (never mutating `ops.DefaultRegistry()`, preserving `TestDefaultRegistryIsStableAndEmpty` in `internal/ops/registry_test.go:252-258`).
-  3. **`internal/cli/cli.go` and `internal/cli/cli_test.go`**:
-     - In `internal/cli/cli.go`'s `init()`, call `ops.RegisterReviewOperations(ops.DefaultRegistry())` (panicking on error).
-     - In `internal/cli/cli_test.go`, add a CLI integration test asserting that the populated production `ops.DefaultRegistry().ProjectionAllowlist()` (and `gsd op allowlist --json`) equals `[]string{"checkpoint_scan", "review_record-result", "review_recover-recording"}` because `internal/cli` links both `internal/checkpoint`'s `init()` and `internal/cli`'s `init()`.
+  3. **`internal/cli/cli.go`, `internal/verifyworkspace/verify.go`, `.mcp.json`, and `internal/cli/cli_test.go` (Co-located Lockstep Registration & Allowlist Activation)**:
+     - In `internal/cli/cli.go`'s `init()` AND in `internal/verifyworkspace/verify.go`'s `init()`, call `ops.RegisterReviewOperations(ops.DefaultRegistry())` (panicking on error; idempotent if already registered).
+     - In `.mcp.json`, update `mcpServers.gsd.tools` from `["checkpoint_scan"]` to `["checkpoint_scan", "review_record-result", "review_recover-recording"]` **in the same Unit 2 task and commit** so `TestOperationSubstrateActivationContract` (`internal/verifyworkspace/operation_substrate_contract_test.go:211-212`) passes immediately at the end of Unit 2.
+     - In `internal/cli/cli_test.go`, add a CLI integration test asserting that the populated production `ops.DefaultRegistry().ProjectionAllowlist()` (and `gsd op allowlist --json`) equals `[]string{"checkpoint_scan", "review_record-result", "review_recover-recording"}`.
 * **Verification**:
-  * `go test -v ./internal/ops/... ./internal/cli/... ./internal/checkpoint/...`
+  * `go test -v ./internal/ops/... ./internal/cli/... ./internal/verifyworkspace/... ./internal/checkpoint/...`
 
 ### Unit 3 (`216.003-T`): `7FAD9511`, `D5BEB6E2`, `AD3ED956` & `5939715B` (Go) — Harden `internal/verifyworkspace` Path Containment & Self-Install Alignment + Add `source_deliberation_id` to `discoverLinkedDeliberations`
 
 * **Harness Surface**: `harness-surface:harness-architect`
 * **Size / Complexity**: `M` / `medium`
+* **Dependencies**: `216.002-T` (Unit 2 already registers `ops.RegisterReviewOperations(ops.DefaultRegistry())` in `internal/verifyworkspace/verify.go` `init()`; sequencing Unit 3 after Unit 2 avoids concurrent edits to `internal/verifyworkspace/verify.go`)
 * **Execution Posture**: `test-first`
 * **Files Affected**:
   * `internal/verifyworkspace/verify.go`
@@ -127,8 +133,7 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
   * `internal/shipmentclose/shipmentclose_test.go`
 * **Changes Required**:
   1. **`internal/verifyworkspace/verify.go` (`7FAD9511` — Path Containment)**:
-     - Import `"github.com/softwaresalt/GSD/internal/ops"` (and call `ops.RegisterReviewOperations(ops.DefaultRegistry())` in `verify.go`'s `init()` so `TestOperationSubstrateActivationContract` in `internal/verifyworkspace/operation_substrate_contract_test.go` also observes the full `ProjectionAllowlist()` when `go test ./internal/verifyworkspace` runs in isolation).
-     - Add `resolveContainedVerifyPath(root, relPath string) (string, error)` that checks `relPath != ""`, `!strings.ContainsRune(relPath, ':')`, `!strings.HasPrefix(relPath, "/")`, `!strings.HasPrefix(relPath, `\`)`, `filepath.IsLocal(filepath.FromSlash(relPath))`, and calls `ops.ResolveContainedPath(root, relPath)` (plus `os.Lstat` rejecting symlinks/reparse points on the leaf when it exists on disk).
+     - Using `"github.com/softwaresalt/GSD/internal/ops"` (already imported in `verify.go` by Unit 2), add `resolveContainedVerifyPath(root, relPath string) (string, error)` that checks `relPath != ""`, `!strings.ContainsRune(relPath, ':')`, `!strings.HasPrefix(relPath, "/")`, `!strings.HasPrefix(relPath, `\`)`, `filepath.IsLocal(filepath.FromSlash(relPath))`, and calls `ops.ResolveContainedPath(root, relPath)` (plus `os.Lstat` rejecting symlinks/reparse points on the leaf when it exists on disk).
      - In `VerifyWorkspaceMap`:
        - Validate each manifest artifact's `relPath` against both `wsAbs` (`wsFile, wsErr := resolveContainedVerifyPath(wsAbs, relPath)`) and `stagingRoot` (`stagePath, stageErr := resolveContainedVerifyPath(stagingRoot, relPath)`). If either fails, append a blocker `map[string]any{"kind": "unsafe-artifact-path", "path": relPath, "message": ...}` to `blockers` and `continue` before any `os.Stat`, `os.ReadFile`, `os.MkdirAll`, or `os.WriteFile`.
        - In `resolveSourceTemplate` (or immediately after `resolveSourceTemplate` returns `srcPath, bundleRel, mode`): validate template/source paths with `filepath.IsLocal` and `ops.ResolveContainedPath` under `homeAbs` (for `mode == "template"` or `"copy"`) or `wsAbs` (for `mode == "workspace"`), and validate `bundleRel` with `filepath.IsLocal(filepath.FromSlash(bundleRel))`. If containment fails, append a blocker `map[string]any{"kind": "unsafe-template-path", "path": tmplStr, "artifact": relPath, "message": ...}` to `blockers` and `continue`.
@@ -193,14 +198,13 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
 * **Verification**:
   * `go test -v ./internal/gates/... ./internal/cli/...`
 
-### Unit 5 (`216.005-T`): `13E449B2` (Part B), `FCC31BAB` (Part B) & `5939715B` — Atomic Template, Mirror, `.mcp.json`, `.gsd/config.yaml` (1.3.0), & `.gsd/harness-manifest.yaml` Activation
+### Unit 5 (`216.005-T`): `13E449B2` (Part B), `FCC31BAB` (Part B) & `5939715B` — Atomic Template, Mirror, `.gsd/config.yaml` (1.3.0), & `.gsd/harness-manifest.yaml` Activation
 
 * **Harness Surface**: `harness-surface:none`
 * **Size / Complexity**: `S` / `low`
-* **Dependencies**: `216.002-T`, `216.004-T`
-* **Execution Posture**: `atomic-activation` (D2 ACTIVATE commit — templates, mirrors, `.mcp.json`, `.gsd/config.yaml`, and `.gsd/harness-manifest.yaml` checksums updated together)
+* **Dependencies**: `216.002-T`, `216.003-T`, `216.004-T`
+* **Execution Posture**: `atomic-activation` (D2 ACTIVATE commit — templates, mirrors, `.gsd/config.yaml`, and `.gsd/harness-manifest.yaml` checksums updated together)
 * **Files Affected**:
-  * `.mcp.json`
   * `.gsd/config.yaml`
   * `templates/skills/plan-review/SKILL.md.tmpl`
   * `.github/skills/plan-review/SKILL.md`
@@ -210,8 +214,8 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
   * `.github/agents/_ship.agent.md`
   * `.gsd/harness-manifest.yaml`
 * **Changes Required**:
-  1. **`.mcp.json`**:
-     - Update `mcpServers.gsd.tools` from `["checkpoint_scan"]` to `["checkpoint_scan", "review_record-result", "review_recover-recording"]` (exact match to `gsd op allowlist`).
+  1. **`.mcp.json` Allowlist Parity Check (Read-Only)**:
+     - Verify `.mcp.json` `mcpServers.gsd.tools` (updated in Unit 2 in lockstep with `DefaultRegistry()` registration) equals `gsd op allowlist` (`["checkpoint_scan", "review_record-result", "review_recover-recording"]`).
   2. **`templates/skills/plan-review/SKILL.md.tmpl` and `.github/skills/plan-review/SKILL.md`**:
      - In Step 5 item 1 (`Record via RecordReviewResult`), document the registered CLI and MCP invocations:
        `gsd op review record-result --plan-path <plan_path> --manifest-path <manifest_path> --artifact-path <artifact_path> --artifact-body-file <path> --attempt <n> --verdict <PASS|ADVISORY|FAIL> --plan-revision <rev> --dispatch-mode <mode> --json` (or MCP tool `review_record-result`) and `gsd op review recover-recording --manifest-path <manifest_path> --json` (or MCP tool `review_recover-recording`).
@@ -234,13 +238,14 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
 
 ## Dependency Order
 
-* **Wave 1 (Parallel Go Units — `harness-surface:harness-architect`)**:
+* **Wave 1 (Root Go Units — `harness-surface:harness-architect`)**:
   * `216.001-T` (Unit 1: `internal/harnessread` + `internal/harnesssurfaces` installed-workspace template fallback)
-  * `216.002-T` (Unit 2: `internal/ops` `review_record-result` and `review_recover-recording` registration)
-  * `216.003-T` (Unit 3: `internal/verifyworkspace` containment & self-install alignment + `internal/gates` `source_deliberation_id` discovery)
-  * `216.004-T` (Unit 4: `internal/gates` + `internal/cli` hold-aware eligibility in `dag-readiness` and `pipeline-topology` `pre_claim`, depends on `216.002-T` because both touch `internal/cli/cli.go`)
-* **Wave 2 (Atomic Activation — `harness-surface:none`)**:
-  * `216.005-T` (Unit 5: `.mcp.json`, templates, mirrors, `.gsd/config.yaml` `1.3.0`, and `.gsd/harness-manifest.yaml` checksums — depends on `216.002-T`, `216.003-T`, `216.004-T`)
+  * `216.002-T` (Unit 2: `internal/ops` `review_record-result` and `review_recover-recording` registration in `internal/cli/cli.go` `init()` and `internal/verifyworkspace/verify.go` `init()`, plus lockstep `.mcp.json` allowlist activation)
+* **Wave 2 (Dependent Go Units — `harness-surface:harness-architect`, depend on `216.002-T`)**:
+  * `216.003-T` (Unit 3: `internal/verifyworkspace` containment & self-install alignment + `internal/gates` `source_deliberation_id` discovery — depends on `216.002-T` because both touch `internal/verifyworkspace/verify.go` and `verify.go` `init()` calls `ops.RegisterReviewOperations` introduced in `216.002-T`)
+  * `216.004-T` (Unit 4: `internal/gates` + `internal/cli` hold-aware eligibility in `dag-readiness` and `pipeline-topology` `pre_claim` — depends on `216.002-T` because both touch `internal/cli/cli.go`)
+* **Wave 3 (Atomic Activation — `harness-surface:none`)**:
+  * `216.005-T` (Unit 5: templates, mirrors, `.gsd/config.yaml` `1.3.0`, and `.gsd/harness-manifest.yaml` checksums — depends on `216.002-T`, `216.003-T`, `216.004-T`)
 
 ## Plan Hardening Signals (REQUIRED)
 
@@ -272,8 +277,8 @@ Requires plan hardening: yes
 * **Trigger 1 (`04617213` — Installed-Workspace Surface Resolution Determinism, Unit 1)**:
   * *Invariant P-SURF-1*: `classifySingleSurface` MUST record exactly one `StageTemplate` entry in `ledger` per surface whether the template is read from `TrustRootWorkspace` or `TrustRootGSDHome`, so `runRecheck` re-reads the same root and `computeInputsSHA256` remains deterministic.
   * *Invariant P-SURF-2*: Engine templates MUST NEVER be copied into target workspaces; fallback reads directly from `gsd_home/templates/` or `gsd_home/gsd-assets.zip`.
-* **Trigger 2 (`13E449B2` — Operation Registry & MCP Projection Lockstep, Units 2 & 5)**:
-  * *Invariant P-OPS-1*: `ops.DefaultRegistry()` MUST remain empty when `go test ./internal/ops` runs in isolation (`internal/ops/registry_test.go:252-258`), while `ops.DefaultRegistry().ProjectionAllowlist()` in `internal/cli` (and `cmd/gsd`) MUST equal `.mcp.json`'s `mcpServers.gsd.tools` after Unit 5 (`["checkpoint_scan", "review_record-result", "review_recover-recording"]`).
+* **Trigger 2 (`13E449B2` — Operation Registry & MCP Projection Lockstep, Unit 2)**:
+  * *Invariant P-OPS-1*: `ops.DefaultRegistry()` MUST remain empty when `go test ./internal/ops` runs in isolation (`internal/ops/registry_test.go:252-258`), while `ops.DefaultRegistry().ProjectionAllowlist()` in `internal/cli` and `internal/verifyworkspace` MUST equal `.mcp.json`'s `mcpServers.gsd.tools` immediately at the end of Unit 2 (`["checkpoint_scan", "review_record-result", "review_recover-recording"]`) so `TestOperationSubstrateActivationContract` (`internal/verifyworkspace/operation_substrate_contract_test.go:211-212`) passes at the end of Unit 2 and every subsequent unit.
   * *Invariant P-OPS-2*: `review_record-result` MUST enforce `ops.ResolveContainedPath` on `plan_path`, `manifest_path`, `artifact_path`, and `artifact_body_file` (when supplied), and `TestDiscoverReviewVerdictConsumers_RepositoryHasExactlyFourSurfaces` MUST continue to pass with the exact 4-surface list.
 * **Trigger 3 (`7FAD9511` & `5939715B` — Verify-Workspace Path Containment & Self-Install Contract, Unit 3)**:
   * *Invariant P-VER-1*: `VerifyWorkspaceMap` MUST validate every manifest `artifacts[].path` with `filepath.IsLocal` and `ops.ResolveContainedPath` against both `wsAbs` and `stagingRoot`, and every template path against `homeAbs` (or `wsAbs` for workspace-sourced templates), before any filesystem read or write.
@@ -282,7 +287,7 @@ Requires plan hardening: yes
   * *Invariant P-HOLD-1*: `EvaluateWorkspaceHolds` MUST read the full `.backlogit/stash.jsonl` (up to the 8 MiB safety bound, never truncating individual entries or stopping at 25 matches), preserve dotted task/subtask IDs (`216.004-T`) across `HOLD:` clause boundary extraction (`(?i)\bHOLD:\s*((?:[^\r\n;|.]|\.\d)+)`), and fail closed (`STASH_HOLD_SCAN_UNAVAILABLE`) if `stash.jsonl` is a symlink, unreadable, or malformed.
   * *Invariant P-HOLD-2*: Historical stash entries whose `HOLD:` clause names only already-archived shipments/items (`archive/`) MUST NOT block active/queued shipments, whereas any active stash `HOLD:` clause or frontmatter `hold` label/`custom_fields.hold` naming a live queued shipment, feature, or task MUST propagate bidirectionally (upward from member/child to parent feature and covering shipment to block `pre_claim` with `SHIPMENT_ON_HOLD`, and downward from container shipment and parent feature to manifest members and descendant tasks/subtasks to exclude them from `dag-readiness` `ready_set` and `next_eligible`).
 * **Trigger 5 (D2 Atomic Activation & Checksum Parity, Unit 5)**:
-  * *Invariant P-ACT-1*: Unit 5 (`216.005-T`) carries `harness-surface:none`, touches zero Go files, and updates `.mcp.json`, `.gsd/config.yaml`, templates, installed mirrors, and `.gsd/harness-manifest.yaml` checksums (`config_hash` + artifact checksums computed from LF-normalized staged blobs) in a single atomic commit.
+  * *Invariant P-ACT-1*: Unit 5 (`216.005-T`) carries `harness-surface:none`, touches zero Go files, and updates `.gsd/config.yaml`, templates, installed mirrors, and `.gsd/harness-manifest.yaml` checksums (`config_hash` + artifact checksums computed from LF-normalized staged blobs) in a single atomic commit.
 
 ### 2. Reinforced Instructions and Learnings Consulted
 
@@ -296,10 +301,10 @@ Requires plan hardening: yes
 | ProposedAction | Target Surface | ActionRisk | Approval / Pre-Authorization | Rollback / Mitigation |
 |---|---|---|---|---|
 | `ExtendHarnessReadAndSurfaceResolver` | `internal/harnessread/reader.go`, `internal/harnesssurfaces/surfaces.go` | `moderate` | Pre-authorized under P-017 Dark Mode (`DARK_MODE_ACTIVE`) | Revert unit commit; unit tests cover workspace, `gsd_home`, and `gsd-assets.zip` bundle resolution |
-| `RegisterReviewOperations` | `internal/ops/reviewops.go`, `internal/cli/cli.go` | `moderate` | Pre-authorized under P-017 Dark Mode (`DARK_MODE_ACTIVE`) | Revert unit commit; CLI and MCP parity tests verify exact schema and behavior |
+| `RegisterReviewOperationsAndActivateMCPAllowlist` | `internal/ops/reviewops.go`, `internal/cli/cli.go`, `internal/verifyworkspace/verify.go`, `.mcp.json` | `moderate` | Pre-authorized under P-017 Dark Mode (`DARK_MODE_ACTIVE`) | Revert unit commit; CLI, MCP, and `TestOperationSubstrateActivationContract` tests verify exact schema and allowlist parity |
 | `HardenVerifyWorkspaceAndDeliberationDiscovery` | `internal/verifyworkspace/verify.go`, `internal/gates/shipment_closure.go` | `moderate` | Pre-authorized under P-017 Dark Mode (`DARK_MODE_ACTIVE`) | Revert unit commit; traversal and dogfood self-install tests pin behavior |
 | `AddHoldEligibilityToGates` | `internal/gates/holds.go`, `internal/gates/topology.go`, `internal/cli/cli.go` | `moderate` | Pre-authorized under P-017 Dark Mode (`DARK_MODE_ACTIVE`) | Revert unit commit; unit tests verify hold detection and non-blocking of archived historical holds |
-| `ActivateTemplatesMirrorsMCPAndConfig130` | `.mcp.json`, `.gsd/config.yaml`, `templates/**`, `.github/**`, `.gsd/harness-manifest.yaml` | `moderate` | Pre-authorized under P-017 Dark Mode (`DARK_MODE_ACTIVE`) | LF-normalized index-blob SHA-256 verification before commit; `git revert` restores all files atomically |
+| `ActivateTemplatesMirrorsAndConfig130` | `.gsd/config.yaml`, `templates/**`, `.github/**`, `.gsd/harness-manifest.yaml` | `moderate` | Pre-authorized under P-017 Dark Mode (`DARK_MODE_ACTIVE`) | LF-normalized index-blob SHA-256 verification before commit; `git revert` restores all files atomically |
 
 ### 4. Added Verification, Rollback, Monitoring, and Operator-Checkpoint Detail
 
@@ -312,10 +317,11 @@ Requires plan hardening: yes
 * `dispatch_mode: single-agent-declared-degradation`
 * `decision: PASS`
 * **Declared Degradation (P-012)**: `TOOL_DEGRADED: reviewer-subagent-dispatch — declared fallback: single-agent persona pass`
-* **Manifest Authority**: `docs/reviews/2026-10-28-track8-substrate-verification-and-hygiene-plan-review.md` (`latest_attempt: 2`, `verdict: PASS`, `plan_revision: 2`)
+* **Manifest Authority**: `docs/reviews/2026-10-28-track8-substrate-verification-and-hygiene-plan-review.md` (`latest_attempt: 3`, `verdict: PASS`, `plan_revision: 3`)
 * **Immutable Attempt Artifacts**:
   * Attempt 1 (`plan_revision: 1`): `docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-01.md`
   * Attempt 2 (`plan_revision: 2`): `docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-02.md`
+  * Attempt 3 (`plan_revision: 3`): `docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-03.md`
 * **Plan Hardening Gate (P-006)**: Required (`Requires plan hardening: yes`) and satisfied (`## Plan Hardening` present with protected invariants P-SURF-1..P-ACT-1 and `strict-safety` `ProposedAction` / `ActionRisk` table).
 
 ### Persona Coverage
@@ -323,10 +329,10 @@ Requires plan hardening: yes
 | Persona | Installed Identity File | Execution Mode | Findings | Verdict |
 |---|---|---|---|---|
 | **Constitution Reviewer** | `.github/agents/subagents/constitution-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
-| **Go Reviewer** | `.github/agents/subagents/correctness-reviewer.agent.md` | Inline persona pass | 0 open (`P3-1` + PR #48 Unit 2/4 fixes verified) | PASS |
+| **Go Reviewer** | `.github/agents/subagents/correctness-reviewer.agent.md` | Inline persona pass | 0 open (`P3-1` + PR #48 Round 1 & Round 2 fixes verified) | PASS |
 | **Scope Boundary Auditor** | `.github/agents/subagents/scope-boundary-auditor.agent.md` | Inline persona pass | 0 findings | PASS |
 | **Learnings Researcher** | `.github/agents/subagents/learnings-researcher.agent.md` | Inline persona pass | 0 findings | PASS |
-| **Architecture Strategist** | `.github/agents/subagents/architecture-strategist.agent.md` | Inline persona pass | 0 findings | PASS |
+| **Architecture Strategist** | `.github/agents/subagents/architecture-strategist.agent.md` | Inline persona pass | 0 open (`PRRT_kwDOVWDC_s6xXVEY` & `PRRT_kwDOVWDC_s6xXVD8` fixes verified) | PASS |
 | **Agent-Native Parity Reviewer** | `.github/agents/subagents/agent-native-parity-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
 | **Security Lens Reviewer** | `.github/agents/subagents/security-lens-reviewer.agent.md` | Inline persona pass | 0 open (`P3-2` + PR #48 Unit 4 fixes verified) | PASS |
 | **Template Integrity Reviewer** | `.github/agents/subagents/template-integrity-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
@@ -335,8 +341,11 @@ Requires plan hardening: yes
 ### Findings by Severity
 
 * **P0 / P1 / P2**: None (0 open).
-* **Remediated in Revision 2 (PR #48 Copilot Review Threads)**:
-  * **`PRRT_kwDOVWDC_s6xXHrL` (Unit 2 `216.002-T`)**: Kept `internal/ops/reviewops_test.go` focused on `RegisterReviewOperations(NewRegistry())` against a fresh registry so `ops.DefaultRegistry()` remains empty when `go test ./internal/ops` runs alone (`internal/ops/registry_test.go:252-258`), and moved the populated `ops.DefaultRegistry().ProjectionAllowlist()` assertion (`checkpoint_scan`, `review_record-result`, `review_recover-recording`) to `internal/cli/cli_test.go` (included in Unit 2's 4-file scope).
+* **Remediated in Revision 3 (PR #48 Round-2 Copilot Review Threads)**:
+  * **`PRRT_kwDOVWDC_s6xXVEY` (Units 2, 3, & 5 — `TestOperationSubstrateActivationContract` Lockstep)**: Co-located `ops.RegisterReviewOperations(ops.DefaultRegistry())` in `internal/cli/cli.go`'s `init()` and `internal/verifyworkspace/verify.go`'s `init()` with updating `.mcp.json` (`mcpServers.gsd.tools`) to `["checkpoint_scan", "review_record-result", "review_recover-recording"]` in Unit 2 (`216.002-T`), and removed `.mcp.json` from Unit 5 (`216.005-T`)'s file budget so `TestOperationSubstrateActivationContract` (`internal/verifyworkspace/operation_substrate_contract_test.go:211-212`) passes immediately at the end of Unit 2 and every subsequent unit.
+  * **`PRRT_kwDOVWDC_s6xXVD8` (Unit 3 `216.003-T` Dependency on Unit 2 `216.002-T`)**: Removed `ops.RegisterReviewOperations` from Unit 3's scope (now completed in Unit 2) and added `216.002-T` as an explicit `blocks` dependency of `216.003-T` (`216.002-T -> 216.003-T`) in both backlogit and the plan's Dependency Order section so Unit 3 never runs before Unit 2 or conflicts on `internal/verifyworkspace/verify.go`.
+* **Remediated in Revision 2 (PR #48 Round-1 Copilot Review Threads)**:
+  * **`PRRT_kwDOVWDC_s6xXHrL` (Unit 2 `216.002-T`)**: Kept `internal/ops/reviewops_test.go` focused on `RegisterReviewOperations(NewRegistry())` against a fresh registry so `ops.DefaultRegistry()` remains empty when `go test ./internal/ops` runs alone (`internal/ops/registry_test.go:252-258`), and moved the populated `ops.DefaultRegistry().ProjectionAllowlist()` assertion (`checkpoint_scan`, `review_record-result`, `review_recover-recording`) to `internal/cli/cli_test.go`.
   * **`PRRT_kwDOVWDC_s6xXHq7` (Unit 4 `216.004-T`)**: Replaced the naive `[^\n.|]+` clause regex with `(?i)\bHOLD:\s*((?:[^\r\n;|.]|\.\d)+)` so periods inside dotted task/subtask IDs (`216.004-T`) are preserved, and added a required regression test for `HOLD: task 216.004-T do not claim until deliberation`.
   * **`PRRT_kwDOVWDC_s6xXHqg` (Unit 4 `216.004-T`)**: Specified bidirectional hold propagation (upward from member/child to parent feature and covering shipment; downward from container shipment and parent feature to manifest members and descendant tasks/subtasks) and ancestor/container hold checks in `SelectNextEligibleTasksWithHolds` / `dag-readiness`, plus a required regression test proving a container-only hold on a shipment (`223-S` / `9-S`) or feature (`216-F`) removes its tasks from `ready_set` and `next_eligible`.
 * **P3 (Advisory, Revision 1 — Already Incorporated)**:

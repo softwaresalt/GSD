@@ -5,16 +5,16 @@ doc_type: review
 date: 2026-10-28
 plan_id: "track8-substrate-verification-and-hygiene"
 plan_path: "docs/plans/2026-10-28-track8-substrate-verification-and-hygiene-plan.md"
-plan_revision: 2
+plan_revision: 3
 dispatch_mode: "single-agent-declared-degradation"
 review_terminal: true
 awaiting_attempt: null
 gate_result: "PASS"
 verdict: "PASS"
 decision: "PASS"
-latest_attempt: 2
-latest_artifact: "docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-02.md"
-latest_disposition: "PASS at revision 2 across all 9 triggered reviewer personas after remediating PR #48 Copilot review threads PRRT_kwDOVWDC_s6xXHrL, PRRT_kwDOVWDC_s6xXHq7, and PRRT_kwDOVWDC_s6xXHqg"
+latest_attempt: 3
+latest_artifact: "docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-03.md"
+latest_disposition: "PASS at revision 3 across all 9 triggered reviewer personas after remediating PR #48 round-2 Copilot review threads PRRT_kwDOVWDC_s6xXVEY and PRRT_kwDOVWDC_s6xXVD8"
 p0_open: 0
 p1_open: 0
 attempts:
@@ -27,6 +27,11 @@ attempts:
     artifact: "docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-02.md"
     verdict: "PASS"
     plan_revision: 2
+    dispatch_mode: "single-agent-declared-degradation"
+  - attempt: 3
+    artifact: "docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-03.md"
+    verdict: "PASS"
+    plan_revision: 3
     dispatch_mode: "single-agent-declared-degradation"
 manifest_version: 1
 ---
@@ -53,8 +58,11 @@ decision: PASS
 ## Findings Summary
 
 * **P0 / P1 / P2 Findings**: 0 open.
-* **Revision 2 Remediations (PR #48 Copilot Review `5691064873`)**:
-  1. **`PRRT_kwDOVWDC_s6xXHrL` (Unit 2 / `216.002-T`)**: Kept `internal/ops/reviewops_test.go` focused on `RegisterReviewOperations(NewRegistry())` against a fresh registry so `ops.DefaultRegistry()` remains empty when `go test ./internal/ops` runs alone (`internal/ops/registry_test.go:252-258`), and moved the populated `ops.DefaultRegistry().ProjectionAllowlist()` assertion (`checkpoint_scan`, `review_record-result`, `review_recover-recording`) to `internal/cli/cli_test.go` (included in Unit 2's 4-file scope).
+* **Revision 3 Remediations (PR #48 Round-2 Copilot Review `5691171168`)**:
+  1. **`PRRT_kwDOVWDC_s6xXVEY` (Units 2, 3, & 5)**: Co-located `ops.RegisterReviewOperations(ops.DefaultRegistry())` in `internal/cli/cli.go`'s `init()` and `internal/verifyworkspace/verify.go`'s `init()` with updating `.mcp.json` (`mcpServers.gsd.tools`) to `["checkpoint_scan", "review_record-result", "review_recover-recording"]` in Unit 2 (`216.002-T`), and removed `.mcp.json` from Unit 5 (`216.005-T`)'s file budget so `TestOperationSubstrateActivationContract` (`internal/verifyworkspace/operation_substrate_contract_test.go:211-212`) passes immediately at the end of Unit 2 and every subsequent unit.
+  2. **`PRRT_kwDOVWDC_s6xXVD8` (Unit 3 / `216.003-T`)**: Removed `ops.RegisterReviewOperations` from Unit 3's scope (now completed in Unit 2) and added `216.002-T` as an explicit `blocks` dependency of `216.003-T` (`216.002-T -> 216.003-T`) in both backlogit and the plan's Dependency Order section so Unit 3 runs strictly after Unit 2 and never conflicts on `internal/verifyworkspace/verify.go`.
+* **Revision 2 Remediations (PR #48 Round-1 Copilot Review `5691064873`)**:
+  1. **`PRRT_kwDOVWDC_s6xXHrL` (Unit 2 / `216.002-T`)**: Kept `internal/ops/reviewops_test.go` focused on `RegisterReviewOperations(NewRegistry())` against a fresh registry so `ops.DefaultRegistry()` remains empty when `go test ./internal/ops` runs alone (`internal/ops/registry_test.go:252-258`), and moved the populated `ops.DefaultRegistry().ProjectionAllowlist()` assertion (`checkpoint_scan`, `review_record-result`, `review_recover-recording`) to `internal/cli/cli_test.go` (included in Unit 2's scope).
   2. **`PRRT_kwDOVWDC_s6xXHq7` (Unit 4 / `216.004-T`)**: Replaced the naive `[^\n.|]+` clause regex with `(?i)\bHOLD:\s*((?:[^\r\n;|.]|\.\d)+)` so periods inside dotted task/subtask IDs (`216.004-T`) are preserved, and added a required regression test for `HOLD: task 216.004-T do not claim until deliberation`.
   3. **`PRRT_kwDOVWDC_s6xXHqg` (Unit 4 / `216.004-T`)**: Specified bidirectional hold propagation (upward from member/child to parent feature and covering shipment; downward from container shipment and parent feature to manifest members and descendant tasks/subtasks) and ancestor/container hold checks in `SelectNextEligibleTasksWithHolds` / `dag-readiness`, plus a required regression test proving a container-only hold on a shipment (`223-S` / `9-S`) or feature (`216-F`) removes its tasks from `ready_set` and `next_eligible`.
 * **P3 Advisory Findings (Revision 1 — Incorporated)**:
