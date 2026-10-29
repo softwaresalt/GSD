@@ -41,7 +41,7 @@
       "type": "stdio",
       "command": "gsd",
       "args": ["mcp"],
-      "tools": ["checkpoint_scan"]
+      "tools": ["checkpoint_scan", "review_record-result", "review_recover-recording"]
     }
   }
 }

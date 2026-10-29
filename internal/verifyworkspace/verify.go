@@ -24,10 +24,19 @@ import (
 	"github.com/softwaresalt/GSD/internal/frontmatter"
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/modelrouting"
+	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/schemacontracts"
 	"github.com/softwaresalt/GSD/internal/startupscript"
 	"gopkg.in/yaml.v3"
 )
+
+// init registers the MCP-projected review operations so the production
+// registry matches the .mcp.json allowlist wherever this package is linked.
+func init() {
+	if err := ops.RegisterReviewOperations(ops.DefaultRegistry()); err != nil {
+		panic(err)
+	}
+}
 
 // VerifySummary holds summary check counts for VerifyReport.
 type VerifySummary struct {

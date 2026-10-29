@@ -6,13 +6,42 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/version"
 )
+
+func TestProductionRegistryAllowlistMatchesMCPConfig(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		MCPServers map[string]struct {
+			Tools []string `json:"tools"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"checkpoint_scan", "review_record-result", "review_recover-recording"}
+	if got := ops.DefaultRegistry().ProjectionAllowlist(); !reflect.DeepEqual(got, want) {
+		t.Errorf("registry allowlist = %v, want %v", got, want)
+	}
+	if got := cfg.MCPServers["gsd"].Tools; !reflect.DeepEqual(got, want) {
+		t.Errorf(".mcp.json gsd tools = %v, want %v", got, want)
+	}
+	for _, can := range want[1:] {
+		if _, ok := ops.DefaultRegistry().LookupCanonical(can); !ok {
+			t.Errorf("%s not registered", can)
+		}
+	}
+}
 
 func TestCLIBasicCommands(t *testing.T) {
 	var out, errBuf bytes.Buffer
