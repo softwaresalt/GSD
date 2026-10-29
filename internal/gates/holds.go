@@ -1,0 +1,391 @@
+package gates
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/ops"
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	// TokenShipmentOnHold blocks pre_claim when the shipment, a member, or a covering container is held.
+	TokenShipmentOnHold = "SHIPMENT_ON_HOLD"
+	// TokenStashHoldScanUnavailable is a fail-closed integrity error that --force never overrides.
+	TokenStashHoldScanUnavailable = "STASH_HOLD_SCAN_UNAVAILABLE"
+)
+
+// maxStashScanBytes bounds the stash file read; larger files fail closed.
+const maxStashScanBytes = 8 << 20
+
+// HoldRecord is one reason a backlog item is held. Upward records were
+// propagated from a held child or member and never hold siblings.
+type HoldRecord struct {
+	TargetID string
+	Source   string
+	Reason   string
+	Upward   bool
+}
+
+var (
+	holdClauseRe = regexp.MustCompile(`(?i)\bHOLD:\s*((?:[^\r\n;|.]|\.\d)+)`)
+	holdIDRe     = regexp.MustCompile(`\b\d+(?:\.\d+)*-(?:S|F|T|ST)\b`)
+	holdLabels   = map[string]bool{"hold": true, "on-hold": true, "held": true, "blocked-on-operator": true}
+)
+
+type holdItem struct {
+	id, kind, status, parent, title, body string
+	members                               []string
+	direct                                []HoldRecord
+}
+
+func holdTerminalStatus(s string) bool { return terminalCompletedStatuses[s] || s == "archived" }
+
+func customFieldHeld(v any) (bool, string) {
+	switch t := v.(type) {
+	case bool:
+		return t, "true"
+	case string:
+		s := strings.TrimSpace(t)
+		l := strings.ToLower(s)
+		if s == "" || l == "false" || l == "none" {
+			return false, ""
+		}
+		return true, s
+	}
+	return false, ""
+}
+
+func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
+	entries, err := os.ReadDir(queueDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return map[string]*holdItem{}, nil
+		}
+		return nil, err
+	}
+	items := map[string]*holdItem{}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(queueDir, e.Name()))
+		if err != nil {
+			continue
+		}
+		m := frontmatterRegex.FindSubmatchIndex(raw)
+		if m == nil {
+			continue
+		}
+		var fm map[string]any
+		if yaml.Unmarshal(raw[m[2]:m[3]], &fm) != nil || fm == nil || fm["id"] == nil {
+			continue
+		}
+		it := &holdItem{id: strings.TrimSpace(fmt.Sprint(fm["id"])), kind: "task", status: "pending", body: string(raw[m[1]:])}
+		if s, ok := fm["artifact_type"].(string); ok && strings.TrimSpace(s) != "" {
+			it.kind = strings.ToLower(strings.TrimSpace(s))
+		}
+		if s, ok := fm["status"].(string); ok && strings.TrimSpace(s) != "" {
+			it.status = strings.ToLower(strings.TrimSpace(s))
+		}
+		if fm["parent_id"] != nil {
+			it.parent = strings.TrimSpace(fmt.Sprint(fm["parent_id"]))
+		}
+		if s, ok := fm["title"].(string); ok {
+			it.title = s
+		}
+		if it.kind == "shipment" {
+			it.members = extractShipmentManifestIDs(fm)
+		}
+		if !holdTerminalStatus(it.status) {
+			for _, l := range normalizeStringList(fm["labels"]) {
+				ll := strings.ToLower(strings.TrimSpace(l))
+				if holdLabels[ll] || strings.HasPrefix(ll, "hold:") {
+					it.direct = append(it.direct, HoldRecord{TargetID: it.id, Source: "label:" + ll, Reason: "label " + ll})
+				}
+			}
+			if cf, ok := fm["custom_fields"].(map[string]any); ok {
+				for _, key := range []string{"hold", "on_hold"} {
+					if held, why := customFieldHeld(cf[key]); held {
+						it.direct = append(it.direct, HoldRecord{TargetID: it.id, Source: "custom_fields." + key, Reason: why})
+					}
+				}
+			}
+		}
+		items[it.id] = it
+	}
+	return items, nil
+}
+
+// scanStashHolds returns active stash HOLD: clause targets keyed by stash entry id.
+func scanStashHolds(workspace, root string) (map[string][]string, error) {
+	path := filepath.Join(root, "stash.jsonl")
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("stash scan: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, errors.New("stash scan: stash.jsonl is not a regular file")
+	}
+	if info.Size() > maxStashScanBytes {
+		return nil, errors.New("stash scan: stash.jsonl exceeds the 8 MiB scan bound")
+	}
+	base := workspace
+	if os.Getenv("BACKLOGIT_WORKSPACE_DIR") != "" {
+		base = filepath.Dir(root)
+	}
+	resolved, err := ops.ResolveContainedPath(base, path)
+	if err != nil {
+		return nil, fmt.Errorf("stash scan: %w", err)
+	}
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		return nil, fmt.Errorf("stash scan: %w", err)
+	}
+	if !utf8.Valid(data) {
+		return nil, errors.New("stash scan: stash.jsonl is not valid UTF-8")
+	}
+	out := map[string][]string{}
+	for n, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var e map[string]any
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			return nil, fmt.Errorf("stash scan: malformed JSONL at line %d: %w", n+1, err)
+		}
+		inactive := false
+		for _, k := range []string{"status", "state"} {
+			if s, ok := e[k].(string); ok {
+				switch strings.ToLower(strings.TrimSpace(s)) {
+				case "archived", "harvested", "removed":
+					inactive = true
+				}
+			}
+		}
+		text, _ := e["text"].(string)
+		if inactive || text == "" {
+			continue
+		}
+		id := fmt.Sprint(e["id"])
+		for _, m := range holdClauseRe.FindAllStringSubmatch(text, -1) {
+			out[id] = append(out[id], holdIDRe.FindAllString(m[1], -1)...)
+		}
+	}
+	return out, nil
+}
+
+// EvaluateWorkspaceHolds returns every hold keyed by target id after
+// bidirectional propagation. A non-nil error means the stash could not be
+// scanned and eligibility cannot be established (fail closed).
+func EvaluateWorkspaceHolds(workspace string) (map[string][]HoldRecord, error) {
+	holds := map[string][]HoldRecord{}
+	root, rerr := backlogroot.Resolve(workspace, nil)
+	if rerr != nil || root == "" {
+		return holds, nil
+	}
+	items, err := loadHoldItems(filepath.Join(root, "queue"))
+	if err != nil {
+		return nil, fmt.Errorf("hold scan: %w", err)
+	}
+	stash, err := scanStashHolds(workspace, root)
+	if err != nil {
+		return nil, err
+	}
+
+	seen := map[string]bool{}
+	add := func(r HoldRecord) {
+		k := r.TargetID + "\x00" + r.Source
+		if !seen[k] {
+			seen[k] = true
+			holds[r.TargetID] = append(holds[r.TargetID], r)
+		}
+	}
+	for _, it := range items {
+		for _, r := range it.direct {
+			add(r)
+		}
+		if it.kind == "shipment" && it.status == "queued" && strings.HasPrefix(strings.ToUpper(strings.TrimSpace(it.title)), "HOLD GATE") {
+			src := "hold_gate:" + it.id
+			add(HoldRecord{TargetID: it.id, Source: src, Reason: "HOLD GATE shipment"})
+			for _, id := range holdIDRe.FindAllString(it.title+"\n"+it.body, -1) {
+				if _, live := items[id]; live && id != it.id {
+					add(HoldRecord{TargetID: id, Source: src, Reason: "named by HOLD GATE shipment " + it.id})
+				}
+			}
+		}
+	}
+	for entry, ids := range stash {
+		for _, id := range ids {
+			if _, live := items[id]; live && !holdTerminalStatus(items[id].status) {
+				add(HoldRecord{TargetID: id, Source: "stash:" + entry, Reason: "active stash HOLD: clause"})
+			}
+		}
+	}
+
+	children := map[string][]string{}
+	for id, it := range items {
+		if it.parent != "" {
+			children[it.parent] = append(children[it.parent], id)
+		}
+	}
+	var descendants func(id string, visited map[string]bool, out *[]string)
+	descendants = func(id string, visited map[string]bool, out *[]string) {
+		for _, c := range children[id] {
+			if !visited[c] {
+				visited[c] = true
+				*out = append(*out, c)
+				descendants(c, visited, out)
+			}
+		}
+	}
+	ancestors := func(id string) []string {
+		var out []string
+		seenA := map[string]bool{id: true}
+		for p := items[id]; p != nil && p.parent != "" && !seenA[p.parent]; p = items[p.parent] {
+			seenA[p.parent] = true
+			out = append(out, p.parent)
+		}
+		return out
+	}
+	var shipments []string
+	for id, it := range items {
+		if it.kind == "shipment" {
+			shipments = append(shipments, id)
+		}
+	}
+	sort.Strings(shipments)
+
+	direct := map[string][]HoldRecord{}
+	for id, rs := range holds {
+		direct[id] = append([]HoldRecord(nil), rs...)
+	}
+	directIDs := make([]string, 0, len(direct))
+	for id := range direct {
+		directIDs = append(directIDs, id)
+	}
+	sort.Strings(directIDs)
+
+	for _, id := range directIDs {
+		it, ok := items[id]
+		if !ok {
+			continue
+		}
+		for _, rec := range direct[id] {
+			// Downward: held container -> members and every descendant.
+			var targets []string
+			visited := map[string]bool{id: true}
+			if it.kind == "shipment" {
+				for _, m := range it.members {
+					if !visited[m] {
+						visited[m] = true
+						targets = append(targets, m)
+					}
+					descendants(m, visited, &targets)
+				}
+				src := "shipment:" + id + " (" + rec.Source + ")"
+				for _, t := range targets {
+					add(HoldRecord{TargetID: t, Source: src, Reason: rec.Reason})
+				}
+			} else {
+				descendants(id, visited, &targets)
+				src := "parent:" + id + " (" + rec.Source + ")"
+				for _, t := range targets {
+					add(HoldRecord{TargetID: t, Source: src, Reason: rec.Reason})
+				}
+			}
+			// Upward: held member/child -> ancestors and covering shipments.
+			if it.kind == "shipment" {
+				continue
+			}
+			chain := append([]string{id}, ancestors(id)...)
+			for _, a := range chain[1:] {
+				add(HoldRecord{TargetID: a, Source: "child:" + id + " (" + rec.Source + ")", Reason: rec.Reason, Upward: true})
+			}
+			for _, sid := range shipments {
+				for _, m := range items[sid].members {
+					for _, c := range chain {
+						if m == c {
+							add(HoldRecord{TargetID: sid, Source: "member:" + id + " (" + rec.Source + ")", Reason: rec.Reason, Upward: true})
+						}
+					}
+				}
+			}
+		}
+	}
+	for id := range holds {
+		sort.Slice(holds[id], func(i, j int) bool { return holds[id][i].Source < holds[id][j].Source })
+	}
+	return holds, nil
+}
+
+// LoadShipmentCoverage maps every queued manifest member to its covering shipments.
+func LoadShipmentCoverage(workspace string) map[string][]string {
+	cov := map[string][]string{}
+	root, err := backlogroot.Resolve(workspace, nil)
+	if err != nil || root == "" {
+		return cov
+	}
+	items, err := loadHoldItems(filepath.Join(root, "queue"))
+	if err != nil {
+		return cov
+	}
+	for id, it := range items {
+		for _, m := range it.members {
+			cov[m] = append(cov[m], id)
+		}
+	}
+	for m := range cov {
+		sort.Strings(cov[m])
+	}
+	return cov
+}
+
+// SelectNextEligibleTasksWithHolds removes held tasks from the eligible set. A
+// candidate is held by a record on its own id, or by a non-upward record on
+// any parent_id ancestor or covering shipment, so a held child never holds its
+// siblings. The returned map lists the excluded candidates and their sources.
+func SelectNextEligibleTasksWithHolds(nodes map[string]DAGNode, archivedCompletedIDs map[string]bool, holds map[string][]HoldRecord, coveringShipments map[string][]string) (EligibilityResult, map[string][]string) {
+	res := SelectNextEligibleTasks(nodes, archivedCompletedIDs)
+	held := map[string][]string{}
+	collect := func(id string, includeUpward bool, into *[]string) {
+		for _, r := range holds[id] {
+			if includeUpward || !r.Upward {
+				*into = append(*into, r.Source)
+			}
+		}
+	}
+	var eligible []string
+	for _, id := range res.EligibleTasks {
+		var src []string
+		collect(id, true, &src)
+		seenA := map[string]bool{id: true}
+		for p := nodes[id].ParentID; p != "" && !seenA[p]; p = nodes[p].ParentID {
+			seenA[p] = true
+			collect(p, false, &src)
+		}
+		for _, sid := range coveringShipments[id] {
+			collect(sid, false, &src)
+		}
+		if len(src) == 0 {
+			eligible = append(eligible, id)
+			continue
+		}
+		held[id] = src
+		res.BlockedTasks[id] = append(res.BlockedTasks[id], "hold:"+strings.Join(src, ","))
+	}
+	res.EligibleTasks = eligible
+	return res, held
+}

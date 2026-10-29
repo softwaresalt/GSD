@@ -127,6 +127,119 @@ func TestGatePipelineTopologyForceOverridesBlockOnlyWithDurableAudit(t *testing.
 	}
 }
 
+func holdWriteFile(t *testing.T, ws, rel, content string) {
+	t.Helper()
+	p := filepath.Join(ws, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runTopoForce(t *testing.T, ws string) (map[string]any, int) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	rc := Run([]string{"gate", "pipeline-topology", "--workspace", ws, "--mode", "agent", "--shipment", "9-S", "--phase", "pre_claim", "--force", "--json"}, &out, &errb)
+	var p map[string]any
+	if err := json.Unmarshal(out.Bytes(), &p); err != nil {
+		t.Fatalf("not JSON: %v\n%s\n%s", err, out.String(), errb.String())
+	}
+	return p, rc
+}
+
+func holdCheck(p map[string]any) map[string]any {
+	checks, _ := p["checks"].([]any)
+	for _, c := range checks {
+		if m, ok := c.(map[string]any); ok && m["name"] == "hold_eligibility" {
+			return m
+		}
+	}
+	return nil
+}
+
+func TestGatePipelineTopologyPreClaimBlocksOnShipmentHold(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "    items:\n        - 9.001-T\n")
+	holdWriteFile(t, ws, ".backlogit/queue/9.001-T.md", "---\nartifact_type: task\nid: 9.001-T\nstatus: queued\ntitle: t\n---\n")
+	holdWriteFile(t, ws, ".backlogit/stash.jsonl", `{"id":"S1","text":"HOLD: task 9.001-T do not claim until deliberation. Note"}`+"\n")
+	p, rc := runTopo(t, ws, "pre_claim")
+	if rc != 1 || p["status"] != "block" || p["token"] != "SHIPMENT_ON_HOLD" || holdCheck(p) == nil {
+		t.Fatalf("dotted task-only hold must block the covering shipment: rc=%d %v", rc, p)
+	}
+	for _, phase := range []string{"post_claim", "lifecycle"} {
+		if p, rc := runTopo(t, ws, phase); rc != 0 {
+			t.Errorf("%s must not evaluate holds: rc=%d %v", phase, rc, p)
+		}
+	}
+	clean := topoFixture(t, "feat/nine", "    items:\n        - 9.001-T\n")
+	if p, rc := runTopo(t, clean, "pre_claim"); rc != 0 || p["status"] != "pass" {
+		t.Fatalf("no hold must pass: rc=%d %v", rc, p)
+	}
+}
+
+func TestGatePipelineTopologyForcedBranchBlockStillEvaluatesHolds(t *testing.T) {
+	const badBranch = "    implementation_branch: -evil\n    items:\n        - 9.001-T\n"
+	task := "---\nartifact_type: task\nid: 9.001-T\nstatus: queued\ntitle: t\n---\n"
+
+	// Unavailable scan: --force never overrides, even beside a forced branch block.
+	ws := topoFixture(t, "main", badBranch)
+	holdWriteFile(t, ws, ".backlogit/queue/9.001-T.md", task)
+	holdWriteFile(t, ws, ".backlogit/stash.jsonl", "{corrupt\n")
+	p, rc := runTopoForce(t, ws)
+	hc := holdCheck(p)
+	if rc != 1 || p["status"] != "block" || p["token"] != "STASH_HOLD_SCAN_UNAVAILABLE" || hc == nil || hc["token"] != "STASH_HOLD_SCAN_UNAVAILABLE" {
+		t.Fatalf("forced branch block + unreadable stash must stay blocked: rc=%d %v", rc, p)
+	}
+
+	// Held shipment: force overrides, and the audit names every overridden token.
+	ws = topoFixture(t, "main", badBranch)
+	holdWriteFile(t, ws, ".backlogit/queue/9.001-T.md", task)
+	holdWriteFile(t, ws, ".backlogit/stash.jsonl", `{"id":"S2","text":"HOLD: shipment 9-S must not be claimed"}`+"\n")
+	p, rc = runTopoForce(t, ws)
+	if rc != 0 || p["status"] != "pass" || p["forced"] != true {
+		t.Fatalf("audited force must override branch + hold blocks: rc=%d %v", rc, p)
+	}
+	if hc := holdCheck(p); hc == nil || hc["token"] != "SHIPMENT_ON_HOLD" {
+		t.Fatalf("hold check must be reported even when forced: %v", p)
+	}
+	path, _ := p["force_audit_log"].(string)
+	b, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(b), "IMPLEMENTATION_BRANCH_MALFORMED") || !strings.Contains(string(b), "SHIPMENT_ON_HOLD") {
+		t.Fatalf("audit must record every overridden token: %v %s", err, b)
+	}
+
+	// Force on a hold alone is audited too.
+	ws = topoFixture(t, "main", "    items:\n        - 9.001-T\n")
+	holdWriteFile(t, ws, ".backlogit/queue/9.001-T.md", task)
+	holdWriteFile(t, ws, ".backlogit/stash.jsonl", `{"id":"S3","text":"HOLD: shipment 9-S"}`+"\n")
+	p, rc = runTopoForce(t, ws)
+	path, _ = p["force_audit_log"].(string)
+	if b, err := os.ReadFile(path); rc != 0 || err != nil || !strings.Contains(string(b), "SHIPMENT_ON_HOLD") {
+		t.Fatalf("hold-only force must be audited: rc=%d %v %s", rc, err, b)
+	}
+}
+
+func TestGateDAGReadinessExcludesHeldTasks(t *testing.T) {
+	ws := t.TempDir()
+	holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nartifact_type: shipment\nid: 9-S\nstatus: active\ntitle: n\nlabels:\n    - hold\ncustom_fields:\n    items:\n        - 9.001-T\n---\n")
+	holdWriteFile(t, ws, ".backlogit/queue/9.001-T.md", "---\nartifact_type: task\nid: 9.001-T\nstatus: queued\ntitle: t\n---\n")
+	var out, errb bytes.Buffer
+	if rc := Run([]string{"gate", "dag-readiness", "--workspace", ws, "--json"}, &out, &errb); rc != 0 {
+		t.Fatalf("rc=%d %s", rc, errb.String())
+	}
+	var p map[string]any
+	if err := json.Unmarshal(out.Bytes(), &p); err != nil {
+		t.Fatal(err)
+	}
+	if rs, _ := p["ready_set"].([]any); len(rs) != 0 || p["next_eligible"] != nil || p["next_eligible_reason"] != "held" {
+		t.Fatalf("container-held task must leave ready_set/next_eligible: %v", p)
+	}
+	if hi, _ := p["held_items"].(map[string]any); hi["9.001-T"] == nil {
+		t.Fatalf("held_items must report the task: %v", p)
+	}
+}
+
 func TestGitEnsureBranchRegisteredInDefaultRegistryWithoutMCPProjection(t *testing.T) {
 	spec, ok := ops.DefaultRegistry().Get("git", "ensure-branch")
 	if !ok {
