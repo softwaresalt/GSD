@@ -4,8 +4,8 @@ description: "Deliver installed-workspace template resolution in harnesssurfaces
 doc_type: plan
 date: 2026-10-28
 plan_id: "track8-substrate-verification-and-hygiene"
-revision: 3
-plan_review_cycles: 3
+revision: 4
+plan_review_cycles: 4
 status: "reviewed"
 requires_plan_hardening: "yes"
 plan_hardening_status: "hardened"
@@ -20,6 +20,8 @@ source_history:
   - "review attempt 2: PASS (plan revision 2) -> docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-02.md"
   - "updated to revision 3 remediating PR #48 round-2 Copilot review threads PRRT_kwDOVWDC_s6xXVEY (co-locating DefaultRegistry() registration in cli.go and verify.go init() with .mcp.json allowlist activation in Unit 2 so TestOperationSubstrateActivationContract passes at the end of Unit 2) and PRRT_kwDOVWDC_s6xXVD8 (adding explicit 216.002-T blocks dependency on 216.003-T and removing RegisterReviewOperations from Unit 3)"
   - "review attempt 3: PASS (plan revision 3) -> docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-03.md"
+  - "updated to revision 4 remediating PR #48 round-3 Copilot review thread PRRT_kwDOVWDC_s6xXhxO (Unit 3 / 216.003-T separating lexical archive-entry validation when homeBundle != nil / gsdHome is gsd-assets.zip from filesystem directory containment via ops.ResolveContainedPath, plus regression test passing the gsd-assets.zip filename itself as gsdHome)"
+  - "review attempt 4: PASS (plan revision 4) -> docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-04.md"
 ---
 
 # Implementation Plan: Track 8 — Operation Substrate Projection, Installed-Workspace Surface Resolution, Verify-Workspace Containment, Hold-Aware Eligibility, and Deliberation Hygiene (`223-S` / `216-F`)
@@ -43,7 +45,7 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
 |---|---|---|
 | R1. `gsd harness resolve` (`classifySingleSurface` in `internal/harnesssurfaces/surfaces.go` and `internal/harnessread/reader.go`) falls back to `gsd_home` (`version.Home()`) or the `gsd-assets.zip` bundle when `templates/<spec.Template>` is absent under `--workspace`, preserving ledger recheck and `inputs_sha256` determinism | `04617213` | Unit 1 (`216.001-T`) |
 | R2. Register `review_record-result` (`Namespace: "review"`, `Name: "record-result"`, `MCP: true`) and `review_recover-recording` (`Namespace: "review"`, `Name: "recover-recording"`, `MCP: true`) in `internal/ops` (`DefaultRegistry()` via `internal/cli/cli.go` `init()` and `internal/verifyworkspace/verify.go` `init()`), update `.mcp.json` (`mcpServers.gsd.tools`) in lockstep in the same unit so `TestOperationSubstrateActivationContract` passes immediately, and wire CLI (`gsd op`) and MCP (`gsd mcp`) handlers to `RecordReviewResult` and `RecoverReviewRecording` with full unit and CLI/MCP parity tests | `13E449B2` (Part A) | Unit 2 (`216.002-T`) |
-| R3. Harden `internal/verifyworkspace/verify.go` manifest artifact path and template path handling with `filepath.IsLocal` plus `ops.ResolveContainedPath` containment checks under `stagingRoot`, `wsAbs`, and `gsdHome`, recording deterministic blockers (`unsafe-artifact-path` / `unsafe-template-path`) on traversal or symlink escape | `7FAD9511` | Unit 3 (`216.003-T`) |
+| R3. Harden `internal/verifyworkspace/verify.go` manifest artifact path and template path handling with lexical/archive-entry validation (`filepath.IsLocal` + `io/fs.ValidPath` when reading from `homeBundle`, supporting `gsdHome` pointing directly to `gsd-assets.zip`) and `ops.ResolveContainedPath` directory containment under `stagingRoot`, `wsAbs`, and a directory `gsdHome` on disk, recording deterministic blockers (`unsafe-artifact-path` / `unsafe-template-path`) on traversal or symlink escape | `7FAD9511` | Unit 3 (`216.003-T`) |
 | R4. Recognize intentional dogfood self-install descriptive `template` markers (`"workspace-discovery output"`, `"global agent definition"`, `"global instruction definition"`, `"global skill definition"`, `"global prompt definition"`) in `internal/verifyworkspace/verify.go` when `install_mode == "self-install"` (or in `workspaceSourceTemplates`) and add dogfood regression assertions in `internal/verifyworkspace` | `5939715B` (Go verifier) | Unit 3 (`216.003-T`) |
 | R5. Update and verify `discoverLinkedDeliberations` (`internal/gates/shipment_closure.go`, consumed by `internal/shipmentclose`) to read `custom_fields.source_deliberation_id` in addition to `deliberation_id`, `source_deliberation`, `deliberations`, and `linked_deliberations`, with unit tests in `internal/gates` and `internal/shipmentclose` | `D5BEB6E2`, `AD3ED956` | Unit 3 (`216.003-T`) |
 | R6. Implement machine-readable hold detection (`hold` / `on-hold` / `held` labels, `custom_fields.hold` / `custom_fields.on_hold`, `HOLD GATE` shipments, and untruncated active stash `HOLD:` clauses naming a live shipment or its manifest members) in `internal/gates` and wire into `gsd gate dag-readiness` and `gsd gate pipeline-topology --phase pre_claim` | `FCC31BAB` (Part A) | Unit 4 (`216.004-T`) |
@@ -133,10 +135,13 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
   * `internal/shipmentclose/shipmentclose_test.go`
 * **Changes Required**:
   1. **`internal/verifyworkspace/verify.go` (`7FAD9511` — Path Containment)**:
-     - Using `"github.com/softwaresalt/GSD/internal/ops"` (already imported in `verify.go` by Unit 2), add `resolveContainedVerifyPath(root, relPath string) (string, error)` that checks `relPath != ""`, `!strings.ContainsRune(relPath, ':')`, `!strings.HasPrefix(relPath, "/")`, `!strings.HasPrefix(relPath, `\`)`, `filepath.IsLocal(filepath.FromSlash(relPath))`, and calls `ops.ResolveContainedPath(root, relPath)` (plus `os.Lstat` rejecting symlinks/reparse points on the leaf when it exists on disk).
-     - In `VerifyWorkspaceMap`:
+     - Using `"github.com/softwaresalt/GSD/internal/ops"` (already imported in `verify.go` by Unit 2), add `resolveContainedVerifyPath(root, relPath string) (string, error)` (`validateContainedWorkspacePath`) that checks `relPath != ""`, `!strings.ContainsRune(relPath, ':')`, `!strings.HasPrefix(relPath, "/")`, `!strings.HasPrefix(relPath, `\`)`, `filepath.IsLocal(filepath.FromSlash(relPath))`, and calls `ops.ResolveContainedPath(root, relPath)` (plus `os.Lstat` rejecting symlinks/reparse points on the leaf when it exists on disk).
+     - In `VerifyWorkspaceMap` and `resolveSourceTemplate`:
        - Validate each manifest artifact's `relPath` against both `wsAbs` (`wsFile, wsErr := resolveContainedVerifyPath(wsAbs, relPath)`) and `stagingRoot` (`stagePath, stageErr := resolveContainedVerifyPath(stagingRoot, relPath)`). If either fails, append a blocker `map[string]any{"kind": "unsafe-artifact-path", "path": relPath, "message": ...}` to `blockers` and `continue` before any `os.Stat`, `os.ReadFile`, `os.MkdirAll`, or `os.WriteFile`.
-       - In `resolveSourceTemplate` (or immediately after `resolveSourceTemplate` returns `srcPath, bundleRel, mode`): validate template/source paths with `filepath.IsLocal` and `ops.ResolveContainedPath` under `homeAbs` (for `mode == "template"` or `"copy"`) or `wsAbs` (for `mode == "workspace"`), and validate `bundleRel` with `filepath.IsLocal(filepath.FromSlash(bundleRel))`. If containment fails, append a blocker `map[string]any{"kind": "unsafe-template-path", "path": tmplStr, "artifact": relPath, "message": ...}` to `blockers` and `continue`.
+       - Separate **archive-entry validation** (when `homeBundle != nil` / `gsdHome` points to a `.zip` bundle file) from **filesystem directory containment** (when resolving on-disk template files under a directory `gsdHome`):
+         - First validate `tmplRel` lexically for all template paths (`strings.TrimSpace(tmplRel) != ""`, `!filepath.IsAbs(tmplRel)`, `filepath.VolumeName(tmplRel) == ""`, `filepath.IsLocal(filepath.FromSlash(tmplRel))`, and `io/fs.ValidPath(path.Join("templates", filepath.ToSlash(tmplRel)))` with no `..` or `\` segments); if lexical validation fails, record an `unsafe-template-path` blocker (`map[string]any{"kind": "unsafe-template-path", "path": tmplStr, "artifact": relPath, "message": ...}`) immediately without reading from either bundle or disk.
+         - When `homeBundle != nil` (including when `gsdHome` is itself the path to `gsd-assets.zip`), read `bundleRel := path.Join("templates", filepath.ToSlash(tmplRel))` via `homeBundle.ReadFile(bundleRel)` using that lexical/archive-entry validation — do NOT call `ops.ResolveContainedPath(gsdHome, ...)` when `gsdHome` is a regular `.zip` file!
+         - Only when resolving a template from the filesystem under a directory `gsdHome` (when `homeBundle == nil` or on fallback when `gsdHome` is a directory on disk) call `validateContainedWorkspacePath(gsdHome, filepath.Join("templates", filepath.FromSlash(tmplRel)))` / `resolveContainedVerifyPath(homeAbs, ...)` (`ops.ResolveContainedPath`), and for `mode == "workspace"` call `resolveContainedVerifyPath(wsAbs, relPath)`. If filesystem containment fails, append an `unsafe-template-path` blocker to `blockers` and `continue`.
   2. **`internal/verifyworkspace/verify.go` (`5939715B` — Dogfood Self-Install Exemption)**:
      - Expand `workspaceSourceTemplates` in `internal/verifyworkspace/verify.go` to include the intentional dogfood self-install descriptive markers:
        - `"workspace-discovery output": true`
@@ -152,7 +157,8 @@ Seven P-021 deferred-scope-expansion stash entries (`04617213`, `13E449B2`, `7FA
        `[]string{"deliberation_id", "source_deliberation", "source_deliberation_id", "deliberations", "linked_deliberations"}`
        so both string and list values under `custom_fields.source_deliberation_id` on the shipment or any manifest member are discovered by `EvaluateShipmentCascadeEligibility`, `PlanLinkedDeliberationDispositions`, and `shipmentclose.RunClassifyOnly`.
   4. **Unit Tests (`internal/verifyworkspace/verify_test.go`, `internal/gates/gates_test.go`, `internal/shipmentclose/shipmentclose_test.go`)**:
-     - Test `VerifyWorkspaceMap` with manifest artifact paths containing `../escape.md`, absolute paths, and symlinked parent directories under `wsAbs`, `stagingRoot`, and `gsdHome` -> rejected with `unsafe-artifact-path` / `unsafe-template-path` blocker and zero writes outside `stagingRoot`.
+     - Test `VerifyWorkspaceMap` with manifest artifact paths containing `../escape.md`, absolute paths, and symlinked parent directories under `wsAbs`, `stagingRoot`, and a directory `gsdHome` -> rejected with `unsafe-artifact-path` / `unsafe-template-path` blocker and zero writes outside `stagingRoot`.
+     - Test `VerifyWorkspaceMap` passing the `gsd-assets.zip` filename itself as `gsdHome` -> verifies that valid bundled templates resolve cleanly via `homeBundle.ReadFile(bundleRel)` with zero `unsafe-template-path` blockers while a traversal template path (`../outside.tmpl`) is still rejected as `unsafe-template-path`.
      - Test `VerifyWorkspaceMap` on the repository dogfood workspace (with a temporary staging dir) verifying `0` blockers, `0` strict schema blockers, `0` warnings, and `0` skipped entries.
      - Test `EvaluateShipmentCascadeEligibility`, `PlanLinkedDeliberationDispositions`, and `shipmentclose.RunClassifyOnly` when a shipment or feature/task member declares `custom_fields.source_deliberation_id: "046-DL"` -> `046-DL` is included in `LinkedDeliberationIDs` and `deliberation_plan.entries`.
 * **Verification**:
@@ -281,7 +287,7 @@ Requires plan hardening: yes
   * *Invariant P-OPS-1*: `ops.DefaultRegistry()` MUST remain empty when `go test ./internal/ops` runs in isolation (`internal/ops/registry_test.go:252-258`), while `ops.DefaultRegistry().ProjectionAllowlist()` in `internal/cli` and `internal/verifyworkspace` MUST equal `.mcp.json`'s `mcpServers.gsd.tools` immediately at the end of Unit 2 (`["checkpoint_scan", "review_record-result", "review_recover-recording"]`) so `TestOperationSubstrateActivationContract` (`internal/verifyworkspace/operation_substrate_contract_test.go:211-212`) passes at the end of Unit 2 and every subsequent unit.
   * *Invariant P-OPS-2*: `review_record-result` MUST enforce `ops.ResolveContainedPath` on `plan_path`, `manifest_path`, `artifact_path`, and `artifact_body_file` (when supplied), and `TestDiscoverReviewVerdictConsumers_RepositoryHasExactlyFourSurfaces` MUST continue to pass with the exact 4-surface list.
 * **Trigger 3 (`7FAD9511` & `5939715B` — Verify-Workspace Path Containment & Self-Install Contract, Unit 3)**:
-  * *Invariant P-VER-1*: `VerifyWorkspaceMap` MUST validate every manifest `artifacts[].path` with `filepath.IsLocal` and `ops.ResolveContainedPath` against both `wsAbs` and `stagingRoot`, and every template path against `homeAbs` (or `wsAbs` for workspace-sourced templates), before any filesystem read or write.
+  * *Invariant P-VER-1*: `VerifyWorkspaceMap` MUST validate every manifest `artifacts[].path` with `filepath.IsLocal` and `ops.ResolveContainedPath` against both `wsAbs` and `stagingRoot`, and every template path lexically (`filepath.IsLocal` and `io/fs.ValidPath(path.Join("templates", filepath.ToSlash(tmplRel)))`) before reading from `homeBundle` (supporting `gsdHome` as the `gsd-assets.zip` filename itself without calling `ops.ResolveContainedPath` on the `.zip` file) and via `ops.ResolveContainedPath` against a directory `homeAbs` (or `wsAbs` for workspace-sourced templates) when reading from the filesystem on disk.
   * *Invariant P-VER-2*: After Units 3 and 5, `gsd verify-workspace --workspace . --json` MUST report `blockers: 0`, `strict_schema_blockers: 0`, `warnings: 0`, `skipped: 0`, and `migration_proposals: 0`.
 * **Trigger 4 (`FCC31BAB` — Hold-Aware Eligibility & Untruncated Stash Scan, Units 4 & 5)**:
   * *Invariant P-HOLD-1*: `EvaluateWorkspaceHolds` MUST read the full `.backlogit/stash.jsonl` (up to the 8 MiB safety bound, never truncating individual entries or stopping at 25 matches), preserve dotted task/subtask IDs (`216.004-T`) across `HOLD:` clause boundary extraction (`(?i)\bHOLD:\s*((?:[^\r\n;|.]|\.\d)+)`), and fail closed (`STASH_HOLD_SCAN_UNAVAILABLE`) if `stash.jsonl` is a symlink, unreadable, or malformed.
@@ -317,11 +323,12 @@ Requires plan hardening: yes
 * `dispatch_mode: single-agent-declared-degradation`
 * `decision: PASS`
 * **Declared Degradation (P-012)**: `TOOL_DEGRADED: reviewer-subagent-dispatch — declared fallback: single-agent persona pass`
-* **Manifest Authority**: `docs/reviews/2026-10-28-track8-substrate-verification-and-hygiene-plan-review.md` (`latest_attempt: 3`, `verdict: PASS`, `plan_revision: 3`)
+* **Manifest Authority**: `docs/reviews/2026-10-28-track8-substrate-verification-and-hygiene-plan-review.md` (`latest_attempt: 4`, `verdict: PASS`, `plan_revision: 4`)
 * **Immutable Attempt Artifacts**:
   * Attempt 1 (`plan_revision: 1`): `docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-01.md`
   * Attempt 2 (`plan_revision: 2`): `docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-02.md`
   * Attempt 3 (`plan_revision: 3`): `docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-03.md`
+  * Attempt 4 (`plan_revision: 4`): `docs/reviews/review-history/2026-10-28-track8-substrate-verification-and-hygiene-plan-review-attempt-04.md`
 * **Plan Hardening Gate (P-006)**: Required (`Requires plan hardening: yes`) and satisfied (`## Plan Hardening` present with protected invariants P-SURF-1..P-ACT-1 and `strict-safety` `ProposedAction` / `ActionRisk` table).
 
 ### Persona Coverage
@@ -329,18 +336,20 @@ Requires plan hardening: yes
 | Persona | Installed Identity File | Execution Mode | Findings | Verdict |
 |---|---|---|---|---|
 | **Constitution Reviewer** | `.github/agents/subagents/constitution-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
-| **Go Reviewer** | `.github/agents/subagents/correctness-reviewer.agent.md` | Inline persona pass | 0 open (`P3-1` + PR #48 Round 1 & Round 2 fixes verified) | PASS |
+| **Go Reviewer** | `.github/agents/subagents/correctness-reviewer.agent.md` | Inline persona pass | 0 open (`P3-1` + PR #48 Round 1, Round 2, & Round 3 fixes verified) | PASS |
 | **Scope Boundary Auditor** | `.github/agents/subagents/scope-boundary-auditor.agent.md` | Inline persona pass | 0 findings | PASS |
 | **Learnings Researcher** | `.github/agents/subagents/learnings-researcher.agent.md` | Inline persona pass | 0 findings | PASS |
 | **Architecture Strategist** | `.github/agents/subagents/architecture-strategist.agent.md` | Inline persona pass | 0 open (`PRRT_kwDOVWDC_s6xXVEY` & `PRRT_kwDOVWDC_s6xXVD8` fixes verified) | PASS |
 | **Agent-Native Parity Reviewer** | `.github/agents/subagents/agent-native-parity-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
-| **Security Lens Reviewer** | `.github/agents/subagents/security-lens-reviewer.agent.md` | Inline persona pass | 0 open (`P3-2` + PR #48 Unit 4 fixes verified) | PASS |
+| **Security Lens Reviewer** | `.github/agents/subagents/security-lens-reviewer.agent.md` | Inline persona pass | 0 open (`P3-2` + PR #48 Unit 3 & Unit 4 fixes verified) | PASS |
 | **Template Integrity Reviewer** | `.github/agents/subagents/template-integrity-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
 | **Schema-CLI-Docs Coupling Reviewer** | `.github/agents/subagents/schema-cli-docs-coupling-reviewer.agent.md` | Inline persona pass | 0 findings | PASS |
 
 ### Findings by Severity
 
 * **P0 / P1 / P2**: None (0 open).
+* **Remediated in Revision 4 (PR #48 Round-3 Copilot Review Thread)**:
+  * **`PRRT_kwDOVWDC_s6xXhxO` (Unit 3 `216.003-T` — Separate Archive-Entry Validation from Filesystem Directory Containment when `gsdHome` is `gsd-assets.zip`)**: Separated lexical archive-entry validation (`strings.TrimSpace(tmplRel) != ""`, `!filepath.IsAbs(tmplRel)`, `filepath.VolumeName(tmplRel) == ""`, `filepath.IsLocal(filepath.FromSlash(tmplRel))`, and `io/fs.ValidPath(path.Join("templates", filepath.ToSlash(tmplRel)))` with no `..` or `\` segments) when reading `bundleRel` via `homeBundle.ReadFile(bundleRel)` from `ops.ResolveContainedPath` filesystem directory containment (invoked only when resolving on-disk template files under a directory `gsdHome` or workspace root `wsAbs`), and added a required regression test in `internal/verifyworkspace/verify_test.go` passing the `gsd-assets.zip` filename itself as `gsdHome`.
 * **Remediated in Revision 3 (PR #48 Round-2 Copilot Review Threads)**:
   * **`PRRT_kwDOVWDC_s6xXVEY` (Units 2, 3, & 5 — `TestOperationSubstrateActivationContract` Lockstep)**: Co-located `ops.RegisterReviewOperations(ops.DefaultRegistry())` in `internal/cli/cli.go`'s `init()` and `internal/verifyworkspace/verify.go`'s `init()` with updating `.mcp.json` (`mcpServers.gsd.tools`) to `["checkpoint_scan", "review_record-result", "review_recover-recording"]` in Unit 2 (`216.002-T`), and removed `.mcp.json` from Unit 5 (`216.005-T`)'s file budget so `TestOperationSubstrateActivationContract` (`internal/verifyworkspace/operation_substrate_contract_test.go:211-212`) passes immediately at the end of Unit 2 and every subsequent unit.
   * **`PRRT_kwDOVWDC_s6xXVD8` (Unit 3 `216.003-T` Dependency on Unit 2 `216.002-T`)**: Removed `ops.RegisterReviewOperations` from Unit 3's scope (now completed in Unit 2) and added `216.002-T` as an explicit `blocks` dependency of `216.003-T` (`216.002-T -> 216.003-T`) in both backlogit and the plan's Dependency Order section so Unit 3 never runs before Unit 2 or conflicts on `internal/verifyworkspace/verify.go`.
