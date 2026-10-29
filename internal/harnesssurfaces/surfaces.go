@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/harnessread"
+	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
 )
 
@@ -1134,6 +1135,25 @@ func boundedRender(text string, variables map[string]string) (string, bool) {
 	return rendered, true
 }
 
+// readSurfaceTemplate reads a surface template from the workspace and, only when it is
+// absent there (installed-only workspace), from the gsd home, recording one ledger entry.
+func readSurfaceTemplate(reader *harnessread.Reader, ledger *[]ledgerEntry, template string, sid *string) harnessread.ReadResult {
+	rel := fmt.Sprintf("%s/%s", templatesDir, template)
+	res := reader.ReadBytes(harnessread.TrustRootWorkspace, rel)
+	root := harnessread.TrustRootWorkspace
+	if res.Error == harnessread.ErrPathNotFound {
+		if home := version.Home(); home != "" && home != "." {
+			reader.SetGSDHome(home)
+			res = reader.ReadBytes(harnessread.TrustRootGSDHome, rel)
+			root = harnessread.TrustRootGSDHome
+		}
+	}
+	if ledger != nil {
+		*ledger = append(*ledger, ledgerEntry{Stage: StageTemplate, Root: root, Path: rel, Data: res.Data, Error: res.Error, SurfaceID: sid})
+	}
+	return res
+}
+
 func classifySingleSurface(reader *harnessread.Reader, spec SurfaceSpec, artifacts []map[string]any, variables map[string]string, ledger *[]ledgerEntry) (SurfaceRow, *readLimitHit) {
 	var matches []map[string]any
 	for _, entry := range artifacts {
@@ -1157,7 +1177,7 @@ func classifySingleSurface(reader *harnessread.Reader, spec SurfaceSpec, artifac
 	}
 
 	sid := spec.SurfaceID
-	source := ledgeredRead(reader, ledger, harnessread.TrustRootWorkspace, fmt.Sprintf("%s/%s", templatesDir, spec.Template), StageTemplate, &sid)
+	source := readSurfaceTemplate(reader, ledger, spec.Template, &sid)
 	if readLimitCodes[source.Error] {
 		return SurfaceRow{}, &readLimitHit{Code: source.Error, Stage: StageTemplate}
 	}
