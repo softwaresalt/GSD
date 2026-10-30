@@ -228,10 +228,12 @@ proceeding:
 * **Wrong-reason failure**: a roster test fails for a reason other than
   its own expected failure marker (a different exception type or
   message).
-* **Marker-bearing `AssertionError`**: a roster test reported as a
-  failure whose `AssertionError` carries its marker is refused; RED
-  requires the test's own `NotImplementedError` marker reported as
-  `ERROR`.
+* **Marker-bearing `AssertionError` (Python)**: a Python roster test
+  reported as a failure whose `AssertionError` carries its marker is
+  refused; Python RED requires the test's own `NotImplementedError` marker
+  reported as `ERROR`. This refusal does not apply to Go, where a named
+  `FAIL` carrying its own marker from a production RED-phase stub is RED
+  under the Go RED convention.
 * **Cross-test marker**: two roster tests sharing one marker, or a
   roster test credited with another test's marker, is refused.
 * **Collection/import/syntax failure**: the run aborts during
@@ -247,8 +249,10 @@ proceeding:
   harness does not yet exercise the not-yet-implemented behavior.
 
 If any roster test exhibits one of these outcomes, fix the harness until
-every roster test is discovered and is reported as `ERROR` with its own
-marker. Passing characterization tests are not harness defects.
+every roster test is discovered and is red with its own marker: in a Python
+workspace reported as `ERROR` with its own `NotImplementedError` marker; in a
+Go workspace reported as a named `FAIL` carrying its own marker from a
+production RED-phase stub under the Go RED convention. Passing characterization tests are not harness defects.
 
 ### Step 6: Apply harness-ready label to the current task
 
@@ -279,14 +283,16 @@ The skill is complete only when the current task has:
 * harness files in the correct modules
 * structural stubs with intentional not-implemented behavior
 * a successful `{{BUILD_CHECK_COMMAND}}` result after scaffolding
-* every roster test reported as `ERROR` with its own marker, and its
+* every roster test red with its own marker (Python: reported as `ERROR`
+  with its own `NotImplementedError` marker; Go: a named `FAIL` carrying its
+  own stub-originated marker under the Go RED convention), and its
   characterization tests listed apart from the roster
 * clear mapping from backlog task to harness command
 
 Docs route (Step 2a): the skill is complete when the current task has a valid
 qualification record and a valid verification record, `harness-surface:none`, and
 the exclusive `harness-verification-gated` label. The harness files, structural
-stubs, compilation result and roster `ERROR` evidence above do not apply.
+stubs, compilation result and roster RED evidence above do not apply.
 
 ## Guardrails
 
