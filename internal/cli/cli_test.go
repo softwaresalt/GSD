@@ -448,3 +448,61 @@ func TestGateCopilotReviewMaxWaitDoesNotPollOtherBlocks(t *testing.T) {
 		t.Fatalf("expected one check and exit 1, rc=%d calls=%d", rc, clk.calls)
 	}
 }
+
+// --- 220.001-T: pre_claim predecessor closure completeness (PRRT_kwDOVWDC_s6x1mim) ---
+
+func backlogStateCheck(p map[string]any) map[string]any {
+	checks, _ := p["checks"].([]any)
+	for _, c := range checks {
+		if m, ok := c.(map[string]any); ok && m["name"] == "backlog_state" {
+			return m
+		}
+	}
+	return nil
+}
+
+const predecessorOpenClosure = "---\nshipment_id: \"8-S\"\nfeature_id: \"8-F\"\nclosure_status: \"READY_WITH_CONDITIONS\"\ncompaction_status: \"done\"\nconditions:\n" +
+	"  - condition: \"attest\"\n    satisfied: false\n    evidence: \"docs/e.md\"\n    owner: \"operator\"\n    due_utc: \"2026-11-05T00:00:00Z\"\n    attestation_evidence: \"comment\"\n    escalation_path: \"Step 0\"\n    backlog_item_id: \"230.001-T\"\n---\n"
+
+func TestGatePipelineTopologyPreClaimBlocksOnPredecessorClosureIncomplete(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "")
+	holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nartifact_type: shipment\nid: 9-S\nstatus: active\ntitle: Nine\ndependencies:\n    - 8-S\n---\n")
+	holdWriteFile(t, ws, ".backlogit/archive/8-S.md", "---\nartifact_type: shipment\nid: 8-S\nstatus: archived\narchived_status: shipped\ntitle: Eight\n---\n")
+	holdWriteFile(t, ws, ".backlogit/queue/230.001-T.md", "---\nartifact_type: task\nid: 230.001-T\nstatus: queued\ntitle: open condition\n---\n")
+	holdWriteFile(t, ws, "docs/closure/8-S-8-F-post-merge-closure.md", predecessorOpenClosure)
+
+	p, rc := runTopo(t, ws, "pre_claim")
+	bc := backlogStateCheck(p)
+	if rc != 1 || p["status"] != "block" || p["token"] != "PREDECESSOR_CLOSURE_INCOMPLETE" || bc == nil || bc["status"] != "blocked" || bc["token"] != "PREDECESSOR_CLOSURE_INCOMPLETE" {
+		t.Fatalf("successor of a predecessor with an open closure condition must be blocked at pre_claim: rc=%d %v", rc, p)
+	}
+	for _, phase := range []string{"post_claim", "lifecycle"} {
+		if p, rc := runTopo(t, ws, phase); rc != 0 || backlogStateCheck(p) != nil {
+			t.Errorf("%s must not evaluate predecessor closure: rc=%d %v", phase, rc, p)
+		}
+	}
+
+	// Satisfied closure but the tracking task is still non-terminal: still blocked.
+	holdWriteFile(t, ws, "docs/closure/8-S-8-F-post-merge-closure.md", strings.Replace(predecessorOpenClosure, "satisfied: false", "satisfied: true", 1))
+	if p, rc := runTopo(t, ws, "pre_claim"); rc != 1 || p["token"] != "PREDECESSOR_CLOSURE_INCOMPLETE" {
+		t.Fatalf("a non-terminal backlog_item_id must keep blocking: rc=%d %v", rc, p)
+	}
+
+	// Terminal tracking task and satisfied closure: the claim passes.
+	if err := os.Remove(filepath.Join(ws, ".backlogit", "queue", "230.001-T.md")); err != nil {
+		t.Fatal(err)
+	}
+	holdWriteFile(t, ws, ".backlogit/archive/230.001-T.md", "---\nartifact_type: task\nid: 230.001-T\nstatus: archived\narchived_status: done\ntitle: open condition\n---\n")
+	p, rc = runTopo(t, ws, "pre_claim")
+	if bc := backlogStateCheck(p); rc != 0 || p["status"] != "pass" || bc == nil || bc["status"] != "pass" {
+		t.Fatalf("complete predecessor closure must pass pre_claim: rc=%d %v", rc, p)
+	}
+}
+
+func TestGatePipelineTopologyPreClaimPassesWithoutPredecessorClosureArtifacts(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "")
+	p, rc := runTopo(t, ws, "pre_claim")
+	if rc != 0 || p["status"] != "pass" {
+		t.Fatalf("a shipment without dependencies must keep passing: rc=%d %v", rc, p)
+	}
+}

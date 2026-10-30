@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -1038,6 +1039,8 @@ var (
 	legacyShipmentPosRe      = regexp.MustCompile(`\A\d{4}-\d{2}-\d{2}-([A-Za-z0-9]+-[Ss])(?:-|\z)`)
 	canonicalShipmentPosRe   = regexp.MustCompile(`\A([A-Za-z0-9]+-[Ss])(?:-|\z)`)
 	driveDesignatorRe        = regexp.MustCompile(`\A[A-Za-z]:`)
+	// strictUTCTimestampZRe enforces P7 UTC `Z` timestamps on closure-condition due_utc values.
+	strictUTCTimestampZRe = regexp.MustCompile("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$")
 )
 
 // ClosureContractError is returned when an identifier or path violates the 167-F naming contract.
@@ -1221,6 +1224,72 @@ func AssertPathWithinWorkspace(path, workspaceRoot string) (string, error) {
 	return resolved, nil
 }
 
+// closureDirConfig mirrors the docs layout keys read from .gsd/config.yaml. Values
+// stay untyped so a non-string value is rejected rather than coerced.
+type closureDirConfig struct {
+	Docs struct {
+		Root           any `yaml:"root"`
+		Subdirectories struct {
+			Closure any `yaml:"closure"`
+		} `yaml:"subdirectories"`
+	} `yaml:"docs"`
+}
+
+// ResolveClosureDir returns the absolute closure directory for workspace: the
+// configured {docs.root}/{docs.subdirectories.closure} from .gsd/config.yaml
+// (DOCS_CLOSURE), defaulting to docs/closure when the file or the keys are absent.
+// An unreadable or invalid configuration, or a value that is not a clean relative
+// slash path that stays inside the workspace, fails closed with an error.
+func ResolveClosureDir(workspace string) (string, error) {
+	docsRoot, closure := "docs", "closure"
+	cfgPath := filepath.Join(workspace, ".gsd", "config.yaml")
+	if info, err := os.Lstat(cfgPath); err == nil {
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf(".gsd/config.yaml is not a regular file")
+		}
+		raw, err := os.ReadFile(cfgPath)
+		if err != nil {
+			return "", fmt.Errorf("read .gsd/config.yaml: %w", err)
+		}
+		var cfg closureDirConfig
+		if err := yaml.Unmarshal(raw, &cfg); err != nil {
+			return "", fmt.Errorf("parse .gsd/config.yaml: %w", err)
+		}
+		for _, f := range []struct {
+			name string
+			val  any
+			dst  *string
+		}{
+			{"docs.root", cfg.Docs.Root, &docsRoot},
+			{"docs.subdirectories.closure", cfg.Docs.Subdirectories.Closure, &closure},
+		} {
+			if f.val == nil {
+				continue
+			}
+			s, ok := f.val.(string)
+			if !ok || s == "" || strings.ContainsAny(s, "\\\x00:") || pathpkg.Clean(s) != s || strings.HasPrefix(s, "/") {
+				return "", fmt.Errorf(".gsd/config.yaml %s must be a clean relative slash path", f.name)
+			}
+			for _, comp := range strings.Split(s, "/") {
+				if comp == "" || comp == ".." {
+					return "", fmt.Errorf(".gsd/config.yaml %s has an empty or traversal component", f.name)
+				}
+			}
+			*f.dst = s
+		}
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("stat .gsd/config.yaml: %w", err)
+	}
+	// Pass only the docs-relative path: AssertPathWithinWorkspace anchors a relative
+	// path under the resolved workspace root, so a workspace-prefixed path would be
+	// doubled for a relative workspace such as `--workspace project`.
+	resolved, err := AssertPathWithinWorkspace(docsRoot+"/"+closure, workspace)
+	if err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
 // BuildClosurePath builds the canonical closure-evidence path for (shipmentID, featureID) (C4).
 func BuildClosurePath(closureDir, shipmentID, featureID, workspaceRoot string) (string, error) {
 	vShip, err := ValidateClosureID(shipmentID, "shipment_id")
@@ -1262,6 +1331,23 @@ func ClosureArtifactComplete(frontmatter map[string]any) bool {
 	}
 	closureStatus, _ := frontmatter["closure_status"].(string)
 	if closureStatus == "READY" {
+		// A READY closure carries no open obligation: any condition entry that is
+		// not strictly satisfied: true (an open or malformed entry) makes it incomplete.
+		if raw, present := frontmatter["conditions"]; present && raw != nil {
+			conds, isList := raw.([]any)
+			if !isList {
+				return false
+			}
+			for _, rawC := range conds {
+				cm, isMap := rawC.(map[string]any)
+				if !isMap {
+					return false
+				}
+				if sat, isBool := cm["satisfied"].(bool); !isBool || !sat {
+					return false
+				}
+			}
+		}
 		return true
 	}
 	if closureStatus == "READY_WITH_CONDITIONS" {
@@ -1274,12 +1360,18 @@ func ClosureArtifactComplete(frontmatter map[string]any) bool {
 			if !ok {
 				return false
 			}
+			if closureConditionText(cm, true) == "" {
+				return false
+			}
 			sat, isBool := cm["satisfied"].(bool)
 			if !isBool || !sat {
 				return false
 			}
 			ev, _ := cm["evidence"].(string)
 			if strings.TrimSpace(ev) == "" {
+				return false
+			}
+			if _, present, valid := closureDueUTC(cm["due_utc"]); present && !valid {
 				return false
 			}
 		}

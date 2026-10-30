@@ -8,9 +8,14 @@ close_path: "cascade"
 close_evidence: "docs/closure/evidence/170-S-162-F-close-evidence.json"
 conditions:
   - id: "RA-2"
+    condition: "Operator confirmation of the Stage-handback strength (plan hardening RA-2, task 162.011-T) was required before execution and was not obtained while the operator was AFK"
     description: "Operator confirmation of the Stage-handback strength (plan hardening RA-2, task 162.011-T) was required before execution and was not obtained while the operator was AFK"
     satisfied: false
     evidence: "docs/plans/2026-09-07-review-pattern-learning-methodology-plan.md (RA-2); PR #21 body 'Operator-visible items'"
+    owner: "operator"
+    due_utc: "2026-10-28T00:00:00Z"
+    attestation_evidence: "Operator confirmation comment on 170-S or Stage follow-up deliberation"
+    escalation_path: "Orchestrator Step 0 open closure-condition surfacing to operator"
 ---
 
 # Post-Merge Closure: 170-S / 162-F

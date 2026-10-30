@@ -45,7 +45,7 @@ Ship is an execution and delivery agent. Acting outside this boundary is a **P-0
 
 | Category | Allowed | Forbidden |
 |---|---|---|
-| Backlog | Claim shipments, move tasks to active/done, close shipments (single-artifact safe-close), archive completed items; archive a validated linked deliberation only through the `shipment-reconcile` Linked-Deliberation Disposition step (P-015 INV-12), never independently; when backlogit is configured, refresh the disposable backlog query index via `backlogit_sync_index` or its registered `backlogit sync` CLI fallback before semantic shipment/task reads as required by Step 0.1, without changing backlog item, shipment, or stash markdown as part of that cache refresh; create a capture-only stash entry (P-021 C5) for a C2 deferred-scope-expansion capture or an existing pre-merge Step 9 / post-merge Step 6 follow-up-stash step; retire the source stash entry that fed the shipped scope via `backlogit_stash_archive` on `custom_fields.source_stash_id` at post-merge Step 7 (a manifest-derived closure operation, distinct from discretionary removal); commit already-captured stash entries and the new `docs/` companion documents they cite, verbatim, as P-011 carry-forward intake (a git commit of existing content: no edit, triage, or scope change) | Create backlog items, create shipments, edit planning fields (scope, acceptance criteria); triage, prioritize/re-prioritize, re-classify, edit, harvest, or deliberate on stash entries; discretionary removal or archival of stash entries |
+| Backlog | Claim shipments, move tasks to active/done, close shipments (single-artifact safe-close), archive completed items; archive a validated linked deliberation only through the `shipment-reconcile` Linked-Deliberation Disposition step (P-015 INV-12), never independently; when backlogit is configured, refresh the disposable backlog query index via `backlogit_sync_index` or its registered `backlogit sync` CLI fallback before semantic shipment/task reads as required by Step 0.1, without changing backlog item, shipment, or stash markdown as part of that cache refresh; create a capture-only stash entry (P-021 C5) for a C2 deferred-scope-expansion capture or an existing pre-merge Step 9 / post-merge Step 6 follow-up-stash step; retire the source stash entry that fed the shipped scope via `backlogit_stash_archive` on `custom_fields.source_stash_id` at post-merge Step 7 (a manifest-derived closure operation, distinct from discretionary removal); commit already-captured stash entries and the new `docs/` companion documents they cite, verbatim, as P-011 carry-forward intake (a git commit of existing content: no edit, triage, or scope change); create a P2 open-closure-condition tracking task (`backlogit_create_item` with `artifact_type: "task"`, `parent_id: {feature_id}`, `owner` set to the condition's owner, and `labels: "closure-condition,harness-surface:none"`, plus the two sizing update calls when `features.sizing: true`) and wire `blocks` dependency edges (`backlogit_add_dependency`) on dependent queued successor shipments strictly during post-merge operational closure when a shipment closes `READY_WITH_CONDITIONS` with an open (`satisfied: false`) condition (a closure-derived tracking obligation modeled on the P-021 C5 capture-only carve-out, not general backlog decomposition) | Create backlog items (except P2 open-closure-condition tracking tasks and successor `blocks` dependency edges created during post-merge operational closure for a `READY_WITH_CONDITIONS` `satisfied: false` condition), create shipments, edit planning fields (scope, acceptance criteria); triage, prioritize/re-prioritize, re-classify, edit, harvest, or deliberate on stash entries; discretionary removal or archival of stash entries |
 | Source code | Delegate tracked source/test reads and writes to build/fix skills; directly create, revise, execute, and clean up bounded disposable test scripts/fixtures in a named Git-ignored, untracked scripts/scratch directory within the current cwd/worktree (see below) | — |
 | Git | Create/checkout feature/chore + post-merge branches, commit, push | Commit or push directly to `main` |
 | Build | Run build systems, test suites, linters, format checks, and authorized temporary verification test scripts/fixtures | — |
@@ -703,7 +703,7 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
    actionable bot comment, apply the fix, commit and push it, reply to the comment
    with the fixing commit, resolve the bot-authored thread via GraphQL, and
    continue bounded iterations until clean, follow-up-only, or unsafe.
-4. **P-014 Local Review Readiness Gate (NON-NEGOTIABLE)**: Before presenting the PR as
+4a. **P-014 Local Review Readiness Gate (NON-NEGOTIABLE)**: Before presenting the PR as
    merge-ready, read `.github/instructions/github-pr-automation.instructions.md` and
    execute the §1.9 Pre-Merge Review Readiness Verification:
    - Ensure the PR body contains the `## Local Review Readiness` block for the current HEAD.
@@ -718,14 +718,20 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
      local P0/P1 findings block merge, `READY_WITH_FOLLOWUPS` requires explicit
      follow-up item IDs or residual-risk notes, and shadow-review timeout or
      unavailability is advisory unless elevated by P-017 activation or operator.
+     That advisory sentence applies only when Copilot is not engaged
+     (`NOT_APPLICABLE` / `DISABLED`) or to non-Copilot optional shadow review: the
+     P-018 Copilot-Review Completion Gate (Step 4b) still applies in full in dark
+     mode once Copilot is engaged, and a Copilot `REVIEW_TIMEOUT`,
+     `WAITING_FOR_REVIEW`, `UNRESOLVED_THREADS`, or `UNDISPOSITIONED_BODY_FINDINGS`
+     verdict is a fail-closed merge block, never advisory.
      Emit `LOCAL_REVIEW_READY` when the gate passes, including reviewed HEAD,
      readiness outcome, P0/P1 counts, follow-up handling, and shadow-review
      posture. If the gate fails under dark mode, emit `DARK_MODE_HALTED` with the
      failed check and affected shipment/PR.
-4. **P-018 Copilot-Review Completion Gate (NON-NEGOTIABLE, fail-closed)**: Before
+4b. **P-018 Copilot-Review Completion Gate (NON-NEGOTIABLE, fail-closed)**: Before
    presenting the PR as merge-ready and before any `gh pr merge` — including
    `--admin` — run the deterministic gate:
-   `gsd gate copilot-review <pr> --repo <owner/name> --enforcement <mode> [--max-wait <seconds>]`,
+   `gsd gate copilot-review <pr> --repo softwaresalt/GSD --enforcement <mode> [--max-wait <seconds>]`,
    where `<mode>` comes from `copilot_review.enforcement` in
    `.gsd/workspace-profile.yaml` (`auto` | `required` | `disabled`, default
    `auto`) and `<seconds>` comes from `copilot_review.max_wait_seconds` (integer ≥ 0,
@@ -749,16 +755,19 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
    `reviewThreads` and review bodies (suppressed findings), classifies each into the RC-1 to RC-12
    taxonomy classes, and records round/HEAD, source, class, severity, and disposition. A round is not clean
    until both the unresolved thread count and the undispositioned suppressed count are zero.
-4. **Runtime validator handoff (NON-NEGOTIABLE)**: When work touches runtime surfaces or rollout-sensitive behavior, read `.gsd/workspace-profile.yaml` and carry `runtime_validation.validator_manifest` plus `runtime_validation.validation_expectations` into `runtime-verification`. Emit validator evidence for probe outcomes, manual checkpoint evidence, and blocked prerequisites. Never fake unsupported automation.
+4c. **Runtime validator handoff (NON-NEGOTIABLE)**: When work touches runtime surfaces or rollout-sensitive behavior, read `.gsd/workspace-profile.yaml` and carry `runtime_validation.validator_manifest` plus `runtime_validation.validation_expectations` into `runtime-verification`. Emit validator evidence for probe outcomes, manual checkpoint evidence, and blocked prerequisites. Never fake unsupported automation.
 5. **Operational closure handoff**: Invoke `operational-closure` with the validator evidence plus `runtime_validation.releasability` so the closure artifact becomes explicit releasability evidence (`READY`, `READY_WITH_CONDITIONS`, or `BLOCKED`) covering monitoring, rollback, owner, validation window, and follow-up requirements.
+5a. **Stash follow-up items**: If the closure artifact, runtime-verification report, or local review readiness result identified follow-up tasks, stash every follow-up so it is visible to the Stage agent:
+   * Create a stash entry per follow-up using `backlogit_stash` (CLI fallback `backlogit stash add -- {text}`) with `text` from the follow-up summary linking to the closure artifact, a `kind`, and a provisional `priority`. After creation, re-read each entry (`backlogit_stash_get`) to confirm it persisted correctly.
 6. **Operator approval gate**: After the §1.9 gate passes and the releasability evidence is in hand, present the PR readiness summary
    to the operator and wait for an explicit approval signal. Never treat silence, green CI,
    or a passing §1.9 gate as approval. Never auto-merge.
    In dark mode, the `DARK_MODE_ACTIVE` activation record may satisfy this approval
    signal only when the PR is inside the recorded scope, `merge_approval_pre_authorized`
-   is true, §1.9 passed for the current HEAD, required CI/checks are green or explicitly
-   non-applicable, and P-009/P-016 checks have passed. Otherwise, wait for explicit
-   operator approval.
+   is true, §1.9 passed for the current HEAD, `gsd gate copilot-review` (Step 4b, P-018)
+   returned PASS (`SATISFIED` or `NOT_APPLICABLE`) for the current HEAD, required
+   CI/checks are green or explicitly non-applicable, and P-009/P-016 checks have
+   passed. Otherwise, wait for explicit operator approval.
    When the activation record supplies approval, emit `DARK_MODE_MERGE_AUTHORIZED`
    with PR number, reviewed HEAD, checks state, merge strategy, approval source,
    and scope match.
@@ -882,14 +891,33 @@ updated the safe-close algorithm. Backlogit 1.8.0 supports only `queued -> activ
    exit 1/2 halts immediately with the reported token/message (never inferred, never fail-open). Git hooks (ambient-mode,
    non-shipment-scoped) independently cover the intervening commit/push activity in closure work; this lifecycle
    invocation is the shipment-scoped check immediately preceding the safe-close mutation itself.
-2. **Close the shipment via single-artifact safe-close (thin pointer; `shipment-reconcile` is authoritative, NEVER the cascade `backlogit_ship_shipment`, P-015)**:
-   Invoke `shipment-reconcile` in `mode: safe-close` with the `shipment_id`,
-   `merge_commit_sha`, and `pre_report_path` set to the Pre-Mode report path that the `mode: pre` gate
-   (Pre-Mode step 6) returned within this lock hold, after that gate (`expected_status: done`, the pre-close invocation) returns
-   `PROCEED`; that gate judges each manifest member under the skill's Member-Class Status Contract, whose step 2b
-   classification lets a qualifying feature member that is still `active` under a `CASCADE` verdict pass instead of
-   halting. After the `mode: safe-close` call returns `CLOSED`, record the skill's Step 0(d) agreement-check outcome
-   (`agreed` / `not-applicable`) in the body of the closure artifact when the closure artifact is written. Keep this agent file at pointer level only — the authoritative,
+2. **Close the shipment via single-artifact safe-close (thin pointer; `shipment-reconcile` is authoritative, NEVER the cascade `backlogit_ship_shipment`, P-015)**: closure runs as the ordered sub-steps 2.a–2.e below.
+   2.a. **Pre-archive reconciliation gate (mandatory)**: Invoke the `shipment-reconcile`
+   skill with `mode: pre`, `shipment_id`, and `expected_status: done`. This acquires the
+   single-writer lock on `.backlogit/queue/{shipment_id}.md` (via the `file-lock` skill),
+   judges every manifest item's declared status — wherever the record resides — under the
+   skill's Member-Class Status Contract (its step 2b classification lets a qualifying
+   feature member that is still `active` under a `CASCADE` verdict pass instead of
+   halting), and scans for orphan items. Because `backlogit` relocates a task to
+   `.backlogit/archive/` when it moves to `done`, `mode: pre` (`expected_status: done`)
+   scans both `queue/` and `archive/` and classifies `done` archive-resident members as
+   `matched` and `status: archived` members as `pre-archived` under the Member-Class
+   Status Contract.
+   * If the skill returns `RECONCILE_FAIL`: halt and surface the reconciliation report
+     to the operator. Do NOT proceed to step 2.b.
+   * If the skill returns `PROCEED`: continue. The lock remains held until post-mode
+     completes in step 2.d.
+
+   2.b. **Safe-close (thin pointer; `shipment-reconcile` is authoritative)**: Invoke
+   `shipment-reconcile` in `mode: safe-close` with the `shipment_id`, `merge_commit_sha`,
+   and `pre_report_path` set to the report path that step 2.a's `mode: pre` call returned
+   (omit it only when no pre-close `mode: pre` run returned a report within this lock
+   hold). Step 0(d) runs inside this call, so pre-mode (step 2.a) has no outcome to
+   record: only after the `mode: safe-close` call returns `CLOSED`, record the skill's
+   Step 0(d) agreement-check outcome (`agreed` / `not-applicable`) in the body of the
+   closure artifact when the closure artifact is written. A
+   `RECONCILE_FAIL_PREMODE_CLASSIFIER_DRIFT` halt yields no outcome to record and stops
+   Ship at step 2.b. Keep this agent file at pointer level only — the authoritative,
    step-by-step safe-close algorithm lives in the `shipment-reconcile` skill and must
    not be re-derived here. In this self-hosting repository, `shipment-reconcile` and
    Ship's other referenced skills (`review`, `fix-ci`, `pr-lifecycle`,
@@ -916,7 +944,15 @@ updated the safe-close algorithm. Backlogit 1.8.0 supports only `queued -> activ
    `--classify-only` record, exits 4 with nothing mutated and is never answered
    with `SAFE_CLOSE`. CASCADE is executed only through the mutating
    `gsd shipment cascade-close` (no `--classify-only`), which needs the same
-   destructive-command approval as a direct `backlogit shipment ship` call; a direct
+   destructive-command approval as a direct `backlogit shipment ship` call. That
+   approval is per closure and is never inherited: a P-014 PR merge approval —
+   including an operator "merge approved" message or a `DARK_MODE_ACTIVE`
+   `merge_approval_pre_authorized: true` record — NEVER transfers to or satisfies
+   the per-closure destructive approval for the mutating `gsd shipment cascade-close`
+   (mirroring the closure-PR non-transfer rule above). Unless the operator's
+   activation contract or in-session instruction explicitly pre-authorizes the
+   destructive `gsd shipment cascade-close` for the named shipment, Ship MUST ask for
+   and obtain explicit per-closure operator approval before running it. A direct
    `backlogit shipment ship` / `backlogit_ship_shipment` call is a P-005 deviation
    whose closure the closure-evidence gate refuses. After either close, the skill's
    Linked-Deliberation Disposition step (P-015 INV-12) runs with its inputs from the evidence
@@ -931,13 +967,13 @@ updated the safe-close algorithm. Backlogit 1.8.0 supports only `queued -> activ
    The exit-code routing table lives in the `shipment-reconcile`
    skill, not here.
    At the summary level, the skill:
-   a. classifies the close path via the P-015 flat-manifest, engine-inertness
+   * classifies the close path via the P-015 flat-manifest, engine-inertness
       containment gate (`classify_shipment_close_path(manifest_items,
       workspace_backlog_dir)` in `internal/gates/shipment_closure.py`
       for this self-hosting repository's own implementation) — never a
       withdrawn "fully-covered-root" children-walk. The classifier has
       exactly two outcomes: `CASCADE` and `SAFE_CLOSE`.
-   b. **`SAFE_CLOSE` (the default)**: archives only the shipment manifest's
+   * **`SAFE_CLOSE` (the default)**: archives only the shipment manifest's
       explicit item IDs, one artifact at a time, via `backlogit move {item_id}
       --status done` -> `backlogit archive {item_id}` for each item — never
       the shipment-record commands below. Only after every manifest item is
@@ -948,7 +984,7 @@ updated the safe-close algorithm. Backlogit 1.8.0 supports only `queued -> activ
       `archived_status: shipped`, then re-verifies the observation set of
       out-of-manifest artifacts is still baseline-invariant, then the skill's
       Linked-Deliberation Disposition step.
-   c. **`CASCADE` (the narrow P-015 exception)**: permitted only when every
+   * **`CASCADE` (the narrow P-015 exception)**: permitted only when every
       artifact in the `parent_id` descendant set the classifier enumerates
       from each qualifying root feature member — never every artifact
       reachable from the manifest broadly, and never
@@ -966,29 +1002,77 @@ updated the safe-close algorithm. Backlogit 1.8.0 supports only `queued -> activ
       `allowed_ids(S)` / `required_ids(S)` postcondition gate, `parent_id`
       preservation, and out-of-manifest descendant baseline-fingerprint
       invariance (captured before invocation, re-verified after).
-   d. halts fail-closed — `HALT — cascade detected, revert required` (or the
+   * halts fail-closed — `HALT — cascade detected, revert required` (or the
       corresponding cascade-specific `HALT`) — on any baseline drift,
       postcondition violation, or provenance ambiguity on either path; do
       NOT commit a corrupt backlog.
-   e. after either close path returns `CLOSED`, runs the path-independent
+   * after either close path returns `CLOSED`, runs the path-independent
       Linked-Deliberation Disposition step (P-015 INV-12) before post-mode, and
       returns `DISPOSITION_COMPLETE` or `HALT — linked-deliberation disposition
       failed {id}`.
 
-   Ship never proceeds to post-mode directly after `CLOSED`: it runs
-   `shipment-reconcile` `mode: post` only after `DISPOSITION_COMPLETE`, and
-   commits the closure backlog state **only after** safe-close returned
-   `CLOSED`, the Linked-Deliberation Disposition step returned
-   `DISPOSITION_COMPLETE` (never after a disposition `HALT`), and post-mode
-   returned `PROCEED`. If the disposition step returns
-   `HALT — linked-deliberation disposition failed {id}`, Ship halts without
-   running post-mode or committing, and the skill's own halt handling governs
-   any rollback.
+   Ship never proceeds to post-mode directly after `CLOSED`. If the disposition
+   step returns `HALT — linked-deliberation disposition failed {id}`, Ship stops
+   at step 2.b: steps 2.c–2.e do not run, and the skill's own halt handling
+   governs any rollback.
+
+   2.c. **Verify archive integrity (P-007)**: Run `git status -- ".backlogit/archive/"`.
+   If any archive files appear as working-tree deletions, do NOT restore them
+   unconditionally: obtain a fresh, live G1 approval over an independent operator
+   channel, matched to this shipment ID and the EXACT set of deleted paths just
+   detected — never the whole `.backlogit/archive/` directory. Immediately
+   before restoring, re-run the same `git status` check and confirm the approved
+   paths still report a deletion with no change to the set; if any approved path was
+   recreated, modified, or the deletion set otherwise changed since approval, the
+   approval is stale — obtain a fresh G1 approval matched to the newly-observed state
+   before proceeding, never restore against a stale observation. Only then run
+   `git restore -- <deleted-path-1> <deleted-path-2> ...` limited to that exact
+   pathspec. See P-007 in workflow-policies for the full G1-G9 approval-gate,
+   revalidation, pathspec-scoping, evidence, and refusal protocol. Absent an obtained
+   G1 approval, halt, record it through P-005 telemetry with the exact pathspec-scoped
+   command for a human to run, and leave the working tree untouched.
+
+   2.d. **Post-archive reconciliation**: Only after safe-close returned `CLOSED` and the
+   skill's Linked-Deliberation Disposition step returned `DISPOSITION_COMPLETE`, invoke
+   `shipment-reconcile` with `mode: post` and `merge_commit_sha`. If the disposition
+   step returned `HALT — linked-deliberation disposition failed {id}`, halt: do not run
+   post-mode and do not commit a torn disposition. If post-mode returns
+   `HALT — restore archives`, apply the same P-007 G1 approval gate, revalidation, and
+   pathspec-scoping as step 2.c — restore only the exact deleted paths
+   shipment-reconcile identified, never the whole archive directory. A restore does not
+   itself change the already-returned `HALT` result: re-invoke `shipment-reconcile`
+   with `mode: post` again after the approved restore and require a fresh `PROCEED`
+   result before proceeding to step 2.e. If the re-run still does not return
+   `PROCEED`, halt and do not commit. The lock is released by the skill at the end of
+   post-mode.
+
+   2.e. Commit the backlog state **only after** safe-close returned `CLOSED`, the
+   Linked-Deliberation Disposition step returned `DISPOSITION_COMPLETE` (never after a
+   disposition `HALT`), and post-mode returned `PROCEED` (never commit after a
+   `HALT — cascade detected` until the revert in step 2.b is complete). Use two
+   separate terminal commands:
+   `git add .backlogit/`
+   `git commit -m "chore: archive {shipment_id} backlog artifacts"`
 3. Write compound learnings for hard-won solutions. Also run the `pr-lifecycle` Step 6b compound
    checkpoint: apply the bounded 5-signal promotion threshold to the Step 3c inventory, append promotable
    classes to the matching `docs/compound/` entry (a new file only for a genuinely new class), and record
    the five review metrics in the closure record's review section.
 4. Update documentation if templates changed significantly.
+4a. **Stash follow-up items**: If the post-merge closure artifact identified follow-up tasks (monitoring gaps, deferred scope, documentation debt, or any action not covered by the shipped work), stash every follow-up:
+   * Create a stash entry per follow-up using `backlogit_stash` (CLI fallback `backlogit stash add -- {text}`) with `text` from the follow-up summary linking to the closure artifact, a `kind`, and a provisional `priority`. After creation, re-read each entry (`backlogit_stash_get`) to confirm it persisted correctly.
+4b. **Source artifact cleanup**: Retire the source artifacts that directly fed the shipped scope instead of heuristically searching for "stale" backlog items.
+   * For each shipped top-level item in scope (feature or chore), read `custom_fields.source_stash_id`. If present, call `backlogit_stash_archive` with the stash ID only. If the stash entry is already archived, skip and log it.
+   * For each shipped top-level item in scope (feature or chore), read `custom_fields.source_deliberation_id`. If present, never call `backlogit_archive_item` on it independently: read the shipment's `linked_deliberation_disposition` report produced by the `shipment-reconcile` Linked-Deliberation Disposition step (P-015 INV-12), the only sanctioned archival of a validated linked deliberation, and record that deliberation's outcome from the report. The report is the `linked_deliberation_disposition` field of this closure's `shipment-reconcile` close report under `.backlogit/reconcile/`, taken from the run that returned `DISPOSITION_COMPLETE`:
+     * outcome `archived` or `already-archived`: record it and skip.
+     * any `retained_*` outcome (including `retained_read_error`): **never archive**; record the outcome verbatim with its `reason_code` (and `path`, when present). An unknown `reason_code` is accepted and recorded verbatim.
+     * any other outcome value: record it verbatim and never archive.
+     * the deliberation is absent from the report (the report predates this contract, or the link was outside the disposition set): record `skipped_not_in_disposition_report` and never archive. This outcome has no disposition-report entry, so its `reason_code` is recorded as absent — never invent a synthetic code — unless the ID is listed in the close report's `unresolved_references`. When the ID is listed in the close report's `unresolved_references`, also copy that entry's `reason_code` verbatim; an explicit manifest member is outside the disposition set (H10) because the close path itself archives it, so it is never listed in `unresolved_references`, its `reason_code` is always recorded as absent, and Ship never archives it here.
+   * After processing the full shipped scope, record the archived and skipped source artifact IDs in the closure artifact's `Source artifact cleanup` section (each `source_deliberation_id` outcome and `reason_code` copied from the disposition report, never re-derived; a `skipped_not_in_disposition_report` outcome has no report entry, so its `reason_code` is recorded as absent unless the close report's `unresolved_references` lists the ID) so the closure report remains the traceable system of record.
+   * Report `[SHIP] Source artifacts archived: {stash_count} stash, {delib_count} deliberations` in the session output, where `{delib_count}` counts the report's `archived` outcomes (archived by the INV-12 disposition step, never by Ship).
+4c. **Open closure-condition governance (P2)**: When `operational-closure` records `closure_status: READY_WITH_CONDITIONS` with any open (`satisfied: false`) condition, Ship MUST (this is the post-merge operational-closure carve-out in the Role Boundary `Backlog` row, and applies to nothing else; the closure artifact itself is written and gate-checked in item 6 below, so perform these before that artifact is committed):
+   1. Ensure the condition entry in `docs/closure/{shipment_id}-{feature_id}-post-merge-closure.md` carries `condition`, `satisfied: false`, `evidence`, `owner`, `due_utc` (UTC `Z`), `attestation_evidence`, and `escalation_path`.
+   2. Reuse or create the tracking task: if the condition entry already records a `backlog_item_id` (or an existing `closure-condition` task already names this condition and the closure artifact path), re-read that task, confirm it is non-terminal under `parent_id: {feature_id}`, and reuse it. Never create a duplicate or overwrite the recorded `backlog_item_id` when closure resumes, because successor `blocks` edges already point at the original task. Only when no tracking task exists, create a first-class backlog task (`backlogit_create_item` with `artifact_type: "task"`, `parent_id: {feature_id}`, `owner` set to the condition's `owner`, `labels: "closure-condition,harness-surface:none"`, followed by the two sizing update calls when `features.sizing: true`) whose description records `condition`, `owner`, `due_utc`, `attestation_evidence`, `escalation_path`, and the closure artifact path, and record the resulting `backlog_item_id` in the closure artifact's `conditions:` entry.
+   3. Query any queued successor shipments that depend on `{shipment_id}` and ensure an explicit `blocks` edge (`backlogit_add_dependency`) links the open condition / predecessor shipment so DAG readiness and `pre_claim` (`PREDECESSOR_CLOSURE_INCOMPLETE`) reflect the open condition until attested.
 5. Write session memory to `docs/memory/`. When the `backlogit` capability pack is
    installed and the registry advertises checkpoint operations, also persist a
    phase-tagged structured checkpoint by invoking the guarded adapter

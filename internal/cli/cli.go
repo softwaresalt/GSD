@@ -882,6 +882,21 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		if n := len(blocking); n > 0 && blocking[n-1].name == "hold_eligibility" {
 			checks = append(checks, map[string]any{"name": "hold_eligibility", "status": "blocked", "token": blocking[n-1].token, "message": blocking[n-1].message})
 		}
+		// Predecessor closure completeness (220-F, P2/P5): a successor must not be claimed
+		// while a predecessor shipment's closure artifact is incomplete or one of its open
+		// closure conditions still has a non-terminal backlog task.
+		passed, ptoken, pmsg, perr := gates.EvaluatePredecessorClosureComplete(workspace, shipment)
+		switch {
+		case perr != nil:
+			msg := "predecessor closure completeness could not be evaluated: " + perr.Error()
+			blocking = append(blocking, blockingCheck{"backlog_state", gates.TokenPredecessorClosureIncomplete, msg})
+			checks = append(checks, map[string]any{"name": "backlog_state", "status": "blocked", "token": gates.TokenPredecessorClosureIncomplete, "message": msg})
+		case !passed:
+			blocking = append(blocking, blockingCheck{"backlog_state", ptoken, pmsg})
+			checks = append(checks, map[string]any{"name": "backlog_state", "status": "blocked", "token": ptoken, "message": pmsg})
+		default:
+			checks = append(checks, map[string]any{"name": "backlog_state", "status": "pass", "message": pmsg})
+		}
 	}
 	primary := blockingCheck{}
 	if len(blocking) > 0 {
