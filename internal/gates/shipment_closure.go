@@ -1,6 +1,7 @@
 package gates
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,11 +40,58 @@ var (
 		"in_progress": true,
 		"done":        true,
 	}
-	EngineIgnoredDependencies      = true
-	TerminalDeliberationStatuses   = map[string]bool{"Harvested": true, "Completed": true, "Deferred": true, "Superseded": true}
+	EngineIgnoredDependencies    = true
+	TerminalDeliberationStatuses = map[string]bool{"Harvested": true, "Completed": true, "Deferred": true, "Superseded": true}
+	// NonLiveDeliberationStatusAllowlist lists the exact raw deliberation statuses that INV-12 may archive.
+	NonLiveDeliberationStatusAllowlist = map[string]bool{
+		"queued": true, "done": true, "accepted": true, "rejected": true,
+		"Harvested": true, "Completed": true, "Deferred": true, "Superseded": true,
+	}
+	liveDeliberationStatuses       = map[string]bool{"active": true, "blocked": true, "review": true}
 	deliberationIDRe               = regexp.MustCompile(`^\d+(?:\.\d+)*-DL$`)
+	deliberationLinkTextRe         = regexp.MustCompile(`\b(?:DL\d+|[0-9]+(?:\.[0-9]+)*-DL)\b`)
+	lenientParentIDRe              = regexp.MustCompile(`(?m)^parent_id:[ \t]*["']?([^\s"'#]+)`)
 	duplicateFrontmatterSplitterRe = regexp.MustCompile(`(?s)\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\z)(.*)\z`)
 )
+
+// LinkedDeliberationOutcome is the closed outcome enum of the INV-12 linked-deliberation disposition planner.
+type LinkedDeliberationOutcome string
+
+// The closed 8-value LinkedDeliberationOutcome enum.
+const (
+	LinkedOutcomeRetainedReadError          LinkedDeliberationOutcome = "retained_read_error"
+	LinkedOutcomeRetainedAmbiguous          LinkedDeliberationOutcome = "retained_ambiguous"
+	LinkedOutcomeAlreadyArchived            LinkedDeliberationOutcome = "already-archived"
+	LinkedOutcomeRetainedEngineUnverified   LinkedDeliberationOutcome = "retained_engine_unverified"
+	LinkedOutcomeRetainedLiveStatus         LinkedDeliberationOutcome = "retained_live_status"
+	LinkedOutcomeRetainedSharedReference    LinkedDeliberationOutcome = "retained_shared_reference"
+	LinkedOutcomeRetainedDescriptionMention LinkedDeliberationOutcome = "retained_description_mention"
+	LinkedOutcomeArchived                   LinkedDeliberationOutcome = "archived"
+)
+
+// LinkedDeliberationOutcomes lists every LinkedDeliberationOutcome in precedence order.
+var LinkedDeliberationOutcomes = []LinkedDeliberationOutcome{
+	LinkedOutcomeRetainedReadError,
+	LinkedOutcomeRetainedAmbiguous,
+	LinkedOutcomeAlreadyArchived,
+	LinkedOutcomeRetainedEngineUnverified,
+	LinkedOutcomeRetainedLiveStatus,
+	LinkedOutcomeRetainedSharedReference,
+	LinkedOutcomeRetainedDescriptionMention,
+	LinkedOutcomeArchived,
+}
+
+// Link-source kinds recorded for a discovered linked deliberation.
+const (
+	linkKindSourceDeliberationID = "source_deliberation_id"
+	linkKindDescription          = "description"
+	linkKindReferences           = "references"
+	linkKindDependencies         = "dependencies"
+	linkKindParentID             = "parent_id"
+)
+
+// DeliberationActionApplyFailed marks an entry whose INV-12 apply step failed after cascade-close.
+const DeliberationActionApplyFailed = "apply_failed"
 
 func buildStatusPrecedence() map[string]int {
 	m := make(map[string]int, len(StatusOrder))
@@ -102,9 +150,13 @@ type CascadeEligibilityResult struct {
 	Members                 []ShipmentMemberEntry `json:"members"`
 	UnsafeExtraLiveChildren []string              `json:"unsafe_extra_live_children"`
 	LinkedDeliberationIDs   []string              `json:"linked_deliberation_ids"`
-	RecommendedClosurePath  string                `json:"recommended_closure_path"`
-	Summary                 string                `json:"summary"`
-	Diagnostics             []string              `json:"diagnostics"`
+	// QualifyingFeatureIDs lists the root feature members whose descendants were walked; populated only when eligible.
+	QualifyingFeatureIDs []string `json:"qualifying_feature_ids"`
+	// OutOfManifestDescendantIDs lists transitive descendants of qualifying root features outside closure_scope(S).
+	OutOfManifestDescendantIDs []string `json:"out_of_manifest_descendant_ids"`
+	RecommendedClosurePath     string   `json:"recommended_closure_path"`
+	Summary                    string   `json:"summary"`
+	Diagnostics                []string `json:"diagnostics"`
 }
 
 // ToMap serializes CascadeEligibilityResult to a map.
@@ -118,29 +170,33 @@ func (r CascadeEligibilityResult) ToMap() map[string]any {
 		members[i] = m.ToMap()
 	}
 	return map[string]any{
-		"schema_version":             r.SchemaVersion,
-		"shipment_id":                r.ShipmentID,
-		"eligible_for_cascade_ship":  r.EligibleForCascadeShip,
-		"reason_code":                r.ReasonCode,
-		"all_reason_codes":           nonNilStrs(r.AllReasonCodes),
-		"shipment_location":          r.ShipmentLocation,
-		"shipment_status":            r.ShipmentStatus,
-		"shipment_archived_status":   sas,
-		"manifest_item_ids":          nonNilStrs(r.ManifestItemIDs),
-		"members":                    members,
-		"unsafe_extra_live_children": nonNilStrs(r.UnsafeExtraLiveChildren),
-		"linked_deliberation_ids":    nonNilStrs(r.LinkedDeliberationIDs),
-		"recommended_closure_path":   r.RecommendedClosurePath,
-		"summary":                    r.Summary,
-		"diagnostics":                nonNilStrs(r.Diagnostics),
+		"schema_version":                 r.SchemaVersion,
+		"shipment_id":                    r.ShipmentID,
+		"eligible_for_cascade_ship":      r.EligibleForCascadeShip,
+		"reason_code":                    r.ReasonCode,
+		"all_reason_codes":               nonNilStrs(r.AllReasonCodes),
+		"shipment_location":              r.ShipmentLocation,
+		"shipment_status":                r.ShipmentStatus,
+		"shipment_archived_status":       sas,
+		"manifest_item_ids":              nonNilStrs(r.ManifestItemIDs),
+		"members":                        members,
+		"unsafe_extra_live_children":     nonNilStrs(r.UnsafeExtraLiveChildren),
+		"linked_deliberation_ids":        nonNilStrs(r.LinkedDeliberationIDs),
+		"qualifying_feature_ids":         nonNilStrs(r.QualifyingFeatureIDs),
+		"out_of_manifest_descendant_ids": nonNilStrs(r.OutOfManifestDescendantIDs),
+		"recommended_closure_path":       r.RecommendedClosurePath,
+		"summary":                        r.Summary,
+		"diagnostics":                    nonNilStrs(r.Diagnostics),
 	}
 }
 
 // EngineSemanticsSimulation describes the simulated outcome of backlogit_ship_shipment.
 type EngineSemanticsSimulation struct {
-	ShipmentID              string   `json:"shipment_id"`
-	WouldMutateItems        []string `json:"would_mutate_items"`
-	InertAlreadyArchived    []string `json:"inert_already_archived"`
+	ShipmentID           string   `json:"shipment_id"`
+	WouldMutateItems     []string `json:"would_mutate_items"`
+	InertAlreadyArchived []string `json:"inert_already_archived"`
+	// ArchiveResidentDone is the subset of WouldMutateItems already relocated to archive/ with status: done.
+	ArchiveResidentDone     []string `json:"archive_resident_done"`
 	InertNonCascadeStatus   []string `json:"inert_non_cascade_status"`
 	IgnoredDependencyLinks  []string `json:"ignored_dependency_links"`
 	ExpandedChildrenChecked []string `json:"expanded_children_checked"`
@@ -152,6 +208,7 @@ func (s EngineSemanticsSimulation) ToMap() map[string]any {
 		"shipment_id":               s.ShipmentID,
 		"would_mutate_items":        nonNilStrs(s.WouldMutateItems),
 		"inert_already_archived":    nonNilStrs(s.InertAlreadyArchived),
+		"archive_resident_done":     nonNilStrs(s.ArchiveResidentDone),
 		"inert_non_cascade_status":  nonNilStrs(s.InertNonCascadeStatus),
 		"ignored_dependency_links":  nonNilStrs(s.IgnoredDependencyLinks),
 		"expanded_children_checked": nonNilStrs(s.ExpandedChildrenChecked),
@@ -160,15 +217,18 @@ func (s EngineSemanticsSimulation) ToMap() map[string]any {
 
 // DeliberationDispositionEntry describes one linked deliberation's disposition.
 type DeliberationDispositionEntry struct {
-	DeliberationID string   `json:"deliberation_id"`
-	Location       string   `json:"location"`
-	CurrentStatus  string   `json:"current_status"`
-	ArchivedStatus *string  `json:"archived_status"`
-	Action         string   `json:"action"`
-	TargetStatus   string   `json:"target_status"`
-	LinkedViaItems []string `json:"linked_via_items"`
-	FilePath       string   `json:"file_path"`
-	Reason         string   `json:"reason"`
+	DeliberationID string                    `json:"deliberation_id"`
+	Location       string                    `json:"location"`
+	CurrentStatus  string                    `json:"current_status"`
+	ArchivedStatus *string                   `json:"archived_status"`
+	Action         string                    `json:"action"`
+	TargetStatus   string                    `json:"target_status"`
+	LinkedViaItems []string                  `json:"linked_via_items"`
+	LinkSources    []string                  `json:"link_sources"`
+	Outcome        LinkedDeliberationOutcome `json:"outcome"`
+	ReasonCode     string                    `json:"reason_code"`
+	FilePath       string                    `json:"file_path"`
+	Reason         string                    `json:"reason"`
 }
 
 // ToMap serializes DeliberationDispositionEntry to a map.
@@ -185,6 +245,9 @@ func (d DeliberationDispositionEntry) ToMap() map[string]any {
 		"action":           d.Action,
 		"target_status":    d.TargetStatus,
 		"linked_via_items": nonNilStrs(d.LinkedViaItems),
+		"link_sources":     nonNilStrs(d.LinkSources),
+		"outcome":          string(d.Outcome),
+		"reason_code":      d.ReasonCode,
 		"file_path":        d.FilePath,
 		"reason":           d.Reason,
 	}
@@ -199,6 +262,16 @@ type DispositionPlanResult struct {
 	AppliedCount  int                            `json:"applied_count"`
 	NoopCount     int                            `json:"noop_count"`
 	MissingCount  int                            `json:"missing_count"`
+}
+
+// DeliberationIDs returns the sorted IDs of every deliberation in the disposition set.
+func (p DispositionPlanResult) DeliberationIDs() []string {
+	ids := make([]string, 0, len(p.Entries))
+	for _, e := range p.Entries {
+		ids = append(ids, e.DeliberationID)
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // ToMap serializes DispositionPlanResult to a map.
@@ -411,55 +484,183 @@ func extractShipmentManifestIDs(shipmentFM map[string]any) []string {
 	return ordered
 }
 
-func discoverLinkedDeliberations(shipmentFM map[string]any, memberFMs map[string]map[string]any) map[string][]string {
-	links := make(map[string][]string)
-	record := func(dlID, viaID string) {
-		if !deliberationIDRe.MatchString(dlID) {
+// deliberationLinkInfo records how a deliberation is linked into a shipment's closure scope.
+type deliberationLinkInfo struct {
+	ViaItems []string
+	Kinds    []string
+}
+
+func (i *deliberationLinkInfo) addKind(kind string) {
+	for _, k := range i.Kinds {
+		if k == kind {
 			return
 		}
-		for _, existing := range links[dlID] {
-			if existing == viaID {
-				return
-			}
-		}
-		links[dlID] = append(links[dlID], viaID)
 	}
+	i.Kinds = append(i.Kinds, kind)
+	sort.Strings(i.Kinds)
+}
 
+// isWeakOnly reports whether every link source is a prose/reference mention rather than a structured link.
+func (i *deliberationLinkInfo) isWeakOnly() bool {
+	for _, k := range i.Kinds {
+		if k != linkKindDescription && k != linkKindReferences {
+			return false
+		}
+	}
+	return len(i.Kinds) > 0
+}
+
+// discoverDeliberationLinks scans the shipment and its members across every gsd-defined link source and
+// excludes the shipment and every ID in closureScope (H10). bodies maps owner ID to its Markdown body.
+func discoverDeliberationLinks(shipmentFM map[string]any, shipmentBody string, memberFMs map[string]map[string]any, bodies map[string]string, closureScope map[string]bool) map[string]*deliberationLinkInfo {
+	links := make(map[string]*deliberationLinkInfo)
 	shipID := strings.TrimSpace(fmt.Sprintf("%v", shipmentFM["id"]))
 	if shipID == "" || shipmentFM["id"] == nil {
 		shipID = "shipment"
 	}
-	inspectFM := func(fm map[string]any, ownerID string) {
+	excluded := func(id string) bool { return id == shipID || closureScope[id] }
+	record := func(dlID, viaID, kind string) {
+		if excluded(dlID) {
+			return
+		}
+		info := links[dlID]
+		if info == nil {
+			info = &deliberationLinkInfo{}
+			links[dlID] = info
+		}
+		info.addKind(kind)
+		for _, existing := range info.ViaItems {
+			if existing == viaID {
+				return
+			}
+		}
+		info.ViaItems = append(info.ViaItems, viaID)
+	}
+	recordStructured := func(dlID, viaID, kind string) {
+		if deliberationIDRe.MatchString(dlID) {
+			record(dlID, viaID, kind)
+		}
+	}
+	recordText := func(text, viaID, kind string) {
+		for _, m := range deliberationLinkTextRe.FindAllString(text, -1) {
+			record(m, viaID, kind)
+		}
+	}
+	inspect := func(fm map[string]any, body, ownerID string) {
 		for _, dep := range normalizeStringList(fm["dependencies"]) {
-			record(dep, ownerID)
+			recordStructured(dep, ownerID, linkKindDependencies)
 		}
 		if pid, ok := fm["parent_id"].(string); ok && strings.TrimSpace(pid) != "" {
-			record(strings.TrimSpace(pid), ownerID)
+			recordStructured(strings.TrimSpace(pid), ownerID, linkKindParentID)
 		}
 		if cf, ok := fm["custom_fields"].(map[string]any); ok {
 			for _, key := range []string{"deliberation_id", "source_deliberation", "source_deliberation_id", "deliberations", "linked_deliberations"} {
 				val := cf[key]
 				if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
-					record(strings.TrimSpace(s), ownerID)
+					recordStructured(strings.TrimSpace(s), ownerID, linkKindSourceDeliberationID)
 				} else {
 					for _, item := range normalizeStringList(val) {
-						record(item, ownerID)
+						recordStructured(item, ownerID, linkKindSourceDeliberationID)
 					}
 				}
 			}
 		}
+		for _, ref := range normalizeStringList(fm["references"]) {
+			recordText(ref, ownerID, linkKindReferences)
+		}
+		if desc, ok := fm["description"].(string); ok {
+			recordText(desc, ownerID, linkKindDescription)
+		}
+		recordText(body, ownerID, linkKindDescription)
 	}
 
-	inspectFM(shipmentFM, shipID)
+	inspect(shipmentFM, shipmentBody, shipID)
 	var mIDs []string
 	for id := range memberFMs {
 		mIDs = append(mIDs, id)
 	}
 	sort.Strings(mIDs)
 	for _, mID := range mIDs {
-		inspectFM(memberFMs[mID], mID)
+		inspect(memberFMs[mID], bodies[mID], mID)
 	}
 	return links
+}
+
+func discoverLinkedDeliberations(shipmentFM map[string]any, memberFMs map[string]map[string]any) map[string][]string {
+	scope := make(map[string]bool, len(memberFMs))
+	for id := range memberFMs {
+		scope[id] = true
+	}
+	links := make(map[string][]string)
+	for dlID, info := range discoverDeliberationLinks(shipmentFM, "", memberFMs, nil, scope) {
+		links[dlID] = info.ViaItems
+	}
+	return links
+}
+
+// workspaceChildIndex maps each item ID to its sorted children, unioning explicit `children` lists with
+// reverse `parent_id` links from every item file in queue/ and archive/. Torn records contribute a
+// best-effort lenient parent_id so they cannot hide from the descendant walk.
+func workspaceChildIndex(storageRoot string) map[string][]string {
+	index := make(map[string]map[string]bool)
+	add := func(parent, child string) {
+		if parent == "" || child == "" || parent == child {
+			return
+		}
+		if index[parent] == nil {
+			index[parent] = make(map[string]bool)
+		}
+		index[parent][child] = true
+	}
+	for _, dir := range []string{"queue", "archive"} {
+		entries, err := os.ReadDir(filepath.Join(storageRoot, dir))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
+				continue
+			}
+			id := strings.TrimSuffix(name, ".md")
+			path := filepath.Join(storageRoot, dir, name)
+			if backlogroot.IsSymlinkOrReparsePoint(path) {
+				continue
+			}
+			fm, _, _ := ParseMarkdownFrontmatter(path)
+			if len(fm) > 0 {
+				if pid, ok := fm["parent_id"].(string); ok {
+					add(strings.TrimSpace(pid), id)
+				}
+				for _, c := range normalizeStringList(fm["children"]) {
+					add(id, c)
+				}
+				continue
+			}
+			if raw, err := os.ReadFile(path); err == nil {
+				if m := lenientParentIDRe.FindStringSubmatch(string(raw)); m != nil {
+					add(m[1], id)
+				}
+			}
+		}
+	}
+	out := make(map[string][]string, len(index))
+	for parent, kids := range index {
+		for k := range kids {
+			out[parent] = append(out[parent], k)
+		}
+		sort.Strings(out[parent])
+	}
+	return out
+}
+
+// isInertArchivedDescendant applies the P-015 INV-6 allowlist: archive/ residency with the exact string status "archived".
+func isInertArchivedDescendant(loc string, fm map[string]any) bool {
+	if loc != "archive" {
+		return false
+	}
+	status, ok := fm["status"].(string)
+	return ok && status == "archived"
 }
 
 func selectWinningReason(reasons []string) string {
@@ -487,7 +688,7 @@ func EvaluateShipmentCascadeEligibility(workspace, shipmentID string, storageRoo
 	if root == "" {
 		root = ResolveBacklogStorageRoot(workspace, nil)
 	}
-	shipLoc, _, shipFM := LocateItemFile(root, shipmentID)
+	shipLoc, shipPath, shipFM := LocateItemFile(root, shipmentID)
 	if shipLoc == "missing" || shipLoc == "corrupt" {
 		diagMsg := fmt.Sprintf("Shipment '%s' not found in queue/ or archive/ under %s.", shipmentID, root)
 		if r, ok := shipFM["_corruption_reason"].(string); ok && r != "" {
@@ -561,6 +762,7 @@ func EvaluateShipmentCascadeEligibility(workspace, shipmentID string, storageRoo
 	}
 	var members []ShipmentMemberEntry
 	memberFMs := make(map[string]map[string]any)
+	memberBodies := make(map[string]string)
 	var reasonCodes []string
 	var diagnostics []string
 	var unsafeExtraLiveChildren []string
@@ -582,7 +784,7 @@ func EvaluateShipmentCascadeEligibility(workspace, shipmentID string, storageRoo
 	}
 
 	for _, itemID := range manifestIDs {
-		loc, _, fm := LocateItemFile(root, itemID)
+		loc, memberPath, fm := LocateItemFile(root, itemID)
 		if loc == "missing" || loc == "corrupt" {
 			addReason("MANIFEST_MEMBER_MISSING")
 			reasonText := fmt.Sprintf("Member '%s' not found in queue/ or archive/.", itemID)
@@ -602,6 +804,9 @@ func EvaluateShipmentCascadeEligibility(workspace, shipmentID string, storageRoo
 		}
 
 		memberFMs[itemID] = fm
+		if _, body, _ := ParseMarkdownFrontmatter(memberPath); body != "" {
+			memberBodies[itemID] = body
+		}
 		artType := "task"
 		if at, ok := fm["artifact_type"].(string); ok && strings.TrimSpace(at) != "" {
 			artType = strings.ToLower(strings.TrimSpace(at))
@@ -707,12 +912,59 @@ func EvaluateShipmentCascadeEligibility(workspace, shipmentID string, storageRoo
 		})
 	}
 
-	delibLinks := discoverLinkedDeliberations(shipFM, memberFMs)
+	var shipBody string
+	if _, b, _ := ParseMarkdownFrontmatter(shipPath); b != "" {
+		shipBody = b
+	}
+	delibLinks := discoverDeliberationLinks(shipFM, shipBody, memberFMs, memberBodies, closureScopeSet(shipmentID, manifestSet))
 	var linkedDelibs []string
 	for dlID := range delibLinks {
 		linkedDelibs = append(linkedDelibs, dlID)
 	}
 	sort.Strings(linkedDelibs)
+
+	var rootFeatureIDs []string
+	for _, m := range members {
+		if m.ArtifactType == "feature" && m.ParentID == nil && m.Location != "missing" && m.Location != "corrupt" {
+			rootFeatureIDs = append(rootFeatureIDs, m.ItemID)
+		}
+	}
+	sort.Strings(rootFeatureIDs)
+	var outOfManifest []string
+	if len(rootFeatureIDs) > 0 {
+		childIndex := workspaceChildIndex(root)
+		visited := make(map[string]bool)
+		for _, rootID := range rootFeatureIDs {
+			visited[rootID] = true
+		}
+		var walk func(parentID string)
+		walk = func(parentID string) {
+			for _, descID := range childIndex[parentID] {
+				if visited[descID] {
+					continue
+				}
+				visited[descID] = true
+				if !manifestSet[descID] && descID != shipmentID {
+					dLoc, _, dFM := LocateItemFile(root, descID)
+					if dLoc != "missing" {
+						outOfManifest = append(outOfManifest, descID)
+						if !isInertArchivedDescendant(dLoc, dFM) {
+							addUnsafe(descID)
+							addReason("UNSAFE_EXTRA_LIVE_CHILDREN")
+							diagnostics = append(diagnostics, fmt.Sprintf(
+								"Out-of-manifest descendant '%s' under '%s' is not inert (location=%s, status=%v); P-015 INV-6 requires archive/ residency with status \"archived\".",
+								descID, parentID, dLoc, dFM["status"]))
+						}
+					}
+				}
+				walk(descID)
+			}
+		}
+		for _, rootID := range rootFeatureIDs {
+			walk(rootID)
+		}
+		sort.Strings(outOfManifest)
+	}
 
 	allMembersInert := len(members) > 0
 	hasRootFeature := false
@@ -761,23 +1013,39 @@ func EvaluateShipmentCascadeEligibility(workspace, shipmentID string, storageRoo
 		)
 	}
 
-	return CascadeEligibilityResult{
-		SchemaVersion:           ClassifierSchemaVersion,
-		ShipmentID:              shipmentID,
-		EligibleForCascadeShip:  eligible,
-		ReasonCode:              winningReason,
-		AllReasonCodes:          reasonCodes,
-		ShipmentLocation:        shipLoc,
-		ShipmentStatus:          shipStatus,
-		ShipmentArchivedStatus:  shipArchStatus,
-		ManifestItemIDs:         manifestIDs,
-		Members:                 members,
-		UnsafeExtraLiveChildren: unsafeExtraLiveChildren,
-		LinkedDeliberationIDs:   linkedDelibs,
-		RecommendedClosurePath:  recommendedPath,
-		Summary:                 summary,
-		Diagnostics:             diagnostics,
+	var qualifying []string
+	if eligible {
+		qualifying = rootFeatureIDs
 	}
+
+	return CascadeEligibilityResult{
+		SchemaVersion:              ClassifierSchemaVersion,
+		ShipmentID:                 shipmentID,
+		EligibleForCascadeShip:     eligible,
+		ReasonCode:                 winningReason,
+		AllReasonCodes:             reasonCodes,
+		ShipmentLocation:           shipLoc,
+		ShipmentStatus:             shipStatus,
+		ShipmentArchivedStatus:     shipArchStatus,
+		ManifestItemIDs:            manifestIDs,
+		Members:                    members,
+		UnsafeExtraLiveChildren:    unsafeExtraLiveChildren,
+		LinkedDeliberationIDs:      linkedDelibs,
+		QualifyingFeatureIDs:       qualifying,
+		OutOfManifestDescendantIDs: outOfManifest,
+		RecommendedClosurePath:     recommendedPath,
+		Summary:                    summary,
+		Diagnostics:                diagnostics,
+	}
+}
+
+func closureScopeSet(shipmentID string, manifestSet map[string]bool) map[string]bool {
+	scope := make(map[string]bool, len(manifestSet)+1)
+	for id := range manifestSet {
+		scope[id] = true
+	}
+	scope[shipmentID] = true
+	return scope
 }
 
 // SimulateCascadeShipSemantics simulates what backlogit_ship_shipment would mutate vs ignore for shipmentID.
@@ -789,7 +1057,7 @@ func SimulateCascadeShipSemantics(workspace, shipmentID string, storageRoot stri
 	_, _, shipFM := LocateItemFile(root, shipmentID)
 	manifestIDs := extractShipmentManifestIDs(shipFM)
 
-	var wouldMutate, inertArchived, inertNonCascade, ignoredDeps, expandedChildren []string
+	var wouldMutate, inertArchived, archiveResidentDone, inertNonCascade, ignoredDeps, expandedChildren []string
 	addUnique := func(slice *[]string, val string) {
 		for _, s := range *slice {
 			if s == val {
@@ -819,7 +1087,11 @@ func SimulateCascadeShipSemantics(workspace, shipmentID string, storageRoot stri
 		for _, dep := range normalizeStringList(fm["dependencies"]) {
 			ignoredDeps = append(ignoredDeps, fmt.Sprintf("%s -> %s", itemID, dep))
 		}
-		if loc == "archive" {
+		if loc == "archive" && status == "done" {
+			// Relocated by `backlogit move --status done` but not yet status: archived; the cascade archives it.
+			wouldMutate = append(wouldMutate, itemID)
+			archiveResidentDone = append(archiveResidentDone, itemID)
+		} else if loc == "archive" {
 			inertArchived = append(inertArchived, itemID)
 		} else if EngineCascadeMutationSet[status] {
 			wouldMutate = append(wouldMutate, itemID)
@@ -838,10 +1110,17 @@ func SimulateCascadeShipSemantics(workspace, shipmentID string, storageRoot stri
 		ShipmentID:              shipmentID,
 		WouldMutateItems:        wouldMutate,
 		InertAlreadyArchived:    inertArchived,
+		ArchiveResidentDone:     archiveResidentDone,
 		InertNonCascadeStatus:   inertNonCascade,
 		IgnoredDependencyLinks:  ignoredDeps,
 		ExpandedChildrenChecked: expandedChildren,
 	}
+}
+
+// ComputeLinkedDeliberationDisposition plans the INV-12 disposition of every deliberation linked to shipmentID.
+// engineVerdict "" skips the engine guard; any value other than "VERIFIED" retains every candidate.
+func ComputeLinkedDeliberationDisposition(workspace, shipmentID, engineVerdict, storageRoot string) DispositionPlanResult {
+	return computeLinkedDeliberationDisposition(workspace, shipmentID, engineVerdict, "Harvested", storageRoot)
 }
 
 // PlanLinkedDeliberationDispositions builds an explicit disposition plan for all *-DL deliberations linked to shipmentID.
@@ -852,39 +1131,53 @@ func PlanLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSta
 	if !TerminalDeliberationStatuses[targetTerminalStatus] {
 		return DispositionPlanResult{}, fmt.Errorf("invalid target_terminal_status %q", targetTerminalStatus)
 	}
+	return computeLinkedDeliberationDisposition(workspace, shipmentID, "", targetTerminalStatus, storageRoot), nil
+}
+
+func computeLinkedDeliberationDisposition(workspace, shipmentID, engineVerdict, targetTerminalStatus, storageRoot string) DispositionPlanResult {
 	root := storageRoot
 	if root == "" {
 		root = ResolveBacklogStorageRoot(workspace, nil)
 	}
-	shipLoc, _, shipFM := LocateItemFile(root, shipmentID)
+	shipLoc, shipPath, shipFM := LocateItemFile(root, shipmentID)
 	if shipLoc == "missing" {
 		return DispositionPlanResult{
 			SchemaVersion: DispositionSchemaVersion,
 			ShipmentID:    shipmentID,
 			DryRun:        true,
-		}, nil
-	}
-	manifestIDs := extractShipmentManifestIDs(shipFM)
-	memberFMs := make(map[string]map[string]any)
-	for _, itemID := range manifestIDs {
-		loc, _, fm := LocateItemFile(root, itemID)
-		if loc != "missing" {
-			memberFMs[itemID] = fm
 		}
 	}
-	delibLinks := discoverLinkedDeliberations(shipFM, memberFMs)
+	manifestIDs := extractShipmentManifestIDs(shipFM)
+	manifestSet := make(map[string]bool, len(manifestIDs))
+	memberFMs := make(map[string]map[string]any)
+	memberBodies := make(map[string]string)
+	for _, itemID := range manifestIDs {
+		manifestSet[itemID] = true
+		loc, mPath, fm := LocateItemFile(root, itemID)
+		if loc != "missing" {
+			memberFMs[itemID] = fm
+			if _, body, _ := ParseMarkdownFrontmatter(mPath); body != "" {
+				memberBodies[itemID] = body
+			}
+		}
+	}
+	_, shipBody, _ := ParseMarkdownFrontmatter(shipPath)
+	scope := closureScopeSet(shipmentID, manifestSet)
+	delibLinks := discoverDeliberationLinks(shipFM, shipBody, memberFMs, memberBodies, scope)
 	var dlIDs []string
 	for dlID := range delibLinks {
 		dlIDs = append(dlIDs, dlID)
 	}
 	sort.Strings(dlIDs)
 
+	refs := &sharedReferenceScanner{root: root, scope: scope}
 	var entries []DeliberationDispositionEntry
 	noopCount := 0
 	missingCount := 0
 
 	for _, dlID := range dlIDs {
-		viaItems := delibLinks[dlID]
+		viaItems := delibLinks[dlID].ViaItems
+		linkSources := delibLinks[dlID].Kinds
 		loc, fpath, fm := LocateItemFile(root, dlID)
 		if loc == "missing" {
 			missingCount++
@@ -895,6 +1188,9 @@ func PlanLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSta
 				Action:         "missing",
 				TargetStatus:   targetTerminalStatus,
 				LinkedViaItems: viaItems,
+				LinkSources:    linkSources,
+				Outcome:        LinkedOutcomeRetainedReadError,
+				ReasonCode:     "linked_deliberation_missing",
 				Reason:         fmt.Sprintf("Linked deliberation '%s' not found in queue/ or archive/.", dlID),
 			})
 			continue
@@ -905,6 +1201,10 @@ func PlanLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSta
 			if cReason == "" {
 				cReason = fmt.Sprintf("Linked deliberation '%s' is corrupt.", dlID)
 			}
+			outcome, code := LinkedOutcomeRetainedReadError, "retained_read_error"
+			if dualHomed(root, dlID) {
+				outcome, code = LinkedOutcomeRetainedAmbiguous, "retained_ambiguous"
+			}
 			entries = append(entries, DeliberationDispositionEntry{
 				DeliberationID: dlID,
 				Location:       "corrupt",
@@ -912,6 +1212,9 @@ func PlanLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSta
 				Action:         "corrupt",
 				TargetStatus:   targetTerminalStatus,
 				LinkedViaItems: viaItems,
+				LinkSources:    linkSources,
+				Outcome:        outcome,
+				ReasonCode:     code,
 				FilePath:       fpath,
 				Reason:         cReason,
 			})
@@ -928,51 +1231,70 @@ func PlanLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSta
 			archStatus = &s
 		}
 
-		if loc == "archive" && ((archStatus != nil && TerminalDeliberationStatuses[*archStatus]) || TerminalDeliberationStatuses[curStatus]) {
+		entry := DeliberationDispositionEntry{
+			DeliberationID: dlID,
+			Location:       loc,
+			CurrentStatus:  curStatus,
+			ArchivedStatus: archStatus,
+			TargetStatus:   targetTerminalStatus,
+			LinkedViaItems: viaItems,
+			LinkSources:    linkSources,
+			FilePath:       fpath,
+		}
+		retain := func(outcome LinkedDeliberationOutcome, code, reason string) {
+			entry.Action = "retained"
+			entry.Outcome = outcome
+			entry.ReasonCode = code
+			entry.Reason = reason
+			entries = append(entries, entry)
+		}
+
+		rawStatus, statusIsString := fm["status"].(string)
+		switch {
+		case loc == "archive" && statusIsString && rawStatus == "archived":
 			noopCount++
-			effStatus := curStatus
+			entry.TargetStatus = curStatus
 			if archStatus != nil && *archStatus != "" {
-				effStatus = *archStatus
+				entry.TargetStatus = *archStatus
 			}
-			entries = append(entries, DeliberationDispositionEntry{
-				DeliberationID: dlID,
-				Location:       loc,
-				CurrentStatus:  curStatus,
-				ArchivedStatus: archStatus,
-				Action:         "noop_already_archived",
-				TargetStatus:   effStatus,
-				LinkedViaItems: viaItems,
-				FilePath:       fpath,
-				Reason:         fmt.Sprintf("Deliberation '%s' is already archived with terminal status.", dlID),
-			})
-		} else if loc == "queue" {
+			entry.Action = "noop_already_archived"
+			entry.Outcome = LinkedOutcomeAlreadyArchived
+			entry.ReasonCode = "already_archived"
+			entry.Reason = fmt.Sprintf("Deliberation '%s' is already archived (status=\"archived\").", dlID)
+			entries = append(entries, entry)
+		case loc == "archive":
+			retain(LinkedOutcomeRetainedLiveStatus, "archive_resident_status_not_archived",
+				fmt.Sprintf("Deliberation '%s' is in archive/ but its status is %v, not \"archived\"; retained for operator review.", dlID, fm["status"]))
+		case engineVerdict != "" && engineVerdict != "VERIFIED":
+			retain(LinkedOutcomeRetainedEngineUnverified, "retained_engine_unverified",
+				fmt.Sprintf("Engine semantics are %s; deliberation '%s' is retained.", engineVerdict, dlID))
+		case !statusIsString || !NonLiveDeliberationStatusAllowlist[rawStatus]:
+			code := "unknown_or_invalid_status"
+			if statusIsString && liveDeliberationStatuses[rawStatus] {
+				code = "retained_live_status"
+			}
+			retain(LinkedOutcomeRetainedLiveStatus, code,
+				fmt.Sprintf("Deliberation '%s' has status %v, which is not on the non-live allowlist; retained.", dlID, fm["status"]))
+		case hasSourceStashLink(fm):
+			retain(LinkedOutcomeRetainedSharedReference, "retained_source_stash_link",
+				fmt.Sprintf("Deliberation '%s' carries custom_fields.source_stash_id; retained.", dlID))
+		case refs.referencedBy(dlID) != "":
+			retain(LinkedOutcomeRetainedSharedReference, "retained_shared_reference",
+				fmt.Sprintf("Deliberation '%s' is still referenced by %s outside closure_scope(S); retained.", dlID, refs.referencedBy(dlID)))
+		case delibLinks[dlID].isWeakOnly():
+			retain(LinkedOutcomeRetainedDescriptionMention, "retained_description_mention",
+				fmt.Sprintf("Deliberation '%s' is only mentioned in description/references (%v), not linked via source_deliberation_id; retained.", dlID, linkSources))
+		default:
 			effTarget := targetTerminalStatus
 			if TerminalDeliberationStatuses[curStatus] {
 				effTarget = curStatus
 			}
-			entries = append(entries, DeliberationDispositionEntry{
-				DeliberationID: dlID,
-				Location:       loc,
-				CurrentStatus:  curStatus,
-				ArchivedStatus: archStatus,
-				Action:         "transition_and_archive",
-				TargetStatus:   effTarget,
-				LinkedViaItems: viaItems,
-				FilePath:       fpath,
-				Reason:         fmt.Sprintf("Deliberation '%s' is in queue/ (status=%q); engine cascade ignores dependency links, so explicit transition to %q and archive is required.", dlID, curStatus, effTarget),
-			})
-		} else {
-			entries = append(entries, DeliberationDispositionEntry{
-				DeliberationID: dlID,
-				Location:       loc,
-				CurrentStatus:  curStatus,
-				ArchivedStatus: archStatus,
-				Action:         "repair_archived_metadata",
-				TargetStatus:   targetTerminalStatus,
-				LinkedViaItems: viaItems,
-				FilePath:       fpath,
-				Reason:         fmt.Sprintf("Deliberation '%s' is in archive/ without a terminal deliberation status; repair archived_status to %q.", dlID, targetTerminalStatus),
-			})
+			entry.Action = "transition_and_archive"
+			entry.TargetStatus = effTarget
+			entry.Outcome = LinkedOutcomeArchived
+			entry.ReasonCode = "archived"
+			entry.Reason = fmt.Sprintf("Deliberation '%s' is in queue/ (status=%q); the flat engine cascade leaves it untouched, so explicit transition to %q and archive is required.", dlID, curStatus, effTarget)
+			entries = append(entries, entry)
 		}
 	}
 
@@ -984,7 +1306,95 @@ func PlanLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSta
 		AppliedCount:  0,
 		NoopCount:     noopCount,
 		MissingCount:  missingCount,
-	}, nil
+	}
+}
+
+func hasSourceStashLink(fm map[string]any) bool {
+	cf, ok := fm["custom_fields"].(map[string]any)
+	if !ok || cf["source_stash_id"] == nil {
+		return false
+	}
+	return strings.TrimSpace(fmt.Sprintf("%v", cf["source_stash_id"])) != ""
+}
+
+// dualHomed reports whether itemID exists in both queue/ and archive/.
+func dualHomed(root, itemID string) bool {
+	_, qErr := os.Lstat(filepath.Join(root, "queue", itemID+".md"))
+	_, aErr := os.Lstat(filepath.Join(root, "archive", itemID+".md"))
+	return qErr == nil && aErr == nil
+}
+
+// sharedReferenceScanner finds live backlog items and active stash entries outside closure_scope(S) that mention a deliberation ID.
+type sharedReferenceScanner struct {
+	root    string
+	scope   map[string]bool
+	loaded  bool
+	sources []sharedReferenceSource
+}
+
+type sharedReferenceSource struct {
+	label string
+	id    string
+	text  string
+}
+
+func (s *sharedReferenceScanner) load() {
+	if s.loaded {
+		return
+	}
+	s.loaded = true
+	if entries, err := os.ReadDir(filepath.Join(s.root, "queue")); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
+				continue
+			}
+			id := strings.TrimSuffix(name, ".md")
+			path := filepath.Join(s.root, "queue", name)
+			if s.scope[id] || backlogroot.IsSymlinkOrReparsePoint(path) {
+				continue
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			text := string(raw)
+			if fm, _, _ := ParseMarkdownFrontmatter(path); fm["artifact_type"] == "shipment" && fm["status"] == "shipped" {
+				continue
+			}
+			s.sources = append(s.sources, sharedReferenceSource{label: "live item " + id, id: id, text: text})
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(s.root, "stash.jsonl")); err == nil {
+		for i, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var rec map[string]any
+			if json.Unmarshal([]byte(line), &rec) == nil {
+				if state, ok := rec["state"].(string); ok && state != "" && state != "active" {
+					continue
+				}
+			}
+			s.sources = append(s.sources, sharedReferenceSource{label: fmt.Sprintf("active stash entry (line %d)", i+1), text: line})
+		}
+	}
+}
+
+// referencedBy returns a description of the first outside source mentioning dlID, or "".
+func (s *sharedReferenceScanner) referencedBy(dlID string) string {
+	s.load()
+	re := regexp.MustCompile(`(?:^|[^\w.-])` + regexp.QuoteMeta(dlID) + `(?:$|[^\w-])`)
+	for _, src := range s.sources {
+		if src.id == dlID {
+			continue
+		}
+		if re.MatchString(src.text) {
+			return src.label
+		}
+	}
+	return ""
 }
 
 // ApplyLinkedDeliberationDispositions plans and optionally applies linked-deliberation dispositions.

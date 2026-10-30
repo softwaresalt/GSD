@@ -116,6 +116,11 @@ type CascadeEvidenceBundle struct {
 	MemberMutationsDetected []string                 `json:"member_mutations_detected"`
 	RemediationSteps        []string                 `json:"remediation_steps"`
 	Summary                 string                   `json:"summary"`
+	// Out-of-manifest descendant and disposition-set linked-deliberation snapshots prove byte-invariance across the cascade.
+	PreOutOfManifestSnapshots  []MemberEvidenceSnapshot `json:"pre_out_of_manifest_snapshots"`
+	PostOutOfManifestSnapshots []MemberEvidenceSnapshot `json:"post_out_of_manifest_snapshots"`
+	PreDeliberationSnapshots   []MemberEvidenceSnapshot `json:"pre_deliberation_snapshots"`
+	PostDeliberationSnapshots  []MemberEvidenceSnapshot `json:"post_deliberation_snapshots"`
 }
 
 // ToMap serializes CascadeEvidenceBundle to a map.
@@ -140,30 +145,42 @@ func (b CascadeEvidenceBundle) ToMap() map[string]any {
 		postArchVal = *b.PostShipmentArchivedSt
 	}
 	return map[string]any{
-		"status":                        status,
-		"schema_version":                b.SchemaVersion,
-		"shipment_id":                   b.ShipmentID,
-		"verification_mode":             b.VerificationMode,
-		"verified_at_utc":               b.VerifiedAtUTC,
-		"passed":                        b.Passed,
-		"failure_diagnosis_code":        b.FailureDiagnosisCode,
-		"pre_classification":            b.PreClassification,
-		"engine_simulation":             b.EngineSimulation,
-		"deliberation_plan":             b.DeliberationPlan,
-		"pre_member_snapshots":          preSnaps,
-		"post_member_snapshots":         postSnaps,
-		"command_executed":              nonNilStrs(b.CommandExecuted),
-		"command_exit_code":             exitCodeVal,
-		"command_timed_out":             b.CommandTimedOut,
-		"command_duration_ms":           b.CommandDurationMs,
-		"command_stderr_snippet":        b.CommandStderrSnippet,
-		"post_shipment_location":        b.PostShipmentLocation,
-		"post_shipment_status":          b.PostShipmentStatus,
-		"post_shipment_archived_status": postArchVal,
-		"member_mutations_detected":     nonNilStrs(b.MemberMutationsDetected),
-		"remediation_steps":             nonNilStrs(b.RemediationSteps),
-		"summary":                       b.Summary,
+		"status":                         status,
+		"schema_version":                 b.SchemaVersion,
+		"shipment_id":                    b.ShipmentID,
+		"verification_mode":              b.VerificationMode,
+		"verified_at_utc":                b.VerifiedAtUTC,
+		"passed":                         b.Passed,
+		"failure_diagnosis_code":         b.FailureDiagnosisCode,
+		"pre_classification":             b.PreClassification,
+		"engine_simulation":              b.EngineSimulation,
+		"deliberation_plan":              b.DeliberationPlan,
+		"pre_member_snapshots":           preSnaps,
+		"post_member_snapshots":          postSnaps,
+		"command_executed":               nonNilStrs(b.CommandExecuted),
+		"command_exit_code":              exitCodeVal,
+		"command_timed_out":              b.CommandTimedOut,
+		"command_duration_ms":            b.CommandDurationMs,
+		"command_stderr_snippet":         b.CommandStderrSnippet,
+		"post_shipment_location":         b.PostShipmentLocation,
+		"post_shipment_status":           b.PostShipmentStatus,
+		"post_shipment_archived_status":  postArchVal,
+		"member_mutations_detected":      nonNilStrs(b.MemberMutationsDetected),
+		"remediation_steps":              nonNilStrs(b.RemediationSteps),
+		"summary":                        b.Summary,
+		"pre_out_of_manifest_snapshots":  snapshotMaps(b.PreOutOfManifestSnapshots),
+		"post_out_of_manifest_snapshots": snapshotMaps(b.PostOutOfManifestSnapshots),
+		"pre_deliberation_snapshots":     snapshotMaps(b.PreDeliberationSnapshots),
+		"post_deliberation_snapshots":    snapshotMaps(b.PostDeliberationSnapshots),
 	}
+}
+
+func snapshotMaps(snaps []MemberEvidenceSnapshot) []map[string]any {
+	out := make([]map[string]any, len(snaps))
+	for i, s := range snaps {
+		out[i] = s.ToMap()
+	}
+	return out
 }
 
 func sha256File(path string) string {
@@ -295,6 +312,24 @@ func DiagnoseCascadeResult(
 	memberMutations []string,
 	deliberationPlan DispositionPlanResult,
 ) (bool, string, []string, string) {
+	return DiagnoseCascadeResultWithSnapshots(verificationMode, preClass, commandTimedOut, commandExitCode,
+		postShipmentLocation, postShipmentStatus, postShipmentArchivedStatus, memberMutations, deliberationPlan, nil, nil)
+}
+
+// DiagnoseCascadeResultWithSnapshots is DiagnoseCascadeResult plus the manifest-member pre/post snapshots used to
+// distinguish members the cascade transitioned from pre-archived members that stayed byte-identical.
+func DiagnoseCascadeResultWithSnapshots(
+	verificationMode string,
+	preClass CascadeEligibilityResult,
+	commandTimedOut bool,
+	commandExitCode *int,
+	postShipmentLocation string,
+	postShipmentStatus string,
+	postShipmentArchivedStatus *string,
+	memberMutations []string,
+	deliberationPlan DispositionPlanResult,
+	preSnaps, postSnaps []MemberEvidenceSnapshot,
+) (bool, string, []string, string) {
 	if verificationMode == "classify_only" {
 		if preClass.EligibleForCascadeShip || preClass.ReasonCode == "STANDARD_CLOSURE_SUFFICIENT" {
 			return true, "NONE", nil, preClass.Summary
@@ -365,9 +400,11 @@ func DiagnoseCascadeResult(
 		}, fmt.Sprintf("Post-condition failed: Shipment %s archived_status=%q (expected 'shipped').", preClass.ShipmentID, asVal)
 	}
 
+	// Under the flat 1.11/1.12 engine contract the cascade leaves linked deliberations untouched and INV-12 runs
+	// after cascade-close, so only a corrupt deliberation or an explicitly reported unapplied failure fails here.
 	var unarchivedDelibs []string
 	for _, e := range deliberationPlan.Entries {
-		if e.Action == "transition_and_archive" || e.Action == "repair_archived_metadata" || e.Action == "corrupt" {
+		if e.Action == "corrupt" || e.Action == DeliberationActionApplyFailed {
 			unarchivedDelibs = append(unarchivedDelibs, e.DeliberationID)
 		}
 	}
@@ -375,6 +412,23 @@ func DiagnoseCascadeResult(
 		return false, "POSTCONDITION_DELIBERATION_UNARCHIVED", []string{
 			fmt.Sprintf("Linked deliberation(s) %v remain unarchived or corrupt; re-run with `--apply-deliberations`.", unarchivedDelibs),
 		}, fmt.Sprintf("Post-condition failed: Linked deliberation(s) %v were not archived.", unarchivedDelibs)
+	}
+
+	postByID := make(map[string]MemberEvidenceSnapshot, len(postSnaps))
+	for _, s := range postSnaps {
+		postByID[s.ItemID] = s
+	}
+	unchangedCount := 0
+	for _, pre := range preSnaps {
+		if post, ok := postByID[pre.ItemID]; ok && post.SHA256 == pre.SHA256 {
+			unchangedCount++
+		}
+	}
+	if transitionedCount := len(preSnaps) - unchangedCount; transitionedCount > 0 {
+		return true, "NONE", nil, fmt.Sprintf(
+			"P-015 cascade closure verified for %s: shipment archived with archived_status='shipped' and all %d member(s) verified in archive (%d transitioned/normalized, %d pre-archived byte-identical; 0 unexpected mutations).",
+			preClass.ShipmentID, len(preClass.Members), transitionedCount, unchangedCount,
+		)
 	}
 
 	return true, "NONE", nil, fmt.Sprintf(
@@ -392,12 +446,16 @@ type BuildCascadeEvidenceOptions struct {
 	EngineSimulation   EngineSemanticsSimulation
 	DeliberationPlan   DispositionPlanResult
 	PreMemberSnapshots []MemberEvidenceSnapshot
-	CommandExecuted    []string
-	CommandExitCode    *int
-	CommandTimedOut    bool
-	CommandDurationMs  float64
-	CommandStderr      string
-	StorageRoot        string
+	// PreOutOfManifestSnapshots snapshots OutOfManifestDescendantIDs; PreDeliberationSnapshots snapshots the
+	// disposition-set deliberation IDs. Both must stay byte-identical across execute_cascade_ship.
+	PreOutOfManifestSnapshots []MemberEvidenceSnapshot
+	PreDeliberationSnapshots  []MemberEvidenceSnapshot
+	CommandExecuted           []string
+	CommandExitCode           *int
+	CommandTimedOut           bool
+	CommandDurationMs         float64
+	CommandStderr             string
+	StorageRoot               string
 }
 
 // BuildCascadeEvidenceBundle constructs a complete CascadeEvidenceBundle after classification, dry-run, or execution.
@@ -428,7 +486,11 @@ func BuildCascadeEvidenceBundle(opts BuildCascadeEvidenceOptions) (CascadeEviden
 	}
 
 	mutations := compareMemberSnapshots(opts.PreMemberSnapshots, postSnaps)
-	passed, diagCode, remSteps, summary := DiagnoseCascadeResult(
+	postOutSnaps := capturePostSnapshots(root, opts.PreOutOfManifestSnapshots)
+	postDelibSnaps := capturePostSnapshots(root, opts.PreDeliberationSnapshots)
+	mutations = append(mutations, compareInvariantSnapshots("Out-of-manifest descendant", opts.PreOutOfManifestSnapshots, postOutSnaps)...)
+	mutations = append(mutations, compareInvariantSnapshots("Linked deliberation", opts.PreDeliberationSnapshots, postDelibSnaps)...)
+	passed, diagCode, remSteps, summary := DiagnoseCascadeResultWithSnapshots(
 		opts.VerificationMode,
 		opts.PreClassification,
 		opts.CommandTimedOut,
@@ -438,6 +500,8 @@ func BuildCascadeEvidenceBundle(opts BuildCascadeEvidenceOptions) (CascadeEviden
 		postArchStatus,
 		mutations,
 		opts.DeliberationPlan,
+		opts.PreMemberSnapshots,
+		postSnaps,
 	)
 
 	stderrSnippet := strings.TrimSpace(opts.CommandStderr)
@@ -470,7 +534,45 @@ func BuildCascadeEvidenceBundle(opts BuildCascadeEvidenceOptions) (CascadeEviden
 		MemberMutationsDetected: mutations,
 		RemediationSteps:        remSteps,
 		Summary:                 summary,
+
+		PreOutOfManifestSnapshots:  opts.PreOutOfManifestSnapshots,
+		PostOutOfManifestSnapshots: postOutSnaps,
+		PreDeliberationSnapshots:   opts.PreDeliberationSnapshots,
+		PostDeliberationSnapshots:  postDelibSnaps,
 	}, nil
+}
+
+func capturePostSnapshots(root string, pre []MemberEvidenceSnapshot) []MemberEvidenceSnapshot {
+	if len(pre) == 0 {
+		return nil
+	}
+	ids := make([]string, len(pre))
+	for i, s := range pre {
+		ids[i] = s.ItemID
+	}
+	return CaptureMemberSnapshots(root, ids)
+}
+
+// compareInvariantSnapshots flags any item whose location or bytes changed between pre and post.
+func compareInvariantSnapshots(label string, pre, post []MemberEvidenceSnapshot) []string {
+	postByID := make(map[string]MemberEvidenceSnapshot, len(post))
+	for _, s := range post {
+		postByID[s.ItemID] = s
+	}
+	var mutations []string
+	for _, preSnap := range pre {
+		postSnap, ok := postByID[preSnap.ItemID]
+		if !ok {
+			continue
+		}
+		if postSnap.Location != preSnap.Location || postSnap.SHA256 != preSnap.SHA256 {
+			mutations = append(mutations, fmt.Sprintf(
+				"%s '%s' was unexpectedly mutated during cascade close (location %s -> %s, sha256 %s -> %s).",
+				label, preSnap.ItemID, preSnap.Location, postSnap.Location, short12(preSnap.SHA256), short12(postSnap.SHA256),
+			))
+		}
+	}
+	return mutations
 }
 
 // FormatCascadeEvidenceMarkdown formats a CascadeEvidenceBundle as Markdown.

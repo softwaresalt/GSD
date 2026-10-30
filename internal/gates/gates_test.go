@@ -809,3 +809,278 @@ func TestDAGReadinessAndShipmentCascadeClassifier(t *testing.T) {
 		t.Fatalf("expected ELIGIBLE_CASCADE_SHIP, got %+v", elig)
 	}
 }
+
+func cascadeScenario(t *testing.T) *dlFixture {
+	t.Helper()
+	f := newDLFixture(t)
+	f.shipment("070-S", "070-F", "070.001-T")
+	f.item("queue", "070-F", "feature", "active", "children:\n  - 070.001-T\n", "Body\n")
+	f.item("archive", "070.001-T", "task", "done", "parent_id: 070-F\n", "Body\n")
+	return f
+}
+
+func TestCascadeClassifierTransitiveDescendantAllowlist(t *testing.T) {
+	f := cascadeScenario(t)
+	f.item("archive", "070.002-T", "task", "archived", "parent_id: 070-F\n", "Body\n")
+	f.item("archive", "070.002.001-ST", "subtask", "archived", "parent_id: 070.002-T\n", "Body\n")
+	elig := EvaluateShipmentCascadeEligibility(f.ws, "070-S", "")
+	if !elig.EligibleForCascadeShip || elig.ReasonCode != "ELIGIBLE_CASCADE_SHIP" {
+		t.Fatalf("archived out-of-manifest descendants (and archive-resident done members) must stay eligible, got %+v", elig)
+	}
+	if got, want := elig.QualifyingFeatureIDs, []string{"070-F"}; !equalStrs(got, want) {
+		t.Fatalf("QualifyingFeatureIDs = %v, want %v", got, want)
+	}
+	if got, want := elig.OutOfManifestDescendantIDs, []string{"070.002-T", "070.002.001-ST"}; !equalStrs(got, want) {
+		t.Fatalf("OutOfManifestDescendantIDs = %v, want %v", got, want)
+	}
+	m := elig.ToMap()
+	if _, ok := m["qualifying_feature_ids"]; !ok {
+		t.Fatalf("ToMap missing qualifying_feature_ids: %v", m)
+	}
+	if _, ok := m["out_of_manifest_descendant_ids"]; !ok {
+		t.Fatalf("ToMap missing out_of_manifest_descendant_ids: %v", m)
+	}
+
+	cases := []struct {
+		name   string
+		setup  func(f *dlFixture)
+		unsafe string
+	}{
+		{"archive_done", func(f *dlFixture) {
+			f.item("archive", "070.002-T", "task", "done", "parent_id: 070-F\n", "Body\n")
+		}, "070.002-T"},
+		{"status_bool", func(f *dlFixture) {
+			f.item("archive", "070.002-T", "task", "true", "parent_id: 070-F\n", "Body\n")
+		}, "070.002-T"},
+		{"status_missing", func(f *dlFixture) {
+			f.item("archive", "070.002-T", "task", "", "parent_id: 070-F\n", "Body\n")
+		}, "070.002-T"},
+		{"torn_duplicate_keys", func(f *dlFixture) {
+			f.put("archive", "070.002-T", "---\nid: 070.002-T\nparent_id: 070-F\nstatus: archived\nstatus: archived\n---\nBody\n")
+		}, "070.002-T"},
+		{"queue_direct_child_non_mutation_status", func(f *dlFixture) {
+			f.item("queue", "070.002-T", "task", "queued", "parent_id: 070-F\n", "Body\n")
+		}, "070.002-T"},
+		{"queue_resident_grandchild", func(f *dlFixture) {
+			f.item("archive", "070.002-T", "task", "archived", "parent_id: 070-F\n", "Body\n")
+			f.item("queue", "070.002.001-ST", "subtask", "queued", "parent_id: 070.002-T\n", "Body\n")
+		}, "070.002.001-ST"},
+		{"archived_parent_done_grandchild", func(f *dlFixture) {
+			f.item("archive", "070.002-T", "task", "archived", "parent_id: 070-F\n", "Body\n")
+			f.item("archive", "070.002.001-ST", "subtask", "done", "parent_id: 070.002-T\n", "Body\n")
+		}, "070.002.001-ST"},
+		{"dual_homed", func(f *dlFixture) {
+			f.item("archive", "070.002-T", "task", "archived", "parent_id: 070-F\n", "Body\n")
+			f.item("queue", "070.002-T", "task", "archived", "parent_id: 070-F\n", "Body\n")
+		}, "070.002-T"},
+		{"children_list_only_archive_done", func(f *dlFixture) {
+			f.item("queue", "070-F", "feature", "active", "children:\n  - 070.001-T\n  - 070.009-T\n", "Body\n")
+			f.item("archive", "070.009-T", "task", "done", "", "Body\n")
+		}, "070.009-T"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := cascadeScenario(t)
+			tc.setup(f)
+			elig := EvaluateShipmentCascadeEligibility(f.ws, "070-S", "")
+			if elig.EligibleForCascadeShip || elig.ReasonCode != "UNSAFE_EXTRA_LIVE_CHILDREN" {
+				t.Fatalf("expected UNSAFE_EXTRA_LIVE_CHILDREN, got %+v", elig)
+			}
+			found := false
+			for _, id := range elig.UnsafeExtraLiveChildren {
+				found = found || id == tc.unsafe
+			}
+			if !found {
+				t.Fatalf("expected %s in UnsafeExtraLiveChildren, got %v", tc.unsafe, elig.UnsafeExtraLiveChildren)
+			}
+			if len(elig.QualifyingFeatureIDs) != 0 {
+				t.Fatalf("QualifyingFeatureIDs must be empty when not eligible, got %v", elig.QualifyingFeatureIDs)
+			}
+		})
+	}
+}
+
+func equalStrs(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestSimulateCascadeShipSemanticsArchiveResidentDone(t *testing.T) {
+	f := cascadeScenario(t)
+	f.item("archive", "070.002-T", "task", "archived", "parent_id: 070-F\n", "Body\n")
+	f.shipment("070-S", "070-F", "070.001-T", "070.002-T")
+	sim := SimulateCascadeShipSemantics(f.ws, "070-S", "")
+	if !equalStrs(sim.ArchiveResidentDone, []string{"070.001-T"}) {
+		t.Fatalf("ArchiveResidentDone = %v", sim.ArchiveResidentDone)
+	}
+	if !equalStrs(sim.InertAlreadyArchived, []string{"070.002-T"}) {
+		t.Fatalf("InertAlreadyArchived = %v", sim.InertAlreadyArchived)
+	}
+	found := false
+	for _, id := range sim.WouldMutateItems {
+		found = found || id == "070.001-T"
+	}
+	if !found {
+		t.Fatalf("archive-resident done member must be reported as would-mutate, got %v", sim.WouldMutateItems)
+	}
+	if _, ok := sim.ToMap()["archive_resident_done"]; !ok {
+		t.Fatal("ToMap missing archive_resident_done")
+	}
+}
+
+func TestDiagnoseCascadeResultSummaryWording(t *testing.T) {
+	zero := 0
+	shipped := "shipped"
+	pre := CascadeEligibilityResult{
+		ShipmentID: "080-S", EligibleForCascadeShip: true, ReasonCode: "ELIGIBLE_CASCADE_SHIP",
+		Members: make([]ShipmentMemberEntry, 3),
+	}
+	snap := func(id, sha string) MemberEvidenceSnapshot {
+		return MemberEvidenceSnapshot{ItemID: id, Location: "archive", SHA256: sha}
+	}
+	run := func(preSnaps, postSnaps []MemberEvidenceSnapshot) string {
+		passed, code, _, summary := DiagnoseCascadeResultWithSnapshots("execute_cascade_ship", pre, false, &zero,
+			"archive", "archived", &shipped, nil, DispositionPlanResult{}, preSnaps, postSnaps)
+		if !passed || code != "NONE" {
+			t.Fatalf("expected pass, got %v %s %s", passed, code, summary)
+		}
+		return summary
+	}
+	same := []MemberEvidenceSnapshot{snap("a", "1"), snap("b", "2"), snap("c", "3")}
+	want := "P-015 cascade closure verified for 080-S: shipment archived with archived_status='shipped' and all 3 member(s) remained unmutated."
+	if got := run(same, same); got != want {
+		t.Fatalf("unchanged wording:\n got %q\nwant %q", got, want)
+	}
+	post := []MemberEvidenceSnapshot{snap("a", "1"), snap("b", "X"), snap("c", "Y")}
+	want = "P-015 cascade closure verified for 080-S: shipment archived with archived_status='shipped' and all 3 member(s) verified in archive (2 transitioned/normalized, 1 pre-archived byte-identical; 0 unexpected mutations)."
+	if got := run(same, post); got != want {
+		t.Fatalf("transitioned wording:\n got %q\nwant %q", got, want)
+	}
+
+	// The legacy entry point keeps its signature and the unmutated wording.
+	passed, _, _, summary := DiagnoseCascadeResult("execute_cascade_ship", pre, false, &zero, "archive", "archived", &shipped, nil, DispositionPlanResult{})
+	if !passed || !strings.Contains(summary, "remained unmutated") {
+		t.Fatalf("legacy wrapper changed: %v %q", passed, summary)
+	}
+}
+
+func TestDiagnoseCascadeResultDeliberationPostcondition(t *testing.T) {
+	zero := 0
+	shipped := "shipped"
+	pre := CascadeEligibilityResult{ShipmentID: "080-S", EligibleForCascadeShip: true, ReasonCode: "ELIGIBLE_CASCADE_SHIP"}
+	diag := func(action string) (bool, string) {
+		plan := DispositionPlanResult{Entries: []DeliberationDispositionEntry{{DeliberationID: "100-DL", Action: action}}}
+		passed, code, _, _ := DiagnoseCascadeResult("execute_cascade_ship", pre, false, &zero, "archive", "archived", &shipped, nil, plan)
+		return passed, code
+	}
+	for _, action := range []string{"transition_and_archive", "repair_archived_metadata", "retained", "noop_already_archived", "missing"} {
+		if passed, code := diag(action); !passed || code != "NONE" {
+			t.Fatalf("flat 1.11/1.12 contract: action %q must not fail the cascade, got %v %s", action, passed, code)
+		}
+	}
+	for _, action := range []string{"corrupt", DeliberationActionApplyFailed} {
+		if passed, code := diag(action); passed || code != "POSTCONDITION_DELIBERATION_UNARCHIVED" {
+			t.Fatalf("action %q must still fail with POSTCONDITION_DELIBERATION_UNARCHIVED, got %v %s", action, passed, code)
+		}
+	}
+}
+
+func TestBuildCascadeEvidenceBundleOutOfManifestAndDeliberationInvariance(t *testing.T) {
+	setup := func(t *testing.T) (*dlFixture, BuildCascadeEvidenceOptions) {
+		t.Helper()
+		f := newDLFixture(t)
+		f.shipment("080-S", "080-F", "080.001-T", "080.002-T")
+		f.item("queue", "080-F", "feature", "active", "children:\n  - 080.001-T\n  - 080.002-T\n", "Body\n")
+		f.item("archive", "080.001-T", "task", "done", "parent_id: 080-F\ncustom_fields:\n  source_deliberation_id: 100-DL\n", "Body\n")
+		f.item("archive", "080.002-T", "task", "archived", "parent_id: 080-F\narchived_status: done\n", "Body\n")
+		f.item("archive", "080.003-T", "task", "archived", "parent_id: 080-F\n", "Body\n")
+		f.item("queue", "100-DL", "deliberation", "queued", "", "DL\n")
+
+		pre := EvaluateShipmentCascadeEligibility(f.ws, "080-S", "")
+		if !pre.EligibleForCascadeShip {
+			t.Fatalf("scenario must be eligible: %+v", pre)
+		}
+		sim := SimulateCascadeShipSemantics(f.ws, "080-S", "")
+		plan, err := PlanLinkedDeliberationDispositions(f.ws, "080-S", "Harvested", "")
+		if err != nil || len(plan.Entries) != 1 || plan.Entries[0].Action != "transition_and_archive" {
+			t.Fatalf("unexpected plan %+v err=%v", plan, err)
+		}
+		opts := BuildCascadeEvidenceOptions{
+			Workspace: f.ws, ShipmentID: "080-S", VerificationMode: "execute_cascade_ship",
+			PreClassification: pre, EngineSimulation: sim, DeliberationPlan: plan,
+			PreMemberSnapshots:        CaptureMemberSnapshots(f.root, pre.ManifestItemIDs),
+			PreOutOfManifestSnapshots: CaptureMemberSnapshots(f.root, pre.OutOfManifestDescendantIDs),
+			PreDeliberationSnapshots:  CaptureMemberSnapshots(f.root, plan.DeliberationIDs()),
+			CommandExecuted:           []string{"backlogit", "shipment", "ship", "080-S"},
+			StorageRoot:               f.root,
+		}
+		zero := 0
+		opts.CommandExitCode = &zero
+
+		// Simulate the flat 1.11/1.12 engine: ship the shipment, re-archive explicit members only.
+		if err := os.Remove(filepath.Join(f.root, "queue", "080-S.md")); err != nil {
+			t.Fatal(err)
+		}
+		f.item("archive", "080-S", "shipment", "archived", "archived_status: shipped\ncustom_fields:\n  items:\n    - 080-F\n", "Body\n")
+		if err := os.Remove(filepath.Join(f.root, "queue", "080-F.md")); err != nil {
+			t.Fatal(err)
+		}
+		f.item("archive", "080-F", "feature", "archived", "archived_status: done\nchildren:\n  - 080.001-T\n  - 080.002-T\n", "Body\n")
+		f.item("archive", "080.001-T", "task", "archived", "parent_id: 080-F\narchived_status: done\ncustom_fields:\n  source_deliberation_id: 100-DL\n", "Body\n")
+		return f, opts
+	}
+
+	f, opts := setup(t)
+	if len(opts.PreOutOfManifestSnapshots) != 1 || len(opts.PreDeliberationSnapshots) != 1 {
+		t.Fatalf("expected 1 out-of-manifest and 1 deliberation snapshot, got %d/%d", len(opts.PreOutOfManifestSnapshots), len(opts.PreDeliberationSnapshots))
+	}
+	bundle, err := BuildCascadeEvidenceBundle(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bundle.Passed || bundle.FailureDiagnosisCode != "NONE" {
+		t.Fatalf("untouched linked deliberation must not fail the flat cascade: %+v", bundle)
+	}
+	if len(bundle.PostOutOfManifestSnapshots) != 1 || len(bundle.PostDeliberationSnapshots) != 1 {
+		t.Fatalf("post snapshots missing: %d/%d", len(bundle.PostOutOfManifestSnapshots), len(bundle.PostDeliberationSnapshots))
+	}
+	wantSummary := "all 3 member(s) verified in archive (2 transitioned/normalized, 1 pre-archived byte-identical; 0 unexpected mutations)."
+	if !strings.Contains(bundle.Summary, wantSummary) {
+		t.Fatalf("summary = %q, want suffix %q", bundle.Summary, wantSummary)
+	}
+	m := bundle.ToMap()
+	for _, k := range []string{"pre_out_of_manifest_snapshots", "post_out_of_manifest_snapshots", "pre_deliberation_snapshots", "post_deliberation_snapshots"} {
+		if _, ok := m[k]; !ok {
+			t.Fatalf("ToMap missing %s", k)
+		}
+	}
+
+	// A linked deliberation archived by the engine (pre-1.11 behavior) is now an unexpected mutation.
+	f.item("archive", "100-DL", "deliberation", "Harvested", "", "DL\n")
+	_ = os.Remove(filepath.Join(f.root, "queue", "100-DL.md"))
+	bundle, err = BuildCascadeEvidenceBundle(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundle.Passed || bundle.FailureDiagnosisCode != "POSTCONDITION_MEMBER_MUTATED" || len(bundle.MemberMutationsDetected) == 0 {
+		t.Fatalf("mutated linked deliberation must fail POSTCONDITION_MEMBER_MUTATED: %+v", bundle)
+	}
+
+	// An out-of-manifest descendant byte change is likewise detected.
+	f, opts = setup(t)
+	f.item("archive", "080.003-T", "task", "archived", "parent_id: 080-F\nupdated_at: 2026-10-30T00:00:00Z\n", "Body\n")
+	bundle, err = BuildCascadeEvidenceBundle(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundle.Passed || bundle.FailureDiagnosisCode != "POSTCONDITION_MEMBER_MUTATED" {
+		t.Fatalf("mutated out-of-manifest descendant must fail POSTCONDITION_MEMBER_MUTATED: %+v", bundle)
+	}
+}
