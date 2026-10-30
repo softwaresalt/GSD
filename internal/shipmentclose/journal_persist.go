@@ -390,27 +390,37 @@ func WriteCappedStream(path string, data string) (bool, error) {
 }
 
 // streamTruncated reports whether a persisted stream file exceeds the cap or ends with the truncation marker.
-func streamTruncated(path string) bool {
+// A missing stream is neither truncated nor untrusted. Symlinks, reparse points, non-regular files, identity
+// mismatches and any stat/read failure on an existing stream are reported untrusted (fail closed), and
+// non-regular or linked streams are never opened.
+func streamTruncated(path string) (truncated bool, untrusted bool) {
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		return false, !os.IsNotExist(err)
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(path) || !linfo.Mode().IsRegular() {
+		return false, true
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return false, true
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
-	if err != nil {
-		return false
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(linfo, info) {
+		return false, true
 	}
 	if info.Size() > StreamCapBytes {
-		return true
+		return true, false
 	}
 	if info.Size() < int64(len(TruncationMarker)) {
-		return false
+		return false, false
 	}
 	tail := make([]byte, len(TruncationMarker))
 	if _, err := f.ReadAt(tail, info.Size()-int64(len(TruncationMarker))); err != nil {
-		return false
+		return false, true
 	}
-	return string(tail) == TruncationMarker
+	return string(tail) == TruncationMarker, false
 }
 
 // AtomicWriteBytes atomically writes data to targetPath via a temp file in the same directory.

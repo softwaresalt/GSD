@@ -949,9 +949,12 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 			recoveryMode = "journal_complete"
 		}
 	}
-	stderrTruncated := jErr == nil && streamTruncated(filepath.Join(jDir, "stderr.raw"))
-	stdoutTruncated := jErr == nil && streamTruncated(filepath.Join(jDir, "stdout.raw"))
-	if (stderrTruncated || stdoutTruncated) && recoveryMode == "journal_complete" {
+	var stderrTruncated, stderrUntrusted, stdoutTruncated, stdoutUntrusted bool
+	if jErr == nil {
+		stderrTruncated, stderrUntrusted = streamTruncated(filepath.Join(jDir, "stderr.raw"))
+		stdoutTruncated, stdoutUntrusted = streamTruncated(filepath.Join(jDir, "stdout.raw"))
+	}
+	if (stderrTruncated || stdoutTruncated || stderrUntrusted || stdoutUntrusted) && recoveryMode == "journal_complete" {
 		recoveryMode = "journal_partial"
 	}
 
@@ -1023,6 +1026,12 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 	}
 	if stdoutTruncated {
 		facts["stdout_truncated"] = true
+	}
+	if stderrUntrusted {
+		facts["stderr_untrusted"] = true
+	}
+	if stdoutUntrusted {
+		facts["stdout_untrusted"] = true
 	}
 
 	rec["phase"] = "post_close"

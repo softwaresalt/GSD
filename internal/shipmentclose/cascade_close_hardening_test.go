@@ -460,6 +460,82 @@ func TestRecoverJournalModes(t *testing.T) {
 			t.Fatalf("stderr_truncated must be absent when only stdout was truncated, got %+v", facts)
 		}
 	})
+
+	completeJournal := func(t *testing.T, f recoverFixture) string {
+		t.Helper()
+		exit := ExitInvocationIndeterminate
+		return f.writeJournal(t, func(j *CloseJournal) {
+			j.State = "failed"
+			j.FinishedAtUTC = "2026-01-01T00:01:00.000000Z"
+			j.ExitCode = &exit
+		})
+	}
+
+	assertUntrusted := func(t *testing.T, f recoverFixture, out CascadeCloseOutcome, stream string) {
+		t.Helper()
+		if !out.Recovered || out.RecoveryMode == nil || *out.RecoveryMode != "journal_partial" {
+			t.Fatalf("want downgrade to journal_partial, got %+v", out)
+		}
+		facts := f.record(t)["recovery"].(map[string]any)["facts"].(map[string]any)
+		if facts[stream+"_untrusted"] != true {
+			t.Fatalf("recovery.facts.%s_untrusted must be true, got %+v", stream, facts)
+		}
+		if _, present := facts[stream+"_truncated"]; present {
+			t.Fatalf("%s_truncated must be absent for an untrusted stream, got %+v", stream, facts)
+		}
+	}
+
+	for _, stream := range []string{"stdout", "stderr"} {
+		t.Run("symlinked "+stream+" is untrusted and never followed", func(t *testing.T) {
+			f := newRecoverFixture(t)
+			dir := completeJournal(t, f)
+			outside := filepath.Join(t.TempDir(), "outside.raw")
+			if err := os.WriteFile(outside, []byte("secret"+TruncationMarker), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(dir, stream+".raw")); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			out := RecoverCascadeClose(f.tmp, "050-S", "050-F", RecoverOptions{})
+			assertUntrusted(t, f, out, stream)
+		})
+
+		t.Run("non-regular "+stream+" is untrusted without hanging", func(t *testing.T) {
+			f := newRecoverFixture(t)
+			dir := completeJournal(t, f)
+			if err := os.Mkdir(filepath.Join(dir, stream+".raw"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan CascadeCloseOutcome, 1)
+			go func() { done <- RecoverCascadeClose(f.tmp, "050-S", "050-F", RecoverOptions{}) }()
+			select {
+			case out := <-done:
+				assertUntrusted(t, f, out, stream)
+			case <-time.After(30 * time.Second):
+				t.Fatal("recovery hung on a non-regular stream")
+			}
+		})
+	}
+
+	t.Run("regular untruncated streams stay complete", func(t *testing.T) {
+		f := newRecoverFixture(t)
+		dir := completeJournal(t, f)
+		for _, name := range []string{"stdout.raw", "stderr.raw"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("ok"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out := RecoverCascadeClose(f.tmp, "050-S", "050-F", RecoverOptions{})
+		if !out.Recovered || out.RecoveryMode == nil || *out.RecoveryMode != "journal_complete" {
+			t.Fatalf("want journal_complete, got %+v", out)
+		}
+		facts := f.record(t)["recovery"].(map[string]any)["facts"].(map[string]any)
+		for _, k := range []string{"stdout_untrusted", "stderr_untrusted", "stdout_truncated", "stderr_truncated"} {
+			if _, present := facts[k]; present {
+				t.Fatalf("fact %s must be absent for healthy streams, got %+v", k, facts)
+			}
+		}
+	})
 }
 
 func TestRecoverRefusesTornLockWithoutOwnerDeadConfirmation(t *testing.T) {
