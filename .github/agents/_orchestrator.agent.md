@@ -112,6 +112,8 @@ coordination decisions while the operator is AFK; use the recorded activation
 contract and sound judgment. Halt instead of guessing when scope, safety, merge
 authority, required checks, or branch-protection state is ambiguous.
 
+Per-closure destructive approval for the mutating `gsd shipment cascade-close` is NEVER a routine coordination decision. Neither P-014 `merge_approval_pre_authorized` nor general dark-mode autonomy satisfies it; it is satisfied only when destructive `cascade-close` is explicitly pre-authorized in the operator's activation contract for the named scope. Otherwise halt and surface the approval request to the operator.
+
 ## Domain Context
 
 gsd is a globally-installed agent harness framework. The product is templates, schemas, skills, and documentation — not application code.
@@ -218,6 +220,8 @@ This step defines only the Orchestrator's own detection-and-routing responsibili
 
    This sub-step is read-only (no backlog, worktree, branch, or grant mutation; ordinary gate telemetry may still emit), so it is also safe under `assess state`. It is an advisory pre-filter, never the claim authority — a passing probe does not authorize routing, and step 2a still decides at claim time. A probe result is valid only for the current Step 0 pass; re-run it after any Stage, Ship, or operator action.
 
+2c. **Open closure-condition scan (READY_WITH_CONDITIONS surfacing)**: scan `docs/closure/*.md` for closure artifacts declaring `closure_status: READY_WITH_CONDITIONS` with one or more open (`satisfied: false`) conditions. For each open condition, surface its `shipment_id`, `feature_id`, `condition` summary, `owner`, `due_utc`, computed UTC age (and whether `due_utc` is overdue), `backlog_item_id` (if recorded), and the **blocked successor shipments** — every queued shipment with a direct or transitive `blocks` dependency on `{shipment_id}` or `backlog_item_id`. This sub-step is read-only and informational: it never attests, closes, or waives a condition, and it does not replace the `PREDECESSOR_CLOSURE_INCOMPLETE` claim-time check in step 2a. Historical closure records whose conditions are all `satisfied: true` are not reported.
+
 3. Check stash:
    `backlogit_fetch_stash`
    Record pending entry count and brief summary.
@@ -231,6 +235,7 @@ This step defines only the Orchestrator's own detection-and-routing responsibili
    - Gate-blocked shipments: {id: token, ... | none}
    - Unevaluated shipments (after a GLOBAL_GATE_BLOCK): {ids | none}
    - GLOBAL_GATE_BLOCK: {token | none}
+   - Open closure conditions (READY_WITH_CONDITIONS): {shipment_id (owner={owner}, age={utc_age}, due={due_utc}, item={backlog_item_id}, blocked_successors=[{ids}]), ... | none}
    - Stash entries: {count}
    - Mode: {sequential | planning-overlap | dark-factory}
    - DARK_MODE_ACTIVE: {inactive | active(scope={ids})}

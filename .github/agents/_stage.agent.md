@@ -485,6 +485,13 @@ operator to Ship without a shipment ID is a **P-005 policy violation**.
 4. **Add items in parent-first, dependency order**: feature first, then each task
    in dependency order; keep subtasks under their parent tasks but out of shipment membership (the harness resolver accepts only feature and task members). Skip and
    record any item that cannot be added (duplicate/blocked); do not abort over one item.
+
+4a. **Predecessor open closure-condition check (mandatory)**: when assembling a shipment, inspect `docs/closure/*.md` for any predecessor shipment in the new shipment's dependency chain whose closure artifact declares `closure_status: READY_WITH_CONDITIONS` with any open (`satisfied: false`) condition. When one is found:
+   a. Surface `PREDECESSOR_OPEN_CLOSURE_CONDITION: {predecessor_shipment_id} — owner={owner}, due_utc={due_utc}, backlog_item_id={id}` in the Stage session output.
+   b. Wire an explicit `blocks` dependency from the newly assembled shipment onto **each unresolved open-condition `backlog_item_id`** (`backlogit_add_dependency(item_id=new_shipment_id, depends_on=backlog_item_id, dep_type="blocks")`), in addition to the predecessor shipment edge. A `blocks` edge onto an already-shipped predecessor shipment alone is already satisfied once that predecessor is archived as `shipped`, whereas the open condition's `backlog_item_id` stays non-terminal in the queue until the condition is attested. Never apply `dag-root` to bypass the edge.
+   c. Record the open predecessor condition in the Stage session summary so the operator and Orchestrator see why the shipment is queued behind an unattested predecessor condition.
+
+   `gsd gate pipeline-topology --phase pre_claim` reports `PREDECESSOR_CLOSURE_INCOMPLETE` at claim time as the backstop; this Stage check does not replace it. When no predecessor has an open condition, record that none was found.
 5. **Verify the manifest** by reading the shipment back with `backlogit_get_shipment`
    and confirming the item count matches the harvested hierarchy. Report discrepancies.
 
