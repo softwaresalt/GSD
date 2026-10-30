@@ -352,3 +352,101 @@ func TestBuildAndOpenZipBundleWithoutUnpacking(t *testing.T) {
 		t.Fatalf("expected >= 25 schemas in directory mode, got %d (%v)", len(dirList), err)
 	}
 }
+
+func newBuildSource(t *testing.T) string {
+	t.Helper()
+	src := t.TempDir()
+	for rel, body := range map[string]string{
+		"templates/a.tmpl":    "template",
+		"schemas/s.json":      "{}",
+		".github/agents/x.md": "agent",
+		"AGENTS.md":           "agents",
+	} {
+		p := filepath.Join(src, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return src
+}
+
+func TestBuildZipRefusesSymlinksUnderBundledRoots(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(t.TempDir(), "probe")
+	if err := os.Symlink(outside, probe); err != nil {
+		t.Skipf("symlink creation not permitted: %v", err)
+	}
+
+	cases := map[string]func(t *testing.T, src string){
+		"file link inside a bundled directory": func(t *testing.T, src string) {
+			if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(src, "templates", "leak.tmpl")); err != nil {
+				t.Skipf("file symlink creation not permitted: %v", err)
+			}
+		},
+		"directory link inside a bundled directory": func(t *testing.T, src string) {
+			if err := os.Symlink(outside, filepath.Join(src, "schemas", "linked")); err != nil {
+				t.Skipf("directory symlink creation not permitted: %v", err)
+			}
+		},
+		"bundled directory root is a link": func(t *testing.T, src string) {
+			if err := os.RemoveAll(filepath.Join(src, ".github", "agents")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(src, ".github", "agents")); err != nil {
+				t.Skipf("directory symlink creation not permitted: %v", err)
+			}
+		},
+		"bundled file root is a link": func(t *testing.T, src string) {
+			if err := os.Remove(filepath.Join(src, "AGENTS.md")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(src, "AGENTS.md")); err != nil {
+				t.Skipf("file symlink creation not permitted: %v", err)
+			}
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			src := newBuildSource(t)
+			setup(t, src)
+			out := filepath.Join(t.TempDir(), DefaultBundleFilename)
+			if _, err := BuildZip(src, out); err == nil {
+				t.Fatal("BuildZip accepted a symlink under a bundled root")
+			}
+			if _, err := os.Stat(out); err == nil {
+				t.Fatal("BuildZip wrote an archive despite refusing a symlink")
+			}
+		})
+	}
+}
+
+func TestBuildZipBoundsPerFileReads(t *testing.T) {
+	src := newBuildSource(t)
+	big := filepath.Join(src, "templates", "big.bin")
+	if err := os.WriteFile(big, make([]byte, DefaultMaxBundleFileBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), DefaultBundleFilename)
+	if _, err := BuildZip(src, out); !errors.Is(err, ErrEntryTooLarge) {
+		t.Fatalf("err = %v, want ErrEntryTooLarge", err)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Fatal("BuildZip wrote an archive despite an oversized file")
+	}
+
+	if err := os.WriteFile(big, make([]byte, DefaultMaxBundleFileBytes), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := BuildZip(src, out); err != nil || res.FileCount != 5 {
+		t.Fatalf("file at the limit: %+v err=%v, want 5 files and no error", res, err)
+	}
+}

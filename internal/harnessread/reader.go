@@ -4,6 +4,7 @@ package harnessread
 import (
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -311,7 +312,11 @@ func (r *Reader) readHomeZip(components []string, displayPath string) ReadResult
 	if remaining < bound {
 		bound = remaining
 	}
-	data, err := io.ReadAll(io.LimitReader(rc, int64(bound)+1))
+	limit := int64(math.MaxInt64)
+	if int64(bound) < math.MaxInt64 {
+		limit = int64(bound) + 1
+	}
+	data, err := io.ReadAll(io.LimitReader(rc, limit))
 	if err != nil {
 		return failureResult(ErrIO, displayPath)
 	}
@@ -423,8 +428,9 @@ func (r *Reader) readOpenFile(f *os.File, displayPath string) ReadResult {
 	if remaining < bound {
 		bound = remaining
 	}
-	bound++
-
+	if bound < math.MaxInt {
+		bound++
+	}
 	var chunks []byte
 	held := 0
 	for {

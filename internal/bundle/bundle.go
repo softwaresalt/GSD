@@ -298,6 +298,25 @@ func (b *Bundle) List(prefix string) ([]string, error) {
 	return out, nil
 }
 
+// readBundledFile reads one bundled file, refusing anything above
+// DefaultMaxBundleFileBytes so BuildZip never produces an archive its own
+// Bundle.ReadFile would reject.
+func readBundledFile(fullPath, rel string) ([]byte, error) {
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, DefaultMaxBundleFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > DefaultMaxBundleFileBytes {
+		return nil, fmt.Errorf("%w: %s (> %d)", ErrEntryTooLarge, rel, DefaultMaxBundleFileBytes)
+	}
+	return data, nil
+}
+
 // BuildResult summarizes a completed BuildZip operation.
 type BuildResult struct {
 	OutputPath string `json:"output_path"`
@@ -325,9 +344,12 @@ func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
 	seen := make(map[string]bool)
 	for _, rootEntry := range BundledRoots {
 		full := filepath.Join(srcAbs, filepath.FromSlash(rootEntry))
-		info, sErr := os.Stat(full)
+		info, sErr := os.Lstat(full)
 		if sErr != nil {
 			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return BuildResult{}, fmt.Errorf("bundle: refusing symlink bundled root %s", rootEntry)
 		}
 		if info.Mode().IsRegular() {
 			rel := normalizeRel(rootEntry)
@@ -338,13 +360,16 @@ func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
 			continue
 		}
 		if info.IsDir() {
-			_ = filepath.WalkDir(full, func(p string, d fs.DirEntry, wErr error) error {
+			walkErr := filepath.WalkDir(full, func(p string, d fs.DirEntry, wErr error) error {
 				if wErr != nil || d.IsDir() {
 					return nil
 				}
 				rel, rErr := filepath.Rel(srcAbs, p)
 				if rErr != nil {
 					return nil
+				}
+				if !d.Type().IsRegular() {
+					return fmt.Errorf("bundle: refusing non-regular file %s (%s)", filepath.ToSlash(rel), d.Type())
 				}
 				relSlash := normalizeRel(filepath.ToSlash(rel))
 				if relSlash != "" && !seen[relSlash] {
@@ -353,6 +378,9 @@ func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
 				}
 				return nil
 			})
+			if walkErr != nil {
+				return BuildResult{}, walkErr
+			}
 		}
 	}
 	sort.Strings(relFiles)
@@ -364,7 +392,7 @@ func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
 
 	for _, rel := range relFiles {
 		fullPath := filepath.Join(srcAbs, filepath.FromSlash(rel))
-		raw, rErr := os.ReadFile(fullPath)
+		raw, rErr := readBundledFile(fullPath, rel)
 		if rErr != nil {
 			_ = zw.Close()
 			return BuildResult{}, rErr

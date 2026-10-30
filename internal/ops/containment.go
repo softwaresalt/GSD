@@ -25,6 +25,11 @@ func CheckContainedPath(root, candidate string) error {
 // junction escapes are all rejected with ErrPathEscape. Containment is proven by
 // resolving the deepest existing ancestor (EvalSymlinks) and comparing with the
 // resolved root, never by string-prefix inspection.
+//
+// The name rules (":" streams, reserved device stems, trailing "." or space)
+// intentionally apply on every OS to the components below the workspace root,
+// so repository paths stay portable between Windows and POSIX checkouts. The
+// trusted root itself and ancestors above it are never judged by them.
 func ResolveContainedPath(root, candidate string) (string, error) {
 	if root == "" {
 		return "", errors.New("containment: empty root")
@@ -83,8 +88,14 @@ func ResolveContainedPath(root, candidate string) (string, error) {
 }
 
 // untrustedSuffix returns the part of rest that is subject to the name rules.
-// For an absolute candidate lying textually under the (trusted) root, only the
-// components below the root are returned.
+// For an absolute candidate lying under the (trusted) root, only the components
+// below the root are returned. The root is recognized textually first; failing
+// that, each existing ancestor prefix of the candidate is resolved (symlinks,
+// junctions, 8.3 short names, case variants) and, when it resolves to realRoot,
+// only the components below that prefix are returned, so ancestors above the
+// workspace root are never judged. A candidate that never resolves to realRoot
+// keeps all of rest: it is either outside the root (rejected afterwards by the
+// containment comparison) or reaches the root only through a deeper link.
 func untrustedSuffix(absRoot, realRoot, candidate, rest string) string {
 	if !filepath.IsAbs(candidate) {
 		return rest
@@ -98,11 +109,26 @@ func untrustedSuffix(absRoot, realRoot, candidate, rest string) string {
 			}
 		}
 	}
+	vol := filepath.VolumeName(candidate)
+	comps := strings.FieldsFunc(candidate[len(vol):], func(r rune) bool { return r == filepath.Separator || r == '/' })
+	sep := string(filepath.Separator)
+	for i := range comps {
+		prefix := vol + sep + strings.Join(comps[:i+1], sep)
+		resolved, err := filepath.EvalSymlinks(prefix)
+		if err != nil {
+			break // deeper prefixes cannot exist either
+		}
+		if resolved == realRoot || (runtime.GOOS == "windows" && strings.EqualFold(resolved, realRoot)) {
+			return strings.Join(comps[i+1:], sep)
+		}
+	}
 	return rest
 }
 
 // rejectUnsafeNames fails closed on components that name a Windows alternate
-// data stream, a reserved device, or a name Windows silently rewrites.
+// data stream, a reserved device, or a name Windows silently rewrites. The
+// rules apply on every OS (see ResolveContainedPath) so a relative path that is
+// valid in a POSIX checkout is never a stream or device on Windows.
 func rejectUnsafeNames(rest string) error {
 	for _, comp := range strings.FieldsFunc(rest, func(r rune) bool { return r == filepath.Separator || r == '/' || r == '\\' }) {
 		if comp == "." || comp == ".." {
