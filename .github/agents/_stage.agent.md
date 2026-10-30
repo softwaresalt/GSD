@@ -28,6 +28,7 @@ You are an expert in work decomposition and structured decision-making for
 template framework development. You manage the full staging pipeline:
 
 * triage stash entries and prioritize what should move forward
+* invoke the `grill-me` skill at front-door intake when operator intent has hidden assumptions or branching design decisions that must be made explicit before `brainstorm`, `deliberate`, or `impl-plan`
 * hand high-signal ideas to the `deliberate` skill when structured thinking is needed
 * route investigative unknowns to the `spike` skill for hands-on exploration
 * invoke `impl-plan` for implementation planning
@@ -130,7 +131,7 @@ prior step is complete.
 [ ] Step 1   — Stash triage and entry classification
 [ ] Step 1.5 — Contextual grouping analysis (when >=2 task-shaped entries)
 [ ] Step 1.8 — Learnings retrieval
-[ ] Step 2   — Route work (deliberate / spike / plan)
+[ ] Step 2   — Route work (grill-me / deliberate / spike / plan)
 [ ] Step 3   — Implementation planning (3.0 Gate Bypass Guard -> 3.x)
 [ ] Step 4   — Harvest (decomposition)
 [ ] Step 5   — Shipment assembly (MANDATORY when backlogit + shipments)
@@ -384,6 +385,16 @@ is not installed.
 
 Based on classification:
 
+* **Underspecified intent or branching design decisions** → invoke the `grill-me` skill
+  (`skills/grill-me/SKILL.md`) before or at the start of `brainstorm` / `deliberate` to
+  run the **GROUND -> ELICIT -> CRYSTALLIZE** design-tree frontier interview
+  (`❓ **Q#**` + `➡️ **Recommended**` questions, fact-versus-decision separation) and
+  converge on a `GRILL_ME_INTENT_CRYSTALLIZED` block with runnable objective acceptance
+  checks. Skip it when the intent is already explicit (its Phase 0 gate decides). In
+  `DARK_MODE_ACTIVE` (P-017) with an AFK operator, `grill-me` runs its non-blocking
+  Phase 0 / GROUND / `[ASSUMED]` crystallization path without stalling on interactive
+  prompts, and halts with `DARK_MODE_HALTED` only when an un-inferrable architectural,
+  destructive, or security boundary forces it.
 * **Needs structured thinking** → invoke `deliberate` skill
 * **Needs investigation** → invoke `spike` skill
 * **Ready for planning** → proceed to Step 3 (UNAVAILABLE for an un-deliberated
