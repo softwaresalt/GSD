@@ -25,7 +25,7 @@ feature_id: "224-F"
 * **Unconditional Duplicate Scan (Obligation A)**: Scanned `.backlogit/stash.jsonl` across all 11 target entries (`3FC709F9`, `F373C349`, `5383C4C3`, `F15933A0`, `ED0AE060`, `9C89DF42`, `C1177E75`, `2E6761C1`, `F5E3A976`, `1AD61D32`, `BE43E5F1`) — `CLEAN DUPLICATE SCAN` (overlapping pairs `3FC709F9`/`F373C349`/`5383C4C3` and `F15933A0`/`ED0AE060` consolidated within `224-F`).
 * **Late-Identifier Reconciliation (Obligation B)**:
   * `F15933A0`, `F373C349`, `F5E3A976`: reconciled `PR N/A` -> `PR #511` from sibling `208-S` entries (`2E6761C1`, `5383C4C3`, `ED0AE060`) via `backlogit_stash_edit` (`review-thread N/A` stands).
-  * `C1177E75`: reconciled `PR N/A` -> `PR #55 (merge commit 1428695 / 048f625)` from `docs/closure/225-S-218-F-post-merge-closure.md` via `backlogit_stash_edit` (`review-thread N/A` stands).
+  * `C1177E75`: reconciled `PR N/A` -> `PR #55 (merge commit 1428695 (142869559213f22389fa0dbee5b73388b0220064), closure PR #56 merge commit c45e1d5)` from `docs/closure/225-S-218-F-post-merge-closure.md` via `backlogit_stash_edit` (`review-thread N/A` stands).
 
 ## Harvested Hierarchy (`231-S` / `224-F`)
 

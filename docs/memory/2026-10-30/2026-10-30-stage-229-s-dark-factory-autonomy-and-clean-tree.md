@@ -15,10 +15,11 @@ feature_id: "222-F"
 * **Mode**: `DARK_MODE_ACTIVE` (P-017, Batch 1 of 3 — `CAP-A1`)
 * **Resolved Route (P-013.5)**: `stage` -> `gemini-4-argon` / `google` / `high` / `long_context`
 * **Deliberation Artifact**: `docs/decisions/2026-10-30-dark-factory-autonomy-and-clean-tree-deliberation.md` (`doc_type: deliberation`, `status: decided`)
-* **Implementation Plan**: `docs/plans/2026-10-30-dark-factory-autonomy-and-clean-tree-plan.md` (`plan_id: "dark-factory-autonomy-and-clean-tree"`, `revision: 1`, `requires_plan_hardening: "yes"`, `plan_hardening_status: "hardened"`)
+* **Implementation Plan**: `docs/plans/2026-10-30-dark-factory-autonomy-and-clean-tree-plan.md` (`plan_id: "dark-factory-autonomy-and-clean-tree"`, `revision: 2`, `status: "reviewed"`, `requires_plan_hardening: "yes"`, `plan_hardening_status: "hardened"`)
 * **Plan Review Manifest & Attempt**:
-  * `docs/reviews/2026-10-30-dark-factory-autonomy-and-clean-tree-plan-review.md` (`verdict: PASS`, `dispatch_mode: multi-agent`)
+  * `docs/reviews/2026-10-30-dark-factory-autonomy-and-clean-tree-plan-review.md` (`verdict: PASS`, `dispatch_mode: multi-agent`, `plan_revision: 2`, `latest_attempt: 2`)
   * `docs/reviews/review-history/2026-10-30-dark-factory-autonomy-and-clean-tree-plan-review-attempt-01.md` (Architecture Strategist, Security Lens Reviewer, Scope Boundary Auditor, Constitution Reviewer — all `PASS`)
+  * `docs/reviews/review-history/2026-10-30-dark-factory-autonomy-and-clean-tree-plan-review-attempt-02.md` (`verdict: PASS` at `plan_revision: 2`, addressing PR #63 Copilot review threads `PRRT_kwDOVWDC_s6yLCWw` and `PRRT_kwDOVWDC_s6yLCXO`)
 
 ## P-021 C5/C6 Intake Obligations
 

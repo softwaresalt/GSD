@@ -2,14 +2,13 @@
 title: "Dark-Factory Staging-Handoff Autonomy, Clean-Tree Contract Part A & Part B, and Topology/Closure Gate Hardening Plan"
 description: "Deliver Clean-Tree Contract Part A & Part B, P-011 stash-reference narrowing, and pre_claim worktree_cleanliness surfacing in internal/gates/, internal/cli/, and internal/docsonlycheck/ (1DBB2469, E148C09C, A851D81B); ClosurePredicateRequirementDoc, terminalBacklogStatuses, and 5 topology/closure unit tests in internal/gates/ and internal/cli/ (0F2780DA); OP_ADD_DEPENDENCY_MCP derivation in internal/verifyworkspace/ (C93F194B); workflow-policies, operational-closure, shipment-reconcile, and pipeline-topology-gate.md alignment (3B15D28F, 1DBB2469, 635D7BAC, A851D81B, E148C09C, 0F2780DA, C93F194B); and Orchestrator, Stage, Ship, and install-harness template/mirror alignment (3B15D28F, 1DBB2469, C93F194B)"
 doc_type: plan
-source: "docs/plans/2026-10-30-dark-factory-autonomy-and-clean-tree-plan.md"
 date: 2026-10-30
 plan_id: "dark-factory-autonomy-and-clean-tree"
 artifact_version: 1
-revision: 1
-plan_revision: 1
-plan_review_cycles: 1
-status: "draft"
+revision: 2
+plan_revision: 2
+plan_review_cycles: 2
+status: "reviewed"
 requires_plan_hardening: "yes"
 plan_hardening_status: "hardened"
 feature_id: "222-F"
@@ -18,6 +17,8 @@ deliberation_path: "docs/decisions/2026-10-30-dark-factory-autonomy-and-clean-tr
 source_history:
   - "created revision 1 from deliberation docs/decisions/2026-10-30-dark-factory-autonomy-and-clean-tree-deliberation.md covering stash entries 3B15D28F, 1DBB2469, 635D7BAC, A851D81B, E148C09C, 0F2780DA, and C93F194B"
   - "review attempt 1: PASS (plan revision 1) -\u003e docs/reviews/review-history/2026-10-30-dark-factory-autonomy-and-clean-tree-plan-review-attempt-01.md"
+  - "updated revision 2 for PR #63 Copilot review threads PRRT_kwDOVWDC_s6yLCWw and PRRT_kwDOVWDC_s6yLCXO: added .gsd/worktree-baseline.json ignore rules (IsIgnoredRuntimeStatePath, .gitignore, and install-harness Step 3.2b) and Part B production capture/reader lifecycle wiring in internal/gates/ and internal/cli/cli.go"
+  - "review attempt 2: PASS (plan revision 2) -\u003e docs/reviews/review-history/2026-10-30-dark-factory-autonomy-and-clean-tree-plan-review-attempt-02.md"
 review_manifest: docs/reviews/2026-10-30-dark-factory-autonomy-and-clean-tree-plan-review.md
 ---
 
@@ -61,8 +62,10 @@ Seven stash entries (`3B15D28F`, `1DBB2469`, `635D7BAC`, `A851D81B`, `E148C09C`,
 * **Harness Surface**: `harness-surface:harness-architect`
 * **Dependencies**: None
 * **Files Affected**:
+  * `.gitignore`
   * `internal/gates/carryforward.go`
   * `internal/gates/worktree.go`
+  * `internal/gates/topology.go`
   * `internal/gates/carryforward_test.go`
   * `internal/gates/worktree_test.go`
   * `internal/cli/cli.go`
@@ -81,14 +84,21 @@ Seven stash entries (`3B15D28F`, `1DBB2469`, `635D7BAC`, `A851D81B`, `E148C09C`,
          - When `p == ".gitignore"` or `p == ".gsd/config.yaml"`: verify `!linkInPath(repoRoot, p)` and `isRegularEntry(snap.Entries[p])` (if present in `snap.Entries`); when regular/deleted without links, exempt `p` from `NOT_OWNED_PATH` and `DENY_LIST` implementation violations.
          - When `p == backlogRoot+"/stash.jsonl"`: verify `!linkInPath(repoRoot, p)` and (if present in `snap.Entries`) `isRegularEntry(snap.Entries[p])`; when regular/deleted without links, exempt `p` from `BACKLOG_PATH_NOT_LIFECYCLE` whether it was already dirty at baseline or modified during the task.
   2. **Clean-Tree Contract Part B (`1DBB2469` Part B)**:
-     - In `internal/gates/worktree.go`:
-       - Define `WorktreeBaselinePath = ".gsd/worktree-baseline.json"`, `WorktreeBaselineSchemaVersion = "1.0.0"`, `TokenForeignFileOverlap = "FOREIGN_FILE_OVERLAP"`, `WorktreeBaselineEntry` (`Path string`, `IndexSHA256 string`, `WorktreeSHA256 string`), `WorktreeBaseline` (`SchemaVersion string`, `HeadSHA string`, `CapturedAtUTC string`, `ForeignPaths map[string]WorktreeBaselineEntry`), and `WorktreeDeltaClassification` (`Allowed []string`, `Owned []string`, `Foreign []string`, `Overlap []string`).
+     - **Ignore Rule & Runtime-State Exclusion (`PRRT_kwDOVWDC_s6yLCWw`)**:
+       - Add `.gsd/worktree-baseline.json` to `.gitignore` so `git status --porcelain` ignores the persisted baseline snapshot in clean worktrees.
+       - Define `IsIgnoredRuntimeStatePath(rel string) bool` in `internal/gates/worktree.go` (matching `.gsd/worktree-baseline.json` alongside `.gsd/gates/` and runtime state paths) and filter `IsIgnoredRuntimeStatePath` in `WorktreeCleanlinessCheck` (`EvaluateWorktreeCleanliness`), `CaptureWorktreeBaseline`, `ClassifyWorktreeDeltas`, and `internal/docsonlycheck/docsonlycheck.go` so that even if `.gitignore` is absent or bypassed, the topology gate and `docs-only-check` treat `.gsd/worktree-baseline.json` as an ignored tool-managed state file and never report it as worktree dirt.
+     - **Snapshot Helpers & Delta Classification (`internal/gates/worktree.go`)**:
+       - Define `WorktreeBaselinePath = ".gsd/worktree-baseline.json"`, `WorktreeBaselineSchemaVersion = "1.0.0"`, `TokenForeignFileOverlap = "FOREIGN_FILE_OVERLAP"`, `WorktreeBaselineEntry` (`Path string`, `IndexSHA256 string`, `WorktreeSHA256 string`), `WorktreeBaseline` (`SchemaVersion string`, `ShipmentID string`, `HeadSHA string`, `CapturedAtUTC string`, `ForeignPaths map[string]WorktreeBaselineEntry`), and `WorktreeDeltaClassification` (`Allowed []string`, `Owned []string`, `Foreign []string`, `Overlap []string`).
        - Implement `IsPartAFile(rel, backlogPrefix string) bool` returning `true` for `.gitignore`, `.gsd/config.yaml`, and `<trimmedBacklogPrefix>/stash.jsonl`.
-       - Implement `CaptureWorktreeBaseline(workspace, backlogPrefix string) (WorktreeBaseline, error)` and `LoadWorktreeBaseline(workspace string) (*WorktreeBaseline, error)`:
-         - Snapshot dirty worktree paths outside Part A and outside `<backlogPrefix>/` + `.gsd/carry-forward.yaml` into `ForeignPaths` with their index and working-tree SHA-256 digests, and persist/load `.gsd/worktree-baseline.json` (explicitly omitting the three Part A files from `ForeignPaths`).
+       - Implement `CaptureWorktreeBaseline(workspace, backlogPrefix string) (WorktreeBaseline, error)` (plus shipment-scoped helper as needed) and `LoadWorktreeBaseline(workspace string) (*WorktreeBaseline, error)`:
+         - Snapshot dirty worktree paths outside Part A, outside `IsIgnoredRuntimeStatePath`, and outside `<backlogPrefix>/` + `.gsd/carry-forward.yaml` into `ForeignPaths` with their index and working-tree SHA-256 digests, and persist/load `.gsd/worktree-baseline.json` (explicitly omitting the three Part A files and `.gsd/worktree-baseline.json` from `ForeignPaths`).
        - Implement `ClassifyWorktreeDeltas(workspace, backlogPrefix string, baseline *WorktreeBaseline, agentOwnedPaths []string) (WorktreeDeltaClassification, error)`:
-         - Classify each dirty path into `Allowed` (Part A files + carry-forward paths), `Owned` (in `agentOwnedPaths` and not in `baseline.ForeignPaths`), `Foreign` (in `baseline.ForeignPaths` and not in `agentOwnedPaths` with unchanged foreign digest), or `Overlap` (`FOREIGN_FILE_OVERLAP`: a non-Part-A path in `baseline.ForeignPaths` that is also in `agentOwnedPaths` or modified by both operator and agent).
-       - In `WorktreeCleanlinessCheck`: support optional `worktreeBaselineReader` interface (`WorktreeBaseline() (*WorktreeBaseline, []string, error)`). When provided and non-nil, surface `details["foreign_excluded_paths"]` for `Foreign` paths without blocking, and block with `TokenForeignFileOverlap` (`FOREIGN_FILE_OVERLAP`) if `len(Overlap) > 0`.
+         - Classify each dirty path into `Allowed` (Part A files + carry-forward paths + ignored runtime state paths), `Owned` (in `agentOwnedPaths` and not in `baseline.ForeignPaths`), `Foreign` (in `baseline.ForeignPaths` and not in `agentOwnedPaths` with unchanged foreign digest), or `Overlap` (`FOREIGN_FILE_OVERLAP`: a non-Part-A path in `baseline.ForeignPaths` that is also in `agentOwnedPaths` or has its working-tree digest mutated by the agent since baseline capture).
+     - **Production Capture Caller & Reader Integration (`PRRT_kwDOVWDC_s6yLCXO`, `internal/gates/topology.go`, `internal/gates/worktree.go`, `internal/cli/cli.go`)**:
+       - **Baseline Capture Caller**: During `gsd gate pipeline-topology --phase pre_claim` (when `pre_claim` passes on `main`) and via `gsd gate pipeline-topology --capture-baseline` (or automatic capture at `pre_claim` pass / `post_claim` first entry when `.gsd/worktree-baseline.json` is absent for the active shipment), `FilesystemTopologyReaders` / `runGatePipelineTopology` in `internal/cli/cli.go` calls `CaptureWorktreeBaseline` to persist `.gsd/worktree-baseline.json` recording all pre-existing non-Part-A dirty paths (`foreign_paths` with SHA-256 digests).
+       - **Reader Integration & `agentOwnedPaths` Supply**: Implement `WorktreeBaselineReader` (`WorktreeBaseline() (*WorktreeBaseline, []string, error)`) on `FilesystemTopologyReaders` in `internal/gates/topology.go` / `internal/gates/worktree.go` (reading `.gsd/worktree-baseline.json` and deriving `agentOwnedPaths` from the active shipment's declared task target files in `<backlog_dir>/queue/*.md` plus optional `--owned-path` CLI flags in `runGatePipelineTopology`), and wire `EvaluateWorktreeCleanliness` (`WorktreeCleanlinessCheck`) during `pre_claim`, `post_claim`, and `lifecycle` phases to:
+         - classify unchanged baseline paths as `foreign` (`details["foreign_excluded_paths"]`, excluded from agent commits and non-blocking for cleanliness when disjoint from `agentOwnedPaths`), and
+         - fail closed with `FOREIGN_FILE_OVERLAP` when any path in `foreign_paths` also appears in `agentOwnedPaths` or has its working-tree digest mutated by the agent since baseline capture.
   3. **P-011 Stash-Reference Narrowing (`E148C09C`)**:
      - In `internal/gates/worktree.go` and `internal/gates/carryforward.go`:
        - Define `DefaultMaxCarryForwardDocBytes = 1 << 20` (1 MiB) and `ResolveDocsRoot(workspace string) string` (reading `docs.root` from `.gsd/config.yaml` when valid, defaulting to `"docs"`).
@@ -97,13 +107,15 @@ Seven stash entries (`3B15D28F`, `1DBB2469`, `635D7BAC`, `A851D81B`, `E148C09C`,
        - Update `StashReferencedPaths(candidates []string)` in `internal/gates/worktree.go`:
          - Ignore tokens enclosed in double or single quotes (`"docs/x.md"`, `'docs/x.md'`) while still accepting unquoted, backtick-delimited (`` `docs/x.md` ``), and parenthesized (`(docs/x.md)`) whole tokens.
          - Ignore negative mentions where the token is immediately preceded on the same clause/line by a negation phrase (`not `, `never `, `do not `, `don't `, `neither `, `nor `, `without `, `except `, case-insensitively).
-  4. **Expose `worktree_cleanliness` on `pre_claim` even when a later check blocks (`A851D81B`)**:
-     - In `internal/cli/cli.go` (`runGatePipelineTopology`, at the end of the `phase == "pre_claim"` block after `branch_ownership`, `hold_eligibility`, and `backlog_state` so primary blocking token precedence is `branch_ownership -> hold_eligibility -> backlog_state -> worktree_cleanliness`, with `STASH_HOLD_SCAN_UNAVAILABLE` retaining highest override priority):
-       - Evaluate `wc := gates.WorktreeCleanlinessCheck(workspace, &gates.FilesystemTopologyReaders{Workspace: workspace, BacklogPrefix: backlogPrefix})`, append `wcMap` (with `name`, `status`, `token`, `message`, `details`) to `checks`, and set `payload["worktree_cleanliness"] = wcMap` on the `pre_claim` JSON payload even when `branch_ownership`, `hold_eligibility`, or `backlog_state` blocks. If `wc.Status == "blocked"`, append `blockingCheck{"worktree_cleanliness", wc.Token, wc.Message}` to `blocking`.
+  4. **Expose `worktree_cleanliness` on `pre_claim` and wire cleanliness evaluation across `pre_claim`, `post_claim`, and `lifecycle` (`A851D81B`, `1DBB2469` Part B)**:
+     - In `internal/cli/cli.go` (`runGatePipelineTopology`, at the end of the `phase == "pre_claim"` block after `branch_ownership`, `hold_eligibility`, and `backlog_state` so primary blocking token precedence is `branch_ownership -> hold_eligibility -> backlog_state -> worktree_cleanliness`, with `STASH_HOLD_SCAN_UNAVAILABLE` retaining highest override priority, and in `post_claim` / `lifecycle`):
+       - Evaluate `wc := gates.WorktreeCleanlinessCheck(workspace, &gates.FilesystemTopologyReaders{Workspace: workspace, BacklogPrefix: backlogPrefix, ShipmentID: shipment, OwnedPaths: ownedPaths})`, append `wcMap` (with `name`, `status`, `token`, `message`, `details`) to `checks`, and set `payload["worktree_cleanliness"] = wcMap` on the JSON payload even when `branch_ownership`, `hold_eligibility`, or `backlog_state` blocks. If `wc.Status == "blocked"`, append `blockingCheck{"worktree_cleanliness", wc.Token, wc.Message}` to `blocking`.
        - In `internal/cli/cli_test.go`, update `TestGatePipelineTopologyPreClaimBlocksOnPredecessorClosureIncomplete` (L468–500) to `git add` + `git commit` the `docs/closure/8-S-8-F-post-merge-closure.md` fixture updates in the test repo so the final pass assertion is evaluated on a clean worktree.
 * **Acceptance Criteria**:
-  * Part A files (`.gitignore`, `.gsd/config.yaml`, `<backlog_dir>/stash.jsonl`) pass `WorktreeCleanlinessCheck` (`CARRY_FORWARD_ELIGIBLE`) and ` docsonlycheck.CompletionPhase` without blocking.
-  * Part B `CaptureWorktreeBaseline` and `ClassifyWorktreeDeltas` omit Part A files from `ForeignPaths`, classify foreign operator files as `Foreign`, and fail closed with `FOREIGN_FILE_OVERLAP` when both operator and agent touch the same non-Part-A file.
+  * Part A files (`.gitignore`, `.gsd/config.yaml`, `<backlog_dir>/stash.jsonl`) pass `WorktreeCleanlinessCheck` (`CARRY_FORWARD_ELIGIBLE`) and `docsonlycheck.CompletionPhase` without blocking.
+  * Capturing `.gsd/worktree-baseline.json` in an otherwise clean worktree leaves `EvaluateWorktreeCleanliness` (`WorktreeCleanlinessCheck`) and `git status --porcelain` clean (`status: "pass"`), and `IsIgnoredRuntimeStatePath` ensures `.gsd/worktree-baseline.json` is never reported as worktree dirt even if `.gitignore` is absent or bypassed.
+  * Part B `CaptureWorktreeBaseline`, `FilesystemTopologyReaders.WorktreeBaseline()`, and `ClassifyWorktreeDeltas` omit Part A files from `ForeignPaths`, classify unchanged foreign operator files as `Foreign` (`details["foreign_excluded_paths"]`), and fail closed with `FOREIGN_FILE_OVERLAP` when any path in `foreign_paths` also appears in `agentOwnedPaths` or has its working-tree digest mutated by the agent since baseline capture.
+  * CLI integration tests in `internal/cli/cli_test.go` and `internal/gates/worktree_test.go` verify (i) end-to-end baseline capture at `pre_claim` + foreign-file exclusion during `lifecycle`, and (ii) CLI exit 1 with `FOREIGN_FILE_OVERLAP` when an agent-owned path overlaps or mutates a baseline foreign path.
   * `stashDocCandidate` and `StashReferencedPaths` reject non-`.md` files, files `> DefaultMaxCarryForwardDocBytes`, quoted mentions, and negative (`not `, `never `, `do not `) mentions.
   * `gsd gate pipeline-topology --mode agent --shipment <id> --phase pre_claim --json` includes `worktree_cleanliness` (with `details.carry_forward_paths` and `details.stash_referenced_paths`) even when blocked by a later check.
 * **Verification**:
@@ -225,8 +237,9 @@ Seven stash entries (`3B15D28F`, `1DBB2469`, `635D7BAC`, `A851D81B`, `E148C09C`,
      - Reconcile Ship Role Boundary prose between template and mirror (`close shipments (single-artifact safe-close)`, `edit planning fields (scope, acceptance criteria)`, `Documentation / Knowledge` row, and P-010 self-check paragraph, `C93F194B` item 3).
      - Replace literal `backlogit_add_dependency` in `templates/agents/_ship.agent.md.tmpl` with `{{OP_ADD_DEPENDENCY_MCP}}` (`C93F194B` item 5).
      - Reference Part A always-allowed files and Part B `.gsd/worktree-baseline.json` + `FOREIGN_FILE_OVERLAP` in P-011 branch-creation and commit-staging guidance (`1DBB2469`).
-  4. **`.github/skills/install-harness/SKILL.md` & `.gsd/harness-manifest.yaml` (`C93F194B` item 5)**:
+  4. **`.github/skills/install-harness/SKILL.md` & `.gsd/harness-manifest.yaml` (`C93F194B` item 5, `1DBB2469` Part B)**:
      - Add `| {{OP_ADD_DEPENDENCY_MCP}} | Registry operations.add_dependency.mcp_tool | backlogit_add_dependency | _(empty string)_ |` to the operation variable resolution table in `.github/skills/install-harness/SKILL.md`.
+     - Document `.gsd/worktree-baseline.json` in `.github/skills/install-harness/SKILL.md` Step 3.2b (`Update .gitignore`) target-workspace `.gitignore` entries so installed workspaces ignore the Part B foreign-delta baseline file.
      - Add `OP_ADD_DEPENDENCY_MCP: backlogit_add_dependency` to `variables_used` in `.gsd/harness-manifest.yaml` and refresh LF-normalized SHA-256 checksums for `.github/agents/_orchestrator.agent.md`, `.github/agents/_stage.agent.md`, `.github/agents/_ship.agent.md`, and `.github/skills/install-harness/SKILL.md`.
 * **Acceptance Criteria**:
   * `.\gsd.exe verify-workspace --workspace . --json` exits 0 with 0 blockers and 0 checksum drift.
@@ -256,3 +269,17 @@ Because this plan modifies `internal/gates/`, `internal/docsonlycheck/`, `intern
 * `222.003-T` (Unit 3: `OP_ADD_DEPENDENCY_MCP` Variable Derivation in `internal/verifyworkspace/`) — depends on `222.002-T` (`harness-surface:harness-architect`).
 * `222.004-T` (Unit 4: Workflow Policies, Operational-Closure, Shipment-Reconcile, and `pipeline-topology-gate.md` Alignment) — depends on `222.001-T`, `222.002-T`, `222.003-T` (`harness-surface:none`).
 * `222.005-T` (Unit 5: Orchestrator, Stage, Ship, and `install-harness` Template & Mirror Alignment and Manifest Checksum Refresh) — depends on `222.003-T`, `222.004-T` (`harness-surface:none`).
+
+## Plan Review
+
+* **Manifest**: `docs/reviews/2026-10-30-dark-factory-autonomy-and-clean-tree-plan-review.md`
+* **Attempt 1 Artifact**: `docs/reviews/review-history/2026-10-30-dark-factory-autonomy-and-clean-tree-plan-review-attempt-01.md`
+* **Attempt 2 Artifact**: `docs/reviews/review-history/2026-10-30-dark-factory-autonomy-and-clean-tree-plan-review-attempt-02.md`
+* `dispatch_mode: multi-agent`
+* `decision: PASS`
+* **Persona Verdicts**:
+  * Architecture Strategist (`gpt-6.1-sol` anchor route): `PASS` (`0 P0, 0 P1, 0 P2, 0 P3`)
+  * Security Lens Reviewer: `PASS` (`0 P0, 0 P1, 0 P2, 0 P3`)
+  * Scope Boundary Auditor: `PASS` (`0 P0, 0 P1, 0 P2, 0 P3`)
+  * Constitution Reviewer: `PASS` (`0 P0, 0 P1, 0 P2, 0 P3`)
+

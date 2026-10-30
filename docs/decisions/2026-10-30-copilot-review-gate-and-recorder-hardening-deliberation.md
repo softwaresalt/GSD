@@ -56,7 +56,7 @@ During the staging, execution, and review of shipments `208-S` (`201-F`, PR #509
 | `F15933A0` | `task` / `high` | `201.004-T` | `201-F` | `208-S` | `PR #511` (reconciled from `PR N/A` via sibling `208-S` entries `2E6761C1`/`5383C4C3`/`ED0AE060`) | `N/A` (pre-PR local review finding) |
 | `ED0AE060` | `task` / `high` | `201.004-T` | `201-F` | `208-S` | `PR #511` | `N/A` (threadless local review, `208-S` cycle 6) |
 | `9C89DF42` | `task` / `medium` | `201.001-T` | `201-F` | `208-S` | `PR #511` | `N/A` (threadless security persona review, `208-S` cycle 6) |
-| `C1177E75` | `bug` / `medium` | `218.002-T` | `218-F` | `225-S` | `PR #55` (merge commit `1428695` / `048f625`, reconciled from `PR N/A` via `docs/closure/225-S-218-F-post-merge-closure.md`) | `N/A` (pre-PR local review at HEAD `c81f6a3`, Security Reviewer finding P2) |
+| `C1177E75` | `bug` / `medium` | `218.002-T` | `218-F` | `225-S` | `PR #55` (merge commit `1428695` (`142869559213f22389fa0dbee5b73388b0220064`), closure PR #56 merge commit `c45e1d5`, reconciled from `PR N/A` via `docs/closure/225-S-218-F-post-merge-closure.md`) | `N/A` (pre-PR local review at HEAD `c81f6a3`, Security Reviewer finding P2) |
 | `2E6761C1` | `task` / `high` | `201.006-T` | `201-F` | `208-S` | `PR #511` | `N/A` (threadless local Constitution review, `208-S` cycle 6) |
 | `F5E3A976` | `task` / `medium` | `201.006-T` | `201-F` | `208-S` | `PR #511` (reconciled from `PR N/A` via sibling `208-S` entries `2E6761C1`/`5383C4C3`/`ED0AE060`) | `N/A` (pre-PR local review finding) |
 | `1AD61D32` | `task` / `medium` | `202-F` closure | `202-F` | `209-S` | `PR #514`, `PR #515` | `N/A` (Copilot review finding on PR #515; `docs/compound/2026-10-12-requesting-copilot-review-via-graphql-bot-id.md`) |
@@ -78,7 +78,7 @@ Executed an unconditional full-corpus scan across `.backlogit/stash.jsonl` for a
 Reconciled `PR N/A` across the 4 stash entries with missing PR numbers in place via `backlogit_stash_edit`:
 
 * `F15933A0`, `F373C349`, and `F5E3A976`: reconciled `PR N/A` to **`PR #511`** using the sibling `208-S` stash entries (`2E6761C1`, `5383C4C3`, `ED0AE060`, `9C89DF42`, `BE43E5F1`).
-* `C1177E75`: reconciled `PR N/A` to **`PR #55` (merge commit `1428695` / `048f625`)** using `docs/closure/225-S-218-F-post-merge-closure.md`.
+* `C1177E75`: reconciled `PR N/A` to **`PR #55` (merge commit `1428695` (`142869559213f22389fa0dbee5b73388b0220064`), closure PR #56 merge commit `c45e1d5`)** using `docs/closure/225-S-218-F-post-merge-closure.md`.
 * All `review-thread: N/A` fields on threadless local-review captures remain truthful terminal `N/A` records per P-021 C5/C6.
 
 ## 3. Options Considered & Chosen Direction
