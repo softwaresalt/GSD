@@ -1440,3 +1440,80 @@ func TestValidateClosureConditionsRejectsUnquotedTimestamp(t *testing.T) {
 		t.Fatalf("an unquoted date-only due_utc must fail the lint: %v %v", v, err)
 	}
 }
+
+func TestClosureConditionTimestampsMustBeRealInstants(t *testing.T) {
+	for _, bad := range []string{"2026-02-30T00:00:00Z", "2026-11-05T25:00:00Z", "2026-13-01T00:00:00Z"} {
+		r := ValidateClosureConditions(ccFM(ccWith(ccOpen(), "due_utc", bad)), false)
+		if r.Passed || !strings.Contains(strings.Join(r.Violations, "\n"), "due_utc") {
+			t.Errorf("%s matches the shape but is not a real instant and must be rejected: %+v", bad, r)
+		}
+		if ClosureArtifactComplete(ccFM(ccWith(ccHistorical(), "due_utc", bad))) {
+			t.Errorf("%s must make the closure artifact incomplete", bad)
+		}
+	}
+}
+
+func TestClosureArtifactCompleteRejectsNonListConditions(t *testing.T) {
+	for _, status := range []string{"READY", "READY_WITH_CONDITIONS"} {
+		fm := map[string]any{"closure_status": status, "compaction_status": "done", "conditions": map[string]any{"condition": "attest", "satisfied": false}}
+		if ClosureArtifactComplete(fm) {
+			t.Errorf("%s with a mapping-valued conditions must not be complete", status)
+		}
+		fm["conditions"] = "none"
+		if ClosureArtifactComplete(fm) {
+			t.Errorf("%s with a scalar conditions must not be complete", status)
+		}
+	}
+}
+
+func TestResolveClosureDirDefaultConfiguredAndInvalid(t *testing.T) {
+	ws := t.TempDir()
+	want := func(rel string) string {
+		abs, err := filepath.EvalSymlinks(ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(abs, filepath.FromSlash(rel))
+	}
+	got, err := ResolveClosureDir(ws)
+	if err != nil || got != want("docs/closure") {
+		t.Fatalf("absent config must default to docs/closure: %q %v", got, err)
+	}
+	ccWrite(t, filepath.Join(ws, ".gsd", "config.yaml"), "docs:\n  root: \"knowledge\"\n  subdirectories:\n    closure: \"releases\"\n")
+	if got, err = ResolveClosureDir(ws); err != nil || got != want("knowledge/releases") {
+		t.Fatalf("configured closure dir must be used: %q %v", got, err)
+	}
+	ccWrite(t, filepath.Join(ws, ".gsd", "config.yaml"), "docs:\n  subdirectories:\n    plans: \"p\"\n")
+	if got, err = ResolveClosureDir(ws); err != nil || got != want("docs/closure") {
+		t.Fatalf("missing closure key must default: %q %v", got, err)
+	}
+	for name, cfg := range map[string]string{
+		"traversal":     "docs:\n  root: \"../outside\"\n",
+		"absolute":      "docs:\n  root: \"/etc\"\n",
+		"backslash":     "docs:\n  subdirectories:\n    closure: \"a\\\\b\"\n",
+		"dot component": "docs:\n  subdirectories:\n    closure: \".git\"\n",
+		"non-string":    "docs:\n  root: 7\n",
+		"not yaml":      "docs: [unterminated\n",
+	} {
+		ccWrite(t, filepath.Join(ws, ".gsd", "config.yaml"), cfg)
+		if got, err := ResolveClosureDir(ws); err == nil {
+			t.Errorf("%s: invalid config must fail closed, got %q", name, got)
+		}
+	}
+}
+
+func TestPredecessorClosureEvaluationUsesConfiguredClosureDir(t *testing.T) {
+	ws := t.TempDir()
+	ccWrite(t, filepath.Join(ws, ".gsd", "config.yaml"), "docs:\n  root: \"knowledge\"\n  subdirectories:\n    closure: \"releases\"\n")
+	ccShipment(t, ws, "archive", "1-S", "archived")
+	ccShipment(t, ws, "queue", "2-S", "queued", "1-S")
+	ccWrite(t, filepath.Join(ws, "knowledge", "releases", "1-S-1-F-post-merge-closure.md"), ccDoc("1-S", "1-F", ccOpenYAML))
+	passed, token, _, err := EvaluatePredecessorClosureComplete(ws, "2-S")
+	if err != nil || passed || token != TokenPredecessorClosureIncomplete {
+		t.Fatalf("an open closure under the configured directory must block: passed=%v token=%q err=%v", passed, token, err)
+	}
+	ccWrite(t, filepath.Join(ws, ".gsd", "config.yaml"), "docs:\n  root: \"../escape\"\n")
+	if _, _, _, err := EvaluatePredecessorClosureComplete(ws, "2-S"); err == nil {
+		t.Fatal("an invalid docs configuration must be an error so the gate fails closed")
+	}
+}

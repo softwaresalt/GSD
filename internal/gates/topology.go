@@ -807,7 +807,13 @@ func closureDueUTC(raw any) (value string, present, valid bool) {
 		if strings.TrimSpace(v) == "" {
 			return "", false, false
 		}
-		return v, true, strictUTCTimestampZRe.MatchString(v)
+		if !strictUTCTimestampZRe.MatchString(v) {
+			return v, true, false
+		}
+		// The shape check alone accepts impossible values (2026-02-30, T25:00): the
+		// timestamp must also parse as a real RFC 3339 instant.
+		_, perr := time.Parse(time.RFC3339Nano, v)
+		return v, true, perr == nil
 	case time.Time:
 		// An unquoted YAML timestamp loses its original text (date-only, +00:00
 		// and similar forms all decode to a time.Time), so it can never be proven
@@ -1128,7 +1134,10 @@ func EvaluatePredecessorClosureComplete(workspace, shipmentID string) (bool, str
 	if !found {
 		return true, "", fmt.Sprintf("shipment %s has no backlog record to evaluate; predecessor closure not checked", shipmentID), nil
 	}
-	closureDir := filepath.Join(workspace, filepath.FromSlash(DefaultClosureDir))
+	closureDir, cerr := ResolveClosureDir(workspace)
+	if cerr != nil {
+		return false, "", "", fmt.Errorf("closure directory could not be resolved: %w", cerr)
+	}
 	block := func(format string, args ...any) (bool, string, string, error) {
 		return false, TokenPredecessorClosureIncomplete, fmt.Sprintf("shipment %s blocked: ", shipmentID) + fmt.Sprintf(format, args...), nil
 	}
