@@ -33,6 +33,9 @@ precondition holds, delegates to the Cascade Close Sub-Procedure instead.
   calls the cascade op directly **unless** that classification confirms the
   narrow P-015 `CASCADE` exception, in which case the Cascade
   Close Sub-Procedure runs (and is itself independently verified) instead.
+  Reminder (**P-009**): the feature/chore PR merge that produces
+  `merge_commit_sha` and the later post-merge closure PR merge MUST each use a
+  merge commit (`--merge`, two parents verified); squash and rebase are forbidden.
 * **Ship Step 0.5** (sanity check): pre-mode at intake with `expected_status: {{STATUS_QUEUED}}`
   (or `{{STATUS_ACTIVE}}` if the shipment was already claimed in a prior session)
   to catch Stage-side over-inclusion before any build work begins. At
@@ -62,7 +65,7 @@ precondition holds, delegates to the Cascade Close Sub-Procedure instead.
 | `mode` | yes | `pre` \| `post` \| `safe-close` \| `detect-mixed-role` | Controls which check/close/detect phase runs |
 | `shipment_id` | yes for `pre`/`post`/`safe-close`; optional for `detect-mixed-role` | e.g. `004-{{SUFFIX_SHIPMENT}}` | The shipment to reconcile; for `detect-mixed-role`, omit to scan ALL shipments via `{{OP_LIST_SHIPMENTS_MCP}}` |
 | `expected_status` | pre-mode only | `{{STATUS_QUEUED}}` \| `{{STATUS_ACTIVE}}` \| `{{STATUS_DONE}}` | `{{STATUS_QUEUED}}` for fresh intake; `{{STATUS_ACTIVE}}` when shipment already claimed in a prior session; `{{STATUS_DONE}}` for pre-ship check (the pre-close invocation: enables Pre-Mode step 2b and the Member-Class Status Contract's `qualifying-feature` row) |
-| `merge_commit_sha` | post-mode and safe-close | git SHA | The merge commit that closed the PR; recorded on archived items for traceability |
+| `merge_commit_sha` | post-mode and safe-close | git SHA | The merge commit that closed the PR; recorded on archived items for traceability. Both the feature/chore PR merge that produces it and the later post-merge closure PR merge MUST use a merge commit (`--merge`, two parents verified, **P-009**; squash and rebase are forbidden) |
 | `pre_report_path` | `safe-close` only; optional | path | The Pre-Mode report path the pre-close Pre-Mode run returned within this lock hold. REQUIRED when such a run returned a report within this lock hold; Step 0(d) reads exactly this path. Absent = no pre-close Pre-Mode run in this lock hold (agreement check not-applicable) |
 
 ## Output
@@ -223,7 +226,7 @@ The report ends with a `recommendation`:
   `qualifying-feature-pre-archived-anomaly` (named in the recommendation) AND the
   shipment-record-status classification is `record-consistent`; no action needed
 * `HALT — operator reconcile required` — one or more missing, status-mismatch, or orphan items, OR a non-`record-consistent` shipment-record-status classification (pre-mode)
-* `HALT — restore archives` — missing archive files or unrestored deletions (post-mode)
+* `HALT — restore archives` — missing archive files or unrestored deletions (post-mode); Post-Mode step 5 fixes the mandatory order: restore, re-run `mode: post`, commit only on `PROCEED`
 * `CLOSED` — safe-close archived every manifest item individually, archived the
   shipment record itself, and the observation set (parent feature + unshipped siblings)
   remained baseline-invariant
@@ -231,7 +234,7 @@ The report ends with a `recommendation`:
   outcome to every disposition-set deliberation and verified every archive it performed
 * `HALT — linked-deliberation disposition failed {id}` — the Linked-Deliberation
   Disposition step failed before post-mode; do not commit a torn disposition
-* `HALT — cascade detected, revert required` — safe-close found an observation-set artifact changed outside `closure_scope(S)`; D6 governs any rollback before any commit
+* `HALT — cascade detected, revert required` — safe-close found an observation-set artifact changed outside `closure_scope(S)`; D6 (the six-step approval-gated rollback sequence in Safe-Close step 6: capture evidence -> HALT -> emit P-005 -> request EXPLICIT operator approval -> REVALIDATE -> execute ONLY the approved rollback) governs any rollback before any commit
 
 For `mode: safe-close`, the report also records the **observation set** (the parent
 feature file and every unshipped sibling task file watched for baseline invariance) and,
@@ -315,7 +318,9 @@ mutated or repaired by this mode.
 
 * **Report-and-halt only.** This skill NEVER modifies the shipment manifest or
   queue/archive files **outside the safe-close mode's manifest-scoped archival and the
-  separately sanctioned INV-12 Linked-Deliberation Disposition step**.
+  separately sanctioned Linked-Deliberation Disposition step (**INV-12**, the P-015
+  linked-deliberation disposition invariant; see `### Linked-Deliberation Disposition (P-015 INV-12)`
+  and the P-015 Vocabulary and Invariant Summary)**.
   In pre- and post-mode it only reports; operators must manually reconcile via
   existing backlog tools and re-invoke Ship Step 6.
 * **Manifest-scoped mutation only.** In `mode: safe-close`, the ONLY artifacts
@@ -327,6 +332,9 @@ mutated or repaired by this mode.
   runs only after the selected close path returns `recommendation: CLOSED`, never
   widens `closure_scope(S)` or `allowed_ids(S)`, and archives a validated linked
   deliberation only through a single-artifact, non-cascading archive, one ID at a time.
+  A validated linked deliberation therefore lies outside `closure_scope(S)` and is
+  never edited by safe-close steps 1–10; its INV-12 archival is a separately
+  sanctioned post-gate step, not a `closure_scope(S)` mutation.
 * **No prune / no auto-repair.** Auto-mutation of the manifest itself is reserved
   for a future version. Safe-close never prunes the manifest and never
   auto-deletes non-manifest artifacts; on cascade detection it reverts the
@@ -355,7 +363,14 @@ mutated or repaired by this mode.
 ### Pre-Mode
 
 1. **Acquire single-writer lock** (Ship Step 6 invocations only, not intake):
-   Invoke the `file-lock` skill to acquire `{{BACKLOG_DIRECTORY}}/queue/{shipment_id}.md`.
+   Invoke the `file-lock` skill to acquire `{{BACKLOG_DIRECTORY}}/queue/{shipment_id}.md`
+   with `scripts/acquire_lock.ps1 <filepath> [-WorkspaceRoot <path>]` or
+   `scripts/acquire_lock.sh <filepath> [--workspace-root <path>]`. Capture the
+   stdout `LOCK_TOKEN=<token>` line into an in-memory variable only — never echo,
+   re-print, or write the token to disk (the `file-lock` skill's "Token exposure
+   and safe handling" contract) — and retain `<token>` in memory across
+   `pre` -> `safe-close` -> `post`. Every release of this lock passes it (see
+   Post-Mode step 6).
    If lock acquisition fails, count as a session stall (circuit-breaker protocol)
    and prompt the operator.
 
@@ -483,7 +498,10 @@ mutated or repaired by this mode.
      `record-blocked-with-active-work`, or `record-blocked-with-done-work` →
      `recommendation: HALT — operator reconcile required`, naming the shipment id,
      the record's own status, and the conflicting manifest task ids
-   * On `HALT`: emit the report path, release the lock, and halt with
+   * On `HALT`: emit the report path, release the lock (passing the Pre-Mode
+     step 1 token: `-Token <token>` for `scripts/release_lock.ps1`, `--token <token>`
+     for `scripts/release_lock.sh`; the release outcomes are those of Post-Mode
+     step 6), and halt with
      `RECONCILE_FAIL`. Do NOT call `{{OP_SHIP_SHIPMENT_MCP}}`.
    * On `PROCEED` from Ship Step 6: retain the lock until post-mode completes.
 
@@ -529,11 +547,27 @@ mutated or repaired by this mode.
    * Retained (`retained_*`) Linked-Deliberation Disposition outcomes never
      change this gate: they are reported by the disposition step, are not
      missing archive files, and are not deletions.
-   * On `HALT`: release the lock and report. Ship must restore archives before committing.
+   * On `HALT — restore archives`: report the missing/deleted archive paths and keep
+     the lock held while in-session P-007 remediation proceeds. Ship MUST execute, in
+     strict order: (1) obtain fresh P-007 G1 operator approval and revalidate, then
+     restore the exact approved archive paths; (2) re-run shipment-reconcile in
+     `mode: post`; and (3) commit the backlog state ONLY when that `mode: post`
+     re-run returns `recommendation: PROCEED`. Release the lock via step 6 only
+     after `mode: post` returns `PROCEED`, or if the operator halts closure without
+     restoring. Never commit before the `mode: post` re-run returns `PROCEED`.
 
 6. **Release lock** (acquired in step 1 of pre-mode):
-   Invoke `file-lock` release for `{{BACKLOG_DIRECTORY}}/queue/{shipment_id}.md`.
-   If release fails, log a warning — stale locks are operator-recoverable.
+   Invoke `file-lock` release for `{{BACKLOG_DIRECTORY}}/queue/{shipment_id}.md` with
+   `scripts/release_lock.ps1 <filepath> -Token <token> [-WorkspaceRoot <path>]` or
+   `scripts/release_lock.sh <filepath> --token <token> [--workspace-root <path>]`,
+   using the token captured in memory at Pre-Mode step 1 (or `LOCK_TOKEN` in
+   memory). Two outcomes are distinct:
+   * No lock file exists (already released): `release_lock` exits 0 with a
+     warning; log it — stale locks are operator-recoverable.
+   * `release_lock` exits **non-zero** (ownership could not be verified — missing or
+     non-matching token): this is a **refusal, NOT a warning**. Never use
+     `-Force`/`--force` autonomously. Surface the refusal (the lock path and the
+     `agent`, `pid`, and age `release_lock` reports) to the operator and HALT.
 
 ### Safe-Close Mode
 
@@ -544,8 +578,9 @@ steps 1–10 are skipped entirely. Archives only the shipment manifest's explici
 item IDs, one artifact at a time, verifying after each archival that the parent
 feature and any unshipped sibling tasks survive. Invoked between pre-mode
 (`PROCEED`) and post-mode, under the lock pre-mode already holds. If invoked
-standalone, acquire the lock per pre-mode step 1 first and release it on
-completion.
+standalone, acquire the lock per pre-mode step 1 first (capturing `LOCK_TOKEN`
+in memory) and release it on completion with `-Token <token>` (PowerShell) /
+`--token <token>` (Bash), under Post-Mode step 6's refusal rule.
 
 0. **Load manifest, snapshot pre-close state, then select close path (P-015
    flat-manifest `CASCADE` exception — select from the verified check,
@@ -632,11 +667,14 @@ completion.
       that parse to exactly `"archived"` are treated as inert; that is correct
       because the engine also YAML-parses the field.
 
-      Any id that resolves to more than one record, whether torn across
+      Any out-of-manifest `parent_id` descendant id of a qualifying root-feature
+      candidate that resolves to more than one record, whether torn across
       `queue/` + `archive/` or duplicated within a single root, fails closed and
-      forces `SAFE_CLOSE`; a torn or duplicate out-of-manifest descendant can
-      never satisfy the inertness predicate because its declared status is
-      ambiguous.
+      forces `SAFE_CLOSE` for that candidate; a torn or duplicate out-of-manifest
+      descendant can never satisfy the inertness predicate because its declared
+      status is ambiguous. (A torn or duplicate **explicit manifest member** is a
+      different case: it halts earlier, at Step 0(b), with
+      `RECONCILE_FAIL_SNAPSHOT_AMBIGUOUS`.)
 
       **Engine-behavior rationale (evidence-class labelled; only the first row
       is proven).**
@@ -803,7 +841,13 @@ completion.
       `pre_close.engine_semantics`, `pre_close.close_path_selection`, and
       `pre_close.linked_deliberation_disposition` fields carry the Step 0(c)
       engine-semantics decision, close-path selection, and disposition
-      snapshot. The engine-semantics decision comes from a contemporaneous
+      snapshot. **Key mapping (stated once):** the command's `--json` output
+      emits the decision as the top-level `selected_close_path`, and the persisted
+      evidence record carries it at top level too and mirrors it inside the
+      `pre_close.close_path_selection` object (`selected_close_path ==
+      pre_close.close_path_selection.selected_close_path`). This skill uses
+      `selected_close_path` for the decision and `pre_close.close_path_selection`
+      only when naming the persisted evidence-record field. The engine-semantics decision comes from a contemporaneous
       CLI probe of the installed backlogit (`probe_surface`, `version`,
       `commit`, `engine_verdict`), never a recorded constant, and the record
       also carries `pre_close.classifier_verdict` and
@@ -1810,7 +1854,9 @@ archive, one ID at a time.
      keep the shipment lock held through the D6 sequence (approval → REVALIDATE
      → approved rollback) and release it only after D6 finishes — either the
      approved rollback is complete or the operator declines — following
-     pre-mode step 7's rule to release the lock on pre-mode HALT while retaining
+     pre-mode step 7's rule to release the lock on pre-mode HALT (the release
+     passes `-Token <token>` / `--token <token>`, and a non-zero release exit is
+     the Post-Mode step 6 refusal) while retaining
      it after `PROCEED` from Ship Step 6 until post-mode completes.
 
 **Action risk (ProposedAction / ActionRisk).** `{{OP_ARCHIVE_ITEM_MCP}}` on a
@@ -1996,7 +2042,7 @@ If pre-mode cannot acquire the lock because another process holds it:
 * `INV-3` (Exclusion is never a gate): an out-of-manifest descendant may be `queued`, `active`, `blocked`, `done`, `archived`, descoped, or absent, and ancestry alone never makes it a closure blocker or a closure-scope member.
 * `INV-4` (Multi-shipment feature delivery): a feature may be delivered across `S1 … Sn`; `S1..Sn-1` carry no feature member; exactly one shipment, the final `Sn`, carries the feature itself as a manifest entry. This is contract-complete but operationally blocked pending INV-11's external runtime prerequisite, tracked in a durable active stash entry local to this workspace's own backlog.
 * `INV-5` (Feature terminality precondition): the final shipment may carry the feature only when every task actually delivered by `S1..Sn` is terminal. Tasks excluded from every manifest in the sequence are not part of this precondition. This is contract-complete but operationally blocked pending that same external runtime prerequisite.
-* `INV-6` (Engine-inertness containment gate): `CASCADE` is permitted only when every artifact in the `parent_id` descendant set the classifier enumerates (`out_of_manifest_descendant_ids`) that lies outside `closure_scope(S)` is engine-inert — an exact parsed-scalar `isinstance(status, str) and status == "archived"` match, with no `.lower()`, no `.strip()`, no `casefold`, no alias, and no `str()` coercion, and with any id resolving to more than one record (torn or duplicate) failing closed. This gate never reaches `validated_linked_deliberations(S)`: under the verified engine line the engine leaves linked deliberations independent, so their disposition is INV-12.
+* `INV-6` (Engine-inertness containment gate): `CASCADE` is permitted only when every artifact in the `parent_id` descendant set the classifier enumerates (`out_of_manifest_descendant_ids`) that lies outside `closure_scope(S)` is engine-inert — an exact parsed-scalar `isinstance(status, str) and status == "archived"` match, with no `.lower()`, no `.strip()`, no `casefold`, no alias, and no `str()` coercion, and with any out-of-manifest descendant id resolving to more than one record (torn or duplicate) failing closed and forcing `SAFE_CLOSE` for that candidate. This gate never reaches `validated_linked_deliberations(S)`: under the verified engine line the engine leaves linked deliberations independent, so their disposition is INV-12.
 * `INV-7` (Baseline invariance replaces baseline presence): safe-close records each observed artifact's baseline location plus content hash and requires nothing outside `closure_scope(S)` changes relative to baseline. Temporal scope: baseline invariance is evaluated at the close-path gate, before INV-12 disposition; INV-12 then applies its own invariance check against the disposition baseline.
 * `INV-8` (Manifest ordering is a Stage assembly convention, NOT a closure precondition). Stage may enforce feature-last ordering when assembling new shipments, but Ship MUST NOT treat manifest ordering as a closure precondition.
 * `INV-9` (DAG orthogonality): shipment sequencing and pipeline topology are orthogonal to closure scope; closure never consults the DAG when deciding what this shipment may transition.
