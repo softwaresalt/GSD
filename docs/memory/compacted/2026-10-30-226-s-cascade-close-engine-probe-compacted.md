@@ -12,7 +12,7 @@ Sources (verbose originals moved by `compact-context`, none deleted):
 
 ## Ship and closure (UTC 2026-10-30)
 
-* PR #57 merged as `5ddd22ef6d2328fa488a2047967af358037a6158` (merge commit) after one Copilot round (1 thread fixed in `ae9c1c2`) and a P-018 PASS on `ae9c1c2`; CI green.
+* PR #57 merged as `5ddd22ef6d2328fa488a2047967af358037a6158` (merge commit) after two Copilot reviews with one fix cycle (initial review on `3018894`: 1 thread fixed in `ae9c1c2`; re-review on `ae9c1c2` reported no open issues) and a P-018 PASS on `ae9c1c2`; CI green.
 * Tasks done: `629d1ae` engine registry and drift probe, `36a75ee` cascade verification and INV-12 planner, `d473cb7` contemporaneous probe and `pre_close` fields, `60f5a09` authorize/timeout helpers, supersession and recover hardening, `f5a0098` policy/skill/runbook/manifest; review fixes `d2da20d`.
 * Close path `cascade`: classifier `CASCADE`, engine `VERIFIED` recorded contemporaneously (`probe_surface: cli`, backlogit 1.12.0, `718e710`), postcondition `pass`, `mutation_state: completed`; no linked deliberations.
 * Deferred stash captures: `48FCA1E1` (non-Windows `IsProcessAlive`), `C980195A` (lock/evidence ordering, WaitDelay), `45BC65BD` (poll fabricated facts), `A06AEEE1` (detach supervisor wiring), `883C5ABE` (INV-12/evidence follow-ups), `3C45433A` (agent stale path, token parity test).

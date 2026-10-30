@@ -16,7 +16,7 @@ feature_id: "219-F"
 * Tasks (dependency order) and commits: `219.001-T` `629d1ae` (engine registry + verify-workspace drift probe), `219.003-T` `36a75ee` (cascade verification + INV-12 planner), `219.002-T` `d473cb7` (contemporaneous probe + re-probe + pre_close fields), `219.004-T` `60f5a09` (authorize/timeout helpers, supersession, recover hardening), `219.005-T` `f5a0098` (policy/skill/runbook/manifest).
 * Implementation was delegated to general-purpose agents per task; RED evidence was compile or assertion failures, then GREEN with `go vet`, `go test -count=1 ./...`, `gofmt -l`.
 * Local review (Correctness + Evidence Consistency): one P1 found (non-Windows `IsProcessAlive`, pre-existing, deferred). In-scope fixes in `d2da20d` (fail-closed child-index and shared-reference scans, torn-lock recover refusal, stdout truncation downgrade, 9 doc-accuracy fixes).
-* PR #57: Copilot round 1 (1 P2: untrusted journal streams in recover) fixed in `ae9c1c2`; P-018 PASS at `ae9c1c2`; CI green; merged as `5ddd22ef6d2328fa488a2047967af358037a6158` (merge commit, two parents).
+* PR #57: two Copilot reviews with one fix cycle (initial review on `3018894`: 1 P2, untrusted journal streams in recover, fixed in `ae9c1c2`; re-review on `ae9c1c2` reported no open issues); P-018 PASS at `ae9c1c2`; CI green; merged as `5ddd22ef6d2328fa488a2047967af358037a6158` (merge commit, two parents).
 
 ## Closure
 
