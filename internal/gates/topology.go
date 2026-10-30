@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/softwaresalt/GSD/internal/ops"
 	"gopkg.in/yaml.v3"
@@ -736,4 +738,414 @@ func nonNilStrs(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+// --- 220-F Closure-Condition Lifecycle (RED-phase stubs, 220.001-T) ---
+
+// TokenPredecessorClosureIncomplete is the pre_claim blocking token emitted when a
+// predecessor shipment's closure artifact is not complete or an open closure
+// condition's backlog task is still non-terminal.
+const TokenPredecessorClosureIncomplete = "PREDECESSOR_CLOSURE_INCOMPLETE"
+
+// ClosureConditionEntry is one validated entry of a closure artifact's conditions list.
+type ClosureConditionEntry struct {
+	Condition           string
+	Satisfied           bool
+	Evidence            string
+	Owner               string
+	DueUTC              string
+	AttestationEvidence string
+	EscalationPath      string
+	BacklogItemID       string
+}
+
+// ClosureConditionValidationResult is the structured result of ValidateClosureConditions.
+type ClosureConditionValidationResult struct {
+	Passed         bool
+	OpenCount      int
+	SatisfiedCount int
+	Conditions     []ClosureConditionEntry
+	Violations     []string
+}
+
+// OpenClosureConditionSummary describes one open (satisfied: false) closure condition.
+type OpenClosureConditionSummary struct {
+	File                string
+	ShipmentID          string
+	FeatureID           string
+	Condition           string
+	Owner               string
+	DueUTC              string
+	AttestationEvidence string
+	EscalationPath      string
+	BacklogItemID       string
+	Evidence            string
+}
+
+// closureConditionText returns the condition text of one entry: the canonical
+// `condition` key or, for historical records, the legacy `description` key.
+func closureConditionText(entry map[string]any, allowLegacyDescription bool) string {
+	if s, ok := entry["condition"].(string); ok && strings.TrimSpace(s) != "" {
+		return s
+	}
+	if allowLegacyDescription {
+		if s, ok := entry["description"].(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// closureDueUTC normalizes a due_utc value. present reports a non-empty value;
+// valid reports a strict UTC ISO-8601 `Z` timestamp. An unquoted YAML timestamp
+// decodes to time.Time, which is accepted only when its offset is zero.
+func closureDueUTC(raw any) (value string, present, valid bool) {
+	switch v := raw.(type) {
+	case nil:
+		return "", false, false
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return "", false, false
+		}
+		return v, true, strictUTCTimestampZRe.MatchString(v)
+	case time.Time:
+		if _, off := v.Zone(); off != 0 {
+			return v.Format(time.RFC3339Nano), true, false
+		}
+		return v.UTC().Format(time.RFC3339Nano), true, true
+	default:
+		return fmt.Sprintf("%v", v), true, false
+	}
+}
+
+func closureStringField(entry map[string]any, key string) (string, bool) {
+	s, ok := entry[key].(string)
+	return s, ok && strings.TrimSpace(s) != ""
+}
+
+// ValidateClosureConditions validates the closure-condition governance schema of a closure frontmatter.
+//
+// Every entry needs a non-empty condition, a strict boolean satisfied and a
+// non-empty evidence reference. An open entry (satisfied: false), or any entry
+// when requireGovernanceOnSatisfied is set, also needs owner, due_utc (strict
+// UTC `Z`), attestation_evidence and escalation_path. Historical satisfied: true
+// entries may omit the governance fields (backward compatible).
+func ValidateClosureConditions(frontmatter map[string]any, requireGovernanceOnSatisfied bool) ClosureConditionValidationResult {
+	result := ClosureConditionValidationResult{Conditions: []ClosureConditionEntry{}, Violations: []string{}}
+	status, _ := frontmatter["closure_status"].(string)
+	rawConds, present := frontmatter["conditions"]
+	if status != "READY_WITH_CONDITIONS" {
+		if !present || rawConds == nil {
+			result.Passed = true
+			return result
+		}
+	}
+	conds, isList := rawConds.([]any)
+	if !isList && present && rawConds != nil {
+		result.Violations = append(result.Violations, "conditions must be a list")
+		return result
+	}
+	if status == "READY_WITH_CONDITIONS" && len(conds) == 0 {
+		result.Violations = append(result.Violations, "conditions must be a non-empty list when closure_status is READY_WITH_CONDITIONS")
+		return result
+	}
+	for i, raw := range conds {
+		prefix := fmt.Sprintf("conditions[%d]", i)
+		entry, ok := raw.(map[string]any)
+		if !ok {
+			result.Violations = append(result.Violations, prefix+" must be a mapping")
+			continue
+		}
+		satVal, satIsBool := entry["satisfied"].(bool)
+		if !satIsBool {
+			result.Violations = append(result.Violations, prefix+".satisfied must be the literal boolean true or false")
+		}
+		out := ClosureConditionEntry{Satisfied: satVal}
+		needGovernance := (satIsBool && !satVal) || requireGovernanceOnSatisfied
+		out.Condition = closureConditionText(entry, satIsBool && satVal && !requireGovernanceOnSatisfied)
+		if out.Condition == "" {
+			result.Violations = append(result.Violations, prefix+".condition must be a non-empty string")
+		}
+		if s, ok := closureStringField(entry, "evidence"); ok {
+			out.Evidence = s
+		} else {
+			result.Violations = append(result.Violations, prefix+".evidence must be a non-empty string")
+		}
+		if s, ok := closureStringField(entry, "owner"); ok {
+			out.Owner = s
+		} else if needGovernance {
+			result.Violations = append(result.Violations, prefix+".owner must be a non-empty string")
+		}
+		due, duePresent, dueValid := closureDueUTC(entry["due_utc"])
+		out.DueUTC = due
+		switch {
+		case duePresent && !dueValid:
+			result.Violations = append(result.Violations, fmt.Sprintf("%s.due_utc %q must be a UTC ISO-8601 timestamp ending in Z", prefix, due))
+		case !duePresent && needGovernance:
+			result.Violations = append(result.Violations, prefix+".due_utc must be a UTC ISO-8601 timestamp ending in Z")
+		}
+		if s, ok := closureStringField(entry, "attestation_evidence"); ok {
+			out.AttestationEvidence = s
+		} else if needGovernance {
+			result.Violations = append(result.Violations, prefix+".attestation_evidence must be a non-empty string")
+		}
+		if s, ok := closureStringField(entry, "escalation_path"); ok {
+			out.EscalationPath = s
+		} else if needGovernance {
+			result.Violations = append(result.Violations, prefix+".escalation_path must be a non-empty string")
+		}
+		if rawID, has := entry["backlog_item_id"]; has && rawID != nil {
+			if s, ok := rawID.(string); ok && strings.TrimSpace(s) != "" {
+				out.BacklogItemID = strings.TrimSpace(s)
+			} else {
+				result.Violations = append(result.Violations, prefix+".backlog_item_id must be a non-empty string when present")
+			}
+		}
+		if satIsBool {
+			if satVal {
+				result.SatisfiedCount++
+			} else {
+				result.OpenCount++
+			}
+		}
+		result.Conditions = append(result.Conditions, out)
+	}
+	result.Passed = len(result.Violations) == 0
+	return result
+}
+
+// closureFrontmatterOf reads path and parses its leading YAML frontmatter.
+// framed is false when the file has no frontmatter block.
+func closureFrontmatterOf(path string) (fm map[string]any, framed bool, err error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false, err
+	}
+	m := frontmatterRegex.FindSubmatch(raw)
+	if m == nil {
+		return nil, false, nil
+	}
+	var parsed map[string]any
+	if err := yaml.Unmarshal(m[1], &parsed); err != nil {
+		return nil, true, fmt.Errorf("frontmatter is not valid YAML: %w", err)
+	}
+	if parsed == nil {
+		parsed = map[string]any{}
+	}
+	return parsed, true, nil
+}
+
+// closureMarkdownFiles lists the regular .md files directly in dir, sorted by name.
+func closureMarkdownFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var files []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		files = append(files, path)
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
+// LintClosureConditionsInDir lints every closure artifact in closureDir: each
+// READY_WITH_CONDITIONS conditions list must satisfy ValidateClosureConditions.
+// Violations are prefixed with the file name and returned sorted; an absent
+// directory is not an error.
+func LintClosureConditionsInDir(closureDir string) ([]string, error) {
+	files, err := closureMarkdownFiles(closureDir)
+	if err != nil {
+		return nil, err
+	}
+	violations := []string{}
+	for _, path := range files {
+		name := filepath.Base(path)
+		fm, framed, perr := closureFrontmatterOf(path)
+		if perr != nil {
+			violations = append(violations, fmt.Sprintf("%s: %v", name, perr))
+			continue
+		}
+		if !framed {
+			continue
+		}
+		for _, v := range ValidateClosureConditions(fm, false).Violations {
+			violations = append(violations, fmt.Sprintf("%s: %s", name, v))
+		}
+	}
+	sort.Strings(violations)
+	return violations, nil
+}
+
+// ScanOpenClosureConditions collects every open (satisfied: false) closure
+// condition in closureDir, ordered by file name then list position. A closure
+// artifact whose frontmatter cannot be parsed is an error, never silently skipped.
+func ScanOpenClosureConditions(closureDir string) ([]OpenClosureConditionSummary, error) {
+	files, err := closureMarkdownFiles(closureDir)
+	if err != nil {
+		return nil, err
+	}
+	open := []OpenClosureConditionSummary{}
+	for _, path := range files {
+		fm, framed, perr := closureFrontmatterOf(path)
+		if perr != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Base(path), perr)
+		}
+		if !framed {
+			continue
+		}
+		shipmentID, _ := fm["shipment_id"].(string)
+		featureID, _ := fm["feature_id"].(string)
+		if m := canonicalClosureFileRe.FindStringSubmatch(filepath.Base(path)); m != nil {
+			if shipmentID == "" {
+				shipmentID = m[1]
+			}
+			if featureID == "" {
+				featureID = m[2]
+			}
+		}
+		for _, c := range ValidateClosureConditions(fm, false).Conditions {
+			if c.Satisfied {
+				continue
+			}
+			open = append(open, OpenClosureConditionSummary{
+				File: path, ShipmentID: shipmentID, FeatureID: featureID, Condition: c.Condition,
+				Owner: c.Owner, DueUTC: c.DueUTC, AttestationEvidence: c.AttestationEvidence,
+				EscalationPath: c.EscalationPath, BacklogItemID: c.BacklogItemID, Evidence: c.Evidence,
+			})
+		}
+	}
+	return open, nil
+}
+
+var shipmentIDSuffixRe = regexp.MustCompile(`-[Ss]$`)
+
+// shipmentDependencyIDs extracts dependency IDs from a shipment frontmatter. An
+// entry is a bare ID or a mapping with an id and an optional type; only blocking
+// (default) dependencies are returned.
+func shipmentDependencyIDs(fm map[string]any) []string {
+	var ids []string
+	raw, _ := fm["dependencies"].([]any)
+	for _, d := range raw {
+		switch v := d.(type) {
+		case string:
+			if s := strings.TrimSpace(v); s != "" {
+				ids = append(ids, s)
+			}
+		case map[string]any:
+			id, _ := v["id"].(string)
+			typ, _ := v["type"].(string)
+			if id = strings.TrimSpace(id); id != "" && (typ == "" || typ == "blocks") {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+var terminalBacklogStatuses = map[string]bool{
+	"done": true, "shipped": true, "completed": true, "harvested": true, "archived": true,
+}
+
+// backlogItemUnresolved reports whether itemID is a live queue record whose
+// status is not terminal. A record found only in archive/, or absent, is resolved.
+func backlogItemUnresolved(workspace, itemID string) (status string, unresolved bool, err error) {
+	for _, d := range DiscoverBacklogDirs(workspace) {
+		if filepath.Base(d) != "queue" {
+			continue
+		}
+		path := filepath.Join(d, itemID+".md")
+		if info, serr := os.Lstat(path); serr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		fm, _, perr := closureFrontmatterOf(path)
+		if perr != nil {
+			return "", true, fmt.Errorf("backlog item %s: %w", itemID, perr)
+		}
+		st, _ := fm["status"].(string)
+		st = strings.ToLower(strings.TrimSpace(st))
+		return st, !terminalBacklogStatuses[st], nil
+	}
+	return "", false, nil
+}
+
+// EvaluatePredecessorClosureComplete reports whether every predecessor of
+// shipmentID has a complete closure. It blocks (passed=false with
+// TokenPredecessorClosureIncomplete) when a predecessor shipment's closure
+// artifact fails ClosureArtifactComplete, when a closure condition's
+// backlog_item_id task is still non-terminal in queue/, or when the shipment
+// itself depends on a non-terminal queue task. A missing shipment record or a
+// predecessor with no closure artifact is not a blocker here (other gate checks
+// own those). An unreadable record is returned as an error so callers fail closed.
+func EvaluatePredecessorClosureComplete(workspace, shipmentID string) (bool, string, string, error) {
+	if strings.TrimSpace(shipmentID) == "" {
+		return false, "", "", errors.New("shipment id is required")
+	}
+	var fm map[string]any
+	found := false
+	for _, d := range DiscoverBacklogDirs(workspace) {
+		path := filepath.Join(d, shipmentID+".md")
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		parsed, _, err := closureFrontmatterOf(path)
+		if err != nil {
+			return false, "", "", fmt.Errorf("shipment %s: %w", shipmentID, err)
+		}
+		fm, found = parsed, true
+		break
+	}
+	if !found {
+		return true, "", fmt.Sprintf("shipment %s has no backlog record to evaluate; predecessor closure not checked", shipmentID), nil
+	}
+	closureDir := filepath.Join(workspace, filepath.FromSlash(DefaultClosureDir))
+	block := func(format string, args ...any) (bool, string, string, error) {
+		return false, TokenPredecessorClosureIncomplete, fmt.Sprintf("shipment %s blocked: ", shipmentID) + fmt.Sprintf(format, args...), nil
+	}
+	for _, dep := range shipmentDependencyIDs(fm) {
+		if !shipmentIDSuffixRe.MatchString(dep) {
+			if st, unresolved, err := backlogItemUnresolved(workspace, dep); err != nil {
+				return false, "", "", err
+			} else if unresolved {
+				return block("dependency %s is still %s in the backlog queue", dep, st)
+			}
+			continue
+		}
+		discovery, err := ClassifyClosureCandidates(closureDir, dep)
+		if err != nil {
+			return false, "", "", err
+		}
+		for _, path := range discovery.EvaluationOrder() {
+			name := filepath.Base(path)
+			cfm, _, perr := closureFrontmatterOf(path)
+			if perr != nil {
+				return block("predecessor %s closure artifact %s is unreadable: %v", dep, name, perr)
+			}
+			if !ClosureArtifactComplete(cfm) {
+				cs, _ := cfm["closure_status"].(string)
+				return block("predecessor %s closure artifact %s is not complete (closure_status=%q, open conditions=%d)", dep, name, cs, ValidateClosureConditions(cfm, false).OpenCount)
+			}
+			for _, c := range ValidateClosureConditions(cfm, false).Conditions {
+				if c.BacklogItemID == "" {
+					continue
+				}
+				if st, unresolved, err := backlogItemUnresolved(workspace, c.BacklogItemID); err != nil {
+					return false, "", "", err
+				} else if unresolved {
+					return block("predecessor %s closure condition task %s is still %s", dep, c.BacklogItemID, st)
+				}
+			}
+		}
+	}
+	return true, "", fmt.Sprintf("no incomplete predecessor closure for shipment %s", shipmentID), nil
 }

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -1118,5 +1119,256 @@ func TestBuildCascadeEvidenceBundleOutOfManifestAndDeliberationInvariance(t *tes
 	}
 	if bundle.Passed || bundle.FailureDiagnosisCode != "POSTCONDITION_MEMBER_MUTATED" {
 		t.Fatalf("mutated out-of-manifest descendant must fail POSTCONDITION_MEMBER_MUTATED: %+v", bundle)
+	}
+}
+
+// --- 220-F / 220.001-T closure-condition lifecycle tests ---
+
+func ccWrite(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ccFM(conds ...any) map[string]any {
+	return map[string]any{"closure_status": "READY_WITH_CONDITIONS", "compaction_status": "done", "conditions": conds}
+}
+
+func ccOpen() map[string]any {
+	return map[string]any{
+		"condition": "operator attests X", "satisfied": false, "evidence": "docs/x.md",
+		"owner": "operator", "due_utc": "2026-11-05T00:00:00Z",
+		"attestation_evidence": "operator comment on the follow-up task", "escalation_path": "Orchestrator Step 0 surfacing",
+	}
+}
+
+func ccHistorical() map[string]any {
+	return map[string]any{"condition": "disclosure", "satisfied": true, "evidence": "docs/y.md"}
+}
+
+func ccWithout(m map[string]any, key string) map[string]any {
+	out := map[string]any{}
+	for k, v := range m {
+		if k != key {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func ccWith(m map[string]any, key string, val any) map[string]any {
+	out := ccWithout(m, key)
+	out[key] = val
+	return out
+}
+
+func TestValidateClosureConditionsAcceptsHistoricalAndOpenEntries(t *testing.T) {
+	if r := ValidateClosureConditions(map[string]any{"closure_status": "READY"}, false); !r.Passed {
+		t.Fatalf("READY without conditions must pass: %+v", r)
+	}
+	if r := ValidateClosureConditions(map[string]any{"closure_status": "READY", "conditions": []any{}}, false); !r.Passed {
+		t.Fatalf("READY with empty conditions must pass: %+v", r)
+	}
+	r := ValidateClosureConditions(ccFM(ccHistorical()), false)
+	if !r.Passed || r.SatisfiedCount != 1 || r.OpenCount != 0 || len(r.Conditions) != 1 || len(r.Violations) != 0 {
+		t.Fatalf("historical satisfied:true entry must pass without governance fields: %+v", r)
+	}
+	r = ValidateClosureConditions(ccFM(ccHistorical(), ccOpen()), false)
+	if !r.Passed || r.SatisfiedCount != 1 || r.OpenCount != 1 || r.Conditions[1].Owner != "operator" || r.Conditions[1].DueUTC != "2026-11-05T00:00:00Z" {
+		t.Fatalf("mixed historical+open entries must pass: %+v", r)
+	}
+	open := ccWith(ccOpen(), "backlog_item_id", "230.001-T")
+	if r := ValidateClosureConditions(ccFM(open), false); !r.Passed || r.Conditions[0].BacklogItemID != "230.001-T" {
+		t.Fatalf("optional backlog_item_id must be carried: %+v", r)
+	}
+	if r := ValidateClosureConditions(ccFM(ccWith(ccOpen(), "due_utc", "2026-11-05T00:00:00.123Z")), false); !r.Passed {
+		t.Fatalf("fractional-second UTC Z due_utc must pass: %+v", r)
+	}
+}
+
+func TestValidateClosureConditionsRejectsMalformedEntries(t *testing.T) {
+	cases := []struct {
+		name string
+		fm   map[string]any
+		gov  bool
+		want string
+	}{
+		{"empty conditions under READY_WITH_CONDITIONS", ccFM(), false, "conditions"},
+		{"entry is not a mapping", ccFM("just a string"), false, "mapping"},
+		{"missing condition", ccFM(ccWithout(ccHistorical(), "condition")), false, "condition"},
+		{"satisfied is a string", ccFM(ccWith(ccHistorical(), "satisfied", "true")), false, "satisfied"},
+		{"empty evidence", ccFM(ccWith(ccHistorical(), "evidence", "  ")), false, "evidence"},
+		{"open missing owner", ccFM(ccWithout(ccOpen(), "owner")), false, "owner"},
+		{"open missing due_utc", ccFM(ccWithout(ccOpen(), "due_utc")), false, "due_utc"},
+		{"open due_utc with offset", ccFM(ccWith(ccOpen(), "due_utc", "2026-11-05T00:00:00-07:00")), false, "due_utc"},
+		{"open missing attestation_evidence", ccFM(ccWithout(ccOpen(), "attestation_evidence")), false, "attestation_evidence"},
+		{"open missing escalation_path", ccFM(ccWithout(ccOpen(), "escalation_path")), false, "escalation_path"},
+		{"historical with offset due_utc present", ccFM(ccWith(ccHistorical(), "due_utc", "2026-11-05T00:00:00+01:00")), false, "due_utc"},
+		{"governance required on satisfied entry", ccFM(ccHistorical()), true, "owner"},
+	}
+	for _, tc := range cases {
+		r := ValidateClosureConditions(tc.fm, tc.gov)
+		joined := strings.Join(r.Violations, "\n")
+		if r.Passed || !strings.Contains(joined, tc.want) {
+			t.Errorf("%s: want a violation naming %q, got passed=%v violations=%q (%+v)", tc.name, tc.want, r.Passed, joined, r)
+		}
+	}
+}
+
+func TestClosureArtifactCompleteRejectsMalformedSatisfiedConditions(t *testing.T) {
+	if !ClosureArtifactComplete(ccFM(ccHistorical())) {
+		t.Fatal("historical satisfied:true READY_WITH_CONDITIONS must stay complete")
+	}
+	if ClosureArtifactComplete(ccFM(ccOpen())) {
+		t.Fatal("an open condition must never be complete")
+	}
+	if ClosureArtifactComplete(ccFM(ccWithout(ccHistorical(), "condition"))) {
+		t.Fatal("a condition without text must not be complete")
+	}
+	if ClosureArtifactComplete(ccFM(ccWith(ccHistorical(), "due_utc", "2026-11-05T00:00:00-07:00"))) {
+		t.Fatal("a non-UTC due_utc must not be complete")
+	}
+	if !ClosureArtifactComplete(ccFM(ccWith(ccHistorical(), "due_utc", "2026-11-05T00:00:00Z"))) {
+		t.Fatal("a UTC Z due_utc must stay complete")
+	}
+}
+
+const ccDocHead = "---\nshipment_id: \"%s\"\nfeature_id: \"%s\"\nclosure_status: \"READY_WITH_CONDITIONS\"\ncompaction_status: \"done\"\nconditions:\n"
+
+func ccDoc(ship, feat, conds string) string {
+	return fmt.Sprintf(ccDocHead, ship, feat) + conds + "---\n\n# body\n"
+}
+
+const ccOpenYAML = "  - condition: \"attest\"\n    satisfied: false\n    evidence: \"docs/e.md\"\n    owner: \"operator\"\n    due_utc: \"2026-11-05T00:00:00Z\"\n    attestation_evidence: \"comment\"\n    escalation_path: \"Step 0\"\n    backlog_item_id: \"230.001-T\"\n"
+const ccDoneYAML = "  - condition: \"disclosure\"\n    satisfied: true\n    evidence: \"docs/e.md\"\n"
+
+func TestLintClosureConditionsInDirSyntheticAndLiveCorpus(t *testing.T) {
+	dir := t.TempDir()
+	ccWrite(t, filepath.Join(dir, "1-S-1-F-post-merge-closure.md"), ccDoc("1-S", "1-F", ccDoneYAML))
+	ccWrite(t, filepath.Join(dir, "2-S-2-F-post-merge-closure.md"), ccDoc("2-S", "2-F", ccOpenYAML))
+	ccWrite(t, filepath.Join(dir, "3-S-3-F-post-merge-closure.md"), "---\nclosure_status: \"READY\"\ncompaction_status: \"done\"\n---\n")
+	ccWrite(t, filepath.Join(dir, "evidence", "ignored.json"), "{}")
+	v, err := LintClosureConditionsInDir(dir)
+	if err != nil || len(v) != 0 {
+		t.Fatalf("valid synthetic corpus must lint clean: %v %v", v, err)
+	}
+
+	bad := t.TempDir()
+	ccWrite(t, filepath.Join(bad, "4-S-4-F-post-merge-closure.md"), ccDoc("4-S", "4-F", "  - condition: \"attest\"\n    satisfied: false\n    evidence: \"docs/e.md\"\n"))
+	ccWrite(t, filepath.Join(bad, "5-S-5-F-post-merge-closure.md"), "---\nclosure_status: [unterminated\n---\n")
+	v, err = LintClosureConditionsInDir(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(v, "\n")
+	if !strings.Contains(joined, "4-S-4-F-post-merge-closure.md") || !strings.Contains(joined, "owner") || !strings.Contains(joined, "5-S-5-F-post-merge-closure.md") {
+		t.Fatalf("violations must name each offending file and field: %q", joined)
+	}
+	if !sort.StringsAreSorted(v) {
+		t.Fatalf("violations must be deterministic (sorted): %q", v)
+	}
+
+	live, err := LintClosureConditionsInDir(filepath.Join("..", "..", "docs", "closure"))
+	if err != nil || len(live) != 0 {
+		t.Fatalf("live docs/closure corpus must lint with zero violations: %v %v", live, err)
+	}
+	if _, err := LintClosureConditionsInDir(filepath.Join(dir, "missing")); err != nil {
+		t.Fatalf("an absent closure directory is not an error: %v", err)
+	}
+}
+
+func TestScanOpenClosureConditionsReturnsStructuredSummaries(t *testing.T) {
+	dir := t.TempDir()
+	ccWrite(t, filepath.Join(dir, "1-S-1-F-post-merge-closure.md"), ccDoc("1-S", "1-F", ccDoneYAML))
+	ccWrite(t, filepath.Join(dir, "2-S-2-F-post-merge-closure.md"), ccDoc("2-S", "2-F", ccDoneYAML+ccOpenYAML))
+	got, err := ScanOpenClosureConditions(dir)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("want exactly one open condition: %+v %v", got, err)
+	}
+	g := got[0]
+	if g.ShipmentID != "2-S" || g.FeatureID != "2-F" || g.Condition != "attest" || g.Owner != "operator" ||
+		g.DueUTC != "2026-11-05T00:00:00Z" || g.AttestationEvidence != "comment" || g.EscalationPath != "Step 0" ||
+		g.BacklogItemID != "230.001-T" || g.Evidence != "docs/e.md" || filepath.Base(g.File) != "2-S-2-F-post-merge-closure.md" {
+		t.Fatalf("summary fields wrong: %+v", g)
+	}
+	if none, err := ScanOpenClosureConditions(filepath.Join(dir, "missing")); err != nil || len(none) != 0 {
+		t.Fatalf("absent closure dir yields no summaries: %+v %v", none, err)
+	}
+}
+
+func ccShipment(t *testing.T, ws, dir, id, status string, deps ...string) {
+	t.Helper()
+	body := "---\nartifact_type: shipment\nid: " + id + "\nstatus: " + status + "\ntitle: t\n"
+	if len(deps) > 0 {
+		body += "dependencies:\n"
+		for _, d := range deps {
+			body += "    - " + d + "\n"
+		}
+	}
+	body += "---\n"
+	ccWrite(t, filepath.Join(ws, ".backlogit", dir, id+".md"), body)
+}
+
+func ccTask(t *testing.T, ws, dir, id, status string) {
+	t.Helper()
+	ccWrite(t, filepath.Join(ws, ".backlogit", dir, id+".md"), "---\nartifact_type: task\nid: "+id+"\nstatus: "+status+"\ntitle: t\n---\n")
+}
+
+func TestPredecessorClosureCompleteEvaluation(t *testing.T) {
+	ws := t.TempDir()
+	closure := filepath.Join(ws, "docs", "closure")
+	// Predecessor 1-S shipped with an open condition tracked by 230.001-T (still queued).
+	ccShipment(t, ws, "archive", "1-S", "archived")
+	ccShipment(t, ws, "queue", "2-S", "queued", "1-S")
+	ccWrite(t, filepath.Join(closure, "1-S-1-F-post-merge-closure.md"), ccDoc("1-S", "1-F", ccOpenYAML))
+	ccTask(t, ws, "queue", "230.001-T", "queued")
+
+	passed, token, msg, err := EvaluatePredecessorClosureComplete(ws, "2-S")
+	if err != nil || passed || token != TokenPredecessorClosureIncomplete || !strings.Contains(msg, "1-S") {
+		t.Fatalf("open predecessor condition must block with %s: passed=%v token=%q msg=%q err=%v", TokenPredecessorClosureIncomplete, passed, token, msg, err)
+	}
+
+	// A closure whose conditions are all satisfied is complete.
+	ccWrite(t, filepath.Join(closure, "1-S-1-F-post-merge-closure.md"), ccDoc("1-S", "1-F", ccDoneYAML))
+	passed, token, msg, err = EvaluatePredecessorClosureComplete(ws, "2-S")
+	if err != nil || !passed || token != "" {
+		t.Fatalf("complete predecessor closure must pass: passed=%v token=%q msg=%q err=%v", passed, token, msg, err)
+	}
+
+	// Satisfied conditions that still name a non-terminal backlog_item_id keep blocking.
+	ccWrite(t, filepath.Join(closure, "1-S-1-F-post-merge-closure.md"), ccDoc("1-S", "1-F", strings.Replace(ccOpenYAML, "satisfied: false", "satisfied: true", 1)))
+	passed, token, msg, err = EvaluatePredecessorClosureComplete(ws, "2-S")
+	if err != nil || passed || token != TokenPredecessorClosureIncomplete || !strings.Contains(msg, "230.001-T") {
+		t.Fatalf("non-terminal backlog_item_id must block: passed=%v token=%q msg=%q err=%v", passed, token, msg, err)
+	}
+	ccTask(t, ws, "archive", "230.001-T", "archived")
+	_ = os.Remove(filepath.Join(ws, ".backlogit", "queue", "230.001-T.md"))
+	if passed, token, msg, err = EvaluatePredecessorClosureComplete(ws, "2-S"); err != nil || !passed {
+		t.Fatalf("terminal backlog_item_id must pass: passed=%v token=%q msg=%q err=%v", passed, token, msg, err)
+	}
+
+	// A non-complete (BLOCKED / pending compaction) closure blocks.
+	ccWrite(t, filepath.Join(closure, "1-S-1-F-post-merge-closure.md"), "---\nclosure_status: \"BLOCKED\"\ncompaction_status: \"pending\"\n---\n")
+	if passed, token, _, _ = EvaluatePredecessorClosureComplete(ws, "2-S"); passed || token != TokenPredecessorClosureIncomplete {
+		t.Fatalf("incomplete closure artifact must block: passed=%v token=%q", passed, token)
+	}
+
+	// No closure artifact for the predecessor, and no dependencies at all, are not blockers.
+	if err := os.Remove(filepath.Join(closure, "1-S-1-F-post-merge-closure.md")); err != nil {
+		t.Fatal(err)
+	}
+	if passed, _, _, err = EvaluatePredecessorClosureComplete(ws, "2-S"); err != nil || !passed {
+		t.Fatalf("predecessor without a closure artifact must not block: passed=%v err=%v", passed, err)
+	}
+	ccShipment(t, ws, "queue", "3-S", "queued")
+	if passed, _, _, err = EvaluatePredecessorClosureComplete(ws, "3-S"); err != nil || !passed {
+		t.Fatalf("shipment without dependencies must pass: passed=%v err=%v", passed, err)
+	}
+	if passed, _, _, err = EvaluatePredecessorClosureComplete(ws, "99-S"); err != nil || !passed {
+		t.Fatalf("an unknown shipment is left to the other gate checks: passed=%v err=%v", passed, err)
 	}
 }

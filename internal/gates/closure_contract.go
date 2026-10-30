@@ -1038,6 +1038,8 @@ var (
 	legacyShipmentPosRe      = regexp.MustCompile(`\A\d{4}-\d{2}-\d{2}-([A-Za-z0-9]+-[Ss])(?:-|\z)`)
 	canonicalShipmentPosRe   = regexp.MustCompile(`\A([A-Za-z0-9]+-[Ss])(?:-|\z)`)
 	driveDesignatorRe        = regexp.MustCompile(`\A[A-Za-z]:`)
+	// strictUTCTimestampZRe enforces P7 UTC `Z` timestamps on closure-condition due_utc values.
+	strictUTCTimestampZRe = regexp.MustCompile("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$")
 )
 
 // ClosureContractError is returned when an identifier or path violates the 167-F naming contract.
@@ -1274,12 +1276,18 @@ func ClosureArtifactComplete(frontmatter map[string]any) bool {
 			if !ok {
 				return false
 			}
+			if closureConditionText(cm, true) == "" {
+				return false
+			}
 			sat, isBool := cm["satisfied"].(bool)
 			if !isBool || !sat {
 				return false
 			}
 			ev, _ := cm["evidence"].(string)
 			if strings.TrimSpace(ev) == "" {
+				return false
+			}
+			if _, present, valid := closureDueUTC(cm["due_utc"]); present && !valid {
 				return false
 			}
 		}
