@@ -37,6 +37,13 @@ feature_id: "221-F"
 * **Size-Composition Gate (`SHIP-8`, `ah-stage-sizing-v1`)**: `PASS` (`unsized: 0`, `histogram: {"M": 3, "S": 1}`)
 * **Archived Stash Entry (1)**: `F59A6535` (while `08D71FD5` remains active in `.backlogit/stash.jsonl` per `030-DL` Decision D5)
 
+## PR #54 Copilot Review Remediation (`DARK_MODE_ACTIVE` P-021 C1 In-Scope Fixes)
+
+* **`PRRT_kwDOVWDC_s6x1OHb` (`218.001-T`, Track 8 deliberation & plan revision 2)**: Preserved `manifestLockRel` lower-casing while keeping `pendingIntentRel` case-preserving and gating case-variant pending-marker matching on `os.SameFile` (`manifestPathsAlias`), with the two-manifest crash/recovery regression case (`Demo-Plan-Review.md` vs `demo-plan-review.md`).
+* **`PRRT_kwDOVWDC_s6x1OIT` (`218.002-T`, Track 8 deliberation & plan revision 2, `attempt-02.md`)**: Updated `validateReviewSurfacePath` to derive allowed `plans` and `reviews` roots from `.gsd/config.yaml` (`docs.root`, `docs.subdirectories.plans`, `docs.subdirectories.reviews`, matching `internal/verifyworkspace/verify.go:644–661`), with a non-default layout regression test (`knowledge/design/example-plan.md`).
+* **`PRRT_kwDOVWDC_s6x1OH8` (`219.002-T`, Track 9 plan revision 2, `attempt-02.md`)**: Added `219.003-T` as a `blocks` dependency of `219.002-T` so `preClass.QualifyingFeatureIDs` and `preClass.OutOfManifestDescendantIDs` exist before `219.002-T` is built.
+* **`PRRT_kwDOVWDC_s6x1OIm` (`220.003-T`, `220.004-T`, Track 10 deliberation & plan revision 2, `attempt-02.md`)**: Added a narrowly scoped P2 open-closure-condition tracking carve-out to the `## Role Boundary (NON-NEGOTIABLE)` `Backlog` row (`Allowed` + `Forbidden` columns) in `templates/agents/_ship.agent.md.tmpl` and `.github/agents/_ship.agent.md` (`220.004-T`) and to `## P-010` in `workflow-policies.md(.tmpl)` (`220.003-T`).
+
 ## Next Steps
 
 * All 4 Dark-Mode Stage batches (`225-S` -> `226-S` -> `227-S` -> `228-S`) are staged, wired in DAG order, and `HARNESS_READY`. Proceed to Ship execution starting with DAG root `225-S`.

@@ -5,9 +5,9 @@ doc_type: plan
 date: 2026-10-30
 plan_id: "cascade-close-engine-probe-and-registry"
 artifact_version: 1
-revision: 1
-plan_revision: 1
-plan_review_cycles: 1
+revision: 2
+plan_revision: 2
+plan_review_cycles: 2
 status: "reviewed"
 requires_plan_hardening: "yes"
 plan_hardening_status: "hardened"
@@ -17,7 +17,8 @@ deliberation_path: "docs/decisions/2026-10-30-cascade-close-engine-probe-and-reg
 source_history:
   - "created revision 1 from deliberation docs/decisions/2026-10-30-cascade-close-engine-probe-and-registry-deliberation.md covering stash entries 8928EC67, 62C1E11E, AE9B9055, D1B35CEC, 7B196DD3, E791FB0A, D6CCDE2C, D7E68F84, 69CE3329, 76120114, 92CCBA85, E99F6EC9, 808566C7, and 33004C12"
   - "review attempt 1: PASS (plan revision 1) -> docs/reviews/review-history/2026-10-30-cascade-close-engine-probe-and-registry-plan-review-attempt-01.md"
-  - "review attempt 1: PASS (plan revision 1) -\u003e docs/reviews/review-history/2026-10-30-cascade-close-engine-probe-and-registry-plan-review-attempt-01.md"
+  - "updated to revision 2 to remediate PR #54 Copilot review thread PRRT_kwDOVWDC_s6x1OH8 (add 219.003-T as a prerequisite of 219.002-T because 219.002-T reads preClass.QualifyingFeatureIDs and preClass.OutOfManifestDescendantIDs introduced by 219.003-T)"
+  - "review attempt 2: PASS (plan revision 2) -\u003e docs/reviews/review-history/2026-10-30-cascade-close-engine-probe-and-registry-plan-review-attempt-02.md"
 review_manifest: docs/reviews/2026-10-30-cascade-close-engine-probe-and-registry-plan-review.md
 ---
 
@@ -97,7 +98,7 @@ Fourteen stash entries (`8928EC67`, `62C1E11E`, `AE9B9055`, `D1B35CEC`, `7B196DD
 * **Source Stash IDs**: `AE9B9055` (`medium` / `bug`), `D1B35CEC` (`medium` / `task`), `7B196DD3` (`low` / `task`), `808566C7` (`medium` / `bug`, part 2)
 * **Size / Complexity**: `M` / `medium` (~1.5 hours)
 * **Harness Surface**: `harness-surface:harness-architect`
-* **Dependencies**: `219.001-T`
+* **Dependencies**: `219.001-T`, `219.003-T` (`blocks` — `219.001-T` introduces `ProbeBacklogitVersionFunc`, `AssessCascadeEngineSemantics`, and `SelectClosePath` in `internal/gates/engine_registry.go`, and `219.003-T` introduces `QualifyingFeatureIDs` and `OutOfManifestDescendantIDs` on `CascadeEligibilityResult` in `internal/gates/shipment_closure.go`)
 * **Files Affected**:
   * `internal/shipmentclose/workflow.go`
   * `internal/shipmentclose/shipmentclose_test.go`
@@ -275,7 +276,7 @@ Because this plan modifies safety-critical closure gates (`internal/gates/`), th
 ## Dependency Graph & Execution Order
 
 * `219.001-T` (Unit 1: Engine Compatibility Registry & `verify-workspace` probe) — root task, no dependencies.
-* `219.002-T` (Unit 2: Contemporaneous Engine Probe & `pre_close` Evidence Contract in `workflow.go`) — depends on `219.001-T`.
-* `219.003-T` (Unit 3: Go-Port Cascade Verification & INV-12 Disposition Planner in `internal/gates/`) — depends on `219.001-T`.
+* `219.003-T` (Unit 3: Go-Port Cascade Verification & INV-12 Disposition Planner in `internal/gates/`) — depends on `219.001-T` (adds `QualifyingFeatureIDs` and `OutOfManifestDescendantIDs` to `CascadeEligibilityResult`).
+* `219.002-T` (Unit 2: Contemporaneous Engine Probe & `pre_close` Evidence Contract in `workflow.go`) — depends on `219.001-T` and `219.003-T` (consumes `ProbeBacklogitVersionFunc`/`AssessCascadeEngineSemantics`/`SelectClosePath` from `219.001-T` and `preClass.QualifyingFeatureIDs`/`preClass.OutOfManifestDescendantIDs` from `219.003-T`).
 * `219.004-T` (Unit 4: Authorize Window, Timeout Calibration, `--replace-pre-close` Supersession, and `--recover` Hardening in `internal/shipmentclose/`) — depends on `219.002-T` and `219.003-T` (serializes edits to `internal/shipmentclose/workflow.go` and `shipmentclose_test.go`).
 * `219.005-T` (Unit 5: Policy, Skill, Runbook, Compatibility Matrix, and Manifest Checksum Alignment) — depends on `219.001-T`, `219.002-T`, `219.003-T`, `219.004-T` (`harness-surface:none`).
