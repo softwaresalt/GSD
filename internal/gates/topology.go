@@ -1170,7 +1170,13 @@ func EvaluatePredecessorClosureComplete(workspace, shipmentID string) (bool, str
 				cs, _ := cfm["closure_status"].(string)
 				return block("predecessor %s closure artifact %s is not complete (closure_status=%q, open conditions=%d)", dep, name, cs, ValidateClosureConditions(cfm, false).OpenCount)
 			}
-			for _, c := range ValidateClosureConditions(cfm, false).Conditions {
+			vr := ValidateClosureConditions(cfm, false)
+			if !vr.Passed {
+				// A malformed condition (for example a non-string backlog_item_id) must not
+				// let a tracking task escape the lookup below: block on any violation.
+				return block("predecessor %s closure artifact %s has invalid closure conditions: %s", dep, name, strings.Join(vr.Violations, "; "))
+			}
+			for _, c := range vr.Conditions {
 				if c.BacklogItemID == "" {
 					continue
 				}

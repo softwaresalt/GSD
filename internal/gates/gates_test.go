@@ -1488,17 +1488,49 @@ func TestResolveClosureDirDefaultConfiguredAndInvalid(t *testing.T) {
 		t.Fatalf("missing closure key must default: %q %v", got, err)
 	}
 	for name, cfg := range map[string]string{
-		"traversal":     "docs:\n  root: \"../outside\"\n",
-		"absolute":      "docs:\n  root: \"/etc\"\n",
-		"backslash":     "docs:\n  subdirectories:\n    closure: \"a\\\\b\"\n",
-		"dot component": "docs:\n  subdirectories:\n    closure: \".git\"\n",
-		"non-string":    "docs:\n  root: 7\n",
-		"not yaml":      "docs: [unterminated\n",
+		"traversal":  "docs:\n  root: \"../outside\"\n",
+		"absolute":   "docs:\n  root: \"/etc\"\n",
+		"backslash":  "docs:\n  subdirectories:\n    closure: \"a\\\\b\"\n",
+		"non-string": "docs:\n  root: 7\n",
+		"not yaml":   "docs: [unterminated\n",
 	} {
 		ccWrite(t, filepath.Join(ws, ".gsd", "config.yaml"), cfg)
 		if got, err := ResolveClosureDir(ws); err == nil {
 			t.Errorf("%s: invalid config must fail closed, got %q", name, got)
 		}
+	}
+}
+
+func TestResolveClosureDirAllowsDotPrefixedAndCurrentDirectoryRoots(t *testing.T) {
+	ws := t.TempDir()
+	abs, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cfg, want := range map[string]string{
+		"docs:\n  root: \".\"\n":     "closure",
+		"docs:\n  root: \".docs\"\n": ".docs/closure",
+		"docs:\n  root: \".github/docs\"\n  subdirectories:\n    closure: \"rel\"\n": ".github/docs/rel",
+	} {
+		ccWrite(t, filepath.Join(ws, ".gsd", "config.yaml"), cfg)
+		got, err := ResolveClosureDir(ws)
+		if err != nil || got != filepath.Join(abs, filepath.FromSlash(want)) {
+			t.Errorf("config %q: want %s, got %q %v", cfg, want, got, err)
+		}
+	}
+}
+
+func TestPredecessorClosureEvaluationBlocksOnMalformedBacklogItemID(t *testing.T) {
+	ws := t.TempDir()
+	ccShipment(t, ws, "archive", "1-S", "archived")
+	ccShipment(t, ws, "queue", "2-S", "queued", "1-S")
+	ccTask(t, ws, "queue", "230.001-T", "active")
+	malformed := strings.Replace(ccOpenYAML, "satisfied: false", "satisfied: true", 1)
+	malformed = strings.Replace(malformed, "backlog_item_id: \"230.001-T\"", "backlog_item_id: [230.001-T]", 1)
+	ccWrite(t, filepath.Join(ws, "docs", "closure", "1-S-1-F-post-merge-closure.md"), ccDoc("1-S", "1-F", malformed))
+	passed, token, msg, err := EvaluatePredecessorClosureComplete(ws, "2-S")
+	if err != nil || passed || token != TokenPredecessorClosureIncomplete || !strings.Contains(msg, "backlog_item_id") {
+		t.Fatalf("a malformed backlog_item_id must block, not skip the task lookup: passed=%v token=%q msg=%q err=%v", passed, token, msg, err)
 	}
 }
 

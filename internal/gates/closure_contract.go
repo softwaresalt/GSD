@@ -1271,8 +1271,8 @@ func ResolveClosureDir(workspace string) (string, error) {
 				return "", fmt.Errorf(".gsd/config.yaml %s must be a clean relative slash path", f.name)
 			}
 			for _, comp := range strings.Split(s, "/") {
-				if comp == "" || strings.HasPrefix(comp, ".") {
-					return "", fmt.Errorf(".gsd/config.yaml %s has an empty or dot-prefixed component", f.name)
+				if comp == "" || comp == ".." {
+					return "", fmt.Errorf(".gsd/config.yaml %s has an empty or traversal component", f.name)
 				}
 			}
 			*f.dst = s
