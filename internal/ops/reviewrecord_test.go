@@ -896,6 +896,251 @@ func TestReviewRecording_SymlinkedLockLeafIsRejectedAndTargetUntouched(t *testin
 	check("recover", err)
 }
 
+func TestReviewRecording_HardLinkedLockLeafIsRejectedAndTargetUntouched(t *testing.T) {
+	for name, outside := range map[string]bool{"inside workspace": false, "outside workspace": true} {
+		t.Run(name, func(t *testing.T) {
+			root := newRecorderWorkspace(t, "")
+			targetAbs := filepath.Join(root, "docs", "reviews", "lock-target.txt")
+			if outside {
+				targetAbs = filepath.Join(t.TempDir(), "lock-target.txt")
+			}
+			content := []byte("precious\n")
+			if err := os.WriteFile(targetAbs, content, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			lockAbs := lockAbsFor(root, recManifestRel)
+			if err := os.Link(targetAbs, lockAbs); err != nil {
+				t.Skipf("hard link creation not permitted on this host: %v", err)
+			}
+
+			check := func(label string, err error) {
+				t.Helper()
+				if !errors.Is(err, ErrPathEscape) {
+					t.Errorf("%s: err = %v, want ErrPathEscape", label, err)
+				}
+				if got, rerr := os.ReadFile(targetAbs); rerr != nil || string(got) != string(content) {
+					t.Errorf("%s: hard-link target changed or vanished: %q, %v", label, got, rerr)
+				}
+				// A release that unlinked the leaf would have dropped the link count.
+				leaf, lerr := os.Lstat(lockAbs)
+				target, terr := os.Lstat(targetAbs)
+				if lerr != nil || terr != nil || !os.SameFile(leaf, target) {
+					t.Errorf("%s: planted hard link was removed or replaced: %v, %v", label, lerr, terr)
+				}
+				if _, ok := readIfExists(t, filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))); ok {
+					t.Errorf("%s: wrote an intent marker", label)
+				}
+			}
+			check("record", RecordReviewResult(root, baseResult(1, "PASS")))
+			_, err := RecoverReviewRecording(root, recManifestRel)
+			check("recover", err)
+		})
+	}
+}
+
+func TestManifestLockRel_CaseFoldsBasenameButIntentMarkerPreservesCase(t *testing.T) {
+	const mixed = "docs/reviews/Demo-Plan-Review.md"
+	if got, want := manifestLockRel(mixed), "docs/reviews/.demo-plan-review.md.review.lock"; got != want {
+		t.Errorf("manifestLockRel = %q, want %q", got, want)
+	}
+	if manifestLockRel(mixed) != manifestLockRel(recManifestRel) {
+		t.Error("case variants of one manifest must share a lock name")
+	}
+	if got, want := pendingIntentRel(mixed), "docs/reviews/.Demo-Plan-Review.md.review-pending.json"; got != want {
+		t.Errorf("pendingIntentRel = %q, want %q", got, want)
+	}
+	if got, want := manifestLockRel("docs/Reviews/Demo.md"), "docs/Reviews/.demo.md.review.lock"; got != want {
+		t.Errorf("manifestLockRel must keep the directory case: %q, want %q", got, want)
+	}
+}
+
+const recUpperManifestRel = "docs/reviews/Demo-Plan-Review.md"
+
+func filesystemIsCaseInsensitive(t *testing.T, dir string) bool {
+	t.Helper()
+	probe := filepath.Join(dir, "CaseProbe.tmp")
+	if err := os.WriteFile(probe, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(probe)
+	_, err := os.Lstat(filepath.Join(dir, "caseprobe.tmp"))
+	return err == nil
+}
+
+func TestManifestPathsAlias(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !manifestPathsAlias(realRoot, recManifestRel, recManifestRel) {
+		t.Error("identical paths must alias")
+	}
+	if manifestPathsAlias(realRoot, "docs/reviews/a.md", "docs/reviews/b.md") {
+		t.Error("differently named paths must not alias")
+	}
+	if manifestPathsAlias(realRoot, recUpperManifestRel, recManifestRel) {
+		t.Error("case variants must not alias when neither exists")
+	}
+	writeRel(t, root, recUpperManifestRel, []byte("x"))
+	insensitive := filesystemIsCaseInsensitive(t, filepath.Join(root, "docs", "reviews"))
+	if got := manifestPathsAlias(realRoot, recUpperManifestRel, recManifestRel); got != insensitive {
+		t.Errorf("one existing case variant: alias = %v, want %v (case-insensitive fs = %v)", got, insensitive, insensitive)
+	}
+	if !insensitive {
+		writeRel(t, root, recManifestRel, []byte("y"))
+		if manifestPathsAlias(realRoot, recUpperManifestRel, recManifestRel) {
+			t.Error("distinct files on a case-sensitive filesystem must not alias")
+		}
+	}
+}
+
+func TestFindPendingIntentForManifest(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact := filepath.Join(realRoot, filepath.FromSlash(pendingIntentRel(recManifestRel)))
+	got, err := findPendingIntentForManifest(realRoot, recManifestRel)
+	if err != nil || got != exact {
+		t.Fatalf("no marker: got %q, %v; want the exact marker path %q", got, err, exact)
+	}
+
+	writeRel(t, root, pendingIntentRel(recUpperManifestRel), []byte("{}"))
+	writeRel(t, root, recUpperManifestRel, []byte("x"))
+	got, err = findPendingIntentForManifest(realRoot, recManifestRel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filesystemIsCaseInsensitive(t, filepath.Join(root, "docs", "reviews")) {
+		a, aerr := os.Stat(got)
+		b, berr := os.Stat(filepath.Join(root, filepath.FromSlash(pendingIntentRel(recUpperManifestRel))))
+		if aerr != nil || berr != nil || !os.SameFile(a, b) {
+			t.Errorf("aliased variant marker not found: %q, %v, %v", got, aerr, berr)
+		}
+	} else if got != exact {
+		t.Errorf("distinct manifests must keep distinct markers: got %q, want %q", got, exact)
+	}
+}
+
+func TestFindPendingIntentForManifest_MatchesVariantMarkerWhenSameFileProvesAlias(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filesystemIsCaseInsensitive(t, filepath.Join(root, "docs", "reviews")) {
+		t.Skip("case-insensitive filesystem: the exact-name lookup already finds the variant")
+	}
+	writeRel(t, root, recUpperManifestRel, []byte("x"))
+	if err := os.Symlink(filepath.Base(recUpperManifestRel), filepath.Join(root, filepath.FromSlash(recManifestRel))); err != nil {
+		t.Skipf("symlink creation not permitted on this host: %v", err)
+	}
+	writeRel(t, root, pendingIntentRel(recUpperManifestRel), []byte("{}"))
+	got, err := findPendingIntentForManifest(realRoot, recManifestRel)
+	want := filepath.Join(realRoot, filepath.FromSlash(pendingIntentRel(recUpperManifestRel)))
+	if err != nil || got != want {
+		t.Errorf("got %q, %v; want the SameFile-proven variant marker %q", got, err, want)
+	}
+}
+
+func TestRecoverReviewRecording_CaseVariantManifestsOnCaseSensitiveFS(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	if filesystemIsCaseInsensitive(t, filepath.Join(root, "docs", "reviews")) {
+		t.Skip("case-insensitive filesystem cannot hold two case-variant manifests; see the aliased-recovery test")
+	}
+	r := baseResult(1, "PASS")
+	r.ManifestPath = recUpperManifestRel
+	err := recordReviewResult(root, r, atStep(recordStepPlan, func() error { return errSimulatedCrash }))
+	if !errors.Is(err, errSimulatedCrash) {
+		t.Fatalf("err = %v", err)
+	}
+	upperIntent := filepath.Join(root, filepath.FromSlash(pendingIntentRel(recUpperManifestRel)))
+	if _, ok := readIfExists(t, upperIntent); !ok {
+		t.Fatal("crashed recorder left no intent marker")
+	}
+	before := snapshotTree(t, root)
+
+	outcome, rerr := RecoverReviewRecording(root, recManifestRel)
+	if rerr != nil || outcome != RecoveryNothingPending {
+		t.Fatalf("recover lower-case manifest = %s, %v; want %s", outcome, rerr, RecoveryNothingPending)
+	}
+	assertSnapshotEqual(t, snapshotTree(t, root), before)
+
+	if outcome, rerr = RecoverReviewRecording(root, recUpperManifestRel); rerr != nil || outcome != RecoveryRolledForward {
+		t.Fatalf("recover original manifest = %s, %v; want %s", outcome, rerr, RecoveryRolledForward)
+	}
+}
+
+func TestRecoverReviewRecording_CaseVariantSpellingSharesIntentOnCaseInsensitiveFS(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	if !filesystemIsCaseInsensitive(t, filepath.Join(root, "docs", "reviews")) {
+		t.Skip("case-sensitive filesystem: case variants are distinct manifests")
+	}
+	r := baseResult(1, "PASS")
+	r.ManifestPath = recUpperManifestRel
+	err := recordReviewResult(root, r, atStep(recordStepPlan, func() error { return errSimulatedCrash }))
+	if !errors.Is(err, errSimulatedCrash) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ErrRecordingPending) {
+		t.Errorf("case-variant recorder err = %v, want ErrRecordingPending", err)
+	}
+	outcome, rerr := RecoverReviewRecording(root, recManifestRel)
+	if rerr != nil || outcome != RecoveryRolledForward {
+		t.Fatalf("recover via case variant = %s, %v; want %s", outcome, rerr, RecoveryRolledForward)
+	}
+	if intentExistsAt(root, recUpperManifestRel) {
+		t.Error("intent marker left behind")
+	}
+	plan, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(recPlanRel)))
+	if !strings.Contains(string(plan), recArtifact1) {
+		t.Error("roll-forward did not complete the plan reference")
+	}
+}
+
+func intentExistsAt(root, manifestRel string) bool {
+	_, err := os.Lstat(filepath.Join(root, filepath.FromSlash(pendingIntentRel(manifestRel))))
+	return err == nil
+}
+
+func TestStampLockOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "owner.lock")
+	if err := os.WriteFile(path, []byte(strings.Repeat("stale owner metadata ", 20)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := 0
+	if err := stampLockOwner(f, func() { released++ }); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if released != 0 {
+		t.Errorf("release called %d times on success", released)
+	}
+	got, _ := os.ReadFile(path)
+	if !strings.HasPrefix(string(got), `{"pid":`) || strings.Contains(string(got), "stale") || !strings.Contains(string(got), `"token"`) {
+		t.Errorf("owner metadata not stamped over the old content: %q", got)
+	}
+
+	closed, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = closed.Close()
+	released = 0
+	if err := stampLockOwner(closed, func() { released++ }); err == nil {
+		t.Error("stamping a closed file must fail")
+	}
+	if released != 1 {
+		t.Errorf("release called %d times on failure, want 1", released)
+	}
+}
+
 func TestReviewRecording_ManifestAtWorkspaceRootIsRejectedBeforeLock(t *testing.T) {
 	for _, mp := range []string{".", "./", "docs/.."} {
 		t.Run(mp, func(t *testing.T) {

@@ -244,8 +244,11 @@ func pendingIntentRel(manifestRel string) string {
 	return path.Join(path.Dir(manifestRel), "."+path.Base(manifestRel)+".review-pending.json")
 }
 
+// manifestLockRel lower-cases the manifest basename so case variants of one
+// manifest contend on a single lock even before the manifest exists on a
+// case-insensitive filesystem. pendingIntentRel stays case-preserving.
 func manifestLockRel(manifestRel string) string {
-	return path.Join(path.Dir(manifestRel), "."+path.Base(manifestRel)+".review.lock")
+	return path.Join(path.Dir(manifestRel), "."+strings.ToLower(path.Base(manifestRel))+".review.lock")
 }
 
 // acquireManifestLock takes the per-manifest exclusive OS file lock that
@@ -283,15 +286,87 @@ func acquireManifestLock(root, manifestPath string) (release func(), err error) 
 		return nil, err
 	}
 	lockAbs := filepath.Join(parentDirAbs, path.Base(manifestLockRel(filepath.Base(manifestAbs))))
-	if err := rejectUnsafeLockLeaf(lockAbs); err != nil {
-		return nil, err
-	}
 	rel, err := acquireOSLockFile(lockAbs)
 	if err != nil {
 		return nil, err
 	}
 	var once sync.Once
 	return func() { once.Do(rel) }, nil
+}
+
+// manifestPathsAlias reports whether two workspace-relative manifest spellings
+// are the same filesystem entry. Only case variants of one path can alias, and
+// only os.SameFile may say so: on a case-sensitive filesystem the two spellings
+// are distinct manifests with distinct markers. When a manifest does not exist
+// yet, the markers beside it are compared instead.
+func manifestPathsAlias(realRoot, relA, relB string) bool {
+	if relA == relB {
+		return true
+	}
+	if !strings.EqualFold(relA, relB) {
+		return false
+	}
+	if sameFileAt(filepath.Join(realRoot, filepath.FromSlash(relA)), filepath.Join(realRoot, filepath.FromSlash(relB))) {
+		return true
+	}
+	return sameFileAt(filepath.Join(realRoot, filepath.FromSlash(pendingIntentRel(relA))), filepath.Join(realRoot, filepath.FromSlash(pendingIntentRel(relB))))
+}
+
+func sameFileAt(a, b string) bool {
+	stA, errA := os.Stat(a)
+	stB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(stA, stB)
+}
+
+// findPendingIntentForManifest returns the absolute path of the intent marker
+// that belongs to mRel: the exact marker when it exists, otherwise a
+// case-variant marker in the same directory whose manifest os.SameFile proves is
+// the same entry as mRel. With no such marker it returns the exact path, which
+// does not exist.
+func findPendingIntentForManifest(realRoot, mRel string) (string, error) {
+	exactAbs := filepath.Join(realRoot, filepath.FromSlash(pendingIntentRel(mRel)))
+	if _, err := os.Lstat(exactAbs); err == nil {
+		return exactAbs, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("record review: stat intent marker: %w", err)
+	}
+	dirRel := path.Dir(mRel)
+	entries, err := os.ReadDir(filepath.Join(realRoot, filepath.FromSlash(dirRel)))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return exactAbs, nil
+		}
+		return "", fmt.Errorf("record review: scan intent markers: %w", err)
+	}
+	const prefix, suffix = ".", ".review-pending.json"
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || len(name) <= len(prefix)+len(suffix) || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
+			continue
+		}
+		base := name[len(prefix) : len(name)-len(suffix)]
+		if base == path.Base(mRel) || !strings.EqualFold(base, path.Base(mRel)) {
+			continue
+		}
+		if manifestPathsAlias(realRoot, path.Join(dirRel, base), mRel) {
+			return filepath.Join(realRoot, filepath.FromSlash(dirRel), name), nil
+		}
+	}
+	return exactAbs, nil
+}
+
+// stampLockOwner replaces the lock file content with fresh diagnostic owner
+// metadata, calling release when that fails so the lock is not leaked.
+func stampLockOwner(f *os.File, release func()) error {
+	if err := f.Truncate(0); err != nil {
+		release()
+		return fmt.Errorf("record review: truncate lock file: %w", err)
+	}
+	if _, err := f.WriteAt(lockOwnerMetadata(), 0); err != nil {
+		release()
+		return fmt.Errorf("record review: write lock metadata: %w", err)
+	}
+	return nil
 }
 
 // rejectUnsafeLockLeaf refuses a symlink, reparse point or any non-regular file
@@ -381,7 +456,11 @@ func prepareRecording(root string, r ReviewResult) (*preparedRecording, error) {
 	if p.intentAbs, _, err = containedRel(realRoot, root, intentRel); err != nil {
 		return nil, err
 	}
-	if _, err := os.Lstat(p.intentAbs); err == nil {
+	pendingAbs, err := findPendingIntentForManifest(realRoot, manifestRel)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(pendingAbs); err == nil {
 		return nil, ErrRecordingPending
 	}
 
@@ -667,6 +746,21 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 	if err != nil {
 		return "", err
 	}
+	variantAbs, err := findPendingIntentForManifest(realRoot, mRel)
+	if err != nil {
+		return "", err
+	}
+	if variantAbs != intentAbs {
+		// A case-variant marker proven to alias this manifest is read and
+		// removed under the same containment rules as the exact one.
+		variantRel, rerr := filepath.Rel(realRoot, variantAbs)
+		if rerr != nil {
+			return "", fmt.Errorf("%w: %v", ErrPathEscape, rerr)
+		}
+		if intentAbs, _, err = containedRel(realRoot, root, filepath.ToSlash(variantRel)); err != nil {
+			return "", err
+		}
+	}
 	raw, err := os.ReadFile(intentAbs)
 	if os.IsNotExist(err) {
 		return RecoveryNothingPending, nil
@@ -675,7 +769,7 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 		return "", fmt.Errorf("recover: read intent: %w", err)
 	}
 	var in reviewIntent
-	if json.Unmarshal(raw, &in) != nil || in.Version != 1 || in.Manifest != mRel {
+	if json.Unmarshal(raw, &in) != nil || in.Version != 1 || (in.Manifest != mRel && !manifestPathsAlias(realRoot, in.Manifest, mRel)) {
 		// The marker is created before anything else is written, so a torn or
 		// foreign one names no work to undo.
 		return RecoveryRolledBack, removeIntent(intentAbs)

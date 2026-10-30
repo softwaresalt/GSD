@@ -37,6 +37,10 @@ func acquireOSLockFile(lockAbs string) (func(), error) {
 			_ = f.Close()
 			return nil, fmt.Errorf("%w: review lock file is not a regular file", ErrPathEscape)
 		}
+		if multiplyLinked(fdStat) {
+			_ = f.Close()
+			return nil, errLockLeafMultiplyLinked
+		}
 		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			_ = f.Close()
 			if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
@@ -59,23 +63,31 @@ func acquireOSLockFile(lockAbs string) (func(), error) {
 			}
 			return nil, fmt.Errorf("%w: review lock file is not a regular file", ErrPathEscape)
 		}
+		if multiplyLinked(fdStat) || multiplyLinked(pathStat) {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = f.Close()
+			return nil, errLockLeafMultiplyLinked
+		}
 
 		release := func() {
-			if cur, lerr := os.Lstat(lockAbs); lerr == nil && os.SameFile(fdStat, cur) {
+			// Never unlink a leaf that gained another link while it was held.
+			if cur, lerr := os.Lstat(lockAbs); lerr == nil && os.SameFile(fdStat, cur) && !multiplyLinked(cur) {
 				_ = os.Remove(lockAbs)
 			}
 			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 			_ = f.Close()
 		}
-		if err := f.Truncate(0); err != nil {
-			release()
-			return nil, fmt.Errorf("record review: truncate lock file: %w", err)
-		}
-		if _, err := f.WriteAt(lockOwnerMetadata(), 0); err != nil {
-			release()
-			return nil, fmt.Errorf("record review: write lock metadata: %w", err)
+		if err := stampLockOwner(f, release); err != nil {
+			return nil, err
 		}
 		return release, nil
 	}
 	return nil, fmt.Errorf("record review: lock file kept changing identity: %w", ErrRecordingActive)
+}
+
+var errLockLeafMultiplyLinked = fmt.Errorf("%w: review lock file is multiply linked (nlink > 1)", ErrPathEscape)
+
+func multiplyLinked(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Nlink > 1
 }
