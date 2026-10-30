@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 )
@@ -373,6 +374,43 @@ func TombstonePairLock(workspaceRoot, shipmentID, featureID string) (string, err
 		return "", err
 	}
 	return tombPath, nil
+}
+
+// WriteCappedStream atomically writes data to path, keeping at most StreamCapBytes of it and appending
+// TruncationMarker when the data was cut. It reports whether truncation occurred.
+func WriteCappedStream(path string, data string) (bool, error) {
+	if len(data) <= StreamCapBytes {
+		return false, AtomicWriteBytes(path, []byte(data))
+	}
+	cut := StreamCapBytes
+	for cut > 0 && !utf8.RuneStart(data[cut]) {
+		cut--
+	}
+	return true, AtomicWriteBytes(path, []byte(data[:cut]+TruncationMarker))
+}
+
+// streamTruncated reports whether a persisted stream file exceeds the cap or ends with the truncation marker.
+func streamTruncated(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	if info.Size() > StreamCapBytes {
+		return true
+	}
+	if info.Size() < int64(len(TruncationMarker)) {
+		return false
+	}
+	tail := make([]byte, len(TruncationMarker))
+	if _, err := f.ReadAt(tail, info.Size()-int64(len(TruncationMarker))); err != nil {
+		return false
+	}
+	return string(tail) == TruncationMarker
 }
 
 // AtomicWriteBytes atomically writes data to targetPath via a temp file in the same directory.
