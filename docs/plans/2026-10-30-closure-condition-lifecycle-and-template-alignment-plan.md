@@ -5,9 +5,9 @@ doc_type: plan
 date: 2026-10-30
 plan_id: "closure-condition-lifecycle-and-template-alignment"
 artifact_version: 1
-revision: 3
-plan_revision: 3
-plan_review_cycles: 3
+revision: 4
+plan_revision: 4
+plan_review_cycles: 4
 status: "reviewed"
 requires_plan_hardening: "yes"
 plan_hardening_status: "hardened"
@@ -20,7 +20,9 @@ source_history:
   - "updated to revision 2 to remediate PR #54 Copilot review thread PRRT_kwDOVWDC_s6x1OIm (add narrowly scoped P2 open-closure-condition tracking carve-out to the Role Boundary Backlog row in templates/agents/_ship.agent.md.tmpl and .github/agents/_ship.agent.md and to P-010 in workflow-policies.md(.tmpl))"
   - "review attempt 2: PASS (plan revision 2) -> docs/reviews/review-history/2026-10-30-closure-condition-lifecycle-and-template-alignment-plan-review-attempt-02.md"
   - "updated to revision 3 to remediate PR #54 round-2 Copilot review threads PRRT_kwDOVWDC_s6x1c0V (require Stage Step 5.5 to wire blocks edges onto each unresolved open-condition backlog_item_id in addition to the predecessor shipment and add a post-ship successor assembly regression test in 220.001-T) and PRRT_kwDOVWDC_s6x1c0c (refresh .gsd/harness-manifest.yaml checksums in each task that modifies a mirror so TestManifestReportsNoDriftForActivatedSurfaces passes per-task)"
-  - "review attempt 3: PASS (plan revision 3) -\u003e docs/reviews/review-history/2026-10-30-closure-condition-lifecycle-and-template-alignment-plan-review-attempt-03.md"
+  - "review attempt 3: PASS (plan revision 3) -> docs/reviews/review-history/2026-10-30-closure-condition-lifecycle-and-template-alignment-plan-review-attempt-03.md"
+  - "updated to revision 4 to remediate PR #54 round-3 Copilot review threads PRRT_kwDOVWDC_s6x1mim (wire EvaluatePredecessorClosureComplete into runGatePipelineTopology pre_claim in internal/cli/cli.go with CLI regression tests in internal/cli/cli_test.go under Unit 1 / 220.001-T) and PRRT_kwDOVWDC_s6x1mi4 (move docs/closure/170-S-162-F-post-merge-closure.md RA-2 governance field normalization into Unit 1 / 220.001-T so LintClosureConditionsInDir live-corpus assertion passes in 220.001-T)"
+  - "review attempt 4: PASS (plan revision 4) -\u003e docs/reviews/review-history/2026-10-30-closure-condition-lifecycle-and-template-alignment-plan-review-attempt-04.md"
 review_manifest: docs/reviews/2026-10-30-closure-condition-lifecycle-and-template-alignment-plan-review.md
 ---
 
@@ -56,27 +58,30 @@ Fifteen stash entries (`FD5BE5EA`, `E9595107`, `3E1939FD`, `9DC3BFCF`, `F2D11D61
 
 | Requirement ID | Source Stash / Thread | Description | Target Unit |
 |---|---|---|---|
-| **R1** | `9DC3BFCF` (P6), `FD5BE5EA` (P2), `E9595107` (P4), `3E1939FD` (P5), `PRRT_kwDOVWDC_s6x1c0V` | Implement `ClosureConditionEntry`, `ClosureConditionValidationResult`, `ValidateClosureConditions`, `LintClosureConditionsInDir`, and `ScanOpenClosureConditions` in `internal/gates/topology.go` and `internal/gates/closure_contract.go` (preserving backward compatibility for historical `satisfied: true` closure records in `docs/closure/*.md` and adding a regression test for a successor shipment assembled after its predecessor shipped with an open `satisfied: false` condition and unresolved `backlog_item_id`) | Unit 1 (`220.001-T`) |
-| **R2** | `FD5BE5EA` (P2), `9DC3BFCF` (P6), `072B7DF6` (Item 6), `3B43CE5A`, `PRRT_kwDOVWDC_s6x1c0c` | Update `templates/skills/operational-closure/SKILL.md.tmpl`, `.github/skills/operational-closure/SKILL.md`, `docs/closure/170-S-162-F-post-merge-closure.md`, and `.gsd/harness-manifest.yaml` (refreshing `.github/skills/operational-closure/SKILL.md` checksum) for P2/P6 closure-condition schema (`condition`, `satisfied`, `evidence`, `owner`, `due_utc`, `attestation_evidence`, `escalation_path`, `backlog_item_id`), `merge_commit_sha` equality check, and carrying `linked_deliberation_disposition` + durable advisories into the closure checklist/summary | Unit 2 (`220.002-T`) |
+| **R1** | `9DC3BFCF` (P6), `FD5BE5EA` (P2), `E9595107` (P4), `3E1939FD` (P5), `PRRT_kwDOVWDC_s6x1c0V`, `PRRT_kwDOVWDC_s6x1mim`, `PRRT_kwDOVWDC_s6x1mi4` | Implement `ClosureConditionEntry`, `ClosureConditionValidationResult`, `ValidateClosureConditions`, `LintClosureConditionsInDir`, `ScanOpenClosureConditions`, and `EvaluatePredecessorClosureComplete` (`TokenPredecessorClosureIncomplete = "PREDECESSOR_CLOSURE_INCOMPLETE"`) in `internal/gates/topology.go` and `internal/gates/closure_contract.go`, wire `EvaluatePredecessorClosureComplete` into `runGatePipelineTopology` (`internal/cli/cli.go:853–885` `pre_claim`) with CLI regression tests in `internal/cli/cli_test.go`, and normalize `docs/closure/170-S-162-F-post-merge-closure.md` (`id: "RA-2"`) in the same unit so the live-corpus `LintClosureConditionsInDir("docs/closure")` assertion passes in `220.001-T` | Unit 1 (`220.001-T`) |
+| **R2** | `FD5BE5EA` (P2), `9DC3BFCF` (P6), `072B7DF6` (Item 6), `3B43CE5A`, `PRRT_kwDOVWDC_s6x1c0c`, `PRRT_kwDOVWDC_s6x1mi4` | Update `templates/skills/operational-closure/SKILL.md.tmpl`, `.github/skills/operational-closure/SKILL.md`, and `.gsd/harness-manifest.yaml` (refreshing `.github/skills/operational-closure/SKILL.md` checksum) for P2/P6 closure-condition schema (`condition`, `satisfied`, `evidence`, `owner`, `due_utc`, `attestation_evidence`, `escalation_path`, `backlog_item_id`), `merge_commit_sha` equality check, and carrying `linked_deliberation_disposition` + durable advisories into the closure checklist/summary | Unit 2 (`220.002-T`) |
 | **R3** | `072B7DF6` (Items 1, 5), `5C870EB2` (Item 3), `184EA051`, `AF0CC40E`, `46A985E5`, `9D8C4949`, `E5951CCC`, `PRRT_kwDOVWDC_s6x1OIm`, `PRRT_kwDOVWDC_s6x1c0c` | Update `templates/skills/shipment-reconcile/SKILL.md.tmpl`, `.github/skills/shipment-reconcile/SKILL.md`, `templates/policies/workflow-policies.md.tmpl`, `.github/policies/workflow-policies.md`, and `.gsd/harness-manifest.yaml` (refreshing `.github/skills/shipment-reconcile/SKILL.md` and `.github/policies/workflow-policies.md` checksums) for `file-lock` `LOCK_TOKEN` capture/release (`184EA051`), Post-Mode `HALT` ordering (`restore -> re-run mode post -> commit only on PROCEED`), INV-6/INV-11/P-009/D6/`selected_close_path` alignment, P-010 `Ship MUST NOT`/`Ship MAY` P2 open-closure-condition tracking carve-out (`PRRT_kwDOVWDC_s6x1OIm`), and `9D8C4949` / `AF0CC40E` / `46A985E5` / `E5951CCC` | Unit 3 (`220.003-T`) |
 | **R4** | `FD5BE5EA` (P2), `PRRT_kwDOVWDC_s6x1OIm`, `PRRT_kwDOVWDC_s6x1c0c`, `072B7DF6` (Items 2, 4), `5C870EB2` (Items 1, 2), `FD85BC61`, `72676271` | Update `templates/agents/_ship.agent.md.tmpl`, re-align `.github/agents/_ship.agent.md`, and refresh `.gsd/harness-manifest.yaml` (`.github/agents/_ship.agent.md` checksum) for P2 open-condition backlog item creation + successor `blocks` edges AND the narrowly scoped P2 open-closure-condition tracking carve-out in the `## Role Boundary (NON-NEGOTIABLE)` `Backlog` row (`Allowed` + `Forbidden` columns), P-014 vs per-closure destructive `cascade-close` approval separation, P-018 PASS in dark mode (Steps 7b & 14), Closure Tasks `mode: post` + P-007 guard (`72676271`), restored Step 5 `Stash follow-up items` & `Source artifact cleanup` (zero `agent-intercom`), `7c.` sub-numbering, and resolved `softwaresalt/GSD` & `main` (`FD85BC61`) | Unit 4 (`220.004-T`) |
 | **R5** | `E9595107` (P4), `3E1939FD` (P5), `PRRT_kwDOVWDC_s6x1c0V`, `PRRT_kwDOVWDC_s6x1c0c`, `072B7DF6` (Item 2.3), `5C870EB2` (Item 2), `F2D11D61` | Update `templates/agents/_orchestrator.agent.md.tmpl`, `.github/agents/_orchestrator.agent.md`, `templates/agents/_stage.agent.md.tmpl`, and `.github/agents/_stage.agent.md` for Orchestrator Step 0 open-condition surfacing + dark-mode destructive `cascade-close` approval carve-out and Stage Step 5/5.5 predecessor open-condition check (wiring `blocks` edges onto each unresolved open-condition `backlog_item_id` in addition to the predecessor shipment), and refresh `.github/agents/_orchestrator.agent.md` and `.github/agents/_stage.agent.md` checksums in `.gsd/harness-manifest.yaml` | Unit 5 (`220.005-T`) |
 
 ## Implementation Units
 
-### Unit 1 (`220.001-T`): Closure-Condition Schema Validator, Corpus Linter, and Open-Condition Scanner in `internal/gates/`
+### Unit 1 (`220.001-T`): Closure-Condition Schema Validator, Corpus Linter, Open-Condition Scanner, `pre_claim` Integration, and `170-S` Closure Frontmatter Normalization
 
 * **Source Stash IDs**: `9DC3BFCF` (P6), `FD5BE5EA` (P2), `E9595107` (P4), `3E1939FD` (P5)
-* **Size / Complexity**: `M` / `medium` (~1.5 hours)
+* **Size / Complexity**: `M` / `medium` (~1.75 hours)
 * **Harness Surface**: `harness-surface:harness-architect`
 * **Dependencies**: None
 * **Files Affected**:
   * `internal/gates/topology.go`
   * `internal/gates/closure_contract.go`
   * `internal/gates/gates_test.go`
+  * `internal/cli/cli.go`
+  * `internal/cli/cli_test.go`
+  * `docs/closure/170-S-162-F-post-merge-closure.md`
 * **Changes Required**:
   1. **`internal/gates/topology.go` & `internal/gates/closure_contract.go`**:
-     - Define `strictUTCTimestampZRe = regexp.MustCompile("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$")` (enforcing P7 UTC `Z` timestamps on `due_utc`).
+     - Define `TokenPredecessorClosureIncomplete = "PREDECESSOR_CLOSURE_INCOMPLETE"` and `strictUTCTimestampZRe = regexp.MustCompile("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$")` (enforcing P7 UTC `Z` timestamps on `due_utc`).
      - Define structured types in `internal/gates/topology.go`:
        - `ClosureConditionEntry`: `Condition string`, `Satisfied bool`, `Evidence string`, `Owner string`, `DueUTC string`, `AttestationEvidence string`, `EscalationPath string`, `BacklogItemID string`.
        - `ClosureConditionValidationResult`: `Passed bool`, `OpenCount int`, `SatisfiedCount int`, `Conditions []ClosureConditionEntry`, `Violations []string`.
@@ -101,29 +106,36 @@ Fifteen stash entries (`FD5BE5EA`, `E9595107`, `3E1939FD`, `9DC3BFCF`, `F2D11D61
        - In the `closureStatus == "READY_WITH_CONDITIONS"` branch, verify that every condition entry is a mapping with a non-empty `condition` (or legacy `description`), strict boolean `satisfied: true`, non-empty `evidence`, and (if `due_utc` is present) valid UTC `Z` format.
      - Implement `LintClosureConditionsInDir(closureDir string) ([]string, error)` and `ScanOpenClosureConditions(closureDir string) ([]OpenClosureConditionSummary, error)` in `internal/gates/topology.go`:
        - Deterministically scan all `.md` files in `closureDir` (sorted by filename), parse YAML frontmatter, validate `READY_WITH_CONDITIONS` entries via `ValidateClosureConditions(fm, false)`, and collect all open (`satisfied: false`) conditions into `[]OpenClosureConditionSummary`.
-  2. **`internal/gates/gates_test.go`**:
-     - Add unit tests covering:
+     - Implement `EvaluatePredecessorClosureComplete(workspace, shipmentID string) (passed bool, token, message string, err error)` in `internal/gates/topology.go` (`PRRT_kwDOVWDC_s6x1mim`, `PRRT_kwDOVWDC_s6x1c0V`):
+       - Load the target shipment's `dependencies` from `.backlogit/queue/<shipmentID>.md` (or `.backlog/queue/<shipmentID>.md`), and inspect `docs/closure/*.md` (or configured `DOCS_CLOSURE`) for any predecessor shipment referenced in `dependencies` (as well as any unresolved non-terminal `backlog_item_id` dependency in `queue/`).
+       - If any predecessor shipment's closure artifact fails `ClosureArtifactComplete(fm)` (for example `closure_status: READY_WITH_CONDITIONS` with any `satisfied: false` condition) OR any open condition's `backlog_item_id` dependency is still queued/active in `queue/`, return `false, TokenPredecessorClosureIncomplete, fmt.Sprintf("shipment %s blocked by incomplete predecessor closure: ...", shipmentID), nil`.
+  2. **`internal/cli/cli.go` (`runGatePipelineTopology`, L853–885, `PRRT_kwDOVWDC_s6x1mim`)**:
+     - When `phase == "pre_claim"` and `shipment != ""`, invoke `gates.EvaluatePredecessorClosureComplete(workspace, shipment)`.
+     - When `!passed` (or `err != nil`), append `blockingCheck{"backlog_state", TokenPredecessorClosureIncomplete, msg}` to `blocking` and append `map[string]any{"name": "backlog_state", "status": "blocked", "token": TokenPredecessorClosureIncomplete, "message": msg}` to `checks` so `gsd gate pipeline-topology --phase pre_claim --shipment <id> --json` exits 1 with `status: "blocked"` and `token: "PREDECESSOR_CLOSURE_INCOMPLETE"`.
+  3. **`docs/closure/170-S-162-F-post-merge-closure.md` (`PRRT_kwDOVWDC_s6x1mi4`)**:
+     - Normalize `conditions[0]` (`id: "RA-2"`) in this same unit by adding `condition` (alongside existing `description` for continuity), `owner: "operator"`, `due_utc: "2026-10-28T00:00:00Z"`, `attestation_evidence: "Operator confirmation comment on 170-S or Stage follow-up deliberation"`, and `escalation_path: "Orchestrator Step 0 open closure-condition surfacing to operator"`, so `LintClosureConditionsInDir("docs/closure")` passes with zero violations when `220.001-T` runs its live-corpus test.
+  4. **`internal/gates/gates_test.go` & `internal/cli/cli_test.go`**:
+     - Add unit and CLI regression tests covering:
        - `ValidateClosureConditions` on `satisfied: true` historical entries (passes without `owner`/`due_utc`/`attestation_evidence`/`escalation_path`);
-       - `ValidateClosureConditions` on `satisfied: false` open entries (passes when `condition`, `satisfied: false`, `evidence`, `owner`, `due_utc` ending in `Z`, `attestation_evidence`, `escalation_path` are all present; fails closed when any of `condition`, `evidence`, `owner`, `due_utc`, `attestation_evidence`, `escalation_path` is missing or when `due_utc` uses a non-UTC offset like `-07:00`);
-       - `LintClosureConditionsInDir` against the repository's live `docs/closure` directory and synthetic fixtures;
+       - `ValidateClosureConditions` on `satisfied: false` open entries (passes when `condition`, `satisfied: false`, `evidence`, `owner`, `due_utc` ending in `Z`, `attestation_evidence`, `escalation_path` are all present; fails closed when any required field is missing or when `due_utc` uses a non-UTC offset like `-07:00`);
+       - `LintClosureConditionsInDir` against the repository's live `docs/closure` directory (passing with 0 violations now that `170-S` is normalized in this unit) and synthetic fixtures;
        - `ScanOpenClosureConditions` returning structured open-condition summaries;
-       - **Post-ship successor assembly regression test (`PRRT_kwDOVWDC_s6x1c0V`)**: a successor shipment assembled *after* its predecessor has already shipped (`archived_status: shipped` in `archive/`) with an open (`satisfied: false`) closure condition and a non-terminal `backlog_item_id` task in `queue/` is blocked both in DAG readiness (via the `blocks` dependency onto the unresolved `backlog_item_id`) and in `pipeline-topology` `pre_claim` (`PREDECESSOR_CLOSURE_INCOMPLETE`).
+       - **Post-ship successor assembly & `pipeline-topology pre_claim` CLI regression test (`PRRT_kwDOVWDC_s6x1c0V`, `PRRT_kwDOVWDC_s6x1mim`)**: a successor shipment assembled *after* its predecessor has already shipped (`archived_status: shipped` in `archive/`) with an open (`satisfied: false`) closure condition and a non-terminal `backlog_item_id` task in `queue/` is blocked both in DAG readiness (via the `blocks` dependency onto the unresolved `backlog_item_id`) and in `gsd gate pipeline-topology --phase pre_claim --shipment <id> --json` (`status: "blocked"`, `token: "PREDECESSOR_CLOSURE_INCOMPLETE"`, `exit_code: 1`).
 * **Acceptance Criteria**:
-  * `ValidateClosureConditions`, `LintClosureConditionsInDir`, and `ScanOpenClosureConditions` (plus the post-ship successor assembly regression test) pass all positive and negative unit tests in `internal/gates/gates_test.go`.
-  * Historical `satisfied: true` closure artifacts in `docs/closure/*.md` pass `ValidateClosureConditions(fm, false)` with zero violations.
+  * `ValidateClosureConditions`, `LintClosureConditionsInDir`, `ScanOpenClosureConditions`, and `EvaluatePredecessorClosureComplete` (plus the `runGatePipelineTopology` `pre_claim` CLI regression test) pass all positive and negative tests in `internal/gates/gates_test.go` and `internal/cli/cli_test.go`.
+  * The live `docs/closure/*.md` corpus (including normalized `170-S-162-F-post-merge-closure.md` and all historical `satisfied: true` closure records) passes `LintClosureConditionsInDir("docs/closure")` with zero violations.
 * **Verification**:
-  * `go test -v ./internal/gates/... -run "TestValidateClosureConditions|TestLintClosureConditions|TestScanOpenClosureConditions"`
+  * `go test -v ./internal/gates/... ./internal/cli/... -run "TestValidateClosureConditions|TestLintClosureConditions|TestScanOpenClosureConditions|TestPredecessorClosure|TestPipelineTopology"`
 
-### Unit 2 (`220.002-T`): Operational-Closure Skill, Mirror, and `170-S` Closure Frontmatter Alignment
+### Unit 2 (`220.002-T`): Operational-Closure Skill, Mirror, and Manifest Checksum Alignment
 
 * **Source Stash IDs**: `FD5BE5EA` (P2), `9DC3BFCF` (P6), `072B7DF6` (Item 6 / `0606E72F`), `3B43CE5A`
 * **Size / Complexity**: `M` / `medium` (~1.0 hour)
-* **Harness Surface**: `harness-surface:none` (templates, installed mirror, `docs/closure/` markdown, and `.gsd/harness-manifest.yaml` only)
+* **Harness Surface**: `harness-surface:none` (templates, installed mirror, and `.gsd/harness-manifest.yaml` only)
 * **Dependencies**: `220.001-T`
 * **Files Affected**:
   * `templates/skills/operational-closure/SKILL.md.tmpl`
   * `.github/skills/operational-closure/SKILL.md`
-  * `docs/closure/170-S-162-F-post-merge-closure.md`
   * `.gsd/harness-manifest.yaml`
 * **Changes Required**:
   1. **`templates/skills/operational-closure/SKILL.md.tmpl` & `.github/skills/operational-closure/SKILL.md`**:
@@ -135,14 +147,12 @@ Fifteen stash entries (`FD5BE5EA`, `E9595107`, `3E1939FD`, `9DC3BFCF`, `F2D11D61
          - State explicitly that historical `satisfied: true` disclosure conditions remain valid with `condition`, `satisfied: true`, and `evidence`.
      - **`3B43CE5A` (`linked_deliberation_disposition` & durable advisories in closure checklist/summary)**:
        - In Step 2 (`Build the Closure Checklist` -> `Source artifact cleanup`), require the closure checklist/summary to carry the shipment's `linked_deliberation_disposition` record from `shipment-reconcile` (P-015 INV-12) together with any durable advisories it emitted (`ENGINE_SEMANTICS_UNVERIFIED`, `ENGINE_LINE_UNVERIFIED_ADVISORY`, `stranded_linked_deliberation`, `planning_error`) so those advisories are preserved in the canonical closure artifact rather than left only in `.backlogit/reconcile/`.
-  2. **`docs/closure/170-S-162-F-post-merge-closure.md` & `.gsd/harness-manifest.yaml` (`PRRT_kwDOVWDC_s6x1c0c`)**:
-     - Normalize `conditions[0]` (`id: "RA-2"`) by adding `condition` (alongside existing `description` for continuity), `owner: "operator"`, `due_utc: "2026-10-28T00:00:00Z"`, `attestation_evidence: "Operator confirmation comment on 170-S or Stage follow-up deliberation"`, and `escalation_path: "Orchestrator Step 0 open closure-condition surfacing to operator"`, so every file in `docs/closure/*.md` satisfies `LintClosureConditionsInDir("docs/closure")` with zero violations.
+  2. **`.gsd/harness-manifest.yaml` (`PRRT_kwDOVWDC_s6x1c0c`)**:
      - Refresh the LF-normalized SHA-256 `checksum` for `.github/skills/operational-closure/SKILL.md` in `.gsd/harness-manifest.yaml` within this task (`PRRT_kwDOVWDC_s6x1c0c`) so the repository test suite passes before `220.002-T` is committed.
 * **Acceptance Criteria**:
   * `templates/skills/operational-closure/SKILL.md.tmpl` and `.github/skills/operational-closure/SKILL.md` are in exact parity (modulo `{{DOCS_CLOSURE}}` -> `docs/closure` and `{{BACKLOG_DIRECTORY}}` -> `.backlogit`), with `.gsd/harness-manifest.yaml` checksum updated.
-  * `LintClosureConditionsInDir("docs/closure")` passes with 0 violations across all files in `docs/closure/*.md`.
 * **Verification**:
-  * `go test -v ./internal/gates/... ./internal/verifyworkspace/...`
+  * `go test -v ./internal/verifyworkspace/... ./internal/checkpoint/...`
 
 ### Unit 3 (`220.003-T`): `shipment-reconcile` Skill & `workflow-policies` Alignment (`LOCK_TOKEN`, Post-Mode `HALT` Order, INV-6/INV-11/P-009/D6)
 
@@ -262,9 +272,9 @@ Fifteen stash entries (`FD5BE5EA`, `E9595107`, `3E1939FD`, `9DC3BFCF`, `F2D11D61
 
 Because this plan modifies closure-evidence gates in `internal/gates/`, the workflow policy registry (`workflow-policies.md`), two core skills (`shipment-reconcile`, `operational-closure`), all three pipeline agents (`_ship`, `_orchestrator`, `_stage`), and `.gsd/harness-manifest.yaml`, `requires_plan_hardening: "yes"` applies. Pre-mortem failure modes and embedded mitigations:
 
-* **FM-1 (Breaking historical `READY_WITH_CONDITIONS` closure records in `docs/closure/*.md`)**:
-  * *Risk*: Nine committed closure artifacts in `docs/closure/` (`178-S`, `180-S`, `185-S`, `186-S`, `220-S`, `221-S`, `222-S`, `223-S`, `224-S`) carry `closure_status: "READY_WITH_CONDITIONS"` with `satisfied: true` disclosure conditions that have `condition`, `satisfied: true`, and `evidence`, but do not have `owner`, `due_utc`, `attestation_evidence`, or `escalation_path`. A naive validator that requires those four fields on already-satisfied historical disclosures would break `ClosureArtifactComplete` and `LintClosureConditionsInDir("docs/closure")`.
-  * *Mitigation (embedded in Units 1 & 2)*: `ValidateClosureConditions(fm, false)` and `ClosureArtifactComplete(fm)` require `owner`, `due_utc` (UTC `Z`), `attestation_evidence`, and `escalation_path` whenever a condition is **open (`satisfied: false`)** (or when `requireGovernanceOnSatisfied == true` for strict linting of newly authored obligations), while preserving 100% compatibility for `satisfied: true` entries carrying `condition` and `evidence`. And `docs/closure/170-S-162-F-post-merge-closure.md` (the only existing `satisfied: false` closure artifact in `docs/closure/`) is updated in Unit 2 to carry all required P6 fields so the entire `docs/closure/*.md` corpus passes `LintClosureConditionsInDir("docs/closure")` with zero violations.
+* **FM-1 (Breaking historical `READY_WITH_CONDITIONS` closure records in `docs/closure/*.md`, `PRRT_kwDOVWDC_s6x1mi4`)**:
+  * *Risk*: Nine committed closure artifacts in `docs/closure/` (`178-S`, `180-S`, `185-S`, `186-S`, `220-S`, `221-S`, `222-S`, `223-S`, `224-S`) carry `closure_status: "READY_WITH_CONDITIONS"` with `satisfied: true` disclosure conditions that have `condition`, `satisfied: true`, and `evidence`, but do not have `owner`, `due_utc`, `attestation_evidence`, or `escalation_path`. Furthermore, `docs/closure/170-S-162-F-post-merge-closure.md` has an open (`satisfied: false`) condition `id: "RA-2"` that would fail a live-corpus `LintClosureConditionsInDir("docs/closure")` test in Unit 1 if its normalization were deferred to Unit 2.
+  * *Mitigation (embedded in Unit 1)*: `ValidateClosureConditions(fm, false)` and `ClosureArtifactComplete(fm)` require `owner`, `due_utc` (UTC `Z`), `attestation_evidence`, and `escalation_path` whenever a condition is **open (`satisfied: false`)** (or when `requireGovernanceOnSatisfied == true` for strict linting of newly authored obligations), while preserving 100% compatibility for `satisfied: true` entries carrying `condition` and `evidence`. And `docs/closure/170-S-162-F-post-merge-closure.md` is normalized in Unit 1 (`220.001-T`) alongside the live-corpus `LintClosureConditionsInDir("docs/closure")` test so Unit 1 passes cleanly on its own commit.
 * **FM-2 (Re-introducing retired `agent-intercom` references while aligning `_ship.agent.md` or `072B7DF6` / `5C870EB2`)**:
   * *Risk*: `FD85BC61` was captured before `216-S` removed `agent-intercom`, and `072B7DF6` / `5C870EB2` originated in the `intercom` (formerly `intercom-go`) workspace. Copying stale broadcast text would violate the 216-S removal tests (`internal/verifyworkspace/`).
   * *Mitigation (embedded in Units 3, 4, 5)*: All changes in Units 2–5 use session-output reporting exclusively, contain zero `agent-intercom` tokens, and use `intercom` (noting `formerly intercom-go` only for historical filenames).
