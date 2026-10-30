@@ -177,12 +177,25 @@ func TestOrchestratorToolDeclarationsAreGuarded(t *testing.T) {
 	}
 }
 
+// frontmatterToolEntries splits a tools declaration into complete entries with any
+// surrounding quotes removed, so grants are compared by exact name.
+func frontmatterToolEntries(tools string) []string {
+	var entries []string
+	for _, entry := range strings.Split(strings.TrimPrefix(tools, "tools:"), ",") {
+		entry = strings.Trim(strings.TrimSpace(entry), `'"`)
+		if entry != "" {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
 // reviewToolsViolations reports missing review MCP grants in a Stage tools declaration.
 func reviewToolsViolations(surf, body string) []string {
-	tools := frontmatterTools(body)
+	entries := frontmatterToolEntries(frontmatterTools(body))
 	var vs []string
-	for _, want := range []string{"'gsd/review_record-result'", "'gsd/review_recover-recording'"} {
-		if !strings.Contains(tools, want) && !strings.Contains(tools, strings.Trim(want, "'")) {
+	for _, want := range []string{"gsd/review_record-result", "gsd/review_recover-recording"} {
+		if !containsString(entries, want) {
 			vs = append(vs, surf+" does not declare "+want)
 		}
 	}
@@ -246,6 +259,7 @@ func TestToolDeclarationChecksDetectMutations(t *testing.T) {
 		{"installed missing tool", ".github/x.md", "tools: read, " + strings.TrimPrefix(BacklogitToolDeclarations(), "backlogit/"+BacklogitTools[0]+", ") + "\n# x\n", true},
 		{"installed reordered", ".github/x.md", "tools: read, " + strings.Join(swapped, ", ") + "\n# x\n", true},
 		{"missing tools line", ".github/x.md", "# x\n", true},
+		{"template lookalike guarded variable", "templates/x.tmpl", "tools: read, {{BACKLOG_TOOLS_GUARDED_DISABLED}}\n# x\n", true},
 	}
 	for _, c := range orchCases {
 		if got := len(orchestratorToolsViolations(c.surf, c.body)) > 0; got != c.wantViolation {
@@ -259,6 +273,9 @@ func TestToolDeclarationChecksDetectMutations(t *testing.T) {
 		{"both granted", "tools: read, 'gsd/review_record-result', 'gsd/review_recover-recording'\n# x\n", false},
 		{"missing record", "tools: read, 'gsd/review_recover-recording'\n# x\n", true},
 		{"missing recover", "tools: read, 'gsd/review_record-result'\n# x\n", true},
+		{"lookalike record", "tools: read, gsd/review_record-result-disabled, 'gsd/review_recover-recording'\n# x\n", true},
+		{"lookalike recover", "tools: read, 'gsd/review_record-result', gsd/review_recover-recording-disabled\n# x\n", true},
+		{"unquoted exact grants", "tools: read, gsd/review_record-result, gsd/review_recover-recording\n# x\n", false},
 	}
 	for _, c := range reviewCases {
 		if got := len(reviewToolsViolations("stage", c.body)) > 0; got != c.wantViolation {

@@ -206,10 +206,17 @@ reach no stub (API, docstring, schema parity, pinned hash, alias, audit)
 are recorded outside the roster, like characterization tests.
 
 **Go RED convention**: in Go workspaces (`go test`), each roster test `t`
-reaches a production RED-phase stub that either calls
-`panic("<prefix>:<t>")` or returns an unimplemented sentinel or zero stub
-value, so that `go test -run '^TestName$'` fails on the roster test's
-specification assertion. Record the `<prefix>:<t>` marker per roster test
+reaches a production RED-phase stub. An unrecovered stub panic aborts the
+Go package test binary, so later roster tests could not produce the evidence
+required by the canonical whole-suite run; a stub must never be left to
+abort the package. Either the stub returns an unimplemented sentinel or zero
+value, so that the roster test fails on its specification assertion with a
+marker-bearing failure message, or the stub calls `panic("<prefix>:<t>")`
+and the roster test recovers that expected stub panic (`defer`/`recover`)
+and reports it as a marker-bearing `t.Fatalf`, so that later roster tests
+still run. Collect the RED evidence through the canonical whole-suite
+command; a scoped `go test -run '^TestName$'` run is at most a diagnostic,
+never the evidence. Record the `<prefix>:<t>` marker per roster test
 in the RED evidence record.
 
 The following outcomes are NEVER valid red-phase evidence for a roster
