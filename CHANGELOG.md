@@ -4,6 +4,11 @@
 
 ### Changed
 
+- **Track 8 substrate concurrency and hold hardening (224-S / 217-F):** review artifact bundles are streamed with
+  bounded memory, queue and root hold scanning fails closed, and the review recorder serializes concurrent calls with a
+  per-manifest OS-released lock whose contention surfaces as the typed `RECORDING_ACTIVE` refusal. The `internal/ops`
+  exec, containment, atomic-write and recorder durability paths gain additional hardening, Stage gains the review MCP
+  grants, and the Orchestrator's backlogit tool declaration is narrowed to the guarded enumerated tool list.
 - **Guarded checkpoint producer path (172-F / 180-S, SHIP-22, 71200CBB):** checkpoints are now created only through
   `gsd checkpoint create (--state-dump-file <path> | --state-dump-json <json>)`, which validates a specific
   `resume_hint` and the closed V1 namespace strictly pre-write (mutually exclusive inputs, no public `--origin`,

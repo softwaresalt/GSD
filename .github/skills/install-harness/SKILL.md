@@ -275,7 +275,7 @@ Derive all template variables from the profile. The variable resolution table de
 | `{{FIELD_TYPE}}` | Registry `field_mapping.item_type` | `type` | `type` |
 | `{{FIELD_DESCRIPTION}}` | Registry `field_mapping.description` | `description` | `description` |
 | `{{BACKLOG_TOOLS}}` | Backlog MCP server name from registry | `backlog` | `backlog` |
-| `{{BACKLOG_TOOLS_GUARDED}}` | Agent tool declaration for Stage/Ship: equals `{{BACKLOG_TOOLS}}` except for the `backlogit` tool, where it is the enumerated `backlogit/<tool>` list that excludes the raw `backlogit_create_checkpoint` (checkpoints are created only through the guarded adapter `gsd checkpoint create`) | _(enumerated list without raw create)_ | `backlog` |
+| `{{BACKLOG_TOOLS_GUARDED}}` | Agent tool declaration for Stage, Ship, and the Orchestrator: equals `{{BACKLOG_TOOLS}}` except for the `backlogit` tool, where it is the enumerated `backlogit/<tool>` list that excludes the raw `backlogit_create_checkpoint` (checkpoints are created only through the guarded adapter `gsd checkpoint create`) | _(enumerated list without raw create)_ | `backlog` |
 | `{{EXTENDED_OPERATIONS_TABLE}}` | Registry `advanced_operations` formatted as Markdown table | _(backlogit-specific ops table)_ | _(empty string if not supported)_ |
 | `{{FEATURE_SHIPMENTS}}` | Registry `features.shipments` | `true` | `false` |
 | `{{OP_CREATE_SHIPMENT_MCP}}` | Registry `operations.create_shipment.mcp_tool` | `backlogit_create_shipment` | _(empty string)_ |

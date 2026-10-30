@@ -234,7 +234,7 @@ func rejectDotDotAfterLink(base, dir string) error {
 			continue
 		case "..":
 			if sawLink {
-				return fmt.Errorf("%w: %w: ambiguous working directory %q (\"..\" after a symlink)", ErrExecShellForbidden, ErrPathEscape, dir)
+				return fmt.Errorf("%w: ambiguous working directory %q (\"..\" after a symlink)", ErrPathEscape, dir)
 			}
 			cur = filepath.Dir(cur)
 			continue

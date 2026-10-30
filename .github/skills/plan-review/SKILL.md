@@ -214,9 +214,11 @@ the exact revision reviewed.
    `gsd op review recover-recording --manifest-path <manifest_path> --json` (MCP tool
    `review_recover-recording`). A refusal returns `REVIEW_REFUSED` with a typed code
    (`PATH_REJECTED`, `ARTIFACT_EXISTS`, `ATTEMPT_OUT_OF_ORDER`, `RESULT_INVALID`,
-   `PLAN_REVISION_MISMATCH`, `MANIFEST_NOT_RECORDABLE`, `RECORDING_PENDING`,
+   `PLAN_REVISION_MISMATCH`, `MANIFEST_NOT_RECORDABLE`, `RECORDING_PENDING`, `RECORDING_ACTIVE`,
    `ARTIFACT_BODY_INVALID`, `ARTIFACT_BODY_UNREADABLE`; an unsupported `dispatch_mode` returns `RESULT_INVALID`); `RECORDING_PENDING` means run
-   `recover-recording` first.
+   `recover-recording` first; `RECORDING_ACTIVE` means another recorder or recovery call currently holds
+   the per-manifest OS lock, so wait for the active call to finish and retry, and do not run
+   `recover-recording` while a live holder is active.
 2. Append a `## Plan Review` summary section to the plan file with:
 
 * `dispatch_mode: multi-agent`, `dispatch_mode: single-agent-declared-degradation`, or `dispatch_mode: same-model-declared-degradation`

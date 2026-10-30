@@ -855,7 +855,7 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 		setDef("BACKLOG_TOOLS", toolName)
 		guardedTools := toolName
 		if toolName == "backlogit" {
-			// Stage/Ship never declare the raw create tool; checkpoints are created
+			// Stage, Ship, and the Orchestrator never declare the raw create tool; checkpoints are created
 			// only through the guarded adapter (gsd checkpoint create).
 			guardedTools = checkpoint.BacklogitToolDeclarations()
 		}

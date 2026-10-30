@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestMain doubles as the helper process: when GSD_OPS_EXEC_HELPER is set the
@@ -40,6 +41,13 @@ func TestMain(m *testing.M) {
 				}
 				n -= len(c)
 			}
+			if os.Getenv("GSD_OPS_EXEC_FLOOD_HANG") == "1" {
+				time.Sleep(time.Minute)
+			}
+			os.Exit(0)
+		}
+		if ms, err := strconv.Atoi(os.Getenv("GSD_OPS_EXEC_SLEEP_MS")); err == nil {
+			time.Sleep(time.Duration(ms) * time.Millisecond)
 			os.Exit(0)
 		}
 		for _, a := range os.Args[1:] {
@@ -149,6 +157,84 @@ func TestExecFixedArgv_RespectsContextCancellation(t *testing.T) {
 	}
 }
 
+// hangBound is far below the helper's one-minute hang and far above any
+// scheduling jitter, so a kill that never happens fails the test.
+const hangBound = 30 * time.Second
+
+func TestExecFixedArgv_MidRunDeadlineKillsRunningChild(t *testing.T) {
+	exe := os.Args[0]
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := ExecFixedArgv(ctx, ExecSpec{
+		Allowlist: []string{exe}, Argv: []string{exe}, Env: append(helperEnv(), "GSD_OPS_EXEC_SLEEP_MS=60000"),
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > hangBound {
+		t.Fatalf("running child outlived its deadline by %v", elapsed)
+	}
+}
+
+func TestExecFixedArgv_MidRunCancellationKillsRunningChild(t *testing.T) {
+	exe := os.Args[0]
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(500*time.Millisecond, cancel)
+	start := time.Now()
+	_, err := ExecFixedArgv(ctx, ExecSpec{
+		Allowlist: []string{exe}, Argv: []string{exe}, Env: append(helperEnv(), "GSD_OPS_EXEC_SLEEP_MS=60000"),
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if elapsed := time.Since(start); elapsed > hangBound {
+		t.Fatalf("running child outlived its cancellation by %v", elapsed)
+	}
+}
+
+func TestExecFixedArgv_FloodThenHangOverCapIsKilledAsOverflow(t *testing.T) {
+	exe := os.Args[0]
+	for _, stream := range []string{"stdout", "stderr"} {
+		t.Run(stream, func(t *testing.T) {
+			start := time.Now()
+			res, err := ExecFixedArgv(context.Background(), ExecSpec{
+				Allowlist: []string{exe}, Argv: []string{exe},
+				Env:            append(floodEnv(stream, 8<<20), "GSD_OPS_EXEC_FLOOD_HANG=1"),
+				MaxOutputBytes: 1024,
+			})
+			if !errors.Is(err, ErrExecOutputTooLarge) {
+				t.Fatalf("err = %v, want ErrExecOutputTooLarge", err)
+			}
+			if len(res.Stdout) > 1024 || len(res.Stderr) > 1024 {
+				t.Fatalf("buffered %d/%d bytes past the 1024-byte cap", len(res.Stdout), len(res.Stderr))
+			}
+			if elapsed := time.Since(start); elapsed > hangBound {
+				t.Fatalf("hung child outlived the overflow kill by %v", elapsed)
+			}
+		})
+	}
+}
+
+func TestExecFixedArgv_FloodUnderCapThenHangHonorsCancellation(t *testing.T) {
+	exe := os.Args[0]
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := ExecFixedArgv(ctx, ExecSpec{
+		Allowlist: []string{exe}, Argv: []string{exe},
+		Env:            append(floodEnv("stdout", 1024), "GSD_OPS_EXEC_FLOOD_HANG=1"),
+		MaxOutputBytes: 1 << 20,
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > hangBound {
+		t.Fatalf("hung child outlived its deadline by %v", elapsed)
+	}
+}
+
 func TestExecFixedArgv_ArgvIsAListNotAString(t *testing.T) {
 	// Structural guarantee: the spec field is []string, so a single string that
 	// merely contains spaces is ONE executable name, never split or shell-parsed.
@@ -221,8 +307,8 @@ func TestExecFixedArgv_RejectsDotDotInDirAfterSymlink(t *testing.T) {
 	dir := work + string(filepath.Separator) + "link" + string(filepath.Separator) + ".."
 	exe := "./tool"
 	_, err := ExecFixedArgv(context.Background(), ExecSpec{Dir: dir, Allowlist: []string{exe}, Argv: []string{exe}})
-	if !errors.Is(err, ErrExecShellForbidden) {
-		t.Fatalf("err = %v, want ErrExecShellForbidden", err)
+	if !errors.Is(err, ErrPathEscape) || errors.Is(err, ErrExecShellForbidden) {
+		t.Fatalf("err = %v, want ErrPathEscape and not ErrExecShellForbidden", err)
 	}
 }
 

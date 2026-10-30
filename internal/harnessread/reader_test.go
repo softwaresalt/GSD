@@ -2,10 +2,74 @@ package harnessread
 
 import (
 	"archive/zip"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+// readGuarded converts a panic into a test failure so a regression reports the
+// offending limit instead of aborting the whole test binary.
+func readGuarded(t *testing.T, r *Reader, root TrustRoot, rel string) (res ReadResult) {
+	t.Helper()
+	defer func() {
+		if p := recover(); p != nil {
+			t.Errorf("ReadBytes panicked: %v", p)
+			res = ReadResult{Error: ErrIO}
+		}
+	}()
+	return r.ReadBytes(root, rel)
+}
+
+func TestReadBytesSaturatesLookaheadAtMaxInt(t *testing.T) {
+	ws := t.TempDir()
+	dirHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dirHome, "templates"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirHome, "templates", "a.tmpl"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "hello.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	zipHome := filepath.Join(t.TempDir(), "gsd-assets.zip")
+	writeHomeZip(t, zipHome, map[string]string{"templates/a.tmpl": "hello"})
+
+	limits := map[string]ReadLimits{
+		"file and total max":  {MaxFiles: 10, MaxFileBytes: math.MaxInt, MaxTotalBytes: math.MaxInt},
+		"file max only":       {MaxFiles: 10, MaxFileBytes: math.MaxInt, MaxTotalBytes: 1 << 20},
+		"total max only":      {MaxFiles: 10, MaxFileBytes: 1 << 20, MaxTotalBytes: math.MaxInt},
+		"file max total zero": {MaxFiles: 10, MaxFileBytes: math.MaxInt, MaxTotalBytes: 0},
+	}
+	for name, lim := range limits {
+		lim := lim
+		for _, kind := range []string{"dir", "zip"} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				r, err := OpenReader(ws, &lim)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var res ReadResult
+				if kind == "dir" {
+					res = readGuarded(t, r, TrustRootWorkspace, "hello.txt")
+				} else {
+					r.SetGSDHome(zipHome)
+					res = readGuarded(t, r, TrustRootGSDHome, "templates/a.tmpl")
+				}
+				if lim.MaxTotalBytes == 0 {
+					if res.Error != ErrTotalSizeLimit {
+						t.Fatalf("expected TOTAL_SIZE_LIMIT with zero total budget, got %+v", res)
+					}
+					return
+				}
+				if res.Error != "" || string(res.Data) != "hello" {
+					t.Fatalf("unexpected result under saturated limits: %+v", res)
+				}
+			})
+		}
+	}
+}
 
 func TestOpenReaderAndReadBytesContainmentAndLimits(t *testing.T) {
 	tmp := t.TempDir()

@@ -56,20 +56,23 @@ func DiscoverReviewVerdictConsumers(root string) ([]string, error) {
 		return nil, fmt.Errorf("discover consumers: git ls-files exited %d: %s", res.ExitCode, strings.TrimSpace(string(res.Stderr)))
 	}
 	var out []string
+	var errs []error
 	for _, rel := range strings.Split(string(res.Stdout), "\x00") {
 		if rel == "" || !onSurfaceRoot(rel) || excludedByRule(rel) {
 			continue
 		}
 		abs, err := ResolveContainedPath(root, rel)
 		if err != nil {
-			return nil, fmt.Errorf("discover consumers: %s: %w", rel, err)
+			errs = append(errs, fmt.Errorf("discover consumers: %s: %w", rel, err))
+			continue
 		}
 		data, err := readBounded(abs)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			continue // tracked but absent from the work tree (deleted): not a consumer
 		case err != nil:
-			return nil, fmt.Errorf("discover consumers: %s: %w", rel, err)
+			errs = append(errs, fmt.Errorf("discover consumers: %s: %w", rel, err))
+			continue
 		}
 		for _, m := range ReviewVerdictMarkers {
 			if bytes.Contains(data, []byte(m)) {
@@ -77,6 +80,9 @@ func DiscoverReviewVerdictConsumers(root string) ([]string, error) {
 				break
 			}
 		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
 	sort.Strings(out)
 	return out, nil

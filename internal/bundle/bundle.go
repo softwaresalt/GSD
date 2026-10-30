@@ -298,6 +298,55 @@ func (b *Bundle) List(prefix string) ([]string, error) {
 	return out, nil
 }
 
+// readBundledFile reads one bundled file, refusing anything above
+// DefaultMaxBundleFileBytes so BuildZip never produces an archive its own
+// Bundle.ReadFile would reject.
+func readBundledFile(fullPath, rel string) ([]byte, error) {
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, DefaultMaxBundleFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > DefaultMaxBundleFileBytes {
+		return nil, fmt.Errorf("%w: %s (> %d)", ErrEntryTooLarge, rel, DefaultMaxBundleFileBytes)
+	}
+	return data, nil
+}
+
+// lstatBundledRoot returns the Lstat info of rootEntry under srcAbs, or nil when
+// it does not exist. Every ancestor directory below srcAbs is Lstat-ed too, so
+// a symlinked parent such as .github cannot redirect the bundled root outside
+// the source tree. srcAbs itself may legitimately be reached through a link.
+func lstatBundledRoot(srcAbs, rootEntry string) (fs.FileInfo, error) {
+	comps := strings.Split(rootEntry, "/")
+	cur := srcAbs
+	var info fs.FileInfo
+	for i, comp := range comps {
+		cur = filepath.Join(cur, comp)
+		var err error
+		if info, err = os.Lstat(cur); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("bundle: stat bundled root %s: %w", rootEntry, err)
+		}
+		if i == len(comps)-1 {
+			break
+		}
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return nil, fmt.Errorf("bundle: refusing symlink ancestor %s of bundled root %s", strings.Join(comps[:i+1], "/"), rootEntry)
+		}
+		if !info.IsDir() {
+			return nil, nil
+		}
+	}
+	return info, nil
+}
+
 // BuildResult summarizes a completed BuildZip operation.
 type BuildResult struct {
 	OutputPath string `json:"output_path"`
@@ -325,9 +374,15 @@ func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
 	seen := make(map[string]bool)
 	for _, rootEntry := range BundledRoots {
 		full := filepath.Join(srcAbs, filepath.FromSlash(rootEntry))
-		info, sErr := os.Stat(full)
+		info, sErr := lstatBundledRoot(srcAbs, rootEntry)
 		if sErr != nil {
+			return BuildResult{}, sErr
+		}
+		if info == nil {
 			continue
+		}
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return BuildResult{}, fmt.Errorf("bundle: refusing symlink bundled root %s", rootEntry)
 		}
 		if info.Mode().IsRegular() {
 			rel := normalizeRel(rootEntry)
@@ -338,13 +393,19 @@ func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
 			continue
 		}
 		if info.IsDir() {
-			_ = filepath.WalkDir(full, func(p string, d fs.DirEntry, wErr error) error {
-				if wErr != nil || d.IsDir() {
+			walkErr := filepath.WalkDir(full, func(p string, d fs.DirEntry, wErr error) error {
+				if wErr != nil {
+					return wErr
+				}
+				if d.IsDir() {
 					return nil
 				}
 				rel, rErr := filepath.Rel(srcAbs, p)
 				if rErr != nil {
-					return nil
+					return rErr
+				}
+				if !d.Type().IsRegular() {
+					return fmt.Errorf("bundle: refusing non-regular file %s (%s)", filepath.ToSlash(rel), d.Type())
 				}
 				relSlash := normalizeRel(filepath.ToSlash(rel))
 				if relSlash != "" && !seen[relSlash] {
@@ -353,7 +414,12 @@ func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
 				}
 				return nil
 			})
+			if walkErr != nil {
+				return BuildResult{}, walkErr
+			}
+			continue
 		}
+		return BuildResult{}, fmt.Errorf("bundle: refusing non-regular bundled root %s (%s)", rootEntry, info.Mode().Type())
 	}
 	sort.Strings(relFiles)
 
@@ -364,7 +430,7 @@ func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
 
 	for _, rel := range relFiles {
 		fullPath := filepath.Join(srcAbs, filepath.FromSlash(rel))
-		raw, rErr := os.ReadFile(fullPath)
+		raw, rErr := readBundledFile(fullPath, rel)
 		if rErr != nil {
 			_ = zw.Close()
 			return BuildResult{}, rErr

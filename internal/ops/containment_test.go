@@ -234,3 +234,83 @@ func TestContainedPath_RejectsDriveLessRooted(t *testing.T) {
 		}
 	}
 }
+
+func linkDirOrSkip(t *testing.T, link, target string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil && !makeJunction(t, link, target) {
+		t.Skipf("cannot create symlink or junction: %v", err)
+	}
+}
+
+// An absolute candidate that reaches the workspace through a link alias is not
+// textually under the root, but the alias resolves to it: only the components
+// below the root are subject to the name rules.
+func TestUntrustedSuffix_ResolvesAncestorAliasToRealRoot(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "real", "ws")
+	if err := os.MkdirAll(filepath.Join(ws, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDirOrSkip(t, filepath.Join(base, "alias"), filepath.Join(base, "real"))
+	absRoot := ws
+	realRoot, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(base, "alias", "ws", "docs", "file.md")
+	rest := candidate[len(filepath.VolumeName(candidate)):]
+	want := filepath.Join("docs", "file.md")
+	if got := untrustedSuffix(absRoot, realRoot, candidate, rest); got != want {
+		t.Fatalf("untrustedSuffix = %q, want %q", got, want)
+	}
+	got, err := ResolveContainedPath(ws, candidate)
+	if err != nil {
+		t.Fatalf("alias path into the workspace rejected: %v", err)
+	}
+	if wantPath := filepath.Join(realRoot, "docs", "file.md"); !strings.EqualFold(got, wantPath) {
+		t.Fatalf("resolved = %q, want %q", got, wantPath)
+	}
+	if _, err := ResolveContainedPath(ws, filepath.Join(base, "alias", "ws", "aux.md")); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("reserved leaf below the workspace via alias: err = %v, want ErrPathEscape", err)
+	}
+}
+
+func TestResolveContainedPath_AncestorWithReservedStemOutsideRootIsNotJudged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("reserved device names cannot be created as path components on Windows")
+	}
+	base := t.TempDir()
+	ws := filepath.Join(base, "aux", "ws")
+	for _, d := range []string{filepath.Join(ws, "docs"), filepath.Join(base, "x"), filepath.Join(base, "aux", "other")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(base, "aux"), filepath.Join(base, "link")); err != nil {
+		t.Skipf("symlink creation not permitted: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(base, "aux"), filepath.Join(base, "nul")); err != nil {
+		t.Skipf("symlink creation not permitted: %v", err)
+	}
+	accepted := []string{
+		filepath.Join(base, "link", "ws", "docs", "file.md"),
+		filepath.Join(base, "nul", "ws", "docs", "file.md"),
+		filepath.Join(base, "x", "..", "aux", "ws", "docs", "file.md"),
+	}
+	for _, cand := range accepted {
+		if _, err := ResolveContainedPath(ws, cand); err != nil {
+			t.Errorf("ResolveContainedPath(%q) = %v, want accepted", cand, err)
+		}
+	}
+	rejected := []string{
+		filepath.Join(base, "nul", "ws", "aux.md"),
+		filepath.Join(base, "link", "ws", "docs", "NUL"),
+		filepath.Join(base, "aux", "other", "file.md"),
+		filepath.Join(base, "nul", "other", "file.md"),
+	}
+	for _, cand := range rejected {
+		if _, err := ResolveContainedPath(ws, cand); !errors.Is(err, ErrPathEscape) {
+			t.Errorf("ResolveContainedPath(%q) = %v, want ErrPathEscape", cand, err)
+		}
+	}
+}

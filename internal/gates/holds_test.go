@@ -1,11 +1,24 @@
 package gates
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func mustCoverage(t *testing.T, ws string) map[string][]string {
+	t.Helper()
+	cov, err := LoadShipmentCoverageChecked(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cov
+}
 
 func writeHoldItem(t *testing.T, ws, id, typ, status, parent, labels, cf, body string) {
 	t.Helper()
@@ -95,7 +108,7 @@ func TestContainerOnlyHoldsPropagateDownward(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		nodes, _ := LoadDAGFromDirectory(filepath.Join(ws, ".backlogit", "queue"))
-		res, held := SelectNextEligibleTasksWithHolds(nodes, nil, h, LoadShipmentCoverage(ws))
+		res, held := SelectNextEligibleTasksWithHolds(nodes, nil, h, mustCoverage(t, ws))
 		for _, id := range []string{"5.001-T", "5.002-T"} {
 			if len(held[id]) == 0 {
 				t.Errorf("%s: %s must be held: %v", name, id, h)
@@ -120,7 +133,7 @@ func TestHeldChildDoesNotHoldSiblingsInEligibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	nodes, _ := LoadDAGFromDirectory(filepath.Join(ws, ".backlogit", "queue"))
-	res, held := SelectNextEligibleTasksWithHolds(nodes, nil, h, LoadShipmentCoverage(ws))
+	res, held := SelectNextEligibleTasksWithHolds(nodes, nil, h, mustCoverage(t, ws))
 	if len(held["5.001-T"]) == 0 || len(held["5.002-T"]) != 0 {
 		t.Fatalf("only the held child is excluded: %v", held)
 	}
@@ -198,7 +211,7 @@ func TestHeldFeatureHoldsTaskOnlyCoveringShipmentWithoutHoldingOtherMembers(t *t
 		t.Fatalf("task-only covering shipment must be held: %v", h)
 	}
 	nodes, _ := LoadDAGFromDirectory(filepath.Join(ws, ".backlogit", "queue"))
-	_, held := SelectNextEligibleTasksWithHolds(nodes, nil, h, LoadShipmentCoverage(ws))
+	_, held := SelectNextEligibleTasksWithHolds(nodes, nil, h, mustCoverage(t, ws))
 	if len(held["6.001-T"]) != 0 {
 		t.Fatalf("upward shipment hold must not hold other members: %v", held)
 	}
@@ -340,12 +353,12 @@ func TestHoldScanToleratesMissingQueueDirectory(t *testing.T) {
 	if h, err := EvaluateWorkspaceHolds(ws); err != nil || len(h) != 0 {
 		t.Fatalf("absent queue directory is an empty queue: %v %v", h, err)
 	}
-	if cov := LoadShipmentCoverage(ws); len(cov) != 0 {
+	if cov := mustCoverage(t, ws); len(cov) != 0 {
 		t.Fatalf("absent queue directory has no coverage: %v", cov)
 	}
 }
 
-func TestLoadShipmentCoverageCheckedAndWrapperAgree(t *testing.T) {
+func TestLoadShipmentCoverageChecked(t *testing.T) {
 	ws := holdFixture(t)
 	cov, err := LoadShipmentCoverageChecked(ws)
 	if err != nil {
@@ -357,14 +370,10 @@ func TestLoadShipmentCoverageCheckedAndWrapperAgree(t *testing.T) {
 	if got := strings.Join(cov["7.001-T"], ","); got != "7-S" {
 		t.Fatalf("7.001-T coverage = %q, want 7-S: %v", got, cov)
 	}
-	if w := LoadShipmentCoverage(ws); strings.Join(w["5.001-T"], ",") != "9-S" {
-		t.Fatalf("wrapper must delegate: %v", w)
-	}
 
 	writeRawQueueFile(t, ws, "bad.md", "no frontmatter\n")
-	w := LoadShipmentCoverage(ws)
-	if w == nil || len(w) != 0 {
-		t.Fatalf("wrapper must return an empty non-nil map on error: %v", w)
+	if cov, err := LoadShipmentCoverageChecked(ws); err == nil || cov != nil {
+		t.Fatalf("unusable queue item must return an error and no coverage: %v %v", cov, err)
 	}
 }
 
@@ -447,8 +456,153 @@ func TestHeldShipmentMembersHoldOtherCoveringShipment(t *testing.T) {
 		t.Fatalf("covering shipment must be held upward: %v", h)
 	}
 	nodes, _ := LoadDAGFromDirectory(filepath.Join(ws, ".backlogit", "queue"))
-	_, held := SelectNextEligibleTasksWithHolds(nodes, nil, h, LoadShipmentCoverage(ws))
+	_, held := SelectNextEligibleTasksWithHolds(nodes, nil, h, mustCoverage(t, ws))
 	if len(held["7.001-T"]) != 0 {
 		t.Fatalf("upward hold must not reach sibling members: %v", held)
 	}
+}
+
+func TestHoldScanFailsClosedOnDuplicateQueueID(t *testing.T) {
+	ws := holdFixture(t)
+	writeRawQueueFile(t, ws, "5.001-T-copy.md", "---\nartifact_type: task\nid: 5.001-T\nstatus: queued\ntitle: dup\n---\nbody\n")
+	assertHoldScanFailsClosed(t, ws, "duplicate frontmatter id across queue files")
+	if _, err := EvaluateWorkspaceHolds(ws); err == nil || !strings.Contains(err.Error(), "duplicate id") {
+		t.Fatalf("error must name the duplicate id: %v", err)
+	}
+}
+
+func TestHoldScanFailsClosedOnMalformedLabelsAndCustomFields(t *testing.T) {
+	cases := map[string]string{
+		"map element in labels":  "labels:\n    - {a: b}\n",
+		"int element in labels":  "labels:\n    - 3\n",
+		"bool element in labels": "labels:\n    - true\n",
+		"null element in labels": "labels:\n    - ~\n",
+		"map labels":             "labels:\n    a: b\n",
+		"int labels":             "labels: 5\n",
+		"bool labels":            "labels: true\n",
+		"scalar custom_fields":   "custom_fields: yes-please\n",
+		"list custom_fields":     "custom_fields:\n    - a\n    - b\n",
+	}
+	for name, extra := range cases {
+		t.Run(name, func(t *testing.T) {
+			ws := holdFixture(t)
+			writeRawQueueFile(t, ws, "5.001-T.md", "---\nartifact_type: task\nid: 5.001-T\nstatus: queued\nparent_id: 5-F\ntitle: t\n"+extra+"---\nbody\n")
+			assertHoldScanFailsClosed(t, ws, name)
+		})
+	}
+}
+
+func TestStructuredAndScalarHoldMarkersAreHeld(t *testing.T) {
+	cases := map[string]struct{ extra, src string }{
+		"map hold":           {"custom_fields:\n    hold:\n        reason: wait\n", "custom_fields.hold"},
+		"int on_hold":        {"custom_fields:\n    on_hold: 1\n", "custom_fields.on_hold"},
+		"float on_hold":      {"custom_fields:\n    on_hold: 1.5\n", "custom_fields.on_hold"},
+		"list hold":          {"custom_fields:\n    hold:\n        - why\n", "custom_fields.hold"},
+		"scalar label":       {"labels: on-hold\n", "label:on-hold"},
+		"comma scalar label": {"labels: queued, on-hold\n", "label:on-hold"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			ws := holdFixture(t)
+			writeRawQueueFile(t, ws, "5.001-T.md", "---\nartifact_type: task\nid: 5.001-T\nstatus: queued\nparent_id: 5-F\ntitle: t\n"+c.extra+"---\nbody\n")
+			h, err := EvaluateWorkspaceHolds(ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !hasHold(h, "5.001-T", c.src) || !hasHold(h, "9-S", "member:5.001-T") {
+				t.Fatalf("%s must hold the task (%s) and its covering shipment: %v", name, c.src, h)
+			}
+		})
+	}
+}
+
+func TestParseHoldLabels(t *testing.T) {
+	ok := map[string]struct {
+		in   any
+		want []string
+	}{
+		"nil":            {nil, nil},
+		"string slice":   {[]string{"a", "on-hold"}, []string{"a", "on-hold"}},
+		"any slice":      {[]any{"a", "on-hold"}, []string{"a", "on-hold"}},
+		"scalar":         {"on-hold", []string{"on-hold"}},
+		"padded scalar":  {"  on-hold  ", []string{"on-hold"}},
+		"comma scalar":   {"a, on-hold", []string{"a", "on-hold"}},
+		"blank scalar":   {"   ", nil},
+		"empty any list": {[]any{}, nil},
+	}
+	for name, c := range ok {
+		t.Run(name, func(t *testing.T) {
+			got, err := parseHoldLabels(c.in)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(got) == 0 && len(c.want) == 0 {
+				return
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+	bad := map[string]any{
+		"map":          map[string]any{"a": "b"},
+		"int":          5,
+		"bool":         true,
+		"map element":  []any{"a", map[string]any{"x": 1}},
+		"int element":  []any{1},
+		"bool element": []any{false},
+		"nil element":  []any{nil},
+	}
+	for name, in := range bad {
+		t.Run("error/"+name, func(t *testing.T) {
+			if got, err := parseHoldLabels(in); err == nil {
+				t.Fatalf("must fail closed, got %v", got)
+			}
+		})
+	}
+}
+
+func TestCustomFieldHeldShapes(t *testing.T) {
+	cases := []struct {
+		name string
+		in   any
+		want bool
+	}{
+		{"nil", nil, false},
+		{"true", true, true},
+		{"false", false, false},
+		{"empty string", "  ", false},
+		{"false string", "False", false},
+		{"none string", "NONE", false},
+		{"reason string", "awaiting", true},
+		{"map", map[string]any{"reason": "wait"}, true},
+		{"list", []any{"x"}, true},
+		{"int", 1, true},
+		{"int64", int64(2), true},
+		{"float", 1.5, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, why := customFieldHeld(c.in)
+			if got != c.want || (got && why == "") {
+				t.Fatalf("customFieldHeld(%#v) = %v, %q; want held=%v with a reason", c.in, got, why, c.want)
+			}
+		})
+	}
+}
+
+func TestLoadShipmentCoverageIsMarkedDeprecated(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "holds.go", nil, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Name.Name == "LoadShipmentCoverage" {
+			if fn.Doc == nil || !strings.Contains(fn.Doc.Text(), "Deprecated: use LoadShipmentCoverageChecked") {
+				t.Fatalf("LoadShipmentCoverage needs a Deprecated: doc paragraph: %v", fn.Doc)
+			}
+			return
+		}
+	}
+	t.Fatal("LoadShipmentCoverage not found")
 }
