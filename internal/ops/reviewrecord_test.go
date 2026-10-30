@@ -951,6 +951,70 @@ func TestReviewRecording_HardLinkedLockLeafIsRejectedAndTargetUntouched(t *testi
 	}
 }
 
+func TestRecoverReviewRecording_SymlinkedIntentMarkerIsRejectedAndTargetUntouched(t *testing.T) {
+	for _, targetRel := range []string{"docs/plans/other.md", "docs/plans/.hidden", "docs/reviews/notes.md"} {
+		t.Run(targetRel, func(t *testing.T) {
+			root := newRecorderWorkspace(t, "")
+			targetAbs := absOf(root, targetRel)
+			content := []byte("precious\n")
+			writeRel(t, root, targetRel, content)
+			markerAbs := intentAbsFor(root, recManifestRel)
+			linkTo, err := filepath.Rel(filepath.Dir(markerAbs), targetAbs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(linkTo, markerAbs); err != nil {
+				t.Skipf("symlink creation not permitted on this host: %v", err)
+			}
+
+			outcome, rerr := RecoverReviewRecording(root, recManifestRel)
+			if !errors.Is(rerr, ErrPathEscape) || outcome != "" {
+				t.Errorf("recover = %q, %v; want ErrPathEscape", outcome, rerr)
+			}
+			if got, err := os.ReadFile(targetAbs); err != nil || string(got) != string(content) {
+				t.Errorf("symlink target changed or vanished: %q, %v", got, err)
+			}
+			if info, err := os.Lstat(markerAbs); err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Errorf("planted marker symlink was removed or replaced: %v", err)
+			}
+			if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ErrRecordingPending) {
+				t.Errorf("record err = %v, want ErrRecordingPending", err)
+			}
+			if got, err := os.ReadFile(targetAbs); err != nil || string(got) != string(content) {
+				t.Errorf("record: symlink target changed or vanished: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestRecoverReviewRecording_SymlinkedCaseVariantMarkerIsRejectedAndTargetUntouched(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	if filesystemIsCaseInsensitive(t, filepath.Join(root, "docs", "reviews")) {
+		t.Skip("case-insensitive filesystem: the exact-name lookup already finds the variant")
+	}
+	writeRel(t, root, recManifestRel, []byte("x"))
+	if err := os.Symlink(filepath.Base(recManifestRel), absOf(root, recUpperManifestRel)); err != nil {
+		t.Skipf("symlink creation not permitted on this host: %v", err)
+	}
+	const targetRel = "docs/plans/other.md"
+	content := []byte("precious\n")
+	writeRel(t, root, targetRel, content)
+	markerAbs := intentAbsFor(root, recUpperManifestRel)
+	if err := os.Symlink("../plans/other.md", markerAbs); err != nil {
+		t.Skipf("symlink creation not permitted on this host: %v", err)
+	}
+
+	if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ErrPathEscape) {
+		t.Errorf("recover err = %v, want ErrPathEscape", err)
+	}
+	if got, err := os.ReadFile(absOf(root, targetRel)); err != nil || string(got) != string(content) {
+		t.Errorf("symlink target changed or vanished: %q, %v", got, err)
+	}
+	if info, err := os.Lstat(markerAbs); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("planted marker symlink was removed or replaced: %v", err)
+	}
+}
+
 func TestManifestLockRel_CaseFoldsBasenameButIntentMarkerPreservesCase(t *testing.T) {
 	const mixed = "docs/reviews/Demo-Plan-Review.md"
 	if got, want := manifestLockRel(mixed), "docs/reviews/.demo-plan-review.md.review.lock"; got != want {
@@ -1892,6 +1956,24 @@ func TestMkdirAllDurable(t *testing.T) {
 			t.Error("descended past a directory whose creation was not durable")
 		}
 	})
+	t.Run("a failed parent sync removes the new directory so a retry re-syncs it", func(t *testing.T) {
+		root := realTempDir(t)
+		inj := installSyncInjector(t)
+		inj.failDir("a", 1)
+		if err := mkdirAllDurable(root, absOf(root, "a/b")); !errors.Is(err, ErrAtomicWriteParentSync) {
+			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
+		}
+		if _, err := os.Stat(absOf(root, "a/b")); err == nil {
+			t.Error("directory whose entry was never made durable was left behind")
+		}
+		inj.resetCalls()
+		if err := mkdirAllDurable(root, absOf(root, "a/b")); err != nil {
+			t.Fatalf("retry: %v", err)
+		}
+		if !inj.called("a") {
+			t.Error("retry never synced the parent of the re-created directory")
+		}
+	})
 	t.Run("the root itself is a no-op", func(t *testing.T) {
 		root := realTempDir(t)
 		if err := mkdirAllDurable(root, root); err != nil {
@@ -2106,6 +2188,12 @@ func TestRecordReviewResult_CommitPathRemovesIntentDurably(t *testing.T) {
 	}))
 	if !errors.Is(err, ErrAtomicWriteParentSync) {
 		t.Fatalf("err = %v, want ErrAtomicWriteParentSync from the intent directory sync", err)
+	}
+	if !strings.Contains(err.Error(), "intent marker removed but directory sync failed") || strings.Contains(err.Error(), "not removed") {
+		t.Errorf("err = %q, want wording that the marker was removed and only the directory sync failed", err)
+	}
+	if intentExists(root) {
+		t.Error("intent marker still exists although the unlink succeeded")
 	}
 }
 

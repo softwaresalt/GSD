@@ -164,6 +164,9 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 		}
 		if wrote.intent {
 			if err := removeIntent(p.intentAbs); err != nil {
+				if errors.Is(err, ErrAtomicWriteParentSync) {
+					return fmt.Errorf("%w; intent marker removed but directory sync failed: %w", cause, err)
+				}
 				return fmt.Errorf("%w; intent marker not removed: %w", cause, err)
 			}
 		}
@@ -218,6 +221,9 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 		return rollback(err)
 	}
 	if err := removeIntent(p.intentAbs); err != nil {
+		if errors.Is(err, ErrAtomicWriteParentSync) {
+			return fmt.Errorf("record review: committed; intent marker removed but directory sync failed: %w", err)
+		}
 		return fmt.Errorf("record review: committed but intent marker not removed (run RecoverReviewRecording): %w", err)
 	}
 	return nil
@@ -254,6 +260,28 @@ type reviewIntent struct {
 
 func pendingIntentRel(manifestRel string) string {
 	return path.Join(path.Dir(manifestRel), "."+path.Base(manifestRel)+".review-pending.json")
+}
+
+// intentMarkerAbs is the marker path for the contained manifest mRel. The leaf
+// is deliberately never passed through ResolveContainedPath: that would follow
+// a symlink planted at the marker and let a read or unlink reach its target.
+func intentMarkerAbs(realRoot, mRel string) string {
+	return filepath.Join(realRoot, filepath.FromSlash(pendingIntentRel(mRel)))
+}
+
+// rejectUnsafeIntentLeaf refuses a symlink, reparse point or any non-regular
+// file at the marker leaf without opening it. An absent leaf is fine.
+func rejectUnsafeIntentLeaf(intentAbs string) error {
+	info, err := os.Lstat(intentAbs)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("recover: stat intent marker: %w", err)
+	case info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular():
+		return fmt.Errorf("%w: review intent marker %s is not a regular file", ErrPathEscape, filepath.Base(intentAbs))
+	}
+	return nil
 }
 
 // manifestLockRel lower-cases the manifest basename so case variants of one
@@ -335,7 +363,7 @@ func sameFileAt(a, b string) bool {
 // the same entry as mRel. With no such marker it returns the exact path, which
 // does not exist.
 func findPendingIntentForManifest(realRoot, mRel string) (string, error) {
-	exactAbs := filepath.Join(realRoot, filepath.FromSlash(pendingIntentRel(mRel)))
+	exactAbs := intentMarkerAbs(realRoot, mRel)
 	if _, err := os.Lstat(exactAbs); err == nil {
 		return exactAbs, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -464,10 +492,7 @@ func prepareRecording(root string, r ReviewResult) (*preparedRecording, error) {
 	if planRel == manifestRel || planRel == artifactRel || manifestRel == artifactRel {
 		return nil, fmt.Errorf("%w: plan, manifest and artifact paths must be distinct", ErrReviewResultInvalid)
 	}
-	intentRel := pendingIntentRel(manifestRel)
-	if p.intentAbs, _, err = containedRel(realRoot, root, intentRel); err != nil {
-		return nil, err
-	}
+	p.intentAbs = intentMarkerAbs(realRoot, manifestRel)
 	pendingAbs, err := findPendingIntentForManifest(realRoot, manifestRel)
 	if err != nil {
 		return nil, err
@@ -657,10 +682,19 @@ func mkdirAllDurable(realRoot, dirAbs string) error {
 			}
 			continue
 		}
-		if err := os.Mkdir(cur, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
-			return err
+		created := true
+		if err := os.Mkdir(cur, 0o755); err != nil {
+			if !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			created = false
 		}
 		if err := syncDirDurable(filepath.Dir(cur)); err != nil {
+			// Without removing a directory whose entry never became durable, a
+			// retry would see it as existing and never sync its parent.
+			if created {
+				_ = os.Remove(cur)
+			}
 			return err
 		}
 	}
@@ -910,24 +944,14 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 	if err != nil {
 		return "", err
 	}
-	intentAbs, _, err := containedRel(realRoot, root, pendingIntentRel(mRel))
+	// The exact or case-variant marker path is built from the contained
+	// directory plus the marker basename, so the leaf is never dereferenced.
+	intentAbs, err := findPendingIntentForManifest(realRoot, mRel)
 	if err != nil {
 		return "", err
 	}
-	variantAbs, err := findPendingIntentForManifest(realRoot, mRel)
-	if err != nil {
+	if err := rejectUnsafeIntentLeaf(intentAbs); err != nil {
 		return "", err
-	}
-	if variantAbs != intentAbs {
-		// A case-variant marker proven to alias this manifest is read and
-		// removed under the same containment rules as the exact one.
-		variantRel, rerr := filepath.Rel(realRoot, variantAbs)
-		if rerr != nil {
-			return "", fmt.Errorf("%w: %v", ErrPathEscape, rerr)
-		}
-		if intentAbs, _, err = containedRel(realRoot, root, filepath.ToSlash(variantRel)); err != nil {
-			return "", err
-		}
 	}
 	raw, err := os.ReadFile(intentAbs)
 	if os.IsNotExist(err) {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -386,46 +387,96 @@ func TestBuildZipRefusesSymlinksUnderBundledRoots(t *testing.T) {
 		t.Skipf("symlink creation not permitted: %v", err)
 	}
 
-	cases := map[string]func(t *testing.T, src string){
-		"file link inside a bundled directory": func(t *testing.T, src string) {
+	type refusal struct {
+		setup func(t *testing.T, src string)
+		want  string
+	}
+	cases := map[string]refusal{
+		"file link inside a bundled directory": {func(t *testing.T, src string) {
 			if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(src, "templates", "leak.tmpl")); err != nil {
 				t.Skipf("file symlink creation not permitted: %v", err)
 			}
-		},
-		"directory link inside a bundled directory": func(t *testing.T, src string) {
+		}, "refusing non-regular file templates/leak.tmpl"},
+		"directory link inside a bundled directory": {func(t *testing.T, src string) {
 			if err := os.Symlink(outside, filepath.Join(src, "schemas", "linked")); err != nil {
 				t.Skipf("directory symlink creation not permitted: %v", err)
 			}
-		},
-		"bundled directory root is a link": func(t *testing.T, src string) {
+		}, "refusing non-regular file schemas/linked"},
+		"bundled directory root is a link": {func(t *testing.T, src string) {
 			if err := os.RemoveAll(filepath.Join(src, ".github", "agents")); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Symlink(outside, filepath.Join(src, ".github", "agents")); err != nil {
 				t.Skipf("directory symlink creation not permitted: %v", err)
 			}
-		},
-		"bundled file root is a link": func(t *testing.T, src string) {
+		}, "refusing symlink bundled root .github/agents"},
+		"bundled file root is a link": {func(t *testing.T, src string) {
 			if err := os.Remove(filepath.Join(src, "AGENTS.md")); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(src, "AGENTS.md")); err != nil {
 				t.Skipf("file symlink creation not permitted: %v", err)
 			}
-		},
+		}, "refusing symlink bundled root AGENTS.md"},
+		"ancestor of a bundled root is a link": {func(t *testing.T, src string) {
+			if err := os.MkdirAll(filepath.Join(outside, "agents"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(outside, "agents", "x.md"), []byte("leak"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(filepath.Join(src, ".github")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(src, ".github")); err != nil {
+				t.Skipf("directory symlink creation not permitted: %v", err)
+			}
+		}, "refusing symlink ancestor .github of bundled root .github/agents"},
 	}
-	for name, setup := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			src := newBuildSource(t)
-			setup(t, src)
+			tc.setup(t, src)
 			out := filepath.Join(t.TempDir(), DefaultBundleFilename)
-			if _, err := BuildZip(src, out); err == nil {
+			_, err := BuildZip(src, out)
+			if err == nil {
 				t.Fatal("BuildZip accepted a symlink under a bundled root")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %q, want it to contain %q", err, tc.want)
 			}
 			if _, err := os.Stat(out); err == nil {
 				t.Fatal("BuildZip wrote an archive despite refusing a symlink")
 			}
 		})
+	}
+}
+
+func TestBuildZipFailsOnUnreadableSubtree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits are not enforced on Windows")
+	}
+	src := newBuildSource(t)
+	locked := filepath.Join(src, "templates", "locked")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "hidden.tmpl"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Skipf("chmod not permitted: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("directory permissions are not enforced for this user")
+	}
+	out := filepath.Join(t.TempDir(), DefaultBundleFilename)
+	if _, err := BuildZip(src, out); err == nil {
+		t.Fatal("BuildZip silently skipped an unreadable subtree")
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Fatal("BuildZip wrote an archive despite an unreadable subtree")
 	}
 }
 
