@@ -169,16 +169,26 @@ task's expected-RED roster, as P-004 defines it:
   the roster (Marker Convention below). A task declaring
   `harness-surface:none` has no roster and no RED obligation.
   `harness-surface:none` is allowed only for a task whose file budget
-  contains no Python production module under `src/`; if the current task
+  contains no production code module (`src/` in Python workspaces, `cmd/`
+  or `internal/` in Go workspaces, or the target workspace's configured
+  {{SOURCE_DIR}}); if the current task
   declares it but its file budget contains one, halt and report without
-  applying `harness-ready`. A docs-route task (Step 2a) also declares
+  applying `harness-ready`. A code-route `harness-surface:none` task (one
+  touching only non-docs harness artifacts such as templates, installed
+  mirrors, registries, or the harness manifest) stays on the code route and
+  receives `harness-ready` after compilation and structural verification,
+  without a RED roster. A docs-route task (Step 2a) also declares
   `harness-surface:none`; it never reaches this step.
-* **RED (R2)**: RED for a roster test is that test reported as `ERROR`
-  in the canonical command's output with its own unique
-  `NotImplementedError` marker. Attribution is roster-relative (R2):
-  each roster test is checked against the named `ERROR` set by its own
-  marker. A roster test absent from the named `ERROR` set, or named
-  with a different marker, is refused.
+* **RED (R2)**: RED for a roster test in a Python workspace is that test
+  reported as `ERROR` in the canonical command's output with its own unique
+  `NotImplementedError` marker. RED in a Go workspace follows the Go RED
+  convention in the Marker Convention below. Attribution is roster-relative
+  (R2): each roster test is checked against the named `ERROR` set (or, in
+  Go, the named failing-test set) by its own marker. A roster test absent
+  from that named set, or named with a different marker, is refused. In both
+  languages the marker or failure must originate from a production
+  RED-phase stub; a test body that raises or panics its own marker directly,
+  without exercising the production stub, is refused.
 
 **Marker Convention** (P-004, stated verbatim from the governing plan,
 where FI-9 is the RED-evidence rule P-004 states and a Proof G case ID is
@@ -194,6 +204,13 @@ record maps each roster test to its marker. Two roster tests sharing one
 marker is a cross-test marker, which FI-9 refuses. Structural tests that
 reach no stub (API, docstring, schema parity, pinned hash, alias, audit)
 are recorded outside the roster, like characterization tests.
+
+**Go RED convention**: in Go workspaces (`go test`), each roster test `t`
+reaches a production RED-phase stub that either calls
+`panic("<prefix>:<t>")` or returns an unimplemented sentinel or zero stub
+value, so that `go test -run '^TestName$'` fails on the roster test's
+specification assertion. Record the `<prefix>:<t>` marker per roster test
+in the RED evidence record.
 
 The following outcomes are NEVER valid red-phase evidence for a roster
 test and MUST be treated as harness defects requiring a fix before
