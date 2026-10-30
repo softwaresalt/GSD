@@ -596,7 +596,7 @@ completion.
       with a Python implementation installed reuse a
       `classify_shipment_close_path(manifest_items, workspace_backlog_dir)`-shaped
       function (this self-hosting repository's own implementation lives at
-      `internal/gates/shipment_closure.py`); other workspaces implement
+      `internal/gates/shipment_closure.go`); other workspaces implement
       the equivalent check directly against `.backlogit/queue/` +
       `.backlogit/archive/`. The classifier has exactly two outcomes here:
       `CASCADE` and `SAFE_CLOSE`.
@@ -703,7 +703,7 @@ completion.
       never to disposition-set deliberations.
 
       Apply the planner's containment checks before any byte read of a
-      record path, matching `shipment_closure.py`: the path must be
+      record path, matching `shipment_closure.go`: the path must be
       lexically and canonically contained in the backlog root, and it must
       not be a symlink, junction, or other reparse point. A path that fails
       either check is never opened or hashed; record it with outcome
@@ -726,7 +726,8 @@ completion.
 
       Superseded provenance only: the prior 1.10-era contract followed
       Backlogit's removed `linkedDeliberationIDs` helper. Under the verified
-      engine-semantics line (`5a4b70dd` / `v1.11.0`), the engine does not
+      engine-semantics line (`5a4b70dd` / `v1.11.0`, re-verified at
+      `718e710` / `v1.12.0`), the engine does not
       archive these disposition-set deliberations; their outcome is handled
       by INV-12 after the close-path gate.
 
@@ -738,11 +739,15 @@ completion.
       `probe_surface` (`mcp` or `cli`), `version`, and `commit` exactly as the
       probe returned them. Workspaces with a Python implementation installed
       apply `assess_cascade_engine_semantics` (this self-hosting repository's
-      own implementation lives at `internal/gates/shipment_closure.py`);
+      own implementation, `AssessCascadeEngineSemantics`, lives at
+      `internal/gates/engine_registry.go`, whose
+      `BacklogitEngineCompatibilityRegistry` and
+      `VerifiedCascadeEngineMinorLines` are the authoritative registry of the
+      engine behaviors this skill relies on);
       other workspaces apply the equivalent rules: the probed version is a
       released `X.Y.Z` or `vX.Y.Z` build (no pre-release or build metadata); its `X.Y`
       minor line is listed in P-015's token "Verified engine-semantics lines:
-      `1.11`"; and the probe surface equals the surface the close path will
+      `1.11`, `1.12`"; and the probe surface equals the surface the close path will
       invoke. Anything else, including a probe failure, timeout, or
       unparseable result, is `UNVERIFIED` with reason
       `ENGINE_SEMANTICS_UNVERIFIED`.
@@ -798,7 +803,13 @@ completion.
       `pre_close.engine_semantics`, `pre_close.close_path_selection`, and
       `pre_close.linked_deliberation_disposition` fields carry the Step 0(c)
       engine-semantics decision, close-path selection, and disposition
-      snapshot. The same record carries the path-specific baseline:
+      snapshot. The engine-semantics decision comes from a contemporaneous
+      CLI probe of the installed backlogit (`probe_surface`, `version`,
+      `commit`, `engine_verdict`), never a recorded constant, and the record
+      also carries `pre_close.classifier_verdict` and
+      `pre_close.qualifying_feature_ids`. The mutating run re-probes the
+      engine immediately before invoking it and exits 4 on any difference from
+      this record. The same record carries the path-specific baseline:
       `pre_close.observation_set` on a selected `SAFE_CLOSE`, and
       `pre_close.out_of_manifest_descendants` on either path. The prose in
       (a)–(c) above stays the specification the command implements; Ship
@@ -811,7 +822,15 @@ completion.
       (an existing `pre_close` record exits 2 and is left untouched) and only
       creates a new record. `--classify-only --replace-pre-close` overwrites
       an existing `pre_close` record and needs the same destructive-command
-      approval as the mutating run. The mutating
+      approval as the mutating run. It also supersedes a finalized
+      `post_close` record, but only when that record carries
+      `mutation_state: none` (a failed run that provably mutated nothing)
+      and the shipment is still in `queue/`: the superseded record is
+      preserved verbatim as
+      `docs/closure/evidence/{shipment_id}-{feature_id}-close-evidence.superseded-{old_run_id}.json`
+      and the new `pre_close` record names it in `supersedes_run_id`. A
+      `post_close` record with any other `mutation_state` (`completed` or
+      `indeterminate`) is never replaced (exit 7). The mutating
       `gsd shipment cascade-close` invocation (no `--classify-only`)
       **is** the destructive command: it needs the same operator approval
       that a direct `backlogit shipment ship` call needs (explicit operator
@@ -831,10 +850,11 @@ completion.
       | mutating `--detach` | 9 | Started, not complete: a mutation is possible. Never a result and never authorizes a commit. Run `--poll --wait <seconds>` until a final exit code, then route that code as the mutating row for it. If the supervised run already finished inside the acknowledgement window, `--detach` returns that run's final exit code instead: route it as the mutating row for that code |
       | `--poll` | 9 | Still running: keep polling within the supervision budget (the stall bound). Not a result |
       | `--poll` | 0, 5, 6, 8 | The supervised run's final exit code: route it as the mutating row for the same code |
+      | `--poll` | 2 with `phase_written: pre_close` and the failure `the supervised run ended: never_started` | The detached supervisor never spawned the engine (its authorization expired under host load): nothing ran and the evidence record rolled back to `pre_close`. Confirm the journal's `exit.json` state is `never_started`, the record is `pre_close`, and `git status` of the backlog root is clean, then retry the mutating command ONCE with `--detach` (with destructive-command approval), or fall back once to the attached run mode with `--caller-wait` of at least `--timeout` + 600 s, which has no authorization handshake. A second `never_started`, or any `--poll` exit 2 without that proof, is a HALT for the operator: write a checkpoint, never run `--recover`, and never remove the lock |
       | `--poll` | 7 with `recovery_available` | The supervisor is gone and the record is `invoking`. HALT, then see the Recovery routing below. Never re-run the mutating command |
       | `--recover` | 0 | A recovered evidence record that passes the closure-evidence gate: continue as mutating exit 0, and record the recovered evidence in the closure artifact (Recovery routing below). `--recover --dry-run` also exits 0 when it is eligible: it writes nothing, even if the planned verdict is a failure, so it is a report and never a recovery |
       | `--recover` | 2 | Retry the attached mutating command, with destructive-command approval, ONLY when the `--json` report shows `recovery_action: rollback` and `phase_written: pre_close` (a never-started run rolled back to `pre_close`). Any other exit 2 (an argument or input error, or evidence already finalized) is a HALT for the operator: it does not prove the original invocation was mutation-free |
-      | `--recover` | 5, 6, 10 | HALT. Operator review. 10 is a refusal: no evidence record is written (a provably dead owner's lock may already have been tombstoned); 5 and 6 are determinate failure records the gate refuses |
+      | `--recover` | 5, 6, 10 | HALT. Operator review. 10 is a refusal: no evidence record is written and the pair lock is left in place, because every read-only check (liveness, journal, postconditions) runs before any lock takeover; 5 and 6 are determinate failure records the gate refuses |
       | mutating | 3 | Reached only when no `cascade`-selected `--classify-only` record preceded the run, which the routing above never does. Nothing was mutated: HALT, operator review, and never `SAFE_CLOSE` on this result (the Cascade Close Sub-Procedure's No-substitution rule). A selected-path change after a `CASCADE` `--classify-only` selection is exit 4, never 3 |
       | either | 2, 4 | HALT. Nothing was mutated. Exit 4 includes an engine re-probe difference and any difference from the `cascade`-selected `--classify-only` record, and is never answered with `SAFE_CLOSE`. Fix the input, or ask the operator |
       | either | 5, 6, 8 | HALT. Operator review. No commit of the backlog root, no retry, no direct call |
@@ -855,7 +875,12 @@ completion.
       `postconditions_only`) is real evidence but carries facts marked
       `unknown`: the closure artifact's body states the recovery mode, that it
       was recovered, and which facts were unobserved, and `close_evidence`
-      cites the recovered record unmodified. Never hand-edit the record, and
+      cites the recovered record unmodified. Recovery never fabricates
+      `finished_at`, `exit_code`, or `timed_out`: `journal_complete` is
+      reported only when the journal holds a terminal state, an exit code, and
+      a finish time (and its stderr stream is not truncated); `journal_partial`
+      and `postconditions_only` record those facts as `unknown` and the
+      `mutation_state` as `indeterminate`. Never hand-edit the record, and
       treat a recovery refusal (exit 10) as a HALT for the operator.
 
       **Run mode**: the mutating command runs `--detach` followed by `--poll`
@@ -1072,7 +1097,15 @@ including 169-S (1153 s at N = 9), and replace the earlier F = 133 s, P = 35 s,
 which under-covered five of them. Operators recompute F and P from their own
 workspace's evidence records rather than trusting these values. The default
 suffices only when B <= 1800 (N <= 8 under the reference values); compute B per
-run rather than assuming the default.
+run rather than assuming the default. Under heavy host I/O (for example
+Windows Defender real-time scanning, observed in 216-S and 224-S at about
+112 s per artifact), use the host-load per-artifact cost P = 115 s: the default
+then suffices only when N <= 3, and B is `ComputeCascadeTimeoutBudget(N, true)`
+(`internal/shipmentclose/primitives.go`, clamped to 30-3600 s). A detached
+supervisor's authorization validity defaults to 120 s with a 180 s
+authorization window, resolved by `ResolveAuthorizeValiditySeconds` (the
+`GSD_CASCADE_AUTHORIZE_VALIDITY_SECONDS` override accepts 30-600 s, and the
+adaptive value scales from the engine probe latency and is floored at 120 s).
 If 1800 < B <= 3600, Ship adds `--timeout B` to the invocation above. If
 B > 3600, Ship does not start the mutating run and HALTs for an operator
 decision; it never invokes the command with a timeout known to be too
@@ -1453,7 +1486,7 @@ archive, one ID at a time.
    disposition-set deliberation's outcome with
    `compute_linked_deliberation_disposition(manifest_items, shipment_id, workspace_backlog_dir, engine=<the Step 0(c) engine-semantics decision>)`
    (this self-hosting repository's own implementation lives at
-   `internal/gates/shipment_closure.py`). The call passes no
+   `internal/gates/shipment_closure.go`). The call passes no
    `stash_path`, so the planner reads the active stash file at
    `.backlogit/stash.jsonl`. The planner result is consumed in this order. Check `planning_error` first: when `planning_error` is present, it
    is exempt from the planner-vs-snapshot equality check because the
@@ -2067,7 +2100,8 @@ If pre-mode cannot acquire the lock because another process holds it:
 * `.github/agents/_ship.agent.md` — integration points (Step 0.5, Step 6 safe-close)
 * `.github/agents/_stage.agent.md` — scope guard (Step 5.5)
 * `.github/policies/workflow-policies.md` — P-007 archive integrity policy; P-015 single-artifact closure (cascade prohibition) plus the flat-manifest `CASCADE` exception
-* `internal/gates/shipment_closure.py` — this self-hosting repository's own `classify_shipment_close_path` implementation, reused by Step 0 of Safe-Close Mode and, advisory and in-process, by Pre-Mode step 2b
+* `internal/gates/shipment_closure.go` — this self-hosting repository's own `classify_shipment_close_path` implementation, reused by Step 0 of Safe-Close Mode and, advisory and in-process, by Pre-Mode step 2b
+* `internal/gates/engine_registry.go` — this self-hosting repository's `BacklogitEngineCompatibilityRegistry`, `VerifiedCascadeEngineMinorLines`, `AssessCascadeEngineSemantics`, and `SelectClosePath`, which implement the Step 0(c) engine-semantics gate and close-path selection
 
 ## Model Routing
 
