@@ -381,7 +381,7 @@ func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
 		if info == nil {
 			continue
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return BuildResult{}, fmt.Errorf("bundle: refusing symlink bundled root %s", rootEntry)
 		}
 		if info.Mode().IsRegular() {
@@ -417,7 +417,9 @@ func BuildZip(sourceRoot, outputZipPath string) (BuildResult, error) {
 			if walkErr != nil {
 				return BuildResult{}, walkErr
 			}
+			continue
 		}
+		return BuildResult{}, fmt.Errorf("bundle: refusing non-regular bundled root %s (%s)", rootEntry, info.Mode().Type())
 	}
 	sort.Strings(relFiles)
 
