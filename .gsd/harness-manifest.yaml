@@ -485,6 +485,11 @@ artifacts:
     template: "skills/brainstorm/SKILL.md.tmpl"
     checksum: "287a98783f0056807e2fc42bf4ce12e9b232a6c23f5a9f3aba7cb86c4ed5eb02"
     note: "installed 212.002-T (core harness consolidation U2): rendered from the core template; LF-only SHA-256 over raw file bytes"
+  - path: ".github/skills/grill-me/SKILL.md"
+    primitive: 4
+    template: "skills/grill-me/SKILL.md.tmpl"
+    checksum: "f2580c1380f727dfce807e1814cf44709f6e5319f9833272ce175cfdcc53c757"
+    note: "installed 228-S/221.001-T (F59A6535): first-class grill-me intent-engineering skill rendered from the core template; LF-only SHA-256 over raw file bytes"
   - path: ".github/skills/browser-automation/SKILL.md"
     primitive: 10
     template: "skills/browser-automation/SKILL.md.tmpl"
