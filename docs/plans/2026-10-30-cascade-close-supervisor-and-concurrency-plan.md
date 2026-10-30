@@ -5,9 +5,9 @@ doc_type: plan
 date: 2026-10-30
 plan_id: "cascade-close-supervisor-and-concurrency"
 artifact_version: 1
-revision: 1
-plan_revision: 1
-plan_review_cycles: 1
+revision: 2
+plan_revision: 2
+plan_review_cycles: 2
 status: "reviewed"
 requires_plan_hardening: "yes"
 plan_hardening_status: "hardened"
@@ -16,7 +16,9 @@ shipment_id: "230-S"
 deliberation_path: "docs/decisions/2026-10-30-cascade-close-supervisor-and-concurrency-deliberation.md"
 source_history:
   - "created revision 1 from deliberation docs/decisions/2026-10-30-cascade-close-supervisor-and-concurrency-deliberation.md covering stash entries 48FCA1E1, A06AEEE1, 45BC65BD, C980195A, 883C5ABE, EB8888A2, and F1AEC34D"
-  - "review attempt 1: PASS (plan revision 1) -\u003e docs/reviews/review-history/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review-attempt-01.md"
+  - "review attempt 1: PASS (plan revision 1) -> docs/reviews/review-history/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review-attempt-01.md"
+  - "revised to revision 2 addressing PR #63 Copilot round-2 thread PRRT_kwDOVWDC_s6yLQzf"
+  - "review attempt 2: PASS (plan revision 2) -> docs/reviews/review-history/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review-attempt-02.md"
 review_manifest: docs/reviews/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review.md
 ---
 
@@ -37,7 +39,9 @@ Seven deferred scope expansions (`48FCA1E1`, `A06AEEE1`, `45BC65BD`, `C980195A`,
      - (2) Acquire the pair lock (`AcquirePairLock`) *before* reading, validating, or superseding the existing evidence record in `RunClassifyOnly` (`--replace-pre-close` and `--classify-only`) and `RunCascadeClose` so concurrent runs cannot clobber an `invoking` record or overwrite a finalized `post_close`;
      - (3) Configure `configureSubprocessGroup(cmd)` and set `cmd.WaitDelay = KillWaitDuration` (`5 * time.Second`) in `executeShipSubprocessDefault` so child processes inheriting pipes are killed on timeout and cannot hang `cmd.Run()` while holding the pair lock.
 3. **`A06AEEE1` (`medium` / `feature`) & `EB8888A2` (`medium` / `task`)**:
-   - Wire the detached/attached supervisor authorization handshake (`authorize.json`, `ack.json`, `exit.json`) in `internal/shipmentclose/`:
+   - Wire the production detached-supervisor launch, pair-lock ownership handoff, and detached/attached supervisor authorization handshake (`authorize.json`, `ack.json`, `exit.json`) in `internal/shipmentclose/` and `internal/cli/cli.go`:
+     - When `opts.Detach` is true (and not running inside the detached supervisor child itself), `RunCascadeClose` acquires the pair lock, writes `invoking` evidence and `authorize.json`, spawns the detached background supervisor process (`gsd shipment cascade-close --supervisor-run <run_id> ...` or `--shim` with `DetachSupervisorSpawner`, defaulting to launching `os.Executable()` in a detached process group while preserving an injectable `DetachSupervisorSpawner` / `ShipSubprocessRunner` for unit tests), hands off pair-lock ownership to the spawned supervisor PID in the lock file (`lock.HandOffTo(supervisorPID)` so the foreground caller's `defer` does not release the lock held by the live background supervisor, and only the supervisor releases it upon finalizing `post_close`), waits briefly for `ack.json` (or returns `ExitRunning (9)` with `status: "running"` while the supervisor continues asynchronously), and exits `9` (`ExitRunning` / `ExitStarted`) without blocking on the slow `backlogit shipment ship` child;
+     - The detached supervisor process (`RunDetachedSupervisor` invoked via `--supervisor-run <run_id>` / `--shim` in `runShipmentCascadeClose`) attaches to the handed-off pair lock (`AttachPairLock`), validates `authorize.json` (using the pre-spawn trust checks), writes `ack.json`, executes the `backlogit shipment ship` child, writes `exit.json` and the finalized `post_close` evidence record, and releases the pair lock;
      - Consume `ResolveAuthorizeValiditySeconds(probeLatency)`, `DefaultAuthorizeWindowSeconds`, `HostLoadPerArtifactSeconds`, and `ComputeCascadeTimeoutBudget` in `internal/shipmentclose/workflow.go`;
      - Re-extend the authorization validity window after supervisor acknowledgement (`ack.json`) (`EB8888A2`);
      - Emit `never_started` (`--poll` exit 2 with `phase_written: "pre_close"` and failure `"the supervised run ended: never_started"`) and roll the evidence record back from `invoking` to `pre_close` when the authorization validity window expires before child spawn (`A06AEEE1`);
@@ -58,7 +62,7 @@ Seven deferred scope expansions (`48FCA1E1`, `A06AEEE1`, `45BC65BD`, `C980195A`,
 | **R2** | `F1AEC34D` | Define shared pure functions `EvaluateRecoveryAvailability` and `DeriveCloseExitCode` plus shared constants (`KillWaitDuration`, journal outcomes, regexes) in `internal/shipmentclose/primitives.go` with table-driven parity tests, and wire them across `RunClassifyOnly`, `RunCascadeClose`, `PollCascadeClose`, and `RecoverCascadeClose` | Unit 1 (`223.001-T`), Unit 2 (`223.002-T`) |
 | **R3** | `45BC65BD` (part 1) | Eliminate fabricated verdict defaults (`"pass"`, `"VERIFIED"`, `"CASCADE"`, `"cascade"`, `"post_close"`) in `PollCascadeClose`; read fields from the journal and/or evidence record and return `nil` (or `"invoking"` / `"pre_close"` for `phase_written`) when unobserved | Unit 2 (`223.002-T`) |
 | **R4** | `C980195A` | Fail closed (`ExitLocked = 7`) in `RunClassifyOnly` when `ObservePairLock` returns `locked == true` even if `lock == nil`; acquire `AcquirePairLock` *before* reading/validating evidence in `RunClassifyOnly` and `RunCascadeClose`; set `cmd.WaitDelay` and terminate child process group/tree on timeout in `executeShipSubprocessDefault` | Unit 1 (`223.001-T`), Unit 2 (`223.002-T`) |
-| **R5** | `A06AEEE1`, `EB8888A2` | Implement supervisor handshake (`authorize.json`, `ack.json` validity re-extension, `exit.json`), `never_started` emission (`--poll` exit 2 with `phase_written: "pre_close"`), helper wiring (`ResolveAuthorizeValiditySeconds`, `DefaultAuthorizeWindowSeconds`, `HostLoadPerArtifactSeconds`, `ComputeCascadeTimeoutBudget`), pre-spawn binary/argv/bounds verification, and `--message` redaction / nonce-bound `argv_sha256` | Unit 3 (`223.003-T`) |
+| **R5** | `A06AEEE1`, `EB8888A2` | Implement production detached-supervisor launch (`--detach` returning exit `9` / `ExitRunning` without blocking on `backlogit shipment ship`), CLI background supervisor entry point (`--supervisor-run <run_id>` / `--shim` in `internal/cli/cli.go`), pair-lock ownership handoff (`HandOffTo` / `AttachPairLock`), supervisor handshake (`authorize.json`, `ack.json` validity re-extension, `exit.json`), `never_started` emission (`--poll` exit 2 with `phase_written: "pre_close"`), helper wiring (`ResolveAuthorizeValiditySeconds`, `DefaultAuthorizeWindowSeconds`, `HostLoadPerArtifactSeconds`, `ComputeCascadeTimeoutBudget`), pre-spawn binary/argv/bounds verification, and `--message` redaction / nonce-bound `argv_sha256` | Unit 3 (`223.003-T`) |
 | **R6** | `883C5ABE` | Force `safe_close` (exit 3) or halt on drift (exit 4) before cascade invocation when `delibPlan.HasCorruptOrAmbiguous()` is true; surface `os.Stat`/`os.Remove` errors with `DeliberationActionApplyFailed` and preserve `Outcome`/`ReasonCode`/`LinkSources` in `ApplyLinkedDeliberationDispositions`; compare shipment pre/post SHA-256 digest in `deriveMutationState`; truncate `stderrSnippet` on a valid UTF-8 rune boundary | Unit 4 (`223.004-T`) |
 | **R7** | `A06AEEE1`, `EB8888A2` | Update `templates/skills/shipment-reconcile/SKILL.md.tmpl`, `.github/skills/shipment-reconcile/SKILL.md`, and `.gsd/harness-manifest.yaml` checksums for wired supervisor handshake/helpers and operator-only `--confirm-owner-dead` / `--confirm-engine-stopped` flags | Unit 5 (`223.005-T`) |
 
@@ -158,7 +162,7 @@ Seven deferred scope expansions (`48FCA1E1`, `A06AEEE1`, `45BC65BD`, `C980195A`,
 * **Verification**:
   * `go test -v ./internal/shipmentclose -run "TestRunClassifyOnly|TestRunCascadeClose|TestExecuteShipSubprocess|TestPollCascadeClose"`
 
-### Unit 3 (`223.003-T`): Detached Supervisor Authorization Handshake (`authorize.json`/`ack.json`/`exit.json`), `never_started` Emission, and Trust Hardening
+### Unit 3 (`223.003-T`): Production Detached-Supervisor Launch, Lock-Ownership Handoff, Supervisor Authorization Handshake (`authorize.json`/`ack.json`/`exit.json`), `never_started` Emission, and Trust Hardening
 
 * **Source Stash IDs**: `A06AEEE1` (`medium` / `feature`), `EB8888A2` (`medium` / `task`)
 * **Size / Complexity**: `M` / `medium` (~1.5 hours)
@@ -170,42 +174,59 @@ Seven deferred scope expansions (`48FCA1E1`, `A06AEEE1`, `45BC65BD`, `C980195A`,
   * `internal/shipmentclose/primitives.go`
   * `internal/shipmentclose/workflow_test.go`
   * `internal/shipmentclose/cascade_close_hardening_test.go`
+  * `internal/cli/cli.go`
+  * `internal/cli/cli_test.go`
 * **Changes Required**:
-  1. **`internal/shipmentclose/journal_persist.go`**:
+  1. **`internal/shipmentclose/primitives.go` & `internal/shipmentclose/journal_persist.go`**:
+     - Define `ExitRunning = ExitStarted` (`9`) in `internal/shipmentclose/primitives.go`.
      - Add `"never_started": true` to `ValidJournalStates` and `TerminalJournalStates`.
+     - Add `handedOff bool` to `PairLock` and implement `HandOffTo(newOwnerPID int) error` and `AttachPairLock(workspaceRoot, shipmentID, featureID, runID string, ownerPID int) (*PairLock, error)` in `internal/shipmentclose/journal_persist.go`:
+       - `lock.HandOffTo(supervisorPID)` updates `lock.OwnerPID = supervisorPID`, atomically rewrites the lock file on disk so `ObservePairLock` sees `OwnerPID == supervisorPID`, and sets `lock.handedOff = true` so the foreground `--detach` caller's `defer lock.Release()` is a no-op and does NOT release the pair lock held by the live background supervisor.
+       - `AttachPairLock` reads and validates the existing lock file (`RunID == runID` and `OwnerPID == ownerPID`) inside the detached supervisor process so `defer supLock.Release()` removes the lock file only when the background supervisor finishes finalizing `post_close` (or rolls back to `pre_close` on `never_started`).
      - Implement `RedactArgv(argv []string) []string` (replacing the argument value immediately following `"--message"` with `"[REDACTED_MESSAGE]"` and applying `Redact` to all elements) and `ComputeBoundArgvSHA256(argv []string, nonce string) string` (computing HMAC-SHA256 / domain-separated SHA-256 over `RedactArgv(argv)` and `nonce`, and updating `ArgvSHA256(argv)` to hash `RedactArgv(argv)` so the unredacted `--message` is never hashed raw in committed evidence records, per `EB8888A2`).
      - Define `AuthorizeRecord` (`authorize.json`), `AckRecord` (`ack.json`), and `ExitRecord` (`exit.json`), with helpers:
        - `WriteAuthorizeRecord(jDir string, auth AuthorizeRecord) error` and `LoadAuthorizeRecord(jDir string) (*AuthorizeRecord, error)`
-       - `AcknowledgeAndExtendAuthorize(jDir string, auth *AuthorizeRecord, now time.Time, windowSeconds int) (*AckRecord, error)`: verifies ` !now.After(expiresAt) `, writes `ack.json` (`run_id`, `nonce`, `acknowledged_at_utc`, `extended_expires_at_utc`), and extends `auth.ExpiresAtUTC` by `windowSeconds` (`DefaultAuthorizeWindowSeconds = 180`) in `authorize.json` (`EB8888A2`).
+       - `AcknowledgeAndExtendAuthorize(jDir string, auth *AuthorizeRecord, now time.Time, windowSeconds int) (*AckRecord, error)`: verifies `!now.After(expiresAt)`, writes `ack.json` (`run_id`, `nonce`, `acknowledged_at_utc`, `extended_expires_at_utc`), and extends `auth.ExpiresAtUTC` by `windowSeconds` (`DefaultAuthorizeWindowSeconds = 180`) in `authorize.json` (`EB8888A2`).
        - `WriteExitRecord(jDir string, state string, exitCode int, phaseWritten string, failures []string) error`.
-  2. **`internal/shipmentclose/workflow.go`**:
+  2. **`internal/shipmentclose/workflow.go` & `internal/cli/cli.go`**:
      - Update `probeEngineSemantics(binaryPath string)` to return `(gates.EngineSemanticsDecision, time.Duration, error)` passing through the measured `latency` from `gates.ProbeBacklogitVersionFunc`.
      - In `buildPreClose` (called by `RunClassifyOnly` and `RunCascadeClose`), consume `ResolveAuthorizeValiditySeconds(probeLatency)`, `DefaultAuthorizeWindowSeconds`, `HostLoadPerArtifactSeconds`, and `ComputeCascadeTimeoutBudget(len(preClass.ManifestItemIDs)+1, probeLatency >= 2*time.Second)` (`A06AEEE1`), recording `authorize_validity_seconds`, `authorize_window_seconds`, and `recommended_timeout_budget` in `pre_close`.
-     - Add injectable clock/hook seams `SupervisorNowFunc = func() time.Time { return time.Now().UTC() }` and `SupervisorPreAckDelayFunc func()` / `SupervisorPreSpawnDelayFunc func()` for deterministic testing of pre-ack and pre-spawn authorization window expiry.
+     - Add injectable clock/hook/spawner seams `SupervisorNowFunc = func() time.Time { return time.Now().UTC() }`, `SupervisorPreAckDelayFunc func()`, `SupervisorPreSpawnDelayFunc func()`, and `DetachSupervisorSpawner = spawnDetachedSupervisorDefault` (plus `ShipSubprocessRunner` / `ExecuteShipSubprocessFunc`) for deterministic unit and end-to-end testing.
      - In `RunCascadeClose`:
        - Record `"tool": map[string]any{"binary_path": opts.Resolved.Path, "binary_sha256": opts.Resolved.SHA256}`, `"argv_sha256": journal.ArgvSHA256`, and `"argv_match": true` on `invokingRecord` (without leaking raw `owner_host`/`owner_pid` into the committed evidence record, per `EB8888A2`).
        - Write `authorize.json` in `jDir` with `ValiditySeconds: ResolveAuthorizeValiditySeconds(probeLatency)`, `WindowSeconds: DefaultAuthorizeWindowSeconds`, `RecommendedTimeoutBudget: ComputeCascadeTimeoutBudget(...)`, `TimeoutSeconds: timeout`, `StreamCapBytes: StreamCapBytes`, `QuiescenceGraceSeconds: QuiescenceGraceSeconds`, `Workspace: opts.Workspace`, `BinaryPath: opts.Resolved.Path`, `BinarySHA256: opts.Resolved.SHA256`, and `ArgvSHA256: journal.ArgvSHA256`.
-       - Execute the supervisor handshake (`runSupervisedHandshakeAndCheck`):
-         1. Check pre-ack expiry (`SupervisorNowFunc().After(issuedExpiresAt)`): if expired before supervisor acknowledgement, emit `never_started`!
-         2. Acknowledge startup and re-extend `authorize.json` validity window via `AcknowledgeAndExtendAuthorize(jDir, &auth, SupervisorNowFunc(), DefaultAuthorizeWindowSeconds)` (`EB8888A2`).
-         3. Run `ValidateSupervisorPreSpawn` (`EB8888A2`):
-            - Check extended window expiry (`SupervisorNowFunc().After(extendedExpiresAt)`): if expired before child spawn, emit `never_started`!
-            - Cross-check `auth.ArgvSHA256 == journal.ArgvSHA256` and `invokingRecord["argv_sha256"] == journal.ArgvSHA256`.
-            - Re-hash `opts.Resolved.Path` (`VerifyBinarySHA256(opts.Resolved.Path, opts.Resolved.SHA256)`) when `opts.Resolved.Path` is a file on disk (or via `VerifyBinarySHA256Func` seam so hermetic unit tests using `"backlogit"` stub binary path continue to pass while tampered binaries fail closed!).
-            - Verify canonical `cwd == workspace` and bounds: `30 <= auth.TimeoutSeconds <= 3600`, `4096 <= auth.StreamCapBytes <= 16*1024*1024`, `1 <= auth.QuiescenceGraceSeconds <= 60`.
-         4. On `never_started` (`A06AEEE1`):
-            - Roll the evidence record on disk back from `invoking` to `pre_close` (preserving `run_id`, `pre_close`, and `captured_at`).
-            - Set `journal.State = "never_started"`, `journal.Outcome = OutcomeNeverStarted`, `journal.PhaseWritten = "pre_close"`, `ec := ExitInput (2)`, `journal.ExitCode = &ec`, `journal.Failures = []string{"the supervised run ended: never_started"}`, save `meta.json` and `exit.json`.
-            - Return `CascadeCloseOutcome{ExitCode: ExitInput, Message: "the supervised run ended: never_started", EvidencePath: strPtr(evPath), JournalPath: strPtr(jDir), PhaseWritten: strPtr("pre_close"), ClassifierVerdict: strPtr("CASCADE"), EngineVerdict: strPtr(engineVerdict), SelectedClosePath: strPtr("cascade"), RecoveryAvailable: boolPtr(false), Failures: []string{"the supervised run ended: never_started"}}`.
+       - **When `opts.Detach` is `true` (and not running inside the detached supervisor child itself)**:
+         1. Spawn the detached background supervisor process via `DetachSupervisorSpawner(opts.Workspace, opts.ShipmentID, opts.FeatureID, journal.RunID)` — defaulting to launching `os.Executable()` with `shipment cascade-close --supervisor-run <run_id> --workspace <workspace> --shipment <shipment_id> --feature <feature_id>` in a detached process group (`configureSubprocessGroup(cmd)` / `cmd.Start()`, releasing the child handle after recording `supervisorPID := cmd.Process.Pid`).
+         2. Hand off pair-lock ownership to `supervisorPID` via `lock.HandOffTo(supervisorPID)` and update `journal.WrapperPID = supervisorPID` in `meta.json` so the foreground caller's `defer lock.Release()` does NOT release the pair lock held by the live background supervisor, and only the supervisor releases it upon finalizing `post_close` (or `never_started`).
+         3. Wait briefly (bounded acknowledgement window, e.g. up to `DetachAckWaitDuration`) for `ack.json` (or an immediate pre-ack `never_started` `exit.json`). If `exit.json` already recorded `never_started`, return that `ExitInput (2)` outcome immediately; otherwise return `CascadeCloseOutcome{ExitCode: ExitRunning, Message: "detached cascade-close supervisor started (status: running)", EvidencePath: strPtr(evPath), JournalPath: strPtr(jDir), PhaseWritten: strPtr("invoking"), ClassifierVerdict: strPtr("CASCADE"), EngineVerdict: strPtr(engineVerdict), SelectedClosePath: strPtr("cascade")}` (`ExitRunning = 9`) without blocking on the slow `backlogit shipment ship` child.
+       - **Detached Supervisor Process (`RunDetachedSupervisor` in `internal/shipmentclose/workflow.go` and `--supervisor-run <run_id>` / `--shim` in `internal/cli/cli.go` `runShipmentCascadeClose`)**:
+         1. In `internal/cli/cli.go` (`runShipmentCascadeClose`), accept `--supervisor-run <run_id>` (and `--shim` alias) with `--workspace`, `--shipment`, and `--feature`, dispatching to `shipmentclose.RunDetachedSupervisor(workspace, shipmentID, featureID, runID)` and returning its exit code.
+         2. `RunDetachedSupervisor` attaches to the handed-off pair lock (`supLock, err := AttachPairLock(workspaceRoot, shipmentID, featureID, runID, os.Getpid())` with `defer supLock.Release()`), loads `meta.json` (`CloseJournal`), `authorize.json` (`AuthorizeRecord`), and `evPath` (`invoking` record), and executes the supervisor handshake and child invocation (`executeSupervisedClose`):
+            - Check pre-ack expiry (`SupervisorNowFunc().After(issuedExpiresAt)`): if expired before supervisor acknowledgement, emit `never_started`!
+            - Acknowledge startup and re-extend `authorize.json` validity window via `AcknowledgeAndExtendAuthorize(jDir, &auth, SupervisorNowFunc(), DefaultAuthorizeWindowSeconds)` (`EB8888A2`), writing `ack.json`.
+            - Run `ValidateSupervisorPreSpawn` (`EB8888A2`):
+              * Check extended window expiry (`SupervisorNowFunc().After(extendedExpiresAt)`): if expired before child spawn, emit `never_started`!
+              * Cross-check `auth.ArgvSHA256 == journal.ArgvSHA256` and `invokingRecord["argv_sha256"] == journal.ArgvSHA256`.
+              * Re-hash `opts.Resolved.Path` (`VerifyBinarySHA256(opts.Resolved.Path, opts.Resolved.SHA256)`) when `opts.Resolved.Path` is a file on disk (or via `VerifyBinarySHA256Func` seam so hermetic unit tests using `"backlogit"` stub binary path continue to pass while tampered binaries fail closed!).
+              * Verify canonical `cwd == workspace` and bounds: `30 <= auth.TimeoutSeconds <= 3600`, `4096 <= auth.StreamCapBytes <= 16*1024*1024`, `1 <= auth.QuiescenceGraceSeconds <= 60`.
+            - On `never_started` (`A06AEEE1`):
+              * Roll the evidence record on disk back from `invoking` to `pre_close` (preserving `run_id`, `pre_close`, and `captured_at`).
+              * Set `journal.State = "never_started"`, `journal.Outcome = OutcomeNeverStarted`, `journal.PhaseWritten = "pre_close"`, `ec := ExitInput (2)`, `journal.ExitCode = &ec`, `journal.Failures = []string{"the supervised run ended: never_started"}`, save `meta.json` and `exit.json`, and release the pair lock.
+              * Return `CascadeCloseOutcome{ExitCode: ExitInput, Message: "the supervised run ended: never_started", EvidencePath: strPtr(evPath), JournalPath: strPtr(jDir), PhaseWritten: strPtr("pre_close"), ClassifierVerdict: strPtr("CASCADE"), EngineVerdict: strPtr(engineVerdict), SelectedClosePath: strPtr("cascade"), RecoveryAvailable: boolPtr(false), Failures: []string{"the supervised run ended: never_started"}}`.
+            - Otherwise, set `journal.State = "spawned"`, execute the `backlogit shipment ship` child via `ExecuteShipSubprocessFunc`, write `stdout.raw`/`stderr.raw`, build the `CascadeEvidenceBundle`, write `exit.json`, the finalized `post_close` evidence record (`evPath`), and terminal `meta.json`, and release the pair lock via `defer supLock.Release()`.
+       - When `opts.Detach` is `false` (attached mode), `RunCascadeClose` runs the same `executeSupervisedClose` handshake and child execution in-process while holding `lock`.
      - In `PollCascadeClose`:
        - When `j.State == "never_started"` or `j.Outcome == OutcomeNeverStarted`, return `ExitCode: ExitInput (2)`, `Message: "the supervised run ended: never_started"`, `PhaseWritten: strPtr("pre_close")`, `PostconditionVerdict: nil`, `OutcomeSource: strPtr("journal_outcome")`, `RecoveryAvailable: boolPtr(false)`, `Failures: []string{"the supervised run ended: never_started"}` (`A06AEEE1`).
-  3. **`internal/shipmentclose/workflow_test.go` & `internal/shipmentclose/cascade_close_hardening_test.go`**:
+  3. **`internal/shipmentclose/workflow_test.go`, `internal/shipmentclose/cascade_close_hardening_test.go`, & `internal/cli/cli_test.go`**:
+     - Add `TestDetachSpawnsAsyncSupervisorHoldsLockAndCompletesViaPoll`: end-to-end test proving that a slow close continues asynchronously after `--detach` returns exit `9` (`ExitRunning` / `ExitStarted`), holds the pair lock under the supervisor PID while running (`PollCascadeClose` returns exit `9` while in flight and concurrent `RunCascadeClose` is refused with `ExitLocked = 7`), and completes to exit `0` (`post_close`, `ack.json` + `exit.json` written, lock released) through subsequent `--poll` invocations, while preserving an injectable runner/spawner (`DetachSupervisorSpawner` / `ExecuteShipSubprocessFunc`) for deterministic unit tests.
      - Add `TestSupervisorHandshakeAckExtendsWindowAndSpawns` (`A06AEEE1`, `EB8888A2`).
      - Add `TestSupervisorNeverStartedRollsBackToPreCloseAndPollReturnsExit2` (`A06AEEE1`).
      - Add `TestSupervisorPreSpawnTrustChecksRejectTamperedBinaryOrArgvOrBounds` (`EB8888A2`).
      - Add `TestArgvSHA256RedactsMessageAndOmitsHostPIDFromCommittedEvidence` (`EB8888A2`).
+     - Add CLI test coverage in `internal/cli/cli_test.go` for `gsd shipment cascade-close --detach` / `--supervisor-run` / `--poll`.
 * **Verification**:
-  * `go test -v ./internal/shipmentclose -run "TestSupervisor|TestArgvSHA256"`
+  * `go test -v ./internal/shipmentclose -run "TestDetach|TestSupervisor|TestArgvSHA256"`
+  * `go test -v ./internal/cli -run "TestCascadeClose"`
 
 ### Unit 4 (`223.004-T`): INV-12 Corrupt/Dual-Homed Pre-Invocation Gate, `ApplyLinkedDeliberationDispositions` Error Surfacing, `deriveMutationState` Shipment Digest Check, and UTF-8 Rune-Safe `stderrSnippet`
 
@@ -291,5 +312,11 @@ Seven deferred scope expansions (`48FCA1E1`, `A06AEEE1`, `45BC65BD`, `C980195A`,
   * When `.backlogit/queue/{shipment_id}.md` is mutated in place during a failed run (`PreShipmentSHA256 != PostShipmentSHA256`), `deriveMutationState` returns `"indeterminate"` so `--replace-pre-close` refuses supersession (`ExitLocked = 7`).
 
 ### 3. Rollback & Recovery Plan
-* All changes are confined to `internal/shipmentclose/`, `internal/gates/`, `templates/skills/shipment-reconcile/SKILL.md.tmpl`, `.github/skills/shipment-reconcile/SKILL.md`, and `.gsd/harness-manifest.yaml`.
+* All changes are confined to `internal/shipmentclose/`, `internal/gates/`, `internal/cli/`, `templates/skills/shipment-reconcile/SKILL.md.tmpl`, `.github/skills/shipment-reconcile/SKILL.md`, and `.gsd/harness-manifest.yaml`.
 * Each unit (`223.001-T`..`223.005-T`) compiles cleanly and passes `go test ./...` at its commit boundary, allowing per-unit or whole-shipment `git revert`.
+
+## Plan Review
+
+* **Review Manifest**: `docs/reviews/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review.md`
+* **Attempt 1 (`plan_revision: 1`)**: `PASS` (`multi-agent`) -> `docs/reviews/review-history/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review-attempt-01.md`
+* **Attempt 2 (`plan_revision: 2`)**: `PASS` (`multi-agent`) -> `docs/reviews/review-history/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review-attempt-02.md` (verified production detached-supervisor launch, `--supervisor-run`/`--shim` CLI entry point in `internal/cli/cli.go`, pair-lock ownership handoff via `HandOffTo`/`AttachPairLock`, and end-to-end asynchronous `--detach` exit `9` -> `--poll` exit `0` acceptance criterion addressing PR #63 Copilot round-2 thread `PRRT_kwDOVWDC_s6yLQzf`).

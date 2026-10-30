@@ -15,10 +15,11 @@ feature_id: "223-F"
 * **Mode**: `DARK_MODE_ACTIVE` (P-017, Batch 2 of 3 — `CAP-A2`)
 * **Resolved Route (P-013.5)**: `stage` -> `gemini-4-argon` / `google` / `high` / `long_context`
 * **Deliberation Artifact**: `docs/decisions/2026-10-30-cascade-close-supervisor-and-concurrency-deliberation.md` (`doc_type: deliberation`, `status: decided`)
-* **Implementation Plan**: `docs/plans/2026-10-30-cascade-close-supervisor-and-concurrency-plan.md` (`plan_id: "cascade-close-supervisor-and-concurrency"`, `revision: 1`, `requires_plan_hardening: "yes"`, `plan_hardening_status: "hardened"`)
-* **Plan Review Manifest & Attempt**:
-  * `docs/reviews/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review.md` (`verdict: PASS`, `dispatch_mode: multi-agent`)
+* **Implementation Plan**: `docs/plans/2026-10-30-cascade-close-supervisor-and-concurrency-plan.md` (`plan_id: "cascade-close-supervisor-and-concurrency"`, `revision: 2`, `requires_plan_hardening: "yes"`, `plan_hardening_status: "hardened"`)
+* **Plan Review Manifest & Attempts**:
+  * `docs/reviews/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review.md` (`verdict: PASS`, `dispatch_mode: multi-agent`, `latest_attempt: 2`, `plan_revision: 2`)
   * `docs/reviews/review-history/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review-attempt-01.md` (Architecture Strategist, Security Lens Reviewer, Scope Boundary Auditor, Constitution Reviewer — all `PASS`)
+  * `docs/reviews/review-history/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review-attempt-02.md` (Round-2 review at `plan_revision: 2` addressing PR #63 Copilot thread `PRRT_kwDOVWDC_s6yLQzf` — all `PASS`)
 
 ## P-021 C5/C6 Intake Obligations
 
@@ -34,7 +35,7 @@ feature_id: "223-F"
 * **Tasks**:
   1. `223.001-T` (`harness-surface:harness-architect`, `size: M`, `complexity: medium`): Split POSIX `IsProcessAlive` (`syscall.Signal(0)`), fix cross-host `EvaluateQuiescence`, and add shared recovery/exit-code helpers in `internal/shipmentclose/` (`48FCA1E1`, `45BC65BD` part 2, `F1AEC34D`)
   2. `223.002-T` (`harness-surface:harness-architect`, `size: M`, `complexity: medium`, depends on `223.001-T`): Eliminate fabricated `PollCascadeClose` defaults and harden pair-lock ordering, torn-lock refusal, and subprocess `WaitDelay` in `internal/shipmentclose/` (`45BC65BD` part 1, `C980195A`, `F1AEC34D`)
-  3. `223.003-T` (`harness-surface:harness-architect`, `size: M`, `complexity: medium`, depends on `223.001-T`, `223.002-T`): Wire detached supervisor handshake (`authorize.json`/`ack.json`/`exit.json`), `never_started` emission, helper consumption, and pre-spawn trust hardening in `internal/shipmentclose/` (`A06AEEE1`, `EB8888A2`)
+  3. `223.003-T` (`harness-surface:harness-architect`, `size: M`, `complexity: medium`, depends on `223.001-T`, `223.002-T`): Wire detached supervisor launch, lock handoff, handshake (`authorize.json`/`ack.json`/`exit.json`), `never_started`, and trust hardening in `internal/shipmentclose/` and `internal/cli/` (`A06AEEE1`, `EB8888A2`)
   4. `223.004-T` (`harness-surface:harness-architect`, `size: M`, `complexity: medium`, depends on `223.002-T`, `223.003-T`): Harden INV-12 corrupt-deliberation pre-gate, `ApplyLinkedDeliberationDispositions` errors, and `deriveMutationState` digest in `internal/gates/` and `internal/shipmentclose/` (`883C5ABE`)
   5. `223.005-T` (`harness-surface:none`, `size: M`, `complexity: low`, depends on `223.003-T`, `223.004-T`): Update `shipment-reconcile` skill template/mirror for wired supervisor handshake and operator-only recovery flags and sync `harness-manifest.yaml` (`A06AEEE1`, `EB8888A2`)
 
