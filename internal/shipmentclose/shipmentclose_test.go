@@ -1,12 +1,241 @@
 package shipmentclose
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/gates"
 )
+
+// TestMain keeps every test hermetic: no test may spawn a real backlogit binary for the engine probe.
+func TestMain(m *testing.M) {
+	orig := gates.ProbeBacklogitVersionFunc
+	gates.ProbeBacklogitVersionFunc = func(string, time.Duration) (string, string, time.Duration, error) {
+		return "1.12.0", "718e710", 5 * time.Millisecond, nil
+	}
+	code := m.Run()
+	gates.ProbeBacklogitVersionFunc = orig
+	os.Exit(code)
+}
+
+type probeResult struct {
+	version, commit string
+	err             error
+}
+
+// stubProbe serves the given probe results in order (the last repeats) and returns a call counter.
+func stubProbe(t *testing.T, results ...probeResult) *int {
+	t.Helper()
+	orig := gates.ProbeBacklogitVersionFunc
+	t.Cleanup(func() { gates.ProbeBacklogitVersionFunc = orig })
+	calls := 0
+	gates.ProbeBacklogitVersionFunc = func(string, time.Duration) (string, string, time.Duration, error) {
+		r := results[len(results)-1]
+		if calls < len(results) {
+			r = results[calls]
+		}
+		calls++
+		return r.version, r.commit, 5 * time.Millisecond, r.err
+	}
+	return &calls
+}
+
+// stubShip replaces the ship subprocess seam, archiving the shipment like the real engine, and counts executions.
+func stubShip(t *testing.T, qDir, aDir string) *int {
+	t.Helper()
+	orig := ExecuteShipSubprocessFunc
+	t.Cleanup(func() { ExecuteShipSubprocessFunc = orig })
+	execs := 0
+	ExecuteShipSubprocessFunc = func(argv []string, cwd string, timeout time.Duration) (int, string, string, bool) {
+		execs++
+		archivedShip := "---\nid: 050-S\nartifact_type: shipment\nstatus: archived\narchived_status: shipped\ncustom_fields:\n  items:\n    - 050.001-T\n---\nBody\n"
+		_ = os.WriteFile(filepath.Join(aDir, "050-S.md"), []byte(archivedShip), 0o644)
+		_ = os.Remove(filepath.Join(qDir, "050-S.md"))
+		return 0, `{"status":"shipped"}`, "", false
+	}
+	return &execs
+}
+
+func engineProbeWorkspace(t *testing.T) (tmp, qDir, aDir string) {
+	t.Helper()
+	tmp = t.TempDir()
+	qDir = filepath.Join(tmp, ".backlogit", "queue")
+	aDir = filepath.Join(tmp, ".backlogit", "archive")
+	_ = os.MkdirAll(qDir, 0o755)
+	_ = os.MkdirAll(aDir, 0o755)
+	shipMD := "---\nid: 050-S\nartifact_type: shipment\nstatus: shipped\ncustom_fields:\n  items:\n    - 050.001-T\n---\nBody\n"
+	memMD := "---\nid: 050.001-T\nartifact_type: task\nstatus: archived\narchived_status: shipped\n---\nBody\n"
+	_ = os.WriteFile(filepath.Join(qDir, "050-S.md"), []byte(shipMD), 0o644)
+	_ = os.WriteFile(filepath.Join(aDir, "050.001-T.md"), []byte(memMD), 0o644)
+	return tmp, qDir, aDir
+}
+
+func readEvidence(t *testing.T, out CascadeCloseOutcome) map[string]any {
+	t.Helper()
+	if out.EvidencePath == nil {
+		t.Fatalf("expected an evidence path, got %+v", out)
+	}
+	raw, err := os.ReadFile(*out.EvidencePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+func assertPreCloseContract(t *testing.T, rec map[string]any, classifier, engine, path string) {
+	t.Helper()
+	pre, _ := rec["pre_close"].(map[string]any)
+	if pre == nil {
+		t.Fatalf("pre_close missing: %+v", rec)
+	}
+	if pre["classifier_verdict"] != classifier {
+		t.Fatalf("pre_close.classifier_verdict = %v, want %s", pre["classifier_verdict"], classifier)
+	}
+	if _, ok := pre["qualifying_feature_ids"].([]any); !ok {
+		t.Fatalf("pre_close.qualifying_feature_ids must be a list, got %#v", pre["qualifying_feature_ids"])
+	}
+	if _, ok := pre["out_of_manifest_descendants"].([]any); !ok {
+		t.Fatalf("pre_close.out_of_manifest_descendants must be a list, got %#v", pre["out_of_manifest_descendants"])
+	}
+	if d, _ := pre["linked_deliberation_disposition"].(map[string]any); d == nil {
+		t.Fatalf("pre_close.linked_deliberation_disposition missing")
+	}
+	sem, _ := pre["engine_semantics"].(map[string]any)
+	if sem == nil || sem["engine_verdict"] != engine || sem["probe_surface"] != "cli" {
+		t.Fatalf("pre_close.engine_semantics unexpected: %#v", pre["engine_semantics"])
+	}
+	sel, _ := pre["close_path_selection"].(map[string]any)
+	if sel == nil || sel["selected_close_path"] != path || sel["engine_verdict"] != engine || sel["classifier_verdict"] != classifier {
+		t.Fatalf("pre_close.close_path_selection unexpected: %#v", pre["close_path_selection"])
+	}
+	if rec["engine_verdict"] != engine || rec["selected_close_path"] != path || rec["classifier_verdict"] != classifier {
+		t.Fatalf("top-level verdicts unexpected: %v/%v/%v", rec["classifier_verdict"], rec["engine_verdict"], rec["selected_close_path"])
+	}
+}
+
+func TestEngineProbeVerifiedSelectsCascade(t *testing.T) {
+	for _, version := range []string{"1.11.0", "1.12.0"} {
+		t.Run(version, func(t *testing.T) {
+			tmp, qDir, aDir := engineProbeWorkspace(t)
+			stubProbe(t, probeResult{version: version, commit: "718e710"})
+			execs := stubShip(t, qDir, aDir)
+			sha := strings.Repeat("b", 40)
+			resolved := ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("c", 64)}
+
+			cOut := RunClassifyOnly(tmp, "050-S", "050-F", sha, resolved, false)
+			if cOut.ExitCode != ExitOK || cOut.EngineVerdict == nil || *cOut.EngineVerdict != "VERIFIED" {
+				t.Fatalf("classify-only: want exit 0 VERIFIED, got %+v", cOut)
+			}
+			rec := readEvidence(t, cOut)
+			assertPreCloseContract(t, rec, "CASCADE", "VERIFIED", "cascade")
+			if sem := rec["pre_close"].(map[string]any)["engine_semantics"].(map[string]any); sem["version"] != version {
+				t.Fatalf("engine_semantics.version = %v, want %s", sem["version"], version)
+			}
+
+			mOut := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: resolved, Timeout: 60})
+			if mOut.ExitCode != ExitOK || *execs != 1 {
+				t.Fatalf("mutating: want exit 0 with one execution, got %+v (execs=%d)", mOut, *execs)
+			}
+			assertPreCloseContract(t, readEvidence(t, mOut), "CASCADE", "VERIFIED", "cascade")
+		})
+	}
+}
+
+func TestEngineProbeUnverifiedFailsClosedToSafeClose(t *testing.T) {
+	cases := map[string]probeResult{
+		"newer minor line": {version: "1.13.0", commit: "abc1234"},
+		"dirty build":      {version: "1.12.0+dirty", commit: "abc1234"},
+		"probe error":      {err: errors.New("exec: backlogit not found")},
+	}
+	for name, pr := range cases {
+		t.Run(name, func(t *testing.T) {
+			tmp, qDir, aDir := engineProbeWorkspace(t)
+			stubProbe(t, pr)
+			execs := stubShip(t, qDir, aDir)
+			sha := strings.Repeat("b", 40)
+			resolved := ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("c", 64)}
+
+			cOut := RunClassifyOnly(tmp, "050-S", "050-F", sha, resolved, false)
+			if cOut.ExitCode != ExitSafeCloseSelected {
+				t.Fatalf("classify-only: want exit 3, got %+v", cOut)
+			}
+			if cOut.ClassifierVerdict == nil || *cOut.ClassifierVerdict != "CASCADE" ||
+				cOut.EngineVerdict == nil || *cOut.EngineVerdict != "UNVERIFIED" ||
+				cOut.SelectedClosePath == nil || *cOut.SelectedClosePath != "safe_close" {
+				t.Fatalf("classify-only verdicts unexpected: %+v", cOut)
+			}
+			assertPreCloseContract(t, readEvidence(t, cOut), "CASCADE", "UNVERIFIED", "safe_close")
+
+			mOut := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: resolved, Timeout: 60})
+			if mOut.ExitCode != ExitSafeCloseSelected || *execs != 0 {
+				t.Fatalf("mutating: want exit 3 with no execution, got %+v (execs=%d)", mOut, *execs)
+			}
+			assertPreCloseContract(t, readEvidence(t, mOut), "CASCADE", "UNVERIFIED", "safe_close")
+		})
+	}
+}
+
+func TestEngineProbeReprobeDriftHaltsBeforeInvocation(t *testing.T) {
+	initial := probeResult{version: "1.12.0", commit: "718e710"}
+	cases := map[string]probeResult{
+		"version drift": {version: "1.11.0", commit: "718e710"},
+		"commit drift":  {version: "1.12.0", commit: "deadbee"},
+		"probe error":   {err: errors.New("probe timed out")},
+	}
+	for name, second := range cases {
+		t.Run(name, func(t *testing.T) {
+			tmp, qDir, aDir := engineProbeWorkspace(t)
+			calls := stubProbe(t, initial, second)
+			execs := stubShip(t, qDir, aDir)
+			out := RunCascadeClose(RunCascadeCloseOptions{
+				Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: strings.Repeat("b", 40),
+				Message: "Ship", Author: "ship", Resolved: ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("c", 64)}, Timeout: 60,
+			})
+			if out.ExitCode != ExitRevalidationDrift || *execs != 0 || *calls < 2 {
+				t.Fatalf("want exit 4, no execution, 2 probes; got %+v (execs=%d, probes=%d)", out, *execs, *calls)
+			}
+		})
+	}
+}
+
+func TestEngineProbePriorCascadeRecordDriftHaltsWithoutWriting(t *testing.T) {
+	tmp, qDir, aDir := engineProbeWorkspace(t)
+	stubProbe(t, probeResult{version: "1.12.0", commit: "718e710"})
+	execs := stubShip(t, qDir, aDir)
+	sha := strings.Repeat("b", 40)
+	resolved := ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("c", 64)}
+
+	cOut := RunClassifyOnly(tmp, "050-S", "050-F", sha, resolved, false)
+	if cOut.ExitCode != ExitOK {
+		t.Fatalf("classify-only: want exit 0, got %+v", cOut)
+	}
+	before, err := os.ReadFile(*cOut.EvidencePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stubProbe(t, probeResult{version: "1.13.0", commit: "718e710"})
+	out := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: resolved, Timeout: 60})
+	if out.ExitCode != ExitRevalidationDrift || *execs != 0 {
+		t.Fatalf("want exit 4 with no execution, got %+v (execs=%d)", out, *execs)
+	}
+	after, err := os.ReadFile(*cOut.EvidencePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("prior pre_close record must be left untouched on drift")
+	}
+}
 
 func TestRedactEventLogAndProbe(t *testing.T) {
 	raw := `Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 api_key="secret12345" ghp_1234567890abcdefghijklmnopqrstuv`
