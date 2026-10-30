@@ -84,6 +84,14 @@
 
 ### Added
 
+- **First-class `grill-me` intent-engineering skill (228-S / 221-F, F59A6535):** the new core skill
+  (`templates/skills/grill-me/SKILL.md.tmpl` and `.github/skills/grill-me/SKILL.md`) is synthesized from
+  `mattpocock-eng-skills` (design-tree frontier rounds, recommendation-first `❓ Q#` / `➡️ Recommended` questions,
+  fact-versus-decision separation), `atv-phoenix` (GROUND, ELICIT, CRYSTALLIZE with runnable `saw_red` ->
+  `green_after_red` acceptance checks), and `atv-starterkit` (Phase 0 clarity gate with a non-blocking P-017
+  `DARK_MODE_ACTIVE` `[ASSUMED]` fallback). It is wired into the Stage agent front-door routing, `brainstorm`,
+  `deliberate`, `impl-plan`, `AGENTS.md`, and `install-harness`, registered in the harness manifest, and documented in
+  `docs/primitives.md` and `docs/credits.md`.
 - **Fail-closed harness verification gates (163-S / 155-F):** CI gains a fail-closed `markdownlint`
   job and the checked-in pre-push hook treats a missing markdownlint as a failure; the shared scope
   script `scripts/markdownlint-changed.{sh,ps1}` selects changed Markdown against the merge-base
