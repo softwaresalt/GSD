@@ -141,7 +141,8 @@ before eliciting detailed requirements.
 
 Ask single, focused questions — prefer multiple-choice when it reduces operator
 effort. Do not batch many open questions at once. Let each answer inform the next
-question.
+question. The one exception is a `grill-me` frontier round (below), which asks up to
+4 independent, prerequisite-settled questions at once.
 
 When a `Standard` or `Deep` scope has branching design decisions or hidden
 assumptions across Outcome, Boundaries, Constraints, or Context, and no

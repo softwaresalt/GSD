@@ -51,7 +51,10 @@ when the work is a trivial, fully specified change.
 * `handoff`: (Optional) Where the Crystallized Intent Block goes when ready:
   `brainstorm`, `deliberate`, `plan` (feed `impl-plan`), `spec` (write an intent
   spec), `inline` (return the block to the caller), or `ask` (prompt the operator
-  to choose, then resolve to one of the paths above). Defaults to `ask`.
+  to choose, then resolve to one of the paths above). Defaults to `ask`. When
+  `dark_factory: true`, or when invoked by a calling skill or agent, `ask` never
+  prompts: it resolves to the caller-specified target, or to `inline` when none is
+  given.
 * `dark_factory`: (Optional) `true` only when the operator has used an explicit
   dark-mode trigger or the Orchestrator has already recorded `DARK_MODE_ACTIVE`.
   Defaults to `false`. See **Phase 0**.
@@ -163,7 +166,9 @@ the selected `handoff`:
 * `brainstorm`: pass the block to `brainstorm`, which structures it into stable
   `R#` requirements and a durable requirements artifact.
 * `deliberate`: pass the block to `deliberate` as the Problem Frame input.
-* `plan`: pass the block to `impl-plan`, which maps each `AC#` into its
+* `plan`: write the block to
+  `docs/product-specs/{YYYY-MM-DD}-{slug}-intent.md` (as for `spec`) and pass
+  that path to `impl-plan` as its `source`; `impl-plan` maps each `AC#` into its
   Requirements Trace and Implementation Units.
 * `spec`: write the block to
   `docs/product-specs/{YYYY-MM-DD}-{slug}-intent.md`.
