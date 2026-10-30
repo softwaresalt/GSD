@@ -600,8 +600,11 @@ func discoverLinkedDeliberations(shipmentFM map[string]any, memberFMs map[string
 
 // workspaceChildIndex maps each item ID to its sorted children, unioning explicit `children` lists with
 // reverse `parent_id` links from every item file in queue/ and archive/. Torn records contribute a
-// best-effort lenient parent_id so they cannot hide from the descendant walk.
-func workspaceChildIndex(storageRoot string) map[string][]string {
+// best-effort lenient parent_id so they cannot hide from the descendant walk. The second result lists
+// item IDs whose file cannot be scanned (symlink/reparse point, directory, or read failure); callers
+// must fail closed because such an entry could hide a descendant.
+func workspaceChildIndex(storageRoot string) (map[string][]string, []string) {
+	var unscannable []string
 	index := make(map[string]map[string]bool)
 	add := func(parent, child string) {
 		if parent == "" || child == "" || parent == child {
@@ -619,12 +622,13 @@ func workspaceChildIndex(storageRoot string) map[string][]string {
 		}
 		for _, e := range entries {
 			name := e.Name()
-			if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
+			if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
 				continue
 			}
 			id := strings.TrimSuffix(name, ".md")
 			path := filepath.Join(storageRoot, dir, name)
-			if backlogroot.IsSymlinkOrReparsePoint(path) {
+			if e.IsDir() || backlogroot.IsSymlinkOrReparsePoint(path) {
+				unscannable = append(unscannable, id)
 				continue
 			}
 			fm, _, _ := ParseMarkdownFrontmatter(path)
@@ -637,10 +641,13 @@ func workspaceChildIndex(storageRoot string) map[string][]string {
 				}
 				continue
 			}
-			if raw, err := os.ReadFile(path); err == nil {
-				if m := lenientParentIDRe.FindStringSubmatch(string(raw)); m != nil {
-					add(m[1], id)
-				}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				unscannable = append(unscannable, id)
+				continue
+			}
+			if m := lenientParentIDRe.FindStringSubmatch(string(raw)); m != nil {
+				add(m[1], id)
 			}
 		}
 	}
@@ -651,7 +658,8 @@ func workspaceChildIndex(storageRoot string) map[string][]string {
 		}
 		sort.Strings(out[parent])
 	}
-	return out
+	sort.Strings(unscannable)
+	return out, unscannable
 }
 
 // isInertArchivedDescendant applies the P-015 INV-6 allowlist: archive/ residency with the exact string status "archived".
@@ -932,7 +940,16 @@ func EvaluateShipmentCascadeEligibility(workspace, shipmentID string, storageRoo
 	sort.Strings(rootFeatureIDs)
 	var outOfManifest []string
 	if len(rootFeatureIDs) > 0 {
-		childIndex := workspaceChildIndex(root)
+		childIndex, unscannable := workspaceChildIndex(root)
+		for _, id := range unscannable {
+			if id == shipmentID {
+				continue
+			}
+			addUnsafe(id)
+			addReason("UNSAFE_EXTRA_LIVE_CHILDREN")
+			diagnostics = append(diagnostics, fmt.Sprintf(
+				"Item file '%s' cannot be scanned (symlink, reparse point, or unreadable); it could hide a descendant of a qualifying root feature, so P-015 INV-6 fails closed.", id))
+		}
 		visited := make(map[string]bool)
 		for _, rootID := range rootFeatureIDs {
 			visited[rootID] = true
@@ -1281,6 +1298,9 @@ func computeLinkedDeliberationDisposition(workspace, shipmentID, engineVerdict, 
 		case refs.referencedBy(dlID) != "":
 			retain(LinkedOutcomeRetainedSharedReference, "retained_shared_reference",
 				fmt.Sprintf("Deliberation '%s' is still referenced by %s outside closure_scope(S); retained.", dlID, refs.referencedBy(dlID)))
+		case refs.scanIncomplete():
+			retain(LinkedOutcomeRetainedSharedReference, "shared_reference_scan_incomplete",
+				fmt.Sprintf("Deliberation '%s' cannot be proven unreferenced because the shared-reference scan could not read every item or stash source; retained.", dlID))
 		case delibLinks[dlID].isWeakOnly():
 			retain(LinkedOutcomeRetainedDescriptionMention, "retained_description_mention",
 				fmt.Sprintf("Deliberation '%s' is only mentioned in description/references (%v), not linked via source_deliberation_id; retained.", dlID, linkSources))
@@ -1326,10 +1346,11 @@ func dualHomed(root, itemID string) bool {
 
 // sharedReferenceScanner finds live backlog items and active stash entries outside closure_scope(S) that mention a deliberation ID.
 type sharedReferenceScanner struct {
-	root    string
-	scope   map[string]bool
-	loaded  bool
-	sources []sharedReferenceSource
+	root       string
+	scope      map[string]bool
+	loaded     bool
+	incomplete bool
+	sources    []sharedReferenceSource
 }
 
 type sharedReferenceSource struct {
@@ -1343,43 +1364,61 @@ func (s *sharedReferenceScanner) load() {
 		return
 	}
 	s.loaded = true
-	if entries, err := os.ReadDir(filepath.Join(s.root, "queue")); err == nil {
-		for _, e := range entries {
-			name := e.Name()
-			if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
-				continue
-			}
-			id := strings.TrimSuffix(name, ".md")
-			path := filepath.Join(s.root, "queue", name)
-			if s.scope[id] || backlogroot.IsSymlinkOrReparsePoint(path) {
-				continue
-			}
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				continue
-			}
-			text := string(raw)
-			if fm, _, _ := ParseMarkdownFrontmatter(path); fm["artifact_type"] == "shipment" && fm["status"] == "shipped" {
-				continue
-			}
-			s.sources = append(s.sources, sharedReferenceSource{label: "live item " + id, id: id, text: text})
-		}
+	entries, err := os.ReadDir(filepath.Join(s.root, "queue"))
+	if err != nil && !os.IsNotExist(err) {
+		s.incomplete = true
 	}
-	if raw, err := os.ReadFile(filepath.Join(s.root, "stash.jsonl")); err == nil {
-		for i, line := range strings.Split(string(raw), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
+			continue
+		}
+		id := strings.TrimSuffix(name, ".md")
+		path := filepath.Join(s.root, "queue", name)
+		if s.scope[id] {
+			continue
+		}
+		if e.IsDir() || backlogroot.IsSymlinkOrReparsePoint(path) {
+			s.incomplete = true
+			continue
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			s.incomplete = true
+			continue
+		}
+		text := string(raw)
+		if fm, _, _ := ParseMarkdownFrontmatter(path); fm["artifact_type"] == "shipment" && fm["status"] == "shipped" {
+			continue
+		}
+		s.sources = append(s.sources, sharedReferenceSource{label: "live item " + id, id: id, text: text})
+	}
+	raw, err := os.ReadFile(filepath.Join(s.root, "stash.jsonl"))
+	if err != nil {
+		if !os.IsNotExist(err) {
+			s.incomplete = true
+		}
+		return
+	}
+	for i, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		if json.Unmarshal([]byte(line), &rec) == nil {
+			if state, ok := rec["state"].(string); ok && state != "" && state != "active" {
 				continue
 			}
-			var rec map[string]any
-			if json.Unmarshal([]byte(line), &rec) == nil {
-				if state, ok := rec["state"].(string); ok && state != "" && state != "active" {
-					continue
-				}
-			}
-			s.sources = append(s.sources, sharedReferenceSource{label: fmt.Sprintf("active stash entry (line %d)", i+1), text: line})
 		}
+		s.sources = append(s.sources, sharedReferenceSource{label: fmt.Sprintf("active stash entry (line %d)", i+1), text: line})
 	}
+}
+
+// scanIncomplete reports whether any item file or the stash could not be read, so absence of a reference is unproven.
+func (s *sharedReferenceScanner) scanIncomplete() bool {
+	s.load()
+	return s.incomplete
 }
 
 // referencedBy returns a description of the first outside source mentioning dlID, or "".

@@ -252,6 +252,37 @@ func TestComputeLinkedDeliberationDispositionSharedReference(t *testing.T) {
 	assertDisposition(t, f.entries("")["100-DL"], LinkedOutcomeArchived, "archived", "transition_and_archive")
 }
 
+func TestComputeLinkedDeliberationDispositionIncompleteSharedReferenceScanRetains(t *testing.T) {
+	setup := func() *dlFixture {
+		f := linkedScenario(t, strongLink, "Body\n")
+		f.item("queue", "100-DL", "deliberation", "queued", "", "DL\n")
+		return f
+	}
+
+	f := setup()
+	if err := os.MkdirAll(filepath.Join(f.root, "queue", "777-T.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	assertDisposition(t, f.entries("")["100-DL"], LinkedOutcomeRetainedSharedReference, "shared_reference_scan_incomplete", "retained")
+
+	f = setup()
+	f.item("queue", "778-T", "task", "pending", "", "Mentions 100-DL.\n")
+	if err := os.Symlink(filepath.Join(f.root, "queue", "778-T.md"), filepath.Join(f.root, "queue", "777-T.md")); err != nil {
+		t.Logf("symlink creation unavailable, skipping symlink case: %v", err)
+	} else {
+		if err := os.Remove(filepath.Join(f.root, "queue", "778-T.md")); err != nil {
+			t.Fatal(err)
+		}
+		assertDisposition(t, f.entries("")["100-DL"], LinkedOutcomeRetainedSharedReference, "shared_reference_scan_incomplete", "retained")
+	}
+
+	f = setup()
+	if err := os.MkdirAll(filepath.Join(f.root, "stash.jsonl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	assertDisposition(t, f.entries("")["100-DL"], LinkedOutcomeRetainedSharedReference, "shared_reference_scan_incomplete", "retained")
+}
+
 func TestComputeLinkedDeliberationDispositionWeakLinkGuard(t *testing.T) {
 	f := linkedScenario(t, "", "Background: see 100-DL.\n")
 	f.item("queue", "100-DL", "deliberation", "queued", "", "DL\n")

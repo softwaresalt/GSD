@@ -888,6 +888,18 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 	}
 
 	lock, locked, _ := ObservePairLock(workspaceRoot, shipmentID, featureID)
+	if locked && lock == nil && !opts.ConfirmOwnerDead {
+		msg := "pair lock exists but is unreadable or torn, so its owner cannot be proven dead without --confirm-owner-dead"
+		return CascadeCloseOutcome{
+			ExitCode:     ExitRecoveryRefused,
+			Message:      msg,
+			EvidencePath: strPtr(evPath),
+			JournalPath:  strPtr(jDir),
+			DryRun:       opts.DryRun,
+			Recovered:    false,
+			Failures:     []string{msg},
+		}
+	}
 	if locked && lock != nil {
 		liveness := CheckRecordedProcessLiveness(ProcessIdentity{PID: lock.OwnerPID, Host: lock.Host})
 		if liveness.Alive {
@@ -938,7 +950,8 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 		}
 	}
 	stderrTruncated := jErr == nil && streamTruncated(filepath.Join(jDir, "stderr.raw"))
-	if stderrTruncated && recoveryMode == "journal_complete" {
+	stdoutTruncated := jErr == nil && streamTruncated(filepath.Join(jDir, "stdout.raw"))
+	if (stderrTruncated || stdoutTruncated) && recoveryMode == "journal_complete" {
 		recoveryMode = "journal_partial"
 	}
 
@@ -1007,6 +1020,9 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 	}
 	if stderrTruncated {
 		facts["stderr_truncated"] = true
+	}
+	if stdoutTruncated {
+		facts["stdout_truncated"] = true
 	}
 
 	rec["phase"] = "post_close"

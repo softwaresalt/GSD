@@ -479,7 +479,7 @@ is never answered with `SAFE_CLOSE`.
 | `7` | The pair lock is already held, or an existing evidence record is an `invoking` record, unreadable, ambiguous, or names a different pair. Nothing invoked. With `--poll` and `recovery_available`: the supervisor is gone (see [Recovery](#recovery-recover)). | `unknown` | Yes |
 | `8` | The post-close evidence write failed after invocation. | `yes` | Yes |
 | `9` | `--detach` started, or `--poll` found, a supervised run still running. Not a result: the run is incomplete and a mutation is possible. (A `--detach` whose run already finished inside the acknowledgement window returns that run's final exit code instead.) | `yes` | No |
-| `10` | `--recover` was refused; no evidence record is written (a provably dead owner's lock may already have been tombstoned, because the lock takeover precedes reconstruction). | `unknown` | Yes |
+| `10` | `--recover` was refused; no evidence record is written (every read-only check runs before lock takeover, so the pair lock is left in place, except when the final evidence-record write itself fails after takeover). | `unknown` | Yes |
 
 Exits 5, 6, 7, 8, and 10 forbid committing the backlog root, re-running
 `cascade-close` (other than the `--recover` path an exit 7 routes to), calling
@@ -535,9 +535,9 @@ Recovery rebuilds the evidence record from what was observed, in this order:
      `phase_written: pre_close`); retry the mutating run attached only on that report. Any
      other `--recover` exit 2 (an argument or input error, or `evidence already finalized`)
      does not prove the original invocation was mutation-free: HALT to the operator;
-   * no evidence record, with exit 10, for anything that cannot be proven (a provably dead
-     owner's lock may already have been tombstoned by then, because the lock takeover
-     precedes reconstruction).
+   * no evidence record, with exit 10, for anything that cannot be proven (every read-only
+     check runs before lock takeover, so exit 10 leaves the pair lock in place, except when
+     the final evidence-record write itself fails after takeover).
 3. A second `--recover` on a finalized record exits 2 (`evidence already finalized`).
 
 `--confirm-owner-dead` and `--confirm-engine-stopped` are operator assertions for the

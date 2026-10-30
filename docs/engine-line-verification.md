@@ -85,7 +85,7 @@ Closes then use `SAFE_CLOSE`.
 | Line | Release | Engine commit | Verification |
 |---|---|---|---|
 | `1.11` | `1.11.0` | `131577c` | Verified against `ArchiveItem` and `ShipShipment` at `v1.11.0` (`internal/core/archive.go`, cascade commit `5a4b70dd`, engine test `TestUArchiveCandidateFlat_UnlistedLinkedDeliberationIsUntouched`) |
-| `1.12` | `1.12.0` | `718e710` | Verified against the same cascade semantics the registry entries `shipment_ship_flat_cascade` and `archive_item_single_artifact` assume: inert archived descendants, independent linked deliberations, and a single-artifact `ArchiveItem` |
+| `1.12` | `1.12.0` | `718e710` | Verified against the same cascade semantics the registry entries `shipment_ship_flat_cascade` and `archive_item_single_artifact` assume: inert archived descendants, independent linked deliberations, and a single-artifact `ArchiveItem`; probed `backlogit` 1.12.0 (`718e710`, released 2026-10-27); see `docs/decisions/2026-10-30-cascade-close-engine-probe-and-registry-deliberation.md` |
 
 `VerifiedCascadeEngineMinorLines` in `internal/gates/engine_registry.go` lists
 exactly these lines. `gsd verify-workspace` reports an installed backlogit

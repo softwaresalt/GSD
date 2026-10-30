@@ -726,8 +726,8 @@ completion.
 
       Superseded provenance only: the prior 1.10-era contract followed
       Backlogit's removed `linkedDeliberationIDs` helper. Under the verified
-      engine-semantics line (`5a4b70dd` / `v1.11.0`, re-verified at
-      `718e710` / `v1.12.0`), the engine does not
+      engine-semantics line (cascade commit `5a4b70dd`, released as
+      `v1.11.0` / `131577c`; re-verified at `v1.12.0` / `718e710`), the engine does not
       archive these disposition-set deliberations; their outcome is handled
       by INV-12 after the close-path gate.
 
@@ -737,13 +737,12 @@ completion.
       `backlogit_get_version` with `no_update_check: true`; over the CLI, run
       `backlogit version --no-update-check --format json`. Record
       `probe_surface` (`mcp` or `cli`), `version`, and `commit` exactly as the
-      probe returned them. Workspaces with a Python implementation installed
-      apply `assess_cascade_engine_semantics` (this self-hosting repository's
-      own implementation, `AssessCascadeEngineSemantics`, lives at
-      `internal/gates/engine_registry.go`, whose
-      `BacklogitEngineCompatibilityRegistry` and
-      `VerifiedCascadeEngineMinorLines` are the authoritative registry of the
-      engine behaviors this skill relies on);
+      probe returned them. Workspaces with a Python implementation
+      apply `assess_cascade_engine_semantics`; this repository's Go
+      implementation is `AssessCascadeEngineSemantics` in
+      `internal/gates/engine_registry.go` (registry
+      `BacklogitEngineCompatibilityRegistry`,
+      `VerifiedCascadeEngineMinorLines`);
       other workspaces apply the equivalent rules: the probed version is a
       released `X.Y.Z` or `vX.Y.Z` build (no pre-release or build metadata); its `X.Y`
       minor line is listed in P-015's token "Verified engine-semantics lines:
@@ -753,8 +752,9 @@ completion.
       `ENGINE_SEMANTICS_UNVERIFIED`.
 
       **Close-path selection.** Select the close path with
-      `select_close_path(classifier_decision, engine_decision)` (same
-      self-hosting module) or its stated 2x2 table:
+      `select_close_path(classifier_decision, engine_decision)` (this
+      repository: `SelectClosePath` in `internal/gates/engine_registry.go`)
+      or its stated 2x2 table:
 
       | Classifier verdict | Engine-semantics verdict | Selected path |
       |---|---|---|
@@ -850,11 +850,11 @@ completion.
       | mutating `--detach` | 9 | Started, not complete: a mutation is possible. Never a result and never authorizes a commit. Run `--poll --wait <seconds>` until a final exit code, then route that code as the mutating row for it. If the supervised run already finished inside the acknowledgement window, `--detach` returns that run's final exit code instead: route it as the mutating row for that code |
       | `--poll` | 9 | Still running: keep polling within the supervision budget (the stall bound). Not a result |
       | `--poll` | 0, 5, 6, 8 | The supervised run's final exit code: route it as the mutating row for the same code |
-      | `--poll` | 2 with `phase_written: pre_close` and the failure `the supervised run ended: never_started` | The detached supervisor never spawned the engine (its authorization expired under host load): nothing ran and the evidence record rolled back to `pre_close`. Confirm the journal's `exit.json` state is `never_started`, the record is `pre_close`, and `git status` of the backlog root is clean, then retry the mutating command ONCE with `--detach` (with destructive-command approval), or fall back once to the attached run mode with `--caller-wait` of at least `--timeout` + 600 s, which has no authorization handshake. A second `never_started`, or any `--poll` exit 2 without that proof, is a HALT for the operator: write a checkpoint, never run `--recover`, and never remove the lock |
+      | `--poll` | 2 with `phase_written: pre_close` and the failure `the supervised run ended: never_started` | Contract for a supervisor that reports `never_started` (the current Go `--detach` runs the engine in-process and does not emit this state; see deferred entry `A06AEEE1`). The detached supervisor never spawned the engine (its authorization expired under host load): nothing ran and the evidence record rolled back to `pre_close`. Confirm the journal's `exit.json` state is `never_started`, the record is `pre_close`, and `git status` of the backlog root is clean, then retry the mutating command ONCE with `--detach` (with destructive-command approval), or fall back once to the attached run mode with `--caller-wait` of at least `--timeout` + 600 s, which has no authorization handshake. A second `never_started`, or any `--poll` exit 2 without that proof, is a HALT for the operator: write a checkpoint, never run `--recover`, and never remove the lock |
       | `--poll` | 7 with `recovery_available` | The supervisor is gone and the record is `invoking`. HALT, then see the Recovery routing below. Never re-run the mutating command |
       | `--recover` | 0 | A recovered evidence record that passes the closure-evidence gate: continue as mutating exit 0, and record the recovered evidence in the closure artifact (Recovery routing below). `--recover --dry-run` also exits 0 when it is eligible: it writes nothing, even if the planned verdict is a failure, so it is a report and never a recovery |
       | `--recover` | 2 | Retry the attached mutating command, with destructive-command approval, ONLY when the `--json` report shows `recovery_action: rollback` and `phase_written: pre_close` (a never-started run rolled back to `pre_close`). Any other exit 2 (an argument or input error, or evidence already finalized) is a HALT for the operator: it does not prove the original invocation was mutation-free |
-      | `--recover` | 5, 6, 10 | HALT. Operator review. 10 is a refusal: no evidence record is written and the pair lock is left in place, because every read-only check (liveness, journal, postconditions) runs before any lock takeover; 5 and 6 are determinate failure records the gate refuses |
+      | `--recover` | 5, 6, 10 | HALT. Operator review. 10 is a refusal: no evidence record is written and the pair lock is left in place (except when the final evidence-record write fails after takeover), because every read-only check (liveness, journal, postconditions) runs before any lock takeover; 5 and 6 are determinate failure records the gate refuses |
       | mutating | 3 | Reached only when no `cascade`-selected `--classify-only` record preceded the run, which the routing above never does. Nothing was mutated: HALT, operator review, and never `SAFE_CLOSE` on this result (the Cascade Close Sub-Procedure's No-substitution rule). A selected-path change after a `CASCADE` `--classify-only` selection is exit 4, never 3 |
       | either | 2, 4 | HALT. Nothing was mutated. Exit 4 includes an engine re-probe difference and any difference from the `cascade`-selected `--classify-only` record, and is never answered with `SAFE_CLOSE`. Fix the input, or ask the operator |
       | either | 5, 6, 8 | HALT. Operator review. No commit of the backlog root, no retry, no direct call |
@@ -878,9 +878,11 @@ completion.
       cites the recovered record unmodified. Recovery never fabricates
       `finished_at`, `exit_code`, or `timed_out`: `journal_complete` is
       reported only when the journal holds a terminal state, an exit code, and
-      a finish time (and its stderr stream is not truncated); `journal_partial`
-      and `postconditions_only` record those facts as `unknown` and the
-      `mutation_state` as `indeterminate`. Never hand-edit the record, and
+      a finish time (and neither its stdout nor its stderr stream is
+      truncated); `journal_partial` and `postconditions_only` record those
+      facts as `unknown`. Every recovered record, in all three modes, carries
+      `mutation_state: indeterminate`; only the `finished_at`, `exit_code`, and
+      `timed_out` facts differ by mode. Never hand-edit the record, and
       treat a recovery refusal (exit 10) as a HALT for the operator.
 
       **Run mode**: the mutating command runs `--detach` followed by `--poll`
@@ -1100,12 +1102,15 @@ suffices only when B <= 1800 (N <= 8 under the reference values); compute B per
 run rather than assuming the default. Under heavy host I/O (for example
 Windows Defender real-time scanning, observed in 216-S and 224-S at about
 112 s per artifact), use the host-load per-artifact cost P = 115 s: the default
-then suffices only when N <= 3, and B is `ComputeCascadeTimeoutBudget(N, true)`
-(`internal/shipmentclose/primitives.go`, clamped to 30-3600 s). A detached
-supervisor's authorization validity defaults to 120 s with a 180 s
-authorization window, resolved by `ResolveAuthorizeValiditySeconds` (the
-`GSD_CASCADE_AUTHORIZE_VALIDITY_SECONDS` override accepts 30-600 s, and the
-adaptive value scales from the engine probe latency and is floored at 120 s).
+then suffices only when N <= 3, and B is computed by hand with the formula
+above. Calibrated reference values: `DefaultAuthorizeValiditySeconds` = 120 s,
+`DefaultAuthorizeWindowSeconds` = 180 s, `HostLoadPerArtifactSeconds` = 115 s.
+The helpers `ResolveAuthorizeValiditySeconds`
+(`GSD_CASCADE_AUTHORIZE_VALIDITY_SECONDS` accepts 30-600 s; the adaptive
+value is floored at 120 s) and `ComputeCascadeTimeoutBudget(N, true)`
+(clamped to 30-3600 s) exist in `internal/shipmentclose/primitives.go`, but
+the current detach path does not yet consume them (deferred entry
+`A06AEEE1`), so Ship does not rely on them.
 If 1800 < B <= 3600, Ship adds `--timeout B` to the invocation above. If
 B > 3600, Ship does not start the mutating run and HALTs for an operator
 decision; it never invokes the command with a timeout known to be too
@@ -2100,7 +2105,7 @@ If pre-mode cannot acquire the lock because another process holds it:
 * `.github/agents/_ship.agent.md` — integration points (Step 0.5, Step 6 safe-close)
 * `.github/agents/_stage.agent.md` — scope guard (Step 5.5)
 * `.github/policies/workflow-policies.md` — P-007 archive integrity policy; P-015 single-artifact closure (cascade prohibition) plus the flat-manifest `CASCADE` exception
-* `internal/gates/shipment_closure.go` — this self-hosting repository's own `classify_shipment_close_path` implementation, reused by Step 0 of Safe-Close Mode and, advisory and in-process, by Pre-Mode step 2b
+* `internal/gates/shipment_closure.go` — this self-hosting repository's own `EvaluateShipmentCascadeEligibility` implementation of the shipment close-path classifier (`classify_shipment_close_path` in Python workspaces), reused by Step 0 of Safe-Close Mode and, advisory and in-process, by Pre-Mode step 2b
 * `internal/gates/engine_registry.go` — this self-hosting repository's `BacklogitEngineCompatibilityRegistry`, `VerifiedCascadeEngineMinorLines`, `AssessCascadeEngineSemantics`, and `SelectClosePath`, which implement the Step 0(c) engine-semantics gate and close-path selection
 
 ## Model Routing

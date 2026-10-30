@@ -900,6 +900,42 @@ func TestCascadeClassifierTransitiveDescendantAllowlist(t *testing.T) {
 	}
 }
 
+func TestCascadeClassifierFailsClosedOnUnscannableItemFiles(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, f *dlFixture)
+	}{
+		{"unreadable_item_entry", func(t *testing.T, f *dlFixture) {
+			if err := os.MkdirAll(filepath.Join(f.root, "archive", "070.002-T.md"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"symlinked_item_file", func(t *testing.T, f *dlFixture) {
+			f.item("archive", "070.003-T", "task", "archived", "parent_id: 070-F\n", "Body\n")
+			if err := os.Symlink(filepath.Join(f.root, "archive", "070.003-T.md"), filepath.Join(f.root, "archive", "070.002-T.md")); err != nil {
+				t.Skipf("symlink creation unavailable: %v", err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := cascadeScenario(t)
+			tc.setup(t, f)
+			elig := EvaluateShipmentCascadeEligibility(f.ws, "070-S", "")
+			if elig.EligibleForCascadeShip || elig.ReasonCode != "UNSAFE_EXTRA_LIVE_CHILDREN" {
+				t.Fatalf("expected fail-closed UNSAFE_EXTRA_LIVE_CHILDREN, got %+v", elig)
+			}
+			found := false
+			for _, id := range elig.UnsafeExtraLiveChildren {
+				found = found || id == "070.002-T"
+			}
+			if !found {
+				t.Fatalf("expected 070.002-T in UnsafeExtraLiveChildren, got %v", elig.UnsafeExtraLiveChildren)
+			}
+		})
+	}
+}
+
 func equalStrs(a, b []string) bool {
 	if len(a) != len(b) {
 		return false

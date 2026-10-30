@@ -434,6 +434,63 @@ func TestRecoverJournalModes(t *testing.T) {
 			t.Fatalf("recovery.facts.stderr_truncated must be true, got %+v", rec["recovery"])
 		}
 	})
+
+	t.Run("truncated stdout downgrades a complete journal", func(t *testing.T) {
+		f := newRecoverFixture(t)
+		exit := ExitInvocationIndeterminate
+		dir := f.writeJournal(t, func(j *CloseJournal) {
+			j.State = "failed"
+			j.FinishedAtUTC = "2026-01-01T00:01:00.000000Z"
+			j.ExitCode = &exit
+		})
+		if err := os.WriteFile(filepath.Join(dir, "stdout.raw"), []byte("out"+TruncationMarker), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := RecoverCascadeClose(f.tmp, "050-S", "050-F", RecoverOptions{})
+		if !out.Recovered || out.RecoveryMode == nil || *out.RecoveryMode != "journal_partial" {
+			t.Fatalf("want downgrade to journal_partial, got %+v", out)
+		}
+		rec := f.record(t)
+		assertUnobservedInvocation(t, rec)
+		facts := rec["recovery"].(map[string]any)["facts"].(map[string]any)
+		if facts["stdout_truncated"] != true {
+			t.Fatalf("recovery.facts.stdout_truncated must be true, got %+v", rec["recovery"])
+		}
+		if _, present := facts["stderr_truncated"]; present {
+			t.Fatalf("stderr_truncated must be absent when only stdout was truncated, got %+v", facts)
+		}
+	})
+}
+
+func TestRecoverRefusesTornLockWithoutOwnerDeadConfirmation(t *testing.T) {
+	f := newRecoverFixture(t)
+	if err := os.MkdirAll(filepath.Dir(f.lockPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lockBefore := []byte(`{"run_id": "torn`)
+	if err := os.WriteFile(f.lockPath, lockBefore, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	evBefore, _ := os.ReadFile(f.evPath)
+
+	out := RecoverCascadeClose(f.tmp, "050-S", "050-F", RecoverOptions{ConfirmEngineStopped: true})
+	if out.ExitCode != ExitRecoveryRefused || out.Recovered {
+		t.Fatalf("torn lock without --confirm-owner-dead must refuse with exit 10, got %+v", out)
+	}
+	if lockAfter, err := os.ReadFile(f.lockPath); err != nil || string(lockAfter) != string(lockBefore) {
+		t.Fatalf("refused recovery must leave the torn lock untouched (err=%v)", err)
+	}
+	if tomb, _ := filepath.Glob(f.lockPath + ".tombstone.*"); len(tomb) != 0 {
+		t.Fatalf("refused recovery must not tombstone the lock: %v", tomb)
+	}
+	if evAfter, _ := os.ReadFile(f.evPath); string(evAfter) != string(evBefore) {
+		t.Fatalf("refused recovery must not write evidence")
+	}
+
+	out = RecoverCascadeClose(f.tmp, "050-S", "050-F", RecoverOptions{ConfirmEngineStopped: true, ConfirmOwnerDead: true})
+	if !out.Recovered {
+		t.Fatalf("--confirm-owner-dead must allow recovery of a torn lock, got %+v", out)
+	}
 }
 
 func TestRecoverCleansOrphanedRecoveryLock(t *testing.T) {
