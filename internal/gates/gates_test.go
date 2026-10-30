@@ -1372,3 +1372,71 @@ func TestPredecessorClosureCompleteEvaluation(t *testing.T) {
 		t.Fatalf("an unknown shipment is left to the other gate checks: passed=%v err=%v", passed, err)
 	}
 }
+
+func TestPredecessorClosureEvaluationFailsClosedOnHostileOrAmbiguousInput(t *testing.T) {
+	ws := t.TempDir()
+	closure := filepath.Join(ws, "docs", "closure")
+
+	// Unsafe ids are rejected before any path is built.
+	if _, _, _, err := EvaluatePredecessorClosureComplete(ws, "../x"); err == nil {
+		t.Fatal("a traversal shipment id must be an error")
+	}
+	ccShipment(t, ws, "queue", "2-S", "queued", "../../outside")
+	if passed, token, _, err := EvaluatePredecessorClosureComplete(ws, "2-S"); err != nil || passed || token != TokenPredecessorClosureIncomplete {
+		t.Fatalf("a traversal dependency id must block: passed=%v token=%q err=%v", passed, token, err)
+	}
+
+	// A READY closure that still carries an open condition is not complete.
+	ccShipment(t, ws, "queue", "2-S", "queued", "1-S")
+	ccWrite(t, filepath.Join(closure, "1-S-1-F-post-merge-closure.md"), "---\nclosure_status: \"READY\"\ncompaction_status: \"done\"\nconditions:\n"+ccOpenYAML+"---\n")
+	if passed, token, _, err := EvaluatePredecessorClosureComplete(ws, "2-S"); err != nil || passed || token != TokenPredecessorClosureIncomplete {
+		t.Fatalf("READY with an open condition must block: passed=%v token=%q err=%v", passed, token, err)
+	}
+	if ClosureArtifactComplete(map[string]any{"closure_status": "READY", "compaction_status": "done", "conditions": []any{ccOpen()}}) {
+		t.Fatal("READY with an open condition must not be complete")
+	}
+	if !ClosureArtifactComplete(map[string]any{"closure_status": "READY", "compaction_status": "done", "conditions": []any{ccHistorical()}}) {
+		t.Fatal("READY with only satisfied conditions stays complete")
+	}
+
+	// A mis-named closure candidate is ambiguous, never silently skipped.
+	if err := os.Remove(filepath.Join(closure, "1-S-1-F-post-merge-closure.md")); err != nil {
+		t.Fatal(err)
+	}
+	ccWrite(t, filepath.Join(closure, "1-S-notes.md"), "---\nclosure_status: \"READY\"\ncompaction_status: \"done\"\n---\n")
+	if passed, token, _, err := EvaluatePredecessorClosureComplete(ws, "2-S"); err != nil || passed || token != TokenPredecessorClosureIncomplete {
+		t.Fatalf("an unrecognized closure candidate must block: passed=%v token=%q err=%v", passed, token, err)
+	}
+
+	// Non-blocking dependency types are ignored; mapping entries are understood.
+	ccWrite(t, filepath.Join(ws, ".backlogit", "queue", "3-S.md"), "---\nartifact_type: shipment\nid: 3-S\nstatus: queued\ntitle: t\ndependencies:\n    - id: 1-S\n      type: relates_to\n---\n")
+	if passed, _, _, err := EvaluatePredecessorClosureComplete(ws, "3-S"); err != nil || !passed {
+		t.Fatalf("a relates_to dependency is not a predecessor: passed=%v err=%v", passed, err)
+	}
+	ccWrite(t, filepath.Join(ws, ".backlogit", "queue", "4-S.md"), "---\nartifact_type: shipment\nid: 4-S\nstatus: queued\ntitle: t\ndependencies:\n    - id: 1-S\n      type: blocks\n---\n")
+	if passed, token, _, err := EvaluatePredecessorClosureComplete(ws, "4-S"); err != nil || passed || token != TokenPredecessorClosureIncomplete {
+		t.Fatalf("a mapping blocks dependency must be evaluated: passed=%v token=%q err=%v", passed, token, err)
+	}
+
+	// A torn shipment record is an error so callers fail closed.
+	ccWrite(t, filepath.Join(ws, ".backlogit", "queue", "5-S.md"), "---\nid: [unterminated\n---\n")
+	if _, _, _, err := EvaluatePredecessorClosureComplete(ws, "5-S"); err == nil {
+		t.Fatal("an unparseable shipment record must be an error")
+	}
+}
+
+func TestValidateClosureConditionsRejectsUnquotedTimestamp(t *testing.T) {
+	// yaml.v3 decodes an unquoted timestamp to time.Time; the original text (date-only,
+	// +00:00, ...) is lost, so due_utc must be a quoted string.
+	unquoted := ccWith(ccOpen(), "due_utc", time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC))
+	r := ValidateClosureConditions(ccFM(unquoted), false)
+	if r.Passed || !strings.Contains(strings.Join(r.Violations, "\n"), "due_utc") {
+		t.Fatalf("a time.Time due_utc must be rejected: %+v", r)
+	}
+	dir := t.TempDir()
+	ccWrite(t, filepath.Join(dir, "7-S-7-F-post-merge-closure.md"), ccDoc("7-S", "7-F", strings.Replace(ccOpenYAML, "due_utc: \"2026-11-05T00:00:00Z\"", "due_utc: 2026-11-05", 1)))
+	v, err := LintClosureConditionsInDir(dir)
+	if err != nil || !strings.Contains(strings.Join(v, "\n"), "due_utc") {
+		t.Fatalf("an unquoted date-only due_utc must fail the lint: %v %v", v, err)
+	}
+}

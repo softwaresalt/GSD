@@ -797,8 +797,8 @@ func closureConditionText(entry map[string]any, allowLegacyDescription bool) str
 }
 
 // closureDueUTC normalizes a due_utc value. present reports a non-empty value;
-// valid reports a strict UTC ISO-8601 `Z` timestamp. An unquoted YAML timestamp
-// decodes to time.Time, which is accepted only when its offset is zero.
+// valid reports a strict UTC ISO-8601 `Z` timestamp. due_utc must be a quoted
+// string: an unquoted YAML timestamp decodes to time.Time and is invalid.
 func closureDueUTC(raw any) (value string, present, valid bool) {
 	switch v := raw.(type) {
 	case nil:
@@ -809,10 +809,10 @@ func closureDueUTC(raw any) (value string, present, valid bool) {
 		}
 		return v, true, strictUTCTimestampZRe.MatchString(v)
 	case time.Time:
-		if _, off := v.Zone(); off != 0 {
-			return v.Format(time.RFC3339Nano), true, false
-		}
-		return v.UTC().Format(time.RFC3339Nano), true, true
+		// An unquoted YAML timestamp loses its original text (date-only, +00:00
+		// and similar forms all decode to a time.Time), so it can never be proven
+		// to be a strict UTC `Z` value: it is invalid and must be quoted.
+		return v.Format(time.RFC3339Nano), true, false
 	default:
 		return fmt.Sprintf("%v", v), true, false
 	}
@@ -880,7 +880,7 @@ func ValidateClosureConditions(frontmatter map[string]any, requireGovernanceOnSa
 		out.DueUTC = due
 		switch {
 		case duePresent && !dueValid:
-			result.Violations = append(result.Violations, fmt.Sprintf("%s.due_utc %q must be a UTC ISO-8601 timestamp ending in Z", prefix, due))
+			result.Violations = append(result.Violations, fmt.Sprintf("%s.due_utc %q must be a quoted UTC ISO-8601 timestamp ending in Z", prefix, due))
 		case !duePresent && needGovernance:
 			result.Violations = append(result.Violations, prefix+".due_utc must be a UTC ISO-8601 timestamp ending in Z")
 		}
@@ -917,6 +917,15 @@ func ValidateClosureConditions(frontmatter map[string]any, requireGovernanceOnSa
 // closureFrontmatterOf reads path and parses its leading YAML frontmatter.
 // framed is false when the file has no frontmatter block.
 func closureFrontmatterOf(path string) (fm map[string]any, framed bool, err error) {
+	// Never follow a symlink or reparse point: a link could point outside the
+	// workspace at a file that makes a predecessor look complete.
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, false, err
@@ -1057,6 +1066,14 @@ var terminalBacklogStatuses = map[string]bool{
 	"done": true, "shipped": true, "completed": true, "harvested": true, "archived": true,
 }
 
+// safeBacklogIDRe is the conservative grammar of a backlog item id used to build
+// a queue file name: no separators, drive designators or traversal.
+var safeBacklogIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+func safeBacklogID(id string) bool {
+	return safeBacklogIDRe.MatchString(id) && !strings.Contains(id, "..")
+}
+
 // backlogItemUnresolved reports whether itemID is a live queue record whose
 // status is not terminal. A record found only in archive/, or absent, is resolved.
 func backlogItemUnresolved(workspace, itemID string) (status string, unresolved bool, err error) {
@@ -1091,6 +1108,9 @@ func EvaluatePredecessorClosureComplete(workspace, shipmentID string) (bool, str
 	if strings.TrimSpace(shipmentID) == "" {
 		return false, "", "", errors.New("shipment id is required")
 	}
+	if !safeBacklogID(shipmentID) {
+		return false, "", "", fmt.Errorf("shipment id %q is not a valid backlog id", shipmentID)
+	}
 	var fm map[string]any
 	found := false
 	for _, d := range DiscoverBacklogDirs(workspace) {
@@ -1113,6 +1133,9 @@ func EvaluatePredecessorClosureComplete(workspace, shipmentID string) (bool, str
 		return false, TokenPredecessorClosureIncomplete, fmt.Sprintf("shipment %s blocked: ", shipmentID) + fmt.Sprintf(format, args...), nil
 	}
 	for _, dep := range shipmentDependencyIDs(fm) {
+		if !safeBacklogID(dep) {
+			return block("dependency id %q is not a valid backlog id", dep)
+		}
 		if !shipmentIDSuffixRe.MatchString(dep) {
 			if st, unresolved, err := backlogItemUnresolved(workspace, dep); err != nil {
 				return false, "", "", err
@@ -1124,6 +1147,9 @@ func EvaluatePredecessorClosureComplete(workspace, shipmentID string) (bool, str
 		discovery, err := ClassifyClosureCandidates(closureDir, dep)
 		if err != nil {
 			return false, "", "", err
+		}
+		if discovery.Outcome == "unrecognized" {
+			return block("predecessor %s has closure candidate file(s) that do not match a recognized closure naming pattern: %s", dep, strings.Join(discovery.UnrecognizedCandidates, ", "))
 		}
 		for _, path := range discovery.EvaluationOrder() {
 			name := filepath.Base(path)
@@ -1138,6 +1164,9 @@ func EvaluatePredecessorClosureComplete(workspace, shipmentID string) (bool, str
 			for _, c := range ValidateClosureConditions(cfm, false).Conditions {
 				if c.BacklogItemID == "" {
 					continue
+				}
+				if !safeBacklogID(c.BacklogItemID) {
+					return block("predecessor %s closure condition backlog_item_id %q is not a valid backlog id", dep, c.BacklogItemID)
 				}
 				if st, unresolved, err := backlogItemUnresolved(workspace, c.BacklogItemID); err != nil {
 					return false, "", "", err

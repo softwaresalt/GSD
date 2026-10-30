@@ -1264,6 +1264,19 @@ func ClosureArtifactComplete(frontmatter map[string]any) bool {
 	}
 	closureStatus, _ := frontmatter["closure_status"].(string)
 	if closureStatus == "READY" {
+		// A READY closure carries no open obligation: any condition entry that is
+		// not strictly satisfied: true (an open or malformed entry) makes it incomplete.
+		if conds, ok := frontmatter["conditions"].([]any); ok {
+			for _, rawC := range conds {
+				cm, isMap := rawC.(map[string]any)
+				if !isMap {
+					return false
+				}
+				if sat, isBool := cm["satisfied"].(bool); !isBool || !sat {
+					return false
+				}
+			}
+		}
 		return true
 	}
 	if closureStatus == "READY_WITH_CONDITIONS" {
