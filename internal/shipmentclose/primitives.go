@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,6 +44,41 @@ const (
 	QuiescenceGraceSeconds   = 5
 	RedactionMarker          = "[REDACTED]"
 )
+
+// Authorize-window and timeout-calibration constants (seconds).
+const (
+	DefaultAuthorizeValiditySeconds = 120
+	DefaultAuthorizeWindowSeconds   = 180
+	ReferenceFixedSeconds           = 800
+	ReferencePerArtifactSeconds     = 45
+	HostLoadPerArtifactSeconds      = 115
+)
+
+// authorizeValidityEnv overrides the authorize validity window when it parses to an integer in [30, 600].
+const authorizeValidityEnv = "GSD_CASCADE_AUTHORIZE_VALIDITY_SECONDS"
+
+// ResolveAuthorizeValiditySeconds returns the authorize validity in seconds: the env override when in range,
+// otherwise an adaptive value scaled from the engine probe latency and floored at DefaultAuthorizeValiditySeconds.
+func ResolveAuthorizeValiditySeconds(probeLatency time.Duration) int {
+	if raw := strings.TrimSpace(os.Getenv(authorizeValidityEnv)); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 30 && v <= 600 {
+			return v
+		}
+	}
+	adaptive := int(4*probeLatency.Seconds()) + 30
+	return max(DefaultAuthorizeValiditySeconds, min(600, adaptive))
+}
+
+// ComputeCascadeTimeoutBudget returns ceil(1.5 * (F + P*max(1, artifactCount))) clamped to [30, 3600] seconds,
+// using the heavier per-artifact reference when the host is under load.
+func ComputeCascadeTimeoutBudget(artifactCount int, hostLoaded bool) int {
+	perArtifact := ReferencePerArtifactSeconds
+	if hostLoaded {
+		perArtifact = HostLoadPerArtifactSeconds
+	}
+	base := ReferenceFixedSeconds + perArtifact*max(1, artifactCount)
+	return min(3600, max(30, (3*base+1)/2))
+}
 
 type redactRule struct {
 	re   *regexp.Regexp

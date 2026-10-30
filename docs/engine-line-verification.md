@@ -17,7 +17,7 @@ keywords:
 
 The P-015 cascade close path (`CASCADE`) is permitted only on a backlogit engine
 line whose archive and ship semantics were verified against engine source and
-tests. Today the only verified line is `1.11`. A newer line (for example `1.12`)
+tests. Today the verified lines are `1.11` and `1.12`. A newer line (for example `1.13`)
 joins the set only after the documented probe below. **Never widen the set by
 version number alone.**
 
@@ -25,16 +25,24 @@ version number alone.**
 
 Three artifacts must always name the same verified set and are changed together:
 
-1. The constant `VERIFIED_CASCADE_ENGINE_MINOR_LINES` in
-   `internal/gates/shipment_closure.py` (currently `frozenset({(1, 11)})`).
+1. The variable `VerifiedCascadeEngineMinorLines` in
+   `internal/gates/engine_registry.go` (currently `[]string{"1.11", "1.12"}`),
+   together with the per-entry `VerifiedMinorLines` of
+   `BacklogitEngineCompatibilityRegistry` in the same file.
 2. The P-015 verified-lines token (see the final section) in
    `templates/policies/workflow-policies.md.tmpl` and its installed copy
-   `.github/policies/workflow-policies.md` (currently `1.11`).
+   `.github/policies/workflow-policies.md` (currently `1.11`, `1.12`).
 3. The `shipment-reconcile` skill, `templates/skills/shipment-reconcile/SKILL.md.tmpl`
    and its installed copy `.github/skills/shipment-reconcile/SKILL.md`.
 
-The gate function is `assess_cascade_engine_semantics`, and
-`select_close_path` composes it with the classifier verdict. Any result other than
+The gate function is `AssessCascadeEngineSemantics` (`internal/gates/engine_registry.go`), and
+`SelectClosePath` composes it with the classifier verdict. A close consults the
+contemporaneous CLI engine probe (`ProbeBacklogitVersionFunc`, which runs
+`backlogit version --no-update-check --format json`) and records its
+`probe_surface`, `version`, `commit`, and `engine_verdict` in the `pre_close`
+evidence record, along with `classifier_verdict`, `qualifying_feature_ids`,
+`engine_semantics`, `close_path_selection`, `linked_deliberation_disposition`,
+and `out_of_manifest_descendants`. Any result other than
 `VERIFIED` (unverified line, unreleased or unparseable build, stale probe, or a
 probe of a different surface) selects `SAFE_CLOSE` with reason
 `ENGINE_SEMANTICS_UNVERIFIED`. This fallback applies to initial path selection
@@ -62,16 +70,28 @@ revalidation halts the close; it is never a permission to switch to `SAFE_CLOSE`
    * a linked deliberation that is not an explicit manifest member is left
      independent;
    * `ArchiveItem` side effects (linked stash archival) are unchanged.
-5. Only if every comparison matches, update the constant, the P-015 token, and
+5. Only if every comparison matches, update `VerifiedCascadeEngineMinorLines` and the
+   affected `BacklogitEngineCompatibilityRegistry` entries, the P-015 token, and
    the `shipment-reconcile` skill in one change, and extend the pin tests in
-   `tests/test_cascade_engine_semantics_gate.py` and
-   `tests/test_engine_line_verification_runbook.py`.
+   `internal/gates/engine_registry_test.go`.
 6. Record the probe (version, commit, surface, comparison result) in
    [Backlogit Compatibility Matrix](backlogit-compatibility-matrix.md).
 
 If any comparison differs or cannot be performed, leave the line unverified.
 Closes then use `SAFE_CLOSE`.
 
+## Verified lines
+
+| Line | Release | Engine commit | Verification |
+|---|---|---|---|
+| `1.11` | `1.11.0` | `131577c` | Verified against `ArchiveItem` and `ShipShipment` at `v1.11.0` (`internal/core/archive.go`, cascade commit `5a4b70dd`, engine test `TestUArchiveCandidateFlat_UnlistedLinkedDeliberationIsUntouched`) |
+| `1.12` | `1.12.0` | `718e710` | Verified against the same cascade semantics the registry entries `shipment_ship_flat_cascade` and `archive_item_single_artifact` assume: inert archived descendants, independent linked deliberations, and a single-artifact `ArchiveItem`; probed `backlogit` 1.12.0 (`718e710`, released 2026-10-27); see `docs/decisions/2026-10-30-cascade-close-engine-probe-and-registry-deliberation.md` |
+
+`VerifiedCascadeEngineMinorLines` in `internal/gates/engine_registry.go` lists
+exactly these lines. `gsd verify-workspace` reports an installed backlogit
+outside them through the advisory `backlogit_engine_compatibility` check (see
+the [Backlogit Compatibility Matrix](backlogit-compatibility-matrix.md)).
+
 ## Verified set
 
-Verified engine-semantics lines: `1.11`
+Verified engine-semantics lines: `1.11`, `1.12`

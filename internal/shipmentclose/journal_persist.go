@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 )
@@ -373,6 +374,53 @@ func TombstonePairLock(workspaceRoot, shipmentID, featureID string) (string, err
 		return "", err
 	}
 	return tombPath, nil
+}
+
+// WriteCappedStream atomically writes data to path, keeping at most StreamCapBytes of it and appending
+// TruncationMarker when the data was cut. It reports whether truncation occurred.
+func WriteCappedStream(path string, data string) (bool, error) {
+	if len(data) <= StreamCapBytes {
+		return false, AtomicWriteBytes(path, []byte(data))
+	}
+	cut := StreamCapBytes
+	for cut > 0 && !utf8.RuneStart(data[cut]) {
+		cut--
+	}
+	return true, AtomicWriteBytes(path, []byte(data[:cut]+TruncationMarker))
+}
+
+// streamTruncated reports whether a persisted stream file exceeds the cap or ends with the truncation marker.
+// A missing stream is neither truncated nor untrusted. Symlinks, reparse points, non-regular files, identity
+// mismatches and any stat/read failure on an existing stream are reported untrusted (fail closed), and
+// non-regular or linked streams are never opened.
+func streamTruncated(path string) (truncated bool, untrusted bool) {
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		return false, !os.IsNotExist(err)
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(path) || !linfo.Mode().IsRegular() {
+		return false, true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, true
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(linfo, info) {
+		return false, true
+	}
+	if info.Size() > StreamCapBytes {
+		return true, false
+	}
+	if info.Size() < int64(len(TruncationMarker)) {
+		return false, false
+	}
+	tail := make([]byte, len(TruncationMarker))
+	if _, err := f.ReadAt(tail, info.Size()-int64(len(TruncationMarker))); err != nil {
+		return false, true
+	}
+	return string(tail) == TruncationMarker, false
 }
 
 // AtomicWriteBytes atomically writes data to targetPath via a temp file in the same directory.
