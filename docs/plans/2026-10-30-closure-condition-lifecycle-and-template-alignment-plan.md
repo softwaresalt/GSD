@@ -5,9 +5,9 @@ doc_type: plan
 date: 2026-10-30
 plan_id: "closure-condition-lifecycle-and-template-alignment"
 artifact_version: 1
-revision: 2
-plan_revision: 2
-plan_review_cycles: 2
+revision: 3
+plan_revision: 3
+plan_review_cycles: 3
 status: "reviewed"
 requires_plan_hardening: "yes"
 plan_hardening_status: "hardened"
@@ -18,7 +18,9 @@ source_history:
   - "created revision 1 from deliberation docs/decisions/2026-10-30-closure-condition-lifecycle-and-template-alignment-deliberation.md covering stash entries FD5BE5EA, E9595107, 3E1939FD, 9DC3BFCF, F2D11D61, 072B7DF6, 5C870EB2, FD85BC61, 72676271, 184EA051, AF0CC40E, 46A985E5, 9D8C4949, 3B43CE5A, and E5951CCC"
   - "review attempt 1: PASS (plan revision 1) -> docs/reviews/review-history/2026-10-30-closure-condition-lifecycle-and-template-alignment-plan-review-attempt-01.md"
   - "updated to revision 2 to remediate PR #54 Copilot review thread PRRT_kwDOVWDC_s6x1OIm (add narrowly scoped P2 open-closure-condition tracking carve-out to the Role Boundary Backlog row in templates/agents/_ship.agent.md.tmpl and .github/agents/_ship.agent.md and to P-010 in workflow-policies.md(.tmpl))"
-  - "review attempt 2: PASS (plan revision 2) -\u003e docs/reviews/review-history/2026-10-30-closure-condition-lifecycle-and-template-alignment-plan-review-attempt-02.md"
+  - "review attempt 2: PASS (plan revision 2) -> docs/reviews/review-history/2026-10-30-closure-condition-lifecycle-and-template-alignment-plan-review-attempt-02.md"
+  - "updated to revision 3 to remediate PR #54 round-2 Copilot review threads PRRT_kwDOVWDC_s6x1c0V (require Stage Step 5.5 to wire blocks edges onto each unresolved open-condition backlog_item_id in addition to the predecessor shipment and add a post-ship successor assembly regression test in 220.001-T) and PRRT_kwDOVWDC_s6x1c0c (refresh .gsd/harness-manifest.yaml checksums in each task that modifies a mirror so TestManifestReportsNoDriftForActivatedSurfaces passes per-task)"
+  - "review attempt 3: PASS (plan revision 3) -\u003e docs/reviews/review-history/2026-10-30-closure-condition-lifecycle-and-template-alignment-plan-review-attempt-03.md"
 review_manifest: docs/reviews/2026-10-30-closure-condition-lifecycle-and-template-alignment-plan-review.md
 ---
 
@@ -32,7 +34,7 @@ Fifteen stash entries (`FD5BE5EA`, `E9595107`, `3E1939FD`, `9DC3BFCF`, `F2D11D61
    - **P6 (`9DC3BFCF`)**: Enforce and lint that every closure condition in `docs/closure/*.md` carries `condition` (non-empty string), `satisfied` (strict boolean), and `evidence` (non-empty string), and whenever `satisfied: false` (an open condition awaiting post-closure attestation) also carries `owner`, `due_utc` (strict UTC ISO-8601 `Z`), `attestation_evidence`, and `escalation_path` (plus optional `backlog_item_id`), while preserving 100% backward compatibility for existing `satisfied: true` historical closure records in `docs/closure/`.
    - **P2 (`FD5BE5EA`, `PRRT_kwDOVWDC_s6x1OIm`)**: Model open (`satisfied: false`) closure conditions on `READY_WITH_CONDITIONS` closures as first-class backlog items with `owner`, `due_utc`, `attestation_evidence`, and `escalation_path`, plus `blocks` edges from dependent successor shipments, in `templates/agents/_ship.agent.md.tmpl`, `templates/skills/operational-closure/SKILL.md.tmpl`, and their `.github/` mirrors, and add a narrowly scoped **P2 open-closure-condition tracking carve-out** to the `## Role Boundary (NON-NEGOTIABLE)` `Backlog` row (both `Allowed` and `Forbidden` columns) in `templates/agents/_ship.agent.md.tmpl` and `.github/agents/_ship.agent.md` (and `## P-010: Agent Role Boundary` in `workflow-policies.md(.tmpl)`) so Ship's P-010 pre-mutation self-check permits creating `closure-condition` tasks and wiring successor `blocks` edges during post-merge closure without triggering a P-010 halt.
    - **P4 (`E9595107`)**: Surface open `READY_WITH_CONDITIONS` closures at session start in `templates/agents/_orchestrator.agent.md.tmpl` and `.github/agents/_orchestrator.agent.md` Step 0 with `owner`, computed UTC age, `due_utc`, and blocked successor shipments.
-   - **P5 (`3E1939FD`)**: Add a predecessor open closure-condition check in `templates/agents/_stage.agent.md.tmpl` and `.github/agents/_stage.agent.md` Step 5 / Step 5.5 before assembling a shipment so any open predecessor condition is surfaced (`PREDECESSOR_OPEN_CLOSURE_CONDITION`) and wired via an explicit `blocks` edge (never `dag-root`).
+   - **P5 (`3E1939FD`, `PRRT_kwDOVWDC_s6x1c0V`)**: Add a predecessor open closure-condition check in `templates/agents/_stage.agent.md.tmpl` and `.github/agents/_stage.agent.md` Step 5 / Step 5.5 before assembling a shipment so any open predecessor condition is surfaced (`PREDECESSOR_OPEN_CLOSURE_CONDITION`) and wired via an explicit `blocks` edge onto **each unresolved open-condition `backlog_item_id`** in addition to the predecessor shipment (never `dag-root`), ensuring a successor assembled *after* its predecessor has already shipped remains blocked by the non-terminal `backlog_item_id` task as well as `pipeline-topology` `pre_claim` (`PREDECESSOR_CLOSURE_INCOMPLETE`).
 
 2. **Core `gsd` Ship, Orchestrator, Reconcile, Policy, and Closure Template/Mirror Alignment (`072B7DF6`, `5C870EB2`, `FD85BC61`, `72676271`, `184EA051`, `AF0CC40E`, `46A985E5`, `9D8C4949`, `3B43CE5A`, `E5951CCC`)**:
    - **Operator Directives (NON-NEGOTIABLE)**:
@@ -54,11 +56,11 @@ Fifteen stash entries (`FD5BE5EA`, `E9595107`, `3E1939FD`, `9DC3BFCF`, `F2D11D61
 
 | Requirement ID | Source Stash / Thread | Description | Target Unit |
 |---|---|---|---|
-| **R1** | `9DC3BFCF` (P6), `FD5BE5EA` (P2), `E9595107` (P4), `3E1939FD` (P5) | Implement `ClosureConditionEntry`, `ClosureConditionValidationResult`, `ValidateClosureConditions`, `LintClosureConditionsInDir`, and `ScanOpenClosureConditions` in `internal/gates/topology.go` and `internal/gates/closure_contract.go` (preserving backward compatibility for historical `satisfied: true` closure records in `docs/closure/*.md`) | Unit 1 (`220.001-T`) |
-| **R2** | `FD5BE5EA` (P2), `9DC3BFCF` (P6), `072B7DF6` (Item 6), `3B43CE5A` | Update `templates/skills/operational-closure/SKILL.md.tmpl`, `.github/skills/operational-closure/SKILL.md`, and `docs/closure/170-S-162-F-post-merge-closure.md` for P2/P6 closure-condition schema (`condition`, `satisfied`, `evidence`, `owner`, `due_utc`, `attestation_evidence`, `escalation_path`, `backlog_item_id`), `merge_commit_sha` equality check, and carrying `linked_deliberation_disposition` + durable advisories into the closure checklist/summary | Unit 2 (`220.002-T`) |
-| **R3** | `072B7DF6` (Items 1, 5), `5C870EB2` (Item 3), `184EA051`, `AF0CC40E`, `46A985E5`, `9D8C4949`, `E5951CCC`, `PRRT_kwDOVWDC_s6x1OIm` | Update `templates/skills/shipment-reconcile/SKILL.md.tmpl`, `.github/skills/shipment-reconcile/SKILL.md`, `templates/policies/workflow-policies.md.tmpl`, and `.github/policies/workflow-policies.md` for `file-lock` `LOCK_TOKEN` capture/release (`184EA051`), Post-Mode `HALT` ordering (`restore -> re-run mode post -> commit only on PROCEED`), INV-6/INV-11/P-009/D6/`selected_close_path` alignment, P-010 `Ship MUST NOT`/`Ship MAY` P2 open-closure-condition tracking carve-out (`PRRT_kwDOVWDC_s6x1OIm`), and `9D8C4949` / `AF0CC40E` / `46A985E5` / `E5951CCC` | Unit 3 (`220.003-T`) |
-| **R4** | `FD5BE5EA` (P2), `PRRT_kwDOVWDC_s6x1OIm`, `072B7DF6` (Items 2, 4), `5C870EB2` (Items 1, 2), `FD85BC61`, `72676271` | Update `templates/agents/_ship.agent.md.tmpl` and re-align `.github/agents/_ship.agent.md` for P2 open-condition backlog item creation + successor `blocks` edges AND the narrowly scoped P2 open-closure-condition tracking carve-out in the `## Role Boundary (NON-NEGOTIABLE)` `Backlog` row (`Allowed` + `Forbidden` columns), P-014 vs per-closure destructive `cascade-close` approval separation, P-018 PASS in dark mode (Steps 7b & 14), Closure Tasks `mode: post` + P-007 guard (`72676271`), restored Step 5 `Stash follow-up items` & `Source artifact cleanup` (zero `agent-intercom`), `7c.` sub-numbering, and resolved `softwaresalt/GSD` & `main` (`FD85BC61`) | Unit 4 (`220.004-T`) |
-| **R5** | `E9595107` (P4), `3E1939FD` (P5), `072B7DF6` (Item 2.3), `5C870EB2` (Item 2), `F2D11D61` | Update `templates/agents/_orchestrator.agent.md.tmpl`, `.github/agents/_orchestrator.agent.md`, `templates/agents/_stage.agent.md.tmpl`, and `.github/agents/_stage.agent.md` for Orchestrator Step 0 open-condition surfacing + dark-mode destructive `cascade-close` approval carve-out and Stage Step 5/5.5 predecessor open-condition check, and refresh all modified artifact checksums in `.gsd/harness-manifest.yaml` | Unit 5 (`220.005-T`) |
+| **R1** | `9DC3BFCF` (P6), `FD5BE5EA` (P2), `E9595107` (P4), `3E1939FD` (P5), `PRRT_kwDOVWDC_s6x1c0V` | Implement `ClosureConditionEntry`, `ClosureConditionValidationResult`, `ValidateClosureConditions`, `LintClosureConditionsInDir`, and `ScanOpenClosureConditions` in `internal/gates/topology.go` and `internal/gates/closure_contract.go` (preserving backward compatibility for historical `satisfied: true` closure records in `docs/closure/*.md` and adding a regression test for a successor shipment assembled after its predecessor shipped with an open `satisfied: false` condition and unresolved `backlog_item_id`) | Unit 1 (`220.001-T`) |
+| **R2** | `FD5BE5EA` (P2), `9DC3BFCF` (P6), `072B7DF6` (Item 6), `3B43CE5A`, `PRRT_kwDOVWDC_s6x1c0c` | Update `templates/skills/operational-closure/SKILL.md.tmpl`, `.github/skills/operational-closure/SKILL.md`, `docs/closure/170-S-162-F-post-merge-closure.md`, and `.gsd/harness-manifest.yaml` (refreshing `.github/skills/operational-closure/SKILL.md` checksum) for P2/P6 closure-condition schema (`condition`, `satisfied`, `evidence`, `owner`, `due_utc`, `attestation_evidence`, `escalation_path`, `backlog_item_id`), `merge_commit_sha` equality check, and carrying `linked_deliberation_disposition` + durable advisories into the closure checklist/summary | Unit 2 (`220.002-T`) |
+| **R3** | `072B7DF6` (Items 1, 5), `5C870EB2` (Item 3), `184EA051`, `AF0CC40E`, `46A985E5`, `9D8C4949`, `E5951CCC`, `PRRT_kwDOVWDC_s6x1OIm`, `PRRT_kwDOVWDC_s6x1c0c` | Update `templates/skills/shipment-reconcile/SKILL.md.tmpl`, `.github/skills/shipment-reconcile/SKILL.md`, `templates/policies/workflow-policies.md.tmpl`, `.github/policies/workflow-policies.md`, and `.gsd/harness-manifest.yaml` (refreshing `.github/skills/shipment-reconcile/SKILL.md` and `.github/policies/workflow-policies.md` checksums) for `file-lock` `LOCK_TOKEN` capture/release (`184EA051`), Post-Mode `HALT` ordering (`restore -> re-run mode post -> commit only on PROCEED`), INV-6/INV-11/P-009/D6/`selected_close_path` alignment, P-010 `Ship MUST NOT`/`Ship MAY` P2 open-closure-condition tracking carve-out (`PRRT_kwDOVWDC_s6x1OIm`), and `9D8C4949` / `AF0CC40E` / `46A985E5` / `E5951CCC` | Unit 3 (`220.003-T`) |
+| **R4** | `FD5BE5EA` (P2), `PRRT_kwDOVWDC_s6x1OIm`, `PRRT_kwDOVWDC_s6x1c0c`, `072B7DF6` (Items 2, 4), `5C870EB2` (Items 1, 2), `FD85BC61`, `72676271` | Update `templates/agents/_ship.agent.md.tmpl`, re-align `.github/agents/_ship.agent.md`, and refresh `.gsd/harness-manifest.yaml` (`.github/agents/_ship.agent.md` checksum) for P2 open-condition backlog item creation + successor `blocks` edges AND the narrowly scoped P2 open-closure-condition tracking carve-out in the `## Role Boundary (NON-NEGOTIABLE)` `Backlog` row (`Allowed` + `Forbidden` columns), P-014 vs per-closure destructive `cascade-close` approval separation, P-018 PASS in dark mode (Steps 7b & 14), Closure Tasks `mode: post` + P-007 guard (`72676271`), restored Step 5 `Stash follow-up items` & `Source artifact cleanup` (zero `agent-intercom`), `7c.` sub-numbering, and resolved `softwaresalt/GSD` & `main` (`FD85BC61`) | Unit 4 (`220.004-T`) |
+| **R5** | `E9595107` (P4), `3E1939FD` (P5), `PRRT_kwDOVWDC_s6x1c0V`, `PRRT_kwDOVWDC_s6x1c0c`, `072B7DF6` (Item 2.3), `5C870EB2` (Item 2), `F2D11D61` | Update `templates/agents/_orchestrator.agent.md.tmpl`, `.github/agents/_orchestrator.agent.md`, `templates/agents/_stage.agent.md.tmpl`, and `.github/agents/_stage.agent.md` for Orchestrator Step 0 open-condition surfacing + dark-mode destructive `cascade-close` approval carve-out and Stage Step 5/5.5 predecessor open-condition check (wiring `blocks` edges onto each unresolved open-condition `backlog_item_id` in addition to the predecessor shipment), and refresh `.github/agents/_orchestrator.agent.md` and `.github/agents/_stage.agent.md` checksums in `.gsd/harness-manifest.yaml` | Unit 5 (`220.005-T`) |
 
 ## Implementation Units
 
@@ -104,9 +106,10 @@ Fifteen stash entries (`FD5BE5EA`, `E9595107`, `3E1939FD`, `9DC3BFCF`, `F2D11D61
        - `ValidateClosureConditions` on `satisfied: true` historical entries (passes without `owner`/`due_utc`/`attestation_evidence`/`escalation_path`);
        - `ValidateClosureConditions` on `satisfied: false` open entries (passes when `condition`, `satisfied: false`, `evidence`, `owner`, `due_utc` ending in `Z`, `attestation_evidence`, `escalation_path` are all present; fails closed when any of `condition`, `evidence`, `owner`, `due_utc`, `attestation_evidence`, `escalation_path` is missing or when `due_utc` uses a non-UTC offset like `-07:00`);
        - `LintClosureConditionsInDir` against the repository's live `docs/closure` directory and synthetic fixtures;
-       - `ScanOpenClosureConditions` returning structured open-condition summaries.
+       - `ScanOpenClosureConditions` returning structured open-condition summaries;
+       - **Post-ship successor assembly regression test (`PRRT_kwDOVWDC_s6x1c0V`)**: a successor shipment assembled *after* its predecessor has already shipped (`archived_status: shipped` in `archive/`) with an open (`satisfied: false`) closure condition and a non-terminal `backlog_item_id` task in `queue/` is blocked both in DAG readiness (via the `blocks` dependency onto the unresolved `backlog_item_id`) and in `pipeline-topology` `pre_claim` (`PREDECESSOR_CLOSURE_INCOMPLETE`).
 * **Acceptance Criteria**:
-  * `ValidateClosureConditions`, `LintClosureConditionsInDir`, and `ScanOpenClosureConditions` pass all positive and negative unit tests in `internal/gates/gates_test.go`.
+  * `ValidateClosureConditions`, `LintClosureConditionsInDir`, and `ScanOpenClosureConditions` (plus the post-ship successor assembly regression test) pass all positive and negative unit tests in `internal/gates/gates_test.go`.
   * Historical `satisfied: true` closure artifacts in `docs/closure/*.md` pass `ValidateClosureConditions(fm, false)` with zero violations.
 * **Verification**:
   * `go test -v ./internal/gates/... -run "TestValidateClosureConditions|TestLintClosureConditions|TestScanOpenClosureConditions"`
@@ -115,12 +118,13 @@ Fifteen stash entries (`FD5BE5EA`, `E9595107`, `3E1939FD`, `9DC3BFCF`, `F2D11D61
 
 * **Source Stash IDs**: `FD5BE5EA` (P2), `9DC3BFCF` (P6), `072B7DF6` (Item 6 / `0606E72F`), `3B43CE5A`
 * **Size / Complexity**: `M` / `medium` (~1.0 hour)
-* **Harness Surface**: `harness-surface:none` (templates, installed mirror, and `docs/closure/` markdown only)
+* **Harness Surface**: `harness-surface:none` (templates, installed mirror, `docs/closure/` markdown, and `.gsd/harness-manifest.yaml` only)
 * **Dependencies**: `220.001-T`
 * **Files Affected**:
   * `templates/skills/operational-closure/SKILL.md.tmpl`
   * `.github/skills/operational-closure/SKILL.md`
   * `docs/closure/170-S-162-F-post-merge-closure.md`
+  * `.gsd/harness-manifest.yaml`
 * **Changes Required**:
   1. **`templates/skills/operational-closure/SKILL.md.tmpl` & `.github/skills/operational-closure/SKILL.md`**:
      - **Item 6 (`072B7DF6` / `0606E72F`)**: In Output (`Close-path keys (192-F)`), change `When the artifact also carries merge_commit, it must equal the record's merge_commit_sha.` to: `When the artifact carries merge_commit_sha (the canonical closure frontmatter key; or legacy merge_commit), it must equal the evidence record's merge_commit_sha.`
@@ -131,10 +135,11 @@ Fifteen stash entries (`FD5BE5EA`, `E9595107`, `3E1939FD`, `9DC3BFCF`, `F2D11D61
          - State explicitly that historical `satisfied: true` disclosure conditions remain valid with `condition`, `satisfied: true`, and `evidence`.
      - **`3B43CE5A` (`linked_deliberation_disposition` & durable advisories in closure checklist/summary)**:
        - In Step 2 (`Build the Closure Checklist` -> `Source artifact cleanup`), require the closure checklist/summary to carry the shipment's `linked_deliberation_disposition` record from `shipment-reconcile` (P-015 INV-12) together with any durable advisories it emitted (`ENGINE_SEMANTICS_UNVERIFIED`, `ENGINE_LINE_UNVERIFIED_ADVISORY`, `stranded_linked_deliberation`, `planning_error`) so those advisories are preserved in the canonical closure artifact rather than left only in `.backlogit/reconcile/`.
-  2. **`docs/closure/170-S-162-F-post-merge-closure.md`**:
+  2. **`docs/closure/170-S-162-F-post-merge-closure.md` & `.gsd/harness-manifest.yaml` (`PRRT_kwDOVWDC_s6x1c0c`)**:
      - Normalize `conditions[0]` (`id: "RA-2"`) by adding `condition` (alongside existing `description` for continuity), `owner: "operator"`, `due_utc: "2026-10-28T00:00:00Z"`, `attestation_evidence: "Operator confirmation comment on 170-S or Stage follow-up deliberation"`, and `escalation_path: "Orchestrator Step 0 open closure-condition surfacing to operator"`, so every file in `docs/closure/*.md` satisfies `LintClosureConditionsInDir("docs/closure")` with zero violations.
+     - Refresh the LF-normalized SHA-256 `checksum` for `.github/skills/operational-closure/SKILL.md` in `.gsd/harness-manifest.yaml` within this task (`PRRT_kwDOVWDC_s6x1c0c`) so the repository test suite passes before `220.002-T` is committed.
 * **Acceptance Criteria**:
-  * `templates/skills/operational-closure/SKILL.md.tmpl` and `.github/skills/operational-closure/SKILL.md` are in exact parity (modulo `{{DOCS_CLOSURE}}` -> `docs/closure` and `{{BACKLOG_DIRECTORY}}` -> `.backlogit`).
+  * `templates/skills/operational-closure/SKILL.md.tmpl` and `.github/skills/operational-closure/SKILL.md` are in exact parity (modulo `{{DOCS_CLOSURE}}` -> `docs/closure` and `{{BACKLOG_DIRECTORY}}` -> `.backlogit`), with `.gsd/harness-manifest.yaml` checksum updated.
   * `LintClosureConditionsInDir("docs/closure")` passes with 0 violations across all files in `docs/closure/*.md`.
 * **Verification**:
   * `go test -v ./internal/gates/... ./internal/verifyworkspace/...`
@@ -143,13 +148,14 @@ Fifteen stash entries (`FD5BE5EA`, `E9595107`, `3E1939FD`, `9DC3BFCF`, `F2D11D61
 
 * **Source Stash IDs**: `072B7DF6` (Items 1, 5), `5C870EB2` (Item 3), `184EA051`, `AF0CC40E`, `46A985E5`, `9D8C4949`, `E5951CCC`
 * **Size / Complexity**: `M` / `medium` (~1.5 hours)
-* **Harness Surface**: `harness-surface:none` (templates and installed mirrors only)
+* **Harness Surface**: `harness-surface:none` (templates, installed mirrors, and `.gsd/harness-manifest.yaml` only)
 * **Dependencies**: `220.002-T`
 * **Files Affected**:
   * `templates/skills/shipment-reconcile/SKILL.md.tmpl`
   * `.github/skills/shipment-reconcile/SKILL.md`
   * `templates/policies/workflow-policies.md.tmpl`
   * `.github/policies/workflow-policies.md`
+  * `.gsd/harness-manifest.yaml`
 * **Changes Required**:
   1. **`file-lock` Token Ownership Contract Migration (`184EA051`) in `templates/skills/shipment-reconcile/SKILL.md.tmpl` & `.github/skills/shipment-reconcile/SKILL.md`**:
      - **Pre-Mode step 1 (`Acquire single-writer lock`)**: Specify invoking `scripts/acquire_lock.ps1 <filepath> [-WorkspaceRoot <path>]` / `scripts/acquire_lock.sh <filepath> [--workspace-root <path>]` on `{{BACKLOG_DIRECTORY}}/queue/{shipment_id}.md`, **capturing the stdout `LOCK_TOKEN=<token>` line into an in-memory variable only** (never echoing, re-printing, or writing the token to disk, per `file-lock`'s "Token exposure and safe handling" contract), and retaining `<token>` in memory across `pre` -> `safe-close` -> `post`.
@@ -170,22 +176,23 @@ Fifteen stash entries (`FD5BE5EA`, `E9595107`, `3E1939FD`, `9DC3BFCF`, `F2D11D61
      - **P-010 Role-Boundary Carve-Out for P2 Open Closure-Condition Tracking Tasks (`PRRT_kwDOVWDC_s6x1OIm`)**: In `templates/policies/workflow-policies.md.tmpl` and `.github/policies/workflow-policies.md` under `## P-010: Agent Role Boundary`:
        - In `Ship MUST NOT`, update `Create backlog items, create shipments, or update item planning fields (scope, acceptance criteria)` to `Create backlog items (except P2 open-closure-condition tracking tasks and successor blocks dependency edges created during post-merge operational closure for an open READY_WITH_CONDITIONS satisfied: false condition), create shipments, or update item planning fields (scope, acceptance criteria)`.
        - In `Ship MAY`, add `- Create a P2 open-closure-condition tracking task (backlogit_create_item with label closure-condition) and wire blocks dependency edges (backlogit_add_dependency) on dependent queued successor shipments strictly during post-merge operational closure when a shipment closes READY_WITH_CONDITIONS with an open (satisfied: false) condition; this is a closure-derived tracking obligation (modeled on the P-021 C5 capture-only carve-out), not general backlog decomposition`.
-     - **Placeholder hygiene (`072B7DF6` Item 5)**: Confirm `backlogit archive {id}` uses single braces `{id}` and zero `{{id}}` placeholders exist in `.github/skills/shipment-reconcile/SKILL.md`.
+     - **Placeholder hygiene & manifest checksum refresh (`072B7DF6` Item 5, `PRRT_kwDOVWDC_s6x1c0c`)**: Confirm `backlogit archive {id}` uses single braces `{id}` and zero `{{id}}` placeholders exist in `.github/skills/shipment-reconcile/SKILL.md`, and refresh the LF-normalized SHA-256 `checksum` values in `.gsd/harness-manifest.yaml` for `.github/skills/shipment-reconcile/SKILL.md` and `.github/policies/workflow-policies.md` within this task (`PRRT_kwDOVWDC_s6x1c0c`).
 * **Acceptance Criteria**:
-  * `templates/skills/shipment-reconcile/SKILL.md.tmpl` and `.github/skills/shipment-reconcile/SKILL.md` are in exact parity after template variable resolution.
-  * `templates/policies/workflow-policies.md.tmpl` and `.github/policies/workflow-policies.md` are in exact parity after template variable resolution.
+  * `templates/skills/shipment-reconcile/SKILL.md.tmpl` and `.github/skills/shipment-reconcile/SKILL.md` are in exact parity after template variable resolution, and their `.gsd/harness-manifest.yaml` checksum is updated.
+  * `templates/policies/workflow-policies.md.tmpl` and `.github/policies/workflow-policies.md` are in exact parity after template variable resolution, and their `.gsd/harness-manifest.yaml` checksum is updated.
 * **Verification**:
-  * `go test -v ./internal/verifyworkspace/...`
+  * `go test -v ./internal/verifyworkspace/... ./internal/checkpoint/...`
 
 ### Unit 4 (`220.004-T`): Ship Agent Template & Installed Mirror Alignment (`_ship.agent.md.tmpl` + `.github/agents/_ship.agent.md`)
 
 * **Source Stash IDs**: `FD5BE5EA` (P2), `072B7DF6` (Items 2, 4), `5C870EB2` (Items 1, 2), `FD85BC61`, `72676271`
 * **Size / Complexity**: `M` / `medium` (~1.5 hours)
-* **Harness Surface**: `harness-surface:none` (agent template and installed mirror only)
+* **Harness Surface**: `harness-surface:none` (agent template, installed mirror, and `.gsd/harness-manifest.yaml` only)
 * **Dependencies**: `220.002-T`, `220.003-T`
 * **Files Affected**:
   * `templates/agents/_ship.agent.md.tmpl`
   * `.github/agents/_ship.agent.md`
+  * `.gsd/harness-manifest.yaml`
 * **Changes Required**:
   1. **P-014 vs Per-Closure Destructive `cascade-close` Approval & P-018 Dark-Mode Enforcement (`072B7DF6` Item 2, `5C870EB2` Items 1–2) in `templates/agents/_ship.agent.md.tmpl` and `.github/agents/_ship.agent.md`**:
      - **Steps 7b and 14 (and mirror Step 4)**:
@@ -213,11 +220,12 @@ Fifteen stash entries (`FD5BE5EA`, `E9595107`, `3E1939FD`, `9DC3BFCF`, `F2D11D61
        - In `.github/agents/_ship.agent.md` Step 4 (`PR Lifecycle`), fix the duplicate `4.` numbering (`4a.` P-014 Local Review Readiness Gate, `4b.` / `7c.` P-018 Copilot-Review Completion Gate with `--repo softwaresalt/GSD` instead of `<owner/name>`, `4c.` Runtime validator handoff, `5.` Operational closure handoff, `5a.` **Stash follow-up items**, `6.` Operator approval gate, `7.` Pre-merge strategy guardrail P-009, `8.` Last-mile gate re-check & merge, `9.` Dark-mode merge/admin fallback state machine).
        - In `.github/agents/_ship.agent.md` Step 5 (`Closure Tasks`), include **Stash follow-up items** (plus P2 open closure-condition backlog item creation) and **Source artifact cleanup** (retiring `custom_fields.source_stash_id` via `backlogit_stash_archive` and recording `custom_fields.source_deliberation_id` outcomes from `linked_deliberation_disposition` in the closure artifact's `Source artifact cleanup` section, with `[SHIP] Source artifacts archived: {stash_count} stash, {delib_count} deliberations` reported in session output — **zero `agent-intercom` references**).
        - Resolve the remaining literal `{{DEFAULT_BRANCH}}` on `.github/agents/_ship.agent.md` item 9 (`Return to the default branch`) to `main`.
+       - Refresh the LF-normalized SHA-256 `checksum` for `.github/agents/_ship.agent.md` in `.gsd/harness-manifest.yaml` within this task (`PRRT_kwDOVWDC_s6x1c0c`) so `TestManifestReportsNoDriftForActivatedSurfaces` (`internal/checkpoint/activation_test.go:317–349`) passes when `build-feature` runs the full suite before committing `220.004-T`.
 * **Acceptance Criteria**:
-  * `.github/agents/_ship.agent.md` contains zero unresolved `{{...}}` placeholders (outside the single quoted comment `# No {{VARIABLE}} placeholders remain in resolved output` on L86) and zero `agent-intercom` references.
+  * `.github/agents/_ship.agent.md` contains zero unresolved `{{...}}` placeholders (outside the single quoted comment `# No {{VARIABLE}} placeholders remain in resolved output` on L86) and zero `agent-intercom` references, and its `.gsd/harness-manifest.yaml` checksum is updated.
   * `.github/agents/_ship.agent.md` Closure Tasks explicitly require `mode: pre` -> `mode: safe-close` -> P-007 archive-integrity guard -> `mode: post` (`restore -> re-run mode: post -> commit only on PROCEED`), plus `Stash follow-up items` and `Source artifact cleanup`.
 * **Verification**:
-  * `go test -v ./internal/verifyworkspace/...`
+  * `go test -v ./internal/verifyworkspace/... ./internal/checkpoint/...`
 
 ### Unit 5 (`220.005-T`): Orchestrator Step 0 Open-Condition Surfacing, Stage Step 5.5 Predecessor Check, and Manifest Checksum Refresh
 
@@ -234,21 +242,15 @@ Fifteen stash entries (`FD5BE5EA`, `E9595107`, `3E1939FD`, `9DC3BFCF`, `F2D11D61
 * **Changes Required**:
   1. **Orchestrator (`templates/agents/_orchestrator.agent.md.tmpl` & `.github/agents/_orchestrator.agent.md`)**:
      - **P4 (`E9595107`) — Step 0 Open Closure-Condition Surfacing**:
-       - Add step `2c. Open closure-condition scan (READY_WITH_CONDITIONS surfacing)` in Step 0 (`State Assessment`): scan `{{DOCS_CLOSURE}}/*.md` (`docs/closure/*.md` in mirror) for closure artifacts declaring `closure_status: READY_WITH_CONDITIONS` with one or more open (`satisfied: false`) conditions. For each open condition, surface its `shipment_id`, `feature_id`, `condition` summary, `owner`, `due_utc`, computed **UTC age** (and whether `due_utc` is overdue), `backlog_item_id` (if recorded), and **blocked successor shipments** (every queued shipment with a direct or transitive `blocks` dependency on `{shipment_id}`).
+       - Add step `2c. Open closure-condition scan (READY_WITH_CONDITIONS surfacing)` in Step 0 (`State Assessment`): scan `{{DOCS_CLOSURE}}/*.md` (`docs/closure/*.md` in mirror) for closure artifacts declaring `closure_status: READY_WITH_CONDITIONS` with one or more open (`satisfied: false`) conditions. For each open condition, surface its `shipment_id`, `feature_id`, `condition` summary, `owner`, `due_utc`, computed **UTC age** (and whether `due_utc` is overdue), `backlog_item_id` (if recorded), and **blocked successor shipments** (every queued shipment with a direct or transitive `blocks` dependency on `{shipment_id}` or `backlog_item_id`).
        - Add `- Open closure conditions (READY_WITH_CONDITIONS): {shipment_id (owner={owner}, age={utc_age}, due={due_utc}, item={backlog_item_id}, blocked_successors=[{ids}]), ... | none}` to the `ORCHESTRATOR STATE:` summary block in Step 0 item 5.
      - **Dark-Mode Autonomy Carve-Out (`072B7DF6` Item 2.3, `5C870EB2` Item 2)**:
        - In the Dark Factory Mode section (`Do not stop for routine coordination decisions while the operator is AFK...`), state explicitly that **per-closure destructive approval for mutating `gsd shipment cascade-close` is NEVER a routine coordination decision**: neither P-014 `merge_approval_pre_authorized` nor general dark-mode autonomy satisfies it unless destructive `cascade-close` is explicitly pre-authorized in the operator's activation contract for the named scope.
   2. **Stage (`templates/agents/_stage.agent.md.tmpl` & `.github/agents/_stage.agent.md`)**:
-     - **P5 (`3E1939FD`) — Step 5 / Step 5.5 Predecessor Open Closure-Condition Check**:
-       - In Step 5.5 (`templates/agents/_stage.agent.md.tmpl`) and Step 5 (`.github/agents/_stage.agent.md`), add a mandatory **Predecessor open closure-condition check** when assembling a shipment: inspect `{{DOCS_CLOSURE}}/*.md` (`docs/closure/*.md` in mirror) for any predecessor shipment in the new shipment's dependency chain whose closure artifact has `closure_status: READY_WITH_CONDITIONS` with any open (`satisfied: false`) condition. When found: (a) surface `PREDECESSOR_OPEN_CLOSURE_CONDITION: {predecessor_shipment_id} — owner={owner}, due_utc={due_utc}, backlog_item_id={id}` in the Stage session output; (b) wire an explicit `blocks` dependency from the newly assembled shipment to that predecessor shipment (and never apply `dag-root`); and (c) record the open predecessor condition in the Stage session summary so the operator and Orchestrator see why the shipment is queued behind an unattested predecessor condition.
-  3. **`.gsd/harness-manifest.yaml`**:
-     - Recompute and update the LF-normalized SHA-256 `checksum` (and append provenance notes) for all six modified manifest-tracked artifacts:
-       - `.github/skills/operational-closure/SKILL.md`
-       - `.github/skills/shipment-reconcile/SKILL.md`
-       - `.github/policies/workflow-policies.md`
-       - `.github/agents/_ship.agent.md`
-       - `.github/agents/_orchestrator.agent.md`
-       - `.github/agents/_stage.agent.md`
+     - **P5 (`3E1939FD`, `PRRT_kwDOVWDC_s6x1c0V`) — Step 5 / Step 5.5 Predecessor Open Closure-Condition Check**:
+       - In Step 5.5 (`templates/agents/_stage.agent.md.tmpl`) and Step 5 (`.github/agents/_stage.agent.md`), add a mandatory **Predecessor open closure-condition check** when assembling a shipment: inspect `{{DOCS_CLOSURE}}/*.md` (`docs/closure/*.md` in mirror) for any predecessor shipment in the new shipment's dependency chain whose closure artifact has `closure_status: READY_WITH_CONDITIONS` with any open (`satisfied: false`) condition. When found: (a) surface `PREDECESSOR_OPEN_CLOSURE_CONDITION: {predecessor_shipment_id} — owner={owner}, due_utc={due_utc}, backlog_item_id={id}` in the Stage session output; (b) wire an explicit `blocks` dependency from the newly assembled shipment onto **each unresolved open-condition `backlog_item_id`** (`backlogit_add_dependency(item_id=new_shipment_id, depends_on=backlog_item_id, dep_type="blocks")`) in addition to the predecessor shipment edge (because a `blocks` edge onto an already-shipped predecessor shipment alone is already satisfied once the predecessor is archived as `shipped`, whereas the open condition's `backlog_item_id` remains non-terminal in `queue/`; never apply `dag-root`); and (c) record the open predecessor condition in the Stage session summary so the operator and Orchestrator see why the shipment is queued behind an unattested predecessor condition.
+  3. **`.gsd/harness-manifest.yaml` (`PRRT_kwDOVWDC_s6x1c0c`)**:
+     - Recompute and update the LF-normalized SHA-256 `checksum` (and append provenance notes) for the two agent mirrors modified in this task (`.github/agents/_orchestrator.agent.md` and `.github/agents/_stage.agent.md`), and verify that all six manifest-tracked mirrors modified across `220.002-T`..`220.005-T` have zero checksum drift.
 * **Acceptance Criteria**:
   * `.\gsd.exe verify-workspace --workspace . --json` exits 0 with 0 blockers and 0 `user-modified` checksum drift across all manifest-tracked artifacts.
   * `go test ./...` passes across the entire repository.
@@ -269,9 +271,9 @@ Because this plan modifies closure-evidence gates in `internal/gates/`, the work
 * **FM-3 (Existing contract tests in `internal/verifyworkspace/` pinning exact substrings in `_ship.agent.md`, `_stage.agent.md`, `shipment-reconcile/SKILL.md`, or `workflow-policies.md`)**:
   * *Risk*: Tests in `internal/verifyworkspace/` (such as `operation_substrate_contract_test.go`, `stage_harvest_surface_contract_test.go`, `shipment_documentation_audit_contract_test.go`, `review_pattern_learning_contract_test.go`, `carryforward_test.go`, `verify_test.go`) assert specific substrings and marker blocks (`<!-- member-class-status-contract:BEGIN/END -->`, `<!-- cascade-close-routing:BEGIN/END -->`, `<!-- checkpoint-producer: ... -->`).
   * *Mitigation (embedded in Units 2–5)*: All marker blocks and pinned contract sentences are preserved intact; additions and refinements are made within or alongside existing sections without disturbing any pinned marker or substring, and verified with `go test ./internal/verifyworkspace/...`.
-* **FM-4 (CRLF vs LF SHA-256 checksum mismatch in `.gsd/harness-manifest.yaml`)**:
-  * *Risk*: On Windows, computing SHA-256 over a CRLF working file when `.gitattributes` or git index normalizes to LF causes `verify-workspace` `checksum_scan` or `RENDER_MISMATCH` failures.
-  * *Mitigation (embedded in Unit 5)*: Write all modified `.github/` mirror files with LF line endings and compute `.gsd/harness-manifest.yaml` checksums over the exact on-disk LF bytes (matching `verify-workspace`'s `os.ReadFile` SHA-256 calculation), then verify with `.\gsd.exe verify-workspace --workspace . --json`.
+* **FM-4 (CRLF vs LF SHA-256 checksum mismatch and per-task manifest drift in `.gsd/harness-manifest.yaml`, `PRRT_kwDOVWDC_s6x1c0c`)**:
+  * *Risk*: On Windows, computing SHA-256 over a CRLF working file when `.gitattributes` or git index normalizes to LF causes `verify-workspace` `checksum_scan` or `RENDER_MISMATCH` failures; furthermore, deferring `.gsd/harness-manifest.yaml` checksum updates to Unit 5 would cause `TestManifestReportsNoDriftForActivatedSurfaces` (`internal/checkpoint/activation_test.go:317–349`) to fail when `build-feature` runs `go test ./...` before committing Units 2, 3, or 4.
+  * *Mitigation (embedded in Units 2–5)*: Each unit (`220.002-T`, `220.003-T`, `220.004-T`, and `220.005-T`) includes `.gsd/harness-manifest.yaml` in its own File Budget, writes all modified `.github/` mirror files with LF line endings, and refreshes the `.gsd/harness-manifest.yaml` checksums for the mirrors modified in that unit before committing.
 
 ## Dependency Graph & Execution Order
 
