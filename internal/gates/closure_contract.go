@@ -1280,8 +1280,10 @@ func ResolveClosureDir(workspace string) (string, error) {
 	} else if !os.IsNotExist(err) {
 		return "", fmt.Errorf("stat .gsd/config.yaml: %w", err)
 	}
-	dir := filepath.Join(workspace, filepath.FromSlash(docsRoot+"/"+closure))
-	resolved, err := AssertPathWithinWorkspace(dir, workspace)
+	// Pass only the docs-relative path: AssertPathWithinWorkspace anchors a relative
+	// path under the resolved workspace root, so a workspace-prefixed path would be
+	// doubled for a relative workspace such as `--workspace project`.
+	resolved, err := AssertPathWithinWorkspace(docsRoot+"/"+closure, workspace)
 	if err != nil {
 		return "", err
 	}

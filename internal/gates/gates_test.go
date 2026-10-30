@@ -1502,6 +1502,23 @@ func TestResolveClosureDirDefaultConfiguredAndInvalid(t *testing.T) {
 	}
 }
 
+func TestPredecessorClosureEvaluationResolvesRelativeWorkspace(t *testing.T) {
+	parent := t.TempDir()
+	ws := filepath.Join(parent, "project")
+	ccShipment(t, ws, "archive", "1-S", "archived")
+	ccShipment(t, ws, "queue", "2-S", "queued", "1-S")
+	ccWrite(t, filepath.Join(ws, "docs", "closure", "1-S-1-F-post-merge-closure.md"), ccDoc("1-S", "1-F", ccOpenYAML))
+	t.Chdir(parent)
+	got, err := ResolveClosureDir("project")
+	if err != nil || filepath.Base(filepath.Dir(filepath.Dir(got))) != "project" {
+		t.Fatalf("a relative workspace must resolve to <workspace>/docs/closure, not a doubled prefix: %q %v", got, err)
+	}
+	passed, token, _, err := EvaluatePredecessorClosureComplete("project", "2-S")
+	if err != nil || passed || token != TokenPredecessorClosureIncomplete {
+		t.Fatalf("an open predecessor closure must block for a relative workspace: passed=%v token=%q err=%v", passed, token, err)
+	}
+}
+
 func TestPredecessorClosureEvaluationUsesConfiguredClosureDir(t *testing.T) {
 	ws := t.TempDir()
 	ccWrite(t, filepath.Join(ws, ".gsd", "config.yaml"), "docs:\n  root: \"knowledge\"\n  subdirectories:\n    closure: \"releases\"\n")
