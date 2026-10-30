@@ -32,6 +32,74 @@ func TestRegisterReviewOperations_RegistersMCPProjectedAndIdempotent(t *testing.
 	}
 }
 
+func TestReviewOperations_RefuseOutOfSurfacePaths(t *testing.T) {
+	// Each case gets its own workspace so an unexpected success cannot leak state into the next.
+	setup := func(t *testing.T) (string, *Registry, []string) {
+		t.Helper()
+		root := newRecorderWorkspace(t, "")
+		t.Chdir(root)
+		reg := NewRegistry()
+		if err := RegisterReviewOperations(reg); err != nil {
+			t.Fatal(err)
+		}
+		writeConfig(t, root, "docs:\n  root: \"docs\"\n")
+		writeRel(t, root, "docs/reviews/body.md", []byte("# Attempt body\n"))
+		if err := os.MkdirAll(absOf(root, ".git/hooks"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeRel(t, root, ".git/hooks/pre-commit.md", []byte(recPlanBody))
+		return root, reg, snapshotDirs(t, root)
+	}
+	base := func() map[string]any {
+		return map[string]any{
+			"plan_path": recPlanRel, "manifest_path": recManifestRel, "artifact_path": recArtifact1,
+			"artifact_body_file": "docs/reviews/body.md", "attempt": 1, "verdict": "FAIL", "plan_revision": 2,
+			"dispatch_mode": "multi-agent",
+		}
+	}
+	cases := map[string]func(p map[string]any){
+		"plan outside plans":      func(p map[string]any) { p["plan_path"] = ".git/hooks/pre-commit.md" },
+		"manifest outside":        func(p map[string]any) { p["manifest_path"] = ".github/workflows/x.md" },
+		"artifact outside":        func(p map[string]any) { p["artifact_path"] = "docs/plans/a.md" },
+		"body file is dot-prefix": func(p map[string]any) { p["artifact_body_file"] = ".gsd/config.yaml" },
+		"body file below dot dir": func(p map[string]any) { p["artifact_body_file"] = ".git/hooks/pre-commit.md" },
+	}
+	for name, mutate := range cases {
+		t.Run("record "+name, func(t *testing.T) {
+			root, reg, beforeDirs := setup(t)
+			p := base()
+			mutate(p)
+			res, err := reg.Invoke(context.Background(), "review", "record-result", p)
+			if err != nil || res.OK || res.Code != "PATH_REJECTED" {
+				t.Fatalf("got %+v, %v; want PATH_REJECTED", res, err)
+			}
+			if got := snapshotDirs(t, root); strings.Join(got, ",") != strings.Join(beforeDirs, ",") {
+				t.Errorf("directories changed: %v", got)
+			}
+			if _, err := os.Stat(absOf(root, recArtifact1)); err == nil {
+				t.Error("an artifact was recorded")
+			}
+		})
+	}
+	for _, mp := range []string{".github/workflows/x.md", "docs/plans/m.md"} {
+		t.Run("recover "+mp, func(t *testing.T) {
+			_, reg, _ := setup(t)
+			res, err := reg.Invoke(context.Background(), "review", "recover-recording", map[string]any{"manifest_path": mp})
+			if err != nil || res.OK || res.Code != "PATH_REJECTED" {
+				t.Fatalf("got %+v, %v; want PATH_REJECTED", res, err)
+			}
+		})
+	}
+	t.Run("dot-prefixed docs.root in config", func(t *testing.T) {
+		root, reg, _ := setup(t)
+		writeConfig(t, root, "docs:\n  root: \".docs\"\n")
+		res, err := reg.Invoke(context.Background(), "review", "record-result", base())
+		if err != nil || res.OK || res.Code != "PATH_REJECTED" {
+			t.Fatalf("got %+v, %v; want PATH_REJECTED", res, err)
+		}
+	})
+}
+
 func TestReviewRecordResultOperation_RecordsRecoversAndRefuses(t *testing.T) {
 	root := newRecorderWorkspace(t, "")
 	t.Chdir(root)

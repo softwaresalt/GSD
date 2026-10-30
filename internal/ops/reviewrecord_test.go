@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,7 +37,22 @@ source_history:
 # Demo plan
 `
 
+var recordSteps = []string{recordStepIntent, recordStepArtifact, recordStepManifest, recordStepPlan, recordStepFinish}
+
 var errInjected = errors.New("injected failure")
+
+func absOf(root, rel string) string { return filepath.Join(root, filepath.FromSlash(rel)) }
+
+func intentAbsFor(root, manifestRel string) string { return absOf(root, pendingIntentRel(manifestRel)) }
+
+// attemptFor is the attempt a fixture's next recording takes: 1 for a fresh
+// manifest, 2 for a fixture that already holds attempt 1.
+func attemptFor(fixture string) int {
+	if fixture == "" {
+		return 1
+	}
+	return 2
+}
 
 func newRecorderWorkspace(t *testing.T, withManifest string) string {
 	t.Helper()
@@ -265,10 +281,7 @@ func TestRecordReviewResult_SecondAttemptAppendsAndPreservesExtras(t *testing.T)
 
 func TestRecordReviewResult_FailureInjectionRollsBackEveryStep(t *testing.T) {
 	for _, fixture := range []string{"", fixtureAFail} {
-		attempt := 1
-		if fixture != "" {
-			attempt = 2
-		}
+		attempt := attemptFor(fixture)
 		for _, step := range recordSteps {
 			t.Run(fixture+"/"+step, func(t *testing.T) {
 				root := newRecorderWorkspace(t, fixture)
@@ -1268,7 +1281,7 @@ func (s *syncInjector) called(rel string) bool {
 }
 
 func intentExists(root string) bool {
-	_, err := os.Lstat(filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel))))
+	_, err := os.Lstat(intentAbsFor(root, recManifestRel))
 	return err == nil
 }
 
@@ -1283,10 +1296,7 @@ func atStep(step string, do func() error) func(string) error {
 
 func TestRecordReviewResult_IntentParentSyncFailureAbortsBeforeArtifactWrite(t *testing.T) {
 	for _, fixture := range []string{"", fixtureAFail} {
-		attempt := 1
-		if fixture != "" {
-			attempt = 2
-		}
+		attempt := attemptFor(fixture)
 		t.Run("fixture="+fixture, func(t *testing.T) {
 			root := newRecorderWorkspace(t, fixture)
 			before := snapshotTree(t, root)
@@ -1451,10 +1461,7 @@ func TestRecordReviewResult_ArtifactRenameThenSyncFailureIsRolledBack(t *testing
 
 func TestRecordReviewResult_ManifestRenameThenSyncFailureIsRolledBack(t *testing.T) {
 	for _, fixture := range []string{"", fixtureAFail} {
-		attempt := 1
-		if fixture != "" {
-			attempt = 2
-		}
+		attempt := attemptFor(fixture)
 		t.Run("fixture="+fixture, func(t *testing.T) {
 			root := newRecorderWorkspace(t, fixture)
 			before := snapshotTree(t, root)
@@ -1513,4 +1520,720 @@ func TestRecoverReviewRecording_RollForwardRetriesPlanDirectorySync(t *testing.T
 		}
 	}
 	assertConsistent(t, root, false)
+}
+
+func writeConfig(t *testing.T, root, yamlText string) {
+	t.Helper()
+	if err := os.MkdirAll(absOf(root, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeRel(t, root, ".gsd/config.yaml", []byte(yamlText))
+}
+
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
+}
+
+func snapshotDirs(t *testing.T, root string) []string {
+	t.Helper()
+	var dirs []string
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			rel, _ := filepath.Rel(root, p)
+			dirs = append(dirs, filepath.ToSlash(rel))
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dirs
+}
+
+func TestResolveAllowedReviewDocRoots(t *testing.T) {
+	cases := []struct {
+		name, config, plans, reviews string
+		absent                       bool
+	}{
+		{name: "absent config uses defaults", absent: true, plans: "docs/plans/", reviews: "docs/reviews/"},
+		{name: "empty config uses defaults", config: "", plans: "docs/plans/", reviews: "docs/reviews/"},
+		{name: "config without docs section", config: "backlog:\n  tool: backlogit\n", plans: "docs/plans/", reviews: "docs/reviews/"},
+		{name: "explicit defaults", config: "docs:\n  root: \"docs\"\n  subdirectories:\n    plans: \"plans\"\n", plans: "docs/plans/", reviews: "docs/reviews/"},
+		{name: "custom root and plans", config: customLayoutConfig, plans: "knowledge/design/", reviews: "knowledge/reviews/"},
+		{name: "root only", config: "docs:\n  root: \"knowledge\"\n", plans: "knowledge/plans/", reviews: "knowledge/reviews/"},
+		{name: "nested root and reviews subdir", config: "docs:\n  root: \"a/b\"\n  subdirectories:\n    plans: \"p/q\"\n    reviews: \"r\"\n", plans: "a/b/p/q/", reviews: "a/b/r/"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := realTempDir(t)
+			if !tc.absent {
+				writeConfig(t, root, tc.config)
+			}
+			plans, reviews, err := resolveAllowedReviewDocRoots(root)
+			if err != nil || plans != tc.plans || reviews != tc.reviews {
+				t.Fatalf("got %q, %q, %v; want %q, %q", plans, reviews, err, tc.plans, tc.reviews)
+			}
+		})
+	}
+}
+
+func TestResolveAllowedReviewDocRoots_FailsClosedOnUnsafeOrMalformedConfig(t *testing.T) {
+	root := func(v string) string { return "docs:\n  root: " + v + "\n" }
+	sub := func(k, v string) string { return "docs:\n  subdirectories:\n    " + k + ": " + v + "\n" }
+	cases := map[string]string{
+		"dot-prefixed root":          root(`".hidden"`),
+		"github root":                root(`".github"`),
+		"dot segment below root":     root(`"docs/.sub"`),
+		"dot-prefixed plans":         sub("plans", `".plans"`),
+		"dot-prefixed reviews":       sub("reviews", `".reviews"`),
+		"parent root":                root(`".."`),
+		"parent traversal root":      root(`"../x"`),
+		"embedded traversal root":    root(`"docs/../x"`),
+		"absolute root":              root(`"/abs"`),
+		"empty segment root":         root(`"a//b"`),
+		"dot segment root":           root(`"a/./b"`),
+		"trailing slash root":        root(`"docs/"`),
+		"backslash root":             root(`'a\b'`),
+		"traversal plans":            sub("plans", `"../x"`),
+		"absolute reviews":           sub("reviews", `"/x"`),
+		"empty root":                 root(`""`),
+		"empty plans":                sub("plans", `""`),
+		"non-string root":            root("5"),
+		"list root":                  root("[a]"),
+		"docs is a scalar":           "docs: x\n",
+		"malformed yaml":             "docs: [unterminated\n",
+		"subdirectories is a scalar": "docs:\n  subdirectories: x\n",
+	}
+	for name, cfg := range cases {
+		t.Run(name, func(t *testing.T) {
+			ws := realTempDir(t)
+			writeConfig(t, ws, cfg)
+			if _, _, err := resolveAllowedReviewDocRoots(ws); !errors.Is(err, ErrPathEscape) {
+				t.Fatalf("err = %v, want ErrPathEscape", err)
+			}
+		})
+	}
+	t.Run("config path is a directory", func(t *testing.T) {
+		ws := realTempDir(t)
+		if err := os.MkdirAll(absOf(ws, ".gsd/config.yaml"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := resolveAllowedReviewDocRoots(ws); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("err = %v, want ErrPathEscape", err)
+		}
+	})
+}
+
+func TestValidateReviewSurfacePath(t *testing.T) {
+	cases := []struct {
+		role, rel string
+		ok        bool
+	}{
+		{"plan", "docs/plans/x.md", true},
+		{"plan", "docs/plans/sub/x.md", true},
+		{"plan", "docs/plans/X.MD", true},
+		{"manifest", "docs/reviews/m.md", true},
+		{"artifact", "docs/reviews/review-history/a.md", true},
+		{"plan", "docs/reviews/x.md", false},
+		{"manifest", "docs/plans/m.md", false},
+		{"artifact", "docs/plans/a.md", false},
+		{"plan", "docs/plansx/x.md", false},
+		{"plan", "docs/plans", false},
+		{"plan", "docs/plans/x.txt", false},
+		{"plan", "docs/plans/x", false},
+		{"plan", "docs/plans/.md", false},
+		{"plan", "docs/plans/.hidden.md", false},
+		{"plan", "docs/plans/.hidden/x.md", false},
+		{"manifest", ".git/hooks/pre-commit.md", false},
+		{"artifact", ".github/workflows/x.md", false},
+		{"plan", ".gsd/x.md", false},
+		{"plan", "docs/plans/../x.md", false},
+		{"plan", "docs//plans/x.md", false},
+		{"plan", "docs/plans/", false},
+		{"plan", "", false},
+		{"plan", "/docs/plans/x.md", false},
+		{"other", "docs/plans/x.md", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.role+"/"+tc.rel, func(t *testing.T) {
+			err := validateReviewSurfacePath(realTempDir(t), tc.rel, tc.role)
+			switch {
+			case tc.ok && err != nil:
+				t.Fatalf("unexpected rejection: %v", err)
+			case !tc.ok && !errors.Is(err, ErrPathEscape):
+				t.Fatalf("err = %v, want ErrPathEscape", err)
+			}
+		})
+	}
+	t.Run("custom layout", func(t *testing.T) {
+		ws := realTempDir(t)
+		writeConfig(t, ws, customLayoutConfig)
+		if err := validateReviewSurfacePath(ws, "knowledge/design/example-plan.md", "plan"); err != nil {
+			t.Errorf("custom plan rejected: %v", err)
+		}
+		if err := validateReviewSurfacePath(ws, "knowledge/reviews/example-plan-review.md", "manifest"); err != nil {
+			t.Errorf("custom manifest rejected: %v", err)
+		}
+		if err := validateReviewSurfacePath(ws, "docs/plans/x.md", "plan"); !errors.Is(err, ErrPathEscape) {
+			t.Errorf("default plans dir accepted under a custom layout: %v", err)
+		}
+	})
+}
+
+func TestRecordReviewResult_WriteSurfaceAllowList(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(r *ReviewResult)
+		seed   string // a plan-shaped file planted so only the allow-list can refuse it
+	}{
+		{"plan under reviews dir", func(r *ReviewResult) { r.PlanPath = "docs/reviews/demo-plan.md" }, "docs/reviews/demo-plan.md"},
+		{"plan under .git", func(r *ReviewResult) { r.PlanPath = ".git/hooks/pre-commit.md" }, ".git/hooks/pre-commit.md"},
+		{"plan under .github", func(r *ReviewResult) { r.PlanPath = ".github/workflows/x.md" }, ".github/workflows/x.md"},
+		{"plan under .gsd", func(r *ReviewResult) { r.PlanPath = ".gsd/x.md" }, ".gsd/x.md"},
+		{"plan not markdown", func(r *ReviewResult) { r.PlanPath = "docs/plans/demo-plan.txt" }, "docs/plans/demo-plan.txt"},
+		{"plan outside docs", func(r *ReviewResult) { r.PlanPath = "notes/plan.md" }, "notes/plan.md"},
+		{"plan dot component", func(r *ReviewResult) { r.PlanPath = "docs/plans/.hidden/demo-plan.md" }, "docs/plans/.hidden/demo-plan.md"},
+		{"manifest under plans", func(r *ReviewResult) { r.ManifestPath = "docs/plans/demo-review.md" }, ""},
+		{"manifest under .github", func(r *ReviewResult) { r.ManifestPath = ".github/workflows/x.md" }, ""},
+		{"manifest dot component", func(r *ReviewResult) { r.ManifestPath = "docs/reviews/.hidden/m.md" }, ""},
+		{"manifest not markdown", func(r *ReviewResult) { r.ManifestPath = "docs/reviews/demo.txt" }, ""},
+		{"artifact under plans", func(r *ReviewResult) { r.ArtifactPath = "docs/plans/a.md" }, ""},
+		{"artifact under .git", func(r *ReviewResult) { r.ArtifactPath = ".git/hooks/pre-commit.md" }, ""},
+		{"artifact dot component", func(r *ReviewResult) { r.ArtifactPath = "docs/reviews/review-history/.a.md" }, ""},
+		{"artifact not markdown", func(r *ReviewResult) { r.ArtifactPath = "docs/reviews/review-history/a.txt" }, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newRecorderWorkspace(t, "")
+			if tc.seed != "" {
+				if err := os.MkdirAll(filepath.Dir(absOf(root, tc.seed)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				writeRel(t, root, tc.seed, []byte(recPlanBody))
+			}
+			beforeFiles, beforeDirs := snapshotTree(t, root), snapshotDirs(t, root)
+			r := baseResult(1, "PASS")
+			tc.mutate(&r)
+			if err := RecordReviewResult(root, r); !errors.Is(err, ErrPathEscape) {
+				t.Fatalf("err = %v, want ErrPathEscape", err)
+			}
+			assertSnapshotEqual(t, snapshotTree(t, root), beforeFiles)
+			if got := snapshotDirs(t, root); strings.Join(got, ",") != strings.Join(beforeDirs, ",") {
+				t.Errorf("directories changed: %v, want %v", got, beforeDirs)
+			}
+		})
+	}
+}
+
+func TestRecoverReviewRecording_WriteSurfaceAllowList(t *testing.T) {
+	for _, mp := range []string{".github/workflows/x.md", "docs/plans/m.md", "docs/reviews/.hidden/m.md", "docs/reviews/m.txt"} {
+		t.Run("manifest "+mp, func(t *testing.T) {
+			root := newRecorderWorkspace(t, "")
+			beforeDirs := snapshotDirs(t, root)
+			if _, err := RecoverReviewRecording(root, mp); !errors.Is(err, ErrPathEscape) {
+				t.Fatalf("err = %v, want ErrPathEscape", err)
+			}
+			if got := snapshotDirs(t, root); strings.Join(got, ",") != strings.Join(beforeDirs, ",") {
+				t.Errorf("directories changed: %v, want %v", got, beforeDirs)
+			}
+		})
+	}
+
+	// A forged marker must not make recovery unlink or rewrite a path outside the allowed roots.
+	const victimRel = ".git/hooks/pre-commit.md"
+	victim := []byte("hook content\n")
+	for name, forged := range map[string]func(in *reviewIntent){
+		"artifact outside reviews": func(in *reviewIntent) { in.Artifact = victimRel; in.ArtifactSHA256 = sha256Hex(victim) },
+		"plan outside plans":       func(in *reviewIntent) { in.Plan = victimRel },
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newRecorderWorkspace(t, "")
+			if err := os.MkdirAll(filepath.Dir(absOf(root, victimRel)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeRel(t, root, victimRel, victim)
+			in := reviewIntent{Version: 1, Manifest: recManifestRel, Plan: recPlanRel, Artifact: recArtifact1, Attempt: 1, ArtifactSHA256: sha256Hex([]byte("x"))}
+			forged(&in)
+			raw, err := json.Marshal(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeRel(t, root, pendingIntentRel(recManifestRel), raw)
+			if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ErrPathEscape) {
+				t.Fatalf("err = %v, want ErrPathEscape", err)
+			}
+			if got, rerr := os.ReadFile(absOf(root, victimRel)); rerr != nil || string(got) != string(victim) {
+				t.Errorf("recovery touched a path outside the allowed roots: %q, %v", got, rerr)
+			}
+			if !intentExists(root) {
+				t.Error("rejected recovery removed the marker")
+			}
+		})
+	}
+}
+
+const (
+	customLayoutConfig = "docs:\n  root: \"knowledge\"\n  subdirectories:\n    plans: \"design\"\n"
+	knPlanRel          = "knowledge/design/example-plan.md"
+	knManifestRel      = "knowledge/reviews/example-plan-review.md"
+	knArtifactRel      = "knowledge/reviews/review-history/example-plan-review-attempt-01.md"
+)
+
+func newCustomLayoutWorkspace(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	writeConfig(t, root, customLayoutConfig)
+	for _, d := range []string{"knowledge/design", "knowledge/reviews/review-history"} {
+		if err := os.MkdirAll(absOf(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeRel(t, root, knPlanRel, []byte(strings.Replace(recPlanBody, "plan_id: demo", "plan_id: example-plan", 1)))
+	return root
+}
+
+func customLayoutResult() ReviewResult {
+	return ReviewResult{PlanPath: knPlanRel, ManifestPath: knManifestRel, ArtifactPath: knArtifactRel,
+		ArtifactBody: []byte("# Attempt body\n"), Attempt: 1, Verdict: "PASS", PlanRevision: 2}
+}
+
+func TestRecordReviewResult_ConfiguredDocsLayout(t *testing.T) {
+	t.Run("records under the configured roots", func(t *testing.T) {
+		root := newCustomLayoutWorkspace(t)
+		if err := RecordReviewResult(root, customLayoutResult()); err != nil {
+			t.Fatal(err)
+		}
+		if plan, _ := os.ReadFile(absOf(root, knPlanRel)); !strings.Contains(string(plan), "review_manifest: "+knManifestRel) {
+			t.Errorf("plan not updated:\n%s", plan)
+		}
+	})
+	t.Run("recovers under the configured roots", func(t *testing.T) {
+		root := newCustomLayoutWorkspace(t)
+		err := recordReviewResult(root, customLayoutResult(), atStep(recordStepPlan, func() error { return errSimulatedCrash }))
+		if !errors.Is(err, errSimulatedCrash) {
+			t.Fatalf("err = %v", err)
+		}
+		if outcome, rerr := RecoverReviewRecording(root, knManifestRel); rerr != nil || outcome != RecoveryRolledForward {
+			t.Fatalf("recover = %q, %v; want rolled_forward", outcome, rerr)
+		}
+	})
+	t.Run("default roots are refused under a custom layout", func(t *testing.T) {
+		root := newCustomLayoutWorkspace(t)
+		for _, d := range []string{recArtifactDir, relPlansDir} {
+			if err := os.MkdirAll(absOf(root, d), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeRel(t, root, recPlanRel, []byte(recPlanBody))
+		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("err = %v, want ErrPathEscape", err)
+		}
+	})
+	t.Run("unsafe or malformed config fails closed", func(t *testing.T) {
+		for name, cfg := range map[string]string{
+			"dot-prefixed root": "docs:\n  root: \".docs\"\n",
+			"malformed":         "docs: [unterminated\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				root := newRecorderWorkspace(t, "")
+				writeConfig(t, root, cfg)
+				before := snapshotTree(t, root)
+				if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ErrPathEscape) {
+					t.Fatalf("record err = %v, want ErrPathEscape", err)
+				}
+				if _, err := RecoverReviewRecording(root, recManifestRel); !errors.Is(err, ErrPathEscape) {
+					t.Fatalf("recover err = %v, want ErrPathEscape", err)
+				}
+				assertSnapshotEqual(t, snapshotTree(t, root), before)
+			})
+		}
+	})
+}
+
+func TestMkdirAllDurable(t *testing.T) {
+	t.Run("syncs the parent of every newly created component only", func(t *testing.T) {
+		root := realTempDir(t)
+		if err := os.MkdirAll(absOf(root, "docs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		inj := installSyncInjector(t)
+		if err := mkdirAllDurable(root, absOf(root, "docs/a/b/c")); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := os.Stat(absOf(root, "docs/a/b/c")); err != nil || !st.IsDir() {
+			t.Fatalf("directory not created: %v", err)
+		}
+		for _, rel := range []string{"docs", "docs/a", "docs/a/b"} {
+			if !inj.called(rel) {
+				t.Errorf("parent %s of a new directory was not synced", rel)
+			}
+		}
+		if inj.called("docs/a/b/c") {
+			t.Error("synced the leaf itself rather than its parent")
+		}
+		inj.resetCalls()
+		if err := mkdirAllDurable(root, absOf(root, "docs/a/b/c")); err != nil || len(inj.calls) != 0 {
+			t.Errorf("existing directories: err = %v, syncs = %v", err, inj.calls)
+		}
+	})
+	t.Run("a parent sync failure fails closed before descending", func(t *testing.T) {
+		root := realTempDir(t)
+		inj := installSyncInjector(t)
+		inj.failDir("a", -1)
+		if err := mkdirAllDurable(root, absOf(root, "a/b/c")); !errors.Is(err, ErrAtomicWriteParentSync) {
+			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
+		}
+		if _, err := os.Stat(absOf(root, "a/b/c")); err == nil {
+			t.Error("descended past a directory whose creation was not durable")
+		}
+	})
+	t.Run("the root itself is a no-op", func(t *testing.T) {
+		root := realTempDir(t)
+		if err := mkdirAllDurable(root, root); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("outside the root is refused", func(t *testing.T) {
+		root := realTempDir(t)
+		if err := mkdirAllDurable(root, filepath.Join(filepath.Dir(root), "elsewhere")); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("err = %v, want ErrPathEscape", err)
+		}
+	})
+	t.Run("a file in the way is an error", func(t *testing.T) {
+		root := realTempDir(t)
+		writeRel(t, root, "f", []byte("x"))
+		if err := mkdirAllDurable(root, absOf(root, "f")); err == nil {
+			t.Error("expected an error for a regular file in the way")
+		}
+	})
+}
+
+func TestRecordReviewResult_SyncsParentsOfNewlyCreatedDirectories(t *testing.T) {
+	t.Run("missing manifest directory", func(t *testing.T) {
+		root := newRecorderWorkspace(t, "")
+		if err := os.RemoveAll(absOf(root, relReviewsDir)); err != nil {
+			t.Fatal(err)
+		}
+		inj := installSyncInjector(t)
+		if err := RecordReviewResult(root, baseResult(1, "PASS")); err != nil {
+			t.Fatal(err)
+		}
+		if !inj.called("docs") {
+			t.Error("the parent of the newly created manifest directory was never synced")
+		}
+		assertConsistent(t, root, false)
+	})
+	t.Run("missing manifest directory sync failure", func(t *testing.T) {
+		root := newRecorderWorkspace(t, "")
+		if err := os.RemoveAll(absOf(root, relReviewsDir)); err != nil {
+			t.Fatal(err)
+		}
+		inj := installSyncInjector(t)
+		inj.failDir("docs", -1)
+		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ErrAtomicWriteParentSync) {
+			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
+		}
+		if _, ok := readIfExists(t, absOf(root, recManifestRel)); ok {
+			t.Error("manifest written after the directory creation could not be made durable")
+		}
+	})
+	t.Run("nested artifact directory", func(t *testing.T) {
+		const nested = "docs/reviews/sub/history/attempt-01.md"
+		root := newRecorderWorkspace(t, "")
+		inj := installSyncInjector(t)
+		r := baseResult(1, "PASS")
+		r.ArtifactPath = nested
+		if err := RecordReviewResult(root, r); err != nil {
+			t.Fatal(err)
+		}
+		if !inj.called("docs/reviews/sub") {
+			t.Error("the parent of the newly created history directory was never synced")
+		}
+		if _, ok := readIfExists(t, absOf(root, nested)); !ok {
+			t.Error("artifact missing")
+		}
+	})
+	t.Run("nested artifact directory sync failure", func(t *testing.T) {
+		const nested = "docs/reviews/sub/history/attempt-01.md"
+		root := newRecorderWorkspace(t, "")
+		before := snapshotTree(t, root)
+		inj := installSyncInjector(t)
+		inj.failDir("docs/reviews/sub", -1)
+		r := baseResult(1, "PASS")
+		r.ArtifactPath = nested
+		if err := RecordReviewResult(root, r); !errors.Is(err, ErrAtomicWriteParentSync) {
+			t.Fatalf("err = %v, want ErrAtomicWriteParentSync", err)
+		}
+		if intentExists(root) {
+			t.Error("intent marker retained after a clean rollback")
+		}
+		assertSnapshotEqual(t, snapshotTree(t, root), before)
+
+		inj.clearFailures()
+		if err := RecordReviewResult(root, r); err != nil {
+			t.Fatalf("retry after the sync recovered: %v", err)
+		}
+	})
+}
+
+// replaceWithNonEmptyDir makes abs a non-empty directory so that every later
+// restore or removal of that file fails with a hard error on any platform.
+func replaceWithNonEmptyDir(t *testing.T, abs string) {
+	t.Helper()
+	if err := os.Remove(abs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(abs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(abs, "keep"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func restoreFile(t *testing.T, abs string, data []byte) {
+	t.Helper()
+	if err := os.RemoveAll(abs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(abs, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecordReviewResult_RollbackStopsAtFirstHardError(t *testing.T) {
+	cases := []struct {
+		name, fixture, step, victimRel string
+	}{
+		{"plan restore fails", "", recordStepFinish, recPlanRel},
+		{"new manifest removal fails", "", recordStepPlan, recManifestRel},
+		{"manifest restore fails", fixtureAFail, recordStepPlan, recManifestRel},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			attempt := attemptFor(tc.fixture)
+			artifactRel := map[int]string{1: recArtifact1, 2: recArtifact2}[attempt]
+			root := newRecorderWorkspace(t, tc.fixture)
+			victimAbs := absOf(root, tc.victimRel)
+			var victimBytes []byte
+			err := recordReviewResult(root, baseResult(attempt, "PASS"), atStep(tc.step, func() error {
+				var rerr error
+				if victimBytes, rerr = os.ReadFile(victimAbs); rerr != nil {
+					t.Fatal(rerr)
+				}
+				replaceWithNonEmptyDir(t, victimAbs)
+				return errInjected
+			}))
+			if !errors.Is(err, errInjected) || !strings.Contains(err.Error(), "intent marker retained") {
+				t.Fatalf("err = %v, want injected cause with retained intent marker", err)
+			}
+			if !intentExists(root) {
+				t.Fatal("rollback cleared the recovery marker after a hard error")
+			}
+			if _, ok := readIfExists(t, absOf(root, artifactRel)); !ok {
+				t.Error("rollback went on to delete the artifact after a hard error")
+			}
+			if tc.victimRel != recManifestRel {
+				if _, ok := readIfExists(t, absOf(root, recManifestRel)); !ok {
+					t.Error("rollback went on to delete the manifest after a hard error")
+				}
+			}
+
+			restoreFile(t, victimAbs, victimBytes)
+			if outcome, rerr := RecoverReviewRecording(root, recManifestRel); rerr != nil || outcome != RecoveryRolledForward {
+				t.Fatalf("recover = %q, %v; want rolled_forward", outcome, rerr)
+			}
+			assertConsistent(t, root, false)
+			if plan, _ := os.ReadFile(absOf(root, recPlanRel)); !strings.Contains(string(plan), artifactRel) {
+				t.Error("roll-forward did not complete the plan reference")
+			}
+		})
+	}
+}
+
+func TestRecoverReviewRecording_RollBackReadErrorRetainsIntent(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	err := recordReviewResult(root, baseResult(1, "PASS"), atStep(recordStepManifest, func() error { return errSimulatedCrash }))
+	if !errors.Is(err, errSimulatedCrash) {
+		t.Fatalf("setup: %v", err)
+	}
+	artifactAbs := absOf(root, recArtifact1)
+	artifact, err := os.ReadFile(artifactAbs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaceWithNonEmptyDir(t, artifactAbs) // reading it fails with an error that is not ErrNotExist
+
+	outcome, rerr := RecoverReviewRecording(root, recManifestRel)
+	if rerr == nil || outcome == RecoveryRolledBack || !strings.Contains(rerr.Error(), "read orphan artifact") {
+		t.Fatalf("recover = %q, %v; want a read error", outcome, rerr)
+	}
+	if !intentExists(root) {
+		t.Fatal("recovery removed the marker although the artifact could not be read")
+	}
+
+	restoreFile(t, artifactAbs, artifact)
+	if outcome, rerr := RecoverReviewRecording(root, recManifestRel); rerr != nil || outcome != RecoveryRolledBack {
+		t.Fatalf("recover retry = %q, %v; want rolled_back", outcome, rerr)
+	}
+	assertConsistent(t, root, false)
+}
+
+func TestRecordReviewResult_CommitPathRemovesIntentDurably(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	inj := installSyncInjector(t)
+	err := recordReviewResult(root, baseResult(1, "PASS"), atStep(recordStepFinish, func() error {
+		inj.resetCalls()
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inj.called(relReviewsDir) {
+		t.Error("the intent directory was not synced after the marker was removed on the commit path")
+	}
+
+	root = newRecorderWorkspace(t, "")
+	inj = installSyncInjector(t)
+	err = recordReviewResult(root, baseResult(1, "PASS"), atStep(recordStepFinish, func() error {
+		inj.failDir(relReviewsDir, -1)
+		return nil
+	}))
+	if !errors.Is(err, ErrAtomicWriteParentSync) {
+		t.Fatalf("err = %v, want ErrAtomicWriteParentSync from the intent directory sync", err)
+	}
+}
+
+const frontmatterWithoutRevision = "---\ntitle: x\nplan_id: demo\n---\n\nbody\n"
+
+func TestCheckPlanRevision(t *testing.T) {
+	cases := []struct {
+		name string
+		plan string
+		want int
+		err  error
+	}{
+		{"revision matches", "---\nplan_id: demo\nrevision: 2\n---\n", 2, nil},
+		{"revision mismatch", "---\nplan_id: demo\nrevision: 2\n---\n", 3, ErrPlanRevisionMismatch},
+		{"plan_revision fallback matches", "---\nplan_id: demo\nplan_revision: 3\n---\n", 3, nil},
+		{"plan_revision fallback mismatch", "---\nplan_id: demo\nplan_revision: 3\n---\n", 2, ErrPlanRevisionMismatch},
+		{"revision wins over plan_revision", "---\nplan_id: demo\nrevision: 2\nplan_revision: 9\n---\n", 2, nil},
+		{"missing revision", frontmatterWithoutRevision, 0, ErrReviewResultInvalid},
+		{"non-integer revision", "---\nplan_id: demo\nrevision: two\n---\n", 2, ErrPlanRevisionMismatch},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			planID, err := checkPlanRevision([]byte(tc.plan), tc.want)
+			if tc.err == nil {
+				if err != nil || planID != "demo" {
+					t.Fatalf("planID = %q, err = %v", planID, err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("err = %v, want %v", err, tc.err)
+			}
+		})
+	}
+}
+
+func TestRecordReviewResult_PlanWithoutRevisionIsRefused(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	writeRel(t, root, recPlanRel, []byte(frontmatterWithoutRevision))
+	before := snapshotTree(t, root)
+	if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ErrReviewResultInvalid) {
+		t.Fatalf("err = %v, want ErrReviewResultInvalid", err)
+	}
+	assertSnapshotEqual(t, snapshotTree(t, root), before)
+}
+
+func TestUpdatePlanReviewReference_PreservesBodyLineEndings(t *testing.T) {
+	const hist = "review attempt 1: PASS (plan revision 2) -> " + recArtifact1
+	cases := map[string]struct{ head, tail string }{
+		"CRLF frontmatter and mixed body": {
+			"---\r\ntitle: x\r\nplan_id: demo\r\nrevision: 2\r\nsource_history:\r\n  - \"created\"\r\n",
+			"---\r\n\r\n# Body\r\nlf only line\nmixed\r\nend\n",
+		},
+		"LF frontmatter and CRLF body": {
+			"---\ntitle: x\nplan_id: demo\nrevision: 2\nsource_history:\n  - \"created\"\n",
+			"---\n\nbody\r\nmore\r\nlast line lf\n",
+		},
+		"CRLF frontmatter and LF body": {
+			"---\r\ntitle: x\r\nplan_id: demo\r\nrevision: 2\r\n",
+			"---\n# Body\nonly lf\n",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			out, err := updatePlanReviewReference([]byte(tc.head+tc.tail), recManifestRel, hist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(out)
+			if !strings.HasSuffix(got, tc.tail) {
+				t.Fatalf("body not preserved byte-for-byte:\n%q\nwant suffix %q", got, tc.tail)
+			}
+			fm := strings.TrimSuffix(got, tc.tail)
+			eol := "\n"
+			if strings.HasPrefix(tc.head, "---\r\n") {
+				eol = "\r\n"
+			}
+			if strings.Count(fm, "\n") != strings.Count(fm, eol) {
+				t.Errorf("frontmatter lines mix endings: %q", fm)
+			}
+			if !strings.Contains(fm, "review_manifest: "+recManifestRel+eol) || !strings.Contains(fm, "review attempt 1: PASS") {
+				t.Errorf("review reference missing: %q", fm)
+			}
+		})
+	}
+}
+
+func TestResolveRoot(t *testing.T) {
+	real := realTempDir(t)
+	got, err := resolveRoot(real)
+	if err != nil || got != real {
+		t.Fatalf("resolveRoot(%q) = %q, %v", real, got, err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlink creation not permitted on this host: %v", err)
+	}
+	if got, err := resolveRoot(link); err != nil || got != real {
+		t.Errorf("resolveRoot(symlink) = %q, %v; want %q", got, err, real)
+	}
+	if _, err := resolveRoot(filepath.Join(real, "missing")); err == nil {
+		t.Error("a missing root must fail")
+	}
+}
+
+func TestRemoveFileDurable(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	target := absOf(root, recArtifactDir+"/gone.md")
+	writeRel(t, root, recArtifactDir+"/gone.md", []byte("x"))
+	inj := installSyncInjector(t)
+	if err := removeFileDurable(target); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readIfExists(t, target); ok {
+		t.Error("file not removed")
+	}
+	if !inj.called(recArtifactDir) {
+		t.Error("parent directory not synced after the removal")
+	}
+	if err := removeFileDurable(target); !errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrAtomicWriteParentSync) {
+		t.Errorf("missing file: err = %v, want a plain not-exist error", err)
+	}
+	writeRel(t, root, recArtifactDir+"/gone.md", []byte("x"))
+	inj.failDir(recArtifactDir, -1)
+	if err := removeFileDurable(target); !errors.Is(err, ErrAtomicWriteParentSync) {
+		t.Errorf("sync failure: err = %v, want ErrAtomicWriteParentSync", err)
+	}
+	if _, ok := readIfExists(t, target); ok {
+		t.Error("the unlink must stand even when the directory sync fails")
+	}
 }

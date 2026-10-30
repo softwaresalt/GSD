@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -13,14 +14,44 @@ const (
 	OutcomeReviewRefused  = "REVIEW_REFUSED"
 )
 
-var validDispatchModes = map[string]bool{
-	"multi-agent":                       true,
-	"single-agent-declared-degradation": true,
-	"same-model-declared-degradation":   true,
+// dispatchModes lists the accepted review dispatch modes.
+var dispatchModes = []string{"multi-agent", "single-agent-declared-degradation", "same-model-declared-degradation"}
+
+var dispatchModeList = strings.Join(dispatchModes[:len(dispatchModes)-1], ", ") + ", or " + dispatchModes[len(dispatchModes)-1]
+
+func validDispatchMode(mode string) bool { return slices.Contains(dispatchModes, mode) }
+
+// resolveBodyFile resolves artifact_body_file inside the workspace and refuses
+// any dot-prefixed component, so recorded artifact content can never be read
+// from .git, .github, .gsd or similar tool-owned locations.
+func resolveBodyFile(root, bodyFile string) (string, error) {
+	realRoot, err := resolveRoot(root)
+	if err != nil {
+		return "", err
+	}
+	abs, rel, err := containedRel(realRoot, root, bodyFile)
+	if err != nil {
+		return "", err
+	}
+	if err := rejectDotComponents(rel); err != nil {
+		return "", err
+	}
+	return abs, nil
 }
 
 func reviewRefusal(code, msg string) OperationResult {
 	return OperationResult{Outcome: OutcomeReviewRefused, OK: false, Code: code, Message: msg}
+}
+
+// reviewWorkspaceRoot returns the workspace (the process working directory), or
+// the refusal to report when it cannot be determined.
+func reviewWorkspaceRoot() (string, *OperationResult) {
+	root, err := os.Getwd()
+	if err != nil {
+		res := reviewRefusal("WORKSPACE_UNAVAILABLE", "working directory could not be determined")
+		return "", &res
+	}
+	return root, nil
 }
 
 func reviewErrorResult(err error) OperationResult {
@@ -62,13 +93,13 @@ func ReviewRecordResultSpec() OperationSpec {
 			{Name: "attempt", Type: ParamInt, Required: true, Description: "Attempt number; must be the next attempt."},
 			{Name: "verdict", Type: ParamString, Required: true, Description: "Review verdict."},
 			{Name: "plan_revision", Type: ParamInt, Required: true, Description: "Plan revision that was reviewed."},
-			{Name: "dispatch_mode", Type: ParamString, Required: true, Description: "Review dispatch mode: multi-agent, single-agent-declared-degradation, or same-model-declared-degradation."},
+			{Name: "dispatch_mode", Type: ParamString, Required: true, Description: "Review dispatch mode: " + dispatchModeList + "."},
 		},
 		MCP: true,
 		Handler: func(_ context.Context, p map[string]any) (OperationResult, error) {
-			root, err := os.Getwd()
-			if err != nil {
-				return reviewRefusal("WORKSPACE_UNAVAILABLE", "working directory could not be determined"), nil
+			root, refusal := reviewWorkspaceRoot()
+			if refusal != nil {
+				return *refusal, nil
 			}
 			str := func(k string) string { s, _ := p[k].(string); return s }
 			num := func(k string) int { n, _ := p[k].(int); return n }
@@ -79,19 +110,19 @@ func ReviewRecordResultSpec() OperationSpec {
 			}
 			content := []byte(body)
 			if hasFile {
-				abs, err := ResolveContainedPath(root, bodyFile)
+				abs, err := resolveBodyFile(root, bodyFile)
 				if err != nil {
-					return reviewRefusal("PATH_REJECTED", "artifact_body_file is not workspace-contained"), nil
+					return reviewRefusal("PATH_REJECTED", "artifact_body_file is not an allowed workspace-contained file"), nil
 				}
 				if content, err = readBounded(abs); err != nil {
 					return reviewRefusal("ARTIFACT_BODY_UNREADABLE", "artifact_body_file could not be read"), nil
 				}
 			}
 			mode := str("dispatch_mode")
-			if !validDispatchModes[mode] {
-				return reviewRefusal("RESULT_INVALID", "dispatch_mode must be multi-agent, single-agent-declared-degradation, or same-model-declared-degradation"), nil
+			if !validDispatchMode(mode) {
+				return reviewRefusal("RESULT_INVALID", "dispatch_mode must be "+dispatchModeList), nil
 			}
-			err = RecordReviewResult(root, ReviewResult{
+			err := RecordReviewResult(root, ReviewResult{
 				PlanPath: str("plan_path"), ManifestPath: str("manifest_path"), ArtifactPath: str("artifact_path"),
 				ArtifactBody: content, Attempt: num("attempt"), Verdict: str("verdict"), PlanRevision: num("plan_revision"),
 				RosterExtras: map[string]any{"dispatch_mode": mode},
@@ -115,9 +146,9 @@ func ReviewRecoverRecordingSpec() OperationSpec {
 		},
 		MCP: true,
 		Handler: func(_ context.Context, p map[string]any) (OperationResult, error) {
-			root, err := os.Getwd()
-			if err != nil {
-				return reviewRefusal("WORKSPACE_UNAVAILABLE", "working directory could not be determined"), nil
+			root, refusal := reviewWorkspaceRoot()
+			if refusal != nil {
+				return *refusal, nil
 			}
 			manifest, _ := p["manifest_path"].(string)
 			out, err := RecoverReviewRecording(root, manifest)

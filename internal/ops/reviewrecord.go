@@ -1,7 +1,6 @@
 package ops
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -42,8 +41,6 @@ const (
 	recordStepPlan     = "plan"
 	recordStepFinish   = "finish"
 )
-
-var recordSteps = []string{recordStepIntent, recordStepArtifact, recordStepManifest, recordStepPlan, recordStepFinish}
 
 // ReviewResult is one review attempt to record. All paths are
 // workspace-relative and must resolve inside the workspace root.
@@ -102,7 +99,11 @@ const (
 //
 // Every write except the exclusive intent marker (written by createExclusive)
 // goes through AtomicWriteFile, so no reader ever observes a partial file. Missing parent directories of the artifact and manifest are
-// created; they are not removed on rollback. A single writer per manifest is
+// created durably (mkdirAllDurable); they are not removed on rollback. The plan,
+// manifest and artifact paths must be Markdown files without dot-prefixed
+// components under the plans and reviews directories configured in
+// .gsd/config.yaml (default docs/plans and docs/reviews); anything else is
+// refused with ErrPathEscape. A single writer per manifest is
 // enforced by an OS-released exclusive lock on
 // <manifest dir>/.<manifest>.review.lock (acquireManifestLock), held from before
 // the in-memory snapshot until the recording finishes or rolls back; the kernel
@@ -135,27 +136,28 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 		if errors.Is(cause, errSimulatedCrash) {
 			return cause
 		}
+		// A hard error stops the chain: later steps would delete the manifest or
+		// artifact while an earlier surface still references them, so the marker
+		// stays and RecoverReviewRecording rolls forward from what is on disk. A
+		// parent-sync error is not hard: the rename took effect, so earlier
+		// surfaces are still restored, but the marker is retained.
 		var rerrs []error
+		stopped := func(err error) bool {
+			if err == nil {
+				return false
+			}
+			rerrs = append(rerrs, err)
+			return !errors.Is(err, ErrAtomicWriteParentSync)
+		}
+		hard := false
 		if wrote.plan {
-			rerrs = append(rerrs, AtomicWriteFile(p.planAbs, p.planOld, p.planPerm))
+			hard = stopped(AtomicWriteFile(p.planAbs, p.planOld, p.planPerm))
 		}
-		if wrote.manifest {
-			if p.manifestOld == nil {
-				if rmErr := os.Remove(p.manifestAbs); rmErr != nil {
-					rerrs = append(rerrs, rmErr)
-				} else {
-					rerrs = append(rerrs, syncDirDurable(filepath.Dir(p.manifestAbs)))
-				}
-			} else {
-				rerrs = append(rerrs, AtomicWriteFile(p.manifestAbs, p.manifestOld, 0o644))
-			}
+		if !hard && wrote.manifest {
+			hard = stopped(restoreManifest(p))
 		}
-		if wrote.artifact {
-			if rmErr := os.Remove(p.artifactAbs); rmErr != nil {
-				rerrs = append(rerrs, rmErr)
-			} else {
-				rerrs = append(rerrs, syncDirDurable(filepath.Dir(p.artifactAbs)))
-			}
+		if !hard && wrote.artifact {
+			stopped(removeFileDurable(p.artifactAbs))
 		}
 		if joined := errors.Join(rerrs...); joined != nil {
 			return fmt.Errorf("%w; rollback incomplete, intent marker retained: %w", cause, joined)
@@ -171,7 +173,7 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 	if err := step(recordStepIntent); err != nil {
 		return rollback(err)
 	}
-	if err := createExclusive(p.intentAbs, p.intentBytes); err != nil {
+	if err := createExclusive(p.realRoot, p.intentAbs, p.intentBytes); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return ErrRecordingPending
 		}
@@ -183,7 +185,7 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 	if err := step(recordStepArtifact); err != nil {
 		return rollback(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(p.artifactAbs), 0o755); err != nil {
+	if err := mkdirAllDurable(p.realRoot, filepath.Dir(p.artifactAbs)); err != nil {
 		return rollback(fmt.Errorf("record review: mkdir artifact dir: %w", err))
 	}
 	// A parent-sync failure means the rename already took effect on disk, so
@@ -215,13 +217,23 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 	if err := step(recordStepFinish); err != nil {
 		return rollback(err)
 	}
-	if err := os.Remove(p.intentAbs); err != nil {
+	if err := removeIntent(p.intentAbs); err != nil {
 		return fmt.Errorf("record review: committed but intent marker not removed (run RecoverReviewRecording): %w", err)
 	}
 	return nil
 }
 
+// restoreManifest puts the manifest back to its pre-recording state: the
+// original bytes, or no file when the recording created it.
+func restoreManifest(p *preparedRecording) error {
+	if p.manifestOld == nil {
+		return removeFileDurable(p.manifestAbs)
+	}
+	return AtomicWriteFile(p.manifestAbs, p.manifestOld, 0o644)
+}
+
 type preparedRecording struct {
+	realRoot                                     string
 	planAbs, manifestAbs, artifactAbs, intentAbs string
 	planOld, planNew                             []byte
 	planPerm                                     os.FileMode
@@ -258,13 +270,9 @@ func manifestLockRel(manifestRel string) string {
 // through containedRel / EvalSymlinks: that would dereference a symlink planted
 // at the lock leaf and let lock metadata or release touch its target.
 func acquireManifestLock(root, manifestPath string) (release func(), err error) {
-	absRoot, err := filepath.Abs(root)
+	realRoot, err := resolveRoot(root)
 	if err != nil {
-		return nil, err
-	}
-	realRoot, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
-		return nil, fmt.Errorf("record review: resolve root: %w", err)
+		return nil, fmt.Errorf("record review: %w", err)
 	}
 	manifestAbs, mRel, err := containedRel(realRoot, root, manifestPath)
 	if err != nil {
@@ -279,7 +287,10 @@ func acquireManifestLock(root, manifestPath string) (release func(), err error) 
 	if pr, relErr := filepath.Rel(realRoot, parentDirAbs); relErr != nil || pr == ".." || strings.HasPrefix(pr, ".."+string(filepath.Separator)) {
 		return nil, fmt.Errorf("%w: manifest directory is outside the workspace", ErrPathEscape)
 	}
-	if err := os.MkdirAll(parentDirAbs, 0o755); err != nil {
+	if err := validateReviewSurfacePath(realRoot, mRel, "manifest"); err != nil {
+		return nil, err
+	}
+	if err := mkdirAllDurable(realRoot, parentDirAbs); err != nil {
 		return nil, fmt.Errorf("record review: create manifest dir: %w", err)
 	}
 	if _, _, err := containedRel(realRoot, root, path.Dir(mRel)); err != nil {
@@ -430,15 +441,11 @@ func prepareRecording(root string, r ReviewResult) (*preparedRecording, error) {
 	case r.PlanRevision < 0:
 		return nil, fmt.Errorf("%w: plan revision must be >= 0", ErrReviewResultInvalid)
 	}
-	absRoot, err := filepath.Abs(root)
+	realRoot, err := resolveRoot(root)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("record review: %w", err)
 	}
-	realRoot, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
-		return nil, fmt.Errorf("record review: resolve root: %w", err)
-	}
-	p := &preparedRecording{artifactBody: r.ArtifactBody}
+	p := &preparedRecording{realRoot: realRoot, artifactBody: r.ArtifactBody}
 	var planRel, manifestRel, artifactRel string
 	if p.planAbs, planRel, err = containedRel(realRoot, root, r.PlanPath); err != nil {
 		return nil, err
@@ -448,6 +455,11 @@ func prepareRecording(root string, r ReviewResult) (*preparedRecording, error) {
 	}
 	if p.artifactAbs, artifactRel, err = containedRel(realRoot, root, r.ArtifactPath); err != nil {
 		return nil, err
+	}
+	for _, s := range []struct{ rel, role string }{{planRel, "plan"}, {manifestRel, "manifest"}, {artifactRel, "artifact"}} {
+		if err := validateReviewSurfacePath(realRoot, s.rel, s.role); err != nil {
+			return nil, err
+		}
 	}
 	if planRel == manifestRel || planRel == artifactRel || manifestRel == artifactRel {
 		return nil, fmt.Errorf("%w: plan, manifest and artifact paths must be distinct", ErrReviewResultInvalid)
@@ -571,8 +583,8 @@ func prepareRecording(root string, r ReviewResult) (*preparedRecording, error) {
 	return p, nil
 }
 
-func createExclusive(p string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+func createExclusive(realRoot, p string, data []byte) error {
+	if err := mkdirAllDurable(realRoot, filepath.Dir(p)); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
@@ -599,28 +611,186 @@ func createExclusive(p string, data []byte) error {
 // removeIntent deletes the intent marker and syncs its directory so the
 // removal is durable.
 func removeIntent(intentAbs string) error {
-	if err := os.Remove(intentAbs); err != nil {
-		return err
-	}
-	return syncDirDurable(filepath.Dir(intentAbs))
+	return removeFileDurable(intentAbs)
 }
 
-// frontmatterLines splits a plan into its frontmatter lines (LF) and the rest.
+// removeFileDurable unlinks p and syncs its directory. A removal failure is
+// returned as is; a failed directory sync is typed ErrAtomicWriteParentSync and
+// the unlink still stands.
+func removeFileDurable(p string) error {
+	if err := os.Remove(p); err != nil {
+		return err
+	}
+	return syncDirDurable(filepath.Dir(p))
+}
+
+// resolveRoot returns the absolute, symlink-resolved workspace root.
+func resolveRoot(root string) (string, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve root: %w", err)
+	}
+	return realRoot, nil
+}
+
+// mkdirAllDurable creates dirAbs and any missing ancestors below realRoot.
+// Each new directory's entry is synced in its parent before descending, so a
+// crash cannot lose a directory that files were already written into.
+func mkdirAllDurable(realRoot, dirAbs string) error {
+	rel, err := filepath.Rel(realRoot, dirAbs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("%w: %s is outside the workspace", ErrPathEscape, dirAbs)
+	}
+	if rel == "." {
+		return nil
+	}
+	cur := realRoot
+	for _, comp := range strings.Split(rel, string(filepath.Separator)) {
+		cur = filepath.Join(cur, comp)
+		if st, err := os.Stat(cur); err == nil {
+			if !st.IsDir() {
+				return fmt.Errorf("mkdir %s: exists and is not a directory", cur)
+			}
+			continue
+		}
+		if err := os.Mkdir(cur, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		if err := syncDirDurable(filepath.Dir(cur)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reviewSurfaceConfig mirrors the docs layout keys read from .gsd/config.yaml.
+// Values stay untyped so a non-string value is rejected rather than coerced.
+type reviewSurfaceConfig struct {
+	Docs struct {
+		Root           any `yaml:"root"`
+		Subdirectories struct {
+			Plans   any `yaml:"plans"`
+			Reviews any `yaml:"reviews"`
+		} `yaml:"subdirectories"`
+	} `yaml:"docs"`
+}
+
+// resolveAllowedReviewDocRoots derives the workspace-relative prefixes under
+// which plans and review artifacts may be read or written from the trusted
+// .gsd/config.yaml (docs.root, docs.subdirectories.plans and .reviews), falling
+// back to docs/plans/ and docs/reviews/ when the file is absent. Any other
+// failure to read or validate the configuration fails closed.
+func resolveAllowedReviewDocRoots(realRoot string) (plansPrefix, reviewsPrefix string, err error) {
+	docsRoot, plans, reviews := "docs", "plans", "reviews"
+	cfgAbs, err := ResolveContainedPath(realRoot, ".gsd/config.yaml")
+	if err != nil {
+		return "", "", fmt.Errorf("%w: resolve .gsd/config.yaml: %v", ErrPathEscape, err)
+	}
+	raw, err := readBounded(cfgAbs)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return "", "", fmt.Errorf("%w: read .gsd/config.yaml: %v", ErrPathEscape, err)
+	default:
+		var cfg reviewSurfaceConfig
+		if err := yaml.Unmarshal(raw, &cfg); err != nil {
+			return "", "", fmt.Errorf("%w: parse .gsd/config.yaml: %v", ErrPathEscape, err)
+		}
+		for _, f := range []struct {
+			name string
+			val  any
+			dst  *string
+		}{
+			{"docs.root", cfg.Docs.Root, &docsRoot},
+			{"docs.subdirectories.plans", cfg.Docs.Subdirectories.Plans, &plans},
+			{"docs.subdirectories.reviews", cfg.Docs.Subdirectories.Reviews, &reviews},
+		} {
+			if f.val == nil {
+				continue
+			}
+			s, ok := f.val.(string)
+			if !ok || s == "" || strings.ContainsAny(s, "\\\x00") || path.Clean(s) != s {
+				return "", "", fmt.Errorf("%w: .gsd/config.yaml %s must be a clean relative slash path", ErrPathEscape, f.name)
+			}
+			if err := rejectDotComponents(s); err != nil {
+				return "", "", fmt.Errorf("%w: .gsd/config.yaml %s is unsafe", ErrPathEscape, f.name)
+			}
+			*f.dst = s
+		}
+	}
+	return docsRoot + "/" + plans + "/", docsRoot + "/" + reviews + "/", nil
+}
+
+// rejectDotComponents refuses an empty or dot-prefixed path component, which
+// keeps writes out of .git, .github, .gsd and similar tool-owned locations.
+func rejectDotComponents(slashRel string) error {
+	for _, comp := range strings.Split(slashRel, "/") {
+		if comp == "" || strings.HasPrefix(comp, ".") {
+			return fmt.Errorf("%w: %q has an empty or dot-prefixed component", ErrPathEscape, slashRel)
+		}
+	}
+	return nil
+}
+
+// validateReviewSurfacePath restricts slashRel, a workspace-relative slash
+// path, to a Markdown file under the configured plans directory (role "plan")
+// or reviews directory (roles "manifest" and "artifact").
+func validateReviewSurfacePath(realRoot, slashRel, role string) error {
+	plansPrefix, reviewsPrefix, err := resolveAllowedReviewDocRoots(realRoot)
+	if err != nil {
+		return err
+	}
+	if err := rejectDotComponents(slashRel); err != nil {
+		return err
+	}
+	if !strings.HasSuffix(strings.ToLower(slashRel), ".md") || len(path.Base(slashRel)) <= len(".md") {
+		return fmt.Errorf("%w: %s path %q is not a Markdown file", ErrPathEscape, role, slashRel)
+	}
+	var prefix string
+	switch role {
+	case "plan":
+		prefix = plansPrefix
+	case "manifest", "artifact":
+		prefix = reviewsPrefix
+	default:
+		return fmt.Errorf("%w: unknown review surface role %q", ErrPathEscape, role)
+	}
+	if !strings.HasPrefix(slashRel, prefix) {
+		return fmt.Errorf("%w: %s path %q is outside %s", ErrPathEscape, role, slashRel, prefix)
+	}
+	return nil
+}
+
+// splitPlan splits a plan into its frontmatter lines (without line endings) and
+// the rest, which starts at the closing fence and is returned byte-for-byte.
+// eol is the line ending of the opening fence and is used for the frontmatter
+// only.
 func splitPlan(plan []byte) (eol string, fm []string, rest string, err error) {
 	text := string(plan)
-	eol = "\n"
-	if strings.Contains(text, "\r\n") {
+	switch {
+	case strings.HasPrefix(text, "---\r\n"):
 		eol = "\r\n"
-		text = strings.ReplaceAll(text, "\r\n", "\n")
-	}
-	if !strings.HasPrefix(text, "---\n") {
+	case strings.HasPrefix(text, "---\n"):
+		eol = "\n"
+	default:
 		return "", nil, "", fmt.Errorf("%w: plan has no frontmatter", ErrReviewResultInvalid)
 	}
-	lines := strings.Split(text[4:], "\n")
-	for i, l := range lines {
-		if l == "---" {
-			return eol, lines[:i], strings.Join(lines[i:], "\n"), nil
+	text = text[3+len(eol):]
+	for pos := 0; pos < len(text); {
+		end, next := len(text), len(text)
+		if nl := strings.IndexByte(text[pos:], '\n'); nl >= 0 {
+			end, next = pos+nl, pos+nl+1
 		}
+		line := strings.TrimSuffix(text[pos:end], "\r")
+		if line == "---" {
+			return eol, fm, text[pos:], nil
+		}
+		fm = append(fm, line)
+		pos = next
 	}
 	return "", nil, "", fmt.Errorf("%w: plan frontmatter is not closed", ErrReviewResultInvalid)
 }
@@ -634,10 +804,15 @@ func checkPlanRevision(plan []byte, want int) (planID string, err error) {
 	if err := yaml.Unmarshal([]byte(strings.Join(fm, "\n")), &top); err != nil {
 		return "", fmt.Errorf("%w: plan frontmatter: %v", ErrReviewResultInvalid, err)
 	}
-	if v, ok := top["revision"]; ok {
-		if n, ok := asNonNegativeInt(v); !ok || n != want {
-			return "", fmt.Errorf("%w: plan revision is %v, result says %d", ErrPlanRevisionMismatch, v, want)
-		}
+	v, ok := top["revision"]
+	if !ok {
+		v, ok = top["plan_revision"]
+	}
+	if !ok {
+		return "", fmt.Errorf("%w: plan frontmatter is missing revision", ErrReviewResultInvalid)
+	}
+	if n, ok := asNonNegativeInt(v); !ok || n != want {
+		return "", fmt.Errorf("%w: plan revision is %v, result says %d", ErrPlanRevisionMismatch, v, want)
 	}
 	planID, _ = top["plan_id"].(string)
 	return planID, nil
@@ -698,7 +873,7 @@ func updatePlanReviewReference(plan []byte, manifestRel, histEntry string) ([]by
 		fm = append(fm[:last+1], append([]string{item}, fm[last+1:]...)...)
 	}
 
-	out := "---\n" + strings.Join(fm, "\n") + "\n" + rest
+	out := "---" + eol + strings.Join(fm, eol) + eol + rest
 	var check map[string]any
 	_, fm2, _, err := splitPlan([]byte(out))
 	if err != nil || yaml.Unmarshal([]byte(strings.Join(fm2, "\n")), &check) != nil {
@@ -707,9 +882,6 @@ func updatePlanReviewReference(plan []byte, manifestRel, histEntry string) ([]by
 	hist, _ := check["source_history"].([]any)
 	if check["review_manifest"] != manifestRel || len(hist) == 0 || hist[len(hist)-1] != histEntry {
 		return nil, fmt.Errorf("%w: edited plan frontmatter lost the review reference", ErrReviewResultInvalid)
-	}
-	if eol == "\r\n" {
-		out = strings.ReplaceAll(out, "\n", "\r\n")
 	}
 	return []byte(out), nil
 }
@@ -730,13 +902,9 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 	}
 	defer release()
 
-	absRoot, err := filepath.Abs(root)
+	realRoot, err := resolveRoot(root)
 	if err != nil {
-		return "", err
-	}
-	realRoot, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
-		return "", fmt.Errorf("recover: resolve root: %w", err)
+		return "", fmt.Errorf("recover: %w", err)
 	}
 	manifestAbs, mRel, err := containedRel(realRoot, root, manifestRel)
 	if err != nil {
@@ -774,12 +942,20 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 		// foreign one names no work to undo.
 		return RecoveryRolledBack, removeIntent(intentAbs)
 	}
-	artifactAbs, _, err := containedRel(realRoot, root, in.Artifact)
+	artifactAbs, artifactRel, err := containedRel(realRoot, root, in.Artifact)
 	if err != nil {
 		return "", err
 	}
-	planAbs, _, err := containedRel(realRoot, root, in.Plan)
+	planAbs, planRel, err := containedRel(realRoot, root, in.Plan)
 	if err != nil {
+		return "", err
+	}
+	// The marker's contents are not trusted: a forged one must not make
+	// recovery rewrite or unlink anything outside the allowed roots.
+	if err := validateReviewSurfacePath(realRoot, artifactRel, "artifact"); err != nil {
+		return "", err
+	}
+	if err := validateReviewSurfacePath(realRoot, planRel, "plan"); err != nil {
 		return "", err
 	}
 
@@ -814,14 +990,18 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 	}
 
 	unlinked := false
-	if art, err := os.ReadFile(artifactAbs); err == nil {
-		if !bytes.Equal([]byte(sha256Hex(art)), []byte(in.ArtifactSHA256)) {
+	art, err := os.ReadFile(artifactAbs)
+	switch {
+	case err == nil:
+		if sha256Hex(art) != in.ArtifactSHA256 {
 			return "", fmt.Errorf("recover: %s exists with different content than the interrupted recording; manual repair required", in.Artifact)
 		}
 		if err := os.Remove(artifactAbs); err != nil {
 			return "", fmt.Errorf("recover: remove orphan artifact: %w", err)
 		}
 		unlinked = true
+	case !errors.Is(err, fs.ErrNotExist):
+		return "", fmt.Errorf("recover: read orphan artifact: %w", err)
 	}
 	// An earlier rollback or recovery may have changed these directories without
 	// a durable sync. A never-created artifact directory (crash before MkdirAll)
