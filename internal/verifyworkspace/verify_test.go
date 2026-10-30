@@ -8,13 +8,105 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/schemacontracts"
 	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
 )
 
+// stubBacklogitEngineProbe injects a deterministic binary lookup and version
+// probe so the backlogit_engine_compatibility check never needs a real binary.
+func stubBacklogitEngineProbe(t *testing.T, binary string, ver, commit string, probeErr error) {
+	t.Helper()
+	origLookup, origProbe := lookupBacklogitBinaryFunc, gates.ProbeBacklogitVersionFunc
+	t.Cleanup(func() {
+		lookupBacklogitBinaryFunc, gates.ProbeBacklogitVersionFunc = origLookup, origProbe
+	})
+	lookupBacklogitBinaryFunc = func() (string, bool) { return binary, binary != "" }
+	gates.ProbeBacklogitVersionFunc = func(string, time.Duration) (string, string, time.Duration, error) {
+		return ver, commit, time.Millisecond, probeErr
+	}
+}
+
+func backlogitEngineCheck(t *testing.T) (map[string]any, map[string]any) {
+	t.Helper()
+	home := version.Home()
+	raw, err := VerifyWorkspaceMap(home, home, t.TempDir())
+	if err != nil {
+		t.Fatalf("VerifyWorkspaceMap failed: %v", err)
+	}
+	tc, _ := raw["targeted_checks"].(map[string]any)
+	check, ok := tc["backlogit_engine_compatibility"].(map[string]any)
+	if !ok {
+		t.Fatalf("backlogit_engine_compatibility check missing: %v", tc)
+	}
+	return raw, check
+}
+
+func hasEngineDriftWarning(raw map[string]any) bool {
+	warns, _ := raw["warnings"].([]map[string]any)
+	for _, w := range warns {
+		if w["kind"] == "backlogit-engine-version-unverified" {
+			return true
+		}
+	}
+	return false
+}
+
+func TestVerifyWorkspaceBacklogitEngineCompatibility(t *testing.T) {
+	t.Run("verified engine", func(t *testing.T) {
+		stubBacklogitEngineProbe(t, "backlogit", "1.12.0", "718e710", nil)
+		raw, check := backlogitEngineCheck(t)
+		if check["ok"] != true || check["probed"] != true || check["version"] != "1.12.0" ||
+			check["commit"] != "718e710" || check["engine_verdict"] != "VERIFIED" {
+			t.Fatalf("check = %v", check)
+		}
+		if hasEngineDriftWarning(raw) {
+			t.Errorf("unexpected drift warning for verified engine")
+		}
+	})
+	t.Run("unverified engine warns but stays ok", func(t *testing.T) {
+		stubBacklogitEngineProbe(t, "backlogit", "1.9.0", "abc", nil)
+		raw, check := backlogitEngineCheck(t)
+		if check["ok"] != true || check["probed"] != true || check["engine_verdict"] != "UNVERIFIED" {
+			t.Fatalf("check = %v", check)
+		}
+		if u, _ := check["unverified_entries"].([]string); len(u) == 0 {
+			t.Errorf("expected unverified_entries, got %v", check["unverified_entries"])
+		}
+		if !hasEngineDriftWarning(raw) {
+			t.Errorf("expected backlogit-engine-version-unverified warning")
+		}
+		if b, _ := raw["blockers"].([]map[string]any); len(b) != 0 {
+			t.Errorf("drift must not create blockers: %v", b)
+		}
+	})
+	t.Run("binary not installed", func(t *testing.T) {
+		stubBacklogitEngineProbe(t, "", "", "", nil)
+		raw, check := backlogitEngineCheck(t)
+		if check["ok"] != true || check["probed"] != false || check["status"] != "binary_not_installed" {
+			t.Fatalf("check = %v", check)
+		}
+		if hasEngineDriftWarning(raw) {
+			t.Errorf("unexpected drift warning when binary absent")
+		}
+	})
+	t.Run("probe failure is non-blocking", func(t *testing.T) {
+		stubBacklogitEngineProbe(t, "backlogit", "", "", fmt.Errorf("probe exploded"))
+		_, check := backlogitEngineCheck(t)
+		if check["ok"] != true || check["probed"] != false || check["status"] != "probe_failed" {
+			t.Fatalf("check = %v", check)
+		}
+		if msg, _ := check["error"].(string); !strings.Contains(msg, "probe exploded") {
+			t.Errorf("error not surfaced: %v", check["error"])
+		}
+	})
+}
+
 func TestVerifyWorkspaceOnRepository(t *testing.T) {
+	stubBacklogitEngineProbe(t, "backlogit", "1.12.0", "718e710", nil)
 	home := version.Home()
 	staging := t.TempDir()
 	report, err := VerifyWorkspace(home, home, staging)

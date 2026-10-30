@@ -24,6 +24,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/checkpoint"
 	"github.com/softwaresalt/GSD/internal/frontmatter"
+	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/modelrouting"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -1983,6 +1984,9 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 			"ok":     len(surfErrs) == 0,
 			"errors": surfErrs,
 		}
+		engineCheck, engineWarnings := checkBacklogitEngineCompatibility()
+		targetedChecks["backlogit_engine_compatibility"] = engineCheck
+		warnings = append(warnings, engineWarnings...)
 	}
 
 	projectName := variables["PROJECT_NAME"]
@@ -2038,6 +2042,49 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	_ = os.WriteFile(jsonPath, jb, 0o644)
 	writeMarkdownReport(report, mdPath)
 	return report, nil
+}
+
+// lookupBacklogitBinaryFunc locates the backlogit executable (GSD_BACKLOGIT_BIN
+// or PATH); tests inject it to stay hermetic.
+var lookupBacklogitBinaryFunc = func() (string, bool) {
+	name := os.Getenv("GSD_BACKLOGIT_BIN")
+	if name == "" {
+		name = "backlogit"
+	}
+	p, err := exec.LookPath(name)
+	return p, err == nil
+}
+
+// checkBacklogitEngineCompatibility probes the installed backlogit build against
+// the engine compatibility registry. It is advisory: drift yields a warning,
+// never a failure, so CI environments with older pinned binaries stay green.
+func checkBacklogitEngineCompatibility() (map[string]any, []map[string]any) {
+	bin, found := lookupBacklogitBinaryFunc()
+	if !found {
+		return map[string]any{"ok": true, "probed": false, "status": "binary_not_installed"}, nil
+	}
+	ver, commit, _, err := gates.ProbeBacklogitVersionFunc(bin, 30*time.Second)
+	if err != nil {
+		return map[string]any{"ok": true, "probed": false, "status": "probe_failed", "error": err.Error()}, nil
+	}
+	report := gates.EvaluateEngineRegistryCompatibility(ver, commit, "cli")
+	check := map[string]any{
+		"ok":                 true,
+		"probed":             true,
+		"version":            ver,
+		"commit":             commit,
+		"engine_verdict":     report.EngineVerdict,
+		"unverified_entries": report.UnverifiedEntries,
+	}
+	var warns []map[string]any
+	if len(report.UnverifiedEntries) > 0 {
+		warns = append(warns, map[string]any{
+			"kind": "backlogit-engine-version-unverified",
+			"message": fmt.Sprintf("backlogit %s is not verified for engine behaviors %s (verified minor lines: %s)",
+				ver, strings.Join(report.UnverifiedEntries, ", "), strings.Join(gates.VerifiedCascadeEngineMinorLines, ", ")),
+		})
+	}
+	return check, warns
 }
 
 // VerifyWorkspace runs VerifyWorkspaceMap and returns a structured VerifyReport.
