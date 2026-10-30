@@ -1046,12 +1046,15 @@ func runGateDAGReadiness(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	nodes, _ := gates.LoadDAGFromDirectory(dirs[0])
+	nodes, dagErr := gates.LoadDAGFromDirectory(dirs[0])
 	dagRes := gates.ValidateDAGReadiness(nodes, nil, false)
 	holds, herr := gates.EvaluateWorkspaceHolds(workspace)
 	var cov map[string][]string
 	if herr == nil {
 		cov, herr = gates.LoadShipmentCoverageChecked(workspace)
+	}
+	if dagErr != nil && herr == nil {
+		herr = fmt.Errorf("dag load: %w", dagErr)
 	}
 	if herr != nil {
 		payload := map[string]any{

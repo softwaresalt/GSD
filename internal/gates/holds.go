@@ -55,8 +55,13 @@ func holdTerminalStatus(s string) bool {
 
 func customFieldHeld(v any) (bool, string) {
 	switch t := v.(type) {
+	case nil:
+		return false, ""
 	case bool:
-		return t, "true"
+		if t {
+			return true, "true"
+		}
+		return false, ""
 	case string:
 		s := strings.TrimSpace(t)
 		l := strings.ToLower(s)
@@ -65,7 +70,38 @@ func customFieldHeld(v any) (bool, string) {
 		}
 		return true, s
 	}
-	return false, ""
+	// Structured or numeric hold markers fail closed as held.
+	return true, fmt.Sprint(v)
+}
+
+// parseHoldLabels reads frontmatter labels, failing closed on any shape other
+// than null, a string list, or a scalar string (comma-separated or single).
+func parseHoldLabels(v any) ([]string, error) {
+	switch t := v.(type) {
+	case nil:
+		return nil, nil
+	case string:
+		var out []string
+		for _, tok := range strings.Split(t, ",") {
+			if s := strings.TrimSpace(tok); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out, nil
+	case []string:
+		return t, nil
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			s, ok := e.(string)
+			if !ok {
+				return nil, errors.New("malformed labels in frontmatter: non-string element")
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	}
+	return nil, errors.New("malformed labels in frontmatter")
 }
 
 func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
@@ -138,20 +174,32 @@ func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
 		if it.kind == "shipment" {
 			it.members = extractShipmentManifestIDs(fm)
 		}
+		labels, err := parseHoldLabels(fm["labels"])
+		if err != nil {
+			return nil, fmt.Errorf("queue entry %s: %w", e.Name(), err)
+		}
+		var cf map[string]any
+		if fm["custom_fields"] != nil {
+			var ok bool
+			if cf, ok = fm["custom_fields"].(map[string]any); !ok {
+				return nil, fmt.Errorf("queue entry %s: malformed custom_fields in frontmatter", e.Name())
+			}
+		}
 		if !holdTerminalStatus(it.status) {
-			for _, l := range normalizeStringList(fm["labels"]) {
+			for _, l := range labels {
 				ll := strings.ToLower(strings.TrimSpace(l))
 				if holdLabels[ll] || strings.HasPrefix(ll, "hold:") {
 					it.direct = append(it.direct, HoldRecord{TargetID: it.id, Source: "label:" + ll, Reason: "label " + ll})
 				}
 			}
-			if cf, ok := fm["custom_fields"].(map[string]any); ok {
-				for _, key := range []string{"hold", "on_hold"} {
-					if held, why := customFieldHeld(cf[key]); held {
-						it.direct = append(it.direct, HoldRecord{TargetID: it.id, Source: "custom_fields." + key, Reason: why})
-					}
+			for _, key := range []string{"hold", "on_hold"} {
+				if held, why := customFieldHeld(cf[key]); held {
+					it.direct = append(it.direct, HoldRecord{TargetID: it.id, Source: "custom_fields." + key, Reason: why})
 				}
 			}
+		}
+		if _, exists := items[it.id]; exists {
+			return nil, fmt.Errorf("queue entry %s: duplicate id %q in frontmatter", e.Name(), it.id)
 		}
 		items[it.id] = it
 	}
@@ -396,6 +444,8 @@ func EvaluateWorkspaceHolds(workspace string) (map[string][]HoldRecord, error) {
 // LoadShipmentCoverage maps every queued manifest member to its covering
 // shipments. It returns an empty map when the coverage cannot be established;
 // callers that must fail closed use LoadShipmentCoverageChecked.
+//
+// Deprecated: use LoadShipmentCoverageChecked, which returns errors instead of an empty map.
 func LoadShipmentCoverage(workspace string) map[string][]string {
 	cov, err := LoadShipmentCoverageChecked(workspace)
 	if err != nil {
