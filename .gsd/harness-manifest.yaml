@@ -188,7 +188,7 @@ artifacts:
   - path: ".github/skills/deliberate/SKILL.md"
     primitive: 4
     template: "skills/deliberate/SKILL.md.tmpl"
-    checksum: "1e7c531ff21860a24978e16e9012b808da078ebd76892edc3f577c019b6ab7df"
+    checksum: "1e686a8c5fa0062a1364c50c10da8834dc8b7d717653d196ef6d6840a7e95bda"
     note: "installed by scoped merge-install (stash 8AC574F1) closing a pre-existing install gap: this skill is invoked by the installed pipeline agents but had never been rendered into this dogfood workspace, so every invocation was a dangling reference; the template's leading `## ` title was promoted to `# ` so the installed artifact satisfies MD041/MD025/MD001 per P-008; Phase 5 artifact example retains its fenced runtime fill-in placeholders ({{TITLE}}, {{PROBLEM_DESCRIPTION}}, ...) verbatim per the documented runtime-fill-in convention in .github/copilot-review-instructions.md Rule 1; they are inside a fenced code block and are excluded by design from the unresolved-placeholder gate; written LF-only and checksum computed with SHA-256 over the raw LF file bytes. Checksum refreshed by PR #409 round-3 Copilot review: the `backlog-md` promotion branch had been rendered with the ACTIVE (backlogit) registry's values, so a branch explicitly scoped to 'When backlog-md is the installed backlog tool' named the backlogit-only `backlogit_create_item` and status `queued`. Corrected to backlog-md's registry values -- `task_create` and status `To Do` (templates/backlog/registries/backlog-md.registry.yaml operations.create_task.mcp_tool and status_values.queued) -- matching the {{OP_CREATE_MCP}} row of this install's own variable resolution table in .github/skills/install-harness/SKILL.md. Rendering bug only: the source template correctly carries {{OP_CREATE_MCP}}/{{FIELD_*}}/{{STATUS_QUEUED}}, so no template change     was required; checksum refreshed 199-S/193.003-T (skill name: frontmatter key); checksum refreshed 216-S/209.014-T (agent-intercom removal: Required Protocol intercom paragraph deleted; template and mirror changed atomically)"
   - path: ".github/skills/file-lock/SKILL.md"
     primitive: 5
@@ -238,7 +238,7 @@ artifacts:
   - path: ".github/skills/impl-plan/SKILL.md"
     primitive: 4
     template: "skills/impl-plan/SKILL.md.tmpl"
-    checksum: "a932aa93ed903b3441b60c112b8768a7160d92ed8e841965ca4c1c5666bba77a"
+    checksum: "60941bfb1225495c8b59cee0236ff23a0600ad4a12772f959a4796e70539daa8"
     note: "installed by scoped merge-install (stash 8AC574F1) closing a pre-existing install gap: this skill is invoked by the installed pipeline agents but had never been rendered into this dogfood workspace, so every invocation was a dangling reference; the template's leading `## ` title was promoted to `# ` so the installed artifact satisfies MD041/MD025/MD001 per P-008; written LF-only and checksum computed with SHA-256 over the raw LF file bytes;     checksum refreshed 199-S/193.003-T (skill name: frontmatter key); checksum refreshed 216-S/209.014-T (agent-intercom removal: Required Protocol intercom paragraph deleted; template and mirror changed atomically)"
   - path: ".github/skills/operational-closure/SKILL.md"
     primitive: 10
@@ -483,7 +483,7 @@ artifacts:
   - path: ".github/skills/brainstorm/SKILL.md"
     primitive: 4
     template: "skills/brainstorm/SKILL.md.tmpl"
-    checksum: "287a98783f0056807e2fc42bf4ce12e9b232a6c23f5a9f3aba7cb86c4ed5eb02"
+    checksum: "e11664ba028efa118675c26e4842ec0afd49e9774aede07feaa35a4485151342"
     note: "installed 212.002-T (core harness consolidation U2): rendered from the core template; LF-only SHA-256 over raw file bytes"
   - path: ".github/skills/grill-me/SKILL.md"
     primitive: 4
