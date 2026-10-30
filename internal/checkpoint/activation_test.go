@@ -120,6 +120,153 @@ func frontmatterTools(body string) string {
 	return ""
 }
 
+// orchestratorToolsViolations checks an Orchestrator surface's tools declaration.
+// Template surfaces must route through {{BACKLOG_TOOLS_GUARDED}}; installed surfaces
+// must enumerate exactly BacklogitTools, in order, with no wildcard or raw create tool.
+func orchestratorToolsViolations(surf, body string) []string {
+	var vs []string
+	tools := frontmatterTools(body)
+	if tools == "" {
+		return []string{surf + ": no tools declaration found"}
+	}
+	if strings.Contains(tools, RawCreateTool) {
+		vs = append(vs, surf+" declares the raw create tool")
+	}
+	if strings.Contains(tools, "backlogit/*") {
+		vs = append(vs, surf+" keeps the backlogit wildcard")
+	}
+	if strings.HasPrefix(surf, "templates/") {
+		if !strings.Contains(tools, "{{BACKLOG_TOOLS_GUARDED}}") {
+			vs = append(vs, surf+" must declare {{BACKLOG_TOOLS_GUARDED}}")
+		}
+		if strings.Contains(tools, "{{BACKLOG_TOOLS}}") {
+			vs = append(vs, surf+" declares the unguarded {{BACKLOG_TOOLS}}")
+		}
+		return vs
+	}
+	var declared []string
+	for _, entry := range strings.Split(strings.TrimPrefix(tools, "tools:"), ",") {
+		entry = strings.TrimSpace(entry)
+		if strings.HasPrefix(entry, "backlogit/") {
+			declared = append(declared, strings.TrimPrefix(entry, "backlogit/"))
+		}
+	}
+	if len(declared) != len(BacklogitTools) {
+		vs = append(vs, surf+": backlogit tool count differs from BacklogitTools")
+	}
+	if !reflect.DeepEqual(declared, BacklogitTools) {
+		vs = append(vs, surf+": backlogit tools differ from BacklogitTools (set or order)")
+	}
+	return vs
+}
+
+// TestOrchestratorToolDeclarationsAreGuarded pins the Orchestrator's backlogit tool
+// grant to the guarded enumerated list on both the template and installed surfaces.
+//
+// Residual-risk disclosures (FD7DA424):
+//   - Excluding backlogit_create_checkpoint from tools: is a tool-declaration
+//     control only. An agent that holds `execute` can still invoke the backlogit
+//     CLI unless it is governed by the producer inventory and instruction contract.
+//   - verify.go's `toolName == "backlogit"` check is an exact, case-sensitive match
+//     against the canonical registry tool_name; variant spellings are not matched.
+func TestOrchestratorToolDeclarationsAreGuarded(t *testing.T) {
+	for _, surf := range []string{"templates/agents/_orchestrator.agent.md.tmpl", ".github/agents/_orchestrator.agent.md"} {
+		for _, v := range orchestratorToolsViolations(surf, readRepo(t, surf)) {
+			t.Error(v)
+		}
+	}
+}
+
+// reviewToolsViolations reports missing review MCP grants in a Stage tools declaration.
+func reviewToolsViolations(surf, body string) []string {
+	tools := frontmatterTools(body)
+	var vs []string
+	for _, want := range []string{"'gsd/review_record-result'", "'gsd/review_recover-recording'"} {
+		if !strings.Contains(tools, want) && !strings.Contains(tools, strings.Trim(want, "'")) {
+			vs = append(vs, surf+" does not declare "+want)
+		}
+	}
+	return vs
+}
+
+// TestStageDeclaresReviewOperationMCPTools pins the Stage review-recording MCP grants
+// on both agent surfaces and in the gsd server grant of .mcp.json.
+//
+// Residual-risk disclosures (FD7DA424):
+//   - Excluding backlogit_create_checkpoint from tools: is a tool-declaration
+//     control only. An agent that holds `execute` can still invoke the backlogit
+//     CLI unless it is governed by the producer inventory and instruction contract.
+//   - verify.go's `toolName == "backlogit"` check is an exact, case-sensitive match
+//     against the canonical registry tool_name; variant spellings are not matched.
+func TestStageDeclaresReviewOperationMCPTools(t *testing.T) {
+	for _, surf := range []string{"templates/agents/_stage.agent.md.tmpl", ".github/agents/_stage.agent.md"} {
+		for _, v := range reviewToolsViolations(surf, readRepo(t, surf)) {
+			t.Error(v)
+		}
+	}
+	var cfg struct {
+		MCPServers map[string]struct {
+			Tools []string `json:"tools"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(readRepo(t, ".mcp.json")), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	gsd := cfg.MCPServers["gsd"].Tools
+	for _, want := range []string{"review_record-result", "review_recover-recording"} {
+		if !containsString(gsd, want) {
+			t.Errorf(".mcp.json mcpServers.gsd.tools must contain %q, got %v", want, gsd)
+		}
+	}
+}
+
+// The structural checks fail deterministically on mutated in-memory surfaces.
+func TestToolDeclarationChecksDetectMutations(t *testing.T) {
+	guarded := "tools: read, {{BACKLOG_TOOLS_GUARDED}}\n# x\n"
+	installed := "tools: read, " + BacklogitToolDeclarations() + "\n# x\n"
+	if len(BacklogitTools) < 2 {
+		t.Fatal("BacklogitTools too small to test ordering")
+	}
+	swapped := append([]string(nil), BacklogitTools...)
+	swapped[0], swapped[1] = swapped[1], swapped[0]
+	for i := range swapped {
+		swapped[i] = "backlogit/" + swapped[i]
+	}
+	orchCases := []struct {
+		name, surf, body string
+		wantViolation    bool
+	}{
+		{"guarded template", "templates/x.tmpl", guarded, false},
+		{"template wildcard", "templates/x.tmpl", "tools: read, 'backlogit/*', {{BACKLOG_TOOLS_GUARDED}}\n# x\n", true},
+		{"template unguarded variable", "templates/x.tmpl", "tools: read, {{BACKLOG_TOOLS}}\n# x\n", true},
+		{"template raw create", "templates/x.tmpl", "tools: read, {{BACKLOG_TOOLS_GUARDED}}, backlogit_create_checkpoint\n# x\n", true},
+		{"installed enumerated", ".github/x.md", installed, false},
+		{"installed wildcard", ".github/x.md", "tools: read, 'backlogit/*'\n# x\n", true},
+		{"installed raw create", ".github/x.md", strings.TrimSuffix(installed, "\n# x\n") + ", backlogit/" + RawCreateTool + "\n# x\n", true},
+		{"installed missing tool", ".github/x.md", "tools: read, " + strings.TrimPrefix(BacklogitToolDeclarations(), "backlogit/"+BacklogitTools[0]+", ") + "\n# x\n", true},
+		{"installed reordered", ".github/x.md", "tools: read, " + strings.Join(swapped, ", ") + "\n# x\n", true},
+		{"missing tools line", ".github/x.md", "# x\n", true},
+	}
+	for _, c := range orchCases {
+		if got := len(orchestratorToolsViolations(c.surf, c.body)) > 0; got != c.wantViolation {
+			t.Errorf("orchestrator %q: violation=%v want %v", c.name, got, c.wantViolation)
+		}
+	}
+	reviewCases := []struct {
+		name, body    string
+		wantViolation bool
+	}{
+		{"both granted", "tools: read, 'gsd/review_record-result', 'gsd/review_recover-recording'\n# x\n", false},
+		{"missing record", "tools: read, 'gsd/review_recover-recording'\n# x\n", true},
+		{"missing recover", "tools: read, 'gsd/review_record-result'\n# x\n", true},
+	}
+	for _, c := range reviewCases {
+		if got := len(reviewToolsViolations("stage", c.body)) > 0; got != c.wantViolation {
+			t.Errorf("review %q: violation=%v want %v", c.name, got, c.wantViolation)
+		}
+	}
+}
+
 // .mcp.json: the backlogit server grant is the same enumerated list (no wildcard,
 // no raw create); the gsd grant equals the registry projection.
 func TestMCPConfigNarrowedToTheSameEnumeratedSet(t *testing.T) {
@@ -334,6 +481,7 @@ func TestManifestReportsNoDriftForActivatedSurfaces(t *testing.T) {
 		".mcp.json", "templates/agents/_ship.agent.md.tmpl", "templates/agents/_stage.agent.md.tmpl",
 		"templates/instructions/backlogit.instructions.md.tmpl", "templates/backlog/registries/backlogit.registry.yaml",
 		"schemas/checkpoint-producer-inventory.json",
+		".github/agents/_orchestrator.agent.md", "templates/agents/_orchestrator.agent.md.tmpl",
 	}
 	for _, p := range activated {
 		got, tracked := sums[p]
@@ -349,7 +497,7 @@ func TestManifestReportsNoDriftForActivatedSurfaces(t *testing.T) {
 			t.Errorf("manifest drift for %s: manifest=%s on-disk=%s", p, got[0], want)
 		}
 	}
-	for _, p := range []string{".github/agents/_ship.agent.md", ".github/agents/_stage.agent.md", ".github/instructions/backlogit.instructions.md", ".gsd/backlog-registry.yaml"} {
+	for _, p := range []string{".github/agents/_ship.agent.md", ".github/agents/_stage.agent.md", ".github/agents/_orchestrator.agent.md", ".github/instructions/backlogit.instructions.md", ".gsd/backlog-registry.yaml"} {
 		if _, tracked := sums[p]; !tracked {
 			t.Errorf("%s must be manifest-tracked", p)
 		}
