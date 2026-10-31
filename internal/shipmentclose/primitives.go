@@ -4,18 +4,14 @@
 package shipmentclose
 
 import (
-	"bytes"
-	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -427,23 +423,7 @@ func IsProcessAlive(pid int) bool {
 	if pid == os.Getpid() {
 		return true
 	}
-	if runtime.GOOS == "windows" {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/NH", "/FO", "CSV")
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		if err := cmd.Run(); err != nil {
-			return false
-		}
-		pidToken := fmt.Sprintf(`"%d"`, pid)
-		return strings.Contains(out.String(), pidToken)
-	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	return proc.Signal(os.Signal(nil)) == nil
+	return isProcessAlivePlatform(pid)
 }
 
 // CheckRecordedProcessLiveness checks whether a recorded ProcessIdentity is still alive or provably dead.
@@ -607,13 +587,13 @@ func EvaluateQuiescence(storageRoot, shipmentID string, manifestIDs []string, li
 	probe := ProbeEngineActivity(storageRoot)
 	s2 := ObserveShipmentState(storageRoot, shipmentID, manifestIDs)
 
-	procDead := liveness.ProvablyDead || !liveness.Alive
+	procDead := liveness.ProvablyDead
 	engineIdle := !probe.EngineActive
 	fsStable := s1.AggregateDigest == s2.AggregateDigest
 
 	var reasons []string
 	if !procDead {
-		reasons = append(reasons, fmt.Sprintf("Process PID %d is still alive (%s).", liveness.PID, liveness.Reason))
+		reasons = append(reasons, fmt.Sprintf("Process PID %d is not provably dead (%s).", liveness.PID, liveness.Reason))
 	}
 	if !engineIdle {
 		reasons = append(reasons, fmt.Sprintf("Engine storage root shows active lock/WAL/temp state: %v", probe.Diagnostics))
@@ -632,6 +612,56 @@ func EvaluateQuiescence(storageRoot, shipmentID string, manifestIDs []string, li
 		Sample1Digest:    s1.AggregateDigest,
 		Sample2Digest:    s2.AggregateDigest,
 		Reasons:          reasons,
+	}
+}
+
+// Shared cascade-close constants (223.001-T).
+const (
+	KillWaitDuration           = 5 * time.Second
+	OutcomeCompleted           = "completed"
+	OutcomeInvocationFailed    = "invocation_failed"
+	OutcomePostconditionFailed = "postcondition_failed"
+	OutcomePostWriteFailed     = "post_write_failed"
+	OutcomeNeverStarted        = "never_started"
+)
+
+// Shared validation patterns; aliases of the package-level expressions so there is one definition.
+var (
+	SHA40Regex = sha40Re
+	RunIDRegex = runIDRe
+)
+
+// EvaluateRecoveryAvailability decides whether an invoking-phase record is recoverable.
+func EvaluateRecoveryAvailability(recordPhase string, lockObserved bool, lock *PairLock, ownerLiveness LivenessReport, wrapperAlive *bool) (recoveryAvailable bool, reasonCode string) {
+	if recordPhase != "invoking" {
+		return false, "phase_not_invoking"
+	}
+	if wrapperAlive != nil && *wrapperAlive {
+		return false, "wrapper_alive"
+	}
+	if lockObserved && lock == nil {
+		return true, "lock_torn_or_unreadable"
+	}
+	if lockObserved && lock != nil && ownerLiveness.Alive {
+		return false, "lock_owner_alive"
+	}
+	return true, "orphaned_invoking"
+}
+
+// DeriveCloseExitCode maps a close run's observed facts to an exit code and journal outcome.
+// The phase argument is reserved for callers and does not alter the mapping.
+func DeriveCloseExitCode(phase string, timedOut bool, childExitCode *int, postconditionVerdict string, postWriteFailed bool, neverStarted bool) (exitCode int, outcome string) {
+	switch {
+	case neverStarted:
+		return ExitInput, OutcomeNeverStarted
+	case postWriteFailed:
+		return ExitPostWriteFailed, OutcomePostWriteFailed
+	case timedOut, childExitCode != nil && *childExitCode != 0:
+		return ExitInvocationIndeterminate, OutcomeInvocationFailed
+	case postconditionVerdict == "pass":
+		return ExitOK, OutcomeCompleted
+	default:
+		return ExitPostconditionFailed, OutcomePostconditionFailed
 	}
 }
 
