@@ -559,3 +559,120 @@ func TestApplyLinkedDeliberationDispositionsAppliesCleanEntryCharacterization(t 
 		t.Errorf("archive copy must carry archived_status Harvested (err=%v): %s", err, raw)
 	}
 }
+
+func TestApplyLinkedDeliberationDispositionsRejectsEmptyParsedFrontmatter(t *testing.T) {
+	f := applyFixture(t)
+	srcPath := filepath.Join(f.root, "queue", "100-DL.md")
+	destPath := filepath.Join(f.root, "archive", "100-DL.md")
+	const malformed = "no frontmatter here\n"
+	orig := deliberationStatFunc
+	t.Cleanup(func() { deliberationStatFunc = orig })
+	// Simulates the source degrading between planning and apply.
+	deliberationStatFunc = func(name string) (os.FileInfo, error) {
+		if name == srcPath {
+			if err := os.WriteFile(srcPath, []byte(malformed), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return orig(name)
+	}
+
+	plan, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, ok := applyEntry(t, plan, "100-DL")
+	if !ok || e.Action != DeliberationActionApplyFailed || e.ReasonCode != "apply_failed" || !strings.Contains(e.Reason, srcPath) {
+		t.Fatalf("want an apply_failed entry naming the source path, got %+v (found=%v)", e, ok)
+	}
+	if plan.AppliedCount != 0 {
+		t.Errorf("AppliedCount = %d, want 0", plan.AppliedCount)
+	}
+	if _, err := os.Stat(destPath); !os.IsNotExist(err) {
+		t.Errorf("no archive record may be written for an unparsable source (stat err=%v)", err)
+	}
+	if after, err := os.ReadFile(srcPath); err != nil || string(after) != malformed {
+		t.Errorf("the source must be left untouched (err=%v): %q", err, after)
+	}
+}
+
+func TestApplyLinkedDeliberationDispositionsStopsAfterFirstFailure(t *testing.T) {
+	f := newDLFixture(t)
+	f.shipment("090-S", "090.001-T", "090.002-T")
+	f.item("queue", "090.001-T", "task", "done", "custom_fields:\n  source_deliberation_id: 100-DL\n", "Body\n")
+	f.item("queue", "090.002-T", "task", "done", "custom_fields:\n  source_deliberation_id: 101-DL\n", "Body\n")
+	f.item("queue", "100-DL", "deliberation", "queued", "", "DL\n")
+	f.item("queue", "101-DL", "deliberation", "queued", "", "DL\n")
+	first := filepath.Join(f.root, "queue", "100-DL.md")
+	orig := deliberationStatFunc
+	t.Cleanup(func() { deliberationStatFunc = orig })
+	deliberationStatFunc = func(name string) (os.FileInfo, error) {
+		if name == first {
+			return nil, errors.New("simulated stat failure")
+		}
+		return orig(name)
+	}
+
+	plan, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Entries) != 2 || plan.Entries[0].DeliberationID != "100-DL" || plan.Entries[1].DeliberationID != "101-DL" {
+		t.Fatalf("every plan entry must be preserved in order, got %+v", plan.Entries)
+	}
+	if plan.Entries[0].Action != DeliberationActionApplyFailed {
+		t.Errorf("first entry must be apply_failed, got %+v", plan.Entries[0])
+	}
+	if later := plan.Entries[1]; later.Action != "transition_and_archive" || later.Location != "queue" {
+		t.Errorf("the later entry must be carried through unapplied, got %+v", later)
+	}
+	if plan.AppliedCount != 0 {
+		t.Errorf("AppliedCount = %d, want 0", plan.AppliedCount)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "queue", "101-DL.md")); err != nil {
+		t.Errorf("the later deliberation must stay in queue/ (err=%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "archive", "101-DL.md")); !os.IsNotExist(err) {
+		t.Errorf("the later deliberation must not be archived (stat err=%v)", err)
+	}
+}
+
+func TestApplyLinkedDeliberationDispositionsDualHomedWhenRollbackAlsoFails(t *testing.T) {
+	f := applyFixture(t)
+	srcPath := filepath.Join(f.root, "queue", "100-DL.md")
+	destPath := filepath.Join(f.root, "archive", "100-DL.md")
+	origRm, origRb := deliberationRemoveFunc, deliberationRollbackRemoveFunc
+	t.Cleanup(func() { deliberationRemoveFunc, deliberationRollbackRemoveFunc = origRm, origRb })
+	deliberationRemoveFunc = func(name string) error {
+		if name == srcPath {
+			return errors.New("simulated source remove failure")
+		}
+		return origRm(name)
+	}
+	deliberationRollbackRemoveFunc = func(name string) error {
+		if name == destPath {
+			return errors.New("simulated rollback failure")
+		}
+		return origRb(name)
+	}
+
+	plan, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, ok := applyEntry(t, plan, "100-DL")
+	if !ok || e.Action != DeliberationActionApplyFailed || e.Outcome != LinkedOutcomeRetainedAmbiguous || e.ReasonCode != "apply_failed_dual_homed" {
+		t.Fatalf("want apply_failed/retained_ambiguous/apply_failed_dual_homed, got %+v (found=%v)", e, ok)
+	}
+	if !strings.Contains(e.Reason, "simulated source remove failure") || !strings.Contains(e.Reason, "simulated rollback failure") {
+		t.Errorf("both errors must be surfaced, got %q", e.Reason)
+	}
+	for _, p := range []string{srcPath, destPath} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("both copies must remain for manual reconciliation: %v", err)
+		}
+	}
+	if got, ids := plan.HasCorruptOrAmbiguous(); !got || !reflect.DeepEqual(ids, []string{"100-DL"}) {
+		t.Errorf("HasCorruptOrAmbiguous() = (%v, %v), want true with [100-DL]", got, ids)
+	}
+}

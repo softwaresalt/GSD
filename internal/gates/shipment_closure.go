@@ -1451,8 +1451,9 @@ func (s *sharedReferenceScanner) referencedBy(dlID string) string {
 // Filesystem seams for ApplyLinkedDeliberationDispositions so tests can inject os.Stat/os.Remove failures
 // platform-neutrally.
 var (
-	deliberationStatFunc   = os.Stat
-	deliberationRemoveFunc = os.Remove
+	deliberationStatFunc           = os.Stat
+	deliberationRemoveFunc         = os.Remove
+	deliberationRollbackRemoveFunc = os.Remove
 )
 
 // ApplyLinkedDeliberationDispositions plans and optionally applies linked-deliberation dispositions.
@@ -1485,19 +1486,31 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 		return entry
 	}
 
+	// After the first failed apply, remaining entries are carried through unchanged and never mutated.
+	stopped := false
+	fail := func(entry DeliberationDispositionEntry, reason string) {
+		updatedEntries = append(updatedEntries, recordApplyFailed(entry, reason))
+		stopped = true
+	}
+
 	for _, entry := range plan.Entries {
-		if entry.Action != "transition_and_archive" && entry.Action != "repair_archived_metadata" {
+		if stopped || (entry.Action != "transition_and_archive" && entry.Action != "repair_archived_metadata") {
 			updatedEntries = append(updatedEntries, entry)
 			continue
 		}
 		srcPath := entry.FilePath
 		if _, err := deliberationStatFunc(srcPath); err != nil {
-			updatedEntries = append(updatedEntries, recordApplyFailed(entry, fmt.Sprintf("cannot stat deliberation source %s: %v", srcPath, err)))
+			fail(entry, fmt.Sprintf("cannot stat deliberation source %s: %v", srcPath, err))
 			continue
 		}
 		fm, body, err := ParseMarkdownFrontmatter(srcPath)
 		if err != nil {
-			updatedEntries = append(updatedEntries, recordApplyFailed(entry, fmt.Sprintf("cannot parse deliberation source %s: %v", srcPath, err)))
+			fail(entry, fmt.Sprintf("cannot parse deliberation source %s: %v", srcPath, err))
+			continue
+		}
+		// ParseMarkdownFrontmatter reports unreadable files and malformed frontmatter as an empty map, not an error.
+		if len(fm) == 0 {
+			fail(entry, fmt.Sprintf("deliberation source %s is unreadable or has empty or malformed frontmatter", srcPath))
 			continue
 		}
 		fm["status"] = entry.TargetStatus
@@ -1508,26 +1521,33 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 		destPath := filepath.Join(archiveDir, entry.DeliberationID+".md")
 		yamlBytes, err := yaml.Marshal(fm)
 		if err != nil {
-			updatedEntries = append(updatedEntries, recordApplyFailed(entry, err.Error()))
+			fail(entry, err.Error())
 			continue
 		}
 		rendered := fmt.Sprintf("---\n%s---\n%s", strings.TrimSpace(string(yamlBytes))+"\n", body)
 		tmpDest := filepath.Join(archiveDir, fmt.Sprintf(".%s.tmp.%d", entry.DeliberationID, os.Getpid()))
 		if err := os.WriteFile(tmpDest, []byte(rendered), 0o644); err != nil {
 			_ = os.Remove(tmpDest)
-			updatedEntries = append(updatedEntries, recordApplyFailed(entry, err.Error()))
+			fail(entry, err.Error())
 			continue
 		}
 		if err := os.Rename(tmpDest, destPath); err != nil {
 			_ = os.Remove(tmpDest)
-			updatedEntries = append(updatedEntries, recordApplyFailed(entry, err.Error()))
+			fail(entry, err.Error())
 			continue
 		}
 		if srcPath != destPath {
 			if rmErr := deliberationRemoveFunc(srcPath); rmErr != nil {
 				// Roll back the archive copy so the deliberation is never left dual-homed.
-				_ = os.Remove(destPath)
-				updatedEntries = append(updatedEntries, recordApplyFailed(entry, fmt.Sprintf("failed to remove queue source %s after archive write: %v", srcPath, rmErr)))
+				if rbErr := deliberationRollbackRemoveFunc(destPath); rbErr != nil {
+					failed := recordApplyFailed(entry, fmt.Sprintf("failed to remove queue source %s after archive write: %v; rollback removal of archive copy %s also failed: %v; both copies remain and need manual reconciliation", srcPath, rmErr, destPath, rbErr))
+					failed.Outcome = LinkedOutcomeRetainedAmbiguous
+					failed.ReasonCode = "apply_failed_dual_homed"
+					updatedEntries = append(updatedEntries, failed)
+					stopped = true
+					continue
+				}
+				fail(entry, fmt.Sprintf("failed to remove queue source %s after archive write: %v", srcPath, rmErr))
 				continue
 			}
 		}

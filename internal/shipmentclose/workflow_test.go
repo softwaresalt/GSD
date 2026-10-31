@@ -165,6 +165,9 @@ func TestInspectLockedPairRecoveryAvailable(t *testing.T) {
 		{"invoking record with a provably dead lock owner", func(t *testing.T, f recoverFixture) {
 			f.writeLock(t, 0, CurrentHost(), "mutating", runID)
 		}, true},
+		{"invoking record with a lock owned by another host (unknown liveness)", func(t *testing.T, f recoverFixture) {
+			f.writeLock(t, 0, "some-other-host-"+CurrentHost(), "mutating", runID)
+		}, false},
 		{"invoking record with a torn lock", func(t *testing.T, f recoverFixture) {
 			if err := os.MkdirAll(filepath.Dir(f.lockPath), 0o755); err != nil {
 				t.Fatal(err)
@@ -192,6 +195,25 @@ func TestInspectLockedPairRecoveryAvailable(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPollCascadeCloseKeepsPollingWhenLockOwnerLivenessUnverified(t *testing.T) {
+	t.Run("lock owned by another host is not reported recoverable", func(t *testing.T) {
+		f := newRecoverFixture(t)
+		f.writeLock(t, 0, "some-other-host-"+CurrentHost(), "mutating", f.runID)
+		out := PollCascadeClose(f.tmp, "050-S", "050-F", 0)
+		if out.ExitCode != ExitStarted || out.RecoveryAvailable == nil || *out.RecoveryAvailable {
+			t.Fatalf("an owner on another host may still be mutating: want exit %d with recovery_available=false, got %+v", ExitStarted, out)
+		}
+	})
+	t.Run("provably dead same-host owner is still recoverable", func(t *testing.T) {
+		f := newRecoverFixture(t)
+		f.writeLock(t, 0, CurrentHost(), "mutating", f.runID)
+		out := PollCascadeClose(f.tmp, "050-S", "050-F", 0)
+		if out.ExitCode != ExitLocked || out.RecoveryAvailable == nil || !*out.RecoveryAvailable {
+			t.Fatalf("want exit %d with recovery_available=true, got %+v", ExitLocked, out)
+		}
+	})
 }
 
 func TestPollCascadeCloseNeverFabricatesUnobservedVerdictsOrPhase(t *testing.T) {
@@ -690,6 +712,9 @@ func TestShipSubprocessHelperProcess(t *testing.T) {
 		time.Sleep(15 * time.Second)
 	case "parent-exits":
 		startGrandchild("grandchild-short")
+	case "parent-fails":
+		startGrandchild("grandchild")
+		os.Exit(3)
 	case "grandchild-short":
 		time.Sleep(8 * time.Second)
 	}

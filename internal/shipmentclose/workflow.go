@@ -477,7 +477,13 @@ func inspectLockedPairRecoveryAvailable(workspaceRoot, shipmentID, featureID, ev
 		liveness = CheckRecordedProcessLiveness(ProcessIdentity{PID: lock.OwnerPID, Host: lock.Host})
 	}
 	available, _ := EvaluateRecoveryAvailability(phase, locked, lock, liveness, nil)
-	return available
+	return available && !ownerLivenessUnverified(lock, liveness)
+}
+
+// ownerLivenessUnverified reports a lock whose owner is neither alive nor provably dead (for example, a lock held
+// by another host), so its owner may still be mutating and recovery must not be offered on that basis.
+func ownerLivenessUnverified(lock *PairLock, liveness LivenessReport) bool {
+	return lock != nil && !liveness.Alive && !liveness.ProvablyDead
 }
 
 func executeShipSubprocessDefault(argv []string, cwd string, timeout time.Duration) (int, string, string, bool) {
@@ -500,6 +506,11 @@ func executeShipSubprocessDefault(argv []string, cwd string, timeout time.Durati
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
+			// A descendant holding the output pipes can outlive a child that exited non-zero; the timeout path is
+			// already covered by the platform Cancel.
+			if cmd.Process != nil {
+				killSubprocessTree(cmd.Process.Pid)
+			}
 			return exitErr.ExitCode(), stdout.String(), stderr.String(), false
 		}
 		return 127, stdout.String(), err.Error(), false
@@ -956,7 +967,7 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 					liveness = CheckRecordedProcessLiveness(ProcessIdentity{PID: lock.OwnerPID, Host: lock.Host})
 				}
 				recoverable, _ := EvaluateRecoveryAvailability("invoking", locked, lock, liveness, nil)
-				if !recoverable {
+				if !recoverable || ownerLivenessUnverified(lock, liveness) {
 					if time.Now().Before(deadline) {
 						time.Sleep(100 * time.Millisecond)
 						continue
