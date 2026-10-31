@@ -119,12 +119,13 @@ func classifierVerdictOf(c gates.CascadeEligibilityResult) string {
 }
 
 // probeEngineSemantics probes the resolved binary and fails closed: a probe error yields an UNVERIFIED decision.
-func probeEngineSemantics(binaryPath string) (gates.EngineSemanticsDecision, error) {
-	version, commit, _, err := gates.ProbeBacklogitVersionFunc(binaryPath, engineProbeTimeout)
+// It also returns the measured probe latency, which calibrates the authorization window and timeout budget.
+func probeEngineSemantics(binaryPath string) (gates.EngineSemanticsDecision, time.Duration, error) {
+	version, commit, latency, err := gates.ProbeBacklogitVersionFunc(binaryPath, engineProbeTimeout)
 	if err != nil {
 		version, commit = "", ""
 	}
-	return gates.AssessCascadeEngineSemantics("cli", "cli", version, commit), err
+	return gates.AssessCascadeEngineSemantics("cli", "cli", version, commit), latency, err
 }
 
 func sameEngineIdentity(a, b gates.EngineSemanticsDecision) bool {
@@ -139,7 +140,7 @@ func snapshotMaps(snaps []gates.MemberEvidenceSnapshot) []map[string]any {
 	return out
 }
 
-func buildPreClose(preClass gates.CascadeEligibilityResult, sim gates.EngineSemanticsSimulation, engineDec gates.EngineSemanticsDecision, probeErr error, closeSel gates.ClosePathSelection, delibPlan gates.DispositionPlanResult, memberSnaps, outOfManifestSnaps []gates.MemberEvidenceSnapshot) map[string]any {
+func buildPreClose(preClass gates.CascadeEligibilityResult, sim gates.EngineSemanticsSimulation, engineDec gates.EngineSemanticsDecision, probeErr error, probeLatency time.Duration, closeSel gates.ClosePathSelection, delibPlan gates.DispositionPlanResult, memberSnaps, outOfManifestSnaps []gates.MemberEvidenceSnapshot) map[string]any {
 	semantics := engineDec.ToMap()
 	if probeErr != nil {
 		semantics["probe_error"] = probeErr.Error()
@@ -157,7 +158,15 @@ func buildPreClose(preClass gates.CascadeEligibilityResult, sim gates.EngineSema
 		"engine_simulation":               sim.ToMap(),
 		"deliberation_plan":               delibPlan.ToMap(),
 		"observation_set":                 snapshotMaps(memberSnaps),
+		"authorize_validity_seconds":      ResolveAuthorizeValiditySeconds(probeLatency),
+		"authorize_window_seconds":        DefaultAuthorizeWindowSeconds,
+		"recommended_timeout_budget":      recommendedTimeoutBudget(preClass, probeLatency),
 	}
+}
+
+// recommendedTimeoutBudget is the calibrated close timeout for the shipment and its manifest members.
+func recommendedTimeoutBudget(preClass gates.CascadeEligibilityResult, probeLatency time.Duration) int {
+	return ComputeCascadeTimeoutBudget(len(preClass.ManifestItemIDs)+1, probeLatency >= 2*time.Second)
 }
 
 // priorCascadeSelection returns the engine semantics of an existing pre_close record that selected the cascade path.
@@ -296,7 +305,7 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 	preSnaps := gates.CaptureMemberSnapshots(storageRoot, preClass.ManifestItemIDs)
 
 	classifierVerdict := classifierVerdictOf(preClass)
-	engineDec, probeErr := probeEngineSemantics(resolved.Path)
+	engineDec, probeLatency, probeErr := probeEngineSemantics(resolved.Path)
 	closeSel := gates.SelectClosePath(classifierVerdict, preClass.ReasonCode, engineDec)
 	delibPlan := gates.ComputeLinkedDeliberationDisposition(workspaceRoot, shipmentID, engineDec.EngineVerdict, storageRoot)
 	selectedClosePath := closeSel.SelectedClosePath
@@ -321,7 +330,7 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 			"binary_path":   resolved.Path,
 			"binary_sha256": resolved.SHA256,
 		},
-		"pre_close": buildPreClose(preClass, sim, engineDec, probeErr, closeSel, delibPlan, preSnaps,
+		"pre_close": buildPreClose(preClass, sim, engineDec, probeErr, probeLatency, closeSel, delibPlan, preSnaps,
 			gates.CaptureMemberSnapshots(storageRoot, preClass.OutOfManifestDescendantIDs)),
 	}
 	if supersedesRunID != "" {
@@ -349,6 +358,30 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 
 // ExecuteShipSubprocessFunc is an injectable seam for executing backlogit shipment ship.
 var ExecuteShipSubprocessFunc = executeShipSubprocessDefault
+
+// Detached-supervisor seams (223.003-T): injectable clock, pid, hooks, binary verification, and spawner.
+var (
+	// SupervisorNowFunc is the clock used for authorization expiry decisions.
+	SupervisorNowFunc = func() time.Time { return time.Now().UTC() }
+	// SupervisorPIDFunc reports the supervisor's own PID for AttachPairLock; tests running the supervisor
+	// in-process inject the PID of a real helper process.
+	SupervisorPIDFunc = os.Getpid
+	// SupervisorGetwdFunc reports the supervisor's working directory for the canonical cwd == workspace check.
+	SupervisorGetwdFunc = os.Getwd
+	// SupervisorPreAckDelayFunc, when set, runs in the supervisor before it acknowledges the run.
+	SupervisorPreAckDelayFunc func()
+	// SupervisorPreSpawnDelayFunc, when set, runs in the supervisor after the acknowledgement and before the ship child spawns.
+	SupervisorPreSpawnDelayFunc func()
+	// SupervisorBeforeHandOffHook, when set, runs in the parent after the supervisor spawned and before HandOffTo.
+	SupervisorBeforeHandOffHook func()
+	// VerifyBinarySHA256Func re-hashes the resolved binary before the ship child spawns.
+	VerifyBinarySHA256Func = verifyBinarySHA256Default
+	// DetachSupervisorSpawner launches the detached supervisor and reports its PID.
+	DetachSupervisorSpawner DetachSupervisorSpawnerFunc = spawnDetachedSupervisorDefault
+)
+
+// DetachSupervisorSpawnerFunc launches the detached supervisor for a run and returns its PID.
+type DetachSupervisorSpawnerFunc func(workspace, shipmentID, featureID, runID string) (supervisorPID int, err error)
 
 // newShipCommand builds the `backlogit shipment ship` command for executeShipSubprocessDefault. The command runs
 // in its own process group/tree, killed on cancellation, and WaitDelay bounds Wait when a child keeps the pipes open.
@@ -490,7 +523,13 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
 	}
-
+	// The detached supervisor re-executes in the workspace, so the path it receives must be absolute.
+	workspaceAbs := opts.Workspace
+	if opts.Detach {
+		if workspaceAbs, err = filepath.Abs(opts.Workspace); err != nil {
+			return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
+		}
+	}
 	runID := NewRunID()
 	mode := "mutating"
 	if opts.Detach {
@@ -541,12 +580,12 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	storageRoot := gates.ResolveBacklogStorageRoot(opts.Workspace, nil)
 	preSnaps := gates.CaptureMemberSnapshots(storageRoot, preClass.ManifestItemIDs)
 	classifierVerdict := classifierVerdictOf(preClass)
-	engineDec, probeErr := probeEngineSemantics(opts.Resolved.Path)
+	engineDec, probeLatency, probeErr := probeEngineSemantics(opts.Resolved.Path)
 	closeSel := gates.SelectClosePath(classifierVerdict, preClass.ReasonCode, engineDec)
 	delibPlan := gates.ComputeLinkedDeliberationDisposition(opts.Workspace, opts.ShipmentID, engineDec.EngineVerdict, storageRoot)
 	outSnaps := gates.CaptureMemberSnapshots(storageRoot, preClass.OutOfManifestDescendantIDs)
 	delibSnaps := gates.CaptureMemberSnapshots(storageRoot, delibPlan.DeliberationIDs())
-	preClose := buildPreClose(preClass, sim, engineDec, probeErr, closeSel, delibPlan, preSnaps, outSnaps)
+	preClose := buildPreClose(preClass, sim, engineDec, probeErr, probeLatency, closeSel, delibPlan, preSnaps, outSnaps)
 	engineVerdict := engineDec.EngineVerdict
 
 	driftOutcome := func() CascadeCloseOutcome {
@@ -608,7 +647,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	if !bytes.Equal(planBefore, planAfter) {
 		return driftOutcome()
 	}
-	reDec, reProbeErr := probeEngineSemantics(opts.Resolved.Path)
+	reDec, _, reProbeErr := probeEngineSemantics(opts.Resolved.Path)
 	if reProbeErr != nil || !sameEngineIdentity(engineDec, reDec) {
 		return driftOutcome()
 	}
@@ -617,6 +656,16 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	journal, jDir, err := CreateJournal(opts.Workspace, opts.ShipmentID, opts.FeatureID, opts.MergeSHA, mode, timeout, opts.CallerWaitSeconds, shipArgv)
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
+	}
+	// The journal, the evidence records, and the pair lock must all name one run: the detached supervisor attaches
+	// to the lock by the run id it reads from the journal.
+	journal.RunID = runID
+	if err := SaveJournal(jDir, journal); err != nil {
+		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), JournalPath: strPtr(jDir), Failures: []string{err.Error()}}
+	}
+
+	if opts.Detach {
+		clearHandshakeFiles(jDir)
 	}
 
 	invokingRecord := map[string]any{
@@ -630,11 +679,52 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		"classifier_verdict":  "CASCADE",
 		"engine_verdict":      engineVerdict,
 		"selected_close_path": "cascade",
+		"tool":                map[string]any{"binary_path": opts.Resolved.Path, "binary_sha256": opts.Resolved.SHA256},
+		"argv_sha256":         journal.ArgvSHA256,
+		"argv_match":          true,
 		"pre_close":           preClose,
 	}
 	if _, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, invokingRecord); err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), JournalPath: strPtr(jDir), Failures: []string{err.Error()}}
 	}
+
+	state := cascadeRunState{
+		opts: opts, shipArgv: shipArgv, timeout: timeout, journal: journal, jDir: jDir, evPath: evPath,
+		engineVerdict: engineVerdict, capturedAt: invokingRecord["captured_at"], preCloseRecord: preClose,
+		preClass: preClass, sim: sim, delibPlan: delibPlan, preSnaps: preSnaps, outSnaps: outSnaps, delibSnaps: delibSnaps, storageRoot: storageRoot,
+	}
+	if opts.Detach {
+		return launchDetachedSupervisor(state, lock, workspaceAbs, probeLatency)
+	}
+	return executeSupervisedClose(state)
+}
+
+// cascadeRunState carries everything the supervised close needs once the invoking evidence record is durable.
+type cascadeRunState struct {
+	opts           RunCascadeCloseOptions
+	shipArgv       []string
+	timeout        int
+	journal        *CloseJournal
+	jDir           string
+	evPath         string
+	engineVerdict  string
+	capturedAt     any
+	preCloseRecord any
+	preClass       gates.CascadeEligibilityResult
+	sim            gates.EngineSemanticsSimulation
+	delibPlan      gates.DispositionPlanResult
+	preSnaps       []gates.MemberEvidenceSnapshot
+	outSnaps       []gates.MemberEvidenceSnapshot
+	delibSnaps     []gates.MemberEvidenceSnapshot
+	storageRoot    string
+}
+
+// executeSupervisedClose runs `backlogit shipment ship` and finalizes the post_close evidence and journal. It runs
+// in-process for an attached close and inside the detached supervisor for a detached one; the caller holds the pair lock.
+func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
+	opts, shipArgv, timeout, journal, jDir, evPath := s.opts, s.shipArgv, s.timeout, s.journal, s.jDir, s.evPath
+	preClass, sim, delibPlan, storageRoot, engineVerdict := s.preClass, s.sim, s.delibPlan, s.storageRoot, s.engineVerdict
+	preSnaps, outSnaps, delibSnaps := s.preSnaps, s.outSnaps, s.delibSnaps
 
 	startedAt := UTCNow()
 	journal.State = "spawned"
@@ -659,7 +749,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		PreMemberSnapshots:        preSnaps,
 		PreOutOfManifestSnapshots: outSnaps,
 		PreDeliberationSnapshots:  delibSnaps,
-		CommandExecuted:           shipArgv,
+		CommandExecuted:           RedactArgv(shipArgv),
 		CommandExitCode:           &rc,
 		CommandTimedOut:           timedOut,
 		CommandDurationMs:         durMs,
@@ -691,12 +781,12 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		"feature_id":          opts.FeatureID,
 		"merge_commit_sha":    opts.MergeSHA,
 		"phase":               "post_close",
-		"captured_at":         invokingRecord["captured_at"],
+		"captured_at":         s.capturedAt,
 		"classifier_verdict":  "CASCADE",
 		"engine_verdict":      engineVerdict,
 		"selected_close_path": "cascade",
 		"mutation_state":      deriveMutationState(finalExit, rc, timedOut, bundle),
-		"pre_close":           invokingRecord["pre_close"],
+		"pre_close":           s.preCloseRecord,
 		"invocation": map[string]any{
 			"started_at":       startedAt,
 			"finished_at":      finishedAt,
@@ -877,6 +967,22 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 		classifier := observedField(j.ClassifierVerdict, rec, "classifier_verdict")
 		engine := observedField(j.EngineVerdict, rec, "engine_verdict")
 		selected := observedField(j.SelectedClosePath, rec, "selected_close_path")
+
+		if j.State == OutcomeNeverStarted || j.Outcome == OutcomeNeverStarted {
+			return CascadeCloseOutcome{
+				ExitCode:          ExitInput,
+				Message:           neverStartedMessage,
+				EvidencePath:      strPtr(evPath),
+				JournalPath:       strPtr(jDir),
+				PhaseWritten:      phaseWritten,
+				ClassifierVerdict: classifier,
+				EngineVerdict:     engine,
+				SelectedClosePath: selected,
+				OutcomeSource:     strPtr("journal_outcome"),
+				RecoveryAvailable: boolPtr(false),
+				Failures:          []string{neverStartedMessage},
+			}
+		}
 
 		if TerminalJournalStates[j.State] && j.ExitCode != nil {
 			var evPtr *string

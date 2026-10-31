@@ -35,10 +35,23 @@ const (
 	ExitStarted                 = 9
 	ExitRecoveryRefused         = 10
 
+	// ExitRunning is the exit code of a detached run whose supervisor acknowledged the run and is still working.
+	ExitRunning = ExitStarted
+
 	SupervisionMarginSeconds = 60
 	DefaultTimeoutSeconds    = 1800
 	QuiescenceGraceSeconds   = 5
 	RedactionMarker          = "[REDACTED]"
+)
+
+// Detached-supervisor handshake timing (223.003-T). Variables so tests can inject short barriers.
+var (
+	// DefaultLockHandoffTimeout bounds how long AttachPairLock waits for the parent's HandOffTo.
+	DefaultLockHandoffTimeout = 5 * time.Second
+	// LockHandoffPollInterval is the AttachPairLock polling cadence.
+	LockHandoffPollInterval = 10 * time.Millisecond
+	// DefaultSupervisorAckTimeout bounds how long the parent waits for ack.json after the hand-off.
+	DefaultSupervisorAckTimeout = 5 * time.Second
 )
 
 // Authorize-window and timeout-calibration constants (seconds).
