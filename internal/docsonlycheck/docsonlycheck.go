@@ -955,6 +955,14 @@ func isRegularEntry(entry Entry) bool {
 	return entry.Index == nil || isRegularIndexMode(*entry.Index)
 }
 
+// isPartAEntryRegular is isRegularEntry that also accepts an absent layer, so a deleted Part A file passes.
+func isPartAEntryRegular(entry Entry) bool {
+	if entry.Worktree != nil && !isRegularIndexMode(*entry.Worktree) {
+		return false
+	}
+	return entry.Index == nil || isRegularIndexMode(*entry.Index)
+}
+
 func stashAppendProblem(root, rel string, byPath map[string]map[string]any) string {
 	refusal := "stash.jsonl changed other than by appending well-formed deferred-scope-expansion entries"
 	if _, dirtyAtBase := byPath[rel]; dirtyAtBase {
@@ -1340,7 +1348,7 @@ func CompletionPhase(repoRoot string, owned []string, docsRoot, backlogRoot stri
 			}
 			if isPartAAllowedPath(p, backlogRoot) {
 				curEntry, inCur := snap.Entries[p]
-				if !linkInPath(repoRoot, p) && (!inCur || isRegularEntry(curEntry)) {
+				if !linkInPath(repoRoot, p) && (!inCur || isPartAEntryRegular(curEntry)) {
 					continue
 				}
 			}

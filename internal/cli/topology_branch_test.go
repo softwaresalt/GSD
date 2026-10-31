@@ -355,6 +355,33 @@ func TestGatePipelineTopologyPreClaimSurfacesWorktreeCleanlinessWhenAnotherCheck
 	}
 }
 
+func TestGatePipelineTopologyPreClaimCaptureKeepsStashCompanionDocCarryForward(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "")
+	topoCommitAll(t, ws)
+	holdWriteFile(t, ws, "docs/intake.md", "# intake\n")
+	holdWriteFile(t, ws, ".backlogit/stash.jsonl", `{"id":"A1","status":"active","text":"see docs/intake.md for details"}`+"\n")
+
+	p, rc := runTopoArgs(t, ws, "pre_claim")
+	if rc != 0 {
+		t.Fatalf("pre_claim must pass: rc=%d %v", rc, p)
+	}
+	wc, _ := p["worktree_cleanliness"].(map[string]any)
+	details, _ := wc["details"].(map[string]any)
+	carried, _ := details["carry_forward_paths"].([]any)
+	found := false
+	for _, c := range carried {
+		if c == "docs/intake.md" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("stash companion doc must stay carry-forward eligible: %v", wc)
+	}
+	if foreign, _ := details["foreign_excluded_paths"].([]any); len(foreign) != 0 {
+		t.Fatalf("companion doc must not be foreign: %v", foreign)
+	}
+}
+
 func TestGatePipelineTopologyBaselineCaptureAndForeignOverlap(t *testing.T) {
 	ws := topoFixture(t, "feat/nine", "")
 	topoCommitAll(t, ws)

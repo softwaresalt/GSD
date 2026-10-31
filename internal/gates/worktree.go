@@ -699,8 +699,26 @@ func CaptureWorktreeBaselineForShipment(workspace, backlogPrefix, shipmentID str
 	if head, herr := carryForwardGit(workspace, 256, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); herr == nil {
 		b.HeadSHA = strings.TrimSpace(string(head))
 	}
+	counts := map[string]int{}
 	for _, e := range entries {
-		if worktreeDeltaAllowed(e.Path, backlogPrefix, prefixes, exact) {
+		counts[e.Path]++
+	}
+	var cands []string
+	for _, e := range entries {
+		if counts[e.Path] == 1 && !worktreeDeltaAllowed(e.Path, backlogPrefix, prefixes, exact) && stashDocCandidate(workspace, e) {
+			cands = append(cands, e.Path)
+		}
+	}
+	stashQualified := map[string]bool{}
+	if len(cands) > 0 {
+		sr := &FilesystemTopologyReaders{Workspace: workspace, BacklogPrefix: backlogPrefix}
+		accepted, _ := sr.StashReferencedPaths(cands)
+		for _, p := range accepted {
+			stashQualified[p] = true
+		}
+	}
+	for _, e := range entries {
+		if worktreeDeltaAllowed(e.Path, backlogPrefix, prefixes, exact) || stashQualified[e.Path] {
 			continue
 		}
 		b.ForeignPaths[e.Path] = WorktreeBaselineEntry{
