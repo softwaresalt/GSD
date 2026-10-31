@@ -894,7 +894,7 @@ in memory) and release it on completion with `-Token <token>` (PowerShell) /
       | mutating `--detach` | 9 | Started, not complete: a mutation is possible. Never a result and never authorizes a commit. Run `--poll --wait <seconds>` until a final exit code, then route that code as the mutating row for it. If the supervised run already finished inside the acknowledgement window, `--detach` returns that run's final exit code instead: route it as the mutating row for that code |
       | `--poll` | 9 | Still running: keep polling within the supervision budget (the stall bound). Not a result |
       | `--poll` | 0, 5, 6, 8 | The supervised run's final exit code: route it as the mutating row for the same code |
-      | `--poll` | 2 with `phase_written: pre_close` and the failure `the supervised run ended: never_started` | Contract for a supervisor that reports `never_started` (the current Go `--detach` runs the engine in-process and does not emit this state; see deferred entry `A06AEEE1`). The detached supervisor never spawned the engine (its authorization expired under host load): nothing ran and the evidence record rolled back to `pre_close`. Confirm the journal's `exit.json` state is `never_started`, the record is `pre_close`, and `git status` of the backlog root is clean, then retry the mutating command ONCE with `--detach` (with destructive-command approval), or fall back once to the attached run mode with `--caller-wait` of at least `--timeout` + 600 s, which has no authorization handshake. A second `never_started`, or any `--poll` exit 2 without that proof, is a HALT for the operator: write a checkpoint, never run `--recover`, and never remove the lock |
+      | `--poll` | 2 with `phase_written: pre_close` and the failure `the supervised run ended: never_started` | The detached supervisor reports `never_started`: `gsd shipment cascade-close --detach` writes `authorize.json`, `ack.json`, and `exit.json` in the run's journal directory under `.gsd/gates/cascade-close/` and emits this state when the authorization validity window expires before the child spawns, or when the supervisor fails to start (it exits or never acknowledges within the startup-ack barrier). The detached supervisor never spawned the engine (its authorization expired under host load or it failed to start): nothing ran and the evidence record rolled back to `pre_close`. Confirm the journal's `exit.json` state is `never_started`, the record is `pre_close`, and `git status` of the backlog root is clean, then retry the mutating command ONCE with `--detach` (with destructive-command approval), or fall back once to the attached run mode with `--caller-wait` of at least `--timeout` + 600 s, which has no authorization handshake. A second `never_started`, or any `--poll` exit 2 without that proof, is a HALT for the operator: write a checkpoint, never run `--recover`, and never remove the lock |
       | `--poll` | 7 with `recovery_available` | The supervisor is gone and the record is `invoking`. HALT, then see the Recovery routing below. Never re-run the mutating command |
       | `--recover` | 0 | A recovered evidence record that passes the closure-evidence gate: continue as mutating exit 0, and record the recovered evidence in the closure artifact (Recovery routing below). `--recover --dry-run` also exits 0 when it is eligible: it writes nothing, even if the planned verdict is a failure, so it is a report and never a recovery |
       | `--recover` | 2 | Retry the attached mutating command, with destructive-command approval, ONLY when the `--json` report shows `recovery_action: rollback` and `phase_written: pre_close` (a never-started run rolled back to `pre_close`). Any other exit 2 (an argument or input error, or evidence already finalized) is a HALT for the operator: it does not prove the original invocation was mutation-free |
@@ -911,10 +911,14 @@ in memory) and release it on completion with `-Token <token>` (PowerShell) /
       backlog. Ship never removes the lock. It reports to the operator, runs
       the read-only `gsd shipment cascade-close --recover --dry-run --shipment <shipment_id> --feature <feature_id> --json`
       (no approval needed, writes nothing), and presents the reported recovery
-      mode. Only after explicit operator approval does it run `--recover`
-      (adding the owner-dead or engine-stopped operator-assertion flags
-      named in `gsd shipment --help` only when
-      the operator asserts those facts). A recovered record (`recovery.recovered:
+      mode. Only after explicit operator approval does it run `--recover`.
+      `--confirm-owner-dead` and `--confirm-engine-stopped` are strictly
+      operator-only assertion flags: Ship, Stage, and the Orchestrator
+      MUST NEVER pass either flag autonomously, and pass one only when the
+      operator explicitly asserts that fact in the current session (for
+      example, that the recorded lock owner is dead or that the backlog
+      engine is stopped). No agent infers, defaults, or carries forward
+      that assertion from a prior session or a prior approval. A recovered record (`recovery.recovered:
       true`, mode `journal_complete`, `journal_partial`, or
       `postconditions_only`) is real evidence but carries facts marked
       `unknown`: the closure artifact's body states the recovery mode, that it
@@ -1152,9 +1156,11 @@ above. Calibrated reference values: `DefaultAuthorizeValiditySeconds` = 120 s,
 The helpers `ResolveAuthorizeValiditySeconds`
 (`GSD_CASCADE_AUTHORIZE_VALIDITY_SECONDS` accepts 30-600 s; the adaptive
 value is floored at 120 s) and `ComputeCascadeTimeoutBudget(N, true)`
-(clamped to 30-3600 s) exist in `internal/shipmentclose/primitives.go`, but
-the current detach path does not yet consume them (deferred entry
-`A06AEEE1`), so Ship does not rely on them.
+(clamped to 30-3600 s) are consumed by `--classify-only` and the mutating
+`--detach` run, which record `authorize_validity_seconds`,
+`authorize_window_seconds`, and `recommended_timeout_budget` in the
+`pre_close` evidence record. Ship still computes B per run as described
+above, and a `recommended_timeout_budget` above 3600 s is the same HALT.
 If 1800 < B <= 3600, Ship adds `--timeout B` to the invocation above. If
 B > 3600, Ship does not start the mutating run and HALTs for an operator
 decision; it never invokes the command with a timeout known to be too
