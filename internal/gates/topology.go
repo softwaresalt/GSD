@@ -144,7 +144,7 @@ func EvaluateShipmentSequencingAndReadiness(workspace, shipmentID, phase string)
 		terminal := false
 		switch {
 		case shipmentIDSuffixRe.MatchString(dep) || record.fm["artifact_type"] == "shipment":
-			terminal = st == "shipped" || (record.location == "archive" && st == "archived" && archived == "shipped")
+			terminal = record.location == "archive" && (st == "shipped" || (st == "archived" && archived == "shipped"))
 		case strings.HasSuffix(strings.ToUpper(dep), "-T") || record.fm["artifact_type"] == "task":
 			terminal = st == "done" || (record.location == "archive" && archived == "done")
 		}
@@ -181,6 +181,11 @@ func EvaluateActiveShipmentInvariant(workspace, shipmentID, phase string) Topolo
 		}
 		if record.err != nil || record.fm["artifact_type"] != "shipment" {
 			return block(TokenActiveShipmentInvariantViolated, "shipment state cannot be read unambiguously")
+		}
+		switch record.fm["status"] {
+		case "queued", "active", "shipped", "abandoned":
+		default:
+			return block(TokenActiveShipmentInvariantViolated, fmt.Sprintf("live shipment %s has an unsupported status; expected queued, active, shipped or abandoned", record.id))
 		}
 		if record.id == shipmentID {
 			targetCount++

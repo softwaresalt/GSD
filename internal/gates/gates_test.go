@@ -67,6 +67,7 @@ func TestEvaluateShipmentSequencing225(t *testing.T) {
 		{"wrong_type_target", "queued", "", "", "", "SHIPMENT_NOT_CLAIMABLE"},
 		{"archive_only_target", "shipped", "", "", "", "SHIPMENT_NOT_CLAIMABLE"},
 		{"queued_predecessor", "queued", "dependencies: [8-S]\n", "queued", "explicit", "PREDECESSOR_NOT_SHIPPED"},
+		{"queued_shipped_predecessor", "queued", "dependencies: [8-S]\n", "shipped", "explicit", "PREDECESSOR_NOT_SHIPPED"},
 		{"missing_predecessor", "queued", "dependencies: [8-S]\n", "", "explicit", "PREDECESSOR_NOT_SHIPPED"},
 		{"duplicate_predecessor", "queued", "dependencies: [8-S]\n", "shipped", "explicit", "PREDECESSOR_NOT_SHIPPED"},
 		{"malformed_predecessor", "queued", "dependencies: [8-S]\n", "shipped", "explicit", "PREDECESSOR_NOT_SHIPPED"},
@@ -104,7 +105,7 @@ func TestEvaluateShipmentSequencing225(t *testing.T) {
 			}
 			if tc.predecessor != "" {
 				location := "archive"
-				if tc.predecessor == "queued" {
+				if tc.predecessor == "queued" || tc.name == "queued_shipped_predecessor" {
 					location = "queue"
 				}
 				topology225Write(t, ws, location, "8-S", "artifact_type: shipment\nstatus: "+tc.predecessor+"\narchived_status: shipped\n")
@@ -138,16 +139,28 @@ func TestEvaluateShipmentSequencing225(t *testing.T) {
 func TestEvaluateActiveShipment225(t *testing.T) {
 	cases := []struct{ name, phase, target, other, status, token string }{
 		{"pre_claim_clean", "pre_claim", "queued", "", "pass", ""},
+		{"pre_claim_shipped", "pre_claim", "queued", "shipped", "pass", ""},
+		{"pre_claim_abandoned", "pre_claim", "queued", "abandoned", "pass", ""},
+		{"pre_claim_blocked_target", "pre_claim", "blocked", "", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
+		{"pre_claim_unknown_target", "pre_claim", "unknown", "", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
+		{"pre_claim_blocked_other", "pre_claim", "queued", "blocked", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
+		{"pre_claim_unknown_other", "pre_claim", "queued", "unknown", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
 		{"pre_claim_active", "pre_claim", "queued", "active", "blocked", "PRECLAIM_ACTIVE_SHIPMENT_PRESENT"},
 		{"post_claim_unobserved", "post_claim", "queued", "", "retry_required", "CLAIM_NOT_OBSERVED"},
 		{"post_claim_target_active", "post_claim", "active", "", "pass", ""},
+		{"post_claim_blocked_other", "post_claim", "active", "blocked", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
+		{"post_claim_unknown_other", "post_claim", "active", "unknown", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
 		{"lifecycle_target_active", "lifecycle", "active", "", "pass", ""},
+		{"lifecycle_blocked_other", "lifecycle", "active", "blocked", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
+		{"lifecycle_unknown_other", "lifecycle", "active", "unknown", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
 		{"post_claim_wrong_active", "post_claim", "queued", "active", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
 		{"lifecycle_wrong_active", "lifecycle", "queued", "active", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
 		{"post_claim_multiple", "post_claim", "active", "active", "blocked", "MULTIPLE_ACTIVE_SHIPMENTS"},
 		{"lifecycle_multiple", "lifecycle", "active", "active", "blocked", "MULTIPLE_ACTIVE_SHIPMENTS"},
 		{"lifecycle_zero_active", "lifecycle", "queued", "", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
 		{"ambient_zero", "ambient", "queued", "", "pass", ""},
+		{"ambient_blocked_other", "ambient", "queued", "blocked", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
+		{"ambient_unknown_other", "ambient", "queued", "unknown", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
 		{"ambient_wrong_active", "ambient", "queued", "active", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
 		{"ambient_multiple", "ambient", "active", "active", "blocked", "MULTIPLE_ACTIVE_SHIPMENTS"},
 	}
