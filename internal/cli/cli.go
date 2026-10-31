@@ -961,7 +961,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		readers := &gates.FilesystemTopologyReaders{Workspace: workspace, BacklogPrefix: backlogPrefixOf(workspace), ShipmentID: shipment, OwnedPaths: ownedPaths, AllowOwnedPending: phase == "post_claim" || phase == "lifecycle"}
 		var captureErr error
 		capture := captureBaseline
-		if !capture && len(blocking) == 0 {
+		if !capture && len(blocking) == 0 && !claimNotObserved {
 			switch phase {
 			case "pre_claim":
 				capture = true

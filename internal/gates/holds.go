@@ -105,6 +105,23 @@ func parseHoldLabels(v any) ([]string, error) {
 }
 
 func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
+	return loadHoldItemsFrom(queueDir, "queue", nil)
+}
+
+// loadArchivedDoneHoldItems loads archive-resident records whose status is
+// done so a stash HOLD: naming a completed member or covering feature of a
+// still-live shipment keeps propagating to that shipment. Archived shipments
+// are never returned: they are not live shipments. A missing archive directory
+// yields an empty map; an unusable archive fails closed like the queue.
+func loadArchivedDoneHoldItems(archiveDir string) (map[string]*holdItem, error) {
+	return loadHoldItemsFrom(archiveDir, "archive", func(it *holdItem) bool {
+		return it.status == "done" && it.kind != "shipment"
+	})
+}
+
+// loadHoldItemsFrom parses every regular *.md record under dir. A non-nil keep
+// filter drops records it rejects after parsing.
+func loadHoldItemsFrom(queueDir, label string, keep func(*holdItem) bool) (map[string]*holdItem, error) {
 	qInfo, err := os.Lstat(queueDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -113,7 +130,7 @@ func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
 		return nil, err
 	}
 	if qInfo.Mode()&os.ModeSymlink != 0 || !qInfo.IsDir() {
-		return nil, fmt.Errorf("queue directory %s is not a regular directory", queueDir)
+		return nil, fmt.Errorf("%s directory %s is not a regular directory", label, queueDir)
 	}
 	entries, err := os.ReadDir(queueDir)
 	if err != nil {
@@ -122,7 +139,7 @@ func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
 	items := map[string]*holdItem{}
 	for _, e := range entries {
 		if e.Type()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("queue entry %s is a symlink", e.Name())
+			return nil, fmt.Errorf("%s entry %s is a symlink", label, e.Name())
 		}
 		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
 			continue
@@ -133,7 +150,7 @@ func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
 			return nil, err
 		}
 		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("queue entry %s is not a regular file", e.Name())
+			return nil, fmt.Errorf("%s entry %s is not a regular file", label, e.Name())
 		}
 		absPath, err := filepath.Abs(path)
 		if err != nil {
@@ -141,7 +158,7 @@ func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
 		}
 		resolved, err := ops.ResolveContainedPath(filepath.Dir(queueDir), absPath)
 		if err != nil {
-			return nil, fmt.Errorf("queue entry %s: %w", e.Name(), err)
+			return nil, fmt.Errorf("%s entry %s: %w", label, e.Name(), err)
 		}
 		raw, err := os.ReadFile(resolved)
 		if err != nil {
@@ -149,14 +166,14 @@ func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
 		}
 		m := frontmatterRegex.FindSubmatchIndex(raw)
 		if m == nil {
-			return nil, fmt.Errorf("queue entry %s: missing YAML frontmatter", e.Name())
+			return nil, fmt.Errorf("%s entry %s: missing YAML frontmatter", label, e.Name())
 		}
 		var fm map[string]any
 		if err := yaml.Unmarshal(raw[m[2]:m[3]], &fm); err != nil || fm == nil {
-			return nil, fmt.Errorf("queue entry %s: malformed YAML frontmatter", e.Name())
+			return nil, fmt.Errorf("%s entry %s: malformed YAML frontmatter", label, e.Name())
 		}
 		if fm["id"] == nil || strings.TrimSpace(fmt.Sprint(fm["id"])) == "" {
-			return nil, fmt.Errorf("queue entry %s: missing id in frontmatter", e.Name())
+			return nil, fmt.Errorf("%s entry %s: missing id in frontmatter", label, e.Name())
 		}
 		it := &holdItem{id: strings.TrimSpace(fmt.Sprint(fm["id"])), kind: "task", status: "pending", body: string(raw[m[1]:])}
 		if s, ok := fm["artifact_type"].(string); ok && strings.TrimSpace(s) != "" {
@@ -176,13 +193,13 @@ func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
 		}
 		labels, err := parseHoldLabels(fm["labels"])
 		if err != nil {
-			return nil, fmt.Errorf("queue entry %s: %w", e.Name(), err)
+			return nil, fmt.Errorf("%s entry %s: %w", label, e.Name(), err)
 		}
 		var cf map[string]any
 		if fm["custom_fields"] != nil {
 			var ok bool
 			if cf, ok = fm["custom_fields"].(map[string]any); !ok {
-				return nil, fmt.Errorf("queue entry %s: malformed custom_fields in frontmatter", e.Name())
+				return nil, fmt.Errorf("%s entry %s: malformed custom_fields in frontmatter", label, e.Name())
 			}
 		}
 		if !holdTerminalStatus(it.status) {
@@ -198,8 +215,11 @@ func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
 				}
 			}
 		}
+		if keep != nil && !keep(it) {
+			continue
+		}
 		if _, exists := items[it.id]; exists {
-			return nil, fmt.Errorf("queue entry %s: duplicate id %q in frontmatter", e.Name(), it.id)
+			return nil, fmt.Errorf("%s entry %s: duplicate id %q in frontmatter", label, e.Name(), it.id)
 		}
 		items[it.id] = it
 	}
@@ -298,6 +318,19 @@ func EvaluateWorkspaceHolds(workspace string) (map[string][]HoldRecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("hold scan: %w", err)
 	}
+	// Archive-resident done members and covering features stay addressable so a
+	// stash HOLD: naming one still reaches a live shipment that manifests it.
+	archivedDone, err := loadArchivedDoneHoldItems(filepath.Join(root, "archive"))
+	if err != nil {
+		return nil, fmt.Errorf("hold scan: %w", err)
+	}
+	archivedIDs := map[string]bool{}
+	for id, it := range archivedDone {
+		if _, inQueue := items[id]; !inQueue {
+			items[id] = it
+			archivedIDs[id] = true
+		}
+	}
 	stash, err := scanStashHolds(workspace, root)
 	if err != nil {
 		return nil, err
@@ -327,7 +360,7 @@ func EvaluateWorkspaceHolds(workspace string) (map[string][]HoldRecord, error) {
 	}
 	for entry, ids := range stash {
 		for _, id := range ids {
-			if _, live := items[id]; live && !holdTerminalStatus(items[id].status) {
+			if it, live := items[id]; live && (!holdTerminalStatus(it.status) || archivedIDs[id]) {
 				add(HoldRecord{TargetID: id, Source: "stash:" + entry, Reason: "active stash HOLD: clause"})
 			}
 		}

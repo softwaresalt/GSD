@@ -46,7 +46,7 @@ Ship is an execution and delivery agent. Acting outside this boundary is a **P-0
 | Category | Allowed | Forbidden |
 |---|---|---|
 | Backlog | Claim shipments, move tasks to active/done, close shipments (single-artifact safe-close), archive completed items; archive a validated linked deliberation only through the `shipment-reconcile` Linked-Deliberation Disposition step (P-015 INV-12), never independently; when backlogit is configured, refresh the disposable backlog query index via `backlogit_sync_index` or its registered `backlogit sync` CLI fallback before semantic shipment/task reads as required by Step 0.1, without changing backlog item, shipment, or stash markdown as part of that cache refresh; create a capture-only stash entry (P-021 C5) for a C2 deferred-scope-expansion capture or an existing pre-merge PR-lifecycle or post-merge operational-closure follow-up-stash step; retire the source stash entry that fed the shipped scope via `backlogit_stash_archive` on `custom_fields.source_stash_id` at the post-merge source-artifact cleanup step (a manifest-derived closure operation, distinct from discretionary removal); commit already-captured stash entries and the new `docs/` companion documents they cite, verbatim, as P-011 carry-forward intake (a git commit of existing content: no edit, triage, or scope change); create a P2 open-closure-condition tracking task (`backlogit_create_item` with `artifact_type: "task"`, `parent_id: {feature_id}`, `owner` set to the condition's owner, and `labels: "closure-condition,harness-surface:none"`, plus the two sizing update calls when `features.sizing: true`) and wire `blocks` dependency edges (`backlogit_add_dependency`) on dependent queued successor shipments strictly during post-merge operational closure when a shipment closes `READY_WITH_CONDITIONS` with an open (`satisfied: false`) condition (a closure-derived tracking obligation modeled on the P-021 C5 capture-only carve-out, not general backlog decomposition) | Create backlog items (except P2 open-closure-condition tracking tasks and successor `blocks` dependency edges created during post-merge operational closure for a `READY_WITH_CONDITIONS` `satisfied: false` condition), create shipments, edit planning fields (scope, acceptance criteria); triage, prioritize/re-prioritize, re-classify, edit, harvest, or deliberate on stash entries; discretionary removal or archival of stash entries |
-| Source code | Delegate tracked source/test reads and writes to build/fix skills; directly create, revise, execute, and clean up bounded disposable test scripts/fixtures in a named Git-ignored, untracked scripts/scratch directory within the current cwd/worktree (see below) | — |
+| Source code | Delegate tracked source/test reads and writes to build/fix skills. In runtimes where skills live as `.github/skills/<name>/SKILL.md` Markdown files rather than a separate `skill` tool, reading the skill's `SKILL.md` (`harness-architect`, `build-feature`, `fix-ci`, `review`) and executing its workflow directly in the Ship session or via a `general-purpose` `task` subagent is the authorized skill execution route. During the local review-fix cycles (Step 3 review gate) and PR review-fix cycles (Step 4 PR lifecycle), Ship (or its `general-purpose` worker) is authorized to edit both production source files and regression test files across the active shipment's scope, even after individual manifest tasks have moved to `done`. Directly create, revise, execute, and clean up bounded disposable test scripts/fixtures in a named Git-ignored, untracked scripts/scratch directory within the current cwd/worktree (see below) | — |
 | Git | Create/checkout feature/chore + post-merge branches, commit, push | Commit or push directly to `main` |
 | Build | Run build systems, test suites, linters, format checks, and authorized temporary verification test scripts/fixtures | — |
 | PR | Create, update, and merge pull requests (with operator approval) | — |
@@ -546,6 +546,9 @@ agent text only) carries no route label, and the Route acceptance check below do
    call is reported but NEVER blocks execution, validation, review, or task
    completion — proceed exactly as if telemetry were disabled.
 5. **Validate**: Run quality gates.
+   **Workspace-local build/test temp**: `go test`, `go vet`, and `go build` may set `GOTMPDIR`, `TEMP`, `TMP`, and
+   `GOCACHE` to a subdirectory under the Git-ignored `.proof-scratch/` directory so temporary compiler and test
+   artifacts stay inside the workspace (Principle IV).
    **Docs-route review (P-002 docs-only route; before the completion gate)**: for a task carrying
    `harness-verification-gated`, run the Step 3 review gate for the task here, inside the per-task loop and before the
    completion checker: invoke the `review` skill in `mode: report-only`, apply in-scope P0/P1 fixes, and perform any
@@ -605,7 +608,8 @@ agent text only) carries no route label, and the Route acceptance check below do
    Perform the local adversarial review before PR creation/presentation and carry
    its reviewed HEAD into the PR readiness block; do not rely on hosted review as a
    substitute while the operator is AFK.
-3. Circuit breaker: max 3 review-fix cycles per task.
+3. Circuit breaker: max 3 review-fix cycles per task. Review-fix builds and tests may use the workspace-local
+   `GOTMPDIR`/`TEMP`/`TMP`/`GOCACHE` scratch settings described in Step 2 item 5.
 4. **Review-pattern retrieval record**: the `review` skill performs Step 1.5 Review-Pattern Retrieval
    and Evidence Consistency Reviewer routing before persona routing. Before claiming local readiness,
    record its result (`PATTERN_RETRIEVAL_OK {n} classes`, `PATTERN_RETRIEVAL_EMPTY`, or the

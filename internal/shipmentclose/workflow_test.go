@@ -201,6 +201,85 @@ func TestPollCascadeCloseReReadsJournalAndEvidenceAfterWrapperExitsMidPoll(t *te
 	}
 }
 
+// TestPollCascadeCloseReReadsExitAndEvidenceWhenJournalStillRunning covers a wrapper that wrote exit.json or the
+// post_close evidence record and exited before its final SaveJournal, so meta.json still reads running.
+func TestPollCascadeCloseReReadsExitAndEvidenceWhenJournalStillRunning(t *testing.T) {
+	cases := []struct {
+		name         string
+		exitCode     *int
+		foreignExit  bool
+		verdict      string
+		postClose    bool
+		childExit    int
+		wantExit     int
+		wantSource   string
+		wantRecovery bool
+	}{
+		{name: "exit_record_only", exitCode: intPtr(ExitOK), wantExit: ExitOK, wantSource: "exit_record"},
+		{name: "exit_record_failure_code", exitCode: intPtr(ExitPostconditionFailed), wantExit: ExitPostconditionFailed, wantSource: "exit_record"},
+		{name: "post_close_evidence_pass", postClose: true, verdict: "pass", wantExit: ExitOK, wantSource: "evidence_record"},
+		{name: "post_close_evidence_postcondition_fail", postClose: true, verdict: "fail", wantExit: ExitPostconditionFailed, wantSource: "evidence_record"},
+		{name: "post_close_evidence_child_failure", postClose: true, verdict: "fail", childExit: 3, wantExit: ExitInvocationIndeterminate, wantSource: "evidence_record"},
+		{name: "exit_record_wins_over_evidence", exitCode: intPtr(ExitOK), postClose: true, verdict: "pass", wantExit: ExitOK, wantSource: "exit_record"},
+		{name: "foreign_run_exit_record_ignored", exitCode: intPtr(ExitOK), foreignExit: true, wantExit: ExitLocked, wantRecovery: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			writeEvidenceFixture(t, tmp, "invoking", nil)
+			dir := writeJournalFixture(t, tmp, func(j *CloseJournal) {
+				j.State, j.WrapperPID, j.PhaseWritten = "running", 424242, "invoking"
+			})
+			oldProbe := pollIsProcessAliveFunc
+			t.Cleanup(func() { pollIsProcessAliveFunc = oldProbe })
+			pollIsProcessAliveFunc = func(int) bool {
+				if tc.exitCode != nil {
+					j, err := LoadJournal(dir)
+					if err != nil || j.State != "running" {
+						t.Fatalf("journal must stay running: %+v, %v", j, err)
+					}
+					if tc.foreignExit {
+						if err := writeExitRecordFor(dir, "other-run", "complete", *tc.exitCode, "post_close", nil); err != nil {
+							t.Fatal(err)
+						}
+					} else if err := WriteExitRecord(dir, "complete", *tc.exitCode, "post_close", nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.postClose {
+					postClose := map[string]any{"postcondition_verdict": tc.verdict}
+					if tc.verdict == "fail" {
+						postClose["failures"] = []string{"recorded " + tc.name}
+					}
+					writeEvidenceFixture(t, tmp, "post_close", map[string]any{
+						"classifier_verdict": "CASCADE", "engine_verdict": "VERIFIED", "selected_close_path": "cascade",
+						"invocation": map[string]any{"exit_code": tc.childExit, "timed_out": false},
+						"post_close": postClose,
+					})
+				}
+				return false
+			}
+			out := PollCascadeClose(tmp, "050-S", "050-F", 0)
+			if out.ExitCode != tc.wantExit || out.RecoveryAvailable == nil || *out.RecoveryAvailable != tc.wantRecovery {
+				t.Fatalf("want exit=%d recovery=%v; got %+v", tc.wantExit, tc.wantRecovery, out)
+			}
+			if tc.wantSource != "" && derefString(out.OutcomeSource) != tc.wantSource {
+				t.Fatalf("outcome source = %q, want %q", derefString(out.OutcomeSource), tc.wantSource)
+			}
+			if tc.postClose {
+				if derefString(out.PostconditionVerdict) != tc.verdict || derefString(out.PhaseWritten) != "post_close" && tc.wantSource == "evidence_record" {
+					t.Fatalf("post_close verdict/phase not preserved: %+v", out)
+				}
+				if tc.verdict == "fail" && !strings.Contains(strings.Join(out.Failures, "\n"), "recorded "+tc.name) {
+					t.Fatalf("recorded failures not preserved: %+v", out.Failures)
+				}
+			}
+		})
+	}
+}
+
+func intPtr(n int) *int { return &n }
+
 func TestPollCascadeCloseGenuineDeadWrapperRemainsRecoverable(t *testing.T) {
 	tmp := t.TempDir()
 	writeEvidenceFixture(t, tmp, "invoking", nil)

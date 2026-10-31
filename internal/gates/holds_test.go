@@ -170,6 +170,96 @@ func TestHoldGateShipmentAndArchivedStashAndNonLiveTargets(t *testing.T) {
 	}
 }
 
+// moveToArchive relocates a queue record to .backlogit/archive with a new status,
+// mirroring how backlogit relocates a task or feature when it moves to done.
+func moveToArchive(t *testing.T, ws, id, status string) {
+	t.Helper()
+	src := filepath.Join(ws, ".backlogit", "queue", id+".md")
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := strings.Replace(string(raw), "status: queued", "status: "+status, 1)
+	updated = strings.Replace(updated, "status: active", "status: "+status, 1)
+	dst := filepath.Join(ws, ".backlogit", "archive")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, id+".md"), []byte(updated), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStashHoldOnArchiveResidentDoneMemberPropagatesToActiveShipment(t *testing.T) {
+	ws := holdFixture(t)
+	// The covering feature and one member task are already done and archived.
+	moveToArchive(t, ws, "5-F", "done")
+	moveToArchive(t, ws, "5.001-T", "done")
+	// A done archived shipment that manifests the same feature is not live.
+	writeHoldItem(t, ws, "4-S", "shipment", "done", "", "", "    items:\n        - 5-F\n", "")
+	moveToArchive(t, ws, "4-S", "done")
+
+	writeStash(t, ws, `{"id":"H1","text":"HOLD: task 5.001-T do not claim until deliberation"}`)
+	h, err := EvaluateWorkspaceHolds(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasHold(h, "5.001-T", "stash:H1") || !hasHold(h, "9-S", "member:5.001-T") {
+		t.Fatalf("a stash HOLD naming an archive-resident done task must still reach the active shipment: %v", h)
+	}
+	if len(h["4-S"]) != 0 || len(h["7-S"]) != 0 {
+		t.Fatalf("archived shipments and unrelated shipments must not be treated as live holds: %v", h)
+	}
+
+	writeStash(t, ws, `{"id":"H2","text":"HOLD: feature 5-F must not be claimed"}`)
+	h, err = EvaluateWorkspaceHolds(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasHold(h, "5-F", "stash:H2") || !hasHold(h, "9-S", "member:5-F") {
+		t.Fatalf("a stash HOLD naming an archive-resident done feature must reach the active shipment: %v", h)
+	}
+	if len(h["4-S"]) != 0 {
+		t.Fatalf("archived shipment must stay clear: %v", h)
+	}
+
+	// Without a stash hold nothing is held, and archived records never hold directly.
+	writeStash(t, ws, `{"id":"H3","text":"unrelated note"}`)
+	if h, err = EvaluateWorkspaceHolds(ws); err != nil || len(h) != 0 {
+		t.Fatalf("no hold expected: %v %v", h, err)
+	}
+}
+
+func TestArchiveNonDoneRecordsDoNotCarryStashHolds(t *testing.T) {
+	ws := holdFixture(t)
+	moveToArchive(t, ws, "5.002-T", "archived")
+	writeStash(t, ws, `{"id":"H4","text":"HOLD: task 5.002-T do not claim"}`)
+	h, err := EvaluateWorkspaceHolds(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h["5.002-T"]) != 0 {
+		t.Fatalf("only status done archive records are addressable stash hold targets: %v", h)
+	}
+}
+
+func TestHoldScanFailsClosedOnUnusableArchive(t *testing.T) {
+	ws := holdFixture(t)
+	arch := filepath.Join(ws, ".backlogit", "archive")
+	if err := os.MkdirAll(arch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(arch, "bad.md"), []byte("no frontmatter"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EvaluateWorkspaceHolds(ws); err == nil {
+		t.Fatal("an unparsable archive record must fail the hold scan closed")
+	}
+}
+
 func TestHoldScanFailsClosedOnUnreadableStash(t *testing.T) {
 	ws := holdFixture(t)
 	writeStash(t, ws, `{"id":"D4","text":"ok"}`, `{not json`)
