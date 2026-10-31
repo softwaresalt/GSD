@@ -15,7 +15,7 @@ Feature PR #66 merged as `805c30a8391d30fa7e53dee99abb98c2ee7f8441` (merge commi
 
 ## Learnings
 
-* The new `--detach` supervisor works on Windows end to end (ack within about 2 s, lock handed to the supervisor PID, `exit.json` complete), but `--poll` returned a transient exit 7 at the instant the supervisor finished because it loads the journal before probing liveness; an immediate re-poll returned 0. Captured as stash `7B41454B`.
+* The new `--detach` supervisor works on Windows end to end (ack within about 2 s, lock handed to the supervisor PID, `exit.json` complete), but `--poll` returned a transient exit 7 at the instant the supervisor finished because it loads the journal before probing liveness; an immediate read-only re-poll returned 0 and the committed evidence showed a completed run (historical observation; any future exit 7 still follows the skill's HALT routing). Captured as stash `7B41454B`.
 * Windows file-sharing races (rename or remove while another handle is open) dominate the flaky-test class for the lock handoff; a bounded retry helper fixed both the production path and the tests.
 * Copilot findings on process-handling code are open-ended; apply the P-021 C1 test per thread, capture adjacent hardening, and use the 3-cycle limit as the stop point. Replying and resolving threads needs the GraphQL thread id as a plain variable (not an array element) in `gh api graphql -f t=...`.
 * The operator may commit to `.gsd/config.yaml` on the shipment branch mid-run; reclassify and refresh the manifest checksum instead of assuming it stays dirty.

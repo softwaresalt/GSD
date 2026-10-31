@@ -19,7 +19,7 @@ Sources (verbose originals moved by `compact-context`, none deleted):
 
 ## Lessons
 
-* The detached supervisor handshake works on Windows, but `--poll` can return a transient exit 7 when the supervisor finishes between the journal load and the liveness probe (stash `7B41454B`); re-poll before treating exit 7 as a halt, and never run `--recover` on that evidence alone.
+* The detached supervisor handshake works on Windows, but `--poll` returned a transient exit 7 at the instant the supervisor finished (it loads the journal before probing liveness; stash `7B41454B`). Historical observation only: an immediate read-only re-poll returned 0 and the committed evidence showed a completed run. Any future exit 7 still follows the skill's HALT routing (operator notification and the read-only `--recover --dry-run` assessment); never run `--recover` on that evidence alone.
 * Windows lock rename/remove races need a bounded retry helper in production code, not only in tests.
 * Reply to and resolve review threads by GraphQL thread id passed as a plain variable; apply the P-021 C1 test per thread and stop at the 3-cycle limit.
 * An operator commit to `.gsd/config.yaml` on the shipment branch changes the clean-tree classification; refresh the harness-manifest checksum in the task that owns manifest sync.
