@@ -6,9 +6,9 @@ source: docs/plans/2026-10-31-topology-preclaim-holdscan-and-engram-degraded-pla
 date: 2026-10-31
 plan_id: "topology-preclaim-holdscan-and-engram-degraded"
 artifact_version: 1
-revision: 3
-plan_revision: 3
-plan_review_cycles: 3
+revision: 4
+plan_revision: 4
+plan_review_cycles: 4
 status: "reviewed"
 requires_plan_hardening: "yes"
 plan_hardening_status: "hardened"
@@ -21,7 +21,9 @@ source_history:
   - "updated to revision 2 remediating all 6 PR #68 Copilot review findings (detect_before_consistency, missing/ambiguous predecessor fail-closed in shipment_readiness, post_claim/lifecycle active_shipment_invariant with CLAIM_NOT_OBSERVED exit 3, fail-closed worktree_topology with stage-worktree-marker.yaml validation, and full stash+queue hold scan coverage across pre_claim/post_claim/lifecycle and 1a-hold)"
   - "review attempt 2: PASS (plan revision 2) -> docs/reviews/review-history/2026-10-31-topology-preclaim-holdscan-and-engram-degraded-plan-review-attempt-02.md"
   - "updated to revision 3 remediating all 4 Round-2 PR #68 Copilot review findings (pre_claim target shipment live queue/ status==queued validation in shipment_readiness, preserving post_claim CLAIM_NOT_OBSERVED exit 3 after --force override of forceable blockers, making meta.json unavailable during post-liveness LoadJournal re-read in the evidence_record fallback subtest, and scoping stash.jsonl/queue/*.md hold scan paths to backlogit while preserving backlog-md no-stash exemption and full configured item-source scans)"
-  - "review attempt 3: PASS (plan revision 3) -\u003e docs/reviews/review-history/2026-10-31-topology-preclaim-holdscan-and-engram-degraded-plan-review-attempt-03.md"
+  - "review attempt 3: PASS (plan revision 3) -> docs/reviews/review-history/2026-10-31-topology-preclaim-holdscan-and-engram-degraded-plan-review-attempt-03.md"
+  - "updated to revision 4 remediating PR #68 Round-3 Copilot review finding (preserving recorded postcondition_verdict and deriving exit code via closeExitFromEvidence in the post-liveness evidence_record fallback, with both passing and failing post_close evidence test cases)"
+  - "review attempt 4: PASS (plan revision 4) -\u003e docs/reviews/review-history/2026-10-31-topology-preclaim-holdscan-and-engram-degraded-plan-review-attempt-04.md"
 review_manifest: docs/reviews/2026-10-31-topology-preclaim-holdscan-and-engram-degraded-plan-review.md
 ---
 
@@ -48,7 +50,7 @@ Three stash entries (`36FD5842`, `3C339DBD`, and `7B41454B`) were deliberated in
 | Requirement ID | Source Stash | Description | Target Unit(s) |
 |---|---|---|---|
 | **R1** | `3C339DBD`, `36FD5842` (item 1) | Compute `predecessor_provenance` (`"explicit"`, `"declared_root"`, `"genesis"`, `"unsequenced"`), validate target shipment live `queue/` existence/uniqueness/`status == "queued"` in `pre_claim`, evaluate `branch_ownership`, `active_shipment_invariant` (preserving `post_claim` `CLAIM_NOT_OBSERVED` exit 3 across `--force` overrides), `detect_before_consistency`, `shipment_readiness`, `worktree_topology`, `worktree_cleanliness`, `hold_eligibility` (across `pre_claim`, `post_claim`, and `lifecycle`), and `backlog_state`, and emit top-level `"predecessor_provenance"` and full 8-check array in `runGatePipelineTopology` | Unit 1 (`225.001-T`) |
-| **R2** | `7B41454B` | Re-read `meta.json` (`LoadJournal(jDir)`) and `post_close` evidence (`loadEvidenceRecordMap(evPath)`) after `IsProcessAlive(j.WrapperPID)` returns `false` in `PollCascadeClose` before returning exit `7` (`recovery_available`), with deterministic unit tests covering both `journal_outcome` and `evidence_record` (when `meta.json` is unavailable during the post-liveness re-read) | Unit 2 (`225.002-T`) |
+| **R2** | `7B41454B` | Re-read `meta.json` (`LoadJournal(jDir)`) and `post_close` evidence (`loadEvidenceRecordMap(evPath)`) after `IsProcessAlive(j.WrapperPID)` returns `false` in `PollCascadeClose` before returning exit `7` (`recovery_available`), preserving the recorded `postcondition_verdict` and deriving the exit code via `closeExitFromEvidence` in the `evidence_record` fallback, with deterministic unit tests covering `journal_outcome` and both passing and failing `evidence_record` fallback cases | Unit 2 (`225.002-T`) |
 | **R3** | `36FD5842` (items 2 & 3) | Align `_ship.agent.md(.tmpl)` and `_orchestrator.agent.md(.tmpl)` Step `1a-hold`/`2a-hold` so `backlogit` intake and task-boundary hold scans cover both `stash.jsonl` and `queue/*.md` with full hold propagation matching `EvaluateWorkspaceHolds` without 20 KB MCP preview truncation while preserving the no-stash exemption and full configured item-source scan for adapters without a stash (`backlog-md`), align `backlogit.instructions.md(.tmpl)`, `_ship.agent.md(.tmpl)`, and `_stage.agent.md(.tmpl)` for `ENGRAM_DEGRADED` prune-on-restore, and refresh `.gsd/harness-manifest.yaml` checksums | Unit 3 (`225.003-T`) |
 
 ## Implementation Units
@@ -156,13 +158,15 @@ Three stash entries (`36FD5842`, `3C339DBD`, and `7B41454B`) were deliberated in
        * If `err2 == nil`:
          - Update `j = j2`, `rec = rec2`, `phaseWritten = resolvePollPhaseWritten(j, rec)`, `classifier = observedField(j.ClassifierVerdict, rec, "classifier_verdict")`, `engine = observedField(j.EngineVerdict, rec, "engine_verdict")`, and `selected = observedField(j.SelectedClosePath, rec, "selected_close_path")`.
          - Re-check `if j.State == OutcomeNeverStarted || j.Outcome == OutcomeNeverStarted` and `if TerminalJournalStates[j.State] && j.ExitCode != nil`: if either holds, return that terminal `CascadeCloseOutcome` (`OutcomeSource: "journal_outcome"`, `RecoveryAvailable: false` on terminal completion) immediately instead of falling through to exit `7`!
-       * Also check if `rec2["phase"] == "post_close"` (in case the evidence record reached `post_close` even if `LoadJournal(jDir)` failed because `meta.json` became unreadable/missing or raced): if so, return the terminal `post_close` `CascadeCloseOutcome` (`OutcomeSource: "evidence_record"`, `RecoveryAvailable: false`).
+       * If `err2 != nil` and `rec2["phase"] == "post_close"` (when `LoadJournal(jDir)` failed during the post-liveness re-read because `meta.json` became unreadable/missing while a finalized `post_close` evidence record was written at `evPath`): match the existing `evidence_record` fallback at `internal/shipmentclose/workflow.go:975–991` by preserving the recorded `postcondition_verdict` (`verdict := postCloseVerdict(rec2)`), `classifier_verdict` (`recordString(rec2, "classifier_verdict")`), `engine_verdict` (`recordString(rec2, "engine_verdict")`), `selected_close_path` (`recordString(rec2, "selected_close_path")`), and failure details, and deriving `ExitCode` via `ec, _ := closeExitFromEvidence(rec2, derefString(verdict))` with `OutcomeSource: strPtr("evidence_record")` and `RecoveryAvailable: boolPtr(false)` — **never** forcing `PostconditionVerdict: "pass"` or `ExitOK (0)` when the finalized `post_close` record reports a failed postcondition (`ExitPostconditionFailed = 5`), child failure (`ExitInvocationIndeterminate = 6`), or timeout (`ExitInvocationIndeterminate = 6`).
        * Only when the re-read journal and evidence record are STILL non-terminal after `IsProcessAlive` returned `false` does `PollCascadeClose` return `ExitLocked (7)` (`"supervised wrapper process is no longer alive; recovery available"`).
   2. **`internal/shipmentclose/workflow_test.go`**:
      - Add deterministic unit test `TestPollCascadeCloseReReadsJournalAndEvidenceAfterWrapperExitsMidPoll`:
        * Writes a running journal (`meta.json` with `State: "running"`, `WrapperPID: 424242`) and `invoking` evidence before `PollCascadeClose` starts.
        * **Subtest 1 (`journal_outcome`)**: overrides `pollIsProcessAliveFunc` so that when `PollCascadeClose` probes `WrapperPID`, the hook writes the completed terminal journal (`meta.json` with `State: "complete"`, `Outcome: "complete"`, `ExitCode: 0`, `PhaseWritten: "post_close"`, `PostconditionVerdict: "pass"`) and `post_close` evidence record, then returns `false` (simulating the exact `230-S` race where the wrapper wrote its terminal journal and exited right before `IsProcessAlive`). Asserts `PollCascadeClose` returns `ExitCode == ExitOK (0)`, `OutcomeSource == "journal_outcome"`, `PostconditionVerdict == "pass"`, and `RecoveryAvailable == false` (never a transient exit `7`).
-       * **Subtest 2 (`evidence_record` fallback)**: overrides `pollIsProcessAliveFunc` so that after the initial `LoadJournal(jDir)` succeeds at the top of the poll iteration, the hook makes `meta.json` unavailable in `jDir` (removes or corrupts `filepath.Join(jDir, "meta.json")` so `LoadJournal(jDir)` fails during the post-liveness re-read, since `LoadJournal` reads `meta.json`) while writing a valid finalized `post_close` evidence record at `evPath` (`phase: "post_close"`, `postcondition_verdict: "pass"`), then returns `false`. Asserts `PollCascadeClose` returns `ExitCode == ExitOK (0)`, `OutcomeSource == "evidence_record"`, `PostconditionVerdict == "pass"`, and `RecoveryAvailable == false`.
+       * **Subtest 2 (`evidence_record` fallback — passing and failing `post_close` records)**: overrides `pollIsProcessAliveFunc` so that after the initial `LoadJournal(jDir)` succeeds at the top of the poll iteration, the hook makes `meta.json` unavailable in `jDir` (removes or corrupts `filepath.Join(jDir, "meta.json")` so `LoadJournal(jDir)` fails during the post-liveness re-read, since `LoadJournal` reads `meta.json`) while writing a finalized `post_close` evidence record at `evPath`, then returns `false`. Verifies **both**:
+         - a **passing** `post_close` evidence record (`invocation: {"exit_code": 0, "timed_out": false}`, `post_close: {"postcondition_verdict": "pass"}`), asserting `ExitCode == ExitOK (0)`, `OutcomeSource == "evidence_record"`, `PostconditionVerdict == "pass"`, and `RecoveryAvailable == false`; and
+         - a **failing** `post_close` evidence record (e.g., `invocation: {"exit_code": 0, "timed_out": false}`, `post_close: {"postcondition_verdict": "fail"}` -> `ExitCode == ExitPostconditionFailed (5)` derived via `closeExitFromEvidence`, preserving the recorded non-pass `PostconditionVerdict == "fail"`, `OutcomeSource == "evidence_record"`, and `RecoveryAvailable == false`, as well as non-zero child exit / timeout -> `ExitInvocationIndeterminate (6)` with preserved non-pass `PostconditionVerdict`).
 * **Verification**:
   * `go test -v ./internal/shipmentclose -run "TestPollCascadeClose"`
 
@@ -234,4 +238,5 @@ Three stash entries (`36FD5842`, `3C339DBD`, and `7B41454B`) were deliberated in
 * **Attempt 1 (`plan_revision: 1`)**: `PASS` (`multi-agent`) -> `docs/reviews/review-history/2026-10-31-topology-preclaim-holdscan-and-engram-degraded-plan-review-attempt-01.md`
 * **Attempt 2 (`plan_revision: 2`)**: `PASS` (`multi-agent`) -> `docs/reviews/review-history/2026-10-31-topology-preclaim-holdscan-and-engram-degraded-plan-review-attempt-02.md`
 * **Attempt 3 (`plan_revision: 3`)**: `PASS` (`multi-agent`) -> `docs/reviews/review-history/2026-10-31-topology-preclaim-holdscan-and-engram-degraded-plan-review-attempt-03.md`
+* **Attempt 4 (`plan_revision: 4`)**: `PASS` (`multi-agent`) -> `docs/reviews/review-history/2026-10-31-topology-preclaim-holdscan-and-engram-degraded-plan-review-attempt-04.md`
 
