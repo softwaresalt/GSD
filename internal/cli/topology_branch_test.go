@@ -413,6 +413,27 @@ func TestGatePipelineTopologyBaselineCaptureAndForeignOverlap(t *testing.T) {
 	}
 }
 
+func TestGatePipelineTopologyLifecycleAllowsOwnedPendingOutput(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "")
+	topoCommitAll(t, ws)
+	if _, rc := runTopoArgs(t, ws, "pre_claim"); rc != 0 {
+		t.Fatalf("pre_claim must pass: rc=%d", rc)
+	}
+	holdWriteFile(t, ws, "docs/memory/session.md", "# session\n")
+	p, rc := runTopoArgs(t, ws, "lifecycle")
+	if rc != 1 || p["token"] != "WORKTREE_DIRTY" {
+		t.Fatalf("unowned pending output must block: rc=%d %v", rc, p)
+	}
+	p, rc = runTopoArgs(t, ws, "lifecycle", "--owned-path", "docs/memory/session.md")
+	if rc != 0 || p["status"] != "pass" {
+		t.Fatalf("owned pending output must not block lifecycle: rc=%d %v", rc, p)
+	}
+	p, rc = runTopoArgs(t, ws, "post_claim", "--owned-path", "docs/memory/session.md")
+	if rc != 0 {
+		t.Fatalf("owned pending output must not block post_claim: rc=%d %v", rc, p)
+	}
+}
+
 func TestGatePipelineTopologyDeletedForeignFileFailsClosed(t *testing.T) {
 	ws := topoFixture(t, "feat/nine", "")
 	topoCommitAll(t, ws)

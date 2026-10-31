@@ -1149,8 +1149,52 @@ func containsString(items []string, want string) bool {
 	return false
 }
 
+// baselineIgnoreRules builds root-relative exclude rules from every .gitignore
+// tracked at HEAD, rewriting nested files' patterns under their directory.
+func baselineIgnoreRules(repoRoot string) ([]byte, error) {
+	raw, err := runGit(repoRoot, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+	if err != nil {
+		return nil, nil
+	}
+	text, err := decodeUTF8(raw)
+	if err != nil {
+		return nil, err
+	}
+	var rules strings.Builder
+	for _, p := range strings.Split(text, "\x00") {
+		if p != ".gitignore" && !strings.HasSuffix(p, "/.gitignore") {
+			continue
+		}
+		content, err := runGit(repoRoot, "show", "HEAD:"+p)
+		if err != nil {
+			continue
+		}
+		dir := strings.TrimSuffix(strings.TrimSuffix(p, ".gitignore"), "/")
+		for _, line := range strings.Split(string(content), "\n") {
+			line = strings.TrimRight(line, "\r")
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if dir == "" {
+				rules.WriteString(line + "\n")
+				continue
+			}
+			neg := ""
+			if strings.HasPrefix(line, "!") {
+				neg, line = "!", line[1:]
+			}
+			if strings.Contains(strings.TrimSuffix(line, "/"), "/") {
+				rules.WriteString(neg + dir + "/" + strings.TrimPrefix(line, "/") + "\n")
+			} else {
+				rules.WriteString(neg + dir + "/**/" + line + "\n")
+			}
+		}
+	}
+	return []byte(rules.String()), nil
+}
+
 // newlyIgnoredPaths lists untracked files ignored by the current rules but not
-// by the root .gitignore at HEAD plus .git/info/exclude.
+// by the ignore rules at HEAD (all tracked .gitignore files, info/exclude and global excludes).
 func newlyIgnoredPaths(repoRoot string) ([]string, error) {
 	listIgnored := func(args ...string) ([]string, error) {
 		raw, err := runGit(repoRoot, append([]string{"ls-files", "--others", "--ignored", "-z"}, args...)...)
@@ -1182,9 +1226,9 @@ func newlyIgnoredPaths(repoRoot string) ([]string, error) {
 	}
 	gitDir := strings.TrimSpace(string(gitDirRaw))
 	baseFile := filepath.Join(gitDir, "gsd-baseline-ignore.tmp")
-	baseRules, err := runGit(repoRoot, "show", "HEAD:.gitignore")
+	baseRules, err := baselineIgnoreRules(repoRoot)
 	if err != nil {
-		baseRules = nil
+		return nil, err
 	}
 	if err := os.WriteFile(baseFile, baseRules, 0o644); err != nil {
 		return nil, err
@@ -1193,6 +1237,13 @@ func newlyIgnoredPaths(repoRoot string) ([]string, error) {
 	args := []string{"--exclude-from=" + baseFile}
 	if _, statErr := os.Stat(filepath.Join(gitDir, "info", "exclude")); statErr == nil {
 		args = append(args, "--exclude-from="+filepath.Join(gitDir, "info", "exclude"))
+	}
+	if raw, cfgErr := runGit(repoRoot, "config", "--type=path", "--get", "core.excludesFile"); cfgErr == nil {
+		if global := strings.TrimSpace(string(raw)); global != "" {
+			if _, statErr := os.Stat(global); statErr == nil {
+				args = append(args, "--exclude-from="+global)
+			}
+		}
 	}
 	before, err := listIgnored(args...)
 	if err != nil {

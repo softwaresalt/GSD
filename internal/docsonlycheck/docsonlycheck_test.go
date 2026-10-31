@@ -146,6 +146,54 @@ func TestCompletionPhaseRejectsFilesHiddenByGitignoreChange(t *testing.T) {
 	}
 }
 
+func TestCompletionPhaseIgnoresUnchangedNestedAndGlobalExclusions(t *testing.T) {
+	tmp := t.TempDir()
+	runCmd := func(args ...string) {
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir = tmp
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v failed: %v (%s)", args, err, string(out))
+		}
+	}
+	write := func(rel, body string) {
+		full := filepath.Join(tmp, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	globalExcludes := filepath.Join(t.TempDir(), "global-ignore")
+	if err := os.WriteFile(globalExcludes, []byte("*.globalcache\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd("git", "init")
+	runCmd("git", "config", "user.email", "test@example.com")
+	runCmd("git", "config", "user.name", "Test")
+	runCmd("git", "config", "core.excludesFile", globalExcludes)
+	write("docs/guide.md", "# Guide\n")
+	write(".gitignore", "bin/\n")
+	write("sub/.gitignore", "generated/\n/local.tmp\n*.cache\n")
+	write(".backlogit/queue/010-F.md", "---\nid: 010-F\nartifact_type: feature\nstatus: in_progress\n---\nF\n")
+	write(".backlogit/queue/010.001-T.md", "---\nid: 010.001-T\nartifact_type: task\nparent_id: 010-F\nstatus: in_progress\n---\nT\n")
+	write(".backlogit/queue/010-S.md", "---\nid: 010-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 010-F\n    - 010.001-T\n---\nS\n")
+	runCmd("git", "add", ".")
+	runCmd("git", "commit", "-m", "initial")
+
+	baseRes := BaselinePhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit")
+	if baseRes.ExitCode() != 0 {
+		t.Fatalf("BaselinePhase failed: %+v", baseRes)
+	}
+	write("sub/generated/cache.bin", "x\n")
+	write("sub/local.tmp", "x\n")
+	write("sub/deep/x.cache", "x\n")
+	write("notes.globalcache", "x\n")
+	write(".gitignore", "bin/\nlogs/\n")
+	res := CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+	if res.ExitCode() != 0 {
+		t.Fatalf("unchanged nested/global exclusions must not be flagged, got %+v", res)
+	}
+}
+
 func TestCompletionPhaseAllowsDeletedPartAFiles(t *testing.T) {
 	tmp := t.TempDir()
 	runCmd := func(args ...string) {

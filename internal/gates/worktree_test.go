@@ -563,6 +563,32 @@ func TestWorktreeCleanlinessForeignRestoredOrDeletedOverlaps(t *testing.T) {
 	}
 }
 
+func TestWorktreeCleanlinessOwnedPendingOutput(t *testing.T) {
+	dir := wtForeignRepo(t)
+	if _, err := CaptureWorktreeBaselineForShipment(dir, ".backlogit/", "229-S"); err != nil {
+		t.Fatal(err)
+	}
+	cfWrite(t, dir, "docs/memory/session.md", "pending lifecycle output\n")
+	r := wtReader(dir, "229-S", "docs/memory/session.md")
+	if c := WorktreeCleanlinessCheck(dir, r); c.Token != TokenWorktreeDirty {
+		t.Fatalf("owned dirt must still block when the phase does not allow it: %+v", c)
+	}
+	r.AllowOwnedPending = true
+	if c := WorktreeCleanlinessCheck(dir, r); c.Status != "passed" {
+		t.Fatalf("owned pending output must not block: %+v", c)
+	}
+	cfWrite(t, dir, "src/other.go", "package main\n")
+	if c := WorktreeCleanlinessCheck(dir, r); c.Token != TokenWorktreeDirty {
+		t.Fatalf("unowned dirt must still block: %+v", c)
+	}
+	_ = os.Remove(filepath.Join(dir, "src", "other.go"))
+	r = wtReader(dir, "229-S", "docs/memory/session.md", "src/main.go")
+	r.AllowOwnedPending = true
+	if c := WorktreeCleanlinessCheck(dir, r); c.Token != TokenForeignFileOverlap {
+		t.Fatalf("foreign overlap must stay blocked: %+v", c)
+	}
+}
+
 func TestWorktreeCleanlinessForeignExcludedAndOverlap(t *testing.T) {
 	dir := wtForeignRepo(t)
 	if _, err := CaptureWorktreeBaselineForShipment(dir, ".backlogit/", "229-S"); err != nil {

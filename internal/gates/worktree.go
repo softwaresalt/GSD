@@ -101,6 +101,13 @@ type stagedDivergenceReader interface {
 	StagedDiverges(e WorktreeEntry) (bool, error)
 }
 
+type ownedPendingReader interface {
+	AllowsOwnedPending() bool
+}
+
+// AllowsOwnedPending reports whether dirty agent-owned paths must not block cleanliness.
+func (r *FilesystemTopologyReaders) AllowsOwnedPending() bool { return r.AllowOwnedPending }
+
 // FilesystemTopologyReaders reads worktree state from a real git workspace.
 type FilesystemTopologyReaders struct {
 	Workspace     string
@@ -109,6 +116,8 @@ type FilesystemTopologyReaders struct {
 	ShipmentID string
 	// OwnedPaths are extra agent-owned paths supplied by the caller (for example --owned-path).
 	OwnedPaths []string
+	// AllowOwnedPending lets dirty paths in the agent-owned set pass (post_claim/lifecycle phases).
+	AllowOwnedPending bool
 
 	once sync.Once
 	cfg  CarryForwardConfig
@@ -119,11 +128,11 @@ type FilesystemTopologyReaders struct {
 // active shipment's member tasks.
 func (r *FilesystemTopologyReaders) WorktreeBaseline() (*WorktreeBaseline, []string, error) {
 	b, err := LoadWorktreeBaseline(r.Workspace)
-	if err != nil || b == nil {
+	if err != nil {
 		return nil, nil, err
 	}
-	if r.ShipmentID != "" && b.ShipmentID != "" && b.ShipmentID != r.ShipmentID {
-		return nil, nil, nil
+	if b != nil && r.ShipmentID != "" && b.ShipmentID != "" && b.ShipmentID != r.ShipmentID {
+		b = nil
 	}
 	owned := append([]string(nil), r.OwnedPaths...)
 	if r.ShipmentID != "" {
@@ -400,6 +409,10 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 
 	var baseline *WorktreeBaseline
 	var ownedSet map[string]bool
+	allowOwned := false
+	if ar, ok := readers.(ownedPendingReader); ok {
+		allowOwned = ar.AllowsOwnedPending()
+	}
 	if br, ok := readers.(WorktreeBaselineReader); ok {
 		b, owned, berr := br.WorktreeBaseline()
 		if berr != nil {
@@ -475,6 +488,7 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 	carried := []string{}
 	blocking := []string{}
 	divergent := []string{}
+	owned := []string{}
 	foreign := []string{}
 	overlap := []string{}
 	for _, path := range order {
@@ -489,6 +503,10 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 				}
 				continue
 			}
+		}
+		if allowOwned && ownedSet[path] && !matchesCarryForward(path, prefixes, exactSet) && pathNoLinks(workspace, path) {
+			owned = append(owned, path)
+			continue
 		}
 		if !stashOK[path] && (!matchesCarryForward(e.Path, prefixes, exactSet) || !carryForwardPathSafe(workspace, e.Path)) {
 			blocking = append(blocking, e.Path)
@@ -526,6 +544,9 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 	d["carry_forward_prefixes"] = nonNilStrs(prefixes)
 	d["carry_forward_files"] = nonNilStrs(exact)
 	d["stash_referenced_paths"] = stashPaths
+	if allowOwned {
+		d["owned_pending_paths"] = owned
+	}
 	if baseline != nil {
 		d["foreign_excluded_paths"] = foreign
 	}
@@ -571,6 +592,10 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 		check.Status = "passed"
 		check.Token = TokenCarryForwardEligible
 		check.Message = "only carry-forward paths are uncommitted"
+	case len(owned) > 0:
+		check.Status = "passed"
+		check.Token = TokenWorktreeClean
+		check.Message = "only agent-owned paths are uncommitted"
 	default:
 		check.Status = "passed"
 		check.Token = TokenWorktreeClean

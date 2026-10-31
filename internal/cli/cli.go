@@ -912,7 +912,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if phase == "pre_claim" || phase == "post_claim" || phase == "lifecycle" {
-		readers := &gates.FilesystemTopologyReaders{Workspace: workspace, BacklogPrefix: backlogPrefixOf(workspace), ShipmentID: shipment, OwnedPaths: ownedPaths}
+		readers := &gates.FilesystemTopologyReaders{Workspace: workspace, BacklogPrefix: backlogPrefixOf(workspace), ShipmentID: shipment, OwnedPaths: ownedPaths, AllowOwnedPending: phase == "post_claim" || phase == "lifecycle"}
 		var captureErr error
 		capture := captureBaseline
 		if !capture && len(blocking) == 0 {
