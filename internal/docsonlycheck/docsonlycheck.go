@@ -1140,6 +1140,77 @@ func normalizeRecordMap(record map[string]any) map[string]any {
 const worktreeBaselinePath = ".gsd/worktree-baseline.json"
 
 // isPartAAllowedPath matches the Clean-Tree Contract Part A files that may be dirty at any time.
+func containsString(items []string, want string) bool {
+	for _, it := range items {
+		if it == want {
+			return true
+		}
+	}
+	return false
+}
+
+// newlyIgnoredPaths lists untracked files ignored by the current rules but not
+// by the root .gitignore at HEAD plus .git/info/exclude.
+func newlyIgnoredPaths(repoRoot string) ([]string, error) {
+	listIgnored := func(args ...string) ([]string, error) {
+		raw, err := runGit(repoRoot, append([]string{"ls-files", "--others", "--ignored", "-z"}, args...)...)
+		if err != nil {
+			return nil, err
+		}
+		text, err := decodeUTF8(raw)
+		if err != nil {
+			return nil, err
+		}
+		var out []string
+		for _, p := range strings.Split(text, "\x00") {
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+		return out, nil
+	}
+	now, err := listIgnored("--exclude-standard")
+	if err != nil {
+		return nil, err
+	}
+	if len(now) == 0 {
+		return nil, nil
+	}
+	gitDirRaw, err := runGit(repoRoot, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return nil, err
+	}
+	gitDir := strings.TrimSpace(string(gitDirRaw))
+	baseFile := filepath.Join(gitDir, "gsd-baseline-ignore.tmp")
+	baseRules, err := runGit(repoRoot, "show", "HEAD:.gitignore")
+	if err != nil {
+		baseRules = nil
+	}
+	if err := os.WriteFile(baseFile, baseRules, 0o644); err != nil {
+		return nil, err
+	}
+	defer os.Remove(baseFile)
+	args := []string{"--exclude-from=" + baseFile}
+	if _, statErr := os.Stat(filepath.Join(gitDir, "info", "exclude")); statErr == nil {
+		args = append(args, "--exclude-from="+filepath.Join(gitDir, "info", "exclude"))
+	}
+	before, err := listIgnored(args...)
+	if err != nil {
+		return nil, err
+	}
+	was := make(map[string]bool, len(before))
+	for _, p := range before {
+		was[p] = true
+	}
+	var hidden []string
+	for _, p := range now {
+		if !was[p] {
+			hidden = append(hidden, p)
+		}
+	}
+	return hidden, nil
+}
+
 func isPartAAllowedPath(rel, backlogRoot string) bool {
 	return rel == ".gitignore" || rel == ".gsd/config.yaml" || rel == backlogRoot+"/stash.jsonl"
 }
@@ -1283,6 +1354,21 @@ func CompletionPhase(repoRoot string, owned []string, docsRoot, backlogRoot stri
 			}
 		}
 		sort.Strings(delta)
+
+		// A changed .gitignore can hide new files from discovery, so files that
+		// became ignored since HEAD are folded into the delta.
+		if containsString(delta, ".gitignore") {
+			hidden, err := newlyIgnoredPaths(repoRoot)
+			if err != nil {
+				return err
+			}
+			for _, p := range hidden {
+				if p != worktreeBaselinePath && !containsString(delta, p) {
+					delta = append(delta, p)
+				}
+			}
+			sort.Strings(delta)
+		}
 
 		for _, p := range delta {
 			if curEntry, ok := snap.Entries[p]; ok && unfingerprintable(curEntry) {
