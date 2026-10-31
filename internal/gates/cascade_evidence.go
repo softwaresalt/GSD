@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 )
@@ -116,6 +117,9 @@ type CascadeEvidenceBundle struct {
 	MemberMutationsDetected []string                 `json:"member_mutations_detected"`
 	RemediationSteps        []string                 `json:"remediation_steps"`
 	Summary                 string                   `json:"summary"`
+	// PreShipmentSHA256/PostShipmentSHA256 bracket the shipment record so an in-place edit is detectable.
+	PreShipmentSHA256  string `json:"pre_shipment_sha256,omitempty"`
+	PostShipmentSHA256 string `json:"post_shipment_sha256,omitempty"`
 	// Out-of-manifest descendant and disposition-set linked-deliberation snapshots prove byte-invariance across the cascade.
 	PreOutOfManifestSnapshots  []MemberEvidenceSnapshot `json:"pre_out_of_manifest_snapshots"`
 	PostOutOfManifestSnapshots []MemberEvidenceSnapshot `json:"post_out_of_manifest_snapshots"`
@@ -168,6 +172,8 @@ func (b CascadeEvidenceBundle) ToMap() map[string]any {
 		"member_mutations_detected":      nonNilStrs(b.MemberMutationsDetected),
 		"remediation_steps":              nonNilStrs(b.RemediationSteps),
 		"summary":                        b.Summary,
+		"pre_shipment_sha256":            b.PreShipmentSHA256,
+		"post_shipment_sha256":           b.PostShipmentSHA256,
 		"pre_out_of_manifest_snapshots":  snapshotMaps(b.PreOutOfManifestSnapshots),
 		"post_out_of_manifest_snapshots": snapshotMaps(b.PostOutOfManifestSnapshots),
 		"pre_deliberation_snapshots":     snapshotMaps(b.PreDeliberationSnapshots),
@@ -456,6 +462,21 @@ type BuildCascadeEvidenceOptions struct {
 	CommandDurationMs         float64
 	CommandStderr             string
 	StorageRoot               string
+	// PreShipmentSHA256 is the shipment record's digest observed before the ship child spawns.
+	PreShipmentSHA256 string
+}
+
+// truncateUTF8Safe caps s at the largest valid UTF-8 rune boundary <= maxBytes and appends the truncation marker.
+// Input already within maxBytes is returned unchanged.
+func truncateUTF8Safe(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := max(maxBytes, 0)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "...[truncated]"
 }
 
 // BuildCascadeEvidenceBundle constructs a complete CascadeEvidenceBundle after classification, dry-run, or execution.
@@ -468,7 +489,7 @@ func BuildCascadeEvidenceBundle(opts BuildCascadeEvidenceOptions) (CascadeEviden
 		root = ResolveBacklogStorageRoot(opts.Workspace, nil)
 	}
 	postSnaps := CaptureMemberSnapshots(root, opts.PreClassification.ManifestItemIDs)
-	postLoc, _, postFM := LocateItemFile(root, opts.ShipmentID)
+	postLoc, postShipPath, postFM := LocateItemFile(root, opts.ShipmentID)
 	postStatus := "missing"
 	var postArchStatus *string
 	if postLoc != "missing" && postLoc != "corrupt" {
@@ -504,10 +525,7 @@ func BuildCascadeEvidenceBundle(opts BuildCascadeEvidenceOptions) (CascadeEviden
 		postSnaps,
 	)
 
-	stderrSnippet := strings.TrimSpace(opts.CommandStderr)
-	if len(stderrSnippet) > MaxStderrSnippetChars {
-		stderrSnippet = stderrSnippet[:MaxStderrSnippetChars] + "...[truncated]"
-	}
+	stderrSnippet := truncateUTF8Safe(strings.TrimSpace(opts.CommandStderr), MaxStderrSnippetChars)
 	nowUTC := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	durRounded := float64(int(opts.CommandDurationMs*100+0.5)) / 100.0
 
@@ -534,6 +552,8 @@ func BuildCascadeEvidenceBundle(opts BuildCascadeEvidenceOptions) (CascadeEviden
 		MemberMutationsDetected: mutations,
 		RemediationSteps:        remSteps,
 		Summary:                 summary,
+		PreShipmentSHA256:       opts.PreShipmentSHA256,
+		PostShipmentSHA256:      sha256File(postShipPath),
 
 		PreOutOfManifestSnapshots:  opts.PreOutOfManifestSnapshots,
 		PostOutOfManifestSnapshots: postOutSnaps,

@@ -2,6 +2,8 @@ package gates
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestGlobMatchAndSafeCommand(t *testing.T) {
@@ -1615,5 +1618,150 @@ func TestPredecessorClosureEvaluationUsesConfiguredClosureDir(t *testing.T) {
 	ccWrite(t, filepath.Join(ws, ".gsd", "config.yaml"), "docs:\n  root: \"../escape\"\n")
 	if _, _, _, err := EvaluatePredecessorClosureComplete(ws, "2-S"); err == nil {
 		t.Fatal("an invalid docs configuration must be an error so the gate fails closed")
+	}
+}
+
+// --- 223.004-T (883C5ABE): stderrSnippet UTF-8 truncation and shipment digest bracketing ---
+
+// bundle223004Fixture builds a queued shipment 090-S and the options for a failed (rc=1) execute_cascade_ship bundle.
+func bundle223004Fixture(t *testing.T, stderr string) (*dlFixture, BuildCascadeEvidenceOptions) {
+	t.Helper()
+	f := linkedScenario(t, "", "Body\n")
+	one := 1
+	return f, BuildCascadeEvidenceOptions{
+		Workspace: f.ws, ShipmentID: "090-S", VerificationMode: "execute_cascade_ship",
+		PreClassification: EvaluateShipmentCascadeEligibility(f.ws, "090-S", ""),
+		CommandExecuted:   []string{"backlogit", "shipment", "ship", "090-S"},
+		CommandExitCode:   &one, CommandStderr: stderr, StorageRoot: f.root,
+	}
+}
+
+func fileSHA256(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestBuildCascadeEvidenceBundleTruncatesStderrOnUTF8RuneBoundary(t *testing.T) {
+	const marker = "...[truncated]"
+	// Each rune straddles the byte cap at a different offset: 2-byte, 3-byte, and 4-byte runes.
+	for _, rn := range []string{"é", "€", "😀"} {
+		for pad := 0; pad < len(rn); pad++ {
+			name := fmt.Sprintf("%s-pad%d", rn, pad)
+			stderr := strings.Repeat("a", MaxStderrSnippetChars-pad-1) + strings.Repeat(rn, 8)
+			if len(stderr) <= MaxStderrSnippetChars {
+				t.Fatalf("harness precondition: %s stderr must exceed the cap", name)
+			}
+			_, opts := bundle223004Fixture(t, stderr)
+			bundle, err := BuildCascadeEvidenceBundle(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snippet := bundle.CommandStderrSnippet
+			body, hasMarker := strings.CutSuffix(snippet, marker)
+			if !hasMarker || !strings.HasPrefix(stderr, body) || len(body) > MaxStderrSnippetChars {
+				t.Errorf("%s: snippet must be a <=%d-byte prefix of stderr plus %q (marker=%v len=%d)", name, MaxStderrSnippetChars, marker, hasMarker, len(body))
+				continue
+			}
+			if !utf8.ValidString(snippet) {
+				t.Errorf("%s: truncated stderr snippet is not valid UTF-8 (cut mid-rune at byte %d)", name, len(body))
+			}
+			if len(body) <= MaxStderrSnippetChars-utf8.UTFMax {
+				t.Errorf("%s: truncation must keep the largest rune boundary <= the cap, kept only %d bytes", name, len(body))
+			}
+		}
+	}
+}
+
+func TestTruncateUTF8SafeLandsOnRuneBoundary(t *testing.T) {
+	cases := []struct {
+		name, in string
+		max      int
+		want     string
+	}{
+		{"short input is unchanged", "héllo", 10, "héllo"},
+		{"exactly at the cap is unchanged", "abcd", 4, "abcd"},
+		{"ascii over the cap", "abcdef", 4, "abcd...[truncated]"},
+		{"cap lands on a rune boundary", "ab€cd", 5, "ab€...[truncated]"},
+		{"cap splits a 3-byte rune after 1 byte", "ab€cd", 3, "ab...[truncated]"},
+		{"cap splits a 3-byte rune after 2 bytes", "ab€cd", 4, "ab...[truncated]"},
+		{"cap splits a 4-byte rune", "a😀b", 3, "a...[truncated]"},
+		{"cap smaller than the first rune", "😀", 2, "...[truncated]"},
+	}
+	for _, c := range cases {
+		if got := truncateUTF8Safe(c.in, c.max); got != c.want || !utf8.ValidString(got) {
+			t.Errorf("%s: truncateUTF8Safe(%q, %d) = %q, want %q", c.name, c.in, c.max, got, c.want)
+		}
+	}
+}
+
+// TestBuildCascadeEvidenceBundleShortAndAsciiStderrCharacterization pins the truncation contract the rune-safe
+// rewrite must keep for ASCII and under-cap stderr.
+func TestBuildCascadeEvidenceBundleShortAndAsciiStderrCharacterization(t *testing.T) {
+	_, opts := bundle223004Fixture(t, "  short stderr  ")
+	bundle, err := BuildCascadeEvidenceBundle(opts)
+	if err != nil || bundle.CommandStderrSnippet != "short stderr" {
+		t.Fatalf("under-cap stderr must be trimmed and kept: %q err=%v", bundle.CommandStderrSnippet, err)
+	}
+	_, opts = bundle223004Fixture(t, strings.Repeat("e", MaxStderrSnippetChars+25))
+	bundle, err = BuildCascadeEvidenceBundle(opts)
+	want := strings.Repeat("e", MaxStderrSnippetChars) + "...[truncated]"
+	if err != nil || bundle.CommandStderrSnippet != want {
+		t.Fatalf("ascii over-cap stderr must keep exactly %d bytes then the marker (len=%d err=%v)", MaxStderrSnippetChars, len(bundle.CommandStderrSnippet), err)
+	}
+}
+
+func TestBuildCascadeEvidenceBundleRecordsShipmentDigests(t *testing.T) {
+	f, opts := bundle223004Fixture(t, "")
+	shipPath := filepath.Join(f.root, "queue", "090-S.md")
+	preDigest := fileSHA256(t, shipPath)
+	opts.PreShipmentSHA256 = preDigest
+
+	bundle, err := BuildCascadeEvidenceBundle(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundle.PreShipmentSHA256 != preDigest || bundle.PostShipmentSHA256 != preDigest {
+		t.Errorf("an untouched shipment must yield equal pre/post digests %s, got pre=%q post=%q", preDigest, bundle.PreShipmentSHA256, bundle.PostShipmentSHA256)
+	}
+
+	// An in-place edit of the shipment record changes the post digest only.
+	if err := os.WriteFile(shipPath, []byte("---\nid: 090-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 090.001-T\n  note: edited\n---\nBody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err = BuildCascadeEvidenceBundle(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postDigest := fileSHA256(t, shipPath)
+	if postDigest == preDigest {
+		t.Fatalf("harness precondition: the edit must change the file digest")
+	}
+	if bundle.PreShipmentSHA256 != preDigest || bundle.PostShipmentSHA256 != postDigest {
+		t.Errorf("want pre=%s post=%s after an in-place edit, got pre=%q post=%q", preDigest, postDigest, bundle.PreShipmentSHA256, bundle.PostShipmentSHA256)
+	}
+
+	// A shipment record that no longer exists has no digest.
+	if err := os.Remove(shipPath); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err = BuildCascadeEvidenceBundle(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundle.PostShipmentSHA256 != "" {
+		t.Errorf("a missing shipment record must have an empty post digest, got %q", bundle.PostShipmentSHA256)
+	}
+}
+
+func TestCascadeEvidenceBundleToMapExposesShipmentDigests(t *testing.T) {
+	b := CascadeEvidenceBundle{PreShipmentSHA256: strings.Repeat("a", 64), PostShipmentSHA256: strings.Repeat("b", 64)}
+	got := b.ToMap()
+	if got["pre_shipment_sha256"] != strings.Repeat("a", 64) || got["post_shipment_sha256"] != strings.Repeat("b", 64) {
+		t.Errorf("ToMap must expose pre_shipment_sha256/post_shipment_sha256, got pre=%v post=%v", got["pre_shipment_sha256"], got["post_shipment_sha256"])
 	}
 }

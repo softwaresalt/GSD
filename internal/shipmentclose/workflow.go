@@ -212,6 +212,29 @@ func supersedePostClose(workspaceRoot, shipmentID, evPath string, raw []byte, ex
 	return oldRunID, CascadeCloseOutcome{}, false
 }
 
+// closeReasonLinkedDeliberationCorrupt is the close-path reason code recorded when the INV-12 gate forces safe_close.
+const closeReasonLinkedDeliberationCorrupt = "LINKED_DELIBERATION_CORRUPT_OR_AMBIGUOUS"
+
+// enforceLinkedDeliberationGate forces safe_close when a linked deliberation is corrupt or dual-homed (INV-12), so
+// the cascade never mutates the backlog only to fail post-mutation. It returns the offending deliberation IDs.
+func enforceLinkedDeliberationGate(sel gates.ClosePathSelection, plan gates.DispositionPlanResult) (gates.ClosePathSelection, []string) {
+	hasCorrupt, ids := plan.HasCorruptOrAmbiguous()
+	if !hasCorrupt || sel.SelectedClosePath != gates.ClosePathCascade {
+		return sel, nil
+	}
+	sel.SelectedClosePath = gates.ClosePathSafeClose
+	sel.ReasonCode = closeReasonLinkedDeliberationCorrupt
+	return sel, ids
+}
+
+// linkedDeliberationGateMessage appends the gate's offending deliberation IDs to the classification summary.
+func linkedDeliberationGateMessage(summary string, corruptIDs []string) string {
+	if len(corruptIDs) == 0 {
+		return summary
+	}
+	return fmt.Sprintf("%s SAFE_CLOSE forced: linked deliberation(s) %s are corrupt or dual-homed.", summary, strings.Join(corruptIDs, ", "))
+}
+
 // RunClassifyOnly runs --classify-only (with optional --replace-pre-close) and writes the pre_close evidence record.
 func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, resolved ResolvedBinary, replacePreClose bool) CascadeCloseOutcome {
 	if err := validateCascadeIdentifiers(shipmentID, featureID, mergeSHA, true); err != nil {
@@ -308,6 +331,7 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 	engineDec, probeLatency, probeErr := probeEngineSemantics(resolved.Path)
 	closeSel := gates.SelectClosePath(classifierVerdict, preClass.ReasonCode, engineDec)
 	delibPlan := gates.ComputeLinkedDeliberationDisposition(workspaceRoot, shipmentID, engineDec.EngineVerdict, storageRoot)
+	closeSel, corruptIDs := enforceLinkedDeliberationGate(closeSel, delibPlan)
 	selectedClosePath := closeSel.SelectedClosePath
 	engineVerdict := engineDec.EngineVerdict
 	exitCode := ExitSafeCloseSelected
@@ -347,7 +371,7 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 	}
 	return CascadeCloseOutcome{
 		ExitCode:          exitCode,
-		Message:           preClass.Summary,
+		Message:           linkedDeliberationGateMessage(preClass.Summary, corruptIDs),
 		EvidencePath:      strPtr(writtenPath),
 		PhaseWritten:      strPtr("pre_close"),
 		ClassifierVerdict: strPtr(classifierVerdict),
@@ -583,6 +607,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	engineDec, probeLatency, probeErr := probeEngineSemantics(opts.Resolved.Path)
 	closeSel := gates.SelectClosePath(classifierVerdict, preClass.ReasonCode, engineDec)
 	delibPlan := gates.ComputeLinkedDeliberationDisposition(opts.Workspace, opts.ShipmentID, engineDec.EngineVerdict, storageRoot)
+	closeSel, corruptIDs := enforceLinkedDeliberationGate(closeSel, delibPlan)
 	outSnaps := gates.CaptureMemberSnapshots(storageRoot, preClass.OutOfManifestDescendantIDs)
 	delibSnaps := gates.CaptureMemberSnapshots(storageRoot, delibPlan.DeliberationIDs())
 	preClose := buildPreClose(preClass, sim, engineDec, probeErr, probeLatency, closeSel, delibPlan, preSnaps, outSnaps)
@@ -627,7 +652,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		}
 		return CascadeCloseOutcome{
 			ExitCode:          ExitSafeCloseSelected,
-			Message:           preClass.Summary,
+			Message:           linkedDeliberationGateMessage(preClass.Summary, corruptIDs),
 			EvidencePath:      strPtr(written),
 			PhaseWritten:      strPtr("pre_close"),
 			ClassifierVerdict: strPtr(classifierVerdict),
@@ -732,6 +757,7 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 	_ = SaveJournal(jDir, journal)
 
 	t0 := time.Now()
+	preShipmentSHA256 := ObserveShipmentState(storageRoot, opts.ShipmentID, nil).ShipmentSHA256
 	rc, stdout, stderr, timedOut := ExecuteShipSubprocessFunc(shipArgv, opts.Workspace, time.Duration(timeout)*time.Second)
 	durMs := float64(time.Since(t0).Microseconds()) / 1000.0
 	finishedAt := UTCNow()
@@ -755,6 +781,7 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 		CommandDurationMs:         durMs,
 		CommandStderr:             stderr,
 		StorageRoot:               storageRoot,
+		PreShipmentSHA256:         preShipmentSHA256,
 	})
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitPostWriteFailed, Message: err.Error(), JournalPath: strPtr(jDir), Failures: []string{err.Error()}}
@@ -863,12 +890,16 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 }
 
 // deriveMutationState classifies whether a finalized cascade run mutated the backlog: "completed" on success,
-// "none" only for a non-timeout failure whose shipment is still in queue/ with byte-identical members, else "indeterminate".
+// "none" only for a non-timeout failure whose shipment record is byte-identical and still in queue/ with
+// byte-identical members, else "indeterminate". A missing pre-run shipment digest proves nothing, so it is indeterminate.
 func deriveMutationState(finalExit, rc int, timedOut bool, bundle gates.CascadeEvidenceBundle) string {
 	if finalExit == ExitOK {
 		return "completed"
 	}
 	if timedOut || rc == 0 || bundle.PostShipmentLocation != "queue" || len(bundle.MemberMutationsDetected) != 0 {
+		return "indeterminate"
+	}
+	if bundle.PreShipmentSHA256 == "" || bundle.PostShipmentSHA256 != bundle.PreShipmentSHA256 {
 		return "indeterminate"
 	}
 	if len(bundle.PreMemberSnapshots) != len(bundle.PostMemberSnapshots) {

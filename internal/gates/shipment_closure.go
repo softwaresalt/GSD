@@ -274,6 +274,18 @@ func (p DispositionPlanResult) DeliberationIDs() []string {
 	return ids
 }
 
+// HasCorruptOrAmbiguous reports whether any linked deliberation is corrupt or dual-homed, with the offending IDs
+// in entry order. A deliberation that is merely missing is not corrupt.
+func (r DispositionPlanResult) HasCorruptOrAmbiguous() (bool, []string) {
+	var ids []string
+	for _, e := range r.Entries {
+		if e.Action == "corrupt" || e.Location == "corrupt" || e.Outcome == LinkedOutcomeRetainedAmbiguous {
+			ids = append(ids, e.DeliberationID)
+		}
+	}
+	return len(ids) > 0, ids
+}
+
 // ToMap serializes DispositionPlanResult to a map.
 func (p DispositionPlanResult) ToMap() map[string]any {
 	entries := make([]map[string]any, len(p.Entries))
@@ -1436,6 +1448,13 @@ func (s *sharedReferenceScanner) referencedBy(dlID string) string {
 	return ""
 }
 
+// Filesystem seams for ApplyLinkedDeliberationDispositions so tests can inject os.Stat/os.Remove failures
+// platform-neutrally.
+var (
+	deliberationStatFunc   = os.Stat
+	deliberationRemoveFunc = os.Remove
+)
+
 // ApplyLinkedDeliberationDispositions plans and optionally applies linked-deliberation dispositions.
 func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalStatus string, dryRun bool, storageRoot string) (DispositionPlanResult, error) {
 	root := storageRoot
@@ -1458,16 +1477,29 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 	var updatedEntries []DeliberationDispositionEntry
 	appliedCount := 0
 
+	recordApplyFailed := func(entry DeliberationDispositionEntry, reason string) DeliberationDispositionEntry {
+		entry.Action = DeliberationActionApplyFailed
+		entry.Outcome = LinkedOutcomeRetainedReadError
+		entry.ReasonCode = "apply_failed"
+		entry.Reason = reason
+		return entry
+	}
+
 	for _, entry := range plan.Entries {
 		if entry.Action != "transition_and_archive" && entry.Action != "repair_archived_metadata" {
 			updatedEntries = append(updatedEntries, entry)
 			continue
 		}
 		srcPath := entry.FilePath
-		if _, err := os.Stat(srcPath); err != nil {
+		if _, err := deliberationStatFunc(srcPath); err != nil {
+			updatedEntries = append(updatedEntries, recordApplyFailed(entry, fmt.Sprintf("cannot stat deliberation source %s: %v", srcPath, err)))
 			continue
 		}
-		fm, body, _ := ParseMarkdownFrontmatter(srcPath)
+		fm, body, err := ParseMarkdownFrontmatter(srcPath)
+		if err != nil {
+			updatedEntries = append(updatedEntries, recordApplyFailed(entry, fmt.Sprintf("cannot parse deliberation source %s: %v", srcPath, err)))
+			continue
+		}
 		fm["status"] = entry.TargetStatus
 		fm["archived_from"] = entry.Location
 		fm["archived_status"] = entry.TargetStatus
@@ -1476,23 +1508,38 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 		destPath := filepath.Join(archiveDir, entry.DeliberationID+".md")
 		yamlBytes, err := yaml.Marshal(fm)
 		if err != nil {
-			return DispositionPlanResult{}, err
+			updatedEntries = append(updatedEntries, recordApplyFailed(entry, err.Error()))
+			continue
 		}
 		rendered := fmt.Sprintf("---\n%s---\n%s", strings.TrimSpace(string(yamlBytes))+"\n", body)
 		tmpDest := filepath.Join(archiveDir, fmt.Sprintf(".%s.tmp.%d", entry.DeliberationID, os.Getpid()))
 		if err := os.WriteFile(tmpDest, []byte(rendered), 0o644); err != nil {
 			_ = os.Remove(tmpDest)
-			return DispositionPlanResult{}, err
+			updatedEntries = append(updatedEntries, recordApplyFailed(entry, err.Error()))
+			continue
 		}
 		if err := os.Rename(tmpDest, destPath); err != nil {
 			_ = os.Remove(tmpDest)
-			return DispositionPlanResult{}, err
+			updatedEntries = append(updatedEntries, recordApplyFailed(entry, err.Error()))
+			continue
 		}
 		if srcPath != destPath {
-			_ = os.Remove(srcPath)
+			if rmErr := deliberationRemoveFunc(srcPath); rmErr != nil {
+				// Roll back the archive copy so the deliberation is never left dual-homed.
+				_ = os.Remove(destPath)
+				updatedEntries = append(updatedEntries, recordApplyFailed(entry, fmt.Sprintf("failed to remove queue source %s after archive write: %v", srcPath, rmErr)))
+				continue
+			}
 		}
 		appliedCount++
 		ts := entry.TargetStatus
+		outcome, reasonCode := entry.Outcome, entry.ReasonCode
+		if outcome == "" {
+			outcome = LinkedOutcomeArchived
+		}
+		if reasonCode == "" {
+			reasonCode = "archived"
+		}
 		updatedEntries = append(updatedEntries, DeliberationDispositionEntry{
 			DeliberationID: entry.DeliberationID,
 			Location:       "archive",
@@ -1501,6 +1548,9 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 			Action:         "applied_" + entry.Action,
 			TargetStatus:   entry.TargetStatus,
 			LinkedViaItems: entry.LinkedViaItems,
+			LinkSources:    entry.LinkSources,
+			Outcome:        outcome,
+			ReasonCode:     reasonCode,
 			FilePath:       destPath,
 			Reason:         entry.Reason,
 		})

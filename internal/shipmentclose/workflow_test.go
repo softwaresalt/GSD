@@ -707,3 +707,143 @@ func TestExecuteShipSubprocessKillsChildHoldingPipesOnTimeout(t *testing.T) {
 		t.Errorf("a child holding the stdout/stderr pipes kept the call blocked past timeout+KillWaitDuration (%v)", limit)
 	}
 }
+
+// --- 223.004-T (883C5ABE): INV-12 corrupt/dual-homed linked-deliberation pre-invocation gate ---
+
+const linkedDeliberationCorruptCode = "LINKED_DELIBERATION_CORRUPT_OR_AMBIGUOUS"
+
+// linkedDeliberationWorkspace is the engine-inert 050-S fixture whose archived member 050.001-T links a clean,
+// queued deliberation 100-DL (disposition: transition_and_archive).
+func linkedDeliberationWorkspace(t *testing.T) (tmp, qDir, aDir string) {
+	t.Helper()
+	tmp, qDir, aDir = engineProbeWorkspace(t)
+	member := "---\nid: 050.001-T\nartifact_type: task\nstatus: archived\narchived_status: shipped\ncustom_fields:\n  source_deliberation_id: 100-DL\n---\nBody\n"
+	if err := os.WriteFile(filepath.Join(aDir, "050.001-T.md"), []byte(member), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cleanDL := "---\nid: 100-DL\nartifact_type: deliberation\nstatus: Completed\n---\nDL\n"
+	if err := os.WriteFile(filepath.Join(qDir, "100-DL.md"), []byte(cleanDL), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return tmp, qDir, aDir
+}
+
+// breakLinkedDeliberation turns the clean 100-DL into a corrupt (duplicate-key) or dual-homed (queue + archive) file.
+func breakLinkedDeliberation(t *testing.T, kind, qDir, aDir string) {
+	t.Helper()
+	switch kind {
+	case "corrupt":
+		raw := "---\nid: 100-DL\nstatus: queued\nstatus: queued\n---\nDL\n"
+		if err := os.WriteFile(filepath.Join(qDir, "100-DL.md"), []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	case "dual-homed":
+		raw := "---\nid: 100-DL\nartifact_type: deliberation\nstatus: archived\n---\nDL\n"
+		if err := os.WriteFile(filepath.Join(aDir, "100-DL.md"), []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatalf("unknown corruption kind %q", kind)
+	}
+}
+
+func assertSafeCloseForced(t *testing.T, label string, out CascadeCloseOutcome, execs *int, tmp string) {
+	t.Helper()
+	if out.ExitCode != ExitSafeCloseSelected {
+		t.Errorf("%s: exit = %d, want %d (safe_close) for a corrupt/dual-homed linked deliberation: %+v", label, out.ExitCode, ExitSafeCloseSelected, out)
+	}
+	expectField(t, label+" selected_close_path", out.SelectedClosePath, gates.ClosePathSafeClose)
+	if execs != nil && *execs != 0 {
+		t.Errorf("%s: the cascade must not be invoked before the gate, ship ran %d time(s)", label, *execs)
+	}
+	if !strings.Contains(out.Message, "100-DL") {
+		t.Errorf("%s: the message must name the offending deliberation 100-DL, got %q", label, out.Message)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, ".backlogit", "queue", "050-S.md")); err != nil {
+		t.Errorf("%s: the shipment must still be in queue/ (no mutation): %v", label, err)
+	}
+	if out.EvidencePath == nil {
+		t.Errorf("%s: a pre_close evidence record must be written", label)
+		return
+	}
+	rec := readEvidence(t, out)
+	pre, _ := rec["pre_close"].(map[string]any)
+	sel, _ := pre["close_path_selection"].(map[string]any)
+	if rec["phase"] != "pre_close" || rec["selected_close_path"] != gates.ClosePathSafeClose || sel["selected_close_path"] != gates.ClosePathSafeClose || sel["reason_code"] != linkedDeliberationCorruptCode {
+		t.Errorf("%s: evidence must record a pre_close safe_close selection with reason_code %s, got phase=%v selected=%v selection=%v",
+			label, linkedDeliberationCorruptCode, rec["phase"], rec["selected_close_path"], sel)
+	}
+}
+
+func TestCorruptOrDualHomedLinkedDeliberationForcesSafeClosePreMutation(t *testing.T) {
+	sha := strings.Repeat("b", 40)
+	for _, kind := range []string{"corrupt", "dual-homed"} {
+		t.Run("classify-only/"+kind, func(t *testing.T) {
+			tmp, qDir, aDir := linkedDeliberationWorkspace(t)
+			breakLinkedDeliberation(t, kind, qDir, aDir)
+			out := RunClassifyOnly(tmp, "050-S", "050-F", sha, testResolvedBinary(), false)
+			assertSafeCloseForced(t, "classify-only "+kind, out, nil, tmp)
+		})
+		t.Run("cascade-close/"+kind, func(t *testing.T) {
+			tmp, qDir, aDir := linkedDeliberationWorkspace(t)
+			breakLinkedDeliberation(t, kind, qDir, aDir)
+			execs := stubShip(t, qDir, aDir)
+			out := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60})
+			assertSafeCloseForced(t, "cascade-close "+kind, out, execs, tmp)
+		})
+	}
+}
+
+func TestCorruptLinkedDeliberationAfterPreCloseHaltsOnDriftBeforeInvocation(t *testing.T) {
+	sha := strings.Repeat("b", 40)
+	for _, kind := range []string{"corrupt", "dual-homed"} {
+		t.Run(kind, func(t *testing.T) {
+			tmp, qDir, aDir := linkedDeliberationWorkspace(t)
+			if out := RunClassifyOnly(tmp, "050-S", "050-F", sha, testResolvedBinary(), false); out.ExitCode != ExitOK {
+				t.Fatalf("harness precondition: a clean linked deliberation must select the cascade, got %+v", out)
+			}
+			evPath, _ := BuildEvidencePath(tmp, "050-S", "050-F")
+			evBefore, err := os.ReadFile(evPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			breakLinkedDeliberation(t, kind, qDir, aDir)
+			execs := stubShip(t, qDir, aDir)
+
+			out := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60})
+			if out.ExitCode != ExitRevalidationDrift || *execs != 0 {
+				t.Errorf("%s: want exit %d (revalidation drift) with no ship invocation, got exit=%d execs=%d (%s)", kind, ExitRevalidationDrift, out.ExitCode, *execs, out.Message)
+			}
+			if evAfter, _ := os.ReadFile(evPath); string(evAfter) != string(evBefore) {
+				t.Errorf("%s: the pre_close record must be untouched by a drift halt", kind)
+			}
+			if _, err := os.Stat(filepath.Join(qDir, "050-S.md")); err != nil {
+				t.Errorf("%s: the shipment must still be in queue/ (halt before mutation): %v", kind, err)
+			}
+		})
+	}
+}
+
+func TestCorruptOrDualHomedGateHelperForcesSafeClose(t *testing.T) {
+	cascadeSel := gates.ClosePathSelection{ClassifierVerdict: "CASCADE", EngineVerdict: "VERIFIED", SelectedClosePath: gates.ClosePathCascade, ReasonCode: "ELIGIBLE"}
+	corruptPlan := gates.DispositionPlanResult{Entries: []gates.DeliberationDispositionEntry{
+		{DeliberationID: "100-DL", Action: "corrupt", Location: "corrupt", Outcome: gates.LinkedOutcomeRetainedAmbiguous},
+	}}
+	cleanPlan := gates.DispositionPlanResult{Entries: []gates.DeliberationDispositionEntry{
+		{DeliberationID: "100-DL", Action: "transition_and_archive", Location: "queue", Outcome: gates.LinkedOutcomeArchived},
+	}}
+
+	got, ids := enforceLinkedDeliberationGate(cascadeSel, corruptPlan)
+	if got.SelectedClosePath != gates.ClosePathSafeClose || got.ReasonCode != linkedDeliberationCorruptCode ||
+		got.ClassifierVerdict != "CASCADE" || got.EngineVerdict != "VERIFIED" || len(ids) != 1 || ids[0] != "100-DL" {
+		t.Errorf("a cascade selection over a corrupt plan must become safe_close/%s keeping the verdicts and naming 100-DL, got %+v ids=%v", linkedDeliberationCorruptCode, got, ids)
+	}
+
+	if got, _ := enforceLinkedDeliberationGate(cascadeSel, cleanPlan); got != cascadeSel {
+		t.Errorf("a clean plan must leave the selection unchanged, got %+v", got)
+	}
+	safeSel := gates.ClosePathSelection{ClassifierVerdict: "SAFE_CLOSE", EngineVerdict: "VERIFIED", SelectedClosePath: gates.ClosePathSafeClose, ReasonCode: "NOT_ELIGIBLE"}
+	if got, _ := enforceLinkedDeliberationGate(safeSel, corruptPlan); got != safeSel {
+		t.Errorf("an already-safe_close selection must keep its own reason code, got %+v", got)
+	}
+}

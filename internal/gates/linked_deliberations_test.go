@@ -1,6 +1,7 @@
 package gates
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -371,5 +372,190 @@ func TestLinkedDeliberationOutcomeEnumIsClosed(t *testing.T) {
 	}
 	if !reflect.DeepEqual(LinkedDeliberationOutcomes, want) {
 		t.Fatalf("outcomes = %v", LinkedDeliberationOutcomes)
+	}
+}
+
+// --- 223.004-T (883C5ABE): INV-12 pre-gate predicate and ApplyLinkedDeliberationDispositions hardening ---
+
+func TestCorruptOrDualHomedDispositionPlanHasCorruptOrAmbiguous(t *testing.T) {
+
+	t.Run("synthetic entries", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			entries []DeliberationDispositionEntry
+			want    bool
+			wantIDs []string
+		}{
+			{"no entries", nil, false, nil},
+			{"clean archive entry", []DeliberationDispositionEntry{{DeliberationID: "100-DL", Action: "transition_and_archive", Location: "queue", Outcome: LinkedOutcomeArchived}}, false, nil},
+			{"missing is not corrupt", []DeliberationDispositionEntry{{DeliberationID: "100-DL", Action: "missing", Location: "missing", Outcome: LinkedOutcomeRetainedReadError}}, false, nil},
+			{"action corrupt", []DeliberationDispositionEntry{{DeliberationID: "100-DL", Action: "corrupt", Location: "queue", Outcome: LinkedOutcomeRetainedReadError}}, true, []string{"100-DL"}},
+			{"location corrupt", []DeliberationDispositionEntry{{DeliberationID: "101-DL", Action: "retained", Location: "corrupt", Outcome: LinkedOutcomeRetainedReadError}}, true, []string{"101-DL"}},
+			{"outcome ambiguous", []DeliberationDispositionEntry{{DeliberationID: "102-DL", Action: "retained", Location: "queue", Outcome: LinkedOutcomeRetainedAmbiguous}}, true, []string{"102-DL"}},
+			{"collects offending IDs in entry order only", []DeliberationDispositionEntry{
+				{DeliberationID: "103-DL", Action: "corrupt", Location: "corrupt"},
+				{DeliberationID: "104-DL", Action: "transition_and_archive", Location: "queue", Outcome: LinkedOutcomeArchived},
+				{DeliberationID: "105-DL", Action: "retained", Outcome: LinkedOutcomeRetainedAmbiguous},
+			}, true, []string{"103-DL", "105-DL"}},
+		}
+		for _, c := range cases {
+			got, ids := DispositionPlanResult{Entries: c.entries}.HasCorruptOrAmbiguous()
+			if got != c.want || !reflect.DeepEqual(ids, c.wantIDs) {
+				t.Errorf("%s: HasCorruptOrAmbiguous() = (%v, %v), want (%v, %v)", c.name, got, ids, c.want, c.wantIDs)
+			}
+		}
+	})
+
+	t.Run("planned from a real backlog", func(t *testing.T) {
+		build := func(kind string) *dlFixture {
+			f := linkedScenario(t, strongLink, "Body\n")
+			switch kind {
+			case "corrupt":
+				f.put("queue", "100-DL", "---\nid: 100-DL\nstatus: queued\nstatus: queued\n---\nDL\n")
+			case "dual-homed":
+				f.item("queue", "100-DL", "deliberation", "queued", "", "DL\n")
+				f.item("archive", "100-DL", "deliberation", "archived", "", "DL\n")
+			case "clean":
+				f.item("queue", "100-DL", "deliberation", "queued", "", "DL\n")
+			}
+			return f
+		}
+		for _, kind := range []string{"corrupt", "dual-homed", "clean", "missing"} {
+			f := build(kind)
+			plan, err := PlanLinkedDeliberationDispositions(f.ws, "090-S", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := kind == "corrupt" || kind == "dual-homed"
+			got, ids := plan.HasCorruptOrAmbiguous()
+			if got != want || (want && !reflect.DeepEqual(ids, []string{"100-DL"})) {
+				t.Errorf("%s plan: HasCorruptOrAmbiguous() = (%v, %v), want %v with [100-DL] when true", kind, got, ids, want)
+			}
+		}
+	})
+}
+
+// applyFixture builds shipment 090-S linking a clean queued deliberation 100-DL, ready for a real apply.
+func applyFixture(t *testing.T) *dlFixture {
+	t.Helper()
+	f := linkedScenario(t, strongLink, "Body\n")
+	f.item("queue", "100-DL", "deliberation", "queued", "", "DL\n")
+	return f
+}
+
+func applyEntry(t *testing.T, plan DispositionPlanResult, id string) (DeliberationDispositionEntry, bool) {
+	t.Helper()
+	for _, e := range plan.Entries {
+		if e.DeliberationID == id {
+			return e, true
+		}
+	}
+	return DeliberationDispositionEntry{}, false
+}
+
+func TestApplyLinkedDeliberationDispositionsSurfacesStatError(t *testing.T) {
+	f := applyFixture(t)
+	srcPath := filepath.Join(f.root, "queue", "100-DL.md")
+	orig := deliberationStatFunc
+	t.Cleanup(func() { deliberationStatFunc = orig })
+	deliberationStatFunc = func(name string) (os.FileInfo, error) {
+		if name == srcPath {
+			return nil, errors.New("simulated stat failure")
+		}
+		return orig(name)
+	}
+
+	plan, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", false, "")
+	if err != nil {
+		t.Fatalf("a stat failure must be surfaced on the entry, not returned as an error: %v", err)
+	}
+	e, ok := applyEntry(t, plan, "100-DL")
+	if !ok {
+		t.Fatalf("the failed entry must not be silently dropped: %+v", plan)
+	}
+	if e.Action != DeliberationActionApplyFailed || e.Outcome != LinkedOutcomeRetainedReadError || e.ReasonCode != "apply_failed" ||
+		!strings.Contains(e.Reason, "simulated stat failure") {
+		t.Errorf("want apply_failed/retained_read_error/apply_failed naming the stat error, got %+v", e)
+	}
+	if !reflect.DeepEqual(e.LinkSources, []string{"source_deliberation_id"}) || !reflect.DeepEqual(e.LinkedViaItems, []string{"090.001-T"}) {
+		t.Errorf("link metadata must survive a failed apply, got sources=%v via=%v", e.LinkSources, e.LinkedViaItems)
+	}
+	if plan.AppliedCount != 0 {
+		t.Errorf("AppliedCount = %d, want 0", plan.AppliedCount)
+	}
+}
+
+func TestApplyLinkedDeliberationDispositionsRemoveFailureRollsBackArchiveCopy(t *testing.T) {
+	f := applyFixture(t)
+	srcPath := filepath.Join(f.root, "queue", "100-DL.md")
+	destPath := filepath.Join(f.root, "archive", "100-DL.md")
+	srcBefore, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := deliberationRemoveFunc
+	t.Cleanup(func() { deliberationRemoveFunc = orig })
+	deliberationRemoveFunc = func(name string) error {
+		if name == srcPath {
+			return errors.New("simulated remove failure")
+		}
+		return orig(name)
+	}
+
+	plan, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", false, "")
+	if err != nil {
+		t.Fatalf("a remove failure must be surfaced on the entry, not returned as an error: %v", err)
+	}
+	e, ok := applyEntry(t, plan, "100-DL")
+	if !ok || e.Action != DeliberationActionApplyFailed || e.ReasonCode != "apply_failed" || !strings.Contains(e.Reason, "simulated remove failure") {
+		t.Errorf("want an apply_failed entry naming the remove error, got %+v (found=%v)", e, ok)
+	}
+	if plan.AppliedCount != 0 {
+		t.Errorf("AppliedCount = %d, want 0", plan.AppliedCount)
+	}
+	if _, err := os.Stat(destPath); !os.IsNotExist(err) {
+		t.Errorf("the archive copy must be rolled back so no dual-homed file remains (stat err=%v)", err)
+	}
+	if after, err := os.ReadFile(srcPath); err != nil || string(after) != string(srcBefore) {
+		t.Errorf("the queue source must be left intact (err=%v)", err)
+	}
+}
+
+func TestApplyLinkedDeliberationDispositionsPreservesOutcomeReasonCodeAndLinkSources(t *testing.T) {
+	f := applyFixture(t)
+
+	plan, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, ok := applyEntry(t, plan, "100-DL")
+	if !ok {
+		t.Fatalf("applied entry missing: %+v", plan)
+	}
+	if e.Action != "applied_transition_and_archive" || plan.AppliedCount != 1 {
+		t.Fatalf("harness precondition: want applied_transition_and_archive with AppliedCount 1, got %+v (applied=%d)", e, plan.AppliedCount)
+	}
+	if e.Outcome != LinkedOutcomeArchived || e.ReasonCode != "archived" {
+		t.Errorf("applied entry must keep Outcome=archived and ReasonCode=archived, got outcome=%q reason_code=%q", e.Outcome, e.ReasonCode)
+	}
+	if !reflect.DeepEqual(e.LinkSources, []string{"source_deliberation_id"}) || !reflect.DeepEqual(e.LinkedViaItems, []string{"090.001-T"}) {
+		t.Errorf("applied entry must keep LinkSources/LinkedViaItems, got sources=%v via=%v", e.LinkSources, e.LinkedViaItems)
+	}
+}
+
+// TestApplyLinkedDeliberationDispositionsAppliesCleanEntryCharacterization pins the on-disk effect of a clean apply
+// (archive copy written, queue source removed) that the hardening must keep.
+func TestApplyLinkedDeliberationDispositionsAppliesCleanEntryCharacterization(t *testing.T) {
+	f := applyFixture(t)
+	plan, err := ApplyLinkedDeliberationDispositions(f.ws, "090-S", "", false, "")
+	if err != nil || plan.AppliedCount != 1 {
+		t.Fatalf("clean apply: applied=%d err=%v", plan.AppliedCount, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "queue", "100-DL.md")); !os.IsNotExist(err) {
+		t.Errorf("queue source must be removed after a clean apply (stat err=%v)", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(f.root, "archive", "100-DL.md"))
+	if err != nil || !strings.Contains(string(raw), "archived_status: Harvested") {
+		t.Errorf("archive copy must carry archived_status Harvested (err=%v): %s", err, raw)
 	}
 }

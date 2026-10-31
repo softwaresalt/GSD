@@ -1,12 +1,16 @@
 package shipmentclose
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/gates"
 )
 
 func TestResolveAuthorizeValiditySeconds(t *testing.T) {
@@ -613,5 +617,103 @@ func (f recoverFixture) writePostCloseOver(t *testing.T) {
 	}
 	if _, err := WriteEvidenceRecord(f.tmp, "050-S", "050-F", rec); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// --- 223.004-T (883C5ABE): deriveMutationState shipment-record digest check ---
+
+// failedBundle is the evidence bundle of a failed (non-timeout, rc=1) run whose shipment is still in queue/ with
+// byte-identical members, carrying the given shipment record digests.
+func failedBundle(pre, post string) gates.CascadeEvidenceBundle {
+	snap := gates.MemberEvidenceSnapshot{ItemID: "050.001-T", Location: "archive", Status: "archived", SHA256: strings.Repeat("d", 64)}
+	return gates.CascadeEvidenceBundle{
+		PostShipmentLocation: "queue",
+		PreMemberSnapshots:   []gates.MemberEvidenceSnapshot{snap},
+		PostMemberSnapshots:  []gates.MemberEvidenceSnapshot{snap},
+		PreShipmentSHA256:    pre,
+		PostShipmentSHA256:   post,
+	}
+}
+
+func TestDeriveMutationStateDetectsInPlaceShipmentEdit(t *testing.T) {
+	got := deriveMutationState(ExitInvocationIndeterminate, 1, false, failedBundle(strings.Repeat("a", 64), strings.Repeat("b", 64)))
+	if got != "indeterminate" {
+		t.Errorf("a shipment record whose digest changed in place is not provably unmutated; mutation_state = %q, want indeterminate", got)
+	}
+}
+
+func TestDeriveMutationStateIndeterminateWhenPreShipmentDigestMissing(t *testing.T) {
+	for name, b := range map[string]gates.CascadeEvidenceBundle{
+		"pre and post empty":  failedBundle("", ""),
+		"pre empty, post set": failedBundle("", strings.Repeat("b", 64)),
+	} {
+		if got := deriveMutationState(ExitInvocationIndeterminate, 1, false, b); got != "indeterminate" {
+			t.Errorf("%s: without a pre-run shipment digest nothing proves the shipment unmutated; mutation_state = %q, want indeterminate", name, got)
+		}
+	}
+}
+
+// TestDeriveMutationStateKeepsNoneAndCompletedCharacterization pins the outcomes the digest check must not change.
+func TestDeriveMutationStateKeepsNoneAndCompletedCharacterization(t *testing.T) {
+	same := strings.Repeat("a", 64)
+	if got := deriveMutationState(ExitInvocationIndeterminate, 1, false, failedBundle(same, same)); got != "none" {
+		t.Errorf("an unchanged shipment digest on a clean failed run must stay none, got %q", got)
+	}
+	if got := deriveMutationState(ExitOK, 0, false, failedBundle("", "")); got != "completed" {
+		t.Errorf("a successful run must stay completed regardless of digests, got %q", got)
+	}
+	if got := deriveMutationState(ExitInvocationIndeterminate, 124, true, failedBundle(same, same)); got != "indeterminate" {
+		t.Errorf("a timed-out run must stay indeterminate, got %q", got)
+	}
+}
+
+func TestCascadeCloseRecordsInPlaceShipmentEditAsIndeterminate(t *testing.T) {
+	tmp, qDir, _ := engineProbeWorkspace(t)
+	shipPath := filepath.Join(qDir, "050-S.md")
+	orig := ExecuteShipSubprocessFunc
+	t.Cleanup(func() { ExecuteShipSubprocessFunc = orig })
+	ExecuteShipSubprocessFunc = func([]string, string, time.Duration) (int, string, string, bool) {
+		// The engine edits the shipment record in place (still in queue/, members untouched), then fails.
+		raw, err := os.ReadFile(shipPath)
+		if err != nil {
+			t.Error(err)
+			return 1, "", "", false
+		}
+		_ = os.WriteFile(shipPath, append(raw, []byte("Edited in place by a failing engine run.\n")...), 0o644)
+		return 1, "", "engine failed after editing the shipment", false
+	}
+
+	out := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: strings.Repeat("b", 40), Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60})
+	if out.ExitCode != ExitInvocationIndeterminate {
+		t.Fatalf("harness precondition: want exit %d, got %+v", ExitInvocationIndeterminate, out)
+	}
+	if rec := readEvidence(t, out); rec["mutation_state"] != "indeterminate" {
+		t.Errorf("an in-place shipment edit must be recorded mutation_state=indeterminate, got %v", rec["mutation_state"])
+	}
+}
+
+func TestCascadeCloseEvidenceBundleRecordsShipmentDigests(t *testing.T) {
+	tmp, qDir, _ := engineProbeWorkspace(t)
+	raw, err := os.ReadFile(filepath.Join(qDir, "050-S.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	want := hex.EncodeToString(sum[:])
+	orig := ExecuteShipSubprocessFunc
+	t.Cleanup(func() { ExecuteShipSubprocessFunc = orig })
+	ExecuteShipSubprocessFunc = func([]string, string, time.Duration) (int, string, string, bool) {
+		return 1, "", "engine failed without touching the shipment", false
+	}
+
+	out := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: strings.Repeat("b", 40), Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60})
+	rec := readEvidence(t, out)
+	postClose, _ := rec["post_close"].(map[string]any)
+	bundle, _ := postClose["bundle"].(map[string]any)
+	if bundle["pre_shipment_sha256"] != want || bundle["post_shipment_sha256"] != want {
+		t.Errorf("the post_close bundle must record the shipment digest %s before and after the ship child, got pre=%v post=%v", want, bundle["pre_shipment_sha256"], bundle["post_shipment_sha256"])
+	}
+	if rec["mutation_state"] != "none" {
+		t.Errorf("an untouched shipment on a failed run must stay mutation_state=none, got %v", rec["mutation_state"])
 	}
 }
