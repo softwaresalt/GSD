@@ -17,6 +17,256 @@ import (
 	"unicode/utf8"
 )
 
+func topology225Workspace(t *testing.T) string {
+	t.Helper()
+	ws := filepath.Join(t.TempDir(), strings.ReplaceAll(t.Name(), "/", "_"))
+	if err := os.MkdirAll(filepath.Join(ws, ".backlogit", "queue"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return ws
+}
+
+func topology225Write(t *testing.T, ws, location, id, fields string) {
+	t.Helper()
+	path := filepath.Join(ws, ".backlogit", location, id+".md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("---\nid: "+id+"\n"+fields+"---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func topology225Recover(t *testing.T) {
+	t.Helper()
+	if value := recover(); value != nil {
+		marker := "not implemented:225.001-T:" + strings.ReplaceAll(t.Name(), "/", "_")
+		if value != marker {
+			t.Fatalf("unexpected production panic: %v; want %s", value, marker)
+		}
+		t.Fatalf("production RED stub panic: %s", marker)
+	}
+}
+
+func TestEvaluateShipmentSequencing225(t *testing.T) {
+	cases := []struct {
+		name, status, fields, predecessor, provenance, token string
+	}{
+		{"genesis", "queued", "", "", "genesis", ""},
+		{"declared_root", "queued", "labels: [dag-root]\n", "", "declared_root", ""},
+		{"explicit", "queued", "dependencies: [8-S]\n", "shipped", "explicit", ""},
+		{"unsequenced", "queued", "", "shipped", "unsequenced", "UNSEQUENCED_SHIPMENT"},
+		{"missing_target", "", "", "", "unsequenced", "SHIPMENT_NOT_CLAIMABLE"},
+		{"malformed_target", "queued", "", "", "", "SHIPMENT_READINESS_UNAVAILABLE"},
+		{"unreadable_target", "queued", "", "", "", "SHIPMENT_READINESS_UNAVAILABLE"},
+		{"duplicate_target", "queued", "", "", "", "SHIPMENT_NOT_CLAIMABLE"},
+		{"abandoned_target", "abandoned", "", "", "genesis", "SHIPMENT_NOT_CLAIMABLE"},
+		{"shipped_target", "shipped", "", "", "genesis", "SHIPMENT_NOT_CLAIMABLE"},
+		{"active_target", "active", "", "", "genesis", "SHIPMENT_NOT_CLAIMABLE"},
+		{"blocked_target", "blocked", "", "", "genesis", "SHIPMENT_NOT_CLAIMABLE"},
+		{"wrong_type_target", "queued", "", "", "", "SHIPMENT_NOT_CLAIMABLE"},
+		{"archive_only_target", "shipped", "", "", "", "SHIPMENT_NOT_CLAIMABLE"},
+		{"queued_predecessor", "queued", "dependencies: [8-S]\n", "queued", "explicit", "PREDECESSOR_NOT_SHIPPED"},
+		{"missing_predecessor", "queued", "dependencies: [8-S]\n", "", "explicit", "PREDECESSOR_NOT_SHIPPED"},
+		{"duplicate_predecessor", "queued", "dependencies: [8-S]\n", "shipped", "explicit", "PREDECESSOR_NOT_SHIPPED"},
+		{"malformed_predecessor", "queued", "dependencies: [8-S]\n", "shipped", "explicit", "PREDECESSOR_NOT_SHIPPED"},
+		{"archived_shipped_predecessor", "queued", "dependencies: [8-S]\n", "archived", "explicit", ""},
+		{"archived_abandoned_predecessor", "queued", "dependencies: [8-S]\n", "abandoned", "explicit", "PREDECESSOR_NOT_SHIPPED"},
+		{"done_task_predecessor", "queued", "dependencies: [8.001-T]\n", "", "explicit", ""},
+		{"queued_task_predecessor", "queued", "dependencies: [8.001-T]\n", "", "explicit", "PREDECESSOR_NOT_SHIPPED"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := topology225Workspace(t)
+			if tc.status != "" {
+				kind, location := "shipment", "queue"
+				if tc.name == "wrong_type_target" {
+					kind = "task"
+				}
+				if tc.name == "archive_only_target" {
+					location = "archive"
+				}
+				topology225Write(t, ws, location, "9-S", "artifact_type: "+kind+"\nstatus: "+tc.status+"\n"+tc.fields)
+			}
+			switch tc.name {
+			case "malformed_target":
+				topology225Write(t, ws, "queue", "9-S", "status: [\n")
+			case "unreadable_target":
+				// A directory at the record path is portable, unlike permission-bit tests on Windows.
+				if err := os.Rename(filepath.Join(ws, ".backlogit", "queue", "9-S.md"), filepath.Join(ws, ".backlogit", "queue", "record.saved")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(filepath.Join(ws, ".backlogit", "queue", "9-S.md"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "duplicate_target":
+				topology225Write(t, ws, "archive", "9-S", "artifact_type: shipment\nstatus: shipped\n")
+			}
+			if tc.predecessor != "" {
+				location := "archive"
+				if tc.predecessor == "queued" {
+					location = "queue"
+				}
+				topology225Write(t, ws, location, "8-S", "artifact_type: shipment\nstatus: "+tc.predecessor+"\narchived_status: shipped\n")
+			}
+			switch tc.name {
+			case "duplicate_predecessor":
+				topology225Write(t, ws, "queue", "8-S", "artifact_type: shipment\nstatus: queued\n")
+			case "malformed_predecessor":
+				topology225Write(t, ws, "archive", "8-S", "status: [\n")
+			case "done_task_predecessor":
+				topology225Write(t, ws, "queue", "8.001-T", "artifact_type: task\nstatus: done\n")
+			case "queued_task_predecessor":
+				topology225Write(t, ws, "queue", "8.001-T", "artifact_type: task\nstatus: queued\n")
+			}
+			defer topology225Recover(t)
+			provenance, check := EvaluateShipmentSequencingAndReadiness(ws, "9-S", "pre_claim")
+			if tc.provenance != "" && provenance != tc.provenance {
+				t.Errorf("provenance = %q, want %q", provenance, tc.provenance)
+			}
+			wantStatus := "pass"
+			if tc.token != "" {
+				wantStatus = "blocked"
+			}
+			if check.Name != "shipment_readiness" || check.Status != wantStatus || check.Token != tc.token {
+				t.Fatalf("readiness = %+v; want %s/%s", check, wantStatus, tc.token)
+			}
+		})
+	}
+}
+
+func TestEvaluateActiveShipment225(t *testing.T) {
+	cases := []struct{ name, phase, target, other, status, token string }{
+		{"pre_claim_clean", "pre_claim", "queued", "", "pass", ""},
+		{"pre_claim_active", "pre_claim", "queued", "active", "blocked", "PRECLAIM_ACTIVE_SHIPMENT_PRESENT"},
+		{"post_claim_unobserved", "post_claim", "queued", "", "retry_required", "CLAIM_NOT_OBSERVED"},
+		{"post_claim_target_active", "post_claim", "active", "", "pass", ""},
+		{"lifecycle_target_active", "lifecycle", "active", "", "pass", ""},
+		{"post_claim_wrong_active", "post_claim", "queued", "active", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
+		{"lifecycle_wrong_active", "lifecycle", "queued", "active", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
+		{"post_claim_multiple", "post_claim", "active", "active", "blocked", "MULTIPLE_ACTIVE_SHIPMENTS"},
+		{"lifecycle_multiple", "lifecycle", "active", "active", "blocked", "MULTIPLE_ACTIVE_SHIPMENTS"},
+		{"lifecycle_zero_active", "lifecycle", "queued", "", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
+		{"ambient_zero", "ambient", "queued", "", "pass", ""},
+		{"ambient_wrong_active", "ambient", "queued", "active", "blocked", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"},
+		{"ambient_multiple", "ambient", "active", "active", "blocked", "MULTIPLE_ACTIVE_SHIPMENTS"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := topology225Workspace(t)
+			topology225Write(t, ws, "queue", "9-S", "artifact_type: shipment\nstatus: "+tc.target+"\n")
+			if tc.other != "" {
+				topology225Write(t, ws, "queue", "8-S", "artifact_type: shipment\nstatus: "+tc.other+"\n")
+			}
+			defer topology225Recover(t)
+			check := EvaluateActiveShipmentInvariant(ws, "9-S", tc.phase)
+			if check.Name != "active_shipment_invariant" || check.Status != tc.status || check.Token != tc.token {
+				t.Fatalf("active invariant = %+v; want %s/%s", check, tc.status, tc.token)
+			}
+		})
+	}
+}
+
+func TestEvaluateDetectBefore225(t *testing.T) {
+	for _, tc := range []struct{ name, location, status, kind, shipmentStatus, token string }{
+		{"clean", "queue", "queued", "task", "queued", ""},
+		{"active_task", "queue", "active", "task", "queued", "SHIPMENT_STATE_INCONSISTENT"},
+		{"done_task", "queue", "done", "task", "queued", "SHIPMENT_STATE_INCONSISTENT"},
+		{"archive_done", "archive", "done", "task", "queued", "SHIPMENT_STATE_INCONSISTENT"},
+		{"archive_completed", "archive", "archived", "task", "queued", "SHIPMENT_STATE_INCONSISTENT"},
+		{"active_feature_excluded", "queue", "active", "feature", "queued", ""},
+		{"claimed_shipment", "queue", "active", "task", "active", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := topology225Workspace(t)
+			id := "9.001-T"
+			if tc.kind == "feature" {
+				id = "9-F"
+			}
+			topology225Write(t, ws, "queue", "9-S", "artifact_type: shipment\nstatus: "+tc.shipmentStatus+"\ncustom_fields:\n  items: ["+id+"]\n")
+			topology225Write(t, ws, tc.location, id, "artifact_type: "+tc.kind+"\nstatus: "+tc.status+"\narchived_status: done\n")
+			defer topology225Recover(t)
+			check := EvaluateDetectBeforeConsistency(ws, "9-S", "pre_claim")
+			wantStatus := "pass"
+			if tc.token != "" {
+				wantStatus = "blocked"
+			}
+			if check.Name != "detect_before_consistency" || check.Status != wantStatus || check.Token != tc.token {
+				t.Fatalf("consistency = %+v; want %s/%s", check, wantStatus, tc.token)
+			}
+		})
+	}
+}
+
+func TestEvaluateWorktreeTopology225(t *testing.T) {
+	for _, name := range []string{"outside_git", "single", "command_failure", "empty", "malformed", "unmarked_spike", "valid_stage", "expired_stage", "wrong_owner", "implementation_mutation"} {
+		t.Run(name, func(t *testing.T) {
+			ws := topology225Workspace(t)
+			extra := filepath.Join(ws, "spike-extra")
+			if err := os.MkdirAll(filepath.Join(extra, ".gsd"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if name == "valid_stage" || name == "expired_stage" || name == "wrong_owner" || name == "implementation_mutation" {
+				owner, expires := "stage", time.Now().UTC().Add(time.Hour)
+				if name == "expired_stage" {
+					expires = time.Now().UTC().Add(-time.Hour)
+				}
+				if name == "wrong_owner" {
+					owner = "ship"
+				}
+				marker := "owner: " + owner + "\npurpose: spike\nexpires_at: " + expires.Format(time.RFC3339) + "\n"
+				if err := os.WriteFile(filepath.Join(extra, ".gsd", "stage-worktree-marker.yaml"), []byte(marker), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reader := func(string) (string, error) {
+				switch name {
+				case "command_failure":
+					return "", fmt.Errorf("git worktree list failed")
+				case "empty":
+					return "", nil
+				case "malformed":
+					return "not porcelain", nil
+				}
+				output := "worktree " + filepath.ToSlash(ws) + "\nHEAD " + strings.Repeat("a", 40) + "\nbranch refs/heads/feat/nine\n\n"
+				if name != "single" {
+					output += "worktree " + filepath.ToSlash(extra) + "\nHEAD " + strings.Repeat("a", 40) + "\nbranch refs/heads/spike/example\n\n"
+				}
+				return output, nil
+			}
+			statusReader := func(string) (string, error) {
+				if name == "implementation_mutation" {
+					return "?? internal/new.go\n", nil
+				}
+				return "", nil
+			}
+			defer topology225Recover(t)
+			if name == "outside_git" {
+				// Stop Git discovering the enclosing checkout when scratch lives inside it.
+				if err := os.WriteFile(filepath.Join(ws, ".git"), []byte("gitdir: missing-git-directory\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				check := EvaluateWorktreeTopology(ws)
+				if check.Name != "worktree_topology" || check.Status != "blocked" || check.Token != "WORKTREE_TOPOLOGY_UNAVAILABLE" {
+					t.Fatalf("non-repository worktree topology must fail closed: %+v", check)
+				}
+				return
+			}
+			check := evaluateWorktreeTopologyWithReaders(ws, reader, statusReader)
+			wantStatus, wantToken := "blocked", "WORKTREE_TOPOLOGY_BLOCKED"
+			switch name {
+			case "single", "valid_stage":
+				wantStatus, wantToken = "pass", ""
+			case "command_failure", "empty", "malformed":
+				wantToken = "WORKTREE_TOPOLOGY_UNAVAILABLE"
+			}
+			if check.Name != "worktree_topology" || check.Status != wantStatus || check.Token != wantToken {
+				t.Fatalf("worktree topology = %+v; want %s/%s", check, wantStatus, wantToken)
+			}
+		})
+	}
+}
+
 func TestGlobMatchAndSafeCommand(t *testing.T) {
 	if !GlobMatch("internal/gates/core.go", "internal/**/*.go") {
 		t.Fatal("expected GlobMatch to match internal/**/*.go")

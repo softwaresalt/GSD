@@ -16,6 +16,82 @@ import (
 	"github.com/softwaresalt/GSD/internal/version"
 )
 
+func recoverTopology225(t *testing.T) {
+	t.Helper()
+	if value := recover(); value != nil {
+		marker := "not implemented:225.001-T:" + strings.ReplaceAll(t.Name(), "/", "_")
+		if value != marker {
+			t.Fatalf("unexpected production panic: %v; want %s", value, marker)
+		}
+		t.Fatalf("production RED stub panic: %s", marker)
+	}
+}
+
+func TestGatePipelineTopology225Payload(t *testing.T) {
+	for _, provenance := range []string{"explicit", "declared_root", "genesis", "unsequenced", "ambient"} {
+		t.Run(provenance, func(t *testing.T) {
+			ws := topology225Fixture(t, "feat/nine", "")
+			phase, shipment := "pre_claim", "9-S"
+			switch provenance {
+			case "explicit":
+				holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: queued\ntitle: Nine\ndependencies: [8-S]\n---\n")
+				holdWriteFile(t, ws, ".backlogit/archive/8-S.md", "---\nid: 8-S\nartifact_type: shipment\nstatus: shipped\n---\n")
+			case "declared_root":
+				holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: queued\ntitle: Nine\nlabels: [dag-root]\n---\n")
+			case "unsequenced":
+				holdWriteFile(t, ws, ".backlogit/archive/8-S.md", "---\nid: 8-S\nartifact_type: shipment\nstatus: shipped\n---\n")
+			case "ambient":
+				phase, shipment = "ambient", ""
+			}
+			defer recoverTopology225(t)
+			// Exercise the new production assembly boundary before the public CLI contract.
+			pipelineTopologyShipmentChecks(ws, shipment, phase)
+			var out, errb bytes.Buffer
+			args := []string{"gate", "pipeline-topology", "--workspace", ws, "--phase", phase, "--json"}
+			if shipment != "" {
+				args = append(args, "--mode", "agent", "--shipment", shipment)
+			}
+			rc := Run(args, &out, &errb)
+			var payload map[string]any
+			if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+				t.Fatalf("JSON: %v; stderr: %s", err, errb.String())
+			}
+			wantCode := 0
+			if provenance == "unsequenced" {
+				wantCode = 1
+			}
+			if rc != wantCode {
+				t.Errorf("exit = %d, want %d", rc, wantCode)
+			}
+			value, exists := payload["predecessor_provenance"]
+			if !exists || (provenance == "ambient" && value != nil) || (provenance != "ambient" && value != provenance) {
+				t.Fatalf("predecessor_provenance = %v (present=%v), want %s", value, exists, provenance)
+			}
+			if phase == "pre_claim" {
+				var names []string
+				for _, raw := range payload["checks"].([]any) {
+					names = append(names, raw.(map[string]any)["name"].(string))
+				}
+				want := []string{"branch_ownership", "active_shipment_invariant", "detect_before_consistency", "shipment_readiness", "hold_eligibility", "backlog_state", "worktree_topology", "worktree_cleanliness"}
+				if len(names) != len(want) {
+					t.Fatalf("checks = %v, want exactly eight", names)
+				}
+				for _, name := range want {
+					count := 0
+					for _, got := range names {
+						if got == name {
+							count++
+						}
+					}
+					if count != 1 {
+						t.Errorf("check %s occurs %d times", name, count)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestProductionRegistryAllowlistMatchesMCPConfig(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", ".mcp.json"))
 	if err != nil {
@@ -466,7 +542,7 @@ const predecessorOpenClosure = "---\nshipment_id: \"8-S\"\nfeature_id: \"8-F\"\n
 
 func TestGatePipelineTopologyPreClaimBlocksOnPredecessorClosureIncomplete(t *testing.T) {
 	ws := topoFixture(t, "feat/nine", "")
-	holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nartifact_type: shipment\nid: 9-S\nstatus: active\ntitle: Nine\ndependencies:\n    - 8-S\n---\n")
+	holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nartifact_type: shipment\nid: 9-S\nstatus: queued\ntitle: Nine\ndependencies:\n    - 8-S\n---\n")
 	holdWriteFile(t, ws, ".backlogit/archive/8-S.md", "---\nartifact_type: shipment\nid: 8-S\nstatus: archived\narchived_status: shipped\ntitle: Eight\n---\n")
 	holdWriteFile(t, ws, ".backlogit/queue/230.001-T.md", "---\nartifact_type: task\nid: 230.001-T\nstatus: queued\ntitle: open condition\n---\n")
 	holdWriteFile(t, ws, "docs/closure/8-S-8-F-post-merge-closure.md", predecessorOpenClosure)
@@ -478,8 +554,10 @@ func TestGatePipelineTopologyPreClaimBlocksOnPredecessorClosureIncomplete(t *tes
 		t.Fatalf("successor of a predecessor with an open closure condition must be blocked at pre_claim: rc=%d %v", rc, p)
 	}
 	for _, phase := range []string{"post_claim", "lifecycle"} {
-		if p, rc := runTopo(t, ws, phase); rc != 0 || backlogStateCheck(p) != nil {
-			t.Errorf("%s must not evaluate predecessor closure: rc=%d %v", phase, rc, p)
+		p, rc := runTopo(t, ws, phase)
+		bc := backlogStateCheck(p)
+		if rc != 0 || bc == nil || bc["status"] != "pass" {
+			t.Errorf("%s must report a passing, non-evaluating backlog_state: rc=%d %v", phase, rc, p)
 		}
 	}
 
@@ -512,7 +590,7 @@ func TestGatePipelineTopologyPreClaimBlocksOnUnreadableShipmentRecord(t *testing
 
 func TestGatePipelineTopologyPreClaimBranchMalformedOutranksPredecessorClosure(t *testing.T) {
 	ws := topoFixture(t, "feat/nine", "")
-	holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nartifact_type: shipment\nid: 9-S\nstatus: active\ntitle: Nine\ncustom_fields:\n    implementation_branch: -evil\ndependencies:\n    - 8-S\n---\n")
+	holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nartifact_type: shipment\nid: 9-S\nstatus: queued\ntitle: Nine\ncustom_fields:\n    implementation_branch: -evil\ndependencies:\n    - 8-S\n---\n")
 	holdWriteFile(t, ws, ".backlogit/archive/8-S.md", "---\nartifact_type: shipment\nid: 8-S\nstatus: archived\narchived_status: shipped\ntitle: Eight\n---\n")
 	holdWriteFile(t, ws, "docs/closure/8-S-8-F-post-merge-closure.md", predecessorOpenClosure)
 	p, rc := runTopo(t, ws, "pre_claim")

@@ -771,6 +771,20 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func pipelineTopologyShipmentChecks(workspace, shipment, phase string) (any, []gates.TopologyCheck) {
+	var provenance any
+	readiness := gates.TopologyCheck{Name: "shipment_readiness", Status: "pass", Message: "no target shipment in ambient mode"}
+	if shipment != "" {
+		provenance, readiness = gates.EvaluateShipmentSequencingAndReadiness(workspace, shipment, phase)
+	}
+	return provenance, []gates.TopologyCheck{
+		gates.EvaluateActiveShipmentInvariant(workspace, shipment, phase),
+		gates.EvaluateDetectBeforeConsistency(workspace, shipment, phase),
+		readiness,
+		gates.EvaluateWorktreeTopology(workspace),
+	}
+}
+
 func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	if hasHelpFlag(args) {
 		write(stdout, GateUsage)
@@ -854,6 +868,11 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		}
 		phase = "ambient"
 	}
+	if (mode != "manual" && mode != "agent" && mode != "ci") ||
+		(phase != "ambient" && phase != "pre_claim" && phase != "post_claim" && phase != "lifecycle") {
+		writeln(stderr, "invalid pipeline-topology mode or phase")
+		return 2
+	}
 	if (mode == "agent" || phase == "pre_claim" || phase == "post_claim" || phase == "lifecycle") && shipment == "" {
 		writeln(stderr, "this mode/phase requires --shipment <id>")
 		return 2
@@ -871,13 +890,33 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	var worktreeCleanliness map[string]any
 	type blockingCheck struct{ name, token, message string }
 	var blocking []blockingCheck
+	brStatus := br.Status
+	if brStatus == "block" {
+		brStatus = "blocked"
+	}
+	checks = append(checks, map[string]any{"name": "branch_ownership", "status": brStatus, "token": br.Token, "message": br.Message})
 	if br.Status == "block" {
 		blocking = append(blocking, blockingCheck{"branch_ownership", br.Token, br.Message})
+	}
+	provenance, shipmentChecks := pipelineTopologyShipmentChecks(workspace, shipment, phase)
+	appendCheck := func(check gates.TopologyCheck) {
+		value := map[string]any{"name": check.Name, "status": check.Status, "message": check.Message, "details": check.Details}
+		if check.Token != "" {
+			value["token"] = check.Token
+		}
+		checks = append(checks, value)
+		if check.Status == "blocked" {
+			blocking = append(blocking, blockingCheck{check.Name, check.Token, check.Message})
+		}
+	}
+	claimNotObserved := shipmentChecks[0].Status == "retry_required" && shipmentChecks[0].Token == gates.TokenClaimNotObserved
+	for _, check := range shipmentChecks[:3] {
+		appendCheck(check)
 	}
 	// Holds are evaluated independently of the branch verdict: a forced branch
 	// block must never skip hold detection.
 	holdUnavailable := false
-	if phase == "pre_claim" {
+	if phase == "pre_claim" || phase == "post_claim" || phase == "lifecycle" {
 		holds, herr := gates.EvaluateWorkspaceHolds(workspace)
 		switch {
 		case herr != nil:
@@ -895,6 +934,10 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		if n := len(blocking); n > 0 && blocking[n-1].name == "hold_eligibility" {
 			checks = append(checks, map[string]any{"name": "hold_eligibility", "status": "blocked", "token": blocking[n-1].token, "message": blocking[n-1].message})
 		}
+	} else {
+		appendCheck(gates.TopologyCheck{Name: "hold_eligibility", Status: "pass", Message: "no claim or lifecycle hold scan in ambient mode"})
+	}
+	if phase == "pre_claim" {
 		// Predecessor closure completeness (220-F, P2/P5): a successor must not be claimed
 		// while a predecessor shipment's closure artifact is incomplete or one of its open
 		// closure conditions still has a non-terminal backlog task.
@@ -910,7 +953,10 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		default:
 			checks = append(checks, map[string]any{"name": "backlog_state", "status": "pass", "message": pmsg})
 		}
+	} else {
+		appendCheck(gates.TopologyCheck{Name: "backlog_state", Status: "pass", Message: "predecessor closure completeness applies before claim"})
 	}
+	appendCheck(shipmentChecks[3])
 	if phase == "pre_claim" || phase == "post_claim" || phase == "lifecycle" {
 		readers := &gates.FilesystemTopologyReaders{Workspace: workspace, BacklogPrefix: backlogPrefixOf(workspace), ShipmentID: shipment, OwnedPaths: ownedPaths, AllowOwnedPending: phase == "post_claim" || phase == "lifecycle"}
 		var captureErr error
@@ -983,19 +1029,23 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 			status, exitCode = "block", 1
 		}
 	}
+	if exitCode == 0 && claimNotObserved {
+		status, exitCode, message = "retry_required", 3, shipmentChecks[0].Message
+	}
 	payload := map[string]any{
-		"status":             status,
-		"exit_code":          exitCode,
-		"mode":               mode,
-		"phase":              phase,
-		"target_shipment_id": shipVal,
-		"forced":             force,
-		"message":            message,
-		"checks":             checks,
-		"telemetry_log":      nil,
-		"resolution_source":  br.ResolutionSource,
-		"selected_branch":    br.SelectedBranch,
-		"expected_branches":  br.ExpectedBranches,
+		"status":                 status,
+		"exit_code":              exitCode,
+		"mode":                   mode,
+		"phase":                  phase,
+		"target_shipment_id":     shipVal,
+		"forced":                 force,
+		"message":                message,
+		"checks":                 checks,
+		"telemetry_log":          nil,
+		"resolution_source":      br.ResolutionSource,
+		"selected_branch":        br.SelectedBranch,
+		"expected_branches":      br.ExpectedBranches,
+		"predecessor_provenance": provenance,
 	}
 	if forceAuditLog != nil {
 		payload["force_audit_log"] = forceAuditLog
@@ -1003,7 +1053,9 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	if worktreeCleanliness != nil {
 		payload["worktree_cleanliness"] = worktreeCleanliness
 	}
-	if primary.token != "" {
+	if status == "retry_required" {
+		payload["token"] = gates.TokenClaimNotObserved
+	} else if primary.token != "" {
 		payload["token"] = primary.token
 	} else if br.Token != "" {
 		payload["token"] = br.Token
