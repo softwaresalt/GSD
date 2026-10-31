@@ -298,14 +298,15 @@ it does not introduce a new checkpoint-schema field or a new runtime engine.
 
 **Applicability — engram-pack-conditioned, not a backlogit-only blocker**: this
 prune-on-restore step applies only when the `agent-engram` capability pack is
-installed/active in this workspace (there is a bound context substrate to prune). When
+installed/active in this workspace (there may be bound context state to prune). When
 `agent-engram` is NOT installed, prune-on-restore is a supported, non-degraded no-op:
 skip directly from restore to resume (restore → resume, no prune/gate step) — a
 backlogit-only installation is never forced to halt at pruning, because a package with
 no engram pack has no engram-bound state to summarize in the first place. This static
 configuration fact (`agent-engram` not installed) is distinct from the runtime-failure
-case in point 4 below (`agent-engram` IS installed but unreachable at the moment of
-restore), which fails closed to operator handoff.
+cases in point 4 below: startup degradation with no bound Engram state uses bounded
+checkpoint-only summarization; loss of previously bound state fails closed to operator
+handoff.
 
 1. **Bounded read-select-summarize on restore**: the owner sequence is
    restore → prune/gate → resume, never restore → resume → prune. After the operator
@@ -328,17 +329,22 @@ restore), which fails closed to operator handoff.
    restore-time application of the same context-efficiency discipline used elsewhere in the
    harness (session memory checkpoints, `compact-context`, P-020 compaction). It does not
    invent a separate pruning engine, schema, or storage surface.
-4. **Degraded fallback — `agent-engram` installed but unreachable at restore**: when the
-   `agent-engram` capability pack IS installed/active, and the bound engram substrate is
-   unreachable when attempting to read state for pruning, FAIL CLOSED to OPERATOR HANDOFF —
-   NO prune and NO resume. This is a single, unambiguous behavior: a bounded file-based prune
-   degradation is NOT used, because it was never proven safe and explicitly non-resuming.
-   Whenever a required, installed substrate (backlogit OR an installed `agent-engram`) is
-   unavailable, the crash-resumption protocol fails closed to operator handoff rather than
-   attempting a speculative degraded prune or a speculative resume. This mirrors the
-   Tool-Availability-Gate (P-012) and `ENGRAM_DEGRADED` fallback patterns used elsewhere in
-   the harness, and it is distinct from the supported backlogit-only no-prune path in the
-   Applicability note above, which is never a degraded or fail-closed condition.
+4. **Startup degradation versus loss of bound state at restore**: when `agent-engram` is
+   installed/active, distinguish the session-start readiness result (Step 0.1b / 0.1c):
+   * **Already `ENGRAM_DEGRADED`, no state bound in this session**: if the daemon failed
+     to reach Ready at startup or no Engram MCP tool surface was bound, log exactly
+     `ENGRAM_DEGRADED: skipping engram prune on restore; summarizing checkpoint state_dump only`.
+     After operator-confirmed restore, apply bounded read-select-summarize to the restored
+     checkpoint's `state_dump` only, preserving the active cursor, unresolved-checkpoint
+     pointer, and recorded gate verdicts, then proceed to resume. Do not attempt to prune
+     unavailable Engram state or replay the full action-observation history.
+   * **Previously `ENGRAM_OK: workspace bound`, now unreachable**: if Engram becomes
+     unreachable while reading/pruning previously bound state during restore, FAIL CLOSED
+     to OPERATOR HANDOFF — NO prune and NO resume. Do not reclassify this mid-session loss
+     as startup degradation or substitute speculative file-based pruning of bound state.
+   Backlogit unavailability always fails closed: without a readable, valid, explicitly
+   selected checkpoint there is no restore or resume. These cases preserve P-012 and are
+   distinct from the supported backlogit-only no-prune path when `agent-engram` is absent.
 5. **No unresolved placeholders**: any workspace-specific customization point in this section
    resolves fully at install time — installed output must never retain an unresolved template
    variable placeholder — and the protocol stays technology-agnostic (no provider or binary
