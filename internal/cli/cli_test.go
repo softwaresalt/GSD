@@ -470,6 +470,7 @@ func TestGatePipelineTopologyPreClaimBlocksOnPredecessorClosureIncomplete(t *tes
 	holdWriteFile(t, ws, ".backlogit/archive/8-S.md", "---\nartifact_type: shipment\nid: 8-S\nstatus: archived\narchived_status: shipped\ntitle: Eight\n---\n")
 	holdWriteFile(t, ws, ".backlogit/queue/230.001-T.md", "---\nartifact_type: task\nid: 230.001-T\nstatus: queued\ntitle: open condition\n---\n")
 	holdWriteFile(t, ws, "docs/closure/8-S-8-F-post-merge-closure.md", predecessorOpenClosure)
+	topoCommitAll(t, ws)
 
 	p, rc := runTopo(t, ws, "pre_claim")
 	bc := backlogStateCheck(p)

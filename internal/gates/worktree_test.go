@@ -408,3 +408,220 @@ func TestWorktreeCleanlinessStashMalformedOrSymlinkedQualifiesNothing(t *testing
 		})
 	}
 }
+
+// ---- Clean-Tree Contract (Part A / Part B) and stash narrowing (222.001-T) ----
+
+func wtReader(dir, shipment string, owned ...string) *FilesystemTopologyReaders {
+	return &FilesystemTopologyReaders{Workspace: dir, BacklogPrefix: ".backlogit/", ShipmentID: shipment, OwnedPaths: owned}
+}
+
+func TestWorktreePartAFilesAlwaysAllowed(t *testing.T) {
+	dir := wtRepo(t)
+	cfWrite(t, dir, ".gitignore", "bin/\n")
+	cfWrite(t, dir, ".backlogit/stash.jsonl", "{\"id\":\"A\",\"text\":\"x\"}\n")
+	cfCommit(t, dir)
+	cfWrite(t, dir, ".gitignore", "bin/\nobj/\n")
+	cfWrite(t, dir, ".gsd/config.yaml", "a: 3\n")
+	cfWrite(t, dir, ".backlogit/stash.jsonl", "{\"id\":\"B\",\"text\":\"y\"}\n")
+	c := wtCheck(dir)
+	if c.Status != "passed" || c.Token != TokenCarryForwardEligible {
+		t.Fatalf("Part A files must not block: %+v", c)
+	}
+}
+
+func TestWorktreePartASymlinkedGitignoreBlocks(t *testing.T) {
+	dir := wtRepo(t)
+	cfWrite(t, dir, ".gitignore", "bin/\n")
+	cfWrite(t, dir, "real-ignore", "bin/\n")
+	cfCommit(t, dir)
+	p := filepath.Join(dir, ".gitignore")
+	_ = os.Remove(p)
+	if err := os.Symlink(filepath.Join(dir, "real-ignore"), p); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	if c := wtCheck(dir); c.Token != TokenWorktreeDirty {
+		t.Fatalf("symlinked .gitignore must fail closed: %+v", c)
+	}
+}
+
+func TestWorktreeBaselineFileIsNeverDirt(t *testing.T) {
+	dir := wtRepo(t)
+	if _, err := CaptureWorktreeBaseline(dir, ".backlogit/"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(WorktreeBaselinePath))); err != nil {
+		t.Fatalf("baseline not persisted: %v", err)
+	}
+	if c := wtCheck(dir); c.Token != TokenWorktreeClean || c.Status != "passed" {
+		t.Fatalf("baseline file must be ignored runtime state even without a .gitignore rule: %+v", c)
+	}
+	if !IsIgnoredRuntimeStatePath(WorktreeBaselinePath) || !IsIgnoredRuntimeStatePath(".gsd/gates/x.json") || IsIgnoredRuntimeStatePath(".gsd/config.yaml") {
+		t.Fatal("IsIgnoredRuntimeStatePath classification wrong")
+	}
+}
+
+func wtForeignRepo(t *testing.T) string {
+	dir := wtRepo(t)
+	cfWrite(t, dir, "src/main.go", "package main // operator\n")
+	cfWrite(t, dir, "docs/op.md", "operator\n")
+	cfWrite(t, dir, ".gsd/config.yaml", "a: 9\n")
+	cfWrite(t, dir, ".backlogit/stash.jsonl", "{\"id\":\"A\",\"text\":\"x\"}\n")
+	return dir
+}
+
+func TestCaptureWorktreeBaselineOmitsPartAAndRoundTrips(t *testing.T) {
+	dir := wtForeignRepo(t)
+	b, err := CaptureWorktreeBaselineForShipment(dir, ".backlogit/", "229-S")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for k := range b.ForeignPaths {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if !reflect.DeepEqual(keys, []string{"docs/op.md", "src/main.go"}) {
+		t.Fatalf("foreign paths = %v", keys)
+	}
+	if e := b.ForeignPaths["src/main.go"]; e.WorktreeSHA256 == "" || e.IndexSHA256 == "" {
+		t.Fatalf("tracked foreign file needs both digests: %+v", e)
+	}
+	if b.SchemaVersion != WorktreeBaselineSchemaVersion || b.ShipmentID != "229-S" || b.HeadSHA == "" {
+		t.Fatalf("unexpected header: %+v", b)
+	}
+	loaded, err := LoadWorktreeBaseline(dir)
+	if err != nil || loaded == nil || !reflect.DeepEqual(loaded.ForeignPaths, b.ForeignPaths) {
+		t.Fatalf("round trip failed: %v %+v", err, loaded)
+	}
+	if none, err := LoadWorktreeBaseline(t.TempDir()); err != nil || none != nil {
+		t.Fatalf("absent baseline must be (nil, nil): %v %+v", err, none)
+	}
+}
+
+func TestClassifyWorktreeDeltas(t *testing.T) {
+	dir := wtForeignRepo(t)
+	b, err := CaptureWorktreeBaseline(dir, ".backlogit/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfWrite(t, dir, "src/new.go", "package main\n")
+	cl, err := ClassifyWorktreeDeltas(dir, ".backlogit/", &b, []string{"src/new.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(cl.Foreign)
+	if !reflect.DeepEqual(cl.Foreign, []string{"docs/op.md", "src/main.go"}) || !reflect.DeepEqual(cl.Owned, []string{"src/new.go"}) || len(cl.Overlap) != 0 {
+		t.Fatalf("unexpected classification: %+v", cl)
+	}
+	for _, a := range []string{".gsd/config.yaml", ".backlogit/stash.jsonl"} {
+		found := false
+		for _, p := range cl.Allowed {
+			found = found || p == a
+		}
+		if !found {
+			t.Fatalf("%s should be Allowed: %+v", a, cl)
+		}
+	}
+	cl, _ = ClassifyWorktreeDeltas(dir, ".backlogit/", &b, []string{"src/main.go"})
+	if !reflect.DeepEqual(cl.Overlap, []string{"src/main.go"}) {
+		t.Fatalf("owned+foreign must overlap: %+v", cl)
+	}
+	cfWrite(t, dir, "docs/op.md", "mutated by agent\n")
+	cl, _ = ClassifyWorktreeDeltas(dir, ".backlogit/", &b, nil)
+	if !reflect.DeepEqual(cl.Overlap, []string{"docs/op.md"}) {
+		t.Fatalf("mutated foreign digest must overlap: %+v", cl)
+	}
+}
+
+func TestWorktreeCleanlinessForeignExcludedAndOverlap(t *testing.T) {
+	dir := wtForeignRepo(t)
+	if _, err := CaptureWorktreeBaselineForShipment(dir, ".backlogit/", "229-S"); err != nil {
+		t.Fatal(err)
+	}
+	c := WorktreeCleanlinessCheck(dir, wtReader(dir, "229-S"))
+	if c.Status != "passed" {
+		t.Fatalf("disjoint foreign files must not block: %+v", c)
+	}
+	got := append([]string(nil), wtDetailStrings(t, c, "foreign_excluded_paths")...)
+	sort.Strings(got)
+	if !reflect.DeepEqual(got, []string{"docs/op.md", "src/main.go"}) {
+		t.Fatalf("foreign_excluded_paths = %v", got)
+	}
+	c = WorktreeCleanlinessCheck(dir, wtReader(dir, "229-S", "src/main.go"))
+	if c.Status != "blocked" || c.Token != TokenForeignFileOverlap {
+		t.Fatalf("overlap must fail closed: %+v", c)
+	}
+	cfWrite(t, dir, "src/other.go", "package main\n")
+	c = WorktreeCleanlinessCheck(dir, wtReader(dir, "229-S"))
+	if c.Token != TokenWorktreeDirty {
+		t.Fatalf("new non-baseline dirt must still block: %+v", c)
+	}
+}
+
+func TestWorktreeBaselineReaderDerivesShipmentOwnedPaths(t *testing.T) {
+	dir := wtRepo(t)
+	cfWrite(t, dir, ".backlogit/queue/229-S.md", "---\nid: 229-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 222.001-T\n---\nbody\n")
+	cfWrite(t, dir, ".backlogit/queue/222.001-T.md", "---\nid: 222.001-T\nartifact_type: task\n---\nx\n\n### File Budget\n- `src/main.go`\n- `internal/x.go`\n\n### Acceptance Criteria\n- `not/a/path.go`\n")
+	cfCommit(t, dir)
+	if _, err := CaptureWorktreeBaselineForShipment(dir, ".backlogit/", "229-S"); err != nil {
+		t.Fatal(err)
+	}
+	b, owned, err := wtReader(dir, "229-S", "extra.txt").WorktreeBaseline()
+	if err != nil || b == nil {
+		t.Fatalf("baseline: %v %v", b, err)
+	}
+	sort.Strings(owned)
+	if !reflect.DeepEqual(owned, []string{"extra.txt", "internal/x.go", "src/main.go"}) {
+		t.Fatalf("owned = %v", owned)
+	}
+	// A baseline captured for another shipment is not applied.
+	if b, _, err := wtReader(dir, "230-S").WorktreeBaseline(); err != nil || b != nil {
+		t.Fatalf("stale baseline must be ignored: %v %v", b, err)
+	}
+}
+
+func TestWorktreeCleanlinessMalformedBaselineFailsClosed(t *testing.T) {
+	dir := wtRepo(t)
+	cfWrite(t, dir, WorktreeBaselinePath, "{not json")
+	c := WorktreeCleanlinessCheck(dir, wtReader(dir, "229-S"))
+	if c.Status != "blocked" {
+		t.Fatalf("malformed baseline must fail closed: %+v", c)
+	}
+}
+
+func TestStashReferenceNarrowing(t *testing.T) {
+	dir := wtRepo(t)
+	text := "see docs/ok.md; \\\"docs/quoted.md\\\" and 'docs/sq.md' not docs/neg.md, never docs/never.md; docs/data.json docs/big.md"
+	cfWrite(t, dir, ".backlogit/stash.jsonl", `{"id":"A","text":"`+text+`"}`+"\n")
+	cfCommit(t, dir)
+	for _, f := range []string{"ok", "quoted", "sq", "neg", "never"} {
+		cfWrite(t, dir, "docs/"+f+".md", f+"\n")
+	}
+	cfWrite(t, dir, "docs/data.json", "{}\n")
+	cfWrite(t, dir, "docs/big.md", strings.Repeat("x", DefaultMaxCarryForwardDocBytes+1))
+	c := wtCheck(dir)
+	if got := wtDetailStrings(t, c, "stash_referenced_paths"); !reflect.DeepEqual(got, []string{"docs/ok.md"}) {
+		t.Fatalf("stash_referenced_paths = %v", got)
+	}
+	got := append([]string(nil), wtDetailStrings(t, c, "blocking_paths")...)
+	sort.Strings(got)
+	want := []string{"docs/big.md", "docs/data.json", "docs/neg.md", "docs/never.md", "docs/quoted.md", "docs/sq.md"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("blocking = %v, want %v", got, want)
+	}
+}
+
+func TestResolveDocsRoot(t *testing.T) {
+	dir := t.TempDir()
+	if got := ResolveDocsRoot(dir); got != "docs" {
+		t.Fatalf("default = %q", got)
+	}
+	cfWrite(t, dir, ".gsd/config.yaml", "docs:\n  root: documentation\n")
+	if got := ResolveDocsRoot(dir); got != "documentation" {
+		t.Fatalf("configured = %q", got)
+	}
+	cfWrite(t, dir, ".gsd/config.yaml", "docs:\n  root: ../escape\n")
+	if got := ResolveDocsRoot(dir); got != "docs" {
+		t.Fatalf("invalid must default: %q", got)
+	}
+}

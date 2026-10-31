@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	pathpkg "path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +27,9 @@ const (
 	carryForwardMaxEntries            = 32
 	carryForwardRoot                  = ".gsd/"
 	carryForwardGitTimeout            = 30 * time.Second
+
+	// DefaultMaxCarryForwardDocBytes caps the size of a stash-referenced companion document.
+	DefaultMaxCarryForwardDocBytes = 1 << 20
 )
 
 // CarryForwardConfig is the effective carry-forward set. Files are exact paths and Directories are
@@ -49,7 +55,7 @@ var carryForwardDenied = map[string]bool{
 // never widens it. Working-tree content is never read.
 func LoadCarryForwardConfig(workspace, backlogDirPrefix string) CarryForwardConfig {
 	cfg := CarryForwardConfig{
-		Files:       []string{CarryForwardConfigPath},
+		Files:       []string{CarryForwardConfigPath, ".gitignore", ".gsd/config.yaml"},
 		Directories: []string{normalizeDirPrefix(backlogDirPrefix)},
 		Source:      CarryForwardSourceBuiltinFallback,
 	}
@@ -69,6 +75,38 @@ func LoadCarryForwardConfig(workspace, backlogDirPrefix string) CarryForwardConf
 	cfg.Files = appendUnique(cfg.Files, files...)
 	cfg.Directories = appendUnique(cfg.Directories, dirs...)
 	return cfg
+}
+
+// ResolveDocsRoot returns docs.root from the working-copy .gsd/config.yaml when it is a clean
+// relative slash path, otherwise the default "docs".
+func ResolveDocsRoot(workspace string) string {
+	const def = "docs"
+	cfgPath := filepath.Join(workspace, ".gsd", "config.yaml")
+	if info, err := os.Lstat(cfgPath); err != nil || !info.Mode().IsRegular() || info.Size() > carryForwardMaxBlobBytes {
+		return def
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return def
+	}
+	var cfg struct {
+		Docs struct {
+			Root any `yaml:"root"`
+		} `yaml:"docs"`
+	}
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		return def
+	}
+	s, ok := cfg.Docs.Root.(string)
+	if !ok || s == "" || strings.ContainsAny(s, "\\\x00:") || pathpkg.Clean(s) != s || strings.HasPrefix(s, "/") {
+		return def
+	}
+	for _, comp := range strings.Split(s, "/") {
+		if comp == "" || comp == "." || comp == ".." || strings.EqualFold(comp, ".git") {
+			return def
+		}
+	}
+	return s
 }
 
 func normalizeDirPrefix(p string) string {

@@ -69,8 +69,8 @@ func assertBuiltinsOnly(t *testing.T, cfg CarryForwardConfig) {
 	if cfg.Warning == "" {
 		t.Error("expected a warning")
 	}
-	if !reflect.DeepEqual(cfg.Files, []string{CarryForwardConfigPath}) {
-		t.Errorf("files = %v, want built-in self path only", cfg.Files)
+	if !reflect.DeepEqual(cfg.Files, []string{CarryForwardConfigPath, ".gitignore", ".gsd/config.yaml"}) {
+		t.Errorf("files = %v, want built-in self path plus Part A files", cfg.Files)
 	}
 	if !reflect.DeepEqual(cfg.Directories, []string{".backlogit/"}) {
 		t.Errorf("directories = %v, want backlog prefix only", cfg.Directories)
@@ -83,7 +83,7 @@ func TestLoadCarryForwardConfigValid(t *testing.T) {
 	if cfg.Source != CarryForwardSourceHead || cfg.Warning != "" || cfg.HeadSHA != sha {
 		t.Fatalf("unexpected result: %+v", cfg)
 	}
-	if want := []string{CarryForwardConfigPath, ".gsd/config.yaml"}; !reflect.DeepEqual(cfg.Files, want) {
+	if want := []string{CarryForwardConfigPath, ".gitignore", ".gsd/config.yaml"}; !reflect.DeepEqual(cfg.Files, want) {
 		t.Errorf("files = %v, want %v", cfg.Files, want)
 	}
 	if want := []string{".backlogit/", ".gsd/notes/"}; !reflect.DeepEqual(cfg.Directories, want) {
@@ -94,7 +94,7 @@ func TestLoadCarryForwardConfigValid(t *testing.T) {
 func TestLoadCarryForwardConfigCRLFBlob(t *testing.T) {
 	dir, _ := cfRepoWithConfig(t, "schema_version: 1.0.0\r\nfiles:\r\n  - .gsd/config.yaml\r\n")
 	cfg := LoadCarryForwardConfig(dir, ".backlogit/")
-	if cfg.Source != CarryForwardSourceHead || !reflect.DeepEqual(cfg.Files, []string{CarryForwardConfigPath, ".gsd/config.yaml"}) {
+	if cfg.Source != CarryForwardSourceHead || !reflect.DeepEqual(cfg.Files, []string{CarryForwardConfigPath, ".gitignore", ".gsd/config.yaml"}) {
 		t.Fatalf("unexpected result: %+v", cfg)
 	}
 }
@@ -103,7 +103,7 @@ func TestLoadCarryForwardConfigIgnoresWorkingTreeContent(t *testing.T) {
 	dir, _ := cfRepoWithConfig(t, "schema_version: 1.0.0\nfiles:\n  - .gsd/config.yaml\n")
 	cfWrite(t, dir, CarryForwardConfigPath, "schema_version: 1.0.0\nfiles:\n  - .gsd/config.yaml\n  - .gsd/widened.yaml\n")
 	cfg := LoadCarryForwardConfig(dir, ".backlogit/")
-	if !reflect.DeepEqual(cfg.Files, []string{CarryForwardConfigPath, ".gsd/config.yaml"}) {
+	if !reflect.DeepEqual(cfg.Files, []string{CarryForwardConfigPath, ".gitignore", ".gsd/config.yaml"}) {
 		t.Fatalf("working-tree widening leaked into the effective set: %v", cfg.Files)
 	}
 }
@@ -113,7 +113,7 @@ func TestLoadCarryForwardConfigIgnoresStagedContent(t *testing.T) {
 	cfWrite(t, dir, CarryForwardConfigPath, "schema_version: 1.0.0\nfiles:\n  - .gsd/widened.yaml\n")
 	cfRunGit(t, dir, "", "add", CarryForwardConfigPath)
 	cfg := LoadCarryForwardConfig(dir, ".backlogit/")
-	if !reflect.DeepEqual(cfg.Files, []string{CarryForwardConfigPath, ".gsd/config.yaml"}) {
+	if !reflect.DeepEqual(cfg.Files, []string{CarryForwardConfigPath, ".gitignore", ".gsd/config.yaml"}) {
 		t.Fatalf("staged widening leaked into the effective set: %v", cfg.Files)
 	}
 }

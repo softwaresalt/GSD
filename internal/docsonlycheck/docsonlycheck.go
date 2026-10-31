@@ -1128,6 +1128,14 @@ func normalizeRecordMap(record map[string]any) map[string]any {
 	return out
 }
 
+// worktreeBaselinePath is the tool-managed Part B foreign-delta snapshot; it is never worktree dirt.
+const worktreeBaselinePath = ".gsd/worktree-baseline.json"
+
+// isPartAAllowedPath matches the Clean-Tree Contract Part A files that may be dirty at any time.
+func isPartAAllowedPath(rel, backlogRoot string) bool {
+	return rel == ".gitignore" || rel == ".gsd/config.yaml" || rel == backlogRoot+"/stash.jsonl"
+}
+
 // CompletionPhase judges the task delta against the recorded baseline.
 func CompletionPhase(repoRoot string, owned []string, docsRoot, backlogRoot string, baselineRecord map[string]any, taskID, featureID, shipmentID string, manifestIDs []string) CheckResult {
 	baselineRecord = normalizeRecordMap(baselineRecord)
@@ -1327,6 +1335,15 @@ func CompletionPhase(repoRoot string, owned []string, docsRoot, backlogRoot stri
 
 		for _, p := range delta {
 			lower := strings.ToLower(p)
+			if p == worktreeBaselinePath {
+				continue
+			}
+			if isPartAAllowedPath(p, backlogRoot) {
+				curEntry, inCur := snap.Entries[p]
+				if !linkInPath(repoRoot, p) && (!inCur || isRegularEntry(curEntry)) {
+					continue
+				}
+			}
 			if !strings.HasPrefix(lower, backlogLower+"/") {
 				if !ownedLower[lower] {
 					implViols = append(implViols, Violation{
