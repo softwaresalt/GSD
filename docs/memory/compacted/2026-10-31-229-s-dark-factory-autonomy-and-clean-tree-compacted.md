@@ -22,4 +22,4 @@ Sources (verbose originals moved by `compact-context`, none deleted):
 * Address review threads by GraphQL node id (`addPullRequestReviewThreadReply`); REST comment ids from a directive can 404.
 * `--exclude-from` precedence is last-match-wins, so list the highest-precedence ignore source last.
 * A feature in `queued` cannot move straight to `done`; step through `active`.
-* `.gsd/config.yaml` operator edits stay out of Ship commits (Part B foreign file).
+* `.gsd/config.yaml` operator edits stay out of Ship commits: it is a Part A always-allowed path excluded from Part B baseline capture (so `FOREIGN_FILE_OVERLAP` does not protect it); Ship preserves it by staging only named paths.
