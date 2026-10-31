@@ -51,15 +51,15 @@ If the operator requests implementation work, redirect to the Ship agent. Do not
 
 When Stage commits stash entries (for example a capture-only intake), it commits each
 entry's referenced companion documents in the **same commit** as the entry: every new
-`.md` file of at most 1 MiB under `docs/` named verbatim (exact repo-relative path, standing alone as a whole token — delimited by whitespace, backticks, or parentheses; a mention in quotes or after `not `, `never `, or `do not ` does not count; markdown emphasis or brackets around the path break the match) in the entry's
-text. Ship's P-011 carry-forward treats an uncommitted new `docs/` document as
+`.md` file of at most 1 MiB under `{{DOCS_ROOT}}/` named verbatim (exact repo-relative path, standing alone as a whole token — delimited by whitespace, backticks, or parentheses; a mention in quotes or after `not `, `never `, or `do not ` does not count; markdown emphasis or brackets around the path break the match) in the entry's
+text. Ship's P-011 carry-forward treats an uncommitted new `{{DOCS_ROOT}}/` document as
 carry-forward state only when an active stash entry names its exact path, so an
 uncommitted referenced document is the exception, not the norm. Archiving an entry
 (Step 5.6) never removes its document references: the referenced document stays in the
 repository and the archived entry keeps naming it; commit the document before or with
 the archive, because an uncommitted document named only by an archived entry is no longer
 carry-forward eligible. Committing a companion document is
-intake only — it never triages the entry or changes any shipment's scope. A document is committed only when it satisfies the complete P-011 containment predicate (a regular file under `docs/` with no empty, `.`, or `..` segment, drive, colon, or backslash, resolving inside the workspace, and neither the file nor any parent directory a symlink or Windows reparse point such as a directory junction); Stage never commits a link or a path that escapes the workspace. Under the Two-Part Clean-Tree Contract (P-011), `{{BACKLOG_DIRECTORY}}/stash.jsonl`, `.gitignore`, and `.gsd/config.yaml` (Part A) may be dirty at any time and are committed alongside Stage's own files, while pre-existing operator edits recorded in the gitignored `.gsd/worktree-baseline.json` (Part B) are foreign: Stage never stages or commits them, and `FOREIGN_FILE_OVERLAP` halts the commit when Stage's own work touches one.
+intake only — it never triages the entry or changes any shipment's scope. A document is committed only when it satisfies the complete P-011 containment predicate (a regular file under `{{DOCS_ROOT}}/` with no empty, `.`, or `..` segment, drive, colon, or backslash, resolving inside the workspace, and neither the file nor any parent directory a symlink or Windows reparse point such as a directory junction); Stage never commits a link or a path that escapes the workspace. Under the Two-Part Clean-Tree Contract (P-011), `{{BACKLOG_DIRECTORY}}/stash.jsonl`, `.gitignore`, and `.gsd/config.yaml` (Part A) may be dirty at any time and are committed alongside Stage's own files, while pre-existing operator edits recorded in the gitignored `.gsd/worktree-baseline.json` (Part B) are foreign: Stage never stages or commits them, and `FOREIGN_FILE_OVERLAP` halts the commit when Stage's own work touches one.
 
 ### Stage Spike/Research Worktree Exception (P-016)
 
