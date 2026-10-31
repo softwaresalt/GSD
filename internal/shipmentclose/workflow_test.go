@@ -92,6 +92,140 @@ func terminalJournalFixture(j *CloseJournal, exit int, outcome string) {
 	j.Outcome = outcome
 }
 
+func TestPollCascadeCloseReReadsJournalAndEvidenceAfterWrapperExitsMidPoll(t *testing.T) {
+	const prefix = "225.002-T"
+	cases := []struct {
+		name       string
+		source     string
+		verdict    string
+		childExit  int
+		timedOut   bool
+		wantExit   int
+		exitRecord bool
+	}{
+		{"journal_outcome", "journal_outcome", "pass", 0, false, ExitOK, false},
+		{"exit_record", "journal_outcome", "pass", 0, false, ExitOK, true},
+		{"evidence_record_pass", "evidence_record", "pass", 0, false, ExitOK, false},
+		{"evidence_record_postcondition_fail", "evidence_record", "fail", 0, false, ExitPostconditionFailed, false},
+		{"evidence_record_child_failure", "evidence_record", "fail", 3, false, ExitInvocationIndeterminate, false},
+		{"evidence_record_timeout", "evidence_record", "fail", 124, true, ExitInvocationIndeterminate, false},
+	}
+	markers := make(map[string]bool)
+	for _, tc := range cases {
+		marker := prefix + ":" + t.Name() + "/" + tc.name
+		if markers[marker] {
+			t.Fatalf("cross-test marker %q", marker)
+		}
+		markers[marker] = true
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			evPath := writeEvidenceFixture(t, tmp, "invoking", nil)
+			dir := writeJournalFixture(t, tmp, func(j *CloseJournal) {
+				j.State, j.WrapperPID, j.PhaseWritten = "running", 424242, "invoking"
+				j.Argv = append(j.Argv, t.Name())
+			})
+			oldProbe := pollIsProcessAliveFunc
+			t.Cleanup(func() { pollIsProcessAliveFunc = oldProbe })
+			probes := 0
+			pollIsProcessAliveFunc = func(pid int) bool {
+				probes++
+				if pid != 424242 || probes != 1 {
+					t.Fatalf("unexpected liveness probe pid=%d count=%d", pid, probes)
+				}
+				j, err := LoadJournal(dir)
+				if err != nil || j.State != "running" {
+					t.Fatalf("initial journal must still be running: %+v, %v", j, err)
+				}
+				if rec := loadEvidenceRecordMap(evPath); rec["phase"] != "invoking" {
+					t.Fatalf("initial evidence must still be invoking: %v", rec)
+				}
+				postClose := map[string]any{"postcondition_verdict": tc.verdict}
+				if tc.verdict == "fail" {
+					postClose["failures"] = []string{"recorded " + tc.name}
+				}
+				writeEvidenceFixture(t, tmp, "post_close", map[string]any{
+					"classifier_verdict": "CASCADE", "engine_verdict": "VERIFIED", "selected_close_path": "cascade",
+					"invocation": map[string]any{"exit_code": tc.childExit, "timed_out": tc.timedOut},
+					"post_close": postClose,
+				})
+				if tc.source == "journal_outcome" {
+					terminalJournalFixture(j, tc.wantExit, OutcomeCompleted)
+					j.PhaseWritten, j.ClassifierVerdict, j.EngineVerdict = "post_close", "CASCADE", "VERIFIED"
+					j.SelectedClosePath, j.PostconditionVerdict = "cascade", tc.verdict
+					if err := SaveJournal(dir, j); err != nil {
+						t.Fatal(err)
+					}
+					if tc.exitRecord {
+						if err := WriteExitRecord(dir, j.State, tc.wantExit, "post_close", nil); err != nil {
+							t.Fatal(err)
+						}
+						var exit ExitRecord
+						if err := readTrustedJSON(filepath.Join(dir, ExitFileName), &exit); err != nil || exit.ExitCode != ExitOK {
+							t.Fatalf("terminal exit record not persisted: %+v, %v", exit, err)
+						}
+					}
+				} else {
+					if err := os.WriteFile(filepath.Join(dir, "meta.json"), []byte(`{"state":`), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := LoadJournal(dir); err == nil {
+						t.Fatal("meta.json must be unreadable during the re-read")
+					}
+				}
+				return false
+			}
+			out := PollCascadeClose(tmp, "050-S", "050-F", 0)
+			if probes != 1 {
+				t.Fatalf("race was not exercised: probes=%d", probes)
+			}
+			if out.ExitCode != tc.wantExit || derefString(out.OutcomeSource) != tc.source ||
+				derefString(out.PostconditionVerdict) != tc.verdict ||
+				derefString(out.PhaseWritten) != "post_close" ||
+				derefString(out.ClassifierVerdict) != "CASCADE" ||
+				derefString(out.EngineVerdict) != "VERIFIED" ||
+				derefString(out.SelectedClosePath) != "cascade" ||
+				out.RecoveryAvailable == nil || *out.RecoveryAvailable ||
+				(tc.verdict == "fail" && !strings.Contains(strings.Join(out.Failures, "\n"), "recorded "+tc.name)) {
+				stubMarker := ""
+				for _, failure := range out.Failures {
+					if failure == marker {
+						stubMarker = failure
+					}
+				}
+				if stubMarker == "" {
+					t.Fatalf("wrong-reason RED: missing production sentinel %q; outcome=%+v", marker, out)
+				}
+				t.Fatalf("%s: want exit=%d source=%s verdict=%s recovery=false; got %+v", stubMarker, tc.wantExit, tc.source, tc.verdict, out)
+			}
+		})
+	}
+}
+
+func TestPollCascadeCloseGenuineDeadWrapperRemainsRecoverable(t *testing.T) {
+	tmp := t.TempDir()
+	writeEvidenceFixture(t, tmp, "invoking", nil)
+	writeJournalFixture(t, tmp, func(j *CloseJournal) {
+		j.State, j.WrapperPID, j.PhaseWritten = "running", 424242, "invoking"
+	})
+	oldProbe := pollIsProcessAliveFunc
+	t.Cleanup(func() { pollIsProcessAliveFunc = oldProbe })
+	probes := 0
+	pollIsProcessAliveFunc = func(pid int) bool {
+		probes++
+		if pid != 424242 {
+			t.Fatalf("unexpected wrapper pid %d", pid)
+		}
+		return false
+	}
+	out := PollCascadeClose(tmp, "050-S", "050-F", 0)
+	if probes != 1 || out.ExitCode != ExitLocked {
+		t.Fatalf("genuine dead wrapper must retain exit 7: probes=%d outcome=%+v", probes, out)
+	}
+	expectBool(t, "recovery_available", out.RecoveryAvailable, true)
+	expectField(t, "phase_written", out.PhaseWritten, "invoking")
+	expectField(t, "outcome_source", out.OutcomeSource, nil)
+}
+
 // --- anti-fabrication helpers and PollCascadeClose ---
 
 func TestLoadEvidenceRecordMap(t *testing.T) {

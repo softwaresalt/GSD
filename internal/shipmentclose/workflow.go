@@ -960,6 +960,8 @@ func closeExitFromEvidence(rec map[string]any, verdict string) (int, string) {
 	return ExitInvocationIndeterminate, OutcomeInvocationFailed
 }
 
+var pollIsProcessAliveFunc = IsProcessAlive
+
 // PollCascadeClose implements read-only polling of a supervised cascade-close run.
 func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds int) CascadeCloseOutcome {
 	if err := validateCascadeIdentifiers(shipmentID, featureID, "", false); err != nil {
@@ -969,6 +971,7 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 	evPath, _ := BuildEvidencePath(workspaceRoot, shipmentID, featureID)
 
 	deadline := time.Now().Add(time.Duration(waitSeconds) * time.Second)
+	wrapperExited := false
 	for {
 		j, err := LoadJournal(jDir)
 		if err != nil {
@@ -977,6 +980,14 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 			case "post_close":
 				verdict := postCloseVerdict(rec)
 				ec, _ := closeExitFromEvidence(rec, derefString(verdict))
+				postClose, _ := rec["post_close"].(map[string]any)
+				recordedFailures, _ := postClose["failures"].([]any)
+				var failures []string
+				for _, failure := range recordedFailures {
+					if message, ok := failure.(string); ok {
+						failures = append(failures, message)
+					}
+				}
 				return CascadeCloseOutcome{
 					ExitCode:             ec,
 					Message:              "derived from post_close evidence record",
@@ -989,6 +1000,7 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 					PostconditionVerdict: verdict,
 					OutcomeSource:        strPtr("evidence_record"),
 					RecoveryAvailable:    boolPtr(false),
+					Failures:             failures,
 				}
 			case "invoking":
 				lock, locked, _ := ObservePairLock(workspaceRoot, shipmentID, featureID)
@@ -1088,7 +1100,15 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 			}
 		}
 
-		wrapperAlive := IsProcessAlive(j.WrapperPID)
+		wrapperAlive := false
+		if !wrapperExited {
+			wrapperAlive = pollIsProcessAliveFunc(j.WrapperPID)
+			if !wrapperAlive {
+				// The wrapper may have finalized after the initial reads; reload once before offering recovery.
+				wrapperExited = true
+				continue
+			}
+		}
 		if wrapperAlive {
 			if time.Now().Before(deadline) {
 				time.Sleep(100 * time.Millisecond)
