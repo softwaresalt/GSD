@@ -412,3 +412,19 @@ func TestGatePipelineTopologyBaselineCaptureAndForeignOverlap(t *testing.T) {
 		t.Fatalf("a mutated foreign file must fail closed: rc=%d %v", rc, p)
 	}
 }
+
+func TestGatePipelineTopologyDeletedForeignFileFailsClosed(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "")
+	topoCommitAll(t, ws)
+	holdWriteFile(t, ws, "src/operator.go", "package src // operator\n")
+	if _, rc := runTopoArgs(t, ws, "pre_claim"); rc != 0 {
+		t.Fatalf("pre_claim must pass: rc=%d", rc)
+	}
+	if err := os.Remove(filepath.Join(ws, "src", "operator.go")); err != nil {
+		t.Fatal(err)
+	}
+	p, rc := runTopoArgs(t, ws, "lifecycle")
+	if rc != 1 || p["token"] != "FOREIGN_FILE_OVERLAP" {
+		t.Fatalf("a deleted foreign file must fail closed: rc=%d %v", rc, p)
+	}
+}

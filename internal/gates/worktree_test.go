@@ -533,6 +533,36 @@ func TestClassifyWorktreeDeltas(t *testing.T) {
 	}
 }
 
+func TestWorktreeCleanlinessForeignRestoredOrDeletedOverlaps(t *testing.T) {
+	dir := wtForeignRepo(t)
+	if _, err := CaptureWorktreeBaselineForShipment(dir, ".backlogit/", "229-S"); err != nil {
+		t.Fatal(err)
+	}
+	// Restore the tracked operator edit to HEAD: it leaves status but its digest changed.
+	cfWrite(t, dir, "src/main.go", "package main\n")
+	c := WorktreeCleanlinessCheck(dir, wtReader(dir, "229-S"))
+	if c.Token != TokenForeignFileOverlap {
+		t.Fatalf("restored tracked foreign file must overlap: %+v", c)
+	}
+
+	dir = wtForeignRepo(t)
+	b, err := CaptureWorktreeBaselineForShipment(dir, ".backlogit/", "229-S")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "docs", "op.md")); err != nil {
+		t.Fatal(err)
+	}
+	c = WorktreeCleanlinessCheck(dir, wtReader(dir, "229-S"))
+	if c.Token != TokenForeignFileOverlap {
+		t.Fatalf("deleted untracked foreign file must overlap: %+v", c)
+	}
+	got, _ := ClassifyWorktreeDeltas(dir, ".backlogit/", &b, nil)
+	if !reflect.DeepEqual(got.Overlap, []string{"docs/op.md"}) {
+		t.Fatalf("classification must report deleted foreign file: %+v", got)
+	}
+}
+
 func TestWorktreeCleanlinessForeignExcludedAndOverlap(t *testing.T) {
 	dir := wtForeignRepo(t)
 	if _, err := CaptureWorktreeBaselineForShipment(dir, ".backlogit/", "229-S"); err != nil {

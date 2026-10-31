@@ -509,6 +509,17 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 		}
 		carried = append(carried, e.Path)
 	}
+	// A baseline foreign path that left the status (restored or deleted) is still verified by digest.
+	if baseline != nil {
+		for _, p := range sortedForeignPaths(baseline) {
+			if _, inStatus := byPath[p]; inStatus || matchesCarryForward(p, prefixes, exactSet) {
+				continue
+			}
+			if ownedSet[p] || foreignDigestMutated(workspace, p, baseline.ForeignPaths[p]) {
+				overlap = append(overlap, p)
+			}
+		}
+	}
 
 	d := check.Details
 	d["carry_forward_paths"] = carried
@@ -827,7 +838,26 @@ func ClassifyWorktreeDeltas(workspace, backlogPrefix string, baseline *WorktreeB
 		}
 		cl.Owned = append(cl.Owned, p)
 	}
+	if baseline != nil {
+		for _, p := range sortedForeignPaths(baseline) {
+			if seen[p] || worktreeDeltaAllowed(p, backlogPrefix, prefixes, exact) {
+				continue
+			}
+			if ownedSet[p] || foreignDigestMutated(workspace, p, baseline.ForeignPaths[p]) {
+				cl.Overlap = append(cl.Overlap, p)
+			}
+		}
+	}
 	return cl, nil
+}
+
+func sortedForeignPaths(b *WorktreeBaseline) []string {
+	out := make([]string, 0, len(b.ForeignPaths))
+	for p := range b.ForeignPaths {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
 }
 
 var fileBudgetHeadingRe = regexp.MustCompile(`(?i)^#{1,6}\s*file budget\b`)
