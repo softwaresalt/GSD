@@ -82,7 +82,9 @@ func trackSupervisorProcess(cmd *exec.Cmd) {
 	go func() {
 		_ = cmd.Wait()
 		supervisorProcs.Lock()
-		delete(supervisorProcs.m, proc.Pid)
+		if supervisorProcs.m[proc.Pid] == proc {
+			delete(supervisorProcs.m, proc.Pid)
+		}
 		supervisorProcs.Unlock()
 	}()
 }

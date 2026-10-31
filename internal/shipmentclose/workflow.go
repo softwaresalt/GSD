@@ -488,13 +488,14 @@ func executeShipSubprocessDefault(argv []string, cwd string, timeout time.Durati
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return 124, stdout.String(), stderr.String(), true
-	}
 	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0 {
 		// The ship child succeeded but a descendant kept the pipes open past WaitDelay: the outcome is the child's.
+		// This is checked before the deadline: a child killed by the context never exits 0.
 		killSubprocessTree(cmd.Process.Pid)
 		return 0, stdout.String(), stderr.String(), false
+	}
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return 124, stdout.String(), stderr.String(), true
 	}
 	if err != nil {
 		var exitErr *exec.ExitError

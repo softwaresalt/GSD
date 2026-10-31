@@ -379,15 +379,25 @@ func (l *PairLock) Release() {
 		return
 	}
 	if l.RunID != "" {
-		raw, err := os.ReadFile(l.Path)
+		var raw []byte
+		gone := false
+		err := retryTransientFileOp(func() error {
+			var rerr error
+			raw, rerr = os.ReadFile(l.Path)
+			if os.IsNotExist(rerr) {
+				gone = true
+				return nil
+			}
+			return rerr
+		})
 		switch {
+		case err == nil && gone:
+			return // the lock file no longer exists
 		case err == nil:
 			var cur PairLock
 			if json.Unmarshal(raw, &cur) == nil && cur.RunID != "" && cur.RunID != l.RunID {
 				return
 			}
-		case os.IsNotExist(err):
-			return
 		default:
 			// Ownership cannot be verified, so the lock is left for the operator rather than removed blindly.
 			return
