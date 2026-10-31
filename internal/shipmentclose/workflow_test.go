@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -214,14 +215,23 @@ func TestPollCascadeCloseReReadsExitAndEvidenceWhenJournalStillRunning(t *testin
 		wantExit     int
 		wantSource   string
 		wantRecovery bool
+		// noExitCode writes an exit.json for this run with state complete but no exit_code field.
+		noExitCode bool
+		// foreignEvidence stamps the post_close evidence with another run's id.
+		foreignEvidence bool
+		// bundleSummary records the failure only as post_close.bundle.summary, as executeSupervisedClose does.
+		bundleSummary bool
 	}{
 		{name: "exit_record_only", exitCode: intPtr(ExitOK), wantExit: ExitOK, wantSource: "exit_record"},
 		{name: "exit_record_failure_code", exitCode: intPtr(ExitPostconditionFailed), wantExit: ExitPostconditionFailed, wantSource: "exit_record"},
 		{name: "post_close_evidence_pass", postClose: true, verdict: "pass", wantExit: ExitOK, wantSource: "evidence_record"},
 		{name: "post_close_evidence_postcondition_fail", postClose: true, verdict: "fail", wantExit: ExitPostconditionFailed, wantSource: "evidence_record"},
 		{name: "post_close_evidence_child_failure", postClose: true, verdict: "fail", childExit: 3, wantExit: ExitInvocationIndeterminate, wantSource: "evidence_record"},
+		{name: "post_close_evidence_bundle_summary", postClose: true, verdict: "fail", bundleSummary: true, wantExit: ExitPostconditionFailed, wantSource: "evidence_record"},
 		{name: "exit_record_wins_over_evidence", exitCode: intPtr(ExitOK), postClose: true, verdict: "pass", wantExit: ExitOK, wantSource: "exit_record"},
 		{name: "foreign_run_exit_record_ignored", exitCode: intPtr(ExitOK), foreignExit: true, wantExit: ExitLocked, wantRecovery: true},
+		{name: "exit_record_without_exit_code_ignored", noExitCode: true, wantExit: ExitLocked, wantRecovery: true},
+		{name: "foreign_run_post_close_evidence_ignored", postClose: true, verdict: "pass", foreignEvidence: true, wantExit: ExitLocked, wantRecovery: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -233,11 +243,17 @@ func TestPollCascadeCloseReReadsExitAndEvidenceWhenJournalStillRunning(t *testin
 			oldProbe := pollIsProcessAliveFunc
 			t.Cleanup(func() { pollIsProcessAliveFunc = oldProbe })
 			pollIsProcessAliveFunc = func(int) bool {
-				if tc.exitCode != nil {
-					j, err := LoadJournal(dir)
-					if err != nil || j.State != "running" {
-						t.Fatalf("journal must stay running: %+v, %v", j, err)
+				j, err := LoadJournal(dir)
+				if err != nil || j.State != "running" {
+					t.Fatalf("journal must stay running: %+v, %v", j, err)
+				}
+				if tc.noExitCode {
+					raw := `{"run_id":"` + j.RunID + `","state":"complete","phase_written":"invoking"}`
+					if err := os.WriteFile(filepath.Join(dir, ExitFileName), []byte(raw), 0o600); err != nil {
+						t.Fatal(err)
 					}
+				}
+				if tc.exitCode != nil {
 					if tc.foreignExit {
 						if err := writeExitRecordFor(dir, "other-run", "complete", *tc.exitCode, "post_close", nil); err != nil {
 							t.Fatal(err)
@@ -248,10 +264,17 @@ func TestPollCascadeCloseReReadsExitAndEvidenceWhenJournalStillRunning(t *testin
 				}
 				if tc.postClose {
 					postClose := map[string]any{"postcondition_verdict": tc.verdict}
-					if tc.verdict == "fail" {
+					if tc.verdict == "fail" && tc.bundleSummary {
+						postClose["bundle"] = map[string]any{"summary": "recorded " + tc.name}
+					} else if tc.verdict == "fail" {
 						postClose["failures"] = []string{"recorded " + tc.name}
 					}
+					runID := j.RunID
+					if tc.foreignEvidence {
+						runID = "other-run"
+					}
 					writeEvidenceFixture(t, tmp, "post_close", map[string]any{
+						"run_id":             runID,
 						"classifier_verdict": "CASCADE", "engine_verdict": "VERIFIED", "selected_close_path": "cascade",
 						"invocation": map[string]any{"exit_code": tc.childExit, "timed_out": false},
 						"post_close": postClose,
@@ -266,13 +289,33 @@ func TestPollCascadeCloseReReadsExitAndEvidenceWhenJournalStillRunning(t *testin
 			if tc.wantSource != "" && derefString(out.OutcomeSource) != tc.wantSource {
 				t.Fatalf("outcome source = %q, want %q", derefString(out.OutcomeSource), tc.wantSource)
 			}
-			if tc.postClose {
+			if tc.postClose && tc.wantExit != ExitLocked {
 				if derefString(out.PostconditionVerdict) != tc.verdict || derefString(out.PhaseWritten) != "post_close" && tc.wantSource == "evidence_record" {
 					t.Fatalf("post_close verdict/phase not preserved: %+v", out)
 				}
 				if tc.verdict == "fail" && !strings.Contains(strings.Join(out.Failures, "\n"), "recorded "+tc.name) {
 					t.Fatalf("recorded failures not preserved: %+v", out.Failures)
 				}
+			}
+		})
+	}
+}
+
+func TestPostCloseFailuresPrefersExplicitListThenBundleSummary(t *testing.T) {
+	cases := []struct {
+		name string
+		rec  map[string]any
+		want []string
+	}{
+		{"explicit list", map[string]any{"post_close": map[string]any{"postcondition_verdict": "fail", "failures": []any{"a", "b"}, "bundle": map[string]any{"summary": "s"}}}, []string{"a", "b"}},
+		{"bundle summary on failure", map[string]any{"post_close": map[string]any{"postcondition_verdict": "fail", "bundle": map[string]any{"summary": "postcondition failed"}}}, []string{"postcondition failed"}},
+		{"passing run records none", map[string]any{"post_close": map[string]any{"postcondition_verdict": "pass", "bundle": map[string]any{"summary": "ok"}}}, nil},
+		{"no post_close", map[string]any{}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := postCloseFailures(tc.rec); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("postCloseFailures = %v, want %v", got, tc.want)
 			}
 		})
 	}

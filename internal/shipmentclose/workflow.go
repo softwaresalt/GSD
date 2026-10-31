@@ -962,15 +962,50 @@ func closeExitFromEvidence(rec map[string]any, verdict string) (int, string) {
 
 var pollIsProcessAliveFunc = IsProcessAlive
 
+// postCloseFailures returns the failure diagnostics recorded in a post_close evidence record: an explicit
+// post_close.failures list when present, otherwise the cascade evidence bundle summary that executeSupervisedClose
+// writes for a failed run (a passing run records none).
+func postCloseFailures(rec map[string]any) []string {
+	postClose, _ := rec["post_close"].(map[string]any)
+	var failures []string
+	recorded, _ := postClose["failures"].([]any)
+	for _, failure := range recorded {
+		if message, ok := failure.(string); ok {
+			failures = append(failures, message)
+		}
+	}
+	if len(failures) > 0 {
+		return failures
+	}
+	if verdict, _ := postClose["postcondition_verdict"].(string); verdict == "pass" {
+		return nil
+	}
+	if bundle, _ := postClose["bundle"].(map[string]any); bundle != nil {
+		if summary, _ := bundle["summary"].(string); strings.TrimSpace(summary) != "" {
+			return []string{summary}
+		}
+	}
+	return nil
+}
+
 // pollTerminalFromWrapperRecords derives a terminal outcome for a run whose journal still reads running after the
 // wrapper exited, from the wrapper's own terminal records: exit.json (matching the journal's run, terminal state)
 // first, then a post_close evidence record. It never guesses: absent, torn, foreign-run, or non-terminal records
 // report ok=false so the caller falls through to the exit 7 recovery offer.
 func pollTerminalFromWrapperRecords(jDir, evPath string, j *CloseJournal, rec map[string]any, phaseWritten, classifier, engine, selected *string) (CascadeCloseOutcome, bool) {
 	var exit ExitRecord
+	var exitRaw map[string]any
 	exitErr := readTrustedJSON(filepath.Join(jDir, ExitFileName), &exit)
-	haveExit := exitErr == nil && exit.RunID != "" && exit.RunID == j.RunID && TerminalJournalStates[exit.State]
-	havePostClose := rec["phase"] == "post_close"
+	if exitErr == nil {
+		exitErr = readTrustedJSON(filepath.Join(jDir, ExitFileName), &exitRaw)
+	}
+	// A terminal exit record must carry an explicit integer exit_code: an omitted or null value would decode to 0
+	// and fabricate success.
+	recordedCode, codeIsNumber := exitRaw["exit_code"].(float64)
+	codeExplicit := codeIsNumber && recordedCode == float64(int(recordedCode))
+	haveExit := exitErr == nil && codeExplicit && exit.RunID != "" && exit.RunID == j.RunID && TerminalJournalStates[exit.State]
+	// A post_close evidence record from another run (a superseded or stale record) is never this run's result.
+	havePostClose := rec["phase"] == "post_close" && rec["run_id"] == j.RunID
 	if !haveExit && !havePostClose {
 		return CascadeCloseOutcome{}, false
 	}
@@ -978,13 +1013,7 @@ func pollTerminalFromWrapperRecords(jDir, evPath string, j *CloseJournal, rec ma
 	var failures []string
 	if havePostClose {
 		verdict = postCloseVerdict(rec)
-		postClose, _ := rec["post_close"].(map[string]any)
-		recorded, _ := postClose["failures"].([]any)
-		for _, failure := range recorded {
-			if message, ok := failure.(string); ok {
-				failures = append(failures, message)
-			}
-		}
+		failures = postCloseFailures(rec)
 	}
 	out := CascadeCloseOutcome{
 		EvidencePath:         strPtr(evPath),
@@ -1044,14 +1073,7 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 			case "post_close":
 				verdict := postCloseVerdict(rec)
 				ec, _ := closeExitFromEvidence(rec, derefString(verdict))
-				postClose, _ := rec["post_close"].(map[string]any)
-				recordedFailures, _ := postClose["failures"].([]any)
-				var failures []string
-				for _, failure := range recordedFailures {
-					if message, ok := failure.(string); ok {
-						failures = append(failures, message)
-					}
-				}
+				failures := postCloseFailures(rec)
 				return CascadeCloseOutcome{
 					ExitCode:             ec,
 					Message:              "derived from post_close evidence record",
