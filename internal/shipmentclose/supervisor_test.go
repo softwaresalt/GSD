@@ -621,7 +621,16 @@ func TestAttachPairLockFailsClosed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return func() { time.Sleep(40 * time.Millisecond); _ = os.Remove(lock.Path) }
+			return func() {
+				time.Sleep(40 * time.Millisecond)
+				// On Windows the remove fails while AttachPairLock briefly holds the file open reading it, so retry
+				// until the lock is really gone; a silently ignored failure leaves the barrier to time out instead.
+				for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+					if err := os.Remove(lock.Path); err == nil || errors.Is(err, os.ErrNotExist) {
+						return
+					}
+				}
+			}
 		}, ErrLockHandoffLockLost, 400 * time.Millisecond, 0},
 	}
 	for _, c := range cases {
