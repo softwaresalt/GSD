@@ -1193,6 +1193,25 @@ func baselineIgnoreRules(repoRoot string) ([]byte, error) {
 	return []byte(rules.String()), nil
 }
 
+// baselineExcludeArgs returns the --exclude-from arguments for the baseline-side
+// ignore scan in Git precedence order (lowest first): core.excludesFile, then
+// .git/info/exclude, then the baseline .gitignore rules file, so that the
+// highest-precedence .gitignore rules are applied last and win.
+func baselineExcludeArgs(repoRoot, gitDir, baseFile string) []string {
+	var args []string
+	if raw, cfgErr := runGit(repoRoot, "config", "--type=path", "--get", "core.excludesFile"); cfgErr == nil {
+		if global := strings.TrimSpace(string(raw)); global != "" {
+			if _, statErr := os.Stat(global); statErr == nil {
+				args = append(args, "--exclude-from="+global)
+			}
+		}
+	}
+	if _, statErr := os.Stat(filepath.Join(gitDir, "info", "exclude")); statErr == nil {
+		args = append(args, "--exclude-from="+filepath.Join(gitDir, "info", "exclude"))
+	}
+	return append(args, "--exclude-from="+baseFile)
+}
+
 // newlyIgnoredPaths lists untracked files ignored by the current rules but not
 // by the ignore rules at HEAD (all tracked .gitignore files, info/exclude and global excludes).
 func newlyIgnoredPaths(repoRoot string) ([]string, error) {
@@ -1234,17 +1253,10 @@ func newlyIgnoredPaths(repoRoot string) ([]string, error) {
 		return nil, err
 	}
 	defer os.Remove(baseFile)
-	args := []string{"--exclude-from=" + baseFile}
-	if _, statErr := os.Stat(filepath.Join(gitDir, "info", "exclude")); statErr == nil {
-		args = append(args, "--exclude-from="+filepath.Join(gitDir, "info", "exclude"))
-	}
-	if raw, cfgErr := runGit(repoRoot, "config", "--type=path", "--get", "core.excludesFile"); cfgErr == nil {
-		if global := strings.TrimSpace(string(raw)); global != "" {
-			if _, statErr := os.Stat(global); statErr == nil {
-				args = append(args, "--exclude-from="+global)
-			}
-		}
-	}
+	// Git precedence, lowest to highest: core.excludesFile, .git/info/exclude,
+	// then .gitignore. With --exclude-from the last matching pattern wins, so the
+	// highest-precedence source (the HEAD .gitignore rules) is appended last.
+	args := baselineExcludeArgs(repoRoot, gitDir, baseFile)
 	before, err := listIgnored(args...)
 	if err != nil {
 		return nil, err

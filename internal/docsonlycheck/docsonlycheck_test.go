@@ -194,6 +194,49 @@ func TestCompletionPhaseIgnoresUnchangedNestedAndGlobalExclusions(t *testing.T) 
 	}
 }
 
+func TestNewlyIgnoredPathsHonorsGitIgnoreSourcePrecedence(t *testing.T) {
+	tmp := t.TempDir()
+	runCmd := func(args ...string) {
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir = tmp
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v failed: %v (%s)", args, err, string(out))
+		}
+	}
+	write := func(rel, body string) {
+		full := filepath.Join(tmp, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// core.excludesFile re-includes keep.dat, but the committed .gitignore
+	// (higher precedence) ignores *.dat, so keep.dat is ignored both at HEAD
+	// and now. The baseline-side scan must apply .gitignore last so it wins,
+	// otherwise keep.dat is falsely reported as newly ignored.
+	globalExcludes := filepath.Join(t.TempDir(), "global-ignore")
+	if err := os.WriteFile(globalExcludes, []byte("!keep.dat\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd("git", "init")
+	runCmd("git", "config", "user.email", "test@example.com")
+	runCmd("git", "config", "user.name", "Test")
+	runCmd("git", "config", "core.excludesFile", globalExcludes)
+	write(".gitignore", "*.dat\n")
+	write("docs/guide.md", "# Guide\n")
+	runCmd("git", "add", ".")
+	runCmd("git", "commit", "-m", "initial")
+	write("keep.dat", "x\n")
+
+	hidden, err := newlyIgnoredPaths(tmp)
+	if err != nil {
+		t.Fatalf("newlyIgnoredPaths failed: %v", err)
+	}
+	if len(hidden) != 0 {
+		t.Fatalf("expected no newly ignored paths when .gitignore already ignored them at HEAD, got %v", hidden)
+	}
+}
+
 func TestCompletionPhaseAllowsDeletedPartAFiles(t *testing.T) {
 	tmp := t.TempDir()
 	runCmd := func(args ...string) {
