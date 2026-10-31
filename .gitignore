@@ -75,3 +75,6 @@ internal/__pycache__/*.pyc
 # The .env.local template ships as a tracked harness artifact (it is rendered
 # into a gitignored .env.local at install time, so the output stays ignored).
 !templates/scripts/.env.local.tmpl
+
+# Part B clean-tree foreign-delta baseline (tool-managed runtime state)
+.gsd/worktree-baseline.json

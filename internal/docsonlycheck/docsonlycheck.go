@@ -955,6 +955,14 @@ func isRegularEntry(entry Entry) bool {
 	return entry.Index == nil || isRegularIndexMode(*entry.Index)
 }
 
+// isPartAEntryRegular is isRegularEntry that also accepts an absent layer, so a deleted Part A file passes.
+func isPartAEntryRegular(entry Entry) bool {
+	if entry.Worktree != nil && !isRegularIndexMode(*entry.Worktree) {
+		return false
+	}
+	return entry.Index == nil || isRegularIndexMode(*entry.Index)
+}
+
 func stashAppendProblem(root, rel string, byPath map[string]map[string]any) string {
 	refusal := "stash.jsonl changed other than by appending well-formed deferred-scope-expansion entries"
 	if _, dirtyAtBase := byPath[rel]; dirtyAtBase {
@@ -1128,6 +1136,148 @@ func normalizeRecordMap(record map[string]any) map[string]any {
 	return out
 }
 
+// worktreeBaselinePath is the tool-managed Part B foreign-delta snapshot; it is never worktree dirt.
+const worktreeBaselinePath = ".gsd/worktree-baseline.json"
+
+// isPartAAllowedPath matches the Clean-Tree Contract Part A files that may be dirty at any time.
+func containsString(items []string, want string) bool {
+	for _, it := range items {
+		if it == want {
+			return true
+		}
+	}
+	return false
+}
+
+// baselineIgnoreRules builds root-relative exclude rules from every .gitignore
+// tracked at HEAD, rewriting nested files' patterns under their directory.
+func baselineIgnoreRules(repoRoot string) ([]byte, error) {
+	raw, err := runGit(repoRoot, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+	if err != nil {
+		return nil, nil
+	}
+	text, err := decodeUTF8(raw)
+	if err != nil {
+		return nil, err
+	}
+	var rules strings.Builder
+	for _, p := range strings.Split(text, "\x00") {
+		if p != ".gitignore" && !strings.HasSuffix(p, "/.gitignore") {
+			continue
+		}
+		content, err := runGit(repoRoot, "show", "HEAD:"+p)
+		if err != nil {
+			continue
+		}
+		dir := strings.TrimSuffix(strings.TrimSuffix(p, ".gitignore"), "/")
+		for _, line := range strings.Split(string(content), "\n") {
+			line = strings.TrimRight(line, "\r")
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if dir == "" {
+				rules.WriteString(line + "\n")
+				continue
+			}
+			neg := ""
+			if strings.HasPrefix(line, "!") {
+				neg, line = "!", line[1:]
+			}
+			if strings.Contains(strings.TrimSuffix(line, "/"), "/") {
+				rules.WriteString(neg + dir + "/" + strings.TrimPrefix(line, "/") + "\n")
+			} else {
+				rules.WriteString(neg + dir + "/**/" + line + "\n")
+			}
+		}
+	}
+	return []byte(rules.String()), nil
+}
+
+// baselineExcludeArgs returns the --exclude-from arguments for the baseline-side
+// ignore scan in Git precedence order (lowest first): core.excludesFile, then
+// .git/info/exclude, then the baseline .gitignore rules file, so that the
+// highest-precedence .gitignore rules are applied last and win.
+func baselineExcludeArgs(repoRoot, gitDir, baseFile string) []string {
+	var args []string
+	if raw, cfgErr := runGit(repoRoot, "config", "--type=path", "--get", "core.excludesFile"); cfgErr == nil {
+		if global := strings.TrimSpace(string(raw)); global != "" {
+			if _, statErr := os.Stat(global); statErr == nil {
+				args = append(args, "--exclude-from="+global)
+			}
+		}
+	}
+	if _, statErr := os.Stat(filepath.Join(gitDir, "info", "exclude")); statErr == nil {
+		args = append(args, "--exclude-from="+filepath.Join(gitDir, "info", "exclude"))
+	}
+	return append(args, "--exclude-from="+baseFile)
+}
+
+// newlyIgnoredPaths lists untracked files ignored by the current rules but not
+// by the ignore rules at HEAD (all tracked .gitignore files, info/exclude and global excludes).
+func newlyIgnoredPaths(repoRoot string) ([]string, error) {
+	listIgnored := func(args ...string) ([]string, error) {
+		raw, err := runGit(repoRoot, append([]string{"ls-files", "--others", "--ignored", "-z"}, args...)...)
+		if err != nil {
+			return nil, err
+		}
+		text, err := decodeUTF8(raw)
+		if err != nil {
+			return nil, err
+		}
+		var out []string
+		for _, p := range strings.Split(text, "\x00") {
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+		return out, nil
+	}
+	now, err := listIgnored("--exclude-standard")
+	if err != nil {
+		return nil, err
+	}
+	if len(now) == 0 {
+		return nil, nil
+	}
+	gitDirRaw, err := runGit(repoRoot, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return nil, err
+	}
+	gitDir := strings.TrimSpace(string(gitDirRaw))
+	baseFile := filepath.Join(gitDir, "gsd-baseline-ignore.tmp")
+	baseRules, err := baselineIgnoreRules(repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(baseFile, baseRules, 0o644); err != nil {
+		return nil, err
+	}
+	defer os.Remove(baseFile)
+	// Git precedence, lowest to highest: core.excludesFile, .git/info/exclude,
+	// then .gitignore. With --exclude-from the last matching pattern wins, so the
+	// highest-precedence source (the HEAD .gitignore rules) is appended last.
+	args := baselineExcludeArgs(repoRoot, gitDir, baseFile)
+	before, err := listIgnored(args...)
+	if err != nil {
+		return nil, err
+	}
+	was := make(map[string]bool, len(before))
+	for _, p := range before {
+		was[p] = true
+	}
+	var hidden []string
+	for _, p := range now {
+		if !was[p] {
+			hidden = append(hidden, p)
+		}
+	}
+	return hidden, nil
+}
+
+func isPartAAllowedPath(rel, backlogRoot string) bool {
+	return rel == ".gitignore" || rel == ".gsd/config.yaml" || rel == backlogRoot+"/stash.jsonl"
+}
+
 // CompletionPhase judges the task delta against the recorded baseline.
 func CompletionPhase(repoRoot string, owned []string, docsRoot, backlogRoot string, baselineRecord map[string]any, taskID, featureID, shipmentID string, manifestIDs []string) CheckResult {
 	baselineRecord = normalizeRecordMap(baselineRecord)
@@ -1268,6 +1418,21 @@ func CompletionPhase(repoRoot string, owned []string, docsRoot, backlogRoot stri
 		}
 		sort.Strings(delta)
 
+		// A changed .gitignore can hide new files from discovery, so files that
+		// became ignored since HEAD are folded into the delta.
+		if containsString(delta, ".gitignore") {
+			hidden, err := newlyIgnoredPaths(repoRoot)
+			if err != nil {
+				return err
+			}
+			for _, p := range hidden {
+				if p != worktreeBaselinePath && !containsString(delta, p) {
+					delta = append(delta, p)
+				}
+			}
+			sort.Strings(delta)
+		}
+
 		for _, p := range delta {
 			if curEntry, ok := snap.Entries[p]; ok && unfingerprintable(curEntry) {
 				implViols = append(implViols, Violation{
@@ -1327,6 +1492,15 @@ func CompletionPhase(repoRoot string, owned []string, docsRoot, backlogRoot stri
 
 		for _, p := range delta {
 			lower := strings.ToLower(p)
+			if p == worktreeBaselinePath {
+				continue
+			}
+			if isPartAAllowedPath(p, backlogRoot) {
+				curEntry, inCur := snap.Entries[p]
+				if !linkInPath(repoRoot, p) && (!inCur || isPartAEntryRegular(curEntry)) {
+					continue
+				}
+			}
 			if !strings.HasPrefix(lower, backlogLower+"/") {
 				if !ownedLower[lower] {
 					implViols = append(implViols, Violation{

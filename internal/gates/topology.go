@@ -1070,6 +1070,7 @@ func shipmentDependencyIDs(fm map[string]any) []string {
 
 var terminalBacklogStatuses = map[string]bool{
 	"done": true, "shipped": true, "completed": true, "harvested": true, "archived": true,
+	"cancelled": true, "abandoned": true, "closed": true, "accepted": true, "rejected": true,
 }
 
 // safeBacklogIDRe is the conservative grammar of a backlog item id used to build

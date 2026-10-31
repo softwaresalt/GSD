@@ -470,6 +470,7 @@ func TestGatePipelineTopologyPreClaimBlocksOnPredecessorClosureIncomplete(t *tes
 	holdWriteFile(t, ws, ".backlogit/archive/8-S.md", "---\nartifact_type: shipment\nid: 8-S\nstatus: archived\narchived_status: shipped\ntitle: Eight\n---\n")
 	holdWriteFile(t, ws, ".backlogit/queue/230.001-T.md", "---\nartifact_type: task\nid: 230.001-T\nstatus: queued\ntitle: open condition\n---\n")
 	holdWriteFile(t, ws, "docs/closure/8-S-8-F-post-merge-closure.md", predecessorOpenClosure)
+	topoCommitAll(t, ws)
 
 	p, rc := runTopo(t, ws, "pre_claim")
 	bc := backlogStateCheck(p)
@@ -496,6 +497,31 @@ func TestGatePipelineTopologyPreClaimBlocksOnPredecessorClosureIncomplete(t *tes
 	p, rc = runTopo(t, ws, "pre_claim")
 	if bc := backlogStateCheck(p); rc != 0 || p["status"] != "pass" || bc == nil || bc["status"] != "pass" {
 		t.Fatalf("complete predecessor closure must pass pre_claim: rc=%d %v", rc, p)
+	}
+}
+
+func TestGatePipelineTopologyPreClaimBlocksOnUnreadableShipmentRecord(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "")
+	holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nid: [unterminated\n---\n")
+	p, rc := runTopo(t, ws, "pre_claim")
+	bc := backlogStateCheck(p)
+	if rc != 1 || bc == nil || bc["status"] != "blocked" || bc["token"] != "PREDECESSOR_CLOSURE_INCOMPLETE" || !strings.Contains(bc["message"].(string), "could not be evaluated") {
+		t.Fatalf("an unreadable shipment record must fail closed at pre_claim: rc=%d %v", rc, p)
+	}
+}
+
+func TestGatePipelineTopologyPreClaimBranchMalformedOutranksPredecessorClosure(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "")
+	holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nartifact_type: shipment\nid: 9-S\nstatus: active\ntitle: Nine\ncustom_fields:\n    implementation_branch: -evil\ndependencies:\n    - 8-S\n---\n")
+	holdWriteFile(t, ws, ".backlogit/archive/8-S.md", "---\nartifact_type: shipment\nid: 8-S\nstatus: archived\narchived_status: shipped\ntitle: Eight\n---\n")
+	holdWriteFile(t, ws, "docs/closure/8-S-8-F-post-merge-closure.md", predecessorOpenClosure)
+	p, rc := runTopo(t, ws, "pre_claim")
+	bc := backlogStateCheck(p)
+	if rc != 1 || p["token"] != "IMPLEMENTATION_BRANCH_MALFORMED" {
+		t.Fatalf("the branch_ownership token must be primary: rc=%d %v", rc, p)
+	}
+	if bc == nil || bc["status"] != "blocked" || bc["token"] != "PREDECESSOR_CLOSURE_INCOMPLETE" {
+		t.Fatalf("backlog_state must still be reported as blocked: %v", p)
 	}
 }
 

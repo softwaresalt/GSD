@@ -95,6 +95,7 @@ var (
 		"claim_shipment":     "OP_CLAIM_SHIPMENT_MCP",
 		"ship_shipment":      "OP_SHIP_SHIPMENT_MCP",
 		"add_to_shipment":    "OP_ADD_TO_SHIPMENT_MCP",
+		"add_dependency":     "OP_ADD_DEPENDENCY_MCP",
 		"return_blocked":     "OP_RETURN_BLOCKED_MCP",
 		"archive_item":       "OP_ARCHIVE_ITEM_MCP",
 		"create_checkpoint":  "OP_CREATE_CHECKPOINT_MCP",

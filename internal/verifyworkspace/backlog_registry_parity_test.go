@@ -347,6 +347,24 @@ func TestRegistryParityAllowListIsClosed(t *testing.T) {
 	}
 }
 
+func TestOpAddDependencyMCPVariableDerivation(t *testing.T) {
+	if got := operationVariables["add_dependency"]; got != "OP_ADD_DEPENDENCY_MCP" {
+		t.Fatalf("operationVariables[add_dependency] = %q, want OP_ADD_DEPENDENCY_MCP", got)
+	}
+	doc := loadRegistryFile(t, ".gsd/backlog-registry.yaml")
+	if got := registryScopedVariables(doc)["OP_ADD_DEPENDENCY_MCP"]; got != "backlogit_add_dependency" {
+		t.Fatalf("registryScopedVariables OP_ADD_DEPENDENCY_MCP = %q, want backlogit_add_dependency", got)
+	}
+	vars := deriveTemplateVariables(t.TempDir(), map[string]any{}, map[string]any{}, map[string]any{}, doc, false)
+	if got := vars["OP_ADD_DEPENDENCY_MCP"]; got != "backlogit_add_dependency" {
+		t.Fatalf("deriveTemplateVariables OP_ADD_DEPENDENCY_MCP = %q, want backlogit_add_dependency", got)
+	}
+	md := loadRegistryFile(t, "templates/backlog/registries/backlog-md.registry.yaml")
+	if got, ok := registryScopedVariables(md)["OP_ADD_DEPENDENCY_MCP"]; !ok || got != "" {
+		t.Fatalf("backlog-md must derive an empty OP_ADD_DEPENDENCY_MCP, got %q (present=%v)", got, ok)
+	}
+}
+
 func TestBacklogMdRegistryCommandAndShipmentsDeclaration(t *testing.T) {
 	doc := loadRegistryFile(t, "templates/backlog/registries/backlog-md.registry.yaml")
 	mcp, _ := doc["mcp_server"].(map[string]any)

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/deploy"
 	"github.com/softwaresalt/GSD/internal/detectors"
@@ -780,6 +781,8 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	workspace := "."
 	emitJSON := false
 	force := false
+	captureBaseline := false
+	var ownedPaths []string
 
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -820,6 +823,15 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 			grantInvocation = args[i]
 		case "--json":
 			emitJSON = true
+		case "--capture-baseline":
+			captureBaseline = true
+		case "--owned-path":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --owned-path")
+				return 2
+			}
+			ownedPaths = append(ownedPaths, args[i])
 		case "--force":
 			force = true
 		default:
@@ -856,6 +868,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	status, exitCode, message := "pass", 0, "pipeline topology check passed"
 	var forceAuditLog any
 	checks := []any{}
+	var worktreeCleanliness map[string]any
 	type blockingCheck struct{ name, token, message string }
 	var blocking []blockingCheck
 	if br.Status == "block" {
@@ -896,6 +909,42 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 			checks = append(checks, map[string]any{"name": "backlog_state", "status": "blocked", "token": ptoken, "message": pmsg})
 		default:
 			checks = append(checks, map[string]any{"name": "backlog_state", "status": "pass", "message": pmsg})
+		}
+	}
+	if phase == "pre_claim" || phase == "post_claim" || phase == "lifecycle" {
+		readers := &gates.FilesystemTopologyReaders{Workspace: workspace, BacklogPrefix: backlogPrefixOf(workspace), ShipmentID: shipment, OwnedPaths: ownedPaths, AllowOwnedPending: phase == "post_claim" || phase == "lifecycle"}
+		var captureErr error
+		capture := captureBaseline
+		if !capture && len(blocking) == 0 {
+			switch phase {
+			case "pre_claim":
+				capture = true
+			case "post_claim":
+				if b, _, berr := readers.WorktreeBaseline(); berr == nil && b == nil {
+					capture = true
+				}
+			}
+		}
+		if capture {
+			_, captureErr = gates.CaptureWorktreeBaselineForShipment(workspace, readers.BacklogPrefix, shipment)
+		}
+		wc := gates.WorktreeCleanlinessCheck(workspace, readers)
+		if captureErr != nil {
+			wc = gates.TopologyCheck{Name: "worktree_cleanliness", Status: "blocked", Token: gates.TokenWorktreeStatusUnavailable,
+				Message: "worktree baseline could not be captured: " + captureErr.Error(), Details: map[string]any{}}
+		}
+		wcStatus := wc.Status
+		if wcStatus == "passed" {
+			wcStatus = "pass"
+		}
+		wcMap := map[string]any{"name": wc.Name, "status": wcStatus, "message": wc.Message, "details": wc.Details}
+		if wc.Token != "" {
+			wcMap["token"] = wc.Token
+		}
+		checks = append(checks, wcMap)
+		worktreeCleanliness = wcMap
+		if wc.Status == "blocked" {
+			blocking = append(blocking, blockingCheck{"worktree_cleanliness", wc.Token, wc.Message})
 		}
 	}
 	primary := blockingCheck{}
@@ -951,6 +1000,9 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	if forceAuditLog != nil {
 		payload["force_audit_log"] = forceAuditLog
 	}
+	if worktreeCleanliness != nil {
+		payload["worktree_cleanliness"] = worktreeCleanliness
+	}
 	if primary.token != "" {
 		payload["token"] = primary.token
 	} else if br.Token != "" {
@@ -967,6 +1019,25 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		writef(stdout, "Pipeline-topology gate — %s\n  mode=%s phase=%s target=%v\n  %s\n", label, mode, phase, shipVal, message)
 	}
 	return exitCode
+}
+
+// backlogPrefixOf returns the workspace-relative slash prefix (with trailing slash) of the resolved
+// backlog storage root, or "" so readers fall back to their default.
+func backlogPrefixOf(workspace string) string {
+	root, err := backlogroot.Resolve(workspace, nil)
+	if err != nil || root == "" {
+		return ""
+	}
+	absWS, werr := filepath.Abs(workspace)
+	absRoot, rerr := filepath.Abs(root)
+	if werr != nil || rerr != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(absWS, absRoot)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return ""
+	}
+	return filepath.ToSlash(rel) + "/"
 }
 
 // currentGitBranch returns the checked-out branch name of workspace, "HEAD" for

@@ -1,14 +1,19 @@
 package gates
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	pathpkg "path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -35,7 +40,43 @@ const (
 	TokenCarryForwardEligible      = "CARRY_FORWARD_ELIGIBLE"
 	TokenWorktreeDirty             = "WORKTREE_DIRTY"
 	TokenWorktreeStatusUnavailable = "WORKTREE_STATUS_UNAVAILABLE"
+	TokenForeignFileOverlap        = "FOREIGN_FILE_OVERLAP"
 )
+
+// Part B foreign-delta baseline (gitignored, tool-managed).
+const (
+	WorktreeBaselinePath          = ".gsd/worktree-baseline.json"
+	WorktreeBaselineSchemaVersion = "1.0.0"
+)
+
+// WorktreeBaselineEntry records the digests of one pre-existing dirty path at capture time.
+type WorktreeBaselineEntry struct {
+	Path           string `json:"path"`
+	IndexSHA256    string `json:"index_sha256"`
+	WorktreeSHA256 string `json:"worktree_sha256"`
+}
+
+// WorktreeBaseline is the persisted snapshot of foreign (pre-existing, non-Part-A) dirty paths.
+type WorktreeBaseline struct {
+	SchemaVersion string                           `json:"schema_version"`
+	ShipmentID    string                           `json:"shipment_id"`
+	HeadSHA       string                           `json:"head_sha"`
+	CapturedAtUTC string                           `json:"captured_at_utc"`
+	ForeignPaths  map[string]WorktreeBaselineEntry `json:"foreign_paths"`
+}
+
+// WorktreeDeltaClassification buckets the current dirty paths against a baseline.
+type WorktreeDeltaClassification struct {
+	Allowed []string
+	Owned   []string
+	Foreign []string
+	Overlap []string
+}
+
+// WorktreeBaselineReader supplies the Part B baseline and the agent-owned paths to the cleanliness check.
+type WorktreeBaselineReader interface {
+	WorktreeBaseline() (*WorktreeBaseline, []string, error)
+}
 
 // Optional reader capabilities are detected by interface assertion; a reader that lacks one keeps the
 // prior behaviour (I5): no worktree status => skipped, no prefixes => every path blocks, no exact
@@ -60,13 +101,48 @@ type stagedDivergenceReader interface {
 	StagedDiverges(e WorktreeEntry) (bool, error)
 }
 
+type ownedPendingReader interface {
+	AllowsOwnedPending() bool
+}
+
+// AllowsOwnedPending reports whether dirty agent-owned paths must not block cleanliness.
+func (r *FilesystemTopologyReaders) AllowsOwnedPending() bool { return r.AllowOwnedPending }
+
 // FilesystemTopologyReaders reads worktree state from a real git workspace.
 type FilesystemTopologyReaders struct {
 	Workspace     string
 	BacklogPrefix string
+	// ShipmentID scopes the Part B baseline and the derived agent-owned paths.
+	ShipmentID string
+	// OwnedPaths are extra agent-owned paths supplied by the caller (for example --owned-path).
+	OwnedPaths []string
+	// AllowOwnedPending lets dirty paths in the agent-owned set pass (post_claim/lifecycle phases).
+	AllowOwnedPending bool
 
 	once sync.Once
 	cfg  CarryForwardConfig
+}
+
+// WorktreeBaseline returns the persisted Part B baseline (nil when absent or captured for another
+// shipment) and the agent-owned paths: the caller-supplied paths plus the File Budget paths of the
+// active shipment's member tasks.
+func (r *FilesystemTopologyReaders) WorktreeBaseline() (*WorktreeBaseline, []string, error) {
+	b, err := LoadWorktreeBaseline(r.Workspace)
+	if err != nil {
+		return nil, nil, err
+	}
+	if b != nil && r.ShipmentID != "" && b.ShipmentID != "" && b.ShipmentID != r.ShipmentID {
+		b = nil
+	}
+	owned := append([]string(nil), r.OwnedPaths...)
+	if r.ShipmentID != "" {
+		derived, derr := ShipmentOwnedPaths(r.Workspace, r.ShipmentID)
+		if derr != nil {
+			return nil, nil, derr
+		}
+		owned = append(owned, derived...)
+	}
+	return b, uniqueSortedPaths(owned), nil
 }
 
 func (r *FilesystemTopologyReaders) config() CarryForwardConfig {
@@ -199,12 +275,8 @@ func (r *FilesystemTopologyReaders) StashReferencedPaths(candidates []string) ([
 		if st, _ := entry["status"].(string); st == "archived" {
 			continue
 		}
-		tokens := strings.FieldsFunc(text, func(c rune) bool {
-			return unicode.IsSpace(c) || c == '`' || c == '"' || c == '\'' || c == '(' || c == ')'
-		})
-		for _, tok := range tokens {
-			tok = strings.TrimRight(tok, ".,;:")
-			if want[tok] {
+		for tok := range want {
+			if !found[tok] && stashMentionsPath(text, tok) {
 				found[tok] = true
 			}
 		}
@@ -222,11 +294,75 @@ type stashReferenceReader interface {
 	StashReferencedPaths(candidates []string) ([]string, string)
 }
 
-// stashDocCandidate reports whether a status record is a new regular file under docs/ that passes
-// the lexical and symlink/reparse-point rules (the stash reference is checked separately).
+var stashNegationRe = regexp.MustCompile(`(?i)\b(?:not|never|don't|neither|nor|without|except)\s`)
+
+func stashDelimiter(c rune) bool {
+	return unicode.IsSpace(c) || c == '`' || c == '"' || c == '\'' || c == '(' || c == ')'
+}
+
+// stashMentionsPath reports whether path is a whole, positively stated, unquoted token of text.
+// A token in single or double quotes, or preceded in the same clause by a negation phrase, is not a
+// reference.
+func stashMentionsPath(text, path string) bool {
+	for from := 0; from < len(text); {
+		i := strings.Index(text[from:], path)
+		if i < 0 {
+			return false
+		}
+		start := from + i
+		end := start + len(path)
+		from = end
+		if start > 0 {
+			if r, _ := utf8.DecodeLastRuneInString(text[:start]); !stashDelimiter(r) {
+				continue
+			}
+		}
+		rest := strings.TrimLeft(text[end:], ".,;:")
+		if rest != "" {
+			if r, _ := utf8.DecodeRuneInString(rest); !stashDelimiter(r) {
+				continue
+			}
+		}
+		if start > 0 && end < len(text) {
+			if q := text[start-1]; (q == '"' || q == '\'') && text[end] == q {
+				continue
+			}
+		}
+		if stashNegationRe.MatchString(stashClause(text[:start])) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// stashClause returns the tail of prefix after the last clause boundary (newline, semicolon, or
+// sentence punctuation followed by whitespace).
+func stashClause(prefix string) string {
+	cut := 0
+	for i := 0; i < len(prefix); i++ {
+		switch prefix[i] {
+		case '\n', ';':
+			cut = i + 1
+		case '.', '!', '?':
+			if i+1 < len(prefix) && (prefix[i+1] == ' ' || prefix[i+1] == '\t' || prefix[i+1] == '\n') {
+				cut = i + 1
+			}
+		}
+	}
+	return prefix[cut:]
+}
+
+// stashDocCandidate reports whether a status record is a new regular Markdown file under the docs
+// root, within the size cap, that passes the lexical and symlink/reparse-point rules (the stash
+// reference is checked separately).
 func stashDocCandidate(workspace string, e WorktreeEntry) bool {
 	newFile := (e.Index == '?' && e.Worktree == '?') || (e.Index == 'A' && (e.Worktree == ' ' || e.Worktree == 'M'))
-	if !newFile || !strings.HasPrefix(e.Path, "docs/") || len(e.Path) == len("docs/") {
+	docsPrefix := ResolveDocsRoot(workspace) + "/"
+	if !newFile || !strings.HasPrefix(e.Path, docsPrefix) || len(e.Path) == len(docsPrefix) {
+		return false
+	}
+	if !strings.HasSuffix(strings.ToLower(e.Path), ".md") {
 		return false
 	}
 	if strings.ContainsAny(e.Path, "\\:") {
@@ -241,7 +377,7 @@ func stashDocCandidate(workspace string, e WorktreeEntry) bool {
 		return false
 	}
 	info, err := os.Lstat(filepath.Join(workspace, filepath.FromSlash(e.Path)))
-	return err == nil && info.Mode().IsRegular()
+	return err == nil && info.Mode().IsRegular() && info.Size() <= DefaultMaxCarryForwardDocBytes
 }
 
 // WorktreeCleanlinessCheck classifies dirty paths against the carry-forward set. workspace is only
@@ -261,6 +397,36 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 		check.Message = "worktree status could not be read"
 		check.Details["git_invocation_error"] = err.Error()
 		return check
+	}
+	// Tool-managed runtime state (the Part B baseline, gate evidence) is never worktree dirt.
+	visible := entries[:0:0]
+	for _, e := range entries {
+		if !IsIgnoredRuntimeStatePath(e.Path) {
+			visible = append(visible, e)
+		}
+	}
+	entries = visible
+
+	var baseline *WorktreeBaseline
+	var ownedSet map[string]bool
+	allowOwned := false
+	if ar, ok := readers.(ownedPendingReader); ok {
+		allowOwned = ar.AllowsOwnedPending()
+	}
+	if br, ok := readers.(WorktreeBaselineReader); ok {
+		b, owned, berr := br.WorktreeBaseline()
+		if berr != nil {
+			check.Status = "blocked"
+			check.Token = TokenWorktreeStatusUnavailable
+			check.Message = "worktree baseline could not be read"
+			check.Details["baseline_error"] = berr.Error()
+			return check
+		}
+		baseline = b
+		ownedSet = make(map[string]bool, len(owned))
+		for _, p := range owned {
+			ownedSet[p] = true
+		}
 	}
 
 	var prefixes, exact []string
@@ -322,9 +488,26 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 	carried := []string{}
 	blocking := []string{}
 	divergent := []string{}
+	owned := []string{}
+	foreign := []string{}
+	overlap := []string{}
 	for _, path := range order {
 		group := byPath[path]
 		e := group[0]
+		if baseline != nil && !matchesCarryForward(path, prefixes, exactSet) {
+			if be, isForeign := baseline.ForeignPaths[path]; isForeign {
+				if ownedSet[path] || foreignDigestMutated(workspace, path, be) {
+					overlap = append(overlap, path)
+				} else {
+					foreign = append(foreign, path)
+				}
+				continue
+			}
+		}
+		if allowOwned && ownedSet[path] && !matchesCarryForward(path, prefixes, exactSet) && pathNoLinks(workspace, path) {
+			owned = append(owned, path)
+			continue
+		}
 		if !stashOK[path] && (!matchesCarryForward(e.Path, prefixes, exactSet) || !carryForwardPathSafe(workspace, e.Path)) {
 			blocking = append(blocking, e.Path)
 			continue
@@ -344,12 +527,29 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 		}
 		carried = append(carried, e.Path)
 	}
+	// A baseline foreign path that left the status (restored or deleted) is still verified by digest.
+	if baseline != nil {
+		for _, p := range sortedForeignPaths(baseline) {
+			if _, inStatus := byPath[p]; inStatus || matchesCarryForward(p, prefixes, exactSet) {
+				continue
+			}
+			if ownedSet[p] || foreignDigestMutated(workspace, p, baseline.ForeignPaths[p]) {
+				overlap = append(overlap, p)
+			}
+		}
+	}
 
 	d := check.Details
 	d["carry_forward_paths"] = carried
 	d["carry_forward_prefixes"] = nonNilStrs(prefixes)
 	d["carry_forward_files"] = nonNilStrs(exact)
 	d["stash_referenced_paths"] = stashPaths
+	if allowOwned {
+		d["owned_pending_paths"] = owned
+	}
+	if baseline != nil {
+		d["foreign_excluded_paths"] = foreign
+	}
 	if stashWarning != "" {
 		d["stash_reference_warning"] = stashWarning
 	}
@@ -362,6 +562,16 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 		}
 	}
 	switch {
+	case len(overlap) > 0:
+		check.Status = "blocked"
+		check.Token = TokenForeignFileOverlap
+		d["foreign_overlap_paths"] = overlap
+		msg := "operator-modified file(s) are also agent-owned or were modified by the agent since the baseline: " + summarizePaths(overlap)
+		if len(blocking) > 0 {
+			d["blocking_paths"] = blocking
+			msg += "; outside the carry-forward set: " + summarizePaths(blocking)
+		}
+		check.Message = msg
 	case len(blocking) > 0 || len(divergent) > 0:
 		check.Status = "blocked"
 		check.Token = TokenWorktreeDirty
@@ -382,6 +592,10 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 		check.Status = "passed"
 		check.Token = TokenCarryForwardEligible
 		check.Message = "only carry-forward paths are uncommitted"
+	case len(owned) > 0:
+		check.Status = "passed"
+		check.Token = TokenWorktreeClean
+		check.Message = "only agent-owned paths are uncommitted"
 	default:
 		check.Status = "passed"
 		check.Token = TokenWorktreeClean
@@ -415,10 +629,322 @@ func summarizePaths(paths []string) string {
 // workspace may be a symlink or reparse point, and the final component must be a regular file or
 // absent (a deletion). Paths outside .gsd/ (backlog state) keep their existing behaviour.
 func carryForwardPathSafe(workspace, rel string) bool {
-	if !strings.HasPrefix(rel, carryForwardRoot) {
+	if rel != ".gitignore" && !strings.HasPrefix(rel, carryForwardRoot) {
 		return true
 	}
 	return pathNoLinks(workspace, rel)
+}
+
+// IsIgnoredRuntimeStatePath reports whether rel is tool-managed runtime state that is never worktree
+// dirt: the Part B baseline snapshot and gate evidence under .gsd/gates/.
+func IsIgnoredRuntimeStatePath(rel string) bool {
+	return rel == WorktreeBaselinePath || strings.HasPrefix(rel, ".gsd/gates/")
+}
+
+// IsPartAFile reports whether rel is a Clean-Tree Contract Part A file, which may be dirty at any
+// time: <backlog_dir>/stash.jsonl, .gitignore and .gsd/config.yaml.
+func IsPartAFile(rel, backlogPrefix string) bool {
+	return rel == ".gitignore" || rel == ".gsd/config.yaml" || rel == normalizeDirPrefix(backlogPrefix)+"stash.jsonl"
+}
+
+func uniqueSortedPaths(paths []string) []string {
+	seen := make(map[string]bool, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// worktreeFileDigest returns the SHA-256 of the working-tree file, "" when absent, and a stable
+// marker for anything that is not a regular file.
+func worktreeFileDigest(workspace, rel string) string {
+	full := filepath.Join(workspace, filepath.FromSlash(rel))
+	info, err := os.Lstat(full)
+	if err != nil {
+		return ""
+	}
+	if !info.Mode().IsRegular() {
+		return "irregular"
+	}
+	raw, err := os.ReadFile(full)
+	if err != nil {
+		return "unreadable"
+	}
+	return sha256Hex(raw)
+}
+
+// indexFileDigest returns the SHA-256 of the staged content of rel, "" when it is not in the index.
+func indexFileDigest(workspace, rel string) string {
+	out, err := carryForwardGit(workspace, 16<<20, "--literal-pathspecs", "show", ":"+rel)
+	if err != nil {
+		return ""
+	}
+	return sha256Hex(out)
+}
+
+func foreignDigestMutated(workspace, rel string, be WorktreeBaselineEntry) bool {
+	return worktreeFileDigest(workspace, rel) != be.WorktreeSHA256 || indexFileDigest(workspace, rel) != be.IndexSHA256
+}
+
+func worktreeDeltaAllowed(rel, backlogPrefix string, prefixes []string, exact map[string]bool) bool {
+	return IsPartAFile(rel, backlogPrefix) || IsIgnoredRuntimeStatePath(rel) || matchesCarryForward(rel, prefixes, exact)
+}
+
+func worktreeStatusAndConfig(workspace, backlogPrefix string) ([]WorktreeEntry, []string, map[string]bool, error) {
+	r := &FilesystemTopologyReaders{Workspace: workspace, BacklogPrefix: backlogPrefix}
+	entries, err := r.WorktreeStatus()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cfg := r.config()
+	exact := make(map[string]bool, len(cfg.Files))
+	for _, f := range cfg.Files {
+		exact[f] = true
+	}
+	return entries, cfg.Directories, exact, nil
+}
+
+// CaptureWorktreeBaseline snapshots every dirty path outside Part A, the ignored runtime state and
+// the carry-forward set into the Part B baseline and persists it at WorktreeBaselinePath.
+func CaptureWorktreeBaseline(workspace, backlogPrefix string) (WorktreeBaseline, error) {
+	return CaptureWorktreeBaselineForShipment(workspace, backlogPrefix, "")
+}
+
+// CaptureWorktreeBaselineForShipment is CaptureWorktreeBaseline bound to a shipment ID.
+func CaptureWorktreeBaselineForShipment(workspace, backlogPrefix, shipmentID string) (WorktreeBaseline, error) {
+	entries, prefixes, exact, err := worktreeStatusAndConfig(workspace, backlogPrefix)
+	if err != nil {
+		return WorktreeBaseline{}, err
+	}
+	b := WorktreeBaseline{
+		SchemaVersion: WorktreeBaselineSchemaVersion,
+		ShipmentID:    shipmentID,
+		CapturedAtUTC: time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		ForeignPaths:  map[string]WorktreeBaselineEntry{},
+	}
+	if head, herr := carryForwardGit(workspace, 256, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); herr == nil {
+		b.HeadSHA = strings.TrimSpace(string(head))
+	}
+	counts := map[string]int{}
+	for _, e := range entries {
+		counts[e.Path]++
+	}
+	var cands []string
+	for _, e := range entries {
+		if counts[e.Path] == 1 && !worktreeDeltaAllowed(e.Path, backlogPrefix, prefixes, exact) && stashDocCandidate(workspace, e) {
+			cands = append(cands, e.Path)
+		}
+	}
+	stashQualified := map[string]bool{}
+	if len(cands) > 0 {
+		sr := &FilesystemTopologyReaders{Workspace: workspace, BacklogPrefix: backlogPrefix}
+		accepted, _ := sr.StashReferencedPaths(cands)
+		for _, p := range accepted {
+			stashQualified[p] = true
+		}
+	}
+	for _, e := range entries {
+		if worktreeDeltaAllowed(e.Path, backlogPrefix, prefixes, exact) || stashQualified[e.Path] {
+			continue
+		}
+		b.ForeignPaths[e.Path] = WorktreeBaselineEntry{
+			Path:           e.Path,
+			IndexSHA256:    indexFileDigest(workspace, e.Path),
+			WorktreeSHA256: worktreeFileDigest(workspace, e.Path),
+		}
+	}
+	if err := writeWorktreeBaseline(workspace, b); err != nil {
+		return WorktreeBaseline{}, err
+	}
+	return b, nil
+}
+
+func writeWorktreeBaseline(workspace string, b WorktreeBaseline) error {
+	rel := WorktreeBaselinePath
+	if !pathNoLinks(workspace, rel) || !pathNoLinks(workspace, ".gsd/x") {
+		return errors.New("worktree baseline path is reached through a symlink or is not a regular file")
+	}
+	raw, err := json.MarshalIndent(b, "", "  ")
+	if err != nil {
+		return err
+	}
+	full := filepath.Join(workspace, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return err
+	}
+	tmp := full + ".tmp"
+	if err := os.WriteFile(tmp, append(raw, '\n'), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, full); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// LoadWorktreeBaseline reads the persisted Part B baseline. An absent file yields (nil, nil); an
+// unsafe, oversized, malformed or wrong-version file is an error so callers fail closed.
+func LoadWorktreeBaseline(workspace string) (*WorktreeBaseline, error) {
+	if !pathNoLinks(workspace, WorktreeBaselinePath) {
+		return nil, errors.New("worktree baseline is reached through a symlink or is not a regular file")
+	}
+	full := filepath.Join(workspace, filepath.FromSlash(WorktreeBaselinePath))
+	info, err := os.Lstat(full)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > 4<<20 {
+		return nil, errors.New("worktree baseline is too large")
+	}
+	raw, err := os.ReadFile(full)
+	if err != nil {
+		return nil, err
+	}
+	var b WorktreeBaseline
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return nil, fmt.Errorf("worktree baseline is malformed: %w", err)
+	}
+	if b.SchemaVersion != WorktreeBaselineSchemaVersion {
+		return nil, fmt.Errorf("worktree baseline schema_version %q is not %q", b.SchemaVersion, WorktreeBaselineSchemaVersion)
+	}
+	if b.ForeignPaths == nil {
+		b.ForeignPaths = map[string]WorktreeBaselineEntry{}
+	}
+	return &b, nil
+}
+
+// ClassifyWorktreeDeltas classifies the current dirty paths against the baseline. A dirty path that
+// is neither allowed nor a baseline foreign path appeared after capture and is agent-originated, so
+// it is Owned.
+func ClassifyWorktreeDeltas(workspace, backlogPrefix string, baseline *WorktreeBaseline, agentOwnedPaths []string) (WorktreeDeltaClassification, error) {
+	entries, prefixes, exact, err := worktreeStatusAndConfig(workspace, backlogPrefix)
+	if err != nil {
+		return WorktreeDeltaClassification{}, err
+	}
+	ownedSet := make(map[string]bool, len(agentOwnedPaths))
+	for _, p := range agentOwnedPaths {
+		ownedSet[p] = true
+	}
+	var cl WorktreeDeltaClassification
+	seen := map[string]bool{}
+	for _, e := range entries {
+		p := e.Path
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		if worktreeDeltaAllowed(p, backlogPrefix, prefixes, exact) {
+			cl.Allowed = append(cl.Allowed, p)
+			continue
+		}
+		if baseline != nil {
+			if be, ok := baseline.ForeignPaths[p]; ok {
+				if ownedSet[p] || foreignDigestMutated(workspace, p, be) {
+					cl.Overlap = append(cl.Overlap, p)
+				} else {
+					cl.Foreign = append(cl.Foreign, p)
+				}
+				continue
+			}
+		}
+		cl.Owned = append(cl.Owned, p)
+	}
+	if baseline != nil {
+		for _, p := range sortedForeignPaths(baseline) {
+			if seen[p] || worktreeDeltaAllowed(p, backlogPrefix, prefixes, exact) {
+				continue
+			}
+			if ownedSet[p] || foreignDigestMutated(workspace, p, baseline.ForeignPaths[p]) {
+				cl.Overlap = append(cl.Overlap, p)
+			}
+		}
+	}
+	return cl, nil
+}
+
+func sortedForeignPaths(b *WorktreeBaseline) []string {
+	out := make([]string, 0, len(b.ForeignPaths))
+	for p := range b.ForeignPaths {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+var fileBudgetHeadingRe = regexp.MustCompile(`(?i)^#{1,6}\s*file budget\b`)
+var backtickSpanRe = regexp.MustCompile("`([^`]+)`")
+
+// ShipmentOwnedPaths returns the File Budget paths declared by the member tasks of shipmentID.
+// A missing shipment record yields no paths; an unreadable one is an error so callers fail closed.
+func ShipmentOwnedPaths(workspace, shipmentID string) ([]string, error) {
+	if !safeBacklogID(shipmentID) {
+		return nil, fmt.Errorf("shipment id %q is not a valid backlog id", shipmentID)
+	}
+	dirs := DiscoverBacklogDirs(workspace)
+	find := func(id string) string {
+		for _, d := range dirs {
+			p := filepath.Join(d, id+".md")
+			if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() {
+				return p
+			}
+		}
+		return ""
+	}
+	shipPath := find(shipmentID)
+	if shipPath == "" {
+		return nil, nil
+	}
+	fm, _, err := closureFrontmatterOf(shipPath)
+	if err != nil {
+		return nil, fmt.Errorf("shipment %s: %w", shipmentID, err)
+	}
+	var out []string
+	for _, id := range extractShipmentManifestIDs(fm) {
+		if !safeBacklogID(id) {
+			continue
+		}
+		p := find(id)
+		if p == "" {
+			continue
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("backlog item %s: %w", id, err)
+		}
+		inBudget := false
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimRight(line, "\r")
+			switch {
+			case strings.HasPrefix(line, "#"):
+				inBudget = fileBudgetHeadingRe.MatchString(line)
+			case inBudget:
+				t := strings.TrimSpace(line)
+				if !strings.HasPrefix(t, "-") && !strings.HasPrefix(t, "*") {
+					continue
+				}
+				for _, m := range backtickSpanRe.FindAllStringSubmatch(t, -1) {
+					if rel := pathpkg.Clean(m[1]); rel == m[1] && !strings.HasPrefix(rel, "/") && !strings.HasPrefix(rel, "../") && rel != ".." && !strings.ContainsAny(rel, "\\:") {
+						out = append(out, rel)
+					}
+				}
+			}
+		}
+	}
+	return uniqueSortedPaths(out), nil
 }
 
 // pathNoLinks reports whether no component of rel below workspace is a symlink or reparse point and

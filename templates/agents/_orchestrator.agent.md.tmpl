@@ -316,13 +316,14 @@ After Stage completes and before routing to Ship, verify that all staging artifa
 3. When staging artifacts are uncommitted or unpushed:
    a. Commit any uncommitted backlog files to a staging branch: `chore/stage-{shipment_id}`
    b. Push the staging branch and create a PR to `{{DEFAULT_BRANCH}}`
-   c. Wait for the staging PR to merge (operator approval required)
+   c. Wait for the staging PR to merge (operator approval required, except under dark mode — see the autonomy clause below)
    d. After merge, pull `{{DEFAULT_BRANCH}}` and proceed to step 4
    e. **Branch protection handling**: Attempt a direct push to `{{DEFAULT_BRANCH}}` first. If the push is rejected (exit code non-zero, typically due to branch protection rules), fall back to creating a staging PR:
       - Create branch `chore/stage-{shipment_id}` from the current commit
       - Push the branch and create a PR to `{{DEFAULT_BRANCH}}`
-      - Wait for the staging PR to merge (operator approval required)
+      - Wait for the staging PR to merge (operator approval required, except under dark mode — see the autonomy clause below)
       This attempt-and-handle-failure approach is deterministic regardless of when branch protection was enabled or changed.
+   f. **Dark-mode autonomy (P-017, `3B15D28F`)**: when `DARK_MODE_ACTIVE` is in effect with `merge_approval_pre_authorized: true` and the staging work is inside the recorded scope, dark mode selects ONLY the staging-branch/PR path, regardless of branch protection, and never a direct push to the default branch (the direct-push attempt in step e is not part of this grant); the staging-branch/PR steps run autonomously without waiting for manual operator-only publication: create the `chore/stage-{shipment_id}` branch, commit the staging artifacts (the Part A always-allowed files `{{BACKLOG_DIRECTORY}}/stash.jsonl`, `.gitignore`, and `.gsd/config.yaml` may be included; Part B foreign files recorded in `.gsd/worktree-baseline.json` are excluded, and `FOREIGN_FILE_OVERLAP` halts the commit), create the PR, verify current-HEAD local review readiness (P-014) and the P-018 `copilot-review` gate, then merge with `--merge` (P-009), or with `--admin --merge` only under the P-017 admin fallback when it is pre-authorized for a `REVIEW_REQUIRED_BLOCK`. A failed readiness or P-018 gate, a stale reviewed HEAD, or any other P-017 stop condition halts exactly as in the rest of the dark-mode state machine; outside dark mode the operator-approval wait above stays in force.
 4. Verify the shipment manifest exists on the remote default branch:
    `git show origin/{{DEFAULT_BRANCH}}:{{BACKLOG_DIRECTORY}}/queue/{shipment_id}.md`
    - If the file exists: staging artifacts are confirmed on the remote. Proceed to Step 2.

@@ -83,8 +83,8 @@ model_routing:
     reasoning_effort: "high"
     context_tier: "long_context"
   ship:
-    model_family: "claude-sonnet-5.5"
-    model_provider: "anthropic"
+    model_family: "gpt-6.1-terra"
+    model_provider: "openai"
     reasoning_effort: "medium"
     context_tier: "long_context" 
     escalation:

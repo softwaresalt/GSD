@@ -36,6 +36,251 @@ func TestFrontmatterFingerprintsAndCheckOwnedPaths(t *testing.T) {
 	}
 }
 
+func TestCompletionPhaseAllowsPartAFilesAndIgnoresBaselineState(t *testing.T) {
+	tmp := t.TempDir()
+	runCmd := func(args ...string) {
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir = tmp
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v failed: %v (%s)", args, err, string(out))
+		}
+	}
+	write := func(rel, body string) {
+		full := filepath.Join(tmp, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runCmd("git", "init")
+	runCmd("git", "config", "user.email", "test@example.com")
+	runCmd("git", "config", "user.name", "Test")
+	write("docs/guide.md", "# Guide\n")
+	write(".gitignore", "bin/\n")
+	write(".gsd/config.yaml", "docs:\n  root: docs\n")
+	write(".backlogit/stash.jsonl", "{\"text\":\"a\"}\n")
+	write(".backlogit/queue/010-F.md", "---\nid: 010-F\nartifact_type: feature\nstatus: in_progress\n---\nF\n")
+	write(".backlogit/queue/010.001-T.md", "---\nid: 010.001-T\nartifact_type: task\nparent_id: 010-F\nstatus: in_progress\n---\nT\n")
+	write(".backlogit/queue/010-S.md", "---\nid: 010-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 010-F\n    - 010.001-T\n---\nS\n")
+	runCmd("git", "add", ".")
+	runCmd("git", "commit", "-m", "initial")
+
+	// Part A files already dirty at baseline, then changed again (non-append) during the task.
+	write(".backlogit/stash.jsonl", "{\"text\":\"b\"}\n")
+	baseRes := BaselinePhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit")
+	if baseRes.ExitCode() != 0 {
+		t.Fatalf("BaselinePhase failed: %+v", baseRes)
+	}
+	write("docs/guide.md", "# Guide\nUpdated\n")
+	write(".gitignore", "bin/\n.gsd/worktree-baseline.json\n")
+	write(".gsd/config.yaml", "docs:\n  root: docs\nx: 1\n")
+	write(".backlogit/stash.jsonl", "{\"text\":\"c\"}\n")
+	write(".gsd/worktree-baseline.json", "{}\n")
+
+	res := CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+	if res.ExitCode() != 0 {
+		t.Fatalf("expected Part A files and baseline state to be allowed, got %+v", res)
+	}
+
+	// A non-Part-A foreign file is still not owned.
+	write("other.txt", "x\n")
+	res = CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+	if res.ExitCode() != 1 {
+		t.Fatalf("expected violation for non-owned file, got %+v", res)
+	}
+}
+
+func TestCompletionPhaseRejectsFilesHiddenByGitignoreChange(t *testing.T) {
+	tmp := t.TempDir()
+	runCmd := func(args ...string) {
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir = tmp
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v failed: %v (%s)", args, err, string(out))
+		}
+	}
+	write := func(rel, body string) {
+		full := filepath.Join(tmp, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runCmd("git", "init")
+	runCmd("git", "config", "user.email", "test@example.com")
+	runCmd("git", "config", "user.name", "Test")
+	write("docs/guide.md", "# Guide\n")
+	write(".gitignore", "bin/\n")
+	write(".backlogit/queue/010-F.md", "---\nid: 010-F\nartifact_type: feature\nstatus: in_progress\n---\nF\n")
+	write(".backlogit/queue/010.001-T.md", "---\nid: 010.001-T\nartifact_type: task\nparent_id: 010-F\nstatus: in_progress\n---\nT\n")
+	write(".backlogit/queue/010-S.md", "---\nid: 010-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 010-F\n    - 010.001-T\n---\nS\n")
+	runCmd("git", "add", ".")
+	runCmd("git", "commit", "-m", "initial")
+
+	write("bin/preexisting.txt", "x\n")
+	baseRes := BaselinePhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit")
+	if baseRes.ExitCode() != 0 {
+		t.Fatalf("BaselinePhase failed: %+v", baseRes)
+	}
+	run := func() CheckResult {
+		return CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+	}
+	write(".gitignore", "bin/\nlogs/\n")
+	if res := run(); res.ExitCode() != 0 {
+		t.Fatalf("gitignore change without hidden files must pass, got %+v", res)
+	}
+	write("src/hidden.go", "package src\n")
+	write(".gitignore", "bin/\n/src/hidden.go\n")
+	res := run()
+	if res.ExitCode() != 1 {
+		t.Fatalf("expected violation for file hidden via .gitignore, got %+v", res)
+	}
+	found := false
+	for _, v := range res.Violations {
+		if v.Path == "src/hidden.go" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected violation on src/hidden.go, got %+v", res.Violations)
+	}
+}
+
+func TestCompletionPhaseIgnoresUnchangedNestedAndGlobalExclusions(t *testing.T) {
+	tmp := t.TempDir()
+	runCmd := func(args ...string) {
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir = tmp
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v failed: %v (%s)", args, err, string(out))
+		}
+	}
+	write := func(rel, body string) {
+		full := filepath.Join(tmp, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	globalExcludes := filepath.Join(t.TempDir(), "global-ignore")
+	if err := os.WriteFile(globalExcludes, []byte("*.globalcache\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd("git", "init")
+	runCmd("git", "config", "user.email", "test@example.com")
+	runCmd("git", "config", "user.name", "Test")
+	runCmd("git", "config", "core.excludesFile", globalExcludes)
+	write("docs/guide.md", "# Guide\n")
+	write(".gitignore", "bin/\n")
+	write("sub/.gitignore", "generated/\n/local.tmp\n*.cache\n")
+	write(".backlogit/queue/010-F.md", "---\nid: 010-F\nartifact_type: feature\nstatus: in_progress\n---\nF\n")
+	write(".backlogit/queue/010.001-T.md", "---\nid: 010.001-T\nartifact_type: task\nparent_id: 010-F\nstatus: in_progress\n---\nT\n")
+	write(".backlogit/queue/010-S.md", "---\nid: 010-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 010-F\n    - 010.001-T\n---\nS\n")
+	runCmd("git", "add", ".")
+	runCmd("git", "commit", "-m", "initial")
+
+	baseRes := BaselinePhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit")
+	if baseRes.ExitCode() != 0 {
+		t.Fatalf("BaselinePhase failed: %+v", baseRes)
+	}
+	write("sub/generated/cache.bin", "x\n")
+	write("sub/local.tmp", "x\n")
+	write("sub/deep/x.cache", "x\n")
+	write("notes.globalcache", "x\n")
+	write(".gitignore", "bin/\nlogs/\n")
+	res := CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+	if res.ExitCode() != 0 {
+		t.Fatalf("unchanged nested/global exclusions must not be flagged, got %+v", res)
+	}
+}
+
+func TestNewlyIgnoredPathsHonorsGitIgnoreSourcePrecedence(t *testing.T) {
+	tmp := t.TempDir()
+	runCmd := func(args ...string) {
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir = tmp
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v failed: %v (%s)", args, err, string(out))
+		}
+	}
+	write := func(rel, body string) {
+		full := filepath.Join(tmp, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// core.excludesFile re-includes keep.dat, but the committed .gitignore
+	// (higher precedence) ignores *.dat, so keep.dat is ignored both at HEAD
+	// and now. The baseline-side scan must apply .gitignore last so it wins,
+	// otherwise keep.dat is falsely reported as newly ignored.
+	globalExcludes := filepath.Join(t.TempDir(), "global-ignore")
+	if err := os.WriteFile(globalExcludes, []byte("!keep.dat\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd("git", "init")
+	runCmd("git", "config", "user.email", "test@example.com")
+	runCmd("git", "config", "user.name", "Test")
+	runCmd("git", "config", "core.excludesFile", globalExcludes)
+	write(".gitignore", "*.dat\n")
+	write("docs/guide.md", "# Guide\n")
+	runCmd("git", "add", ".")
+	runCmd("git", "commit", "-m", "initial")
+	write("keep.dat", "x\n")
+
+	hidden, err := newlyIgnoredPaths(tmp)
+	if err != nil {
+		t.Fatalf("newlyIgnoredPaths failed: %v", err)
+	}
+	if len(hidden) != 0 {
+		t.Fatalf("expected no newly ignored paths when .gitignore already ignored them at HEAD, got %v", hidden)
+	}
+}
+
+func TestCompletionPhaseAllowsDeletedPartAFiles(t *testing.T) {
+	tmp := t.TempDir()
+	runCmd := func(args ...string) {
+		cmd := exec.Command(args[0], args[1:]...)
+		cmd.Dir = tmp
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v failed: %v (%s)", args, err, string(out))
+		}
+	}
+	write := func(rel, body string) {
+		full := filepath.Join(tmp, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runCmd("git", "init")
+	runCmd("git", "config", "user.email", "test@example.com")
+	runCmd("git", "config", "user.name", "Test")
+	write("docs/guide.md", "# Guide\n")
+	write(".gitignore", "bin/\n")
+	write(".gsd/config.yaml", "docs:\n  root: docs\n")
+	write(".backlogit/stash.jsonl", "{\"text\":\"a\"}\n")
+	write(".backlogit/queue/010-F.md", "---\nid: 010-F\nartifact_type: feature\nstatus: in_progress\n---\nF\n")
+	write(".backlogit/queue/010.001-T.md", "---\nid: 010.001-T\nartifact_type: task\nparent_id: 010-F\nstatus: in_progress\n---\nT\n")
+	write(".backlogit/queue/010-S.md", "---\nid: 010-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 010-F\n    - 010.001-T\n---\nS\n")
+	runCmd("git", "add", ".")
+	runCmd("git", "commit", "-m", "initial")
+
+	baseRes := BaselinePhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit")
+	if baseRes.ExitCode() != 0 {
+		t.Fatalf("BaselinePhase failed: %+v", baseRes)
+	}
+	for _, rel := range []string{".gitignore", ".gsd/config.yaml", ".backlogit/stash.jsonl"} {
+		if err := os.Remove(filepath.Join(tmp, filepath.FromSlash(rel))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+	if res.ExitCode() != 0 {
+		t.Fatalf("deleted Part A files must be allowed, got %+v", res)
+	}
+}
+
 func TestBaselineAndCompletionPhasesInGitRepo(t *testing.T) {
 	tmp := t.TempDir()
 	runCmd := func(args ...string) {

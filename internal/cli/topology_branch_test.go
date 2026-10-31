@@ -306,3 +306,146 @@ func TestGitEnsureBranchRegisteredInDefaultRegistryWithoutMCPProjection(t *testi
 		t.Fatal("git/ensure-branch is CLI-only (MCP:false) so .mcp.json tools stays unchanged")
 	}
 }
+
+func topoCommitAll(t *testing.T, ws string) {
+	t.Helper()
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-m", "fixture"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = ws
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull,
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@e.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@e.invalid")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+}
+
+func runTopoArgs(t *testing.T, ws, phase string, extra ...string) (map[string]any, int) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	args := append([]string{"gate", "pipeline-topology", "--workspace", ws, "--mode", "agent", "--shipment", "9-S", "--phase", phase, "--json"}, extra...)
+	rc := Run(args, &out, &errb)
+	var p map[string]any
+	if err := json.Unmarshal(out.Bytes(), &p); err != nil {
+		t.Fatalf("phase %s: not JSON: %v\n%s\n%s", phase, err, out.String(), errb.String())
+	}
+	return p, rc
+}
+
+func TestGatePipelineTopologyPreClaimSurfacesWorktreeCleanlinessWhenAnotherCheckBlocks(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "")
+	holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nartifact_type: shipment\nid: 9-S\nstatus: active\ntitle: Nine\ndependencies:\n    - 8-S\n---\n")
+	holdWriteFile(t, ws, ".backlogit/archive/8-S.md", "---\nartifact_type: shipment\nid: 8-S\nstatus: archived\narchived_status: shipped\ntitle: Eight\n---\n")
+	holdWriteFile(t, ws, ".backlogit/queue/230.001-T.md", "---\nartifact_type: task\nid: 230.001-T\nstatus: queued\ntitle: open\n---\n")
+	holdWriteFile(t, ws, "docs/closure/8-S-8-F-post-merge-closure.md", predecessorOpenClosure)
+	p, rc := runTopo(t, ws, "pre_claim")
+	if rc != 1 || p["token"] != "PREDECESSOR_CLOSURE_INCOMPLETE" {
+		t.Fatalf("the predecessor block must stay primary: rc=%d %v", rc, p)
+	}
+	wc, ok := p["worktree_cleanliness"].(map[string]any)
+	if !ok || wc["name"] != "worktree_cleanliness" {
+		t.Fatalf("worktree_cleanliness must be exposed even when another check blocks: %v", p)
+	}
+	details, _ := wc["details"].(map[string]any)
+	if _, ok := details["carry_forward_paths"]; !ok {
+		t.Fatalf("missing carry_forward_paths: %v", wc)
+	}
+	if _, ok := details["stash_referenced_paths"]; !ok {
+		t.Fatalf("missing stash_referenced_paths: %v", wc)
+	}
+}
+
+func TestGatePipelineTopologyPreClaimCaptureKeepsStashCompanionDocCarryForward(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "")
+	topoCommitAll(t, ws)
+	holdWriteFile(t, ws, "docs/intake.md", "# intake\n")
+	holdWriteFile(t, ws, ".backlogit/stash.jsonl", `{"id":"A1","status":"active","text":"see docs/intake.md for details"}`+"\n")
+
+	p, rc := runTopoArgs(t, ws, "pre_claim")
+	if rc != 0 {
+		t.Fatalf("pre_claim must pass: rc=%d %v", rc, p)
+	}
+	wc, _ := p["worktree_cleanliness"].(map[string]any)
+	details, _ := wc["details"].(map[string]any)
+	carried, _ := details["carry_forward_paths"].([]any)
+	found := false
+	for _, c := range carried {
+		if c == "docs/intake.md" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("stash companion doc must stay carry-forward eligible: %v", wc)
+	}
+	if foreign, _ := details["foreign_excluded_paths"].([]any); len(foreign) != 0 {
+		t.Fatalf("companion doc must not be foreign: %v", foreign)
+	}
+}
+
+func TestGatePipelineTopologyBaselineCaptureAndForeignOverlap(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "")
+	topoCommitAll(t, ws)
+	holdWriteFile(t, ws, "src/operator.go", "package src // operator\n")
+
+	p, rc := runTopoArgs(t, ws, "pre_claim")
+	if rc != 0 || p["status"] != "pass" {
+		t.Fatalf("pre_claim must pass and capture the baseline: rc=%d %v", rc, p)
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".gsd", "worktree-baseline.json")); err != nil {
+		t.Fatalf("baseline not captured at pre_claim: %v", err)
+	}
+	p, rc = runTopoArgs(t, ws, "lifecycle")
+	wc, _ := p["worktree_cleanliness"].(map[string]any)
+	details, _ := wc["details"].(map[string]any)
+	if rc != 0 || wc["status"] != "pass" || len(details["foreign_excluded_paths"].([]any)) != 1 {
+		t.Fatalf("an untouched foreign file must be excluded, not blocking: rc=%d %v", rc, p)
+	}
+
+	p, rc = runTopoArgs(t, ws, "lifecycle", "--owned-path", "src/operator.go")
+	if rc != 1 || p["token"] != "FOREIGN_FILE_OVERLAP" {
+		t.Fatalf("an agent-owned path that is also foreign must fail closed: rc=%d %v", rc, p)
+	}
+
+	holdWriteFile(t, ws, "src/operator.go", "package src // mutated\n")
+	p, rc = runTopoArgs(t, ws, "lifecycle")
+	if rc != 1 || p["token"] != "FOREIGN_FILE_OVERLAP" {
+		t.Fatalf("a mutated foreign file must fail closed: rc=%d %v", rc, p)
+	}
+}
+
+func TestGatePipelineTopologyLifecycleAllowsOwnedPendingOutput(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "")
+	topoCommitAll(t, ws)
+	if _, rc := runTopoArgs(t, ws, "pre_claim"); rc != 0 {
+		t.Fatalf("pre_claim must pass: rc=%d", rc)
+	}
+	holdWriteFile(t, ws, "docs/memory/session.md", "# session\n")
+	p, rc := runTopoArgs(t, ws, "lifecycle")
+	if rc != 1 || p["token"] != "WORKTREE_DIRTY" {
+		t.Fatalf("unowned pending output must block: rc=%d %v", rc, p)
+	}
+	p, rc = runTopoArgs(t, ws, "lifecycle", "--owned-path", "docs/memory/session.md")
+	if rc != 0 || p["status"] != "pass" {
+		t.Fatalf("owned pending output must not block lifecycle: rc=%d %v", rc, p)
+	}
+	p, rc = runTopoArgs(t, ws, "post_claim", "--owned-path", "docs/memory/session.md")
+	if rc != 0 {
+		t.Fatalf("owned pending output must not block post_claim: rc=%d %v", rc, p)
+	}
+}
+
+func TestGatePipelineTopologyDeletedForeignFileFailsClosed(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "")
+	topoCommitAll(t, ws)
+	holdWriteFile(t, ws, "src/operator.go", "package src // operator\n")
+	if _, rc := runTopoArgs(t, ws, "pre_claim"); rc != 0 {
+		t.Fatalf("pre_claim must pass: rc=%d", rc)
+	}
+	if err := os.Remove(filepath.Join(ws, "src", "operator.go")); err != nil {
+		t.Fatal(err)
+	}
+	p, rc := runTopoArgs(t, ws, "lifecycle")
+	if rc != 1 || p["token"] != "FOREIGN_FILE_OVERLAP" {
+		t.Fatalf("a deleted foreign file must fail closed: rc=%d %v", rc, p)
+	}
+}

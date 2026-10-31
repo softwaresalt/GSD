@@ -51,15 +51,15 @@ If the operator requests implementation work, redirect to the Ship agent. Do not
 
 When Stage commits stash entries (for example a capture-only intake), it commits each
 entry's referenced companion documents in the **same commit** as the entry: every new
-`docs/` file named verbatim (exact repo-relative path, standing alone as a whole token — delimited by whitespace, backticks, quotes, or parentheses; markdown emphasis or brackets around the path break the match) in the entry's
-text. Ship's P-011 carry-forward treats an uncommitted new `docs/` document as
+`.md` file of at most 1 MiB under `{{DOCS_ROOT}}/` named verbatim (exact repo-relative path, standing alone as a whole token — delimited by whitespace, backticks, or parentheses; a mention in quotes or after `not `, `never `, or `do not ` does not count; markdown emphasis or brackets around the path break the match) in the entry's
+text. Ship's P-011 carry-forward treats an uncommitted new `{{DOCS_ROOT}}/` document as
 carry-forward state only when an active stash entry names its exact path, so an
 uncommitted referenced document is the exception, not the norm. Archiving an entry
 (Step 5.6) never removes its document references: the referenced document stays in the
 repository and the archived entry keeps naming it; commit the document before or with
 the archive, because an uncommitted document named only by an archived entry is no longer
 carry-forward eligible. Committing a companion document is
-intake only — it never triages the entry or changes any shipment's scope. A document is committed only when it satisfies the complete P-011 containment predicate (a regular file under `docs/` with no empty, `.`, or `..` segment, drive, colon, or backslash, resolving inside the workspace, and neither the file nor any parent directory a symlink or Windows reparse point such as a directory junction); Stage never commits a link or a path that escapes the workspace.
+intake only — it never triages the entry or changes any shipment's scope. A document is committed only when it satisfies the complete P-011 containment predicate (a regular file under `{{DOCS_ROOT}}/` with no empty, `.`, or `..` segment, drive, colon, or backslash, resolving inside the workspace, and neither the file nor any parent directory a symlink or Windows reparse point such as a directory junction); Stage never commits a link or a path that escapes the workspace. Under the Two-Part Clean-Tree Contract (P-011), `{{BACKLOG_DIRECTORY}}/stash.jsonl`, `.gitignore`, and `.gsd/config.yaml` (Part A) may be dirty at any time and are committed alongside Stage's own files, while pre-existing operator edits recorded in the gitignored `.gsd/worktree-baseline.json` (Part B) are foreign: Stage never stages or commits them, and `FOREIGN_FILE_OVERLAP` halts the commit when Stage's own work touches one.
 
 ### Stage Spike/Research Worktree Exception (P-016)
 
@@ -694,7 +694,7 @@ directing the operator to Ship without a shipment ID is a **P-005 policy violati
 
 4a. **Predecessor open closure-condition check (mandatory)**: when assembling a shipment, inspect `{{DOCS_CLOSURE}}/*.md` for any predecessor shipment in the new shipment's dependency chain whose closure artifact declares `closure_status: READY_WITH_CONDITIONS` with any open (`satisfied: false`) condition. When one is found:
    a. Surface `PREDECESSOR_OPEN_CLOSURE_CONDITION: {predecessor_shipment_id} — owner={owner}, due_utc={due_utc}, backlog_item_id={id}` in the Stage session output.
-   b. Wire an explicit `blocks` dependency from the newly assembled shipment onto **each unresolved open-condition `backlog_item_id`** (`backlogit_add_dependency(item_id=new_shipment_id, depends_on=backlog_item_id, dep_type="blocks")`), in addition to the predecessor shipment edge. A `blocks` edge onto an already-shipped predecessor shipment alone is already satisfied once that predecessor is archived as `shipped`, whereas the open condition's `backlog_item_id` stays non-terminal in the queue until the condition is attested. Never apply `dag-root` to bypass the edge.
+   b. Wire an explicit `blocks` dependency from the newly assembled shipment onto **each unresolved open-condition `backlog_item_id`** (`{{OP_ADD_DEPENDENCY_MCP}}(item_id=new_shipment_id, depends_on=backlog_item_id, dep_type="blocks")`), in addition to the predecessor shipment edge. A `blocks` edge onto an already-shipped predecessor shipment alone is already satisfied once that predecessor is archived as `shipped`, whereas the open condition's `backlog_item_id` stays non-terminal in the queue until the condition is attested. Never apply `dag-root` to bypass the edge.
    c. Record the open predecessor condition in the Stage session summary so the operator and Orchestrator see why the shipment is queued behind an unattested predecessor condition.
 
    `gsd gate pipeline-topology --phase pre_claim` reports `PREDECESSOR_CLOSURE_INCOMPLETE` at claim time as the backstop; this Stage check does not replace it. When no predecessor has an open condition, record that none was found.
@@ -774,6 +774,8 @@ prior steps completed. Check the step-completion checklist:
    to Ship without a shipment ID.
 2. If stash entries were consumed — confirm Step 5.6 (archive) completed.
 3. If any step was skipped due to a conditional gate, log why it was skipped.
+
+**Staging handoff**: Stage's staged backlog artifacts reach the default branch through the Orchestrator's Step 1.5 Staging Artifact Merge Gate, never by Stage committing to the default branch. Under `DARK_MODE_ACTIVE` with `merge_approval_pre_authorized: true` (P-017), that publication (the `chore/stage-{shipment_id}` branch and PR, current-HEAD local review readiness, the P-018 `copilot-review` gate, and the merge) is autonomous and needs no manual operator-only publication; the staged files may include the Part A allowed files and exclude Part B foreign files (P-011). Otherwise the operator approves the staging PR merge.
 
 Present the session summary:
 
