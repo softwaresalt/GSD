@@ -497,7 +497,7 @@ func executeShipSubprocessDefault(argv []string, cwd string, timeout time.Durati
 	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0 {
 		// The ship child succeeded but a descendant kept the pipes open past WaitDelay: the outcome is the child's.
 		// This is checked before the deadline: a child killed by the context never exits 0.
-		killSubprocessTree(cmd.Process.Pid)
+		cleanupSubprocessGroupAfterExit(cmd.Process.Pid)
 		return 0, stdout.String(), stderr.String(), false
 	}
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -509,11 +509,15 @@ func executeShipSubprocessDefault(argv []string, cwd string, timeout time.Durati
 			// A descendant holding the output pipes can outlive a child that exited non-zero; the timeout path is
 			// already covered by the platform Cancel.
 			if cmd.Process != nil {
-				killSubprocessTree(cmd.Process.Pid)
+				cleanupSubprocessGroupAfterExit(cmd.Process.Pid)
 			}
 			return exitErr.ExitCode(), stdout.String(), stderr.String(), false
 		}
 		return 127, stdout.String(), err.Error(), false
+	}
+	// A descendant that redirected or closed its stdio can outlive a child that exited 0 and keep mutating.
+	if cmd.Process != nil {
+		cleanupSubprocessGroupAfterExit(cmd.Process.Pid)
 	}
 	return 0, stdout.String(), stderr.String(), false
 }
@@ -930,6 +934,32 @@ func deriveMutationState(finalExit, rc int, timedOut bool, bundle gates.CascadeE
 	return "none"
 }
 
+// closeExitFromEvidence derives a polled run's exit code from a post_close evidence record when no journal is
+// readable. The child's recorded timed_out and exit_code facts are required: a recorded timeout or non-zero exit is
+// indeterminate, and so are missing facts, so neither success nor a postcondition failure is ever guessed. A record
+// written by --recover carries no child facts when the journal was partial; its postcondition verdict was observed
+// directly, so it is derived the way recovery derived it.
+func closeExitFromEvidence(rec map[string]any, verdict string) (int, string) {
+	inv, _ := rec["invocation"].(map[string]any)
+	timedOut, timedOutKnown := inv["timed_out"].(bool)
+	exitCode, exitCodeKnown := inv["exit_code"].(float64)
+	if timedOutKnown && timedOut {
+		return DeriveCloseExitCode("post_close", true, nil, verdict, false, false)
+	}
+	if exitCodeKnown && exitCode != 0 {
+		code := int(exitCode)
+		return DeriveCloseExitCode("post_close", false, &code, verdict, false, false)
+	}
+	if timedOutKnown && exitCodeKnown {
+		code := int(exitCode)
+		return DeriveCloseExitCode("post_close", false, &code, verdict, false, false)
+	}
+	if recovery, _ := rec["recovery"].(map[string]any); recovery["recovered"] == true {
+		return DeriveCloseExitCode("post_close", false, nil, verdict, false, false)
+	}
+	return ExitInvocationIndeterminate, OutcomeInvocationFailed
+}
+
 // PollCascadeClose implements read-only polling of a supervised cascade-close run.
 func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds int) CascadeCloseOutcome {
 	if err := validateCascadeIdentifiers(shipmentID, featureID, "", false); err != nil {
@@ -946,7 +976,7 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 			switch rec["phase"] {
 			case "post_close":
 				verdict := postCloseVerdict(rec)
-				ec, _ := DeriveCloseExitCode("post_close", false, nil, derefString(verdict), false, false)
+				ec, _ := closeExitFromEvidence(rec, derefString(verdict))
 				return CascadeCloseOutcome{
 					ExitCode:             ec,
 					Message:              "derived from post_close evidence record",

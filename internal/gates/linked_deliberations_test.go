@@ -623,8 +623,13 @@ func TestApplyLinkedDeliberationDispositionsStopsAfterFirstFailure(t *testing.T)
 	if plan.Entries[0].Action != DeliberationActionApplyFailed {
 		t.Errorf("first entry must be apply_failed, got %+v", plan.Entries[0])
 	}
-	if later := plan.Entries[1]; later.Action != "transition_and_archive" || later.Location != "queue" {
-		t.Errorf("the later entry must be carried through unapplied, got %+v", later)
+	later := plan.Entries[1]
+	if later.Action != DeliberationActionNotApplied || later.Location != "queue" || later.Outcome == LinkedOutcomeArchived ||
+		later.ReasonCode != "not_applied_after_failure" || !strings.Contains(later.Reason, "100-DL") {
+		t.Errorf("the later entry must be marked not applied and still in queue/, got %+v", later)
+	}
+	if later.FilePath == "" || len(later.LinkSources) == 0 || len(later.LinkedViaItems) == 0 {
+		t.Errorf("the later entry must keep its path and link provenance, got %+v", later)
 	}
 	if plan.AppliedCount != 0 {
 		t.Errorf("AppliedCount = %d, want 0", plan.AppliedCount)

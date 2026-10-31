@@ -233,6 +233,7 @@ func TestPollCascadeCloseNeverFabricatesUnobservedVerdictsOrPhase(t *testing.T) 
 		expectField(t, "postcondition_verdict", out.PostconditionVerdict, w.v)
 	}
 	cascadeFields := map[string]any{"classifier_verdict": "CASCADE", "engine_verdict": "VERIFIED", "selected_close_path": "cascade"}
+	cleanInvocation := map[string]any{"exit_code": 0, "timed_out": false}
 
 	t.Run("terminal journal without recorded verdicts", func(t *testing.T) {
 		tmp, _, _ := engineProbeWorkspace(t)
@@ -259,7 +260,7 @@ func TestPollCascadeCloseNeverFabricatesUnobservedVerdictsOrPhase(t *testing.T) 
 
 	t.Run("post_close record without a journal or recorded verdicts", func(t *testing.T) {
 		tmp, _, _ := engineProbeWorkspace(t)
-		writeEvidenceFixture(t, tmp, "post_close", map[string]any{"post_close": map[string]any{}})
+		writeEvidenceFixture(t, tmp, "post_close", map[string]any{"invocation": cleanInvocation, "post_close": map[string]any{}})
 		check(t, PollCascadeClose(tmp, "050-S", "050-F", 0), want{exit: ExitPostconditionFailed, phase: "post_close"})
 	})
 
@@ -314,12 +315,51 @@ func TestPollCascadeCloseRecordedFieldsAndRecoveryParity(t *testing.T) {
 		tmp, _, _ := engineProbeWorkspace(t)
 		writeEvidenceFixture(t, tmp, "post_close", map[string]any{
 			"classifier_verdict": "CASCADE", "engine_verdict": "VERIFIED", "selected_close_path": "cascade",
+			"invocation": map[string]any{"exit_code": 0, "timed_out": false},
 			"post_close": map[string]any{"postcondition_verdict": "pass"},
 		})
 		out := PollCascadeClose(tmp, "050-S", "050-F", 0)
 		if out.ExitCode != ExitOK || out.OutcomeSource == nil || *out.OutcomeSource != "evidence_record" ||
 			out.PostconditionVerdict == nil || *out.PostconditionVerdict != "pass" {
 			t.Fatalf("want exit 0 from the evidence record, got %+v", out)
+		}
+	})
+
+	t.Run("post_close record derives the exit code from its recorded invocation facts", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			invocation any
+			verdict    string
+			recovered  bool
+			want       int
+		}{
+			{"timed out with a passing verdict", map[string]any{"exit_code": 124, "timed_out": true}, "pass", false, ExitInvocationIndeterminate},
+			{"timed out with a failing verdict", map[string]any{"exit_code": 124, "timed_out": true}, "fail", false, ExitInvocationIndeterminate},
+			{"non-zero child exit", map[string]any{"exit_code": 3, "timed_out": false}, "fail", false, ExitInvocationIndeterminate},
+			{"postcondition failure with a clean child", map[string]any{"exit_code": 0, "timed_out": false}, "fail", false, ExitPostconditionFailed},
+			{"clean child and passing verdict", map[string]any{"exit_code": 0, "timed_out": false}, "pass", false, ExitOK},
+			{"missing invocation object", nil, "pass", false, ExitInvocationIndeterminate},
+			{"missing exit code", map[string]any{"timed_out": false}, "fail", false, ExitInvocationIndeterminate},
+			{"missing timed_out", map[string]any{"exit_code": 0}, "pass", false, ExitInvocationIndeterminate},
+			{"unknown facts", map[string]any{"exit_code": "unknown", "timed_out": "unknown"}, "pass", false, ExitInvocationIndeterminate},
+			{"recovered record with unknown facts keeps the observed verdict", map[string]any{"exit_code": "unknown", "timed_out": "unknown"}, "pass", true, ExitOK},
+			{"recovered record with a recorded timeout", map[string]any{"exit_code": 124, "timed_out": true}, "pass", true, ExitInvocationIndeterminate},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				tmp, _, _ := engineProbeWorkspace(t)
+				extra := map[string]any{"post_close": map[string]any{"postcondition_verdict": tc.verdict}}
+				if tc.invocation != nil {
+					extra["invocation"] = tc.invocation
+				}
+				if tc.recovered {
+					extra["recovery"] = map[string]any{"recovered": true}
+				}
+				writeEvidenceFixture(t, tmp, "post_close", extra)
+				if out := PollCascadeClose(tmp, "050-S", "050-F", 0); out.ExitCode != tc.want {
+					t.Errorf("exit = %d, want %d (%s)", out.ExitCode, tc.want, out.Message)
+				}
+			})
 		}
 	})
 
@@ -715,6 +755,18 @@ func TestShipSubprocessHelperProcess(t *testing.T) {
 	case "parent-fails":
 		startGrandchild("grandchild")
 		os.Exit(3)
+	case "parent-succeeds-quiet":
+		// The grandchild's stdio is not inherited, so the parent exits 0 without any pipe keeping Wait open.
+		grandchild := exec.Command(os.Args[0], "-test.run=^TestShipSubprocessHelperProcess$")
+		grandchild.Env = append(os.Environ(), shipHelperEnv+"=grandchild")
+		if err := grandchild.Start(); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(os.Getenv(shipHelperPIDFileEnv)); err == nil {
+				break
+			}
+		}
 	case "grandchild-short":
 		time.Sleep(8 * time.Second)
 	}

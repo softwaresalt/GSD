@@ -46,6 +46,12 @@ func killSubprocessTree(pid int) {
 	_ = exec.CommandContext(ctx, system32Tool("taskkill"), "/T", "/F", "/PID", strconv.Itoa(pid)).Run()
 }
 
+// cleanupSubprocessGroupAfterExit is intentionally a no-op on Windows: the ship child has already exited, so its PID
+// no longer anchors a process tree and taskkill /T on it could hit a recycled PID. Descendants that outlive a
+// child that exited on its own therefore cannot be cleaned up here; the Job Object limitation is tracked in stash
+// 9CAC4404. The timeout path still kills the whole tree via configureSubprocessGroup.
+func cleanupSubprocessGroupAfterExit(_ int) {}
+
 // configureSubprocessGroup kills the whole process tree on cancellation via taskkill /T /F.
 func configureSubprocessGroup(cmd *exec.Cmd) {
 	cmd.Cancel = func() error {

@@ -93,6 +93,9 @@ const (
 // DeliberationActionApplyFailed marks an entry whose INV-12 apply step failed after cascade-close.
 const DeliberationActionApplyFailed = "apply_failed"
 
+// DeliberationActionNotApplied marks an apply candidate that was skipped because an earlier entry failed to apply.
+const DeliberationActionNotApplied = "not_applied_after_failure"
+
 func buildStatusPrecedence() map[string]int {
 	m := make(map[string]int, len(StatusOrder))
 	for i, code := range StatusOrder {
@@ -1486,15 +1489,27 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 		return entry
 	}
 
-	// After the first failed apply, remaining entries are carried through unchanged and never mutated.
+	// After the first failed apply, remaining entries are never mutated; apply candidates among them are
+	// reported as not applied rather than keeping their planned archived outcome.
 	stopped := false
+	failedID := ""
 	fail := func(entry DeliberationDispositionEntry, reason string) {
 		updatedEntries = append(updatedEntries, recordApplyFailed(entry, reason))
 		stopped = true
+		failedID = entry.DeliberationID
 	}
 
 	for _, entry := range plan.Entries {
-		if stopped || (entry.Action != "transition_and_archive" && entry.Action != "repair_archived_metadata") {
+		isCandidate := entry.Action == "transition_and_archive" || entry.Action == "repair_archived_metadata"
+		if stopped && isCandidate {
+			entry.Action = DeliberationActionNotApplied
+			entry.Outcome = LinkedOutcomeRetainedReadError
+			entry.ReasonCode = "not_applied_after_failure"
+			entry.Reason = fmt.Sprintf("not applied: an earlier deliberation %s failed to apply and the apply step stopped", failedID)
+			updatedEntries = append(updatedEntries, entry)
+			continue
+		}
+		if stopped || !isCandidate {
 			updatedEntries = append(updatedEntries, entry)
 			continue
 		}
@@ -1545,6 +1560,7 @@ func ApplyLinkedDeliberationDispositions(workspace, shipmentID, targetTerminalSt
 					failed.ReasonCode = "apply_failed_dual_homed"
 					updatedEntries = append(updatedEntries, failed)
 					stopped = true
+					failedID = entry.DeliberationID
 					continue
 				}
 				fail(entry, fmt.Sprintf("failed to remove queue source %s after archive write: %v", srcPath, rmErr))
