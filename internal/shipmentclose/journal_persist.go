@@ -1,13 +1,17 @@
 package shipmentclose
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -33,13 +37,16 @@ var (
 		"failed":    true,
 		"abandoned": true,
 		"recovered": true,
+		// never_started: the detached supervisor never took the run; the evidence was rolled back to pre_close.
+		"never_started": true,
 	}
 	TerminalJournalStates = map[string]bool{
-		"complete":  true,
-		"timed_out": true,
-		"failed":    true,
-		"abandoned": true,
-		"recovered": true,
+		"complete":      true,
+		"timed_out":     true,
+		"failed":        true,
+		"abandoned":     true,
+		"recovered":     true,
+		"never_started": true,
 	}
 	ActiveJournalStates = map[string]bool{
 		"pre_close": true,
@@ -75,9 +82,10 @@ func UTCNow() string {
 	return time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
 }
 
-// ArgvSHA256 computes the SHA-256 digest of a command argv slice.
+// ArgvSHA256 computes the SHA-256 digest of the redacted form of a command argv slice, so the raw --message
+// never influences a digest that is committed to evidence.
 func ArgvSHA256(argv []string) string {
-	b, _ := json.Marshal(argv)
+	b, _ := json.Marshal(RedactArgv(argv))
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -197,6 +205,7 @@ type CloseJournal struct {
 	EngineVerdict        string         `json:"engine_verdict,omitempty"`
 	SelectedClosePath    string         `json:"selected_close_path,omitempty"`
 	PostconditionVerdict string         `json:"postcondition_verdict,omitempty"`
+	PhaseWritten         string         `json:"phase_written,omitempty"`
 	EvidencePath         string         `json:"evidence_path,omitempty"`
 	PreCloseSnapshot     map[string]any `json:"pre_close_snapshot,omitempty"`
 	Failures             []string       `json:"failures,omitempty"`
@@ -272,7 +281,12 @@ func LoadJournal(journalDir string) (*CloseJournal, error) {
 	if !info.Mode().IsRegular() || info.Size() > MaxJSONBytes {
 		return nil, &JournalError{Reason: "invalid", Message: "meta.json is not a regular file or exceeds size cap"}
 	}
-	raw, err := os.ReadFile(metaPath)
+	var raw []byte
+	err = retryTransientFileOp(func() error {
+		var readErr error
+		raw, readErr = os.ReadFile(metaPath)
+		return readErr
+	})
 	if err != nil {
 		return nil, &JournalError{Reason: "io", Message: err.Error()}
 	}
@@ -296,6 +310,8 @@ type PairLock struct {
 	Host       string `json:"host"`
 	AcquiredAt string `json:"acquired_at"`
 	Mode       string `json:"mode"`
+
+	handedOff bool
 }
 
 // AcquirePairLock acquires an exclusive O_CREATE|O_EXCL lock for (shipmentID, featureID).
@@ -356,11 +372,418 @@ func ObservePairLock(workspaceRoot, shipmentID, featureID string) (*PairLock, bo
 	return &lock, true, nil
 }
 
-// Release removes the PairLock file if owned by this process.
+// Release removes the PairLock file when this process still holds it. It is a no-op after HandOffTo, and it never
+// removes a lock that has since been taken over by a different run.
 func (l *PairLock) Release() {
-	if l != nil && l.Path != "" {
-		_ = os.Remove(l.Path)
+	if l == nil || l.Path == "" || l.handedOff {
+		return
 	}
+	if l.RunID != "" {
+		var raw []byte
+		gone := false
+		err := retryTransientFileOp(func() error {
+			var rerr error
+			raw, rerr = os.ReadFile(l.Path)
+			if os.IsNotExist(rerr) {
+				gone = true
+				return nil
+			}
+			return rerr
+		})
+		switch {
+		case err == nil && gone:
+			return // the lock file no longer exists
+		case err == nil:
+			var cur PairLock
+			if json.Unmarshal(raw, &cur) == nil && cur.RunID != "" && cur.RunID != l.RunID {
+				return
+			}
+		default:
+			// Ownership cannot be verified, so the lock is left for the operator rather than removed blindly.
+			return
+		}
+	}
+	_ = removeLockFile(l.Path)
+}
+
+// removeLockFile removes path, retrying transient failures (an antivirus or indexer briefly holding the file open on
+// Windows) with the same bounded helper AtomicWriteBytes uses. A file that is already gone is success.
+func removeLockFile(path string) error {
+	return retryTransientFileOp(func() error {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	})
+}
+
+// Sentinel failures of the detached-supervisor handshake.
+var (
+	// ErrLockHandoffTimeout means the parent never completed HandOffTo within DefaultLockHandoffTimeout.
+	ErrLockHandoffTimeout = errors.New("pair lock hand-off barrier timed out")
+	// ErrLockHandoffRunMismatch means the pair lock belongs to a different run.
+	ErrLockHandoffRunMismatch = errors.New("pair lock run_id does not match the supervised run")
+	// ErrLockHandoffLockLost means the pair lock disappeared, or became unreadable, during the barrier.
+	ErrLockHandoffLockLost = errors.New("pair lock disappeared during the hand-off barrier")
+	// ErrLockHandoffOwnerMismatch means the pair lock is owned by neither the parent nor the supervisor.
+	ErrLockHandoffOwnerMismatch = errors.New("pair lock is owned by neither the parent nor the supervisor")
+	// ErrAuthorizeExpired means the authorization validity window elapsed before acknowledgement.
+	ErrAuthorizeExpired = errors.New("authorization validity window expired")
+)
+
+// readLock re-reads the lock file, reporting whether it is present.
+func (l *PairLock) readLock() (cur *PairLock, present bool, err error) {
+	if backlogroot.IsSymlinkOrReparsePoint(l.Path) {
+		return nil, true, &PersistError{ExitCode: ExitLocked, Message: "lock file is a symlink or reparse point"}
+	}
+	raw, err := os.ReadFile(l.Path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, true, err
+	}
+	var parsed PairLock
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, true, err
+	}
+	return &parsed, true, nil
+}
+
+// readLockForRun re-reads the lock file and reports whether it still belongs to l's run.
+func (l *PairLock) readLockForRun() (present, ours bool, err error) {
+	cur, present, err := l.readLock()
+	if cur == nil {
+		return present, false, err
+	}
+	return true, cur.RunID != "" && cur.RunID == l.RunID, nil
+}
+
+// verifyOwnedBy re-reads the lock file and fails unless it still names l's run and pid as its owner.
+func (l *PairLock) verifyOwnedBy(pid int) error {
+	cur, present, err := l.readLock()
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %v", ErrLockHandoffLockLost, err)
+	case !present:
+		return ErrLockHandoffLockLost
+	case cur.RunID == "" || cur.RunID != l.RunID:
+		return fmt.Errorf("%w: lock is held by run %q", ErrLockHandoffRunMismatch, cur.RunID)
+	case cur.OwnerPID != pid:
+		return fmt.Errorf("%w: owner PID %d, want %d", ErrLockHandoffOwnerMismatch, cur.OwnerPID, pid)
+	}
+	return nil
+}
+
+// HandOffTo transfers pair-lock ownership to newOwnerPID: the lock file is atomically rewritten with the new owner
+// and the receiver is marked handed off, so the foreground caller's deferred Release no longer removes the lock.
+func (l *PairLock) HandOffTo(newOwnerPID int) error {
+	if l == nil || l.Path == "" {
+		return errors.New("pair lock has no backing file")
+	}
+	if newOwnerPID <= 0 {
+		return fmt.Errorf("invalid lock hand-off PID %d", newOwnerPID)
+	}
+	present, ours, err := l.readLockForRun()
+	if err != nil {
+		return fmt.Errorf("cannot verify pair lock before hand-off: %w", err)
+	}
+	if !present || !ours {
+		return fmt.Errorf("%w: the lock no longer belongs to run %s", ErrLockHandoffRunMismatch, l.RunID)
+	}
+	prev := l.OwnerPID
+	l.OwnerPID = newOwnerPID
+	b, err := json.MarshalIndent(l, "", "  ")
+	if err == nil {
+		err = AtomicWriteBytes(l.Path, append(b, '\n'))
+	}
+	if err != nil {
+		l.OwnerPID = prev
+		return fmt.Errorf("cannot rewrite pair lock for hand-off: %w", err)
+	}
+	l.handedOff = true
+	return nil
+}
+
+// ReclaimAndRelease takes the lock back from a supervisor that never started, re-arming Release, and removes it.
+// It is idempotent, and it leaves a lock that belongs to a different run untouched.
+func (l *PairLock) ReclaimAndRelease() error {
+	if l == nil || l.Path == "" {
+		return nil
+	}
+	l.handedOff = false
+	present, ours, err := l.readLockForRun()
+	switch {
+	case err != nil:
+		return fmt.Errorf("cannot verify pair lock before reclaim: %w", err)
+	case !present:
+		return nil
+	case !ours:
+		return fmt.Errorf("%w: refusing to remove a lock held by another run", ErrLockHandoffRunMismatch)
+	}
+	return removeLockFile(l.Path)
+}
+
+// AttachPairLock is the supervisor side of the hand-off barrier. It polls the lock while it still belongs to runID
+// and parentPID until supervisorPID owns it, failing closed on timeout, run mismatch, or a vanished lock.
+func AttachPairLock(workspaceRoot, shipmentID, featureID, runID string, parentPID, supervisorPID int) (*PairLock, error) {
+	if supervisorPID <= 0 || parentPID <= 0 {
+		return nil, fmt.Errorf("%w: invalid parent PID %d or supervisor PID %d", ErrLockHandoffOwnerMismatch, parentPID, supervisorPID)
+	}
+	deadline := time.Now().Add(DefaultLockHandoffTimeout)
+	for {
+		lock, locked, err := ObservePairLock(workspaceRoot, shipmentID, featureID)
+		unreadable := false
+		switch {
+		case !locked:
+			return nil, ErrLockHandoffLockLost
+		case lock == nil:
+			var pErr *PersistError
+			if errors.As(err, &pErr) {
+				return nil, fmt.Errorf("%w: %s", ErrLockHandoffLockLost, pErr.Message)
+			}
+			// A concurrent hand-off rewrite can briefly make the file unreadable on some platforms; keep polling.
+			unreadable = true
+		case lock.RunID != runID:
+			return nil, fmt.Errorf("%w: lock is held by run %q", ErrLockHandoffRunMismatch, lock.RunID)
+		case lock.OwnerPID == supervisorPID:
+			return lock, nil
+		case lock.OwnerPID != parentPID:
+			return nil, fmt.Errorf("%w: owner PID %d", ErrLockHandoffOwnerMismatch, lock.OwnerPID)
+		}
+		if !time.Now().Before(deadline) {
+			if unreadable {
+				return nil, fmt.Errorf("%w: the lock stayed unreadable", ErrLockHandoffLockLost)
+			}
+			return nil, ErrLockHandoffTimeout
+		}
+		time.Sleep(LockHandoffPollInterval)
+	}
+}
+
+// Detached-supervisor handshake records, written beside meta.json in the journal directory.
+const (
+	AuthorizeFileName = "authorize.json"
+	AckFileName       = "ack.json"
+	ExitFileName      = "exit.json"
+)
+
+// AuthorizeRecord (authorize.json) is the parent's bounded, nonce-bound authorization for one supervised run.
+type AuthorizeRecord struct {
+	SchemaVersion            int    `json:"schema_version"`
+	RunID                    string `json:"run_id"`
+	Nonce                    string `json:"nonce"`
+	ShipmentID               string `json:"shipment_id"`
+	FeatureID                string `json:"feature_id"`
+	ParentPID                int    `json:"parent_pid"`
+	IssuedAtUTC              string `json:"issued_at_utc"`
+	ExpiresAtUTC             string `json:"expires_at_utc"`
+	ValiditySeconds          int    `json:"validity_seconds"`
+	WindowSeconds            int    `json:"window_seconds"`
+	RecommendedTimeoutBudget int    `json:"recommended_timeout_budget"`
+	TimeoutSeconds           int    `json:"timeout_seconds"`
+	StreamCapBytes           int    `json:"stream_cap_bytes"`
+	QuiescenceGraceSeconds   int    `json:"quiescence_grace_seconds"`
+	Workspace                string `json:"workspace"`
+	BinaryPath               string `json:"binary_path"`
+	BinarySHA256             string `json:"binary_sha256"`
+	ArgvSHA256               string `json:"argv_sha256"`
+	ArgvBoundSHA256          string `json:"argv_bound_sha256"`
+}
+
+// AckRecord (ack.json) proves the supervisor attached the pair lock, passed the pre-spawn checks, and took the run.
+type AckRecord struct {
+	RunID                string `json:"run_id"`
+	Nonce                string `json:"nonce"`
+	AcknowledgedAtUTC    string `json:"acknowledged_at_utc"`
+	ExtendedExpiresAtUTC string `json:"extended_expires_at_utc"`
+}
+
+// ExitRecord (exit.json) is the supervisor's terminal record for the run.
+type ExitRecord struct {
+	RunID        string   `json:"run_id"`
+	State        string   `json:"state"`
+	ExitCode     int      `json:"exit_code"`
+	PhaseWritten string   `json:"phase_written"`
+	Failures     []string `json:"failures"`
+	WrittenAtUTC string   `json:"written_at_utc"`
+}
+
+var (
+	nonceRe     = regexp.MustCompile(`^[0-9a-f]{32,128}$`)
+	sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+const handshakeTimeLayout = "2006-01-02T15:04:05.000000Z"
+
+func formatHandshakeTime(t time.Time) string { return t.UTC().Format(handshakeTimeLayout) }
+
+// newNonce returns a fresh random per-run nonce of 64 lowercase hex characters.
+func newNonce() string {
+	var b [32]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// digestEqual compares two lowercase hex SHA-256 digests in constant time; malformed digests never match.
+func digestEqual(a, b string) bool {
+	return sha256HexRe.MatchString(a) && sha256HexRe.MatchString(b) && hmac.Equal([]byte(a), []byte(b))
+}
+
+// readTrustedJSON decodes a size-capped regular, non-linked JSON file written by a handshake peer. The file is
+// untrusted input: a symlink, reparse point, non-regular file, or an oversized or malformed document is refused.
+func readTrustedJSON(path string, v any) error {
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(path) || !linfo.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(linfo, info) {
+		return fmt.Errorf("%s changed while it was opened", filepath.Base(path))
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, MaxJSONBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > MaxJSONBytes {
+		return fmt.Errorf("%s exceeds the %d byte size cap", filepath.Base(path), MaxJSONBytes)
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		return fmt.Errorf("%s is not valid JSON: %w", filepath.Base(path), err)
+	}
+	return nil
+}
+
+// writeHandshakeJSON atomically writes v as indented JSON; temp files are created 0600 by AtomicWriteBytes.
+func writeHandshakeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return AtomicWriteBytes(path, append(b, '\n'))
+}
+
+// WriteAuthorizeRecord atomically writes authorize.json into jDir.
+func WriteAuthorizeRecord(jDir string, auth AuthorizeRecord) error {
+	return writeHandshakeJSON(filepath.Join(jDir, AuthorizeFileName), auth)
+}
+
+// LoadAuthorizeRecord reads and validates authorize.json from jDir.
+func LoadAuthorizeRecord(jDir string) (*AuthorizeRecord, error) {
+	var auth AuthorizeRecord
+	if err := readTrustedJSON(filepath.Join(jDir, AuthorizeFileName), &auth); err != nil {
+		return nil, err
+	}
+	switch {
+	case auth.SchemaVersion != 1:
+		return nil, fmt.Errorf("%s: unsupported schema_version %d", AuthorizeFileName, auth.SchemaVersion)
+	case !runIDRe.MatchString(auth.RunID):
+		return nil, fmt.Errorf("%s: invalid run_id", AuthorizeFileName)
+	case !nonceRe.MatchString(auth.Nonce):
+		return nil, fmt.Errorf("%s: invalid nonce", AuthorizeFileName)
+	case auth.ParentPID <= 0:
+		return nil, fmt.Errorf("%s: invalid parent_pid %d", AuthorizeFileName, auth.ParentPID)
+	}
+	if err := validateCascadeIdentifiers(auth.ShipmentID, auth.FeatureID, "", false); err != nil {
+		return nil, fmt.Errorf("%s: %w", AuthorizeFileName, err)
+	}
+	for field, value := range map[string]string{"issued_at_utc": auth.IssuedAtUTC, "expires_at_utc": auth.ExpiresAtUTC} {
+		if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
+			return nil, fmt.Errorf("%s: invalid %s", AuthorizeFileName, field)
+		}
+	}
+	return &auth, nil
+}
+
+// AcknowledgeAndExtendAuthorize writes ack.json and extends the authorization to now+windowSeconds, or fails with
+// ErrAuthorizeExpired (writing nothing) when now is already past the issued expiry.
+func AcknowledgeAndExtendAuthorize(jDir string, auth *AuthorizeRecord, now time.Time, windowSeconds int) (*AckRecord, error) {
+	if auth == nil {
+		return nil, errors.New("no authorization to acknowledge")
+	}
+	if windowSeconds <= 0 {
+		return nil, fmt.Errorf("invalid authorization window %d", windowSeconds)
+	}
+	expires, err := time.Parse(time.RFC3339Nano, auth.ExpiresAtUTC)
+	if err != nil {
+		return nil, fmt.Errorf("%s: invalid expires_at_utc", AuthorizeFileName)
+	}
+	if now.After(expires) {
+		return nil, ErrAuthorizeExpired
+	}
+	extended := formatHandshakeTime(now.Add(time.Duration(windowSeconds) * time.Second))
+	ack := &AckRecord{
+		RunID:                auth.RunID,
+		Nonce:                auth.Nonce,
+		AcknowledgedAtUTC:    formatHandshakeTime(now),
+		ExtendedExpiresAtUTC: extended,
+	}
+	// The extended authorization is persisted before ack.json, the signal the parent waits on.
+	extendedAuth := *auth
+	extendedAuth.ExpiresAtUTC = extended
+	if err := WriteAuthorizeRecord(jDir, extendedAuth); err != nil {
+		return nil, err
+	}
+	if err := writeHandshakeJSON(filepath.Join(jDir, AckFileName), ack); err != nil {
+		return nil, err
+	}
+	auth.ExpiresAtUTC = extended
+	return ack, nil
+}
+
+// WriteExitRecord atomically writes exit.json into jDir; the run_id is taken from the journal beside it.
+func WriteExitRecord(jDir string, state string, exitCode int, phaseWritten string, failures []string) error {
+	runID := ""
+	if j, err := LoadJournal(jDir); err == nil {
+		runID = j.RunID
+	}
+	return writeExitRecordFor(jDir, runID, state, exitCode, phaseWritten, failures)
+}
+
+// writeExitRecordFor writes exit.json for an explicit run id, for callers whose journal may not be readable.
+func writeExitRecordFor(jDir, runID, state string, exitCode int, phaseWritten string, failures []string) error {
+	return writeHandshakeJSON(filepath.Join(jDir, ExitFileName), ExitRecord{
+		RunID:        runID,
+		State:        state,
+		ExitCode:     exitCode,
+		PhaseWritten: phaseWritten,
+		Failures:     nonNil(failures),
+		WrittenAtUTC: UTCNow(),
+	})
+}
+
+// RedactArgv returns a copy of argv with the value after "--message" replaced by "[REDACTED_MESSAGE]" and every
+// other element passed through Redact.
+func RedactArgv(argv []string) []string {
+	out := make([]string, len(argv))
+	for i, a := range argv {
+		if i > 0 && argv[i-1] == "--message" {
+			out[i] = "[REDACTED_MESSAGE]"
+			continue
+		}
+		out[i] = Redact(a)
+	}
+	return out
+}
+
+// argvBindingDomain separates the nonce-bound argv digest from every other digest in the package.
+const argvBindingDomain = "gsd.cascade-close.argv-binding.v1\x00"
+
+// ComputeBoundArgvSHA256 returns a domain-separated HMAC-SHA256 over RedactArgv(argv) keyed by the per-run nonce.
+func ComputeBoundArgvSHA256(argv []string, nonce string) string {
+	payload, _ := json.Marshal(RedactArgv(argv))
+	mac := hmac.New(sha256.New, []byte(nonce))
+	mac.Write([]byte(argvBindingDomain))
+	mac.Write(payload)
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // TombstonePairLock moves a stale PairLock to a .tombstone file.
@@ -454,16 +877,32 @@ func AtomicWriteBytes(targetPath string, data []byte) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
+	if err := retryTransientFileOp(func() error { return os.Rename(tmpName, targetPath) }); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// Bounds of retryTransientFileOp: on Windows a rename or remove fails with a sharing violation or "Access is
+// denied" while another process (a polling reader, an antivirus scanner, an indexer) briefly holds the file open.
+const (
+	transientFileOpAttempts = 10
+	transientFileOpDelay    = 20 * time.Millisecond
+)
+
+// retryTransientFileOp runs op up to transientFileOpAttempts times, pausing between failures, and returns the last
+// error once the bound is exhausted (fail closed).
+func retryTransientFileOp(op func() error) error {
 	var lastErr error
-	for attempt := 0; attempt < 5; attempt++ {
-		if err := os.Rename(tmpName, targetPath); err == nil {
+	for attempt := 0; attempt < transientFileOpAttempts; attempt++ {
+		if lastErr = op(); lastErr == nil {
 			return nil
-		} else {
-			lastErr = err
-			time.Sleep(20 * time.Millisecond)
+		}
+		if attempt < transientFileOpAttempts-1 {
+			time.Sleep(transientFileOpDelay)
 		}
 	}
-	_ = os.Remove(tmpName)
 	return lastErr
 }
 

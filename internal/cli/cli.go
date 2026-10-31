@@ -1344,6 +1344,11 @@ func runShipment(args []string, stdout, stderr io.Writer) int {
 
 func cascadeCloseMode(args []string) string {
 	for _, a := range args {
+		if a == "--supervisor-run" || a == "--shim" {
+			return "supervisor"
+		}
+	}
+	for _, a := range args {
 		if a == "--recover" {
 			return "recover"
 		}
@@ -1396,7 +1401,7 @@ func formatCascadeCloseJSON(mode string, outcome shipmentclose.CascadeCloseOutco
 	if outcome.PhaseWritten != nil {
 		phaseWritten = *outcome.PhaseWritten
 	}
-	if mode == "mutating" || mode == "detach" || mode == "poll" || mode == "recover" {
+	if mode == "mutating" || mode == "detach" || mode == "supervisor" || mode == "poll" || mode == "recover" {
 		if m, ok := mutationMap[outcome.ExitCode]; ok {
 			mutation = m
 		}
@@ -1463,7 +1468,7 @@ func formatCascadeCloseJSON(mode string, outcome shipmentclose.CascadeCloseOutco
 		"failures":              failures,
 		"operator_action":       opAction,
 	}
-	if mode == "detach" || mode == "poll" || mode == "recover" {
+	if mode == "detach" || mode == "supervisor" || mode == "poll" || mode == "recover" {
 		payload["journal_path"] = strOrNil(outcome.JournalPath)
 	}
 	if mode == "poll" {
@@ -1508,11 +1513,52 @@ func emitCascadeClose(mode string, outcome shipmentclose.CascadeCloseOutcome, em
 	return outcome.ExitCode
 }
 
+// runDetachedSupervisorFunc is the entry point of the internal `--supervisor-run` mode; tests replace it.
+var runDetachedSupervisorFunc = shipmentclose.RunDetachedSupervisor
+
+// runCascadeCloseSupervisor serves the internal `--supervisor-run <run_id>` (alias `--shim`) mode, which the
+// detached `--detach` launch re-executes in the background. It is intentionally absent from the usage text.
+func runCascadeCloseSupervisor(values map[string]string, flags map[string]bool, mode string, emitJSON bool, failParse func(string) int, stdout, stderr io.Writer) int {
+	runID, hasRun := values["--supervisor-run"]
+	shimRunID, hasShim := values["--shim"]
+	if hasRun && hasShim {
+		return failParse("--supervisor-run and --shim cannot be combined")
+	}
+	if hasShim {
+		runID = shimRunID
+	}
+	if !shipmentclose.RunIDRegex.MatchString(runID) {
+		return failParse("the supervisor run id must be 32 lowercase hex characters")
+	}
+	for _, rf := range []string{"--shipment", "--feature"} {
+		if _, ok := values[rf]; !ok {
+			return failParse(fmt.Sprintf("the supervisor mode requires %s", rf))
+		}
+	}
+	for _, stray := range []string{"--sha", "--message", "--author", "--timeout", "--caller-wait", "--wait"} {
+		if _, ok := values[stray]; ok {
+			return failParse(fmt.Sprintf("%s cannot be combined with the supervisor mode", stray))
+		}
+	}
+	for _, stray := range []string{"--detach", "--poll", "--recover", "--classify-only", "--replace-pre-close", "--dry-run", "--confirm-owner-dead", "--confirm-engine-stopped"} {
+		if flags[stray] {
+			return failParse(fmt.Sprintf("%s cannot be combined with the supervisor mode", stray))
+		}
+	}
+	workspace := values["--workspace"]
+	if workspace == "" {
+		workspace = "."
+	}
+	outcome := runDetachedSupervisorFunc(workspace, values["--shipment"], values["--feature"], runID)
+	return emitCascadeClose(mode, outcome, emitJSON, stdout, stderr)
+}
+
 func runShipmentCascadeClose(args []string, stdout, stderr io.Writer) int {
 	valueFlags := map[string]bool{
 		"--shipment": true, "--feature": true, "--sha": true,
 		"--message": true, "--author": true, "--timeout": true,
 		"--caller-wait": true, "--wait": true, "--workspace": true, "-w": true,
+		"--supervisor-run": true, "--shim": true,
 	}
 	boolFlags := map[string]bool{
 		"--classify-only": true, "--replace-pre-close": true, "--json": true,
@@ -1580,6 +1626,11 @@ func runShipmentCascadeClose(args []string, stdout, stderr io.Writer) int {
 	polling := flags["--poll"]
 	recovering := flags["--recover"]
 	classifyOnly := flags["--classify-only"]
+	_, hasSupervisorRun := values["--supervisor-run"]
+	_, hasShim := values["--shim"]
+	if hasSupervisorRun || hasShim {
+		return runCascadeCloseSupervisor(values, flags, mode, emitJSON, failParse, stdout, stderr)
+	}
 	reqFlags := []string{"--shipment", "--feature", "--sha"}
 	if polling || recovering {
 		reqFlags = []string{"--shipment", "--feature"}

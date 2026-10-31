@@ -471,7 +471,7 @@ is never answered with `SAFE_CLOSE`.
 | Code | Meaning | `mutation_possible` (mutating mode) | Operator review |
 |---|---|---|---|
 | `0` | Mutating: every postcondition passed. `--classify-only`: `CASCADE` selected. | `yes` | No |
-| `2` | Input, I/O, no-clobber refusal, disposition planning error, or pre-invocation write failure. Nothing mutated. | `no` | No |
+| `2` | Input, I/O, no-clobber refusal, disposition planning error, or pre-invocation write failure. Also a `--detach` run whose supervisor never started the engine (it exited, refused, or never acknowledged within the startup-ack barrier, or its authorization expired before the child spawned): the evidence record is rolled back to `pre_close` with `phase_written: pre_close` and the failure `the supervised run ended: never_started` (a later `--poll` reports the same). Nothing mutated. | `no` | No |
 | `3` | The selected close path is not `CASCADE` (classifier `SAFE_CLOSE`, or engine `UNVERIFIED`). Verdict recorded, nothing invoked. | `no` | No |
 | `4` | Pre-invocation revalidation drift: snapshot, engine re-probe, binary hash, or a difference from the `cascade`-selected `--classify-only` record. Nothing invoked. Never answered with `SAFE_CLOSE`. | `no` | Yes |
 | `5` | A postcondition failed, including a non-empty `post_close.linked_deliberation_drift`. | `yes` | Yes |
@@ -496,7 +496,16 @@ streams (`stdout.raw`, `stderr.raw`), the child-start marker (`child_started.jso
 exit sentinel (`exit.json`, which carries the per-stream quiescence verdict), and the
 final `outcome.json`. A clean exit-0 run removes `stdout.raw`, `stderr.raw` and `launch.json`
 afterwards, leaving the small JSON records (`meta.json`, `child_started.json`, `exit.json` and
-`outcome.json`, plus the barrier files of a `--detach` run) for `--poll`. A wrapper killed mid-ship leaves the journal behind, which is what
+`outcome.json`, plus the barrier files of a `--detach` run) for `--poll`. A `--detach`
+run also records a supervisor handshake in the journal directory: `authorize.json`
+(written by the parent before the supervisor is spawned: the run's authorization validity
+window, the parent PID, and the argv, binary and bounds the supervisor must re-verify),
+`ack.json` (written by the supervisor only after it has attached to the handed-off pair
+lock and passed the pre-spawn checks, which re-extends the authorization window), and
+`exit.json` (written when the run finishes, or with state `never_started` when the
+supervisor did not start the engine). The `pre_close` evidence record carries the
+`authorize_validity_seconds`, `authorize_window_seconds` and `recommended_timeout_budget`
+calibration (`GSD_CASCADE_AUTHORIZE_VALIDITY_SECONDS` accepts 30 to 600 seconds). A wrapper killed mid-ship leaves the journal behind, which is what
 `--poll` and `--recover` read. The directory is created through a trusted-directory
 check (no symlink or junction component, inside the workspace), files are `0600` on
 POSIX, and every read is size-capped and schema-checked. On Windows the mode bits do not

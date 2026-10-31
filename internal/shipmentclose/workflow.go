@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 )
 
@@ -118,12 +119,13 @@ func classifierVerdictOf(c gates.CascadeEligibilityResult) string {
 }
 
 // probeEngineSemantics probes the resolved binary and fails closed: a probe error yields an UNVERIFIED decision.
-func probeEngineSemantics(binaryPath string) (gates.EngineSemanticsDecision, error) {
-	version, commit, _, err := gates.ProbeBacklogitVersionFunc(binaryPath, engineProbeTimeout)
+// It also returns the measured probe latency, which calibrates the authorization window and timeout budget.
+func probeEngineSemantics(binaryPath string) (gates.EngineSemanticsDecision, time.Duration, error) {
+	version, commit, latency, err := gates.ProbeBacklogitVersionFunc(binaryPath, engineProbeTimeout)
 	if err != nil {
 		version, commit = "", ""
 	}
-	return gates.AssessCascadeEngineSemantics("cli", "cli", version, commit), err
+	return gates.AssessCascadeEngineSemantics("cli", "cli", version, commit), latency, err
 }
 
 func sameEngineIdentity(a, b gates.EngineSemanticsDecision) bool {
@@ -138,7 +140,7 @@ func snapshotMaps(snaps []gates.MemberEvidenceSnapshot) []map[string]any {
 	return out
 }
 
-func buildPreClose(preClass gates.CascadeEligibilityResult, sim gates.EngineSemanticsSimulation, engineDec gates.EngineSemanticsDecision, probeErr error, closeSel gates.ClosePathSelection, delibPlan gates.DispositionPlanResult, memberSnaps, outOfManifestSnaps []gates.MemberEvidenceSnapshot) map[string]any {
+func buildPreClose(preClass gates.CascadeEligibilityResult, sim gates.EngineSemanticsSimulation, engineDec gates.EngineSemanticsDecision, probeErr error, probeLatency time.Duration, closeSel gates.ClosePathSelection, delibPlan gates.DispositionPlanResult, memberSnaps, outOfManifestSnaps []gates.MemberEvidenceSnapshot) map[string]any {
 	semantics := engineDec.ToMap()
 	if probeErr != nil {
 		semantics["probe_error"] = probeErr.Error()
@@ -156,7 +158,15 @@ func buildPreClose(preClass gates.CascadeEligibilityResult, sim gates.EngineSema
 		"engine_simulation":               sim.ToMap(),
 		"deliberation_plan":               delibPlan.ToMap(),
 		"observation_set":                 snapshotMaps(memberSnaps),
+		"authorize_validity_seconds":      ResolveAuthorizeValiditySeconds(probeLatency),
+		"authorize_window_seconds":        DefaultAuthorizeWindowSeconds,
+		"recommended_timeout_budget":      recommendedTimeoutBudget(preClass, probeLatency),
 	}
+}
+
+// recommendedTimeoutBudget is the calibrated close timeout for the shipment and its manifest members.
+func recommendedTimeoutBudget(preClass gates.CascadeEligibilityResult, probeLatency time.Duration) int {
+	return ComputeCascadeTimeoutBudget(len(preClass.ManifestItemIDs)+1, probeLatency >= 2*time.Second)
 }
 
 // priorCascadeSelection returns the engine semantics of an existing pre_close record that selected the cascade path.
@@ -202,6 +212,29 @@ func supersedePostClose(workspaceRoot, shipmentID, evPath string, raw []byte, ex
 	return oldRunID, CascadeCloseOutcome{}, false
 }
 
+// closeReasonLinkedDeliberationCorrupt is the close-path reason code recorded when the INV-12 gate forces safe_close.
+const closeReasonLinkedDeliberationCorrupt = "LINKED_DELIBERATION_CORRUPT_OR_AMBIGUOUS"
+
+// enforceLinkedDeliberationGate forces safe_close when a linked deliberation is corrupt or dual-homed (INV-12), so
+// the cascade never mutates the backlog only to fail post-mutation. It returns the offending deliberation IDs.
+func enforceLinkedDeliberationGate(sel gates.ClosePathSelection, plan gates.DispositionPlanResult) (gates.ClosePathSelection, []string) {
+	hasCorrupt, ids := plan.HasCorruptOrAmbiguous()
+	if !hasCorrupt || sel.SelectedClosePath != gates.ClosePathCascade {
+		return sel, nil
+	}
+	sel.SelectedClosePath = gates.ClosePathSafeClose
+	sel.ReasonCode = closeReasonLinkedDeliberationCorrupt
+	return sel, ids
+}
+
+// linkedDeliberationGateMessage appends the gate's offending deliberation IDs to the classification summary.
+func linkedDeliberationGateMessage(summary string, corruptIDs []string) string {
+	if len(corruptIDs) == 0 {
+		return summary
+	}
+	return fmt.Sprintf("%s SAFE_CLOSE forced: linked deliberation(s) %s are corrupt or dual-homed.", summary, strings.Join(corruptIDs, ", "))
+}
+
 // RunClassifyOnly runs --classify-only (with optional --replace-pre-close) and writes the pre_close evidence record.
 func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, resolved ResolvedBinary, replacePreClose bool) CascadeCloseOutcome {
 	if err := validateCascadeIdentifiers(shipmentID, featureID, mergeSHA, true); err != nil {
@@ -211,13 +244,12 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 			Failures: []string{err.Error()},
 		}
 	}
-	lock, locked, _ := ObservePairLock(workspaceRoot, shipmentID, featureID)
-	if locked && lock != nil {
-		return CascadeCloseOutcome{
-			ExitCode: ExitLocked,
-			Message:  fmt.Sprintf("pair lock is already held by PID %d", lock.OwnerPID),
-			Failures: []string{fmt.Sprintf("pair lock is already held by PID %d", lock.OwnerPID)},
+	if lock, locked, _ := ObservePairLock(workspaceRoot, shipmentID, featureID); locked {
+		msg := "pair lock exists but is unreadable, torn, or a symlink"
+		if lock != nil {
+			msg = fmt.Sprintf("pair lock is already held by PID %d", lock.OwnerPID)
 		}
+		return CascadeCloseOutcome{ExitCode: ExitLocked, Message: msg, Failures: []string{msg}}
 	}
 	var supersedesRunID string
 	evPath, err := BuildEvidencePath(workspaceRoot, shipmentID, featureID)
@@ -228,6 +260,17 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 			Failures: []string{err.Error()},
 		}
 	}
+	lockMode := "classify_only"
+	if replacePreClose {
+		lockMode = "replace_pre_close"
+	}
+	pairLock, lockErr := AcquirePairLock(workspaceRoot, shipmentID, featureID, NewRunID(), lockMode)
+	if lockErr != nil {
+		code, msg := pairLockFailure(lockErr)
+		return CascadeCloseOutcome{ExitCode: code, Message: msg, Failures: []string{msg}}
+	}
+	defer pairLock.Release()
+
 	if info, err := os.Stat(evPath); err == nil && info.Mode().IsRegular() {
 		raw, err := os.ReadFile(evPath)
 		if err != nil {
@@ -246,11 +289,12 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 			}
 		}
 		if existing["phase"] == "invoking" {
+			recAvail, _ := EvaluateRecoveryAvailability("invoking", false, nil, LivenessReport{}, nil)
 			return CascadeCloseOutcome{
 				ExitCode:          ExitLocked,
 				Message:           "an invoking evidence record already exists for this pair",
 				EvidencePath:      strPtr(evPath),
-				RecoveryAvailable: boolPtr(true),
+				RecoveryAvailable: boolPtr(recAvail),
 				Failures:          []string{"an invoking evidence record already exists for this pair"},
 			}
 		}
@@ -284,9 +328,10 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 	preSnaps := gates.CaptureMemberSnapshots(storageRoot, preClass.ManifestItemIDs)
 
 	classifierVerdict := classifierVerdictOf(preClass)
-	engineDec, probeErr := probeEngineSemantics(resolved.Path)
+	engineDec, probeLatency, probeErr := probeEngineSemantics(resolved.Path)
 	closeSel := gates.SelectClosePath(classifierVerdict, preClass.ReasonCode, engineDec)
 	delibPlan := gates.ComputeLinkedDeliberationDisposition(workspaceRoot, shipmentID, engineDec.EngineVerdict, storageRoot)
+	closeSel, corruptIDs := enforceLinkedDeliberationGate(closeSel, delibPlan)
 	selectedClosePath := closeSel.SelectedClosePath
 	engineVerdict := engineDec.EngineVerdict
 	exitCode := ExitSafeCloseSelected
@@ -309,7 +354,7 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 			"binary_path":   resolved.Path,
 			"binary_sha256": resolved.SHA256,
 		},
-		"pre_close": buildPreClose(preClass, sim, engineDec, probeErr, closeSel, delibPlan, preSnaps,
+		"pre_close": buildPreClose(preClass, sim, engineDec, probeErr, probeLatency, closeSel, delibPlan, preSnaps,
 			gates.CaptureMemberSnapshots(storageRoot, preClass.OutOfManifestDescendantIDs)),
 	}
 	if supersedesRunID != "" {
@@ -326,7 +371,7 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 	}
 	return CascadeCloseOutcome{
 		ExitCode:          exitCode,
-		Message:           preClass.Summary,
+		Message:           linkedDeliberationGateMessage(preClass.Summary, corruptIDs),
 		EvidencePath:      strPtr(writtenPath),
 		PhaseWritten:      strPtr("pre_close"),
 		ClassifierVerdict: strPtr(classifierVerdict),
@@ -338,24 +383,141 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 // ExecuteShipSubprocessFunc is an injectable seam for executing backlogit shipment ship.
 var ExecuteShipSubprocessFunc = executeShipSubprocessDefault
 
+// Detached-supervisor seams (223.003-T): injectable clock, pid, hooks, binary verification, and spawner.
+var (
+	// SupervisorNowFunc is the clock used for authorization expiry decisions.
+	SupervisorNowFunc = func() time.Time { return time.Now().UTC() }
+	// SupervisorPIDFunc reports the supervisor's own PID for AttachPairLock; tests running the supervisor
+	// in-process inject the PID of a real helper process.
+	SupervisorPIDFunc = os.Getpid
+	// SupervisorGetwdFunc reports the supervisor's working directory for the canonical cwd == workspace check.
+	SupervisorGetwdFunc = os.Getwd
+	// SupervisorBeforeHandOffHook, when set, runs in the parent after the supervisor spawned and before HandOffTo.
+	SupervisorBeforeHandOffHook func()
+	// VerifyBinarySHA256Func re-hashes the resolved binary before the ship child spawns.
+	VerifyBinarySHA256Func = verifyBinarySHA256Default
+	// DetachSupervisorSpawner launches the detached supervisor and reports its PID.
+	DetachSupervisorSpawner DetachSupervisorSpawnerFunc = spawnDetachedSupervisorDefault
+)
+
+// DetachSupervisorSpawnerFunc launches the detached supervisor for a run and returns its PID.
+type DetachSupervisorSpawnerFunc func(workspace, shipmentID, featureID, runID string) (supervisorPID int, err error)
+
+// newShipCommand builds the `backlogit shipment ship` command for executeShipSubprocessDefault. The command runs
+// in its own process group/tree, killed on cancellation, and WaitDelay bounds Wait when a child keeps the pipes open.
+func newShipCommand(ctx context.Context, argv []string, cwd string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir = cwd
+	configureSubprocessGroup(cmd)
+	cmd.WaitDelay = KillWaitDuration
+	return cmd
+}
+
+// loadEvidenceRecordMap reads and parses the evidence record at evPath, returning nil when it is missing,
+// unreadable, not a regular file, or a symlink.
+func loadEvidenceRecordMap(evPath string) map[string]any {
+	info, err := os.Lstat(evPath)
+	if err != nil || !info.Mode().IsRegular() || backlogroot.IsSymlinkOrReparsePoint(evPath) {
+		return nil
+	}
+	raw, err := os.ReadFile(evPath)
+	if err != nil {
+		return nil
+	}
+	var rec map[string]any
+	if json.Unmarshal(raw, &rec) != nil {
+		return nil
+	}
+	return rec
+}
+
+// resolvePollPhaseWritten reports the phase a polled run actually wrote, or nil when it is unobserved.
+func resolvePollPhaseWritten(j *CloseJournal, rec map[string]any) *string {
+	recPhase := recordString(rec, "phase")
+	switch {
+	case j != nil && j.State == OutcomeNeverStarted && j.PhaseWritten != "invoking":
+		return strPtr("pre_close")
+	case j != nil && j.Outcome == OutcomePostWriteFailed, recPhase != nil && *recPhase == "invoking":
+		return strPtr("invoking")
+	case j != nil && j.PhaseWritten != "":
+		return strPtr(j.PhaseWritten)
+	}
+	return recPhase
+}
+
+// observedField returns the journal value when recorded, else the evidence record's value, else nil.
+func observedField(journalValue string, rec map[string]any, key string) *string {
+	if journalValue != "" {
+		return strPtr(journalValue)
+	}
+	return recordString(rec, key)
+}
+
+// postCloseVerdict returns the postcondition verdict recorded in a post_close evidence record, or nil.
+func postCloseVerdict(rec map[string]any) *string {
+	pc, _ := rec["post_close"].(map[string]any)
+	return recordString(pc, "postcondition_verdict")
+}
+
+// pairLockFailure maps an AcquirePairLock error to its exit code and message.
+func pairLockFailure(err error) (int, string) {
+	var pErr *PersistError
+	if errors.As(err, &pErr) {
+		return pErr.ExitCode, pErr.Message
+	}
+	return ExitInput, err.Error()
+}
+
+// inspectLockedPairRecoveryAvailable reports, read-only, whether a pair that refused the lock holds a recoverable invoking record.
+func inspectLockedPairRecoveryAvailable(workspaceRoot, shipmentID, featureID, evPath string) bool {
+	phase, _ := loadEvidenceRecordMap(evPath)["phase"].(string)
+	lock, locked, _ := ObservePairLock(workspaceRoot, shipmentID, featureID)
+	var liveness LivenessReport
+	if lock != nil {
+		liveness = CheckRecordedProcessLiveness(ProcessIdentity{PID: lock.OwnerPID, Host: lock.Host})
+	}
+	available, _ := EvaluateRecoveryAvailability(phase, locked, lock, liveness, nil)
+	return available && !ownerLivenessUnverified(lock, liveness)
+}
+
+// ownerLivenessUnverified reports a lock whose owner is neither alive nor provably dead (for example, a lock held
+// by another host), so its owner may still be mutating and recovery must not be offered on that basis.
+func ownerLivenessUnverified(lock *PairLock, liveness LivenessReport) bool {
+	return lock != nil && !liveness.Alive && !liveness.ProvablyDead
+}
+
 func executeShipSubprocessDefault(argv []string, cwd string, timeout time.Duration) (int, string, string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = cwd
+	cmd := newShipCommand(ctx, argv, cwd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0 {
+		// The ship child succeeded but a descendant kept the pipes open past WaitDelay: the outcome is the child's.
+		// This is checked before the deadline: a child killed by the context never exits 0.
+		cleanupSubprocessGroupAfterExit(cmd.Process.Pid)
+		return 0, stdout.String(), stderr.String(), false
+	}
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return 124, stdout.String(), stderr.String(), true
 	}
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
+			// A descendant holding the output pipes can outlive a child that exited non-zero; the timeout path is
+			// already covered by the platform Cancel.
+			if cmd.Process != nil {
+				cleanupSubprocessGroupAfterExit(cmd.Process.Pid)
+			}
 			return exitErr.ExitCode(), stdout.String(), stderr.String(), false
 		}
 		return 127, stdout.String(), err.Error(), false
+	}
+	// A descendant that redirected or closed its stdio can outlive a child that exited 0 and keep mutating.
+	if cmd.Process != nil {
+		cleanupSubprocessGroupAfterExit(cmd.Process.Pid)
 	}
 	return 0, stdout.String(), stderr.String(), false
 }
@@ -402,6 +564,33 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
 	}
+	// The detached supervisor re-executes in the workspace, so the path it receives must be absolute.
+	workspaceAbs := opts.Workspace
+	if opts.Detach {
+		if workspaceAbs, err = filepath.Abs(opts.Workspace); err != nil {
+			return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
+		}
+	}
+	runID := NewRunID()
+	mode := "mutating"
+	if opts.Detach {
+		mode = "detach"
+	}
+	lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, runID, mode)
+	if err != nil {
+		code, msg := pairLockFailure(err)
+		if code == ExitLocked {
+			return CascadeCloseOutcome{
+				ExitCode:          ExitLocked,
+				Message:           msg,
+				EvidencePath:      strPtr(evPath),
+				RecoveryAvailable: boolPtr(inspectLockedPairRecoveryAvailable(opts.Workspace, opts.ShipmentID, opts.FeatureID, evPath)),
+				Failures:          []string{msg},
+			}
+		}
+		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
+	}
+	defer lock.Release()
 
 	var priorRecord map[string]any
 	if info, err := os.Stat(evPath); err == nil && info.Mode().IsRegular() {
@@ -415,7 +604,8 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		}
 		priorRecord = existing
 		if existing["phase"] == "invoking" || existing["phase"] == "post_close" {
-			recAvail := existing["phase"] == "invoking"
+			phase, _ := existing["phase"].(string)
+			recAvail, _ := EvaluateRecoveryAvailability(phase, false, nil, LivenessReport{}, nil)
 			return CascadeCloseOutcome{
 				ExitCode:          ExitLocked,
 				Message:           fmt.Sprintf("existing evidence record is in phase %v", existing["phase"]),
@@ -426,38 +616,18 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		}
 	}
 
-	runID := NewRunID()
-	mode := "mutating"
-	if opts.Detach {
-		mode = "detach"
-	}
-	lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, runID, mode)
-	if err != nil {
-		var pErr *PersistError
-		if errors.As(err, &pErr) && pErr.ExitCode == ExitLocked {
-			return CascadeCloseOutcome{
-				ExitCode:          ExitLocked,
-				Message:           pErr.Message,
-				EvidencePath:      strPtr(evPath),
-				RecoveryAvailable: boolPtr(false),
-				Failures:          []string{pErr.Message},
-			}
-		}
-		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
-	}
-	defer lock.Release()
-
 	preClass := gates.EvaluateShipmentCascadeEligibility(opts.Workspace, opts.ShipmentID, "")
 	sim := gates.SimulateCascadeShipSemantics(opts.Workspace, opts.ShipmentID, "")
 	storageRoot := gates.ResolveBacklogStorageRoot(opts.Workspace, nil)
 	preSnaps := gates.CaptureMemberSnapshots(storageRoot, preClass.ManifestItemIDs)
 	classifierVerdict := classifierVerdictOf(preClass)
-	engineDec, probeErr := probeEngineSemantics(opts.Resolved.Path)
+	engineDec, probeLatency, probeErr := probeEngineSemantics(opts.Resolved.Path)
 	closeSel := gates.SelectClosePath(classifierVerdict, preClass.ReasonCode, engineDec)
 	delibPlan := gates.ComputeLinkedDeliberationDisposition(opts.Workspace, opts.ShipmentID, engineDec.EngineVerdict, storageRoot)
+	closeSel, corruptIDs := enforceLinkedDeliberationGate(closeSel, delibPlan)
 	outSnaps := gates.CaptureMemberSnapshots(storageRoot, preClass.OutOfManifestDescendantIDs)
 	delibSnaps := gates.CaptureMemberSnapshots(storageRoot, delibPlan.DeliberationIDs())
-	preClose := buildPreClose(preClass, sim, engineDec, probeErr, closeSel, delibPlan, preSnaps, outSnaps)
+	preClose := buildPreClose(preClass, sim, engineDec, probeErr, probeLatency, closeSel, delibPlan, preSnaps, outSnaps)
 	engineVerdict := engineDec.EngineVerdict
 
 	driftOutcome := func() CascadeCloseOutcome {
@@ -499,7 +669,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		}
 		return CascadeCloseOutcome{
 			ExitCode:          ExitSafeCloseSelected,
-			Message:           preClass.Summary,
+			Message:           linkedDeliberationGateMessage(preClass.Summary, corruptIDs),
 			EvidencePath:      strPtr(written),
 			PhaseWritten:      strPtr("pre_close"),
 			ClassifierVerdict: strPtr(classifierVerdict),
@@ -519,7 +689,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	if !bytes.Equal(planBefore, planAfter) {
 		return driftOutcome()
 	}
-	reDec, reProbeErr := probeEngineSemantics(opts.Resolved.Path)
+	reDec, _, reProbeErr := probeEngineSemantics(opts.Resolved.Path)
 	if reProbeErr != nil || !sameEngineIdentity(engineDec, reDec) {
 		return driftOutcome()
 	}
@@ -528,6 +698,16 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	journal, jDir, err := CreateJournal(opts.Workspace, opts.ShipmentID, opts.FeatureID, opts.MergeSHA, mode, timeout, opts.CallerWaitSeconds, shipArgv)
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
+	}
+	// The journal, the evidence records, and the pair lock must all name one run: the detached supervisor attaches
+	// to the lock by the run id it reads from the journal.
+	journal.RunID = runID
+	if err := SaveJournal(jDir, journal); err != nil {
+		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), JournalPath: strPtr(jDir), Failures: []string{err.Error()}}
+	}
+
+	if opts.Detach {
+		clearHandshakeFiles(jDir)
 	}
 
 	invokingRecord := map[string]any{
@@ -541,11 +721,52 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		"classifier_verdict":  "CASCADE",
 		"engine_verdict":      engineVerdict,
 		"selected_close_path": "cascade",
+		"tool":                map[string]any{"binary_path": opts.Resolved.Path, "binary_sha256": opts.Resolved.SHA256},
+		"argv_sha256":         journal.ArgvSHA256,
+		"argv_match":          true,
 		"pre_close":           preClose,
 	}
 	if _, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, invokingRecord); err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), JournalPath: strPtr(jDir), Failures: []string{err.Error()}}
 	}
+
+	state := cascadeRunState{
+		opts: opts, shipArgv: shipArgv, timeout: timeout, journal: journal, jDir: jDir, evPath: evPath,
+		engineVerdict: engineVerdict, capturedAt: invokingRecord["captured_at"], preCloseRecord: preClose,
+		preClass: preClass, sim: sim, delibPlan: delibPlan, preSnaps: preSnaps, outSnaps: outSnaps, delibSnaps: delibSnaps, storageRoot: storageRoot,
+	}
+	if opts.Detach {
+		return launchDetachedSupervisor(state, lock, workspaceAbs, probeLatency)
+	}
+	return executeSupervisedClose(state)
+}
+
+// cascadeRunState carries everything the supervised close needs once the invoking evidence record is durable.
+type cascadeRunState struct {
+	opts           RunCascadeCloseOptions
+	shipArgv       []string
+	timeout        int
+	journal        *CloseJournal
+	jDir           string
+	evPath         string
+	engineVerdict  string
+	capturedAt     any
+	preCloseRecord any
+	preClass       gates.CascadeEligibilityResult
+	sim            gates.EngineSemanticsSimulation
+	delibPlan      gates.DispositionPlanResult
+	preSnaps       []gates.MemberEvidenceSnapshot
+	outSnaps       []gates.MemberEvidenceSnapshot
+	delibSnaps     []gates.MemberEvidenceSnapshot
+	storageRoot    string
+}
+
+// executeSupervisedClose runs `backlogit shipment ship` and finalizes the post_close evidence and journal. It runs
+// in-process for an attached close and inside the detached supervisor for a detached one; the caller holds the pair lock.
+func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
+	opts, shipArgv, timeout, journal, jDir, evPath := s.opts, s.shipArgv, s.timeout, s.journal, s.jDir, s.evPath
+	preClass, sim, delibPlan, storageRoot, engineVerdict := s.preClass, s.sim, s.delibPlan, s.storageRoot, s.engineVerdict
+	preSnaps, outSnaps, delibSnaps := s.preSnaps, s.outSnaps, s.delibSnaps
 
 	startedAt := UTCNow()
 	journal.State = "spawned"
@@ -553,6 +774,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	_ = SaveJournal(jDir, journal)
 
 	t0 := time.Now()
+	preShipmentSHA256 := ObserveShipmentState(storageRoot, opts.ShipmentID, nil).ShipmentSHA256
 	rc, stdout, stderr, timedOut := ExecuteShipSubprocessFunc(shipArgv, opts.Workspace, time.Duration(timeout)*time.Second)
 	durMs := float64(time.Since(t0).Microseconds()) / 1000.0
 	finishedAt := UTCNow()
@@ -570,39 +792,30 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		PreMemberSnapshots:        preSnaps,
 		PreOutOfManifestSnapshots: outSnaps,
 		PreDeliberationSnapshots:  delibSnaps,
-		CommandExecuted:           shipArgv,
+		CommandExecuted:           RedactArgv(shipArgv),
 		CommandExitCode:           &rc,
 		CommandTimedOut:           timedOut,
 		CommandDurationMs:         durMs,
 		CommandStderr:             stderr,
 		StorageRoot:               storageRoot,
+		PreShipmentSHA256:         preShipmentSHA256,
 	})
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitPostWriteFailed, Message: err.Error(), JournalPath: strPtr(jDir), Failures: []string{err.Error()}}
 	}
 
-	var finalExit int
-	var postVerdict string
-	var jOutcome string
-	if timedOut || rc != 0 {
-		finalExit = ExitInvocationIndeterminate
-		postVerdict = "fail"
-		if timedOut {
-			journal.State = "timed_out"
-		} else {
-			journal.State = "failed"
-		}
-		jOutcome = "invocation_failed"
-	} else if !bundle.Passed {
-		finalExit = ExitPostconditionFailed
-		postVerdict = "fail"
-		journal.State = "failed"
-		jOutcome = "postcondition_failed"
-	} else {
-		finalExit = ExitOK
+	postVerdict := "fail"
+	if !timedOut && rc == 0 && bundle.Passed {
 		postVerdict = "pass"
+	}
+	finalExit, jOutcome := DeriveCloseExitCode("post_close", timedOut, &rc, postVerdict, false, false)
+	switch {
+	case timedOut:
+		journal.State = "timed_out"
+	case finalExit != ExitOK:
+		journal.State = "failed"
+	default:
 		journal.State = "complete"
-		jOutcome = "completed"
 	}
 
 	postCloseRecord := map[string]any{
@@ -612,12 +825,12 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		"feature_id":          opts.FeatureID,
 		"merge_commit_sha":    opts.MergeSHA,
 		"phase":               "post_close",
-		"captured_at":         invokingRecord["captured_at"],
+		"captured_at":         s.capturedAt,
 		"classifier_verdict":  "CASCADE",
 		"engine_verdict":      engineVerdict,
 		"selected_close_path": "cascade",
 		"mutation_state":      deriveMutationState(finalExit, rc, timedOut, bundle),
-		"pre_close":           invokingRecord["pre_close"],
+		"pre_close":           s.preCloseRecord,
 		"invocation": map[string]any{
 			"started_at":       startedAt,
 			"finished_at":      finishedAt,
@@ -636,14 +849,18 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 
 	writtenPath, writeErr := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, postCloseRecord)
 	if writeErr != nil {
-		finalExit = ExitPostWriteFailed
-		jOutcome = "post_write_failed"
+		finalExit, jOutcome = DeriveCloseExitCode("post_close", false, nil, "", true, false)
 		journal.State = "failed"
 		journal.ExitCode = &finalExit
 		journal.Outcome = jOutcome
+		journal.PhaseWritten = "invoking"
+		journal.ClassifierVerdict = "CASCADE"
+		journal.EngineVerdict = engineVerdict
+		journal.SelectedClosePath = "cascade"
+		journal.PostconditionVerdict = ""
 		_ = SaveJournal(jDir, journal)
 		return CascadeCloseOutcome{
-			ExitCode:          ExitPostWriteFailed,
+			ExitCode:          finalExit,
 			Message:           writeErr.Error(),
 			EvidencePath:      strPtr(evPath),
 			JournalPath:       strPtr(jDir),
@@ -659,6 +876,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	journal.ExitCode = &finalExit
 	journal.TimedOut = timedOut
 	journal.Outcome = jOutcome
+	journal.PhaseWritten = "post_close"
 	journal.ClassifierVerdict = "CASCADE"
 	journal.EngineVerdict = engineVerdict
 	journal.SelectedClosePath = "cascade"
@@ -689,12 +907,16 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 }
 
 // deriveMutationState classifies whether a finalized cascade run mutated the backlog: "completed" on success,
-// "none" only for a non-timeout failure whose shipment is still in queue/ with byte-identical members, else "indeterminate".
+// "none" only for a non-timeout failure whose shipment record is byte-identical and still in queue/ with
+// byte-identical members, else "indeterminate". A missing pre-run shipment digest proves nothing, so it is indeterminate.
 func deriveMutationState(finalExit, rc int, timedOut bool, bundle gates.CascadeEvidenceBundle) string {
 	if finalExit == ExitOK {
 		return "completed"
 	}
 	if timedOut || rc == 0 || bundle.PostShipmentLocation != "queue" || len(bundle.MemberMutationsDetected) != 0 {
+		return "indeterminate"
+	}
+	if bundle.PreShipmentSHA256 == "" || bundle.PostShipmentSHA256 != bundle.PreShipmentSHA256 {
 		return "indeterminate"
 	}
 	if len(bundle.PreMemberSnapshots) != len(bundle.PostMemberSnapshots) {
@@ -712,6 +934,32 @@ func deriveMutationState(finalExit, rc int, timedOut bool, bundle gates.CascadeE
 	return "none"
 }
 
+// closeExitFromEvidence derives a polled run's exit code from a post_close evidence record when no journal is
+// readable. The child's recorded timed_out and exit_code facts are required: a recorded timeout or non-zero exit is
+// indeterminate, and so are missing facts, so neither success nor a postcondition failure is ever guessed. A record
+// written by --recover carries no child facts when the journal was partial; its postcondition verdict was observed
+// directly, so it is derived the way recovery derived it.
+func closeExitFromEvidence(rec map[string]any, verdict string) (int, string) {
+	inv, _ := rec["invocation"].(map[string]any)
+	timedOut, timedOutKnown := inv["timed_out"].(bool)
+	exitCode, exitCodeKnown := inv["exit_code"].(float64)
+	if timedOutKnown && timedOut {
+		return DeriveCloseExitCode("post_close", true, nil, verdict, false, false)
+	}
+	if exitCodeKnown && exitCode != 0 {
+		code := int(exitCode)
+		return DeriveCloseExitCode("post_close", false, &code, verdict, false, false)
+	}
+	if timedOutKnown && exitCodeKnown {
+		code := int(exitCode)
+		return DeriveCloseExitCode("post_close", false, &code, verdict, false, false)
+	}
+	if recovery, _ := rec["recovery"].(map[string]any); recovery["recovered"] == true {
+		return DeriveCloseExitCode("post_close", false, nil, verdict, false, false)
+	}
+	return ExitInvocationIndeterminate, OutcomeInvocationFailed
+}
+
 // PollCascadeClose implements read-only polling of a supervised cascade-close run.
 func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds int) CascadeCloseOutcome {
 	if err := validateCascadeIdentifiers(shipmentID, featureID, "", false); err != nil {
@@ -724,56 +972,59 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 	for {
 		j, err := LoadJournal(jDir)
 		if err != nil {
-			if raw, rErr := os.ReadFile(evPath); rErr == nil {
-				var rec map[string]any
-				if json.Unmarshal(raw, &rec) == nil {
-					if rec["phase"] == "post_close" {
-						pc, _ := rec["post_close"].(map[string]any)
-						verdict, _ := pc["postcondition_verdict"].(string)
-						ec := ExitOK
-						if verdict != "pass" {
-							ec = ExitPostconditionFailed
-						}
-						return CascadeCloseOutcome{
-							ExitCode:             ec,
-							Message:              "derived from post_close evidence record",
-							EvidencePath:         strPtr(evPath),
-							JournalPath:          strPtr(jDir),
-							PhaseWritten:         strPtr("post_close"),
-							ClassifierVerdict:    strPtr("CASCADE"),
-							EngineVerdict:        strPtr("VERIFIED"),
-							SelectedClosePath:    strPtr("cascade"),
-							PostconditionVerdict: strPtr(verdict),
-							OutcomeSource:        strPtr("evidence_record"),
-							RecoveryAvailable:    boolPtr(false),
-						}
+			rec := loadEvidenceRecordMap(evPath)
+			switch rec["phase"] {
+			case "post_close":
+				verdict := postCloseVerdict(rec)
+				ec, _ := closeExitFromEvidence(rec, derefString(verdict))
+				return CascadeCloseOutcome{
+					ExitCode:             ec,
+					Message:              "derived from post_close evidence record",
+					EvidencePath:         strPtr(evPath),
+					JournalPath:          strPtr(jDir),
+					PhaseWritten:         strPtr("post_close"),
+					ClassifierVerdict:    recordString(rec, "classifier_verdict"),
+					EngineVerdict:        recordString(rec, "engine_verdict"),
+					SelectedClosePath:    recordString(rec, "selected_close_path"),
+					PostconditionVerdict: verdict,
+					OutcomeSource:        strPtr("evidence_record"),
+					RecoveryAvailable:    boolPtr(false),
+				}
+			case "invoking":
+				lock, locked, _ := ObservePairLock(workspaceRoot, shipmentID, featureID)
+				var liveness LivenessReport
+				if lock != nil {
+					liveness = CheckRecordedProcessLiveness(ProcessIdentity{PID: lock.OwnerPID, Host: lock.Host})
+				}
+				recoverable, _ := EvaluateRecoveryAvailability("invoking", locked, lock, liveness, nil)
+				if !recoverable || ownerLivenessUnverified(lock, liveness) {
+					if time.Now().Before(deadline) {
+						time.Sleep(100 * time.Millisecond)
+						continue
 					}
-					if rec["phase"] == "invoking" {
-						lock, locked, _ := ObservePairLock(workspaceRoot, shipmentID, featureID)
-						if locked && lock != nil && IsProcessAlive(lock.OwnerPID) {
-							if time.Now().Before(deadline) {
-								time.Sleep(100 * time.Millisecond)
-								continue
-							}
-							return CascadeCloseOutcome{
-								ExitCode:          ExitStarted,
-								Message:           "supervised run is still running",
-								EvidencePath:      strPtr(evPath),
-								JournalPath:       strPtr(jDir),
-								PhaseWritten:      strPtr("invoking"),
-								RecoveryAvailable: boolPtr(false),
-							}
-						}
-						return CascadeCloseOutcome{
-							ExitCode:          ExitLocked,
-							Message:           "invoking record found with dead or absent lock owner; recovery available",
-							EvidencePath:      strPtr(evPath),
-							JournalPath:       strPtr(jDir),
-							PhaseWritten:      strPtr("invoking"),
-							RecoveryAvailable: boolPtr(true),
-							Failures:          []string{"invoking record found with dead or absent lock owner; recovery available"},
-						}
+					return CascadeCloseOutcome{
+						ExitCode:          ExitStarted,
+						Message:           "supervised run is still running",
+						EvidencePath:      strPtr(evPath),
+						JournalPath:       strPtr(jDir),
+						PhaseWritten:      strPtr("invoking"),
+						ClassifierVerdict: recordString(rec, "classifier_verdict"),
+						EngineVerdict:     recordString(rec, "engine_verdict"),
+						SelectedClosePath: recordString(rec, "selected_close_path"),
+						RecoveryAvailable: boolPtr(false),
 					}
+				}
+				return CascadeCloseOutcome{
+					ExitCode:          ExitLocked,
+					Message:           "invoking record found with dead or absent lock owner; recovery available",
+					EvidencePath:      strPtr(evPath),
+					JournalPath:       strPtr(jDir),
+					PhaseWritten:      strPtr("invoking"),
+					ClassifierVerdict: recordString(rec, "classifier_verdict"),
+					EngineVerdict:     recordString(rec, "engine_verdict"),
+					SelectedClosePath: recordString(rec, "selected_close_path"),
+					RecoveryAvailable: boolPtr(true),
+					Failures:          []string{"invoking record found with dead or absent lock owner; recovery available"},
 				}
 			}
 			return CascadeCloseOutcome{
@@ -785,6 +1036,32 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 			}
 		}
 
+		rec := loadEvidenceRecordMap(evPath)
+		phaseWritten := resolvePollPhaseWritten(j, rec)
+		classifier := observedField(j.ClassifierVerdict, rec, "classifier_verdict")
+		engine := observedField(j.EngineVerdict, rec, "engine_verdict")
+		selected := observedField(j.SelectedClosePath, rec, "selected_close_path")
+
+		if j.State == OutcomeNeverStarted || j.Outcome == OutcomeNeverStarted {
+			message, failures := neverStartedMessage, []string{neverStartedMessage}
+			if len(j.Failures) > 0 {
+				message, failures = j.Failures[0], j.Failures
+			}
+			return CascadeCloseOutcome{
+				ExitCode:          ExitInput,
+				Message:           message,
+				EvidencePath:      strPtr(evPath),
+				JournalPath:       strPtr(jDir),
+				PhaseWritten:      phaseWritten,
+				ClassifierVerdict: classifier,
+				EngineVerdict:     engine,
+				SelectedClosePath: selected,
+				OutcomeSource:     strPtr("journal_outcome"),
+				RecoveryAvailable: boolPtr(j.PhaseWritten == "invoking"),
+				Failures:          failures,
+			}
+		}
+
 		if TerminalJournalStates[j.State] && j.ExitCode != nil {
 			var evPtr *string
 			if j.EvidencePath != "" {
@@ -792,22 +1069,27 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 			} else if evPath != "" {
 				evPtr = strPtr(evPath)
 			}
+			postVerdict := postCloseVerdict(rec)
+			if j.PostconditionVerdict != "" {
+				postVerdict = strPtr(j.PostconditionVerdict)
+			}
 			return CascadeCloseOutcome{
 				ExitCode:             *j.ExitCode,
 				Message:              fmt.Sprintf("cascade close finished with outcome %s", j.Outcome),
 				EvidencePath:         evPtr,
 				JournalPath:          strPtr(jDir),
-				PhaseWritten:         strPtr("post_close"),
-				ClassifierVerdict:    strPtr(nonEmpty(j.ClassifierVerdict, "CASCADE")),
-				EngineVerdict:        strPtr(nonEmpty(j.EngineVerdict, "VERIFIED")),
-				SelectedClosePath:    strPtr(nonEmpty(j.SelectedClosePath, "cascade")),
-				PostconditionVerdict: strPtr(nonEmpty(j.PostconditionVerdict, "pass")),
+				PhaseWritten:         phaseWritten,
+				ClassifierVerdict:    classifier,
+				EngineVerdict:        engine,
+				SelectedClosePath:    selected,
+				PostconditionVerdict: postVerdict,
 				OutcomeSource:        strPtr("journal_outcome"),
 				RecoveryAvailable:    boolPtr(false),
 			}
 		}
 
-		if IsProcessAlive(j.WrapperPID) {
+		wrapperAlive := IsProcessAlive(j.WrapperPID)
+		if wrapperAlive {
 			if time.Now().Before(deadline) {
 				time.Sleep(100 * time.Millisecond)
 				continue
@@ -817,24 +1099,25 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 				Message:           "supervised run is still in progress",
 				EvidencePath:      strPtr(evPath),
 				JournalPath:       strPtr(jDir),
-				PhaseWritten:      strPtr("invoking"),
-				ClassifierVerdict: strPtr("CASCADE"),
-				EngineVerdict:     strPtr("VERIFIED"),
-				SelectedClosePath: strPtr("cascade"),
+				PhaseWritten:      phaseWritten,
+				ClassifierVerdict: classifier,
+				EngineVerdict:     engine,
+				SelectedClosePath: selected,
 				RecoveryAvailable: boolPtr(false),
 			}
 		}
 
+		recoverable, _ := EvaluateRecoveryAvailability(derefString(phaseWritten), false, nil, LivenessReport{}, &wrapperAlive)
 		return CascadeCloseOutcome{
 			ExitCode:          ExitLocked,
 			Message:           "supervised wrapper process is no longer alive; recovery available",
 			EvidencePath:      strPtr(evPath),
 			JournalPath:       strPtr(jDir),
-			PhaseWritten:      strPtr("invoking"),
-			ClassifierVerdict: strPtr("CASCADE"),
-			EngineVerdict:     strPtr("VERIFIED"),
-			SelectedClosePath: strPtr("cascade"),
-			RecoveryAvailable: boolPtr(true),
+			PhaseWritten:      phaseWritten,
+			ClassifierVerdict: classifier,
+			EngineVerdict:     engine,
+			SelectedClosePath: selected,
+			RecoveryAvailable: boolPtr(recoverable),
 			Failures:          []string{"supervised wrapper process is no longer alive; recovery available"},
 		}
 	}
@@ -902,7 +1185,7 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 	}
 	if locked && lock != nil {
 		liveness := CheckRecordedProcessLiveness(ProcessIdentity{PID: lock.OwnerPID, Host: lock.Host})
-		if liveness.Alive {
+		if available, _ := EvaluateRecoveryAvailability("invoking", locked, lock, liveness, nil); !available {
 			msg := fmt.Sprintf("lock owner PID %d is still alive; refusing recovery", lock.OwnerPID)
 			return CascadeCloseOutcome{
 				ExitCode:     ExitRecoveryRefused,
@@ -961,11 +1244,10 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 	storageRoot := gates.ResolveBacklogStorageRoot(workspaceRoot, nil)
 	obs := ObserveShipmentState(storageRoot, shipmentID, nil)
 	postVerdict := "fail"
-	finalExit := ExitPostconditionFailed
 	if obs.ShipmentLocation == "archive" && ((obs.ShipmentArchivedStatus != nil && *obs.ShipmentArchivedStatus == "shipped") || obs.ShipmentStatus == "shipped") {
 		postVerdict = "pass"
-		finalExit = ExitOK
 	}
+	finalExit, _ := DeriveCloseExitCode("post_close", false, nil, postVerdict, false, false)
 
 	classifier, engine, selected := recordString(rec, "classifier_verdict"), recordString(rec, "engine_verdict"), recordString(rec, "selected_close_path")
 
@@ -1132,9 +1414,9 @@ func cleanupOrphanedRecoveryLock(workspaceRoot, shipmentID, featureID, evPath, j
 	}, true
 }
 
-func nonEmpty(s, fallback string) string {
-	if s != "" {
-		return s
+func derefString(s *string) string {
+	if s == nil {
+		return ""
 	}
-	return fallback
+	return *s
 }

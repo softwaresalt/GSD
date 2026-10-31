@@ -4,6 +4,21 @@
 
 ### Changed
 
+- **Cascade-close supervisor handshake, POSIX liveness and concurrency hardening (230-S / 223-F, CAP-A2):**
+  `IsProcessAlive` is split per platform (`liveness_unix.go` probes with `Signal(0)` and treats `EPERM` as alive, which
+  fixes every non-self PID reading as dead on Linux/macOS), and `EvaluateQuiescence` never treats an unverified
+  cross-host lock owner as dead. `gsd shipment cascade-close --detach` now launches a real detached supervisor behind a
+  bounded two-way pair-lock handoff and an `authorize.json` / `ack.json` / `exit.json` handshake with pre-spawn binary,
+  argv, cwd and bounds verification, `--message` redaction and nonce-bound argv digests; a supervisor that never starts
+  the engine rolls the evidence back to `pre_close` and reports `never_started` (exit 2, which `--detach` itself can now
+  return; the shipment-reconcile skill routes it with a single retry). `--poll` no longer fabricates verdict or phase
+  defaults, `--classify-only` and the mutating run take the pair lock before reading evidence and fail closed on a
+  torn or symlinked lock, the ship subprocess runs in its own process group with a bounded `WaitDelay`, a corrupt or
+  dual-homed linked deliberation forces `SAFE_CLOSE` before any mutation, an in-place edit of the shipment record is
+  classified `indeterminate`, and `stderrSnippet` truncates on a UTF-8 rune boundary. `--confirm-owner-dead` and
+  `--confirm-engine-stopped` are documented as strictly operator-only. The internal `--supervisor-run` and `--shim`
+  entry points are not part of the supported CLI surface.
+
 - **Track 8 substrate concurrency and hold hardening (224-S / 217-F):** review artifact bundles are streamed with
   bounded memory, queue and root hold scanning fails closed, and the review recorder serializes concurrent calls with a
   per-manifest OS-released lock whose contention surfaces as the typed `RECORDING_ACTIVE` refusal. The `internal/ops`
