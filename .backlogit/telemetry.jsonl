@@ -4,3 +4,4 @@
 {"timestamp":"2026-10-27T22:49:57.1553398-07:00","event_type":"STAGE_SESSION_START","payload":{}}
 {"timestamp":"2026-10-27T23:25:23.5763583-07:00","event_type":"STAGE_SESSION_COMPLETE","payload":{}}
 {"timestamp":"2026-10-29T19:37:11.1941458-07:00","event_type":"session_start","payload":{}}
+{"timestamp":"2026-10-30T21:52:14.641455-07:00","event_type":"SHIP_PRECLAIM_GATE_CONTRACT_MISMATCH: 230-S; missing predecessor provenance, branch_ownership and shipment_readiness checks; halted before branch and claim","payload":{}}
