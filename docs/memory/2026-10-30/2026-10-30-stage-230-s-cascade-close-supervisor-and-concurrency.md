@@ -15,11 +15,12 @@ feature_id: "223-F"
 * **Mode**: `DARK_MODE_ACTIVE` (P-017, Batch 2 of 3 — `CAP-A2`)
 * **Resolved Route (P-013.5)**: `stage` -> `gemini-4-argon` / `google` / `high` / `long_context`
 * **Deliberation Artifact**: `docs/decisions/2026-10-30-cascade-close-supervisor-and-concurrency-deliberation.md` (`doc_type: deliberation`, `status: decided`)
-* **Implementation Plan**: `docs/plans/2026-10-30-cascade-close-supervisor-and-concurrency-plan.md` (`plan_id: "cascade-close-supervisor-and-concurrency"`, `revision: 2`, `requires_plan_hardening: "yes"`, `plan_hardening_status: "hardened"`)
+* **Implementation Plan**: `docs/plans/2026-10-30-cascade-close-supervisor-and-concurrency-plan.md` (`plan_id: "cascade-close-supervisor-and-concurrency"`, `revision: 3`, `requires_plan_hardening: "yes"`, `plan_hardening_status: "hardened"`)
 * **Plan Review Manifest & Attempts**:
-  * `docs/reviews/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review.md` (`verdict: PASS`, `dispatch_mode: multi-agent`, `latest_attempt: 2`, `plan_revision: 2`)
+  * `docs/reviews/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review.md` (`verdict: PASS`, `dispatch_mode: multi-agent`, `latest_attempt: 3`, `plan_revision: 3`)
   * `docs/reviews/review-history/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review-attempt-01.md` (Architecture Strategist, Security Lens Reviewer, Scope Boundary Auditor, Constitution Reviewer — all `PASS`)
   * `docs/reviews/review-history/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review-attempt-02.md` (Round-2 review at `plan_revision: 2` addressing PR #63 Copilot thread `PRRT_kwDOVWDC_s6yLQzf` — all `PASS`)
+  * `docs/reviews/review-history/2026-10-30-cascade-close-supervisor-and-concurrency-plan-review-attempt-03.md` (Round-3 review at `plan_revision: 3` addressing PR #63 Copilot thread `PRRT_kwDOVWDC_s6yLaiu` — all `PASS`)
 
 ## P-021 C5/C6 Intake Obligations
 
