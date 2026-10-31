@@ -197,6 +197,7 @@ type CloseJournal struct {
 	EngineVerdict        string         `json:"engine_verdict,omitempty"`
 	SelectedClosePath    string         `json:"selected_close_path,omitempty"`
 	PostconditionVerdict string         `json:"postcondition_verdict,omitempty"`
+	PhaseWritten         string         `json:"phase_written,omitempty"`
 	EvidencePath         string         `json:"evidence_path,omitempty"`
 	PreCloseSnapshot     map[string]any `json:"pre_close_snapshot,omitempty"`
 	Failures             []string       `json:"failures,omitempty"`

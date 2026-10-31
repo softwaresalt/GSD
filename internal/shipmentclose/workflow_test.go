@@ -1,0 +1,709 @@
+package shipmentclose
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/softwaresalt/GSD/internal/gates"
+)
+
+func testResolvedBinary() ResolvedBinary {
+	return ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("c", 64)}
+}
+
+// expectField checks an outcome string field: want nil means the field must be unobserved (nil).
+func expectField(t *testing.T, label string, got *string, want any) {
+	t.Helper()
+	switch w := want.(type) {
+	case nil:
+		if got != nil {
+			t.Errorf("%s must be nil when unobserved, got %q", label, *got)
+		}
+	case string:
+		if got == nil || *got != w {
+			t.Errorf("%s = %v, want %q", label, derefOrNil(got), w)
+		}
+	}
+}
+
+func derefOrNil(p *string) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+func expectBool(t *testing.T, label string, got *bool, want bool) {
+	t.Helper()
+	if got == nil || *got != want {
+		t.Errorf("%s = %v, want %v", label, derefBool(got), want)
+	}
+}
+
+func derefBool(p *bool) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// writeEvidenceFixture writes an evidence record for the 050-S/050-F pair with the common identity fields filled in.
+func writeEvidenceFixture(t *testing.T, tmp, phase string, extra map[string]any) string {
+	t.Helper()
+	rec := map[string]any{
+		"schema_version": 1, "run_id": strings.Repeat("a", 32), "shipment_id": "050-S", "feature_id": "050-F",
+		"merge_commit_sha": strings.Repeat("b", 40), "phase": phase,
+	}
+	for k, v := range extra {
+		rec[k] = v
+	}
+	path, err := WriteEvidenceRecord(tmp, "050-S", "050-F", rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// writeJournalFixture persists a journal for the 050-S/050-F pair after applying mutate.
+func writeJournalFixture(t *testing.T, tmp string, mutate func(j *CloseJournal)) string {
+	t.Helper()
+	j, dir, err := CreateJournal(tmp, "050-S", "050-F", strings.Repeat("b", 40), "mutating", 60, nil, []string{"backlogit", "shipment", "ship"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutate(j)
+	if err := SaveJournal(dir, j); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func terminalJournalFixture(j *CloseJournal, exit int, outcome string) {
+	j.State = "complete"
+	if exit != ExitOK {
+		j.State = "failed"
+	}
+	j.ExitCode = &exit
+	j.Outcome = outcome
+}
+
+// --- anti-fabrication helpers and PollCascadeClose ---
+
+func TestLoadEvidenceRecordMap(t *testing.T) {
+	tmp, _, _ := engineProbeWorkspace(t)
+
+	if got := loadEvidenceRecordMap(filepath.Join(tmp, "absent.json")); got != nil {
+		t.Errorf("a missing record must load as nil, got %v", got)
+	}
+
+	evPath := writeEvidenceFixture(t, tmp, "invoking", map[string]any{"engine_verdict": "VERIFIED"})
+	got := loadEvidenceRecordMap(evPath)
+	if got == nil || got["phase"] != "invoking" || got["engine_verdict"] != "VERIFIED" {
+		t.Errorf("a regular JSON record must load with its fields, got %v", got)
+	}
+
+	bad := filepath.Join(tmp, "malformed.json")
+	if err := os.WriteFile(bad, []byte(`{"phase":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadEvidenceRecordMap(bad); got != nil {
+		t.Errorf("malformed JSON must load as nil, got %v", got)
+	}
+	if got := loadEvidenceRecordMap(tmp); got != nil {
+		t.Errorf("a directory must load as nil, got %v", got)
+	}
+
+	link := filepath.Join(tmp, "link.json")
+	if err := os.Symlink(evPath, link); err != nil {
+		t.Logf("symlink subcase skipped: %v", err)
+		return
+	}
+	if got := loadEvidenceRecordMap(link); got != nil {
+		t.Errorf("a symlink must load as nil, got %v", got)
+	}
+}
+
+func TestResolvePollPhaseWritten(t *testing.T) {
+	invoking := map[string]any{"phase": "invoking"}
+	postClose := map[string]any{"phase": "post_close"}
+	cases := []struct {
+		name string
+		j    *CloseJournal
+		rec  map[string]any
+		want any
+	}{
+		{"never started rolls back to pre_close", &CloseJournal{State: "never_started"}, invoking, "pre_close"},
+		{"post_write_failed outcome means only invoking exists", &CloseJournal{Outcome: OutcomePostWriteFailed}, nil, "invoking"},
+		{"post_write_failed beats a recorded post_close phase", &CloseJournal{Outcome: OutcomePostWriteFailed, PhaseWritten: "post_close"}, nil, "invoking"},
+		{"invoking record on disk", &CloseJournal{State: "spawned"}, invoking, "invoking"},
+		{"journal recorded phase", &CloseJournal{PhaseWritten: "post_close"}, nil, "post_close"},
+		{"legacy journal falls back to the record phase", &CloseJournal{State: "complete"}, postClose, "post_close"},
+		{"nothing observed", &CloseJournal{State: "spawned"}, nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			expectField(t, "phase_written", resolvePollPhaseWritten(tc.j, tc.rec), tc.want)
+		})
+	}
+}
+
+func TestInspectLockedPairRecoveryAvailable(t *testing.T) {
+	runID := strings.Repeat("a", 32)
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, f recoverFixture)
+		want  bool
+	}{
+		{"invoking record with a live lock owner", func(t *testing.T, f recoverFixture) {
+			f.writeLock(t, os.Getpid(), CurrentHost(), "mutating", runID)
+		}, false},
+		{"invoking record with a provably dead lock owner", func(t *testing.T, f recoverFixture) {
+			f.writeLock(t, 0, CurrentHost(), "mutating", runID)
+		}, true},
+		{"invoking record with a torn lock", func(t *testing.T, f recoverFixture) {
+			if err := os.MkdirAll(filepath.Dir(f.lockPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(f.lockPath, []byte(`{"owner_pid":`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"invoking record without a lock", func(*testing.T, recoverFixture) {}, true},
+		{"post_close record", func(t *testing.T, f recoverFixture) {
+			writePostClose(t, f.tmp, runID, "completed")
+		}, false},
+		{"no record", func(t *testing.T, f recoverFixture) {
+			if err := os.Remove(f.evPath); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRecoverFixture(t)
+			tc.setup(t, f)
+			if got := inspectLockedPairRecoveryAvailable(f.tmp, "050-S", "050-F", f.evPath); got != tc.want {
+				t.Errorf("inspectLockedPairRecoveryAvailable = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPollCascadeCloseNeverFabricatesUnobservedVerdictsOrPhase(t *testing.T) {
+	type want struct {
+		exit                                   int
+		phase, classifier, engine, selected, v any
+	}
+	check := func(t *testing.T, out CascadeCloseOutcome, w want) {
+		t.Helper()
+		if out.ExitCode != w.exit {
+			t.Errorf("exit = %d, want %d (%s)", out.ExitCode, w.exit, out.Message)
+		}
+		expectField(t, "phase_written", out.PhaseWritten, w.phase)
+		expectField(t, "classifier_verdict", out.ClassifierVerdict, w.classifier)
+		expectField(t, "engine_verdict", out.EngineVerdict, w.engine)
+		expectField(t, "selected_close_path", out.SelectedClosePath, w.selected)
+		expectField(t, "postcondition_verdict", out.PostconditionVerdict, w.v)
+	}
+	cascadeFields := map[string]any{"classifier_verdict": "CASCADE", "engine_verdict": "VERIFIED", "selected_close_path": "cascade"}
+
+	t.Run("terminal journal without recorded verdicts", func(t *testing.T) {
+		tmp, _, _ := engineProbeWorkspace(t)
+		writeJournalFixture(t, tmp, func(j *CloseJournal) { terminalJournalFixture(j, ExitOK, OutcomeCompleted) })
+		check(t, PollCascadeClose(tmp, "050-S", "050-F", 0), want{exit: ExitOK})
+	})
+
+	t.Run("post_write_failed journal with only the invoking record on disk", func(t *testing.T) {
+		tmp, _, _ := engineProbeWorkspace(t)
+		writeEvidenceFixture(t, tmp, "invoking", cascadeFields)
+		writeJournalFixture(t, tmp, func(j *CloseJournal) {
+			terminalJournalFixture(j, ExitPostWriteFailed, OutcomePostWriteFailed)
+			j.PhaseWritten, j.ClassifierVerdict, j.EngineVerdict, j.SelectedClosePath = "invoking", "CASCADE", "VERIFIED", "cascade"
+		})
+		check(t, PollCascadeClose(tmp, "050-S", "050-F", 0), want{exit: ExitPostWriteFailed, phase: "invoking", classifier: "CASCADE", engine: "VERIFIED", selected: "cascade"})
+	})
+
+	t.Run("legacy post_write_failed journal falls back to the invoking record", func(t *testing.T) {
+		tmp, _, _ := engineProbeWorkspace(t)
+		writeEvidenceFixture(t, tmp, "invoking", cascadeFields)
+		writeJournalFixture(t, tmp, func(j *CloseJournal) { terminalJournalFixture(j, ExitPostWriteFailed, OutcomePostWriteFailed) })
+		check(t, PollCascadeClose(tmp, "050-S", "050-F", 0), want{exit: ExitPostWriteFailed, phase: "invoking", classifier: "CASCADE", engine: "VERIFIED", selected: "cascade"})
+	})
+
+	t.Run("post_close record without a journal or recorded verdicts", func(t *testing.T) {
+		tmp, _, _ := engineProbeWorkspace(t)
+		writeEvidenceFixture(t, tmp, "post_close", map[string]any{"post_close": map[string]any{}})
+		check(t, PollCascadeClose(tmp, "050-S", "050-F", 0), want{exit: ExitPostconditionFailed, phase: "post_close"})
+	})
+
+	t.Run("invoking record without a journal reports its recorded verdicts", func(t *testing.T) {
+		tmp, _, _ := engineProbeWorkspace(t)
+		writeEvidenceFixture(t, tmp, "invoking", cascadeFields)
+		out := PollCascadeClose(tmp, "050-S", "050-F", 0)
+		check(t, out, want{exit: ExitLocked, phase: "invoking", classifier: "CASCADE", engine: "VERIFIED", selected: "cascade"})
+		expectBool(t, "recovery_available", out.RecoveryAvailable, true)
+	})
+
+	t.Run("active wrapper with unobserved verdicts", func(t *testing.T) {
+		tmp, _, _ := engineProbeWorkspace(t)
+		writeEvidenceFixture(t, tmp, "invoking", nil)
+		writeJournalFixture(t, tmp, func(j *CloseJournal) { j.State, j.WrapperPID = "spawned", os.Getpid() })
+		out := PollCascadeClose(tmp, "050-S", "050-F", 0)
+		check(t, out, want{exit: ExitStarted, phase: "invoking"})
+		expectBool(t, "recovery_available", out.RecoveryAvailable, false)
+	})
+
+	t.Run("dead wrapper with unobserved verdicts", func(t *testing.T) {
+		tmp, _, _ := engineProbeWorkspace(t)
+		writeEvidenceFixture(t, tmp, "invoking", nil)
+		writeJournalFixture(t, tmp, func(j *CloseJournal) { j.State, j.WrapperPID = "spawned", 0 })
+		out := PollCascadeClose(tmp, "050-S", "050-F", 0)
+		check(t, out, want{exit: ExitLocked, phase: "invoking"})
+		expectBool(t, "recovery_available", out.RecoveryAvailable, true)
+	})
+}
+
+// TestPollCascadeCloseRecordedFieldsAndRecoveryParity characterizes behavior that must survive the anti-fabrication
+// change: recorded fields are read through, and recovery availability matches EvaluateRecoveryAvailability.
+func TestPollCascadeCloseRecordedFieldsAndRecoveryParity(t *testing.T) {
+	t.Run("terminal journal reads recorded fields through", func(t *testing.T) {
+		tmp, _, _ := engineProbeWorkspace(t)
+		writeJournalFixture(t, tmp, func(j *CloseJournal) {
+			terminalJournalFixture(j, ExitOK, OutcomeCompleted)
+			j.PhaseWritten, j.ClassifierVerdict, j.EngineVerdict, j.SelectedClosePath, j.PostconditionVerdict = "post_close", "CASCADE", "VERIFIED", "cascade", "pass"
+		})
+		out := PollCascadeClose(tmp, "050-S", "050-F", 0)
+		if out.ExitCode != ExitOK || out.OutcomeSource == nil || *out.OutcomeSource != "journal_outcome" ||
+			out.PhaseWritten == nil || *out.PhaseWritten != "post_close" ||
+			out.ClassifierVerdict == nil || *out.ClassifierVerdict != "CASCADE" ||
+			out.EngineVerdict == nil || *out.EngineVerdict != "VERIFIED" ||
+			out.SelectedClosePath == nil || *out.SelectedClosePath != "cascade" ||
+			out.PostconditionVerdict == nil || *out.PostconditionVerdict != "pass" {
+			t.Fatalf("recorded journal fields must be read through, got %+v", out)
+		}
+	})
+
+	t.Run("post_close record with a passing verdict", func(t *testing.T) {
+		tmp, _, _ := engineProbeWorkspace(t)
+		writeEvidenceFixture(t, tmp, "post_close", map[string]any{
+			"classifier_verdict": "CASCADE", "engine_verdict": "VERIFIED", "selected_close_path": "cascade",
+			"post_close": map[string]any{"postcondition_verdict": "pass"},
+		})
+		out := PollCascadeClose(tmp, "050-S", "050-F", 0)
+		if out.ExitCode != ExitOK || out.OutcomeSource == nil || *out.OutcomeSource != "evidence_record" ||
+			out.PostconditionVerdict == nil || *out.PostconditionVerdict != "pass" {
+			t.Fatalf("want exit 0 from the evidence record, got %+v", out)
+		}
+	})
+
+	owners := map[string]func(t *testing.T, f recoverFixture){
+		"live owner": func(t *testing.T, f recoverFixture) {
+			f.writeLock(t, os.Getpid(), CurrentHost(), "mutating", f.runID)
+		},
+		"dead owner": func(t *testing.T, f recoverFixture) { f.writeLock(t, 0, CurrentHost(), "mutating", f.runID) },
+		"torn lock": func(t *testing.T, f recoverFixture) {
+			if err := os.MkdirAll(filepath.Dir(f.lockPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(f.lockPath, []byte(`{"owner_pid":`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"no lock": func(*testing.T, recoverFixture) {},
+	}
+	for name, setup := range owners {
+		t.Run("invoking record with "+name, func(t *testing.T) {
+			f := newRecoverFixture(t)
+			setup(t, f)
+			lock, locked, _ := ObservePairLock(f.tmp, "050-S", "050-F")
+			var liveness LivenessReport
+			if lock != nil {
+				liveness = CheckRecordedProcessLiveness(ProcessIdentity{PID: lock.OwnerPID, Host: lock.Host})
+			}
+			wantAvail, _ := EvaluateRecoveryAvailability("invoking", locked, lock, liveness, nil)
+			out := PollCascadeClose(f.tmp, "050-S", "050-F", 0)
+			if out.RecoveryAvailable == nil || *out.RecoveryAvailable != wantAvail {
+				t.Fatalf("recovery_available = %v, want %v (%+v)", derefBool(out.RecoveryAvailable), wantAvail, out)
+			}
+			wantExit := ExitLocked
+			if !wantAvail && locked {
+				wantExit = ExitStarted
+			}
+			if out.ExitCode != wantExit {
+				t.Fatalf("exit = %d, want %d (%+v)", out.ExitCode, wantExit, out)
+			}
+		})
+	}
+}
+
+// --- torn-lock refusal in RunClassifyOnly ---
+
+func TestRunClassifyOnlyFailsClosedOnTornOrSymlinkLock(t *testing.T) {
+	plants := map[string]func(t *testing.T, lockPath string){
+		"truncated json": func(t *testing.T, lockPath string) {
+			if err := os.WriteFile(lockPath, []byte(`{"run_id":`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"empty file": func(t *testing.T, lockPath string) {
+			if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"directory in place of the lock": func(t *testing.T, lockPath string) {
+			if err := os.Mkdir(lockPath, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"symlink": func(t *testing.T, lockPath string) {
+			target := lockPath + ".target"
+			if err := os.WriteFile(target, []byte(`{}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, lockPath); err != nil {
+				t.Skipf("cannot create a symlink on this host: %v", err)
+			}
+		},
+	}
+	for name, plant := range plants {
+		for _, replace := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: "/classify-only", true: "/replace-pre-close"}[replace], func(t *testing.T) {
+				tmp, _, _ := engineProbeWorkspace(t)
+				lockPath := LockFilePath(tmp, "050-S", "050-F")
+				if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				plant(t, lockPath)
+				if lock, locked, _ := ObservePairLock(tmp, "050-S", "050-F"); !locked || lock != nil {
+					t.Fatalf("harness precondition: lock must observe as locked with no readable lock, got locked=%v lock=%+v", locked, lock)
+				}
+
+				out := RunClassifyOnly(tmp, "050-S", "050-F", strings.Repeat("b", 40), testResolvedBinary(), replace)
+				if out.ExitCode != ExitLocked {
+					t.Errorf("exit = %d, want %d (%s)", out.ExitCode, ExitLocked, out.Message)
+				}
+				if !strings.Contains(out.Message, "unreadable, torn, or a symlink") {
+					t.Errorf("message must name the unreadable/torn/symlink lock, got %q", out.Message)
+				}
+				evPath, _ := BuildEvidencePath(tmp, "050-S", "050-F")
+				if _, err := os.Stat(evPath); !os.IsNotExist(err) {
+					t.Errorf("no evidence record may be written while the lock is unreadable (stat err=%v)", err)
+				}
+			})
+		}
+	}
+}
+
+// TestRunClassifyOnlyRefusesLiveLockCharacterization pins the existing refusal for a readable live lock.
+func TestRunClassifyOnlyRefusesLiveLockCharacterization(t *testing.T) {
+	f := newRecoverFixture(t)
+	before := f.writeLock(t, os.Getpid(), CurrentHost(), "mutating", f.runID)
+	evBefore, _ := os.ReadFile(f.evPath)
+
+	out := RunClassifyOnly(f.tmp, "050-S", "050-F", strings.Repeat("b", 40), testResolvedBinary(), true)
+	if out.ExitCode != ExitLocked || !strings.Contains(out.Message, "already held by PID") {
+		t.Fatalf("want exit 7 naming the holder, got %+v", out)
+	}
+	if after, err := os.ReadFile(f.lockPath); err != nil || string(after) != string(before) {
+		t.Fatalf("a refused run must leave the foreign lock byte-identical (err=%v)", err)
+	}
+	if evAfter, _ := os.ReadFile(f.evPath); string(evAfter) != string(evBefore) {
+		t.Fatalf("a refused run must leave the evidence record untouched")
+	}
+}
+
+// --- lock-first ordering ---
+
+func TestRunClassifyOnlyHoldsPairLockWhileClassifying(t *testing.T) {
+	cases := []struct {
+		name     string
+		replace  bool
+		prior    bool
+		wantMode string
+	}{
+		{"classify-only", false, false, "classify_only"},
+		{"replace-pre-close over a pre_close record", true, true, "replace_pre_close"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp, _, _ := engineProbeWorkspace(t)
+			sha := strings.Repeat("b", 40)
+			if tc.prior {
+				if out := RunClassifyOnly(tmp, "050-S", "050-F", sha, testResolvedBinary(), false); out.ExitCode != ExitOK {
+					t.Fatalf("harness precondition: prior pre_close record, got %+v", out)
+				}
+			}
+
+			orig := gates.ProbeBacklogitVersionFunc
+			t.Cleanup(func() { gates.ProbeBacklogitVersionFunc = orig })
+			probes := 0
+			gates.ProbeBacklogitVersionFunc = func(string, time.Duration) (string, string, time.Duration, error) {
+				probes++
+				lock, locked, _ := ObservePairLock(tmp, "050-S", "050-F")
+				if !locked || lock == nil || lock.OwnerPID != os.Getpid() || lock.Mode != tc.wantMode {
+					t.Errorf("the pair lock must be held (mode %q) while classifying, observed locked=%v lock=%+v", tc.wantMode, locked, lock)
+				}
+				return "1.12.0", "718e710", 5 * time.Millisecond, nil
+			}
+
+			out := RunClassifyOnly(tmp, "050-S", "050-F", sha, testResolvedBinary(), tc.replace)
+			if out.ExitCode != ExitOK || probes == 0 {
+				t.Fatalf("harness precondition: want exit 0 with an engine probe, got %+v (probes=%d)", out, probes)
+			}
+			if _, locked, _ := ObservePairLock(tmp, "050-S", "050-F"); locked {
+				t.Errorf("the pair lock must be released when classification returns")
+			}
+		})
+	}
+}
+
+func TestRunCascadeCloseRefusesOnLockBeforeReadingEvidence(t *testing.T) {
+	type tc struct {
+		name         string
+		ownerPID     int
+		prepare      func(t *testing.T, f recoverFixture)
+		wantRecovery bool
+		wantLockMsg  bool
+	}
+	malformed := func(t *testing.T, f recoverFixture) {
+		if err := os.WriteFile(f.evPath, []byte(`{"phase":`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	postClose := func(t *testing.T, f recoverFixture) { writePostClose(t, f.tmp, f.runID, "completed") }
+	keep := func(*testing.T, recoverFixture) {}
+	cases := []tc{
+		{"live owner with a malformed record", os.Getpid(), malformed, false, true},
+		{"live owner with an invoking record", os.Getpid(), keep, false, true},
+		{"live owner with a finalized post_close record", os.Getpid(), postClose, false, true},
+		{"dead owner with an invoking record", 0, keep, true, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRecoverFixture(t)
+			c.prepare(t, f)
+			lockBefore := f.writeLock(t, c.ownerPID, CurrentHost(), "mutating", f.runID)
+			evBefore, _ := os.ReadFile(f.evPath)
+			qDir := filepath.Join(f.tmp, ".backlogit", "queue")
+			aDir := filepath.Join(f.tmp, ".backlogit", "archive")
+			execs := stubShip(t, qDir, aDir)
+
+			out := RunCascadeClose(RunCascadeCloseOptions{Workspace: f.tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: strings.Repeat("b", 40), Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60})
+			if out.ExitCode != ExitLocked || *execs != 0 {
+				t.Errorf("want exit 7 without executing the ship, got %+v (execs=%d)", out, *execs)
+			}
+			if c.wantLockMsg && !strings.Contains(out.Message, "already held") {
+				t.Errorf("the refusal must come from the pair lock, got %q", out.Message)
+			}
+			expectBool(t, "recovery_available", out.RecoveryAvailable, c.wantRecovery)
+			if after, err := os.ReadFile(f.lockPath); err != nil || string(after) != string(lockBefore) {
+				t.Errorf("the foreign lock must stay byte-identical (err=%v)", err)
+			}
+			if evAfter, _ := os.ReadFile(f.evPath); string(evAfter) != string(evBefore) {
+				t.Errorf("the evidence record must stay untouched")
+			}
+		})
+	}
+}
+
+// TestRunCascadeCloseRefusesFinalizedOrInvokingRecordAndLeavesNoLock characterizes the refusal and lock hygiene
+// for an unlocked pair, which must hold once the lock is taken first.
+func TestRunCascadeCloseRefusesFinalizedOrInvokingRecordAndLeavesNoLock(t *testing.T) {
+	cases := map[string]struct {
+		prepare      func(t *testing.T, f recoverFixture)
+		wantRecovery bool
+	}{
+		"invoking":   {func(*testing.T, recoverFixture) {}, true},
+		"post_close": {func(t *testing.T, f recoverFixture) { writePostClose(t, f.tmp, f.runID, "completed") }, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newRecoverFixture(t)
+			c.prepare(t, f)
+			evBefore, _ := os.ReadFile(f.evPath)
+			execs := stubShip(t, filepath.Join(f.tmp, ".backlogit", "queue"), filepath.Join(f.tmp, ".backlogit", "archive"))
+
+			out := RunCascadeClose(RunCascadeCloseOptions{Workspace: f.tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: strings.Repeat("b", 40), Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60})
+			if out.ExitCode != ExitLocked || *execs != 0 || out.RecoveryAvailable == nil || *out.RecoveryAvailable != c.wantRecovery {
+				t.Fatalf("want exit 7 with recovery_available=%v and no execution, got %+v (execs=%d)", c.wantRecovery, out, *execs)
+			}
+			if evAfter, _ := os.ReadFile(f.evPath); string(evAfter) != string(evBefore) {
+				t.Fatalf("the evidence record must stay untouched")
+			}
+			if _, err := os.Stat(f.lockPath); !os.IsNotExist(err) {
+				t.Fatalf("no pair lock may remain after a refusal (stat err=%v)", err)
+			}
+		})
+	}
+}
+
+// --- journal phase and finalization wiring ---
+
+func TestRunCascadeCloseRecordsJournalPhaseWritten(t *testing.T) {
+	sha := strings.Repeat("b", 40)
+	run := func(tmp string) CascadeCloseOutcome {
+		return RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60})
+	}
+
+	t.Run("finalized post_close", func(t *testing.T) {
+		tmp, qDir, aDir := engineProbeWorkspace(t)
+		stubShip(t, qDir, aDir)
+		out := run(tmp)
+		if out.ExitCode != ExitOK || out.JournalPath == nil {
+			t.Fatalf("harness precondition: want exit 0, got %+v", out)
+		}
+		j, err := LoadJournal(*out.JournalPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.PhaseWritten != "post_close" {
+			t.Errorf("journal.phase_written = %q, want post_close", j.PhaseWritten)
+		}
+	})
+
+	t.Run("post_close write failure leaves only invoking and records no postcondition verdict", func(t *testing.T) {
+		tmp, qDir, aDir := engineProbeWorkspace(t)
+		stubShip(t, qDir, aDir)
+		inner := ExecuteShipSubprocessFunc
+		evPath, _ := BuildEvidencePath(tmp, "050-S", "050-F")
+		ExecuteShipSubprocessFunc = func(argv []string, cwd string, timeout time.Duration) (int, string, string, bool) {
+			rc, so, se, to := inner(argv, cwd, timeout)
+			// A directory in place of the record makes the post_close write fail.
+			_ = os.Remove(evPath)
+			_ = os.Mkdir(evPath, 0o755)
+			return rc, so, se, to
+		}
+
+		out := run(tmp)
+		if out.ExitCode != ExitPostWriteFailed || out.JournalPath == nil {
+			t.Fatalf("harness precondition: want exit 8, got %+v", out)
+		}
+		j, err := LoadJournal(*out.JournalPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.PhaseWritten != "invoking" || j.ClassifierVerdict != "CASCADE" || j.EngineVerdict != "VERIFIED" ||
+			j.SelectedClosePath != "cascade" || j.PostconditionVerdict != "" || j.Outcome != OutcomePostWriteFailed {
+			t.Errorf("journal must record phase invoking with the cascade verdicts and no postcondition verdict, got %+v", j)
+		}
+
+		poll := PollCascadeClose(tmp, "050-S", "050-F", 0)
+		if poll.ExitCode != ExitPostWriteFailed {
+			t.Errorf("poll exit = %d, want %d", poll.ExitCode, ExitPostWriteFailed)
+		}
+		expectField(t, "poll phase_written", poll.PhaseWritten, "invoking")
+		expectField(t, "poll postcondition_verdict", poll.PostconditionVerdict, nil)
+	})
+}
+
+// TestCascadeCloseExitAndOutcomeMatchDeriveCloseExitCode characterizes the exit/outcome mapping that
+// RunCascadeClose must keep when it adopts DeriveCloseExitCode.
+func TestCascadeCloseExitAndOutcomeMatchDeriveCloseExitCode(t *testing.T) {
+	sha := strings.Repeat("b", 40)
+	zero, two, timeoutRC := 0, 2, 124
+	cases := []struct {
+		name      string
+		ship      func(t *testing.T, qDir, aDir string)
+		timedOut  bool
+		childExit *int
+		verdict   string
+	}{
+		{"timed out", func(t *testing.T, _, _ string) {
+			ExecuteShipSubprocessFunc = func([]string, string, time.Duration) (int, string, string, bool) { return 124, "", "", true }
+		}, true, &timeoutRC, "fail"},
+		{"child failed", func(t *testing.T, _, _ string) {
+			ExecuteShipSubprocessFunc = func([]string, string, time.Duration) (int, string, string, bool) { return 2, "", "boom", false }
+		}, false, &two, "fail"},
+		{"postcondition failed", func(t *testing.T, _, _ string) {
+			ExecuteShipSubprocessFunc = func([]string, string, time.Duration) (int, string, string, bool) { return 0, "{}", "", false }
+		}, false, &zero, "fail"},
+		{"completed", func(t *testing.T, qDir, aDir string) { stubShip(t, qDir, aDir) }, false, &zero, "pass"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tmp, qDir, aDir := engineProbeWorkspace(t)
+			orig := ExecuteShipSubprocessFunc
+			t.Cleanup(func() { ExecuteShipSubprocessFunc = orig })
+			c.ship(t, qDir, aDir)
+			wantExit, wantOutcome := DeriveCloseExitCode("post_close", c.timedOut, c.childExit, c.verdict, false, false)
+
+			out := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60})
+			if out.ExitCode != wantExit || out.JournalPath == nil {
+				t.Fatalf("exit = %d, want %d (%+v)", out.ExitCode, wantExit, out)
+			}
+			j, err := LoadJournal(*out.JournalPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if j.Outcome != wantOutcome || j.ExitCode == nil || *j.ExitCode != wantExit {
+				t.Fatalf("journal outcome=%q exit=%v, want %q/%d", j.Outcome, j.ExitCode, wantOutcome, wantExit)
+			}
+			poll := PollCascadeClose(tmp, "050-S", "050-F", 0)
+			if poll.ExitCode != wantExit {
+				t.Fatalf("poll exit = %d, want %d (%+v)", poll.ExitCode, wantExit, poll)
+			}
+		})
+	}
+}
+
+// --- subprocess group and WaitDelay ---
+
+func TestNewShipCommandSetsWaitDelay(t *testing.T) {
+	cmd := newShipCommand(t.Context(), []string{"backlogit", "shipment", "ship", "050-S"}, "some-dir")
+	if cmd.Dir != "some-dir" || len(cmd.Args) != 4 {
+		t.Fatalf("harness precondition: argv and cwd must be forwarded, got dir=%q args=%v", cmd.Dir, cmd.Args)
+	}
+	if cmd.WaitDelay != KillWaitDuration {
+		t.Errorf("cmd.WaitDelay = %v, want KillWaitDuration (%v) so pipe-inheriting children cannot hang Wait", cmd.WaitDelay, KillWaitDuration)
+	}
+}
+
+const shipHelperEnv = "GSD_SHIPMENTCLOSE_SHIP_HELPER"
+
+// TestShipSubprocessHelperProcess is the child body for TestExecuteShipSubprocessKillsChildHoldingPipesOnTimeout;
+// it is a no-op unless the helper env var selects a role.
+func TestShipSubprocessHelperProcess(t *testing.T) {
+	switch os.Getenv(shipHelperEnv) {
+	case "parent":
+		grandchild := exec.Command(os.Args[0], "-test.run=^TestShipSubprocessHelperProcess$")
+		grandchild.Env = append(os.Environ(), shipHelperEnv+"=grandchild")
+		grandchild.Stdout, grandchild.Stderr = os.Stdout, os.Stderr
+		if err := grandchild.Start(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(60 * time.Second)
+	case "grandchild":
+		time.Sleep(15 * time.Second)
+	}
+}
+
+func TestExecuteShipSubprocessKillsChildHoldingPipesOnTimeout(t *testing.T) {
+	t.Setenv(shipHelperEnv, "parent")
+	timeout := time.Second
+	limit := timeout + KillWaitDuration + 2*time.Second
+	type result struct {
+		rc       int
+		timedOut bool
+	}
+	done := make(chan result, 1)
+	start := time.Now()
+	go func() {
+		rc, _, _, timedOut := executeShipSubprocessDefault([]string{os.Args[0], "-test.run=^TestShipSubprocessHelperProcess$"}, ".", timeout)
+		done <- result{rc, timedOut}
+	}()
+	select {
+	case r := <-done:
+		if elapsed := time.Since(start); elapsed > limit {
+			t.Errorf("returned after %v, want within timeout+KillWaitDuration (%v)", elapsed, limit)
+		}
+		if !r.timedOut || r.rc != 124 {
+			t.Errorf("want timed-out exit 124, got rc=%d timedOut=%v", r.rc, r.timedOut)
+		}
+	case <-time.After(limit):
+		t.Errorf("a child holding the stdout/stderr pipes kept the call blocked past timeout+KillWaitDuration (%v)", limit)
+	}
+}

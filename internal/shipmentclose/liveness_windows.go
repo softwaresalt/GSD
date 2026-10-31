@@ -39,8 +39,6 @@ func isProcessAlivePlatform(pid int) bool {
 }
 
 // configureSubprocessGroup kills the whole process tree on cancellation via taskkill /T /F.
-//
-//nolint:unused // wired into executeShipSubprocessDefault by 223.002-T; remove this directive then.
 func configureSubprocessGroup(cmd *exec.Cmd) {
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {

@@ -20,8 +20,6 @@ func isProcessAlivePlatform(pid int) bool {
 }
 
 // configureSubprocessGroup runs cmd in its own process group and kills the whole group on cancellation.
-//
-//nolint:unused // wired into executeShipSubprocessDefault by 223.002-T; remove this directive then.
 func configureSubprocessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
