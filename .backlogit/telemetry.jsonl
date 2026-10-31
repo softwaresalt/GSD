@@ -7,3 +7,4 @@
 {"timestamp":"2026-10-30T21:52:14.641455-07:00","event_type":"SHIP_PRECLAIM_GATE_CONTRACT_MISMATCH: 230-S; missing predecessor provenance, branch_ownership and shipment_readiness checks; halted before branch and claim","payload":{}}
 {"timestamp":"2026-10-31T02:52:35.3580394-07:00","event_type":"stage_session_start","payload":{}}
 {"timestamp":"2026-10-31T03:12:40.7851481-07:00","event_type":"stage_session_complete","payload":{}}
+{"timestamp":"2026-10-31T10:39:57.0809354-07:00","event_type":"DARK_MODE_ACTIVE: ship 232-S/225-F; route gpt-6.1-sol/openai/medium/long_context; feature and closure PR merge preauthorized only after gates; cascade-close specifically preauthorized; TOOL_OK log_telemetry via mcp","payload":{}}
