@@ -313,15 +313,22 @@ capability `stash_referenced_paths` (optional, `getattr`-detected like
 `carry_forward_prefixes`; readers without it keep every non-backlog path
 blocking) qualifies a dirty path only when **all** of these hold:
 
-* **New file under `docs/`** — the path is untracked or staged as added, and
-  lives under `docs/`. A modified tracked document, or a file anywhere else
-  (for example `src/` or `notes/`), never qualifies and stays blocking.
+* **New `.md` file under the docs root** — the path is untracked or staged as
+  added, ends in `.md` (case-insensitive), is at most `DefaultMaxCarryForwardDocBytes`
+  (1 MiB) in size, and lives under the configured docs root (`docs.root` in
+  `.gsd/config.yaml`, default `docs/`). A modified tracked document, a non-`.md`
+  or oversized file, or a file anywhere else (for example `src/` or `notes/`),
+  never qualifies and stays blocking.
 * **Exact whole-token reference** — the exact repo-relative path (case-sensitive,
   `/` separators) occurs as a whole token in the `text` of an active entry of the
   working-copy `{resolved backlog root}/stash.jsonl`; an entry is active unless it
   is explicitly marked `status: archived`. Tokens are delimited by
-  whitespace, backticks, quotes, and parentheses; trailing `.,;:` is ignored, so
-  the path must stand alone — markdown emphasis or brackets around it
+  whitespace, backticks, and parentheses; trailing `.,;:` is ignored. A path
+  enclosed in double or single quotes (`"docs/x.md"`, `'docs/x.md'`) is not a
+  reference, and neither is a mention immediately preceded by a negation phrase
+  (`not `, `never `, `do not `, and similar), so a path that must stand alone
+  is not carried forward by an entry that merely says it is not needed. The
+  path must stand alone — markdown emphasis or brackets around it
   (`**docs/x.md**`, `[docs/x.md]`), a `#anchor` suffix, or a comma-joined list
   without spaces break the match and leave the document blocking without a
   warning. Membership only: there is no glob, prefix, or directory widening, and the gate
@@ -345,13 +352,32 @@ non-UTF-8, or malformed `stash.jsonl` (any bad line, or an entry without a strin
 `WORKTREE_DIRTY` message). The check only reads the
 stash when at least one new `docs/` candidate exists.
 
-A blocked `pre_claim` result reports only its blocking check, so when a later
-check (for example `shipment_readiness` on a bootstrap-grant shipment) blocks, the
-cleanliness details are not in the result. Agents then use the backlog-only
-porcelain fallback, which never admits a stash-referenced document: Ship halts on
-it as dirt and the operator commits it as intake. This is deliberate fail-closed
-behavior; exposing the cleanliness result on later-blocked results is a separate
-gate-output change.
+`pre_claim` always evaluates the `worktree_cleanliness` check and exposes it
+(`checks` entry and the top-level `worktree_cleanliness` object, with
+`details.carry_forward_paths` and `details.stash_referenced_paths`) even when
+an earlier check (`branch_ownership`, `hold_eligibility`, `backlog_state`, or a
+bootstrap-grant `shipment_readiness`) is the primary blocker, so agents do not
+need the porcelain fallback to see the cleanliness classification. The primary
+blocking token keeps the existing precedence; `worktree_cleanliness` is only
+the primary blocker when nothing earlier blocks.
+
+### Two-Part Clean-Tree Contract (P-011)
+
+* **Part A — always allowed.** `{resolved backlog root}/stash.jsonl`,
+  `.gitignore`, and `.gsd/config.yaml` may be dirty at any time. They never
+  block `worktree_cleanliness`, P-011 branch creation, the topology gate, the
+  `docs-only-check` baseline/completion, or P-014 readiness, and may be
+  committed alongside agent-owned files. A symlink or reparse point at any of
+  them still fails closed.
+* **Part B — foreign-delta baseline.** The gitignored `.gsd/worktree-baseline.json`
+  records the non-Part-A paths that were already dirty when the baseline was
+  captured (with index and working-tree SHA-256 digests) and classifies each
+  delta as `owned`, `foreign`, or `allowed`. Unchanged foreign operator edits
+  are listed in `details.foreign_excluded_paths`, excluded from agent commits,
+  and do not block. When the agent owns, or has changed the working-tree digest
+  of, a path that is in the baseline's foreign set, the check fails closed with
+  `FOREIGN_FILE_OVERLAP`. `.gsd/worktree-baseline.json` is tool-managed runtime
+  state and is never reported as worktree dirt.
 
 This is **intake only**: carrying a document forward never triages the stash
 entry, never changes shipment scope, and never moves a document into the
@@ -723,6 +749,23 @@ source.
 
 This audit log is **not** the migration record. It is gitignored runtime
 telemetry-style evidence of a force decision.
+
+An audited operator `--force` also overrides a `PREDECESSOR_CLOSURE_INCOMPLETE`
+BLOCK (a predecessor shipment whose closure evidence does not satisfy the
+closure predicate): the override is appended to the same force audit log and,
+like every `--force`, is operator-only and never invoked from an agent surface.
+
+## P-017 dark-mode activation preflight
+
+Before recording `DARK_MODE_ACTIVE`, Orchestrator runs this gate read-only
+(`gsd gate pipeline-topology --mode agent --shipment {scope_head_shipment_id}
+--phase pre_claim --json`, never with `--bootstrap-grant-invocation` or
+`--force`) on the scope head, the first not-yet-shipped in-scope shipment. A
+blocked head halts with `DARK_MODE_PREFLIGHT_BLOCKED: {shipment_id} {token}`
+and `DARK_MODE_ACTIVE` is not recorded. The outcome is kept in the optional
+activation-record field `preflight`; an absent field means the preflight did not
+run. The preflight claims nothing and consumes no grant: the Step 2a `pre_claim`
+re-check remains the binding claim authority.
 
 ## Opt-in install / activation
 

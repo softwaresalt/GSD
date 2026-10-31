@@ -24,7 +24,7 @@ precondition holds, delegates to the Cascade Close Sub-Procedure instead.
 
 ## When to Use
 
-* **Ship Step 6 closure** (mandatory): run `mode: pre` with
+* **Ship post-merge closure** (mandatory): run `mode: pre` with
   `expected_status: done` (the pre-close invocation; any other value skips
   Pre-Mode step 2b and makes every member strict-scalar), then `mode: safe-close`
   **instead of** the cascade `backlogit_ship_shipment` call, then `mode: post`.
@@ -322,7 +322,7 @@ mutated or repaired by this mode.
   linked-deliberation disposition invariant; see `### Linked-Deliberation Disposition (P-015 INV-12)`
   and the P-015 Vocabulary and Invariant Summary)**.
   In pre- and post-mode it only reports; operators must manually reconcile via
-  existing backlog tools and re-invoke Ship Step 6.
+  existing backlog tools and re-invoke Ship post-merge closure.
 * **Manifest-scoped mutation only.** In `mode: safe-close`, the ONLY artifacts
   safe-close steps 1–10 may move or archive are the shipment manifest's explicit item IDs and
   the shipment record itself (`{shipment_id}`). It must NEVER archive the parent
@@ -339,7 +339,7 @@ mutated or repaired by this mode.
   for a future version. Safe-close never prunes the manifest and never
   auto-deletes non-manifest artifacts; on cascade detection it reverts the
   unintended change and halts.
-* **Single-writer lock.** When invoked from Ship Step 6, this skill holds the
+* **Single-writer lock.** When invoked from Ship post-merge closure, this skill holds the
   `.backlogit/queue/{shipment_id}.md` file lock (via the `file-lock` skill) for
   the duration of pre-mode → safe-close → post-mode. See lock protocol in the
   Required Protocol section below.
@@ -362,7 +362,7 @@ mutated or repaired by this mode.
 
 ### Pre-Mode
 
-1. **Acquire single-writer lock** (Ship Step 6 invocations only, not intake):
+1. **Acquire single-writer lock** (Ship post-merge closure invocations only, not intake):
    Invoke the `file-lock` skill to acquire `.backlogit/queue/{shipment_id}.md`
    with `scripts/acquire_lock.ps1 <filepath> [-WorkspaceRoot <path>]` or
    `scripts/acquire_lock.sh <filepath> [--workspace-root <path>]`. Capture the
@@ -503,7 +503,7 @@ mutated or repaired by this mode.
      for `scripts/release_lock.sh`; the release outcomes are those of Post-Mode
      step 6), and halt with
      `RECONCILE_FAIL`. Do NOT call `backlogit_ship_shipment`.
-   * On `PROCEED` from Ship Step 6: retain the lock until post-mode completes.
+   * On `PROCEED` from Ship post-merge closure: retain the lock until post-mode completes.
 
 ### Post-Mode
 
@@ -1857,7 +1857,7 @@ archive, one ID at a time.
      pre-mode step 7's rule to release the lock on pre-mode HALT (the release
      passes `-Token <token>` / `--token <token>`, and a non-zero release exit is
      the Post-Mode step 6 refusal) while retaining
-     it after `PROCEED` from Ship Step 6 until post-mode completes.
+     it after `PROCEED` from Ship post-merge closure until post-mode completes.
 
 **Action risk (ProposedAction / ActionRisk).** `backlogit_archive_item` on a
 linked deliberation is ActionRisk **medium**: it is reversible with
@@ -2082,7 +2082,7 @@ If pre-mode cannot acquire the lock because another process holds it:
 
 ## Quality Criteria
 
-* `mode: pre` runs before closing a shipment in Ship Step 6
+* `mode: pre` runs before closing a shipment in Ship post-merge closure
 * `mode: pre` with `expected_status: queued` (or `active` for already-claimed shipments) runs at Ship Step 0.5 intake
 * `mode: safe-close` runs **in place of** the cascade `backlogit_ship_shipment` call and archives only the manifest item IDs (one artifact at a time) plus the shipment record itself — **except** when Step 0's P-015 flat-manifest classification selects `CASCADE`, in which case the Cascade Close Sub-Procedure runs instead and safe-close steps 1–10 are skipped entirely
 * Close-path selection is made **only** from the machine-checkable classification result (Step 0), never inferred from prose or manifest shape alone; any classifier error, ambiguity, or unresolved precondition falls back to safe-close
@@ -2095,7 +2095,7 @@ If pre-mode cannot acquire the lock because another process holds it:
 * Safe-close detects off-scope drift, then follows the D6 approval-gated rollback sequence; it never auto-prunes the manifest
 * If `backlogit move <shipment_id> --status shipped` is refused and Step 0(c) did not select `CASCADE`, safe-close halts with `RECONCILE_FAIL_NO_SAFE_RECORD_TRANSITION`; no substitution, no retry, no hand-edit
 * The closure-evidence gate rejects a close whose evidence record is not provably pre-mutation (in-record timestamp ordering and the engine-log window between the merge commit and `pre_close.captured_at`); safe-close takes its Step 0(d) agreement-check input only from `pre_report_path`, and an absent `pre_report_path` is the sole not-applicable case besides an intake `not-evaluated` verdict
-* `mode: post` runs after the safe-close archive sequence in Ship Step 6
+* `mode: post` runs after the safe-close archive sequence in Ship post-merge closure
 * After the selected close path returns `recommendation: CLOSED` (safe-close step 10, or Cascade Close Sub-Procedure step 7), the Linked-Deliberation Disposition step runs before post-mode; post-mode runs only after that step returns `recommendation: DISPOSITION_COMPLETE`, never directly after a close-path `CLOSED`
 * "Manifest-scoped mutation only" and safe-close step 1 bound only safe-close steps 1–10; the INV-12 Linked-Deliberation Disposition step is separately sanctioned and archives a validated linked deliberation only through a single-artifact, non-cascading archive, one ID at a time
 * Safe-close step 8 and the INV-11 summary key the `RECONCILE_FAIL_NO_SAFE_RECORD_TRANSITION` halt on Step 0(c)'s **selected** close path, so a classifier `CASCADE` with `ENGINE_SEMANTICS_UNVERIFIED`, which selects `SAFE_CLOSE`, is handled as a `SAFE_CLOSE` shipment there
@@ -2148,7 +2148,7 @@ If pre-mode cannot acquire the lock because another process holds it:
 ## Related Artifacts
 
 * `.github/skills/file-lock/SKILL.md` — lock acquisition/release primitives
-* `.github/agents/_ship.agent.md` — integration points (Step 0.5, Step 6 safe-close)
+* `.github/agents/_ship.agent.md` — integration points (Step 0.5, post-merge closure safe-close)
 * `.github/agents/_stage.agent.md` — scope guard (Step 5.5)
 * `.github/policies/workflow-policies.md` — P-007 archive integrity policy; P-015 single-artifact closure (cascade prohibition) plus the flat-manifest `CASCADE` exception
 * `internal/gates/shipment_closure.go` — this self-hosting repository's own `EvaluateShipmentCascadeEligibility` implementation of the shipment close-path classifier (`classify_shipment_close_path` in Python workspaces), reused by Step 0 of Safe-Close Mode and, advisory and in-process, by Pre-Mode step 2b
