@@ -252,6 +252,7 @@ Derive all template variables from the profile. The variable resolution table de
 | `{{OP_SEARCH_MCP}}` | Registry `operations.search_tasks.mcp_tool` | `backlogit_search_items` | `task_search` |
 | `{{OP_COMPLETE_MCP}}` | Registry `operations.complete_task.mcp_tool` | `backlogit_move_item` | `task_complete` |
 | `{{OP_ARCHIVE_ITEM_MCP}}` | Registry `operations.archive_item.mcp_tool` | `backlogit_archive_item` | `task_archive` |
+| `{{OP_ADD_DEPENDENCY_MCP}}` | Registry `operations.add_dependency.mcp_tool` | `backlogit_add_dependency` | _(empty string)_ |
 | `{{OP_CREATE_CLI}}` | Registry `operations.create_task.cli_command` | `backlogit add` | `backlog task create` |
 | `{{OP_LIST_CLI}}` | Registry `operations.list_tasks.cli_command` | `backlogit list` | `backlog task list` |
 | `{{OP_GET_CLI}}` | Registry `operations.get_task.cli_command` | `backlogit show {id}` | `backlog task view {id}` |
@@ -1457,6 +1458,16 @@ must never be committed):
    * `.env`
    * `.env.*`
    * `!.env.example`
+3. Record this action in the manifest so the tuner can detect if it was removed.
+
+Additionally, ensure the workspace `.gitignore` ignores the Part B foreign-delta
+baseline that the P-011 clean-tree contract maintains at runtime. It is
+tool-managed state and must never be committed:
+
+1. If `.gitignore` does not exist, create it with:
+   * `.gsd/worktree-baseline.json`
+2. If `.gitignore` exists but does not already ignore `.gsd/worktree-baseline.json`,
+   append that entry.
 3. Record this action in the manifest so the tuner can detect if it was removed.
 
 Additionally, if the `file-lock` skill is being installed (Primitive 5 selected),

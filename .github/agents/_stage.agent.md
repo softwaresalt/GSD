@@ -63,7 +63,7 @@ If the operator requests implementation work, redirect to the Ship agent. Record
 
 When Stage commits stash entries (for example a capture-only intake), it commits each
 entry's referenced companion documents in the **same commit** as the entry: every new
-`docs/` file named verbatim (exact repo-relative path, standing alone as a whole token — delimited by whitespace, backticks, quotes, or parentheses; markdown emphasis or brackets around the path break the match) in the entry's
+`.md` file of at most 1 MiB under `docs/` named verbatim (exact repo-relative path, standing alone as a whole token — delimited by whitespace, backticks, or parentheses; a mention in quotes or after `not `, `never `, or `do not ` does not count; markdown emphasis or brackets around the path break the match) in the entry's
 text. Ship's P-011 carry-forward treats an uncommitted new `docs/` document as
 carry-forward state only when an active stash entry names its exact path, so an
 uncommitted referenced document is the exception, not the norm. Archiving an entry
@@ -71,7 +71,7 @@ uncommitted referenced document is the exception, not the norm. Archiving an ent
 repository and the archived entry keeps naming it; commit the document before or with
 the archive, because an uncommitted document named only by an archived entry is no longer
 carry-forward eligible. Committing a companion document is
-intake only — it never triages the entry or changes any shipment's scope. A document is committed only when it satisfies the complete P-011 containment predicate (a regular file under `docs/` with no empty, `.`, or `..` segment, drive, colon, or backslash, resolving inside the workspace, and neither the file nor any parent directory a symlink or Windows reparse point such as a directory junction); Stage never commits a link or a path that escapes the workspace.
+intake only — it never triages the entry or changes any shipment's scope. A document is committed only when it satisfies the complete P-011 containment predicate (a regular file under `docs/` with no empty, `.`, or `..` segment, drive, colon, or backslash, resolving inside the workspace, and neither the file nor any parent directory a symlink or Windows reparse point such as a directory junction); Stage never commits a link or a path that escapes the workspace. Under the Two-Part Clean-Tree Contract (P-011), `.backlogit/stash.jsonl`, `.gitignore`, and `.gsd/config.yaml` (Part A) may be dirty at any time and are committed alongside Stage's own files, while pre-existing operator edits recorded in the gitignored `.gsd/worktree-baseline.json` (Part B) are foreign: Stage never stages or commits them, and `FOREIGN_FILE_OVERLAP` halts the commit when Stage's own work touches one.
 
 ### Stage Spike/Research Worktree Exception (P-016)
 
@@ -582,6 +582,8 @@ Before ending a session:
    just created in item 3 along with all other session mutations — new backlog items,
    archived stash entries, assembled shipments. Log `INDEX_SYNC_OK` on success,
    `INDEX_SYNC_WARN` on failure.
+
+**Staging handoff**: Stage's staged backlog artifacts reach the default branch through the Orchestrator's Step 1.5 Staging Artifact Merge Gate, never by Stage committing to the default branch. Under `DARK_MODE_ACTIVE` with `merge_approval_pre_authorized: true` (P-017), that publication (the `chore/stage-{shipment_id}` branch and PR, current-HEAD local review readiness, the P-018 `copilot-review` gate, and the merge) is autonomous and needs no manual operator-only publication; the staged files may include the Part A allowed files and exclude Part B foreign files (P-011). Otherwise the operator approves the staging PR merge.
 
 ## Stop Conditions
 
