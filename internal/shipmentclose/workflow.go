@@ -392,10 +392,6 @@ var (
 	SupervisorPIDFunc = os.Getpid
 	// SupervisorGetwdFunc reports the supervisor's working directory for the canonical cwd == workspace check.
 	SupervisorGetwdFunc = os.Getwd
-	// SupervisorPreAckDelayFunc, when set, runs in the supervisor before it acknowledges the run.
-	SupervisorPreAckDelayFunc func()
-	// SupervisorPreSpawnDelayFunc, when set, runs in the supervisor after the acknowledgement and before the ship child spawns.
-	SupervisorPreSpawnDelayFunc func()
 	// SupervisorBeforeHandOffHook, when set, runs in the parent after the supervisor spawned and before HandOffTo.
 	SupervisorBeforeHandOffHook func()
 	// VerifyBinarySHA256Func re-hashes the resolved binary before the ship child spawns.
@@ -439,7 +435,7 @@ func loadEvidenceRecordMap(evPath string) map[string]any {
 func resolvePollPhaseWritten(j *CloseJournal, rec map[string]any) *string {
 	recPhase := recordString(rec, "phase")
 	switch {
-	case j != nil && j.State == OutcomeNeverStarted:
+	case j != nil && j.State == OutcomeNeverStarted && j.PhaseWritten != "invoking":
 		return strPtr("pre_close")
 	case j != nil && j.Outcome == OutcomePostWriteFailed, recPhase != nil && *recPhase == "invoking":
 		return strPtr("invoking")
@@ -492,8 +488,13 @@ func executeShipSubprocessDefault(argv []string, cwd string, timeout time.Durati
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return 124, stdout.String(), stderr.String(), true
+	}
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0 {
+		// The ship child succeeded but a descendant kept the pipes open past WaitDelay: the outcome is the child's.
+		killSubprocessTree(cmd.Process.Pid)
+		return 0, stdout.String(), stderr.String(), false
 	}
 	if err != nil {
 		var exitErr *exec.ExitError
@@ -1000,9 +1001,13 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 		selected := observedField(j.SelectedClosePath, rec, "selected_close_path")
 
 		if j.State == OutcomeNeverStarted || j.Outcome == OutcomeNeverStarted {
+			message, failures := neverStartedMessage, []string{neverStartedMessage}
+			if len(j.Failures) > 0 {
+				message, failures = j.Failures[0], j.Failures
+			}
 			return CascadeCloseOutcome{
 				ExitCode:          ExitInput,
-				Message:           neverStartedMessage,
+				Message:           message,
 				EvidencePath:      strPtr(evPath),
 				JournalPath:       strPtr(jDir),
 				PhaseWritten:      phaseWritten,
@@ -1010,8 +1015,8 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 				EngineVerdict:     engine,
 				SelectedClosePath: selected,
 				OutcomeSource:     strPtr("journal_outcome"),
-				RecoveryAvailable: boolPtr(false),
-				Failures:          []string{neverStartedMessage},
+				RecoveryAvailable: boolPtr(j.PhaseWritten == "invoking"),
+				Failures:          failures,
 			}
 		}
 

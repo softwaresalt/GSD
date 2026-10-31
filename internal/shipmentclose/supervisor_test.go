@@ -270,7 +270,8 @@ func newDetachHarness(t *testing.T, cfg detachConfig) *detachHarness {
 func (h *detachHarness) options() RunCascadeCloseOptions {
 	return RunCascadeCloseOptions{
 		Workspace: h.ws, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: strings.Repeat("b", 40),
-		Message: "Ship 050-S", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60, Detach: true,
+		Message: "Ship 050-S", Author: "ship", Timeout: 60, Detach: true,
+		Resolved: ResolvedBinary{Path: filepath.Join(h.ws, "backlogit"), SHA256: strings.Repeat("c", 64)},
 	}
 }
 
@@ -921,10 +922,10 @@ func TestSupervisorNeverStartedRollsBackToPreCloseAndPollReturnsExit2(t *testing
 func preSpawnFixture(t *testing.T) (ws string, auth *AuthorizeRecord, j *CloseJournal, invoking map[string]any, resolved ResolvedBinary) {
 	t.Helper()
 	ws = t.TempDir()
-	argv := []string{"backlogit", "shipment", "ship", "050-S", "--sha", strings.Repeat("b", 40), "--message", "Ship", "--author", "ship"}
+	resolved = ResolvedBinary{Path: filepath.Join(ws, "backlogit"), SHA256: strings.Repeat("c", 64)}
+	argv := []string{resolved.Path, "shipment", "ship", "050-S", "--sha", strings.Repeat("b", 40), "--message", "Ship", "--author", "ship"}
 	nonce := strings.Repeat("d", 32)
 	sum := ArgvSHA256(argv)
-	resolved = ResolvedBinary{Path: filepath.Join(ws, "backlogit"), SHA256: strings.Repeat("c", 64)}
 	j = &CloseJournal{RunID: strings.Repeat("a", 32), ShipmentID: "050-S", FeatureID: "050-F", Argv: argv, ArgvSHA256: sum, TimeoutSeconds: 60}
 	auth = &AuthorizeRecord{
 		RunID: j.RunID, Nonce: nonce, ShipmentID: "050-S", FeatureID: "050-F", Workspace: ws,
@@ -985,6 +986,12 @@ func TestSupervisorPreSpawnTrustChecksRejectTamperedBinaryOrArgvOrBounds(t *test
 		{"binary changed on disk since authorization", func(*string, *string, *AuthorizeRecord, *CloseJournal, map[string]any) {
 			onDisk = strings.Repeat("9", 64)
 		}, "binary_sha256"},
+		{"argv[0] swapped for a different binary with consistent digests", func(ws *string, _ *string, a *AuthorizeRecord, j *CloseJournal, inv map[string]any) {
+			j.Argv = append([]string{filepath.Join(*ws, "evil-backlogit")}, j.Argv[1:]...)
+			j.ArgvSHA256 = ArgvSHA256(j.Argv)
+			a.ArgvSHA256, inv["argv_sha256"] = j.ArgvSHA256, j.ArgvSHA256
+			a.ArgvBoundSHA256 = ComputeBoundArgvSHA256(j.Argv, a.Nonce)
+		}, "argv[0]"},
 		{"cwd is not the workspace", func(_ *string, cwd *string, _ *AuthorizeRecord, _ *CloseJournal, _ map[string]any) {
 			*cwd = t.TempDir()
 		}, "cwd"},
@@ -1025,6 +1032,20 @@ func TestSupervisorPreSpawnTrustChecksRejectTamperedBinaryOrArgvOrBounds(t *test
 			}
 		})
 	}
+
+	t.Run("relative binary path is refused", func(t *testing.T) {
+		onDisk = strings.Repeat("c", 64)
+		ws, auth, j, inv, resolved := preSpawnFixture(t)
+		resolved.Path, auth.BinaryPath = "backlogit", "backlogit"
+		inv["tool"] = map[string]any{"binary_path": "backlogit", "binary_sha256": resolved.SHA256}
+		j.Argv = append([]string{"backlogit"}, j.Argv[1:]...)
+		j.ArgvSHA256 = ArgvSHA256(j.Argv)
+		auth.ArgvSHA256, inv["argv_sha256"] = j.ArgvSHA256, j.ArgvSHA256
+		auth.ArgvBoundSHA256 = ComputeBoundArgvSHA256(j.Argv, auth.Nonce)
+		if err := ValidateSupervisorPreSpawn(ws, ws, auth, j, inv, resolved); err == nil || !strings.Contains(err.Error(), "binary_sha256") {
+			errf(t, "a relative binary path cannot be pinned to the hash-verified binary and must be refused naming binary_sha256, got %v", err)
+		}
+	})
 
 	t.Run("real binary re-hash", func(t *testing.T) {
 		VerifyBinarySHA256Func = origVerify

@@ -281,7 +281,12 @@ func LoadJournal(journalDir string) (*CloseJournal, error) {
 	if !info.Mode().IsRegular() || info.Size() > MaxJSONBytes {
 		return nil, &JournalError{Reason: "invalid", Message: "meta.json is not a regular file or exceeds size cap"}
 	}
-	raw, err := os.ReadFile(metaPath)
+	var raw []byte
+	err = retryTransientFileOp(func() error {
+		var readErr error
+		raw, readErr = os.ReadFile(metaPath)
+		return readErr
+	})
 	if err != nil {
 		return nil, &JournalError{Reason: "io", Message: err.Error()}
 	}
@@ -374,14 +379,32 @@ func (l *PairLock) Release() {
 		return
 	}
 	if l.RunID != "" {
-		if raw, err := os.ReadFile(l.Path); err == nil {
+		raw, err := os.ReadFile(l.Path)
+		switch {
+		case err == nil:
 			var cur PairLock
 			if json.Unmarshal(raw, &cur) == nil && cur.RunID != "" && cur.RunID != l.RunID {
 				return
 			}
+		case os.IsNotExist(err):
+			return
+		default:
+			// Ownership cannot be verified, so the lock is left for the operator rather than removed blindly.
+			return
 		}
 	}
-	_ = os.Remove(l.Path)
+	_ = removeLockFile(l.Path)
+}
+
+// removeLockFile removes path, retrying transient failures (an antivirus or indexer briefly holding the file open on
+// Windows) with the same bounded helper AtomicWriteBytes uses. A file that is already gone is success.
+func removeLockFile(path string) error {
+	return retryTransientFileOp(func() error {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	})
 }
 
 // Sentinel failures of the detached-supervisor handshake.
@@ -398,23 +421,48 @@ var (
 	ErrAuthorizeExpired = errors.New("authorization validity window expired")
 )
 
-// readLockForRun re-reads the lock file and reports whether it still belongs to l's run.
-func (l *PairLock) readLockForRun() (present, ours bool, err error) {
+// readLock re-reads the lock file, reporting whether it is present.
+func (l *PairLock) readLock() (cur *PairLock, present bool, err error) {
 	if backlogroot.IsSymlinkOrReparsePoint(l.Path) {
-		return true, false, &PersistError{ExitCode: ExitLocked, Message: "lock file is a symlink or reparse point"}
+		return nil, true, &PersistError{ExitCode: ExitLocked, Message: "lock file is a symlink or reparse point"}
 	}
 	raw, err := os.ReadFile(l.Path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return false, false, nil
+			return nil, false, nil
 		}
-		return true, false, err
+		return nil, true, err
 	}
-	var cur PairLock
-	if err := json.Unmarshal(raw, &cur); err != nil {
-		return true, false, err
+	var parsed PairLock
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, true, err
+	}
+	return &parsed, true, nil
+}
+
+// readLockForRun re-reads the lock file and reports whether it still belongs to l's run.
+func (l *PairLock) readLockForRun() (present, ours bool, err error) {
+	cur, present, err := l.readLock()
+	if cur == nil {
+		return present, false, err
 	}
 	return true, cur.RunID != "" && cur.RunID == l.RunID, nil
+}
+
+// verifyOwnedBy re-reads the lock file and fails unless it still names l's run and pid as its owner.
+func (l *PairLock) verifyOwnedBy(pid int) error {
+	cur, present, err := l.readLock()
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %v", ErrLockHandoffLockLost, err)
+	case !present:
+		return ErrLockHandoffLockLost
+	case cur.RunID == "" || cur.RunID != l.RunID:
+		return fmt.Errorf("%w: lock is held by run %q", ErrLockHandoffRunMismatch, cur.RunID)
+	case cur.OwnerPID != pid:
+		return fmt.Errorf("%w: owner PID %d, want %d", ErrLockHandoffOwnerMismatch, cur.OwnerPID, pid)
+	}
+	return nil
 }
 
 // HandOffTo transfers pair-lock ownership to newOwnerPID: the lock file is atomically rewritten with the new owner
@@ -463,10 +511,7 @@ func (l *PairLock) ReclaimAndRelease() error {
 	case !ours:
 		return fmt.Errorf("%w: refusing to remove a lock held by another run", ErrLockHandoffRunMismatch)
 	}
-	if err := os.Remove(l.Path); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	return removeLockFile(l.Path)
 }
 
 // AttachPairLock is the supervisor side of the hand-off barrier. It polls the lock while it still belongs to runID
@@ -690,6 +735,11 @@ func WriteExitRecord(jDir string, state string, exitCode int, phaseWritten strin
 	if j, err := LoadJournal(jDir); err == nil {
 		runID = j.RunID
 	}
+	return writeExitRecordFor(jDir, runID, state, exitCode, phaseWritten, failures)
+}
+
+// writeExitRecordFor writes exit.json for an explicit run id, for callers whose journal may not be readable.
+func writeExitRecordFor(jDir, runID, state string, exitCode int, phaseWritten string, failures []string) error {
 	return writeHandshakeJSON(filepath.Join(jDir, ExitFileName), ExitRecord{
 		RunID:        runID,
 		State:        state,
@@ -817,16 +867,32 @@ func AtomicWriteBytes(targetPath string, data []byte) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
+	if err := retryTransientFileOp(func() error { return os.Rename(tmpName, targetPath) }); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// Bounds of retryTransientFileOp: on Windows a rename or remove fails with a sharing violation or "Access is
+// denied" while another process (a polling reader, an antivirus scanner, an indexer) briefly holds the file open.
+const (
+	transientFileOpAttempts = 10
+	transientFileOpDelay    = 20 * time.Millisecond
+)
+
+// retryTransientFileOp runs op up to transientFileOpAttempts times, pausing between failures, and returns the last
+// error once the bound is exhausted (fail closed).
+func retryTransientFileOp(op func() error) error {
 	var lastErr error
-	for attempt := 0; attempt < 5; attempt++ {
-		if err := os.Rename(tmpName, targetPath); err == nil {
+	for attempt := 0; attempt < transientFileOpAttempts; attempt++ {
+		if lastErr = op(); lastErr == nil {
 			return nil
-		} else {
-			lastErr = err
-			time.Sleep(20 * time.Millisecond)
+		}
+		if attempt < transientFileOpAttempts-1 {
+			time.Sleep(transientFileOpDelay)
 		}
 	}
-	_ = os.Remove(tmpName)
 	return lastErr
 }
 

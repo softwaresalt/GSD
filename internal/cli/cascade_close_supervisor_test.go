@@ -126,7 +126,7 @@ func TestCascadeCloseDetachReturnsRunningAndPollCompletesViaCLI(t *testing.T) {
 		return "1.12.0", "718e710", 5 * time.Millisecond, nil
 	}
 	shipmentclose.ResolveBacklogitBinaryFunc = func(string) (shipmentclose.ResolvedBinary, error) {
-		return shipmentclose.ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("c", 64)}, nil
+		return shipmentclose.ResolvedBinary{Path: filepath.Join(ws, "backlogit"), SHA256: strings.Repeat("c", 64)}, nil
 	}
 	shipmentclose.VerifyBinarySHA256Func = func(string, string) error { return nil }
 	shipmentclose.SupervisorGetwdFunc = func() (string, error) { return ws, nil }

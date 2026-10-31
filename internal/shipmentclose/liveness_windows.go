@@ -25,7 +25,8 @@ func system32Tool(name string) string {
 	return name
 }
 
-// isProcessAlivePlatform asks tasklist whether pid is present in the process table.
+// isProcessAlivePlatform asks tasklist whether pid is present in the process table. A tasklist failure or timeout
+// is unknown liveness and reports alive (fail closed); only a successful run without the PID reports not alive.
 func isProcessAlivePlatform(pid int) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -33,9 +34,16 @@ func isProcessAlivePlatform(pid int) bool {
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
-		return false
+		return true
 	}
 	return strings.Contains(out.String(), fmt.Sprintf("%q", strconv.Itoa(pid)))
+}
+
+// killSubprocessTree best-effort kills pid and its descendants via taskkill /T /F, bounded so it cannot hang.
+func killSubprocessTree(pid int) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, system32Tool("taskkill"), "/T", "/F", "/PID", strconv.Itoa(pid)).Run()
 }
 
 // configureSubprocessGroup kills the whole process tree on cancellation via taskkill /T /F.
@@ -44,7 +52,7 @@ func configureSubprocessGroup(cmd *exec.Cmd) {
 		if cmd.Process == nil {
 			return nil
 		}
-		_ = exec.Command(system32Tool("taskkill"), "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
+		killSubprocessTree(cmd.Process.Pid)
 		return cmd.Process.Kill()
 	}
 }

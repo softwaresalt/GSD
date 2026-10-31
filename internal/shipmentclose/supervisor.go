@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/gates"
@@ -60,9 +61,36 @@ func spawnDetachedSupervisorDefault(workspace, shipmentID, featureID, runID stri
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("cannot start the detached supervisor: %w", err)
 	}
-	// Reap the child so a supervisor that dies during startup is observable as dead rather than as a zombie.
-	go func() { _ = cmd.Wait() }()
+	trackSupervisorProcess(cmd)
 	return cmd.Process.Pid, nil
+}
+
+// supervisorProcs holds the os.Process handle of every supervisor this process spawned, keyed by PID, so a
+// startup-failure kill goes through the handle and can never reach an unrelated process that recycled the PID.
+var supervisorProcs = struct {
+	sync.Mutex
+	m map[int]*os.Process
+}{m: map[int]*os.Process{}}
+
+// trackSupervisorProcess registers the started cmd's process handle and reaps the child, so a supervisor that dies
+// during startup is observable as dead rather than as a zombie; the handle is removed once the child is reaped.
+func trackSupervisorProcess(cmd *exec.Cmd) {
+	proc := cmd.Process
+	supervisorProcs.Lock()
+	supervisorProcs.m[proc.Pid] = proc
+	supervisorProcs.Unlock()
+	go func() {
+		_ = cmd.Wait()
+		supervisorProcs.Lock()
+		delete(supervisorProcs.m, proc.Pid)
+		supervisorProcs.Unlock()
+	}()
+}
+
+func supervisorProcessHandle(pid int) *os.Process {
+	supervisorProcs.Lock()
+	defer supervisorProcs.Unlock()
+	return supervisorProcs.m[pid]
 }
 
 func verifyBinarySHA256Default(path, wantSHA256 string) error {
@@ -168,6 +196,12 @@ func ValidateSupervisorPreSpawn(workspaceRoot, cwd string, auth *AuthorizeRecord
 	}
 	if resolved.Path == "" || resolved.Path != auth.BinaryPath || resolved.Path != invokingBinaryPath {
 		return errors.New("binary_path: the recorded binary path disagrees across authorize.json and the invoking record")
+	}
+	if !filepath.IsAbs(resolved.Path) {
+		return fmt.Errorf("binary_sha256: the recorded binary path %q is not absolute, so the verified binary cannot be pinned", resolved.Path)
+	}
+	if !samePath(filepath.Clean(journal.Argv[0]), filepath.Clean(resolved.Path)) {
+		return errors.New("argv: argv[0] is not the binary that binary_sha256 verifies")
 	}
 	if err := VerifyBinarySHA256Func(resolved.Path, resolved.SHA256); err != nil {
 		return fmt.Errorf("binary_sha256: %w", err)
@@ -300,7 +334,7 @@ func awaitSupervisorAck(jDir, runID, nonce string, supervisorPID int) bool {
 			return true
 		}
 		if supervisorExited(jDir, runID) {
-			return false
+			return supervisorAcknowledged(jDir, runID, nonce)
 		}
 		if !IsProcessAlive(supervisorPID) {
 			return supervisorAcknowledged(jDir, runID, nonce)
@@ -312,42 +346,90 @@ func awaitSupervisorAck(jDir, runID, nonce string, supervisorPID int) bool {
 	}
 }
 
-// terminateSupervisor kills a supervisor that never acknowledged and waits briefly for it to exit. It signals only
-// that single PID, never a process group, and never the calling process.
-func terminateSupervisor(pid int) {
-	if pid <= 1 || pid == os.Getpid() || !IsProcessAlive(pid) {
-		return
+// terminateSupervisor kills a supervisor that never acknowledged and reports whether it is confirmed gone. It kills
+// only that single process, never a process group, never the calling process, and it kills through the handle the
+// spawner registered so a recycled PID cannot reach an unrelated process; it falls back to a PID lookup only when no
+// handle is registered. An unconfirmed process (including one it refuses to signal) reports false.
+func terminateSupervisor(pid int) bool {
+	if pid <= 0 {
+		return true
 	}
-	if p, err := os.FindProcess(pid); err == nil {
-		_ = p.Kill()
+	if pid == 1 || pid == os.Getpid() {
+		return false
+	}
+	handle := supervisorProcessHandle(pid)
+	if handle == nil {
+		if !IsProcessAlive(pid) {
+			return true
+		}
+		p, err := os.FindProcess(pid)
+		if err != nil {
+			return false
+		}
+		handle = p
+	}
+	if err := handle.Kill(); errors.Is(err, os.ErrProcessDone) {
+		return true
+	}
+	gone := func() bool {
+		if h := supervisorProcessHandle(pid); h != nil {
+			return h != handle
+		}
+		return !IsProcessAlive(pid)
 	}
 	deadline := time.Now().Add(KillWaitDuration)
-	for IsProcessAlive(pid) && time.Now().Before(deadline) {
+	for !gone() && time.Now().Before(deadline) {
 		time.Sleep(supervisorAckPollInterval)
+	}
+	return gone()
+}
+
+// leftForOperatorRecovery is the fail-closed outcome for a run whose supervisor cannot be proven gone or may already
+// have spawned the ship child: nothing is rolled back and the pair lock stays in place.
+func leftForOperatorRecovery(s cascadeRunState, msg string) CascadeCloseOutcome {
+	return CascadeCloseOutcome{
+		ExitCode:          ExitLocked,
+		Message:           msg,
+		EvidencePath:      strPtr(s.evPath),
+		JournalPath:       strPtr(s.jDir),
+		PhaseWritten:      strPtr("invoking"),
+		ClassifierVerdict: strPtr("CASCADE"),
+		EngineVerdict:     strPtr(s.engineVerdict),
+		SelectedClosePath: strPtr("cascade"),
+		RecoveryAvailable: boolPtr(true),
+		Failures:          []string{msg},
 	}
 }
 
-// failDetachedStartup performs the startup-failure cleanup: it terminates a supervisor that never acknowledged, records
-// never_started (evidence rolled back from invoking to pre_close), and reclaims the pair lock. detail, when set, names
-// the hard error that prevented the launch.
+// supervisorRefusalDetail returns the cause a supervisor recorded in exit.json when it refused the run after it
+// attached the lock, or "" when exit.json is absent, belongs to another run, or is a never_started record.
+func supervisorRefusalDetail(jDir, runID string) string {
+	var rec ExitRecord
+	if readTrustedJSON(filepath.Join(jDir, ExitFileName), &rec) != nil || rec.RunID != runID || rec.State != supervisorRefusedState || len(rec.Failures) == 0 {
+		return ""
+	}
+	return rec.Failures[0]
+}
+
+// failDetachedStartup performs the startup-failure cleanup: it revokes the authorization and terminates a supervisor
+// that never acknowledged, records never_started (evidence rolled back from invoking to pre_close), and reclaims the
+// pair lock. If the supervisor cannot be confirmed gone, nothing is rolled back and the run is left for operator
+// recovery. detail, when set, names the hard error that prevented the launch.
 func failDetachedStartup(s cascadeRunState, lock *PairLock, nonce string, supervisorPID int, detail string) CascadeCloseOutcome {
-	terminateSupervisor(supervisorPID)
-	if supervisorPID > 0 && supervisorPID != os.Getpid() && supervisorAcknowledged(s.jDir, s.journal.RunID, nonce) {
+	authPath := filepath.Join(s.jDir, AuthorizeFileName)
+	// Revoked before the kill so a late supervisor cannot proceed, and again after it for a write that raced the kill.
+	_ = os.Remove(authPath)
+	if !terminateSupervisor(supervisorPID) {
+		return leftForOperatorRecovery(s, fmt.Sprintf("the detached supervisor (PID %d) could not be confirmed terminated; the close may still start, so the evidence and pair lock are left intact: run `--recover --dry-run` once it is quiescent", supervisorPID))
+	}
+	_ = os.Remove(authPath)
+	if supervisorPID > 0 && supervisorAcknowledged(s.jDir, s.journal.RunID, nonce) {
 		// The supervisor acknowledged just before it was terminated, so its ship child may already be running
 		// unsupervised: rolling back would be a lie, so the run is left for operator recovery with the lock intact.
-		msg := "the detached supervisor acknowledged the run but was terminated; the close may still be running, so run `--recover --dry-run` once it is quiescent"
-		return CascadeCloseOutcome{
-			ExitCode:          ExitLocked,
-			Message:           msg,
-			EvidencePath:      strPtr(s.evPath),
-			JournalPath:       strPtr(s.jDir),
-			PhaseWritten:      strPtr("invoking"),
-			ClassifierVerdict: strPtr("CASCADE"),
-			EngineVerdict:     strPtr(s.engineVerdict),
-			SelectedClosePath: strPtr("cascade"),
-			RecoveryAvailable: boolPtr(true),
-			Failures:          []string{msg},
-		}
+		return leftForOperatorRecovery(s, "the detached supervisor acknowledged the run but was terminated; the close may still be running, so run `--recover --dry-run` once it is quiescent")
+	}
+	if detail == "" {
+		detail = supervisorRefusalDetail(s.jDir, s.journal.RunID)
 	}
 	out := recordNeverStarted(s.opts.Workspace, s.journal, s.evPath, s.jDir, s.engineVerdict, detail)
 	if err := lock.ReclaimAndRelease(); err != nil {
@@ -393,13 +475,16 @@ func recordNeverStarted(workspaceRoot string, journal *CloseJournal, evPath, jDi
 		message = detail + "; " + neverStartedMessage
 	}
 	failures := []string{message}
+	phase, recoverable := "pre_close", false
 	if err := rollbackInvokingEvidence(workspaceRoot, journal.ShipmentID, journal.FeatureID, journal.RunID); err != nil {
+		// The evidence still reads invoking, so the run must not claim pre_close: it stays recoverable.
 		failures = append(failures, "evidence rollback: "+err.Error())
+		phase, recoverable = "invoking", true
 	}
 	exitCode, outcome := DeriveCloseExitCode("pre_close", false, nil, "", false, true)
 	journal.State = OutcomeNeverStarted
 	journal.Outcome = outcome
-	journal.PhaseWritten = "pre_close"
+	journal.PhaseWritten = phase
 	journal.ExitCode = &exitCode
 	journal.Failures = failures
 	journal.ClassifierVerdict = "CASCADE"
@@ -410,7 +495,7 @@ func recordNeverStarted(workspaceRoot string, journal *CloseJournal, evPath, jDi
 	if err := SaveJournal(jDir, journal); err != nil {
 		failures = append(failures, "journal: "+err.Error())
 	}
-	if err := WriteExitRecord(jDir, OutcomeNeverStarted, exitCode, "pre_close", failures); err != nil {
+	if err := WriteExitRecord(jDir, OutcomeNeverStarted, exitCode, phase, failures); err != nil {
 		failures = append(failures, "exit.json: "+err.Error())
 	}
 	return CascadeCloseOutcome{
@@ -418,21 +503,30 @@ func recordNeverStarted(workspaceRoot string, journal *CloseJournal, evPath, jDi
 		Message:           message,
 		EvidencePath:      strPtr(evPath),
 		JournalPath:       strPtr(jDir),
-		PhaseWritten:      strPtr("pre_close"),
+		PhaseWritten:      strPtr(phase),
 		ClassifierVerdict: strPtr("CASCADE"),
 		EngineVerdict:     strPtr(engineVerdict),
 		SelectedClosePath: strPtr("cascade"),
-		RecoveryAvailable: boolPtr(false),
+		RecoveryAvailable: boolPtr(recoverable),
 		Failures:          failures,
 	}
 }
 
 // --- supervisor side ---
 
+// supervisorRefusedState is the exit.json state of a supervisor that attached the pair lock but refused the run.
+const supervisorRefusedState = "refused"
+
 // RunDetachedSupervisor is the body of the detached supervisor process for one handed-off run.
 func RunDetachedSupervisor(workspaceRoot, shipmentID, featureID, runID string) CascadeCloseOutcome {
+	var jDir string
+	attached := false
 	refuse := func(code int, format string, args ...any) CascadeCloseOutcome {
 		msg := fmt.Sprintf(format, args...)
+		if attached {
+			// The parent is waiting on this run: persist the cause so its never_started record and --poll carry it.
+			_ = writeExitRecordFor(jDir, runID, supervisorRefusedState, code, "invoking", []string{msg})
+		}
 		return CascadeCloseOutcome{ExitCode: code, Message: msg, Failures: []string{msg}}
 	}
 	if err := validateCascadeIdentifiers(shipmentID, featureID, "", false); err != nil {
@@ -441,7 +535,7 @@ func RunDetachedSupervisor(workspaceRoot, shipmentID, featureID, runID string) C
 	if !runIDRe.MatchString(runID) {
 		return refuse(ExitInput, "--supervisor-run must be a 32-character lowercase hex run id")
 	}
-	jDir := JournalDir(workspaceRoot, shipmentID, featureID)
+	jDir = JournalDir(workspaceRoot, shipmentID, featureID)
 	evPath, err := BuildEvidencePath(workspaceRoot, shipmentID, featureID)
 	if err != nil {
 		return refuse(ExitInput, "%v", err)
@@ -462,7 +556,22 @@ func RunDetachedSupervisor(workspaceRoot, shipmentID, featureID, runID string) C
 	if err != nil {
 		return refuse(ExitLocked, "cannot attach the pair lock: %v", err)
 	}
+	attached = true
 	defer supLock.Release()
+
+	// stillHeld re-verifies, immediately before an irreversible step, that the parent did not revoke the authorization
+	// and that this supervisor still owns the pair lock for this run.
+	stillHeld := func() error {
+		cur, err := LoadAuthorizeRecord(jDir)
+		if err != nil {
+			return fmt.Errorf("authorize.json is no longer readable: %w", err)
+		}
+		if cur.RunID != runID || !hmac.Equal([]byte(cur.Nonce), []byte(auth.Nonce)) || cur.ExpiresAtUTC != auth.ExpiresAtUTC ||
+			!digestEqual(cur.ArgvSHA256, auth.ArgvSHA256) || !digestEqual(cur.ArgvBoundSHA256, auth.ArgvBoundSHA256) {
+			return errors.New("authorize.json no longer matches the authorization this supervisor accepted")
+		}
+		return supLock.verifyOwnedBy(supervisorPID)
+	}
 
 	// The parent finishes writing the journal before it hands the lock off, so the records are read only now.
 	journal, err := LoadJournal(jDir)
@@ -501,9 +610,12 @@ func RunDetachedSupervisor(workspaceRoot, shipmentID, featureID, runID string) C
 	sim := gates.SimulateCascadeShipSemantics(workspaceRoot, shipmentID, "")
 	storageRoot := gates.ResolveBacklogStorageRoot(workspaceRoot, nil)
 	delibPlan := gates.ComputeLinkedDeliberationDisposition(workspaceRoot, shipmentID, engineVerdict, storageRoot)
+	if corrupt, ids := delibPlan.HasCorruptOrAmbiguous(); corrupt {
+		return refuse(ExitRevalidationDrift, "HALT — cascade pre-invocation revalidation drift detected before the ship child spawned: linked deliberation(s) %s are corrupt or dual-homed (INV-12)", strings.Join(ids, ", "))
+	}
 
-	if SupervisorPreAckDelayFunc != nil {
-		SupervisorPreAckDelayFunc()
+	if err := stillHeld(); err != nil {
+		return refuse(ExitLocked, "the authorization or pair lock was lost before the acknowledgement: %v", err)
 	}
 	ack, err := AcknowledgeAndExtendAuthorize(jDir, auth, SupervisorNowFunc(), DefaultAuthorizeWindowSeconds)
 	if errors.Is(err, ErrAuthorizeExpired) {
@@ -512,11 +624,11 @@ func RunDetachedSupervisor(workspaceRoot, shipmentID, featureID, runID string) C
 	if err != nil {
 		return refuse(ExitInput, "cannot acknowledge the authorization: %v", err)
 	}
-	if SupervisorPreSpawnDelayFunc != nil {
-		SupervisorPreSpawnDelayFunc()
-	}
 	if extended, err := time.Parse(time.RFC3339Nano, ack.ExtendedExpiresAtUTC); err != nil || SupervisorNowFunc().After(extended) {
 		return recordNeverStarted(workspaceRoot, journal, evPath, jDir, engineVerdict, "")
+	}
+	if err := stillHeld(); err != nil {
+		return refuse(ExitLocked, "the authorization or pair lock was lost before the ship child spawned: %v", err)
 	}
 
 	journal.WrapperPID = supervisorPID

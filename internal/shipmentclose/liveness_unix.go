@@ -19,6 +19,13 @@ func isProcessAlivePlatform(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
+// killSubprocessTree best-effort kills the process group led by pid, which can outlive its leader.
+func killSubprocessTree(pid int) {
+	if pid > 1 {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
+}
+
 // configureSubprocessGroup runs cmd in its own process group and kills the whole group on cancellation.
 func configureSubprocessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

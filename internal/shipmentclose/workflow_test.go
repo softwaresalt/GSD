@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -662,29 +663,43 @@ func TestNewShipCommandSetsWaitDelay(t *testing.T) {
 	}
 }
 
-const shipHelperEnv = "GSD_SHIPMENTCLOSE_SHIP_HELPER"
+const (
+	shipHelperEnv        = "GSD_SHIPMENTCLOSE_SHIP_HELPER"
+	shipHelperPIDFileEnv = "GSD_SHIPMENTCLOSE_SHIP_HELPER_PIDFILE"
+)
 
-// TestShipSubprocessHelperProcess is the child body for TestExecuteShipSubprocessKillsChildHoldingPipesOnTimeout;
-// it is a no-op unless the helper env var selects a role.
+// TestShipSubprocessHelperProcess is the child body for the subprocess tests; it is a no-op unless the helper env
+// var selects a role.
 func TestShipSubprocessHelperProcess(t *testing.T) {
-	switch os.Getenv(shipHelperEnv) {
-	case "parent":
+	startGrandchild := func(role string) {
 		grandchild := exec.Command(os.Args[0], "-test.run=^TestShipSubprocessHelperProcess$")
-		grandchild.Env = append(os.Environ(), shipHelperEnv+"=grandchild")
+		grandchild.Env = append(os.Environ(), shipHelperEnv+"="+role)
 		grandchild.Stdout, grandchild.Stderr = os.Stdout, os.Stderr
 		if err := grandchild.Start(); err != nil {
 			t.Fatal(err)
 		}
+	}
+	switch os.Getenv(shipHelperEnv) {
+	case "parent":
+		startGrandchild("grandchild")
 		time.Sleep(60 * time.Second)
 	case "grandchild":
+		if p := os.Getenv(shipHelperPIDFileEnv); p != "" {
+			_ = os.WriteFile(p, []byte(strconv.Itoa(os.Getpid())), 0o600)
+		}
 		time.Sleep(15 * time.Second)
+	case "parent-exits":
+		startGrandchild("grandchild-short")
+	case "grandchild-short":
+		time.Sleep(8 * time.Second)
 	}
 }
 
 func TestExecuteShipSubprocessKillsChildHoldingPipesOnTimeout(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
 	t.Setenv(shipHelperEnv, "parent")
-	timeout := time.Second
-	limit := timeout + KillWaitDuration + 2*time.Second
+	t.Setenv(shipHelperPIDFileEnv, pidFile)
+	timeout := 5 * time.Second
 	type result struct {
 		rc       int
 		timedOut bool
@@ -695,16 +710,59 @@ func TestExecuteShipSubprocessKillsChildHoldingPipesOnTimeout(t *testing.T) {
 		rc, _, _, timedOut := executeShipSubprocessDefault([]string{os.Args[0], "-test.run=^TestShipSubprocessHelperProcess$"}, ".", timeout)
 		done <- result{rc, timedOut}
 	}()
+
+	// The grandchild must be running before the timeout fires for the tree kill to be observable.
+	var grandchildPID int
+	for deadline := time.Now().Add(timeout - time.Second); grandchildPID == 0; time.Sleep(20 * time.Millisecond) {
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			grandchildPID, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+		}
+		if grandchildPID == 0 && time.Now().After(deadline) {
+			t.Fatalf("harness defect: the grandchild never recorded its PID")
+		}
+	}
+
 	select {
 	case r := <-done:
+		limit := timeout + KillWaitDuration/2
 		if elapsed := time.Since(start); elapsed > limit {
-			t.Errorf("returned after %v, want within timeout+KillWaitDuration (%v)", elapsed, limit)
+			t.Errorf("returned after %v, want within %v: killing the whole tree must close the pipes without waiting out WaitDelay", elapsed, limit)
 		}
 		if !r.timedOut || r.rc != 124 {
 			t.Errorf("want timed-out exit 124, got rc=%d timedOut=%v", r.rc, r.timedOut)
 		}
-	case <-time.After(limit):
-		t.Errorf("a child holding the stdout/stderr pipes kept the call blocked past timeout+KillWaitDuration (%v)", limit)
+	case <-time.After(timeout + KillWaitDuration + 2*time.Second):
+		t.Fatalf("a child holding the stdout/stderr pipes kept the call blocked past timeout+KillWaitDuration")
+	}
+	for deadline := time.Now().Add(3 * time.Second); IsProcessAlive(grandchildPID); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the grandchild (PID %d) survived the timeout: the whole process tree must be killed", grandchildPID)
+		}
+	}
+}
+
+func TestExecuteShipSubprocessSucceedsWhenDescendantHoldsPipes(t *testing.T) {
+	t.Setenv(shipHelperEnv, "parent-exits")
+	type result struct {
+		rc       int
+		timedOut bool
+	}
+	done := make(chan result, 1)
+	start := time.Now()
+	go func() {
+		rc, _, _, timedOut := executeShipSubprocessDefault([]string{os.Args[0], "-test.run=^TestShipSubprocessHelperProcess$"}, ".", time.Minute)
+		done <- result{rc, timedOut}
+	}()
+	select {
+	case r := <-done:
+		if r.rc != 0 || r.timedOut {
+			t.Errorf("a ship child that exited 0 must report success even though a descendant held the pipes, got rc=%d timedOut=%v", r.rc, r.timedOut)
+		}
+		if elapsed := time.Since(start); elapsed > KillWaitDuration+4*time.Second {
+			t.Errorf("returned after %v, want about WaitDelay (%v)", elapsed, KillWaitDuration)
+		}
+	case <-time.After(KillWaitDuration + 10*time.Second):
+		t.Fatalf("the call stayed blocked on a descendant holding the pipes")
 	}
 }
 
