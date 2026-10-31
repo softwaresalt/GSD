@@ -1373,6 +1373,57 @@ func TestPredecessorClosureCompleteEvaluation(t *testing.T) {
 	}
 }
 
+func TestPredecessorClosureLegacyFilenameAndMultipleClosures(t *testing.T) {
+	ws := t.TempDir()
+	closure := filepath.Join(ws, "docs", "closure")
+	ccShipment(t, ws, "archive", "100-S", "archived")
+	ccShipment(t, ws, "queue", "101-S", "queued", "100-S")
+
+	// A legacy date-prefixed closure filename is recognized and evaluated.
+	legacy := filepath.Join(closure, "2026-10-01-100-S-feature-closure.md")
+	ccWrite(t, legacy, ccDoc("100-S", "1-F", ccOpenYAML))
+	if passed, token, _, err := EvaluatePredecessorClosureComplete(ws, "101-S"); err != nil || passed || token != TokenPredecessorClosureIncomplete {
+		t.Fatalf("an incomplete legacy-named closure must block: passed=%v token=%q err=%v", passed, token, err)
+	}
+	ccWrite(t, legacy, "---\nclosure_status: \"READY\"\ncompaction_status: \"done\"\n---\n")
+	if passed, _, _, err := EvaluatePredecessorClosureComplete(ws, "101-S"); err != nil || !passed {
+		t.Fatalf("a complete legacy-named closure must pass: passed=%v err=%v", passed, err)
+	}
+
+	// Several canonical closures for one predecessor: every one must be complete.
+	_ = os.Remove(legacy)
+	ccWrite(t, filepath.Join(closure, "100-S-1-F-post-merge-closure.md"), "---\nclosure_status: \"READY\"\ncompaction_status: \"done\"\n---\n")
+	ccWrite(t, filepath.Join(closure, "100-S-2-F-post-merge-closure.md"), ccDoc("100-S", "2-F", ccOpenYAML))
+	if passed, token, msg, err := EvaluatePredecessorClosureComplete(ws, "101-S"); err != nil || passed || token != TokenPredecessorClosureIncomplete || !strings.Contains(msg, "100-S-2-F") {
+		t.Fatalf("one incomplete canonical closure must block: passed=%v token=%q msg=%q err=%v", passed, token, msg, err)
+	}
+}
+
+func TestClosureArtifactCompleteRejectsNonListConditionsUnderReady(t *testing.T) {
+	for _, bad := range []any{"none", map[string]any{"satisfied": true}, 3} {
+		if ClosureArtifactComplete(map[string]any{"closure_status": "READY", "compaction_status": "done", "conditions": bad}) {
+			t.Fatalf("READY with non-list conditions %#v must not be complete", bad)
+		}
+	}
+}
+
+func TestPredecessorClosureTreatsAllTerminalBacklogStatusesAsResolved(t *testing.T) {
+	for _, status := range []string{"cancelled", "abandoned", "closed", "accepted", "rejected", "done", "archived"} {
+		ws := t.TempDir()
+		ccShipment(t, ws, "queue", "2-S", "queued", "230.001-T")
+		ccTask(t, ws, "queue", "230.001-T", status)
+		if passed, token, msg, err := EvaluatePredecessorClosureComplete(ws, "2-S"); err != nil || !passed {
+			t.Errorf("status %q is terminal and must not block: passed=%v token=%q msg=%q err=%v", status, passed, token, msg, err)
+		}
+	}
+	ws := t.TempDir()
+	ccShipment(t, ws, "queue", "2-S", "queued", "230.001-T")
+	ccTask(t, ws, "queue", "230.001-T", "queued")
+	if passed, _, _, err := EvaluatePredecessorClosureComplete(ws, "2-S"); err != nil || passed {
+		t.Fatalf("a queued dependency task must still block: passed=%v err=%v", passed, err)
+	}
+}
+
 func TestPredecessorClosureEvaluationFailsClosedOnHostileOrAmbiguousInput(t *testing.T) {
 	ws := t.TempDir()
 	closure := filepath.Join(ws, "docs", "closure")

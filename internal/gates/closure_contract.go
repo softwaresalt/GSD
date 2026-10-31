@@ -1028,7 +1028,7 @@ const (
 	ClosureDirPlaceholder            = "{{DOCS_CLOSURE}}"
 	CanonicalClosurePatternDoc       = "{{DOCS_CLOSURE}}/{shipment_id}-{feature_id}-post-merge-closure.md"
 	DefaultClosureDir                = "docs/closure"
-	ClosurePredicateRequirementDoc   = "a closure artifact is accepted only when its frontmatter carries a compaction_status (or legacy compaction) of done or degraded AND a closure_status of READY, or of READY_WITH_CONDITIONS with a non-empty conditions list in which every entry is a mapping with satisfied: true (the literal boolean) and a non-empty evidence reference"
+	ClosurePredicateRequirementDoc   = "a closure artifact is accepted only when its frontmatter carries a compaction_status (or legacy compaction) of done or degraded AND a closure_status of READY (with no open or malformed conditions if conditions is present), or of READY_WITH_CONDITIONS with a non-empty conditions list in which every entry is a mapping with a non-empty condition string (or legacy description), satisfied: true (the literal boolean), a non-empty evidence reference, and, if due_utc is present, a quoted UTC ISO-8601 timestamp ending in Z"
 )
 
 var (
