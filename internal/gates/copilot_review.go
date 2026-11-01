@@ -48,14 +48,18 @@ var (
 		SeverityHigh:     true,
 		SeverityMedium:   true,
 	}
-	explicitSeverityMarkerRe = regexp.MustCompile(`(?i)(?:\[\s*(?:severity\s*:\s*)?(critical|high|medium|low|suggestion|nit|nitpick)\s*\]|\*\*\s*(?:severity\s*:\s*)?(critical|high|medium|low|suggestion|nit|nitpick)\s*\*\*|(?:^|\s)severity\s*:\s*(critical|high|medium|low|suggestion|nit|nitpick)\b)`)
-	highSeverityKeywordsRe   = regexp.MustCompile(`(?i)\b(security|vulnerability|injection|traversal|crash|data\s+loss|race\s+condition|deadlock|auth\s+bypass|memory\s+leak|unhandled\s+exception)\b`)
-	lowSeverityKeywordsRe    = regexp.MustCompile(`(?i)\b(nit|nitpick|minor|typo|style|formatting|cosmetic|consider\s+renaming|optional)\b`)
-	suggestionFenceRe        = regexp.MustCompile("(?i)```suggestion\\b")
-	structuredBodyFindingRe  = regexp.MustCompile(`(?im)^\s*(?:[-*]\s+|\d+\.\s+|#{2,4}\s+)?(?:\[\s*(critical|high|medium|low|suggestion|nit|nitpick)\s*\]|\*\*\s*(critical|high|medium|low|suggestion|nit|nitpick)\s*\*\*)\s*(?::|-|—)?\s*(.+)$`)
+	TrustedDispositionAssociations = map[string]bool{"OWNER": true, "MEMBER": true, "COLLABORATOR": true}
+	TrustedDispositionPermissions  = map[string]bool{"admin": true, "maintain": true, "write": true}
+	explicitSeverityMarkerRe       = regexp.MustCompile(`(?i)(?:\[\s*(?:severity\s*:\s*)?(critical|high|medium|low|suggestion|nit|nitpick)\s*\]|\*\*\s*(?:severity\s*:\s*)?(critical|high|medium|low|suggestion|nit|nitpick)\s*\*\*|(?:^|\s)severity\s*:\s*(critical|high|medium|low|suggestion|nit|nitpick)\b)`)
+	highSeverityKeywordsRe         = regexp.MustCompile(`(?i)\b(security|vulnerability|injection|traversal|crash|data\s+loss|race\s+condition|deadlock|auth\s+bypass|memory\s+leak|unhandled\s+exception)\b`)
+	lowSeverityKeywordsRe          = regexp.MustCompile(`(?i)\b(nit|nitpick|minor|typo|style|formatting|cosmetic|consider\s+renaming|optional)\b`)
+	suggestionFenceRe              = regexp.MustCompile("(?i)```suggestion\\b")
+	structuredBodyFindingRe        = regexp.MustCompile(`(?im)^\s*(?:[-*]\s+|\d+\.\s+|#{2,4}\s+)?(?:\[\s*(critical|high|medium|low|suggestion|nit|nitpick)\s*\]|\*\*\s*(critical|high|medium|low|suggestion|nit|nitpick)\s*\*\*)\s*(?::|-|—)?\s*(.+)$`)
 
 	detailsOpenRe       = regexp.MustCompile(`(?i)<details\b[^>]*>`)
 	detailsCloseRe      = regexp.MustCompile(`(?i)</details\s*>`)
+	summaryOpenRe       = regexp.MustCompile(`(?i)<summary\b[^>]*>`)
+	summaryCloseRe      = regexp.MustCompile(`(?i)</summary\s*>`)
 	previouslyMissedRe  = regexp.MustCompile(`(?is)<summary[^>]*>(?:\s*<[a-z][^>]*>)*([^<]*previously\s+missed[^<]*)(?:</[a-z]+>\s*)*</summary>`)
 	sectionHeadingRe    = regexp.MustCompile(`(?im)^[ ]{0,3}#{1,6}[ \t]*(?:suppressed\s+comments|previously\s+missed)\b.*$`)
 	anyHeadingRe        = regexp.MustCompile(`(?m)^[ ]{0,3}#{1,6}[ \t]`)
@@ -63,6 +67,8 @@ var (
 	bulletLineRe        = regexp.MustCompile(`^[ ]{0,3}[-*]\s+`)
 	sectionCountRe      = regexp.MustCompile(`\((\d+)\)|^\s*(\d+)\s`)
 	dispositionMarkerRe = regexp.MustCompile(`(?i)copilot-review-body-disposition\s*:\s*([^\r\n]*)`)
+	openFindingsRe      = regexp.MustCompile(`(?i)\b(\d+)\s+open\s+findings?\b`)
+	discussionAnchorRe  = regexp.MustCompile(`(?i)#discussion_r(\d+)\b`)
 )
 
 // CopilotFinding is a single classified finding from a Copilot PR review.
@@ -99,9 +105,171 @@ type ReviewCheckResult struct {
 
 // ReviewMeta carries PR-level freshness and engagement metadata required by every check path.
 type ReviewMeta struct {
-	HeadRefOID       string
-	CopilotRequested bool
-	IssueComments    []map[string]any
+	HeadRefOID                   string
+	CopilotRequested             bool
+	IssueComments                []map[string]any
+	AuthorPermissions            map[string]string
+	PermissionVerificationFailed bool
+	PermissionVerificationError  string
+}
+
+func trustedDispositionsWithMeta(meta ReviewMeta) (map[string]bool, map[string]bool) {
+	trusted, unverified := map[string]bool{}, map[string]bool{}
+	for _, ic := range meta.IssueComments {
+		if !isUserTypedCommentAuthor(ic) || !trustedDispositionAssociation(ic) {
+			continue
+		}
+		perm, verified := resolveCommentAuthorPermission(ic, meta)
+		for _, id := range dispositionIDs(ic) {
+			if !verified {
+				unverified[id] = true
+			} else if TrustedDispositionPermissions[perm] {
+				trusted[id] = true
+			}
+		}
+	}
+	return trusted, unverified
+}
+
+func ParseStructuredBodyFindingsWithAnchors(reviewID, author, body string, validCopilotCommentDBIDs map[string]bool) []CopilotFinding {
+	var findings []CopilotFinding
+	var ranges []textRange
+	for _, m := range openFindingsRe.FindAllStringSubmatchIndex(body, -1) {
+		if inAnyRange(m[0], ranges) {
+			continue
+		}
+		count, _ := strconv.Atoi(body[m[2]:m[3]])
+		start, end := m[0], len(body)
+		rest := body[m[1]:]
+		opens := summaryOpenRe.FindAllStringIndex(body[:m[0]], -1)
+		closes := summaryCloseRe.FindAllStringIndex(body[:m[0]], -1)
+		inSummary := len(opens) > 0 && (len(closes) == 0 || opens[len(opens)-1][0] > closes[len(closes)-1][0])
+		if close := summaryCloseRe.FindStringIndex(rest); inSummary && close != nil {
+			contentStart := m[1] + close[1]
+			content := balancedContent(body[contentStart:])
+			end = contentStart + len(content)
+		} else {
+			if h := anyHeadingRe.FindStringIndex(rest); h != nil {
+				end = m[1] + h[0]
+			}
+			if missed := previouslyMissedRe.FindStringIndex(body[m[1]:end]); missed != nil {
+				missedStart := m[1] + missed[0]
+				details := detailsOpenRe.FindAllStringIndex(body[m[1]:missedStart], -1)
+				if len(details) > 0 {
+					last := details[len(details)-1]
+					if strings.TrimSpace(body[m[1]+last[1]:missedStart]) == "" {
+						end = m[1] + last[0]
+					}
+				}
+			}
+		}
+		content := body[m[1]:end]
+		ranges = append(ranges, textRange{start, end})
+		items := nestedDetailsItems(content)
+		if len(items) == 0 {
+			items = bulletItems(content)
+		}
+		seen, anchored := map[string]bool{}, 0
+		var unanchored []string
+		for _, raw := range items {
+			text := plainText(raw)
+			if text == "" || seen[text] {
+				continue
+			}
+			seen[text] = true
+			valid := false
+			for _, a := range discussionAnchorRe.FindAllStringSubmatch(raw, -1) {
+				if validCopilotCommentDBIDs[a[1]] {
+					valid = true
+					break
+				}
+			}
+			if valid {
+				anchored++
+			} else {
+				unanchored = append(unanchored, text)
+			}
+		}
+		remaining := count - anchored
+		if remaining < len(unanchored) {
+			remaining = len(unanchored)
+		}
+		for len(unanchored) < remaining {
+			unanchored = append(unanchored, "Unanchored open finding")
+		}
+		for _, text := range unanchored {
+			findings = append(findings, CopilotFinding{
+				Author: author, Body: text, Severity: InferSeverityFromText(text),
+				IsBlocking: true, Source: "review_body",
+			})
+		}
+	}
+	var outside strings.Builder
+	last := 0
+	for _, r := range ranges {
+		outside.WriteString(body[last:r.start])
+		outside.WriteString("\n")
+		last = r.end
+	}
+	outside.WriteString(body[last:])
+	findings = append(findings, ParseStructuredBodyFindings(reviewID, author, outside.String())...)
+	for i := range findings {
+		findings[i].CommentID = fmt.Sprintf("%s:body:%d", reviewID, i+1)
+	}
+	return findings
+}
+
+func queryCollaboratorPermissions(ctx context.Context, owner, name, workspace string, issueComments, reviews []map[string]any) (map[string]string, error) {
+	reviewIDs := map[string]bool{}
+	for _, r := range reviews {
+		state, _ := r["state"].(string)
+		body, _ := r["body"].(string)
+		if !isCopilotAuthor(extractAuthorLogin(r)) || !reviewCompleted(state) ||
+			len(ParseStructuredBodyFindingsWithAnchors(idString(r["id"]), extractAuthorLogin(r), body, nil)) == 0 {
+			continue
+		}
+		for _, id := range []string{idString(r["id"]), idString(r["database_id"])} {
+			if id != "" {
+				reviewIDs[strings.ToLower(id)] = true
+			}
+		}
+	}
+	perms, seen := map[string]string{}, map[string]bool{}
+	var lookupErrors []error
+	for _, ic := range issueComments {
+		if !isUserTypedCommentAuthor(ic) || !trustedDispositionAssociation(ic) {
+			continue
+		}
+		matches := false
+		for _, id := range dispositionIDs(ic) {
+			matches = matches || reviewIDs[id]
+		}
+		login := extractAuthorLogin(ic)
+		key := strings.ToLower(login)
+		if !matches || seen[key] {
+			continue
+		}
+		seen[key] = true
+		rc, out, stderr, err := runGh(ctx, []string{"gh", "api", fmt.Sprintf("repos/%s/%s/collaborators/%s/permission", owner, name, login)}, workspace, 60*time.Second)
+		if err != nil || rc != 0 {
+			lookupErrors = append(lookupErrors, fmt.Errorf("permission lookup for %s failed: %s %v", login, strings.TrimSpace(stderr), err))
+			continue
+		}
+		var response struct {
+			Permission string `json:"permission"`
+		}
+		if err := decodeJSON(out, &response); err != nil {
+			lookupErrors = append(lookupErrors, fmt.Errorf("invalid permission response for %s: %w", login, err))
+			continue
+		}
+		perm := strings.ToLower(strings.TrimSpace(response.Permission))
+		if !TrustedDispositionPermissions[perm] && perm != "read" && perm != "triage" && perm != "none" {
+			lookupErrors = append(lookupErrors, fmt.Errorf("unrecognized permission for %s", login))
+			continue
+		}
+		perms[key] = perm
+	}
+	return perms, errors.Join(lookupErrors...)
 }
 
 func isCopilotAuthor(login string) bool {
@@ -459,31 +627,64 @@ func ParseStructuredBodyFindings(reviewID, author, body string) []CopilotFinding
 	return findings
 }
 
-// trustedDispositions collects review IDs named by Copilot-Review-Body-Disposition markers in
-// issue comments authored by OWNER, MEMBER, or COLLABORATOR.
-func trustedDispositions(issueComments []map[string]any) map[string]bool {
-	out := map[string]bool{}
-	for _, ic := range issueComments {
-		assoc, _ := ic["author_association"].(string)
-		if assoc == "" {
-			assoc, _ = ic["authorAssociation"].(string)
-		}
-		switch strings.ToUpper(strings.TrimSpace(assoc)) {
-		case "OWNER", "MEMBER", "COLLABORATOR":
-		default:
+func trustedDispositionAssociation(ic map[string]any) bool {
+	assoc, _ := ic["author_association"].(string)
+	if assoc == "" {
+		assoc, _ = ic["authorAssociation"].(string)
+	}
+	return TrustedDispositionAssociations[strings.ToUpper(strings.TrimSpace(assoc))]
+}
+
+func isUserTypedCommentAuthor(ic map[string]any) bool {
+	login := strings.TrimSpace(extractAuthorLogin(ic))
+	if login == "" || isCopilotRequester(login) || strings.HasSuffix(strings.ToLower(login), "[bot]") {
+		return false
+	}
+	types := []any{ic["author_type"], asMap(ic["author"])["__typename"], asMap(ic["author"])["type"], asMap(ic["user"])["type"], asMap(ic["user"])["__typename"]}
+	found := false
+	for _, v := range types {
+		if v == nil {
 			continue
 		}
-		body, _ := ic["body"].(string)
-		for _, m := range dispositionMarkerRe.FindAllStringSubmatch(body, -1) {
-			for _, tok := range strings.FieldsFunc(m[1], func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
-				tok = strings.Trim(tok, "`*.;:()[]\"'")
-				if tok != "" {
-					out[strings.ToLower(tok)] = true
-				}
+		t, ok := v.(string)
+		if !ok || t != "User" {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func resolveCommentAuthorPermission(ic map[string]any, meta ReviewMeta) (string, bool) {
+	for _, key := range []string{"author_permission", "permission"} {
+		if v, ok := ic[key]; ok {
+			p, ok := v.(string)
+			p = strings.ToLower(strings.TrimSpace(p))
+			return p, ok && p != ""
+		}
+	}
+	login := extractAuthorLogin(ic)
+	for name, p := range meta.AuthorPermissions {
+		if strings.EqualFold(name, login) {
+			p = strings.ToLower(strings.TrimSpace(p))
+			return p, p != ""
+		}
+	}
+	return "", false
+}
+
+func dispositionIDs(ic map[string]any) []string {
+	var ids []string
+	body, _ := ic["body"].(string)
+	for _, m := range dispositionMarkerRe.FindAllStringSubmatch(body, -1) {
+		for _, tok := range strings.FieldsFunc(m[1], func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+			tok = strings.Trim(tok, "`*.;:()[]\"'")
+			if tok != "" {
+				ids = append(ids, strings.ToLower(tok))
 			}
 		}
 	}
-	return out
+	return ids
 }
 
 func reviewCompleted(state string) bool {
@@ -538,10 +739,14 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 
 	var findings []CopilotFinding
 	inlineCount := 0
+	validCommentIDs := map[string]bool{}
 	for _, c := range comments {
 		if isCopilotAuthor(extractAuthorLogin(c)) {
 			findings = append(findings, ClassifyFinding(c, "inline_thread", ""))
 			inlineCount++
+			if id := idString(c["database_id"]); id != "" {
+				validCommentIDs[id] = true
+			}
 		}
 	}
 	inlineBodySnippets := make(map[string]bool, len(findings))
@@ -550,7 +755,7 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 			inlineBodySnippets[f.Body] = true
 		}
 	}
-	dispositioned := trustedDispositions(meta.IssueComments)
+	dispositioned, unverified := trustedDispositionsWithMeta(meta)
 	bodyBlocking := 0
 	for _, r := range copilotReviews {
 		rAuthor := extractAuthorLogin(r)
@@ -565,7 +770,15 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 				disposed = true
 			}
 		}
-		for _, bf := range ParseStructuredBodyFindings(rID, rAuthor, rBody) {
+		bodyFindings := ParseStructuredBodyFindingsWithAnchors(rID, rAuthor, rBody, validCommentIDs)
+		if !disposed && len(bodyFindings) > 0 {
+			for _, cand := range []string{rID, idString(r["database_id"])} {
+				if cand != "" && unverified[strings.ToLower(cand)] {
+					return verifyFailed(prNumber, head, fmt.Sprintf("PR #%d: cannot verify disposition marker author permission: %s", prNumber, meta.PermissionVerificationError))
+				}
+			}
+		}
+		for _, bf := range bodyFindings {
 			if inlineBodySnippets[bf.Body] {
 				continue
 			}
@@ -692,10 +905,11 @@ func BuildGraphQLReviewThreadsQuery() string {
             pageInfo { hasNextPage endCursor }
             nodes {
               id
+              databaseId
               body
               path
               line
-              author { login }
+              author { __typename login }
             }
           }
         }
@@ -723,6 +937,7 @@ func BuildGraphQLThreadCommentsQuery() string {
         pageInfo { hasNextPage endCursor }
         nodes {
           id
+          databaseId
           body
           path
           line
@@ -798,6 +1013,7 @@ func ParseGraphQLReviewThreadsResponse(payload map[string]any) ([]map[string]any
 			cBody, _ := cNode["body"].(string)
 			comments = append(comments, map[string]any{
 				"id":          idString(cNode["id"]),
+				"database_id": idString(cNode["databaseId"]),
 				"thread_id":   threadID,
 				"path":        cPath,
 				"line":        cLine,
@@ -1071,11 +1287,13 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 			continue
 		}
 		login, _ := asMap(n["author"])["login"].(string)
+		authorType, _ := asMap(n["author"])["__typename"].(string)
 		assoc, _ := n["authorAssociation"].(string)
 		body, _ := n["body"].(string)
 		meta.IssueComments = append(meta.IssueComments, map[string]any{
 			"database_id":        idString(n["databaseId"]),
 			"author":             login,
+			"author_type":        authorType,
 			"author_association": assoc,
 			"body":               body,
 		})
@@ -1090,6 +1308,12 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 		res.HeadRefOID = head
 		res.CopilotReviewPending = true
 		return res, nil
+	}
+	permissions, err := queryCollaboratorPermissions(ctx, owner, name, workspace, meta.IssueComments, reviews)
+	meta.AuthorPermissions = permissions
+	if err != nil {
+		meta.PermissionVerificationFailed = true
+		meta.PermissionVerificationError = err.Error()
 	}
 	return EvaluateReviewPayload(prNumber, reviews, comments, requireCopilotReview, meta), nil
 }
@@ -1172,6 +1396,9 @@ func RunGhReviewCheckContext(ctx context.Context, prNumber int, repo, workspace 
 		r["commit_oid"] = idString(r["commit_id"])
 	}
 	meta.IssueComments = issueComments
+	for _, ic := range meta.IssueComments {
+		ic["author_type"] = asMap(ic["user"])["type"]
+	}
 	rc, out, stderr, err = runGh(ctx, []string{"gh", "api", fmt.Sprintf("repos/%s/pulls/%d", repoSlug, prNumber)}, workspace, 60*time.Second)
 	if err != nil || rc != 0 {
 		return fail("unable to re-fetch the PR resource: %s", strings.TrimSpace(stderr))
@@ -1200,6 +1427,12 @@ func RunGhReviewCheckContext(ctx context.Context, prNumber int, repo, workspace 
 			res.CopilotReviewPresent = true
 			return res
 		}
+	}
+	owner, name, _ := strings.Cut(repoSlug, "/")
+	meta.AuthorPermissions, err = queryCollaboratorPermissions(ctx, owner, name, workspace, meta.IssueComments, reviews)
+	if err != nil {
+		meta.PermissionVerificationFailed = true
+		meta.PermissionVerificationError = err.Error()
 	}
 	return EvaluateReviewPayload(prNumber, reviews, comments, requireCopilotReview, meta)
 }
