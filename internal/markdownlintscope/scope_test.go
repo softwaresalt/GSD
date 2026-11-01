@@ -90,7 +90,7 @@ func TestCarriersUseSharedScript(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^on:\n(?:.*\n)*?  pull_request:`).MatchString(ci) {
 		t.Fatal("CI must run on pull_request")
 	}
-	if !strings.Contains(ci, "needs: [changes, test, markdownlint, topology-check]") {
+	if !strings.Contains(ci, "needs: [changes, test, markdownlint, topology-check, copilot-review]") {
 		t.Fatal("ci-gate must aggregate the markdownlint job")
 	}
 }

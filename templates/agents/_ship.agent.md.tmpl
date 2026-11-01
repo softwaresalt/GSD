@@ -576,6 +576,8 @@ candidate revision: `HEAD` for committed work, or a candidate tree built from a 
 review skill Step 2; it includes pending changes without touching the real index) for the docs
 route's pre-commit review, so it validates the new evidence rather than the baseline.
 
+**Out-of-scope findings never block readiness**: any finding that fails the P-021 C1 same-contract-surface test (an out-of-scope finding) and is captured via P-021 C2 and recorded in `Follow-ups` is dispositioned as `Outcome: READY_WITH_FOLLOWUPS` with `Blocking findings: P0=0, P1=0` for unresolved in-scope findings, never `Outcome: BLOCKED`, regardless of whether the out-of-scope observation was tagged P0, P1, P2, or P3, so P-021 C1 out-of-scope deferral never creates a P-001/P-014 deadlock.
+
 #### Stage-Handback Rule (Stage-owned data-currency gaps)
 
 Some data-currency gaps are Stage-owned: a stale stash entry, an unpublished or out-of-date backlog
