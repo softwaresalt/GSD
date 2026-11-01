@@ -130,6 +130,11 @@ func appendAuditJSONL(workspace, relPath string, record map[string]any) (string,
 		if !st.IsDir() || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(dir) {
 			return "", errors.New("force audit: audit directory is a symlink, reparse point, or not a directory")
 		}
+		// Sync the parent so this directory's entry is durable before the audit
+		// record is written into it; a sync failure fails the override closed.
+		if err := ops.SyncDirectoryDurable(filepath.Dir(dir)); err != nil {
+			return "", err
+		}
 	}
 	path := filepath.Join(dir, filepath.Base(filepath.FromSlash(relPath)))
 	resolved, err := ops.ResolveContainedPath(root, relPath)
@@ -172,6 +177,10 @@ func appendAuditJSONL(workspace, relPath string, record map[string]any) (string,
 		return "", err
 	}
 	if err := f.Close(); err != nil {
+		return "", err
+	}
+	// Sync the containing directory so a newly created log entry is durable.
+	if err := ops.SyncDirectoryDurable(dir); err != nil {
 		return "", err
 	}
 	return path, nil

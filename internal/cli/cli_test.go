@@ -442,6 +442,33 @@ func TestCopilotReview224003BypassAudit(t *testing.T) {
 	}
 }
 
+func TestCopilotReview231ForceOnPassingGateIsAudited(t *testing.T) {
+	ws := t.TempDir()
+	installGateSeams(t, []gates.ReviewCheckResult{{PRNumber: 7, ReviewState: "COMMENTED", Passed: true}})
+	var out, errOut bytes.Buffer
+	rc := runGateCopilotReview([]string{"7", "--repo", "o/r", "--workspace", ws, "--operator-reason", "operator approved", "--force"}, &out, &errOut)
+	if rc != 0 {
+		t.Fatalf("exit %d, stderr %s", rc, errOut.String())
+	}
+	data, err := os.ReadFile(filepath.Join(ws, filepath.FromSlash(gates.CopilotReviewForceAuditRelPath)))
+	if err != nil || bytes.Count(data, []byte("\n")) != 1 || !bytes.Contains(data, []byte(`"override_kind":"force_not_required"`)) {
+		t.Fatalf("--force on a passing gate must still be audited: %q, %v", data, err)
+	}
+
+	blocked := t.TempDir()
+	if err := os.WriteFile(filepath.Join(blocked, ".gsd"), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	installGateSeams(t, []gates.ReviewCheckResult{{PRNumber: 7, ReviewState: "COMMENTED", Passed: true}})
+	out.Reset()
+	errOut.Reset()
+	rc = runGateCopilotReview([]string{"7", "--repo", "o/r", "--workspace", blocked, "--operator-reason", "operator approved", "--force", "--json"}, &out, &errOut)
+	var doc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil || rc != 1 || doc["review_state"] != "AUDIT_FAILED" {
+		t.Fatalf("an unwritable audit must block even a passing --force run: exit %d, output %s, error %v", rc, out.String(), err)
+	}
+}
+
 func TestCopilotReview224003AuditFailure(t *testing.T) {
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, ".gsd"), []byte("not a directory"), 0o600); err != nil {

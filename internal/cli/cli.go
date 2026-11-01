@@ -808,13 +808,20 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 			res = gateReviewCheckFunc(ctx, prNum, repo, workspace, required)
 		}
 	}
-	if (force && !res.Passed) || customGh != "" {
+	if force || customGh != "" {
 		origState, origPassed := res.ReviewState, res.Passed
 		overrideKind := "custom_gh"
-		if force && !origPassed {
+		if force {
 			overrideKind = "force"
-			if customGh != "" {
+			if !origPassed && customGh != "" {
 				overrideKind = "force_and_custom_gh"
+			} else if origPassed {
+				// --force was supplied but the gate already passed: still audited,
+				// while the pass override below remains conditional on a failure.
+				overrideKind = "force_not_required"
+				if customGh != "" {
+					overrideKind = "force_not_required_and_custom_gh"
+				}
 			}
 		}
 		auditPath, auditErr := gates.AppendCopilotReviewForceAudit(workspace, map[string]any{
