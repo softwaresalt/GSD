@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -1027,11 +1030,135 @@ func ParseGraphQLReviewThreadsResponse(payload map[string]any) ([]map[string]any
 	return reviews, comments
 }
 
+func ResolveSafeGhBinary(customGh, workspace string) (string, error) {
+	for _, r := range customGh {
+		if unicode.IsControl(r) {
+			return "", errors.New("gh binary path contains a control character")
+		}
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("resolve current directory: %w", err)
+	}
+	cwd, err = filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return "", fmt.Errorf("resolve current directory: %w", err)
+	}
+	ws, err := filepath.Abs(workspace)
+	if err != nil {
+		return "", fmt.Errorf("resolve workspace: %w", err)
+	}
+	ws, err = filepath.EvalSymlinks(ws)
+	if err != nil {
+		return "", fmt.Errorf("resolve workspace: %w", err)
+	}
+	inside := func(candidate, root string) bool {
+		if runtime.GOOS == "windows" {
+			candidate, root = strings.ToLower(candidate), strings.ToLower(root)
+		}
+		rel, err := filepath.Rel(root, candidate)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	resolve := func(path string, requireExecutable bool) (string, error) {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return "", err
+		}
+		st, err := os.Stat(real)
+		if err != nil {
+			return "", err
+		}
+		if !st.Mode().IsRegular() || (requireExecutable && runtime.GOOS != "windows" && st.Mode().Perm()&0o111 == 0) {
+			return "", errors.New("gh binary is not an executable regular file")
+		}
+		if inside(real, cwd) || inside(real, ws) {
+			return "", errors.New("gh binary is inside the current directory or workspace")
+		}
+		return real, nil
+	}
+	if customGh != "" {
+		if !filepath.IsAbs(customGh) {
+			return "", errors.New("custom gh binary path must be absolute")
+		}
+		return resolve(customGh, false)
+	}
+	names := []string{"gh"}
+	if runtime.GOOS == "windows" {
+		names = []string{"gh.exe", "gh.cmd", "gh.bat", "gh"}
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		realDir, err := filepath.EvalSymlinks(dir)
+		if err != nil || inside(realDir, cwd) || inside(realDir, ws) {
+			continue
+		}
+		for _, name := range names {
+			if real, err := resolve(filepath.Join(realDir, name), true); err == nil {
+				return real, nil
+			}
+		}
+	}
+	return "", errors.New("no safe gh binary found on PATH")
+}
+
+type customGhBinaryKey struct{}
+
+func WithCustomGhBinary(ctx context.Context, ghPath string) context.Context {
+	return context.WithValue(ctx, customGhBinaryKey{}, ghPath)
+}
+
+func CustomGhBinaryFromContext(ctx context.Context) string {
+	path, _ := ctx.Value(customGhBinaryKey{}).(string)
+	return path
+}
+
+func ValidateRepoSlug(repo string) error {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || owner == "" || name == "" || owner == "." || owner == ".." || name == "." || name == ".." {
+		return errors.New("repository must be an owner/name slug")
+	}
+	for _, r := range repo {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '.' && r != '_' && r != '-' && r != '/' {
+			return errors.New("repository slug contains an invalid character")
+		}
+	}
+	if strings.Contains(name, "/") {
+		return errors.New("repository must be an owner/name slug")
+	}
+	return nil
+}
+
+func ValidatePRNumberArg(prStr string) (int, error) {
+	if prStr == "" {
+		return 0, errors.New("PR number must be a positive integer")
+	}
+	for _, r := range prStr {
+		if r < '0' || r > '9' {
+			return 0, errors.New("PR number must contain only ASCII digits")
+		}
+	}
+	n, err := strconv.Atoi(prStr)
+	if err != nil || n < 1 {
+		return 0, errors.New("PR number must be a positive integer")
+	}
+	return n, nil
+}
+
 // RunGhSubprocessFunc is an injectable seam for gh CLI execution in copilot review checks.
 var RunGhSubprocessFunc = func(ctx context.Context, args []string, cwd string, timeout time.Duration) (int, string, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	binary := args[0]
+	if custom := CustomGhBinaryFromContext(ctx); binary == "gh" || custom != "" {
+		resolved, err := ResolveSafeGhBinary(custom, cwd)
+		if err != nil {
+			return 127, "", err.Error(), err
+		}
+		binary = resolved
+	}
+	cmd := exec.CommandContext(ctx, binary, args[1:]...)
 	cmd.Dir = cwd
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -1345,18 +1472,19 @@ func RunGhReviewCheck(prNumber int, repo, workspace string, requireCopilotReview
 
 // RunGhReviewCheckContext is RunGhReviewCheck bounded by ctx: GraphQL pagination, REST fallback and gh subprocesses.
 func RunGhReviewCheckContext(ctx context.Context, prNumber int, repo, workspace string, requireCopilotReview bool) ReviewCheckResult {
-	if gqlRes, err := RunGhGraphQLReviewCheckContext(ctx, prNumber, repo, workspace, requireCopilotReview); err == nil {
+	gqlRes, gqlErr := RunGhGraphQLReviewCheckContext(ctx, prNumber, repo, workspace, requireCopilotReview)
+	if gqlErr == nil {
 		return gqlRes
 	}
 	if ctx.Err() != nil {
-		return verifyFailed(prNumber, "", "review check aborted: "+ctx.Err().Error())
+		return verifyFailed(prNumber, "", fmt.Sprintf("review check aborted: %v (primary GraphQL error: %v)", ctx.Err(), gqlErr))
 	}
 	repoSlug := repo
 	if repoSlug == "" {
 		repoSlug = "{owner}/{repo}"
 	}
 	fail := func(format string, a ...any) ReviewCheckResult {
-		return verifyFailed(prNumber, "", "REST fallback failed closed: "+fmt.Sprintf(format, a...))
+		return verifyFailed(prNumber, "", fmt.Sprintf("REST fallback failed closed: %s (primary GraphQL error: %v)", fmt.Sprintf(format, a...), gqlErr))
 	}
 
 	rc, out, stderr, err := runGh(ctx, []string{"gh", "api", fmt.Sprintf("repos/%s/pulls/%d", repoSlug, prNumber)}, workspace, 60*time.Second)
@@ -1423,7 +1551,7 @@ func RunGhReviewCheckContext(ctx context.Context, prNumber int, repo, workspace 
 	}
 	for _, c := range comments {
 		if isCopilotAuthor(extractAuthorLogin(c)) {
-			res := verifyFailed(prNumber, head, "REST fallback cannot verify inline review thread resolution (GraphQL is required); Copilot inline review comments are present.")
+			res := verifyFailed(prNumber, head, fmt.Sprintf("REST fallback cannot verify inline review thread resolution (GraphQL is required; primary GraphQL error: %v); Copilot inline review comments are present.", gqlErr))
 			res.CopilotReviewPresent = true
 			return res
 		}
@@ -1434,7 +1562,11 @@ func RunGhReviewCheckContext(ctx context.Context, prNumber int, repo, workspace 
 		meta.PermissionVerificationFailed = true
 		meta.PermissionVerificationError = err.Error()
 	}
-	return EvaluateReviewPayload(prNumber, reviews, comments, requireCopilotReview, meta)
+	res := EvaluateReviewPayload(prNumber, reviews, comments, requireCopilotReview, meta)
+	if res.ReviewState == "VERIFY_FAILED" {
+		res.Summary += fmt.Sprintf(" (primary GraphQL error: %v)", gqlErr)
+	}
+	return res
 }
 
 // FormatReviewReport formats a ReviewCheckResult as Markdown.

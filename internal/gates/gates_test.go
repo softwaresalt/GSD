@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,200 @@ import (
 	"time"
 	"unicode/utf8"
 )
+
+func recover224Stub(t *testing.T) {
+	t.Helper()
+	if value := recover(); value != nil {
+		want := "not implemented:224.002-T:" + t.Name()
+		if value != want {
+			t.Fatalf("unexpected production panic: %v; want %s", value, want)
+		}
+		t.Fatalf("production RED stub panic: %s", value)
+	}
+}
+
+func TestResolveSafeGhBinaryRejectsCwdAndWorkspacePlant224(t *testing.T) {
+	defer recover224Stub(t)
+	ws, external := t.TempDir(), t.TempDir()
+	name := "gh"
+	if runtime.GOOS == "windows" {
+		name = "gh.exe"
+	}
+	planted := filepath.Join(ws, name)
+	safe := filepath.Join(external, name)
+	for _, path := range []string{planted, safe} {
+		if err := os.WriteFile(path, []byte("fixture"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", strings.Join([]string{".", ws, external}, string(os.PathListSeparator)))
+	for _, path := range []string{"./gh", `.\gh.exe`, planted, "gh\n"} {
+		if _, err := ResolveSafeGhBinary(path, ws); err == nil {
+			t.Errorf("unsafe custom path %q accepted", path)
+		}
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveSafeGhBinary(filepath.Join(cwd, "copilot_review.go"), ws); err == nil {
+		t.Error("binary in cwd accepted")
+	}
+	alias := filepath.Join(external, "alias")
+	if err := os.Symlink(planted, alias); err == nil {
+		if _, err := ResolveSafeGhBinary(alias, ws); err == nil {
+			t.Error("symlink to workspace binary accepted")
+		}
+	}
+	realSafe, err := filepath.EvalSymlinks(safe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"", safe} {
+		got, err := ResolveSafeGhBinary(path, ws)
+		if err != nil || got != realSafe {
+			t.Errorf("ResolveSafeGhBinary(%q) = %q, %v; want %q", path, got, err, realSafe)
+		}
+	}
+	t.Setenv("PATH", strings.Join([]string{".", ws}, string(os.PathListSeparator)))
+	if _, err := ResolveSafeGhBinary("", ws); err == nil {
+		t.Error("unsafe PATH accepted")
+	}
+}
+
+func TestCustomGhBinaryContext224(t *testing.T) {
+	defer recover224Stub(t)
+	ctx := WithCustomGhBinary(context.Background(), "custom-gh")
+	if got := CustomGhBinaryFromContext(ctx); got != "custom-gh" {
+		t.Fatalf("custom gh = %q", got)
+	}
+	if got := CustomGhBinaryFromContext(context.Background()); got != "" {
+		t.Fatalf("default custom gh = %q", got)
+	}
+}
+
+func TestValidateRepoSlug224(t *testing.T) {
+	defer recover224Stub(t)
+	for _, value := range []string{"o/r", "owner-1/repo._"} {
+		if err := ValidateRepoSlug(value); err != nil {
+			t.Errorf("valid repo %q: %v", value, err)
+		}
+	}
+	for _, value := range []string{"", "o/r\n", "o/r\r", "o/\x00r", "o/r ", "./r", "o/..", "o/r/extra"} {
+		if err := ValidateRepoSlug(value); err == nil {
+			t.Errorf("invalid repo %q accepted", value)
+		}
+	}
+}
+
+func TestValidatePRNumberArg224(t *testing.T) {
+	defer recover224Stub(t)
+	if got, err := ValidatePRNumberArg("42"); err != nil || got != 42 {
+		t.Errorf("valid PR = %d, %v", got, err)
+	}
+	for _, value := range []string{"", "0", "7\n", "7\r", "7\x00", " 7", "+7", "-7", "７", "999999999999999999999999999"} {
+		if _, err := ValidatePRNumberArg(value); err == nil {
+			t.Errorf("invalid PR %q accepted", value)
+		}
+	}
+}
+
+func TestValidateOperatorReason224(t *testing.T) {
+	defer recover224Stub(t)
+	if err := ValidateOperatorReason("valid reason"); err != nil {
+		t.Errorf("valid reason: %v", err)
+	}
+	for _, value := range []string{"", "    ", "abcd", "reason\ninjected", "reason\r", "reason\x00", "reason\x7f"} {
+		if err := ValidateOperatorReason(value); err == nil {
+			t.Errorf("invalid reason %q accepted", value)
+		}
+	}
+}
+
+func TestAppendCopilotReviewForceAudit224(t *testing.T) {
+	defer recover224Stub(t)
+	ws := t.TempDir()
+	path, err := AppendCopilotReviewForceAudit(ws, map[string]any{"reason": "operator approval"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != filepath.Join(ws, filepath.FromSlash(CopilotReviewForceAuditRelPath)) {
+		t.Fatalf("unexpected audit path %q", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(data), "\n") != 1 || !strings.HasSuffix(string(data), "\n") {
+		t.Fatalf("audit is not a single JSONL line: %q", data)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil || record["reason"] != "operator approval" {
+		t.Fatalf("invalid record %v: %v", record, err)
+	}
+	if _, err := AppendCopilotReviewForceAudit(ws, map[string]any{"reason": "bad\nrecord"}); err == nil {
+		t.Error("multiline reason accepted")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(data) {
+		t.Fatalf("invalid record changed audit: %q, %v", after, err)
+	}
+	linkWS, outside := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(linkWS, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(linkWS, ".gsd", "gates")); err == nil {
+		if _, err := AppendCopilotReviewForceAudit(linkWS, map[string]any{"reason": "valid reason"}); err == nil {
+			t.Error("symlinked audit directory accepted")
+		}
+	}
+	leafWS := t.TempDir()
+	leaf := filepath.Join(leafWS, filepath.FromSlash(CopilotReviewForceAuditRelPath))
+	if err := os.MkdirAll(filepath.Dir(leaf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "audit.jsonl"), leaf); err == nil {
+		if _, err := AppendCopilotReviewForceAudit(leafWS, map[string]any{"reason": "valid reason"}); err == nil {
+			t.Error("symlinked audit file accepted")
+		}
+	}
+}
+
+func TestGraphQLCauseRESTFailure224(t *testing.T) {
+	f := restFake(testHead, nil, nil, nil)
+	f.restPR = ""
+	install(t, f)
+	res := RunGhReviewCheck(7, "o/r", ".", false)
+	if res.ReviewState != "VERIFY_FAILED" || !strings.Contains(res.Summary, "primary GraphQL error: gh api graphql failed: graphql down") {
+		t.Fatalf("REST failure must retain primary cause: %s", res.Summary)
+	}
+}
+
+func TestGraphQLCauseRESTInline224(t *testing.T) {
+	inline := map[string]any{"id": 77, "user": map[string]any{"login": copilotBot}}
+	f := restFake(testHead, nil, [][]any{{inline}}, nil)
+	install(t, f)
+	res := RunGhReviewCheck(7, "o/r", ".", false)
+	if res.ReviewState != "VERIFY_FAILED" || !strings.Contains(res.Summary, "primary GraphQL error: gh api graphql failed: graphql down") {
+		t.Fatalf("inline refusal must retain primary cause: %s", res.Summary)
+	}
+}
+
+func Test224RosterMarkersDistinct(t *testing.T) {
+	names := []string{
+		"TestResolveSafeGhBinaryRejectsCwdAndWorkspacePlant224", "TestCustomGhBinaryContext224",
+		"TestValidateRepoSlug224", "TestValidatePRNumberArg224", "TestValidateOperatorReason224",
+		"TestAppendCopilotReviewForceAudit224", "TestGraphQLCauseRESTFailure224", "TestGraphQLCauseRESTInline224",
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		marker := "not implemented:224.002-T:" + name
+		if seen[marker] {
+			t.Fatalf("duplicate marker %q", marker)
+		}
+		seen[marker] = true
+	}
+}
 
 func topology225Workspace(t *testing.T) string {
 	t.Helper()

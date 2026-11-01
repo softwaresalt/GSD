@@ -1,11 +1,17 @@
 package gates
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -15,35 +21,43 @@ import (
 // operator --force overrides of a pipeline-topology BLOCK.
 const ForceAuditRelPath = ".gsd/gates/pipeline-topology-force.jsonl"
 
+const CopilotReviewForceAuditRelPath = ".gsd/gates/copilot-review-force.jsonl"
+
+func ValidateOperatorReason(reason string) error {
+	for _, r := range reason {
+		if unicode.IsControl(r) {
+			return errors.New("operator reason contains a control character")
+		}
+	}
+	if len(strings.TrimSpace(reason)) < 5 {
+		return errors.New("operator reason must contain at least five characters")
+	}
+	return nil
+}
+
+func AppendCopilotReviewForceAudit(workspace string, record map[string]any) (string, error) {
+	if _, err := appendAuditJSONL(workspace, CopilotReviewForceAuditRelPath, record); err != nil {
+		return "", err
+	}
+	root, err := filepath.Abs(workspace)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, filepath.FromSlash(CopilotReviewForceAuditRelPath)), nil
+}
+
 // AppendForceAudit durably appends one JSON line describing an override and
 // returns the log path. Callers must fail closed when it returns an error.
 func AppendForceAudit(workspace string, record map[string]any) (string, error) {
+	return appendAuditJSONL(workspace, ForceAuditRelPath, record)
+}
+
+func appendAuditJSONL(workspace, relPath string, record map[string]any) (string, error) {
 	if record == nil {
 		return "", errors.New("force audit: empty record")
 	}
-	path, err := ops.ResolveContainedPath(workspace, ForceAuditRelPath)
-	if err != nil {
-		return "", err
-	}
-	dir, err := ops.ResolveContainedPath(workspace, filepath.ToSlash(filepath.Dir(filepath.FromSlash(ForceAuditRelPath))))
-	if err != nil {
-		return "", err
-	}
-	// The resolved leaf must be the lexical leaf, and the leaf itself must not be
-	// a link even when its target is contained.
-	lexicalPath := filepath.Join(dir, filepath.Base(ForceAuditRelPath))
-	if path != lexicalPath {
-		return "", errors.New("force audit: audit path resolves away from its lexical location")
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	if st, lerr := os.Lstat(lexicalPath); lerr == nil {
-		if st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(lexicalPath) {
-			return "", errors.New("force audit: audit file is a symlink or reparse point")
-		}
-	} else if !errors.Is(lerr, os.ErrNotExist) {
-		return "", lerr
+	if workspace == "" {
+		return "", errors.New("force audit: empty workspace")
 	}
 	rec := make(map[string]any, len(record)+1)
 	for k, v := range record {
@@ -54,13 +68,104 @@ func AppendForceAudit(workspace string, record map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	var decoded any
+	if err := json.Unmarshal(line, &decoded); err != nil {
+		return "", err
+	}
+	var validate func(any) error
+	validate = func(value any) error {
+		switch v := value.(type) {
+		case string:
+			if strings.ContainsAny(v, "\n\r\x00") {
+				return errors.New("force audit: record contains a newline or NUL")
+			}
+		case map[string]any:
+			for key, item := range v {
+				if err := validate(key); err != nil {
+					return err
+				}
+				if err := validate(item); err != nil {
+					return err
+				}
+			}
+		case []any:
+			for _, item := range v {
+				if err := validate(item); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := validate(decoded); err != nil {
+		return "", err
+	}
+	if bytes.Count(line, []byte("\n")) != 0 {
+		return "", errors.New("force audit: record is not a single line")
+	}
+	root, err := filepath.Abs(workspace)
+	if err != nil {
+		return "", err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	if _, err := ops.ResolveContainedPath(root, relPath); err != nil {
+		return "", err
+	}
+	dir := root
+	for _, component := range []string{".gsd", "gates"} {
+		dir = filepath.Join(dir, component)
+		st, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+				return "", err
+			}
+			st, err = os.Lstat(dir)
+		}
+		if err != nil {
+			return "", err
+		}
+		if !st.IsDir() || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(dir) {
+			return "", errors.New("force audit: audit directory is a symlink, reparse point, or not a directory")
+		}
+	}
+	path := filepath.Join(dir, filepath.Base(filepath.FromSlash(relPath)))
+	resolved, err := ops.ResolveContainedPath(root, relPath)
+	if err != nil {
+		return "", err
+	}
+	if resolved != path && (runtime.GOOS != "windows" || !strings.EqualFold(resolved, path)) {
+		return "", errors.New("force audit: audit path resolves away from its lexical location")
+	}
+	if st, err := os.Lstat(path); err == nil {
+		if !st.Mode().IsRegular() || backlogroot.IsSymlinkOrReparsePoint(path) {
+			return "", errors.New("force audit: audit file is not a regular file")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return "", err
 	}
-	if _, err := f.Write(append(line, '\n')); err != nil {
+	info, err := f.Stat()
+	if err != nil {
 		_ = f.Close()
 		return "", err
+	}
+	leafInfo, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || !leafInfo.Mode().IsRegular() || backlogroot.IsSymlinkOrReparsePoint(path) || !os.SameFile(info, leafInfo) {
+		_ = f.Close()
+		return "", errors.New("force audit: audit file changed during open")
+	}
+	if n, err := f.Write(append(line, '\n')); err != nil {
+		_ = f.Close()
+		return "", err
+	} else if n != len(line)+1 {
+		_ = f.Close()
+		return "", fmt.Errorf("force audit: %w", io.ErrShortWrite)
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
