@@ -2,6 +2,7 @@ package ops
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,146 @@ func TestRegisterReviewOperations_RegistersMCPProjectedAndIdempotent(t *testing.
 		if err := RegisterReviewOperations(reg); err != nil {
 			t.Fatalf("call %d: %v", i+1, err)
 		}
+	}
+}
+
+func TestReviewOperations_BodyFileReadSourceAllowList(t *testing.T) {
+	tests := []struct {
+		name, body, plan, manifest, artifact, config, link string
+		allow                                              bool
+	}{
+		{name: "docs markdown", body: "docs/reviews/body.md", allow: true},
+		{name: "docs text", body: "docs/reviews/body.txt", allow: true},
+		{name: "mixed-case extension", body: "docs/reviews/body.MD", allow: true},
+		{name: "scratch", body: ".gsd/scratch/body.md", allow: true},
+		{name: "review scratch", body: ".gsd/review-scratch/body.txt", allow: true},
+		{name: "json", body: "docs/reviews/credentials.json"},
+		{name: "key", body: "docs/reviews/prod.key"},
+		{name: "script", body: "docs/reviews/script.sh"},
+		{name: "no extension", body: "docs/reviews/noext"},
+		{name: "empty stem", body: "docs/reviews/.md"},
+		{name: "outside docs", body: "secrets/notes.md"},
+		{name: "root readme", body: "README.md"},
+		{name: "source tree", body: "internal/ops/notes.txt"},
+		{name: "config", body: ".gsd/config.yaml"},
+		{name: "other gsd file", body: ".gsd/notes.md"},
+		{name: "prefix sibling", body: "docs-extra/body.md"},
+		{name: "hidden docs component", body: "docs/.hidden/body.md"},
+		{name: "hidden scratch component", body: ".gsd/scratch/.hidden/body.md"},
+		{name: "configured docs", config: customLayoutConfig, body: "knowledge/reviews/body.md", allow: true},
+		{name: "old docs under configured root", config: customLayoutConfig, body: "docs/reviews/body.md"},
+		{name: "unsafe configured root", config: "docs:\n  root: .hidden\n", body: "docs/reviews/body.md"},
+		{name: "malformed config", config: "docs: [unterminated\n", body: "docs/reviews/body.md"},
+		{name: "plan collision", body: recPlanRel},
+		{name: "manifest collision", body: recManifestRel},
+		{name: "artifact collision", body: recArtifact1},
+		{name: "case folded target", body: "docs/reviews/body.md", plan: "docs/reviews/BODY.md"},
+		{name: "hard linked plan", body: "docs/reviews/hardlink.md", link: "hardlink"},
+		{name: "leaf symlink", body: "docs/reviews/link.md", link: "leaf"},
+		{name: "parent symlink escape", body: "docs/reviews/linkdir/body.md", link: "parent"},
+		{name: "directory", body: "docs/reviews/directory.md", link: "directory"},
+	}
+	for _, tc := range tests {
+		root := newRecorderWorkspace(t, "")
+		plan, manifest, artifact := recPlanRel, recManifestRel, recArtifact1
+		if tc.config != "" {
+			writeConfig(t, root, tc.config)
+		}
+		if tc.config == customLayoutConfig {
+			plan, manifest, artifact = knPlanRel, knManifestRel, knArtifactRel
+			if err := os.MkdirAll(filepath.Dir(absOf(root, plan)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeRel(t, root, plan, []byte(strings.Replace(recPlanBody, "plan_id: demo", "plan_id: example-plan", 1)))
+		}
+		if tc.plan != "" {
+			plan = tc.plan
+		}
+		if tc.manifest != "" {
+			manifest = tc.manifest
+		}
+		if tc.artifact != "" {
+			artifact = tc.artifact
+		}
+		bodyAbs := absOf(root, tc.body)
+		if err := os.MkdirAll(filepath.Dir(bodyAbs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		switch tc.link {
+		case "hardlink":
+			if err := os.Link(absOf(root, recPlanRel), bodyAbs); err != nil {
+				t.Logf("%s: hard links unavailable: %v", tc.name, err)
+				continue
+			}
+		case "leaf":
+			safe := absOf(root, "docs/reviews/safe.md")
+			if err := os.WriteFile(safe, []byte("safe"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(safe, bodyAbs); err != nil {
+				t.Logf("%s: symlinks unavailable: %v", tc.name, err)
+				continue
+			}
+		case "parent":
+			if err := os.Remove(filepath.Dir(bodyAbs)); err != nil {
+				t.Fatal(err)
+			}
+			outside := t.TempDir()
+			if err := os.WriteFile(filepath.Join(outside, "body.md"), []byte("outside"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Dir(bodyAbs)); err != nil {
+				t.Logf("%s: directory symlinks unavailable: %v", tc.name, err)
+				continue
+			}
+		case "directory":
+			if err := os.Mkdir(bodyAbs, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			if _, err := os.Lstat(bodyAbs); errors.Is(err, os.ErrNotExist) {
+				writeRel(t, root, tc.body, []byte("# Review body\n"))
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		got, err := resolveBodyFile(root, tc.body, plan, manifest, artifact)
+		if tc.allow {
+			if err != nil || got == "" {
+				t.Fatalf("%s: resolve = %q, %v; want allowed", tc.name, got, err)
+			}
+		} else if !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("%s: resolve = %q, %v; want ErrPathEscape", tc.name, got, err)
+		}
+
+		t.Chdir(root)
+		res, invokeErr := ReviewRecordResultSpec().Handler(context.Background(), map[string]any{
+			"plan_path": plan, "manifest_path": manifest, "artifact_path": artifact,
+			"artifact_body_file": tc.body, "attempt": 1, "verdict": "PASS", "plan_revision": 2,
+			"dispatch_mode": "multi-agent",
+		})
+		if invokeErr != nil || (tc.allow && (!res.OK || res.Outcome != OutcomeReviewRecorded)) ||
+			(!tc.allow && (res.OK || res.Code != "PATH_REJECTED")) {
+			t.Fatalf("%s: operation = %+v, %v", tc.name, res, invokeErr)
+		}
+	}
+}
+
+func TestReviewOperations_REDMarkersAreDistinct(t *testing.T) {
+	seen := map[string]bool{}
+	for _, marker := range []string{bodyFileREDMarker, docsRootREDMarker} {
+		if marker == "" || seen[marker] {
+			t.Fatalf("empty or duplicate RED marker: %q", marker)
+		}
+		seen[marker] = true
+	}
+}
+
+func TestRegisterReviewOperations_VerifyProjection(t *testing.T) {
+	reg := NewRegistry()
+	if err := RegisterReviewOperations(reg); err != nil {
+		t.Fatal(err)
 	}
 	want := []string{"review_record-result", "review_recover-recording"}
 	for _, can := range want {
