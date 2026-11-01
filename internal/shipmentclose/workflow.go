@@ -992,7 +992,7 @@ func postCloseFailures(rec map[string]any) []string {
 // wrapper exited, from the wrapper's own terminal records: exit.json (matching the journal's run, terminal state)
 // first, then a post_close evidence record. It never guesses: absent, torn, foreign-run, or non-terminal records
 // report ok=false so the caller falls through to the exit 7 recovery offer.
-func pollTerminalFromWrapperRecords(jDir, evPath string, j *CloseJournal, rec map[string]any, phaseWritten, classifier, engine, selected *string) (CascadeCloseOutcome, bool) {
+func pollTerminalFromWrapperRecords(jDir, evPath, runID string, rec map[string]any, phaseWritten, classifier, engine, selected *string) (CascadeCloseOutcome, bool) {
 	var exit ExitRecord
 	var exitRaw map[string]any
 	exitErr := readTrustedJSON(filepath.Join(jDir, ExitFileName), &exit)
@@ -1003,9 +1003,9 @@ func pollTerminalFromWrapperRecords(jDir, evPath string, j *CloseJournal, rec ma
 	// and fabricate success.
 	recordedCode, codeIsNumber := exitRaw["exit_code"].(float64)
 	codeExplicit := codeIsNumber && recordedCode == float64(int(recordedCode))
-	haveExit := exitErr == nil && codeExplicit && exit.RunID != "" && exit.RunID == j.RunID && TerminalJournalStates[exit.State]
+	haveExit := exitErr == nil && codeExplicit && runID != "" && exit.RunID == runID && TerminalJournalStates[exit.State]
 	// A post_close evidence record from another run (a superseded or stale record) is never this run's result.
-	havePostClose := rec["phase"] == "post_close" && rec["run_id"] == j.RunID
+	havePostClose := rec["phase"] == "post_close" && runID != "" && rec["run_id"] == runID
 	if !haveExit && !havePostClose {
 		return CascadeCloseOutcome{}, false
 	}
@@ -1080,6 +1080,13 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 			if phase == "post_close" && knownRunID != "" && rec["run_id"] != knownRunID {
 				phase = "foreign_run_post_close"
 			}
+			// The journal became unreadable after it was loaded: a same-run terminal exit.json (or same-run
+			// post_close evidence) still carries the recorded outcome and diagnostics.
+			if knownRunID != "" && phase != "post_close" {
+				if out, ok := pollTerminalFromWrapperRecords(jDir, evPath, knownRunID, rec, nil, nil, nil, nil); ok {
+					return out
+				}
+			}
 			switch phase {
 			case "post_close":
 				verdict := postCloseVerdict(rec)
@@ -1146,6 +1153,11 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 		}
 
 		rec := loadEvidenceRecordMap(evPath)
+		if knownRunID != "" && j.RunID != knownRunID {
+			// A retry replaced the journal: the dead-wrapper observation belongs to the previous run, so the
+			// new run's wrapper must be probed afresh.
+			wrapperExited = false
+		}
 		knownRunID = j.RunID
 		phaseWritten := resolvePollPhaseWritten(j, rec)
 		classifier := observedField(j.ClassifierVerdict, rec, "classifier_verdict")
@@ -1228,7 +1240,7 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 		// The wrapper wrote its terminal exit.json and/or the post_close evidence record, then exited before its
 		// final SaveJournal left meta.json in a terminal state. The re-read above already reloaded meta.json, so
 		// consult the other terminal records before offering recovery of a run that actually finished.
-		if out, ok := pollTerminalFromWrapperRecords(jDir, evPath, j, rec, phaseWritten, classifier, engine, selected); ok {
+		if out, ok := pollTerminalFromWrapperRecords(jDir, evPath, j.RunID, rec, phaseWritten, classifier, engine, selected); ok {
 			return out
 		}
 

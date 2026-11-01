@@ -381,6 +381,65 @@ func TestPollCascadeCloseNeverStartedExitRecordKeepsRecoveryVisible(t *testing.T
 	}
 }
 
+func TestPollCascadeCloseUnreadableJournalStillHonorsSameRunTerminalExitRecord(t *testing.T) {
+	tmp := t.TempDir()
+	writeEvidenceFixture(t, tmp, "invoking", nil)
+	dir := writeJournalFixture(t, tmp, func(j *CloseJournal) {
+		j.State, j.WrapperPID, j.PhaseWritten = "running", 424242, "invoking"
+	})
+	oldProbe := pollIsProcessAliveFunc
+	t.Cleanup(func() { pollIsProcessAliveFunc = oldProbe })
+	pollIsProcessAliveFunc = func(int) bool {
+		if err := WriteExitRecord(dir, "failed", ExitPostconditionFailed, "post_close", []string{"recorded postcondition failure"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "meta.json"), []byte(`{"state":`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return false
+	}
+	out := PollCascadeClose(tmp, "050-S", "050-F", 0)
+	if out.ExitCode != ExitPostconditionFailed || derefString(out.OutcomeSource) != "exit_record" ||
+		out.RecoveryAvailable == nil || *out.RecoveryAvailable ||
+		!strings.Contains(strings.Join(out.Failures, "\n"), "recorded postcondition failure") {
+		t.Fatalf("a same-run terminal exit record must survive an unreadable journal re-read: %+v", out)
+	}
+}
+
+func TestPollCascadeCloseResetsDeadWrapperObservationWhenRunIDChanges(t *testing.T) {
+	tmp := t.TempDir()
+	writeEvidenceFixture(t, tmp, "invoking", nil)
+	dir := writeJournalFixture(t, tmp, func(j *CloseJournal) {
+		j.State, j.WrapperPID, j.PhaseWritten = "running", 424242, "invoking"
+	})
+	oldProbe := pollIsProcessAliveFunc
+	t.Cleanup(func() { pollIsProcessAliveFunc = oldProbe })
+	var pids []int
+	pollIsProcessAliveFunc = func(pid int) bool {
+		pids = append(pids, pid)
+		if len(pids) == 1 {
+			// A retry replaces the journal between the dead-PID probe and the reload.
+			j, err := LoadJournal(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j.RunID, j.WrapperPID = strings.Repeat("d", 32), 525252
+			if err := SaveJournal(dir, j); err != nil {
+				t.Fatal(err)
+			}
+			return false
+		}
+		return true
+	}
+	out := PollCascadeClose(tmp, "050-S", "050-F", 0)
+	if !reflect.DeepEqual(pids, []int{424242, 525252}) {
+		t.Fatalf("the replacement run's wrapper must be probed afresh, got pids %v", pids)
+	}
+	if out.ExitCode != ExitStarted || out.RecoveryAvailable == nil || *out.RecoveryAvailable {
+		t.Fatalf("a running retry must report in progress without recovery: %+v", out)
+	}
+}
+
 func intPtr(n int) *int { return &n }
 
 func TestPollCascadeCloseGenuineDeadWrapperRemainsRecoverable(t *testing.T) {

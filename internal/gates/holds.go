@@ -45,8 +45,38 @@ var (
 
 type holdItem struct {
 	id, kind, status, parent, title, body string
+	archivedStatus, archivedFrom          string
 	members                               []string
 	direct                                []HoldRecord
+}
+
+// holdArchivedFromValid reports whether archived_from is well-formed provenance: a non-empty,
+// workspace-relative, forward-slash path to a Markdown record with no parent traversal.
+func holdArchivedFromValid(p string) bool {
+	if p == "" || strings.TrimSpace(p) != p || strings.ContainsAny(p, "\\\x00") || strings.HasPrefix(p, "/") ||
+		filepath.VolumeName(p) != "" || !strings.HasSuffix(p, ".md") {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// holdArchivedCompleted reports whether an archive-resident record is a completed member in either valid
+// representation: terminal relocation (status done) or explicit archival (status archived with
+// archived_status done and well-formed archived_from provenance). Archived records without
+// successful-completion provenance are excluded.
+func (it *holdItem) holdArchivedCompleted() bool {
+	switch it.status {
+	case "done":
+		return true
+	case "archived":
+		return it.archivedStatus == "done" && holdArchivedFromValid(it.archivedFrom)
+	}
+	return false
 }
 
 func holdTerminalStatus(s string) bool {
@@ -108,14 +138,14 @@ func loadHoldItems(queueDir string) (map[string]*holdItem, error) {
 	return loadHoldItemsFrom(queueDir, "queue", nil)
 }
 
-// loadArchivedDoneHoldItems loads archive-resident records whose status is
-// done so a stash HOLD: naming a completed member or covering feature of a
-// still-live shipment keeps propagating to that shipment. Archived shipments
+// loadArchivedDoneHoldItems loads archive-resident completed records (status done, or status archived with
+// archived_status done and well-formed archived_from provenance) so a stash HOLD: naming a completed member or
+// covering feature of a still-live shipment keeps propagating to that shipment. Archived shipments
 // are never returned: they are not live shipments. A missing archive directory
 // yields an empty map; an unusable archive fails closed like the queue.
 func loadArchivedDoneHoldItems(archiveDir string) (map[string]*holdItem, error) {
 	return loadHoldItemsFrom(archiveDir, "archive", func(it *holdItem) bool {
-		return it.status == "done" && it.kind != "shipment"
+		return it.holdArchivedCompleted() && it.kind != "shipment"
 	})
 }
 
@@ -181,6 +211,14 @@ func loadHoldItemsFrom(queueDir, label string, keep func(*holdItem) bool) (map[s
 		}
 		if s, ok := fm["status"].(string); ok && strings.TrimSpace(s) != "" {
 			it.status = strings.ToLower(strings.TrimSpace(s))
+		}
+		if it.status == "archived" {
+			if s, ok := fm["archived_status"].(string); ok {
+				it.archivedStatus = strings.ToLower(strings.TrimSpace(s))
+			}
+			if s, ok := fm["archived_from"].(string); ok {
+				it.archivedFrom = s
+			}
 		}
 		if fm["parent_id"] != nil {
 			it.parent = strings.TrimSpace(fmt.Sprint(fm["parent_id"]))

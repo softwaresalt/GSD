@@ -246,6 +246,44 @@ func TestArchiveNonDoneRecordsDoNotCarryStashHolds(t *testing.T) {
 	}
 }
 
+func TestArchivedStatusDoneWithProvenanceCarriesStashHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name, extra string
+		want        bool
+	}{
+		{"explicit archival with valid provenance", "archived_status: done\narchived_from: .backlogit/queue/5.002-T.md\n", true},
+		{"missing archived_from", "archived_status: done\n", false},
+		{"traversal in archived_from", "archived_status: done\narchived_from: ../queue/5.002-T.md\n", false},
+		{"absolute archived_from", "archived_status: done\narchived_from: /etc/5.002-T.md\n", false},
+		{"backslash archived_from", "archived_status: done\narchived_from: .backlogit\\queue\\5.002-T.md\n", false},
+		{"archived_status not done", "archived_status: abandoned\narchived_from: .backlogit/queue/5.002-T.md\n", false},
+		{"no archived_status", "archived_from: .backlogit/queue/5.002-T.md\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := holdFixture(t)
+			if err := os.Remove(filepath.Join(ws, ".backlogit", "queue", "5.002-T.md")); err != nil {
+				t.Fatal(err)
+			}
+			arch := filepath.Join(ws, ".backlogit", "archive")
+			if err := os.MkdirAll(arch, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			rec := "---\nartifact_type: task\nid: 5.002-T\nstatus: archived\ntitle: T 5.002-T\nparent_id: 5-F\n" + tc.extra + "---\nbody\n"
+			if err := os.WriteFile(filepath.Join(arch, "5.002-T.md"), []byte(rec), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			writeStash(t, ws, `{"id":"H5","text":"HOLD: task 5.002-T do not claim"}`)
+			h, err := EvaluateWorkspaceHolds(ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := hasHold(h, "9-S", "member:5.002-T"); got != tc.want {
+				t.Fatalf("hold reaches active shipment = %v, want %v: %v", got, tc.want, h)
+			}
+		})
+	}
+}
+
 func TestHoldScanFailsClosedOnUnusableArchive(t *testing.T) {
 	ws := holdFixture(t)
 	arch := filepath.Join(ws, ".backlogit", "archive")
