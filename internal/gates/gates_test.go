@@ -127,6 +127,31 @@ func TestValidateOperatorReason224(t *testing.T) {
 	}
 }
 
+func TestAppendCopilotReviewForceAuditRefusesUnterminatedTail(t *testing.T) {
+	ws := t.TempDir()
+	path := filepath.Join(ws, filepath.FromSlash(CopilotReviewForceAuditRelPath))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fragment := []byte(`{"reason":"interrupted wri`)
+	if err := os.WriteFile(path, fragment, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AppendCopilotReviewForceAudit(ws, map[string]any{"reason": "valid reason"}); err == nil {
+		t.Fatal("append onto an unterminated tail must fail closed")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(fragment) {
+		t.Fatalf("existing audit bytes must be preserved: %q, %v", after, err)
+	}
+	if err := os.WriteFile(path, append(fragment, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AppendCopilotReviewForceAudit(ws, map[string]any{"reason": "valid reason"}); err != nil {
+		t.Fatalf("a newline-terminated log must accept appends: %v", err)
+	}
+}
+
 func TestAppendCopilotReviewForceAudit224(t *testing.T) {
 	defer recover224Stub(t)
 	ws := t.TempDir()

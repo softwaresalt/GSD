@@ -151,7 +151,7 @@ func appendAuditJSONL(workspace, relPath string, record map[string]any) (string,
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return "", err
 	}
@@ -164,6 +164,20 @@ func appendAuditJSONL(workspace, relPath string, record map[string]any) (string,
 	if err != nil || !info.Mode().IsRegular() || !leafInfo.Mode().IsRegular() || backlogroot.IsSymlinkOrReparsePoint(path) || !os.SameFile(info, leafInfo) {
 		_ = f.Close()
 		return "", errors.New("force audit: audit file changed during open")
+	}
+	if size := info.Size(); size > 0 {
+		// A nonempty log must end at a record boundary; an unterminated tail (an
+		// interrupted or short earlier write) would swallow this record into a
+		// fragment. Fail closed and leave the existing bytes untouched.
+		last := make([]byte, 1)
+		if _, err := f.ReadAt(last, size-1); err != nil {
+			_ = f.Close()
+			return "", fmt.Errorf("force audit: read audit tail: %w", err)
+		}
+		if last[0] != '\n' {
+			_ = f.Close()
+			return "", errors.New("force audit: audit log ends with an unterminated record; refusing to append")
+		}
 	}
 	if n, err := f.Write(append(line, '\n')); err != nil {
 		_ = f.Close()
