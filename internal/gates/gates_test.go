@@ -180,6 +180,25 @@ func TestEvaluateActiveShipment225(t *testing.T) {
 	}
 }
 
+func TestEvaluateActiveShipmentAmbientWithoutBacklogLayout(t *testing.T) {
+	// A workspace with a cleanly resolved but queue/archive-less backlog (e.g. backlog-md) must not block ambient
+	// hook runs, while claim-bound phases still fail closed without shipment evidence.
+	for _, tc := range []struct{ phase, status string }{
+		{"ambient", "pass"},
+		{"pre_claim", "blocked"},
+		{"post_claim", "blocked"},
+		{"lifecycle", "blocked"},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
+			ws := t.TempDir()
+			check := EvaluateActiveShipmentInvariant(ws, "", tc.phase)
+			if check.Status != tc.status {
+				t.Fatalf("%s without a backlog layout = %+v; want %s", tc.phase, check, tc.status)
+			}
+		})
+	}
+}
+
 func TestEvaluateDetectBefore225(t *testing.T) {
 	for _, tc := range []struct{ name, location, status, kind, shipmentStatus, token string }{
 		{"clean", "queue", "queued", "task", "queued", ""},

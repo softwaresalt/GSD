@@ -1036,6 +1036,10 @@ func pollTerminalFromWrapperRecords(jDir, evPath string, j *CloseJournal, rec ma
 		if len(out.Failures) == 0 {
 			out.Failures = exit.Failures
 		}
+		// A never_started run whose recorded phase is still invoking (evidence rollback and the final journal
+		// save both failed) is an unresolved invocation: keep the recovery path visible, as the journal-based
+		// never_started branch does.
+		out.RecoveryAvailable = boolPtr(exit.State == OutcomeNeverStarted && derefString(out.PhaseWritten) == "invoking")
 		return out, true
 	}
 	ec, _ := closeExitFromEvidence(rec, derefString(verdict))
@@ -1065,11 +1069,18 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 
 	deadline := time.Now().Add(time.Duration(waitSeconds) * time.Second)
 	wrapperExited := false
+	// knownRunID is the run identity of the last journal that loaded; terminal evidence read after the journal
+	// later becomes unreadable must still belong to that run.
+	knownRunID := ""
 	for {
 		j, err := LoadJournal(jDir)
 		if err != nil {
 			rec := loadEvidenceRecordMap(evPath)
-			switch rec["phase"] {
+			phase := rec["phase"]
+			if phase == "post_close" && knownRunID != "" && rec["run_id"] != knownRunID {
+				phase = "foreign_run_post_close"
+			}
+			switch phase {
 			case "post_close":
 				verdict := postCloseVerdict(rec)
 				ec, _ := closeExitFromEvidence(rec, derefString(verdict))
@@ -1135,6 +1146,7 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 		}
 
 		rec := loadEvidenceRecordMap(evPath)
+		knownRunID = j.RunID
 		phaseWritten := resolvePollPhaseWritten(j, rec)
 		classifier := observedField(j.ClassifierVerdict, rec, "classifier_verdict")
 		engine := observedField(j.EngineVerdict, rec, "engine_verdict")

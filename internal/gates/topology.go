@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"gopkg.in/yaml.v3"
 )
@@ -159,10 +160,29 @@ func EvaluateShipmentSequencingAndReadiness(workspace, shipmentID, phase string)
 	return provenance, check
 }
 
+// ambientBacklogLayoutAbsent reports whether the workspace has a cleanly resolved backlog configuration that
+// provides no backlogit queue/ or archive/ directories (for example a backlog-md layout), so the ambient shipment
+// invariant has nothing to evaluate. An unresolvable or conflicting backlog root is not "absent" and still fails
+// closed in the caller.
+func ambientBacklogLayoutAbsent(workspace string) bool {
+	if _, err := backlogroot.Resolve(workspace, nil); err != nil {
+		var unavailable *backlogroot.UnavailableError
+		// Only "no backlog directory exists at all" is absence; an ambiguous, symlinked, or explicitly
+		// configured-but-missing root stays a fail-closed error.
+		return errors.As(err, &unavailable) && !unavailable.Ambiguous && unavailable.Reason == "backlog directory is unavailable"
+	}
+	return len(DiscoverBacklogDirs(workspace)) == 0
+}
+
 func EvaluateActiveShipmentInvariant(workspace, shipmentID, phase string) TopologyCheck {
 	check := TopologyCheck{Name: "active_shipment_invariant", Status: "pass", Message: "active shipment invariant verified"}
 	block := func(token, message string) TopologyCheck {
 		check.Status, check.Token, check.Message = "blocked", token, message
+		return check
+	}
+	if phase == "ambient" && ambientBacklogLayoutAbsent(workspace) {
+		check.Message = "no backlogit queue/archive layout in this workspace; ambient shipment invariant not applicable"
+		check.Details = map[string]any{"active_shipments": []string{}, "target_status": ""}
 		return check
 	}
 	records, err := topologyBacklogRecords(workspace)
