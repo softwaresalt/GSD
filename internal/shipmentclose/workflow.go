@@ -993,6 +993,10 @@ func postCloseFailures(rec map[string]any) []string {
 // first, then a post_close evidence record. It never guesses: absent, torn, foreign-run, or non-terminal records
 // report ok=false so the caller falls through to the exit 7 recovery offer.
 func pollTerminalFromWrapperRecords(jDir, evPath, runID string, rec map[string]any, phaseWritten, classifier, engine, selected *string) (CascadeCloseOutcome, bool) {
+	// A linked journal directory is untrusted (LoadJournal refuses it); never read wrapper records through it.
+	if backlogroot.IsSymlinkOrReparsePoint(jDir) {
+		return CascadeCloseOutcome{}, false
+	}
 	var exit ExitRecord
 	var exitRaw map[string]any
 	exitErr := readTrustedJSON(filepath.Join(jDir, ExitFileName), &exit)
@@ -1026,6 +1030,23 @@ func pollTerminalFromWrapperRecords(jDir, evPath, runID string, rec map[string]a
 		RecoveryAvailable:    boolPtr(false),
 		Failures:             failures,
 	}
+	// Same-run evidence supplies the classifier, engine, and close-path facts (and the phase when the exit record
+	// carries none) that a nil/unobserved caller argument would otherwise lose. A foreign-run record never does.
+	sameRunEvidence := runID != "" && rec["run_id"] == runID
+	if sameRunEvidence {
+		if out.ClassifierVerdict == nil {
+			out.ClassifierVerdict = recordString(rec, "classifier_verdict")
+		}
+		if out.EngineVerdict == nil {
+			out.EngineVerdict = recordString(rec, "engine_verdict")
+		}
+		if out.SelectedClosePath == nil {
+			out.SelectedClosePath = recordString(rec, "selected_close_path")
+		}
+		if out.PhaseWritten == nil {
+			out.PhaseWritten = recordString(rec, "phase")
+		}
+	}
 	if haveExit {
 		out.ExitCode = exit.ExitCode
 		out.Message = fmt.Sprintf("derived from terminal exit record (state %s)", exit.State)
@@ -1047,15 +1068,6 @@ func pollTerminalFromWrapperRecords(jDir, evPath, runID string, rec map[string]a
 	out.Message = "derived from post_close evidence record"
 	out.OutcomeSource = strPtr("evidence_record")
 	out.PhaseWritten = strPtr("post_close")
-	if out.ClassifierVerdict == nil {
-		out.ClassifierVerdict = recordString(rec, "classifier_verdict")
-	}
-	if out.EngineVerdict == nil {
-		out.EngineVerdict = recordString(rec, "engine_verdict")
-	}
-	if out.SelectedClosePath == nil {
-		out.SelectedClosePath = recordString(rec, "selected_close_path")
-	}
 	return out, true
 }
 
