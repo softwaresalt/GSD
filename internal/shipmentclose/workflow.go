@@ -960,6 +960,117 @@ func closeExitFromEvidence(rec map[string]any, verdict string) (int, string) {
 	return ExitInvocationIndeterminate, OutcomeInvocationFailed
 }
 
+var pollIsProcessAliveFunc = IsProcessAlive
+
+// postCloseFailures returns the failure diagnostics recorded in a post_close evidence record: an explicit
+// post_close.failures list when present, otherwise the cascade evidence bundle summary that executeSupervisedClose
+// writes for a failed run (a passing run records none).
+func postCloseFailures(rec map[string]any) []string {
+	postClose, _ := rec["post_close"].(map[string]any)
+	var failures []string
+	recorded, _ := postClose["failures"].([]any)
+	for _, failure := range recorded {
+		if message, ok := failure.(string); ok {
+			failures = append(failures, message)
+		}
+	}
+	if len(failures) > 0 {
+		return failures
+	}
+	if verdict, _ := postClose["postcondition_verdict"].(string); verdict == "pass" {
+		return nil
+	}
+	if bundle, _ := postClose["bundle"].(map[string]any); bundle != nil {
+		if summary, _ := bundle["summary"].(string); strings.TrimSpace(summary) != "" {
+			return []string{summary}
+		}
+	}
+	return nil
+}
+
+// pollTerminalFromWrapperRecords derives a terminal outcome for a run whose journal still reads running after the
+// wrapper exited, from the wrapper's own terminal records: exit.json (matching the journal's run, terminal state)
+// first, then a post_close evidence record. It never guesses: absent, torn, foreign-run, or non-terminal records
+// report ok=false so the caller falls through to the exit 7 recovery offer.
+func pollTerminalFromWrapperRecords(jDir, evPath, runID string, rec map[string]any, phaseWritten, classifier, engine, selected *string) (CascadeCloseOutcome, bool) {
+	// A linked journal directory is untrusted (LoadJournal refuses it); never read wrapper records through it.
+	if backlogroot.IsSymlinkOrReparsePoint(jDir) {
+		return CascadeCloseOutcome{}, false
+	}
+	var exit ExitRecord
+	var exitRaw map[string]any
+	exitErr := readTrustedJSON(filepath.Join(jDir, ExitFileName), &exit)
+	if exitErr == nil {
+		exitErr = readTrustedJSON(filepath.Join(jDir, ExitFileName), &exitRaw)
+	}
+	// A terminal exit record must carry an explicit integer exit_code: an omitted or null value would decode to 0
+	// and fabricate success.
+	recordedCode, codeIsNumber := exitRaw["exit_code"].(float64)
+	codeExplicit := codeIsNumber && recordedCode == float64(int(recordedCode))
+	haveExit := exitErr == nil && codeExplicit && runID != "" && exit.RunID == runID && TerminalJournalStates[exit.State]
+	// A post_close evidence record from another run (a superseded or stale record) is never this run's result.
+	havePostClose := rec["phase"] == "post_close" && runID != "" && rec["run_id"] == runID
+	if !haveExit && !havePostClose {
+		return CascadeCloseOutcome{}, false
+	}
+	var verdict *string
+	var failures []string
+	if havePostClose {
+		verdict = postCloseVerdict(rec)
+		failures = postCloseFailures(rec)
+	}
+	out := CascadeCloseOutcome{
+		EvidencePath:         strPtr(evPath),
+		JournalPath:          strPtr(jDir),
+		PhaseWritten:         phaseWritten,
+		ClassifierVerdict:    classifier,
+		EngineVerdict:        engine,
+		SelectedClosePath:    selected,
+		PostconditionVerdict: verdict,
+		RecoveryAvailable:    boolPtr(false),
+		Failures:             failures,
+	}
+	// Same-run evidence supplies the classifier, engine, and close-path facts (and the phase when the exit record
+	// carries none) that a nil/unobserved caller argument would otherwise lose. A foreign-run record never does.
+	sameRunEvidence := runID != "" && rec["run_id"] == runID
+	if sameRunEvidence {
+		if out.ClassifierVerdict == nil {
+			out.ClassifierVerdict = recordString(rec, "classifier_verdict")
+		}
+		if out.EngineVerdict == nil {
+			out.EngineVerdict = recordString(rec, "engine_verdict")
+		}
+		if out.SelectedClosePath == nil {
+			out.SelectedClosePath = recordString(rec, "selected_close_path")
+		}
+		if out.PhaseWritten == nil {
+			out.PhaseWritten = recordString(rec, "phase")
+		}
+	}
+	if haveExit {
+		out.ExitCode = exit.ExitCode
+		out.Message = fmt.Sprintf("derived from terminal exit record (state %s)", exit.State)
+		out.OutcomeSource = strPtr("exit_record")
+		if exit.PhaseWritten != "" {
+			out.PhaseWritten = strPtr(exit.PhaseWritten)
+		}
+		if len(out.Failures) == 0 {
+			out.Failures = exit.Failures
+		}
+		// A never_started run whose recorded phase is still invoking (evidence rollback and the final journal
+		// save both failed) is an unresolved invocation: keep the recovery path visible, as the journal-based
+		// never_started branch does.
+		out.RecoveryAvailable = boolPtr(exit.State == OutcomeNeverStarted && derefString(out.PhaseWritten) == "invoking")
+		return out, true
+	}
+	ec, _ := closeExitFromEvidence(rec, derefString(verdict))
+	out.ExitCode = ec
+	out.Message = "derived from post_close evidence record"
+	out.OutcomeSource = strPtr("evidence_record")
+	out.PhaseWritten = strPtr("post_close")
+	return out, true
+}
+
 // PollCascadeClose implements read-only polling of a supervised cascade-close run.
 func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds int) CascadeCloseOutcome {
 	if err := validateCascadeIdentifiers(shipmentID, featureID, "", false); err != nil {
@@ -969,14 +1080,30 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 	evPath, _ := BuildEvidencePath(workspaceRoot, shipmentID, featureID)
 
 	deadline := time.Now().Add(time.Duration(waitSeconds) * time.Second)
+	wrapperExited := false
+	// knownRunID is the run identity of the last journal that loaded; terminal evidence read after the journal
+	// later becomes unreadable must still belong to that run.
+	knownRunID := ""
 	for {
 		j, err := LoadJournal(jDir)
 		if err != nil {
 			rec := loadEvidenceRecordMap(evPath)
-			switch rec["phase"] {
+			phase := rec["phase"]
+			if phase == "post_close" && knownRunID != "" && rec["run_id"] != knownRunID {
+				phase = "foreign_run_post_close"
+			}
+			// The journal became unreadable after it was loaded: a same-run terminal exit.json (or same-run
+			// post_close evidence) still carries the recorded outcome and diagnostics.
+			if knownRunID != "" && phase != "post_close" {
+				if out, ok := pollTerminalFromWrapperRecords(jDir, evPath, knownRunID, rec, nil, nil, nil, nil); ok {
+					return out
+				}
+			}
+			switch phase {
 			case "post_close":
 				verdict := postCloseVerdict(rec)
 				ec, _ := closeExitFromEvidence(rec, derefString(verdict))
+				failures := postCloseFailures(rec)
 				return CascadeCloseOutcome{
 					ExitCode:             ec,
 					Message:              "derived from post_close evidence record",
@@ -989,6 +1116,7 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 					PostconditionVerdict: verdict,
 					OutcomeSource:        strPtr("evidence_record"),
 					RecoveryAvailable:    boolPtr(false),
+					Failures:             failures,
 				}
 			case "invoking":
 				lock, locked, _ := ObservePairLock(workspaceRoot, shipmentID, featureID)
@@ -1037,6 +1165,12 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 		}
 
 		rec := loadEvidenceRecordMap(evPath)
+		if knownRunID != "" && j.RunID != knownRunID {
+			// A retry replaced the journal: the dead-wrapper observation belongs to the previous run, so the
+			// new run's wrapper must be probed afresh.
+			wrapperExited = false
+		}
+		knownRunID = j.RunID
 		phaseWritten := resolvePollPhaseWritten(j, rec)
 		classifier := observedField(j.ClassifierVerdict, rec, "classifier_verdict")
 		engine := observedField(j.EngineVerdict, rec, "engine_verdict")
@@ -1088,7 +1222,15 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 			}
 		}
 
-		wrapperAlive := IsProcessAlive(j.WrapperPID)
+		wrapperAlive := false
+		if !wrapperExited {
+			wrapperAlive = pollIsProcessAliveFunc(j.WrapperPID)
+			if !wrapperAlive {
+				// The wrapper may have finalized after the initial reads; reload once before offering recovery.
+				wrapperExited = true
+				continue
+			}
+		}
 		if wrapperAlive {
 			if time.Now().Before(deadline) {
 				time.Sleep(100 * time.Millisecond)
@@ -1105,6 +1247,13 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 				SelectedClosePath: selected,
 				RecoveryAvailable: boolPtr(false),
 			}
+		}
+
+		// The wrapper wrote its terminal exit.json and/or the post_close evidence record, then exited before its
+		// final SaveJournal left meta.json in a terminal state. The re-read above already reloaded meta.json, so
+		// consult the other terminal records before offering recovery of a run that actually finished.
+		if out, ok := pollTerminalFromWrapperRecords(jDir, evPath, j.RunID, rec, phaseWritten, classifier, engine, selected); ok {
+			return out
 		}
 
 		recoverable, _ := EvaluateRecoveryAvailability(derefString(phaseWritten), false, nil, LivenessReport{}, &wrapperAlive)

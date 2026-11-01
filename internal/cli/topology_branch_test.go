@@ -12,12 +12,106 @@ import (
 	"github.com/softwaresalt/GSD/internal/ops"
 )
 
-func topoFixture(t *testing.T, branch, customFields string) string {
+func topology225Fixture(t *testing.T, branch, fields string) string {
+	t.Helper()
+	ws := filepath.Join(t.TempDir(), strings.ReplaceAll(t.Name(), "/", "_"))
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	topoFixture(t, branch, fields, ws)
+	path := filepath.Join(ws, ".backlogit", "queue", "9-S.md")
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(content), "status: active", "status: queued", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return ws
+}
+
+func TestGatePipelineTopology225PhaseContracts(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase, target, other, fields, token string
+		force                                     bool
+		exit                                      int
+	}{
+		{"unobserved_claim", "post_claim", "queued", "", "", "CLAIM_NOT_OBSERVED", false, 3},
+		{"unobserved_claim_forced_branch", "post_claim", "queued", "", "    implementation_branch: feat/other\n", "CLAIM_NOT_OBSERVED", true, 3},
+		{"hard_block_wins_over_retry", "post_claim", "queued", "", "    implementation_branch: feat/other\n", "BRANCH_MISMATCH", false, 1},
+		{"wrong_active", "post_claim", "queued", "active", "", "ACTIVE_SHIPMENT_INVARIANT_VIOLATED", false, 1},
+		{"multiple_active", "lifecycle", "active", "active", "", "MULTIPLE_ACTIVE_SHIPMENTS", false, 1},
+		{"pre_claim_hold", "pre_claim", "queued", "", "    items: [9.001-T]\n", "SHIPMENT_ON_HOLD", false, 1},
+		{"post_claim_hold", "post_claim", "active", "", "    items: [9.001-T]\n", "SHIPMENT_ON_HOLD", false, 1},
+		{"lifecycle_hold", "lifecycle", "active", "", "    items: [9.001-T]\n", "SHIPMENT_ON_HOLD", false, 1},
+		{"lifecycle_unusable_hold_forced", "lifecycle", "active", "", "", "STASH_HOLD_SCAN_UNAVAILABLE", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := topology225Fixture(t, "feat/nine", tc.fields)
+			path := filepath.Join(ws, ".backlogit", "queue", "9-S.md")
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(strings.Replace(string(content), "status: queued", "status: "+tc.target, 1)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.other != "" {
+				holdWriteFile(t, ws, ".backlogit/queue/8-S.md", "---\nid: 8-S\nartifact_type: shipment\nstatus: "+tc.other+"\n---\n")
+			}
+			if tc.token == "SHIPMENT_ON_HOLD" {
+				holdWriteFile(t, ws, ".backlogit/queue/9.001-T.md", "---\nid: 9.001-T\nartifact_type: task\nstatus: queued\ntitle: Task\n---\n")
+				holdWriteFile(t, ws, ".backlogit/stash.jsonl", "{\"id\":\"H1\",\"text\":\"HOLD: task 9.001-T do not claim\"}\n")
+			}
+			if tc.token == "STASH_HOLD_SCAN_UNAVAILABLE" {
+				holdWriteFile(t, ws, ".backlogit/stash.jsonl", "{broken\n")
+			}
+			defer recoverTopology225(t)
+			pipelineTopologyShipmentChecks(ws, "9-S", tc.phase)
+			var extra []string
+			if tc.force {
+				extra = append(extra, "--force")
+			}
+			payload, rc := runTopoArgs(t, ws, tc.phase, extra...)
+			if rc != tc.exit || payload["exit_code"] != float64(tc.exit) || payload["token"] != tc.token {
+				t.Fatalf("phase contract: rc=%d payload=%v; want %d/%s", rc, payload, tc.exit, tc.token)
+			}
+			wantStatus := "block"
+			if tc.exit == 3 {
+				wantStatus = "retry_required"
+			}
+			if payload["status"] != wantStatus {
+				t.Errorf("status = %v, want %s", payload["status"], wantStatus)
+			}
+			if tc.name == "unobserved_claim_forced_branch" {
+				audit, ok := payload["force_audit_log"].(string)
+				if !ok || audit == "" {
+					t.Fatal("force audit missing")
+				}
+				if _, err := os.Stat(audit); err != nil {
+					t.Fatalf("force audit not durable: %v", err)
+				}
+			}
+			if tc.token == "SHIPMENT_ON_HOLD" || tc.token == "STASH_HOLD_SCAN_UNAVAILABLE" {
+				if check := holdCheck(payload); check == nil || check["status"] != "blocked" || check["token"] != tc.token {
+					t.Fatalf("hold check missing or wrong: %v", check)
+				}
+			}
+		})
+	}
+}
+
+func topoFixture(t *testing.T, branch, customFields string, workspace ...string) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")
 	}
-	ws := t.TempDir()
+	var ws string
+	if len(workspace) == 0 {
+		ws = t.TempDir()
+	} else {
+		ws = workspace[0]
+	}
 	run := func(args ...string) {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = ws
@@ -36,7 +130,7 @@ func topoFixture(t *testing.T, branch, customFields string) string {
 	if err := os.MkdirAll(q, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	body := "---\nartifact_type: shipment\nid: 9-S\nstatus: active\ntitle: Nine\n"
+	body := "---\nartifact_type: shipment\nid: 9-S\nstatus: queued\ntitle: Nine\n"
 	if customFields != "" {
 		body += "custom_fields:\n" + customFields
 	}
@@ -49,6 +143,7 @@ func topoFixture(t *testing.T, branch, customFields string) string {
 
 func runTopo(t *testing.T, ws, phase string) (map[string]any, int) {
 	t.Helper()
+	topoPhase(t, ws, phase)
 	var out, errb bytes.Buffer
 	rc := Run([]string{"gate", "pipeline-topology", "--workspace", ws, "--mode", "agent", "--shipment", "9-S", "--phase", phase, "--json"}, &out, &errb)
 	var payload map[string]any
@@ -56,6 +151,26 @@ func runTopo(t *testing.T, ws, phase string) (map[string]any, int) {
 		t.Fatalf("phase %s: not JSON: %v\n%s\n%s", phase, err, out.String(), errb.String())
 	}
 	return payload, rc
+}
+
+func topoPhase(t *testing.T, ws, phase string) {
+	t.Helper()
+	path := filepath.Join(ws, ".backlogit", "queue", "9-S.md")
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := "queued"
+	if phase == "post_claim" || phase == "lifecycle" {
+		status = "active"
+	}
+	body := strings.Replace(string(content), "status: queued\n", "status: "+status+"\n", 1)
+	body = strings.Replace(body, "status: active\n", "status: "+status+"\n", 1)
+	if body != string(content) {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestGatePipelineTopologyEmitsResolutionFieldsOnPassAndBlock(t *testing.T) {
@@ -103,6 +218,7 @@ func TestGatePipelineTopologyAmbientOnMainStaysPassing(t *testing.T) {
 
 func TestGatePipelineTopologyForceOverridesBlockOnlyWithDurableAudit(t *testing.T) {
 	ws := topoFixture(t, "feat/wrong", "    implementation_branch: feat/nine-explicit\n")
+	topoPhase(t, ws, "post_claim")
 	var out, errb bytes.Buffer
 	rc := Run([]string{"gate", "pipeline-topology", "--workspace", ws, "--mode", "agent", "--shipment", "9-S", "--phase", "post_claim", "--force", "--json"}, &out, &errb)
 	if rc != 0 {
@@ -117,6 +233,7 @@ func TestGatePipelineTopologyForceOverridesBlockOnlyWithDurableAudit(t *testing.
 	}
 	// Audit location unwritable -> the BLOCK stands.
 	ws2 := topoFixture(t, "feat/wrong", "    implementation_branch: feat/nine-explicit\n")
+	topoPhase(t, ws2, "post_claim")
 	if err := os.WriteFile(filepath.Join(ws2, ".gsd"), []byte("not a directory"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -168,8 +285,8 @@ func TestGatePipelineTopologyPreClaimBlocksOnShipmentHold(t *testing.T) {
 		t.Fatalf("dotted task-only hold must block the covering shipment: rc=%d %v", rc, p)
 	}
 	for _, phase := range []string{"post_claim", "lifecycle"} {
-		if p, rc := runTopo(t, ws, phase); rc != 0 {
-			t.Errorf("%s must not evaluate holds: rc=%d %v", phase, rc, p)
+		if p, rc := runTopo(t, ws, phase); rc != 1 || p["status"] != "block" || p["token"] != "SHIPMENT_ON_HOLD" || holdCheck(p) == nil || holdCheck(p)["token"] != "SHIPMENT_ON_HOLD" {
+			t.Errorf("%s must enforce holds: rc=%d %v", phase, rc, p)
 		}
 	}
 	clean := topoFixture(t, "feat/nine", "    items:\n        - 9.001-T\n")
@@ -334,7 +451,7 @@ func runTopoArgs(t *testing.T, ws, phase string, extra ...string) (map[string]an
 
 func TestGatePipelineTopologyPreClaimSurfacesWorktreeCleanlinessWhenAnotherCheckBlocks(t *testing.T) {
 	ws := topoFixture(t, "feat/nine", "")
-	holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nartifact_type: shipment\nid: 9-S\nstatus: active\ntitle: Nine\ndependencies:\n    - 8-S\n---\n")
+	holdWriteFile(t, ws, ".backlogit/queue/9-S.md", "---\nartifact_type: shipment\nid: 9-S\nstatus: queued\ntitle: Nine\ndependencies:\n    - 8-S\n---\n")
 	holdWriteFile(t, ws, ".backlogit/archive/8-S.md", "---\nartifact_type: shipment\nid: 8-S\nstatus: archived\narchived_status: shipped\ntitle: Eight\n---\n")
 	holdWriteFile(t, ws, ".backlogit/queue/230.001-T.md", "---\nartifact_type: task\nid: 230.001-T\nstatus: queued\ntitle: open\n---\n")
 	holdWriteFile(t, ws, "docs/closure/8-S-8-F-post-merge-closure.md", predecessorOpenClosure)
@@ -394,6 +511,7 @@ func TestGatePipelineTopologyBaselineCaptureAndForeignOverlap(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(ws, ".gsd", "worktree-baseline.json")); err != nil {
 		t.Fatalf("baseline not captured at pre_claim: %v", err)
 	}
+	topoPhase(t, ws, "lifecycle")
 	p, rc = runTopoArgs(t, ws, "lifecycle")
 	wc, _ := p["worktree_cleanliness"].(map[string]any)
 	details, _ := wc["details"].(map[string]any)
@@ -420,6 +538,7 @@ func TestGatePipelineTopologyLifecycleAllowsOwnedPendingOutput(t *testing.T) {
 		t.Fatalf("pre_claim must pass: rc=%d", rc)
 	}
 	holdWriteFile(t, ws, "docs/memory/session.md", "# session\n")
+	topoPhase(t, ws, "lifecycle")
 	p, rc := runTopoArgs(t, ws, "lifecycle")
 	if rc != 1 || p["token"] != "WORKTREE_DIRTY" {
 		t.Fatalf("unowned pending output must block: rc=%d %v", rc, p)
@@ -444,6 +563,7 @@ func TestGatePipelineTopologyDeletedForeignFileFailsClosed(t *testing.T) {
 	if err := os.Remove(filepath.Join(ws, "src", "operator.go")); err != nil {
 		t.Fatal(err)
 	}
+	topoPhase(t, ws, "lifecycle")
 	p, rc := runTopoArgs(t, ws, "lifecycle")
 	if rc != 1 || p["token"] != "FOREIGN_FILE_OVERLAP" {
 		t.Fatalf("a deleted foreign file must fail closed: rc=%d %v", rc, p)

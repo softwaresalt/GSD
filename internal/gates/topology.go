@@ -1,6 +1,7 @@
 package gates
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,9 +12,388 @@ import (
 	"strings"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"gopkg.in/yaml.v3"
 )
+
+const (
+	TokenPreclaimActiveShipmentPresent   = "PRECLAIM_ACTIVE_SHIPMENT_PRESENT"
+	TokenActiveShipmentInvariantViolated = "ACTIVE_SHIPMENT_INVARIANT_VIOLATED"
+	TokenMultipleActiveShipments         = "MULTIPLE_ACTIVE_SHIPMENTS"
+	TokenClaimNotObserved                = "CLAIM_NOT_OBSERVED"
+	TokenShipmentStateInconsistent       = "SHIPMENT_STATE_INCONSISTENT"
+	TokenShipmentNotClaimable            = "SHIPMENT_NOT_CLAIMABLE"
+	TokenShipmentReadinessUnavailable    = "SHIPMENT_READINESS_UNAVAILABLE"
+	TokenPredecessorNotShipped           = "PREDECESSOR_NOT_SHIPPED"
+	TokenUnsequencedShipment             = "UNSEQUENCED_SHIPMENT"
+	TokenWorktreeTopologyBlocked         = "WORKTREE_TOPOLOGY_BLOCKED"
+	TokenWorktreeTopologyUnavailable     = "WORKTREE_TOPOLOGY_UNAVAILABLE"
+)
+
+type topologyBacklogRecord struct {
+	id, location string
+	fm           map[string]any
+	err          error
+}
+
+func topologyBacklogRecords(workspace string) ([]topologyBacklogRecord, error) {
+	dirs := DiscoverBacklogDirs(workspace)
+	if len(dirs) == 0 {
+		return nil, errors.New("no readable backlog directories")
+	}
+	var records []topologyBacklogRecord
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, fmt.Errorf("read backlog directory: %w", err)
+		}
+		for _, entry := range entries {
+			if !strings.HasSuffix(entry.Name(), ".md") {
+				continue
+			}
+			id := strings.TrimSuffix(entry.Name(), ".md")
+			record := topologyBacklogRecord{id: id, location: filepath.Base(dir)}
+			raw, err := containedRegularFile(workspace, filepath.Join(dir, entry.Name()))
+			if err == nil {
+				m := frontmatterRegex.FindSubmatch(raw)
+				if m == nil {
+					err = errors.New("missing frontmatter")
+				} else {
+					err = yaml.Unmarshal(m[1], &record.fm)
+				}
+			}
+			if err == nil {
+				fmID, _ := record.fm["id"].(string)
+				kind, _ := record.fm["artifact_type"].(string)
+				status, _ := record.fm["status"].(string)
+				if fmID != id || kind == "" || status == "" {
+					err = errors.New("invalid backlog record identity, type or status")
+				}
+			}
+			record.err = err
+			records = append(records, record)
+		}
+	}
+	return records, nil
+}
+
+func topologyRecordsForID(records []topologyBacklogRecord, id string) []topologyBacklogRecord {
+	var matches []topologyBacklogRecord
+	for _, record := range records {
+		if record.id == id || record.fm["id"] == id {
+			matches = append(matches, record)
+		}
+	}
+	return matches
+}
+
+func EvaluateShipmentSequencingAndReadiness(workspace, shipmentID, phase string) (string, TopologyCheck) {
+	records, scanErr := topologyBacklogRecords(workspace)
+	matches := topologyRecordsForID(records, shipmentID)
+	var fm map[string]any
+	total := 0
+	for _, record := range records {
+		if shipmentIDSuffixRe.MatchString(record.id) || record.fm["artifact_type"] == "shipment" {
+			total++
+		}
+	}
+	if len(matches) == 1 && matches[0].err == nil && matches[0].fm["artifact_type"] == "shipment" {
+		fm = matches[0].fm
+	}
+	provenance := "unsequenced"
+	switch {
+	case fm != nil && len(shipmentDependencyIDs(fm)) > 0:
+		provenance = "explicit"
+	case fm != nil && containsString(normalizeStringList(fm["labels"]), "dag-root"):
+		provenance = "declared_root"
+	case fm != nil && total == 1:
+		provenance = "genesis"
+	}
+	check := TopologyCheck{Name: "shipment_readiness", Status: "pass",
+		Message: fmt.Sprintf("shipment %s readiness verified (predecessor_provenance=%s)", shipmentID, provenance),
+		Details: map[string]any{"predecessor_provenance": provenance}}
+	block := func(token, message string) (string, TopologyCheck) {
+		check.Status, check.Token, check.Message = "blocked", token, message
+		return provenance, check
+	}
+	if phase != "pre_claim" {
+		return provenance, check
+	}
+	if scanErr != nil {
+		return block(TokenShipmentReadinessUnavailable, scanErr.Error())
+	}
+	if len(matches) != 1 {
+		return block(TokenShipmentNotClaimable, "target shipment has no unique live record")
+	}
+	target := matches[0]
+	if target.err != nil {
+		return block(TokenShipmentReadinessUnavailable, "target shipment is unreadable or malformed: "+target.err.Error())
+	}
+	if !safeBacklogID(shipmentID) || target.location != "queue" || target.id != shipmentID ||
+		target.fm["artifact_type"] != "shipment" || target.fm["status"] != "queued" {
+		return block(TokenShipmentNotClaimable, "target shipment must be a queued shipment in the live queue")
+	}
+	for _, dep := range shipmentDependencyIDs(fm) {
+		deps := topologyRecordsForID(records, dep)
+		check.Details["unshipped_predecessor"] = dep
+		if !safeBacklogID(dep) || len(deps) != 1 || deps[0].err != nil {
+			return block(TokenPredecessorNotShipped, fmt.Sprintf("shipment %s blocked: predecessor %s has no unambiguous terminal record", shipmentID, dep))
+		}
+		record := deps[0]
+		st, archived := record.fm["status"], record.fm["archived_status"]
+		terminal := false
+		switch {
+		case shipmentIDSuffixRe.MatchString(dep) || record.fm["artifact_type"] == "shipment":
+			terminal = record.location == "archive" && (st == "shipped" || (st == "archived" && archived == "shipped"))
+		case strings.HasSuffix(strings.ToUpper(dep), "-T") || record.fm["artifact_type"] == "task":
+			terminal = st == "done" || (record.location == "archive" && archived == "done")
+		}
+		if !terminal {
+			return block(TokenPredecessorNotShipped, fmt.Sprintf("shipment %s blocked: predecessor %s has not shipped/completed", shipmentID, dep))
+		}
+	}
+	delete(check.Details, "unshipped_predecessor")
+	if provenance == "unsequenced" {
+		return block(TokenUnsequencedShipment, fmt.Sprintf("shipment %s has no explicit blocks predecessor and no dag-root label in a multi-shipment workspace", shipmentID))
+	}
+	return provenance, check
+}
+
+// ambientBacklogLayoutAbsent reports whether the workspace has a cleanly resolved backlog configuration that
+// provides no backlogit queue/ or archive/ directories (for example a backlog-md layout), so the ambient shipment
+// invariant has nothing to evaluate. An unresolvable or conflicting backlog root is not "absent" and still fails
+// closed in the caller.
+func ambientBacklogLayoutAbsent(workspace string) bool {
+	if _, err := backlogroot.Resolve(workspace, nil); err != nil {
+		var unavailable *backlogroot.UnavailableError
+		// Only "no backlog directory exists at all" is absence; an ambiguous, symlinked, or explicitly
+		// configured-but-missing root stays a fail-closed error.
+		return errors.As(err, &unavailable) && !unavailable.Ambiguous && unavailable.Reason == "backlog directory is unavailable"
+	}
+	return len(DiscoverBacklogDirs(workspace)) == 0
+}
+
+func EvaluateActiveShipmentInvariant(workspace, shipmentID, phase string) TopologyCheck {
+	check := TopologyCheck{Name: "active_shipment_invariant", Status: "pass", Message: "active shipment invariant verified"}
+	block := func(token, message string) TopologyCheck {
+		check.Status, check.Token, check.Message = "blocked", token, message
+		return check
+	}
+	if phase == "ambient" && ambientBacklogLayoutAbsent(workspace) {
+		check.Message = "no backlogit queue/archive layout in this workspace; ambient shipment invariant not applicable"
+		check.Details = map[string]any{"active_shipments": []string{}, "target_status": ""}
+		return check
+	}
+	records, err := topologyBacklogRecords(workspace)
+	if err != nil {
+		return block(TokenActiveShipmentInvariantViolated, err.Error())
+	}
+	var active []string
+	targetStatus := ""
+	targetCount := 0
+	for _, record := range records {
+		if record.location != "queue" {
+			continue
+		}
+		if record.fm["artifact_type"] != "shipment" && !shipmentIDSuffixRe.MatchString(record.id) {
+			continue
+		}
+		if record.err != nil || record.fm["artifact_type"] != "shipment" {
+			return block(TokenActiveShipmentInvariantViolated, "shipment state cannot be read unambiguously")
+		}
+		switch record.fm["status"] {
+		case "queued", "active", "shipped", "abandoned":
+		default:
+			return block(TokenActiveShipmentInvariantViolated, fmt.Sprintf("live shipment %s has an unsupported status; expected queued, active, shipped or abandoned", record.id))
+		}
+		if record.id == shipmentID {
+			targetCount++
+			targetStatus, _ = record.fm["status"].(string)
+		}
+		if record.fm["status"] == "active" {
+			active = append(active, record.id)
+		}
+	}
+	check.Details = map[string]any{"active_shipments": active, "target_status": targetStatus}
+	if phase == "pre_claim" {
+		if len(active) > 0 {
+			return block(TokenPreclaimActiveShipmentPresent, "active shipment present before claim")
+		}
+		return check
+	}
+	if len(active) > 1 {
+		return block(TokenMultipleActiveShipments, "multiple active shipments present in queue")
+	}
+	if phase == "ambient" && (len(active) == 0 || shipmentID == "" || active[0] == shipmentID) {
+		return check
+	}
+	if len(active) == 1 && active[0] == shipmentID && targetCount == 1 {
+		return check
+	}
+	if phase == "post_claim" && len(active) == 0 && targetCount == 1 && targetStatus == "queued" {
+		check.Status, check.Token = "retry_required", TokenClaimNotObserved
+		check.Message = fmt.Sprintf("shipment %s is still queued with zero active shipments; claim not yet observed", shipmentID)
+		return check
+	}
+	return block(TokenActiveShipmentInvariantViolated, fmt.Sprintf("target shipment %s is not the sole active shipment", shipmentID))
+}
+
+func EvaluateDetectBeforeConsistency(workspace, shipmentID, phase string) TopologyCheck {
+	check := TopologyCheck{Name: "detect_before_consistency", Status: "pass", Message: "shipment manifest task states consistent with shipment status"}
+	if phase != "pre_claim" {
+		return check
+	}
+	records, err := topologyBacklogRecords(workspace)
+	block := func(message string) TopologyCheck {
+		check.Status, check.Token, check.Message = "blocked", TokenShipmentStateInconsistent, message
+		return check
+	}
+	if err != nil {
+		return block(err.Error())
+	}
+	matches := topologyRecordsForID(records, shipmentID)
+	// Target-record validity is owned by shipment_readiness.
+	if len(matches) != 1 || matches[0].err != nil || matches[0].fm["status"] != "queued" {
+		return check
+	}
+	for _, id := range extractShipmentManifestIDs(matches[0].fm) {
+		if !strings.HasSuffix(strings.ToUpper(id), "-T") {
+			continue
+		}
+		for _, record := range topologyRecordsForID(records, id) {
+			if record.err != nil {
+				return block(fmt.Sprintf("manifest task %s is unreadable or malformed", id))
+			}
+			st := record.fm["status"]
+			if (record.location == "queue" && (st == "active" || st == "done")) ||
+				(record.location == "archive" && (st == "done" || record.fm["archived_status"] == "done")) {
+				return block(fmt.Sprintf("shipment %s is queued but manifest task %s is already %v", shipmentID, id, st))
+			}
+		}
+	}
+	return check
+}
+
+func EvaluateWorktreeTopology(workspace string) TopologyCheck {
+	git := func(dir string, args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+			Allowlist: []string{"git"}, Argv: append([]string{"git"}, args...), Dir: dir, Env: SanitizedGitEnv(),
+		})
+		if err != nil {
+			return "", err
+		}
+		if result.ExitCode != 0 {
+			return "", fmt.Errorf("git exited %d", result.ExitCode)
+		}
+		return string(result.Stdout), nil
+	}
+	return evaluateWorktreeTopologyWithReaders(workspace,
+		func(dir string) (string, error) { return git(dir, "worktree", "list", "--porcelain") },
+		func(dir string) (string, error) { return git(dir, "status", "--porcelain", "--untracked-files=all") })
+}
+
+func evaluateWorktreeTopologyWithReaders(workspace string, worktrees, status func(string) (string, error)) TopologyCheck {
+	check := TopologyCheck{Name: "worktree_topology", Status: "blocked", Token: TokenWorktreeTopologyUnavailable}
+	unavailable := func(message string) TopologyCheck {
+		check.Message = message
+		return check
+	}
+	raw, err := worktrees(workspace)
+	if err != nil {
+		return unavailable("git worktree list failed: " + err.Error())
+	}
+	primary, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return unavailable("workspace path could not be resolved")
+	}
+	primary, err = filepath.Abs(primary)
+	if err != nil {
+		return unavailable("workspace path could not be made absolute")
+	}
+	var paths []string
+	for _, block := range strings.Split(strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n")), "\n\n") {
+		lines := strings.Split(block, "\n")
+		if len(lines) < 2 || !strings.HasPrefix(lines[0], "worktree ") {
+			return unavailable("git worktree list returned unparseable output")
+		}
+		path := strings.TrimPrefix(lines[0], "worktree ")
+		head := false
+		for _, line := range lines[1:] {
+			switch {
+			case strings.HasPrefix(line, "HEAD "):
+				head = regexp.MustCompile(`^HEAD [0-9a-fA-F]{40,64}$`).MatchString(line)
+				if !head {
+					return unavailable("git worktree list returned an invalid HEAD")
+				}
+			case strings.HasPrefix(line, "branch "), line == "detached", line == "bare",
+				strings.HasPrefix(line, "locked"), strings.HasPrefix(line, "prunable"):
+			default:
+				return unavailable("git worktree list returned unparseable output")
+			}
+		}
+		if path == "" || !head {
+			return unavailable("git worktree list returned incomplete output")
+		}
+		paths = append(paths, path)
+	}
+	found := false
+	seen := map[string]bool{}
+	for _, path := range paths {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			resolved, err = filepath.Abs(resolved)
+		}
+		if err != nil || seen[resolved] {
+			return unavailable("worktree paths could not be resolved uniquely")
+		}
+		seen[resolved] = true
+		if resolved == primary {
+			found = true
+			continue
+		}
+		check.Token = TokenWorktreeTopologyBlocked
+		check.Message = "prohibited or ambiguous parallel worktree detected"
+		// Read-only Stage worktrees may be inspected, never mutated or admitted by naming alone.
+		marker, err := containedRegularFile(resolved, filepath.Join(resolved, ".gsd", "stage-worktree-marker.yaml"))
+		if err != nil {
+			return check
+		}
+		var fm map[string]any
+		if err := yaml.Unmarshal(marker, &fm); err != nil || fm["owner"] != "stage" ||
+			(fm["purpose"] != "spike" && fm["purpose"] != "research") {
+			return check
+		}
+		var expires string
+		switch value := fm["expires_at"].(type) {
+		case string:
+			expires = value
+		case time.Time:
+			expires = value.Format(time.RFC3339)
+		}
+		deadline, err := time.Parse(time.RFC3339, expires)
+		if err != nil || !strings.HasSuffix(expires, "Z") || !deadline.After(time.Now().UTC()) {
+			return check
+		}
+		dirty, err := status(resolved)
+		if err != nil {
+			return check
+		}
+		for _, line := range strings.Split(strings.TrimSuffix(strings.ReplaceAll(dirty, "\r\n", "\n"), "\n"), "\n") {
+			if line != "" && line != "?? .gsd/stage-worktree-marker.yaml" {
+				return check
+			}
+		}
+		check.Token = TokenWorktreeTopologyUnavailable
+	}
+	if !found {
+		return unavailable("primary workspace worktree is missing from git worktree list")
+	}
+	check.Status, check.Token, check.Message = "pass", "", "worktree topology verified"
+	return check
+}
 
 // Pipeline stages and transitions.
 var (
