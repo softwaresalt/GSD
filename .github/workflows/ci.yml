@@ -1,7 +1,7 @@
 name: CI
 
 # gsd dogfood instance of the unified CI + local-gating primitive
-# (templates/ci/ci.yml.tmpl). Four jobs:
+# (templates/ci/ci.yml.tmpl). Jobs:
 #   1. changes         — always-runs, fail-closed detection of code vs docs/backlog.
 #   2. test            — the expensive gate: runs the unittest suite. Runs
 #                         whenever `changes` reports code == 'true'; skipped only
@@ -12,7 +12,10 @@ name: CI
 #                         `PIPELINE_TOPOLOGY_GATE_REQUIRED` repository variable.
 #                         See docs/pipeline-topology-gate.md and
 #                         docs/pipeline-topology-gate-ci-rollout.md.
-#   4. ci-gate         — always-runs aggregation gate (check name `ci gate`). It
+#   4. markdownlint    — always-running Markdown and frontmatter checks.
+#   5. copilot-review  — PR and manual re-evaluation of P-018, advisory unless
+#                         `COPILOT_REVIEW_GATE_REQUIRED` is true.
+#   6. ci-gate         — always-runs aggregation gate (check name `ci gate`). It
 #                         runs no build; it simply summarizes the needed jobs,
 #                         failing only when a needed job failed or was cancelled
 #                         and treating a skipped test job as OK.
@@ -29,6 +32,12 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: PR number to re-evaluate
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -175,18 +184,62 @@ jobs:
       - name: Run CI topology-check entrypoint
         run: bash scripts/ci-topology-check.sh
 
+  copilot-review:
+    name: copilot-review (P-018)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr_number != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    continue-on-error: ${{ vars.COPILOT_REVIEW_GATE_REQUIRED != 'true' && vars.COPILOT_REVIEW_GATE_ENFORCEMENT != 'disabled' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version-file: 'go.mod'
+      - name: Build gsd
+        run: go build -o "$RUNNER_TEMP/gsd" ./cmd/gsd
+      - name: Evaluate Copilot review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          REPOSITORY: ${{ github.repository }}
+          ENFORCEMENT: ${{ vars.COPILOT_REVIEW_GATE_ENFORCEMENT || 'auto' }}
+          MAX_WAIT: ${{ vars.COPILOT_REVIEW_GATE_MAX_WAIT_SECONDS || '0' }}
+          OPERATOR_REASON: ${{ vars.COPILOT_REVIEW_GATE_OPERATOR_REASON }}
+        shell: bash
+        run: |
+          args=(gate copilot-review "$PR_NUMBER" --repo "$REPOSITORY" --enforcement "$ENFORCEMENT" --max-wait "$MAX_WAIT")
+          if [ -n "$OPERATOR_REASON" ]; then
+            args+=(--operator-reason "$OPERATOR_REASON")
+          fi
+          "$RUNNER_TEMP/gsd" "${args[@]}"
+      - name: Retain disabled-enforcement audit
+        if: always() && vars.COPILOT_REVIEW_GATE_ENFORCEMENT == 'disabled'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: copilot-review-disabled-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .gsd/gates/copilot-review-force.jsonl
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+
   # Always-reporting aggregation gate. Runs no build — it only summarizes the
   # needed jobs. Passes unless a needed job failed or was cancelled (a skipped
   # test job is OK).
   ci-gate:
     name: ci gate
     if: always()
-    needs: [changes, test, markdownlint, topology-check]
+    needs: [changes, test, markdownlint, topology-check, copilot-review]
     runs-on: ubuntu-latest
     steps:
       - name: Verify no required job failed
         run: |
-          results="${{ needs.changes.result }} ${{ needs.test.result }} ${{ needs.markdownlint.result }} ${{ needs['topology-check'].result }}"
+          results="${{ needs.changes.result }} ${{ needs.test.result }} ${{ needs.markdownlint.result }} ${{ needs['topology-check'].result }} ${{ needs['copilot-review'].result }}"
           echo "job results: $results"
           for r in $results; do
             if [ "$r" = "failure" ] || [ "$r" = "cancelled" ]; then

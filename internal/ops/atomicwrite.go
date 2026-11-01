@@ -49,6 +49,13 @@ func syncDirDurable(dir string) error {
 	return fmt.Errorf("sync dir %s: %w: %w", dir, ErrAtomicWriteParentSync, err)
 }
 
+// SyncDirectoryDurable fsyncs dir so a directory entry created or appended to
+// inside it survives a crash. Failures are typed ErrAtomicWriteParentSync. It is
+// the exported form of the package's directory-durability primitive.
+func SyncDirectoryDurable(dir string) error {
+	return syncDirDurable(dir)
+}
+
 // AtomicWriteFile atomically replaces path with data. A reader of path observes
 // either the complete previous content or the complete new content, never a
 // prefix. See AtomicWriteFunc for the mechanism.

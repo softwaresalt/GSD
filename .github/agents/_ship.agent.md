@@ -620,6 +620,8 @@ agent text only) carries no route label, and the Route acceptance check below do
    review skill Step 2; it includes pending changes without touching the real index) for the docs
    route's pre-commit review, so it validates the new evidence rather than the baseline.
 
+**Out-of-scope findings do not by themselves block readiness**: a finding that fails the P-021 C1 same-contract-surface test (an out-of-scope finding) is captured via P-021 C2 and recorded in `Follow-ups`; the capture does not resolve it, so the `Blocking findings` line keeps reporting the actual unresolved counts for in-scope work, and any independent blocking condition (an unresolved in-scope P0/P1 finding, or the machine-readable gate contradiction in the Stage-Handback Rule below) still yields `Outcome: BLOCKED`. When no independent blocking condition remains, the out-of-scope observation, regardless of whether it was tagged P0, P1, P2, or P3, yields `Outcome: READY_WITH_FOLLOWUPS` rather than `BLOCKED`, so P-021 C1 out-of-scope deferral alone never creates a P-001/P-014 deadlock.
+
 #### Stage-Handback Rule (Stage-owned data-currency gaps)
 
 Some data-currency gaps are Stage-owned: a stale stash entry, an unpublished or out-of-date backlog

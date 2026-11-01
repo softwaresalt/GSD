@@ -713,26 +713,44 @@ type reviewSurfaceConfig struct {
 	} `yaml:"docs"`
 }
 
+const docsRootREDMarker = "224.004-T:TestRecordReviewResult_AllowedDocsRoot"
+
+func resolveAllowedDocsRoot(realRoot string) (string, error) {
+	docsRoot, _, _, err := resolveReviewDocLayout(realRoot)
+	if err != nil {
+		return "", err
+	}
+	return docsRoot + "/", nil
+}
+
 // resolveAllowedReviewDocRoots derives the workspace-relative prefixes under
 // which plans and review artifacts may be read or written from the trusted
 // .gsd/config.yaml (docs.root, docs.subdirectories.plans and .reviews), falling
 // back to docs/plans/ and docs/reviews/ when the file is absent. Any other
 // failure to read or validate the configuration fails closed.
 func resolveAllowedReviewDocRoots(realRoot string) (plansPrefix, reviewsPrefix string, err error) {
-	docsRoot, plans, reviews := "docs", "plans", "reviews"
+	docsRoot, plans, reviews, err := resolveReviewDocLayout(realRoot)
+	if err != nil {
+		return "", "", err
+	}
+	return docsRoot + "/" + plans + "/", docsRoot + "/" + reviews + "/", nil
+}
+
+func resolveReviewDocLayout(realRoot string) (docsRoot, plans, reviews string, err error) {
+	docsRoot, plans, reviews = "docs", "plans", "reviews"
 	cfgAbs, err := ResolveContainedPath(realRoot, ".gsd/config.yaml")
 	if err != nil {
-		return "", "", fmt.Errorf("%w: resolve .gsd/config.yaml: %v", ErrPathEscape, err)
+		return "", "", "", fmt.Errorf("%w: resolve .gsd/config.yaml: %v", ErrPathEscape, err)
 	}
 	raw, err := readBounded(cfgAbs)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		return "", "", fmt.Errorf("%w: read .gsd/config.yaml: %v", ErrPathEscape, err)
+		return "", "", "", fmt.Errorf("%w: read .gsd/config.yaml: %v", ErrPathEscape, err)
 	default:
 		var cfg reviewSurfaceConfig
 		if err := yaml.Unmarshal(raw, &cfg); err != nil {
-			return "", "", fmt.Errorf("%w: parse .gsd/config.yaml: %v", ErrPathEscape, err)
+			return "", "", "", fmt.Errorf("%w: parse .gsd/config.yaml: %v", ErrPathEscape, err)
 		}
 		for _, f := range []struct {
 			name string
@@ -748,15 +766,15 @@ func resolveAllowedReviewDocRoots(realRoot string) (plansPrefix, reviewsPrefix s
 			}
 			s, ok := f.val.(string)
 			if !ok || s == "" || strings.ContainsAny(s, "\\\x00") || path.Clean(s) != s {
-				return "", "", fmt.Errorf("%w: .gsd/config.yaml %s must be a clean relative slash path", ErrPathEscape, f.name)
+				return "", "", "", fmt.Errorf("%w: .gsd/config.yaml %s must be a clean relative slash path", ErrPathEscape, f.name)
 			}
 			if err := rejectDotComponents(s); err != nil {
-				return "", "", fmt.Errorf("%w: .gsd/config.yaml %s is unsafe", ErrPathEscape, f.name)
+				return "", "", "", fmt.Errorf("%w: .gsd/config.yaml %s is unsafe", ErrPathEscape, f.name)
 			}
 			*f.dst = s
 		}
 	}
-	return docsRoot + "/" + plans + "/", docsRoot + "/" + reviews + "/", nil
+	return docsRoot, plans, reviews, nil
 }
 
 // rejectDotComponents refuses an empty or dot-prefixed path component, which

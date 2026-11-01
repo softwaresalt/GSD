@@ -1919,6 +1919,40 @@ func TestRecordReviewResult_ConfiguredDocsLayout(t *testing.T) {
 	})
 }
 
+func TestRecordReviewResult_AllowedDocsRoot(t *testing.T) {
+	tests := []struct {
+		name, config, want string
+		reject             bool
+	}{
+		{name: "default", want: "docs/"},
+		{name: "configured", config: customLayoutConfig, want: "knowledge/"},
+		{name: "nested", config: "docs:\n  root: knowledge/guides\n", want: "knowledge/guides/"},
+		{name: "dot root", config: "docs:\n  root: .hidden\n", reject: true},
+		{name: "traversal", config: "docs:\n  root: ../outside\n", reject: true},
+		{name: "absolute", config: "docs:\n  root: /outside\n", reject: true},
+		{name: "wrong type", config: "docs:\n  root: 42\n", reject: true},
+		{name: "malformed", config: "docs: [unterminated\n", reject: true},
+	}
+	for _, tc := range tests {
+		root := newRecorderWorkspace(t, "")
+		if tc.config != "" {
+			writeConfig(t, root, tc.config)
+		}
+		realRoot, err := resolveRoot(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := resolveAllowedDocsRoot(realRoot)
+		if tc.reject {
+			if !errors.Is(err, ErrPathEscape) {
+				t.Fatalf("%s: got %q, %v; want ErrPathEscape", tc.name, got, err)
+			}
+		} else if err != nil || got != tc.want {
+			t.Fatalf("%s: got %q, %v; want %q", tc.name, got, err, tc.want)
+		}
+	}
+}
+
 func TestMkdirAllDurable(t *testing.T) {
 	t.Run("syncs the parent of every newly created component only", func(t *testing.T) {
 		root := realTempDir(t)

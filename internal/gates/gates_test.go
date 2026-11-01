@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,225 @@ import (
 	"time"
 	"unicode/utf8"
 )
+
+func recover224Stub(t *testing.T) {
+	t.Helper()
+	if value := recover(); value != nil {
+		want := "not implemented:224.002-T:" + t.Name()
+		if value != want {
+			t.Fatalf("unexpected production panic: %v; want %s", value, want)
+		}
+		t.Fatalf("production RED stub panic: %s", value)
+	}
+}
+
+func TestResolveSafeGhBinaryRejectsCwdAndWorkspacePlant224(t *testing.T) {
+	defer recover224Stub(t)
+	ws, external := t.TempDir(), t.TempDir()
+	name := "gh"
+	if runtime.GOOS == "windows" {
+		name = "gh.exe"
+	}
+	planted := filepath.Join(ws, name)
+	safe := filepath.Join(external, name)
+	for _, path := range []string{planted, safe} {
+		if err := os.WriteFile(path, []byte("fixture"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", strings.Join([]string{".", ws, external}, string(os.PathListSeparator)))
+	for _, path := range []string{"./gh", `.\gh.exe`, planted, "gh\n"} {
+		if _, err := ResolveSafeGhBinary(path, ws); err == nil {
+			t.Errorf("unsafe custom path %q accepted", path)
+		}
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveSafeGhBinary(filepath.Join(cwd, "copilot_review.go"), ws); err == nil {
+		t.Error("binary in cwd accepted")
+	}
+	alias := filepath.Join(external, "alias")
+	if err := os.Symlink(planted, alias); err == nil {
+		if _, err := ResolveSafeGhBinary(alias, ws); err == nil {
+			t.Error("symlink to workspace binary accepted")
+		}
+	}
+	realSafe, err := filepath.EvalSymlinks(safe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"", safe} {
+		got, err := ResolveSafeGhBinary(path, ws)
+		if err != nil || got != realSafe {
+			t.Errorf("ResolveSafeGhBinary(%q) = %q, %v; want %q", path, got, err, realSafe)
+		}
+	}
+	t.Setenv("PATH", strings.Join([]string{".", ws}, string(os.PathListSeparator)))
+	if _, err := ResolveSafeGhBinary("", ws); err == nil {
+		t.Error("unsafe PATH accepted")
+	}
+}
+
+func TestCustomGhBinaryContext224(t *testing.T) {
+	defer recover224Stub(t)
+	ctx := WithCustomGhBinary(context.Background(), "custom-gh")
+	if got := CustomGhBinaryFromContext(ctx); got != "custom-gh" {
+		t.Fatalf("custom gh = %q", got)
+	}
+	if got := CustomGhBinaryFromContext(context.Background()); got != "" {
+		t.Fatalf("default custom gh = %q", got)
+	}
+}
+
+func TestValidateRepoSlug224(t *testing.T) {
+	defer recover224Stub(t)
+	for _, value := range []string{"o/r", "owner-1/repo._"} {
+		if err := ValidateRepoSlug(value); err != nil {
+			t.Errorf("valid repo %q: %v", value, err)
+		}
+	}
+	for _, value := range []string{"", "o/r\n", "o/r\r", "o/\x00r", "o/r ", "./r", "o/..", "o/r/extra"} {
+		if err := ValidateRepoSlug(value); err == nil {
+			t.Errorf("invalid repo %q accepted", value)
+		}
+	}
+}
+
+func TestValidatePRNumberArg224(t *testing.T) {
+	defer recover224Stub(t)
+	if got, err := ValidatePRNumberArg("42"); err != nil || got != 42 {
+		t.Errorf("valid PR = %d, %v", got, err)
+	}
+	for _, value := range []string{"", "0", "7\n", "7\r", "7\x00", " 7", "+7", "-7", "７", "999999999999999999999999999"} {
+		if _, err := ValidatePRNumberArg(value); err == nil {
+			t.Errorf("invalid PR %q accepted", value)
+		}
+	}
+}
+
+func TestValidateOperatorReason224(t *testing.T) {
+	defer recover224Stub(t)
+	if err := ValidateOperatorReason("valid reason"); err != nil {
+		t.Errorf("valid reason: %v", err)
+	}
+	for _, value := range []string{"", "    ", "abcd", "reason\ninjected", "reason\r", "reason\x00", "reason\x7f"} {
+		if err := ValidateOperatorReason(value); err == nil {
+			t.Errorf("invalid reason %q accepted", value)
+		}
+	}
+}
+
+func TestAppendCopilotReviewForceAuditRefusesUnterminatedTail(t *testing.T) {
+	ws := t.TempDir()
+	path := filepath.Join(ws, filepath.FromSlash(CopilotReviewForceAuditRelPath))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fragment := []byte(`{"reason":"interrupted wri`)
+	if err := os.WriteFile(path, fragment, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AppendCopilotReviewForceAudit(ws, map[string]any{"reason": "valid reason"}); err == nil {
+		t.Fatal("append onto an unterminated tail must fail closed")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(fragment) {
+		t.Fatalf("existing audit bytes must be preserved: %q, %v", after, err)
+	}
+	if err := os.WriteFile(path, append(fragment, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AppendCopilotReviewForceAudit(ws, map[string]any{"reason": "valid reason"}); err != nil {
+		t.Fatalf("a newline-terminated log must accept appends: %v", err)
+	}
+}
+
+func TestAppendCopilotReviewForceAudit224(t *testing.T) {
+	defer recover224Stub(t)
+	ws := t.TempDir()
+	path, err := AppendCopilotReviewForceAudit(ws, map[string]any{"reason": "operator approval"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != filepath.Join(ws, filepath.FromSlash(CopilotReviewForceAuditRelPath)) {
+		t.Fatalf("unexpected audit path %q", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(data), "\n") != 1 || !strings.HasSuffix(string(data), "\n") {
+		t.Fatalf("audit is not a single JSONL line: %q", data)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(data, &record); err != nil || record["reason"] != "operator approval" {
+		t.Fatalf("invalid record %v: %v", record, err)
+	}
+	if _, err := AppendCopilotReviewForceAudit(ws, map[string]any{"reason": "bad\nrecord"}); err == nil {
+		t.Error("multiline reason accepted")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(data) {
+		t.Fatalf("invalid record changed audit: %q, %v", after, err)
+	}
+	linkWS, outside := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(linkWS, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(linkWS, ".gsd", "gates")); err == nil {
+		if _, err := AppendCopilotReviewForceAudit(linkWS, map[string]any{"reason": "valid reason"}); err == nil {
+			t.Error("symlinked audit directory accepted")
+		}
+	}
+	leafWS := t.TempDir()
+	leaf := filepath.Join(leafWS, filepath.FromSlash(CopilotReviewForceAuditRelPath))
+	if err := os.MkdirAll(filepath.Dir(leaf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "audit.jsonl"), leaf); err == nil {
+		if _, err := AppendCopilotReviewForceAudit(leafWS, map[string]any{"reason": "valid reason"}); err == nil {
+			t.Error("symlinked audit file accepted")
+		}
+	}
+}
+
+func TestGraphQLCauseRESTFailure224(t *testing.T) {
+	f := restFake(testHead, nil, nil, nil)
+	f.restPR = ""
+	install(t, f)
+	res := RunGhReviewCheck(7, "o/r", ".", false)
+	if res.ReviewState != "VERIFY_FAILED" || !strings.Contains(res.Summary, "primary GraphQL error: gh api graphql failed: graphql down") {
+		t.Fatalf("REST failure must retain primary cause: %s", res.Summary)
+	}
+}
+
+func TestGraphQLCauseRESTInline224(t *testing.T) {
+	inline := map[string]any{"id": 77, "user": map[string]any{"login": copilotBot}}
+	f := restFake(testHead, nil, [][]any{{inline}}, nil)
+	install(t, f)
+	res := RunGhReviewCheck(7, "o/r", ".", false)
+	if res.ReviewState != "VERIFY_FAILED" || !strings.Contains(res.Summary, "primary GraphQL error: gh api graphql failed: graphql down") {
+		t.Fatalf("inline refusal must retain primary cause: %s", res.Summary)
+	}
+}
+
+func Test224RosterMarkersDistinct(t *testing.T) {
+	names := []string{
+		"TestResolveSafeGhBinaryRejectsCwdAndWorkspacePlant224", "TestCustomGhBinaryContext224",
+		"TestValidateRepoSlug224", "TestValidatePRNumberArg224", "TestValidateOperatorReason224",
+		"TestAppendCopilotReviewForceAudit224", "TestGraphQLCauseRESTFailure224", "TestGraphQLCauseRESTInline224",
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		marker := "not implemented:224.002-T:" + name
+		if seen[marker] {
+			t.Fatalf("duplicate marker %q", marker)
+		}
+		seen[marker] = true
+	}
+}
 
 func topology225Workspace(t *testing.T) string {
 	t.Helper()
@@ -447,10 +667,31 @@ func TestParseStructuredBodyFindingsDetailsAndSuppressed(t *testing.T) {
 	}
 }
 
+func TestOpenFindingsDetailsFollowedByPreviouslyMissedDetails(t *testing.T) {
+	body := `<details>
+<summary>1 open finding</summary>
+<details><summary>a.go:10 open issue</summary>Fix the open issue.</details>
+</details>
+<details>
+<summary>1 previously missed issue</summary>
+<details><summary>b.go:20 missed issue</summary>Fix the missed issue.</details>
+</details>`
+	got := ParseStructuredBodyFindingsWithAnchors("R1", copilotBot, body, nil)
+	if len(got) != 2 || !strings.Contains(got[0].Body, "a.go:10") || !strings.Contains(got[1].Body, "b.go:20") {
+		t.Fatalf("expected one open and one previously missed finding, got %+v", got)
+	}
+}
+
 func TestEvaluateBodyFindingDisposition(t *testing.T) {
 	rv := []map[string]any{cpReview("PRR_node1", 4123456789, "COMMENTED", testHead, detailsBody)}
 	eval := func(ics ...map[string]any) ReviewCheckResult {
 		return EvaluateReviewPayload(1, rv, nil, false, ReviewMeta{HeadRefOID: testHead, IssueComments: ics})
+	}
+	trustedComment := func(assoc, body string) map[string]any {
+		comment := issueComment(1, assoc, body)
+		comment["author_type"] = "User"
+		comment["author_permission"] = "admin"
+		return comment
 	}
 	if r := eval(); r.Passed || r.ReviewState != "UNDISPOSITIONED_BODY_FINDINGS" || r.UnresolvedBlocking != 2 {
 		t.Fatalf("undispositioned body findings must block, got %+v", r)
@@ -464,13 +705,273 @@ func TestEvaluateBodyFindingDisposition(t *testing.T) {
 		t.Fatal("marker for another review id must not disposition")
 	}
 	for _, assoc := range []string{"OWNER", "MEMBER", "COLLABORATOR"} {
-		r := eval(issueComment(1, assoc, "notes\ncopilot-review-body-disposition: 7, 4123456789\n"))
+		r := eval(trustedComment(assoc, "notes\ncopilot-review-body-disposition: 7, 4123456789\n"))
 		if !r.Passed || r.UnresolvedBlocking != 0 || r.ResolvedCount != 2 {
 			t.Fatalf("trusted %s marker must disposition, got %+v", assoc, r)
 		}
 	}
-	if r := eval(issueComment(1, "MEMBER", "Copilot-Review-Body-Disposition: PRR_node1")); !r.Passed {
+	if r := eval(trustedComment("MEMBER", "Copilot-Review-Body-Disposition: PRR_node1")); !r.Passed {
 		t.Fatalf("node id marker must disposition, got %+v", r)
+	}
+}
+
+func TestEffectivePermissionDispositionMarkerVerification(t *testing.T) {
+	const marker = "224.001-T:TestEffectivePermissionDispositionMarkerVerification"
+	defer recoverHarnessStub(t, marker)
+
+	reviews := []map[string]any{cpReview("R1", 22, "COMMENTED", testHead, detailsBody)}
+	cases := []struct {
+		assoc, authorType, login, permission, want string
+	}{
+		{"MEMBER", "User", "alice", "read", "UNDISPOSITIONED_BODY_FINDINGS"},
+		{"COLLABORATOR", "User", "alice", "triage", "UNDISPOSITIONED_BODY_FINDINGS"},
+		{"MEMBER", "User", "alice", "write", "COMMENTED"},
+		{"COLLABORATOR", "User", "alice", "maintain", "COMMENTED"},
+		{"OWNER", "User", "alice", "admin", "COMMENTED"},
+		{"MEMBER", "User", "alice", "", "VERIFY_FAILED"},
+		{"MEMBER", "", "alice", "write", "UNDISPOSITIONED_BODY_FINDINGS"},
+		{"MEMBER", "Bot", "alice", "write", "UNDISPOSITIONED_BODY_FINDINGS"},
+		{"MEMBER", "Mannequin", "alice", "write", "UNDISPOSITIONED_BODY_FINDINGS"},
+		{"MEMBER", "Organization", "alice", "write", "UNDISPOSITIONED_BODY_FINDINGS"},
+		{"MEMBER", "User", copilotBot, "write", "UNDISPOSITIONED_BODY_FINDINGS"},
+	}
+	for _, tc := range cases {
+		comment := issueComment(1, tc.assoc, "Copilot-Review-Body-Disposition: 22")
+		comment["author_type"] = tc.authorType
+		comment["author"] = map[string]any{"login": tc.login}
+		if tc.permission != "" {
+			comment["author_permission"] = tc.permission
+		}
+		meta := ReviewMeta{HeadRefOID: testHead, IssueComments: []map[string]any{comment}}
+		trustedDispositionsWithMeta(meta)
+		got := EvaluateReviewPayload(1, reviews, nil, false, meta)
+		if got.ReviewState != tc.want || got.Passed != (tc.want == "COMMENTED") {
+			t.Errorf("%+v: got %+v", tc, got)
+		}
+	}
+	comment := issueComment(1, "MEMBER", "Copilot-Review-Body-Disposition: 22")
+	comment["author_type"] = "User"
+	meta := ReviewMeta{HeadRefOID: testHead, IssueComments: []map[string]any{comment}, PermissionVerificationFailed: true, PermissionVerificationError: "lookup failed"}
+	if got := EvaluateReviewPayload(1, reviews, nil, false, meta); got.ReviewState != "VERIFY_FAILED" {
+		t.Errorf("failed lookup must fail closed: %+v", got)
+	}
+	meta.PermissionVerificationFailed = false
+	meta.AuthorPermissions = map[string]string{"someone": "write"}
+	if got := EvaluateReviewPayload(1, reviews, nil, false, meta); !got.Passed {
+		t.Errorf("verified mapped write permission should pass: %+v", got)
+	}
+}
+
+func TestOpenFindingsSpanAnchoredItemsAndThreadIDBinding(t *testing.T) {
+	const marker = "224.001-T:TestOpenFindingsSpanAnchoredItemsAndThreadIDBinding"
+	defer recoverHarnessStub(t, marker)
+	cases := []struct {
+		body string
+		want int
+	}{
+		{"2 open findings\n- first #discussion_r101 #discussion_r101\n- second without a link", 1},
+		{"1 open finding\n- forged #discussion_r999999", 1},
+		{"1 open finding\n- valid #discussion_r101", 0},
+	}
+	for _, tc := range cases {
+		findings := ParseStructuredBodyFindingsWithAnchors("R1", copilotBot, tc.body, map[string]bool{"101": true})
+		if len(findings) != tc.want {
+			t.Errorf("%q: got %d body findings, want %d", tc.body, len(findings), tc.want)
+		}
+		for _, finding := range findings {
+			if finding.Source != "review_body" || !finding.IsBlocking {
+				t.Errorf("unanchored body finding must block: %+v", finding)
+			}
+		}
+		inline := cpInline("node", "already resolved", true)
+		inline["database_id"] = "101"
+		got := EvaluateReviewPayload(1, []map[string]any{cpReview("R1", 22, "COMMENTED", testHead, tc.body)}, []map[string]any{inline}, false, ReviewMeta{HeadRefOID: testHead})
+		if (tc.want == 0 && !got.Passed) || (tc.want != 0 && got.ReviewState != "UNDISPOSITIONED_BODY_FINDINGS") {
+			t.Errorf("%q: got %+v", tc.body, got)
+		}
+	}
+	forged := cpInline("node", "human comment", true)
+	forged["database_id"] = "101"
+	forged["user"] = map[string]any{"login": "human"}
+	got := EvaluateReviewPayload(1, []map[string]any{cpReview("R1", 22, "COMMENTED", testHead, cases[2].body)}, []map[string]any{forged}, false, ReviewMeta{HeadRefOID: testHead})
+	if got.ReviewState != "UNDISPOSITIONED_BODY_FINDINGS" {
+		t.Errorf("human comment ID must not validate an anchor: %+v", got)
+	}
+	mainQuery := BuildGraphQLReviewThreadsQuery()
+	threadQuery := strings.SplitN(strings.SplitN(mainQuery, "reviewThreads(", 2)[1], "comments(first: 100, after: $commentsCursor)", 2)[0]
+	for _, query := range []string{threadQuery, BuildGraphQLThreadCommentsQuery()} {
+		if !strings.Contains(query, "databaseId") {
+			t.Errorf("thread comments query must request databaseId: %s", query)
+		}
+	}
+	if !strings.Contains(mainQuery, "author { __typename login }") {
+		t.Error("issue comment author type must be requested")
+	}
+	payload := map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
+		"reviewThreads": map[string]any{"nodes": []any{gqlThread("T1", true, []any{map[string]any{
+			"id": "node", "databaseId": 101, "body": "resolved", "author": map[string]any{"login": copilotBot},
+		}}, false)}},
+	}}}}
+	_, comments := ParseGraphQLReviewThreadsResponse(payload)
+	if len(comments) != 1 || comments[0]["database_id"] != "101" {
+		t.Errorf("thread databaseId was not retained: %+v", comments)
+	}
+}
+
+func TestReviewGateIssueCommentQueryRequestsAuthorType(t *testing.T) {
+	query := BuildGraphQLReviewThreadsQuery()
+	parts := strings.SplitN(query, "comments(first: 100, after: $commentsCursor)", 2)
+	if len(parts) != 2 || !strings.Contains(parts[1], "author { __typename login }") {
+		t.Fatal("PR issue comment selection must request author __typename and login")
+	}
+}
+
+func TestReviewGateAnchorCannotCoverDistinctFindings(t *testing.T) {
+	cases := []struct {
+		name, body string
+		valid      map[string]bool
+		want       int
+	}{
+		{"same anchor", "2 open findings\n- first #discussion_r101\n- second #discussion_r101", map[string]bool{"101": true}, 1},
+		{"same text", "2 open findings\n- same #discussion_r101\n- same #discussion_r101", map[string]bool{"101": true}, 1},
+		{"separate sections", "1 open finding\n- first #discussion_r101\n### Other\n1 open finding\n- second #discussion_r101", map[string]bool{"101": true}, 1},
+		{"distinct anchors", "2 open findings\n- first #discussion_r101\n- second #discussion_r101 #discussion_r102", map[string]bool{"101": true, "102": true}, 0},
+		{"unknown second anchor", "2 open findings\n- first #discussion_r101\n- second #discussion_r101 #discussion_r102", map[string]bool{"101": true}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			findings := ParseStructuredBodyFindingsWithAnchors("R1", copilotBot, tc.body, tc.valid)
+			if len(findings) != tc.want {
+				t.Fatalf("got %d findings, want %d: %+v", len(findings), tc.want, findings)
+			}
+		})
+	}
+	inline := cpInline("node", "resolved", true)
+	inline["database_id"] = "101"
+	reviews := []map[string]any{
+		cpReview("R1", 21, "COMMENTED", testHead, "1 open finding\n- first #discussion_r101"),
+		cpReview("R2", 22, "COMMENTED", testHead, "1 open finding\n- second #discussion_r101"),
+	}
+	got := EvaluateReviewPayload(1, reviews, []map[string]any{inline}, false, ReviewMeta{HeadRefOID: testHead})
+	if got.Passed || got.ReviewState != "UNDISPOSITIONED_BODY_FINDINGS" || got.UnresolvedBlocking != 1 {
+		t.Fatalf("the same anchor must not cover distinct findings across reviews: %+v", got)
+	}
+}
+
+func TestReviewGateMatchingInlineTextDoesNotDispositionBody(t *testing.T) {
+	for _, body := range []string{
+		"1 open finding\n- duplicate text",
+		"### Suppressed comments (1)\n- duplicate text",
+		"- [high] duplicate text",
+	} {
+		t.Run(body, func(t *testing.T) {
+			inline := cpInline("node", "duplicate text", true)
+			inline["database_id"] = "101"
+			got := EvaluateReviewPayload(1, []map[string]any{cpReview("R1", 22, "COMMENTED", testHead, body)}, []map[string]any{inline}, false, ReviewMeta{HeadRefOID: testHead})
+			if got.Passed || got.ReviewState != "UNDISPOSITIONED_BODY_FINDINGS" || got.UnresolvedBlocking != 1 {
+				t.Fatalf("unanchored body finding must block despite matching resolved thread: %+v", got)
+			}
+		})
+	}
+}
+
+func TestReviewGateNonCompletedBodyPermissionLookup(t *testing.T) {
+	for _, state := range []string{"PENDING", "DISMISSED"} {
+		t.Run(state, func(t *testing.T) {
+			f := &ghFake{
+				head: testHead, permission: "write",
+				reviews: [][]any{{
+					gqlReview(21, "R-current", "COMMENTED", testHead, "", copilotBot),
+					gqlReview(22, "R-other", state, testHead, detailsBody, copilotBot),
+				}},
+				comments: [][]any{{map[string]any{
+					"databaseId": 1, "body": "Copilot-Review-Body-Disposition: 22", "authorAssociation": "MEMBER",
+					"author": map[string]any{"login": "op", "__typename": "User"},
+				}}},
+			}
+			install(t, f)
+			got, err := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+			if err != nil || !got.Passed || !strings.Contains(strings.Join(f.calls, "\n"), "repos/o/r/collaborators/op/permission") {
+				t.Fatalf("permission for a marker on an evaluated review must be checked: %+v, %v", got, err)
+			}
+			f.permission = "read"
+			got, err = RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+			if err != nil || got.Passed || got.ReviewState != "UNDISPOSITIONED_BODY_FINDINGS" {
+				t.Fatalf("insufficient permission must not disposition a non-completed review: %+v, %v", got, err)
+			}
+			f.permission = "unexpected"
+			got, err = RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+			if err != nil || got.Passed || got.ReviewState != "VERIFY_FAILED" {
+				t.Fatalf("unverifiable permission must fail closed: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestCollaboratorPermissionLookup(t *testing.T) {
+	const marker = "224.001-T:TestCollaboratorPermissionLookup"
+	defer recoverHarnessStub(t, marker)
+	comment := issueComment(1, "MEMBER", "Copilot-Review-Body-Disposition: 22")
+	comment["author_type"] = "User"
+	reviews := []map[string]any{cpReview("R1", 22, "COMMENTED", testHead, detailsBody)}
+	orig := RunGhSubprocessFunc
+	t.Cleanup(func() { RunGhSubprocessFunc = orig })
+	calls := 0
+	RunGhSubprocessFunc = func(_ context.Context, args []string, _ string, _ time.Duration) (int, string, string, error) {
+		calls++
+		if len(args) != 3 || args[2] != "repos/o/r/collaborators/someone/permission" {
+			t.Errorf("unexpected lookup: %v", args)
+		}
+		return 0, `{"permission":"write"}`, "", nil
+	}
+	perms, err := queryCollaboratorPermissions(context.Background(), "o", "r", ".", []map[string]any{comment, comment}, reviews)
+	if err != nil || perms["someone"] != "write" || calls != 1 {
+		t.Errorf("lookup must deduplicate candidates: perms=%v calls=%d err=%v", perms, calls, err)
+	}
+	RunGhSubprocessFunc = func(context.Context, []string, string, time.Duration) (int, string, string, error) {
+		return 1, "", "lookup failed", nil
+	}
+	if _, err := queryCollaboratorPermissions(context.Background(), "o", "r", ".", []map[string]any{comment}, reviews); err == nil {
+		t.Error("failed permission lookup must return an error")
+	}
+	f := &ghFake{t: t, head: testHead,
+		reviews:  [][]any{{gqlReview(22, "R1", "COMMENTED", testHead, detailsBody, copilotBot)}},
+		comments: [][]any{{map[string]any{"databaseId": 1, "body": "Copilot-Review-Body-Disposition: 22", "authorAssociation": "MEMBER", "author": map[string]any{"login": "someone", "__typename": "User"}}}},
+	}
+	RunGhSubprocessFunc = func(ctx context.Context, args []string, cwd string, timeout time.Duration) (int, string, string, error) {
+		if len(args) >= 3 && strings.Contains(args[2], "/collaborators/") {
+			return 1, "", "lookup failed", nil
+		}
+		return f.run(ctx, args, cwd, timeout)
+	}
+	result, err := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+	if err != nil || result.ReviewState != "VERIFY_FAILED" {
+		t.Errorf("GraphQL lookup failure must fail closed: result=%+v err=%v", result, err)
+	}
+}
+
+func recoverHarnessStub(t *testing.T, marker string) {
+	t.Helper()
+	if got := recover(); got != nil {
+		if got != marker {
+			t.Fatalf("unexpected production panic: %v", got)
+		}
+		t.Fatalf("production stub: %s", got)
+	}
+}
+
+func Test224001HarnessMarkersAreDistinct(t *testing.T) {
+	markers := []string{
+		"224.001-T:TestEffectivePermissionDispositionMarkerVerification",
+		"224.001-T:TestOpenFindingsSpanAnchoredItemsAndThreadIDBinding",
+		"224.001-T:TestCollaboratorPermissionLookup",
+	}
+	seen := map[string]bool{}
+	for _, marker := range markers {
+		if seen[marker] {
+			t.Fatalf("duplicate marker %q", marker)
+		}
+		seen[marker] = true
 	}
 }
 
@@ -489,6 +990,7 @@ type ghFake struct {
 	restPR         string
 	rest           map[string][][]any // reviews | pcomments | icomments
 	restFail       map[string]int     // suffix -> page that fails
+	permission     string
 	calls          []string
 }
 
@@ -542,6 +1044,9 @@ func (f *ghFake) run(_ context.Context, args []string, _ string, _ time.Duration
 	}
 	if len(args) >= 3 && args[1] == "api" {
 		ep, q, _ := strings.Cut(args[2], "?")
+		if ep == "repos/o/r/collaborators/op/permission" && f.permission != "" {
+			return 0, `{"permission":"` + f.permission + `"}`, "", nil
+		}
 		suffix := ep[strings.LastIndex(ep, "/")+1:]
 		if strings.HasSuffix(ep, "/pulls/7") {
 			if f.restPR == "" {
@@ -634,17 +1139,23 @@ func TestReviewCheckContextPropagatedAndCancelled(t *testing.T) {
 }
 
 func TestGraphQLPaginationPage2ReviewsAndDisposition(t *testing.T) {
-	f := &ghFake{head: testHead,
+	f := &ghFake{head: testHead, permission: "admin",
 		reviews: [][]any{
 			{gqlReview(11, "R-old", "COMMENTED", testStale, "", copilotBot)},
 			{gqlReview(22, "R-new", "COMMENTED", testHead, detailsBody, copilotBot)},
 		},
-		comments: [][]any{{gqlIssueComment(1, "NONE", "hi")}, {gqlIssueComment(2, "OWNER", "Copilot-Review-Body-Disposition: 22")}},
+		comments: [][]any{{gqlIssueComment(1, "NONE", "hi")}, {map[string]any{
+			"databaseId": 2, "body": "Copilot-Review-Body-Disposition: 22", "authorAssociation": "OWNER",
+			"author": map[string]any{"login": "op", "__typename": "User"},
+		}}},
 	}
 	install(t, f)
 	res, err := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
 	if err != nil || !res.Passed {
 		t.Fatalf("page-2 review + page-2 disposition must pass, err=%v res=%+v", err, res)
+	}
+	if !strings.Contains(strings.Join(f.calls, "\n"), "repos/o/r/collaborators/op/permission") {
+		t.Fatal("expected effective permission lookup for marker author")
 	}
 	f.comments = [][]any{{gqlIssueComment(1, "NONE", "hi")}, {gqlIssueComment(2, "OWNER", "unrelated")}}
 	res, err = RunGhGraphQLReviewCheck(7, "o/r", ".", false)
@@ -732,14 +1243,15 @@ func restHumans(n int) []any {
 func TestRESTFallbackPaginatesToExhaustion(t *testing.T) {
 	f := restFake(testHead,
 		[][]any{restHumans(100), {restReview(4123456789, testHead, detailsBody, copilotBot)}}, nil,
-		[][]any{restHumansIssue(100), {map[string]any{"id": 5, "body": "Copilot-Review-Body-Disposition: 4123456789", "author_association": "OWNER", "user": map[string]any{"login": "op"}}}})
+		[][]any{restHumansIssue(100), {map[string]any{"id": 5, "body": "Copilot-Review-Body-Disposition: 4123456789", "author_association": "OWNER", "user": map[string]any{"login": "op", "type": "User"}}}})
+	f.permission = "admin"
 	install(t, f)
 	res := RunGhReviewCheck(7, "o/r", ".", false)
 	if !res.Passed {
 		t.Fatalf("REST page-2 review + page-2 disposition must pass, got %+v", res)
 	}
 	joined := strings.Join(f.calls, "\n")
-	for _, want := range []string{"pulls/7/reviews?per_page=100&page=2", "issues/7/comments?per_page=100&page=2", "pulls/7/comments?per_page=100&page=1"} {
+	for _, want := range []string{"pulls/7/reviews?per_page=100&page=2", "issues/7/comments?per_page=100&page=2", "pulls/7/comments?per_page=100&page=1", "repos/o/r/collaborators/op/permission"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("expected call %q in:\n%s", want, joined)
 		}
