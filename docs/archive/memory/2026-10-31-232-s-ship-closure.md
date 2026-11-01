@@ -2,7 +2,7 @@
 title: "Ship Closure Memory: Shipment 232-S / Feature 225-F"
 description: "Ship session memory for the post-merge closure of 232-S / 225-F"
 doc_type: memory
-date: 2026-10-31
+date: 2026-11-01
 agent: ship
 shipment_id: "232-S"
 feature_id: "225-F"
