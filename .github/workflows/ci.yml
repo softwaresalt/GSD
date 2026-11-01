@@ -191,7 +191,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    continue-on-error: ${{ vars.COPILOT_REVIEW_GATE_REQUIRED != 'true' }}
+    continue-on-error: ${{ vars.COPILOT_REVIEW_GATE_REQUIRED != 'true' && vars.COPILOT_REVIEW_GATE_ENFORCEMENT != 'disabled' }}
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -218,6 +218,15 @@ jobs:
             args+=(--operator-reason "$OPERATOR_REASON")
           fi
           "$RUNNER_TEMP/gsd" "${args[@]}"
+      - name: Retain disabled-enforcement audit
+        if: always() && vars.COPILOT_REVIEW_GATE_ENFORCEMENT == 'disabled'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: copilot-review-disabled-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .gsd/gates/copilot-review-force.jsonl
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
 
   # Always-reporting aggregation gate. Runs no build — it only summarizes the
   # needed jobs. Passes unless a needed job failed or was cancelled (a skipped

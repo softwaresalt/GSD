@@ -634,9 +634,6 @@ var (
 	gateReviewPollInterval time.Duration = 15 * time.Second
 )
 
-// Retained only for the task's RED harness; remove with the harness during local review.
-func copilotReviewCLI224003RED(_ string) {}
-
 func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 	if hasHelpFlag(args) {
 		write(stdout, GateUsage)

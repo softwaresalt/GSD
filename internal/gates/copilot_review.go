@@ -135,6 +135,10 @@ func trustedDispositionsWithMeta(meta ReviewMeta) (map[string]bool, map[string]b
 }
 
 func ParseStructuredBodyFindingsWithAnchors(reviewID, author, body string, validCopilotCommentDBIDs map[string]bool) []CopilotFinding {
+	return parseStructuredBodyFindingsWithAnchors(reviewID, author, body, validCopilotCommentDBIDs, map[string]bool{})
+}
+
+func parseStructuredBodyFindingsWithAnchors(reviewID, author, body string, validCopilotCommentDBIDs, usedAnchors map[string]bool) []CopilotFinding {
 	var findings []CopilotFinding
 	var ranges []textRange
 	for _, m := range openFindingsRe.FindAllStringSubmatchIndex(body, -1) {
@@ -172,18 +176,18 @@ func ParseStructuredBodyFindingsWithAnchors(reviewID, author, body string, valid
 		if len(items) == 0 {
 			items = bulletItems(content)
 		}
-		seen, anchored := map[string]bool{}, 0
+		anchored := 0
 		var unanchored []string
 		for _, raw := range items {
 			text := plainText(raw)
-			if text == "" || seen[text] {
+			if text == "" {
 				continue
 			}
-			seen[text] = true
 			valid := false
 			for _, a := range discussionAnchorRe.FindAllStringSubmatch(raw, -1) {
-				if validCopilotCommentDBIDs[a[1]] {
+				if validCopilotCommentDBIDs[a[1]] && !usedAnchors[a[1]] {
 					valid = true
+					usedAnchors[a[1]] = true
 					break
 				}
 			}
@@ -225,9 +229,8 @@ func ParseStructuredBodyFindingsWithAnchors(reviewID, author, body string, valid
 func queryCollaboratorPermissions(ctx context.Context, owner, name, workspace string, issueComments, reviews []map[string]any) (map[string]string, error) {
 	reviewIDs := map[string]bool{}
 	for _, r := range reviews {
-		state, _ := r["state"].(string)
 		body, _ := r["body"].(string)
-		if !isCopilotAuthor(extractAuthorLogin(r)) || !reviewCompleted(state) ||
+		if !isCopilotAuthor(extractAuthorLogin(r)) ||
 			len(ParseStructuredBodyFindingsWithAnchors(idString(r["id"]), extractAuthorLogin(r), body, nil)) == 0 {
 			continue
 		}
@@ -752,14 +755,9 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 			}
 		}
 	}
-	inlineBodySnippets := make(map[string]bool, len(findings))
-	for _, f := range findings {
-		if f.Body != "" {
-			inlineBodySnippets[f.Body] = true
-		}
-	}
 	dispositioned, unverified := trustedDispositionsWithMeta(meta)
 	bodyBlocking := 0
+	usedAnchors := map[string]bool{}
 	for _, r := range copilotReviews {
 		rAuthor := extractAuthorLogin(r)
 		rBody, _ := r["body"].(string)
@@ -773,7 +771,7 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 				disposed = true
 			}
 		}
-		bodyFindings := ParseStructuredBodyFindingsWithAnchors(rID, rAuthor, rBody, validCommentIDs)
+		bodyFindings := parseStructuredBodyFindingsWithAnchors(rID, rAuthor, rBody, validCommentIDs, usedAnchors)
 		if !disposed && len(bodyFindings) > 0 {
 			for _, cand := range []string{rID, idString(r["database_id"])} {
 				if cand != "" && unverified[strings.ToLower(cand)] {
@@ -782,9 +780,6 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 			}
 		}
 		for _, bf := range bodyFindings {
-			if inlineBodySnippets[bf.Body] {
-				continue
-			}
 			if disposed {
 				bf.IsResolved, bf.IsBlocking = true, false
 			} else {
@@ -923,7 +918,7 @@ func BuildGraphQLReviewThreadsQuery() string {
           databaseId
           body
           authorAssociation
-          author { login }
+          author { __typename login }
         }
       }
     }

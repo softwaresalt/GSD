@@ -80,13 +80,19 @@ gate. Set repository variables deliberately:
 `auto` is not applicable only when Copilot has not engaged; `required` waits
 even without an engagement signal. A timeout, unresolved thread, undispositioned
 finding, or unverifiable permission blocks the P-018 gate. `--admin` cannot
-bypass it. Disabled enforcement is audited to
-`.gsd/gates/copilot-review-force.jsonl` in the runner workspace; ephemeral
-runner audit files do not survive the run unless separately retained by the
-operator. The CI job does not invoke `--force`.
+bypass it. For disabled enforcement the CI job uploads
+`.gsd/gates/copilot-review-force.jsonl` as the
+`copilot-review-disabled-audit-<run-id>-<attempt>` artifact, retained for 90
+days. Missing audit data or upload failure fails the job and `ci gate`, even
+when the check is otherwise advisory. Operators needing longer retention must
+archive the artifact before expiry. The CI job does not invoke `--force`.
 
 Review completion, thread resolution, and disposition comments can change
-without a new push. Rerun the PR's original `ci.yml` check suite with
+without a new push. These changes do not automatically invalidate or rearm a
+previously successful check; a green check alone is not current P-018 evidence.
+Run the independent P-018 pre-merge gate against the current PR immediately
+before merging, and halt on a block or unverifiable result. Rerun the PR's
+original `ci.yml` check suite with
 `gh run rerun <run-id>` to reevaluate and publish a fresh result on that PR
 check's SHA. Ensure the PR still has that HEAD; if it changed, use its latest
 PR run instead. A positive `--max-wait` polls while waiting for review
@@ -95,6 +101,9 @@ completion, not for thread or disposition changes. Alternatively dispatch
 the selected dispatch ref, not necessarily the PR HEAD, so they do not
 replace a required check on the PR's SHA. Verify token access and treat
 unverifiable API results as blocked rather than as evidence of completion.
+The PR workflow currently builds the verifier from the PR checkout. Until a
+trusted verifier and workflow enforcement are provisioned outside PR control,
+do not treat that check alone as a tamper-resistant merge authorization.
 
 ## 6. Related policies and artifacts
 

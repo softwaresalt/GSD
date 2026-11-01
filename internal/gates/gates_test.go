@@ -793,6 +793,96 @@ func TestOpenFindingsSpanAnchoredItemsAndThreadIDBinding(t *testing.T) {
 	}
 }
 
+func TestReviewGateIssueCommentQueryRequestsAuthorType(t *testing.T) {
+	query := BuildGraphQLReviewThreadsQuery()
+	parts := strings.SplitN(query, "comments(first: 100, after: $commentsCursor)", 2)
+	if len(parts) != 2 || !strings.Contains(parts[1], "author { __typename login }") {
+		t.Fatal("PR issue comment selection must request author __typename and login")
+	}
+}
+
+func TestReviewGateAnchorCannotCoverDistinctFindings(t *testing.T) {
+	cases := []struct {
+		name, body string
+		valid      map[string]bool
+		want       int
+	}{
+		{"same anchor", "2 open findings\n- first #discussion_r101\n- second #discussion_r101", map[string]bool{"101": true}, 1},
+		{"same text", "2 open findings\n- same #discussion_r101\n- same #discussion_r101", map[string]bool{"101": true}, 1},
+		{"separate sections", "1 open finding\n- first #discussion_r101\n### Other\n1 open finding\n- second #discussion_r101", map[string]bool{"101": true}, 1},
+		{"distinct anchors", "2 open findings\n- first #discussion_r101\n- second #discussion_r101 #discussion_r102", map[string]bool{"101": true, "102": true}, 0},
+		{"unknown second anchor", "2 open findings\n- first #discussion_r101\n- second #discussion_r101 #discussion_r102", map[string]bool{"101": true}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			findings := ParseStructuredBodyFindingsWithAnchors("R1", copilotBot, tc.body, tc.valid)
+			if len(findings) != tc.want {
+				t.Fatalf("got %d findings, want %d: %+v", len(findings), tc.want, findings)
+			}
+		})
+	}
+	inline := cpInline("node", "resolved", true)
+	inline["database_id"] = "101"
+	reviews := []map[string]any{
+		cpReview("R1", 21, "COMMENTED", testHead, "1 open finding\n- first #discussion_r101"),
+		cpReview("R2", 22, "COMMENTED", testHead, "1 open finding\n- second #discussion_r101"),
+	}
+	got := EvaluateReviewPayload(1, reviews, []map[string]any{inline}, false, ReviewMeta{HeadRefOID: testHead})
+	if got.Passed || got.ReviewState != "UNDISPOSITIONED_BODY_FINDINGS" || got.UnresolvedBlocking != 1 {
+		t.Fatalf("the same anchor must not cover distinct findings across reviews: %+v", got)
+	}
+}
+
+func TestReviewGateMatchingInlineTextDoesNotDispositionBody(t *testing.T) {
+	for _, body := range []string{
+		"1 open finding\n- duplicate text",
+		"### Suppressed comments (1)\n- duplicate text",
+		"- [high] duplicate text",
+	} {
+		t.Run(body, func(t *testing.T) {
+			inline := cpInline("node", "duplicate text", true)
+			inline["database_id"] = "101"
+			got := EvaluateReviewPayload(1, []map[string]any{cpReview("R1", 22, "COMMENTED", testHead, body)}, []map[string]any{inline}, false, ReviewMeta{HeadRefOID: testHead})
+			if got.Passed || got.ReviewState != "UNDISPOSITIONED_BODY_FINDINGS" || got.UnresolvedBlocking != 1 {
+				t.Fatalf("unanchored body finding must block despite matching resolved thread: %+v", got)
+			}
+		})
+	}
+}
+
+func TestReviewGateNonCompletedBodyPermissionLookup(t *testing.T) {
+	for _, state := range []string{"PENDING", "DISMISSED"} {
+		t.Run(state, func(t *testing.T) {
+			f := &ghFake{
+				head: testHead, permission: "write",
+				reviews: [][]any{{
+					gqlReview(21, "R-current", "COMMENTED", testHead, "", copilotBot),
+					gqlReview(22, "R-other", state, testHead, detailsBody, copilotBot),
+				}},
+				comments: [][]any{{map[string]any{
+					"databaseId": 1, "body": "Copilot-Review-Body-Disposition: 22", "authorAssociation": "MEMBER",
+					"author": map[string]any{"login": "op", "__typename": "User"},
+				}}},
+			}
+			install(t, f)
+			got, err := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+			if err != nil || !got.Passed || !strings.Contains(strings.Join(f.calls, "\n"), "repos/o/r/collaborators/op/permission") {
+				t.Fatalf("permission for a marker on an evaluated review must be checked: %+v, %v", got, err)
+			}
+			f.permission = "read"
+			got, err = RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+			if err != nil || got.Passed || got.ReviewState != "UNDISPOSITIONED_BODY_FINDINGS" {
+				t.Fatalf("insufficient permission must not disposition a non-completed review: %+v, %v", got, err)
+			}
+			f.permission = "unexpected"
+			got, err = RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+			if err != nil || got.Passed || got.ReviewState != "VERIFY_FAILED" {
+				t.Fatalf("unverifiable permission must fail closed: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestCollaboratorPermissionLookup(t *testing.T) {
 	const marker = "224.001-T:TestCollaboratorPermissionLookup"
 	defer recoverHarnessStub(t, marker)

@@ -496,8 +496,8 @@ comments are surfaced as follow-ups unless elevated by policy or operator.
 
 #### 1.9.1 Readiness Query
 
-Run a single GraphQL query to fetch PR head SHA, PR body, review decision,
-shadow-review requests/reviews, and review threads:
+Run a GraphQL query to fetch PR head SHA, PR body, review decision,
+shadow-review requests/reviews, PR conversation comments, and review threads:
 
 ```bash
 gh api graphql -f query='
@@ -527,10 +527,10 @@ gh api graphql -f query='
             commit { oid }
             body
           }
-          comments(last: 100, before: $commentCursor) {
-            nodes { databaseId body author { login __typename } authorAssociation }
-            pageInfo { hasPreviousPage startCursor }
-          }
+        }
+        comments(last: 100, before: $commentCursor) {
+          nodes { databaseId body author { login __typename } authorAssociation }
+          pageInfo { hasPreviousPage startCursor }
         }
         reviewThreads(first: 100, after: $threadCursor) {
           nodes {

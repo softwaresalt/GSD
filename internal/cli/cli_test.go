@@ -408,20 +408,7 @@ func runReviewJSON(t *testing.T, args ...string) (int, map[string]any) {
 	return rc, doc
 }
 
-func recover224003Stub(t *testing.T) {
-	t.Helper()
-	if value := recover(); value != nil {
-		want := "not implemented:224.003-T:" + t.Name()
-		if value != want {
-			t.Fatalf("unexpected production panic: %v; want %s", value, want)
-		}
-		t.Fatalf("production RED stub panic: %s", want)
-	}
-}
-
 func TestCopilotReview224003InputAndReason(t *testing.T) {
-	defer recover224003Stub(t)
-	copilotReviewCLI224003RED(t.Name())
 	for _, args := range [][]string{
 		{"7\n", "--repo", "o/r"},
 		{"7", "--repo", "o/r\n"},
@@ -437,8 +424,6 @@ func TestCopilotReview224003InputAndReason(t *testing.T) {
 }
 
 func TestCopilotReview224003BypassAudit(t *testing.T) {
-	defer recover224003Stub(t)
-	copilotReviewCLI224003RED(t.Name())
 	for _, options := range [][]string{
 		{"--force"},
 		{"--enforcement", "disabled"},
@@ -458,8 +443,6 @@ func TestCopilotReview224003BypassAudit(t *testing.T) {
 }
 
 func TestCopilotReview224003AuditFailure(t *testing.T) {
-	defer recover224003Stub(t)
-	copilotReviewCLI224003RED(t.Name())
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, ".gsd"), []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
@@ -473,8 +456,6 @@ func TestCopilotReview224003AuditFailure(t *testing.T) {
 }
 
 func TestCopilotReview224003CustomGhAudit(t *testing.T) {
-	defer recover224003Stub(t)
-	copilotReviewCLI224003RED(t.Name())
 	ws := t.TempDir()
 	gh := filepath.Join(t.TempDir(), "gh.exe")
 	if err := os.WriteFile(gh, []byte("fixture"), 0o755); err != nil {
@@ -493,8 +474,6 @@ func TestCopilotReview224003CustomGhAudit(t *testing.T) {
 }
 
 func TestCopilotReview224003SameHeadReevaluation(t *testing.T) {
-	defer recover224003Stub(t)
-	copilotReviewCLI224003RED(t.Name())
 	for _, initial := range []string{"WAITING_FOR_REVIEW", "UNDISPOSITIONED_BODY_FINDINGS"} {
 		installGateSeams(t, []gates.ReviewCheckResult{
 			{PRNumber: 7, HeadRefOID: "same-head", ReviewState: initial, Passed: false},
