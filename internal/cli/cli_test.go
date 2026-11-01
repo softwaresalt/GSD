@@ -408,6 +408,107 @@ func runReviewJSON(t *testing.T, args ...string) (int, map[string]any) {
 	return rc, doc
 }
 
+func recover224003Stub(t *testing.T) {
+	t.Helper()
+	if value := recover(); value != nil {
+		want := "not implemented:224.003-T:" + t.Name()
+		if value != want {
+			t.Fatalf("unexpected production panic: %v; want %s", value, want)
+		}
+		t.Fatalf("production RED stub panic: %s", want)
+	}
+}
+
+func TestCopilotReview224003InputAndReason(t *testing.T) {
+	defer recover224003Stub(t)
+	copilotReviewCLI224003RED(t.Name())
+	for _, args := range [][]string{
+		{"7\n", "--repo", "o/r"},
+		{"7", "--repo", "o/r\n"},
+		{"7", "--repo", "o/r", "--force"},
+		{"7", "--repo", "o/r", "--enforcement", "disabled"},
+		{"7", "--repo", "o/r", "--gh", "./gh"},
+	} {
+		var out, errOut bytes.Buffer
+		if got := runGateCopilotReview(args, &out, &errOut); got != 2 {
+			t.Errorf("%v: exit %d, want 2", args, got)
+		}
+	}
+}
+
+func TestCopilotReview224003BypassAudit(t *testing.T) {
+	defer recover224003Stub(t)
+	copilotReviewCLI224003RED(t.Name())
+	for _, options := range [][]string{
+		{"--force"},
+		{"--enforcement", "disabled"},
+	} {
+		ws := t.TempDir()
+		installGateSeams(t, []gates.ReviewCheckResult{{PRNumber: 7, ReviewState: "WAITING_FOR_REVIEW", Passed: false}})
+		args := append([]string{"7", "--repo", "o/r", "--workspace", ws, "--operator-reason", "operator approved"}, options...)
+		var out, errOut bytes.Buffer
+		if got := runGateCopilotReview(args, &out, &errOut); got != 0 {
+			t.Fatalf("%v: exit %d, stderr %s", options, got, errOut.String())
+		}
+		data, err := os.ReadFile(filepath.Join(ws, filepath.FromSlash(gates.CopilotReviewForceAuditRelPath)))
+		if err != nil || bytes.Count(data, []byte("\n")) != 1 {
+			t.Fatalf("%v: missing or malformed audit %q, %v", options, data, err)
+		}
+	}
+}
+
+func TestCopilotReview224003AuditFailure(t *testing.T) {
+	defer recover224003Stub(t)
+	copilotReviewCLI224003RED(t.Name())
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".gsd"), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	rc := runGateCopilotReview([]string{"7", "--repo", "o/r", "--workspace", ws, "--operator-reason", "operator approved", "--enforcement", "disabled", "--json"}, &out, &errOut)
+	var doc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil || rc != 1 || doc["review_state"] != "AUDIT_FAILED" {
+		t.Fatalf("audit failure must block: exit %d, output %s, error %v", rc, out.String(), err)
+	}
+}
+
+func TestCopilotReview224003CustomGhAudit(t *testing.T) {
+	defer recover224003Stub(t)
+	copilotReviewCLI224003RED(t.Name())
+	ws := t.TempDir()
+	gh := filepath.Join(t.TempDir(), "gh.exe")
+	if err := os.WriteFile(gh, []byte("fixture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	clk := installGateSeams(t, []gates.ReviewCheckResult{{PRNumber: 7, ReviewState: "COMMENTED", Passed: true}})
+	var out, errOut bytes.Buffer
+	rc := runGateCopilotReview([]string{"7", "--repo", "o/r", "--workspace", ws, "--gh", gh, "--operator-reason", "operator approved"}, &out, &errOut)
+	if rc != 0 || len(clk.ctxs) != 1 || gates.CustomGhBinaryFromContext(clk.ctxs[0]) == "" {
+		t.Fatalf("custom gh must be bound: exit %d, stderr %s", rc, errOut.String())
+	}
+	data, err := os.ReadFile(filepath.Join(ws, filepath.FromSlash(gates.CopilotReviewForceAuditRelPath)))
+	if err != nil || bytes.Count(data, []byte("\n")) != 1 {
+		t.Fatalf("custom gh audit missing or malformed: %q, %v", data, err)
+	}
+}
+
+func TestCopilotReview224003SameHeadReevaluation(t *testing.T) {
+	defer recover224003Stub(t)
+	copilotReviewCLI224003RED(t.Name())
+	for _, initial := range []string{"WAITING_FOR_REVIEW", "UNDISPOSITIONED_BODY_FINDINGS"} {
+		installGateSeams(t, []gates.ReviewCheckResult{
+			{PRNumber: 7, HeadRefOID: "same-head", ReviewState: initial, Passed: false},
+			{PRNumber: 7, HeadRefOID: "same-head", ReviewState: "COMMENTED", Passed: true},
+		})
+		if rc, _ := runReviewJSON(t); rc != 1 {
+			t.Fatalf("%s initial result: exit %d", initial, rc)
+		}
+		if rc, doc := runReviewJSON(t); rc != 0 || doc["review_state"] != "COMMENTED" {
+			t.Fatalf("%s same-head transition: exit %d, %v", initial, rc, doc)
+		}
+	}
+}
+
 func TestGateCopilotReviewDeadlineContextPropagated(t *testing.T) {
 	clk := installGateSeams(t, []gates.ReviewCheckResult{{PRNumber: 7, ReviewState: "COMMENTED", Passed: true}})
 	runReviewJSON(t, "--max-wait", "40")

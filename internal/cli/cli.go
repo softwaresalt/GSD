@@ -83,6 +83,12 @@ Subcommands:
   pipeline-topology  Deterministic shipment/worktree topology gate.
   dag-readiness      Read-only ready-set/critical-path/downstream-dependents report.
   closure-evidence   Write-time validation of a post-merge closure artifact.
+
+Copilot review:
+  gsd gate copilot-review <pr> --repo <owner/name> [--enforcement auto|required|disabled]
+    [--max-wait <seconds>] [--workspace <path>] [--json] [--force]
+    [--gh <absolute-path>] [--operator-reason <reason> | --reason <reason>]
+  --force, --enforcement disabled, and --gh require an operator reason.
 `
 
 // ShipmentUsage is the `gsd shipment` usage text.
@@ -628,12 +634,15 @@ var (
 	gateReviewPollInterval time.Duration = 15 * time.Second
 )
 
+// Retained only for the task's RED harness; remove with the harness during local review.
+func copilotReviewCLI224003RED(_ string) {}
+
 func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 	if hasHelpFlag(args) {
 		write(stdout, GateUsage)
 		return 0
 	}
-	var prStr, repo string
+	var prStr, repo, customGh, operatorReason string
 	enforcement := "auto"
 	workspace := "."
 	emitJSON := false
@@ -675,6 +684,18 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 				writef(stderr, "Missing value for %s\n", arg)
 				return 2
 			}
+			customGh = args[i]
+			if customGh == "" {
+				writeln(stderr, "Missing value for --gh")
+				return 2
+			}
+		case "--operator-reason", "--reason":
+			i++
+			if i >= len(args) {
+				writef(stderr, "Missing value for %s\n", arg)
+				return 2
+			}
+			operatorReason = args[i]
 		case "--workspace", "-w":
 			i++
 			if i >= len(args) {
@@ -700,14 +721,33 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 		write(stderr, GateUsage)
 		return 2
 	}
-	prNum, err := strconv.Atoi(prStr)
-	if err != nil || prNum < 1 {
-		writef(stderr, "Invalid PR number: %s\n", prStr)
+	prNum, err := gates.ValidatePRNumberArg(prStr)
+	if err != nil {
+		writef(stderr, "Invalid PR number: %q: %v\n", prStr, err)
+		return 2
+	}
+	if err := gates.ValidateRepoSlug(repo); err != nil {
+		writef(stderr, "Invalid repository: %q: %v\n", repo, err)
 		return 2
 	}
 	if enforcement != "auto" && enforcement != "required" && enforcement != "disabled" {
 		writef(stderr, "Invalid --enforcement %q\n", enforcement)
 		return 2
+	}
+	if force || enforcement == "disabled" || customGh != "" {
+		if err := gates.ValidateOperatorReason(operatorReason); err != nil {
+			writef(stderr, "gate copilot-review: --force, --enforcement disabled, and --gh require explicit operator authorization via --operator-reason <reason>: %v\n", err)
+			return 2
+		}
+	}
+	ctx := context.Background()
+	if customGh != "" {
+		resolvedGh, err := gates.ResolveSafeGhBinary(customGh, workspace)
+		if err != nil {
+			writef(stderr, "Invalid --gh: %v\n", err)
+			return 2
+		}
+		ctx = gates.WithCustomGhBinary(ctx, resolvedGh)
 	}
 	if enforcement == "disabled" {
 		res := gates.ReviewCheckResult{
@@ -716,15 +756,29 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 			Passed:      true,
 			Summary:     "Copilot review gate is disabled.",
 		}
+		_, auditErr := gates.AppendCopilotReviewForceAudit(workspace, map[string]any{
+			"gate": "copilot-review", "override_kind": "enforcement_disabled",
+			"pr_number": prNum, "repo": repo, "enforcement": enforcement,
+			"force": force, "custom_gh": customGh, "operator_reason": operatorReason,
+			"review_state": res.ReviewState,
+		})
+		if auditErr != nil {
+			res.Passed = false
+			res.ReviewState = "AUDIT_FAILED"
+			res.Summary = fmt.Sprintf("PR #%d: copilot-review override audit failed closed: %v", prNum, auditErr)
+			writeln(stderr, res.Summary)
+		}
 		if emitJSON {
 			write(stdout, gates.FormatReviewReportJSON(res))
 		} else {
 			write(stdout, gates.FormatReviewReport(res))
 		}
+		if !res.Passed {
+			return 1
+		}
 		return 0
 	}
 	required := enforcement == "required"
-	ctx := context.Background()
 	var deadline time.Time
 	if maxWaitSec > 0 {
 		wait := time.Duration(maxWaitSec) * time.Second
@@ -757,8 +811,30 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 			res = gateReviewCheckFunc(ctx, prNum, repo, workspace, required)
 		}
 	}
-	if force && !res.Passed {
-		res.Passed = true
+	if (force && !res.Passed) || customGh != "" {
+		origState, origPassed := res.ReviewState, res.Passed
+		overrideKind := "custom_gh"
+		if force && !origPassed {
+			overrideKind = "force"
+			if customGh != "" {
+				overrideKind = "force_and_custom_gh"
+			}
+		}
+		auditPath, auditErr := gates.AppendCopilotReviewForceAudit(workspace, map[string]any{
+			"gate": "copilot-review", "override_kind": overrideKind,
+			"pr_number": prNum, "repo": repo, "enforcement": enforcement,
+			"force": force, "custom_gh": customGh, "operator_reason": operatorReason,
+			"original_state": origState, "original_passed": origPassed,
+		})
+		if auditErr != nil {
+			res.Passed = false
+			res.ReviewState = "AUDIT_FAILED"
+			res.Summary = fmt.Sprintf("PR #%d: copilot-review override audit failed closed: %v", prNum, auditErr)
+			writeln(stderr, res.Summary)
+		} else if force && !origPassed {
+			res.Passed = true
+			res.Summary += fmt.Sprintf(" [OPERATOR FORCE OVERRIDE RECORDED: %s]", auditPath)
+		}
 	}
 	if emitJSON {
 		write(stdout, gates.FormatReviewReportJSON(res))
