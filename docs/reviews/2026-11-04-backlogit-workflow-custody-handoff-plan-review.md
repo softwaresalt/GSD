@@ -65,10 +65,15 @@ attempts:
       dispatch_mode: single-agent-declared-degradation
       plan_revision: 17
       verdict: PASS
-latest_artifact: docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-13.md
-latest_attempt: 13
+    - artifact: docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-14.md
+      attempt: 14
+      dispatch_mode: single-agent-declared-degradation
+      plan_revision: 19
+      verdict: PASS
+latest_artifact: docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-14.md
+latest_attempt: 14
 plan_id: backlogit-workflow-custody-handoff
 plan_path: docs/plans/2026-11-04-backlogit-workflow-custody-handoff-plan.md
-plan_revision: 17
+plan_revision: 19
 verdict: PASS
 ---
