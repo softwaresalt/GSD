@@ -105,10 +105,15 @@ attempts:
       dispatch_mode: multi-agent
       plan_revision: 26
       verdict: PASS
-latest_artifact: docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-21.md
-latest_attempt: 21
+    - artifact: docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-22.md
+      attempt: 22
+      dispatch_mode: multi-agent
+      plan_revision: 27
+      verdict: PASS
+latest_artifact: docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-22.md
+latest_attempt: 22
 plan_id: backlogit-workflow-custody-handoff
 plan_path: docs/plans/2026-11-04-backlogit-workflow-custody-handoff-plan.md
-plan_revision: 26
+plan_revision: 27
 verdict: PASS
 ---
