@@ -29,11 +29,20 @@ linked_artifacts:
   - "docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-12.md"
   - "docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-13.md"
   - "docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-14.md"
+  - "docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-15.md"
+  - "docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-16.md"
+  - "docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-17.md"
+  - "docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-18.md"
+  - "docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-19.md"
+  - "docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-20.md"
+  - "docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-21.md"
+  - "docs/reviews/review-history/2026-11-04-backlogit-workflow-custody-handoff-plan-review-attempt-22.md"
   - "docs/memory/2026-11-04/2026-11-04-stage-235-s-backlogit-workflow-custody-handoff.md"
   - "docs/memory/2026-11-05/2026-11-05-stage-235-s-backlogit-workflow-custody-handoff-rev6.md"
   - "docs/memory/2026-11-05/2026-11-05-stage-235-s-backlogit-workflow-custody-handoff-rev7.md"
   - "docs/memory/2026-11-05/2026-11-05-stage-235-s-backlogit-workflow-custody-handoff-rev8.md"
   - "docs/compound/workflow-issues/publication-gate-and-custody-handoff-preflight-2026-11-05.md"
+  - "docs/compound/workflow-issues/post-plan-merge-branch-handoff-2026-11-07.md"
 stash_entries:
   - "1D48B514"
 requires_plan_hardening: "yes"
@@ -166,3 +175,4 @@ Inspected `docs/memory/2026-11-01/2026-11-01-stage-233-s-234-s-track-a-and-b.md`
   * *Option A (`--advisory` flag alone)*: Insufficient because if any caller runs `pre_claim` without `--advisory` while unpublished Stage artifacts are present (or across multi-shipment Stage batches `233-S` + `234-S`), `CaptureWorktreeBaselineForShipment` would still freeze Stage outputs into `ForeignPaths` and `WorktreeCleanlinessCheck` would still block them as `WORKTREE_DIRTY`.
   * *Option B (`backlogit custody` CLI calls alone)*: Insufficient on its own because `backlogit 1.13.0` intentionally forbids default branches (`main`, `master`, `develop`, `trunk`) as custody scopes (`custody_default_branch_forbidden`) and binds receipts to a single `scope_branch`, whereas Orchestrator Step 0.2b, P-017 Activation Preflight, and Ship Step 0.5 pre-branch `pre_claim` operate on `main` and transition across `chore/stage-{id}` -> `main` -> `feat/{slug}`.
 * **Promotion Path**: Promoted to `impl-plan` (`docs/plans/2026-11-04-backlogit-workflow-custody-handoff-plan.md`), followed by mandatory `plan-harden` (P-006) and `plan-review` before `harvest` and shipment assembly.
+* **Post-Merge `C1` Bootstrap Replanning Ruling (`2026-11-07`, Plan Revisions 20–27 / Review Attempts 15–22)**: Following PR 73 merge (`28446316cc537d3eea8cbec85179590a55493272`), explicit operator feedback (*"Don't you think that using a git stash is a standard mechanism one would use in this situation? I need you to solve problems, not to trip over every root on the path"* and *"Whenever you have such a file that is blocking the git switch, it should always be stashed and brought back on re-entry to main"*), PR 74 Copilot review `5811554031` (`R1`–`R4` and post-fix `Items A..C`), PR 74 Copilot review `5814990137` (`R5`–`R7` plus working-`.gitignore` runtime-ignore carry-over into `.git/info/exclude`), and PR 74 Copilot review `5815227835` (`R8` three-point status-map reconciliation with segment-bounded `allowed_excluded_reference_paths`), `Option C1-Stash` (**Preservation-First In-Place Sequential Git-Stash / Snapshot Bootstrap & Four-Mode Guarded Unwind/Restore Inside `C:\Source\GitHub\GSD`**) supersedes historical `Option C1-A` (external clean checkout) as the primary operator-authorized pre-execution bootstrap route for `235-S`, while preserving `233-S`'s `.gsd/worktree-baseline.json` (`4EA50EBA...`, `3195` bytes), `hold:6b23ad1f` / `on-hold`, and `2C069ED0` scope separation unchanged.
