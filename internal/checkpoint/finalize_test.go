@@ -1,0 +1,431 @@
+package checkpoint
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/softwaresalt/GSD/internal/ops"
+)
+
+func initFinalizeGitRepo(t *testing.T, ws string) (headSHA, mergeSHA string) {
+	t.Helper()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = ws
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.name", "Test User")
+	runGit("config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(ws, "README.md"), []byte("# base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "initial commit")
+
+	runGit("checkout", "-b", "plan/test-feature")
+	if err := os.MkdirAll(filepath.Join(ws, "docs", "plans"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "docs", "plans", "test-plan.md"), []byte("# plan\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "docs/plans/test-plan.md")
+	runGit("commit", "-m", "add plan")
+	headSHA = runGit("rev-parse", "HEAD")
+
+	runGit("checkout", "main")
+	runGit("merge", "--no-ff", "plan/test-feature", "-m", "Merge pull request #42")
+	mergeSHA = runGit("rev-parse", "HEAD")
+	runGit("update-ref", "refs/remotes/origin/main", mergeSHA)
+	return headSHA, mergeSHA
+}
+
+func writeCheckpointJSON(t *testing.T, dir, filename string, doc map[string]any) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := filepath.Join(dir, filename)
+	if err := os.WriteFile(full, append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return full
+}
+
+func TestAutoFinalize_ConfirmedMergedPRResolvesNamedPublicationCheckpoint(t *testing.T) {
+	ws := t.TempDir()
+	headSHA, mergeSHA := initFinalizeGitRepo(t, ws)
+
+	ckptDir := filepath.Join(ws, ".backlogit", "checkpoints")
+	ckptFile := "checkpoint-20261108-120000.json"
+	ckptPath := writeCheckpointJSON(t, ckptDir, ckptFile, map[string]any{
+		"schema_version": 1,
+		"agent":          "stage",
+		"session_id":     "stage-20261108",
+		"phase":          "plan-publication-pr-review-blocked",
+		"status":         "active",
+		"resume_hint":    "Wait for PR #42 review and merge.",
+		"context": map[string]any{
+			"pr_number":  42,
+			"shipment_id": "236-S",
+			"feature_id":  "229-F",
+		},
+	})
+
+	var delegateCalls [][]string
+	restore := SetRunner(func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+		delegateCalls = append(delegateCalls, append([]string(nil), argv...))
+		if len(argv) >= 4 && argv[0] == "backlogit" && argv[1] == "checkpoint" && argv[2] == "resolve" {
+			target := filepath.Join(workspace, ".backlogit", "checkpoints", argv[3])
+			raw, err := os.ReadFile(target)
+			if err != nil {
+				return ops.ExecResult{ExitCode: 1}, err
+			}
+			var m map[string]any
+			if err := json.Unmarshal(raw, &m); err != nil {
+				return ops.ExecResult{ExitCode: 1}, err
+			}
+			m["status"] = "resolved"
+			updated, _ := json.MarshalIndent(m, "", "  ")
+			if err := os.WriteFile(target, append(updated, '\n'), 0o600); err != nil {
+				return ops.ExecResult{ExitCode: 1}, err
+			}
+			return ops.ExecResult{ExitCode: 0, Stdout: []byte(`{"ok":true,"status":"resolved"}`)}, nil
+		}
+		if len(argv) >= 2 && argv[0] == "backlogit" && argv[1] == "sync" {
+			return ops.ExecResult{ExitCode: 0, Stdout: []byte("synced")}, nil
+		}
+		return ops.ExecResult{ExitCode: 1}, nil
+	})
+	defer restore()
+
+	ghStub := func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+		if len(argv) >= 3 && argv[0] == "gh" && argv[1] == "pr" && argv[2] == "view" {
+			resp := map[string]any{
+				"number":      42,
+				"state":       "MERGED",
+				"baseRefName": "main",
+				"headRefOid":  headSHA,
+				"mergeCommit": map[string]any{"oid": mergeSHA},
+			}
+			b, _ := json.Marshal(resp)
+			return ops.ExecResult{ExitCode: 0, Stdout: b}, nil
+		}
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Dir = workspace
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return ops.ExecResult{ExitCode: 1, Stderr: out}, err
+		}
+		return ops.ExecResult{ExitCode: 0, Stdout: out}, nil
+	}
+
+	preBytes, err := os.ReadFile(ckptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Read-only inspection must return TerminalProof and perform zero mutations.
+	candidates, err := AutoFinalizeEligibleCheckpoints(context.Background(), ws, "stage", ghStub)
+	if err != nil {
+		t.Fatalf("AutoFinalizeEligibleCheckpoints failed: %v", err)
+	}
+	if len(candidates) != 1 {
+		t.Fatalf("expected 1 eligible candidate, got %d", len(candidates))
+	}
+	if candidates[0].Filename != ckptFile || candidates[0].PRNumber != 42 || candidates[0].MergeCommitOID != mergeSHA {
+		t.Fatalf("unexpected candidate proof: %+v", candidates[0])
+	}
+	if len(delegateCalls) != 0 {
+		t.Fatalf("expected zero delegate calls during read-only inspection, got %v", delegateCalls)
+	}
+	afterInspectBytes, err := os.ReadFile(ckptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(preBytes) != string(afterInspectBytes) {
+		t.Fatalf("read-only inspection mutated checkpoint file")
+	}
+
+	// 2. Confirmed single-checkpoint finalization resolves the named checkpoint via delegate.
+	res, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "stage", ckptFile, true, candidates[0])
+	if err != nil {
+		t.Fatalf("AutoFinalizeCheckpointWithCAS failed: %v", err)
+	}
+	if !res.Resolved || res.Filename != ckptFile {
+		t.Fatalf("expected resolved result for %s, got %+v", ckptFile, res)
+	}
+	if len(delegateCalls) != 2 {
+		t.Fatalf("expected 2 delegate calls (resolve + sync), got %v", delegateCalls)
+	}
+	var resolvedDoc map[string]any
+	finalBytes, err := os.ReadFile(ckptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(finalBytes, &resolvedDoc); err != nil {
+		t.Fatal(err)
+	}
+	if resolvedDoc["status"] != "resolved" {
+		t.Fatalf("expected status resolved, got %v", resolvedDoc["status"])
+	}
+}
+
+func TestAutoFinalize_ConfirmedShippedArchiveWithClosureEvidenceResolvesNamedCheckpoint(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		rootDir  string
+		override string
+		bothDirs bool
+	}{
+		{name: ".backlogit", rootDir: ".backlogit"},
+		{name: ".backlog", rootDir: ".backlog"},
+		{name: "BACKLOGIT_WORKSPACE_DIR-override", rootDir: ".backlog", override: ".backlog", bothDirs: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			if tc.override != "" {
+				t.Setenv("BACKLOGIT_WORKSPACE_DIR", tc.override)
+			} else {
+				_ = os.Unsetenv("BACKLOGIT_WORKSPACE_DIR")
+			}
+			if tc.bothDirs {
+				if err := os.MkdirAll(filepath.Join(ws, ".backlogit"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rootDir := tc.rootDir
+
+			// Configure custom closure dir in .gsd/config.yaml to verify ResolveClosureDir integration.
+			if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cfgYAML := "docs:\n  root: \"docs\"\n  subdirectories:\n    closure: \"closure-custom\"\n"
+			if err := os.WriteFile(filepath.Join(ws, ".gsd", "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			// Initialize git repo and commit complete closure artifact on origin/main.
+			runGit := func(args ...string) string {
+				t.Helper()
+				cmd := exec.Command("git", args...)
+				cmd.Dir = ws
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+				}
+				return strings.TrimSpace(string(out))
+			}
+			runGit("init", "-b", "main")
+			runGit("config", "user.name", "Test User")
+			runGit("config", "user.email", "test@example.com")
+
+			closureDir := filepath.Join(ws, "docs", "closure-custom")
+			if err := os.MkdirAll(closureDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			closureContent := "---\nshipment_id: \"236-S\"\nfeature_id: \"229-F\"\nclosure_status: \"READY\"\ncompaction_status: \"done\"\n---\n# Closure\n"
+			closureFile := filepath.Join(closureDir, "236-S-229-F-post-merge-closure.md")
+			if err := os.WriteFile(closureFile, []byte(closureContent), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runGit("add", ".")
+			runGit("commit", "-m", "commit closure artifact")
+			mainSHA := runGit("rev-parse", "HEAD")
+			runGit("update-ref", "refs/remotes/origin/main", mainSHA)
+
+			// Write archived shipped shipment record.
+			archiveDir := filepath.Join(ws, rootDir, "archive")
+			if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			shipmentMD := "---\nid: 236-S\nartifact_type: shipment\nstatus: archived\narchived_status: shipped\n---\n# Shipment 236-S\n"
+			if err := os.WriteFile(filepath.Join(archiveDir, "236-S.md"), []byte(shipmentMD), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			ckptDir := filepath.Join(ws, rootDir, "checkpoints")
+			ckptFile := "checkpoint-20261108-130000.json"
+			writeCheckpointJSON(t, ckptDir, ckptFile, map[string]any{
+				"schema_version": 1,
+				"agent":          "ship",
+				"session_id":     "ship-20261108",
+				"phase":          "post-merge-closure",
+				"status":         "active",
+				"resume_hint":    "Complete post-merge closure for 236-S.",
+				"context": map[string]any{
+					"shipment_id": "236-S",
+					"feature_id":  "229-F",
+				},
+			})
+
+			restore := SetRunner(func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+				if len(argv) >= 4 && argv[0] == "backlogit" && argv[1] == "checkpoint" && argv[2] == "resolve" {
+					target := filepath.Join(ckptDir, argv[3])
+					raw, err := os.ReadFile(target)
+					if err != nil {
+						return ops.ExecResult{ExitCode: 1}, err
+					}
+					var m map[string]any
+					_ = json.Unmarshal(raw, &m)
+					m["status"] = "resolved"
+					updated, _ := json.MarshalIndent(m, "", "  ")
+					_ = os.WriteFile(target, append(updated, '\n'), 0o600)
+					return ops.ExecResult{ExitCode: 0, Stdout: []byte(`{"ok":true}`)}, nil
+				}
+				return ops.ExecResult{ExitCode: 0}, nil
+			})
+			defer restore()
+
+			candidates, err := AutoFinalizeEligibleCheckpoints(context.Background(), ws, "ship")
+			if err != nil {
+				t.Fatalf("AutoFinalizeEligibleCheckpoints failed: %v", err)
+			}
+			if len(candidates) != 1 || candidates[0].ShipmentID != "236-S" {
+				t.Fatalf("expected 1 candidate for 236-S, got %+v", candidates)
+			}
+
+			res, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", ckptFile, true, candidates[0])
+			if err != nil || !res.Resolved {
+				t.Fatalf("AutoFinalizeCheckpointWithCAS failed: res=%+v err=%v", res, err)
+			}
+		})
+	}
+}
+
+func TestAutoFinalize_RefusesUnconfirmedBatchOrInterruptedPostArchiveOrCrossRoleCheckpoints(t *testing.T) {
+	ws := t.TempDir()
+	headSHA, mergeSHA := initFinalizeGitRepo(t, ws)
+
+	// Archive 236-S as shipped, but write an INCOMPLETE closure artifact (READY_WITH_CONDITIONS with satisfied: false).
+	archiveDir := filepath.Join(ws, ".backlogit", "archive")
+	if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(archiveDir, "236-S.md"), []byte("---\nid: 236-S\nstatus: archived\narchived_status: shipped\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	closureDir := filepath.Join(ws, "docs", "closure")
+	if err := os.MkdirAll(closureDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	incompleteClosure := "---\nshipment_id: \"236-S\"\nfeature_id: \"229-F\"\nclosure_status: \"READY_WITH_CONDITIONS\"\ncompaction_status: \"done\"\nconditions:\n  - condition: \"follow up\"\n    satisfied: false\n---\n"
+	if err := os.WriteFile(filepath.Join(closureDir, "236-S-229-F-post-merge-closure.md"), []byte(incompleteClosure), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ckptDir := filepath.Join(ws, ".backlogit", "checkpoints")
+	// 1. Interrupted post-archive checkpoint (incomplete closure)
+	interruptedFile := "checkpoint-20261108-140000.json"
+	writeCheckpointJSON(t, ckptDir, interruptedFile, map[string]any{
+		"schema_version": 1,
+		"agent":          "ship",
+		"session_id":     "ship-interrupted",
+		"phase":          "post-merge-closure",
+		"status":         "active",
+		"resume_hint":    "Finish closure for 236-S.",
+		"context": map[string]any{
+			"shipment_id": "236-S",
+			"feature_id":  "229-F",
+		},
+	})
+
+	// 2. Stage-owned merged PR checkpoint inspected by ship (cross-role)
+	stageFile := "checkpoint-20261108-140001.json"
+	writeCheckpointJSON(t, ckptDir, stageFile, map[string]any{
+		"schema_version": 1,
+		"agent":          "stage",
+		"session_id":     "stage-pr",
+		"phase":          "plan-publication-awaiting-merge",
+		"status":         "active",
+		"resume_hint":    "Await PR #42 merge.",
+		"context": map[string]any{
+			"pr_number": 42,
+		},
+	})
+
+	ghStub := func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+		if len(argv) >= 3 && argv[0] == "gh" && argv[1] == "pr" && argv[2] == "view" {
+			resp := map[string]any{
+				"number":      42,
+				"state":       "MERGED",
+				"baseRefName": "main",
+				"headRefOid":  headSHA,
+				"mergeCommit": map[string]any{"oid": mergeSHA},
+			}
+			b, _ := json.Marshal(resp)
+			return ops.ExecResult{ExitCode: 0, Stdout: b}, nil
+		}
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Dir = workspace
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return ops.ExecResult{ExitCode: 1, Stderr: out}, err
+		}
+		return ops.ExecResult{ExitCode: 0, Stdout: out}, nil
+	}
+
+	// Ship inspection must find 0 candidates (interrupted closure is rejected, stage checkpoint is cross-role).
+	shipCandidates, err := AutoFinalizeEligibleCheckpoints(context.Background(), ws, "ship", ghStub)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(shipCandidates) != 0 {
+		t.Fatalf("expected 0 eligible ship candidates, got %+v", shipCandidates)
+	}
+
+	// Stage inspection finds stageFile, but unconfirmed AutoFinalizeCheckpointWithCAS or empty filename or cross-role call must fail closed.
+	stageCandidates, err := AutoFinalizeEligibleCheckpoints(context.Background(), ws, "stage", ghStub)
+	if err != nil || len(stageCandidates) != 1 {
+		t.Fatalf("expected 1 stage candidate, got %+v (err=%v)", stageCandidates, err)
+	}
+	if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "stage", stageFile, false, stageCandidates[0]); err == nil {
+		t.Fatalf("expected error when confirmed == false")
+	}
+	if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "stage", "", true, stageCandidates[0]); err == nil {
+		t.Fatalf("expected error when filename is empty")
+	}
+	if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", stageFile, true, stageCandidates[0]); err == nil {
+		t.Fatalf("expected error on cross-role finalization attempt")
+	}
+
+	// 3. Squash-merged PR (single parent, P-009 violation) and non-PR/non-closure build phase must be refused.
+	squashStub := func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+		if len(argv) >= 3 && argv[0] == "gh" && argv[1] == "pr" && argv[2] == "view" {
+			// Return headSHA (a single-parent commit) as mergeCommit.oid to simulate a squash merge.
+			resp := map[string]any{
+				"number":      42,
+				"state":       "MERGED",
+				"baseRefName": "main",
+				"headRefOid":  headSHA,
+				"mergeCommit": map[string]any{"oid": headSHA},
+			}
+			b, _ := json.Marshal(resp)
+			return ops.ExecResult{ExitCode: 0, Stdout: b}, nil
+		}
+		return ghStub(ctx, workspace, argv)
+	}
+	squashCandidates, err := AutoFinalizeEligibleCheckpoints(context.Background(), ws, "stage", squashStub)
+	if err != nil {
+		t.Fatalf("unexpected error on squash check: %v", err)
+	}
+	if len(squashCandidates) != 0 {
+		t.Fatalf("expected 0 candidates when PR was squash-merged (single-parent commit), got %+v", squashCandidates)
+	}
+}
+
