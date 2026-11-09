@@ -2,6 +2,7 @@ package ops
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -176,6 +177,177 @@ func baseResult(attempt int, verdict string) ReviewResult {
 		PlanPath: recPlanRel, ManifestPath: recManifestRel, ArtifactPath: art,
 		ArtifactBody: []byte("# Attempt body\n\nverdict " + verdict + "\n"),
 		Attempt:      attempt, Verdict: verdict, PlanRevision: 2,
+	}
+}
+
+func TestRecordReviewResult_InPlaceUpdatesPlanAndManifestWithoutErrataFiles(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	r := baseResult(1, "FAIL")
+	r.InPlace, r.ArtifactPath = true, ""
+	if err := RecordReviewResult(root, r); err != nil {
+		t.Fatalf("229.005-T:TestRecordReviewResult_InPlaceUpdatesPlanAndManifestWithoutErrataFiles: first pass: %v", err)
+	}
+	t.Chdir(root)
+	reg := NewRegistry()
+	if err := reg.Register(ReviewRecordResultSpec()); err != nil {
+		t.Fatal(err)
+	}
+	out, err := reg.Invoke(context.Background(), "review", "record-result", map[string]any{
+		"plan_path": recPlanRel, "manifest_path": recManifestRel, "in_place": true,
+		"artifact_body": "Advisory follow-up: P2.\n", "attempt": 2, "verdict": "PASS",
+		"plan_revision": 2, "dispatch_mode": "multi-agent",
+	})
+	if err != nil || !out.OK {
+		t.Fatalf("transport in-place: %+v %v", out, err)
+	}
+	m := ReadReviewManifest(root, recManifestRel)
+	if admission, reason := EvaluateHarvestAdmission(m, 2, PlanBinding{PlanID: "demo", PlanPath: recPlanRel}); admission != HarvestAdmitted {
+		t.Fatalf("harvest: %s %s", admission, reason)
+	}
+	beforePlan, err := os.ReadFile(absOf(root, recPlanRel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeManifest, err := os.ReadFile(absOf(root, recManifestRel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	third := baseResult(3, "PASS")
+	third.InPlace, third.ArtifactPath = true, ""
+	if err := RecordReviewResult(root, third); !errors.Is(err, ErrPlanReviewPassCapReached) {
+		t.Fatalf("third pass must be refused: %v", err)
+	}
+	afterPlan, _ := os.ReadFile(absOf(root, recPlanRel))
+	afterManifest, _ := os.ReadFile(absOf(root, recManifestRel))
+	if string(beforePlan) != string(afterPlan) || string(beforeManifest) != string(afterManifest) {
+		t.Fatal("refused third pass changed plan or manifest")
+	}
+	plan, err := os.ReadFile(absOf(root, recPlanRel))
+	if err != nil || !strings.Contains(string(plan), "## Plan Review") {
+		t.Fatalf("in-place plan review section missing: %v", err)
+	}
+	artifacts, err := filepath.Glob(absOf(root, recArtifactDir) + "/*-attempt-*.md")
+	if err != nil || len(artifacts) != 0 {
+		t.Fatalf("in-place recording created errata files: %v %v", artifacts, err)
+	}
+}
+
+func TestValidatePlanReviewPassBudget_CapsAtTwoPasses(t *testing.T) {
+	if err := ValidatePlanReviewPassBudget(nil, "FAIL"); err != nil {
+		t.Fatalf("229.005-T:TestValidatePlanReviewPassBudget_CapsAtTwoPasses: first pass: %v", err)
+	}
+	one, two := 1, 2
+	if err := ValidatePlanReviewPassBudget(&CanonicalReviewManifest{LatestAttempt: &one}, "PASS"); err != nil {
+		t.Fatalf("second pass must allow PASS: %v", err)
+	}
+	if err := ValidatePlanReviewPassBudget(&CanonicalReviewManifest{LatestAttempt: &two}, "PASS"); !errors.Is(err, ErrPlanReviewPassCapReached) {
+		t.Fatalf("third pass must fail: %v", err)
+	}
+}
+
+func TestRecordReviewResult_CASBackoffRecoversFromTransientLock(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	lock, err := acquireSharedFileLock(absOf(root, recManifestRel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		time.Sleep(250 * time.Millisecond)
+		_ = lock.release()
+		close(done)
+	}()
+	defer func() { <-done }()
+	r := baseResult(1, "FAIL")
+	r.InPlace, r.ArtifactPath = true, ""
+	if err := RecordReviewResult(root, r); err != nil {
+		t.Fatalf("229.005-T:TestRecordReviewResult_CASBackoffRecoversFromTransientLock: %v", err)
+	}
+}
+
+func TestInPlaceReviewRecoveryPreservesTransaction(t *testing.T) {
+	for _, mode := range []string{"plan-only", "manifest-only", "both", "foreign-plan"} {
+		t.Run(mode, func(t *testing.T) {
+			root := newRecorderWorkspace(t, "")
+			oldPlan, err := CaptureFilePreState(root, recPlanRel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldManifest, err := CaptureFilePreState(root, recManifestRel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := baseResult(1, "PASS")
+			r.InPlace, r.ArtifactPath = true, ""
+			planNew, manifestNew, err := prepareInPlaceRecording(recPlanRel, recManifestRel, oldPlan, oldManifest, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			intent := reviewIntent{Version: 2, Manifest: recManifestRel, Plan: recPlanRel, Attempt: 1,
+				PlanOldSHA256: oldPlan.SHA256Hex, PlanOld: oldPlan.RawBytes, PlanNew: planNew,
+				ManifestOld: oldManifest.RawBytes, ManifestNew: manifestNew, ManifestExists: oldManifest.Exists,
+				PlanMode: oldPlan.Mode, ManifestMode: oldManifest.Mode}
+			raw, err := json.Marshal(intent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeRel(t, root, pendingIntentRel(recManifestRel), raw)
+			if mode == "plan-only" || mode == "both" {
+				writeRel(t, root, recPlanRel, planNew)
+			}
+			if mode == "manifest-only" || mode == "both" {
+				writeRel(t, root, recManifestRel, manifestNew)
+			}
+			if mode == "foreign-plan" {
+				writeRel(t, root, recPlanRel, []byte("foreign edit\n"))
+			}
+			outcome, err := RecoverReviewRecording(root, recManifestRel)
+			if mode == "foreign-plan" {
+				if err == nil {
+					t.Fatal("foreign edit must block recovery")
+				}
+				if _, err := os.Stat(intentAbsFor(root, recManifestRel)); err != nil {
+					t.Fatalf("intent must remain: %v", err)
+				}
+				return
+			}
+			want := RecoveryRolledForward
+			if mode == "plan-only" {
+				want = RecoveryRolledBack
+			}
+			if err != nil || outcome != want {
+				t.Fatalf("recover %s: %s %v", mode, outcome, err)
+			}
+			got, err := os.ReadFile(absOf(root, recPlanRel))
+			expected := planNew
+			if want == RecoveryRolledBack {
+				expected = oldPlan.RawBytes
+			}
+			if err != nil || string(got) != string(expected) {
+				t.Fatalf("recovered plan differs: %v", err)
+			}
+		})
+	}
+}
+
+func TestInPlaceReviewAdvisoryAndVolatileContent(t *testing.T) {
+	root := newRecorderWorkspace(t, "")
+	r := baseResult(1, "ADVISORY")
+	r.InPlace, r.ArtifactPath = true, ""
+	r.RosterExtras = map[string]any{"p0_open": 0, "p1_open": 0}
+	if err := RecordReviewResult(root, r); err != nil {
+		t.Fatal(err)
+	}
+	res := ReadReviewManifest(root, recManifestRel)
+	if admission, reason := EvaluateHarvestAdmission(res, 2, PlanBinding{PlanID: "demo", PlanPath: recPlanRel}); admission != HarvestAdmitted {
+		t.Fatalf("advisory with no blockers must be PASS: %s %s", admission, reason)
+	}
+	for _, body := range []string{"Current commit: {{COMMIT_SHA}}\n", "Current commit: abcdef123456\n"} {
+		root = newRecorderWorkspace(t, "")
+		r.ArtifactBody = []byte(body)
+		if err := RecordReviewResult(root, r); !errors.Is(err, ErrReviewResultInvalid) {
+			t.Fatalf("volatile self-reference must be refused: %v", err)
+		}
 	}
 }
 
