@@ -16,6 +16,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 // WorktreeEntry is one record from `git status --porcelain=v1 -z --untracked-files=all --no-renames`.
@@ -185,7 +187,7 @@ func (r *FilesystemTopologyReaders) WorktreeStatus() ([]WorktreeEntry, error) {
 	if topDir == "" || terr != nil || werr != nil || !os.SameFile(topInfo, wsInfo) {
 		return nil, fmt.Errorf("workspace %q is not the repository top level %q", r.Workspace, topDir)
 	}
-	out, err := carryForwardGit(r.Workspace, 16<<20, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+	out, err := carryForwardGit(r.Workspace, 16<<20, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
 	if err != nil {
 		return nil, err
 	}
@@ -408,12 +410,14 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 	entries = visible
 
 	var baseline *WorktreeBaseline
-	var ownedSet map[string]bool
+	var ownedPaths []string
+	ownershipAvailable := false
 	allowOwned := false
 	if ar, ok := readers.(ownedPendingReader); ok {
 		allowOwned = ar.AllowsOwnedPending()
 	}
 	if br, ok := readers.(WorktreeBaselineReader); ok {
+		ownershipAvailable = true
 		b, owned, berr := br.WorktreeBaseline()
 		if berr != nil {
 			check.Status = "blocked"
@@ -423,10 +427,7 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 			return check
 		}
 		baseline = b
-		ownedSet = make(map[string]bool, len(owned))
-		for _, p := range owned {
-			ownedSet[p] = true
-		}
+		ownedPaths = owned
 	}
 
 	var prefixes, exact []string
@@ -495,8 +496,8 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 		group := byPath[path]
 		e := group[0]
 		if baseline != nil && !matchesCarryForward(path, prefixes, exactSet) {
-			if be, isForeign := baseline.ForeignPaths[path]; isForeign {
-				if ownedSet[path] || foreignDigestMutated(workspace, path, be) {
+			if _, isForeign := baseline.ForeignPaths[path]; isForeign {
+				if len(EvaluatePathIntersectionOwnership(ownedPaths, []string{path})) != 0 {
 					overlap = append(overlap, path)
 				} else {
 					foreign = append(foreign, path)
@@ -504,12 +505,24 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 				continue
 			}
 		}
-		if allowOwned && ownedSet[path] && !matchesCarryForward(path, prefixes, exactSet) && pathNoLinks(workspace, path) {
-			owned = append(owned, path)
+		if matchesCarryForward(path, prefixes, exactSet) && !carryForwardPathSafe(workspace, path) {
+			blocking = append(blocking, path)
 			continue
 		}
-		if !stashOK[path] && (!matchesCarryForward(e.Path, prefixes, exactSet) || !carryForwardPathSafe(workspace, e.Path)) {
-			blocking = append(blocking, e.Path)
+		if !stashOK[path] && !matchesCarryForward(e.Path, prefixes, exactSet) {
+			if !ownershipAvailable {
+				blocking = append(blocking, path)
+				continue
+			}
+			if len(EvaluatePathIntersectionOwnership(ownedPaths, []string{path})) != 0 {
+				if allowOwned && pathNoLinks(workspace, path) {
+					owned = append(owned, path)
+				} else {
+					overlap = append(overlap, path)
+				}
+			} else {
+				foreign = append(foreign, path)
+			}
 			continue
 		}
 		if len(group) > 1 {
@@ -527,18 +540,6 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 		}
 		carried = append(carried, e.Path)
 	}
-	// A baseline foreign path that left the status (restored or deleted) is still verified by digest.
-	if baseline != nil {
-		for _, p := range sortedForeignPaths(baseline) {
-			if _, inStatus := byPath[p]; inStatus || matchesCarryForward(p, prefixes, exactSet) {
-				continue
-			}
-			if ownedSet[p] || foreignDigestMutated(workspace, p, baseline.ForeignPaths[p]) {
-				overlap = append(overlap, p)
-			}
-		}
-	}
-
 	d := check.Details
 	d["carry_forward_paths"] = carried
 	d["carry_forward_prefixes"] = nonNilStrs(prefixes)
@@ -547,9 +548,8 @@ func WorktreeCleanlinessCheck(workspace string, readers any) TopologyCheck {
 	if allowOwned {
 		d["owned_pending_paths"] = owned
 	}
-	if baseline != nil {
-		d["foreign_excluded_paths"] = foreign
-	}
+	d["foreign_excluded_paths"] = foreign
+	d["foreign_ignored_paths"] = foreign
 	if stashWarning != "" {
 		d["stash_reference_warning"] = stashWarning
 	}
@@ -665,9 +665,27 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// worktreeFileDigest returns the SHA-256 of the working-tree file, "" when absent, and a stable
-// marker for anything that is not a regular file.
-func worktreeFileDigest(workspace, rel string) string {
+// ShouldCaptureWorktreeBaseline reports whether capture was explicitly requested.
+func ShouldCaptureWorktreeBaseline(requested bool) bool {
+	return requested
+}
+
+// EvaluatePathIntersectionOwnership returns foreign paths intersecting owned paths.
+func EvaluatePathIntersectionOwnership(ownedPaths, dirtyForeignPaths []string) []string {
+	var overlap []string
+	for _, foreign := range dirtyForeignPaths {
+		for _, owned := range ownedPaths {
+			owned = strings.TrimSuffix(owned, "/")
+			if owned != "" && (foreign == owned || strings.HasPrefix(foreign, owned+"/") || strings.HasPrefix(owned, foreign+"/")) {
+				overlap = append(overlap, foreign)
+				break
+			}
+		}
+	}
+	return uniqueSortedPaths(overlap)
+}
+
+func canonicalGitBlobDigest(workspace, rel string) string {
 	full := filepath.Join(workspace, filepath.FromSlash(rel))
 	info, err := os.Lstat(full)
 	if err != nil {
@@ -680,7 +698,21 @@ func worktreeFileDigest(workspace, rel string) string {
 	if err != nil {
 		return "unreadable"
 	}
+	return canonicalDigestBytes(rel, raw)
+}
+
+func canonicalDigestBytes(rel string, raw []byte) string {
+	ext := strings.ToLower(filepath.Ext(rel))
+	if ext != ".bat" && ext != ".cmd" {
+		raw = ops.NormalizeManagedTextBytes(rel, raw)
+	}
 	return sha256Hex(raw)
+}
+
+// worktreeFileDigest returns the SHA-256 of the working-tree file, "" when absent, and a stable
+// marker for anything that is not a regular file.
+func worktreeFileDigest(workspace, rel string) string {
+	return canonicalGitBlobDigest(workspace, rel)
 }
 
 // indexFileDigest returns the SHA-256 of the staged content of rel, "" when it is not in the index.
@@ -689,7 +721,7 @@ func indexFileDigest(workspace, rel string) string {
 	if err != nil {
 		return ""
 	}
-	return sha256Hex(out)
+	return canonicalDigestBytes(rel, out)
 }
 
 func foreignDigestMutated(workspace, rel string, be WorktreeBaselineEntry) bool {
@@ -722,6 +754,35 @@ func CaptureWorktreeBaseline(workspace, backlogPrefix string) (WorktreeBaseline,
 
 // CaptureWorktreeBaselineForShipment is CaptureWorktreeBaseline bound to a shipment ID.
 func CaptureWorktreeBaselineForShipment(workspace, backlogPrefix, shipmentID string) (WorktreeBaseline, error) {
+	old, err := LoadWorktreeBaseline(workspace)
+	if err != nil {
+		return WorktreeBaseline{}, err
+	}
+	if old != nil && old.ShipmentID != "" && old.ShipmentID != shipmentID {
+		if !safeBacklogID(old.ShipmentID) {
+			return WorktreeBaseline{}, errors.New("BASELINE_SHIPMENT_MISMATCH: prior shipment ID is invalid")
+		}
+		matches := 0
+		terminal := false
+		for _, dir := range DiscoverBacklogDirs(workspace) {
+			p := filepath.Join(dir, old.ShipmentID+".md")
+			if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return WorktreeBaseline{}, err
+			}
+			matches++
+			fm, framed, err := closureFrontmatterOf(p)
+			if err != nil || !framed || fm["artifact_type"] != "shipment" {
+				return WorktreeBaseline{}, errors.New("BASELINE_SHIPMENT_MISMATCH: prior shipment is unreadable")
+			}
+			st, _ := fm["status"].(string)
+			terminal = st == "shipped" || st == "abandoned" || st == "archived"
+		}
+		if matches != 1 || !terminal {
+			return WorktreeBaseline{}, errors.New("BASELINE_SHIPMENT_MISMATCH: prior shipment is not terminal")
+		}
+	}
 	entries, prefixes, exact, err := worktreeStatusAndConfig(workspace, backlogPrefix)
 	if err != nil {
 		return WorktreeBaseline{}, err
@@ -782,15 +843,7 @@ func writeWorktreeBaseline(workspace string, b WorktreeBaseline) error {
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
-	tmp := full + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, full); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return ops.AtomicWriteNormalizedText(full, append(raw, '\n'), 0o644)
 }
 
 // LoadWorktreeBaseline reads the persisted Part B baseline. An absent file yields (nil, nil); an
@@ -835,10 +888,6 @@ func ClassifyWorktreeDeltas(workspace, backlogPrefix string, baseline *WorktreeB
 	if err != nil {
 		return WorktreeDeltaClassification{}, err
 	}
-	ownedSet := make(map[string]bool, len(agentOwnedPaths))
-	for _, p := range agentOwnedPaths {
-		ownedSet[p] = true
-	}
 	var cl WorktreeDeltaClassification
 	seen := map[string]bool{}
 	for _, e := range entries {
@@ -852,8 +901,8 @@ func ClassifyWorktreeDeltas(workspace, backlogPrefix string, baseline *WorktreeB
 			continue
 		}
 		if baseline != nil {
-			if be, ok := baseline.ForeignPaths[p]; ok {
-				if ownedSet[p] || foreignDigestMutated(workspace, p, be) {
+			if _, ok := baseline.ForeignPaths[p]; ok {
+				if len(EvaluatePathIntersectionOwnership(agentOwnedPaths, []string{p})) != 0 {
 					cl.Overlap = append(cl.Overlap, p)
 				} else {
 					cl.Foreign = append(cl.Foreign, p)
@@ -861,16 +910,10 @@ func ClassifyWorktreeDeltas(workspace, backlogPrefix string, baseline *WorktreeB
 				continue
 			}
 		}
-		cl.Owned = append(cl.Owned, p)
-	}
-	if baseline != nil {
-		for _, p := range sortedForeignPaths(baseline) {
-			if seen[p] || worktreeDeltaAllowed(p, backlogPrefix, prefixes, exact) {
-				continue
-			}
-			if ownedSet[p] || foreignDigestMutated(workspace, p, baseline.ForeignPaths[p]) {
-				cl.Overlap = append(cl.Overlap, p)
-			}
+		if len(EvaluatePathIntersectionOwnership(agentOwnedPaths, []string{p})) != 0 {
+			cl.Owned = append(cl.Owned, p)
+		} else {
+			cl.Foreign = append(cl.Foreign, p)
 		}
 	}
 	return cl, nil

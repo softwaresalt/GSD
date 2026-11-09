@@ -383,6 +383,8 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 		return runGateCopilotReview(rest, stdout, stderr)
 	case "pipeline-topology":
 		return runGatePipelineTopology(rest, stdout, stderr)
+	case "line-endings":
+		return runGateLineEndings(rest, stdout, stderr)
 	case "dag-readiness":
 		return runGateDAGReadiness(rest, stdout, stderr)
 	case "closure-evidence":
@@ -392,6 +394,53 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 		write(stderr, GateUsage)
 		return 2
 	}
+}
+
+func runGateLineEndings(args []string, stdout, stderr io.Writer) int {
+	workspace := "."
+	emitJSON := false
+	var paths []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--json":
+			emitJSON = true
+		case "--workspace":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			workspace = args[i]
+		case "--path":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --path")
+				return 2
+			}
+			paths = append(paths, args[i])
+		default:
+			writef(stderr, "Unknown line-endings argument: %s\n", args[i])
+			return 2
+		}
+	}
+	report, err := gates.EvaluateLineEndingPreflight(workspace, paths)
+	if err != nil {
+		writef(stderr, "line-ending preflight: %v\n", err)
+		return 2
+	}
+	if emitJSON {
+		raw, err := json.MarshalIndent(report, "", "  ")
+		if err != nil {
+			return 2
+		}
+		writeln(stdout, string(raw))
+	} else {
+		writef(stdout, "CRLF: %d; mixed: %d; BOM: %d\n", report.CRLFCount, report.MixedNewlineCount, report.BOMCount)
+	}
+	if report.CRLFCount != 0 || report.MixedNewlineCount != 0 || report.BOMCount != 0 {
+		return 1
+	}
+	return 0
 }
 
 func hasHelpFlag(args []string) bool {
@@ -1040,23 +1089,17 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	if phase == "pre_claim" || phase == "post_claim" || phase == "lifecycle" {
 		readers := &gates.FilesystemTopologyReaders{Workspace: workspace, BacklogPrefix: backlogPrefixOf(workspace), ShipmentID: shipment, OwnedPaths: ownedPaths, AllowOwnedPending: phase == "post_claim" || phase == "lifecycle"}
 		var captureErr error
-		capture := captureBaseline
-		if !capture && len(blocking) == 0 && !claimNotObserved {
-			switch phase {
-			case "pre_claim":
-				capture = true
-			case "post_claim":
-				if b, _, berr := readers.WorktreeBaseline(); berr == nil && b == nil {
-					capture = true
-				}
-			}
-		}
+		capture := gates.ShouldCaptureWorktreeBaseline(captureBaseline)
 		if capture {
 			_, captureErr = gates.CaptureWorktreeBaselineForShipment(workspace, readers.BacklogPrefix, shipment)
 		}
 		wc := gates.WorktreeCleanlinessCheck(workspace, readers)
 		if captureErr != nil {
-			wc = gates.TopologyCheck{Name: "worktree_cleanliness", Status: "blocked", Token: gates.TokenWorktreeStatusUnavailable,
+			token := gates.TokenWorktreeStatusUnavailable
+			if strings.Contains(captureErr.Error(), "BASELINE_SHIPMENT_MISMATCH") {
+				token = "BASELINE_SHIPMENT_MISMATCH"
+			}
+			wc = gates.TopologyCheck{Name: "worktree_cleanliness", Status: "blocked", Token: token,
 				Message: "worktree baseline could not be captured: " + captureErr.Error(), Details: map[string]any{}}
 		}
 		wcStatus := wc.Status

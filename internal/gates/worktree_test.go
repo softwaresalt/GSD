@@ -1,6 +1,7 @@
 package gates
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,56 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestPreClaimProbe_SideEffectFreeWithoutCaptureFlag(t *testing.T) {
+	if ShouldCaptureWorktreeBaseline(false) {
+		t.Fatal("229.001-T:TestPreClaimProbe_SideEffectFreeWithoutCaptureFlag: capture requires explicit flag")
+	}
+	if !ShouldCaptureWorktreeBaseline(true) {
+		t.Fatal("explicit capture request was ignored")
+	}
+}
+
+func TestWorktreeCleanliness_PathIntersectionOwnership(t *testing.T) {
+	got := EvaluatePathIntersectionOwnership([]string{"owned"}, []string{"foreign/a", "owned/a"})
+	if !reflect.DeepEqual(got, []string{"owned/a"}) {
+		t.Fatalf("229.001-T:TestWorktreeCleanliness_PathIntersectionOwnership: overlap = %v", got)
+	}
+	dir := wtRepo(t)
+	for i := 0; i < 15; i++ {
+		cfWrite(t, dir, fmt.Sprintf("tracked/%02d.txt", i), "before\n")
+	}
+	cfCommit(t, dir)
+	for i := 0; i < 15; i++ {
+		cfWrite(t, dir, fmt.Sprintf("tracked/%02d.txt", i), "after\n")
+	}
+	for i := 0; i < 59; i++ {
+		cfWrite(t, dir, fmt.Sprintf("foreign/%02d.txt", i), "new\n")
+	}
+	c := WorktreeCleanlinessCheck(dir, &FilesystemTopologyReaders{Workspace: dir, BacklogPrefix: ".backlogit/", OwnedPaths: []string{"owned"}})
+	if c.Status != "passed" || len(wtDetailStrings(t, c, "foreign_ignored_paths")) != 74 {
+		t.Fatalf("disjoint paths should be ignored: %+v", c)
+	}
+	c = WorktreeCleanlinessCheck(dir, &FilesystemTopologyReaders{Workspace: dir, BacklogPrefix: ".backlogit/", OwnedPaths: []string{"tracked/00.txt"}})
+	if c.Token != TokenForeignFileOverlap || !reflect.DeepEqual(wtDetailStrings(t, c, "foreign_overlap_paths"), []string{"tracked/00.txt"}) {
+		t.Fatalf("owned foreign path must block: %+v", c)
+	}
+}
+
+func TestWorktreeCleanliness_CanonicalGitDigestDomain(t *testing.T) {
+	dir := wtRepo(t)
+	cfWrite(t, dir, "src/text.txt", "one\ntwo\n")
+	cfRunGit(t, dir, "", "add", "src/text.txt")
+	cfWrite(t, dir, "src/text.txt", "one\r\ntwo\r\n")
+	got := canonicalGitBlobDigest(dir, "src/text.txt")
+	if got == "" || got != indexFileDigest(dir, "src/text.txt") {
+		t.Fatalf("229.001-T:TestWorktreeCleanliness_CanonicalGitDigestDomain: worktree=%q index=%q", got, indexFileDigest(dir, "src/text.txt"))
+	}
+	cfWrite(t, dir, "src/test.cmd", "one\r\ntwo\r\n")
+	if got := canonicalGitBlobDigest(dir, "src/test.cmd"); got != sha256Hex([]byte("one\r\ntwo\r\n")) {
+		t.Fatalf("cmd digest must preserve bytes: %s", got)
+	}
+}
 
 const wtValidConfig = "schema_version: 1.0.0\nfiles:\n  - .gsd/config.yaml\ndirectories:\n  - .gsd/notes/\n"
 
@@ -72,25 +123,25 @@ func TestWorktreeCleanlinessConfiguredFileAndDirEligible(t *testing.T) {
 	}
 }
 
-func TestWorktreeCleanlinessUnconfiguredGsdFileBlocks(t *testing.T) {
+func TestWorktreeCleanlinessUnconfiguredGsdFileIgnored(t *testing.T) {
 	dir := wtRepo(t)
 	cfWrite(t, dir, ".gsd/other.yaml", "a: 2\n")
 	c := wtCheck(dir)
-	if c.Token != TokenWorktreeDirty || !reflect.DeepEqual(wtDetailStrings(t, c, "blocking_paths"), []string{".gsd/other.yaml"}) {
+	if c.Token != TokenWorktreeClean || !reflect.DeepEqual(wtDetailStrings(t, c, "foreign_ignored_paths"), []string{".gsd/other.yaml"}) {
 		t.Fatalf("unexpected: %+v", c)
 	}
 }
 
-func TestWorktreeCleanlinessOtherDirtBlocks(t *testing.T) {
+func TestWorktreeCleanlinessOtherDirtIgnored(t *testing.T) {
 	dir := wtRepo(t)
 	cfWrite(t, dir, "src/main.go", "package main // dirty\n")
 	cfWrite(t, dir, ".gsd/config.yaml", "a: 2\n")
 	c := wtCheck(dir)
-	if c.Token != TokenWorktreeDirty || c.Status != "blocked" {
+	if c.Token != TokenCarryForwardEligible || c.Status != "passed" {
 		t.Fatalf("unexpected: %+v", c)
 	}
-	if got := wtDetailStrings(t, c, "blocking_paths"); !reflect.DeepEqual(got, []string{"src/main.go"}) {
-		t.Fatalf("blocking_paths = %v", got)
+	if got := wtDetailStrings(t, c, "foreign_ignored_paths"); !reflect.DeepEqual(got, []string{"src/main.go"}) {
+		t.Fatalf("foreign_ignored_paths = %v", got)
 	}
 }
 
@@ -136,18 +187,18 @@ func TestWorktreeCleanlinessCarryForwardFileItselfDirty(t *testing.T) {
 	})
 }
 
-func TestWorktreeCleanlinessWorkingTreeWideningStillBlocks(t *testing.T) {
+func TestWorktreeCleanlinessWorkingTreeWideningDoesNotCarryForeign(t *testing.T) {
 	dir := wtRepo(t)
 	cfWrite(t, dir, CarryForwardConfigPath, "schema_version: 1.0.0\ndirectories:\n  - .gsd/notes/\nfiles:\n  - .gsd/config.yaml\n  - .gsd/other.yaml\n")
 	cfWrite(t, dir, "src/main.go", "package main // dirty\n")
 	cfWrite(t, dir, ".gsd/other.yaml", "a: 2\n")
 	c := wtCheck(dir)
-	if c.Token != TokenWorktreeDirty {
-		t.Fatalf("working-tree-only widening must not admit dirt: %+v", c)
+	if c.Token != TokenCarryForwardEligible {
+		t.Fatalf("working-tree-only widening must not carry foreign dirt: %+v", c)
 	}
-	got := wtDetailStrings(t, c, "blocking_paths")
+	got := wtDetailStrings(t, c, "foreign_ignored_paths")
 	if !reflect.DeepEqual(got, []string{".gsd/other.yaml", "src/main.go"}) {
-		t.Fatalf("blocking_paths = %v", got)
+		t.Fatalf("foreign_ignored_paths = %v", got)
 	}
 	carried := wtDetailStrings(t, c, "carry_forward_paths")
 	if !reflect.DeepEqual(carried, []string{CarryForwardConfigPath}) {
@@ -351,10 +402,10 @@ func TestWorktreeCleanlinessStashDocsNotQualifying(t *testing.T) {
 	cfWrite(t, dir, "src/x.go", "package x\n")
 	c := wtCheck(dir)
 	want := []string{"docs/archived.md", "docs/bold.md", "docs/tracked.md", "docs/unreferenced.md", "src/x.go"}
-	got := append([]string(nil), wtDetailStrings(t, c, "blocking_paths")...)
+	got := append([]string(nil), wtDetailStrings(t, c, "foreign_ignored_paths")...)
 	sort.Strings(got)
-	if c.Token != TokenWorktreeDirty || !reflect.DeepEqual(got, want) {
-		t.Fatalf("blocking = %v, want %v (%+v)", got, want, c)
+	if c.Status != "passed" || !reflect.DeepEqual(got, want) {
+		t.Fatalf("foreign ignored = %v, want %v (%+v)", got, want, c)
 	}
 	if len(wtDetailStrings(t, c, "stash_referenced_paths")) != 0 {
 		t.Fatalf("nothing should qualify: %+v", c.Details)
@@ -385,25 +436,19 @@ func TestWorktreeCleanlinessStashMalformedOrSymlinkedQualifiesNothing(t *testing
 			cfWrite(t, dir, "docs/req.md", "r\n")
 			setup(t, dir)
 			c := wtCheck(dir)
-			if name == "symlink" || name == "missing" {
-				// stash.jsonl itself may be reported as dirt; the document must still block.
-				if c.Token != TokenWorktreeDirty {
-					t.Fatalf("unexpected: %+v", c)
-				}
-			}
-			if c.Token != TokenWorktreeDirty || len(wtDetailStrings(t, c, "stash_referenced_paths")) != 0 {
+			if c.Status != "passed" || len(wtDetailStrings(t, c, "stash_referenced_paths")) != 0 {
 				t.Fatalf("unexpected: %+v", c)
 			}
 			if c.Details["stash_reference_warning"] == nil {
 				t.Fatalf("expected stash_reference_warning: %+v", c.Details)
 			}
-			blocking := wtDetailStrings(t, c, "blocking_paths")
+			blocking := wtDetailStrings(t, c, "foreign_ignored_paths")
 			found := false
 			for _, p := range blocking {
 				found = found || p == "docs/req.md"
 			}
 			if !found {
-				t.Fatalf("docs/req.md must block: %v", blocking)
+				t.Fatalf("docs/req.md must remain foreign: %v", blocking)
 			}
 		})
 	}
@@ -528,12 +573,12 @@ func TestClassifyWorktreeDeltas(t *testing.T) {
 	}
 	cfWrite(t, dir, "docs/op.md", "mutated by agent\n")
 	cl, _ = ClassifyWorktreeDeltas(dir, ".backlogit/", &b, nil)
-	if !reflect.DeepEqual(cl.Overlap, []string{"docs/op.md"}) {
-		t.Fatalf("mutated foreign digest must overlap: %+v", cl)
+	if len(cl.Overlap) != 0 {
+		t.Fatalf("disjoint foreign digest changes must not overlap: %+v", cl)
 	}
 }
 
-func TestWorktreeCleanlinessForeignRestoredOrDeletedOverlaps(t *testing.T) {
+func TestWorktreeCleanlinessForeignRestoredOrDeletedIgnored(t *testing.T) {
 	dir := wtForeignRepo(t)
 	if _, err := CaptureWorktreeBaselineForShipment(dir, ".backlogit/", "229-S"); err != nil {
 		t.Fatal(err)
@@ -541,8 +586,8 @@ func TestWorktreeCleanlinessForeignRestoredOrDeletedOverlaps(t *testing.T) {
 	// Restore the tracked operator edit to HEAD: it leaves status but its digest changed.
 	cfWrite(t, dir, "src/main.go", "package main\n")
 	c := WorktreeCleanlinessCheck(dir, wtReader(dir, "229-S"))
-	if c.Token != TokenForeignFileOverlap {
-		t.Fatalf("restored tracked foreign file must overlap: %+v", c)
+	if c.Status != "passed" {
+		t.Fatalf("restored disjoint foreign file must not overlap: %+v", c)
 	}
 
 	dir = wtForeignRepo(t)
@@ -554,12 +599,12 @@ func TestWorktreeCleanlinessForeignRestoredOrDeletedOverlaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	c = WorktreeCleanlinessCheck(dir, wtReader(dir, "229-S"))
-	if c.Token != TokenForeignFileOverlap {
-		t.Fatalf("deleted untracked foreign file must overlap: %+v", c)
+	if c.Status != "passed" {
+		t.Fatalf("deleted untracked foreign file must not overlap: %+v", c)
 	}
 	got, _ := ClassifyWorktreeDeltas(dir, ".backlogit/", &b, nil)
-	if !reflect.DeepEqual(got.Overlap, []string{"docs/op.md"}) {
-		t.Fatalf("classification must report deleted foreign file: %+v", got)
+	if len(got.Overlap) != 0 {
+		t.Fatalf("classification must not report a disjoint overlap: %+v", got)
 	}
 }
 
@@ -570,7 +615,7 @@ func TestWorktreeCleanlinessOwnedPendingOutput(t *testing.T) {
 	}
 	cfWrite(t, dir, "docs/memory/session.md", "pending lifecycle output\n")
 	r := wtReader(dir, "229-S", "docs/memory/session.md")
-	if c := WorktreeCleanlinessCheck(dir, r); c.Token != TokenWorktreeDirty {
+	if c := WorktreeCleanlinessCheck(dir, r); c.Token != TokenForeignFileOverlap {
 		t.Fatalf("owned dirt must still block when the phase does not allow it: %+v", c)
 	}
 	r.AllowOwnedPending = true
@@ -578,8 +623,14 @@ func TestWorktreeCleanlinessOwnedPendingOutput(t *testing.T) {
 		t.Fatalf("owned pending output must not block: %+v", c)
 	}
 	cfWrite(t, dir, "src/other.go", "package main\n")
-	if c := WorktreeCleanlinessCheck(dir, r); c.Token != TokenWorktreeDirty {
-		t.Fatalf("unowned dirt must still block: %+v", c)
+	if c := WorktreeCleanlinessCheck(dir, r); c.Status != "passed" {
+		t.Fatalf("unowned dirt must remain excluded: %+v", c)
+	} else {
+		ignored := append([]string(nil), wtDetailStrings(t, c, "foreign_ignored_paths")...)
+		sort.Strings(ignored)
+		if !reflect.DeepEqual(ignored, []string{"docs/op.md", "src/main.go", "src/other.go"}) {
+			t.Fatalf("foreign paths = %v", ignored)
+		}
 	}
 	_ = os.Remove(filepath.Join(dir, "src", "other.go"))
 	r = wtReader(dir, "229-S", "docs/memory/session.md", "src/main.go")
@@ -609,8 +660,8 @@ func TestWorktreeCleanlinessForeignExcludedAndOverlap(t *testing.T) {
 	}
 	cfWrite(t, dir, "src/other.go", "package main\n")
 	c = WorktreeCleanlinessCheck(dir, wtReader(dir, "229-S"))
-	if c.Token != TokenWorktreeDirty {
-		t.Fatalf("new non-baseline dirt must still block: %+v", c)
+	if c.Status != "passed" {
+		t.Fatalf("new disjoint non-baseline dirt must remain excluded: %+v", c)
 	}
 }
 
@@ -659,11 +710,11 @@ func TestStashReferenceNarrowing(t *testing.T) {
 	if got := wtDetailStrings(t, c, "stash_referenced_paths"); !reflect.DeepEqual(got, []string{"docs/ok.md"}) {
 		t.Fatalf("stash_referenced_paths = %v", got)
 	}
-	got := append([]string(nil), wtDetailStrings(t, c, "blocking_paths")...)
+	got := append([]string(nil), wtDetailStrings(t, c, "foreign_ignored_paths")...)
 	sort.Strings(got)
 	want := []string{"docs/big.md", "docs/data.json", "docs/neg.md", "docs/never.md", "docs/quoted.md", "docs/sq.md"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("blocking = %v, want %v", got, want)
+		t.Fatalf("foreign ignored = %v, want %v", got, want)
 	}
 }
 
