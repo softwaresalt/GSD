@@ -56,8 +56,8 @@ verdict: "PASS"
 
 ### 3.5 Architecture Strategist — `PASS`
 * Acyclic 3-wave dependency DAG verified:
-  * Wave 1 (Core Go Gate & Normalization Foundations): `U2`, `U4`, `U1` (depends on `U4`), `U3` (depends on `U4`)
-  * Wave 2 (Go Consumers of Wave 1 CAS, Normalization, & CLI): `U5` (depends on `U3`, `U4`), `U6` (depends on `U3`, `U4`), `U7` (depends on `U1`)
+  * Wave 1 (Core Go Gate & Normalization Foundations): `U3`, `U4` (depends on `U3`), `U1` (depends on `U4`), `U2` (depends on `U1`)
+  * Wave 2 (Go Consumers of Wave 1 CAS, Normalization, & CLI): `U5` (depends on `U3`, `U4`), `U6` (depends on `U3`, `U4`), `U7` (depends on `U1`, `U2`)
   * Wave 3 (Policy, Skill, and Agent Templates + Installed Mirrors): `U8` (depends on `U1`, `U3`, `U5`), `U9a` (depends on `U5`, `U8`), `U9b` (depends on `U6`, `U7`, `U8`), `U10a` (depends on `U8`, `U9a`), `U10b` (depends on `U1`, `U2`, `U4`, `U6`, `U8`, `U9b`), `U10c` (depends on `U1`, `U6`, `U7`, `U8`, `U9b`).
 
 ### 3.6 Agent-Native Parity Reviewer — `PASS`

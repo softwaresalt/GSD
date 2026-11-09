@@ -41,14 +41,14 @@ Completed Stage pipeline execution (`Step 0.0` -> `Step 6`) in normal mode (`gem
 * **Shipment `236-S`** (`status: queued`, `priority: high`, `labels: ["dag-root"]`, `supersedes: 235-S`):
   * **Covering Feature `229-F`** (`supersedes: 228-F`): *Pragmatic Workflow Simplification: Path-Intersection Ownership, Pathspec Custody, CAS Backoff, and Canonical LF Preflight (DEF97955)*
   * **Wave 1 Tasks (Core Go Gate & Normalization Foundations)**:
-    1. `229.002-T` (`U2`, `size: M`, `complexity: medium`, `labels: ["harness-surface:harness-architect"]`, dependencies: none): *U2: Two-Point Leaf Diffing (pre_dispatch_state -> post_leaf_state) in internal/gates (DEF97955)*
-    2. `229.004-T` (`U4`, `size: M`, `complexity: medium`, `labels: ["harness-surface:harness-architect"]`, dependencies: none): *U4: Write-Boundary LF Normalization and Fast (<30s) Non-Mutating Line-Ending Preflight Gate (DEF97955)*
+    1. `229.003-T` (`U3`, `size: M`, `complexity: medium`, `labels: ["harness-surface:harness-architect"]`, dependencies: none): *U3: Optimistic Concurrency (CAS), Write-Boundary LF Normalization, and Short-Lived File Locks with Exponential Backoff Up to 3 Retries (DEF97955)*
+    2. `229.004-T` (`U4`, `size: M`, `complexity: medium`, `labels: ["harness-surface:harness-architect"]`, blocked by `229.003-T`): *U4: Fast (<30s) Non-Mutating Line-Ending Preflight Gate and RunGateCheck Vacuous-Test Rejection (DEF97955)*
     3. `229.001-T` (`U1`, `size: M`, `complexity: medium`, `labels: ["harness-surface:harness-architect"]`, blocked by `229.004-T`): *U1: Side-Effect-Free pre_claim Probe, Path-Intersection Ownership, and Git-Canonical Digest Domain (DEF97955)*
-    4. `229.003-T` (`U3`, `size: M`, `complexity: medium`, `labels: ["harness-surface:harness-architect"]`, blocked by `229.004-T`): *U3: Optimistic Concurrency (CAS) and Short-Lived File Locks with Exponential Backoff Up to 3 Retries (DEF97955)*
+    4. `229.002-T` (`U2`, `size: M`, `complexity: medium`, `labels: ["harness-surface:harness-architect"]`, blocked by `229.001-T`): *U2: Two-Point Leaf Diffing (pre_dispatch_state -> post_leaf_state) in internal/gates (DEF97955)*
   * **Wave 2 Tasks (Go Consumers of Wave 1 CAS, Normalization, & CLI)**:
     5. `229.005-T` (`U5`, `size: M`, `complexity: medium`, `labels: ["harness-surface:harness-architect"]`, blocked by `229.003-T`, `229.004-T`): *U5: Time-Boxed In-Place Plan Review Recording and Errata-Chain Retirement in internal/ops (DEF97955)*
     6. `229.006-T` (`U6`, `size: M`, `complexity: medium`, `labels: ["harness-surface:harness-architect"]`, blocked by `229.003-T`, `229.004-T`): *U6: Auto-Finalization of Checkpoints at PR Merge and Startup Recovery (gsd checkpoint finalize-merged) (DEF97955)*
-    7. `229.007-T` (`U7`, `size: M`, `complexity: medium`, `labels: ["harness-surface:harness-architect"]`, blocked by `229.001-T`): *U7: Automated Carry-Forward Branch Sync (gsd op git sync-main) in internal/gitops (DEF97955)*
+    7. `229.007-T` (`U7`, `size: M`, `complexity: medium`, `labels: ["harness-surface:harness-architect"]`, blocked by `229.001-T`, `229.002-T`): *U7: Automated Carry-Forward Branch Sync (gsd op git sync-main) in internal/gitops (DEF97955)*
   * **Wave 3 Tasks (Policy, Skill, and Agent Templates + Installed Mirrors)**:
     8. `229.008-T` (`U8`, `size: S`, `complexity: low`, `labels: ["harness-surface:none"]`, blocked by `229.001-T`, `229.003-T`, `229.005-T`): *U8: Workflow Policy Registry and Documentation Audit Simplification (DEF97955)*
     9. `229.009-T` (`U9a`, `size: S`, `complexity: low`, `labels: ["harness-surface:none"]`, blocked by `229.005-T`, `229.008-T`): *U9a: Time-Boxed and In-Place plan-review Skill Simplification (DEF97955)*
