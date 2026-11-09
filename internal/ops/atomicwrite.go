@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -8,12 +9,42 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
+	"unicode/utf8"
 )
 
 // ErrAtomicWriteParentSync reports that the rename took effect on disk but the
 // parent directory could not be synced, so the write is not known to be durable.
 var ErrAtomicWriteParentSync = errors.New("atomic write committed rename but parent directory sync failed")
+
+func NormalizeManagedTextBytes(relPath string, data []byte) []byte {
+	ext := strings.ToLower(filepath.Ext(relPath))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".exe", ".dll", ".so", ".a", ".o", ".wasm", ".woff", ".woff2", ".ttf", ".bin", ".dat", ".db", ".sqlite", ".sqlite3", ".patch":
+		return data
+	}
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return data
+	}
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	if ext == ".bat" || ext == ".cmd" {
+		return data
+	}
+	return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+}
+
+func AtomicWriteNormalizedText(path string, data []byte, perm fs.FileMode) error {
+	return atomicWriteNormalizedChecked(path, data, perm, nil)
+}
+
+func atomicWriteNormalizedChecked(path string, data []byte, perm fs.FileMode, beforeRename func() error) error {
+	data = NormalizeManagedTextBytes(path, data)
+	return atomicWriteFuncChecked(path, perm, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	}, beforeRename)
+}
 
 // syncParentDir is the directory-durability seam; tests replace it.
 var syncParentDir = syncDirectory
@@ -79,6 +110,10 @@ func AtomicWriteFile(path string, data []byte, perm fs.FileMode) error {
 //
 // This is the only sanctioned way for safe operations to mutate a file.
 func AtomicWriteFunc(path string, perm fs.FileMode, fill func(w io.Writer) error) (err error) {
+	return atomicWriteFuncChecked(path, perm, fill, nil)
+}
+
+func atomicWriteFuncChecked(path string, perm fs.FileMode, fill func(w io.Writer) error, beforeRename func() error) (err error) {
 	dir := filepath.Dir(path)
 	if info, lerr := os.Lstat(path); lerr == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
@@ -114,6 +149,11 @@ func AtomicWriteFunc(path string, perm fs.FileMode, fill func(w io.Writer) error
 	closed = true
 	if err = tmp.Close(); err != nil {
 		return fmt.Errorf("atomic write: close: %w", err)
+	}
+	if beforeRename != nil {
+		if err = beforeRename(); err != nil {
+			return fmt.Errorf("atomic write: pre-rename check: %w", err)
+		}
 	}
 	if err = os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("atomic write: rename: %w", err)

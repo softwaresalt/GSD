@@ -1,0 +1,415 @@
+package ops
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+var ErrCASContentionExhausted = errors.New("CAS_CONTENTION_EXHAUSTED")
+var ErrCASConflict = errors.New("CAS conflict")
+
+const MaxRetries = 3
+
+type FilePreState struct {
+	Exists          bool
+	Size            int64
+	Mode            fs.FileMode
+	ModTimeUnixNano int64
+	SHA256Hex       string
+	RawBytes        []byte
+}
+
+type CASBackoffConfig struct {
+	RandBytes    func([]byte) error
+	Sleep        func(context.Context, time.Duration) error
+	BeforeCheck2 func()
+}
+
+type CASWriteResult struct {
+	Retries   int
+	SHA256Hex string
+}
+
+func CaptureFilePreState(root, relPath string) (FilePreState, error) {
+	var pre FilePreState
+	if relPath == "" || filepath.IsAbs(relPath) || filepath.Clean(relPath) == "." {
+		return pre, fmt.Errorf("invalid relative target %q", relPath)
+	}
+	path, err := ResolveContainedPath(root, relPath)
+	if err != nil {
+		return pre, err
+	}
+	// ResolveContainedPath follows a final link; inspect the original leaf too.
+	leaf := filepath.Join(root, relPath)
+	info, err := os.Lstat(leaf)
+	if errors.Is(err, fs.ErrNotExist) {
+		return pre, nil
+	}
+	if err != nil {
+		return pre, fmt.Errorf("stat target: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return pre, fmt.Errorf("refusing non-regular target %q", relPath)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return pre, fmt.Errorf("open target: %w", err)
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return pre, fmt.Errorf("stat open target: %w", err)
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return pre, fmt.Errorf("target changed while opening: %w", ErrCASConflict)
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return pre, fmt.Errorf("read target: %w", err)
+	}
+	after, err := os.Lstat(leaf)
+	if err != nil || !os.SameFile(info, after) || info.Size() != after.Size() || !info.ModTime().Equal(after.ModTime()) {
+		return pre, fmt.Errorf("target changed while reading: %w", ErrCASConflict)
+	}
+	sum := sha256.Sum256(data)
+	return FilePreState{Exists: true, Size: info.Size(), Mode: info.Mode(), ModTimeUnixNano: info.ModTime().UnixNano(), SHA256Hex: hex.EncodeToString(sum[:]), RawBytes: data}, nil
+}
+
+func computeBackoffDelay(retry int, randBytes func([]byte) error) time.Duration {
+	if retry < 1 {
+		retry = 1
+	}
+	if retry > MaxRetries {
+		retry = MaxRetries
+	}
+	if randBytes == nil {
+		randBytes = func(b []byte) error { _, err := rand.Read(b); return err }
+	}
+	var b [8]byte
+	if err := randBytes(b[:]); err != nil {
+		clear(b[:])
+	}
+	base := 100 * time.Millisecond
+	for i := 1; i < retry; i++ {
+		base *= 4
+	}
+	return base + time.Duration(binary.LittleEndian.Uint64(b[:])%uint64(50*time.Millisecond))
+}
+
+// CASWriteWithBackoff serializes cooperating writers using .<base>.lock.
+// Check 2 narrows, but cannot eliminate, the race with uncooperative writers
+// between verification and rename. Preserving such edits requires U1
+// FOREIGN_FILE_OVERLAP ownership and explicit operator writer exclusion.
+func CASWriteWithBackoff(ctx context.Context, root, relPath string, cfg CASBackoffConfig, mutate func(FilePreState) ([]byte, error)) (CASWriteResult, error) {
+	var result CASWriteResult
+	if mutate == nil {
+		return result, errors.New("nil CAS mutation")
+	}
+	err := casBatch(ctx, root, []string{relPath}, cfg, func(pre map[string]FilePreState) (map[string][]byte, error) {
+		data, err := mutate(pre[relPath])
+		return map[string][]byte{relPath: data}, err
+	}, &result)
+	return result, err
+}
+
+func CASBatchWriteWithBackoff(ctx context.Context, root string, targets []string, cfg CASBackoffConfig, mutateBatch func(map[string]FilePreState) (map[string][]byte, error)) error {
+	return casBatch(ctx, root, targets, cfg, mutateBatch, nil)
+}
+
+type sharedFileLock struct {
+	path  string
+	info  fs.FileInfo
+	token string
+}
+
+func acquireSharedFileLock(path string) (*sharedFileLock, error) {
+	lockPath := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".lock")
+	var token [32]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return nil, fmt.Errorf("lock token: %w", err)
+	}
+	digest := sha256.Sum256(token[:])
+	owner := hex.EncodeToString(digest[:])
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return nil, ErrRecordingActive
+	}
+	if err != nil {
+		return nil, fmt.Errorf("create lock: %w", err)
+	}
+	info, statErr := f.Stat()
+	lock := &sharedFileLock{path: lockPath, info: info, token: owner}
+	metadata, err := json.Marshal(map[string]any{"owner_digest": owner, "pid": os.Getpid(), "agent": "gsd", "timestamp": time.Now().UTC().Format(time.RFC3339Nano)})
+	if err == nil && statErr == nil {
+		_, err = f.Write(append(metadata, '\n'))
+	}
+	if err == nil && statErr == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if statErr != nil {
+		return nil, fmt.Errorf("stat lock: %w", statErr)
+	}
+	if err != nil || closeErr != nil {
+		// Metadata may be incomplete, so only remove the file if its identity
+		// still matches the file this call created.
+		if current, e := os.Lstat(lockPath); e == nil && os.SameFile(info, current) {
+			_ = os.Remove(lockPath)
+		}
+		return nil, fmt.Errorf("write lock: %w", errors.Join(err, closeErr))
+	}
+	return lock, nil
+}
+
+func (l *sharedFileLock) release() error {
+	if err := l.checkOwnership(); err != nil {
+		return err
+	}
+	if err := os.Remove(l.path); err != nil {
+		return fmt.Errorf("remove owned lock: %w", err)
+	}
+	return nil
+}
+
+func (l *sharedFileLock) checkOwnership() error {
+	info, err := os.Lstat(l.path)
+	if err != nil {
+		return fmt.Errorf("lock ownership check: %w", err)
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(l.info, info) {
+		return errors.New("lock ownership changed")
+	}
+	data, err := os.ReadFile(l.path)
+	if err != nil {
+		return fmt.Errorf("read owned lock: %w", err)
+	}
+	var metadata struct {
+		OwnerDigest string `json:"owner_digest"`
+	}
+	if json.Unmarshal(data, &metadata) != nil || metadata.OwnerDigest != l.token {
+		return errors.New("lock owner digest changed")
+	}
+	info, err = os.Lstat(l.path)
+	if err != nil || !os.SameFile(l.info, info) {
+		return errors.New("lock ownership changed before release")
+	}
+	return nil
+}
+
+func sameCAS(a, b FilePreState) bool {
+	return a.Exists == b.Exists && a.Size == b.Size && a.Mode == b.Mode &&
+		a.ModTimeUnixNano == b.ModTimeUnixNano && a.SHA256Hex == b.SHA256Hex
+}
+
+func casFilePerm(mode fs.FileMode) fs.FileMode {
+	return mode & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
+}
+
+func casSleep(ctx context.Context, cfg CASBackoffConfig, retry int) error {
+	d := computeBackoffDelay(retry, cfg.RandBytes)
+	if cfg.Sleep != nil {
+		return cfg.Sleep(ctx, d)
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func casBatch(ctx context.Context, root string, targets []string, cfg CASBackoffConfig, mutate func(map[string]FilePreState) (map[string][]byte, error), result *CASWriteResult) error {
+	if len(targets) == 0 || mutate == nil {
+		return errors.New("empty CAS batch or mutation")
+	}
+	order := append([]string(nil), targets...)
+	sort.Strings(order)
+	paths := make(map[string]string, len(order))
+	seen := make(map[string]bool, len(order))
+	for _, name := range order {
+		if name == "" || filepath.IsAbs(name) || filepath.Clean(name) == "." {
+			return fmt.Errorf("invalid relative target %q", name)
+		}
+		path, err := ResolveContainedPath(root, name)
+		if err != nil {
+			return err
+		}
+		key := filepath.Clean(path)
+		if strings.EqualFold(filepath.VolumeName(key), filepath.VolumeName(root)) && os.PathSeparator == '\\' {
+			key = strings.ToLower(key)
+		}
+		if seen[key] {
+			return fmt.Errorf("duplicate CAS target %q", name)
+		}
+		seen[key], paths[name] = true, path
+	}
+	for retry := 0; retry <= MaxRetries; retry++ {
+		if result != nil {
+			result.Retries = retry
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := casAttempt(ctx, root, order, paths, cfg, mutate, result)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, ErrRecordingActive) && !errors.Is(err, ErrCASConflict) {
+			return err
+		}
+		if retry == MaxRetries {
+			return fmt.Errorf("%w: %v", ErrCASContentionExhausted, err)
+		}
+		if err := casSleep(ctx, cfg, retry+1); err != nil {
+			return err
+		}
+	}
+	return ErrCASContentionExhausted
+}
+
+func casAttempt(ctx context.Context, root string, order []string, paths map[string]string, cfg CASBackoffConfig, mutate func(map[string]FilePreState) (map[string][]byte, error), result *CASWriteResult) (err error) {
+	pre := make(map[string]FilePreState, len(order))
+	for _, name := range order {
+		pre[name], err = CaptureFilePreState(root, name)
+		if err != nil {
+			return err
+		}
+	}
+	mutationPre := make(map[string]FilePreState, len(pre))
+	for name, snapshot := range pre {
+		snapshot.RawBytes = append([]byte(nil), snapshot.RawBytes...)
+		mutationPre[name] = snapshot
+	}
+	candidates, err := mutate(mutationPre)
+	if err != nil {
+		return err
+	}
+	if len(candidates) != len(order) {
+		return errors.New("CAS batch must produce exactly one value per target")
+	}
+	for _, name := range order {
+		if _, ok := candidates[name]; !ok {
+			return fmt.Errorf("missing candidate for %q", name)
+		}
+	}
+	locks := make([]*sharedFileLock, 0, len(order))
+	defer func() {
+		for i := len(locks) - 1; i >= 0; i-- {
+			if releaseErr := locks[i].release(); releaseErr != nil {
+				err = fmt.Errorf("CAS lock release failed: %v; operation: %v", releaseErr, err)
+			}
+		}
+	}()
+	for _, name := range order {
+		lock, lockErr := acquireSharedFileLock(paths[name])
+		if lockErr != nil {
+			return lockErr
+		}
+		locks = append(locks, lock)
+	}
+	for _, name := range order {
+		current, checkErr := CaptureFilePreState(root, name)
+		if checkErr != nil {
+			return checkErr
+		}
+		if !sameCAS(pre[name], current) {
+			return ErrCASConflict
+		}
+	}
+	written := make([]string, 0, len(order))
+	post := make(map[string]FilePreState, len(order))
+	rollback := func(cause error) error {
+		for i := len(written) - 1; i >= 0; i-- {
+			name := written[i]
+			current, e := CaptureFilePreState(root, name)
+			if e != nil || !sameCAS(current, post[name]) {
+				return fmt.Errorf("CAS rollback refused changed target %q: %v; original: %v", name, e, cause)
+			}
+			if pre[name].Exists {
+				e = AtomicWriteFile(paths[name], pre[name].RawBytes, casFilePerm(pre[name].Mode))
+				if e == nil {
+					t := time.Unix(0, pre[name].ModTimeUnixNano)
+					e = os.Chtimes(paths[name], t, t)
+				}
+			} else {
+				e = os.Remove(paths[name])
+				if e == nil {
+					e = syncDirDurable(filepath.Dir(paths[name]))
+				}
+			}
+			if e != nil {
+				return fmt.Errorf("CAS rollback failed for %q: %v; original: %v", name, e, cause)
+			}
+		}
+		return cause
+	}
+	for _, name := range order {
+		perm := fs.FileMode(0o600)
+		if pre[name].Exists {
+			perm = casFilePerm(pre[name].Mode)
+		}
+		writeErr := atomicWriteNormalizedChecked(paths[name], candidates[name], perm, func() error {
+			if e := ctx.Err(); e != nil {
+				return e
+			}
+			if cfg.BeforeCheck2 != nil {
+				cfg.BeforeCheck2()
+			}
+			for _, lock := range locks {
+				if e := lock.checkOwnership(); e != nil {
+					return fmt.Errorf("CAS lock lost: %w", e)
+				}
+			}
+			resolved, e := ResolveContainedPath(root, name)
+			if e != nil {
+				return e
+			}
+			if resolved != paths[name] {
+				return ErrCASConflict
+			}
+			current, e := CaptureFilePreState(root, name)
+			if e != nil {
+				return e
+			}
+			if !sameCAS(pre[name], current) {
+				return ErrCASConflict
+			}
+			return nil
+		})
+		if writeErr != nil && !errors.Is(writeErr, ErrAtomicWriteParentSync) {
+			return rollback(writeErr)
+		}
+		current, e := CaptureFilePreState(root, name)
+		if e != nil {
+			return rollback(fmt.Errorf("CAS post-write verification failed for %q: %v", name, e))
+		}
+		sum := sha256.Sum256(NormalizeManagedTextBytes(paths[name], candidates[name]))
+		if current.SHA256Hex != hex.EncodeToString(sum[:]) {
+			return rollback(errors.New("CAS post-write digest mismatch"))
+		}
+		post[name] = current
+		written = append(written, name)
+		if writeErr != nil {
+			return rollback(writeErr)
+		}
+		if result != nil {
+			result.SHA256Hex = current.SHA256Hex
+		}
+	}
+	return nil
+}
