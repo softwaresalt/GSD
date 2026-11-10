@@ -221,29 +221,77 @@ func syncFileContents(path string) error {
 	return cErr
 }
 
-func cleanOrphanStagingDirs(gsdDir, preserveDir string) {
+func ensureSafeStagingRoot(gsdDir string) (string, error) {
+	if info, lErr := os.Lstat(gsdDir); lErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !info.IsDir() {
+			return "", fmt.Errorf("%w: %s is not a safe directory", ops.ErrPathEscape, gsdDir)
+		}
+	}
+	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
+		return "", err
+	}
+	gsdReal, err := filepath.EvalSymlinks(gsdDir)
+	if err != nil {
+		return "", err
+	}
 	stagingRoot := filepath.Join(gsdDir, "staging")
+	if info, lErr := os.Lstat(stagingRoot); lErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !info.IsDir() {
+			return "", fmt.Errorf("%w: %s is a symlink, reparse point, or non-directory", ops.ErrPathEscape, stagingRoot)
+		}
+	}
+	if err := os.MkdirAll(stagingRoot, 0o755); err != nil {
+		return "", err
+	}
+	stagingReal, err := filepath.EvalSymlinks(stagingRoot)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(filepath.Dir(stagingReal), gsdReal) {
+		return "", fmt.Errorf("%w: staging root %s escapes %s", ops.ErrPathEscape, stagingReal, gsdReal)
+	}
+	return stagingRoot, nil
+}
+
+func cleanOrphanStagingDirs(gsdDir, preserveDir string) error {
+	stagingRoot, err := ensureSafeStagingRoot(gsdDir)
+	if err != nil {
+		return err
+	}
 	entries, err := os.ReadDir(stagingRoot)
 	if err != nil {
-		return
+		return err
 	}
 	preserveAbs, _ := filepath.Abs(preserveDir)
 	for _, e := range entries {
 		cand := filepath.Join(stagingRoot, e.Name())
+		if info, lErr := os.Lstat(cand); lErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
+				return fmt.Errorf("%w: refusing to remove symlink/reparse entry %s under staging", ops.ErrPathEscape, cand)
+			}
+		}
 		candAbs, _ := filepath.Abs(cand)
 		if preserveDir != "" && strings.EqualFold(candAbs, preserveAbs) {
 			continue
 		}
 		_ = os.RemoveAll(cand)
 	}
+	return nil
 }
 
 // RecoverInterruptedActivation deterministically rolls back or rolls forward an interrupted activation.
 func RecoverInterruptedActivation(gsdDir string) error {
+	return recoverInterruptedActivationWithPreserve(gsdDir, "")
+}
+
+func recoverInterruptedActivationWithPreserve(gsdDir, preserveStageDir string) error {
 	intentPath := filepath.Join(gsdDir, bundle.ActivationIntentFilename)
 	info, err := os.Lstat(intentPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
+			if _, lErr := os.Lstat(filepath.Join(gsdDir, "staging")); lErr == nil {
+				return cleanOrphanStagingDirs(gsdDir, preserveStageDir)
+			}
 			return nil
 		}
 		return err
@@ -351,19 +399,24 @@ func RecoverInterruptedActivation(gsdDir string) error {
 	return ops.SyncDirectoryDurable(gsdDir)
 }
 
-// ActivateStagedRuntime executes the transactional 5-boundary activation into gsdDir.
+// ActivateStagedRuntime acquires .runtime-activate.lock and executes the transactional 5-boundary activation into gsdDir.
 func ActivateStagedRuntime(gsdDir string, staged StagedArtifacts, hook func(boundary string) error) (*RuntimeManifest, bool, error) {
 	release, err := AcquireRuntimeActivationLock(gsdDir)
 	if err != nil {
 		return nil, false, err
 	}
 	defer release()
+	return activateStagedRuntimeLocked(gsdDir, staged, hook)
+}
 
+func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook func(boundary string) error) (*RuntimeManifest, bool, error) {
 	// Boundary 0: recover any prior interrupted activation under lock.
-	if err := RecoverInterruptedActivation(gsdDir); err != nil {
+	if err := recoverInterruptedActivationWithPreserve(gsdDir, filepath.Dir(staged.StagedExePath)); err != nil {
 		return nil, false, err
 	}
-	cleanOrphanStagingDirs(gsdDir, filepath.Dir(staged.StagedExePath))
+	if err := cleanOrphanStagingDirs(gsdDir, filepath.Dir(staged.StagedExePath)); err != nil {
+		return nil, false, err
+	}
 	SweepStaleExecutableBackups(gsdDir)
 
 	targetVer := bundle.NormalizeSemver(staged.TargetVersion)

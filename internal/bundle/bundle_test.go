@@ -565,7 +565,8 @@ func TestVersionedBundleResolutionAndCompatibilityPolicy(t *testing.T) {
 	if err := os.WriteFile(v170Path, []byte("PK\x05\x06"+strings.Repeat("\x00", 18)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	validManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","bundle_path":"gsd-assets-v1.6.0.zip"}`
+	sha64 := strings.Repeat("a", 64)
+	validManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","release_tag":"v1.6.0","executable_path":"gsd.exe","executable_sha256":"` + sha64 + `","bundle_path":"gsd-assets-v1.6.0.zip","bundle_sha256":"` + sha64 + `"}`
 	if err := os.WriteFile(manifestPath, []byte(validManifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +578,7 @@ func TestVersionedBundleResolutionAndCompatibilityPolicy(t *testing.T) {
 	}
 
 	// Manifest with mismatched active_version and versioned bundle_path fails closed with ErrRuntimeManifestInvalid.
-	mismatchedManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","bundle_path":"gsd-assets-v1.7.0.zip"}`
+	mismatchedManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","release_tag":"v1.6.0","executable_path":"gsd.exe","executable_sha256":"` + sha64 + `","bundle_path":"gsd-assets-v1.7.0.zip","bundle_sha256":"` + sha64 + `"}`
 	if err := os.WriteFile(manifestPath, []byte(mismatchedManifest), 0o600); err != nil {
 		t.Fatal(err)
 	}

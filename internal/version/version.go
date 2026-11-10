@@ -33,7 +33,7 @@ func resolveArchiveCandidate(dir string) (string, error) {
 func HomeE() (string, error) {
 	if env := os.Getenv("GSD_HOME"); env != "" {
 		if bundle.IsZipPath(env) {
-			return env, nil
+			return bundle.ValidateDirectArchiveForVersion(env, Version)
 		}
 		z, err := resolveArchiveCandidate(env)
 		if err != nil {

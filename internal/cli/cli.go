@@ -444,7 +444,6 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 func runVerifyWorkspace(args []string, stdout, stderr io.Writer) int {
 	var workspacePath, gsdHome, stagingDir string
 	emitJSON := false
-	gsdHome = version.Home()
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -485,6 +484,14 @@ func runVerifyWorkspace(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "verify-workspace requires --workspace <path>")
 		write(stderr, Usage)
 		return 2
+	}
+	if gsdHome == "" {
+		var hErr error
+		gsdHome, hErr = version.HomeE()
+		if hErr != nil {
+			writeln(stderr, hErr.Error())
+			return 1
+		}
 	}
 
 	report, err := verifyworkspace.VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir)
@@ -2887,7 +2894,10 @@ func loadRoutingConfig(workspace string) (map[string]any, []string) {
 		}
 		return nil, []string{fmt.Sprintf("CONFIG_UNPARSEABLE: %s", *guard.ParseError)}
 	}
-	home := version.Home()
+	home, hErr := version.HomeE()
+	if hErr != nil {
+		return nil, []string{"CONFIG_SCHEMA_UNAVAILABLE: " + hErr.Error()}
+	}
 	rawSchema, err := schemacontracts.ReadContractSchemaBytes("config", home, data)
 	if err != nil {
 		return nil, []string{"CONFIG_SCHEMA_UNAVAILABLE: OSError"}
@@ -3000,7 +3010,11 @@ func runEval(args []string, stdout, stderr io.Writer) int {
 			writef(stderr, "Invalid eval matrix: %v\n", err)
 			return 2
 		}
-		home := version.Home()
+		home, hErr := version.HomeE()
+		if hErr != nil {
+			writef(stderr, "Eval run error: %v\n", hErr)
+			return 2
+		}
 		results, err := eval.RunEvalSuite(entries, workspace, home)
 		if err != nil {
 			writef(stderr, "Eval run error: %v\n", err)
@@ -3182,7 +3196,13 @@ func vscodeUserSettingsPath() string {
 }
 
 func runSetupVSCode(stdout, stderr io.Writer) int {
-	home := version.Home()
+	home, err := version.HomeE()
+	if err != nil || home == "" {
+		if err != nil {
+			writeln(stderr, err.Error())
+		}
+		return 1
+	}
 	settingsPath := vscodeUserSettingsPath()
 	if settingsPath == "" {
 		writeln(stderr, "Error: could not determine VS Code user settings path for this OS.")
@@ -3323,9 +3343,16 @@ func copyFromBundleOrTree(home, bundlePrefix, dstDir, matchName string) ([]strin
 	return copyTree(filepath.Join(home, filepath.FromSlash(bundlePrefix)), dstDir, matchName)
 }
 
-func runSetupCopilotCLIWithHome(home string, stdout, _ io.Writer) int {
+func runSetupCopilotCLIWithHome(home string, stdout, stderr io.Writer) int {
 	if home == "" {
-		home = version.Home()
+		var err error
+		home, err = version.HomeE()
+		if err != nil || home == "" {
+			if err != nil {
+				writeln(stderr, err.Error())
+			}
+			return 1
+		}
 	}
 	cfgDir := os.Getenv("COPILOT_HOME")
 	if cfgDir == "" {
@@ -3341,12 +3368,24 @@ func runSetupCopilotCLIWithHome(home string, stdout, _ io.Writer) int {
 }
 
 func runSetupCopilotCLI(stdout, stderr io.Writer) int {
-	return runSetupCopilotCLIWithHome(version.Home(), stdout, stderr)
+	home, err := version.HomeE()
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 1
+	}
+	return runSetupCopilotCLIWithHome(home, stdout, stderr)
 }
 
-func runSetupClaudeWithHome(home string, stdout, _ io.Writer) int {
+func runSetupClaudeWithHome(home string, stdout, stderr io.Writer) int {
 	if home == "" {
-		home = version.Home()
+		var err error
+		home, err = version.HomeE()
+		if err != nil || home == "" {
+			if err != nil {
+				writeln(stderr, err.Error())
+			}
+			return 1
+		}
 	}
 	cfgDir := os.Getenv("CLAUDE_CONFIG_DIR")
 	if cfgDir == "" {
@@ -3362,12 +3401,24 @@ func runSetupClaudeWithHome(home string, stdout, _ io.Writer) int {
 }
 
 func runSetupClaude(stdout, stderr io.Writer) int {
-	return runSetupClaudeWithHome(version.Home(), stdout, stderr)
+	home, err := version.HomeE()
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 1
+	}
+	return runSetupClaudeWithHome(home, stdout, stderr)
 }
 
-func runSetupCodexWithHome(home string, stdout, _ io.Writer) int {
+func runSetupCodexWithHome(home string, stdout, stderr io.Writer) int {
 	if home == "" {
-		home = version.Home()
+		var err error
+		home, err = version.HomeE()
+		if err != nil || home == "" {
+			if err != nil {
+				writeln(stderr, err.Error())
+			}
+			return 1
+		}
 	}
 	cfgDir := os.Getenv("CODEX_HOME")
 	if cfgDir == "" {
@@ -3381,7 +3432,12 @@ func runSetupCodexWithHome(home string, stdout, _ io.Writer) int {
 }
 
 func runSetupCodex(stdout, stderr io.Writer) int {
-	return runSetupCodexWithHome(version.Home(), stdout, stderr)
+	home, err := version.HomeE()
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 1
+	}
+	return runSetupCodexWithHome(home, stdout, stderr)
 }
 
 func registerEnvironment(target, homePath string, stdout, stderr io.Writer) int {
@@ -3779,7 +3835,7 @@ func runBundle(args []string, stdout, stderr io.Writer) int {
 
 	case "list":
 		prefix := ""
-		gsdHome := version.Home()
+		gsdHome := ""
 		emitJSON := false
 		for i := 0; i < len(rest); i++ {
 			switch rest[i] {
@@ -3809,6 +3865,14 @@ func runBundle(args []string, stdout, stderr io.Writer) int {
 					writef(stderr, "Unknown flag for bundle list: %s\n", rest[i])
 					return 2
 				}
+			}
+		}
+		if gsdHome == "" {
+			var hErr error
+			gsdHome, hErr = version.HomeE()
+			if hErr != nil {
+				writef(stderr, "Error resolving gsd_home: %v\n", hErr)
+				return 1
 			}
 		}
 		b, err := bundle.Open(gsdHome)
@@ -3841,7 +3905,7 @@ func runBundle(args []string, stdout, stderr io.Writer) int {
 
 	case "read":
 		entryPath := ""
-		gsdHome := version.Home()
+		gsdHome := ""
 		for i := 0; i < len(rest); i++ {
 			switch rest[i] {
 			case "--gsd-home":
@@ -3868,6 +3932,14 @@ func runBundle(args []string, stdout, stderr io.Writer) int {
 			write(stderr, BundleUsage)
 			return 2
 		}
+		if gsdHome == "" {
+			var hErr error
+			gsdHome, hErr = version.HomeE()
+			if hErr != nil {
+				writef(stderr, "Error resolving gsd_home: %v\n", hErr)
+				return 1
+			}
+		}
 		b, err := bundle.Open(gsdHome)
 		if err != nil {
 			writef(stderr, "Error opening bundle at %s: %v\n", gsdHome, err)
@@ -3885,7 +3957,7 @@ func runBundle(args []string, stdout, stderr io.Writer) int {
 	case "extract-file":
 		entryPath := ""
 		outPath := ""
-		gsdHome := version.Home()
+		gsdHome := ""
 		for i := 0; i < len(rest); i++ {
 			switch rest[i] {
 			case "--output", "-o":
@@ -3918,6 +3990,14 @@ func runBundle(args []string, stdout, stderr io.Writer) int {
 			writeln(stderr, "bundle extract-file requires <entry-path> and --output <dest-path>")
 			write(stderr, BundleUsage)
 			return 2
+		}
+		if gsdHome == "" {
+			var hErr error
+			gsdHome, hErr = version.HomeE()
+			if hErr != nil {
+				writef(stderr, "Error resolving gsd_home: %v\n", hErr)
+				return 1
+			}
 		}
 		b, err := bundle.Open(gsdHome)
 		if err != nil {

@@ -34,8 +34,85 @@ const AltBundleFilename = "gsd.zip"
 // RuntimeManifestFilename is the canonical filename for the workspace-local runtime manifest under .gsd/.
 const RuntimeManifestFilename = "runtime-manifest.json"
 
+// RuntimeManifestSchemaVersion is the schema version for .gsd/runtime-manifest.json.
+const RuntimeManifestSchemaVersion = "1.0.0"
+
 // ActivationIntentFilename is the durable activation journal written before binary/manifest swap under .gsd/.
 const ActivationIntentFilename = "activation-intent.json"
+
+// InstalledBundleRecord records a versioned bundle archive installed under .gsd/.
+type InstalledBundleRecord struct {
+	Version        string `json:"version"`
+	Path           string `json:"path"`
+	SHA256         string `json:"sha256"`
+	InstalledAtUTC string `json:"installed_at_utc"`
+}
+
+// RuntimeManifest is the persisted schema for <workspace>/.gsd/runtime-manifest.json.
+type RuntimeManifest struct {
+	SchemaVersion          string                  `json:"schema_version"`
+	LastOpID               string                  `json:"last_op_id,omitempty"`
+	ActiveVersion          string                  `json:"active_version"`
+	ReleaseTag             string                  `json:"release_tag"`
+	ExecutablePath         string                  `json:"executable_path"`
+	ExecutableSHA256       string                  `json:"executable_sha256"`
+	BundlePath             string                  `json:"bundle_path"`
+	BundleSHA256           string                  `json:"bundle_sha256"`
+	InstalledBundles       []InstalledBundleRecord `json:"installed_bundles"`
+	PreviousVersion        string                  `json:"previous_version,omitempty"`
+	RollbackExecutablePath string                  `json:"rollback_executable_path,omitempty"`
+	RollbackBundlePath     string                  `json:"rollback_bundle_path,omitempty"`
+	UpdatedAtUTC           string                  `json:"updated_at_utc"`
+}
+
+var sha256HexRe = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+
+func isValidSHA256Hex(s string) bool {
+	return sha256HexRe.MatchString(strings.TrimSpace(s))
+}
+
+// ValidateRuntimeManifest validates a RuntimeManifest structure and fields.
+func ValidateRuntimeManifest(rm RuntimeManifest) error {
+	if rm.SchemaVersion != RuntimeManifestSchemaVersion {
+		return fmt.Errorf("%w: unsupported schema_version %q", ErrRuntimeManifestInvalid, rm.SchemaVersion)
+	}
+	if !IsValidSemver(rm.ActiveVersion) {
+		return fmt.Errorf("%w: invalid active_version %q", ErrRuntimeManifestInvalid, rm.ActiveVersion)
+	}
+	if rm.ReleaseTag == "" || !IsValidSemver(rm.ReleaseTag) {
+		return fmt.Errorf("%w: invalid release_tag %q", ErrRuntimeManifestInvalid, rm.ReleaseTag)
+	}
+	if !isCleanSingleFilename(rm.ExecutablePath) {
+		return fmt.Errorf("%w: invalid executable_path %q", ErrRuntimeManifestInvalid, rm.ExecutablePath)
+	}
+	if !isCleanSingleFilename(rm.BundlePath) || !strings.HasSuffix(strings.ToLower(rm.BundlePath), ".zip") {
+		return fmt.Errorf("%w: invalid bundle_path %q", ErrRuntimeManifestInvalid, rm.BundlePath)
+	}
+	if parsedVer, ok := ParseVersionedBundleFilename(rm.BundlePath); ok && parsedVer != NormalizeSemver(rm.ActiveVersion) {
+		return fmt.Errorf("%w: bundle_path %q version does not match active_version %q", ErrRuntimeManifestInvalid, rm.BundlePath, rm.ActiveVersion)
+	}
+	if !isValidSHA256Hex(rm.ExecutableSHA256) {
+		return fmt.Errorf("%w: invalid executable_sha256 %q", ErrRuntimeManifestInvalid, rm.ExecutableSHA256)
+	}
+	if !isValidSHA256Hex(rm.BundleSHA256) {
+		return fmt.Errorf("%w: invalid bundle_sha256 %q", ErrRuntimeManifestInvalid, rm.BundleSHA256)
+	}
+	if rm.PreviousVersion != "" && !IsValidSemver(rm.PreviousVersion) {
+		return fmt.Errorf("%w: invalid previous_version %q", ErrRuntimeManifestInvalid, rm.PreviousVersion)
+	}
+	if rm.RollbackExecutablePath != "" && !isCleanSingleFilename(rm.RollbackExecutablePath) {
+		return fmt.Errorf("%w: invalid rollback_executable_path %q", ErrRuntimeManifestInvalid, rm.RollbackExecutablePath)
+	}
+	if rm.RollbackBundlePath != "" && !isCleanSingleFilename(rm.RollbackBundlePath) {
+		return fmt.Errorf("%w: invalid rollback_bundle_path %q", ErrRuntimeManifestInvalid, rm.RollbackBundlePath)
+	}
+	for _, ib := range rm.InstalledBundles {
+		if !IsValidSemver(ib.Version) || !isCleanSingleFilename(ib.Path) || !strings.HasSuffix(strings.ToLower(ib.Path), ".zip") || !isValidSHA256Hex(ib.SHA256) {
+			return fmt.Errorf("%w: invalid installed_bundles entry %+v", ErrRuntimeManifestInvalid, ib)
+		}
+	}
+	return nil
+}
 
 var (
 	// ErrRuntimeManifestInvalid reports a malformed, unsupported, or dangling runtime-manifest.json.
@@ -239,6 +316,85 @@ func isCleanSingleFilename(name string) bool {
 	return filepath.Base(name) == name
 }
 
+func checkUncommittedIntentInDir(dir string) error {
+	intentPath := filepath.Join(dir, ActivationIntentFilename)
+	iInfo, err := os.Lstat(intentPath)
+	if err != nil {
+		return nil
+	}
+	if !iInfo.Mode().IsRegular() {
+		return ErrActivationRecoveryRequired
+	}
+	rawIntent, rerr := os.ReadFile(intentPath)
+	if rerr != nil {
+		return ErrActivationRecoveryRequired
+	}
+	var intent struct {
+		SchemaVersion      string `json:"schema_version"`
+		OpID               string `json:"op_id"`
+		TargetVersion      string `json:"target_version"`
+		TargetBundlePath   string `json:"target_bundle_path"`
+		TargetBundleSHA256 string `json:"target_bundle_sha256"`
+		TargetExeSHA256    string `json:"target_exe_sha256"`
+	}
+	if jerr := json.Unmarshal(rawIntent, &intent); jerr != nil || intent.SchemaVersion != "1.0.0" || !IsValidSemver(intent.TargetVersion) {
+		return ErrActivationRecoveryRequired
+	}
+	manifestPath := filepath.Join(dir, RuntimeManifestFilename)
+	rawRM, merr := os.ReadFile(manifestPath)
+	if merr != nil {
+		return ErrActivationRecoveryRequired
+	}
+	var rm RuntimeManifest
+	if jerr := json.Unmarshal(rawRM, &rm); jerr != nil || ValidateRuntimeManifest(rm) != nil || NormalizeSemver(rm.ActiveVersion) != NormalizeSemver(intent.TargetVersion) {
+		return ErrActivationRecoveryRequired
+	}
+	if intent.OpID != "" && rm.LastOpID != intent.OpID {
+		return ErrActivationRecoveryRequired
+	}
+	if intent.TargetBundleSHA256 != "" && !strings.EqualFold(rm.BundleSHA256, intent.TargetBundleSHA256) {
+		return ErrActivationRecoveryRequired
+	}
+	if intent.TargetExeSHA256 != "" && !strings.EqualFold(rm.ExecutableSHA256, intent.TargetExeSHA256) {
+		return ErrActivationRecoveryRequired
+	}
+	return nil
+}
+
+// ValidateDirectArchiveForVersion validates an explicit .zip archive path against wantVersion and its parent directory's activation/manifest state.
+func ValidateDirectArchiveForVersion(zipPath, wantVersion string) (string, error) {
+	if !IsZipPath(zipPath) {
+		return "", fmt.Errorf("not a valid zip archive: %s", zipPath)
+	}
+	dir := filepath.Dir(zipPath)
+	if err := checkUncommittedIntentInDir(dir); err != nil {
+		return "", err
+	}
+	wantVer := NormalizeSemver(wantVersion)
+	if parsedVer, ok := ParseVersionedBundleFilename(zipPath); ok && wantVer != "" && parsedVer != wantVer {
+		return "", ErrBundleVersionMismatch
+	}
+	manifestPath := filepath.Join(dir, RuntimeManifestFilename)
+	if mInfo, err := os.Lstat(manifestPath); err == nil {
+		if mInfo.Mode()&os.ModeSymlink != 0 || !mInfo.Mode().IsRegular() {
+			return "", ErrRuntimeManifestInvalid
+		}
+		rawRM, rerr := os.ReadFile(manifestPath)
+		if rerr != nil {
+			return "", ErrRuntimeManifestInvalid
+		}
+		var rm RuntimeManifest
+		if jerr := json.Unmarshal(rawRM, &rm); jerr != nil || ValidateRuntimeManifest(rm) != nil {
+			return "", ErrRuntimeManifestInvalid
+		}
+		base := filepath.Base(zipPath)
+		if (base == DefaultBundleFilename || base == AltBundleFilename) && wantVer != "" && NormalizeSemver(rm.ActiveVersion) != wantVer {
+			return "", ErrBundleVersionMismatch
+		}
+	}
+	return zipPath, nil
+}
+
 // ResolveArchiveForVersion resolves the version-compatible bundle archive in dir per the single canonical compatibility policy.
 func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 	if strings.TrimSpace(dir) == "" {
@@ -247,51 +403,8 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 	wantVer := NormalizeSemver(wantVersion)
 
 	// 1. Check for uncommitted activation-intent.json.
-	intentPath := filepath.Join(dir, ActivationIntentFilename)
-	if iInfo, err := os.Lstat(intentPath); err == nil {
-		if !iInfo.Mode().IsRegular() {
-			return "", ErrActivationRecoveryRequired
-		}
-		rawIntent, rerr := os.ReadFile(intentPath)
-		if rerr != nil {
-			return "", ErrActivationRecoveryRequired
-		}
-		var intent struct {
-			SchemaVersion      string `json:"schema_version"`
-			OpID               string `json:"op_id"`
-			TargetVersion      string `json:"target_version"`
-			TargetBundlePath   string `json:"target_bundle_path"`
-			TargetBundleSHA256 string `json:"target_bundle_sha256"`
-			TargetExeSHA256    string `json:"target_exe_sha256"`
-		}
-		if jerr := json.Unmarshal(rawIntent, &intent); jerr != nil || intent.SchemaVersion != "1.0.0" || !IsValidSemver(intent.TargetVersion) {
-			return "", ErrActivationRecoveryRequired
-		}
-		manifestPath := filepath.Join(dir, RuntimeManifestFilename)
-		rawRM, merr := os.ReadFile(manifestPath)
-		if merr != nil {
-			return "", ErrActivationRecoveryRequired
-		}
-		var rm struct {
-			SchemaVersion    string `json:"schema_version"`
-			LastOpID         string `json:"last_op_id"`
-			ActiveVersion    string `json:"active_version"`
-			ExecutableSHA256 string `json:"executable_sha256"`
-			BundlePath       string `json:"bundle_path"`
-			BundleSHA256     string `json:"bundle_sha256"`
-		}
-		if jerr := json.Unmarshal(rawRM, &rm); jerr != nil || rm.SchemaVersion != "1.0.0" || NormalizeSemver(rm.ActiveVersion) != NormalizeSemver(intent.TargetVersion) {
-			return "", ErrActivationRecoveryRequired
-		}
-		if intent.OpID != "" && rm.LastOpID != intent.OpID {
-			return "", ErrActivationRecoveryRequired
-		}
-		if intent.TargetBundleSHA256 != "" && !strings.EqualFold(rm.BundleSHA256, intent.TargetBundleSHA256) {
-			return "", ErrActivationRecoveryRequired
-		}
-		if intent.TargetExeSHA256 != "" && !strings.EqualFold(rm.ExecutableSHA256, intent.TargetExeSHA256) {
-			return "", ErrActivationRecoveryRequired
-		}
+	if err := checkUncommittedIntentInDir(dir); err != nil {
+		return "", err
 	}
 
 	// 2. Check runtime-manifest.json when present.
@@ -304,21 +417,14 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 		if rerr != nil {
 			return "", ErrRuntimeManifestInvalid
 		}
-		var rm struct {
-			SchemaVersion string `json:"schema_version"`
-			ActiveVersion string `json:"active_version"`
-			BundlePath    string `json:"bundle_path"`
-		}
+		var rm RuntimeManifest
 		if jerr := json.Unmarshal(rawRM, &rm); jerr != nil {
 			return "", ErrRuntimeManifestInvalid
 		}
-		if rm.SchemaVersion != "1.0.0" || !IsValidSemver(rm.ActiveVersion) || !isCleanSingleFilename(rm.BundlePath) {
-			return "", ErrRuntimeManifestInvalid
+		if err := ValidateRuntimeManifest(rm); err != nil {
+			return "", err
 		}
 		activeVer := NormalizeSemver(rm.ActiveVersion)
-		if parsedVer, ok := ParseVersionedBundleFilename(rm.BundlePath); ok && parsedVer != activeVer {
-			return "", ErrRuntimeManifestInvalid
-		}
 		activeBundleAbs := filepath.Join(dir, rm.BundlePath)
 		if !IsZipPath(activeBundleAbs) {
 			return "", ErrRuntimeManifestInvalid
