@@ -251,7 +251,7 @@ func SyncMainSpec() ops.OperationSpec {
 		Description: "Stash dirty carry-forward state, switch to the default branch, pull --ff-only from origin, and restore carry-forward state with --index.",
 		Params: []ops.ParamSpec{
 			{Name: "workspace", Type: ops.ParamString, Required: false, Description: "Optional workspace directory (defaults to current working directory)."},
-			{Name: "default-branch", Type: ops.ParamString, Required: false, Description: "Optional default branch name (defaults to main)."},
+			{Name: "default_branch", Type: ops.ParamString, Required: false, Description: "Optional default branch name (defaults to main)."},
 		},
 		MCP: false,
 		Handler: func(ctx context.Context, params map[string]any) (ops.OperationResult, error) {
@@ -263,10 +263,7 @@ func SyncMainSpec() ops.OperationSpec {
 					return ops.OperationResult{Outcome: OutcomeSyncRefused, OK: false, Code: "WORKSPACE_UNAVAILABLE", Message: "working directory could not be determined"}, nil
 				}
 			}
-			branch, _ := params["default-branch"].(string)
-			if strings.TrimSpace(branch) == "" {
-				branch, _ = params["default_branch"].(string)
-			}
+			branch, _ := params["default_branch"].(string)
 			return SyncMainWithCarryForward(ctx, ws, branch), nil
 		},
 	}

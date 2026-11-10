@@ -101,11 +101,16 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 			defer workers.Done()
 			for i := range jobs {
 				p := selected[i]
+				full := filepath.Join(root, filepath.FromSlash(p))
+				if st, lerr := os.Lstat(full); lerr == nil && st.IsDir() && st.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && !isReparsePoint(st) && pathNoLinks(root, p+"/x") {
+					// Gitlink/submodule directory entry from git ls-files.
+					continue
+				}
 				if !pathNoLinks(root, p) {
 					results[i].err = fmt.Errorf("unsafe workspace file %q", p)
 					continue
 				}
-				data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p)))
+				data, err := os.ReadFile(full)
 				if errors.Is(err, os.ErrNotExist) {
 					continue
 				}
