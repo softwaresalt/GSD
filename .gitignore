@@ -25,6 +25,7 @@ go.work.sum
 .gsd/gates/
 .gsd/metrics/
 .gsd/test-graphs/
+.gsd/runtime/
 .worktrees/
 .proof-scratch/
 docs/scratch/

@@ -23,10 +23,12 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Anchor every child process to the workspace regardless of where this script
 # was invoked from (matches start.ps1's Set-Location).
 cd "$script_dir"
-case ":$PATH:" in
-	*":$script_dir:"*) ;;
-	*) export PATH="$script_dir:$PATH" ;;
-esac
+for path_entry in "$script_dir" "$script_dir/.kbdb/bin" "$script_dir/.gsd"; do
+	case ":$PATH:" in
+		*":$path_entry:"*) ;;
+		*) export PATH="$path_entry:$PATH" ;;
+	esac
+done
 
 # Load .env.local (gitignored per-developer overrides) if present. Each
 # KEY=VALUE line is exported only when that variable is not already set. A
@@ -61,6 +63,7 @@ fi
 # git-visible and project-scoped rather than shared across all workspaces.
 export COPILOT_HOME="${COPILOT_HOME:-$script_dir/.copilot}"
 export ENGRAM_DATA_DIR="${ENGRAM_DATA_DIR:-$script_dir/.engram}"
+export ENGRAM_WORKSPACE="$script_dir"
 
 # GitHub token resolution via `gh`. Non-fatal when `gh` is absent or failing --
 # the affected variable is simply left unset. GITHUB_PERSONAL_ACCESS_TOKEN is

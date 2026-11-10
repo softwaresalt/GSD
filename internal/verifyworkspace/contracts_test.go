@@ -133,3 +133,40 @@ func TestGitmodulesAndBacklogIntegrity(t *testing.T) {
 		t.Errorf("expected .backlogit/stash.jsonl to exist (err=%v)", err)
 	}
 }
+
+func TestStartupScriptsAnchorEngramWorkspaceAndGSDPath(t *testing.T) {
+	home := version.Home()
+	for _, rel := range []string{"start.ps1", "templates/scripts/start.ps1.tmpl"} {
+		raw, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		txt := string(raw)
+		if !strings.Contains(txt, `$env:ENGRAM_WORKSPACE = $PSScriptRoot`) {
+			t.Errorf("%s must unconditionally set $env:ENGRAM_WORKSPACE = $PSScriptRoot", rel)
+		}
+		if !strings.Contains(txt, `Join-Path $PSScriptRoot ".gsd"`) || !strings.Contains(txt, `Join-Path $PSScriptRoot ".kbdb\bin"`) {
+			t.Errorf("%s must prepend .gsd and .kbdb\\bin to PATH", rel)
+		}
+		if strings.Contains(txt, "graphtor-mcp-shim.cjs") {
+			t.Errorf("%s must not reference obsolete graphtor-mcp-shim.cjs", rel)
+		}
+	}
+	for _, rel := range []string{"start.sh", "templates/scripts/start.sh.tmpl"} {
+		raw, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		txt := string(raw)
+		if !strings.Contains(txt, `export ENGRAM_WORKSPACE="$script_dir"`) {
+			t.Errorf("%s must unconditionally export ENGRAM_WORKSPACE=\"$script_dir\"", rel)
+		}
+		if !strings.Contains(txt, `"$script_dir/.gsd"`) || !strings.Contains(txt, `"$script_dir/.kbdb/bin"`) {
+			t.Errorf("%s must prepend $script_dir/.gsd and $script_dir/.kbdb/bin to PATH", rel)
+		}
+		if strings.Contains(txt, "graphtor-mcp-shim.cjs") {
+			t.Errorf("%s must not reference obsolete graphtor-mcp-shim.cjs", rel)
+		}
+	}
+}
+
