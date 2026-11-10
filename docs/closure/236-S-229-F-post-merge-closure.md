@@ -27,7 +27,7 @@ Pragmatic Workflow Simplification (`DEF97955`, superseding held `235-S` / `228-F
 - **First-detected phase**: Local multi-persona review caught 4 P1s (`finalize.go` lock path containment, `leaf-diff` CLI flag parity, `line_endings.go` `-json` vacuous check, and `op.go` boolean flag parsing); hosted Copilot review caught 10 edge-case findings across 3 rounds (`cargo test` doctest vacuous check, `unittest` `Ran 0 tests` check, `ValidatePlanReviewPassBudget` Pass 2 `FAIL` recording, default `in_place` inference, CRLF recovery intent normalization, `ResolveSafeGhBinary` in `finalize.go`, and `--default-branch` / configured reviews directory in templates).
 - **Escaped-to-hosted-review count**: `10` (all resolved across `b7bba1f`, `cc8ed35`, `abe296a`).
 - **Time-to-disposition**: `~22 minutes` (`>= 0`, across 3 bounded rounds during PR #76).
-- **Class coverage**: `12` taxonomy classes retrieved (`PATTERN_RETRIEVAL_OK 12 classes`); findings mapped to `RC-1` (CLI/doc flag parity), `RC-3` (input/path validation), and `RC-6` (cross-platform CRLF/LF normalization). No new compound file required.
+- **Class coverage**: `12` taxonomy classes retrieved (`PATTERN_RETRIEVAL_OK 12 classes`); documentation/contract findings mapped to canonical `RC-3` (Unsatisfied producer contract — default `in_place` inference and `--default-branch` / configured reviews directory) and `RC-6` (Contract misreading / unsupported carve-out — Pass 2 `FAIL` recording under `MaxPlanReviewPasses = 2`), while runtime code findings were classified under separate runtime categories (vacuous test runner output parsing, executable/lock path containment, and CRLF recovery buffer normalization). No new compound file required.
 
 ## Releasability
 
