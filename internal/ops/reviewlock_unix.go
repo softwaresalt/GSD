@@ -92,26 +92,13 @@ func multiplyLinked(info os.FileInfo) bool {
 	return ok && st.Nlink > 1
 }
 
-func openNoFollowRegularAppendFile(path string) (*os.File, error) {
-	if err := rejectUnsafeLockLeaf(path); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
-			return nil, fmt.Errorf("%w: lifecycle log is a symlink", ErrPathEscape)
-		}
-		return nil, fmt.Errorf("lifecycle telemetry: open log: %w", err)
-	}
+func inspectRegularSingleLinkFile(f *os.File) error {
 	fdStat, err := f.Stat()
-	if err != nil || !fdStat.Mode().IsRegular() || multiplyLinked(fdStat) {
-		_ = f.Close()
-		return nil, fmt.Errorf("%w: opened lifecycle log is not a single-linked regular file", ErrPathEscape)
+	if err != nil {
+		return fmt.Errorf("lifecycle telemetry: stat log handle: %w", err)
 	}
-	pathStat, err := os.Lstat(path)
-	if err != nil || pathStat.Mode()&os.ModeSymlink != 0 || !pathStat.Mode().IsRegular() || multiplyLinked(pathStat) || !os.SameFile(fdStat, pathStat) {
-		_ = f.Close()
-		return nil, fmt.Errorf("%w: lifecycle log path changed or is not regular", ErrPathEscape)
+	if !fdStat.Mode().IsRegular() || multiplyLinked(fdStat) {
+		return fmt.Errorf("%w: opened lifecycle log is not a single-linked regular file", ErrPathEscape)
 	}
-	return f, nil
+	return nil
 }

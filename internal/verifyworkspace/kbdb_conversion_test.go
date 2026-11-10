@@ -186,7 +186,7 @@ func TestConvertToKBDBScriptContainmentAndConversions(t *testing.T) {
 `)
 		writeTestFile(t, filepath.Join(ws, ".vscode", "mcp.json"), `{
   "servers": {
-    "kbdb": { "command": "bun", "env": { "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0" }, "args": ["--no-install", "scripts/graphtor-mcp-shim.cjs", "./.graphtor/bin/graphtor-docs", "serve"], "x-kbdb-managed": true },
+    "kbdb": { "command": "bun", "env": { "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0" }, "args": ["--no-install", "scripts/graphtor-mcp-shim.cjs", "./.graphtor/[bin]/graphtor-docs", "serve"], "x-kbdb-managed": true },
     "other": { "command": "./graphtor-docs", "args": ["serve"] }
   }
 }
@@ -216,8 +216,8 @@ func TestConvertToKBDBScriptContainmentAndConversions(t *testing.T) {
 		if err := json.Unmarshal([]byte(readTestFile(t, filepath.Join(ws, ".vscode", "mcp.json"))), &vs); err != nil {
 			t.Fatal(err)
 		}
-		if got := vs.Servers["kbdb"]["command"]; got != "./.kbdb/bin/kbdb" {
-			t.Errorf("kbdb command = %v, want ./.kbdb/bin/kbdb", got)
+		if got := vs.Servers["kbdb"]["command"]; got != "./.kbdb/[bin]/kbdb" {
+			t.Errorf("kbdb command = %v, want ./.kbdb/[bin]/kbdb", got)
 		}
 		if !reflect.DeepEqual(vs.Servers["kbdb"]["args"], []any{"serve", "--read-only"}) {
 			t.Errorf("kbdb args = %v", vs.Servers["kbdb"]["args"])

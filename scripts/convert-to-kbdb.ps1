@@ -370,57 +370,82 @@ function Update-KbdbServerObject([string]$JsonText) {
         return $JsonText
     }
     $inner = $JsonText.Substring($openBraceIdx + 1, $closeBraceIdx - $openBraceIdx - 1)
-    $argsMatch = [System.Text.RegularExpressions.Regex]::Match($inner, '"args"\s*:\s*\[([^\]]*)\]')
-    if ($argsMatch.Success) {
-        $argsContent = $argsMatch.Groups[1].Value
-        $tokens = @([System.Text.RegularExpressions.Regex]::Matches($argsContent, '"(?:\\.|[^"\\])*"') | ForEach-Object { $_.Value })
-        $shimIdx = -1
-        for ($idx = 0; $idx -lt $tokens.Count; $idx++) {
-            if ($tokens[$idx] -match 'graphtor-mcp-shim\.cjs') {
-                $shimIdx = $idx
-                break
+    $argsKeyMatch = [System.Text.RegularExpressions.Regex]::Match($inner, '"args"\s*:\s*\[')
+    if ($argsKeyMatch.Success) {
+        $openBracketIdx = $argsKeyMatch.Index + $argsKeyMatch.Length - 1
+        $bDepth = 0
+        $bInString = $false
+        $bEscaped = $false
+        $closeBracketIdx = -1
+        for ($j = $openBracketIdx; $j -lt $inner.Length; $j++) {
+            $ch = $inner[$j]
+            if ($bEscaped) {
+                $bEscaped = $false
+                continue
+            }
+            if ($ch -eq '\' -and $bInString) {
+                $bEscaped = $true
+                continue
+            }
+            if ($ch -eq '"') {
+                $bInString = -not $bInString
+                continue
+            }
+            if (-not $bInString) {
+                if ($ch -eq '[') {
+                    $bDepth++
+                } elseif ($ch -eq ']') {
+                    $bDepth--
+                    if ($bDepth -eq 0) {
+                        $closeBracketIdx = $j
+                        break
+                    }
+                }
             }
         }
-        if ($shimIdx -ge 0) {
-            $wrappedCmdToken = '"kbdb"'
-            $remTokens = @()
-            if (($shimIdx + 1) -lt $tokens.Count) {
-                $wrappedCmdToken = $tokens[$shimIdx + 1]
-                if (($shimIdx + 2) -lt $tokens.Count) {
-                    $remTokens = @($tokens[($shimIdx + 2)..($tokens.Count - 1)])
+        if ($closeBracketIdx -ge 0) {
+            $argsContent = $inner.Substring($openBracketIdx + 1, $closeBracketIdx - $openBracketIdx - 1)
+            $tokens = @([System.Text.RegularExpressions.Regex]::Matches($argsContent, '"(?:\\.|[^"\\])*"') | ForEach-Object { $_.Value })
+            $shimIdx = -1
+            for ($idx = 0; $idx -lt $tokens.Count; $idx++) {
+                if ($tokens[$idx] -match 'graphtor-mcp-shim\.cjs') {
+                    $shimIdx = $idx
+                    break
                 }
             }
-            if ($remTokens.Count -eq 0) {
-                $remTokens = @('"serve"')
-            }
-            $finalTokens = New-Object System.Collections.Generic.List[string]
-            $hasReadOnly = ($remTokens -contains '"--read-only"')
-            foreach ($tok in $remTokens) {
-                $finalTokens.Add($tok)
-                if ($tok -eq '"serve"' -and -not $hasReadOnly) {
-                    $finalTokens.Add('"--read-only"')
-                    $hasReadOnly = $true
+            if ($shimIdx -ge 0) {
+                $wrappedCmdToken = '"kbdb"'
+                $remTokens = @()
+                if (($shimIdx + 1) -lt $tokens.Count) {
+                    $wrappedCmdToken = $tokens[$shimIdx + 1]
+                    if (($shimIdx + 2) -lt $tokens.Count) {
+                        $remTokens = @($tokens[($shimIdx + 2)..($tokens.Count - 1)])
+                    }
                 }
-            }
-            $inner = [System.Text.RegularExpressions.Regex]::Replace(
-                $inner,
-                '"command"\s*:\s*"(?:\\.|[^"\\])*"',
-                { param($cm) '"command": ' + $wrappedCmdToken }
-            )
-            $newArgsLiteral = '"args": [' + ($finalTokens -join ', ') + ']'
-            $inner = [System.Text.RegularExpressions.Regex]::Replace(
-                $inner,
-                '"args"\s*:\s*\[[^\]]*\]',
-                { param($am) $newArgsLiteral }
-            )
-        } else {
-            if (($tokens -contains '"serve"') -and -not ($tokens -contains '"--read-only"')) {
-                $newArgsContent = $argsContent -replace '"serve"', '"serve", "--read-only"'
+                if ($remTokens.Count -eq 0) {
+                    $remTokens = @('"serve"')
+                }
+                $finalTokens = New-Object System.Collections.Generic.List[string]
+                $hasReadOnly = ($remTokens -contains '"--read-only"')
+                foreach ($tok in $remTokens) {
+                    $finalTokens.Add($tok)
+                    if ($tok -eq '"serve"' -and -not $hasReadOnly) {
+                        $finalTokens.Add('"--read-only"')
+                        $hasReadOnly = $true
+                    }
+                }
+                $newArgsLiteral = '"args": [' + ($finalTokens -join ', ') + ']'
+                $inner = $inner.Substring(0, $argsKeyMatch.Index) + $newArgsLiteral + $inner.Substring($closeBracketIdx + 1)
                 $inner = [System.Text.RegularExpressions.Regex]::Replace(
                     $inner,
-                    '"args"\s*:\s*\[([^\]]*)\]',
-                    { param($am) '"args": [' + $newArgsContent + ']' }
+                    '"command"\s*:\s*"(?:\\.|[^"\\])*"',
+                    { param($cm) '"command": ' + $wrappedCmdToken }
                 )
+            } else {
+                if (($tokens -contains '"serve"') -and -not ($tokens -contains '"--read-only"')) {
+                    $newArgsContent = $argsContent -replace '"serve"', '"serve", "--read-only"'
+                    $inner = $inner.Substring(0, $openBracketIdx + 1) + $newArgsContent + $inner.Substring($closeBracketIdx)
+                }
             }
         }
     }

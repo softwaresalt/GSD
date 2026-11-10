@@ -60,19 +60,38 @@ func resolveKBDBBinary(workspaceDir string) (string, error) {
 func runSingleKBDBSession(ctx context.Context, binPath string, args []string, workspaceDir string, pipelined bool, activeCounter *int32, peakCounter *int32) (time.Duration, error) {
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Dir = workspaceDir
-	cmd.Stderr = io.Discard
+	cmd.WaitDelay = 500 * time.Millisecond
+
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		return 0, fmt.Errorf("stderr pipe: %w", err)
+	}
+	cmd.Stderr = stderrW
+	stderrEOF := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, stderrR)
+		_ = stderrR.Close()
+		close(stderrEOF)
+	}()
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		_ = stderrW.Close()
+		_ = stderrR.Close()
 		return 0, fmt.Errorf("stdin pipe: %w", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stderrW.Close()
+		_ = stderrR.Close()
 		return 0, fmt.Errorf("stdout pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
+		_ = stderrW.Close()
+		_ = stderrR.Close()
 		return 0, fmt.Errorf("start %s: %w", binPath, err)
 	}
+	_ = stderrW.Close()
 	if activeCounter != nil {
 		cur := atomic.AddInt32(activeCounter, 1)
 		if peakCounter != nil {
@@ -106,8 +125,21 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 					reapErr = errors.New("process did not exit within timeout")
 				}
 			}
+			// Verify no orphaned descendant continues holding the session's stderr pipe open after exit.
+			orphanHeld := false
+			select {
+			case <-stderrEOF:
+			case <-time.After(300 * time.Millisecond):
+				orphanHeld = true
+				_ = stderrR.Close()
+			}
 			if activeCounter != nil {
-				atomic.AddInt32(activeCounter, -1)
+				if !orphanHeld && !errors.Is(reapErr, exec.ErrWaitDelay) {
+					atomic.AddInt32(activeCounter, -1)
+				}
+			}
+			if (orphanHeld || errors.Is(reapErr, exec.ErrWaitDelay)) && reapErr == nil {
+				reapErr = errors.New("orphaned descendant process retained session stdio after server exit")
 			}
 		})
 		return reapErr
@@ -292,7 +324,20 @@ func RunKBDBDirectStdioConformance(ctx context.Context, kbdbBinPath string, serv
 }
 
 func TestMCPStdioConformanceRunnerWithMockServer(t *testing.T) {
+	if os.Getenv("GSD_TEST_MOCK_KBDB_ORPHAN_CHILD") == "1" {
+		time.Sleep(2 * time.Second)
+		os.Exit(0)
+	}
 	if os.Getenv("GSD_TEST_MOCK_KBDB_STDIO") == "1" {
+		if os.Getenv("GSD_TEST_SPAWN_ORPHAN") == "1" {
+			selfExe, err := os.Executable()
+			if err == nil {
+				orphan := exec.Command(selfExe, "-test.run=^TestMCPStdioConformanceRunnerWithMockServer$")
+				orphan.Env = append(os.Environ(), "GSD_TEST_MOCK_KBDB_ORPHAN_CHILD=1")
+				orphan.Stderr = os.Stderr
+				_ = orphan.Start()
+			}
+		}
 		sc := bufio.NewScanner(os.Stdin)
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
@@ -335,6 +380,12 @@ func TestMCPStdioConformanceRunnerWithMockServer(t *testing.T) {
 	}
 	if !rep.EarlyMessagePipeliningSupported {
 		t.Fatalf("expected mock server to support early-message pipelining: %+v", rep)
+	}
+
+	// Verify that a mock server leaving an orphaned descendant behind fails the conformance gate.
+	t.Setenv("GSD_TEST_SPAWN_ORPHAN", "1")
+	if _, err := RunKBDBDirectStdioConformance(ctx, exe, []string{"-test.run=^TestMCPStdioConformanceRunnerWithMockServer$"}, t.TempDir()); err == nil {
+		t.Fatal("expected conformance runner to fail when mock server leaves an orphaned descendant behind")
 	}
 }
 

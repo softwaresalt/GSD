@@ -24,9 +24,8 @@
 # was invoked from.
 Set-Location -LiteralPath $PSScriptRoot
 foreach ($pathEntry in @($PSScriptRoot, (Join-Path $PSScriptRoot ".kbdb\bin"), (Join-Path $PSScriptRoot ".gsd"))) {
-    if (($env:PATH -split [IO.Path]::PathSeparator) -notcontains $pathEntry) {
-        $env:PATH = "$pathEntry$([IO.Path]::PathSeparator)$env:PATH"
-    }
+    $remainingPath = @($env:PATH -split [IO.Path]::PathSeparator | Where-Object { $_ -and ($_ -ne $pathEntry) })
+    $env:PATH = (@($pathEntry) + $remainingPath) -join [IO.Path]::PathSeparator
 }
 
 # Load .env.local (gitignored per-developer overrides) if present. Each
