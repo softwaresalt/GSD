@@ -388,8 +388,19 @@ func ValidateDirectArchiveForVersion(zipPath, wantVersion string) (string, error
 			return "", ErrRuntimeManifestInvalid
 		}
 		base := filepath.Base(zipPath)
-		if (base == DefaultBundleFilename || base == AltBundleFilename) && wantVer != "" && NormalizeSemver(rm.ActiveVersion) != wantVer {
-			return "", ErrBundleVersionMismatch
+		if base == DefaultBundleFilename || base == AltBundleFilename {
+			if wantVer != "" && NormalizeSemver(rm.ActiveVersion) != wantVer {
+				return "", ErrBundleVersionMismatch
+			}
+			rawAlias, rErr := os.ReadFile(zipPath)
+			if rErr != nil {
+				return "", ErrRuntimeManifestInvalid
+			}
+			sum := sha256.Sum256(rawAlias)
+			aliasSHA := hex.EncodeToString(sum[:])
+			if !strings.EqualFold(aliasSHA, rm.BundleSHA256) {
+				return "", ErrRuntimeManifestInvalid
+			}
 		}
 	}
 	return zipPath, nil

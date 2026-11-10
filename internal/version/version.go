@@ -54,9 +54,6 @@ func HomeE() (string, error) {
 			if z != "" {
 				return z, nil
 			}
-			if isGSDHome(dir) {
-				return dir, nil
-			}
 			parent := filepath.Dir(dir)
 			if parent == dir {
 				break
@@ -82,6 +79,19 @@ func HomeE() (string, error) {
 			if isGSDHome(candidate) {
 				return candidate, nil
 			}
+		}
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		dir := cwd
+		for {
+			if isGSDHome(dir) {
+				return dir, nil
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
 		}
 	}
 	if _, file, _, ok := runtime.Caller(0); ok {
@@ -124,9 +134,9 @@ func Home() string {
 }
 
 func isGSDHome(dir string) bool {
-	tmplInfo, err1 := os.Stat(filepath.Join(dir, "templates"))
-	schemaInfo, err2 := os.Stat(filepath.Join(dir, "schemas"))
-	return err1 == nil && tmplInfo.IsDir() && err2 == nil && schemaInfo.IsDir()
+	tmplInfo, err1 := os.Stat(filepath.Join(dir, "templates", "harness-config.yaml.tmpl"))
+	schemaInfo, err2 := os.Stat(filepath.Join(dir, "schemas", "harness-config.schema.json"))
+	return err1 == nil && !tmplInfo.IsDir() && err2 == nil && !schemaInfo.IsDir()
 }
 
 func missingSite(site string) string {

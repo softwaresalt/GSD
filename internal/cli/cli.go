@@ -3532,7 +3532,6 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 
 func runUpdate(args []string, stdout, stderr io.Writer) int {
 	opts := deploy.UpdateOptions{
-		Workspace:  ".",
 		Register:   "copilot-cli",
 		RegisterFn: registerEnvironment,
 	}

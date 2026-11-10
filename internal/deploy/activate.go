@@ -85,7 +85,8 @@ func resolveContainedBackupPath(gsdDir, candidate string) (string, error) {
 		}
 		abs = filepath.Join(gsdAbs, c)
 	}
-	if !strings.EqualFold(filepath.Dir(abs), gsdAbs) || !isCleanSingleName(filepath.Base(abs)) {
+	rel, rErr := filepath.Rel(gsdAbs, abs)
+	if rErr != nil || !isCleanSingleName(rel) {
 		return "", fmt.Errorf("%w: backup path %q escapes %s", ops.ErrPathEscape, candidate, gsdAbs)
 	}
 	if info, lErr := os.Lstat(abs); lErr == nil {
@@ -247,7 +248,8 @@ func ensureSafeStagingRoot(gsdDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !strings.EqualFold(filepath.Dir(stagingReal), gsdReal) {
+	rel, rErr := filepath.Rel(gsdReal, stagingReal)
+	if rErr != nil || rel != "staging" {
 		return "", fmt.Errorf("%w: staging root %s escapes %s", ops.ErrPathEscape, stagingReal, gsdReal)
 	}
 	return stagingRoot, nil
@@ -271,7 +273,7 @@ func cleanOrphanStagingDirs(gsdDir, preserveDir string) error {
 			}
 		}
 		candAbs, _ := filepath.Abs(cand)
-		if preserveDir != "" && strings.EqualFold(candAbs, preserveAbs) {
+		if preserveDir != "" && candAbs == preserveAbs {
 			continue
 		}
 		_ = os.RemoveAll(cand)
@@ -320,8 +322,12 @@ func recoverInterruptedActivationWithPreserve(gsdDir, preserveStageDir string) e
 	curRM, rmErr := ReadRuntimeManifest(gsdDir)
 	if rmErr == nil && isIntentCommittedOnDisk(gsdDir, intent, curRM) {
 		// Post-commit interruption: runtime-manifest.json and target artifacts match intent -> roll forward!
-		if rawZip, rErr := os.ReadFile(verZipPath); rErr == nil {
-			_ = ops.AtomicWriteFile(defaultZipDst, rawZip, 0o644)
+		rawZip, rErr := os.ReadFile(verZipPath)
+		if rErr != nil {
+			return fmt.Errorf("read committed bundle %s during roll-forward: %w", verZipPath, rErr)
+		}
+		if err := ops.AtomicWriteFile(defaultZipDst, rawZip, 0o644); err != nil {
+			return fmt.Errorf("update %s alias during roll-forward: %w", defaultZipDst, err)
 		}
 		if prevExeBakAbs != "" {
 			_ = os.Remove(prevExeBakAbs)
@@ -390,7 +396,6 @@ func recoverInterruptedActivationWithPreserve(gsdDir, preserveStageDir string) e
 		}
 	} else {
 		_ = os.Remove(filepath.Join(gsdDir, bundle.RuntimeManifestFilename))
-		_ = os.Remove(defaultZipDst)
 	}
 
 	if err := os.Remove(intentPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -633,10 +638,17 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 		}
 	}
 
-	// Boundary 5: post-commit alias update, intent cleanup, and best-effort backup removal.
+	// Boundary 5: post-commit alias update, SHA256SUMS persistence, intent cleanup, and best-effort backup removal.
 	if err := ops.AtomicWriteFile(defaultZipDst, rawZip, 0o644); err != nil {
 		return nil, false, err
 	}
+	sumsLines := fmt.Sprintf("%s  %s\n%s  %s\n%s  %s\n%s  %s\n",
+		staged.TargetBundleSHA256, verZipName,
+		staged.TargetBundleSHA256, bundle.DefaultBundleFilename,
+		staged.TargetExeSHA256, platformReleaseAssetName(),
+		staged.TargetExeSHA256, platformExecutableName(),
+	)
+	_ = ops.AtomicWriteFile(filepath.Join(gsdDir, "SHA256SUMS"), []byte(sumsLines), 0o644)
 	if priorBundleBakAbs != "" {
 		_ = os.Remove(priorBundleBakAbs)
 	}

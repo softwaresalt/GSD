@@ -296,6 +296,7 @@ var runtimeIgnoreRules = []string{
 	".gsd/*.old",
 	".gsd/*.bak",
 	".gsd/*.zip",
+	".gsd/SHA256SUMS",
 	".gsd/runtime-manifest.json",
 	".gsd/activation-intent.json",
 	".gsd/staging/",
@@ -412,12 +413,10 @@ func provisionWorkspaceRuntimeFromZip(gsdDir, zipSourcePath string, force bool) 
 			}
 		}
 	}
-	if len(exeBytes) == 0 && prevRM != nil && bundle.NormalizeSemver(prevRM.ActiveVersion) != ver {
+	if len(exeBytes) == 0 {
 		if ver != bundle.NormalizeSemver(version.Version) {
 			return nil, fmt.Errorf("%w: cannot activate bundle v%s without matching v%s executable", bundle.ErrBundleVersionMismatch, ver, ver)
 		}
-	}
-	if len(exeBytes) == 0 {
 		if selfExe, sErr := os.Executable(); sErr == nil {
 			if rawExe, rErr := os.ReadFile(selfExe); rErr == nil && len(rawExe) > 0 {
 				exeBytes = rawExe
@@ -571,6 +570,35 @@ func defaultGSDDir() string {
 	return ".gsd"
 }
 
+func withWorkspaceRegistrationEnv(wsDir string, fn func() int) int {
+	type savedEnv struct {
+		key     string
+		existed bool
+		val     string
+	}
+	var saved []savedEnv
+	for _, ed := range []struct{ key, val string }{
+		{key: "COPILOT_HOME", val: filepath.Join(wsDir, ".copilot")},
+		{key: "CLAUDE_CONFIG_DIR", val: filepath.Join(wsDir, ".claude")},
+		{key: "CODEX_HOME", val: filepath.Join(wsDir, ".codex")},
+	} {
+		cur, ok := os.LookupEnv(ed.key)
+		if !ok || strings.TrimSpace(cur) == "" {
+			saved = append(saved, savedEnv{key: ed.key, existed: ok, val: cur})
+			_ = os.Setenv(ed.key, ed.val)
+		}
+	}
+	defer func() {
+		for _, s := range saved {
+			if s.existed {
+				_ = os.Setenv(s.key, s.val)
+			} else {
+				_ = os.Unsetenv(s.key)
+			}
+		}
+	}()
+	return fn()
+}
 func isRuntimePolicyError(err error) bool {
 	return errors.Is(err, bundle.ErrRuntimeManifestInvalid) ||
 		errors.Is(err, bundle.ErrBundleVersionMismatch) ||
@@ -1004,25 +1032,9 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 		if opts.EmitJSON {
 			regOut = io.Discard
 		}
-		type envDefault struct {
-			key string
-			val string
-		}
-		var setEnvs []string
-		for _, ed := range []envDefault{
-			{key: "COPILOT_HOME", val: filepath.Join(wsAbs, ".copilot")},
-			{key: "CLAUDE_CONFIG_DIR", val: filepath.Join(wsAbs, ".claude")},
-			{key: "CODEX_HOME", val: filepath.Join(wsAbs, ".codex")},
-		} {
-			if _, ok := os.LookupEnv(ed.key); !ok {
-				_ = os.Setenv(ed.key, ed.val)
-				setEnvs = append(setEnvs, ed.key)
-			}
-		}
-		rc := opts.RegisterFn(opts.Register, resolvedHome, regOut, stderr)
-		for _, k := range setEnvs {
-			_ = os.Unsetenv(k)
-		}
+		rc := withWorkspaceRegistrationEnv(wsAbs, func() int {
+			return opts.RegisterFn(opts.Register, resolvedHome, regOut, stderr)
+		})
 		if rc != 0 {
 			failf("register failed for %s", opts.Register)
 			return nil, ExitRegister
@@ -1335,6 +1347,13 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 	}
 	defer lockRelease()
 
+	// Recover any prior interrupted activation immediately under the lock before staging or network acquisition.
+	if recErr := RecoverInterruptedActivation(targetAbs); recErr != nil {
+		_, _ = fmt.Fprintf(stderr, "Error recovering interrupted activation in %s: %v\n", targetAbs, recErr)
+		return nil, 1
+	}
+	SweepStaleExecutableBackups(targetAbs)
+
 	stagingRoot, stageRootErr := ensureSafeStagingRoot(targetAbs)
 	if stageRootErr != nil {
 		_, _ = fmt.Fprintf(stderr, "Error validating staging root in %s: %v\n", targetAbs, stageRootErr)
@@ -1409,10 +1428,11 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 			resolvedVer = v
 		} else if requestedVer != "" {
 			resolvedVer = requestedVer
-		} else if bundle.IsValidSemver(version.Version) {
-			resolvedVer = bundle.NormalizeSemver(version.Version)
+		} else if srcRM, rErr := ReadRuntimeManifest(srcDirPath); rErr == nil && srcRM != nil && bundle.IsValidSemver(srcRM.ActiveVersion) {
+			resolvedVer = bundle.NormalizeSemver(srcRM.ActiveVersion)
 		} else {
-			resolvedVer = "0.0.0"
+			_, _ = fmt.Fprintf(stderr, "Error: %v (unversioned archive %s requires --version or runtime-manifest.json)\n", ErrPrebuiltBundleRequired, srcZipPath)
+			return nil, 1
 		}
 		if requestedVer != "" && resolvedVer != requestedVer {
 			_, _ = fmt.Fprintf(stderr, "Error: %v (requested=%s resolved=%s)\n", bundle.ErrBundleVersionMismatch, requestedVer, resolvedVer)
@@ -1454,6 +1474,9 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 				_, _ = fmt.Fprintf(stderr, "Error: %v in %s/SHA256SUMS\n", ErrChecksumManifestMissing, srcDirPath)
 				return nil, 1
 			}
+		} else if srcRM, mErr := ReadRuntimeManifest(srcDirPath); mErr == nil && srcRM != nil && bundle.NormalizeSemver(srcRM.ActiveVersion) == resolvedVer {
+			wantZipSHA = strings.ToLower(srcRM.BundleSHA256)
+			wantExeSHA = strings.ToLower(srcRM.ExecutableSHA256)
 		} else {
 			_, _ = fmt.Fprintf(stderr, "Error: %v\n", ErrChecksumRequired)
 			return nil, 1
@@ -1619,25 +1642,9 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 		} else if absWs, err := filepath.Abs(wsForReg); err == nil {
 			wsForReg = absWs
 		}
-		type envDefault struct {
-			key string
-			val string
-		}
-		var setEnvs []string
-		for _, ed := range []envDefault{
-			{key: "COPILOT_HOME", val: filepath.Join(wsForReg, ".copilot")},
-			{key: "CLAUDE_CONFIG_DIR", val: filepath.Join(wsForReg, ".claude")},
-			{key: "CODEX_HOME", val: filepath.Join(wsForReg, ".codex")},
-		} {
-			if _, ok := os.LookupEnv(ed.key); !ok {
-				_ = os.Setenv(ed.key, ed.val)
-				setEnvs = append(setEnvs, ed.key)
-			}
-		}
-		rc := opts.RegisterFn(opts.Register, verZipDst, regOut, stderr)
-		for _, k := range setEnvs {
-			_ = os.Unsetenv(k)
-		}
+		rc := withWorkspaceRegistrationEnv(wsForReg, func() int {
+			return opts.RegisterFn(opts.Register, verZipDst, regOut, stderr)
+		})
 		if rc != 0 {
 			_, _ = fmt.Fprintf(stderr, "Error registering %s environment\n", opts.Register)
 			return nil, 1

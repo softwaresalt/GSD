@@ -33,6 +33,7 @@ go.work.sum
 .gsd/*.old
 .gsd/*.bak
 .gsd/*.zip
+.gsd/SHA256SUMS
 .gsd/runtime-manifest.json
 .gsd/activation-intent.json
 .worktrees/
