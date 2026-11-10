@@ -72,6 +72,26 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 	if err != nil {
 		return LineEndingPreflightReport{}, fmt.Errorf("list workspace files: %w", err)
 	}
+	dirtyPaths := make(map[string]bool)
+	statusCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+	statusCmd.Dir = root
+	if statusOut, serr := statusCmd.Output(); serr == nil {
+		for _, rec := range strings.Split(string(statusOut), "\x00") {
+			if len(rec) > 3 {
+				dirtyPaths[rec[3:]] = true
+			}
+		}
+	}
+	cachedCRLF := make(map[string]bool)
+	grepCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "grep", "-Il", "-z", "\r", "--cached")
+	grepCmd.Dir = root
+	if grepOut, gerr := grepCmd.Output(); gerr == nil {
+		for _, p := range strings.Split(string(grepOut), "\x00") {
+			if p != "" {
+				cachedCRLF[p] = true
+			}
+		}
+	}
 	unique := make(map[string]bool)
 	var selected []string
 	for _, p := range strings.Split(string(raw), "\x00") {
@@ -133,12 +153,15 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 				if bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}) {
 					r.bom = true
 					r.finding.FirstOffendingByteOffset = 0
+					r.finding.Actual = "UTF-8 BOM"
 				}
 				if ext == ".bat" || ext == ".cmd" {
 					r.finding.Expected = "UTF-8 without BOM; CRLF permitted"
-					if r.bom {
-						r.finding.Actual = "UTF-8 BOM"
-					}
+					continue
+				}
+				if !dirtyPaths[p] && !cachedCRLF[p] {
+					// Clean tracked file whose committed Git index blob is pure LF
+					// (smudged to CRLF on Windows checkout by core.autocrlf).
 					continue
 				}
 				lf := false
@@ -156,9 +179,6 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 					}
 				}
 				r.mixed = r.crlf && lf
-				if r.bom {
-					r.finding.Actual = "UTF-8 BOM"
-				}
 				if r.crlf {
 					actual := "CRLF"
 					if r.mixed {
