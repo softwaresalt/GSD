@@ -305,6 +305,28 @@ func TestServeMCPContextCancellationAndActiveHandler(t *testing.T) {
 	if !strings.Contains(outInFlight.String(), `"SLOW_DONE"`) {
 		t.Fatalf("expected active handler response to be written before exit, got %q", outInFlight.String())
 	}
+
+	// 3. Non-draining stdout pipe: cancelling ctx while enc(resp) is blocked on out.Write closes out and returns context_canceled_in_flight.
+	prIn3, pwIn3 := io.Pipe()
+	prOut3, pwOut3 := io.Pipe()
+	defer prIn3.Close()
+	defer pwIn3.Close()
+	defer prOut3.Close()
+	ctxBlockedWrite, cancelBlockedWrite := context.WithCancel(context.Background())
+	go func() {
+		_, _ = pwIn3.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n"))
+		time.Sleep(30 * time.Millisecond)
+		cancelBlockedWrite()
+	}()
+	tWrite0 := time.Now()
+	var errBlocked bytes.Buffer
+	resBlocked := ServeMCPWithOptions(ctxBlockedWrite, mcpRegistry(t), prIn3, pwOut3, &errBlocked, "", MCPServerOptions{})
+	if resBlocked.ShutdownOutcome != "context_canceled_in_flight" {
+		t.Fatalf("expected context_canceled_in_flight on blocked stdout write, got %q", resBlocked.ShutdownOutcome)
+	}
+	if time.Since(tWrite0) > 500*time.Millisecond {
+		t.Fatalf("blocked stdout write cancellation took too long: %v", time.Since(tWrite0))
+	}
 }
 
 func TestRecordProcessLifecycleConcurrencyRotationAndContainment(t *testing.T) {

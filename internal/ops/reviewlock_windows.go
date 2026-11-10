@@ -9,6 +9,7 @@ import (
 	"os"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 const (
@@ -113,4 +114,68 @@ func inspectRegularSingleLinkFile(f *os.File) error {
 		return fmt.Errorf("%w: lifecycle log is multiply linked (nlink=%d)", ErrPathEscape, info.NumberOfLinks)
 	}
 	return nil
+}
+
+const (
+	processQueryLimitedInformation = 0x1000
+	stillActiveExitCode            = 259
+)
+
+// IsProcessAlive reports whether pid refers to a currently running OS process.
+func IsProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer syscall.CloseHandle(h)
+	var code uint32
+	if err := syscall.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	return code == stillActiveExitCode
+}
+
+// FindDescendantPIDs returns live process IDs whose parent (or ancestor) is parentPID.
+func FindDescendantPIDs(parentPID int) []int {
+	if parentPID <= 0 {
+		return nil
+	}
+	snap, err := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil
+	}
+	defer syscall.CloseHandle(snap)
+	childrenOf := map[int][]int{}
+	var pe syscall.ProcessEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	if err := syscall.Process32First(snap, &pe); err != nil {
+		return nil
+	}
+	for {
+		pid := int(pe.ProcessID)
+		ppid := int(pe.ParentProcessID)
+		if pid > 0 && pid != ppid && IsProcessAlive(pid) {
+			childrenOf[ppid] = append(childrenOf[ppid], pid)
+		}
+		if err := syscall.Process32Next(snap, &pe); err != nil {
+			break
+		}
+	}
+	var out []int
+	seen := map[int]bool{parentPID: true}
+	queue := append([]int(nil), childrenOf[parentPID]...)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		out = append(out, cur)
+		queue = append(queue, childrenOf[cur]...)
+	}
+	return out
 }

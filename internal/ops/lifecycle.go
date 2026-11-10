@@ -208,7 +208,7 @@ func RecordProcessLifecycleEvent(workspace string, ev ProcessLifecycleEvent) err
 	}
 	line := append(b, '\n')
 
-	openFlags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	needTruncate := false
 	if logInfo != nil && logInfo.Size()+int64(len(line)) > DefaultMaxLifecycleLogBytes {
 		if _, err := rejectLinkOrReparseInRoot(rtRoot, rotName); err != nil {
 			return err
@@ -226,13 +226,17 @@ func RecordProcessLifecycleEvent(workspace string, ev ProcessLifecycleEvent) err
 		if err != nil {
 			return fmt.Errorf("lifecycle telemetry: read log for rotation: %w", err)
 		}
-		rotFile, err := rtRoot.OpenFile(rotName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		rotFile, err := rtRoot.OpenFile(rotName, os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
 			return fmt.Errorf("%w: open rotated lifecycle log: %v", ErrPathEscape, err)
 		}
 		if err := inspectRegularSingleLinkFile(rotFile); err != nil {
 			_ = rotFile.Close()
 			return err
+		}
+		if err := rotFile.Truncate(0); err != nil {
+			_ = rotFile.Close()
+			return fmt.Errorf("lifecycle telemetry: truncate rotated log: %w", err)
 		}
 		if _, err := rotFile.Write(srcBytes); err != nil {
 			_ = rotFile.Close()
@@ -248,9 +252,13 @@ func RecordProcessLifecycleEvent(workspace string, ev ProcessLifecycleEvent) err
 		if err := SyncDirectoryDurable(runtimeDir); err != nil {
 			return err
 		}
-		openFlags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+		needTruncate = true
 	}
 
+	openFlags := os.O_CREATE | os.O_WRONLY
+	if !needTruncate {
+		openFlags |= os.O_APPEND
+	}
 	f, err := rtRoot.OpenFile(logName, openFlags, 0o600)
 	if err != nil {
 		return fmt.Errorf("%w: open lifecycle log: %v", ErrPathEscape, err)
@@ -268,6 +276,12 @@ func RecordProcessLifecycleEvent(workspace string, ev ProcessLifecycleEvent) err
 	if err != nil || pathStat.Mode()&os.ModeSymlink != 0 || !pathStat.Mode().IsRegular() || !os.SameFile(fdStat, pathStat) {
 		_ = f.Close()
 		return fmt.Errorf("%w: lifecycle log changed or is not regular", ErrPathEscape)
+	}
+	if needTruncate {
+		if err := f.Truncate(0); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("lifecycle telemetry: truncate log after rotation: %w", err)
+		}
 	}
 	if _, err := f.Write(line); err != nil {
 		_ = f.Close()

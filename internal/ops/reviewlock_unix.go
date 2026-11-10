@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -101,4 +104,73 @@ func inspectRegularSingleLinkFile(f *os.File) error {
 		return fmt.Errorf("%w: opened lifecycle log is not a single-linked regular file", ErrPathEscape)
 	}
 	return nil
+}
+
+// IsProcessAlive reports whether pid refers to a currently running non-zombie OS process.
+func IsProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
+		return false
+	}
+	if raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat")); err == nil {
+		s := string(raw)
+		if idx := strings.LastIndexByte(s, ')'); idx >= 0 && idx+2 < len(s) {
+			fields := strings.Fields(s[idx+2:])
+			if len(fields) > 0 && fields[0] == "Z" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// FindDescendantPIDs returns live process IDs whose parent (or ancestor) is parentPID.
+func FindDescendantPIDs(parentPID int) []int {
+	if parentPID <= 0 {
+		return nil
+	}
+	childrenOf := map[int][]int{}
+	if entries, err := os.ReadDir("/proc"); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			pid, perr := strconv.Atoi(e.Name())
+			if perr != nil || pid <= 0 {
+				continue
+			}
+			raw, rerr := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+			if rerr != nil {
+				continue
+			}
+			s := string(raw)
+			idx := strings.LastIndexByte(s, ')')
+			if idx < 0 || idx+2 >= len(s) {
+				continue
+			}
+			fields := strings.Fields(s[idx+2:])
+			if len(fields) < 2 || fields[0] == "Z" {
+				continue
+			}
+			if ppid, aerr := strconv.Atoi(fields[1]); aerr == nil && pid != ppid {
+				childrenOf[ppid] = append(childrenOf[ppid], pid)
+			}
+		}
+	}
+	var out []int
+	seen := map[int]bool{parentPID: true}
+	queue := append([]int(nil), childrenOf[parentPID]...)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		out = append(out, cur)
+		queue = append(queue, childrenOf[cur]...)
+	}
+	return out
 }

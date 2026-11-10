@@ -24,7 +24,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # was invoked from (matches start.ps1's Set-Location).
 cd "$script_dir"
 for path_entry in "$script_dir" "$script_dir/.kbdb/bin" "$script_dir/.gsd"; do
-	export PATH="$path_entry:${PATH//:$path_entry/}"
+	export PATH="$path_entry:$PATH"
 done
 
 # Load .env.local (gitignored per-developer overrides) if present. Each

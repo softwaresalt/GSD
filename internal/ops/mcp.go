@@ -112,8 +112,25 @@ func ServeMCPWithOptions(ctx context.Context, reg *Registry, in io.Reader, out, 
 		if err != nil {
 			return false
 		}
-		_, err = out.Write(append(b, '\n'))
-		return err == nil
+		payload := append(b, '\n')
+		writeDone := make(chan error, 1)
+		go func() {
+			_, werr := out.Write(payload)
+			writeDone <- werr
+		}()
+		select {
+		case werr := <-writeDone:
+			return werr == nil
+		case <-ctx.Done():
+			if closer, ok := out.(io.Closer); ok {
+				_ = closer.Close()
+			}
+			select {
+			case <-writeDone:
+			case <-time.After(100 * time.Millisecond):
+			}
+			return false
+		}
 	}
 
 	frames := make(chan scanResult, 1)
@@ -204,6 +221,10 @@ func ServeMCPWithOptions(ctx context.Context, reg *Registry, in io.Reader, out, 
 				opts.OnFrameComplete()
 			}
 			if reply && !writeOK {
+				if ctx.Err() != nil {
+					closeAndAwaitReader()
+					return ServeMCPResult{ExitCode: 1, ShutdownOutcome: "context_canceled_in_flight"}
+				}
 				_, _ = fmt.Fprintln(errOut, "gsd mcp: failed to write response")
 				closeAndAwaitReader()
 				return ServeMCPResult{ExitCode: 1, ShutdownOutcome: "write_error"}

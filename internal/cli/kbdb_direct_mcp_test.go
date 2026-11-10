@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 // KBDBConformanceReport captures Tier A (normative MCP 2024-11-05 standard handshake,
@@ -92,6 +94,10 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 		return 0, fmt.Errorf("start %s: %w", binPath, err)
 	}
 	_ = stderrW.Close()
+	childPID := 0
+	if cmd.Process != nil {
+		childPID = cmd.Process.Pid
+	}
 	if activeCounter != nil {
 		cur := atomic.AddInt32(activeCounter, 1)
 		if peakCounter != nil {
@@ -103,6 +109,20 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 			}
 		}
 	}
+	var trackedDescendantsMu sync.Mutex
+	trackedDescendants := map[int]bool{}
+	sampleDescendants := func() {
+		if childPID <= 0 {
+			return
+		}
+		pids := ops.FindDescendantPIDs(childPID)
+		trackedDescendantsMu.Lock()
+		for _, pid := range pids {
+			trackedDescendants[pid] = true
+		}
+		trackedDescendantsMu.Unlock()
+	}
+
 	waitCh := make(chan error, 1)
 	go func() {
 		waitCh <- cmd.Wait()
@@ -111,6 +131,7 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 	var reapErr error
 	reap := func(killFirst bool, timeout time.Duration) error {
 		reapOnce.Do(func() {
+			sampleDescendants()
 			if killFirst && cmd.Process != nil {
 				_ = cmd.Process.Kill()
 			}
@@ -133,13 +154,29 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 				orphanHeld = true
 				_ = stderrR.Close()
 			}
+			// Also check OS process tree for any descendant that closed/redirected stderr but remained alive after parent exit.
+			sampleDescendants()
+			var liveOrphans []int
+			trackedDescendantsMu.Lock()
+			for pid := range trackedDescendants {
+				if ops.IsProcessAlive(pid) {
+					liveOrphans = append(liveOrphans, pid)
+					if p, perr := os.FindProcess(pid); perr == nil && p != nil {
+						_ = p.Kill()
+					}
+				}
+			}
+			trackedDescendantsMu.Unlock()
+			if len(liveOrphans) > 0 {
+				orphanHeld = true
+			}
 			if activeCounter != nil {
 				if !orphanHeld && !errors.Is(reapErr, exec.ErrWaitDelay) {
 					atomic.AddInt32(activeCounter, -1)
 				}
 			}
 			if (orphanHeld || errors.Is(reapErr, exec.ErrWaitDelay)) && reapErr == nil {
-				reapErr = errors.New("orphaned descendant process retained session stdio after server exit")
+				reapErr = fmt.Errorf("orphaned descendant process remained alive after server exit (pids=%v)", liveOrphans)
 			}
 		})
 		return reapErr
@@ -256,6 +293,7 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 		}
 	}
 
+	sampleDescendants()
 	eofStart := time.Now()
 	_ = stdin.Close()
 	werr := reap(false, 2*time.Second)
@@ -334,7 +372,11 @@ func TestMCPStdioConformanceRunnerWithMockServer(t *testing.T) {
 			if err == nil {
 				orphan := exec.Command(selfExe, "-test.run=^TestMCPStdioConformanceRunnerWithMockServer$")
 				orphan.Env = append(os.Environ(), "GSD_TEST_MOCK_KBDB_ORPHAN_CHILD=1")
-				orphan.Stderr = os.Stderr
+				// Redirect/close all stdio handles so the descendant does not retain stderr;
+				// OS process-tree tracking must still detect the leaked descendant.
+				orphan.Stdin = nil
+				orphan.Stdout = nil
+				orphan.Stderr = nil
 				_ = orphan.Start()
 			}
 		}
