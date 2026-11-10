@@ -223,6 +223,7 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 }
 
 var zeroTestsPattern = regexp.MustCompile(`(?i)\b0\s+(?:tests?\s+(?:executed|run|passed)|(?:passed|executed)\b)`)
+var positiveTestsPattern = regexp.MustCompile(`(?i)\b[1-9]\d*\s+(?:tests?\s+)?(?:passed|passing|executed|run)\b`)
 
 func ValidateNonVacuousTestRun(stdout, stderr []byte, exitCode int) error {
 	if exitCode != 0 {
@@ -240,7 +241,7 @@ func ValidateNonVacuousTestRun(stdout, stderr []byte, exitCode int) error {
 				executed = true
 			}
 		}
-		if strings.HasPrefix(s, "=== RUN ") || strings.HasPrefix(s, "--- PASS:") {
+		if strings.HasPrefix(s, "=== RUN ") || strings.HasPrefix(s, "--- PASS:") || positiveTestsPattern.MatchString(s) {
 			executed = true
 		}
 		if strings.HasPrefix(s, "{") {
@@ -254,6 +255,9 @@ func ValidateNonVacuousTestRun(stdout, stderr []byte, exitCode int) error {
 					executed = true
 				}
 				output := strings.ToLower(event.Output)
+				if positiveTestsPattern.MatchString(event.Output) {
+					executed = true
+				}
 				if strings.Contains(output, "[no tests to run]") || strings.Contains(output, "testing: warning: no tests to run") || strings.Contains(output, "[no test files]") || zeroTestsPattern.MatchString(output) {
 					vacuous = true
 				}

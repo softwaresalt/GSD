@@ -240,8 +240,32 @@ func TestValidatePlanReviewPassBudget_CapsAtTwoPasses(t *testing.T) {
 	if err := ValidatePlanReviewPassBudget(&CanonicalReviewManifest{LatestAttempt: &one}, "PASS"); err != nil {
 		t.Fatalf("second pass must allow PASS: %v", err)
 	}
+	if err := ValidatePlanReviewPassBudget(&CanonicalReviewManifest{LatestAttempt: &one}, "FAIL"); err != nil {
+		t.Fatalf("second pass must allow FAIL so Pass 2 findings are recorded before escalation: %v", err)
+	}
 	if err := ValidatePlanReviewPassBudget(&CanonicalReviewManifest{LatestAttempt: &two}, "PASS"); !errors.Is(err, ErrPlanReviewPassCapReached) {
 		t.Fatalf("third pass must fail: %v", err)
+	}
+	if err := ValidatePlanReviewPassBudget(&CanonicalReviewManifest{LatestAttempt: &two}, "FAIL"); !errors.Is(err, ErrPlanReviewPassCapReached) {
+		t.Fatalf("third pass FAIL must also fail: %v", err)
+	}
+
+	// End-to-end FAIL -> FAIL in-place recording succeeds on Pass 2 and refuses Pass 3.
+	root := newRecorderWorkspace(t, "")
+	r1 := baseResult(1, "FAIL")
+	r1.InPlace, r1.ArtifactPath = true, ""
+	if err := RecordReviewResult(root, r1); err != nil {
+		t.Fatalf("Pass 1 FAIL recording failed: %v", err)
+	}
+	r2 := baseResult(2, "FAIL")
+	r2.InPlace, r2.ArtifactPath = true, ""
+	if err := RecordReviewResult(root, r2); err != nil {
+		t.Fatalf("Pass 2 FAIL recording must succeed: %v", err)
+	}
+	r3 := baseResult(3, "PASS")
+	r3.InPlace, r3.ArtifactPath = true, ""
+	if err := RecordReviewResult(root, r3); !errors.Is(err, ErrPlanReviewPassCapReached) {
+		t.Fatalf("Pass 3 recording must be refused with ErrPlanReviewPassCapReached, got: %v", err)
 	}
 }
 

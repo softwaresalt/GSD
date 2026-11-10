@@ -69,7 +69,7 @@ func ValidatePlanReviewPassBudget(manifest *CanonicalReviewManifest, verdict str
 		return fmt.Errorf("%w: unsupported in-place verdict %q", ErrReviewResultInvalid, verdict)
 	}
 	if manifest != nil && manifest.LatestAttempt != nil {
-		if *manifest.LatestAttempt >= MaxPlanReviewPasses || (*manifest.LatestAttempt == MaxPlanReviewPasses-1 && verdict != "PASS") {
+		if *manifest.LatestAttempt >= MaxPlanReviewPasses {
 			return ErrPlanReviewPassCapReached
 		}
 	}
