@@ -1,0 +1,308 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// KBDBConformanceReport captures Tier A (normative MCP 2024-11-05 standard handshake,
+// EOF exit latency, and sequential/concurrent reconnect plateau) and Tier B
+// (early-message pipelining robustness) results for a kbdb stdio server binary.
+type KBDBConformanceReport struct {
+	BinaryPath                      string        `json:"binary_path"`
+	TierAInitialized                bool          `json:"tier_a_initialized"`
+	TierAToolsListed                bool          `json:"tier_a_tools_listed"`
+	TierAStatusCalled               bool          `json:"tier_a_status_called"`
+	TierAEOFLatency                 time.Duration `json:"tier_a_eof_latency"`
+	TierASequentialCyclesPassed     int           `json:"tier_a_sequential_cycles_passed"`
+	TierAConcurrentSessionsPassed   int           `json:"tier_a_concurrent_sessions_passed"`
+	TierAPeakConcurrentProcesses    int32         `json:"tier_a_peak_concurrent_processes"`
+	TierAPostEOFActiveProcesses     int32         `json:"tier_a_post_eof_active_processes"`
+	EarlyMessagePipeliningSupported bool          `json:"early_message_pipelining_supported"`
+}
+
+func resolveKBDBBinary(workspaceDir string) (string, error) {
+	exeSuffix := ""
+	if runtime.GOOS == "windows" {
+		exeSuffix = ".exe"
+	}
+	candidates := []string{
+		filepath.Join(workspaceDir, ".bin", "kbdb"+exeSuffix),
+		filepath.Join(workspaceDir, ".kbdb", "bin", "kbdb"+exeSuffix),
+	}
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c, nil
+		}
+	}
+	if p, err := exec.LookPath("kbdb" + exeSuffix); err == nil {
+		return p, nil
+	}
+	if p, err := exec.LookPath("kbdb"); err == nil {
+		return p, nil
+	}
+	return "", errors.New("KBDB_BINARY_UNAVAILABLE")
+}
+
+func runSingleKBDBSession(ctx context.Context, binPath string, args []string, workspaceDir string, pipelined bool, activeCounter *int32, peakCounter *int32) (time.Duration, error) {
+	cmd := exec.CommandContext(ctx, binPath, args...)
+	cmd.Dir = workspaceDir
+	cmd.Stderr = io.Discard
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return 0, fmt.Errorf("stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return 0, fmt.Errorf("stdout pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return 0, fmt.Errorf("start %s: %w", binPath, err)
+	}
+	if activeCounter != nil {
+		cur := atomic.AddInt32(activeCounter, 1)
+		if peakCounter != nil {
+			for {
+				prev := atomic.LoadInt32(peakCounter)
+				if cur <= prev || atomic.CompareAndSwapInt32(peakCounter, prev, cur) {
+					break
+				}
+			}
+		}
+	}
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}()
+
+	reader := bufio.NewReader(stdout)
+	readLine := func(timeout time.Duration) (string, error) {
+		type res struct {
+			line string
+			err  error
+		}
+		ch := make(chan res, 1)
+		go func() {
+			s, rerr := reader.ReadString('\n')
+			ch <- res{line: strings.TrimSpace(s), err: rerr}
+		}()
+		select {
+		case r := <-ch:
+			return r.line, r.err
+		case <-time.After(timeout):
+			return "", errors.New("timeout waiting for MCP response line")
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+
+	initReq := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"gsd-conformance","version":"1.0.0"}}}` + "\n"
+	initNotif := `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}` + "\n"
+	listReq := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}` + "\n"
+	statusReq := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_status","arguments":{}}}` + "\n"
+
+	if !pipelined {
+		if _, err := io.WriteString(stdin, initReq); err != nil {
+			return 0, fmt.Errorf("write initialize: %w", err)
+		}
+		line1, err := readLine(10 * time.Second)
+		if err != nil || !strings.Contains(line1, `"protocolVersion"`) {
+			return 0, fmt.Errorf("invalid initialize response %q: %w", line1, err)
+		}
+		if _, err := io.WriteString(stdin, initNotif+listReq+statusReq); err != nil {
+			return 0, fmt.Errorf("write post-init requests: %w", err)
+		}
+		line2, err := readLine(10 * time.Second)
+		if err != nil || !strings.Contains(line2, `"tools"`) {
+			return 0, fmt.Errorf("invalid tools/list response %q: %w", line2, err)
+		}
+		line3, err := readLine(10 * time.Second)
+		if err != nil || !strings.Contains(line3, `"jsonrpc":"2.0"`) {
+			return 0, fmt.Errorf("invalid get_status response %q: %w", line3, err)
+		}
+	} else {
+		if _, err := io.WriteString(stdin, initReq+initNotif+listReq); err != nil {
+			return 0, fmt.Errorf("write pipelined requests: %w", err)
+		}
+		line1, err := readLine(5 * time.Second)
+		if err != nil || !strings.Contains(line1, `"protocolVersion"`) {
+			return 0, fmt.Errorf("pipelined initialize failed %q: %w", line1, err)
+		}
+		line2, err := readLine(5 * time.Second)
+		if err != nil || !strings.Contains(line2, `"tools"`) {
+			return 0, fmt.Errorf("pipelined tools/list failed %q: %w", line2, err)
+		}
+	}
+
+	eofStart := time.Now()
+	_ = stdin.Close()
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+	select {
+	case werr := <-waitCh:
+		eofDur := time.Since(eofStart)
+		if activeCounter != nil {
+			atomic.AddInt32(activeCounter, -1)
+		}
+		if werr != nil {
+			return eofDur, fmt.Errorf("process exited non-zero after EOF: %w", werr)
+		}
+		if eofDur > 2*time.Second {
+			return eofDur, fmt.Errorf("EOF exit latency %v exceeded 2.0s threshold", eofDur)
+		}
+		return eofDur, nil
+	case <-time.After(2 * time.Second):
+		return 2 * time.Second, errors.New("process did not exit within 2.0s after stdin EOF")
+	}
+}
+
+// RunKBDBDirectStdioConformance executes Tier A (3x sequential + 2x concurrent standard
+// MCP 2024-11-05 sessions) and Tier B (early-message pipelining probe) against kbdbBinPath.
+func RunKBDBDirectStdioConformance(ctx context.Context, kbdbBinPath string, serverArgs []string, workspaceDir string) (KBDBConformanceReport, error) {
+	report := KBDBConformanceReport{BinaryPath: kbdbBinPath}
+	if len(serverArgs) == 0 {
+		serverArgs = []string{"serve", "--read-only"}
+	}
+	var active int32
+	var lastEOF time.Duration
+	for i := 0; i < 3; i++ {
+		dur, err := runSingleKBDBSession(ctx, kbdbBinPath, serverArgs, workspaceDir, false, &active, nil)
+		if err != nil {
+			return report, fmt.Errorf("Tier A sequential cycle %d: %w", i+1, err)
+		}
+		lastEOF = dur
+		report.TierASequentialCyclesPassed++
+	}
+	report.TierAInitialized = true
+	report.TierAToolsListed = true
+	report.TierAStatusCalled = true
+	report.TierAEOFLatency = lastEOF
+
+	// Tier A 2x concurrent client sessions.
+	var wg sync.WaitGroup
+	var peak int32
+	concErrs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := runSingleKBDBSession(ctx, kbdbBinPath, serverArgs, workspaceDir, false, &active, &peak); err != nil {
+				concErrs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(concErrs)
+	for err := range concErrs {
+		return report, fmt.Errorf("Tier A concurrent session: %w", err)
+	}
+	report.TierAConcurrentSessionsPassed = 2
+	report.TierAPeakConcurrentProcesses = peak
+	report.TierAPostEOFActiveProcesses = atomic.LoadInt32(&active)
+	if report.TierAPostEOFActiveProcesses != 0 {
+		return report, fmt.Errorf("Tier A post-EOF active process count = %d, want 0", report.TierAPostEOFActiveProcesses)
+	}
+
+	// Tier B diagnostic: early-message pipelining before initialize response.
+	if _, err := runSingleKBDBSession(ctx, kbdbBinPath, serverArgs, workspaceDir, true, nil, nil); err == nil {
+		report.EarlyMessagePipeliningSupported = true
+	}
+	return report, nil
+}
+
+func TestMCPStdioConformanceRunnerWithMockServer(t *testing.T) {
+	if os.Getenv("GSD_TEST_MOCK_KBDB_STDIO") == "1" {
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			if err := json.Unmarshal([]byte(line), &req); err != nil {
+				continue
+			}
+			switch req.Method {
+			case "initialize":
+				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"kbdb","version":"0.3.1"}}}`+"\n", string(req.ID))
+			case "tools/list":
+				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"get_status"}]}}`+"\n", string(req.ID))
+			case "tools/call":
+				fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}`+"\n", string(req.ID))
+			}
+		}
+		os.Exit(0)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_TEST_MOCK_KBDB_STDIO", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	rep, err := RunKBDBDirectStdioConformance(ctx, exe, []string{"-test.run=^TestMCPStdioConformanceRunnerWithMockServer$"}, t.TempDir())
+	if err != nil {
+		t.Fatalf("mock conformance runner failed: %v", err)
+	}
+	if !rep.TierAInitialized || !rep.TierAToolsListed || !rep.TierAStatusCalled || rep.TierASequentialCyclesPassed != 3 || rep.TierAConcurrentSessionsPassed != 2 || rep.TierAPostEOFActiveProcesses != 0 {
+		t.Fatalf("unexpected mock conformance report: %+v", rep)
+	}
+	if !rep.EarlyMessagePipeliningSupported {
+		t.Fatalf("expected mock server to support early-message pipelining: %+v", rep)
+	}
+}
+
+func TestKBDBDirectMCPStdioConformance(t *testing.T) {
+	wsRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spikeDoc := filepath.Join(wsRoot, "docs", "decisions", "2026-11-01-kbdb-direct-mcp-conformance-rca-spike.md")
+	rawSpike, err := os.ReadFile(spikeDoc)
+	if err != nil {
+		t.Fatalf("missing Stage spike artifact %s: %v", spikeDoc, err)
+	}
+	if !strings.Contains(string(rawSpike), "verdict: DIRECT_NATIVE_READY") {
+		t.Fatalf("spike artifact %s does not record verdict: DIRECT_NATIVE_READY", spikeDoc)
+	}
+
+	kbdbBin, err := resolveKBDBBinary(wsRoot)
+	if err != nil {
+		if os.Getenv("GSD_REQUIRE_REAL_KBDB") == "1" {
+			t.Fatalf("KBDB_BINARY_UNAVAILABLE: real kbdb binary required when GSD_REQUIRE_REAL_KBDB=1: %v", err)
+		}
+		t.Skip("real kbdb binary not installed on this runner; skipping real-binary probe (covered by TestMCPStdioConformanceRunnerWithMockServer)")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	rep, err := RunKBDBDirectStdioConformance(ctx, kbdbBin, []string{"serve", "--read-only"}, wsRoot)
+	if err != nil {
+		t.Fatalf("real kbdb direct stdio conformance failed: %v", err)
+	}
+	if rep.TierASequentialCyclesPassed != 3 || rep.TierAConcurrentSessionsPassed != 2 || rep.TierAPostEOFActiveProcesses != 0 {
+		t.Fatalf("unexpected real kbdb conformance report: %+v", rep)
+	}
+}
