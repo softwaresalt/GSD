@@ -977,9 +977,19 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 				resolvedHome = filepath.Join(targetDir, bundle.DefaultBundleFilename)
 			}
 		} else {
+			bootVer := ""
+			if resolvedHome != "" {
+				if v, ok := bundle.ParseVersionedBundleFilename(resolvedHome); ok {
+					bootVer = v
+				} else {
+					bootVer = version.Version
+				}
+			}
 			uRep, uCode := RunUpdate(UpdateOptions{
+				Workspace: wsAbs,
 				TargetDir: targetDir,
 				SourceDir: resolvedHome,
+				Version:   bootVer,
 				Register:  "none",
 			}, stdout, stderr)
 			if uCode != 0 || uRep == nil {
@@ -1275,19 +1285,48 @@ func downloadFile(url, dst string, mode os.FileMode) error {
 	return os.WriteFile(dst, raw, mode)
 }
 
+func rejectUnsafeTargetAndAncestors(targetAbs, wsAbs string) error {
+	for _, guard := range []string{wsAbs, filepath.Dir(targetAbs), targetAbs} {
+		if strings.TrimSpace(guard) == "" {
+			continue
+		}
+		if info, lErr := os.Lstat(guard); lErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !info.IsDir() {
+				return fmt.Errorf("%w: %s is a symlink, reparse point, or non-directory", ops.ErrPathEscape, guard)
+			}
+		}
+	}
+	if strings.TrimSpace(wsAbs) != "" {
+		wsReal, err1 := filepath.EvalSymlinks(wsAbs)
+		parentReal, err2 := filepath.EvalSymlinks(filepath.Dir(targetAbs))
+		if err1 == nil && err2 == nil {
+			rel, rErr := filepath.Rel(wsReal, parentReal)
+			if rErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("%w: target directory %s escapes workspace %s", ops.ErrPathEscape, targetAbs, wsAbs)
+			}
+		}
+	}
+	return nil
+}
+
 // RunUpdate installs or updates the two-file (`gsd` + `gsd-assets-v<ver>.zip`) package in TargetDir.
 func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int) {
-	targetDir := strings.TrimSpace(opts.TargetDir)
-	if targetDir == "" {
-		ws := strings.TrimSpace(opts.Workspace)
-		if ws == "" {
-			ws = "."
-		}
-		wsAbs, err := filepath.Abs(ws)
-		if err != nil {
+	ws := strings.TrimSpace(opts.Workspace)
+	var wsAbs string
+	if ws != "" {
+		var wErr error
+		wsAbs, wErr = filepath.Abs(ws)
+		if wErr != nil {
 			wsAbs = ws
 		}
-		targetDir = filepath.Join(wsAbs, ".gsd")
+	}
+	targetDir := strings.TrimSpace(opts.TargetDir)
+	if targetDir == "" {
+		baseWs := wsAbs
+		if baseWs == "" {
+			baseWs, _ = filepath.Abs(".")
+		}
+		targetDir = filepath.Join(baseWs, ".gsd")
 	}
 	targetAbs, err := filepath.Abs(targetDir)
 	if err != nil {
@@ -1328,11 +1367,9 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 		}, 0
 	}
 
-	if info, lErr := os.Lstat(targetAbs); lErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
-			_, _ = fmt.Fprintf(stderr, "Error: refusing symlink/reparse TargetDir %s\n", targetAbs)
-			return nil, 1
-		}
+	if err := rejectUnsafeTargetAndAncestors(targetAbs, wsAbs); err != nil {
+		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
+		return nil, 1
 	}
 	if err := os.MkdirAll(targetAbs, 0o755); err != nil {
 		_, _ = fmt.Fprintf(stderr, "Error creating %s: %v\n", targetAbs, err)

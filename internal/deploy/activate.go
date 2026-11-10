@@ -281,6 +281,16 @@ func cleanOrphanStagingDirs(gsdDir, preserveDir string) error {
 	return nil
 }
 
+func writeRuntimeSHA256Sums(gsdDir, verZipName, bundleSHA, exeSHA string) error {
+	sumsLines := fmt.Sprintf("%s  %s\n%s  %s\n%s  %s\n%s  %s\n",
+		bundleSHA, verZipName,
+		bundleSHA, bundle.DefaultBundleFilename,
+		exeSHA, platformReleaseAssetName(),
+		exeSHA, platformExecutableName(),
+	)
+	return ops.AtomicWriteFile(filepath.Join(gsdDir, "SHA256SUMS"), []byte(sumsLines), 0o644)
+}
+
 // RecoverInterruptedActivation deterministically rolls back or rolls forward an interrupted activation.
 func RecoverInterruptedActivation(gsdDir string) error {
 	return recoverInterruptedActivationWithPreserve(gsdDir, "")
@@ -316,7 +326,8 @@ func recoverInterruptedActivationWithPreserve(gsdDir, preserveStageDir string) e
 
 	targetVer := bundle.NormalizeSemver(intent.TargetVersion)
 	targetExe := filepath.Join(gsdDir, platformExecutableName())
-	verZipPath := filepath.Join(gsdDir, bundle.VersionedBundleFilename(targetVer))
+	verZipName := bundle.VersionedBundleFilename(targetVer)
+	verZipPath := filepath.Join(gsdDir, verZipName)
 	defaultZipDst := filepath.Join(gsdDir, bundle.DefaultBundleFilename)
 
 	curRM, rmErr := ReadRuntimeManifest(gsdDir)
@@ -328,6 +339,9 @@ func recoverInterruptedActivationWithPreserve(gsdDir, preserveStageDir string) e
 		}
 		if err := ops.AtomicWriteFile(defaultZipDst, rawZip, 0o644); err != nil {
 			return fmt.Errorf("update %s alias during roll-forward: %w", defaultZipDst, err)
+		}
+		if err := writeRuntimeSHA256Sums(gsdDir, verZipName, curRM.BundleSHA256, curRM.ExecutableSHA256); err != nil {
+			return fmt.Errorf("write SHA256SUMS during roll-forward: %w", err)
 		}
 		if prevExeBakAbs != "" {
 			_ = os.Remove(prevExeBakAbs)
@@ -642,13 +656,9 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 	if err := ops.AtomicWriteFile(defaultZipDst, rawZip, 0o644); err != nil {
 		return nil, false, err
 	}
-	sumsLines := fmt.Sprintf("%s  %s\n%s  %s\n%s  %s\n%s  %s\n",
-		staged.TargetBundleSHA256, verZipName,
-		staged.TargetBundleSHA256, bundle.DefaultBundleFilename,
-		staged.TargetExeSHA256, platformReleaseAssetName(),
-		staged.TargetExeSHA256, platformExecutableName(),
-	)
-	_ = ops.AtomicWriteFile(filepath.Join(gsdDir, "SHA256SUMS"), []byte(sumsLines), 0o644)
+	if err := writeRuntimeSHA256Sums(gsdDir, verZipName, staged.TargetBundleSHA256, staged.TargetExeSHA256); err != nil {
+		return nil, false, err
+	}
 	if priorBundleBakAbs != "" {
 		_ = os.Remove(priorBundleBakAbs)
 	}

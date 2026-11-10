@@ -51,6 +51,9 @@ func HomeE() (string, error) {
 			if zErr != nil {
 				return "", zErr
 			}
+			if isGSDHome(dir) {
+				return dir, nil
+			}
 			if z != "" {
 				return z, nil
 			}
@@ -73,25 +76,12 @@ func HomeE() (string, error) {
 			if zErr != nil {
 				return "", zErr
 			}
-			if z != "" {
-				return z, nil
-			}
 			if isGSDHome(candidate) {
 				return candidate, nil
 			}
-		}
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		dir := cwd
-		for {
-			if isGSDHome(dir) {
-				return dir, nil
+			if z != "" {
+				return z, nil
 			}
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				break
-			}
-			dir = parent
 		}
 	}
 	if _, file, _, ok := runtime.Caller(0); ok {
@@ -100,11 +90,11 @@ func HomeE() (string, error) {
 		if zErr != nil {
 			return "", zErr
 		}
-		if z != "" {
-			return z, nil
-		}
 		if isGSDHome(repoRoot) {
 			return repoRoot, nil
+		}
+		if z != "" {
+			return z, nil
 		}
 	}
 	if uh, err := os.UserHomeDir(); err == nil && uh != "" {
