@@ -1400,8 +1400,11 @@ func currentGitBranch(workspace string) string {
 	return ""
 }
 func init() {
-	// git/ensure-branch is CLI-only (MCP:false): .mcp.json tools stays unchanged.
+	// git/ensure-branch and git/sync-main are CLI-only (MCP:false): .mcp.json tools stays unchanged.
 	if err := ops.DefaultRegistry().Register(gitops.Spec()); err != nil {
+		panic(err)
+	}
+	if err := ops.DefaultRegistry().Register(gitops.SyncMainSpec()); err != nil {
 		panic(err)
 	}
 	if err := ops.RegisterReviewOperations(ops.DefaultRegistry()); err != nil {
