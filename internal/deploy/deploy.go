@@ -589,13 +589,18 @@ type UpdateOptions struct {
 
 // UpdateReport holds the structured result of `gsd update`.
 type UpdateReport struct {
-	TargetDir  string `json:"target_dir"`
-	BinaryPath string `json:"binary_path"`
-	BundlePath string `json:"bundle_path"`
-	Source     string `json:"source"`
-	Register   string `json:"register"`
-	DryRun     bool   `json:"dry_run"`
-	Status     string `json:"status"`
+	TargetDir                       string `json:"target_dir"`
+	BinaryPath                      string `json:"binary_path"`
+	BundlePath                      string `json:"bundle_path"`
+	PreviousVersion                 string `json:"previous_version,omitempty"`
+	InstalledVersion                string `json:"installed_version,omitempty"`
+	RunningBinaryReplacedWhileInUse bool   `json:"running_binary_replaced_while_in_use"`
+	RestartRequired                 bool   `json:"restart_required"`
+	RestartNotice                   string `json:"restart_notice,omitempty"`
+	Source                          string `json:"source"`
+	Register                        string `json:"register"`
+	DryRun                          bool   `json:"dry_run"`
+	Status                          string `json:"status"`
 }
 
 var envLineRe = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$`)
@@ -1551,7 +1556,7 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 
 	// Activate staged runtime artifacts into targetAbs via transactional 5-boundary commit.
 	opID := filepath.Base(stageDir)
-	rm, _, actErr := ActivateStagedRuntime(targetAbs, StagedArtifacts{
+	rm, replacedInUse, actErr := ActivateStagedRuntime(targetAbs, StagedArtifacts{
 		OpID:               opID,
 		TargetVersion:      resolvedVer,
 		StagedZipPath:      stagedZip,
@@ -1566,8 +1571,20 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 	}
 	verZipDst := filepath.Join(targetAbs, rm.BundlePath)
 
+	var restartNotice string
+	if replacedInUse {
+		prevTag := rm.PreviousVersion
+		if prevTag == "" {
+			prevTag = "prior"
+		}
+		restartNotice = fmt.Sprintf("Updated on-disk runtime from v%s to v%s; existing long-lived gsd mcp stdio sessions continue running v%s in memory until the MCP client session is restarted.", prevTag, rm.ActiveVersion, prevTag)
+	}
+
 	if !opts.EmitJSON {
 		_, _ = fmt.Fprintf(stdout, "Installed two-file GSD package in %s:\n  Executable: %s\n  Assets Zip: %s\n", targetAbs, targetExe, verZipDst)
+		if restartNotice != "" {
+			_, _ = fmt.Fprintf(stdout, "  Notice: %s\n", restartNotice)
+		}
 	}
 
 	if opts.Register != "none" && opts.RegisterFn != nil {
@@ -1582,12 +1599,17 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 	}
 
 	return &UpdateReport{
-		TargetDir:  targetAbs,
-		BinaryPath: targetExe,
-		BundlePath: verZipDst,
-		Source:     srcDesc,
-		Register:   opts.Register,
-		DryRun:     false,
-		Status:     "ok",
+		TargetDir:                       targetAbs,
+		BinaryPath:                      targetExe,
+		BundlePath:                      verZipDst,
+		PreviousVersion:                 rm.PreviousVersion,
+		InstalledVersion:                rm.ActiveVersion,
+		RunningBinaryReplacedWhileInUse: replacedInUse,
+		RestartRequired:                 replacedInUse,
+		RestartNotice:                   restartNotice,
+		Source:                          srcDesc,
+		Register:                        opts.Register,
+		DryRun:                          false,
+		Status:                          "ok",
 	}, 0
 }
