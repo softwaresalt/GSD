@@ -122,6 +122,13 @@ func ServeMCPWithOptions(ctx context.Context, reg *Registry, in io.Reader, out, 
 		case werr := <-writeDone:
 			return werr == nil
 		case <-ctx.Done():
+			// Give an in-flight completed handler's response a bounded flush window
+			// before closing out to unblock a genuinely stalled write.
+			select {
+			case werr := <-writeDone:
+				return werr == nil
+			case <-time.After(50 * time.Millisecond):
+			}
 			if closer, ok := out.(io.Closer); ok {
 				_ = closer.Close()
 			}
