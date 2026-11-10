@@ -213,14 +213,9 @@ func RecordProcessLifecycleEvent(workspace string, ev ProcessLifecycleEvent) err
 		}
 	}
 
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := openNoFollowRegularAppendFile(logPath)
 	if err != nil {
-		return fmt.Errorf("lifecycle telemetry: open log: %w", err)
-	}
-	openedInfo, err := f.Stat()
-	if err != nil || !openedInfo.Mode().IsRegular() {
-		_ = f.Close()
-		return fmt.Errorf("%w: opened lifecycle log is not a regular file", ErrPathEscape)
+		return err
 	}
 	if _, err := f.Write(line); err != nil {
 		_ = f.Close()

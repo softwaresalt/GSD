@@ -330,6 +330,103 @@ $mcpCandidates = @(
     '.github/copilot/mcp.json'
 )
 
+function Update-KbdbServerObject([string]$JsonText) {
+    $m = [System.Text.RegularExpressions.Regex]::Match($JsonText, '"kbdb"\s*:\s*\{')
+    if (-not $m.Success) {
+        return $JsonText
+    }
+    $openBraceIdx = $m.Index + $m.Length - 1
+    $depth = 0
+    $inString = $false
+    $escaped = $false
+    $closeBraceIdx = -1
+    for ($i = $openBraceIdx; $i -lt $JsonText.Length; $i++) {
+        $ch = $JsonText[$i]
+        if ($escaped) {
+            $escaped = $false
+            continue
+        }
+        if ($ch -eq '\' -and $inString) {
+            $escaped = $true
+            continue
+        }
+        if ($ch -eq '"') {
+            $inString = -not $inString
+            continue
+        }
+        if (-not $inString) {
+            if ($ch -eq '{') {
+                $depth++
+            } elseif ($ch -eq '}') {
+                $depth--
+                if ($depth -eq 0) {
+                    $closeBraceIdx = $i
+                    break
+                }
+            }
+        }
+    }
+    if ($closeBraceIdx -lt 0) {
+        return $JsonText
+    }
+    $inner = $JsonText.Substring($openBraceIdx + 1, $closeBraceIdx - $openBraceIdx - 1)
+    $argsMatch = [System.Text.RegularExpressions.Regex]::Match($inner, '"args"\s*:\s*\[([^\]]*)\]')
+    if ($argsMatch.Success) {
+        $argsContent = $argsMatch.Groups[1].Value
+        $tokens = @([System.Text.RegularExpressions.Regex]::Matches($argsContent, '"(?:\\.|[^"\\])*"') | ForEach-Object { $_.Value })
+        $shimIdx = -1
+        for ($idx = 0; $idx -lt $tokens.Count; $idx++) {
+            if ($tokens[$idx] -match 'graphtor-mcp-shim\.cjs') {
+                $shimIdx = $idx
+                break
+            }
+        }
+        if ($shimIdx -ge 0) {
+            $wrappedCmdToken = '"kbdb"'
+            $remTokens = @()
+            if (($shimIdx + 1) -lt $tokens.Count) {
+                $wrappedCmdToken = $tokens[$shimIdx + 1]
+                if (($shimIdx + 2) -lt $tokens.Count) {
+                    $remTokens = @($tokens[($shimIdx + 2)..($tokens.Count - 1)])
+                }
+            }
+            if ($remTokens.Count -eq 0) {
+                $remTokens = @('"serve"')
+            }
+            $finalTokens = New-Object System.Collections.Generic.List[string]
+            $hasReadOnly = ($remTokens -contains '"--read-only"')
+            foreach ($tok in $remTokens) {
+                $finalTokens.Add($tok)
+                if ($tok -eq '"serve"' -and -not $hasReadOnly) {
+                    $finalTokens.Add('"--read-only"')
+                    $hasReadOnly = $true
+                }
+            }
+            $inner = [System.Text.RegularExpressions.Regex]::Replace(
+                $inner,
+                '"command"\s*:\s*"(?:\\.|[^"\\])*"',
+                { param($cm) '"command": ' + $wrappedCmdToken }
+            )
+            $newArgsLiteral = '"args": [' + ($finalTokens -join ', ') + ']'
+            $inner = [System.Text.RegularExpressions.Regex]::Replace(
+                $inner,
+                '"args"\s*:\s*\[[^\]]*\]',
+                { param($am) $newArgsLiteral }
+            )
+        } else {
+            if (($tokens -contains '"serve"') -and -not ($tokens -contains '"--read-only"')) {
+                $newArgsContent = $argsContent -replace '"serve"', '"serve", "--read-only"'
+                $inner = [System.Text.RegularExpressions.Regex]::Replace(
+                    $inner,
+                    '"args"\s*:\s*\[([^\]]*)\]',
+                    { param($am) '"args": [' + $newArgsContent + ']' }
+                )
+            }
+        }
+    }
+    return $JsonText.Substring(0, $openBraceIdx + 1) + $inner + $JsonText.Substring($closeBraceIdx)
+}
+
 foreach ($relMcp in $mcpCandidates) {
     $mcpPath = Join-Path $workspaceRoot $relMcp
     Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $mcpPath
@@ -342,30 +439,7 @@ foreach ($relMcp in $mcpCandidates) {
         -replace '"x-graphtor-managed"\s*:', '"x-kbdb-managed":' `
         -replace '\.graphtor([/\\]+)', '.kbdb$1' `
         -replace 'graphtor-docs(\.exe)?', 'kbdb$1'
-    # Rewrite legacy bun + scripts/graphtor-mcp-shim.cjs relay configurations to direct native kbdb serve --read-only,
-    # and ensure any kbdb server entry includes "--read-only" after "serve".
-    $updatedMcp = [System.Text.RegularExpressions.Regex]::Replace(
-        $updatedMcp,
-        '(?s)("kbdb"\s*:\s*\{)(.*?)(\})',
-        {
-            param($m)
-            $block = $m.Groups[2].Value
-            if ($block -match 'graphtor-mcp-shim\.cjs') {
-                $targetCmd = 'kbdb'
-                if ($block -match '"(\.\\\\.bin\\\\kbdb\.exe|\./\.bin/kbdb\.exe)"') {
-                    $targetCmd = $Matches[1]
-                }
-                $block = [System.Text.RegularExpressions.Regex]::Replace($block, '"command"\s*:\s*"[^"]*"', '"command": "' + $targetCmd + '"')
-                $block = [System.Text.RegularExpressions.Regex]::Replace($block, '"args"\s*:\s*\[[^\]]*\]', '"args": ["serve", "--read-only"]')
-            } elseif ($block -match '"args"\s*:\s*\[([^\]]*)\]') {
-                $argsText = $Matches[1]
-                if ($argsText -match '"serve"' -and $argsText -notmatch '"--read-only"') {
-                    $newArgs = $argsText -replace '"serve"', '"serve", "--read-only"'
-                    $block = [System.Text.RegularExpressions.Regex]::Replace($block, '"args"\s*:\s*\[[^\]]*\]', '"args": [' + $newArgs + ']')
-                }
-            }
-            $m.Groups[1].Value + $block + $m.Groups[3].Value
-        })
+    $updatedMcp = Update-KbdbServerObject $updatedMcp
     if ($updatedMcp -ne $rawMcp) {
         if ($PSCmdlet.ShouldProcess($mcpPath, "Update MCP server configuration to kbdb")) {
             Write-Utf8NoBom -LiteralPath $mcpPath -Content $updatedMcp

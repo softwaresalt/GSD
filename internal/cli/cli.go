@@ -300,32 +300,47 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.R
 	if idleTimeout > 0 {
 		var mu sync.Mutex
 		inFlight := false
+		var gen uint64
 		var timer *time.Timer
-		timer = time.AfterFunc(idleTimeout, func() {
-			mu.Lock()
-			active := inFlight
-			mu.Unlock()
-			if !active {
-				idleExpired.Store(true)
-				cancelServe()
+		armLocked := func(expectedGen uint64) {
+			if timer != nil {
+				timer.Stop()
 			}
-		})
+			timer = time.AfterFunc(idleTimeout, func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if !inFlight && gen == expectedGen {
+					idleExpired.Store(true)
+					cancelServe()
+				}
+			})
+		}
+		mu.Lock()
+		armLocked(gen)
+		mu.Unlock()
 		stopTimer = func() {
 			mu.Lock()
 			defer mu.Unlock()
-			timer.Stop()
+			gen++
+			if timer != nil {
+				timer.Stop()
+			}
 		}
 		opts = ops.MCPServerOptions{
 			OnFrameStart: func() {
 				mu.Lock()
+				gen++
 				inFlight = true
-				timer.Stop()
+				if timer != nil {
+					timer.Stop()
+				}
 				mu.Unlock()
 			},
 			OnFrameComplete: func() {
 				mu.Lock()
+				gen++
 				inFlight = false
-				timer.Reset(idleTimeout)
+				armLocked(gen)
 				mu.Unlock()
 			},
 		}
@@ -351,7 +366,7 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.R
 			writef(stderr, "[WARN] gsd mcp: lifecycle telemetry: %v\n", lerr)
 		}
 	}
-	return res.ExitCode
+	return exitCode
 }
 
 // RunWith is Run with an injected stdin and operation registry; a nil stdin

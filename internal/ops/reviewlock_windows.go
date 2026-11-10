@@ -100,3 +100,50 @@ func acquireOSLockFile(lockAbs string) (func(), error) {
 	}
 	return release, nil
 }
+
+func openNoFollowRegularAppendFile(path string) (*os.File, error) {
+	if err := rejectUnsafeLockLeaf(path); err != nil {
+		return nil, err
+	}
+	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, fmt.Errorf("lifecycle telemetry: path: %w", err)
+	}
+	h, err := syscall.CreateFile(
+		name,
+		syscall.FILE_APPEND_DATA|syscall.SYNCHRONIZE|syscall.GENERIC_READ,
+		syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE,
+		nil,
+		syscall.OPEN_ALWAYS,
+		syscall.FILE_ATTRIBUTE_NORMAL|fileFlagOpenReparsePoint,
+		0,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("lifecycle telemetry: open log: %w", err)
+	}
+	var info syscall.ByHandleFileInformation
+	if err := syscall.GetFileInformationByHandle(h, &info); err != nil {
+		_ = syscall.CloseHandle(h)
+		return nil, fmt.Errorf("lifecycle telemetry: inspect log handle: %w", err)
+	}
+	if info.FileAttributes&(fileAttributeReparsePoint|syscall.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+		_ = syscall.CloseHandle(h)
+		return nil, fmt.Errorf("%w: lifecycle log is a reparse point or directory", ErrPathEscape)
+	}
+	if info.NumberOfLinks > 1 {
+		_ = syscall.CloseHandle(h)
+		return nil, fmt.Errorf("%w: lifecycle log is multiply linked (nlink=%d)", ErrPathEscape, info.NumberOfLinks)
+	}
+	f := os.NewFile(uintptr(h), path)
+	fdStat, err := f.Stat()
+	if err != nil || !fdStat.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: opened lifecycle log is not a regular file", ErrPathEscape)
+	}
+	pathStat, err := os.Lstat(path)
+	if err != nil || pathStat.Mode()&os.ModeSymlink != 0 || !pathStat.Mode().IsRegular() || !os.SameFile(fdStat, pathStat) {
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: lifecycle log path changed or is not regular", ErrPathEscape)
+	}
+	return f, nil
+}

@@ -84,10 +84,37 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 			}
 		}
 	}
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+	var reapOnce sync.Once
+	var reapErr error
+	reap := func(killFirst bool, timeout time.Duration) error {
+		reapOnce.Do(func() {
+			if killFirst && cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			select {
+			case reapErr = <-waitCh:
+			case <-time.After(timeout):
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+				reapErr = <-waitCh
+				if reapErr == nil {
+					reapErr = errors.New("process did not exit within timeout")
+				}
+			}
+			if activeCounter != nil {
+				atomic.AddInt32(activeCounter, -1)
+			}
+		})
+		return reapErr
+	}
 	defer func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		_ = stdin.Close()
+		_ = reap(true, 2*time.Second)
 	}()
 
 	reader := bufio.NewReader(stdout)
@@ -111,6 +138,39 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 		}
 	}
 
+	verifyRPCResponse := func(raw string, expectedID int, requireTools, requireStatus bool) error {
+		var env struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      int             `json:"id"`
+			Result  json.RawMessage `json:"result"`
+			Error   any             `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(raw), &env); err != nil {
+			return fmt.Errorf("invalid JSON-RPC envelope: %w", err)
+		}
+		if env.JSONRPC != "2.0" || env.ID != expectedID || env.Error != nil || len(env.Result) == 0 {
+			return fmt.Errorf("unexpected JSON-RPC response (id=%d err=%v): %s", env.ID, env.Error, raw)
+		}
+		if requireTools {
+			var res struct {
+				Tools []map[string]any `json:"tools"`
+			}
+			if err := json.Unmarshal(env.Result, &res); err != nil || len(res.Tools) == 0 {
+				return fmt.Errorf("missing tools list in response: %s", raw)
+			}
+		}
+		if requireStatus {
+			var res struct {
+				IsError bool             `json:"isError"`
+				Content []map[string]any `json:"content"`
+			}
+			if err := json.Unmarshal(env.Result, &res); err != nil || res.IsError || len(res.Content) == 0 {
+				return fmt.Errorf("get_status returned tool error or empty content: %s", raw)
+			}
+		}
+		return nil
+	}
+
 	initReq := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"gsd-conformance","version":"1.0.0"}}}` + "\n"
 	initNotif := `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}` + "\n"
 	listReq := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}` + "\n"
@@ -121,56 +181,60 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 			return 0, fmt.Errorf("write initialize: %w", err)
 		}
 		line1, err := readLine(10 * time.Second)
-		if err != nil || !strings.Contains(line1, `"protocolVersion"`) {
-			return 0, fmt.Errorf("invalid initialize response %q: %w", line1, err)
+		if err != nil {
+			return 0, fmt.Errorf("read initialize: %w", err)
+		}
+		if err := verifyRPCResponse(line1, 1, false, false); err != nil {
+			return 0, fmt.Errorf("initialize verification: %w", err)
 		}
 		if _, err := io.WriteString(stdin, initNotif+listReq+statusReq); err != nil {
 			return 0, fmt.Errorf("write post-init requests: %w", err)
 		}
 		line2, err := readLine(10 * time.Second)
-		if err != nil || !strings.Contains(line2, `"tools"`) {
-			return 0, fmt.Errorf("invalid tools/list response %q: %w", line2, err)
+		if err != nil {
+			return 0, fmt.Errorf("read tools/list: %w", err)
+		}
+		if err := verifyRPCResponse(line2, 2, true, false); err != nil {
+			return 0, fmt.Errorf("tools/list verification: %w", err)
 		}
 		line3, err := readLine(10 * time.Second)
-		if err != nil || !strings.Contains(line3, `"jsonrpc":"2.0"`) {
-			return 0, fmt.Errorf("invalid get_status response %q: %w", line3, err)
+		if err != nil {
+			return 0, fmt.Errorf("read get_status: %w", err)
+		}
+		if err := verifyRPCResponse(line3, 3, false, true); err != nil {
+			return 0, fmt.Errorf("get_status verification: %w", err)
 		}
 	} else {
 		if _, err := io.WriteString(stdin, initReq+initNotif+listReq); err != nil {
 			return 0, fmt.Errorf("write pipelined requests: %w", err)
 		}
 		line1, err := readLine(5 * time.Second)
-		if err != nil || !strings.Contains(line1, `"protocolVersion"`) {
-			return 0, fmt.Errorf("pipelined initialize failed %q: %w", line1, err)
+		if err != nil {
+			return 0, fmt.Errorf("pipelined initialize read: %w", err)
+		}
+		if err := verifyRPCResponse(line1, 1, false, false); err != nil {
+			return 0, fmt.Errorf("pipelined initialize verification: %w", err)
 		}
 		line2, err := readLine(5 * time.Second)
-		if err != nil || !strings.Contains(line2, `"tools"`) {
-			return 0, fmt.Errorf("pipelined tools/list failed %q: %w", line2, err)
+		if err != nil {
+			return 0, fmt.Errorf("pipelined tools/list read: %w", err)
+		}
+		if err := verifyRPCResponse(line2, 2, true, false); err != nil {
+			return 0, fmt.Errorf("pipelined tools/list verification: %w", err)
 		}
 	}
 
 	eofStart := time.Now()
 	_ = stdin.Close()
-	waitCh := make(chan error, 1)
-	go func() {
-		waitCh <- cmd.Wait()
-	}()
-	select {
-	case werr := <-waitCh:
-		eofDur := time.Since(eofStart)
-		if activeCounter != nil {
-			atomic.AddInt32(activeCounter, -1)
-		}
-		if werr != nil {
-			return eofDur, fmt.Errorf("process exited non-zero after EOF: %w", werr)
-		}
-		if eofDur > 2*time.Second {
-			return eofDur, fmt.Errorf("EOF exit latency %v exceeded 2.0s threshold", eofDur)
-		}
-		return eofDur, nil
-	case <-time.After(2 * time.Second):
-		return 2 * time.Second, errors.New("process did not exit within 2.0s after stdin EOF")
+	werr := reap(false, 2*time.Second)
+	eofDur := time.Since(eofStart)
+	if werr != nil {
+		return eofDur, fmt.Errorf("process exited non-zero or timed out after EOF: %w", werr)
 	}
+	if eofDur > 2*time.Second {
+		return eofDur, fmt.Errorf("EOF exit latency %v exceeded 2.0s threshold", eofDur)
+	}
+	return eofDur, nil
 }
 
 // RunKBDBDirectStdioConformance executes Tier A (3x sequential + 2x concurrent standard
