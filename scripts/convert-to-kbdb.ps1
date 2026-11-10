@@ -14,8 +14,8 @@
          name pairs (`graphtor-docs.exe` -> `kbdb.exe`, `graphtor-docs` -> `kbdb`) are
          handled in `.kbdb\bin\`, the workspace root, `target\release`, and `target\debug`.
       3. Updates `.gitignore` (including anchored `/.graphtor/` and bare `.graphtor` rules),
-         `.mcp.json` (and legacy editor MCP configs; the kbdb server keeps `--read-only`
-         and the portable `scripts/graphtor-mcp-shim.cjs` path), `.env.local`, and
+         `.mcp.json` (and legacy editor MCP configs; the kbdb server launches `kbdb serve --read-only`
+         directly over stdio without any script relay), `.env.local`, and
          `.kbdb\config\*sources.yaml` references from `.graphtor` / `graphtor-docs`
          to `.kbdb` / `kbdb`.
 
@@ -341,20 +341,30 @@ foreach ($relMcp in $mcpCandidates) {
         -replace '"graphtor-docs"\s*:', '"kbdb":' `
         -replace '"x-graphtor-managed"\s*:', '"x-kbdb-managed":' `
         -replace '\.graphtor([/\\]+)', '.kbdb$1' `
-        -replace 'graphtor-docs(\.exe)?', 'kbdb$1' `
-        -replace 'scripts\\{1,2}graphtor-mcp-shim\.cjs', 'scripts/graphtor-mcp-shim.cjs'
-    # The kbdb MCP server must stay read-only: append --read-only right after "serve" when absent.
-    # The shim keeps its historical file name, so it is intentionally never renamed.
+        -replace 'graphtor-docs(\.exe)?', 'kbdb$1'
+    # Rewrite legacy bun + scripts/graphtor-mcp-shim.cjs relay configurations to direct native kbdb serve --read-only,
+    # and ensure any kbdb server entry includes "--read-only" after "serve".
     $updatedMcp = [System.Text.RegularExpressions.Regex]::Replace(
         $updatedMcp,
-        '("kbdb"\s*:\s*\{[^{}]*?"args"\s*:\s*\[)([^\]]*)(\])',
+        '(?s)("kbdb"\s*:\s*\{)(.*?)(\})',
         {
             param($m)
-            $argsText = $m.Groups[2].Value
-            if ($argsText -match '"serve"' -and $argsText -notmatch '"--read-only"') {
-                $argsText = $argsText -replace '"serve"', '"serve", "--read-only"'
+            $block = $m.Groups[2].Value
+            if ($block -match 'graphtor-mcp-shim\.cjs') {
+                $targetCmd = 'kbdb'
+                if ($block -match '"(\.\\\\.bin\\\\kbdb\.exe|\./\.bin/kbdb\.exe)"') {
+                    $targetCmd = $Matches[1]
+                }
+                $block = [System.Text.RegularExpressions.Regex]::Replace($block, '"command"\s*:\s*"[^"]*"', '"command": "' + $targetCmd + '"')
+                $block = [System.Text.RegularExpressions.Regex]::Replace($block, '"args"\s*:\s*\[[^\]]*\]', '"args": ["serve", "--read-only"]')
+            } elseif ($block -match '"args"\s*:\s*\[([^\]]*)\]') {
+                $argsText = $Matches[1]
+                if ($argsText -match '"serve"' -and $argsText -notmatch '"--read-only"') {
+                    $newArgs = $argsText -replace '"serve"', '"serve", "--read-only"'
+                    $block = [System.Text.RegularExpressions.Regex]::Replace($block, '"args"\s*:\s*\[[^\]]*\]', '"args": [' + $newArgs + ']')
+                }
             }
-            $m.Groups[1].Value + $argsText + $m.Groups[3].Value
+            $m.Groups[1].Value + $block + $m.Groups[3].Value
         })
     if ($updatedMcp -ne $rawMcp) {
         if ($PSCmdlet.ShouldProcess($mcpPath, "Update MCP server configuration to kbdb")) {
