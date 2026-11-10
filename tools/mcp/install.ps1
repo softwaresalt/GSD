@@ -15,5 +15,9 @@ $env:TMP = $env:TEMP
 $env:TMPDIR = $env:TEMP
 New-Item -ItemType Directory -Path $env:BUN_INSTALL_CACHE_DIR, $env:TEMP -Force | Out-Null
 
-& $bunExe install --cwd $PSScriptRoot --frozen-lockfile --ignore-scripts --backend copyfile --no-progress
+$installArgs = @("install", "--cwd", $PSScriptRoot, "--ignore-scripts", "--backend", "copyfile", "--no-progress")
+if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "bun.lock") -PathType Leaf) {
+    $installArgs += "--frozen-lockfile"
+}
+& $bunExe @installArgs
 exit $LASTEXITCODE
