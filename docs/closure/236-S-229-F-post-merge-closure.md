@@ -56,7 +56,7 @@ Report: `[SHIP] Source artifacts archived: 0 stash, 0 deliberations`.
 
 ## Follow-ups
 
-- Stash `21B5E77E` and `D0D3CA90` (upstream native `backlogit checkpoint resolve --expected-sha256` CAS flag enhancement): already captured in `.backlogit/stash.jsonl` and dispositioned as non-blocking deferred follow-ups for Stage triage.
+- Stash `D0D3CA90` (upstream native `backlogit checkpoint resolve --expected-sha256` CAS flag enhancement): captured in `.backlogit/stash.jsonl` and dispositioned as a non-blocking deferred follow-up for Stage triage. (Historical reference `21B5E77E` was verified absent from `.backlogit/stash.jsonl` as recorded in `.backlogit/checkpoints/checkpoint-20261109-214845.json`.)
 
 ## Compaction (P-020)
 
