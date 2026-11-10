@@ -15,7 +15,7 @@ Invoke this skill after workspace-discovery has produced a profile, or let the A
 
 ## Inputs
 
-* `gsd_home`: (Required) Path to the gsd installation — either the two-file zip bundle (`gsd-assets.zip`, or a directory containing `gsd.exe`/`gsd` + `gsd-assets.zip`) or a source repository directory (containing `templates/` and `schemas/`). Resolved by the invoking agent via: `GSD_HOME` env var → `gsd home` CLI → `~/.gsd/gsd-assets.zip` → `~/.gsd/`.
+* `gsd_home`: (Required) Path to the gsd installation — either a pre-built versioned release archive (`gsd-assets-v<version>.zip`, or `gsd-assets.zip`, or a directory containing `gsd.exe`/`gsd` + `gsd-assets-v<version>.zip`) or a source repository directory (containing `templates/` and `schemas/`). Resolved by the invoking agent via the single canonical compatibility policy: `GSD_HOME` env var → `gsd home` CLI → `{workspace_path}/.gsd/runtime-manifest.json` active `bundle_path` (`gsd-assets-v<version>.zip`, verified against `version.Version`) → `{workspace_path}/.gsd/gsd-assets.zip` → `~/.gsd/gsd-assets.zip` → `~/.gsd/`, failing closed on corrupt/mismatched `runtime-manifest.json` (`ErrRuntimeManifestInvalid` / `ErrBundleVersionMismatch`) or uncommitted `activation-intent.json` (`ErrActivationRecoveryRequired`).
 * `workspace_path`: (Required) Absolute path to the target workspace root. Must be a different directory from `gsd_home`.
 * `profile_path`: (Required) Path to workspace profile YAML (typically `{workspace_path}/.gsd/workspace-profile.yaml`).
 * `preset`: (Optional, default `standard`) One of `starter`, `standard`, or `full`. Presets define the default primitive set and capability-pack defaults.
@@ -1587,8 +1587,14 @@ artifacts:
 variables_used:
   PROJECT_NAME: "{{value}}"
   PRIMARY_LANGUAGE: "{{value}}"
+  GSD_BUNDLE_PATH: "{{value}}"      # e.g. .gsd/gsd-assets-v1.6.0.zip
+  GSD_BUNDLE_VERSION: "{{value}}"   # e.g. 1.6.0
+  GSD_BUNDLE_SHA256: "{{value}}"    # 64-hex SHA-256 of the source bundle archive
+  GSD_RELEASE_TAG: "{{value}}"      # e.g. v1.6.0
   # ... all resolved variables
 ```
+
+When installing from a pre-built versioned release bundle (`gsd-assets-v<version>.zip` or `gsd-assets.zip`), record the source archive provenance in `.gsd/harness-manifest.yaml` via `gsd_home`, `gsd_version`, and the `variables_used` keys `GSD_BUNDLE_PATH`, `GSD_BUNDLE_VERSION`, `GSD_BUNDLE_SHA256`, and `GSD_RELEASE_TAG` alongside `.gsd/runtime-manifest.json` (preserving `schemas/harness-manifest/1.1.0.schema.json` unchanged).
 
 #### Step 3.4: Write Resolved Configuration
 

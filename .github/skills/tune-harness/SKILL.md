@@ -25,7 +25,7 @@ Invoke this skill periodically or when significant codebase changes occur:
 
 ## Inputs
 
-* `gsd_home`: (Required) Path to the gsd installation — either the two-file zip bundle (`gsd-assets.zip`, or a directory containing `gsd.exe`/`gsd` + `gsd-assets.zip`) or a source repository directory (containing `templates/` and `schemas/`). Resolved by the invoking agent via: `GSD_HOME` env var → `gsd home` CLI → `~/.gsd/gsd-assets.zip` → `~/.gsd/`.
+* `gsd_home`: (Required) Path to the gsd installation — either a pre-built versioned release archive (`gsd-assets-v<version>.zip`, or `gsd-assets.zip`, or a directory containing `gsd.exe`/`gsd` + `gsd-assets-v<version>.zip`) or a source repository directory (containing `templates/` and `schemas/`). Resolved by the invoking agent via the single canonical compatibility policy: `GSD_HOME` env var → `gsd home` CLI → `{workspace_path}/.gsd/runtime-manifest.json` active `bundle_path` (`gsd-assets-v<version>.zip`, verified against `version.Version`) → `{workspace_path}/.gsd/gsd-assets.zip` → `~/.gsd/gsd-assets.zip` → `~/.gsd/`, failing closed on corrupt/mismatched `runtime-manifest.json` (`ErrRuntimeManifestInvalid` / `ErrBundleVersionMismatch`) or uncommitted `activation-intent.json` (`ErrActivationRecoveryRequired`).
 * `workspace_path`: (Required) Absolute path to the target workspace root.
 * `scope`: (Optional) Comma-separated list of tune targets: `instructions`, `agents`, `skills`, `policies`, `constitution`, `all`. Defaults to `all`.
 * `auto_apply`: (Optional, default false) When true, apply proposed changes without interactive review. `auto_apply` only covers file updates; it does not authorize committing or pushing those changes, especially not to the repository's default branch.
@@ -1153,6 +1153,7 @@ Update `.gsd/harness-manifest.yaml`:
 * Update artifact checksums
 * Store the new workspace profile hash
 * Store the new primary stack pack, additive stack packs, install layers, preset, and capability-pack metadata when composition changed
+* When tuning against a side-by-side versioned archive in `<workspace>/.gsd/` (`gsd-assets-v<version>.zip`, selected via `.gsd/runtime-manifest.json`), update `gsd_home`, `gsd_version`, and the `variables_used` provenance keys (`GSD_BUNDLE_PATH`, `GSD_BUNDLE_VERSION`, `GSD_BUNDLE_SHA256`, `GSD_RELEASE_TAG`) to match the active versioned bundle archive
 
 ### Phase 5: Verification
 

@@ -51,8 +51,9 @@ The target workspace receives:
 * **Generated artifacts** — AGENTS.md, agent definitions, skills, instructions, policies, prompts
 * **Backlog structure** — `.backlog/` directory with task/plan/review directories
 * **Harness metadata** — `.gsd/` with workspace profile, manifest, and backlog registry
+* **Workspace-local runtime (gitignored)** — `.gsd/gsd(.exe)`, side-by-side pre-built `.gsd/gsd-assets-v<version>.zip` (plus `.gsd/gsd-assets.zip`), and `.gsd/runtime-manifest.json` for sandbox-contained operation without unpacking `templates/` or `schemas/` into the target workspace
 
-The `gsd_home` path is resolved via: `GSD_HOME` env var → `gsd home` CLI → agent directory traversal → `~/.gsd/`.
+The `gsd_home` path is resolved via the single canonical compatibility policy: `GSD_HOME` env var → `gsd home` CLI → `<workspace>/.gsd/runtime-manifest.json` active `bundle_path` (`gsd-assets-v<version>.zip`, verified against `version.Version`) → `<workspace>/.gsd/gsd-assets.zip` → agent directory traversal → `~/.gsd/`.
 
 ## Core Concepts
 
