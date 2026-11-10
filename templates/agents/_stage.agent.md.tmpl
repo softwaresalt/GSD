@@ -530,8 +530,7 @@ Unless `skip_review: true`:
 
 The review gate produces a verdict:
 
-* **PASS**: Proceed to decomposition.
-* **ADVISORY**: Present findings to user; proceed if user confirms.
+* **PASS**: Proceed to decomposition (includes `P0 == 0 && P1 == 0` with P2/P3 advisory follow-ups recorded in place).
 * **FAIL**: Present the failing findings to the operator and offer:
   (a) re-invoke impl-plan or plan-harden with the revised source,
   (b) accept a revised plan path from the operator and re-invoke plan-review,
@@ -539,8 +538,8 @@ The review gate produces a verdict:
 
 **Cycle tracking**: Enforce the time-boxed 2-pass plan-review cap (`MaxPlanReviewPasses = 2`: at most 1 full multi-persona pass + at most 1 targeted delta pass on P0/P1 fixes) with in-place plan and review manifest updates (`gsd op review record-result --in-place`). Track the plan-review attempt count by appending a
 `<!-- plan-review-attempt: N -->` comment to the plan file after each FAIL.
-Read this counter before each re-invocation. Maximum 2 re-entry cycles per
-plan. After 2 consecutive FAILs (attempt count reaches 3), follow the
+Read this counter before each re-invocation. Maximum 1 delta re-entry pass per
+plan (`MaxPlanReviewPasses = 2` total passes). If Pass 2 still fails (or a 3rd pass is attempted), follow the
 **Escalation Protocol — Consecutive Planning Failures** below before requiring
 operator intervention.
 

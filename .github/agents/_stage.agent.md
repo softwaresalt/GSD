@@ -591,12 +591,12 @@ Before ending a session:
 |---|---|---|
 | Tasks attempted in session | 20 | Halt, checkpoint, exit |
 | Consecutive failures | 3 | Halt, prompt operator |
-| Review-fix cycles per plan | 3 | Accept remaining findings, move on |
+| Review-fix cycles per plan | 2 (`MaxPlanReviewPasses = 2`) | Freeze planning after Pass 2; escalate if P0/P1 remain |
 
 ### Escalation Protocol — Consecutive Planning Failures
 
-Upon 3 consecutive failures (the plan-review attempt counter reaching 3, or
-an equivalent 2-consecutive-FAIL gate elsewhere in the Required Steps), follow
+Upon exhausting the 2-pass plan-review budget (`MaxPlanReviewPasses = 2`, or
+an equivalent consecutive-FAIL gate elsewhere in the Required Steps), follow
 the auto-escalation directive below (P-013.6, `escalation-protocol.instructions.md`)
 before falling back to the operator-halt checkpoint:
 

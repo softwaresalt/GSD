@@ -672,11 +672,22 @@ func ShouldCaptureWorktreeBaseline(requested bool) bool {
 
 // EvaluatePathIntersectionOwnership returns foreign paths intersecting owned paths.
 func EvaluatePathIntersectionOwnership(ownedPaths, dirtyForeignPaths []string) []string {
+	norm := func(p string) string {
+		s := strings.TrimSpace(filepath.ToSlash(p))
+		for strings.HasPrefix(s, "./") {
+			s = strings.TrimPrefix(s, "./")
+		}
+		return strings.TrimSuffix(s, "/")
+	}
 	var overlap []string
 	for _, foreign := range dirtyForeignPaths {
+		nf := norm(foreign)
+		if nf == "" {
+			continue
+		}
 		for _, owned := range ownedPaths {
-			owned = strings.TrimSuffix(owned, "/")
-			if owned != "" && (foreign == owned || strings.HasPrefix(foreign, owned+"/") || strings.HasPrefix(owned, foreign+"/")) {
+			no := norm(owned)
+			if no != "" && (nf == no || strings.HasPrefix(nf, no+"/") || strings.HasPrefix(no, nf+"/")) {
 				overlap = append(overlap, foreign)
 				break
 			}

@@ -352,8 +352,17 @@ func prepareInPlaceRecording(planRel, manifestRel string, plan, manifest FilePre
 	for _, v := range []struct {
 		path string
 		data []byte
-	}{{planRel, plan.RawBytes}, {manifestRel, manifest.RawBytes}, {"summary.md", r.ArtifactBody}} {
+	}{{"summary.md", r.ArtifactBody}} {
 		if !bytes.Equal(v.data, NormalizeManagedTextBytes(v.path, v.data)) || volatileReviewReference.Match(v.data) || volatileLiveHash.Match(v.data) {
+			return nil, nil, fmt.Errorf("%w: non-canonical or volatile review content in %s", ErrReviewResultInvalid, v.path)
+		}
+	}
+	for _, v := range []struct {
+		path string
+		data []byte
+	}{{planRel, plan.RawBytes}, {manifestRel, manifest.RawBytes}} {
+		normData := NormalizeManagedTextBytes(v.path, v.data)
+		if volatileReviewReference.Match(normData) || volatileLiveHash.Match(normData) {
 			return nil, nil, fmt.Errorf("%w: non-canonical or volatile review content in %s", ErrReviewResultInvalid, v.path)
 		}
 	}

@@ -207,14 +207,14 @@ Record the review in place on the plan and review manifest (or via legacy distin
    `review_recover-recording`). A refusal returns `REVIEW_REFUSED` with a typed code
    (`PATH_REJECTED`, `ARTIFACT_EXISTS`, `ATTEMPT_OUT_OF_ORDER`, `RESULT_INVALID`,
    `PLAN_REVISION_MISMATCH`, `MANIFEST_NOT_RECORDABLE`, `RECORDING_PENDING`, `RECORDING_ACTIVE`,
-   `ARTIFACT_BODY_INVALID`, `ARTIFACT_BODY_UNREADABLE`; an unsupported `dispatch_mode` returns `RESULT_INVALID`); `RECORDING_PENDING` means run
+   `ARTIFACT_BODY_INVALID`, `ARTIFACT_BODY_UNREADABLE`, `PLAN_REVIEW_PASS_CAP_REACHED`; an unsupported `dispatch_mode` returns `RESULT_INVALID`); `RECORDING_PENDING` means run
    `recover-recording` first; `RECORDING_ACTIVE` means another recorder or recovery call currently holds
    the per-manifest OS lock, so wait for the active call to finish and retry, and do not run
    `recover-recording` while a live holder is active.
-2. Append a `## Plan Review` summary section to the plan file with:
+2. Ensure the `## Plan Review` summary section on the plan file (written in place by `--in-place` or appended after legacy artifact recording) includes:
 
 * `dispatch_mode: multi-agent`, `dispatch_mode: single-agent-declared-degradation`, or `dispatch_mode: same-model-declared-degradation`
-* `decision: PASS`, `decision: ADVISORY`, or `decision: FAIL`
+* `decision: PASS` or `decision: FAIL` (when `P0 == 0 && P1 == 0`, record `decision: PASS` with P2/P3 advisory follow-ups noted in place)
 * Gate decision and rationale
 * Whether plan hardening was required and whether that requirement was satisfied
 * Persona coverage table showing every selected persona and whether it ran as a subagent, inline pass, same-model fallback, or anchor reviewer pass

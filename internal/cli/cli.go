@@ -53,6 +53,8 @@ Usage:
   gsd gate pipeline-topology  Deterministic shipment/worktree topology gate
   gsd gate dag-readiness  Read-only ready-set/critical-path/downstream-dependents report
   gsd gate closure-evidence  Write-time validation of a post-merge closure artifact
+  gsd gate line-endings   Fast (<30s) non-mutating newline and UTF-8 BOM preflight
+  gsd gate leaf-diff      Two-point leaf dispatch snapshot capture and surface-bounds verification
   gsd shipment cascade-close  Evidence-capturing CASCADE close (see ` + "`gsd shipment --help`" + `)
   gsd telemetry begin    Create a pre-execution telemetry context artifact
   gsd telemetry record  Record an execution epoch to the configured sink(s)
@@ -83,6 +85,8 @@ Subcommands:
   pipeline-topology  Deterministic shipment/worktree topology gate.
   dag-readiness      Read-only ready-set/critical-path/downstream-dependents report.
   closure-evidence   Write-time validation of a post-merge closure artifact.
+  line-endings       Fast (<30s) non-mutating newline and UTF-8 BOM preflight.
+  leaf-diff          Two-point leaf dispatch snapshot capture and surface-bounds verification.
 
 Copilot review:
   gsd gate copilot-review <pr> --repo <owner/name> [--enforcement auto|required|disabled]
@@ -407,7 +411,7 @@ func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
 		switch {
 		case a == "--json":
 			emitJSON = true
-		case a == "--workspace" || a == "--capture" || a == "--verify" || a == "--allowed-paths":
+		case a == "--workspace" || a == "--capture" || a == "--verify" || a == "--allowed-paths" || a == "--owned":
 			i++
 			if i >= len(args) {
 				writef(stderr, "Missing value for %s\n", a)
@@ -420,10 +424,10 @@ func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
 				capture = args[i]
 			case "--verify":
 				verify = args[i]
-			case "--allowed-paths":
+			case "--allowed-paths", "--owned":
 				allowedProvided = true
 				if args[i] != "" {
-					allowed = strings.Split(args[i], ",")
+					allowed = append(allowed, strings.Split(args[i], ",")...)
 				}
 			}
 		case strings.HasPrefix(a, "--allow-production-delta="):

@@ -193,14 +193,17 @@ func SyncMainWithCarryForward(ctx context.Context, workspace, defaultBranch stri
 
 	swRes, err := runGit(ctx, workspace, "checkout", defaultBranch)
 	if err != nil || swRes.ExitCode != 0 {
-		return syncRefuse(CodeDefaultBranchSwitchFailed, fmt.Sprintf("git checkout %s failed", defaultBranch), map[string]any{
+		if stashOID != "" {
+			_, _ = runGit(ctx, workspace, "stash", "apply", "--index", stashOID)
+		}
+		return syncRefuse(CodeDefaultBranchSwitchFailed, fmt.Sprintf("git checkout %s failed (stash %s retained; recover with git stash apply --index %s)", defaultBranch, stashOID, stashOID), map[string]any{
 			"stash_oid": stashOID,
 		})
 	}
 
 	pullRes, err := runGit(ctx, workspace, "pull", "--ff-only", "origin", defaultBranch)
 	if err != nil || pullRes.ExitCode != 0 {
-		return syncRefuse(CodeDefaultBranchPullFailed, fmt.Sprintf("git pull --ff-only origin %s failed", defaultBranch), map[string]any{
+		return syncRefuse(CodeDefaultBranchPullFailed, fmt.Sprintf("git pull --ff-only origin %s failed (stash %s retained; recover with git stash apply --index %s)", defaultBranch, stashOID, stashOID), map[string]any{
 			"stash_oid": stashOID,
 		})
 	}

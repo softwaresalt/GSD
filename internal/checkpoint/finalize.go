@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,8 @@ import (
 	"github.com/softwaresalt/GSD/internal/ops"
 	"gopkg.in/yaml.v3"
 )
+
+var hexOIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{40,64}$`)
 
 // CommandRunner executes external CLI commands (such as gh or git) with a fixed argument vector.
 type CommandRunner func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error)
@@ -37,7 +40,12 @@ func defaultCommandRunner(ctx context.Context, workspace string, argv []string) 
 		return ops.ExecResult{}, fmt.Errorf("%s is not on PATH", argv[0])
 	}
 	resolved := append([]string{exe}, argv[1:]...)
-	return ops.ExecFixedArgv(ctx, ops.ExecSpec{Allowlist: []string{exe}, Argv: resolved, Dir: workspace})
+	return ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{exe},
+		Argv:      resolved,
+		Dir:       workspace,
+		Env:       gates.SanitizedGitEnv(),
+	})
 }
 
 // CheckpointRecord represents a decoded V1 checkpoint document on disk.
@@ -100,6 +108,9 @@ func validateCheckpointBasename(filename string) error {
 	trimmed := strings.TrimSpace(filename)
 	if trimmed == "" || trimmed != filename {
 		return fmt.Errorf("checkpoint filename %q must be a non-empty basename", filename)
+	}
+	if strings.HasPrefix(filename, "-") || gates.IsOptionLike(filename) {
+		return fmt.Errorf("checkpoint filename %q must not begin with '-'", filename)
 	}
 	if filepath.Base(filename) != filename || strings.ContainsAny(filename, `/\`) || filename == "." || filename == ".." {
 		return fmt.Errorf("checkpoint filename %q must be a basename without path separators", filename)
@@ -244,8 +255,11 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 		if baseRef == "" {
 			baseRef = "main"
 		}
-		if mergeOID == "" {
-			return TerminalProof{}, fmt.Errorf("PR #%d has empty mergeCommit.oid", prNum)
+		if mergeOID == "" || !hexOIDPattern.MatchString(mergeOID) {
+			return TerminalProof{}, fmt.Errorf("PR #%d has invalid or empty mergeCommit.oid %q", prNum, mergeOID)
+		}
+		if gates.ValidateBranchShortName(baseRef) != nil || gates.IsOptionLike(baseRef) {
+			return TerminalProof{}, fmt.Errorf("PR #%d has invalid baseRefName %q", prNum, baseRef)
 		}
 		// Verify P-009: mergeCommit.oid must have at least 2 parents in git rev-list --parents -n 1.
 		revRes, err := runner(ctx, workspace, []string{"git", "rev-list", "--parents", "-n", "1", mergeOID})
@@ -263,6 +277,9 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 		}
 		headOID := strings.TrimSpace(prData.HeadRefOid)
 		if headOID != "" {
+			if !hexOIDPattern.MatchString(headOID) {
+				return TerminalProof{}, fmt.Errorf("PR #%d has invalid headRefOid %q", prNum, headOID)
+			}
 			headAncRes, err := runner(ctx, workspace, []string{"git", "merge-base", "--is-ancestor", headOID, mergeOID})
 			if err != nil || headAncRes.ExitCode != 0 {
 				return TerminalProof{}, fmt.Errorf("headRefOid %s is not an ancestor of merge commit %s", headOID, mergeOID)
@@ -453,11 +470,37 @@ type finalizeLockHandle struct {
 }
 
 func acquireFinalizeLock(workspace string) (*finalizeLockHandle, error) {
-	runtimeDir := filepath.Join(workspace, ".gsd", "runtime")
-	if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
-		return nil, fmt.Errorf("create runtime lock dir: %w", err)
+	absWS, err := filepath.Abs(workspace)
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace: %w", err)
 	}
-	lockPath := filepath.Join(runtimeDir, "checkpoint-finalize.lock")
+	gsdDir := filepath.Join(absWS, ".gsd")
+	runtimeDir := filepath.Join(gsdDir, "runtime")
+	for _, d := range []string{gsdDir, runtimeDir} {
+		if st, lerr := os.Lstat(d); lerr == nil {
+			if backlogroot.IsSymlinkOrReparsePoint(d) || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !st.IsDir() {
+				return nil, fmt.Errorf("unsafe finalize lock directory component %q", d)
+			}
+		} else if !errors.Is(lerr, fs.ErrNotExist) {
+			return nil, fmt.Errorf("inspect finalize lock directory %q: %w", d, lerr)
+		} else {
+			if merr := os.Mkdir(d, 0o755); merr != nil && !errors.Is(merr, fs.ErrExist) {
+				return nil, fmt.Errorf("create runtime lock dir %q: %w", d, merr)
+			}
+			if st2, lerr2 := os.Lstat(d); lerr2 != nil || backlogroot.IsSymlinkOrReparsePoint(d) || st2.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !st2.IsDir() {
+				return nil, fmt.Errorf("unsafe finalize lock directory component after creation %q", d)
+			}
+		}
+	}
+	lockPath, err := ops.ResolveContainedPath(absWS, filepath.Join(".gsd", "runtime", "checkpoint-finalize.lock"))
+	if err != nil {
+		return nil, fmt.Errorf("resolve finalize lock path: %w", err)
+	}
+	if st, lerr := os.Lstat(lockPath); lerr == nil {
+		if backlogroot.IsSymlinkOrReparsePoint(lockPath) || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("unsafe finalize lock file %q", lockPath)
+		}
+	}
 	var rawToken [32]byte
 	if _, err := rand.Read(rawToken[:]); err != nil {
 		return nil, fmt.Errorf("lock token: %w", err)

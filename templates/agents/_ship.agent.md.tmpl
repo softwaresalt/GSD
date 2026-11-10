@@ -518,7 +518,7 @@ gsd telemetry event --context-ref {context_ref} --from-json {event_payload_path}
 
 #### Step 4.2: Delegate to Build Feature
 
-**Two-point leaf diffing (`pre_dispatch_state` -> `post_leaf_state`)**: Immediately before leaf dispatch — *after* parent task claim (`move_item` / `WORK_STARTED`), docs-route baseline, and `telemetry begin` writes complete — capture `pre_dispatch_state` via `gsd gate leaf-diff --capture <snapshot_file>`, and verify `pre_dispatch_state -> post_leaf_state` immediately after leaf execution via `gsd gate leaf-diff --verify <snapshot_file> --owned <path>...` so caller claim writes never cause false `RED_DELIVERABLE_DELTA_OUT_OF_SURFACE` halts while any unauthorized leaf mutation fails closed.
+**Two-point leaf diffing (`pre_dispatch_state` -> `post_leaf_state`)**: Immediately before leaf dispatch — *after* parent task claim (`move_item` / `WORK_STARTED`), docs-route baseline, and `telemetry begin` writes complete — capture `pre_dispatch_state` via `gsd gate leaf-diff --capture <snapshot_file>`, and verify `pre_dispatch_state -> post_leaf_state` immediately after leaf execution (while the leaf's changes are still uncommitted in the working tree, before the task commit) via `gsd gate leaf-diff --verify <snapshot_file> --allowed-paths <csv> [--allow-production-delta=<bool>]` so caller claim writes never cause false `RED_DELIVERABLE_DELTA_OUT_OF_SURFACE` halts while any unauthorized leaf mutation fails closed.
 
 Invoke the **build-feature** skill with:
 

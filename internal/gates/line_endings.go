@@ -83,7 +83,7 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 		}
 	}
 	cachedCRLF := make(map[string]bool)
-	grepCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "grep", "-Il", "-z", "\r", "--cached")
+	grepCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "grep", "-Il", "-z", "--cached", "-e", "\r")
 	grepCmd.Dir = root
 	if grepOut, gerr := grepCmd.Output(); gerr == nil {
 		for _, p := range strings.Split(string(grepOut), "\x00") {
@@ -254,7 +254,7 @@ func ValidateNonVacuousTestRun(stdout, stderr []byte, exitCode int) error {
 					executed = true
 				}
 				output := strings.ToLower(event.Output)
-				if strings.Contains(output, "[no tests to run]") || strings.Contains(output, "testing: warning: no tests to run") || zeroTestsPattern.MatchString(output) {
+				if strings.Contains(output, "[no tests to run]") || strings.Contains(output, "testing: warning: no tests to run") || strings.Contains(output, "[no test files]") || zeroTestsPattern.MatchString(output) {
 					vacuous = true
 				}
 			}

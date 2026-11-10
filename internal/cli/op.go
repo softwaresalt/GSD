@@ -204,12 +204,16 @@ func parseOpFlags(spec ops.OperationSpec, args []string) (map[string]any, bool, 
 			return nil, false, fmt.Errorf("duplicate flag --%s", flag)
 		}
 		if !hasVal {
-			// A "--x" token is never a space-separated value; use --flag=value for that.
-			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
-				return nil, false, fmt.Errorf("flag --%s requires a value", flag)
+			if p.Type == ops.ParamBool && (i+1 >= len(args) || strings.HasPrefix(args[i+1], "--")) {
+				val = "true"
+			} else {
+				// A "--x" token is never a space-separated value; use --flag=value for that.
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+					return nil, false, fmt.Errorf("flag --%s requires a value", flag)
+				}
+				i++
+				val = args[i]
 			}
-			i++
-			val = args[i]
 		}
 		switch p.Type {
 		case ops.ParamInt:
