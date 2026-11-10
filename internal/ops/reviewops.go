@@ -148,9 +148,22 @@ func ReviewRecordResultSpec() OperationSpec {
 			}
 			str := func(k string) string { s, _ := p[k].(string); return s }
 			num := func(k string) int { n, _ := p[k].(int); return n }
-			inPlace, _ := p["in_place"].(bool)
-			if !inPlace && strings.TrimSpace(str("artifact_path")) == "" {
+			inPlace, hasInPlace := p["in_place"].(bool)
+			artifactPath := strings.TrimSpace(str("artifact_path"))
+			if !hasInPlace && artifactPath == "" {
+				inPlace = true
+			}
+			if !inPlace && artifactPath == "" {
 				return reviewRefusal("RESULT_INVALID", "artifact_path is required outside in-place mode"), nil
+			}
+			verdict := str("verdict")
+			for _, k := range []string{"p0_open", "p1_open"} {
+				if raw, ok := p[k]; ok {
+					n, valid := asNonNegativeInt(raw)
+					if !valid || (verdict == "PASS" && n != 0) {
+						return reviewRefusal("RESULT_INVALID", fmt.Sprintf("verdict %q contradicts %s", verdict, k)), nil
+					}
+				}
 			}
 			body, hasBody := p["artifact_body"].(string)
 			bodyFile, hasFile := p["artifact_body_file"].(string)

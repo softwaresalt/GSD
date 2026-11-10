@@ -132,6 +132,14 @@ func RecordReviewResult(root string, r ReviewResult) error {
 }
 
 func recordReviewResult(root string, r ReviewResult, hook func(step string) error) error {
+	for _, k := range []string{"p0_open", "p1_open"} {
+		if raw, ok := r.RosterExtras[k]; ok {
+			n, valid := asNonNegativeInt(raw)
+			if !valid || (r.Verdict == "PASS" && n != 0) {
+				return fmt.Errorf("%w: verdict contradicts %s", ErrReviewResultInvalid, k)
+			}
+		}
+	}
 	if r.InPlace || strings.TrimSpace(r.ArtifactPath) == "" || r.ArtifactPath == r.ManifestPath {
 		return recordInPlaceReviewResult(root, r)
 	}

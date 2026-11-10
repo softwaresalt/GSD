@@ -35,9 +35,20 @@ func defaultCommandRunner(ctx context.Context, workspace string, argv []string) 
 	if len(argv) == 0 {
 		return ops.ExecResult{}, errors.New("empty argv")
 	}
-	exe, err := exec.LookPath(argv[0])
-	if err != nil {
-		return ops.ExecResult{}, fmt.Errorf("%s is not on PATH", argv[0])
+	var (
+		exe string
+		err error
+	)
+	if argv[0] == "gh" {
+		exe, err = gates.ResolveSafeGhBinary(gates.CustomGhBinaryFromContext(ctx), workspace)
+		if err != nil {
+			return ops.ExecResult{}, fmt.Errorf("resolve safe gh binary: %w", err)
+		}
+	} else {
+		exe, err = exec.LookPath(argv[0])
+		if err != nil {
+			return ops.ExecResult{}, fmt.Errorf("%s is not on PATH", argv[0])
+		}
 	}
 	resolved := append([]string{exe}, argv[1:]...)
 	return ops.ExecFixedArgv(ctx, ops.ExecSpec{
