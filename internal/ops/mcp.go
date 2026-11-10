@@ -10,6 +10,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -70,13 +71,37 @@ func checkAllowOverride(reg *Registry, override string) error {
 	return nil
 }
 
-// ServeMCP serves the MCP tool surface of reg as line-delimited JSON-RPC 2.0
-// over in/out until in is exhausted, returning the process exit code. Only
-// operations registered with MCP: true are listed or callable.
-func ServeMCP(ctx context.Context, reg *Registry, in io.Reader, out, errOut io.Writer, allowOverride string) int {
+// MCPServerOptions configures optional frame-boundary hooks and shutdown outcome reporting for ServeMCPWithOptions.
+type MCPServerOptions struct {
+	OnFrameStart    func()
+	OnFrameComplete func()
+}
+
+// ServeMCPResult reports the process exit code and the terminal shutdown outcome of an MCP stdio session.
+type ServeMCPResult struct {
+	ExitCode        int
+	ShutdownOutcome string
+}
+
+type scanResult struct {
+	line []byte
+	err  error
+	eof  bool
+}
+
+// ServeMCPWithOptions serves the MCP tool surface with optional frame-boundary hooks and returns a structured result.
+// When ctx.Done() fires between frames and in implements io.Closer, ServeMCPWithOptions closes in and waits up to
+// 100ms for the reader goroutine to exit. For non-closable io.Reader implementations, the caller owns unblocking Read.
+func ServeMCPWithOptions(ctx context.Context, reg *Registry, in io.Reader, out, errOut io.Writer, allowOverride string, opts MCPServerOptions) ServeMCPResult {
 	if err := checkAllowOverride(reg, allowOverride); err != nil {
 		_, _ = fmt.Fprintln(errOut, err)
-		return 2
+		return ServeMCPResult{ExitCode: 2, ShutdownOutcome: "startup_rejected"}
+	}
+	if ctx.Err() != nil {
+		if closer, ok := in.(io.Closer); ok {
+			_ = closer.Close()
+		}
+		return ServeMCPResult{ExitCode: 1, ShutdownOutcome: "context_canceled_idle"}
 	}
 	enc := func(resp rpcResponse) bool {
 		resp.JSONRPC = "2.0"
@@ -90,28 +115,112 @@ func ServeMCP(ctx context.Context, reg *Registry, in io.Reader, out, errOut io.W
 		_, err = out.Write(append(b, '\n'))
 		return err == nil
 	}
-	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 0, 64*1024), mcpMaxFrameBytes)
-	for sc.Scan() {
-		if ctx.Err() != nil {
-			return 1
+
+	frames := make(chan scanResult, 1)
+	scannerDone := make(chan struct{})
+	stopScan := make(chan struct{})
+	go func() {
+		defer close(scannerDone)
+		sc := bufio.NewScanner(in)
+		sc.Buffer(make([]byte, 0, 64*1024), mcpMaxFrameBytes)
+		for sc.Scan() {
+			b := append([]byte(nil), bytes.TrimSpace(sc.Bytes())...)
+			select {
+			case frames <- scanResult{line: b}:
+			case <-stopScan:
+				return
+			}
 		}
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
+		if err := sc.Err(); err != nil {
+			select {
+			case frames <- scanResult{err: err}:
+			case <-stopScan:
+			}
+			return
 		}
-		resp, reply := handleFrame(ctx, reg, line)
-		if reply && !enc(resp) {
-			_, _ = fmt.Fprintln(errOut, "gsd mcp: failed to write response")
-			return 1
+		select {
+		case frames <- scanResult{eof: true}:
+		case <-stopScan:
+		}
+	}()
+
+	closed := false
+	closeAndAwaitReader := func() {
+		if closed {
+			return
+		}
+		closed = true
+		close(stopScan)
+		if closer, ok := in.(io.Closer); ok {
+			_ = closer.Close()
+		}
+		select {
+		case <-scannerDone:
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	if err := sc.Err(); err != nil {
-		enc(rpcResponse{Error: &rpcError{Code: rpcParseError, Message: "Parse error"}})
-		_, _ = fmt.Fprintf(errOut, "gsd mcp: %v\n", err)
-		return 1
+	defer closeAndAwaitReader()
+
+	for {
+		select {
+		case <-ctx.Done():
+			closeAndAwaitReader()
+			return ServeMCPResult{ExitCode: 1, ShutdownOutcome: "context_canceled_idle"}
+		case fr := <-frames:
+			if fr.err != nil {
+				if ctx.Err() != nil {
+					closeAndAwaitReader()
+					return ServeMCPResult{ExitCode: 1, ShutdownOutcome: "context_canceled_idle"}
+				}
+				enc(rpcResponse{Error: &rpcError{Code: rpcParseError, Message: "Parse error"}})
+				_, _ = fmt.Fprintf(errOut, "gsd mcp: %v\n", fr.err)
+				closeAndAwaitReader()
+				return ServeMCPResult{ExitCode: 1, ShutdownOutcome: "parse_error"}
+			}
+			if fr.eof {
+				if ctx.Err() != nil {
+					closeAndAwaitReader()
+					return ServeMCPResult{ExitCode: 1, ShutdownOutcome: "context_canceled_idle"}
+				}
+				closeAndAwaitReader()
+				return ServeMCPResult{ExitCode: 0, ShutdownOutcome: "eof"}
+			}
+			if ctx.Err() != nil {
+				closeAndAwaitReader()
+				return ServeMCPResult{ExitCode: 1, ShutdownOutcome: "context_canceled_idle"}
+			}
+			if len(fr.line) == 0 {
+				continue
+			}
+			if opts.OnFrameStart != nil {
+				opts.OnFrameStart()
+			}
+			resp, reply := handleFrame(ctx, reg, fr.line)
+			writeOK := true
+			if reply {
+				writeOK = enc(resp)
+			}
+			if opts.OnFrameComplete != nil {
+				opts.OnFrameComplete()
+			}
+			if reply && !writeOK {
+				_, _ = fmt.Fprintln(errOut, "gsd mcp: failed to write response")
+				closeAndAwaitReader()
+				return ServeMCPResult{ExitCode: 1, ShutdownOutcome: "write_error"}
+			}
+			if ctx.Err() != nil {
+				closeAndAwaitReader()
+				return ServeMCPResult{ExitCode: 1, ShutdownOutcome: "context_canceled_in_flight"}
+			}
+		}
 	}
-	return 0
+}
+
+// ServeMCP serves the MCP tool surface of reg as line-delimited JSON-RPC 2.0
+// over in/out until in is exhausted, returning the process exit code. Only
+// operations registered with MCP: true are listed or callable.
+func ServeMCP(ctx context.Context, reg *Registry, in io.Reader, out, errOut io.Writer, allowOverride string) int {
+	return ServeMCPWithOptions(ctx, reg, in, out, errOut, allowOverride, MCPServerOptions{}).ExitCode
 }
 
 func rpcFail(id json.RawMessage, code int, format string, a ...any) (rpcResponse, bool) {
