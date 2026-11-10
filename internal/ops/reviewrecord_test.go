@@ -352,6 +352,42 @@ func TestInPlaceReviewRecoveryPreservesTransaction(t *testing.T) {
 			}
 		})
 	}
+	// Also verify CRLF checkout plan recovery works when CAS writer normalizes to LF.
+	t.Run("crlf-checkout-manifest-only", func(t *testing.T) {
+		root := newRecorderWorkspace(t, "")
+		crlfPlan := strings.ReplaceAll(recPlanBody, "\n", "\r\n")
+		writeRel(t, root, recPlanRel, []byte(crlfPlan))
+		oldPlan, err := CaptureFilePreState(root, recPlanRel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldManifest, err := CaptureFilePreState(root, recManifestRel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := baseResult(1, "PASS")
+		r.InPlace, r.ArtifactPath = true, ""
+		planNew, manifestNew, err := prepareInPlaceRecording(recPlanRel, recManifestRel, oldPlan, oldManifest, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent := reviewIntent{Version: 2, Manifest: recManifestRel, Plan: recPlanRel, Attempt: 1,
+			PlanOldSHA256: oldPlan.SHA256Hex, PlanOld: oldPlan.RawBytes, PlanNew: planNew,
+			ManifestOld: oldManifest.RawBytes, ManifestNew: manifestNew, ManifestExists: oldManifest.Exists,
+			PlanMode: oldPlan.Mode, ManifestMode: oldManifest.Mode}
+		raw, err := json.Marshal(intent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeRel(t, root, pendingIntentRel(recManifestRel), raw)
+		if err := AtomicWriteNormalizedText(absOf(root, recManifestRel), manifestNew, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		outcome, err := RecoverReviewRecording(root, recManifestRel)
+		if err != nil || outcome != RecoveryRolledForward {
+			t.Fatalf("crlf checkout recovery failed: outcome=%s err=%v", outcome, err)
+		}
+	})
 }
 
 func TestInPlaceReviewAdvisoryAndVolatileContent(t *testing.T) {

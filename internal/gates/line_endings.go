@@ -222,8 +222,8 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 	return report, nil
 }
 
-var zeroTestsPattern = regexp.MustCompile(`(?i)\b0\s+(?:tests?\s+(?:executed|run|passed)|(?:passed|executed)\b)`)
-var positiveTestsPattern = regexp.MustCompile(`(?i)\b[1-9]\d*\s+(?:tests?\s+)?(?:passed|passing|executed|run)\b`)
+var zeroTestsPattern = regexp.MustCompile(`(?i)\b(?:0\s+(?:tests?\s+(?:executed|run|passed)|(?:passed|executed)\b)|ran\s+0\s+tests?\b)`)
+var positiveTestsPattern = regexp.MustCompile(`(?i)\b(?:[1-9]\d*\s+(?:tests?\s+)?(?:passed|passing|executed|run)|ran\s+[1-9]\d*\s+tests?)\b`)
 
 func ValidateNonVacuousTestRun(stdout, stderr []byte, exitCode int) error {
 	if exitCode != 0 {

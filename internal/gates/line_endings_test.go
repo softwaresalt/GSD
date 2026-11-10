@@ -221,6 +221,8 @@ func TestNonVacuousGateMixedPackagesAndFailures(t *testing.T) {
 		{`{"Action":"output","Output":"? example/pkg\t[no test files]\n"}` + "\n", "", 0, true},
 		{`{"Action":"run","Test":"TestOne"}` + "\n" + `{"Action":"output","Output":"testing: warning: no tests to run\n"}`, "", 0, false},
 		{"running 3 tests\ntest result: ok. 3 passed; 0 failed; 0 ignored\nDoc-tests crate\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored\n", "", 0, false},
+		{"", "----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nOK\n", 0, true},
+		{"", "----------------------------------------------------------------------\nRan 2 tests in 0.001s\n\nOK\n", 0, false},
 	}
 	for _, tc := range cases {
 		err := ValidateNonVacuousTestRun([]byte(tc.out), []byte(tc.errout), tc.exit)

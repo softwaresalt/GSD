@@ -365,12 +365,13 @@ func prepareInPlaceRecording(planRel, manifestRel string, plan, manifest FilePre
 			return nil, nil, fmt.Errorf("%w: non-canonical or volatile review content in %s", ErrReviewResultInvalid, v.path)
 		}
 	}
+	planRaw := NormalizeManagedTextBytes(planRel, plan.RawBytes)
+	manifestRaw := NormalizeManagedTextBytes(manifestRel, manifest.RawBytes)
 	for _, v := range []struct {
 		path string
 		data []byte
-	}{{planRel, plan.RawBytes}, {manifestRel, manifest.RawBytes}} {
-		normData := NormalizeManagedTextBytes(v.path, v.data)
-		if volatileReviewReference.Match(normData) || volatileLiveHash.Match(normData) {
+	}{{planRel, planRaw}, {manifestRel, manifestRaw}} {
+		if volatileReviewReference.Match(v.data) || volatileLiveHash.Match(v.data) {
 			return nil, nil, fmt.Errorf("%w: non-canonical or volatile review content in %s", ErrReviewResultInvalid, v.path)
 		}
 	}
@@ -382,7 +383,7 @@ func prepareInPlaceRecording(planRel, manifestRel string, plan, manifest FilePre
 			}
 		}
 	}
-	planID, err := checkPlanRevision(plan.RawBytes, r.PlanRevision)
+	planID, err := checkPlanRevision(planRaw, r.PlanRevision)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -394,7 +395,7 @@ func prepareInPlaceRecording(planRel, manifestRel string, plan, manifest FilePre
 	framed := strings.EqualFold(path.Ext(manifestRel), ".md")
 	next := 1
 	if manifest.Exists {
-		m, q := NormalizeReviewManifest(manifest.RawBytes)
+		m, q := NormalizeReviewManifest(manifestRaw)
 		if q != nil {
 			return nil, nil, fmt.Errorf("%w: quarantined: %s", ErrManifestNotRecordable, q.Detail)
 		}
@@ -411,7 +412,7 @@ func prepareInPlaceRecording(planRel, manifestRel string, plan, manifest FilePre
 		if m.LatestAttempt != nil {
 			next = *m.LatestAttempt + 1
 		}
-		yamlText, rest, isFramed, _ := splitFrontmatter(string(manifest.RawBytes))
+		yamlText, rest, isFramed, _ := splitFrontmatter(string(manifestRaw))
 		body, framed = rest, isFramed
 		if yaml.Unmarshal([]byte(yamlText), &top) != nil || top == nil {
 			return nil, nil, ErrManifestNotRecordable
@@ -454,17 +455,19 @@ func prepareInPlaceRecording(planRel, manifestRel string, plan, manifest FilePre
 	if framed {
 		manifestNew = []byte("---\n" + string(y) + "---\n" + body)
 	}
+	manifestNew = NormalizeManagedTextBytes(manifestRel, manifestNew)
 	m, q := NormalizeReviewManifest(manifestNew)
 	if q != nil || ValidateCanonicalReviewManifest(m) != nil {
 		return nil, nil, fmt.Errorf("%w: invalid updated manifest", ErrReviewResultInvalid)
 	}
 	hist := fmt.Sprintf("review attempt %d: %s (plan revision %d) -> %s", r.Attempt, r.Verdict, r.PlanRevision, manifestRel)
-	planNew, err := updatePlanReviewReference(plan.RawBytes, manifestRel, hist)
+	planNew, err := updatePlanReviewReference(planRaw, manifestRel, hist)
 	if err != nil {
 		return nil, nil, err
 	}
 	section := fmt.Sprintf("Review pass %d: **%s** (plan revision %d). See `%s`.", r.Attempt, r.Verdict, r.PlanRevision, manifestRel)
-	return []byte(upsertReviewSection(string(planNew), "Plan Review", section)), manifestNew, nil
+	planOut := NormalizeManagedTextBytes(planRel, []byte(upsertReviewSection(string(planNew), "Plan Review", section)))
+	return planOut, manifestNew, nil
 }
 
 func upsertReviewSection(text, title, content string) string {
