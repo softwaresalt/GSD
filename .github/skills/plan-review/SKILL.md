@@ -122,9 +122,9 @@ persona.
 
 | Persona Subagent | Focus |
 |---|---|
-| **Constitution Reviewer** | Map plan units against constitutional principles. Flag violations. |
+| **Constitution Reviewer** | Map plan units against constitutional principles. Flag violations. Never request volatile self-referential counts, own-commit SHAs, or live worktree hashes in plans. |
 | **Python Reviewer** | Evaluate proposed type signatures, error handling patterns, package boundaries, and verification steps. |
-| **Scope Boundary Auditor** | Verify units stay within declared scope. Detect scope creep, YAGNI, unnecessary complexity. |
+| **Scope Boundary Auditor** | Verify units stay within declared scope. Detect scope creep, YAGNI, unnecessary complexity. Never request self-referential file-count denominators, own-commit SHAs, or live worktree hashes in plans. |
 | **Learnings Researcher** | Search `docs/compound/` for prior solutions relevant to the plan's scope. Report P0 if the plan contradicts a known past resolution; P1 if it ignores a highly relevant prior solution. |
 
 ### Cross-Model Personas (different model when available)
@@ -179,35 +179,27 @@ As each persona returns:
 
 ### Step 4: Gate Decision
 
+**Time-Boxed 2-Pass Cap (`MaxPlanReviewPasses = 2`)**: A plan undergoes **at most 1 full multi-persona review pass (Pass 1) + at most 1 targeted delta pass on P0/P1 fixes (Pass 2)** before freezing planning and transitioning to `harvest` / TDD (`ValidatePlanReviewPassBudget`, `ErrPlanReviewPassCapReached` on a 3rd pass). When `P0 == 0 && P1 == 0`, record `verdict: "PASS"` with any P2/P3 observations recorded in-place as advisory notes or deferred to code review so `EvaluateHarvestAdmission` (`verdict == "PASS"`) admits the plan to harvest, never triggering a 3rd plan-review pass.
+
 | Condition | Decision | Action |
 |---|---|---|
 | Required reviewer dispatch or inline persona coverage is unavailable | **FAIL** | Record `TOOL_UNAVAILABLE` or degraded mode and return before `harvest`. |
 | Plan shows hardening signals but lacks plan hardening or equivalent high-risk detail | **FAIL** | Return the plan to `plan-harden` or manual revision before `harvest`. |
 | Strict-safety enabled, hardening present, but risky actions lack `ProposedAction` / `ActionRisk` classification | **FAIL** | Plans with hardening signals must classify risky actions explicitly when strict-safety is active. |
-| Any P0 or P1 findings | **FAIL** | Present findings to user. Plan must be revised before proceeding to `harvest`. |
-| P2 findings only | **ADVISORY** | Present findings to user. User decides: revise or proceed. |
+| Any P0 or P1 findings | **FAIL** | Present findings to user. Revise in place and run at most 1 targeted delta pass (Pass 2, `MaxPlanReviewPasses = 2`) before proceeding to `harvest`. |
+| P2 findings only (`P0 == 0 && P1 == 0`) | **PASS** (advisory follow-ups recorded in place) | Record `verdict: "PASS"` with P2/P3 items noted in place as deferred advisory follow-ups so `EvaluateHarvestAdmission` admits the plan to `harvest`. |
 | P3 findings only or none | **PASS** | Log findings as advisory. Proceed to `harvest`. |
 
 Report the gate decision in the session output.
 
 ### Step 5: Record the Review
 
-Record the attempt through the atomic review-result recorder contract first, then
-append the human-readable summary to the plan file. Whenever the plan is edited between
-review attempts, increment its frontmatter integer `revision` so each attempt binds to
-the exact revision reviewed.
+Record the review in place on the plan and review manifest (or via legacy distinct artifact path when explicitly requested), using Git commit history on the branch as the immutable audit trail rather than generating append-only `review-history/*-attempt-NN.md` errata chains for prose or typo edits. Whenever the plan is edited between review passes (up to `MaxPlanReviewPasses = 2`), increment its frontmatter integer `revision` so each pass binds to the exact revision reviewed.
 
-1. Record via `RecordReviewResult`: the immutable review artifact (full findings), the
-   manifest roster entry and selection fields (`verdict` = gate decision,
-   `plan_revision` = the plan revision reviewed, `dispatch_mode` as a roster extra), and
-   the plan's `review_manifest` / `source_history` reference. Do not write the manifest,
-   the artifact, or the plan reference by any other path. If recording fails, report the
-   failure and do not present the plan as harvest-ready; resolve an interrupted
-   recording with `RecoverReviewRecording` before retrying. Invoke the recorder through
-   the registered operation: `gsd op review record-result --plan-path <plan_path>
-   --manifest-path <manifest_path> --artifact-path <artifact_path>
+1. Record via `RecordReviewResult`: in **in-place mode** (`--in-place` / `in_place: true`, the default for `MaxPlanReviewPasses = 2`), `RecordReviewResult` updates the plan (`docs/plans/{slug}-plan.md`) and the review manifest (`docs/reviews/{slug}-plan-review.md`) in place via `CASBatchWriteWithBackoff` (up to 3 exponential-backoff retries: `100ms`, `400ms`, `1600ms`) with `--artifact-path` omitted, validating canonical LF formatting and rejecting volatile self-referential commit SHA placeholders. Legacy callers that supply a distinct `--artifact-path` remain supported for backward compatibility. Do not write the manifest, the artifact, or the plan reference by any other path. If recording fails, report the failure and do not present the plan as harvest-ready; resolve an interrupted recording with `RecoverReviewRecording` before retrying. Invoke the recorder through the registered operation: `gsd op review record-result --plan-path <plan_path>
+   --manifest-path <manifest_path> [--in-place | --artifact-path <artifact_path>]
    (--artifact-body <text> | --artifact-body-file <path>) --attempt <n>
-   --verdict <verdict> --plan-revision <rev> --dispatch-mode <mode> --json` (MCP tool
+   --verdict <verdict> --plan-revision <rev> --dispatch-mode <mode> [--p0-open <n>] [--p1-open <n>] --json` (MCP tool
    `review_record-result`; exactly one of `artifact_body` or `artifact_body_file`;
    `dispatch_mode` is required and must be `multi-agent`,
    `single-agent-declared-degradation`, or `same-model-declared-degradation`). Recover with
