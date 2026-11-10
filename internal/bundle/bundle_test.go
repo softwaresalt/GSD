@@ -576,6 +576,18 @@ func TestVersionedBundleResolutionAndCompatibilityPolicy(t *testing.T) {
 		t.Fatalf("expected side-by-side v1.7.0 path, got %q (%v)", p, err)
 	}
 
+	// Manifest with mismatched active_version and versioned bundle_path fails closed with ErrRuntimeManifestInvalid.
+	mismatchedManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","bundle_path":"gsd-assets-v1.7.0.zip"}`
+	if err := os.WriteFile(manifestPath, []byte(mismatchedManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveArchiveForVersion(gsdDir, "1.6.0"); !errors.Is(err, ErrRuntimeManifestInvalid) {
+		t.Fatalf("expected ErrRuntimeManifestInvalid when bundle_path version disagrees with active_version, got %v", err)
+	}
+	if err := os.WriteFile(manifestPath, []byte(validManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	// Uncommitted activation-intent.json targeting 1.8.0 fails closed with ErrActivationRecoveryRequired.
 	intentPath := filepath.Join(gsdDir, ActivationIntentFilename)
 	if err := os.WriteFile(intentPath, []byte(`{"schema_version":"1.0.0","target_version":"1.8.0"}`), 0o600); err != nil {

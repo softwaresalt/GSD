@@ -388,7 +388,12 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 	rest := argv[1:]
 	switch cmd {
 	case "home":
-		writeln(stdout, version.Home())
+		h, err := version.HomeE()
+		if err != nil {
+			writeln(stderr, err.Error())
+			return 1
+		}
+		writeln(stdout, h)
 		return 0
 	case "version":
 		writeln(stdout, version.Version)

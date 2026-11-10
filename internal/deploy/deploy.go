@@ -224,6 +224,7 @@ type InstalledBundleRecord struct {
 // RuntimeManifest is the persisted schema for <workspace>/.gsd/runtime-manifest.json.
 type RuntimeManifest struct {
 	SchemaVersion          string                  `json:"schema_version"`
+	LastOpID               string                  `json:"last_op_id,omitempty"`
 	ActiveVersion          string                  `json:"active_version"`
 	ReleaseTag             string                  `json:"release_tag"`
 	ExecutablePath         string                  `json:"executable_path"`
@@ -270,6 +271,9 @@ func ValidateRuntimeManifest(rm RuntimeManifest) error {
 	}
 	if !isCleanSingleName(rm.BundlePath) || !strings.HasSuffix(strings.ToLower(rm.BundlePath), ".zip") {
 		return fmt.Errorf("%w: invalid bundle_path %q", bundle.ErrRuntimeManifestInvalid, rm.BundlePath)
+	}
+	if parsedVer, ok := bundle.ParseVersionedBundleFilename(rm.BundlePath); ok && parsedVer != bundle.NormalizeSemver(rm.ActiveVersion) {
+		return fmt.Errorf("%w: bundle_path %q version does not match active_version %q", bundle.ErrRuntimeManifestInvalid, rm.BundlePath, rm.ActiveVersion)
 	}
 	if !isValidSHA256Hex(rm.ExecutableSHA256) {
 		return fmt.Errorf("%w: invalid executable_sha256 %q", bundle.ErrRuntimeManifestInvalid, rm.ExecutableSHA256)
@@ -639,45 +643,88 @@ func defaultGSDDir() string {
 	return ".gsd"
 }
 
-// ResolveInstallHome resolves the active gsd_home (zip file or directory).
-func ResolveInstallHome(explicitHome, workspace string) string {
+func isRuntimePolicyError(err error) bool {
+	return errors.Is(err, bundle.ErrRuntimeManifestInvalid) ||
+		errors.Is(err, bundle.ErrBundleVersionMismatch) ||
+		errors.Is(err, bundle.ErrActivationRecoveryRequired)
+}
+
+// ResolveInstallHomeE resolves the active gsd_home (zip file or directory) and propagates
+// runtime compatibility or recovery errors instead of silently falling back to another directory.
+func ResolveInstallHomeE(explicitHome, workspace string) (string, error) {
 	if explicitHome != "" {
-		if b, err := bundle.Open(explicitHome); err == nil {
+		b, err := bundle.Open(explicitHome)
+		if err == nil {
 			sp := b.SourcePath()
 			_ = b.Close()
-			return sp
+			return sp, nil
 		}
-		return explicitHome
+		if isRuntimePolicyError(err) {
+			return "", err
+		}
+		return explicitHome, nil
 	}
 	if env := os.Getenv("GSD_HOME"); env != "" {
-		if b, err := bundle.Open(env); err == nil {
+		b, err := bundle.Open(env)
+		if err == nil {
 			sp := b.SourcePath()
 			_ = b.Close()
-			return sp
+			return sp, nil
 		}
-		return env
+		if isRuntimePolicyError(err) {
+			return "", err
+		}
+		return env, nil
 	}
-	if h := version.Home(); h != "" {
-		if b, err := bundle.Open(h); err == nil {
+	if workspace != "" {
+		if z, zErr := bundle.ResolveArchiveForVersion(filepath.Join(workspace, ".gsd"), version.Version); zErr != nil {
+			return "", zErr
+		} else if z != "" {
+			return z, nil
+		}
+	}
+	h, hErr := version.HomeE()
+	if hErr != nil {
+		return "", hErr
+	}
+	if h != "" {
+		b, err := bundle.Open(h)
+		if err == nil {
 			sp := b.SourcePath()
 			_ = b.Close()
-			return sp
+			return sp, nil
+		}
+		if isRuntimePolicyError(err) {
+			return "", err
 		}
 	}
 	defDir := defaultGSDDir()
 	if b, err := bundle.Open(defDir); err == nil {
 		sp := b.SourcePath()
 		_ = b.Close()
-		return sp
+		return sp, nil
+	} else if isRuntimePolicyError(err) {
+		return "", err
 	}
 	if workspace != "" {
 		if b, err := bundle.Open(workspace); err == nil {
 			sp := b.SourcePath()
 			_ = b.Close()
-			return sp
+			return sp, nil
+		} else if isRuntimePolicyError(err) {
+			return "", err
 		}
 	}
-	return ""
+	return "", nil
+}
+
+// ResolveInstallHome resolves the active gsd_home (zip file or directory).
+func ResolveInstallHome(explicitHome, workspace string) string {
+	h, err := ResolveInstallHomeE(explicitHome, workspace)
+	if err != nil {
+		return ""
+	}
+	return h
 }
 
 type registryEntry struct {
@@ -955,7 +1002,11 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 	// Phase 2: bootstrap
 	logf("== bootstrap ==\n")
 	gsdDir := filepath.Join(wsAbs, ".gsd")
-	resolvedHome := ResolveInstallHome(opts.HomePath, wsAbs)
+	resolvedHome, resolveErr := ResolveInstallHomeE(opts.HomePath, wsAbs)
+	if resolveErr != nil && !opts.Bootstrap {
+		failf("failed to resolve gsd_home: %v", resolveErr)
+		return nil, ExitBootstrap
+	}
 	if opts.Bootstrap {
 		targetDir := gsdDir
 		if opts.DryRun {
@@ -1564,6 +1615,7 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 		TargetBundleSHA256: gotZipSHA,
 		TargetExeSHA256:    gotExeSHA,
 		PriorManifest:      prevRM,
+		Force:              opts.Force,
 	}, nil)
 	if actErr != nil || rm == nil {
 		_, _ = fmt.Fprintf(stderr, "Error activating staged runtime in %s: %v\n", targetAbs, actErr)

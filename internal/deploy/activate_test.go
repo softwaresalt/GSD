@@ -134,4 +134,32 @@ func TestRuntimeActivationLockCommitPointAndCrashRecovery(t *testing.T) {
 	if gotAliasSHA != zipSHA170 {
 		t.Fatalf("expected gsd-assets.zip alias updated to v1.7.0 digest %s, got %s", zipSHA170, gotAliasSHA)
 	}
+
+	// (e) Same-version reinstall (v1.7.0 -> v1.7.0) interrupted at boundary_3 rolls back instead of mistaking old manifest for committed.
+	_, _, err = ActivateStagedRuntime(gsdDir, makeStaged170("op-reinstall-170"), func(boundary string) error {
+		if boundary == "boundary_3_binary_swapped" {
+			return simErr
+		}
+		return nil
+	})
+	if !errors.Is(err, simErr) {
+		t.Fatalf("expected simulated crash on same-version reinstall, got %v", err)
+	}
+	if _, rErr := bundle.ResolveArchiveForVersion(gsdDir, "1.7.0"); !errors.Is(rErr, bundle.ErrActivationRecoveryRequired) {
+		t.Fatalf("expected ErrActivationRecoveryRequired on uncommitted same-version reinstall, got %v", rErr)
+	}
+	if err := RecoverInterruptedActivation(gsdDir); err != nil {
+		t.Fatalf("RecoverInterruptedActivation after same-version crash failed: %v", err)
+	}
+	if gotExeAfter, _ := sha256FileHex(filepath.Join(gsdDir, platformExecutableName())); gotExeAfter != exeSHA170 {
+		t.Fatalf("expected executable intact after same-version rollback, got %s", gotExeAfter)
+	}
+
+	// (f) Crafted activation-intent.json with path traversal in prev_exe_backup_path is rejected before mutation.
+	badIntent := `{"schema_version":"1.0.0","op_id":"op-bad","target_version":"1.7.0","prev_exe_backup_path":"../escape.bak"}`
+	_ = os.WriteFile(filepath.Join(gsdDir, bundle.ActivationIntentFilename), []byte(badIntent), 0o600)
+	if err := RecoverInterruptedActivation(gsdDir); err == nil {
+		t.Fatal("expected RecoverInterruptedActivation to reject path traversal in prev_exe_backup_path")
+	}
+	_ = os.Remove(filepath.Join(gsdDir, bundle.ActivationIntentFilename))
 }

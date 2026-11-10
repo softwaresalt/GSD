@@ -257,8 +257,12 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 			return "", ErrActivationRecoveryRequired
 		}
 		var intent struct {
-			SchemaVersion string `json:"schema_version"`
-			TargetVersion string `json:"target_version"`
+			SchemaVersion      string `json:"schema_version"`
+			OpID               string `json:"op_id"`
+			TargetVersion      string `json:"target_version"`
+			TargetBundlePath   string `json:"target_bundle_path"`
+			TargetBundleSHA256 string `json:"target_bundle_sha256"`
+			TargetExeSHA256    string `json:"target_exe_sha256"`
 		}
 		if jerr := json.Unmarshal(rawIntent, &intent); jerr != nil || intent.SchemaVersion != "1.0.0" || !IsValidSemver(intent.TargetVersion) {
 			return "", ErrActivationRecoveryRequired
@@ -269,10 +273,23 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 			return "", ErrActivationRecoveryRequired
 		}
 		var rm struct {
-			SchemaVersion string `json:"schema_version"`
-			ActiveVersion string `json:"active_version"`
+			SchemaVersion    string `json:"schema_version"`
+			LastOpID         string `json:"last_op_id"`
+			ActiveVersion    string `json:"active_version"`
+			ExecutableSHA256 string `json:"executable_sha256"`
+			BundlePath       string `json:"bundle_path"`
+			BundleSHA256     string `json:"bundle_sha256"`
 		}
 		if jerr := json.Unmarshal(rawRM, &rm); jerr != nil || rm.SchemaVersion != "1.0.0" || NormalizeSemver(rm.ActiveVersion) != NormalizeSemver(intent.TargetVersion) {
+			return "", ErrActivationRecoveryRequired
+		}
+		if intent.OpID != "" && rm.LastOpID != intent.OpID {
+			return "", ErrActivationRecoveryRequired
+		}
+		if intent.TargetBundleSHA256 != "" && !strings.EqualFold(rm.BundleSHA256, intent.TargetBundleSHA256) {
+			return "", ErrActivationRecoveryRequired
+		}
+		if intent.TargetExeSHA256 != "" && !strings.EqualFold(rm.ExecutableSHA256, intent.TargetExeSHA256) {
 			return "", ErrActivationRecoveryRequired
 		}
 	}
@@ -298,11 +315,14 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 		if rm.SchemaVersion != "1.0.0" || !IsValidSemver(rm.ActiveVersion) || !isCleanSingleFilename(rm.BundlePath) {
 			return "", ErrRuntimeManifestInvalid
 		}
+		activeVer := NormalizeSemver(rm.ActiveVersion)
+		if parsedVer, ok := ParseVersionedBundleFilename(rm.BundlePath); ok && parsedVer != activeVer {
+			return "", ErrRuntimeManifestInvalid
+		}
 		activeBundleAbs := filepath.Join(dir, rm.BundlePath)
 		if !IsZipPath(activeBundleAbs) {
 			return "", ErrRuntimeManifestInvalid
 		}
-		activeVer := NormalizeSemver(rm.ActiveVersion)
 		if wantVer == "" || wantVer == activeVer {
 			return activeBundleAbs, nil
 		}
