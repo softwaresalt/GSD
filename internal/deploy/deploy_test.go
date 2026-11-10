@@ -302,3 +302,111 @@ func TestRunUpdateFromReleaseServerAndDryRun(t *testing.T) {
 		t.Fatalf("expected downloaded bundle at %s: %v", rep.BundlePath, err)
 	}
 }
+
+func TestRunInstallWorkspaceLocalRuntimeAndGitignore(t *testing.T) {
+	// 1. ValidateRuntimeManifest rejects missing/unknown schema_version, non-semver, path traversal, and non-64-hex digests.
+	validSHA := strings.Repeat("a", 64)
+	validRM := RuntimeManifest{
+		SchemaVersion:    RuntimeManifestSchemaVersion,
+		ActiveVersion:    "1.6.0",
+		ReleaseTag:       "v1.6.0",
+		ExecutablePath:   platformExecutableName(),
+		ExecutableSHA256: validSHA,
+		BundlePath:       "gsd-assets-v1.6.0.zip",
+		BundleSHA256:     validSHA,
+		InstalledBundles: []InstalledBundleRecord{
+			{Version: "1.6.0", Path: "gsd-assets-v1.6.0.zip", SHA256: validSHA, InstalledAtUTC: "2026-11-01T00:00:00Z"},
+		},
+		UpdatedAtUTC: "2026-11-01T00:00:00Z",
+	}
+	if err := ValidateRuntimeManifest(validRM); err != nil {
+		t.Fatalf("227.002-T:TestRunInstallWorkspaceLocalRuntimeAndGitignore: ValidateRuntimeManifest rejected valid manifest: %v", err)
+	}
+	badSchema := validRM
+	badSchema.SchemaVersion = "9.9.9"
+	if err := ValidateRuntimeManifest(badSchema); err == nil {
+		t.Fatal("expected ValidateRuntimeManifest to reject unknown schema_version")
+	}
+	badPath := validRM
+	badPath.BundlePath = "../escape.zip"
+	if err := ValidateRuntimeManifest(badPath); err == nil {
+		t.Fatal("expected ValidateRuntimeManifest to reject path traversal")
+	}
+	badSHA := validRM
+	badSHA.BundleSHA256 = "short"
+	if err := ValidateRuntimeManifest(badSHA); err == nil {
+		t.Fatal("expected ValidateRuntimeManifest to reject invalid sha256")
+	}
+
+	// 2. RunInstall provisions <targetWs>/.gsd/gsd(.exe), gsd-assets-v<ver>.zip, gsd-assets.zip, runtime-manifest.json, and .gitignore rules.
+	repoRoot := version.Home()
+	srcDir := t.TempDir()
+	ver := bundle.NormalizeSemver(version.Version)
+	verZipName := bundle.VersionedBundleFilename(ver)
+	zipPath := filepath.Join(srcDir, verZipName)
+	if _, err := bundle.BuildZip(repoRoot, zipPath); err != nil {
+		t.Fatalf("BuildZip failed: %v", err)
+	}
+
+	targetWs := t.TempDir()
+	_ = os.Unsetenv("COPILOT_HOME")
+	_ = os.Unsetenv("CLAUDE_CONFIG_DIR")
+	_ = os.Unsetenv("CODEX_HOME")
+
+	var gotCopilotHome, gotClaudeDir, gotCodexHome string
+	var out, errBuf bytes.Buffer
+	rep, code := RunInstall(InstallOptions{
+		Workspace: targetWs,
+		Preset:    "standard",
+		Register:  "copilot-cli",
+		HomePath:  zipPath,
+		RegisterFn: func(reg, home string, _, _ io.Writer) int {
+			gotCopilotHome = os.Getenv("COPILOT_HOME")
+			gotClaudeDir = os.Getenv("CLAUDE_CONFIG_DIR")
+			gotCodexHome = os.Getenv("CODEX_HOME")
+			return 0
+		},
+	}, &out, &errBuf)
+	if code != ExitOK || rep == nil {
+		t.Fatalf("RunInstall failed: code=%d err=%s", code, errBuf.String())
+	}
+
+	if gotCopilotHome != filepath.Join(targetWs, ".copilot") ||
+		gotClaudeDir != filepath.Join(targetWs, ".claude") ||
+		gotCodexHome != filepath.Join(targetWs, ".codex") {
+		t.Fatalf("expected registration env confined to targetWs, got COPILOT_HOME=%q CLAUDE_CONFIG_DIR=%q CODEX_HOME=%q", gotCopilotHome, gotClaudeDir, gotCodexHome)
+	}
+
+	gsdDir := filepath.Join(targetWs, ".gsd")
+	for _, wantFile := range []string{
+		platformExecutableName(),
+		verZipName,
+		bundle.DefaultBundleFilename,
+		bundle.RuntimeManifestFilename,
+		"config.yaml",
+	} {
+		if _, err := os.Stat(filepath.Join(gsdDir, wantFile)); err != nil {
+			t.Fatalf("expected %s provisioned in %s: %v", wantFile, gsdDir, err)
+		}
+	}
+
+	rm, err := ReadRuntimeManifest(gsdDir)
+	if err != nil {
+		t.Fatalf("ReadRuntimeManifest failed: %v", err)
+	}
+	if rm.ActiveVersion != ver || rm.BundlePath != verZipName {
+		t.Fatalf("unexpected RuntimeManifest: %+v", rm)
+	}
+
+	giRaw, err := os.ReadFile(filepath.Join(targetWs, ".gitignore"))
+	if err != nil {
+		t.Fatalf("expected .gitignore written: %v", err)
+	}
+	giText := string(giRaw)
+	for _, rule := range []string{"# gsd-runtime-ignore", ".gsd/gsd", ".gsd/gsd.exe", ".gsd/*.zip", ".gsd/runtime-manifest.json", ".gsd/activation-intent.json"} {
+		if !strings.Contains(giText, rule) {
+			t.Fatalf(".gitignore missing %q:\n%s", rule, giText)
+		}
+	}
+}
+

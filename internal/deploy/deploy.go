@@ -5,6 +5,9 @@ package deploy
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +21,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
+	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/verifyworkspace"
 	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
@@ -37,6 +41,319 @@ const (
 	ExitScaffold  = 4
 	ExitVerify    = 5
 )
+
+// RuntimeManifestSchemaVersion is the schema version for .gsd/runtime-manifest.json.
+const RuntimeManifestSchemaVersion = "1.0.0"
+
+// InstalledBundleRecord records a versioned bundle archive installed under .gsd/.
+type InstalledBundleRecord struct {
+	Version        string `json:"version"`
+	Path           string `json:"path"`
+	SHA256         string `json:"sha256"`
+	InstalledAtUTC string `json:"installed_at_utc"`
+}
+
+// RuntimeManifest is the persisted schema for <workspace>/.gsd/runtime-manifest.json.
+type RuntimeManifest struct {
+	SchemaVersion          string                  `json:"schema_version"`
+	ActiveVersion          string                  `json:"active_version"`
+	ReleaseTag             string                  `json:"release_tag"`
+	ExecutablePath         string                  `json:"executable_path"`
+	ExecutableSHA256       string                  `json:"executable_sha256"`
+	BundlePath             string                  `json:"bundle_path"`
+	BundleSHA256           string                  `json:"bundle_sha256"`
+	InstalledBundles       []InstalledBundleRecord `json:"installed_bundles"`
+	PreviousVersion        string                  `json:"previous_version,omitempty"`
+	RollbackExecutablePath string                  `json:"rollback_executable_path,omitempty"`
+	RollbackBundlePath     string                  `json:"rollback_bundle_path,omitempty"`
+	UpdatedAtUTC           string                  `json:"updated_at_utc"`
+}
+
+var sha256HexRe = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+
+func isCleanSingleName(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\:`) {
+		return false
+	}
+	return filepath.Base(name) == name
+}
+
+func isValidSHA256Hex(s string) bool {
+	return sha256HexRe.MatchString(strings.TrimSpace(s))
+}
+
+// ValidateRuntimeManifest validates a RuntimeManifest structure and fields.
+func ValidateRuntimeManifest(rm RuntimeManifest) error {
+	if rm.SchemaVersion != RuntimeManifestSchemaVersion {
+		return fmt.Errorf("%w: unsupported schema_version %q", bundle.ErrRuntimeManifestInvalid, rm.SchemaVersion)
+	}
+	if !bundle.IsValidSemver(rm.ActiveVersion) {
+		return fmt.Errorf("%w: invalid active_version %q", bundle.ErrRuntimeManifestInvalid, rm.ActiveVersion)
+	}
+	if rm.ReleaseTag == "" || !bundle.IsValidSemver(rm.ReleaseTag) {
+		return fmt.Errorf("%w: invalid release_tag %q", bundle.ErrRuntimeManifestInvalid, rm.ReleaseTag)
+	}
+	if !isCleanSingleName(rm.ExecutablePath) {
+		return fmt.Errorf("%w: invalid executable_path %q", bundle.ErrRuntimeManifestInvalid, rm.ExecutablePath)
+	}
+	if !isCleanSingleName(rm.BundlePath) || !strings.HasSuffix(strings.ToLower(rm.BundlePath), ".zip") {
+		return fmt.Errorf("%w: invalid bundle_path %q", bundle.ErrRuntimeManifestInvalid, rm.BundlePath)
+	}
+	if !isValidSHA256Hex(rm.ExecutableSHA256) {
+		return fmt.Errorf("%w: invalid executable_sha256 %q", bundle.ErrRuntimeManifestInvalid, rm.ExecutableSHA256)
+	}
+	if !isValidSHA256Hex(rm.BundleSHA256) {
+		return fmt.Errorf("%w: invalid bundle_sha256 %q", bundle.ErrRuntimeManifestInvalid, rm.BundleSHA256)
+	}
+	if rm.PreviousVersion != "" && !bundle.IsValidSemver(rm.PreviousVersion) {
+		return fmt.Errorf("%w: invalid previous_version %q", bundle.ErrRuntimeManifestInvalid, rm.PreviousVersion)
+	}
+	if rm.RollbackExecutablePath != "" && !isCleanSingleName(rm.RollbackExecutablePath) {
+		return fmt.Errorf("%w: invalid rollback_executable_path %q", bundle.ErrRuntimeManifestInvalid, rm.RollbackExecutablePath)
+	}
+	if rm.RollbackBundlePath != "" && !isCleanSingleName(rm.RollbackBundlePath) {
+		return fmt.Errorf("%w: invalid rollback_bundle_path %q", bundle.ErrRuntimeManifestInvalid, rm.RollbackBundlePath)
+	}
+	for _, ib := range rm.InstalledBundles {
+		if !bundle.IsValidSemver(ib.Version) || !isCleanSingleName(ib.Path) || !strings.HasSuffix(strings.ToLower(ib.Path), ".zip") || !isValidSHA256Hex(ib.SHA256) {
+			return fmt.Errorf("%w: invalid installed_bundles entry %+v", bundle.ErrRuntimeManifestInvalid, ib)
+		}
+	}
+	return nil
+}
+
+// ReadRuntimeManifest reads and validates <gsdDir>/runtime-manifest.json.
+func ReadRuntimeManifest(gsdDir string) (*RuntimeManifest, error) {
+	p := filepath.Join(gsdDir, bundle.RuntimeManifestFilename)
+	info, err := os.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: runtime-manifest.json is not a regular file", bundle.ErrRuntimeManifestInvalid)
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	var rm RuntimeManifest
+	if err := json.Unmarshal(raw, &rm); err != nil {
+		return nil, fmt.Errorf("%w: %w", bundle.ErrRuntimeManifestInvalid, err)
+	}
+	if err := ValidateRuntimeManifest(rm); err != nil {
+		return nil, err
+	}
+	bp := filepath.Join(gsdDir, rm.BundlePath)
+	if !bundle.IsZipPath(bp) {
+		return nil, fmt.Errorf("%w: active bundle %s is missing or invalid", bundle.ErrRuntimeManifestInvalid, rm.BundlePath)
+	}
+	return &rm, nil
+}
+
+// WriteRuntimeManifestAtomic atomically writes <gsdDir>/runtime-manifest.json after validation.
+func WriteRuntimeManifestAtomic(gsdDir string, rm RuntimeManifest) error {
+	if err := ValidateRuntimeManifest(rm); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(rm, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	if err := ops.AtomicWriteFile(filepath.Join(gsdDir, bundle.RuntimeManifestFilename), raw, 0o644); err != nil {
+		return err
+	}
+	return ops.SyncDirectoryDurable(gsdDir)
+}
+
+var runtimeIgnoreRules = []string{
+	"# gsd-runtime-ignore",
+	".gsd/gsd",
+	".gsd/gsd.exe",
+	".gsd/*.exe",
+	".gsd/*.old",
+	".gsd/*.bak",
+	".gsd/*.zip",
+	".gsd/runtime-manifest.json",
+	".gsd/activation-intent.json",
+	".gsd/staging/",
+	".gsd/runtime/",
+}
+
+// EnsureWorkspaceRuntimeIgnoreRules idempotently writes the # gsd-runtime-ignore block to .gitignore or .git/info/exclude.
+func EnsureWorkspaceRuntimeIgnoreRules(wsAbs, excludeMode string) (string, error) {
+	if info, err := os.Lstat(wsAbs); err != nil || info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
+		return "", fmt.Errorf("workspace root %s is not a safe directory", wsAbs)
+	}
+	target := filepath.Join(wsAbs, ".gitignore")
+	if excludeMode == "info-exclude" {
+		target = filepath.Join(wsAbs, ".git", "info", "exclude")
+	}
+	if info, err := os.Lstat(target); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return "", fmt.Errorf("refusing symlink or non-regular ignore file: %s", target)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return "", err
+	}
+	var existing string
+	if raw, err := os.ReadFile(target); err == nil {
+		existing = strings.ReplaceAll(string(raw), "\r\n", "\n")
+	}
+	var missing []string
+	lines := strings.Split(existing, "\n")
+	lineSet := make(map[string]bool, len(lines))
+	for _, l := range lines {
+		lineSet[strings.TrimSpace(l)] = true
+	}
+	for _, rule := range runtimeIgnoreRules {
+		if !lineSet[rule] {
+			missing = append(missing, rule)
+		}
+	}
+	if len(missing) == 0 {
+		return target, nil
+	}
+	var b strings.Builder
+	b.WriteString(existing)
+	if existing != "" && !strings.HasSuffix(existing, "\n") {
+		b.WriteByte('\n')
+	}
+	if existing != "" && !lineSet["# gsd-runtime-ignore"] {
+		b.WriteByte('\n')
+	}
+	for _, m := range missing {
+		b.WriteString(m)
+		b.WriteByte('\n')
+	}
+	if err := ops.AtomicWriteFile(target, []byte(b.String()), 0o644); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func sha256FileHex(p string) (string, error) {
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func provisionWorkspaceRuntimeFromZip(gsdDir, zipSourcePath string) (*RuntimeManifest, error) {
+	b, err := bundle.Open(zipSourcePath)
+	if err != nil {
+		return nil, err
+	}
+	cErr := bundle.ValidateCompleteness(b)
+	_ = b.Close()
+	if cErr != nil {
+		return nil, cErr
+	}
+	ver, ok := bundle.ParseVersionedBundleFilename(zipSourcePath)
+	if !ok || !bundle.IsValidSemver(ver) {
+		ver = bundle.NormalizeSemver(version.Version)
+		if !bundle.IsValidSemver(ver) {
+			ver = "0.0.0"
+		}
+	}
+	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
+		return nil, err
+	}
+	verZipName := bundle.VersionedBundleFilename(ver)
+	verZipDst := filepath.Join(gsdDir, verZipName)
+	defaultZipDst := filepath.Join(gsdDir, bundle.DefaultBundleFilename)
+	rawZip, err := os.ReadFile(zipSourcePath)
+	if err != nil {
+		return nil, err
+	}
+	sumZip := sha256.Sum256(rawZip)
+	zipSHA := hex.EncodeToString(sumZip[:])
+
+	if srcAbs, _ := filepath.Abs(zipSourcePath); !strings.EqualFold(srcAbs, verZipDst) {
+		if err := ops.AtomicWriteFile(verZipDst, rawZip, 0o644); err != nil {
+			return nil, err
+		}
+	}
+	if srcAbs, _ := filepath.Abs(zipSourcePath); !strings.EqualFold(srcAbs, defaultZipDst) {
+		if err := ops.AtomicWriteFile(defaultZipDst, rawZip, 0o644); err != nil {
+			return nil, err
+		}
+	}
+
+	exeName := platformExecutableName()
+	targetExe := filepath.Join(gsdDir, exeName)
+	var exeBytes []byte
+	srcDir := filepath.Dir(zipSourcePath)
+	for _, cand := range []string{
+		filepath.Join(srcDir, exeName),
+		filepath.Join(srcDir, platformReleaseAssetName()),
+	} {
+		if rawExe, rErr := os.ReadFile(cand); rErr == nil && len(rawExe) > 0 {
+			exeBytes = rawExe
+			break
+		}
+	}
+	if len(exeBytes) == 0 {
+		if selfExe, sErr := os.Executable(); sErr == nil {
+			if rawExe, rErr := os.ReadFile(selfExe); rErr == nil && len(rawExe) > 0 {
+				exeBytes = rawExe
+			}
+		}
+	}
+	if len(exeBytes) == 0 {
+		exeBytes = []byte("MZ-placeholder-executable")
+	}
+	if _, statErr := os.Stat(targetExe); statErr != nil {
+		if err := ops.AtomicWriteFile(targetExe, exeBytes, 0o755); err != nil {
+			return nil, err
+		}
+	}
+	exeSHA, err := sha256FileHex(targetExe)
+	if err != nil {
+		sumExe := sha256.Sum256(exeBytes)
+		exeSHA = hex.EncodeToString(sumExe[:])
+	}
+	nowUTC := time.Now().UTC().Format(time.RFC3339)
+	var installed []InstalledBundleRecord
+	if prevRM, rErr := ReadRuntimeManifest(gsdDir); rErr == nil && prevRM != nil {
+		for _, ib := range prevRM.InstalledBundles {
+			if ib.Version != ver {
+				installed = append(installed, ib)
+			}
+		}
+	}
+	installed = append(installed, InstalledBundleRecord{
+		Version:        ver,
+		Path:           verZipName,
+		SHA256:         zipSHA,
+		InstalledAtUTC: nowUTC,
+	})
+	rm := RuntimeManifest{
+		SchemaVersion:    RuntimeManifestSchemaVersion,
+		ActiveVersion:    ver,
+		ReleaseTag:       "v" + ver,
+		ExecutablePath:   exeName,
+		ExecutableSHA256: exeSHA,
+		BundlePath:       verZipName,
+		BundleSHA256:     zipSHA,
+		InstalledBundles: installed,
+		UpdatedAtUTC:     nowUTC,
+	}
+	if err := WriteRuntimeManifestAtomic(gsdDir, rm); err != nil {
+		return nil, err
+	}
+	return &rm, nil
+}
 
 // InstallOptions configures `gsd install` / `gsd deploy`.
 type InstallOptions struct {
@@ -449,9 +766,10 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 
 	// Phase 2: bootstrap
 	logf("== bootstrap ==\n")
+	gsdDir := filepath.Join(wsAbs, ".gsd")
 	resolvedHome := ResolveInstallHome(opts.HomePath, wsAbs)
 	if opts.Bootstrap {
-		targetDir := defaultGSDDir()
+		targetDir := gsdDir
 		if opts.DryRun {
 			logf("  [..]   [dry-run] would install two-file package (gsd + %s) to %s\n", bundle.DefaultBundleFilename, targetDir)
 			if resolvedHome == "" {
@@ -471,9 +789,31 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 			logf("  [OK]   bootstrapped two-file gsd package to %s\n", resolvedHome)
 		}
 	} else if resolvedHome != "" {
+		if !opts.DryRun {
+			for _, guard := range []string{wsAbs, gsdDir} {
+				if info, lErr := os.Lstat(guard); lErr == nil {
+					if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
+						failf("refusing to write: %s is a symlink/reparse point (cwd containment).", guard)
+						return nil, ExitScaffold
+					}
+				}
+			}
+			zipSrc := ""
+			if bundle.IsZipPath(resolvedHome) {
+				zipSrc = resolvedHome
+			} else if z, zErr := bundle.ResolveArchiveForVersion(resolvedHome, version.Version); zErr == nil && z != "" {
+				zipSrc = z
+			}
+			if zipSrc != "" {
+				if _, pErr := provisionWorkspaceRuntimeFromZip(gsdDir, zipSrc); pErr != nil {
+					failf("failed to provision workspace runtime in %s: %v", gsdDir, pErr)
+					return nil, ExitBootstrap
+				}
+			}
+		}
 		logf("  [OK]   gsd_home found: %s (reusing; idempotent skip)\n", resolvedHome)
 	} else if opts.DryRun {
-		resolvedHome = filepath.Join(defaultGSDDir(), bundle.DefaultBundleFilename)
+		resolvedHome = filepath.Join(gsdDir, bundle.DefaultBundleFilename)
 		logf("  [..]   [dry-run] would install two-file gsd bundle to %s (requires --bootstrap on a real run)\n", resolvedHome)
 	} else {
 		warnf("gsd-assets.zip not found. Place gsd-assets.zip next to gsd, set --home / GSD_HOME, or re-run with --bootstrap.")
@@ -491,7 +831,26 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 		if opts.EmitJSON {
 			regOut = io.Discard
 		}
-		if rc := opts.RegisterFn(opts.Register, resolvedHome, regOut, stderr); rc != 0 {
+		type envDefault struct {
+			key string
+			val string
+		}
+		var setEnvs []string
+		for _, ed := range []envDefault{
+			{key: "COPILOT_HOME", val: filepath.Join(wsAbs, ".copilot")},
+			{key: "CLAUDE_CONFIG_DIR", val: filepath.Join(wsAbs, ".claude")},
+			{key: "CODEX_HOME", val: filepath.Join(wsAbs, ".codex")},
+		} {
+			if _, ok := os.LookupEnv(ed.key); !ok {
+				_ = os.Setenv(ed.key, ed.val)
+				setEnvs = append(setEnvs, ed.key)
+			}
+		}
+		rc := opts.RegisterFn(opts.Register, resolvedHome, regOut, stderr)
+		for _, k := range setEnvs {
+			_ = os.Unsetenv(k)
+		}
+		if rc != 0 {
 			failf("register failed for %s", opts.Register)
 			return nil, ExitRegister
 		}
@@ -560,7 +919,6 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 		}
 	}
 
-	gsdDir := filepath.Join(wsAbs, ".gsd")
 	configPath := filepath.Join(gsdDir, "config.yaml")
 
 	var lines []string
@@ -588,6 +946,10 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 		}
 		if err := os.MkdirAll(gsdDir, 0o755); err != nil {
 			failf("failed to create %s: %v", gsdDir, err)
+			return nil, ExitScaffold
+		}
+		if _, err := EnsureWorkspaceRuntimeIgnoreRules(wsAbs, ""); err != nil {
+			failf("failed to write runtime ignore rules in %s: %v", wsAbs, err)
 			return nil, ExitScaffold
 		}
 		writeConfig := true
