@@ -23,8 +23,9 @@
 # Anchor every child process to the workspace regardless of where this script
 # was invoked from.
 Set-Location -LiteralPath $PSScriptRoot
-if (($env:PATH -split [IO.Path]::PathSeparator) -notcontains $PSScriptRoot) {
-    $env:PATH = "$PSScriptRoot$([IO.Path]::PathSeparator)$env:PATH"
+foreach ($pathEntry in @($PSScriptRoot, (Join-Path $PSScriptRoot ".kbdb\bin"), (Join-Path $PSScriptRoot ".gsd"))) {
+    $remainingPath = @($env:PATH -split [IO.Path]::PathSeparator | Where-Object { $_ -and ($_ -ne $pathEntry) })
+    $env:PATH = (@($pathEntry) + $remainingPath) -join [IO.Path]::PathSeparator
 }
 
 # Load .env.local (gitignored per-developer overrides) if present. Each
@@ -66,6 +67,7 @@ New-Item -ItemType Directory -Path $env:BUN_INSTALL_CACHE_DIR, $env:TEMP -Force 
 # git-visible and project-scoped rather than shared across all workspaces.
 $env:COPILOT_HOME = if ($env:COPILOT_HOME) { $env:COPILOT_HOME } else { Join-Path $PSScriptRoot ".copilot" }
 $env:ENGRAM_DATA_DIR = if ($env:ENGRAM_DATA_DIR) { $env:ENGRAM_DATA_DIR } else { Join-Path $PSScriptRoot ".engram" }
+$env:ENGRAM_WORKSPACE = $PSScriptRoot
 
 # GitHub token resolution via `gh`. Non-fatal when `gh` is absent or failing --
 # the affected variable is simply left unset. GITHUB_PERSONAL_ACCESS_TOKEN is
@@ -174,8 +176,8 @@ if ($enabledSidecars -contains "engram") {
 }
 
 if (($enabledSidecars -contains "kbdb") -or ($enabledSidecars -contains "graphtor-docs")) {
-    # This explicit sync step is required even though .mcp.json now routes
-    # kbdb through scripts/graphtor-mcp-shim.cjs with `--read-only`:
+    # This explicit sync step is required even though .mcp.json launches
+    # kbdb directly with `serve --read-only`:
     # `serve --read-only` deliberately disables its own background sync path
     # (even against a resolvable local source), so without this step the
     # index would never refresh and an unpopulated ingestion workspace would

@@ -23,6 +23,10 @@
 # Anchor every child process to the workspace regardless of where this script
 # was invoked from.
 Set-Location -LiteralPath $PSScriptRoot
+foreach ($pathEntry in @($PSScriptRoot, (Join-Path $PSScriptRoot ".kbdb\bin"), (Join-Path $PSScriptRoot ".gsd"))) {
+    $remainingPath = @($env:PATH -split [IO.Path]::PathSeparator | Where-Object { $_ -and ($_ -ne $pathEntry) })
+    $env:PATH = (@($pathEntry) + $remainingPath) -join [IO.Path]::PathSeparator
+}
 
 # Load .env.local (gitignored per-developer overrides) if present. Each
 # KEY=VALUE line is exported only when that variable is not already set. A
@@ -52,6 +56,7 @@ if (Test-Path -LiteralPath $envLocalPath -PathType Leaf) {
 # git-visible and project-scoped rather than shared across all workspaces.
 $env:COPILOT_HOME = if ($env:COPILOT_HOME) { $env:COPILOT_HOME } else { Join-Path $PSScriptRoot ".copilot" }
 $env:ENGRAM_DATA_DIR = if ($env:ENGRAM_DATA_DIR) { $env:ENGRAM_DATA_DIR } else { Join-Path $PSScriptRoot ".engram" }
+$env:ENGRAM_WORKSPACE = $PSScriptRoot
 
 # GitHub token resolution via `gh`. Non-fatal when `gh` is absent or failing --
 # the affected variable is simply left unset. GITHUB_PERSONAL_ACCESS_TOKEN is

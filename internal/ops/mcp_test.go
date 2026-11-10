@@ -4,9 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func mcpRegistry(t *testing.T) *Registry {
@@ -233,3 +239,196 @@ func TestMCPEmptyAllowlistRefusesEverything(t *testing.T) {
 		t.Fatalf("rc=%d %+v", rc, resps)
 	}
 }
+
+func TestServeMCPContextCancellationAndActiveHandler(t *testing.T) {
+	// 1. Idle pipe cancellation unblocks io.Closer reader and returns context_canceled_idle quickly.
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	ctxIdle, cancelIdle := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		cancelIdle()
+	}()
+	var outIdle, errIdle bytes.Buffer
+	t0 := time.Now()
+	resIdle := ServeMCPWithOptions(ctxIdle, mcpRegistry(t), pr, &outIdle, &errIdle, "", MCPServerOptions{})
+	if resIdle.ShutdownOutcome != "context_canceled_idle" {
+		t.Fatalf("expected context_canceled_idle, got %q (exit=%d)", resIdle.ShutdownOutcome, resIdle.ExitCode)
+	}
+	if time.Since(t0) > 500*time.Millisecond {
+		t.Fatalf("idle cancellation took too long: %v", time.Since(t0))
+	}
+
+	// 2. Active-handler cancellation awaits the in-flight handler, does not dispatch subsequent queued frames,
+	// and reports context_canceled_in_flight.
+	reg := NewRegistry()
+	started := make(chan struct{})
+	var calls int32
+	slowHandler := func(hctx context.Context, _ map[string]any) (OperationResult, error) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			close(started)
+			<-hctx.Done()
+			time.Sleep(20 * time.Millisecond)
+		}
+		return OperationResult{Outcome: "SLOW_DONE", OK: true}, nil
+	}
+	if err := reg.Register(OperationSpec{Namespace: "spike", Name: "slow", Description: "slow op", MCP: true, Handler: slowHandler}); err != nil {
+		t.Fatal(err)
+	}
+
+	pr2, pw2 := io.Pipe()
+	ctxInFlight, cancelInFlight := context.WithCancel(context.Background())
+	go func() {
+		_, _ = pw2.Write([]byte(
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spike_slow"}}` + "\n" +
+				`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"spike_slow"}}` + "\n",
+		))
+		<-started
+		cancelInFlight()
+	}()
+	var outInFlight, errInFlight bytes.Buffer
+	var starts, completes int32
+	resInFlight := ServeMCPWithOptions(ctxInFlight, reg, pr2, &outInFlight, &errInFlight, "", MCPServerOptions{
+		OnFrameStart:    func() { atomic.AddInt32(&starts, 1) },
+		OnFrameComplete: func() { atomic.AddInt32(&completes, 1) },
+	})
+	_ = pw2.Close()
+	if resInFlight.ShutdownOutcome != "context_canceled_in_flight" {
+		t.Fatalf("expected context_canceled_in_flight, got %q", resInFlight.ShutdownOutcome)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("expected exactly 1 handler call (second queued frame not dispatched), got %d", got)
+	}
+	if atomic.LoadInt32(&starts) != 1 || atomic.LoadInt32(&completes) != 1 {
+		t.Fatalf("expected OnFrameStart=1 and OnFrameComplete=1, got %d/%d", starts, completes)
+	}
+	if !strings.Contains(outInFlight.String(), `"SLOW_DONE"`) {
+		t.Fatalf("expected active handler response to be written before exit, got %q", outInFlight.String())
+	}
+
+	// 3. Non-draining stdout pipe: cancelling ctx while enc(resp) is blocked on out.Write closes out and returns context_canceled_in_flight.
+	prIn3, pwIn3 := io.Pipe()
+	prOut3, pwOut3 := io.Pipe()
+	defer prIn3.Close()
+	defer pwIn3.Close()
+	defer prOut3.Close()
+	ctxBlockedWrite, cancelBlockedWrite := context.WithCancel(context.Background())
+	go func() {
+		_, _ = pwIn3.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n"))
+		time.Sleep(30 * time.Millisecond)
+		cancelBlockedWrite()
+	}()
+	tWrite0 := time.Now()
+	var errBlocked bytes.Buffer
+	resBlocked := ServeMCPWithOptions(ctxBlockedWrite, mcpRegistry(t), prIn3, pwOut3, &errBlocked, "", MCPServerOptions{})
+	if resBlocked.ShutdownOutcome != "context_canceled_in_flight" {
+		t.Fatalf("expected context_canceled_in_flight on blocked stdout write, got %q", resBlocked.ShutdownOutcome)
+	}
+	if time.Since(tWrite0) > 500*time.Millisecond {
+		t.Fatalf("blocked stdout write cancellation took too long: %v", time.Since(tWrite0))
+	}
+}
+
+func TestRecordProcessLifecycleConcurrencyRotationAndContainment(t *testing.T) {
+	// 1. Non-GSD directory (no .gsd) is a clean no-op.
+	emptyWS := t.TempDir()
+	baseEv := ProcessLifecycleEvent{
+		SchemaVersion:      LifecycleSchemaVersion,
+		PID:                1234,
+		ParentPID:          5678,
+		Role:               "gsd_mcp",
+		CanonicalWorkspace: emptyWS,
+		BinaryPath:         "gsd",
+		Version:            "1.0.0",
+		TransportOwner:     "client_stdio",
+		LaunchReason:       "mcp_serve",
+		Attempt:            1,
+		Event:              "start",
+		ExitCode:           0,
+		ShutdownOutcome:    "running",
+		StartedAtUTC:       "2026-11-01T18:00:00Z",
+	}
+	if err := RecordProcessLifecycleEvent(emptyWS, baseEv); err != nil {
+		t.Fatalf("expected clean no-op when .gsd absent, got %v", err)
+	}
+
+	// 2. Schema validation rejects bad schema_version or unknown event/outcome.
+	badEv := baseEv
+	badEv.SchemaVersion = "9.9.9"
+	if err := ValidateProcessLifecycleEvent(badEv); err == nil {
+		t.Fatal("expected error for invalid schema_version")
+	}
+
+	// 3. Concurrent appends across 1 MiB rotation threshold produce valid JSONL and rotated .1 file.
+	ws := t.TempDir()
+	gsdRuntime := filepath.Join(ws, ".gsd", "runtime")
+	if err := os.MkdirAll(gsdRuntime, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(gsdRuntime, "process-lifecycle.jsonl")
+	seed := bytes.Repeat([]byte(`{"schema_version":"1.0.0","pid":1,"event":"start","shutdown_outcome":"running"}`+"\n"), int(DefaultMaxLifecycleLogBytes)/80)
+	if err := os.WriteFile(logPath, seed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			ev := baseEv
+			ev.CanonicalWorkspace = ws
+			ev.PID = 1000 + id
+			ev.Event = "exit"
+			ev.ShutdownOutcome = "eof"
+			ev.ExitedAtUTC = "2026-11-01T18:00:01Z"
+			if err := RecordProcessLifecycleEvent(ws, ev); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent RecordProcessLifecycleEvent error: %v", err)
+	}
+	if _, err := os.Stat(logPath + ".1"); err != nil {
+		t.Fatalf("expected rotated %s.1 to exist: %v", logPath, err)
+	}
+	for _, p := range []string{logPath, logPath + ".1"} {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			if line == "" {
+				continue
+			}
+			var obj map[string]any
+			if err := json.Unmarshal([]byte(line), &obj); err != nil {
+				t.Fatalf("corrupted JSONL line in %s: %v", p, err)
+			}
+		}
+	}
+
+	// 4. Symlink / reparse point at process-lifecycle.jsonl is refused.
+	wsLink := t.TempDir()
+	rtLink := filepath.Join(wsLink, ".gsd", "runtime")
+	if err := os.MkdirAll(rtLink, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.jsonl")
+	if err := os.WriteFile(outside, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(rtLink, "process-lifecycle.jsonl")); err == nil {
+		ev := baseEv
+		ev.CanonicalWorkspace = wsLink
+		if err := RecordProcessLifecycleEvent(wsLink, ev); err == nil {
+			t.Fatal("expected error when process-lifecycle.jsonl is a symlink")
+		}
+	}
+}
+

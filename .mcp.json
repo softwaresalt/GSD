@@ -8,11 +8,8 @@
     },
     "kbdb": {
       "type": "stdio",
-      "command": ".\\.bin\\bun.exe",
-      "args": ["--no-install", "scripts\\graphtor-mcp-shim.cjs", ".\\.bin\\kbdb.exe", "serve", "--read-only"],
-      "env": {
-        "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0"
-      },
+      "command": ".\\.bin\\kbdb.exe",
+      "args": ["serve", "--read-only"],
       "x-kbdb-managed": true,
       "tools": ["*"]
     },

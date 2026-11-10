@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -38,7 +39,12 @@ func TestWorkspaceMCPLocalExecutables(t *testing.T) {
 			if !strings.HasPrefix(command, "./.bin/") || strings.Contains(command, "..") {
 				t.Fatalf("MCP command must use the workspace .bin directory, got %q", server.Command)
 			}
-			if name == "kbdb" || name == "context7" || name == "tavily" {
+			if name == "kbdb" {
+				if command != "./.bin/kbdb.exe" || !reflect.DeepEqual(server.Args, []string{"serve", "--read-only"}) {
+					t.Fatalf("KBDB server must invoke direct native local executable with serve --read-only, got %s %v", server.Command, server.Args)
+				}
+			}
+			if name == "context7" || name == "tavily" {
 				if command != "./.bin/bun.exe" || len(server.Args) == 0 || server.Args[0] != "--no-install" {
 					t.Fatalf("Bun server must disable automatic/global installation: %s %v", server.Command, server.Args)
 				}
@@ -46,10 +52,7 @@ func TestWorkspaceMCPLocalExecutables(t *testing.T) {
 					t.Fatal("Bun runtime must not use a shared transpiler cache")
 				}
 				args := strings.ReplaceAll(strings.Join(server.Args, " "), `\`, "/")
-				if name == "kbdb" && !strings.Contains(args, "./.bin/kbdb.exe") {
-					t.Fatalf("KBDB shim must invoke the local executable: %v", server.Args)
-				}
-				if name != "kbdb" && !strings.Contains(args, "tools/mcp/node_modules/") {
+				if !strings.Contains(args, "tools/mcp/node_modules/") {
 					t.Fatalf("MCP package entrypoint must be installed locally, got %v", server.Args)
 				}
 			}

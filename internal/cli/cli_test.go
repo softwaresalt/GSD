@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -717,3 +720,151 @@ func TestGatePipelineTopologyPreClaimPassesWithoutPredecessorClosureArtifacts(t 
 		t.Fatalf("a shipment without dependencies must keep passing: rc=%d %v", rc, p)
 	}
 }
+
+func TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity(t *testing.T) {
+	if os.Getenv("GSD_TEST_MCP_SUBPROCESS_HELPER") == "1" {
+		reg := ops.DefaultRegistry()
+		_ = reg.Register(ops.OperationSpec{
+			Namespace:   "spike",
+			Name:        "slow_echo",
+			Description: "slow operation for active-handler idle immunity test",
+			MCP:         true,
+			Handler: func(ctx context.Context, _ map[string]any) (ops.OperationResult, error) {
+				select {
+				case <-time.After(250 * time.Millisecond):
+					return ops.OperationResult{Outcome: "SLOW_OK", OK: true}, nil
+				case <-ctx.Done():
+					return ops.OperationResult{}, ctx.Err()
+				}
+			},
+		})
+		args := strings.Fields(os.Getenv("GSD_TEST_MCP_ARGS"))
+		os.Exit(RunWith(append([]string{"mcp"}, args...), os.Stdin, os.Stdout, os.Stderr, reg))
+	}
+
+	// 1. Invalid --idle-timeout values fail closed with exit code 2.
+	for _, bad := range []string{"-5s", "bogus", "10ms", "48h"} {
+		var out, errb bytes.Buffer
+		rc := RunWith([]string{"mcp", "--idle-timeout", bad}, strings.NewReader(""), &out, &errb, ops.DefaultRegistry())
+		if rc != 2 {
+			t.Fatalf("226.002-T:TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity: expected exit 2 for --idle-timeout %s, got %d (stderr=%s)", bad, rc, errb.String())
+		}
+	}
+
+	// 2. Real subprocess over os.Pipe: initialize -> tools/list -> stdin Close() exits 0 and writes start + exit lifecycle records.
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity$")
+	cmd.Dir = ws
+	cmd.Env = append(os.Environ(), "GSD_TEST_MCP_SUBPROCESS_HELPER=1", "GSD_TEST_MCP_ARGS=")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(stdout)
+	_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`+"\n")
+	line1, err := reader.ReadString('\n')
+	if err != nil || !strings.Contains(line1, `"protocolVersion"`) {
+		_ = cmd.Process.Kill()
+		t.Fatalf("226.002-T:TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity: initialize failed: %v (%q, stderr=%s)", err, line1, stderrBuf.String())
+	}
+	_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`+"\n")
+	line2, err := reader.ReadString('\n')
+	if err != nil || !strings.Contains(line2, `"tools"`) {
+		_ = cmd.Process.Kill()
+		t.Fatalf("226.002-T:TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity: tools/list failed: %v (%q)", err, line2)
+	}
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("226.002-T:TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity: subprocess wait failed: %v (stderr=%s)", err, stderrBuf.String())
+	}
+
+	logBytes, err := os.ReadFile(filepath.Join(ws, ".gsd", "runtime", "process-lifecycle.jsonl"))
+	if err != nil {
+		t.Fatalf("226.002-T:TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity: missing process-lifecycle.jsonl: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(logBytes)), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("expected at least 2 lifecycle events (start + exit), got %d: %s", len(lines), string(logBytes))
+	}
+	var startEv, exitEv ops.ProcessLifecycleEvent
+	if err := json.Unmarshal([]byte(lines[0]), &startEv); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &exitEv); err != nil {
+		t.Fatal(err)
+	}
+	if startEv.Event != "start" || startEv.ShutdownOutcome != "running" || exitEv.Event != "exit" || exitEv.ShutdownOutcome != "eof" {
+		t.Fatalf("unexpected start/exit lifecycle events: start=%+v exit=%+v", startEv, exitEv)
+	}
+
+	// 3. Active-handler immunity under --idle-timeout 120ms: a 250ms handler completes and writes its response,
+	// then 120ms of post-response silence triggers idle_timeout exit.
+	ws2 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws2, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd2 := exec.Command(exe, "-test.run=^TestRunMCPSubprocessLifecycleAndActiveHandlerIdleImmunity$")
+	cmd2.Dir = ws2
+	cmd2.Env = append(os.Environ(), "GSD_TEST_MCP_SUBPROCESS_HELPER=1", "GSD_TEST_MCP_ARGS=--idle-timeout 120ms")
+	stdin2, err := cmd2.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout2, err := cmd2.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin2.Close() }()
+	reader2 := bufio.NewReader(stdout2)
+	_, _ = io.WriteString(stdin2, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spike_slow_echo","arguments":{}}}`+"\n")
+	respSlow, err := reader2.ReadString('\n')
+	if err != nil || !strings.Contains(respSlow, `"SLOW_OK"`) {
+		_ = cmd2.Process.Kill()
+		t.Fatalf("active 250ms handler was killed by 120ms idle timer: err=%v resp=%q", err, respSlow)
+	}
+	// Now leave stdin2 open and silent; the 120ms post-response idle timer should terminate cmd2 cleanly.
+	doneCh := make(chan error, 1)
+	go func() { doneCh <- cmd2.Wait() }()
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		_ = cmd2.Process.Kill()
+		t.Fatal("subprocess did not exit on post-response idle timeout")
+	}
+	logBytes2, err := os.ReadFile(filepath.Join(ws2, ".gsd", "runtime", "process-lifecycle.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logBytes2), `"shutdown_outcome":"idle_timeout"`) {
+		t.Fatalf("expected shutdown_outcome idle_timeout in %s", string(logBytes2))
+	}
+}
+
+func TestStatelessCLIOneAndDoneContract(t *testing.T) {
+	for _, argv := range [][]string{{"version"}, {"home"}, {"help"}, {"op", "allowlist"}} {
+		var out, errb bytes.Buffer
+		if rc := Run(argv, &out, &errb); rc != 0 {
+			t.Fatalf("stateless command %v exited %d: %s", argv, rc, errb.String())
+		}
+	}
+}
+

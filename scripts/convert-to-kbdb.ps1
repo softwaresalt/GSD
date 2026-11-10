@@ -14,8 +14,8 @@
          name pairs (`graphtor-docs.exe` -> `kbdb.exe`, `graphtor-docs` -> `kbdb`) are
          handled in `.kbdb\bin\`, the workspace root, `target\release`, and `target\debug`.
       3. Updates `.gitignore` (including anchored `/.graphtor/` and bare `.graphtor` rules),
-         `.mcp.json` (and legacy editor MCP configs; the kbdb server keeps `--read-only`
-         and the portable `scripts/graphtor-mcp-shim.cjs` path), `.env.local`, and
+         `.mcp.json` (and legacy editor MCP configs; the kbdb server launches `kbdb serve --read-only`
+         directly over stdio without any script relay), `.env.local`, and
          `.kbdb\config\*sources.yaml` references from `.graphtor` / `graphtor-docs`
          to `.kbdb` / `kbdb`.
 
@@ -330,6 +330,128 @@ $mcpCandidates = @(
     '.github/copilot/mcp.json'
 )
 
+function Update-KbdbServerObject([string]$JsonText) {
+    $m = [System.Text.RegularExpressions.Regex]::Match($JsonText, '"kbdb"\s*:\s*\{')
+    if (-not $m.Success) {
+        return $JsonText
+    }
+    $openBraceIdx = $m.Index + $m.Length - 1
+    $depth = 0
+    $inString = $false
+    $escaped = $false
+    $closeBraceIdx = -1
+    for ($i = $openBraceIdx; $i -lt $JsonText.Length; $i++) {
+        $ch = $JsonText[$i]
+        if ($escaped) {
+            $escaped = $false
+            continue
+        }
+        if ($ch -eq '\' -and $inString) {
+            $escaped = $true
+            continue
+        }
+        if ($ch -eq '"') {
+            $inString = -not $inString
+            continue
+        }
+        if (-not $inString) {
+            if ($ch -eq '{') {
+                $depth++
+            } elseif ($ch -eq '}') {
+                $depth--
+                if ($depth -eq 0) {
+                    $closeBraceIdx = $i
+                    break
+                }
+            }
+        }
+    }
+    if ($closeBraceIdx -lt 0) {
+        return $JsonText
+    }
+    $inner = $JsonText.Substring($openBraceIdx + 1, $closeBraceIdx - $openBraceIdx - 1)
+    $argsKeyMatch = [System.Text.RegularExpressions.Regex]::Match($inner, '"args"\s*:\s*\[')
+    if ($argsKeyMatch.Success) {
+        $openBracketIdx = $argsKeyMatch.Index + $argsKeyMatch.Length - 1
+        $bDepth = 0
+        $bInString = $false
+        $bEscaped = $false
+        $closeBracketIdx = -1
+        for ($j = $openBracketIdx; $j -lt $inner.Length; $j++) {
+            $ch = $inner[$j]
+            if ($bEscaped) {
+                $bEscaped = $false
+                continue
+            }
+            if ($ch -eq '\' -and $bInString) {
+                $bEscaped = $true
+                continue
+            }
+            if ($ch -eq '"') {
+                $bInString = -not $bInString
+                continue
+            }
+            if (-not $bInString) {
+                if ($ch -eq '[') {
+                    $bDepth++
+                } elseif ($ch -eq ']') {
+                    $bDepth--
+                    if ($bDepth -eq 0) {
+                        $closeBracketIdx = $j
+                        break
+                    }
+                }
+            }
+        }
+        if ($closeBracketIdx -ge 0) {
+            $argsContent = $inner.Substring($openBracketIdx + 1, $closeBracketIdx - $openBracketIdx - 1)
+            $tokens = @([System.Text.RegularExpressions.Regex]::Matches($argsContent, '"(?:\\.|[^"\\])*"') | ForEach-Object { $_.Value })
+            $shimIdx = -1
+            for ($idx = 0; $idx -lt $tokens.Count; $idx++) {
+                if ($tokens[$idx] -match 'graphtor-mcp-shim\.cjs') {
+                    $shimIdx = $idx
+                    break
+                }
+            }
+            if ($shimIdx -ge 0) {
+                $wrappedCmdToken = '"kbdb"'
+                $remTokens = @()
+                if (($shimIdx + 1) -lt $tokens.Count) {
+                    $wrappedCmdToken = $tokens[$shimIdx + 1]
+                    if (($shimIdx + 2) -lt $tokens.Count) {
+                        $remTokens = @($tokens[($shimIdx + 2)..($tokens.Count - 1)])
+                    }
+                }
+                if ($remTokens.Count -eq 0) {
+                    $remTokens = @('"serve"')
+                }
+                $finalTokens = New-Object System.Collections.Generic.List[string]
+                $hasReadOnly = ($remTokens -contains '"--read-only"')
+                foreach ($tok in $remTokens) {
+                    $finalTokens.Add($tok)
+                    if ($tok -eq '"serve"' -and -not $hasReadOnly) {
+                        $finalTokens.Add('"--read-only"')
+                        $hasReadOnly = $true
+                    }
+                }
+                $newArgsLiteral = '"args": [' + ($finalTokens -join ', ') + ']'
+                $inner = $inner.Substring(0, $argsKeyMatch.Index) + $newArgsLiteral + $inner.Substring($closeBracketIdx + 1)
+                $inner = [System.Text.RegularExpressions.Regex]::Replace(
+                    $inner,
+                    '"command"\s*:\s*"(?:\\.|[^"\\])*"',
+                    { param($cm) '"command": ' + $wrappedCmdToken }
+                )
+            } else {
+                if (($tokens -contains '"serve"') -and -not ($tokens -contains '"--read-only"')) {
+                    $newArgsContent = $argsContent -replace '"serve"', '"serve", "--read-only"'
+                    $inner = $inner.Substring(0, $openBracketIdx + 1) + $newArgsContent + $inner.Substring($closeBracketIdx)
+                }
+            }
+        }
+    }
+    return $JsonText.Substring(0, $openBraceIdx + 1) + $inner + $JsonText.Substring($closeBraceIdx)
+}
+
 foreach ($relMcp in $mcpCandidates) {
     $mcpPath = Join-Path $workspaceRoot $relMcp
     Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $mcpPath
@@ -341,21 +463,8 @@ foreach ($relMcp in $mcpCandidates) {
         -replace '"graphtor-docs"\s*:', '"kbdb":' `
         -replace '"x-graphtor-managed"\s*:', '"x-kbdb-managed":' `
         -replace '\.graphtor([/\\]+)', '.kbdb$1' `
-        -replace 'graphtor-docs(\.exe)?', 'kbdb$1' `
-        -replace 'scripts\\{1,2}graphtor-mcp-shim\.cjs', 'scripts/graphtor-mcp-shim.cjs'
-    # The kbdb MCP server must stay read-only: append --read-only right after "serve" when absent.
-    # The shim keeps its historical file name, so it is intentionally never renamed.
-    $updatedMcp = [System.Text.RegularExpressions.Regex]::Replace(
-        $updatedMcp,
-        '("kbdb"\s*:\s*\{[^{}]*?"args"\s*:\s*\[)([^\]]*)(\])',
-        {
-            param($m)
-            $argsText = $m.Groups[2].Value
-            if ($argsText -match '"serve"' -and $argsText -notmatch '"--read-only"') {
-                $argsText = $argsText -replace '"serve"', '"serve", "--read-only"'
-            }
-            $m.Groups[1].Value + $argsText + $m.Groups[3].Value
-        })
+        -replace 'graphtor-docs(\.exe)?', 'kbdb$1'
+    $updatedMcp = Update-KbdbServerObject $updatedMcp
     if ($updatedMcp -ne $rawMcp) {
         if ($PSCmdlet.ShouldProcess($mcpPath, "Update MCP server configuration to kbdb")) {
             Write-Utf8NoBom -LiteralPath $mcpPath -Content $updatedMcp

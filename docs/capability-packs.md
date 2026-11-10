@@ -526,7 +526,7 @@ selects `kbdb` with a `LEGACY_PACK_ALIAS` warning. `scripts/convert-to-kbdb.ps1`
 * `list_sources`, `get_chunk_by_id`, and `get_document` are used for direct source navigation
 * agents fall back to grep / glob / file reading only when the server is unavailable (`KBDB_UNAVAILABLE`) or no indexed sources cover the query
 * `.kbdb/` artifacts are treated as tool-managed state and are not hand-edited
-* `.mcp.json` runs the server read-only through the stdio handshake shim (`bun scripts/graphtor-mcp-shim.cjs kbdb serve --read-only`), so the startup scripts run `kbdb sync` before launching the AI CLI tool
+* `.mcp.json` runs the server read-only directly over stdio (`kbdb serve --read-only`), so the startup scripts run `kbdb sync` before launching the AI CLI tool
 
 ### Verification checks
 

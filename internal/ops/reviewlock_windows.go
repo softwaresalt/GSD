@@ -9,6 +9,7 @@ import (
 	"os"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 const (
@@ -19,7 +20,7 @@ const (
 
 	// lockOpenAttempts bounds the retry of a delete-pending leaf, which a
 	// concurrent holder's close-then-remove briefly leaves behind.
-	lockOpenAttempts  = 8
+	lockOpenAttempts  = 32
 	lockOpenRetryWait = 2 * time.Millisecond
 )
 
@@ -63,8 +64,8 @@ func acquireOSLockFile(lockAbs string) (func(), error) {
 		if uerr := rejectUnsafeLockLeaf(lockAbs); uerr != nil && errors.Is(uerr, ErrPathEscape) {
 			return nil, uerr
 		}
-		if _, lerr := os.Lstat(lockAbs); attempt == 0 && errors.Is(lerr, fs.ErrNotExist) {
-			// Denied with no leaf to contend on (for example an ACL on the directory).
+		if _, lerr := os.Lstat(lockAbs); attempt > 0 && errors.Is(lerr, fs.ErrNotExist) {
+			// Denied across retries with no leaf to contend on (for example an ACL on the directory).
 			return nil, fmt.Errorf("record review: open lock file: %w", err)
 		}
 	}
@@ -99,4 +100,82 @@ func acquireOSLockFile(lockAbs string) (func(), error) {
 		return nil, err
 	}
 	return release, nil
+}
+
+func inspectRegularSingleLinkFile(f *os.File) error {
+	var info syscall.ByHandleFileInformation
+	if err := syscall.GetFileInformationByHandle(syscall.Handle(f.Fd()), &info); err != nil {
+		return fmt.Errorf("lifecycle telemetry: inspect log handle: %w", err)
+	}
+	if info.FileAttributes&(fileAttributeReparsePoint|syscall.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+		return fmt.Errorf("%w: lifecycle log is a reparse point or directory", ErrPathEscape)
+	}
+	if info.NumberOfLinks > 1 {
+		return fmt.Errorf("%w: lifecycle log is multiply linked (nlink=%d)", ErrPathEscape, info.NumberOfLinks)
+	}
+	return nil
+}
+
+const (
+	processQueryLimitedInformation = 0x1000
+	stillActiveExitCode            = 259
+)
+
+// IsProcessAlive reports whether pid refers to a currently running OS process.
+func IsProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer syscall.CloseHandle(h)
+	var code uint32
+	if err := syscall.GetExitCodeProcess(h, &code); err != nil {
+		return false
+	}
+	return code == stillActiveExitCode
+}
+
+// FindDescendantPIDs returns live process IDs whose parent (or ancestor) is parentPID.
+func FindDescendantPIDs(parentPID int) []int {
+	if parentPID <= 0 {
+		return nil
+	}
+	snap, err := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil
+	}
+	defer syscall.CloseHandle(snap)
+	childrenOf := map[int][]int{}
+	var pe syscall.ProcessEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	if err := syscall.Process32First(snap, &pe); err != nil {
+		return nil
+	}
+	for {
+		pid := int(pe.ProcessID)
+		ppid := int(pe.ParentProcessID)
+		if pid > 0 && pid != ppid && IsProcessAlive(pid) {
+			childrenOf[ppid] = append(childrenOf[ppid], pid)
+		}
+		if err := syscall.Process32Next(snap, &pe); err != nil {
+			break
+		}
+	}
+	var out []int
+	seen := map[int]bool{parentPID: true}
+	queue := append([]int(nil), childrenOf[parentPID]...)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		out = append(out, cur)
+		queue = append(queue, childrenOf[cur]...)
+	}
+	return out
 }

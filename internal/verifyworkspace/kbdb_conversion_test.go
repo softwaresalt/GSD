@@ -11,10 +11,16 @@ import (
 	"testing"
 )
 
-func TestMCPJsonKBDBReadOnlyShimPosture(t *testing.T) {
+func TestMCPJsonKBDBDirectReadOnlyPosture(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(repoRootRel, ".mcp.json"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "graphtor-mcp-shim.cjs") {
+		t.Fatal(".mcp.json must not reference scripts/graphtor-mcp-shim.cjs")
+	}
+	if _, err := os.Stat(filepath.Join(repoRootRel, "scripts", "graphtor-mcp-shim.cjs")); !os.IsNotExist(err) {
+		t.Fatalf("scripts/graphtor-mcp-shim.cjs must be removed, stat err = %v", err)
 	}
 	var doc struct {
 		MCPServers map[string]map[string]any `json:"mcpServers"`
@@ -31,13 +37,12 @@ func TestMCPJsonKBDBReadOnlyShimPosture(t *testing.T) {
 	}
 	cmdStr, _ := kbdb["command"].(string)
 	cmdNorm := strings.ReplaceAll(cmdStr, `\`, "/")
-	if cmdNorm != "bun" && cmdNorm != "./.bin/bun.exe" {
-		t.Errorf("command = %v, want bun or ./.bin/bun.exe", kbdb["command"])
+	if cmdNorm != "kbdb" && cmdNorm != "./.bin/kbdb.exe" {
+		t.Errorf("command = %v, want kbdb or ./.bin/kbdb.exe", kbdb["command"])
 	}
-	wantArgsLegacy := []any{"scripts/graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"}
-	wantArgsLocal := []any{"--no-install", `scripts\graphtor-mcp-shim.cjs`, `.\.bin\kbdb.exe`, "serve", "--read-only"}
-	if !reflect.DeepEqual(kbdb["args"], wantArgsLegacy) && !reflect.DeepEqual(kbdb["args"], wantArgsLocal) {
-		t.Errorf("args = %v, want %v or %v", kbdb["args"], wantArgsLegacy, wantArgsLocal)
+	wantArgs := []any{"serve", "--read-only"}
+	if !reflect.DeepEqual(kbdb["args"], wantArgs) {
+		t.Errorf("args = %v, want %v", kbdb["args"], wantArgs)
 	}
 	if kbdb["x-kbdb-managed"] != true {
 		t.Errorf("x-kbdb-managed = %v, want true", kbdb["x-kbdb-managed"])
@@ -45,6 +50,10 @@ func TestMCPJsonKBDBReadOnlyShimPosture(t *testing.T) {
 	if !reflect.DeepEqual(kbdb["tools"], []any{"*"}) {
 		t.Errorf("tools = %v, want [*]", kbdb["tools"])
 	}
+}
+
+func TestMCPJsonKBDBReadOnlyShimPosture(t *testing.T) {
+	TestMCPJsonKBDBDirectReadOnlyPosture(t)
 }
 
 func convertShell(t *testing.T) string {
@@ -177,7 +186,7 @@ func TestConvertToKBDBScriptContainmentAndConversions(t *testing.T) {
 `)
 		writeTestFile(t, filepath.Join(ws, ".vscode", "mcp.json"), `{
   "servers": {
-    "kbdb": { "command": ".\\graphtor-docs", "args": ["serve"], "x-kbdb-managed": true },
+    "kbdb": { "command": "bun", "env": { "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0" }, "args": ["--no-install", "scripts/graphtor-mcp-shim.cjs", "./.graphtor/[bin]/graphtor-docs", "serve"], "x-kbdb-managed": true },
     "other": { "command": "./graphtor-docs", "args": ["serve"] }
   }
 }
@@ -196,8 +205,8 @@ func TestConvertToKBDBScriptContainmentAndConversions(t *testing.T) {
 		if srv == nil {
 			t.Fatalf("kbdb server missing: %v", root.MCPServers)
 		}
-		wantArgs := []any{"scripts/graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"}
-		if !reflect.DeepEqual(srv["args"], wantArgs) || srv["x-kbdb-managed"] != true {
+		wantArgs := []any{"serve", "--read-only"}
+		if srv["command"] != "kbdb" || !reflect.DeepEqual(srv["args"], wantArgs) || srv["x-kbdb-managed"] != true {
 			t.Errorf("converted server = %v", srv)
 		}
 
@@ -207,8 +216,8 @@ func TestConvertToKBDBScriptContainmentAndConversions(t *testing.T) {
 		if err := json.Unmarshal([]byte(readTestFile(t, filepath.Join(ws, ".vscode", "mcp.json"))), &vs); err != nil {
 			t.Fatal(err)
 		}
-		if got := vs.Servers["kbdb"]["command"]; got != `.\kbdb` {
-			t.Errorf("kbdb command = %v, want .\\kbdb", got)
+		if got := vs.Servers["kbdb"]["command"]; got != "./.kbdb/[bin]/kbdb" {
+			t.Errorf("kbdb command = %v, want ./.kbdb/[bin]/kbdb", got)
 		}
 		if !reflect.DeepEqual(vs.Servers["kbdb"]["args"], []any{"serve", "--read-only"}) {
 			t.Errorf("kbdb args = %v", vs.Servers["kbdb"]["args"])
