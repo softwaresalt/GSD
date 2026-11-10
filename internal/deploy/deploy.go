@@ -418,6 +418,16 @@ func sha256FileHex(p string) (string, error) {
 }
 
 func provisionWorkspaceRuntimeFromZip(gsdDir, zipSourcePath string) (*RuntimeManifest, error) {
+	release, err := AcquireRuntimeActivationLock(gsdDir)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if err := RecoverInterruptedActivation(gsdDir); err != nil {
+		return nil, err
+	}
+	SweepStaleExecutableBackups(gsdDir)
+
 	b, err := bundle.Open(zipSourcePath)
 	if err != nil {
 		return nil, err
@@ -1539,79 +1549,22 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 		return nil, 1
 	}
 
-	// Activate staged runtime artifacts into targetAbs.
-	verZipName := bundle.VersionedBundleFilename(resolvedVer)
-	verZipDst := filepath.Join(targetAbs, verZipName)
-	rawZip, err := os.ReadFile(stagedZip)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "Error reading staged zip: %v\n", err)
+	// Activate staged runtime artifacts into targetAbs via transactional 5-boundary commit.
+	opID := filepath.Base(stageDir)
+	rm, _, actErr := ActivateStagedRuntime(targetAbs, StagedArtifacts{
+		OpID:               opID,
+		TargetVersion:      resolvedVer,
+		StagedZipPath:      stagedZip,
+		StagedExePath:      stagedExe,
+		TargetBundleSHA256: gotZipSHA,
+		TargetExeSHA256:    gotExeSHA,
+		PriorManifest:      prevRM,
+	}, nil)
+	if actErr != nil || rm == nil {
+		_, _ = fmt.Fprintf(stderr, "Error activating staged runtime in %s: %v\n", targetAbs, actErr)
 		return nil, 1
 	}
-	if err := ops.AtomicWriteFile(verZipDst, rawZip, 0o644); err != nil {
-		_, _ = fmt.Fprintf(stderr, "Error writing %s: %v\n", verZipDst, err)
-		return nil, 1
-	}
-	if err := ops.AtomicWriteFile(targetZip, rawZip, 0o644); err != nil {
-		_, _ = fmt.Fprintf(stderr, "Error writing %s: %v\n", targetZip, err)
-		return nil, 1
-	}
-
-	prevBak := targetExe + ".prev.bak"
-	_ = os.Remove(prevBak)
-	hasPrevExe := false
-	if _, statErr := os.Stat(targetExe); statErr == nil {
-		if rErr := os.Rename(targetExe, prevBak); rErr != nil {
-			_, _ = fmt.Fprintf(stderr, "Error backing up %s: %v\n", targetExe, rErr)
-			return nil, 1
-		}
-		hasPrevExe = true
-	}
-	if rErr := os.Rename(stagedExe, targetExe); rErr != nil {
-		if hasPrevExe {
-			_ = os.Rename(prevBak, targetExe)
-		}
-		_, _ = fmt.Fprintf(stderr, "Error activating %s: %v\n", targetExe, rErr)
-		return nil, 1
-	}
-	if hasPrevExe {
-		_ = os.Remove(prevBak)
-	}
-
-	nowUTC := time.Now().UTC().Format(time.RFC3339)
-	var installed []InstalledBundleRecord
-	var prevVer, rollbackBundle string
-	if prevRM != nil {
-		prevVer = prevRM.ActiveVersion
-		rollbackBundle = prevRM.BundlePath
-		for _, ib := range prevRM.InstalledBundles {
-			if ib.Version != resolvedVer {
-				installed = append(installed, ib)
-			}
-		}
-	}
-	installed = append(installed, InstalledBundleRecord{
-		Version:        resolvedVer,
-		Path:           verZipName,
-		SHA256:         gotZipSHA,
-		InstalledAtUTC: nowUTC,
-	})
-	rm := RuntimeManifest{
-		SchemaVersion:      RuntimeManifestSchemaVersion,
-		ActiveVersion:      resolvedVer,
-		ReleaseTag:         "v" + resolvedVer,
-		ExecutablePath:     platformExecutableName(),
-		ExecutableSHA256:   gotExeSHA,
-		BundlePath:         verZipName,
-		BundleSHA256:       gotZipSHA,
-		InstalledBundles:   installed,
-		PreviousVersion:    prevVer,
-		RollbackBundlePath: rollbackBundle,
-		UpdatedAtUTC:       nowUTC,
-	}
-	if err := WriteRuntimeManifestAtomic(targetAbs, rm); err != nil {
-		_, _ = fmt.Fprintf(stderr, "Error writing runtime-manifest.json: %v\n", err)
-		return nil, 1
-	}
+	verZipDst := filepath.Join(targetAbs, rm.BundlePath)
 
 	if !opts.EmitJSON {
 		_, _ = fmt.Fprintf(stdout, "Installed two-file GSD package in %s:\n  Executable: %s\n  Assets Zip: %s\n", targetAbs, targetExe, verZipDst)
