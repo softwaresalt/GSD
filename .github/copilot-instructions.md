@@ -148,11 +148,15 @@ Use the workspace's registered Engram tool names or aliases rather than assuming
 <!-- backlogit:start -->
 ## Backlogit Backlog Management — Capability Pack Overlay
 
-Backlogit is expected to be registered through the workspace-root `.mcp.json`, the canonical shared MCP configuration surface across agent IDEs. Editor-local MCP files or settings may still exist as compatibility fallbacks, but they are not the preferred committed integration path. A `backlogit` CLI fallback is available when the MCP surface is unavailable.
+Backlogit uses only the workspace-local `.\.bin\backlogit.exe` CLI in this workspace;
+it is deliberately absent from `.mcp.json`. Do not start or call its MCP server,
+and do not fall back to a globally installed executable. Follow the
+Workspace CLI-Only Override in `.github/instructions/backlogit.instructions.md`,
+including its explicit treatment of operations without a CLI surface.
 
 ### Canonical Guidance
 
-Backlogit is the structured backlog tool for this workspace. The abstraction layer is `.gsd/backlog-registry.yaml`, which maps abstract operations (create/list/move task, claim shipment, track commit) to backlogit MCP tool names and CLI commands. Prefer queue-aware and dependency-aware backlogit operations over reading many backlog markdown files into context, and refresh the index after out-of-band edits before trusting query results.
+Backlogit is the structured backlog tool for this workspace. The abstraction layer is `.gsd/backlog-registry.yaml`, which maps abstract operations (create/list/move task, claim shipment, track commit) to CLI commands using its pinned local `cli.binary`. Retained MCP mappings are inactive upstream capability declarations, not permission to use MCP here. Prefer queue-aware and dependency-aware backlogit operations over reading many backlog markdown files into context, and refresh the index after out-of-band edits before trusting query results.
 
 ### Common Tool Families
 
@@ -164,7 +168,8 @@ Backlogit is the structured backlog tool for this workspace. The abstraction lay
 | `traceability` | `track_commit`, `append_comment`, `save_memory` |
 | `index / freshness` | `sync_index` |
 
-Use the workspace's registered backlogit tool names or the `backlogit` CLI fallback rather than inventing parallel markdown trackers.
+Use registered CLI operations with the workspace-local executable rather than
+backlogit MCP tools or parallel markdown trackers.
 <!-- backlogit:end -->
 
 <!-- kbdb:start -->

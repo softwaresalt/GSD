@@ -1,19 +1,90 @@
 sources:
   - type: code
-    language: python
-    path: src
+    language: go
+    path: cmd
+    pattern: '**/*.go'
+  - type: code
+    language: go
+    path: internal
+    pattern: '**/*.go'
   - type: tests
-    language: python
+    language: go
     path: tests
+    pattern: '**/*.go'
+
+  # Enumerate root guides so docs/archive and other operational history stay out.
   - type: docs
     language: markdown
     path: docs
+    pattern: '*.md'
+  - type: docs
+    language: markdown
+    path: docs\compound
+    pattern: '**/*.md'
+  - type: docs
+    language: markdown
+    path: docs\decisions
+    pattern: '**/*.md'
+  - type: docs
+    language: markdown
+    path: docs\design-docs
+    pattern: '**/*.md'
+  - type: docs
+    language: markdown
+    path: docs\plans
+    pattern: '**/*.md'
+  - type: spec
+    language: markdown
+    path: docs\product-specs
+    pattern: '**/*.md'
+  - type: docs
+    language: markdown
+    path: docs\research
+    pattern: '**/*.md'
+  - type: docs
+    language: markdown
+    path: docs\reviews
+    pattern: '**/*.md'
+  - type: docs
+    language: markdown
+    path: docs\spikes
+    pattern: '**/*.md'
+  - type: docs
+    language: markdown
+    path: docs\telemetry
+    pattern: '**/*.md'
+
+  - type: instructions
+    language: markdown
+    path: .github\agents
+    pattern: '**/*.md'
+  - type: instructions
+    language: markdown
+    path: .github\instructions
+    pattern: '**/*.md'
+  - type: instructions
+    language: markdown
+    path: .github\policies
+    pattern: '**/*.md'
+  - type: instructions
+    language: markdown
+    path: .github\prompts
+    pattern: '**/*.md'
+  - type: instructions
+    language: markdown
+    path: .github\skills
+    pattern: '**/*.md'
+  - type: instructions
+    language: markdown
+    path: .github\workflows
+    pattern: '**/*.yml'
   - type: instructions
     language: markdown
     path: .github
+    pattern: 'copilot-instructions.md'
+
+  # Keep active work, not .backlogit/archive, logs, checkpoints, or telemetry.
   - type: backlog
     language: markdown
-    path: .backlogit
-  - type: code
-    language: json
-    path: schemas
+    path: .backlogit\queue
+    pattern: '**/*.md'

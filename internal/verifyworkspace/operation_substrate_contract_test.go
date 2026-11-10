@@ -200,8 +200,9 @@ func TestOperationSubstrateActivationContract(t *testing.T) {
 	if err := json.Unmarshal(gsdRaw, &srv); err != nil {
 		t.Fatalf("parse mcpServers.gsd: %v", err)
 	}
-	if srv.Type != "stdio" || srv.Command != "gsd" || !reflect.DeepEqual(srv.Args, []string{"mcp"}) {
-		t.Errorf("mcpServers.gsd must be stdio/gsd/[mcp], got %+v", srv)
+	cmdNorm := strings.ReplaceAll(srv.Command, `\`, "/")
+	if srv.Type != "stdio" || (cmdNorm != "gsd" && cmdNorm != "./.bin/gsd.exe") || !reflect.DeepEqual(srv.Args, []string{"mcp"}) {
+		t.Errorf("mcpServers.gsd must be stdio/(gsd|./.bin/gsd.exe)/[mcp], got %+v", srv)
 	}
 	for _, tool := range srv.Tools {
 		if strings.Contains(tool, "*") {
