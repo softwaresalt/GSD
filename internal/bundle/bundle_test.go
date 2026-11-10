@@ -501,3 +501,88 @@ func TestBuildZipBoundsPerFileReads(t *testing.T) {
 		t.Fatalf("file at the limit: %+v err=%v, want 5 files and no error", res, err)
 	}
 }
+
+func TestVersionedBundleResolutionAndCompatibilityPolicy(t *testing.T) {
+	if got := VersionedBundleFilename("1.6.0"); got != "gsd-assets-v1.6.0.zip" {
+		t.Fatalf("227.001-T:TestVersionedBundleResolutionAndCompatibilityPolicy: VersionedBundleFilename(1.6.0) = %q, want gsd-assets-v1.6.0.zip", got)
+	}
+	if ver, ok := ParseVersionedBundleFilename("gsd-assets-v1.7.0-rc.1.zip"); !ok || ver != "1.7.0-rc.1" {
+		t.Fatalf("ParseVersionedBundleFilename failed: ver=%q ok=%v", ver, ok)
+	}
+	if CompareSemver("1.6.0", "1.7.0") >= 0 || CompareSemver("1.7.0-rc.1", "1.7.0") >= 0 || CompareSemver("1.7.0", "1.7.0") != 0 {
+		t.Fatal("CompareSemver ordering failed")
+	}
+
+	root := repoRoot(t)
+	gsdDir := t.TempDir()
+	v160Path := filepath.Join(gsdDir, "gsd-assets-v1.6.0.zip")
+	if _, err := BuildZip(root, v160Path); err != nil {
+		t.Fatalf("BuildZip v1.6.0 failed: %v", err)
+	}
+	b160, err := Open(v160Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b160.Close() }()
+	if err := ValidateCompleteness(b160); err != nil {
+		t.Fatalf("ValidateCompleteness on full repo bundle failed: %v", err)
+	}
+
+	// Incomplete bundle fails ValidateCompleteness.
+	incompleteZip := writeTestZip(t, func(zw *zip.Writer) {
+		addZipFile(t, zw, "README.md", []byte("hi"))
+	})
+	bInc, err := Open(incompleteZip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bInc.Close() }()
+	if err := ValidateCompleteness(bInc); err == nil {
+		t.Fatal("expected ValidateCompleteness to fail on incomplete bundle")
+	}
+
+	// Exact version pairing without runtime-manifest.json succeeds when matching archive exists,
+	// and fails closed with ErrBundleVersionMismatch when only a mismatched versioned archive exists.
+	gotPath, err := ResolveArchiveForVersion(gsdDir, "1.6.0")
+	if err != nil || gotPath != v160Path {
+		t.Fatalf("ResolveArchiveForVersion(1.6.0) = %q, %v; want %q", gotPath, err, v160Path)
+	}
+	if _, err := ResolveArchiveForVersion(gsdDir, "9.9.9"); !errors.Is(err, ErrBundleVersionMismatch) {
+		t.Fatalf("expected ErrBundleVersionMismatch for missing 9.9.9 when v1.6.0 is present, got %v", err)
+	}
+
+	// Corrupt runtime-manifest.json fails closed with ErrRuntimeManifestInvalid.
+	manifestPath := filepath.Join(gsdDir, RuntimeManifestFilename)
+	if err := os.WriteFile(manifestPath, []byte(`{"schema_version":"9.9.9"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveArchiveForVersion(gsdDir, "1.6.0"); !errors.Is(err, ErrRuntimeManifestInvalid) {
+		t.Fatalf("expected ErrRuntimeManifestInvalid on bad schema_version, got %v", err)
+	}
+
+	// Valid runtime-manifest.json pointing to v1.6.0 resolves v1.6.0; side-by-side v1.7.0 resolves when wantVersion=1.7.0.
+	v170Path := filepath.Join(gsdDir, "gsd-assets-v1.7.0.zip")
+	if err := os.WriteFile(v170Path, []byte("PK\x05\x06"+strings.Repeat("\x00", 18)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	validManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","bundle_path":"gsd-assets-v1.6.0.zip"}`
+	if err := os.WriteFile(manifestPath, []byte(validManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := ResolveArchiveForVersion(gsdDir, "1.6.0"); err != nil || p != v160Path {
+		t.Fatalf("expected v1.6.0 path from manifest, got %q (%v)", p, err)
+	}
+	if p, err := ResolveArchiveForVersion(gsdDir, "1.7.0"); err != nil || p != v170Path {
+		t.Fatalf("expected side-by-side v1.7.0 path, got %q (%v)", p, err)
+	}
+
+	// Uncommitted activation-intent.json targeting 1.8.0 fails closed with ErrActivationRecoveryRequired.
+	intentPath := filepath.Join(gsdDir, ActivationIntentFilename)
+	if err := os.WriteFile(intentPath, []byte(`{"schema_version":"1.0.0","target_version":"1.8.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveArchiveForVersion(gsdDir, "1.6.0"); !errors.Is(err, ErrActivationRecoveryRequired) {
+		t.Fatalf("expected ErrActivationRecoveryRequired when uncommitted intent exists, got %v", err)
+	}
+}
+

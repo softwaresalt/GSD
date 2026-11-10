@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +17,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,8 +28,315 @@ import (
 // placed alongside the gsd executable in the two-file distribution.
 const DefaultBundleFilename = "gsd-assets.zip"
 
-// AltBundleFilename is an accepted alias for the GSD content archive.
+//AltBundleFilename is an accepted alias for the GSD content archive.
 const AltBundleFilename = "gsd.zip"
+
+// RuntimeManifestFilename is the canonical filename for the workspace-local runtime manifest under .gsd/.
+const RuntimeManifestFilename = "runtime-manifest.json"
+
+// ActivationIntentFilename is the durable activation journal written before binary/manifest swap under .gsd/.
+const ActivationIntentFilename = "activation-intent.json"
+
+var (
+	// ErrRuntimeManifestInvalid reports a malformed, unsupported, or dangling runtime-manifest.json.
+	ErrRuntimeManifestInvalid = errors.New("runtime-manifest.json is malformed, unsupported, or references a missing/corrupt bundle")
+	// ErrBundleVersionMismatch reports that the available versioned bundle archive does not match the requested executable version.
+	ErrBundleVersionMismatch = errors.New("installed bundle archive version does not match executable version")
+	// ErrActivationRecoveryRequired reports an uncommitted activation-intent.json requiring recovery before bundle resolution.
+	ErrActivationRecoveryRequired = errors.New("interrupted runtime activation detected; recovery required")
+)
+
+var semverRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$`)
+
+// IsValidSemver reports whether s is a valid semantic version string.
+func IsValidSemver(s string) bool {
+	return semverRe.MatchString(strings.TrimSpace(s))
+}
+
+// NormalizeSemver trims whitespace and any leading "v"/"V" from s.
+func NormalizeSemver(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "v")
+	s = strings.TrimPrefix(s, "V")
+	return s
+}
+
+// VersionedBundleFilename returns the canonical versioned release archive filename (gsd-assets-v<ver>.zip).
+func VersionedBundleFilename(ver string) string {
+	v := NormalizeSemver(ver)
+	if v == "" {
+		return DefaultBundleFilename
+	}
+	return "gsd-assets-v" + v + ".zip"
+}
+
+// ParseVersionedBundleFilename extracts <ver> from a gsd-assets-v<ver>.zip filename.
+func ParseVersionedBundleFilename(name string) (string, bool) {
+	base := filepath.Base(strings.TrimSpace(name))
+	if !strings.HasPrefix(base, "gsd-assets-v") || !strings.HasSuffix(strings.ToLower(base), ".zip") {
+		return "", false
+	}
+	ver := base[len("gsd-assets-v") : len(base)-len(".zip")]
+	if !IsValidSemver(ver) {
+		return "", false
+	}
+	return NormalizeSemver(ver), true
+}
+
+// CompareSemver compares two semver strings (major.minor.patch[-prerelease]), returning -1, 0, or +1.
+func CompareSemver(a, b string) int {
+	ma := semverRe.FindStringSubmatch(strings.TrimSpace(a))
+	mb := semverRe.FindStringSubmatch(strings.TrimSpace(b))
+	if ma == nil || mb == nil {
+		na, nb := NormalizeSemver(a), NormalizeSemver(b)
+		if na < nb {
+			return -1
+		}
+		if na > nb {
+			return 1
+		}
+		return 0
+	}
+	for i := 1; i <= 3; i++ {
+		va, _ := strconv.Atoi(ma[i])
+		vb, _ := strconv.Atoi(mb[i])
+		if va < vb {
+			return -1
+		}
+		if va > vb {
+			return 1
+		}
+	}
+	pa, pb := ma[4], mb[4]
+	if pa == "" && pb == "" {
+		return 0
+	}
+	if pa == "" && pb != "" {
+		return 1
+	}
+	if pa != "" && pb == "" {
+		return -1
+	}
+	partsA := strings.Split(pa, ".")
+	partsB := strings.Split(pb, ".")
+	for i := 0; i < len(partsA) && i < len(partsB); i++ {
+		if partsA[i] == partsB[i] {
+			continue
+		}
+		ia, errA := strconv.Atoi(partsA[i])
+		ib, errB := strconv.Atoi(partsB[i])
+		if errA == nil && errB == nil {
+			if ia < ib {
+				return -1
+			}
+			return 1
+		}
+		if errA == nil && errB != nil {
+			return -1
+		}
+		if errA != nil && errB == nil {
+			return 1
+		}
+		if partsA[i] < partsB[i] {
+			return -1
+		}
+		return 1
+	}
+	if len(partsA) < len(partsB) {
+		return -1
+	}
+	if len(partsA) > len(partsB) {
+		return 1
+	}
+	return 0
+}
+
+// ListVersionedArchivesInDir returns all gsd-assets-v*.zip filenames in dir sorted in ascending semver order.
+func ListVersionedArchivesInDir(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	type verEntry struct {
+		name string
+		ver  string
+	}
+	var found []verEntry
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		ver, ok := ParseVersionedBundleFilename(e.Name())
+		if !ok {
+			continue
+		}
+		if IsZipPath(filepath.Join(dir, e.Name())) {
+			found = append(found, verEntry{name: e.Name(), ver: ver})
+		}
+	}
+	sort.Slice(found, func(i, j int) bool {
+		return CompareSemver(found[i].ver, found[j].ver) < 0
+	})
+	out := make([]string, len(found))
+	for i, f := range found {
+		out[i] = f.name
+	}
+	return out, nil
+}
+
+// ValidateCompleteness verifies that b contains all required core templates, schemas, and bundled root directories.
+func ValidateCompleteness(b *Bundle) error {
+	if b == nil {
+		return errors.New("bundle is nil")
+	}
+	if !b.Exists("templates/foundation/AGENTS.md.tmpl") && !b.Exists("templates/AGENTS.md.tmpl") {
+		return errors.New("bundle incomplete: missing required file templates/foundation/AGENTS.md.tmpl")
+	}
+	requiredFiles := []string{
+		"templates/harness-config.yaml.tmpl",
+		"templates/packs/capability-pack-registry.yaml",
+		"schemas/harness-config.schema.json",
+		"schemas/harness-manifest.schema.json",
+		"AGENTS.md",
+		"README.md",
+	}
+	for _, req := range requiredFiles {
+		if !b.Exists(req) {
+			return fmt.Errorf("bundle incomplete: missing required file %s", req)
+		}
+	}
+	if !b.Exists("templates/backlog/registries/backlogit.registry.yaml") && !b.Exists("templates/backlog/registries/backlogit.yaml") {
+		return errors.New("bundle incomplete: missing backlogit registry template under templates/backlog/registries")
+	}
+	requiredPrefixes := []string{
+		".github/agents",
+		".github/skills",
+		".github/instructions",
+		".github/prompts",
+		".github/policies",
+		"scripts",
+	}
+	for _, pref := range requiredPrefixes {
+		items, err := b.List(pref)
+		if err != nil || len(items) == 0 {
+			return fmt.Errorf("bundle incomplete: no entries under %s", pref)
+		}
+	}
+	return nil
+}
+
+func isCleanSingleFilename(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\:`) {
+		return false
+	}
+	return filepath.Base(name) == name
+}
+
+// ResolveArchiveForVersion resolves the version-compatible bundle archive in dir per the single canonical compatibility policy.
+func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
+	if strings.TrimSpace(dir) == "" {
+		return "", nil
+	}
+	wantVer := NormalizeSemver(wantVersion)
+
+	// 1. Check for uncommitted activation-intent.json.
+	intentPath := filepath.Join(dir, ActivationIntentFilename)
+	if iInfo, err := os.Lstat(intentPath); err == nil {
+		if !iInfo.Mode().IsRegular() {
+			return "", ErrActivationRecoveryRequired
+		}
+		rawIntent, rerr := os.ReadFile(intentPath)
+		if rerr != nil {
+			return "", ErrActivationRecoveryRequired
+		}
+		var intent struct {
+			SchemaVersion string `json:"schema_version"`
+			TargetVersion string `json:"target_version"`
+		}
+		if jerr := json.Unmarshal(rawIntent, &intent); jerr != nil || intent.SchemaVersion != "1.0.0" || !IsValidSemver(intent.TargetVersion) {
+			return "", ErrActivationRecoveryRequired
+		}
+		manifestPath := filepath.Join(dir, RuntimeManifestFilename)
+		rawRM, merr := os.ReadFile(manifestPath)
+		if merr != nil {
+			return "", ErrActivationRecoveryRequired
+		}
+		var rm struct {
+			SchemaVersion string `json:"schema_version"`
+			ActiveVersion string `json:"active_version"`
+		}
+		if jerr := json.Unmarshal(rawRM, &rm); jerr != nil || rm.SchemaVersion != "1.0.0" || NormalizeSemver(rm.ActiveVersion) != NormalizeSemver(intent.TargetVersion) {
+			return "", ErrActivationRecoveryRequired
+		}
+	}
+
+	// 2. Check runtime-manifest.json when present.
+	manifestPath := filepath.Join(dir, RuntimeManifestFilename)
+	if mInfo, err := os.Lstat(manifestPath); err == nil {
+		if mInfo.Mode()&os.ModeSymlink != 0 || !mInfo.Mode().IsRegular() {
+			return "", ErrRuntimeManifestInvalid
+		}
+		rawRM, rerr := os.ReadFile(manifestPath)
+		if rerr != nil {
+			return "", ErrRuntimeManifestInvalid
+		}
+		var rm struct {
+			SchemaVersion string `json:"schema_version"`
+			ActiveVersion string `json:"active_version"`
+			BundlePath    string `json:"bundle_path"`
+		}
+		if jerr := json.Unmarshal(rawRM, &rm); jerr != nil {
+			return "", ErrRuntimeManifestInvalid
+		}
+		if rm.SchemaVersion != "1.0.0" || !IsValidSemver(rm.ActiveVersion) || !isCleanSingleFilename(rm.BundlePath) {
+			return "", ErrRuntimeManifestInvalid
+		}
+		activeBundleAbs := filepath.Join(dir, rm.BundlePath)
+		if !IsZipPath(activeBundleAbs) {
+			return "", ErrRuntimeManifestInvalid
+		}
+		activeVer := NormalizeSemver(rm.ActiveVersion)
+		if wantVer == "" || wantVer == activeVer {
+			return activeBundleAbs, nil
+		}
+		sideBySide := filepath.Join(dir, VersionedBundleFilename(wantVer))
+		if IsZipPath(sideBySide) {
+			return sideBySide, nil
+		}
+		return "", ErrBundleVersionMismatch
+	}
+
+	// 3. runtime-manifest.json is absent: check version-named archives before unversioned aliases.
+	versioned, _ := ListVersionedArchivesInDir(dir)
+	if wantVer != "" {
+		exact := filepath.Join(dir, VersionedBundleFilename(wantVer))
+		if IsZipPath(exact) {
+			return exact, nil
+		}
+		if len(versioned) > 0 {
+			return "", ErrBundleVersionMismatch
+		}
+	} else if len(versioned) == 1 {
+		return filepath.Join(dir, versioned[0]), nil
+	} else if len(versioned) > 1 {
+		return "", ErrBundleVersionMismatch
+	}
+
+	for _, name := range []string{DefaultBundleFilename, AltBundleFilename} {
+		cand := filepath.Join(dir, name)
+		if IsZipPath(cand) {
+			return cand, nil
+		}
+	}
+	return "", nil
+}
 
 // BundledRoots lists the repository subdirectories and files packaged into gsd-assets.zip.
 var BundledRoots = []string{
@@ -138,21 +448,19 @@ func IsZipPath(p string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// ResolveArchiveInDir checks whether dir contains gsd-assets.zip or gsd.zip.
+// ResolveArchiveInDir resolves a version-compatible bundle archive in dir using the canonical policy.
 func ResolveArchiveInDir(dir string) string {
-	for _, name := range []string{DefaultBundleFilename, AltBundleFilename} {
-		cand := filepath.Join(dir, name)
-		if IsZipPath(cand) {
-			return cand
-		}
+	p, err := ResolveArchiveForVersion(dir, "")
+	if err == nil && p != "" {
+		return p
 	}
 	return ""
 }
 
 // Open opens a Bundle from sourcePath, which may be:
-//  1. A path to a .zip archive (e.g. gsd-assets.zip) — read directly without unpacking;
+//  1. A path to a .zip archive (e.g. gsd-assets.zip or gsd-assets-v<version>.zip) — read directly without unpacking;
 //  2. A directory containing templates/ and schemas/ (source/dev layout);
-//  3. A directory containing gsd-assets.zip or gsd.zip (two-file install layout).
+//  3. A directory (or workspace containing .gsd/) with a versioned or unversioned bundle archive.
 func Open(sourcePath string) (*Bundle, error) {
 	if sourcePath == "" {
 		return nil, fmt.Errorf("empty bundle source path")
@@ -170,13 +478,21 @@ func Open(sourcePath string) (*Bundle, error) {
 	}
 	if info.IsDir() {
 		// If the directory has templates/ and schemas/ directly, use directory mode;
-		// otherwise if it contains gsd-assets.zip / gsd.zip, open that zip directly.
+		// otherwise resolve a zip archive in abs or abs/.gsd via the canonical policy.
 		tInfo, err1 := os.Stat(filepath.Join(abs, "templates"))
 		sInfo, err2 := os.Stat(filepath.Join(abs, "schemas"))
 		if err1 == nil && tInfo.IsDir() && err2 == nil && sInfo.IsDir() {
 			return &Bundle{sourcePath: abs, isZip: false}, nil
 		}
-		if zipCand := ResolveArchiveInDir(abs); zipCand != "" {
+		if zipCand, rerr := ResolveArchiveForVersion(abs, ""); rerr != nil {
+			return nil, rerr
+		} else if zipCand != "" {
+			return openZipBundle(zipCand)
+		}
+		gsdSub := filepath.Join(abs, ".gsd")
+		if zipCand, rerr := ResolveArchiveForVersion(gsdSub, ""); rerr != nil {
+			return nil, rerr
+		} else if zipCand != "" {
 			return openZipBundle(zipCand)
 		}
 		return &Bundle{sourcePath: abs, isZip: false}, nil

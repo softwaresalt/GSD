@@ -19,14 +19,24 @@ var (
 	manifestVersionRe = regexp.MustCompile(`(?m)^gsd_version:\s*"([^"]+)"`)
 )
 
-// Home resolves the gsd home location (either a path to gsd-assets.zip or a directory
-// containing templates/ and schemas/).
+func resolveArchiveCandidate(dir string) string {
+	if z, err := bundle.ResolveArchiveForVersion(dir, Version); err == nil && z != "" {
+		return z
+	}
+	if z, err := bundle.ResolveArchiveForVersion(filepath.Join(dir, ".gsd"), Version); err == nil && z != "" {
+		return z
+	}
+	return ""
+}
+
+// Home resolves the gsd home location (either a path to a version-compatible gsd-assets*.zip
+// or a directory containing templates/ and schemas/).
 func Home() string {
 	if env := os.Getenv("GSD_HOME"); env != "" {
 		if bundle.IsZipPath(env) {
 			return env
 		}
-		if z := bundle.ResolveArchiveInDir(env); z != "" {
+		if z := resolveArchiveCandidate(env); z != "" {
 			return z
 		}
 		return env
@@ -42,7 +52,7 @@ func Home() string {
 			if isGSDHome(candidate) {
 				return candidate
 			}
-			if z := bundle.ResolveArchiveInDir(candidate); z != "" {
+			if z := resolveArchiveCandidate(candidate); z != "" {
 				return z
 			}
 		}
@@ -52,7 +62,7 @@ func Home() string {
 		if isGSDHome(repoRoot) {
 			return repoRoot
 		}
-		if z := bundle.ResolveArchiveInDir(repoRoot); z != "" {
+		if z := resolveArchiveCandidate(repoRoot); z != "" {
 			return z
 		}
 	}
@@ -62,7 +72,7 @@ func Home() string {
 			if isGSDHome(dir) {
 				return dir
 			}
-			if z := bundle.ResolveArchiveInDir(dir); z != "" {
+			if z := resolveArchiveCandidate(dir); z != "" {
 				return z
 			}
 			parent := filepath.Dir(dir)
@@ -74,7 +84,7 @@ func Home() string {
 	}
 	if uh, err := os.UserHomeDir(); err == nil && uh != "" {
 		globalDir := filepath.Join(uh, ".gsd")
-		if z := bundle.ResolveArchiveInDir(globalDir); z != "" {
+		if z := resolveArchiveCandidate(globalDir); z != "" {
 			return z
 		}
 		if isGSDHome(globalDir) {
