@@ -170,3 +170,55 @@ func TestStartupScriptsAnchorEngramWorkspaceAndGSDPath(t *testing.T) {
 	}
 }
 
+func TestReleaseWorkflowAndInstallTuneZipProvenanceContract(t *testing.T) {
+	home := version.Home()
+	relWorkflowPath := filepath.Join(home, ".github", "workflows", "release.yml")
+	rawWorkflow, err := os.ReadFile(relWorkflowPath)
+	if err != nil {
+		t.Fatalf("read .github/workflows/release.yml: %v", err)
+	}
+	wf := string(rawWorkflow)
+	requiredWorkflowSnippets := []string{
+		"permissions:\n  contents: read",
+		"concurrency:\n  group: release-${{ github.ref }}",
+		"permissions:\n      contents: write\n      id-token: write",
+		"persist-credentials: false",
+		"actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5",
+		"actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b",
+		`./dist/gsd-linux-amd64 bundle build --source . --output "dist/gsd-assets-v${{ steps.version.outputs.version }}.zip"`,
+		`cp "dist/gsd-assets-v${{ steps.version.outputs.version }}.zip" dist/gsd-assets.zip`,
+		"SHA256SUMS",
+		"sha256sum -c SHA256SUMS",
+	}
+	for _, snip := range requiredWorkflowSnippets {
+		if !strings.Contains(wf, snip) {
+			t.Errorf("227.004-T:TestReleaseWorkflowAndInstallTuneZipProvenanceContract: release.yml missing required snippet %q", snip)
+		}
+	}
+
+	gitignorePath := filepath.Join(home, ".gitignore")
+	rawGitignore, err := os.ReadFile(gitignorePath)
+	if err != nil {
+		t.Fatalf("read .gitignore: %v", err)
+	}
+	gi := string(rawGitignore)
+	requiredIgnoreRules := []string{
+		".gsd/runtime/",
+		".gsd/gsd",
+		".gsd/gsd.exe",
+		".gsd/*.exe",
+		".gsd/*.old",
+		".gsd/*.bak",
+		".gsd/*.zip",
+		".gsd/runtime-manifest.json",
+		".gsd/activation-intent.json",
+		"gsd-assets-v*.zip",
+	}
+	for _, rule := range requiredIgnoreRules {
+		if !strings.Contains(gi, rule) {
+			t.Errorf("227.004-T:TestReleaseWorkflowAndInstallTuneZipProvenanceContract: .gitignore missing required rule %q", rule)
+		}
+	}
+}
+
+

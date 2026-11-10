@@ -5,6 +5,10 @@ package deploy
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +22,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
+	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/verifyworkspace"
 	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
@@ -37,6 +42,427 @@ const (
 	ExitScaffold  = 4
 	ExitVerify    = 5
 )
+
+// RuntimeManifestSchemaVersion is the schema version for .gsd/runtime-manifest.json.
+const RuntimeManifestSchemaVersion = "1.0.0"
+
+var (
+	// ErrSameSourceAndDestination is returned when copyFile is called with identical source and destination paths.
+	ErrSameSourceAndDestination = errors.New("source and destination paths refer to the same file")
+	// ErrPrebuiltBundleRequired is returned when an unpacked template tree is provided instead of a pre-built release archive.
+	ErrPrebuiltBundleRequired = errors.New("pre-built gsd-assets-v<version>.zip archive required; unpacked source trees are refused")
+	// ErrChecksumManifestMissing is returned when SHA256SUMS is missing or lacks an entry for a required release artifact.
+	ErrChecksumManifestMissing = errors.New("SHA256SUMS manifest is missing or incomplete")
+	// ErrChecksumMismatch is returned when a staged artifact digest does not match SHA256SUMS or explicit checksum flags.
+	ErrChecksumMismatch = errors.New("artifact SHA-256 digest mismatch")
+	// ErrChecksumRequired is returned when an offline update source provides neither SHA256SUMS nor --sha256 + --binary-sha256.
+	ErrChecksumRequired = errors.New("offline update requires SHA256SUMS or explicit --sha256 and --binary-sha256")
+	// ErrInvalidExecutableImage is returned when the staged executable fails platform header or minimum-size validation.
+	ErrInvalidExecutableImage = errors.New("staged executable image is invalid or truncated")
+	// ErrDowngradeRefused is returned when the target version is older than the active version and --force is not set.
+	ErrDowngradeRefused = errors.New("refusing to downgrade installed runtime without --force")
+)
+
+// ValidateExecutableHeader verifies platform magic headers (PE/ELF/Mach-O) and non-truncated size.
+func ValidateExecutableHeader(path, goos string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidExecutableImage, err)
+	}
+	if len(raw) < 4096 {
+		return fmt.Errorf("%w: size %d < 4096 bytes", ErrInvalidExecutableImage, len(raw))
+	}
+	isPE := raw[0] == 'M' && raw[1] == 'Z'
+	isELF := raw[0] == 0x7f && raw[1] == 'E' && raw[2] == 'L' && raw[3] == 'F'
+	isMachO := (raw[0] == 0xfe && raw[1] == 0xed && raw[2] == 0xfa && (raw[3] == 0xce || raw[3] == 0xcf)) ||
+		((raw[0] == 0xce || raw[0] == 0xcf) && raw[1] == 0xfa && raw[2] == 0xed && raw[3] == 0xfe) ||
+		(raw[0] == 0xca && raw[1] == 0xfe && raw[2] == 0xba && raw[3] == 0xbe) ||
+		(raw[0] == 0xbe && raw[1] == 0xba && raw[2] == 0xfe && raw[3] == 0xca)
+	switch strings.ToLower(strings.TrimSpace(goos)) {
+	case "windows":
+		if !isPE {
+			return fmt.Errorf("%w: missing Windows MZ header", ErrInvalidExecutableImage)
+		}
+	case "linux":
+		if !isELF {
+			return fmt.Errorf("%w: missing Linux ELF header", ErrInvalidExecutableImage)
+		}
+	case "darwin":
+		if !isMachO {
+			return fmt.Errorf("%w: missing macOS Mach-O header", ErrInvalidExecutableImage)
+		}
+	default:
+		if !isPE && !isELF && !isMachO {
+			return fmt.Errorf("%w: unrecognized executable header", ErrInvalidExecutableImage)
+		}
+	}
+	return nil
+}
+
+// ParseSHA256Sums parses a SHA256SUMS manifest into a map of basename -> lowercase 64-hex digest.
+func ParseSHA256Sums(raw []byte) map[string]string {
+	out := make(map[string]string)
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		digest := strings.ToLower(strings.TrimSpace(fields[0]))
+		if !isValidSHA256Hex(digest) {
+			continue
+		}
+		name := strings.TrimSpace(fields[len(fields)-1])
+		name = strings.TrimPrefix(name, "*")
+		name = strings.TrimPrefix(name, "./")
+		base := filepath.Base(name)
+		if base != "" && base != "." {
+			out[base] = digest
+		}
+	}
+	return out
+}
+
+func buildImmutableTagAssetBaseURL(baseURL, tag string) string {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if b == "" {
+		b = releaseDownloadBase
+	}
+	if strings.HasSuffix(b, "/releases/latest/download") {
+		return strings.TrimSuffix(b, "/releases/latest/download") + "/releases/download/" + tag
+	}
+	if strings.HasSuffix(b, "/releases/latest") {
+		return strings.TrimSuffix(b, "/releases/latest") + "/releases/download/" + tag
+	}
+	if idx := strings.Index(b, "/releases/download/"); idx >= 0 {
+		return b[:idx] + "/releases/download/" + tag
+	}
+	return b + "/releases/download/" + tag
+}
+
+// ResolveReleaseTag resolves the concrete release tag (v<ver>) from baseURL once.
+func ResolveReleaseTag(ctx context.Context, baseURL string) (string, string, error) {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if b == "" {
+		b = releaseDownloadBase
+	}
+	if idx := strings.Index(b, "/releases/download/"); idx >= 0 {
+		tail := strings.Trim(b[idx+len("/releases/download/"):], "/")
+		seg := strings.Split(tail, "/")[0]
+		if bundle.IsValidSemver(seg) {
+			ver := bundle.NormalizeSemver(seg)
+			tag := "v" + ver
+			return tag, b[:idx] + "/releases/download/" + tag, nil
+		}
+	}
+
+	probeBase := b
+	if strings.HasSuffix(probeBase, "/releases/latest/download") {
+		probeBase = strings.TrimSuffix(probeBase, "/download")
+	} else if !strings.HasSuffix(probeBase, "/releases/latest") {
+		probeBase = probeBase + "/releases/latest"
+	}
+
+	noRedirectClient := &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeBase, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := noRedirectClient.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var rawCandidate string
+	if loc := strings.TrimSpace(resp.Header.Get("Location")); loc != "" {
+		parts := strings.Split(strings.TrimRight(loc, "/"), "/")
+		rawCandidate = parts[len(parts)-1]
+	}
+	if rawCandidate == "" && resp.StatusCode == http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		var parsed struct {
+			TagName string `json:"tag_name"`
+			Version string `json:"version"`
+		}
+		if json.Unmarshal(body, &parsed) == nil {
+			if parsed.TagName != "" {
+				rawCandidate = parsed.TagName
+			} else if parsed.Version != "" {
+				rawCandidate = parsed.Version
+			}
+		}
+		if rawCandidate == "" {
+			rawCandidate = strings.TrimSpace(string(body))
+		}
+	}
+	if !bundle.IsValidSemver(rawCandidate) {
+		return "", "", fmt.Errorf("failed to resolve immutable release tag from %s (got %q, HTTP %d)", probeBase, rawCandidate, resp.StatusCode)
+	}
+	ver := bundle.NormalizeSemver(rawCandidate)
+	tag := "v" + ver
+	return tag, buildImmutableTagAssetBaseURL(b, tag), nil
+}
+
+// InstalledBundleRecord records a versioned bundle archive installed under .gsd/.
+type InstalledBundleRecord = bundle.InstalledBundleRecord
+
+// RuntimeManifest is the persisted schema for <workspace>/.gsd/runtime-manifest.json.
+type RuntimeManifest = bundle.RuntimeManifest
+
+var sha256HexRe = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+
+func isCleanSingleName(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\:`) {
+		return false
+	}
+	return filepath.Base(name) == name
+}
+
+func isValidSHA256Hex(s string) bool {
+	return sha256HexRe.MatchString(strings.TrimSpace(s))
+}
+
+// ValidateRuntimeManifest validates a RuntimeManifest structure and fields.
+func ValidateRuntimeManifest(rm RuntimeManifest) error {
+	return bundle.ValidateRuntimeManifest(rm)
+}
+
+// ReadRuntimeManifest reads and validates <gsdDir>/runtime-manifest.json.
+func ReadRuntimeManifest(gsdDir string) (*RuntimeManifest, error) {
+	p := filepath.Join(gsdDir, bundle.RuntimeManifestFilename)
+	info, err := os.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: runtime-manifest.json is not a regular file", bundle.ErrRuntimeManifestInvalid)
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	var rm RuntimeManifest
+	if err := json.Unmarshal(raw, &rm); err != nil {
+		return nil, fmt.Errorf("%w: %w", bundle.ErrRuntimeManifestInvalid, err)
+	}
+	if err := ValidateRuntimeManifest(rm); err != nil {
+		return nil, err
+	}
+	bp := filepath.Join(gsdDir, rm.BundlePath)
+	if !bundle.IsZipPath(bp) {
+		return nil, fmt.Errorf("%w: active bundle %s is missing or invalid", bundle.ErrRuntimeManifestInvalid, rm.BundlePath)
+	}
+	return &rm, nil
+}
+
+// WriteRuntimeManifestAtomic atomically writes <gsdDir>/runtime-manifest.json after validation.
+func WriteRuntimeManifestAtomic(gsdDir string, rm RuntimeManifest) error {
+	if err := ValidateRuntimeManifest(rm); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(rm, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	if err := ops.AtomicWriteFile(filepath.Join(gsdDir, bundle.RuntimeManifestFilename), raw, 0o644); err != nil {
+		return err
+	}
+	return ops.SyncDirectoryDurable(gsdDir)
+}
+
+var runtimeIgnoreRules = []string{
+	"# gsd-runtime-ignore",
+	".gsd/gsd",
+	".gsd/gsd.exe",
+	".gsd/*.exe",
+	".gsd/*.old",
+	".gsd/*.bak",
+	".gsd/*.zip",
+	".gsd/SHA256SUMS",
+	".gsd/runtime-manifest.json",
+	".gsd/activation-intent.json",
+	".gsd/staging/",
+	".gsd/runtime/",
+}
+
+// EnsureWorkspaceRuntimeIgnoreRules idempotently writes the # gsd-runtime-ignore block to .gitignore or .git/info/exclude.
+func EnsureWorkspaceRuntimeIgnoreRules(wsAbs, excludeMode string) (string, error) {
+	if info, err := os.Lstat(wsAbs); err != nil || info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
+		return "", fmt.Errorf("workspace root %s is not a safe directory", wsAbs)
+	}
+	target := filepath.Join(wsAbs, ".gitignore")
+	if excludeMode == "info-exclude" {
+		target = filepath.Join(wsAbs, ".git", "info", "exclude")
+	}
+	if info, err := os.Lstat(target); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return "", fmt.Errorf("refusing symlink or non-regular ignore file: %s", target)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return "", err
+	}
+	var existing string
+	if raw, err := os.ReadFile(target); err == nil {
+		existing = strings.ReplaceAll(string(raw), "\r\n", "\n")
+	}
+	var missing []string
+	lines := strings.Split(existing, "\n")
+	lineSet := make(map[string]bool, len(lines))
+	for _, l := range lines {
+		lineSet[strings.TrimSpace(l)] = true
+	}
+	for _, rule := range runtimeIgnoreRules {
+		if !lineSet[rule] {
+			missing = append(missing, rule)
+		}
+	}
+	if len(missing) == 0 {
+		return target, nil
+	}
+	var b strings.Builder
+	b.WriteString(existing)
+	if existing != "" && !strings.HasSuffix(existing, "\n") {
+		b.WriteByte('\n')
+	}
+	if existing != "" && !lineSet["# gsd-runtime-ignore"] {
+		b.WriteByte('\n')
+	}
+	for _, m := range missing {
+		b.WriteString(m)
+		b.WriteByte('\n')
+	}
+	if err := ops.AtomicWriteFile(target, []byte(b.String()), 0o644); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func sha256FileHex(p string) (string, error) {
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func provisionWorkspaceRuntimeFromZip(gsdDir, zipSourcePath string, force bool) (*RuntimeManifest, error) {
+	release, err := AcquireRuntimeActivationLock(gsdDir)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if err := RecoverInterruptedActivation(gsdDir); err != nil {
+		return nil, err
+	}
+	stagingRoot, err := ensureSafeStagingRoot(gsdDir)
+	if err != nil {
+		return nil, err
+	}
+
+	b, err := bundle.Open(zipSourcePath)
+	if err != nil {
+		return nil, err
+	}
+	cErr := bundle.ValidateCompleteness(b)
+	_ = b.Close()
+	if cErr != nil {
+		return nil, cErr
+	}
+	ver, ok := bundle.ParseVersionedBundleFilename(zipSourcePath)
+	if !ok || !bundle.IsValidSemver(ver) {
+		ver = bundle.NormalizeSemver(version.Version)
+		if !bundle.IsValidSemver(ver) {
+			ver = "0.0.0"
+		}
+	}
+	prevRM, _ := ReadRuntimeManifest(gsdDir)
+
+	exeName := platformExecutableName()
+	var exeBytes []byte
+	srcDir := filepath.Dir(zipSourcePath)
+	srcAbs, _ := filepath.Abs(srcDir)
+	gsdAbs, _ := filepath.Abs(gsdDir)
+	if !strings.EqualFold(srcAbs, gsdAbs) {
+		for _, cand := range []string{
+			filepath.Join(srcDir, platformReleaseAssetName()),
+			filepath.Join(srcDir, exeName),
+		} {
+			if rawExe, rErr := os.ReadFile(cand); rErr == nil && len(rawExe) > 0 {
+				exeBytes = rawExe
+				break
+			}
+		}
+	}
+	if len(exeBytes) == 0 {
+		if ver != bundle.NormalizeSemver(version.Version) {
+			return nil, fmt.Errorf("%w: cannot activate bundle v%s without matching v%s executable", bundle.ErrBundleVersionMismatch, ver, ver)
+		}
+		if selfExe, sErr := os.Executable(); sErr == nil {
+			if rawExe, rErr := os.ReadFile(selfExe); rErr == nil && len(rawExe) > 0 {
+				exeBytes = rawExe
+			}
+		}
+	}
+	if len(exeBytes) == 0 {
+		return nil, ErrInvalidExecutableImage
+	}
+
+	opID := fmt.Sprintf("install-%d", time.Now().UnixNano())
+	stageDir := filepath.Join(stagingRoot, opID)
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
+
+	stagedZip := filepath.Join(stageDir, bundle.VersionedBundleFilename(ver))
+	stagedExe := filepath.Join(stageDir, exeName)
+	rawZip, err := os.ReadFile(zipSourcePath)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(stagedZip, rawZip, 0o644); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(stagedExe, exeBytes, 0o755); err != nil {
+		return nil, err
+	}
+	sumZip := sha256.Sum256(rawZip)
+	zipSHA := hex.EncodeToString(sumZip[:])
+	sumExe := sha256.Sum256(exeBytes)
+	exeSHA := hex.EncodeToString(sumExe[:])
+
+	rm, _, err := activateStagedRuntimeLocked(gsdDir, StagedArtifacts{
+		OpID:               opID,
+		TargetVersion:      ver,
+		StagedZipPath:      stagedZip,
+		StagedExePath:      stagedExe,
+		TargetBundleSHA256: zipSHA,
+		TargetExeSHA256:    exeSHA,
+		PriorManifest:      prevRM,
+		Force:              force,
+	}, nil)
+	return rm, err
+}
 
 // InstallOptions configures `gsd install` / `gsd deploy`.
 type InstallOptions struct {
@@ -78,24 +504,34 @@ type InstallReport struct {
 
 // UpdateOptions configures `gsd update`.
 type UpdateOptions struct {
-	TargetDir  string
-	SourceDir  string
-	ReleaseURL string
-	Register   string
-	DryRun     bool
-	EmitJSON   bool
-	RegisterFn func(registerTarget, homePath string, stdout, stderr io.Writer) int
+	Workspace    string
+	TargetDir    string
+	SourceDir    string
+	ReleaseURL   string
+	Version      string
+	SHA256       string
+	BinarySHA256 string
+	Force        bool
+	Register     string
+	DryRun       bool
+	EmitJSON     bool
+	RegisterFn   func(registerTarget, homePath string, stdout, stderr io.Writer) int
 }
 
 // UpdateReport holds the structured result of `gsd update`.
 type UpdateReport struct {
-	TargetDir  string `json:"target_dir"`
-	BinaryPath string `json:"binary_path"`
-	BundlePath string `json:"bundle_path"`
-	Source     string `json:"source"`
-	Register   string `json:"register"`
-	DryRun     bool   `json:"dry_run"`
-	Status     string `json:"status"`
+	TargetDir                       string `json:"target_dir"`
+	BinaryPath                      string `json:"binary_path"`
+	BundlePath                      string `json:"bundle_path"`
+	PreviousVersion                 string `json:"previous_version,omitempty"`
+	InstalledVersion                string `json:"installed_version,omitempty"`
+	RunningBinaryReplacedWhileInUse bool   `json:"running_binary_replaced_while_in_use"`
+	RestartRequired                 bool   `json:"restart_required"`
+	RestartNotice                   string `json:"restart_notice,omitempty"`
+	Source                          string `json:"source"`
+	Register                        string `json:"register"`
+	DryRun                          bool   `json:"dry_run"`
+	Status                          string `json:"status"`
 }
 
 var envLineRe = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$`)
@@ -134,45 +570,123 @@ func defaultGSDDir() string {
 	return ".gsd"
 }
 
-// ResolveInstallHome resolves the active gsd_home (zip file or directory).
-func ResolveInstallHome(explicitHome, workspace string) string {
+func withWorkspaceRegistrationEnv(wsDir string, fn func() int) int {
+	type savedEnv struct {
+		key     string
+		existed bool
+		val     string
+	}
+	var saved []savedEnv
+	for _, ed := range []struct{ key, val string }{
+		{key: "COPILOT_HOME", val: filepath.Join(wsDir, ".copilot")},
+		{key: "CLAUDE_CONFIG_DIR", val: filepath.Join(wsDir, ".claude")},
+		{key: "CODEX_HOME", val: filepath.Join(wsDir, ".codex")},
+	} {
+		cur, ok := os.LookupEnv(ed.key)
+		if !ok || strings.TrimSpace(cur) == "" {
+			saved = append(saved, savedEnv{key: ed.key, existed: ok, val: cur})
+			_ = os.Setenv(ed.key, ed.val)
+		}
+	}
+	defer func() {
+		for _, s := range saved {
+			if s.existed {
+				_ = os.Setenv(s.key, s.val)
+			} else {
+				_ = os.Unsetenv(s.key)
+			}
+		}
+	}()
+	return fn()
+}
+func isRuntimePolicyError(err error) bool {
+	return errors.Is(err, bundle.ErrRuntimeManifestInvalid) ||
+		errors.Is(err, bundle.ErrBundleVersionMismatch) ||
+		errors.Is(err, bundle.ErrActivationRecoveryRequired)
+}
+
+// ResolveInstallHomeE resolves the active gsd_home (zip file or directory) and propagates
+// runtime compatibility or recovery errors instead of silently falling back to another directory.
+func ResolveInstallHomeE(explicitHome, workspace string) (string, error) {
 	if explicitHome != "" {
-		if b, err := bundle.Open(explicitHome); err == nil {
+		if bundle.IsZipPath(explicitHome) {
+			return bundle.ValidateDirectArchiveForVersion(explicitHome, version.Version)
+		}
+		b, err := bundle.Open(explicitHome)
+		if err == nil {
 			sp := b.SourcePath()
 			_ = b.Close()
-			return sp
+			return sp, nil
 		}
-		return explicitHome
+		if isRuntimePolicyError(err) {
+			return "", err
+		}
+		return explicitHome, nil
 	}
 	if env := os.Getenv("GSD_HOME"); env != "" {
-		if b, err := bundle.Open(env); err == nil {
-			sp := b.SourcePath()
-			_ = b.Close()
-			return sp
+		if bundle.IsZipPath(env) {
+			return bundle.ValidateDirectArchiveForVersion(env, version.Version)
 		}
-		return env
-	}
-	if h := version.Home(); h != "" {
-		if b, err := bundle.Open(h); err == nil {
+		b, err := bundle.Open(env)
+		if err == nil {
 			sp := b.SourcePath()
 			_ = b.Close()
-			return sp
+			return sp, nil
+		}
+		if isRuntimePolicyError(err) {
+			return "", err
+		}
+		return env, nil
+	}
+	if workspace != "" {
+		if z, zErr := bundle.ResolveArchiveForVersion(filepath.Join(workspace, ".gsd"), version.Version); zErr != nil {
+			return "", zErr
+		} else if z != "" {
+			return z, nil
+		}
+	}
+	h, hErr := version.HomeE()
+	if hErr != nil {
+		return "", hErr
+	}
+	if h != "" {
+		b, err := bundle.Open(h)
+		if err == nil {
+			sp := b.SourcePath()
+			_ = b.Close()
+			return sp, nil
+		}
+		if isRuntimePolicyError(err) {
+			return "", err
 		}
 	}
 	defDir := defaultGSDDir()
 	if b, err := bundle.Open(defDir); err == nil {
 		sp := b.SourcePath()
 		_ = b.Close()
-		return sp
+		return sp, nil
+	} else if isRuntimePolicyError(err) {
+		return "", err
 	}
 	if workspace != "" {
 		if b, err := bundle.Open(workspace); err == nil {
 			sp := b.SourcePath()
 			_ = b.Close()
-			return sp
+			return sp, nil
+		} else if isRuntimePolicyError(err) {
+			return "", err
 		}
 	}
-	return ""
+	return "", nil
+}
+
+// ResolveInstallHome resolves the active gsd_home (zip file or directory).
+func ResolveInstallHome(explicitHome, workspace string) string {
+	h, err := ResolveInstallHomeE(explicitHome, workspace)
+	if err != nil {
+		return ""
+	}
+	return h
 }
 
 type registryEntry struct {
@@ -449,18 +963,33 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 
 	// Phase 2: bootstrap
 	logf("== bootstrap ==\n")
-	resolvedHome := ResolveInstallHome(opts.HomePath, wsAbs)
+	gsdDir := filepath.Join(wsAbs, ".gsd")
+	resolvedHome, resolveErr := ResolveInstallHomeE(opts.HomePath, wsAbs)
+	if resolveErr != nil && !opts.Bootstrap {
+		failf("failed to resolve gsd_home: %v", resolveErr)
+		return nil, ExitBootstrap
+	}
 	if opts.Bootstrap {
-		targetDir := defaultGSDDir()
+		targetDir := gsdDir
 		if opts.DryRun {
 			logf("  [..]   [dry-run] would install two-file package (gsd + %s) to %s\n", bundle.DefaultBundleFilename, targetDir)
 			if resolvedHome == "" {
 				resolvedHome = filepath.Join(targetDir, bundle.DefaultBundleFilename)
 			}
 		} else {
+			bootVer := ""
+			if resolvedHome != "" {
+				if v, ok := bundle.ParseVersionedBundleFilename(resolvedHome); ok {
+					bootVer = v
+				} else {
+					bootVer = version.Version
+				}
+			}
 			uRep, uCode := RunUpdate(UpdateOptions{
+				Workspace: wsAbs,
 				TargetDir: targetDir,
 				SourceDir: resolvedHome,
+				Version:   bootVer,
 				Register:  "none",
 			}, stdout, stderr)
 			if uCode != 0 || uRep == nil {
@@ -471,9 +1000,31 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 			logf("  [OK]   bootstrapped two-file gsd package to %s\n", resolvedHome)
 		}
 	} else if resolvedHome != "" {
+		if !opts.DryRun {
+			for _, guard := range []string{wsAbs, gsdDir} {
+				if info, lErr := os.Lstat(guard); lErr == nil {
+					if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
+						failf("refusing to write: %s is a symlink/reparse point (cwd containment).", guard)
+						return nil, ExitScaffold
+					}
+				}
+			}
+			zipSrc := ""
+			if bundle.IsZipPath(resolvedHome) {
+				zipSrc = resolvedHome
+			} else if z, zErr := bundle.ResolveArchiveForVersion(resolvedHome, version.Version); zErr == nil && z != "" {
+				zipSrc = z
+			}
+			if zipSrc != "" {
+				if _, pErr := provisionWorkspaceRuntimeFromZip(gsdDir, zipSrc, opts.Force); pErr != nil {
+					failf("failed to provision workspace runtime in %s: %v", gsdDir, pErr)
+					return nil, ExitBootstrap
+				}
+			}
+		}
 		logf("  [OK]   gsd_home found: %s (reusing; idempotent skip)\n", resolvedHome)
 	} else if opts.DryRun {
-		resolvedHome = filepath.Join(defaultGSDDir(), bundle.DefaultBundleFilename)
+		resolvedHome = filepath.Join(gsdDir, bundle.DefaultBundleFilename)
 		logf("  [..]   [dry-run] would install two-file gsd bundle to %s (requires --bootstrap on a real run)\n", resolvedHome)
 	} else {
 		warnf("gsd-assets.zip not found. Place gsd-assets.zip next to gsd, set --home / GSD_HOME, or re-run with --bootstrap.")
@@ -491,7 +1042,10 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 		if opts.EmitJSON {
 			regOut = io.Discard
 		}
-		if rc := opts.RegisterFn(opts.Register, resolvedHome, regOut, stderr); rc != 0 {
+		rc := withWorkspaceRegistrationEnv(wsAbs, func() int {
+			return opts.RegisterFn(opts.Register, resolvedHome, regOut, stderr)
+		})
+		if rc != 0 {
 			failf("register failed for %s", opts.Register)
 			return nil, ExitRegister
 		}
@@ -560,7 +1114,6 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 		}
 	}
 
-	gsdDir := filepath.Join(wsAbs, ".gsd")
 	configPath := filepath.Join(gsdDir, "config.yaml")
 
 	var lines []string
@@ -588,6 +1141,10 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 		}
 		if err := os.MkdirAll(gsdDir, 0o755); err != nil {
 			failf("failed to create %s: %v", gsdDir, err)
+			return nil, ExitScaffold
+		}
+		if _, err := EnsureWorkspaceRuntimeIgnoreRules(wsAbs, ""); err != nil {
+			failf("failed to write runtime ignore rules in %s: %v", wsAbs, err)
 			return nil, ExitScaffold
 		}
 		writeConfig := true
@@ -691,7 +1248,7 @@ func copyFile(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	if strings.EqualFold(srcAbs, dstAbs) {
-		return nil
+		return ErrSameSourceAndDestination
 	}
 	raw, err := os.ReadFile(srcAbs)
 	if err != nil {
@@ -728,11 +1285,48 @@ func downloadFile(url, dst string, mode os.FileMode) error {
 	return os.WriteFile(dst, raw, mode)
 }
 
-// RunUpdate installs or updates the two-file (`gsd` + `gsd-assets.zip`) package in TargetDir.
+func rejectUnsafeTargetAndAncestors(targetAbs, wsAbs string) error {
+	for _, guard := range []string{wsAbs, filepath.Dir(targetAbs), targetAbs} {
+		if strings.TrimSpace(guard) == "" {
+			continue
+		}
+		if info, lErr := os.Lstat(guard); lErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !info.IsDir() {
+				return fmt.Errorf("%w: %s is a symlink, reparse point, or non-directory", ops.ErrPathEscape, guard)
+			}
+		}
+	}
+	if strings.TrimSpace(wsAbs) != "" {
+		wsReal, err1 := filepath.EvalSymlinks(wsAbs)
+		parentReal, err2 := filepath.EvalSymlinks(filepath.Dir(targetAbs))
+		if err1 == nil && err2 == nil {
+			rel, rErr := filepath.Rel(wsReal, parentReal)
+			if rErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("%w: target directory %s escapes workspace %s", ops.ErrPathEscape, targetAbs, wsAbs)
+			}
+		}
+	}
+	return nil
+}
+
+// RunUpdate installs or updates the two-file (`gsd` + `gsd-assets-v<ver>.zip`) package in TargetDir.
 func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int) {
-	targetDir := opts.TargetDir
+	ws := strings.TrimSpace(opts.Workspace)
+	var wsAbs string
+	if ws != "" {
+		var wErr error
+		wsAbs, wErr = filepath.Abs(ws)
+		if wErr != nil {
+			wsAbs = ws
+		}
+	}
+	targetDir := strings.TrimSpace(opts.TargetDir)
 	if targetDir == "" {
-		targetDir = defaultGSDDir()
+		baseWs := wsAbs
+		if baseWs == "" {
+			baseWs, _ = filepath.Abs(".")
+		}
+		targetDir = filepath.Join(baseWs, ".gsd")
 	}
 	targetAbs, err := filepath.Abs(targetDir)
 	if err != nil {
@@ -748,14 +1342,14 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 
 	targetExe := filepath.Join(targetAbs, platformExecutableName())
 	targetZip := filepath.Join(targetAbs, bundle.DefaultBundleFilename)
-	baseURL := opts.ReleaseURL
+	baseURL := strings.TrimSpace(opts.ReleaseURL)
 	if baseURL == "" {
 		baseURL = releaseDownloadBase
 	}
 
-	srcDesc := opts.SourceDir
+	srcDesc := strings.TrimSpace(opts.SourceDir)
 	if srcDesc == "" {
-		srcDesc = version.Home()
+		srcDesc = baseURL
 	}
 
 	if opts.DryRun {
@@ -773,81 +1367,301 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 		}, 0
 	}
 
+	if err := rejectUnsafeTargetAndAncestors(targetAbs, wsAbs); err != nil {
+		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
+		return nil, 1
+	}
 	if err := os.MkdirAll(targetAbs, 0o755); err != nil {
 		_, _ = fmt.Fprintf(stderr, "Error creating %s: %v\n", targetAbs, err)
 		return nil, 1
 	}
 
-	// 1. Update or build gsd-assets.zip
-	var bundleUpdated bool
-	if opts.SourceDir != "" {
-		if bundle.IsZipPath(opts.SourceDir) {
-			if err := copyFile(opts.SourceDir, targetZip, 0o644); err != nil {
-				_, _ = fmt.Fprintf(stderr, "Error copying bundle %s: %v\n", opts.SourceDir, err)
-				return nil, 1
-			}
-			bundleUpdated = true
-			srcDesc = opts.SourceDir
-		} else if z := bundle.ResolveArchiveInDir(opts.SourceDir); z != "" {
-			if err := copyFile(z, targetZip, 0o644); err != nil {
-				_, _ = fmt.Fprintf(stderr, "Error copying bundle %s: %v\n", z, err)
-				return nil, 1
-			}
-			bundleUpdated = true
-			srcDesc = z
-		} else if _, err := os.Stat(filepath.Join(opts.SourceDir, "templates")); err == nil {
-			if _, err := bundle.BuildZip(opts.SourceDir, targetZip); err != nil {
-				_, _ = fmt.Fprintf(stderr, "Error building bundle from %s: %v\n", opts.SourceDir, err)
-				return nil, 1
-			}
-			bundleUpdated = true
-			srcDesc = opts.SourceDir
-		}
+	// Acquire the exclusive activation lock BEFORE staging so concurrent updates cannot delete or clobber staged files.
+	lockRelease, lockErr := AcquireRuntimeActivationLock(targetAbs)
+	if lockErr != nil {
+		_, _ = fmt.Fprintf(stderr, "Error acquiring activation lock on %s: %v\n", targetAbs, lockErr)
+		return nil, 1
 	}
+	defer lockRelease()
 
-	if !bundleUpdated && opts.ReleaseURL == "" {
-		home := version.Home()
-		if bundle.IsZipPath(home) {
-			if err := copyFile(home, targetZip, 0o644); err == nil {
-				bundleUpdated = true
-				srcDesc = home
+	// Recover any prior interrupted activation immediately under the lock before staging or network acquisition.
+	if recErr := RecoverInterruptedActivation(targetAbs); recErr != nil {
+		_, _ = fmt.Fprintf(stderr, "Error recovering interrupted activation in %s: %v\n", targetAbs, recErr)
+		return nil, 1
+	}
+	SweepStaleExecutableBackups(targetAbs)
+
+	stagingRoot, stageRootErr := ensureSafeStagingRoot(targetAbs)
+	if stageRootErr != nil {
+		_, _ = fmt.Fprintf(stderr, "Error validating staging root in %s: %v\n", targetAbs, stageRootErr)
+		return nil, 1
+	}
+	stageDir := filepath.Join(stagingRoot, fmt.Sprintf("update-%d", time.Now().UnixNano()))
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		_, _ = fmt.Fprintf(stderr, "Error creating staging dir %s: %v\n", stageDir, err)
+		return nil, 1
+	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
+
+	var (
+		resolvedVer string
+		stagedZip   string
+		stagedExe   string
+		wantZipSHA  string
+		wantExeSHA  string
+	)
+
+	if strings.TrimSpace(opts.Version) != "" && !bundle.IsValidSemver(opts.Version) {
+		_, _ = fmt.Fprintf(stderr, "Error: invalid --version %q\n", opts.Version)
+		return nil, 2
+	}
+	requestedVer := bundle.NormalizeSemver(opts.Version)
+
+	if strings.TrimSpace(opts.SourceDir) != "" {
+		srcAbs, err := filepath.Abs(opts.SourceDir)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error resolving --source %s: %v\n", opts.SourceDir, err)
+			return nil, 1
+		}
+		var srcZipPath, srcDirPath string
+		if bundle.IsZipPath(srcAbs) {
+			srcZipPath = srcAbs
+			srcDirPath = filepath.Dir(srcAbs)
+			if parsedVer, ok := bundle.ParseVersionedBundleFilename(srcZipPath); ok && requestedVer != "" && parsedVer != requestedVer {
+				_, _ = fmt.Fprintf(stderr, "Error: %v (requested=%s archive=%s)\n", bundle.ErrBundleVersionMismatch, requestedVer, parsedVer)
+				return nil, 1
 			}
-		} else if _, err := os.Stat(filepath.Join(home, "templates")); err == nil {
-			if _, err := bundle.BuildZip(home, targetZip); err == nil {
-				bundleUpdated = true
-				srcDesc = home
+		} else {
+			info, sErr := os.Stat(srcAbs)
+			if sErr != nil || !info.IsDir() {
+				_, _ = fmt.Fprintf(stderr, "Error: --source %s is not a pre-built zip or directory: %v\n", srcAbs, ErrPrebuiltBundleRequired)
+				return nil, 1
+			}
+			srcDirPath = srcAbs
+			if requestedVer != "" {
+				cand := filepath.Join(srcDirPath, bundle.VersionedBundleFilename(requestedVer))
+				if bundle.IsZipPath(cand) {
+					srcZipPath = cand
+				} else if verList, _ := bundle.ListVersionedArchivesInDir(srcDirPath); len(verList) > 0 {
+					_, _ = fmt.Fprintf(stderr, "Error: %v (requested=%s in %s)\n", bundle.ErrBundleVersionMismatch, requestedVer, srcDirPath)
+					return nil, 1
+				} else if bundle.IsZipPath(filepath.Join(srcDirPath, bundle.DefaultBundleFilename)) {
+					srcZipPath = filepath.Join(srcDirPath, bundle.DefaultBundleFilename)
+				}
+			} else {
+				if verList, _ := bundle.ListVersionedArchivesInDir(srcDirPath); len(verList) > 0 {
+					srcZipPath = filepath.Join(srcDirPath, verList[len(verList)-1])
+				} else if bundle.IsZipPath(filepath.Join(srcDirPath, bundle.DefaultBundleFilename)) {
+					srcZipPath = filepath.Join(srcDirPath, bundle.DefaultBundleFilename)
+				}
+			}
+			if srcZipPath == "" {
+				_, _ = fmt.Fprintf(stderr, "Error: %v (source=%s)\n", ErrPrebuiltBundleRequired, srcAbs)
+				return nil, 1
 			}
 		}
-	}
 
-	if !bundleUpdated {
-		zipURL := strings.TrimRight(baseURL, "/") + "/" + bundle.DefaultBundleFilename
-		if err := downloadFile(zipURL, targetZip, 0o644); err != nil {
+		if v, ok := bundle.ParseVersionedBundleFilename(srcZipPath); ok {
+			resolvedVer = v
+		} else if requestedVer != "" {
+			resolvedVer = requestedVer
+		} else if srcRM, rErr := ReadRuntimeManifest(srcDirPath); rErr == nil && srcRM != nil && bundle.IsValidSemver(srcRM.ActiveVersion) {
+			resolvedVer = bundle.NormalizeSemver(srcRM.ActiveVersion)
+		} else {
+			_, _ = fmt.Fprintf(stderr, "Error: %v (unversioned archive %s requires --version or runtime-manifest.json)\n", ErrPrebuiltBundleRequired, srcZipPath)
+			return nil, 1
+		}
+		if requestedVer != "" && resolvedVer != requestedVer {
+			_, _ = fmt.Fprintf(stderr, "Error: %v (requested=%s resolved=%s)\n", bundle.ErrBundleVersionMismatch, requestedVer, resolvedVer)
+			return nil, 1
+		}
+
+		var srcExePath string
+		for _, candName := range []string{platformReleaseAssetName(), platformExecutableName()} {
+			cand := filepath.Join(srcDirPath, candName)
+			if info, sErr := os.Stat(cand); sErr == nil && info.Mode().IsRegular() {
+				srcExePath = cand
+				break
+			}
+		}
+		if srcExePath == "" {
+			_, _ = fmt.Fprintf(stderr, "Error: %v (missing pre-built executable in %s)\n", ErrPrebuiltBundleRequired, srcDirPath)
+			return nil, 1
+		}
+
+		// Mandatory checksum enforcement for offline local source.
+		if strings.TrimSpace(opts.SHA256) != "" && strings.TrimSpace(opts.BinarySHA256) != "" {
+			if !isValidSHA256Hex(opts.SHA256) || !isValidSHA256Hex(opts.BinarySHA256) {
+				_, _ = fmt.Fprintf(stderr, "Error: %v (invalid hex in --sha256 or --binary-sha256)\n", ErrChecksumMismatch)
+				return nil, 1
+			}
+			wantZipSHA = strings.ToLower(strings.TrimSpace(opts.SHA256))
+			wantExeSHA = strings.ToLower(strings.TrimSpace(opts.BinarySHA256))
+		} else if sumsRaw, rErr := os.ReadFile(filepath.Join(srcDirPath, "SHA256SUMS")); rErr == nil {
+			sums := ParseSHA256Sums(sumsRaw)
+			wantZipSHA = sums[filepath.Base(srcZipPath)]
+			if wantZipSHA == "" {
+				wantZipSHA = sums[bundle.VersionedBundleFilename(resolvedVer)]
+			}
+			wantExeSHA = sums[filepath.Base(srcExePath)]
+			if wantExeSHA == "" {
+				wantExeSHA = sums[platformReleaseAssetName()]
+			}
+			if wantZipSHA == "" || wantExeSHA == "" {
+				_, _ = fmt.Fprintf(stderr, "Error: %v in %s/SHA256SUMS\n", ErrChecksumManifestMissing, srcDirPath)
+				return nil, 1
+			}
+		} else if srcRM, mErr := ReadRuntimeManifest(srcDirPath); mErr == nil && srcRM != nil && bundle.NormalizeSemver(srcRM.ActiveVersion) == resolvedVer {
+			wantZipSHA = strings.ToLower(srcRM.BundleSHA256)
+			wantExeSHA = strings.ToLower(srcRM.ExecutableSHA256)
+		} else {
+			_, _ = fmt.Fprintf(stderr, "Error: %v\n", ErrChecksumRequired)
+			return nil, 1
+		}
+
+		stagedZip = filepath.Join(stageDir, bundle.VersionedBundleFilename(resolvedVer))
+		stagedExe = filepath.Join(stageDir, platformExecutableName())
+		if err := copyFile(srcZipPath, stagedZip, 0o644); err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error staging bundle %s: %v\n", srcZipPath, err)
+			return nil, 1
+		}
+		if err := copyFile(srcExePath, stagedExe, 0o755); err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error staging binary %s: %v\n", srcExePath, err)
+			return nil, 1
+		}
+		srcDesc = srcZipPath
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		var tag, assetBaseURL string
+		if strings.TrimSpace(opts.Version) != "" {
+			if !bundle.IsValidSemver(opts.Version) {
+				_, _ = fmt.Fprintf(stderr, "Error: invalid --version %q\n", opts.Version)
+				return nil, 2
+			}
+			resolvedVer = bundle.NormalizeSemver(opts.Version)
+			tag = "v" + resolvedVer
+			assetBaseURL = buildImmutableTagAssetBaseURL(baseURL, tag)
+		} else {
+			var rErr error
+			tag, assetBaseURL, rErr = ResolveReleaseTag(ctx, baseURL)
+			if rErr != nil {
+				_, _ = fmt.Fprintf(stderr, "Error resolving release tag from %s: %v\n", baseURL, rErr)
+				return nil, 1
+			}
+			resolvedVer = bundle.NormalizeSemver(tag)
+		}
+
+		sumsURL := assetBaseURL + "/SHA256SUMS"
+		stagedSums := filepath.Join(stageDir, "SHA256SUMS")
+		if err := downloadFile(sumsURL, stagedSums, 0o644); err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v (%v)\n", sumsURL, ErrChecksumManifestMissing, err)
+			return nil, 1
+		}
+		sumsRaw, err := os.ReadFile(stagedSums)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error reading staged SHA256SUMS: %v\n", err)
+			return nil, 1
+		}
+		sums := ParseSHA256Sums(sumsRaw)
+		verZipName := bundle.VersionedBundleFilename(resolvedVer)
+		binAssetName := platformReleaseAssetName()
+		wantZipSHA = sums[verZipName]
+		wantExeSHA = sums[binAssetName]
+		if wantZipSHA == "" || wantExeSHA == "" {
+			_, _ = fmt.Fprintf(stderr, "Error: %v (missing %s or %s in %s)\n", ErrChecksumManifestMissing, verZipName, binAssetName, sumsURL)
+			return nil, 1
+		}
+		if strings.TrimSpace(opts.SHA256) != "" {
+			wantZipSHA = strings.ToLower(strings.TrimSpace(opts.SHA256))
+		}
+		if strings.TrimSpace(opts.BinarySHA256) != "" {
+			wantExeSHA = strings.ToLower(strings.TrimSpace(opts.BinarySHA256))
+		}
+
+		stagedZip = filepath.Join(stageDir, verZipName)
+		stagedExe = filepath.Join(stageDir, platformExecutableName())
+		zipURL := assetBaseURL + "/" + verZipName
+		binURL := assetBaseURL + "/" + binAssetName
+		if err := downloadFile(zipURL, stagedZip, 0o644); err != nil {
 			_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v\n", zipURL, err)
+			return nil, 1
+		}
+		if err := downloadFile(binURL, stagedExe, 0o755); err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v\n", binURL, err)
 			return nil, 1
 		}
 		srcDesc = zipURL
 	}
 
-	// 2. Update or copy the gsd executable
-	exeUpdated := false
-	if opts.ReleaseURL == "" {
-		if selfExe, err := os.Executable(); err == nil {
-			if copyErr := copyFile(selfExe, targetExe, 0o755); copyErr == nil {
-				exeUpdated = true
-			}
-		}
+	// Verify downgrade protection before activation.
+	prevRM, _ := ReadRuntimeManifest(targetAbs)
+	if prevRM != nil && bundle.CompareSemver(resolvedVer, prevRM.ActiveVersion) < 0 && !opts.Force {
+		_, _ = fmt.Fprintf(stderr, "Error: %v (active=%s target=%s)\n", ErrDowngradeRefused, prevRM.ActiveVersion, resolvedVer)
+		return nil, 1
 	}
-	if !exeUpdated {
-		binURL := strings.TrimRight(baseURL, "/") + "/" + platformReleaseAssetName()
-		if err := downloadFile(binURL, targetExe, 0o755); err != nil {
-			_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v\n", binURL, err)
-			return nil, 1
+
+	// Verify staged SHA-256 digests.
+	gotZipSHA, err := sha256FileHex(stagedZip)
+	if err != nil || !strings.EqualFold(gotZipSHA, wantZipSHA) {
+		_, _ = fmt.Fprintf(stderr, "Error: %v for bundle (got %s, want %s)\n", ErrChecksumMismatch, gotZipSHA, wantZipSHA)
+		return nil, 1
+	}
+	gotExeSHA, err := sha256FileHex(stagedExe)
+	if err != nil || !strings.EqualFold(gotExeSHA, wantExeSHA) {
+		_, _ = fmt.Fprintf(stderr, "Error: %v for executable (got %s, want %s)\n", ErrChecksumMismatch, gotExeSHA, wantExeSHA)
+		return nil, 1
+	}
+
+	// Verify executable magic header and bundle completeness.
+	if err := ValidateExecutableHeader(stagedExe, runtime.GOOS); err != nil {
+		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
+		return nil, 1
+	}
+	bCheck, err := bundle.Open(stagedZip)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "Error opening staged bundle: %v\n", err)
+		return nil, 1
+	}
+	compErr := bundle.ValidateCompleteness(bCheck)
+	_ = bCheck.Close()
+	if compErr != nil {
+		_, _ = fmt.Fprintf(stderr, "Error validating staged bundle completeness: %v\n", compErr)
+		return nil, 1
+	}
+
+	// Activate staged runtime artifacts into targetAbs via transactional 5-boundary commit (under already-held lock).
+	opID := filepath.Base(stageDir)
+	rm, replacedInUse, actErr := activateStagedRuntimeLocked(targetAbs, StagedArtifacts{
+		OpID:               opID,
+		TargetVersion:      resolvedVer,
+		StagedZipPath:      stagedZip,
+		StagedExePath:      stagedExe,
+		TargetBundleSHA256: gotZipSHA,
+		TargetExeSHA256:    gotExeSHA,
+		PriorManifest:      prevRM,
+		Force:              opts.Force,
+	}, nil)
+	if actErr != nil || rm == nil {
+		_, _ = fmt.Fprintf(stderr, "Error activating staged runtime in %s: %v\n", targetAbs, actErr)
+		return nil, 1
+	}
+	verZipDst := filepath.Join(targetAbs, rm.BundlePath)
+
+	var restartNotice string
+	if replacedInUse {
+		prevTag := rm.PreviousVersion
+		if prevTag == "" {
+			prevTag = "prior"
 		}
+		restartNotice = fmt.Sprintf("Updated on-disk runtime from v%s to v%s; existing long-lived gsd mcp stdio sessions continue running v%s in memory until the MCP client session is restarted.", prevTag, rm.ActiveVersion, prevTag)
 	}
 
 	if !opts.EmitJSON {
-		_, _ = fmt.Fprintf(stdout, "Installed two-file GSD package in %s:\n  Executable: %s\n  Assets Zip: %s\n", targetAbs, targetExe, targetZip)
+		_, _ = fmt.Fprintf(stdout, "Installed two-file GSD package in %s:\n  Executable: %s\n  Assets Zip: %s\n", targetAbs, targetExe, verZipDst)
+		if restartNotice != "" {
+			_, _ = fmt.Fprintf(stdout, "  Notice: %s\n", restartNotice)
+		}
 	}
 
 	if opts.Register != "none" && opts.RegisterFn != nil {
@@ -855,19 +1669,37 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 		if opts.EmitJSON {
 			regOut = io.Discard
 		}
-		if rc := opts.RegisterFn(opts.Register, targetZip, regOut, stderr); rc != 0 {
+		wsForReg := strings.TrimSpace(opts.Workspace)
+		if wsForReg == "" {
+			if strings.EqualFold(filepath.Base(targetAbs), ".gsd") {
+				wsForReg = filepath.Dir(targetAbs)
+			} else {
+				wsForReg = targetAbs
+			}
+		} else if absWs, err := filepath.Abs(wsForReg); err == nil {
+			wsForReg = absWs
+		}
+		rc := withWorkspaceRegistrationEnv(wsForReg, func() int {
+			return opts.RegisterFn(opts.Register, verZipDst, regOut, stderr)
+		})
+		if rc != 0 {
 			_, _ = fmt.Fprintf(stderr, "Error registering %s environment\n", opts.Register)
 			return nil, 1
 		}
 	}
 
 	return &UpdateReport{
-		TargetDir:  targetAbs,
-		BinaryPath: targetExe,
-		BundlePath: targetZip,
-		Source:     srcDesc,
-		Register:   opts.Register,
-		DryRun:     false,
-		Status:     "ok",
+		TargetDir:                       targetAbs,
+		BinaryPath:                      targetExe,
+		BundlePath:                      verZipDst,
+		PreviousVersion:                 rm.PreviousVersion,
+		InstalledVersion:                rm.ActiveVersion,
+		RunningBinaryReplacedWhileInUse: replacedInUse,
+		RestartRequired:                 replacedInUse,
+		RestartNotice:                   restartNotice,
+		Source:                          srcDesc,
+		Register:                        opts.Register,
+		DryRun:                          false,
+		Status:                          "ok",
 	}, 0
 }

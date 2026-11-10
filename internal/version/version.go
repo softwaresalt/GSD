@@ -19,17 +19,50 @@ var (
 	manifestVersionRe = regexp.MustCompile(`(?m)^gsd_version:\s*"([^"]+)"`)
 )
 
-// Home resolves the gsd home location (either a path to gsd-assets.zip or a directory
-// containing templates/ and schemas/).
-func Home() string {
+func resolveArchiveCandidate(dir string) (string, error) {
+	z, err := bundle.ResolveArchiveForVersion(dir, Version)
+	if err != nil || z != "" {
+		return z, err
+	}
+	return bundle.ResolveArchiveForVersion(filepath.Join(dir, ".gsd"), Version)
+}
+
+// HomeE resolves the gsd home location and propagates compatibility/recovery errors
+// (such as ErrRuntimeManifestInvalid, ErrBundleVersionMismatch, or ErrActivationRecoveryRequired)
+// instead of silently falling back to another installation directory.
+func HomeE() (string, error) {
 	if env := os.Getenv("GSD_HOME"); env != "" {
 		if bundle.IsZipPath(env) {
-			return env
+			return bundle.ValidateDirectArchiveForVersion(env, Version)
 		}
-		if z := bundle.ResolveArchiveInDir(env); z != "" {
-			return z
+		z, err := resolveArchiveCandidate(env)
+		if err != nil {
+			return "", err
 		}
-		return env
+		if z != "" {
+			return z, nil
+		}
+		return env, nil
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		dir := cwd
+		for {
+			z, zErr := resolveArchiveCandidate(dir)
+			if zErr != nil {
+				return "", zErr
+			}
+			if isGSDHome(dir) {
+				return dir, nil
+			}
+			if z != "" {
+				return z, nil
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
 	}
 	if exe, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exe)
@@ -39,55 +72,61 @@ func Home() string {
 			filepath.Clean(filepath.Join(exeDir, "..")),
 			filepath.Clean(filepath.Join(exeDir, "..", "..")),
 		} {
-			if isGSDHome(candidate) {
-				return candidate
+			z, zErr := resolveArchiveCandidate(candidate)
+			if zErr != nil {
+				return "", zErr
 			}
-			if z := bundle.ResolveArchiveInDir(candidate); z != "" {
-				return z
+			if isGSDHome(candidate) {
+				return candidate, nil
+			}
+			if z != "" {
+				return z, nil
 			}
 		}
 	}
 	if _, file, _, ok := runtime.Caller(0); ok {
 		repoRoot := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+		z, zErr := resolveArchiveCandidate(repoRoot)
+		if zErr != nil {
+			return "", zErr
+		}
 		if isGSDHome(repoRoot) {
-			return repoRoot
+			return repoRoot, nil
 		}
-		if z := bundle.ResolveArchiveInDir(repoRoot); z != "" {
-			return z
-		}
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		dir := cwd
-		for {
-			if isGSDHome(dir) {
-				return dir
-			}
-			if z := bundle.ResolveArchiveInDir(dir); z != "" {
-				return z
-			}
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				break
-			}
-			dir = parent
+		if z != "" {
+			return z, nil
 		}
 	}
 	if uh, err := os.UserHomeDir(); err == nil && uh != "" {
 		globalDir := filepath.Join(uh, ".gsd")
-		if z := bundle.ResolveArchiveInDir(globalDir); z != "" {
-			return z
+		z, zErr := resolveArchiveCandidate(globalDir)
+		if zErr != nil {
+			return "", zErr
+		}
+		if z != "" {
+			return z, nil
 		}
 		if isGSDHome(globalDir) {
-			return globalDir
+			return globalDir, nil
 		}
 	}
-	return "."
+	return ".", nil
+}
+
+// Home resolves the gsd home location (either a path to a version-compatible gsd-assets*.zip
+// or a directory containing templates/ and schemas/), returning "" if a compatibility or recovery error occurs.
+func Home() string {
+	h, err := HomeE()
+	if err != nil {
+		return ""
+	}
+	return h
 }
 
 func isGSDHome(dir string) bool {
-	tmplInfo, err1 := os.Stat(filepath.Join(dir, "templates"))
-	schemaInfo, err2 := os.Stat(filepath.Join(dir, "schemas"))
-	return err1 == nil && tmplInfo.IsDir() && err2 == nil && schemaInfo.IsDir()
+	tmplInfo, err1 := os.Stat(filepath.Join(dir, "templates", "harness-config.yaml.tmpl"))
+	schemaInfo, err2 := os.Stat(filepath.Join(dir, "schemas", "harness-config.schema.json"))
+	return err1 == nil && !tmplInfo.IsDir() && err2 == nil && !schemaInfo.IsDir()
 }
 
 func missingSite(site string) string {
