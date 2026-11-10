@@ -8,7 +8,7 @@ mcp_server:
   transport: "stdio"
 
 cli:
-  binary: "backlogit"
+  binary: '.\.bin\backlogit.exe'
 
 operations:
   create_task:
@@ -388,9 +388,11 @@ operations:
 
   get_version:
     mcp_tool: "backlogit_get_version"
+    cli_command: "backlogit version"
 
   export_command_map:
     mcp_tool: "backlogit_export_command_map"
+    cli_command: "backlogit metadata export-command-map {{path}} --format {{format}}"
     params:
       path: "path"
       format: "format"
@@ -404,6 +406,7 @@ operations:
 
   telemetry_harvest:
     mcp_tool: "backlogit_telemetry_harvest"
+    cli_command: "backlogit telemetry harvest"
     params:
       copilot_path: "copilot_path"
       force: "force"

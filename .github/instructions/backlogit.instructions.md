@@ -9,6 +9,40 @@ Use these rules when the workspace enabled the `backlogit` capability pack. This
 generic backlog integration with backlogit-native query, queue, dependency, continuity, and
 traceability workflows.
 
+## Workspace CLI-Only Override
+
+This workspace uses backlogit **only through its workspace-local CLI**. This
+override takes precedence over MCP examples and surface-selection defaults in
+installed agents and instructions; it does not change other workspaces or tools.
+
+* Invoke `.\.bin\backlogit.exe` from the workspace root, or resolve that exact
+  executable under the root when the current directory differs. Pass `--cwd`
+  with the workspace root explicitly. Never fall back to a global executable.
+* Use the registry's `cli.binary` for the executable and the selected operation's
+  `cli_command` for its argument contract. Replace the logical leading
+  `backlogit` token with that binary; pass values as separate arguments, never
+  through shell evaluation. Use `--no-update-check` and supported JSON output
+  (`--jsonrpc` or command-specific `--format json`) for automated calls.
+* `.mcp.json` deliberately does not register backlogit. Do not start
+  `backlogit mcp`, use `--replace`, call backlogit MCP tools, or reconnect a
+  backlogit daemon as a fallback. Retained registry MCP mappings describe
+  upstream capabilities for template parity; they are inactive in this workspace.
+* `start.ps1` places `.bin` first on PATH and runs a short-lived backlogit sync.
+  When invoking guarded `.\.bin\gsd.exe checkpoint create` outside that launcher,
+  also place the workspace `.bin` first on the child process PATH so the guard's
+  delegated backlogit command selects the same local executable. Do not bypass
+  the checkpoint guard with a raw create command.
+* Operations with no registered CLI surface remain unavailable, notably
+  `log_telemetry`, dry-run `merge_sync`, and deprecated `stash_remove`. Report
+  `TOOL_UNAVAILABLE: {operation}` when requested; if the operation is a required
+  gate, halt that workflow. Do not silently skip a required operation, fabricate
+  telemetry, edit tool-managed files, or substitute sync for a dry-run preview.
+  CLI telemetry harvesting is available but is not a replacement for
+  `log_telemetry`.
+* Preserve role boundaries, explicit destructive-action approval, single-active
+  execution, and safe mutation sequencing. CLI-only access does not authorize
+  concurrent writers or weaken any gate.
+
 ## Required Tool Surface
 
 The workspace should expose a backlogit-style tool surface for these behaviors when the registry

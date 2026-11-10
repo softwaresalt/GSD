@@ -295,14 +295,21 @@ func TestMCPConfigNarrowedToTheSameEnumeratedSet(t *testing.T) {
 	if err := json.Unmarshal([]byte(readRepo(t, ".mcp.json")), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	got := cfg.MCPServers["backlogit"].Tools
-	for _, tool := range got {
-		if strings.Contains(tool, "*") || tool == RawCreateTool {
-			t.Errorf("backlogit grant must not contain %q", tool)
+	if bl, present := cfg.MCPServers["backlogit"]; present {
+		got := bl.Tools
+		for _, tool := range got {
+			if strings.Contains(tool, "*") || tool == RawCreateTool {
+				t.Errorf("backlogit grant must not contain %q", tool)
+			}
 		}
-	}
-	if !reflect.DeepEqual(got, BacklogitTools) {
-		t.Errorf(".mcp.json backlogit tools differ from the enumerated list")
+		if !reflect.DeepEqual(got, BacklogitTools) {
+			t.Errorf(".mcp.json backlogit tools differ from the enumerated list")
+		}
+	} else {
+		regText := readRepo(t, ".gsd/backlog-registry.yaml")
+		if !strings.Contains(strings.ReplaceAll(regText, `\`, "/"), "./.bin/backlogit.exe") {
+			t.Errorf("backlogit omitted from .mcp.json without workspace-local CLI binary in .gsd/backlog-registry.yaml")
+		}
 	}
 	gsd := cfg.MCPServers["gsd"].Tools
 	if !containsString(gsd, "checkpoint_scan") {

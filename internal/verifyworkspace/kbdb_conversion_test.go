@@ -29,12 +29,15 @@ func TestMCPJsonKBDBReadOnlyShimPosture(t *testing.T) {
 	if _, legacy := doc.MCPServers["graphtor-docs"]; legacy {
 		t.Error("legacy graphtor-docs MCP server must not remain")
 	}
-	if kbdb["command"] != "bun" {
-		t.Errorf("command = %v, want bun", kbdb["command"])
+	cmdStr, _ := kbdb["command"].(string)
+	cmdNorm := strings.ReplaceAll(cmdStr, `\`, "/")
+	if cmdNorm != "bun" && cmdNorm != "./.bin/bun.exe" {
+		t.Errorf("command = %v, want bun or ./.bin/bun.exe", kbdb["command"])
 	}
-	wantArgs := []any{"scripts/graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"}
-	if !reflect.DeepEqual(kbdb["args"], wantArgs) {
-		t.Errorf("args = %v, want %v", kbdb["args"], wantArgs)
+	wantArgsLegacy := []any{"scripts/graphtor-mcp-shim.cjs", "kbdb", "serve", "--read-only"}
+	wantArgsLocal := []any{"--no-install", `scripts\graphtor-mcp-shim.cjs`, `.\.bin\kbdb.exe`, "serve", "--read-only"}
+	if !reflect.DeepEqual(kbdb["args"], wantArgsLegacy) && !reflect.DeepEqual(kbdb["args"], wantArgsLocal) {
+		t.Errorf("args = %v, want %v or %v", kbdb["args"], wantArgsLegacy, wantArgsLocal)
 	}
 	if kbdb["x-kbdb-managed"] != true {
 		t.Errorf("x-kbdb-managed = %v, want true", kbdb["x-kbdb-managed"])

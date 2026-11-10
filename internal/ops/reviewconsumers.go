@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -48,7 +49,16 @@ const maxConsumerFileBytes = 1 << 20
 func DiscoverReviewVerdictConsumers(root string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	res, err := ExecFixedArgv(ctx, ExecSpec{Allowlist: []string{"git"}, Argv: []string{"git", "ls-files", "-z"}, Dir: root})
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("discover consumers: %w", err)
+	}
+	res, err := ExecFixedArgv(ctx, ExecSpec{
+		Allowlist: []string{"git"},
+		Argv:      []string{"git", "ls-files", "-z"},
+		Dir:       absRoot,
+		Env:       append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(absRoot)),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("discover consumers: git ls-files: %w", err)
 	}
