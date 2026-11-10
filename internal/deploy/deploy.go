@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -44,6 +45,173 @@ const (
 
 // RuntimeManifestSchemaVersion is the schema version for .gsd/runtime-manifest.json.
 const RuntimeManifestSchemaVersion = "1.0.0"
+
+var (
+	// ErrSameSourceAndDestination is returned when copyFile is called with identical source and destination paths.
+	ErrSameSourceAndDestination = errors.New("source and destination paths refer to the same file")
+	// ErrPrebuiltBundleRequired is returned when an unpacked template tree is provided instead of a pre-built release archive.
+	ErrPrebuiltBundleRequired = errors.New("pre-built gsd-assets-v<version>.zip archive required; unpacked source trees are refused")
+	// ErrChecksumManifestMissing is returned when SHA256SUMS is missing or lacks an entry for a required release artifact.
+	ErrChecksumManifestMissing = errors.New("SHA256SUMS manifest is missing or incomplete")
+	// ErrChecksumMismatch is returned when a staged artifact digest does not match SHA256SUMS or explicit checksum flags.
+	ErrChecksumMismatch = errors.New("artifact SHA-256 digest mismatch")
+	// ErrChecksumRequired is returned when an offline update source provides neither SHA256SUMS nor --sha256 + --binary-sha256.
+	ErrChecksumRequired = errors.New("offline update requires SHA256SUMS or explicit --sha256 and --binary-sha256")
+	// ErrInvalidExecutableImage is returned when the staged executable fails platform header or minimum-size validation.
+	ErrInvalidExecutableImage = errors.New("staged executable image is invalid or truncated")
+	// ErrDowngradeRefused is returned when the target version is older than the active version and --force is not set.
+	ErrDowngradeRefused = errors.New("refusing to downgrade installed runtime without --force")
+)
+
+// ValidateExecutableHeader verifies platform magic headers (PE/ELF/Mach-O) and non-truncated size.
+func ValidateExecutableHeader(path, goos string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidExecutableImage, err)
+	}
+	if len(raw) < 4096 {
+		return fmt.Errorf("%w: size %d < 4096 bytes", ErrInvalidExecutableImage, len(raw))
+	}
+	isPE := raw[0] == 'M' && raw[1] == 'Z'
+	isELF := raw[0] == 0x7f && raw[1] == 'E' && raw[2] == 'L' && raw[3] == 'F'
+	isMachO := (raw[0] == 0xfe && raw[1] == 0xed && raw[2] == 0xfa && (raw[3] == 0xce || raw[3] == 0xcf)) ||
+		((raw[0] == 0xce || raw[0] == 0xcf) && raw[1] == 0xfa && raw[2] == 0xed && raw[3] == 0xfe) ||
+		(raw[0] == 0xca && raw[1] == 0xfe && raw[2] == 0xba && raw[3] == 0xbe) ||
+		(raw[0] == 0xbe && raw[1] == 0xba && raw[2] == 0xfe && raw[3] == 0xca)
+	switch strings.ToLower(strings.TrimSpace(goos)) {
+	case "windows":
+		if !isPE {
+			return fmt.Errorf("%w: missing Windows MZ header", ErrInvalidExecutableImage)
+		}
+	case "linux":
+		if !isELF {
+			return fmt.Errorf("%w: missing Linux ELF header", ErrInvalidExecutableImage)
+		}
+	case "darwin":
+		if !isMachO {
+			return fmt.Errorf("%w: missing macOS Mach-O header", ErrInvalidExecutableImage)
+		}
+	default:
+		if !isPE && !isELF && !isMachO {
+			return fmt.Errorf("%w: unrecognized executable header", ErrInvalidExecutableImage)
+		}
+	}
+	return nil
+}
+
+// ParseSHA256Sums parses a SHA256SUMS manifest into a map of basename -> lowercase 64-hex digest.
+func ParseSHA256Sums(raw []byte) map[string]string {
+	out := make(map[string]string)
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		digest := strings.ToLower(strings.TrimSpace(fields[0]))
+		if !isValidSHA256Hex(digest) {
+			continue
+		}
+		name := strings.TrimSpace(fields[len(fields)-1])
+		name = strings.TrimPrefix(name, "*")
+		name = strings.TrimPrefix(name, "./")
+		base := filepath.Base(name)
+		if base != "" && base != "." {
+			out[base] = digest
+		}
+	}
+	return out
+}
+
+func buildImmutableTagAssetBaseURL(baseURL, tag string) string {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if b == "" {
+		b = releaseDownloadBase
+	}
+	if strings.HasSuffix(b, "/releases/latest/download") {
+		return strings.TrimSuffix(b, "/releases/latest/download") + "/releases/download/" + tag
+	}
+	if strings.HasSuffix(b, "/releases/latest") {
+		return strings.TrimSuffix(b, "/releases/latest") + "/releases/download/" + tag
+	}
+	if idx := strings.Index(b, "/releases/download/"); idx >= 0 {
+		return b[:idx] + "/releases/download/" + tag
+	}
+	return b + "/releases/download/" + tag
+}
+
+// ResolveReleaseTag resolves the concrete release tag (v<ver>) from baseURL once.
+func ResolveReleaseTag(ctx context.Context, baseURL string) (string, string, error) {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if b == "" {
+		b = releaseDownloadBase
+	}
+	if idx := strings.Index(b, "/releases/download/"); idx >= 0 {
+		tail := strings.Trim(b[idx+len("/releases/download/"):], "/")
+		seg := strings.Split(tail, "/")[0]
+		if bundle.IsValidSemver(seg) {
+			ver := bundle.NormalizeSemver(seg)
+			tag := "v" + ver
+			return tag, b[:idx] + "/releases/download/" + tag, nil
+		}
+	}
+
+	probeBase := b
+	if strings.HasSuffix(probeBase, "/releases/latest/download") {
+		probeBase = strings.TrimSuffix(probeBase, "/download")
+	} else if !strings.HasSuffix(probeBase, "/releases/latest") {
+		probeBase = probeBase + "/releases/latest"
+	}
+
+	noRedirectClient := &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeBase, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := noRedirectClient.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var rawCandidate string
+	if loc := strings.TrimSpace(resp.Header.Get("Location")); loc != "" {
+		parts := strings.Split(strings.TrimRight(loc, "/"), "/")
+		rawCandidate = parts[len(parts)-1]
+	}
+	if rawCandidate == "" && resp.StatusCode == http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		var parsed struct {
+			TagName string `json:"tag_name"`
+			Version string `json:"version"`
+		}
+		if json.Unmarshal(body, &parsed) == nil {
+			if parsed.TagName != "" {
+				rawCandidate = parsed.TagName
+			} else if parsed.Version != "" {
+				rawCandidate = parsed.Version
+			}
+		}
+		if rawCandidate == "" {
+			rawCandidate = strings.TrimSpace(string(body))
+		}
+	}
+	if !bundle.IsValidSemver(rawCandidate) {
+		return "", "", fmt.Errorf("failed to resolve immutable release tag from %s (got %q, HTTP %d)", probeBase, rawCandidate, resp.StatusCode)
+	}
+	ver := bundle.NormalizeSemver(rawCandidate)
+	tag := "v" + ver
+	return tag, buildImmutableTagAssetBaseURL(b, tag), nil
+}
 
 // InstalledBundleRecord records a versioned bundle archive installed under .gsd/.
 type InstalledBundleRecord struct {
@@ -395,13 +563,18 @@ type InstallReport struct {
 
 // UpdateOptions configures `gsd update`.
 type UpdateOptions struct {
-	TargetDir  string
-	SourceDir  string
-	ReleaseURL string
-	Register   string
-	DryRun     bool
-	EmitJSON   bool
-	RegisterFn func(registerTarget, homePath string, stdout, stderr io.Writer) int
+	Workspace    string
+	TargetDir    string
+	SourceDir    string
+	ReleaseURL   string
+	Version      string
+	SHA256       string
+	BinarySHA256 string
+	Force        bool
+	Register     string
+	DryRun       bool
+	EmitJSON     bool
+	RegisterFn   func(registerTarget, homePath string, stdout, stderr io.Writer) int
 }
 
 // UpdateReport holds the structured result of `gsd update`.
@@ -1053,7 +1226,7 @@ func copyFile(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	if strings.EqualFold(srcAbs, dstAbs) {
-		return nil
+		return ErrSameSourceAndDestination
 	}
 	raw, err := os.ReadFile(srcAbs)
 	if err != nil {
@@ -1090,11 +1263,19 @@ func downloadFile(url, dst string, mode os.FileMode) error {
 	return os.WriteFile(dst, raw, mode)
 }
 
-// RunUpdate installs or updates the two-file (`gsd` + `gsd-assets.zip`) package in TargetDir.
+// RunUpdate installs or updates the two-file (`gsd` + `gsd-assets-v<ver>.zip`) package in TargetDir.
 func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int) {
-	targetDir := opts.TargetDir
+	targetDir := strings.TrimSpace(opts.TargetDir)
 	if targetDir == "" {
-		targetDir = defaultGSDDir()
+		ws := strings.TrimSpace(opts.Workspace)
+		if ws == "" {
+			ws = "."
+		}
+		wsAbs, err := filepath.Abs(ws)
+		if err != nil {
+			wsAbs = ws
+		}
+		targetDir = filepath.Join(wsAbs, ".gsd")
 	}
 	targetAbs, err := filepath.Abs(targetDir)
 	if err != nil {
@@ -1110,14 +1291,14 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 
 	targetExe := filepath.Join(targetAbs, platformExecutableName())
 	targetZip := filepath.Join(targetAbs, bundle.DefaultBundleFilename)
-	baseURL := opts.ReleaseURL
+	baseURL := strings.TrimSpace(opts.ReleaseURL)
 	if baseURL == "" {
 		baseURL = releaseDownloadBase
 	}
 
-	srcDesc := opts.SourceDir
+	srcDesc := strings.TrimSpace(opts.SourceDir)
 	if srcDesc == "" {
-		srcDesc = version.Home()
+		srcDesc = baseURL
 	}
 
 	if opts.DryRun {
@@ -1135,81 +1316,305 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 		}, 0
 	}
 
+	if info, lErr := os.Lstat(targetAbs); lErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
+			_, _ = fmt.Fprintf(stderr, "Error: refusing symlink/reparse TargetDir %s\n", targetAbs)
+			return nil, 1
+		}
+	}
 	if err := os.MkdirAll(targetAbs, 0o755); err != nil {
 		_, _ = fmt.Fprintf(stderr, "Error creating %s: %v\n", targetAbs, err)
 		return nil, 1
 	}
 
-	// 1. Update or build gsd-assets.zip
-	var bundleUpdated bool
-	if opts.SourceDir != "" {
-		if bundle.IsZipPath(opts.SourceDir) {
-			if err := copyFile(opts.SourceDir, targetZip, 0o644); err != nil {
-				_, _ = fmt.Fprintf(stderr, "Error copying bundle %s: %v\n", opts.SourceDir, err)
-				return nil, 1
-			}
-			bundleUpdated = true
-			srcDesc = opts.SourceDir
-		} else if z := bundle.ResolveArchiveInDir(opts.SourceDir); z != "" {
-			if err := copyFile(z, targetZip, 0o644); err != nil {
-				_, _ = fmt.Fprintf(stderr, "Error copying bundle %s: %v\n", z, err)
-				return nil, 1
-			}
-			bundleUpdated = true
-			srcDesc = z
-		} else if _, err := os.Stat(filepath.Join(opts.SourceDir, "templates")); err == nil {
-			if _, err := bundle.BuildZip(opts.SourceDir, targetZip); err != nil {
-				_, _ = fmt.Fprintf(stderr, "Error building bundle from %s: %v\n", opts.SourceDir, err)
-				return nil, 1
-			}
-			bundleUpdated = true
-			srcDesc = opts.SourceDir
-		}
+	stageDir := filepath.Join(targetAbs, "staging", fmt.Sprintf("update-%d", time.Now().UnixNano()))
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		_, _ = fmt.Fprintf(stderr, "Error creating staging dir %s: %v\n", stageDir, err)
+		return nil, 1
 	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
 
-	if !bundleUpdated && opts.ReleaseURL == "" {
-		home := version.Home()
-		if bundle.IsZipPath(home) {
-			if err := copyFile(home, targetZip, 0o644); err == nil {
-				bundleUpdated = true
-				srcDesc = home
+	var (
+		resolvedVer string
+		stagedZip   string
+		stagedExe   string
+		wantZipSHA  string
+		wantExeSHA  string
+	)
+
+	if strings.TrimSpace(opts.SourceDir) != "" {
+		srcAbs, err := filepath.Abs(opts.SourceDir)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error resolving --source %s: %v\n", opts.SourceDir, err)
+			return nil, 1
+		}
+		var srcZipPath, srcDirPath string
+		if bundle.IsZipPath(srcAbs) {
+			srcZipPath = srcAbs
+			srcDirPath = filepath.Dir(srcAbs)
+		} else {
+			info, sErr := os.Stat(srcAbs)
+			if sErr != nil || !info.IsDir() {
+				_, _ = fmt.Fprintf(stderr, "Error: --source %s is not a pre-built zip or directory: %v\n", srcAbs, ErrPrebuiltBundleRequired)
+				return nil, 1
 			}
-		} else if _, err := os.Stat(filepath.Join(home, "templates")); err == nil {
-			if _, err := bundle.BuildZip(home, targetZip); err == nil {
-				bundleUpdated = true
-				srcDesc = home
+			srcDirPath = srcAbs
+			if strings.TrimSpace(opts.Version) != "" {
+				cand := filepath.Join(srcDirPath, bundle.VersionedBundleFilename(opts.Version))
+				if bundle.IsZipPath(cand) {
+					srcZipPath = cand
+				}
+			}
+			if srcZipPath == "" {
+				if verList, _ := bundle.ListVersionedArchivesInDir(srcDirPath); len(verList) > 0 {
+					srcZipPath = filepath.Join(srcDirPath, verList[len(verList)-1])
+				} else if bundle.IsZipPath(filepath.Join(srcDirPath, bundle.DefaultBundleFilename)) {
+					srcZipPath = filepath.Join(srcDirPath, bundle.DefaultBundleFilename)
+				}
+			}
+			if srcZipPath == "" {
+				_, _ = fmt.Fprintf(stderr, "Error: %v (source=%s)\n", ErrPrebuiltBundleRequired, srcAbs)
+				return nil, 1
 			}
 		}
-	}
 
-	if !bundleUpdated {
-		zipURL := strings.TrimRight(baseURL, "/") + "/" + bundle.DefaultBundleFilename
-		if err := downloadFile(zipURL, targetZip, 0o644); err != nil {
+		if v, ok := bundle.ParseVersionedBundleFilename(srcZipPath); ok {
+			resolvedVer = v
+		} else if bundle.IsValidSemver(opts.Version) {
+			resolvedVer = bundle.NormalizeSemver(opts.Version)
+		} else if bundle.IsValidSemver(version.Version) {
+			resolvedVer = bundle.NormalizeSemver(version.Version)
+		} else {
+			resolvedVer = "0.0.0"
+		}
+
+		var srcExePath string
+		for _, candName := range []string{platformReleaseAssetName(), platformExecutableName()} {
+			cand := filepath.Join(srcDirPath, candName)
+			if info, sErr := os.Stat(cand); sErr == nil && info.Mode().IsRegular() {
+				srcExePath = cand
+				break
+			}
+		}
+		if srcExePath == "" {
+			_, _ = fmt.Fprintf(stderr, "Error: %v (missing pre-built executable in %s)\n", ErrPrebuiltBundleRequired, srcDirPath)
+			return nil, 1
+		}
+
+		// Mandatory checksum enforcement for offline local source.
+		if strings.TrimSpace(opts.SHA256) != "" && strings.TrimSpace(opts.BinarySHA256) != "" {
+			if !isValidSHA256Hex(opts.SHA256) || !isValidSHA256Hex(opts.BinarySHA256) {
+				_, _ = fmt.Fprintf(stderr, "Error: %v (invalid hex in --sha256 or --binary-sha256)\n", ErrChecksumMismatch)
+				return nil, 1
+			}
+			wantZipSHA = strings.ToLower(strings.TrimSpace(opts.SHA256))
+			wantExeSHA = strings.ToLower(strings.TrimSpace(opts.BinarySHA256))
+		} else if sumsRaw, rErr := os.ReadFile(filepath.Join(srcDirPath, "SHA256SUMS")); rErr == nil {
+			sums := ParseSHA256Sums(sumsRaw)
+			wantZipSHA = sums[filepath.Base(srcZipPath)]
+			if wantZipSHA == "" {
+				wantZipSHA = sums[bundle.VersionedBundleFilename(resolvedVer)]
+			}
+			wantExeSHA = sums[filepath.Base(srcExePath)]
+			if wantExeSHA == "" {
+				wantExeSHA = sums[platformReleaseAssetName()]
+			}
+			if wantZipSHA == "" || wantExeSHA == "" {
+				_, _ = fmt.Fprintf(stderr, "Error: %v in %s/SHA256SUMS\n", ErrChecksumManifestMissing, srcDirPath)
+				return nil, 1
+			}
+		} else {
+			_, _ = fmt.Fprintf(stderr, "Error: %v\n", ErrChecksumRequired)
+			return nil, 1
+		}
+
+		stagedZip = filepath.Join(stageDir, bundle.VersionedBundleFilename(resolvedVer))
+		stagedExe = filepath.Join(stageDir, platformExecutableName())
+		if err := copyFile(srcZipPath, stagedZip, 0o644); err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error staging bundle %s: %v\n", srcZipPath, err)
+			return nil, 1
+		}
+		if err := copyFile(srcExePath, stagedExe, 0o755); err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error staging binary %s: %v\n", srcExePath, err)
+			return nil, 1
+		}
+		srcDesc = srcZipPath
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		var tag, assetBaseURL string
+		if strings.TrimSpace(opts.Version) != "" {
+			if !bundle.IsValidSemver(opts.Version) {
+				_, _ = fmt.Fprintf(stderr, "Error: invalid --version %q\n", opts.Version)
+				return nil, 2
+			}
+			resolvedVer = bundle.NormalizeSemver(opts.Version)
+			tag = "v" + resolvedVer
+			assetBaseURL = buildImmutableTagAssetBaseURL(baseURL, tag)
+		} else {
+			var rErr error
+			tag, assetBaseURL, rErr = ResolveReleaseTag(ctx, baseURL)
+			if rErr != nil {
+				_, _ = fmt.Fprintf(stderr, "Error resolving release tag from %s: %v\n", baseURL, rErr)
+				return nil, 1
+			}
+			resolvedVer = bundle.NormalizeSemver(tag)
+		}
+
+		sumsURL := assetBaseURL + "/SHA256SUMS"
+		stagedSums := filepath.Join(stageDir, "SHA256SUMS")
+		if err := downloadFile(sumsURL, stagedSums, 0o644); err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v (%v)\n", sumsURL, ErrChecksumManifestMissing, err)
+			return nil, 1
+		}
+		sumsRaw, err := os.ReadFile(stagedSums)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error reading staged SHA256SUMS: %v\n", err)
+			return nil, 1
+		}
+		sums := ParseSHA256Sums(sumsRaw)
+		verZipName := bundle.VersionedBundleFilename(resolvedVer)
+		binAssetName := platformReleaseAssetName()
+		wantZipSHA = sums[verZipName]
+		wantExeSHA = sums[binAssetName]
+		if wantZipSHA == "" || wantExeSHA == "" {
+			_, _ = fmt.Fprintf(stderr, "Error: %v (missing %s or %s in %s)\n", ErrChecksumManifestMissing, verZipName, binAssetName, sumsURL)
+			return nil, 1
+		}
+		if strings.TrimSpace(opts.SHA256) != "" {
+			wantZipSHA = strings.ToLower(strings.TrimSpace(opts.SHA256))
+		}
+		if strings.TrimSpace(opts.BinarySHA256) != "" {
+			wantExeSHA = strings.ToLower(strings.TrimSpace(opts.BinarySHA256))
+		}
+
+		stagedZip = filepath.Join(stageDir, verZipName)
+		stagedExe = filepath.Join(stageDir, platformExecutableName())
+		zipURL := assetBaseURL + "/" + verZipName
+		binURL := assetBaseURL + "/" + binAssetName
+		if err := downloadFile(zipURL, stagedZip, 0o644); err != nil {
 			_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v\n", zipURL, err)
+			return nil, 1
+		}
+		if err := downloadFile(binURL, stagedExe, 0o755); err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v\n", binURL, err)
 			return nil, 1
 		}
 		srcDesc = zipURL
 	}
 
-	// 2. Update or copy the gsd executable
-	exeUpdated := false
-	if opts.ReleaseURL == "" {
-		if selfExe, err := os.Executable(); err == nil {
-			if copyErr := copyFile(selfExe, targetExe, 0o755); copyErr == nil {
-				exeUpdated = true
+	// Verify downgrade protection before activation.
+	prevRM, _ := ReadRuntimeManifest(targetAbs)
+	if prevRM != nil && bundle.CompareSemver(resolvedVer, prevRM.ActiveVersion) < 0 && !opts.Force {
+		_, _ = fmt.Fprintf(stderr, "Error: %v (active=%s target=%s)\n", ErrDowngradeRefused, prevRM.ActiveVersion, resolvedVer)
+		return nil, 1
+	}
+
+	// Verify staged SHA-256 digests.
+	gotZipSHA, err := sha256FileHex(stagedZip)
+	if err != nil || !strings.EqualFold(gotZipSHA, wantZipSHA) {
+		_, _ = fmt.Fprintf(stderr, "Error: %v for bundle (got %s, want %s)\n", ErrChecksumMismatch, gotZipSHA, wantZipSHA)
+		return nil, 1
+	}
+	gotExeSHA, err := sha256FileHex(stagedExe)
+	if err != nil || !strings.EqualFold(gotExeSHA, wantExeSHA) {
+		_, _ = fmt.Fprintf(stderr, "Error: %v for executable (got %s, want %s)\n", ErrChecksumMismatch, gotExeSHA, wantExeSHA)
+		return nil, 1
+	}
+
+	// Verify executable magic header and bundle completeness.
+	if err := ValidateExecutableHeader(stagedExe, runtime.GOOS); err != nil {
+		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
+		return nil, 1
+	}
+	bCheck, err := bundle.Open(stagedZip)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "Error opening staged bundle: %v\n", err)
+		return nil, 1
+	}
+	compErr := bundle.ValidateCompleteness(bCheck)
+	_ = bCheck.Close()
+	if compErr != nil {
+		_, _ = fmt.Fprintf(stderr, "Error validating staged bundle completeness: %v\n", compErr)
+		return nil, 1
+	}
+
+	// Activate staged runtime artifacts into targetAbs.
+	verZipName := bundle.VersionedBundleFilename(resolvedVer)
+	verZipDst := filepath.Join(targetAbs, verZipName)
+	rawZip, err := os.ReadFile(stagedZip)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "Error reading staged zip: %v\n", err)
+		return nil, 1
+	}
+	if err := ops.AtomicWriteFile(verZipDst, rawZip, 0o644); err != nil {
+		_, _ = fmt.Fprintf(stderr, "Error writing %s: %v\n", verZipDst, err)
+		return nil, 1
+	}
+	if err := ops.AtomicWriteFile(targetZip, rawZip, 0o644); err != nil {
+		_, _ = fmt.Fprintf(stderr, "Error writing %s: %v\n", targetZip, err)
+		return nil, 1
+	}
+
+	prevBak := targetExe + ".prev.bak"
+	_ = os.Remove(prevBak)
+	hasPrevExe := false
+	if _, statErr := os.Stat(targetExe); statErr == nil {
+		if rErr := os.Rename(targetExe, prevBak); rErr != nil {
+			_, _ = fmt.Fprintf(stderr, "Error backing up %s: %v\n", targetExe, rErr)
+			return nil, 1
+		}
+		hasPrevExe = true
+	}
+	if rErr := os.Rename(stagedExe, targetExe); rErr != nil {
+		if hasPrevExe {
+			_ = os.Rename(prevBak, targetExe)
+		}
+		_, _ = fmt.Fprintf(stderr, "Error activating %s: %v\n", targetExe, rErr)
+		return nil, 1
+	}
+	if hasPrevExe {
+		_ = os.Remove(prevBak)
+	}
+
+	nowUTC := time.Now().UTC().Format(time.RFC3339)
+	var installed []InstalledBundleRecord
+	var prevVer, rollbackBundle string
+	if prevRM != nil {
+		prevVer = prevRM.ActiveVersion
+		rollbackBundle = prevRM.BundlePath
+		for _, ib := range prevRM.InstalledBundles {
+			if ib.Version != resolvedVer {
+				installed = append(installed, ib)
 			}
 		}
 	}
-	if !exeUpdated {
-		binURL := strings.TrimRight(baseURL, "/") + "/" + platformReleaseAssetName()
-		if err := downloadFile(binURL, targetExe, 0o755); err != nil {
-			_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v\n", binURL, err)
-			return nil, 1
-		}
+	installed = append(installed, InstalledBundleRecord{
+		Version:        resolvedVer,
+		Path:           verZipName,
+		SHA256:         gotZipSHA,
+		InstalledAtUTC: nowUTC,
+	})
+	rm := RuntimeManifest{
+		SchemaVersion:      RuntimeManifestSchemaVersion,
+		ActiveVersion:      resolvedVer,
+		ReleaseTag:         "v" + resolvedVer,
+		ExecutablePath:     platformExecutableName(),
+		ExecutableSHA256:   gotExeSHA,
+		BundlePath:         verZipName,
+		BundleSHA256:       gotZipSHA,
+		InstalledBundles:   installed,
+		PreviousVersion:    prevVer,
+		RollbackBundlePath: rollbackBundle,
+		UpdatedAtUTC:       nowUTC,
+	}
+	if err := WriteRuntimeManifestAtomic(targetAbs, rm); err != nil {
+		_, _ = fmt.Fprintf(stderr, "Error writing runtime-manifest.json: %v\n", err)
+		return nil, 1
 	}
 
 	if !opts.EmitJSON {
-		_, _ = fmt.Fprintf(stdout, "Installed two-file GSD package in %s:\n  Executable: %s\n  Assets Zip: %s\n", targetAbs, targetExe, targetZip)
+		_, _ = fmt.Fprintf(stdout, "Installed two-file GSD package in %s:\n  Executable: %s\n  Assets Zip: %s\n", targetAbs, targetExe, verZipDst)
 	}
 
 	if opts.Register != "none" && opts.RegisterFn != nil {
@@ -1217,7 +1622,7 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 		if opts.EmitJSON {
 			regOut = io.Discard
 		}
-		if rc := opts.RegisterFn(opts.Register, targetZip, regOut, stderr); rc != 0 {
+		if rc := opts.RegisterFn(opts.Register, verZipDst, regOut, stderr); rc != 0 {
 			_, _ = fmt.Fprintf(stderr, "Error registering %s environment\n", opts.Register)
 			return nil, 1
 		}
@@ -1226,7 +1631,7 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 	return &UpdateReport{
 		TargetDir:  targetAbs,
 		BinaryPath: targetExe,
-		BundlePath: targetZip,
+		BundlePath: verZipDst,
 		Source:     srcDesc,
 		Register:   opts.Register,
 		DryRun:     false,

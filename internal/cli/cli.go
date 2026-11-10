@@ -145,10 +145,12 @@ Usage:
 `
 
 // UpdateUsage is the `gsd update` usage text.
-const UpdateUsage = `gsd update — install or update the two-file (gsd + gsd-assets.zip) package
+const UpdateUsage = `gsd update — install or update the two-file (gsd + gsd-assets-v<version>.zip) package
 
 Usage:
-  gsd update [--target-dir <dir>] [--source <dir-or-zip>] [--release-url <base-url>]
+  gsd update [--workspace <path>] [--target-dir <dir>] [--source <dir-or-zip>]
+             [--release-url <base-url>] [--version <ver>] [--sha256 <hex>]
+             [--binary-sha256 <hex>] [--force]
              [--register vscode|copilot-cli|claude|codex|none] [--dry-run] [--json]
 `
 
@@ -3469,6 +3471,7 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 
 func runUpdate(args []string, stdout, stderr io.Writer) int {
 	opts := deploy.UpdateOptions{
+		Workspace:  ".",
 		Register:   "copilot-cli",
 		RegisterFn: registerEnvironment,
 	}
@@ -3477,6 +3480,13 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		case "--help", "-h", "help":
 			write(stdout, UpdateUsage)
 			return 0
+		case "--workspace", "-w":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			opts.Workspace = args[i]
 		case "--target-dir", "-t":
 			i++
 			if i >= len(args) {
@@ -3498,6 +3508,29 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			opts.ReleaseURL = args[i]
+		case "--version":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --version")
+				return 2
+			}
+			opts.Version = args[i]
+		case "--sha256":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --sha256")
+				return 2
+			}
+			opts.SHA256 = args[i]
+		case "--binary-sha256":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --binary-sha256")
+				return 2
+			}
+			opts.BinarySHA256 = args[i]
+		case "--force":
+			opts.Force = true
 		case "--register":
 			i++
 			if i >= len(args) {
