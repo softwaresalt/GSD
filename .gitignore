@@ -7,6 +7,7 @@
 *.test
 *.out
 gsd-assets.zip
+gsd-assets-v*.zip
 gsd.zip
 dist/
 coverage.*
@@ -26,6 +27,14 @@ go.work.sum
 .gsd/metrics/
 .gsd/test-graphs/
 .gsd/runtime/
+.gsd/gsd
+.gsd/gsd.exe
+.gsd/*.exe
+.gsd/*.old
+.gsd/*.bak
+.gsd/*.zip
+.gsd/runtime-manifest.json
+.gsd/activation-intent.json
 .worktrees/
 .proof-scratch/
 docs/scratch/
