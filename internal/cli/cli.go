@@ -53,6 +53,8 @@ Usage:
   gsd gate pipeline-topology  Deterministic shipment/worktree topology gate
   gsd gate dag-readiness  Read-only ready-set/critical-path/downstream-dependents report
   gsd gate closure-evidence  Write-time validation of a post-merge closure artifact
+  gsd gate line-endings   Fast (<30s) non-mutating newline and UTF-8 BOM preflight
+  gsd gate leaf-diff      Two-point leaf dispatch snapshot capture and surface-bounds verification
   gsd shipment cascade-close  Evidence-capturing CASCADE close (see ` + "`gsd shipment --help`" + `)
   gsd telemetry begin    Create a pre-execution telemetry context artifact
   gsd telemetry record  Record an execution epoch to the configured sink(s)
@@ -83,6 +85,8 @@ Subcommands:
   pipeline-topology  Deterministic shipment/worktree topology gate.
   dag-readiness      Read-only ready-set/critical-path/downstream-dependents report.
   closure-evidence   Write-time validation of a post-merge closure artifact.
+  line-endings       Fast (<30s) non-mutating newline and UTF-8 BOM preflight.
+  leaf-diff          Two-point leaf dispatch snapshot capture and surface-bounds verification.
 
 Copilot review:
   gsd gate copilot-review <pr> --repo <owner/name> [--enforcement auto|required|disabled]
@@ -383,6 +387,10 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 		return runGateCopilotReview(rest, stdout, stderr)
 	case "pipeline-topology":
 		return runGatePipelineTopology(rest, stdout, stderr)
+	case "line-endings":
+		return runGateLineEndings(rest, stdout, stderr)
+	case "leaf-diff":
+		return runGateLeafDiff(rest, stdout, stderr)
 	case "dag-readiness":
 		return runGateDAGReadiness(rest, stdout, stderr)
 	case "closure-evidence":
@@ -392,6 +400,204 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 		write(stderr, GateUsage)
 		return 2
 	}
+}
+
+func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
+	workspace, capture, verify := ".", "", ""
+	var allowed []string
+	allowedProvided, allowProduction, emitJSON := false, false, false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--json":
+			emitJSON = true
+		case a == "--workspace" || a == "--capture" || a == "--verify" || a == "--allowed-paths" || a == "--owned":
+			i++
+			if i >= len(args) {
+				writef(stderr, "Missing value for %s\n", a)
+				return 2
+			}
+			switch a {
+			case "--workspace":
+				workspace = args[i]
+			case "--capture":
+				capture = args[i]
+			case "--verify":
+				verify = args[i]
+			case "--allowed-paths", "--owned":
+				allowedProvided = true
+				if args[i] != "" {
+					allowed = append(allowed, strings.Split(args[i], ",")...)
+				}
+			}
+		case strings.HasPrefix(a, "--allow-production-delta="):
+			var err error
+			allowProduction, err = strconv.ParseBool(strings.TrimPrefix(a, "--allow-production-delta="))
+			if err != nil {
+				writeln(stderr, "Invalid --allow-production-delta")
+				return 2
+			}
+		default:
+			writef(stderr, "Unknown leaf-diff argument: %s\n", a)
+			return 2
+		}
+	}
+	if (capture == "") == (verify == "") || (verify != "" && !allowedProvided) {
+		writeln(stderr, "Specify exactly one of --capture or --verify; verification requires --allowed-paths")
+		return 2
+	}
+	root, err := filepath.Abs(workspace)
+	if err != nil {
+		writef(stderr, "workspace: %v\n", err)
+		return 2
+	}
+	file := capture
+	if verify != "" {
+		file = verify
+	}
+	resolved, err := ops.ResolveContainedPath(root, file)
+	if err != nil {
+		writef(stderr, "snapshot path: %v\n", err)
+		return 2
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		writeln(stderr, "invalid snapshot path")
+		return 2
+	}
+	rel = filepath.ToSlash(rel)
+	if capture != "" {
+		if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
+			writef(stderr, "snapshot directory: %v\n", err)
+			return 2
+		}
+		pre, err := gates.CaptureLeafDispatchSnapshot(root)
+		if err != nil {
+			writef(stderr, "snapshot capture: %v\n", err)
+			return 2
+		}
+		if _, exists := pre.Paths[rel]; exists {
+			writeln(stderr, "snapshot path already exists")
+			return 2
+		}
+		pre.CapturePath = rel
+		raw, err := json.MarshalIndent(pre, "", "  ")
+		if err != nil {
+			writef(stderr, "snapshot encoding: %v\n", err)
+			return 2
+		}
+		_, err = ops.CASWriteWithBackoff(context.Background(), root, rel, ops.CASBackoffConfig{}, func(state ops.FilePreState) ([]byte, error) {
+			if state.Exists {
+				return nil, errors.New("snapshot path already exists")
+			}
+			return append(raw, '\n'), nil
+		})
+		if err != nil {
+			writef(stderr, "snapshot write: %v\n", err)
+			return 2
+		}
+		if emitJSON {
+			b, _ := json.Marshal(map[string]any{"status": "captured", "snapshot_file": rel, "head_sha": pre.HeadSHA, "path_count": len(pre.Paths)})
+			writeln(stdout, string(b))
+		} else {
+			writef(stdout, "Leaf snapshot captured: %s\n", rel)
+		}
+		return 0
+	}
+	info, err := os.Lstat(resolved)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 64<<20 {
+		writeln(stderr, "snapshot is missing, unsafe, or oversized")
+		return 2
+	}
+	before, err := ops.CaptureFilePreState(root, rel)
+	if err != nil || !before.Exists || before.Size > 64<<20 {
+		writef(stderr, "snapshot read unavailable: %v\n", err)
+		return 2
+	}
+	var pre gates.LeafDispatchSnapshot
+	if err := json.Unmarshal(before.RawBytes, &pre); err != nil || pre.CapturePath != rel {
+		writeln(stderr, "invalid or mismatched snapshot")
+		return 2
+	}
+	if _, exists := pre.Paths[rel]; exists {
+		writeln(stderr, "snapshot path existed before capture")
+		return 2
+	}
+	delta, err := gates.ComputeLeafDelta(root, &pre)
+	if err != nil {
+		writef(stderr, "leaf delta: %v\n", err)
+		return 2
+	}
+	after, err := ops.CaptureFilePreState(root, rel)
+	if err != nil || !after.Exists || before.SHA256Hex != after.SHA256Hex || before.Mode != after.Mode {
+		writeln(stderr, "snapshot changed during verification")
+		return 2
+	}
+	var changed []string
+	for _, name := range delta.ChangedPaths {
+		if name != rel {
+			changed = append(changed, name)
+		}
+	}
+	delta.ChangedPaths = changed
+	check := gates.VerifyLeafSurfaceBounds(delta, allowed, allowProduction)
+	if emitJSON {
+		b, _ := json.Marshal(map[string]any{"status": check.Status, "token": check.Token, "message": check.Message, "details": check.Details, "delta": delta})
+		writeln(stdout, string(b))
+	} else {
+		writef(stdout, "%s: %s\n", check.Token, check.Message)
+	}
+	if check.Status != "passed" {
+		return 1
+	}
+	return 0
+}
+
+func runGateLineEndings(args []string, stdout, stderr io.Writer) int {
+	workspace := "."
+	emitJSON := false
+	var paths []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--json":
+			emitJSON = true
+		case "--workspace":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			workspace = args[i]
+		case "--path":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --path")
+				return 2
+			}
+			paths = append(paths, args[i])
+		default:
+			writef(stderr, "Unknown line-endings argument: %s\n", args[i])
+			return 2
+		}
+	}
+	report, err := gates.EvaluateLineEndingPreflight(workspace, paths)
+	if err != nil {
+		writef(stderr, "line-ending preflight: %v\n", err)
+		return 2
+	}
+	if emitJSON {
+		raw, err := json.MarshalIndent(report, "", "  ")
+		if err != nil {
+			return 2
+		}
+		writeln(stdout, string(raw))
+	} else {
+		writef(stdout, "CRLF: %d; mixed: %d; BOM: %d\n", report.CRLFCount, report.MixedNewlineCount, report.BOMCount)
+	}
+	if report.CRLFCount != 0 || report.MixedNewlineCount != 0 || report.BOMCount != 0 {
+		return 1
+	}
+	return 0
 }
 
 func hasHelpFlag(args []string) bool {
@@ -1040,23 +1246,17 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	if phase == "pre_claim" || phase == "post_claim" || phase == "lifecycle" {
 		readers := &gates.FilesystemTopologyReaders{Workspace: workspace, BacklogPrefix: backlogPrefixOf(workspace), ShipmentID: shipment, OwnedPaths: ownedPaths, AllowOwnedPending: phase == "post_claim" || phase == "lifecycle"}
 		var captureErr error
-		capture := captureBaseline
-		if !capture && len(blocking) == 0 && !claimNotObserved {
-			switch phase {
-			case "pre_claim":
-				capture = true
-			case "post_claim":
-				if b, _, berr := readers.WorktreeBaseline(); berr == nil && b == nil {
-					capture = true
-				}
-			}
-		}
+		capture := gates.ShouldCaptureWorktreeBaseline(captureBaseline)
 		if capture {
 			_, captureErr = gates.CaptureWorktreeBaselineForShipment(workspace, readers.BacklogPrefix, shipment)
 		}
 		wc := gates.WorktreeCleanlinessCheck(workspace, readers)
 		if captureErr != nil {
-			wc = gates.TopologyCheck{Name: "worktree_cleanliness", Status: "blocked", Token: gates.TokenWorktreeStatusUnavailable,
+			token := gates.TokenWorktreeStatusUnavailable
+			if strings.Contains(captureErr.Error(), "BASELINE_SHIPMENT_MISMATCH") {
+				token = "BASELINE_SHIPMENT_MISMATCH"
+			}
+			wc = gates.TopologyCheck{Name: "worktree_cleanliness", Status: "blocked", Token: token,
 				Message: "worktree baseline could not be captured: " + captureErr.Error(), Details: map[string]any{}}
 		}
 		wcStatus := wc.Status
@@ -1204,8 +1404,11 @@ func currentGitBranch(workspace string) string {
 	return ""
 }
 func init() {
-	// git/ensure-branch is CLI-only (MCP:false): .mcp.json tools stays unchanged.
+	// git/ensure-branch and git/sync-main are CLI-only (MCP:false): .mcp.json tools stays unchanged.
 	if err := ops.DefaultRegistry().Register(gitops.Spec()); err != nil {
+		panic(err)
+	}
+	if err := ops.DefaultRegistry().Register(gitops.SyncMainSpec()); err != nil {
 		panic(err)
 	}
 	if err := ops.RegisterReviewOperations(ops.DefaultRegistry()); err != nil {

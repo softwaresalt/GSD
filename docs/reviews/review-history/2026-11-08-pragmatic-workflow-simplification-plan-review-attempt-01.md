@@ -43,7 +43,7 @@ verdict: "PASS"
 * Verified explicit preservation of all six foundational Hard Gates (`HG-1` P-001/P-016 single active worktree & release sequencing, `HG-2` P-002/P-004 TDD Red-before-Green, `HG-3` P-009 merge-commit-only history, `HG-4` P-010 role boundaries, `HG-5` P-014/P-018 local + Copilot review gates, and `HG-6` Principles III/IV/VII/P-015 workspace containment & safe closure).
 
 ### 3.2 Python / Go Reviewer — `PASS` (1 P3 Advisory Applied In Place)
-* Verified `U3` (`CASWriteWithBackoff` in `internal/ops/caswrite.go`, depending on `U4`) implements `Attempt 0` initial try + up to 3 exponential-backoff retries (`100ms`, `400ms`, `1600ms` + `[0, 50ms)` cryptographic jitter), acquires workspace-standard `.<base>.lock`, performs two-point under-lock CAS verification (Check 1 post-lock and Check 2 immediately prior to `os.Rename`), re-reads `FilePreState` and re-invokes `mutate(pre)` before each retry, honors `ctx.Done()`, and fails closed with `ErrCASContentionExhausted` (`CAS_CONTENTION_EXHAUSTED`) after 3 retries with the target file and worktree intact.
+* Verified `U3` (`CASWriteWithBackoff` in `internal/ops/caswrite.go`) implements `Attempt 0` initial try + up to 3 exponential-backoff retries (`100ms`, `400ms`, `1600ms` + `[0, 50ms)` cryptographic jitter), acquires workspace-standard `.<base>.lock`, performs two-point under-lock CAS verification (Check 1 post-lock and Check 2 immediately prior to `os.Rename`), re-reads `FilePreState` and re-invokes `mutate(pre)` before each retry, honors `ctx.Done()`, and fails closed with `ErrCASContentionExhausted` (`CAS_CONTENTION_EXHAUSTED`) after 3 retries with the target file and worktree intact.
 * **P3-1 (Advisory — `internal/gitops/sync_main.go` in `U7`, applied in place)**: Explicitly include `--literal-pathspecs` on `git --literal-pathspecs stash push -u -m "gsd-sync-main-carry-forward" -- <dirty_carry_forward_paths...>` so carry-forward pathspecs match `RSR-2` literal pathspec discipline, and register `gitops.SyncMainSpec()` in `internal/cli/cli.go:1208` alongside `gitops.Spec()` to avoid an `ops -> gitops -> ops` import cycle.
 
 ### 3.3 Scope Boundary Auditor — `PASS`
@@ -67,7 +67,7 @@ verdict: "PASS"
 ### 3.7 Security Lens Reviewer — `PASS`
 * `U1` (`EvaluatePathIntersectionOwnership`) blocks on `ownedPaths ∩ dirtyForeignPaths != ∅` (`FOREIGN_FILE_OVERLAP`) and never stages or commits foreign files.
 * `U3` & `U4` enforce workspace containment and symlink/reparse rejection (`FILE_FLAG_OPEN_REPARSE_POINT` / `O_NOFOLLOW` / `os.Lstat`).
-* `U6` (`VerifyCheckpointTerminalCondition`) requires verified `MERGED` state + two-parent P-009 `mergeCommit.oid` ancestry + matching `callerRole` (`P-010`) or archived `shipped` status before auto-finalizing a checkpoint.
+* `U6` (`VerifyCheckpointTerminalCondition`) requires verified `MERGED` state + two-parent P-009 `mergeCommit.oid` ancestry + matching `callerRole` (`P-010`) or archived `shipped` status with complete operational closure before confirmed single-checkpoint finalization (`--checkpoint <filename> --confirm`).
 
 ## 4. Conclusion
 

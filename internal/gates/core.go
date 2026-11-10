@@ -547,6 +547,11 @@ func RunGateCheck(check CheckCommand, workspace string, changedFiles []string) G
 	failureReason := ""
 	if !passed {
 		failureReason = fmt.Sprintf("Command exited with non-zero code %d", exitCode)
+	} else if check.CheckType == "test" {
+		if err := ValidateNonVacuousTestRun([]byte(stdout), []byte(stderr), exitCode); err != nil {
+			passed = false
+			failureReason = err.Error()
+		}
 	}
 	return GateResult{
 		Name:          check.Name,

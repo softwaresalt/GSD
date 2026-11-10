@@ -1,0 +1,273 @@
+package gitops
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/ops"
+)
+
+// Outcome tokens and codes for git sync-main.
+const (
+	OutcomeMainSynced               = "MAIN_SYNCED"
+	OutcomeSyncRefused              = "MAIN_SYNC_REFUSED"
+	CodeCarryForwardRestoreConflict = "CARRY_FORWARD_RESTORE_CONFLICT"
+	CodeCarryForwardDigestMismatch  = "CARRY_FORWARD_DIGEST_MISMATCH"
+	CodeCarryForwardStashFailed     = "CARRY_FORWARD_STASH_FAILED"
+	CodeDefaultBranchPullFailed     = "DEFAULT_BRANCH_PULL_FAILED"
+	CodeDefaultBranchSwitchFailed   = "DEFAULT_BRANCH_SWITCH_FAILED"
+)
+
+// FileDigestPair records the canonical Git-LF SHA-256 digests of a path's index
+// and working-tree representations before and after stash/restore.
+type FileDigestPair struct {
+	Path           string `json:"path"`
+	IndexSHA256    string `json:"index_sha256"`
+	WorktreeSHA256 string `json:"worktree_sha256"`
+}
+
+func syncRefuse(code, msg string, data map[string]any) ops.OperationResult {
+	return ops.OperationResult{
+		Outcome: OutcomeSyncRefused,
+		OK:      false,
+		Code:    code,
+		Message: msg,
+		Data:    data,
+	}
+}
+
+func canonicalBytesDigest(rel string, raw []byte) string {
+	ext := strings.ToLower(filepath.Ext(rel))
+	if ext != ".bat" && ext != ".cmd" {
+		raw = ops.NormalizeManagedTextBytes(rel, raw)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func capturePathDigests(ctx context.Context, workspace, rel string) FileDigestPair {
+	pair := FileDigestPair{Path: rel}
+	full := filepath.Join(workspace, filepath.FromSlash(rel))
+	if st, err := os.Lstat(full); err == nil && st.Mode().IsRegular() {
+		if raw, rerr := os.ReadFile(full); rerr == nil {
+			pair.WorktreeSHA256 = canonicalBytesDigest(rel, raw)
+		}
+	}
+	// Only treat index entry as staged change if git diff --cached --name-only reports it,
+	// or capture the index blob digest directly so --index restoration can verify staged state.
+	if res, err := runGit(ctx, workspace, "--literal-pathspecs", "show", ":"+rel); err == nil && res.ExitCode == 0 {
+		pair.IndexSHA256 = canonicalBytesDigest(rel, res.Stdout)
+	}
+	return pair
+}
+
+func resolveBacklogPrefix(workspace string) string {
+	if root, err := backlogroot.Resolve(workspace, nil); err == nil {
+		base := filepath.Base(root)
+		if base != "" && base != "." {
+			return base + "/"
+		}
+	}
+	return ".backlogit/"
+}
+
+func collectDirtyCarryForwardPaths(workspace string) ([]string, map[string]FileDigestPair, error) {
+	backlogPrefix := resolveBacklogPrefix(workspace)
+	r := &gates.FilesystemTopologyReaders{
+		Workspace:     workspace,
+		BacklogPrefix: backlogPrefix,
+	}
+	entries, err := r.WorktreeStatus()
+	if err != nil {
+		return nil, nil, err
+	}
+	prefixes := r.CarryForwardPrefixes()
+	exact := make(map[string]bool)
+	for _, f := range r.CarryForwardPaths() {
+		exact[f] = true
+	}
+
+	isCarryForward := func(rel string) bool {
+		if gates.IsIgnoredRuntimeStatePath(rel) {
+			return false
+		}
+		if gates.IsPartAFile(rel, backlogPrefix) || exact[rel] {
+			return true
+		}
+		for _, p := range prefixes {
+			if p != "" && strings.HasPrefix(rel, p) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var docCandidates []string
+	for _, e := range entries {
+		if !isCarryForward(e.Path) && e.Index == '?' && e.Worktree == '?' && strings.HasPrefix(e.Path, "docs/") && strings.HasSuffix(e.Path, ".md") {
+			docCandidates = append(docCandidates, e.Path)
+		}
+	}
+	stashDocs := make(map[string]bool)
+	if len(docCandidates) > 0 {
+		accepted, _ := r.StashReferencedPaths(docCandidates)
+		for _, p := range accepted {
+			stashDocs[p] = true
+		}
+	}
+
+	seen := make(map[string]bool)
+	var dirty []string
+	for _, e := range entries {
+		if isCarryForward(e.Path) || stashDocs[e.Path] {
+			if !seen[e.Path] {
+				seen[e.Path] = true
+				dirty = append(dirty, e.Path)
+			}
+		}
+	}
+	sort.Strings(dirty)
+
+	ctx := context.Background()
+	digests := make(map[string]FileDigestPair, len(dirty))
+	for _, p := range dirty {
+		digests[p] = capturePathDigests(ctx, workspace, p)
+	}
+	return dirty, digests, nil
+}
+
+// SyncMainWithCarryForward stashes dirty P-011 carry-forward paths, switches to
+// defaultBranch, fast-forwards from origin/<defaultBranch>, and restores the
+// carry-forward stash with --index and post-restore digest verification.
+func SyncMainWithCarryForward(ctx context.Context, workspace, defaultBranch string) ops.OperationResult {
+	defaultBranch = strings.TrimSpace(defaultBranch)
+	if defaultBranch == "" {
+		defaultBranch = "main"
+	}
+	if gates.ValidateBranchShortName(defaultBranch) != nil || gates.IsOptionLike(defaultBranch) {
+		return syncRefuse("BRANCH_NAME_REJECTED", "default branch name failed validation", nil)
+	}
+	if !workspaceIsRepoTop(ctx, workspace) {
+		return syncRefuse("WORKSPACE_NOT_REPO_TOP", "the workspace is not the top level of its git repository", nil)
+	}
+	chk, err := runGit(ctx, workspace, "check-ref-format", "--branch", defaultBranch)
+	if err != nil || chk.ExitCode != 0 {
+		return syncRefuse("CHECK_REF_FORMAT_REJECTED", "git check-ref-format rejected the default branch name", nil)
+	}
+
+	dirtyPaths, preDigests, err := collectDirtyCarryForwardPaths(workspace)
+	if err != nil {
+		return syncRefuse("WORKTREE_STATUS_FAILED", fmt.Sprintf("could not inspect worktree status: %v", err), nil)
+	}
+
+	var stashOID string
+	if len(dirtyPaths) > 0 {
+		var prevStashOID string
+		if prevRes, perr := runGit(ctx, workspace, "rev-parse", "--verify", "-q", "refs/stash"); perr == nil && prevRes.ExitCode == 0 {
+			prevStashOID = strings.TrimSpace(string(prevRes.Stdout))
+		}
+		stashArgs := append([]string{"--literal-pathspecs", "stash", "push", "-u", "-m", "gsd-sync-main-carry-forward", "--"}, dirtyPaths...)
+		stashRes, serr := runGit(ctx, workspace, stashArgs...)
+		if serr != nil || stashRes.ExitCode != 0 {
+			return syncRefuse(CodeCarryForwardStashFailed, "git stash push failed on carry-forward paths", map[string]any{
+				"paths": dirtyPaths,
+			})
+		}
+		curRes, cerr := runGit(ctx, workspace, "rev-parse", "--verify", "-q", "refs/stash")
+		if cerr != nil || curRes.ExitCode != 0 {
+			return syncRefuse(CodeCarryForwardStashFailed, "could not resolve refs/stash after git stash push", nil)
+		}
+		stashOID = strings.TrimSpace(string(curRes.Stdout))
+		if stashOID == "" || stashOID == prevStashOID {
+			return syncRefuse(CodeCarryForwardStashFailed, "git stash push did not create a new stash entry", nil)
+		}
+	}
+
+	swRes, err := runGit(ctx, workspace, "checkout", defaultBranch)
+	if err != nil || swRes.ExitCode != 0 {
+		if stashOID != "" {
+			_, _ = runGit(ctx, workspace, "stash", "apply", "--index", stashOID)
+		}
+		return syncRefuse(CodeDefaultBranchSwitchFailed, fmt.Sprintf("git checkout %s failed (stash %s retained; recover with git stash apply --index %s)", defaultBranch, stashOID, stashOID), map[string]any{
+			"stash_oid": stashOID,
+		})
+	}
+
+	pullRes, err := runGit(ctx, workspace, "pull", "--ff-only", "origin", defaultBranch)
+	if err != nil || pullRes.ExitCode != 0 {
+		return syncRefuse(CodeDefaultBranchPullFailed, fmt.Sprintf("git pull --ff-only origin %s failed (stash %s retained; recover with git stash apply --index %s)", defaultBranch, stashOID, stashOID), map[string]any{
+			"stash_oid": stashOID,
+		})
+	}
+
+	if stashOID != "" {
+		applyRes, aerr := runGit(ctx, workspace, "stash", "apply", "--index", stashOID)
+		if aerr != nil || applyRes.ExitCode != 0 {
+			return syncRefuse(CodeCarryForwardRestoreConflict, fmt.Sprintf("git stash apply --index %s failed; stash retained in refs/stash", stashOID), map[string]any{
+				"stash_oid": stashOID,
+				"paths":     dirtyPaths,
+			})
+		}
+		for _, p := range dirtyPaths {
+			post := capturePathDigests(ctx, workspace, p)
+			pre := preDigests[p]
+			if post.WorktreeSHA256 != pre.WorktreeSHA256 || post.IndexSHA256 != pre.IndexSHA256 {
+				return syncRefuse(CodeCarryForwardDigestMismatch, fmt.Sprintf("post-restore digest mismatch on %s; stash %s retained", p, stashOID), map[string]any{
+					"stash_oid": stashOID,
+					"path":      p,
+					"pre":       pre,
+					"post":      post,
+				})
+			}
+		}
+		if topStash, terr := runGit(ctx, workspace, "rev-parse", "--verify", "-q", "refs/stash@{0}"); terr == nil && topStash.ExitCode == 0 && strings.TrimSpace(string(topStash.Stdout)) == stashOID {
+			_, _ = runGit(ctx, workspace, "stash", "drop", "refs/stash@{0}")
+		}
+	}
+
+	return ops.OperationResult{
+		Outcome: OutcomeMainSynced,
+		OK:      true,
+		Message: fmt.Sprintf("synchronized %s and restored %d carry-forward path(s)", defaultBranch, len(dirtyPaths)),
+		Data: map[string]any{
+			"default_branch":       defaultBranch,
+			"carry_forward_paths":  dirtyPaths,
+			"carry_forward_count":  len(dirtyPaths),
+			"transient_stash_used": stashOID != "",
+		},
+	}
+}
+
+// SyncMainSpec returns the registered operation spec for `git sync-main` (MCP: false).
+func SyncMainSpec() ops.OperationSpec {
+	return ops.OperationSpec{
+		Namespace:   "git",
+		Name:        "sync-main",
+		Description: "Stash dirty carry-forward state, switch to the default branch, pull --ff-only from origin, and restore carry-forward state with --index.",
+		Params: []ops.ParamSpec{
+			{Name: "workspace", Type: ops.ParamString, Required: false, Description: "Optional workspace directory (defaults to current working directory)."},
+			{Name: "default_branch", Type: ops.ParamString, Required: false, Description: "Optional default branch name (defaults to main)."},
+		},
+		MCP: false,
+		Handler: func(ctx context.Context, params map[string]any) (ops.OperationResult, error) {
+			ws, _ := params["workspace"].(string)
+			if strings.TrimSpace(ws) == "" {
+				var err error
+				ws, err = os.Getwd()
+				if err != nil {
+					return ops.OperationResult{Outcome: OutcomeSyncRefused, OK: false, Code: "WORKSPACE_UNAVAILABLE", Message: "working directory could not be determined"}, nil
+				}
+			}
+			branch, _ := params["default_branch"].(string)
+			return SyncMainWithCarryForward(ctx, ws, branch), nil
+		},
+	}
+}

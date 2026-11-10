@@ -113,6 +113,8 @@ func reviewErrorResult(err error) OperationResult {
 		code = "RECORDING_PENDING"
 	case errors.Is(err, ErrRecordingActive):
 		code = "RECORDING_ACTIVE"
+	case errors.Is(err, ErrPlanReviewPassCapReached):
+		code = "PLAN_REVIEW_PASS_CAP_REACHED"
 	}
 	return reviewRefusal(code, err.Error())
 }
@@ -127,13 +129,16 @@ func ReviewRecordResultSpec() OperationSpec {
 		Params: []ParamSpec{
 			{Name: "plan_path", Type: ParamString, Required: true, Description: "Workspace-relative path of the reviewed plan."},
 			{Name: "manifest_path", Type: ParamString, Required: true, Description: "Workspace-relative path of the review manifest."},
-			{Name: "artifact_path", Type: ParamString, Required: true, Description: "Workspace-relative path of the new immutable review artifact."},
+			{Name: "artifact_path", Type: ParamString, Description: "Workspace-relative path of the new immutable review artifact; omitted in in-place mode."},
+			{Name: "in_place", Type: ParamBool, Description: "Update the plan and review manifest in place."},
 			{Name: "artifact_body", Type: ParamString, Description: "Artifact content (mutually exclusive with artifact_body_file)."},
 			{Name: "artifact_body_file", Type: ParamString, Description: "Markdown or text file under the configured docs root or review scratch directory (mutually exclusive with artifact_body)."},
 			{Name: "attempt", Type: ParamInt, Required: true, Description: "Attempt number; must be the next attempt."},
 			{Name: "verdict", Type: ParamString, Required: true, Description: "Review verdict."},
 			{Name: "plan_revision", Type: ParamInt, Required: true, Description: "Plan revision that was reviewed."},
 			{Name: "dispatch_mode", Type: ParamString, Required: true, Description: "Review dispatch mode: " + dispatchModeList + "."},
+			{Name: "p0_open", Type: ParamInt, Description: "Current open P0 count for in-place review."},
+			{Name: "p1_open", Type: ParamInt, Description: "Current open P1 count for in-place review."},
 		},
 		MCP: true,
 		Handler: func(_ context.Context, p map[string]any) (OperationResult, error) {
@@ -143,6 +148,23 @@ func ReviewRecordResultSpec() OperationSpec {
 			}
 			str := func(k string) string { s, _ := p[k].(string); return s }
 			num := func(k string) int { n, _ := p[k].(int); return n }
+			inPlace, hasInPlace := p["in_place"].(bool)
+			artifactPath := strings.TrimSpace(str("artifact_path"))
+			if !hasInPlace && artifactPath == "" {
+				inPlace = true
+			}
+			if !inPlace && artifactPath == "" {
+				return reviewRefusal("RESULT_INVALID", "artifact_path is required outside in-place mode"), nil
+			}
+			verdict := str("verdict")
+			for _, k := range []string{"p0_open", "p1_open"} {
+				if raw, ok := p[k]; ok {
+					n, valid := asNonNegativeInt(raw)
+					if !valid || (verdict == "PASS" && n != 0) {
+						return reviewRefusal("RESULT_INVALID", fmt.Sprintf("verdict %q contradicts %s", verdict, k)), nil
+					}
+				}
+			}
 			body, hasBody := p["artifact_body"].(string)
 			bodyFile, hasFile := p["artifact_body_file"].(string)
 			if hasBody == hasFile {
@@ -162,10 +184,16 @@ func ReviewRecordResultSpec() OperationSpec {
 			if !validDispatchMode(mode) {
 				return reviewRefusal("RESULT_INVALID", "dispatch_mode must be "+dispatchModeList), nil
 			}
+			extras := map[string]any{"dispatch_mode": mode}
+			for _, k := range []string{"p0_open", "p1_open"} {
+				if value, ok := p[k]; ok {
+					extras[k] = value
+				}
+			}
 			err := RecordReviewResult(root, ReviewResult{
 				PlanPath: str("plan_path"), ManifestPath: str("manifest_path"), ArtifactPath: str("artifact_path"),
 				ArtifactBody: content, Attempt: num("attempt"), Verdict: str("verdict"), PlanRevision: num("plan_revision"),
-				RosterExtras: map[string]any{"dispatch_mode": mode},
+				RosterExtras: extras, InPlace: inPlace,
 			})
 			if err != nil {
 				return reviewErrorResult(err), nil

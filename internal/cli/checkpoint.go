@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/softwaresalt/GSD/internal/checkpoint"
@@ -17,6 +18,7 @@ const CheckpointUsage = `gsd checkpoint — guarded checkpoint operations
 Usage:
   gsd checkpoint create (--state-dump-file <path> | --state-dump-json <json>)
   gsd checkpoint scan [--json]
+  gsd checkpoint finalize-merged --role <stage|ship> [--checkpoint <filename> --confirm] [--pr <n>] [--shipment <id>] [--json]
   gsd checkpoint help
 
 create validates the payload (including a specific resume_hint) strictly
@@ -28,6 +30,11 @@ never reaches the delegated call.
 scan classifies every record under the checkpoint store (VALID,
 LEGACY_NO_SCHEMA_VERSION, QUARANTINED), never rewrites a record, and exits 3 when
 the blocking set is non-empty.
+
+finalize-merged inspects active checkpoints for the calling role against terminal
+PR merge or shipment closure proof (read-only when --checkpoint is omitted), or
+resolves a single explicitly named checkpoint when both --checkpoint <filename>
+and --confirm are passed.
 `
 
 func runCheckpoint(args []string, stdout, stderr io.Writer) int {
@@ -40,6 +47,8 @@ func runCheckpoint(args []string, stdout, stderr io.Writer) int {
 		return runCheckpointCreate(args[1:], stdout, stderr)
 	case "scan":
 		return runCheckpointScan(args[1:], stdout, stderr)
+	case "finalize-merged":
+		return runCheckpointFinalizeMerged(args[1:], stdout, stderr)
 	}
 	writef(stderr, "gsd checkpoint: unknown subcommand %q\n", args[0])
 	write(stderr, CheckpointUsage)
@@ -154,4 +163,140 @@ func runCheckpointScan(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return rep.ExitCode()
+}
+
+func runCheckpointFinalizeMerged(args []string, stdout, stderr io.Writer) int {
+	var (
+		role           string
+		checkpointName string
+		confirmed      bool
+		prNumber       int
+		shipmentID     string
+		asJSON         bool
+	)
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, val, hasEq := strings.Cut(a, "=")
+		switch name {
+		case "-h", "--help":
+			write(stdout, CheckpointUsage)
+			return 0
+		case "--json":
+			if hasEq {
+				return checkpointUsageError(stderr, "finalize-merged: --json takes no value")
+			}
+			asJSON = true
+		case "--confirm":
+			if hasEq {
+				return checkpointUsageError(stderr, "finalize-merged: --confirm takes no value")
+			}
+			confirmed = true
+		case "--role", "--checkpoint", "--pr", "--shipment":
+			if !hasEq {
+				if i+1 >= len(args) {
+					return checkpointUsageError(stderr, "finalize-merged: %s requires a value", name)
+				}
+				i++
+				val = args[i]
+			}
+			switch name {
+			case "--role":
+				role = strings.TrimSpace(val)
+			case "--checkpoint":
+				checkpointName = strings.TrimSpace(val)
+			case "--pr":
+				n, err := strconv.Atoi(strings.TrimSpace(val))
+				if err != nil || n <= 0 {
+					return checkpointUsageError(stderr, "finalize-merged: invalid --pr value %q", val)
+				}
+				prNumber = n
+			case "--shipment":
+				shipmentID = strings.TrimSpace(val)
+			}
+		default:
+			return checkpointUsageError(stderr, "finalize-merged: unknown argument %q", a)
+		}
+	}
+	if role != "stage" && role != "ship" {
+		return checkpointUsageError(stderr, "finalize-merged: --role <stage|ship> is required")
+	}
+	if confirmed && checkpointName == "" {
+		return checkpointUsageError(stderr, "finalize-merged: --confirm requires an explicit --checkpoint <filename>")
+	}
+	if checkpointName != "" && !confirmed {
+		return checkpointUsageError(stderr, "finalize-merged: --checkpoint <filename> requires explicit --confirm")
+	}
+
+	ws, err := os.Getwd()
+	if err != nil {
+		writeln(stderr, "gsd checkpoint: working directory could not be determined")
+		return 1
+	}
+
+	ctx := context.Background()
+	candidates, err := checkpoint.AutoFinalizeEligibleCheckpoints(ctx, ws, role)
+	if err != nil {
+		writef(stderr, "CHECKPOINT_FINALIZE_ERROR: %v\n", err)
+		return 1
+	}
+	var filtered []checkpoint.TerminalProof
+	for _, c := range candidates {
+		if prNumber > 0 && c.PRNumber != prNumber {
+			continue
+		}
+		if shipmentID != "" && c.ShipmentID != shipmentID {
+			continue
+		}
+		filtered = append(filtered, c)
+	}
+	if filtered == nil {
+		filtered = []checkpoint.TerminalProof{}
+	}
+
+	if checkpointName == "" {
+		if asJSON {
+			b, _ := json.MarshalIndent(map[string]any{
+				"mode":       "inspect",
+				"role":       role,
+				"candidates": filtered,
+			}, "", "  ")
+			writeln(stdout, string(b))
+		} else {
+			writef(stdout, "finalize-merged inspect (role=%s): %d eligible candidate(s)\n", role, len(filtered))
+			for _, c := range filtered {
+				writef(stdout, "  %s  kind=%s  phase=%s  sha256=%s\n", c.Filename, c.Kind, c.Phase, c.ExpectedSHA256)
+			}
+		}
+		return 0
+	}
+
+	var matched *checkpoint.TerminalProof
+	for i := range filtered {
+		if filtered[i].Filename == checkpointName {
+			matched = &filtered[i]
+			break
+		}
+	}
+	if matched == nil {
+		writef(stderr, "CHECKPOINT_FINALIZE_REFUSED: checkpoint %q is not an eligible terminal checkpoint for role %s\n", checkpointName, role)
+		return 1
+	}
+
+	res, err := checkpoint.AutoFinalizeCheckpointWithCAS(ctx, ws, role, checkpointName, true, *matched)
+	if err != nil {
+		writef(stderr, "CHECKPOINT_FINALIZE_REFUSED: %v\n", err)
+		return 1
+	}
+	if asJSON {
+		b, _ := json.MarshalIndent(map[string]any{
+			"mode":   "resolve",
+			"role":   role,
+			"result": res,
+			"proof":  matched,
+		}, "", "  ")
+		writeln(stdout, string(b))
+	} else {
+		writef(stdout, "CHECKPOINT_FINALIZED %s (role=%s, kind=%s)\n", res.Filename, role, matched.Kind)
+	}
+	return 0
 }

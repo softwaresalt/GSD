@@ -27,9 +27,9 @@ predicate is checkable: it names two statements or sources that must agree.
 |---|---|---|
 | 1 | **Lifecycle/temporal consistency** | Every before/after, "merged", "shipped" or "completed" claim agrees with real commit order and timestamps, and no artifact asserts a state as current that its own record time shows was not yet true; historical observations explicitly stated as such are valid. |
 | 2 | **Status consistency across frontmatter/headings/conditions/summaries/follow-ups/verdicts** | A status or verdict stated in frontmatter, headings, condition lists, summaries, follow-up lists and verdict sentences is the same value everywhere in the artifact. |
-| 3 | **Immutable evidence semantics** | Committed evidence names only an immutable observed state (the `last_code_affecting_head` or an explicitly named observed revision), never the current PR HEAD and never its own commit. |
+| 3 | **Immutable evidence semantics** | Committed evidence names only an immutable observed state (the `last_code_affecting_head` or an explicitly named observed revision), never the current PR HEAD, never its own commit SHA, and never live worktree hashes. |
 | 4 | **PR/commit/branch/task/shipment identity consistency** | Every PR number, commit, branch, task ID and shipment ID cited resolves to the same entity everywhere it appears. |
-| 5 | **Quantitative consistency** | Every count (tests, findings, items, cycles, rounds) agrees with the underlying record it summarizes and with every other place it is repeated. |
+| 5 | **Quantitative consistency** | Every count (tests, findings, items, cycles, rounds) agrees with the underlying record it summarizes and with every other place it is repeated; committed Markdown artifacts are never required to cite volatile self-referential file-count denominators (such as total repository or allowlist file counts). |
 | 6 | **Ownership/role attribution consistency** | Every statement of who did, owns or approved something names the role the governing policy assigns, and agrees across artifacts. |
 | 7 | **Path/cross-reference integrity** | Every referenced file, ID or heading exists on the committed branch tree at the stated path, including moved, archived or compacted files and their relocation stubs. |
 | 8 | **Scope/distribution wording consistency** | Wording about what is in scope, what ships, and where it is distributed (this workspace versus installed workspaces) agrees with what the change actually does. |
@@ -60,7 +60,11 @@ immutable `last_code_affecting_head` or an explicitly named observed revision.
 
 A rule that requires a committed file to name its own commit is MALFORMED: the
 value cannot exist inside the commit that contains it, and substituting a new
-value after every push never converges. Such a rule is restructured so the
+value after every push never converges. Likewise, committed Markdown files
+(plans, reviews, compound learnings, closure records, and backlog items) MUST
+NOT be required to cite volatile self-referential file counts (such as total
+repository or allowlist file counts), their own commit SHAs, or live worktree
+hashes. Such a rule is restructured so the
 mutable surface carries the current-HEAD claim, never re-substituted round after
 round.
 

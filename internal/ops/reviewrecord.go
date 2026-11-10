@@ -1,6 +1,8 @@
 package ops
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,13 +23,14 @@ import (
 
 // Recorder errors.
 var (
-	ErrArtifactExists        = errors.New("review artifact already exists and is immutable")
-	ErrAttemptOutOfOrder     = errors.New("review attempt is not the next attempt")
-	ErrReviewResultInvalid   = errors.New("review result is invalid")
-	ErrPlanRevisionMismatch  = errors.New("review result plan revision does not match the plan")
-	ErrManifestNotRecordable = errors.New("existing review manifest cannot be appended to")
-	ErrRecordingPending      = errors.New("a review recording is pending; run RecoverReviewRecording")
-	ErrRecordingActive       = errors.New("a review recording is currently active for this manifest")
+	ErrArtifactExists           = errors.New("review artifact already exists and is immutable")
+	ErrAttemptOutOfOrder        = errors.New("review attempt is not the next attempt")
+	ErrReviewResultInvalid      = errors.New("review result is invalid")
+	ErrPlanRevisionMismatch     = errors.New("review result plan revision does not match the plan")
+	ErrManifestNotRecordable    = errors.New("existing review manifest cannot be appended to")
+	ErrRecordingPending         = errors.New("a review recording is pending; run RecoverReviewRecording")
+	ErrRecordingActive          = errors.New("a review recording is currently active for this manifest")
+	ErrPlanReviewPassCapReached = errors.New("plan review pass cap reached")
 	// errSimulatedCrash is the test seam's "process died here" signal: the
 	// recorder returns immediately without rolling back.
 	errSimulatedCrash = errors.New("simulated crash")
@@ -56,6 +59,21 @@ type ReviewResult struct {
 	// RosterExtras are additional keys stored on the roster entry. They never
 	// override attempt, artifact, verdict or plan_revision.
 	RosterExtras map[string]any
+	InPlace      bool
+}
+
+const MaxPlanReviewPasses = 2
+
+func ValidatePlanReviewPassBudget(manifest *CanonicalReviewManifest, verdict string) error {
+	if verdict != "PASS" && verdict != "FAIL" {
+		return fmt.Errorf("%w: unsupported in-place verdict %q", ErrReviewResultInvalid, verdict)
+	}
+	if manifest != nil && manifest.LatestAttempt != nil {
+		if *manifest.LatestAttempt >= MaxPlanReviewPasses {
+			return ErrPlanReviewPassCapReached
+		}
+	}
+	return nil
 }
 
 // RecoveryOutcome reports what RecoverReviewRecording did.
@@ -114,6 +132,17 @@ func RecordReviewResult(root string, r ReviewResult) error {
 }
 
 func recordReviewResult(root string, r ReviewResult, hook func(step string) error) error {
+	for _, k := range []string{"p0_open", "p1_open"} {
+		if raw, ok := r.RosterExtras[k]; ok {
+			n, valid := asNonNegativeInt(raw)
+			if !valid || (r.Verdict == "PASS" && n != 0) {
+				return fmt.Errorf("%w: verdict contradicts %s", ErrReviewResultInvalid, k)
+			}
+		}
+	}
+	if r.InPlace || strings.TrimSpace(r.ArtifactPath) == "" || r.ArtifactPath == r.ManifestPath {
+		return recordInPlaceReviewResult(root, r)
+	}
 	release, err := acquireManifestLock(root, r.ManifestPath)
 	if err != nil {
 		return err
@@ -229,6 +258,257 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 	return nil
 }
 
+// recordInPlaceReviewResult keeps a durable intent until the two-file CAS
+// batch completes. Recovery can distinguish old and new states after a crash.
+func recordInPlaceReviewResult(root string, r ReviewResult) error {
+	if strings.EqualFold(r.Verdict, "ADVISORY") {
+		p0, ok0 := asNonNegativeInt(r.RosterExtras["p0_open"])
+		p1, ok1 := asNonNegativeInt(r.RosterExtras["p1_open"])
+		if !ok0 || !ok1 || p0 != 0 || p1 != 0 {
+			return fmt.Errorf("%w: advisory requires explicit zero P0 and P1 counts", ErrReviewResultInvalid)
+		}
+		r.Verdict = "PASS"
+	}
+	release, err := acquireManifestLock(root, r.ManifestPath)
+	if err != nil {
+		return err
+	}
+	defer release()
+	realRoot, err := resolveRoot(root)
+	if err != nil {
+		return err
+	}
+	_, planRel, err := containedRel(realRoot, root, r.PlanPath)
+	if err != nil {
+		return err
+	}
+	_, manifestRel, err := containedRel(realRoot, root, r.ManifestPath)
+	if err != nil {
+		return err
+	}
+	if err := validateReviewSurfacePath(realRoot, planRel, "plan"); err != nil {
+		return err
+	}
+	if err := validateReviewSurfacePath(realRoot, manifestRel, "manifest"); err != nil {
+		return err
+	}
+	if strings.EqualFold(planRel, manifestRel) || sameFileAt(filepath.Join(realRoot, filepath.FromSlash(planRel)), filepath.Join(realRoot, filepath.FromSlash(manifestRel))) {
+		return fmt.Errorf("%w: plan and manifest must be distinct", ErrReviewResultInvalid)
+	}
+	pending, err := findPendingIntentForManifest(realRoot, manifestRel)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(pending); err == nil {
+		return ErrRecordingPending
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	oldPlan, err := CaptureFilePreState(realRoot, planRel)
+	if err != nil {
+		return err
+	}
+	oldManifest, err := CaptureFilePreState(realRoot, manifestRel)
+	if err != nil {
+		return err
+	}
+	planNew, manifestNew, err := prepareInPlaceRecording(planRel, manifestRel, oldPlan, oldManifest, r)
+	if err != nil {
+		return err
+	}
+	intent := reviewIntent{Version: 2, Manifest: manifestRel, Plan: planRel, Attempt: r.Attempt,
+		PlanOldSHA256: oldPlan.SHA256Hex, PlanOld: oldPlan.RawBytes, PlanNew: planNew,
+		ManifestOld: oldManifest.RawBytes, ManifestNew: manifestNew, ManifestExists: oldManifest.Exists,
+		PlanMode: oldPlan.Mode, ManifestMode: oldManifest.Mode}
+	intentBytes, err := json.Marshal(intent)
+	if err != nil {
+		return err
+	}
+	intentAbs := intentMarkerAbs(realRoot, manifestRel)
+	if err := createExclusive(realRoot, intentAbs, intentBytes); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return ErrRecordingPending
+		}
+		return fmt.Errorf("record review: write intent: %w", err)
+	}
+	err = CASBatchWriteWithBackoff(context.Background(), realRoot, []string{planRel, manifestRel}, CASBackoffConfig{}, func(pre map[string]FilePreState) (map[string][]byte, error) {
+		if !sameCAS(pre[planRel], oldPlan) || !sameCAS(pre[manifestRel], oldManifest) {
+			return nil, ErrCASConflict
+		}
+		return map[string][]byte{planRel: planNew, manifestRel: manifestNew}, nil
+	})
+	if err != nil {
+		nowPlan, pErr := CaptureFilePreState(realRoot, planRel)
+		nowManifest, mErr := CaptureFilePreState(realRoot, manifestRel)
+		if pErr == nil && mErr == nil && sameCAS(nowPlan, oldPlan) && sameCAS(nowManifest, oldManifest) {
+			if removeErr := removeIntent(intentAbs); removeErr != nil {
+				return fmt.Errorf("%w; intent cleanup failed: %v", err, removeErr)
+			}
+		}
+		return err
+	}
+	return removeIntent(intentAbs)
+}
+
+var volatileReviewReference = regexp.MustCompile(`(?i)(\{\{[^}]*\b(?:HEAD|COMMIT|SHA|WORKTREE)[^}]*\}\}|<\s*(?:head|commit|worktree)[-_ ]?(?:sha|hash)\s*>|\$\(git\s+(?:rev-parse|status)[^)]*\))`)
+var volatileLiveHash = regexp.MustCompile(`(?i)\b(?:this|own|current)\s+(?:file|commit|head|worktree)(?:\s+(?:sha|hash|commit))?\s*[:=]\s*` + "`?" + `[0-9a-f]{7,64}\b`)
+
+func prepareInPlaceRecording(planRel, manifestRel string, plan, manifest FilePreState, r ReviewResult) ([]byte, []byte, error) {
+	if !plan.Exists || r.Attempt < 1 || r.PlanRevision < 0 || len(r.ArtifactBody) == 0 {
+		return nil, nil, fmt.Errorf("%w: missing plan, review body, attempt, or revision", ErrReviewResultInvalid)
+	}
+	for _, v := range []struct {
+		path string
+		data []byte
+	}{{"summary.md", r.ArtifactBody}} {
+		if !bytes.Equal(v.data, NormalizeManagedTextBytes(v.path, v.data)) || volatileReviewReference.Match(v.data) || volatileLiveHash.Match(v.data) {
+			return nil, nil, fmt.Errorf("%w: non-canonical or volatile review content in %s", ErrReviewResultInvalid, v.path)
+		}
+	}
+	planRaw := NormalizeManagedTextBytes(planRel, plan.RawBytes)
+	manifestRaw := NormalizeManagedTextBytes(manifestRel, manifest.RawBytes)
+	for _, v := range []struct {
+		path string
+		data []byte
+	}{{planRel, planRaw}, {manifestRel, manifestRaw}} {
+		if volatileReviewReference.Match(v.data) || volatileLiveHash.Match(v.data) {
+			return nil, nil, fmt.Errorf("%w: non-canonical or volatile review content in %s", ErrReviewResultInvalid, v.path)
+		}
+	}
+	for _, k := range []string{"p0_open", "p1_open"} {
+		if raw, ok := r.RosterExtras[k]; ok {
+			n, valid := asNonNegativeInt(raw)
+			if !valid || (r.Verdict == "PASS" && n != 0) {
+				return nil, nil, fmt.Errorf("%w: verdict contradicts %s", ErrReviewResultInvalid, k)
+			}
+		}
+	}
+	planID, err := checkPlanRevision(planRaw, r.PlanRevision)
+	if err != nil {
+		return nil, nil, err
+	}
+	if planID == "" {
+		planID = planIDFromPath(planRel)
+	}
+	top := map[string]any{}
+	body := ""
+	framed := strings.EqualFold(path.Ext(manifestRel), ".md")
+	next := 1
+	if manifest.Exists {
+		m, q := NormalizeReviewManifest(manifestRaw)
+		if q != nil {
+			return nil, nil, fmt.Errorf("%w: quarantined: %s", ErrManifestNotRecordable, q.Detail)
+		}
+		if m.PlanID != planID || (m.PlanPath != "" && cleanPlanPath(m.PlanPath) != cleanPlanPath(planRel)) ||
+			(m.Family != ManifestFamilyA && m.Family != ManifestFamilyC) {
+			return nil, nil, ErrManifestNotRecordable
+		}
+		if err := ValidateCanonicalReviewManifest(m); err != nil {
+			return nil, nil, fmt.Errorf("%w: %v", ErrManifestNotRecordable, err)
+		}
+		if err := ValidatePlanReviewPassBudget(&m, r.Verdict); err != nil {
+			return nil, nil, err
+		}
+		if m.LatestAttempt != nil {
+			next = *m.LatestAttempt + 1
+		}
+		yamlText, rest, isFramed, _ := splitFrontmatter(string(manifestRaw))
+		body, framed = rest, isFramed
+		if yaml.Unmarshal([]byte(yamlText), &top) != nil || top == nil {
+			return nil, nil, ErrManifestNotRecordable
+		}
+	} else if err := ValidatePlanReviewPassBudget(nil, r.Verdict); err != nil {
+		return nil, nil, err
+	}
+	if r.Attempt != next {
+		return nil, nil, fmt.Errorf("%w: got %d, next is %d", ErrAttemptOutOfOrder, r.Attempt, next)
+	}
+	if top["plan_id"] == nil {
+		top["plan_id"] = planID
+	}
+	if top["plan_path"] == nil && top["plan"] == nil {
+		top["plan_path"] = planRel
+	}
+	for _, k := range []string{"p0_open", "p1_open"} {
+		if count, ok := r.RosterExtras[k]; ok {
+			top[k] = count
+		} else if r.Verdict == "PASS" && top[k] != nil {
+			if n, ok := asNonNegativeInt(top[k]); !ok || n != 0 {
+				return nil, nil, fmt.Errorf("%w: PASS requires current zero %s", ErrReviewResultInvalid, k)
+			}
+		}
+	}
+	entry := map[string]any{}
+	for k, v := range r.RosterExtras {
+		entry[k] = v
+	}
+	entry["attempt"], entry["artifact"], entry["verdict"], entry["plan_revision"] = r.Attempt, manifestRel, r.Verdict, r.PlanRevision
+	roster, _ := top["attempts"].([]any)
+	top["attempts"] = append(roster, entry)
+	top["latest_attempt"], top["latest_artifact"], top["verdict"], top["plan_revision"] = r.Attempt, manifestRel, r.Verdict, r.PlanRevision
+	y, err := yaml.Marshal(top)
+	if err != nil {
+		return nil, nil, err
+	}
+	body = upsertReviewSection(body, "Latest Review Summary", strings.TrimSpace(string(r.ArtifactBody)))
+	manifestNew := append([]byte(nil), y...)
+	if framed {
+		manifestNew = []byte("---\n" + string(y) + "---\n" + body)
+	}
+	manifestNew = NormalizeManagedTextBytes(manifestRel, manifestNew)
+	m, q := NormalizeReviewManifest(manifestNew)
+	if q != nil || ValidateCanonicalReviewManifest(m) != nil {
+		return nil, nil, fmt.Errorf("%w: invalid updated manifest", ErrReviewResultInvalid)
+	}
+	hist := fmt.Sprintf("review attempt %d: %s (plan revision %d) -> %s", r.Attempt, r.Verdict, r.PlanRevision, manifestRel)
+	planNew, err := updatePlanReviewReference(planRaw, manifestRel, hist)
+	if err != nil {
+		return nil, nil, err
+	}
+	section := fmt.Sprintf("Review pass %d: **%s** (plan revision %d). See `%s`.", r.Attempt, r.Verdict, r.PlanRevision, manifestRel)
+	planOut := NormalizeManagedTextBytes(planRel, []byte(upsertReviewSection(string(planNew), "Plan Review", section)))
+	return planOut, manifestNew, nil
+}
+
+func upsertReviewSection(text, title, content string) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	start, end, fence := -1, len(lines), ""
+	for i, line := range lines {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "```") || strings.HasPrefix(trim, "~~~") {
+			mark := trim[:3]
+			if fence == "" {
+				fence = mark
+			} else if fence == mark {
+				fence = ""
+			}
+			continue
+		}
+		if fence != "" || strings.HasPrefix(line, "    ") {
+			continue
+		}
+		if start < 0 && trim == "## "+title {
+			start = i
+			continue
+		}
+		if start >= 0 && (strings.HasPrefix(trim, "# ") || strings.HasPrefix(trim, "## ")) {
+			end = i
+			break
+		}
+	}
+	replacement := []string{"## " + title, "", content, ""}
+	if start < 0 {
+		if len(lines) == 1 && lines[0] == "" {
+			lines = nil
+		}
+		lines = append(lines, "")
+		lines = append(lines, replacement...)
+	} else {
+		lines = append(append(append([]string(nil), lines[:start]...), replacement...), lines[end:]...)
+	}
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n"
+}
+
 // restoreManifest puts the manifest back to its pre-recording state: the
 // original bytes, or no file when the recording created it.
 func restoreManifest(p *preparedRecording) error {
@@ -248,14 +528,20 @@ type preparedRecording struct {
 }
 
 type reviewIntent struct {
-	Version        int    `json:"version"`
-	Manifest       string `json:"manifest"`
-	Plan           string `json:"plan"`
-	Artifact       string `json:"artifact"`
-	Attempt        int    `json:"attempt"`
-	ArtifactSHA256 string `json:"artifact_sha256"`
-	PlanOldSHA256  string `json:"plan_old_sha256"`
-	PlanNew        []byte `json:"plan_new"`
+	Version        int         `json:"version"`
+	Manifest       string      `json:"manifest"`
+	Plan           string      `json:"plan"`
+	Artifact       string      `json:"artifact"`
+	Attempt        int         `json:"attempt"`
+	ArtifactSHA256 string      `json:"artifact_sha256"`
+	PlanOldSHA256  string      `json:"plan_old_sha256"`
+	PlanNew        []byte      `json:"plan_new"`
+	PlanOld        []byte      `json:"plan_old,omitempty"`
+	ManifestOld    []byte      `json:"manifest_old,omitempty"`
+	ManifestNew    []byte      `json:"manifest_new,omitempty"`
+	ManifestExists bool        `json:"manifest_exists,omitempty"`
+	PlanMode       os.FileMode `json:"plan_mode,omitempty"`
+	ManifestMode   os.FileMode `json:"manifest_mode,omitempty"`
 }
 
 func pendingIntentRel(manifestRel string) string {
@@ -979,10 +1265,13 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 		return "", fmt.Errorf("recover: read intent: %w", err)
 	}
 	var in reviewIntent
-	if json.Unmarshal(raw, &in) != nil || in.Version != 1 || (in.Manifest != mRel && !manifestPathsAlias(realRoot, in.Manifest, mRel)) {
+	if json.Unmarshal(raw, &in) != nil || (in.Version != 1 && in.Version != 2) || (in.Manifest != mRel && !manifestPathsAlias(realRoot, in.Manifest, mRel)) {
 		// The marker is created before anything else is written, so a torn or
 		// foreign one names no work to undo.
 		return RecoveryRolledBack, removeIntent(intentAbs)
+	}
+	if in.Version == 2 {
+		return recoverInPlaceRecording(realRoot, mRel, manifestAbs, intentAbs, in)
 	}
 	artifactAbs, artifactRel, err := containedRel(realRoot, root, in.Artifact)
 	if err != nil {
@@ -1052,6 +1341,64 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 		return "", fmt.Errorf("recover: roll back not durable, intent marker retained: %w", err)
 	}
 	return RecoveryRolledBack, removeIntent(intentAbs)
+}
+
+func recoverInPlaceRecording(root, manifestRel, manifestAbs, intentAbs string, in reviewIntent) (RecoveryOutcome, error) {
+	planAbs, planRel, err := containedRel(root, root, in.Plan)
+	if err != nil {
+		return "", err
+	}
+	if err := validateReviewSurfacePath(root, planRel, "plan"); err != nil {
+		return "", err
+	}
+	if strings.EqualFold(planRel, manifestRel) || len(in.PlanOld) == 0 || len(in.PlanNew) == 0 ||
+		len(in.ManifestNew) == 0 || sha256Hex(in.PlanOld) != in.PlanOldSHA256 {
+		return "", errors.New("recover: invalid in-place intent")
+	}
+	m, q := NormalizeReviewManifest(in.ManifestNew)
+	if q != nil || ValidateCanonicalReviewManifest(m) != nil || m.LatestAttempt == nil ||
+		*m.LatestAttempt != in.Attempt || m.LatestArtifact != manifestRel || cleanPlanPath(m.PlanPath) != cleanPlanPath(planRel) {
+		return "", errors.New("recover: invalid in-place manifest")
+	}
+	plan, err := CaptureFilePreState(root, planRel)
+	if err != nil || !plan.Exists || plan.Mode != in.PlanMode {
+		return "", errors.New("recover: plan is unavailable or changed")
+	}
+	manifest, err := CaptureFilePreState(root, manifestRel)
+	if err != nil {
+		return "", err
+	}
+	planOld := plan.SHA256Hex == in.PlanOldSHA256
+	planNew := plan.SHA256Hex == sha256Hex(in.PlanNew)
+	manifestNew := manifest.Exists && manifest.SHA256Hex == sha256Hex(in.ManifestNew)
+	manifestOld := (!in.ManifestExists && !manifest.Exists) ||
+		(in.ManifestExists && manifest.Exists && manifest.Mode == in.ManifestMode && manifest.SHA256Hex == sha256Hex(in.ManifestOld))
+	if !planOld && !planNew || !manifestOld && !manifestNew {
+		return "", errors.New("recover: in-place targets changed; manual repair required")
+	}
+	if manifestNew && in.ManifestExists && manifest.Mode != in.ManifestMode {
+		return "", errors.New("recover: manifest mode changed")
+	}
+	target, expected := in.PlanOld, sha256Hex(in.PlanNew)
+	outcome := RecoveryRolledBack
+	if manifestNew {
+		target, expected, outcome = in.PlanNew, in.PlanOldSHA256, RecoveryRolledForward
+	}
+	if (manifestNew && !planNew) || (!manifestNew && !planOld) {
+		_, err := CASWriteWithBackoff(context.Background(), root, planRel, CASBackoffConfig{}, func(pre FilePreState) ([]byte, error) {
+			if !pre.Exists || pre.Mode != in.PlanMode || pre.SHA256Hex != expected {
+				return nil, ErrCASConflict
+			}
+			return target, nil
+		})
+		if err != nil {
+			return "", fmt.Errorf("recover: in-place plan: %w", err)
+		}
+	}
+	if err := syncDirsDurable(filepath.Dir(planAbs), filepath.Dir(manifestAbs)); err != nil {
+		return "", fmt.Errorf("recover: in-place state not durable: %w", err)
+	}
+	return outcome, removeIntent(intentAbs)
 }
 
 func syncRollbackDirs(artifactAbs string, artifactUnlinked bool, manifestAbs, planAbs string) error {

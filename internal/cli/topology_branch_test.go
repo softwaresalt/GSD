@@ -506,10 +506,16 @@ func TestGatePipelineTopologyBaselineCaptureAndForeignOverlap(t *testing.T) {
 
 	p, rc := runTopoArgs(t, ws, "pre_claim")
 	if rc != 0 || p["status"] != "pass" {
-		t.Fatalf("pre_claim must pass and capture the baseline: rc=%d %v", rc, p)
+		t.Fatalf("pre_claim must pass without capture: rc=%d %v", rc, p)
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".gsd", "worktree-baseline.json")); !os.IsNotExist(err) {
+		t.Fatalf("pre_claim must not create a baseline: %v", err)
+	}
+	if _, rc := runTopoArgs(t, ws, "pre_claim", "--capture-baseline"); rc != 0 {
+		t.Fatalf("explicit baseline capture failed: rc=%d", rc)
 	}
 	if _, err := os.Stat(filepath.Join(ws, ".gsd", "worktree-baseline.json")); err != nil {
-		t.Fatalf("baseline not captured at pre_claim: %v", err)
+		t.Fatalf("explicit baseline capture missing: %v", err)
 	}
 	topoPhase(t, ws, "lifecycle")
 	p, rc = runTopoArgs(t, ws, "lifecycle")
@@ -526,8 +532,44 @@ func TestGatePipelineTopologyBaselineCaptureAndForeignOverlap(t *testing.T) {
 
 	holdWriteFile(t, ws, "src/operator.go", "package src // mutated\n")
 	p, rc = runTopoArgs(t, ws, "lifecycle")
-	if rc != 1 || p["token"] != "FOREIGN_FILE_OVERLAP" {
-		t.Fatalf("a mutated foreign file must fail closed: rc=%d %v", rc, p)
+	if rc != 0 || p["status"] != "pass" {
+		t.Fatalf("a disjoint mutated foreign file must remain ignored: rc=%d %v", rc, p)
+	}
+}
+
+func TestGatePipelineTopologyPreservesExistingForeignBaseline(t *testing.T) {
+	ws := topoFixture(t, "feat/nine", "")
+	holdWriteFile(t, ws, ".backlogit/queue/8-S.md", "---\nartifact_type: shipment\nid: 8-S\nstatus: queued\ntitle: Eight\n---\n")
+	topoCommitAll(t, ws)
+	path := filepath.Join(ws, ".gsd", "worktree-baseline.json")
+	initial := []byte("{\"schema_version\":\"1.0.0\",\"shipment_id\":\"8-S\",\"foreign_paths\":{}}\n")
+	holdWriteFile(t, ws, ".gsd/worktree-baseline.json", string(initial))
+	runTopoArgs(t, ws, "pre_claim")
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(initial, after) {
+		t.Fatalf("read-only probe changed the existing baseline: %v", err)
+	}
+	p, _ := runTopoArgs(t, ws, "pre_claim", "--capture-baseline")
+	wc, _ := p["worktree_cleanliness"].(map[string]any)
+	if wc["token"] != "BASELINE_SHIPMENT_MISMATCH" {
+		t.Fatalf("cross-shipment capture must be refused: %v", p)
+	}
+	after, err = os.ReadFile(path)
+	if err != nil || !bytes.Equal(initial, after) {
+		t.Fatalf("refused capture changed the existing baseline: %v", err)
+	}
+}
+
+func TestGateLineEndingsDispatch(t *testing.T) {
+	ws := topoFixture(t, "main", "")
+	holdWriteFile(t, ws, "docs/check.md", "one\r\ntwo\r\n")
+	var out, errb bytes.Buffer
+	rc := Run([]string{"gate", "line-endings", "--workspace", ws, "--path", "docs/check.md", "--json"}, &out, &errb)
+	var report struct {
+		CRLFCount int `json:"crlf_count"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || rc != 1 || report.CRLFCount != 1 {
+		t.Fatalf("line-endings dispatch: rc=%d report=%s stderr=%s err=%v", rc, out.String(), errb.String(), err)
 	}
 }
 
@@ -540,8 +582,8 @@ func TestGatePipelineTopologyLifecycleAllowsOwnedPendingOutput(t *testing.T) {
 	holdWriteFile(t, ws, "docs/memory/session.md", "# session\n")
 	topoPhase(t, ws, "lifecycle")
 	p, rc := runTopoArgs(t, ws, "lifecycle")
-	if rc != 1 || p["token"] != "WORKTREE_DIRTY" {
-		t.Fatalf("unowned pending output must block: rc=%d %v", rc, p)
+	if rc != 0 || p["status"] != "pass" {
+		t.Fatalf("unowned pending output must be excluded: rc=%d %v", rc, p)
 	}
 	p, rc = runTopoArgs(t, ws, "lifecycle", "--owned-path", "docs/memory/session.md")
 	if rc != 0 || p["status"] != "pass" {
@@ -553,7 +595,7 @@ func TestGatePipelineTopologyLifecycleAllowsOwnedPendingOutput(t *testing.T) {
 	}
 }
 
-func TestGatePipelineTopologyDeletedForeignFileFailsClosed(t *testing.T) {
+func TestGatePipelineTopologyDeletedDisjointForeignFileIgnored(t *testing.T) {
 	ws := topoFixture(t, "feat/nine", "")
 	topoCommitAll(t, ws)
 	holdWriteFile(t, ws, "src/operator.go", "package src // operator\n")
@@ -565,7 +607,7 @@ func TestGatePipelineTopologyDeletedForeignFileFailsClosed(t *testing.T) {
 	}
 	topoPhase(t, ws, "lifecycle")
 	p, rc := runTopoArgs(t, ws, "lifecycle")
-	if rc != 1 || p["token"] != "FOREIGN_FILE_OVERLAP" {
-		t.Fatalf("a deleted foreign file must fail closed: rc=%d %v", rc, p)
+	if rc != 0 || p["status"] != "pass" {
+		t.Fatalf("a deleted disjoint foreign file must not block: rc=%d %v", rc, p)
 	}
 }

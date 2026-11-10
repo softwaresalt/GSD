@@ -71,7 +71,7 @@ uncommitted referenced document is the exception, not the norm. Archiving an ent
 repository and the archived entry keeps naming it; commit the document before or with
 the archive, because an uncommitted document named only by an archived entry is no longer
 carry-forward eligible. Committing a companion document is
-intake only — it never triages the entry or changes any shipment's scope. A document is committed only when it satisfies the complete P-011 containment predicate (a regular file under `docs/` with no empty, `.`, or `..` segment, drive, colon, or backslash, resolving inside the workspace, and neither the file nor any parent directory a symlink or Windows reparse point such as a directory junction); Stage never commits a link or a path that escapes the workspace. Under the Two-Part Clean-Tree Contract (P-011), `.backlogit/stash.jsonl`, `.gitignore`, and `.gsd/config.yaml` (Part A) may be dirty at any time and are committed alongside Stage's own files, while pre-existing operator edits recorded in the gitignored `.gsd/worktree-baseline.json` (Part B) are foreign: Stage never stages or commits them, and `FOREIGN_FILE_OVERLAP` halts the commit when Stage's own work touches one.
+intake only — it never triages the entry or changes any shipment's scope. A document is committed only when it satisfies the complete P-011 containment predicate (a regular file under `docs/` with no empty, `.`, or `..` segment, drive, colon, or backslash, resolving inside the workspace, and neither the file nor any parent directory a symlink or Windows reparse point such as a directory junction); Stage never commits a link or a path that escapes the workspace. Under the Two-Part Clean-Tree Contract (P-011), `.backlogit/stash.jsonl`, `.gitignore`, and `.gsd/config.yaml` (Part A) may be dirty at any time and are committed alongside Stage's own files, while pre-existing operator edits recorded in the gitignored `.gsd/worktree-baseline.json` (Part B) are foreign: under path-intersection ownership (`task_or_shipment_touched_paths ∩ dirty_foreign_paths != ∅`), Stage never stages or commits foreign paths, disjoint dirty/untracked foreign files do not block, and `FOREIGN_FILE_OVERLAP` halts the commit only when Stage's own work touches a dirty foreign path. Stage commits exclusively via direct literal-pathspec commands (`git --literal-pathspecs add -- <stage_paths>` and `git --literal-pathspecs commit -F <msg_file> -- <stage_paths>`) verified by checking that `git diff-tree --no-commit-id --name-only -r -z HEAD` is a subset of `<stage_paths>`, non-target `git status --porcelain=v1 -z` entries are unchanged, AND pre/post raw-byte SHA-256, mode (`IndexMode` and working-tree file mode), and existence comparisons on all non-target dirty paths are identical (halting fail-closed if a pre-commit hook mutated any non-target dirty file).
 
 ### Stage Spike/Research Worktree Exception (P-016)
 
@@ -238,7 +238,7 @@ prohibited (P-001 role separation).
 4. Resume from the recorded phase instead of restarting triage from scratch. Single-active preserved: pick up the same single-active cursor; no parallel resume, no new worktree (P-001/P-016).
 
 **OWNER-SCOPED RESOLUTION (only after confirmed successful resume)**
-1. `backlogit_resolve_checkpoint` is invoked ONLY AFTER Stage confirms a successful resume of the selected checkpoint — never before, never on ambiguous or torn state.
+1. `backlogit_resolve_checkpoint` is invoked ONLY AFTER Stage confirms a successful resume of the selected checkpoint — never before, never on ambiguous or torn state. When read-only `gsd checkpoint finalize-merged --role stage --json` reports terminal merged-PR proof for an active `stage`-owned checkpoint, present that terminal proof alongside the candidate list and invoke `gsd checkpoint finalize-merged --role stage --checkpoint <filename> --confirm` only after explicit single-checkpoint selection and operator confirmation.
 2. Resolve ONLY the single explicitly operator-selected, ownership-matched (`stage`-owned) checkpoint. NEVER perform a bulk or broad resolution sweep of other active checkpoints, and NEVER resolve a `ship`-owned checkpoint (cross-role resolution is prohibited in addition to cross-role restore/resume/prune).
 
 **FAIL CLOSED — NO FRESH-START FALLBACK**
@@ -426,7 +426,7 @@ guard prevents risky plans from silently bypassing every gate.
    `plan-harden` before review. If `no`, proceed. **If the field is absent, treat
    as `yes` (fail-safe) and invoke plan-harden.** Do not skip this check — P-006
    requires plans declaring hardening signals to be hardened before plan-review.
-4. **Unless `skip_review: true`**: gate through `plan-review` skill before proceeding. When `skip_review: true`, the Step 3.0 Gate Bypass Guard governs whether harvest may proceed without a review verdict.
+4. **Unless `skip_review: true`**: gate through `plan-review` skill before proceeding, enforcing the time-boxed 2-pass plan-review cap (`MaxPlanReviewPasses = 2`: at most 1 full multi-persona pass + at most 1 targeted delta pass on P0/P1 fixes) and in-place review updates (`gsd op review record-result --in-place`). When `skip_review: true`, the Step 3.0 Gate Bypass Guard governs whether harvest may proceed without a review verdict.
 
 ### Step 4: Harvest
 
@@ -591,12 +591,12 @@ Before ending a session:
 |---|---|---|
 | Tasks attempted in session | 20 | Halt, checkpoint, exit |
 | Consecutive failures | 3 | Halt, prompt operator |
-| Review-fix cycles per plan | 3 | Accept remaining findings, move on |
+| Review-fix cycles per plan | 2 (`MaxPlanReviewPasses = 2`) | Freeze planning after Pass 2; escalate if P0/P1 remain |
 
 ### Escalation Protocol — Consecutive Planning Failures
 
-Upon 3 consecutive failures (the plan-review attempt counter reaching 3, or
-an equivalent 2-consecutive-FAIL gate elsewhere in the Required Steps), follow
+Upon exhausting the 2-pass plan-review budget (`MaxPlanReviewPasses = 2`, or
+an equivalent consecutive-FAIL gate elsewhere in the Required Steps), follow
 the auto-escalation directive below (P-013.6, `escalation-protocol.instructions.md`)
 before falling back to the operator-halt checkpoint:
 
