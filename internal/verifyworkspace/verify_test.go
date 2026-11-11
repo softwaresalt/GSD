@@ -788,6 +788,68 @@ func TestVerifyWorkspace_RejectsSymlinkedArtifactAndCommunityTemplate(t *testing
 	}
 }
 
+func TestVerifyWorkspaceRejectsCommunityTraversalAfterArtifactCached(t *testing.T) {
+	ws := writeContainmentWorkspace(t, "artifact.md", "workspace merge install")
+	body := []byte("first\nsecond\n")
+	if err := os.WriteFile(filepath.Join(ws, "artifact.md"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unsafePath := "linked/../artifact.md"
+	checksum := sha256Bytes(body)
+	manifest := map[string]any{
+		"artifacts": []any{map[string]any{
+			"path": "artifact.md", "checksum": checksum, "template": "workspace merge install",
+		}},
+		"community_templates": []any{
+			map[string]any{"installed_path": unsafePath, "installed_checksum": checksum},
+			map[string]any{"installed_path": "artifact.md", "installed_checksum": checksum},
+		},
+	}
+	data, err := yaml.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".gsd", "harness-manifest.yaml"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	report, err := VerifyWorkspaceMap(ws, t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreadable, unchanged := 0, 0
+	for _, entry := range report["checksum_scan"].([]map[string]any) {
+		if entry["path"] == unsafePath {
+			if entry["status"] != "unreadable" {
+				t.Errorf("traversal path reached checksum processing: %v", entry)
+			} else {
+				unreadable++
+			}
+		}
+		if entry["path"] == "artifact.md" && entry["status"] == "unchanged" {
+			unchanged++
+		}
+	}
+	if unreadable != 1 || unchanged != 2 {
+		t.Errorf("expected rejected traversal and two valid cached reads: %v", report["checksum_scan"])
+	}
+	for _, field := range []string{"warnings", "blockers"} {
+		found := false
+		for _, finding := range report[field].([]map[string]any) {
+			found = found || finding["kind"] == "unsafe-installed-artifact" && finding["path"] == unsafePath
+		}
+		if !found {
+			t.Errorf("missing unsafe traversal %s: %v", field, report[field])
+		}
+	}
+	for _, field := range []string{"rendered", "unresolved"} {
+		for _, entry := range report[field].([]map[string]any) {
+			if entry["path"] == unsafePath {
+				t.Errorf("traversal reached downstream %s: %v", field, entry)
+			}
+		}
+	}
+}
+
 func TestVerifyWorkspace_CRLFWorkingTreeVerifiesAgainstLFManifestChecksums(t *testing.T) {
 	lf := []byte("first\nsecond\n")
 	crlf := []byte("first\r\nsecond\r\n")

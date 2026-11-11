@@ -1789,18 +1789,26 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	rejectedPaths := map[string]error{}
 	installedBytes := map[string][]byte{}
 	readInstalled := installedArtifactReader(func(rel string) ([]byte, bool, error) {
-		key := filepath.ToSlash(filepath.Clean(filepath.FromSlash(rel)))
+		key := rel
+		_, err := resolveContainedRel(wsAbs, rel)
+		if err == nil {
+			key = filepath.ToSlash(filepath.Clean(filepath.FromSlash(rel)))
+		}
 		if err := rejectedPaths[key]; err != nil {
 			return nil, false, err
 		}
-		if raw, ok := installedBytes[key]; ok {
-			return raw, false, nil
+		var raw []byte
+		missing := false
+		if err == nil {
+			if cached, ok := installedBytes[key]; ok {
+				return cached, false, nil
+			}
+			maxBytes := int64(installedArtifactMaxBytes)
+			if key == ".gsd/carry-forward.yaml" {
+				maxBytes = carryForwardMaxBytes
+			}
+			raw, missing, err = safeInstalledArtifactBytes(wsAbs, rel, maxBytes)
 		}
-		maxBytes := int64(installedArtifactMaxBytes)
-		if key == ".gsd/carry-forward.yaml" {
-			maxBytes = carryForwardMaxBytes
-		}
-		raw, missing, err := safeInstalledArtifactBytes(wsAbs, rel, maxBytes)
 		if err != nil && !missing {
 			rejectedPaths[key] = err
 			checksumScan = append(checksumScan, map[string]any{"path": rel, "status": "unreadable", "reason": err.Error()})

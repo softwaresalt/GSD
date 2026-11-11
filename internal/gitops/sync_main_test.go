@@ -361,6 +361,35 @@ func TestSyncMain_NonConflictingUpstreamAdvanceVerifiesThreeWayMerge(t *testing.
 	})
 }
 
+func TestThreeWayMergeCarryForwardDigest_RelativeWorkspace(t *testing.T) {
+	ctx := context.Background()
+	scratch := filepath.Join(".bin", "tmp-sync-main-relative")
+	res, err := runGit(ctx, ".", "check-ignore", "--", filepath.ToSlash(scratch))
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("scratch path must be gitignored: result=%+v err=%v", res, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(scratch), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := os.MkdirTemp(filepath.Dir(scratch), "tmp-sync-main-relative-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(ws); err != nil {
+			t.Error(err)
+		}
+	})
+	base := []byte("one\ntwo\nthree\nfour\n")
+	local := append(append([]byte{}, base...), []byte("local\n")...)
+	upstream := append([]byte("upstream\n"), base...)
+	exists, digest, ok := threeWayMergeCarryForwardDigest(ctx, ws, "state.md",
+		true, local, true, base, true, upstream)
+	if !exists || !ok || digest != sha256String("upstream\n"+string(local)) {
+		t.Fatalf("relative workspace merge: exists=%v digest=%q ok=%v", exists, digest, ok)
+	}
+}
+
 func TestSyncMain_TamperedPostRestoreFailsClosedWithDigestMismatch(t *testing.T) {
 	// Git invokes this test binary as a smudge filter after restoring merged bytes.
 	if os.Getenv("GSD_TEST_SYNC_MAIN_SMUDGE") == "1" {

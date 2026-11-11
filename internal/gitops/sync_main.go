@@ -71,7 +71,11 @@ func threeWayMergeCarryForwardDigest(ctx context.Context, workspace, rel string,
 	}
 
 	// Keep merge inputs inside the workspace, never in the system temp directory.
-	dir, err := os.MkdirTemp(workspace, ".gsd-sync-main-")
+	workspaceAbs, err := filepath.Abs(workspace)
+	if err != nil {
+		return false, "", false
+	}
+	dir, err := os.MkdirTemp(workspaceAbs, ".gsd-sync-main-")
 	if err != nil {
 		return false, "", false
 	}
