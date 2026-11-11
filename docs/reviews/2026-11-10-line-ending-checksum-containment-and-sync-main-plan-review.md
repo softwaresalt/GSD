@@ -17,6 +17,8 @@ plan_revision: 1
 verdict: PASS
 ---
 
+# Plan Review Manifest: line-ending-checksum-containment-and-sync-main
+
 ## Latest Review Summary
 
 Multi-lens Pass 1 plan review (Constitution, Architecture, Security Lens, Scope Boundary) completed on plan revision 1 (`docs/plans/2026-11-10-line-ending-checksum-containment-and-sync-main-plan.md`):
