@@ -3,9 +3,13 @@ package gates
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/version"
 )
 
 const engineProbeHelperEnv = "GSD_ENGINE_PROBE_HELPER"
@@ -40,6 +44,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestEngineRegistryAssessCascadeEngineSemantics(t *testing.T) {
+	root := t.TempDir()
 	cases := []struct {
 		name            string
 		probe, expected string
@@ -53,6 +58,7 @@ func TestEngineRegistryAssessCascadeEngineSemantics(t *testing.T) {
 		{"mcp surface match", "mcp", "mcp", "1.12.3", "VERIFIED", "1.12"},
 		{"older 1.10.1", "cli", "cli", "1.10.1", "UNVERIFIED", "1.10"},
 		{"newer 1.13.0", "cli", "cli", "1.13.0", "UNVERIFIED", "1.13"},
+		{"newer 1.14.0", "cli", "cli", "1.14.0", "UNVERIFIED", "1.14"},
 		{"prerelease rc", "cli", "cli", "1.12.0-rc1", "UNVERIFIED", ""},
 		{"dirty build", "cli", "cli", "1.12.0+dirty", "UNVERIFIED", ""},
 		{"pseudo version", "cli", "cli", "v1.11.0-829-ga623b0af", "UNVERIFIED", ""},
@@ -64,7 +70,7 @@ func TestEngineRegistryAssessCascadeEngineSemantics(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			d := AssessCascadeEngineSemantics(tc.probe, tc.expected, tc.version, "718e710")
+			d := AssessCascadeEngineSemanticsForWorkspace(root, tc.probe, tc.expected, tc.version, "5d47e8d")
 			if d.EngineVerdict != tc.wantVerdict {
 				t.Fatalf("verdict = %q, want %q (%+v)", d.EngineVerdict, tc.wantVerdict, d)
 			}
@@ -78,7 +84,7 @@ func TestEngineRegistryAssessCascadeEngineSemantics(t *testing.T) {
 			if d.MinorLine != tc.wantMinor {
 				t.Errorf("minor line = %q, want %q", d.MinorLine, tc.wantMinor)
 			}
-			if d.Version != tc.version || d.Commit != "718e710" || d.ProbeSurface != tc.probe {
+			if d.Version != tc.version || d.Commit != "5d47e8d" || d.ProbeSurface != tc.probe {
 				t.Errorf("decision did not echo inputs: %+v", d)
 			}
 			if got := strings.Join(d.VerifiedMinorLines, ","); got != "1.11,1.12" {
@@ -169,6 +175,9 @@ func TestEngineRegistryEntries(t *testing.T) {
 }
 
 func TestEngineRegistryEvaluateCompatibility(t *testing.T) {
+	// Legacy wrappers discover the workspace; pin this defaults test to an
+	// empty workspace so repository YAML cannot change its expectations.
+	t.Setenv("GSD_WORKSPACE", t.TempDir())
 	t.Run("all verified on 1.12.0", func(t *testing.T) {
 		r := EvaluateEngineRegistryCompatibility("1.12.0", "718e710", "cli")
 		if r.EngineVerdict != "VERIFIED" || len(r.UnverifiedEntries) != 0 {
@@ -213,6 +222,146 @@ func TestEngineRegistryEvaluateCompatibility(t *testing.T) {
 			t.Errorf("unverified_entries = %#v", m["unverified_entries"])
 		}
 	})
+}
+
+func TestEngineRegistry_YAMLConfigDecouplesAcceptedVersions(t *testing.T) {
+	if d := AssessCascadeEngineSemanticsForWorkspace(version.Home(), "cli", "cli", "1.13.0", "5d47e8d"); d.EngineVerdict != EngineVerdictVerified {
+		t.Fatalf("repository YAML cascade declaration not honored: %+v", d)
+	}
+	if r := EvaluateEngineRegistryCompatibilityForWorkspace(version.Home(), "1.13.0", "5d47e8d", "cli"); r.EngineVerdict != EngineVerdictVerified {
+		t.Fatalf("repository YAML behavior declaration not honored: %+v", r)
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, ".gsd")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := `backlog:
+  verified_cascade_minor_lines: ["1.11", "1.12", "1.13", "1.14"]
+  verified_minor_lines: ["1.10", "1.11", "1.12", "1.13", "1.14"]
+`
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cascade, behaviors := LoadWorkspaceEngineCompatibility(root)
+	if !reflect.DeepEqual(cascade, []string{"1.11", "1.12", "1.13", "1.14"}) ||
+		!containsString(behaviors[engineEntryShipFlatCascade], "1.14") {
+		t.Fatalf("U4:TestEngineRegistry_YAMLConfigDecouplesAcceptedVersions: loader stub/unresolved YAML: %v %v", cascade, behaviors)
+	}
+	if d := AssessCascadeEngineSemanticsForWorkspace(root, "cli", "cli", "1.14.0", "configured"); d.EngineVerdict != EngineVerdictVerified {
+		t.Fatalf("YAML cascade override not honored: %+v", d)
+	}
+	if r := EvaluateEngineRegistryCompatibilityForWorkspace(root, "1.14.0", "configured", "cli"); r.EngineVerdict != EngineVerdictVerified {
+		t.Fatalf("YAML behavior override not honored: %+v", r)
+	}
+	t.Setenv("GSD_WORKSPACE", root)
+	if d := AssessCascadeEngineSemantics("cli", "cli", "1.14.0", "configured"); d.EngineVerdict != EngineVerdictVerified {
+		t.Fatalf("legacy cascade wrapper did not discover workspace: %+v", d)
+	}
+	if r := EvaluateEngineRegistryCompatibility("1.14.0", "configured", "cli"); r.EngineVerdict != EngineVerdictVerified {
+		t.Fatalf("legacy registry wrapper did not discover workspace: %+v", r)
+	}
+}
+
+func TestEngineRegistryWorkspaceLayers(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".gsd")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("config.yaml", `backlog:
+  verified_cascade_minor_lines: ["1.14"]
+  verified_minor_lines: ["1.14"]
+  engine_compatibility:
+    verified_cascade_minor_lines: ["1.15"]
+    verified_minor_lines: ["1.15"]
+    behaviors:
+      archive_item_single_artifact: ["1.16"]
+`)
+	cascade, behaviors := LoadWorkspaceEngineCompatibility(root)
+	if !reflect.DeepEqual(cascade, []string{"1.15"}) ||
+		!reflect.DeepEqual(behaviors[engineEntryShipFlatCascade], []string{"1.15"}) ||
+		!reflect.DeepEqual(behaviors[engineEntryArchiveItem], []string{"1.16"}) {
+		t.Fatalf("nested overrides: %v %v", cascade, behaviors)
+	}
+	write("backlog-registry.yaml", `engine_compatibility:
+  verified_cascade_minor_lines: ["1.16"]
+  verified_minor_lines: ["1.16"]
+  behaviors:
+    shipment_ship_flat_cascade:
+      verified_minor_lines: []
+`)
+	d := AssessCascadeEngineSemanticsForWorkspace(root, "cli", "cli", "1.16.0", "test")
+	if d.EngineVerdict != EngineVerdictUnverified || !reflect.DeepEqual(d.VerifiedMinorLines, []string{"1.16"}) {
+		t.Fatalf("explicit empty behavior must block cascade: %+v", d)
+	}
+	r := EvaluateEngineRegistryCompatibilityForWorkspace(root, "1.16.0", "test", "cli")
+	if !reflect.DeepEqual(r.UnverifiedEntries, []string{engineEntryShipFlatCascade}) {
+		t.Fatalf("registry-specific restriction not honored: %+v", r)
+	}
+	write("backlog-registry.yaml", `engine_compatibility:
+  verified_cascade_minor_lines: []
+  behaviors:
+    shipment_ship_flat_cascade: ["1.16"]
+`)
+	if d := AssessCascadeEngineSemanticsForWorkspace(root, "cli", "cli", "1.16.0", "test"); d.EngineVerdict != EngineVerdictUnverified || len(d.VerifiedMinorLines) != 0 {
+		t.Fatalf("explicit empty cascade list must block: %+v", d)
+	}
+	write("config.yaml", "backlog: [malformed")
+	write("backlog-registry.yaml", "engine_compatibility: [malformed")
+	cascade, behaviors = LoadWorkspaceEngineCompatibility(root)
+	if !reflect.DeepEqual(cascade, VerifiedCascadeEngineMinorLines) || !reflect.DeepEqual(behaviors[engineEntryArchiveItem], []string{"1.11", "1.12"}) {
+		t.Fatalf("malformed files must retain defaults: %v %v", cascade, behaviors)
+	}
+	cascade[0] = "changed"
+	behaviors[engineEntryArchiveItem][0] = "changed"
+	cascade, behaviors = LoadWorkspaceEngineCompatibility(root)
+	if cascade[0] != "1.11" || behaviors[engineEntryArchiveItem][0] != "1.11" {
+		t.Fatal("returned lists alias shared state")
+	}
+}
+
+func TestEngineRegistryWorkspaceDiscovery(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".gsd")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("backlog:\n  verified_cascade_minor_lines: [\"1.14\"]\n  verified_minor_lines: [\"1.14\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(root, "nested")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_WORKSPACE", "")
+	t.Chdir(child)
+	if got := engineCompatibilityRoot(""); got != "" {
+		t.Fatalf("unbound test caller discovered workspace %q", got)
+	}
+	if d := AssessCascadeEngineSemantics("cli", "cli", "1.14.0", "test"); d.EngineVerdict != EngineVerdictUnverified || !reflect.DeepEqual(d.VerifiedMinorLines, []string{"1.11", "1.12"}) {
+		t.Fatalf("unbound test caller must retain built-in baseline: %+v", d)
+	}
+	t.Setenv("GSD_WORKSPACE", root)
+	if d := AssessCascadeEngineSemantics("cli", "cli", "1.14.0", "test"); d.EngineVerdict != EngineVerdictVerified {
+		t.Fatalf("explicit environment binding not honored: %+v", d)
+	}
+	t.Setenv("GSD_WORKSPACE", t.TempDir())
+	if d := AssessCascadeEngineSemantics("cli", "cli", "1.14.0", "test"); d.EngineVerdict != EngineVerdictUnverified {
+		t.Fatalf("environment binding must not fall through to cwd: %+v", d)
+	}
+	if d := AssessCascadeEngineSemanticsForWorkspace(root, "cli", "cli", "1.14.0-rc1", "test"); d.EngineVerdict != EngineVerdictUnverified {
+		t.Fatalf("configured minor line must not authorize prerelease: %+v", d)
+	}
+	if d := AssessCascadeEngineSemanticsForWorkspace(root, "mcp", "cli", "1.14.0", "test"); d.EngineVerdict != EngineVerdictUnverified {
+		t.Fatalf("configured minor line must not authorize surface mismatch: %+v", d)
+	}
 }
 
 func TestEngineRegistryProbeBacklogitVersionCLI(t *testing.T) {

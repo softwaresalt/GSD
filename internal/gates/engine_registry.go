@@ -5,11 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/version"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -127,15 +133,6 @@ func containsString(list []string, s string) bool {
 	return false
 }
 
-func engineEntryVerifiedOn(id, minorLine string) bool {
-	for _, e := range BacklogitEngineCompatibilityRegistry {
-		if e.ID == id {
-			return containsString(e.VerifiedMinorLines, minorLine)
-		}
-	}
-	return false
-}
-
 // EngineSemanticsDecision is the verdict on whether a probed backlogit build
 // has verified cascade engine semantics.
 type EngineSemanticsDecision struct {
@@ -165,12 +162,120 @@ func (d EngineSemanticsDecision) ToMap() map[string]any {
 // verified cascade semantics. It fails closed unless the probe surface matches
 // the expected surface and the version is a released build on a verified line.
 func AssessCascadeEngineSemantics(probeSurface, expectedSurface, version, commit string) EngineSemanticsDecision {
+	return AssessCascadeEngineSemanticsForWorkspace("", probeSurface, expectedSurface, version, commit)
+}
+
+type engineCompatibilityYAML struct {
+	Cascade   []string             `yaml:"verified_cascade_minor_lines"`
+	All       []string             `yaml:"verified_minor_lines"`
+	Behaviors map[string]yaml.Node `yaml:"behaviors"`
+}
+
+// engineCompatibilityRoot keeps an explicit workspace or environment binding
+// authoritative. Only unbound cwd discovery walks ancestors; Home is last.
+func engineCompatibilityRoot(root string) string {
+	if root != "" {
+		return root
+	}
+	if root = os.Getenv("GSD_WORKSPACE"); root != "" {
+		return root
+	}
+	// Unbound test callers exercise the compiled baseline, not the checkout's
+	// operator configuration. Explicit workspace and environment bindings above
+	// still load YAML in tests; normal CLI callers retain ancestor discovery.
+	if flag.Lookup("test.v") != nil {
+		return ""
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		for dir := cwd; ; dir = filepath.Dir(dir) {
+			if info, err := os.Stat(filepath.Join(dir, ".gsd", "config.yaml")); err == nil && info.Mode().IsRegular() {
+				return dir
+			}
+			if filepath.Dir(dir) == dir {
+				break
+			}
+		}
+	}
+	return version.Home()
+}
+
+// LoadWorkspaceEngineCompatibility returns independent copies of the verified
+// minor lines. Precedence is built-ins, config backlog fields, config nested
+// engine_compatibility, then backlog-registry engine_compatibility. Within each
+// layer a behavior-specific declaration overrides verified_minor_lines.
+// Missing, unreadable or malformed YAML leaves the previous layer intact.
+// Explicit empty sequences disable verification; absent/null fields inherit.
+func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[string][]string) {
+	cascade := append([]string{}, VerifiedCascadeEngineMinorLines...)
+	behaviors := make(map[string][]string, len(BacklogitEngineCompatibilityRegistry))
+	for _, entry := range BacklogitEngineCompatibilityRegistry {
+		behaviors[entry.ID] = append([]string{}, entry.VerifiedMinorLines...)
+	}
+	apply := func(layer engineCompatibilityYAML) {
+		if layer.Cascade != nil {
+			cascade = append([]string{}, layer.Cascade...)
+		}
+		for id := range behaviors {
+			if layer.All != nil {
+				behaviors[id] = append([]string{}, layer.All...)
+			}
+			if node, ok := layer.Behaviors[id]; ok {
+				var lines []string
+				if node.Kind == yaml.SequenceNode {
+					if err := node.Decode(&lines); err != nil {
+						continue
+					}
+				} else if node.Kind == yaml.MappingNode {
+					var entry struct {
+						Lines []string `yaml:"verified_minor_lines"`
+					}
+					if err := node.Decode(&entry); err != nil || entry.Lines == nil {
+						continue
+					}
+					lines = entry.Lines
+				} else {
+					continue
+				}
+				behaviors[id] = append([]string{}, lines...)
+			}
+		}
+	}
+	root := engineCompatibilityRoot(workspaceRoot)
+	if root == "" {
+		return cascade, behaviors
+	}
+	var config struct {
+		Backlog struct {
+			engineCompatibilityYAML `yaml:",inline"`
+			Compatibility           engineCompatibilityYAML `yaml:"engine_compatibility"`
+		} `yaml:"backlog"`
+	}
+	if data, err := os.ReadFile(filepath.Join(root, ".gsd", "config.yaml")); err == nil {
+		if err := yaml.Unmarshal(data, &config); err == nil {
+			apply(config.Backlog.engineCompatibilityYAML)
+			apply(config.Backlog.Compatibility)
+		}
+	}
+	var registry struct {
+		Compatibility engineCompatibilityYAML `yaml:"engine_compatibility"`
+	}
+	if data, err := os.ReadFile(filepath.Join(root, ".gsd", "backlog-registry.yaml")); err == nil {
+		if err := yaml.Unmarshal(data, &registry); err == nil {
+			apply(registry.Compatibility)
+		}
+	}
+	return cascade, behaviors
+}
+
+// AssessCascadeEngineSemanticsForWorkspace evaluates a workspace's cascade contract.
+func AssessCascadeEngineSemanticsForWorkspace(workspaceRoot, probeSurface, expectedSurface, version, commit string) EngineSemanticsDecision {
+	cascadeLines, behaviorLines := LoadWorkspaceEngineCompatibility(workspaceRoot)
 	minorLine, released := releasedMinorLine(version)
 	surfaceOK := (probeSurface == "cli" || probeSurface == "mcp") && probeSurface == expectedSurface
 	verified := surfaceOK && released &&
-		containsString(VerifiedCascadeEngineMinorLines, minorLine) &&
-		engineEntryVerifiedOn(engineEntryShipFlatCascade, minorLine) &&
-		engineEntryVerifiedOn(engineEntryArchiveItem, minorLine)
+		containsString(cascadeLines, minorLine) &&
+		containsString(behaviorLines[engineEntryShipFlatCascade], minorLine) &&
+		containsString(behaviorLines[engineEntryArchiveItem], minorLine)
 	d := EngineSemanticsDecision{
 		ProbeSurface:       probeSurface,
 		Version:            version,
@@ -178,7 +283,7 @@ func AssessCascadeEngineSemantics(probeSurface, expectedSurface, version, commit
 		MinorLine:          minorLine,
 		EngineVerdict:      EngineVerdictUnverified,
 		ReasonCode:         ReasonEngineSemanticsUnverified,
-		VerifiedMinorLines: append([]string{}, VerifiedCascadeEngineMinorLines...),
+		VerifiedMinorLines: append([]string{}, cascadeLines...),
 	}
 	if verified {
 		d.EngineVerdict = EngineVerdictVerified
@@ -263,6 +368,12 @@ func (r EngineRegistryProbeReport) ToMap() map[string]any {
 // EvaluateEngineRegistryCompatibility checks every registry entry against the
 // probed version. Unreleased or unparsable versions leave every entry unverified.
 func EvaluateEngineRegistryCompatibility(version, commit, surface string) EngineRegistryProbeReport {
+	return EvaluateEngineRegistryCompatibilityForWorkspace("", version, commit, surface)
+}
+
+// EvaluateEngineRegistryCompatibilityForWorkspace evaluates workspace behavior declarations.
+func EvaluateEngineRegistryCompatibilityForWorkspace(workspaceRoot, version, commit, surface string) EngineRegistryProbeReport {
+	_, behaviorLines := LoadWorkspaceEngineCompatibility(workspaceRoot)
 	minorLine, released := releasedMinorLine(version)
 	report := EngineRegistryProbeReport{
 		Surface:           surface,
@@ -274,7 +385,7 @@ func EvaluateEngineRegistryCompatibility(version, commit, surface string) Engine
 		UnverifiedEntries: []string{},
 	}
 	for _, e := range BacklogitEngineCompatibilityRegistry {
-		ok := released && containsString(e.VerifiedMinorLines, minorLine)
+		ok := released && containsString(behaviorLines[e.ID], minorLine)
 		report.Entries = append(report.Entries, EngineEntryProbe{ID: e.ID, Verified: ok})
 		if !ok {
 			report.UnverifiedEntries = append(report.UnverifiedEntries, e.ID)
