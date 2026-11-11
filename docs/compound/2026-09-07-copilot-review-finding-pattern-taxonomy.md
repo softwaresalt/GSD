@@ -724,3 +724,28 @@ findings before the PR. Promotion signal met by recurrence (>=2) for one class:
 | Escaped-to-hosted-review count | 4 of the 5 map to a listed proactive check (RC-3 enumerate the consumer's required inputs); the RC-6 finding does not |
 | Time-to-disposition | each thread was dispositioned in the same session within minutes of the review (>= 0) |
 | Class coverage | 12 of 12 classes have an active proactive check; no new class |
+
+## 237-S / 230-F Promotion Checkpoint (2026-11-11)
+
+The six distinct hosted findings from implementation PRs #84 and #85
+are inventoried in `docs/closure/237-S-230-F-post-merge-closure.md`.
+Their repeated body summaries are not counted again.
+
+- **RC-3:** five findings span lexical validation before cache lookup,
+  registry-only workspace discovery, YAML alias restrictions, atomic layer
+  rejection, and independent flat/nested decoding. Recurrence, P1/fail-closed
+  impact, and escape from local review/CI qualify this existing class for
+  promotion. Verify authorization restrictions through every producer path,
+  including malformed and aliased layers. The independent-layer case is
+  operator-accepted residual risk `5A8ADF7B`, not a completed correction.
+- **RC-7:** relative merge-file scratch paths were resolved twice under a
+  relative workspace. Escape from local review/CI qualifies this existing
+  class. Execute path-sensitive verification with a non-dot relative root,
+  not only the repository-root happy path.
+
+Metrics for this inventory: recurrence beyond each class's first finding
+4/6 (66.7%); first-detected phase hosted review; escaped count 6;
+publication-to-disposition intervals 10m35s, 10m37s, 30m45s, 30m47s,
+6m27s, and 22m56s (all nonnegative); class coverage 2/12 (RC-3, RC-7).
+The last interval measures accepted-risk disposition, not remediation.
+No new root-cause class or Stage planning artifact is introduced.
