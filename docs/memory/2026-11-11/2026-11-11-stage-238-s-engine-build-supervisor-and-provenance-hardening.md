@@ -56,6 +56,7 @@ shipment_id: "238-S"
      - Placed `231.005-T` (`U5`, `references/go.mod` module boundary) as the root prerequisite of `231.001-T` (`U1`) across `.backlogit/queue/231.005-T.md`, `.backlogit/queue/231.001-T.md`, `.backlogit/queue/231.006-T.md`, `docs/plans/2026-11-11-post-237s-engine-build-supervisor-and-provenance-hardening-plan.md`, and this memory record so `go build ./...` compiles before `U1` runs (`PRRT_kwDOVWDC_s62YKH7`).
      - Added this explicit `## Shipment Documentation Consistency Audit` evidence section to this memory record (`PRRT_kwDOVWDC_s62YKIu`).
      - Wrapped all `## File Budget` paths in backticks across `.backlogit/queue/231.001-T.md`..`231.007-T.md` and restored the leading `r` on `` `references/go.mod` `` in `.backlogit/queue/231.005-T.md` so `ShipmentOwnedPaths` (`internal/gates/worktree.go`) extracts every shipment-owned path (`5866048974`).
+     - Added the explicit `## Owned Files` and `## Verification Record` (`### Executable Gates` E1–E3 and `### Manual Gates` M1–M2) required by P-002 Rule 2 and `harness-architect/SKILL.md` Step 2a item 2 to `.backlogit/queue/231.007-T.md` and `docs/plans/2026-11-11-post-237s-engine-build-supervisor-and-provenance-hardening-plan.md` Unit 7 before `238-S` claim.
   3. Bounded delta re-audit of the modified candidate tree confirms all 10 categories pass with zero remaining findings and zero deferred follow-ups (`Follow-ups: none`).
 
 ## Next Steps
