@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -187,6 +189,7 @@ func TestSyncMain_RetainsStashAndFailsClosedOnRestoreConflict(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, ".backlogit", "stash.jsonl"), []byte("{\"id\":\"MAIN-CONFLICT\"}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+
 	runGit(ws, "add", ".backlogit/stash.jsonl")
 	runGit(ws, "commit", "-m", "upstream stash change")
 	runGit(ws, "push", "origin", "HEAD:main")
@@ -205,5 +208,263 @@ func TestSyncMain_RetainsStashAndFailsClosedOnRestoreConflict(t *testing.T) {
 	stashList := runGit(ws, "stash", "list")
 	if !strings.Contains(stashList, "gsd-sync-main-carry-forward") {
 		t.Fatalf("expected stash entry retained in refs/stash on conflict, got %q", stashList)
+	}
+}
+
+func setupSyncMainUpstreamAdvance(t *testing.T) (string, string, func(string, ...string) string) {
+	t.Helper()
+	ws, remote, git := setupSyncMainFixture(t)
+	git(ws, "config", "core.autocrlf", "false")
+	path := filepath.Join(ws, ".backlogit", "archive", "stash.jsonl")
+	if err := os.WriteFile(path, []byte("base-one\nbase-two\nbase-three\nbase-four\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(ws, "add", ".backlogit/archive/stash.jsonl")
+	git(ws, "commit", "-m", "multiline merge base")
+	git(ws, "push", "origin", "main")
+	git(ws, "checkout", "-b", "plan/merge-verification")
+	upstream := filepath.Join(filepath.Dir(ws), "upstream")
+	git(filepath.Dir(ws), "-c", "core.autocrlf=false", "clone", remote, upstream)
+	git(upstream, "config", "user.name", "Test User")
+	git(upstream, "config", "user.email", "test@example.com")
+	git(upstream, "config", "core.autocrlf", "false")
+	return ws, upstream, git
+}
+
+func TestSyncMain_NonConflictingUpstreamAdvanceVerifiesThreeWayMerge(t *testing.T) {
+	defer func() {
+		if p := recover(); p != nil {
+			t.Fatalf("production stub panic: %v", p)
+		}
+	}()
+	ctx := context.Background()
+	emptyExists, emptyDigest, ok := threeWayMergeCarryForwardDigest(ctx, t.TempDir(), "empty.md", true, nil, false, nil, true, nil)
+	if !ok || !emptyExists || emptyDigest != sha256String("") {
+		t.Fatalf("existing empty additions must remain existing: exists=%v digest=%s ok=%v", emptyExists, emptyDigest, ok)
+	}
+
+	t.Run("clean upstream merge preserves staged and unstaged state", func(t *testing.T) {
+		ws, upstream, git := setupSyncMainUpstreamAdvance(t)
+		rel := ".backlogit/archive/stash.jsonl"
+		base := "base-one\nbase-two\nbase-three\nbase-four\n"
+		local := base + "LOCAL\n"
+		if err := os.WriteFile(filepath.Join(ws, filepath.FromSlash(rel)), []byte(local), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		staged := "{\"id\":\"S1\"}\n{\"id\":\"staged\"}\n"
+		worktree := staged + "{\"id\":\"unstaged\"}\n"
+		if err := os.WriteFile(filepath.Join(ws, ".backlogit", "stash.jsonl"), []byte(staged), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git(ws, "add", ".backlogit/stash.jsonl")
+		if err := os.WriteFile(filepath.Join(ws, ".backlogit", "stash.jsonl"), []byte(worktree), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pre := capturePathDigests(ctx, ws, rel)
+		stagedPre := capturePathDigests(ctx, ws, ".backlogit/stash.jsonl")
+		if !pre.HeadExists || !pre.IndexExists || !pre.WorktreeExists || pre.IndexStaged ||
+			string(pre.HeadBytes) != base || string(pre.IndexBytes) != base || string(pre.WorktreeBytes) != local ||
+			pre.HeadSHA256 != sha256String(base) || !stagedPre.IndexStaged ||
+			string(stagedPre.IndexBytes) != staged || string(stagedPre.WorktreeBytes) != worktree {
+			t.Fatalf("preimages or staged state not captured: archive=%+v staged=%+v", pre, stagedPre)
+		}
+		if err := os.WriteFile(filepath.Join(upstream, filepath.FromSlash(rel)), []byte("UPSTREAM\n"+base), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git(upstream, "add", rel)
+		git(upstream, "commit", "-m", "disjoint upstream prepend")
+		git(upstream, "push", "origin", "main")
+		res := SyncMainWithCarryForward(ctx, ws, "main")
+		if !res.OK || res.Outcome != OutcomeMainSynced {
+			t.Fatalf("clean three-way merge refused: %+v", res)
+		}
+		post := capturePathDigests(ctx, ws, rel)
+		stagedPost := capturePathDigests(ctx, ws, ".backlogit/stash.jsonl")
+		if post.WorktreeSHA256 != sha256String("UPSTREAM\n"+local) || post.IndexSHA256 != post.HeadSHA256 ||
+			stagedPost.IndexSHA256 != sha256String(staged) || stagedPost.WorktreeSHA256 != sha256String(worktree) ||
+			!verifyPostRestoreDigests(ctx, ws, rel, pre, post) {
+			t.Fatalf("merged contents/index not preserved: archive=%+v staged=%+v", post, stagedPost)
+		}
+		if got := git(ws, "stash", "list"); got != "" {
+			t.Fatalf("verified stash was not dropped: %s", got)
+		}
+	})
+
+	t.Run("both sides delete versus existing empty file", func(t *testing.T) {
+		ws, upstream, git := setupSyncMainUpstreamAdvance(t)
+		rel := ".backlogit/archive/stash.jsonl"
+		if err := os.Remove(filepath.Join(ws, filepath.FromSlash(rel))); err != nil {
+			t.Fatal(err)
+		}
+		pre := capturePathDigests(ctx, ws, rel)
+		git(upstream, "rm", rel)
+		git(upstream, "commit", "-m", "upstream deletion")
+		git(upstream, "push", "origin", "main")
+		res := SyncMainWithCarryForward(ctx, ws, "main")
+		if !res.OK {
+			t.Fatalf("both-side deletion refused: %+v", res)
+		}
+		post := capturePathDigests(ctx, ws, rel)
+		if post.HeadExists || post.IndexExists || post.WorktreeExists || !verifyPostRestoreDigests(ctx, ws, rel, pre, post) {
+			t.Fatalf("clean deletion must remain absent: %+v", post)
+		}
+		if got := git(ws, "stash", "list"); got != "" {
+			t.Fatalf("verified deletion stash was not dropped: %s", got)
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(ws, filepath.FromSlash(rel))), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, filepath.FromSlash(rel)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		empty := capturePathDigests(ctx, ws, rel)
+		if !empty.WorktreeExists || empty.WorktreeSHA256 != sha256String("") || verifyPostRestoreDigests(ctx, ws, rel, pre, empty) {
+			t.Fatalf("empty file was confused with deletion: %+v", empty)
+		}
+	})
+
+	t.Run("index merge and existence semantics", func(t *testing.T) {
+		ws := t.TempDir()
+		base := []byte("one\ntwo\nthree\nfour\n")
+		local := append(append([]byte{}, base...), []byte("local\n")...)
+		upstream := append([]byte("upstream\n"), base...)
+		pre := FileDigestPair{HeadExists: true, HeadSHA256: sha256String(string(base)), HeadBytes: base,
+			WorktreeExists: true, WorktreeBytes: local, WorktreeSHA256: sha256String(string(local)),
+			IndexExists: true, IndexBytes: local, IndexSHA256: sha256String(string(local)), IndexStaged: true}
+		merged := sha256String("upstream\n" + string(local))
+		post := FileDigestPair{HeadExists: true, HeadSHA256: sha256String(string(upstream)), HeadBytes: upstream,
+			WorktreeExists: true, WorktreeSHA256: merged, IndexExists: true, IndexSHA256: merged}
+		if !verifyPostRestoreDigests(ctx, ws, "state.md", pre, post) {
+			t.Fatal("clean staged three-way merge refused")
+		}
+		for _, tc := range []struct {
+			name                     string
+			current, base, other     bool
+			currentBytes, otherBytes []byte
+			wantExists, wantOK       bool
+		}{
+			{"local addition", true, false, false, local, nil, true, true},
+			{"upstream addition", false, false, true, nil, upstream, true, true},
+			{"local deletion", false, true, true, nil, base, false, true},
+			{"upstream deletion", true, true, false, base, nil, false, true},
+			{"local modify upstream delete", true, true, false, local, nil, false, false},
+			{"local delete upstream modify", false, true, true, nil, upstream, false, false},
+			{"content conflict", true, true, true, []byte("local\n"), []byte("upstream\n"), false, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				exists, _, ok := threeWayMergeCarryForwardDigest(ctx, ws, "state.md", tc.current, tc.currentBytes, tc.base, base, tc.other, tc.otherBytes)
+				if exists != tc.wantExists || ok != tc.wantOK {
+					t.Fatalf("exists=%v ok=%v; want exists=%v ok=%v", exists, ok, tc.wantExists, tc.wantOK)
+				}
+			})
+		}
+	})
+}
+
+func TestThreeWayMergeCarryForwardDigest_RelativeWorkspace(t *testing.T) {
+	ctx := context.Background()
+	scratch := filepath.Join(".bin", "tmp-sync-main-relative")
+	res, err := runGit(ctx, ".", "check-ignore", "--", filepath.ToSlash(scratch))
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("scratch path must be gitignored: result=%+v err=%v", res, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(scratch), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := os.MkdirTemp(filepath.Dir(scratch), "tmp-sync-main-relative-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(ws); err != nil {
+			t.Error(err)
+		}
+	})
+	base := []byte("one\ntwo\nthree\nfour\n")
+	local := append(append([]byte{}, base...), []byte("local\n")...)
+	upstream := append([]byte("upstream\n"), base...)
+	exists, digest, ok := threeWayMergeCarryForwardDigest(ctx, ws, "state.md",
+		true, local, true, base, true, upstream)
+	if !exists || !ok || digest != sha256String("upstream\n"+string(local)) {
+		t.Fatalf("relative workspace merge: exists=%v digest=%q ok=%v", exists, digest, ok)
+	}
+}
+
+func TestSyncMain_TamperedPostRestoreFailsClosedWithDigestMismatch(t *testing.T) {
+	// Git invokes this test binary as a smudge filter after restoring merged bytes.
+	if os.Getenv("GSD_TEST_SYNC_MAIN_SMUDGE") == "1" {
+		raw, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			os.Exit(1)
+		}
+		if strings.Contains(string(raw), "UPSTREAM\n") && strings.Contains(string(raw), "LOCAL\n") {
+			raw = []byte(os.Getenv("GSD_TEST_SYNC_MAIN_REPLACEMENT"))
+		}
+		_, err = os.Stdout.Write(raw)
+		if err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			t.Fatalf("production stub panic: %v", p)
+		}
+	}()
+	ctx := context.Background()
+	if verifyPostRestoreDigests(ctx, t.TempDir(), "state.md",
+		FileDigestPair{WorktreeExists: true, WorktreeSHA256: sha256String("pre")},
+		FileDigestPair{WorktreeExists: true, WorktreeSHA256: sha256String("tampered")}) {
+		t.Fatal("unchanged HEAD must not accept tampered worktree")
+	}
+	for _, mode := range []string{"stale preimage", "tampered"} {
+		t.Run(mode, func(t *testing.T) {
+			ws, upstream, git := setupSyncMainUpstreamAdvance(t)
+			rel := ".backlogit/archive/stash.jsonl"
+			base := "base-one\nbase-two\nbase-three\nbase-four\n"
+			local := base + "LOCAL\n"
+			if err := os.WriteFile(filepath.Join(ws, filepath.FromSlash(rel)), []byte(local), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			pre := capturePathDigests(ctx, ws, rel)
+			if err := os.WriteFile(filepath.Join(upstream, filepath.FromSlash(rel)), []byte("UPSTREAM\n"+base), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			git(upstream, "add", rel)
+			git(upstream, "commit", "-m", "upstream prepend for restore verification")
+			git(upstream, "push", "origin", "main")
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			git(ws, "config", "filter.verify-restore.smudge", fmt.Sprintf("%q -test.run=^TestSyncMain_TamperedPostRestoreFailsClosedWithDigestMismatch$", filepath.ToSlash(exe)))
+			if err := os.WriteFile(filepath.Join(ws, ".git", "info", "attributes"), []byte(rel+" filter=verify-restore\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GSD_TEST_SYNC_MAIN_SMUDGE", "1")
+			replacement := "TAMPERED\n"
+			if mode == "stale preimage" {
+				replacement = local
+			}
+			t.Setenv("GSD_TEST_SYNC_MAIN_REPLACEMENT", replacement)
+			res := SyncMainWithCarryForward(ctx, ws, "main")
+			if res.OK || res.Code != CodeCarryForwardDigestMismatch {
+				t.Fatalf("bad restored bytes must fail closed with digest mismatch: %+v", res)
+			}
+			post := capturePathDigests(ctx, ws, rel)
+			if post.HeadSHA256 == pre.HeadSHA256 || string(post.WorktreeBytes) != replacement ||
+				verifyPostRestoreDigests(ctx, ws, rel, pre, post) {
+				t.Fatalf("tamper/stale preimage not rejected after upstream advance: pre=%+v post=%+v", pre, post)
+			}
+			if got := git(ws, "stash", "list"); !strings.Contains(got, "gsd-sync-main-carry-forward") {
+				t.Fatalf("refused restore lost recovery stash: %q", got)
+			}
+			post.WorktreeSHA256 = sha256String("UPSTREAM\n" + local)
+			post.WorktreeBytes = []byte("UPSTREAM\n" + local)
+			post.IndexSHA256 = sha256String("wrong index\n")
+			if verifyPostRestoreDigests(ctx, ws, rel, pre, post) {
+				t.Fatal("correct worktree cannot hide incorrect index")
+			}
+		})
 	}
 }

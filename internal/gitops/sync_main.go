@@ -1,6 +1,7 @@
 package gitops
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -26,12 +27,86 @@ const (
 	CodeDefaultBranchSwitchFailed   = "DEFAULT_BRANCH_SWITCH_FAILED"
 )
 
-// FileDigestPair records the canonical Git-LF SHA-256 digests of a path's index
-// and working-tree representations before and after stash/restore.
+// FileDigestPair records HEAD, index and working-tree preimages and canonical
+// Git-LF digests. Existence is separate so deletion never equals an empty file.
 type FileDigestPair struct {
 	Path           string `json:"path"`
+	HeadExists     bool   `json:"head_exists"`
+	HeadSHA256     string `json:"head_sha256"`
+	HeadBytes      []byte `json:"-"`
+	WorktreeExists bool   `json:"worktree_exists"`
+	WorktreeBytes  []byte `json:"-"`
+	IndexExists    bool   `json:"index_exists"`
+	IndexBytes     []byte `json:"-"`
+	IndexStaged    bool   `json:"index_staged"`
 	IndexSHA256    string `json:"index_sha256"`
 	WorktreeSHA256 string `json:"worktree_sha256"`
+}
+
+func threeWayMergeCarryForwardDigest(ctx context.Context, workspace, rel string, currentExists bool, currentBytes []byte, baseExists bool, baseBytes []byte, otherExists bool, otherBytes []byte) (bool, string, bool) {
+	normalize := func(raw []byte) []byte {
+		ext := strings.ToLower(filepath.Ext(rel))
+		if ext == ".bat" || ext == ".cmd" {
+			return raw
+		}
+		return ops.NormalizeManagedTextBytes(rel, raw)
+	}
+	currentBytes, baseBytes, otherBytes = normalize(currentBytes), normalize(baseBytes), normalize(otherBytes)
+	if !baseExists {
+		baseBytes = nil
+	}
+	switch {
+	case !currentExists && !otherExists:
+		return false, "", true
+	case !otherExists:
+		if !baseExists {
+			return true, canonicalBytesDigest(rel, currentBytes), true
+		}
+		return false, "", bytes.Equal(currentBytes, baseBytes)
+	case !currentExists:
+		if !baseExists {
+			return true, canonicalBytesDigest(rel, otherBytes), true
+		}
+		return false, "", bytes.Equal(otherBytes, baseBytes)
+	}
+
+	// Keep merge inputs inside the workspace, never in the system temp directory.
+	workspaceAbs, err := filepath.Abs(workspace)
+	if err != nil {
+		return false, "", false
+	}
+	dir, err := os.MkdirTemp(workspaceAbs, ".gsd-sync-main-")
+	if err != nil {
+		return false, "", false
+	}
+	defer os.RemoveAll(dir)
+	files := []string{filepath.Join(dir, "current"), filepath.Join(dir, "base"), filepath.Join(dir, "other")}
+	for i, raw := range [][]byte{currentBytes, baseBytes, otherBytes} {
+		if err := os.WriteFile(files[i], raw, 0o600); err != nil {
+			return false, "", false
+		}
+	}
+	res, err := runGit(ctx, workspace, "merge-file", "-p", files[0], files[1], files[2])
+	if err != nil || res.ExitCode != 0 {
+		return false, "", false
+	}
+	return true, canonicalBytesDigest(rel, res.Stdout), true
+}
+
+func verifyPostRestoreDigests(ctx context.Context, workspace, rel string, pre, post FileDigestPair) bool {
+	if pre.HeadExists == post.HeadExists && pre.HeadSHA256 == post.HeadSHA256 {
+		return pre.WorktreeExists == post.WorktreeExists && pre.WorktreeSHA256 == post.WorktreeSHA256 &&
+			pre.IndexExists == post.IndexExists && pre.IndexSHA256 == post.IndexSHA256
+	}
+	wtExists, wtDigest, wtOK := threeWayMergeCarryForwardDigest(ctx, workspace, rel,
+		pre.WorktreeExists, pre.WorktreeBytes, pre.HeadExists, pre.HeadBytes, post.HeadExists, post.HeadBytes)
+	idxExists, idxDigest, idxOK := post.HeadExists, post.HeadSHA256, true
+	if pre.IndexStaged {
+		idxExists, idxDigest, idxOK = threeWayMergeCarryForwardDigest(ctx, workspace, rel,
+			pre.IndexExists, pre.IndexBytes, pre.HeadExists, pre.HeadBytes, post.HeadExists, post.HeadBytes)
+	}
+	return wtOK && idxOK && post.WorktreeExists == wtExists && post.WorktreeSHA256 == wtDigest &&
+		post.IndexExists == idxExists && post.IndexSHA256 == idxDigest
 }
 
 func syncRefuse(code, msg string, data map[string]any) ops.OperationResult {
@@ -58,14 +133,22 @@ func capturePathDigests(ctx context.Context, workspace, rel string) FileDigestPa
 	full := filepath.Join(workspace, filepath.FromSlash(rel))
 	if st, err := os.Lstat(full); err == nil && st.Mode().IsRegular() {
 		if raw, rerr := os.ReadFile(full); rerr == nil {
+			pair.WorktreeExists = true
+			pair.WorktreeBytes = raw
 			pair.WorktreeSHA256 = canonicalBytesDigest(rel, raw)
 		}
 	}
-	// Only treat index entry as staged change if git diff --cached --name-only reports it,
-	// or capture the index blob digest directly so --index restoration can verify staged state.
+	if res, err := runGit(ctx, workspace, "--literal-pathspecs", "show", "HEAD:"+rel); err == nil && res.ExitCode == 0 {
+		pair.HeadExists = true
+		pair.HeadBytes = res.Stdout
+		pair.HeadSHA256 = canonicalBytesDigest(rel, res.Stdout)
+	}
 	if res, err := runGit(ctx, workspace, "--literal-pathspecs", "show", ":"+rel); err == nil && res.ExitCode == 0 {
+		pair.IndexExists = true
+		pair.IndexBytes = res.Stdout
 		pair.IndexSHA256 = canonicalBytesDigest(rel, res.Stdout)
 	}
+	pair.IndexStaged = pair.IndexExists != pair.HeadExists || pair.IndexSHA256 != pair.HeadSHA256
 	return pair
 }
 
@@ -219,7 +302,7 @@ func SyncMainWithCarryForward(ctx context.Context, workspace, defaultBranch stri
 		for _, p := range dirtyPaths {
 			post := capturePathDigests(ctx, workspace, p)
 			pre := preDigests[p]
-			if post.WorktreeSHA256 != pre.WorktreeSHA256 || post.IndexSHA256 != pre.IndexSHA256 {
+			if !verifyPostRestoreDigests(ctx, workspace, p, pre, post) {
 				return syncRefuse(CodeCarryForwardDigestMismatch, fmt.Sprintf("post-restore digest mismatch on %s; stash %s retained", p, stashOID), map[string]any{
 					"stash_oid": stashOID,
 					"path":      p,

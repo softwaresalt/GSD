@@ -8,7 +8,102 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
+
+func TestManifestArtifactsPinnedToLFInGitattributes(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, ".gsd", "harness-manifest.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Artifacts []struct {
+			Path string `yaml:"path"`
+		} `yaml:"artifacts"`
+	}
+	if err := yaml.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Artifacts) == 0 {
+		t.Fatal("harness manifest contains no artifacts")
+	}
+	paths := []string{
+		".github/copilot-instructions.md",
+		".github/instructions/output-timestamps.instructions.md",
+		".mcp.json",
+	}
+	for _, artifact := range manifest.Artifacts {
+		if artifact.Path == "" {
+			t.Fatal("manifest artifact has an empty path")
+		}
+		paths = append(paths, artifact.Path)
+	}
+	seen := make(map[string]bool)
+	var uniquePaths []string
+	for _, path := range paths {
+		if !seen[path] {
+			seen[path] = true
+			uniquePaths = append(uniquePaths, path)
+		}
+	}
+	cmd := exec.Command("git", append([]string{"check-attr", "-z", "eol", "--"}, uniquePaths...)...)
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git check-attr: %v", err)
+	}
+	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if len(fields) != 3*len(uniquePaths) {
+		t.Fatalf("expected one attribute result per path, got %q", out)
+	}
+	for i := 0; i < len(fields); i += 3 {
+		path, attribute, value := fields[i], fields[i+1], fields[i+2]
+		if !seen[path] {
+			t.Fatalf("unexpected or duplicate attribute result for %q", path)
+		}
+		delete(seen, path)
+		if attribute != "eol" || value != "lf" {
+			t.Errorf("%s: %s = %s, want eol = lf", path, attribute, value)
+		}
+	}
+	if len(seen) != 0 {
+		t.Fatalf("missing attribute results: %v", seen)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		executed string
+		empty    string
+	}{
+		{
+			name:     "text",
+			executed: "ok example/executed 0.1s\n",
+			empty:    "ok example/empty 0.1s [no tests to run]\n",
+		},
+		{
+			name: "json",
+			executed: `{"Action":"run","Package":"example/executed","Test":"TestOne"}` + "\n" +
+				`{"Action":"pass","Package":"example/executed","Test":"TestOne","Elapsed":0.001}` + "\n" +
+				`{"Action":"pass","Package":"example/executed","Elapsed":0.1}` + "\n",
+			empty: `{"Action":"output","Package":"example/empty","Output":"testing: warning: no tests to run\n"}` + "\n" +
+				`{"Action":"output","Package":"example/empty","Output":"ok example/empty 0.1s [no tests to run]\n"}` + "\n" +
+				`{"Action":"pass","Package":"example/empty","Elapsed":0.1}` + "\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, output := range []string{tc.empty + tc.executed, tc.executed + tc.empty} {
+				if err := ValidateNonVacuousTestRun([]byte(output), nil, 0); err != nil {
+					t.Errorf("mixed executed and empty packages refused: %v\n%s", err, output)
+				}
+			}
+		})
+	}
+}
 
 const lineEndingMarkerPrefix = "229.004-T:"
 

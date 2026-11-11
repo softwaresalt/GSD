@@ -9,8 +9,96 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 )
+
+func TestVerifyCheckpointTerminalCondition_CustomClosureDirAndUnsatisfiedConditions(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("BACKLOGIT_WORKSPACE_DIR", ".backlogit")
+	initFinalizeGitRepo(t, ws)
+	for _, dir := range []string{
+		filepath.Join(ws, ".gsd"),
+		filepath.Join(ws, ".backlogit", "archive"),
+		filepath.Join(ws, "docs", "closure-custom"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".gsd", "config.yaml"), []byte("docs:\n  root: docs\n  subdirectories:\n    closure: closure-custom\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	closureDir, err := gates.ResolveClosureDir(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(ws, "docs", "closure-custom"); closureDir != want {
+		t.Fatalf("closure directory = %q, want %q", closureDir, want)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".backlogit", "archive", "237-S.md"), []byte("---\nid: 237-S\nartifact_type: shipment\nstatus: archived\narchived_status: shipped\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	filename := "checkpoint-20261111-000000.json"
+	rec := CheckpointRecord{
+		SchemaVersion: 1,
+		Agent:         "ship",
+		SessionID:     "ship-230003-regression",
+		Phase:         "post-merge-closure",
+		Status:        "active",
+		ResumeHint:    "Verify closure for 237-S.",
+		Context:       map[string]any{"shipment_id": "237-S", "feature_id": "230-F"},
+	}
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = ws
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	closureName := "237-S-230-F-post-merge-closure.md"
+	for _, tc := range []struct {
+		name      string
+		satisfied string
+		accepted  bool
+	}{
+		{name: "one-unsatisfied", satisfied: "false"},
+		{name: "all-satisfied", satisfied: "true", accepted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closure := "---\nshipment_id: 237-S\nfeature_id: 230-F\nclosure_status: READY_WITH_CONDITIONS\ncompaction_status: done\nconditions:\n" +
+				"  - condition: First verification\n    satisfied: true\n    evidence: docs/plans/test-plan.md\n" +
+				"  - condition: Second verification\n    satisfied: " + tc.satisfied + "\n    evidence: docs/plans/test-plan.md\n---\n# Closure\n"
+			if err := os.WriteFile(filepath.Join(closureDir, closureName), []byte(closure), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runGit("add", "--", filepath.ToSlash(filepath.Join("docs", "closure-custom", closureName)))
+			runGit("commit", "-m", tc.name)
+			runGit("update-ref", "refs/remotes/origin/main", runGit("rev-parse", "HEAD"))
+
+			proof, err := VerifyCheckpointTerminalCondition(context.Background(), ws, "ship", filename, rec)
+			if !tc.accepted {
+				if err == nil || !strings.Contains(err.Error(), "gates.ClosureArtifactComplete") {
+					t.Fatalf("unsatisfied condition must be refused by closure predicate: proof=%+v err=%v", proof, err)
+				}
+				if proof.Kind != "" {
+					t.Fatalf("refused closure returned terminal proof: %+v", proof)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("satisfied closure refused: %v", err)
+			}
+			wantPath := "docs/closure-custom/" + closureName
+			if proof.Kind != "shipment_closed" || proof.ShipmentID != "237-S" || proof.ClosureArtifactPath != wantPath || proof.Filename != filename {
+				t.Fatalf("unexpected terminal proof: %+v", proof)
+			}
+		})
+	}
+}
 
 func initFinalizeGitRepo(t *testing.T, ws string) (headSHA, mergeSHA string) {
 	t.Helper()
@@ -81,7 +169,7 @@ func TestAutoFinalize_ConfirmedMergedPRResolvesNamedPublicationCheckpoint(t *tes
 		"status":         "active",
 		"resume_hint":    "Wait for PR #42 review and merge.",
 		"context": map[string]any{
-			"pr_number":  42,
+			"pr_number":   42,
 			"shipment_id": "236-S",
 			"feature_id":  "229-F",
 		},
@@ -428,4 +516,3 @@ func TestAutoFinalize_RefusesUnconfirmedBatchOrInterruptedPostArchiveOrCrossRole
 		t.Fatalf("expected 0 candidates when PR was squash-merged (single-parent commit), got %+v", squashCandidates)
 	}
 }
-

@@ -580,6 +580,370 @@ func writeContainmentWorkspace(t *testing.T, artPath, tmpl string) string {
 	return ws
 }
 
+func TestSafeInstalledArtifactBytes_RejectsDirectory(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, t.Name()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, missing, err := safeInstalledArtifactBytes(ws, t.Name(), 4<<20)
+	if err == nil || missing || len(data) != 0 {
+		t.Fatalf("directory returned bytes=%q missing=%v err=%v", data, missing, err)
+	}
+}
+
+func TestVerifyWorkspace_RejectsSymlinkedArtifactAndCommunityTemplate(t *testing.T) {
+	ws := t.TempDir()
+	probe := t.Name() + ".md"
+	if err := os.WriteFile(filepath.Join(ws, probe), []byte("safe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw, missing, err := safeInstalledArtifactBytes(ws, probe, 4<<20)
+	if err != nil || missing || string(raw) != "safe" {
+		t.Fatalf("regular managed file: bytes=%q missing=%v err=%v", raw, missing, err)
+	}
+	t.Run("pre-scan manifest", func(t *testing.T) {
+		workspace := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(workspace, ".gsd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		external := filepath.Join(t.TempDir(), "manifest.yaml")
+		if err := os.WriteFile(external, []byte("artifacts: []\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(external, filepath.Join(workspace, ".gsd", "harness-manifest.yaml")); err != nil {
+			t.Skipf("symlink creation unavailable: %v", err)
+		}
+		report, err := VerifyWorkspaceMap(workspace, t.TempDir(), t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !blockerKinds(report)["unsafe-installed-artifact"] {
+			t.Fatalf("unsafe initial manifest was not blocked: %v", report["blockers"])
+		}
+	})
+	t.Run("linked ancestor", func(t *testing.T) {
+		workspace, outside := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(outside, "file.md"), []byte("outside"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(workspace, "linked")); err != nil {
+			t.Skipf("symlink creation unavailable: %v", err)
+		}
+		data, missing, err := safeInstalledArtifactBytes(workspace, "linked/file.md", 4<<20)
+		if err == nil || missing || len(data) != 0 {
+			t.Fatalf("linked ancestor returned bytes=%q missing=%v err=%v", data, missing, err)
+		}
+	})
+	t.Run("ancestor swap", func(t *testing.T) {
+		workspace, outside := t.TempDir(), t.TempDir()
+		if err := os.Mkdir(filepath.Join(workspace, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range []string{filepath.Join(workspace, "sub"), outside} {
+			if err := os.WriteFile(filepath.Join(dir, "file.md"), []byte("content"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		testAfterPreAncestorWalk = func(root, rel string) {
+			if err := os.Rename(filepath.Join(root, "sub"), filepath.Join(root, "sub.orig")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(root, "sub")); err != nil {
+				t.Skipf("symlink creation unavailable: %v", err)
+			}
+		}
+		defer func() { testAfterPreAncestorWalk = nil }()
+		data, missing, err := safeInstalledArtifactBytes(workspace, "sub/file.md", 4<<20)
+		if err == nil || missing || data != nil {
+			t.Fatalf("ancestor swap returned bytes=%q missing=%v err=%v", data, missing, err)
+		}
+	})
+	t.Run("non-regular pre-open", func(t *testing.T) {
+		workspace := t.TempDir()
+		if err := os.WriteFile(filepath.Join(workspace, "fifo"), []byte("not a FIFO"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		testLstatModeOverride = func(string, os.FileInfo) os.FileMode { return os.ModeNamedPipe | 0o600 }
+		defer func() { testLstatModeOverride = nil }()
+		data, missing, err := safeInstalledArtifactBytes(workspace, "fifo", 4<<20)
+		if err == nil || missing || data != nil {
+			t.Fatalf("FIFO returned bytes=%q missing=%v err=%v", data, missing, err)
+		}
+	})
+	t.Run("nonregular all readers", func(t *testing.T) {
+		for _, rel := range []string{
+			".gsd/harness-manifest.yaml", ".gsd/config.yaml",
+			".gsd/workspace-profile.yaml", ".gsd/backlog-registry.yaml",
+			".github/copilot-instructions.md",
+			".github/instructions/copilot-code-review.instructions.md",
+			cpeRelativePath, ".github/agents/_ship.agent.md",
+			".github/skills/unsafe/SKILL.md", ".github/instructions/community.md", "start.ps1",
+		} {
+			t.Run(rel, func(t *testing.T) {
+				workspace := writeContainmentWorkspace(t, rel, "workspace merge install")
+				target := filepath.Join(workspace, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if rel != ".gsd/harness-manifest.yaml" {
+					if err := os.WriteFile(target, []byte("{{PROJECT_NAME}}\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				testLstatModeOverride = func(p string, info os.FileInfo) os.FileMode {
+					if filepath.ToSlash(p) == rel {
+						return os.ModeNamedPipe | 0o600
+					}
+					return info.Mode()
+				}
+				defer func() { testLstatModeOverride = nil }()
+				report, err := VerifyWorkspaceMap(workspace, t.TempDir(), t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				found, warned := false, false
+				for _, entry := range report["checksum_scan"].([]map[string]any) {
+					found = found || entry["path"] == rel && entry["status"] == "unreadable"
+				}
+				for _, warning := range report["warnings"].([]map[string]any) {
+					warned = warned || warning["kind"] == "unsafe-installed-artifact"
+				}
+				if !found || !warned || !blockerKinds(report)["unsafe-installed-artifact"] {
+					t.Fatalf("nonregular path not rejected: %v", report)
+				}
+				for _, rendered := range report["rendered"].([]map[string]any) {
+					if rendered["path"] == rel {
+						t.Fatalf("nonregular file was staged: %v", rendered)
+					}
+				}
+			})
+		}
+	})
+	for _, rel := range []string{
+		".gsd/config.yaml",
+		".gsd/workspace-profile.yaml",
+		".gsd/backlog-registry.yaml",
+		".github/copilot-instructions.md",
+		".github/instructions/copilot-code-review.instructions.md",
+		".github/instructions/capability-pack-enforcement.instructions.md",
+		".github/agents/_ship.agent.md",
+		".github/skills/unsafe/SKILL.md",
+		".github/instructions/community.md",
+		"start.ps1",
+	} {
+		t.Run(rel, func(t *testing.T) {
+			home := t.TempDir()
+			workspace := t.TempDir()
+			outside := filepath.Join(t.TempDir(), "outside.md")
+			if err := os.WriteFile(outside, []byte("{{PROJECT_NAME}}\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(workspace, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, target); err != nil {
+				t.Skipf("symlink creation unavailable: %v", err)
+			}
+			manifest := map[string]any{
+				"artifacts":           []any{map[string]any{"path": rel, "checksum": sha256Bytes([]byte("{{PROJECT_NAME}}\n")), "template": "workspace merge install"}},
+				"community_templates": []any{map[string]any{"installed_path": rel, "installed_checksum": sha256Bytes([]byte("{{PROJECT_NAME}}\n"))}},
+			}
+			data, err := yaml.Marshal(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(workspace, ".gsd"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(workspace, ".gsd", "harness-manifest.yaml"), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			report, err := VerifyWorkspaceMap(workspace, home, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, entry := range report["checksum_scan"].([]map[string]any) {
+				if entry["path"] == rel && entry["status"] == "unreadable" {
+					found = true
+				}
+			}
+			if !found || !blockerKinds(report)["unsafe-installed-artifact"] {
+				t.Fatalf("unsafe path %s not rejected: scan=%v blockers=%v", rel, report["checksum_scan"], report["blockers"])
+			}
+			warned := false
+			for _, warning := range report["warnings"].([]map[string]any) {
+				warned = warned || warning["kind"] == "unsafe-installed-artifact"
+			}
+			if !warned {
+				t.Fatalf("unsafe path %s produced no warning", rel)
+			}
+			for _, rendered := range report["rendered"].([]map[string]any) {
+				if rendered["path"] == rel {
+					t.Fatalf("unsafe path was staged: %v", rendered)
+				}
+			}
+		})
+	}
+}
+
+func TestVerifyWorkspaceRejectsCommunityTraversalAfterArtifactCached(t *testing.T) {
+	ws := writeContainmentWorkspace(t, "artifact.md", "workspace merge install")
+	body := []byte("first\nsecond\n")
+	if err := os.WriteFile(filepath.Join(ws, "artifact.md"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unsafePath := "linked/../artifact.md"
+	checksum := sha256Bytes(body)
+	manifest := map[string]any{
+		"artifacts": []any{map[string]any{
+			"path": "artifact.md", "checksum": checksum, "template": "workspace merge install",
+		}},
+		"community_templates": []any{
+			map[string]any{"installed_path": unsafePath, "installed_checksum": checksum},
+			map[string]any{"installed_path": "artifact.md", "installed_checksum": checksum},
+		},
+	}
+	data, err := yaml.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".gsd", "harness-manifest.yaml"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	report, err := VerifyWorkspaceMap(ws, t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreadable, unchanged := 0, 0
+	for _, entry := range report["checksum_scan"].([]map[string]any) {
+		if entry["path"] == unsafePath {
+			if entry["status"] != "unreadable" {
+				t.Errorf("traversal path reached checksum processing: %v", entry)
+			} else {
+				unreadable++
+			}
+		}
+		if entry["path"] == "artifact.md" && entry["status"] == "unchanged" {
+			unchanged++
+		}
+	}
+	if unreadable != 1 || unchanged != 2 {
+		t.Errorf("expected rejected traversal and two valid cached reads: %v", report["checksum_scan"])
+	}
+	for _, field := range []string{"warnings", "blockers"} {
+		found := false
+		for _, finding := range report[field].([]map[string]any) {
+			found = found || finding["kind"] == "unsafe-installed-artifact" && finding["path"] == unsafePath
+		}
+		if !found {
+			t.Errorf("missing unsafe traversal %s: %v", field, report[field])
+		}
+	}
+	for _, field := range []string{"rendered", "unresolved"} {
+		for _, entry := range report[field].([]map[string]any) {
+			if entry["path"] == unsafePath {
+				t.Errorf("traversal reached downstream %s: %v", field, entry)
+			}
+		}
+	}
+}
+
+func TestVerifyWorkspace_CRLFWorkingTreeVerifiesAgainstLFManifestChecksums(t *testing.T) {
+	lf := []byte("first\nsecond\n")
+	crlf := []byte("first\r\nsecond\r\n")
+	if got := canonicalInstalledArtifactDigest(t.Name()+".md", crlf); got != sha256Bytes(lf) {
+		t.Fatalf("canonical digest=%s, want %s", got, sha256Bytes(lf))
+	}
+	for _, tc := range []struct {
+		name string
+		body []byte
+		sum  string
+		want string
+	}{
+		{"LF checksum", crlf, sha256Bytes(lf), "unchanged"},
+		{"legacy CRLF checksum", crlf, sha256Bytes(crlf), "unchanged"},
+		{"BOM injection", append([]byte{0xef, 0xbb, 0xbf}, crlf...), sha256Bytes(lf), "user-modified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := writeContainmentWorkspace(t, "artifact.md", "workspace merge install")
+			if err := os.WriteFile(filepath.Join(ws, "artifact.md"), tc.body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			manifest := map[string]any{
+				"artifacts":           []any{map[string]any{"path": "artifact.md", "checksum": tc.sum, "template": "workspace merge install"}},
+				"community_templates": []any{map[string]any{"installed_path": "artifact.md", "installed_checksum": tc.sum}},
+			}
+			data, err := yaml.Marshal(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(ws, ".gsd", "harness-manifest.yaml"), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			report, err := VerifyWorkspaceMap(ws, t.TempDir(), t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, entry := range report["checksum_scan"].([]map[string]any) {
+				if entry["path"] == "artifact.md" && entry["status"] == tc.want {
+					count++
+				}
+			}
+			if count < 2 {
+				t.Fatalf("artifact and community checksum results: %v", report["checksum_scan"])
+			}
+		})
+	}
+	t.Run("capability enforcement raw and LF checksums", func(t *testing.T) {
+		source, err := os.ReadFile(filepath.Join(version.Home(), filepath.FromSlash(cpeRelativePath)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lfContent := strings.ReplaceAll(string(source), "\r\n", "\n")
+		crlfContent := []byte(strings.ReplaceAll(lfContent, "\n", "\r\n"))
+		for _, sum := range []string{sha256Bytes([]byte(lfContent)), sha256Bytes(crlfContent)} {
+			ws := t.TempDir()
+			target := filepath.Join(ws, filepath.FromSlash(cpeRelativePath))
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, crlfContent, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			report := map[string]any{"targeted_checks": map[string]any{}}
+			manifest := map[string]any{"artifacts": []any{map[string]any{"path": cpeRelativePath, "checksum": sum}}}
+			checkCapabilityPackEnforcement(report, ws, manifest, map[string]any{"capability_packs": []any{"agent-engram"}})
+			check := report["targeted_checks"].(map[string]any)["capability_pack_enforcement"].(map[string]any)
+			if check["ok"] != true {
+				t.Fatalf("checksum %s: %v", sum, check)
+			}
+		}
+	})
+}
+
+func TestGitattributes_ExplicitPinsForCopilotInstructionsOutputTimestampsAndMCP(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(version.Home(), ".gitattributes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	for _, rel := range []string{".github/copilot-instructions.md", ".github/instructions/output-timestamps.instructions.md", ".mcp.json"} {
+		found := false
+		for _, line := range lines {
+			fields := strings.Fields(line)
+			if len(fields) >= 3 && fields[0] == rel && fields[1] == "text" && fields[2] == "eol=lf" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("missing explicit LF pin for %s", rel)
+		}
+	}
+}
+
 func blockerKinds(report map[string]any) map[string]bool {
 	kinds := map[string]bool{}
 	bl, _ := report["blockers"].([]map[string]any)
