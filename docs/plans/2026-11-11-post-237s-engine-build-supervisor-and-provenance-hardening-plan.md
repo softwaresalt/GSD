@@ -236,7 +236,7 @@ Every unit below obeys the **2-Hour Rule** (≤3 files, <5 functions, <4 test sc
 * **Dependencies**: `231.006-T`
 * **Execution Posture**: `docs-route candidate` (`harness-surface:none`, verified via `gsd harness docs-only-check`)
 * **Sizing**: `size: XS`, `complexity: low`, `harness-surface:none`
-* **File Budget (1 file, prose `.md` under `docs/` only, off the `docs-only-check` deny list)**:
+* **Owned Files / File Budget (1 file, prose `.md` under `docs/` only, off the `docs-only-check` deny list)**:
   * `docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md`
 * **Changes**:
   1. Creates `docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md` (named with `historical-checkpoint` rather than `<id>-s-` after the date prefix so `gates.AttributeClosureCandidate` in `internal/gates/closure_contract.go:1072` never attributes it as a closure candidate for `237-S`):
@@ -244,6 +244,37 @@ Every unit below obeys the **2-Hour Rule** (≤3 files, <5 functions, <4 test sc
        - `.backlogit/reconcile/237-S-pre-20261111T045617Z.md` & `.backlogit/reconcile/237-S-safe-close-20261111T045617Z.md`: explicitly dispositioned as local-only pre-U4 partial safe-close working-tree diagnostics that the checkpoint's own `closure_state` (`"do not commit partial closure"`) forbade committing before U4 (`230.004-T`) was added, superseded by the committed post-U4 reconcile and closure records `.backlogit/reconcile/237-S-pre-20261111T081600Z.md`, `.backlogit/reconcile/237-S-disposition-halt-20261111T081904Z.md`, `.backlogit/reconcile/237-S-disposition-20261111T082200Z.md`, and `.backlogit/reconcile/237-S-post-20261111T082200Z.md`.
        - `docs/closure/evidence/237-S-230-F-close-evidence.json` & `docs/closure/2026-11-11-237-s-runtime-verification.md` (plus `docs/closure/2026-11-11-237-s-u4-runtime-verification.md` and `docs/closure/237-S-230-F-post-merge-closure.md`): verified present and committed on `main`.
      - **`264A3836`, `28320D0E`, `45CCBF59` Cross-Reference & Attestation**: Documents the completed Stage reconciliations in `docs/plans/2026-11-10-line-ending-checksum-containment-and-sync-main-plan.md`, `docs/decisions/2026-11-10-line-ending-checksum-containment-and-sync-main-deliberation.md`, `docs/reviews/2026-11-10-line-ending-checksum-containment-and-sync-main-plan-review.md`, `docs/reviews/2026-09-27-agent-skill-frontmatter-conformity-plan-review.md`, and `docs/memory/2026-11-11/2026-11-11-stage-237-s-line-ending-checksum-containment-sync-main.md`.
+* **Verification Record (P-002 Rule 2 / `harness-architect` Step 2a.2)**:
+  * At Step 4.1 (immediately after `231.007-T` is `active` and qualified, before any docs edit), Ship saves the pre-edit `--phase baseline` JSON output to the gitignored path `.backlogit/logs/231.007-T-docs-baseline.json` (in addition to appending it to the task log comment) so `Gate E3` can execute literally against `.backlogit/logs/231.007-T-docs-baseline.json`. All verification gates (`E1`–`E3`, `M1`–`M2`) evaluate the final post-review candidate file in the working tree before `docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md` is committed.
+  * **Executable Gates** (listed separately from Manual Gates; each with exact non-empty literal `Command`, `Working Directory`, `Exact Pass Criteria`, and `Result` field):
+    * **Gate E1 (Markdown Lint — P-008)**:
+      * `Command`: `npx --yes markdownlint-cli2 "docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md"`
+      * `Working Directory`: `.` (`C:\Source\GitHub\GSD`)
+      * `Exact Pass Criteria`: `Exit code 0 with 0 markdownlint errors (MD001, MD025, MD041 heading hierarchy and structure valid)`
+      * `Result`: `PENDING`
+    * **Gate E2 (Line-Endings & Encoding Preflight)**:
+      * `Command`: `.\.bin\gsd.exe gate line-endings --json`
+      * `Working Directory`: `.` (`C:\Source\GitHub\GSD`)
+      * `Exact Pass Criteria`: `Exit code 0 with crlf_count == 0, mixed_newline_count == 0, and bom_count == 0`
+      * `Result`: `PENDING`
+    * **Gate E3 (Docs-Only Scope & Delta Verification)**:
+      * `Command`: `.\.bin\gsd.exe harness docs-only-check --phase completion --owned docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md --docs-root docs --backlog-root .backlogit --task 231.007-T --feature 231-F --shipment 238-S --baseline .backlogit/logs/231.007-T-docs-baseline.json --json`
+      * `Working Directory`: `.` (`C:\Source\GitHub\GSD`)
+      * `Exact Pass Criteria`: `Exit code 0 with result == "pass" and zero non-owned implementation delta paths`
+      * `Result`: `PENDING`
+  * **Manual Gates** (listed separately from Executable Gates; each with `Source Paths`, `Target Paths`, `Exact Pass/Fail Criteria`, `Required Evidence`, and `Result` field):
+    * **Gate M1 (Checkpoint `checkpoint-20261111-045849.json` Immutability & Evidence Mapping — `399B5BEE`)**:
+      * `Source Paths`: `.backlogit/checkpoints/checkpoint-20261111-045849.json`, `.backlogit/reconcile/237-S-pre-20261111T081600Z.md`, `.backlogit/reconcile/237-S-disposition-halt-20261111T081904Z.md`, `.backlogit/reconcile/237-S-disposition-20261111T082200Z.md`, `.backlogit/reconcile/237-S-post-20261111T082200Z.md`, `docs/closure/evidence/237-S-230-F-close-evidence.json`, `docs/closure/2026-11-11-237-s-runtime-verification.md`, `docs/closure/2026-11-11-237-s-u4-runtime-verification.md`, `docs/closure/237-S-230-F-post-merge-closure.md`
+      * `Target Paths`: `docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md`
+      * `Exact Pass/Fail Criteria`: `PASS iff every path in checkpoint-20261111-045849.json context.evidence is mapped in the final post-review candidate target file to either its explicit local-only pre-U4 partial safe-close provenance or its already-committed post-U4 resolving replacement on main, and git status confirms .backlogit/checkpoints/checkpoint-20261111-045849.json is unmodified (commit the target file only after E1-E3 and M1-M2 pass); FAIL otherwise`
+      * `Required Evidence`: `Mapping table in the final post-review candidate docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md (committed only after verification passes) plus SHA-256 invariance check of .backlogit/checkpoints/checkpoint-20261111-045849.json`
+      * `Result`: `PENDING`
+    * **Gate M2 (`230-F` / `237-S` Stage Provenance Attestation — `264A3836`, `28320D0E`, `45CCBF59`)**:
+      * `Source Paths`: `docs/plans/2026-11-10-line-ending-checksum-containment-and-sync-main-plan.md`, `docs/decisions/2026-11-10-line-ending-checksum-containment-and-sync-main-deliberation.md`, `docs/reviews/2026-11-10-line-ending-checksum-containment-and-sync-main-plan-review.md`, `docs/reviews/2026-09-27-agent-skill-frontmatter-conformity-plan-review.md`, `docs/memory/2026-11-11/2026-11-11-stage-237-s-line-ending-checksum-containment-sync-main.md`, `docs/archive/memory/2026-11-11-stage-237-s-line-ending-checksum-containment-sync-main.md`
+      * `Target Paths`: `docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md`
+      * `Exact Pass/Fail Criteria`: `PASS iff all four source-stash reconciliations (264A3836, 28320D0E, 45CCBF59, 399B5BEE) are cross-referenced in the final post-review candidate target file with resolving repository paths and docs/archive/memory/2026-11-11-stage-237-s-line-ending-checksum-containment-sync-main.md remains byte-identical (commit the target file only after E1-E3 and M1-M2 pass); FAIL otherwise`
+      * `Required Evidence`: `Attestation table in the final post-review candidate docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md (committed only after verification passes)`
+      * `Result`: `PENDING`
 
 ---
 
