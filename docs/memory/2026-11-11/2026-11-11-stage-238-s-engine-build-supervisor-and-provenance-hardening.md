@@ -1,0 +1,50 @@
+---
+title: "Stage Session Memory: 238-S / 231-F Post-237-S Engine Compatibility, Reference Build Boundary, Windows Supervisor, and Provenance Hardening"
+description: "Stage dark-mode intake, P-021 C5/C6 deliberation, P-006 plan hardening, in-place multi-agent plan review, harvest, and shipment assembly for 238-S / 231-F (5C1888FB, 5A8ADF7B, 3420320E, ECFEEEBB, 65683A87, A20B041A, 264A3836, 28320D0E, 45CCBF59, 399B5BEE)"
+doc_type: memory
+date: "2026-11-11"
+timestamp_utc: "2026-11-11T22:00:00Z"
+agent: stage
+feature_id: "231-F"
+shipment_id: "238-S"
+---
+
+# Stage Session Memory — `238-S` / `231-F` (`2026-11-11T22:00:00Z`)
+
+## Summary
+
+- **Mode & Route**: `DARK_MODE_ACTIVE` (P-017) with resolved Stage model route `gemini-4-argon` / `google` / `high` / `long_context` (escalation route `gpt-6.1-sol` / `openai` / `high` / `long_context`).
+- **Step 0 Startup & Tool Availability Gate**:
+  - `ALL_TOOLS_OK` via Workspace CLI-Only Override (`.\.bin\backlogit.exe --cwd "C:\Source\GitHub\GSD" --no-update-check ...`).
+  - `INDEX_SYNC_OK`: `Indexed 679 artifacts`.
+  - `ENGRAM_DEGRADED — falling back to file-based exploration`; `KBDB_UNAVAILABLE — falling back to file-based doc search`.
+  - Crash-Resumption Protocol: 70 checkpoints scanned (`gsd checkpoint scan --json`: `valid.count == 70`, `legacy.count == 0`, `blocking.count == 0`), `0` active checkpoints.
+- **Step 1 & 1.5 Stash Triage & P-021 C5/C6 Deliberation**:
+  - Triaged and deliberated the 10 pre-authorized Batch 1 (`Option 1`) `DEFERRED SCOPE EXPANSION` stash entries (`5C1888FB`, `5A8ADF7B`, `3420320E`, `ECFEEEBB`, `65683A87`, `A20B041A`, `264A3836`, `28320D0E`, `45CCBF59`, `399B5BEE`) into covering feature `231-F` and shipment `238-S`.
+  - P-021 C5 Obligation A (Unconditional Duplicate Scan): `CLEAN DUPLICATE SCAN` across all 364 active and archived stash entries (including `DISCOVERY-STATUS: LOOKUP-UNAVAILABLE` entries `3420320E`, `ECFEEEBB`, `A20B041A`).
+  - P-021 C5 Obligation B (Late-Identifier Reconciliation): Checked Ship-owned residual-risk records (`docs/closure/233-S-226-F-post-merge-closure.md`, `docs/closure/2026-11-11-237-s-runtime-verification.md`, `docs/closure/2026-11-11-237-s-u4-runtime-verification.md`, `docs/closure/237-S-230-F-post-merge-closure.md`, `.backlogit/logs/230.001-T.jsonl`); recorded `no late identifier found` where `N/A` stands as truthful terminal provenance and carried all 6 source-ref fields forward.
+- **Artifacts Created / Reconciled**:
+  - Deliberation: `docs/decisions/2026-11-11-post-237s-engine-build-supervisor-and-provenance-hardening-deliberation.md`
+  - Implementation Plan: `docs/plans/2026-11-11-post-237s-engine-build-supervisor-and-provenance-hardening-plan.md` (`plan_id: "post-237s-engine-build-supervisor-and-provenance-hardening"`, `revision: 1`, `status: "reviewed"`, `requires_plan_hardening: "yes"`)
+  - Review Manifest: `docs/reviews/2026-11-11-post-237s-engine-build-supervisor-and-provenance-hardening-plan-review.md` (`verdict: "PASS"`, `attempt: 1`, `plan_revision: 1`, `dispatch_mode: "multi-agent"`, `p0_open: 0`, `p1_open: 0`)
+  - Reconciled `230-F` Stage-owned artifacts (`264A3836`, `28320D0E`, `45CCBF59`):
+    - `docs/plans/2026-11-10-line-ending-checksum-containment-and-sync-main-plan.md`
+    - `docs/decisions/2026-11-10-line-ending-checksum-containment-and-sync-main-deliberation.md`
+    - `docs/reviews/2026-11-10-line-ending-checksum-containment-and-sync-main-plan-review.md`
+    - `docs/reviews/2026-09-27-agent-skill-frontmatter-conformity-plan-review.md`
+    - `docs/memory/2026-11-11/2026-11-11-stage-237-s-line-ending-checksum-containment-sync-main.md` (preserving `docs/archive/memory/2026-11-11-stage-237-s-line-ending-checksum-containment-sync-main.md` byte-identical)
+- **Harvested Backlog Hierarchy & Shipment (`238-S`)**:
+  - Feature `231-F`: Post-237-S Engine Compatibility, Reference Build Boundary, Windows Supervisor, and Provenance Hardening
+  - `231.001-T` (`size: S`, `complexity: low`, `harness-surface:harness-architect`): U1: Independent Flat/Nested YAML Layer Decoding in `LoadWorkspaceEngineCompatibility` (`5A8ADF7B`)
+  - `231.002-T` (`size: S`, `complexity: low`, `harness-surface:harness-architect`, depends on `231.001-T`): U2: Propagate Explicit Target Workspace into `verify-workspace` Engine Compatibility (`5C1888FB`)
+  - `231.003-T` (`size: M`, `complexity: medium`, `harness-surface:harness-architect`, depends on `231.001-T`): U3: `shipmentclose` Target Workspace Propagation & `buildPreClose` Observation-Set Separation (`5C1888FB`, `65683A87`)
+  - `231.004-T` (`size: M`, `complexity: medium`, `harness-surface:harness-architect`, depends on `231.003-T`): U4: Windows `shipment-close` Supervisor Liveness, Handle Termination & Helper Cleanup (`ECFEEEBB`)
+  - `231.005-T` (`size: S`, `complexity: low`, `harness-surface:harness-architect`, depends on `231.002-T`, `231.004-T`): U5: Repository-Wide Go Build/Test & Test-Graph `references/` Module Boundary Exclusion (`3420320E`)
+  - `231.006-T` (`size: XS`, `complexity: low`, `harness-surface:harness-architect`, depends on `231.005-T`): U6: Workspace `golangci-lint` v2 Configuration & Go Export-Data v5 Alignment (`A20B041A`)
+  - `231.007-T` (`size: XS`, `complexity: low`, `harness-surface:none`, depends on `231.006-T`): U7: Historical `237-S` / `230-F` Checkpoint Provenance & Data-Currency Disposition (`399B5BEE`, `264A3836`, `28320D0E`, `45CCBF59`)
+  - Shipment `238-S`: members `["231-F", "231.001-T", "231.002-T", "231.003-T", "231.004-T", "231.005-T", "231.006-T", "231.007-T"]`, explicit `blocks` dependency on `237-S` (`predecessor_provenance: explicit`; `237-S` archived `shipped` with `closure_status: READY` and `conditions: []`), `size_composition.unsized == 0` (`histogram: {"M": 2, "S": 3, "XS": 2}`), `gsd harness resolve --workspace . --shipment 238-S --json` -> `HARNESS_READY` (`exit_code: 0`).
+  - Consumed stash entries `5C1888FB`, `5A8ADF7B`, `3420320E`, `ECFEEEBB`, `65683A87`, `A20B041A`, `264A3836`, `28320D0E`, `45CCBF59`, and `399B5BEE` archived via `backlogit stash archive`.
+
+## Next Steps
+
+- Hand off shipment `238-S` (`231-F`, `231.001-T`..`231.007-T`) to Orchestrator Step 1.5 (Staging Artifact Merge Gate on `chore/stage-238-S`) and then to Ship for execution.
