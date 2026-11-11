@@ -191,8 +191,11 @@ func engineCompatibilityRoot(root string) string {
 	}
 	if cwd, err := os.Getwd(); err == nil {
 		for dir := cwd; ; dir = filepath.Dir(dir) {
-			if info, err := os.Stat(filepath.Join(dir, ".gsd", "config.yaml")); err == nil && info.Mode().IsRegular() {
-				return dir
+			for _, name := range []string{"config.yaml", "backlog-registry.yaml"} {
+				path := filepath.Join(dir, ".gsd", name)
+				if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && !backlogroot.IsSymlinkOrReparsePoint(path) {
+					return dir
+				}
 			}
 			if filepath.Dir(dir) == dir {
 				break
@@ -297,16 +300,29 @@ func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[strin
 				behaviors[id] = append([]string{}, layer.All...)
 			}
 			if node, ok := layer.Behaviors[id]; ok {
+				resolved := &node
+				seen := make(map[*yaml.Node]bool)
+				for resolved != nil && resolved.Kind == yaml.AliasNode {
+					if seen[resolved] {
+						resolved = nil
+						break
+					}
+					seen[resolved] = true
+					resolved = resolved.Alias
+				}
+				if resolved == nil {
+					continue
+				}
 				var lines []string
-				if node.Kind == yaml.SequenceNode {
-					if err := node.Decode(&lines); err != nil {
+				if resolved.Kind == yaml.SequenceNode {
+					if err := resolved.Decode(&lines); err != nil {
 						continue
 					}
-				} else if node.Kind == yaml.MappingNode {
+				} else if resolved.Kind == yaml.MappingNode {
 					var entry struct {
 						Lines []string `yaml:"verified_minor_lines"`
 					}
-					if err := node.Decode(&entry); err != nil || entry.Lines == nil {
+					if err := resolved.Decode(&entry); err != nil || entry.Lines == nil {
 						continue
 					}
 					lines = entry.Lines

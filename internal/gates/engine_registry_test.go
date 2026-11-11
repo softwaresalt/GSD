@@ -1,8 +1,11 @@
 package gates
 
 import (
+	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -20,6 +23,17 @@ func TestMain(m *testing.M) {
 	switch os.Getenv(engineProbeHelperEnv) {
 	case "":
 		os.Exit(m.Run())
+	case "workspace-discovery":
+		// Exercise normal CLI discovery without the test-only baseline guard.
+		flag.CommandLine = flag.NewFlagSet("engine-discovery", flag.ContinueOnError)
+		cascade, _ := LoadWorkspaceEngineCompatibility("")
+		if err := json.NewEncoder(os.Stdout).Encode(struct {
+			Root    string
+			Cascade []string
+		}{engineCompatibilityRoot(""), cascade}); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
 	case "json":
 		fmt.Println(`{"version":"1.12.0","current":"1.12.0","commit":"718e710"}`)
 		fmt.Fprintln(os.Stderr, "args:", strings.Join(os.Args[1:], " "))
@@ -361,6 +375,82 @@ func TestEngineRegistryWorkspaceDiscovery(t *testing.T) {
 	}
 	if d := AssessCascadeEngineSemanticsForWorkspace(root, "mcp", "cli", "1.14.0", "test"); d.EngineVerdict != EngineVerdictUnverified {
 		t.Fatalf("configured minor line must not authorize surface mismatch: %+v", d)
+	}
+}
+
+func TestEngineRegistryRegistryOnlyDiscovery(t *testing.T) {
+	t.Setenv("GSD_WORKSPACE", "")
+	for _, nested := range []bool{false, true} {
+		t.Run(fmt.Sprintf("nested=%t", nested), func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, ".gsd"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, ".gsd", "backlog-registry.yaml"),
+				[]byte("engine_compatibility:\n  verified_cascade_minor_lines: []\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cwd := root
+			if nested {
+				cwd = filepath.Join(root, "nested", "child")
+				if err := os.MkdirAll(cwd, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(self)
+			cmd.Dir = cwd
+			cmd.Env = append(os.Environ(), engineProbeHelperEnv+"=workspace-discovery")
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Root    string
+				Cascade []string
+			}
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatalf("decode discovery: %v: %s", err, out)
+			}
+			if got.Root != root || got.Cascade == nil || len(got.Cascade) != 0 {
+				t.Fatalf("registry-only workspace restriction ignored: %+v; want root %q and empty cascade", got, root)
+			}
+		})
+	}
+}
+
+func TestEngineRegistryBehaviorAliases(t *testing.T) {
+	for _, value := range []string{"[]", "[\"1.14\"]", "{verified_minor_lines: []}", "{verified_minor_lines: [\"1.14\"]}"} {
+		t.Run(value, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, ".gsd")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write := func(aliased bool) map[string][]string {
+				t.Helper()
+				target := value
+				if aliased {
+					target = "*restriction"
+				}
+				text := fmt.Sprintf("engine_compatibility:\n  behaviors:\n    checkpoint_schema_v1: &restriction %s\n    shipment_ship_flat_cascade: %s\n", value, target)
+				if err := os.WriteFile(filepath.Join(dir, "backlog-registry.yaml"), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				_, behaviors := LoadWorkspaceEngineCompatibility(root)
+				return behaviors
+			}
+			literal, aliased := write(false), write(true)
+			if !reflect.DeepEqual(literal, aliased) {
+				t.Fatalf("alias differs from literal: literal=%v alias=%v", literal, aliased)
+			}
+			if containsString(aliased[engineEntryShipFlatCascade], "1.12") {
+				t.Fatal("explicit alias restriction retained previously allowed line")
+			}
+		})
 	}
 }
 
