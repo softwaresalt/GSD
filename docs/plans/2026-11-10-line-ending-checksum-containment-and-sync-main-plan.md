@@ -1,14 +1,14 @@
 ---
 title: "Line-Ending Checksum Normalization, Verify-Workspace Symlink Containment, and SyncMain Three-Way Merge Verification"
-description: "Implementation plan for Feature 230-F / Shipment 237-S harvesting stash entries 4FAFFB1E, 56C42010, 4F7B8BA7, and 21B5E77E (informed by parent spec EF9402A4 R11, R13, R15, R16)."
+description: "Implementation plan for Feature 230-F / Shipment 237-S harvesting stash entries 4FAFFB1E, 56C42010, 4F7B8BA7, 21B5E77E, and 8C075348 (informed by parent spec EF9402A4 R11, R13, R15, R16 and operator YAML decoupling directive)."
 doc_type: guide
 source: docs/plans/2026-11-10-line-ending-checksum-containment-and-sync-main-plan.md
 date: 2026-11-10
 plan_id: "line-ending-checksum-containment-and-sync-main"
-artifact_version: 1
-revision: 1
-plan_revision: 1
-plan_review_cycles: 1
+artifact_version: 2
+revision: 2
+plan_revision: 2
+plan_review_cycles: 2
 status: "reviewed"
 requires_plan_hardening: "no"
 feature_id: "230-F"
@@ -18,15 +18,19 @@ stash_entries:
   - "56C42010"
   - "4F7B8BA7"
   - "21B5E77E"
+  - "8C075348"
 related_stash_entries:
   - "EF9402A4"
 compound_refs:
   - "docs/compound/115-S-109-F-checksum-and-branch-ownership-patterns.md"
   - "docs/compound/2026-10-05-windows-realpath-containment-short-names-and-case-sensitive-dirs.md"
   - "docs/compound/2026-10-28-safe-operation-primitive-pitfalls.md"
+  - "docs/compound/2026-09-29-backlogit-1-11-flat-cascade-leaves-linked-deliberations.md"
 source_history:
   - "created revision 1 from stash entries 4FAFFB1E, 56C42010, 4F7B8BA7, and 21B5E77E (informed by parent spec EF9402A4 R11/R13/R15/R16 and deliberation docs/decisions/2026-11-10-line-ending-checksum-containment-and-sync-main-deliberation.md)"
-  - "review attempt 1: PASS (plan revision 1) -\u003e docs/reviews/2026-11-10-line-ending-checksum-containment-and-sync-main-plan-review.md"
+  - "review attempt 1: PASS (plan revision 1) -> docs/reviews/2026-11-10-line-ending-checksum-containment-and-sync-main-plan-review.md"
+  - "revision 2: added Unit 4 (230.004-T) from stash entry 8C075348 and operator YAML decoupling directive"
+  - "review attempt 2: PASS (plan revision 2) -\u003e docs/reviews/2026-11-10-line-ending-checksum-containment-and-sync-main-plan-review.md"
 review_manifest: docs/reviews/2026-11-10-line-ending-checksum-containment-and-sync-main-plan-review.md
 ---
 
@@ -52,9 +56,13 @@ This plan implements Feature `230-F` / Shipment `237-S`, harvesting four scoped 
 3. **Cross-Platform `.gitattributes` & `21B5E77E` Gate Regression Suite (`4FAFFB1E`, `21B5E77E`, `EF9402A4` `R16`)**:
    * Regression tests in `internal/gates/line_endings_test.go` and `internal/checkpoint/finalize_test.go` are required to verify that every manifest-listed artifact in `.gsd/harness-manifest.yaml` resolves to `eol: lf` via `git check-attr`, that `ValidateNonVacuousTestRun` permits selective multi-package `go test` runs where at least one package runs tests while another reports `[no tests to run]`, and that `VerifyCheckpointTerminalCondition` directly enforces `gates.ResolveClosureDir` and rejects `READY_WITH_CONDITIONS` closure artifacts with `satisfied: false` conditions.
 
+4. **YAML-Configurable Backlogit Engine Version Compatibility (`8C075348` + Operator Decoupling Directive)**:
+   * During `237-S` post-merge closure, `gsd shipment cascade-close --classify-only` returned `classifier_verdict: CASCADE` (`qualifying_feature_ids: ["230-F"]`), but `engine_verdict: UNVERIFIED` because `internal/gates/engine_registry.go` hard-codes `VerifiedCascadeEngineMinorLines = []string{"1.11", "1.12"}` while the workspace's `.\.bin\backlogit.exe` is `1.13.0` (`5d47e8d`), forcing `safe_close`, which `backlogit 1.13.0` refuses at Step 8 (`move 237-S --status shipped` exit 9).
+   * Decoupling GSD's Go code from backlogit's release version numbers so `.gsd/config.yaml` (and/or `.gsd/backlog-registry.yaml`) controls the accepted backlogit minor lines (`["1.11", "1.12", "1.13"]`)—with built-in defaults including `"1.13"` when no YAML override is present—enables `237-S` and all future shipments to close cleanly via `CASCADE` without recompiling GSD whenever backlogit upgrades.
+
 ### Requires Plan Hardening
 
-`Requires plan hardening: no` — This plan touches 7 files across 3 tightly bounded Go/config units without modifying JSON schemas, CLI command flags, or template/mirror pairs.
+`Requires plan hardening: no` — This plan touches 10 files across 4 tightly bounded Go/config units without modifying JSON schemas, CLI command flags, or template/mirror pairs.
 
 ---
 
@@ -67,6 +75,7 @@ This plan implements Feature `230-F` / Shipment `237-S`, harvesting four scoped 
 | `R-GA-1` | `4FAFFB1E`, `56C42010`, `EF9402A4` `R13` | Audit `.gitattributes` against `.gsd/harness-manifest.yaml` and add explicit `text eol=lf` pins for `.github/copilot-instructions.md`, `.github/instructions/output-timestamps.instructions.md`, and `.mcp.json` so every manifest-tracked and root MCP config artifact is pinned to LF. | `230.001-T` (`U1`), `230.003-T` (`U3`) |
 | `R-SM-1` | `21B5E77E` (Item 5) | Capture pre-pull `HEAD:<rel>` base blob and explicit existence booleans (`HeadExists`, `WorktreeExists`, `IndexExists`) alongside pre-stash working-tree and index content in `SyncMainWithCarryForward` (`internal/gitops/sync_main.go`); take the `post == pre` equality shortcut ONLY when `post.HeadExists == pre.HeadExists && post.HeadSHA256 == pre.HeadSHA256`, distinguish absent paths (`Exists == false`) from existing 0-byte empty files (`Exists == true`), and whenever `<defaultBranch>` advances `<rel>`, require `post` existence and digests to match the three-way merge result (`git merge-file -p` or clean both-sides deletion) before dropping `stashOID`. | `230.002-T` (`U2`) |
 | `R-RG-1` | `4FAFFB1E`, `21B5E77E` (Items 1–4), `EF9402A4` `R16` | Add regression tests in `internal/gates/line_endings_test.go` and `internal/checkpoint/finalize_test.go` locking in `.gitattributes` `eol: lf` coverage for all `.gsd/harness-manifest.yaml` artifacts, multi-package `ValidateNonVacuousTestRun` behavior, and direct `VerifyCheckpointTerminalCondition` enforcement of `gates.ResolveClosureDir` and `gates.ClosureArtifactComplete`. | `230.003-T` (`U3`) |
+| `R-EC-1` | `8C075348` + operator YAML decoupling directive | Decouple accepted backlogit minor lines from hard-coded Go slices in `internal/gates/engine_registry.go` (`LoadWorkspaceEngineCompatibility`, `AssessCascadeEngineSemanticsForWorkspace`, `EvaluateEngineRegistryCompatibilityForWorkspace`), add `"1.13"` to built-in defaults (`DefaultVerifiedCascadeEngineMinorLines` and `BacklogitEngineCompatibilityRegistry`), configure `backlog.verified_cascade_minor_lines: ["1.11", "1.12", "1.13"]` and `backlog.verified_minor_lines: ["1.10", "1.11", "1.12", "1.13"]` in `.gsd/config.yaml`, and add unit tests in `internal/gates/engine_registry_test.go`. | `230.004-T` (`U4`) |
 
 ---
 
@@ -144,6 +153,41 @@ Every unit below adheres strictly to the **2-Hour Rule** (≤3 files, <5 functio
   2. `TestVerifyCheckpointTerminalCondition_CustomClosureDirAndUnsatisfiedConditions` (`internal/checkpoint/finalize_test.go`):
      - Directly invokes `VerifyCheckpointTerminalCondition` with a custom `docs.subdirectories.closure` configured in `.gsd/config.yaml` (`gates.ResolveClosureDir`, `21B5E77E` Item 4): verifies that a `READY_WITH_CONDITIONS` closure artifact on `origin/main` with any `satisfied: false` condition is rejected (`gates.ClosureArtifactComplete`, `21B5E77E` Item 3), and once all conditions have `satisfied: true` and non-empty `evidence`, `VerifyCheckpointTerminalCondition` returns a valid `shipment_closed` `TerminalProof`.
 
+### Unit 4 (`230.004-T`): YAML-Configurable Backlogit Engine Version Compatibility
+
+* **Covers**: `R-EC-1` (`8C075348` + operator YAML decoupling directive)
+* **Dependencies**: None
+* **Execution Posture**: `test-first` (TDD Red → Green)
+* **Sizing**: `size: S`, `complexity: low`, `harness-surface:harness-architect`
+* **File Budget (3 files)**:
+  * `internal/gates/engine_registry.go`
+  * `internal/gates/engine_registry_test.go`
+  * `.gsd/config.yaml`
+* **Functions Added / Modified (3 functions in `internal/gates/engine_registry.go`)**:
+  1. `LoadWorkspaceEngineCompatibility(workspaceRoot string) (cascadeMinorLines []string, behaviorMinorLines map[string][]string)`:
+     - Reads `<workspaceRoot>/.gsd/config.yaml` (`backlog.verified_cascade_minor_lines`, `backlog.verified_minor_lines`, `backlog.engine_compatibility.verified_cascade_minor_lines`, `backlog.engine_compatibility.verified_minor_lines`, `backlog.engine_compatibility.behaviors`) and `<workspaceRoot>/.gsd/backlog-registry.yaml` (`engine_compatibility.verified_cascade_minor_lines`, `engine_compatibility.verified_minor_lines`, `engine_compatibility.behaviors`), resolving `workspaceRoot` from the provided path, `GSD_WORKSPACE`, current working directory, or `version.Home()`.
+     - Falls back to the built-in defaults (`DefaultVerifiedCascadeEngineMinorLines = []string{"1.11", "1.12", "1.13"}` and `BacklogitEngineCompatibilityRegistry` entries including `"1.13"`) when no YAML override is present or readable.
+  2. `AssessCascadeEngineSemantics(probeSurface, expectedSurface, version, commit string) EngineSemanticsDecision` (and `AssessCascadeEngineSemanticsForWorkspace(workspaceRoot, probeSurface, expectedSurface, version, commit string)`):
+     - Evaluates `minorLine` against the YAML-resolved `cascadeMinorLines` and `behaviorMinorLines` (`shipment_ship_flat_cascade`, `archive_item_single_artifact`) rather than hard-coded Go slices, populating `EngineSemanticsDecision.VerifiedMinorLines` with the resolved list.
+  3. `EvaluateEngineRegistryCompatibility(version, commit, surface string) EngineRegistryProbeReport` (and `EvaluateEngineRegistryCompatibilityForWorkspace(workspaceRoot, version, commit, surface string)`):
+     - Evaluates each behavior in `BacklogitEngineCompatibilityRegistry` against the YAML-resolved `behaviorMinorLines[e.ID]` (or `backlog.verified_minor_lines`), so `gsd verify` and `gsd shipment cascade-close` honor YAML-configured backlogit release versions without recompiling GSD.
+* **`.gsd/config.yaml` Update**:
+  * Under `backlog:`, add:
+    ```yaml
+    verified_cascade_minor_lines:
+      - "1.11"
+      - "1.12"
+      - "1.13"
+    verified_minor_lines:
+      - "1.10"
+      - "1.11"
+      - "1.12"
+      - "1.13"
+    ```
+* **TDD Verification Scenarios (`internal/gates/engine_registry_test.go`, 2 scenarios)**:
+  1. `TestEngineRegistryAssessCascadeEngineSemantics` & `TestEngineRegistryEntries`: Verifies `1.11.0`, `1.12.0`, and `1.13.0` (`5d47e8d`) return `VERIFIED` (`verified_minor_lines: ["1.11", "1.12", "1.13"]`) while `1.10.1` and `1.14.0` return `UNVERIFIED`.
+  2. `TestEngineRegistry_YAMLConfigDecouplesAcceptedVersions`: Writes a `.gsd/config.yaml` in a temp workspace configuring `backlog.verified_cascade_minor_lines: ["1.11", "1.12", "1.13", "1.14"]` and `backlog.verified_minor_lines: ["1.10", "1.11", "1.12", "1.13", "1.14"]`, and verifies that `AssessCascadeEngineSemanticsForWorkspace` and `EvaluateEngineRegistryCompatibilityForWorkspace` accept `"1.14.0"` as `VERIFIED` purely from the YAML configuration without any Go code change.
+
 ---
 
 ## Verification & Acceptance
@@ -154,4 +198,4 @@ Every unit below adheres strictly to the **2-Hour Rule** (≤3 files, <5 functio
 
 ## Plan Review
 
-Review pass 1: **PASS** (plan revision 1). See `docs/reviews/2026-11-10-line-ending-checksum-containment-and-sync-main-plan-review.md`.
+Review pass 2: **PASS** (plan revision 2). See `docs/reviews/2026-11-10-line-ending-checksum-containment-and-sync-main-plan-review.md`.
