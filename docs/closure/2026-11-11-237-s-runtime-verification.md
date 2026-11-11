@@ -4,7 +4,7 @@ doc_type: verification
 shipment_id: "237-S"
 feature_id: "230-F"
 date: "2026-11-11"
-last_code_affecting_head: "33b086111e66d7ddedd39d7c3ae09f572e264018"
+last_code_affecting_head: "b84d4fbf8daac22bfa9b2c09f4e89b12f8a67f9f"
 verification_status: "PASS_WITH_FOLLOW_UP"
 documentation_audit: "AUDIT_FINDINGS_RESOLVED"
 ---
@@ -14,7 +14,7 @@ documentation_audit: "AUDIT_FINDINGS_RESOLVED"
 ## Scope and evidence
 
 Observed implementation revision:
-`33b086111e66d7ddedd39d7c3ae09f572e264018`.
+`b84d4fbf8daac22bfa9b2c09f4e89b12f8a67f9f`.
 This is immutable implementation evidence, not a current PR readiness claim.
 The mutable PR body owns current-HEAD readiness.
 
@@ -83,8 +83,31 @@ was verified in revision `33b086111e66d7ddedd39d7c3ae09f572e264018`.
 This report, the follow-up capture, and its task-log citation receive
 a bounded candidate-tree delta audit before their commit.
 
-No unresolved P0/P1 or code findings remain. Local readiness is
-READY_WITH_FOLLOWUPS solely for tooling limitation `A20B041A`.
+The initial local review had no unresolved code findings. Hosted round 1
+then found the two contract defects below; both were fixed, regression
+tested, and passed bounded delta review with no new findings. The full
+waived suite and build passed again after those fixes. Local readiness
+remains READY_WITH_FOLLOWUPS solely for tooling limitation `A20B041A`;
+fresh hosted review and CI are still required for the advanced PR HEAD.
+
+## Hosted review inventory
+
+PR #84 round 1, review `5853884484`, observed HEAD
+`f4f64c4e02ff74165ea3068376fb9830ad1d23f4`, submitted
+`2026-11-11T04:30:46Z`:
+
+| Source | Class | Severity | Finding and disposition |
+|---|---|---|---|
+| Thread `PRRT_kwDOVWDC_s62Bws5` and its review-body summary | RC-3 | P1 | Traversal path reused a valid cleaned cache key; fixed in `b84d4fb` by lexical validation before lookup, with end-to-end regression |
+| Thread `PRRT_kwDOVWDC_s62BwtO` and its review-body summary | RC-7 | P2 | Relative merge-file scratch paths resolved twice; fixed in `b84d4fb` by absolute temporary paths, with non-dot relative workspace regression |
+
+Both findings pass P-021 C1: they complete the authorized containment and
+three-way verification contracts. The review body repeats those two
+threaded findings and introduces no distinct suppressed finding.
+Regression-first targeted runs failed for the reported behaviors before
+correction and passed afterwards. Thread replies/resolution and the
+body-disposition marker are recorded on GitHub after publication of the
+fix; this committed inventory does not pre-claim those external actions.
 
 ## Follow-up and residual risks
 
