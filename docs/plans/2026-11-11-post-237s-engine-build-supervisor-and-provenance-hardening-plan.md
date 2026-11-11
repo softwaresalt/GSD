@@ -99,7 +99,7 @@ Every unit below obeys the **2-Hour Rule** (≤3 files, <5 functions, <4 test sc
 ### Unit 1 (`231.001-T`): Independent Flat and Nested YAML Layer Decoding in `LoadWorkspaceEngineCompatibility`
 
 * **Covers**: `R-YL-1` (`5A8ADF7B`)
-* **Dependencies**: None
+* **Dependencies**: `231.005-T` (`references/go.mod` module-boundary bootstrap precedes `U1` so `go build ./...` succeeds during `U1` harness verification when `references/awesome-copilot` is initialized)
 * **Execution Posture**: `test-first` (TDD Red → Green)
 * **Sizing**: `size: S`, `complexity: low`, `harness-surface:harness-architect`
 * **File Budget (2 files)**:
@@ -197,7 +197,7 @@ Every unit below obeys the **2-Hour Rule** (≤3 files, <5 functions, <4 test sc
 ### Unit 5 (`231.005-T`): Repository-Wide Go Build/Test & Test-Graph `references/` Module Boundary Exclusion
 
 * **Covers**: `R-REF-MOD` (`3420320E`)
-* **Dependencies**: `231.002-T`, `231.004-T`
+* **Dependencies**: None (root task — creates `references/go.mod` first so `go build ./...` passes across all downstream units when `references/awesome-copilot` is initialized)
 * **Execution Posture**: `test-first` (TDD Red → Green)
 * **Sizing**: `size: S`, `complexity: low`, `harness-surface:harness-architect`
 * **File Budget (3 files)**:
@@ -217,7 +217,7 @@ Every unit below obeys the **2-Hour Rule** (≤3 files, <5 functions, <4 test sc
 ### Unit 6 (`231.006-T`): Workspace `golangci-lint` v2 Configuration & Go Export-Data v5 Compatibility Contract
 
 * **Covers**: `R-LINT-CFG` (`A20B041A`)
-* **Dependencies**: `231.005-T`
+* **Dependencies**: `231.002-T`, `231.004-T`, `231.005-T`
 * **Execution Posture**: `test-first` (TDD Red → Green)
 * **Sizing**: `size: XS`, `complexity: low`, `harness-surface:harness-architect`
 * **File Budget (2 files)**:
@@ -282,12 +282,12 @@ Every unit below obeys the **2-Hour Rule** (≤3 files, <5 functions, <4 test sc
 ## Dependency Graph
 
 ```text
-231.001-T (U1: gates YAML layer decoding)
-  ├──> 231.002-T (U2: verifyworkspace target workspace propagation)
-  └──> 231.003-T (U3: shipmentclose target workspace + buildPreClose observation_set + workflow_test grandchild cleanup)
-         └──> 231.004-T (U4: shipmentclose Windows liveness, registered-handle termination, helper cleanup)
-                └──> 231.005-T (U5: references/go.mod + testgraph exclusion; also depends on 231.002-T)
-                       └──> 231.006-T (U6: .golangci.yml + golangci_config_test.go)
+231.005-T (U5: references/go.mod module boundary + testgraph exclusion — root prerequisite so go build ./... compiles when references/awesome-copilot is initialized)
+  └──> 231.001-T (U1: gates YAML layer decoding)
+         ├──> 231.002-T (U2: verifyworkspace target workspace propagation)
+         └──> 231.003-T (U3: shipmentclose target workspace + buildPreClose observation_set + workflow_test grandchild cleanup)
+                └──> 231.004-T (U4: shipmentclose Windows liveness, registered-handle termination, helper cleanup)
+                       └──> 231.006-T (U6: .golangci.yml + golangci_config_test.go; depends on 231.002-T, 231.004-T, 231.005-T)
                               └──> 231.007-T (U7: historical checkpoint & provenance disposition doc, harness-surface:none)
 ```
 
@@ -299,6 +299,10 @@ Every unit below obeys the **2-Hour Rule** (≤3 files, <5 functions, <4 test sc
 2. `.\.bin\gsd.exe harness docs-only-check` passes baseline and completion phases for `231.007-T`.
 3. `.\.bin\gsd.exe gate line-endings --json` exits `0` (`crlf_count: 0`, `mixed_newline_count: 0`, `bom_count: 0`).
 4. `.\.bin\gsd.exe verify-workspace --workspace . --json` exits `0` (`Status: PASS`, `0` blockers).
+
+## Plan Hardening — Rollback Ordering
+
+Each task (`231.001-T`..`231.007-T`) is independently revertible in reverse dependency order (`231.007-T` -> `231.006-T` -> `231.004-T` -> `231.003-T` -> `231.002-T` -> `231.001-T` -> `231.005-T`).
 
 ## Plan Review
 

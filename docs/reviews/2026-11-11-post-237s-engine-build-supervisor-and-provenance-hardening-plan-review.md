@@ -17,8 +17,6 @@ plan_revision: 1
 verdict: PASS
 ---
 
-## Latest Review Summary
-
 # Plan Review Manifest: post-237s-engine-build-supervisor-and-provenance-hardening
 
 ```text

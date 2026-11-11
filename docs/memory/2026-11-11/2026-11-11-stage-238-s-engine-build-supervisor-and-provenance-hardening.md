@@ -35,15 +35,27 @@ shipment_id: "238-S"
     - `docs/memory/2026-11-11/2026-11-11-stage-237-s-line-ending-checksum-containment-sync-main.md` (preserving `docs/archive/memory/2026-11-11-stage-237-s-line-ending-checksum-containment-sync-main.md` byte-identical)
 - **Harvested Backlog Hierarchy & Shipment (`238-S`)**:
   - Feature `231-F`: Post-237-S Engine Compatibility, Reference Build Boundary, Windows Supervisor, and Provenance Hardening
-  - `231.001-T` (`size: S`, `complexity: low`, `harness-surface:harness-architect`): U1: Independent Flat/Nested YAML Layer Decoding in `LoadWorkspaceEngineCompatibility` (`5A8ADF7B`)
+  - `231.005-T` (`size: S`, `complexity: low`, `harness-surface:harness-architect`, root task — no dependencies so `references/go.mod` is established before `231.001-T` runs `go build ./...`): U5: Repository-Wide Go Build/Test & Test-Graph `references/` Module Boundary Exclusion (`3420320E`)
+  - `231.001-T` (`size: S`, `complexity: low`, `harness-surface:harness-architect`, depends on `231.005-T`): U1: Independent Flat/Nested YAML Layer Decoding in `LoadWorkspaceEngineCompatibility` (`5A8ADF7B`)
   - `231.002-T` (`size: S`, `complexity: low`, `harness-surface:harness-architect`, depends on `231.001-T`): U2: Propagate Explicit Target Workspace into `verify-workspace` Engine Compatibility (`5C1888FB`)
   - `231.003-T` (`size: M`, `complexity: medium`, `harness-surface:harness-architect`, depends on `231.001-T`): U3: `shipmentclose` Target Workspace Propagation & `buildPreClose` Observation-Set Separation (`5C1888FB`, `65683A87`)
   - `231.004-T` (`size: M`, `complexity: medium`, `harness-surface:harness-architect`, depends on `231.003-T`): U4: Windows `shipment-close` Supervisor Liveness, Handle Termination & Helper Cleanup (`ECFEEEBB`)
-  - `231.005-T` (`size: S`, `complexity: low`, `harness-surface:harness-architect`, depends on `231.002-T`, `231.004-T`): U5: Repository-Wide Go Build/Test & Test-Graph `references/` Module Boundary Exclusion (`3420320E`)
-  - `231.006-T` (`size: XS`, `complexity: low`, `harness-surface:harness-architect`, depends on `231.005-T`): U6: Workspace `golangci-lint` v2 Configuration & Go Export-Data v5 Alignment (`A20B041A`)
+  - `231.006-T` (`size: XS`, `complexity: low`, `harness-surface:harness-architect`, depends on `231.002-T`, `231.004-T`, `231.005-T`): U6: Workspace `golangci-lint` v2 Configuration & Go Export-Data v5 Alignment (`A20B041A`)
   - `231.007-T` (`size: XS`, `complexity: low`, `harness-surface:none`, depends on `231.006-T`): U7: Historical `237-S` / `230-F` Checkpoint Provenance & Data-Currency Disposition (`399B5BEE`, `264A3836`, `28320D0E`, `45CCBF59`)
   - Shipment `238-S`: members `["231-F", "231.001-T", "231.002-T", "231.003-T", "231.004-T", "231.005-T", "231.006-T", "231.007-T"]`, explicit `blocks` dependency on `237-S` (`predecessor_provenance: explicit`; `237-S` archived `shipped` with `closure_status: READY` and `conditions: []`), `size_composition.unsized == 0` (`histogram: {"M": 2, "S": 3, "XS": 2}`), `gsd harness resolve --workspace . --shipment 238-S --json` -> `HARNESS_READY` (`exit_code: 0`).
   - Consumed stash entries `5C1888FB`, `5A8ADF7B`, `3420320E`, `ECFEEEBB`, `65683A87`, `A20B041A`, `264A3836`, `28320D0E`, `45CCBF59`, and `399B5BEE` archived via `backlogit stash archive`.
+
+## Shipment Documentation Consistency Audit
+
+- **Recorded Outcome**: `AUDIT_FINDINGS_RESOLVED` (per `.github/instructions/shipment-documentation-audit.instructions.md`).
+- **Observed Candidate Scope**: All 21 staging artifacts on branch `chore/stage-238-S` (`.backlogit/stash.jsonl`, `.backlogit/archive/stash.jsonl`, `.backlogit/checkpoints/checkpoint-20261111-220146.json`, `.backlogit/queue/231-F.md`, `.backlogit/queue/231.001-T.md`..`231.007-T.md`, `.backlogit/queue/238-S.md`, `docs/decisions/2026-11-10-line-ending-checksum-containment-and-sync-main-deliberation.md`, `docs/decisions/2026-11-11-post-237s-engine-build-supervisor-and-provenance-hardening-deliberation.md`, `docs/plans/2026-11-10-line-ending-checksum-containment-and-sync-main-plan.md`, `docs/plans/2026-11-11-post-237s-engine-build-supervisor-and-provenance-hardening-plan.md`, `docs/reviews/2026-09-27-agent-skill-frontmatter-conformity-plan-review.md`, `docs/reviews/2026-11-10-line-ending-checksum-containment-and-sync-main-plan-review.md`, `docs/reviews/2026-11-11-post-237s-engine-build-supervisor-and-provenance-hardening-plan-review.md`, `docs/memory/2026-11-11/2026-11-11-stage-237-s-line-ending-checksum-containment-sync-main.md`, and this memory record).
+- **Initial Audit & Bounded Delta Re-Audit**:
+  1. Evaluated all 10 audit categories (`shipment-documentation-audit.instructions.md`) across the initial staging commit `207a8b51c69be86f7cca4aaf14aa03b57012acfb`.
+  2. Resolved three in-scope findings during PR #87 review/CI remediation and re-verified on the candidate tree prior to commit:
+     - Removed the duplicate `## Latest Review Summary` line preceding `# Plan Review Manifest` in `docs/reviews/2026-11-11-post-237s-engine-build-supervisor-and-provenance-hardening-plan-review.md` (`MD041`).
+     - Placed `231.005-T` (`U5`, `references/go.mod` module boundary) as the root prerequisite of `231.001-T` (`U1`) across `.backlogit/queue/231.005-T.md`, `.backlogit/queue/231.001-T.md`, `.backlogit/queue/231.006-T.md`, `docs/plans/2026-11-11-post-237s-engine-build-supervisor-and-provenance-hardening-plan.md`, and this memory record so `go build ./...` compiles before `U1` runs (`PRRT_kwDOVWDC_s62YKH7`).
+     - Added this explicit `## Shipment Documentation Consistency Audit` evidence section to this memory record (`PRRT_kwDOVWDC_s62YKIu`).
+  3. Bounded delta re-audit of the modified candidate tree confirms all 10 categories pass with zero remaining findings and zero deferred follow-ups (`Follow-ups: none`).
 
 ## Next Steps
 
