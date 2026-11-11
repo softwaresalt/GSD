@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/backlogsuf"
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/checkpoint"
@@ -1025,6 +1026,119 @@ func resolveContainedRel(root, rel string) (string, error) {
 	return ops.ResolveContainedPath(root, native)
 }
 
+var testLstatModeOverride func(relPath string, info os.FileInfo) os.FileMode
+var testAfterPreAncestorWalk func(workspacePath, relPath string)
+
+func safeInstalledArtifactBytes(workspacePath, relPath string, maxBytes int64) ([]byte, bool, error) {
+	if _, err := resolveContainedRel(workspacePath, relPath); err != nil {
+		return nil, false, err
+	}
+	native := filepath.Clean(filepath.FromSlash(relPath))
+	type ancestor struct {
+		path string
+		info os.FileInfo
+	}
+	var ancestors []ancestor
+	current := workspacePath
+	for _, part := range strings.Split(filepath.Dir(native), string(filepath.Separator)) {
+		if part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return nil, errors.Is(err, os.ErrNotExist), err
+		}
+		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(current) || !info.IsDir() {
+			return nil, false, fmt.Errorf("unsafe installed artifact ancestor: %s", current)
+		}
+		ancestors = append(ancestors, ancestor{current, info})
+	}
+	leaf := filepath.Join(workspacePath, native)
+	info, err := os.Lstat(leaf)
+	if err != nil {
+		return nil, errors.Is(err, os.ErrNotExist), err
+	}
+	mode := info.Mode()
+	if testLstatModeOverride != nil {
+		mode = testLstatModeOverride(relPath, info)
+	}
+	if mode&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(leaf) || !mode.IsRegular() {
+		return nil, false, fmt.Errorf("installed artifact is not a regular non-link file: %s", relPath)
+	}
+	if info.Size() > maxBytes {
+		return nil, false, fmt.Errorf("installed artifact exceeds %d bytes: %s", maxBytes, relPath)
+	}
+	if testAfterPreAncestorWalk != nil {
+		testAfterPreAncestorWalk(workspacePath, relPath)
+	}
+	root, err := os.OpenRoot(workspacePath)
+	if err != nil {
+		return nil, false, err
+	}
+	defer root.Close()
+	rootInfo, err := root.Lstat(native)
+	if err != nil {
+		return nil, false, err
+	}
+	if !rootInfo.Mode().IsRegular() || rootInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !os.SameFile(info, rootInfo) {
+		return nil, false, fmt.Errorf("installed artifact changed before open: %s", relPath)
+	}
+	f, err := root.Open(native)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	openInfo, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if !openInfo.Mode().IsRegular() || !os.SameFile(info, openInfo) {
+		return nil, false, fmt.Errorf("installed artifact changed during open: %s", relPath)
+	}
+	for _, a := range ancestors {
+		post, err := os.Lstat(a.path)
+		if err != nil {
+			return nil, false, err
+		}
+		if !post.IsDir() || post.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(a.path) || !os.SameFile(a.info, post) {
+			return nil, false, fmt.Errorf("installed artifact ancestor changed during open: %s", a.path)
+		}
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, false, fmt.Errorf("installed artifact exceeds %d bytes: %s", maxBytes, relPath)
+	}
+	return raw, false, nil
+}
+
+func canonicalInstalledArtifactDigest(relPath string, raw []byte) string {
+	if bytes.HasPrefix(raw, []byte{0xef, 0xbb, 0xbf}) {
+		return sha256Bytes(raw)
+	}
+	return sha256Bytes(ops.NormalizeManagedTextBytes(relPath, raw))
+}
+
+func installedArtifactChecksumMatches(relPath string, raw []byte, expected string) bool {
+	return sha256Bytes(raw) == expected || canonicalInstalledArtifactDigest(relPath, raw) == expected
+}
+
+const installedArtifactMaxBytes = 4 << 20
+
+type installedArtifactReader func(string) ([]byte, bool, error)
+
+func installedReader(workspacePath string, readers []installedArtifactReader) installedArtifactReader {
+	if len(readers) != 0 {
+		return readers[0]
+	}
+	return func(rel string) ([]byte, bool, error) {
+		return safeInstalledArtifactBytes(workspacePath, rel, installedArtifactMaxBytes)
+	}
+}
+
 // hasDotDotComponent rejects ".." segments that IsLocal tolerates when they stay inside the root.
 func hasDotDotComponent(native string) bool {
 	for _, part := range strings.FieldsFunc(native, func(r rune) bool { return r == '/' || r == filepath.Separator }) {
@@ -1103,10 +1217,16 @@ func resolveSourceTemplate(gsdHome, workspacePath string, artifact map[string]an
 	return "", "", ""
 }
 
-func findUnresolvedPlaceholders(path string) []map[string]any {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil
+func findUnresolvedPlaceholders(path string, contents ...[]byte) []map[string]any {
+	var raw []byte
+	if len(contents) != 0 {
+		raw = contents[0]
+	} else {
+		var err error
+		raw, err = os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
 	}
 	var out []map[string]any
 	inCodeFence := false
@@ -1130,7 +1250,8 @@ func findUnresolvedPlaceholders(path string) []map[string]any {
 	return out
 }
 
-func runPortabilityScan(workspacePath string) []map[string]any {
+func runPortabilityScan(workspacePath string, readers ...installedArtifactReader) []map[string]any {
+	read := installedReader(workspacePath, readers)
 	scanDirs := []string{
 		".github/agents",
 		".github/skills",
@@ -1141,7 +1262,7 @@ func runPortabilityScan(workspacePath string) []map[string]any {
 	var candidateFiles []string
 	for _, sd := range scanDirs {
 		base := filepath.Join(workspacePath, filepath.FromSlash(sd))
-		if info, err := os.Stat(base); err == nil && info.IsDir() {
+		if info, err := os.Lstat(base); err == nil && info.IsDir() && !backlogroot.IsSymlinkOrReparsePoint(base) {
 			_ = filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
 				if err == nil && !d.IsDir() && strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
 					candidateFiles = append(candidateFiles, p)
@@ -1163,7 +1284,7 @@ func runPortabilityScan(workspacePath string) []map[string]any {
 			continue
 		}
 		relSlash := filepath.ToSlash(rel)
-		raw, err := os.ReadFile(fp)
+		raw, _, err := read(relSlash)
 		if err != nil {
 			continue
 		}
@@ -1196,35 +1317,12 @@ const carryForwardMaxBytes = 64 * 1024
 // the file may be a link (symlink or reparse point), the file must be regular, and the read is
 // capped at 64 KiB.
 func safeCarryForwardBytes(workspacePath, path string) ([]byte, error) {
-	for _, p := range []string{filepath.Join(workspacePath, ".gsd"), path} {
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return nil, err
-		}
-		if fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return nil, fmt.Errorf("unsafe carry-forward path (link or reparse point): %s", p)
-		}
-	}
-	fi, err := os.Stat(path)
+	rel, err := filepath.Rel(workspacePath, path)
 	if err != nil {
 		return nil, err
 	}
-	if !fi.Mode().IsRegular() {
-		return nil, errors.New("carry-forward file is not a regular file")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, carryForwardMaxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > carryForwardMaxBytes {
-		return nil, fmt.Errorf("carry-forward file exceeds %d bytes", carryForwardMaxBytes)
-	}
-	return raw, nil
+	raw, _, err := safeInstalledArtifactBytes(workspacePath, rel, carryForwardMaxBytes)
+	return raw, err
 }
 
 // loadCarryForwardYAML reads the file via safeCarryForwardBytes and requires exactly one YAML
@@ -1284,14 +1382,14 @@ func checkCarryForwardConfig(workspacePath, gsdHome string) (map[string]any, []m
 	}}
 }
 
-func checkCopilotCodeReviewInstruction(report map[string]any, workspacePath string, manifest map[string]any, gsdHome string) {
+func checkCopilotCodeReviewInstruction(report map[string]any, workspacePath string, manifest map[string]any, gsdHome string, readers ...installedArtifactReader) {
 	rel := ".github/instructions/copilot-code-review.instructions.md"
 	p := filepath.Join(workspacePath, filepath.FromSlash(rel))
-	if _, err := os.Stat(p); err != nil {
+	raw, missing, err := installedReader(workspacePath, readers)(rel)
+	if missing {
 		return
 	}
 	tc := report["targeted_checks"].(map[string]any)
-	raw, err := os.ReadFile(p)
 	if err != nil {
 		tc["copilot_code_review_frontmatter"] = map[string]any{"path": p, "ok": false, "errors": []string{err.Error()}}
 		return
@@ -1313,7 +1411,7 @@ func checkCopilotCodeReviewInstruction(report map[string]any, workspacePath stri
 			errs = append(errs, fmt.Sprintf("applyTo must be '**' (got %v)", fm["applyTo"]))
 		}
 	}
-	if unres := findUnresolvedPlaceholders(p); len(unres) > 0 {
+	if unres := findUnresolvedPlaceholders(p, raw); len(unres) > 0 {
 		errs = append(errs, "unresolved template placeholders")
 	}
 	tc["copilot_code_review_frontmatter"] = map[string]any{
@@ -1327,7 +1425,7 @@ func checkCopilotCodeReviewInstruction(report map[string]any, workspacePath stri
 // It applies only to a workspace that carries an installed harness surface
 // (.github/agents or .github/skills); within one, an absent or empty set fails
 // closed. A workspace with neither is not an installed harness and is skipped.
-func checkAgentSkillReferences(report map[string]any, workspacePath, gsdHome string, manifest map[string]any) {
+func checkAgentSkillReferences(report map[string]any, workspacePath, gsdHome string, manifest map[string]any, readers ...installedArtifactReader) {
 	_, aErr := os.Stat(filepath.Join(workspacePath, ".github", "agents"))
 	_, sErr := os.Stat(filepath.Join(workspacePath, ".github", "skills"))
 	declared := false
@@ -1345,7 +1443,96 @@ func checkAgentSkillReferences(report map[string]any, workspacePath, gsdHome str
 	if aErr != nil && sErr != nil && !declared {
 		return
 	}
-	rep := CheckAgentSkillReferences(workspacePath, gsdHome)
+	read := installedReader(workspacePath, readers)
+	rep := SkillRefReport{Refs: []SkillRef{}, Failures: []string{}}
+	installed := map[string]bool{}
+	skillsDir := filepath.Join(workspacePath, ".github", "skills")
+	entries, err := os.ReadDir(skillsDir)
+	if err != nil {
+		rep.Failures = append(rep.Failures, fmt.Sprintf("cannot enumerate installed skills at .github/skills: %v", err))
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, _, err := read(".github/skills/" + entry.Name() + "/SKILL.md"); err == nil {
+			installed[entry.Name()] = true
+		}
+	}
+	if len(installed) == 0 {
+		rep.Failures = append(rep.Failures, "no installed skills found under .github/skills (fail closed: vacuous pass refused)")
+	}
+	var homeBundle *bundle.Bundle
+	if b, err := bundle.Open(gsdHome); err == nil {
+		homeBundle = b
+		defer homeBundle.Close()
+	}
+	agentCount := 0
+	walkErr := filepath.WalkDir(filepath.Join(workspacePath, ".github", "agents"), func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if backlogroot.IsSymlinkOrReparsePoint(p) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(workspacePath, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		raw, _, err := read(rel)
+		if err != nil {
+			rep.Failures = append(rep.Failures, fmt.Sprintf("cannot read agent %s: %v", rel, err))
+			return nil
+		}
+		if !strings.HasSuffix(p, ".agent.md") {
+			return nil
+		}
+		agentCount++
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		seen := map[string]bool{}
+		for _, re := range []*regexp.Regexp{skillInvokeRe, skillPathRe} {
+			for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+				name := text[m[2]:m[3]]
+				line := 1 + strings.Count(text[:m[0]], "\n")
+				key := fmt.Sprintf("%d:%s", line, name)
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				ref := SkillRef{File: rel, Line: line, Skill: name}
+				if installed[name] {
+					ref.Status = SkillRefInstalled
+				} else if tp := findTemplateSkill(name, homeBundle, workspacePath); tp != "" {
+					ref.Status, ref.TemplatePath = SkillRefKnownTemplate, tp
+				} else {
+					ref.Status = SkillRefDangling
+					rep.Failures = append(rep.Failures, fmt.Sprintf("%s:%d: DANGLING skill reference %q (absent from .github/skills and templates/skills)", rel, line, name))
+				}
+				rep.Refs = append(rep.Refs, ref)
+			}
+		}
+		return nil
+	})
+	if walkErr != nil {
+		rep.Failures = append(rep.Failures, fmt.Sprintf("cannot enumerate installed agents at .github/agents: %v", walkErr))
+	}
+	if agentCount == 0 {
+		rep.Failures = append(rep.Failures, "no installed agents found under .github/agents (fail closed: vacuous pass refused)")
+	}
+	sort.Slice(rep.Refs, func(i, j int) bool {
+		a, b := rep.Refs[i], rep.Refs[j]
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		return a.Skill < b.Skill
+	})
 	tc := report["targeted_checks"].(map[string]any)
 	tc["agent_skill_references"] = map[string]any{
 		"ok":       len(rep.Failures) == 0,
@@ -1355,7 +1542,7 @@ func checkAgentSkillReferences(report map[string]any, workspacePath, gsdHome str
 	}
 }
 
-func checkCapabilityPackEnforcement(report map[string]any, workspacePath string, manifest, config map[string]any) {
+func checkCapabilityPackEnforcement(report map[string]any, workspacePath string, manifest, config map[string]any, readers ...installedArtifactReader) {
 	enabledSource := make(map[string]bool)
 	if _, hasCP := config["capability_packs"]; hasCP {
 		for _, p := range toStrSlice(config["capability_packs"]) {
@@ -1373,8 +1560,8 @@ func checkCapabilityPackEnforcement(report map[string]any, workspacePath string,
 		}
 	}
 	p := filepath.Join(workspacePath, filepath.FromSlash(cpeRelativePath))
-	_, statErr := os.Stat(p)
-	fileExists := statErr == nil
+	raw, missing, readErr := installedReader(workspacePath, readers)(cpeRelativePath)
+	fileExists := !missing
 
 	checksumByPath := make(map[string]string)
 	if arts, ok := manifest["artifacts"].([]any); ok {
@@ -1391,6 +1578,10 @@ func checkCapabilityPackEnforcement(report map[string]any, workspacePath string,
 	}
 	_, manifestListed := checksumByPath[cpeRelativePath]
 	tc := report["targeted_checks"].(map[string]any)
+	if readErr != nil && !missing {
+		tc["capability_pack_enforcement"] = map[string]any{"path": p, "ok": false, "errors": []string{readErr.Error()}}
+		return
+	}
 
 	if len(enabledRetrieval) == 0 {
 		if fileExists || manifestListed {
@@ -1411,14 +1602,12 @@ func checkCapabilityPackEnforcement(report map[string]any, workspacePath string,
 		return
 	}
 	var errs []string
-	raw, _ := os.ReadFile(p)
 	text := string(raw)
 	if !manifestListed {
 		errs = append(errs, "enforcement instruction is not recorded in the manifest artifacts[]")
 	} else {
 		expCS := checksumByPath[cpeRelativePath]
-		actCS := sha256Bytes(bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n")))
-		if expCS == "" || expCS != actCS {
+		if expCS == "" || !installedArtifactChecksumMatches(cpeRelativePath, raw, expCS) {
 			errs = append(errs, "manifest checksum does not match the installed enforcement instruction")
 		}
 	}
@@ -1586,7 +1775,50 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	profilePath := filepath.Join(wsAbs, ".gsd", "workspace-profile.yaml")
 	registryPath := filepath.Join(wsAbs, ".gsd", "backlog-registry.yaml")
 
-	if _, err := os.Stat(manifestPath); err != nil {
+	rejectedPaths := map[string]error{}
+	installedBytes := map[string][]byte{}
+	readInstalled := installedArtifactReader(func(rel string) ([]byte, bool, error) {
+		key := filepath.ToSlash(filepath.Clean(filepath.FromSlash(rel)))
+		if err := rejectedPaths[key]; err != nil {
+			return nil, false, err
+		}
+		if raw, ok := installedBytes[key]; ok {
+			return raw, false, nil
+		}
+		maxBytes := int64(installedArtifactMaxBytes)
+		if key == ".gsd/carry-forward.yaml" {
+			maxBytes = carryForwardMaxBytes
+		}
+		raw, missing, err := safeInstalledArtifactBytes(wsAbs, rel, maxBytes)
+		if err != nil && !missing {
+			rejectedPaths[key] = err
+			checksumScan = append(checksumScan, map[string]any{"path": rel, "status": "unreadable", "reason": err.Error()})
+			finding := map[string]any{"kind": "unsafe-installed-artifact", "path": rel, "message": err.Error()}
+			warnings = append(warnings, finding)
+			if key != ".gsd/carry-forward.yaml" {
+				blockers = append(blockers, finding)
+			}
+		} else if err == nil {
+			installedBytes[key] = raw
+		}
+		return raw, missing, err
+	})
+	loadInstalledYAML := func(rel string) (map[string]any, bool, error) {
+		raw, missing, err := readInstalled(rel)
+		if err != nil {
+			return map[string]any{}, missing, err
+		}
+		var data map[string]any
+		if err := yaml.Unmarshal(raw, &data); err != nil {
+			return map[string]any{}, false, err
+		}
+		if data == nil {
+			data = map[string]any{}
+		}
+		return data, false, nil
+	}
+	manifest, missing, err := loadInstalledYAML(".gsd/harness-manifest.yaml")
+	if missing {
 		blockers = append(blockers, map[string]any{
 			"kind":    "missing-manifest",
 			"path":    manifestPath,
@@ -1602,7 +1834,6 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 		return report, nil
 	}
 
-	manifest, err := loadYAMLFile(manifestPath)
 	if err != nil {
 		blockers = append(blockers, map[string]any{
 			"kind":    "invalid-manifest-yaml",
@@ -1614,40 +1845,40 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 
 	config := map[string]any{}
 	configValid := true
-	if _, err := os.Stat(configPath); err == nil {
-		config, err = loadYAMLFile(configPath)
-		if err != nil {
+	if data, missing, loadErr := loadInstalledYAML(".gsd/config.yaml"); !missing {
+		config = data
+		if loadErr != nil {
 			configValid = false
 			strictSchemaBlockers = append(strictSchemaBlockers, map[string]any{
 				"kind":    "invalid-config-yaml",
 				"path":    configPath,
-				"message": err.Error(),
+				"message": loadErr.Error(),
 			})
 			config = map[string]any{}
 		}
 	}
 
 	profile := map[string]any{}
-	if _, err := os.Stat(profilePath); err == nil {
-		profile, err = loadYAMLFile(profilePath)
-		if err != nil {
+	if data, missing, loadErr := loadInstalledYAML(".gsd/workspace-profile.yaml"); !missing {
+		profile = data
+		if loadErr != nil {
 			strictSchemaBlockers = append(strictSchemaBlockers, map[string]any{
 				"kind":    "invalid-profile-yaml",
 				"path":    profilePath,
-				"message": err.Error(),
+				"message": loadErr.Error(),
 			})
 			profile = map[string]any{}
 		}
 	}
 
 	registry := map[string]any{}
-	if _, err := os.Stat(registryPath); err == nil {
-		registry, err = loadYAMLFile(registryPath)
-		if err != nil {
+	if data, missing, loadErr := loadInstalledYAML(".gsd/backlog-registry.yaml"); !missing {
+		registry = data
+		if loadErr != nil {
 			warnings = append(warnings, map[string]any{
 				"kind":    "invalid-registry-yaml",
 				"path":    registryPath,
-				"message": err.Error(),
+				"message": loadErr.Error(),
 			})
 			registry = map[string]any{}
 		}
@@ -1747,21 +1978,24 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 				continue
 			}
 			relPath := fmt.Sprintf("%v", art["path"])
-			if _, perr := resolveContainedRel(wsAbs, relPath); perr != nil {
+			if !filepath.IsLocal(filepath.FromSlash(relPath)) || hasDotDotComponent(filepath.FromSlash(relPath)) {
 				blockers = append(blockers, map[string]any{
 					"kind":     "unsafe-artifact-path",
 					"artifact": relPath,
-					"message":  "Manifest artifact path is not contained within the workspace: " + perr.Error(),
+					"message":  "Manifest artifact path is not a local relative path.",
 				})
 				continue
 			}
-			wsFile := filepath.Join(wsAbs, filepath.FromSlash(relPath))
 			expChecksum := strings.TrimSpace(fmt.Sprintf("%v", art["checksum"]))
 			if art["checksum"] == nil {
 				expChecksum = ""
 			}
 			var checksumStatus string
-			if _, err := os.Stat(wsFile); err != nil {
+			fileBytes, missing, readErr := readInstalled(relPath)
+			if readErr != nil && !missing {
+				continue
+			}
+			if missing {
 				checksumStatus = "missing"
 				entry := map[string]any{"path": relPath, "status": "missing"}
 				if expChecksum != "" {
@@ -1775,24 +2009,12 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 					"path":    relPath,
 					"message": "Manifest-listed artifact is missing from the workspace.",
 				})
-			} else if relPath == ".gsd/carry-forward.yaml" && func() bool {
-				_, uerr := safeCarryForwardBytes(wsAbs, wsFile)
-				return uerr != nil
-			}() {
-				// Operator-owned file: never follow links or read FIFOs/oversized content for the checksum.
-				checksumStatus = "unreadable"
-				checksumScan = append(checksumScan, map[string]any{"path": relPath, "status": "unreadable", "reason": "unsafe or oversized carry-forward file"})
-				warnings = append(warnings, map[string]any{
-					"kind":    "unsafe-installed-artifact",
-					"path":    relPath,
-					"message": "Carry-forward file is a link, non-regular, or oversized; checksum not computed.",
-				})
 			} else {
-				fileBytes, _ := os.ReadFile(wsFile)
 				actChecksum := sha256Bytes(fileBytes)
 				if expChecksum != "" {
-					if actChecksum == expChecksum {
+					if installedArtifactChecksumMatches(relPath, fileBytes, expChecksum) {
 						checksumStatus = "unchanged"
+						actChecksum = expChecksum
 					} else {
 						checksumStatus = "user-modified"
 					}
@@ -1816,8 +2038,8 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 			tmplStr, _ := art["template"].(string)
 			if shell := startupscript.ResolveStartupScriptShell(relPath, tmplStr); shell != "" {
 				var contentPtr *string
-				if rawBytes, err := os.ReadFile(wsFile); err == nil {
-					s := string(rawBytes)
+				if !missing {
+					s := string(fileBytes)
 					contentPtr = &s
 				}
 				var cvPtr *string
@@ -1850,11 +2072,7 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 			var srcReadErr error
 			archiveOnly := homeBundle != nil && homeBundle.IsZip()
 			if mode == "workspace" {
-				if _, perr := resolveContainedRel(wsAbs, relPath); perr != nil {
-					srcReadErr = perr
-				} else {
-					srcBytes, srcReadErr = os.ReadFile(srcPath)
-				}
+				srcBytes, _, srcReadErr = readInstalled(relPath)
 			} else {
 				tmplRel := strings.TrimPrefix(bundleRel, "templates/")
 				if perr := validateTemplateRel(tmplRel); perr != nil {
@@ -1933,14 +2151,45 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 		}
 	}
 
+	if community, ok := manifest["community_templates"].([]any); ok {
+		for _, rawEntry := range community {
+			entry, ok := rawEntry.(map[string]any)
+			if !ok {
+				continue
+			}
+			rel, _ := entry["installed_path"].(string)
+			expected, _ := entry["installed_checksum"].(string)
+			raw, missing, err := readInstalled(rel)
+			if err != nil && !missing {
+				continue
+			}
+			scan := map[string]any{"path": rel, "expected": expected}
+			switch {
+			case missing:
+				scan["status"] = "missing"
+			case expected == "":
+				scan["status"] = "checksum-untracked"
+				scan["actual"] = sha256Bytes(raw)
+			case installedArtifactChecksumMatches(rel, raw, expected):
+				scan["status"], scan["actual"] = "unchanged", expected
+			default:
+				scan["status"], scan["actual"] = "user-modified", sha256Bytes(raw)
+			}
+			checksumScan = append(checksumScan, scan)
+		}
+	}
+
 	// Frontmatter conformity check
 	var fmErrors []string
 	agentsDir := filepath.Join(wsAbs, ".github", "agents")
 	if entries, err := os.ReadDir(agentsDir); err == nil {
 		for _, e := range entries {
 			if !e.IsDir() && strings.HasSuffix(e.Name(), ".agent.md") {
-				ap := filepath.Join(agentsDir, e.Name())
-				parsed := frontmatter.ReadFrontmatter(ap, frontmatter.ModeInstalled)
+				raw, _, err := readInstalled(".github/agents/" + e.Name())
+				if err != nil {
+					continue
+				}
+				parsed := frontmatter.ParseFrontmatter(raw, frontmatter.ModeInstalled)
 				findings, _ := frontmatter.CheckAgent(parsed, frontmatter.AgentProfileFor(".github/agents/"+e.Name()), frontmatter.ModeInstalled)
 				for _, fe := range findings {
 					if !fe.Informational {
@@ -1954,9 +2203,8 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	if entries, err := os.ReadDir(skillsDir); err == nil {
 		for _, e := range entries {
 			if e.IsDir() {
-				sp := filepath.Join(skillsDir, e.Name(), "SKILL.md")
-				if _, err := os.Stat(sp); err == nil {
-					parsed := frontmatter.ReadFrontmatter(sp, frontmatter.ModeInstalled)
+				if raw, _, err := readInstalled(".github/skills/" + e.Name() + "/SKILL.md"); err == nil {
+					parsed := frontmatter.ParseFrontmatter(raw, frontmatter.ModeInstalled)
 					findings, _ := frontmatter.CheckSkill(parsed, e.Name(), frontmatter.ModeInstalled)
 					for _, fe := range findings {
 						if !fe.Informational {
@@ -1972,9 +2220,9 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 		"errors": fmErrors,
 	}
 
-	checkCopilotCodeReviewInstruction(report, wsAbs, manifest, homeAbs)
-	checkCapabilityPackEnforcement(report, wsAbs, manifest, config)
-	checkAgentSkillReferences(report, wsAbs, homeAbs, manifest)
+	checkCopilotCodeReviewInstruction(report, wsAbs, manifest, homeAbs, readInstalled)
+	checkCapabilityPackEnforcement(report, wsAbs, manifest, config, readInstalled)
+	checkAgentSkillReferences(report, wsAbs, homeAbs, manifest, readInstalled)
 	cfCheck, cfWarnings := checkCarryForwardConfig(wsAbs, homeAbs)
 	targetedChecks["carry_forward_config"] = cfCheck
 	warnings = append(warnings, cfWarnings...)
@@ -2000,8 +2248,7 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 		{".github/agents/_stage.agent.md", "stage_workspace_identity"},
 		{".github/agents/_ship.agent.md", "ship_workspace_identity"},
 	} {
-		ap := filepath.Join(wsAbs, filepath.FromSlash(item[0]))
-		if raw, err := os.ReadFile(ap); err == nil {
+		if raw, _, err := readInstalled(item[0]); err == nil {
 			content := string(raw)
 			hasProj := projNameRe.MatchString(content)
 			hasUnres := strings.Contains(content, "{{PROJECT_NAME}}")
@@ -2014,7 +2261,7 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 		}
 	}
 
-	portFindings := runPortabilityScan(wsAbs)
+	portFindings := runPortabilityScan(wsAbs, readInstalled)
 	for _, pf := range portFindings {
 		warnings = append(warnings, map[string]any{
 			"kind":     "portability-finding",
