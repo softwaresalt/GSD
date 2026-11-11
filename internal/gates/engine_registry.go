@@ -7,13 +7,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
 )
@@ -199,6 +202,80 @@ func engineCompatibilityRoot(root string) string {
 	return version.Home()
 }
 
+// readEngineCompatibilityYAML never follows workspace configuration links or
+// opens nonregular files. Descriptor-rooted opens and identity rechecks keep a
+// concurrently replaced .gsd directory from redirecting the read outside root.
+func readEngineCompatibilityYAML(workspaceRoot, name string) ([]byte, error) {
+	const maxBytes = 4 << 20
+	dirPath := filepath.Join(workspaceRoot, ".gsd")
+	dirInfo, err := os.Lstat(dirPath)
+	if err != nil {
+		return nil, err
+	}
+	if !dirInfo.IsDir() || backlogroot.IsSymlinkOrReparsePoint(dirPath) {
+		return nil, fmt.Errorf("unsafe engine compatibility directory: %s", dirPath)
+	}
+	leafPath := filepath.Join(dirPath, name)
+	leafInfo, err := os.Lstat(leafPath)
+	if err != nil {
+		return nil, err
+	}
+	if !leafInfo.Mode().IsRegular() || backlogroot.IsSymlinkOrReparsePoint(leafPath) || leafInfo.Size() > maxBytes {
+		return nil, fmt.Errorf("unsafe engine compatibility file: %s", leafPath)
+	}
+	root, err := os.OpenRoot(workspaceRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	dir, err := root.OpenRoot(".gsd")
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	before, err := dir.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() || !os.SameFile(leafInfo, before) {
+		return nil, fmt.Errorf("engine compatibility file changed before open: %s", name)
+	}
+	// O_NONBLOCK prevents a regular-file-to-FIFO swap from stalling the open
+	// before f.Stat can reject it. Windows ignores this compatibility flag.
+	f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(leafInfo, opened) {
+		return nil, fmt.Errorf("engine compatibility file changed during open: %s", name)
+	}
+	after, err := dir.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	postDir, err := os.Lstat(dirPath)
+	if err != nil {
+		return nil, err
+	}
+	if !after.Mode().IsRegular() || !os.SameFile(opened, after) ||
+		!postDir.IsDir() || backlogroot.IsSymlinkOrReparsePoint(dirPath) || !os.SameFile(dirInfo, postDir) {
+		return nil, fmt.Errorf("engine compatibility path changed after open: %s", name)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxBytes {
+		return nil, fmt.Errorf("engine compatibility file exceeds %d bytes: %s", maxBytes, name)
+	}
+	return data, nil
+}
+
 // LoadWorkspaceEngineCompatibility returns independent copies of the verified
 // minor lines. Precedence is built-ins, config backlog fields, config nested
 // engine_compatibility, then backlog-registry engine_compatibility. Within each
@@ -250,7 +327,7 @@ func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[strin
 			Compatibility           engineCompatibilityYAML `yaml:"engine_compatibility"`
 		} `yaml:"backlog"`
 	}
-	if data, err := os.ReadFile(filepath.Join(root, ".gsd", "config.yaml")); err == nil {
+	if data, err := readEngineCompatibilityYAML(root, "config.yaml"); err == nil {
 		if err := yaml.Unmarshal(data, &config); err == nil {
 			apply(config.Backlog.engineCompatibilityYAML)
 			apply(config.Backlog.Compatibility)
@@ -259,7 +336,7 @@ func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[strin
 	var registry struct {
 		Compatibility engineCompatibilityYAML `yaml:"engine_compatibility"`
 	}
-	if data, err := os.ReadFile(filepath.Join(root, ".gsd", "backlog-registry.yaml")); err == nil {
+	if data, err := readEngineCompatibilityYAML(root, "backlog-registry.yaml"); err == nil {
 		if err := yaml.Unmarshal(data, &registry); err == nil {
 			apply(registry.Compatibility)
 		}

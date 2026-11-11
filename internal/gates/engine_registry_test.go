@@ -364,6 +364,60 @@ func TestEngineRegistryWorkspaceDiscovery(t *testing.T) {
 	}
 }
 
+func TestEngineRegistryRejectsUnsafeYAML(t *testing.T) {
+	const declaration = "backlog:\n  verified_cascade_minor_lines: [\"1.14\"]\n  verified_minor_lines: [\"1.14\"]\nengine_compatibility:\n  verified_cascade_minor_lines: [\"1.14\"]\n  verified_minor_lines: [\"1.14\"]\n"
+	assertBaseline := func(t *testing.T, root string) {
+		t.Helper()
+		if d := AssessCascadeEngineSemanticsForWorkspace(root, "cli", "cli", "1.14.0", "test"); d.EngineVerdict != EngineVerdictUnverified {
+			t.Fatalf("unsafe YAML authorized engine: %+v", d)
+		}
+	}
+	for _, name := range []string{"config.yaml", "backlog-registry.yaml"} {
+		t.Run(name+" symlink", func(t *testing.T) {
+			root, outside := t.TempDir(), t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, ".gsd"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(outside, name)
+			if err := os.WriteFile(target, []byte(declaration), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(root, ".gsd", name)); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			assertBaseline(t, root)
+		})
+		t.Run(name+" oversized", func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, ".gsd"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			data := declaration + "#" + strings.Repeat("x", 4<<20)
+			if err := os.WriteFile(filepath.Join(root, ".gsd", name), []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			assertBaseline(t, root)
+		})
+		t.Run(name+" nonregular", func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, ".gsd", name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			assertBaseline(t, root)
+		})
+	}
+	t.Run("symlinked parent", func(t *testing.T) {
+		root, outside := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(outside, "config.yaml"), []byte(declaration), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(root, ".gsd")); err != nil {
+			t.Skipf("directory symlinks unavailable: %v", err)
+		}
+		assertBaseline(t, root)
+	})
+}
+
 func TestEngineRegistryProbeBacklogitVersionCLI(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {
