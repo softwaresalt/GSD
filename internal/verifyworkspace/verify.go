@@ -1028,6 +1028,7 @@ func resolveContainedRel(root, rel string) (string, error) {
 
 var testLstatModeOverride func(relPath string, info os.FileInfo) os.FileMode
 var testAfterPreAncestorWalk func(workspacePath, relPath string)
+var testAfterRootLstat func()
 
 func safeInstalledArtifactBytes(workspacePath, relPath string, maxBytes int64) ([]byte, bool, error) {
 	if _, err := resolveContainedRel(workspacePath, relPath); err != nil {
@@ -1084,7 +1085,10 @@ func safeInstalledArtifactBytes(workspacePath, relPath string, maxBytes int64) (
 	if !rootInfo.Mode().IsRegular() || rootInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !os.SameFile(info, rootInfo) {
 		return nil, false, fmt.Errorf("installed artifact changed before open: %s", relPath)
 	}
-	f, err := root.Open(native)
+	if testAfterRootLstat != nil {
+		testAfterRootLstat()
+	}
+	f, err := openInstalledArtifact(root, native)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1095,6 +1099,13 @@ func safeInstalledArtifactBytes(workspacePath, relPath string, maxBytes int64) (
 	}
 	if !openInfo.Mode().IsRegular() || !os.SameFile(info, openInfo) {
 		return nil, false, fmt.Errorf("installed artifact changed during open: %s", relPath)
+	}
+	postInfo, err := root.Lstat(native)
+	if err != nil {
+		return nil, false, err
+	}
+	if !postInfo.Mode().IsRegular() || !os.SameFile(openInfo, postInfo) {
+		return nil, false, fmt.Errorf("installed artifact changed after open: %s", relPath)
 	}
 	for _, a := range ancestors {
 		post, err := os.Lstat(a.path)
