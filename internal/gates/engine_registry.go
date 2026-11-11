@@ -292,6 +292,47 @@ func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[strin
 		behaviors[entry.ID] = append([]string{}, entry.VerifiedMinorLines...)
 	}
 	apply := func(layer engineCompatibilityYAML) {
+		// Decode the entire layer before changing inherited allowlists. A bad
+		// restriction must not leave the layer's broad authorization in effect.
+		overrides := make(map[string][]string, len(layer.Behaviors))
+		for id, node := range layer.Behaviors {
+			resolved := &node
+			seen := make(map[*yaml.Node]bool)
+			for resolved != nil && resolved.Kind == yaml.AliasNode {
+				if seen[resolved] {
+					resolved = nil
+					break
+				}
+				seen[resolved] = true
+				resolved = resolved.Alias
+			}
+			if resolved == nil {
+				return
+			}
+			if resolved.Kind == yaml.ScalarNode && resolved.Tag == "!!null" {
+				continue
+			}
+			var lines []string
+			if resolved.Kind == yaml.SequenceNode {
+				if err := resolved.Decode(&lines); err != nil {
+					return
+				}
+			} else if resolved.Kind == yaml.MappingNode {
+				var entry struct {
+					Lines []string `yaml:"verified_minor_lines"`
+				}
+				if err := resolved.Decode(&entry); err != nil {
+					return
+				}
+				if entry.Lines == nil {
+					continue
+				}
+				lines = entry.Lines
+			} else {
+				return
+			}
+			overrides[id] = lines
+		}
 		if layer.Cascade != nil {
 			cascade = append([]string{}, layer.Cascade...)
 		}
@@ -299,36 +340,7 @@ func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[strin
 			if layer.All != nil {
 				behaviors[id] = append([]string{}, layer.All...)
 			}
-			if node, ok := layer.Behaviors[id]; ok {
-				resolved := &node
-				seen := make(map[*yaml.Node]bool)
-				for resolved != nil && resolved.Kind == yaml.AliasNode {
-					if seen[resolved] {
-						resolved = nil
-						break
-					}
-					seen[resolved] = true
-					resolved = resolved.Alias
-				}
-				if resolved == nil {
-					continue
-				}
-				var lines []string
-				if resolved.Kind == yaml.SequenceNode {
-					if err := resolved.Decode(&lines); err != nil {
-						continue
-					}
-				} else if resolved.Kind == yaml.MappingNode {
-					var entry struct {
-						Lines []string `yaml:"verified_minor_lines"`
-					}
-					if err := resolved.Decode(&entry); err != nil || entry.Lines == nil {
-						continue
-					}
-					lines = entry.Lines
-				} else {
-					continue
-				}
+			if lines, ok := overrides[id]; ok {
 				behaviors[id] = append([]string{}, lines...)
 			}
 		}

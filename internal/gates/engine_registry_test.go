@@ -454,6 +454,51 @@ func TestEngineRegistryBehaviorAliases(t *testing.T) {
 	}
 }
 
+func TestEngineRegistryMalformedBehaviorLayerIsAtomic(t *testing.T) {
+	for _, value := range []string{
+		"{verified_minor_lines: disabled}",
+		"disabled",
+		"[{bad: value}]",
+	} {
+		t.Run(value, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, ".gsd")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			text := fmt.Sprintf("engine_compatibility:\n  verified_cascade_minor_lines: [\"1.14\"]\n  verified_minor_lines: [\"1.14\"]\n  behaviors:\n    shipment_ship_flat_cascade: %s\n", value)
+			if err := os.WriteFile(filepath.Join(dir, "backlog-registry.yaml"), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cascade, behaviors := LoadWorkspaceEngineCompatibility(root)
+			if !reflect.DeepEqual(cascade, VerifiedCascadeEngineMinorLines) ||
+				!reflect.DeepEqual(behaviors[engineEntryShipFlatCascade], []string{"1.11", "1.12"}) ||
+				!reflect.DeepEqual(behaviors[engineEntryArchiveItem], []string{"1.11", "1.12"}) {
+				t.Fatalf("malformed layer applied partially: %v %v", cascade, behaviors)
+			}
+			if d := AssessCascadeEngineSemanticsForWorkspace(root, "cli", "cli", "1.14.0", "test"); d.EngineVerdict != EngineVerdictUnverified {
+				t.Fatalf("malformed layer authorized cascade: %+v", d)
+			}
+		})
+	}
+	for _, value := range []string{"null", "{}", "{verified_minor_lines: null}"} {
+		t.Run("inherit "+value, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, ".gsd")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			text := fmt.Sprintf("engine_compatibility:\n  verified_cascade_minor_lines: [\"1.14\"]\n  verified_minor_lines: [\"1.14\"]\n  behaviors:\n    shipment_ship_flat_cascade: %s\n", value)
+			if err := os.WriteFile(filepath.Join(dir, "backlog-registry.yaml"), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if d := AssessCascadeEngineSemanticsForWorkspace(root, "cli", "cli", "1.14.0", "test"); d.EngineVerdict != EngineVerdictVerified {
+				t.Fatalf("absent/null override must inherit: %+v", d)
+			}
+		})
+	}
+}
+
 func TestEngineRegistryRejectsUnsafeYAML(t *testing.T) {
 	const declaration = "backlog:\n  verified_cascade_minor_lines: [\"1.14\"]\n  verified_minor_lines: [\"1.14\"]\nengine_compatibility:\n  verified_cascade_minor_lines: [\"1.14\"]\n  verified_minor_lines: [\"1.14\"]\n"
 	assertBaseline := func(t *testing.T, root string) {
