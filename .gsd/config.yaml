@@ -25,6 +25,15 @@ capability_packs:
 backlog:
   tool: "backlogit"
   directory: ".backlogit"
+  verified_cascade_minor_lines:
+    - "1.11"
+    - "1.12"
+    - "1.13"
+  verified_minor_lines:
+    - "1.10"
+    - "1.11"
+    - "1.12"
+    - "1.13"
   suffix_map:
     feature: "F"
     chore: "C"

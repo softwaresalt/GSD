@@ -1,6 +1,6 @@
 ---
 title: "Deliberation: Line-Ending Checksum Normalization, Verify-Workspace Containment, and Three-Way Carry-Forward Sync"
-description: "Stage deliberation (P-021 C5/C6) for stash entries 4FAFFB1E, 56C42010, 4F7B8BA7, and 21B5E77E (informed by parent spec EF9402A4 R11/R13/R15/R16) into Feature 230-F / Shipment 237-S"
+description: "Stage deliberation (P-021 C5/C6) for stash entries 4FAFFB1E, 56C42010, 4F7B8BA7, 21B5E77E, and 8C075348 (informed by parent spec EF9402A4 R11/R13/R15/R16 and operator YAML decoupling directive) into Feature 230-F / Shipment 237-S"
 doc_type: deliberation
 date: 2026-11-10
 status: decided
@@ -12,6 +12,7 @@ stash_entries:
   - "56C42010"
   - "4F7B8BA7"
   - "21B5E77E"
+  - "8C075348"
 related_stash_entries:
   - "EF9402A4"
 requires_plan_hardening: "no"
@@ -21,7 +22,7 @@ requires_plan_hardening: "no"
 
 ## 1. Problem Frame
 
-Four tightly related stash entries—two carrying `DEFERRED SCOPE EXPANSION` markers (`56C42010` and `21B5E77E`) and two companion follow-ups (`4FAFFB1E` and `4F7B8BA7`), grounded in the P0 Line-Ending Reliability requirements (`R11`, `R13`, `R15`, `R16`) of parent specification `EF9402A4` (`docs/product-specs/2026-11-08-autoharness-gsd-workflow-efficiency-requirements.md`)—converge on three concrete Go and repository hardening surfaces:
+Five tightly related stash entries—three carrying `DEFERRED SCOPE EXPANSION` markers (`56C42010`, `21B5E77E`, and `8C075348`) and two companion follow-ups (`4FAFFB1E` and `4F7B8BA7`), grounded in the P0 Line-Ending Reliability requirements (`R11`, `R13`, `R15`, `R16`) of parent specification `EF9402A4` (`docs/product-specs/2026-11-08-autoharness-gsd-workflow-efficiency-requirements.md`) and the operator's YAML decoupling directive—converge on four concrete Go and repository hardening surfaces:
 
 1. **Manifest & Community Checksum Containment and LF-Normalized Verification (`56C42010`, `4F7B8BA7`, `4FAFFB1E`, `EF9402A4` `R11`/`R13`/`R15`)**:
    - In `internal/verifyworkspace/verify.go`, `VerifyWorkspaceMap` currently guards `.gsd/carry-forward.yaml` via `safeCarryForwardBytes` (rejecting symlinks, reparse points, non-regular files, and oversized payloads), but reads all other `manifest["artifacts"]` entries (and does not scan `manifest["community_templates"]`) via raw `os.Stat` + `os.ReadFile` (`4F7B8BA7`). A symlinked or reparse-point managed artifact path can therefore be followed outside the workspace or read from a non-regular file.
@@ -39,6 +40,10 @@ Four tightly related stash entries—two carrying `DEFERRED SCOPE EXPANSION` mar
 3. **Cross-Platform `.gitattributes` & `21B5E77E` Gate Regression Suite (`4FAFFB1E`, `21B5E77E`, `EF9402A4` `R16`)**:
    - Dedicated regression tests in `internal/gates/line_endings_test.go` and `internal/checkpoint/finalize_test.go` are needed to lock in: (a) that every artifact in `.gsd/harness-manifest.yaml` resolves to `eol: lf` via `git check-attr`, (b) multi-package `ValidateNonVacuousTestRun` behavior (`21B5E77E` Item 2), and (c) direct `VerifyCheckpointTerminalCondition` enforcement of `gates.ResolveClosureDir` and `gates.ClosureArtifactComplete` against unsatisfied `READY_WITH_CONDITIONS` artifacts (`21B5E77E` Items 3 & 4).
 
+4. **YAML-Configurable Backlogit Engine Version Compatibility (`8C075348` + Operator Decoupling Directive)**:
+   - During `237-S` post-merge closure, `gsd shipment cascade-close --classify-only` returned `classifier_verdict: CASCADE` (`qualifying_feature_ids: ["230-F"]`), but `engine_verdict: UNVERIFIED` because `internal/gates/engine_registry.go` hard-codes `VerifiedCascadeEngineMinorLines = []string{"1.11", "1.12"}` while the workspace's `.\.bin\backlogit.exe` is `1.13.0` (`5d47e8d`), forcing `safe_close`, which `backlogit 1.13.0` refuses at Step 8 (`move 237-S --status shipped` exit 9).
+   - Hard-coding accepted backlogit release minor lines inside GSD Go source creates tight coupling between GSD and backlogit releases. Decoupling accepted backlogit minor lines into YAML configuration (`.gsd/config.yaml` and/or `.gsd/backlog-registry.yaml`) alongside updated built-in defaults (`1.11`, `1.12`, `1.13`) allows upgrading backlogit independently without recompiling GSD.
+
 ## 2. P-021 C2/C5/C6 Traceability, Unconditional Duplicate Scan, and Late-Identifier Reconciliation
 
 ### 2.1 Source References Carried Forward (P-021 C2/C6)
@@ -49,6 +54,7 @@ Four tightly related stash entries—two carrying `DEFERRED SCOPE EXPANSION` mar
 | `56C42010` | `DEFERRED SCOPE EXPANSION` / `task` / `medium` | `204.001-T`, `204.002-T` | `204-F` | `211-S` | `N/A` (pre-PR local review) | `N/A` (pre-PR local review) |
 | `4F7B8BA7` | Follow-up / `bug` / `medium` | `193-F` tasks | `193-F` | `199-S` | `N/A` (plan review `AS-F5` -> `R-1`, `HC-3`) | `docs/reviews/2026-09-27-agent-skill-frontmatter-conformity-plan-review.md` (`037-DL`, `EF96B695`) |
 | `21B5E77E` | `DEFERRED SCOPE EXPANSION` / `task` / `medium` | `229.001-T`, `229.004-T`, `229.006-T`, `229.007-T` | `229-F` | `236-S` | `#75` | `PRRT_kwDOVWDC_s61aOpn` (`4517034671`), `PRRT_kwDOVWDC_s61aOqN` (`4517034736`), `PRRT_kwDOVWDC_s61aOqz` (`4517034788`), `PRRT_kwDOVWDC_s61aOre` (`4517034853`), `PRRT_kwDOVWDC_s61aOsH` (`4517034908`) |
+| `8C075348` | `DEFERRED SCOPE EXPANSION` / `task` / `medium` | `227.005-T` | `227-F` | `234-S` | `#82` | `PRRT_kwDOVWDC_s613jv7` (historical ref `7F9CB5E9`) |
 | `EF9402A4` | Parent Spec (retained active) / `epic` / `high` | `R11`, `R13`, `R15`, `R16` | `N/A` | `backlogit 212-S` | `N/A` | `docs/product-specs/2026-11-08-autoharness-gsd-workflow-efficiency-requirements.md` (stays active in stash for future waves) |
 
 ### 2.2 Unconditional Duplicate Scan (P-021 C5 Obligation A)
@@ -57,12 +63,14 @@ Executed an unconditional duplicate scan across `.backlogit/stash.jsonl` for all
 
 * **`56C42010`**: `CLEAN DUPLICATE SCAN` — no duplicate `DEFERRED SCOPE EXPANSION` entry exists in `.backlogit/stash.jsonl`. Companion follow-up `4FAFFB1E` (from `219-S` / PR #544) touches the same `.gitattributes` LF-pinning surface and is co-harvested with `56C42010` into Unit 1 (`230.001-T`) and Unit 3 (`230.003-T`).
 * **`21B5E77E`**: `CLEAN DUPLICATE SCAN` — no duplicate entry exists in `.backlogit/stash.jsonl`.
+* **`8C075348`**: `CLEAN DUPLICATE SCAN` — no duplicate entry exists in `.backlogit/stash.jsonl` for verifying `backlogit 1.13` in `VerifiedCascadeEngineMinorLines` (`internal/gates/engine_registry.go`) and decoupling accepted backlogit minor lines into YAML configuration.
 * **`EF9402A4`**: Parent requirements epic (`R1`–`R19`); explicitly retained active in `.backlogit/stash.jsonl` for subsequent waves (`R1`–`R4`, `R6`–`R10`, `R17`–`R19`) while linking `230-F` / `237-S` to `R11`, `R13`, `R15`, and `R16`.
 
 ### 2.3 Late-Identifier Reconciliation (P-021 C5 Obligation B)
 
 * **`56C42010`**: Inspected `docs/closure/`, `docs/compound/`, `docs/decisions/`, and git commit history for `211-S` / `204-F` (`204.001-T`, `204.002-T`). Outcome: **no late identifier found** (`56C42010` was captured during pre-PR local review on `211-S`, and no late PR or review-thread identifier surfaced in any residual-risk record). Per P-021 C5/C6, `PR: N/A` and `review-thread: N/A` stand as truthful terminal records.
 * **`21B5E77E`**: All six source-ref fields (`PR #75`, review threads `PRRT_kwDOVWDC_s61aOpn`..`PRRT_kwDOVWDC_s61aOsH`, tasks `229.001-T`/`229.004-T`/`229.006-T`/`229.007-T`, feature `229-F`, shipment `236-S`) are already populated with concrete identifiers; reconciliation is an idempotent no-op.
+* **`8C075348`**: All source-ref fields (`PR #82`, review thread `PRRT_kwDOVWDC_s613jv7`, task `227.005-T`, feature `227-F`, shipment `234-S`, historical ref `7F9CB5E9`) are already populated with concrete identifiers; reconciliation is an idempotent no-op.
 
 ## 3. Prior Learnings Consulted (Step 1.8)
 
@@ -95,3 +103,12 @@ Executed an unconditional duplicate scan across `.backlogit/stash.jsonl` for all
      - Expected working-tree bytes when present: merge `pre.WorktreeBytes` with `postHeadBytes` over `pre.HeadBytes`.
      - Expected index bytes when present: if `pre.IndexStaged`, merge `pre.IndexBytes` with `postHeadBytes` over `pre.HeadBytes`; otherwise (`!pre.IndexStaged`), `expectedIndexExists = post.HeadExists` and `expectedIndexSHA256 = post.HeadSHA256`.
      - If a modify/delete conflict occurs, `git merge-file -p` exits non-zero, or `post` existence/digests do not match the expected values, fail closed with `CodeCarryForwardDigestMismatch` and retain `stashOID` in `refs/stash`.
+
+### 4.3 Decision D3 — YAML-Configurable Backlogit Engine Version Compatibility (`8C075348` + Operator Decoupling Directive)
+
+* **Chosen Direction**:
+  1. Introduce `LoadWorkspaceEngineCompatibility(workspaceRoot string) (cascadeMinorLines []string, behaviorMinorLines map[string][]string)` in `internal/gates/engine_registry.go`:
+     - Reads `<workspaceRoot>/.gsd/config.yaml` (`backlog.verified_cascade_minor_lines`, `backlog.verified_minor_lines`, `backlog.engine_compatibility.verified_cascade_minor_lines`, `backlog.engine_compatibility.verified_minor_lines`, `backlog.engine_compatibility.behaviors`) and `<workspaceRoot>/.gsd/backlog-registry.yaml` (`engine_compatibility.verified_cascade_minor_lines`, `engine_compatibility.verified_minor_lines`, `engine_compatibility.behaviors`), resolving `workspaceRoot` from the provided path, `GSD_WORKSPACE`, current working directory, or `version.Home()`.
+     - Falls back to the built-in defaults (`DefaultVerifiedCascadeEngineMinorLines = []string{"1.11", "1.12", "1.13"}` and `BacklogitEngineCompatibilityRegistry` entries including `"1.13"`) when no YAML override is present or readable.
+  2. Update `AssessCascadeEngineSemantics` (and add `AssessCascadeEngineSemanticsForWorkspace`) plus `EvaluateEngineRegistryCompatibility` (and add `EvaluateEngineRegistryCompatibilityForWorkspace`) in `internal/gates/engine_registry.go` to evaluate `minorLine` against the YAML-resolved `cascadeMinorLines` and `behaviorMinorLines` (`shipment_ship_flat_cascade`, `archive_item_single_artifact`, and all `BacklogitEngineCompatibilityRegistry` behaviors) rather than hard-coded Go slices.
+  3. Configure `backlog.verified_cascade_minor_lines: ["1.11", "1.12", "1.13"]` and `backlog.verified_minor_lines: ["1.10", "1.11", "1.12", "1.13"]` in `.gsd/config.yaml` so accepted backlogit release versions are editable in YAML without recompiling GSD.
