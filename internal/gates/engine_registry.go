@@ -174,6 +174,117 @@ type engineCompatibilityYAML struct {
 	Behaviors map[string]yaml.Node `yaml:"behaviors"`
 }
 
+func decodeEngineCompatibilityLayer(node *yaml.Node) (engineCompatibilityYAML, bool) {
+	var layer engineCompatibilityYAML
+	resolve := func(n *yaml.Node) *yaml.Node {
+		seen := make(map[*yaml.Node]bool)
+		for n != nil && n.Kind == yaml.AliasNode {
+			if seen[n] {
+				return nil
+			}
+			seen[n] = true
+			n = n.Alias
+		}
+		return n
+	}
+	node = resolve(node)
+	if node == nil {
+		return layer, false
+	}
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+		return layer, true
+	}
+	if node.Kind != yaml.MappingNode || len(node.Content)%2 != 0 {
+		return layer, false
+	}
+	var acyclic func(*yaml.Node, map[*yaml.Node]bool) bool
+	acyclic = func(n *yaml.Node, active map[*yaml.Node]bool) bool {
+		if n == nil || active[n] {
+			return false
+		}
+		active[n] = true
+		defer delete(active, n)
+		if n.Kind == yaml.AliasNode {
+			return acyclic(n.Alias, active)
+		}
+		for _, child := range n.Content {
+			if !acyclic(child, active) {
+				return false
+			}
+		}
+		return true
+	}
+	seenFields := make(map[string]bool)
+	for i := 0; i < len(node.Content); i += 2 {
+		key, value := node.Content[i], node.Content[i+1]
+		if key == nil {
+			return engineCompatibilityYAML{}, false
+		}
+		if key.Value != "verified_cascade_minor_lines" && key.Value != "verified_minor_lines" && key.Value != "behaviors" {
+			continue
+		}
+		if seenFields[key.Value] {
+			return engineCompatibilityYAML{}, false
+		}
+		seenFields[key.Value] = true
+		value = resolve(value)
+		if value == nil || !acyclic(value, make(map[*yaml.Node]bool)) {
+			return engineCompatibilityYAML{}, false
+		}
+		if value.Kind == yaml.ScalarNode && value.Tag == "!!null" {
+			continue
+		}
+		switch key.Value {
+		case "verified_cascade_minor_lines", "verified_minor_lines":
+			if value.Kind != yaml.SequenceNode {
+				return engineCompatibilityYAML{}, false
+			}
+			var lines []string
+			if err := value.Decode(&lines); err != nil {
+				return engineCompatibilityYAML{}, false
+			}
+			if key.Value == "verified_cascade_minor_lines" {
+				layer.Cascade = lines
+			} else {
+				layer.All = lines
+			}
+		case "behaviors":
+			if value.Kind != yaml.MappingNode {
+				return engineCompatibilityYAML{}, false
+			}
+			if err := value.Decode(&layer.Behaviors); err != nil {
+				return engineCompatibilityYAML{}, false
+			}
+			for _, entry := range layer.Behaviors {
+				resolved := resolve(&entry)
+				if resolved == nil {
+					return engineCompatibilityYAML{}, false
+				}
+				if resolved.Kind == yaml.ScalarNode && resolved.Tag == "!!null" {
+					continue
+				}
+				switch resolved.Kind {
+				case yaml.SequenceNode:
+					var lines []string
+					if err := resolved.Decode(&lines); err != nil {
+						return engineCompatibilityYAML{}, false
+					}
+				case yaml.MappingNode:
+					var behavior struct {
+						Lines []string `yaml:"verified_minor_lines"`
+					}
+					if err := resolved.Decode(&behavior); err != nil {
+						return engineCompatibilityYAML{}, false
+					}
+				default:
+					return engineCompatibilityYAML{}, false
+				}
+			}
+		}
+	}
+	return layer, true
+}
+
 // engineCompatibilityRoot keeps an explicit workspace or environment binding
 // authoritative. Only unbound cwd discovery walks ancestors; Home is last.
 func engineCompatibilityRoot(root string) string {
@@ -350,23 +461,39 @@ func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[strin
 		return cascade, behaviors
 	}
 	var config struct {
-		Backlog struct {
-			engineCompatibilityYAML `yaml:",inline"`
-			Compatibility           engineCompatibilityYAML `yaml:"engine_compatibility"`
-		} `yaml:"backlog"`
+		Backlog yaml.Node `yaml:"backlog"`
 	}
 	if data, err := readEngineCompatibilityYAML(root, "config.yaml"); err == nil {
 		if err := yaml.Unmarshal(data, &config); err == nil {
-			apply(config.Backlog.engineCompatibilityYAML)
-			apply(config.Backlog.Compatibility)
+			if layer, ok := decodeEngineCompatibilityLayer(&config.Backlog); ok {
+				apply(layer)
+			}
+			backlog := &config.Backlog
+			seen := make(map[*yaml.Node]bool)
+			for backlog != nil && backlog.Kind == yaml.AliasNode && !seen[backlog] {
+				seen[backlog] = true
+				backlog = backlog.Alias
+			}
+			if backlog != nil && backlog.Kind == yaml.MappingNode {
+				for i := 0; i+1 < len(backlog.Content); i += 2 {
+					if backlog.Content[i].Value == "engine_compatibility" {
+						if layer, ok := decodeEngineCompatibilityLayer(backlog.Content[i+1]); ok {
+							apply(layer)
+						}
+						break
+					}
+				}
+			}
 		}
 	}
 	var registry struct {
-		Compatibility engineCompatibilityYAML `yaml:"engine_compatibility"`
+		Compatibility yaml.Node `yaml:"engine_compatibility"`
 	}
 	if data, err := readEngineCompatibilityYAML(root, "backlog-registry.yaml"); err == nil {
 		if err := yaml.Unmarshal(data, &registry); err == nil {
-			apply(registry.Compatibility)
+			if layer, ok := decodeEngineCompatibilityLayer(&registry.Compatibility); ok {
+				apply(layer)
+			}
 		}
 	}
 	return cascade, behaviors

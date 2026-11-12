@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/version"
+	"gopkg.in/yaml.v3"
 )
 
 const engineProbeHelperEnv = "GSD_ENGINE_PROBE_HELPER"
@@ -338,6 +339,139 @@ func TestEngineRegistryWorkspaceLayers(t *testing.T) {
 	cascade, behaviors = LoadWorkspaceEngineCompatibility(root)
 	if cascade[0] != "1.11" || behaviors[engineEntryArchiveItem][0] != "1.11" {
 		t.Fatal("returned lists alias shared state")
+	}
+}
+
+var engineLayerHarnessMarkers = map[string]bool{}
+
+func decodeEngineLayerHarness(t *testing.T, node *yaml.Node) (engineCompatibilityYAML, bool) {
+	t.Helper()
+	marker := "231.001-T:" + t.Name()
+	if engineLayerHarnessMarkers[marker] {
+		t.Fatalf("duplicate harness marker %q", marker)
+	}
+	engineLayerHarnessMarkers[marker] = true
+	node.HeadComment = marker
+	defer func() {
+		if got := recover(); got != nil {
+			if got != marker {
+				t.Fatalf("wrong stub panic: %v; want %s", got, marker)
+			}
+			t.Fatalf("unimplemented production stub: %s", got)
+		}
+	}()
+	return decodeEngineCompatibilityLayer(node)
+}
+
+func engineLayerHarnessNode(t *testing.T, text string) *yaml.Node {
+	t.Helper()
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Content[0]
+}
+
+func engineLayerHarnessWorkspace(t *testing.T, config string) string {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, ".gsd")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestEngineRegistry_MalformedNestedBlockPreservesValidFlatRestriction(t *testing.T) {
+	engineLayerHarnessMarkers = map[string]bool{}
+	for _, tc := range []struct{ name, nested string }{
+		{"scalar", `"invalid"`},
+		{"sequence", `["invalid"]`},
+		{"all_scalar", `{verified_minor_lines: 42}`},
+		{"cascade_mapping", `{verified_cascade_minor_lines: {bad: 1}}`},
+		{"behaviors_scalar", `{behaviors: bad}`},
+		{"behavior_malformed", `{behaviors: {shipment_ship_flat_cascade: {verified_minor_lines: bad}}}`},
+		{"behaviors_cycle", `{behaviors: &cycle {shipment_ship_flat_cascade: *cycle}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, ok := decodeEngineLayerHarness(t, engineLayerHarnessNode(t, tc.nested)); ok {
+				t.Fatal("malformed nested layer accepted")
+			}
+			root := engineLayerHarnessWorkspace(t, "backlog:\n  verified_cascade_minor_lines: []\n  verified_minor_lines: [\"1.11\"]\n  engine_compatibility: "+tc.nested+"\n")
+			cascade, behaviors := LoadWorkspaceEngineCompatibility(root)
+			if len(cascade) != 0 || !reflect.DeepEqual(behaviors[engineEntryShipFlatCascade], []string{"1.11"}) ||
+				!reflect.DeepEqual(behaviors[engineEntryArchiveItem], []string{"1.11"}) {
+				t.Fatalf("flat restrictions lost: cascade=%v behaviors=%v", cascade, behaviors)
+			}
+			if d := AssessCascadeEngineSemanticsForWorkspace(root, "cli", "cli", "1.12.0", "test"); d.EngineVerdict != EngineVerdictUnverified || len(d.VerifiedMinorLines) != 0 {
+				t.Fatalf("cascade restriction lost: %+v", d)
+			}
+			if r := EvaluateEngineRegistryCompatibilityForWorkspace(root, "1.12.0", "test", "cli"); r.EngineVerdict != EngineVerdictUnverified || len(r.UnverifiedEntries) != len(BacklogitEngineCompatibilityRegistry) {
+				t.Fatalf("behavior restriction lost: %+v", r)
+			}
+		})
+	}
+}
+
+func TestEngineRegistry_MalformedFlatFieldPreservesValidNestedLayer(t *testing.T) {
+	engineLayerHarnessMarkers = map[string]bool{}
+	for _, tc := range []struct{ name, flat string }{
+		{"cascade_scalar", "verified_cascade_minor_lines: bad\n  verified_minor_lines: [\"1.14\"]"},
+		{"all_mapping", "verified_cascade_minor_lines: [\"1.14\"]\n  verified_minor_lines: {bad: 1}"},
+		{"behaviors_scalar", "verified_minor_lines: [\"1.14\"]\n  behaviors: bad"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, ok := decodeEngineLayerHarness(t, engineLayerHarnessNode(t, strings.ReplaceAll(tc.flat, "\n  ", "\n"))); ok {
+				t.Fatal("malformed flat layer accepted")
+			}
+			root := engineLayerHarnessWorkspace(t, "backlog:\n  "+tc.flat+"\n  engine_compatibility:\n    verified_cascade_minor_lines: [\"1.11\"]\n")
+			cascade, behaviors := LoadWorkspaceEngineCompatibility(root)
+			if !reflect.DeepEqual(cascade, []string{"1.11"}) ||
+				!reflect.DeepEqual(behaviors[engineEntryShipFlatCascade], []string{"1.11", "1.12"}) ||
+				!reflect.DeepEqual(behaviors[engineEntryArchiveItem], []string{"1.11", "1.12"}) {
+				t.Fatalf("malformed flat layer was not rejected atomically: %v %v", cascade, behaviors)
+			}
+			if d := AssessCascadeEngineSemanticsForWorkspace(root, "cli", "cli", "1.12.0", "test"); d.EngineVerdict != EngineVerdictUnverified {
+				t.Fatalf("nested cascade restriction lost: %+v", d)
+			}
+			if r := EvaluateEngineRegistryCompatibilityForWorkspace(root, "1.12.0", "test", "cli"); r.EngineVerdict != EngineVerdictVerified {
+				t.Fatalf("malformed flat behavior restriction applied: %+v", r)
+			}
+		})
+	}
+}
+
+func TestEngineRegistry_DecodeLayerAliases(t *testing.T) {
+	engineLayerHarnessMarkers = map[string]bool{}
+	for _, field := range []string{"root", "verified_cascade_minor_lines", "verified_minor_lines", "behaviors"} {
+		for _, cyclic := range []bool{false, true} {
+			name := field + "_valid"
+			if cyclic {
+				name = field + "_cycle"
+			}
+			t.Run(name, func(t *testing.T) {
+				target := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+				if field == "verified_cascade_minor_lines" || field == "verified_minor_lines" {
+					target = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+				}
+				alias := &yaml.Node{Kind: yaml.AliasNode, Alias: target}
+				if cyclic {
+					alias.Alias = alias
+				}
+				node := alias
+				if field != "root" {
+					node = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+						{Kind: yaml.ScalarNode, Tag: "!!str", Value: field}, alias,
+					}}
+				}
+				if _, ok := decodeEngineLayerHarness(t, node); ok == cyclic {
+					t.Fatalf("alias layer accepted=%t, want %t", ok, !cyclic)
+				}
+			})
+		}
 	}
 }
 
