@@ -1,0 +1,24 @@
+# golangci-lint v2 configuration for GSD.
+# Go export-data v5 compatibility contract (A20B041A / 8F30C7A9):
+# When the host's prebuilt golangci-lint binary was compiled with an earlier Go
+# release (e.g., go1.27.0 supporting export-data v4) than the active host Go
+# toolchain (e.g., go1.27.4 emitting export-data v5), invoke golangci-lint with
+# GOTOOLCHAIN matching the Go version golangci-lint was built with (for example,
+# GOTOOLCHAIN=go1.27.0 or GOTOOLCHAIN=go1.24.0 matching go.mod), or rebuild
+# golangci-lint with the active Go compiler.
+version: "2"
+
+run:
+  modules-download-mode: readonly
+
+linters:
+  default: none
+  enable:
+    - govet
+  exclusions:
+    paths:
+      - "^references/"
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

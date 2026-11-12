@@ -627,5 +627,3 @@ func TestRunUpdateImmutableTagAndMandatoryChecksumValidation(t *testing.T) {
 		t.Fatalf("expected ErrDowngradeRefused without --force, got code=%d err=%s", codeDown, errBuf.String())
 	}
 }
-
-

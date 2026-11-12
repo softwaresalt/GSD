@@ -220,5 +220,3 @@ func TestReleaseWorkflowAndInstallTuneZipProvenanceContract(t *testing.T) {
 		}
 	}
 }
-
-

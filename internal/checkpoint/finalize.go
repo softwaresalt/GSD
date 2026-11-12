@@ -695,4 +695,3 @@ func AutoFinalizeCheckpointWithCAS(ctx context.Context, workspace, callerRole, f
 		DelegateOutput: strings.TrimSpace(string(bytes.TrimSpace(res.Stdout))),
 	}, nil
 }
-

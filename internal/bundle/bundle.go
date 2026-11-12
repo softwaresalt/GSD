@@ -28,7 +28,7 @@ import (
 // placed alongside the gsd executable in the two-file distribution.
 const DefaultBundleFilename = "gsd-assets.zip"
 
-//AltBundleFilename is an accepted alias for the GSD content archive.
+// AltBundleFilename is an accepted alias for the GSD content archive.
 const AltBundleFilename = "gsd.zip"
 
 // RuntimeManifestFilename is the canonical filename for the workspace-local runtime manifest under .gsd/.

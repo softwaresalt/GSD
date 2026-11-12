@@ -867,4 +867,3 @@ func TestStatelessCLIOneAndDoneContract(t *testing.T) {
 		}
 	}
 }
-

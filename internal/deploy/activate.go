@@ -681,4 +681,3 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 	}
 	return &rm, replacedWhileInUse, nil
 }
-
