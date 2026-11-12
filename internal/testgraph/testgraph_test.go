@@ -2,6 +2,7 @@ package testgraph
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -218,5 +219,118 @@ func TestDogfoodGSDWorkspaceSelectiveGraph(t *testing.T) {
 	}
 	if sel.ReductionRatio < 0.80 {
 		t.Fatalf("expected >80%% test target reduction for leaf package change, got %.2f", sel.ReductionRatio)
+	}
+}
+
+const (
+	referencesBoundaryMarker = "231.005-T:TestReferencesModuleBoundaryExcludesUninitializedAndInitializedSubmoduleRecipes"
+	nestedModuleMarker       = "231.005-T:TestBuildGoGraphSkipsNestedGoModSubdirectories"
+)
+
+func assertDistinctModuleMarkers(t *testing.T) {
+	t.Helper()
+	if referencesBoundaryMarker == nestedModuleMarker {
+		t.Fatal("RED roster markers must be distinct")
+	}
+}
+
+func TestReferencesModuleBoundaryExcludesUninitializedAndInitializedSubmoduleRecipes(t *testing.T) {
+	assertDistinctModuleMarkers(t)
+	const marker = referencesBoundaryMarker
+	root := version.Home()
+	mod, err := os.ReadFile(filepath.Join(root, "references", "go.mod"))
+	if err != nil {
+		t.Fatalf("read references module boundary: %v", err)
+	}
+	if string(mod) != "module github.com/softwaresalt/GSD/references\n\ngo 1.24.0\n" {
+		t.Fatalf("unexpected references module: %q", mod)
+	}
+	list := exec.Command("go", "list", "./...")
+	list.Dir = root
+	list.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
+	out, err := list.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list root: %v\n%s", err, out)
+	}
+	for _, pkg := range strings.Fields(string(out)) {
+		if pkg == "github.com/softwaresalt/GSD/references" || strings.HasPrefix(pkg, "github.com/softwaresalt/GSD/references/") {
+			t.Errorf("root go list includes references package %q", pkg)
+		}
+	}
+
+	for _, initialized := range []bool{false, true} {
+		t.Run(map[bool]string{false: "uninitialized", true: "initialized"}[initialized], func(t *testing.T) {
+			ws := setupGoWorkspaceFixture(t)
+			writeFile(t, ws, "references/go.mod", "module example.com/demo/references\n\ngo 1.24.0\n")
+			if !shouldExcludeNestedModuleDir(ws, filepath.Join(ws, "references")) {
+				t.Errorf("%s: nested references module must be excluded", marker)
+			}
+			if initialized {
+				writeFile(t, ws, "references/awesome-copilot/cookbook/copilot-sdk/go/recipe/main.go", "package main\nimport _ \"github.com/github/copilot-sdk/go\"\nfunc main() {}\n")
+			}
+			cmd := exec.Command("go", "build", "./...")
+			cmd.Dir = ws
+			cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("go build fixture: %v\n%s", err, out)
+			}
+			g, err := Build(ws, "231-S", "")
+			if err != nil {
+				t.Fatalf("Build fixture: %v", err)
+			}
+			for id := range g.Nodes {
+				if id == "./references" || strings.HasPrefix(id, "./references/") {
+					t.Errorf("%s: graph contains references node %q", marker, id)
+				}
+			}
+			for file := range g.FileHashes {
+				if strings.HasPrefix(file, "references/") {
+					t.Errorf("%s: graph hashes references file %q", marker, file)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildGoGraphSkipsNestedGoModSubdirectories(t *testing.T) {
+	assertDistinctModuleMarkers(t)
+	const marker = nestedModuleMarker
+	ws := setupGoWorkspaceFixture(t)
+	writeFile(t, ws, "nested/go.mod", "module example.com/nested\n\ngo 1.24.0\n")
+	writeFile(t, ws, "nested/pkg/nested.go", "package nested\n")
+	writeFile(t, ws, "references/fixture.go", "package fixture\n")
+	if !shouldExcludeNestedModuleDir(ws, filepath.Join(ws, "nested")) {
+		t.Errorf("%s: nested module must be excluded", marker)
+	}
+	g, err := Build(ws, "231-S", "")
+	if err != nil {
+		t.Fatalf("Build fixture: %v", err)
+	}
+	for id := range g.Nodes {
+		if id == "./nested" || strings.HasPrefix(id, "./nested/") || id == "./references" || strings.HasPrefix(id, "./references/") {
+			t.Errorf("%s: graph contains excluded node %q", marker, id)
+		}
+	}
+	for file := range g.FileHashes {
+		if strings.HasPrefix(file, "nested/") || strings.HasPrefix(file, "references/") {
+			t.Errorf("%s: graph hashes excluded file %q", marker, file)
+		}
+	}
+	if _, ok := g.Nodes["./pkg/a"]; !ok {
+		t.Error("root module package ./pkg/a missing from graph")
+	}
+	for _, file := range []string{"go.mod", "nested/go.mod", "references/go.mod"} {
+		if sel := SelectImpacted(g, []string{file}, false, ""); !sel.FullSuiteFallback {
+			t.Errorf("changing %s must trigger full suite fallback: %+v", file, sel)
+		}
+	}
+
+	languageWS := t.TempDir()
+	writeFile(t, languageWS, "app.py", "print('root')\n")
+	writeFile(t, languageWS, "nested/go.mod", "module example.com/nested\n\ngo 1.24.0\n")
+	writeFile(t, languageWS, "nested/a.go", "package nested\n")
+	writeFile(t, languageWS, "nested/b.go", "package nested\n")
+	if got := detectWorkspaceLanguage(languageWS); got != "python" {
+		t.Errorf("%s: nested module changed workspace language: got %q, want python", marker, got)
 	}
 }
