@@ -251,30 +251,30 @@ Every unit below obeys the **2-Hour Rule** (≤3 files, <5 functions, <4 test sc
       * `Command`: `npx --yes markdownlint-cli2 "docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md"`
       * `Working Directory`: `.` (`C:\Source\GitHub\GSD`)
       * `Exact Pass Criteria`: `Exit code 0 with 0 markdownlint errors (MD001, MD025, MD041 heading hierarchy and structure valid)`
-      * `Result`: `PENDING`
+      * `Result`: `PASS`
     * **Gate E2 (Line-Endings & Encoding Preflight)**:
       * `Command`: `.\.bin\gsd.exe gate line-endings --json`
       * `Working Directory`: `.` (`C:\Source\GitHub\GSD`)
       * `Exact Pass Criteria`: `Exit code 0 with crlf_count == 0, mixed_newline_count == 0, and bom_count == 0`
-      * `Result`: `PENDING`
+      * `Result`: `PASS`
     * **Gate E3 (Docs-Only Scope & Delta Verification)**:
       * `Command`: `.\.bin\gsd.exe harness docs-only-check --phase completion --owned docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md --docs-root docs --backlog-root .backlogit --task 231.007-T --feature 231-F --shipment 238-S --baseline .backlogit/logs/231.007-T-docs-baseline.json --json`
       * `Working Directory`: `.` (`C:\Source\GitHub\GSD`)
       * `Exact Pass Criteria`: `Exit code 0 with result == "pass" and zero non-owned implementation delta paths`
-      * `Result`: `PENDING`
+      * `Result`: `PASS`
   * **Manual Gates** (listed separately from Executable Gates; each with `Source Paths`, `Target Paths`, `Exact Pass/Fail Criteria`, `Required Evidence`, and `Result` field):
     * **Gate M1 (Checkpoint `checkpoint-20261111-045849.json` Immutability & Evidence Mapping — `399B5BEE`)**:
       * `Source Paths`: `.backlogit/checkpoints/checkpoint-20261111-045849.json`, `.backlogit/reconcile/237-S-pre-20261111T081600Z.md`, `.backlogit/reconcile/237-S-disposition-halt-20261111T081904Z.md`, `.backlogit/reconcile/237-S-disposition-20261111T082200Z.md`, `.backlogit/reconcile/237-S-post-20261111T082200Z.md`, `docs/closure/evidence/237-S-230-F-close-evidence.json`, `docs/closure/2026-11-11-237-s-runtime-verification.md`, `docs/closure/2026-11-11-237-s-u4-runtime-verification.md`, `docs/closure/237-S-230-F-post-merge-closure.md`
       * `Target Paths`: `docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md`
       * `Exact Pass/Fail Criteria`: `PASS iff every path in checkpoint-20261111-045849.json context.evidence is mapped in the final post-review candidate target file to either its explicit local-only pre-U4 partial safe-close provenance or its already-committed post-U4 resolving replacement on main, and git status confirms .backlogit/checkpoints/checkpoint-20261111-045849.json is unmodified (commit the target file only after E1-E3 and M1-M2 pass); FAIL otherwise`
       * `Required Evidence`: `Mapping table in the final post-review candidate docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md (committed only after verification passes) plus SHA-256 invariance check of .backlogit/checkpoints/checkpoint-20261111-045849.json`
-      * `Result`: `PENDING`
+      * `Result`: `PASS`
     * **Gate M2 (`230-F` / `237-S` Stage Provenance Attestation — `264A3836`, `28320D0E`, `45CCBF59`)**:
       * `Source Paths`: `docs/plans/2026-11-10-line-ending-checksum-containment-and-sync-main-plan.md`, `docs/decisions/2026-11-10-line-ending-checksum-containment-and-sync-main-deliberation.md`, `docs/reviews/2026-11-10-line-ending-checksum-containment-and-sync-main-plan-review.md`, `docs/reviews/2026-09-27-agent-skill-frontmatter-conformity-plan-review.md`, `docs/memory/2026-11-11/2026-11-11-stage-237-s-line-ending-checksum-containment-sync-main.md`, `docs/archive/memory/2026-11-11-stage-237-s-line-ending-checksum-containment-sync-main.md`
       * `Target Paths`: `docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md`
       * `Exact Pass/Fail Criteria`: `PASS iff all four source-stash reconciliations (264A3836, 28320D0E, 45CCBF59, 399B5BEE) are cross-referenced in the final post-review candidate target file with resolving repository paths and docs/archive/memory/2026-11-11-stage-237-s-line-ending-checksum-containment-sync-main.md remains byte-identical (commit the target file only after E1-E3 and M1-M2 pass); FAIL otherwise`
       * `Required Evidence`: `Attestation table in the final post-review candidate docs/closure/2026-11-11-historical-checkpoint-and-provenance-disposition.md (committed only after verification passes)`
-      * `Result`: `PENDING`
+      * `Result`: `PASS`
 
 ---
 
@@ -313,13 +313,16 @@ Every unit below obeys the **2-Hour Rule** (≤3 files, <5 functions, <4 test sc
 ## Dependency Graph
 
 ```text
+231.008-T (U0: KBDB conformance timeouts, .golangci.yml v2 GOTOOLCHAIN alignment, gofmt formatting — 3BF63C7A, 8F30C7A9, F9F532F7)
 231.005-T (U5: references/go.mod module boundary + testgraph exclusion — root prerequisite so go build ./... compiles when references/awesome-copilot is initialized)
   └──> 231.001-T (U1: gates YAML layer decoding)
          ├──> 231.002-T (U2: verifyworkspace target workspace propagation)
          └──> 231.003-T (U3: shipmentclose target workspace + buildPreClose observation_set + workflow_test grandchild cleanup)
+                ├──> 231.009-T (U0b: startupSidecarTestTimeout 120s + os.Link helper fixtures — AC6379EC; depends on 231.003-T, prerequisite before 231.004-T)
                 └──> 231.004-T (U4: shipmentclose Windows liveness, registered-handle termination, helper cleanup)
                        └──> 231.006-T (U6: .golangci.yml + golangci_config_test.go; depends on 231.002-T, 231.004-T, 231.005-T)
-                              └──> 231.007-T (U7: historical checkpoint & provenance disposition doc, harness-surface:none)
+                              └──> 231.010-T (U0c: docsonlycheck clean submodule gitlink fingerprinting — 7AC860FA; depends on 231.006-T, prerequisite before 231.007-T)
+                                     └──> 231.007-T (U7: historical checkpoint & provenance disposition doc, harness-surface:none; depends on 231.006-T, 231.010-T)
 ```
 
 ---
