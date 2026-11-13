@@ -475,9 +475,11 @@ func art02Duplicates(openIDs []string, open map[string]*art02Item, inScope func(
 	return out
 }
 
-// art02Cycles runs a 3-color DFS over the full queued/active dependency graph and reports every
-// discovered directed cycle once (rotated to its smallest ID). A cycle is emitted when at least one
-// member is in scope, so TargetFiles never hides a cycle that traverses out-of-scope nodes.
+// art02Cycles finds the strongly connected components (Tarjan) of the full queued/active
+// dependency graph and reports one finding per cyclic component (two or more members), naming a
+// representative cycle through the component's smallest ID and affecting every member. A
+// component is emitted when at least one member is in scope, so TargetFiles never hides a cycle
+// that traverses out-of-scope nodes and overlapping cycles are never partially dropped.
 func art02Cycles(openIDs []string, open map[string]*art02Item, inScope func(string) bool) []detectors.DetectorFinding {
 	adj := make(map[string][]string, len(openIDs))
 	for _, id := range openIDs {
@@ -493,60 +495,61 @@ func art02Cycles(openIDs []string, open map[string]*art02Item, inScope func(stri
 		sort.Strings(deps)
 		adj[id] = deps
 	}
-	const (
-		white = iota
-		gray
-		black
-	)
-	color := make(map[string]int, len(openIDs))
-	var stack []string
-	var cycles [][]string
-	seenCycles := map[string]bool{}
 
-	var visit func(id string)
-	visit = func(id string) {
-		color[id] = gray
+	index := make(map[string]int, len(openIDs))
+	low := make(map[string]int, len(openIDs))
+	onStack := make(map[string]bool, len(openIDs))
+	var stack []string
+	var comps [][]string
+	next := 0
+
+	var strong func(id string)
+	strong = func(id string) {
+		index[id], low[id] = next, next
+		next++
 		stack = append(stack, id)
-		for _, next := range adj[id] {
-			switch color[next] {
-			case white:
-				visit(next)
-			case gray:
-				start := 0
-				for i, s := range stack {
-					if s == next {
-						start = i
-						break
-					}
+		onStack[id] = true
+		for _, w := range adj[id] {
+			if _, seen := index[w]; !seen {
+				strong(w)
+				if low[w] < low[id] {
+					low[id] = low[w]
 				}
-				cyc := append([]string(nil), stack[start:]...)
-				lowest := 0
-				for i := range cyc {
-					if cyc[i] < cyc[lowest] {
-						lowest = i
-					}
-				}
-				cyc = append(cyc[lowest:], cyc[:lowest]...)
-				if key := strings.Join(cyc, "\x00"); !seenCycles[key] {
-					seenCycles[key] = true
-					cycles = append(cycles, cyc)
-				}
+			} else if onStack[w] && index[w] < low[id] {
+				low[id] = index[w]
 			}
 		}
-		stack = stack[:len(stack)-1]
-		color[id] = black
-	}
-	for _, id := range openIDs {
-		if color[id] == white {
-			visit(id)
+		if low[id] == index[id] {
+			var comp []string
+			for {
+				w := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				onStack[w] = false
+				comp = append(comp, w)
+				if w == id {
+					break
+				}
+			}
+			if len(comp) > 1 {
+				sort.Strings(comp)
+				comps = append(comps, comp)
+			}
 		}
 	}
+	for _, id := range openIDs {
+		if _, seen := index[id]; !seen {
+			strong(id)
+		}
+	}
+	sort.Slice(comps, func(i, j int) bool { return comps[i][0] < comps[j][0] })
 
 	var out []detectors.DetectorFinding
-	for _, cyc := range cycles {
-		rels := make([]string, 0, len(cyc))
+	for _, comp := range comps {
+		members := make(map[string]bool, len(comp))
+		rels := make([]string, 0, len(comp))
 		anyInScope := false
-		for _, id := range cyc {
+		for _, id := range comp {
+			members[id] = true
 			rels = append(rels, open[id].Rel)
 			if inScope(open[id].Rel) {
 				anyInScope = true
@@ -555,10 +558,44 @@ func art02Cycles(openIDs []string, open map[string]*art02Item, inScope func(stri
 		if !anyInScope {
 			continue
 		}
-		path := strings.Join(append(append([]string(nil), cyc...), cyc[0]), " -> ")
+		path := strings.Join(art02CyclePath(comp[0], adj, members), " -> ")
 		out = append(out, art02Finding("high",
 			fmt.Sprintf("Dependency cycle among queued/active work items: %s", path),
 			"Break the cycle by removing or reversing one dependency edge.", 0.99, rels...))
 	}
 	return out
+}
+
+// art02CyclePath returns a shortest dependency cycle that starts and ends at start, staying
+// inside members (a strongly connected component containing start, so a cycle always exists).
+func art02CyclePath(start string, adj map[string][]string, members map[string]bool) []string {
+	prev := map[string]string{}
+	queue := []string{start}
+	visited := map[string]bool{start: true}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, w := range adj[cur] {
+			if !members[w] {
+				continue
+			}
+			if w == start {
+				path := []string{start}
+				var rev []string
+				for n := cur; n != start; n = prev[n] {
+					rev = append(rev, n)
+				}
+				for i := len(rev) - 1; i >= 0; i-- {
+					path = append(path, rev[i])
+				}
+				return append(path, start)
+			}
+			if !visited[w] {
+				visited[w] = true
+				prev[w] = cur
+				queue = append(queue, w)
+			}
+		}
+	}
+	return []string{start, start}
 }

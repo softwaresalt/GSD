@@ -303,6 +303,28 @@ func TestART02SectionIgnoresFencedContent(t *testing.T) {
 	}
 }
 
+func TestART02ReportsOverlappingCyclesForInScopeNode(t *testing.T) {
+	root := newArt02Workspace(t)
+	writeArt02Task(t, root, art02Task{id: "200.050-T", deps: []string{"200.051-T", "200.052-T"}})
+	writeArt02Task(t, root, art02Task{id: "200.051-T", deps: []string{"200.050-T"}})
+	c := writeArt02Task(t, root, art02Task{id: "200.052-T", deps: []string{"200.051-T"}})
+	ctx := detectors.NewDetectorContext(root)
+	ctx.TargetFiles = []string{c}
+	findings := DetectART02(ctx)
+	if !hasArt02Finding(findings, "cycle", c) {
+		t.Fatalf("expected a cycle finding affecting the in-scope node %s (A->B, B->A, A->C, C->B), got %+v", c, findings)
+	}
+	cycles := 0
+	for _, f := range findings {
+		if strings.Contains(strings.ToLower(f.Summary), "cycle") {
+			cycles++
+		}
+	}
+	if cycles != 1 {
+		t.Fatalf("expected exactly one finding for the overlapping cyclic component, got %d: %+v", cycles, findings)
+	}
+}
+
 func TestART02ZeroFindingsOnCurrentRepositoryQueue(t *testing.T) {
 	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
