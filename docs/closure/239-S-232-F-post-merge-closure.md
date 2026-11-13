@@ -122,13 +122,13 @@ the feature PR was **READY_WITH_FOLLOWUPS** at its reviewed HEAD.
 | Contract | Required CLI surface, minimum PASS, help smoke required; no manual checkpoints |
 | Environment | Repository-root cwd, rebuilt `.bin/gsd.exe`, workspace-local TEMP/TMP |
 | Required probe | `gsd --help`: PASS, recorded in `docs/closure/runtime-verification-239-s-2026-11-13.md` |
-| Build and tests | `go build` exit 0; `go test ./...` passes for every package except `internal/deploy`, which fails only on a pre-existing Windows Defender `Access is denied` on `.zip` overwrite (stash `26A48A8C`; the branch does not touch `internal/deploy` or `internal/ops`; PR #92 CI `test` passed on Linux at `f7db88f`); `golangci-lint run` 0 issues; `gofmt -l` 0 files; `verify-workspace` 0 blockers; `gsd gate line-endings` `crlf_count: 0` |
+| Build and tests | Local probes were observed at task HEAD `2a1a13bc779236637b4733ab040cbd68ace1d78d` and review-fix HEAD `0eaa177a156134848b8db6dc6a6890d6e6199044` (recorded in `docs/closure/runtime-verification-239-s-2026-11-13.md`); ART-02 cycle detection then changed in `f7db88f` and was re-verified locally with `go test ./internal/detectors/...` and `golangci-lint run ./internal/detectors/...` (pass) and by the PR #92 CI `test` job at `f7db88f` (pass). `go build` exit 0; `go test ./...` passes for every package except `internal/deploy`, which fails only on a pre-existing Windows Defender `Access is denied` on `.zip` overwrite (stash `26A48A8C`; the branch does not touch `internal/deploy` or `internal/ops`); `golangci-lint run` 0 issues; `gofmt -l` 0 files; `verify-workspace` 0 blockers; `gsd gate line-endings` `crlf_count: 0` |
 | Behavioral probes | `gsd gate pre-review --base main`: `ART-01` and `ART-02` ran, 0 findings; `gsd routing resolve --site stage --kind escalation` exit 0, with `--unavailable gpt-6.1-sol` exit 1 and `ESCALATION_DEGRADED: chain-exhausted` |
 | Closure-time probes | `gsd gate pipeline-topology --phase lifecycle` exit 0 before closure; `gsd checkpoint scan --json` zero blocking records |
 | Destructive-action probe | Authorized cascade command: exit 0; native archive postconditions pass |
 | Manual checkpoints | None required; none fabricated |
 | Blocked prerequisites | None for closure; Engram and KBDB unavailable, file-based fallbacks used |
-| Runtime verdict | PASS_WITH_FOLLOW_UP, preserving the recorded limitations |
+| Runtime verdict | PASS_WITH_FOLLOW_UP (this closure's assessment: all probes passed except the pre-existing local `internal/deploy` Windows failure tracked as `26A48A8C`) |
 | Historical evidence | `docs/closure/runtime-verification-239-s-2026-11-13.md` |
 
 - **Invariants:** ART-02 reports every cyclic dependency component and every

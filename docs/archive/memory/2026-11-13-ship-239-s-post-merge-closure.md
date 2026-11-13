@@ -43,4 +43,4 @@ shipment_id: "239-S"
   needed: `232-F` declares no `source_stash_id` or `source_deliberation_id`.
 - Unrelated working-tree note: `.golangci.yml` shows a stale `M` with no
   content diff (line-ending state); it was never staged or committed.
-- Next: closure artifact, closure PR, local readiness, Copilot gate, merge.
+- Next (as of this memory's timestamp): closure artifact, closure PR, local readiness, Copilot gate, merge.
