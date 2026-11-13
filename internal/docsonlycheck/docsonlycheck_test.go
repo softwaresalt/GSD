@@ -4,8 +4,114 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestBaselineAndCompletionPhasesWithCleanSubmoduleGitlink(t *testing.T) {
+	const marker = "231.010-T:TestBaselineAndCompletionPhasesWithCleanSubmoduleGitlink"
+	root := t.TempDir()
+	source := filepath.Join(root, "source")
+	repo := filepath.Join(root, "repo")
+	for _, dir := range []string{source, repo} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s: %v: %s", args, dir, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(dir, rel, content string) {
+		t.Helper()
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{source, repo} {
+		git(dir, "init")
+		git(dir, "config", "user.email", "test@example.com")
+		git(dir, "config", "user.name", "Test")
+	}
+	write(source, "file.txt", "first\n")
+	git(source, "add", ".")
+	git(source, "commit", "-m", "first")
+	first := git(source, "rev-parse", "HEAD")
+	write(source, "file.txt", "second\n")
+	git(source, "commit", "-am", "second")
+	second := git(source, "rev-parse", "HEAD")
+	if first == second {
+		t.Fatal("fixture commits must differ")
+	}
+
+	write(repo, "docs/guide.md", "# Guide\n")
+	write(repo, ".backlogit/queue/010-F.md", "---\nid: 010-F\nartifact_type: feature\nstatus: in_progress\n---\nF\n")
+	write(repo, ".backlogit/queue/010.001-T.md", "---\nid: 010.001-T\nartifact_type: task\nparent_id: 010-F\nstatus: in_progress\n---\nT\n")
+	write(repo, ".backlogit/queue/010-S.md", "---\nid: 010-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 010-F\n    - 010.001-T\n---\nS\n")
+	git(repo, "-c", "protocol.file.allow=always", "submodule", "add", source, "module")
+	git(repo, "add", ".")
+	git(repo, "commit", "-m", "initial")
+	submodule := filepath.Join(repo, "module")
+	git(submodule, "checkout", "--detach", first)
+	if got := git(submodule, "status", "--porcelain=v1", "--untracked-files=all", "--no-renames"); got != "" {
+		t.Fatalf("fixture submodule is not clean: %s", got)
+	}
+	if got := git(repo, "ls-files", "--stage", "module"); !strings.HasPrefix(got, "160000 "+second+" ") {
+		t.Fatalf("fixture index is not the other gitlink: %s", got)
+	}
+
+	fingerprint, ok := GitlinkWorktreeFingerprint(repo, "module")
+	baseline := BaselinePhase(repo, []string{"docs/guide.md"}, "docs", ".backlogit")
+	completion := CompletionPhase(repo, []string{"docs/guide.md"}, "docs", ".backlogit", baseline.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+	if !ok || fingerprint != "160000 "+first {
+		t.Fatalf("%s: fingerprint = %q, %t; want %q, true", marker, fingerprint, ok, "160000 "+first)
+	}
+	if baseline.ExitCode() != 0 {
+		t.Fatalf("clean submodule baseline failed: %+v", baseline)
+	}
+	snapshot, err := TakeSnapshot(repo, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, found := snapshot.Entries["module"]
+	if !found || entry.Index == nil || *entry.Index != "160000 "+second || entry.Worktree == nil || *entry.Worktree != "160000 "+first || unfingerprintable(entry) {
+		t.Fatalf("wrong clean submodule snapshot: %+v", entry)
+	}
+	if completion.ExitCode() != 0 {
+		t.Fatalf("unchanged clean submodule completion failed: %+v", completion)
+	}
+
+	write(submodule, "untracked.txt", "dirty\n")
+	dirtyBaseline := BaselinePhase(repo, []string{"docs/guide.md"}, "docs", ".backlogit")
+	dirtyCompletion := CompletionPhase(repo, []string{"docs/guide.md"}, "docs", ".backlogit", baseline.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+	for _, check := range []struct {
+		result CheckResult
+		rule   string
+	}{
+		{dirtyBaseline, "SUBMODULE_DIRTY_AT_BASELINE"},
+		{dirtyCompletion, "UNFINGERPRINTABLE_ENTRY"},
+	} {
+		found := false
+		for _, violation := range check.result.Violations {
+			if violation.Rule == check.rule && violation.Path == "module" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected %s for dirty submodule, got %+v", check.rule, check.result)
+		}
+	}
+}
 
 func TestFrontmatterFingerprintsAndCheckOwnedPaths(t *testing.T) {
 	doc1 := []byte("---\nid: 001.001-T\ntitle: Docs task\nstatus: pending\nlabels:\n  - docs\n  - harness-verification-gated\ncustom_fields:\n  harness_status: pending\n  owner_note: keep\n---\nBody content\r\n")

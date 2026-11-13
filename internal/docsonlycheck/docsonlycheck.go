@@ -362,10 +362,49 @@ func worktreeEntry(fullPath string) (*string, error) {
 }
 
 func unfingerprintable(entry Entry) bool {
-	if entry.Index != nil && strings.HasPrefix(*entry.Index, "160000 ") {
+	if entry.Worktree != nil && *entry.Worktree == "other" {
 		return true
 	}
-	return entry.Worktree != nil && *entry.Worktree == "other"
+	if entry.Index != nil && strings.HasPrefix(*entry.Index, "160000 ") {
+		return entry.Worktree == nil || !strings.HasPrefix(*entry.Worktree, "160000 ")
+	}
+	return false
+}
+
+// GitlinkWorktreeFingerprint returns the worktree fingerprint for a clean submodule.
+func GitlinkWorktreeFingerprint(repoRoot, relPath string) (string, bool) {
+	if _, err := normalizeRelPath(relPath, "gitlink"); err != nil || linkInPath(repoRoot, relPath) {
+		return "", false
+	}
+	submodule := filepath.Join(repoRoot, filepath.FromSlash(relPath))
+	info, err := os.Stat(submodule)
+	if err != nil || !info.IsDir() {
+		return "", false
+	}
+	top, err := runGit(submodule, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", false
+	}
+	topInfo, err := os.Stat(strings.TrimSpace(string(top)))
+	if err != nil || !os.SameFile(info, topInfo) {
+		return "", false
+	}
+	status, err := runGit(submodule, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+	if err != nil || len(status) != 0 {
+		return "", false
+	}
+	head, err := runGit(submodule, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", false
+	}
+	sha := strings.TrimSpace(string(head))
+	if len(sha) != 40 && len(sha) != 64 {
+		return "", false
+	}
+	if _, err := hex.DecodeString(sha); err != nil {
+		return "", false
+	}
+	return "160000 " + sha, true
 }
 
 func fingerprintedEntry(root string, entry Entry) (Entry, error) {
@@ -465,6 +504,11 @@ func TakeSnapshot(repoRoot string, backlogRoot *string) (Snapshot, error) {
 		wtPtr, err := worktreeEntry(filepath.Join(repoRoot, filepath.FromSlash(p)))
 		if err != nil {
 			return Snapshot{}, err
+		}
+		if idxPtr != nil && strings.HasPrefix(*idxPtr, "160000 ") && wtPtr != nil && *wtPtr == "other" {
+			if fingerprint, ok := GitlinkWorktreeFingerprint(repoRoot, p); ok {
+				wtPtr = &fingerprint
+			}
 		}
 		entries[p] = Entry{Path: p, Index: idxPtr, Worktree: wtPtr}
 	}
