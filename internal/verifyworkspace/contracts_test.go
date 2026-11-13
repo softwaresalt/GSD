@@ -87,6 +87,115 @@ func TestWorkflowPoliciesAndDarkFactoryContracts(t *testing.T) {
 	}
 }
 
+const escParityMarker232 = "232.010-T:TestEscalationChainDirectiveParity"
+
+var escParityPairs232 = [][2]string{
+	{"templates/instructions/escalation-protocol.instructions.md.tmpl", ".github/instructions/escalation-protocol.instructions.md"},
+	{"templates/agents/_stage.agent.md.tmpl", ".github/agents/_stage.agent.md"},
+	{"templates/agents/_ship.agent.md.tmpl", ".github/agents/_ship.agent.md"},
+	{"templates/policies/workflow-policies.md.tmpl", ".github/policies/workflow-policies.md"},
+}
+
+// copyEscParityHome232 copies the four escalation pairs and the manifest into a scratch home.
+func copyEscParityHome232(t *testing.T) string {
+	t.Helper()
+	src := version.Home()
+	dst := t.TempDir()
+	rels := []string{".gsd/harness-manifest.yaml"}
+	for _, p := range escParityPairs232 {
+		rels = append(rels, p[0], p[1])
+	}
+	for _, rel := range rels {
+		raw, err := os.ReadFile(filepath.Join(src, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("%s: read %s: %v", escParityMarker232, rel, err)
+		}
+		out := filepath.Join(dst, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(out, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dst
+}
+
+func mutateEscParityFile232(t *testing.T, home, rel string, mutate func(string) string) {
+	t.Helper()
+	p := filepath.Join(home, filepath.FromSlash(rel))
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(mutate(string(raw))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEscalationChainDirectiveParity(t *testing.T) {
+	if errs := CheckEscalationChainDirectiveParity(version.Home()); len(errs) != 0 {
+		t.Fatalf("%s: expected 0 parity errors on the workspace, got %v", escParityMarker232, errs)
+	}
+
+	cases := map[string]struct {
+		mutate func(home string)
+		want   string
+	}{
+		"template-missing-chain-exhausted": {
+			func(home string) {
+				mutateEscParityFile232(t, home, "templates/agents/_stage.agent.md.tmpl", func(s string) string {
+					return strings.ReplaceAll(s, "ESCALATION_DEGRADED: chain-exhausted", "ESCALATION_DEGRADED")
+				})
+			},
+			"ESCALATION_DEGRADED: chain-exhausted",
+		},
+		"mirror-missing-unavailable": {
+			func(home string) {
+				mutateEscParityFile232(t, home, ".github/agents/_ship.agent.md", func(s string) string {
+					return strings.ReplaceAll(s, "--unavailable", "--unavail")
+				})
+			},
+			"--unavailable",
+		},
+		"mirror-stale-claim": {
+			func(home string) {
+				mutateEscParityFile232(t, home, ".github/instructions/escalation-protocol.instructions.md", func(s string) string {
+					return s + "\nStale: gpt-6-sol and claude-opus-5.5.\n"
+				})
+			},
+			"gpt-6-sol",
+		},
+		"mirror-checksum-drift": {
+			func(home string) {
+				mutateEscParityFile232(t, home, ".github/policies/workflow-policies.md", func(s string) string {
+					return s + "\n"
+				})
+			},
+			"checksum",
+		},
+		"manifest-missing": {
+			func(home string) {
+				if err := os.Remove(filepath.Join(home, ".gsd", "harness-manifest.yaml")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"harness-manifest.yaml",
+		},
+	}
+	for name, tc := range cases {
+		home := copyEscParityHome232(t)
+		if errs := CheckEscalationChainDirectiveParity(home); len(errs) != 0 {
+			t.Fatalf("%s: %s: unmodified copy must pass, got %v", escParityMarker232, name, errs)
+		}
+		tc.mutate(home)
+		errs := CheckEscalationChainDirectiveParity(home)
+		if joined := strings.Join(errs, "\n"); len(errs) == 0 || !strings.Contains(joined, tc.want) {
+			t.Fatalf("%s: %s: expected an error mentioning %q, got %v", escParityMarker232, name, tc.want, errs)
+		}
+	}
+}
+
 func TestCircuitBreakerYAMLSafetyRegressionCases(t *testing.T) {
 	cases := []string{
 		`say "hi"`,
