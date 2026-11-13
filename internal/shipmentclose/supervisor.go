@@ -360,6 +360,7 @@ func terminateSupervisor(pid int) bool {
 		return false
 	}
 	handle := supervisorProcessHandle(pid)
+	tracked := handle != nil
 	if handle == nil {
 		if !IsProcessAlive(pid) {
 			return true
@@ -374,8 +375,8 @@ func terminateSupervisor(pid int) bool {
 		return true
 	}
 	gone := func() bool {
-		if h := supervisorProcessHandle(pid); h != nil {
-			return h != handle
+		if tracked {
+			return supervisorProcessHandle(pid) != handle
 		}
 		return !IsProcessAlive(pid)
 	}

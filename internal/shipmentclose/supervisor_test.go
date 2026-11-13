@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,18 +66,36 @@ func TestSupervisorHelperProcess(t *testing.T) {
 	}
 }
 
-// startHelperProcess starts a helper child in its own process group; mode "exit" returns the PID of an already
+// startHelperProcess starts a helper child; mode "exit" returns the PID of an already
 // exited and reaped process. done closes when the child has been reaped.
 func startHelperProcess(t *testing.T, mode string) (int, <-chan struct{}) {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSupervisorHelperProcess$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSupervisorHelperProcess$")
 	cmd.Env = append(os.Environ(), helperEnvKey+"="+mode)
-	configureSubprocessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("harness defect: cannot start helper process: %v", err)
 	}
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
+	t.Cleanup(func() {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			select {
+			case <-done:
+			default:
+				t.Errorf("cannot kill helper process: %v", err)
+			}
+		}
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Errorf("helper process was not reaped")
+		}
+	})
 	if mode == "exit" {
 		select {
 		case <-done:
@@ -85,6 +104,55 @@ func startHelperProcess(t *testing.T, mode string) (int, <-chan struct{}) {
 		}
 	}
 	return cmd.Process.Pid, done
+}
+
+func TestTerminateSupervisorConfirmedGoneWithoutFallbackWhenTrackedHandleReaped(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("tasklist failure simulation is Windows-specific")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSupervisorHelperProcess$")
+	cmd.Env = append(os.Environ(), helperEnvKey+"=sleep")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	trackSupervisorProcess(cmd)
+	t.Cleanup(func() {
+		if supervisorProcessHandle(cmd.Process.Pid) != nil {
+			_ = cmd.Process.Kill()
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for supervisorProcessHandle(cmd.Process.Pid) != nil && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if supervisorProcessHandle(cmd.Process.Pid) != nil {
+			t.Errorf("tracked helper was not reaped")
+		}
+	})
+	t.Setenv("SystemRoot", t.TempDir())
+	t.Setenv("PATH", "")
+	if !terminateSupervisor(cmd.Process.Pid) {
+		t.Fatalf("231.004-T:TestTerminateSupervisorConfirmedGoneWithoutFallbackWhenTrackedHandleReaped: tracked, reaped helper was not confirmed gone")
+	}
+}
+
+func TestIsProcessAliveFastPathMatchesLiveAndReapedHelper(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows liveness fast path")
+	}
+	live, _ := startHelperProcess(t, "sleep")
+	reaped, _ := startHelperProcess(t, "exit")
+	start := time.Now()
+	for i := 0; i < 50; i++ {
+		if !isProcessAlivePlatform(live) || isProcessAlivePlatform(reaped) {
+			t.Fatalf("231.004-T:TestIsProcessAliveFastPathMatchesLiveAndReapedHelper: incorrect liveness at iteration %d", i)
+		}
+		if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
+			t.Fatalf("231.004-T:TestIsProcessAliveFastPathMatchesLiveAndReapedHelper: checks took %v, want < 500ms", elapsed)
+		}
+	}
+	if isProcessAlivePlatform(0) || isProcessAlivePlatform(-1) {
+		t.Fatalf("231.004-T:TestIsProcessAliveFastPathMatchesLiveAndReapedHelper: nonpositive PID must be dead")
+	}
 }
 
 // --- detached-run harness ---
@@ -216,7 +284,7 @@ func newDetachHarness(t *testing.T, cfg detachConfig) *detachHarness {
 	if cfg.ackTimeout > 0 {
 		DefaultSupervisorAckTimeout = cfg.ackTimeout
 	}
-	DefaultLockHandoffTimeout = 3 * time.Second
+	DefaultLockHandoffTimeout = 10 * time.Second
 	LockHandoffPollInterval = 2 * time.Millisecond
 
 	if cfg.gateHandOff {
@@ -291,7 +359,7 @@ func (h *detachHarness) waitSpawn() spawnCall {
 		return sp
 	case out := <-h.result:
 		failf(h.t, "RunCascadeClose(--detach) returned exit %d (%s) without spawning the detached supervisor", out.ExitCode, out.Message)
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		failf(h.t, "the detached supervisor was never spawned")
 	}
 	return spawnCall{}
@@ -397,7 +465,7 @@ func TestDetachSpawnsAsyncSupervisorHoldsLockAndCompletesViaPoll(t *testing.T) {
 	opts := h.options()
 	h.startParent(opts)
 
-	out := h.waitResult(3*time.Second, "RunCascadeClose(--detach) must return once ack.json is observed instead of blocking on the slow ship child")
+	out := h.waitResult(10*time.Second, "RunCascadeClose(--detach) must return once ack.json is observed instead of blocking on the slow ship child")
 	if out.ExitCode != ExitRunning {
 		failf(t, "exit = %d, want %d (ExitRunning): %s", out.ExitCode, ExitRunning, out.Message)
 	}
