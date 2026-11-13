@@ -568,9 +568,13 @@ the normative definition of the rules above. `--kind escalation` applies to
 `--kind escalation`, the repeatable `--unavailable` flag (comma-separated values
 allowed) names route or model-family tokens the runtime could not dispatch; they
 are merged into the config's `unavailable_routes` and `unavailable_families`
-after the config validates, so the resolver advances to the next
-`escalation.chain` level or, when no level remains (or the route has no chain),
-reports `ESCALATION_DEGRADED: chain-exhausted`. `escalation.chain` and the
+after the config validates, so the resolver advances to the next dispatchable
+`escalation.chain` level. When every chain level is skipped it reports
+`ESCALATION_DEGRADED: route-unavailable` (at least one level was unavailable) or
+`ESCALATION_DEGRADED: same-route` (every level was a same-route no-op). A
+chain-free escalation route (direct `escalation` fields, the legacy flat route,
+or the `tier3` fallback) has no next level, so its unavailable family reports
+`ESCALATION_DEGRADED: chain-exhausted`. `escalation.chain` and the
 `unavailable_*` lists require a `1.4.0` config; chain-free `1.3.0` configs stay
 valid and resolve unchanged. The process exit status equals the document's
 `exit_code`:
@@ -578,7 +582,7 @@ valid and resolve unchanged. The process exit status equals the document's
 | Exit | Meaning | Caller action |
 |---|---|---|
 | `0` | resolved | use the route |
-| `1` | resolved with a declared degradation (for example `ESCALATION_DEGRADED: same-route` or `ESCALATION_DEGRADED: chain-exhausted`) | use the route and surface the degradation |
+| `1` | resolved with a declared degradation | for `--kind route`, use the route and surface the degradation; for `--kind escalation`, any `ESCALATION_DEGRADED` token (`same-route`, `route-unavailable`, `chain-exhausted`) means no dispatchable escalation route exists, so do not dispatch the returned route: take the operator-halt path described in `escalation-protocol.instructions.md` |
 | `2` | unresolved or invalid configuration, including an unreadable or schema-invalid config and a YAML anchor, alias, or merge key under `model_routing` in a `1.2.0` config | halt |
 
 An argument error prints usage to stderr, exits `2`, and writes no document.
