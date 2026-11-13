@@ -174,6 +174,78 @@ type engineCompatibilityYAML struct {
 	Behaviors map[string]yaml.Node `yaml:"behaviors"`
 }
 
+// Project each layer before decoding so malformed sibling layers remain independent.
+func engineCompatibilityFields(node *yaml.Node, names ...string) (map[string]yaml.Node, bool) {
+	wanted := make(map[string]bool, len(names))
+	for _, name := range names {
+		wanted[name] = true
+	}
+	active := make(map[*yaml.Node]bool)
+	projectedNodes := make(map[*yaml.Node]*yaml.Node)
+	var project func(*yaml.Node) *yaml.Node
+	project = func(n *yaml.Node) *yaml.Node {
+		if n == nil || active[n] {
+			return nil
+		}
+		if cached := projectedNodes[n]; cached != nil {
+			return cached
+		}
+		active[n] = true
+		defer delete(active, n)
+		copy := *n
+		if n.Kind == yaml.AliasNode {
+			copy.Alias = project(n.Alias)
+			if copy.Alias == nil {
+				return nil
+			}
+			projectedNodes[n] = &copy
+			return &copy
+		}
+		switch n.Kind {
+		case yaml.MappingNode:
+			if len(n.Content)%2 != 0 {
+				return nil
+			}
+			copy.Content = nil
+			for i := 0; i < len(n.Content); i += 2 {
+				key, value := n.Content[i], n.Content[i+1]
+				if key == nil || value == nil {
+					return nil
+				}
+				if key.Tag == "!!merge" {
+					value = project(value)
+					if value == nil {
+						return nil
+					}
+				} else if !wanted[key.Value] {
+					continue
+				}
+				copy.Content = append(copy.Content, key, value)
+			}
+		case yaml.SequenceNode:
+			copy.Content = nil
+			for _, child := range n.Content {
+				child = project(child)
+				if child == nil {
+					return nil
+				}
+				copy.Content = append(copy.Content, child)
+			}
+		}
+		projectedNodes[n] = &copy
+		return &copy
+	}
+	projected := project(node)
+	if projected == nil {
+		return nil, false
+	}
+	var fields map[string]yaml.Node
+	if err := projected.Decode(&fields); err != nil {
+		return nil, false
+	}
+	return fields, true
+}
+
 func decodeEngineCompatibilityLayer(node *yaml.Node) (engineCompatibilityYAML, bool) {
 	var layer engineCompatibilityYAML
 	resolve := func(n *yaml.Node) *yaml.Node {
@@ -197,44 +269,49 @@ func decodeEngineCompatibilityLayer(node *yaml.Node) (engineCompatibilityYAML, b
 	if node.Kind != yaml.MappingNode || len(node.Content)%2 != 0 {
 		return layer, false
 	}
-	var acyclic func(*yaml.Node, map[*yaml.Node]bool) bool
-	acyclic = func(n *yaml.Node, active map[*yaml.Node]bool) bool {
+	active := make(map[*yaml.Node]bool)
+	complete := make(map[*yaml.Node]bool)
+	var acyclic func(*yaml.Node) bool
+	acyclic = func(n *yaml.Node) bool {
 		if n == nil || active[n] {
 			return false
+		}
+		if complete[n] {
+			return true
 		}
 		active[n] = true
 		defer delete(active, n)
 		if n.Kind == yaml.AliasNode {
-			return acyclic(n.Alias, active)
-		}
-		for _, child := range n.Content {
-			if !acyclic(child, active) {
+			if !acyclic(n.Alias) {
 				return false
 			}
+		} else {
+			for _, child := range n.Content {
+				if !acyclic(child) {
+					return false
+				}
+			}
 		}
+		complete[n] = true
 		return true
 	}
-	seenFields := make(map[string]bool)
-	for i := 0; i < len(node.Content); i += 2 {
-		key, value := node.Content[i], node.Content[i+1]
-		if key == nil {
-			return engineCompatibilityYAML{}, false
-		}
-		if key.Value != "verified_cascade_minor_lines" && key.Value != "verified_minor_lines" && key.Value != "behaviors" {
+	fields, ok := engineCompatibilityFields(node, "verified_cascade_minor_lines", "verified_minor_lines", "behaviors")
+	if !ok {
+		return layer, false
+	}
+	for _, key := range []string{"verified_cascade_minor_lines", "verified_minor_lines", "behaviors"} {
+		field, ok := fields[key]
+		if !ok {
 			continue
 		}
-		if seenFields[key.Value] {
-			return engineCompatibilityYAML{}, false
-		}
-		seenFields[key.Value] = true
-		value = resolve(value)
-		if value == nil || !acyclic(value, make(map[*yaml.Node]bool)) {
+		value := resolve(&field)
+		if value == nil || !acyclic(value) {
 			return engineCompatibilityYAML{}, false
 		}
 		if value.Kind == yaml.ScalarNode && value.Tag == "!!null" {
 			continue
 		}
-		switch key.Value {
+		switch key {
 		case "verified_cascade_minor_lines", "verified_minor_lines":
 			if value.Kind != yaml.SequenceNode {
 				return engineCompatibilityYAML{}, false
@@ -243,7 +320,7 @@ func decodeEngineCompatibilityLayer(node *yaml.Node) (engineCompatibilityYAML, b
 			if err := value.Decode(&lines); err != nil {
 				return engineCompatibilityYAML{}, false
 			}
-			if key.Value == "verified_cascade_minor_lines" {
+			if key == "verified_cascade_minor_lines" {
 				layer.Cascade = lines
 			} else {
 				layer.All = lines
@@ -475,12 +552,26 @@ func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[strin
 				backlog = backlog.Alias
 			}
 			if backlog != nil && backlog.Kind == yaml.MappingNode {
+				var nested *yaml.Node
+				nestedCount := 0
 				for i := 0; i+1 < len(backlog.Content); i += 2 {
-					if backlog.Content[i].Value == "engine_compatibility" {
-						if layer, ok := decodeEngineCompatibilityLayer(backlog.Content[i+1]); ok {
-							apply(layer)
+					if key := backlog.Content[i]; key != nil && key.Value == "engine_compatibility" {
+						nested = backlog.Content[i+1]
+						nestedCount++
+					}
+				}
+				if nestedCount > 1 {
+					nested = nil
+				} else if nestedCount == 0 {
+					if fields, ok := engineCompatibilityFields(backlog, "engine_compatibility"); ok {
+						if field, ok := fields["engine_compatibility"]; ok {
+							nested = &field
 						}
-						break
+					}
+				}
+				if nested != nil {
+					if layer, ok := decodeEngineCompatibilityLayer(nested); ok {
+						apply(layer)
 					}
 				}
 			}

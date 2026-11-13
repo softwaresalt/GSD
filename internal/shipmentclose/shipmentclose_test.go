@@ -142,6 +142,42 @@ func TestBuildPreClose_SeparatesManifestMembersFromProtectedObservationSet(t *te
 	}
 }
 
+func TestProtectedObservationSetIncludesSiblingDescendants(t *testing.T) {
+	root := t.TempDir()
+	queue := filepath.Join(root, "queue")
+	archive := filepath.Join(root, "archive")
+	for _, dir := range []string{queue, archive} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, item := range []struct{ dir, id, fields string }{
+		{queue, "050-F", "children: [050.001-T, 050.002-T]\n"},
+		{queue, "050.001-T", "parent_id: 050-F\n"},
+		{queue, "050.002-T", "parent_id: 050-F\nchildren: [050.002.001-ST, 050-F]\n"},
+		{archive, "050.002.001-ST", ""},
+		{queue, "050.002.002-ST", "parent_id: 050.002-T\n"},
+	} {
+		content := "---\nid: " + item.id + "\nstatus: queued\n" + item.fields + "---\n"
+		if err := os.WriteFile(filepath.Join(item.dir, item.id+".md"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent := "050-F"
+	class := gates.CascadeEligibilityResult{
+		ShipmentID: "050-S", ManifestItemIDs: []string{"050.001-T"},
+		Members: []gates.ShipmentMemberEntry{{ItemID: "050.001-T", ParentID: &parent}},
+	}
+	var ids []string
+	for _, snap := range captureProtectedObservationSnapshots(root, class, gates.EngineSemanticsDecision{}, gates.DispositionPlanResult{}) {
+		ids = append(ids, snap.ItemID)
+	}
+	want := []string{"050-F", "050.002-T", "050.002.001-ST", "050.002.002-ST"}
+	if !reflect.DeepEqual(ids, want) {
+		t.Fatalf("protected IDs = %v, want %v", ids, want)
+	}
+}
+
 func readEvidence(t *testing.T, out CascadeCloseOutcome) map[string]any {
 	t.Helper()
 	if out.EvidencePath == nil {

@@ -153,21 +153,7 @@ func captureProtectedObservationSnapshots(storageRoot string, preClass gates.Cas
 			add(*member.ParentID)
 		}
 	}
-	for parent := range parents {
-		_, _, fm := gates.LocateItemFile(storageRoot, parent)
-		switch children := fm["children"].(type) {
-		case []any:
-			for _, child := range children {
-				if id, ok := child.(string); ok {
-					add(strings.TrimSpace(id))
-				}
-			}
-		case []string:
-			for _, id := range children {
-				add(strings.TrimSpace(id))
-			}
-		}
-	}
+	childrenByParent := make(map[string][]string)
 	for _, dir := range []string{"queue", "archive"} {
 		entries, err := os.ReadDir(filepath.Join(storageRoot, dir))
 		if err != nil {
@@ -182,8 +168,42 @@ func captureProtectedObservationSnapshots(storageRoot string, preClass gates.Cas
 			if loc == "missing" || loc == "corrupt" {
 				continue
 			}
-			if parent, ok := fm["parent_id"].(string); ok && parents[strings.TrimSpace(parent)] {
+			if parent, ok := fm["parent_id"].(string); ok {
+				parent = strings.TrimSpace(parent)
+				childrenByParent[parent] = append(childrenByParent[parent], id)
+			}
+		}
+	}
+	pending := make([]string, 0, len(parents))
+	for parent := range parents {
+		pending = append(pending, parent)
+	}
+	visited := make(map[string]bool)
+	for len(pending) > 0 {
+		parent := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if visited[parent] {
+			continue
+		}
+		visited[parent] = true
+		_, _, fm := gates.LocateItemFile(storageRoot, parent)
+		children := childrenByParent[parent]
+		switch listed := fm["children"].(type) {
+		case []any:
+			for _, child := range listed {
+				if id, ok := child.(string); ok {
+					children = append(children, strings.TrimSpace(id))
+				}
+			}
+		case []string:
+			for _, id := range listed {
+				children = append(children, strings.TrimSpace(id))
+			}
+		}
+		for _, id := range children {
+			if id != "" {
 				add(id)
+				pending = append(pending, id)
 			}
 		}
 	}
