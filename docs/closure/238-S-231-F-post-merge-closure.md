@@ -43,7 +43,7 @@ body carries current-HEAD readiness and hosted-review state.
 The CLI classified `CASCADE`, engine `VERIFIED` (backlogit 1.13.0, commit
 `5d47e8d`, CLI surface), selected `cascade`, and the `--classify-only` run
 recorded the pre-mutation evidence. Step 0(d) agreement with
-`.backlogit/reconcile/238-S-pre-20261113T173300Z.md` was **agreed**
+`.backlogit/reconcile/238-S-pre-20261113T173051Z.md` was **agreed**
 (classifier verdict `CASCADE`, qualifying set `[231-F]`).
 
 The separately operator-authorized destructive close (ActionResult: applied;
@@ -66,12 +66,12 @@ invocations. Releasing reported that the target path was already archived,
 which is expected after the shipment moved.
 
 All eleven manifest members and the shipment are archived. The feature and ten
-tasks retain `archived_status: done`; the shipment retains
-`archived_status: shipped`. All task parents remain `231-F`.
+tasks now carry `archived_status: done` (recorded as `null` before the
+close); the shipment carries `archived_status: shipped`. All task parents remain `231-F`.
 
 Empty-set disposition: **DISPOSITION_COMPLETE**, zero deliberation archivals
-(`.backlogit/reconcile/238-S-disposition-20261113T174000Z.md`). Post-mode
-returned **PROCEED** (`.backlogit/reconcile/238-S-post-20261113T174100Z.md`);
+(`.backlogit/reconcile/238-S-disposition-20261113T173701Z.md`). Post-mode
+returned **PROCEED** (`.backlogit/reconcile/238-S-post-20261113T173701Z.md`);
 there are no queue twins or archive deletions. No archive restore, force, or
 pair-lock deletion was performed.
 
@@ -214,5 +214,6 @@ Redirect stubs remain at their original `docs/memory/` paths. The summary is
 `docs/memory/compacted/2026-11-13-238-s-post-237s-engine-build-supervisor-and-provenance-compacted.md`.
 Plans consolidated: 0; closure records compacted: 0. No active task checkpoint
 was compacted. The selected `ship` checkpoint
-`checkpoint-20261113-165038.json` was resolved at restore, and no active
+`checkpoint-20261113-165038.json` was resolved at restore (checkpoint files
+are local backlog state and are not committed on this branch), and no active
 recovery candidate remains for completed work.

@@ -11,8 +11,8 @@ observed_revision: "014b78734338dca7e1ecb2186255467485e44c11"
 
 ## Completed Scope
 
-Stage harvested ten consumed stash requests into feature `231-F` and ten
-tasks (`231.001-T` through `231.010-T`): independent flat/nested YAML engine
+Stage harvested the Batch 1 source stash requests (ten of the fifteen
+operator-listed entries) into feature `231-F` and ten tasks (`231.001-T` through `231.010-T`): independent flat/nested YAML engine
 layer decoding, target-workspace propagation in `verify-workspace` and
 shipment close, observation-set separation, Windows supervisor liveness and
 helper cleanup, the `references/` Go module and test-graph boundary,

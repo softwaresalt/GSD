@@ -3,7 +3,7 @@ title: "Ship Session Memory: 238-S / 231-F post-merge closure"
 description: "Ship dark-mode post-merge closure of 238-S / 231-F after feature PR #89: recovery, approved cascade-close, reconciliation, compaction"
 doc_type: memory
 date: "2026-11-13"
-timestamp_utc: "2026-11-13T17:45:00Z"
+timestamp_utc: "2026-11-13T17:37:20Z"
 agent: ship
 feature_id: "231-F"
 shipment_id: "238-S"
@@ -15,7 +15,8 @@ shipment_id: "238-S"
   (`last_code_affecting_head` `35a63c8de4efff1e373446e7e39e2f7c119b8f59`).
 - Recovery: scan reported zero blocking/legacy records; the single
   `ship`-owned active checkpoint `checkpoint-20261113-165038.json` was
-  operator-selected and operator-confirmed, restored with
+  operator-selected and operator-confirmed (a local, uncommitted checkpoint
+  file), restored with
   `ENGRAM_DEGRADED` summarize-only pruning, then resolved alone.
 - Lifecycle topology gate passed on `post-merge/238-s-post-237-s-engine-compatibility-reference`.
 - Pre-close reconcile agreed with the `--classify-only` evidence
