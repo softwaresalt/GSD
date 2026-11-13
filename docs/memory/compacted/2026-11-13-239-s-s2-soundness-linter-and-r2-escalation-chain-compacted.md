@@ -40,7 +40,7 @@ disposition, and post-mode, so the Step 0(d) agreement is recorded as
 reference) and `040-DL` (already archived); nothing was archived by Ship.
 
 Lesson: documentation written during the review-fix pass, after the last
-persona review, escaped to hosted review three times (RC-2). Verify new prose
+persona review, escaped to hosted review three times (RC-1). Verify new prose
 against the implementation before pushing.
 
 The canonical records are

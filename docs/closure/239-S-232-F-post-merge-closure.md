@@ -85,9 +85,9 @@ twins or archive deletions.
 
 | PR / review / observed head | Source | Class | Severity | Disposition |
 |---|---|---|---|---|
-| #92 / review 5898411285 / `04df70374ac1f7efeb3b0318afb356543896d4e0` | Thread (`CHANGELOG.md` parity wording) + body | RC-2 | not severity-tagged | Fixed in `0c105d4`, reply 21:39:52Z, resolved |
-| #92 / review 5898411285 / `04df70374ac1f7efeb3b0318afb356543896d4e0` | Thread (`docs/tuning-guide.md` exhaustion tokens) + body | RC-2 | not severity-tagged | Fixed in `0c105d4`, reply 21:39:56Z, resolved |
-| #92 / review 5898411285 / `04df70374ac1f7efeb3b0318afb356543896d4e0` | Thread (`docs/tuning-guide.md` escalation exit 1) + body | RC-2 | not severity-tagged | Fixed in `0c105d4`, reply 21:39:54Z, resolved |
+| #92 / review 5898411285 / `04df70374ac1f7efeb3b0318afb356543896d4e0` | Thread (`CHANGELOG.md` parity wording) + body | RC-1 | not severity-tagged | Fixed in `0c105d4`, reply 21:39:52Z, resolved |
+| #92 / review 5898411285 / `04df70374ac1f7efeb3b0318afb356543896d4e0` | Thread (`docs/tuning-guide.md` exhaustion tokens) + body | RC-1 | not severity-tagged | Fixed in `0c105d4`, reply 21:39:56Z, resolved |
+| #92 / review 5898411285 / `04df70374ac1f7efeb3b0318afb356543896d4e0` | Thread (`docs/tuning-guide.md` escalation exit 1) + body | RC-1 | not severity-tagged | Fixed in `0c105d4`, reply 21:39:54Z, resolved |
 | #92 / review 5898465492 / `0c105d4807864030795a7b1fbb267885ac93cac9` | Review body (ART-02 overlapping cycles) | none (code defect) | medium | Fixed in `f7db88f` with regression test, disposition comment 21:46:15Z |
 
 Round 1 (review 5898411285) was published at 21:38:52Z; round 2 (review
@@ -95,14 +95,14 @@ Round 1 (review 5898411285) was published at 21:38:52Z; round 2 (review
 `f7db88fca3b9ddac5b798ebc4ec3428e56308159`, 21:49:23Z) was clean (approval
 recommended). Times are UTC on 2026-11-13.
 
-- **Recurrence rate:** 2/4 (50.0%): the class RC-2 repeated within round 1.
+- **Recurrence rate:** 2/4 (50.0%): the class RC-1 repeated within round 1.
 - **First-detected phase:** hosted review for all four findings.
-- **Escaped-to-hosted-review count:** 3 (the RC-2 documentation findings; the
-  proactive check "re-derive every claim from the implementation" would have
-  caught them). The code defect has no listed proactive check.
+- **Escaped-to-hosted-review count:** 3 (the RC-1 documentation findings; the
+  proactive check "re-derive every statement about another artifact from its
+  source" would have caught them). The code defect has no listed proactive check.
 - **Time-to-disposition:** 1m00s, 1m02s, 1m04s, and 2m23s; all nonnegative.
-- **Class coverage:** 1/12 taxonomy classes (RC-2).
-- **Promotion:** the recurrence signal is met for the existing class RC-2, so a
+- **Class coverage:** 1/12 taxonomy classes (RC-1).
+- **Promotion:** the recurrence signal is met for the existing class RC-1, so a
   dated example was appended to the existing taxonomy entry
   (`docs/compound/2026-09-07-copilot-review-finding-pattern-taxonomy.md`,
   section "239-S / 232-F Promotion Checkpoint"). No new compound file was created.
