@@ -389,7 +389,7 @@ func GitlinkWorktreeFingerprint(repoRoot, relPath string) (string, bool) {
 	if err != nil || !os.SameFile(info, topInfo) {
 		return "", false
 	}
-	status, err := runGit(submodule, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+	status, err := runGit(submodule, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=none")
 	if err != nil || len(status) != 0 {
 		return "", false
 	}

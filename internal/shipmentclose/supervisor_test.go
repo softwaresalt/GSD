@@ -83,12 +83,10 @@ func startHelperProcess(t *testing.T, mode string) (int, <-chan struct{}) {
 			return
 		default:
 		}
+		// Kill can report access-denied while the child is concurrently exiting; the bounded
+		// reap wait below is the authoritative check that the helper actually terminated.
 		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			select {
-			case <-done:
-			default:
-				t.Errorf("cannot kill helper process: %v", err)
-			}
+			t.Logf("helper kill reported %v; waiting for reap", err)
 		}
 		select {
 		case <-done:

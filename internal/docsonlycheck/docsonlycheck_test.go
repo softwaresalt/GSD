@@ -113,6 +113,64 @@ func TestBaselineAndCompletionPhasesWithCleanSubmoduleGitlink(t *testing.T) {
 	}
 }
 
+func TestGitlinkWorktreeFingerprintRejectsIgnoredNestedSubmoduleChanges(t *testing.T) {
+	root := t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "protocol.file.allow=always"}, args...)...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s: %v: %s", args, dir, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	initRepo := func(name string) string {
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		git(dir, "init")
+		git(dir, "config", "user.email", "test@example.com")
+		git(dir, "config", "user.name", "Test")
+		return dir
+	}
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	inner := initRepo("inner")
+	write(filepath.Join(inner, "file.txt"), "inner\n")
+	git(inner, "add", ".")
+	git(inner, "commit", "-m", "inner")
+
+	middle := initRepo("middle")
+	git(middle, "submodule", "add", inner, "nested")
+	git(middle, "config", "-f", ".gitmodules", "submodule.nested.ignore", "all")
+	git(middle, "add", ".")
+	git(middle, "commit", "-m", "middle")
+
+	repo := initRepo("repo")
+	git(repo, "submodule", "add", middle, "module")
+	git(repo, "commit", "-m", "outer")
+	module := filepath.Join(repo, "module")
+	git(module, "submodule", "update", "--init")
+
+	if _, ok := GitlinkWorktreeFingerprint(repo, "module"); !ok {
+		t.Fatal("clean nested submodule must fingerprint")
+	}
+	write(filepath.Join(module, "nested", "file.txt"), "changed\n")
+	if got := git(module, "status", "--porcelain=v1", "--untracked-files=all", "--no-renames"); got != "" {
+		t.Fatalf("fixture must hide nested change under ignore=all, got %q", got)
+	}
+	if fingerprint, ok := GitlinkWorktreeFingerprint(repo, "module"); ok {
+		t.Fatalf("dirty nested submodule must not fingerprint as clean, got %q", fingerprint)
+	}
+}
+
 func TestFrontmatterFingerprintsAndCheckOwnedPaths(t *testing.T) {
 	doc1 := []byte("---\nid: 001.001-T\ntitle: Docs task\nstatus: pending\nlabels:\n  - docs\n  - harness-verification-gated\ncustom_fields:\n  harness_status: pending\n  owner_note: keep\n---\nBody content\r\n")
 	doc2 := []byte("---\nid: 001.001-T\ntitle: Docs task\nstatus: done\nupdated_at: '2026-04-12T00:00:00Z'\nlabels:\n  - docs\ncustom_fields:\n  harness_status: ready\n  owner_note: keep\n---\nBody content\n")
