@@ -4,6 +4,17 @@
 
 ### Changed
 
+- **ART-02 soundness linter and ordered escalation chain (239-S / 232-F):** `gsd gate pre-review` now registers the
+  ART-02 plan and work-item soundness linter (task width, backticked File Budget paths, exactly one
+  `harness-surface:*` label, acceptance criteria, resolvable parent/dependency/reference links, dependency cycles and
+  duplicate sibling titles). `gsd routing resolve --kind escalation` gains a repeatable `--unavailable` flag and the
+  resolver gains an ordered `escalation.chain` (1 to 3 levels) with `ESCALATION_DEGRADED: chain-exhausted`,
+  `AMBIGUOUS_ESCALATION_CONFIG` and `ROUTING_ESCALATION_CHAIN_INVALID`. The harness-config `1.4.0` schema adds
+  `escalation.chain` and `unavailable_*`, `verify-workspace` validates the escalation configuration, and a contract
+  test (`CheckEscalationChainDirectiveParity`) checks the escalation-chain directive parity of the
+  escalation-protocol, Stage, Ship and workflow-policies artifacts (P-013.6); that parity check is not part of the
+  `verify-workspace` report.
+
 - **Cascade-close supervisor handshake, POSIX liveness and concurrency hardening (230-S / 223-F, CAP-A2):**
   `IsProcessAlive` is split per platform (`liveness_unix.go` probes with `Signal(0)` and treats `EPERM` as alive, which
   fixes every non-self PID reading as dead on Linux/macOS), and `EvaluateQuiescence` never treats an unverified

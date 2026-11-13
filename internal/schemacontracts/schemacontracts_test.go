@@ -2,6 +2,8 @@ package schemacontracts
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -278,5 +280,135 @@ func TestClassifySchemaError(t *testing.T) {
 	)
 	if cls2 != "strict_schema_blocker" || payload2["kind"] != "invalid-config-schema" {
 		t.Fatalf("expected strict_schema_blocker, got %s, %+v", cls2, payload2)
+	}
+}
+
+const cfg140Marker = "232.004-T:TestHarnessConfig1_4_0EscalationChainSchemaAndPreserved1_3_0Mirror"
+
+const cfg130MirrorSHA256 = "9de9ffa9b439c0d885b84c2ef2cb10e96c034c74f97745e979dce463f911d0f8"
+
+func cfgDoc(ver string, mr map[string]any) map[string]any {
+	doc := map[string]any{"schema_version": ver}
+	if mr != nil {
+		doc["model_routing"] = mr
+	}
+	return doc
+}
+
+func cfgRoleEscalation(role string, esc map[string]any) map[string]any {
+	return map[string]any{role: map[string]any{"escalation": esc}}
+}
+
+func cfgLevel(route string) map[string]any { return map[string]any{"route": route} }
+
+func cfgErrCount(t *testing.T, root, ver string, doc map[string]any) int {
+	t.Helper()
+	errs, err := jsonschema.ValidateFile(filepath.Join(root, "schemas", "harness-config", ver+".schema.json"), doc)
+	if err != nil {
+		t.Fatalf("%s: validate against %s schema: %v", cfg140Marker, ver, err)
+	}
+	return len(errs)
+}
+
+func TestHarnessConfig1_4_0EscalationChainSchemaAndPreserved1_3_0Mirror(t *testing.T) {
+	if !SupportsEscalationChainSchemaVersion("1.4.0") || !SupportsEscalationChainSchemaVersion(" 1.4.0 ") || SupportsEscalationChainSchemaVersion("1.3.0") || SupportsEscalationChainSchemaVersion("") {
+		t.Fatalf("%s: SupportsEscalationChainSchemaVersion must be true only for 1.4.0", cfg140Marker)
+	}
+	root := repoRoot(t)
+
+	// The 1.3.0 mirror is immutable.
+	raw130, err := os.ReadFile(filepath.Join(root, "schemas", "harness-config", "1.3.0.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw130)
+	if got := hex.EncodeToString(sum[:]); got != cfg130MirrorSHA256 {
+		t.Fatalf("%s: schemas/harness-config/1.3.0.schema.json must stay byte-identical, sha256=%s", cfg140Marker, got)
+	}
+
+	// Contract registration: 1.4.0 is known and 1.3.0/1.4.0 are both current for config.
+	known := false
+	for _, v := range SchemaContracts["config"].KnownVersions {
+		if v == "1.4.0" {
+			known = true
+		}
+	}
+	if !known {
+		t.Fatalf("%s: config KnownVersions must include 1.4.0", cfg140Marker)
+	}
+	for _, v := range []string{"1.3.0", "1.4.0"} {
+		if s := SummarizeSchemaContract("config", ".gsd/config.yaml", map[string]any{"schema_version": v}); s["status"] != "current" {
+			t.Fatalf("%s: schema_version %s must be current for config, got %+v", cfg140Marker, v, s)
+		}
+	}
+	if s := SummarizeSchemaContract("config", ".gsd/config.yaml", map[string]any{"schema_version": "1.2.0"}); s["status"] != "known-legacy" {
+		t.Fatalf("%s: 1.2.0 must remain known-legacy, got %+v", cfg140Marker, s)
+	}
+
+	valid140 := map[string]map[string]any{
+		"one-level-stage": cfgDoc("1.4.0", cfgRoleEscalation("stage", map[string]any{"chain": []any{map[string]any{"model_family": "gpt-6.1-sol"}}})),
+		"three-level-ship": cfgDoc("1.4.0", cfgRoleEscalation("ship", map[string]any{"chain": []any{
+			cfgLevel("architect"), map[string]any{"model_family": "gpt-6.1-terra", "model_provider": "openai", "reasoning_effort": "medium", "context_tier": "long_context"}, cfgLevel("tier3"),
+		}})),
+		"with-unavailable": cfgDoc("1.4.0", map[string]any{
+			"stage":                cfgRoleEscalation("stage", map[string]any{"chain": []any{cfgLevel("architect")}})["stage"],
+			"unavailable_routes":   []any{"architect"},
+			"unavailable_families": []any{"gpt-6.1-sol"},
+		}),
+		"chain-free-direct":    cfgDoc("1.4.0", cfgRoleEscalation("stage", map[string]any{"model_family": "gpt-6.1-sol"})),
+		"chain-free-flat":      cfgDoc("1.4.0", map[string]any{"escalation": map[string]any{"model_family": "gpt-6.1-sol"}}),
+		"unavailable-no-chain": cfgDoc("1.4.0", map[string]any{"unavailable_families": []any{"gpt-6.1-sol"}}),
+	}
+	for name, doc := range valid140 {
+		if n := cfgErrCount(t, root, "1.4.0", doc); n != 0 {
+			t.Fatalf("%s: valid 1.4.0 config %q must validate, got %d errors", cfg140Marker, name, n)
+		}
+	}
+
+	stageChain := func(extra map[string]any) map[string]any {
+		esc := map[string]any{"chain": []any{cfgLevel("architect")}}
+		for k, v := range extra {
+			esc[k] = v
+		}
+		return cfgRoleEscalation("stage", esc)
+	}
+	flatAmbiguous := stageChain(nil)
+	flatAmbiguous["escalation"] = map[string]any{"model_family": "gpt-6.1-sol"}
+	invalid140 := map[string]map[string]any{
+		"empty-chain":           cfgDoc("1.4.0", cfgRoleEscalation("stage", map[string]any{"chain": []any{}})),
+		"four-levels":           cfgDoc("1.4.0", cfgRoleEscalation("ship", map[string]any{"chain": []any{cfgLevel("a"), cfgLevel("b"), cfgLevel("c"), cfgLevel("d")}})),
+		"max_cycles-with-chain": cfgDoc("1.4.0", stageChain(map[string]any{"max_cycles": 2})),
+		"max_cycles-chain-free": cfgDoc("1.4.0", cfgRoleEscalation("stage", map[string]any{"model_family": "x", "max_cycles": 2})),
+		"chain-plus-family":     cfgDoc("1.4.0", stageChain(map[string]any{"model_family": "gpt-6.1-sol"})),
+		"chain-plus-context":    cfgDoc("1.4.0", stageChain(map[string]any{"context_tier": "long_context"})),
+		"chain-plus-flat":       cfgDoc("1.4.0", flatAmbiguous),
+		"empty-level":           cfgDoc("1.4.0", cfgRoleEscalation("stage", map[string]any{"chain": []any{map[string]any{}}})),
+		"unknown-level-key":     cfgDoc("1.4.0", cfgRoleEscalation("stage", map[string]any{"chain": []any{map[string]any{"route": "a", "bogus": true}}})),
+		"blank-unavailable":     cfgDoc("1.4.0", map[string]any{"unavailable_routes": []any{""}}),
+		"space-unavailable":     cfgDoc("1.4.0", map[string]any{"unavailable_families": []any{"  "}}),
+		"non-string-item":       cfgDoc("1.4.0", map[string]any{"unavailable_routes": []any{1}}),
+		"non-list-unavailable":  cfgDoc("1.4.0", map[string]any{"unavailable_families": "gpt"}),
+	}
+	for name, doc := range invalid140 {
+		if n := cfgErrCount(t, root, "1.4.0", doc); n == 0 {
+			t.Fatalf("%s: invalid 1.4.0 config %q must be rejected", cfg140Marker, name)
+		}
+	}
+
+	// 1.3.0 stays chain-free: chain and unavailable_* require 1.4.0.
+	if n := cfgErrCount(t, root, "1.3.0", cfgDoc("1.3.0", cfgRoleEscalation("stage", map[string]any{"model_family": "gpt-6.1-sol"}))); n != 0 {
+		t.Fatalf("%s: chain-free 1.3.0 config must validate against the 1.3.0 mirror, got %d errors", cfg140Marker, n)
+	}
+	for name, doc := range map[string]map[string]any{
+		"chain":       cfgDoc("1.3.0", stageChain(nil)),
+		"unavailable": cfgDoc("1.3.0", map[string]any{"unavailable_routes": []any{"a"}}),
+	} {
+		if n := cfgErrCount(t, root, "1.3.0", doc); n == 0 {
+			t.Fatalf("%s: 1.3.0 config with %s must be rejected by the immutable 1.3.0 mirror", cfg140Marker, name)
+		}
+	}
+	// schema_version is pinned per schema.
+	if cfgErrCount(t, root, "1.4.0", cfgDoc("1.3.0", nil)) == 0 || cfgErrCount(t, root, "1.3.0", cfgDoc("1.4.0", nil)) == 0 {
+		t.Fatalf("%s: each harness-config schema must pin its own schema_version", cfg140Marker)
 	}
 }

@@ -85,6 +85,13 @@ var RemovedCapabilityPacks = map[string]RemovedPackInfo{
 	},
 }
 
+// SupportsEscalationChainSchemaVersion reports whether a config schema_version supports
+// escalation.chain and model_routing.unavailable_routes/unavailable_families (040-DL D7 R2). Only
+// harness-config 1.4.0 declares them; the immutable 1.3.0 mirror rejects both.
+func SupportsEscalationChainSchemaVersion(version string) bool {
+	return strings.TrimSpace(version) == "1.4.0"
+}
+
 // ContractSpec describes a versioned schema contract.
 type ContractSpec struct {
 	ContractName       string
@@ -126,7 +133,7 @@ var SchemaContracts = map[string]ContractSpec{
 		SchemaFile:         "harness-config.schema.json",
 		VersionedSchemaDir: "harness-config",
 		CurrentVersion:     "1.3.0",
-		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0", "1.2.0", "1.3.0"},
+		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"},
 		CompatibilityModel: "versioned-contract",
 	},
 	"profile": {
@@ -512,6 +519,9 @@ func SummarizeSchemaContract(kind, path string, data map[string]any) map[string]
 	var status string
 	switch {
 	case obs != nil && *obs == contract.CurrentVersion:
+		status = "current"
+	case kind == "config" && obs != nil && SupportsEscalationChainSchemaVersion(*obs):
+		// 1.4.0 is an additive sibling of 1.3.0 (escalation.chain, unavailable_*): both are current.
 		status = "current"
 	case obs != nil && known[*obs]:
 		status = "known-legacy"

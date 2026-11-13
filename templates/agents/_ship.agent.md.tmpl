@@ -1138,11 +1138,28 @@ before falling back to the operator-halt checkpoint:
    (threshold-kind + count = `consecutive_task_failures` / 3, failure
    summary, last-N action/observation refs, artifact refs, telemetry-
    evidence pointers, resumption checkpoint ref).
-2. **Resolve the escalation route**: `{{ESCALATION_FAMILY}}` /
-   `{{ESCALATION_PROVIDER}}` / `{{ESCALATION_REASONING_EFFORT}}`, resolving
-   this workspace's currently-effective escalation route per the nested
-   per-role -> legacy flat (DEPRECATED) -> tier3 precedence defined in
-   `escalation-protocol.instructions.md` (F02FD596). This resolution always
+2. **Resolve the escalation route**: run
+   `gsd routing resolve --workspace . --site ship --kind escalation --json`
+   and consume the returned route (this workspace's currently-effective
+   resolution is `{{ESCALATION_FAMILY}}` / `{{ESCALATION_PROVIDER}}` /
+   `{{ESCALATION_REASONING_EFFORT}}`). The resolver applies the documented
+   fallback defined in `escalation-protocol.instructions.md`:
+   `ship.escalation.chain` (ordered 1..3-level dispatchability and per-level
+   same-route fallback, `040-DL` D7) -> direct `ship.escalation` fields
+   (F02FD596) -> legacy flat `model_routing.escalation` (DEPRECATED) ->
+   `model_routing.tier3` per-field fallback. A configuration the resolver
+   rejects (`AMBIGUOUS_ESCALATION_CONFIG`: `chain` alongside direct fields or
+   a legacy flat `escalation`; `ROUTING_ESCALATION_CHAIN_INVALID`: `max_cycles`,
+   a malformed `chain`, or malformed `unavailable_routes` /
+   `unavailable_families`) exits non-zero with `errors` — halt to the operator,
+   never auto-pick a winner. When the runtime cannot dispatch the returned
+   `model_family`, re-invoke
+   `gsd routing resolve --workspace . --site ship --kind escalation --unavailable <failed_family> --json`,
+   accumulating `--unavailable` flags across dispatchability failures, without
+   ever re-executing the failed task operation, until a dispatchable chain
+   level is selected or `ESCALATION_DEGRADED` — including immediate
+   `ESCALATION_DEGRADED: chain-exhausted` on a chain-free escalation route — is
+   returned. This resolution always
    reads the freshly session-start-reloaded config (never a value cached
    earlier in a long session or a route resolved by a prior session) — see
    the Orchestrator's Session-Start Dynamic Reload (E8B5B3C5/H6/H7) section;
@@ -1172,10 +1189,12 @@ before falling back to the operator-halt checkpoint:
    guard. When the runtime cannot honor a non-`default` escalation
    `context_tier`, record `ROUTING_DEGRADED: context_tier` and hand off at
    the default context; this never blocks the handoff.
-3. **Same-route guard**: if the resolved escalation tuple equals this
-   agent's own role route tuple (P-013.5), treat this as
-   `ESCALATION_DEGRADED` (same-route no-op) per the canonical definition in
-   `escalation-protocol.instructions.md`.
+3. **Same-route guard**: the resolver evaluates this per chain level — a level
+   whose resolved escalation tuple equals this agent's own role route tuple
+   (P-013.5) or an earlier skipped level is a same-route no-op and is skipped;
+   when no level remains, or a chain-free route's tuple equals Ship's own, treat
+   this as `ESCALATION_DEGRADED` (same-route no-op) per the canonical
+   definition in `escalation-protocol.instructions.md`.
 4. **Hand off and halt**: when the route is not degraded, record it in the
    compiled payload's `resolved_escalation_route` field, hand that payload to
    engram for analysis, and halt. The

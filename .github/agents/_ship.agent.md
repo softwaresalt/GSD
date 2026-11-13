@@ -1166,14 +1166,31 @@ operator-halt checkpoint:
    (threshold-kind + count = `consecutive_task_failures` / 3, failure summary,
    last-N action/observation refs, artifact refs, telemetry-evidence pointers,
    resumption checkpoint ref).
-2. **Resolve the escalation route**: `config.model_routing.ship.escalation`
-   (nested per-role override, F02FD596) -> legacy flat
-   `config.model_routing.escalation` (DEPRECATED) -> `model_routing.tier3`
-   per-field fallback (`model_family` / `model_provider` /
-   `reasoning_effort`). This workspace declares a nested `ship.escalation`
-   override (`claude-sonnet-5.5` / `anthropic` / `high`, operator
-   model_routing edits carried forward in 208-S and 2026-10-14) and no legacy flat `escalation`
-   block, so the nested route resolves. This resolution
+2. **Resolve the escalation route**: run
+   `gsd routing resolve --workspace . --site ship --kind escalation --json`
+   and consume the returned route. The resolver applies the documented
+   fallback defined in `escalation-protocol.instructions.md`:
+   `ship.escalation.chain` (ordered 1..3-level dispatchability and per-level
+   same-route fallback, `040-DL` D7) -> direct `ship.escalation` fields
+   (F02FD596) -> legacy flat `config.model_routing.escalation` (DEPRECATED) ->
+   `model_routing.tier3` per-field fallback (`model_family` /
+   `model_provider` / `reasoning_effort`). This workspace's
+   `.gsd/config.yaml` declares a direct nested `ship.escalation`
+   (`gpt-6.1-sol` / `openai` / `medium` / `long_context`), no
+   `ship.escalation.chain`, and no legacy flat `escalation` block, so the
+   nested route resolves. A configuration the resolver rejects
+   (`AMBIGUOUS_ESCALATION_CONFIG`: `chain` alongside direct fields or a legacy
+   flat `escalation`; `ROUTING_ESCALATION_CHAIN_INVALID`: `max_cycles`, a
+   malformed `chain`, or malformed `unavailable_routes` /
+   `unavailable_families`) exits non-zero with `errors` — halt to the
+   operator, never auto-pick a winner. When the runtime cannot dispatch the
+   returned `model_family`, re-invoke
+   `gsd routing resolve --workspace . --site ship --kind escalation --unavailable <failed_family> --json`,
+   accumulating `--unavailable` flags across dispatchability failures, without
+   ever re-executing the failed task operation, until a dispatchable chain
+   level is selected or `ESCALATION_DEGRADED` — including immediate
+   `ESCALATION_DEGRADED: chain-exhausted` on a chain-free escalation route such
+   as this workspace's — is returned. This resolution
    always reads the freshly session-start-reloaded config (never a value
    cached earlier in a long session or resolved by a prior session) — see
    the Orchestrator's Session-Start Dynamic Reload (E8B5B3C5/H6/H7) section;
@@ -1202,13 +1219,13 @@ operator-halt checkpoint:
    guard. When the runtime cannot honor a non-`default` escalation
    `context_tier`, record `ROUTING_DEGRADED: context_tier` and hand off at
    the default context; this never blocks the handoff.
-3. **Same-route guard (role-scoped, H3)**: if the resolved escalation tuple
-   equals this agent's own role route tuple (P-013.5) — Ship currently
-   operates at `claude-sonnet-5.5`/`anthropic`/`medium`, distinct from its
-   nested escalation route (`claude-sonnet-5.5`/`anthropic`/`high`), so an
-   auto-escalation attempt is a genuine escalation, not a same-route no-op —
-   treat any future
-   same-tuple resolution as `ESCALATION_DEGRADED` per the canonical
+3. **Same-route guard (role-scoped, H3)**: the resolver evaluates this per
+   chain level against Ship's own role route and earlier skipped levels. Ship
+   currently operates at `gpt-6.1-terra`/`openai`/`medium`, distinct from its
+   nested escalation route (`gpt-6.1-sol`/`openai`/`medium`/`long_context`),
+   so an auto-escalation attempt is a genuine escalation, not a same-route
+   no-op — treat any future same-tuple resolution (or a chain-free route whose
+   tuple equals Ship's own) as `ESCALATION_DEGRADED` per the canonical
    definition in `escalation-protocol.instructions.md`.
 4. **Hand off and halt**: when the route is not degraded, record it in the
    compiled payload's `resolved_escalation_route` field, hand that payload to

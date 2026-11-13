@@ -1362,6 +1362,123 @@ func loadCarryForwardYAML(workspacePath, path string) (map[string]any, error) {
 	return m, nil
 }
 
+// CheckModelRoutingEscalationConfig validates model_routing escalation configuration: ordered
+// escalation.chain shape, chain/direct/legacy-flat ambiguity, and unavailable_routes /
+// unavailable_families. It returns one deduplicated message per violation (AMBIGUOUS_ESCALATION_CONFIG
+// or ROUTING_ESCALATION_CHAIN_INVALID) and nil for a valid or empty configuration.
+func CheckModelRoutingEscalationConfig(mr map[string]any) []string {
+	if len(mr) == 0 {
+		return nil
+	}
+	var errs []string
+	seen := map[string]bool{}
+	add := func(msg string) {
+		if msg != "" && !seen[msg] {
+			seen[msg] = true
+			errs = append(errs, msg)
+		}
+	}
+	for _, role := range modelrouting.EscalationRoles {
+		add(modelrouting.ValidateEscalationChain(mr, role))
+	}
+	if len(errs) == 0 && modelrouting.IsEscalationAmbiguous(mr) {
+		add("AMBIGUOUS_ESCALATION_CONFIG: both the legacy flat model_routing.escalation and at least one nested <role>.escalation are declared -- fail closed, never auto-pick a winner (F02FD596/H2)")
+	}
+	return errs
+}
+
+// escalationChainParityPairs lists the four escalation template+installed-mirror pairs (040-DL D7 R2).
+var escalationChainParityPairs = [][2]string{
+	{"templates/instructions/escalation-protocol.instructions.md.tmpl", ".github/instructions/escalation-protocol.instructions.md"},
+	{"templates/agents/_stage.agent.md.tmpl", ".github/agents/_stage.agent.md"},
+	{"templates/agents/_ship.agent.md.tmpl", ".github/agents/_ship.agent.md"},
+	{"templates/policies/workflow-policies.md.tmpl", ".github/policies/workflow-policies.md"},
+}
+
+var (
+	// escalationChainRequiredTokens must appear in every escalation template and installed mirror.
+	escalationChainRequiredTokens = []string{
+		"escalation.chain",
+		"gsd routing resolve",
+		"--unavailable",
+		"ESCALATION_DEGRADED: chain-exhausted",
+		"AMBIGUOUS_ESCALATION_CONFIG",
+		"ROUTING_ESCALATION_CHAIN_INVALID",
+	}
+	// escalationChainStaleTokens are retired route claims that must not appear in installed mirrors.
+	escalationChainStaleTokens = []string{"gpt-6-sol", "claude-opus-5.5"}
+)
+
+// CheckEscalationChainDirectiveParity verifies the four escalation template+installed-mirror pairs
+// (escalation-protocol.instructions.md, _stage.agent.md, _ship.agent.md, workflow-policies.md):
+// each template and mirror contains every required chain/--unavailable directive token, no installed
+// mirror carries a stale route claim, and each mirror matches its LF-normalized SHA-256 checksum in
+// .gsd/harness-manifest.yaml. It returns one message per violation and nil when all pairs are in parity.
+func CheckEscalationChainDirectiveParity(home string) []string {
+	var errs []string
+	checksums := map[string]string{}
+	manifestRel := ".gsd/harness-manifest.yaml"
+	if raw, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(manifestRel))); err != nil {
+		errs = append(errs, fmt.Sprintf("%s: unreadable: %v", manifestRel, err))
+	} else {
+		var manifest struct {
+			Artifacts []struct {
+				Path     string `yaml:"path"`
+				Checksum string `yaml:"checksum"`
+			} `yaml:"artifacts"`
+		}
+		if err := yaml.Unmarshal(raw, &manifest); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: invalid YAML: %v", manifestRel, err))
+		}
+		for _, a := range manifest.Artifacts {
+			checksums[a.Path] = strings.TrimSpace(a.Checksum)
+		}
+	}
+	for _, pair := range escalationChainParityPairs {
+		tmplRel, mirrorRel := pair[0], pair[1]
+		tmplRaw, tmplErr := os.ReadFile(filepath.Join(home, filepath.FromSlash(tmplRel)))
+		mirrorRaw, mirrorErr := os.ReadFile(filepath.Join(home, filepath.FromSlash(mirrorRel)))
+		if tmplErr != nil {
+			errs = append(errs, fmt.Sprintf("%s: unreadable: %v", tmplRel, tmplErr))
+		}
+		if mirrorErr != nil {
+			errs = append(errs, fmt.Sprintf("%s: unreadable: %v", mirrorRel, mirrorErr))
+		}
+		for _, side := range []struct {
+			rel string
+			raw []byte
+			err error
+		}{{tmplRel, tmplRaw, tmplErr}, {mirrorRel, mirrorRaw, mirrorErr}} {
+			if side.err != nil {
+				continue
+			}
+			text := string(side.raw)
+			for _, tok := range escalationChainRequiredTokens {
+				if !strings.Contains(text, tok) {
+					errs = append(errs, fmt.Sprintf("%s: missing required escalation directive token %q", side.rel, tok))
+				}
+			}
+		}
+		if mirrorErr != nil {
+			continue
+		}
+		mirrorText := string(mirrorRaw)
+		for _, tok := range escalationChainStaleTokens {
+			if strings.Contains(mirrorText, tok) {
+				errs = append(errs, fmt.Sprintf("%s: stale route claim %q", mirrorRel, tok))
+			}
+		}
+		expected, listed := checksums[mirrorRel]
+		switch {
+		case !listed:
+			errs = append(errs, fmt.Sprintf("%s: not listed in %s", mirrorRel, manifestRel))
+		case !installedArtifactChecksumMatches(mirrorRel, mirrorRaw, expected):
+			errs = append(errs, fmt.Sprintf("%s: manifest checksum mismatch (expected %s, actual %s)", mirrorRel, expected, canonicalInstalledArtifactDigest(mirrorRel, mirrorRaw)))
+		}
+	}
+	return errs
+}
+
 // checkCarryForwardConfig validates the operator-owned .gsd/carry-forward.yaml, when present,
 // against the carry-forward contract. A missing file is valid; findings are advisory warnings.
 func checkCarryForwardConfig(workspacePath, gsdHome string) (map[string]any, []map[string]any) {
@@ -1972,6 +2089,20 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	mrBlock, _ := config["model_routing"].(map[string]any)
 	if mrBlock == nil {
 		mrBlock = map[string]any{}
+	}
+	escErrs := CheckModelRoutingEscalationConfig(mrBlock)
+	if escErrs == nil {
+		escErrs = []string{}
+	}
+	targetedChecks["model_routing_escalation"] = map[string]any{
+		"ok":     len(escErrs) == 0,
+		"errors": escErrs,
+	}
+	for _, e := range escErrs {
+		blockers = append(blockers, map[string]any{
+			"kind":    "invalid-model-routing-escalation",
+			"message": e,
+		})
 	}
 	var overridesMap map[string]any
 	if configAuthoritative {

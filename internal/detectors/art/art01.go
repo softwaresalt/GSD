@@ -66,7 +66,7 @@ func Entry() detectors.DetectorEntry {
 	}
 }
 
-// Register registers ART-01 in reg.
+// Register registers ART-01 and ART-02 in reg.
 func Register(reg *detectors.DetectorRegistry) (*detectors.DetectorRegistry, error) {
 	if reg == nil {
 		reg = detectors.NewDetectorRegistry()
@@ -76,7 +76,7 @@ func Register(reg *detectors.DetectorRegistry) (*detectors.DetectorRegistry, err
 			return nil, err
 		}
 	}
-	return reg, nil
+	return RegisterART02(reg)
 }
 
 func resolveTargetFiles(ctx detectors.DetectorContext) []string {

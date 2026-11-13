@@ -2798,8 +2798,9 @@ func runHarnessDocsOnlyCheck(args []string, stdout, stderr io.Writer) int {
 }
 
 func runRouting(args []string, stdout, stderr io.Writer) int {
+	const routingUsage = "Usage: gsd routing resolve --workspace PATH --site {stage,ship,orchestrator} [--kind {route,escalation}] [--unavailable FAMILY_OR_ROUTE[,FAMILY_OR_ROUTE...]]... --json"
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		writeln(stdout, "Usage: gsd routing resolve --workspace PATH --site {stage,ship,orchestrator} [--kind {route,escalation}] --json")
+		writeln(stdout, routingUsage)
 		return 0
 	}
 	if args[0] != "resolve" {
@@ -2812,11 +2813,12 @@ func runRouting(args []string, stdout, stderr io.Writer) int {
 	hasWorkspace := false
 	hasSite := false
 	hasJSON := false
+	var unavailable []string
 
 	for i := 0; i < len(rest); i++ {
 		arg := rest[i]
 		if arg == "--help" || arg == "-h" {
-			writeln(stdout, "Usage: gsd routing resolve --workspace PATH --site {stage,ship,orchestrator} [--kind {route,escalation}] --json")
+			writeln(stdout, routingUsage)
 			return 0
 		}
 		switch arg {
@@ -2843,6 +2845,17 @@ func runRouting(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			kind = rest[i]
+		case "--unavailable":
+			i++
+			if i >= len(rest) {
+				writeln(stderr, "usage: gsd routing resolve --workspace PATH --site SITE --unavailable FAMILY_OR_ROUTE --json")
+				return 2
+			}
+			for _, tok := range strings.Split(rest[i], ",") {
+				if tok = strings.TrimSpace(tok); tok != "" {
+					unavailable = append(unavailable, tok)
+				}
+			}
 		case "--json":
 			hasJSON = true
 		default:
@@ -2851,11 +2864,11 @@ func runRouting(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if !hasWorkspace || workspace == "" || !hasSite || (site != "stage" && site != "ship" && site != "orchestrator") || (kind != "route" && kind != "escalation") || !hasJSON {
-		writeln(stderr, "usage: gsd routing resolve --workspace PATH --site {stage,ship,orchestrator} [--kind {route,escalation}] --json")
+		writeln(stderr, routingUsage)
 		return 2
 	}
 
-	doc := buildRoutingDocument(workspace, site, kind)
+	doc := buildRoutingDocument(workspace, site, kind, unavailable)
 	b, _ := json.Marshal(doc)
 	_, _ = stdout.Write(append(b, '\n'))
 	exitCode, _ := doc["exit_code"].(int)
@@ -2922,7 +2935,36 @@ func loadRoutingConfig(workspace string) (map[string]any, []string) {
 	return data, nil
 }
 
-func buildRoutingDocument(workspace, site, kind string) map[string]any {
+// mergeRoutingUnavailable returns existing (a config-declared []any or []string list) plus the
+// runtime tokens, order-preserving and de-duplicated.
+func mergeRoutingUnavailable(existing any, tokens []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	switch v := existing.(type) {
+	case []string:
+		for _, s := range v {
+			add(s)
+		}
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				add(s)
+			}
+		}
+	}
+	for _, s := range tokens {
+		add(s)
+	}
+	return out
+}
+
+func buildRoutingDocument(workspace, site, kind string, unavailable []string) map[string]any {
 	cfg, errs := loadRoutingConfig(workspace)
 	var resolved modelrouting.ResolvedRoute
 	if cfg == nil {
@@ -2932,6 +2974,17 @@ func buildRoutingDocument(workspace, site, kind string) map[string]any {
 			Errors: errs,
 		}
 	} else {
+		// Runtime dispatchability failures are merged only after the on-disk config has passed
+		// schema validation: a token may name a family or a route, so it is recorded in both lists.
+		if len(unavailable) > 0 {
+			mr, _ := cfg["model_routing"].(map[string]any)
+			if mr == nil {
+				mr = map[string]any{}
+				cfg["model_routing"] = mr
+			}
+			mr["unavailable_routes"] = mergeRoutingUnavailable(mr["unavailable_routes"], unavailable)
+			mr["unavailable_families"] = mergeRoutingUnavailable(mr["unavailable_families"], unavailable)
+		}
 		installed := make(map[string]bool)
 		for _, role := range []string{"stage", "ship"} {
 			ap := filepath.Join(workspace, ".github", "agents", fmt.Sprintf("_%s.agent.md", role))
