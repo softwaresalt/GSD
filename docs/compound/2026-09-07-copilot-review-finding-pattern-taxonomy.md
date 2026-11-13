@@ -749,3 +749,34 @@ publication-to-disposition intervals 10m35s, 10m37s, 30m45s, 30m47s,
 6m27s, and 22m56s (all nonnegative); class coverage 2/12 (RC-3, RC-7).
 The last interval measures accepted-risk disposition, not remediation.
 No new root-cause class or Stage planning artifact is introduced.
+
+## 239-S / 232-F Promotion Checkpoint (2026-11-13)
+
+Four distinct hosted findings from implementation PR #92 are inventoried in
+`docs/closure/239-S-232-F-post-merge-closure.md` (three inline threads in round 1,
+one review-body finding in round 2; the round 3 review was clean).
+
+- **RC-1:** three findings were prose stating wrong facts about another artifact
+  (the implementation): a CHANGELOG entry presenting a contract-test helper
+  (`CheckEscalationChainDirectiveParity`) as a `verify-workspace` check, an
+  operator guide documenting `chain-exhausted` for exhausted chains (chains emit
+  `route-unavailable` or `same-route`; only a chain-free route emits
+  `chain-exhausted`), and an exit-code table telling callers to use the returned
+  route on an escalation exit `1`. All three sat in documentation written during
+  the local review-fix pass, after the last persona review, so recurrence (>= 2 in
+  one PR) and escape from local review and CI qualify this existing class.
+  Before pushing new prose, re-derive each claim about another artifact from its
+  source rather than from memory: which
+  checks `VerifyWorkspaceMap` actually calls, which token each resolver path
+  emits, and what the canonical protocol says the caller does on a degraded
+  escalation. (They are not RC-2: no machine-consumed field disagreed with its
+  narrative.)
+- The round 2 finding (ART-02 cycle detection dropped overlapping cycles under
+  `TargetFiles` scoping) is a code defect outside the 12 documentation and
+  evidence classes; it was fixed with a regression test and is a one-off.
+
+Metrics for this inventory: recurrence beyond each class's first finding 2/4
+(50.0%); first-detected phase hosted review; escaped count 3 (the RC-1 findings;
+the code defect is not covered by a listed proactive check); publication-to-
+disposition intervals 1m00s, 1m02s, 1m04s, and 2m23s (all nonnegative); class
+coverage 1/12 (RC-1). No new root-cause class is introduced.
