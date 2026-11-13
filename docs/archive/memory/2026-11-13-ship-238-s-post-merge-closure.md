@@ -22,7 +22,9 @@ shipment_id: "238-S"
 - Pre-close report content equals the `--classify-only` evidence
   (`CASCADE`, qualifying `[231-F]`, engine `VERIFIED` 1.13.0 CLI), but it was
   authored before the lock hold, so the Step 0(d) agreement is a disclosed
-  deviation, not recorded as `agreed` (follow-up `382E0D40`).
+  deviation, not recorded as `agreed`. Later review amendment (2026-11-13T17:50:31Z,
+  after this snapshot's timestamp): follow-up `382E0D40` was captured
+  for it during closure-PR review.
 - Operator-approved destructive `gsd shipment cascade-close` ran detached
   (`--timeout 2010`, budget `B = 2010 s`), polled to exit 0, postconditions
   `pass`; run duration about 203 s. Lock held across the run and released
