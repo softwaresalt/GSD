@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/detectors/art"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/version"
@@ -865,5 +866,172 @@ func TestStatelessCLIOneAndDoneContract(t *testing.T) {
 		if rc := Run(argv, &out, &errb); rc != 0 {
 			t.Fatalf("stateless command %v exited %d: %s", argv, rc, errb.String())
 		}
+	}
+}
+
+const (
+	artRosterMarker232    = "232.002-T:TestGatePreReviewRegistersART01AndART02"
+	routingChainMarker232 = "232.002-T:TestRoutingResolveEscalationChainUnavailableConfigAndCLIFlag"
+)
+
+func TestGatePreReviewRegistersART01AndART02(t *testing.T) {
+	reg, err := art.Register(nil)
+	if err != nil {
+		t.Fatalf("%s: art.Register: %v", artRosterMarker232, err)
+	}
+	ids := map[string]bool{}
+	for _, id := range reg.DetectorIDs() {
+		ids[id] = true
+	}
+	if !ids["ART-01"] || !ids["ART-02"] {
+		t.Fatalf("%s: art.Register must register ART-01 and ART-02, got %v", artRosterMarker232, reg.DetectorIDs())
+	}
+
+	var stdout, stderr bytes.Buffer
+	if rc := runGatePreReview([]string{"--base", "HEAD", "--json"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("%s: gate pre-review exited %d: %s", artRosterMarker232, rc, stderr.String())
+	}
+	var report map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("%s: invalid pre-review JSON: %v\n%s", artRosterMarker232, err, stdout.String())
+	}
+	seen := map[string]bool{}
+	outcomes, _ := report["outcomes"].([]any)
+	for _, o := range outcomes {
+		if m, ok := o.(map[string]any); ok {
+			if id, _ := m["detector_id"].(string); id != "" {
+				seen[id] = true
+			}
+		}
+	}
+	if !seen["ART-01"] || !seen["ART-02"] {
+		t.Fatalf("%s: pre-review outcomes must include ART-01 and ART-02, got %v", artRosterMarker232, seen)
+	}
+}
+
+const routingTiers232 = `  tier1:
+    model: gpt-5.4-mini
+    model_family: gpt-5.4-mini
+    model_provider: openai
+    reasoning_effort: low
+  tier2:
+    model: claude-sonnet-5
+    model_family: claude-sonnet-5
+    model_provider: anthropic
+    reasoning_effort: medium
+  tier3:
+    model: claude-opus-5
+    model_family: claude-opus-5
+    model_provider: anthropic
+    reasoning_effort: high
+    context_tier: long_context
+`
+
+func routingWorkspace232(t *testing.T, yamlText string) string {
+	t.Helper()
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".gsd", "config.yaml"), []byte(yamlText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return ws
+}
+
+func routingResolve232(t *testing.T, ws, site string, extra ...string) (int, map[string]any) {
+	t.Helper()
+	args := append([]string{"routing", "resolve", "--workspace", ws, "--site", site, "--kind", "escalation"}, extra...)
+	args = append(args, "--json")
+	var out, errBuf bytes.Buffer
+	rc := Run(args, &out, &errBuf)
+	var doc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("%s: routing resolve %v produced no JSON (rc=%d, stderr=%q): %v", routingChainMarker232, extra, rc, errBuf.String(), err)
+	}
+	return rc, doc
+}
+
+func routingFamily232(doc map[string]any) string {
+	resolved, _ := doc["resolved"].(map[string]any)
+	fam, _ := resolved["model_family"].(string)
+	return fam
+}
+
+func routingDegraded232(doc map[string]any) []string {
+	var out []string
+	if items, ok := doc["degraded"].([]any); ok {
+		for _, i := range items {
+			if s, ok := i.(string); ok {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func requireRouting232(t *testing.T, ws string, wantRC int, wantFamily, wantDegraded string, extra ...string) {
+	t.Helper()
+	rc, doc := routingResolve232(t, ws, "stage", extra...)
+	deg := routingDegraded232(doc)
+	if rc != wantRC || doc["exit_code"] != float64(wantRC) {
+		t.Fatalf("%s: args %v: want exit %d, got rc=%d doc=%v", routingChainMarker232, extra, wantRC, rc, doc)
+	}
+	if errs, _ := doc["errors"].([]any); len(errs) != 0 {
+		t.Fatalf("%s: args %v: unexpected errors %v", routingChainMarker232, extra, errs)
+	}
+	if wantFamily != "" && routingFamily232(doc) != wantFamily {
+		t.Fatalf("%s: args %v: want family %q, got %v", routingChainMarker232, extra, wantFamily, doc)
+	}
+	if wantDegraded == "" && len(deg) != 0 {
+		t.Fatalf("%s: args %v: unexpected degraded %v", routingChainMarker232, extra, deg)
+	}
+	if wantDegraded != "" && (len(deg) != 1 || deg[0] != wantDegraded) {
+		t.Fatalf("%s: args %v: want degraded %q, got %v", routingChainMarker232, extra, wantDegraded, deg)
+	}
+}
+
+func TestRoutingResolveEscalationChainUnavailableConfigAndCLIFlag(t *testing.T) {
+	const chain = `    escalation:
+      chain:
+        - model_family: gpt-6.1-sol
+          model_provider: openai
+          reasoning_effort: high
+        - model_family: gemini-4-argon
+          model_provider: google
+          reasoning_effort: high
+        - model_family: gpt-6.1-terra
+          model_provider: openai
+          reasoning_effort: medium
+`
+	withConfigDeny := routingWorkspace232(t, "schema_version: \"1.4.0\"\nmodel_routing:\n"+routingTiers232+"  stage:\n    model_family: claude-opus-5\n"+chain+"  unavailable_families:\n    - gpt-6.1-sol\n  unavailable_routes:\n    - architect-unused\n")
+	runtimeOnly := routingWorkspace232(t, "schema_version: \"1.4.0\"\nmodel_routing:\n"+routingTiers232+"  stage:\n    model_family: claude-opus-5\n"+chain)
+
+	// (a) the config-denied level is skipped without CONFIG_SCHEMA_INVALID.
+	requireRouting232(t, withConfigDeny, 0, "gemini-4-argon", "")
+	// (b) repeatable and comma-separated runtime flags merge after schema validation.
+	requireRouting232(t, withConfigDeny, 0, "gpt-6.1-terra", "", "--unavailable", "gemini-4-argon")
+	requireRouting232(t, withConfigDeny, 0, "gpt-6.1-terra", "", "--unavailable", "unrelated, gemini-4-argon")
+	requireRouting232(t, runtimeOnly, 0, "gemini-4-argon", "", "--unavailable", "gpt-6.1-sol")
+	requireRouting232(t, runtimeOnly, 0, "gpt-6.1-terra", "", "--unavailable", "gpt-6.1-sol", "--unavailable", "gemini-4-argon")
+	requireRouting232(t, runtimeOnly, 0, "gpt-6.1-terra", "", "--unavailable", "gpt-6.1-sol,gemini-4-argon")
+	// (c) every level unavailable is route-unavailable (exit 1).
+	requireRouting232(t, runtimeOnly, 1, "", "ESCALATION_DEGRADED: route-unavailable", "--unavailable", "gpt-6.1-sol,gemini-4-argon", "--unavailable", "gpt-6.1-terra")
+	requireRouting232(t, withConfigDeny, 1, "", "ESCALATION_DEGRADED: route-unavailable", "--unavailable", "gemini-4-argon,gpt-6.1-terra")
+
+	// (d) chain-free routes are chain-exhausted immediately when their family is unavailable.
+	nested := routingWorkspace232(t, "schema_version: \"1.3.0\"\nmodel_routing:\n"+routingTiers232+"  stage:\n    model_family: claude-opus-5\n    escalation:\n      model_family: gpt-6.1-sol\n      model_provider: openai\n      reasoning_effort: high\n")
+	flat := routingWorkspace232(t, "schema_version: \"1.4.0\"\nmodel_routing:\n"+routingTiers232+"  stage:\n    model_family: claude-opus-5\n  escalation:\n    model_family: gpt-6.1-sol\n    model_provider: openai\n    reasoning_effort: high\n")
+	tier3 := routingWorkspace232(t, "schema_version: \"1.3.0\"\nmodel_routing:\n"+routingTiers232+"  ship:\n    model_family: claude-sonnet-5\n")
+	for name, ws := range map[string]string{"nested": nested, "legacy-flat": flat} {
+		requireRouting232(t, ws, 0, "gpt-6.1-sol", "")
+		rc, doc := routingResolve232(t, ws, "stage", "--unavailable", "gpt-6.1-sol")
+		if deg := routingDegraded232(doc); rc != 1 || doc["exit_code"] != float64(1) || len(deg) != 1 || deg[0] != "ESCALATION_DEGRADED: chain-exhausted" {
+			t.Fatalf("%s: chain-free %s route must be chain-exhausted with exit 1, got rc=%d doc=%v", routingChainMarker232, name, rc, doc)
+		}
+	}
+	rc, doc := routingResolve232(t, tier3, "ship", "--unavailable", "claude-opus-5")
+	if deg := routingDegraded232(doc); rc != 1 || len(deg) != 1 || deg[0] != "ESCALATION_DEGRADED: chain-exhausted" {
+		t.Fatalf("%s: tier3 fallback must be chain-exhausted with exit 1, got rc=%d doc=%v", routingChainMarker232, rc, doc)
 	}
 }
