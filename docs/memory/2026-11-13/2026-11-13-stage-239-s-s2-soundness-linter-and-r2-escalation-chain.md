@@ -1,6 +1,6 @@
 ---
 title: "Stage Session Memory: 239-S / 232-F (ART-02 Soundness Linter S2 & Ordered Escalation Chain R2) + 238-S Data-Currency Dispositions"
-description: "Stage session memory recording the staging of Option 2 (C327A8DE + C2EA31FA) into Feature 232-F and Shipment 239-S (232.001-T..232.008-T) and the P-021 C5/C6 reconciliations of 238-S follow-ups C425C777, E3F687A1, 9DCE6DAE, 3F04A4C4, A503F95D, C06ED1AE, D20DC8E6, and F7443620."
+description: "Stage session memory recording the staging of Option 2 (C327A8DE + C2EA31FA) into Feature 232-F and Shipment 239-S (232.001-T..232.010-T) and the P-021 C5/C6 reconciliations of 238-S follow-ups C425C777, E3F687A1, 9DCE6DAE, 3F04A4C4, A503F95D, C06ED1AE, D20DC8E6, and F7443620."
 doc_type: memory
 date: "2026-11-13"
 agent: "stage"
@@ -23,11 +23,11 @@ status: "completed"
 
 ### New Stage Artifacts (`239-S` / `232-F`)
 - Deliberation: `docs/decisions/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-deliberation.md`
-- Implementation Plan (with P-006 Plan Hardening): `docs/plans/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-plan.md`
-- Plan Review Manifest (`PASS`, `0` P0/P1): `docs/reviews/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-plan-review.md`
+- Implementation Plan (Revision 2 with P-006 Plan Hardening): `docs/plans/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-plan.md`
+- Plan Review Manifest (`PASS`, Attempt 2 on Plan Revision 2, `0` P0/P1): `docs/reviews/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-plan-review.md`
 - Backlog Hierarchy:
   - Feature `232-F`: `ART-02 Plan & Work-Item Soundness Linter (S2) and Ordered Escalation Chain (R2)`
-  - Tasks `232.001-T`..`232.008-T` (`labels: [harness-surface:harness-architect]`, `<= 3` files per task, `size_source: agent`, `size_ruleset_version: ah-stage-sizing-v1`)
+  - Tasks `232.001-T`..`232.010-T` (`232.001-T`..`232.005-T` and `232.010-T` with `labels: [harness-surface:harness-architect]`; `232.006-T`..`232.009-T` atomic 3-file template+mirror+manifest tasks with `labels: [harness-surface:none]`; `<= 3` files per task, `size_source: agent`, `size_ruleset_version: ah-stage-sizing-v1`)
   - Shipment `239-S` (depends on `238-S` via `blocks`)
 
 ### Reconciled `238-S` Stage Data-Currency Artifacts
@@ -44,6 +44,6 @@ status: "completed"
 ## 3. Gate Verdicts & Next Steps
 
 - `gsd harness resolve --workspace . --shipment 239-S --json`: `HARNESS_READY` (`exit_code: 0`, `reason_code: ALL_SURFACES_PRESENT`)
-- `size_composition` gate (`SHIP-8`, `ah-stage-sizing-v1`): `PASS` (`unsized: 0` int, `histogram: {"S": 4, "XS": 4}`)
+- `size_composition` gate (`SHIP-8`, `ah-stage-sizing-v1`): `PASS` (`unsized: 0` int, `histogram: {"S": 9, "XS": 1}`)
 - `gsd gate pipeline-topology --mode agent --shipment 239-S --phase pre_claim --json`: `PASS`
-- **Next Step**: Hand off `shipment_id: 239-S` (`feature_id: 232-F`) to the Orchestrator for Step 1.5 Staging Artifact Merge Gate publication (`chore/stage-239-s`) and subsequent `_Ship` execution.
+- **Next Step**: Hand off `shipment_id: 239-S` (`feature_id: 232-F`) to the Orchestrator for Step 1.5 Staging Artifact Merge Gate publication (`chore/stage-239-S`) and subsequent `_Ship` execution.

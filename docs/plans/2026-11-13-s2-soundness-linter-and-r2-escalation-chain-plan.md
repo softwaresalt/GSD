@@ -5,10 +5,10 @@ doc_type: guide
 source: docs/plans/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-plan.md
 date: "2026-11-13"
 plan_id: "s2-soundness-linter-and-r2-escalation-chain"
-artifact_version: 1
-revision: 1
-plan_revision: 1
-plan_review_cycles: 0
+artifact_version: 2
+revision: 2
+plan_revision: 2
+plan_review_cycles: 1
 status: "draft"
 requires_plan_hardening: "yes"
 feature_id: "232-F"
@@ -32,6 +32,8 @@ compound_refs:
 source_history:
   - "created revision 1 (with P-006 Plan Hardening) from stash entries C327A8DE and C2EA31FA (plus 238-S Stage data-currency follow-ups C425C777, E3F687A1, 9DCE6DAE, 3F04A4C4, A503F95D, C06ED1AE, D20DC8E6, F7443620) and deliberation docs/decisions/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-deliberation.md"
   - "review attempt 1: PASS (plan revision 1) -\u003e docs/reviews/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-plan-review.md"
+  - "updated to revision 2 addressing staging PR #91 Copilot review findings on full directed-graph cycle detection (3-node cycles & TargetFiles full-graph traversal in U1), 1.4.0-only escalation.chain schema requirement with version-selected validation test (U4/U5), and Stage/Ship agent & P-013.6 policy consumer updates + manifest checksums + verifyworkspace parity test (U6..U10)"
+  - "review attempt 2: PASS (plan revision 2) -\u003e docs/reviews/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-plan-review.md"
 review_manifest: docs/reviews/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-plan-review.md
 ---
 
@@ -43,17 +45,17 @@ This plan implements Feature `232-F` (Shipment `239-S`), harvesting Option 2 (`C
 
 | Requirement ID | Source Stash / Deliberation | Summary | Target Units |
 |---|---|---|---|
-| `R-ART02-DET` | `C327A8DE` (`031-DL` S2) | Implement `ART-02` (`internal/detectors/art/art02.go`) validating queued/active backlog task items for width budgets (`<= 3` files default), backticked `## File Budget` paths, `harness-surface:*` labels, non-empty `## Acceptance Criteria`, resolvable `parent_id`/`dependencies`/`references`, non-self/non-cyclic dependencies, and duplicate sibling titles under the same `parent_id`. | `U1` (`232.001-T`) |
+| `R-ART02-DET` | `C327A8DE` (`031-DL` S2) | Implement `ART-02` (`internal/detectors/art/art02.go`) validating queued/active backlog task items for width budgets (`<= 3` files default), backticked `## File Budget` paths, `harness-surface:*` labels, non-empty `## Acceptance Criteria`, resolvable `parent_id`/`dependencies`/`references`, full directed-graph cycle detection (3-color DFS across all queued/active nodes for self-cycles, 2-node cycles, and multi-node cycles `A -> B -> C -> A`, traversing the full queued graph even when `TargetFiles` limits reporting), and duplicate sibling titles under the same `parent_id`. | `U1` (`232.001-T`) |
 | `R-ART02-CLI` | `C327A8DE` (`031-DL` S2) | Register `ART-02` alongside `ART-01` in `art.Register` (`internal/detectors/art/art01.go`) so `gsd gate pre-review --base <ref> --json` in `internal/cli/cli.go` executes both `ART-01` and `ART-02`. | `U2` (`232.002-T`) |
 | `R-ESC-CHAIN` | `C2EA31FA` (`040-DL` D7 R2) | Extend `internal/modelrouting/resolver.go` with ordered `escalation.chain` (1..3 levels) under `<role>.escalation.chain`, dispatchability filtering (`unavailable_routes` / `unavailable_families`), per-level same-route guard against the acting role's route and earlier skipped levels, `AMBIGUOUS_ESCALATION_CONFIG` (H2 extended), and `ROUTING_ESCALATION_CHAIN_INVALID` (`max_cycles` rejected). | `U3` (`232.003-T`) |
-| `R-ESC-SCHEMA` | `C2EA31FA` (`040-DL` D7 R2) | Publish `schemas/harness-config/1.4.0.schema.json` (preserving `1.3.0.schema.json` byte-identical), register `"1.4.0"` in `internal/schemacontracts/schemacontracts.go`, update `schemas/harness-config.schema.json` (`enum: ["1.3.0", "1.4.0"]`), and wire `CheckModelRoutingEscalationConfig` into `internal/verifyworkspace/verify.go`. | `U4` (`232.004-T`), `U5` (`232.005-T`) |
-| `R-ESC-DOCS` | `C2EA31FA` (`040-DL` D7 R2) | Update `templates/instructions/escalation-protocol.instructions.md.tmpl`, `.github/instructions/escalation-protocol.instructions.md`, and `.gsd/harness-manifest.yaml` checksum with contract verification helpers in `internal/verifyworkspace/`. | `U6` (`232.006-T`), `U7` (`232.007-T`), `U8` (`232.008-T`) |
+| `R-ESC-SCHEMA` | `C2EA31FA` (`040-DL` D7 R2) | Publish `schemas/harness-config/1.4.0.schema.json` (preserving `1.3.0.schema.json` byte-identical and chain-free), register `"1.4.0"` in `internal/schemacontracts/schemacontracts.go`, update root `schemas/harness-config.schema.json` (`enum: ["1.3.0", "1.4.0"]` while requiring `schema_version: "1.4.0"` whenever `escalation.chain` is present and retaining chain-free `1.3.0` compatibility), and wire `CheckModelRoutingEscalationConfig` + version-selected schema validation tests into `internal/verifyworkspace/`. | `U4` (`232.004-T`), `U5` (`232.005-T`) |
+| `R-ESC-DOCS` | `C2EA31FA` (`040-DL` D7 R2) | Update all 4 escalation template+mirror pairs (`escalation-protocol.instructions.md`, `_stage.agent.md`, `_ship.agent.md`, and `workflow-policies.md` P-013.6) and their `.gsd/harness-manifest.yaml` checksums to consume `gsd routing resolve --workspace . --site <role> --kind escalation --json` with the documented `escalation.chain` fallback, backed by `CheckEscalationChainDirectiveParity` in `internal/verifyworkspace/`. | `U6` (`232.006-T`), `U7` (`232.007-T`), `U8` (`232.008-T`), `U9` (`232.009-T`), `U10` (`232.010-T`) |
 
 ---
 
 ## 2. Implementation Units
 
-Every unit below is bounded to **at most 3 files** in `## File Budget`, uses **`labels: [harness-surface:harness-architect]`** (`1 .go` file + `1 _test.go` file + at most `1` schema/template/mirror/manifest file), and fits well within the 2-hour rule (`size: XS` or `S`, `complexity: low` or `medium`).
+Every unit below is bounded to **at most 3 files** in `## File Budget`, obeys P-004 surface declarations (`labels: [harness-surface:harness-architect]` on all Go units `U1`..`U5` and `U10`; `labels: [harness-surface:none]` on the four atomic 3-file template+mirror+manifest sync units `U6`..`U9`), and fits well within the 2-hour rule (`size: XS` or `S`, `complexity: low` or `medium`).
 
 ### Unit 1 (`232.001-T`): `ART-02` Plan & Work-Item Soundness Linter Detector in `internal/detectors/art/`
 
@@ -72,11 +74,12 @@ Every unit below is bounded to **at most 3 files** in `## File Budget`, uses **`
          1. width budget exceeded (`4` files in `## File Budget` when `max_files_per_task` is default `3`),
          2. un-backticked path in `## File Budget` (`- internal/foo/bar.go`),
          3. missing `harness-surface:*` label and empty `## Acceptance Criteria`,
-         4. non-existent `parent_id`, non-existent `dependencies` ID, 2-node dependency cycle (`200.001-T <-> 200.002-T`), and missing repo-relative file in `references:` (while ignoring `stash:*`, `pr:*`, `commit:*`),
-         5. duplicate `title` across two queued sibling tasks under the same `parent_id`.
+         4. non-existent `parent_id`, non-existent `dependencies` ID, self-dependency (`A -> A`), 2-node dependency cycle (`200.001-T <-> 200.002-T`), 3-node directed dependency cycle (`200.010-T -> 200.011-T -> 200.012-T -> 200.010-T`), and missing repo-relative file in `references:` (while ignoring `stash:*`, `pr:*`, `commit:*`),
+         5. `TargetFiles` scoping over a 3-node cycle (`ctx.TargetFiles` containing only `.backlogit/queue/200.010-T.md` still loads the full queued dependency graph across `200.010-T`, `200.011-T`, and `200.012-T` and reports the cycle on `200.010-T.md`),
+         6. duplicate `title` across two queued sibling tasks under the same `parent_id`.
        * `TestART02ZeroFindingsOnCurrentRepositoryQueue`: runs `DetectART02(detectors.NewDetectorContext(repoRoot))` against the repository root and asserts `0` findings.
   2. **GREEN phase (`build-feature`)**:
-     - Implement `DetectART02`, `EntryART02`, and `RegisterART02` in `internal/detectors/art/art02.go` without modifying `internal/detectors/art/art02_test.go`.
+     - Implement `DetectART02` (including 3-color DFS directed-cycle detection across the full queued/active dependency graph, even when `ctx.TargetFiles` restricts which files' findings are emitted), `EntryART02`, and `RegisterART02` in `internal/detectors/art/art02.go` without modifying `internal/detectors/art/art02_test.go`.
 
 ### Unit 2 (`232.002-T`): Register `ART-02` in `art.Register` & Wire into `gsd gate pre-review`
 
@@ -146,60 +149,83 @@ Every unit below is bounded to **at most 3 files** in `## File Budget`, uses **`
 * **Changes**:
   1. **RED phase (`harness-architect` T2)**:
      - Add stub `CheckModelRoutingEscalationConfig(mr map[string]any) []string` returning `nil` in `internal/verifyworkspace/verify.go`.
-     - Add roster test `TestVerifyWorkspaceEscalationChainValidation` in `internal/verifyworkspace/verify_test.go` asserting (a) `CheckModelRoutingEscalationConfig` returns errors on `AMBIGUOUS_ESCALATION_CONFIG` and `ROUTING_ESCALATION_CHAIN_INVALID` (`max_cycles`, empty `chain`, >3 levels) and returns `0` errors on a valid `stage.escalation.chain`, and (b) `schemas/harness-config.schema.json` validates both `schema_version: "1.3.0"` and `schema_version: "1.4.0"` configs with `escalation.chain` while rejecting ambiguous `chain` + direct fields or `max_cycles`.
+     - Add roster test `TestVerifyWorkspaceEscalationChainValidation` in `internal/verifyworkspace/verify_test.go` asserting:
+       * (a) `CheckModelRoutingEscalationConfig` returns errors on `AMBIGUOUS_ESCALATION_CONFIG` and `ROUTING_ESCALATION_CHAIN_INVALID` (`max_cycles`, empty `chain`, >3 levels) and returns `0` errors on a valid `stage.escalation.chain`;
+       * (b) the version-selected validation path (`schemacontracts.ReadContractSchemaBytes("config", ...)`) and root `schemas/harness-config.schema.json` both accept `schema_version: "1.4.0"` with `escalation.chain`, both reject `schema_version: "1.3.0"` when `escalation.chain` is present (`escalation.chain` requires `1.4.0` because the immutable `1.3.0.schema.json` mirror rejects `chain`), both accept chain-free `schema_version: "1.3.0"` configs, and both reject ambiguous `chain` + direct fields or `max_cycles` on `1.4.0`.
   2. **GREEN phase (`build-feature`)**:
-     - Implement `CheckModelRoutingEscalationConfig(mr map[string]any) []string` and wire it into `VerifyWorkspaceMap` (`targetedChecks["model_routing_escalation"]`) in `internal/verifyworkspace/verify.go`, and update `schemas/harness-config.schema.json` (`schema_version` `enum: ["1.3.0", "1.4.0"]`, `escalationChainLevel`, `nonEmptyEscalationBlock`, `stage.escalation.chain`, `ship.escalation.chain`) without modifying `internal/verifyworkspace/verify_test.go`.
+     - Implement `CheckModelRoutingEscalationConfig(mr map[string]any) []string` and wire it into `VerifyWorkspaceMap` (`targetedChecks["model_routing_escalation"]`) in `internal/verifyworkspace/verify.go`, and update `schemas/harness-config.schema.json` (`schema_version` `enum: ["1.3.0", "1.4.0"]`, `escalationChainLevel`, `nonEmptyEscalationBlock`, `stage.escalation.chain`, `ship.escalation.chain`, and top-level rule requiring `schema_version: "1.4.0"` whenever `stage.escalation.chain` or `ship.escalation.chain` is present) without modifying `internal/verifyworkspace/verify_test.go`.
 
-### Unit 6 (`232.006-T`): Update `templates/instructions/escalation-protocol.instructions.md.tmpl` & Template Contract Check
+### Unit 6 (`232.006-T`): Synchronize `escalation-protocol.instructions.md` Template, Installed Mirror & `.gsd/harness-manifest.yaml` Checksum
 
 * **Covers**: `R-ESC-DOCS` part 1 (`C2EA31FA`)
 * **Dependencies**: `232.005-T`
-* **Execution Posture**: `test-first` (TDD Red → Green)
-* **Sizing**: `size: XS`, `complexity: low`, `harness-surface:harness-architect`
+* **Execution Posture**: non-docs `harness-surface:none` atomic 3-file sync
+* **Sizing**: `size: S`, `complexity: low`, `harness-surface:none`
 * **File Budget (3 files)**:
-  - `internal/verifyworkspace/verify.go`
-  - `internal/verifyworkspace/contracts_test.go`
   - `templates/instructions/escalation-protocol.instructions.md.tmpl`
+  - `.github/instructions/escalation-protocol.instructions.md`
+  - `.gsd/harness-manifest.yaml`
 * **Changes**:
-  1. **RED phase (`harness-architect` T2)**:
-     - Add stub `CheckEscalationProtocolTemplateContract(home string) []string` returning `[]string{"unimplemented"}` in `internal/verifyworkspace/verify.go`.
-     - Add roster test `TestEscalationProtocolTemplateContract` in `internal/verifyworkspace/contracts_test.go` asserting `CheckEscalationProtocolTemplateContract(version.Home())` returns `0` errors and verifies `templates/instructions/escalation-protocol.instructions.md.tmpl` documents `escalation.chain`, `gsd routing resolve`, `AMBIGUOUS_ESCALATION_CONFIG`, `ROUTING_ESCALATION_CHAIN_INVALID`, and `max_cycles` rejection.
-  2. **GREEN phase (`build-feature`)**:
-     - Update `templates/instructions/escalation-protocol.instructions.md.tmpl` and implement `CheckEscalationProtocolTemplateContract(home string) []string` in `internal/verifyworkspace/verify.go` without modifying `internal/verifyworkspace/contracts_test.go`.
+  1. Update `templates/instructions/escalation-protocol.instructions.md.tmpl` and `.github/instructions/escalation-protocol.instructions.md` to document `gsd routing resolve --workspace . --site <role> --kind escalation --json` as the primary normative resolver, ordered `model_routing.<role>.escalation.chain` (`1..3` levels with dispatchability and per-level same-route evaluation), `AMBIGUOUS_ESCALATION_CONFIG` (H2 extended), `ROUTING_ESCALATION_CHAIN_INVALID` (`max_cycles` rejection), and current `.gsd/config.yaml` routes (removing stale `gpt-6-sol` and `claude-opus-5.5` claims from `.github/instructions/escalation-protocol.instructions.md`).
+  2. Refresh the LF-normalized SHA-256 `checksum` for `.github/instructions/escalation-protocol.instructions.md` in `.gsd/harness-manifest.yaml` in the same commit.
 
-### Unit 7 (`232.007-T`): Update Installed `.github/instructions/escalation-protocol.instructions.md` Mirror & Mirror Contract Check
+### Unit 7 (`232.007-T`): Synchronize `_stage.agent.md` Template, Installed Mirror & `.gsd/harness-manifest.yaml` Checksum
 
 * **Covers**: `R-ESC-DOCS` part 2 (`C2EA31FA`)
 * **Dependencies**: `232.006-T`
-* **Execution Posture**: `test-first` (TDD Red → Green)
-* **Sizing**: `size: XS`, `complexity: low`, `harness-surface:harness-architect`
+* **Execution Posture**: non-docs `harness-surface:none` atomic 3-file sync
+* **Sizing**: `size: S`, `complexity: low`, `harness-surface:none`
 * **File Budget (3 files)**:
-  - `internal/verifyworkspace/verify.go`
-  - `internal/verifyworkspace/contracts_test.go`
-  - `.github/instructions/escalation-protocol.instructions.md`
+  - `templates/agents/_stage.agent.md.tmpl`
+  - `.github/agents/_stage.agent.md`
+  - `.gsd/harness-manifest.yaml`
 * **Changes**:
-  1. **RED phase (`harness-architect` T2)**:
-     - Add stub `CheckEscalationProtocolInstalledMirror(home string) []string` returning `[]string{"unimplemented"}` in `internal/verifyworkspace/verify.go`.
-     - Add roster test `TestEscalationProtocolInstalledMirror` in `internal/verifyworkspace/contracts_test.go` asserting `CheckEscalationProtocolInstalledMirror(version.Home())` returns `0` errors and verifies `.github/instructions/escalation-protocol.instructions.md` contains `escalation.chain`, `gsd routing resolve`, `AMBIGUOUS_ESCALATION_CONFIG`, `ROUTING_ESCALATION_CHAIN_INVALID`, and no stale `gpt-6-sol` or `claude-opus-5.5` workspace route claims.
-  2. **GREEN phase (`build-feature`)**:
-     - Update `.github/instructions/escalation-protocol.instructions.md` and implement `CheckEscalationProtocolInstalledMirror(home string) []string` in `internal/verifyworkspace/verify.go` without modifying `internal/verifyworkspace/contracts_test.go`.
+  1. Update `Escalation Protocol — Consecutive Planning Failures` (step 2 `Resolve the escalation route` and step 3 `Same-route guard`) in `templates/agents/_stage.agent.md.tmpl` and `.github/agents/_stage.agent.md` to consume `gsd routing resolve --workspace . --site stage --kind escalation --json` with the documented fallback (`stage.escalation.chain` [ordered 1..3-level dispatchability and per-level same-route fallback, `040-DL` D7] -> direct `stage.escalation` fields [F02FD596] -> legacy flat `model_routing.escalation` [DEPRECATED] -> `model_routing.tier3` per-field fallback) and align `.github/agents/_stage.agent.md` with current `.gsd/config.yaml` (`stage.escalation: gpt-6.1-sol / openai / high / long_context`).
+  2. Refresh the LF-normalized SHA-256 `checksum` for `.github/agents/_stage.agent.md` in `.gsd/harness-manifest.yaml` in the same commit.
 
-### Unit 8 (`232.008-T`): Refresh `.gsd/harness-manifest.yaml` Checksum for `escalation-protocol.instructions.md` & Checksum Parity Check
+### Unit 8 (`232.008-T`): Synchronize `_ship.agent.md` Template, Installed Mirror & `.gsd/harness-manifest.yaml` Checksum
 
 * **Covers**: `R-ESC-DOCS` part 3 (`C2EA31FA`)
 * **Dependencies**: `232.007-T`
-* **Execution Posture**: `test-first` (TDD Red → Green)
-* **Sizing**: `size: XS`, `complexity: low`, `harness-surface:harness-architect`
+* **Execution Posture**: non-docs `harness-surface:none` atomic 3-file sync
+* **Sizing**: `size: S`, `complexity: low`, `harness-surface:none`
 * **File Budget (3 files)**:
-  - `internal/verifyworkspace/verify.go`
-  - `internal/verifyworkspace/contracts_test.go`
+  - `templates/agents/_ship.agent.md.tmpl`
+  - `.github/agents/_ship.agent.md`
   - `.gsd/harness-manifest.yaml`
 * **Changes**:
+  1. Update `Escalation Protocol — Consecutive Task Failures` (step 2 `Resolve the escalation route` and step 3 `Same-route guard`) in `templates/agents/_ship.agent.md.tmpl` and `.github/agents/_ship.agent.md` to consume `gsd routing resolve --workspace . --site ship --kind escalation --json` with the documented fallback (`ship.escalation.chain` [ordered 1..3-level dispatchability and per-level same-route fallback, `040-DL` D7] -> direct `ship.escalation` fields [F02FD596] -> legacy flat `model_routing.escalation` [DEPRECATED] -> `model_routing.tier3` per-field fallback) and align `.github/agents/_ship.agent.md` with current `.gsd/config.yaml` (`ship: gpt-6.1-terra / openai / medium`, `ship.escalation: gpt-6.1-sol / openai / medium / long_context`).
+  2. Refresh the LF-normalized SHA-256 `checksum` for `.github/agents/_ship.agent.md` in `.gsd/harness-manifest.yaml` in the same commit.
+
+### Unit 9 (`232.009-T`): Synchronize P-013.6 in `workflow-policies.md` Template, Installed Mirror & `.gsd/harness-manifest.yaml` Checksum
+
+* **Covers**: `R-ESC-DOCS` part 4 (`C2EA31FA`)
+* **Dependencies**: `232.008-T`
+* **Execution Posture**: non-docs `harness-surface:none` atomic 3-file sync
+* **Sizing**: `size: S`, `complexity: low`, `harness-surface:none`
+* **File Budget (3 files)**:
+  - `templates/policies/workflow-policies.md.tmpl`
+  - `.github/policies/workflow-policies.md`
+  - `.gsd/harness-manifest.yaml`
+* **Changes**:
+  1. Update `### P-013.6 — Telemetry-driven Auto-escalation Protocol` in `templates/policies/workflow-policies.md.tmpl` and `.github/policies/workflow-policies.md` to specify `gsd routing resolve --workspace . --site <role> --kind escalation --json`, ordered `model_routing.<role>.escalation.chain` (`1..3` levels with dispatchability and per-level same-route evaluation), `AMBIGUOUS_ESCALATION_CONFIG` (H2 extended), `ROUTING_ESCALATION_CHAIN_INVALID` (`max_cycles` rejection), and `schema_version: "1.4.0"` requirement for `escalation.chain`.
+  2. Refresh the LF-normalized SHA-256 `checksum` for `.github/policies/workflow-policies.md` in `.gsd/harness-manifest.yaml` in the same commit.
+
+### Unit 10 (`232.010-T`): Add `CheckEscalationChainDirectiveParity` & Contract Tests in `internal/verifyworkspace/`
+
+* **Covers**: `R-ESC-DOCS` part 5 (`C2EA31FA`)
+* **Dependencies**: `232.006-T`, `232.007-T`, `232.008-T`, `232.009-T`
+* **Execution Posture**: `test-first` (TDD Red → Green)
+* **Sizing**: `size: S`, `complexity: low`, `harness-surface:harness-architect`
+* **File Budget (2 files)**:
+  - `internal/verifyworkspace/verify.go`
+  - `internal/verifyworkspace/contracts_test.go`
+* **Changes**:
   1. **RED phase (`harness-architect` T2)**:
-     - Add stub `CheckEscalationProtocolManifestChecksum(home string) error` returning `errors.New("unimplemented")` in `internal/verifyworkspace/verify.go`.
-     - Add roster test `TestEscalationProtocolManifestChecksum` in `internal/verifyworkspace/contracts_test.go` asserting `CheckEscalationProtocolManifestChecksum(version.Home()) == nil` (which verifies the `checksum` for `.github/instructions/escalation-protocol.instructions.md` in `.gsd/harness-manifest.yaml` matches the LF-normalized SHA-256 of `.github/instructions/escalation-protocol.instructions.md` on disk).
+     - Add stub `CheckEscalationChainDirectiveParity(home string) []string` returning `[]string{"unimplemented"}` in `internal/verifyworkspace/verify.go`.
+     - Add roster test `TestEscalationChainDirectiveParity` in `internal/verifyworkspace/contracts_test.go` asserting `CheckEscalationChainDirectiveParity(version.Home())` returns `0` errors and verifies all 4 template+mirror pairs (`escalation-protocol.instructions.md`, `_stage.agent.md`, `_ship.agent.md`, `workflow-policies.md`) contain `escalation.chain`, `gsd routing resolve`, `AMBIGUOUS_ESCALATION_CONFIG`, and `ROUTING_ESCALATION_CHAIN_INVALID`, contain zero stale `gpt-6-sol` or `claude-opus-5.5` claims in installed mirrors, and match their LF-normalized SHA-256 checksums in `.gsd/harness-manifest.yaml`.
   2. **GREEN phase (`build-feature`)**:
-     - Implement `CheckEscalationProtocolManifestChecksum(home string) error` in `internal/verifyworkspace/verify.go` and update `.gsd/harness-manifest.yaml`'s `checksum` (and `note`) for `.github/instructions/escalation-protocol.instructions.md` to match the LF-normalized SHA-256 of `.github/instructions/escalation-protocol.instructions.md` without modifying `internal/verifyworkspace/contracts_test.go`.
+     - Implement `CheckEscalationChainDirectiveParity(home string) []string` in `internal/verifyworkspace/verify.go` without modifying `internal/verifyworkspace/contracts_test.go`.
 
 ---
 
@@ -211,23 +237,23 @@ Every unit below is bounded to **at most 3 files** in `## File Budget`, uses **`
 * `docs/compound/2026-09-07-copilot-review-finding-pattern-taxonomy.md` (`RC-1`..`RC-12` template/mirror/schema/CLI parity)
 
 ### 3.2 Protected Invariants
-* **INV-S2-1 (Day-One Zero Blast Radius on Existing Backlog Archive)**: `ART-02` inspects only active/queued task items (`.backlogit/queue/*-T.md` / `.backlog/queue/*-T.md` or explicit `TargetFiles` in `queue/`) and never flags historical archived items under `.backlogit/archive/`.
+* **INV-S2-1 (Day-One Zero Blast Radius on Existing Backlog Archive & Full Queued Cycle Detection)**: `ART-02` inspects only active/queued task items (`.backlogit/queue/*-T.md` / `.backlog/queue/*-T.md` or explicit `TargetFiles` in `queue/`), never flags historical archived items under `.backlogit/archive/`, and traverses the full queued dependency graph via 3-color DFS so multi-node cycles (`A -> B -> C -> A`) are caught even when `TargetFiles` restricts reporting.
 * **INV-R2-1 (Authority-Preservation Invariant — P-013.6)**: Escalation remains a single-hop, analysis-only handoff (`ESCALATION_DEGRADED` + operator halt when all chain levels are exhausted). `max_cycles` and re-attempt keys are rejected at both schema and resolver layers (`ROUTING_ESCALATION_CHAIN_INVALID`).
 * **INV-R2-2 (Extended H2 Ambiguity Fail-Closed)**: Declaring `chain` alongside direct escalation fields (`model_family`, `model_provider`, `reasoning_effort`, `context_tier`) on the same `<role>.escalation` mapping, or alongside a non-empty legacy flat `model_routing.escalation`, fails closed (`AMBIGUOUS_ESCALATION_CONFIG`).
-* **INV-R2-3 (`1.3.0` Schema Mirror Immutability & Dogfood Config Compatibility)**: `schemas/harness-config/1.3.0.schema.json` remains byte-identical (SHA-256 `9de9ffa9b439c0d885b84c2ef2cb10e96c034c74f97745e979dce463f911d0f8`), and `.gsd/config.yaml` (`schema_version: "1.3.0"`) remains `status: "current"` with zero migration warnings.
-* **INV-R2-4 (Strict `<= 3` Files Per Task & Manifest Checksum Parity)**: Every task in `232-F` (`232.001-T`..`232.008-T`) touches at most 3 files, carries `labels: [harness-surface:harness-architect]`, and leaves `.gsd/harness-manifest.yaml` in checksum parity with `.github/instructions/escalation-protocol.instructions.md`.
+* **INV-R2-3 (`1.3.0` Schema Mirror Immutability & `1.4.0` Chain Requirement)**: `schemas/harness-config/1.3.0.schema.json` remains byte-identical (SHA-256 `9de9ffa9b439c0d885b84c2ef2cb10e96c034c74f97745e979dce463f911d0f8`) and chain-free; `escalation.chain` requires `schema_version: "1.4.0"` under both version-selected validation and root `schemas/harness-config.schema.json`, while `.gsd/config.yaml` (`schema_version: "1.3.0"` without `chain`) remains `status: "current"` with zero migration warnings.
+* **INV-R2-4 (Strict `<= 3` Files Per Task & Atomic Manifest Checksum Parity)**: Every task in `232-F` (`232.001-T`..`232.010-T`) touches at most 3 files, and each installed mirror modification (`232.006-T`..`232.009-T`) atomically updates `.gsd/harness-manifest.yaml` in the same commit.
 
 ### 3.3 ProposedAction / ActionRisk Table
 
 | ProposedAction | ActionRisk | Approval / Gate |
 |---|---|---|
-| Add `ART-02` soundness detector & wire into `art.Register` / `gsd gate pre-review` (`232.001-T`, `232.002-T`) | low | TDD unit tests (`art02_test.go`, `cli_test.go`) + `plan-review` |
+| Add `ART-02` soundness detector (with 3-color DFS full cycle detection) & wire into `art.Register` / `gsd gate pre-review` (`232.001-T`, `232.002-T`) | low | TDD unit tests (`art02_test.go`, `cli_test.go`) + `plan-review` |
 | Extend `internal/modelrouting/resolver.go` with ordered `escalation.chain` & H2/H3 guards (`232.003-T`) | medium | TDD unit tests (`modelrouting_test.go`) |
-| Publish `schemas/harness-config/1.4.0.schema.json` & update root `harness-config.schema.json` (`232.004-T`, `232.005-T`) | medium | Pinned SHA-256 test for `1.3.0` mirror + `schemacontracts_test.go` + `verify_test.go` |
-| Update `escalation-protocol.instructions.md` template, mirror, and `.gsd/harness-manifest.yaml` checksum (`232.006-T`..`232.008-T`) | low | `contracts_test.go` + `gsd verify-workspace` + `gsd gate line-endings` |
+| Publish `schemas/harness-config/1.4.0.schema.json` & update root `harness-config.schema.json` requiring `1.4.0` for `chain` (`232.004-T`, `232.005-T`) | medium | Pinned SHA-256 test for `1.3.0` mirror + `schemacontracts_test.go` + version-selected test in `verify_test.go` |
+| Synchronize `escalation-protocol.instructions.md`, `_stage.agent.md`, `_ship.agent.md`, and `workflow-policies.md` templates/mirrors + `.gsd/harness-manifest.yaml` checksums + `CheckEscalationChainDirectiveParity` (`232.006-T`..`232.010-T`) | low | `contracts_test.go` + `gsd verify-workspace` + `gsd gate line-endings` |
 
 ### 3.4 Rollback & Monitoring
-* **Rollback**: Single-PR revert via `git revert -m 1 <merge_sha>`, or per-task reverse topological revert (`232.008-T` -> `232.007-T` -> `232.006-T` -> `232.005-T` -> `232.004-T` -> `232.003-T` and `232.002-T` -> `232.001-T`).
+* **Rollback**: Single-PR revert via `git revert -m 1 <merge_sha>`, or per-task reverse topological revert (`232.010-T` -> `232.009-T` -> `232.008-T` -> `232.007-T` -> `232.006-T` -> `232.005-T` -> `232.004-T` -> `232.003-T` and `232.002-T` -> `232.001-T`).
 * **Monitoring**: Verify `go build ./...`, `go test ./...`, `GOTOOLCHAIN=go1.27.0 golangci-lint run`, `gofmt -l cmd internal`, `.\.bin\gsd.exe verify-workspace --workspace . --json`, and `.\.bin\gsd.exe gate line-endings --json`.
 
 ---
@@ -241,11 +267,13 @@ Every unit below is bounded to **at most 3 files** in `## File Budget`, uses **`
 232.003-T (U3: ordered escalation.chain resolver & H2/H3 guards in resolver.go + modelrouting_test.go)
   └──> 232.004-T (U4: schemas/harness-config/1.4.0.schema.json + schemacontracts.go + schemacontracts_test.go)
          └──> 232.005-T (U5: schemas/harness-config.schema.json + verify.go + verify_test.go)
-                └──> 232.006-T (U6: templates/instructions/escalation-protocol.instructions.md.tmpl + verify.go + contracts_test.go)
-                       └──> 232.007-T (U7: .github/instructions/escalation-protocol.instructions.md + verify.go + contracts_test.go)
-                              └──> 232.008-T (U8: .gsd/harness-manifest.yaml checksum refresh + verify.go + contracts_test.go)
+                └──> 232.006-T (U6: escalation-protocol.instructions.md.tmpl + mirror + .gsd/harness-manifest.yaml)
+                       └──> 232.007-T (U7: _stage.agent.md.tmpl + mirror + .gsd/harness-manifest.yaml)
+                              └──> 232.008-T (U8: _ship.agent.md.tmpl + mirror + .gsd/harness-manifest.yaml)
+                                     └──> 232.009-T (U9: workflow-policies.md.tmpl + mirror + .gsd/harness-manifest.yaml)
+                                            └──> 232.010-T (U10: CheckEscalationChainDirectiveParity in verify.go + contracts_test.go)
 ```
 
 ## Plan Review
 
-Review pass 1: **PASS** (plan revision 1). See `docs/reviews/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-plan-review.md`.
+Review pass 2: **PASS** (plan revision 2). See `docs/reviews/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-plan-review.md`.
