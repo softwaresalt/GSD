@@ -603,14 +603,31 @@ before falling back to the operator-halt checkpoint:
 1. **Compile the escalation payload** per the escalation-payload contract
    (threshold-kind + count, failure summary, last-N action/observation refs,
    artifact refs, telemetry-evidence pointers, resumption checkpoint ref).
-2. **Resolve the escalation route**: `config.model_routing.stage.escalation`
-   (nested per-role override, F02FD596) -> legacy flat
-   `config.model_routing.escalation` (DEPRECATED) -> `model_routing.tier3`
-   per-field fallback (`model_family` / `model_provider` /
-   `reasoning_effort`). This workspace declares no nested `stage.escalation`
-   override and no legacy flat `escalation` block (removed by the operator
-   model_routing edit carried forward in 208-S), so the escalation route
-   resolves to `tier3`. This resolution
+2. **Resolve the escalation route**: run
+   `gsd routing resolve --workspace . --site stage --kind escalation --json`
+   and consume the returned route. The resolver applies the documented
+   fallback defined in `escalation-protocol.instructions.md`:
+   `stage.escalation.chain` (ordered 1..3-level dispatchability and per-level
+   same-route fallback, `040-DL` D7) -> direct `stage.escalation` fields
+   (F02FD596) -> legacy flat `config.model_routing.escalation` (DEPRECATED) ->
+   `model_routing.tier3` per-field fallback (`model_family` /
+   `model_provider` / `reasoning_effort`). This workspace's
+   `.gsd/config.yaml` declares a direct nested `stage.escalation`
+   (`gpt-6.1-sol` / `openai` / `high` / `long_context`), no
+   `stage.escalation.chain`, and no legacy flat `escalation` block, so the
+   escalation route resolves to that nested route. A configuration the
+   resolver rejects (`AMBIGUOUS_ESCALATION_CONFIG`: `chain` alongside direct
+   fields or a legacy flat `escalation`; `ROUTING_ESCALATION_CHAIN_INVALID`:
+   `max_cycles`, a malformed `chain`, or malformed `unavailable_routes` /
+   `unavailable_families`) exits non-zero with `errors` — halt to the
+   operator, never auto-pick a winner. When the runtime cannot dispatch the
+   returned `model_family`, re-invoke
+   `gsd routing resolve --workspace . --site stage --kind escalation --unavailable <failed_family> --json`,
+   accumulating `--unavailable` flags across dispatchability failures, without
+   ever re-executing the failed planning operation, until a dispatchable chain
+   level is selected or `ESCALATION_DEGRADED` — including immediate
+   `ESCALATION_DEGRADED: chain-exhausted` on a chain-free escalation route
+   such as this workspace's — is returned. This resolution
    always reads the freshly session-start-reloaded config (never a value
    cached earlier in a long session or resolved by a prior session) — see
    the Orchestrator's Session-Start Dynamic Reload (E8B5B3C5/H6/H7) section;
@@ -629,26 +646,25 @@ before falling back to the operator-halt checkpoint:
    (nested `stage.escalation.context_tier` -> legacy flat
    `escalation.context_tier` only when the flat route is the selected
    source -> `tier3.context_tier` -> `default`).
-   This workspace declares no Stage or flat escalation `context_tier`, so it
-   resolves from `tier3.context_tier` (`long_context`).
+   This workspace's `stage.escalation.context_tier` is `long_context`, so the
+   escalation `context_tier` resolves to `long_context`.
    Record it in the compiled payload's separate
    `resolved_escalation_context_tier` field — it is not part of the
    `resolved_escalation_route` tuple and is excluded from the same-route
    guard. When the runtime cannot honor a non-`default` escalation
    `context_tier`, record `ROUTING_DEGRADED: context_tier` and hand off at
    the default context; this never blocks the handoff.
-3. **Same-route guard (role-scoped, H3)**: Stage's explicit role route
-   (`gemini-4-argon`/`google`/`high`) differs from this workspace's `tier3`
-   route (`gemini-4-argon`/`google`/`xhigh`) only in reasoning effort. With no
-   nested `stage.escalation` and no flat `escalation` block declared, the
-   escalation route resolves to `tier3`, a distinct tuple, so escalation is a
-   genuine reasoning-effort escalation rather than a same-route no-op (operator
-   model_routing edit of 2026-10-14). If the tuples ever become equal that must
-   be treated as `ESCALATION_DEGRADED` (same-route no-op) per the canonical
-   definition in `escalation-protocol.instructions.md`. Residual risk: Stage
-   escalation differs only in reasoning effort until a distinct
-   `stage.escalation` override is declared. Re-verify this guard whenever the
-   escalation or tier3 route configuration changes.
+3. **Same-route guard (role-scoped, H3)**: the resolver evaluates this per
+   chain level against Stage's own role route and earlier skipped levels. Stage's
+   explicit role route (`gemini-4-argon`/`google`/`high`/`long_context`)
+   differs from this workspace's `stage.escalation` route
+   (`gpt-6.1-sol`/`openai`/`high`/`long_context`) in vendor and family, so
+   escalation is a genuinely independent analysis rather than a same-route
+   no-op. If the tuples ever become equal (or a chain-free route's tuple equals
+   Stage's own) that must be treated as `ESCALATION_DEGRADED` (same-route
+   no-op) per the canonical definition in `escalation-protocol.instructions.md`.
+   Re-verify this guard whenever the escalation, `stage`, or tier3 route
+   configuration changes.
 4. **Hand off and halt**: when the route is not degraded, record it in the
    compiled payload's `resolved_escalation_route` field, hand that payload to
    engram for analysis, and halt. The
