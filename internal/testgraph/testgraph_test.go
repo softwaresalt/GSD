@@ -292,6 +292,58 @@ func TestReferencesModuleBoundaryExcludesUninitializedAndInitializedSubmoduleRec
 	}
 }
 
+func TestNestedReferencesDirectoriesRemainInGraphs(t *testing.T) {
+	tests := []struct {
+		name, marker, source, sourceText, test, testText, selected string
+	}{
+		{"go", "go.mod", "src/references/ref.go", "package references\n", "src/references/ref_test.go", "package references\n", "./src/references"},
+		{"python", "pyproject.toml", "src/references/ref.py", "value = 1\n", "src/references/test_ref.py", "from references.ref import value\n", "src/references/test_ref.py"},
+		{"typescript", "package.json", "src/references/ref.ts", "export const value = 1;\n", "src/references/ref.test.ts", "import { value } from './ref';\n", "src/references/ref.test.ts"},
+		{"rust", "Cargo.toml", "src/references/ref.rs", "#[test]\nfn test_ref() {}\n", "src/references/ref.rs", "#[test]\nfn test_ref() {}\n", "src/references/ref.rs"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			writeFile(t, ws, tc.marker, "module example.com/demo\n")
+			writeFile(t, ws, tc.source, tc.sourceText)
+			writeFile(t, ws, tc.test, tc.testText)
+			writeFile(t, ws, "references/excluded"+filepath.Ext(tc.source), tc.sourceText)
+			if tc.name == "go" {
+				writeFile(t, ws, "src/references/external/go.mod", "module example.com/external\n")
+				writeFile(t, ws, "src/references/external/external.go", "package external\n")
+			}
+			g, err := Build(ws, "231-S", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := g.FileHashes[tc.source]; !ok {
+				t.Errorf("nested source %s not hashed", tc.source)
+			}
+			for file := range g.FileHashes {
+				if strings.HasPrefix(file, "references/") {
+					t.Errorf("root references file %s was included", file)
+				}
+				if tc.name == "go" && strings.HasPrefix(file, "src/references/external/") {
+					t.Errorf("nested Go module file %s was included", file)
+				}
+			}
+			sel := SelectImpacted(g, []string{tc.source}, false, "")
+			if sel.FullSuiteFallback || !slices.Contains(sel.SelectedTests, tc.selected) {
+				t.Errorf("nested source must select %s without fallback: %+v", tc.selected, sel)
+			}
+		})
+	}
+}
+
+func TestNestedReferencesContributeToLanguageDetection(t *testing.T) {
+	ws := t.TempDir()
+	writeFile(t, ws, "src/references/app.py", "value = 1\n")
+	writeFile(t, ws, "references/excluded.go", "package excluded\n")
+	if got := detectWorkspaceLanguage(ws); got != "python" {
+		t.Errorf("language = %q, want python", got)
+	}
+}
+
 func TestBuildGoGraphSkipsNestedGoModSubdirectories(t *testing.T) {
 	assertDistinctModuleMarkers(t)
 	const marker = nestedModuleMarker

@@ -20,7 +20,11 @@ import (
 	"github.com/softwaresalt/GSD/internal/gates"
 )
 
-var sha40Re = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var (
+	sha40Re                  = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	featureHierarchyMemberRe = regexp.MustCompile(`^([A-Za-z0-9]+)(?:\.[0-9]+)+(?:-T|-ST)$`)
+	hierarchyTaskRe          = regexp.MustCompile(`^([A-Za-z0-9]+)(?:\.[0-9]+)+-T$`)
+)
 
 // ValidateTimeout validates that timeout is within [30, 3600] seconds.
 func ValidateTimeout(timeout int) (int, error) {
@@ -130,7 +134,7 @@ func probeEngineSemantics(workspaceRoot, binaryPath string) (gates.EngineSemanti
 }
 
 // captureProtectedObservationSnapshots records artifacts outside the authorized closure scope.
-func captureProtectedObservationSnapshots(storageRoot string, preClass gates.CascadeEligibilityResult, engineDec gates.EngineSemanticsDecision, delibPlan gates.DispositionPlanResult) []gates.MemberEvidenceSnapshot {
+func captureProtectedObservationSnapshots(storageRoot string, preClass gates.CascadeEligibilityResult, engineDec gates.EngineSemanticsDecision, delibPlan gates.DispositionPlanResult) ([]gates.MemberEvidenceSnapshot, error) {
 	excluded := map[string]bool{preClass.ShipmentID: true}
 	for _, id := range preClass.ManifestItemIDs {
 		excluded[id] = true
@@ -147,6 +151,21 @@ func captureProtectedObservationSnapshots(storageRoot string, preClass gates.Cas
 		}
 	}
 	parents := make(map[string]bool)
+	featurePrefixes := make(map[string]bool)
+	for _, id := range preClass.ManifestItemIDs {
+		prefix := ""
+		if match := featureHierarchyMemberRe.FindStringSubmatch(id); match != nil {
+			prefix = match[1]
+		} else if gates.ClosureFeatureIDPattern.MatchString(id) {
+			prefix = strings.TrimSuffix(id, "-F")
+		}
+		if prefix != "" {
+			featurePrefixes[prefix] = true
+			featureID := prefix + "-F"
+			parents[featureID] = true
+			add(featureID)
+		}
+	}
 	for _, member := range preClass.Members {
 		if member.ParentID != nil && !excluded[*member.ParentID] {
 			parents[*member.ParentID] = true
@@ -155,15 +174,29 @@ func captureProtectedObservationSnapshots(storageRoot string, preClass gates.Cas
 	}
 	childrenByParent := make(map[string][]string)
 	for _, dir := range []string{"queue", "archive"} {
-		entries, err := os.ReadDir(filepath.Join(storageRoot, dir))
+		path := filepath.Join(storageRoot, dir)
+		info, err := os.Stat(path)
 		if err != nil {
-			continue
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("observation scan: cannot read %s: %w", dir, err)
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("observation scan: %s is not a directory", dir)
+		}
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return nil, fmt.Errorf("observation scan: cannot read %s: %w", dir, err)
 		}
 		for _, entry := range entries {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
 				continue
 			}
 			id := strings.TrimSuffix(entry.Name(), ".md")
+			if match := hierarchyTaskRe.FindStringSubmatch(id); match != nil && featurePrefixes[match[1]] {
+				add(id)
+			}
 			loc, _, fm := gates.LocateItemFile(storageRoot, id)
 			if loc == "missing" || loc == "corrupt" {
 				continue
@@ -222,7 +255,7 @@ func captureProtectedObservationSnapshots(storageRoot string, preClass gates.Cas
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	return gates.CaptureMemberSnapshots(storageRoot, ids)
+	return gates.CaptureMemberSnapshots(storageRoot, ids), nil
 }
 
 func sameEngineIdentity(a, b gates.EngineSemanticsDecision) bool {
@@ -430,6 +463,10 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 	closeSel := gates.SelectClosePath(classifierVerdict, preClass.ReasonCode, engineDec)
 	delibPlan := gates.ComputeLinkedDeliberationDisposition(workspaceRoot, shipmentID, engineDec.EngineVerdict, storageRoot)
 	closeSel, corruptIDs := enforceLinkedDeliberationGate(closeSel, delibPlan)
+	protectedSnaps, err := captureProtectedObservationSnapshots(storageRoot, preClass, engineDec, delibPlan)
+	if err != nil {
+		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
+	}
 	selectedClosePath := closeSel.SelectedClosePath
 	engineVerdict := engineDec.EngineVerdict
 	exitCode := ExitSafeCloseSelected
@@ -454,7 +491,7 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 		},
 		"pre_close": buildPreClose(preClass, sim, engineDec, probeErr, probeLatency, closeSel, delibPlan, preSnaps,
 			gates.CaptureMemberSnapshots(storageRoot, preClass.OutOfManifestDescendantIDs),
-			captureProtectedObservationSnapshots(storageRoot, preClass, engineDec, delibPlan)),
+			protectedSnaps),
 	}
 	if supersedesRunID != "" {
 		record["supersedes_run_id"] = supersedesRunID
@@ -726,8 +763,11 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	closeSel, corruptIDs := enforceLinkedDeliberationGate(closeSel, delibPlan)
 	outSnaps := gates.CaptureMemberSnapshots(storageRoot, preClass.OutOfManifestDescendantIDs)
 	delibSnaps := gates.CaptureMemberSnapshots(storageRoot, delibPlan.DeliberationIDs())
-	preClose := buildPreClose(preClass, sim, engineDec, probeErr, probeLatency, closeSel, delibPlan, preSnaps, outSnaps,
-		captureProtectedObservationSnapshots(storageRoot, preClass, engineDec, delibPlan))
+	protectedSnaps, err := captureProtectedObservationSnapshots(storageRoot, preClass, engineDec, delibPlan)
+	if err != nil {
+		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
+	}
+	preClose := buildPreClose(preClass, sim, engineDec, probeErr, probeLatency, closeSel, delibPlan, preSnaps, outSnaps, protectedSnaps)
 	engineVerdict := engineDec.EngineVerdict
 
 	driftOutcome := func() CascadeCloseOutcome {

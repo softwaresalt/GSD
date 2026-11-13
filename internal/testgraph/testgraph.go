@@ -148,6 +148,15 @@ var ignoredWalkDirs = map[string]bool{
 	"references":   true,
 }
 
+// references is a workspace-root exclusion, not a reserved package name.
+func ignoredWalkDir(wsAbs, dirPath string) bool {
+	name := filepath.Base(dirPath)
+	if name == "references" {
+		return filepath.Clean(dirPath) == filepath.Join(filepath.Clean(wsAbs), name)
+	}
+	return ignoredWalkDirs[name]
+}
+
 func normalizeRelPath(p string) string {
 	s := strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
 	s = strings.TrimPrefix(s, "./")
@@ -184,7 +193,7 @@ func shouldExcludeNestedModuleDir(wsAbs, dirPath string) bool {
 	if filepath.Clean(wsAbs) == filepath.Clean(dirPath) {
 		return false
 	}
-	if filepath.Base(dirPath) == "references" {
+	if filepath.Clean(dirPath) == filepath.Join(filepath.Clean(wsAbs), "references") {
 		return true
 	}
 	info, err := os.Stat(filepath.Join(dirPath, "go.mod"))
@@ -214,7 +223,7 @@ func detectWorkspaceLanguage(wsAbs string) string {
 			return nil
 		}
 		if d.IsDir() {
-			if p != wsAbs && (ignoredWalkDirs[d.Name()] || shouldExcludeNestedModuleDir(wsAbs, p)) {
+			if p != wsAbs && (ignoredWalkDir(wsAbs, p) || shouldExcludeNestedModuleDir(wsAbs, p)) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -298,7 +307,7 @@ func buildGoGraph(wsAbs string, g *Graph) error {
 			return nil
 		}
 		if d.IsDir() {
-			if p != wsAbs && (ignoredWalkDirs[d.Name()] || strings.HasPrefix(d.Name(), ".") || shouldExcludeNestedModuleDir(wsAbs, p)) {
+			if p != wsAbs && (ignoredWalkDir(wsAbs, p) || strings.HasPrefix(d.Name(), ".") || shouldExcludeNestedModuleDir(wsAbs, p)) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -415,7 +424,7 @@ func buildPythonGraph(wsAbs string, g *Graph) error {
 			return nil
 		}
 		if d.IsDir() {
-			if p != wsAbs && (ignoredWalkDirs[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+			if p != wsAbs && (ignoredWalkDir(wsAbs, p) || strings.HasPrefix(d.Name(), ".")) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -528,7 +537,7 @@ func buildTSGraph(wsAbs string, g *Graph) error {
 			return nil
 		}
 		if d.IsDir() {
-			if p != wsAbs && (ignoredWalkDirs[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+			if p != wsAbs && (ignoredWalkDir(wsAbs, p) || strings.HasPrefix(d.Name(), ".")) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -614,7 +623,7 @@ func buildRustGraph(wsAbs string, g *Graph) error {
 			return nil
 		}
 		if d.IsDir() {
-			if p != wsAbs && (ignoredWalkDirs[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+			if p != wsAbs && (ignoredWalkDir(wsAbs, p) || strings.HasPrefix(d.Name(), ".")) {
 				return filepath.SkipDir
 			}
 			return nil
