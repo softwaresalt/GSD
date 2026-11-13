@@ -1225,6 +1225,9 @@ func TestShipSubprocessHelperProcess(t *testing.T) {
 			}
 		}
 	case "grandchild-short":
+		if p := os.Getenv(shipHelperPIDFileEnv); p != "" {
+			_ = os.WriteFile(p, []byte(strconv.Itoa(os.Getpid())), 0o600)
+		}
 		time.Sleep(8 * time.Second)
 	}
 }
@@ -1276,7 +1279,37 @@ func TestExecuteShipSubprocessKillsChildHoldingPipesOnTimeout(t *testing.T) {
 }
 
 func TestExecuteShipSubprocessSucceedsWhenDescendantHoldsPipes(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "grandchild-short.pid")
 	t.Setenv(shipHelperEnv, "parent-exits")
+	t.Setenv(shipHelperPIDFileEnv, pidFile)
+	t.Cleanup(func() {
+		raw, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Errorf("read grandchild PID: %v", err)
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil || pid <= 0 {
+			t.Errorf("invalid grandchild PID %q", raw)
+			return
+		}
+		if IsProcessAlive(pid) {
+			process, err := os.FindProcess(pid)
+			if err != nil {
+				t.Errorf("find grandchild: %v", err)
+				return
+			}
+			if err := process.Kill(); err != nil && IsProcessAlive(pid) {
+				t.Errorf("kill grandchild: %v", err)
+			}
+		}
+		for deadline := time.Now().Add(3 * time.Second); IsProcessAlive(pid); time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Errorf("grandchild PID %d survived cleanup", pid)
+				break
+			}
+		}
+	})
 	type result struct {
 		rc       int
 		timedOut bool

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,72 @@ func engineProbeWorkspace(t *testing.T) (tmp, qDir, aDir string) {
 	_ = os.WriteFile(filepath.Join(qDir, "050-S.md"), []byte(shipMD), 0o644)
 	_ = os.WriteFile(filepath.Join(aDir, "050.001-T.md"), []byte(memMD), 0o644)
 	return tmp, qDir, aDir
+}
+
+func TestShipmentClose_EngineProbeUsesTargetWorkspaceNotCallerEnv(t *testing.T) {
+	const marker = "231.003-T:TestShipmentClose_EngineProbeUsesTargetWorkspaceNotCallerEnv"
+	caller, target := t.TempDir(), t.TempDir()
+	for _, entry := range []struct {
+		root, line string
+	}{{caller, "1.11"}, {target, "1.14"}} {
+		dir := filepath.Join(entry.root, ".gsd")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		config := "backlog:\n  verified_cascade_minor_lines: [\"" + entry.line + "\"]\n  verified_minor_lines: [\"" + entry.line + "\"]\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("GSD_WORKSPACE", caller)
+	stubProbe(t, probeResult{version: "1.14.0", commit: "abc1234"})
+	decision, _, err := probeEngineSemantics(target, "unused")
+	if err != nil || decision.EngineVerdict != gates.EngineVerdictVerified {
+		t.Fatalf("%s: target workspace must authorize 1.14, got %+v err=%v", marker, decision, err)
+	}
+}
+
+func TestBuildPreClose_SeparatesManifestMembersFromProtectedObservationSet(t *testing.T) {
+	const marker = "231.003-T:TestBuildPreClose_SeparatesManifestMembersFromProtectedObservationSet"
+	root := t.TempDir()
+	queue := filepath.Join(root, "queue")
+	if err := os.MkdirAll(queue, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"050-F":     "id: 050-F\nartifact_type: feature\nstatus: active\nchildren: [050.001-T, 050.002-T]\n",
+		"050.001-T": "id: 050.001-T\nartifact_type: task\nstatus: done\nparent_id: 050-F\n",
+		"050.002-T": "id: 050.002-T\nartifact_type: task\nstatus: queued\nparent_id: 050-F\n",
+		"050.003-T": "id: 050.003-T\nartifact_type: task\nstatus: queued\nparent_id: 050-F\n",
+		"100-DL":    "id: 100-DL\nartifact_type: deliberation\nstatus: queued\n",
+	}
+	for id, body := range files {
+		if err := os.WriteFile(filepath.Join(queue, id+".md"), []byte("---\n"+body+"---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent := "050-F"
+	class := gates.CascadeEligibilityResult{
+		ShipmentID: "050-S", ManifestItemIDs: []string{"050.001-T"},
+		Members: []gates.ShipmentMemberEntry{{ItemID: "050.001-T", ParentID: &parent}},
+	}
+	plan := gates.DispositionPlanResult{Entries: []gates.DeliberationDispositionEntry{{DeliberationID: "100-DL", Location: "queue"}}}
+	engine := gates.EngineSemanticsDecision{EngineVerdict: gates.EngineVerdictUnverified}
+	protected := captureProtectedObservationSnapshots(root, class, engine, plan)
+	var ids []string
+	for _, snap := range protected {
+		ids = append(ids, snap.ItemID)
+	}
+	want := []string{"050-F", "050.002-T", "050.003-T", "100-DL"}
+	if !reflect.DeepEqual(ids, want) {
+		t.Errorf("%s: protected IDs = %v, want %v", marker, ids, want)
+	}
+	members := gates.CaptureMemberSnapshots(root, class.ManifestItemIDs)
+	pre := buildPreClose(class, gates.EngineSemanticsSimulation{}, engine, nil, 0, gates.ClosePathSelection{}, plan, members, nil, protected)
+	if !reflect.DeepEqual(pre["manifest_members"], snapshotMaps(members)) ||
+		!reflect.DeepEqual(pre["observation_set"], snapshotMaps(protected)) {
+		t.Errorf("%s: manifest and observation snapshots must be recorded separately: %#v", marker, pre)
+	}
 }
 
 func readEvidence(t *testing.T, out CascadeCloseOutcome) map[string]any {
