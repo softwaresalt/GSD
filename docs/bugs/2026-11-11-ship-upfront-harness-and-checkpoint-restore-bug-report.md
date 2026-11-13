@@ -12,6 +12,15 @@ affected_surfaces:
 
 ## Summary
 
+## Stage Triage & Current-Contract Note (`70C6BECC` / `E3F687A1`)
+
+This companion bug report captures the historical pre-`197-S` / pre-`232-S` Step 2 up-front harness generation and startup `agent-engram` recovery behavior observed on `2026-11-11` (`stash:70C6BECC`). On current `main` (remediated across `197-S` and `232-S` and verified through `238-S`):
+
+1. **Per-Task `T1 -> T2 -> T3 -> Claim` Execution (Supersedes Historical Up-Front Step 2)**: `_ship.agent.md` Step 2 / Step 4 and `harness-architect/SKILL.md` no longer run a monolithic up-front Step 2 pass requiring every task in a feature to carry `harness-ready` before any task builds. Instead, Ship executes a per-task loop in topological dependency order (`T1: gsd harness resolve --task <id>` -> `T2: harness-architect` RED scaffolding -> `T3: gsd harness verify-red --task <id>` -> `Claim` -> `build-feature` GREEN), so upstream dependencies are implemented and committed before downstream dependent tasks enter `T2`.
+2. **Startup `ENGRAM_DEGRADED` vs. Mid-Session Previously-Bound-Substrate Distinction**: `_ship.agent.md`, `_stage.agent.md`, and `.github/instructions/backlogit.instructions.md` now distinguish startup degradation (`ENGRAM_DEGRADED` declared at Step 0.1b / 0.1c with no Engram state bound in the session, which logs `ENGRAM_DEGRADED: skipping engram prune on restore; summarizing checkpoint state_dump only` and resumes from the `.backlogit/checkpoints/*.json` `state_dump`) from mid-restore loss of a previously bound `ENGRAM_OK` substrate (which still fails closed to operator handoff).
+
+The historical root-cause analysis below is preserved intact as the point-in-time diagnostic record for `stash:70C6BECC` and `stash:E3F687A1`.
+
 Two interrelated workflow contradictions in the Ship agent, the `harness-architect` skill, and the backlog overlay's Checkpoint-Recovery / Prune-on-Restore protocol cause deterministic pipeline halts whenever a staged shipment contains tasks with intra-feature `blocks` dependencies:
 
 1. **Bug 1 (Primary Deadlock) — Up-Front Step 2 Harness Generation vs. Intra-Feature Task Dependencies (`_ship.agent.md` Step 2 + `harness-architect/SKILL.md` Step 1)**:

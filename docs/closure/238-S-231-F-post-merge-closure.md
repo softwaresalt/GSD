@@ -200,29 +200,25 @@ deliberation advisory is invented for an empty set.
 
 ## Follow-ups
 
-All fourteen existing entries remain unchanged and active in
-`.backlogit/stash.jsonl`; no duplicate or backfilled capture is created for
-them. One new closure follow-up, `382E0D40`, records the Step 0(d) lock-hold
-deviation above. Stage owns their future triage and separate scope
-authorization.
+At `238-S` closure (`2880a77b568adb01988785111bf53d02b994cf4a`), fourteen pre-existing entries remained active in `.backlogit/stash.jsonl` alongside one new closure follow-up (`382E0D40`). During `239-S` Stage triage and deliberation (`docs/decisions/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-deliberation.md`), all **eight** Stage-owned data-currency and provenance blockers (`C425C777`, `E3F687A1`, `9DCE6DAE`, `3F04A4C4`, `A503F95D`, `C06ED1AE`, `D20DC8E6`, and `F7443620`) were reconciled and **archived** in `.backlogit/archive/stash.jsonl`, leaving **six** pre-existing Ship/code follow-ups (`D65CAF5A`, `7BF118CB`, `57C7F521`, `D79171F2`, `1EE7E1F1`, and `238B4BF7`) plus `382E0D40` active in `.backlogit/stash.jsonl`.
 
-| ID | Residual risk / named blocker |
-|---|---|
-| `D65CAF5A` | Intermittent orphaned-descendant failures in the MCP stdio conformance mock-server test under whole-suite load |
-| `D20DC8E6` | References directory exclusion in the test graph should be restricted to intended external references |
-| `7BF118CB` | Docs-only gitlink fingerprints and dirty nested submodules hidden by ignore configuration (partly addressed by `35a63c8`; entry remains Stage-owned) |
-| `57C7F521` | Go instruction template range-over-function guidance needs Go 1.23 qualification |
-| `D79171F2` | Observation-set baseline invariance for non-manifest parents and siblings across cascade close |
-| `C425C777` | Named Stage data-currency blocker: 238-S intake report `observed_revision` |
-| `E3F687A1` | Named Stage data-currency blocker: `70C6BECC` companion bug report |
-| `9DCE6DAE` | Named Stage data-currency blocker: 231.007-T plan verification record status |
-| `3F04A4C4` | Named Stage data-currency blocker: 231.009-T prerequisite prose |
-| `A503F95D` | Named Stage data-currency blocker: 231-F summary and source references |
-| `C06ED1AE` | Named Stage data-currency blocker: reassess `D20DC8E6` currency |
-| `F7443620` | Named Stage provenance blocker: reference gitlink disposition evidence |
-| `1EE7E1F1` | Evaluate extending the observation baseline to prefix-derived sibling subtasks |
-| `238B4BF7` | Restore the golangci-lint standard linter set (`errcheck`, `ineffassign`, `staticcheck`, `unused`); about 39 pre-existing issues would surface |
-| `382E0D40` | Closure process deviation: Pre-Mode report authored before the lock hold (Step 0(d) agreement not recorded as `agreed`); lock-holding wrapper or skill amendment needed |
+| ID | Current Status | Residual risk / named blocker & `239-S` Stage disposition |
+|---|---|---|
+| `D65CAF5A` | Active in `.backlogit/stash.jsonl` | Intermittent orphaned-descendant failures in the MCP stdio conformance mock-server test under whole-suite load |
+| `D20DC8E6` | **Archived in `239-S`** (`.backlogit/archive/stash.jsonl`) | References directory exclusion in the test graph should be restricted to intended external references — **Resolved & Archived**: verified resolved on `main` by commit `f620629d2053bd1dedc8cc52d85581df416c5503` in `internal/testgraph/testgraph.go` (`ignoredWalkDir` and `shouldExcludeNestedModuleDir` exclude `"references"` only at the top-level `<workspace>/references` path, covered by unit tests in `internal/testgraph/testgraph_test.go`); reconciled and archived with `C06ED1AE` in `239-S` Stage deliberation (`docs/decisions/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-deliberation.md`) |
+| `7BF118CB` | Active in `.backlogit/stash.jsonl` | Docs-only gitlink fingerprints and dirty nested submodules hidden by ignore configuration (partly addressed by `35a63c8`; entry remains Stage-owned) |
+| `57C7F521` | Active in `.backlogit/stash.jsonl` | Go instruction template range-over-function guidance needs Go 1.23 qualification |
+| `D79171F2` | Active in `.backlogit/stash.jsonl` | Observation-set baseline invariance for non-manifest parents and siblings across cascade close |
+| `C425C777` | **Archived in `239-S`** (`.backlogit/archive/stash.jsonl`) | Named Stage data-currency blocker: 238-S intake report `observed_revision` — **Reconciled & Archived** in `.backlogit/reconcile/238-S-pre-20261111T231425Z.md` & `239-S` Stage deliberation (`docs/decisions/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-deliberation.md`) |
+| `E3F687A1` | **Archived in `239-S`** (`.backlogit/archive/stash.jsonl`) | Named Stage data-currency blocker: `70C6BECC` companion bug report — **Reconciled & Archived** in `docs/bugs/2026-11-11-ship-upfront-harness-and-checkpoint-restore-bug-report.md` & `239-S` Stage deliberation (`docs/decisions/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-deliberation.md`) |
+| `9DCE6DAE` | **Archived in `239-S`** (`.backlogit/archive/stash.jsonl`) | Named Stage data-currency blocker: 231.007-T plan verification record status — **Reconciled & Archived** in `docs/plans/2026-11-11-post-237s-engine-build-supervisor-and-provenance-hardening-plan.md` & `239-S` Stage deliberation (`docs/decisions/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-deliberation.md`) |
+| `3F04A4C4` | **Archived in `239-S`** (`.backlogit/archive/stash.jsonl`) | Named Stage data-currency blocker: 231.009-T prerequisite prose — **Reconciled & Archived** in `.backlogit/archive/231.009-T.md`, `docs/plans/2026-11-11-post-237s-engine-build-supervisor-and-provenance-hardening-plan.md`, & `239-S` Stage deliberation (`docs/decisions/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-deliberation.md`) |
+| `A503F95D` | **Archived in `239-S`** (`.backlogit/archive/stash.jsonl`) | Named Stage data-currency blocker: 231-F summary and source references — **Reconciled & Archived** in `.backlogit/archive/231-F.md` & `239-S` Stage deliberation (`docs/decisions/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-deliberation.md`) |
+| `C06ED1AE` | **Archived in `239-S`** (`.backlogit/archive/stash.jsonl`) | Named Stage data-currency blocker: reassess `D20DC8E6` currency — **Reconciled & Archived** (verified resolved by commit `f620629d2053bd1dedc8cc52d85581df416c5503` in `internal/testgraph/testgraph.go`; both `C06ED1AE` and `D20DC8E6` archived in `239-S` Stage deliberation `docs/decisions/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-deliberation.md`) |
+| `F7443620` | **Archived in `239-S`** (`.backlogit/archive/stash.jsonl`) | Named Stage provenance blocker: reference gitlink disposition evidence — **Reconciled & Archived**: commit `f4a7f3ff6392c8d4111266d7f78abe977fa197e0` (`References updates`, authored by operator `Derek Williams <software.salt@gmail.com>` on `2026-11-12T23:00:21-08:00`) is the explicit operator-authored superproject gitlink update advancing the 9 `references/*` submodule pointers (`awesome-agents`, `awesome-copilot`, `hve-core`, `mattpocock-eng-skills`, `reality-check`, `skillopt`, `tokenmasterx`, `toon`, `waza`) on `feat/238-s-post-237-s-engine-compatibility-reference` (`PR #89`, merged in `014b78734338dca7e1ecb2186255467485e44c11`), cited by archived `stash:C69F7F35` and attested in `docs/decisions/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-deliberation.md` |
+| `1EE7E1F1` | Active in `.backlogit/stash.jsonl` | Evaluate extending the observation baseline to prefix-derived sibling subtasks |
+| `238B4BF7` | Active in `.backlogit/stash.jsonl` | Restore the golangci-lint standard linter set (`errcheck`, `ineffassign`, `staticcheck`, `unused`); about 39 pre-existing issues would surface |
+| `382E0D40` | Active in `.backlogit/stash.jsonl` | Closure process deviation: Pre-Mode report authored before the lock hold (Step 0(d) agreement not recorded as `agreed`); lock-holding wrapper or skill amendment needed |
 
 ## Compaction (P-020)
 
