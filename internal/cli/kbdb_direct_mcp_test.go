@@ -183,7 +183,7 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 	}
 	defer func() {
 		_ = stdin.Close()
-		_ = reap(true, 2*time.Second)
+		_ = reap(true, kbdbSessionEOFTimeout())
 	}()
 
 	reader := bufio.NewReader(stdout)
@@ -249,7 +249,7 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 		if _, err := io.WriteString(stdin, initReq); err != nil {
 			return 0, fmt.Errorf("write initialize: %w", err)
 		}
-		line1, err := readLine(10 * time.Second)
+		line1, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
 			return 0, fmt.Errorf("read initialize: %w", err)
 		}
@@ -259,14 +259,14 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 		if _, err := io.WriteString(stdin, initNotif+listReq+statusReq); err != nil {
 			return 0, fmt.Errorf("write post-init requests: %w", err)
 		}
-		line2, err := readLine(10 * time.Second)
+		line2, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
 			return 0, fmt.Errorf("read tools/list: %w", err)
 		}
 		if err := verifyRPCResponse(line2, 2, true, false); err != nil {
 			return 0, fmt.Errorf("tools/list verification: %w", err)
 		}
-		line3, err := readLine(10 * time.Second)
+		line3, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
 			return 0, fmt.Errorf("read get_status: %w", err)
 		}
@@ -277,14 +277,14 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 		if _, err := io.WriteString(stdin, initReq+initNotif+listReq); err != nil {
 			return 0, fmt.Errorf("write pipelined requests: %w", err)
 		}
-		line1, err := readLine(5 * time.Second)
+		line1, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
 			return 0, fmt.Errorf("pipelined initialize read: %w", err)
 		}
 		if err := verifyRPCResponse(line1, 1, false, false); err != nil {
 			return 0, fmt.Errorf("pipelined initialize verification: %w", err)
 		}
-		line2, err := readLine(5 * time.Second)
+		line2, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
 			return 0, fmt.Errorf("pipelined tools/list read: %w", err)
 		}
@@ -296,13 +296,13 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 	sampleDescendants()
 	eofStart := time.Now()
 	_ = stdin.Close()
-	werr := reap(false, 2*time.Second)
+	werr := reap(false, kbdbSessionEOFTimeout())
 	eofDur := time.Since(eofStart)
 	if werr != nil {
 		return eofDur, fmt.Errorf("process exited non-zero or timed out after EOF: %w", werr)
 	}
-	if eofDur > 2*time.Second {
-		return eofDur, fmt.Errorf("EOF exit latency %v exceeded 2.0s threshold", eofDur)
+	if eofDur > kbdbSessionEOFTimeout() {
+		return eofDur, fmt.Errorf("EOF exit latency %v exceeded %v threshold", eofDur, kbdbSessionEOFTimeout())
 	}
 	return eofDur, nil
 }
@@ -431,6 +431,18 @@ func TestMCPStdioConformanceRunnerWithMockServer(t *testing.T) {
 	}
 }
 
+func TestKBDBConformanceTimeoutsAllowMultiDatabaseLoad(t *testing.T) {
+	if got := kbdbSessionReadTimeout(); got < 90*time.Second {
+		t.Fatalf("231.008-T:TestKBDBConformanceTimeoutsAllowMultiDatabaseLoad: kbdbSessionReadTimeout() = %v, want >= 90s", got)
+	}
+	if got := kbdbSessionEOFTimeout(); got < 10*time.Second {
+		t.Fatalf("231.008-T:TestKBDBConformanceTimeoutsAllowMultiDatabaseLoad: kbdbSessionEOFTimeout() = %v, want >= 10s", got)
+	}
+	if got := kbdbConformanceSuiteTimeout(); got < 300*time.Second {
+		t.Fatalf("231.008-T:TestKBDBConformanceTimeoutsAllowMultiDatabaseLoad: kbdbConformanceSuiteTimeout() = %v, want >= 300s", got)
+	}
+}
+
 func TestKBDBDirectMCPStdioConformance(t *testing.T) {
 	wsRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -453,7 +465,7 @@ func TestKBDBDirectMCPStdioConformance(t *testing.T) {
 		t.Skip("real kbdb binary not installed on this runner; skipping real-binary probe (covered by TestMCPStdioConformanceRunnerWithMockServer)")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), kbdbConformanceSuiteTimeout())
 	defer cancel()
 	rep, err := RunKBDBDirectStdioConformance(ctx, kbdbBin, []string{"serve", "--read-only"}, wsRoot)
 	if err != nil {

@@ -55,6 +55,61 @@ func hasEngineDriftWarning(raw map[string]any) bool {
 	return false
 }
 
+func compatibilityWorkspace(t *testing.T, cascade, behaviors string) string {
+	t.Helper()
+	ws := t.TempDir()
+	dir := filepath.Join(ws, ".gsd")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := "backlog:\n  verified_cascade_minor_lines: [" + cascade + "]\n  verified_minor_lines: [" + behaviors + "]\n"
+	for name, content := range map[string]string{
+		"config.yaml":           config,
+		"backlog-registry.yaml": "tool_name: backlogit\n",
+		"harness-manifest.yaml": "artifacts: []\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ws
+}
+
+func TestVerifyWorkspace_EngineCompatibilityUsesTargetWorkspaceNotCallerEnv(t *testing.T) {
+	caller := compatibilityWorkspace(t, `"1.11"`, `"1.11"`)
+	target := compatibilityWorkspace(t, `"1.12"`, `"1.12"`)
+	t.Setenv("GSD_WORKSPACE", caller)
+	stubBacklogitEngineProbe(t, "backlogit", "1.12.0", "test", nil)
+	raw, err := VerifyWorkspaceMap(target, version.Home(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks, _ := raw["targeted_checks"].(map[string]any)
+	check, _ := checks["backlogit_engine_compatibility"].(map[string]any)
+	if check["engine_verdict"] != "VERIFIED" {
+		t.Fatalf("231.002-T:TestVerifyWorkspace_EngineCompatibilityUsesTargetWorkspaceNotCallerEnv: target workspace must govern probe: %v", check)
+	}
+}
+
+func TestVerifyWorkspace_UnverifiedEngineWarningReportsWorkspaceMinorLines(t *testing.T) {
+	caller := compatibilityWorkspace(t, `"1.11"`, `"1.11"`)
+	target := compatibilityWorkspace(t, `"1.42"`, `"1.42"`)
+	t.Setenv("GSD_WORKSPACE", caller)
+	stubBacklogitEngineProbe(t, "backlogit", "1.9.0", "test", nil)
+	raw, err := VerifyWorkspaceMap(target, version.Home(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, warning := range raw["warnings"].([]map[string]any) {
+		if warning["kind"] == "backlogit-engine-version-unverified" {
+			if message, _ := warning["message"].(string); strings.Contains(message, "verified minor lines: 1.42") {
+				return
+			}
+		}
+	}
+	t.Fatalf("231.002-T:TestVerifyWorkspace_UnverifiedEngineWarningReportsWorkspaceMinorLines: warning must use target cascade lines: %v", raw["warnings"])
+}
+
 func TestVerifyWorkspaceBacklogitEngineCompatibility(t *testing.T) {
 	t.Run("verified engine", func(t *testing.T) {
 		stubBacklogitEngineProbe(t, "backlogit", "1.12.0", "718e710", nil)

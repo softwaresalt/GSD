@@ -5,12 +5,14 @@ package shipmentclose
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -25,12 +27,41 @@ func system32Tool(name string) string {
 	return name
 }
 
-// isProcessAlivePlatform asks tasklist whether pid is present in the process table. A tasklist failure or timeout
-// is unknown liveness and reports alive (fail closed); only a successful run without the PID reports not alive.
+func resolveTasklistTool() (string, error) {
+	tool := system32Tool("tasklist")
+	if filepath.IsAbs(tool) {
+		return tool, nil
+	}
+	return exec.LookPath(tool)
+}
+
+// isProcessAlivePlatform checks a process handle first and falls back to tasklist on unknown errors.
+// An unavailable tasklist or failed fallback is unknown liveness and reports alive (fail closed).
 func isProcessAlivePlatform(pid int) bool {
+	tasklist, err := resolveTasklistTool()
+	if err != nil {
+		return true
+	}
+	if pid <= 0 {
+		return false
+	}
+	const processQueryLimitedInformation = 0x1000
+	const stillActive = 259
+	handle, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
+	if err == nil {
+		var code uint32
+		err = syscall.GetExitCodeProcess(handle, &code)
+		// The handle is no longer needed regardless of the query outcome.
+		_ = syscall.CloseHandle(handle)
+		if err == nil {
+			return code == stillActive
+		}
+	} else if errors.Is(err, syscall.Errno(87)) { // ERROR_INVALID_PARAMETER: no such PID
+		return false
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, system32Tool("tasklist"), "/FI", fmt.Sprintf("PID eq %d", pid), "/NH", "/FO", "CSV")
+	cmd := exec.CommandContext(ctx, tasklist, "/FI", fmt.Sprintf("PID eq %d", pid), "/NH", "/FO", "CSV")
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {

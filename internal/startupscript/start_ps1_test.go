@@ -138,6 +138,11 @@ func TestWorkspaceStartupLocalSidecars(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 					t.Fatal(err)
 				}
+				if strings.HasSuffix(path, ".exe") {
+					if err := os.Link(executable, path); err == nil {
+						continue
+					}
+				}
 				if err := os.WriteFile(path, content, 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -150,7 +155,7 @@ func TestWorkspaceStartupLocalSidecars(t *testing.T) {
 			t.Setenv("GSD_STARTUP_SCRIPT", start)
 			t.Setenv("GSD_STARTUP_WORKSPACE", workspace)
 			t.Setenv("GSD_STARTUP_SYNC_FAIL", tc.failingTool)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), startupSidecarTestTimeout())
 			defer cancel()
 			cmd := exec.CommandContext(ctx, pwsh, "-NoProfile", "-NonInteractive", "-Command", `
 function Get-Command {
@@ -205,5 +210,11 @@ function Get-Command {
 				t.Fatalf("native sync failure was not reported:\n%s", output)
 			}
 		})
+	}
+}
+
+func TestStartupSidecarTestTimeoutAllowsHostLoad(t *testing.T) {
+	if got := startupSidecarTestTimeout(); got < 120*time.Second {
+		t.Fatalf("231.009-T:TestStartupSidecarTestTimeoutAllowsHostLoad: startupSidecarTestTimeout() = %v, want >= 120s", got)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,226 @@ func engineProbeWorkspace(t *testing.T) (tmp, qDir, aDir string) {
 	_ = os.WriteFile(filepath.Join(qDir, "050-S.md"), []byte(shipMD), 0o644)
 	_ = os.WriteFile(filepath.Join(aDir, "050.001-T.md"), []byte(memMD), 0o644)
 	return tmp, qDir, aDir
+}
+
+func TestClassifyOnlyRejectsUnreadableObservationDirectory(t *testing.T) {
+	root := t.TempDir()
+	queue := filepath.Join(root, ".backlogit", "queue")
+	if err := os.MkdirAll(queue, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ship := "---\nid: 050-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items: [050.001-T]\n---\n"
+	if err := os.WriteFile(filepath.Join(queue, "050-S.md"), []byte(ship), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".backlogit", "archive"), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolved := ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("c", 64)}
+	out := RunClassifyOnly(root, "050-S", "050-F", strings.Repeat("b", 40), resolved, false)
+	if out.ExitCode != ExitInput || !strings.Contains(out.Message, "observation") || out.EvidencePath != nil {
+		t.Fatalf("unreadable observation directory must halt without evidence: %+v", out)
+	}
+}
+
+func TestCascadeCloseRejectsUnreadableObservationDirectoryBeforeInvocation(t *testing.T) {
+	root := t.TempDir()
+	queue := filepath.Join(root, ".backlogit", "queue")
+	if err := os.MkdirAll(queue, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ship := "---\nid: 050-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items: [050.001-T]\n---\n"
+	if err := os.WriteFile(filepath.Join(queue, "050-S.md"), []byte(ship), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(root, ".backlogit", "archive")
+	if err := os.WriteFile(archive, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	execs := stubShip(t, queue, archive)
+	resolved := ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("c", 64)}
+	out := RunCascadeClose(RunCascadeCloseOptions{Workspace: root, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: strings.Repeat("b", 40), Message: "Ship", Author: "ship", Resolved: resolved, Timeout: 60})
+	if out.ExitCode != ExitInput || !strings.Contains(out.Message, "observation") || *execs != 0 {
+		t.Fatalf("unreadable observation directory must halt before invocation: %+v, execs=%d", out, *execs)
+	}
+}
+
+func TestShipmentClose_EngineProbeUsesTargetWorkspaceNotCallerEnv(t *testing.T) {
+	const marker = "231.003-T:TestShipmentClose_EngineProbeUsesTargetWorkspaceNotCallerEnv"
+	caller, target := t.TempDir(), t.TempDir()
+	for _, entry := range []struct {
+		root, line string
+	}{{caller, "1.11"}, {target, "1.14"}} {
+		dir := filepath.Join(entry.root, ".gsd")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		config := "backlog:\n  verified_cascade_minor_lines: [\"" + entry.line + "\"]\n  verified_minor_lines: [\"" + entry.line + "\"]\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("GSD_WORKSPACE", caller)
+	stubProbe(t, probeResult{version: "1.14.0", commit: "abc1234"})
+	decision, _, err := probeEngineSemantics(target, "unused")
+	if err != nil || decision.EngineVerdict != gates.EngineVerdictVerified {
+		t.Fatalf("%s: target workspace must authorize 1.14, got %+v err=%v", marker, decision, err)
+	}
+}
+
+func TestBuildPreClose_SeparatesManifestMembersFromProtectedObservationSet(t *testing.T) {
+	const marker = "231.003-T:TestBuildPreClose_SeparatesManifestMembersFromProtectedObservationSet"
+	root := t.TempDir()
+	queue := filepath.Join(root, "queue")
+	if err := os.MkdirAll(queue, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"050-F":     "id: 050-F\nartifact_type: feature\nstatus: active\nchildren: [050.001-T, 050.002-T]\n",
+		"050.001-T": "id: 050.001-T\nartifact_type: task\nstatus: done\nparent_id: 050-F\n",
+		"050.002-T": "id: 050.002-T\nartifact_type: task\nstatus: queued\nparent_id: 050-F\n",
+		"050.003-T": "id: 050.003-T\nartifact_type: task\nstatus: queued\nparent_id: 050-F\n",
+		"100-DL":    "id: 100-DL\nartifact_type: deliberation\nstatus: queued\n",
+	}
+	for id, body := range files {
+		if err := os.WriteFile(filepath.Join(queue, id+".md"), []byte("---\n"+body+"---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent := "050-F"
+	class := gates.CascadeEligibilityResult{
+		ShipmentID: "050-S", ManifestItemIDs: []string{"050.001-T"},
+		Members: []gates.ShipmentMemberEntry{{ItemID: "050.001-T", ParentID: &parent}},
+	}
+	plan := gates.DispositionPlanResult{Entries: []gates.DeliberationDispositionEntry{{DeliberationID: "100-DL", Location: "queue"}}}
+	engine := gates.EngineSemanticsDecision{EngineVerdict: gates.EngineVerdictUnverified}
+	protected, err := captureProtectedObservationSnapshots(root, class, engine, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, snap := range protected {
+		ids = append(ids, snap.ItemID)
+	}
+	want := []string{"050-F", "050.002-T", "050.003-T", "100-DL"}
+	if !reflect.DeepEqual(ids, want) {
+		t.Errorf("%s: protected IDs = %v, want %v", marker, ids, want)
+	}
+	members := gates.CaptureMemberSnapshots(root, class.ManifestItemIDs)
+	pre := buildPreClose(class, gates.EngineSemanticsSimulation{}, engine, nil, 0, gates.ClosePathSelection{}, plan, members, nil, protected)
+	if !reflect.DeepEqual(pre["manifest_members"], snapshotMaps(members)) ||
+		!reflect.DeepEqual(pre["observation_set"], snapshotMaps(protected)) {
+		t.Errorf("%s: manifest and observation snapshots must be recorded separately: %#v", marker, pre)
+	}
+}
+
+func TestProtectedObservationSetIncludesSiblingDescendants(t *testing.T) {
+	root := t.TempDir()
+	queue := filepath.Join(root, "queue")
+	archive := filepath.Join(root, "archive")
+	for _, dir := range []string{queue, archive} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, item := range []struct{ dir, id, fields string }{
+		{queue, "050-F", "children: [050.001-T, 050.002-T]\n"},
+		{queue, "050.001-T", "parent_id: 050-F\n"},
+		{queue, "050.002-T", "parent_id: 050-F\nchildren: [050.002.001-ST, 050-F]\n"},
+		{archive, "050.002.001-ST", ""},
+		{queue, "050.002.002-ST", "parent_id: 050.002-T\n"},
+	} {
+		content := "---\nid: " + item.id + "\nstatus: queued\n" + item.fields + "---\n"
+		if err := os.WriteFile(filepath.Join(item.dir, item.id+".md"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent := "050-F"
+	class := gates.CascadeEligibilityResult{
+		ShipmentID: "050-S", ManifestItemIDs: []string{"050.001-T"},
+		Members: []gates.ShipmentMemberEntry{{ItemID: "050.001-T", ParentID: &parent}},
+	}
+	var ids []string
+	snapshots, err := captureProtectedObservationSnapshots(root, class, gates.EngineSemanticsDecision{}, gates.DispositionPlanResult{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, snap := range snapshots {
+		ids = append(ids, snap.ItemID)
+	}
+	want := []string{"050-F", "050.002-T", "050.002.001-ST", "050.002.002-ST"}
+	if !reflect.DeepEqual(ids, want) {
+		t.Fatalf("protected IDs = %v, want %v", ids, want)
+	}
+}
+
+func TestProtectedObservationSetIncludesUnlinkedHierarchySiblings(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"queue", "archive"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, item := range []struct{ dir, id, fields string }{
+		{"queue", "050-F", "children: [050.004-T]\n"},
+		{"queue", "050.001-T", ""},
+		{"queue", "050.002-T", ""},
+		{"archive", "050.003-T", "archived_status: shipped\n"},
+		{"queue", "050.005-T", "id: duplicate\n"},
+		{"queue", "050.006-T", ""},
+		{"archive", "050.006-T", ""},
+		{"queue", "050.009.001-T", ""},
+		{"queue", "0500.007-T", ""},
+		{"queue", "050.008-DL", ""},
+	} {
+		content := "---\nid: " + item.id + "\nstatus: queued\n" + item.fields + "---\n"
+		if err := os.WriteFile(filepath.Join(root, item.dir, item.id+".md"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	class := gates.CascadeEligibilityResult{
+		ShipmentID: "050-S", ManifestItemIDs: []string{"050.001-T"},
+		Members: []gates.ShipmentMemberEntry{{ItemID: "050.001-T"}},
+	}
+	snapshots, err := captureProtectedObservationSnapshots(root, class, gates.EngineSemanticsDecision{}, gates.DispositionPlanResult{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]string)
+	for _, snap := range snapshots {
+		got[snap.ItemID] = snap.Location
+	}
+	want := map[string]string{
+		"050-F": "queue", "050.002-T": "queue", "050.003-T": "archive",
+		"050.004-T": "missing", "050.005-T": "corrupt", "050.006-T": "corrupt",
+		"050.009.001-T": "queue",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("protected locations = %v, want %v", got, want)
+	}
+}
+
+func TestProtectedObservationSetSupportsAlphanumericAndManifestFeatures(t *testing.T) {
+	root := t.TempDir()
+	queue := filepath.Join(root, "queue")
+	if err := os.MkdirAll(queue, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"ABC-F", "ABC.001-T", "ABC.002-T"} {
+		if err := os.WriteFile(filepath.Join(queue, id+".md"), []byte("---\nid: "+id+"\nstatus: queued\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	class := gates.CascadeEligibilityResult{
+		ShipmentID: "123-S", ManifestItemIDs: []string{"ABC-F", "ABC.001-T"},
+	}
+	snapshots, err := captureProtectedObservationSnapshots(root, class, gates.EngineSemanticsDecision{}, gates.DispositionPlanResult{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) != 1 || snapshots[0].ItemID != "ABC.002-T" {
+		t.Errorf("protected siblings = %+v, want only ABC.002-T", snapshots)
+	}
 }
 
 func readEvidence(t *testing.T, out CascadeCloseOutcome) map[string]any {

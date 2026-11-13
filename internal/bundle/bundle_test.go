@@ -598,4 +598,3 @@ func TestVersionedBundleResolutionAndCompatibilityPolicy(t *testing.T) {
 		t.Fatalf("expected ErrActivationRecoveryRequired when uncommitted intent exists, got %v", err)
 	}
 }
-

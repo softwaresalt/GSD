@@ -2252,7 +2252,7 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 			"ok":     len(surfErrs) == 0,
 			"errors": surfErrs,
 		}
-		engineCheck, engineWarnings := checkBacklogitEngineCompatibility()
+		engineCheck, engineWarnings := checkBacklogitEngineCompatibility(wsAbs)
 		targetedChecks["backlogit_engine_compatibility"] = engineCheck
 		warnings = append(warnings, engineWarnings...)
 	}
@@ -2325,7 +2325,7 @@ var lookupBacklogitBinaryFunc = func() (string, bool) {
 // checkBacklogitEngineCompatibility probes the installed backlogit build against
 // the engine compatibility registry. It is advisory: drift yields a warning,
 // never a failure, so CI environments with older pinned binaries stay green.
-func checkBacklogitEngineCompatibility() (map[string]any, []map[string]any) {
+func checkBacklogitEngineCompatibility(workspacePath string) (map[string]any, []map[string]any) {
 	bin, found := lookupBacklogitBinaryFunc()
 	if !found {
 		return map[string]any{"ok": true, "probed": false, "status": "binary_not_installed"}, nil
@@ -2334,7 +2334,7 @@ func checkBacklogitEngineCompatibility() (map[string]any, []map[string]any) {
 	if err != nil {
 		return map[string]any{"ok": true, "probed": false, "status": "probe_failed", "error": err.Error()}, nil
 	}
-	report := gates.EvaluateEngineRegistryCompatibility(ver, commit, "cli")
+	report := gates.EvaluateEngineRegistryCompatibilityForWorkspace(workspacePath, ver, commit, "cli")
 	check := map[string]any{
 		"ok":                 true,
 		"probed":             true,
@@ -2345,10 +2345,11 @@ func checkBacklogitEngineCompatibility() (map[string]any, []map[string]any) {
 	}
 	var warns []map[string]any
 	if len(report.UnverifiedEntries) > 0 {
+		cascadeLines, _ := gates.LoadWorkspaceEngineCompatibility(workspacePath)
 		warns = append(warns, map[string]any{
 			"kind": "backlogit-engine-version-unverified",
 			"message": fmt.Sprintf("backlogit %s is not verified for engine behaviors %s (verified minor lines: %s)",
-				ver, strings.Join(report.UnverifiedEntries, ", "), strings.Join(gates.VerifiedCascadeEngineMinorLines, ", ")),
+				ver, strings.Join(report.UnverifiedEntries, ", "), strings.Join(cascadeLines, ", ")),
 		})
 	}
 	return check, warns
