@@ -38,8 +38,11 @@ var (
 	}
 
 	escalationRouteFields = []string{"model_family", "model_provider", "reasoning_effort"}
-	sitesList             = map[string]bool{"stage": true, "ship": true, "orchestrator": true}
-	kindsList             = map[string]bool{"route": true, "escalation": true}
+	// escalationDirectFields are the direct per-block fields that may not coexist with chain.
+	escalationDirectFields   = []string{"model_family", "model_provider", "reasoning_effort", "context_tier"}
+	escalationChainLevelKeys = map[string]bool{"route": true, "model_family": true, "model_provider": true, "reasoning_effort": true, "context_tier": true}
+	sitesList                = map[string]bool{"stage": true, "ship": true, "orchestrator": true}
+	kindsList                = map[string]bool{"route": true, "escalation": true}
 
 	// ModelRoutingKnownKeys is the closed set of keys recognized under model_routing.
 	ModelRoutingKnownKeys = map[string]bool{
@@ -55,6 +58,10 @@ var (
 		"alt_doc_review": true,
 		"routes":         true,
 		"bindings":       true,
+		// unavailable_routes / unavailable_families declare dispatchability denylists consumed by
+		// ordered escalation.chain resolution (040-DL D7 R2).
+		"unavailable_routes":   true,
+		"unavailable_families": true,
 	}
 
 	agentIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
@@ -209,29 +216,64 @@ func escalationBlocks(modelRouting map[string]any) (map[string]any, map[string]m
 	return flat, nested
 }
 
-// NestedEscalationDeclared returns true if any nested <role>.escalation declares a family, provider, or effort.
-func NestedEscalationDeclared(modelRouting map[string]any) bool {
-	_, nested := escalationBlocks(modelRouting)
-	for _, block := range nested {
-		if EscalationRouteHasAnyField(block) {
+// EscalationBlockHasChain returns true when an escalation block declares a chain key. A declared
+// chain is recognized even when malformed so validation can reject it instead of ignoring it.
+func EscalationBlockHasChain(block any) bool {
+	m, ok := block.(map[string]any)
+	if !ok {
+		return false
+	}
+	_, has := m["chain"]
+	return has
+}
+
+func escalationBlockHasDirectFields(block map[string]any) bool {
+	for _, f := range escalationDirectFields {
+		if nonblank(block[f]) {
 			return true
 		}
 	}
 	return false
 }
 
-// IsEscalationAmbiguous returns true when both legacy flat and any nested <role>.escalation declare a field.
+// NestedEscalationDeclared returns true if any nested <role>.escalation declares a family, provider, effort, or chain.
+func NestedEscalationDeclared(modelRouting map[string]any) bool {
+	_, nested := escalationBlocks(modelRouting)
+	for _, block := range nested {
+		if EscalationRouteHasAnyField(block) || EscalationBlockHasChain(block) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsEscalationAmbiguous returns true when the legacy flat escalation and any nested <role>.escalation
+// (fields or chain) are both declared, or when one <role>.escalation block declares chain alongside
+// direct escalation fields.
 func IsEscalationAmbiguous(modelRouting map[string]any) bool {
-	flat, _ := escalationBlocks(modelRouting)
-	return EscalationRouteHasAnyField(flat) && NestedEscalationDeclared(modelRouting)
+	flat, nested := escalationBlocks(modelRouting)
+	if EscalationRouteHasAnyField(flat) && NestedEscalationDeclared(modelRouting) {
+		return true
+	}
+	for _, block := range nested {
+		if EscalationBlockHasChain(block) && escalationBlockHasDirectFields(block) {
+			return true
+		}
+	}
+	return false
 }
 
 // EffectiveEscalationRoute resolves the effective (family, provider, effort) escalation route for one role.
+// A declared escalation.chain resolves to the first dispatchable, non-same-route level.
 func EffectiveEscalationRoute(modelRouting map[string]any, role string) (string, string, string) {
 	flat, nested := escalationBlocks(modelRouting)
 	block := nested[role]
 	if len(block) == 0 {
 		block = asMapping(asMapping(modelRouting[role])["escalation"])
+	}
+	if EscalationBlockHasChain(block) {
+		rr := resolveEscalation(modelRouting, role, nil)
+		return rr.ModelFamily, rr.ModelProvider, rr.ReasoningEffort
 	}
 	source := flat
 	if EscalationRouteHasAnyField(block) {
@@ -263,8 +305,270 @@ func escalationContextTierWithLabel(modelRouting map[string]any, role string) (s
 
 // EffectiveEscalationContextTier resolves the effective escalation context_tier for one role.
 func EffectiveEscalationContextTier(modelRouting map[string]any, role string) string {
+	_, nested := escalationBlocks(modelRouting)
+	block := nested[role]
+	if len(block) == 0 {
+		block = asMapping(asMapping(modelRouting[role])["escalation"])
+	}
+	if EscalationBlockHasChain(block) {
+		return resolveEscalation(modelRouting, role, nil).ContextTier
+	}
 	val, _ := escalationContextTierWithLabel(modelRouting, role)
 	return val
+}
+
+const (
+	escalationChainMaxLevels = 3
+
+	escalationChainInvalidPrefix = "ROUTING_ESCALATION_CHAIN_INVALID: "
+	escalationAmbiguousPrefix    = "AMBIGUOUS_ESCALATION_CONFIG: "
+)
+
+// unavailableList reads model_routing.<key> as a list of non-empty strings. ok is false when the
+// value is declared with an invalid shape. An absent or null key is an empty valid list.
+func unavailableList(modelRouting map[string]any, key string) ([]string, bool) {
+	raw, present := modelRouting[key]
+	if !present || raw == nil {
+		return nil, true
+	}
+	var items []string
+	switch v := raw.(type) {
+	case []string:
+		items = v
+	case []any:
+		for _, item := range v {
+			s, isStr := item.(string)
+			if !isStr {
+				return nil, false
+			}
+			items = append(items, s)
+		}
+	default:
+		return nil, false
+	}
+	out := make([]string, 0, len(items))
+	for _, s := range items {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return nil, false
+		}
+		out = append(out, s)
+	}
+	return out, true
+}
+
+func unavailableSet(modelRouting map[string]any, key string) map[string]bool {
+	items, _ := unavailableList(modelRouting, key)
+	set := make(map[string]bool, len(items))
+	for _, s := range items {
+		set[s] = true
+	}
+	return set
+}
+
+func chainLevels(block map[string]any) ([]map[string]any, string) {
+	var raw []any
+	switch v := block["chain"].(type) {
+	case []any:
+		raw = v
+	case []map[string]any:
+		for _, l := range v {
+			raw = append(raw, l)
+		}
+	default:
+		return nil, "escalation.chain must be a list of 1..3 levels"
+	}
+	if len(raw) < 1 || len(raw) > escalationChainMaxLevels {
+		return nil, fmt.Sprintf("escalation.chain must declare 1..%d levels, got %d", escalationChainMaxLevels, len(raw))
+	}
+	levels := make([]map[string]any, 0, len(raw))
+	for i, item := range raw {
+		level, ok := item.(map[string]any)
+		if !ok || level == nil {
+			return nil, fmt.Sprintf("escalation.chain[%d] must be a mapping", i)
+		}
+		for k := range level {
+			if !escalationChainLevelKeys[k] {
+				return nil, fmt.Sprintf("escalation.chain[%d] has unsupported key %q", i, k)
+			}
+		}
+		if rv, declared := level["route"]; declared && !nonblank(rv) {
+			return nil, fmt.Sprintf("escalation.chain[%d].route must be a non-empty string", i)
+		}
+		if !nonblank(level["route"]) && !EscalationRouteHasAnyField(level) {
+			return nil, fmt.Sprintf("escalation.chain[%d] must declare route or at least one of model_family/model_provider/reasoning_effort", i)
+		}
+		levels = append(levels, level)
+	}
+	return levels, ""
+}
+
+// ValidateEscalationChain validates the ordered escalation.chain shape, its ambiguity with direct
+// and legacy flat escalation fields, and the unavailable_routes/unavailable_families lists. It
+// validates one role, or all escalation roles when role is empty. It returns "" when valid, else
+// an AMBIGUOUS_ESCALATION_CONFIG or ROUTING_ESCALATION_CHAIN_INVALID message.
+func ValidateEscalationChain(modelRouting map[string]any, role string) string {
+	for _, key := range []string{"unavailable_routes", "unavailable_families"} {
+		if _, ok := unavailableList(modelRouting, key); !ok {
+			return fmt.Sprintf("%smodel_routing.%s must be a list of non-empty strings", escalationChainInvalidPrefix, key)
+		}
+	}
+	flat := asMapping(modelRouting["escalation"])
+	if _, has := flat["max_cycles"]; has {
+		return escalationChainInvalidPrefix + "model_routing.escalation.max_cycles is not supported"
+	}
+	roles := EscalationRoles
+	if role != "" {
+		roles = []string{role}
+	}
+	for _, r := range roles {
+		block, ok := asMapping(modelRouting[r])["escalation"].(map[string]any)
+		if !ok || block == nil {
+			continue
+		}
+		if _, has := block["max_cycles"]; has {
+			return fmt.Sprintf("%smodel_routing.%s.escalation.max_cycles is not supported", escalationChainInvalidPrefix, r)
+		}
+		if !EscalationBlockHasChain(block) {
+			continue
+		}
+		if escalationBlockHasDirectFields(block) {
+			return fmt.Sprintf("%smodel_routing.%s.escalation declares chain alongside direct escalation fields -- fail closed, never auto-pick a winner (040-DL D7). Use either chain or direct fields.", escalationAmbiguousPrefix, r)
+		}
+		if EscalationRouteHasAnyField(flat) {
+			return fmt.Sprintf("%smodel_routing.%s.escalation.chain is declared alongside the legacy flat model_routing.escalation -- fail closed, never auto-pick a winner (040-DL D7). Remove the legacy flat escalation.", escalationAmbiguousPrefix, r)
+		}
+		levels, errStr := chainLevels(block)
+		if errStr != "" {
+			return fmt.Sprintf("%smodel_routing.%s.%s", escalationChainInvalidPrefix, r, errStr)
+		}
+		for i, level := range levels {
+			if nonblank(level["route"]) {
+				if _, _, _, refErr := resolveRouteRef(modelRouting, strings.TrimSpace(asText(level["route"]))); refErr != "" {
+					return fmt.Sprintf("%smodel_routing.%s.escalation.chain[%d].route: %s", escalationChainInvalidPrefix, r, i, refErr)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+type chainTuple struct{ family, provider, effort string }
+
+// sameRoute mirrors the same-route guard: equal family with no conflicting provider or effort.
+func sameRoute(a, b chainTuple) bool {
+	if !nonblank(a.family) || a.family != b.family {
+		return false
+	}
+	if a.provider != "" && b.provider != "" && a.provider != b.provider {
+		return false
+	}
+	if a.effort != "" && b.effort != "" && a.effort != b.effort {
+		return false
+	}
+	return true
+}
+
+// chainLevelValues resolves one chain level's route fields: level fields, then the referenced route
+// entry, then the referenced tier (tier3 for a level without route). Labels are prefixed with the
+// level's resolution path.
+func chainLevelValues(modelRouting map[string]any, role string, idx int, level map[string]any) (map[string]string, []string, string, string) {
+	base := fmt.Sprintf("%s.escalation.chain[%d]", role, idx)
+	routeName := ""
+	tierKey := EscalationFallbackTier
+	var entry map[string]any
+	entryLabel := ""
+	if nonblank(level["route"]) {
+		routeName = strings.TrimSpace(asText(level["route"]))
+		e, tk, lbl, refErr := resolveRouteRef(modelRouting, routeName)
+		if refErr != "" {
+			return nil, nil, routeName, escalationChainInvalidPrefix + refErr
+		}
+		entry, tierKey, entryLabel = e, tk, lbl
+	}
+	tier := TierFallbackDict(modelRouting, tierKey)
+	values := make(map[string]string, 4)
+	var labels []string
+	for _, f := range escalationRouteFields {
+		switch {
+		case nonblank(level[f]):
+			values[f] = asText(level[f])
+			labels = append(labels, base+"."+f)
+		case entry != nil && entryLabel != "" && nonblank(entry[f]):
+			values[f] = asText(entry[f])
+			labels = append(labels, base+"."+entryLabel+"."+f)
+		default:
+			val, lbl := routeField(map[string]any{}, tier, f, "", tierKey)
+			values[f] = asText(val)
+			if lbl != nil && values[f] != "" {
+				labels = append(labels, base+"."+*lbl)
+			}
+		}
+	}
+	switch {
+	case nonblank(level["context_tier"]):
+		values["context_tier"] = asText(level["context_tier"])
+		labels = append(labels, base+".context_tier")
+	case entry != nil && entryLabel != "" && nonblank(entry["context_tier"]):
+		values["context_tier"] = asText(entry["context_tier"])
+		labels = append(labels, base+"."+entryLabel+".context_tier")
+	default:
+		val, lbl := routeField(map[string]any{}, tier, "context_tier", "", tierKey)
+		if nonblank(val) && lbl != nil {
+			values["context_tier"] = asText(val)
+			labels = append(labels, base+"."+*lbl)
+		} else {
+			values["context_tier"] = "default"
+			labels = append(labels, base+".default.context_tier")
+		}
+	}
+	return values, labels, routeName, ""
+}
+
+// resolveEscalationChain selects the first level that is dispatchable and not a same-route no-op
+// against the acting role's own route and earlier skipped levels.
+func resolveEscalationChain(modelRouting map[string]any, role string, installedRoles map[string]bool, levels []map[string]any) ResolvedRoute {
+	unavailRoutes := unavailableSet(modelRouting, "unavailable_routes")
+	unavailFamilies := unavailableSet(modelRouting, "unavailable_families")
+	var roleTuple *chainTuple
+	if _, roleInMR := modelRouting[role]; roleInMR || installedRoles[role] {
+		rr := resolveRoleRoute(modelRouting, role)
+		roleTuple = &chainTuple{rr.ModelFamily, rr.ModelProvider, rr.ReasoningEffort}
+	}
+	tc := EscalationFallbackTier
+	var skipped []chainTuple
+	sawUnavailable := false
+	var lastValues map[string]string
+	var lastLabels []string
+	for i, level := range levels {
+		values, labels, routeName, errStr := chainLevelValues(modelRouting, role, i, level)
+		if errStr != "" {
+			return errorRoute(role, "escalation", errStr)
+		}
+		lastValues, lastLabels = values, labels
+		tuple := chainTuple{values["model_family"], values["model_provider"], values["reasoning_effort"]}
+		if (routeName != "" && unavailRoutes[routeName]) || unavailFamilies[tuple.family] {
+			sawUnavailable = true
+			skipped = append(skipped, tuple)
+			continue
+		}
+		same := roleTuple != nil && sameRoute(*roleTuple, tuple)
+		for _, s := range skipped {
+			if sameRoute(s, tuple) {
+				same = true
+			}
+		}
+		if same {
+			skipped = append(skipped, tuple)
+			continue
+		}
+		return finishRoute(role, "escalation", values, &tc, labels, nil, nil, "nested_chain")
+	}
+	token := "ESCALATION_DEGRADED: same-route"
+	if sawUnavailable {
+		token = "ESCALATION_DEGRADED: route-unavailable"
+	}
+	return finishRoute(role, "escalation", lastValues, &tc, lastLabels, []string{token}, nil, "nested_chain")
 }
 
 // ResolvedRoute holds the resolution outcome for one invocation site.
@@ -432,6 +736,9 @@ func escalationFamilyLabel(modelRouting map[string]any, lbl *string) *string {
 }
 
 func resolveEscalation(modelRouting map[string]any, role string, installedRoles map[string]bool) ResolvedRoute {
+	if msg := ValidateEscalationChain(modelRouting, role); msg != "" {
+		return errorRoute(role, "escalation", msg)
+	}
 	if IsEscalationAmbiguous(modelRouting) {
 		return errorRoute(
 			role,
@@ -441,6 +748,10 @@ func resolveEscalation(modelRouting map[string]any, role string, installedRoles 
 	}
 	flat, nested := escalationBlocks(modelRouting)
 	block := nested[role]
+	if EscalationBlockHasChain(block) {
+		levels, _ := chainLevels(block)
+		return resolveEscalationChain(modelRouting, role, installedRoles, levels)
+	}
 	var source, routeLabel string
 	var route map[string]any
 	if EscalationRouteHasAnyField(block) {
@@ -472,6 +783,14 @@ func resolveEscalation(modelRouting map[string]any, role string, installedRoles 
 	ct, ctLbl := escalationContextTierWithLabel(modelRouting, role)
 	values["context_tier"] = ct
 	chain = append(chain, ctLbl)
+
+	// A chain-free escalation route whose resolved family is unavailable has no next level to
+	// advance to: it is chain-exhausted immediately (never an infinite retry on the same route).
+	if fam := values["model_family"]; nonblank(fam) &&
+		(unavailableSet(modelRouting, "unavailable_families")[fam] || unavailableSet(modelRouting, "unavailable_routes")[fam]) {
+		tc := EscalationFallbackTier
+		return finishRoute(role, "escalation", values, &tc, chain, []string{"ESCALATION_DEGRADED: chain-exhausted"}, nil, source)
+	}
 
 	var degraded []string
 	_, roleInMR := modelRouting[role]
