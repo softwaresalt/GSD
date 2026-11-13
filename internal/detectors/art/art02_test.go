@@ -254,6 +254,55 @@ func checkART02TargetFilesScoping(t *testing.T) {
 	}
 }
 
+func TestART02ReportsUnparseableAndMalformedQueueItems(t *testing.T) {
+	root := newArt02Workspace(t)
+	noFM := art02QueueDir + "/200.040-T.md"
+	writeArt02File(t, root, noFM, "No frontmatter at all.\n")
+	badYAML := art02QueueDir + "/200.041-T.md"
+	writeArt02File(t, root, badYAML, "---\nid: 200.041-T\nstatus: [unterminated\n---\n\nBody.\n")
+	findings := DetectART02(detectors.NewDetectorContext(root))
+	if !hasArt02Finding(findings, "unparseable", noFM) {
+		t.Fatalf("expected an unparseable finding for a queue item without frontmatter, got %+v", findings)
+	}
+	if !hasArt02Finding(findings, "unparseable", badYAML) {
+		t.Fatalf("expected an unparseable finding for a queue item with a YAML syntax error, got %+v", findings)
+	}
+}
+
+func TestART02FlagsMultipleHarnessSurfaceLabels(t *testing.T) {
+	root := newArt02Workspace(t)
+	rel := writeArt02Task(t, root, art02Task{
+		id:     "200.042-T",
+		labels: []string{"harness-surface:none", "harness-surface:harness-architect"},
+	})
+	if !hasArt02Finding(DetectART02(detectors.NewDetectorContext(root)), "harness-surface", rel) {
+		t.Fatalf("expected a finding for two harness-surface labels on %s", rel)
+	}
+}
+
+func TestART02SectionIgnoresFencedContent(t *testing.T) {
+	body := "## File Budget\n- `a/1.go`\n````text\n- not a path\n```\n- still fenced\n````\n- `a/2.go`\n\n## Acceptance Criteria\n```\nonly fenced\n```\n"
+	lines, found := art02Section(body, "File Budget")
+	if !found {
+		t.Fatalf("File Budget section not found")
+	}
+	var bullets int
+	for _, l := range lines {
+		if strings.HasPrefix(l, "- ") {
+			bullets++
+		}
+	}
+	if bullets != 2 {
+		t.Fatalf("expected 2 non-fenced bullets, got %d in %q", bullets, lines)
+	}
+	ac, _ := art02Section(body, "Acceptance Criteria")
+	for _, l := range ac {
+		if strings.TrimSpace(l) != "" {
+			t.Fatalf("fenced-only Acceptance Criteria must read as empty, got %q", ac)
+		}
+	}
+}
+
 func TestART02ZeroFindingsOnCurrentRepositoryQueue(t *testing.T) {
 	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {

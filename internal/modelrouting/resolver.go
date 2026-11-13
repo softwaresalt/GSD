@@ -796,9 +796,10 @@ func resolveEscalation(modelRouting map[string]any, role string, installedRoles 
 	_, roleInMR := modelRouting[role]
 	if roleInMR || installedRoles[role] {
 		roleRoute := resolveRoleRoute(modelRouting, role)
-		providerConflicts := roleRoute.ModelProvider != "" && values["model_provider"] != "" && roleRoute.ModelProvider != values["model_provider"]
-		effortConflicts := roleRoute.ReasoningEffort != "" && values["reasoning_effort"] != "" && roleRoute.ReasoningEffort != values["reasoning_effort"]
-		if nonblank(roleRoute.ModelFamily) && roleRoute.ModelFamily == values["model_family"] && !providerConflicts && !effortConflicts {
+		if sameRoute(
+			chainTuple{roleRoute.ModelFamily, roleRoute.ModelProvider, roleRoute.ReasoningEffort},
+			chainTuple{values["model_family"], values["model_provider"], values["reasoning_effort"]},
+		) {
 			degraded = []string{"ESCALATION_DEGRADED: same-route"}
 		}
 	}

@@ -24,6 +24,9 @@ const (
 
 	// defaultMaxFilesPerTask is the default task-width budget (files per task).
 	defaultMaxFilesPerTask = 3
+
+	// art02MaxItemBytes bounds how large a single backlog item file ART-02 will read.
+	art02MaxItemBytes = 1 << 20
 )
 
 var (
@@ -31,7 +34,7 @@ var (
 	art02ItemDirs     = []string{"queue", "archive"}
 	art02SchemeRe     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.\-]+:`)
 	art02BacktickRe   = regexp.MustCompile("^`[^`]+`(\\s.*)?$")
-	art02FenceRe      = regexp.MustCompile("^\\s*(```|~~~)")
+	art02FenceRe      = regexp.MustCompile("^\\s*(`{3,}|~{3,})")
 	art02SpaceRe      = regexp.MustCompile(`\s+`)
 )
 
@@ -66,7 +69,9 @@ func (it art02Item) isTask() bool {
 
 func (it art02Item) isOpen() bool {
 	s := strings.ToLower(strings.TrimSpace(it.Status))
-	return it.InQueue && (s == "queued" || s == "active")
+	// A queue item whose frontmatter could not be parsed and whose status could not be recovered
+	// is treated as open so that validateART02Task reports it instead of silently skipping it.
+	return it.InQueue && (s == "queued" || s == "active" || (!it.Parsed && s == ""))
 }
 
 // DetectART02 executes ART-02 against ctx. It validates queued/active task items under the
@@ -196,7 +201,11 @@ func loadART02Items(root string) []art02Item {
 			}
 			for _, e := range entries {
 				name := e.Name()
-				if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
+				// Only regular files are read: symlinks, devices and directories are skipped.
+				if !e.Type().IsRegular() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
+					continue
+				}
+				if info, ierr := e.Info(); ierr != nil || info.Size() > art02MaxItemBytes {
 					continue
 				}
 				raw, err := os.ReadFile(filepath.Join(dir, name))
@@ -258,15 +267,29 @@ func parseART02Item(raw string) art02Item {
 	return it
 }
 
-// art02Section returns the non-fenced lines of a level-2 section and whether it exists.
+// art02Section returns the non-fenced lines of a level-2 section and whether it exists. Fence
+// markers and the lines they enclose are excluded; a fence closes only on a marker of the same
+// character that is at least as long as the opening marker.
 func art02Section(body, heading string) ([]string, bool) {
 	var lines []string
-	found, inFence := false, false
+	found := false
+	var fenceChar byte
+	fenceLen := 0
 	for _, line := range strings.Split(body, "\n") {
-		if art02FenceRe.MatchString(line) {
-			inFence = !inFence
+		if m := art02FenceRe.FindStringSubmatch(line); m != nil {
+			marker := m[1]
+			switch {
+			case fenceLen == 0:
+				fenceChar, fenceLen = marker[0], len(marker)
+			case marker[0] == fenceChar && len(marker) >= fenceLen:
+				fenceChar, fenceLen = 0, 0
+			}
+			continue
 		}
-		if !inFence && strings.HasPrefix(line, "## ") {
+		if fenceLen > 0 {
+			continue
+		}
+		if strings.HasPrefix(line, "## ") {
 			if found {
 				break
 			}
@@ -329,16 +352,20 @@ func validateART02Task(root string, it art02Item, known map[string]bool, maxFile
 	}
 
 	// Harness surface label.
-	hasSurface := false
+	surfaceLabels := 0
 	for _, l := range it.Labels {
 		if strings.HasPrefix(strings.TrimSpace(l), "harness-surface:") {
-			hasSurface = true
-			break
+			surfaceLabels++
 		}
 	}
-	if !hasSurface {
+	switch {
+	case surfaceLabels == 0:
 		out = append(out, art02Finding("medium",
 			fmt.Sprintf("Task %s is missing a harness-surface:* label", it.ID),
+			"Declare exactly one harness-surface:<id> label on the task.", 0.95, it.Rel))
+	case surfaceLabels > 1:
+		out = append(out, art02Finding("medium",
+			fmt.Sprintf("Task %s declares %d harness-surface:* labels", it.ID, surfaceLabels),
 			"Declare exactly one harness-surface:<id> label on the task.", 0.95, it.Rel))
 	}
 

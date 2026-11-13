@@ -1362,8 +1362,6 @@ func loadCarryForwardYAML(workspacePath, path string) (map[string]any, error) {
 	return m, nil
 }
 
-// checkCarryForwardConfig validates the operator-owned .gsd/carry-forward.yaml, when present,
-// against the carry-forward contract. A missing file is valid; findings are advisory warnings.
 // CheckModelRoutingEscalationConfig validates model_routing escalation configuration: ordered
 // escalation.chain shape, chain/direct/legacy-flat ambiguity, and unavailable_routes /
 // unavailable_families. It returns one deduplicated message per violation (AMBIGUOUS_ESCALATION_CONFIG
@@ -1481,6 +1479,8 @@ func CheckEscalationChainDirectiveParity(home string) []string {
 	return errs
 }
 
+// checkCarryForwardConfig validates the operator-owned .gsd/carry-forward.yaml, when present,
+// against the carry-forward contract. A missing file is valid; findings are advisory warnings.
 func checkCarryForwardConfig(workspacePath, gsdHome string) (map[string]any, []map[string]any) {
 	rel := ".gsd/carry-forward.yaml"
 	// "ok" stays true: findings are advisory and must not fail the report (ReportHasFailures).
