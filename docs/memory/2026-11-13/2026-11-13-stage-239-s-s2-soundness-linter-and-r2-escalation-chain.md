@@ -44,6 +44,7 @@ status: "completed"
 ## 3. Gate Verdicts & Next Steps
 
 - `gsd harness resolve --workspace . --shipment 239-S --json`: `HARNESS_READY` (`exit_code: 0`, `reason_code: ALL_SURFACES_PRESENT`)
-- `size_composition` gate (`SHIP-8`, `ah-stage-sizing-v1`): `PASS` (`unsized: 0` int, `histogram: {"S": 9, "XS": 1}`)
+- `size_composition` gate (`SHIP-8`, `ah-stage-sizing-v1`): `PASS` under `[SC-B1]` / `[SC-B5]` (`unsized: 0` int, `histogram: {"S": 10}`, `10` tasks `232.001-T`..`232.010-T` all `size: S`, `ruleset_version: null`)
 - `gsd gate pipeline-topology --mode agent --shipment 239-S --phase pre_claim --json`: `PASS`
+- **Round-2 & Round-3 PR #91 Copilot Review Remediation**: Updated deliberation, plan, `.backlogit/queue/232.002-T.md`..`232.010-T.md`, `232-F.md`, `docs/closure/238-S-231-F-post-merge-closure.md`, and this session memory for `unavailable_routes`/`unavailable_families` in 1.4.0 schemas (`4567539346`), `gsd routing resolve --unavailable` CLI runtime availability fallback in `runRouting` / `buildRoutingDocument` exercised via `Run([]string{"routing", "resolve", ...})` (`4567539300`, `4567790714`), immediate `ESCALATION_DEGRADED: chain-exhausted` when a chain-free escalation route's resolved `model_family` is in `unavailable_families` or `unavailable_routes` (`4567790797`), `238-S` closure follow-up inventory status (`4567539379`), and `size_composition` histogram `{"S": 10}` (`4567790871`).
 - **Next Step**: Hand off `shipment_id: 239-S` (`feature_id: 232-F`) to the Orchestrator for Step 1.5 Staging Artifact Merge Gate publication (`chore/stage-239-S`) and subsequent `_Ship` execution.
