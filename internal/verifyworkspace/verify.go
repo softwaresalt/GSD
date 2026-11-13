@@ -1364,6 +1364,31 @@ func loadCarryForwardYAML(workspacePath, path string) (map[string]any, error) {
 
 // checkCarryForwardConfig validates the operator-owned .gsd/carry-forward.yaml, when present,
 // against the carry-forward contract. A missing file is valid; findings are advisory warnings.
+// CheckModelRoutingEscalationConfig validates model_routing escalation configuration: ordered
+// escalation.chain shape, chain/direct/legacy-flat ambiguity, and unavailable_routes /
+// unavailable_families. It returns one deduplicated message per violation (AMBIGUOUS_ESCALATION_CONFIG
+// or ROUTING_ESCALATION_CHAIN_INVALID) and nil for a valid or empty configuration.
+func CheckModelRoutingEscalationConfig(mr map[string]any) []string {
+	if len(mr) == 0 {
+		return nil
+	}
+	var errs []string
+	seen := map[string]bool{}
+	add := func(msg string) {
+		if msg != "" && !seen[msg] {
+			seen[msg] = true
+			errs = append(errs, msg)
+		}
+	}
+	for _, role := range modelrouting.EscalationRoles {
+		add(modelrouting.ValidateEscalationChain(mr, role))
+	}
+	if len(errs) == 0 && modelrouting.IsEscalationAmbiguous(mr) {
+		add("AMBIGUOUS_ESCALATION_CONFIG: both the legacy flat model_routing.escalation and at least one nested <role>.escalation are declared -- fail closed, never auto-pick a winner (F02FD596/H2)")
+	}
+	return errs
+}
+
 func checkCarryForwardConfig(workspacePath, gsdHome string) (map[string]any, []map[string]any) {
 	rel := ".gsd/carry-forward.yaml"
 	// "ok" stays true: findings are advisory and must not fail the report (ReportHasFailures).
@@ -1972,6 +1997,20 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	mrBlock, _ := config["model_routing"].(map[string]any)
 	if mrBlock == nil {
 		mrBlock = map[string]any{}
+	}
+	escErrs := CheckModelRoutingEscalationConfig(mrBlock)
+	if escErrs == nil {
+		escErrs = []string{}
+	}
+	targetedChecks["model_routing_escalation"] = map[string]any{
+		"ok":     len(escErrs) == 0,
+		"errors": escErrs,
+	}
+	for _, e := range escErrs {
+		blockers = append(blockers, map[string]any{
+			"kind":    "invalid-model-routing-escalation",
+			"message": e,
+		})
 	}
 	var overridesMap map[string]any
 	if configAuthoritative {

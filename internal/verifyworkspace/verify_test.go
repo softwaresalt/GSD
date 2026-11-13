@@ -2,6 +2,7 @@ package verifyworkspace
 
 import (
 	"archive/zip"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/schemacontracts"
 	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
@@ -1138,4 +1140,100 @@ func manifestMap(t *testing.T, home string) map[string]any {
 		t.Fatal(err)
 	}
 	return m
+}
+
+const escVerifyMarker232 = "232.005-T:TestVerifyWorkspaceEscalationChainValidation"
+
+func escLevelFamily232(family string) map[string]any {
+	return map[string]any{"model_family": family}
+}
+
+func escRouting232(role string, esc map[string]any, extra map[string]any) map[string]any {
+	mr := map[string]any{role: map[string]any{"escalation": esc}}
+	for k, v := range extra {
+		mr[k] = v
+	}
+	return mr
+}
+
+func escSchemaErrCount232(t *testing.T, raw []byte, doc map[string]any) int {
+	t.Helper()
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatalf("%s: invalid schema JSON: %v", escVerifyMarker232, err)
+	}
+	return len(jsonschema.Validate(schema, doc))
+}
+
+func TestVerifyWorkspaceEscalationChainValidation(t *testing.T) {
+	twoLevels := []any{escLevelFamily232("gpt-6.1-sol"), escLevelFamily232("gemini-4-argon")}
+
+	// (a) CheckModelRoutingEscalationConfig.
+	flatAndChain := escRouting232("stage", map[string]any{"chain": twoLevels}, map[string]any{"escalation": escLevelFamily232("gpt-6.1-sol")})
+	for name, mr := range map[string]map[string]any{
+		"chain+direct":       escRouting232("stage", map[string]any{"chain": twoLevels, "model_family": "gpt-6.1-sol"}, nil),
+		"chain+legacy-flat":  flatAndChain,
+		"legacy-flat+nested": escRouting232("ship", escLevelFamily232("gpt-6.1-sol"), map[string]any{"escalation": escLevelFamily232("gemini-4-argon")}),
+	} {
+		errs := CheckModelRoutingEscalationConfig(mr)
+		if len(errs) == 0 || !strings.Contains(strings.Join(errs, "\n"), "AMBIGUOUS_ESCALATION_CONFIG") {
+			t.Fatalf("%s: %s must report AMBIGUOUS_ESCALATION_CONFIG, got %v", escVerifyMarker232, name, errs)
+		}
+	}
+	for name, mr := range map[string]map[string]any{
+		"max_cycles":              escRouting232("stage", map[string]any{"chain": twoLevels, "max_cycles": 2}, nil),
+		"empty-chain":             escRouting232("stage", map[string]any{"chain": []any{}}, nil),
+		"four-levels":             escRouting232("ship", map[string]any{"chain": []any{escLevelFamily232("a"), escLevelFamily232("b"), escLevelFamily232("c"), escLevelFamily232("d")}}, nil),
+		"non-list-unavailable":    escRouting232("stage", map[string]any{"chain": twoLevels}, map[string]any{"unavailable_routes": "x"}),
+		"blank-unavailable-items": escRouting232("stage", map[string]any{"chain": twoLevels}, map[string]any{"unavailable_families": []any{""}}),
+	} {
+		errs := CheckModelRoutingEscalationConfig(mr)
+		if len(errs) == 0 || !strings.Contains(strings.Join(errs, "\n"), "ROUTING_ESCALATION_CHAIN_INVALID") {
+			t.Fatalf("%s: %s must report ROUTING_ESCALATION_CHAIN_INVALID, got %v", escVerifyMarker232, name, errs)
+		}
+	}
+	for name, mr := range map[string]map[string]any{
+		"valid-chain+unavailable": escRouting232("stage", map[string]any{"chain": twoLevels}, map[string]any{"unavailable_routes": []any{"architect"}, "unavailable_families": []any{"gpt-6.1-sol"}}),
+		"chain-free":              escRouting232("stage", escLevelFamily232("gpt-6.1-sol"), nil),
+		"empty":                   {},
+	} {
+		if errs := CheckModelRoutingEscalationConfig(mr); len(errs) != 0 {
+			t.Fatalf("%s: %s must report 0 errors, got %v", escVerifyMarker232, name, errs)
+		}
+	}
+
+	// (b) The version-selected schema and the root schema agree on 1.4.0-only features.
+	home := version.Home()
+	rootRaw, err := os.ReadFile(filepath.Join(home, "schemas", "harness-config.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := func(ver string, mr map[string]any) map[string]any {
+		return map[string]any{"schema_version": ver, "model_routing": mr}
+	}
+	validate := func(label string, d map[string]any, wantErrors bool) {
+		t.Helper()
+		selected, err := schemacontracts.ReadContractSchemaBytes("config", home, d)
+		if err != nil {
+			t.Fatalf("%s: version-selected schema for %s: %v", escVerifyMarker232, label, err)
+		}
+		for src, raw := range map[string][]byte{"version-selected": selected, "root": rootRaw} {
+			if got := escSchemaErrCount232(t, raw, d) > 0; got != wantErrors {
+				t.Fatalf("%s: %s schema: %s want errors=%v", escVerifyMarker232, src, label, wantErrors)
+			}
+		}
+	}
+	chainBlock := map[string]any{"chain": twoLevels}
+	unavail := map[string]any{"unavailable_routes": []any{"architect"}, "unavailable_families": []any{"gpt-6.1-sol"}}
+	validate("1.4.0 chain", doc("1.4.0", escRouting232("stage", chainBlock, nil)), false)
+	validate("1.4.0 ship chain + unavailable", doc("1.4.0", escRouting232("ship", chainBlock, unavail)), false)
+	validate("1.4.0 chain-free", doc("1.4.0", escRouting232("stage", escLevelFamily232("gpt-6.1-sol"), nil)), false)
+	validate("1.3.0 chain-free", doc("1.3.0", escRouting232("stage", escLevelFamily232("gpt-6.1-sol"), nil)), false)
+	validate("1.3.0 chain", doc("1.3.0", escRouting232("stage", chainBlock, nil)), true)
+	validate("1.3.0 unavailable_routes", doc("1.3.0", map[string]any{"unavailable_routes": []any{"architect"}}), true)
+	validate("1.3.0 unavailable_families", doc("1.3.0", map[string]any{"unavailable_families": []any{"gpt-6.1-sol"}}), true)
+	validate("1.4.0 max_cycles", doc("1.4.0", escRouting232("stage", map[string]any{"chain": twoLevels, "max_cycles": 2}, nil)), true)
+	validate("1.4.0 chain+direct", doc("1.4.0", escRouting232("stage", map[string]any{"chain": twoLevels, "model_family": "x"}, nil)), true)
+	validate("1.4.0 chain+flat", doc("1.4.0", flatAndChain), true)
+	validate("1.4.0 bad unavailable item", doc("1.4.0", map[string]any{"unavailable_routes": []any{""}}), true)
 }
