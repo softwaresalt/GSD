@@ -14,8 +14,9 @@ The resolved checkpoint `.backlogit/checkpoints/checkpoint-20261111-045849.json`
 records a pre-U4 partial safe-close, not a completed closure. Its
 `closure_state` expressly forbade committing that partial state. The two
 early reconciliation reports were local-only evidence of that attempt;
-neither is present in `main` or the current worktree. Their absence does
-not erase the checkpoint's historical account or imply they were published.
+neither is present on `main` or at observed revision
+`41f015815e68c920b5fe171ea80de1014a283612`. Their absence does not erase
+the checkpoint's historical account or imply they were published.
 
 | Checkpoint `context.evidence` path | Provenance and disposition |
 |---|---|
@@ -48,13 +49,13 @@ into a completed operation.
 
 ## Invariance Evidence
 
-The checkpoint was not edited; its working-tree SHA-256 invariance check
-is recorded in the task's verification evidence. At observed revision
-`41f015815e68c920b5fe171ea80de1014a283612`, the checkpoint blob's SHA-256
-is `d946ff39cdb9d0982d3f4321a6762c5e5ad35086267f38501cf1426a9e134b19`.
+The checkpoint was not edited, as recorded in the task's verification
+evidence. At observed revision `41f015815e68c920b5fe171ea80de1014a283612`,
+the checkpoint blob's SHA-256 is
+`d946ff39cdb9d0982d3f4321a6762c5e5ad35086267f38501cf1426a9e134b19`.
 At that same observed revision, the archived Stage memory's blob is
 byte-identical to the source blob before compaction commit `f834ca75`,
 both SHA-256
 `ee6f850d6d4156e952709213eca3f296c941e0d543f7b476289bb70641a1bd75`.
-Its existing Windows checkout uses CRLF bytes; the worktree file was
-preserved unchanged, and its LF-normalized content matches that blob.
+The historical Windows checkout used CRLF bytes; its LF-normalized content
+matched that blob.

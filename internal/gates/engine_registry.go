@@ -207,6 +207,7 @@ func engineCompatibilityFields(node *yaml.Node, names ...string) (map[string]yam
 				return nil
 			}
 			copy.Content = nil
+			seenKeys := make(map[string]bool)
 			for i := 0; i < len(n.Content); i += 2 {
 				key, value := n.Content[i], n.Content[i+1]
 				if key == nil || value == nil {
@@ -219,6 +220,10 @@ func engineCompatibilityFields(node *yaml.Node, names ...string) (map[string]yam
 					}
 				} else if !wanted[key.Value] {
 					continue
+				} else if seenKeys[key.Value] {
+					return nil
+				} else {
+					seenKeys[key.Value] = true
 				}
 				copy.Content = append(copy.Content, key, value)
 			}
