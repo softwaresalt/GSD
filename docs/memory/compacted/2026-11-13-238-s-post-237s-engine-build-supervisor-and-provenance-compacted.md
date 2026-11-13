@@ -29,12 +29,14 @@ Copilot shadow review was clean at round 2.
 
 ## Closure Outcome and Lessons
 
-The CLI classified `CASCADE` with a `VERIFIED` 1.13.0 CLI engine. Pre-close
-reconcile agreement passed. The separately operator-authorized destructive
+The CLI classified `CASCADE` with a `VERIFIED` 1.13.0 CLI engine. The
+Pre-Mode report was authored before the lock hold, so the Step 0(d)
+agreement check is a disclosed deviation and is not recorded as `agreed`
+(follow-up `382E0D40`). The separately operator-authorized destructive
 `gsd shipment cascade-close` ran detached with `--timeout 2010`, exited 0,
 and recorded `post_close`, `mutation_state: completed`, postconditions
 `pass`. The feature, ten tasks, and shipment are archived (shipment
-`archived_status: shipped`). The shipment lock was held continuously across
+`archived_status: shipped`). The shipment lock was held across
 the detached run. The disposition set was empty; no deliberation was
 archived. All 15 operator-listed source stash entries had already been
 archived by Stage, so Ship archived none.
@@ -47,7 +49,8 @@ and `docs/closure/238-S-231-F-post-merge-closure.md`.
 Fourteen deferred entries remain active and unchanged for Stage triage:
 `D65CAF5A`, `D20DC8E6`, `7BF118CB`, `57C7F521`, `D79171F2`, `C425C777`,
 `E3F687A1`, `9DCE6DAE`, `3F04A4C4`, `A503F95D`, `C06ED1AE`, `F7443620`,
-`1EE7E1F1`, and `238B4BF7`. Seven of them are named Stage
+`1EE7E1F1`, and `238B4BF7`, plus closure follow-up `382E0D40` (Step 0(d)
+lock-hold deviation). Seven of the fourteen are named Stage
 data-currency or provenance blockers (`C425C777`, `E3F687A1`, `9DCE6DAE`,
 `3F04A4C4`, `A503F95D`, `C06ED1AE`, `F7443620`).
 

@@ -42,9 +42,13 @@ body carries current-HEAD readiness and hosted-review state.
 
 The CLI classified `CASCADE`, engine `VERIFIED` (backlogit 1.13.0, commit
 `5d47e8d`, CLI surface), selected `cascade`, and the `--classify-only` run
-recorded the pre-mutation evidence. Step 0(d) agreement with
-`.backlogit/reconcile/238-S-pre-20261113T173051Z.md` was **agreed**
-(classifier verdict `CASCADE`, qualifying set `[231-F]`).
+recorded the pre-mutation evidence. The Step 0(d) agreement check is **not
+recorded as `agreed`**: this closure missed the skill's requirement that the
+compared Pre-Mode report be returned by a Pre-Mode run inside the same lock
+hold (see the disclosed deviation below). The report
+`.backlogit/reconcile/238-S-pre-20261113T173051Z.md` and the evidence record
+do show equal content (classifier verdict `CASCADE`, qualifying set `[231-F]`),
+but that equality was checked outside the required lock hold.
 
 The separately operator-authorized destructive close (ActionResult: applied;
 per-closure approval, not inherited from the dark-mode merge pre-authorization)
@@ -59,11 +63,27 @@ results were treated only as "still running".
 The reconcile lock on `.backlogit/queue/238-S.md` was held from before the
 detached start, through a fingerprint re-verification of all eleven manifest
 members against the evidence record (zero drift), through the close and the
-archive checks, and was released with its in-memory token. Disclosure: the
-pre-close report was authored from read-only observation immediately before
-lock acquisition, because the lock token cannot persist across separate tool
-invocations. Releasing reported that the target path was already archived,
-which is expected after the shipment moved.
+archive checks, and was released with its in-memory token. Releasing reported
+that the target path was already archived, which is expected after the
+shipment moved.
+
+**Disclosed deviation (Step 0(d) / Pre-Mode lock hold).** The lock token
+cannot persist across separate tool invocations, so the pre-close Pre-Mode
+report was authored from read-only observation at 17:30:51Z, before the lock
+was acquired, rather than by a Pre-Mode run inside the same lock hold. The
+in-lock fingerprint check covered only the eleven known members' bytes, not
+new manifest changes, orphans, or new descendants, so it does not substitute
+for the required report. Compensating evidence, none of which restores the
+missing same-lock report: the mutating command itself re-checked the
+`cascade`-selected `--classify-only` record and the engine before invoking,
+and its own `post_close.bundle.pre_classification` captured at execution
+records qualifying set `[231-F]`, an empty out-of-manifest descendant set,
+and no unsafe live children. The destructive close was not and will not be
+rerun to recreate historical evidence. No operator disposition of this
+deviation has been obtained yet; it is reported to the Orchestrator and the
+operator for acknowledgment and captured as follow-up `382E0D40` for Stage
+triage (a lock-holding wrapper that can run Pre-Mode, the close, and
+Post-Mode in one lock hold).
 
 All eleven manifest members and the shipment are archived. The feature and ten
 tasks now carry `archived_status: done` (recorded as `null` before the
@@ -181,8 +201,10 @@ deliberation advisory is invented for an empty set.
 ## Follow-ups
 
 All fourteen existing entries remain unchanged and active in
-`.backlogit/stash.jsonl`; no duplicate or backfilled capture is created.
-Stage owns their future triage and separate scope authorization.
+`.backlogit/stash.jsonl`; no duplicate or backfilled capture is created for
+them. One new closure follow-up, `382E0D40`, records the Step 0(d) lock-hold
+deviation above. Stage owns their future triage and separate scope
+authorization.
 
 | ID | Residual risk / named blocker |
 |---|---|
@@ -200,6 +222,7 @@ Stage owns their future triage and separate scope authorization.
 | `F7443620` | Named Stage provenance blocker: reference gitlink disposition evidence |
 | `1EE7E1F1` | Evaluate extending the observation baseline to prefix-derived sibling subtasks |
 | `238B4BF7` | Restore the golangci-lint standard linter set (`errcheck`, `ineffassign`, `staticcheck`, `unused`); about 39 pre-existing issues would surface |
+| `382E0D40` | Closure process deviation: Pre-Mode report authored before the lock hold (Step 0(d) agreement not recorded as `agreed`); lock-holding wrapper or skill amendment needed |
 
 ## Compaction (P-020)
 
