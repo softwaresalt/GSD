@@ -194,6 +194,70 @@ func TestEscalationChainDirectiveParity(t *testing.T) {
 			t.Fatalf("%s: %s: expected an error mentioning %q, got %v", escParityMarker232, name, tc.want, errs)
 		}
 	}
+
+	// VerifyWorkspaceMap must populate targeted_checks["escalation_chain_directive_parity"]
+	// (ok: true when clean, ok: false + blocker when drifted).
+	cleanReport, err := VerifyWorkspaceMap(version.Home(), version.Home(), t.TempDir())
+	if err != nil {
+		t.Fatalf("VerifyWorkspaceMap(clean): %v", err)
+	}
+	tcMap, _ := cleanReport["targeted_checks"].(map[string]any)
+	parityCheck, ok := tcMap["escalation_chain_directive_parity"].(map[string]any)
+	if !ok {
+		t.Fatalf("VerifyWorkspaceMap must populate targeted_checks[escalation_chain_directive_parity], got keys=%v", tcMap)
+	}
+	if parityOK, _ := parityCheck["ok"].(bool); !parityOK {
+		t.Fatalf("expected escalation_chain_directive_parity.ok=true on clean repo, got %+v", parityCheck)
+	}
+
+	driftedHome := copyEscParityHome232(t)
+	mutateEscParityFile232(t, driftedHome, ".github/agents/_ship.agent.md", func(s string) string {
+		return strings.ReplaceAll(s, "--unavailable", "--unavail")
+	})
+	driftReport, err := VerifyWorkspaceMap(driftedHome, driftedHome, t.TempDir())
+	if err != nil {
+		t.Fatalf("VerifyWorkspaceMap(drifted): %v", err)
+	}
+	driftTC, _ := driftReport["targeted_checks"].(map[string]any)
+	driftParity, ok := driftTC["escalation_chain_directive_parity"].(map[string]any)
+	if !ok {
+		t.Fatalf("VerifyWorkspaceMap(drifted) missing targeted_checks[escalation_chain_directive_parity]")
+	}
+	if parityOK, _ := driftParity["ok"].(bool); parityOK {
+		t.Fatalf("expected escalation_chain_directive_parity.ok=false on drifted mirror, got %+v", driftParity)
+	}
+	blockers, _ := driftReport["blockers"].([]map[string]any)
+	foundParityBlocker := false
+	for _, b := range blockers {
+		if b["kind"] == "escalation-chain-directive-parity" {
+			foundParityBlocker = true
+			break
+		}
+	}
+	if !foundParityBlocker {
+		t.Fatalf("expected escalation-chain-directive-parity blocker in VerifyWorkspaceMap report, got %+v", blockers)
+	}
+
+	// Retired model names in unrelated historical notes outside the escalation directive section
+	// must NOT trigger false-positive stale-route-claim errors, while the same token inside the
+	// Escalation section MUST be flagged.
+	noteHome := copyEscParityHome232(t)
+	mutateEscParityFile232(t, noteHome, ".github/agents/_ship.agent.md", func(s string) string {
+		return "# Ship\n\nHistorical note: previously used gpt-6-sol in 2026-09.\n\n" + s[strings.Index(s, "You are the Ship agent"):]
+	})
+	for _, errMsg := range CheckEscalationChainDirectiveParity(noteHome) {
+		if strings.Contains(errMsg, "stale route claim") {
+			t.Fatalf("retired model name outside escalation section must not trigger stale route claim, got: %s", errMsg)
+		}
+	}
+	escHome := copyEscParityHome232(t)
+	mutateEscParityFile232(t, escHome, ".github/agents/_ship.agent.md", func(s string) string {
+		return s + "\nFallback stale note: gpt-6-sol.\n"
+	})
+	escErrs := strings.Join(CheckEscalationChainDirectiveParity(escHome), "\n")
+	if !strings.Contains(escErrs, "stale route claim") || !strings.Contains(escErrs, "gpt-6-sol") {
+		t.Fatalf("retired model name inside escalation section must trigger stale route claim, got: %s", escErrs)
+	}
 }
 
 func TestCircuitBreakerYAMLSafetyRegressionCases(t *testing.T) {
