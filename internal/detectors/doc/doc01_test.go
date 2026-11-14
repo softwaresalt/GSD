@@ -287,6 +287,18 @@ close_evidence: %q
 		if !hasFindingToken(findingsEmptyEv, "DOC-01/evidence-identity-mismatch") {
 			t.Fatalf("expected DOC-01/evidence-identity-mismatch when evidence JSON omits shipment_id, got %+v", findingsEmptyEv)
 		}
+
+		// Case 4: merge_commit_sha mismatch and close_path mismatch in evidence JSON must trigger DOC-01/evidence-identity-mismatch.
+		writeDocTestFile(t, tmp, "docs/closure/evidence/201-S-151-F-close-evidence.json", `{"shipment_id":"201-S","merge_commit_sha":"ffffffffffffffffffffffffffffffffffffffff","close_path":"cascade"}`)
+		findingsSHA := Detect(ctxEvOnly)
+		if !hasFindingToken(findingsSHA, "DOC-01/evidence-identity-mismatch") {
+			t.Fatalf("expected DOC-01/evidence-identity-mismatch on merge_commit_sha mismatch, got %+v", findingsSHA)
+		}
+		writeDocTestFile(t, tmp, "docs/closure/evidence/201-S-151-F-close-evidence.json", `{"shipment_id":"201-S","merge_commit_sha":"0123456789abcdef0123456789abcdef01234567","close_path":"safe_close"}`)
+		findingsCP := Detect(ctxEvOnly)
+		if !hasFindingToken(findingsCP, "DOC-01/evidence-identity-mismatch") {
+			t.Fatalf("expected DOC-01/evidence-identity-mismatch on close_path mismatch, got %+v", findingsCP)
+		}
 	})
 }
 

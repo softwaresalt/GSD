@@ -382,7 +382,7 @@ func collectDeclaredModelFamilies(modelRouting map[string]any) map[string]bool {
 		}
 	}
 	for _, tk := range []string{"tier1", "tier2", "tier3"} {
-		addFamily(TierDict(modelRouting, tk))
+		addFamily(TierFallbackDict(modelRouting, tk))
 	}
 	for _, rk := range []string{"orchestrator", "stage", "ship", "anchor_review", "alt_review", "alt_doc_review", "escalation"} {
 		m := asMapping(modelRouting[rk])

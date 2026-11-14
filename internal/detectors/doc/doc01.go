@@ -326,6 +326,13 @@ func validateClosureArtifact(root, relPath, backlogDir string, hasBacklog bool) 
 			"Record the full 40-character lowercase merge commit SHA.",
 		))
 	}
+	if cp := values["close_path"]; cp != "" && cp != "cascade" && cp != "safe_close" {
+		findings = append(findings, docFinding(
+			fmt.Sprintf("Closure artifact %q close_path %q must be cascade or safe_close (DOC-01/closure-status-invalid)", relPath, cp),
+			[]string{relPath},
+			"Set close_path in frontmatter to cascade or safe_close.",
+		))
+	}
 	sid := values["shipment_id"]
 	fid := values["feature_id"]
 	if sid != "" && fid != "" {
@@ -353,7 +360,7 @@ func validateClosureArtifact(root, relPath, backlogDir string, hasBacklog bool) 
 
 	// Check 4: Repo-relative close_evidence JSON existence + provenance + backlog citations.
 	if evRel := values["close_evidence"]; evRel != "" {
-		findings = append(findings, checkCloseEvidence(root, relPath, sid, evRel)...)
+		findings = append(findings, checkCloseEvidence(root, relPath, sid, values["merge_commit_sha"], values["close_path"], evRel)...)
 	}
 	if hasBacklog {
 		for _, id := range []string{sid, fid} {
@@ -458,7 +465,7 @@ func countMarkdownTableCols(row string) int {
 	return cols
 }
 
-func checkCloseEvidence(root, relPath, shipmentID, evRel string) []detectors.DetectorFinding {
+func checkCloseEvidence(root, relPath, shipmentID, mergeCommitSHA, closePath, evRel string) []detectors.DetectorFinding {
 	evAbs, err := ops.ResolveContainedPath(root, evRel)
 	if err != nil {
 		return []detectors.DetectorFinding{
@@ -499,18 +506,49 @@ func checkCloseEvidence(root, relPath, shipmentID, evRel string) []detectors.Det
 			),
 		}
 	}
+	var findings []detectors.DetectorFinding
 	evSID, _ := payload["shipment_id"].(string)
 	evSID = strings.TrimSpace(evSID)
 	if shipmentID != "" && evSID != shipmentID {
-		return []detectors.DetectorFinding{
-			docFinding(
-				fmt.Sprintf("Closure artifact %q shipment_id %q mismatches close_evidence %q shipment_id %q (DOC-01/evidence-identity-mismatch)", relPath, shipmentID, evRel, evSID),
-				[]string{relPath, evRel},
-				"Ensure close_evidence JSON shipment_id matches the closure frontmatter shipment_id.",
-			),
+		findings = append(findings, docFinding(
+			fmt.Sprintf("Closure artifact %q shipment_id %q mismatches close_evidence %q shipment_id %q (DOC-01/evidence-identity-mismatch)", relPath, shipmentID, evRel, evSID),
+			[]string{relPath, evRel},
+			"Ensure close_evidence JSON shipment_id matches the closure frontmatter shipment_id.",
+		))
+	}
+	evSHA, _ := payload["merge_commit_sha"].(string)
+	if strings.TrimSpace(evSHA) == "" {
+		evSHA, _ = payload["sha"].(string)
+	}
+	evSHA = strings.TrimSpace(evSHA)
+	if mergeCommitSHA != "" && evSHA != "" && !strings.EqualFold(evSHA, mergeCommitSHA) {
+		findings = append(findings, docFinding(
+			fmt.Sprintf("Closure artifact %q merge_commit_sha %q mismatches close_evidence %q sha %q (DOC-01/evidence-identity-mismatch)", relPath, mergeCommitSHA, evRel, evSHA),
+			[]string{relPath, evRel},
+			"Ensure close_evidence JSON merge_commit_sha/sha matches the closure frontmatter merge_commit_sha.",
+		))
+	}
+	evClosePath, _ := payload["close_path"].(string)
+	if strings.TrimSpace(evClosePath) == "" {
+		evClosePath, _ = payload["selected_close_path"].(string)
+	}
+	if strings.TrimSpace(evClosePath) == "" {
+		switch strings.ToUpper(strings.TrimSpace(fmt.Sprint(payload["classifier_verdict"]))) {
+		case "CASCADE":
+			evClosePath = "cascade"
+		case "SAFE_CLOSE":
+			evClosePath = "safe_close"
 		}
 	}
-	return nil
+	evClosePath = strings.TrimSpace(evClosePath)
+	if closePath != "" && evClosePath != "" && evClosePath != closePath {
+		findings = append(findings, docFinding(
+			fmt.Sprintf("Closure artifact %q close_path %q mismatches close_evidence %q close_path %q (DOC-01/evidence-identity-mismatch)", relPath, closePath, evRel, evClosePath),
+			[]string{relPath, evRel},
+			"Ensure close_evidence JSON close_path/selected_close_path/classifier_verdict matches the closure frontmatter close_path.",
+		))
+	}
+	return findings
 }
 
 func backlogItemExists(backlogDir, id string) bool {

@@ -362,11 +362,13 @@ When `shipment_id` is not provided (Ship invoked directly by the operator):
    a. Identify the covering feature: the highest-priority queued feature without an existing
       shipment. If the work is bare tasks without a covering feature, halt and request that
       Stage be run first to synthesize a covering feature and assemble the shipment.
-   b. Run the step 1a-hold stash & backlog hold scan against the identified scope, then the Branch Creation Gate + Worktree Topology Gate from primary-path step 3 before creating the fallback shipment.
+   b. Run the step 1a-hold stash & backlog hold scan against the identified scope before creating the fallback shipment.
    c. Create the shipment using `backlogit_create_shipment` with a title from the feature
       and an initial `items` list containing the covering feature ID (e.g., `[feature_id]`).
    d. Add each task in dependency order. Add each subtask after its parent task.
-4. Claim and record `shipment_id` as the session scope.
+4. Record the returned `shipment_id` as the session scope, then run primary-path step 3
+   (Branch Creation Gate, Worktree Topology Gate, and `pre_claim` topology check), step 4
+   (claim), and step 5 (`post_claim` verify) using that `shipment_id`.
 
 After claiming the shipment via either path, the intake reconciliation check from
 primary-path step 6 applies — run it if it was not already executed above.

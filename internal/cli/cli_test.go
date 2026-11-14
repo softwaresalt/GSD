@@ -961,6 +961,25 @@ func TestGatePreReviewRegistersPAR01AndDOC01AndMergeRuntimeUnavailableClassifies
 	if rc := runGatePreReview([]string{"--base", "--output=/tmp/evil", "--json"}, &stdout, &stderr); rc != 2 {
 		t.Fatalf("expected exit 2 for option-like --base, got %d", rc)
 	}
+
+	// Tier fallback family sharing a catalog route name must be added to both unavailable_routes and unavailable_families.
+	mrFallback := map[string]any{
+		"routes": map[string]any{
+			"claude-opus-5": map[string]any{
+				"tier": "tier3",
+			},
+		},
+		"tier3": map[string]any{},
+	}
+	modelrouting.MergeRuntimeUnavailable(mrFallback, []string{"claude-opus-5"})
+	fbRoutes, _ := mrFallback[modelrouting.KeyUnavailableRoutes].([]string)
+	fbFamilies, _ := mrFallback[modelrouting.KeyUnavailableFamilies].([]string)
+	if len(fbRoutes) != 1 || fbRoutes[0] != "claude-opus-5" {
+		t.Fatalf("fallback ambiguous unavailable_routes = %v, want [claude-opus-5]", fbRoutes)
+	}
+	if len(fbFamilies) != 1 || fbFamilies[0] != "claude-opus-5" {
+		t.Fatalf("fallback ambiguous unavailable_families = %v, want [claude-opus-5]", fbFamilies)
+	}
 }
 
 const routingTiers232 = `  tier1:
