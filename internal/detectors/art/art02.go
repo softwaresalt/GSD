@@ -1,6 +1,7 @@
 package art
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,7 +11,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/detectors"
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 // Identity constants for ART-02.
@@ -30,12 +33,11 @@ const (
 )
 
 var (
-	art02BacklogRoots = []string{".backlogit", ".backlog"}
-	art02ItemDirs     = []string{"queue", "archive"}
-	art02SchemeRe     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.\-]+:`)
-	art02BacktickRe   = regexp.MustCompile("^`[^`]+`(\\s.*)?$")
-	art02FenceRe      = regexp.MustCompile("^\\s*(`{3,}|~{3,})")
-	art02SpaceRe      = regexp.MustCompile(`\s+`)
+	art02ItemDirs   = []string{"queue", "archive"}
+	art02SchemeRe   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.\-]+:`)
+	art02BacktickRe = regexp.MustCompile("^`[^`]+`(\\s.*)?$")
+	art02FenceRe    = regexp.MustCompile("^\\s*(`{3,}|~{3,})")
+	art02SpaceRe    = regexp.MustCompile(`\s+`)
 )
 
 // art02Item is a parsed backlog work item (queue or archive).
@@ -82,7 +84,10 @@ func DetectART02(ctx detectors.DetectorContext) []detectors.DetectorFinding {
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return nil
 	}
-	items := loadART02Items(root)
+	items, rootFindings := loadART02Items(root)
+	if len(rootFindings) > 0 {
+		return rootFindings
+	}
 	if len(items) == 0 {
 		return nil
 	}
@@ -190,39 +195,58 @@ func art02Scope(ctx detectors.DetectorContext) map[string]bool {
 	return scope
 }
 
-func loadART02Items(root string) []art02Item {
+func loadART02Items(root string) ([]art02Item, []detectors.DetectorFinding) {
+	resolvedRoot, err := backlogroot.Resolve(root, nil)
+	if err != nil {
+		_, hasOverride := os.LookupEnv(backlogroot.OverrideEnv)
+		var unavail *backlogroot.UnavailableError
+		if !hasOverride && errors.As(err, &unavail) && !unavail.Ambiguous && unavail.Reason == "backlog directory is unavailable" {
+			return nil, nil
+		}
+		return nil, []detectors.DetectorFinding{
+			art02Finding(
+				"high",
+				fmt.Sprintf("Backlog root resolution failed (ART-02/backlog-root-error): %v", err),
+				"Resolve duplicate backlog directories, invalid BACKLOGIT_WORKSPACE_DIR override, or symlinked/reparse backlog root.",
+				1.0,
+				backlogroot.OverrideEnv,
+			),
+		}
+	}
+	br := filepath.Base(resolvedRoot)
 	var items []art02Item
-	for _, br := range art02BacklogRoots {
-		for _, sub := range art02ItemDirs {
-			dir := filepath.Join(root, br, sub)
-			entries, err := os.ReadDir(dir)
+	for _, sub := range art02ItemDirs {
+		dir := filepath.Join(resolvedRoot, sub)
+		if backlogroot.IsSymlinkOrReparsePoint(dir) {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			name := e.Name()
+			// Only regular files are read: symlinks, devices and directories are skipped.
+			if !e.Type().IsRegular() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
+				continue
+			}
+			if info, ierr := e.Info(); ierr != nil || info.Size() > art02MaxItemBytes {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, name))
 			if err != nil {
 				continue
 			}
-			for _, e := range entries {
-				name := e.Name()
-				// Only regular files are read: symlinks, devices and directories are skipped.
-				if !e.Type().IsRegular() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".md") {
-					continue
-				}
-				if info, ierr := e.Info(); ierr != nil || info.Size() > art02MaxItemBytes {
-					continue
-				}
-				raw, err := os.ReadFile(filepath.Join(dir, name))
-				if err != nil {
-					continue
-				}
-				it := parseART02Item(string(raw))
-				if it.ID == "" {
-					it.ID = strings.TrimSuffix(name, ".md")
-				}
-				it.Rel = br + "/" + sub + "/" + name
-				it.InQueue = sub == "queue"
-				items = append(items, it)
+			it := parseART02Item(string(raw))
+			if it.ID == "" {
+				it.ID = strings.TrimSuffix(name, ".md")
 			}
+			it.Rel = br + "/" + sub + "/" + name
+			it.InQueue = sub == "queue"
+			items = append(items, it)
 		}
 	}
-	return items
+	return items, nil
 }
 
 func parseART02Item(raw string) art02Item {
@@ -436,8 +460,12 @@ func art02RefExists(root, ref string) bool {
 	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return false
 	}
-	_, err := os.Stat(filepath.Join(root, clean))
-	return err == nil
+	resolved, err := ops.ResolveContainedPath(root, clean)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(resolved)
+	return err == nil && info.Mode().IsRegular()
 }
 
 func art02DuplicateKey(it *art02Item) (string, bool) {
