@@ -16,6 +16,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/detectors/art"
 	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/modelrouting"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/version"
 )
@@ -906,6 +907,52 @@ func TestGatePreReviewRegistersART01AndART02(t *testing.T) {
 	}
 	if !seen["ART-01"] || !seen["ART-02"] {
 		t.Fatalf("%s: pre-review outcomes must include ART-01 and ART-02, got %v", artRosterMarker232, seen)
+	}
+}
+
+func TestGatePreReviewRegistersPAR01AndDOC01AndMergeRuntimeUnavailableClassifiesTokens(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if rc := runGatePreReview([]string{"--base", "HEAD", "--json"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("gate pre-review exited %d: %s", rc, stderr.String())
+	}
+	var report map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("invalid pre-review JSON: %v\n%s", err, stdout.String())
+	}
+	seen := map[string]bool{}
+	outcomes, _ := report["outcomes"].([]any)
+	for _, o := range outcomes {
+		if m, ok := o.(map[string]any); ok {
+			if id, _ := m["detector_id"].(string); id != "" {
+				seen[id] = true
+			}
+		}
+	}
+	for _, want := range []string{"ART-01", "ART-02", "PAR-01", "DOC-01"} {
+		if !seen[want] {
+			t.Fatalf("pre-review outcomes must include %s, got %v", want, seen)
+		}
+	}
+
+	mr := map[string]any{
+		"routes": map[string]any{
+			"architect": map[string]any{
+				"tier":         "tier3",
+				"model_family": "gpt-6.1-sol",
+			},
+		},
+		"tier3": map[string]any{
+			"model_family": "claude-sonnet-5.5",
+		},
+	}
+	modelrouting.MergeRuntimeUnavailable(mr, []string{"architect", "claude-sonnet-5.5"})
+	routes, _ := mr[modelrouting.KeyUnavailableRoutes].([]string)
+	families, _ := mr[modelrouting.KeyUnavailableFamilies].([]string)
+	if len(routes) != 1 || routes[0] != "architect" {
+		t.Fatalf("unavailable_routes = %v, want [architect]", routes)
+	}
+	if len(families) != 1 || families[0] != "claude-sonnet-5.5" {
+		t.Fatalf("unavailable_families = %v, want [claude-sonnet-5.5]", families)
 	}
 }
 
