@@ -74,7 +74,7 @@ With Shipment `240-S` (`233-F`) merged (`3abfa85a7a221c4cc5e351152dd144ed8b1adbc
 4. **Cluster 4 — Cascade-Close Observation Invariance, Docs-Only Gitlink Hardening & MCP Test Cleanup (`D79171F2`, `7BF118CB`, `D65CAF5A`)**:
    - `D79171F2`: `internal/shipmentclose/workflow.go` captures `pre_close.observation_set` (`captureProtectedObservationSnapshots`), including non-manifest parents and siblings, but `executeSupervisedClose` and `RecoverCascadeClose` only check `OutOfManifestDescendantIDs` and `DeliberationIDs` after `backlogit shipment ship` — never verifying post-close invariance of the full `pre_close.observation_set`.
    - `7BF118CB`: `GitlinkWorktreeFingerprint` (`internal/docsonlycheck/docsonlycheck.go`) passes `--ignore-submodules=none` to `git status` at the top-level submodule, which does not recursively override `submodule.<name>.ignore=all` or detect newly ignored untracked files inside deeper nested submodules (`module/nested/deep`).
-   - `D65CAF5A`: `TestMCPStdioConformanceRunnerWithMockServer` (`internal/cli/kbdb_direct_mcp_test.go`) and `ops.FindDescendantPIDs` (`internal/ops/reviewlock_windows.go`) can intermittently report false-positive orphaned descendants under whole-suite parallel `go test ./...` load on Windows because `FindDescendantPIDs` does not filter out recycled `parentPID` matches whose child `CreationTime < parentCreationTime`, `sampleDescendants()` was called after `cmd.Wait()` closed the child handle, and `stderrEOF` used a 300ms drain wait.
+   - `D65CAF5A`: `TestMCPStdioConformanceRunnerWithMockServer` (`internal/cli/kbdb_direct_mcp_test.go`) can intermittently report false-positive orphaned descendants under whole-suite parallel `go test ./...` load on Windows because `sampleDescendants()` was called after `cmd.Wait()` closed `childPID`'s OS handle (allowing Windows PID reuse), `trackedDescendants` were checked without an exit-propagation poll, and `stderrEOF` used a 300ms drain wait.
 5. **Cluster 5 — Standard `golangci-lint` Suite Restoration & Codebase Lint Cleanup (`238B4BF7` + 14 Pinpointed Lint Entries)**:
    - Restoring `linters.default: standard` (`errcheck`, `govet`, `ineffassign`, `staticcheck`, `unused`) in `.golangci.yml` (`238B4BF7`) requires resolving all **39 standard-linter findings** across `cmd/` and `internal/` (**27 `errcheck`**, **8 `staticcheck`**, **3 `unused`**, **1 `ineffassign`**), including the 14 pinpointed `232-S` entries (`01DBE1FC`, `7E378794`, `146EDEC1`, `AF567407`, `E70B8A56`, `6D11371E`, `9324B593`, `1415953F`, `06940D0C`, `69FCE80E`, `79C5F5D9`, `9F67B89B`, `89B18D97`, `2CA11B2F`) and the remaining 25 package findings across `internal/ops`, `internal/checkpoint`, `internal/gitops`, and `internal/gates`.
 
@@ -170,15 +170,14 @@ Per `_stage.agent.md` Step 1 (`Deferred-Expansion Triage Obligations`, P-021 C5/
     2. Inspect `indexEntries(submodule)`: for every nested `160000 <expectedSHA>` entry at `childRel`, recursively call `gitlinkWorktreeFingerprintDepth(submodule, childRel, depth+1)` and require `ok && childFP == "160000 "+expectedSHA`.
   - Also wrap `defer os.Remove(baseFile)` at line 1299 of `internal/docsonlycheck/docsonlycheck.go` as `defer func() { _ = os.Remove(baseFile) }()` (`7E378794`).
 
-### D5: Windows Process-Tree Creation-Time Guard & Mock MCP Server Cleanup (`D65CAF5A`, `E70B8A56`)
+### D5: Mock MCP Server Process-Tree Cleanup & Windows Lock-Test Handle Cleanup (`D65CAF5A`, `E70B8A56`)
 
-- **Problem**: During full-suite `go test ./...` runs on Windows, `TestMCPStdioConformanceRunnerWithMockServer` (`internal/cli/kbdb_direct_mcp_test.go`) intermittently failed in `Tier A sequential cycle 2` with `orphaned descendant process remained alive after server exit`. Static root-cause analysis identified three compounding causes:
-  1. `ops.FindDescendantPIDs(parentPID int)` in `internal/ops/reviewlock_windows.go` matches `pe.ParentProcessID == parentPID` without checking `syscall.GetProcessTimes` (`CreationTime`), so when Windows recycles a PID that previously belonged to a short-lived process in another test package whose child is still alive, `FindDescendantPIDs` falsely attributes that older child (`childCreationTime < parentCreationTime`) to the new `parentPID`.
-  2. `runSingleKBDBSession` in `internal/cli/kbdb_direct_mcp_test.go` called `sampleDescendants()` *after* `<-waitCh` (`cmd.Wait()`), when `cmd.Wait()` had already closed `childPID`'s OS handle and allowed PID reuse, and used a 300ms timeout on `<-stderrEOF`.
-  3. The second sub-assertion in `TestMCPStdioConformanceRunnerWithMockServer` (`GSD_TEST_SPAWN_ORPHAN=1`) spawns a 2-second sleeper child (`GSD_TEST_MOCK_KBDB_ORPHAN_CHILD=1`); if `reap()` misses it before ` orphan.Start()` registers in the snapshot, it can outlive the test.
+- **Problem**: During full-suite `go test ./...` runs on Windows, `TestMCPStdioConformanceRunnerWithMockServer` (`internal/cli/kbdb_direct_mcp_test.go`) intermittently failed in `Tier A sequential cycle 2` with `orphaned descendant process remained alive after server exit`, and `internal/ops/reviewlock_windows_test.go:84` (`E70B8A56`) has an unchecked `defer syscall.CloseHandle(h)` (whereas `internal/ops/reviewlock_windows.go` already handles `_ = syscall.CloseHandle(h)` returns in `acquireOSLockFile`). Static root-cause analysis identified two compounding causes in `internal/cli/kbdb_direct_mcp_test.go`:
+  1. `runSingleKBDBSession` in `internal/cli/kbdb_direct_mcp_test.go` called `sampleDescendants()` *after* `<-waitCh` (`cmd.Wait()`), when `cmd.Wait()` had already closed `childPID`'s OS handle and allowed Windows PID reuse, and used a 300ms timeout on `<-stderrEOF` without polling `trackedDescendants` for exit propagation.
+  2. The second sub-assertion in `TestMCPStdioConformanceRunnerWithMockServer` (`GSD_TEST_SPAWN_ORPHAN=1`) spawns a 2-second sleeper child (`GSD_TEST_MOCK_KBDB_ORPHAN_CHILD=1`); if `reap()` misses it before `orphan.Start()` registers in the snapshot, it can outlive the test.
 - **Decision**:
-  1. In `internal/ops/reviewlock_windows.go` (`234.011-T`, non-docs `harness-surface:none`): add `processCreationTime(pid int) (uint64, bool)` using `syscall.GetProcessTimes` and `filterDescendantTree(parentPID int, childrenOf map[int][]int, creationTime map[int]uint64) []int` so `FindDescendantPIDs` requires every child PID's creation time to be `>=` its parent's creation time (`childCT >= parentCT`), eliminating recycled-PID false positives; also wrap both `defer syscall.CloseHandle(...)` calls at lines 133 and 150 in `defer func() { _ = syscall.CloseHandle(...) }()`, covered on Windows by behavioral unit test `TestAcquireAndReleaseOSLockFileClosesHandleCleanly` in `internal/ops/reviewlock_windows_test.go`.
-  2. In `internal/cli/kbdb_direct_mcp_test.go`: sample descendants *before* `cmd.Wait()` completes (removing the post-`Wait()` `sampleDescendants()` call), poll `trackedDescendants` for up to `250ms` after parent exit so children that are mid-exit with their parent finish cleanly before being declared orphans, increase the `stderrEOF` drain wait from `300ms` to `2s`, ensure deterministic cleanup in `TestMCPStdioConformanceRunnerWithMockServer`, and add portable cross-platform unit test `TestWaitForMockProcessTreeExitDrainsDescendants` so `go test ./...` runs the process-tree exit and descendant-draining test on all platforms including Linux CI.
+  1. In `internal/ops/reviewlock_windows_test.go` (`234.011-T`, test-only `harness-surface:none`): wrap `defer syscall.CloseHandle(h)` at line 84 (`E70B8A56`) in `defer func() { _ = syscall.CloseHandle(h) }()`, covered on Windows by behavioral unit test `TestAcquireAndReleaseOSLockFileClosesHandleCleanly` exercising `acquireOSLockFile`, `IsProcessAlive`, and `FindDescendantPIDs`.
+  2. In `internal/cli/kbdb_direct_mcp_test.go` (`234.011-T`, test-only `harness-surface:none`): sample descendants *before* `cmd.Wait()` completes (removing the post-`Wait()` `sampleDescendants()` call), poll `trackedDescendants` for up to `250ms` after parent exit so children that are mid-exit with their parent finish cleanly before being declared orphans, increase the `stderrEOF` drain wait from `300ms` to `2s`, ensure deterministic cleanup in `TestMCPStdioConformanceRunnerWithMockServer`, and add portable cross-platform unit test `TestWaitForMockProcessTreeExitDrainsDescendants` so `go test ./...` runs the process-tree exit and descendant-draining test on all platforms including Linux CI. Because `234.011-T` (`U11`) touches only the two `_test.go` files (`internal/ops/reviewlock_windows_test.go` and `internal/cli/kbdb_direct_mcp_test.go`) and zero production `.go` files, it legitimately carries `labels: [harness-surface:none]`.
 
 ### D6: Complete 39-Finding Standard `golangci-lint` Remediation & `.golangci.yml` Restoration (`238B4BF7` + 14 Pinpointed Entries)
 
@@ -193,24 +192,23 @@ Per `_stage.agent.md` Step 1 (`Deferred-Expansion Triage Obligations`, P-021 C5/
     7. `internal/verifyworkspace/verify.go:1080` (`defer root.Close()` — `9324B593`)
     8. `internal/verifyworkspace/verify.go:1095` (`defer f.Close()` — `9324B593`)
     9. `internal/verifyworkspace/verify.go:1666` (`defer homeBundle.Close()` — `9324B593`)
-    10. `internal/ops/reviewlock_windows.go:133` (`defer syscall.CloseHandle(h)`)
-    11. `internal/ops/reviewlock_windows.go:150` (`defer syscall.CloseHandle(snap)`)
-    12. `internal/ops/exec.go:292` (`defer f.Close()`)
-    13. `internal/ops/caswrite.go:71` (`defer f.Close()`)
-    14. `internal/ops/lifecycle.go:164` (`defer wsRoot.Close()`)
-    15. `internal/ops/lifecycle.go:173` (`defer gsdRoot.Close()`)
-    16. `internal/ops/lifecycle.go:179` (`defer rtRoot.Close()`)
-    17. `internal/ops/mcp_test.go:246` (`defer pw.Close()`)
-    18. `internal/ops/mcp_test.go:312` (`defer prIn3.Close()`)
-    19. `internal/ops/mcp_test.go:313` (`defer pwIn3.Close()`)
-    20. `internal/ops/mcp_test.go:314` (`defer prOut3.Close()`)
-    21. `internal/checkpoint/create.go:229` (`defer f.Close()`)
-    22. `internal/checkpoint/inventory.go:190` (`defer f.Close()`)
-    23. `internal/checkpoint/scan.go:79` (`defer f.Close()`)
-    24. `internal/gitops/sync_main.go:82` (`defer os.RemoveAll(dir)`)
-    25. `internal/gates/engine_registry.go:426` (`defer root.Close()`)
-    26. `internal/gates/engine_registry.go:431` (`defer dir.Close()`)
-    27. `internal/gates/engine_registry.go:445` (`defer f.Close()`)
+    10. `internal/ops/exec.go:292` (`defer f.Close()`)
+    11. `internal/ops/caswrite.go:71` (`defer f.Close()`)
+    12. `internal/ops/lifecycle.go:164` (`defer wsRoot.Close()`)
+    13. `internal/ops/lifecycle.go:173` (`defer gsdRoot.Close()`)
+    14. `internal/ops/lifecycle.go:179` (`defer rtRoot.Close()`)
+    15. `internal/ops/mcp_test.go:246` (`defer pw.Close()`)
+    16. `internal/ops/mcp_test.go:312` (`defer prIn3.Close()`)
+    17. `internal/ops/mcp_test.go:313` (`defer pwIn3.Close()`)
+    18. `internal/ops/mcp_test.go:314` (`defer prOut3.Close()`)
+    19. `internal/checkpoint/create.go:229` (`defer f.Close()`)
+    20. `internal/checkpoint/inventory.go:190` (`defer f.Close()`)
+    21. `internal/checkpoint/scan.go:79` (`defer f.Close()`)
+    22. `internal/gitops/sync_main.go:82` (`defer os.RemoveAll(dir)`)
+    23. `internal/gates/engine_registry.go:426` (`defer root.Close()`)
+    24. `internal/gates/engine_registry.go:431` (`defer dir.Close()`)
+    25. `internal/gates/engine_registry.go:445` (`defer f.Close()`)
+    26–27. Two remaining `errcheck` baseline items from the `238B4BF7` 27-count inventory (`syscall.CloseHandle` defers in `IsProcessAlive`/`FindDescendantPIDs`, whereas `acquireOSLockFile` already handles `_ = syscall.CloseHandle(h)`).
   - **8 `staticcheck` findings**:
     1. `internal/gates/carryforward.go:267` (`QF1001` — `06940D0C`)
     2. `internal/gates/closure_contract.go:1043` (`S1007` — `69FCE80E`)
@@ -226,5 +224,7 @@ Per `_stage.agent.md` Step 1 (`Deferred-Expansion Triage Obligations`, P-021 C5/
     3. `internal/gates/worktree.go:933` (`sortedForeignPaths`)
   - **1 `ineffassign` finding**:
     1. `internal/harnesssurfaces/verdict_test.go:35` (`task` — `1415953F`)
-- **Non-Docs `harness-surface:none` Route Alignment & Behavioral Regression Coverage**:
-  Per `_ship.agent.md` lines 482–485 & 560–566, `U1`–`U3`, `U9`, and `U10` (`234.001-T`..`234.003-T`, `234.009-T`, `234.010-T`) introduce new production logic/contracts and carry `labels: [harness-surface:harness-architect]` (`5` tasks), whereas `U11`–`U20` (`234.011-T`..`234.020-T`) perform mechanical `errcheck`/`staticcheck`/`ineffassign`/`unused` cleanup on existing functions, test-only fixes (`kbdb_direct_mcp_test.go`, `prepush_render_test.go`, `review_pattern_learning_contract_test.go`, `verdict_test.go`, `registry_test.go`, `gates_test.go`), or `.golangci.yml` config updates without introducing new exported production symbol stubs and therefore carry `labels: [harness-surface:none]` (non-docs `harness-surface:none` route, alongside `U4`–`U7`, while `U8` / `234.008-T` is the P-002 docs-only route candidate — `15` `harness-surface:none` tasks total, matching `231.006-T` in `238-S` and `233.007-T`..`233.010-T` in `240-S`). Every unit in `U11`–`U20` is bounded to `<= 3` files and pairs its remediation with a behavioral unit test calling real package functions/methods (including `"shipment_ship_flat_cascade"` `yaml.SequenceNode` and `yaml.MappingNode` behavior overrides in `LoadWorkspaceEngineCompatibility` for `234.019-T` and typed `gopkg.in/yaml.v3` config struct unmarshaling in `234.020-T`).
+- **P-004 Surface Alignment (`13` `harness-surface:harness-architect` + `7` `harness-surface:none`) & Behavioral Regression Coverage**:
+  Per `_stage.agent.md` Step 4 item 3 (`P-004 / T1 resolver contract`), every task whose `## File Budget` adds or modifies production `.go` code MUST declare `labels: [harness-surface:harness-architect]`, while tasks whose `## File Budget` touches only templates, installed mirrors, docs, manifests, configs, or `_test.go` files declare `labels: [harness-surface:none]`:
+  - **`13` `harness-surface:harness-architect` tasks**: `234.001-T`..`234.003-T`, `234.009-T`, `234.010-T`, `234.012-T`..`234.019-T` (every task that modifies production `.go` code, including `U12`–`U19` with behavioral RED helper stubs `ReadBoundedJSONAndVerifyClosed`, `ClassifyDriveRelativeCandidate`, `UpsertReviewSectionFenced`, `DiscoverMarkersInWorkspace`, `isArchivedShipmentStatusValid`, `ThreeWayMergeCarryForward`, `IsStrictUTCTimestampZ`, and `ResolveBehaviorEngineLines` using the registered behavior key `"shipment_ship_flat_cascade"` in `U19`).
+  - **`7` `harness-surface:none` tasks**: `234.004-T`..`234.008-T`, `234.011-T`, `234.020-T` (of which `234.008-T` is the P-002 docs-only route candidate and the other `6` touch only templates/docs/manifests/configs/`_test.go` files, with zero production `.go` files: `234.011-T` touches only `internal/ops/reviewlock_windows_test.go` and `internal/cli/kbdb_direct_mcp_test.go`, and `234.020-T` touches only `.golangci.yml`, `internal/verifyworkspace/prepush_render_test.go`, and `internal/verifyworkspace/review_pattern_learning_contract_test.go`).
