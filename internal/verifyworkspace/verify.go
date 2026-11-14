@@ -1409,6 +1409,76 @@ var (
 	escalationChainStaleTokens = []string{"gpt-6-sol", "claude-opus-5.5"}
 )
 
+var escDirectiveHeadingRe = regexp.MustCompile(`^(#{1,4})\s+(.*)$`)
+var escDirectiveFenceRe = regexp.MustCompile("^\\s*(`{3,}|~{3,})")
+
+// extractEscalationDirectiveWindow returns the escalation directive section(s) from text so
+// retired-model checks do not false-positive on unrelated historical notes elsewhere in a mirror.
+func extractEscalationDirectiveWindow(text string) string {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	var out []string
+	inSection := false
+	sectionLevel := 0
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+
+	for _, line := range lines {
+		if m := escDirectiveFenceRe.FindStringSubmatch(line); m != nil {
+			marker := m[1]
+			if !inFence {
+				inFence = true
+				fenceChar = marker[0]
+				fenceLen = len(marker)
+			} else if marker[0] == fenceChar && len(marker) >= fenceLen && strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), string(fenceChar))) == "" {
+				inFence = false
+				fenceChar = 0
+				fenceLen = 0
+			}
+			if inSection {
+				out = append(out, line)
+			}
+			continue
+		}
+		if !inFence {
+			if m := escDirectiveHeadingRe.FindStringSubmatch(line); m != nil {
+				lvl := len(m[1])
+				title := m[2]
+				if strings.Contains(strings.ToLower(title), "escalation") {
+					if !inSection || lvl < sectionLevel {
+						inSection = true
+						sectionLevel = lvl
+					}
+					out = append(out, line)
+					continue
+				}
+				if inSection && lvl <= sectionLevel {
+					inSection = false
+				}
+			}
+		}
+		if inSection {
+			out = append(out, line)
+		}
+	}
+	if len(out) == 0 {
+		return text
+	}
+	return strings.Join(out, "\n")
+}
+
+func hasAllEscalationParityPairs(wsAbs string) bool {
+	for _, pair := range escalationChainParityPairs {
+		if _, err := os.Stat(filepath.Join(wsAbs, filepath.FromSlash(pair[0]))); err != nil {
+			return false
+		}
+		if _, err := os.Stat(filepath.Join(wsAbs, filepath.FromSlash(pair[1]))); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // CheckEscalationChainDirectiveParity verifies the four escalation template+installed-mirror pairs
 // (escalation-protocol.instructions.md, _stage.agent.md, _ship.agent.md, workflow-policies.md):
 // each template and mirror contains every required chain/--unavailable directive token, no installed
@@ -1462,9 +1532,9 @@ func CheckEscalationChainDirectiveParity(home string) []string {
 		if mirrorErr != nil {
 			continue
 		}
-		mirrorText := string(mirrorRaw)
+		mirrorWindow := extractEscalationDirectiveWindow(string(mirrorRaw))
 		for _, tok := range escalationChainStaleTokens {
-			if strings.Contains(mirrorText, tok) {
+			if strings.Contains(mirrorWindow, tok) {
 				errs = append(errs, fmt.Sprintf("%s: stale route claim %q", mirrorRel, tok))
 			}
 		}
@@ -2103,6 +2173,22 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 			"kind":    "invalid-model-routing-escalation",
 			"message": e,
 		})
+	}
+	if installMode, _ := manifest["install_mode"].(string); installMode == "self-install" || hasAllEscalationParityPairs(wsAbs) {
+		parityErrs := CheckEscalationChainDirectiveParity(wsAbs)
+		if parityErrs == nil {
+			parityErrs = []string{}
+		}
+		targetedChecks["escalation_chain_directive_parity"] = map[string]any{
+			"ok":     len(parityErrs) == 0,
+			"errors": parityErrs,
+		}
+		for _, e := range parityErrs {
+			blockers = append(blockers, map[string]any{
+				"kind":    "escalation-chain-directive-parity",
+				"message": e,
+			})
+		}
 	}
 	var overridesMap map[string]any
 	if configAuthoritative {

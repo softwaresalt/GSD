@@ -24,6 +24,8 @@ import (
 	"github.com/softwaresalt/GSD/internal/deploy"
 	"github.com/softwaresalt/GSD/internal/detectors"
 	"github.com/softwaresalt/GSD/internal/detectors/art"
+	"github.com/softwaresalt/GSD/internal/detectors/doc"
+	"github.com/softwaresalt/GSD/internal/detectors/par"
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/eval"
 	"github.com/softwaresalt/GSD/internal/gates"
@@ -914,7 +916,21 @@ func runGatePreReview(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "gate pre-review requires --base <ref>")
 		return 2
 	}
-	reg, _ := art.Register(nil)
+	if strings.HasPrefix(baseRef, "-") {
+		writef(stderr, "Invalid --base ref %q: must not start with '-'\n", baseRef)
+		return 2
+	}
+	reg, err := art.Register(nil)
+	if err == nil {
+		reg, err = par.Register(reg)
+	}
+	if err == nil {
+		reg, err = doc.Register(reg)
+	}
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
 	changed := gates.DiscoverChangedFiles(".", false, baseRef)
 	ctx := detectors.NewDetectorContext(".")
 	ctx.TargetFiles = changed
@@ -2935,35 +2951,6 @@ func loadRoutingConfig(workspace string) (map[string]any, []string) {
 	return data, nil
 }
 
-// mergeRoutingUnavailable returns existing (a config-declared []any or []string list) plus the
-// runtime tokens, order-preserving and de-duplicated.
-func mergeRoutingUnavailable(existing any, tokens []string) []string {
-	var out []string
-	seen := map[string]bool{}
-	add := func(s string) {
-		if s = strings.TrimSpace(s); s != "" && !seen[s] {
-			seen[s] = true
-			out = append(out, s)
-		}
-	}
-	switch v := existing.(type) {
-	case []string:
-		for _, s := range v {
-			add(s)
-		}
-	case []any:
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				add(s)
-			}
-		}
-	}
-	for _, s := range tokens {
-		add(s)
-	}
-	return out
-}
-
 func buildRoutingDocument(workspace, site, kind string, unavailable []string) map[string]any {
 	cfg, errs := loadRoutingConfig(workspace)
 	var resolved modelrouting.ResolvedRoute
@@ -2975,15 +2962,14 @@ func buildRoutingDocument(workspace, site, kind string, unavailable []string) ma
 		}
 	} else {
 		// Runtime dispatchability failures are merged only after the on-disk config has passed
-		// schema validation: a token may name a family or a route, so it is recorded in both lists.
+		// schema validation.
 		if len(unavailable) > 0 {
 			mr, _ := cfg["model_routing"].(map[string]any)
 			if mr == nil {
 				mr = map[string]any{}
 				cfg["model_routing"] = mr
 			}
-			mr["unavailable_routes"] = mergeRoutingUnavailable(mr["unavailable_routes"], unavailable)
-			mr["unavailable_families"] = mergeRoutingUnavailable(mr["unavailable_families"], unavailable)
+			modelrouting.MergeRuntimeUnavailable(mr, unavailable)
 		}
 		installed := make(map[string]bool)
 		for _, role := range []string{"stage", "ship"} {

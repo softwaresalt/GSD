@@ -318,11 +318,125 @@ func EffectiveEscalationContextTier(modelRouting map[string]any, role string) st
 }
 
 const (
-	escalationChainMaxLevels = 3
+	// EscalationChainMaxLevels is the maximum number of levels allowed in escalation.chain.
+	EscalationChainMaxLevels = 3
+	// KeyUnavailableRoutes is the model_routing key listing unavailable catalog route names.
+	KeyUnavailableRoutes = "unavailable_routes"
+	// KeyUnavailableFamilies is the model_routing key listing unavailable model families.
+	KeyUnavailableFamilies = "unavailable_families"
+
+	escalationChainMaxLevels = EscalationChainMaxLevels
 
 	escalationChainInvalidPrefix = "ROUTING_ESCALATION_CHAIN_INVALID: "
 	escalationAmbiguousPrefix    = "AMBIGUOUS_ESCALATION_CONFIG: "
 )
+
+// MergeRuntimeUnavailable classifies runtime --unavailable tokens into unavailable_routes and
+// unavailable_families on modelRouting, preserving ambiguous tokens in both lists.
+func MergeRuntimeUnavailable(modelRouting map[string]any, tokens []string) {
+	if modelRouting == nil || len(tokens) == 0 {
+		return
+	}
+	declaredRoutes := map[string]bool{}
+	for name := range asMapping(modelRouting["routes"]) {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			declaredRoutes[trimmed] = true
+		}
+	}
+	declaredFamilies := collectDeclaredModelFamilies(modelRouting)
+
+	var routeTokens, familyTokens []string
+	for _, raw := range tokens {
+		tok := strings.TrimSpace(raw)
+		if tok == "" {
+			continue
+		}
+		isRoute := declaredRoutes[tok]
+		isFamily := declaredFamilies[tok]
+		switch {
+		case isRoute && !isFamily:
+			routeTokens = append(routeTokens, tok)
+		case isFamily && !isRoute:
+			familyTokens = append(familyTokens, tok)
+		default:
+			routeTokens = append(routeTokens, tok)
+			familyTokens = append(familyTokens, tok)
+		}
+	}
+
+	if len(routeTokens) > 0 {
+		existing, _ := unavailableList(modelRouting, KeyUnavailableRoutes)
+		modelRouting[KeyUnavailableRoutes] = mergeUniqueTokens(existing, routeTokens)
+	}
+	if len(familyTokens) > 0 {
+		existing, _ := unavailableList(modelRouting, KeyUnavailableFamilies)
+		modelRouting[KeyUnavailableFamilies] = mergeUniqueTokens(existing, familyTokens)
+	}
+}
+
+func collectDeclaredModelFamilies(modelRouting map[string]any) map[string]bool {
+	families := map[string]bool{}
+	addFamily := func(m map[string]any) {
+		if fam := strings.TrimSpace(asText(m["model_family"])); fam != "" {
+			families[fam] = true
+		}
+	}
+	for _, tk := range []string{"tier1", "tier2", "tier3"} {
+		addFamily(TierFallbackDict(modelRouting, tk))
+	}
+	for _, rk := range []string{"orchestrator", "stage", "ship", "anchor_review", "alt_review", "alt_doc_review", "escalation"} {
+		m := asMapping(modelRouting[rk])
+		addFamily(m)
+		if esc := asMapping(m["escalation"]); len(esc) > 0 {
+			addFamily(esc)
+			collectChainFamilies(esc, families)
+		}
+	}
+	collectChainFamilies(asMapping(modelRouting["escalation"]), families)
+	for _, raw := range asMapping(modelRouting["routes"]) {
+		addFamily(asMapping(raw))
+	}
+	for _, raw := range asMapping(modelRouting["bindings"]) {
+		addFamily(asMapping(raw))
+	}
+	return families
+}
+
+func collectChainFamilies(esc map[string]any, families map[string]bool) {
+	switch raw := esc["chain"].(type) {
+	case []any:
+		for _, item := range raw {
+			if fam := strings.TrimSpace(asText(asMapping(item)["model_family"])); fam != "" {
+				families[fam] = true
+			}
+		}
+	case []map[string]any:
+		for _, item := range raw {
+			if fam := strings.TrimSpace(asText(item["model_family"])); fam != "" {
+				families[fam] = true
+			}
+		}
+	}
+}
+
+func mergeUniqueTokens(existing, extra []string) []string {
+	out := make([]string, 0, len(existing)+len(extra))
+	seen := make(map[string]bool, len(existing)+len(extra))
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, s := range existing {
+		add(s)
+	}
+	for _, s := range extra {
+		add(s)
+	}
+	return out
+}
 
 // unavailableList reads model_routing.<key> as a list of non-empty strings. ok is false when the
 // value is declared with an invalid shape. An absent or null key is an empty valid list.

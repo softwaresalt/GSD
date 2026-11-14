@@ -326,11 +326,105 @@ func TestART02ReportsOverlappingCyclesForInScopeNode(t *testing.T) {
 }
 
 func TestART02ZeroFindingsOnCurrentRepositoryQueue(t *testing.T) {
-	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatalf("resolve repo root: %v", err)
+	root := newArt02Workspace(t)
+	writeArt02Task(t, root, art02Task{
+		id:     "200.001-T",
+		deps:   []string{"199.001-T"},
+		refs:   []string{"docs/plan.md", "stash:ABCD1234"},
+		labels: []string{"harness-surface:none"},
+	})
+	if got := DetectART02(detectors.NewDetectorContext(root)); len(got) != 0 {
+		t.Fatalf("expected 0 ART-02 findings on hermetic valid queue, got %d: %+v", len(got), got)
 	}
-	if got := DetectART02(detectors.NewDetectorContext(repoRoot)); len(got) != 0 {
-		t.Fatalf("expected 0 ART-02 findings on the current repository queue, got %d: %+v", len(got), got)
-	}
+}
+
+func TestART02RejectsSymlinkEscapingReferenceAndRespectsBacklogRootOverride(t *testing.T) {
+	t.Run("rejects_symlink_escaping_workspace_root", func(t *testing.T) {
+		outside := t.TempDir()
+		secret := filepath.Join(outside, "secret.md")
+		if err := os.WriteFile(secret, []byte("# outside\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		root := newArt02Workspace(t)
+		linkPath := filepath.Join(root, "docs", "escape.md")
+		if err := os.Symlink(secret, linkPath); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		rel := writeArt02Task(t, root, art02Task{
+			id:   "200.060-T",
+			refs: []string{"docs/escape.md"},
+		})
+		findings := DetectART02(detectors.NewDetectorContext(root))
+		requireArt02Finding(t, findings, "unresolved reference", rel)
+	})
+
+	t.Run("dual_root_ambiguity_emits_high_finding_and_stops", func(t *testing.T) {
+		t.Setenv("BACKLOGIT_WORKSPACE_DIR", "")
+		_ = os.Unsetenv("BACKLOGIT_WORKSPACE_DIR")
+		root := newArt02Workspace(t)
+		writeArt02File(t, root, ".backlog/queue/200-F.md", "---\nartifact_type: feature\nid: 200-F\nstatus: active\ntitle: \"F\"\n---\n")
+		// Also add an invalid task in .backlogit to verify enumeration stops immediately.
+		writeArt02Task(t, root, art02Task{id: "200.061-T", parent: "999-F"})
+
+		findings := DetectART02(detectors.NewDetectorContext(root))
+		if len(findings) != 1 || findings[0].Severity != "high" || !strings.Contains(findings[0].Summary, "ART-02/backlog-root-error") || !strings.Contains(findings[0].Summary, "multiple backlog directories are present") {
+			t.Fatalf("expected single high ART-02/backlog-root-error finding for dual-root ambiguity, got %+v", findings)
+		}
+	})
+
+	t.Run("invalid_or_unavailable_override_emits_high_finding_and_stops", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			val  string
+		}{
+			{name: "invalid_name", val: "invalid"},
+			{name: "missing_override_dir", val: ".backlog"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("BACKLOGIT_WORKSPACE_DIR", tc.val)
+				root := newArt02Workspace(t)
+				writeArt02Task(t, root, art02Task{id: "200.062-T", parent: "999-F"})
+				findings := DetectART02(detectors.NewDetectorContext(root))
+				if len(findings) != 1 || findings[0].Severity != "high" || !strings.Contains(findings[0].Summary, "ART-02/backlog-root-error") {
+					t.Fatalf("expected single high ART-02/backlog-root-error finding for %s, got %+v", tc.name, findings)
+				}
+			})
+		}
+	})
+
+	t.Run("symlink_backlog_root_emits_high_finding_and_stops", func(t *testing.T) {
+		t.Setenv("BACKLOGIT_WORKSPACE_DIR", "")
+		_ = os.Unsetenv("BACKLOGIT_WORKSPACE_DIR")
+		outside := t.TempDir()
+		root := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(root, ".backlogit")); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		findings := DetectART02(detectors.NewDetectorContext(root))
+		if len(findings) != 1 || findings[0].Severity != "high" || !strings.Contains(findings[0].Summary, "ART-02/backlog-root-error") {
+			t.Fatalf("expected single high ART-02/backlog-root-error finding for symlink root, got %+v", findings)
+		}
+	})
+
+	t.Run("valid_override_selects_backlog_exclusively", func(t *testing.T) {
+		t.Setenv("BACKLOGIT_WORKSPACE_DIR", ".backlog")
+		root := newArt02Workspace(t)
+		// Put an invalid task in .backlogit, and a valid task in .backlog.
+		writeArt02Task(t, root, art02Task{id: "200.063-T", parent: "999-F"})
+		writeArt02File(t, root, ".backlog/queue/200-F.md", "---\nartifact_type: feature\nid: 200-F\nstatus: active\ntitle: \"Feature 200\"\n---\n")
+		writeArt02File(t, root, ".backlog/queue/200.001-T.md", (art02Task{id: "200.001-T", refs: []string{"docs/plan.md"}}).render())
+
+		if findings := DetectART02(detectors.NewDetectorContext(root)); len(findings) != 0 {
+			t.Fatalf("expected 0 findings when BACKLOGIT_WORKSPACE_DIR=.backlog selects valid .backlog, got %+v", findings)
+		}
+	})
+
+	t.Run("absent_backlog_without_override_returns_zero_findings", func(t *testing.T) {
+		t.Setenv("BACKLOGIT_WORKSPACE_DIR", "")
+		_ = os.Unsetenv("BACKLOGIT_WORKSPACE_DIR")
+		root := t.TempDir()
+		if findings := DetectART02(detectors.NewDetectorContext(root)); len(findings) != 0 {
+			t.Fatalf("expected 0 findings when backlog is absent without override, got %+v", findings)
+		}
+	})
 }

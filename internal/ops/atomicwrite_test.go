@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -251,4 +252,169 @@ func assertNoTempFiles(t *testing.T, dir string, wantEntries int) {
 		}
 		t.Fatalf("dir entries = %v, want %d (temp file leaked)", names, wantEntries)
 	}
+}
+
+func TestAtomicWriteFile_RetriesTransientAccessDeniedOnExistingWritableDestination(t *testing.T) {
+	t.Run("retries_and_succeeds_on_existing_writable_zip", func(t *testing.T) {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "gsd-assets.zip")
+		if err := os.WriteFile(p, []byte("old-zip"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		orig := renameFile
+		t.Cleanup(func() { renameFile = orig })
+		attempts := 0
+		renameFile = func(src, dst string) error {
+			attempts++
+			if attempts <= 3 {
+				return &os.LinkError{Op: "rename", Old: src, New: dst, Err: fs.ErrPermission}
+			}
+			return orig(src, dst)
+		}
+
+		if err := AtomicWriteFile(p, []byte("new-zip"), 0o644); err != nil {
+			t.Fatalf("AtomicWriteFile failed after transient errors: %v", err)
+		}
+		if attempts != 4 {
+			t.Fatalf("attempts = %d, want 4", attempts)
+		}
+		got, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "new-zip" {
+			t.Fatalf("content = %q, want new-zip", got)
+		}
+		assertNoTempFiles(t, dir, 1)
+	})
+
+	t.Run("invokes_beforeRename_every_attempt_and_aborts_on_cas_loss", func(t *testing.T) {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "cas.txt")
+		if err := os.WriteFile(p, []byte("v1"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		orig := renameFile
+		t.Cleanup(func() { renameFile = orig })
+		renameAttempts := 0
+		renameFile = func(src, dst string) error {
+			renameAttempts++
+			return &os.LinkError{Op: "rename", Old: src, New: dst, Err: fs.ErrPermission}
+		}
+
+		beforeAttempts := 0
+		casLost := errors.New("cas digest mismatch during backoff")
+		err := atomicWriteNormalizedChecked(p, []byte("v2"), 0o644, func() error {
+			beforeAttempts++
+			if beforeAttempts == 2 {
+				_ = os.WriteFile(p, []byte("concurrent-edit"), 0o644)
+				return casLost
+			}
+			return nil
+		})
+		if !errors.Is(err, casLost) {
+			t.Fatalf("err = %v, want %v", err, casLost)
+		}
+		if beforeAttempts != 2 {
+			t.Fatalf("beforeAttempts = %d, want 2", beforeAttempts)
+		}
+		if renameAttempts != 1 {
+			t.Fatalf("renameAttempts = %d, want 1 (must abort before second rename)", renameAttempts)
+		}
+		got, _ := os.ReadFile(p)
+		if string(got) != "concurrent-edit" {
+			t.Fatalf("content = %q, want concurrent-edit untouched", got)
+		}
+		assertNoTempFiles(t, dir, 1)
+	})
+
+	t.Run("no_retry_on_missing_or_readonly_or_non_permission", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			setup   func(t *testing.T, p string)
+			retErr  error
+			entries int
+		}{
+			{
+				name:    "missing_destination",
+				setup:   func(t *testing.T, p string) {},
+				retErr:  fs.ErrPermission,
+				entries: 0,
+			},
+			{
+				name: "readonly_destination",
+				setup: func(t *testing.T, p string) {
+					if err := os.WriteFile(p, []byte("locked"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chmod(p, 0o444); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Chmod(p, 0o644) })
+				},
+				retErr:  fs.ErrPermission,
+				entries: 1,
+			},
+			{
+				name: "non_permission_error",
+				setup: func(t *testing.T, p string) {
+					if err := os.WriteFile(p, []byte("ok"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				},
+				retErr:  fs.ErrNotExist,
+				entries: 1,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				p := filepath.Join(dir, "target.txt")
+				tc.setup(t, p)
+
+				orig := renameFile
+				t.Cleanup(func() { renameFile = orig })
+				attempts := 0
+				renameFile = func(src, dst string) error {
+					attempts++
+					return &os.LinkError{Op: "rename", Old: src, New: dst, Err: tc.retErr}
+				}
+
+				err := AtomicWriteFile(p, []byte("new"), 0o644)
+				if !errors.Is(err, tc.retErr) {
+					t.Fatalf("err = %v, want %v", err, tc.retErr)
+				}
+				if attempts != 1 {
+					t.Fatalf("attempts = %d, want 1 (no retry)", attempts)
+				}
+				assertNoTempFiles(t, dir, tc.entries)
+			})
+		}
+	})
+
+	t.Run("exhausts_retry_budget_after_6_attempts", func(t *testing.T) {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "always-locked.zip")
+		if err := os.WriteFile(p, []byte("old"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		orig := renameFile
+		t.Cleanup(func() { renameFile = orig })
+		attempts := 0
+		renameFile = func(src, dst string) error {
+			attempts++
+			return &os.LinkError{Op: "rename", Old: src, New: dst, Err: fs.ErrPermission}
+		}
+
+		err := AtomicWriteFile(p, []byte("new"), 0o644)
+		if !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("err = %v, want fs.ErrPermission", err)
+		}
+		if attempts != 6 {
+			t.Fatalf("attempts = %d, want 6", attempts)
+		}
+		assertNoTempFiles(t, dir, 1)
+	})
 }
