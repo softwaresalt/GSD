@@ -195,7 +195,7 @@ is prohibited (P-001 role separation).
 **OWNER-EXCLUSIVE, OPERATOR-CONFIRMED RESTORE (no automatic resume)**
 1. After a valid unique selection and ownership match, present the checkpoint's `resume_hint` and recorded state to the operator and REQUIRE EXPLICIT OPERATOR CONFIRMATION before any restore or prune. There is no automatic resume under any condition, and no dead-session auto-recovery — checkpoint schema V1 exposes no heartbeat/session-lock/lease (only `created_at`/`updated_at`), so age alone can never prove a prior session dead.
 2. Only on explicit operator confirmation, load the selected checkpoint with `backlogit_get_checkpoint` and restore the recorded phase, shipment or feature context, task IDs, branch state, and next-step intent.
-3. Apply bounded prune-on-restore per the backlogit-pack overlay instruction's Checkpoint-Recovery / Prune-on-Restore Protocol (read-select-summarize; never prune the active cursor, the unresolved-checkpoint pointer, or gate verdicts). When session-start readiness (Step 0.1b / 0.1c) already declared `ENGRAM_DEGRADED` and no Engram state was bound in this session, log exactly `ENGRAM_DEGRADED: skipping engram prune on restore; summarizing checkpoint state_dump only`, summarize only the restored checkpoint's `state_dump` within those bounds, and proceed to resume after operator-confirmed restore. If a previously bound `ENGRAM_OK` substrate becomes unreachable while reading/pruning its bound state at restore, FAIL CLOSED to operator handoff — no prune, no resume. Do not reclassify mid-restore loss as startup degradation; absent `agent-engram` remains the supported no-prune path defined by the overlay.
+3. Apply bounded prune-on-restore per the backlogit-pack overlay instruction's Checkpoint-Recovery / Prune-on-Restore Protocol (read-select-summarize; never prune the active cursor, the unresolved-checkpoint pointer, or gate verdicts). `backlogit`'s `state_dump` (and `docs/memory/`) is the authoritative checkpoint substrate and `agent-engram` is an optional context source: whenever `agent-engram` is unreachable at restore time (whether already `ENGRAM_DEGRADED` at startup or becoming unreachable mid-session after an earlier `ENGRAM_OK`), log `ENGRAM_DEGRADED: skipping engram prune on restore; summarizing checkpoint state_dump only` (or `TOOL_DEGRADED: agent-engram`), summarize the restored checkpoint's `state_dump` (and `docs/memory/`) within those bounds, and proceed to resume after operator-confirmed restore. Reserve fail-closed operator handoff strictly for when `backlogit` itself or the checkpoint `state_dump` is unreachable, unreadable, or malformed; absent `agent-engram` remains the supported no-prune path defined by the overlay.
 4. Resume from the recorded phase instead of restarting execution from scratch. Single-active preserved: pick up the same single-active cursor; no parallel resume, no new worktree (P-001/P-016).
 
 **OWNER-SCOPED RESOLUTION (only after confirmed successful resume)**
@@ -347,6 +347,29 @@ is prohibited (P-001 role separation).
    Contract) in the workflow policy registry, not a residual from prior partial execution; P-002.7 names this
    intake-reconciliation note in return, so the two must be changed together.
    <!-- P-002.7:END -->
+
+**Fallback path — direct invocation without a Stage-prepared shipment**:
+
+When `shipment_id` is not provided (Ship invoked directly by the operator):
+
+1. List existing shipments in `queued` status using `backlogit_list_shipments` to
+   check for one that already covers the intended feature scope. If found, record its ID and
+   proceed as primary path.
+2. If no suitable shipment exists, **recommend running Stage first** to assemble a shipment
+   through the full triage → deliberate → plan → review → harvest → shipment pipeline. Only
+   proceed with direct assembly if the operator explicitly confirms they want to bypass Stage.
+3. If the operator confirms direct assembly, create the shipment:
+   a. Identify the covering feature: the highest-priority queued feature without an existing
+      shipment. If the work is bare tasks without a covering feature, halt and request that
+      Stage be run first to synthesize a covering feature and assemble the shipment.
+   b. Run the step 1a-hold stash & backlog hold scan against the identified scope, then the Branch Creation Gate + Worktree Topology Gate from primary-path step 3 before creating the fallback shipment.
+   c. Create the shipment using `backlogit_create_shipment` with a title from the feature
+      and an initial `items` list containing the covering feature ID (e.g., `[feature_id]`).
+   d. Add each task in dependency order. Add each subtask after its parent task.
+4. Claim and record `shipment_id` as the session scope.
+
+After claiming the shipment via either path, the intake reconciliation check from
+primary-path step 6 applies — run it if it was not already executed above.
 
 ### Step 1: Pre-Flight Checks
 
@@ -1197,7 +1220,7 @@ operator-halt checkpoint:
    a stale escalation directive surviving a reload is a defect. **Session-Start
    Dynamic Reload (H6) — self-contained for direct invocation**: Ship supports
    being invoked directly without an installed Orchestrator (see the Fallback
-   path in the Work Intake section). When invoked this way, Ship independently
+   path in the Work Intake section above). When invoked this way, Ship independently
    applies the same fail-closed reload contract at its own session start
    rather than relying on an Orchestrator that may not be present: re-read
    `.gsd/config.yaml` fresh at the start of the session, validate it
