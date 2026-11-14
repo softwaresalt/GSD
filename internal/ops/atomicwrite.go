@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 )
 
@@ -48,6 +49,62 @@ func atomicWriteNormalizedChecked(path string, data []byte, perm fs.FileMode, be
 
 // syncParentDir is the directory-durability seam; tests replace it.
 var syncParentDir = syncDirectory
+
+type atomicRenameFunc = func(src, dst string) error
+
+// renameFile is the rename seam; tests replace it.
+var renameFile atomicRenameFunc = os.Rename
+
+var renameWithRetry = renameWithWindowsRetry
+
+var windowsRenameBackoffs = []time.Duration{
+	5 * time.Millisecond,
+	10 * time.Millisecond,
+	20 * time.Millisecond,
+	40 * time.Millisecond,
+	80 * time.Millisecond,
+}
+
+func isTransientRenameError(err error) bool {
+	if errors.Is(err, fs.ErrPermission) {
+		return true
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		// Windows ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33).
+		return errno == 5 || errno == 32 || errno == 33
+	}
+	return false
+}
+
+func isExistingWritableRegularFile(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	return info.Mode().IsRegular() && info.Mode().Perm()&0o200 != 0
+}
+
+func renameWithWindowsRetry(src, dst string, beforeRename func() error) error {
+	maxAttempts := len(windowsRenameBackoffs) + 1
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if beforeRename != nil {
+			if err := beforeRename(); err != nil {
+				return fmt.Errorf("atomic write: pre-rename check: %w", err)
+			}
+		}
+		err := renameFile(src, dst)
+		if err == nil {
+			return nil
+		}
+		if attempt < len(windowsRenameBackoffs) && isTransientRenameError(err) && isExistingWritableRegularFile(dst) {
+			time.Sleep(windowsRenameBackoffs[attempt])
+			continue
+		}
+		return fmt.Errorf("atomic write: rename: %w", err)
+	}
+	return nil
+}
 
 // syncDirectory fsyncs dir so a rename or unlink inside it survives a crash. It
 // is a no-op on Windows, and tolerates filesystems that do not support
@@ -150,13 +207,8 @@ func atomicWriteFuncChecked(path string, perm fs.FileMode, fill func(w io.Writer
 	if err = tmp.Close(); err != nil {
 		return fmt.Errorf("atomic write: close: %w", err)
 	}
-	if beforeRename != nil {
-		if err = beforeRename(); err != nil {
-			return fmt.Errorf("atomic write: pre-rename check: %w", err)
-		}
-	}
-	if err = os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("atomic write: rename: %w", err)
+	if err = renameWithRetry(tmpName, path, beforeRename); err != nil {
+		return err
 	}
 	done = true
 	if err = syncParentDir(dir); err != nil {
