@@ -337,10 +337,12 @@ installed/active in this workspace (there may be bound context state to prune). 
 skip directly from restore to resume (restore → resume, no prune/gate step) — a
 backlogit-only installation is never forced to halt at pruning, because a package with
 no engram pack has no engram-bound state to summarize in the first place. This static
-configuration fact (`agent-engram` not installed) is distinct from the runtime-failure
-cases in point 4 below: startup degradation with no bound Engram state uses bounded
-checkpoint-only summarization; loss of previously bound state fails closed to operator
-handoff.
+configuration fact (`agent-engram` not installed) is distinct from the runtime-degradation
+cases in point 4 below: `backlogit`'s `state_dump` (and `docs/memory/`) is the
+authoritative checkpoint substrate and `agent-engram` is an optional context source, so
+whenever `agent-engram` is unreachable at restore time (whether at startup or
+mid-session), the owning agent logs `ENGRAM_DEGRADED` / `TOOL_DEGRADED: agent-engram`
+and performs bounded checkpoint-only summarization.
 
 1. **Bounded read-select-summarize on restore**: the owner sequence is
    restore → prune/gate → resume, never restore → resume → prune. After the operator
@@ -363,22 +365,22 @@ handoff.
    restore-time application of the same context-efficiency discipline used elsewhere in the
    harness (session memory checkpoints, `compact-context`, P-020 compaction). It does not
    invent a separate pruning engine, schema, or storage surface.
-4. **Startup degradation versus loss of bound state at restore**: when `agent-engram` is
-   installed/active, distinguish the session-start readiness result (Step 0.1b / 0.1c):
-   * **Already `ENGRAM_DEGRADED`, no state bound in this session**: if the daemon failed
-     to reach Ready at startup or no Engram MCP tool surface was bound, log exactly
-     `ENGRAM_DEGRADED: skipping engram prune on restore; summarizing checkpoint state_dump only`.
-     After operator-confirmed restore, apply bounded read-select-summarize to the restored
-     checkpoint's `state_dump` only, preserving the active cursor, unresolved-checkpoint
-     pointer, and recorded gate verdicts, then proceed to resume. Do not attempt to prune
-     unavailable Engram state or replay the full action-observation history.
-   * **Previously `ENGRAM_OK: workspace bound`, now unreachable**: if Engram becomes
-     unreachable while reading/pruning previously bound state during restore, FAIL CLOSED
-     to OPERATOR HANDOFF — NO prune and NO resume. Do not reclassify this mid-session loss
-     as startup degradation or substitute speculative file-based pruning of bound state.
-   Backlogit unavailability always fails closed: without a readable, valid, explicitly
-   selected checkpoint there is no restore or resume. These cases preserve P-012 and are
-   distinct from the supported backlogit-only no-prune path when `agent-engram` is absent.
+4. **Graceful `agent-engram` degradation at restore (`backlogit` authoritative)**:
+   `backlogit`'s `state_dump` (and `docs/memory/`) is the authoritative checkpoint
+   substrate and `agent-engram` is an optional context source. Whenever `agent-engram`
+   is unreachable at restore time — whether already `ENGRAM_DEGRADED` at startup OR
+   becoming unreachable mid-session after an earlier `ENGRAM_OK: workspace bound` — log
+   `ENGRAM_DEGRADED: skipping engram prune on restore; summarizing checkpoint state_dump only`
+   (or `TOOL_DEGRADED: agent-engram`), apply bounded read-select-summarize directly over
+   the restored `backlogit` `state_dump` and `docs/memory/` while preserving the Prune
+   allowlist (active cursor, unresolved-checkpoint pointer, and recorded gate verdicts),
+   and proceed to resume. Do not attempt to prune unavailable Engram state or replay the
+   full action-observation history, and do not fail closed merely because `agent-engram`
+   is unreachable. Fail-closed operator handoff is reserved strictly for when `backlogit`
+   itself or the checkpoint `state_dump` is unreachable, unreadable, or malformed:
+   without a readable, valid, explicitly selected checkpoint there is no restore or resume.
+   These cases preserve P-012 and are distinct from the supported backlogit-only no-prune
+   path when `agent-engram` is absent.
 5. **No unresolved placeholders**: any workspace-specific customization point in this section
    resolves fully at install time — installed output must never retain an unresolved template
    variable placeholder — and the protocol stays technology-agnostic (no provider or binary
