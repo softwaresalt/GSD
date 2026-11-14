@@ -174,11 +174,25 @@ func selectCandidateClosures(ctx detectors.DetectorContext, root, realRoot, clos
 			continue
 		}
 		targetSet[rel] = true
+		resolvedRel := ""
+		if resolvedAbs, err := ops.ResolveContainedPath(root, rel); err == nil {
+			if rrel, rerr := filepath.Rel(realRoot, resolvedAbs); rerr == nil {
+				resolvedRel = strings.TrimPrefix(filepath.ToSlash(rrel), "./")
+				if resolvedRel != "" {
+					targetSet[resolvedRel] = true
+				}
+			}
+		}
 		if rel == ".gsd/config.yaml" || rel == ".gsd/workspace-profile.yaml" {
 			inspectAll = true
 		}
-		if strings.HasSuffix(strings.ToLower(rel), ".json") || ((prefix == "" || strings.HasPrefix(rel, prefix)) && !strings.HasSuffix(strings.ToLower(rel), ".md")) {
-			inspectEvidenceLinks = true
+		for _, cand := range []string{rel, resolvedRel} {
+			if cand == "" {
+				continue
+			}
+			if strings.HasSuffix(strings.ToLower(cand), ".json") || ((prefix == "" || strings.HasPrefix(cand, prefix)) && !strings.HasSuffix(strings.ToLower(cand), ".md")) {
+				inspectEvidenceLinks = true
+			}
 		}
 	}
 	if inspectAll {
@@ -192,8 +206,8 @@ func selectCandidateClosures(ctx detectors.DetectorContext, root, realRoot, clos
 			continue
 		}
 		if inspectEvidenceLinks {
-			evRel := extractClosureEvidenceRel(root, realRoot, rel)
-			if evRel != "" && targetSet[evRel] {
+			evLex, evResolved := extractClosureEvidenceRel(root, realRoot, rel)
+			if (evLex != "" && targetSet[evLex]) || (evResolved != "" && targetSet[evResolved]) {
 				selected[rel] = true
 			}
 		}
@@ -215,30 +229,32 @@ func selectCandidateClosures(ctx detectors.DetectorContext, root, realRoot, clos
 	return out
 }
 
-func extractClosureEvidenceRel(root, realRoot, closureRel string) string {
+func extractClosureEvidenceRel(root, realRoot, closureRel string) (string, string) {
 	resolved, err := ops.ResolveContainedPath(root, closureRel)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	raw, err := os.ReadFile(resolved)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	fm, _, ok := splitClosureFrontmatter(string(raw))
 	if !ok {
-		return ""
+		return "", ""
 	}
 	ev, _ := fm["close_evidence"].(string)
 	ev = strings.TrimSpace(ev)
 	if ev == "" {
-		return ""
+		return "", ""
 	}
+	lexRel := normalizeTargetRel(root, ev)
+	resolvedRel := ""
 	if evAbs, eerr := ops.ResolveContainedPath(root, ev); eerr == nil {
 		if rel, rerr := filepath.Rel(realRoot, evAbs); rerr == nil {
-			return strings.TrimPrefix(filepath.ToSlash(rel), "./")
+			resolvedRel = strings.TrimPrefix(filepath.ToSlash(rel), "./")
 		}
 	}
-	return normalizeTargetRel(root, ev)
+	return lexRel, resolvedRel
 }
 
 func splitClosureFrontmatter(raw string) (map[string]any, string, bool) {

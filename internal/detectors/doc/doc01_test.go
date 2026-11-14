@@ -299,6 +299,20 @@ close_evidence: %q
 		if !hasFindingToken(findingsCP, "DOC-01/evidence-identity-mismatch") {
 			t.Fatalf("expected DOC-01/evidence-identity-mismatch on close_path mismatch, got %+v", findingsCP)
 		}
+
+		// Case 5: contained symlink close_evidence retargeted to mismatched shipment JSON in TargetFiles.
+		seedClosureInWorkspace(t, tmp, "docs/closure", "202-S", "152-F", "", "")
+		writeDocTestFile(t, tmp, "docs/closure/evidence/retargeted.json", `{"shipment_id":"999-S","merge_commit_sha":"0123456789abcdef0123456789abcdef01234567","close_path":"cascade"}`)
+		evPath202 := filepath.Join(tmp, "docs", "closure", "evidence", "202-S-152-F-close-evidence.json")
+		_ = os.Remove(evPath202)
+		if serr := os.Symlink(filepath.Join(tmp, "docs", "closure", "evidence", "retargeted.json"), evPath202); serr == nil {
+			ctxSym := detectors.NewDetectorContext(tmp)
+			ctxSym.TargetFiles = []string{"docs/closure/evidence/202-S-152-F-close-evidence.json"}
+			findingsSym := Detect(ctxSym)
+			if !hasFindingToken(findingsSym, "DOC-01/evidence-identity-mismatch") {
+				t.Fatalf("expected DOC-01/evidence-identity-mismatch when symlinked close_evidence retargets, got %+v", findingsSym)
+			}
+		}
 	})
 }
 
