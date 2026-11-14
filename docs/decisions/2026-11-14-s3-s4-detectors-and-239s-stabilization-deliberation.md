@@ -93,9 +93,9 @@ Per `_stage.agent.md` Step 1 (`Deferred-Expansion Triage Obligations`, P-021 C5/
 
 ### D-S3.1: `PAR-01` Cross-Surface Golden Parity Detector (`internal/detectors/par/par01.go`, `233.001-T` & `233.003-T`)
 
-* **Identity & Scope**:
-  - `DetectorID = "PAR-01"`, `Domain = "cross_surface_parity"`, `Version = "1.0.0"`, `Category = "agent_surface"`, `TargetGlobs = []string{".gsd/harness-manifest.yaml", ".gsd/backlog-registry.yaml", ".mcp.json", "templates/**"}`.
-  - When `ctx.TargetFiles` is non-empty, `PAR-01` still runs whenever any parity-bearing surface (`templates/`, `.github/`, `.gsd/harness-manifest.yaml`, `.gsd/backlog-registry.yaml`, `.mcp.json`, or `internal/ops/`) is in `ctx.TargetFiles` (or when `ctx.TargetFiles` is empty), and emits findings attributed to the affected workspace-relative artifact path.
+* **Identity & Incremental Trigger Contract**:
+  - `DetectorID = "PAR-01"`, `Domain = "cross_surface_parity"`, `Version = "1.0.0"`, `Category = "agent_surface"`, `TargetGlobs = []string{".gsd/**", ".gsd/harness-manifest.yaml", ".gsd/backlog-registry.yaml", ".mcp.json", "templates/**", ".github/**", "internal/ops/**", "internal/backlogsuf/**", "internal/cli/**", "internal/checkpoint/**"}`.
+  - When `ctx.TargetFiles` is non-empty (`par01Triggered(ctx)`), `PAR-01` runs whenever any parity-bearing or operation-registration surface appears in `ctx.TargetFiles` (normalized to workspace-relative slash paths): `.mcp.json`, `.gsd/**` (including `.gsd/harness-manifest.yaml` and `.gsd/backlog-registry.yaml`), `templates/**`, `.github/**`, `internal/ops/**`, `internal/backlogsuf/**`, `internal/cli/**` (where `internal/cli/cli.go:1568–1580` registers review and git operations in `ops.DefaultRegistry()`), or `internal/checkpoint/**` (where `internal/checkpoint/scan.go` registers `checkpoint_scan` in `ops.DefaultRegistry()`). Including `internal/cli/**` and `internal/checkpoint/**` in `TargetGlobs` and `par01Triggered` ensures that a registration-only change in `internal/cli/cli.go` or `internal/checkpoint/scan.go` that alters `ops.DefaultRegistry().ProjectionAllowlist()` without touching `.mcp.json` or `internal/ops/` still triggers `PAR-01` during incremental `gsd gate pre-review --base <ref>` runs and catches omitted or unprojected MCP tools.
 * **Three Golden Parity Checks**:
   1. **Template-to-Installed-Mirror Enumeration Agreement (`.gsd/harness-manifest.yaml`)**:
      - Parses `.gsd/harness-manifest.yaml` `artifacts[]`.
@@ -112,9 +112,15 @@ Per `_stage.agent.md` Step 1 (`Deferred-Expansion Triage Obligations`, P-021 C5/
 
 ### D-S4.1: `DOC-01` Evidence & Documentation Validator (`internal/detectors/doc/doc01.go`, `233.002-T` & `233.003-T`)
 
-* **Identity & Scope**:
-  - `DetectorID = "DOC-01"`, `Domain = "documentation_evidence"`, `Version = "1.0.0"`, `Category = "artifact_hygiene"`, `TargetGlobs = []string{"docs/closure/*-post-merge-closure.md"}`.
-  - Inspects `docs/closure/*-post-merge-closure.md` (filtered to `ctx.TargetFiles` when `ctx.TargetFiles` contains `docs/closure/*-post-merge-closure.md` paths, or all `docs/closure/*-post-merge-closure.md` files when `ctx.TargetFiles` is empty).
+* **Identity, Configured Closure Directory Resolution & Incremental Scope**:
+  - `DetectorID = "DOC-01"`, `Domain = "documentation_evidence"`, `Version = "1.0.0"`, `Category = "artifact_hygiene"`, `TargetGlobs = []string{"**/*-post-merge-closure.md", "docs/closure/*-post-merge-closure.md", ".gsd/config.yaml", ".gsd/workspace-profile.yaml"}`.
+  - **Configured Closure Directory Resolution (`gates.ResolveClosureDir`)**: `DOC-01` resolves the workspace's configured closure directory via `gates.ResolveClosureDir(root)` (`internal/gates/closure_contract.go:1243–1290`), which reads `docs.root` and `docs.subdirectories.closure` from `.gsd/config.yaml` (e.g., `documentation/releases`), validates that both are clean relative slash paths contained within `root`, and falls back to `docs/closure` only when `.gsd/config.yaml` or those keys are absent. If `gates.ResolveClosureDir(root)` returns an error (such as malformed `.gsd/config.yaml`, path traversal, or symlink escape), `DOC-01` emits a `high`-severity `DOC-01/closure-dir-invalid` finding against `.gsd/config.yaml` and halts enumeration.
+  - **Full-Scan & Incremental Scope (`close_evidence` Provenance Revalidation)**:
+    * Let `<closure_dir>` be the workspace-relative slash path of the directory returned by `gates.ResolveClosureDir(root)` (e.g., `docs/closure` or `documentation/releases`).
+    * In full-scan mode (`len(ctx.TargetFiles) == 0`), `DOC-01` inspects all `<closure_dir>/*-post-merge-closure.md` files.
+    * In incremental mode (`len(ctx.TargetFiles) > 0`), `DOC-01` builds its candidate closure Markdown validation set as the union of:
+      (a) every changed `<closure_dir>/*-post-merge-closure.md` file present in `ctx.TargetFiles`, AND
+      (b) whenever `.gsd/config.yaml`, `.gsd/workspace-profile.yaml`, any non-Markdown file under `<closure_dir>/` (such as `<closure_dir>/evidence/*.json`), or any `.json` path appears in `ctx.TargetFiles` (including evidence-only changes, deleted evidence files, or mixed changes where closure `A` is modified in `ctx.TargetFiles` alongside closure `B`'s referenced `close_evidence` JSON), every closure Markdown file in `<closure_dir>/*-post-merge-closure.md` whose `close_evidence` resolves to a changed/deleted path in `ctx.TargetFiles` (or all `<closure_dir>/*-post-merge-closure.md` files when `.gsd/config.yaml` or `.gsd/workspace-profile.yaml` changed) is included in the validation set so closure `B` is revalidated and provenance drift (`DOC-01/evidence-identity-mismatch` or missing evidence) is never missed.
 * **Four Deterministic Checks (`S4-DOC` + `S4-PROV`)**:
   1. **Closure Frontmatter & Filename Identity (`S4-DOC`)**:
      - Verifies valid YAML frontmatter containing non-empty `shipment_id`, `feature_id`, `closure_status`, `compaction_status`, `merge_commit_sha` (matching `^[0-9a-f]{40}$`), `close_path`, and `close_evidence`.
@@ -125,7 +131,7 @@ Per `_stage.agent.md` Step 1 (`Deferred-Expansion Triage Obligations`, P-021 C5/
   3. **Markdown Table Column Count & Heading Consistency (`S4-DOC`)**:
      - Outside fenced code blocks (`` ``` `` or `~~~`), verifies the document body has at least one non-empty markdown heading and that every markdown table has uniform column counts across its header, separator, and data rows.
   4. **Repo-Relative Evidence Path, Backlog Citations & Provenance Agreement (`S4-DOC` + `S4-PROV`)**:
-     - Verifies `close_evidence` resolves inside `ctx.WorkspaceRoot` via `ops.ResolveContainedPath` to an existing regular JSON file, parses that JSON file, and verifies its `shipment_id` field (when present) matches frontmatter `shipment_id`.
+     - Verifies `close_evidence` resolves inside `ctx.WorkspaceRoot` via `ops.ResolveContainedPath` to an existing regular JSON file, parses that JSON file, and verifies its `shipment_id` field (when present) matches frontmatter `shipment_id` (emitting `DOC-01/evidence-identity-mismatch` on disagreement).
      - When a backlog directory (`.backlogit` or `.backlog`) exists in `ctx.WorkspaceRoot`, verifies `shipment_id` and `feature_id` resolve in `queue/` or `archive/`.
 * **Day-One Zero Blast Radius**: Verified across all `37` `docs/closure/*-post-merge-closure.md` files in `C:\Source\GitHub\GSD`: `DOC-01` produces `0` findings on the current repository.
 
