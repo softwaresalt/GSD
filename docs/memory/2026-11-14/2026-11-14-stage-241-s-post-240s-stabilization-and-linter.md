@@ -24,12 +24,12 @@ status: "completed"
 
 ### New Stage Artifacts (`241-S` / `234-F`)
 - Deliberation: `docs/decisions/2026-11-14-post-240s-stabilization-detector-parity-and-linter-deliberation.md`
-- Implementation Plan (Revision 2 with P-006 Plan Hardening): `docs/plans/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan.md`
-- Plan Review Manifest (`PASS`, Attempt 1 on Plan Revision 2 under `MaxPlanReviewPasses = 2`, `0` P0/P1): `docs/reviews/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan-review.md`
+- Implementation Plan (Revision 3 with P-006 Plan Hardening, `artifact_version: 3`, `plan_review_cycles: 2`): `docs/plans/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan.md`
+- Plan Review Manifest (`PASS`, Attempt 2 on Plan Revision 3 under `MaxPlanReviewPasses = 2`, `0` P0/P1): `docs/reviews/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan-review.md`
 - Stage Session Memory (independent exact-path Chain B anchor from `234-F` `references:`): `docs/memory/2026-11-14/2026-11-14-stage-241-s-post-240s-stabilization-and-linter.md`
 - Backlog Hierarchy:
   - Feature `234-F`: `Post-240-S Stabilization, Detector External-Bundle Parity, Observation-Set/Gitlink/MCP Hardening, and Standard golangci-lint Restoration`
-  - Tasks `234.001-T`..`234.020-T` (`234.001-T`..`234.003-T` and `234.009-T`..`234.020-T` with `labels: [harness-surface:harness-architect]`; `234.004-T`..`234.008-T` with `labels: [harness-surface:none]`; all `size: S`, `size_source: agent`, `size_ruleset_version: ah-stage-sizing-v1`, `complexity: low|medium`, `<= 3` files per task)
+  - Tasks `234.001-T`..`234.020-T` (`234.001-T`..`234.003-T` and `234.009-T`..`234.020-T` with `labels: [harness-surface:harness-architect]` and behavioral unit tests calling real package functions/methods or typed YAML config unmarshaling; `234.004-T`..`234.008-T` with `labels: [harness-surface:none]`; all `size: S`, `size_source: agent`, `size_ruleset_version: ah-stage-sizing-v1`, `complexity: low|medium`, `<= 3` files per task)
   - Shipment `241-S` (depends on `240-S` via `blocks`)
 
 ### Consumed & Archived Stash Entries (Step 5.6 — 28 Entries)

@@ -4,20 +4,25 @@ attempts:
       attempt: 1
       dispatch_mode: multi-agent
       p0_open: 0
+      p1_open: 3
+      plan_revision: 1
+      verdict: FAIL
+    - artifact: docs/reviews/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan-review.md
+      attempt: 2
+      dispatch_mode: multi-agent
+      p0_open: 0
       p1_open: 0
-      plan_revision: 2
+      plan_revision: 3
       verdict: PASS
 latest_artifact: docs/reviews/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan-review.md
-latest_attempt: 1
+latest_attempt: 2
 p0_open: 0
 p1_open: 0
 plan_id: post-240s-stabilization-detector-parity-and-linter
 plan_path: docs/plans/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan.md
-plan_revision: 2
+plan_revision: 3
 verdict: PASS
 ---
-
-## Latest Review Summary
 
 # Plan Review: Post-240-S Stabilization, Detector External-Bundle Parity, Observation-Set/Gitlink/MCP Hardening, and Standard golangci-lint Restoration (`234-F` / `241-S`)
 
@@ -28,7 +33,7 @@ dispatch_mode: multi-agent
 decision: PASS
 ```
 
-Multi-persona adversarial plan review (including `rubber-duck`) completed on plan revision 2 (`docs/plans/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan.md`) after remediating all Pass 1 findings in place across both `docs/decisions/2026-11-14-post-240s-stabilization-detector-parity-and-linter-deliberation.md` and `docs/plans/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan.md`:
+Multi-persona adversarial plan review (including `rubber-duck` and `Evidence Consistency Reviewer`) completed on plan revision 3 (`docs/plans/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan.md`, Attempt 2 `PASS` within `MaxPlanReviewPasses = 2`) after remediating all Pass 1 and Pre-PR review findings in place across `docs/decisions/2026-11-14-post-240s-stabilization-detector-parity-and-linter-deliberation.md`, `docs/plans/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan.md`, `docs/memory/2026-11-14/2026-11-14-stage-241-s-post-240s-stabilization-and-linter.md`, and `.backlogit/queue/234.*.md`:
 
 | Persona | Trigger / Category | Mode | Open P0 | Open P1 | Open P2 | Open P3 | Verdict |
 |---|---|---|---|---|---|---|---|
@@ -39,9 +44,10 @@ Multi-persona adversarial plan review (including `rubber-duck`) completed on pla
 | `Architecture Strategist` | Cross-model, always triggered (`.github/agents/subagents/architecture-strategist.agent.md`) | Subagent (`multi-agent`) | 0 | 0 | 0 | 0 | **PASS** |
 | `Template Integrity Reviewer` | Triggered by `.tmpl` / `.github/` / `.gsd/harness-manifest.yaml` changes (`.github/agents/subagents/template-integrity-reviewer.agent.md`) | Subagent (`multi-agent`, P2 remediated in rev 2) | 0 | 0 | 0 | 0 | **PASS** |
 | `Security Lens Reviewer` | Triggered by path containment, process handles & recursive submodule checks (`.github/agents/subagents/security-lens-reviewer.agent.md`) | Subagent (`multi-agent`, P3 advisories incorporated in rev 2) | 0 | 0 | 0 | 0 | **PASS** |
-| `rubber-duck` | Adversarial challenger required under `DARK_MODE_ACTIVE` (`.github/agents/subagents/rubber-duck.agent.md`) | Subagent (`multi-agent`, 3 P1 + 1 P2 + 1 P3 remediated in rev 2) | 0 | 0 | 0 | 0 | **PASS** |
+| `Evidence Consistency Reviewer` | Pre-PR Stage artifact consistency (`.github/agents/subagents/evidence-consistency-reviewer.agent.md`) | Subagent (`multi-agent`, P1 remediated in rev 3) | 0 | 0 | 0 | 0 | **PASS** |
+| `rubber-duck` | Adversarial challenger required under `DARK_MODE_ACTIVE` (`.github/agents/subagents/rubber-duck.agent.md`) | Subagent (`multi-agent`, Pass 1 & Pre-PR findings remediated in rev 2–3) | 0 | 0 | 0 | 0 | **PASS** |
 
-### Findings Remediated in Plan Revision 2
+### Findings Remediated in Plan Revision 2 (Review Attempt 1)
 
 1. **`[P1]` (`rubber-duck` #1 — 39th `golangci-lint --default=standard` finding in `internal/ops/reviewrecord.go:480` `QF1003`)**:
    - Added `internal/ops/reviewrecord.go` (`switch fence { case "": fence = mark; case mark: fence = "" }` in `upsertReviewSection`) to `U14` (`234.014-T`: `internal/ops/lifecycle.go`, `internal/ops/reviewrecord.go`, `internal/ops/mcp_test.go`, 3 files) and moved `internal/ops/reviewrecord_test.go` (`6D11371E`) to `U17` (`234.017-T`: `internal/gitops/sync_main.go`, `internal/ops/reviewrecord_test.go`, `internal/harnesssurfaces/verdict_test.go`, 3 files), while also keeping `switch resolved.Kind` in `internal/gates/engine_registry.go:505` (`U19`).
@@ -52,4 +58,17 @@ Multi-persona adversarial plan review (including `rubber-duck`) completed on pla
 4. **`[P2]` (`Template Integrity Reviewer` — Exact Go module paths in `U7` and `U8`)**:
    - Replaced `internal/frontmatter/contract.go` with `internal/frontmatter/frontmatter.go` in `U7` (`234.007-T`) and `U8` (`234.008-T`), and added `internal/startup_script_contract.py` (`classify_startup_script`) -> `internal/startupscript/startupscript.go` (`ClassifyStartupScript`) to `U7`'s `.github/skills/tune-harness/SKILL.md` cleanup.
 5. **`[P2]` (`rubber-duck` #4 & `Security Lens Reviewer` P3 — T2/T3 execution seams & P-002 docs-only route verification table)**:
-   - Added `projectionAllowlistFunc` seam and `defer func() { _ = b.Close() }()` / `ops.ResolveContainedPath` guards to `U1` (`234.001-T`); added `filterDescendantTree` T2 RED stub signature to `U11` (`234.011-T`); used `filepath.Join("..", "gitops", "sync_main.go")` in `U17` (`234.017-T`); clarified `non-docs harness-surface:none` posture on `U4`–`U7`; and added the P-002 docs-only **Verification Record** table (`E1`, `M1`) to `U8` (`234.008-T`).
+   - Added `projectionAllowlistFunc` seam and `defer func() { _ = b.Close() }()` / `ops.ResolveContainedPath` guards to `U1` (`234.001-T`); added `filterDescendantTree` T2 RED stub signature to `U11` (`234.011-T`); clarified `non-docs harness-surface:none` posture on `U4`–`U7`; and added the P-002 docs-only **Verification Record** table (`E1`, `M1`) to `U8` (`234.008-T`).
+
+### Findings Remediated in Plan Revision 3 (Review Attempt 2)
+
+1. **`[P1]` (`markdownlint` `MD041` & Duplicate `## Latest Review Summary` Heading)**:
+   - Removed the leading `## Latest Review Summary` lines before the H1 `# Plan Review: ...` heading in `docs/reviews/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan-review.md` so `# Plan Review: ...` is the first line after frontmatter followed by a single `## Latest Review Summary`.
+2. **`[P1]` (`Evidence Consistency Reviewer` — Plan Review Cycle & `source_history` Consistency)**:
+   - Reconciled `artifact_version: 3`, `revision: 3`, `plan_revision: 3`, `plan_review_cycles: 2`, `source_history` (recording `review attempt 1: FAIL (plan revision 1)` and `review attempt 2: PASS (plan revision 3)`), and `## Plan Review` in `plan.md` with `attempts:` / `latest_attempt: 2` in `plan-review.md` and `docs/memory/2026-11-14/2026-11-14-stage-241-s-post-240s-stabilization-and-linter.md`.
+3. **`[P1]` (`rubber-duck` — P-004 Behavioral Unit Tests vs. Source-Text/AST Scanning across `U2`, `U3`, `U10`, `U11`, and `U12`–`U20`)**:
+   - Replaced all `os.ReadFile` / `go/parser` AST/source-text inspection checks in `U2`, `U3`, `U10`, `U11`, and `U12`–`U20` (`234.012-T`..`234.020-T`) with behavioral unit tests calling real package functions/methods (testing file-handle release, shebang rejection, drive-relative containment, fenced Markdown section upserts, marker discovery, archived shipment status validation, 3-way merge temp-dir cleanup, carry-forward path/UTC-Z validation, and YAML sequence/mapping engine compatibility overrides, plus typed `gopkg.in/yaml.v3` config struct unmarshaling in `U20`).
+4. **`[P1]` (`rubber-duck` — `U11` / `234.011-T` Cross-Platform Roster Test Discovery)**:
+   - Specified portable cross-platform roster test `TestWaitForMockProcessTreeExitDrainsDescendants` in `internal/cli/kbdb_direct_mcp_test.go` alongside Windows behavioral roster test `TestAcquireAndReleaseOSLockFileClosesHandleCleanly` in `internal/ops/reviewlock_windows_test.go` so `go test ./...` discovers a roster test on all platforms including Linux CI.
+5. **`[P2]` (`rubber-duck` — Deliberation & Plan API/Field Accuracy)**:
+   - Specified that `234.009-T` (`U9`) reuses the existing canonical diagnosis code `"POSTCONDITION_MEMBER_MUTATED"` from `gates.CascadeFailureDiagnosisCodes` (`internal/gates/cascade_evidence.go`) rather than introducing a new diagnosis constant; updated `D1` and `234.001-T` (`U1`) to use the exact `bundle.ResolveArchiveForVersion(dir, version.Version)` (2 args) and `bundle.ResolveArchiveInDir(dir)` (1 arg) signatures; and updated `V1` and `V4` in `plan.md` Section 5 so `V1` builds `.\.bin\gsd.exe` before `V4`–`V6` and `V4` checks the `unresolved: []` JSON field.
