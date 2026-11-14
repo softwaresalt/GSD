@@ -6,9 +6,9 @@ source: docs/plans/2026-11-14-s3-s4-detectors-and-239s-stabilization-plan.md
 date: "2026-11-14"
 plan_id: "s3-s4-detectors-and-239s-stabilization"
 artifact_version: 1
-revision: 1
-plan_revision: 1
-plan_review_cycles: 0
+revision: 2
+plan_revision: 2
+plan_review_cycles: 1
 status: "draft"
 requires_plan_hardening: "yes"
 feature_id: "233-F"
@@ -30,6 +30,8 @@ compound_refs:
 source_history:
   - "created revision 1 (with P-006 Plan Hardening) from stash entries 39AA674D, 3F80F8A3, 26A48A8C, 70C6BECC, 7ABFE764, 63061C4F, E968DB6B, and 0C91B025 and deliberation docs/decisions/2026-11-14-s3-s4-detectors-and-239s-stabilization-deliberation.md"
   - "review attempt 1: PASS (plan revision 1) -\u003e docs/reviews/2026-11-14-s3-s4-detectors-and-239s-stabilization-plan-review.md"
+  - "revised to revision 2 addressing staging PR #94 Copilot review threads PRRT_kwDOVWDC_s63YnnL (beforeRename inside renameWithWindowsRetry loop), PRRT_kwDOVWDC_s63YnnV (authoritative backlogroot.Resolve error preservation in ART-02), and PRRT_kwDOVWDC_s63Ynnl (full 7-persona review coverage including Python Reviewer and Agent-Native Parity Reviewer)"
+  - "review attempt 2: PASS (plan revision 2) -\u003e docs/reviews/2026-11-14-s3-s4-detectors-and-239s-stabilization-plan-review.md"
 review_manifest: docs/reviews/2026-11-14-s3-s4-detectors-and-239s-stabilization-plan-review.md
 ---
 
@@ -44,8 +46,8 @@ This plan implements Feature `233-F` (Shipment `240-S`), harvesting Option 1 (`3
 | `R-PAR01-DET` | `39AA674D` (`S3` / `D-PAR`) | Implement deterministic report-only detector `PAR-01` (`internal/detectors/par/par01.go` + `internal/detectors/par/par01_test.go`) validating (1) `.gsd/harness-manifest.yaml` template-to-installed-mirror enumeration and workspace containment, (2) `.mcp.json` `mcpServers.gsd.tools` vs. `ops.DefaultRegistry().ProjectionAllowlist()` parity, and (3) `.gsd/backlog-registry.yaml` operation/parameter/placeholder consistency and template registry parity (`templates/backlog/registries/<tool_name>.registry.yaml`). | `U1` (`233.001-T`), `U3` (`233.003-T`) |
 | `R-DOC01-DET` | `3F80F8A3` (`S4` / `S4-DOC` + `S4-PROV`) | Implement deterministic report-only detector `DOC-01` (`internal/detectors/doc/doc01.go` + `internal/detectors/doc/doc01_test.go`) validating `docs/closure/*-post-merge-closure.md` for (1) required frontmatter keys (`shipment_id`, `feature_id`, `closure_status`, `compaction_status`, 40-hex `merge_commit_sha`, `close_path`, `close_evidence`) and filename prefix agreement, (2) `closure_status` vs. `conditions` invariants, (3) non-empty headings and uniform markdown table column counts outside fenced code blocks, and (4) contained `close_evidence` JSON existence, `shipment_id` provenance agreement (`S4-PROV`), and backlog `shipment_id`/`feature_id` resolution. | `U2` (`233.002-T`), `U3` (`233.003-T`) |
 | `R-CLI-UNAVAIL` | `63061C4F` (`239-S` follow-up) & `39AA674D` / `3F80F8A3` | Register `PAR-01` and `DOC-01` alongside `ART-01` and `ART-02` in `runGatePreReview` (`internal/cli/cli.go`), and simplify escalation `--unavailable` token plumbing via `modelrouting.MergeRuntimeUnavailable(mr, unavailable)` in `internal/modelrouting/resolver.go` and `internal/cli/cli.go` with regression tests in `internal/cli/cli_test.go`. | `U3` (`233.003-T`) |
-| `R-ATOMIC-WIN` | `26A48A8C` (`239-S` follow-up) | Harden `atomicWriteFuncChecked` (`internal/ops/atomicwrite.go`) against transient Windows Defender `ERROR_ACCESS_DENIED` / `ERROR_SHARING_VIOLATION` on existing writable regular destination files during `os.Rename` via a replaceable `renameFile` seam and bounded exponential-backoff retry (`renameWithRetry`, up to 6 attempts / `155ms` max budget), with unit/regression tests in `internal/ops/atomicwrite_test.go`. | `U4` (`233.004-T`) |
-| `R-ART02-HARDEN` | `7ABFE764` (`239-S` follow-up) | Consolidate `ART-02` (`internal/detectors/art/art02.go`) with `backlogroot.Resolve` / `backlogroot.CandidateNames` / `backlogroot.IsSymlinkOrReparsePoint`, contain `art02RefExists` via `ops.ResolveContainedPath`, and make `TestART02ZeroFindingsOnCurrentRepositoryQueue` in `internal/detectors/art/art02_test.go` hermetic with symlink-escape test coverage. | `U5` (`233.005-T`) |
+| `R-ATOMIC-WIN` | `26A48A8C` (`239-S` follow-up / `D-26A48A8C`) | Harden `atomicWriteFuncChecked` (`internal/ops/atomicwrite.go`) against transient Windows Defender `ERROR_ACCESS_DENIED` / `ERROR_SHARING_VIOLATION` on existing writable regular destination files during `os.Rename` via a replaceable `renameFile` seam and bounded exponential-backoff retry (`renameWithWindowsRetry` / `renameWithRetry`, up to 6 attempts / `155ms` max budget) that invokes `beforeRename()` immediately before **every** rename attempt (including after each backoff sleep) and aborts immediately if `beforeRename()` fails, with unit/regression tests in `internal/ops/atomicwrite_test.go`. | `U4` (`233.004-T`) |
+| `R-ART02-HARDEN` | `7ABFE764` (`239-S` follow-up / `D-7ABFE764`) | Consolidate `ART-02` (`internal/detectors/art/art02.go`) with `backlogroot.Resolve(root, nil)` as the sole authoritative root selector (preserving dual-root ambiguity, invalid/unavailable `BACKLOGIT_WORKSPACE_DIR` override, and symlink/reparse root errors as `high`-severity `ART-02/backlog-root-error` findings and stopping enumeration rather than falling back to scanning `backlogroot.CandidateNames`, allowing non-applicability only for a genuinely absent backlog with no override), contain `art02RefExists` via `ops.ResolveContainedPath`, and make `TestART02ZeroFindingsOnCurrentRepositoryQueue` in `internal/detectors/art/art02_test.go` hermetic with dual-root ambiguity, invalid-override, and symlink-escape test coverage. | `U5` (`233.005-T`) |
 | `R-VERIFY-PARITY` | `E968DB6B` (`239-S` follow-up) | Wire `CheckEscalationChainDirectiveParity` into `VerifyWorkspaceMap` (`targetedChecks["escalation_chain_directive_parity"]`) in `internal/verifyworkspace/verify.go` and scope stale-token checks to the escalation directive window, with unit test coverage in `internal/verifyworkspace/contracts_test.go`. | `U6` (`233.006-T`) |
 | `R-ADOPT-140` | `0C91B025` (`239-S` follow-up) | Add `### Migrating from 1.3.0 to 1.4.0` to `docs/tuning-guide.md`, update `.github/skills/install-harness/SKILL.md` (Step 3.4) and `.github/skills/tune-harness/SKILL.md` (Step 1.5e) for `1.4.0` `escalation.chain` / `unavailable_*` preservation and migration proposals, and repair the `_ship` agent `Fallback path` section in `.github/agents/_ship.agent.md` vs. `templates/agents/_ship.agent.md.tmpl`. | `U7` (`233.007-T`), `U8` (`233.008-T`), `U10` (`233.010-T`) |
 | `R-PRUNE-RESTORE` | `70C6BECC` (Bug Report Remediation 3) | Update `templates/instructions/backlogit.instructions.md.tmpl` + `.github/instructions/backlogit.instructions.md`, `templates/agents/_stage.agent.md.tmpl` + `.github/agents/_stage.agent.md`, `templates/agents/_ship.agent.md.tmpl` + `.github/agents/_ship.agent.md`, and `.gsd/harness-manifest.yaml` checksums so mid-session `agent-engram` unreachability at checkpoint restore degrades gracefully (`ENGRAM_DEGRADED` / `TOOL_DEGRADED: agent-engram`) over `backlogit` `state_dump` and `docs/memory/`. | `U8` (`233.008-T`), `U9` (`233.009-T`), `U10` (`233.010-T`) |
@@ -121,7 +123,7 @@ Every unit below is bounded to **at most 3 files** in `## File Budget`, obeys P-
 
 ### Unit 4 (`233.004-T`): Bounded Windows Transient `ERROR_ACCESS_DENIED` Retry in `ops.AtomicWriteFile`
 
-* **Covers**: `R-ATOMIC-WIN` (`26A48A8C`)
+* **Covers**: `R-ATOMIC-WIN` (`26A48A8C` / `D-26A48A8C`)
 * **Dependencies**: None
 * **Execution Posture**: `test-first` (TDD Red → Green)
 * **Sizing**: `size: S`, `complexity: low`, `harness-surface:harness-architect`
@@ -130,17 +132,18 @@ Every unit below is bounded to **at most 3 files** in `## File Budget`, obeys P-
   - `internal/ops/atomicwrite_test.go`
 * **Changes**:
   1. **RED phase (`harness-architect` T2)**:
-     - In `internal/ops/atomicwrite.go`, add replaceable seam `var renameFile = os.Rename` called by `atomicWriteFuncChecked`.
+     - In `internal/ops/atomicwrite.go`, add replaceable seam `var renameFile = os.Rename` (alias `atomicRenameFunc`) called by `atomicWriteFuncChecked`.
      - In `internal/ops/atomicwrite_test.go`, add roster test `TestAtomicWriteFile_RetriesTransientAccessDeniedOnExistingWritableDestination(t *testing.T)` asserting that:
        * When `renameFile` fails 3 times with `fs.ErrPermission` (simulating transient Windows Defender `ERROR_ACCESS_DENIED` / `ERROR_SHARING_VIOLATION` while overwriting an existing writable `.zip` file) and succeeds on attempt 4, `AtomicWriteFile` succeeds, commits the new content, and leaves zero temporary files behind;
+       * When `atomicWriteNormalizedChecked` / `atomicWriteFuncChecked` is called with a `beforeRename` callback (`internal/ops/caswrite.go:366-393`), `beforeRename()` is invoked immediately before **every** `renameFile(tmpName, path)` attempt (both on initial attempt `0` and after each backoff sleep before retry attempts `1..5`); if destination contents change or lock ownership is lost during backoff (`beforeRename` returns an error on attempt `1` after a transient `fs.ErrPermission` on attempt `0`), `atomicWriteFuncChecked` aborts immediately without calling `renameFile` again, removes `tmpName`, and leaves the modified destination untouched;
        * When `renameFile` fails with `fs.ErrPermission` on a **non-existent** destination or a **read-only** (`0o444`) destination, or fails with a non-permission error (`fs.ErrNotExist`), `AtomicWriteFile` does NOT retry (`attempts == 1`) and returns the error immediately;
        * When transient `fs.ErrPermission` persists past the retry budget (6 attempts), `AtomicWriteFile` returns the wrapped rename error and removes the temporary file.
   2. **GREEN phase (`build-feature`)**:
-     - Implement `renameWithRetry` in `internal/ops/atomicwrite.go` (up to 6 attempts with `5ms, 10ms, 20ms, 40ms, 80ms` backoff when `isTransientRenameError(err)` holds and `path` exists as a writable regular file) without modifying `internal/ops/atomicwrite_test.go`.
+     - Implement `renameWithWindowsRetry(src, dst string, beforeRename func() error) error` (alias `renameWithRetry`) in `internal/ops/atomicwrite.go` (up to 6 attempts with `5ms, 10ms, 20ms, 40ms, 80ms` backoff when `isTransientRenameError(err)` holds and `path` exists as a writable regular file, running `beforeRename()` immediately before every `renameFile(src, dst)` attempt and aborting immediately if `beforeRename()` returns an error) without modifying `internal/ops/atomicwrite_test.go`.
 
 ### Unit 5 (`233.005-T`): Consolidate `ART-02` with `backlogroot` & `ops.ResolveContainedPath` and Make Live-Queue Test Hermetic
 
-* **Covers**: `R-ART02-HARDEN` (`7ABFE764`)
+* **Covers**: `R-ART02-HARDEN` (`7ABFE764` / `D-7ABFE764`)
 * **Dependencies**: None
 * **Execution Posture**: `test-first` (TDD Red → Green)
 * **Sizing**: `size: S`, `complexity: low`, `harness-surface:harness-architect`
@@ -151,10 +154,13 @@ Every unit below is bounded to **at most 3 files** in `## File Budget`, obeys P-
   1. **RED phase (`harness-architect` T2)**:
      - In `internal/detectors/art/art02_test.go`, add roster test `TestART02RejectsSymlinkEscapingReferenceAndRespectsBacklogRootOverride(t *testing.T)` asserting that:
        * A task in `.backlogit/queue/` whose `references:` entry points to an in-workspace symlink targeting a file outside `WorkspaceRoot` is flagged by `DetectART02` with an `"unresolved reference"` finding (`ops.ResolveContainedPath` containment);
-       * When both `.backlog` and `.backlogit` exist and `BACKLOGIT_WORKSPACE_DIR=.backlog` is set, `art02BacklogDirs(root)` selects `.backlog` via `backlogroot.Resolve` (and skips symlinked backlog roots via `backlogroot.IsSymlinkOrReparsePoint`);
+       * When both `.backlog` and `.backlogit` exist with no `BACKLOGIT_WORKSPACE_DIR` override (`Ambiguous == true`), `DetectART02` emits a `high`-severity backlog-root error finding (`ART-02/backlog-root-error` / `multiple backlog directories are present`) and stops enumeration without scanning candidate directories;
+       * When `BACKLOGIT_WORKSPACE_DIR` is set to an invalid or unavailable directory (e.g., `BACKLOGIT_WORKSPACE_DIR=invalid` or pointing to a missing `.backlog` directory while `.backlogit` exists) or when a backlog directory is a symlink (`backlogroot.IsSymlinkOrReparsePoint`), `DetectART02` emits a `high`-severity backlog-root error finding (`ART-02/backlog-root-error`) and stops enumeration rather than falling back to `.backlogit`;
+       * When both `.backlog` and `.backlogit` exist and `BACKLOGIT_WORKSPACE_DIR=.backlog` is set, `DetectART02` selects `.backlog` authoritatively via `backlogroot.Resolve` and enumerates only `.backlog`;
+       * When neither `.backlog` nor `.backlogit` exists and `BACKLOGIT_WORKSPACE_DIR` is unset (genuinely absent backlog), `DetectART02` returns `0` findings;
        * Make `TestART02ZeroFindingsOnCurrentRepositoryQueue` hermetic so it validates a self-contained temp workspace (`newArt02Workspace`) without depending on mutable live `.backlogit/queue/` state.
   2. **GREEN phase (`build-feature`)**:
-     - Update `loadART02Items` and `art02RefExists` in `internal/detectors/art/art02.go` to use `backlogroot.Resolve` / `backlogroot.CandidateNames` / `backlogroot.IsSymlinkOrReparsePoint` and `ops.ResolveContainedPath` without modifying `internal/detectors/art/art02_test.go`.
+     - Update `DetectART02`, `loadART02Items`, and `art02RefExists` in `internal/detectors/art/art02.go` so `backlogroot.Resolve(root, nil)` is the sole authoritative backlog root selector (emitting a `high`-severity `ART-02/backlog-root-error` finding and stopping enumeration on any `backlogroot.Resolve` error except a genuinely absent backlog with no override, and never falling back to scanning `backlogroot.CandidateNames`) and `art02RefExists` uses `ops.ResolveContainedPath` without modifying `internal/detectors/art/art02_test.go`.
 
 ### Unit 6 (`233.006-T`): Wire `CheckEscalationChainDirectiveParity` into `VerifyWorkspaceMap` & Scope Directive Window
 
@@ -241,8 +247,8 @@ Every unit below is bounded to **at most 3 files** in `## File Budget`, obeys P-
 
 1. **`INV-S3-1` (`PAR-01` Report-Only & Day-One Zero Blast Radius)**: `PAR-01` is deterministic and report-only (`Status == "ran"`), never mutates workspace files, and emits `0` findings on the current `GSD` repository.
 2. **`INV-S4-2` (`DOC-01` Report-Only & Day-One Zero Blast Radius)**: `DOC-01` is deterministic and report-only (`Status == "ran"`), validates all `docs/closure/*-post-merge-closure.md` files using `ops.ResolveContainedPath`, and emits `0` findings across all 37 existing closure artifacts in `GSD`.
-3. **`INV-OPS-3` (`ops.AtomicWriteFile` Safety & Bounded Retry)**: `ops.AtomicWriteFile` still refuses symlink and non-regular destinations, writes via a same-directory temp file, fsyncs before close, and retries `os.Rename` **only** when the destination already exists as a writable regular file and `os.Rename` returns a transient permission/sharing error (`<= 6` attempts, `<= 155ms` total sleep budget).
-4. **`INV-ART02-4` (`ART-02` Containment & Hermeticity)**: `art02RefExists` rejects any reference path that escapes `WorkspaceRoot` via symlinks or junctions (`ops.ResolveContainedPath`), and `art02_test.go` unit tests are hermetic against live `.backlogit/queue/` mutations.
+3. **`INV-OPS-3` / `INV-WIN-4` (`ops.AtomicWriteFile` Safety, Per-Attempt `beforeRename`, & Bounded Retry)**: `ops.AtomicWriteFile` still refuses symlink and non-regular destinations, writes via a same-directory temp file, fsyncs before close, invokes `beforeRename()` immediately before **every** `renameFile(tmpName, path)` attempt inside the retry loop (aborting immediately and removing `tmpName` if `beforeRename()` fails after backoff, preserving `internal/ops/caswrite.go:366-393` CAS digest and lock-ownership checks), and retries `os.Rename` **only** when the destination already exists as a writable regular file and `os.Rename` returns a transient permission/sharing error (`<= 6` attempts, `<= 155ms` total sleep budget).
+4. **`INV-ART02-4` / `INV-ART02-5` (`ART-02` Authoritative `backlogroot.Resolve`, Containment & Hermeticity)**: `ART-02` uses `backlogroot.Resolve(root, nil)` as its sole authoritative backlog root selector and never falls back to scanning `backlogroot.CandidateNames` on a `backlogroot.Resolve` error (preserving dual-root ambiguity, invalid/unavailable `BACKLOGIT_WORKSPACE_DIR` override, and symlink/reparse root errors as `high`-severity `ART-02/backlog-root-error` findings and stopping enumeration immediately, while returning `0` findings only for a genuinely absent backlog with no override); `art02RefExists` rejects any reference path that escapes `WorkspaceRoot` via symlinks or junctions (`ops.ResolveContainedPath`), and `art02_test.go` unit tests are hermetic against live `.backlogit/queue/` mutations.
 5. **`INV-PRUNE-5` (`backlogit` Authoritative Checkpoint Substrate & Paired Mirror Checksums)**: Checkpoint restore treats `backlogit`'s `state_dump` (and `docs/memory/`) as authoritative and `agent-engram` as an optional context source that degrades gracefully (`ENGRAM_DEGRADED` / `TOOL_DEGRADED: agent-engram`) whenever unreachable at startup or mid-session, while failing closed whenever `backlogit` or `state_dump` is unreachable/malformed; all modified `.github/` mirrors match their LF-normalized SHA-256 checksums in `.gsd/harness-manifest.yaml`.
 
 ### 3.2 Action Risk Table (`strict-safety`)
@@ -262,7 +268,9 @@ Every unit below is bounded to **at most 3 files** in `## File Budget`, obeys P-
 | Edge Case | Expected Deterministic Behavior |
 |---|---|
 | `ops.DefaultRegistry()` has no registered ops in an isolated package test running `PAR-01` | `PAR-01` falls back to the canonical projected allowlist `["checkpoint_scan", "review_record-result", "review_recover-recording"]` when `ops.DefaultRegistry().List()` is empty. |
-| `os.Rename` fails with `fs.ErrPermission` on a read-only (`0o444`) or non-existent destination | `renameWithRetry` checks that the destination exists as a regular file with write permission (`mode.Perm()&0o200 != 0`) before retrying; read-only or missing destinations fail on attempt 1 with zero sleep. |
+| `os.Rename` fails with `fs.ErrPermission` on a read-only (`0o444`) or non-existent destination | `renameWithWindowsRetry` / `renameWithRetry` checks that the destination exists as a regular file with write permission (`mode.Perm()&0o200 != 0`) before retrying; read-only or missing destinations fail on attempt 1 with zero sleep. |
+| Destination file content changes or CAS lock ownership is lost (`beforeRename` fails in `internal/ops/caswrite.go:366-393`) during backoff between rename attempts | `renameWithWindowsRetry` / `renameWithRetry` invokes `beforeRename()` immediately before **every** rename attempt (including after each backoff sleep); when `beforeRename()` returns an error, it aborts immediately without calling `renameFile` again, removes `tmpName`, and leaves the modified destination untouched. |
+| Both `.backlog` and `.backlogit` exist with no `BACKLOGIT_WORKSPACE_DIR` override, or `BACKLOGIT_WORKSPACE_DIR` is invalid/unavailable | `ART-02` calls `backlogroot.Resolve(root, nil)` as the sole authoritative root selector, emits a `high`-severity `ART-02/backlog-root-error` finding preserving the `backlogroot.Resolve` error, and stops enumeration immediately without scanning `backlogroot.CandidateNames`; `0` findings are returned only when the backlog is genuinely absent with no override. |
 | Symlink inside `docs/` pointing outside `WorkspaceRoot` cited in task `references:` or closure `close_evidence` | `ops.ResolveContainedPath` rejects the symlink escape with `ErrPathEscape`, and `ART-02` / `DOC-01` emits an unresolved-reference / invalid-evidence finding. |
 | `agent-engram` was `ENGRAM_OK` at session start but times out during checkpoint restore | Agent logs `ENGRAM_DEGRADED: skipping engram prune on restore; summarizing checkpoint state_dump only` (or `TOOL_DEGRADED: agent-engram`), summarizes `state_dump` within the Prune allowlist bounds, and resumes without halting. |
 
@@ -290,4 +298,4 @@ Every unit below is bounded to **at most 3 files** in `## File Budget`, obeys P-
 
 ## Plan Review
 
-Review pass 1: **PASS** (plan revision 1). See `docs/reviews/2026-11-14-s3-s4-detectors-and-239s-stabilization-plan-review.md`.
+Review pass 2: **PASS** (plan revision 2). See `docs/reviews/2026-11-14-s3-s4-detectors-and-239s-stabilization-plan-review.md`.
