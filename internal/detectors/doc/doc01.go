@@ -207,7 +207,7 @@ func selectCandidateClosures(ctx detectors.DetectorContext, root, realRoot, clos
 		}
 		if inspectEvidenceLinks {
 			evLex, evResolved := extractClosureEvidenceRel(root, realRoot, rel)
-			if (evLex != "" && targetSet[evLex]) || (evResolved != "" && targetSet[evResolved]) {
+			if evLex != "" && (evResolved == "" || targetSet[evLex] || targetSet[evResolved]) {
 				selected[rel] = true
 			}
 		}
@@ -537,7 +537,7 @@ func checkCloseEvidence(root, relPath, shipmentID, mergeCommitSHA, closePath, ev
 		evSHA, _ = payload["sha"].(string)
 	}
 	evSHA = strings.TrimSpace(evSHA)
-	if mergeCommitSHA != "" && evSHA != "" && !strings.EqualFold(evSHA, mergeCommitSHA) {
+	if mergeCommitSHA != "" && !strings.EqualFold(evSHA, mergeCommitSHA) {
 		findings = append(findings, docFinding(
 			fmt.Sprintf("Closure artifact %q merge_commit_sha %q mismatches close_evidence %q sha %q (DOC-01/evidence-identity-mismatch)", relPath, mergeCommitSHA, evRel, evSHA),
 			[]string{relPath, evRel},
@@ -549,15 +549,17 @@ func checkCloseEvidence(root, relPath, shipmentID, mergeCommitSHA, closePath, ev
 		evClosePath, _ = payload["selected_close_path"].(string)
 	}
 	if strings.TrimSpace(evClosePath) == "" {
-		switch strings.ToUpper(strings.TrimSpace(fmt.Sprint(payload["classifier_verdict"]))) {
-		case "CASCADE":
-			evClosePath = "cascade"
-		case "SAFE_CLOSE":
-			evClosePath = "safe_close"
+		if cv, ok := payload["classifier_verdict"].(string); ok {
+			switch strings.ToUpper(strings.TrimSpace(cv)) {
+			case "CASCADE":
+				evClosePath = "cascade"
+			case "SAFE_CLOSE":
+				evClosePath = "safe_close"
+			}
 		}
 	}
 	evClosePath = strings.TrimSpace(evClosePath)
-	if closePath != "" && evClosePath != "" && evClosePath != closePath {
+	if closePath != "" && evClosePath != closePath {
 		findings = append(findings, docFinding(
 			fmt.Sprintf("Closure artifact %q close_path %q mismatches close_evidence %q close_path %q (DOC-01/evidence-identity-mismatch)", relPath, closePath, evRel, evClosePath),
 			[]string{relPath, evRel},

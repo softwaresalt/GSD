@@ -34,7 +34,7 @@ func seedClosureInWorkspace(t *testing.T, tmp, closureDir, shipmentID, featureID
 		body = fmt.Sprintf("# Closure %s\n\n| Check | Result |\n| --- | --- |\n| CI | Pass |\n", shipmentID)
 	}
 	evRel := fmt.Sprintf("%s/evidence/%s-%s-close-evidence.json", closureDir, shipmentID, featureID)
-	writeDocTestFile(t, tmp, evRel, fmt.Sprintf(`{"shipment_id":%q,"feature_id":%q,"close_path":"cascade"}`, shipmentID, featureID))
+	writeDocTestFile(t, tmp, evRel, fmt.Sprintf(`{"shipment_id":%q,"feature_id":%q,"merge_commit_sha":"0123456789abcdef0123456789abcdef01234567","close_path":"cascade"}`, shipmentID, featureID))
 	writeDocTestFile(t, tmp, fmt.Sprintf(".backlogit/archive/%s.md", shipmentID), fmt.Sprintf("---\nid: %s\nartifact_type: shipment\nstatus: shipped\n---\n", shipmentID))
 	writeDocTestFile(t, tmp, fmt.Sprintf(".backlogit/archive/%s.md", featureID), fmt.Sprintf("---\nid: %s\nartifact_type: feature\nstatus: done\n---\n", featureID))
 
@@ -80,7 +80,7 @@ func TestDOC01EvidenceAndDocumentationValidatorDetectsViolationsAndPassesValidCl
 `
 		tmp := t.TempDir()
 		evRel := "docs/closure/evidence/200-S-150-F-close-evidence.json"
-		writeDocTestFile(t, tmp, evRel, `{"shipment_id":"200-S","feature_id":"150-F"}`)
+		writeDocTestFile(t, tmp, evRel, `{"shipment_id":"200-S","feature_id":"150-F","merge_commit_sha":"0123456789abcdef0123456789abcdef01234567","close_path":"cascade"}`)
 		writeDocTestFile(t, tmp, ".backlogit/archive/200-S.md", "---\nid: 200-S\nstatus: shipped\n---\n")
 		writeDocTestFile(t, tmp, ".backlogit/archive/150-F.md", "---\nid: 150-F\nstatus: done\n---\n")
 		writeDocTestFile(t, tmp, "docs/closure/200-S-150-F-post-merge-closure.md", fmt.Sprintf(`---
@@ -195,7 +195,7 @@ close_evidence: "docs/closure/evidence/missing.json"
 			t.Run(tc.name, func(t *testing.T) {
 				tmp := t.TempDir()
 				evRel := "docs/closure/evidence/200-S-150-F-close-evidence.json"
-				writeDocTestFile(t, tmp, evRel, `{"shipment_id":"200-S","feature_id":"150-F"}`)
+				writeDocTestFile(t, tmp, evRel, `{"shipment_id":"200-S","feature_id":"150-F","merge_commit_sha":"0123456789abcdef0123456789abcdef01234567","close_path":"cascade"}`)
 				writeDocTestFile(t, tmp, ".backlogit/archive/200-S.md", "---\nid: 200-S\nstatus: shipped\n---\n")
 				writeDocTestFile(t, tmp, ".backlogit/archive/150-F.md", "---\nid: 150-F\nstatus: done\n---\n")
 				writeDocTestFile(t, tmp, "docs/closure/200-S-150-F-post-merge-closure.md", fmt.Sprintf(`---
@@ -311,6 +311,28 @@ close_evidence: %q
 			findingsSym := Detect(ctxSym)
 			if !hasFindingToken(findingsSym, "DOC-01/evidence-identity-mismatch") {
 				t.Fatalf("expected DOC-01/evidence-identity-mismatch when symlinked close_evidence retargets, got %+v", findingsSym)
+			}
+
+			// Case 6: deleting the symlink target leaves a broken close_evidence link that must still be flagged when the target path is in TargetFiles.
+			_ = os.Remove(filepath.Join(tmp, "docs", "closure", "evidence", "retargeted.json"))
+			ctxBrokenSym := detectors.NewDetectorContext(tmp)
+			ctxBrokenSym.TargetFiles = []string{"docs/closure/evidence/retargeted.json"}
+			if findingsBroken := Detect(ctxBrokenSym); len(findingsBroken) == 0 {
+				t.Fatal("expected DOC-01 finding when close_evidence symlink target is deleted")
+			}
+		}
+
+		// Case 7: missing/blank/wrong-typed SHA or close_path in close_evidence must fail DOC-01/evidence-identity-mismatch.
+		for _, badEv := range []string{
+			`{"shipment_id":"201-S","close_path":"cascade"}`,
+			`{"shipment_id":"201-S","merge_commit_sha":"","close_path":"cascade"}`,
+			`{"shipment_id":"201-S","merge_commit_sha":123,"close_path":"cascade"}`,
+			`{"shipment_id":"201-S","merge_commit_sha":"0123456789abcdef0123456789abcdef01234567"}`,
+			`{"shipment_id":"201-S","merge_commit_sha":"0123456789abcdef0123456789abcdef01234567","close_path":42}`,
+		} {
+			writeDocTestFile(t, tmp, "docs/closure/evidence/201-S-151-F-close-evidence.json", badEv)
+			if f := Detect(ctxEvOnly); !hasFindingToken(f, "DOC-01/evidence-identity-mismatch") {
+				t.Fatalf("expected DOC-01/evidence-identity-mismatch for %s, got %+v", badEv, f)
 			}
 		}
 	})
