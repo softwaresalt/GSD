@@ -612,6 +612,35 @@ a catalog or bindings:
 
 The `1.1.0` schema is retained unchanged for configs that stay on it.
 
+### Migrating from 1.3.0 to 1.4.0
+
+`harness-config` `1.4.0` (`schemas/harness-config/1.4.0.schema.json`) is an
+additive sibling to `1.3.0`: existing `1.3.0` configs remain valid and do not
+require migration unless you adopt ordered escalation chains or static
+dispatchability denylists:
+
+1. **When to stay on `1.3.0` vs. adopt `1.4.0`**: Stay on `1.3.0` when each
+   role (`stage`, `ship`) uses a single direct `<role>.escalation` route or
+   `tier3` fallback. Adopt `1.4.0` when you declare ordered 1..3-level
+   `stage.escalation.chain` / `ship.escalation.chain` fallbacks or static
+   `model_routing.unavailable_routes` / `model_routing.unavailable_families`
+   denylists.
+2. **Schema validation by `schema_version`**: `verify-workspace` selects the
+   schema matching `.gsd/config.yaml`'s declared `schema_version`. Declaring
+   `escalation.chain` or `unavailable_*` in a `1.3.0` config is rejected by
+   `schemas/harness-config/1.3.0.schema.json`; bump `schema_version` to
+   `"1.4.0"` when adopting those keys, and never mix `escalation.chain` with
+   direct `<role>.escalation` fields or legacy flat `model_routing.escalation`
+   (`AMBIGUOUS_ESCALATION_CONFIG`).
+3. **Runtime `--unavailable` resolution**: Both `1.3.0` and `1.4.0` configs
+   accept `gsd routing resolve --kind escalation --unavailable <token>`. On a
+   `1.4.0` `escalation.chain`, matching tokens are classified into
+   `unavailable_routes` / `unavailable_families` and resolution advances across
+   chain levels until a dispatchable non-same-route level is found or exits `1`
+   with `ESCALATION_DEGRADED: route-unavailable`; on a chain-free `1.3.0`
+   config, an unavailable escalation route immediately exits `1` with
+   `ESCALATION_DEGRADED: chain-exhausted`.
+
 ## Manual Tuning
 
 All harness artifacts are regular Markdown files. You can edit them directly:
