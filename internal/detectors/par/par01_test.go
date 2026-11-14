@@ -218,6 +218,31 @@ field_mapping:
 			t.Fatalf("expected 0 findings for unrelated TargetFiles README.md, got %+v", findings)
 		}
 	})
+
+	t.Run("manifest_template_prefix_and_containment_escape", func(t *testing.T) {
+		tmp := validParWorkspace(t)
+		writeParTestFile(t, tmp, ".gsd/harness-manifest.yaml", `schema_version: "1.1.0"
+artifacts:
+  - path: ".github/agents/_ship.agent.md"
+    template: "templates/agents/ship.agent.md.tmpl"
+    checksum: "abc"
+`)
+		if findings := Detect(detectors.NewDetectorContext(tmp)); len(findings) != 0 {
+			t.Fatalf("expected 0 findings for templates/-prefixed template ref, got %+v", findings)
+		}
+
+		// Template escaping templates/ via ../ must be flagged.
+		writeParTestFile(t, tmp, "outside.tmpl", "# outside\n")
+		writeParTestFile(t, tmp, ".gsd/harness-manifest.yaml", `schema_version: "1.1.0"
+artifacts:
+  - path: ".github/agents/_ship.agent.md"
+    template: "../outside.tmpl"
+    checksum: "abc"
+`)
+		if findings := Detect(detectors.NewDetectorContext(tmp)); len(findings) == 0 {
+			t.Fatal("expected PAR-01 finding when template escapes templates/ via ../")
+		}
+	})
 }
 
 func TestPAR01ZeroFindingsOnCurrentRepository(t *testing.T) {

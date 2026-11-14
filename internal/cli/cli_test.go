@@ -954,6 +954,13 @@ func TestGatePreReviewRegistersPAR01AndDOC01AndMergeRuntimeUnavailableClassifies
 	if len(families) != 1 || families[0] != "claude-sonnet-5.5" {
 		t.Fatalf("unavailable_families = %v, want [claude-sonnet-5.5]", families)
 	}
+
+	// Reject option-like --base ref to prevent git flag injection.
+	stdout.Reset()
+	stderr.Reset()
+	if rc := runGatePreReview([]string{"--base", "--output=/tmp/evil", "--json"}, &stdout, &stderr); rc != 2 {
+		t.Fatalf("expected exit 2 for option-like --base, got %d", rc)
+	}
 }
 
 const routingTiers232 = `  tier1:

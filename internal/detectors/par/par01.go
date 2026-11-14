@@ -77,10 +77,20 @@ func par01Triggered(ctx detectors.DetectorContext) bool {
 	if len(ctx.TargetFiles) == 0 {
 		return true
 	}
+	absRoot, err := filepath.Abs(ctx.WorkspaceRoot)
+	if err != nil {
+		absRoot = ctx.WorkspaceRoot
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		realRoot = absRoot
+	}
 	for _, tf := range ctx.TargetFiles {
 		p := tf
 		if filepath.IsAbs(p) {
-			if rel, err := filepath.Rel(ctx.WorkspaceRoot, p); err == nil {
+			if rel, rerr := filepath.Rel(absRoot, p); rerr == nil && !strings.HasPrefix(rel, "..") {
+				p = rel
+			} else if rel, rerr := filepath.Rel(realRoot, p); rerr == nil && !strings.HasPrefix(rel, "..") {
 				p = rel
 			}
 		}
@@ -135,9 +145,11 @@ func checkManifestParity(root string) []detectors.DetectorFinding {
 	}
 
 	hasTemplatesDir := false
+	templatesRoot := ""
 	if tmplDir, terr := ops.ResolveContainedPath(root, "templates"); terr == nil {
 		if info, serr := os.Stat(tmplDir); serr == nil && info.IsDir() {
 			hasTemplatesDir = true
+			templatesRoot = tmplDir
 		}
 	}
 
@@ -166,11 +178,12 @@ func checkManifestParity(root string) []detectors.DetectorFinding {
 		}
 		tmpl := strings.TrimSpace(art.Template)
 		if hasTemplatesDir && strings.HasSuffix(tmpl, ".tmpl") {
-			tmplRel := filepath.ToSlash(filepath.Join("templates", filepath.FromSlash(tmpl)))
-			resolvedTmpl, terr := ops.ResolveContainedPath(root, tmplRel)
+			tmplSub := strings.TrimPrefix(filepath.ToSlash(tmpl), "templates/")
+			tmplRel := "templates/" + tmplSub
+			resolvedTmpl, terr := ops.ResolveContainedPath(templatesRoot, tmplSub)
 			if terr != nil {
 				findings = append(findings, parFinding(
-					fmt.Sprintf("Manifest template %q for %q escapes workspace root: %v", tmplRel, artPath, terr),
+					fmt.Sprintf("Manifest template %q for %q escapes templates/: %v", tmpl, artPath, terr),
 					[]string{tmplRel, artPath, ".gsd/harness-manifest.yaml"},
 					"Ensure template paths in .gsd/harness-manifest.yaml resolve inside templates/.",
 				))
@@ -346,9 +359,25 @@ func checkBacklogRegistryParity(root string) []detectors.DetectorFinding {
 	toolName, _ := reg["tool_name"].(string)
 	toolName = strings.TrimSpace(toolName)
 	if toolName != "" {
-		tmplRel := filepath.ToSlash(filepath.Join("templates", "backlog", "registries", toolName+".registry.yaml"))
-		if tmplPath, terr := ops.ResolveContainedPath(root, tmplRel); terr == nil {
-			if tmplData, rerr := os.ReadFile(tmplPath); rerr == nil {
+		if strings.ContainsAny(toolName, `/\`) || toolName == "." || toolName == ".." {
+			findings = append(findings, parFinding(
+				fmt.Sprintf("Backlog registry tool_name %q contains unsafe path characters", toolName),
+				[]string{".gsd/backlog-registry.yaml"},
+				"Use a plain identifier for tool_name in .gsd/backlog-registry.yaml.",
+			))
+			return findings
+		}
+		registriesDir, regDirErr := ops.ResolveContainedPath(root, "templates/backlog/registries")
+		tmplRel := "templates/backlog/registries/" + toolName + ".registry.yaml"
+		if regDirErr == nil {
+			tmplPath, terr := ops.ResolveContainedPath(registriesDir, toolName+".registry.yaml")
+			if terr != nil {
+				findings = append(findings, parFinding(
+					fmt.Sprintf("Template registry path for tool_name %q escapes templates/backlog/registries: %v", toolName, terr),
+					[]string{".gsd/backlog-registry.yaml", tmplRel},
+					"Use a valid tool_name matching templates/backlog/registries/<tool_name>.registry.yaml.",
+				))
+			} else if tmplData, rerr := os.ReadFile(tmplPath); rerr == nil {
 				var tmplReg map[string]any
 				if yerr := yaml.Unmarshal(tmplData, &tmplReg); yerr != nil {
 					findings = append(findings, parFinding(

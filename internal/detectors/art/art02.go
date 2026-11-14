@@ -181,11 +181,21 @@ func art02Scope(ctx detectors.DetectorContext) map[string]bool {
 	if len(ctx.TargetFiles) == 0 {
 		return nil
 	}
+	absRoot, err := filepath.Abs(ctx.WorkspaceRoot)
+	if err != nil {
+		absRoot = ctx.WorkspaceRoot
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		realRoot = absRoot
+	}
 	scope := make(map[string]bool, len(ctx.TargetFiles))
 	for _, tf := range ctx.TargetFiles {
 		p := tf
 		if filepath.IsAbs(p) {
-			if rel, err := filepath.Rel(ctx.WorkspaceRoot, p); err == nil {
+			if rel, rerr := filepath.Rel(absRoot, p); rerr == nil && !strings.HasPrefix(rel, "..") {
+				p = rel
+			} else if rel, rerr := filepath.Rel(realRoot, p); rerr == nil && !strings.HasPrefix(rel, "..") {
 				p = rel
 			}
 		}
@@ -218,7 +228,15 @@ func loadART02Items(root string) ([]art02Item, []detectors.DetectorFinding) {
 	for _, sub := range art02ItemDirs {
 		dir := filepath.Join(resolvedRoot, sub)
 		if backlogroot.IsSymlinkOrReparsePoint(dir) {
-			continue
+			return nil, []detectors.DetectorFinding{
+				art02Finding(
+					"high",
+					fmt.Sprintf("Backlog subdirectory %s/%s is a symlink or reparse point (ART-02/backlog-root-error)", br, sub),
+					"Replace the symlinked or reparse-point backlog subdirectory with a regular directory.",
+					1.0,
+					br+"/"+sub,
+				),
+			}
 		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {

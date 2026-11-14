@@ -1430,7 +1430,7 @@ func extractEscalationDirectiveWindow(text string) string {
 				inFence = true
 				fenceChar = marker[0]
 				fenceLen = len(marker)
-			} else if marker[0] == fenceChar && len(marker) >= fenceLen {
+			} else if marker[0] == fenceChar && len(marker) >= fenceLen && strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), string(fenceChar))) == "" {
 				inFence = false
 				fenceChar = 0
 				fenceLen = 0
@@ -1445,7 +1445,7 @@ func extractEscalationDirectiveWindow(text string) string {
 				lvl := len(m[1])
 				title := m[2]
 				if strings.Contains(strings.ToLower(title), "escalation") {
-					if !inSection {
+					if !inSection || lvl < sectionLevel {
 						inSection = true
 						sectionLevel = lvl
 					}

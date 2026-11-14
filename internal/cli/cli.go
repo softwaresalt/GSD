@@ -916,6 +916,10 @@ func runGatePreReview(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "gate pre-review requires --base <ref>")
 		return 2
 	}
+	if strings.HasPrefix(baseRef, "-") {
+		writef(stderr, "Invalid --base ref %q: must not start with '-'\n", baseRef)
+		return 2
+	}
 	reg, err := art.Register(nil)
 	if err == nil {
 		reg, err = par.Register(reg)

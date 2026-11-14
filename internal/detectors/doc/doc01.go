@@ -115,7 +115,17 @@ func normalizeTargetRel(root, raw string) string {
 		return ""
 	}
 	if filepath.IsAbs(p) {
-		if rel, err := filepath.Rel(root, p); err == nil {
+		absRoot, err := filepath.Abs(root)
+		if err != nil {
+			absRoot = root
+		}
+		realRoot, err := filepath.EvalSymlinks(absRoot)
+		if err != nil {
+			realRoot = absRoot
+		}
+		if rel, rerr := filepath.Rel(absRoot, p); rerr == nil && !strings.HasPrefix(rel, "..") {
+			p = rel
+		} else if rel, rerr := filepath.Rel(realRoot, p); rerr == nil && !strings.HasPrefix(rel, "..") {
 			p = rel
 		}
 	}
@@ -489,7 +499,9 @@ func checkCloseEvidence(root, relPath, shipmentID, evRel string) []detectors.Det
 			),
 		}
 	}
-	if evSID, _ := payload["shipment_id"].(string); evSID != "" && shipmentID != "" && evSID != shipmentID {
+	evSID, _ := payload["shipment_id"].(string)
+	evSID = strings.TrimSpace(evSID)
+	if shipmentID != "" && evSID != shipmentID {
 		return []detectors.DetectorFinding{
 			docFinding(
 				fmt.Sprintf("Closure artifact %q shipment_id %q mismatches close_evidence %q shipment_id %q (DOC-01/evidence-identity-mismatch)", relPath, shipmentID, evRel, evSID),
@@ -502,9 +514,16 @@ func checkCloseEvidence(root, relPath, shipmentID, evRel string) []detectors.Det
 }
 
 func backlogItemExists(backlogDir, id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" || strings.ContainsAny(id, `/\`) || id == "." || id == ".." {
+		return false
+	}
 	for _, sub := range []string{"queue", "archive"} {
-		p := filepath.Join(backlogDir, sub, id+".md")
-		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+		resolved, err := ops.ResolveContainedPath(backlogDir, sub+"/"+id+".md")
+		if err != nil {
+			continue
+		}
+		if info, err := os.Lstat(resolved); err == nil && info.Mode().IsRegular() {
 			return true
 		}
 	}
