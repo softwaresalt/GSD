@@ -65,6 +65,11 @@ func (l BoundedLimits) effective() BoundedLimits {
 	return l
 }
 
+// ReadBoundedJSONAndVerifyClosed reads bounded JSON from path and verifies the underlying file handle closes cleanly.
+func ReadBoundedJSONAndVerifyClosed(path string, limits BoundedLimits) (ReadResult, error) {
+	return ReadResult{}, errors.New("234.012-T: unimplemented")
+}
+
 // ReadBoundedJSON reads path with explicit bounds and never panics or returns an
 // error: every failure is a QuarantineRecord. Oversized files are not fully read.
 func ReadBoundedJSON(path string, limits BoundedLimits) ReadResult {

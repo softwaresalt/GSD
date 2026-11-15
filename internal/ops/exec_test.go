@@ -51,7 +51,7 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		}
 		for _, a := range os.Args[1:] {
-			os.Stdout.WriteString(a + "\n")
+			_, _ = os.Stdout.WriteString(a + "\n")
 		}
 		if os.Getenv("GSD_OPS_EXEC_FAIL") == "1" {
 			os.Exit(3)
@@ -496,5 +496,45 @@ func TestExecFixedArgv_RelativeDirResolvesAgainstWorkspaceRootNotCwd(t *testing.
 	got, _ := filepath.EvalSymlinks(strings.TrimSpace(string(res.Stdout)))
 	if got != want {
 		t.Fatalf("child ran in %q, want %q", got, want)
+	}
+}
+
+func TestOpsBoundedReaderAndExecReleaseFileHandles(t *testing.T) {
+	const marker = "234.012-T:TestOpsBoundedReaderAndExecReleaseFileHandles"
+	tmp := t.TempDir()
+
+	validJSON := filepath.Join(tmp, "valid.json")
+	if err := os.WriteFile(validJSON, []byte(`{"ok":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ReadBoundedJSONAndVerifyClosed(validJSON, BoundedLimits{MaxBytes: 1024, MaxDepth: 16})
+	if err != nil || res.Quarantine != nil {
+		t.Fatalf("%s: ReadBoundedJSONAndVerifyClosed = %+v, %v", marker, res, err)
+	}
+	if err := os.Remove(validJSON); err != nil {
+		t.Fatalf("%s: os.Remove(validJSON) failed: %v", marker, err)
+	}
+
+	oversizedJSON := filepath.Join(tmp, "oversized.json")
+	if err := os.WriteFile(oversizedJSON, []byte(`{"data":"`+strings.Repeat("x", 2048)+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	overRes := ReadBoundedJSON(oversizedJSON, BoundedLimits{MaxBytes: 128, MaxDepth: 16})
+	if overRes.Quarantine == nil || overRes.Quarantine.Reason != QuarantineOversized {
+		t.Fatalf("%s: expected QuarantineOversized, got %+v", marker, overRes)
+	}
+	if err := os.Remove(oversizedJSON); err != nil {
+		t.Fatalf("%s: os.Remove(oversizedJSON) failed (handle leaked): %v", marker, err)
+	}
+
+	shebang := filepath.Join(tmp, "tool-script")
+	if err := os.WriteFile(shebang, []byte("#!/bin/sh\necho hi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if rerr := rejectScriptExecutable(shebang, shebang); !errors.Is(rerr, ErrExecShellForbidden) {
+		t.Fatalf("%s: rejectScriptExecutable = %v, want ErrExecShellForbidden", marker, rerr)
+	}
+	if err := os.Remove(shebang); err != nil {
+		t.Fatalf("%s: os.Remove(shebang) failed (handle leaked): %v", marker, err)
 	}
 }
