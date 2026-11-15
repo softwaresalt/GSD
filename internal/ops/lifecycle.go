@@ -139,6 +139,11 @@ func acquireLifecycleLock(lockAbs string) (func(), error) {
 	return nil, fmt.Errorf("lifecycle telemetry: lock contention timeout on %s: %w", lockAbs, ErrRecordingActive)
 }
 
+// RecordAndReadProcessLifecycleEvents records ev in workspace and reads back all recorded events.
+func RecordAndReadProcessLifecycleEvents(workspace string, ev ProcessLifecycleEvent) ([]ProcessLifecycleEvent, error) {
+	return nil, errors.New("234.014-T: unimplemented")
+}
+
 // RecordProcessLifecycleEvent appends ev to <workspace>/.gsd/runtime/process-lifecycle.jsonl under OS lock
 // with atomic rotation at DefaultMaxLifecycleLogBytes. When <workspace>/.gsd does not exist, it returns nil.
 // All directory traversal, rotation, and append operations are anchored to os.Root directory handles.

@@ -243,7 +243,7 @@ func TestMCPEmptyAllowlistRefusesEverything(t *testing.T) {
 func TestServeMCPContextCancellationAndActiveHandler(t *testing.T) {
 	// 1. Idle pipe cancellation unblocks io.Closer reader and returns context_canceled_idle quickly.
 	pr, pw := io.Pipe()
-	defer pw.Close()
+	defer func() { _ = pw.Close() }()
 	ctxIdle, cancelIdle := context.WithCancel(context.Background())
 	go func() {
 		time.Sleep(30 * time.Millisecond)
@@ -309,9 +309,9 @@ func TestServeMCPContextCancellationAndActiveHandler(t *testing.T) {
 	// 3. Non-draining stdout pipe: cancelling ctx while enc(resp) is blocked on out.Write closes out and returns context_canceled_in_flight.
 	prIn3, pwIn3 := io.Pipe()
 	prOut3, pwOut3 := io.Pipe()
-	defer prIn3.Close()
-	defer pwIn3.Close()
-	defer prOut3.Close()
+	defer func() { _ = prIn3.Close() }()
+	defer func() { _ = pwIn3.Close() }()
+	defer func() { _ = prOut3.Close() }()
 	ctxBlockedWrite, cancelBlockedWrite := context.WithCancel(context.Background())
 	go func() {
 		_, _ = pwIn3.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n"))
@@ -430,4 +430,43 @@ func TestRecordProcessLifecycleConcurrencyRotationAndContainment(t *testing.T) {
 			t.Fatal("expected error when process-lifecycle.jsonl is a symlink")
 		}
 	}
+}
+
+func TestOpsLifecycleEventAndProcessLivenessHandles(t *testing.T) {
+	const marker = "234.014-T:TestOpsLifecycleEventAndProcessLivenessHandles"
+	ws := t.TempDir()
+	rtDir := filepath.Join(ws, ".gsd", "runtime")
+	if err := os.MkdirAll(rtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ev := ProcessLifecycleEvent{
+		SchemaVersion:      LifecycleSchemaVersion,
+		PID:                os.Getpid(),
+		ParentPID:          os.Getppid(),
+		Role:               "gsd_mcp",
+		CanonicalWorkspace: ws,
+		BinaryPath:         "gsd",
+		Version:            "1.6.0",
+		TransportOwner:     "client_stdio",
+		LaunchReason:       "mcp_serve",
+		Attempt:            1,
+		Event:              "start",
+		ExitCode:           0,
+		ShutdownOutcome:    "running",
+		StartedAtUTC:       "2026-11-14T20:00:00Z",
+	}
+	events, err := RecordAndReadProcessLifecycleEvents(ws, ev)
+	if err != nil {
+		t.Fatalf("%s: RecordAndReadProcessLifecycleEvents failed: %v", marker, err)
+	}
+	if len(events) != 1 || events[0].PID != ev.PID {
+		t.Fatalf("%s: unexpected events: %+v", marker, events)
+	}
+	if err := RecordProcessLifecycleEvent(ws, ev); err != nil {
+		t.Fatalf("%s: RecordProcessLifecycleEvent failed: %v", marker, err)
+	}
+	if !IsProcessAlive(os.Getpid()) {
+		t.Fatalf("%s: IsProcessAlive(os.Getpid()) = false, want true", marker)
+	}
+	_ = FindDescendantPIDs(os.Getpid())
 }
