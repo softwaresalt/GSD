@@ -8,11 +8,12 @@ Restoration). It is not the post-merge closure artifact.
 
 ## Revisions
 
-* `last_code_affecting_head`: `801f3dcdf15c5599518d0773eac6361ae1c4c98f`
+* `last_code_affecting_head`: `7fd486df1ec68212ad26104872abadad0c168172`
 * Observed revision for the pre-readiness documentation consistency audit and
-  persona review: `801f3dcdf15c5599518d0773eac6361ae1c4c98f` (initial
+  persona review: `7fd486df1ec68212ad26104872abadad0c168172` (initial
   5-persona + `rubber-duck` review at `20ae552`, bounded delta re-audits at
-  `ac4d9a0` and `91d9532`, and final `gofmt` alignment at `801f3dc`)
+  `ac4d9a0`, `91d9532`, `28cb398`, and PR #98 Copilot review-fix delta at
+  `7fd486d`)
 * Branch: `feat/post-240-s-stabilization-detector-external-bundl`
 
 The commit that adds this file is never named inside this file; the PR body
@@ -81,6 +82,12 @@ The commit that adds this file is never named inside this file; the PR body
     alignment.
   - `internal/ops/registry_test.go` & `internal/verifyworkspace/contracts_test.go`:
     `gofmt` alignment.
+  - `internal/ops/boundedreader.go`, `exec_test.go`, `lifecycle.go`, and
+    `mcp_test.go` (`7fd486d`, PR #98 Copilot review): propagate underlying
+    `Close()` errors in `ReadBoundedJSONAndVerifyClosed` (with injected close
+    failure test) and hold `.process-lifecycle.lock` across write + readback in
+    `RecordAndReadProcessLifecycleEvents` (with
+    `TestRecordAndReadProcessLifecycleEventsConcurrentRotation`).
 * Out-of-scope findings captured as P-021 C2 `DEFERRED SCOPE EXPANSION` stash
   entries:
   - `716A4D73`: harden `RunClassifyOnly`/`RunCascadeClose`/`RecoverCascadeClose`
