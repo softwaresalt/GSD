@@ -5,11 +5,11 @@ doc_type: guide
 source: docs/plans/2026-11-14-s3-s4-detectors-and-239s-stabilization-plan.md
 date: "2026-11-14"
 plan_id: "s3-s4-detectors-and-239s-stabilization"
-artifact_version: 1
+artifact_version: 4
 revision: 4
 plan_revision: 4
-plan_review_cycles: 1
-status: "draft"
+plan_review_cycles: 2
+status: "approved"
 requires_plan_hardening: "yes"
 feature_id: "233-F"
 shipment_id: "240-S"

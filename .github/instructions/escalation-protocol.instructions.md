@@ -161,7 +161,7 @@ The escalation route resolves via a role-scoped precedence:
 "1.3.0"`, no `escalation.chain`): the Stage role route is `gemini-4-argon` /
 `google` / `high` / `long_context` with nested `stage.escalation`
 `gpt-6.1-sol` / `openai` / `high` / `long_context`; the Ship role route is
-`gpt-6.1-terra` / `openai` / `medium` / `long_context` with nested
+`gemini-4-hydrogen` / `google` / `high` / `long_context` with nested
 `ship.escalation` `gpt-6.1-sol` / `openai` / `medium` / `long_context`. Both
 roles therefore resolve a direct nested route (chain-free), each a distinct
 vendor/family from its own role route, so the handoff can provide genuinely
