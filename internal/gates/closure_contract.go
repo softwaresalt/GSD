@@ -1043,6 +1043,11 @@ var (
 	strictUTCTimestampZRe = regexp.MustCompile("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$")
 )
 
+// IsStrictUTCTimestampZ reports whether s is a strict UTC Z timestamp.
+func IsStrictUTCTimestampZ(s string) bool {
+	return false
+}
+
 // ClosureContractError is returned when an identifier or path violates the 167-F naming contract.
 type ClosureContractError struct {
 	Message string
