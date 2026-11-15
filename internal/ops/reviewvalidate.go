@@ -3,7 +3,7 @@ package ops
 import (
 	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"path"
 	"strings"
 )
@@ -145,23 +145,17 @@ type ReviewManifestResult struct {
 // (escape, directory, oversized, unreadable, unnormalizable) is a Quarantine,
 // never absence.
 func ReadReviewManifest(root, rel string) ReviewManifestResult {
-	abs, err := ResolveContainedPath(root, rel)
-	if err != nil {
-		return ReviewManifestResult{Quarantine: &QuarantineRecord{Reason: QuarantineReadError, Path: rel, Detail: err.Error()}}
-	}
-	st, err := os.Stat(abs)
+	data, st, err := ReadContainedReviewSurface(root, rel, maxManifestBytes)
 	switch {
-	case os.IsNotExist(err):
+	case errors.Is(err, fs.ErrNotExist):
 		return ReviewManifestResult{Absent: true}
+	case errors.Is(err, ErrReadContainedOversized):
+		var byteLen int64
+		if st != nil {
+			byteLen = st.Size()
+		}
+		return ReviewManifestResult{Quarantine: &QuarantineRecord{Reason: QuarantineOversized, Path: rel, ByteLen: byteLen, Detail: "manifest exceeds size bound"}}
 	case err != nil:
-		return ReviewManifestResult{Quarantine: &QuarantineRecord{Reason: QuarantineReadError, Path: rel, Detail: err.Error()}}
-	case !st.Mode().IsRegular():
-		return ReviewManifestResult{Quarantine: &QuarantineRecord{Reason: QuarantineReadError, Path: rel, Detail: "path is not a regular file"}}
-	case st.Size() > maxManifestBytes:
-		return ReviewManifestResult{Quarantine: &QuarantineRecord{Reason: QuarantineOversized, Path: rel, ByteLen: st.Size(), Detail: "manifest exceeds size bound"}}
-	}
-	data, err := os.ReadFile(abs)
-	if err != nil {
 		return ReviewManifestResult{Quarantine: &QuarantineRecord{Reason: QuarantineReadError, Path: rel, Detail: err.Error()}}
 	}
 	m, q := NormalizeReviewManifest(data)
