@@ -85,7 +85,7 @@ The commit that adds this file is never named inside this file; the PR body
   entries:
   - `716A4D73`: harden `RunClassifyOnly`/`RunCascadeClose`/`RecoverCascadeClose`
     `evPath` reads via `loadEvidenceRecordMap` and shipment/feature identity
-    checks (`internal/shipmentclose/workflow.go:366,672,1480`).
+    checks (`internal/shipmentclose/workflow.go:406,733,1515`).
   - `3097EAF1`: symlink/reparse leaf checks in `bundle.IsZipPath`/`openZipBundle`,
     `linkInPath` on `docsonlycheck.go` backlog reads, and `baseRef` validation
     in `VerifyCheckpointTerminalCondition` Case (b).
