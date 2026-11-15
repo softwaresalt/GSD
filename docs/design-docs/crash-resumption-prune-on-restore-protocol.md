@@ -132,8 +132,8 @@ resume behavior.
 | Stage owner-scoped recovery (agent: stage) | `templates/agents/_stage.agent.md.tmpl` → Crash-Resumption / Startup Recovery Protocol; installed mirror `.github/agents/_stage.agent.md` |
 | Ship owner-scoped recovery (agent: ship) | `templates/agents/_ship.agent.md.tmpl` → Crash-Resumption / Startup Recovery Protocol; installed mirror `.github/agents/_ship.agent.md` |
 | Bounded prune-on-restore + degraded engram-unreachable fallback | `templates/instructions/backlogit.instructions.md.tmpl` → Checkpoint-Recovery / Prune-on-Restore Protocol; installed mirror `.github/instructions/backlogit.instructions.md` |
-| Install/verify/tune wiring | `.github/skills/install-harness/SKILL.md` (Formal Overlay Contract: `backlogit`), `.github/skills/tune-harness/SKILL.md` (backlogit overlay coherence checks), `internal/verify_workspace.py` (`PACK_ASSERTIONS["backlogit"]`: `backlogit_checkpoint_recovery_protocol`, `orchestrator_crash_resumption_protocol`, `stage_crash_resumption_protocol`, `ship_crash_resumption_protocol`) |
-| Structural tests | `tests/test_crash_resumption_protocol.py` |
+| Install/verify/tune wiring | `.github/skills/install-harness/SKILL.md` (Formal Overlay Contract: `backlogit`), `.github/skills/tune-harness/SKILL.md` (backlogit overlay coherence checks), `internal/verifyworkspace/verify.go` (`checkBacklogitOverlay` / `VerifyWorkspaceMap`: `backlogit_checkpoint_recovery_protocol`, `orchestrator_crash_resumption_protocol`, `stage_crash_resumption_protocol`, `ship_crash_resumption_protocol`) |
+| Structural tests | `internal/checkpoint/scan_test.go`, `internal/checkpoint/finalize_test.go`, `internal/checkpoint/activation_test.go` (originally `tests/test_crash_resumption_protocol.py` prior to the Go port) |
 | Manifest checksums | `.gsd/harness-manifest.yaml` (single `checksum` field per artifact — never a dual installed/source split) |
 
 ## Scoping decisions made during 119-S execution

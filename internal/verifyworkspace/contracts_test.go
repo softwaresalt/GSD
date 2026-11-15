@@ -572,5 +572,31 @@ func TestOrdinaryConsumerEscalationParityAnd140ConfigTemplateVariables(t *testin
 		if vars140["SHIP_ESCALATION_FAMILY"] != "gpt-6.1-sol" {
 			t.Fatalf("%s: SHIP_ESCALATION_FAMILY = %q, want gpt-6.1-sol", marker, vars140["SHIP_ESCALATION_FAMILY"])
 		}
+
+		// End-to-end render + YAML unmarshal + CheckModelRoutingEscalationConfig for 1.4.0 chain config.
+		tmplBytes, err := os.ReadFile(filepath.Join(repoHome, "templates", "harness-config.yaml.tmpl"))
+		if err != nil {
+			t.Fatalf("read harness-config.yaml.tmpl: %v", err)
+		}
+		vars140["TIER_1_FAMILY"] = "gpt-5.4-mini"
+		vars140["TIER_2_FAMILY"] = "claude-sonnet-5"
+		vars140["TIER_3_FAMILY"] = "claude-opus-5"
+		vars140["BACKLOG_TOOL_NAME"] = `"backlogit"`
+		vars140["BACKLOG_DIRECTORY"] = `".backlogit"`
+		vars140["INSTALL_PRESET"] = `"full"`
+		vars140["PRIMARY_STACK_PACK"] = `"cli-tool"`
+		rendered := renderTemplate(string(tmplBytes), vars140)
+		var parsedCfg map[string]any
+		if err := yaml.Unmarshal([]byte(rendered), &parsedCfg); err != nil {
+			t.Fatalf("%s: rendered 1.4.0 harness-config.yaml invalid YAML: %v\n%s", marker, err, rendered)
+		}
+		if parsedCfg["schema_version"] != "1.4.0" {
+			t.Fatalf("%s: rendered schema_version = %v, want 1.4.0", marker, parsedCfg["schema_version"])
+		}
+		if parsedMR, _ := parsedCfg["model_routing"].(map[string]any); parsedMR == nil {
+			t.Fatalf("%s: rendered model_routing missing", marker)
+		} else if escErrs := CheckModelRoutingEscalationConfig(parsedMR); len(escErrs) != 0 {
+			t.Fatalf("%s: rendered 1.4.0 chain config triggered escalation errors: %v\n%s", marker, escErrs, rendered)
+		}
 	})
 }

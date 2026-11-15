@@ -1614,14 +1614,20 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 
 	storageRoot := gates.ResolveBacklogStorageRoot(workspaceRoot, nil)
 	obs := ObserveShipmentState(storageRoot, shipmentID, nil)
+	shipmentValid := obs.ShipmentLocation == "archive" && ((obs.ShipmentArchivedStatus != nil && *obs.ShipmentArchivedStatus == "shipped") || obs.ShipmentStatus == "shipped")
 	postVerdict := "fail"
-	if obs.ShipmentLocation == "archive" && ((obs.ShipmentArchivedStatus != nil && *obs.ShipmentArchivedStatus == "shipped") || obs.ShipmentStatus == "shipped") {
+	if shipmentValid {
 		postVerdict = "pass"
 	}
 	preCloseRec, _ := rec["pre_close"].(map[string]any)
 	obsMutations := verifyObservationSetInvariance(storageRoot, preCloseRec)
+	var recoverFailures []string
+	if !shipmentValid {
+		recoverFailures = append(recoverFailures, fmt.Sprintf("shipment %s not in shipped archive state (location=%s status=%s)", shipmentID, obs.ShipmentLocation, obs.ShipmentStatus))
+	}
 	if len(obsMutations) > 0 {
 		postVerdict = "fail"
+		recoverFailures = append(recoverFailures, obsMutations...)
 	}
 	finalExit, _ := DeriveCloseExitCode("post_close", false, nil, postVerdict, false, false)
 
@@ -1643,7 +1649,7 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 			RecoveryMode:         strPtr(recoveryMode),
 			Action:               strPtr("reconstruct"),
 			Notes:                []string{"dry-run completed without writing"},
-			Failures:             obsMutations,
+			Failures:             recoverFailures,
 		}
 	}
 
@@ -1705,9 +1711,11 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 		"postcondition_verdict": postVerdict,
 		"parse_error":           nil,
 	}
-	if len(obsMutations) > 0 {
+	if len(obsMutations) > 0 && shipmentValid {
 		postCloseMap["failure_diagnosis_code"] = "POSTCONDITION_MEMBER_MUTATED"
-		postCloseMap["failures"] = obsMutations
+	}
+	if len(recoverFailures) > 0 {
+		postCloseMap["failures"] = recoverFailures
 	}
 	rec["post_close"] = postCloseMap
 	rec["recovery"] = map[string]any{
@@ -1745,7 +1753,7 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 		RecoveryMode:         strPtr(recoveryMode),
 		Action:               strPtr("reconstruct"),
 		Notes:                []string{"recovered orphaned invoking record"},
-		Failures:             obsMutations,
+		Failures:             recoverFailures,
 	}
 }
 

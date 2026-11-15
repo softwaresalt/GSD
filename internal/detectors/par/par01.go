@@ -134,7 +134,12 @@ func openParExternalCandidate(cand string) (*parTemplateSource, []detectors.Dete
 	if cand == "" {
 		return nil, nil
 	}
-	if bundle.IsZipPath(cand) {
+	if strings.HasSuffix(strings.ToLower(cand), ".zip") {
+		if !bundle.IsZipPath(cand) {
+			return nil, []detectors.DetectorFinding{
+				parFinding(fmt.Sprintf("External GSD bundle archive %q does not exist or is not a regular .zip file", cand), []string{".gsd/harness-manifest.yaml"}, "Install a valid GSD bundle archive at the configured path."),
+			}
+		}
 		validZip, err := bundle.ValidateDirectArchiveForVersion(cand, version.Version)
 		if err != nil {
 			return nil, []detectors.DetectorFinding{
@@ -189,8 +194,11 @@ func par01ResolveTemplateRoot(ctx detectors.DetectorContext) (*parTemplateSource
 			if homeStr, ok := rawHome.(string); ok && strings.TrimSpace(homeStr) != "" {
 				return openParExternalCandidate(homeStr)
 			}
-			return nil, nil
 		}
+	}
+
+	if strings.TrimSpace(ctx.GSDHome) != "" {
+		return openParExternalCandidate(ctx.GSDHome)
 	}
 
 	if envHome := strings.TrimSpace(os.Getenv("GSD_HOME")); envHome != "" {

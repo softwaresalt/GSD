@@ -381,6 +381,22 @@ field_mapping:
 			if findings := Detect(ctx); len(findings) != 0 {
 				t.Fatalf("%s: expected 0 findings with GSD_HOME, got %+v", marker, findings)
 			}
+
+			// Missing explicit .zip path must emit a PAR-01 finding rather than silently skipping.
+			missingZip := filepath.Join(t.TempDir(), "missing.zip")
+			ctxMissing := detectors.NewDetectorContext(ws)
+			ctxMissing.DetectorMetadata["gsd_home"] = missingZip
+			if findings := Detect(ctxMissing); len(findings) == 0 {
+				t.Fatalf("%s: expected PAR-01 finding for missing explicit .zip gsd_home", marker)
+			}
+
+			// Typed ctx.GSDHome is also respected when DetectorMetadata["gsd_home"] is empty.
+			ctxTyped := detectors.NewDetectorContext(ws)
+			ctxTyped.DetectorMetadata["gsd_home"] = "   "
+			ctxTyped.GSDHome = extHome
+			if findings := Detect(ctxTyped); len(findings) != 0 {
+				t.Fatalf("%s: expected 0 findings with typed ctx.GSDHome, got %+v", marker, findings)
+			}
 		})
 
 		t.Run("workspace_dot_gsd_zip_bundle_valid_and_mismatched_version", func(t *testing.T) {

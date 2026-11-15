@@ -1516,13 +1516,13 @@ func hasAllEscalationParityPairs(wsAbs string) bool {
 	return true
 }
 
-func hasAllEscalationMirrorFiles(wsAbs string) bool {
+func hasAnyEscalationMirrorFile(wsAbs string) bool {
 	for _, pair := range escalationChainParityPairs {
-		if _, err := os.Stat(filepath.Join(wsAbs, filepath.FromSlash(pair[1]))); err != nil {
-			return false
+		if _, err := os.Lstat(filepath.Join(wsAbs, filepath.FromSlash(pair[1]))); err == nil {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // CheckEscalationChainDirectiveParityForWorkspace verifies the four escalation template+installed-mirror pairs
@@ -1531,7 +1531,7 @@ func CheckEscalationChainDirectiveParityForWorkspace(wsAbs, homeAbs string, home
 	var errs []string
 	checksums := map[string]string{}
 	manifestRel := ".gsd/harness-manifest.yaml"
-	if raw, err := os.ReadFile(filepath.Join(wsAbs, filepath.FromSlash(manifestRel))); err != nil {
+	if raw, _, err := safeInstalledArtifactBytes(wsAbs, manifestRel, installedArtifactMaxBytes); err != nil {
 		errs = append(errs, fmt.Sprintf("%s: unreadable: %v", manifestRel, err))
 	} else {
 		var manifest struct {
@@ -1547,9 +1547,22 @@ func CheckEscalationChainDirectiveParityForWorkspace(wsAbs, homeAbs string, home
 			checksums[a.Path] = strings.TrimSpace(a.Checksum)
 		}
 	}
+	var openedHomeBundle *bundle.Bundle
+	if homeBundle == nil && bundle.IsZipPath(homeAbs) {
+		if b, bErr := bundle.Open(homeAbs); bErr == nil {
+			homeBundle = b
+			openedHomeBundle = b
+			defer func() { _ = openedHomeBundle.Close() }()
+		}
+	}
 	readTemplate := func(tmplRel string) ([]byte, error) {
-		if raw, err := os.ReadFile(filepath.Join(wsAbs, filepath.FromSlash(tmplRel))); err == nil {
+		if raw, missing, err := safeInstalledArtifactBytes(wsAbs, tmplRel, installedArtifactMaxBytes); err == nil {
 			return raw, nil
+		} else if !missing {
+			return nil, err
+		}
+		if homeBundle != nil && homeBundle.IsZip() {
+			return homeBundle.ReadFile(tmplRel)
 		}
 		if homeBundle != nil {
 			if raw, err := homeBundle.ReadFile(tmplRel); err == nil {
@@ -1559,14 +1572,18 @@ func CheckEscalationChainDirectiveParityForWorkspace(wsAbs, homeAbs string, home
 			}
 		}
 		if homeAbs != "" {
-			return os.ReadFile(filepath.Join(homeAbs, filepath.FromSlash(tmplRel)))
+			if safePath, err := ops.ResolveContainedPath(homeAbs, tmplRel); err == nil {
+				return os.ReadFile(safePath)
+			} else {
+				return nil, err
+			}
 		}
-		return os.ReadFile(filepath.Join(wsAbs, filepath.FromSlash(tmplRel)))
+		return nil, fmt.Errorf("missing template %s", tmplRel)
 	}
 	for _, pair := range escalationChainParityPairs {
 		tmplRel, mirrorRel := pair[0], pair[1]
 		tmplRaw, tmplErr := readTemplate(tmplRel)
-		mirrorRaw, mirrorErr := os.ReadFile(filepath.Join(wsAbs, filepath.FromSlash(mirrorRel)))
+		mirrorRaw, _, mirrorErr := safeInstalledArtifactBytes(wsAbs, mirrorRel, installedArtifactMaxBytes)
 		if tmplErr != nil {
 			errs = append(errs, fmt.Sprintf("%s: unreadable: %v", tmplRel, tmplErr))
 		}
@@ -2250,7 +2267,7 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 		defer func() { _ = homeBundle.Close() }()
 	}
 
-	if installMode, _ := manifest["install_mode"].(string); installMode == "self-install" || hasAllEscalationParityPairs(wsAbs) || hasAllEscalationMirrorFiles(wsAbs) {
+	if installMode, _ := manifest["install_mode"].(string); installMode == "self-install" || hasAllEscalationParityPairs(wsAbs) || hasAnyEscalationMirrorFile(wsAbs) {
 		parityErrs := CheckEscalationChainDirectiveParityForWorkspace(wsAbs, homeAbs, homeBundle)
 		if parityErrs == nil {
 			parityErrs = []string{}
