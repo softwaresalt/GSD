@@ -84,7 +84,7 @@ Check for `.gsd/config.yaml` in the target workspace. If present:
 6. Derive `{{PRIMARY_STACK_PACK}}`, `{{STACK_PACKS_YAML}}`, `{{INSTALL_LAYERS_YAML}}`, and `{{CAPABILITY_PACKS_YAML}}` from the merged composition state for config write-back
 7. If the config specifies `overrides`, apply those template variable values directly, overriding any profile-derived values
 
-**Catalog and bindings (`model_routing.routes` / `model_routing.bindings`).** Read these from the loaded workspace config at runtime; this guidance adds no install-time placeholder and no template variable. For an agent that has a binding, the four route variables of that artifact (the `TIER_<N>_FAMILY`, `TIER_<N>_PROVIDER`, `TIER_<N>_REASONING_EFFORT`, and `TIER_<N>_CONTEXT_TIER` set of the tier its template renders) come from the shared site composition (`_compose_site_route_variables` in `verify_workspace.py`): the binding's route first, then explicit `config.overrides` values for those same variables. The template default tier is never consulted for a bound agent, so a field the bound route leaves empty is not inherited from the agent's old tier. An unbound agent renders its template default tier as before, and pipeline artifacts are unchanged. A binding on a managed agent whose template default tier cannot be established is rejected by verification (`ROUTING_BINDING_UNRESOLVED_SITE`) rather than guessed or skipped.
+**Catalog and bindings (`model_routing.routes` / `model_routing.bindings`).** Read these from the loaded workspace config at runtime; this guidance adds no install-time placeholder and no template variable. For an agent that has a binding, the four route variables of that artifact (the `TIER_<N>_FAMILY`, `TIER_<N>_PROVIDER`, `TIER_<N>_REASONING_EFFORT`, and `TIER_<N>_CONTEXT_TIER` set of the tier its template renders) come from the shared site composition (`composeArtifactVariables` / `deriveRouteFamilyVariables` in `internal/verifyworkspace/verify.go`): the binding's route first, then explicit `config.overrides` values for those same variables. The template default tier is never consulted for a bound agent, so a field the bound route leaves empty is not inherited from the agent's old tier. An unbound agent renders its template default tier as before, and pipeline artifacts are unchanged. A binding on a managed agent whose template default tier cannot be established is rejected by verification (`ROUTING_BINDING_UNRESOLVED_SITE`) rather than guessed or skipped.
 
 If the file does not exist, proceed with profile-only installation using schema default values for all suffix and docs variables. After installation, the installer writes the resolved `.gsd/config.yaml` recording the actual values used (see Step 3.4).
 
@@ -496,6 +496,13 @@ Resolution notes for health-check variables:
 | `{{LEGACY_ESCALATION_CONTEXT_TIER}}` | `config.model_routing.escalation.context_tier` (raw, NOT resolved/fallback) | _(empty)_ | Raw legacy flat escalation context-tier override; same Step 3.4 preservation purpose as `{{LEGACY_ESCALATION_REASONING_EFFORT}}` above, so escalation inheritance survives the write-back |
 | `{{STAGE_ESCALATION_CONTEXT_TIER}}` | `config.model_routing.stage.escalation.context_tier` (raw, NOT resolved/fallback) | _(empty)_ | Raw nested Stage escalation context-tier override; same Step 3.4 preservation purpose as `{{STAGE_ESCALATION_REASONING_EFFORT}}` above |
 | `{{SHIP_ESCALATION_CONTEXT_TIER}}` | `config.model_routing.ship.escalation.context_tier` (raw, NOT resolved/fallback) | _(empty)_ | Raw nested Ship escalation context-tier override; same Step 3.4 preservation purpose as `{{STAGE_ESCALATION_REASONING_EFFORT}}`, mirrored for Ship |
+| `{{CONFIG_SCHEMA_VERSION}}` | `config.schema_version` | `1.3.0` | Target schema version written back into `harness-config.yaml.tmpl` (`1.3.0` by default; `1.4.0` when `schema_version: "1.4.0"` is configured) |
+| `{{UNAVAILABLE_ROUTES_YAML}}` | `config.model_routing.unavailable_routes` | _(empty)_ | YAML flow list of unavailable route names rendered under `model_routing:` (`{{OMIT_IF_UNCONFIGURED}}` omits the line when empty) |
+| `{{UNAVAILABLE_FAMILIES_YAML}}` | `config.model_routing.unavailable_families` | _(empty)_ | YAML flow list of unavailable model families rendered under `model_routing:` (`{{OMIT_IF_UNCONFIGURED}}` omits the line when empty) |
+| `{{STAGE_ESCALATION_CHAIN_YAML}}` | `config.model_routing.stage.escalation.chain` | _(empty)_ | JSON/YAML flow array of 1..3 ordered Stage escalation chain levels (`{{OMIT_IF_UNCONFIGURED}}` omits `chain:` when empty) |
+| `{{STAGE_ESCALATION_DIRECT_PREFIX}}` | Derived (`"# "` when `stage.escalation.chain` is non-empty, else `""`) | _(empty)_ | Comments out the 4 direct `stage.escalation` lines in `harness-config.yaml.tmpl` whenever `stage.escalation.chain` is declared, preventing `AMBIGUOUS_ESCALATION_CONFIG` |
+| `{{SHIP_ESCALATION_CHAIN_YAML}}` | `config.model_routing.ship.escalation.chain` | _(empty)_ | JSON/YAML flow array of 1..3 ordered Ship escalation chain levels (`{{OMIT_IF_UNCONFIGURED}}` omits `chain:` when empty) |
+| `{{SHIP_ESCALATION_DIRECT_PREFIX}}` | Derived (`"# "` when `ship.escalation.chain` is non-empty, else `""`) | _(empty)_ | Comments out the 4 direct `ship.escalation` lines in `harness-config.yaml.tmpl` whenever `ship.escalation.chain` is declared, preventing `AMBIGUOUS_ESCALATION_CONFIG` |
 | `{{ANCHOR_REVIEW_PROVIDER}}` | `config.model_routing.anchor_review.model_provider` | `openai` | Provider for the first-class anchor reviewer route used by plan/code/adversarial review when model-specific dispatch is available; declare degradation when unavailable |
 | `{{ANCHOR_REVIEW_FAMILY}}` | `config.model_routing.anchor_review.model_family` | `gpt-5.6-sol` | Model family for the anchor reviewer route; default is OpenAI GPT-5.6 Sol as an environment-agnostic family identifier |
 | `{{ANCHOR_REVIEW_REASONING_EFFORT}}` | `config.model_routing.anchor_review.reasoning_effort` | `high` | Reasoning effort for anchor review when supported; leave empty to use the model default |
@@ -902,14 +909,18 @@ mechanics to the individual pack instruction files.
   enabled retrieval-enforced set — one row when only `agent-engram` or only
   `kbdb` is selected, both rows when both are selected. Never emit a
   route row for a pack that was not selected.
-* Render the deferral block (`<!-- BEGIN:capability-pack-deferral -->` /
-  `<!-- END:capability-pack-deferral -->`) so its `<!-- defer:{id} -->` bullets
-  represent the **SAME** enabled set as the route rows. A single-pack install
-  MUST drop the non-selected pack's deferral bullet; otherwise the coordinator
-  would defer to a pack instruction file (`agent-engram.instructions.md` or
-  `kbdb.instructions.md`) that was never installed — a broken
-  cross-reference. The verifier fails when the deferral set and the enabled set
-  diverge.
+* Render the deferral block so its deferral bullets represent the **SAME** enabled
+  set as the route rows. A single-pack install MUST drop the non-selected pack's
+  deferral bullet; otherwise the coordinator would defer to a pack instruction
+  file (`agent-engram.instructions.md` or `kbdb.instructions.md`) that was never
+  installed — a broken cross-reference. The verifier fails when the deferral set
+  and the enabled set diverge:
+
+  ```html
+  <!-- BEGIN:capability-pack-deferral -->
+  <!-- defer:{id} -->
+  <!-- END:capability-pack-deferral -->
+  ```
 * Preserve all four safeguard-invariant markers verbatim:
   `<!-- safeguard:pack-deferral -->`, `<!-- safeguard:direct-search-exemptions -->`,
   `<!-- safeguard:per-phase-health-reuse -->`, `<!-- safeguard:internal-no-public-web -->`.
@@ -935,7 +946,8 @@ mechanics to the individual pack instruction files.
 * route rows vs. currently enabled retrieval-enforced pack set (drift when a pack is added/removed without re-rendering)
 * deferral bullets vs. route rows / enabled set (drift when a pack is added/removed without re-rendering the deferral block)
 * orphaned coordinator (file present, no retrieval-enforced pack enabled) → remove
-* `RETRIEVAL_ENFORCED_PACKS` in `verify_workspace.py` vs. `retrieval_enforced: true` set in the registry data
+* `retrievalEnforcedPacks` in `internal/verifyworkspace/verify.go` vs. `retrieval_enforced: true` set in the registry data
+* `targeted_checks.model_routing_escalation` and `targeted_checks.escalation_chain_directive_parity` in `VerifyWorkspaceMap` (`internal/verifyworkspace/verify.go`) pass across both self-installs and ordinary consumer workspaces (via external `GSDHome` / `bundle.Bundle` templates)
 
 Example overlay target map for `browser-verification`:
 
