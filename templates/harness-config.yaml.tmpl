@@ -6,7 +6,7 @@
 #
 # Schema: schemas/harness-config.schema.json
 
-schema_version: "1.3.0"
+schema_version: "{{CONFIG_SCHEMA_VERSION}}"
 
 # Installation preset: starter | standard | full
 preset: {{INSTALL_PRESET}}
@@ -106,10 +106,11 @@ model_routing:
     # preserve an existing operator value through re-render/tune; leave
     # sub-fields empty to omit this override.
     escalation:
-      model_family: "{{STAGE_ESCALATION_FAMILY}}"
-      model_provider: "{{STAGE_ESCALATION_PROVIDER}}"
-      reasoning_effort: "{{STAGE_ESCALATION_REASONING_EFFORT}}"
-      context_tier: "{{STAGE_ESCALATION_CONTEXT_TIER}}"  # Raw; empty inherits at resolution time
+{{OMIT_IF_UNCONFIGURED}}      chain: {{STAGE_ESCALATION_CHAIN_YAML}}
+      {{STAGE_ESCALATION_DIRECT_PREFIX}}model_family: "{{STAGE_ESCALATION_FAMILY}}"
+      {{STAGE_ESCALATION_DIRECT_PREFIX}}model_provider: "{{STAGE_ESCALATION_PROVIDER}}"
+      {{STAGE_ESCALATION_DIRECT_PREFIX}}reasoning_effort: "{{STAGE_ESCALATION_REASONING_EFFORT}}"
+      {{STAGE_ESCALATION_DIRECT_PREFIX}}context_tier: "{{STAGE_ESCALATION_CONTEXT_TIER}}"  # Raw; empty inherits at resolution time
   ship:
     model_family: "{{SHIP_FAMILY}}"               # Ship role route (falls back to tier2 when empty)
     model_provider: "{{SHIP_PROVIDER}}"
@@ -119,10 +120,11 @@ model_routing:
     # precedence/ambiguity/always-rendered rules as Stage's nested
     # escalation above.
     escalation:
-      model_family: "{{SHIP_ESCALATION_FAMILY}}"
-      model_provider: "{{SHIP_ESCALATION_PROVIDER}}"
-      reasoning_effort: "{{SHIP_ESCALATION_REASONING_EFFORT}}"
-      context_tier: "{{SHIP_ESCALATION_CONTEXT_TIER}}"   # Raw; empty inherits at resolution time
+{{OMIT_IF_UNCONFIGURED}}      chain: {{SHIP_ESCALATION_CHAIN_YAML}}
+      {{SHIP_ESCALATION_DIRECT_PREFIX}}model_family: "{{SHIP_ESCALATION_FAMILY}}"
+      {{SHIP_ESCALATION_DIRECT_PREFIX}}model_provider: "{{SHIP_ESCALATION_PROVIDER}}"
+      {{SHIP_ESCALATION_DIRECT_PREFIX}}reasoning_effort: "{{SHIP_ESCALATION_REASONING_EFFORT}}"
+      {{SHIP_ESCALATION_DIRECT_PREFIX}}context_tier: "{{SHIP_ESCALATION_CONTEXT_TIER}}"   # Raw; empty inherits at resolution time
   # P-013.6: optional escalation route for telemetry-driven auto-escalation.
   # Absent/empty sub-fields fall back per-field to tier3. If the resolved
   # route equals a declared role route's resolved route, that is
@@ -151,6 +153,8 @@ model_routing:
   # catalog route by name instead.
   routes: {}
   bindings: {}
+{{OMIT_IF_UNCONFIGURED}}  unavailable_routes: {{UNAVAILABLE_ROUTES_YAML}}
+{{OMIT_IF_UNCONFIGURED}}  unavailable_families: {{UNAVAILABLE_FAMILIES_YAML}}
 
 # AI CLI tool startup configuration
 # Resolves {{COPILOT_EXE_PATH}} in the generated start.ps1 and start.sh scripts,
