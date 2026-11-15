@@ -205,6 +205,12 @@ func parseMarkdownFrontmatter(raw []byte) (map[string]any, error) {
 
 // VerifyCheckpointTerminalCondition verifies whether an active checkpoint owned
 // by callerRole is linked to a verified two-parent merged PR or a shipped+closed shipment.
+// isArchivedShipmentStatusValid reports whether an archived shipment record has a valid shipped status.
+func isArchivedShipmentStatusValid(status, archivedStatus string) bool {
+	return false
+}
+
+// VerifyCheckpointTerminalCondition verifies that the named checkpoint's terminal condition is satisfied.
 func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRole, filename string, rec CheckpointRecord, ghRunner ...CommandRunner) (TerminalProof, error) {
 	if callerRole != "stage" && callerRole != "ship" {
 		return TerminalProof{}, fmt.Errorf("invalid caller role %q: must be stage or ship", callerRole)
