@@ -207,7 +207,7 @@ func lexicallyWithin(root, p string) bool {
 
 // ClassifyDriveRelativeCandidate reports whether c is a Windows drive-relative path (e.g. "C:foo" or "Z:").
 func ClassifyDriveRelativeCandidate(c string) bool {
-	return false
+	return len(c) >= 2 && c[1] == ':' && (len(c) < 3 || (c[2] != '\\' && c[2] != '/'))
 }
 
 // isWindowsNonLocalOrAmbiguous flags UNC, device-namespace, and drive-relative
@@ -216,8 +216,5 @@ func isWindowsNonLocalOrAmbiguous(c string) bool {
 	if strings.HasPrefix(c, `\\`) || strings.HasPrefix(c, "//") {
 		return true
 	}
-	if len(c) >= 2 && c[1] == ':' && !(len(c) >= 3 && (c[2] == '\\' || c[2] == '/')) {
-		return true // drive-relative like "Z:x"
-	}
-	return false
+	return ClassifyDriveRelativeCandidate(c)
 }
