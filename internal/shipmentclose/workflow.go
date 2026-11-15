@@ -901,10 +901,78 @@ type cascadeRunState struct {
 	storageRoot    string
 }
 
+func shortObsDigest(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
 // verifyObservationSetInvariance compares the post-close state of every artifact in pre_close.observation_set
 // against its pre-close snapshot, returning mutation descriptions for any modified, moved, or missing artifact.
 func verifyObservationSetInvariance(storageRoot string, preCloseRecord any) []string {
-	return nil
+	preClose, ok := preCloseRecord.(map[string]any)
+	if !ok || preClose == nil {
+		return nil
+	}
+	obsRaw, present := preClose["observation_set"]
+	if !present || obsRaw == nil {
+		return nil
+	}
+
+	var entries []map[string]any
+	switch typed := obsRaw.(type) {
+	case []map[string]any:
+		entries = typed
+	case []any:
+		entries = make([]map[string]any, 0, len(typed))
+		for _, item := range typed {
+			m, isMap := item.(map[string]any)
+			if !isMap {
+				return []string{"Protected observation_set entry is malformed (expected object)."}
+			}
+			entries = append(entries, m)
+		}
+	default:
+		return []string{"Protected observation_set is malformed (expected array)."}
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+
+	ids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		id, _ := e["item_id"].(string)
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return []string{"Protected observation_set entry is missing item_id."}
+		}
+		ids = append(ids, id)
+	}
+	postSnaps := gates.CaptureMemberSnapshots(storageRoot, ids)
+	postByID := make(map[string]gates.MemberEvidenceSnapshot, len(postSnaps))
+	for _, s := range postSnaps {
+		postByID[s.ItemID] = s
+	}
+
+	var mutations []string
+	for _, e := range entries {
+		id := strings.TrimSpace(e["item_id"].(string))
+		preLoc, _ := e["location"].(string)
+		preSHA, _ := e["sha256"].(string)
+		postSnap, found := postByID[id]
+		if !found {
+			mutations = append(mutations, fmt.Sprintf("Protected observation_set artifact '%s' could not be re-observed post-close.", id))
+			continue
+		}
+		if postSnap.Location != preLoc || postSnap.SHA256 != preSHA {
+			mutations = append(mutations, fmt.Sprintf(
+				"Protected observation_set artifact '%s' was unexpectedly mutated during cascade close (location %s -> %s, sha256 %s -> %s).",
+				id, preLoc, postSnap.Location, shortObsDigest(preSHA), shortObsDigest(postSnap.SHA256),
+			))
+		}
+	}
+	return mutations
 }
 
 // executeSupervisedClose runs `backlogit shipment ship` and finalizes the post_close evidence and journal. It runs
@@ -948,6 +1016,14 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 	})
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitPostWriteFailed, Message: err.Error(), JournalPath: strPtr(jDir), Failures: []string{err.Error()}}
+	}
+	if obsMutations := verifyObservationSetInvariance(storageRoot, s.preCloseRecord); len(obsMutations) > 0 {
+		bundle.Passed = false
+		bundle.MemberMutationsDetected = append(bundle.MemberMutationsDetected, obsMutations...)
+		if bundle.FailureDiagnosisCode == "" || bundle.FailureDiagnosisCode == "NONE" {
+			bundle.FailureDiagnosisCode = "POSTCONDITION_MEMBER_MUTATED"
+		}
+		bundle.Summary = strings.TrimSpace(bundle.Summary + " " + strings.Join(obsMutations, " "))
 	}
 
 	postVerdict := "fail"
@@ -1542,6 +1618,11 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 	if obs.ShipmentLocation == "archive" && ((obs.ShipmentArchivedStatus != nil && *obs.ShipmentArchivedStatus == "shipped") || obs.ShipmentStatus == "shipped") {
 		postVerdict = "pass"
 	}
+	preCloseRec, _ := rec["pre_close"].(map[string]any)
+	obsMutations := verifyObservationSetInvariance(storageRoot, preCloseRec)
+	if len(obsMutations) > 0 {
+		postVerdict = "fail"
+	}
 	finalExit, _ := DeriveCloseExitCode("post_close", false, nil, postVerdict, false, false)
 
 	classifier, engine, selected := recordString(rec, "classifier_verdict"), recordString(rec, "engine_verdict"), recordString(rec, "selected_close_path")
@@ -1562,6 +1643,7 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 			RecoveryMode:         strPtr(recoveryMode),
 			Action:               strPtr("reconstruct"),
 			Notes:                []string{"dry-run completed without writing"},
+			Failures:             obsMutations,
 		}
 	}
 
@@ -1619,10 +1701,15 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 		"exit_code":   exitCode,
 		"timed_out":   timedOut,
 	}
-	rec["post_close"] = map[string]any{
+	postCloseMap := map[string]any{
 		"postcondition_verdict": postVerdict,
 		"parse_error":           nil,
 	}
+	if len(obsMutations) > 0 {
+		postCloseMap["failure_diagnosis_code"] = "POSTCONDITION_MEMBER_MUTATED"
+		postCloseMap["failures"] = obsMutations
+	}
+	rec["post_close"] = postCloseMap
 	rec["recovery"] = map[string]any{
 		"mode":         recoveryMode,
 		"recovered":    true,
@@ -1658,6 +1745,7 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 		RecoveryMode:         strPtr(recoveryMode),
 		Action:               strPtr("reconstruct"),
 		Notes:                []string{"recovered orphaned invoking record"},
+		Failures:             obsMutations,
 	}
 }
 
