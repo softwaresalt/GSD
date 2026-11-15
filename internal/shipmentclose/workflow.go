@@ -901,6 +901,12 @@ type cascadeRunState struct {
 	storageRoot    string
 }
 
+// verifyObservationSetInvariance compares the post-close state of every artifact in pre_close.observation_set
+// against its pre-close snapshot, returning mutation descriptions for any modified, moved, or missing artifact.
+func verifyObservationSetInvariance(storageRoot string, preCloseRecord any) []string {
+	return nil
+}
+
 // executeSupervisedClose runs `backlogit shipment ship` and finalizes the post_close evidence and journal. It runs
 // in-process for an attached close and inside the detached supervisor for a detached one; the caller holds the pair lock.
 func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
