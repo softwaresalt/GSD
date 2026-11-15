@@ -52,8 +52,8 @@ compound_refs:
 source_history:
   - "created revision 1 (with P-006 Plan Hardening) from 28 Wave 1 (Option 1) stash entries and deliberation docs/decisions/2026-11-14-post-240s-stabilization-detector-parity-and-linter-deliberation.md"
   - "review attempt 1: FAIL (plan revision 1) -> docs/reviews/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan-review.md"
-  - "revised to revision 2 addressing multi-persona + rubber-duck pass 1 findings: added internal/ops/reviewrecord.go:480 QF1003 switch fence to U14 and moved reviewrecord_test.go (6D11371E) to U17; aligned U10 newlyIgnoredPaths test fixture with --assume-unchanged .gitignore rule; added projectionAllowlistFunc seam and bundle.Close/ResolveContainedPath guards in U1; added filterDescendantTree T2 stub signature in U11; corrected internal/frontmatter/frontmatter.go and internal/startupscript/startupscript.go paths in U7/U8; clarified non-docs harness-surface:none posture on U4-U7 and added P-002 docs-only Verification Record table to U8"
-  - "revised to revision 3 addressing pre-PR rubber-duck, Evidence Consistency Reviewer, and markdownlint findings: scoped U11 (234.011-T) to test-only files (internal/ops/reviewlock_windows_test.go and internal/cli/kbdb_direct_mcp_test.go) and U20 (234.020-T) to .golangci.yml + verifyworkspace test files with labels: [harness-surface:none] while restoring labels: [harness-surface:harness-architect] with behavioral RED helper stubs on U12-U19 (234.012-T..234.019-T, including registered behavior key shipment_ship_flat_cascade in U19), resulting in 13 harness-surface:harness-architect tasks (234.001-T..234.003-T, 234.009-T, 234.010-T, 234.012-T..234.019-T) and 7 harness-surface:none tasks (234.004-T..234.008-T, 234.011-T, 234.020-T, of which 234.008-T is the P-002 docs-only route candidate and the other 6 touch only templates/docs/manifests/configs/_test.go files with zero production .go files); added portable cross-platform test TestWaitForMockProcessTreeExitDrainsDescendants in kbdb_direct_mcp_test.go for U11 alongside Windows TestAcquireAndReleaseOSLockFileClosesHandleCleanly; specified canonical POSTCONDITION_MEMBER_MUTATED diagnosis code reuse in U9, exact bundle.ResolveArchiveInDir(dir)/ResolveArchiveForVersion(dir, ver) signatures in U1, and verify-workspace unresolved JSON field + V1 gsd.exe fail-fast build order in Section 5"
+  - "revised to revision 2 addressing multi-persona + rubber-duck pass 1 findings: added internal/ops/reviewrecord.go:480 QF1003 switch fence to U14; aligned U10 newlyIgnoredPaths test fixture with --assume-unchanged .gitignore rule; added projectionAllowlistFunc seam and bundle.Close/ResolveContainedPath guards in U1; added filterDescendantTree T2 stub signature in U11; corrected internal/frontmatter/frontmatter.go and internal/startupscript/startupscript.go paths in U7/U8; clarified non-docs harness-surface:none posture on U4-U7 and added P-002 docs-only Verification Record table to U8"
+  - "revised to revision 3 addressing pre-PR rubber-duck, Evidence Consistency Reviewer, and markdownlint findings: scoped U11 (234.011-T) to 3 test-only files (internal/ops/reviewlock_windows_test.go, internal/ops/reviewrecord_test.go, and internal/cli/kbdb_direct_mcp_test.go) and U20 (234.020-T) to .golangci.yml + verifyworkspace test files with labels: [harness-surface:none] while restoring labels: [harness-surface:harness-architect] with behavioral RED helper stubs on U12-U19 (234.012-T..234.019-T, including wiring the production guard at internal/checkpoint/finalize.go:456 through !isArchivedShipmentStatusValid(status, archivedStatus) in U16, colocating TestThreeWayMergeCarryForwardCleansUpTempDir in internal/gitops/sync_main_test.go in U17, and using registered behavior key shipment_ship_flat_cascade in U19), resulting in 13 harness-surface:harness-architect tasks (234.001-T..234.003-T, 234.009-T, 234.010-T, 234.012-T..234.019-T) and 7 harness-surface:none tasks (234.004-T..234.008-T, 234.011-T, 234.020-T, of which 234.008-T is the P-002 docs-only route candidate and the other 6 touch only templates/docs/manifests/configs/_test.go files with zero production .go files); added portable cross-platform test TestWaitForMockProcessTreeExitDrainsDescendants in kbdb_direct_mcp_test.go for U11 alongside Windows TestAcquireAndReleaseOSLockFileClosesHandleCleanly; specified canonical POSTCONDITION_MEMBER_MUTATED diagnosis code reuse in U9, exact bundle.ResolveArchiveInDir(dir)/ResolveArchiveForVersion(dir, ver) signatures in U1, and verify-workspace unresolved JSON field + V1 gsd.exe fail-fast build order in Section 5"
   - "review attempt 2: PASS (plan revision 3) -> docs/reviews/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan-review.md"
 review_manifest: docs/reviews/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan-review.md
 ---
@@ -74,8 +74,8 @@ This plan implements Feature `234-F` (Shipment `241-S`, blocked by `240-S`), har
 | `R-DOCS-ORCH-SKILLS` | `52675F9F`, `1F226B5F`, `46D31390`, `04FE1006` | Align `templates/agents/_orchestrator.agent.md.tmpl` + `.github/agents/_orchestrator.agent.md` and `docs/design-docs/crash-resumption-prune-on-restore-protocol.md` with `70C6BECC` graceful `agent-engram` restore degradation; wrap the inline `capability-pack-deferral` HTML comment markers in `.github/skills/install-harness/SKILL.md` in a fenced code block so `ART-01` emits `0` findings; update Python-era module references and document `targeted_checks.escalation_chain_directive_parity` / `model_routing_escalation` across `docs/tuning-guide.md`, `install-harness/SKILL.md`, and `tune-harness/SKILL.md`; and refresh `.gsd/harness-manifest.yaml` checksums. | `U6` (`234.006-T`), `U7` (`234.007-T`), `U8` (`234.008-T`) |
 | `R-CASCADE-OBS` | `D79171F2` (`D3`) | Enforce protected `pre_close.observation_set` baseline invariance across `executeSupervisedClose` and `RecoverCascadeClose` (`internal/shipmentclose/workflow.go` + `workflow_test.go`), failing closed (`postcondition_verdict: "fail"`, `ExitPostconditionFailed` = exit `4`, `mutation_state: "indeterminate"`) if any non-manifest parent, sibling, out-of-manifest descendant, or unverified deliberation in `pre_close.observation_set` is mutated, moved, or deleted during `backlogit shipment ship`. | `U9` (`234.009-T`) |
 | `R-DOCSONLY-GITLINK` | `7BF118CB`, `7E378794` (`D4`) | Harden `GitlinkWorktreeFingerprint` (`internal/docsonlycheck/docsonlycheck.go` + `docsonlycheck_test.go`) to recursively verify nested `160000` submodules (up to `maxSubmoduleDepth = 8`) with `--ignore-submodules=none`, `newlyIgnoredPaths`, and index-to-HEAD commit SHA equality, and wrap `defer os.Remove(baseFile)` at line 1299 (`7E378794`). | `U10` (`234.010-T`) |
-| `R-MCP-ORPHAN` | `D65CAF5A`, `E70B8A56` (`D5`) | Wrap `defer syscall.CloseHandle(h)` at `internal/ops/reviewlock_windows_test.go:84` (`E70B8A56`) with Windows behavioral test `TestAcquireAndReleaseOSLockFileClosesHandleCleanly`, and harden `runSingleKBDBSession` / `TestMCPStdioConformanceRunnerWithMockServer` (`internal/cli/kbdb_direct_mcp_test.go`) with pre-`Wait()` descendant sampling, a 250ms exit-propagation poll, a 2s `stderrEOF` drain timeout, and portable cross-platform test `TestWaitForMockProcessTreeExitDrainsDescendants`. | `U11` (`234.011-T`) |
-| `R-LINT-STANDARD` | `238B4BF7`, `146EDEC1`, `AF567407`, `6D11371E`, `1415953F`, `06940D0C`, `69FCE80E`, `79C5F5D9`, `9F67B89B`, `89B18D97`, `2CA11B2F` (`D6`) | Remediate all remaining `errcheck`, `ineffassign`, `staticcheck`, and `unused` findings across `internal/ops`, `internal/checkpoint`, `internal/gitops`, `internal/harnesssurfaces`, `internal/gates`, and `internal/verifyworkspace` in width-isolated `<= 3`-file tasks (`U12`..`U20`) and restore `linters.default: standard` in `.golangci.yml` in `U20` (`234.020-T`). | `U12` (`234.012-T`) .. `U20` (`234.020-T`) |
+| `R-MCP-ORPHAN` | `D65CAF5A`, `E70B8A56`, `6D11371E` (`D5`) | Wrap `defer syscall.CloseHandle(h)` at `internal/ops/reviewlock_windows_test.go:84` (`E70B8A56`) with Windows behavioral test `TestAcquireAndReleaseOSLockFileClosesHandleCleanly`, wrap `defer os.Remove(probe)` at `internal/ops/reviewrecord_test.go:1274` (`6D11371E`), and harden `runSingleKBDBSession` / `TestMCPStdioConformanceRunnerWithMockServer` (`internal/cli/kbdb_direct_mcp_test.go`) with pre-`Wait()` descendant sampling, a 250ms exit-propagation poll, a 2s `stderrEOF` drain timeout, and portable cross-platform test `TestWaitForMockProcessTreeExitDrainsDescendants`. | `U11` (`234.011-T`) |
+| `R-LINT-STANDARD` | `238B4BF7`, `146EDEC1`, `AF567407`, `6D11371E`, `1415953F`, `06940D0C`, `69FCE80E`, `79C5F5D9`, `9F67B89B`, `89B18D97`, `2CA11B2F` (`D6`) | Remediate all remaining `errcheck`, `ineffassign`, `staticcheck`, and `unused` findings across `internal/ops`, `internal/checkpoint`, `internal/gitops`, `internal/harnesssurfaces`, `internal/gates`, and `internal/verifyworkspace` in width-isolated `<= 3`-file tasks (`U11`..`U20`) and restore `linters.default: standard` in `.golangci.yml` in `U20` (`234.020-T`). | `U11` (`234.011-T`) .. `U20` (`234.020-T`) |
 
 ---
 
@@ -256,18 +256,20 @@ Every unit below is bounded to **at most 3 files** in `## File Budget`, obeys P-
   2. **GREEN phase (`build-feature` T3)**:
      - Implement recursive `gitlinkWorktreeFingerprintDepth` (checking `--ignore-submodules=none`, `newlyIgnoredPaths`, and nested `160000` index-to-HEAD commit SHA parity up to `maxSubmoduleDepth = 8`) and wrap `defer func() { _ = os.Remove(baseFile) }()` at line 1299 in `internal/docsonlycheck/docsonlycheck.go`, without modifying `internal/docsonlycheck/docsonlycheck_test.go`.
 
-### Unit 11 (`234.011-T`): Fix Intermittent Orphaned-Descendant False Positives & Handle Cleanup in `reviewlock_windows_test` and `kbdb_direct_mcp_test`
+### Unit 11 (`234.011-T`): Fix Intermittent Orphaned-Descendant False Positives & Handle/Probe Cleanup in `reviewlock_windows_test`, `reviewrecord_test`, and `kbdb_direct_mcp_test`
 
-* **Covers**: `R-MCP-ORPHAN` (`D65CAF5A`, `E70B8A56`)
+* **Covers**: `R-MCP-ORPHAN`, `R-LINT-STANDARD` (`D65CAF5A`, `E70B8A56`, `6D11371E`)
 * **Dependencies**: `234.003-T`
 * **Execution Posture**: `non-docs harness-surface:none` (test-only code route; touches only `_test.go` files, skips T2/T3, no route label — executed directly in Ship Step 2 item 4 via recorded `go test` / `go vet` / `golangci-lint` verification commands)
 * **Sizing**: `size: S`, `complexity: medium`, `harness-surface:none`
-* **File Budget (2 files)**:
+* **File Budget (3 files)**:
   - `internal/ops/reviewlock_windows_test.go`
+  - `internal/ops/reviewrecord_test.go`
   - `internal/cli/kbdb_direct_mcp_test.go`
 * **Changes**:
   1. In `internal/ops/reviewlock_windows_test.go` (`//go:build windows`), wrap `defer syscall.CloseHandle(h)` at line 84 as `defer func() { _ = syscall.CloseHandle(h) }()` (`E70B8A56`) and add Windows behavioral unit test `TestAcquireAndReleaseOSLockFileClosesHandleCleanly(t *testing.T)` asserting that `acquireOSLockFile` acquires and releases a lock leaf cleanly (closing the OS file handle so the lock file is unlinked on release and immediately re-acquirable) and exercising `IsProcessAlive` and `FindDescendantPIDs`.
-  2. In `internal/cli/kbdb_direct_mcp_test.go` (cross-platform, compiled on all OS targets including Linux CI), update `runSingleKBDBSession` and `TestMCPStdioConformanceRunnerWithMockServer` (`D65CAF5A`) to sample descendants *before* `cmd.Wait()` completes (removing the post-`Wait()` `sampleDescendants()` call after `cmd.Wait()` closes `childPID`'s OS handle), poll `trackedDescendants` for up to `250ms` after parent exit, raise `stderrEOF` drain wait from `300ms` to `2s`, and ensure the `GSD_TEST_SPAWN_ORPHAN=1` child exits cleanly; and add portable cross-platform unit test `TestWaitForMockProcessTreeExitDrainsDescendants(t *testing.T)` exercising mock MCP subprocess tree exit and descendant draining (`ops.FindDescendantPIDs` / `ops.IsProcessAlive` / `runSingleKBDBSession`) across all platforms.
+  2. In `internal/ops/reviewrecord_test.go`, wrap `defer os.Remove(probe)` at line 1274 in `filesystemIsCaseInsensitive` as `defer func() { _ = os.Remove(probe) }()` (`6D11371E`).
+  3. In `internal/cli/kbdb_direct_mcp_test.go` (cross-platform, compiled on all OS targets including Linux CI), update `runSingleKBDBSession` and `TestMCPStdioConformanceRunnerWithMockServer` (`D65CAF5A`) to sample descendants *before* `cmd.Wait()` completes (removing the post-`Wait()` `sampleDescendants()` call after `cmd.Wait()` closes `childPID`'s OS handle), poll `trackedDescendants` for up to `250ms` after parent exit, raise `stderrEOF` drain wait from `300ms` to `2s`, and ensure the `GSD_TEST_SPAWN_ORPHAN=1` child exits cleanly; and add portable cross-platform unit test `TestWaitForMockProcessTreeExitDrainsDescendants(t *testing.T)` exercising mock MCP subprocess tree exit and descendant draining (`ops.FindDescendantPIDs` / `ops.IsProcessAlive` / `runSingleKBDBSession`) across all platforms.
 
 ### Unit 12 (`234.012-T`): Remediate `errcheck` Findings in `internal/ops/boundedreader.go`, `exec.go`, and `exec_test.go`
 
@@ -349,28 +351,28 @@ Every unit below is bounded to **at most 3 files** in `## File Budget`, obeys P-
   - `internal/checkpoint/activation_test.go`
 * **Changes**:
   1. **RED phase (`harness-architect` T2)**:
-     - In `internal/checkpoint/finalize.go`, add stub `func isArchivedShipmentStatusValid(statusVal, archivedStatusVal string) bool` returning `false` in RED.
+     - In `internal/checkpoint/finalize.go`, add stub `func isArchivedShipmentStatusValid(status, archivedStatus string) bool` returning `false` in RED.
      - In `internal/checkpoint/activation_test.go`, add behavioral roster test `TestCheckpointScanClassifyFileAndArchivedShipmentStatusCheck(t *testing.T)` (with marker `234.016-T:TestCheckpointScanClassifyFileAndArchivedShipmentStatusCheck`) calling `classifyFile` on a temp checkpoint JSON file (verifying the classification `Outcome` and file handle release) and calling `isArchivedShipmentStatusValid` across `("shipped", "")`, `("archived", "shipped")`, `("archived", "abandoned")`, and `("queued", "")`.
   2. **GREEN phase (`build-feature` T3)**:
-     - Wrap `defer f.Close()` at `internal/checkpoint/scan.go:79` as `defer func() { _ = f.Close() }()`, implement `isArchivedShipmentStatusValid`, and simplify `internal/checkpoint/finalize.go:343` (`QF1001`) to `if statusVal != "shipped" && (statusVal != "archived" || archivedStatusVal != "shipped")` without modifying `internal/checkpoint/activation_test.go`.
+     - Wrap `defer f.Close()` at `internal/checkpoint/scan.go:79` as `defer func() { _ = f.Close() }()`, implement `isArchivedShipmentStatusValid(status, archivedStatus string) bool` in `internal/checkpoint/finalize.go` using the `QF1001` simplified boolean expression `(status != "shipped" || archivedStatus != "") && (status != "archived" || archivedStatus != "shipped")` (`return !((status != "shipped" || archivedStatus != "") && (status != "archived" || archivedStatus != "shipped"))`), and wire the production guard at `internal/checkpoint/finalize.go:456` (and `finalize.go:343`) to call `!isArchivedShipmentStatusValid(status, archivedStatus)` (using the `QF1001` simplified boolean expression `(status != "shipped" || archivedStatus != "") && (status != "archived" || archivedStatus != "shipped")`), so the production finalization path delegates directly to `isArchivedShipmentStatusValid`, without modifying `internal/checkpoint/activation_test.go`.
 
-### Unit 17 (`234.017-T`): Remediate `errcheck` in `internal/gitops/sync_main.go` & `reviewrecord_test.go` and `ineffassign` in `internal/harnesssurfaces/verdict_test.go`
+### Unit 17 (`234.017-T`): Remediate `errcheck` in `internal/gitops/sync_main.go` with Colocated `sync_main_test.go` and `ineffassign` in `internal/harnesssurfaces/verdict_test.go`
 
-* **Covers**: `R-LINT-STANDARD` (`6D11371E`, `1415953F`, `238B4BF7`)
+* **Covers**: `R-LINT-STANDARD` (`1415953F`, `238B4BF7`)
 * **Dependencies**: `234.014-T`
 * **Execution Posture**: `test-first` (TDD Red -> Green)
 * **Sizing**: `size: S`, `complexity: low`, `harness-surface:harness-architect`
 * **File Budget (3 files)**:
   - `internal/gitops/sync_main.go`
-  - `internal/ops/reviewrecord_test.go`
+  - `internal/gitops/sync_main_test.go`
   - `internal/harnesssurfaces/verdict_test.go`
 * **Changes**:
   1. **RED phase (`harness-architect` T2)**:
      - In `internal/gitops/sync_main.go`, add stub `func ThreeWayMergeCarryForward(ctx context.Context, workspace, rel string, currentBytes, baseBytes, otherBytes []byte) (bool, string, bool)` returning `false, "", false` in RED.
-     - In `internal/ops/reviewrecord_test.go`, wrap `defer os.Remove(probe)` at line 1274 as `defer func() { _ = os.Remove(probe) }()` (`6D11371E`).
-     - In `internal/harnesssurfaces/verdict_test.go`, remove the ineffectual `task = ...` assignment in the `if kind == "unresolved"` branch at line 36 (`1415953F`) and add behavioral roster test `TestGitopsThreeWayMergeCarryForwardCleansTempDir(t *testing.T)` (with marker `234.017-T:TestGitopsThreeWayMergeCarryForwardCleansTempDir`) calling `gitops.ThreeWayMergeCarryForward` in a temp workspace and asserting that the 3-way merge digest succeeds (`ok == true`, `exists == true`, non-empty SHA-256 digest) and removes its `.gsd-sync-main-*` temporary directory before returning.
+     - In `internal/gitops/sync_main_test.go` (colocated `gitops` test file), add behavioral roster test `TestThreeWayMergeCarryForwardCleansUpTempDir(t *testing.T)` (with marker `234.017-T:TestThreeWayMergeCarryForwardCleansUpTempDir`) calling `ThreeWayMergeCarryForward` in a temp workspace and asserting that the 3-way merge digest succeeds (`ok == true`, `exists == true`, non-empty SHA-256 digest) and removes its `.gsd-sync-main-*` temporary directory before returning.
+     - In `internal/harnesssurfaces/verdict_test.go`, remove the ineffectual `task = ...` assignment in the `if kind == "unresolved"` branch at line 36 (`1415953F`).
   2. **GREEN phase (`build-feature` T3)**:
-     - Implement `ThreeWayMergeCarryForward` and wrap `defer os.RemoveAll(dir)` at `internal/gitops/sync_main.go:82` as `defer func() { _ = os.RemoveAll(dir) }()` without modifying `*_test.go`.
+     - Implement `ThreeWayMergeCarryForward` and wrap `defer os.RemoveAll(dir)` at `internal/gitops/sync_main.go:82` as `defer func() { _ = os.RemoveAll(dir) }()` without modifying `internal/gitops/sync_main_test.go` or `internal/harnesssurfaces/verdict_test.go`.
 
 ### Unit 18 (`234.018-T`): Remediate `staticcheck` `QF1001` & `S1007` in `internal/gates/carryforward.go` and `closure_contract.go`
 
@@ -472,7 +474,7 @@ Wave B (Depends on Wave A):
   U4  (234.004-T: harness-config.yaml.tmpl 1.4.0 slots + 240-S plan/manifest drift) [depends on U2]
   U5  (234.005-T: docs/gates-reference.md + Go 1.23+ range-over-func instruction) [depends on U1, U3]
   U8  (234.008-T: crash-resumption design doc + docs/tuning-guide.md) [depends on U2]
-  U11 (234.011-T: reviewlock_windows_test handle cleanup + kbdb_direct_mcp_test) [depends on U3]
+  U11 (234.011-T: reviewlock_windows_test + reviewrecord_test + kbdb_direct_mcp_test) [depends on U3]
   U16 (234.016-T: checkpoint scan.go errcheck + finalize.go QF1001) [depends on U15]
   U19 (234.019-T: gates engine_registry.go + worktree.go + gates_test.go) [depends on U18]
 
@@ -488,7 +490,7 @@ Wave E (Depends on Wave D):
   U14 (234.014-T: ops lifecycle.go + reviewrecord.go + mcp_test.go) [depends on U13]
 
 Wave F (Depends on Wave E):
-  U17 (234.017-T: gitops sync_main.go + ops reviewrecord_test.go + harnesssurfaces verdict_test.go) [depends on U14]
+  U17 (234.017-T: gitops sync_main.go + gitops sync_main_test.go + harnesssurfaces verdict_test.go) [depends on U14]
 
 Wave G (Final Linter Suite Restoration — Depends on All Go & Linter Units):
   U20 (234.020-T: restore .golangci.yml linters.default: standard + verifyworkspace QF1001 tests)
