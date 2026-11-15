@@ -26,11 +26,31 @@ func validDispatchMode(mode string) bool { return slices.Contains(dispatchModes,
 
 const bodyFileREDMarker = "224.004-T:TestReviewOperations_BodyFileReadSourceAllowList"
 
+// ReadAllowedArtifactBodyFile validates bodyFile against the workspace docs/scratch
+// allowlist on its cleaned lexical workspace-relative path and reads it via
+// single-link, no-follow handle checks.
+func ReadAllowedArtifactBodyFile(root, bodyFile, planPath, manifestPath, artifactPath string) ([]byte, error) {
+	lexRel, err := resolveBodyFile(root, bodyFile, planPath, manifestPath, artifactPath)
+	if err != nil {
+		return nil, err
+	}
+	data, _, err := ReadContainedReviewFile(root, lexRel, maxConsumerFileBytes)
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 func resolveBodyFile(root, bodyFile, planPath, manifestPath, artifactPath string) (string, error) {
 	realRoot, err := resolveRoot(root)
 	if err != nil {
 		return "", err
 	}
+	_, segs, err := resolveContainedRelSegments(root, bodyFile)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve artifact_body_file: %v", ErrPathEscape, err)
+	}
+	lexRel := strings.Join(segs, "/")
 	abs, rel, err := containedRel(realRoot, root, bodyFile)
 	if err != nil {
 		return "", fmt.Errorf("%w: resolve artifact_body_file: %v", ErrPathEscape, err)
@@ -52,17 +72,17 @@ func resolveBodyFile(root, bodyFile, planPath, manifestPath, artifactPath string
 		}
 	}
 
-	ext := strings.ToLower(path.Ext(rel))
-	if (ext != ".md" && ext != ".txt") || len(path.Base(rel)) <= len(ext) {
+	ext := strings.ToLower(path.Ext(lexRel))
+	if (ext != ".md" && ext != ".txt") || len(path.Base(lexRel)) <= len(ext) {
 		return "", fmt.Errorf("%w: artifact_body_file must have a .md or .txt extension", ErrPathEscape)
 	}
 	docsRoot, err := resolveAllowedDocsRoot(realRoot)
 	if err != nil {
 		return "", err
 	}
-	inDocs := strings.HasPrefix(rel, docsRoot) && rejectDotComponents(rel) == nil
-	inScratch := (strings.HasPrefix(rel, ".gsd/scratch/") || strings.HasPrefix(rel, ".gsd/review-scratch/")) &&
-		rejectDotComponents(strings.TrimPrefix(rel, ".gsd/")) == nil
+	inDocs := strings.HasPrefix(lexRel, docsRoot) && rejectDotComponents(lexRel) == nil
+	inScratch := (strings.HasPrefix(lexRel, ".gsd/scratch/") || strings.HasPrefix(lexRel, ".gsd/review-scratch/")) &&
+		rejectDotComponents(strings.TrimPrefix(lexRel, ".gsd/")) == nil
 	if !inDocs && !inScratch {
 		return "", fmt.Errorf("%w: artifact_body_file is outside allowed directories", ErrPathEscape)
 	}
@@ -71,12 +91,15 @@ func resolveBodyFile(root, bodyFile, planPath, manifestPath, artifactPath string
 		if strings.TrimSpace(target) == "" {
 			continue
 		}
+		_, tSegs, tLexErr := resolveContainedRelSegments(root, target)
+		targetLexRel := strings.Join(tSegs, "/")
 		targetAbs, targetRel, targetErr := containedRel(realRoot, root, target)
-		if targetErr == nil && (strings.EqualFold(rel, targetRel) || sameFileAt(abs, targetAbs)) {
+		if (tLexErr == nil && strings.EqualFold(lexRel, targetLexRel)) ||
+			(targetErr == nil && (strings.EqualFold(rel, targetRel) || sameFileAt(abs, targetAbs))) {
 			return "", fmt.Errorf("%w: artifact_body_file collides with a recording target", ErrPathEscape)
 		}
 	}
-	return abs, nil
+	return lexRel, nil
 }
 
 func reviewRefusal(code, msg string) OperationResult {
@@ -172,11 +195,12 @@ func ReviewRecordResultSpec() OperationSpec {
 			}
 			content := []byte(body)
 			if hasFile {
-				abs, err := resolveBodyFile(root, bodyFile, str("plan_path"), str("manifest_path"), str("artifact_path"))
+				var err error
+				content, err = ReadAllowedArtifactBodyFile(root, bodyFile, str("plan_path"), str("manifest_path"), str("artifact_path"))
 				if err != nil {
-					return reviewRefusal("PATH_REJECTED", "artifact_body_file is not an allowed workspace-contained file"), nil
-				}
-				if content, err = readBounded(abs); err != nil {
+					if errors.Is(err, ErrPathEscape) {
+						return reviewRefusal("PATH_REJECTED", "artifact_body_file is not an allowed workspace-contained file"), nil
+					}
 					return reviewRefusal("ARTIFACT_BODY_UNREADABLE", "artifact_body_file could not be read"), nil
 				}
 			}
