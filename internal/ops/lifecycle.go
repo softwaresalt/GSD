@@ -141,7 +141,54 @@ func acquireLifecycleLock(lockAbs string) (func(), error) {
 
 // RecordAndReadProcessLifecycleEvents records ev in workspace and reads back all recorded events.
 func RecordAndReadProcessLifecycleEvents(workspace string, ev ProcessLifecycleEvent) ([]ProcessLifecycleEvent, error) {
-	return nil, errors.New("234.014-T: unimplemented")
+	if err := RecordProcessLifecycleEvent(workspace, ev); err != nil {
+		return nil, err
+	}
+	absWS, err := filepath.Abs(workspace)
+	if err != nil {
+		return nil, err
+	}
+	realWS, err := filepath.EvalSymlinks(absWS)
+	if err != nil {
+		return nil, err
+	}
+	wsRoot, err := os.OpenRoot(realWS)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = wsRoot.Close() }()
+	gsdRoot, _, err := openVerifiedSubRoot(wsRoot, ".gsd", false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = gsdRoot.Close() }()
+	rtRoot, _, err := openVerifiedSubRoot(gsdRoot, "runtime", false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rtRoot.Close() }()
+	f, err := rtRoot.Open("process-lifecycle.jsonl")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, DefaultMaxLifecycleLogBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	var events []ProcessLifecycleEvent
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var item ProcessLifecycleEvent
+		if err := json.Unmarshal([]byte(line), &item); err != nil {
+			return nil, err
+		}
+		events = append(events, item)
+	}
+	return events, nil
 }
 
 // RecordProcessLifecycleEvent appends ev to <workspace>/.gsd/runtime/process-lifecycle.jsonl under OS lock
@@ -166,7 +213,7 @@ func RecordProcessLifecycleEvent(workspace string, ev ProcessLifecycleEvent) err
 	if err != nil {
 		return fmt.Errorf("lifecycle telemetry: open workspace root: %w", err)
 	}
-	defer wsRoot.Close()
+	defer func() { _ = wsRoot.Close() }()
 
 	gsdRoot, _, err := openVerifiedSubRoot(wsRoot, ".gsd", false)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -175,13 +222,13 @@ func RecordProcessLifecycleEvent(workspace string, ev ProcessLifecycleEvent) err
 	if err != nil {
 		return err
 	}
-	defer gsdRoot.Close()
+	defer func() { _ = gsdRoot.Close() }()
 
 	rtRoot, rtDotStat, err := openVerifiedSubRoot(gsdRoot, "runtime", true)
 	if err != nil {
 		return err
 	}
-	defer rtRoot.Close()
+	defer func() { _ = rtRoot.Close() }()
 
 	runtimeDir := filepath.Join(realWS, ".gsd", "runtime")
 	if ev.CanonicalWorkspace == "" {
