@@ -468,3 +468,29 @@ func TestSyncMain_TamperedPostRestoreFailsClosedWithDigestMismatch(t *testing.T)
 		})
 	}
 }
+
+func TestThreeWayMergeCarryForwardCleansUpTempDir(t *testing.T) {
+	const marker = "234.017-T:TestThreeWayMergeCarryForwardCleansUpTempDir"
+	ws := t.TempDir()
+	cmd := exec.Command("git", "init")
+	cmd.Dir = ws
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+
+	base := []byte("line1\nline2\nline3\n")
+	current := []byte("line1-ours\nline2\nline3\n")
+	other := []byte("line1\nline2\nline3-theirs\n")
+
+	exists, digest, ok := ThreeWayMergeCarryForward(context.Background(), ws, ".gsd/notes.txt", current, base, other)
+	if !ok || !exists || digest == "" {
+		t.Fatalf("%s: ThreeWayMergeCarryForward = exists=%t digest=%q ok=%t; want true, non-empty, true", marker, exists, digest, ok)
+	}
+	leftovers, err := filepath.Glob(filepath.Join(ws, ".gsd-sync-main-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers) != 0 {
+		t.Fatalf("%s: temporary .gsd-sync-main-* directories left behind: %v", marker, leftovers)
+	}
+}

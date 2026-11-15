@@ -43,6 +43,11 @@ type FileDigestPair struct {
 	WorktreeSHA256 string `json:"worktree_sha256"`
 }
 
+// ThreeWayMergeCarryForward performs a 3-way merge digest over currentBytes, baseBytes, and otherBytes.
+func ThreeWayMergeCarryForward(ctx context.Context, workspace, rel string, currentBytes, baseBytes, otherBytes []byte) (bool, string, bool) {
+	return false, "", false
+}
+
 func threeWayMergeCarryForwardDigest(ctx context.Context, workspace, rel string, currentExists bool, currentBytes []byte, baseExists bool, baseBytes []byte, otherExists bool, otherBytes []byte) (bool, string, bool) {
 	normalize := func(raw []byte) []byte {
 		ext := strings.ToLower(filepath.Ext(rel))
