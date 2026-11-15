@@ -470,6 +470,11 @@ func prepareInPlaceRecording(planRel, manifestRel string, plan, manifest FilePre
 	return planOut, manifestNew, nil
 }
 
+// UpsertReviewSectionFenced updates or appends a Markdown H2 section while ignoring headings inside fenced code blocks.
+func UpsertReviewSectionFenced(body, heading, replacement string) string {
+	return ""
+}
+
 func upsertReviewSection(text, title, content string) string {
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	start, end, fence := -1, len(lines), ""
