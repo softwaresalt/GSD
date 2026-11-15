@@ -3,6 +3,8 @@ package gates
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -94,6 +97,7 @@ type ReviewCheckResult struct {
 	CopilotReviewPresent bool             `json:"copilot_review_present"`
 	ReviewState          string           `json:"review_state"`
 	HeadRefOID           string           `json:"head_ref_oid"`
+	StateFingerprint     string           `json:"state_fingerprint,omitempty"`
 	CopilotReviewPending bool             `json:"copilot_review_pending"`
 	CurrentHeadReviewed  bool             `json:"current_head_reviewed"`
 	TotalFindings        int              `json:"total_findings"`
@@ -104,6 +108,231 @@ type ReviewCheckResult struct {
 	Summary              string           `json:"summary"`
 	Findings             []CopilotFinding `json:"findings"`
 	SeverityCounts       map[string]int   `json:"severity_counts"`
+}
+
+// ComputeSameHeadStateFingerprint computes a deterministic SHA-256 fingerprint
+// over the PR head, copilotRequested state, Copilot reviews, inline thread
+// comments, and PR conversation/issue comments.
+func ComputeSameHeadStateFingerprint(head string, copilotRequested bool, reviews, comments []map[string]any, issueComments ...[]map[string]any) string {
+	type fpReview struct {
+		ID          string `json:"id"`
+		DatabaseID  string `json:"database_id"`
+		State       string `json:"state"`
+		CommitOID   string `json:"commit_oid"`
+		SubmittedAt string `json:"submitted_at"`
+		Body        string `json:"body"`
+	}
+	type fpComment struct {
+		ID         string `json:"id"`
+		DatabaseID string `json:"database_id"`
+		ThreadID   string `json:"thread_id"`
+		IsResolved bool   `json:"is_resolved"`
+		Body       string `json:"body"`
+	}
+	type fpIssueComment struct {
+		ID                string `json:"id"`
+		DatabaseID        string `json:"database_id"`
+		AuthorAssociation string `json:"author_association"`
+		AuthorLogin       string `json:"author_login"`
+		AuthorType        string `json:"author_type"`
+		Body              string `json:"body"`
+	}
+	strField := func(m map[string]any, keys ...string) string {
+		for _, k := range keys {
+			if s, ok := m[k].(string); ok && s != "" {
+				return s
+			}
+		}
+		return ""
+	}
+
+	var revs []fpReview
+	for _, r := range reviews {
+		if !isCopilotAuthor(extractAuthorLogin(r)) {
+			continue
+		}
+		revs = append(revs, fpReview{
+			ID:          idString(r["id"]),
+			DatabaseID:  firstNonEmpty(idString(r["database_id"]), idString(r["databaseId"])),
+			State:       strField(r, "state"),
+			CommitOID:   firstNonEmpty(idString(r["commit_oid"]), idString(r["commit_id"])),
+			SubmittedAt: strField(r, "submitted_at", "submittedAt"),
+			Body:        strField(r, "body"),
+		})
+	}
+	sort.Slice(revs, func(i, j int) bool {
+		if revs[i].DatabaseID != revs[j].DatabaseID {
+			return revs[i].DatabaseID < revs[j].DatabaseID
+		}
+		if revs[i].ID != revs[j].ID {
+			return revs[i].ID < revs[j].ID
+		}
+		if revs[i].CommitOID != revs[j].CommitOID {
+			return revs[i].CommitOID < revs[j].CommitOID
+		}
+		if revs[i].State != revs[j].State {
+			return revs[i].State < revs[j].State
+		}
+		if revs[i].SubmittedAt != revs[j].SubmittedAt {
+			return revs[i].SubmittedAt < revs[j].SubmittedAt
+		}
+		return revs[i].Body < revs[j].Body
+	})
+
+	var cmts []fpComment
+	for _, c := range comments {
+		if !isCopilotAuthor(extractAuthorLogin(c)) {
+			continue
+		}
+		resolved, _ := c["is_resolved"].(bool)
+		cmts = append(cmts, fpComment{
+			ID:         idString(c["id"]),
+			DatabaseID: firstNonEmpty(idString(c["database_id"]), idString(c["databaseId"])),
+			ThreadID:   idString(c["thread_id"]),
+			IsResolved: resolved,
+			Body:       strField(c, "body"),
+		})
+	}
+	sort.Slice(cmts, func(i, j int) bool {
+		if cmts[i].ThreadID != cmts[j].ThreadID {
+			return cmts[i].ThreadID < cmts[j].ThreadID
+		}
+		if cmts[i].DatabaseID != cmts[j].DatabaseID {
+			return cmts[i].DatabaseID < cmts[j].DatabaseID
+		}
+		if cmts[i].ID != cmts[j].ID {
+			return cmts[i].ID < cmts[j].ID
+		}
+		if cmts[i].IsResolved != cmts[j].IsResolved {
+			return !cmts[i].IsResolved && cmts[j].IsResolved
+		}
+		return cmts[i].Body < cmts[j].Body
+	})
+
+	var ics []fpIssueComment
+	for _, slice := range issueComments {
+		for _, ic := range slice {
+			authorType := firstNonEmpty(
+				strField(ic, "author_type"),
+				strField(asMap(ic["author"]), "__typename", "type"),
+				strField(asMap(ic["user"]), "type", "__typename"),
+			)
+			ics = append(ics, fpIssueComment{
+				ID:                idString(ic["id"]),
+				DatabaseID:        firstNonEmpty(idString(ic["database_id"]), idString(ic["databaseId"])),
+				AuthorAssociation: strField(ic, "author_association", "authorAssociation"),
+				AuthorLogin:       extractAuthorLogin(ic),
+				AuthorType:        authorType,
+				Body:              strField(ic, "body"),
+			})
+		}
+	}
+	sort.Slice(ics, func(i, j int) bool {
+		if ics[i].DatabaseID != ics[j].DatabaseID {
+			return ics[i].DatabaseID < ics[j].DatabaseID
+		}
+		if ics[i].ID != ics[j].ID {
+			return ics[i].ID < ics[j].ID
+		}
+		if ics[i].AuthorLogin != ics[j].AuthorLogin {
+			return ics[i].AuthorLogin < ics[j].AuthorLogin
+		}
+		if ics[i].AuthorAssociation != ics[j].AuthorAssociation {
+			return ics[i].AuthorAssociation < ics[j].AuthorAssociation
+		}
+		if ics[i].AuthorType != ics[j].AuthorType {
+			return ics[i].AuthorType < ics[j].AuthorType
+		}
+		return ics[i].Body < ics[j].Body
+	})
+
+	payload := struct {
+		Head             string           `json:"head"`
+		CopilotRequested bool             `json:"copilot_requested"`
+		Reviews          []fpReview       `json:"reviews"`
+		Comments         []fpComment      `json:"comments"`
+		IssueComments    []fpIssueComment `json:"issue_comments"`
+	}{
+		Head:             strings.TrimSpace(head),
+		CopilotRequested: copilotRequested,
+		Reviews:          revs,
+		Comments:         cmts,
+		IssueComments:    ics,
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func isLaterCopilotReview(cand map[string]any, candIdx int, best map[string]any, bestIdx int) bool {
+	parseTS := func(m map[string]any) (time.Time, bool) {
+		for _, k := range []string{"submitted_at", "submittedAt"} {
+			if s, _ := m[k].(string); s != "" {
+				if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+					return t, true
+				}
+			}
+		}
+		return time.Time{}, false
+	}
+	if tCand, okC := parseTS(cand); okC {
+		if tBest, okB := parseTS(best); okB && !tCand.Equal(tBest) {
+			return tCand.After(tBest)
+		}
+	}
+	parseDBID := func(m map[string]any) (int64, bool) {
+		for _, k := range []string{"database_id", "databaseId"} {
+			if s := idString(m[k]); s != "" {
+				if v, err := strconv.ParseInt(s, 10, 64); err == nil {
+					return v, true
+				}
+			}
+		}
+		return 0, false
+	}
+	if dbCand, okC := parseDBID(cand); okC {
+		if dbBest, okB := parseDBID(best); okB && dbCand != dbBest {
+			return dbCand > dbBest
+		}
+	}
+	return candIdx > bestIdx
+}
+
+// VerifySameHeadReviewStateFreshness evaluates same-HEAD Copilot review freshness,
+// blocking when the chronologically latest (or highest databaseId) Copilot review
+// on head is PENDING or DISMISSED regardless of earlier completed reviews.
+func VerifySameHeadReviewStateFreshness(head string, copilotRequested bool, reviews, comments []map[string]any, issueComments ...[]map[string]any) (currentHeadReviewed, pendingOnSameHead bool, stateFingerprint string) {
+	stateFingerprint = ComputeSameHeadStateFingerprint(head, copilotRequested, reviews, comments, issueComments...)
+	trimmedHead := strings.TrimSpace(head)
+	if trimmedHead == "" {
+		return false, copilotRequested, stateFingerprint
+	}
+	var latest map[string]any
+	latestIdx := -1
+	for i, r := range reviews {
+		if !isCopilotAuthor(extractAuthorLogin(r)) {
+			continue
+		}
+		commit := firstNonEmpty(idString(r["commit_oid"]), idString(r["commit_id"]))
+		if commit == "" || !strings.EqualFold(commit, trimmedHead) {
+			continue
+		}
+		if latest == nil || isLaterCopilotReview(r, i, latest, latestIdx) {
+			latest = r
+			latestIdx = i
+		}
+	}
+	if latest == nil {
+		return false, copilotRequested, stateFingerprint
+	}
+	state, _ := latest["state"].(string)
+	if strings.EqualFold(state, "PENDING") || strings.EqualFold(state, "DISMISSED") || copilotRequested {
+		return false, true, stateFingerprint
+	}
+	if reviewCompleted(state) {
+		return true, false, stateFingerprint
+	}
+	return false, copilotRequested, stateFingerprint
 }
 
 // ReviewMeta carries PR-level freshness and engagement metadata required by every check path.
@@ -720,18 +949,13 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 		return verifyFailed(prNumber, "", fmt.Sprintf("PR #%d: head commit (headRefOid) is unavailable; cannot verify Copilot review freshness.", prNumber))
 	}
 	var copilotReviews []map[string]any
-	currentHeadReviewed := false
 	for _, r := range reviews {
 		if !isCopilotAuthor(extractAuthorLogin(r)) {
 			continue
 		}
 		copilotReviews = append(copilotReviews, r)
-		state, _ := r["state"].(string)
-		commit := firstNonEmpty(idString(r["commit_oid"]), idString(r["commit_id"]))
-		if reviewCompleted(state) && commit != "" && strings.EqualFold(commit, head) {
-			currentHeadReviewed = true
-		}
 	}
+	currentHeadReviewed, pendingOnSameHead, stateFingerprint := VerifySameHeadReviewStateFreshness(head, meta.CopilotRequested, reviews, comments, meta.IssueComments)
 	copilotPresent := len(copilotReviews) > 0
 	latestState := "NONE"
 	if copilotPresent {
@@ -822,9 +1046,9 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 	case !engaged:
 		state, passed = "NOT_APPLICABLE", true
 		summary = fmt.Sprintf("PR #%d: Copilot review is not engaged (auto enforcement); gate not applicable.", prNumber)
-	case meta.CopilotRequested || !currentHeadReviewed:
+	case pendingOnSameHead || !currentHeadReviewed:
 		state = "WAITING_FOR_REVIEW"
-		summary = fmt.Sprintf("PR #%d: waiting for a completed Copilot review of head %s (review requested: %v).", prNumber, head, meta.CopilotRequested)
+		summary = fmt.Sprintf("PR #%d: waiting for a completed Copilot review of head %s (review requested: %v, pending on same head: %v).", prNumber, head, meta.CopilotRequested, pendingOnSameHead)
 	case inlineBlocking > 0:
 		state = "UNRESOLVED_THREADS"
 		summary = fmt.Sprintf(
@@ -850,7 +1074,8 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 		CopilotReviewPresent: copilotPresent,
 		ReviewState:          state,
 		HeadRefOID:           head,
-		CopilotReviewPending: meta.CopilotRequested,
+		StateFingerprint:     stateFingerprint,
+		CopilotReviewPending: pendingOnSameHead,
 		CurrentHeadReviewed:  currentHeadReviewed,
 		TotalFindings:        len(findings),
 		UnresolvedBlocking:   unresolvedBlocking,
@@ -974,13 +1199,15 @@ func ParseGraphQLReviewThreadsResponse(payload map[string]any) ([]map[string]any
 		}
 		body, _ := node["body"].(string)
 		oid, _ := asMap(node["commit"])["oid"].(string)
+		submittedAt, _ := node["submittedAt"].(string)
 		reviews = append(reviews, map[string]any{
-			"id":          idString(node["id"]),
-			"database_id": idString(node["databaseId"]),
-			"state":       state,
-			"body":        body,
-			"commit_oid":  oid,
-			"user":        map[string]any{"login": login},
+			"id":           idString(node["id"]),
+			"database_id":  idString(node["databaseId"]),
+			"state":        state,
+			"body":         body,
+			"commit_oid":   oid,
+			"submitted_at": submittedAt,
+			"user":         map[string]any{"login": login},
 		})
 	}
 
@@ -1242,202 +1469,200 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 		return payload, nil
 	}
 
-	type connState struct {
-		cursorVar string
-		cursor    string
-		done      bool
-		nodes     []any
+	type gqlSnapshot struct {
+		head             string
+		copilotRequested bool
+		reviews          []map[string]any
+		comments         []map[string]any
+		issueComments    []map[string]any
+		fingerprint      string
 	}
-	conns := map[string]*connState{
-		"reviewRequests": {cursorVar: "requestsCursor"},
-		"reviews":        {cursorVar: "reviewsCursor"},
-		"reviewThreads":  {cursorVar: "threadsCursor"},
-		"comments":       {cursorVar: "commentsCursor"},
-	}
-	order := []string{"reviewRequests", "reviews", "reviewThreads", "comments"}
-	head := ""
-	finished := false
-	for page := 0; page < maxReviewPages && !finished; page++ {
-		vars := [][2]string{{"owner", owner}, {"name", name}, {"prNumber", strconv.Itoa(prNumber)}}
-		for _, k := range order {
-			if c := conns[k]; !c.done && c.cursor != "" {
-				vars = append(vars, [2]string{c.cursorVar, c.cursor})
-			}
+	fetchSnapshot := func(passLabel string) (gqlSnapshot, error) {
+		type connState struct {
+			cursorVar string
+			cursor    string
+			done      bool
+			nodes     []any
 		}
-		payload, err := runQuery(BuildGraphQLReviewThreadsQuery(), vars)
-		if err != nil {
-			return fail("%v", err)
+		conns := map[string]*connState{
+			"reviewRequests": {cursorVar: "requestsCursor"},
+			"reviews":        {cursorVar: "reviewsCursor"},
+			"reviewThreads":  {cursorVar: "threadsCursor"},
+			"comments":       {cursorVar: "commentsCursor"},
 		}
-		pr := asMap(asMap(asMap(payload["data"])["repository"])["pullRequest"])
-		if pr == nil {
-			return fail("pullRequest missing from GraphQL response")
-		}
-		if page == 0 {
-			head, _ = pr["headRefOid"].(string)
-		}
-		finished = true
-		for _, k := range order {
-			c := conns[k]
-			if c.done {
-				continue
-			}
-			block := asMap(pr[k])
-			if block == nil {
-				return fail("%s connection missing from GraphQL response", k)
-			}
-			c.nodes = append(c.nodes, nodesOf(block)...)
-			pi := asMap(block["pageInfo"])
-			if pi == nil {
-				return fail("%s pageInfo missing", k)
-			}
-			if next, _ := pi["hasNextPage"].(bool); next {
-				end, _ := pi["endCursor"].(string)
-				if end == "" || end == c.cursor {
-					return fail("%s pagination cannot advance (empty or repeated endCursor)", k)
+		order := []string{"reviewRequests", "reviews", "reviewThreads", "comments"}
+		head := ""
+		finished := false
+		for page := 0; page < maxReviewPages && !finished; page++ {
+			vars := [][2]string{{"owner", owner}, {"name", name}, {"prNumber", strconv.Itoa(prNumber)}}
+			for _, k := range order {
+				if c := conns[k]; !c.done && c.cursor != "" {
+					vars = append(vars, [2]string{c.cursorVar, c.cursor})
 				}
-				c.cursor = end
-				finished = false
-			} else {
-				c.done = true
 			}
-		}
-	}
-	if !finished {
-		return fail("pagination exceeded %d pages", maxReviewPages)
-	}
-
-	for _, rawT := range conns["reviewThreads"].nodes {
-		thread := asMap(rawT)
-		cBlock := asMap(thread["comments"])
-		if cBlock == nil {
-			return fail("thread comments connection missing")
-		}
-		cursor := ""
-		for pi := asMap(cBlock["pageInfo"]); ; {
-			next, _ := pi["hasNextPage"].(bool)
-			if !next {
-				break
-			}
-			end, _ := pi["endCursor"].(string)
-			if end == "" || end == cursor {
-				return fail("thread %v comment pagination cannot advance", thread["id"])
-			}
-			cursor = end
-			payload, err := runQuery(BuildGraphQLThreadCommentsQuery(), [][2]string{{"threadId", idString(thread["id"])}, {"threadCommentsCursor", cursor}})
+			payload, err := runQuery(BuildGraphQLReviewThreadsQuery(), vars)
 			if err != nil {
-				return fail("%v", err)
+				return gqlSnapshot{}, err
 			}
-			more := asMap(asMap(asMap(payload["data"])["node"])["comments"])
-			if more == nil {
-				return fail("thread %v comments page missing", thread["id"])
+			pr := asMap(asMap(asMap(payload["data"])["repository"])["pullRequest"])
+			if pr == nil {
+				return gqlSnapshot{}, fmt.Errorf("%s pullRequest missing from GraphQL response", passLabel)
 			}
-			cBlock["nodes"] = append(nodesOf(cBlock), nodesOf(more)...)
-			pi = asMap(more["pageInfo"])
-			if pi == nil {
-				return fail("thread %v comments pageInfo missing", thread["id"])
+			if page == 0 {
+				head, _ = pr["headRefOid"].(string)
+			} else if h, _ := pr["headRefOid"].(string); h != head {
+				head = h
+			}
+			finished = true
+			for _, k := range order {
+				c := conns[k]
+				if c.done {
+					continue
+				}
+				block := asMap(pr[k])
+				if block == nil {
+					return gqlSnapshot{}, fmt.Errorf("%s %s connection missing from GraphQL response", passLabel, k)
+				}
+				c.nodes = append(c.nodes, nodesOf(block)...)
+				pi := asMap(block["pageInfo"])
+				if pi == nil {
+					return gqlSnapshot{}, fmt.Errorf("%s %s pageInfo missing", passLabel, k)
+				}
+				if next, _ := pi["hasNextPage"].(bool); next {
+					end, _ := pi["endCursor"].(string)
+					if end == "" || end == c.cursor {
+						return gqlSnapshot{}, fmt.Errorf("%s %s pagination cannot advance (empty or repeated endCursor)", passLabel, k)
+					}
+					c.cursor = end
+					finished = false
+				} else {
+					c.done = true
+				}
 			}
 		}
-	}
+		if !finished {
+			return gqlSnapshot{}, fmt.Errorf("%s pagination exceeded %d pages", passLabel, maxReviewPages)
+		}
 
-	// A push or Copilot re-review request may land while paginating; re-read the
-	// mutable metadata and fail closed if it no longer matches what was evaluated.
-	// reviewRequests are paginated to exhaustion here exactly like the initial fetch.
-	latestHead := ""
-	latestRequested := false
-	reqCursor := ""
-	for page := 0; ; page++ {
-		if page >= maxReviewPages {
-			return fail("re-check reviewRequests pagination exceeded %d pages", maxReviewPages)
+		for _, rawT := range conns["reviewThreads"].nodes {
+			thread := asMap(rawT)
+			cBlock := asMap(thread["comments"])
+			if cBlock == nil {
+				return gqlSnapshot{}, fmt.Errorf("%s thread comments connection missing", passLabel)
+			}
+			cursor := ""
+			for pi := asMap(cBlock["pageInfo"]); ; {
+				next, _ := pi["hasNextPage"].(bool)
+				if !next {
+					break
+				}
+				end, _ := pi["endCursor"].(string)
+				if end == "" || end == cursor {
+					return gqlSnapshot{}, fmt.Errorf("%s thread %v comment pagination cannot advance", passLabel, thread["id"])
+				}
+				cursor = end
+				payload, err := runQuery(BuildGraphQLThreadCommentsQuery(), [][2]string{{"threadId", idString(thread["id"])}, {"threadCommentsCursor", cursor}})
+				if err != nil {
+					return gqlSnapshot{}, err
+				}
+				more := asMap(asMap(asMap(payload["data"])["node"])["comments"])
+				if more == nil {
+					return gqlSnapshot{}, fmt.Errorf("%s thread %v comments page missing", passLabel, thread["id"])
+				}
+				cBlock["nodes"] = append(nodesOf(cBlock), nodesOf(more)...)
+				pi = asMap(more["pageInfo"])
+				if pi == nil {
+					return gqlSnapshot{}, fmt.Errorf("%s thread %v comments pageInfo missing", passLabel, thread["id"])
+				}
+			}
 		}
-		rvars := [][2]string{{"owner", owner}, {"name", name}, {"prNumber", strconv.Itoa(prNumber)}}
-		if reqCursor != "" {
-			rvars = append(rvars, [2]string{"requestsCursor", reqCursor})
-		}
-		recheck, err := runQuery(BuildGraphQLReviewThreadsQuery(), rvars)
-		if err != nil {
-			return fail("%v", err)
-		}
-		latest := asMap(asMap(asMap(recheck["data"])["repository"])["pullRequest"])
-		if latest == nil {
-			return fail("pullRequest missing from GraphQL re-check response")
-		}
-		if page == 0 {
-			latestHead, _ = latest["headRefOid"].(string)
-		} else if h, _ := latest["headRefOid"].(string); h != latestHead {
-			latestHead = h // head moved mid re-check; mismatch is reported below
-		}
-		block := asMap(latest["reviewRequests"])
-		if block == nil {
-			return fail("re-check reviewRequests connection missing")
-		}
-		for _, rawN := range nodesOf(block) {
+
+		assembled := map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
+			"reviews":       map[string]any{"nodes": conns["reviews"].nodes},
+			"reviewThreads": map[string]any{"nodes": conns["reviewThreads"].nodes},
+		}}}}
+		reviews, comments := ParseGraphQLReviewThreadsResponse(assembled)
+
+		copilotRequested := false
+		for _, rawN := range conns["reviewRequests"].nodes {
 			login, _ := asMap(asMap(rawN)["requestedReviewer"])["login"].(string)
 			if isCopilotRequester(login) {
-				latestRequested = true
+				copilotRequested = true
 			}
 		}
-		pi := asMap(block["pageInfo"])
-		if pi == nil {
-			return fail("re-check reviewRequests pageInfo missing")
+		var issueComments []map[string]any
+		for _, rawN := range conns["comments"].nodes {
+			n := asMap(rawN)
+			if n == nil {
+				continue
+			}
+			login, _ := asMap(n["author"])["login"].(string)
+			authorType, _ := asMap(n["author"])["__typename"].(string)
+			assoc, _ := n["authorAssociation"].(string)
+			body, _ := n["body"].(string)
+			issueComments = append(issueComments, map[string]any{
+				"database_id":        idString(n["databaseId"]),
+				"author":             login,
+				"author_type":        authorType,
+				"author_association": assoc,
+				"body":               body,
+			})
 		}
-		if next, _ := pi["hasNextPage"].(bool); !next {
-			break
-		}
-		end, _ := pi["endCursor"].(string)
-		if end == "" || end == reqCursor {
-			return fail("re-check reviewRequests pagination cannot advance (empty or repeated endCursor)")
-		}
-		reqCursor = end
+		return gqlSnapshot{
+			head:             head,
+			copilotRequested: copilotRequested,
+			reviews:          reviews,
+			comments:         comments,
+			issueComments:    issueComments,
+			fingerprint:      ComputeSameHeadStateFingerprint(head, copilotRequested, reviews, comments, issueComments),
+		}, nil
 	}
 
-	assembled := map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
-		"reviews":       map[string]any{"nodes": conns["reviews"].nodes},
-		"reviewThreads": map[string]any{"nodes": conns["reviewThreads"].nodes},
-	}}}}
-	reviews, comments := ParseGraphQLReviewThreadsResponse(assembled)
+	snap1, err := fetchSnapshot("pass-1")
+	if err != nil {
+		return fail("%v", err)
+	}
+	verifyPostPaginationStateUnchanged := func(first gqlSnapshot) (*ReviewCheckResult, error) {
+		second, err := fetchSnapshot("re-check")
+		if err != nil {
+			return nil, err
+		}
+		if second.head != first.head {
+			res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: head changed during review pagination (%s -> %s); re-run the gate against the new head.", prNumber, first.head, second.head))
+			res.HeadRefOID = second.head
+			return &res, nil
+		}
+		if second.copilotRequested && !first.copilotRequested {
+			res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: a Copilot review was requested during review pagination; re-run the gate once it completes.", prNumber))
+			res.HeadRefOID = first.head
+			res.CopilotReviewPending = true
+			return &res, nil
+		}
+		if second.fingerprint != first.fingerprint {
+			res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: review state changed during pagination (%s -> %s); re-run the gate.", prNumber, first.fingerprint, second.fingerprint))
+			res.HeadRefOID = first.head
+			return &res, nil
+		}
+		return nil, nil
+	}
+	if driftRes, err := verifyPostPaginationStateUnchanged(snap1); err != nil {
+		return fail("%v", err)
+	} else if driftRes != nil {
+		return *driftRes, nil
+	}
 
-	meta := ReviewMeta{HeadRefOID: head}
-	for _, rawN := range conns["reviewRequests"].nodes {
-		login, _ := asMap(asMap(rawN)["requestedReviewer"])["login"].(string)
-		if isCopilotRequester(login) {
-			meta.CopilotRequested = true
-		}
+	meta := ReviewMeta{
+		HeadRefOID:       snap1.head,
+		CopilotRequested: snap1.copilotRequested,
+		IssueComments:    snap1.issueComments,
 	}
-	for _, rawN := range conns["comments"].nodes {
-		n := asMap(rawN)
-		if n == nil {
-			continue
-		}
-		login, _ := asMap(n["author"])["login"].(string)
-		authorType, _ := asMap(n["author"])["__typename"].(string)
-		assoc, _ := n["authorAssociation"].(string)
-		body, _ := n["body"].(string)
-		meta.IssueComments = append(meta.IssueComments, map[string]any{
-			"database_id":        idString(n["databaseId"]),
-			"author":             login,
-			"author_type":        authorType,
-			"author_association": assoc,
-			"body":               body,
-		})
-	}
-	if latestHead != head {
-		res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: head changed during review pagination (%s -> %s); re-run the gate against the new head.", prNumber, head, latestHead))
-		res.HeadRefOID = latestHead
-		return res, nil
-	}
-	if latestRequested && !meta.CopilotRequested {
-		res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: a Copilot review was requested during review pagination; re-run the gate once it completes.", prNumber))
-		res.HeadRefOID = head
-		res.CopilotReviewPending = true
-		return res, nil
-	}
-	permissions, err := queryCollaboratorPermissions(ctx, owner, name, workspace, meta.IssueComments, reviews)
+	permissions, err := queryCollaboratorPermissions(ctx, owner, name, workspace, meta.IssueComments, snap1.reviews)
 	meta.AuthorPermissions = permissions
 	if err != nil {
 		meta.PermissionVerificationFailed = true
 		meta.PermissionVerificationError = err.Error()
 	}
-	return EvaluateReviewPayload(prNumber, reviews, comments, requireCopilotReview, meta), nil
+	return EvaluateReviewPayload(prNumber, snap1.reviews, snap1.comments, requireCopilotReview, meta), nil
 }
 
 // restPaginate fetches every page of a REST list endpoint (?per_page=100&page=N) or fails.
@@ -1653,6 +1878,7 @@ func FormatReviewReportJSON(result ReviewCheckResult) string {
 		"copilot_review_present": result.CopilotReviewPresent,
 		"review_state":           result.ReviewState,
 		"head_ref_oid":           result.HeadRefOID,
+		"state_fingerprint":      result.StateFingerprint,
 		"copilot_review_pending": result.CopilotReviewPending,
 		"current_head_reviewed":  result.CurrentHeadReviewed,
 		"total_findings":         result.TotalFindings,

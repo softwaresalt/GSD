@@ -1,0 +1,159 @@
+package gates
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestVerifySameHeadReviewStateFreshness_LatestNonCompletedBlocksRegardlessOfEarlierCompleted(t *testing.T) {
+	t.Run("latest_pending_or_dismissed_after_completed_blocks", func(t *testing.T) {
+		for _, latestState := range []string{"PENDING", "DISMISSED"} {
+			t.Run(latestState, func(t *testing.T) {
+				reviews := []map[string]any{
+					{
+						"id":           "R1",
+						"database_id":  "101",
+						"state":        "COMMENTED",
+						"commit_oid":   testHead,
+						"submitted_at": "2026-11-15T01:00:00Z",
+						"body":         "",
+						"user":         map[string]any{"login": copilotBot},
+					},
+					{
+						"id":           "R2",
+						"database_id":  "102",
+						"state":        latestState,
+						"commit_oid":   testHead,
+						"submitted_at": "2026-11-15T01:05:00Z",
+						"body":         "",
+						"user":         map[string]any{"login": copilotBot},
+					},
+				}
+				curReviewed, pending, fp := VerifySameHeadReviewStateFreshness(testHead, false, reviews, nil, nil)
+				if curReviewed || !pending || fp == "" {
+					t.Fatalf("VerifySameHeadReviewStateFreshness(%s) = (%t, %t, %q), want (false, true, non-empty)", latestState, curReviewed, pending, fp)
+				}
+				res := EvaluateReviewPayload(7, reviews, nil, false, ReviewMeta{HeadRefOID: testHead})
+				if res.Passed || res.ReviewState != "WAITING_FOR_REVIEW" || !res.CopilotReviewPending || res.CurrentHeadReviewed || res.StateFingerprint != fp {
+					t.Fatalf("EvaluateReviewPayload(%s) = %+v, want WAITING_FOR_REVIEW with fp=%q", latestState, res, fp)
+				}
+				rawJSON := FormatReviewReportJSON(res)
+				var decoded map[string]any
+				if err := json.Unmarshal([]byte(rawJSON), &decoded); err != nil {
+					t.Fatal(err)
+				}
+				if gotFP, _ := decoded["state_fingerprint"].(string); gotFP != fp || gotFP == "" {
+					t.Fatalf("FormatReviewReportJSON state_fingerprint = %q, want %q", gotFP, fp)
+				}
+			})
+		}
+	})
+
+	t.Run("subsequent_completed_after_dismissed_passes", func(t *testing.T) {
+		reviews := []map[string]any{
+			{
+				"id":           "R1",
+				"database_id":  "101",
+				"state":        "DISMISSED",
+				"commit_oid":   testHead,
+				"submitted_at": "2026-11-15T01:00:00Z",
+				"body":         "",
+				"user":         map[string]any{"login": copilotBot},
+			},
+			{
+				"id":           "R2",
+				"database_id":  "102",
+				"state":        "COMMENTED",
+				"commit_oid":   testHead,
+				"submitted_at": "2026-11-15T01:05:00Z",
+				"body":         "",
+				"user":         map[string]any{"login": copilotBot},
+			},
+		}
+		curReviewed, pending, fp := VerifySameHeadReviewStateFreshness(testHead, false, reviews, nil, nil)
+		if !curReviewed || pending || fp == "" {
+			t.Fatalf("subsequent completed = (%t, %t, %q), want (true, false, non-empty)", curReviewed, pending, fp)
+		}
+	})
+
+	t.Run("highest_databaseId_tie_break_and_issueComments_in_fingerprint", func(t *testing.T) {
+		reviews := []map[string]any{
+			{"id": "R2", "database_id": "200", "state": "PENDING", "commit_oid": testHead, "user": map[string]any{"login": copilotBot}},
+			{"id": "R1", "database_id": "100", "state": "COMMENTED", "commit_oid": testHead, "user": map[string]any{"login": copilotBot}},
+		}
+		curReviewed, pending, _ := VerifySameHeadReviewStateFreshness(testHead, false, reviews, nil, nil)
+		if curReviewed || !pending {
+			t.Fatalf("highest databaseId PENDING must block even if earlier in slice: (%t, %t)", curReviewed, pending)
+		}
+
+		ic1 := []map[string]any{{"database_id": "1", "author_association": "OWNER", "author_type": "User", "author": "op", "body": "note"}}
+		ic2 := []map[string]any{{"database_id": "1", "author_association": "OWNER", "author_type": "User", "author": "op", "body": "Copilot-Review-Body-Disposition: 200"}}
+		fp1 := ComputeSameHeadStateFingerprint(testHead, false, reviews, nil, ic1)
+		fp2 := ComputeSameHeadStateFingerprint(testHead, false, reviews, nil, ic2)
+		if fp1 == "" || fp2 == "" || fp1 == fp2 {
+			t.Fatalf("issueComments disposition marker must affect stateFingerprint: fp1=%q fp2=%q", fp1, fp2)
+		}
+	})
+}
+
+func TestVerifySameHeadReviewStateFreshness_FullMultiPagePostPaginationReVerification(t *testing.T) {
+	t.Run("detects_page2_issueComment_disposition_drift_mid_scan", func(t *testing.T) {
+		cur := gqlReview(22, "R-cur", "COMMENTED", testHead, detailsBody, copilotBot)
+		f := &ghFake{
+			head:       testHead,
+			permission: "write",
+			reviews:    [][]any{{gqlReview(11, "R-old", "COMMENTED", testStale, "", copilotBot)}, {cur}},
+			comments: [][]any{
+				{gqlIssueComment(1, "NONE", "hi")},
+				{map[string]any{
+					"databaseId": 2, "body": "Copilot-Review-Body-Disposition: 22", "authorAssociation": "OWNER",
+					"author": map[string]any{"login": "op", "__typename": "User"},
+				}},
+			},
+		}
+		install(t, f)
+		// Mutate page 2 issue comment right when pass 2 begins (call 3 of main GraphQL).
+		mutateOnNth(f, isMainGraphQL, 3, func() {
+			f.comments[1] = []any{map[string]any{
+				"databaseId": 2, "body": "edited-disposition-removed", "authorAssociation": "OWNER",
+				"author": map[string]any{"login": "op", "__typename": "User"},
+			}}
+		})
+		res, err := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+		if err != nil || res.Passed || (res.ReviewState != "WAITING_FOR_REVIEW" && res.ReviewState != "ERROR") {
+			t.Fatalf("page-2 issueComment drift mid-scan must fail closed: res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("missing_connection_on_pass2_fails_closed_unconditionally", func(t *testing.T) {
+		cur := gqlReview(22, "R-cur", "COMMENTED", testHead, "", copilotBot)
+		orig := RunGhSubprocessFunc
+		t.Cleanup(func() { RunGhSubprocessFunc = orig })
+		call := 0
+		RunGhSubprocessFunc = func(ctx context.Context, args []string, _ string, _ time.Duration) (int, string, string, error) {
+			if len(args) >= 3 && args[2] == "graphql" {
+				call++
+				pr := map[string]any{
+					"headRefOid":     testHead,
+					"reviewRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+					"reviews":        map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{cur}},
+					"reviewThreads":  map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+					"comments":       map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+				}
+				if call == 2 {
+					delete(pr, "comments")
+				}
+				b, _ := json.Marshal(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pr}}})
+				return 0, string(b), "", nil
+			}
+			return 1, "", "unexpected", nil
+		}
+		res, err := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+		if err == nil || res.Passed || res.ReviewState != "ERROR" || !strings.Contains(res.Summary, "comments") {
+			t.Fatalf("missing connection on pass 2 must fail closed with ERROR: res=%+v err=%v", res, err)
+		}
+	})
+}
