@@ -206,7 +206,8 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 				}
 				lf := false
 				for j := 0; j < len(data); j++ {
-					if data[j] == '\r' {
+					switch data[j] {
+					case '\r':
 						if j+1 < len(data) && data[j+1] == '\n' {
 							r.crlf = true
 							if r.finding.FirstOffendingByteOffset < 0 {
@@ -219,7 +220,7 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 								r.finding.FirstOffendingByteOffset = int64(j)
 							}
 						}
-					} else if data[j] == '\n' {
+					case '\n':
 						lf = true
 					}
 				}
