@@ -423,12 +423,12 @@ func readEngineCompatibilityYAML(workspaceRoot, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	dir, err := root.OpenRoot(".gsd")
 	if err != nil {
 		return nil, err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	before, err := dir.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -442,7 +442,7 @@ func readEngineCompatibilityYAML(workspaceRoot, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	opened, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -506,11 +506,12 @@ func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[strin
 				continue
 			}
 			var lines []string
-			if resolved.Kind == yaml.SequenceNode {
+			switch resolved.Kind {
+			case yaml.SequenceNode:
 				if err := resolved.Decode(&lines); err != nil {
 					return
 				}
-			} else if resolved.Kind == yaml.MappingNode {
+			case yaml.MappingNode:
 				var entry struct {
 					Lines []string `yaml:"verified_minor_lines"`
 				}
@@ -521,7 +522,7 @@ func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[strin
 					continue
 				}
 				lines = entry.Lines
-			} else {
+			default:
 				return
 			}
 			overrides[id] = lines
@@ -597,7 +598,9 @@ func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[strin
 
 // ResolveBehaviorEngineLines returns the resolved verified minor lines for behaviorID in workspaceRoot.
 func ResolveBehaviorEngineLines(workspaceRoot, behaviorID string) ([]string, bool) {
-	return nil, false
+	_, behaviors := LoadWorkspaceEngineCompatibility(workspaceRoot)
+	lines, ok := behaviors[behaviorID]
+	return lines, ok
 }
 
 // AssessCascadeEngineSemanticsForWorkspace evaluates a workspace's cascade contract.
