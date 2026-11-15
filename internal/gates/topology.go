@@ -1187,13 +1187,7 @@ func closureDueUTC(raw any) (value string, present, valid bool) {
 		if strings.TrimSpace(v) == "" {
 			return "", false, false
 		}
-		if !strictUTCTimestampZRe.MatchString(v) {
-			return v, true, false
-		}
-		// The shape check alone accepts impossible values (2026-02-30, T25:00): the
-		// timestamp must also parse as a real RFC 3339 instant.
-		_, perr := time.Parse(time.RFC3339Nano, v)
-		return v, true, perr == nil
+		return v, true, IsStrictUTCTimestampZ(v)
 	case time.Time:
 		// An unquoted YAML timestamp loses its original text (date-only, +00:00
 		// and similar forms all decode to a time.Time), so it can never be proven

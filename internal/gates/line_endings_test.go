@@ -369,6 +369,8 @@ func TestGatesCarryForwardPathCharsetAndStrictUTCTimestampZ(t *testing.T) {
 		{"2026-11-14T20:00:00.123456789Z", true},
 		{"2026-11-14T20:00:00+00:00", false},
 		{"2026-11-14 20:00:00Z", false},
+		{"2026-02-30T20:00:00Z", false},
+		{"2026-11-14T25:00:00Z", false},
 	} {
 		if got := IsStrictUTCTimestampZ(tc.ts); got != tc.want {
 			t.Fatalf("%s: IsStrictUTCTimestampZ(%q) = %t, want %t", marker, tc.ts, got, tc.want)

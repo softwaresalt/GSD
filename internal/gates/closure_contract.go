@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"gopkg.in/yaml.v3"
@@ -1043,9 +1044,13 @@ var (
 	strictUTCTimestampZRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z$`)
 )
 
-// IsStrictUTCTimestampZ reports whether s is a strict UTC Z timestamp.
+// IsStrictUTCTimestampZ reports whether s is a strict UTC Z timestamp and parses as RFC 3339.
 func IsStrictUTCTimestampZ(s string) bool {
-	return strictUTCTimestampZRe.MatchString(s)
+	if !strictUTCTimestampZRe.MatchString(s) {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, s)
+	return err == nil
 }
 
 // ClosureContractError is returned when an identifier or path violates the 167-F naming contract.
