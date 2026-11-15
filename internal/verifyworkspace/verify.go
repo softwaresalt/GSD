@@ -1479,6 +1479,12 @@ func hasAllEscalationParityPairs(wsAbs string) bool {
 	return true
 }
 
+// CheckEscalationChainDirectiveParityForWorkspace verifies the four escalation template+installed-mirror pairs
+// against external homeAbs / homeBundle templates when wsAbs is an ordinary consumer workspace without templates/.
+func CheckEscalationChainDirectiveParityForWorkspace(wsAbs, homeAbs string, homeBundle *bundle.Bundle) []string {
+	return []string{"234.002-T:TestOrdinaryConsumerEscalationParityAnd140ConfigTemplateVariables: unimplemented"}
+}
+
 // CheckEscalationChainDirectiveParity verifies the four escalation template+installed-mirror pairs
 // (escalation-protocol.instructions.md, _stage.agent.md, _ship.agent.md, workflow-policies.md):
 // each template and mirror contains every required chain/--unavailable directive token, no installed
