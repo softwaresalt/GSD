@@ -45,7 +45,7 @@ type FileDigestPair struct {
 
 // ThreeWayMergeCarryForward performs a 3-way merge digest over currentBytes, baseBytes, and otherBytes.
 func ThreeWayMergeCarryForward(ctx context.Context, workspace, rel string, currentBytes, baseBytes, otherBytes []byte) (bool, string, bool) {
-	return false, "", false
+	return threeWayMergeCarryForwardDigest(ctx, workspace, rel, true, currentBytes, true, baseBytes, true, otherBytes)
 }
 
 func threeWayMergeCarryForwardDigest(ctx context.Context, workspace, rel string, currentExists bool, currentBytes []byte, baseExists bool, baseBytes []byte, otherExists bool, otherBytes []byte) (bool, string, bool) {
@@ -84,7 +84,7 @@ func threeWayMergeCarryForwardDigest(ctx context.Context, workspace, rel string,
 	if err != nil {
 		return false, "", false
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	files := []string{filepath.Join(dir, "current"), filepath.Join(dir, "base"), filepath.Join(dir, "other")}
 	for i, raw := range [][]byte{currentBytes, baseBytes, otherBytes} {
 		if err := os.WriteFile(files[i], raw, 0o600); err != nil {
