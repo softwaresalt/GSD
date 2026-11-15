@@ -485,3 +485,103 @@ func TestBaselineAndCompletionPhasesInGitRepo(t *testing.T) {
 		t.Fatalf("expected CompletionPhase pass, got %+v", compRes)
 	}
 }
+
+func TestGitlinkWorktreeFingerprintRejectsDeeplyNestedIgnoredSubmoduleAndNewlyIgnoredFiles(t *testing.T) {
+	const marker = "234.010-T:TestGitlinkWorktreeFingerprintRejectsDeeplyNestedIgnoredSubmoduleAndNewlyIgnoredFiles"
+	root := t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "protocol.file.allow=always"}, args...)...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s: %v: %s", args, dir, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	initRepo := func(name string) string {
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		git(dir, "init")
+		git(dir, "config", "user.email", "test@example.com")
+		git(dir, "config", "user.name", "Test")
+		return dir
+	}
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	deepSrc := initRepo("deep-src")
+	write(filepath.Join(deepSrc, "d.txt"), "d1\n")
+	git(deepSrc, "add", ".")
+	git(deepSrc, "commit", "-m", "d1")
+	deepFirst := git(deepSrc, "rev-parse", "HEAD")
+	write(filepath.Join(deepSrc, "d.txt"), "d2\n")
+	git(deepSrc, "commit", "-am", "d2")
+
+	nestedSrc := initRepo("nested-src")
+	write(filepath.Join(nestedSrc, ".gitignore"), "*.keep\n")
+	git(nestedSrc, "submodule", "add", deepSrc, "deep")
+	git(nestedSrc, "config", "-f", ".gitmodules", "submodule.deep.ignore", "all")
+	git(nestedSrc, "add", ".")
+	git(nestedSrc, "commit", "-m", "nested")
+
+	moduleSrc := initRepo("module-src")
+	write(filepath.Join(moduleSrc, ".gitignore"), "*.keep\n")
+	git(moduleSrc, "submodule", "add", nestedSrc, "nested")
+	git(moduleSrc, "config", "-f", ".gitmodules", "submodule.nested.ignore", "all")
+	git(moduleSrc, "add", ".")
+	git(moduleSrc, "commit", "-m", "module")
+
+	repo := initRepo("repo")
+	git(repo, "submodule", "add", moduleSrc, "module")
+	git(repo, "commit", "-m", "outer")
+	module := filepath.Join(repo, "module")
+	git(module, "submodule", "update", "--init", "--recursive")
+
+	if fp, ok := GitlinkWorktreeFingerprint(repo, "module"); !ok || !strings.HasPrefix(fp, "160000 ") {
+		t.Fatalf("%s: clean 3-level submodule must fingerprint, got %q, %t", marker, fp, ok)
+	}
+
+	// 1. Untracked file in deep (depth 3) hidden by ignore=all must be rejected.
+	deepUntracked := filepath.Join(module, "nested", "deep", "untracked.txt")
+	write(deepUntracked, "dirty\n")
+	if fp, ok := GitlinkWorktreeFingerprint(repo, "module"); ok {
+		t.Fatalf("%s: dirty deep nested submodule must not fingerprint, got %q", marker, fp)
+	}
+	if err := os.Remove(deepUntracked); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Detached HEAD commit drift in deep (index != HEAD) hidden by ignore=all must be rejected.
+	deepWork := filepath.Join(module, "nested", "deep")
+	deepOrig := git(deepWork, "rev-parse", "HEAD")
+	git(deepWork, "checkout", "--detach", deepFirst)
+	if fp, ok := GitlinkWorktreeFingerprint(repo, "module"); ok {
+		t.Fatalf("%s: detached HEAD commit drift in deep nested submodule must not fingerprint, got %q", marker, fp)
+	}
+	git(deepWork, "checkout", "--detach", deepOrig)
+
+	// 3. Untracked file inside module hidden by uncommitted .gitignore + --assume-unchanged must be rejected.
+	write(filepath.Join(module, ".gitignore"), "*.keep\nsecret.hidden\n")
+	git(module, "update-index", "--assume-unchanged", ".gitignore")
+	write(filepath.Join(module, "secret.hidden"), "hidden\n")
+	if got := git(module, "status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "--ignore-submodules=none"); got != "" {
+		t.Fatalf("fixture must hide secret.hidden under assume-unchanged .gitignore, got %q", got)
+	}
+	if fp, ok := GitlinkWorktreeFingerprint(repo, "module"); ok {
+		t.Fatalf("%s: newly-ignored file inside module must not fingerprint, got %q", marker, fp)
+	}
+	gitDir := git(module, "rev-parse", "--absolute-git-dir")
+	if leftovers, _ := filepath.Glob(filepath.Join(gitDir, "*ignore*.tmp")); len(leftovers) != 0 {
+		t.Fatalf("%s: temporary ignore exclude files left behind: %v", marker, leftovers)
+	}
+}

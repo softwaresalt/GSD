@@ -371,8 +371,17 @@ func unfingerprintable(entry Entry) bool {
 	return false
 }
 
+const maxSubmoduleDepth = 8
+
 // GitlinkWorktreeFingerprint returns the worktree fingerprint for a clean submodule.
 func GitlinkWorktreeFingerprint(repoRoot, relPath string) (string, bool) {
+	return gitlinkWorktreeFingerprintDepth(repoRoot, relPath, 0)
+}
+
+func gitlinkWorktreeFingerprintDepth(repoRoot, relPath string, depth int) (string, bool) {
+	if depth >= maxSubmoduleDepth {
+		return "", false
+	}
 	if _, err := normalizeRelPath(relPath, "gitlink"); err != nil || linkInPath(repoRoot, relPath) {
 		return "", false
 	}
