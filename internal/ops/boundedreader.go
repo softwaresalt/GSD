@@ -65,34 +65,47 @@ func (l BoundedLimits) effective() BoundedLimits {
 	return l
 }
 
-// ReadBoundedJSONAndVerifyClosed reads bounded JSON from path and verifies the underlying file handle closes cleanly.
+var closeBoundedJSONFile = func(f *os.File) error {
+	return f.Close()
+}
+
+// ReadBoundedJSONAndVerifyClosed reads bounded JSON from path and returns any close failure on the underlying file handle.
 func ReadBoundedJSONAndVerifyClosed(path string, limits BoundedLimits) (ReadResult, error) {
-	return ReadBoundedJSON(path, limits), nil
+	return readBoundedJSON(path, limits)
 }
 
 // ReadBoundedJSON reads path with explicit bounds and never panics or returns an
 // error: every failure is a QuarantineRecord. Oversized files are not fully read.
 func ReadBoundedJSON(path string, limits BoundedLimits) ReadResult {
+	res, _ := readBoundedJSON(path, limits)
+	return res
+}
+
+func readBoundedJSON(path string, limits BoundedLimits) (res ReadResult, closeErr error) {
 	limits = limits.effective()
 	if st, err := os.Stat(path); err == nil && !st.Mode().IsRegular() {
-		return quarantine(QuarantineReadError, path, 0, "path is not a regular file", nil)
+		return quarantine(QuarantineReadError, path, 0, "path is not a regular file", nil), nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return quarantine(QuarantineReadError, path, 0, err.Error(), nil)
+		return quarantine(QuarantineReadError, path, 0, err.Error(), nil), nil
 	}
-	defer func() { _ = f.Close() }()
+	defer func() {
+		if cerr := closeBoundedJSONFile(f); cerr != nil {
+			closeErr = cerr
+		}
+	}()
 	st, err := f.Stat()
 	if err != nil {
-		return quarantine(QuarantineReadError, path, 0, err.Error(), nil)
+		return quarantine(QuarantineReadError, path, 0, err.Error(), nil), nil
 	}
 	if st.IsDir() {
-		return quarantine(QuarantineReadError, path, 0, "path is a directory", nil)
+		return quarantine(QuarantineReadError, path, 0, "path is a directory", nil), nil
 	}
 	if limits.MaxBytes > 0 && st.Size() > limits.MaxBytes {
 		head, _ := io.ReadAll(io.LimitReader(f, limits.MaxBytes))
 		return quarantine(QuarantineOversized, path, st.Size(),
-			fmt.Sprintf("size %d exceeds max %d", st.Size(), limits.MaxBytes), head)
+			fmt.Sprintf("size %d exceeds max %d", st.Size(), limits.MaxBytes), head), nil
 	}
 	lookahead := limits.MaxBytes
 	if lookahead < math.MaxInt64 {
@@ -100,9 +113,9 @@ func ReadBoundedJSON(path string, limits BoundedLimits) ReadResult {
 	}
 	data, err := io.ReadAll(io.LimitReader(f, lookahead))
 	if err != nil {
-		return quarantine(QuarantineReadError, path, st.Size(), err.Error(), data)
+		return quarantine(QuarantineReadError, path, st.Size(), err.Error(), data), nil
 	}
-	return ParseBoundedJSON(data, path, limits)
+	return ParseBoundedJSON(data, path, limits), nil
 }
 
 // ParseBoundedJSON classifies and decodes data. It never panics.

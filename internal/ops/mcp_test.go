@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -469,4 +470,68 @@ func TestOpsLifecycleEventAndProcessLivenessHandles(t *testing.T) {
 		t.Fatalf("%s: IsProcessAlive(os.Getpid()) = false, want true", marker)
 	}
 	_ = FindDescendantPIDs(os.Getpid())
+}
+
+func TestRecordAndReadProcessLifecycleEventsConcurrentRotation(t *testing.T) {
+	ws := t.TempDir()
+	rtDir := filepath.Join(ws, ".gsd", "runtime")
+	if err := os.MkdirAll(rtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(rtDir, "process-lifecycle.jsonl")
+	seedLine := strings.Repeat("x", 1024)
+	seedEv := ProcessLifecycleEvent{
+		SchemaVersion:      LifecycleSchemaVersion,
+		PID:                os.Getpid(),
+		ParentPID:          os.Getppid(),
+		Role:               "gsd_mcp",
+		CanonicalWorkspace: ws,
+		BinaryPath:         seedLine,
+		Version:            "1.6.0",
+		TransportOwner:     "client_stdio",
+		LaunchReason:       "mcp_serve",
+		Attempt:            1,
+		Event:              "start",
+		ExitCode:           0,
+		ShutdownOutcome:    "running",
+		StartedAtUTC:       "2026-11-14T20:00:00Z",
+	}
+	seedRaw, err := json.Marshal(seedEv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedLineRaw := append(seedRaw, '\n')
+	prefill := bytes.Repeat(seedLineRaw, int(DefaultMaxLifecycleLogBytes/int64(len(seedLineRaw))))
+	if err := os.WriteFile(logPath, prefill, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const workers = 6
+	const iters = 8
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*iters)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				ev := seedEv
+				ev.Attempt = worker*100 + i + 1
+				events, rerr := RecordAndReadProcessLifecycleEvents(ws, ev)
+				if rerr != nil {
+					errCh <- fmt.Errorf("worker %d iter %d: %w", worker, i, rerr)
+					return
+				}
+				if len(events) == 0 {
+					errCh <- fmt.Errorf("worker %d iter %d: empty readback", worker, i)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errCh)
+	for rerr := range errCh {
+		t.Fatal(rerr)
+	}
 }

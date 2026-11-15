@@ -537,4 +537,19 @@ func TestOpsBoundedReaderAndExecReleaseFileHandles(t *testing.T) {
 	if err := os.Remove(shebang); err != nil {
 		t.Fatalf("%s: os.Remove(shebang) failed (handle leaked): %v", marker, err)
 	}
+
+	origClose := closeBoundedJSONFile
+	t.Cleanup(func() { closeBoundedJSONFile = origClose })
+	wantCloseErr := errors.New("injected close failure")
+	closeBoundedJSONFile = func(f *os.File) error {
+		_ = f.Close()
+		return wantCloseErr
+	}
+	if err := os.WriteFile(validJSON, []byte(`{"ok":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, cerr := ReadBoundedJSONAndVerifyClosed(validJSON, BoundedLimits{MaxBytes: 1024, MaxDepth: 16})
+	if !errors.Is(cerr, wantCloseErr) {
+		t.Fatalf("%s: ReadBoundedJSONAndVerifyClosed close error = %v, want %v", marker, cerr, wantCloseErr)
+	}
 }

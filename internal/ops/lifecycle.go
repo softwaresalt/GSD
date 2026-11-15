@@ -139,94 +139,56 @@ func acquireLifecycleLock(lockAbs string) (func(), error) {
 	return nil, fmt.Errorf("lifecycle telemetry: lock contention timeout on %s: %w", lockAbs, ErrRecordingActive)
 }
 
-// RecordAndReadProcessLifecycleEvents records ev in workspace and reads back all recorded events.
+// RecordAndReadProcessLifecycleEvents records ev in workspace and reads back all recorded events
+// under the same .process-lifecycle.lock held for the write so concurrent rotation cannot race.
 func RecordAndReadProcessLifecycleEvents(workspace string, ev ProcessLifecycleEvent) ([]ProcessLifecycleEvent, error) {
-	if err := RecordProcessLifecycleEvent(workspace, ev); err != nil {
-		return nil, err
-	}
-	absWS, err := filepath.Abs(workspace)
-	if err != nil {
-		return nil, err
-	}
-	realWS, err := filepath.EvalSymlinks(absWS)
-	if err != nil {
-		return nil, err
-	}
-	wsRoot, err := os.OpenRoot(realWS)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = wsRoot.Close() }()
-	gsdRoot, _, err := openVerifiedSubRoot(wsRoot, ".gsd", false)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = gsdRoot.Close() }()
-	rtRoot, _, err := openVerifiedSubRoot(gsdRoot, "runtime", false)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rtRoot.Close() }()
-	f, err := rtRoot.Open("process-lifecycle.jsonl")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(f, DefaultMaxLifecycleLogBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	var events []ProcessLifecycleEvent
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		var item ProcessLifecycleEvent
-		if err := json.Unmarshal([]byte(line), &item); err != nil {
-			return nil, err
-		}
-		events = append(events, item)
-	}
-	return events, nil
+	return recordProcessLifecycleEventWithReadback(workspace, ev, true)
 }
 
 // RecordProcessLifecycleEvent appends ev to <workspace>/.gsd/runtime/process-lifecycle.jsonl under OS lock
 // with atomic rotation at DefaultMaxLifecycleLogBytes. When <workspace>/.gsd does not exist, it returns nil.
 // All directory traversal, rotation, and append operations are anchored to os.Root directory handles.
 func RecordProcessLifecycleEvent(workspace string, ev ProcessLifecycleEvent) error {
+	_, err := recordProcessLifecycleEventWithReadback(workspace, ev, false)
+	return err
+}
+
+func recordProcessLifecycleEventWithReadback(workspace string, ev ProcessLifecycleEvent, readback bool) ([]ProcessLifecycleEvent, error) {
 	if err := ValidateProcessLifecycleEvent(ev); err != nil {
-		return err
+		return nil, err
 	}
 	if strings.TrimSpace(workspace) == "" {
-		return errors.New("lifecycle telemetry: empty workspace")
+		return nil, errors.New("lifecycle telemetry: empty workspace")
 	}
 	absWS, err := filepath.Abs(workspace)
 	if err != nil {
-		return fmt.Errorf("lifecycle telemetry: resolve workspace: %w", err)
+		return nil, fmt.Errorf("lifecycle telemetry: resolve workspace: %w", err)
 	}
 	realWS, err := filepath.EvalSymlinks(absWS)
 	if err != nil {
-		return fmt.Errorf("lifecycle telemetry: eval workspace symlinks: %w", err)
+		return nil, fmt.Errorf("lifecycle telemetry: eval workspace symlinks: %w", err)
 	}
 	wsRoot, err := os.OpenRoot(realWS)
 	if err != nil {
-		return fmt.Errorf("lifecycle telemetry: open workspace root: %w", err)
+		return nil, fmt.Errorf("lifecycle telemetry: open workspace root: %w", err)
 	}
 	defer func() { _ = wsRoot.Close() }()
 
 	gsdRoot, _, err := openVerifiedSubRoot(wsRoot, ".gsd", false)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		if readback {
+			return nil, err
+		}
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = gsdRoot.Close() }()
 
 	rtRoot, rtDotStat, err := openVerifiedSubRoot(gsdRoot, "runtime", true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = rtRoot.Close() }()
 
@@ -238,71 +200,71 @@ func RecordProcessLifecycleEvent(workspace string, ev ProcessLifecycleEvent) err
 	lockPath := filepath.Join(runtimeDir, ".process-lifecycle.lock")
 	release, err := acquireLifecycleLock(lockPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer release()
 
 	// Verify the runtime directory path was not swapped while acquiring the lock.
 	if curRtInfo, lerr := gsdRoot.Lstat("runtime"); lerr != nil || !os.SameFile(rtDotStat, curRtInfo) {
-		return fmt.Errorf("%w: runtime directory changed during lock acquisition", ErrPathEscape)
+		return nil, fmt.Errorf("%w: runtime directory changed during lock acquisition", ErrPathEscape)
 	}
 
 	const logName = "process-lifecycle.jsonl"
 	const rotName = "process-lifecycle.jsonl.1"
 	logInfo, err := rejectLinkOrReparseInRoot(rtRoot, logName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	b, err := json.Marshal(ev)
 	if err != nil {
-		return fmt.Errorf("lifecycle telemetry: marshal event: %w", err)
+		return nil, fmt.Errorf("lifecycle telemetry: marshal event: %w", err)
 	}
 	line := append(b, '\n')
 
 	needTruncate := false
 	if logInfo != nil && logInfo.Size()+int64(len(line)) > DefaultMaxLifecycleLogBytes {
 		if _, err := rejectLinkOrReparseInRoot(rtRoot, rotName); err != nil {
-			return err
+			return nil, err
 		}
 		srcFile, err := rtRoot.Open(logName)
 		if err != nil {
-			return fmt.Errorf("lifecycle telemetry: open log for rotation: %w", err)
+			return nil, fmt.Errorf("lifecycle telemetry: open log for rotation: %w", err)
 		}
 		if err := inspectRegularSingleLinkFile(srcFile); err != nil {
 			_ = srcFile.Close()
-			return err
+			return nil, err
 		}
 		srcBytes, err := io.ReadAll(srcFile)
 		_ = srcFile.Close()
 		if err != nil {
-			return fmt.Errorf("lifecycle telemetry: read log for rotation: %w", err)
+			return nil, fmt.Errorf("lifecycle telemetry: read log for rotation: %w", err)
 		}
 		rotFile, err := rtRoot.OpenFile(rotName, os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
-			return fmt.Errorf("%w: open rotated lifecycle log: %v", ErrPathEscape, err)
+			return nil, fmt.Errorf("%w: open rotated lifecycle log: %v", ErrPathEscape, err)
 		}
 		if err := inspectRegularSingleLinkFile(rotFile); err != nil {
 			_ = rotFile.Close()
-			return err
+			return nil, err
 		}
 		if err := rotFile.Truncate(0); err != nil {
 			_ = rotFile.Close()
-			return fmt.Errorf("lifecycle telemetry: truncate rotated log: %w", err)
+			return nil, fmt.Errorf("lifecycle telemetry: truncate rotated log: %w", err)
 		}
 		if _, err := rotFile.Write(srcBytes); err != nil {
 			_ = rotFile.Close()
-			return fmt.Errorf("lifecycle telemetry: write rotated log: %w", err)
+			return nil, fmt.Errorf("lifecycle telemetry: write rotated log: %w", err)
 		}
 		if err := rotFile.Sync(); err != nil {
 			_ = rotFile.Close()
-			return fmt.Errorf("lifecycle telemetry: sync rotated log: %w", err)
+			return nil, fmt.Errorf("lifecycle telemetry: sync rotated log: %w", err)
 		}
 		if err := rotFile.Close(); err != nil {
-			return fmt.Errorf("lifecycle telemetry: close rotated log: %w", err)
+			return nil, fmt.Errorf("lifecycle telemetry: close rotated log: %w", err)
 		}
 		if err := SyncDirectoryDurable(runtimeDir); err != nil {
-			return err
+			return nil, err
 		}
 		needTruncate = true
 	}
@@ -313,38 +275,71 @@ func RecordProcessLifecycleEvent(workspace string, ev ProcessLifecycleEvent) err
 	}
 	f, err := rtRoot.OpenFile(logName, openFlags, 0o600)
 	if err != nil {
-		return fmt.Errorf("%w: open lifecycle log: %v", ErrPathEscape, err)
+		return nil, fmt.Errorf("%w: open lifecycle log: %v", ErrPathEscape, err)
 	}
 	if err := inspectRegularSingleLinkFile(f); err != nil {
 		_ = f.Close()
-		return err
+		return nil, err
 	}
 	fdStat, err := f.Stat()
 	if err != nil || !fdStat.Mode().IsRegular() {
 		_ = f.Close()
-		return fmt.Errorf("%w: opened lifecycle log is not a regular file", ErrPathEscape)
+		return nil, fmt.Errorf("%w: opened lifecycle log is not a regular file", ErrPathEscape)
 	}
 	pathStat, err := rtRoot.Lstat(logName)
 	if err != nil || pathStat.Mode()&os.ModeSymlink != 0 || !pathStat.Mode().IsRegular() || !os.SameFile(fdStat, pathStat) {
 		_ = f.Close()
-		return fmt.Errorf("%w: lifecycle log changed or is not regular", ErrPathEscape)
+		return nil, fmt.Errorf("%w: lifecycle log changed or is not regular", ErrPathEscape)
 	}
 	if needTruncate {
 		if err := f.Truncate(0); err != nil {
 			_ = f.Close()
-			return fmt.Errorf("lifecycle telemetry: truncate log after rotation: %w", err)
+			return nil, fmt.Errorf("lifecycle telemetry: truncate log after rotation: %w", err)
 		}
 	}
 	if _, err := f.Write(line); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("lifecycle telemetry: write log: %w", err)
+		return nil, fmt.Errorf("lifecycle telemetry: write log: %w", err)
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("lifecycle telemetry: sync log: %w", err)
+		return nil, fmt.Errorf("lifecycle telemetry: sync log: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("lifecycle telemetry: close log: %w", err)
+		return nil, fmt.Errorf("lifecycle telemetry: close log: %w", err)
 	}
-	return SyncDirectoryDurable(runtimeDir)
+	if err := SyncDirectoryDurable(runtimeDir); err != nil {
+		return nil, err
+	}
+	if !readback {
+		return nil, nil
+	}
+	rf, err := rtRoot.Open(logName)
+	if err != nil {
+		return nil, fmt.Errorf("%w: open lifecycle log for readback: %v", ErrPathEscape, err)
+	}
+	if err := inspectRegularSingleLinkFile(rf); err != nil {
+		_ = rf.Close()
+		return nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(rf, DefaultMaxLifecycleLogBytes+1))
+	if cerr := rf.Close(); err == nil && cerr != nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, err
+	}
+	var events []ProcessLifecycleEvent
+	for _, recLine := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		recLine = strings.TrimSpace(recLine)
+		if recLine == "" {
+			continue
+		}
+		var item ProcessLifecycleEvent
+		if err := json.Unmarshal([]byte(recLine), &item); err != nil {
+			return nil, err
+		}
+		events = append(events, item)
+	}
+	return events, nil
 }
