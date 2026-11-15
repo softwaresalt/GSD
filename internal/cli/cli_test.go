@@ -1115,8 +1115,8 @@ func TestGatePreReviewUsageSynopsisAndDeclaredModelFamiliesCatalogFallback(t *te
 	if !strings.Contains(Usage, "gsd gate pre-review") {
 		t.Fatalf("%s: Usage must document gsd gate pre-review", marker)
 	}
-	if !strings.Contains(GateUsage, "gsd gate pre-review [--base <ref>] [--json]") {
-		t.Fatalf("%s: GateUsage must document gsd gate pre-review [--base <ref>] [--json]", marker)
+	if !strings.Contains(GateUsage, "gsd gate pre-review --base <ref> [--json]") {
+		t.Fatalf("%s: GateUsage must document gsd gate pre-review --base <ref> [--json]", marker)
 	}
 
 	mr := map[string]any{

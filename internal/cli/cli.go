@@ -102,7 +102,7 @@ Copilot review:
   --force, --enforcement disabled, and --gh require an operator reason.
 
 Pre-review:
-  gsd gate pre-review [--base <ref>] [--json]
+  gsd gate pre-review --base <ref> [--json]
 `
 
 // ShipmentUsage is the `gsd shipment` usage text.
