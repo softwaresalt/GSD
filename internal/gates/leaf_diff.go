@@ -46,6 +46,61 @@ func CaptureLeafDispatchSnapshot(workspace string) (*LeafDispatchSnapshot, error
 	return captureLeafDispatchSnapshot(workspace, true)
 }
 
+// PartitionLeafBaselineState classifies dirty/untracked pre-dispatch paths into
+// sorted preservedTracked, preservedUntracked, and callerOperational slices.
+func PartitionLeafBaselineState(pre *LeafDispatchSnapshot, callerOperationalPaths []string) (preservedTracked, preservedUntracked, callerOperational []string) {
+	if pre == nil || len(pre.Paths) == 0 {
+		return nil, nil, nil
+	}
+	normCaller := make([]string, 0, len(callerOperationalPaths))
+	for _, p := range callerOperationalPaths {
+		s := strings.TrimSuffix(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(p)), "./"), "/")
+		if s != "" {
+			normCaller = append(normCaller, s)
+		}
+	}
+	isCallerOperational := func(name string) bool {
+		for _, prefix := range []string{
+			".backlogit/queue/",
+			".backlogit/hooks_queue.jsonl",
+			".backlogit/logs/",
+			".backlogit/checkpoints/",
+			".backlog/queue/",
+			".backlog/hooks_queue.jsonl",
+			".backlog/logs/",
+			".backlog/checkpoints/",
+		} {
+			if name == strings.TrimSuffix(prefix, "/") || strings.HasPrefix(name, prefix) {
+				return true
+			}
+		}
+		for _, c := range normCaller {
+			if name == c || strings.HasPrefix(name, c+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	for name, state := range pre.Paths {
+		if state.StatusCode == "" {
+			continue
+		}
+		if isCallerOperational(name) {
+			callerOperational = append(callerOperational, name)
+			continue
+		}
+		if state.StatusCode == "??" || state.StatusCode == "!!" {
+			preservedUntracked = append(preservedUntracked, name)
+			continue
+		}
+		preservedTracked = append(preservedTracked, name)
+	}
+	sort.Strings(preservedTracked)
+	sort.Strings(preservedUntracked)
+	sort.Strings(callerOperational)
+	return preservedTracked, preservedUntracked, callerOperational
+}
+
 const leafObservationScope = "git-index-status-and-backlog-jsonl/v1"
 
 func captureLeafDispatchSnapshot(workspace string, requireCleanGitlinks bool) (*LeafDispatchSnapshot, error) {

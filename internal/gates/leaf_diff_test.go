@@ -3,6 +3,7 @@ package gates
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -236,5 +237,78 @@ func TestLeafDiff_CLIRoundTrip(t *testing.T) {
 	}
 	if json.Unmarshal(out, &result) != nil || rc != 1 || result.Token != "RED_DELIVERABLE_DELTA_OUT_OF_SURFACE" {
 		t.Fatalf("ignored hook mutation: %d %s", rc, out)
+	}
+}
+
+func TestLeafDiff_R5Preserved15Tracked59UntrackedAnd211015TCounterexample(t *testing.T) {
+	dir := wtRepo(t)
+	for i := 0; i < 15; i++ {
+		cfWrite(t, dir, fmt.Sprintf("tracked/t%02d.txt", i), fmt.Sprintf("base-%d\n", i))
+	}
+	cfCommit(t, dir)
+	for i := 0; i < 15; i++ {
+		cfWrite(t, dir, fmt.Sprintf("tracked/t%02d.txt", i), fmt.Sprintf("dirty-%d\n", i))
+	}
+	for i := 0; i < 59; i++ {
+		cfWrite(t, dir, fmt.Sprintf("untracked/u%02d.txt", i), fmt.Sprintf("untracked-%d\n", i))
+	}
+	cfWrite(t, dir, ".backlogit/queue/211.015-T.md", "status: active\n")
+	cfWrite(t, dir, ".backlogit/hooks_queue.jsonl", "{\"event\":\"claim\"}\n")
+	cfWrite(t, dir, ".backlogit/checkpoints/cp.json", "{\"schema_version\":1}\n")
+
+	pre, err := CaptureLeafDispatchSnapshot(dir)
+	if err != nil {
+		t.Fatalf("CaptureLeafDispatchSnapshot: %v", err)
+	}
+	preservedTracked, preservedUntracked, callerOps := PartitionLeafBaselineState(pre, nil)
+	if len(preservedTracked) != 15 || len(preservedUntracked) != 59 || len(callerOps) != 3 {
+		t.Fatalf("partition counts = (%d, %d, %d), want (15, 59, 3)", len(preservedTracked), len(preservedUntracked), len(callerOps))
+	}
+
+	// Read-only leaf passes with 0 false attributions.
+	delta, err := ComputeLeafDelta(dir, pre)
+	if err != nil {
+		t.Fatalf("ComputeLeafDelta(read-only): %v", err)
+	}
+	if check := VerifyLeafSurfaceBounds(delta, []string{"src/main.go"}, true); check.Status != "passed" {
+		t.Fatalf("read-only leaf failed: %+v", check)
+	}
+
+	// Scoped-write leaf passes with 0 false attributions.
+	cfWrite(t, dir, "src/main.go", "package main\n// scoped\n")
+	delta, err = ComputeLeafDelta(dir, pre)
+	if err != nil {
+		t.Fatalf("ComputeLeafDelta(scoped): %v", err)
+	}
+	if check := VerifyLeafSurfaceBounds(delta, []string{"src/main.go"}, true); check.Status != "passed" {
+		t.Fatalf("scoped-write leaf failed: %+v", check)
+	}
+
+	// Re-snapshot, then verify +1 unauthorized modified, deleted, staged, and untracked files all block.
+	for _, tc := range []struct {
+		name string
+		act  func()
+	}{
+		{name: "unauthorized_modified", act: func() { cfWrite(t, dir, "tracked/t00.txt", "leaf-modified\n") }},
+		{name: "unauthorized_deleted", act: func() { _ = os.Remove(filepath.Join(dir, "untracked", "u00.txt")) }},
+		{name: "unauthorized_staged", act: func() { cfRunGit(t, dir, "", "add", "--", "tracked/t01.txt") }},
+		{name: "unauthorized_untracked", act: func() { cfWrite(t, dir, "untracked/extra.txt", "extra\n") }},
+		{name: "211.015-T_counterexample_queue", act: func() { cfWrite(t, dir, ".backlogit/queue/211.015-T.md", "status: active!\n") }},
+		{name: "211.015-T_counterexample_hooks", act: func() { cfWrite(t, dir, ".backlogit/hooks_queue.jsonl", "{\"event\":\"claim\"}\r\n") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap, serr := CaptureLeafDispatchSnapshot(dir)
+			if serr != nil {
+				t.Fatalf("snapshot: %v", serr)
+			}
+			tc.act()
+			d, derr := ComputeLeafDelta(dir, snap)
+			if derr != nil {
+				t.Fatalf("ComputeLeafDelta: %v", derr)
+			}
+			if check := VerifyLeafSurfaceBounds(d, []string{"src/main.go"}, true); check.Token != "RED_DELIVERABLE_DELTA_OUT_OF_SURFACE" {
+				t.Fatalf("%s did not block: delta=%+v check=%+v", tc.name, d, check)
+			}
+		})
 	}
 }
