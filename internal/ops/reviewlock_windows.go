@@ -5,8 +5,12 @@ package ops
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -102,10 +106,206 @@ func acquireOSLockFile(lockAbs string) (func(), error) {
 	return release, nil
 }
 
+// ErrReadContainedOversized reports that a workspace-contained file exceeded the caller's size bound.
+var ErrReadContainedOversized = errors.New("contained file exceeds maximum allowed size")
+
+// InspectRegularSingleLinkFile verifies that f is an open handle to a regular,
+// non-reparse, single-link (nlink == 1) file.
+func InspectRegularSingleLinkFile(f *os.File) error {
+	return inspectRegularSingleLinkFile(f)
+}
+
+func openContainedLeafReadOnly(root *os.Root, leaf string) (*os.File, error) {
+	return root.Open(leaf)
+}
+
+func resolveContainedRelSegments(workspaceRoot, candidatePath string) (string, []string, error) {
+	if workspaceRoot == "" {
+		return "", nil, fmt.Errorf("%w: empty workspace root", ErrPathEscape)
+	}
+	if strings.ContainsRune(candidatePath, 0) || strings.ContainsRune(workspaceRoot, 0) {
+		return "", nil, fmt.Errorf("%w: NUL byte in path", ErrPathEscape)
+	}
+	if runtime.GOOS == "windows" && isWindowsNonLocalOrAmbiguous(candidatePath) {
+		return "", nil, fmt.Errorf("%w: %q", ErrPathEscape, candidatePath)
+	}
+	if !filepath.IsAbs(candidatePath) && (strings.HasPrefix(candidatePath, "/") || strings.HasPrefix(candidatePath, `\`)) {
+		return "", nil, fmt.Errorf("%w: %q", ErrPathEscape, candidatePath)
+	}
+	absWS, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return "", nil, fmt.Errorf("containment: root: %w", err)
+	}
+	resolvedWorkspaceRoot, err := filepath.EvalSymlinks(absWS)
+	if err != nil {
+		return "", nil, fmt.Errorf("containment: resolve root: %w", err)
+	}
+	if st, serr := os.Stat(resolvedWorkspaceRoot); serr != nil || !st.IsDir() {
+		return "", nil, errors.New("containment: root is not a directory")
+	}
+	rawRel := candidatePath
+	if filepath.IsAbs(candidatePath) {
+		vol := filepath.VolumeName(candidatePath)
+		if !strings.EqualFold(vol, filepath.VolumeName(absWS)) {
+			return "", nil, fmt.Errorf("%w: %q", ErrPathEscape, candidatePath)
+		}
+		rest := candidatePath[len(vol):]
+		rawRel = untrustedSuffix(absWS, resolvedWorkspaceRoot, candidatePath, rest)
+		if strings.HasPrefix(rawRel, "/") || strings.HasPrefix(rawRel, `\`) {
+			return "", nil, fmt.Errorf("%w: %q", ErrPathEscape, candidatePath)
+		}
+	}
+	if err := rejectUnsafeNames(rawRel); err != nil {
+		return "", nil, fmt.Errorf("%w: %q: %v", ErrPathEscape, candidatePath, err)
+	}
+	var segments []string
+	for _, seg := range strings.FieldsFunc(rawRel, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return "", nil, fmt.Errorf("%w: parent traversal %q", ErrPathEscape, candidatePath)
+		}
+		segments = append(segments, seg)
+	}
+	if len(segments) == 0 {
+		return "", nil, fmt.Errorf("%w: empty relative path %q", ErrPathEscape, candidatePath)
+	}
+	return resolvedWorkspaceRoot, segments, nil
+}
+
+// ReadContainedReviewFile traverses candidatePath segment-by-segment inside
+// workspaceRoot using directory-handle-confined os.Root operations and reads
+// up to maxBytes from the verified single-link regular file handle.
+func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64) ([]byte, os.FileInfo, error) {
+	resolvedWorkspaceRoot, segments, err := resolveContainedRelSegments(workspaceRoot, candidatePath)
+	if err != nil {
+		return nil, nil, err
+	}
+	curRoot, err := os.OpenRoot(resolvedWorkspaceRoot)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open workspace root: %w", err)
+	}
+	defer func() {
+		if curRoot != nil {
+			_ = curRoot.Close()
+		}
+	}()
+	for _, seg := range segments[:len(segments)-1] {
+		preSt, lerr := curRoot.Lstat(seg)
+		if lerr != nil {
+			if errors.Is(lerr, fs.ErrNotExist) {
+				return nil, nil, lerr
+			}
+			return nil, nil, fmt.Errorf("%w: lstat %s: %v", ErrPathEscape, seg, lerr)
+		}
+		if preSt.Mode()&os.ModeSymlink != 0 || preSt.Mode()&os.ModeIrregular != 0 || !preSt.IsDir() {
+			return nil, nil, fmt.Errorf("%w: ancestor %s is not a regular directory", ErrPathEscape, seg)
+		}
+		if testHookAfterAncestorLstat != nil {
+			testHookAfterAncestorLstat(seg)
+		}
+		nextRoot, oerr := curRoot.OpenRoot(seg)
+		if oerr != nil {
+			if errors.Is(oerr, fs.ErrNotExist) {
+				return nil, nil, oerr
+			}
+			return nil, nil, fmt.Errorf("%w: open root %s: %v", ErrPathEscape, seg, oerr)
+		}
+		if testHookAfterAncestorOpenRoot != nil {
+			testHookAfterAncestorOpenRoot(seg)
+		}
+		dotStat, dotErr := nextRoot.Stat(".")
+		postSt, postErr := curRoot.Lstat(seg)
+		if dotErr != nil || postErr != nil ||
+			!dotStat.IsDir() || !postSt.IsDir() || postSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
+			!os.SameFile(preSt, dotStat) || !os.SameFile(dotStat, postSt) {
+			_ = nextRoot.Close()
+			return nil, nil, fmt.Errorf("%w: ancestor directory identity mismatch on %s", ErrPathEscape, seg)
+		}
+		_ = curRoot.Close()
+		curRoot = nextRoot
+	}
+	leaf := segments[len(segments)-1]
+	preLeafSt, err := curRoot.Lstat(leaf)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, err
+		}
+		return nil, nil, fmt.Errorf("%w: lstat %s: %v", ErrPathEscape, leaf, err)
+	}
+	if preLeafSt.Mode()&os.ModeSymlink != 0 || preLeafSt.Mode()&os.ModeIrregular != 0 || !preLeafSt.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%w: %s is not a regular file", ErrPathEscape, leaf)
+	}
+	if testHookAfterLeafLstat != nil {
+		testHookAfterLeafLstat(leaf)
+	}
+	f, err := openContainedLeafReadOnly(curRoot, leaf)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, err
+		}
+		return nil, nil, fmt.Errorf("%w: open %s: %v", ErrPathEscape, leaf, err)
+	}
+	defer func() { _ = f.Close() }()
+	if testHookAfterLeafOpen != nil {
+		testHookAfterLeafOpen(leaf)
+	}
+	if err := InspectRegularSingleLinkFile(f); err != nil {
+		return nil, nil, err
+	}
+	fdStat, err := f.Stat()
+	if err != nil {
+		return nil, nil, fmt.Errorf("stat opened %s: %w", leaf, err)
+	}
+	postLeafSt, err := curRoot.Lstat(leaf)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, fmt.Errorf("%w: leaf %s disappeared during read", ErrPathEscape, leaf)
+		}
+		return nil, nil, fmt.Errorf("%w: post-lstat %s: %v", ErrPathEscape, leaf, err)
+	}
+	if !postLeafSt.Mode().IsRegular() || postLeafSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
+		!os.SameFile(preLeafSt, fdStat) || !os.SameFile(fdStat, postLeafSt) {
+		return nil, nil, fmt.Errorf("%w: leaf identity mismatch on %s", ErrPathEscape, leaf)
+	}
+	if maxBytes <= 0 {
+		maxBytes = maxConsumerFileBytes
+	}
+	if fdStat.Size() > maxBytes {
+		return nil, fdStat, fmt.Errorf("%w: file exceeds %d bytes", ErrReadContainedOversized, maxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, fdStat, fmt.Errorf("read %s: %w", leaf, err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fdStat, fmt.Errorf("%w: file exceeds %d bytes", ErrReadContainedOversized, maxBytes)
+	}
+	return data, fdStat, nil
+}
+
+var (
+	testHookAfterAncestorLstat    func(seg string)
+	testHookAfterAncestorOpenRoot func(seg string)
+	testHookAfterLeafLstat        func(leaf string)
+	testHookAfterLeafOpen         func(leaf string)
+)
+
 func inspectRegularSingleLinkFile(f *os.File) error {
+	if f == nil {
+		return fmt.Errorf("%w: nil file handle", ErrPathEscape)
+	}
+	fdStat, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("%w: stat file handle: %v", ErrPathEscape, err)
+	}
+	if !fdStat.Mode().IsRegular() || fdStat.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return fmt.Errorf("%w: opened file is not a regular file", ErrPathEscape)
+	}
 	var info syscall.ByHandleFileInformation
 	if err := syscall.GetFileInformationByHandle(syscall.Handle(f.Fd()), &info); err != nil {
-		return fmt.Errorf("lifecycle telemetry: inspect log handle: %w", err)
+		return fmt.Errorf("%w: inspect log handle: %v", ErrPathEscape, err)
 	}
 	if info.FileAttributes&(fileAttributeReparsePoint|syscall.FILE_ATTRIBUTE_DIRECTORY) != 0 {
 		return fmt.Errorf("%w: lifecycle log is a reparse point or directory", ErrPathEscape)
