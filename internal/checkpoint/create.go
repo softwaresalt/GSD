@@ -226,7 +226,7 @@ func readContainedFile(workspace, path string) ([]byte, *ops.OperationResult) {
 	if err != nil {
 		return reject(CodePathRejected, "the file could not be opened")
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	// Close the check-then-open window: the opened handle must be the very file the
 	// component walk inspected, and must still be a regular file.
 	if fst, serr := f.Stat(); serr != nil || !fst.Mode().IsRegular() || !os.SameFile(st, fst) {
