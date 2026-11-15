@@ -8,12 +8,12 @@ Restoration). It is not the post-merge closure artifact.
 
 ## Revisions
 
-* `last_code_affecting_head`: `093f850331c302eccbb2f8cc83ea7a464e9db647`
+* `last_code_affecting_head`: `e8dc7e9d4d404229c7beb7b0e441bc9daac91e03`
 * Observed revision for the pre-readiness documentation consistency audit and
-  persona review: `093f850331c302eccbb2f8cc83ea7a464e9db647` (initial
+  persona review: `e8dc7e9d4d404229c7beb7b0e441bc9daac91e03` (initial
   5-persona + `rubber-duck` review at `20ae552`, bounded delta re-audits at
   `ac4d9a0`, `91d9532`, `28cb398`, and PR #98 Copilot review-fix deltas at
-  `7fd486d` and `093f850`)
+  `7fd486d`, `093f850`, and `e8dc7e9`)
 * Branch: `feat/post-240-s-stabilization-detector-external-bundl`
 
 The commit that adds this file is never named inside this file; the PR body
@@ -93,6 +93,10 @@ The commit that adds this file is never named inside this file; the PR body
     enforce `time.Parse(time.RFC3339Nano, ...)` inside
     `IsStrictUTCTimestampZ` and delegate `closureDueUTC` to it so impossible
     calendar/hour timestamps are rejected.
+  - `internal/cli/cli.go` and `cli_test.go` (`e8dc7e9`, PR #98 Copilot review
+    `5909246119`): mark `--base <ref>` as required in `GateUsage` synopsis
+    (`gsd gate pre-review --base <ref> [--json]`) to match `runGatePreReview`
+    and `docs/gates-reference.md`.
 * Out-of-scope findings captured as P-021 C2 `DEFERRED SCOPE EXPANSION` stash
   entries:
   - `716A4D73`: harden `RunClassifyOnly`/`RunCascadeClose`/`RecoverCascadeClose`
