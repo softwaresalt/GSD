@@ -3,9 +3,9 @@ package par
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -45,13 +45,11 @@ var TargetGlobs = []string{
 }
 
 var (
-	parPlaceholderRe       = regexp.MustCompile(`\{\{\s*([^}]+?)\s*\}\}`)
-	canonicalMCPTools      = []string{"checkpoint_scan", "review_record-result", "review_recover-recording"}
-	parTriggerPrefixes     = []string{".gsd/", "templates/", ".github/", "internal/ops/", "internal/backlogsuf/", "internal/cli/", "internal/checkpoint/"}
-	parTriggerExactPath    = ".mcp.json"
+	parPlaceholderRe        = regexp.MustCompile(`\{\{\s*([^}]+?)\s*\}\}`)
+	canonicalMCPTools       = []string{"checkpoint_scan", "review_record-result", "review_recover-recording"}
+	parTriggerPrefixes      = []string{".gsd/", "templates/", ".github/", "internal/ops/", "internal/backlogsuf/", "internal/cli/", "internal/checkpoint/"}
+	parTriggerExactPath     = ".mcp.json"
 	projectionAllowlistFunc = func() []string { return ops.DefaultRegistry().ProjectionAllowlist() }
-	_                      = bundle.Open
-	_                      = version.Version
 )
 
 type parManifest struct {
@@ -63,9 +61,172 @@ type parManifestArtifact struct {
 	Template string `yaml:"template"`
 }
 
-// par01ResolveTemplateRoot resolves an external template/registry bundle or directory when templates/ is absent from ctx.WorkspaceRoot.
-func par01ResolveTemplateRoot(ctx detectors.DetectorContext) (*bundle.Bundle, string, []detectors.DetectorFinding, error) {
-	return nil, "", nil, errors.New("234.001-T:TestPAR01ExternalBundleTemplateAndRegistryResolutionAndPartialRegistryMCPParity")
+type parTemplateSource struct {
+	bundle        *bundle.Bundle
+	templatesRoot string
+}
+
+func (s *parTemplateSource) close() {
+	if s != nil && s.bundle != nil {
+		_ = s.bundle.Close()
+	}
+}
+
+func (s *parTemplateSource) hasTemplate(tmplSub string) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	cleanSub := path.Clean(strings.TrimPrefix(filepath.ToSlash(tmplSub), "/"))
+	if cleanSub == "." || cleanSub == ".." || strings.HasPrefix(cleanSub, "../") || strings.Contains(tmplSub, "\\") || filepath.IsAbs(tmplSub) {
+		return false, fmt.Errorf("template path %q escapes templates/", tmplSub)
+	}
+	if s.bundle != nil && s.bundle.IsZip() {
+		return s.bundle.Exists("templates/" + cleanSub), nil
+	}
+	base := s.templatesRoot
+	if base == "" && s.bundle != nil {
+		base = filepath.Join(s.bundle.SourcePath(), "templates")
+	}
+	resolved, err := ops.ResolveContainedPath(base, cleanSub)
+	if err != nil {
+		return false, err
+	}
+	info, serr := os.Stat(resolved)
+	return serr == nil && info.Mode().IsRegular(), nil
+}
+
+func (s *parTemplateSource) readTemplateFile(relUnderTemplates string) ([]byte, bool, error) {
+	if s == nil {
+		return nil, false, nil
+	}
+	cleanSub := path.Clean(strings.TrimPrefix(filepath.ToSlash(relUnderTemplates), "/"))
+	if cleanSub == "." || cleanSub == ".." || strings.HasPrefix(cleanSub, "../") || strings.Contains(relUnderTemplates, "\\") || filepath.IsAbs(relUnderTemplates) {
+		return nil, false, fmt.Errorf("template path %q escapes templates/", relUnderTemplates)
+	}
+	if s.bundle != nil && s.bundle.IsZip() {
+		rel := "templates/" + cleanSub
+		if !s.bundle.Exists(rel) {
+			return nil, false, nil
+		}
+		data, err := s.bundle.ReadFile(rel)
+		return data, err == nil, err
+	}
+	base := s.templatesRoot
+	if base == "" && s.bundle != nil {
+		base = filepath.Join(s.bundle.SourcePath(), "templates")
+	}
+	resolved, err := ops.ResolveContainedPath(base, cleanSub)
+	if err != nil {
+		return nil, false, err
+	}
+	data, rerr := os.ReadFile(resolved)
+	if rerr != nil {
+		if os.IsNotExist(rerr) {
+			return nil, false, nil
+		}
+		return nil, false, rerr
+	}
+	return data, true, nil
+}
+
+func openParExternalCandidate(cand string) (*parTemplateSource, []detectors.DetectorFinding) {
+	cand = strings.TrimSpace(cand)
+	if cand == "" {
+		return nil, nil
+	}
+	if bundle.IsZipPath(cand) {
+		validZip, err := bundle.ValidateDirectArchiveForVersion(cand, version.Version)
+		if err != nil {
+			return nil, []detectors.DetectorFinding{
+				parFinding(fmt.Sprintf("External GSD bundle archive %q failed version/manifest validation: %v", cand, err), []string{".gsd/harness-manifest.yaml"}, "Install a matching GSD bundle version."),
+			}
+		}
+		b, err := bundle.Open(validZip)
+		if err != nil {
+			return nil, []detectors.DetectorFinding{
+				parFinding(fmt.Sprintf("Failed to open external GSD bundle %q: %v", cand, err), []string{".gsd/harness-manifest.yaml"}, "Ensure the GSD bundle archive is readable and valid."),
+			}
+		}
+		return &parTemplateSource{bundle: b}, nil
+	}
+	if tmplDir, err := ops.ResolveContainedPath(cand, "templates"); err == nil {
+		if info, serr := os.Stat(tmplDir); serr == nil && info.IsDir() {
+			return &parTemplateSource{templatesRoot: tmplDir}, nil
+		}
+	}
+	for _, dir := range []string{cand, filepath.Join(cand, ".gsd")} {
+		zipPath, err := bundle.ResolveArchiveForVersion(dir, version.Version)
+		if err != nil {
+			return nil, []detectors.DetectorFinding{
+				parFinding(fmt.Sprintf("External GSD bundle resolution in %q failed: %v", dir, err), []string{".gsd/harness-manifest.yaml"}, "Install a matching GSD bundle version or repair runtime-manifest.json."),
+			}
+		}
+		if zipPath != "" {
+			b, berr := bundle.Open(zipPath)
+			if berr != nil {
+				return nil, []detectors.DetectorFinding{
+					parFinding(fmt.Sprintf("Failed to open resolved GSD bundle %q: %v", zipPath, berr), []string{".gsd/harness-manifest.yaml"}, "Ensure the resolved GSD bundle archive is readable and valid."),
+				}
+			}
+			return &parTemplateSource{bundle: b}, nil
+		}
+	}
+	return nil, nil
+}
+
+// par01ResolveTemplateRoot resolves the template/registry source: in-workspace templates/ first,
+// then ctx.DetectorMetadata["gsd_home"], GSD_HOME, <ws>/.gsd (via ResolveArchiveForVersion only), and version.HomeE().
+func par01ResolveTemplateRoot(ctx detectors.DetectorContext) (*parTemplateSource, []detectors.DetectorFinding) {
+	root := ctx.WorkspaceRoot
+	if tmplDir, terr := ops.ResolveContainedPath(root, "templates"); terr == nil {
+		if info, serr := os.Stat(tmplDir); serr == nil && info.IsDir() {
+			return &parTemplateSource{templatesRoot: tmplDir}, nil
+		}
+	}
+
+	if ctx.DetectorMetadata != nil {
+		if rawHome, exists := ctx.DetectorMetadata["gsd_home"]; exists {
+			if homeStr, ok := rawHome.(string); ok && strings.TrimSpace(homeStr) != "" {
+				return openParExternalCandidate(homeStr)
+			}
+			return nil, nil
+		}
+	}
+
+	if envHome := strings.TrimSpace(os.Getenv("GSD_HOME")); envHome != "" {
+		return openParExternalCandidate(envHome)
+	}
+
+	if wsGsdDir, err := ops.ResolveContainedPath(root, ".gsd"); err == nil {
+		if info, serr := os.Stat(wsGsdDir); serr == nil && info.IsDir() {
+			zipPath, rerr := bundle.ResolveArchiveForVersion(wsGsdDir, version.Version)
+			if rerr != nil {
+				return nil, []detectors.DetectorFinding{
+					parFinding(fmt.Sprintf("Workspace .gsd bundle resolution failed: %v", rerr), []string{".gsd/harness-manifest.yaml"}, "Install a matching gsd-assets bundle for the current gsd version or repair .gsd/runtime-manifest.json."),
+				}
+			}
+			if zipPath != "" {
+				b, berr := bundle.Open(zipPath)
+				if berr != nil {
+					return nil, []detectors.DetectorFinding{
+						parFinding(fmt.Sprintf("Failed to open workspace .gsd bundle %q: %v", zipPath, berr), []string{".gsd/harness-manifest.yaml"}, "Ensure the workspace bundle archive is readable and valid."),
+					}
+				}
+				return &parTemplateSource{bundle: b}, nil
+			}
+		}
+	}
+
+	homePath, hErr := version.HomeE()
+	if hErr != nil {
+		return nil, []detectors.DetectorFinding{
+			parFinding(fmt.Sprintf("GSD home bundle resolution failed: %v", hErr), []string{".gsd/harness-manifest.yaml"}, "Ensure GSD_HOME or .gsd runtime bundle matches the current gsd version."),
+		}
+	}
+	if homePath != "" && homePath != "." {
+		return openParExternalCandidate(homePath)
+	}
+	return nil, nil
 }
 
 // Detect executes PAR-01 against ctx.
@@ -77,21 +238,15 @@ func Detect(ctx detectors.DetectorContext) []detectors.DetectorFinding {
 	if !par01Triggered(ctx) {
 		return nil
 	}
-	var findings []detectors.DetectorFinding
-	if tmplDir, terr := ops.ResolveContainedPath(root, "templates"); terr != nil || func() bool { info, serr := os.Stat(tmplDir); return serr != nil || !info.IsDir() }() {
-		b, dir, resFindings, rerr := par01ResolveTemplateRoot(ctx)
-		if b != nil {
-			defer func() { _ = b.Close() }()
-		}
-		_ = dir
-		findings = append(findings, resFindings...)
-		if rerr != nil {
-			findings = append(findings, parFinding(rerr.Error(), []string{".gsd/harness-manifest.yaml"}, "Resolve external bundle source."))
-		}
+	src, srcFindings := par01ResolveTemplateRoot(ctx)
+	if src != nil {
+		defer src.close()
 	}
-	findings = append(findings, checkManifestParity(root)...)
+	var findings []detectors.DetectorFinding
+	findings = append(findings, srcFindings...)
+	findings = append(findings, checkManifestParity(root, src)...)
 	findings = append(findings, checkMCPParity(root)...)
-	findings = append(findings, checkBacklogRegistryParity(root)...)
+	findings = append(findings, checkBacklogRegistryParity(root, src)...)
 	return findings
 }
 
@@ -143,7 +298,7 @@ func parFinding(summary string, artifacts []string, rec string) detectors.Detect
 	}
 }
 
-func checkManifestParity(root string) []detectors.DetectorFinding {
+func checkManifestParity(root string, src *parTemplateSource) []detectors.DetectorFinding {
 	manifestPath, err := ops.ResolveContainedPath(root, ".gsd/harness-manifest.yaml")
 	if err != nil {
 		return []detectors.DetectorFinding{
@@ -163,15 +318,6 @@ func checkManifestParity(root string) []detectors.DetectorFinding {
 	if err := yaml.Unmarshal(data, &m); err != nil {
 		return []detectors.DetectorFinding{
 			parFinding(fmt.Sprintf("Malformed .gsd/harness-manifest.yaml: %v", err), []string{".gsd/harness-manifest.yaml"}, "Fix YAML syntax in .gsd/harness-manifest.yaml."),
-		}
-	}
-
-	hasTemplatesDir := false
-	templatesRoot := ""
-	if tmplDir, terr := ops.ResolveContainedPath(root, "templates"); terr == nil {
-		if info, serr := os.Stat(tmplDir); serr == nil && info.IsDir() {
-			hasTemplatesDir = true
-			templatesRoot = tmplDir
 		}
 	}
 
@@ -199,10 +345,10 @@ func checkManifestParity(root string) []detectors.DetectorFinding {
 			))
 		}
 		tmpl := strings.TrimSpace(art.Template)
-		if hasTemplatesDir && strings.HasSuffix(tmpl, ".tmpl") {
+		if src != nil && strings.HasSuffix(tmpl, ".tmpl") {
 			tmplSub := strings.TrimPrefix(filepath.ToSlash(tmpl), "templates/")
 			tmplRel := "templates/" + tmplSub
-			resolvedTmpl, terr := ops.ResolveContainedPath(templatesRoot, tmplSub)
+			exists, terr := src.hasTemplate(tmplSub)
 			if terr != nil {
 				findings = append(findings, parFinding(
 					fmt.Sprintf("Manifest template %q for %q escapes templates/: %v", tmpl, artPath, terr),
@@ -211,7 +357,7 @@ func checkManifestParity(root string) []detectors.DetectorFinding {
 				))
 				continue
 			}
-			if info, serr := os.Stat(resolvedTmpl); serr != nil || !info.Mode().IsRegular() {
+			if !exists {
 				findings = append(findings, parFinding(
 					fmt.Sprintf("Manifest source template %q for %q does not exist", tmplRel, artPath),
 					[]string{tmplRel, artPath, ".gsd/harness-manifest.yaml"},
@@ -254,14 +400,18 @@ func checkMCPParity(root string) []detectors.DetectorFinding {
 		return nil
 	}
 
-	expected := projectionAllowlistFunc()
-	if len(expected) == 0 {
-		expected = append([]string(nil), canonicalMCPTools...)
-	}
-	expectedSet := make(map[string]bool, len(expected))
-	for _, t := range expected {
+	expectedSet := make(map[string]bool, len(canonicalMCPTools))
+	for _, t := range canonicalMCPTools {
 		expectedSet[t] = true
 	}
+	for _, t := range projectionAllowlistFunc() {
+		expectedSet[t] = true
+	}
+	expected := make([]string, 0, len(expectedSet))
+	for t := range expectedSet {
+		expected = append(expected, t)
+	}
+	sort.Strings(expected)
 
 	declaredSet := make(map[string]bool, len(gsdServer.Tools))
 	var findings []detectors.DetectorFinding
@@ -295,7 +445,7 @@ func checkMCPParity(root string) []detectors.DetectorFinding {
 	return findings
 }
 
-func checkBacklogRegistryParity(root string) []detectors.DetectorFinding {
+func checkBacklogRegistryParity(root string, src *parTemplateSource) []detectors.DetectorFinding {
 	regPath, err := ops.ResolveContainedPath(root, ".gsd/backlog-registry.yaml")
 	if err != nil {
 		return []detectors.DetectorFinding{
@@ -389,17 +539,16 @@ func checkBacklogRegistryParity(root string) []detectors.DetectorFinding {
 			))
 			return findings
 		}
-		registriesDir, regDirErr := ops.ResolveContainedPath(root, "templates/backlog/registries")
 		tmplRel := "templates/backlog/registries/" + toolName + ".registry.yaml"
-		if regDirErr == nil {
-			tmplPath, terr := ops.ResolveContainedPath(registriesDir, toolName+".registry.yaml")
+		if src != nil {
+			tmplData, found, terr := src.readTemplateFile("backlog/registries/" + toolName + ".registry.yaml")
 			if terr != nil {
 				findings = append(findings, parFinding(
 					fmt.Sprintf("Template registry path for tool_name %q escapes templates/backlog/registries: %v", toolName, terr),
 					[]string{".gsd/backlog-registry.yaml", tmplRel},
 					"Use a valid tool_name matching templates/backlog/registries/<tool_name>.registry.yaml.",
 				))
-			} else if tmplData, rerr := os.ReadFile(tmplPath); rerr == nil {
+			} else if found {
 				var tmplReg map[string]any
 				if yerr := yaml.Unmarshal(tmplData, &tmplReg); yerr != nil {
 					findings = append(findings, parFinding(

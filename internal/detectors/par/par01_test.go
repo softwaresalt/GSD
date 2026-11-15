@@ -365,7 +365,7 @@ field_mapping:
 
 			// Restore template and drift backlog registry vs external gsd_home.
 			writeParTestFile(t, extHome, "templates/agents/ship.agent.md.tmpl", "# Ship tmpl\n")
-			writeParTestFile(t, ws, ".gsd/backlog-registry.yaml", regYAML+"  extra_op:\n    mcp_tool: \"backlogit_extra\"\n")
+			writeParTestFile(t, ws, ".gsd/backlog-registry.yaml", strings.Replace(regYAML, "operations:\n", "operations:\n  extra_op:\n    mcp_tool: \"backlogit_extra\"\n", 1))
 			if findings := Detect(ctx); len(findings) == 0 {
 				t.Fatalf("%s: expected PAR-01 finding when .gsd/backlog-registry.yaml drifts from external gsd_home", marker)
 			}
