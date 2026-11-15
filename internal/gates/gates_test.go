@@ -881,11 +881,11 @@ func TestReviewGateNonCompletedBodyPermissionLookup(t *testing.T) {
 			f := &ghFake{
 				head: testHead, permission: "write",
 				reviews: [][]any{{
+					gqlReview(20, "R-other", state, testHead, detailsBody, copilotBot),
 					gqlReview(21, "R-current", "COMMENTED", testHead, "", copilotBot),
-					gqlReview(22, "R-other", state, testHead, detailsBody, copilotBot),
 				}},
 				comments: [][]any{{map[string]any{
-					"databaseId": 1, "body": "Copilot-Review-Body-Disposition: 22", "authorAssociation": "MEMBER",
+					"databaseId": 1, "body": "Copilot-Review-Body-Disposition: 20", "authorAssociation": "MEMBER",
 					"author": map[string]any{"login": "op", "__typename": "User"},
 				}}},
 			}
