@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -117,9 +116,6 @@ func resolveContainedRelSegments(workspaceRoot, candidatePath string) (string, [
 	}
 	if strings.ContainsRune(candidatePath, 0) || strings.ContainsRune(workspaceRoot, 0) {
 		return "", nil, fmt.Errorf("%w: NUL byte in path", ErrPathEscape)
-	}
-	if runtime.GOOS == "windows" && isWindowsNonLocalOrAmbiguous(candidatePath) {
-		return "", nil, fmt.Errorf("%w: %q", ErrPathEscape, candidatePath)
 	}
 	if !filepath.IsAbs(candidatePath) && (strings.HasPrefix(candidatePath, "/") || strings.HasPrefix(candidatePath, `\`)) {
 		return "", nil, fmt.Errorf("%w: %q", ErrPathEscape, candidatePath)
