@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -154,6 +155,11 @@ func markerSurfaceFile(name string) bool {
 		return true
 	}
 	return false
+}
+
+// DiscoverMarkersInWorkspace finds bounded markers under scanRoots (relative to root).
+func DiscoverMarkersInWorkspace(root string, scanRoots []string) ([]Marker, []Violation, error) {
+	return nil, nil, errors.New("234.015-T: unimplemented")
 }
 
 // DiscoverMarkers finds bounded markers under scanRoots (relative to root).

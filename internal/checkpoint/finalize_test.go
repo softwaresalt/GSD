@@ -516,3 +516,45 @@ func TestAutoFinalize_RefusesUnconfirmedBatchOrInterruptedPostArchiveOrCrossRole
 		t.Fatalf("expected 0 candidates when PR was squash-merged (single-parent commit), got %+v", squashCandidates)
 	}
 }
+
+func TestCheckpointReadStateDumpAndDiscoverMarkersCloseHandles(t *testing.T) {
+	const marker = "234.015-T:TestCheckpointReadStateDumpAndDiscoverMarkersCloseHandles"
+	tmp := t.TempDir()
+
+	scanDir := filepath.Join(tmp, "templates", "agents")
+	if err := os.MkdirAll(scanDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	markerFile := filepath.Join(scanDir, "ship.md")
+	if err := os.WriteFile(markerFile, []byte("<!-- checkpoint-producer: id=ship-test via=adapter -->\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stateDump := filepath.Join(tmp, "state-dump.json")
+	if err := os.WriteFile(stateDump, []byte(`{"phase":"build"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	markers, bad, err := DiscoverMarkersInWorkspace(tmp, []string{"templates/agents"})
+	if err != nil {
+		t.Fatalf("%s: DiscoverMarkersInWorkspace failed: %v", marker, err)
+	}
+	if len(bad) != 0 || len(markers) != 1 || markers[0].ID != "ship-test" || markers[0].Via != "adapter" {
+		t.Fatalf("%s: unexpected markers=%+v bad=%+v", marker, markers, bad)
+	}
+
+	directMarkers, directBad, err := DiscoverMarkers(tmp, []string{"templates/agents"})
+	if err != nil || len(directBad) != 0 || len(directMarkers) != 1 {
+		t.Fatalf("%s: DiscoverMarkers = %+v, %+v, %v", marker, directMarkers, directBad, err)
+	}
+	if err := os.Remove(markerFile); err != nil {
+		t.Fatalf("%s: os.Remove(markerFile) failed (handle leaked): %v", marker, err)
+	}
+
+	gotBytes, res := readContainedFile(tmp, "state-dump.json")
+	if res != nil || string(gotBytes) != `{"phase":"build"}` {
+		t.Fatalf("%s: readContainedFile = %q, %+v", marker, string(gotBytes), res)
+	}
+	if err := os.Remove(stateDump); err != nil {
+		t.Fatalf("%s: os.Remove(stateDump) failed (handle leaked): %v", marker, err)
+	}
+}
