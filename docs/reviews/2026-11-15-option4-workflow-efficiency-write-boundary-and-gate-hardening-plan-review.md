@@ -12,7 +12,7 @@ attempts:
       dispatch_mode: multi-agent
       p0_open: 0
       p1_open: 0
-      plan_revision: 2
+      plan_revision: 3
       verdict: PASS
 latest_artifact: docs/reviews/2026-11-15-option4-workflow-efficiency-write-boundary-and-gate-hardening-plan-review.md
 latest_attempt: 2
@@ -20,7 +20,7 @@ p0_open: 0
 p1_open: 0
 plan_id: option4-workflow-efficiency-write-boundary-and-gate-hardening
 plan_path: docs/plans/2026-11-15-option4-workflow-efficiency-write-boundary-and-gate-hardening-plan.md
-plan_revision: 2
+plan_revision: 3
 verdict: PASS
 ---
 
@@ -33,7 +33,7 @@ dispatch_mode: multi-agent
 decision: PASS
 ```
 
-Multi-persona adversarial plan review (`Constitution Reviewer`, `Scope Boundary Auditor`, `Architecture Strategist`, `Security Lens Reviewer`, `Evidence Consistency Reviewer`, and `rubber-duck`) completed Attempt 2 (`PASS`, `P0=0, P1=0, P2=0, P3=0`) on plan revision 2 (`MaxPlanReviewPasses = 2`) after remediating all 5 Attempt 1 findings in place across `docs/decisions/2026-11-15-option4-workflow-efficiency-write-boundary-and-gate-hardening-deliberation.md` and `docs/plans/2026-11-15-option4-workflow-efficiency-write-boundary-and-gate-hardening-plan.md`:
+Multi-persona adversarial plan review (`Constitution Reviewer`, `Scope Boundary Auditor`, `Architecture Strategist`, `Security Lens Reviewer`, `Evidence Consistency Reviewer`, and `rubber-duck`) completed Attempt 2 (`PASS`, `P0=0, P1=0, P2=0, P3=0`) on plan revision 3 (`MaxPlanReviewPasses = 2`) after remediating all Attempt 1 and pre-PR `rubber-duck` / `Evidence Consistency Reviewer` findings in place across `docs/decisions/2026-11-15-option4-workflow-efficiency-write-boundary-and-gate-hardening-deliberation.md`, `docs/plans/2026-11-15-option4-workflow-efficiency-write-boundary-and-gate-hardening-plan.md`, `.backlogit/stash.jsonl`, `.backlogit/archive/stash.jsonl`, `.backlogit/queue/235-F.md`, `.backlogit/queue/235.001-T.md`..`235.010-T.md`, and `docs/memory/2026-11-15/2026-11-15-stage-242-s-option4-workflow-efficiency-and-gate-hardening.md`:
 
 | Persona | Trigger / Category | Mode | Open P0 | Open P1 | Open P2 | Open P3 | Verdict |
 |---|---|---|---|---|---|---|---|
@@ -42,17 +42,23 @@ Multi-persona adversarial plan review (`Constitution Reviewer`, `Scope Boundary 
 | `Architecture Strategist` | Cross-model, always triggered (`.github/agents/subagents/architecture-strategist.agent.md`) | Subagent (`multi-agent`) | 0 | 0 | 0 | 0 | **PASS** |
 | `Security Lens Reviewer` | Triggered by handle-bound file reads, hard-link rejection & `baseRef` checks (`.github/agents/subagents/security-lens-reviewer.agent.md`) | Subagent (`multi-agent`) | 0 | 0 | 0 | 0 | **PASS** |
 | `Evidence Consistency Reviewer` | Pre-PR Stage artifact consistency (`.github/agents/subagents/evidence-consistency-reviewer.agent.md`) | Subagent + candidate-tree verification | 0 | 0 | 0 | 0 | **PASS** |
-| `rubber-duck` | Adversarial challenger required under `DARK_MODE_ACTIVE` (`.github/agents/subagents/rubber-duck.agent.md`) | Subagent (`multi-agent`, Attempt 1 findings remediated in rev 2) | 0 | 0 | 0 | 0 | **PASS** |
+| `rubber-duck` | Adversarial challenger required under `DARK_MODE_ACTIVE` (`.github/agents/subagents/rubber-duck.agent.md`) | Subagent (`multi-agent`, Attempt 1 & pre-PR findings remediated in rev 3) | 0 | 0 | 0 | 0 | **PASS** |
 
-### Findings Remediated in Plan Revision 2 (Review Attempt 2)
+### Findings Remediated in Plan Revision 3 (Review Attempt 2)
 
-1. **`[P1-1]` (`rubber-duck` — `U9` `VerifySameHeadReviewStateFreshness` & GraphQL re-check compatibility with `internal/gates/gates_test.go`)**:
-   - Updated `U9` (`235.009-T`) so `VerifySameHeadReviewStateFreshness` preserves `currentHeadReviewed = true` when a completed review already exists on `head` and a non-completed (`PENDING`/`DISMISSED`) review on `head` carries structured body findings governed by disposition verification (`TestReviewGateNonCompletedBodyPermissionLookup`), and compares the initial **page-0** `reviews` and `reviewThreads` snapshot against the re-check's **page-0** `reviews` and `reviewThreads` (preserving `TestGraphQLPaginationPage2*`).
-2. **`[P1-2]` (`rubber-duck` — `U6` `prepareRecording` pre-intent normalization & byte-exact `restoreManifest` rollback)**:
-   - Updated `U6` (`235.006-T`) so `prepareRecording` normalizes `p.artifactBody`, `p.manifestNew`, and `p.planNew` via `NormalizeManagedTextBytesForPath` before constructing `reviewIntent`, wires forward writes in `RecordReviewResult` and `RecoverReviewRecording` (`planAbs` at line 955) through `AtomicWriteManagedText`, and keeps `restoreManifest(p)` on `AtomicWriteFile` for byte-exact rollback.
-3. **`[P2-1]` (`rubber-duck` — `U9` `FormatReviewReportJSON` `state_fingerprint` field)**:
-   - Added `"state_fingerprint": result.StateFingerprint` to `FormatReviewReportJSON` (`internal/gates/copilot_review.go:1557`) in `U9` (`235.009-T`).
-4. **`[P2-2]` (`rubber-duck` — `U1` `ManagedTextUnmanaged` precedence & `U2` lone `CR` detection)**:
-   - Updated `U1` (`235.001-T`) so `ClassifyManagedTextForPath` evaluates `ManagedTextUnmanaged` (`.patch`, `.raw`, `.golden`, `archive/checkpoints/`) before UTF-8/NUL checks, and updated `U2` (`235.002-T`) so `EvaluateLineEndingPreflight` detects lone `\r` (`CR` not followed by `\n`).
-5. **`[P3-1]` (`rubber-duck` — `U4`/`U6` `QuarantineOversized` preservation in `ReadReviewManifest`)**:
-   - Updated `U4` (`235.004-T`) and `U6` (`235.006-T`) so `ReadContainedReviewFile` returns `fdStat` alongside sentinel `ErrReadContainedOversized` when `fdStat.Size() > maxBytes` or `int64(len(data)) > maxBytes`, preserving `QuarantineOversized` (`ByteLen: st.Size()`) in `ReadReviewManifest`.
+1. **`[P1-1]` (`rubber-duck` — Checkpoint Pre-Resolve Guard & Retaining `D0D3CA90` Active in `U8` / `235.008-T`)**:
+   - Restored `D0D3CA90` to **ACTIVE** in `.backlogit/stash.jsonl` with an append-only triage note stating that `242-S` / `235.008-T` delivers the GSD-side handle-bound pre-resolve guard `VerifyCheckpointUnchangedBeforeResolve` (plus `3097EAF1` Case (b) `baseRef` validation at `internal/checkpoint/finalize.go:366–373` / `366–393`), while the upstream `backlogit` atomic compare-and-resolve delegate contract (`internal/events/checkpoint_lifecycle.go` `ResolveCheckpoint`) remains open and tracked by active `D0D3CA90`.
+2. **`[P1-2]` (`rubber-duck` — Directory-Handle-Anchored Contained Reads via `os.OpenRoot` in `U4` / `235.004-T`)**:
+   - Updated `U4` (`235.004-T`) so `ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64) ([]byte, os.FileInfo, error)` opens the workspace via `wsRoot, err := os.OpenRoot(resolvedWorkspaceRoot)` and `wsRoot.Open(relPath)` (enforcing OS-level directory-handle-confined traversal without following ancestor or leaf symlinks/reparse points on both Windows and Unix, matching `internal/ops/lifecycle.go:164`), calls `InspectRegularSingleLinkFile(f)` on the open `*os.File` handle to reject hard-link aliases (`nlink > 1`) and non-regular files, verifies `wsRoot.Lstat(relPath)` + `os.SameFile(fdStat, postStat)`, and reads via `io.ReadAll(io.LimitReader(f, maxBytes+1))`, with both a parent-directory symlink/junction swap test case and a leaf hard-link test case in `internal/ops/containment_test.go`.
+3. **`[P1-3]` (`rubber-duck` — Retaining `587D82C1` and `712B7D3C` Active for External CI/App Architecture in `U9` / `235.009-T` & `U10` / `235.010-T`)**:
+   - Restored `587D82C1` and `712B7D3C` to **ACTIVE** in `.backlogit/stash.jsonl` with append-only notes that `242-S` / `235.009-T` & `235.010-T` deliver in-process same-HEAD freshness/pagination verification and trust-boundary documentation, while external CI deployment-boundary separation (`712B7D3C`) and external GitHub webhook/event-driven check-run invalidation (`587D82C1`) remain tracked in active stash. Thus the **4 consumed & archived stash entries** in `242-S` are `08ED26C7`, `DDB1E557`, `1211C319`, and `9749EC1C`.
+4. **`[P1-4]` (`rubber-duck` — Full Multi-Page Post-Pagination Re-Verification in `U9` / `235.009-T`)**:
+   - Updated `U9` (`235.009-T`) so post-pagination freshness re-verification (`verifyPostPaginationStateUnchanged`) performs a **full second paginated fetch across all pages** of `reviewRequests`, `reviews`, `reviewThreads` (including per-thread `comments` pagination), and `comments` and compares the canonical `ComputeSameHeadStateFingerprint` of pass 1 against pass 2 across all pages (not just page 0), failing closed (`DETECTION_AMBIGUOUS` / `WAITING_FOR_REVIEW` retry within the poll window) if any page changed mid-scan.
+5. **`[P1-5]` (`rubber-duck` — Latest Non-Completed Review Blocks Regardless of Earlier Completed Reviews in `U9` / `235.009-T`)**:
+   - Updated `U9` (`235.009-T`) so if the chronologically latest (or highest `databaseId`) Copilot-authored review on `headRefOid` is in `PENDING` or `DISMISSED` state (or `copilot_review_pending` is true), the gate blocks with `WAITING_FOR_REVIEW` independently of whether an earlier review on the same `headRefOid` completed or had its findings dispositioned, with regression test `TestVerifySameHeadReviewStateFreshness_LatestNonCompletedBlocksRegardlessOfEarlierCompleted` in `internal/gates/copilot_review_test.go`.
+6. **`[P1-6]` (`rubber-duck` — Explicit Phase 1 Go Foundation Scope for `R12` and `R14` While Retaining `EF9402A4` Active + `missing_eof_newline_count` in `U2` / `235.002-T`)**:
+   - Explicitly scoped `R12` and `R14` in `242-S` (`U1`, `U2`, `U6`) as the **Phase 1 Go foundations** (`AtomicWriteManagedText` + wiring `writeWorktreeBaseline` and `RecordReviewResult`/`RecoverReviewRecording` for `R12`; `ClassifyManagedTextPath` + `missing_eof_newline_count` + `elapsed_ms` in `gsd gate line-endings` for `R14`), while retaining `EF9402A4` active for the remaining cross-producer / cross-shell (`PowerShell`, `Bash`, `Python`, `Node.js`) rollout of `R12` and automatic preflight invocation before all expensive gates in `R14`; added `missing_eof_newline_count` and `missing_eof_newline_files` to `LineEndingPreflightReport` in `U2` (`235.002-T`).
+7. **`[P1-7]` (`rubber-duck` — `U6` `prepareRecording` Pre-Intent Normalization & Byte-Exact `restoreManifest` Rollback)**:
+   - Updated `U6` (`235.006-T`) so `prepareRecording` normalizes `p.artifactBody`, `p.manifestNew`, and `p.planNew` via `NormalizeManagedTextBytesForPath` before constructing `reviewIntent`, wires forward writes in `RecordReviewResult` and `RecoverReviewRecording` (`planAbs` at `internal/ops/reviewrecord.go:1315`) through `AtomicWriteManagedText`, and keeps `restoreManifest(p)` on `AtomicWriteFile` for byte-exact rollback; also synchronized `deliberation.md` line 52 (`Evidence Consistency Reviewer` P1).
+8. **`[P2-1..P2-4]` (`rubber-duck` & `Evidence Consistency Reviewer` — Exact Source Line Citations, `source_stash` `"9749EC1C"`, Post-`241-S` Stash Line Numbers, `state_fingerprint` in `FormatReviewReportJSON`, `ManagedTextUnmanaged` Precedence, and `QuarantineOversized` Preservation)**:
+   - Cited `internal/ops/reviewrecord.go:1315` for `RecoverReviewRecording` (`planAbs`), `internal/gates/copilot_review.go:1626` (`1650–1665`) for `FormatReviewReportJSON`, and `internal/checkpoint/finalize.go:366–373` (`366–393`) for `VerifyCheckpointTerminalCondition` Case (b) `baseRef`; added `"9749EC1C"` to `deliberation.md` `source_stash` and Section 2 table; reconciled post-`241-S` line numbers on `3097EAF1` (`internal/docsonlycheck/docsonlycheck.go:843,966,991` and `internal/checkpoint/finalize.go:366-373`) and `B48A155F` (`internal/detectors/par/par01.go:184-190` and `internal/verifyworkspace/verify.go:2264`) in `.backlogit/stash.jsonl`; evaluated `ManagedTextUnmanaged` before UTF-8/NUL checks in `U1`; and preserved `QuarantineOversized` (`ByteLen: st.Size()`) via `ErrReadContainedOversized` in `U4`/`U6`.
