@@ -53,11 +53,8 @@ func isUnmanagedSlashPath(relPath, lowerSlash string) bool {
 }
 
 func trimTruncatedTrailingUTF8(sample []byte) []byte {
-	if len(sample) < 8192 {
+	if len(sample) != 8192 {
 		return sample
-	}
-	if len(sample) > 8192 {
-		sample = sample[:8192]
 	}
 	// Trim up to 3 trailing bytes if they form an incomplete multi-byte UTF-8 sequence at the 8 KiB cut.
 	n := len(sample)
@@ -90,8 +87,11 @@ func ClassifyManagedTextForPath(relPath string, sample []byte) ManagedTextClass 
 		".bin", ".dat", ".db", ".sqlite", ".sqlite3", ".pack", ".idx":
 		return ManagedTextBinaryRaw
 	}
+	if len(sample) > 0 && bytes.IndexByte(sample, 0) >= 0 {
+		return ManagedTextBinaryRaw
+	}
 	probe := trimTruncatedTrailingUTF8(sample)
-	if len(probe) > 0 && (bytes.IndexByte(probe, 0) >= 0 || !utf8.Valid(probe)) {
+	if len(probe) > 0 && !utf8.Valid(probe) {
 		return ManagedTextBinaryRaw
 	}
 	if ext == ".bat" || ext == ".cmd" {
@@ -103,7 +103,7 @@ func ClassifyManagedTextForPath(relPath string, sample []byte) ManagedTextClass 
 // NormalizeManagedTextBytesForPath normalizes full-document managed text bytes according to relPath's class.
 func NormalizeManagedTextBytesForPath(relPath string, data []byte) []byte {
 	class := ClassifyManagedTextForPath(relPath, data)
-	if class == ManagedTextBinaryRaw || class == ManagedTextUnmanaged {
+	if class == ManagedTextBinaryRaw || class == ManagedTextUnmanaged || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 		return bytes.Clone(data)
 	}
 	norm := bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})

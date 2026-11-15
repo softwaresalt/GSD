@@ -143,7 +143,7 @@ func TestVerifySameHeadReviewStateFreshness_FullMultiPagePostPaginationReVerific
 					"reviewThreads":  map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
 					"comments":       map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
 				}
-				if call == 2 {
+				if call%2 == 0 {
 					delete(pr, "comments")
 				}
 				b, _ := json.Marshal(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pr}}})
@@ -154,6 +154,47 @@ func TestVerifySameHeadReviewStateFreshness_FullMultiPagePostPaginationReVerific
 		res, err := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
 		if err == nil || res.Passed || res.ReviewState != "ERROR" || !strings.Contains(res.Summary, "comments") {
 			t.Fatalf("missing connection on pass 2 must fail closed with ERROR: res=%+v err=%v", res, err)
+		}
+		// RunGhReviewCheck must NOT fall back to REST when pass-1 succeeded and pass-2 re-verification failed.
+		topRes := RunGhReviewCheck(7, "o/r", ".", false)
+		if topRes.Passed || topRes.ReviewState != "VERIFY_FAILED" || strings.Contains(topRes.Summary, "REST fallback") {
+			t.Fatalf("RunGhReviewCheck must fail closed without REST fallback on pass-2 failure: %+v", topRes)
+		}
+	})
+
+	t.Run("intra_pass_head_drift_between_page0_and_page1_fails_closed", func(t *testing.T) {
+		cur := gqlReview(22, "R-cur", "COMMENTED", testHead, "", copilotBot)
+		newHead := "ffffffffffffffffffffffffffffffffffffffff"
+		f := &ghFake{
+			head:    testHead,
+			reviews: [][]any{{cur}, {gqlReview(23, "H", "COMMENTED", testHead, "", "human")}},
+		}
+		install(t, f)
+		// Mutate head on call 2 (page 1 of pass-1) so pass-1 page 0 and page 1 have different heads.
+		mutateOnNth(f, isMainGraphQL, 2, func() { f.head = newHead })
+		res, err := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+		if err != nil || res.Passed || res.ReviewState != "WAITING_FOR_REVIEW" || !strings.Contains(res.Summary, "head changed") {
+			t.Fatalf("intra-pass head drift must fail closed with WAITING_FOR_REVIEW: res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("malformed_nodes_or_hasNextPage_fails_closed", func(t *testing.T) {
+		orig := RunGhSubprocessFunc
+		t.Cleanup(func() { RunGhSubprocessFunc = orig })
+		RunGhSubprocessFunc = func(ctx context.Context, args []string, _ string, _ time.Duration) (int, string, string, error) {
+			pr := map[string]any{
+				"headRefOid":     testHead,
+				"reviewRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+				"reviews":        map[string]any{"pageInfo": map[string]any{"hasNextPage": "not-a-bool", "endCursor": ""}, "nodes": []any{}},
+				"reviewThreads":  map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+				"comments":       map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+			}
+			b, _ := json.Marshal(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pr}}})
+			return 0, string(b), "", nil
+		}
+		res, err := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+		if err == nil || res.Passed || res.ReviewState != "ERROR" {
+			t.Fatalf("non-boolean hasNextPage must fail closed: res=%+v err=%v", res, err)
 		}
 	})
 }

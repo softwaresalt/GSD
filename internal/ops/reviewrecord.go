@@ -310,17 +310,11 @@ func recordInPlaceReviewResult(root string, r ReviewResult) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if _, _, err := ReadContainedReviewSurface(root, r.PlanPath, maxManifestBytes); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if _, _, err := ReadContainedReviewSurface(root, r.ManifestPath, maxManifestBytes); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	oldPlan, err := CaptureFilePreState(realRoot, planRel)
+	oldPlan, err := captureContainedPreState(root, r.PlanPath)
 	if err != nil {
 		return err
 	}
-	oldManifest, err := CaptureFilePreState(realRoot, manifestRel)
+	oldManifest, err := captureContainedPreState(root, r.ManifestPath)
 	if err != nil {
 		return err
 	}
@@ -336,6 +330,9 @@ func recordInPlaceReviewResult(root string, r ReviewResult) error {
 	if err != nil {
 		return err
 	}
+	if int64(len(intentBytes)) > maxIntentBytes {
+		return fmt.Errorf("%w: review intent exceeds %d bytes", ErrReviewResultInvalid, maxIntentBytes)
+	}
 	intentAbs := intentMarkerAbs(realRoot, manifestRel)
 	if err := createExclusive(realRoot, intentAbs, intentBytes); err != nil {
 		if errors.Is(err, os.ErrExist) {
@@ -343,15 +340,10 @@ func recordInPlaceReviewResult(root string, r ReviewResult) error {
 		}
 		return fmt.Errorf("record review: write intent: %w", err)
 	}
-	err = CASBatchWriteWithBackoff(context.Background(), realRoot, []string{planRel, manifestRel}, CASBackoffConfig{}, func(pre map[string]FilePreState) (map[string][]byte, error) {
-		if !sameCAS(pre[planRel], oldPlan) || !sameCAS(pre[manifestRel], oldManifest) {
-			return nil, ErrCASConflict
-		}
-		return map[string][]byte{planRel: planNew, manifestRel: manifestNew}, nil
-	})
+	err = casBatchContainedInPlace(context.Background(), root, realRoot, r.PlanPath, planRel, oldPlan, planNew, r.ManifestPath, manifestRel, oldManifest, manifestNew)
 	if err != nil {
-		nowPlan, pErr := CaptureFilePreState(realRoot, planRel)
-		nowManifest, mErr := CaptureFilePreState(realRoot, manifestRel)
+		nowPlan, pErr := captureContainedPreState(root, r.PlanPath)
+		nowManifest, mErr := captureContainedPreState(root, r.ManifestPath)
 		if pErr == nil && mErr == nil && sameCAS(nowPlan, oldPlan) && sameCAS(nowManifest, oldManifest) {
 			if removeErr := removeIntent(intentAbs); removeErr != nil {
 				return fmt.Errorf("%w; intent cleanup failed: %v", err, removeErr)
@@ -360,6 +352,160 @@ func recordInPlaceReviewResult(root string, r ReviewResult) error {
 		return err
 	}
 	return removeIntent(intentAbs)
+}
+
+const maxIntentBytes = 4 * maxManifestBytes
+
+func captureContainedPreState(root, candidatePath string) (FilePreState, error) {
+	raw, st, err := ReadContainedReviewSurface(root, candidatePath, maxManifestBytes)
+	if errors.Is(err, fs.ErrNotExist) {
+		return FilePreState{}, nil
+	}
+	if err != nil {
+		return FilePreState{}, err
+	}
+	return FilePreState{
+		Exists:          true,
+		Size:            st.Size(),
+		Mode:            st.Mode(),
+		ModTimeUnixNano: st.ModTime().UnixNano(),
+		SHA256Hex:       sha256Hex(raw),
+		RawBytes:        raw,
+	}, nil
+}
+
+func casBatchContainedInPlace(ctx context.Context, root, realRoot, planOrig, planRel string, oldPlan FilePreState, planNew []byte, manOrig, manRel string, oldManifest FilePreState, manNew []byte) error {
+	type inPlaceTarget struct {
+		orig string
+		rel  string
+		abs  string
+		old  FilePreState
+		newB []byte
+	}
+	planAbs := filepath.Join(realRoot, filepath.FromSlash(planRel))
+	manAbs := filepath.Join(realRoot, filepath.FromSlash(manRel))
+	targets := []inPlaceTarget{
+		{orig: planOrig, rel: planRel, abs: planAbs, old: oldPlan, newB: planNew},
+		{orig: manOrig, rel: manRel, abs: manAbs, old: oldManifest, newB: manNew},
+	}
+	if targets[0].rel > targets[1].rel {
+		targets[0], targets[1] = targets[1], targets[0]
+	}
+	attemptOnce := func() (err error) {
+		for _, t := range targets {
+			cur, cerr := captureContainedPreState(root, t.orig)
+			if cerr != nil {
+				return cerr
+			}
+			if !sameCAS(cur, t.old) {
+				return ErrCASConflict
+			}
+		}
+		locks := make([]*sharedFileLock, 0, len(targets))
+		defer func() {
+			for i := len(locks) - 1; i >= 0; i-- {
+				if releaseErr := locks[i].release(); releaseErr != nil {
+					err = fmt.Errorf("CAS lock release failed: %v; operation: %v", releaseErr, err)
+				}
+			}
+		}()
+		for _, t := range targets {
+			lock, lockErr := acquireSharedFileLock(t.abs)
+			if lockErr != nil {
+				return lockErr
+			}
+			locks = append(locks, lock)
+		}
+		for _, t := range targets {
+			cur, cerr := captureContainedPreState(root, t.orig)
+			if cerr != nil {
+				return cerr
+			}
+			if !sameCAS(cur, t.old) {
+				return ErrCASConflict
+			}
+		}
+		written := make([]inPlaceTarget, 0, len(targets))
+		post := make(map[string]FilePreState, len(targets))
+		rollback := func(cause error) error {
+			for i := len(written) - 1; i >= 0; i-- {
+				t := written[i]
+				cur, e := captureContainedPreState(root, t.orig)
+				if e != nil || !sameCAS(cur, post[t.rel]) {
+					return fmt.Errorf("CAS rollback refused changed target %q: %v; original: %v", t.rel, e, cause)
+				}
+				if t.old.Exists {
+					e = AtomicWriteFile(t.abs, t.old.RawBytes, casFilePerm(t.old.Mode))
+					if e == nil {
+						mt := time.Unix(0, t.old.ModTimeUnixNano)
+						e = os.Chtimes(t.abs, mt, mt)
+					}
+				} else {
+					e = os.Remove(t.abs)
+					if e == nil {
+						e = syncDirDurable(filepath.Dir(t.abs))
+					}
+				}
+				if e != nil {
+					return fmt.Errorf("CAS rollback failed for %q: %v; original: %v", t.rel, e, cause)
+				}
+			}
+			return cause
+		}
+		for _, t := range targets {
+			perm := fs.FileMode(0o600)
+			if t.old.Exists {
+				perm = casFilePerm(t.old.Mode)
+			}
+			writeErr := atomicWriteNormalizedChecked(t.abs, t.newB, perm, func() error {
+				if e := ctx.Err(); e != nil {
+					return e
+				}
+				for _, lock := range locks {
+					if e := lock.checkOwnership(); e != nil {
+						return fmt.Errorf("CAS lock lost: %w", e)
+					}
+				}
+				cur, cerr := captureContainedPreState(root, t.orig)
+				if cerr != nil {
+					return cerr
+				}
+				if !sameCAS(cur, t.old) {
+					return ErrCASConflict
+				}
+				return nil
+			})
+			if writeErr != nil {
+				return rollback(writeErr)
+			}
+			after, postErr := captureContainedPreState(root, t.orig)
+			if postErr != nil {
+				return rollback(postErr)
+			}
+			post[t.rel] = after
+			written = append(written, t)
+		}
+		return nil
+	}
+	for retry := 0; retry <= MaxRetries; retry++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := attemptOnce()
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, ErrRecordingActive) && !errors.Is(err, ErrCASConflict) {
+			return err
+		}
+		if retry == MaxRetries {
+			return fmt.Errorf("%w: %v", ErrCASContentionExhausted, err)
+		}
+		if err := casSleep(ctx, CASBackoffConfig{}, retry+1); err != nil {
+			return err
+		}
+	}
+	return ErrCASContentionExhausted
 }
 
 var volatileReviewReference = regexp.MustCompile(`(?i)(\{\{[^}]*\b(?:HEAD|COMMIT|SHA|WORKTREE)[^}]*\}\}|<\s*(?:head|commit|worktree)[-_ ]?(?:sha|hash)\s*>|\$\(git\s+(?:rev-parse|status)[^)]*\))`)
@@ -1274,7 +1420,7 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 	if err := rejectUnsafeIntentLeaf(intentAbs); err != nil {
 		return "", err
 	}
-	raw, _, err := ReadContainedReviewSurface(realRoot, intentAbs, maxManifestBytes)
+	raw, _, err := ReadContainedReviewSurface(realRoot, intentAbs, maxIntentBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return RecoveryNothingPending, nil
 	}
@@ -1310,7 +1456,14 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 		return "", err
 	}
 
-	if rosterHas(ReadReviewManifest(root, manifestRel), in.Attempt, in.Artifact) {
+	if _, _, err := ReadContainedReviewSurface(root, manifestRel, maxManifestBytes); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	manRes := ReadReviewManifest(root, manifestRel)
+	if !manRes.Absent && manRes.Quarantine != nil {
+		return "", fmt.Errorf("%w: manifest %s is quarantined (%s)", ErrManifestNotRecordable, manifestRel, manRes.Quarantine.Reason)
+	}
+	if rosterHas(manRes, in.Attempt, in.Artifact) {
 		art, _, err := ReadContainedReviewSurface(root, in.Artifact, maxManifestBytes)
 		if err != nil || sha256Hex(art) != in.ArtifactSHA256 {
 			if errors.Is(err, ErrPathEscape) {

@@ -199,6 +199,9 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 					}
 					continue
 				}
+				if len(data) > 0 && data[len(data)-1] != '\n' {
+					r.missingEOFNewl = true
+				}
 				if !dirtyPaths[p] && !cachedCRLF[p] {
 					// Clean tracked file whose committed Git index blob is pure LF
 					// (smudged to CRLF on Windows checkout by core.autocrlf).
@@ -225,9 +228,6 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 					}
 				}
 				r.mixed = r.crlf && lf
-				if len(data) > 0 && data[len(data)-1] != '\n' {
-					r.missingEOFNewl = true
-				}
 				var parts []string
 				if r.bom {
 					parts = append(parts, "UTF-8 BOM")

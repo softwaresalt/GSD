@@ -440,6 +440,8 @@ func TestClassifyAndNormalizeManagedTextBytes_R11R12Contract(t *testing.T) {
 		{name: "managed_lf_go", path: "internal/ops/atomicwrite.go", sample: []byte("package ops\n"), want: ManagedTextLF},
 		{name: "managed_lf_md", path: "docs/README.md", sample: []byte("# Title"), want: ManagedTextLF},
 		{name: "managed_lf_8k_split_utf8", path: "docs/utf8.md", sample: append(bytes.Repeat([]byte("a"), 8191), 0xc3), want: ManagedTextLF},
+		{name: "binary_nul_after_8k_in_md", path: "docs/large-nul.md", sample: append(bytes.Repeat([]byte("a\n"), 5000), 0x00, 'x'), want: ManagedTextBinaryRaw},
+		{name: "binary_invalid_utf8_after_8k_in_go", path: "internal/large-bad.go", sample: append(bytes.Repeat([]byte("a\n"), 5000), 0xff, 0xfe), want: ManagedTextBinaryRaw},
 	}
 	for _, tc := range classCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -447,6 +449,15 @@ func TestClassifyAndNormalizeManagedTextBytes_R11R12Contract(t *testing.T) {
 				t.Fatalf("ClassifyManagedTextForPath(%q) = %q, want %q", tc.path, got, tc.want)
 			}
 		})
+	}
+	for _, binPost8k := range [][]byte{
+		append(bytes.Repeat([]byte("a\r\n"), 4000), 0x00, 'z'),
+		append(bytes.Repeat([]byte("a\r\n"), 4000), 0xff, 0xfe),
+	} {
+		got := NormalizeManagedTextBytesForPath("docs/post8k.md", binPost8k)
+		if !bytes.Equal(got, binPost8k) {
+			t.Fatalf("NormalizeManagedTextBytesForPath mutated >8KiB binary/non-UTF-8 buffer")
+		}
 	}
 
 	normCases := []struct {

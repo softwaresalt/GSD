@@ -2839,6 +2839,33 @@ func TestRecordReviewResultAndReadReviewManifest_RejectHardLinkedSurfaces(t *tes
 		if _, err := RecoverReviewRecording(wsHard, recManifestRel); !errors.Is(err, ErrPathEscape) {
 			t.Fatalf("v2 recovery hard-linked plan = %v, want ErrPathEscape", err)
 		}
+
+		// 4. Quarantined manifest in v1 recovery retains committed artifact and intent marker.
+		wsQuar := newRecorderWorkspace(t, "")
+		artBody := []byte("# Artifact\n")
+		writeRel(t, wsQuar, recArtifact1, artBody)
+		writeRel(t, wsQuar, recManifestRel, []byte("---\nplan_id: [\n---\n"))
+		v1QuarIntent := reviewIntent{
+			Version:        1,
+			Manifest:       recManifestRel,
+			Artifact:       recArtifact1,
+			ArtifactSHA256: sha256Hex(artBody),
+			Plan:           recPlanRel,
+			PlanOldSHA256:  sha256Hex([]byte(recPlanBody)),
+			PlanNew:        []byte(recPlanBody + "\n"),
+			Attempt:        1,
+		}
+		rawQuar, _ := json.Marshal(v1QuarIntent)
+		writeRel(t, wsQuar, pendingIntentRel(recManifestRel), rawQuar)
+		if _, err := RecoverReviewRecording(wsQuar, recManifestRel); !errors.Is(err, ErrManifestNotRecordable) {
+			t.Fatalf("v1 recovery on quarantined manifest = %v, want ErrManifestNotRecordable", err)
+		}
+		if _, err := os.Stat(absOf(wsQuar, recArtifact1)); err != nil {
+			t.Fatalf("quarantined manifest recovery deleted artifact: %v", err)
+		}
+		if _, err := os.Stat(absOf(wsQuar, pendingIntentRel(recManifestRel))); err != nil {
+			t.Fatalf("quarantined manifest recovery deleted intent: %v", err)
+		}
 	})
 
 	t.Run("resolveReviewDocLayout_and_RecordReviewResult_succeed_when_cwd_differs_from_ws", func(t *testing.T) {

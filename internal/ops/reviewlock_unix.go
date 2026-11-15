@@ -170,12 +170,16 @@ func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64
 	if err != nil {
 		return nil, nil, err
 	}
-	curRoot, err := os.OpenRoot(resolvedWorkspaceRoot)
+	rootDir, err := os.OpenRoot(resolvedWorkspaceRoot)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open workspace root: %w", err)
 	}
 	defer func() {
-		if curRoot != nil {
+		_ = rootDir.Close()
+	}()
+	curRoot := rootDir
+	defer func() {
+		if curRoot != nil && curRoot != rootDir {
 			_ = curRoot.Close()
 		}
 	}()
@@ -211,7 +215,9 @@ func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64
 			_ = nextRoot.Close()
 			return nil, nil, fmt.Errorf("%w: ancestor directory identity mismatch on %s", ErrPathEscape, seg)
 		}
-		_ = curRoot.Close()
+		if curRoot != rootDir {
+			_ = curRoot.Close()
+		}
 		curRoot = nextRoot
 	}
 	leaf := segments[len(segments)-1]
@@ -270,7 +276,47 @@ func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64
 	if int64(len(data)) > maxBytes {
 		return nil, fdStat, fmt.Errorf("%w: file exceeds %d bytes", ErrReadContainedOversized, maxBytes)
 	}
+	if err := InspectRegularSingleLinkFile(f); err != nil {
+		return nil, nil, err
+	}
+	if err := verifyPathStillReachesDescriptor(rootDir, segments, fdStat); err != nil {
+		return nil, nil, err
+	}
 	return data, fdStat, nil
+}
+
+func verifyPathStillReachesDescriptor(rootDir *os.Root, segments []string, expected os.FileInfo) error {
+	cur := rootDir
+	defer func() {
+		if cur != nil && cur != rootDir {
+			_ = cur.Close()
+		}
+	}()
+	for _, seg := range segments[:len(segments)-1] {
+		st, err := cur.Lstat(seg)
+		if err != nil || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !st.IsDir() {
+			return fmt.Errorf("%w: ancestor %s detached or changed during read", ErrPathEscape, seg)
+		}
+		next, err := cur.OpenRoot(seg)
+		if err != nil {
+			return fmt.Errorf("%w: ancestor %s detached during read: %v", ErrPathEscape, seg, err)
+		}
+		dotSt, dotErr := next.Stat(".")
+		if dotErr != nil || !dotSt.IsDir() || !os.SameFile(st, dotSt) {
+			_ = next.Close()
+			return fmt.Errorf("%w: ancestor %s identity changed during read", ErrPathEscape, seg)
+		}
+		if cur != rootDir {
+			_ = cur.Close()
+		}
+		cur = next
+	}
+	leaf := segments[len(segments)-1]
+	leafSt, err := cur.Lstat(leaf)
+	if err != nil || !leafSt.Mode().IsRegular() || leafSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !os.SameFile(expected, leafSt) {
+		return fmt.Errorf("%w: leaf %s detached or changed during read", ErrPathEscape, leaf)
+	}
+	return nil
 }
 
 var (

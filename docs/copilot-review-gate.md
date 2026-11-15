@@ -54,15 +54,17 @@ gsd gate copilot-review <pr> --repo <owner/name> \
 | `--gh <absolute-path>` | `gh` | Absolute path to the `gh` executable (must reside outside `cwd` and `workspace`). Requires `--operator-reason`. |
 | `--operator-reason`, `--reason` | *none* | Explicit operator justification (at least 5 non-control characters) required for `--force`, `--enforcement disabled`, and custom `--gh`. |
 
-The gate queries GitHub via `gh api graphql` for the PR `headRefOid`, Copilot
-enablement signals (`reviewRequests` / `reviews`, including each review's
-`databaseId` and `body`), review completion **for the current HEAD**, unresolved
-Copilot-authored `reviewThreads`, and the PR conversation `comments(last:100)` with
-their `authorAssociation` (read for disposition markers; a missing connection, or a comment
-entry that is not an object, fails closed on every evaluation; a comment with an
-unattributable author or a non-string body or association is ignored and cannot clear a
-finding). All subprocess
-invocation is a fixed argv array executed with `shell=False`; the repo slug and
+The gate queries GitHub via `gh api graphql`, paginating forward across all pages
+of the PR `headRefOid`, Copilot enablement signals (`reviewRequests` / `reviews`,
+including each review's `databaseId` and `body`), review completion **for the
+current HEAD**, unresolved Copilot-authored `reviewThreads` (including per-thread
+comment pagination), and the PR conversation `comments` (`issueComments`) with
+their `author` and `authorAssociation` (read for disposition markers; a missing
+connection, a missing or non-array `nodes` field, or a non-boolean
+`pageInfo.hasNextPage` fails closed on every evaluation; a comment with an
+unattributable author or a non-string body or association is ignored and cannot
+clear a finding). All subprocess
+invocation is a fixed argv array executed without shell interpolation; the repo slug and
 PR number are validated to reject shell metacharacters before any process runs. Stdout from `gh` is decoded as strict UTF-8, never with the locale codec, and malformed stdout BLOCKS (`VERIFY_FAILED`). Stderr is diagnostic only.
 
 ### Output
@@ -77,9 +79,10 @@ and the verdict message. It adds these lines when they apply:
 * `  advisory: <message>`, for an advisory (see [Review-Body Findings](#review-body-findings)).
 
 `--json` emits the result object. It includes `verdict`, `enforcement`,
-`head_ref_oid`, `unresolved_thread_ids`, `undispositioned_body_finding_review_ids`,
-`advisory`, `rounds`, `forced`, `blocked`, `exit_code`, and `message`. It adds
-`force_audit_log` when an audited `--force` applies.
+`head_ref_oid`, `state_fingerprint`, `unresolved_thread_ids`,
+`undispositioned_body_finding_review_ids`, `advisory`, `rounds`, `forced`,
+`blocked`, `exit_code`, and `message`. It adds `force_audit_log` when an audited
+`--force`, `--enforcement disabled`, or custom `--gh` override applies.
 
 ### Enforcement Modes
 
@@ -117,8 +120,8 @@ command.
 
 | Code | Meaning |
 |---|---|
-| `0` | PASS — `SATISFIED`, `NOT_APPLICABLE`, or an audited `--force` override. |
-| `1` | BLOCK — review incomplete, unresolved threads, undispositioned review-body findings, timeout, ambiguous, or unverifiable. |
+| `0` | PASS — `SATISFIED`, `NOT_APPLICABLE`, `DISABLED`, or an audited `--force` override. |
+| `1` | BLOCK — review incomplete, unresolved threads, undispositioned review-body findings, timeout, ambiguous, audit failure, or unverifiable. |
 | `2` | Invalid arguments (bad PR number, malformed `--repo`, unknown flag, bad `--enforcement`). |
 
 ### Bounded Timeout
@@ -135,7 +138,7 @@ re-run whenever the branch HEAD advances.
 
 `--force`, `--enforcement disabled`, and custom `--gh <absolute-path>` are
 **operator-only** controls that require `--operator-reason <reason>` (at least 5
-non-control characters). Every such override appends a single-line JSONL record
+non-control characters). Every such invocation appends a single-line JSONL record
 to the gitignored audit log (`gates.CopilotReviewForceAuditRelPath`):
 
 ```text
@@ -143,12 +146,16 @@ to the gitignored audit log (`gates.CopilotReviewForceAuditRelPath`):
 ```
 
 The JSONL record captures the UTC timestamp, PR, repo, override kind, operator
-reason, and overridden verdict. The writer refuses symlinks, directory/leaf
+reason, and underlying verdict. The writer refuses symlinks, directory/leaf
 reparse points, unterminated prior records, unwritable paths, and multiply
 hard-linked audit files (`nlink > 1`, verified via `VerifyAuditFileSingleLink`
 and `ops.InspectRegularSingleLinkFile`), failing closed with `AUDIT_FAILED`.
-`--force` only writes an audit entry when the underlying verdict was actually a
-BLOCK (a forced pass over an already-passing verdict is a no-op).
+When `--force` is supplied on a check that already passed natively, the gate
+still records the audit entry (with `override_kind: "force_not_required"` or
+`"force_not_required_and_custom_gh"`) and fails closed with `AUDIT_FAILED` if
+the audit write fails; `--force` only alters the pass/fail outcome and appends
+`[OPERATOR FORCE OVERRIDE RECORDED: <path>]` when the underlying check did not
+pass.
 
 ### Review-Body Findings
 
@@ -243,16 +250,17 @@ entry `587D82C1`).
 **Fail-closed rules:**
 
 * An absent, null, or non-string review body, a body finding without an integer
-  `databaseId`, a digit run too large to count, or a missing `comments` connection
-  gives `DETECTION_AMBIGUOUS`.
+  `databaseId`, a digit run too large to count, or a missing or malformed
+  `comments` connection (`nodes` or `pageInfo.hasNextPage`) fails closed.
 * A comment with an unreadable author (for example a deleted account) is ignored. It
   cannot clear a disposition, so it does not make the gate ambiguous.
-* A truncated `comments` connection (`hasPreviousPage`) is not ambiguous by itself.
-  It becomes `DETECTION_AMBIGUOUS` only when undispositioned findings remain, because
-  the marker could sit on an unfetched page. The remedy is to post a fresh disposition
-  comment for each affected review, so the marker falls within the newest 100 comments.
-* The new check runs only after `completed_for_head()`. A `REVIEW_TIMEOUT` or
-  `WAITING_FOR_REVIEW` state is never treated as clean.
+* All four GraphQL connections (`reviewRequests`, `reviews`, `reviewThreads`, and
+  `comments`) are paginated forward to completion (`maxReviewPages`) and re-verified
+  by a full second paginated pass (`verifyPostPaginationStateUnchanged`); if pagination
+  cannot advance or exceeds `maxReviewPages`, or if any connection or state fingerprint
+  drifts between pass 1 and pass 2, the gate fails closed.
+* The body-finding check runs only after current-HEAD review completion is verified. A
+  `REVIEW_TIMEOUT` or `WAITING_FOR_REVIEW` state is never treated as clean.
 
 **Known limitation:** the detector matches the observed Copilot formats
 (`ccr-overview-v2` and the legacy `Suppressed comments` layout). A format drift can
@@ -280,10 +288,10 @@ pre-merge dependency:
 * **Gate point** — `_ship` agent Step 4/5 PR lifecycle, and
   [`github-pr-automation.instructions.md`](../.github/instructions/github-pr-automation.instructions.md)
   §1.9.4 **Check 5**, run before any `gh pr merge` (including `--admin`).
-* **Postcondition** — the gate returns a PASS verdict for the current HEAD (every
-  Copilot-authored thread resolved and every threadless Copilot review-body finding
-  dispositioned by a trusted marker comment), or an audited operator `--force` is on
-  record.
+* **Postcondition** — the gate returns a PASS verdict (`SATISFIED`, `NOT_APPLICABLE`,
+  or operator-audited `DISABLED`) for the current HEAD (every Copilot-authored thread
+  resolved and every threadless Copilot review-body finding dispositioned by a trusted
+  marker comment), or an audited operator `--force` is on record.
 * **Violation action** — halt, record a P-018 violation through P-005 telemetry, and do not
   merge.   Ship Step 4 (the P-018 gate item) names the `COPILOT_REVIEW_BLOCK`   event. `--admin` and dark-mode admin fallback may **never** bypass a BLOCK verdict.
 

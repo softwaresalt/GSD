@@ -506,4 +506,32 @@ func TestEvaluateLineEndingPreflight_R14ElapsedMSMissingEOFNewlineAndBatCmdExcep
 			}
 		})
 	}
+
+	// Clean committed tracked LF file lacking a trailing newline must also be flagged.
+	t.Run("committed_clean_tracked_missing_eof_newline", func(t *testing.T) {
+		ws := t.TempDir()
+		runGit := func(args ...string) {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = ws
+			if out, gerr := cmd.CombinedOutput(); gerr != nil {
+				t.Fatalf("git %v: %v: %s", args, gerr, out)
+			}
+		}
+		runGit("init", "-q")
+		runGit("config", "user.email", "test@example.com")
+		runGit("config", "user.name", "Test")
+		runGit("config", "core.autocrlf", "false")
+		if err := os.WriteFile(filepath.Join(ws, "tracked_no_eof.md"), []byte("line1\nline2"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", "tracked_no_eof.md")
+		runGit("commit", "-q", "-m", "init")
+		rep, rerr := EvaluateLineEndingPreflight(ws, nil)
+		if rerr != nil {
+			t.Fatalf("EvaluateLineEndingPreflight: %v", rerr)
+		}
+		if rep.MissingEOFNewlineCount != 1 || len(rep.MissingEOFNewlineFiles) != 1 || rep.MissingEOFNewlineFiles[0] != "tracked_no_eof.md" {
+			t.Fatalf("committed clean tracked missing EOF newline not flagged: %+v", rep)
+		}
+	})
 }

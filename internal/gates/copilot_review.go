@@ -959,8 +959,25 @@ func EvaluateReviewPayload(prNumber int, reviews, comments []map[string]any, req
 	copilotPresent := len(copilotReviews) > 0
 	latestState := "NONE"
 	if copilotPresent {
-		last := copilotReviews[len(copilotReviews)-1]
-		if st, ok := last["state"].(string); ok && st != "" {
+		bestIdx := -1
+		for i, r := range copilotReviews {
+			commit := firstNonEmpty(idString(r["commit_oid"]), idString(r["commit_id"]))
+			if commit == "" || !strings.EqualFold(commit, head) {
+				continue
+			}
+			if bestIdx < 0 || isLaterCopilotReview(r, i, copilotReviews[bestIdx], bestIdx) {
+				bestIdx = i
+			}
+		}
+		if bestIdx < 0 {
+			bestIdx = 0
+			for i := 1; i < len(copilotReviews); i++ {
+				if isLaterCopilotReview(copilotReviews[i], i, copilotReviews[bestIdx], bestIdx) {
+					bestIdx = i
+				}
+			}
+		}
+		if st, ok := copilotReviews[bestIdx]["state"].(string); ok && st != "" {
 			latestState = st
 		} else {
 			latestState = "COMMENTED"
@@ -1470,12 +1487,13 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 	}
 
 	type gqlSnapshot struct {
-		head             string
-		copilotRequested bool
-		reviews          []map[string]any
-		comments         []map[string]any
-		issueComments    []map[string]any
-		fingerprint      string
+		head               string
+		intraPassHeadDrift string
+		copilotRequested   bool
+		reviews            []map[string]any
+		comments           []map[string]any
+		issueComments      []map[string]any
+		fingerprint        string
 	}
 	fetchSnapshot := func(passLabel string) (gqlSnapshot, error) {
 		type connState struct {
@@ -1492,6 +1510,7 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 		}
 		order := []string{"reviewRequests", "reviews", "reviewThreads", "comments"}
 		head := ""
+		intraPassHeadDrift := ""
 		finished := false
 		for page := 0; page < maxReviewPages && !finished; page++ {
 			vars := [][2]string{{"owner", owner}, {"name", name}, {"prNumber", strconv.Itoa(prNumber)}}
@@ -1511,7 +1530,7 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 			if page == 0 {
 				head, _ = pr["headRefOid"].(string)
 			} else if h, _ := pr["headRefOid"].(string); h != head {
-				head = h
+				intraPassHeadDrift = h
 			}
 			finished = true
 			for _, k := range order {
@@ -1523,12 +1542,23 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 				if block == nil {
 					return gqlSnapshot{}, fmt.Errorf("%s %s connection missing from GraphQL response", passLabel, k)
 				}
+				rawNodes, hasNodes := block["nodes"]
+				if !hasNodes {
+					return gqlSnapshot{}, fmt.Errorf("%s %s nodes missing from GraphQL response", passLabel, k)
+				}
+				if _, ok := rawNodes.([]any); !ok && rawNodes != nil {
+					return gqlSnapshot{}, fmt.Errorf("%s %s nodes is not a list", passLabel, k)
+				}
 				c.nodes = append(c.nodes, nodesOf(block)...)
 				pi := asMap(block["pageInfo"])
 				if pi == nil {
 					return gqlSnapshot{}, fmt.Errorf("%s %s pageInfo missing", passLabel, k)
 				}
-				if next, _ := pi["hasNextPage"].(bool); next {
+				next, hasNextBool := pi["hasNextPage"].(bool)
+				if !hasNextBool {
+					return gqlSnapshot{}, fmt.Errorf("%s %s pageInfo.hasNextPage missing or not a boolean", passLabel, k)
+				}
+				if next {
 					end, _ := pi["endCursor"].(string)
 					if end == "" || end == c.cursor {
 						return gqlSnapshot{}, fmt.Errorf("%s %s pagination cannot advance (empty or repeated endCursor)", passLabel, k)
@@ -1550,9 +1580,20 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 			if cBlock == nil {
 				return gqlSnapshot{}, fmt.Errorf("%s thread comments connection missing", passLabel)
 			}
+			rawThreadNodes, hasThreadNodes := cBlock["nodes"]
+			if !hasThreadNodes || (rawThreadNodes != nil && func() bool { _, ok := rawThreadNodes.([]any); return !ok }()) {
+				return gqlSnapshot{}, fmt.Errorf("%s thread comments nodes missing or invalid", passLabel)
+			}
+			pi := asMap(cBlock["pageInfo"])
+			if pi == nil {
+				return gqlSnapshot{}, fmt.Errorf("%s thread %v comments pageInfo missing", passLabel, thread["id"])
+			}
 			cursor := ""
-			for pi := asMap(cBlock["pageInfo"]); ; {
-				next, _ := pi["hasNextPage"].(bool)
+			for {
+				next, hasNextBool := pi["hasNextPage"].(bool)
+				if !hasNextBool {
+					return gqlSnapshot{}, fmt.Errorf("%s thread %v comments pageInfo.hasNextPage missing or invalid", passLabel, thread["id"])
+				}
 				if !next {
 					break
 				}
@@ -1568,6 +1609,10 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 				more := asMap(asMap(asMap(payload["data"])["node"])["comments"])
 				if more == nil {
 					return gqlSnapshot{}, fmt.Errorf("%s thread %v comments page missing", passLabel, thread["id"])
+				}
+				rawMoreNodes, hasMoreNodes := more["nodes"]
+				if !hasMoreNodes || (rawMoreNodes != nil && func() bool { _, ok := rawMoreNodes.([]any); return !ok }()) {
+					return gqlSnapshot{}, fmt.Errorf("%s thread %v comments page nodes missing or invalid", passLabel, thread["id"])
 				}
 				cBlock["nodes"] = append(nodesOf(cBlock), nodesOf(more)...)
 				pi = asMap(more["pageInfo"])
@@ -1609,12 +1654,13 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 			})
 		}
 		return gqlSnapshot{
-			head:             head,
-			copilotRequested: copilotRequested,
-			reviews:          reviews,
-			comments:         comments,
-			issueComments:    issueComments,
-			fingerprint:      ComputeSameHeadStateFingerprint(head, copilotRequested, reviews, comments, issueComments),
+			head:               head,
+			intraPassHeadDrift: intraPassHeadDrift,
+			copilotRequested:   copilotRequested,
+			reviews:            reviews,
+			comments:           comments,
+			issueComments:      issueComments,
+			fingerprint:        ComputeSameHeadStateFingerprint(head, copilotRequested, reviews, comments, issueComments),
 		}, nil
 	}
 
@@ -1622,10 +1668,20 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 	if err != nil {
 		return fail("%v", err)
 	}
+	if snap1.intraPassHeadDrift != "" {
+		res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: head changed during review pagination (%s -> %s); re-run the gate against the new head.", prNumber, snap1.head, snap1.intraPassHeadDrift))
+		res.HeadRefOID = snap1.intraPassHeadDrift
+		return res, nil
+	}
 	verifyPostPaginationStateUnchanged := func(first gqlSnapshot) (*ReviewCheckResult, error) {
 		second, err := fetchSnapshot("re-check")
 		if err != nil {
 			return nil, err
+		}
+		if second.intraPassHeadDrift != "" {
+			res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: head changed during review pagination (%s -> %s); re-run the gate against the new head.", prNumber, second.head, second.intraPassHeadDrift))
+			res.HeadRefOID = second.intraPassHeadDrift
+			return &res, nil
 		}
 		if second.head != first.head {
 			res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: head changed during review pagination (%s -> %s); re-run the gate against the new head.", prNumber, first.head, second.head))
@@ -1646,7 +1702,7 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 		return nil, nil
 	}
 	if driftRes, err := verifyPostPaginationStateUnchanged(snap1); err != nil {
-		return fail("%v", err)
+		return ghErrorResult(prNumber, "ERROR", "GraphQL review check failed closed: "+err.Error()), fmt.Errorf("%w: %v", errPostPaginationVerifyFailed, err)
 	} else if driftRes != nil {
 		return *driftRes, nil
 	}
@@ -1685,6 +1741,8 @@ func restPaginate(ctx context.Context, endpoint, workspace string) ([]map[string
 	return nil, fmt.Errorf("%s: pagination exceeded %d pages", endpoint, maxReviewPages)
 }
 
+var errPostPaginationVerifyFailed = errors.New("GraphQL post-pagination re-verification failed")
+
 // RunGhReviewCheck queries GitHub PR reviews and comments via `gh` CLI (GraphQL first, REST fallback).
 func RunGhReviewCheck(prNumber int, repo, workspace string, requireCopilotReview bool) ReviewCheckResult {
 	return RunGhReviewCheckContext(context.Background(), prNumber, repo, workspace, requireCopilotReview)
@@ -1695,6 +1753,9 @@ func RunGhReviewCheckContext(ctx context.Context, prNumber int, repo, workspace 
 	gqlRes, gqlErr := RunGhGraphQLReviewCheckContext(ctx, prNumber, repo, workspace, requireCopilotReview)
 	if gqlErr == nil {
 		return gqlRes
+	}
+	if errors.Is(gqlErr, errPostPaginationVerifyFailed) {
+		return verifyFailed(prNumber, gqlRes.HeadRefOID, gqlRes.Summary)
 	}
 	if ctx.Err() != nil {
 		return verifyFailed(prNumber, "", fmt.Sprintf("review check aborted: %v (primary GraphQL error: %v)", ctx.Err(), gqlErr))
@@ -1747,6 +1808,7 @@ func RunGhReviewCheckContext(ctx context.Context, prNumber int, repo, workspace 
 	for _, ic := range meta.IssueComments {
 		ic["author_type"] = asMap(ic["user"])["type"]
 	}
+	pass1Fingerprint := ComputeSameHeadStateFingerprint(head, meta.CopilotRequested, reviews, comments, meta.IssueComments)
 	rc, out, stderr, err = runGh(ctx, []string{"gh", "api", fmt.Sprintf("repos/%s/pulls/%d", repoSlug, prNumber)}, workspace, 60*time.Second)
 	if err != nil || rc != 0 {
 		return fail("unable to re-fetch the PR resource: %s", strings.TrimSpace(stderr))
@@ -1755,19 +1817,49 @@ func RunGhReviewCheckContext(ctx context.Context, prNumber int, repo, workspace 
 	if err := decodeJSON(out, &latestDoc); err != nil {
 		return fail("invalid PR JSON on re-check: %v", err)
 	}
-	if latestHead, _ := asMap(latestDoc["head"])["sha"].(string); latestHead != head {
+	latestHead, _ := asMap(latestDoc["head"])["sha"].(string)
+	if latestHead != head {
 		res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: head changed during review pagination (%s -> %s); re-run the gate against the new head.", prNumber, head, latestHead))
 		res.HeadRefOID = latestHead
 		return res
 	}
 	latestRequested, _ := latestDoc["requested_reviewers"].([]any)
+	latestCopilotRequested := false
 	for _, rr := range latestRequested {
-		if login, _ := asMap(rr)["login"].(string); isCopilotRequester(login) && !meta.CopilotRequested {
-			res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: a Copilot review was requested during review pagination; re-run the gate once it completes.", prNumber))
-			res.HeadRefOID = head
-			res.CopilotReviewPending = true
-			return res
+		if login, _ := asMap(rr)["login"].(string); isCopilotRequester(login) {
+			latestCopilotRequested = true
+			if !meta.CopilotRequested {
+				res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: a Copilot review was requested during review pagination; re-run the gate once it completes.", prNumber))
+				res.HeadRefOID = head
+				res.CopilotReviewPending = true
+				return res
+			}
 		}
+	}
+	reviews2, err := restPaginate(ctx, fmt.Sprintf("repos/%s/pulls/%d/reviews", repoSlug, prNumber), workspace)
+	if err != nil {
+		return fail("re-check %v", err)
+	}
+	comments2, err := restPaginate(ctx, fmt.Sprintf("repos/%s/pulls/%d/comments", repoSlug, prNumber), workspace)
+	if err != nil {
+		return fail("re-check %v", err)
+	}
+	issueComments2, err := restPaginate(ctx, fmt.Sprintf("repos/%s/issues/%d/comments", repoSlug, prNumber), workspace)
+	if err != nil {
+		return fail("re-check %v", err)
+	}
+	for _, r := range reviews2 {
+		r["database_id"] = idString(r["id"])
+		r["commit_oid"] = idString(r["commit_id"])
+	}
+	for _, ic := range issueComments2 {
+		ic["author_type"] = asMap(ic["user"])["type"]
+	}
+	pass2Fingerprint := ComputeSameHeadStateFingerprint(latestHead, latestCopilotRequested, reviews2, comments2, issueComments2)
+	if pass2Fingerprint != pass1Fingerprint {
+		res := ghErrorResult(prNumber, "WAITING_FOR_REVIEW", fmt.Sprintf("PR #%d: review state changed during REST pagination (%s -> %s); re-run the gate.", prNumber, pass1Fingerprint, pass2Fingerprint))
+		res.HeadRefOID = head
+		return res
 	}
 	for _, c := range comments {
 		if isCopilotAuthor(extractAuthorLogin(c)) {
