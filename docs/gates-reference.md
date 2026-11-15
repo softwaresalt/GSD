@@ -675,8 +675,9 @@ where the `SAFE_CLOSE` observation set includes it.
 `cascade-close` command validates its `pre_close` record before writing it, and
 this gate checks the closure artifact's `close_path`, `close_evidence`, and the
 record it names before the artifact is committed. The `pipeline-topology` gate's
-predecessor-closure predicate (`EvaluatePredecessorClosureComplete` /
-`ClosureArtifactComplete` in `internal/gates/topology.go`) does **not** enforce them: it reads only
+predecessor-closure predicate (`EvaluatePredecessorClosureComplete` in
+`internal/gates/topology.go` invoking `ClosureArtifactComplete` in
+`internal/gates/closure_contract.go`) does **not** enforce them: it reads only
 `compaction_status` (or legacy `compaction`) and `closure_status` with its
 `conditions`, and never reads `close_path`, `close_evidence`, or the evidence
 record. A successor's `pre_claim` therefore does not re-verify the close path, so
