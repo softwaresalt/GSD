@@ -12,7 +12,7 @@ attempts:
       dispatch_mode: multi-agent
       p0_open: 0
       p1_open: 0
-      plan_revision: 3
+      plan_revision: 4
       verdict: PASS
 latest_artifact: docs/reviews/2026-11-14-post-240s-stabilization-detector-parity-and-linter-plan-review.md
 latest_attempt: 2
