@@ -264,7 +264,7 @@ func validateCarryForwardPath(p string, isDir bool) error {
 			return errors.New(".git segments are not allowed")
 		}
 		for _, r := range seg {
-			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '.' && r != '_' && r != '-' {
 				return fmt.Errorf("character %q is not allowed", r)
 			}
 		}
