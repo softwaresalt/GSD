@@ -245,24 +245,32 @@ gsd gate pre-review --base <ref> [--json]
 
 | Flag | Default | Description |
 |---|---|---|
-| `--base <ref>` | *required* | Git ref to diff against; head is always `HEAD`. Both refs must resolve to a full 40-hex-character SHA through the same option-injection-safe resolution used by `gate check` — an unresolvable or option-like `--base` exits 2 with no report written. |
-| `--json` | off | Emit the pre-review payload as JSON. |
+| `--base <ref>` | *required* | Git ref passed to `gates.DiscoverChangedFiles(".", false, baseRef)` to scope target files for detector applicability. Option-injection guard rejects any `--base` value starting with `-` (exit `2`). |
+| `--json` | off | Emit the assembled `detectors.AssembleSignals` report via `detectors.RenderJSONReport` instead of the default Markdown summary (`detectors.RenderMarkdownSummary`). |
 
-The command loads the workspace's `detectors` registry, evaluates each node's
-applicability against the changed-path/shipment/workspace-surface context, runs
-every applicable node's producer/validator pair, and emits an append-only,
-epoch-keyed report under **`.gsd/gates/pre-review/{head_sha}-{fingerprint}.json`**
-(never overwritten — a new epoch key is derived whenever the registry version,
-schema version, or resolved tool versions change).
+`runGatePreReview` in `internal/cli/cli.go` registers the built-in Go detectors
+(`art.Register`, `par.Register`, `doc.Register`), discovers changed files relative
+to `--base <ref>`, constructs a `detectors.DetectorContext` for `.`, evaluates
+each detector via `detectors.AssembleSignals`, and prints either the JSON signal
+report (`--json`) or the Markdown summary. Pre-review evaluation is report-only.
+
+#### Built-in pre-review detectors
+
+| Detector ID | Package | Scope & Purpose |
+|---|---|---|
+| `ART-01` | `internal/detectors/art` | Validates structural artifact/markdown section markers (`<!-- ... -->`) outside fenced code blocks and checks required section conformity. |
+| `ART-02` | `internal/detectors/art` | Validates backlog/plan/task structure, width budgets, `harness-surface:*` declarations, and symlink/root containment. |
+| `PAR-01` | `internal/detectors/par` | Checks cross-surface golden parity across `.gsd/harness-manifest.yaml` (and external `GSDHome`/bundle template sources), `.mcp.json` vs. `ProjectionAllowlist`, and `.gsd/backlog-registry.yaml`. |
+| `DOC-01` | `internal/detectors/doc` | Validates post-merge closure documentation consistency (`closure_status`, `compaction_status`, `close_evidence` SHA/`close_path` identity, and symlinked evidence targets). |
 
 **Exit codes**
 
 | Code | Meaning |
 |---|---|
-| `0` | Registry loaded and evaluated (including when individual detector nodes report `failed` — pre-review is report-only and never blocks on a normal finding). |
-| `2` | Invalid detector registry (malformed config, unknown ref, cycle, disallowed `producer.kind`/`mode`), an unresolvable/option-like `--base`/head ref, or any evaluated node reporting `status: "invalid"` (a detector-implementation SDK contract violation — e.g. a validator returning something other than a `NodeResult` — distinct from a normal report-only `failed`/`insufficient_evidence` finding). |
+| `0` | Built-in detectors registered and evaluated (including when detectors emit findings — pre-review is report-only and never blocks on normal findings). |
+| `2` | Missing `--base <ref>`, invalid `--base` value starting with `-`, unknown flag, or built-in detector registration failure. |
 
-Codes `1` and `3` are never emitted by this command; any occurrence is a
+Codes `1` and `3` are never emitted by `runGatePreReview`; any occurrence is a
 regression.
 
 ## Where the Harness Invokes Gates
