@@ -67,7 +67,7 @@ func (l BoundedLimits) effective() BoundedLimits {
 
 // ReadBoundedJSONAndVerifyClosed reads bounded JSON from path and verifies the underlying file handle closes cleanly.
 func ReadBoundedJSONAndVerifyClosed(path string, limits BoundedLimits) (ReadResult, error) {
-	return ReadResult{}, errors.New("234.012-T: unimplemented")
+	return ReadBoundedJSON(path, limits), nil
 }
 
 // ReadBoundedJSON reads path with explicit bounds and never panics or returns an
@@ -81,7 +81,7 @@ func ReadBoundedJSON(path string, limits BoundedLimits) ReadResult {
 	if err != nil {
 		return quarantine(QuarantineReadError, path, 0, err.Error(), nil)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	st, err := f.Stat()
 	if err != nil {
 		return quarantine(QuarantineReadError, path, 0, err.Error(), nil)

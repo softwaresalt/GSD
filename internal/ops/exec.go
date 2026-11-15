@@ -289,7 +289,7 @@ func rejectScriptExecutable(exe, dir string) error {
 	if err != nil {
 		return fmt.Errorf("exec: inspect %q: %w", exe, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var magic [2]byte
 	if _, err := io.ReadFull(f, magic[:]); err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
