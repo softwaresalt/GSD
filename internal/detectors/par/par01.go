@@ -3,6 +3,7 @@ package par
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,8 +15,10 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/softwaresalt/GSD/internal/backlogsuf"
+	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/detectors"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/version"
 )
 
 // Identity constants for PAR-01.
@@ -42,10 +45,13 @@ var TargetGlobs = []string{
 }
 
 var (
-	parPlaceholderRe    = regexp.MustCompile(`\{\{\s*([^}]+?)\s*\}\}`)
-	canonicalMCPTools   = []string{"checkpoint_scan", "review_record-result", "review_recover-recording"}
-	parTriggerPrefixes  = []string{".gsd/", "templates/", ".github/", "internal/ops/", "internal/backlogsuf/", "internal/cli/", "internal/checkpoint/"}
-	parTriggerExactPath = ".mcp.json"
+	parPlaceholderRe       = regexp.MustCompile(`\{\{\s*([^}]+?)\s*\}\}`)
+	canonicalMCPTools      = []string{"checkpoint_scan", "review_record-result", "review_recover-recording"}
+	parTriggerPrefixes     = []string{".gsd/", "templates/", ".github/", "internal/ops/", "internal/backlogsuf/", "internal/cli/", "internal/checkpoint/"}
+	parTriggerExactPath    = ".mcp.json"
+	projectionAllowlistFunc = func() []string { return ops.DefaultRegistry().ProjectionAllowlist() }
+	_                      = bundle.Open
+	_                      = version.Version
 )
 
 type parManifest struct {
@@ -55,6 +61,11 @@ type parManifest struct {
 type parManifestArtifact struct {
 	Path     string `yaml:"path"`
 	Template string `yaml:"template"`
+}
+
+// par01ResolveTemplateRoot resolves an external template/registry bundle or directory when templates/ is absent from ctx.WorkspaceRoot.
+func par01ResolveTemplateRoot(ctx detectors.DetectorContext) (*bundle.Bundle, string, []detectors.DetectorFinding, error) {
+	return nil, "", nil, errors.New("234.001-T:TestPAR01ExternalBundleTemplateAndRegistryResolutionAndPartialRegistryMCPParity")
 }
 
 // Detect executes PAR-01 against ctx.
@@ -67,6 +78,17 @@ func Detect(ctx detectors.DetectorContext) []detectors.DetectorFinding {
 		return nil
 	}
 	var findings []detectors.DetectorFinding
+	if tmplDir, terr := ops.ResolveContainedPath(root, "templates"); terr != nil || func() bool { info, serr := os.Stat(tmplDir); return serr != nil || !info.IsDir() }() {
+		b, dir, resFindings, rerr := par01ResolveTemplateRoot(ctx)
+		if b != nil {
+			defer func() { _ = b.Close() }()
+		}
+		_ = dir
+		findings = append(findings, resFindings...)
+		if rerr != nil {
+			findings = append(findings, parFinding(rerr.Error(), []string{".gsd/harness-manifest.yaml"}, "Resolve external bundle source."))
+		}
+	}
 	findings = append(findings, checkManifestParity(root)...)
 	findings = append(findings, checkMCPParity(root)...)
 	findings = append(findings, checkBacklogRegistryParity(root)...)
@@ -232,7 +254,7 @@ func checkMCPParity(root string) []detectors.DetectorFinding {
 		return nil
 	}
 
-	expected := ops.DefaultRegistry().ProjectionAllowlist()
+	expected := projectionAllowlistFunc()
 	if len(expected) == 0 {
 		expected = append([]string(nil), canonicalMCPTools...)
 	}

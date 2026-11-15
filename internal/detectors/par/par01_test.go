@@ -1,6 +1,7 @@
 package par
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -256,4 +257,196 @@ func TestPAR01ZeroFindingsOnCurrentRepository(t *testing.T) {
 	if len(findings) != 0 {
 		t.Fatalf("expected 0 PAR-01 findings on current repository, got %d: %+v", len(findings), findings)
 	}
+}
+
+func writeParZipBundle(t *testing.T, zipPath string, files map[string]string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(zipPath), 0o755); err != nil {
+		t.Fatalf("mkdir zip dir %s: %v", zipPath, err)
+	}
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatalf("create zip %s: %v", zipPath, err)
+	}
+	zw := zip.NewWriter(f)
+	for name, body := range files {
+		w, werr := zw.Create(name)
+		if werr != nil {
+			t.Fatalf("zip create %s: %v", name, werr)
+		}
+		if _, werr := w.Write([]byte(body)); werr != nil {
+			t.Fatalf("zip write %s: %v", name, werr)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip writer: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close zip file: %v", err)
+	}
+}
+
+func consumerParWorkspace(t *testing.T, regYAML string) string {
+	t.Helper()
+	ws := t.TempDir()
+	writeParTestFile(t, ws, ".github/agents/_ship.agent.md", "# Ship mirror\n")
+	writeParTestFile(t, ws, ".gsd/harness-manifest.yaml", `schema_version: "1.1.0"
+artifacts:
+  - path: ".github/agents/_ship.agent.md"
+    template: "agents/ship.agent.md.tmpl"
+    checksum: "abc"
+`)
+	mcpPayload := map[string]any{
+		"mcpServers": map[string]any{
+			"gsd": map[string]any{
+				"tools": []string{"checkpoint_scan", "review_record-result", "review_recover-recording"},
+			},
+		},
+	}
+	b, _ := json.Marshal(mcpPayload)
+	writeParTestFile(t, ws, ".mcp.json", string(b)+"\n")
+	writeParTestFile(t, ws, ".gsd/backlog-registry.yaml", regYAML)
+	return ws
+}
+
+func TestPAR01ExternalBundleTemplateAndRegistryResolutionAndPartialRegistryMCPParity(t *testing.T) {
+	const marker = "234.001-T:TestPAR01ExternalBundleTemplateAndRegistryResolutionAndPartialRegistryMCPParity"
+	regYAML := `schema_version: "1.0.0"
+tool_name: "backlogit"
+tool_type: "both"
+directory: ".backlogit"
+cli:
+  binary: "backlogit"
+operations:
+  get_task:
+    mcp_tool: "backlogit_get_item"
+    cli_command: "backlogit get {{id}}"
+    params:
+      task_id: "id"
+  poll_hook_events:
+    mcp_tool: "backlogit_poll_hook_events"
+    cli_command: "backlogit hooks poll --consumer-id {{consumer_id}}"
+    params:
+      consumer_id: "consumer_id"
+  ack_hook_events:
+    mcp_tool: "backlogit_ack_hook_events"
+    cli_command: "backlogit hooks ack --consumer-id {{consumer_id}} --seq {{seq}}"
+    params:
+      consumer_id: "consumer_id"
+      seq: "seq"
+  log_telemetry:
+    mcp_tool: "backlogit_log_telemetry"
+    params:
+      event_type: "event_type"
+field_mapping:
+  task_id: "id"
+`
+
+	t.Run("TestPAR01ResolvesTemplatesFromExternalGSDHomeBundle", func(t *testing.T) {
+		t.Run("metadata_gsd_home_valid_and_missing_template_and_registry_drift", func(t *testing.T) {
+			ws := consumerParWorkspace(t, regYAML)
+			extHome := t.TempDir()
+			writeParTestFile(t, extHome, "templates/agents/ship.agent.md.tmpl", "# Ship tmpl\n")
+			writeParTestFile(t, extHome, "templates/backlog/registries/backlogit.registry.yaml", regYAML)
+
+			ctx := detectors.NewDetectorContext(ws)
+			ctx.DetectorMetadata["gsd_home"] = extHome
+			if findings := Detect(ctx); len(findings) != 0 {
+				t.Fatalf("%s: expected 0 findings with valid metadata gsd_home, got %+v", marker, findings)
+			}
+
+			// Missing template in external gsd_home must emit PAR-01 finding.
+			if err := os.Remove(filepath.Join(extHome, "templates", "agents", "ship.agent.md.tmpl")); err != nil {
+				t.Fatal(err)
+			}
+			if findings := Detect(ctx); len(findings) == 0 {
+				t.Fatalf("%s: expected PAR-01 finding when template is missing from external gsd_home", marker)
+			}
+
+			// Restore template and drift backlog registry vs external gsd_home.
+			writeParTestFile(t, extHome, "templates/agents/ship.agent.md.tmpl", "# Ship tmpl\n")
+			writeParTestFile(t, ws, ".gsd/backlog-registry.yaml", regYAML+"  extra_op:\n    mcp_tool: \"backlogit_extra\"\n")
+			if findings := Detect(ctx); len(findings) == 0 {
+				t.Fatalf("%s: expected PAR-01 finding when .gsd/backlog-registry.yaml drifts from external gsd_home", marker)
+			}
+		})
+
+		t.Run("env_gsd_home_bundle_dir", func(t *testing.T) {
+			ws := consumerParWorkspace(t, regYAML)
+			extHome := t.TempDir()
+			writeParTestFile(t, extHome, "templates/agents/ship.agent.md.tmpl", "# Ship tmpl\n")
+			writeParTestFile(t, extHome, "templates/backlog/registries/backlogit.registry.yaml", regYAML)
+			t.Setenv("GSD_HOME", extHome)
+			ctx := detectors.NewDetectorContext(ws)
+			if findings := Detect(ctx); len(findings) != 0 {
+				t.Fatalf("%s: expected 0 findings with GSD_HOME, got %+v", marker, findings)
+			}
+		})
+
+		t.Run("workspace_dot_gsd_zip_bundle_valid_and_mismatched_version", func(t *testing.T) {
+			ws := consumerParWorkspace(t, regYAML)
+			zipPath := filepath.Join(ws, ".gsd", "gsd-assets.zip")
+			writeParZipBundle(t, zipPath, map[string]string{
+				"templates/agents/ship.agent.md.tmpl":                  "# Ship tmpl\n",
+				"templates/backlog/registries/backlogit.registry.yaml": regYAML,
+			})
+			t.Setenv("GSD_HOME", "")
+			ctx := detectors.NewDetectorContext(ws)
+			if findings := Detect(ctx); len(findings) != 0 {
+				t.Fatalf("%s: expected 0 findings with .gsd/gsd-assets.zip, got %+v", marker, findings)
+			}
+
+			// Mismatched versioned bundle .gsd/gsd-assets-v0.0.1.zip must NOT fall back to ResolveArchiveInDir
+			// and must emit a high-severity PAR-01 finding preserving ErrBundleVersionMismatch.
+			wsMismatch := consumerParWorkspace(t, regYAML)
+			badZip := filepath.Join(wsMismatch, ".gsd", "gsd-assets-v0.0.1.zip")
+			writeParZipBundle(t, badZip, map[string]string{
+				"templates/agents/ship.agent.md.tmpl":                  "# Ship tmpl\n",
+				"templates/backlog/registries/backlogit.registry.yaml": regYAML,
+			})
+			findings := Detect(detectors.NewDetectorContext(wsMismatch))
+			if len(findings) == 0 {
+				t.Fatalf("%s: expected high-severity PAR-01 finding for mismatched .gsd/gsd-assets-v0.0.1.zip", marker)
+			}
+			foundHigh := false
+			for _, f := range findings {
+				if f.DetectorID == DetectorID && f.Severity == "high" &&
+					(strings.Contains(strings.ToLower(f.Summary), "version") || strings.Contains(strings.ToLower(f.Summary), "bundle")) {
+					foundHigh = true
+				}
+			}
+			if !foundHigh {
+				t.Fatalf("%s: expected high-severity bundle version mismatch finding, got %+v", marker, findings)
+			}
+
+			// Invalid .gsd/runtime-manifest.json must fail closed with high-severity PAR-01 finding.
+			wsBadRM := consumerParWorkspace(t, regYAML)
+			writeParTestFile(t, wsBadRM, ".gsd/runtime-manifest.json", "{not-json")
+			rmFindings := Detect(detectors.NewDetectorContext(wsBadRM))
+			if len(rmFindings) == 0 {
+				t.Fatalf("%s: expected PAR-01 finding for invalid .gsd/runtime-manifest.json", marker)
+			}
+			rmHigh := false
+			for _, f := range rmFindings {
+				if f.DetectorID == DetectorID && f.Severity == "high" && strings.Contains(strings.ToLower(f.Summary), "runtime-manifest") {
+					rmHigh = true
+				}
+			}
+			if !rmHigh {
+				t.Fatalf("%s: expected high-severity runtime-manifest finding, got %+v", marker, rmFindings)
+			}
+		})
+	})
+
+	t.Run("partial_registry_projection_allowlist_merges_canonical_mcp_tools", func(t *testing.T) {
+		ws := validParWorkspace(t)
+		orig := projectionAllowlistFunc
+		projectionAllowlistFunc = func() []string { return []string{"checkpoint_scan"} }
+		t.Cleanup(func() { projectionAllowlistFunc = orig })
+
+		findings := Detect(detectors.NewDetectorContext(ws))
+		if len(findings) != 0 {
+			t.Fatalf("%s: expected 0 findings when projectionAllowlistFunc returns partial allowlist [checkpoint_scan], got %+v", marker, findings)
+		}
+	})
 }
