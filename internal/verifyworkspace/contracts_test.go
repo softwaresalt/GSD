@@ -513,13 +513,13 @@ func TestOrdinaryConsumerEscalationParityAnd140ConfigTemplateVariables(t *testin
 	t.Run("deriveTemplateVariables_140_slots", func(t *testing.T) {
 		varsDefault := deriveTemplateVariables(wsAbs, map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}, true)
 		for k, want := range map[string]string{
-			"CONFIG_SCHEMA_VERSION":         "1.3.0",
-			"UNAVAILABLE_ROUTES_YAML":       "",
-			"UNAVAILABLE_FAMILIES_YAML":     "",
-			"STAGE_ESCALATION_CHAIN_YAML":   "",
+			"CONFIG_SCHEMA_VERSION":          "1.3.0",
+			"UNAVAILABLE_ROUTES_YAML":        "",
+			"UNAVAILABLE_FAMILIES_YAML":      "",
+			"STAGE_ESCALATION_CHAIN_YAML":    "",
 			"STAGE_ESCALATION_DIRECT_PREFIX": "",
-			"SHIP_ESCALATION_CHAIN_YAML":    "",
-			"SHIP_ESCALATION_DIRECT_PREFIX": "",
+			"SHIP_ESCALATION_CHAIN_YAML":     "",
+			"SHIP_ESCALATION_DIRECT_PREFIX":  "",
 		} {
 			if varsDefault[k] != want {
 				t.Fatalf("%s: default %s = %q, want %q", marker, k, varsDefault[k], want)

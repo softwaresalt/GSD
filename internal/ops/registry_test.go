@@ -297,9 +297,9 @@ func TestOpsCaptureFilePreStateAndDriveRelativeContainment(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		cand       string
-		wantDrive  bool
-		wantAmbig  bool
+		cand      string
+		wantDrive bool
+		wantAmbig bool
 	}{
 		{"C:foo", true, true},
 		{"Z:", true, true},
