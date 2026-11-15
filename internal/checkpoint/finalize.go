@@ -231,10 +231,11 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 	}
 
 	var expectedSHA string
-	if root, err := backlogroot.Resolve(workspace, nil); err == nil {
-		if rel, rerr := filepath.Rel(workspace, filepath.Join(root, "checkpoints", filename)); rerr == nil {
-			if pre, perr := ops.CaptureFilePreState(workspace, rel); perr == nil && pre.Exists {
-				expectedSHA = pre.SHA256Hex
+	if absWS, aerr := filepath.Abs(workspace); aerr == nil {
+		if root, err := backlogroot.Resolve(absWS, nil); err == nil {
+			if rawBytes, _, perr := ops.ReadContainedReviewFile(absWS, filepath.Join(root, "checkpoints", filename), 4<<20); perr == nil {
+				sum := sha256.Sum256(rawBytes)
+				expectedSHA = hex.EncodeToString(sum[:])
 			}
 		}
 	}
@@ -331,12 +332,12 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 	if err != nil {
 		return TerminalProof{}, fmt.Errorf("resolve backlog root: %w", err)
 	}
-	archivePath := filepath.Join(backlogRoot, "archive", shipmentID+".md")
-	st, err := os.Lstat(archivePath)
-	if err != nil || !st.Mode().IsRegular() {
-		return TerminalProof{}, fmt.Errorf("archived shipment record %s does not exist as a regular file", archivePath)
+	absWS, err := filepath.Abs(workspace)
+	if err != nil {
+		return TerminalProof{}, fmt.Errorf("resolve workspace: %w", err)
 	}
-	archiveBytes, err := os.ReadFile(archivePath)
+	archivePath := filepath.Join(backlogRoot, "archive", shipmentID+".md")
+	archiveBytes, _, err := ops.ReadContainedReviewFile(absWS, archivePath, 4<<20)
 	if err != nil {
 		return TerminalProof{}, fmt.Errorf("read archived shipment record %s: %w", archivePath, err)
 	}
@@ -354,10 +355,6 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 	if err != nil {
 		return TerminalProof{}, fmt.Errorf("resolve closure dir: %w", err)
 	}
-	absWS, err := filepath.Abs(workspace)
-	if err != nil {
-		return TerminalProof{}, fmt.Errorf("resolve workspace: %w", err)
-	}
 	closureRel, err := filepath.Rel(absWS, closureDir)
 	if err != nil || strings.HasPrefix(closureRel, "..") {
 		return TerminalProof{}, fmt.Errorf("closure dir %s is outside workspace %s", closureDir, absWS)
@@ -366,6 +363,9 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 	baseRef := extractStringField(rec.Context, "base_ref_name", "base_branch")
 	if baseRef == "" {
 		baseRef = "main"
+	}
+	if gates.ValidateBranchShortName(baseRef) != nil || gates.IsOptionLike(baseRef) || strings.Contains(baseRef, ":") {
+		return TerminalProof{}, fmt.Errorf("checkpoint %s has invalid baseRef %q", filename, baseRef)
 	}
 
 	// Verify closure artifact is committed on origin/<baseRefName> and passes gates.ClosureArtifactComplete.
@@ -456,15 +456,15 @@ func AutoFinalizeEligibleCheckpoints(ctx context.Context, workspace, callerRole 
 		if rerr != nil {
 			continue
 		}
-		pre, perr := ops.CaptureFilePreState(absWS, relPath)
-		if perr != nil || !pre.Exists {
+		rawBytes, _, perr := ops.ReadContainedReviewFile(absWS, relPath, 4<<20)
+		if perr != nil {
 			continue
 		}
-		if out := ClassifyBytes(pre.RawBytes, OriginHarness); out.Blocking {
+		if out := ClassifyBytes(rawBytes, OriginHarness); out.Blocking {
 			continue
 		}
 		var rec CheckpointRecord
-		if err := json.Unmarshal(pre.RawBytes, &rec); err != nil {
+		if err := json.Unmarshal(rawBytes, &rec); err != nil {
 			continue
 		}
 		if rec.Status != "active" || rec.Agent != callerRole {
@@ -474,7 +474,8 @@ func AutoFinalizeEligibleCheckpoints(ctx context.Context, workspace, callerRole 
 		if verr != nil {
 			continue
 		}
-		proof.ExpectedSHA256 = pre.SHA256Hex
+		sum := sha256.Sum256(rawBytes)
+		proof.ExpectedSHA256 = hex.EncodeToString(sum[:])
 		candidates = append(candidates, proof)
 	}
 	return candidates, nil
@@ -581,6 +582,56 @@ func finalizeBackoffDelay(retry int, randBytes func([]byte) error) time.Duration
 	return base + time.Duration(binary.LittleEndian.Uint64(b[:])%uint64(50*time.Millisecond))
 }
 
+// VerifyCheckpointUnchangedBeforeResolve re-reads the checkpoint via handle-bound
+// single-link containment, verifies its SHA-256 digest matches expectedSHA256,
+// classifies it, and confirms active ownership by callerRole.
+func VerifyCheckpointUnchangedBeforeResolve(workspace, filename, callerRole, expectedSHA256 string) (CheckpointRecord, error) {
+	if callerRole != "stage" && callerRole != "ship" {
+		return CheckpointRecord{}, fmt.Errorf("invalid caller role %q: must be stage or ship", callerRole)
+	}
+	if err := validateCheckpointBasename(filename); err != nil {
+		return CheckpointRecord{}, err
+	}
+	if strings.TrimSpace(expectedSHA256) == "" {
+		return CheckpointRecord{}, errors.New("expectedSHA256 is required")
+	}
+	absWS, err := filepath.Abs(workspace)
+	if err != nil {
+		return CheckpointRecord{}, err
+	}
+	backlogRoot, err := backlogroot.Resolve(absWS, nil)
+	if err != nil {
+		return CheckpointRecord{}, fmt.Errorf("checkpoint store unavailable: %w", err)
+	}
+	ckptPath := filepath.Join(backlogRoot, "checkpoints", filename)
+	if _, err := ops.ResolveContainedPath(absWS, ckptPath); err != nil {
+		return CheckpointRecord{}, err
+	}
+	rawBytes, _, err := ops.ReadContainedReviewFile(absWS, ckptPath, 4<<20)
+	if err != nil {
+		return CheckpointRecord{}, fmt.Errorf("capture checkpoint pre-state: %w", err)
+	}
+	sum := sha256.Sum256(rawBytes)
+	gotSHA := hex.EncodeToString(sum[:])
+	if gotSHA != expectedSHA256 {
+		return CheckpointRecord{}, fmt.Errorf("%w: checkpoint %s digest changed (got %s, expected %s)", ops.ErrCASConflict, filename, gotSHA, expectedSHA256)
+	}
+	if out := ClassifyBytes(rawBytes, OriginHarness); out.Blocking {
+		return CheckpointRecord{}, fmt.Errorf("checkpoint %s failed harness classification (%s): %s", filename, out.Token, out.Reason)
+	}
+	var rec CheckpointRecord
+	if err := json.Unmarshal(rawBytes, &rec); err != nil {
+		return CheckpointRecord{}, fmt.Errorf("decode checkpoint %s: %w", filename, err)
+	}
+	if rec.Status != "active" {
+		return CheckpointRecord{}, fmt.Errorf("checkpoint %s status is %q, not active", filename, rec.Status)
+	}
+	if rec.Agent != callerRole {
+		return CheckpointRecord{}, fmt.Errorf("checkpoint %s is owned by %q, not caller role %q (P-010)", filename, rec.Agent, callerRole)
+	}
+	return rec, nil
+}
+
 // AutoFinalizeCheckpointWithCAS resolves a single explicitly selected and confirmed
 // checkpoint after re-verifying its pre-state under the cooperating-writer lock.
 func AutoFinalizeCheckpointWithCAS(ctx context.Context, workspace, callerRole, filename string, confirmed bool, proof TerminalProof, cfg ...ops.CASBackoffConfig) (FinalizeResult, error) {
@@ -609,15 +660,6 @@ func AutoFinalizeCheckpointWithCAS(ctx context.Context, workspace, callerRole, f
 	}
 
 	absWS, err := filepath.Abs(workspace)
-	if err != nil {
-		return FinalizeResult{}, err
-	}
-	backlogRoot, err := backlogroot.Resolve(absWS, nil)
-	if err != nil {
-		return FinalizeResult{}, fmt.Errorf("checkpoint store unavailable: %w", err)
-	}
-	ckptPath := filepath.Join(backlogRoot, "checkpoints", filename)
-	relPath, err := filepath.Rel(absWS, ckptPath)
 	if err != nil {
 		return FinalizeResult{}, err
 	}
@@ -661,28 +703,8 @@ func AutoFinalizeCheckpointWithCAS(ctx context.Context, workspace, callerRole, f
 		}
 	}()
 
-	pre, err := ops.CaptureFilePreState(absWS, relPath)
-	if err != nil {
-		return FinalizeResult{}, fmt.Errorf("capture checkpoint pre-state: %w", err)
-	}
-	if !pre.Exists {
-		return FinalizeResult{}, fmt.Errorf("checkpoint %s does not exist", filename)
-	}
-	if pre.SHA256Hex != proof.ExpectedSHA256 {
-		return FinalizeResult{}, fmt.Errorf("%w: checkpoint %s digest changed (got %s, expected %s)", ops.ErrCASConflict, filename, pre.SHA256Hex, proof.ExpectedSHA256)
-	}
-	if out := ClassifyBytes(pre.RawBytes, OriginHarness); out.Blocking {
-		return FinalizeResult{}, fmt.Errorf("checkpoint %s failed harness classification (%s): %s", filename, out.Token, out.Reason)
-	}
-	var rec CheckpointRecord
-	if err := json.Unmarshal(pre.RawBytes, &rec); err != nil {
-		return FinalizeResult{}, fmt.Errorf("decode checkpoint %s: %w", filename, err)
-	}
-	if rec.Status != "active" {
-		return FinalizeResult{}, fmt.Errorf("checkpoint %s status is %q, not active", filename, rec.Status)
-	}
-	if rec.Agent != callerRole {
-		return FinalizeResult{}, fmt.Errorf("checkpoint %s is owned by %q, not caller role %q (P-010)", filename, rec.Agent, callerRole)
+	if _, err := VerifyCheckpointUnchangedBeforeResolve(absWS, filename, callerRole, proof.ExpectedSHA256); err != nil {
+		return FinalizeResult{}, err
 	}
 
 	res, err := activeRunner(ctx, absWS, []string{"backlogit", "checkpoint", "resolve", filename})
