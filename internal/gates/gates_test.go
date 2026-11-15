@@ -1107,14 +1107,6 @@ func gqlIssueComment(dbID int, assoc, body string) any {
 	return map[string]any{"databaseId": dbID, "body": body, "authorAssociation": assoc, "author": map[string]any{"login": "op"}}
 }
 
-func human(n int) []any {
-	out := make([]any, n)
-	for i := range out {
-		out[i] = gqlReview(1000+i, fmt.Sprintf("H%d", i), "COMMENTED", testHead, "", "human")
-	}
-	return out
-}
-
 func TestReviewCheckContextPropagatedAndCancelled(t *testing.T) {
 	type ctxKey struct{}
 	var seen []context.Context
@@ -2408,6 +2400,53 @@ func TestPredecessorClosureEvaluationUsesConfiguredClosureDir(t *testing.T) {
 	passed, token, _, err := EvaluatePredecessorClosureComplete(ws, "2-S")
 	if err != nil || passed || token != TokenPredecessorClosureIncomplete {
 		t.Fatalf("an open closure under the configured directory must block: passed=%v token=%q err=%v", passed, token, err)
+	}
+}
+
+func TestGatesLoadWorkspaceEngineCompatibilitySequenceAndMappingOverrides(t *testing.T) {
+	const marker = "234.019-T:TestGatesLoadWorkspaceEngineCompatibilitySequenceAndMappingOverrides"
+
+	ws := t.TempDir()
+	gsdDir := filepath.Join(ws, ".gsd")
+	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgYAML := `schema_version: "1.3.0"
+backlog:
+  engine_compatibility:
+    behaviors:
+      shipment_ship_flat_cascade: ["0.9"]
+`
+	regYAML := `schema_version: "1.0.0"
+tool_name: "backlogit"
+engine_compatibility:
+  behaviors:
+    shipment_ship_flat_cascade:
+      verified_minor_lines: ["0.10"]
+`
+	if err := os.WriteFile(filepath.Join(gsdDir, "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gsdDir, "backlog-registry.yaml"), []byte(regYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, behaviors := LoadWorkspaceEngineCompatibility(ws)
+	if lines := behaviors["shipment_ship_flat_cascade"]; len(lines) != 1 || lines[0] != "0.10" {
+		t.Fatalf("%s: registry mapping override = %v, want [0.10]", marker, lines)
+	}
+	resolved, ok := ResolveBehaviorEngineLines(ws, "shipment_ship_flat_cascade")
+	if !ok || len(resolved) != 1 || resolved[0] != "0.10" {
+		t.Fatalf("%s: ResolveBehaviorEngineLines = %v, %t; want [0.10], true", marker, resolved, ok)
+	}
+
+	// Remove registry override so config SequenceNode override governs.
+	if err := os.Remove(filepath.Join(gsdDir, "backlog-registry.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	seqResolved, seqOK := ResolveBehaviorEngineLines(ws, "shipment_ship_flat_cascade")
+	if !seqOK || len(seqResolved) != 1 || seqResolved[0] != "0.9" {
+		t.Fatalf("%s: config sequence override = %v, %t; want [0.9], true", marker, seqResolved, seqOK)
 	}
 	ccWrite(t, filepath.Join(ws, ".gsd", "config.yaml"), "docs:\n  root: \"../escape\"\n")
 	if _, _, _, err := EvaluatePredecessorClosureComplete(ws, "2-S"); err == nil {

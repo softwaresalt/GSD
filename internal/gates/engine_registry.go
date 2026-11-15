@@ -595,6 +595,11 @@ func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[strin
 	return cascade, behaviors
 }
 
+// ResolveBehaviorEngineLines returns the resolved verified minor lines for behaviorID in workspaceRoot.
+func ResolveBehaviorEngineLines(workspaceRoot, behaviorID string) ([]string, bool) {
+	return nil, false
+}
+
 // AssessCascadeEngineSemanticsForWorkspace evaluates a workspace's cascade contract.
 func AssessCascadeEngineSemanticsForWorkspace(workspaceRoot, probeSurface, expectedSurface, version, commit string) EngineSemanticsDecision {
 	cascadeLines, behaviorLines := LoadWorkspaceEngineCompatibility(workspaceRoot)
