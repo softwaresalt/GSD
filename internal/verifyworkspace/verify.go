@@ -374,9 +374,41 @@ func deriveRouteFamilyVariables(mr map[string]any) map[string]string {
 			nested, _ = rb["escalation"].(map[string]any)
 		}
 		prefix := strings.ToUpper(role)
-		for _, rf := range rawFields {
-			vars[prefix+"_ESCALATION_"+rf[1]] = rawEscField(nested, rf[0])
+		hasChain := false
+		if nested != nil {
+			if chainRaw, ok := nested["chain"].([]any); ok && len(chainRaw) > 0 {
+				hasChain = true
+				cb, _ := json.Marshal(chainRaw)
+				vars[prefix+"_ESCALATION_CHAIN_YAML"] = string(cb)
+			} else if chainMaps, ok := nested["chain"].([]map[string]any); ok && len(chainMaps) > 0 {
+				hasChain = true
+				cb, _ := json.Marshal(chainMaps)
+				vars[prefix+"_ESCALATION_CHAIN_YAML"] = string(cb)
+			}
 		}
+		if hasChain {
+			vars[prefix+"_ESCALATION_DIRECT_PREFIX"] = "# "
+			for _, rf := range rawFields {
+				vars[prefix+"_ESCALATION_"+rf[1]] = ""
+			}
+		} else {
+			vars[prefix+"_ESCALATION_CHAIN_YAML"] = ""
+			vars[prefix+"_ESCALATION_DIRECT_PREFIX"] = ""
+			for _, rf := range rawFields {
+				vars[prefix+"_ESCALATION_"+rf[1]] = rawEscField(nested, rf[0])
+			}
+		}
+	}
+
+	if ur := toStrSlice(mr["unavailable_routes"]); len(ur) > 0 {
+		vars["UNAVAILABLE_ROUTES_YAML"] = yamlFlowList(ur)
+	} else {
+		vars["UNAVAILABLE_ROUTES_YAML"] = ""
+	}
+	if uf := toStrSlice(mr["unavailable_families"]); len(uf) > 0 {
+		vars["UNAVAILABLE_FAMILIES_YAML"] = yamlFlowList(uf)
+	} else {
+		vars["UNAVAILABLE_FAMILIES_YAML"] = ""
 	}
 
 	t3Fallback := modelrouting.TierFallbackDict(mr, "tier3")
@@ -549,6 +581,11 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 	setDef("PROJECT_NAME", filepath.Base(workspacePath))
 	setDef("DATE", time.Now().UTC().Format("2006-01-02"))
 	setDef("CIRCUIT_BREAKER_COOLDOWN", "5 minutes")
+	if sv := strOr(config["schema_version"], ""); sv != "" {
+		vars["CONFIG_SCHEMA_VERSION"] = sv
+	} else {
+		setDef("CONFIG_SCHEMA_VERSION", "1.3.0")
+	}
 
 	configPacks := toStrSlice(config["capability_packs"])
 	manifestPacks := toStrSlice(manifest["capability_packs"])
@@ -1077,7 +1114,7 @@ func safeInstalledArtifactBytes(workspacePath, relPath string, maxBytes int64) (
 	if err != nil {
 		return nil, false, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	rootInfo, err := root.Lstat(native)
 	if err != nil {
 		return nil, false, err
@@ -1092,7 +1129,7 @@ func safeInstalledArtifactBytes(workspacePath, relPath string, maxBytes int64) (
 	if err != nil {
 		return nil, false, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	openInfo, err := f.Stat()
 	if err != nil {
 		return nil, false, err
@@ -1479,22 +1516,22 @@ func hasAllEscalationParityPairs(wsAbs string) bool {
 	return true
 }
 
+func hasAllEscalationMirrorFiles(wsAbs string) bool {
+	for _, pair := range escalationChainParityPairs {
+		if _, err := os.Stat(filepath.Join(wsAbs, filepath.FromSlash(pair[1]))); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // CheckEscalationChainDirectiveParityForWorkspace verifies the four escalation template+installed-mirror pairs
 // against external homeAbs / homeBundle templates when wsAbs is an ordinary consumer workspace without templates/.
 func CheckEscalationChainDirectiveParityForWorkspace(wsAbs, homeAbs string, homeBundle *bundle.Bundle) []string {
-	return []string{"234.002-T:TestOrdinaryConsumerEscalationParityAnd140ConfigTemplateVariables: unimplemented"}
-}
-
-// CheckEscalationChainDirectiveParity verifies the four escalation template+installed-mirror pairs
-// (escalation-protocol.instructions.md, _stage.agent.md, _ship.agent.md, workflow-policies.md):
-// each template and mirror contains every required chain/--unavailable directive token, no installed
-// mirror carries a stale route claim, and each mirror matches its LF-normalized SHA-256 checksum in
-// .gsd/harness-manifest.yaml. It returns one message per violation and nil when all pairs are in parity.
-func CheckEscalationChainDirectiveParity(home string) []string {
 	var errs []string
 	checksums := map[string]string{}
 	manifestRel := ".gsd/harness-manifest.yaml"
-	if raw, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(manifestRel))); err != nil {
+	if raw, err := os.ReadFile(filepath.Join(wsAbs, filepath.FromSlash(manifestRel))); err != nil {
 		errs = append(errs, fmt.Sprintf("%s: unreadable: %v", manifestRel, err))
 	} else {
 		var manifest struct {
@@ -1510,10 +1547,26 @@ func CheckEscalationChainDirectiveParity(home string) []string {
 			checksums[a.Path] = strings.TrimSpace(a.Checksum)
 		}
 	}
+	readTemplate := func(tmplRel string) ([]byte, error) {
+		if raw, err := os.ReadFile(filepath.Join(wsAbs, filepath.FromSlash(tmplRel))); err == nil {
+			return raw, nil
+		}
+		if homeBundle != nil {
+			if raw, err := homeBundle.ReadFile(tmplRel); err == nil {
+				return raw, nil
+			} else if homeAbs == "" {
+				return nil, err
+			}
+		}
+		if homeAbs != "" {
+			return os.ReadFile(filepath.Join(homeAbs, filepath.FromSlash(tmplRel)))
+		}
+		return os.ReadFile(filepath.Join(wsAbs, filepath.FromSlash(tmplRel)))
+	}
 	for _, pair := range escalationChainParityPairs {
 		tmplRel, mirrorRel := pair[0], pair[1]
-		tmplRaw, tmplErr := os.ReadFile(filepath.Join(home, filepath.FromSlash(tmplRel)))
-		mirrorRaw, mirrorErr := os.ReadFile(filepath.Join(home, filepath.FromSlash(mirrorRel)))
+		tmplRaw, tmplErr := readTemplate(tmplRel)
+		mirrorRaw, mirrorErr := os.ReadFile(filepath.Join(wsAbs, filepath.FromSlash(mirrorRel)))
 		if tmplErr != nil {
 			errs = append(errs, fmt.Sprintf("%s: unreadable: %v", tmplRel, tmplErr))
 		}
@@ -1553,6 +1606,15 @@ func CheckEscalationChainDirectiveParity(home string) []string {
 		}
 	}
 	return errs
+}
+
+// CheckEscalationChainDirectiveParity verifies the four escalation template+installed-mirror pairs
+// (escalation-protocol.instructions.md, _stage.agent.md, _ship.agent.md, workflow-policies.md):
+// each template and mirror contains every required chain/--unavailable directive token, no installed
+// mirror carries a stale route claim, and each mirror matches its LF-normalized SHA-256 checksum in
+// .gsd/harness-manifest.yaml. It returns one message per violation and nil when all pairs are in parity.
+func CheckEscalationChainDirectiveParity(home string) []string {
+	return CheckEscalationChainDirectiveParityForWorkspace(home, home, nil)
 }
 
 // checkCarryForwardConfig validates the operator-owned .gsd/carry-forward.yaml, when present,
@@ -1669,7 +1731,7 @@ func checkAgentSkillReferences(report map[string]any, workspacePath, gsdHome str
 	var homeBundle *bundle.Bundle
 	if b, err := bundle.Open(gsdHome); err == nil {
 		homeBundle = b
-		defer homeBundle.Close()
+		defer func() { _ = homeBundle.Close() }()
 	}
 	agentCount := 0
 	walkErr := filepath.WalkDir(filepath.Join(workspacePath, ".github", "agents"), func(p string, d os.DirEntry, err error) error {
@@ -2180,8 +2242,16 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 			"message": e,
 		})
 	}
-	if installMode, _ := manifest["install_mode"].(string); installMode == "self-install" || hasAllEscalationParityPairs(wsAbs) {
-		parityErrs := CheckEscalationChainDirectiveParity(wsAbs)
+	var homeBundle *bundle.Bundle
+	var toolCtx *ToolScopeContext
+	if b, bErr := bundle.Open(homeAbs); bErr == nil {
+		homeBundle = b
+		toolCtx = LoadToolScopeContext(homeBundle)
+		defer func() { _ = homeBundle.Close() }()
+	}
+
+	if installMode, _ := manifest["install_mode"].(string); installMode == "self-install" || hasAllEscalationParityPairs(wsAbs) || hasAllEscalationMirrorFiles(wsAbs) {
+		parityErrs := CheckEscalationChainDirectiveParityForWorkspace(wsAbs, homeAbs, homeBundle)
 		if parityErrs == nil {
 			parityErrs = []string{}
 		}
@@ -2199,14 +2269,6 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	var overridesMap map[string]any
 	if configAuthoritative {
 		overridesMap, _ = config["overrides"].(map[string]any)
-	}
-
-	var homeBundle *bundle.Bundle
-	var toolCtx *ToolScopeContext
-	if b, bErr := bundle.Open(homeAbs); bErr == nil {
-		homeBundle = b
-		toolCtx = LoadToolScopeContext(homeBundle)
-		defer func() { _ = homeBundle.Close() }()
 	}
 
 	if arts, ok := manifest["artifacts"].([]any); ok {
