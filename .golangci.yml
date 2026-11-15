@@ -12,9 +12,7 @@ run:
   modules-download-mode: readonly
 
 linters:
-  default: none
-  enable:
-    - govet
+  default: standard
   exclusions:
     paths:
       - "^references/"
