@@ -25,18 +25,21 @@ thread resolution, or by an explicit, audited operator `--force`.
 
 This gate closes the class of failure where a merge proceeds while Copilot
 review is still in flight, was requested but never completed for the latest
-push, or left unresolved review threads. See the accepted design and approved
-plan:
+push, or left unresolved review threads. See the accepted designs and approved
+plans:
 
-* [Copilot-review merge-gate deliberation](decisions/2026-07-09-copilot-review-merge-gate-deliberation.md) (accepted, hardened)
-* [Copilot-review merge-gate plan](plans/2026-07-09-copilot-review-merge-gate-plan.md) (Plan Review: APPROVED)
+* [Copilot-review body-findings gate deliberation](decisions/2026-10-08-copilot-review-body-findings-gate-deliberation.md)
+* [Copilot-review body-findings gate plan](plans/2026-10-08-copilot-review-body-findings-gate-plan.md)
+* [Copilot-review gate and recorder hardening deliberation](decisions/2026-10-30-copilot-review-gate-and-recorder-hardening-deliberation.md)
+* [Copilot-review gate and recorder hardening plan](plans/2026-10-30-copilot-review-gate-and-recorder-hardening-plan.md)
 
 ## The `gsd gate copilot-review` CLI Contract
 
 ```bash
 gsd gate copilot-review <pr> --repo <owner/name> \
     [--enforcement auto|required|disabled] [--max-wait <seconds>] \
-    [--json] [--force] [--workspace <path>] [--gh <path>]
+    [--json] [--force] [--workspace <path>] [--gh <absolute-path>] \
+    [--operator-reason <reason> | --reason <reason>]
 ```
 
 | Flag | Default | Description |
@@ -46,9 +49,10 @@ gsd gate copilot-review <pr> --repo <owner/name> \
 | `--enforcement <mode>` | `auto` | `auto` \| `required` \| `disabled` — see [Enforcement Modes](#enforcement-modes). |
 | `--max-wait <seconds>` | `0` | Bounded window to wait for an engaged reviewer to complete for the current HEAD. `0` means a single-shot check. |
 | `--json` | off | Emit the gate result as a machine-readable JSON object. |
-| `--force` | off | Operator-only audited override of a BLOCK verdict. Exits 0 and appends to the force audit log. |
-| `--workspace`, `-w` | `.` | Workspace root (used to locate the `--force` audit log). |
-| `--gh <path>` | `gh` | Path to the `gh` executable. |
+| `--force` | off | Operator-only audited override of a BLOCK verdict. Requires `--operator-reason`, exits 0, and appends to `.gsd/gates/copilot-review-force.jsonl`. |
+| `--workspace`, `-w` | `.` | Workspace root (used to locate `.gsd/gates/copilot-review-force.jsonl`). |
+| `--gh <absolute-path>` | `gh` | Absolute path to the `gh` executable (must reside outside `cwd` and `workspace`). Requires `--operator-reason`. |
+| `--operator-reason`, `--reason` | *none* | Explicit operator justification (at least 5 non-control characters) required for `--force`, `--enforcement disabled`, and custom `--gh`. |
 
 The gate queries GitHub via `gh api graphql` for the PR `headRefOid`, Copilot
 enablement signals (`reviewRequests` / `reviews`, including each review's
@@ -83,7 +87,7 @@ and the verdict message. It adds these lines when they apply:
 |---|---|
 | `auto` (default) | Detect Copilot engagement from per-PR signals. If Copilot was requested or has any review on the PR, the gate is **fail-closed** until review completes for HEAD and threads resolve. If Copilot never engaged, the gate is **not-applicable** (PASS). This preserves "advisory by default" for repositories where Copilot review is not in play. |
 | `required` | Forces fail-closed **even before** Copilot is requested. Use when the workspace mandates Copilot review on every PR. |
-| `disabled` | The gate is off and always returns `NOT_APPLICABLE` (PASS). |
+| `disabled` | Requires `--operator-reason`; writes an audited override to `.gsd/gates/copilot-review-force.jsonl` and returns `DISABLED` (PASS, exit 0), failing closed (`AUDIT_FAILED`) if the audit write fails. It is not evidence that a review was completed. |
 
 The mode is normally sourced from `copilot_review.enforcement` in the workspace
 profile (`.gsd/workspace-profile.yaml`; default `auto`). The
@@ -97,15 +101,17 @@ command.
 | Verdict | Result | Meaning |
 |---|---|---|
 | `SATISFIED` | PASS (exit 0) | Copilot review completed for the current HEAD, all Copilot threads are resolved, and every Copilot review-body finding is dispositioned (or there are none). |
-| `NOT_APPLICABLE` | PASS (exit 0) | Copilot is not in play — `enforcement: disabled`, or `auto` with no Copilot engagement on the PR. |
-| `WAITING_FOR_REVIEW` | BLOCK (exit 1) | Copilot is engaged but has not completed a review for the current HEAD. |
+| `NOT_APPLICABLE` | PASS (exit 0) | Copilot is not in play — `auto` enforcement with no Copilot engagement on the PR. |
+| `DISABLED` | PASS (exit 0) | Explicitly operator-authorized `--enforcement disabled` with a valid `--operator-reason` durably audited to `.gsd/gates/copilot-review-force.jsonl`. Not evidence that a review was completed. |
+| `WAITING_FOR_REVIEW` | BLOCK (exit 1) | Copilot is engaged or requested, or the chronologically latest / highest `databaseId` Copilot review on the current HEAD is `PENDING` or `DISMISSED`. |
 | `UNRESOLVED_THREADS` | BLOCK (exit 1) | Review completed but one or more Copilot-authored threads remain unresolved. |
 | `UNDISPOSITIONED_BODY_FINDINGS` | BLOCK (exit 1) | A completed Copilot review (any round) carries threadless body findings, and no trusted PR comment carries `Copilot-Review-Body-Disposition: <review databaseId>`. See [Review-Body Findings](#review-body-findings). |
 | `REVIEW_TIMEOUT` | BLOCK (exit 1) | `--max-wait` elapsed while still waiting for an engaged reviewer. Logged distinctly, but **still blocks**. |
 | `DETECTION_AMBIGUOUS` | BLOCK (exit 1) | Enablement or HEAD could not be determined (e.g., missing `headRefOid`, malformed response, or API reachable but enablement unknown), or a review-body disposition cannot be confirmed (for example a truncated PR comments page while findings remain undispositioned). |
-| `VERIFY_FAILED` | BLOCK (exit 1) | The GitHub query itself failed (API unreachable / non-zero `gh`). |
+| `AUDIT_FAILED` | BLOCK (exit 1) | An operator-authorized override (`--force`, `--enforcement disabled`, or custom `--gh`) could not be durably written to `.gsd/gates/copilot-review-force.jsonl` (unwritable path, unterminated record, symlink/reparse traversal, or `nlink > 1` hard link). |
+| `VERIFY_FAILED` | BLOCK (exit 1) | The GitHub query or collaborator effective-permission lookup failed (API unreachable, non-zero `gh`, or unverified permission). |
 
-`PASS_VERDICTS = {SATISFIED, NOT_APPLICABLE}`. Every other verdict blocks.
+`PASS_VERDICTS = {SATISFIED, NOT_APPLICABLE, DISABLED}`. Every other verdict blocks.
 
 ### Exit Codes
 
@@ -125,19 +131,24 @@ to a distinct `REVIEW_TIMEOUT` that is logged and **still blocks** — a timeout
 never treated as a pass. Because each push re-arms Copilot review, the gate is
 re-run whenever the branch HEAD advances.
 
-### Audited `--force` Override
+### Audited `--force` and Operator Overrides
 
-`--force` is an **operator-only** control that converts a BLOCK verdict into an
-exit-0 pass. It must never be invoked from an agent surface. Every override is
-appended to the gitignored audit log:
+`--force`, `--enforcement disabled`, and custom `--gh <absolute-path>` are
+**operator-only** controls that require `--operator-reason <reason>` (at least 5
+non-control characters). Every such override appends a single-line JSONL record
+to the gitignored audit log (`gates.CopilotReviewForceAuditRelPath`):
 
 ```text
-.gsd/gates/copilot-review-force-audit.log
+.gsd/gates/copilot-review-force.jsonl
 ```
 
-The audit line records the timestamp, PR, repo, and the verdict that was
-overridden. `--force` only writes an audit entry when the underlying verdict was
-actually a BLOCK (a forced pass over an already-passing verdict is a no-op).
+The JSONL record captures the UTC timestamp, PR, repo, override kind, operator
+reason, and overridden verdict. The writer refuses symlinks, directory/leaf
+reparse points, unterminated prior records, unwritable paths, and multiply
+hard-linked audit files (`nlink > 1`, verified via `VerifyAuditFileSingleLink`
+and `ops.InspectRegularSingleLinkFile`), failing closed with `AUDIT_FAILED`.
+`--force` only writes an audit entry when the underlying verdict was actually a
+BLOCK (a forced pass over an already-passing verdict is a no-op).
 
 ### Review-Body Findings
 
@@ -175,21 +186,59 @@ one such finding under a `0 open findings` headline, and the gate returned
 `CHANGES_REQUESTED`) in any round, on any HEAD. `DISMISSED` and `PENDING` reviews are
 excluded.
 
-**Disposition marker contract:** a PR conversation comment, authored by an account
-whose `authorAssociation` is `OWNER`, `MEMBER`, or `COLLABORATOR`, that contains the
-exact line `Copilot-Review-Body-Disposition: <review databaseId>` on its own line.
-Use one line per review; one comment may carry several lines. A line with trailing
-text (for example `... 101 later`) does not count. Comments from the Copilot bot,
-or from any other association (`NONE`, `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, or a
-missing association), are ignored.
+**Disposition marker contract:** a PR conversation comment authored by a
+`User`-typed (`__typename == "User"`, non-bot) account whose
+`authorAssociation` is `OWNER`, `MEMBER`, or `COLLABORATOR` **and** whose
+effective repository permission (`repos/{owner}/{repo}/collaborators/{login}/permission`)
+is verified as `admin`, `maintain`, or `write`, containing the exact line
+`Copilot-Review-Body-Disposition: <review databaseId>` on its own line. Use
+one line per review; one comment may carry several lines. A line with trailing
+text (for example `... 101 later`) does not count. Comments from the Copilot
+bot, non-`User` accounts, outside associations (`NONE`, `CONTRIBUTOR`,
+`FIRST_TIME_CONTRIBUTOR`, or missing), or collaborators without `admin`,
+`maintain`, or `write` permission are ignored, and if effective permission
+cannot be verified the gate fails closed with `VERIFY_FAILED`. Additionally,
+`#discussion_r<databaseId>` anchors inside `N open findings` sections are
+validated against real Copilot review comment `databaseId` values.
 
-*Trust rationale:* on a public repository any user can post a PR comment. The
-`OWNER`, `MEMBER`, and `COLLABORATOR` associations exclude ordinary outside
-commenters, so they cannot clear a P-018 BLOCK, and the Copilot bot cannot clear its
-own findings. This is an **association** check, not a write-permission check:
-`COLLABORATOR` can include read-only outside collaborators, and `MEMBER` can include
-members with read access. A write-permission check on the marker author is tracked as
-a follow-up.
+*Trust rationale:* on a public repository any user can post a PR comment, and
+`COLLABORATOR` or `MEMBER` associations alone can include read-only accounts.
+Enforcing the `231-S` effective-permission contract (`User` type plus verified
+`admin`/`maintain`/`write` repository permission, and real Copilot comment
+`databaseId` anchor validation) ensures only write-authorized maintainers can
+disposition review-body findings.
+
+### CI Verifier Trust Boundary (`712B7D3C`)
+
+PR-context GitHub Actions runs execute PR branch code with job-scoped
+`GH_TOKEN` and therefore serve as an **early CI signal** rather than the
+authoritative P-014/P-018 merge-readiness verifier. Authoritative P-014/P-018
+readiness is enforced on the trusted Ship/operator host outside the PR checkout
+using `ResolveSafeGhBinary`, which refuses any `gh` binary located inside `cwd`
+or `workspace` (and any relative custom `--gh` path). External CI
+deployment-boundary separation remains tracked in active stash entry `712B7D3C`.
+
+### Same-HEAD Freshness & Re-Evaluation (`587D82C1`)
+
+`VerifySameHeadReviewStateFreshness` and `ComputeSameHeadStateFingerprint`
+(emitted as `state_fingerprint` in `--json` output) evaluate same-HEAD freshness
+across `headRefOid`, `copilotRequested`, Copilot reviews, inline thread
+comments, and PR conversation `issueComments` (including disposition markers).
+If the chronologically latest (by `submittedAt`, or highest `databaseId`)
+Copilot-authored review on `headRefOid` is `PENDING` or `DISMISSED` (or a
+Copilot review request is active), the gate blocks with `WAITING_FOR_REVIEW`
+independently of whether an earlier review on the same `headRefOid` completed
+or had its findings dispositioned. During GraphQL evaluation,
+`verifyPostPaginationStateUnchanged` performs a full second paginated fetch across
+all pages of `reviewRequests`, `reviews`, `reviewThreads`, and `comments`
+(`issueComments`), failing closed unconditionally (`VERIFY_FAILED` / `ERROR`)
+if any connection is missing or unparseable and failing closed if `headRefOid`,
+`copilotRequested`, or `state_fingerprint` changes mid-scan. When reviews,
+threads, or disposition comments change on the same `headRefOid` without a new
+push, re-run `gsd gate copilot-review <pr> --repo <owner/name>` to recompute
+readiness against the live `state_fingerprint` (external GitHub
+webhook/event-driven check-run invalidation remains tracked in active stash
+entry `587D82C1`).
 
 **Fail-closed rules:**
 
@@ -248,15 +297,18 @@ override.
 `gsd gate copilot-review` writes only its audit log, under the same
 gitignored runtime directory used by the validation gates:
 
-* `.gsd/gates/copilot-review-force-audit.log` — append-only `--force`
-  override audit.
+* `.gsd/gates/copilot-review-force.jsonl` — append-only `--force`,
+  `--enforcement disabled`, and custom `--gh` override audit (`nlink == 1`
+  enforced).
 
 Running the gate never dirties the working tree.
 
 ## References
 
-* [Copilot-review merge-gate deliberation](decisions/2026-07-09-copilot-review-merge-gate-deliberation.md)
-* [Copilot-review merge-gate plan](plans/2026-07-09-copilot-review-merge-gate-plan.md)
+* [Copilot-review body-findings gate deliberation](decisions/2026-10-08-copilot-review-body-findings-gate-deliberation.md)
+* [Copilot-review body-findings gate plan](plans/2026-10-08-copilot-review-body-findings-gate-plan.md)
+* [Copilot-review gate and recorder hardening deliberation](decisions/2026-10-30-copilot-review-gate-and-recorder-hardening-deliberation.md)
+* [Copilot-review gate and recorder hardening plan](plans/2026-10-30-copilot-review-gate-and-recorder-hardening-plan.md)
 * [Validation Gates Reference](gates-reference.md)
 * [Pipeline-Topology Gate Reference](pipeline-topology-gate.md) — the sibling deterministic shipment/worktree topology gate (P-001/P-016)
 * [Workflow policy registry template](../templates/policies/workflow-policies.md.tmpl) (P-018)
