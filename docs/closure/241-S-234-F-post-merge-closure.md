@@ -28,7 +28,7 @@ conditions: []
   `ee9bc12a45de526721bb73c2bf9d52472899de8a`.
 - The release delivers twenty tasks (`234.001-T` through `234.020-T`):
   external `GSDHome` / `gsd-assets*.zip` bundle parity for `PAR-01` and
-  `CheckEscalationChainDirectiveParityForWorkspace`, `ListDeclaredModelFamilies`
+  `CheckEscalationChainDirectiveParityForWorkspace`, `collectDeclaredModelFamilies`
   / `TierFallbackDict` / `GateUsage` alignment, `schema_version: 1.4.0`
   `escalation.chain` and `unavailable_*` rendering slots in
   `templates/harness-config.yaml.tmpl` and `deriveTemplateVariables`, manifest
