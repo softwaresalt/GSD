@@ -207,7 +207,7 @@ func parseMarkdownFrontmatter(raw []byte) (map[string]any, error) {
 // by callerRole is linked to a verified two-parent merged PR or a shipped+closed shipment.
 // isArchivedShipmentStatusValid reports whether an archived shipment record has a valid shipped status.
 func isArchivedShipmentStatusValid(status, archivedStatus string) bool {
-	return false
+	return status == "shipped" || (status == "archived" && archivedStatus == "shipped")
 }
 
 // VerifyCheckpointTerminalCondition verifies that the named checkpoint's terminal condition is satisfied.
@@ -346,7 +346,7 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 	}
 	statusVal, _ := shipFM["status"].(string)
 	archivedStatusVal, _ := shipFM["archived_status"].(string)
-	if statusVal != "shipped" && !(statusVal == "archived" && archivedStatusVal == "shipped") {
+	if !isArchivedShipmentStatusValid(statusVal, archivedStatusVal) {
 		return TerminalProof{}, fmt.Errorf("archived shipment %s has status=%q archived_status=%q (require shipped)", shipmentID, statusVal, archivedStatusVal)
 	}
 
