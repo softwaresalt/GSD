@@ -11,8 +11,9 @@ maintainability.
 
 ## General Rules
 
-* Target Go 1.22 or later; use modern syntax including range-over-func
-  iterators and enhanced routing patterns where appropriate.
+* Target Go 1.22 or later; use modern syntax including enhanced `net/http`
+  routing patterns (Go 1.22+) and range-over-func iterators (Go 1.23+)
+  where the target Go version supports them.
 * Follow [Effective Go](https://go.dev/doc/effective_go) and
   [Go Code Review Comments](https://go.dev/wiki/CodeReviewComments)
   as baseline style references.

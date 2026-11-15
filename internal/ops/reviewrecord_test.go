@@ -1271,7 +1271,7 @@ func filesystemIsCaseInsensitive(t *testing.T, dir string) bool {
 	if err := os.WriteFile(probe, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(probe)
+	defer func() { _ = os.Remove(probe) }()
 	_, err := os.Lstat(filepath.Join(dir, "caseprobe.tmp"))
 	return err == nil
 }
@@ -1406,6 +1406,38 @@ func TestRecoverReviewRecording_CaseVariantSpellingSharesIntentOnCaseInsensitive
 	plan, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(recPlanRel)))
 	if !strings.Contains(string(plan), recArtifact1) {
 		t.Error("roll-forward did not complete the plan reference")
+	}
+}
+
+func TestUpsertReviewSectionFenced(t *testing.T) {
+	const marker = "234.011-T:TestUpsertReviewSectionFenced"
+	body := strings.Join([]string{
+		"# Plan",
+		"",
+		"```markdown",
+		"## Plan Review",
+		"",
+		"Inside backtick fence.",
+		"```",
+		"",
+		"~~~markdown",
+		"## Plan Review",
+		"",
+		"Inside tilde fence.",
+		"~~~",
+		"",
+		"## Plan Review",
+		"",
+		"Old verdict.",
+		"",
+	}, "\n")
+
+	got := UpsertReviewSectionFenced(body, "Plan Review", "New verdict.")
+	if !strings.Contains(got, "Inside backtick fence.") || !strings.Contains(got, "Inside tilde fence.") {
+		t.Fatalf("%s: UpsertReviewSectionFenced disturbed fenced blocks:\n%s", marker, got)
+	}
+	if !strings.Contains(got, "New verdict.") || strings.Contains(got, "Old verdict.") {
+		t.Fatalf("%s: UpsertReviewSectionFenced did not replace real ## Plan Review section:\n%s", marker, got)
 	}
 }
 

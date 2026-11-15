@@ -111,8 +111,9 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 	}
 	var trackedDescendantsMu sync.Mutex
 	trackedDescendants := map[int]bool{}
+	var waitDone atomic.Bool
 	sampleDescendants := func() {
-		if childPID <= 0 {
+		if childPID <= 0 || waitDone.Load() {
 			return
 		}
 		pids := ops.FindDescendantPIDs(childPID)
@@ -125,7 +126,9 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 
 	waitCh := make(chan error, 1)
 	go func() {
-		waitCh <- cmd.Wait()
+		err := cmd.Wait()
+		waitDone.Store(true)
+		waitCh <- err
 	}()
 	var reapOnce sync.Once
 	var reapErr error
@@ -150,25 +153,27 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 			orphanHeld := false
 			select {
 			case <-stderrEOF:
-			case <-time.After(300 * time.Millisecond):
+			case <-time.After(2 * time.Second):
 				orphanHeld = true
 				_ = stderrR.Close()
 			}
-			// Also check OS process tree for any descendant that closed/redirected stderr but remained alive after parent exit.
-			sampleDescendants()
-			var liveOrphans []int
+			// Poll already-sampled descendants for up to 250ms after parent exit before classifying orphans.
+			// Never re-sample childPID after cmd.Wait() closes its OS handle (avoids PID recycling).
 			trackedDescendantsMu.Lock()
-			for pid := range trackedDescendants {
-				if ops.IsProcessAlive(pid) {
-					liveOrphans = append(liveOrphans, pid)
-					if p, perr := os.FindProcess(pid); perr == nil && p != nil {
-						_ = p.Kill()
-					}
-				}
+			snapshot := make(map[int]bool, len(trackedDescendants))
+			for pid, seen := range trackedDescendants {
+				snapshot[pid] = seen
 			}
 			trackedDescendantsMu.Unlock()
+			liveOrphans := waitForMockProcessTreeExit(snapshot, 250*time.Millisecond)
+			for _, pid := range liveOrphans {
+				if p, perr := os.FindProcess(pid); perr == nil && p != nil {
+					_ = p.Kill()
+				}
+			}
 			if len(liveOrphans) > 0 {
 				orphanHeld = true
+				_ = waitForMockProcessTreeExit(snapshot, 500*time.Millisecond)
 			}
 			if activeCounter != nil {
 				if !orphanHeld && !errors.Is(reapErr, exec.ErrWaitDelay) {
@@ -359,6 +364,67 @@ func RunKBDBDirectStdioConformance(ctx context.Context, kbdbBinPath string, serv
 		report.EarlyMessagePipeliningSupported = true
 	}
 	return report, nil
+}
+
+// waitForMockProcessTreeExit polls trackedDescendants until every PID exits or pollBudget elapses.
+func waitForMockProcessTreeExit(trackedDescendants map[int]bool, pollBudget time.Duration) []int {
+	if len(trackedDescendants) == 0 {
+		return nil
+	}
+	deadline := time.Now().Add(pollBudget)
+	for {
+		var alive []int
+		for pid := range trackedDescendants {
+			if ops.IsProcessAlive(pid) {
+				alive = append(alive, pid)
+			}
+		}
+		if len(alive) == 0 || time.Now().After(deadline) {
+			return alive
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestWaitForMockProcessTreeExitDrainsDescendants(t *testing.T) {
+	if os.Getenv("GSD_TEST_DRAIN_CHILD") == "1" {
+		time.Sleep(80 * time.Millisecond)
+		os.Exit(0)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestWaitForMockProcessTreeExitDrainsDescendants$")
+	cmd.Env = append(os.Environ(), "GSD_TEST_DRAIN_CHILD=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	if !ops.IsProcessAlive(pid) {
+		t.Fatalf("expected child pid %d to be alive initially", pid)
+	}
+	_ = ops.FindDescendantPIDs(os.Getpid())
+	// Wait until the short-lived child exits within the 250ms drain budget.
+	if alive := waitForMockProcessTreeExit(map[int]bool{pid: true}, 500*time.Millisecond); len(alive) != 0 {
+		t.Fatalf("expected waitForMockProcessTreeExit to drain short-lived child, still alive: %v", alive)
+	}
+	<-done
+
+	// Verify runSingleKBDBSession drains normal mock sessions cleanly with 0 active processes.
+	t.Setenv("GSD_TEST_MOCK_KBDB_STDIO", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var active int32
+	if _, err := runSingleKBDBSession(ctx, exe, []string{"-test.run=^TestMCPStdioConformanceRunnerWithMockServer$"}, t.TempDir(), false, &active, nil); err != nil {
+		t.Fatalf("runSingleKBDBSession failed: %v", err)
+	}
+	if active != 0 {
+		t.Fatalf("post-EOF active process count = %d, want 0", active)
+	}
 }
 
 func TestMCPStdioConformanceRunnerWithMockServer(t *testing.T) {

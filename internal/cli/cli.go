@@ -54,6 +54,7 @@ Usage:
   gsd verify-workspace  Deterministically verify an installed workspace harness
   gsd test-graph        Build, select, or run shipment-scoped dependency-graph selective tests
   gsd gate check        Run deterministic validation gates on modified files
+  gsd gate pre-review   Run detector-based pre-review analysis on the current diff
   gsd gate size         Estimate a task's T-shirt size and write it back
   gsd gate copilot-review    Fail-closed pre-merge gate: Copilot review complete + threads resolved + body findings dispositioned
   gsd gate pipeline-topology  Deterministic shipment/worktree topology gate
@@ -99,6 +100,9 @@ Copilot review:
     [--max-wait <seconds>] [--workspace <path>] [--json] [--force]
     [--gh <absolute-path>] [--operator-reason <reason> | --reason <reason>]
   --force, --enforcement disabled, and --gh require an operator reason.
+
+Pre-review:
+  gsd gate pre-review --base <ref> [--json]
 `
 
 // ShipmentUsage is the `gsd shipment` usage text.
@@ -2670,7 +2674,7 @@ func readBoundedPath(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -3144,11 +3148,12 @@ func StripJSONC(text string) (string, error) {
 		}
 		if inString {
 			result.WriteByte(ch)
-			if escape {
+			switch {
+			case escape:
 				escape = false
-			} else if ch == '\\' {
+			case ch == '\\':
 				escape = true
-			} else if ch == '"' {
+			case ch == '"':
 				inString = false
 			}
 			continue
@@ -3185,11 +3190,12 @@ func StripJSONC(text string) (string, error) {
 		ch := stripped[i]
 		if inString {
 			cleaned.WriteByte(ch)
-			if escape {
+			switch {
+			case escape:
 				escape = false
-			} else if ch == '\\' {
+			case ch == '\\':
 				escape = true
-			} else if ch == '"' {
+			case ch == '"':
 				inString = false
 			}
 			continue

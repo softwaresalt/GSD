@@ -156,6 +156,11 @@ func markerSurfaceFile(name string) bool {
 	return false
 }
 
+// DiscoverMarkersInWorkspace finds bounded markers under scanRoots (relative to root).
+func DiscoverMarkersInWorkspace(root string, scanRoots []string) ([]Marker, []Violation, error) {
+	return DiscoverMarkers(root, scanRoots)
+}
+
 // DiscoverMarkers finds bounded markers under scanRoots (relative to root).
 // Marker-shaped lines that do not parse are reported as MARKER_MALFORMED so a
 // typo can never hide a producer.
@@ -187,7 +192,7 @@ func DiscoverMarkers(root string, scanRoots []string) ([]Marker, []Violation, er
 			if oerr != nil {
 				return oerr
 			}
-			defer f.Close()
+			defer func() { _ = f.Close() }()
 			sc := bufio.NewScanner(f)
 			sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 			for sc.Scan() {

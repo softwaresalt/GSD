@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"gopkg.in/yaml.v3"
@@ -1040,8 +1041,17 @@ var (
 	canonicalShipmentPosRe   = regexp.MustCompile(`\A([A-Za-z0-9]+-[Ss])(?:-|\z)`)
 	driveDesignatorRe        = regexp.MustCompile(`\A[A-Za-z]:`)
 	// strictUTCTimestampZRe enforces P7 UTC `Z` timestamps on closure-condition due_utc values.
-	strictUTCTimestampZRe = regexp.MustCompile("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$")
+	strictUTCTimestampZRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z$`)
 )
+
+// IsStrictUTCTimestampZ reports whether s is a strict UTC Z timestamp and parses as RFC 3339.
+func IsStrictUTCTimestampZ(s string) bool {
+	if !strictUTCTimestampZRe.MatchString(s) {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, s)
+	return err == nil
+}
 
 // ClosureContractError is returned when an identifier or path violates the 167-F naming contract.
 type ClosureContractError struct {

@@ -233,5 +233,5 @@ func requiredGateDrift(rendered string) bool {
 			return true
 		}
 	}
-	return !(strings.Contains(rendered, `run_required_gate "Docs"`) || strings.Contains(rendered, `Invoke-RequiredGate "Docs"`))
+	return !strings.Contains(rendered, `run_required_gate "Docs"`) && !strings.Contains(rendered, `Invoke-RequiredGate "Docs"`)
 }

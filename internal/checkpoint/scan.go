@@ -76,7 +76,7 @@ func classifyFile(path string) Outcome {
 	if err != nil {
 		return malformed("record could not be opened: %v", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if fst, serr := f.Stat(); serr != nil || !os.SameFile(st, fst) {
 		return malformed("record changed while it was being read")
 	}

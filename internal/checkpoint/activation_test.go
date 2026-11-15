@@ -527,3 +527,42 @@ func TestManifestReportsNoDriftForActivatedSurfaces(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckpointScanClassifyFileAndArchivedShipmentStatusCheck(t *testing.T) {
+	const marker = "234.016-T:TestCheckpointScanClassifyFileAndArchivedShipmentStatusCheck"
+	cpPath := filepath.Join(t.TempDir(), "checkpoint-20261114-120000.json")
+	cpBody := `{
+  "schema_version": 1,
+  "agent": "ship",
+  "session_id": "ship-test",
+  "phase": "build",
+  "status": "active",
+  "resume_hint": "Continue task 234.016-T."
+}`
+	if err := os.WriteFile(cpPath, []byte(cpBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outcome := classifyFile(cpPath)
+	if outcome.Class != ClassValid {
+		t.Fatalf("%s: classifyFile class = %s, want %s (%s)", marker, outcome.Class, ClassValid, outcome.Reason)
+	}
+	if err := os.Remove(cpPath); err != nil {
+		t.Fatalf("%s: os.Remove(cpPath) failed (handle leaked): %v", marker, err)
+	}
+
+	for _, tc := range []struct {
+		status, archivedStatus string
+		want                   bool
+	}{
+		{"shipped", "", true},
+		{"shipped", "shipped", true},
+		{"archived", "shipped", true},
+		{"archived", "done", false},
+		{"archived", "abandoned", false},
+		{"queued", "", false},
+	} {
+		if got := isArchivedShipmentStatusValid(tc.status, tc.archivedStatus); got != tc.want {
+			t.Fatalf("%s: isArchivedShipmentStatusValid(%q, %q) = %t, want %t", marker, tc.status, tc.archivedStatus, got, tc.want)
+		}
+	}
+}

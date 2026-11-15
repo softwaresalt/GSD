@@ -207,7 +207,8 @@ not mistaken for a single isolated warning.
 ## Agent and Skill Frontmatter Contract
 
 The YAML frontmatter keys that agents and skills may, must, and must not carry
-are defined once, in `internal/frontmatter_contract.py`. The
+are defined once, in `internal/frontmatter/frontmatter.go` (`CheckAgent`,
+`CheckSkill`, `AgentProfileFor`). The
 `verify-workspace` `frontmatter_conformity` targeted check, the repository's
 template conformity test, and the tune-harness Step 1.5c migration all read that
 single definition.
@@ -216,14 +217,14 @@ single definition.
 
 | Constant | Keys |
 |---|---|
-| `TIER_KEYS` | `max_subagent_tier`, `subagent_depth` |
-| `ROUTE_VALUE_KEYS` | `model_family`, `model_provider`, `reasoning_effort`, `context_tier`, `anchor_review_family`, `anchor_review_provider`, `anchor_review_reasoning_effort`, `alt_review_family`, `alt_review_provider`, `alt_review_reasoning_effort` |
-| `routing_keys()` | `max_subagent_tier`, `subagent_depth`, `model_family`, `model_provider`, `reasoning_effort`, `context_tier`, `anchor_review_family`, `anchor_review_provider`, `anchor_review_reasoning_effort`, `alt_review_family`, `alt_review_provider`, `alt_review_reasoning_effort` |
+| `TierKeys` | `max_subagent_tier`, `subagent_depth` |
+| `RouteValueKeys` | `model_family`, `model_provider`, `reasoning_effort`, `context_tier`, `anchor_review_family`, `anchor_review_provider`, `anchor_review_reasoning_effort`, `alt_review_family`, `alt_review_provider`, `alt_review_reasoning_effort` |
+| `RoutingKeys()` | `max_subagent_tier`, `subagent_depth`, `model_family`, `model_provider`, `reasoning_effort`, `context_tier`, `anchor_review_family`, `anchor_review_provider`, `anchor_review_reasoning_effort`, `alt_review_family`, `alt_review_provider`, `alt_review_reasoning_effort` |
 
-The shared routing-key set is the union of `TIER_KEYS` and `ROUTE_VALUE_KEYS`.
-It is computed at call time by `routing_keys()` rather than stored as a
+The shared routing-key set is the union of `TierKeys` and `RouteValueKeys`.
+It is computed at call time by `RoutingKeys()` rather than stored as a
 separate literal, so extending the contract with a new route-value key is a
-single edit to `ROUTE_VALUE_KEYS`. A bare `model:` key is never valid on any
+single edit to `RouteValueKeys`. A bare `model:` key is never valid on any
 agent or skill.
 
 ### Key Sets by Profile
@@ -231,26 +232,14 @@ agent or skill.
 | Artifact | Required keys | Optional keys | Forbidden keys |
 |---|---|---|---|
 | Agent, `tier-routed` | `name`, `description`, `max_subagent_tier`, `subagent_depth`, `model_family`, `model_provider`, `reasoning_effort` | `id`, `maturity`, `tools`, `argument-hint`, `handoffs`, `target`, `context_tier`, `anchor_review_family`, `anchor_review_provider`, `anchor_review_reasoning_effort`, `alt_review_family`, `alt_review_provider`, `alt_review_reasoning_effort` | `model` |
-| Agent, `tier-routed` | `name`, `description`, `max_subagent_tier`, `subagent_depth` | `id`, `maturity`, `tools`, `argument-hint`, `handoffs`, `target` | `model`, `model_family`, `model_provider`, `reasoning_effort`, `context_tier`, `anchor_review_family`, `anchor_review_provider`, `anchor_review_reasoning_effort`, `alt_review_family`, `alt_review_provider`, `alt_review_reasoning_effort` |
+| Agent, `plugin-global` | `name`, `description`, `max_subagent_tier`, `subagent_depth` | `id`, `maturity`, `tools`, `argument-hint`, `handoffs`, `target` | `model`, `model_family`, `model_provider`, `reasoning_effort`, `context_tier`, `anchor_review_family`, `anchor_review_provider`, `anchor_review_reasoning_effort`, `alt_review_family`, `alt_review_provider`, `alt_review_reasoning_effort` |
 | Skill | `name`, `description` | `argument-hint`, `input`, `license`, `compatibility`, `metadata`, `allowed-tools` | `model`, `max_subagent_tier`, `subagent_depth`, `model_family`, `model_provider`, `reasoning_effort`, `context_tier`, `anchor_review_family`, `anchor_review_provider`, `anchor_review_reasoning_effort`, `alt_review_family`, `alt_review_provider`, `alt_review_reasoning_effort` |
 
-An agent is checked against the `tier-routed` profile only when all of the
-following hold; every other agent is `tier-routed`:
-
-* the harness manifest records `install_mode: "self-install"` (gsd
-  verifying its own source repository);
-* the workspace-root `.gsd/harness-manifest.yaml` is a regular file inside the workspace —
-  not a symlink or reparse point — that parses as a JSON object;
-* its `name` is exactly `gsd`; and
-* its `agents[]` (a list of strings) lists the agent's workspace-relative path.
-
-When `.gsd/harness-manifest.yaml` is a symlink or reparse point, is not a regular file,
-resolves outside the workspace, is unreadable or invalid JSON, is not a JSON
-object, or has a malformed `agents[]`, verify does not trust it: it emits one
-`frontmatter-conformity-plugin-json` warning and treats the plugin-agent set as
-empty, so every agent fails safe to `tier-routed`. A missing `.gsd/harness-manifest.yaml`, a
-different `name`, or any other `install_mode` selects `tier-routed` silently,
-with no warning.
+`AgentProfileFor` in `internal/frontmatter/frontmatter.go` currently returns
+`ProfileTierRouted` (`tier-routed`) for all agent definitions checked by
+`CheckAgent` and `CheckSkill`; legacy `plugin-global` agents (which carry only
+the tier keys without route-value frontmatter) remain documented above for
+plugin-distributed contexts.
 
 Skills are leaf executors (P-013.5): they inherit the invoking agent's route
 and carry no routing key.
@@ -279,7 +268,7 @@ keys — `max_subagent_tier`, the ceiling for the subagents they dispatch, and
 `subagent_depth` — plus the tier statement in their persona body ("operates at
 Tier N"). They carry no route-value frontmatter and run on the operator's
 session model. There is no automatic route resolution for them: gsd does
-not claim to select or enforce a model for a tier-routed agent.
+not claim to select or enforce a model for a `plugin-global` agent.
 
 ### Provenance Classes
 
@@ -392,7 +381,7 @@ working after install. A nested escalation block that declares only
   escalation route tuple, so it is excluded from the same-route guard: two
   routes that differ only in `context_tier` are still the same route, and an
   unhonored tier never declares `ESCALATION_DEGRADED`.
-* Plugin-distributed (`tier-routed`) agents, such as `auto-tune` and
+* Plugin-distributed (`plugin-global`) agents, such as `auto-tune` and
   `auto-mergeinstall`, carry no `context_tier` and run on the operator's
   session model. `context_tier` applies only to installed `tier-routed` agents.
 
@@ -640,6 +629,14 @@ dispatchability denylists:
    with `ESCALATION_DEGRADED: route-unavailable`; on a chain-free `1.3.0`
    config, an unavailable escalation route immediately exits `1` with
    `ESCALATION_DEGRADED: chain-exhausted`.
+4. **`VerifyWorkspaceMap` escalation targeted checks**: `verify-workspace`
+   evaluates `targeted_checks.model_routing_escalation` (validating
+   `escalation.chain` rules and enforcing `AMBIGUOUS_ESCALATION_CONFIG` /
+   `ROUTING_ESCALATION_CHAIN_INVALID`) and
+   `targeted_checks.escalation_chain_directive_parity` (verifying the four
+   escalation template+mirror pairs against external `GSDHome`/bundle templates
+   for required directive tokens, absence of stale route claims, and
+   manifest checksum parity).
 
 ## Manual Tuning
 

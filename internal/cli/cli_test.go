@@ -1108,3 +1108,61 @@ func TestRoutingResolveEscalationChainUnavailableConfigAndCLIFlag(t *testing.T) 
 		t.Fatalf("%s: tier3 fallback must be chain-exhausted with exit 1, got rc=%d doc=%v", routingChainMarker232, rc, doc)
 	}
 }
+
+func TestGatePreReviewUsageSynopsisAndDeclaredModelFamiliesCatalogFallback(t *testing.T) {
+	const marker = "234.003-T:TestGatePreReviewUsageSynopsisAndDeclaredModelFamiliesCatalogFallback"
+
+	if !strings.Contains(Usage, "gsd gate pre-review") {
+		t.Fatalf("%s: Usage must document gsd gate pre-review", marker)
+	}
+	if !strings.Contains(GateUsage, "gsd gate pre-review --base <ref> [--json]") {
+		t.Fatalf("%s: GateUsage must document gsd gate pre-review --base <ref> [--json]", marker)
+	}
+
+	mr := map[string]any{
+		"orchestrator": map[string]any{},
+		"routes": map[string]any{
+			"fast_code": map[string]any{"tier": "tier2"},
+		},
+		"stage": map[string]any{
+			"escalation": map[string]any{
+				"chain": []any{
+					map[string]any{"route": "fast_code"},
+				},
+			},
+		},
+	}
+	modelrouting.MergeRuntimeUnavailable(mr, []string{"claude-sonnet-5", "gpt-5.4"})
+	if routes, _ := mr[modelrouting.KeyUnavailableRoutes].([]string); len(routes) != 0 {
+		t.Fatalf("%s: expected empty unavailable_routes for declared families, got %v", marker, routes)
+	}
+	fams, _ := mr[modelrouting.KeyUnavailableFamilies].([]string)
+	if len(fams) != 2 || fams[0] != "claude-sonnet-5" || fams[1] != "gpt-5.4" {
+		t.Fatalf("%s: expected unavailable_families [claude-sonnet-5 gpt-5.4], got %v", marker, fams)
+	}
+
+	tmpDir := t.TempDir()
+	validPath := filepath.Join(tmpDir, "valid.json")
+	if err := os.WriteFile(validPath, []byte(`{"ok":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotBytes, err := readBoundedPath(validPath)
+	if err != nil || string(gotBytes) != `{"ok":true}` {
+		t.Fatalf("%s: readBoundedPath(valid) = %q, %v", marker, string(gotBytes), err)
+	}
+	if err := os.Remove(validPath); err != nil {
+		t.Fatalf("%s: os.Remove(validPath) failed (handle leaked): %v", marker, err)
+	}
+
+	oversizedPath := filepath.Join(tmpDir, "oversized.json")
+	if err := os.WriteFile(oversizedPath, bytes.Repeat([]byte("a"), 2<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	overBytes, err := readBoundedPath(oversizedPath)
+	if err != nil || len(overBytes) <= 1<<20 {
+		t.Fatalf("%s: expected bounded oversized read (>1MiB, err=nil), got len=%d err=%v", marker, len(overBytes), err)
+	}
+	if err := os.Remove(oversizedPath); err != nil {
+		t.Fatalf("%s: os.Remove(oversizedPath) failed (handle leaked): %v", marker, err)
+	}
+}

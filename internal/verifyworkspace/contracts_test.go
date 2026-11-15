@@ -393,3 +393,210 @@ func TestReleaseWorkflowAndInstallTuneZipProvenanceContract(t *testing.T) {
 		}
 	}
 }
+
+func TestOrdinaryConsumerEscalationParityAnd140ConfigTemplateVariables(t *testing.T) {
+	const marker = "234.002-T:TestOrdinaryConsumerEscalationParityAnd140ConfigTemplateVariables"
+	repoHome := version.Home()
+
+	writeFile := func(root, rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", full, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", full, err)
+		}
+	}
+
+	homeAbs := t.TempDir()
+	wsAbs := t.TempDir()
+
+	validBody := strings.Join([]string{
+		"# Escalation",
+		"",
+		"## Escalation",
+		"Use `escalation.chain`, `gsd routing resolve`, `--unavailable`, `ESCALATION_DEGRADED: chain-exhausted`, `AMBIGUOUS_ESCALATION_CONFIG`, and `ROUTING_ESCALATION_CHAIN_INVALID`.",
+		"",
+	}, "\n")
+
+	type manifestArt struct {
+		Path     string `yaml:"path"`
+		Template string `yaml:"template"`
+		Checksum string `yaml:"checksum"`
+	}
+	var arts []manifestArt
+	for _, pair := range escalationChainParityPairs {
+		tmplRel, mirrorRel := pair[0], pair[1]
+		writeFile(homeAbs, tmplRel, validBody)
+		writeFile(wsAbs, mirrorRel, validBody)
+		arts = append(arts, manifestArt{
+			Path:     mirrorRel,
+			Template: strings.TrimPrefix(tmplRel, "templates/"),
+			Checksum: canonicalInstalledArtifactDigest(mirrorRel, []byte(validBody)),
+		})
+	}
+	// Copy schemas dir or create minimal harness-config schema files? No, VerifyWorkspaceMap reads schema via homeAbs if needed;
+	// symlink/copy schemas from repoHome into homeAbs? Better: copy schemas/ or test with repoHome? Wait: VerifyWorkspaceMap needs schemas/ in homeAbs.
+	// Let's write minimal valid config & manifest into wsAbs and copy schemas from repoHome into homeAbs? Or copy schemas/harness-config.schema.json.
+	for _, srel := range []string{
+		"schemas/harness-config.schema.json",
+		"schemas/harness-config/1.3.0.schema.json",
+		"schemas/harness-config/1.4.0.schema.json",
+		"schemas/harness-manifest.schema.json",
+		"schemas/workspace-profile.schema.json",
+	} {
+		if b, err := os.ReadFile(filepath.Join(repoHome, filepath.FromSlash(srel))); err == nil {
+			writeFile(homeAbs, srel, string(b))
+		}
+	}
+
+	writeManifest := func(entries []manifestArt) {
+		b, err := yaml.Marshal(map[string]any{
+			"schema_version": "1.1.0",
+			"install_mode":   "full",
+			"artifacts":      entries,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(wsAbs, ".gsd/harness-manifest.yaml", string(b))
+	}
+	writeManifest(arts)
+
+	t.Run("consumer_workspace_valid_parity", func(t *testing.T) {
+		if errs := CheckEscalationChainDirectiveParityForWorkspace(wsAbs, homeAbs, nil); len(errs) != 0 {
+			t.Fatalf("%s: expected 0 parity errors for valid consumer workspace, got %v", marker, errs)
+		}
+		rep, verr := VerifyWorkspaceMap(wsAbs, homeAbs, t.TempDir())
+		if verr != nil {
+			t.Fatalf("%s: VerifyWorkspaceMap error: %v", marker, verr)
+		}
+		tc, _ := rep["targeted_checks"].(map[string]any)
+		ec, ok := tc["escalation_chain_directive_parity"].(map[string]any)
+		if !ok || ec["ok"] != true {
+			t.Fatalf("%s: expected VerifyWorkspaceMap targeted_checks.escalation_chain_directive_parity ok=true, got %+v (blockers=%v)", marker, tc["escalation_chain_directive_parity"], rep["blockers"])
+		}
+	})
+
+	t.Run("consumer_workspace_missing_token_and_stale_route_claim", func(t *testing.T) {
+		missingTokBody := strings.ReplaceAll(validBody, "--unavailable", "--removed")
+		mirrorRel := escalationChainParityPairs[0][1]
+		writeFile(wsAbs, mirrorRel, missingTokBody)
+		arts[0].Checksum = canonicalInstalledArtifactDigest(mirrorRel, []byte(missingTokBody))
+		writeManifest(arts)
+
+		errs := CheckEscalationChainDirectiveParityForWorkspace(wsAbs, homeAbs, nil)
+		if len(errs) == 0 {
+			t.Fatalf("%s: expected parity error for missing --unavailable token", marker)
+		}
+		rep, verr := VerifyWorkspaceMap(wsAbs, homeAbs, t.TempDir())
+		if verr != nil {
+			t.Fatalf("%s: VerifyWorkspaceMap error: %v", marker, verr)
+		}
+		tc, _ := rep["targeted_checks"].(map[string]any)
+		ec, _ := tc["escalation_chain_directive_parity"].(map[string]any)
+		if ec["ok"] != false {
+			t.Fatalf("%s: expected escalation_chain_directive_parity ok=false on missing token, got %+v", marker, ec)
+		}
+
+		staleBody := validBody + "\nFallback uses gpt-6-sol.\n"
+		writeFile(wsAbs, mirrorRel, staleBody)
+		arts[0].Checksum = canonicalInstalledArtifactDigest(mirrorRel, []byte(staleBody))
+		writeManifest(arts)
+		staleErrs := CheckEscalationChainDirectiveParityForWorkspace(wsAbs, homeAbs, nil)
+		if len(staleErrs) == 0 || !strings.Contains(strings.Join(staleErrs, "\n"), "gpt-6-sol") {
+			t.Fatalf("%s: expected stale route claim error for gpt-6-sol, got %v", marker, staleErrs)
+		}
+	})
+
+	t.Run("deriveTemplateVariables_140_slots", func(t *testing.T) {
+		varsDefault := deriveTemplateVariables(wsAbs, map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}, true)
+		for k, want := range map[string]string{
+			"CONFIG_SCHEMA_VERSION":          "1.3.0",
+			"UNAVAILABLE_ROUTES_YAML":        "",
+			"UNAVAILABLE_FAMILIES_YAML":      "",
+			"STAGE_ESCALATION_CHAIN_YAML":    "",
+			"STAGE_ESCALATION_DIRECT_PREFIX": "",
+			"SHIP_ESCALATION_CHAIN_YAML":     "",
+			"SHIP_ESCALATION_DIRECT_PREFIX":  "",
+		} {
+			if varsDefault[k] != want {
+				t.Fatalf("%s: default %s = %q, want %q", marker, k, varsDefault[k], want)
+			}
+		}
+
+		cfg140 := map[string]any{
+			"schema_version": "1.4.0",
+			"model_routing": map[string]any{
+				"unavailable_routes":   []any{"fast_code"},
+				"unavailable_families": []any{"gpt-5.4"},
+				"stage": map[string]any{
+					"escalation": map[string]any{
+						"chain": []any{map[string]any{"route": "tier3"}},
+					},
+				},
+				"ship": map[string]any{
+					"escalation": map[string]any{
+						"model_family": "gpt-6.1-sol",
+					},
+				},
+			},
+		}
+		legacyManifest := map[string]any{
+			"variables_used": map[string]any{
+				"STAGE_ESCALATION_FAMILY": "stale-legacy-family",
+			},
+		}
+		vars140 := deriveTemplateVariables(wsAbs, legacyManifest, cfg140, map[string]any{}, map[string]any{}, true)
+		if vars140["CONFIG_SCHEMA_VERSION"] != "1.4.0" {
+			t.Fatalf("%s: CONFIG_SCHEMA_VERSION = %q, want 1.4.0", marker, vars140["CONFIG_SCHEMA_VERSION"])
+		}
+		if vars140["UNAVAILABLE_ROUTES_YAML"] != `["fast_code"]` {
+			t.Fatalf("%s: UNAVAILABLE_ROUTES_YAML = %q", marker, vars140["UNAVAILABLE_ROUTES_YAML"])
+		}
+		if vars140["UNAVAILABLE_FAMILIES_YAML"] != `["gpt-5.4"]` {
+			t.Fatalf("%s: UNAVAILABLE_FAMILIES_YAML = %q", marker, vars140["UNAVAILABLE_FAMILIES_YAML"])
+		}
+		if vars140["STAGE_ESCALATION_CHAIN_YAML"] == "" || vars140["STAGE_ESCALATION_DIRECT_PREFIX"] != "# " {
+			t.Fatalf("%s: stage chain vars wrong: chain=%q prefix=%q", marker, vars140["STAGE_ESCALATION_CHAIN_YAML"], vars140["STAGE_ESCALATION_DIRECT_PREFIX"])
+		}
+		for _, k := range []string{"STAGE_ESCALATION_FAMILY", "STAGE_ESCALATION_PROVIDER", "STAGE_ESCALATION_REASONING_EFFORT", "STAGE_ESCALATION_CONTEXT_TIER"} {
+			if vars140[k] != "" {
+				t.Fatalf("%s: %s must be forced empty when stage.escalation.chain is declared, got %q", marker, k, vars140[k])
+			}
+		}
+		if vars140["SHIP_ESCALATION_CHAIN_YAML"] != "" || vars140["SHIP_ESCALATION_DIRECT_PREFIX"] != "" {
+			t.Fatalf("%s: chain-free ship vars must be empty: chain=%q prefix=%q", marker, vars140["SHIP_ESCALATION_CHAIN_YAML"], vars140["SHIP_ESCALATION_DIRECT_PREFIX"])
+		}
+		if vars140["SHIP_ESCALATION_FAMILY"] != "gpt-6.1-sol" {
+			t.Fatalf("%s: SHIP_ESCALATION_FAMILY = %q, want gpt-6.1-sol", marker, vars140["SHIP_ESCALATION_FAMILY"])
+		}
+
+		// End-to-end render + YAML unmarshal + CheckModelRoutingEscalationConfig for 1.4.0 chain config.
+		tmplBytes, err := os.ReadFile(filepath.Join(repoHome, "templates", "harness-config.yaml.tmpl"))
+		if err != nil {
+			t.Fatalf("read harness-config.yaml.tmpl: %v", err)
+		}
+		vars140["TIER_1_FAMILY"] = "gpt-5.4-mini"
+		vars140["TIER_2_FAMILY"] = "claude-sonnet-5"
+		vars140["TIER_3_FAMILY"] = "claude-opus-5"
+		vars140["BACKLOG_TOOL_NAME"] = `"backlogit"`
+		vars140["BACKLOG_DIRECTORY"] = `".backlogit"`
+		vars140["INSTALL_PRESET"] = `"full"`
+		vars140["PRIMARY_STACK_PACK"] = `"cli-tool"`
+		rendered := renderTemplate(string(tmplBytes), vars140)
+		var parsedCfg map[string]any
+		if err := yaml.Unmarshal([]byte(rendered), &parsedCfg); err != nil {
+			t.Fatalf("%s: rendered 1.4.0 harness-config.yaml invalid YAML: %v\n%s", marker, err, rendered)
+		}
+		if parsedCfg["schema_version"] != "1.4.0" {
+			t.Fatalf("%s: rendered schema_version = %v, want 1.4.0", marker, parsedCfg["schema_version"])
+		}
+		if parsedMR, _ := parsedCfg["model_routing"].(map[string]any); parsedMR == nil {
+			t.Fatalf("%s: rendered model_routing missing", marker)
+		} else if escErrs := CheckModelRoutingEscalationConfig(parsedMR); len(escErrs) != 0 {
+			t.Fatalf("%s: rendered 1.4.0 chain config triggered escalation errors: %v\n%s", marker, escErrs, rendered)
+		}
+	})
+}

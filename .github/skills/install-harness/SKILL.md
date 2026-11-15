@@ -84,7 +84,7 @@ Check for `.gsd/config.yaml` in the target workspace. If present:
 6. Derive `{{PRIMARY_STACK_PACK}}`, `{{STACK_PACKS_YAML}}`, `{{INSTALL_LAYERS_YAML}}`, and `{{CAPABILITY_PACKS_YAML}}` from the merged composition state for config write-back
 7. If the config specifies `overrides`, apply those template variable values directly, overriding any profile-derived values
 
-**Catalog and bindings (`model_routing.routes` / `model_routing.bindings`).** Read these from the loaded workspace config at runtime; this guidance adds no install-time placeholder and no template variable. For an agent that has a binding, the four route variables of that artifact (the `TIER_<N>_FAMILY`, `TIER_<N>_PROVIDER`, `TIER_<N>_REASONING_EFFORT`, and `TIER_<N>_CONTEXT_TIER` set of the tier its template renders) come from the shared site composition (`_compose_site_route_variables` in `verify_workspace.py`): the binding's route first, then explicit `config.overrides` values for those same variables. The template default tier is never consulted for a bound agent, so a field the bound route leaves empty is not inherited from the agent's old tier. An unbound agent renders its template default tier as before, and pipeline artifacts are unchanged. A binding on a managed agent whose template default tier cannot be established is rejected by verification (`ROUTING_BINDING_UNRESOLVED_SITE`) rather than guessed or skipped.
+**Catalog and bindings (`model_routing.routes` / `model_routing.bindings`).** Read these from the loaded workspace config at runtime; this guidance adds no install-time placeholder and no template variable. For an agent that has a binding, the four route variables of that artifact (the `TIER_<N>_FAMILY`, `TIER_<N>_PROVIDER`, `TIER_<N>_REASONING_EFFORT`, and `TIER_<N>_CONTEXT_TIER` set of the tier its template renders) come from the shared site composition (`composeArtifactVariables` / `deriveRouteFamilyVariables` in `internal/verifyworkspace/verify.go`): the binding's route first, then explicit `config.overrides` values for those same variables. The template default tier is never consulted for a bound agent, so a field the bound route leaves empty is not inherited from the agent's old tier. An unbound agent renders its template default tier as before, and pipeline artifacts are unchanged. A binding on a managed agent whose template default tier cannot be established is rejected by verification (`ROUTING_BINDING_UNRESOLVED_SITE`) rather than guessed or skipped.
 
 If the file does not exist, proceed with profile-only installation using schema default values for all suffix and docs variables. After installation, the installer writes the resolved `.gsd/config.yaml` recording the actual values used (see Step 3.4).
 
@@ -98,7 +98,7 @@ If `workspace_path` equals `gsd_home` (flagged in Step 1.0), check the now-loade
 
 * If `distribution.is_global_tool` is `true`, enter self-install mode:
   1. **Agent routing**: Generate workflow agents (stage, ship) and write them to `distribution.local_agents_dir` (default `.github/local-agents`) instead of `.github/agents/`. Template agents, global skills, instructions, policies, and prompts continue to use their standard locations under `.github/`.
-  2. **Wheel isolation check**: Verify that `distribution.local_agents_dir` is NOT referenced in `pyproject.toml` `[tool.hatch.build.targets.wheel.force-include]` mappings (normalize path keys — check both with and without trailing `/`). If it is, halt and report the violation — workflow agents must not leak into the distribution package.
+  2. **Packaging isolation check**: Verify that `distribution.local_agents_dir` is NOT referenced in `go.mod` or bundle packaging roots (`internal/bundle/bundle.go` `BundledRoots`). If it is, halt and report the violation — workflow agents must not leak into the distribution package.
   3. **Operator confirmation required**: Before proceeding, display: "Self-install mode: target is the gsd installation itself. Workflow agents will be placed in `{distribution.local_agents_dir}` to avoid wheel leakage. Confirm?" Do not proceed until the operator confirms.
   4. In self-install mode, workflow agent writes use `{workspace_path}/{distribution.local_agents_dir}` instead of `{workspace_path}/.github/agents/`.
 * If `distribution.is_global_tool` is absent or `false`, halt and report: "Target workspace is the gsd installation itself and is not configured as a globally-distributed tool. Select a different target workspace."
@@ -121,7 +121,7 @@ model_routing:
     context_tier: long_context
 ```
 
-Step 3.4 then writes the seeded route back to `.gsd/config.yaml`, so every later install, verify, and tune reads an explicit Ship route and the seed is never re-applied. The seed values live in this skill only: no template carries them as literals and the Python derivation has no seed constant.
+Step 3.4 then writes the seeded route back to `.gsd/config.yaml`, so every later install, verify, and tune reads an explicit Ship route and the seed is never re-applied. The seed values live in this skill only: no template carries them as literals and the Go variable derivation (`internal/verifyworkspace/verify.go`) has no seed constant.
 
 Derive all template variables from the profile. The variable resolution table defines how profile fields map to template placeholders:
 
@@ -181,9 +181,9 @@ Derive all template variables from the profile. The variable resolution table de
 | `{{CI_PATH_FILTER_MODE}}` | `ci.path_filter_mode` (only `fail_closed_changes_job` is supported; the always-running `changes` job is fail-closed) | `fail_closed_changes_job` | `fail_closed_changes_job` | `fail_closed_changes_job` |
 | `{{CI_DOCS_ONLY_PATHS}}` | `ci.docs_only_paths` (directory-scoped denylist negations for the fail-closed changes job; avoid an extension-wide `!**/*.md` when Markdown is executable product) | `'!docs/**'` | `'!docs/**'` | `'!docs/**', '!.backlogit/**', '!.gsd/**'` |
 | `{{CI_RUNNER_OS}}` | `ubuntu-latest` (regular CI is Linux-only per `ci.linux_only`; cross-OS lives in release-tag workflows) | `ubuntu-latest` | `ubuntu-latest` | `ubuntu-latest` |
-| `{{CI_DEFAULT_BRANCH}}` | The target workspace's actual default branch name, used for the `on: push:`/`on: pull_request:` trigger filters in `templates/ci/ci.yml.tmpl` (109.014-T / Gate C follow-up: those triggers must not hard-code `main`, or the workflow never starts at all for a `master`/`trunk`-default repo, making the CI backstop non-functional regardless of `_ci_default_branch_fallback()`'s runtime resolution in `topology.py`). Resolve deterministically: prefer `git symbolic-ref refs/remotes/origin/HEAD --short 2>/dev/null` (strip the `origin/` prefix) or, when a `gh`-authenticated remote is available, `gh repo view --json defaultBranchRef -q .defaultBranchRef.name`. **Never guess `main` when both resolution methods fail** (Copilot review finding on PR #302, thread PRRT_kwDORzpWpM6W0M_t): silently defaulting to `main` for a `master`/`trunk`-default repo whose default branch genuinely could not be resolved would install a workflow that never triggers on that repo's actual default branch at all — a strictly worse, silent, total disablement of the CI backstop (and every other CI job in the file), not merely a missed edge case. Instead, when neither method resolves a name, **halt installation** and prompt the operator to supply the actual default branch explicitly (e.g. re-run with network/`gh` auth available, or provide the value directly) rather than proceeding with an unresolved/guessed value. | `main` | `main` | `main` |
+| `{{CI_DEFAULT_BRANCH}}` | The target workspace's actual default branch name, used for the `on: push:`/`on: pull_request:` trigger filters in `templates/ci/ci.yml.tmpl` (109.014-T / Gate C follow-up: those triggers must not hard-code `main`, or the workflow never starts at all for a `master`/`trunk`-default repo, making the CI backstop non-functional regardless of `resolveDefaultBranch` in `internal/verifyworkspace/verify.go`). Resolve deterministically: prefer `git symbolic-ref refs/remotes/origin/HEAD --short 2>/dev/null` (strip the `origin/` prefix) or, when a `gh`-authenticated remote is available, `gh repo view --json defaultBranchRef -q .defaultBranchRef.name`. **Never guess `main` when both resolution methods fail** (Copilot review finding on PR #302, thread PRRT_kwDORzpWpM6W0M_t): silently defaulting to `main` for a `master`/`trunk`-default repo whose default branch genuinely could not be resolved would install a workflow that never triggers on that repo's actual default branch at all — a strictly worse, silent, total disablement of the CI backstop (and every other CI job in the file), not merely a missed edge case. Instead, when neither method resolves a name, **halt installation** and prompt the operator to supply the actual default branch explicitly (e.g. re-run with network/`gh` auth available, or provide the value directly) rather than proceeding with an unresolved/guessed value. | `main` | `main` | `main` |
 | `{{CI_SETUP_STEPS}}` | Per-ecosystem toolchain setup steps (checkout + SDK + dependency install) | _(cargo/rust setup)_ | _(node setup)_ | _(python + uv setup)_ |
-| `{{CI_GSD_INSTALL_COMMAND}}` | The `topology-check` job's own `gsd` install step (109.014-T / Gate C) — independent of the target repo's primary ecosystem, since `gsd` is always a Python package. Resolve `pip install gsd` (the published package) for every ordinary consuming workspace, regardless of `languages.primary`; resolve `go build -o gsd.exe ./cmd/gsd` **only** for the self-hosting exception where the workspace being installed onto **is** the `gsd` source repo itself (detected via the workspace root `pyproject.toml`'s `[project].name == "gsd"` — a deterministic, fail-closed check: read the file, and if it is missing, unreadable, or the name does not match, resolve the ordinary `pip install gsd` path). Never leave this placeholder unresolved: every workspace resolves to one of these two fixed commands. | `pip install gsd` | `pip install gsd` | `go build -o gsd.exe ./cmd/gsd` (self-hosting dogfood exception) or `pip install gsd` (ordinary Python consumer) |
+| `{{CI_GSD_INSTALL_COMMAND}}` | The `topology-check` job's own `gsd` install step (109.014-T / Gate C) — independent of the target repo's primary ecosystem. Resolve the published `gsd` package/binary install for every ordinary consuming workspace, regardless of `languages.primary`; resolve `go build -o gsd.exe ./cmd/gsd` **only** for the self-hosting exception where the workspace being installed onto **is** the `gsd` source repo itself (detected via `go.mod` module `github.com/softwaresalt/GSD` — a deterministic, fail-closed check: read the file, and if it is missing, unreadable, or does not match, resolve the ordinary consumer install path). Never leave this placeholder unresolved: every workspace resolves to one of these two fixed commands. | `gsd install` | `gsd install` | `go build -o gsd.exe ./cmd/gsd` (self-hosting dogfood exception) or consumer `gsd` binary install |
 | `{{PRE_PUSH_ENABLED}}` | `local_gating.pre_push_enabled` (whether the pre-push hook artifact is generated; hook stays opt-in) | `true` | `true` | `true` |
 | `{{PRE_PUSH_GATES}}` | `local_gating.pre_push_gates` (ordered gate list the hook runs) | `test, lint, format, build` | `test, lint, format, typecheck` | `test` |
 
@@ -426,12 +426,12 @@ Resolution note for guardrail variables:
 | Template Variable | Source | Default | Description |
 |---|---|---|---|
 | `{{HARNESS_MANIFEST_PATH}}` | `config.harness.manifest_path` or schema default | `.gsd/harness-manifest.yaml` | Path to the installed harness manifest; used by harness-doctor to locate the manifest for integrity and version checks |
-| `{{GSD_VERSION}}` | `gsd version` CLI when available, else `gsd_home` package/plugin metadata (`pyproject.toml` / `internal/__init__.py` / plugin manifest) | _(resolved at install time)_ | The gsd version that performed the install; written to the manifest's `gsd_version` field. harness-doctor resolves the *current* version live and compares it against this recorded value to detect version drift |
+| `{{GSD_VERSION}}` | `gsd version` CLI when available, else `internal/version/version.go` (`version.Version`) / `gsd_home` bundle or plugin metadata | _(resolved at install time)_ | The gsd version that performed the install; written to the manifest's `gsd_version` field. harness-doctor resolves the *current* version live and compares it against this recorded value to detect version drift |
 
 Resolution notes for health-check variables:
 
 * `{{HARNESS_MANIFEST_PATH}}`: Defaults to `.gsd/harness-manifest.yaml` relative to the workspace root. Override via `config.harness.manifest_path` in the workspace config. Must be a relative path.
-* `{{GSD_VERSION}}`: Resolve at install time to the **concrete** version of the gsd distribution performing the install, using the first available source: (1) the `gsd version` CLI (pip and editable installs); (2) `gsd_home` package metadata — `gsd_home/pyproject.toml` (`[project].version`) or `gsd_home/internal/__init__.py` (`__version__`), present in source/clone checkouts even though the released wheel data directory omits them; (3) for plugin installs with no Python CLI, the plugin/package manifest version that `gsd_home` was resolved from. The install MUST resolve one of these to a concrete version and MUST never write a literal `{{GSD_VERSION}}` to the manifest — Step 4.1 fails the install if it does.
+* `{{GSD_VERSION}}`: Resolve at install time to the **concrete** version of the gsd distribution performing the install, using the first available source: (1) the `gsd version` CLI; (2) `gsd_home` source/bundle metadata — `internal/version/version.go` (`const Version = "..."`) or `.gsd/runtime-manifest.json` (`active_version`); (3) for plugin installs with no CLI binary, the plugin/package manifest version that `gsd_home` was resolved from. The install MUST resolve one of these to a concrete version and MUST never write a literal `{{GSD_VERSION}}` to the manifest — Step 4.1 fails the install if it does.
 
 **Config Write-Back Variables** (used only in `harness-config.yaml.tmpl` for the resolved config file):
 
@@ -496,6 +496,13 @@ Resolution notes for health-check variables:
 | `{{LEGACY_ESCALATION_CONTEXT_TIER}}` | `config.model_routing.escalation.context_tier` (raw, NOT resolved/fallback) | _(empty)_ | Raw legacy flat escalation context-tier override; same Step 3.4 preservation purpose as `{{LEGACY_ESCALATION_REASONING_EFFORT}}` above, so escalation inheritance survives the write-back |
 | `{{STAGE_ESCALATION_CONTEXT_TIER}}` | `config.model_routing.stage.escalation.context_tier` (raw, NOT resolved/fallback) | _(empty)_ | Raw nested Stage escalation context-tier override; same Step 3.4 preservation purpose as `{{STAGE_ESCALATION_REASONING_EFFORT}}` above |
 | `{{SHIP_ESCALATION_CONTEXT_TIER}}` | `config.model_routing.ship.escalation.context_tier` (raw, NOT resolved/fallback) | _(empty)_ | Raw nested Ship escalation context-tier override; same Step 3.4 preservation purpose as `{{STAGE_ESCALATION_REASONING_EFFORT}}`, mirrored for Ship |
+| `{{CONFIG_SCHEMA_VERSION}}` | `config.schema_version` | `1.3.0` | Target schema version written back into `harness-config.yaml.tmpl` (`1.3.0` by default; `1.4.0` when `schema_version: "1.4.0"` is configured) |
+| `{{UNAVAILABLE_ROUTES_YAML}}` | `config.model_routing.unavailable_routes` | _(empty)_ | YAML flow list of unavailable route names rendered under `model_routing:` (`{{OMIT_IF_UNCONFIGURED}}` omits the line when empty) |
+| `{{UNAVAILABLE_FAMILIES_YAML}}` | `config.model_routing.unavailable_families` | _(empty)_ | YAML flow list of unavailable model families rendered under `model_routing:` (`{{OMIT_IF_UNCONFIGURED}}` omits the line when empty) |
+| `{{STAGE_ESCALATION_CHAIN_YAML}}` | `config.model_routing.stage.escalation.chain` | _(empty)_ | JSON/YAML flow array of 1..3 ordered Stage escalation chain levels (`{{OMIT_IF_UNCONFIGURED}}` omits `chain:` when empty) |
+| `{{STAGE_ESCALATION_DIRECT_PREFIX}}` | Derived (`"# "` when `stage.escalation.chain` is non-empty, else `""`) | _(empty)_ | Comments out the 4 direct `stage.escalation` lines in `harness-config.yaml.tmpl` whenever `stage.escalation.chain` is declared, preventing `AMBIGUOUS_ESCALATION_CONFIG` |
+| `{{SHIP_ESCALATION_CHAIN_YAML}}` | `config.model_routing.ship.escalation.chain` | _(empty)_ | JSON/YAML flow array of 1..3 ordered Ship escalation chain levels (`{{OMIT_IF_UNCONFIGURED}}` omits `chain:` when empty) |
+| `{{SHIP_ESCALATION_DIRECT_PREFIX}}` | Derived (`"# "` when `ship.escalation.chain` is non-empty, else `""`) | _(empty)_ | Comments out the 4 direct `ship.escalation` lines in `harness-config.yaml.tmpl` whenever `ship.escalation.chain` is declared, preventing `AMBIGUOUS_ESCALATION_CONFIG` |
 | `{{ANCHOR_REVIEW_PROVIDER}}` | `config.model_routing.anchor_review.model_provider` | `openai` | Provider for the first-class anchor reviewer route used by plan/code/adversarial review when model-specific dispatch is available; declare degradation when unavailable |
 | `{{ANCHOR_REVIEW_FAMILY}}` | `config.model_routing.anchor_review.model_family` | `gpt-5.6-sol` | Model family for the anchor reviewer route; default is OpenAI GPT-5.6 Sol as an environment-agnostic family identifier |
 | `{{ANCHOR_REVIEW_REASONING_EFFORT}}` | `config.model_routing.anchor_review.reasoning_effort` | `high` | Reasoning effort for anchor review when supported; leave empty to use the model default |
@@ -902,14 +909,18 @@ mechanics to the individual pack instruction files.
   enabled retrieval-enforced set — one row when only `agent-engram` or only
   `kbdb` is selected, both rows when both are selected. Never emit a
   route row for a pack that was not selected.
-* Render the deferral block (`<!-- BEGIN:capability-pack-deferral -->` /
-  `<!-- END:capability-pack-deferral -->`) so its `<!-- defer:{id} -->` bullets
-  represent the **SAME** enabled set as the route rows. A single-pack install
-  MUST drop the non-selected pack's deferral bullet; otherwise the coordinator
-  would defer to a pack instruction file (`agent-engram.instructions.md` or
-  `kbdb.instructions.md`) that was never installed — a broken
-  cross-reference. The verifier fails when the deferral set and the enabled set
-  diverge.
+* Render the deferral block so its deferral bullets represent the **SAME** enabled
+  set as the route rows. A single-pack install MUST drop the non-selected pack's
+  deferral bullet; otherwise the coordinator would defer to a pack instruction
+  file (`agent-engram.instructions.md` or `kbdb.instructions.md`) that was never
+  installed — a broken cross-reference. The verifier fails when the deferral set
+  and the enabled set diverge:
+
+  ```html
+  <!-- BEGIN:capability-pack-deferral -->
+  <!-- defer:{id} -->
+  <!-- END:capability-pack-deferral -->
+  ```
 * Preserve all four safeguard-invariant markers verbatim:
   `<!-- safeguard:pack-deferral -->`, `<!-- safeguard:direct-search-exemptions -->`,
   `<!-- safeguard:per-phase-health-reuse -->`, `<!-- safeguard:internal-no-public-web -->`.
@@ -935,7 +946,8 @@ mechanics to the individual pack instruction files.
 * route rows vs. currently enabled retrieval-enforced pack set (drift when a pack is added/removed without re-rendering)
 * deferral bullets vs. route rows / enabled set (drift when a pack is added/removed without re-rendering the deferral block)
 * orphaned coordinator (file present, no retrieval-enforced pack enabled) → remove
-* `RETRIEVAL_ENFORCED_PACKS` in `verify_workspace.py` vs. `retrieval_enforced: true` set in the registry data
+* `retrievalEnforcedPacks` in `internal/verifyworkspace/verify.go` vs. `retrieval_enforced: true` set in the registry data
+* `targeted_checks.model_routing_escalation` and `targeted_checks.escalation_chain_directive_parity` in `VerifyWorkspaceMap` (`internal/verifyworkspace/verify.go`) pass across both self-installs and ordinary consumer workspaces (via external `GSDHome` / `bundle.Bundle` templates)
 
 Example overlay target map for `browser-verification`:
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -243,7 +244,7 @@ func TestMCPEmptyAllowlistRefusesEverything(t *testing.T) {
 func TestServeMCPContextCancellationAndActiveHandler(t *testing.T) {
 	// 1. Idle pipe cancellation unblocks io.Closer reader and returns context_canceled_idle quickly.
 	pr, pw := io.Pipe()
-	defer pw.Close()
+	defer func() { _ = pw.Close() }()
 	ctxIdle, cancelIdle := context.WithCancel(context.Background())
 	go func() {
 		time.Sleep(30 * time.Millisecond)
@@ -309,9 +310,9 @@ func TestServeMCPContextCancellationAndActiveHandler(t *testing.T) {
 	// 3. Non-draining stdout pipe: cancelling ctx while enc(resp) is blocked on out.Write closes out and returns context_canceled_in_flight.
 	prIn3, pwIn3 := io.Pipe()
 	prOut3, pwOut3 := io.Pipe()
-	defer prIn3.Close()
-	defer pwIn3.Close()
-	defer prOut3.Close()
+	defer func() { _ = prIn3.Close() }()
+	defer func() { _ = pwIn3.Close() }()
+	defer func() { _ = prOut3.Close() }()
 	ctxBlockedWrite, cancelBlockedWrite := context.WithCancel(context.Background())
 	go func() {
 		_, _ = pwIn3.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n"))
@@ -429,5 +430,108 @@ func TestRecordProcessLifecycleConcurrencyRotationAndContainment(t *testing.T) {
 		if err := RecordProcessLifecycleEvent(wsLink, ev); err == nil {
 			t.Fatal("expected error when process-lifecycle.jsonl is a symlink")
 		}
+	}
+}
+
+func TestOpsLifecycleEventAndProcessLivenessHandles(t *testing.T) {
+	const marker = "234.014-T:TestOpsLifecycleEventAndProcessLivenessHandles"
+	ws := t.TempDir()
+	rtDir := filepath.Join(ws, ".gsd", "runtime")
+	if err := os.MkdirAll(rtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ev := ProcessLifecycleEvent{
+		SchemaVersion:      LifecycleSchemaVersion,
+		PID:                os.Getpid(),
+		ParentPID:          os.Getppid(),
+		Role:               "gsd_mcp",
+		CanonicalWorkspace: ws,
+		BinaryPath:         "gsd",
+		Version:            "1.6.0",
+		TransportOwner:     "client_stdio",
+		LaunchReason:       "mcp_serve",
+		Attempt:            1,
+		Event:              "start",
+		ExitCode:           0,
+		ShutdownOutcome:    "running",
+		StartedAtUTC:       "2026-11-14T20:00:00Z",
+	}
+	events, err := RecordAndReadProcessLifecycleEvents(ws, ev)
+	if err != nil {
+		t.Fatalf("%s: RecordAndReadProcessLifecycleEvents failed: %v", marker, err)
+	}
+	if len(events) != 1 || events[0].PID != ev.PID {
+		t.Fatalf("%s: unexpected events: %+v", marker, events)
+	}
+	if err := RecordProcessLifecycleEvent(ws, ev); err != nil {
+		t.Fatalf("%s: RecordProcessLifecycleEvent failed: %v", marker, err)
+	}
+	if !IsProcessAlive(os.Getpid()) {
+		t.Fatalf("%s: IsProcessAlive(os.Getpid()) = false, want true", marker)
+	}
+	_ = FindDescendantPIDs(os.Getpid())
+}
+
+func TestRecordAndReadProcessLifecycleEventsConcurrentRotation(t *testing.T) {
+	ws := t.TempDir()
+	rtDir := filepath.Join(ws, ".gsd", "runtime")
+	if err := os.MkdirAll(rtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(rtDir, "process-lifecycle.jsonl")
+	seedLine := strings.Repeat("x", 1024)
+	seedEv := ProcessLifecycleEvent{
+		SchemaVersion:      LifecycleSchemaVersion,
+		PID:                os.Getpid(),
+		ParentPID:          os.Getppid(),
+		Role:               "gsd_mcp",
+		CanonicalWorkspace: ws,
+		BinaryPath:         seedLine,
+		Version:            "1.6.0",
+		TransportOwner:     "client_stdio",
+		LaunchReason:       "mcp_serve",
+		Attempt:            1,
+		Event:              "start",
+		ExitCode:           0,
+		ShutdownOutcome:    "running",
+		StartedAtUTC:       "2026-11-14T20:00:00Z",
+	}
+	seedRaw, err := json.Marshal(seedEv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedLineRaw := append(seedRaw, '\n')
+	prefill := bytes.Repeat(seedLineRaw, int(DefaultMaxLifecycleLogBytes/int64(len(seedLineRaw))))
+	if err := os.WriteFile(logPath, prefill, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const workers = 6
+	const iters = 8
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*iters)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				ev := seedEv
+				ev.Attempt = worker*100 + i + 1
+				events, rerr := RecordAndReadProcessLifecycleEvents(ws, ev)
+				if rerr != nil {
+					errCh <- fmt.Errorf("worker %d iter %d: %w", worker, i, rerr)
+					return
+				}
+				if len(events) == 0 {
+					errCh <- fmt.Errorf("worker %d iter %d: empty readback", worker, i)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errCh)
+	for rerr := range errCh {
+		t.Fatal(rerr)
 	}
 }

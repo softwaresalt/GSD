@@ -735,10 +735,6 @@ func indexFileDigest(workspace, rel string) string {
 	return canonicalDigestBytes(rel, out)
 }
 
-func foreignDigestMutated(workspace, rel string, be WorktreeBaselineEntry) bool {
-	return worktreeFileDigest(workspace, rel) != be.WorktreeSHA256 || indexFileDigest(workspace, rel) != be.IndexSHA256
-}
-
 func worktreeDeltaAllowed(rel, backlogPrefix string, prefixes []string, exact map[string]bool) bool {
 	return IsPartAFile(rel, backlogPrefix) || IsIgnoredRuntimeStatePath(rel) || matchesCarryForward(rel, prefixes, exact)
 }
@@ -928,15 +924,6 @@ func ClassifyWorktreeDeltas(workspace, backlogPrefix string, baseline *WorktreeB
 		}
 	}
 	return cl, nil
-}
-
-func sortedForeignPaths(b *WorktreeBaseline) []string {
-	out := make([]string, 0, len(b.ForeignPaths))
-	for p := range b.ForeignPaths {
-		out = append(out, p)
-	}
-	sort.Strings(out)
-	return out
 }
 
 var fileBudgetHeadingRe = regexp.MustCompile(`(?i)^#{1,6}\s*file budget\b`)

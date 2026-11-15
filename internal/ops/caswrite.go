@@ -68,7 +68,7 @@ func CaptureFilePreState(root, relPath string) (FilePreState, error) {
 	if err != nil {
 		return pre, fmt.Errorf("open target: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	opened, err := f.Stat()
 	if err != nil {
 		return pre, fmt.Errorf("stat open target: %w", err)

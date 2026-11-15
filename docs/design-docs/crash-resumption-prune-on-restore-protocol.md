@@ -58,7 +58,7 @@ resume behavior.
    invalid/ambiguous checkpoint and starting a fresh session has been
    removed entirely. This fail-closed path applies only among *existing*
    candidates — it is never triggered by the zero-candidate case.
-8. **Bounded prune-on-restore, engram-pack-gated.** The owner sequence is
+8. **Bounded prune-on-restore, engram-pack-gated (`70C6BECC` graceful degradation).** The owner sequence is
    restore → prune/gate → resume, never restore → resume → prune. After the
    checkpoint's `state_dump` is loaded (restore) but BEFORE execution
    resumes, the owning agent applies a bounded read-select-summarize prune
@@ -68,15 +68,17 @@ resume behavior.
    supported, non-degraded no-op: restore proceeds directly to resume with
    no prune/gate step, because there is no engram-bound state to summarize.
    The prune allowlist never drops the active-shipment/active-task cursor,
-   the unresolved-checkpoint pointer, or recorded gate verdicts. If
-   `agent-engram` IS installed but unreachable during this prune/gate step,
-   the protocol fails closed to operator handoff — no prune, no resume
-   (resume only ever follows a completed prune/gate step), and no
-   file-based-prune degradation fallback (that path was never proven safe
-   and is explicitly not used). The engram-not-installed no-op and the
-   engram-installed-but-unreachable fail-closed case are deliberately
-   distinct: a backlogit-only workspace is never forced into the fail-closed
-   path merely for lacking the engram pack.
+   the unresolved-checkpoint pointer, or recorded gate verdicts.
+   `backlogit`'s `state_dump` (and `docs/memory/`) is the authoritative
+   checkpoint substrate and `agent-engram` is an optional context source: if
+   `agent-engram` IS installed but unreachable at restore time (whether already
+   `ENGRAM_DEGRADED` at startup or becoming unreachable mid-session), the owning
+   agent logs `ENGRAM_DEGRADED: skipping engram prune on restore; summarizing checkpoint state_dump only`
+   (or `TOOL_DEGRADED: agent-engram`), summarizes the restored `state_dump`
+   (and `docs/memory/`) within the Prune allowlist, and proceeds to resume.
+   Fail-closed operator handoff is reserved strictly for when `backlogit`
+   itself or the checkpoint `state_dump` is unreachable, unreadable, or
+   malformed.
 9. **Single-active preserved.** On confirmed resume, the owning agent picks
    up the same single-active cursor recorded in the checkpoint — no parallel
    resume, no new worktree (P-001/P-016).
@@ -113,6 +115,15 @@ resume behavior.
     handoff) — never against a checkpoint population that has not yet
     reached one of these two explicit dispositions.
 
+### Degraded-Mode Handling
+
+| Condition at Restore Time | Authoritative Substrate | Required Action |
+|---|---|---|
+| `agent-engram` not installed | `backlogit` `state_dump` + `docs/memory/` | Supported non-degraded no-op: restore proceeds directly to resume without pruning. |
+| `agent-engram` installed, reachable | `backlogit` `state_dump` + `agent-engram` | Bounded read-select-summarize prune over `state_dump` and bound engram state, preserving allowlist, then resume. |
+| `agent-engram` installed, unreachable (startup or mid-session) | `backlogit` `state_dump` + `docs/memory/` | Log `ENGRAM_DEGRADED: skipping engram prune on restore; summarizing checkpoint state_dump only` (or `TOOL_DEGRADED: agent-engram`), summarize `state_dump` + `docs/memory/` within allowlist, and proceed to resume. |
+| `backlogit` unreachable or `state_dump` unreadable/malformed | None (authoritative source unavailable) | Fail closed to operator handoff immediately; no restore, no prune, no resume. |
+
 ## Where this lives
 
 | Concern | Artifact |
@@ -121,8 +132,8 @@ resume behavior.
 | Stage owner-scoped recovery (agent: stage) | `templates/agents/_stage.agent.md.tmpl` → Crash-Resumption / Startup Recovery Protocol; installed mirror `.github/agents/_stage.agent.md` |
 | Ship owner-scoped recovery (agent: ship) | `templates/agents/_ship.agent.md.tmpl` → Crash-Resumption / Startup Recovery Protocol; installed mirror `.github/agents/_ship.agent.md` |
 | Bounded prune-on-restore + degraded engram-unreachable fallback | `templates/instructions/backlogit.instructions.md.tmpl` → Checkpoint-Recovery / Prune-on-Restore Protocol; installed mirror `.github/instructions/backlogit.instructions.md` |
-| Install/verify/tune wiring | `.github/skills/install-harness/SKILL.md` (Formal Overlay Contract: `backlogit`), `.github/skills/tune-harness/SKILL.md` (backlogit overlay coherence checks), `internal/verify_workspace.py` (`PACK_ASSERTIONS["backlogit"]`: `backlogit_checkpoint_recovery_protocol`, `orchestrator_crash_resumption_protocol`, `stage_crash_resumption_protocol`, `ship_crash_resumption_protocol`) |
-| Structural tests | `tests/test_crash_resumption_protocol.py` |
+| Install/verify/tune wiring | `.github/skills/install-harness/SKILL.md` (Formal Overlay Contract: `backlogit`), `.github/skills/tune-harness/SKILL.md` (backlogit overlay coherence checks), `internal/verifyworkspace/verify.go` (`VerifyWorkspaceMap` backlogit checks `backlog_registry_cli_surface` and `backlogit_engine_compatibility`; historical Python `PACK_ASSERTIONS["backlogit"]` checks were retired in the Go port) |
+| Structural tests | `internal/checkpoint/scan_test.go`, `internal/checkpoint/finalize_test.go`, `internal/checkpoint/activation_test.go`, `internal/harnesssurfaces/ship_harness_activation_test.go` (originally `tests/test_crash_resumption_protocol.py` prior to the Go port) |
 | Manifest checksums | `.gsd/harness-manifest.yaml` (single `checksum` field per artifact — never a dual installed/source split) |
 
 ## Scoping decisions made during 119-S execution

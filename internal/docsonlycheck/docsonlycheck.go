@@ -371,8 +371,17 @@ func unfingerprintable(entry Entry) bool {
 	return false
 }
 
+const maxSubmoduleDepth = 8
+
 // GitlinkWorktreeFingerprint returns the worktree fingerprint for a clean submodule.
 func GitlinkWorktreeFingerprint(repoRoot, relPath string) (string, bool) {
+	return gitlinkWorktreeFingerprintDepth(repoRoot, relPath, 0)
+}
+
+func gitlinkWorktreeFingerprintDepth(repoRoot, relPath string, depth int) (string, bool) {
+	if depth >= maxSubmoduleDepth {
+		return "", false
+	}
 	if _, err := normalizeRelPath(relPath, "gitlink"); err != nil || linkInPath(repoRoot, relPath) {
 		return "", false
 	}
@@ -392,6 +401,35 @@ func GitlinkWorktreeFingerprint(repoRoot, relPath string) (string, bool) {
 	status, err := runGit(submodule, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=none")
 	if err != nil || len(status) != 0 {
 		return "", false
+	}
+	hidden, err := newlyIgnoredPaths(submodule)
+	if err != nil || len(hidden) > 0 {
+		return "", false
+	}
+	stageRaw, err := runGit(submodule, "ls-files", "--stage", "-z")
+	if err != nil {
+		return "", false
+	}
+	stageText, err := decodeUTF8(stageRaw)
+	if err != nil {
+		return "", false
+	}
+	for _, rec := range strings.Split(stageText, "\x00") {
+		if rec == "" {
+			continue
+		}
+		meta, childPath, hasTab := strings.Cut(rec, "\t")
+		if !hasTab {
+			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) != 3 || fields[0] != "160000" {
+			continue
+		}
+		childFP, ok := gitlinkWorktreeFingerprintDepth(submodule, childPath, depth+1)
+		if !ok || childFP != "160000 "+fields[1] {
+			return "", false
+		}
 	}
 	head, err := runGit(submodule, "rev-parse", "--verify", "HEAD")
 	if err != nil {
@@ -1296,7 +1334,7 @@ func newlyIgnoredPaths(repoRoot string) ([]string, error) {
 	if err := os.WriteFile(baseFile, baseRules, 0o644); err != nil {
 		return nil, err
 	}
-	defer os.Remove(baseFile)
+	defer func() { _ = os.Remove(baseFile) }()
 	// Git precedence, lowest to highest: core.excludesFile, .git/info/exclude,
 	// then .gitignore. With --exclude-from the last matching pattern wins, so the
 	// highest-precedence source (the HEAD .gitignore rules) is appended last.

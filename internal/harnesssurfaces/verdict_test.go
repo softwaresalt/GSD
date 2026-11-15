@@ -33,7 +33,6 @@ func fixtureWorkspace(t *testing.T, kind string) string {
 	task := "---\nid: 100.001-T\nartifact_type: task\nlabels:\n  - " + label + "\n---\n"
 	if kind == "unresolved" {
 		ship = "---\nid: 999-S\nartifact_type: shipment\ncustom_fields:\n  items:\n    - 999.001-T\n---\n"
-		task = "---\nid: 999.001-T\nartifact_type: task\nlabels:\n  - harness-surface:none\n---\n"
 		if err := os.WriteFile(filepath.Join(queue, "999-S.md"), []byte(ship), 0o644); err != nil {
 			t.Fatal(err)
 		}

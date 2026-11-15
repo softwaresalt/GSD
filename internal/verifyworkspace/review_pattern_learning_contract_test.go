@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 type surfacePair struct{ installed, template string }
@@ -177,7 +179,7 @@ func TestReviewSkillPatternRetrievalStep(t *testing.T) {
 		i1 := strings.Index(content, "### Step 1: Determine Review Scope")
 		i15 := strings.Index(content, "### Step 1.5")
 		i2 := strings.Index(content, "### Step 2: Route Personas")
-		if !(i1 >= 0 && i1 < i15 && i15 < i2) {
+		if i1 < 0 || i1 >= i15 || i15 >= i2 {
 			t.Errorf("%s: Step 1.5 must sit between Step 1 and Step 2", rel)
 		}
 	}
@@ -293,5 +295,43 @@ func TestCopilotReviewInstructionTaxonomyPointer(t *testing.T) {
 		content := rplReadRepoFile(t, rel)
 		rplRequireTokens(t, rel, content,
 			"2026-09-07-copilot-review-finding-pattern-taxonomy.md", "evidence-consistency checklist")
+	}
+}
+
+func TestGolangciLintConfigRestoresStandardDefaultSet(t *testing.T) {
+	raw := rplReadRepoFile(t, ".golangci.yml")
+	var cfg struct {
+		Version string `yaml:"version"`
+		Run     struct {
+			ModulesDownloadMode string `yaml:"modules-download-mode"`
+		} `yaml:"run"`
+		Linters struct {
+			Default    string `yaml:"default"`
+			Exclusions struct {
+				Paths []string `yaml:"paths"`
+			} `yaml:"exclusions"`
+		} `yaml:"linters"`
+	}
+	if err := yaml.Unmarshal([]byte(raw), &cfg); err != nil {
+		t.Fatalf("unmarshal .golangci.yml: %v", err)
+	}
+	if cfg.Version != "2" {
+		t.Fatalf("version = %q, want 2", cfg.Version)
+	}
+	if cfg.Linters.Default != "standard" {
+		t.Fatalf("linters.default = %q, want standard", cfg.Linters.Default)
+	}
+	if cfg.Run.ModulesDownloadMode != "readonly" {
+		t.Fatalf("run.modules-download-mode = %q, want readonly", cfg.Run.ModulesDownloadMode)
+	}
+	foundRef := false
+	for _, p := range cfg.Linters.Exclusions.Paths {
+		if p == "^references/" {
+			foundRef = true
+			break
+		}
+	}
+	if !foundRef {
+		t.Fatalf("linters.exclusions.paths = %v, want ^references/", cfg.Linters.Exclusions.Paths)
 	}
 }

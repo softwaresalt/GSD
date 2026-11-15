@@ -340,3 +340,40 @@ func TestRunGateCheckMixedPackagesRemainPassing(t *testing.T) {
 		t.Fatalf("non-vacuous multi-package run failed: %+v", result)
 	}
 }
+
+func TestGatesCarryForwardPathCharsetAndStrictUTCTimestampZ(t *testing.T) {
+	const marker = "234.018-T:TestGatesCarryForwardPathCharsetAndStrictUTCTimestampZ"
+
+	for _, tc := range []struct {
+		path    string
+		isDir   bool
+		wantErr bool
+	}{
+		{".gsd/state_1-a.json", false, false},
+		{".gsd/cache/", true, false},
+		{".gsd/bad$char", false, true},
+		{".gsd/a@b", false, true},
+		{".gsd/gates/foo", false, true},
+	} {
+		err := validateCarryForwardPath(tc.path, tc.isDir)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("%s: validateCarryForwardPath(%q, %t) = %v, wantErr=%t", marker, tc.path, tc.isDir, err, tc.wantErr)
+		}
+	}
+
+	for _, tc := range []struct {
+		ts   string
+		want bool
+	}{
+		{"2026-11-14T20:00:00Z", true},
+		{"2026-11-14T20:00:00.123456789Z", true},
+		{"2026-11-14T20:00:00+00:00", false},
+		{"2026-11-14 20:00:00Z", false},
+		{"2026-02-30T20:00:00Z", false},
+		{"2026-11-14T25:00:00Z", false},
+	} {
+		if got := IsStrictUTCTimestampZ(tc.ts); got != tc.want {
+			t.Fatalf("%s: IsStrictUTCTimestampZ(%q) = %t, want %t", marker, tc.ts, got, tc.want)
+		}
+	}
+}

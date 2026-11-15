@@ -1,6 +1,7 @@
 package shipmentclose
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1471,4 +1472,89 @@ func TestCorruptOrDualHomedGateHelperForcesSafeClose(t *testing.T) {
 	if got, _ := enforceLinkedDeliberationGate(safeSel, corruptPlan); got != safeSel {
 		t.Errorf("an already-safe_close selection must keep its own reason code, got %+v", got)
 	}
+}
+
+func TestCascadeCloseEnforcesProtectedObservationSetInvariance(t *testing.T) {
+	const marker = "234.009-T:TestCascadeCloseEnforcesProtectedObservationSetInvariance"
+	sha := strings.Repeat("b", 40)
+
+	t.Run("RunCascadeClose_fails_closed_when_non_manifest_parent_mutated", func(t *testing.T) {
+		tmp, qDir, aDir := engineProbeWorkspace(t)
+		parentMD := "---\nid: 050-F\nartifact_type: feature\nstatus: active\n---\nParent Feature\n"
+		if err := os.WriteFile(filepath.Join(qDir, "050-F.md"), []byte(parentMD), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		orig := ExecuteShipSubprocessFunc
+		t.Cleanup(func() { ExecuteShipSubprocessFunc = orig })
+		ExecuteShipSubprocessFunc = func(argv []string, cwd string, timeout time.Duration) (int, string, string, bool) {
+			archivedShip := "---\nid: 050-S\nartifact_type: shipment\nstatus: archived\narchived_status: shipped\ncustom_fields:\n  items:\n    - 050.001-T\n---\nBody\n"
+			_ = os.WriteFile(filepath.Join(aDir, "050-S.md"), []byte(archivedShip), 0o644)
+			_ = os.Remove(filepath.Join(qDir, "050-S.md"))
+			// Simulate cascade unexpectedly archiving non-manifest parent 050-F.
+			_ = os.WriteFile(filepath.Join(aDir, "050-F.md"), []byte("---\nid: 050-F\nartifact_type: feature\nstatus: archived\narchived_status: shipped\n---\nParent Feature\n"), 0o644)
+			_ = os.Remove(filepath.Join(qDir, "050-F.md"))
+			return 0, `{"status":"shipped"}`, "", false
+		}
+
+		out := RunCascadeClose(RunCascadeCloseOptions{
+			Workspace:  tmp,
+			ShipmentID: "050-S",
+			FeatureID:  "050-F",
+			MergeSHA:   sha,
+			Message:    "Ship",
+			Author:     "ship",
+			Resolved:   testResolvedBinary(),
+			Timeout:    60,
+		})
+		if out.ExitCode != ExitPostconditionFailed {
+			t.Fatalf("%s: want ExitPostconditionFailed (%d), got %d (%+v)", marker, ExitPostconditionFailed, out.ExitCode, out)
+		}
+		expectField(t, marker+" postcondition_verdict", out.PostconditionVerdict, "fail")
+		rec := readEvidence(t, out)
+		if rec["mutation_state"] != "indeterminate" {
+			t.Fatalf("%s: mutation_state = %v, want indeterminate", marker, rec["mutation_state"])
+		}
+		pc, _ := rec["post_close"].(map[string]any)
+		bundle, _ := pc["bundle"].(map[string]any)
+		if bundle["failure_diagnosis_code"] != "POSTCONDITION_MEMBER_MUTATED" {
+			t.Fatalf("%s: failure_diagnosis_code = %v, want POSTCONDITION_MEMBER_MUTATED", marker, bundle["failure_diagnosis_code"])
+		}
+		muts, _ := bundle["member_mutations_detected"].([]any)
+		if len(muts) == 0 || !strings.Contains(fmt.Sprint(muts), "050-F") {
+			t.Fatalf("%s: expected 050-F in member_mutations_detected, got %v", marker, muts)
+		}
+	})
+
+	t.Run("RecoverCascadeClose_fails_closed_when_observation_set_mutated", func(t *testing.T) {
+		tmp, qDir, aDir := engineProbeWorkspace(t)
+		parentMD := "---\nid: 050-F\nartifact_type: feature\nstatus: active\n---\nParent Feature\n"
+		if err := os.WriteFile(filepath.Join(qDir, "050-F.md"), []byte(parentMD), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Capture pre_close with 050-F in observation_set via RunClassifyOnly.
+		cls := RunClassifyOnly(tmp, "050-S", "050-F", sha, testResolvedBinary(), false)
+		if cls.ExitCode != ExitOK {
+			t.Fatalf("%s: classify-only precondition failed: %+v", marker, cls)
+		}
+		rec := readEvidence(t, cls)
+		rec["phase"] = "invoking"
+		if _, err := WriteEvidenceRecord(tmp, "050-S", "050-F", rec); err != nil {
+			t.Fatal(err)
+		}
+		// Archive 050-S cleanly, AND mutate 050-F (protected observation_set member).
+		_ = os.WriteFile(filepath.Join(aDir, "050-S.md"), []byte("---\nid: 050-S\nartifact_type: shipment\nstatus: archived\narchived_status: shipped\n---\nBody\n"), 0o644)
+		_ = os.Remove(filepath.Join(qDir, "050-S.md"))
+		_ = os.WriteFile(filepath.Join(qDir, "050-F.md"), []byte("---\nid: 050-F\nartifact_type: feature\nstatus: active\n---\nMUTATED\n"), 0o644)
+
+		out := RecoverCascadeClose(tmp, "050-S", "050-F", RecoverOptions{ConfirmEngineStopped: true})
+		if out.ExitCode != ExitPostconditionFailed {
+			t.Fatalf("%s: RecoverCascadeClose exit = %d, want %d (%+v)", marker, out.ExitCode, ExitPostconditionFailed, out)
+		}
+		expectField(t, marker+" recover postcondition_verdict", out.PostconditionVerdict, "fail")
+		postRec := readEvidence(t, out)
+		pc, _ := postRec["post_close"].(map[string]any)
+		if pc["failure_diagnosis_code"] != "POSTCONDITION_MEMBER_MUTATED" {
+			t.Fatalf("%s: recover post_close failure_diagnosis_code = %v, want POSTCONDITION_MEMBER_MUTATED", marker, pc["failure_diagnosis_code"])
+		}
+	})
 }

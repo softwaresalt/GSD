@@ -228,7 +228,7 @@ Immediately after the Tool Availability Gate and before Step 0 State Assessment,
 
 10. **Single-active preserved**: on operator-confirmed resume, the owning agent picks up the SAME single-active cursor recorded in the checkpoint. No parallel resume, no new worktree (P-001/P-016).
 
-11. **Degraded fallback — backlogit unreachable**: if backlogit (the checkpoint substrate) is unreachable when attempting to enumerate or restore candidates, there is NO auto-resume. Fail closed to operator handoff — the same fail-safe posture as the Tool Availability Gate (P-012) and the `ENGRAM_DEGRADED` pattern. A substrate-unreachable condition never reaches restore, prune, or resolve.
+11. **Degraded fallback — `backlogit` unreachable vs. `agent-engram` unreachable (`70C6BECC`)**: if `backlogit` (the authoritative checkpoint substrate) or the checkpoint `state_dump` is unreachable, unreadable, or malformed when attempting to enumerate or restore candidates, there is NO auto-resume. Fail closed to operator handoff — the same fail-safe posture as the Tool Availability Gate (P-012). A substrate-unreachable condition never reaches restore, prune, or resolve. By contrast, `agent-engram` is an optional context source: when `agent-engram` is unreachable at restore time (at startup or mid-session), the owning agent logs `ENGRAM_DEGRADED: skipping engram prune on restore; summarizing checkpoint state_dump only` (or `TOOL_DEGRADED: agent-engram`), performs bounded summarization directly over `backlogit`'s `state_dump` and `docs/memory/`, and proceeds to resume.
 
 This step defines only the Orchestrator's own detection-and-routing responsibility. The owning agent's own validation, operator-confirmation gate, resolve-after-resume ordering, owner-scoped resolution, and its own degraded-mode fallback are defined in that agent's own template — see the Stage and Ship agent templates' "Crash-Resumption / Startup Recovery Protocol" sections. Candidates (a) a unified CLI/MCP action-observation execution abstraction and (c) a background Verification & Compaction layer remain DEFERRED (living tracker 34D50F2D); this protocol introduces no new checkpoint-schema fields and no new runtime engine.
 
@@ -446,7 +446,7 @@ This agent operates at **Tier 2 (Standard)** by default, but supports an indepen
 * **Resolve**: read the role route; apply tier fallback per unset sub-field.
 * **Declare**: pass the resolved fields as the invocation override when the runtime supports per-invocation model directives — never a baked provider-specific `--model` CLI flag (Core Rule 3).
 * **Degrade explicitly**: when the runtime cannot honor a per-invocation override, emit `ROUTING_DEGRADED` naming the subagent and the resolved route that could not be honored, and surface it to the operator — never silently fall back to the current session model without declaring the degradation.
-* **Context tier**: `context_tier` is a provider- and environment-agnostic capacity class (`default` or `long_context`). When the runtime cannot honor a non-`default` resolved tier, record `ROUTING_DEGRADED: context_tier` naming the subagent and proceed at the default context without halting. This applies to installed `tier-routed` agents only; plugin-distributed (`tier-routed`) agents carry no `context_tier` and run on the operator-selected session model.
+* **Context tier**: `context_tier` is a provider- and environment-agnostic capacity class (`default` or `long_context`). When the runtime cannot honor a non-`default` resolved tier, record `ROUTING_DEGRADED: context_tier` naming the subagent and proceed at the default context without halting. This applies to installed `tier-routed` agents only; plugin-distributed (`plugin-global`) agents carry no `context_tier` and run on the operator-selected session model.
 * **Propagate to inherited skills (P-013.5/H7)**: skills invoked by Stage/Ship at
   depth 2 (see the Subagent Depth table below) do not carry an independent
   `model_family`/`model_provider` binding of their own — they execute inside the
@@ -456,7 +456,7 @@ This agent operates at **Tier 2 (Standard)** by default, but supports an indepen
   could diverge from its parent invocation's override, that divergence is itself
   a `ROUTING_DEGRADED` condition and must be declared, never silently absorbed.
 
-`verify_workspace` fails closed (P-013.5) when a pipeline agent's installed `model_family`/`model_provider` is empty or an unresolved `{{...}}` placeholder, when this Orchestrator's installed definition lacks the routing directive, or when a declared `stage`/`ship` role route does not resolve.
+`verify-workspace` (`internal/verifyworkspace`) fails closed (P-013.5) when a pipeline agent's installed `model_family`/`model_provider` is empty or an unresolved `{{...}}` placeholder, when this Orchestrator's installed definition lacks the routing directive, or when a declared `stage`/`ship` role route does not resolve.
 
 **Session-Start Dynamic Reload (E8B5B3C5)**: There is no persistent, long-running
 harness process that holds routing state across sessions — every Orchestrator,

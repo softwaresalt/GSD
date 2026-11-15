@@ -5,6 +5,7 @@ package ops
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -81,7 +82,7 @@ func TestReviewRecording_WindowsDeletePendingLeafIsNeverAGenericFailure(t *testi
 	t.Run("pending for the whole window is RECORDING_ACTIVE", func(t *testing.T) {
 		root := newRecorderWorkspace(t, "")
 		h := openDeletePending(t, lockAbsFor(root, recManifestRel))
-		defer syscall.CloseHandle(h)
+		defer func() { _ = syscall.CloseHandle(h) }()
 		if err := RecordReviewResult(root, baseResult(1, "PASS")); !errors.Is(err, ErrRecordingActive) {
 			t.Errorf("err = %v, want ErrRecordingActive", err)
 		}
@@ -102,4 +103,26 @@ func TestReviewRecording_WindowsDeletePendingLeafIsNeverAGenericFailure(t *testi
 			t.Errorf("err = %v, want success or ErrRecordingActive", err)
 		}
 	})
+}
+
+func TestAcquireAndReleaseOSLockFileClosesHandleCleanly(t *testing.T) {
+	lockAbs := filepath.Join(t.TempDir(), "test.review.lock")
+	release, err := acquireOSLockFile(lockAbs)
+	if err != nil {
+		t.Fatalf("acquireOSLockFile first acquire: %v", err)
+	}
+	release()
+	if _, err := os.Stat(lockAbs); !os.IsNotExist(err) {
+		t.Fatalf("expected lock file %s to be unlinked on release, stat err=%v", lockAbs, err)
+	}
+	release2, err := acquireOSLockFile(lockAbs)
+	if err != nil {
+		t.Fatalf("acquireOSLockFile re-acquire after release: %v", err)
+	}
+	release2()
+
+	if !IsProcessAlive(os.Getpid()) {
+		t.Fatalf("IsProcessAlive(os.Getpid()) = false, want true")
+	}
+	_ = FindDescendantPIDs(os.Getpid())
 }
