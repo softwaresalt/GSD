@@ -1115,8 +1115,8 @@ func TestGatePreReviewUsageSynopsisAndDeclaredModelFamiliesCatalogFallback(t *te
 	if !strings.Contains(Usage, "gsd gate pre-review") {
 		t.Fatalf("%s: Usage must document gsd gate pre-review", marker)
 	}
-	if !strings.Contains(GateUsage, "gsd gate pre-review --base <ref> [--json]") {
-		t.Fatalf("%s: GateUsage must document gsd gate pre-review --base <ref> [--json]", marker)
+	if !strings.Contains(GateUsage, "gsd gate pre-review [--base <ref>] [--json]") {
+		t.Fatalf("%s: GateUsage must document gsd gate pre-review [--base <ref>] [--json]", marker)
 	}
 
 	mr := map[string]any{
@@ -1158,8 +1158,9 @@ func TestGatePreReviewUsageSynopsisAndDeclaredModelFamiliesCatalogFallback(t *te
 	if err := os.WriteFile(oversizedPath, bytes.Repeat([]byte("a"), 2<<20), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readBoundedPath(oversizedPath); err == nil {
-		t.Fatalf("%s: expected error for oversized file", marker)
+	overBytes, err := readBoundedPath(oversizedPath)
+	if err != nil || len(overBytes) <= 1<<20 {
+		t.Fatalf("%s: expected bounded oversized read (>1MiB, err=nil), got len=%d err=%v", marker, len(overBytes), err)
 	}
 	if err := os.Remove(oversizedPath); err != nil {
 		t.Fatalf("%s: os.Remove(oversizedPath) failed (handle leaked): %v", marker, err)

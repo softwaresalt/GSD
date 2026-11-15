@@ -379,42 +379,68 @@ func collectDeclaredModelFamilies(modelRouting map[string]any) map[string]bool {
 	addFamily := func(m map[string]any) {
 		if fam := strings.TrimSpace(asText(m["model_family"])); fam != "" {
 			families[fam] = true
+			return
+		}
+		if mod := strings.TrimSpace(asText(m["model"])); mod != "" {
+			families[mod] = true
 		}
 	}
 	for _, tk := range []string{"tier1", "tier2", "tier3"} {
 		addFamily(TierFallbackDict(modelRouting, tk))
+	}
+	if _, hasOrch := modelRouting["orchestrator"]; hasOrch {
+		orch := asMapping(modelRouting["orchestrator"])
+		if strings.TrimSpace(asText(orch["model_family"])) == "" {
+			families[OrchestratorDefaultFamily] = true
+		}
 	}
 	for _, rk := range []string{"orchestrator", "stage", "ship", "anchor_review", "alt_review", "alt_doc_review", "escalation"} {
 		m := asMapping(modelRouting[rk])
 		addFamily(m)
 		if esc := asMapping(m["escalation"]); len(esc) > 0 {
 			addFamily(esc)
-			collectChainFamilies(esc, families)
+			collectChainFamilies(modelRouting, esc, addFamily)
 		}
 	}
-	collectChainFamilies(asMapping(modelRouting["escalation"]), families)
+	collectChainFamilies(modelRouting, asMapping(modelRouting["escalation"]), addFamily)
 	for _, raw := range asMapping(modelRouting["routes"]) {
-		addFamily(asMapping(raw))
+		entry := asMapping(raw)
+		addFamily(entry)
+		if tierName := strings.TrimSpace(asText(entry["tier"])); tierKeysSet[tierName] {
+			addFamily(TierFallbackDict(modelRouting, tierName))
+		}
 	}
 	for _, raw := range asMapping(modelRouting["bindings"]) {
-		addFamily(asMapping(raw))
+		bm := asMapping(raw)
+		addFamily(bm)
+		if routeRef := strings.TrimSpace(asText(bm["route"])); routeRef != "" {
+			if delta, tierKey, _, errStr := resolveRouteRef(modelRouting, routeRef); errStr == "" {
+				addFamily(delta)
+				addFamily(TierFallbackDict(modelRouting, tierKey))
+			}
+		}
 	}
 	return families
 }
 
-func collectChainFamilies(esc map[string]any, families map[string]bool) {
+func collectChainFamilies(modelRouting, esc map[string]any, addFamily func(map[string]any)) {
+	visit := func(item map[string]any) {
+		addFamily(item)
+		if routeRef := strings.TrimSpace(asText(item["route"])); routeRef != "" {
+			if delta, tierKey, _, errStr := resolveRouteRef(modelRouting, routeRef); errStr == "" {
+				addFamily(delta)
+				addFamily(TierFallbackDict(modelRouting, tierKey))
+			}
+		}
+	}
 	switch raw := esc["chain"].(type) {
 	case []any:
 		for _, item := range raw {
-			if fam := strings.TrimSpace(asText(asMapping(item)["model_family"])); fam != "" {
-				families[fam] = true
-			}
+			visit(asMapping(item))
 		}
 	case []map[string]any:
 		for _, item := range raw {
-			if fam := strings.TrimSpace(asText(item["model_family"])); fam != "" {
-				families[fam] = true
-			}
+			visit(item)
 		}
 	}
 }
