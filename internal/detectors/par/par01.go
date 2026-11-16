@@ -14,6 +14,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/backlogsuf"
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/detectors"
@@ -179,12 +180,41 @@ func openParExternalCandidate(cand string) (*parTemplateSource, []detectors.Dete
 	return nil, nil
 }
 
-// par01ResolveTemplateRoot resolves the template/registry source: in-workspace templates/ first,
-// then ctx.DetectorMetadata["gsd_home"], GSD_HOME, <ws>/.gsd (via ResolveArchiveForVersion only), and version.HomeE().
+// IsGSDEngineTemplatesRoot reports whether tmplDir contains canonical GSD engine template markers
+// as regular, non-symlink/non-reparse files.
+func IsGSDEngineTemplatesRoot(tmplDir string) bool {
+	if strings.TrimSpace(tmplDir) == "" {
+		return false
+	}
+	dirInfo, err := os.Lstat(tmplDir)
+	if err != nil || backlogroot.IsSymlinkOrReparsePoint(tmplDir) || dirInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !dirInfo.IsDir() {
+		return false
+	}
+	markers := []string{
+		"harness-config.yaml.tmpl",
+		"foundation/AGENTS.md.tmpl",
+		"backlog/registries/backlogit.registry.yaml",
+	}
+	for _, marker := range markers {
+		p, rerr := ops.ResolveContainedPath(tmplDir, marker)
+		if rerr != nil {
+			continue
+		}
+		info, lerr := os.Lstat(p)
+		if lerr == nil && !backlogroot.IsSymlinkOrReparsePoint(p) && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+// par01ResolveTemplateRoot resolves the template/registry source: in-workspace templates/ first
+// when it passes IsGSDEngineTemplatesRoot, then ctx.DetectorMetadata["gsd_home"], ctx.GSDHome,
+// GSD_HOME, <ws>/.gsd (via ResolveArchiveForVersion only), and version.HomeE().
 func par01ResolveTemplateRoot(ctx detectors.DetectorContext) (*parTemplateSource, []detectors.DetectorFinding) {
 	root := ctx.WorkspaceRoot
 	if tmplDir, terr := ops.ResolveContainedPath(root, "templates"); terr == nil {
-		if info, serr := os.Stat(tmplDir); serr == nil && info.IsDir() {
+		if info, serr := os.Stat(tmplDir); serr == nil && info.IsDir() && IsGSDEngineTemplatesRoot(tmplDir) {
 			return &parTemplateSource{templatesRoot: tmplDir}, nil
 		}
 	}

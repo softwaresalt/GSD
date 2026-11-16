@@ -25,6 +25,7 @@ func writeParTestFile(t *testing.T, root, rel, content string) {
 func validParWorkspace(t *testing.T) string {
 	t.Helper()
 	tmp := t.TempDir()
+	writeParTestFile(t, tmp, "templates/harness-config.yaml.tmpl", "schema_version: \"1.3.0\"\n")
 	writeParTestFile(t, tmp, "templates/agents/ship.agent.md.tmpl", "# Ship template\n")
 	writeParTestFile(t, tmp, ".github/agents/_ship.agent.md", "# Ship mirror\n")
 	writeParTestFile(t, tmp, ".gsd/harness-manifest.yaml", `schema_version: "1.1.0"
@@ -465,4 +466,70 @@ field_mapping:
 			t.Fatalf("%s: expected 0 findings when projectionAllowlistFunc returns partial allowlist [checkpoint_scan], got %+v", marker, findings)
 		}
 	})
+}
+
+func TestPAR01ConsumerWorkspaceWithApplicationTemplatesDirFallsThroughToGSDHome(t *testing.T) {
+	const marker = "237.006-T:TestPAR01ConsumerWorkspaceWithApplicationTemplatesDirFallsThroughToGSDHome"
+
+	regYAML := `schema_version: "1.0.0"
+tool_name: "backlogit"
+tool_type: "both"
+directory: ".backlogit"
+cli:
+  binary: "backlogit"
+operations:
+  get_task:
+    mcp_tool: "backlogit_get_item"
+    cli_command: "backlogit get {{id}}"
+    params:
+      task_id: "id"
+  poll_hook_events:
+    mcp_tool: "backlogit_poll_hook_events"
+    cli_command: "backlogit hooks poll --consumer-id {{consumer_id}}"
+    params:
+      consumer_id: "consumer_id"
+  ack_hook_events:
+    mcp_tool: "backlogit_ack_hook_events"
+    cli_command: "backlogit hooks ack --consumer-id {{consumer_id}} --seq {{seq}}"
+    params:
+      consumer_id: "consumer_id"
+      seq: "seq"
+  log_telemetry:
+    mcp_tool: "backlogit_log_telemetry"
+    params:
+      event_type: "event_type"
+field_mapping:
+  task_id: "id"
+`
+
+	ws := consumerParWorkspace(t, regYAML)
+	// Consumer app has its own templates/ directory with non-GSD templates.
+	writeParTestFile(t, ws, "templates/index.html", "<html></html>\n")
+	writeParTestFile(t, ws, "templates/email.tmpl", "Hello\n")
+
+	extHome := t.TempDir()
+	writeParTestFile(t, extHome, "templates/harness-config.yaml.tmpl", "schema_version: 1.3.0\n")
+	writeParTestFile(t, extHome, "templates/agents/ship.agent.md.tmpl", "# Ship tmpl\n")
+	writeParTestFile(t, extHome, "templates/backlog/registries/backlogit.registry.yaml", regYAML)
+
+	if IsGSDEngineTemplatesRoot(filepath.Join(ws, "templates")) {
+		t.Fatalf("%s: consumer app templates/ falsely classified as GSD engine templates root", marker)
+	}
+	if !IsGSDEngineTemplatesRoot(filepath.Join(extHome, "templates")) {
+		t.Fatalf("%s: valid GSD engine templates/ not recognized by IsGSDEngineTemplatesRoot", marker)
+	}
+
+	ctx := detectors.NewDetectorContext(ws)
+	ctx.GSDHome = extHome
+	if findings := Detect(ctx); len(findings) != 0 {
+		t.Fatalf("%s: expected 0 false PAR-01 findings for consumer workspace with app templates/, got %+v", marker, findings)
+	}
+
+	// Genuine template drift against external GSDHome must still be detected.
+	if err := os.Remove(filepath.Join(extHome, "templates", "agents", "ship.agent.md.tmpl")); err != nil {
+		t.Fatal(err)
+	}
+	if findings := Detect(ctx); len(findings) == 0 {
+		t.Fatalf("%s: expected PAR-01 finding when template is missing from external GSDHome", marker)
+	}
 }
