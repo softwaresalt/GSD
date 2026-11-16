@@ -152,6 +152,12 @@ data-currency gap already identified for `15A02E21`."*
 **When a reviewer tells you a finding is a recurrence, that is a promotion
 signal, not a comment.**
 
+* **PR #101 (`242-S` / `235-F`, comment `4580826422`, `2026-11-15T23:54:57Z`)**:
+  Escaped local review & CI (signal `(c)`) when an operator branch commit
+  (`8e6c1700`) committed `.gsd/config.yaml` after local review while Ship
+  memory still stated `.gsd/config.yaml` remained uncommitted carry-forward
+  state; remediated in `ae3adc2c` by qualifying the implementation-phase note.
+
 ### RC-3 — Unsatisfied producer contract (5)
 
 A required artifact/section/source-scan the governing contract names was
