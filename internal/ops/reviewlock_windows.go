@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -410,11 +411,12 @@ const (
 var (
 	openProcessFunc        = syscall.OpenProcess
 	getExitCodeProcessFunc = syscall.GetExitCodeProcess
+	closeHandleFunc        = syscall.CloseHandle
 )
 
 // IsProcessAlive reports whether pid refers to a currently running OS process.
 func IsProcessAlive(pid int) bool {
-	if pid <= 0 {
+	if pid <= 0 || uint64(pid) > math.MaxUint32 {
 		return false
 	}
 	h, err := openProcessFunc(processQueryLimitedInformation, false, uint32(pid))
@@ -425,7 +427,7 @@ func IsProcessAlive(pid int) bool {
 		// ERROR_ACCESS_DENIED and any unknown OpenProcess error fail closed as alive/unknown.
 		return true
 	}
-	defer func() { _ = syscall.CloseHandle(h) }()
+	defer func() { _ = closeHandleFunc(h) }()
 	var code uint32
 	if err := getExitCodeProcessFunc(h, &code); err != nil {
 		return true

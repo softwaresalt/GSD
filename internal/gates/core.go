@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -356,9 +355,31 @@ func DiscoverChangedFilesStrict(workspace string, stagedOnly bool, baseRef strin
 	return files, nil
 }
 
+// HasViolations reports whether the preflight report recorded any newline, CR, BOM, or missing EOF newline findings.
+func (r LineEndingPreflightReport) HasViolations() bool {
+	return r.CRLFCount > 0 || r.LoneCRCount > 0 || r.MixedNewlineCount > 0 || r.BOMCount > 0 || r.MissingEOFNewlineCount > 0 || len(r.Files) > 0
+}
+
+func hasEnclosingGitRepo(workspace string) bool {
+	cur, err := filepath.Abs(workspace)
+	if err != nil {
+		return false
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+}
+
 // RunLineEndingPreflightGateCheck evaluates non-mutating line-ending preflight over targetPaths and returns a GateResult when executed.
 func RunLineEndingPreflightGateCheck(workspace string, targetPaths []string) (GateResult, bool) {
-	if len(targetPaths) == 0 {
+	if len(targetPaths) == 0 || EvaluateLineEndingPreflightFunc == nil {
 		return GateResult{}, false
 	}
 	validPaths := make([]string, 0, len(targetPaths))
@@ -389,7 +410,7 @@ func RunLineEndingPreflightGateCheck(workspace string, targetPaths []string) (Ga
 			FailureReason: fmt.Sprintf("LINE_ENDING_PREFLIGHT_FAILED: %v", err),
 		}, true
 	}
-	if report.CRLFCount > 0 || report.LoneCRCount > 0 || report.MixedNewlineCount > 0 || report.BOMCount > 0 || report.MissingEOFNewlineCount > 0 || len(report.Files) > 0 {
+	if report.HasViolations() {
 		rawJSON, _ := json.Marshal(report)
 		return GateResult{
 			Name:          "line-endings-preflight",
@@ -742,14 +763,9 @@ func RunAllGates(config GateConfig, workspace string, changedFiles []string, che
 	}
 	shouldPreflight := len(config.Checks) > 0 && len(changedFiles) > 0 &&
 		(len(typeSet) == 0 || typeSet["format"] || typeSet["build"] || typeSet["test"] || typeSet["lint"] || typeSet["typecheck"])
-	if shouldPreflight {
-		_, gitErr := os.Stat(filepath.Join(workspace, ".git"))
-		injected := EvaluateLineEndingPreflightFunc != nil &&
-			reflect.ValueOf(EvaluateLineEndingPreflightFunc).Pointer() != reflect.ValueOf(EvaluateLineEndingPreflight).Pointer()
-		if gitErr == nil || injected {
-			if preRes, ran := RunLineEndingPreflightGateCheck(workspace, changedFiles); ran && !preRes.Passed {
-				return false, []GateResult{preRes}
-			}
+	if shouldPreflight && hasEnclosingGitRepo(workspace) {
+		if preRes, ran := RunLineEndingPreflightGateCheck(workspace, changedFiles); ran && !preRes.Passed {
+			return false, []GateResult{preRes}
 		}
 	}
 	var results []GateResult

@@ -3,7 +3,6 @@ package checkpoint
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -11,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -515,14 +513,17 @@ func acquireFinalizeLock(workspace string) (*finalizeLockHandle, error) {
 			}
 		}
 	}
-	lockPath, err := ops.ResolveContainedPath(absWS, filepath.Join(".gsd", "runtime", "checkpoint-finalize.lock"))
+	resolvedRuntimeDir, err := ops.ResolveContainedPath(absWS, filepath.Join(".gsd", "runtime"))
 	if err != nil {
-		return nil, fmt.Errorf("resolve finalize lock path: %w", err)
+		return nil, fmt.Errorf("resolve finalize lock dir: %w", err)
 	}
+	lockPath := filepath.Join(resolvedRuntimeDir, "checkpoint-finalize.lock")
 	if st, lerr := os.Lstat(lockPath); lerr == nil {
 		if backlogroot.IsSymlinkOrReparsePoint(lockPath) || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !st.Mode().IsRegular() {
 			return nil, fmt.Errorf("unsafe finalize lock file %q", lockPath)
 		}
+	} else if !errors.Is(lerr, fs.ErrNotExist) {
+		return nil, fmt.Errorf("inspect finalize lock file %q: %w", lockPath, lerr)
 	}
 	var rawToken [32]byte
 	if _, err := rand.Read(rawToken[:]); err != nil {
@@ -568,56 +569,10 @@ func acquireFinalizeLock(workspace string) (*finalizeLockHandle, error) {
 }
 
 func (l *finalizeLockHandle) release() error {
-	if l == nil || l.info == nil || l.token == "" {
+	if l == nil {
 		return errors.New("invalid finalize lock handle")
 	}
-	cur, err := os.Lstat(l.path)
-	if err != nil {
-		return err
-	}
-	if !cur.Mode().IsRegular() || cur.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(l.path) || !os.SameFile(l.info, cur) {
-		return errors.New("finalize lock identity changed")
-	}
-	dirRoot, err := os.OpenRoot(filepath.Dir(l.path))
-	if err != nil {
-		return fmt.Errorf("open finalize lock dir: %w", err)
-	}
-	defer func() { _ = dirRoot.Close() }()
-	f, err := dirRoot.Open(filepath.Base(l.path))
-	if err != nil {
-		return fmt.Errorf("open finalize lock for release: %w", err)
-	}
-	closed := false
-	defer func() {
-		if !closed {
-			_ = f.Close()
-		}
-	}()
-	if err := ops.InspectRegularSingleLinkFile(f); err != nil {
-		return fmt.Errorf("finalize lock release check: %w", err)
-	}
-	fdStat, err := f.Stat()
-	if err != nil || !os.SameFile(l.info, fdStat) {
-		return errors.New("finalize lock identity changed")
-	}
-	const maxFinalizeLockBytes = 64 * 1024
-	data, err := io.ReadAll(io.LimitReader(f, maxFinalizeLockBytes+1))
-	_ = f.Close()
-	closed = true
-	if err != nil || len(data) > maxFinalizeLockBytes {
-		return fmt.Errorf("read finalize lock for release: %w", err)
-	}
-	var meta struct {
-		OwnerDigest string `json:"owner_digest"`
-	}
-	if json.Unmarshal(data, &meta) != nil || !hmac.Equal([]byte(meta.OwnerDigest), []byte(l.token)) {
-		return errors.New("finalize lock owner digest changed")
-	}
-	after, err := os.Lstat(l.path)
-	if err != nil || !after.Mode().IsRegular() || after.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(l.path) || !os.SameFile(l.info, after) {
-		return errors.New("finalize lock identity changed before release")
-	}
-	return os.Remove(l.path)
+	return ops.VerifyAndRemoveOwnedLockFile(l.path, l.info, l.token)
 }
 
 func finalizeBackoffDelay(retry int, randBytes func([]byte) error) time.Duration {

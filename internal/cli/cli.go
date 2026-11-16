@@ -870,6 +870,50 @@ func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func parseBaseFlag(args []string, i *int, baseRef *string, baseProvided *bool, stderr io.Writer) bool {
+	arg := args[*i]
+	if *baseProvided {
+		writeln(stderr, "Duplicate --base flag")
+		return false
+	}
+	var val string
+	if arg == "--base" {
+		*i++
+		if *i >= len(args) {
+			writeln(stderr, "Missing value for --base")
+			return false
+		}
+		val = args[*i]
+	} else {
+		val = strings.TrimPrefix(arg, "--base=")
+	}
+	if strings.TrimSpace(val) == "" {
+		writeln(stderr, "Empty value for --base")
+		return false
+	}
+	*baseRef = val
+	*baseProvided = true
+	return true
+}
+
+func filterPathsByPrefixes(changed, prefixes []string) []string {
+	if len(prefixes) == 0 {
+		return changed
+	}
+	var matched []string
+	for _, c := range changed {
+		cs := filepath.ToSlash(c)
+		for _, rawP := range prefixes {
+			ps := strings.TrimSuffix(filepath.ToSlash(rawP), "/")
+			if ps == "." || cs == ps || strings.HasPrefix(cs, ps+"/") {
+				matched = append(matched, c)
+				break
+			}
+		}
+	}
+	return matched
+}
+
 func runGateLineEndings(args []string, stdout, stderr io.Writer) int {
 	workspace := "."
 	emitJSON := false
@@ -895,33 +939,10 @@ func runGateLineEndings(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			paths = append(paths, args[i])
-		case arg == "--base":
-			if baseProvided {
-				writeln(stderr, "Duplicate --base flag")
+		case arg == "--base" || strings.HasPrefix(arg, "--base="):
+			if !parseBaseFlag(args, &i, &baseRef, &baseProvided, stderr) {
 				return 2
 			}
-			i++
-			if i >= len(args) {
-				writeln(stderr, "Missing value for --base")
-				return 2
-			}
-			baseRef = args[i]
-			if strings.TrimSpace(baseRef) == "" {
-				writeln(stderr, "Empty value for --base")
-				return 2
-			}
-			baseProvided = true
-		case strings.HasPrefix(arg, "--base="):
-			if baseProvided {
-				writeln(stderr, "Duplicate --base flag")
-				return 2
-			}
-			baseRef = strings.TrimPrefix(arg, "--base=")
-			if strings.TrimSpace(baseRef) == "" {
-				writeln(stderr, "Empty value for --base")
-				return 2
-			}
-			baseProvided = true
 		default:
 			writef(stderr, "Unknown line-endings argument: %s\n", arg)
 			return 2
@@ -934,12 +955,12 @@ func runGateLineEndings(args []string, stdout, stderr io.Writer) int {
 			writef(stderr, "line-ending preflight: %v\n", err)
 			return 2
 		}
-		if len(changed) == 0 && len(paths) == 0 {
+		targetPaths := filterPathsByPrefixes(changed, paths)
+		if len(targetPaths) == 0 {
 			report = gates.LineEndingPreflightReport{Files: []gates.LineEndingFinding{}}
 		} else {
-			paths = append(paths, changed...)
 			var rErr error
-			report, rErr = gates.EvaluateLineEndingPreflight(workspace, paths)
+			report, rErr = gates.EvaluateLineEndingPreflight(workspace, targetPaths)
 			if rErr != nil {
 				writef(stderr, "line-ending preflight: %v\n", rErr)
 				return 2
@@ -969,7 +990,7 @@ func runGateLineEndings(args []string, stdout, stderr io.Writer) int {
 			writef(stdout, "missing_eof_newline_file: %s\n", p)
 		}
 	}
-	if report.CRLFCount > 0 || report.LoneCRCount > 0 || report.MixedNewlineCount > 0 || report.BOMCount > 0 || report.MissingEOFNewlineCount > 0 || len(report.Files) > 0 {
+	if report.HasViolations() {
 		return 1
 	}
 	return 0
@@ -1001,33 +1022,10 @@ func runGateCheck(args []string, stdout, stderr io.Writer) int {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
-		case arg == "--base":
-			if baseProvided {
-				writeln(stderr, "Duplicate --base flag")
+		case arg == "--base" || strings.HasPrefix(arg, "--base="):
+			if !parseBaseFlag(args, &i, &baseRef, &baseProvided, stderr) {
 				return 2
 			}
-			i++
-			if i >= len(args) {
-				writeln(stderr, "Missing value for --base")
-				return 2
-			}
-			baseRef = args[i]
-			if strings.TrimSpace(baseRef) == "" {
-				writeln(stderr, "Empty value for --base")
-				return 2
-			}
-			baseProvided = true
-		case strings.HasPrefix(arg, "--base="):
-			if baseProvided {
-				writeln(stderr, "Duplicate --base flag")
-				return 2
-			}
-			baseRef = strings.TrimPrefix(arg, "--base=")
-			if strings.TrimSpace(baseRef) == "" {
-				writeln(stderr, "Empty value for --base")
-				return 2
-			}
-			baseProvided = true
 		case arg == "--task":
 			i++
 			if i >= len(args) {

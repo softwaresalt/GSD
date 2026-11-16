@@ -155,7 +155,7 @@ func PowerShellWriteManagedTextScript() string {
 $dstPath = $env:GSD_MANAGED_WRITE_DST_PATH
 $relPath = $env:GSD_MANAGED_WRITE_REL_PATH
 if ([string]::IsNullOrWhiteSpace($dstPath)) { throw 'missing GSD_MANAGED_WRITE_DST_PATH' }
-if ([string]::IsNullOrWhiteSpace($relPath)) { $relPath = $dstPath }
+if ([string]::IsNullOrEmpty($relPath)) { $relPath = $dstPath }
 
 $ms = New-Object System.IO.MemoryStream
 try {
@@ -166,20 +166,33 @@ try {
   $ms.Dispose()
 }
 
-$existingItem = Get-Item -LiteralPath $dstPath -Force -ErrorAction SilentlyContinue
-if ($null -ne $existingItem) {
-  if (($existingItem.Attributes -band ([System.IO.FileAttributes]::ReparsePoint -bor [System.IO.FileAttributes]::Directory)) -ne 0) {
-    throw "refusing symlink, reparse point, or directory destination: $dstPath"
+function Assert-SafeManagedDst([string]$path, [bool]$forRetryCheck) {
+  $existingItem = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+  if ($null -ne $existingItem) {
+    if (($existingItem.Attributes -band ([System.IO.FileAttributes]::ReparsePoint -bor [System.IO.FileAttributes]::Directory)) -ne 0) {
+      throw "refusing symlink, reparse point, or directory destination: $path"
+    }
+    if ($forRetryCheck -and (($existingItem.Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0)) {
+      throw "refusing read-only destination: $path"
+    }
   }
-}
-try {
-  $attrs = [System.IO.File]::GetAttributes($dstPath)
-  if (($attrs -band ([System.IO.FileAttributes]::ReparsePoint -bor [System.IO.FileAttributes]::Directory)) -ne 0) {
-    throw "refusing symlink, reparse point, or directory destination: $dstPath"
+  try {
+    $attrs = [System.IO.File]::GetAttributes($path)
+    if (($attrs -band ([System.IO.FileAttributes]::ReparsePoint -bor [System.IO.FileAttributes]::Directory)) -ne 0) {
+      throw "refusing symlink, reparse point, or directory destination: $path"
+    }
+    if ($forRetryCheck -and (($attrs -band [System.IO.FileAttributes]::ReadOnly) -ne 0)) {
+      throw "refusing read-only destination: $path"
+    }
+  } catch [System.IO.FileNotFoundException] {
+    if ($forRetryCheck) { return $false }
+  } catch [System.IO.DirectoryNotFoundException] {
+    if ($forRetryCheck) { return $false }
   }
-} catch [System.IO.FileNotFoundException] {
-} catch [System.IO.DirectoryNotFoundException] {
+  return $true
 }
+
+$null = Assert-SafeManagedDst $dstPath $false
 
 $ext = [System.IO.Path]::GetExtension($relPath).ToLowerInvariant()
 $lowerSlash = $relPath.Replace('\', '/').ToLowerInvariant()
@@ -263,22 +276,16 @@ try {
   }
   $backoffsMs = @(5, 10, 20, 40, 80)
   for ($attempt = 0; $attempt -le $backoffsMs.Length; $attempt++) {
+    $null = Assert-SafeManagedDst $dstPath $false
     try {
       Move-Item -LiteralPath $tmpPath -Destination $dstPath -Force -ErrorAction Stop
       $moved = $true
       break
     } catch {
-      if ($attempt -ge $backoffsMs.Length) { throw }
-      $canRetry = $false
-      try {
-        $curAttrs = [System.IO.File]::GetAttributes($dstPath)
-        if (($curAttrs -band ([System.IO.FileAttributes]::ReparsePoint -bor [System.IO.FileAttributes]::Directory -bor [System.IO.FileAttributes]::ReadOnly)) -eq 0) {
-          $canRetry = $true
-        }
-      } catch {
-        $canRetry = $false
-      }
-      if (-not $canRetry) { throw }
+      $ex = $_.Exception
+      $isTransient = ($ex -is [System.UnauthorizedAccessException]) -or ($ex -is [System.IO.IOException])
+      if (-not $isTransient -or $attempt -ge $backoffsMs.Length) { throw }
+      if (-not (Assert-SafeManagedDst $dstPath $true)) { throw }
       Start-Sleep -Milliseconds $backoffsMs[$attempt]
     }
   }
@@ -308,7 +315,15 @@ func WriteManagedTextViaPowerShell(ctx context.Context, pwshBin, dstPath, relPat
 	}
 	cmd := exec.CommandContext(ctx, resolvedBin, "-NoProfile", "-NonInteractive", "-Command", PowerShellWriteManagedTextScript())
 	cmd.Stdin = bytes.NewReader(data)
-	cmd.Env = append(os.Environ(),
+	filteredEnv := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(key, "GSD_MANAGED_WRITE_DST_PATH") || strings.EqualFold(key, "GSD_MANAGED_WRITE_REL_PATH") {
+			continue
+		}
+		filteredEnv = append(filteredEnv, entry)
+	}
+	cmd.Env = append(filteredEnv,
 		"GSD_MANAGED_WRITE_DST_PATH="+absDst,
 		"GSD_MANAGED_WRITE_REL_PATH="+relPath,
 	)

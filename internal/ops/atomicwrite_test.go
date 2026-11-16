@@ -567,16 +567,21 @@ func TestR12CrossShellProducerParity_GoAndPowerShell(t *testing.T) {
 		}
 	})
 
-	pwshBin := ""
+	var pwshBins []string
+	seenBins := make(map[string]bool)
 	for _, cand := range []string{"pwsh", "powershell.exe", "powershell"} {
 		if p, err := exec.LookPath(cand); err == nil {
-			pwshBin = p
-			break
+			key := strings.ToLower(filepath.Clean(p))
+			if !seenBins[key] {
+				seenBins[key] = true
+				pwshBins = append(pwshBins, p)
+			}
 		}
 	}
-	if pwshBin == "" {
+	if len(pwshBins) == 0 {
 		t.Skipf("%s: neither pwsh nor powershell available on PATH", marker)
 	}
+	pwshBin := pwshBins[0]
 
 	script := PowerShellWriteManagedTextScript()
 	if !strings.Contains(script, "$fs.Flush($true)") || !strings.Contains(script, "Move-Item -LiteralPath") {
@@ -609,50 +614,56 @@ func TestR12CrossShellProducerParity_GoAndPowerShell(t *testing.T) {
 		{name: "binary_invalid_utf8", rel: "docs/bad.md", in: []byte{0xff, 0xfe, '\r', '\n'}},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			goRoot := t.TempDir()
-			psRoot := t.TempDir()
-			goDst := filepath.Join(goRoot, filepath.FromSlash(tc.rel))
-			psDst := filepath.Join(psRoot, filepath.FromSlash(tc.rel))
-			if err := os.MkdirAll(filepath.Dir(goDst), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(filepath.Dir(psDst), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if tc.overwrite != nil {
-				_ = os.WriteFile(goDst, tc.overwrite, 0o644)
-				_ = os.WriteFile(psDst, tc.overwrite, 0o644)
-			}
+	for _, bin := range pwshBins {
+		t.Run("shell_"+filepath.Base(bin), func(t *testing.T) {
+			t.Setenv("GSD_MANAGED_WRITE_DST_PATH", filepath.Join(t.TempDir(), "should-be-overridden.txt"))
+			t.Setenv("GSD_MANAGED_WRITE_REL_PATH", "should-be-overridden.txt")
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					goRoot := t.TempDir()
+					psRoot := t.TempDir()
+					goDst := filepath.Join(goRoot, filepath.FromSlash(tc.rel))
+					psDst := filepath.Join(psRoot, filepath.FromSlash(tc.rel))
+					if err := os.MkdirAll(filepath.Dir(goDst), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.MkdirAll(filepath.Dir(psDst), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if tc.overwrite != nil {
+						_ = os.WriteFile(goDst, tc.overwrite, 0o644)
+						_ = os.WriteFile(psDst, tc.overwrite, 0o644)
+					}
 
-			if err := AtomicWriteManagedTextForRelPath(goDst, tc.rel, tc.in, 0o644); err != nil {
-				t.Fatalf("%s: Go write failed: %v", marker, err)
-			}
-			if err := WriteManagedTextViaPowerShell(context.Background(), pwshBin, psDst, tc.rel, tc.in); err != nil {
-				t.Fatalf("%s: PowerShell write failed: %v", marker, err)
-			}
+					if err := AtomicWriteManagedTextForRelPath(goDst, tc.rel, tc.in, 0o644); err != nil {
+						t.Fatalf("%s: Go write failed: %v", marker, err)
+					}
+					if err := WriteManagedTextViaPowerShell(context.Background(), bin, psDst, tc.rel, tc.in); err != nil {
+						t.Fatalf("%s: PowerShell (%s) write failed: %v", marker, bin, err)
+					}
 
-			goBytes, err := os.ReadFile(goDst)
-			if err != nil {
-				t.Fatal(err)
+					goBytes, err := os.ReadFile(goDst)
+					if err != nil {
+						t.Fatal(err)
+					}
+					psBytes, err := os.ReadFile(psDst)
+					if err != nil {
+						t.Fatal(err)
+					}
+					goSum := sha256.Sum256(goBytes)
+					psSum := sha256.Sum256(psBytes)
+					if goSum != psSum {
+						t.Fatalf("%s: SHA-256 mismatch for %s (%s): go=%s ps=%s (len go=%d ps=%d)",
+							marker, tc.rel, bin, hex.EncodeToString(goSum[:]), hex.EncodeToString(psSum[:]), len(goBytes), len(psBytes))
+					}
+					if ClassifyManagedTextForPath(tc.rel, tc.in) == ManagedTextLF {
+						if bytes.Contains(psBytes, []byte("\r\n")) || bytes.HasPrefix(psBytes, []byte{0xef, 0xbb, 0xbf}) {
+							t.Fatalf("%s: managed-lf output contains CRLF or BOM", marker)
+						}
+					}
+					assertNoTempFiles(t, filepath.Dir(psDst), 1)
+				})
 			}
-			psBytes, err := os.ReadFile(psDst)
-			if err != nil {
-				t.Fatal(err)
-			}
-			goSum := sha256.Sum256(goBytes)
-			psSum := sha256.Sum256(psBytes)
-			if goSum != psSum {
-				t.Fatalf("%s: SHA-256 mismatch for %s: go=%s ps=%s (len go=%d ps=%d)",
-					marker, tc.rel, hex.EncodeToString(goSum[:]), hex.EncodeToString(psSum[:]), len(goBytes), len(psBytes))
-			}
-			if ClassifyManagedTextForPath(tc.rel, tc.in) == ManagedTextLF {
-				if bytes.Contains(psBytes, []byte("\r\n")) || bytes.HasPrefix(psBytes, []byte{0xef, 0xbb, 0xbf}) {
-					t.Fatalf("%s: managed-lf output contains CRLF or BOM", marker)
-				}
-			}
-			assertNoTempFiles(t, filepath.Dir(psDst), 1)
 		})
 	}
 

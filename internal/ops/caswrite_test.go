@@ -670,6 +670,7 @@ func TestCASWriteWithBackoff_RecoversDeadPIDStaleLockAndVerifiesReleaseToken(t *
 		if !errors.Is(unknownErr, ErrRecordingActive) {
 			t.Fatalf("%s: unknown/access-denied PID lock err=%v, want ErrRecordingActive", marker, unknownErr)
 		}
+		t.Cleanup(func() { isProcessAliveFunc = prevAlive })
 
 		target := filepath.Join(root, "real.lock")
 		if err := os.WriteFile(target, []byte(`{"owner_digest":"sym","pid":999999}`), 0o600); err != nil {

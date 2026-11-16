@@ -151,6 +151,17 @@ func sameOrEmptyHost(lockHost, curHost string) bool {
 	return ch != "" && strings.EqualFold(lh, ch)
 }
 
+func inspectContainedRegularLeaf(dirRoot *os.Root, leaf, fullPath string) (os.FileInfo, error) {
+	st, err := dirRoot.Lstat(leaf)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(fullPath) {
+		return nil, fmt.Errorf("%w: unsafe lock leaf %q", ErrPathEscape, fullPath)
+	}
+	return st, nil
+}
+
 // TryRecoverStaleSharedFileLock inspects an existing shared lock file and removes
 // it when it belongs to a dead OS process on the same host.
 func TryRecoverStaleSharedFileLock(lockPath string) (bool, error) {
@@ -168,26 +179,24 @@ func TryRecoverStaleSharedFileLock(lockPath string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("%w: stat lock parent: %v", ErrPathEscape, err)
+		return false, fmt.Errorf("%w: %w", ErrPathEscape, err)
 	}
 	if !pInfo.IsDir() || pInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(parentDir) {
 		return false, fmt.Errorf("%w: unsafe lock parent %q", ErrPathEscape, parentDir)
 	}
 	dirRoot, err := os.OpenRoot(parentDir)
 	if err != nil {
-		return false, fmt.Errorf("%w: open lock parent: %v", ErrPathEscape, err)
+		return false, fmt.Errorf("%w: %w", ErrPathEscape, err)
 	}
 	defer func() { _ = dirRoot.Close() }()
 
-	preSt, err := dirRoot.Lstat(lockLeaf)
-	if errors.Is(err, fs.ErrNotExist) {
+	if _, err := inspectContainedRegularLeaf(dirRoot, lockLeaf, cleanLockPath); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("%w: stat lock leaf: %v", ErrPathEscape, err)
-	}
-	if !preSt.Mode().IsRegular() || preSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(cleanLockPath) {
-		return false, fmt.Errorf("%w: unsafe lock leaf %q", ErrPathEscape, lockPath)
+	} else if err != nil {
+		if errors.Is(err, ErrPathEscape) {
+			return false, err
+		}
+		return false, fmt.Errorf("%w: %w", ErrPathEscape, err)
 	}
 
 	recoverPath := filepath.Join(parentDir, lockLeaf+".recover")
@@ -200,15 +209,15 @@ func TryRecoverStaleSharedFileLock(lockPath string) (bool, error) {
 	}
 	defer releaseRecover()
 
-	preSt, err = dirRoot.Lstat(lockLeaf)
+	preSt, err := inspectContainedRegularLeaf(dirRoot, lockLeaf, cleanLockPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("%w: stat lock leaf: %v", ErrPathEscape, err)
-	}
-	if !preSt.Mode().IsRegular() || preSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(cleanLockPath) {
-		return false, fmt.Errorf("%w: unsafe lock leaf %q", ErrPathEscape, lockPath)
+		if errors.Is(err, ErrPathEscape) {
+			return false, err
+		}
+		return false, fmt.Errorf("%w: %w", ErrPathEscape, err)
 	}
 
 	f, err := openContainedLeafReadOnly(dirRoot, lockLeaf)
@@ -216,7 +225,7 @@ func TryRecoverStaleSharedFileLock(lockPath string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("%w: open lock leaf: %v", ErrPathEscape, err)
+		return false, fmt.Errorf("%w: %w", ErrPathEscape, err)
 	}
 	closed := false
 	defer func() {
@@ -259,14 +268,11 @@ func TryRecoverStaleSharedFileLock(lockPath string) (bool, error) {
 		return false, nil
 	}
 
-	postSt, err := dirRoot.Lstat(lockLeaf)
+	postSt, err := inspectContainedRegularLeaf(dirRoot, lockLeaf, cleanLockPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
-	if err != nil {
-		return false, fmt.Errorf("%w: post-lstat lock leaf: %v", ErrPathEscape, err)
-	}
-	if !postSt.Mode().IsRegular() || postSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !os.SameFile(fdStat, postSt) || backlogroot.IsSymlinkOrReparsePoint(cleanLockPath) {
+	if err != nil || !os.SameFile(fdStat, postSt) {
 		return false, nil
 	}
 
@@ -339,32 +345,25 @@ func acquireSharedFileLock(path string) (*sharedFileLock, error) {
 }
 
 func (l *sharedFileLock) release() error {
-	if err := l.checkOwnership(); err != nil {
-		return err
-	}
-	if err := os.Remove(l.path); err != nil {
-		return fmt.Errorf("remove owned lock: %w", err)
-	}
-	return nil
-}
-
-func (l *sharedFileLock) checkOwnership() error {
-	if l == nil || l.info == nil || l.token == "" {
+	if l == nil {
 		return errors.New("invalid shared lock handle")
 	}
-	info, err := os.Lstat(l.path)
+	return VerifyAndRemoveOwnedLockFile(l.path, l.info, l.token)
+}
+
+func checkOwnedLockInRoot(dirRoot *os.Root, lockPath string, expectedInfo fs.FileInfo, expectedToken string) error {
+	if expectedInfo == nil || expectedToken == "" {
+		return errors.New("invalid shared lock handle")
+	}
+	leaf := filepath.Base(lockPath)
+	info, err := inspectContainedRegularLeaf(dirRoot, leaf, lockPath)
 	if err != nil {
 		return fmt.Errorf("lock ownership check: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(l.path) || !os.SameFile(l.info, info) {
+	if !os.SameFile(expectedInfo, info) {
 		return errors.New("lock ownership changed")
 	}
-	dirRoot, err := os.OpenRoot(filepath.Dir(l.path))
-	if err != nil {
-		return fmt.Errorf("lock ownership root: %w", err)
-	}
-	defer func() { _ = dirRoot.Close() }()
-	f, err := openContainedLeafReadOnly(dirRoot, filepath.Base(l.path))
+	f, err := openContainedLeafReadOnly(dirRoot, leaf)
 	if err != nil {
 		return fmt.Errorf("read owned lock: %w", err)
 	}
@@ -378,26 +377,72 @@ func (l *sharedFileLock) checkOwnership() error {
 		return fmt.Errorf("lock ownership check: %w", err)
 	}
 	fdStat, err := f.Stat()
-	if err != nil || !os.SameFile(l.info, fdStat) {
+	if err != nil || !os.SameFile(expectedInfo, fdStat) {
 		return errors.New("lock ownership changed")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxSharedLockMetadataBytes+1))
 	_ = f.Close()
 	closed = true
-	if err != nil || len(data) > maxSharedLockMetadataBytes {
+	if err != nil {
 		return fmt.Errorf("read owned lock: %w", err)
+	}
+	if len(data) > maxSharedLockMetadataBytes {
+		return errors.New("owned lock exceeds maximum metadata size")
 	}
 	var metadata struct {
 		OwnerDigest string `json:"owner_digest"`
 	}
-	if json.Unmarshal(data, &metadata) != nil || !hmac.Equal([]byte(metadata.OwnerDigest), []byte(l.token)) {
+	if json.Unmarshal(data, &metadata) != nil || !hmac.Equal([]byte(metadata.OwnerDigest), []byte(expectedToken)) {
 		return errors.New("lock owner digest changed")
 	}
-	after, err := os.Lstat(l.path)
-	if err != nil || !after.Mode().IsRegular() || after.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(l.path) || !os.SameFile(l.info, after) {
+	after, err := inspectContainedRegularLeaf(dirRoot, leaf, lockPath)
+	if err != nil || !os.SameFile(expectedInfo, after) {
 		return errors.New("lock ownership changed before release")
 	}
 	return nil
+}
+
+// VerifyAndRemoveOwnedLockFile verifies single-link identity and owner_digest
+// inside the lock's parent os.Root and removes the lock leaf, retrying brief
+// Windows sharing violations caused by concurrent stale-lock inspection.
+func VerifyAndRemoveOwnedLockFile(lockPath string, expectedInfo fs.FileInfo, expectedToken string) error {
+	cleanPath := filepath.Clean(lockPath)
+	dirRoot, err := os.OpenRoot(filepath.Dir(cleanPath))
+	if err != nil {
+		return fmt.Errorf("lock ownership root: %w", err)
+	}
+	defer func() { _ = dirRoot.Close() }()
+
+	leaf := filepath.Base(cleanPath)
+	const maxAttempts = 6
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := checkOwnedLockInRoot(dirRoot, cleanPath, expectedInfo, expectedToken); err != nil {
+			return err
+		}
+		err := dirRoot.Remove(leaf)
+		if err == nil {
+			return nil
+		}
+		if attempt < maxAttempts-1 && isTransientRenameError(err) {
+			time.Sleep(windowsRenameBackoffs[attempt])
+			continue
+		}
+		return fmt.Errorf("remove owned lock: %w", err)
+	}
+	return nil
+}
+
+func (l *sharedFileLock) checkOwnership() error {
+	if l == nil || l.info == nil || l.token == "" {
+		return errors.New("invalid shared lock handle")
+	}
+	cleanPath := filepath.Clean(l.path)
+	dirRoot, err := os.OpenRoot(filepath.Dir(cleanPath))
+	if err != nil {
+		return fmt.Errorf("lock ownership root: %w", err)
+	}
+	defer func() { _ = dirRoot.Close() }()
+	return checkOwnedLockInRoot(dirRoot, cleanPath, l.info, l.token)
 }
 
 func sameCAS(a, b FilePreState) bool {
