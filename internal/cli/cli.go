@@ -105,6 +105,10 @@ Copilot review:
 
 Pre-review:
   gsd gate pre-review --base <ref> [--json]
+
+Check / Line-endings:
+  gsd gate check [--base <ref>] [--workspace <path>] [--json]
+  gsd gate line-endings [--base <ref>] [--path <path>] [--workspace <path>] [--json]
 `
 
 // ShipmentUsage is the `gsd shipment` usage text.
@@ -870,33 +874,84 @@ func runGateLineEndings(args []string, stdout, stderr io.Writer) int {
 	workspace := "."
 	emitJSON := false
 	var paths []string
+	var baseRef string
+	baseProvided := false
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--json":
+		arg := args[i]
+		switch {
+		case arg == "--json":
 			emitJSON = true
-		case "--workspace":
+		case arg == "--workspace":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --workspace")
 				return 2
 			}
 			workspace = args[i]
-		case "--path":
+		case arg == "--path":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --path")
 				return 2
 			}
 			paths = append(paths, args[i])
+		case arg == "--base":
+			if baseProvided {
+				writeln(stderr, "Duplicate --base flag")
+				return 2
+			}
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --base")
+				return 2
+			}
+			baseRef = args[i]
+			if strings.TrimSpace(baseRef) == "" {
+				writeln(stderr, "Empty value for --base")
+				return 2
+			}
+			baseProvided = true
+		case strings.HasPrefix(arg, "--base="):
+			if baseProvided {
+				writeln(stderr, "Duplicate --base flag")
+				return 2
+			}
+			baseRef = strings.TrimPrefix(arg, "--base=")
+			if strings.TrimSpace(baseRef) == "" {
+				writeln(stderr, "Empty value for --base")
+				return 2
+			}
+			baseProvided = true
 		default:
-			writef(stderr, "Unknown line-endings argument: %s\n", args[i])
+			writef(stderr, "Unknown line-endings argument: %s\n", arg)
 			return 2
 		}
 	}
-	report, err := gates.EvaluateLineEndingPreflight(workspace, paths)
-	if err != nil {
-		writef(stderr, "line-ending preflight: %v\n", err)
-		return 2
+	var report gates.LineEndingPreflightReport
+	if baseProvided {
+		changed, err := gates.DiscoverChangedFilesSinceBase(workspace, baseRef)
+		if err != nil {
+			writef(stderr, "line-ending preflight: %v\n", err)
+			return 2
+		}
+		if len(changed) == 0 && len(paths) == 0 {
+			report = gates.LineEndingPreflightReport{Files: []gates.LineEndingFinding{}}
+		} else {
+			paths = append(paths, changed...)
+			var rErr error
+			report, rErr = gates.EvaluateLineEndingPreflight(workspace, paths)
+			if rErr != nil {
+				writef(stderr, "line-ending preflight: %v\n", rErr)
+				return 2
+			}
+		}
+	} else {
+		var err error
+		report, err = gates.EvaluateLineEndingPreflight(workspace, paths)
+		if err != nil {
+			writef(stderr, "line-ending preflight: %v\n", err)
+			return 2
+		}
 	}
 	if emitJSON {
 		raw, err := json.MarshalIndent(report, "", "  ")
@@ -935,6 +990,7 @@ func runGateCheck(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	var baseRef, taskID, shipmentID string
+	baseProvided := false
 	headRef := "HEAD"
 	workspace := "."
 	emitJSON := false
@@ -943,62 +999,78 @@ func runGateCheck(args []string, stdout, stderr io.Writer) int {
 	selective := false
 
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--base":
+		arg := args[i]
+		switch {
+		case arg == "--base":
+			if baseProvided {
+				writeln(stderr, "Duplicate --base flag")
+				return 2
+			}
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --base")
 				return 2
 			}
 			baseRef = args[i]
-		case "--task":
+			if strings.TrimSpace(baseRef) == "" {
+				writeln(stderr, "Empty value for --base")
+				return 2
+			}
+			baseProvided = true
+		case strings.HasPrefix(arg, "--base="):
+			if baseProvided {
+				writeln(stderr, "Duplicate --base flag")
+				return 2
+			}
+			baseRef = strings.TrimPrefix(arg, "--base=")
+			if strings.TrimSpace(baseRef) == "" {
+				writeln(stderr, "Empty value for --base")
+				return 2
+			}
+			baseProvided = true
+		case arg == "--task":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --task")
 				return 2
 			}
 			taskID = args[i]
-		case "--shipment":
+		case arg == "--shipment":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --shipment")
 				return 2
 			}
 			shipmentID = args[i]
-		case "--selective":
+		case arg == "--selective":
 			selective = true
-		case "--head":
+		case arg == "--head":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --head")
 				return 2
 			}
 			headRef = args[i]
-		case "--workspace", "-w":
+		case arg == "--workspace" || arg == "-w":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --workspace")
 				return 2
 			}
 			workspace = args[i]
-		case "--json":
+		case arg == "--json":
 			emitJSON = true
-		case "--force":
+		case arg == "--force":
 			force = true
-		case "--no-count":
+		case arg == "--no-count":
 			noCount = true
 		default:
-			writef(stderr, "Unknown gate check argument: %s\n", args[i])
+			writef(stderr, "Unknown gate check argument: %s\n", arg)
 			return 2
 		}
 	}
 	_ = taskID
 	_ = headRef
-	if baseRef == "" {
-		writeln(stderr, "gate check requires --base <ref>")
-		write(stderr, GateUsage)
-		return 2
-	}
 	if force && noCount {
 		writeln(stderr, "--force and --no-count cannot be combined")
 		write(stderr, GateUsage)
@@ -1009,6 +1081,11 @@ func runGateCheck(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, err)
 		return 2
 	}
+	changed, dErr := gates.DiscoverChangedFilesStrict(workspace, false, baseRef)
+	if dErr != nil {
+		writef(stderr, "gate check changed-files discovery: %v\n", dErr)
+		return 2
+	}
 	if len(cfg.Checks) == 0 {
 		if emitJSON {
 			write(stdout, gates.FormatGateReportJSON(nil, 1, cfg.AttemptCeiling))
@@ -1017,7 +1094,6 @@ func runGateCheck(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	changed := gates.DiscoverChangedFiles(workspace, false, baseRef)
 	if selective || shipmentID != "" {
 		if g, bErr := testgraph.Build(workspace, shipmentID, baseRef); bErr == nil {
 			for idx := range cfg.Checks {
