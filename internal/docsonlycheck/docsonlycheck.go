@@ -835,8 +835,11 @@ func ReadManifestIDs(repoRoot, backlogRoot, shipmentID string) ([]string, error)
 		return nil, err
 	}
 	for _, cand := range itemCandidates(backlog, shipmentID) {
+		if linkInPath(repoRoot, cand) {
+			return nil, &DocsOnlyError{Message: fmt.Sprintf("INVALID_INPUT: backlog path %s is or sits under a symlink or reparse point", cand)}
+		}
 		p := filepath.Join(repoRoot, filepath.FromSlash(cand))
-		info, err := os.Stat(p)
+		info, err := os.Lstat(p)
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
@@ -958,10 +961,10 @@ func currentCopies(root, backlog, itemID string) (map[string][2]string, error) {
 	copies := make(map[string][2]string)
 	for _, cand := range itemCandidates(backlog, itemID) {
 		if linkInPath(root, cand) {
-			continue
+			return nil, &DocsOnlyError{Message: fmt.Sprintf("INVALID_INPUT: backlog path %s is or sits under a symlink or reparse point", cand)}
 		}
 		p := filepath.Join(root, filepath.FromSlash(cand))
-		info, err := os.Stat(p)
+		info, err := os.Lstat(p)
 		if err == nil && info.Mode().IsRegular() {
 			raw, err := os.ReadFile(p)
 			if err != nil {
@@ -980,8 +983,11 @@ func currentCopies(root, backlog, itemID string) (map[string][2]string, error) {
 func taskParent(root, backlog, task string) (string, error) {
 	var found []string
 	for _, cand := range itemCandidates(backlog, task) {
+		if linkInPath(root, cand) {
+			return "", &DocsOnlyError{Message: fmt.Sprintf("INVALID_INPUT: backlog path %s is or sits under a symlink or reparse point", cand)}
+		}
 		p := filepath.Join(root, filepath.FromSlash(cand))
-		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+		if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() {
 			found = append(found, p)
 		}
 	}
@@ -1442,8 +1448,11 @@ func CompletionPhase(repoRoot string, owned []string, docsRoot, backlogRoot stri
 		}
 		featureExists := false
 		for _, cand := range itemCandidates(backlogRoot, feature) {
+			if linkInPath(repoRoot, cand) {
+				return &DocsOnlyError{Message: fmt.Sprintf("INVALID_INPUT: backlog path %s is or sits under a symlink or reparse point", cand)}
+			}
 			p := filepath.Join(repoRoot, filepath.FromSlash(cand))
-			if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+			if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() {
 				featureExists = true
 				break
 			}

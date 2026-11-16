@@ -1,6 +1,7 @@
 package docsonlycheck
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -584,4 +585,101 @@ func TestGitlinkWorktreeFingerprintRejectsDeeplyNestedIgnoredSubmoduleAndNewlyIg
 	if leftovers, _ := filepath.Glob(filepath.Join(gitDir, "*ignore*.tmp")); len(leftovers) != 0 {
 		t.Fatalf("%s: temporary ignore exclude files left behind: %v", marker, leftovers)
 	}
+}
+
+func TestDocsOnlyCheckRejectsSymlinkedBacklogItemsFailClosed(t *testing.T) {
+	const marker = "237.005-T:TestDocsOnlyCheckRejectsSymlinkedBacklogItemsFailClosed"
+
+	setupRepo := func(t *testing.T) string {
+		t.Helper()
+		tmp := t.TempDir()
+		run := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = tmp
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		run("init")
+		run("config", "user.email", "test@example.com")
+		run("config", "user.name", "Test")
+		for _, dir := range []string{
+			filepath.Join(tmp, "docs"),
+			filepath.Join(tmp, ".backlogit", "queue"),
+			filepath.Join(tmp, ".backlogit", "archive"),
+		} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = os.WriteFile(filepath.Join(tmp, "docs", "guide.md"), []byte("# Guide\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(tmp, ".backlogit", "queue", "010-F.md"), []byte("---\nid: 010-F\nartifact_type: feature\nstatus: active\n---\nFeature\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(tmp, ".backlogit", "queue", "010.001-T.md"), []byte("---\nid: 010.001-T\nartifact_type: task\nparent_id: 010-F\nstatus: active\n---\nTask\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(tmp, ".backlogit", "queue", "010-S.md"), []byte("---\nid: 010-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 010-F\n    - 010.001-T\n---\nShipment\n"), 0o644)
+		run("add", ".")
+		run("commit", "-m", "init")
+		return tmp
+	}
+
+	t.Run("ReadManifestIDs rejects symlinked shipment", func(t *testing.T) {
+		tmp := setupRepo(t)
+		target := filepath.Join(t.TempDir(), "real-ship.md")
+		_ = os.WriteFile(target, []byte("---\nid: 010-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 010-F\n    - 010.001-T\n---\nShipment\n"), 0o644)
+		shipPath := filepath.Join(tmp, ".backlogit", "queue", "010-S.md")
+		_ = os.Remove(shipPath)
+		if err := os.Symlink(target, shipPath); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		if _, err := ReadManifestIDs(tmp, ".backlogit", "010-S"); err == nil || !strings.Contains(err.Error(), "INVALID_INPUT") {
+			t.Fatalf("%s: ReadManifestIDs err=%v, want INVALID_INPUT symlink error", marker, err)
+		}
+	})
+
+	t.Run("currentCopies rejects symlinked backlog item", func(t *testing.T) {
+		tmp := setupRepo(t)
+		target := filepath.Join(t.TempDir(), "real-task.md")
+		_ = os.WriteFile(target, []byte("---\nid: 010.001-T\nartifact_type: task\nparent_id: 010-F\nstatus: active\n---\nTask\n"), 0o644)
+		taskPath := filepath.Join(tmp, ".backlogit", "queue", "010.001-T.md")
+		_ = os.Remove(taskPath)
+		if err := os.Symlink(target, taskPath); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		if _, err := currentCopies(tmp, ".backlogit", "010.001-T"); err == nil || !strings.Contains(err.Error(), "INVALID_INPUT") {
+			t.Fatalf("%s: currentCopies err=%v, want INVALID_INPUT symlink error", marker, err)
+		}
+	})
+
+	t.Run("taskParent rejects symlinked task", func(t *testing.T) {
+		tmp := setupRepo(t)
+		target := filepath.Join(t.TempDir(), "real-task.md")
+		_ = os.WriteFile(target, []byte("---\nid: 010.001-T\nartifact_type: task\nparent_id: 010-F\nstatus: active\n---\nTask\n"), 0o644)
+		taskPath := filepath.Join(tmp, ".backlogit", "queue", "010.001-T.md")
+		_ = os.Remove(taskPath)
+		if err := os.Symlink(target, taskPath); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		if _, err := taskParent(tmp, ".backlogit", "010.001-T"); err == nil || !strings.Contains(err.Error(), "INVALID_INPUT") {
+			t.Fatalf("%s: taskParent err=%v, want INVALID_INPUT symlink error", marker, err)
+		}
+	})
+
+	t.Run("CompletionPhase rejects symlinked feature with ExitCode 2 INVALID_INPUT", func(t *testing.T) {
+		tmp := setupRepo(t)
+		baseRes := BaselinePhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit")
+		if baseRes.ExitCode() != 0 {
+			t.Fatalf("baseline failed: %+v", baseRes)
+		}
+		target := filepath.Join(t.TempDir(), "real-feature.md")
+		_ = os.WriteFile(target, []byte("---\nid: 010-F\nartifact_type: feature\nstatus: active\n---\nFeature\n"), 0o644)
+		featPath := filepath.Join(tmp, ".backlogit", "queue", "010-F.md")
+		_ = os.Remove(featPath)
+		if err := os.Symlink(target, featPath); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		compRes := CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+		if compRes.ExitCode() != 2 || !strings.Contains(fmt.Sprint(compRes.Record["errors"]), "INVALID_INPUT") {
+			t.Fatalf("%s: CompletionPhase res=%+v, want ExitCode=2 with INVALID_INPUT", marker, compRes)
+		}
+	})
 }
