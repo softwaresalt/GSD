@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -247,6 +250,169 @@ func DiscoverChangedFiles(workspace string, stagedOnly bool, baseRef string) []s
 		}
 	}
 	return files
+}
+
+func isCleanWorkspaceRelPath(raw string) (string, bool) {
+	if raw == "" || strings.ContainsRune(raw, 0) || filepath.IsAbs(raw) || strings.Contains(raw, ":") {
+		return "", false
+	}
+	norm := filepath.ToSlash(raw)
+	if norm == "" || path.IsAbs(norm) || path.Clean(norm) != norm || norm == "." || norm == ".." ||
+		strings.HasPrefix(norm, "../") || strings.Contains(norm, "/../") || strings.HasSuffix(norm, "/..") {
+		return "", false
+	}
+	return norm, true
+}
+
+func validateGitRevisionRef(workspace, baseRef string) error {
+	trimmed := strings.TrimSpace(baseRef)
+	if trimmed == "" || trimmed != baseRef || strings.ContainsRune(baseRef, 0) || IsOptionLike(baseRef) || strings.Contains(baseRef, ":") {
+		return fmt.Errorf("invalid base ref %q", baseRef)
+	}
+	for _, r := range baseRef {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("invalid base ref %q", baseRef)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "rev-parse", "--verify", "--quiet", baseRef+"^{commit}")
+	cmd.Dir = workspace
+	cmd.Env = SanitizedGitEnv()
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("base ref %q does not resolve to a valid commit: %w", baseRef, err)
+	}
+	return nil
+}
+
+// EvaluateLineEndingPreflightFunc is an injectable seam for line-ending preflight evaluation in RunAllGates.
+var EvaluateLineEndingPreflightFunc = EvaluateLineEndingPreflight
+
+// DiscoverChangedFilesSinceBase discovers changed files in workspace compared to baseRef, failing closed on invalid refs or Git errors.
+func DiscoverChangedFilesSinceBase(workspace, baseRef string) ([]string, error) {
+	if strings.TrimSpace(baseRef) == "" {
+		return nil, errors.New("base ref is required")
+	}
+	return DiscoverChangedFilesStrict(workspace, false, baseRef)
+}
+
+// DiscoverChangedFilesStrict discovers changed files using NUL-delimited Git commands and fails closed on invalid refs, Git errors, or unsafe paths.
+func DiscoverChangedFilesStrict(workspace string, stagedOnly bool, baseRef string) ([]string, error) {
+	wsInfo, err := os.Stat(workspace)
+	if err != nil || !wsInfo.IsDir() {
+		return nil, fmt.Errorf("workspace %q is not a readable directory", workspace)
+	}
+	var cmdArgs []string
+	statusMode := false
+	if baseRef != "" {
+		if err := validateGitRevisionRef(workspace, baseRef); err != nil {
+			return nil, err
+		}
+		cmdArgs = []string{"git", "-c", "core.quotepath=false", "--no-optional-locks", "diff", "--name-only", "-z", baseRef, "--"}
+	} else if stagedOnly {
+		cmdArgs = []string{"git", "-c", "core.quotepath=false", "--no-optional-locks", "diff", "--cached", "--name-only", "-z", "--"}
+	} else {
+		statusMode = true
+		cmdArgs = []string{"git", "-c", "core.quotepath=false", "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
+	cmd.Dir = workspace
+	cmd.Env = SanitizedGitEnv()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git changed-files discovery failed: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+
+	records := bytes.Split(stdout.Bytes(), []byte{0})
+	seen := make(map[string]bool)
+	var files []string
+	for _, rec := range records {
+		if len(rec) == 0 {
+			continue
+		}
+		var raw string
+		if statusMode {
+			if len(rec) <= 3 || rec[2] != ' ' {
+				return nil, fmt.Errorf("unexpected git status -z record %q", string(rec))
+			}
+			raw = string(rec[3:])
+		} else {
+			raw = string(rec)
+		}
+		norm, ok := isCleanWorkspaceRelPath(raw)
+		if !ok {
+			return nil, fmt.Errorf("unsafe changed file path %q", raw)
+		}
+		if !seen[norm] {
+			seen[norm] = true
+			files = append(files, norm)
+		}
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
+// RunLineEndingPreflightGateCheck evaluates non-mutating line-ending preflight over targetPaths and returns a GateResult when executed.
+func RunLineEndingPreflightGateCheck(workspace string, targetPaths []string) (GateResult, bool) {
+	if len(targetPaths) == 0 {
+		return GateResult{}, false
+	}
+	validPaths := make([]string, 0, len(targetPaths))
+	for _, raw := range targetPaths {
+		norm, ok := isCleanWorkspaceRelPath(raw)
+		if !ok {
+			return GateResult{
+				Name:          "line-endings-preflight",
+				CheckType:     "format",
+				Command:       "gsd gate line-endings",
+				Passed:        false,
+				Required:      true,
+				ExitCode:      1,
+				FailureReason: fmt.Sprintf("LINE_ENDING_PREFLIGHT_FAILED: invalid target path %q", raw),
+			}, true
+		}
+		validPaths = append(validPaths, norm)
+	}
+	report, err := EvaluateLineEndingPreflightFunc(workspace, validPaths)
+	if err != nil {
+		return GateResult{
+			Name:          "line-endings-preflight",
+			CheckType:     "format",
+			Command:       "gsd gate line-endings",
+			Passed:        false,
+			Required:      true,
+			ExitCode:      1,
+			FailureReason: fmt.Sprintf("LINE_ENDING_PREFLIGHT_FAILED: %v", err),
+		}, true
+	}
+	if report.CRLFCount > 0 || report.LoneCRCount > 0 || report.MixedNewlineCount > 0 || report.BOMCount > 0 || report.MissingEOFNewlineCount > 0 || len(report.Files) > 0 {
+		rawJSON, _ := json.Marshal(report)
+		return GateResult{
+			Name:          "line-endings-preflight",
+			CheckType:     "format",
+			Command:       "gsd gate line-endings",
+			Passed:        false,
+			Skipped:       false,
+			Required:      true,
+			ExitCode:      1,
+			DurationMs:    float64(report.ElapsedMS),
+			Stdout:        string(rawJSON),
+			FailureReason: fmt.Sprintf("LINE_ENDING_PREFLIGHT_FAILED: crlf=%d lone_cr=%d mixed=%d bom=%d missing_eof_newline=%d", report.CRLFCount, report.LoneCRCount, report.MixedNewlineCount, report.BOMCount, report.MissingEOFNewlineCount),
+		}, true
+	}
+	return GateResult{
+		Name:       "line-endings-preflight",
+		CheckType:  "format",
+		Command:    "gsd gate line-endings",
+		Passed:     true,
+		Required:   true,
+		ExitCode:   0,
+		DurationMs: float64(report.ElapsedMS),
+	}, true
 }
 
 // GlobMatch matches a forward-slash relative path against a glob pattern supporting '**'.
@@ -573,6 +739,18 @@ func RunAllGates(config GateConfig, workspace string, changedFiles []string, che
 	typeSet := make(map[string]bool, len(checkTypes))
 	for _, ct := range checkTypes {
 		typeSet[ct] = true
+	}
+	shouldPreflight := len(config.Checks) > 0 && len(changedFiles) > 0 &&
+		(len(typeSet) == 0 || typeSet["format"] || typeSet["build"] || typeSet["test"] || typeSet["lint"] || typeSet["typecheck"])
+	if shouldPreflight {
+		_, gitErr := os.Stat(filepath.Join(workspace, ".git"))
+		injected := EvaluateLineEndingPreflightFunc != nil &&
+			reflect.ValueOf(EvaluateLineEndingPreflightFunc).Pointer() != reflect.ValueOf(EvaluateLineEndingPreflight).Pointer()
+		if gitErr == nil || injected {
+			if preRes, ran := RunLineEndingPreflightGateCheck(workspace, changedFiles); ran && !preRes.Passed {
+				return false, []GateResult{preRes}
+			}
+		}
 	}
 	var results []GateResult
 	allRequiredPassed := true
