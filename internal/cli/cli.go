@@ -48,7 +48,7 @@ const Usage = `gsd — agent harness framework
 
 Usage:
   gsd home              Print the gsd installation path
-  gsd version           Print the installed version
+  gsd version           Print the installed version and check for updates
   gsd install           Bootstrap, register, scaffold .gsd/config.yaml, and verify a workspace
   gsd update            Install or update the two-file (gsd + gsd-assets.zip) global package
   gsd verify-workspace  Deterministically verify an installed workspace harness
@@ -402,8 +402,7 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 		writeln(stdout, h)
 		return 0
 	case "version":
-		writeln(stdout, version.Version)
-		return 0
+		return runVersion(rest, stdout, stderr)
 	case "install", "deploy":
 		return runInstall(rest, stdout, stderr)
 	case "update", "self-update":
@@ -445,6 +444,91 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 		write(stderr, Usage)
 		return 1
 	}
+}
+
+const defaultVersionCheckTimeout = 3 * time.Second
+
+var resolveVersionReleaseTagFunc = deploy.ResolveReleaseTag
+
+func isVersionUpdateCheckDisabledEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("GSD_NO_UPDATE_CHECK"))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func runVersion(args []string, stdout, stderr io.Writer) int {
+	noUpdateCheck := false
+	releaseURL := ""
+	releaseURLSet := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--help" || arg == "-h" || arg == "help":
+			write(stdout, Usage)
+			return 0
+		case arg == "--no-update-check":
+			noUpdateCheck = true
+		case arg == "--release-url":
+			if releaseURLSet {
+				writeln(stderr, "Duplicate --release-url flag")
+				return 2
+			}
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --release-url")
+				return 2
+			}
+			val := strings.TrimSpace(args[i])
+			if val == "" || strings.HasPrefix(val, "-") {
+				writef(stderr, "Invalid value for --release-url: %q\n", args[i])
+				return 2
+			}
+			releaseURL = val
+			releaseURLSet = true
+		case strings.HasPrefix(arg, "--release-url="):
+			if releaseURLSet {
+				writeln(stderr, "Duplicate --release-url flag")
+				return 2
+			}
+			val := strings.TrimSpace(strings.TrimPrefix(arg, "--release-url="))
+			if val == "" || strings.HasPrefix(val, "-") {
+				writef(stderr, "Invalid value for --release-url: %q\n", val)
+				return 2
+			}
+			releaseURL = val
+			releaseURLSet = true
+		case strings.HasPrefix(arg, "-"):
+			writef(stderr, "Unknown flag for version: %s\n", arg)
+			return 2
+		default:
+			writef(stderr, "Unexpected argument for version: %s\n", arg)
+			return 2
+		}
+	}
+
+	if !noUpdateCheck && isVersionUpdateCheckDisabledEnv() {
+		noUpdateCheck = true
+	}
+	if !releaseURLSet {
+		releaseURL = strings.TrimSpace(os.Getenv("GSD_RELEASE_URL"))
+	}
+
+	writeln(stdout, version.Version)
+
+	if !noUpdateCheck {
+		ctx, cancel := context.WithTimeout(context.Background(), defaultVersionCheckTimeout)
+		defer cancel()
+		if tag, _, err := resolveVersionReleaseTagFunc(ctx, releaseURL); err == nil {
+			if statusLine := version.FormatUpdateStatus(version.Version, tag); statusLine != "" {
+				writeln(stdout, statusLine)
+			}
+		}
+	}
+	return 0
 }
 
 func runVerifyWorkspace(args []string, stdout, stderr io.Writer) int {

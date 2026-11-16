@@ -36,7 +36,7 @@ jobs:
         run: |
           tag="${GITHUB_REF#refs/tags/}"
           version="${tag#v}"
-          project_version="$(go run ./cmd/gsd version)"
+          project_version="$(go run ./cmd/gsd version --no-update-check)"
 
           if [ "$version" != "$project_version" ]; then
             echo "Tag version ${version} does not match internal/version/version.go version ${project_version}" >&2
