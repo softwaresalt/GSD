@@ -2,11 +2,13 @@ package ops
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -34,8 +36,22 @@ const (
 )
 
 func isUnmanagedSlashPath(relPath, lowerSlash string) bool {
-	if strings.HasPrefix(lowerSlash, "archive/checkpoints/") || strings.Contains(lowerSlash, "/archive/checkpoints/") {
-		return true
+	slashPrefixed := "/" + strings.TrimPrefix(lowerSlash, "./")
+	for _, seg := range []string{
+		"/.backlogit/archive/",
+		"/.backlog/archive/",
+		"/docs/archive/",
+		"/archive/checkpoints/",
+		"/.backlogit/checkpoints/",
+		"/.backlog/checkpoints/",
+		"/.backlogit/reconcile/",
+		"/.backlog/reconcile/",
+		"/internal/ops/testdata/checkpoints/",
+		"/testdata/checkpoints/",
+	} {
+		if strings.Contains(slashPrefixed, seg) {
+			return true
+		}
 	}
 	if filepath.IsAbs(relPath) || strings.Contains(relPath, ":") {
 		return false
@@ -44,7 +60,7 @@ func isUnmanagedSlashPath(relPath, lowerSlash string) bool {
 	if clean == ".gsd/gsd" || strings.HasPrefix(clean, ".gsd/gsd.") || strings.HasPrefix(clean, ".gsd/gsd/") {
 		return true
 	}
-	for _, prefix := range []string{".git/", ".engram/", ".kbdb/", ".bin/", "vendor/", "node_modules/", "dist/", "build/"} {
+	for _, prefix := range []string{".git/", ".engram/", ".kbdb/", ".bin/", "vendor/", "node_modules/", "dist/", "build/", "checkpoints/"} {
 		if strings.HasPrefix(clean, prefix) {
 			return true
 		}
@@ -130,6 +146,176 @@ func AtomicWriteManagedText(path string, data []byte, perm fs.FileMode) error {
 // and atomically writes the resulting bytes to dstPath.
 func AtomicWriteManagedTextForRelPath(dstPath, relPath string, data []byte, perm fs.FileMode) error {
 	return atomicWriteManagedTextChecked(dstPath, relPath, data, perm, nil)
+}
+
+// PowerShellWriteManagedTextScript returns the self-contained PowerShell script
+// implementing R11/R12 managed-text classification, normalization, and atomic write parity.
+func PowerShellWriteManagedTextScript() string {
+	return `$ErrorActionPreference = 'Stop'
+$dstPath = $env:GSD_MANAGED_WRITE_DST_PATH
+$relPath = $env:GSD_MANAGED_WRITE_REL_PATH
+if ([string]::IsNullOrWhiteSpace($dstPath)) { throw 'missing GSD_MANAGED_WRITE_DST_PATH' }
+if ([string]::IsNullOrWhiteSpace($relPath)) { $relPath = $dstPath }
+
+$ms = New-Object System.IO.MemoryStream
+try {
+  $inStream = [Console]::OpenStandardInput()
+  $inStream.CopyTo($ms)
+  [byte[]]$inBytes = $ms.ToArray()
+} finally {
+  $ms.Dispose()
+}
+
+$existingItem = Get-Item -LiteralPath $dstPath -Force -ErrorAction SilentlyContinue
+if ($null -ne $existingItem) {
+  if (($existingItem.Attributes -band ([System.IO.FileAttributes]::ReparsePoint -bor [System.IO.FileAttributes]::Directory)) -ne 0) {
+    throw "refusing symlink, reparse point, or directory destination: $dstPath"
+  }
+}
+try {
+  $attrs = [System.IO.File]::GetAttributes($dstPath)
+  if (($attrs -band ([System.IO.FileAttributes]::ReparsePoint -bor [System.IO.FileAttributes]::Directory)) -ne 0) {
+    throw "refusing symlink, reparse point, or directory destination: $dstPath"
+  }
+} catch [System.IO.FileNotFoundException] {
+} catch [System.IO.DirectoryNotFoundException] {
+}
+
+$ext = [System.IO.Path]::GetExtension($relPath).ToLowerInvariant()
+$lowerSlash = $relPath.Replace('\', '/').ToLowerInvariant()
+$slashClean = $lowerSlash
+if ($slashClean.StartsWith('./')) { $slashClean = $slashClean.Substring(2) }
+$slashPrefixed = '/' + $slashClean
+
+$unmanaged = ($ext -eq '.patch' -or $ext -eq '.raw' -or $ext -eq '.golden')
+if (-not $unmanaged) {
+  foreach ($seg in @(
+    '/.backlogit/archive/', '/.backlog/archive/', '/docs/archive/',
+    '/archive/checkpoints/', '/.backlogit/checkpoints/', '/.backlog/checkpoints/',
+    '/.backlogit/reconcile/', '/.backlog/reconcile/',
+    '/internal/ops/testdata/checkpoints/', '/testdata/checkpoints/'
+  )) {
+    if ($slashPrefixed.Contains($seg)) { $unmanaged = $true; break }
+  }
+}
+if (-not $unmanaged -and -not [System.IO.Path]::IsPathRooted($relPath) -and -not $relPath.Contains(':')) {
+  if ($slashClean -eq '.gsd/gsd' -or $slashClean.StartsWith('.gsd/gsd.') -or $slashClean.StartsWith('.gsd/gsd/')) {
+    $unmanaged = $true
+  } else {
+    foreach ($pfx in @('.git/', '.engram/', '.kbdb/', '.bin/', 'vendor/', 'node_modules/', 'dist/', 'build/', 'checkpoints/')) {
+      if ($slashClean.StartsWith($pfx)) { $unmanaged = $true; break }
+    }
+  }
+}
+
+$binaryExts = @('.png','.jpg','.jpeg','.gif','.webp','.ico','.pdf','.zip','.gz','.tar','.exe','.dll','.so','.dylib','.a','.o','.wasm','.woff','.woff2','.ttf','.eot','.bin','.dat','.db','.sqlite','.sqlite3','.pack','.idx')
+$isBinary = $binaryExts -contains $ext
+if (-not $unmanaged -and -not $isBinary -and $inBytes.Length -gt 0) {
+  if ([Array]::IndexOf($inBytes, [byte]0) -ge 0) {
+    $isBinary = $true
+  } else {
+    $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+    try {
+      $null = $strictUtf8.GetString($inBytes)
+    } catch {
+      $isBinary = $true
+    }
+  }
+}
+
+[byte[]]$outBytes = $inBytes
+if (-not $unmanaged -and -not $isBinary) {
+  $start = 0
+  if ($inBytes.Length -ge 3 -and $inBytes[0] -eq 0xEF -and $inBytes[1] -eq 0xBB -and $inBytes[2] -eq 0xBF) {
+    $start = 3
+  }
+  if ($start -eq $inBytes.Length) {
+    $outBytes = New-Object byte[] 0
+  } else {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false, $false)
+    $text = $utf8NoBom.GetString($inBytes, $start, $inBytes.Length - $start)
+    $nlChars = [char[]]@([char]10)
+    $text = $text.Replace("` + "`r`n" + `", "` + "`n" + `").Replace("` + "`r" + `", "` + "`n" + `").TrimEnd($nlChars)
+    if ($ext -eq '.bat' -or $ext -eq '.cmd') {
+      $text = $text.Replace("` + "`n" + `", "` + "`r`n" + `") + "` + "`r`n" + `"
+    } else {
+      $text = $text + "` + "`n" + `"
+    }
+    $outBytes = $utf8NoBom.GetBytes($text)
+  }
+}
+
+$dir = [System.IO.Path]::GetDirectoryName($dstPath)
+if ([string]::IsNullOrEmpty($dir)) { $dir = '.' }
+$leaf = [System.IO.Path]::GetFileName($dstPath)
+$tmpName = '.' + $leaf + '.tmp.' + [System.Guid]::NewGuid().ToString('N')
+$tmpPath = [System.IO.Path]::Combine($dir, $tmpName)
+$moved = $false
+try {
+  $fs = [System.IO.File]::Open($tmpPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+  try {
+    if ($outBytes.Length -gt 0) {
+      $fs.Write($outBytes, 0, $outBytes.Length)
+    }
+    $fs.Flush($true)
+  } finally {
+    $fs.Dispose()
+  }
+  $backoffsMs = @(5, 10, 20, 40, 80)
+  for ($attempt = 0; $attempt -le $backoffsMs.Length; $attempt++) {
+    try {
+      Move-Item -LiteralPath $tmpPath -Destination $dstPath -Force -ErrorAction Stop
+      $moved = $true
+      break
+    } catch {
+      if ($attempt -ge $backoffsMs.Length) { throw }
+      $canRetry = $false
+      try {
+        $curAttrs = [System.IO.File]::GetAttributes($dstPath)
+        if (($curAttrs -band ([System.IO.FileAttributes]::ReparsePoint -bor [System.IO.FileAttributes]::Directory -bor [System.IO.FileAttributes]::ReadOnly)) -eq 0) {
+          $canRetry = $true
+        }
+      } catch {
+        $canRetry = $false
+      }
+      if (-not $canRetry) { throw }
+      Start-Sleep -Milliseconds $backoffsMs[$attempt]
+    }
+  }
+} finally {
+  if (-not $moved -and (Test-Path -LiteralPath $tmpPath)) {
+    Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+  }
+}`
+}
+
+// WriteManagedTextViaPowerShell invokes pwshBin with PowerShellWriteManagedTextScript
+// streaming data over stdin and passing paths via environment variables.
+func WriteManagedTextViaPowerShell(ctx context.Context, pwshBin, dstPath, relPath string, data []byte) error {
+	if strings.TrimSpace(pwshBin) == "" {
+		return errors.New("powershell binary path is required")
+	}
+	resolvedBin, err := exec.LookPath(pwshBin)
+	if err != nil {
+		return fmt.Errorf("resolve powershell binary %q: %w", pwshBin, err)
+	}
+	if strings.TrimSpace(dstPath) == "" {
+		return errors.New("destination path is required")
+	}
+	absDst, err := filepath.Abs(dstPath)
+	if err != nil {
+		return fmt.Errorf("resolve destination path: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, resolvedBin, "-NoProfile", "-NonInteractive", "-Command", PowerShellWriteManagedTextScript())
+	cmd.Stdin = bytes.NewReader(data)
+	cmd.Env = append(os.Environ(),
+		"GSD_MANAGED_WRITE_DST_PATH="+absDst,
+		"GSD_MANAGED_WRITE_REL_PATH="+relPath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("powershell managed write failed: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 func atomicWriteManagedTextChecked(dstPath, relPath string, data []byte, perm fs.FileMode, beforeRename func() error) error {
