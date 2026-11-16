@@ -404,6 +404,12 @@ func inspectRegularSingleLinkFile(f *os.File) error {
 const (
 	processQueryLimitedInformation = 0x1000
 	stillActiveExitCode            = 259
+	errorInvalidParameter          = syscall.Errno(87)
+)
+
+var (
+	openProcessFunc        = syscall.OpenProcess
+	getExitCodeProcessFunc = syscall.GetExitCodeProcess
 )
 
 // IsProcessAlive reports whether pid refers to a currently running OS process.
@@ -411,14 +417,18 @@ func IsProcessAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
+	h, err := openProcessFunc(processQueryLimitedInformation, false, uint32(pid))
 	if err != nil {
-		return false
+		if errors.Is(err, errorInvalidParameter) {
+			return false
+		}
+		// ERROR_ACCESS_DENIED and any unknown OpenProcess error fail closed as alive/unknown.
+		return true
 	}
 	defer func() { _ = syscall.CloseHandle(h) }()
 	var code uint32
-	if err := syscall.GetExitCodeProcess(h, &code); err != nil {
-		return false
+	if err := getExitCodeProcessFunc(h, &code); err != nil {
+		return true
 	}
 	return code == stillActiveExitCode
 }
