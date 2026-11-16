@@ -56,12 +56,15 @@ before filtering or classifying any item:
 
 1. **Backlog Adapter Handling**:
    * **When `backlogit` is the active backlog tool**:
-     1. Refresh the disposable backlog index (`backlogit sync` or
+     1. Resolve the effective backlog root with the same precedence as the
+        deterministic readiness gates (honoring `BACKLOGIT_WORKSPACE_DIR` when
+        set, falling back to `.backlogit`).
+     2. Refresh the disposable backlog index (`backlogit sync` or
         `backlogit_sync_index`).
-     2. Read `.backlogit/stash.jsonl` and
-        `.backlogit/queue/*.md` in full (never rely on truncated
+     3. Read `<effective_backlog_root>/stash.jsonl` and
+        `<effective_backlog_root>/queue/*.md` in full (never rely on truncated
         previews or filtered queries alone for hold detection).
-     3. Enumerate `queued` and `active` shipments,
+     4. Enumerate `queued` and `active` shipments,
         features, chores, tasks, and deliberations alongside active stash
         entries.
    * **When a stashless adapter is active (including `backlog-md`)**:

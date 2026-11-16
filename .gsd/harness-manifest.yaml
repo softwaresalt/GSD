@@ -598,7 +598,7 @@ artifacts:
   - path: ".github/skills/gsd-show-dag-queue/SKILL.md"
     primitive: 4
     template: "skills/gsd-show-dag-queue/SKILL.md.tmpl"
-    checksum: "0e91ba2ab26e5961d85970d22b1e082fd82d5678d734241904f76f78dd5078de"
+    checksum: "a9daf630a7837ad8a594844c856b43c65c882e8a95a466bbaea831567f7883b9"
     note: "installed 243-S/236.003-T (826368E0): /gsd-show-dag-queue skill rendered from skills/gsd-show-dag-queue/SKILL.md.tmpl; LF-only SHA-256 over raw file bytes"
   - path: ".github/prompts/gsd-show-dag-queue.prompt.md"
     primitive: 6
@@ -608,12 +608,12 @@ artifacts:
   - path: ".github/skills/gsd-dark-mode/SKILL.md"
     primitive: 4
     template: "skills/gsd-dark-mode/SKILL.md.tmpl"
-    checksum: "a6814c4767c89e4ee1e15f173455d54bc2bf4f715439bc901373d0b1701bfa28"
+    checksum: "ac50211ab67da2cbb3cde9c8b8afaf611f157e40acb2d5ddbe7c9bc2681bbaf0"
     note: "installed 243-S/236.005-T (4CBA8629): /gsd-dark-mode skill rendered from skills/gsd-dark-mode/SKILL.md.tmpl; LF-only SHA-256 over raw file bytes"
   - path: ".github/prompts/gsd-dark-mode.prompt.md"
     primitive: 6
     template: "prompts/gsd-dark-mode.prompt.md.tmpl"
-    checksum: "d793954eeeefdb7f90aecd02350e76a7e29934ba290af16f233478eca710ee88"
+    checksum: "91cda91c290a0eae8670464d2332d5d2310c4a1e209187bcc3e3a072611457ca"
     note: "installed 243-S/236.006-T (4CBA8629): /gsd-dark-mode prompt shim rendered from prompts/gsd-dark-mode.prompt.md.tmpl; LF-only SHA-256 over raw file bytes"
 variables_used:
   KBDB_SOURCES_PATH: ".kbdb/config/sources.yaml"

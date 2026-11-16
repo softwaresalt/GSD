@@ -40,15 +40,18 @@ Copilot review resolution.
 3. Enforce mandatory pre-PR multi-persona adversarial review including
    `rubber-duck` on all decisions/plans and code, plus full local build/test/lint/gate
    verification before opening any PR.
-4. Exercise pre-authorized PR creation and merge approval (`--merge`, `P-009`),
-   wait patiently across multiple Copilot review rounds (`gsd gate copilot-review`
+4. Exercise pre-authorized PR/MR creation and merge-commit approval (`P-009`,
+   never squash or rebase): when hosted on GitHub (`GitHub Actions`), wait
+   patiently across multiple Copilot review rounds (`gsd gate copilot-review`
    with configured `--enforcement` / `--max-wait` and explicit `--operator-reason`
    when `disabled`, requiring `status: "PASS"` / `SATISFIED`, `NOT_APPLICABLE`,
    or audited `DISABLED` without claiming review completion), commit and **push**
    fixes before replying, resolve inline threads via `gh api graphql`
    (`resolveReviewThread`), and post `Copilot-Review-Body-Disposition: <review databaseId>`
    markers per `.github/instructions/github-pr-automation.instructions.md` §1.6.1 for
-   review-body findings.
+   review-body findings; on non-GitHub hosts, use the configured provider's
+   `pr-lifecycle` workflow while preserving local readiness (`P-014`) and
+   approval checks.
 5. Handle `P-011` carry-forward commits for `.backlogit/stash.jsonl`,
    `.gsd/config.yaml` (legacy `.autoharness/config.yaml`), and operator-designated
    gitlinks onto the feature branch without listing `ForeignPaths` in task file

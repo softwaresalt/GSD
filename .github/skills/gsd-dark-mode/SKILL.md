@@ -163,44 +163,63 @@ Before opening or updating any pull request:
      post-task literal-pathspec commit after task execution completes and
      re-capture `.gsd/worktree-baseline.json` (`gsd gate pipeline-topology --mode agent --shipment {shipment_id} --phase lifecycle --capture-baseline --json`).
 
-### Step 4: Pre-Authorized PR Creation, Patient Multi-Round Copilot Review Polling, Push-Before-Reply & GraphQL Thread Resolution (`P-009`, `P-014`, `P-018`)
+### Step 4: Pre-Authorized PR/MR Creation, Hosting-Aware Review Polling & Merge (`P-009`, `P-014`, `P-018`)
 
-1. **Open PR with Readiness Evidence**:
-   * Push the shipment branch and open the PR targeting `main` with complete
-     `## Local Review Readiness` (`Reviewed HEAD` matching `headRefOid`,
-     `P0=0`, `P1=0`, full local build evidence) and
+Execute PR/MR lifecycle steps according to the workspace's configured hosting
+provider (`GitHub Actions` / remote origin); apply GitHub Copilot polling,
+GraphQL thread resolution, §1.6.1 disposition markers, and `gh pr merge` only
+when hosted on GitHub, and use the configured provider's `pr-lifecycle`
+workflow on non-GitHub hosts (such as GitLab) while preserving local readiness
+(`P-014`), explicit/pre-authorized merge approval, and merge-commit (`P-009`)
+rules:
+
+1. **Open PR/MR with Readiness Evidence**:
+   * Push the shipment branch and open the PR/MR targeting `main`
+     with complete `## Local Review Readiness` (`Reviewed HEAD` matching the
+     branch `HEAD`, `P0=0`, `P1=0`, full local build evidence) and
      `## Documentation Consistency Audit` blocks.
-   * Request Copilot review per `.github/instructions/github-pr-automation.instructions.md`
-     when applicable.
-2. **Patient Multi-Round Copilot Review Polling (`P-018`)**:
-   * Read `copilot_review.enforcement` (`auto` | `required` | `disabled`,
-     default `auto`) and `copilot_review.max_wait_seconds` (default `600`)
-     from `.gsd/workspace-profile.yaml` and pass `--enforcement <mode>` and
-     `--max-wait <seconds>` to `gsd gate copilot-review <pr> --repo softwaresalt/GSD --enforcement <mode> --max-wait <seconds> --json`.
-   * When `copilot_review.enforcement` is `disabled`, require explicit operator
-     authorization and pass `--operator-reason "<reason>"` to both the polling
-     and final `gsd gate copilot-review` invocations (or halt if no explicit
-     operator reason was granted).
-   * Paginate **all** Copilot `reviews` (preserving review-body dispositions
-     across earlier pushes) and all `reviewThreads` across the PR per
-     `.github/instructions/github-pr-automation.instructions.md` §1.9.1; apply
-     `HEAD` freshness only to review completion.
-   * Never proceed while Copilot review is pending, timed out, or has open
-     threads or undispositioned review-body findings.
-3. **Push-Before-Reply & Programmatic GraphQL Resolution**:
-   * For each actionable in-scope Copilot finding: fix, verify locally, commit,
+   * When hosted on GitHub, request Copilot review per
+     `.github/instructions/github-pr-automation.instructions.md` when applicable;
+     on other hosting providers, follow the configured provider's review
+     request flow via `pr-lifecycle`.
+2. **Patient Multi-Round Hosted Review Polling (`P-018` on GitHub; Provider Lifecycle Otherwise)**:
+   * **When hosted on GitHub**:
+     * Read `copilot_review.enforcement` (`auto` | `required` | `disabled`,
+       default `auto`) and `copilot_review.max_wait_seconds` (default `600`)
+       from `.gsd/workspace-profile.yaml` and pass `--enforcement <mode>` and
+       `--max-wait <seconds>` to `gsd gate copilot-review <pr> --repo softwaresalt/GSD --enforcement <mode> --max-wait <seconds> --json`.
+     * When `copilot_review.enforcement` is `disabled`, require explicit operator
+       authorization and pass `--operator-reason "<reason>"` to both the polling
+       and final `gsd gate copilot-review` invocations (or halt if no explicit
+       operator reason was granted).
+     * Paginate **all** Copilot `reviews` (preserving review-body dispositions
+       across earlier pushes) and all `reviewThreads` across the PR per
+       `.github/instructions/github-pr-automation.instructions.md` §1.9.1; apply
+       `HEAD` freshness only to review completion.
+     * Never proceed while Copilot review is pending, timed out, or has open
+       threads or undispositioned review-body findings.
+   * **When hosted on a non-GitHub provider**:
+     * Wait for any required provider CI/review checks via the configured
+       provider's `pr-lifecycle` adapter instead of invoking GitHub-only
+       `gsd gate copilot-review` or `gh api graphql`.
+3. **Push-Before-Reply & Thread Resolution**:
+   * For each actionable in-scope review finding: fix, verify locally, commit,
      and **push to the remote branch first** so the fixing commit SHA exists on
-     GitHub before replying.
+     the remote before replying.
    * For out-of-scope findings: capture a `P-021 C2` `DEFERRED SCOPE EXPANSION`
      entry first and cite its returned entry ID in the thread reply.
-   * Reply to each inline review thread via GraphQL
-     `addPullRequestReviewThreadReply` using file-backed JSON variables, then
-     programmatically resolve the thread via GraphQL `resolveReviewThread`.
-   * For threadless review-body findings (`UNDISPOSITIONED_BODY_FINDINGS`),
-     post a top-level PR issue comment carrying the exact
-     `.github/instructions/github-pr-automation.instructions.md` §1.6.1 marker
-     `Copilot-Review-Body-Disposition: <review databaseId>` detailing each
-     finding's disposition, then re-request Copilot review if code changed.
+   * **When hosted on GitHub**:
+     * Reply to each inline review thread via GraphQL
+       `addPullRequestReviewThreadReply` using file-backed JSON variables, then
+       programmatically resolve the thread via GraphQL `resolveReviewThread`.
+     * For threadless review-body findings (`UNDISPOSITIONED_BODY_FINDINGS`),
+       post a top-level PR issue comment carrying the exact
+       `.github/instructions/github-pr-automation.instructions.md` §1.6.1 marker
+       `Copilot-Review-Body-Disposition: <review databaseId>` detailing each
+       finding's disposition, then re-request Copilot review if code changed.
+   * **When hosted on a non-GitHub provider**:
+     * Reply to and resolve review discussions through the configured provider's
+       `pr-lifecycle` mechanism after pushing the fixing commit.
 4. **Final Pre-Merge Re-Verification & Merge (`P-009`)**:
    * Confirm all required CI checks are green and verify either a scope-matching
      `DARK_MODE_ACTIVE` activation record with `merge_approval_pre_authorized: true`
@@ -208,20 +227,24 @@ Before opening or updating any pull request:
      `DARK_MODE_HALTED` and await explicit operator approval.
    * Whenever commits (including carry-forward or review fixes) advance `HEAD`
      after the prior local review, re-run local review and applicable
-     build/quality gates for that changed `HEAD`, update PR body `Reviewed HEAD`
-     to match the newly reviewed `headRefOid`, and verify all
+     build/quality gates for that changed `HEAD`, update PR/MR body `Reviewed HEAD`
+     to match the newly reviewed `HEAD`, and verify local readiness checks pass
+     before authorizing merge.
+   * **When hosted on GitHub**: verify all
      `.github/instructions/github-pr-automation.instructions.md` §1.9 readiness
-     checks (Checks 1–5) pass before authorizing merge.
-   * Re-run `gsd gate copilot-review` unconditionally with the configured
-     `--enforcement <mode>` resolved from `.gsd/workspace-profile.yaml` (plus
-     `--operator-reason "<reason>"` when `disabled`) and require `status: "PASS"`
-     (`SATISFIED`, `NOT_APPLICABLE`, or explicitly operator-authorized audited
-     `DISABLED` without claiming review completion, per
-     `.github/instructions/github-pr-automation.instructions.md` §1.9.4 Check 5),
+     checks (Checks 1–5), re-run `gsd gate copilot-review` unconditionally with
+     the configured `--enforcement <mode>` resolved from `.gsd/workspace-profile.yaml`
+     (plus `--operator-reason "<reason>"` when `disabled`) and require
+     `status: "PASS"` (`SATISFIED`, `NOT_APPLICABLE`, or explicitly
+     operator-authorized audited `DISABLED` without claiming review completion,
+     per `.github/instructions/github-pr-automation.instructions.md` §1.9.4 Check 5),
      emit `DARK_MODE_MERGE_AUTHORIZED`, and merge via `gh pr merge <pr> --merge --delete-branch=false`
      (or authorized `admin_fallback_pre_authorized` handling per
      `.github/agents/_ship.agent.md` Step 4 item 9, using `--merge` two-parent
      merge commits only — never `--squash` or `--rebase`).
+   * **When hosted on a non-GitHub provider**: emit `DARK_MODE_MERGE_AUTHORIZED`
+     and complete the merge via the configured provider's `pr-lifecycle` adapter
+     using a two-parent merge commit (`P-009`, never squash or rebase).
    * Complete Step 5 post-merge closure (`docs/closure/`, `docs/memory/`)
      before advancing to the next shipment in `DARK_MODE_SCOPE`.
 
