@@ -603,12 +603,12 @@ artifacts:
   - path: ".github/prompts/gsd-show-dag-queue.prompt.md"
     primitive: 6
     template: "prompts/gsd-show-dag-queue.prompt.md.tmpl"
-    checksum: "5cb67fd46e445e218aaa1fd8bf4de172cecac26fcd6971ed5bd0fe1e1bad7022"
+    checksum: "3e4646de993fa092de79cf5fe4e857950fa5aa389ec87c987173e5dc61730e27"
     note: "installed 243-S/236.004-T (826368E0): /gsd-show-dag-queue prompt shim rendered from prompts/gsd-show-dag-queue.prompt.md.tmpl; LF-only SHA-256 over raw file bytes"
   - path: ".github/skills/gsd-dark-mode/SKILL.md"
     primitive: 4
     template: "skills/gsd-dark-mode/SKILL.md.tmpl"
-    checksum: "c26e628a1ba0577b31e403a8776cce739d6eb2483d68c6535ae3b09be2b3e12e"
+    checksum: "06d2c267dd5b7cd348cfea4a0862b2a159c06bfda711df72ab168977478c92be"
     note: "installed 243-S/236.005-T (4CBA8629): /gsd-dark-mode skill rendered from skills/gsd-dark-mode/SKILL.md.tmpl; LF-only SHA-256 over raw file bytes"
   - path: ".github/prompts/gsd-dark-mode.prompt.md"
     primitive: 6

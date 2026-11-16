@@ -161,7 +161,7 @@ Before opening or updating any pull request:
    * When the operator explicitly directs carrying designated gitlinks or
      companion updates into the next feature branch, commit them as an isolated
      post-task literal-pathspec commit after task execution completes and
-     re-capture `.gsd/worktree-baseline.json` (`gsd gate pipeline-topology --phase lifecycle --capture-baseline --json`).
+     re-capture `.gsd/worktree-baseline.json` (`gsd gate pipeline-topology --mode agent --shipment {shipment_id} --phase lifecycle --capture-baseline --json`).
 
 ### Step 4: Pre-Authorized PR Creation, Patient Multi-Round Copilot Review Polling, Push-Before-Reply & GraphQL Thread Resolution (`P-009`, `P-014`, `P-018`)
 
@@ -173,9 +173,11 @@ Before opening or updating any pull request:
    * Request Copilot review per `.github/instructions/github-pr-automation.instructions.md`
      when applicable.
 2. **Patient Multi-Round Copilot Review Polling (`P-018`)**:
-   * Poll `gsd gate copilot-review <pr> --repo softwaresalt/GSD --enforcement auto --max-wait 600 --json`
-     (increasing `--max-wait` up to `900` when configured in `copilot_review.max_wait_seconds`)
-     and inspect GraphQL `reviewThreads` plus suppressed/review-body comments
+   * Read `copilot_review.enforcement` (`auto` | `required` | `disabled`,
+     default `auto`) and `copilot_review.max_wait_seconds` (default `600`)
+     from `.gsd/workspace-profile.yaml` and pass `--enforcement <mode>` and
+     `--max-wait <seconds>` to `gsd gate copilot-review <pr> --repo softwaresalt/GSD --enforcement <mode> --max-wait <seconds> --json`.
+   * Inspect GraphQL `reviewThreads` plus suppressed/review-body comments
      for the current `HEAD` across as many review rounds as Copilot produces.
    * Never proceed while Copilot review is pending, timed out, or has open
      threads or undispositioned review-body findings.
@@ -194,11 +196,15 @@ Before opening or updating any pull request:
      `Copilot-Review-Body-Disposition: <review databaseId>` detailing each
      finding's disposition, then re-request Copilot review if code changed.
 4. **Final Pre-Merge Re-Verification & Merge (`P-009`)**:
-   * Confirm all required CI checks are green, update PR body `Reviewed HEAD`
-     to match `headRefOid`, re-run `gsd gate copilot-review` unconditionally
-     and require `status: "PASS"` (`SATISFIED` or `NOT_APPLICABLE` per
-     `.github/instructions/github-pr-automation.instructions.md` §1.9.4), emit
-     `DARK_MODE_MERGE_AUTHORIZED`, and merge via `gh pr merge <pr> --merge --delete-branch=false`
+   * Confirm all required CI checks are green and verify either a scope-matching
+     `DARK_MODE_ACTIVE` activation record with `merge_approval_pre_authorized: true`
+     or separate explicit operator merge approval; otherwise halt with
+     `DARK_MODE_HALTED` and await explicit operator approval.
+   * Update PR body `Reviewed HEAD` to match `headRefOid`, re-run
+     `gsd gate copilot-review` unconditionally with the configured `--enforcement <mode>`
+     resolved from `.gsd/workspace-profile.yaml` and require `status: "PASS"`
+     (`SATISFIED` or `NOT_APPLICABLE` per `.github/instructions/github-pr-automation.instructions.md` §1.9.4),
+     emit `DARK_MODE_MERGE_AUTHORIZED`, and merge via `gh pr merge <pr> --merge --delete-branch=false`
      (or authorized `admin_fallback_pre_authorized` handling per
      `.github/agents/_ship.agent.md` Step 4 item 9, using `--merge` two-parent
      merge commits only — never `--squash` or `--rebase`).

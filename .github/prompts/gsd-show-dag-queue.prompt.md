@@ -26,9 +26,12 @@ shipments or mutates backlog planning state.
 
 1. Route through the Orchestrator and execute `.github/skills/gsd-show-dag-queue/SKILL.md`.
 2. Sync the backlog index (or scan all configured item sources when using a
-   stashless adapter such as `backlog-md`) and run `gsd gate dag-readiness --json`
-   plus read-only `gsd gate pipeline-topology --mode agent --shipment <id> --phase pre_claim --json`
-   against active and queued candidate shipments.
+   stashless adapter such as `backlog-md`); when shipment workflows are enabled
+   (`features.shipments: true`), run `gsd gate dag-readiness --json`,
+   report `active` shipments as in-flight without probing `pre_claim`,
+   and run read-only `gsd gate pipeline-topology --mode agent --shipment <id> --phase pre_claim --json`
+   only on `queued` candidate shipments (otherwise evaluate task
+   dependencies directly).
 3. Filter to eligible-only stash and queue items, excluding shipped/archived,
    held (`HOLD`), externally blocked, and obsolete/superseded items.
 4. Lay out eligible work in table and DAG dependency matrix format oriented
