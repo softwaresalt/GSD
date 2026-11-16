@@ -60,17 +60,23 @@ func PartitionLeafBaselineState(pre *LeafDispatchSnapshot, callerOperationalPath
 		}
 	}
 	isCallerOperational := func(name string) bool {
+		for _, exact := range []string{
+			".backlogit/hooks_queue.jsonl",
+			".backlog/hooks_queue.jsonl",
+		} {
+			if name == exact {
+				return true
+			}
+		}
 		for _, prefix := range []string{
 			".backlogit/queue/",
-			".backlogit/hooks_queue.jsonl",
 			".backlogit/logs/",
 			".backlogit/checkpoints/",
 			".backlog/queue/",
-			".backlog/hooks_queue.jsonl",
 			".backlog/logs/",
 			".backlog/checkpoints/",
 		} {
-			if name == strings.TrimSuffix(prefix, "/") || strings.HasPrefix(name, prefix) {
+			if strings.HasPrefix(name, prefix) {
 				return true
 			}
 		}

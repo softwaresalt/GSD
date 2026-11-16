@@ -311,4 +311,26 @@ func TestLeafDiff_R5Preserved15Tracked59UntrackedAnd211015TCounterexample(t *tes
 			}
 		})
 	}
+
+	t.Run("hook_logs_match_exact_filenames_only", func(t *testing.T) {
+		snap := &LeafDispatchSnapshot{
+			Paths: map[string]LeafPathState{
+				".backlogit/hooks_queue.jsonl":        {StatusCode: "??"},
+				".backlog/hooks_queue.jsonl":          {StatusCode: " M"},
+				".backlogit/hooks_queue.jsonl.backup": {StatusCode: "??"},
+				".backlog/hooks_queue.jsonl.notes.md": {StatusCode: " M"},
+				".backlogit/queue/242-S.md":           {StatusCode: " M"},
+			},
+		}
+		pt, pu, co := PartitionLeafBaselineState(snap, nil)
+		if len(pt) != 1 || pt[0] != ".backlog/hooks_queue.jsonl.notes.md" {
+			t.Fatalf("preservedTracked = %v, want [.backlog/hooks_queue.jsonl.notes.md]", pt)
+		}
+		if len(pu) != 1 || pu[0] != ".backlogit/hooks_queue.jsonl.backup" {
+			t.Fatalf("preservedUntracked = %v, want [.backlogit/hooks_queue.jsonl.backup]", pu)
+		}
+		if len(co) != 3 {
+			t.Fatalf("callerOperational = %v, want 3 exact/directory entries", co)
+		}
+	})
 }

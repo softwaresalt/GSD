@@ -475,15 +475,27 @@ func casBatchContainedInPlace(ctx context.Context, root, realRoot, planOrig, pla
 				}
 				return nil
 			})
-			if writeErr != nil {
+			if writeErr != nil && !errors.Is(writeErr, ErrAtomicWriteParentSync) {
 				return rollback(writeErr)
 			}
 			after, postErr := captureContainedPreState(root, t.orig)
 			if postErr != nil {
-				return rollback(postErr)
+				if writeErr != nil {
+					return rollback(fmt.Errorf("%w; CAS post-write verification failed for %q: %v", writeErr, t.rel, postErr))
+				}
+				return rollback(fmt.Errorf("CAS post-write verification failed for %q: %v", t.rel, postErr))
+			}
+			if after.SHA256Hex != sha256Hex(NormalizeManagedTextBytesForPath(t.rel, t.newB)) {
+				if writeErr != nil {
+					return rollback(fmt.Errorf("%w; CAS post-write digest mismatch", writeErr))
+				}
+				return rollback(errors.New("CAS post-write digest mismatch"))
 			}
 			post[t.rel] = after
 			written = append(written, t)
+			if writeErr != nil {
+				return rollback(writeErr)
+			}
 		}
 		return nil
 	}

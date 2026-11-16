@@ -197,4 +197,85 @@ func TestVerifySameHeadReviewStateFreshness_FullMultiPagePostPaginationReVerific
 			t.Fatalf("non-boolean hasNextPage must fail closed: res=%+v err=%v", res, err)
 		}
 	})
+
+	t.Run("null_nodes_arrays_fail_closed_at_all_three_validation_points", func(t *testing.T) {
+		cases := []struct {
+			name string
+			stub func(args []string) map[string]any
+		}{
+			{
+				name: "connection_nodes_null",
+				stub: func(_ []string) map[string]any {
+					pr := map[string]any{
+						"headRefOid":     testHead,
+						"reviewRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+						"reviews":        map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+						"reviewThreads":  map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": nil},
+						"comments":       map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+					}
+					return map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pr}}}
+				},
+			},
+			{
+				name: "thread_comments_nodes_null",
+				stub: func(_ []string) map[string]any {
+					pr := map[string]any{
+						"headRefOid":     testHead,
+						"reviewRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+						"reviews":        map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+						"reviewThreads": map[string]any{
+							"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""},
+							"nodes": []any{map[string]any{
+								"id":         "T1",
+								"isResolved": false,
+								"comments":   map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": nil},
+							}},
+						},
+						"comments": map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+					}
+					return map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pr}}}
+				},
+			},
+			{
+				name: "paginated_thread_comments_nodes_null",
+				stub: func(args []string) map[string]any {
+					joined := strings.Join(args, " ")
+					if strings.Contains(joined, "threadCommentsCursor") {
+						return map[string]any{"data": map[string]any{"node": map[string]any{
+							"comments": map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": nil},
+						}}}
+					}
+					pr := map[string]any{
+						"headRefOid":     testHead,
+						"reviewRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+						"reviews":        map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+						"reviewThreads": map[string]any{
+							"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""},
+							"nodes": []any{map[string]any{
+								"id":         "T1",
+								"isResolved": false,
+								"comments":   map[string]any{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "C1"}, "nodes": []any{}},
+							}},
+						},
+						"comments": map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "nodes": []any{}},
+					}
+					return map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pr}}}
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				orig := RunGhSubprocessFunc
+				t.Cleanup(func() { RunGhSubprocessFunc = orig })
+				RunGhSubprocessFunc = func(ctx context.Context, args []string, _ string, _ time.Duration) (int, string, string, error) {
+					b, _ := json.Marshal(tc.stub(args))
+					return 0, string(b), "", nil
+				}
+				res, err := RunGhGraphQLReviewCheck(7, "o/r", ".", false)
+				if err == nil || res.Passed || res.ReviewState != "ERROR" {
+					t.Fatalf("%s must fail closed with ERROR: res=%+v err=%v", tc.name, res, err)
+				}
+			})
+		}
+	})
 }

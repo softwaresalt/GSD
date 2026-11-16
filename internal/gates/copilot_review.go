@@ -1546,7 +1546,7 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 				if !hasNodes {
 					return gqlSnapshot{}, fmt.Errorf("%s %s nodes missing from GraphQL response", passLabel, k)
 				}
-				if _, ok := rawNodes.([]any); !ok && rawNodes != nil {
+				if _, ok := rawNodes.([]any); !ok {
 					return gqlSnapshot{}, fmt.Errorf("%s %s nodes is not a list", passLabel, k)
 				}
 				c.nodes = append(c.nodes, nodesOf(block)...)
@@ -1581,7 +1581,10 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 				return gqlSnapshot{}, fmt.Errorf("%s thread comments connection missing", passLabel)
 			}
 			rawThreadNodes, hasThreadNodes := cBlock["nodes"]
-			if !hasThreadNodes || (rawThreadNodes != nil && func() bool { _, ok := rawThreadNodes.([]any); return !ok }()) {
+			if !hasThreadNodes {
+				return gqlSnapshot{}, fmt.Errorf("%s thread comments nodes missing or invalid", passLabel)
+			}
+			if _, ok := rawThreadNodes.([]any); !ok {
 				return gqlSnapshot{}, fmt.Errorf("%s thread comments nodes missing or invalid", passLabel)
 			}
 			pi := asMap(cBlock["pageInfo"])
@@ -1611,7 +1614,10 @@ func RunGhGraphQLReviewCheckContext(ctx context.Context, prNumber int, repo, wor
 					return gqlSnapshot{}, fmt.Errorf("%s thread %v comments page missing", passLabel, thread["id"])
 				}
 				rawMoreNodes, hasMoreNodes := more["nodes"]
-				if !hasMoreNodes || (rawMoreNodes != nil && func() bool { _, ok := rawMoreNodes.([]any); return !ok }()) {
+				if !hasMoreNodes {
+					return gqlSnapshot{}, fmt.Errorf("%s thread %v comments page nodes missing or invalid", passLabel, thread["id"])
+				}
+				if _, ok := rawMoreNodes.([]any); !ok {
 					return gqlSnapshot{}, fmt.Errorf("%s thread %v comments page nodes missing or invalid", passLabel, thread["id"])
 				}
 				cBlock["nodes"] = append(nodesOf(cBlock), nodesOf(more)...)

@@ -2895,4 +2895,26 @@ func TestRecordReviewResultAndReadReviewManifest_RejectHardLinkedSurfaces(t *tes
 			t.Fatalf("RecordReviewResult(ws) with cwd!=ws = %v", err)
 		}
 	})
+
+	t.Run("casBatchContainedInPlace_rolls_back_both_targets_on_ErrAtomicWriteParentSync", func(t *testing.T) {
+		ws := newRecorderWorkspace(t, "")
+		planBefore, err := os.ReadFile(absOf(ws, recPlanRel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		inj := installSyncInjector(t)
+		inj.failDir(relReviewsDir, 1)
+		r := baseResult(1, "PASS")
+		r.InPlace, r.ArtifactPath = true, ""
+		if err := RecordReviewResult(ws, r); !errors.Is(err, ErrAtomicWriteParentSync) {
+			t.Fatalf("RecordReviewResult(parent sync fail) = %v, want ErrAtomicWriteParentSync", err)
+		}
+		planAfter, err := os.ReadFile(absOf(ws, recPlanRel))
+		if err != nil || !bytes.Equal(planAfter, planBefore) {
+			t.Fatalf("plan was not rolled back after manifest parent sync failure: err=%v", err)
+		}
+		if _, err := os.Lstat(absOf(ws, recManifestRel)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("manifest was left behind after parent sync failure: err=%v", err)
+		}
+	})
 }

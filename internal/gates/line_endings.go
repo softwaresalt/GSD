@@ -206,6 +206,27 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 				if !dirtyPaths[p] && !cachedCRLF[p] {
 					// Clean tracked file whose committed Git index blob is pure LF
 					// (smudged to CRLF on Windows checkout by core.autocrlf).
+					// Still scan for lone CR characters (for example via assume-unchanged
+					// or clean/smudge filters); only checkout-generated CRLF is exempt.
+					for j := 0; j < len(data); j++ {
+						if data[j] == '\r' {
+							if j+1 < len(data) && data[j+1] == '\n' {
+								j++
+								continue
+							}
+							r.loneCR = true
+							if r.finding.FirstOffendingByteOffset < 0 {
+								r.finding.FirstOffendingByteOffset = int64(j)
+							}
+						}
+					}
+					if r.loneCR {
+						if r.bom {
+							r.finding.Actual += ", lone CR"
+						} else {
+							r.finding.Actual = "lone CR"
+						}
+					}
 					continue
 				}
 				lf := false

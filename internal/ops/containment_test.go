@@ -565,4 +565,41 @@ func TestInspectRegularSingleLinkFileAndReadContainedReviewFile_RejectsHardLinks
 			t.Fatalf("ReadContainedReviewFile(backslash leaf) = (%q, %v), want literal backslash", got, err)
 		}
 	})
+
+	t.Run("h_detached_replaced_ancestor_lookup_returns_ErrPathEscape_not_absence", func(t *testing.T) {
+		ws := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, "docs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		origHook := testHookAfterAncestorOpenRoot
+		t.Cleanup(func() { testHookAfterAncestorOpenRoot = origHook })
+		swapped := false
+		testHookAfterAncestorOpenRoot = func(seg string) {
+			if seg == "docs" && !swapped {
+				swapped = true
+				_ = os.Rename(filepath.Join(ws, "docs"), filepath.Join(ws, "docs_old"))
+				_ = os.MkdirAll(filepath.Join(ws, "docs", "reviews"), 0o755)
+				_ = os.WriteFile(filepath.Join(ws, "docs", "reviews", "m.md"), []byte("new"), 0o600)
+			}
+		}
+		if _, _, err := ReadContainedReviewFile(ws, "docs/reviews/m.md", 1024); !errors.Is(err, ErrPathEscape) || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("detached ancestor leaf ENOENT err = %v, want ErrPathEscape (not fs.ErrNotExist)", err)
+		}
+
+		ws2 := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws2, "docs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		swapped2 := false
+		testHookAfterAncestorOpenRoot = func(seg string) {
+			if seg == "docs" && !swapped2 {
+				swapped2 = true
+				_ = os.Rename(filepath.Join(ws2, "docs"), filepath.Join(ws2, "docs_old2"))
+				_ = os.MkdirAll(filepath.Join(ws2, "docs", "reviews", "sub"), 0o755)
+			}
+		}
+		if _, _, err := ReadContainedReviewFile(ws2, "docs/reviews/sub/m.md", 1024); !errors.Is(err, ErrPathEscape) || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("detached ancestor sub-dir ENOENT err = %v, want ErrPathEscape (not fs.ErrNotExist)", err)
+		}
+	})
 }

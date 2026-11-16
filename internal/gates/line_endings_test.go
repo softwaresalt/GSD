@@ -554,4 +554,35 @@ func TestEvaluateLineEndingPreflight_R14ElapsedMSMissingEOFNewlineAndBatCmdExcep
 			t.Fatalf("exact 8192-byte invalid UTF-8 file must be excluded as binary-raw: %+v", rep)
 		}
 	})
+
+	t.Run("clean_tracked_file_with_lone_cr_flagged", func(t *testing.T) {
+		ws := t.TempDir()
+		runGit := func(args ...string) {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = ws
+			if out, gerr := cmd.CombinedOutput(); gerr != nil {
+				t.Fatalf("git %v: %v: %s", args, gerr, out)
+			}
+		}
+		runGit("init", "-q")
+		runGit("config", "user.email", "test@example.com")
+		runGit("config", "user.name", "Test")
+		runGit("config", "core.autocrlf", "false")
+		if err := os.WriteFile(filepath.Join(ws, "clean_lone_cr.md"), []byte("line1\nline2\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", "clean_lone_cr.md")
+		runGit("commit", "-q", "-m", "init")
+		runGit("update-index", "--assume-unchanged", "clean_lone_cr.md")
+		if err := os.WriteFile(filepath.Join(ws, "clean_lone_cr.md"), []byte("line1\rline2\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rep, rerr := EvaluateLineEndingPreflight(ws, nil)
+		if rerr != nil {
+			t.Fatalf("EvaluateLineEndingPreflight: %v", rerr)
+		}
+		if rep.LoneCRCount != 1 || len(rep.LoneCRFiles) != 1 || rep.LoneCRFiles[0] != "clean_lone_cr.md" {
+			t.Fatalf("clean tracked lone CR not flagged: %+v", rep)
+		}
+	})
 }

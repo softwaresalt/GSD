@@ -195,10 +195,14 @@ func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64
 			_ = curRoot.Close()
 		}
 	}()
-	for _, seg := range segments[:len(segments)-1] {
+	var ancestorStats []os.FileInfo
+	for idx, seg := range segments[:len(segments)-1] {
 		preSt, lerr := curRoot.Lstat(seg)
 		if lerr != nil {
 			if errors.Is(lerr, fs.ErrNotExist) {
+				if rerr := verifyAncestorsStillReachable(rootDir, resolvedWorkspaceRoot, segments[:idx], ancestorStats); rerr != nil {
+					return nil, nil, rerr
+				}
 				return nil, nil, lerr
 			}
 			return nil, nil, fmt.Errorf("%w: lstat %s: %v", ErrPathEscape, seg, lerr)
@@ -228,11 +232,15 @@ func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64
 			_ = curRoot.Close()
 		}
 		curRoot = nextRoot
+		ancestorStats = append(ancestorStats, dotStat)
 	}
 	leaf := segments[len(segments)-1]
 	preLeafSt, err := curRoot.Lstat(leaf)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
+			if rerr := verifyAncestorsStillReachable(rootDir, resolvedWorkspaceRoot, segments[:len(segments)-1], ancestorStats); rerr != nil {
+				return nil, nil, rerr
+			}
 			return nil, nil, err
 		}
 		return nil, nil, fmt.Errorf("%w: lstat %s: %v", ErrPathEscape, leaf, err)
@@ -289,6 +297,40 @@ func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64
 		return nil, nil, err
 	}
 	return data, fdStat, nil
+}
+
+func verifyAncestorsStillReachable(rootDir *os.Root, resolvedWorkspaceRoot string, ancestors []string, expected []os.FileInfo) error {
+	rootDot, rerr := rootDir.Stat(".")
+	wsSt, werr := os.Lstat(resolvedWorkspaceRoot)
+	if rerr != nil || werr != nil || wsSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !wsSt.IsDir() || !os.SameFile(rootDot, wsSt) {
+		return fmt.Errorf("%w: workspace root detached or changed during lookup", ErrPathEscape)
+	}
+	cur := rootDir
+	defer func() {
+		if cur != nil && cur != rootDir {
+			_ = cur.Close()
+		}
+	}()
+	for i, seg := range ancestors {
+		st, err := cur.Lstat(seg)
+		if err != nil || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !st.IsDir() || !os.SameFile(expected[i], st) {
+			return fmt.Errorf("%w: ancestor %s detached or changed during lookup", ErrPathEscape, seg)
+		}
+		next, err := cur.OpenRoot(seg)
+		if err != nil {
+			return fmt.Errorf("%w: ancestor %s detached during lookup: %v", ErrPathEscape, seg, err)
+		}
+		dotSt, dotErr := next.Stat(".")
+		if dotErr != nil || !dotSt.IsDir() || !os.SameFile(expected[i], dotSt) {
+			_ = next.Close()
+			return fmt.Errorf("%w: ancestor %s identity changed during lookup", ErrPathEscape, seg)
+		}
+		if cur != rootDir {
+			_ = cur.Close()
+		}
+		cur = next
+	}
+	return nil
 }
 
 func verifyPathStillReachesDescriptor(rootDir *os.Root, segments []string, expected os.FileInfo) error {
