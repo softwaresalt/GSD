@@ -5,7 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +23,11 @@ import (
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/version"
 )
+
+func init() {
+	// Keep baseline package cli tests hermetic without live GitHub Release probes.
+	_ = os.Setenv("GSD_NO_UPDATE_CHECK", "1")
+}
 
 func recoverTopology225(t *testing.T) {
 	t.Helper()
@@ -1165,4 +1173,177 @@ func TestGatePreReviewUsageSynopsisAndDeclaredModelFamiliesCatalogFallback(t *te
 	if err := os.Remove(oversizedPath); err != nil {
 		t.Fatalf("%s: os.Remove(oversizedPath) failed (handle leaked): %v", marker, err)
 	}
+}
+
+func TestVersionCommandUpdateCheck(t *testing.T) {
+	const marker = "236.002-T:TestVersionCommandUpdateCheck"
+
+	t.Run("newer release via resolver", func(t *testing.T) {
+		t.Setenv("GSD_NO_UPDATE_CHECK", "")
+		t.Setenv("GSD_RELEASE_URL", "")
+		orig := resolveVersionReleaseTagFunc
+		defer func() { resolveVersionReleaseTagFunc = orig }()
+		resolveVersionReleaseTagFunc = func(ctx context.Context, baseURL string) (string, string, error) {
+			return "v99.0.0", "", nil
+		}
+
+		var out, errBuf bytes.Buffer
+		rc := Run([]string{"version"}, &out, &errBuf)
+		if rc != 0 {
+			t.Fatalf("%s: expected exit 0, got %d (stderr=%s)", marker, rc, errBuf.String())
+		}
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		if len(lines) != 2 || lines[0] != version.Version || lines[1] != "Update available: v99.0.0 (run 'gsd update' to upgrade)" {
+			t.Fatalf("%s: unexpected output lines=%q", marker, lines)
+		}
+	})
+
+	t.Run("newer release via httptest release-url", func(t *testing.T) {
+		t.Setenv("GSD_NO_UPDATE_CHECK", "")
+		t.Setenv("GSD_RELEASE_URL", "")
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/releases/latest" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tag_name":"v99.1.0"}`))
+		}))
+		defer srv.Close()
+
+		var out, errBuf bytes.Buffer
+		rc := Run([]string{"version", "--release-url", srv.URL}, &out, &errBuf)
+		if rc != 0 {
+			t.Fatalf("%s: expected exit 0, got %d (stderr=%s)", marker, rc, errBuf.String())
+		}
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		if len(lines) != 2 || lines[0] != version.Version || lines[1] != "Update available: v99.1.0 (run 'gsd update' to upgrade)" {
+			t.Fatalf("%s: unexpected httptest output lines=%q", marker, lines)
+		}
+	})
+
+	t.Run("current and older release", func(t *testing.T) {
+		for _, tag := range []string{"v" + version.Version, "v1.5.0"} {
+			t.Run(tag, func(t *testing.T) {
+				t.Setenv("GSD_NO_UPDATE_CHECK", "")
+				t.Setenv("GSD_RELEASE_URL", "")
+				orig := resolveVersionReleaseTagFunc
+				defer func() { resolveVersionReleaseTagFunc = orig }()
+				resolveVersionReleaseTagFunc = func(ctx context.Context, baseURL string) (string, string, error) {
+					return tag, "", nil
+				}
+
+				var out, errBuf bytes.Buffer
+				rc := Run([]string{"version"}, &out, &errBuf)
+				if rc != 0 {
+					t.Fatalf("%s: expected exit 0, got %d", marker, rc)
+				}
+				lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+				wantLine2 := "You are on the current stable version (v" + version.Version + ")."
+				if len(lines) != 2 || lines[0] != version.Version || lines[1] != wantLine2 {
+					t.Fatalf("%s: unexpected output for %s: lines=%q", marker, tag, lines)
+				}
+			})
+		}
+	})
+
+	t.Run("no-update-check flag and env guards", func(t *testing.T) {
+		orig := resolveVersionReleaseTagFunc
+		defer func() { resolveVersionReleaseTagFunc = orig }()
+		called := false
+		resolveVersionReleaseTagFunc = func(ctx context.Context, baseURL string) (string, string, error) {
+			called = true
+			return "v99.0.0", "", nil
+		}
+
+		t.Setenv("GSD_NO_UPDATE_CHECK", "")
+		called = false
+		var out, errBuf bytes.Buffer
+		rc := Run([]string{"version", "--no-update-check"}, &out, &errBuf)
+		if rc != 0 || called || strings.TrimSpace(out.String()) != version.Version {
+			t.Fatalf("%s: --no-update-check failed: rc=%d called=%v out=%q", marker, rc, called, out.String())
+		}
+
+		for _, val := range []string{"1", "true", "TRUE", "yes"} {
+			t.Setenv("GSD_NO_UPDATE_CHECK", val)
+			called = false
+			out.Reset()
+			errBuf.Reset()
+			rc = Run([]string{"version"}, &out, &errBuf)
+			if rc != 0 || called || strings.TrimSpace(out.String()) != version.Version {
+				t.Fatalf("%s: GSD_NO_UPDATE_CHECK=%q failed: rc=%d called=%v out=%q", marker, val, rc, called, out.String())
+			}
+		}
+	})
+
+	t.Run("offline error fallback", func(t *testing.T) {
+		t.Setenv("GSD_NO_UPDATE_CHECK", "")
+		t.Setenv("GSD_RELEASE_URL", "")
+		orig := resolveVersionReleaseTagFunc
+		defer func() { resolveVersionReleaseTagFunc = orig }()
+		resolveVersionReleaseTagFunc = func(ctx context.Context, baseURL string) (string, string, error) {
+			return "", "", errors.New("network unreachable")
+		}
+
+		var out, errBuf bytes.Buffer
+		rc := Run([]string{"version"}, &out, &errBuf)
+		if rc != 0 || errBuf.Len() != 0 || strings.TrimSpace(out.String()) != version.Version {
+			t.Fatalf("%s: offline fallback failed: rc=%d stderr=%q out=%q", marker, rc, errBuf.String(), out.String())
+		}
+	})
+
+	t.Run("unsafe GSD_RELEASE_URL skips check cleanly", func(t *testing.T) {
+		t.Setenv("GSD_NO_UPDATE_CHECK", "")
+		orig := resolveVersionReleaseTagFunc
+		defer func() { resolveVersionReleaseTagFunc = orig }()
+		called := false
+		resolveVersionReleaseTagFunc = func(ctx context.Context, baseURL string) (string, string, error) {
+			called = true
+			return "v99.0.0", "", nil
+		}
+		for _, badEnv := range []string{"http://169.254.169.254/latest", "ftp://example.com", "https://user:pass@example.com", "https://example.com?", "http://127.0.0.1:8080#"} {
+			t.Setenv("GSD_RELEASE_URL", badEnv)
+			called = false
+			var out, errBuf bytes.Buffer
+			rc := Run([]string{"version"}, &out, &errBuf)
+			if rc != 0 || called || errBuf.Len() != 0 || strings.TrimSpace(out.String()) != version.Version {
+				t.Fatalf("%s: unsafe GSD_RELEASE_URL=%q failed: rc=%d called=%v stderr=%q out=%q", marker, badEnv, rc, called, errBuf.String(), out.String())
+			}
+		}
+	})
+
+	t.Run("invalid flags exit 2", func(t *testing.T) {
+		cases := [][]string{
+			{"version", "--bad-flag"},
+			{"version", "extra-arg"},
+			{"version", "--release-url="},
+			{"version", "--release-url"},
+			{"version", "--release-url", "--foo"},
+			{"version", "--release-url", "not-a-url"},
+			{"version", "--release-url", "ftp://example.com"},
+			{"version", "--release-url", "http://169.254.169.254/latest"},
+			{"version", "--release-url", "https://user:pass@example.com"},
+			{"version", "--release-url", "https://example.com?q=1"},
+			{"version", "--release-url", "https://example.com?"},
+			{"version", "--release-url", "http://127.0.0.1:8080#"},
+			{"version", "--release-url", "https://a.example", "--release-url", "https://b.example"},
+		}
+		for _, args := range cases {
+			var out, errBuf bytes.Buffer
+			rc := Run(args, &out, &errBuf)
+			if rc != 2 || errBuf.Len() == 0 {
+				t.Fatalf("%s: expected exit 2 with stderr for %v, got rc=%d stderr=%q", marker, args, rc, errBuf.String())
+			}
+		}
+	})
+
+	t.Run("release workflow disables update check", func(t *testing.T) {
+		raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "release.yml"))
+		if err != nil {
+			t.Fatalf("%s: read release.yml: %v", marker, err)
+		}
+		if !strings.Contains(string(raw), "go run ./cmd/gsd version --no-update-check") {
+			t.Fatalf("%s: release.yml must invoke 'go run ./cmd/gsd version --no-update-check'", marker)
+		}
+	})
 }

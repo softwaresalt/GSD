@@ -36,7 +36,7 @@ jobs:
         run: |
           tag="${GITHUB_REF#refs/tags/}"
           version="${tag#v}"
-          project_version="$(go run ./cmd/gsd version)"
+          project_version="$(go run ./cmd/gsd version --no-update-check)"
 
           if [ "$version" != "$project_version" ]; then
             echo "Tag version ${version} does not match internal/version/version.go version ${project_version}" >&2
@@ -77,7 +77,7 @@ jobs:
           GOOS=linux GOARCH=amd64 go build -o dist/gsd-linux-amd64 ./cmd/gsd
           GOOS=darwin GOARCH=arm64 go build -o dist/gsd-darwin-arm64 ./cmd/gsd
           GOOS=windows GOARCH=amd64 go build -o dist/gsd-windows-amd64.exe ./cmd/gsd
-          ./dist/gsd-linux-amd64 version
+          ./dist/gsd-linux-amd64 version --no-update-check
           ./dist/gsd-linux-amd64 bundle build --source . --output "dist/gsd-assets-v${{ steps.version.outputs.version }}.zip"
           cp "dist/gsd-assets-v${{ steps.version.outputs.version }}.zip" dist/gsd-assets.zip
           (

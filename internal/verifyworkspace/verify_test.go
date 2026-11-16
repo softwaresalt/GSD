@@ -181,12 +181,12 @@ func TestVerifyWorkspaceOnRepository(t *testing.T) {
 	}
 	rend, _ := report.Raw["rendered"].([]map[string]any)
 	skip, _ := report.Raw["skipped"].([]map[string]any)
-	if len(rend) != 89 || len(skip) != 12 || len(rend)+len(skip) != 101 {
-		t.Fatalf("expected exactly 89 rendered + 12 skipped = 101 artifacts, got rendered=%d, skipped=%d", len(rend), len(skip))
+	if len(rend) != 93 || len(skip) != 12 || len(rend)+len(skip) != 105 {
+		t.Fatalf("expected exactly 93 rendered + 12 skipped = 105 artifacts, got rendered=%d, skipped=%d", len(rend), len(skip))
 	}
 	arts := manifestArtifacts(t, home)
-	if len(arts) != 101 {
-		t.Fatalf("expected 101 manifest artifacts, got %d", len(arts))
+	if len(arts) != 105 {
+		t.Fatalf("expected 105 manifest artifacts, got %d", len(arts))
 	}
 	registered := map[string]bool{}
 	for _, a := range arts {
@@ -198,8 +198,8 @@ func TestVerifyWorkspaceOnRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 30 {
-		t.Fatalf("expected 30 core template skills, got %d", len(names))
+	if len(names) != 32 {
+		t.Fatalf("expected 32 core template skills, got %d", len(names))
 	}
 	required := []string{
 		".github/instructions/browser-verification.instructions.md",
@@ -237,8 +237,8 @@ func TestAgentSkillReferencesDogfoodWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 30 {
-		t.Fatalf("expected 30 template skills, got %d", len(names))
+	if len(names) != 32 {
+		t.Fatalf("expected 32 template skills, got %d", len(names))
 	}
 	global := []string{"install-harness", "tune-harness", "verify-harness", "workspace-discovery"}
 	coreTemplate := []string{
@@ -250,8 +250,8 @@ func TestAgentSkillReferencesDogfoodWorkspace(t *testing.T) {
 		t.Fatalf("core skill table must hold 19 skills")
 	}
 	all := append(append([]string{}, names...), global...)
-	if len(all) != 34 {
-		t.Fatalf("expected 34 skills, got %d", len(all))
+	if len(all) != 36 {
+		t.Fatalf("expected 36 skills, got %d", len(all))
 	}
 	for _, n := range append(append([]string{}, all...), coreTemplate...) {
 		if _, err := os.Stat(filepath.Join(home, ".github", "skills", n, "SKILL.md")); err != nil {

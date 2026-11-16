@@ -9,6 +9,8 @@ import (
 )
 
 func TestRunEntrypoint(t *testing.T) {
+	t.Setenv("GSD_NO_UPDATE_CHECK", "1")
+	t.Setenv("GSD_RELEASE_URL", "")
 	var out, errBuf bytes.Buffer
 	rc := run([]string{"version"}, &out, &errBuf)
 	if rc != 0 || strings.TrimSpace(out.String()) != version.Version {

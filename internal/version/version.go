@@ -2,6 +2,7 @@
 package version
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -156,4 +157,23 @@ func CollectVersionSites(root string, _ string) map[string]string {
 	}
 
 	return sites
+}
+
+// FormatUpdateStatus compares currentVer against latestTag using normalized
+// semver rules and returns a human-readable update status line, or "" when
+// either input is empty or not valid semver.
+func FormatUpdateStatus(currentVer, latestTag string) string {
+	cur := bundle.NormalizeSemver(currentVer)
+	lat := bundle.NormalizeSemver(latestTag)
+	if !bundle.IsValidSemver(cur) || !bundle.IsValidSemver(lat) {
+		return ""
+	}
+	if bundle.CompareSemver(lat, cur) > 0 {
+		return fmt.Sprintf("Update available: v%s (run 'gsd update' to upgrade)", lat)
+	}
+	curCore, _, _ := strings.Cut(cur, "+")
+	if strings.Contains(curCore, "-") {
+		return fmt.Sprintf("No newer release available (running prerelease v%s; latest release v%s).", cur, lat)
+	}
+	return fmt.Sprintf("You are on the current stable version (v%s).", cur)
 }

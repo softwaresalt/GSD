@@ -241,4 +241,4 @@ triage (alongside retained trackers `EF9402A4`, `D0D3CA90`, `712B7D3C`,
 
 | ID | Current Status | Residual risk / Stage disposition |
 |---|---|---|
-| `F6580E6A` | Active in `.backlogit/stash.jsonl` | Add dead-PID (`IsProcessAlive`) stale-lock recovery and `owner_digest` token verification on release to persistent `O_CREATE|O_EXCL` lock helpers `acquireSharedFileLock` (`internal/ops/caswrite.go:151`) and `acquireFinalizeLock` / `finalizeLockHandle.release` (`internal/checkpoint/finalize.go:529,562`) |
+| `F6580E6A` | Active in `.backlogit/stash.jsonl` | Add dead-PID (`IsProcessAlive`) stale-lock recovery and `owner_digest` token verification on release to persistent `O_CREATE` / `O_EXCL` lock helpers `acquireSharedFileLock` (`internal/ops/caswrite.go:151`) and `acquireFinalizeLock` / `finalizeLockHandle.release` (`internal/checkpoint/finalize.go:529,562`) |
