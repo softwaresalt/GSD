@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -314,4 +315,104 @@ func TestReviewRecordResultOperation_RecordsRecoversAndRefuses(t *testing.T) {
 	if _, err = reg.Invoke(context.Background(), "review", "recover-recording", map[string]any{}); err == nil {
 		t.Error("missing manifest_path must fail validation")
 	}
+}
+
+func TestReviewRecordResult_RejectsHardLinkedArtifactBodyFile(t *testing.T) {
+	t.Run("a_hard_linked_artifact_body_file_rejected_with_PATH_REJECTED", func(t *testing.T) {
+		ws := newRecorderWorkspace(t, "")
+		outside := t.TempDir()
+		secret := filepath.Join(outside, "secret.md")
+		if err := os.WriteFile(secret, []byte("# Secret body\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bodyRel := "docs/reviews/hardlink-body.md"
+		bodyAbs := absOf(ws, bodyRel)
+		if err := os.MkdirAll(filepath.Dir(bodyAbs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(secret, bodyAbs); err != nil {
+			t.Skipf("hard link unavailable: %v", err)
+		}
+		if _, err := ReadAllowedArtifactBodyFile(ws, bodyRel, recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("ReadAllowedArtifactBodyFile(hardlink) = %v, want ErrPathEscape", err)
+		}
+		t.Chdir(ws)
+		res, err := ReviewRecordResultSpec().Handler(context.Background(), map[string]any{
+			"plan_path": recPlanRel, "manifest_path": recManifestRel, "artifact_path": recArtifact1,
+			"artifact_body_file": bodyRel, "attempt": 1, "verdict": "PASS", "plan_revision": 2,
+			"dispatch_mode": "multi-agent",
+		})
+		if err != nil || res.OK || res.Code != "PATH_REJECTED" {
+			t.Fatalf("ReviewRecordResultSpec(hardlink) = (%+v, %v), want PATH_REJECTED", res, err)
+		}
+	})
+
+	t.Run("b_validation_to_read_disallowed_lexical_prefix_swap_rejected", func(t *testing.T) {
+		ws := newRecorderWorkspace(t, "")
+		docsReviews := filepath.Join(ws, "docs", "reviews")
+		if err := os.MkdirAll(docsReviews, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(docsReviews, "review.txt"), []byte("# Review\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		privateDir := filepath.Join(ws, "private")
+		if err := os.Symlink(docsReviews, privateDir); err != nil {
+			if !makeJunction(t, privateDir, docsReviews) {
+				t.Skipf("cannot create symlink or junction: %v", err)
+			}
+		}
+		if _, err := ReadAllowedArtifactBodyFile(ws, "private/review.txt", recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("disallowed lexical prefix private/review.txt (with private->docs/reviews) err = %v, want ErrPathEscape", err)
+		}
+		_ = os.Remove(privateDir)
+		if err := os.MkdirAll(privateDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(privateDir, "review.txt"), []byte("# Private\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadAllowedArtifactBodyFile(ws, "private/review.txt", recPlanRel, recManifestRel, recArtifact1); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("disallowed lexical prefix private/review.txt after swap err = %v, want ErrPathEscape", err)
+		}
+	})
+
+	t.Run("c_DiscoverReviewVerdictConsumers_and_ReadAllowedArtifactBodyFile_succeed_when_cwd_differs_from_ws", func(t *testing.T) {
+		ws := newRecorderWorkspace(t, "")
+		skill := filepath.Join(ws, ".github", "skills", "a", "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(skill, []byte("decision: PASS\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		body := filepath.Join(ws, ".gsd", "review-scratch", "body.txt")
+		if err := os.MkdirAll(filepath.Dir(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(body, []byte("# Scratch body\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"init", "-q"}, {"add", ".github"}} {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = ws
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v: %s", args, err, out)
+			}
+		}
+
+		t.Chdir(t.TempDir())
+
+		consumers, err := DiscoverReviewVerdictConsumers(ws)
+		if err != nil {
+			t.Fatalf("DiscoverReviewVerdictConsumers(ws) with cwd!=ws = %v", err)
+		}
+		if !reflect.DeepEqual(consumers, []string{".github/skills/a/SKILL.md"}) {
+			t.Fatalf("consumers = %v", consumers)
+		}
+		got, err := ReadAllowedArtifactBodyFile(ws, ".gsd/review-scratch/body.txt", recPlanRel, recManifestRel, recArtifact1)
+		if err != nil || string(got) != "# Scratch body\n" {
+			t.Fatalf("ReadAllowedArtifactBodyFile(ws) with cwd!=ws = (%q, %v)", got, err)
+		}
+	})
 }

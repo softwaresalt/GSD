@@ -65,7 +65,7 @@ continuous_learning:
 model_routing:
   tier1:
     model: claude-haiku-5.5              # Fast/cheap: memory, docs, compaction (e.g., gpt-5.4-mini)
-    reasoning_effort: "xhigh"  # Leave empty to use model default
+    reasoning_effort: "high"  # Leave empty to use model default
     model_provider: "anthropic"       # e.g., openai, anthropic — leave empty for default
     model_family: "claude-haiku-5.5"           # Resolved into Tier 1 agent frontmatter
     context_tier: "long_context"        # context-capacity class (default | long_context)

@@ -418,3 +418,134 @@ func TestAtomicWriteFile_RetriesTransientAccessDeniedOnExistingWritableDestinati
 		assertNoTempFiles(t, dir, 1)
 	})
 }
+
+func TestClassifyAndNormalizeManagedTextBytes_R11R12Contract(t *testing.T) {
+	classCases := []struct {
+		name   string
+		path   string
+		sample []byte
+		want   ManagedTextClass
+	}{
+		{name: "patch_unmanaged_with_nul", path: "diffs/change.patch", sample: []byte{0x00, 0xff, 'a'}, want: ManagedTextUnmanaged},
+		{name: "raw_unmanaged_with_invalid_utf8", path: "fixtures/bad.raw", sample: []byte{0xff, 0xfe, 0x00}, want: ManagedTextUnmanaged},
+		{name: "golden_unmanaged", path: "testdata/out.golden", sample: []byte("hello\r\n"), want: ManagedTextUnmanaged},
+		{name: "archive_checkpoints_unmanaged", path: ".backlogit/archive/checkpoints/cp.json", sample: []byte("{}"), want: ManagedTextUnmanaged},
+		{name: "git_dir_unmanaged", path: ".git/HEAD", sample: []byte("ref: refs/heads/main\n"), want: ManagedTextUnmanaged},
+		{name: "vendor_dir_unmanaged", path: "vendor/pkg/a.go", sample: []byte("package pkg\n"), want: ManagedTextUnmanaged},
+		{name: "binary_ext_exe", path: "tool/gsd.exe", sample: []byte("MZ"), want: ManagedTextBinaryRaw},
+		{name: "binary_nul_in_md", path: "docs/weird.md", sample: []byte("abc\x00def"), want: ManagedTextBinaryRaw},
+		{name: "binary_invalid_utf8_in_go", path: "internal/bad.go", sample: []byte{0xff, 0xfe, 0xfd}, want: ManagedTextBinaryRaw},
+		{name: "bat_crlf_exception", path: "scripts/build.bat", sample: []byte("@echo off\r\n"), want: ManagedTextCRLFException},
+		{name: "cmd_crlf_exception", path: "scripts/RUN.CMD", sample: []byte("@echo off\n"), want: ManagedTextCRLFException},
+		{name: "managed_lf_go", path: "internal/ops/atomicwrite.go", sample: []byte("package ops\n"), want: ManagedTextLF},
+		{name: "managed_lf_md", path: "docs/README.md", sample: []byte("# Title"), want: ManagedTextLF},
+		{name: "managed_lf_8k_split_utf8", path: "docs/utf8.md", sample: append(bytes.Repeat([]byte("a"), 8191), 0xc3), want: ManagedTextLF},
+		{name: "binary_nul_after_8k_in_md", path: "docs/large-nul.md", sample: append(bytes.Repeat([]byte("a\n"), 5000), 0x00, 'x'), want: ManagedTextBinaryRaw},
+		{name: "binary_invalid_utf8_after_8k_in_go", path: "internal/large-bad.go", sample: append(bytes.Repeat([]byte("a\n"), 5000), 0xff, 0xfe), want: ManagedTextBinaryRaw},
+	}
+	for _, tc := range classCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ClassifyManagedTextForPath(tc.path, tc.sample); got != tc.want {
+				t.Fatalf("ClassifyManagedTextForPath(%q) = %q, want %q", tc.path, got, tc.want)
+			}
+		})
+	}
+	for _, binPost8k := range [][]byte{
+		append(bytes.Repeat([]byte("a\r\n"), 4000), 0x00, 'z'),
+		append(bytes.Repeat([]byte("a\r\n"), 4000), 0xff, 0xfe),
+	} {
+		got := NormalizeManagedTextBytesForPath("docs/post8k.md", binPost8k)
+		if !bytes.Equal(got, binPost8k) {
+			t.Fatalf("NormalizeManagedTextBytesForPath mutated >8KiB binary/non-UTF-8 buffer")
+		}
+	}
+
+	normCases := []struct {
+		name string
+		path string
+		in   []byte
+		want []byte
+	}{
+		{name: "lf_bom_crlf_lonecr_no_eof_nl", path: "docs/a.md", in: []byte("\xef\xbb\xbfone\r\ntwo\rthree"), want: []byte("one\ntwo\nthree\n")},
+		{name: "lf_surplus_trailing_lf", path: "docs/a.md", in: []byte("text\n\n"), want: []byte("text\n")},
+		{name: "lf_surplus_trailing_crlf", path: "docs/a.md", in: []byte("text\r\n\r\n"), want: []byte("text\n")},
+		{name: "lf_only_newlines", path: "docs/a.md", in: []byte("\n\n"), want: []byte("\n")},
+		{name: "lf_empty", path: "docs/a.md", in: []byte{}, want: []byte{}},
+		{name: "lf_bom_only", path: "docs/a.md", in: []byte("\xef\xbb\xbf"), want: []byte{}},
+		{name: "crlf_exception_bom_and_lf", path: "scripts/a.bat", in: []byte("\xef\xbb\xbfa\nb\rc"), want: []byte("a\r\nb\r\nc\r\n")},
+		{name: "crlf_exception_surplus_crlf", path: "scripts/a.cmd", in: []byte("text\r\n\r\n"), want: []byte("text\r\n")},
+		{name: "crlf_exception_surplus_lf", path: "scripts/a.bat", in: []byte("text\n\n"), want: []byte("text\r\n")},
+		{name: "crlf_exception_only_newlines", path: "scripts/a.bat", in: []byte("\r\n\r\n"), want: []byte("\r\n")},
+		{name: "unmanaged_raw_untouched", path: "fixtures/a.raw", in: []byte("\xef\xbb\xbfa\r\nb\n\n"), want: []byte("\xef\xbb\xbfa\r\nb\n\n")},
+		{name: "binary_untouched", path: "docs/a.png", in: []byte("\xef\xbb\xbfa\r\n\x00"), want: []byte("\xef\xbb\xbfa\r\n\x00")},
+	}
+	for _, tc := range normCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := NormalizeManagedTextBytesForPath(tc.path, tc.in)
+			if !bytes.Equal(got, tc.want) {
+				t.Fatalf("NormalizeManagedTextBytesForPath(%q, %q) = %q, want %q", tc.path, tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAtomicWriteManagedText_ProducerBoundary(t *testing.T) {
+	dir := t.TempDir()
+
+	mdPath := filepath.Join(dir, "doc.md")
+	if err := AtomicWriteManagedText(mdPath, []byte("\xef\xbb\xbfline1\r\nline2\rline3\n\n"), 0o644); err != nil {
+		t.Fatalf("AtomicWriteManagedText(.md): %v", err)
+	}
+	gotMD, err := os.ReadFile(mdPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "line1\nline2\nline3\n"; string(gotMD) != want {
+		t.Fatalf("md = %q, want %q", gotMD, want)
+	}
+
+	batPath := filepath.Join(dir, "run.bat")
+	if err := AtomicWriteManagedText(batPath, []byte("\xef\xbb\xbf@echo off\necho hi\n\n"), 0o644); err != nil {
+		t.Fatalf("AtomicWriteManagedText(.bat): %v", err)
+	}
+	gotBat, err := os.ReadFile(batPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "@echo off\r\necho hi\r\n"; string(gotBat) != want {
+		t.Fatalf("bat = %q, want %q", gotBat, want)
+	}
+
+	rawPath := filepath.Join(dir, "keep.raw")
+	rawBytes := []byte("\xef\xbb\xbfraw\r\n\r\n")
+	if err := AtomicWriteManagedText(rawPath, rawBytes, 0o644); err != nil {
+		t.Fatalf("AtomicWriteManagedText(.raw): %v", err)
+	}
+	gotRaw, err := os.ReadFile(rawPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotRaw, rawBytes) {
+		t.Fatalf("raw = %q, want untouched %q", gotRaw, rawBytes)
+	}
+
+	// Absolute destination under an unmanaged workspace-relative path must keep unmanaged bytes when relPath is supplied.
+	ws := t.TempDir()
+	for _, rel := range []string{"vendor/file.txt", "build/docs/summary.md"} {
+		abs := filepath.Join(ws, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		unmanaged := []byte("\xef\xbb\xbfkeep\r\nunmanaged")
+		if err := AtomicWriteManagedTextForRelPath(abs, rel, unmanaged, 0o644); err != nil {
+			t.Fatalf("AtomicWriteManagedTextForRelPath(%q): %v", rel, err)
+		}
+		got, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, unmanaged) {
+			t.Fatalf("%s normalized unmanaged bytes: got %q, want %q", rel, got, unmanaged)
+		}
+	}
+}

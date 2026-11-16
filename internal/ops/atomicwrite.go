@@ -19,6 +19,127 @@ import (
 // parent directory could not be synced, so the write is not known to be durable.
 var ErrAtomicWriteParentSync = errors.New("atomic write committed rename but parent directory sync failed")
 
+// ManagedTextClass classifies a workspace path/sample for newline and BOM handling.
+type ManagedTextClass string
+
+const (
+	// ManagedTextLF is the default class for managed text normalized to LF without BOM.
+	ManagedTextLF ManagedTextClass = "managed-lf"
+	// ManagedTextCRLFException is for batch scripts (.bat, .cmd) normalized to CRLF without BOM.
+	ManagedTextCRLFException ManagedTextClass = "managed-crlf-exception"
+	// ManagedTextUnmanaged is for unmanaged files (.patch, .raw, .golden, archives, vendor/tool dirs) left untouched.
+	ManagedTextUnmanaged ManagedTextClass = "unmanaged"
+	// ManagedTextBinaryRaw is for binary files or invalid-UTF-8/NUL samples left untouched.
+	ManagedTextBinaryRaw ManagedTextClass = "binary-raw"
+)
+
+func isUnmanagedSlashPath(relPath, lowerSlash string) bool {
+	if strings.HasPrefix(lowerSlash, "archive/checkpoints/") || strings.Contains(lowerSlash, "/archive/checkpoints/") {
+		return true
+	}
+	if filepath.IsAbs(relPath) || strings.Contains(relPath, ":") {
+		return false
+	}
+	clean := strings.TrimPrefix(lowerSlash, "./")
+	if clean == ".gsd/gsd" || strings.HasPrefix(clean, ".gsd/gsd.") || strings.HasPrefix(clean, ".gsd/gsd/") {
+		return true
+	}
+	for _, prefix := range []string{".git/", ".engram/", ".kbdb/", ".bin/", "vendor/", "node_modules/", "dist/", "build/"} {
+		if strings.HasPrefix(clean, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func trimTruncatedTrailingUTF8(sample []byte) []byte {
+	if len(sample) != 8192 {
+		return sample
+	}
+	// Trim up to 3 trailing bytes if they form an incomplete multi-byte UTF-8 sequence at the 8 KiB cut.
+	n := len(sample)
+	for back := 1; back <= 3 && back <= n; back++ {
+		b := sample[n-back]
+		if b < 0x80 {
+			return sample
+		}
+		if b >= 0xC2 && b <= 0xF4 {
+			if !utf8.FullRune(sample[n-back:]) {
+				return sample[:n-back]
+			}
+			return sample
+		}
+	}
+	return sample
+}
+
+// ClassifyManagedTextForPath classifies relPath and sample into a ManagedTextClass.
+// ManagedTextUnmanaged is evaluated before binary/UTF-8/NUL inspection.
+func ClassifyManagedTextForPath(relPath string, sample []byte) ManagedTextClass {
+	ext := strings.ToLower(filepath.Ext(relPath))
+	lowerSlash := strings.ToLower(filepath.ToSlash(relPath))
+	if ext == ".patch" || ext == ".raw" || ext == ".golden" || isUnmanagedSlashPath(relPath, lowerSlash) {
+		return ManagedTextUnmanaged
+	}
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".tar",
+		".exe", ".dll", ".so", ".dylib", ".a", ".o", ".wasm", ".woff", ".woff2", ".ttf", ".eot",
+		".bin", ".dat", ".db", ".sqlite", ".sqlite3", ".pack", ".idx":
+		return ManagedTextBinaryRaw
+	}
+	if len(sample) > 0 && bytes.IndexByte(sample, 0) >= 0 {
+		return ManagedTextBinaryRaw
+	}
+	probe := trimTruncatedTrailingUTF8(sample)
+	if len(probe) > 0 && !utf8.Valid(probe) {
+		return ManagedTextBinaryRaw
+	}
+	if ext == ".bat" || ext == ".cmd" {
+		return ManagedTextCRLFException
+	}
+	return ManagedTextLF
+}
+
+// NormalizeManagedTextBytesForPath normalizes full-document managed text bytes according to relPath's class.
+func NormalizeManagedTextBytesForPath(relPath string, data []byte) []byte {
+	class := ClassifyManagedTextForPath(relPath, data)
+	if class == ManagedTextBinaryRaw || class == ManagedTextUnmanaged || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		return bytes.Clone(data)
+	}
+	norm := bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	if len(norm) == 0 {
+		return []byte{}
+	}
+	norm = bytes.ReplaceAll(norm, []byte("\r\n"), []byte("\n"))
+	norm = bytes.ReplaceAll(norm, []byte("\r"), []byte("\n"))
+	norm = bytes.TrimRight(norm, "\n")
+	if class == ManagedTextCRLFException {
+		norm = bytes.ReplaceAll(norm, []byte("\n"), []byte("\r\n"))
+		return append(norm, '\r', '\n')
+	}
+	return append(norm, '\n')
+}
+
+// AtomicWriteManagedText normalizes data via NormalizeManagedTextBytesForPath and writes it atomically.
+func AtomicWriteManagedText(path string, data []byte, perm fs.FileMode) error {
+	return AtomicWriteManagedTextForRelPath(path, path, data, perm)
+}
+
+// AtomicWriteManagedTextForRelPath classifies and normalizes data using relPath
+// (workspace-relative when available so directory exclusions match consistently)
+// and atomically writes the resulting bytes to dstPath.
+func AtomicWriteManagedTextForRelPath(dstPath, relPath string, data []byte, perm fs.FileMode) error {
+	return atomicWriteManagedTextChecked(dstPath, relPath, data, perm, nil)
+}
+
+func atomicWriteManagedTextChecked(dstPath, relPath string, data []byte, perm fs.FileMode, beforeRename func() error) error {
+	normalized := NormalizeManagedTextBytesForPath(relPath, data)
+	return atomicWriteFuncChecked(dstPath, perm, func(w io.Writer) error {
+		_, err := w.Write(normalized)
+		return err
+	}, beforeRename)
+}
+
 func NormalizeManagedTextBytes(relPath string, data []byte) []byte {
 	ext := strings.ToLower(filepath.Ext(relPath))
 	switch ext {

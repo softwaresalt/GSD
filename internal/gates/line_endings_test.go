@@ -2,6 +2,7 @@ package gates
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -376,4 +377,212 @@ func TestGatesCarryForwardPathCharsetAndStrictUTCTimestampZ(t *testing.T) {
 			t.Fatalf("%s: IsStrictUTCTimestampZ(%q) = %t, want %t", marker, tc.ts, got, tc.want)
 		}
 	}
+}
+
+func TestClassifyManagedTextPath_R11ClassesAndZeroMutation(t *testing.T) {
+	cases := []struct {
+		path   string
+		sample []byte
+		want   string
+	}{
+		{"diffs/a.patch", []byte{0x00, 0xff}, string(ManagedTextUnmanaged)},
+		{"fixtures/a.raw", []byte{0xff, 0xfe}, string(ManagedTextUnmanaged)},
+		{"fixtures/a.golden", []byte("a\r\n"), string(ManagedTextUnmanaged)},
+		{".backlogit/archive/checkpoints/c.json", []byte("{}"), string(ManagedTextUnmanaged)},
+		{"assets/logo.png", []byte("PNG"), string(ManagedTextBinaryRaw)},
+		{"docs/nul.md", []byte("a\x00b"), string(ManagedTextBinaryRaw)},
+		{"scripts/run.bat", []byte("@echo off\r\n"), string(ManagedTextCRLFException)},
+		{"scripts/run.CMD", []byte("@echo off\r\n"), string(ManagedTextCRLFException)},
+		{"docs/guide.md", []byte("# Guide\n"), string(ManagedTextLF)},
+	}
+	for _, tc := range cases {
+		if got := string(ClassifyManagedTextPath(tc.path, tc.sample)); got != tc.want {
+			t.Fatalf("ClassifyManagedTextPath(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestEvaluateLineEndingPreflight_R14ElapsedMSMissingEOFNewlineAndBatCmdException(t *testing.T) {
+	root := t.TempDir()
+	fixtures := map[string][]byte{
+		"clean.md":    []byte("# Clean\n"),
+		"no_eof.md":   []byte("text"),
+		"lone_cr.md":  []byte("one\rtwo\n"),
+		"ok.bat":      []byte("@echo off\r\necho ok\r\n"),
+		"lone.cmd":    []byte("@echo off\rrem\r\n"),
+		"no_eof.bat":  []byte("@echo off\r\nrem"),
+		"keep.raw":    []byte("\xef\xbb\xbfraw\r\nno_nl"),
+		"binary.bin":  {0x00, '\r', '\n'},
+		"bom_crlf.md": []byte("\xef\xbb\xbfa\r\nb\n"),
+	}
+	for name, content := range fixtures {
+		if err := os.WriteFile(filepath.Join(root, name), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("git", "init", "-q")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	report, err := EvaluateLineEndingPreflight(root, nil)
+	if err != nil {
+		t.Fatalf("EvaluateLineEndingPreflight: %v", err)
+	}
+	if report.ScannedCount != len(fixtures) {
+		t.Fatalf("ScannedCount = %d, want %d", report.ScannedCount, len(fixtures))
+	}
+	if report.ElapsedMS < 0 {
+		t.Fatalf("ElapsedMS = %d, want >= 0", report.ElapsedMS)
+	}
+	if report.LoneCRCount != 2 {
+		t.Fatalf("LoneCRCount = %d, want 2 (files=%v)", report.LoneCRCount, report.LoneCRFiles)
+	}
+	if report.MissingEOFNewlineCount != 2 {
+		t.Fatalf("MissingEOFNewlineCount = %d, want 2 (files=%v)", report.MissingEOFNewlineCount, report.MissingEOFNewlineFiles)
+	}
+	if report.CRLFCount != 1 || report.MixedNewlineCount != 1 || report.BOMCount != 1 {
+		t.Fatalf("unexpected counts: %+v", report)
+	}
+	if len(report.Files) == 0 || report.Files[0].Class == "" {
+		t.Fatalf("expected LineEndingFinding.Class populated: %+v", report.Files)
+	}
+	for name, before := range fixtures {
+		after, rerr := os.ReadFile(filepath.Join(root, name))
+		if rerr != nil || !bytes.Equal(before, after) {
+			t.Fatalf("%s mutated or unreadable: %v", name, rerr)
+		}
+	}
+
+	// CLI-level regression checks for missing EOF newline ("text") and lone CR ("one\rtwo\n")
+	// in both --json and text modes.
+	binPath := filepath.Join(t.TempDir(), "gsd-test-bin")
+	if filepath.Separator == '\\' {
+		binPath += ".exe"
+	}
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	buildCmd := exec.Command("go", "build", "-o", binPath, "./cmd/gsd")
+	buildCmd.Dir = repoRoot
+	if out, berr := buildCmd.CombinedOutput(); berr != nil {
+		t.Fatalf("build gsd cli: %v: %s", berr, out)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		filename  string
+		content   []byte
+		wantToken string
+	}{
+		{name: "missing_eof_newline", filename: "missing_eof.txt", content: []byte("text"), wantToken: "missing_eof_newline_count"},
+		{name: "lone_cr", filename: "lone_cr.txt", content: []byte("one\rtwo\n"), wantToken: "lone_cr"},
+	} {
+		t.Run("cli_"+tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			if err := os.WriteFile(filepath.Join(ws, tc.filename), tc.content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			initCmd := exec.Command("git", "init", "-q")
+			initCmd.Dir = ws
+			if out, ierr := initCmd.CombinedOutput(); ierr != nil {
+				t.Fatalf("git init: %v: %s", ierr, out)
+			}
+			for _, mode := range []string{"json", "text"} {
+				args := []string{"gate", "line-endings", "--workspace", ws}
+				if mode == "json" {
+					args = append(args, "--json")
+				}
+				cliCmd := exec.Command(binPath, args...)
+				out, cerr := cliCmd.CombinedOutput()
+				var exitErr *exec.ExitError
+				if !errors.As(cerr, &exitErr) || exitErr.ExitCode() != 1 {
+					t.Fatalf("mode=%s expected exit code 1, got err=%v output=%s", mode, cerr, out)
+				}
+				if !strings.Contains(string(out), tc.wantToken) || !strings.Contains(string(out), tc.filename) {
+					t.Fatalf("mode=%s output missing %q or %q:\n%s", mode, tc.wantToken, tc.filename, out)
+				}
+			}
+		})
+	}
+
+	// Clean committed tracked LF file lacking a trailing newline must also be flagged.
+	t.Run("committed_clean_tracked_missing_eof_newline", func(t *testing.T) {
+		ws := t.TempDir()
+		runGit := func(args ...string) {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = ws
+			if out, gerr := cmd.CombinedOutput(); gerr != nil {
+				t.Fatalf("git %v: %v: %s", args, gerr, out)
+			}
+		}
+		runGit("init", "-q")
+		runGit("config", "user.email", "test@example.com")
+		runGit("config", "user.name", "Test")
+		runGit("config", "core.autocrlf", "false")
+		if err := os.WriteFile(filepath.Join(ws, "tracked_no_eof.md"), []byte("line1\nline2"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", "tracked_no_eof.md")
+		runGit("commit", "-q", "-m", "init")
+		rep, rerr := EvaluateLineEndingPreflight(ws, nil)
+		if rerr != nil {
+			t.Fatalf("EvaluateLineEndingPreflight: %v", rerr)
+		}
+		if rep.MissingEOFNewlineCount != 1 || len(rep.MissingEOFNewlineFiles) != 1 || rep.MissingEOFNewlineFiles[0] != "tracked_no_eof.md" {
+			t.Fatalf("committed clean tracked missing EOF newline not flagged: %+v", rep)
+		}
+	})
+
+	t.Run("exact_8192_byte_invalid_utf8_excluded", func(t *testing.T) {
+		ws := t.TempDir()
+		initCmd := exec.Command("git", "init", "-q")
+		initCmd.Dir = ws
+		if out, ierr := initCmd.CombinedOutput(); ierr != nil {
+			t.Fatalf("git init: %v: %s", ierr, out)
+		}
+		exact8k := append(bytes.Repeat([]byte("a"), 8191), 0xc3)
+		if err := os.WriteFile(filepath.Join(ws, "exact8k.md"), exact8k, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rep, rerr := EvaluateLineEndingPreflight(ws, nil)
+		if rerr != nil {
+			t.Fatalf("EvaluateLineEndingPreflight: %v", rerr)
+		}
+		if rep.ScannedCount != 1 || rep.MissingEOFNewlineCount != 0 || len(rep.Files) != 0 {
+			t.Fatalf("exact 8192-byte invalid UTF-8 file must be excluded as binary-raw: %+v", rep)
+		}
+	})
+
+	t.Run("clean_tracked_file_with_lone_cr_flagged", func(t *testing.T) {
+		ws := t.TempDir()
+		runGit := func(args ...string) {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = ws
+			if out, gerr := cmd.CombinedOutput(); gerr != nil {
+				t.Fatalf("git %v: %v: %s", args, gerr, out)
+			}
+		}
+		runGit("init", "-q")
+		runGit("config", "user.email", "test@example.com")
+		runGit("config", "user.name", "Test")
+		runGit("config", "core.autocrlf", "false")
+		if err := os.WriteFile(filepath.Join(ws, "clean_lone_cr.md"), []byte("line1\nline2\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", "clean_lone_cr.md")
+		runGit("commit", "-q", "-m", "init")
+		runGit("update-index", "--assume-unchanged", "clean_lone_cr.md")
+		if err := os.WriteFile(filepath.Join(ws, "clean_lone_cr.md"), []byte("line1\rline2\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rep, rerr := EvaluateLineEndingPreflight(ws, nil)
+		if rerr != nil {
+			t.Fatalf("EvaluateLineEndingPreflight: %v", rerr)
+		}
+		if rep.LoneCRCount != 1 || len(rep.LoneCRFiles) != 1 || rep.LoneCRFiles[0] != "clean_lone_cr.md" {
+			t.Fatalf("clean tracked lone CR not flagged: %+v", rep)
+		}
+	})
 }

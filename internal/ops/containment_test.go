@@ -1,7 +1,9 @@
 package ops
 
 import (
+	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -313,4 +315,324 @@ func TestResolveContainedPath_AncestorWithReservedStemOutsideRootIsNotJudged(t *
 			t.Errorf("ResolveContainedPath(%q) = %v, want ErrPathEscape", cand, err)
 		}
 	}
+}
+
+func TestInspectRegularSingleLinkFileAndReadContainedReviewFile_RejectsHardLinksAndSymlinks(t *testing.T) {
+	t.Run("valid_read_and_absent_and_oversized", func(t *testing.T) {
+		ws := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, "docs", "reviews"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(ws, "docs", "reviews", "ok.md")
+		if err := os.WriteFile(target, []byte("hello world"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, st, err := ReadContainedReviewFile(ws, "docs/reviews/ok.md", 64)
+		if err != nil {
+			t.Fatalf("valid relative read failed: %v", err)
+		}
+		if string(got) != "hello world" || st == nil || st.Size() != 11 {
+			t.Fatalf("got=%q st=%v", got, st)
+		}
+		if _, _, err := ReadContainedReviewFile(ws, "docs/reviews/missing.md", 64); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("absent file err = %v, want fs.ErrNotExist", err)
+		}
+		_, overSt, err := ReadContainedReviewFile(ws, "docs/reviews/ok.md", 5)
+		if !errors.Is(err, ErrReadContainedOversized) || overSt == nil || overSt.Size() != 11 {
+			t.Fatalf("oversized err=%v st=%v, want ErrReadContainedOversized with size 11", err, overSt)
+		}
+	})
+
+	t.Run("a_leaf_hard_link_nlink_gt_1_rejected", func(t *testing.T) {
+		ws := t.TempDir()
+		outside := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, "docs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		secret := filepath.Join(outside, "secret.md")
+		if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		alias := filepath.Join(ws, "docs", "alias.md")
+		if err := os.Link(secret, alias); err != nil {
+			t.Skipf("hard link unavailable: %v", err)
+		}
+		if _, _, err := ReadContainedReviewFile(ws, "docs/alias.md", 1024); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("hard-linked leaf err = %v, want ErrPathEscape", err)
+		}
+		f, err := os.Open(alias)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		if err := InspectRegularSingleLinkFile(f); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("InspectRegularSingleLinkFile(hardlink) = %v, want ErrPathEscape", err)
+		}
+	})
+
+	t.Run("b_out_of_root_parent_symlink_or_junction_rejected", func(t *testing.T) {
+		ws := t.TempDir()
+		outside := t.TempDir()
+		if err := os.WriteFile(filepath.Join(outside, "escape.md"), []byte("outside"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(ws, "docs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		linkDirOrSkip(t, filepath.Join(ws, "docs", "reviews"), outside)
+		if _, _, err := ReadContainedReviewFile(ws, "docs/reviews/escape.md", 1024); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("out-of-root parent link err = %v, want ErrPathEscape", err)
+		}
+	})
+
+	t.Run("c_in_root_parent_symlink_or_junction_rejected", func(t *testing.T) {
+		ws := t.TempDir()
+		other := filepath.Join(ws, "docs", "other")
+		if err := os.MkdirAll(other, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(other, "target.md"), []byte("inside-other"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		linkDirOrSkip(t, filepath.Join(ws, "docs", "reviews"), other)
+		if _, _, err := ReadContainedReviewFile(ws, "docs/reviews/target.md", 1024); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("in-root parent link err = %v, want ErrPathEscape", err)
+		}
+	})
+
+	t.Run("d_deterministic_ancestor_swap_race_rejected", func(t *testing.T) {
+		ws := t.TempDir()
+		revDir := filepath.Join(ws, "docs", "reviews")
+		otherDir := filepath.Join(ws, "docs", "other")
+		for _, d := range []string{revDir, otherDir} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(revDir, "r.md"), []byte("orig"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(otherDir, "r.md"), []byte("swapped"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		origHook := testHookAfterAncestorLstat
+		t.Cleanup(func() { testHookAfterAncestorLstat = origHook })
+		swapped := false
+		testHookAfterAncestorLstat = func(seg string) {
+			if seg == "reviews" && !swapped {
+				swapped = true
+				_ = os.Rename(revDir, filepath.Join(ws, "docs", "reviews_bak"))
+				_ = os.Rename(otherDir, revDir)
+			}
+		}
+		if _, _, err := ReadContainedReviewFile(ws, "docs/reviews/r.md", 1024); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("ancestor swap race err = %v, want ErrPathEscape", err)
+		}
+	})
+
+	t.Run("e_deterministic_leaf_swap_and_fifo_race_rejected", func(t *testing.T) {
+		ws := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, "docs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		leaf := filepath.Join(ws, "docs", "leaf.md")
+		other := filepath.Join(ws, "docs", "other.md")
+		if err := os.WriteFile(leaf, []byte("orig"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(other, []byte("swapped"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		origLstatHook := testHookAfterLeafLstat
+		origOpenHook := testHookAfterLeafOpen
+		t.Cleanup(func() {
+			testHookAfterLeafLstat = origLstatHook
+			testHookAfterLeafOpen = origOpenHook
+		})
+
+		// Leaf swap-and-restore race between curRoot.Lstat(leaf) and open, plus restore before post-Lstat.
+		swapped := false
+		testHookAfterLeafLstat = func(name string) {
+			if name == "leaf.md" && !swapped {
+				swapped = true
+				_ = os.Rename(leaf, filepath.Join(ws, "docs", "leaf_bak.md"))
+				if err := os.Symlink(other, leaf); err != nil {
+					_ = os.Rename(other, leaf)
+				}
+			}
+		}
+		testHookAfterLeafOpen = func(name string) {
+			if name == "leaf.md" {
+				_ = os.Remove(leaf)
+				_ = os.Rename(filepath.Join(ws, "docs", "leaf_bak.md"), leaf)
+			}
+		}
+		if _, _, err := ReadContainedReviewFile(ws, "docs/leaf.md", 1024); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("leaf swap-and-restore race err = %v, want ErrPathEscape", err)
+		}
+
+		if runtime.GOOS != "windows" {
+			fifo := filepath.Join(ws, "docs", "fifo.md")
+			if err := os.WriteFile(fifo, []byte("orig"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			testHookAfterLeafOpen = nil
+			testHookAfterLeafLstat = func(name string) {
+				if name == "fifo.md" {
+					_ = os.Remove(fifo)
+					_ = exec.Command("mkfifo", fifo).Run()
+				}
+			}
+			if _, _, err := ReadContainedReviewFile(ws, "docs/fifo.md", 1024); !errors.Is(err, ErrPathEscape) {
+				t.Fatalf("regular-to-FIFO leaf swap err = %v, want ErrPathEscape", err)
+			}
+		}
+		_ = bytes.Equal(nil, nil)
+	})
+
+	t.Run("f_post_lstat_disappearance_and_missing_root_are_not_absence", func(t *testing.T) {
+		ws := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, "docs", "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f := filepath.Join(ws, "docs", "sub", "item.md")
+		if err := os.WriteFile(f, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		origAnc := testHookAfterAncestorLstat
+		origLeaf := testHookAfterLeafLstat
+		t.Cleanup(func() {
+			testHookAfterAncestorLstat = origAnc
+			testHookAfterLeafLstat = origLeaf
+		})
+
+		testHookAfterLeafLstat = func(name string) {
+			if name == "item.md" {
+				_ = os.Remove(f)
+			}
+		}
+		if _, _, err := ReadContainedReviewFile(ws, "docs/sub/item.md", 1024); !errors.Is(err, ErrPathEscape) || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("post-Lstat leaf disappearance err = %v, want ErrPathEscape (not fs.ErrNotExist)", err)
+		}
+		testHookAfterLeafLstat = nil
+
+		testHookAfterAncestorLstat = func(seg string) {
+			if seg == "sub" {
+				_ = os.RemoveAll(filepath.Join(ws, "docs", "sub"))
+			}
+		}
+		if _, _, err := ReadContainedReviewFile(ws, "docs/sub/item.md", 1024); !errors.Is(err, ErrPathEscape) || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("post-Lstat ancestor disappearance err = %v, want ErrPathEscape (not fs.ErrNotExist)", err)
+		}
+		testHookAfterAncestorLstat = nil
+
+		missingRoot := filepath.Join(t.TempDir(), "does-not-exist")
+		if _, _, err := ReadContainedReviewFile(missingRoot, "docs/reviews/m.md", 1024); !errors.Is(err, ErrPathEscape) || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("missing root err = %v, want ErrPathEscape (not fs.ErrNotExist)", err)
+		}
+	})
+
+	t.Run("g_unix_unlinked_inode_rejected_and_backslash_filename_preserved", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX-specific unlink-while-open and backslash-in-filename semantics")
+		}
+		ws := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, ".github", "skills"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		unlinked := filepath.Join(ws, "unlinked.txt")
+		if err := os.WriteFile(unlinked, []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fh, err := os.Open(unlinked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = fh.Close() }()
+		if err := os.Remove(unlinked); err != nil {
+			t.Fatal(err)
+		}
+		if err := InspectRegularSingleLinkFile(fh); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("InspectRegularSingleLinkFile(nlink=0) = %v, want ErrPathEscape", err)
+		}
+
+		bsPath := filepath.Join(ws, ".github", "skills", `a\SKILL.md`)
+		if err := os.WriteFile(bsPath, []byte("literal backslash"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := ReadContainedReviewFile(ws, `.github/skills/a\SKILL.md`, 1024)
+		if err != nil || string(got) != "literal backslash" {
+			t.Fatalf("ReadContainedReviewFile(backslash leaf) = (%q, %v), want literal backslash", got, err)
+		}
+	})
+
+	t.Run("h_detached_replaced_ancestor_lookup_returns_ErrPathEscape_not_absence", func(t *testing.T) {
+		ws := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, "docs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		origHook := testHookAfterAncestorOpenRoot
+		t.Cleanup(func() { testHookAfterAncestorOpenRoot = origHook })
+		swapped := false
+		testHookAfterAncestorOpenRoot = func(seg string) {
+			if seg == "docs" && !swapped {
+				swapped = true
+				_ = os.Rename(filepath.Join(ws, "docs"), filepath.Join(ws, "docs_old"))
+				_ = os.MkdirAll(filepath.Join(ws, "docs", "reviews"), 0o755)
+				_ = os.WriteFile(filepath.Join(ws, "docs", "reviews", "m.md"), []byte("new"), 0o600)
+			}
+		}
+		if _, _, err := ReadContainedReviewFile(ws, "docs/reviews/m.md", 1024); !errors.Is(err, ErrPathEscape) || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("detached ancestor leaf ENOENT err = %v, want ErrPathEscape (not fs.ErrNotExist)", err)
+		}
+
+		ws2 := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws2, "docs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		swapped2 := false
+		testHookAfterAncestorOpenRoot = func(seg string) {
+			if seg == "docs" && !swapped2 {
+				swapped2 = true
+				_ = os.Rename(filepath.Join(ws2, "docs"), filepath.Join(ws2, "docs_old2"))
+				_ = os.MkdirAll(filepath.Join(ws2, "docs", "reviews", "sub"), 0o755)
+			}
+		}
+		if _, _, err := ReadContainedReviewFile(ws2, "docs/reviews/sub/m.md", 1024); !errors.Is(err, ErrPathEscape) || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("detached ancestor sub-dir ENOENT err = %v, want ErrPathEscape (not fs.ErrNotExist)", err)
+		}
+	})
+
+	t.Run("i_workspace_root_replacement_after_leaf_open_rejected", func(t *testing.T) {
+		parent := t.TempDir()
+		ws := filepath.Join(parent, "ws")
+		wsOld := filepath.Join(parent, "ws_old")
+		if err := os.MkdirAll(filepath.Join(ws, "docs", "reviews"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "docs", "reviews", "m.md"), []byte("stale"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		origHook := testHookAfterLeafOpen
+		t.Cleanup(func() { testHookAfterLeafOpen = origHook })
+		var renameErr error
+		swapped := false
+		testHookAfterLeafOpen = func(leaf string) {
+			if leaf == "m.md" && !swapped {
+				swapped = true
+				renameErr = os.Rename(ws, wsOld)
+				if renameErr == nil {
+					_ = os.MkdirAll(filepath.Join(ws, "docs", "reviews"), 0o755)
+					_ = os.WriteFile(filepath.Join(ws, "docs", "reviews", "m.md"), []byte("fresh"), 0o600)
+				}
+			}
+		}
+		_, _, err := ReadContainedReviewFile(ws, "docs/reviews/m.md", 1024)
+		if renameErr != nil {
+			t.Skipf("host OS prevents renaming open workspace directory: %v", renameErr)
+		}
+		if !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("workspace root replacement after leaf open err = %v, want ErrPathEscape", err)
+		}
+	})
 }

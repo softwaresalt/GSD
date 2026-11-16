@@ -52,6 +52,15 @@ func AppendForceAudit(workspace string, record map[string]any) (string, error) {
 	return appendAuditJSONL(workspace, ForceAuditRelPath, record)
 }
 
+// VerifyAuditFileSingleLink checks that an open audit log handle refers to a
+// single-link (nlink == 1) regular, non-reparse file.
+func VerifyAuditFileSingleLink(f *os.File) error {
+	if err := ops.InspectRegularSingleLinkFile(f); err != nil {
+		return fmt.Errorf("force audit: audit file is multiply linked or not a single-link regular file: %w", err)
+	}
+	return nil
+}
+
 func appendAuditJSONL(workspace, relPath string, record map[string]any) (string, error) {
 	if record == nil {
 		return "", errors.New("force audit: empty record")
@@ -164,6 +173,10 @@ func appendAuditJSONL(workspace, relPath string, record map[string]any) (string,
 	if err != nil || !info.Mode().IsRegular() || !leafInfo.Mode().IsRegular() || backlogroot.IsSymlinkOrReparsePoint(path) || !os.SameFile(info, leafInfo) {
 		_ = f.Close()
 		return "", errors.New("force audit: audit file changed during open")
+	}
+	if err := VerifyAuditFileSingleLink(f); err != nil {
+		_ = f.Close()
+		return "", err
 	}
 	if size := info.Size(); size > 0 {
 		// A nonempty log must end at a record boundary; an unterminated tail (an

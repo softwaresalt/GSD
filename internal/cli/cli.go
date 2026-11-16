@@ -760,9 +760,16 @@ func runGateLineEndings(args []string, stdout, stderr io.Writer) int {
 		}
 		writeln(stdout, string(raw))
 	} else {
-		writef(stdout, "CRLF: %d; mixed: %d; BOM: %d\n", report.CRLFCount, report.MixedNewlineCount, report.BOMCount)
+		writef(stdout, "CRLF: %d; lone_cr: %d; mixed: %d; BOM: %d; missing_eof_newline_count: %d\n",
+			report.CRLFCount, report.LoneCRCount, report.MixedNewlineCount, report.BOMCount, report.MissingEOFNewlineCount)
+		for _, p := range report.LoneCRFiles {
+			writef(stdout, "lone_cr_file: %s\n", p)
+		}
+		for _, p := range report.MissingEOFNewlineFiles {
+			writef(stdout, "missing_eof_newline_file: %s\n", p)
+		}
 	}
-	if report.CRLFCount != 0 || report.MixedNewlineCount != 0 || report.BOMCount != 0 {
+	if report.CRLFCount > 0 || report.LoneCRCount > 0 || report.MixedNewlineCount > 0 || report.BOMCount > 0 || report.MissingEOFNewlineCount > 0 || len(report.Files) > 0 {
 		return 1
 	}
 	return 0

@@ -1,7 +1,6 @@
 package ops
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -85,6 +85,12 @@ const (
 	RecoveryRolledBack     RecoveryOutcome = "rolled_back"
 	RecoveryRolledForward  RecoveryOutcome = "rolled_forward"
 )
+
+// ReadContainedReviewSurface reads a workspace-contained review surface
+// (plan, manifest, artifact, or intent) via single-link, no-follow handle checks.
+func ReadContainedReviewSurface(workspaceRoot, candidatePath string, maxBytes int64) ([]byte, os.FileInfo, error) {
+	return ReadContainedReviewFile(workspaceRoot, candidatePath, maxBytes)
+}
 
 // RecordReviewResult records one review result across the immutable artifact,
 // the manifest roster entry and top-level selection fields, and the plan's
@@ -222,7 +228,7 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 	}
 	// A parent-sync failure means the rename already took effect on disk, so
 	// rollback must undo it.
-	if err := AtomicWriteFile(p.artifactAbs, p.artifactBody, 0o644); err != nil {
+	if err := AtomicWriteManagedTextForRelPath(p.artifactAbs, p.artifactRel, p.artifactBody, 0o644); err != nil {
 		wrote.artifact = errors.Is(err, ErrAtomicWriteParentSync)
 		return rollback(fmt.Errorf("record review: write artifact: %w", err))
 	}
@@ -231,7 +237,7 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 	if err := step(recordStepManifest); err != nil {
 		return rollback(err)
 	}
-	if err := AtomicWriteFile(p.manifestAbs, p.manifestNew, 0o644); err != nil {
+	if err := AtomicWriteManagedTextForRelPath(p.manifestAbs, p.manifestRel, p.manifestNew, 0o644); err != nil {
 		wrote.manifest = errors.Is(err, ErrAtomicWriteParentSync)
 		return rollback(fmt.Errorf("record review: write manifest: %w", err))
 	}
@@ -240,7 +246,7 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 	if err := step(recordStepPlan); err != nil {
 		return rollback(err)
 	}
-	if err := AtomicWriteFile(p.planAbs, p.planNew, p.planPerm); err != nil {
+	if err := AtomicWriteManagedTextForRelPath(p.planAbs, p.planRel, p.planNew, p.planPerm); err != nil {
 		wrote.plan = errors.Is(err, ErrAtomicWriteParentSync)
 		return rollback(fmt.Errorf("record review: write plan: %w", err))
 	}
@@ -304,11 +310,11 @@ func recordInPlaceReviewResult(root string, r ReviewResult) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	oldPlan, err := CaptureFilePreState(realRoot, planRel)
+	oldPlan, err := captureContainedPreState(root, r.PlanPath)
 	if err != nil {
 		return err
 	}
-	oldManifest, err := CaptureFilePreState(realRoot, manifestRel)
+	oldManifest, err := captureContainedPreState(root, r.ManifestPath)
 	if err != nil {
 		return err
 	}
@@ -324,6 +330,9 @@ func recordInPlaceReviewResult(root string, r ReviewResult) error {
 	if err != nil {
 		return err
 	}
+	if int64(len(intentBytes)) > maxIntentBytes {
+		return fmt.Errorf("%w: review intent exceeds %d bytes", ErrReviewResultInvalid, maxIntentBytes)
+	}
 	intentAbs := intentMarkerAbs(realRoot, manifestRel)
 	if err := createExclusive(realRoot, intentAbs, intentBytes); err != nil {
 		if errors.Is(err, os.ErrExist) {
@@ -331,15 +340,10 @@ func recordInPlaceReviewResult(root string, r ReviewResult) error {
 		}
 		return fmt.Errorf("record review: write intent: %w", err)
 	}
-	err = CASBatchWriteWithBackoff(context.Background(), realRoot, []string{planRel, manifestRel}, CASBackoffConfig{}, func(pre map[string]FilePreState) (map[string][]byte, error) {
-		if !sameCAS(pre[planRel], oldPlan) || !sameCAS(pre[manifestRel], oldManifest) {
-			return nil, ErrCASConflict
-		}
-		return map[string][]byte{planRel: planNew, manifestRel: manifestNew}, nil
-	})
+	err = casBatchContainedInPlace(context.Background(), root, realRoot, r.PlanPath, planRel, oldPlan, planNew, r.ManifestPath, manifestRel, oldManifest, manifestNew)
 	if err != nil {
-		nowPlan, pErr := CaptureFilePreState(realRoot, planRel)
-		nowManifest, mErr := CaptureFilePreState(realRoot, manifestRel)
+		nowPlan, pErr := captureContainedPreState(root, r.PlanPath)
+		nowManifest, mErr := captureContainedPreState(root, r.ManifestPath)
 		if pErr == nil && mErr == nil && sameCAS(nowPlan, oldPlan) && sameCAS(nowManifest, oldManifest) {
 			if removeErr := removeIntent(intentAbs); removeErr != nil {
 				return fmt.Errorf("%w; intent cleanup failed: %v", err, removeErr)
@@ -350,6 +354,172 @@ func recordInPlaceReviewResult(root string, r ReviewResult) error {
 	return removeIntent(intentAbs)
 }
 
+const maxIntentBytes = 4 * maxManifestBytes
+
+func captureContainedPreState(root, candidatePath string) (FilePreState, error) {
+	raw, st, err := ReadContainedReviewSurface(root, candidatePath, maxManifestBytes)
+	if errors.Is(err, fs.ErrNotExist) {
+		return FilePreState{}, nil
+	}
+	if err != nil {
+		return FilePreState{}, err
+	}
+	return FilePreState{
+		Exists:          true,
+		Size:            st.Size(),
+		Mode:            st.Mode(),
+		ModTimeUnixNano: st.ModTime().UnixNano(),
+		SHA256Hex:       sha256Hex(raw),
+		RawBytes:        raw,
+	}, nil
+}
+
+func casBatchContainedInPlace(ctx context.Context, root, realRoot, planOrig, planRel string, oldPlan FilePreState, planNew []byte, manOrig, manRel string, oldManifest FilePreState, manNew []byte) error {
+	type inPlaceTarget struct {
+		orig string
+		rel  string
+		abs  string
+		old  FilePreState
+		newB []byte
+	}
+	planAbs := filepath.Join(realRoot, filepath.FromSlash(planRel))
+	manAbs := filepath.Join(realRoot, filepath.FromSlash(manRel))
+	targets := []inPlaceTarget{
+		{orig: planOrig, rel: planRel, abs: planAbs, old: oldPlan, newB: planNew},
+		{orig: manOrig, rel: manRel, abs: manAbs, old: oldManifest, newB: manNew},
+	}
+	if targets[0].rel > targets[1].rel {
+		targets[0], targets[1] = targets[1], targets[0]
+	}
+	attemptOnce := func() (err error) {
+		for _, t := range targets {
+			cur, cerr := captureContainedPreState(root, t.orig)
+			if cerr != nil {
+				return cerr
+			}
+			if !sameCAS(cur, t.old) {
+				return ErrCASConflict
+			}
+		}
+		locks := make([]*sharedFileLock, 0, len(targets))
+		defer func() {
+			for i := len(locks) - 1; i >= 0; i-- {
+				if releaseErr := locks[i].release(); releaseErr != nil {
+					err = fmt.Errorf("CAS lock release failed: %v; operation: %v", releaseErr, err)
+				}
+			}
+		}()
+		for _, t := range targets {
+			lock, lockErr := acquireSharedFileLock(t.abs)
+			if lockErr != nil {
+				return lockErr
+			}
+			locks = append(locks, lock)
+		}
+		for _, t := range targets {
+			cur, cerr := captureContainedPreState(root, t.orig)
+			if cerr != nil {
+				return cerr
+			}
+			if !sameCAS(cur, t.old) {
+				return ErrCASConflict
+			}
+		}
+		written := make([]inPlaceTarget, 0, len(targets))
+		post := make(map[string]FilePreState, len(targets))
+		rollback := func(cause error) error {
+			for i := len(written) - 1; i >= 0; i-- {
+				t := written[i]
+				cur, e := captureContainedPreState(root, t.orig)
+				if e != nil || !sameCAS(cur, post[t.rel]) {
+					return fmt.Errorf("CAS rollback refused changed target %q: %v; original: %v", t.rel, e, cause)
+				}
+				if t.old.Exists {
+					e = AtomicWriteFile(t.abs, t.old.RawBytes, casFilePerm(t.old.Mode))
+					if e == nil {
+						mt := time.Unix(0, t.old.ModTimeUnixNano)
+						e = os.Chtimes(t.abs, mt, mt)
+					}
+				} else {
+					e = os.Remove(t.abs)
+					if e == nil {
+						e = syncDirDurable(filepath.Dir(t.abs))
+					}
+				}
+				if e != nil {
+					return fmt.Errorf("CAS rollback failed for %q: %v; original: %v", t.rel, e, cause)
+				}
+			}
+			return cause
+		}
+		for _, t := range targets {
+			perm := fs.FileMode(0o600)
+			if t.old.Exists {
+				perm = casFilePerm(t.old.Mode)
+			}
+			writeErr := atomicWriteManagedTextChecked(t.abs, t.rel, t.newB, perm, func() error {
+				if e := ctx.Err(); e != nil {
+					return e
+				}
+				for _, lock := range locks {
+					if e := lock.checkOwnership(); e != nil {
+						return fmt.Errorf("CAS lock lost: %w", e)
+					}
+				}
+				cur, cerr := captureContainedPreState(root, t.orig)
+				if cerr != nil {
+					return cerr
+				}
+				if !sameCAS(cur, t.old) {
+					return ErrCASConflict
+				}
+				return nil
+			})
+			if writeErr != nil && !errors.Is(writeErr, ErrAtomicWriteParentSync) {
+				return rollback(writeErr)
+			}
+			after, postErr := captureContainedPreState(root, t.orig)
+			if postErr != nil {
+				if writeErr != nil {
+					return rollback(fmt.Errorf("%w; CAS post-write verification failed for %q: %v", writeErr, t.rel, postErr))
+				}
+				return rollback(fmt.Errorf("CAS post-write verification failed for %q: %v", t.rel, postErr))
+			}
+			if after.SHA256Hex != sha256Hex(NormalizeManagedTextBytesForPath(t.rel, t.newB)) {
+				if writeErr != nil {
+					return rollback(fmt.Errorf("%w; CAS post-write digest mismatch", writeErr))
+				}
+				return rollback(errors.New("CAS post-write digest mismatch"))
+			}
+			post[t.rel] = after
+			written = append(written, t)
+			if writeErr != nil {
+				return rollback(writeErr)
+			}
+		}
+		return nil
+	}
+	for retry := 0; retry <= MaxRetries; retry++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := attemptOnce()
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, ErrRecordingActive) && !errors.Is(err, ErrCASConflict) {
+			return err
+		}
+		if retry == MaxRetries {
+			return fmt.Errorf("%w: %v", ErrCASContentionExhausted, err)
+		}
+		if err := casSleep(ctx, CASBackoffConfig{}, retry+1); err != nil {
+			return err
+		}
+	}
+	return ErrCASContentionExhausted
+}
+
 var volatileReviewReference = regexp.MustCompile(`(?i)(\{\{[^}]*\b(?:HEAD|COMMIT|SHA|WORKTREE)[^}]*\}\}|<\s*(?:head|commit|worktree)[-_ ]?(?:sha|hash)\s*>|\$\(git\s+(?:rev-parse|status)[^)]*\))`)
 var volatileLiveHash = regexp.MustCompile(`(?i)\b(?:this|own|current)\s+(?:file|commit|head|worktree)(?:\s+(?:sha|hash|commit))?\s*[:=]\s*` + "`?" + `[0-9a-f]{7,64}\b`)
 
@@ -357,16 +527,12 @@ func prepareInPlaceRecording(planRel, manifestRel string, plan, manifest FilePre
 	if !plan.Exists || r.Attempt < 1 || r.PlanRevision < 0 || len(r.ArtifactBody) == 0 {
 		return nil, nil, fmt.Errorf("%w: missing plan, review body, attempt, or revision", ErrReviewResultInvalid)
 	}
-	for _, v := range []struct {
-		path string
-		data []byte
-	}{{"summary.md", r.ArtifactBody}} {
-		if !bytes.Equal(v.data, NormalizeManagedTextBytes(v.path, v.data)) || volatileReviewReference.Match(v.data) || volatileLiveHash.Match(v.data) {
-			return nil, nil, fmt.Errorf("%w: non-canonical or volatile review content in %s", ErrReviewResultInvalid, v.path)
-		}
+	artifactBody := NormalizeManagedTextBytesForPath("summary.md", r.ArtifactBody)
+	if volatileReviewReference.Match(artifactBody) || volatileLiveHash.Match(artifactBody) {
+		return nil, nil, fmt.Errorf("%w: non-canonical or volatile review content in %s", ErrReviewResultInvalid, "summary.md")
 	}
-	planRaw := NormalizeManagedTextBytes(planRel, plan.RawBytes)
-	manifestRaw := NormalizeManagedTextBytes(manifestRel, manifest.RawBytes)
+	planRaw := NormalizeManagedTextBytesForPath(planRel, plan.RawBytes)
+	manifestRaw := NormalizeManagedTextBytesForPath(manifestRel, manifest.RawBytes)
 	for _, v := range []struct {
 		path string
 		data []byte
@@ -450,12 +616,12 @@ func prepareInPlaceRecording(planRel, manifestRel string, plan, manifest FilePre
 	if err != nil {
 		return nil, nil, err
 	}
-	body = upsertReviewSection(body, "Latest Review Summary", strings.TrimSpace(string(r.ArtifactBody)))
+	body = upsertReviewSection(body, "Latest Review Summary", strings.TrimSpace(string(artifactBody)))
 	manifestNew := append([]byte(nil), y...)
 	if framed {
 		manifestNew = []byte("---\n" + string(y) + "---\n" + body)
 	}
-	manifestNew = NormalizeManagedTextBytes(manifestRel, manifestNew)
+	manifestNew = NormalizeManagedTextBytesForPath(manifestRel, manifestNew)
 	m, q := NormalizeReviewManifest(manifestNew)
 	if q != nil || ValidateCanonicalReviewManifest(m) != nil {
 		return nil, nil, fmt.Errorf("%w: invalid updated manifest", ErrReviewResultInvalid)
@@ -466,7 +632,7 @@ func prepareInPlaceRecording(planRel, manifestRel string, plan, manifest FilePre
 		return nil, nil, err
 	}
 	section := fmt.Sprintf("Review pass %d: **%s** (plan revision %d). See `%s`.", r.Attempt, r.Verdict, r.PlanRevision, manifestRel)
-	planOut := NormalizeManagedTextBytes(planRel, []byte(upsertReviewSection(string(planNew), "Plan Review", section)))
+	planOut := NormalizeManagedTextBytesForPath(planRel, []byte(upsertReviewSection(string(planNew), "Plan Review", section)))
 	return planOut, manifestNew, nil
 }
 
@@ -526,6 +692,7 @@ func restoreManifest(p *preparedRecording) error {
 
 type preparedRecording struct {
 	realRoot                                     string
+	planRel, manifestRel, artifactRel            string
 	planAbs, manifestAbs, artifactAbs, intentAbs string
 	planOld, planNew                             []byte
 	planPerm                                     os.FileMode
@@ -776,6 +943,7 @@ func prepareRecording(root string, r ReviewResult) (*preparedRecording, error) {
 	if p.artifactAbs, artifactRel, err = containedRel(realRoot, root, r.ArtifactPath); err != nil {
 		return nil, err
 	}
+	p.planRel, p.manifestRel, p.artifactRel = planRel, manifestRel, artifactRel
 	for _, s := range []struct{ rel, role string }{{planRel, "plan"}, {manifestRel, "manifest"}, {artifactRel, "artifact"}} {
 		if err := validateReviewSurfacePath(realRoot, s.rel, s.role); err != nil {
 			return nil, err
@@ -793,20 +961,21 @@ func prepareRecording(root string, r ReviewResult) (*preparedRecording, error) {
 		return nil, ErrRecordingPending
 	}
 
-	st, err := os.Stat(p.planAbs)
+	planBytes, st, err := ReadContainedReviewSurface(root, r.PlanPath, maxManifestBytes)
 	if err != nil {
+		if errors.Is(err, ErrPathEscape) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("record review: read plan: %w", err)
 	}
 	p.planPerm = st.Mode().Perm()
-	if p.planOld, err = os.ReadFile(p.planAbs); err != nil {
-		return nil, fmt.Errorf("record review: read plan: %w", err)
-	}
+	p.planOld = planBytes
 	planID, err := checkPlanRevision(p.planOld, r.PlanRevision)
 	if err != nil {
 		return nil, err
 	}
 
-	existing := ReadReviewManifest(root, manifestRel)
+	existing := ReadReviewManifest(root, r.ManifestPath)
 	next := 1
 	var top map[string]any
 	var body string
@@ -834,7 +1003,10 @@ func prepareRecording(root string, r ReviewResult) (*preparedRecording, error) {
 		if m.LatestAttempt != nil {
 			next = *m.LatestAttempt + 1
 		}
-		if p.manifestOld, err = os.ReadFile(p.manifestAbs); err != nil {
+		if p.manifestOld, _, err = ReadContainedReviewSurface(root, r.ManifestPath, maxManifestBytes); err != nil {
+			if errors.Is(err, ErrPathEscape) {
+				return nil, err
+			}
 			return nil, fmt.Errorf("record review: read manifest: %w", err)
 		}
 		var yamlText string
@@ -881,6 +1053,8 @@ func prepareRecording(root string, r ReviewResult) (*preparedRecording, error) {
 	} else {
 		p.manifestNew = out
 	}
+	p.artifactBody = NormalizeManagedTextBytesForPath(artifactRel, r.ArtifactBody)
+	p.manifestNew = NormalizeManagedTextBytesForPath(manifestRel, p.manifestNew)
 	if m, q := NormalizeReviewManifest(p.manifestNew); q != nil {
 		return nil, fmt.Errorf("%w: new manifest does not re-normalize: %s", ErrReviewResultInvalid, q.Detail)
 	} else if err := ValidateCanonicalReviewManifest(m); err != nil || m.LatestAttempt == nil || *m.LatestAttempt != r.Attempt || m.LatestArtifact != artifactRel {
@@ -891,9 +1065,10 @@ func prepareRecording(root string, r ReviewResult) (*preparedRecording, error) {
 	if p.planNew, err = updatePlanReviewReference(p.planOld, manifestRel, histEntry); err != nil {
 		return nil, err
 	}
+	p.planNew = NormalizeManagedTextBytesForPath(planRel, p.planNew)
 
 	intent := reviewIntent{Version: 1, Manifest: manifestRel, Plan: planRel, Artifact: artifactRel, Attempt: r.Attempt,
-		ArtifactSHA256: sha256Hex(r.ArtifactBody), PlanOldSHA256: sha256Hex(p.planOld), PlanNew: p.planNew}
+		ArtifactSHA256: sha256Hex(p.artifactBody), PlanOldSHA256: sha256Hex(p.planOld), PlanNew: p.planNew}
 	if p.intentBytes, err = json.Marshal(intent); err != nil {
 		return nil, err
 	}
@@ -1030,11 +1205,7 @@ func resolveAllowedReviewDocRoots(realRoot string) (plansPrefix, reviewsPrefix s
 
 func resolveReviewDocLayout(realRoot string) (docsRoot, plans, reviews string, err error) {
 	docsRoot, plans, reviews = "docs", "plans", "reviews"
-	cfgAbs, err := ResolveContainedPath(realRoot, ".gsd/config.yaml")
-	if err != nil {
-		return "", "", "", fmt.Errorf("%w: resolve .gsd/config.yaml: %v", ErrPathEscape, err)
-	}
-	raw, err := readBounded(cfgAbs)
+	raw, _, err := ReadContainedReviewFile(realRoot, filepath.Join(".gsd", "config.yaml"), maxConsumerFileBytes)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -1263,11 +1434,14 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 	if err := rejectUnsafeIntentLeaf(intentAbs); err != nil {
 		return "", err
 	}
-	raw, err := os.ReadFile(intentAbs)
-	if os.IsNotExist(err) {
+	raw, _, err := ReadContainedReviewSurface(realRoot, intentAbs, maxIntentBytes)
+	if errors.Is(err, fs.ErrNotExist) {
 		return RecoveryNothingPending, nil
 	}
 	if err != nil {
+		if errors.Is(err, ErrPathEscape) {
+			return "", err
+		}
 		return "", fmt.Errorf("recover: read intent: %w", err)
 	}
 	var in reviewIntent
@@ -1296,20 +1470,33 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 		return "", err
 	}
 
-	if rosterHas(ReadReviewManifest(root, mRel), in.Attempt, in.Artifact) {
-		art, err := os.ReadFile(artifactAbs)
+	if _, _, err := ReadContainedReviewSurface(root, manifestRel, maxManifestBytes); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	manRes := ReadReviewManifest(root, manifestRel)
+	if !manRes.Absent && manRes.Quarantine != nil {
+		return "", fmt.Errorf("%w: manifest %s is quarantined (%s)", ErrManifestNotRecordable, manifestRel, manRes.Quarantine.Reason)
+	}
+	if rosterHas(manRes, in.Attempt, in.Artifact) {
+		art, _, err := ReadContainedReviewSurface(root, in.Artifact, maxManifestBytes)
 		if err != nil || sha256Hex(art) != in.ArtifactSHA256 {
+			if errors.Is(err, ErrPathEscape) {
+				return "", err
+			}
 			return "", fmt.Errorf("recover: manifest references %s but the artifact is missing or altered; manual repair required", in.Artifact)
 		}
-		plan, err := os.ReadFile(planAbs)
+		plan, st, err := ReadContainedReviewSurface(root, in.Plan, maxManifestBytes)
 		if err != nil {
+			if errors.Is(err, ErrPathEscape) {
+				return "", err
+			}
 			return "", fmt.Errorf("recover: read plan: %w", err)
 		}
 		switch sha256Hex(plan) {
 		case sha256Hex(in.PlanNew):
 		case in.PlanOldSHA256:
 			perm := os.FileMode(0o644)
-			if st, serr := os.Stat(planAbs); serr == nil {
+			if st != nil {
 				perm = st.Mode().Perm()
 			}
 			if err := AtomicWriteFile(planAbs, in.PlanNew, perm); err != nil {
@@ -1327,7 +1514,7 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 	}
 
 	unlinked := false
-	art, err := os.ReadFile(artifactAbs)
+	art, _, err := ReadContainedReviewSurface(root, in.Artifact, maxManifestBytes)
 	switch {
 	case err == nil:
 		if sha256Hex(art) != in.ArtifactSHA256 {
@@ -1337,6 +1524,8 @@ func RecoverReviewRecording(root, manifestRel string) (RecoveryOutcome, error) {
 			return "", fmt.Errorf("recover: remove orphan artifact: %w", err)
 		}
 		unlinked = true
+	case errors.Is(err, ErrPathEscape):
+		return "", fmt.Errorf("recover: read orphan artifact: %w", err)
 	case !errors.Is(err, fs.ErrNotExist):
 		return "", fmt.Errorf("recover: read orphan artifact: %w", err)
 	}
@@ -1366,23 +1555,32 @@ func recoverInPlaceRecording(root, manifestRel, manifestAbs, intentAbs string, i
 		*m.LatestAttempt != in.Attempt || m.LatestArtifact != manifestRel || cleanPlanPath(m.PlanPath) != cleanPlanPath(planRel) {
 		return "", errors.New("recover: invalid in-place manifest")
 	}
-	plan, err := CaptureFilePreState(root, planRel)
-	if err != nil || !plan.Exists || plan.Mode != in.PlanMode {
+	planBytes, planFi, err := ReadContainedReviewSurface(root, in.Plan, maxManifestBytes)
+	if err != nil {
+		if errors.Is(err, ErrPathEscape) {
+			return "", err
+		}
 		return "", errors.New("recover: plan is unavailable or changed")
 	}
-	manifest, err := CaptureFilePreState(root, manifestRel)
-	if err != nil {
+	if planFi.Mode() != in.PlanMode {
+		return "", errors.New("recover: plan is unavailable or changed")
+	}
+	manBytes, manFi, err := ReadContainedReviewSurface(root, manifestRel, maxManifestBytes)
+	manExists := true
+	if errors.Is(err, fs.ErrNotExist) {
+		manExists = false
+	} else if err != nil {
 		return "", err
 	}
-	planOld := plan.SHA256Hex == in.PlanOldSHA256
-	planNew := plan.SHA256Hex == sha256Hex(in.PlanNew)
-	manifestNew := manifest.Exists && manifest.SHA256Hex == sha256Hex(in.ManifestNew)
-	manifestOld := (!in.ManifestExists && !manifest.Exists) ||
-		(in.ManifestExists && manifest.Exists && manifest.Mode == in.ManifestMode && manifest.SHA256Hex == sha256Hex(in.ManifestOld))
+	planOld := sha256Hex(planBytes) == in.PlanOldSHA256
+	planNew := sha256Hex(planBytes) == sha256Hex(in.PlanNew)
+	manifestNew := manExists && sha256Hex(manBytes) == sha256Hex(in.ManifestNew)
+	manifestOld := (!in.ManifestExists && !manExists) ||
+		(in.ManifestExists && manExists && manFi.Mode() == in.ManifestMode && sha256Hex(manBytes) == sha256Hex(in.ManifestOld))
 	if !planOld && !planNew || !manifestOld && !manifestNew {
 		return "", errors.New("recover: in-place targets changed; manual repair required")
 	}
-	if manifestNew && in.ManifestExists && manifest.Mode != in.ManifestMode {
+	if manifestNew && in.ManifestExists && manFi.Mode() != in.ManifestMode {
 		return "", errors.New("recover: manifest mode changed")
 	}
 	target, expected := in.PlanOld, sha256Hex(in.PlanNew)
@@ -1391,14 +1589,61 @@ func recoverInPlaceRecording(root, manifestRel, manifestAbs, intentAbs string, i
 		target, expected, outcome = in.PlanNew, in.PlanOldSHA256, RecoveryRolledForward
 	}
 	if (manifestNew && !planNew) || (!manifestNew && !planOld) {
-		_, err := CASWriteWithBackoff(context.Background(), root, planRel, CASBackoffConfig{}, func(pre FilePreState) ([]byte, error) {
-			if !pre.Exists || pre.Mode != in.PlanMode || pre.SHA256Hex != expected {
-				return nil, ErrCASConflict
+		var lock *sharedFileLock
+		for attempt := 0; attempt <= MaxRetries; attempt++ {
+			if attempt > 0 {
+				if serr := casSleep(context.Background(), CASBackoffConfig{}, attempt); serr != nil {
+					return "", serr
+				}
 			}
-			return target, nil
-		})
+			var lerr error
+			lock, lerr = acquireSharedFileLock(planAbs)
+			if lerr == nil {
+				break
+			}
+			if !errors.Is(lerr, ErrRecordingActive) {
+				return "", fmt.Errorf("recover: in-place plan lock: %w", lerr)
+			}
+		}
+		if lock == nil {
+			return "", fmt.Errorf("recover: in-place plan: %w", ErrCASContentionExhausted)
+		}
+		released := false
+		defer func() {
+			if !released {
+				_ = lock.release()
+			}
+		}()
+		preBytes, preFi, err := ReadContainedReviewSurface(root, in.Plan, maxManifestBytes)
 		if err != nil {
 			return "", fmt.Errorf("recover: in-place plan: %w", err)
+		}
+		if preFi.Mode() != in.PlanMode || sha256Hex(preBytes) != expected {
+			return "", fmt.Errorf("recover: in-place plan: %w", ErrCASConflict)
+		}
+		writeErr := atomicWriteFuncChecked(planAbs, casFilePerm(preFi.Mode()), func(w io.Writer) error {
+			_, werr := w.Write(target)
+			return werr
+		}, func() error {
+			if cerr := lock.checkOwnership(); cerr != nil {
+				return cerr
+			}
+			curBytes, curFi, rerr := ReadContainedReviewSurface(root, in.Plan, maxManifestBytes)
+			if rerr != nil {
+				return rerr
+			}
+			if curFi.Mode() != preFi.Mode() || !os.SameFile(preFi, curFi) || sha256Hex(curBytes) != expected {
+				return ErrCASConflict
+			}
+			return nil
+		})
+		relErr := lock.release()
+		released = true
+		if writeErr != nil {
+			return "", fmt.Errorf("recover: in-place plan: %w", writeErr)
+		}
+		if relErr != nil {
+			return "", fmt.Errorf("recover: in-place plan lock release: %w", relErr)
 		}
 	}
 	if err := syncDirsDurable(filepath.Dir(planAbs), filepath.Dir(manifestAbs)); err != nil {

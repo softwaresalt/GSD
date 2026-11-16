@@ -1,11 +1,16 @@
 package checkpoint
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -556,5 +561,214 @@ func TestCheckpointReadStateDumpAndDiscoverMarkersCloseHandles(t *testing.T) {
 	}
 	if err := os.Remove(stateDump); err != nil {
 		t.Fatalf("%s: os.Remove(stateDump) failed (handle leaked): %v", marker, err)
+	}
+}
+
+func TestVerifyCheckpointUnchangedBeforeResolve_RejectsDigestDriftAndHardLinks(t *testing.T) {
+	setup := func(t *testing.T) (ws, ckptPath, ckptFile, wantSHA string) {
+		t.Helper()
+		ws = t.TempDir()
+		t.Setenv("BACKLOGIT_WORKSPACE_DIR", ".backlogit")
+		ckptDir := filepath.Join(ws, ".backlogit", "checkpoints")
+		ckptFile = "checkpoint-20261115-010000.json"
+		writeCheckpointJSON(t, ckptDir, ckptFile, map[string]any{
+			"schema_version": 1,
+			"agent":          "ship",
+			"session_id":     "ship-u8",
+			"phase":          "post-merge-closure",
+			"status":         "active",
+			"resume_hint":    "Verify pre-resolve guard.",
+			"context": map[string]any{
+				"shipment_id": "236-S",
+				"feature_id":  "229-F",
+			},
+		})
+		ckptPath = filepath.Join(ckptDir, ckptFile)
+		raw, err := os.ReadFile(ckptPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(raw)
+		return ws, ckptPath, ckptFile, hex.EncodeToString(sum[:])
+	}
+
+	t.Run("valid_unchanged_checkpoint", func(t *testing.T) {
+		ws, _, ckptFile, wantSHA := setup(t)
+		rec, err := VerifyCheckpointUnchangedBeforeResolve(ws, ckptFile, "ship", wantSHA)
+		if err != nil || rec.Agent != "ship" || rec.Status != "active" {
+			t.Fatalf("valid VerifyCheckpointUnchangedBeforeResolve = (%+v, %v)", rec, err)
+		}
+	})
+
+	t.Run("digest_drift_and_AutoFinalizeCheckpointWithCAS_end_to_end", func(t *testing.T) {
+		ws, ckptPath, ckptFile, wantSHA := setup(t)
+		if err := os.WriteFile(ckptPath, []byte(`{"schema_version":1,"agent":"ship","session_id":"ship-u8","phase":"post-merge-closure","status":"active","resume_hint":"Drifted!","context":{"shipment_id":"236-S"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := VerifyCheckpointUnchangedBeforeResolve(ws, ckptFile, "ship", wantSHA); !errors.Is(err, ops.ErrCASConflict) {
+			t.Fatalf("digest drift err = %v, want ErrCASConflict", err)
+		}
+
+		// End-to-end AutoFinalizeCheckpointWithCAS must fail before invoking backlogit and release lock.
+		called := false
+		restore := SetRunner(func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+			called = true
+			return ops.ExecResult{ExitCode: 0}, nil
+		})
+		defer restore()
+		proof := TerminalProof{Filename: ckptFile, Agent: "ship", ExpectedSHA256: wantSHA}
+		if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", ckptFile, true, proof); !errors.Is(err, ops.ErrCASConflict) {
+			t.Fatalf("AutoFinalizeCheckpointWithCAS(drift) = %v, want ErrCASConflict", err)
+		}
+		if called {
+			t.Fatal("delegate runner invoked despite digest drift")
+		}
+		if _, err := os.Lstat(filepath.Join(ws, ".gsd", "runtime", "checkpoint-finalize.lock")); !os.IsNotExist(err) {
+			t.Fatalf("finalize lock leaked: %v", err)
+		}
+	})
+
+	t.Run("hard_link_nlink_gt_1_rejected_in_guard_and_AutoFinalizeCheckpointWithCAS", func(t *testing.T) {
+		ws, ckptPath, ckptFile, wantSHA := setup(t)
+		outside := filepath.Join(t.TempDir(), "outside.json")
+		raw, err := os.ReadFile(ckptPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(outside, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(ckptPath)
+		if err := os.Link(outside, ckptPath); err != nil {
+			t.Skipf("hard link unavailable: %v", err)
+		}
+		if _, err := VerifyCheckpointUnchangedBeforeResolve(ws, ckptFile, "ship", wantSHA); !errors.Is(err, ops.ErrPathEscape) {
+			t.Fatalf("hard-linked checkpoint err = %v, want ErrPathEscape", err)
+		}
+		called := false
+		restore := SetRunner(func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+			called = true
+			return ops.ExecResult{ExitCode: 0}, nil
+		})
+		defer restore()
+		proof := TerminalProof{Filename: ckptFile, Agent: "ship", ExpectedSHA256: wantSHA}
+		if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", ckptFile, true, proof); !errors.Is(err, ops.ErrPathEscape) {
+			t.Fatalf("AutoFinalizeCheckpointWithCAS(hardlink) = %v, want ErrPathEscape", err)
+		}
+		if called {
+			t.Fatal("delegate runner invoked on hard-linked checkpoint")
+		}
+	})
+
+	t.Run("oversized_gt_4MiB_checkpoint_rejected_in_AutoFinalizeCheckpointWithCAS", func(t *testing.T) {
+		ws, ckptPath, ckptFile, wantSHA := setup(t)
+		big := append([]byte(`{"schema_version":1,"pad":"`), bytes.Repeat([]byte("a"), 4<<20)...)
+		big = append(big, []byte(`"}`)...)
+		if err := os.WriteFile(ckptPath, big, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := VerifyCheckpointUnchangedBeforeResolve(ws, ckptFile, "ship", wantSHA); !errors.Is(err, ops.ErrReadContainedOversized) {
+			t.Fatalf("oversized checkpoint err = %v, want ErrReadContainedOversized", err)
+		}
+		proof := TerminalProof{Filename: ckptFile, Agent: "ship", ExpectedSHA256: wantSHA}
+		if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", ckptFile, true, proof); !errors.Is(err, ops.ErrReadContainedOversized) {
+			t.Fatalf("AutoFinalizeCheckpointWithCAS(oversized) = %v, want ErrReadContainedOversized", err)
+		}
+	})
+
+	t.Run("non_regular_or_fifo_checkpoint_rejected_without_blocking", func(t *testing.T) {
+		ws, ckptPath, ckptFile, wantSHA := setup(t)
+		_ = os.Remove(ckptPath)
+		if runtime.GOOS != "windows" {
+			if err := exec.Command("mkfifo", ckptPath).Run(); err != nil {
+				t.Skipf("mkfifo unavailable: %v", err)
+			}
+		} else {
+			if err := os.Mkdir(ckptPath, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		proof := TerminalProof{Filename: ckptFile, Agent: "ship", ExpectedSHA256: wantSHA}
+		if _, err := AutoFinalizeCheckpointWithCAS(context.Background(), ws, "ship", ckptFile, true, proof); !errors.Is(err, ops.ErrPathEscape) {
+			t.Fatalf("AutoFinalizeCheckpointWithCAS(non-regular/FIFO) = %v, want ErrPathEscape", err)
+		}
+	})
+}
+
+func TestVerifyCheckpointTerminalCondition_CaseBRejectsInvalidBaseRef(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("BACKLOGIT_WORKSPACE_DIR", ".backlogit")
+	archiveDir := filepath.Join(ws, ".backlogit", "archive")
+	if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(archiveDir, "236-S.md"), []byte("---\nid: 236-S\nstatus: archived\narchived_status: shipped\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, badRef := range []string{"--upload-pack=evil", "main:evil", "../escape"} {
+		t.Run(badRef, func(t *testing.T) {
+			gitCalled := false
+			stub := func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+				gitCalled = true
+				return ops.ExecResult{ExitCode: 0}, nil
+			}
+			rec := CheckpointRecord{
+				SchemaVersion: 1,
+				Agent:         "ship",
+				Phase:         "post-merge-closure",
+				Status:        "active",
+				ResumeHint:    "Close 236-S",
+				Context: map[string]any{
+					"shipment_id":   "236-S",
+					"base_ref_name": badRef,
+				},
+			}
+			if _, err := VerifyCheckpointTerminalCondition(context.Background(), ws, "ship", "checkpoint-20261115-010000.json", rec, stub); err == nil || !strings.Contains(err.Error(), "baseRef") {
+				t.Fatalf("expected invalid baseRef error for %q, got %v", badRef, err)
+			}
+			if gitCalled {
+				t.Fatalf("git runner invoked for invalid baseRef %q", badRef)
+			}
+		})
+	}
+}
+
+func TestVerifyCheckpointTerminalCondition_CaseBRelativeWorkspaceResolvesArchivePath(t *testing.T) {
+	parent := t.TempDir()
+	ws := filepath.Join(parent, "repo")
+	if err := os.MkdirAll(filepath.Join(ws, ".backlogit", "archive"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BACKLOGIT_WORKSPACE_DIR", ".backlogit")
+	if err := os.WriteFile(filepath.Join(ws, ".backlogit", "archive", "236-S.md"), []byte("---\nid: 236-S\nstatus: archived\narchived_status: shipped\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(parent)
+	rec := CheckpointRecord{
+		SchemaVersion: 1,
+		Agent:         "ship",
+		Phase:         "post-merge-closure",
+		Status:        "active",
+		ResumeHint:    "Close 236-S",
+		Context: map[string]any{
+			"shipment_id":   "236-S",
+			"base_ref_name": "main",
+		},
+	}
+	stub := func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+		if len(argv) >= 2 && argv[0] == "git" && argv[1] == "ls-tree" {
+			return ops.ExecResult{ExitCode: 0, Stdout: []byte("236-S-229-F-post-merge-closure.md\n")}, nil
+		}
+		if len(argv) >= 2 && argv[0] == "git" && argv[1] == "show" {
+			return ops.ExecResult{ExitCode: 0, Stdout: []byte("---\nshipment_id: \"236-S\"\nfeature_id: \"229-F\"\nclosure_status: \"READY\"\ncompaction_status: \"done\"\n---\n")}, nil
+		}
+		return ops.ExecResult{ExitCode: 1}, nil
+	}
+	proof, err := VerifyCheckpointTerminalCondition(context.Background(), "repo", "ship", "checkpoint-20261115-010000.json", rec, stub)
+	if err != nil {
+		t.Fatalf("Case (b) with relative workspace failed: %v", err)
+	}
+	if proof.Kind != "shipment_closed" || proof.ShipmentID != "236-S" {
+		t.Fatalf("unexpected proof: %+v", proof)
 	}
 }

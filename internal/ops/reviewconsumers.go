@@ -71,12 +71,7 @@ func DiscoverReviewVerdictConsumers(root string) ([]string, error) {
 		if rel == "" || !onSurfaceRoot(rel) || excludedByRule(rel) {
 			continue
 		}
-		abs, err := ResolveContainedPath(root, rel)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("discover consumers: %s: %w", rel, err))
-			continue
-		}
-		data, err := readBounded(abs)
+		data, err := readBounded(root, rel)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			continue // tracked but absent from the work tree (deleted): not a consumer
@@ -116,15 +111,7 @@ func excludedByRule(rel string) bool {
 	return false
 }
 
-func readBounded(p string) ([]byte, error) {
-	st, err := os.Stat(p)
-	switch {
-	case err != nil:
-		return nil, err
-	case !st.Mode().IsRegular():
-		return nil, fmt.Errorf("not a regular file: %s", p)
-	case st.Size() > maxConsumerFileBytes:
-		return nil, fmt.Errorf("file exceeds %d bytes: %s", maxConsumerFileBytes, p)
-	}
-	return os.ReadFile(p)
+func readBounded(workspaceRoot, p string) ([]byte, error) {
+	data, _, err := ReadContainedReviewFile(workspaceRoot, p, maxConsumerFileBytes)
+	return data, err
 }

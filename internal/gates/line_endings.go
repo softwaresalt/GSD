@@ -16,23 +16,45 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
+const (
+	ManagedTextLF            = ops.ManagedTextLF
+	ManagedTextCRLFException = ops.ManagedTextCRLFException
+	ManagedTextUnmanaged     = ops.ManagedTextUnmanaged
+	ManagedTextBinaryRaw     = ops.ManagedTextBinaryRaw
+)
+
+// ClassifyManagedTextPath classifies relPath and sample into a canonical ops.ManagedTextClass.
+func ClassifyManagedTextPath(relPath string, sample []byte) ops.ManagedTextClass {
+	return ops.ClassifyManagedTextForPath(relPath, sample)
+}
+
 type LineEndingFinding struct {
-	Path                     string `json:"path"`
-	Expected                 string `json:"expected"`
-	Actual                   string `json:"actual"`
-	FirstOffendingByteOffset int64  `json:"first_offending_byte_offset"`
+	Path                     string               `json:"path"`
+	Class                    ops.ManagedTextClass `json:"class,omitempty"`
+	Expected                 string               `json:"expected"`
+	Actual                   string               `json:"actual"`
+	FirstOffendingByteOffset int64                `json:"first_offending_byte_offset"`
 }
 
 type LineEndingPreflightReport struct {
-	CRLFCount         int                 `json:"crlf_count"`
-	MixedNewlineCount int                 `json:"mixed_newline_count"`
-	BOMCount          int                 `json:"bom_count"`
-	Files             []LineEndingFinding `json:"files"`
+	CRLFCount              int                 `json:"crlf_count"`
+	LoneCRCount            int                 `json:"lone_cr_count"`
+	LoneCRFiles            []string            `json:"lone_cr_files,omitempty"`
+	MixedNewlineCount      int                 `json:"mixed_newline_count"`
+	BOMCount               int                 `json:"bom_count"`
+	MissingEOFNewlineCount int                 `json:"missing_eof_newline_count"`
+	MissingEOFNewlineFiles []string            `json:"missing_eof_newline_files,omitempty"`
+	ElapsedMS              int64               `json:"elapsed_ms"`
+	ScannedCount           int                 `json:"scanned_count"`
+	Files                  []LineEndingFinding `json:"files"`
 }
 
 func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPreflightReport, error) {
+	preflightStart := time.Now()
 	root, err := filepath.Abs(workspace)
 	if err != nil {
 		return LineEndingPreflightReport{}, fmt.Errorf("resolve workspace: %w", err)
@@ -108,9 +130,9 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 	}
 	sort.Strings(selected)
 	type result struct {
-		finding          LineEndingFinding
-		crlf, mixed, bom bool
-		err              error
+		finding                                  LineEndingFinding
+		crlf, loneCR, mixed, bom, missingEOFNewl bool
+		err                                      error
 	}
 	results := make([]result, len(selected))
 	jobs := make(chan int)
@@ -138,16 +160,13 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 					results[i].err = fmt.Errorf("read %q: %w", p, err)
 					continue
 				}
-				ext := strings.ToLower(filepath.Ext(p))
-				switch ext {
-				case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".exe", ".dll", ".so", ".a", ".o", ".wasm", ".woff", ".woff2", ".ttf", ".bin", ".dat", ".db", ".sqlite", ".sqlite3", ".patch":
-					continue
-				}
-				if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+				class := ClassifyManagedTextPath(p, data)
+				if class == ops.ManagedTextUnmanaged || class == ops.ManagedTextBinaryRaw || !utf8.Valid(data) {
 					continue
 				}
 				r := &results[i]
 				r.finding.Path = p
+				r.finding.Class = class
 				r.finding.Expected = "LF, UTF-8 without BOM"
 				r.finding.FirstOffendingByteOffset = -1
 				if bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}) {
@@ -155,40 +174,98 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 					r.finding.FirstOffendingByteOffset = 0
 					r.finding.Actual = "UTF-8 BOM"
 				}
-				if ext == ".bat" || ext == ".cmd" {
+				if class == ops.ManagedTextCRLFException {
 					r.finding.Expected = "UTF-8 without BOM; CRLF permitted"
+					for j := 0; j < len(data); j++ {
+						if data[j] == '\r' {
+							if j+1 < len(data) && data[j+1] == '\n' {
+								j++
+								continue
+							}
+							r.loneCR = true
+							if r.finding.FirstOffendingByteOffset < 0 {
+								r.finding.FirstOffendingByteOffset = int64(j)
+							}
+						}
+					}
+					if len(data) > 0 && data[len(data)-1] != '\n' {
+						r.missingEOFNewl = true
+					}
+					if r.loneCR {
+						if r.bom {
+							r.finding.Actual += ", lone CR"
+						} else {
+							r.finding.Actual = "lone CR"
+						}
+					}
 					continue
+				}
+				if len(data) > 0 && data[len(data)-1] != '\n' {
+					r.missingEOFNewl = true
 				}
 				if !dirtyPaths[p] && !cachedCRLF[p] {
 					// Clean tracked file whose committed Git index blob is pure LF
 					// (smudged to CRLF on Windows checkout by core.autocrlf).
+					// Still scan for lone CR characters (for example via assume-unchanged
+					// or clean/smudge filters); only checkout-generated CRLF is exempt.
+					for j := 0; j < len(data); j++ {
+						if data[j] == '\r' {
+							if j+1 < len(data) && data[j+1] == '\n' {
+								j++
+								continue
+							}
+							r.loneCR = true
+							if r.finding.FirstOffendingByteOffset < 0 {
+								r.finding.FirstOffendingByteOffset = int64(j)
+							}
+						}
+					}
+					if r.loneCR {
+						if r.bom {
+							r.finding.Actual += ", lone CR"
+						} else {
+							r.finding.Actual = "lone CR"
+						}
+					}
 					continue
 				}
 				lf := false
-				for j, b := range data {
-					if b != '\n' {
-						continue
-					}
-					if j > 0 && data[j-1] == '\r' {
-						r.crlf = true
-						if r.finding.FirstOffendingByteOffset < 0 {
-							r.finding.FirstOffendingByteOffset = int64(j - 1)
+				for j := 0; j < len(data); j++ {
+					switch data[j] {
+					case '\r':
+						if j+1 < len(data) && data[j+1] == '\n' {
+							r.crlf = true
+							if r.finding.FirstOffendingByteOffset < 0 {
+								r.finding.FirstOffendingByteOffset = int64(j)
+							}
+							j++
+						} else {
+							r.loneCR = true
+							if r.finding.FirstOffendingByteOffset < 0 {
+								r.finding.FirstOffendingByteOffset = int64(j)
+							}
 						}
-					} else {
+					case '\n':
 						lf = true
 					}
 				}
 				r.mixed = r.crlf && lf
+				var parts []string
+				if r.bom {
+					parts = append(parts, "UTF-8 BOM")
+				}
 				if r.crlf {
-					actual := "CRLF"
 					if r.mixed {
-						actual = "mixed LF/CRLF"
-					}
-					if r.bom {
-						r.finding.Actual += ", " + actual
+						parts = append(parts, "mixed LF/CRLF")
 					} else {
-						r.finding.Actual = actual
+						parts = append(parts, "CRLF")
 					}
+				}
+				if r.loneCR {
+					parts = append(parts, "lone CR")
+				}
+				if len(parts) > 0 {
+					r.finding.Actual = strings.Join(parts, ", ")
 				}
 			}
 		}()
@@ -201,7 +278,9 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 	if err := ctx.Err(); err != nil {
 		return LineEndingPreflightReport{}, fmt.Errorf("line ending preflight: %w", err)
 	}
-	var report LineEndingPreflightReport
+	report := LineEndingPreflightReport{
+		ScannedCount: len(selected),
+	}
 	for _, r := range results {
 		if r.err != nil {
 			return LineEndingPreflightReport{}, r.err
@@ -209,16 +288,25 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 		if r.crlf {
 			report.CRLFCount++
 		}
+		if r.loneCR {
+			report.LoneCRCount++
+			report.LoneCRFiles = append(report.LoneCRFiles, r.finding.Path)
+		}
 		if r.mixed {
 			report.MixedNewlineCount++
 		}
 		if r.bom {
 			report.BOMCount++
 		}
-		if r.crlf || r.bom {
+		if r.missingEOFNewl {
+			report.MissingEOFNewlineCount++
+			report.MissingEOFNewlineFiles = append(report.MissingEOFNewlineFiles, r.finding.Path)
+		}
+		if r.crlf || r.loneCR || r.bom {
 			report.Files = append(report.Files, r.finding)
 		}
 	}
+	report.ElapsedMS = time.Since(preflightStart).Milliseconds()
 	return report, nil
 }
 

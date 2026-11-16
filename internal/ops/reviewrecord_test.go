@@ -2,6 +2,7 @@ package ops
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -831,49 +832,56 @@ func TestRecoverReviewRecording_RefusesWhileRecorderIsActive(t *testing.T) {
 
 func TestReviewRecording_AliasAndTargetShareOneLock(t *testing.T) {
 	const aliasRel = "docs/reviews/alias.md"
-	for _, tc := range []struct{ name, holder, contender string }{
-		{"holder-target-contender-alias", recManifestRel, aliasRel},
-		{"holder-alias-contender-target", aliasRel, recManifestRel},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := newRecorderWorkspace(t, fixtureAFail)
-			if err := os.Symlink(filepath.Base(recManifestRel), filepath.Join(root, filepath.FromSlash(aliasRel))); err != nil {
-				t.Skipf("symlink creation not permitted on this host: %v", err)
-			}
-			holder := baseResult(2, "PASS")
-			holder.ManifestPath = tc.holder
-			pr := startPausedRecorder(t, root, holder, recordStepManifest)
+	t.Run("holder-target-contender-alias", func(t *testing.T) {
+		root := newRecorderWorkspace(t, fixtureAFail)
+		if err := os.Symlink(filepath.Base(recManifestRel), filepath.Join(root, filepath.FromSlash(aliasRel))); err != nil {
+			t.Skipf("symlink creation not permitted on this host: %v", err)
+		}
+		holder := baseResult(2, "PASS")
+		holder.ManifestPath = recManifestRel
+		pr := startPausedRecorder(t, root, holder, recordStepManifest)
 
-			intentAbs := filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))
-			artifactAbs := filepath.Join(root, filepath.FromSlash(recArtifact2))
-			intentBefore, _ := readIfExists(t, intentAbs)
-			artifactBefore, _ := readIfExists(t, artifactAbs)
+		intentAbs := filepath.Join(root, filepath.FromSlash(pendingIntentRel(recManifestRel)))
+		artifactAbs := filepath.Join(root, filepath.FromSlash(recArtifact2))
+		intentBefore, _ := readIfExists(t, intentAbs)
+		artifactBefore, _ := readIfExists(t, artifactAbs)
 
-			if _, err := RecoverReviewRecording(root, tc.contender); !errors.Is(err, ErrRecordingActive) {
-				t.Errorf("recover via %s: err = %v, want ErrRecordingActive", tc.contender, err)
-			}
-			rival := baseResult(2, "FAIL")
-			rival.ManifestPath = tc.contender
-			if err := RecordReviewResult(root, rival); !errors.Is(err, ErrRecordingActive) {
-				t.Errorf("record via %s: err = %v, want ErrRecordingActive", tc.contender, err)
-			}
-			if got, ok := readIfExists(t, intentAbs); !ok || string(got) != string(intentBefore) {
-				t.Error("contender deleted or changed the active writer's intent marker")
-			}
-			if got, ok := readIfExists(t, artifactAbs); !ok || string(got) != string(artifactBefore) {
-				t.Error("contender deleted or changed the active writer's in-flight artifact")
-			}
-			if _, err := os.Lstat(filepath.Join(root, "docs", "reviews", ".alias.md.review.lock")); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("a lock keyed on the alias name was created: %v", err)
-			}
+		if _, err := RecoverReviewRecording(root, aliasRel); !errors.Is(err, ErrRecordingActive) {
+			t.Errorf("recover via %s: err = %v, want ErrRecordingActive", aliasRel, err)
+		}
+		rival := baseResult(2, "FAIL")
+		rival.ManifestPath = aliasRel
+		if err := RecordReviewResult(root, rival); !errors.Is(err, ErrRecordingActive) {
+			t.Errorf("record via %s: err = %v, want ErrRecordingActive", aliasRel, err)
+		}
+		if got, ok := readIfExists(t, intentAbs); !ok || string(got) != string(intentBefore) {
+			t.Error("contender deleted or changed the active writer's intent marker")
+		}
+		if got, ok := readIfExists(t, artifactAbs); !ok || string(got) != string(artifactBefore) {
+			t.Error("contender deleted or changed the active writer's in-flight artifact")
+		}
+		if _, err := os.Lstat(filepath.Join(root, "docs", "reviews", ".alias.md.review.lock")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a lock keyed on the alias name was created: %v", err)
+		}
 
-			if err := pr.finish(t); err != nil {
-				t.Fatalf("paused recorder: %v", err)
-			}
-			assertConsistent(t, root, false)
-			assertNoLockFile(t, root, recManifestRel)
-		})
-	}
+		if err := pr.finish(t); err != nil {
+			t.Fatalf("paused recorder: %v", err)
+		}
+		assertConsistent(t, root, false)
+		assertNoLockFile(t, root, recManifestRel)
+	})
+	t.Run("holder-alias-rejected-by-no-follow-surface-read", func(t *testing.T) {
+		root := newRecorderWorkspace(t, fixtureAFail)
+		if err := os.Symlink(filepath.Base(recManifestRel), filepath.Join(root, filepath.FromSlash(aliasRel))); err != nil {
+			t.Skipf("symlink creation not permitted on this host: %v", err)
+		}
+		holder := baseResult(2, "PASS")
+		holder.ManifestPath = aliasRel
+		if err := RecordReviewResult(root, holder); err == nil || (!errors.Is(err, ErrPathEscape) && !errors.Is(err, ErrManifestNotRecordable)) || !strings.Contains(err.Error(), ErrPathEscape.Error()) {
+			t.Fatalf("symlinked manifest RecordReviewResult = %v, want ErrPathEscape/ErrManifestNotRecordable", err)
+		}
+		assertNoLockFile(t, root, recManifestRel)
+	})
 }
 
 // TestHelperHoldReviewRecording is the child half of the killed-subprocess
@@ -2622,4 +2630,291 @@ func TestRemoveFileDurable(t *testing.T) {
 	if _, ok := readIfExists(t, target); ok {
 		t.Error("the unlink must stand even when the directory sync fails")
 	}
+}
+
+func TestRecordReviewResultAndReadReviewManifest_RejectHardLinkedSurfaces(t *testing.T) {
+	t.Run("rejects_hard_linked_manifest_plan_and_intent", func(t *testing.T) {
+		ws := newRecorderWorkspace(t, "")
+		outside := t.TempDir()
+
+		// Hard-linked manifest in ReadReviewManifest and RecordReviewResult.
+		secretManifest := filepath.Join(outside, "manifest.md")
+		if err := os.WriteFile(secretManifest, []byte("---\nplan_id: demo\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		manPath := absOf(ws, recManifestRel)
+		if err := os.MkdirAll(filepath.Dir(manPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(secretManifest, manPath); err != nil {
+			t.Skipf("hard link unavailable: %v", err)
+		}
+		res := ReadReviewManifest(ws, recManifestRel)
+		if res.Quarantine == nil || res.Quarantine.Reason != QuarantineReadError {
+			t.Fatalf("hard-linked manifest ReadReviewManifest = %+v, want QuarantineReadError", res)
+		}
+		r := baseResult(1, "PASS")
+		r.InPlace, r.ArtifactPath = true, ""
+		if err := RecordReviewResult(ws, r); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("hard-linked manifest RecordReviewResult = %v, want ErrPathEscape", err)
+		}
+
+		// Hard-linked plan.
+		wsPlan := newRecorderWorkspace(t, "")
+		secretPlan := filepath.Join(outside, "plan.md")
+		if err := os.WriteFile(secretPlan, []byte(recPlanBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(absOf(wsPlan, recPlanRel))
+		if err := os.Link(secretPlan, absOf(wsPlan, recPlanRel)); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecordReviewResult(wsPlan, r); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("hard-linked plan RecordReviewResult = %v, want ErrPathEscape", err)
+		}
+
+		// Hard-linked intent marker during RecoverReviewRecording.
+		wsIntent := newRecorderWorkspace(t, "")
+		intentAbs := intentMarkerAbs(wsIntent, recManifestRel)
+		if err := os.MkdirAll(filepath.Dir(intentAbs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		secretIntent := filepath.Join(outside, "intent.json")
+		if err := os.WriteFile(secretIntent, []byte(`{"version":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(secretIntent, intentAbs); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := RecoverReviewRecording(wsIntent, recManifestRel); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("hard-linked intent RecoverReviewRecording = %v, want ErrPathEscape", err)
+		}
+	})
+
+	t.Run("rejects_in_root_symlink_surface", func(t *testing.T) {
+		ws := newRecorderWorkspace(t, "")
+		otherDir := filepath.Join(ws, "docs", "other-reviews")
+		if err := os.MkdirAll(otherDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(otherDir, "m.md"), []byte("---\nplan_id: demo\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		linkDirOrSkip(t, filepath.Join(ws, "docs", "reviews"), otherDir)
+		res := ReadReviewManifest(ws, "docs/reviews/m.md")
+		if res.Quarantine == nil || res.Quarantine.Reason != QuarantineReadError {
+			t.Fatalf("in-root symlink ReadReviewManifest = %+v, want QuarantineReadError", res)
+		}
+	})
+
+	t.Run("default_in_place_normalizes_lone_cr_crlf_bom_and_surplus_newlines", func(t *testing.T) {
+		ws := newRecorderWorkspace(t, "")
+		// Seed plan with BOM + CRLF + lone CR + surplus trailing newlines.
+		dirtyPlan := "\xef\xbb\xbf" + strings.ReplaceAll(recPlanBody, "\n", "\r\n") + "\r# Extra\r\n\n\n"
+		writeRel(t, ws, recPlanRel, []byte(dirtyPlan))
+
+		r := baseResult(1, "PASS")
+		r.InPlace, r.ArtifactPath = true, ""
+		r.ArtifactBody = []byte("\xef\xbb\xbf# Summary\r\nLine 1\rLine 2\n\n\n")
+		if err := RecordReviewResult(ws, r); err != nil {
+			t.Fatalf("RecordReviewResult(in-place): %v", err)
+		}
+		for _, rel := range []string{recPlanRel, recManifestRel} {
+			got, err := os.ReadFile(absOf(ws, rel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.HasPrefix(got, []byte{0xef, 0xbb, 0xbf}) {
+				t.Fatalf("%s retained UTF-8 BOM", rel)
+			}
+			if bytes.Contains(got, []byte("\r")) {
+				t.Fatalf("%s retained CR or CRLF: %q", rel, got)
+			}
+			if !bytes.HasSuffix(got, []byte("\n")) || bytes.HasSuffix(got, []byte("\n\n")) {
+				t.Fatalf("%s does not end with exactly one LF: %q", rel, got)
+			}
+		}
+	})
+
+	t.Run("legacy_v1_and_non_canonical_v2_intent_replay_and_containment", func(t *testing.T) {
+		// 1. Interrupted legacy v1 intent with non-canonical PlanNew bytes.
+		wsV1 := newRecorderWorkspace(t, "")
+		nonCanonicalPlanNew := []byte("\xef\xbb\xbf" + strings.ReplaceAll(recPlanBody, "\n", "\r\n") + "review_manifest: " + recManifestRel + "\r\n\r\n")
+		artBytes := []byte("# Legacy artifact\n")
+		writeRel(t, wsV1, recArtifact1, artBytes)
+		writeRel(t, wsV1, recManifestRel, []byte("---\nplan_id: demo\nplan_path: "+recPlanRel+"\nlatest_attempt: 1\nverdict: PASS\nlatest_artifact: "+recArtifact1+"\nattempts:\n  - attempt: 1\n    artifact: "+recArtifact1+"\n    verdict: PASS\n    plan_revision: 2\n---\n"))
+		v1Intent := reviewIntent{
+			Version:        1,
+			Manifest:       recManifestRel,
+			Plan:           recPlanRel,
+			Artifact:       recArtifact1,
+			Attempt:        1,
+			ArtifactSHA256: sha256Hex(artBytes),
+			PlanOldSHA256:  sha256Hex([]byte(recPlanBody)),
+			PlanNew:        nonCanonicalPlanNew,
+		}
+		rawV1, _ := json.Marshal(v1Intent)
+		writeRel(t, wsV1, pendingIntentRel(recManifestRel), rawV1)
+		outcome, err := RecoverReviewRecording(wsV1, recManifestRel)
+		if err != nil || outcome != RecoveryRolledForward {
+			t.Fatalf("v1 recover: outcome=%s err=%v", outcome, err)
+		}
+		gotV1, _ := os.ReadFile(absOf(wsV1, recPlanRel))
+		if sha256Hex(gotV1) != sha256Hex(nonCanonicalPlanNew) {
+			t.Fatalf("v1 PlanNew not replayed byte-for-byte: got %s want %s", sha256Hex(gotV1), sha256Hex(nonCanonicalPlanNew))
+		}
+
+		// 2. Non-canonical v2 intent roll-forward (in.PlanNew) and rollback (in.PlanOld).
+		for _, rollForward := range []bool{true, false} {
+			wsV2 := newRecorderWorkspace(t, "")
+			planOldBytes := []byte("\xef\xbb\xbf" + strings.ReplaceAll(recPlanBody, "\n", "\r\n") + "\r\n")
+			planNewBytes := []byte("\xef\xbb\xbf" + strings.ReplaceAll(recPlanBody, "\n", "\r\n") + "\n# New v2\r\n\r\n")
+			writeRel(t, wsV2, recPlanRel, planOldBytes)
+			fi, err := os.Stat(absOf(wsV2, recPlanRel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			manNewBytes := []byte("---\nplan_id: demo\nplan_path: " + recPlanRel + "\nlatest_attempt: 1\nverdict: PASS\nlatest_artifact: " + recManifestRel + "\nattempts:\n  - attempt: 1\n    artifact: " + recManifestRel + "\n    verdict: PASS\n    plan_revision: 2\n---\n")
+			if rollForward {
+				writeRel(t, wsV2, recManifestRel, manNewBytes)
+			} else {
+				writeRel(t, wsV2, recPlanRel, planNewBytes)
+			}
+			v2Intent := reviewIntent{
+				Version:        2,
+				Manifest:       recManifestRel,
+				Plan:           recPlanRel,
+				Attempt:        1,
+				PlanOldSHA256:  sha256Hex(planOldBytes),
+				PlanOld:        planOldBytes,
+				PlanNew:        planNewBytes,
+				ManifestNew:    manNewBytes,
+				ManifestExists: false,
+				PlanMode:       fi.Mode(),
+			}
+			rawV2, _ := json.Marshal(v2Intent)
+			writeRel(t, wsV2, pendingIntentRel(recManifestRel), rawV2)
+			outV2, err := RecoverReviewRecording(wsV2, recManifestRel)
+			if err != nil {
+				t.Fatalf("v2 recover (rollForward=%t): %v", rollForward, err)
+			}
+			gotV2, _ := os.ReadFile(absOf(wsV2, recPlanRel))
+			if rollForward {
+				if outV2 != RecoveryRolledForward || sha256Hex(gotV2) != sha256Hex(planNewBytes) {
+					t.Fatalf("v2 roll-forward mismatch: out=%s sha=%s want=%s", outV2, sha256Hex(gotV2), sha256Hex(planNewBytes))
+				}
+			} else {
+				if outV2 != RecoveryRolledBack || sha256Hex(gotV2) != v2Intent.PlanOldSHA256 {
+					t.Fatalf("v2 rollback mismatch: out=%s sha=%s want=%s", outV2, sha256Hex(gotV2), v2Intent.PlanOldSHA256)
+				}
+			}
+		}
+
+		// 3. Deterministic v2 recovery containment/pre-state regression (hard-linked plan refused).
+		wsHard := newRecorderWorkspace(t, "")
+		outsidePlan := filepath.Join(t.TempDir(), "outside-plan.md")
+		if err := os.WriteFile(outsidePlan, []byte(recPlanBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(absOf(wsHard, recPlanRel))
+		if err := os.Link(outsidePlan, absOf(wsHard, recPlanRel)); err != nil {
+			t.Skipf("hard link unavailable: %v", err)
+		}
+		fi, _ := os.Stat(absOf(wsHard, recPlanRel))
+		manNewBytes := []byte("---\nplan_id: demo\nplan_path: " + recPlanRel + "\nlatest_attempt: 1\nverdict: PASS\nlatest_artifact: " + recManifestRel + "\nattempts:\n  - attempt: 1\n    artifact: " + recManifestRel + "\n    verdict: PASS\n    plan_revision: 2\n---\n")
+		writeRel(t, wsHard, recManifestRel, manNewBytes)
+		v2HardIntent := reviewIntent{
+			Version:       2,
+			Manifest:      recManifestRel,
+			Plan:          recPlanRel,
+			Attempt:       1,
+			PlanOldSHA256: sha256Hex([]byte(recPlanBody)),
+			PlanOld:       []byte(recPlanBody),
+			PlanNew:       []byte(recPlanBody + "\n"),
+			ManifestNew:   manNewBytes,
+			PlanMode:      fi.Mode(),
+		}
+		rawHard, _ := json.Marshal(v2HardIntent)
+		writeRel(t, wsHard, pendingIntentRel(recManifestRel), rawHard)
+		if _, err := RecoverReviewRecording(wsHard, recManifestRel); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("v2 recovery hard-linked plan = %v, want ErrPathEscape", err)
+		}
+
+		// 4. Quarantined manifest in v1 recovery retains committed artifact and intent marker.
+		wsQuar := newRecorderWorkspace(t, "")
+		artBody := []byte("# Artifact\n")
+		writeRel(t, wsQuar, recArtifact1, artBody)
+		writeRel(t, wsQuar, recManifestRel, []byte("---\nplan_id: [\n---\n"))
+		v1QuarIntent := reviewIntent{
+			Version:        1,
+			Manifest:       recManifestRel,
+			Artifact:       recArtifact1,
+			ArtifactSHA256: sha256Hex(artBody),
+			Plan:           recPlanRel,
+			PlanOldSHA256:  sha256Hex([]byte(recPlanBody)),
+			PlanNew:        []byte(recPlanBody + "\n"),
+			Attempt:        1,
+		}
+		rawQuar, _ := json.Marshal(v1QuarIntent)
+		writeRel(t, wsQuar, pendingIntentRel(recManifestRel), rawQuar)
+		if _, err := RecoverReviewRecording(wsQuar, recManifestRel); !errors.Is(err, ErrManifestNotRecordable) {
+			t.Fatalf("v1 recovery on quarantined manifest = %v, want ErrManifestNotRecordable", err)
+		}
+		if _, err := os.Stat(absOf(wsQuar, recArtifact1)); err != nil {
+			t.Fatalf("quarantined manifest recovery deleted artifact: %v", err)
+		}
+		if _, err := os.Stat(absOf(wsQuar, pendingIntentRel(recManifestRel))); err != nil {
+			t.Fatalf("quarantined manifest recovery deleted intent: %v", err)
+		}
+	})
+
+	t.Run("resolveReviewDocLayout_and_RecordReviewResult_succeed_when_cwd_differs_from_ws", func(t *testing.T) {
+		ws := newRecorderWorkspace(t, "")
+		writeConfig(t, ws, customLayoutConfig)
+		for _, d := range []string{"knowledge/design", "knowledge/reviews"} {
+			if err := os.MkdirAll(filepath.Join(ws, filepath.FromSlash(d)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeRel(t, ws, "knowledge/design/example-plan.md", []byte(recPlanBody))
+		t.Chdir(t.TempDir())
+		docsRoot, plans, reviews, err := resolveReviewDocLayout(ws)
+		if err != nil || docsRoot != "knowledge" || plans != "design" || reviews != "reviews" {
+			t.Fatalf("resolveReviewDocLayout(ws) with cwd!=ws = (%q,%q,%q,%v)", docsRoot, plans, reviews, err)
+		}
+		r := ReviewResult{
+			PlanPath:     "knowledge/design/example-plan.md",
+			ManifestPath: "knowledge/reviews/example-manifest.md",
+			ArtifactBody: []byte("# Review\n"),
+			Attempt:      1,
+			Verdict:      "PASS",
+			PlanRevision: 2,
+			InPlace:      true,
+		}
+		if err := RecordReviewResult(ws, r); err != nil {
+			t.Fatalf("RecordReviewResult(ws) with cwd!=ws = %v", err)
+		}
+	})
+
+	t.Run("casBatchContainedInPlace_rolls_back_both_targets_on_ErrAtomicWriteParentSync", func(t *testing.T) {
+		ws := newRecorderWorkspace(t, "")
+		planBefore, err := os.ReadFile(absOf(ws, recPlanRel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		inj := installSyncInjector(t)
+		inj.failDir(relReviewsDir, 1)
+		r := baseResult(1, "PASS")
+		r.InPlace, r.ArtifactPath = true, ""
+		if err := RecordReviewResult(ws, r); !errors.Is(err, ErrAtomicWriteParentSync) {
+			t.Fatalf("RecordReviewResult(parent sync fail) = %v, want ErrAtomicWriteParentSync", err)
+		}
+		planAfter, err := os.ReadFile(absOf(ws, recPlanRel))
+		if err != nil || !bytes.Equal(planAfter, planBefore) {
+			t.Fatalf("plan was not rolled back after manifest parent sync failure: err=%v", err)
+		}
+		if _, err := os.Lstat(absOf(ws, recManifestRel)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("manifest was left behind after parent sync failure: err=%v", err)
+		}
+	})
 }
