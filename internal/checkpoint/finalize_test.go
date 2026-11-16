@@ -772,3 +772,114 @@ func TestVerifyCheckpointTerminalCondition_CaseBRelativeWorkspaceResolvesArchive
 		t.Fatalf("unexpected proof: %+v", proof)
 	}
 }
+
+func spawnDeadFinalizeHelperPID(t *testing.T) int {
+	t.Helper()
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("cmd.exe", "/C", "exit 0")
+	} else {
+		cmd = exec.Command("true")
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start helper process: %v", err)
+	}
+	pid := cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("wait helper process: %v", err)
+	}
+	return pid
+}
+
+func TestFinalizeLock_DeadPIDRecoveryAndReleaseOwnerDigestVerification(t *testing.T) {
+	const marker = "237.002-T:TestFinalizeLock_DeadPIDRecoveryAndReleaseOwnerDigestVerification"
+
+	t.Run("recovers dead-PID stale finalize lock in acquireFinalizeLock", func(t *testing.T) {
+		ws := t.TempDir()
+		runtimeDir := filepath.Join(ws, ".gsd", "runtime")
+		if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		deadPID := spawnDeadFinalizeHelperPID(t)
+		host, _ := os.Hostname()
+		lockPath := filepath.Join(runtimeDir, "checkpoint-finalize.lock")
+		meta, err := json.Marshal(map[string]any{
+			"owner_digest": "dead-finalize-owner",
+			"pid":          deadPID,
+			"host":         host,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(lockPath, append(meta, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		handle, err := acquireFinalizeLock(ws)
+		if err != nil {
+			t.Fatalf("%s: acquireFinalizeLock failed on dead-PID lock: %v", marker, err)
+		}
+		defer func() { _ = handle.release() }()
+		if _, err := os.Lstat(lockPath + ".recover"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: leftover recover file exists: %v", marker, err)
+		}
+	})
+
+	t.Run("refuses live PID, self PID, and foreign host", func(t *testing.T) {
+		ws := t.TempDir()
+		runtimeDir := filepath.Join(ws, ".gsd", "runtime")
+		if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		host, _ := os.Hostname()
+		lockPath := filepath.Join(runtimeDir, "checkpoint-finalize.lock")
+
+		selfMeta, _ := json.Marshal(map[string]any{"owner_digest": "self", "pid": os.Getpid(), "host": host})
+		if err := os.WriteFile(lockPath, selfMeta, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := acquireFinalizeLock(ws); !errors.Is(err, ops.ErrRecordingActive) {
+			t.Fatalf("%s: self-PID lock err=%v, want ErrRecordingActive", marker, err)
+		}
+
+		deadPID := spawnDeadFinalizeHelperPID(t)
+		foreignMeta, _ := json.Marshal(map[string]any{"owner_digest": "foreign", "pid": deadPID, "host": "other-host.invalid"})
+		if err := os.WriteFile(lockPath, foreignMeta, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := acquireFinalizeLock(ws); !errors.Is(err, ops.ErrRecordingActive) {
+			t.Fatalf("%s: foreign host lock err=%v, want ErrRecordingActive", marker, err)
+		}
+	})
+
+	t.Run("release fails closed when owner_digest tampered or nlink > 1", func(t *testing.T) {
+		ws := t.TempDir()
+		handle, err := acquireFinalizeLock(ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(handle.path, []byte(`{"owner_digest":"tampered","pid":1}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := handle.release(); err == nil {
+			t.Fatalf("%s: release succeeded despite tampered owner_digest", marker)
+		}
+		if _, err := os.Lstat(handle.path); err != nil {
+			t.Fatalf("%s: tampered finalize lock was removed: %v", marker, err)
+		}
+
+		ws2 := t.TempDir()
+		handle2, err := acquireFinalizeLock(ws2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alias := filepath.Join(filepath.Dir(handle2.path), "finalize-alias.lock")
+		if err := os.Link(handle2.path, alias); err == nil {
+			if err := handle2.release(); err == nil {
+				t.Fatalf("%s: release succeeded despite nlink > 1", marker)
+			}
+			if _, err := os.Lstat(handle2.path); err != nil {
+				t.Fatalf("%s: multiply-linked finalize lock was removed: %v", marker, err)
+			}
+		}
+	})
+}
