@@ -39,7 +39,7 @@ feature_id: "236-F"
 * **Feature Created**: `236-F` (`Wave 1 (Option 1): Operator Pipeline Skills (/gsd-show-dag-queue, /gsd-dark-mode), gsd version Release Update Check, and Install/Orchestrator Drift Remediation`)
 * **Tasks Created (`8` tasks, `<= 3` files per task, zero inter-task file overlap)**:
   - `236.001-T` (`size: S`, `complexity: low`, `harness-surface:harness-architect`, `2` files): `internal/version/version.go`, `internal/version/version_test.go`
-  - `236.002-T` (`size: S`, `complexity: medium`, `harness-surface:harness-architect`, `3` files, blocked by `236.001-T`): `internal/cli/cli.go`, `internal/cli/cli_test.go`, `internal/cli/op_test.go`
+  - `236.002-T` (`size: S`, `complexity: medium`, `harness-surface:harness-architect`, `3` files, blocked by `236.001-T`): `internal/cli/cli.go`, `internal/cli/cli_test.go`, `.github/workflows/release.yml`
   - `236.003-T` (`size: S`, `complexity: low`, `harness-surface:none`, `2` files, blocked by `236.002-T`): `templates/skills/gsd-show-dag-queue/SKILL.md.tmpl`, `.github/skills/gsd-show-dag-queue/SKILL.md`
   - `236.004-T` (`size: S`, `complexity: low`, `harness-surface:none`, `2` files, blocked by `236.003-T`): `templates/prompts/gsd-show-dag-queue.prompt.md.tmpl`, `.github/prompts/gsd-show-dag-queue.prompt.md`
   - `236.005-T` (`size: S`, `complexity: low`, `harness-surface:none`, `2` files, blocked by `236.002-T`): `templates/skills/gsd-dark-mode/SKILL.md.tmpl`, `.github/skills/gsd-dark-mode/SKILL.md`
