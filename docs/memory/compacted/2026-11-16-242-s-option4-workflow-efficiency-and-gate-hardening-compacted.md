@@ -97,12 +97,11 @@ and `docs/closure/242-S-235-F-post-merge-closure.md`.
 
 ## Retained Follow-ups and Boundaries
 
-Active in `.backlogit/stash.jsonl` for Stage triage: `F6580E6A` (captured during
-`242-S` local review: dead-PID stale-lock recovery and `owner_digest` check for
-`acquireSharedFileLock` / `acquireFinalizeLock`), partial/retained trackers
-`EF9402A4`, `D0D3CA90`, `712B7D3C`, `587D82C1`, prior `241-S` follow-ups
-(`716A4D73`, `3097EAF1`, `B48A155F`, `60FD0764`), and operator intakes (`4CBA8629`,
-`826368E0`).
+Active in `.backlogit/stash.jsonl` on the committed branch for Stage triage:
+`F6580E6A` (captured during `242-S` local review: dead-PID stale-lock recovery
+and `owner_digest` check for `acquireSharedFileLock` / `acquireFinalizeLock`),
+partial/retained trackers `EF9402A4`, `D0D3CA90`, `712B7D3C`, `587D82C1`, and
+prior `241-S` follow-ups (`716A4D73`, `3097EAF1`, `B48A155F`, `60FD0764`).
 
 ## Archived Originals
 

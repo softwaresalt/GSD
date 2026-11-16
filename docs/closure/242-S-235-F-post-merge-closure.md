@@ -104,20 +104,20 @@ twins or archive deletions.
 
 | PR / review / observed head | Source | Class | Severity | Disposition |
 |---|---|---|---|---|
-| #101 / review 5913606400 / `8e6c170` | Thread (`internal/ops/atomicwrite.go` relPath classification) | none (code defect) | medium | Fixed in `ae3adc2c`, reply 00:30:08Z (35m13s), resolved |
-| #101 / review 5913606400 / `8e6c170` | Thread (`internal/ops/reviewlock_unix.go:107` `Nlink == 1`) | none (code defect) | medium | Fixed in `ae3adc2c`, reply 00:30:10Z (35m15s), resolved |
-| #101 / review 5913606400 / `8e6c170` | Thread (`internal/ops/reviewlock_unix.go:237` post-Lstat `ErrPathEscape`) | none (code defect) | medium | Fixed in `ae3adc2c`, reply 00:30:13Z (35m18s), resolved |
-| #101 / review 5913606400 / `8e6c170` | Thread (`internal/ops/reviewvalidate.go:151` missing root error) | none (code defect) | medium | Fixed in `ae3adc2c`, reply 00:30:15Z (35m19s), resolved |
+| #101 / review 5913606400 / `8e6c170` | Thread (`internal/ops/atomicwrite.go` relPath classification) | none (code defect) | high | Fixed in `ae3adc2c`, reply 00:30:08Z (35m13s), resolved |
+| #101 / review 5913606400 / `8e6c170` | Thread (`internal/ops/reviewlock_unix.go:107` `Nlink == 1`) | none (code defect) | high | Fixed in `ae3adc2c`, reply 00:30:10Z (35m15s), resolved |
+| #101 / review 5913606400 / `8e6c170` | Thread (`internal/ops/reviewlock_unix.go:237` post-Lstat `ErrPathEscape`) | none (code defect) | high | Fixed in `ae3adc2c`, reply 00:30:13Z (35m18s), resolved |
+| #101 / review 5913606400 / `8e6c170` | Thread (`internal/ops/reviewvalidate.go:151` missing root error) | none (code defect) | high | Fixed in `ae3adc2c`, reply 00:30:15Z (35m19s), resolved |
 | #101 / review 5913606400 / `8e6c170` | Thread (`internal/checkpoint/finalize.go` abs `archivePath`) | none (code defect) | medium | Fixed in `ae3adc2c`, reply 00:30:18Z (35m22s), resolved |
 | #101 / review 5913606400 / `8e6c170` | Thread (`internal/gates/line_endings.go` 8192-byte UTF-8) | none (code defect) | medium | Fixed in `ae3adc2c`, reply 00:30:20Z (35m24s), resolved |
 | #101 / review 5913606400 / `8e6c170` | Thread (`internal/ops/reviewlock_unix.go` Unix backslash split) | none (code defect) | medium | Fixed in `ae3adc2c`, reply 00:30:22Z (35m25s), resolved |
-| #101 / review 5913606400 / `8e6c170` | Thread (`docs/memory/.../ship-242-s...md` `.gsd/config.yaml` currency) | `RC-5` | medium | Fixed in `ae3adc2c`, reply 00:30:25Z (35m28s), resolved |
-| #101 / review 5913807971 / `9939811` | Thread (`internal/gates/copilot_review.go:1549` reject null `nodes`) | none (code defect) | medium | Fixed in `6618c6d9`, reply 00:48:24Z (8m26s), resolved |
-| #101 / review 5913807971 / `9939811` | Thread (`internal/ops/reviewlock_unix.go:224` ancestor reachability) | none (code defect) | medium | Fixed in `6618c6d9`, reply 00:48:27Z (8m28s), resolved |
-| #101 / review 5913807971 / `9939811` | Thread (`internal/ops/reviewrecord.go:486` parent-sync rollback) | none (code defect) | medium | Fixed in `6618c6d9`, reply 00:48:29Z (8m30s), resolved |
+| #101 / review 5913606400 / `8e6c170` | Thread (`docs/memory/.../ship-242-s...md` `.gsd/config.yaml` currency) | `RC-5` | low | Fixed in `ae3adc2c`, reply 00:30:25Z (35m28s), resolved |
+| #101 / review 5913807971 / `9939811` | Thread (`internal/gates/copilot_review.go:1549` reject null `nodes`) | none (code defect) | high | Fixed in `6618c6d9`, reply 00:48:24Z (8m26s), resolved |
+| #101 / review 5913807971 / `9939811` | Thread (`internal/ops/reviewlock_unix.go:224` ancestor reachability) | none (code defect) | high | Fixed in `6618c6d9`, reply 00:48:27Z (8m28s), resolved |
+| #101 / review 5913807971 / `9939811` | Thread (`internal/ops/reviewrecord.go:486` parent-sync rollback) | none (code defect) | high | Fixed in `6618c6d9`, reply 00:48:29Z (8m30s), resolved |
 | #101 / review 5913807971 / `9939811` | Body (`internal/gates/leaf_diff.go:73` exact hook-log filename) | none (code defect) | medium | Fixed in `6618c6d9`, disposition `IC_kwDOVWDC_s8AAAABm4aA3A` at 00:48:34Z (8m35s) |
 | #101 / review 5913807971 / `9939811` | Body (`internal/gates/line_endings.go:210` clean-tracked lone CR) | none (code defect) | medium | Fixed in `6618c6d9`, disposition `IC_kwDOVWDC_s8AAAABm4aA3A` at 00:48:34Z (8m35s) |
-| #101 / review 5913882593 / `9ea0053` | Body (`internal/ops/reviewlock_unix.go:286` post-read root check) | none (code defect) | medium | Fixed in `8e244fec`, disposition `IC_kwDOVWDC_s8AAAABm4hsYg` at 00:57:58Z (5m11s) |
+| #101 / review 5913882593 / `9ea0053` | Body (`internal/ops/reviewlock_unix.go:286` post-read root check) | none (code defect) | high | Fixed in `8e244fec`, disposition `IC_kwDOVWDC_s8AAAABm4hsYg` at 00:57:58Z (5m11s) |
 
 Round 1 (`5913606400`) was published `2026-11-15T23:54:57Z`; round 2
 (`5913807971`) `2026-11-16T00:39:59Z`; round 3 (`5913882593`)
@@ -234,10 +234,10 @@ and zero `unresolved_references`.
 ## Follow-ups
 
 One deferred entry was captured during `242-S` local review (P-021 C2) and
-remains active in `.backlogit/stash.jsonl` for Stage triage (alongside retained
-trackers `EF9402A4`, `D0D3CA90`, `712B7D3C`, `587D82C1`, prior `241-S`
-follow-ups `716A4D73`, `3097EAF1`, `B48A155F`, `60FD0764`, and operator intakes
-`4CBA8629`, `826368E0`):
+remains active in `.backlogit/stash.jsonl` on the committed branch for Stage
+triage (alongside retained trackers `EF9402A4`, `D0D3CA90`, `712B7D3C`,
+`587D82C1`, prior `241-S` follow-ups `716A4D73`, `3097EAF1`, `B48A155F`,
+`60FD0764`, and any remaining prior carry-over entries):
 
 | ID | Current Status | Residual risk / Stage disposition |
 |---|---|---|
