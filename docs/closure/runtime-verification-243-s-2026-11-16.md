@@ -9,18 +9,21 @@ artifact.
 
 ## Revisions
 
-* `last_code_affecting_head`: `0fcbcba56d3a09ad14492489454c872568d80d28`
+* `last_code_affecting_head`: `86325983b33cc7f7f788da32a14bb67098c928`
 * Observed revision for the pre-readiness documentation consistency audit and
-  persona review: `0fcbcba56d3a09ad14492489454c872568d80d28` (initial
+  persona review: `86325983b33cc7f7f788da32a14bb67098c928` (initial
   multi-persona + `rubber-duck` + `Evidence Consistency Reviewer` audit at
   `72d93dc31891ad9a40c26905d549fdad72d6da89`, pre-PR review fixes in
   `9e761bfd0dc05d57db9f8f9fe7608be10ac8809e`, P-021 C2 stash intake in
   `84afde3fba5490105c2fb243a192495a74d542f1`, PR #104 round-1 Copilot review
   fixes in `e219133f2aed39792e3028f47b33271090e33db2`, PR #104 round-2 Copilot
   review fixes in `3522f929de021a10cf1139a9a48fbde0020caf64`, PR #104 round-3
-  Copilot review fixes in `0fcbcba56d3a09ad14492489454c872568d80d28`, and
-  bounded delta re-audit run against the candidate tree updating this evidence
-  record and the Ship memory record)
+  Copilot review fixes in `0fcbcba56d3a09ad14492489454c872568d80d28`,
+  Stage-handback remediation (`50212CA6` & `8B30C0D7`) in
+  `2e2f11c98e2480c32594d5746a3298ee7bb5777f`, PR #104 round-4 Copilot review
+  fixes in `86325983b33cc7f7f788da32a14bb67098c928`, and bounded delta re-audit
+  run against the candidate tree updating this evidence record and the Ship
+  memory record)
 * Branch: `feat/wave-1-option-1-operator-pipeline-skills-gsd-sho`
 
 The commit that adds this file is never named inside this file; the PR body
@@ -178,6 +181,24 @@ The commit that adds this file is never named inside this file; the PR body
     `.github/skills/gsd-show-dag-queue/SKILL.md`,
     `.github/skills/gsd-dark-mode/SKILL.md`, and
     `.github/prompts/gsd-dark-mode.prompt.md`.
+* PR #104 Copilot round-4 in-scope findings (`PRRT_kwDOVWDC_s630z2A`,
+  `PRRT_kwDOVWDC_s630z2O`) fixed in `86325983b33cc7f7f788da32a14bb67098c928`:
+  - `templates/skills/gsd-dark-mode/SKILL.md.tmpl`,
+    `.github/skills/gsd-dark-mode/SKILL.md`,
+    `templates/prompts/gsd-dark-mode.prompt.md.tmpl`, &
+    `.github/prompts/gsd-dark-mode.prompt.md`: checked originating author
+    before resolving and restricted `resolveReviewThread` auto-resolution to
+    addressed bot-authored threads (never auto-resolving human-authored
+    threads per `.github/instructions/github-pr-automation.instructions.md`).
+  - `internal/version/version.go` & `internal/version/version_test.go`:
+    distinguished prerelease builds (`No newer release available (running
+    prerelease v%s; latest release v%s).`) from stable releases in
+    `FormatUpdateStatus` (stripping `+build` metadata before testing for `-`),
+    with unit tests for prerelease-newer, prerelease-equal, and build-metadata
+    cases.
+  - `.gsd/harness-manifest.yaml`: refreshed LF-normalized SHA-256 checksums for
+    `.github/skills/gsd-dark-mode/SKILL.md` and
+    `.github/prompts/gsd-dark-mode.prompt.md`.
 
 ## Task Commits (`236.001-T`..`236.008-T`) & Post-Task Commits
 
@@ -197,11 +218,13 @@ The commit that adds this file is never named inside this file; the PR body
 | PR #104 Copilot R1 fixes | `e219133f2aed39792e3028f47b33271090e33db2` | Resolve all 4 PR #104 Copilot round-1 threads (`enforcement`, `merge_approval_pre_authorized`, `pre_claim` queued-only, `--shipment` flag) |
 | PR #104 Copilot R2 fixes | `3522f929de021a10cf1139a9a48fbde0020caf64` | Resolve PR #104 Copilot round-2 threads and body findings (`disabled` `--operator-reason`, full review pagination, `HEAD`-change re-review, empty `?`/`#` URL delimiter rejection) |
 | PR #104 Copilot R3 fixes | `0fcbcba56d3a09ad14492489454c872568d80d28` | Resolve PR #104 Copilot round-3 review-body findings (GitHub-conditional Step 4 lifecycle and `BACKLOGIT_WORKSPACE_DIR` effective backlog root) |
+| Stage-handback remediation (`50212CA6` + `8B30C0D7`) | `2e2f11c98e2480c32594d5746a3298ee7bb5777f` | Apply Stage-handback remediation (`50212CA6` plan/review metadata currency, `8B30C0D7` `docs/closure/242-S-235-F-post-merge-closure.md:244` table-pipe fix), archive both stash entries, and resolve `checkpoint-20261116-070200.json` |
+| PR #104 Copilot R4 fixes | `86325983b33cc7f7f788da32a14bb67098c928` | Resolve PR #104 Copilot round-4 threads (`PRRT_kwDOVWDC_s630z2A` bot-only thread resolution, `PRRT_kwDOVWDC_s630z2O` prerelease status in `FormatUpdateStatus`) and refresh manifest checksums |
 
 ## Runtime Verification (validator evidence)
 
 * Verdict: `PASS` (`surface: cli`, `adapter: command`).
-* Observed at `last_code_affecting_head`: `0fcbcba56d3a09ad14492489454c872568d80d28`.
+* Observed at `last_code_affecting_head`: `86325983b33cc7f7f788da32a14bb67098c928`.
 
 | Probe | Result |
 |---|---|
