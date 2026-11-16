@@ -125,15 +125,29 @@ Round 1 (`5913606400`) was published `2026-11-15T23:54:57Z`; round 2
 `85887e8e5f5c3cc9f0edcca057714ccb8b8a64b0`, `2026-11-16T01:02:14Z`) was clean
 (`0` unresolved blocking, `0` advisory, `14` resolved).
 
-- **Recurrence rate:** `0/14 (0.0%)`: no taxonomy class repeated within PR #101.
-- **First-detected phase:** hosted review for all fourteen findings.
-- **Escaped-to-hosted-review count:** `1` documentation/evidence taxonomy
-  finding (`RC-5`, triggered by post-local-review operator commit `8e6c1700` on
-  `.gsd/config.yaml`; `13` Go code defects outside RC-1..RC-12).
-- **Time-to-disposition:** `35m13s`–`35m28s` (round 1), `8m26s`–`8m35s` (round
-  2), and `5m11s` (round 3); all nonnegative.
-- **Class coverage:** `1/12` taxonomy classes (`RC-5` cross-surface state
-  currency).
+- **Recurrence rate** (manifestations ÷ distinct findings, per PR):
+  `14/14 = 1.00` (each distinct finding manifested once within PR #101; zero
+  intra-PR repeats).
+- **First-detected phase:** `hosted-review` for all fourteen findings (`100%`
+  hosted-review; pre-PR local review remediated earlier defects prior to PR
+  open).
+- **Escaped-to-hosted-review count** (findings first detected by hosted review
+  that a listed proactive check would have caught): `1` documentation/evidence
+  taxonomy finding (`RC-5` comment `4580826422`, triggered by post-local-review
+  operator commit `8e6c1700` on `.gsd/config.yaml`; the remaining `13` findings
+  were Go implementation defects outside the 12 documentation/evidence
+  checklist classes).
+- **Time-to-disposition** (P-021 deferred-entry `created_at` → operator/Stage
+  disposition timestamp): `N/A — not yet disposed` for active `242-S` P-021
+  deferred entry `F6580E6A` (`created_at: 2026-11-15T16:53:41.6465992Z`,
+  retained active in `.backlogit/stash.jsonl` for Stage triage; no negative
+  duration). Measured separately, PR #101 hosted-review comment-to-reply /
+  body-disposition timings were `35m13s`–`35m28s` (round 1), `8m26s`–`8m35s`
+  (round 2), and `5m11s` (round 3), all nonnegative.
+- **Class coverage** (fraction of the 12 taxonomy classes with an active
+  proactive check wired into a skill): `12/12 (100%)` in
+  `docs/compound/2026-09-07-copilot-review-finding-pattern-taxonomy.md` (with
+  `1/12` class encountered in PR #101: `RC-5` cross-surface state currency).
 - **Promotion:** signal `(c)` (escaped both local review and CI) held for `RC-5`
   (`4580826422`), so a concise PR #101 citation was appended under `### RC-5` in
   `docs/compound/2026-09-07-copilot-review-finding-pattern-taxonomy.md`.
