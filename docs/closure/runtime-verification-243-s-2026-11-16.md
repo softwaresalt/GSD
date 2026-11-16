@@ -9,17 +9,18 @@ artifact.
 
 ## Revisions
 
-* `last_code_affecting_head`: `3522f929de021a10cf1139a9a48fbde0020caf64`
+* `last_code_affecting_head`: `0fcbcba56d3a09ad14492489454c872568d80d28`
 * Observed revision for the pre-readiness documentation consistency audit and
-  persona review: `3522f929de021a10cf1139a9a48fbde0020caf64` (initial
+  persona review: `0fcbcba56d3a09ad14492489454c872568d80d28` (initial
   multi-persona + `rubber-duck` + `Evidence Consistency Reviewer` audit at
   `72d93dc31891ad9a40c26905d549fdad72d6da89`, pre-PR review fixes in
   `9e761bfd0dc05d57db9f8f9fe7608be10ac8809e`, P-021 C2 stash intake in
   `84afde3fba5490105c2fb243a192495a74d542f1`, PR #104 round-1 Copilot review
   fixes in `e219133f2aed39792e3028f47b33271090e33db2`, PR #104 round-2 Copilot
-  review fixes in `3522f929de021a10cf1139a9a48fbde0020caf64`, and bounded delta
-  re-audit run against the candidate tree updating this evidence record and the
-  Ship memory record)
+  review fixes in `3522f929de021a10cf1139a9a48fbde0020caf64`, PR #104 round-3
+  Copilot review fixes in `0fcbcba56d3a09ad14492489454c872568d80d28`, and
+  bounded delta re-audit run against the candidate tree updating this evidence
+  record and the Ship memory record)
 * Branch: `feat/wave-1-option-1-operator-pipeline-skills-gsd-sho`
 
 The commit that adds this file is never named inside this file; the PR body
@@ -147,6 +148,26 @@ The commit that adds this file is never named inside this file; the PR body
     re-running local review and gates whenever `HEAD` advances before updating
     PR body `Reviewed HEAD`; and refreshed manifest checksums in
     `.gsd/harness-manifest.yaml`.
+* PR #104 Copilot round-3 in-scope review-body findings
+  (`PRR_kwDOVWDC_s8AAAABYJ-ayg:body:1` and `PRR_kwDOVWDC_s8AAAABYJ-ayg:body:2` on
+  review `5916039882`) fixed in `0fcbcba56d3a09ad14492489454c872568d80d28`:
+  - `templates/skills/gsd-dark-mode/SKILL.md.tmpl`,
+    `.github/skills/gsd-dark-mode/SKILL.md`,
+    `templates/prompts/gsd-dark-mode.prompt.md.tmpl`, &
+    `.github/prompts/gsd-dark-mode.prompt.md`: made Copilot polling, GraphQL
+    thread resolution, §1.6.1 disposition markers, and `gh pr merge` conditional
+    on GitHub hosting while routing non-GitHub hosts through `pr-lifecycle`
+    with local readiness (`P-014`), explicit/pre-authorized approval, and
+    two-parent merge commits (`P-009`).
+  - `templates/skills/gsd-show-dag-queue/SKILL.md.tmpl` &
+    `.github/skills/gsd-show-dag-queue/SKILL.md`: resolved the effective
+    backlog root (honoring `BACKLOGIT_WORKSPACE_DIR` override before falling
+    back to `{{BACKLOG_DIRECTORY}}` / `.backlogit`) prior to scanning
+    `<effective_backlog_root>/stash.jsonl` and `queue/*.md`.
+  - `.gsd/harness-manifest.yaml`: refreshed LF-normalized SHA-256 checksums for
+    `.github/skills/gsd-show-dag-queue/SKILL.md`,
+    `.github/skills/gsd-dark-mode/SKILL.md`, and
+    `.github/prompts/gsd-dark-mode.prompt.md`.
 
 ## Task Commits (`236.001-T`..`236.008-T`) & Post-Task Commits
 
@@ -165,11 +186,12 @@ The commit that adds this file is never named inside this file; the PR body
 | P-021 C2 stash intake | `84afde3fba5490105c2fb243a192495a74d542f1` | Commit captured deferred entries `8B30C0D7`, `0A2BA2DE`, `6E3E768E`, `50F5C620`, `50212CA6` |
 | PR #104 Copilot R1 fixes | `e219133f2aed39792e3028f47b33271090e33db2` | Resolve all 4 PR #104 Copilot round-1 threads (`enforcement`, `merge_approval_pre_authorized`, `pre_claim` queued-only, `--shipment` flag) |
 | PR #104 Copilot R2 fixes | `3522f929de021a10cf1139a9a48fbde0020caf64` | Resolve PR #104 Copilot round-2 threads and body findings (`disabled` `--operator-reason`, full review pagination, `HEAD`-change re-review, empty `?`/`#` URL delimiter rejection) |
+| PR #104 Copilot R3 fixes | `0fcbcba56d3a09ad14492489454c872568d80d28` | Resolve PR #104 Copilot round-3 review-body findings (GitHub-conditional Step 4 lifecycle and `BACKLOGIT_WORKSPACE_DIR` effective backlog root) |
 
 ## Runtime Verification (validator evidence)
 
 * Verdict: `PASS` (`surface: cli`, `adapter: command`).
-* Observed at `last_code_affecting_head`: `3522f929de021a10cf1139a9a48fbde0020caf64`.
+* Observed at `last_code_affecting_head`: `0fcbcba56d3a09ad14492489454c872568d80d28`.
 
 | Probe | Result |
 |---|---|

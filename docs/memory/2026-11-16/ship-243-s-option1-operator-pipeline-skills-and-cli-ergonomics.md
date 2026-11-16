@@ -37,6 +37,6 @@ predecessor_shipment_id: "242-S"
 
 ## 3. Pre-PR Verification, Review & Audit Summary
 
-- `last_code_affecting_head`: `3522f929de021a10cf1139a9a48fbde0020caf64` (pre-PR review fixes at `9e761bfd0dc05d57db9f8f9fe7608be10ac8809e`, P-021 C2 stash intake at `84afde3fba5490105c2fb243a192495a74d542f1`, PR #104 Copilot round-1 fixes at `e219133f2aed39792e3028f47b33271090e33db2`, and PR #104 Copilot round-2 fixes at `3522f929de021a10cf1139a9a48fbde0020caf64`).
+- `last_code_affecting_head`: `0fcbcba56d3a09ad14492489454c872568d80d28` (pre-PR review fixes at `9e761bfd0dc05d57db9f8f9fe7608be10ac8809e`, P-021 C2 stash intake at `84afde3fba5490105c2fb243a192495a74d542f1`, PR #104 Copilot round-1 fixes at `e219133f2aed39792e3028f47b33271090e33db2`, round-2 fixes at `3522f929de021a10cf1139a9a48fbde0020caf64`, and round-3 fixes at `0fcbcba56d3a09ad14492489454c872568d80d28`).
 - Pre-readiness documentation consistency audit verdict: `AUDIT_FOLLOWUPS` (`P0=0, P1=0`; 5 out-of-scope pre-existing items captured as P-021 C2 entries `8B30C0D7`, `0A2BA2DE`, `6E3E768E`, `50F5C620`, `50212CA6` in `.backlogit/stash.jsonl`, committed at `84afde3fba5490105c2fb243a192495a74d542f1`).
 - Full command outputs and gate results are recorded in `docs/closure/runtime-verification-243-s-2026-11-16.md`.
