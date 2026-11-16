@@ -78,7 +78,10 @@ verification, `go test`, `go vet`, and `backlogit` completion + commit tracking:
 ## 3. Local Review, Verification & Notes
 
 * Multi-persona + `rubber-duck` review findings were remediated in
-  `a3fd7e6e5127e29188967e380ecb16f27fae3d77` (`last_code_affecting_head`), and
+  `a3fd7e6e5127e29188967e380ecb16f27fae3d77`, PR #107 Copilot round-1
+  findings (`PRRT_kwDOVWDC_s639qcN`, `PRRT_kwDOVWDC_s639qdU`,
+  `PRRT_kwDOVWDC_s639qeV`) were resolved in
+  `8a6fb42db8444f9e4b78e1e2c5705749526c9df3` (`last_code_affecting_head`), and
   out-of-scope pre-existing items were captured as P-021 C2 stash entries
   `6EE60109`, `DF95BC45`, and `B1F86C75` in
   `1caaee7f5741efbf5d987552858718376b720d24` (with `3BEC34F1` reused).

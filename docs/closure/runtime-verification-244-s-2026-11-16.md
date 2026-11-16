@@ -8,15 +8,16 @@ Consistency Audit and the runtime-verification validator evidence of shipment
 
 ## Revisions
 
-* `last_code_affecting_head`: `a3fd7e6e5127e29188967e380ecb16f27fae3d77`
+* `last_code_affecting_head`: `8a6fb42db8444f9e4b78e1e2c5705749526c9df3`
 * Observed revision for the pre-readiness documentation consistency audit and
-  persona review: `1caaee7f5741efbf5d987552858718376b720d24` (initial
+  persona review: `8a6fb42db8444f9e4b78e1e2c5705749526c9df3` (initial
   5-persona + `rubber-duck` + `Evidence Consistency Reviewer` audit at
   `57956548df2e3ecd3f4c9ab89280faf2a6afe2e4`, pre-PR review fixes in
   `a3fd7e6e5127e29188967e380ecb16f27fae3d77`, P-021 C2 stash intake in
-  `1caaee7f5741efbf5d987552858718376b720d24`, and bounded delta re-audit run
-  against the candidate tree adding this record and the Ship session memory
-  record)
+  `1caaee7f5741efbf5d987552858718376b720d24`, PR #107 round-1 Copilot review
+  fixes in `8a6fb42db8444f9e4b78e1e2c5705749526c9df3`, and bounded delta
+  re-audit run against the candidate tree updating this evidence record and
+  the Ship session memory record)
 * Branch: `feat/option-2-workflow-efficiency-wave-3a-ef9402a4-r1`
 
 The commit that adds this file is never named inside this file; the PR body
@@ -29,12 +30,14 @@ The commit that adds this file is never named inside this file; the PR body
   (23 `.go` source/test files, 0 documentation or backlog files modified vs.
   `main`) recorded `AUDIT_NOT_APPLICABLE` with `0` findings.
 * Bounded delta re-audit across `.backlogit/stash.jsonl`
-  (`1caaee7f5741efbf5d987552858718376b720d24`), this evidence record, and
+  (`1caaee7f5741efbf5d987552858718376b720d24`), the PR #107 round-1 Copilot
+  review fixes (`8a6fb42db8444f9e4b78e1e2c5705749526c9df3`), this evidence
+  record, and
   `docs/memory/2026-11-16/ship-244-s-option2-workflow-efficiency-wave3a-and-lock-containment.md`
-  identified three terminology/precision items (`AUDIT_PASS` -> normative
-  outcome token, 30 test-bearing Go packages vs. 29, and qualifying
-  working-tree `scanned_count: 38`), all resolved in this revision before
-  commit.
+  identified three terminology/precision items in the initial draft
+  (`AUDIT_PASS` -> normative outcome token, 30 test-bearing Go packages vs. 29,
+  and qualifying working-tree `scanned_count: 38`), all resolved and re-verified
+  against the updated candidate tree before commit.
 * Applied per `.github/instructions/shipment-documentation-audit.instructions.md`
   by the `Evidence Consistency Reviewer` against the committed branch tree and
   candidate tree index.
@@ -101,6 +104,24 @@ The commit that adds this file is never named inside this file; the PR body
     `InspectRegularSingleLinkFile`.
   - Reused existing entry `3BEC34F1` (`task`, `medium`): pre-existing
     `RecoverCascadeClose` / `TombstonePairLock` lock handling.
+* PR #107 Copilot round-1 in-scope findings (`PRRT_kwDOVWDC_s639qcN`,
+  `PRRT_kwDOVWDC_s639qdU`, `PRRT_kwDOVWDC_s639qeV` on review `5921461189`)
+  fixed in `8a6fb42db8444f9e4b78e1e2c5705749526c9df3`:
+  - `internal/shipmentclose/workflow.go` and `workflow_test.go`: added
+    `checkCascadeFinalSizeBudget` before `CreateJournal` and child invocation so
+    a snapshot-heavy `pre_close` / `invoking` record whose projected `post_close`
+    envelope exceeds `MaxEvidenceJSONBytes` (`4 MiB`) fails closed before any
+    backlog mutation.
+  - `internal/cli/cli.go` and `cli_test.go`: added
+    `validateLineEndingFilterPaths` before `DiscoverChangedFilesSinceBase` and
+    `filterPathsByPrefixes` in `runGateLineEndings --base` so invalid `--path`
+    selectors (`""`, `../docs`, absolute paths) exit `2` even when discovery
+    returns zero changed files.
+  - `internal/detectors/par/par01.go` and `par01_test.go`: inspected the raw
+    `templates/` directory and every marker path component with `os.Lstat` and
+    `backlogroot.IsSymlinkOrReparsePoint` before `ResolveContainedPath`,
+    preventing a symlinked marker inside a consumer `templates/` directory from
+    matching `IsGSDEngineTemplatesRoot`.
 
 ## Task Commits (`237.001-T`..`237.011-T`) & Post-Task Commits
 
@@ -119,11 +140,12 @@ The commit that adds this file is never named inside this file; the PR body
 | `237.011-T` (`U11`) | `57956548df2e3ecd3f4c9ab89280faf2a6afe2e4` | Optional `--base` in `gsd gate check` and `--base <ref>` in `gsd gate line-endings` in `internal/cli/cli.go` |
 | Pre-PR review fixes | `a3fd7e6e5127e29188967e380ecb16f27fae3d77` | Remediate multi-persona and `rubber-duck` P0/P1/P2 findings |
 | P-021 C2 stash intake | `1caaee7f5741efbf5d987552858718376b720d24` | Commit deferred scope expansions `6EE60109`, `DF95BC45`, and `B1F86C75` |
+| PR #107 Copilot R1 fixes | `8a6fb42db8444f9e4b78e1e2c5705749526c9df3` | Address all 3 PR #107 Copilot round-1 threads (`PRRT_kwDOVWDC_s639qcN`, `PRRT_kwDOVWDC_s639qdU`, `PRRT_kwDOVWDC_s639qeV`) |
 
 ## Runtime Verification (validator evidence)
 
 * Verdict: `PASS` (`surface: cli`, `adapter: command`).
-* Observed at `last_code_affecting_head`: `a3fd7e6e5127e29188967e380ecb16f27fae3d77`.
+* Observed at `last_code_affecting_head`: `8a6fb42db8444f9e4b78e1e2c5705749526c9df3`.
 
 | Probe | Result |
 |---|---|
@@ -133,7 +155,7 @@ The commit that adds this file is never named inside this file; the PR body
 | `go test -count=1 ./...` (`TMP`/`TEMP=%LOCALAPPDATA%\Temp`, `-p 1` on `internal/ops`) | PASS (`0` failures across all 30 test-bearing Go packages; 31 listed, `schemas` has no test files) |
 | `.\.bin\gsd.exe verify-workspace --workspace . --json` | exit `0`; `blockers: []`, `strict_schema_blockers: []`, `unresolved: []`, `0` warnings |
 | `.\.bin\gsd.exe gate pre-review --base main --json` | exit `0`; `ART-01: 0`, `ART-02: 0`, `DOC-01: 0`, `PAR-01: 0` (`total_findings: 0`) |
-| `.\.bin\gsd.exe gate line-endings --base main --json` | exit `0`; `crlf_count: 0`, `lone_cr_count: 0`, `mixed_newline_count: 0`, `bom_count: 0`, `missing_eof_newline_count: 0` (`scanned_count: 38`, covering the 24 `.go` files at `a3fd7e6e5127e29188967e380ecb16f27fae3d77`, `.backlogit/stash.jsonl`, and 13 uncommitted working-tree `.backlogit/queue/` tracking edits) |
+| `.\.bin\gsd.exe gate line-endings --base main --json` | exit `0`; `crlf_count: 0`, `lone_cr_count: 0`, `mixed_newline_count: 0`, `bom_count: 0`, `missing_eof_newline_count: 0` (`scanned_count: 40`, covering the 24 `.go` files at `8a6fb42db8444f9e4b78e1e2c5705749526c9df3`, `.backlogit/stash.jsonl`, the 2 Markdown evidence/memory files, and 13 uncommitted working-tree `.backlogit/queue/` tracking edits) |
 | `.\.bin\gsd.exe gate line-endings --path docs/closure/runtime-verification-244-s-2026-11-16.md --path docs/memory/2026-11-16/ship-244-s-option2-workflow-efficiency-wave3a-and-lock-containment.md --json` | exit `0`; `crlf_count: 0`, `lone_cr_count: 0`, `mixed_newline_count: 0`, `bom_count: 0`, `missing_eof_newline_count: 0` (`scanned_count: 2`) |
 | `npx --yes markdownlint-cli2` over modified `.md` files | exit `0`; `0 issues` |
 
