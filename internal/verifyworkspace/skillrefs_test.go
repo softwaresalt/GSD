@@ -83,8 +83,8 @@ func TestSkillRefsAllCoreTemplateSkillsResolveInstalled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 30 {
-		t.Fatalf("expected 30 core template skills, got %d: %v", len(names), names)
+	if len(names) != 32 {
+		t.Fatalf("expected 32 core template skills, got %d: %v", len(names), names)
 	}
 	var b strings.Builder
 	for _, n := range names {
