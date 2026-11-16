@@ -598,3 +598,45 @@ func TestVersionedBundleResolutionAndCompatibilityPolicy(t *testing.T) {
 		t.Fatalf("expected ErrActivationRecoveryRequired when uncommitted intent exists, got %v", err)
 	}
 }
+
+func TestBundleRejectsSymlinkAndReparseZipLeaf(t *testing.T) {
+	const marker = "237.004-T:TestBundleRejectsSymlinkAndReparseZipLeaf"
+
+	realZip := writeTestZip(t, func(zw *zip.Writer) {
+		addZipFile(t, zw, "README.md", []byte("hello"))
+	})
+	dir := t.TempDir()
+	linkZip := filepath.Join(dir, DefaultBundleFilename)
+	if err := os.Symlink(realZip, linkZip); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	if IsZipPath(linkZip) {
+		t.Fatalf("%s: IsZipPath(%q) = true, want false for symlinked zip", marker, linkZip)
+	}
+	if _, err := Open(linkZip); err == nil {
+		t.Fatalf("%s: Open(%q) succeeded for symlinked zip, want error", marker, linkZip)
+	}
+	if _, err := ResolveArchiveForVersion(dir, ""); err == nil {
+		t.Fatalf("%s: ResolveArchiveForVersion(%q, \"\") succeeded with symlinked %s, want error", marker, dir, DefaultBundleFilename)
+	}
+	if _, err := Open(dir); err == nil {
+		t.Fatalf("%s: Open(%q) succeeded with symlinked %s inside dir, want error", marker, dir, DefaultBundleFilename)
+	}
+
+	// Also verify versioned zip symlink inside dir is rejected rather than skipped.
+	verDir := t.TempDir()
+	verLink := filepath.Join(verDir, "gsd-assets-v1.9.0.zip")
+	if err := os.Symlink(realZip, verLink); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := ListVersionedArchivesInDir(verDir); err == nil {
+		t.Fatalf("%s: ListVersionedArchivesInDir(%q) succeeded on symlinked versioned zip, want error", marker, verDir)
+	}
+	if _, err := ResolveArchiveForVersion(verDir, ""); err == nil {
+		t.Fatalf("%s: ResolveArchiveForVersion(%q, \"\") succeeded on symlinked versioned zip, want error", marker, verDir)
+	}
+	if _, err := Open(verDir); err == nil {
+		t.Fatalf("%s: Open(%q) succeeded on symlinked versioned zip, want error", marker, verDir)
+	}
+}
