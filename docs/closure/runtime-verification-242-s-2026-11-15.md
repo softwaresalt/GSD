@@ -8,13 +8,13 @@ Hardening`). It is not the post-merge closure artifact.
 
 ## Revisions
 
-* `last_code_affecting_head`: `6618c6d944295f51ea23aa1ac69aec2c84d93d08`
+* `last_code_affecting_head`: `8e244fec321fad2764452e2c121466a961f209e4`
 * Observed revision for the pre-readiness documentation consistency audit and
   persona review: `7023b548953c244b7544047682ca3d72b1084724` (initial
   multi-persona + `rubber-duck` + `Evidence Consistency Reviewer` audit at
   `45472cdf3e84c339a763fe9f82e411e19a07166f`, remediated in
   `ae3adc2c456ed333891ef02ff49b4d9f82b128a6` / `6618c6d944295f51ea23aa1ac69aec2c84d93d08` /
-  `7023b548953c244b7544047682ca3d72b1084724`,
+  `8e244fec321fad2764452e2c121466a961f209e4` / `7023b548953c244b7544047682ca3d72b1084724`,
   and delta re-audited against the candidate tree updating this record)
 * Branch: `feat/wave-2-option-4-workflow-efficiency-write-bounda`
 
@@ -137,6 +137,14 @@ The commit that adds this file is never named inside this file; the PR body
     rather than prefix in `PartitionLeafBaselineState`.
   - `internal/gates/line_endings.go`: scanned clean-tracked LF-index files for
     lone CR characters while continuing to exempt checkout-generated CRLF.
+* PR #101 Copilot round-3 in-scope finding (1 previously-missed review-body
+  finding on `PRR_kwDOVWDC_s8AAAABYH6v4Q` / databaseId `5913882593`) fixed in
+  `8e244fec321fad2764452e2c121466a961f209e4`:
+  - `internal/ops/reviewlock_unix.go`, `reviewlock_windows.go`,
+    `containment_test.go`: called `verifyAncestorsStillReachable` before
+    accepting read bytes in `ReadContainedReviewFile` so workspace-root or
+    ancestor replacement after leaf open fails with `ErrPathEscape`, plus a
+    workspace-root replacement regression test.
 * Out-of-scope finding captured as a P-021 C2 `DEFERRED SCOPE EXPANSION` stash
   entry:
   - `F6580E6A`: add dead-PID (`IsProcessAlive`) stale-lock recovery and
@@ -163,7 +171,7 @@ The commit that adds this file is never named inside this file; the PR body
 ## Runtime Verification (validator evidence)
 
 * Verdict: `PASS` (`surface: cli`, `adapter: command`).
-* Observed at `last_code_affecting_head`: `6618c6d944295f51ea23aa1ac69aec2c84d93d08` (preceded by `ae3adc2c456ed333891ef02ff49b4d9f82b128a6` and pre-PR baseline `7023b548953c244b7544047682ca3d72b1084724`).
+* Observed at `last_code_affecting_head`: `8e244fec321fad2764452e2c121466a961f209e4` (preceded by `6618c6d944295f51ea23aa1ac69aec2c84d93d08`, `ae3adc2c456ed333891ef02ff49b4d9f82b128a6`, and pre-PR baseline `7023b548953c244b7544047682ca3d72b1084724`).
 
 | Probe | Result |
 |---|---|
