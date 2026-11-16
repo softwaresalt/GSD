@@ -1558,3 +1558,127 @@ func TestCascadeCloseEnforcesProtectedObservationSetInvariance(t *testing.T) {
 		}
 	})
 }
+
+func TestCascadeCloseWorkflow_RejectsSymlinkedAndMismatchedPairEvidenceRecords(t *testing.T) {
+	const marker = "237.003-T:TestCascadeCloseWorkflow_RejectsSymlinkedAndMismatchedPairEvidenceRecords"
+	sha := strings.Repeat("b", 40)
+
+	t.Run("rejects symlinked evidence record across classify, cascade-close, poll, and recover", func(t *testing.T) {
+		tmp, _, _ := engineProbeWorkspace(t)
+		evPath, err := BuildEvidencePath(tmp, "050-S", "050-F")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(evPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(tmp, "inside-target.json")
+		if err := os.WriteFile(outside, []byte(`{"phase":"invoking","shipment_id":"050-S","feature_id":"050-F"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, evPath); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+
+		if cls := RunClassifyOnly(tmp, "050-S", "050-F", sha, testResolvedBinary(), true); cls.ExitCode != ExitLocked {
+			t.Fatalf("%s: classify-only symlink exit=%d, want %d (%s)", marker, cls.ExitCode, ExitLocked, cls.Message)
+		}
+		if out := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60}); out.ExitCode != ExitLocked {
+			t.Fatalf("%s: cascade-close symlink exit=%d, want %d (%s)", marker, out.ExitCode, ExitLocked, out.Message)
+		}
+		if poll := PollCascadeClose(tmp, "050-S", "050-F", 0); poll.ExitCode != ExitLocked || poll.EvidencePath == nil {
+			t.Fatalf("%s: poll symlink outcome=%+v, want ExitLocked with EvidencePath", marker, poll)
+		}
+		if rec := RecoverCascadeClose(tmp, "050-S", "050-F", RecoverOptions{DryRun: true}); rec.ExitCode != ExitRecoveryRefused || rec.EvidencePath == nil {
+			t.Fatalf("%s: recover symlink outcome=%+v, want ExitRecoveryRefused with EvidencePath", marker, rec)
+		}
+	})
+
+	t.Run("rejects oversized evidence record while preserving EvidencePath", func(t *testing.T) {
+		tmp, _, _ := engineProbeWorkspace(t)
+		evPath, err := BuildEvidencePath(tmp, "050-S", "050-F")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(evPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		oversized := fmt.Sprintf(`{"phase":"pre_close","shipment_id":"050-S","feature_id":"050-F","pad":"%s"}`+"\n", strings.Repeat("x", MaxEvidenceJSONBytes+128))
+		if err := os.WriteFile(evPath, []byte(oversized), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if cls := RunClassifyOnly(tmp, "050-S", "050-F", sha, testResolvedBinary(), true); cls.ExitCode != ExitLocked || cls.EvidencePath == nil {
+			t.Fatalf("%s: classify-only oversized outcome=%+v, want ExitLocked with EvidencePath", marker, cls)
+		}
+		if out := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60}); out.ExitCode != ExitLocked || out.EvidencePath == nil {
+			t.Fatalf("%s: cascade-close oversized outcome=%+v, want ExitLocked with EvidencePath", marker, out)
+		}
+		if poll := PollCascadeClose(tmp, "050-S", "050-F", 0); poll.ExitCode != ExitLocked || poll.EvidencePath == nil {
+			t.Fatalf("%s: poll oversized outcome=%+v, want ExitLocked with EvidencePath", marker, poll)
+		}
+		if rec := RecoverCascadeClose(tmp, "050-S", "050-F", RecoverOptions{DryRun: true}); rec.ExitCode != ExitRecoveryRefused || rec.EvidencePath == nil {
+			t.Fatalf("%s: recover oversized outcome=%+v, want ExitRecoveryRefused with EvidencePath", marker, rec)
+		}
+		// Absent evidence record during RecoverCascadeClose must preserve EvidencePath == nil.
+		_ = os.Remove(evPath)
+		if rec := RecoverCascadeClose(tmp, "050-S", "050-F", RecoverOptions{DryRun: true}); rec.ExitCode != ExitRecoveryRefused || rec.EvidencePath != nil {
+			t.Fatalf("%s: recover absent outcome=%+v, want ExitRecoveryRefused with nil EvidencePath", marker, rec)
+		}
+	})
+
+	t.Run("rejects mismatched shipment_id or feature_id and refuses orphaned recovery lock cleanup", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			payload string
+		}{
+			{
+				name:    "mismatched-shipment",
+				payload: `{"phase":"post_close","run_id":"run-mismatch","shipment_id":"999-S","feature_id":"050-F","post_close":{"postcondition_verdict":"pass"}}` + "\n",
+			},
+			{
+				name:    "mismatched-feature",
+				payload: `{"phase":"post_close","run_id":"run-mismatch","shipment_id":"050-S","feature_id":"999-F","post_close":{"postcondition_verdict":"pass"}}` + "\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tmp, _, _ := engineProbeWorkspace(t)
+				evPath, err := BuildEvidencePath(tmp, "050-S", "050-F")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Dir(evPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(evPath, []byte(tc.payload), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				// Plant a dead recover lock matching run_id="run-mismatch"; RecoverCascadeClose must refuse before cleaning it.
+				lockPath := LockFilePath(tmp, "050-S", "050-F")
+				if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(lockPath, []byte(`{"shipment_id":"050-S","feature_id":"050-F","run_id":"run-mismatch","mode":"recover","owner_pid":999999,"host":"localhost"}`+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+
+				if cls := RunClassifyOnly(tmp, "050-S", "050-F", sha, testResolvedBinary(), true); cls.ExitCode != ExitLocked {
+					t.Fatalf("%s: classify-only %s exit=%d, want %d", marker, tc.name, cls.ExitCode, ExitLocked)
+				}
+				if out := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60}); out.ExitCode != ExitLocked {
+					t.Fatalf("%s: cascade-close %s exit=%d, want %d", marker, tc.name, out.ExitCode, ExitLocked)
+				}
+				if poll := PollCascadeClose(tmp, "050-S", "050-F", 0); poll.ExitCode != ExitLocked || poll.EvidencePath == nil {
+					t.Fatalf("%s: poll %s outcome=%+v, want ExitLocked with EvidencePath", marker, tc.name, poll)
+				}
+				rec := RecoverCascadeClose(tmp, "050-S", "050-F", RecoverOptions{})
+				if rec.ExitCode != ExitRecoveryRefused || rec.EvidencePath == nil {
+					t.Fatalf("%s: recover %s outcome=%+v, want ExitRecoveryRefused with EvidencePath", marker, tc.name, rec)
+				}
+				if _, err := os.Lstat(lockPath); err != nil {
+					t.Fatalf("%s: %s cleaned orphaned lock despite mismatched pair IDs: %v", marker, tc.name, err)
+				}
+			})
+		}
+	})
+}
