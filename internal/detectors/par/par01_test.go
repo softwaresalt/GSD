@@ -532,4 +532,19 @@ field_mapping:
 	if findings := Detect(ctx); len(findings) == 0 {
 		t.Fatalf("%s: expected PAR-01 finding when template is missing from external GSDHome", marker)
 	}
+
+	// Symlinked marker inside application templates/ pointing to an ordinary in-dir file must NOT satisfy IsGSDEngineTemplatesRoot.
+	wsSym := consumerParWorkspace(t, regYAML)
+	writeParTestFile(t, wsSym, "templates/ordinary.txt", "hello\n")
+	if err := os.Symlink(filepath.Join(wsSym, "templates", "ordinary.txt"), filepath.Join(wsSym, "templates", "harness-config.yaml.tmpl")); err == nil {
+		if IsGSDEngineTemplatesRoot(filepath.Join(wsSym, "templates")) {
+			t.Fatalf("%s: symlinked marker inside templates/ must not pass IsGSDEngineTemplatesRoot", marker)
+		}
+		writeParTestFile(t, extHome, "templates/agents/ship.agent.md.tmpl", "# Ship tmpl\n")
+		ctxSym := detectors.NewDetectorContext(wsSym)
+		ctxSym.GSDHome = extHome
+		if findings := Detect(ctxSym); len(findings) != 0 {
+			t.Fatalf("%s: expected fallback to external GSDHome when marker is a symlink, got %+v", marker, findings)
+		}
+	}
 }

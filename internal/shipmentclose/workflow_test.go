@@ -1681,4 +1681,36 @@ func TestCascadeCloseWorkflow_RejectsSymlinkedAndMismatchedPairEvidenceRecords(t
 			})
 		}
 	})
+
+	t.Run("rejects snapshot-heavy invoking record whose projected post_close exceeds 4MiB before invoking ship", func(t *testing.T) {
+		tmp, qDir, aDir := engineProbeWorkspace(t)
+		evPath, err := BuildEvidencePath(tmp, "050-S", "050-F")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 1.5 MiB pre_close fits under MaxPreCloseEvidenceJSONBytes (2 MiB) but projects > 4 MiB in post_close.
+		heavyPre := map[string]any{"pad": strings.Repeat("s", 1536*1024)}
+		heavyInv := map[string]any{"phase": "invoking", "shipment_id": "050-S", "feature_id": "050-F", "pre_close": heavyPre}
+		if err := checkPreClosePayloadBudget(evPath, heavyInv); err != nil {
+			t.Fatalf("%s: 1.5 MiB invoking record unexpectedly failed pre-close budget: %v", marker, err)
+		}
+		if err := checkCascadeFinalSizeBudget(evPath, heavyInv, heavyPre, 0); err == nil {
+			t.Fatalf("%s: checkCascadeFinalSizeBudget must reject 1.5 MiB snapshot-heavy invoking record projecting > 4 MiB post_close", marker)
+		}
+
+		origEst := cascadeFinalOverheadEstimate
+		cascadeFinalOverheadEstimate = MaxEvidenceJSONBytes
+		t.Cleanup(func() { cascadeFinalOverheadEstimate = origEst })
+		execs := stubShip(t, qDir, aDir)
+		out := RunCascadeClose(RunCascadeCloseOptions{
+			Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha,
+			Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60,
+		})
+		if out.ExitCode != ExitInput || *execs != 0 {
+			t.Fatalf("%s: expected ExitInput and 0 ship invocations for >4MiB projected post_close, got exit=%d execs=%d (%s)", marker, out.ExitCode, *execs, out.Message)
+		}
+		if _, jErr := LoadJournal(JournalDir(tmp, "050-S", "050-F")); jErr == nil {
+			t.Fatalf("%s: RunCascadeClose must reject oversized projection before creating journal", marker)
+		}
+	})
 }

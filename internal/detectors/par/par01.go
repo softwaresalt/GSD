@@ -180,6 +180,34 @@ func openParExternalCandidate(cand string) (*parTemplateSource, []detectors.Dete
 	return nil, nil
 }
 
+func isRegularNonLinkedMarker(tmplDir, marker string) bool {
+	cur := tmplDir
+	parts := strings.Split(marker, "/")
+	for i, seg := range parts {
+		cur = filepath.Join(cur, seg)
+		if backlogroot.IsSymlinkOrReparsePoint(cur) {
+			return false
+		}
+		info, err := os.Lstat(cur)
+		if err != nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return false
+		}
+		if i < len(parts)-1 {
+			if !info.IsDir() {
+				return false
+			}
+		} else if !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	resolved, err := ops.ResolveContainedPath(tmplDir, marker)
+	if err != nil {
+		return false
+	}
+	info, err := os.Lstat(resolved)
+	return err == nil && !backlogroot.IsSymlinkOrReparsePoint(resolved) && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && info.Mode().IsRegular()
+}
+
 // IsGSDEngineTemplatesRoot reports whether tmplDir contains canonical GSD engine template markers
 // as regular, non-symlink/non-reparse files.
 func IsGSDEngineTemplatesRoot(tmplDir string) bool {
@@ -196,12 +224,7 @@ func IsGSDEngineTemplatesRoot(tmplDir string) bool {
 		"backlog/registries/backlogit.registry.yaml",
 	}
 	for _, marker := range markers {
-		p, rerr := ops.ResolveContainedPath(tmplDir, marker)
-		if rerr != nil {
-			continue
-		}
-		info, lerr := os.Lstat(p)
-		if lerr == nil && !backlogroot.IsSymlinkOrReparsePoint(p) && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && info.Mode().IsRegular() {
+		if isRegularNonLinkedMarker(tmplDir, marker) {
 			return true
 		}
 	}
@@ -213,9 +236,12 @@ func IsGSDEngineTemplatesRoot(tmplDir string) bool {
 // GSD_HOME, <ws>/.gsd (via ResolveArchiveForVersion only), and version.HomeE().
 func par01ResolveTemplateRoot(ctx detectors.DetectorContext) (*parTemplateSource, []detectors.DetectorFinding) {
 	root := ctx.WorkspaceRoot
-	if tmplDir, terr := ops.ResolveContainedPath(root, "templates"); terr == nil {
-		if info, serr := os.Stat(tmplDir); serr == nil && info.IsDir() && IsGSDEngineTemplatesRoot(tmplDir) {
-			return &parTemplateSource{templatesRoot: tmplDir}, nil
+	rawTmplDir := filepath.Join(root, "templates")
+	if !backlogroot.IsSymlinkOrReparsePoint(rawTmplDir) {
+		if linfo, lerr := os.Lstat(rawTmplDir); lerr == nil && linfo.IsDir() && linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+			if tmplDir, terr := ops.ResolveContainedPath(root, "templates"); terr == nil && IsGSDEngineTemplatesRoot(tmplDir) {
+				return &parTemplateSource{templatesRoot: tmplDir}, nil
+			}
 		}
 	}
 

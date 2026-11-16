@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -896,6 +897,16 @@ func parseBaseFlag(args []string, i *int, baseRef *string, baseProvided *bool, s
 	return true
 }
 
+func validateLineEndingFilterPaths(paths []string) error {
+	for _, raw := range paths {
+		p := filepath.ToSlash(raw)
+		if p == "" || path.IsAbs(p) || filepath.IsAbs(raw) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") || strings.Contains(p, ":") {
+			return fmt.Errorf("invalid workspace path %q", raw)
+		}
+	}
+	return nil
+}
+
 func filterPathsByPrefixes(changed, prefixes []string) []string {
 	if len(prefixes) == 0 {
 		return changed
@@ -947,6 +958,10 @@ func runGateLineEndings(args []string, stdout, stderr io.Writer) int {
 			writef(stderr, "Unknown line-endings argument: %s\n", arg)
 			return 2
 		}
+	}
+	if err := validateLineEndingFilterPaths(paths); err != nil {
+		writef(stderr, "line-ending preflight: %v\n", err)
+		return 2
 	}
 	var report gates.LineEndingPreflightReport
 	if baseProvided {

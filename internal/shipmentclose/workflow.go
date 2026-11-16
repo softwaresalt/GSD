@@ -117,6 +117,32 @@ func checkPreClosePayloadBudget(evPath string, record map[string]any) error {
 	return nil
 }
 
+// checkCascadeFinalSizeBudget conservatively bounds the projected post_close evidence size
+// before CreateJournal or `backlogit shipment ship` mutates the backlog.
+var cascadeFinalOverheadEstimate int
+
+func checkCascadeFinalSizeBudget(evPath string, invokingRecord map[string]any, preClose map[string]any, bundleOverheadEstimate int) error {
+	if err := checkPreClosePayloadBudget(evPath, invokingRecord); err != nil {
+		return err
+	}
+	preBytes, err := json.MarshalIndent(preClose, "", "  ")
+	if err != nil {
+		return err
+	}
+	invBytes, err := json.MarshalIndent(invokingRecord, "", "  ")
+	if err != nil {
+		return err
+	}
+	// post_close retains invoking's pre_close AND embeds bundle.ToMap(), which repeats
+	// pre_*_snapshots and adds post_*_snapshots of comparable size plus invocation/bundle fields.
+	const finalDiagnosticHeadroom = 256 * 1024
+	projected := len(invBytes) + 2*len(preBytes) + bundleOverheadEstimate + finalDiagnosticHeadroom
+	if projected > MaxEvidenceJSONBytes {
+		return fmt.Errorf("projected post_close evidence record (%d bytes) exceeds %d-byte limit; refusing to invoke shipment ship", projected, MaxEvidenceJSONBytes)
+	}
+	return nil
+}
+
 func boundDiagnosticStrings(items []string, maxItems, maxItemBytes int) []string {
 	if len(items) == 0 {
 		return items
@@ -966,7 +992,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		"argv_match":          true,
 		"pre_close":           preClose,
 	}
-	if err := checkPreClosePayloadBudget(evPath, invokingRecord); err != nil {
+	if err := checkCascadeFinalSizeBudget(evPath, invokingRecord, preClose, cascadeFinalOverheadEstimate); err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
 	}
 	journal, jDir, err := CreateJournal(opts.Workspace, opts.ShipmentID, opts.FeatureID, opts.MergeSHA, mode, timeout, opts.CallerWaitSeconds, shipArgv)

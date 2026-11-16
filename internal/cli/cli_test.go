@@ -1492,6 +1492,9 @@ func TestGateCheckAndLineEndingsCLI_OptionalBaseStrictDiscoveryAndInvalidBase(t 
 				{"gate", "line-endings", "--workspace", targetWS, "--base", "--upload-pack=evil"},
 				{"gate", "line-endings", "--workspace", targetWS, "--base", "main:evil"},
 				{"gate", "line-endings", "--workspace", targetWS, "--base", "nonexistent-ref-deadbeef"},
+				{"gate", "line-endings", "--workspace", targetWS, "--base", "HEAD", "--path", ""},
+				{"gate", "line-endings", "--workspace", targetWS, "--base", "HEAD", "--path", "../docs"},
+				{"gate", "line-endings", "--workspace", targetWS, "--base", "HEAD", "--path", filepath.Join(targetWS, "base.go")},
 			} {
 				out.Reset()
 				errBuf.Reset()
