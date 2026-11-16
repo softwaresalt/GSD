@@ -46,8 +46,9 @@ Copilot review resolution.
    with configured `--enforcement` / `--max-wait` and explicit `--operator-reason`
    when `disabled`, requiring `status: "PASS"` / `SATISFIED`, `NOT_APPLICABLE`,
    or audited `DISABLED` without claiming review completion), commit and **push**
-   fixes before replying, resolve inline threads via `gh api graphql`
-   (`resolveReviewThread`), and post `Copilot-Review-Body-Disposition: <review databaseId>`
+   fixes before replying, resolve addressed bot-authored inline threads via
+   `gh api graphql` (`resolveReviewThread`; never auto-resolve human-authored
+   threads), and post `Copilot-Review-Body-Disposition: <review databaseId>`
    markers per `.github/instructions/github-pr-automation.instructions.md` §1.6.1 for
    review-body findings; on non-GitHub hosts, use the configured provider's
    `pr-lifecycle` workflow while preserving local readiness (`P-014`) and

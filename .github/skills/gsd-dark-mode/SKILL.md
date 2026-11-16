@@ -209,9 +209,13 @@ rules:
    * For out-of-scope findings: capture a `P-021 C2` `DEFERRED SCOPE EXPANSION`
      entry first and cite its returned entry ID in the thread reply.
    * **When hosted on GitHub**:
-     * Reply to each inline review thread via GraphQL
-       `addPullRequestReviewThreadReply` using file-backed JSON variables, then
-       programmatically resolve the thread via GraphQL `resolveReviewThread`.
+     * Reply to each addressed inline review thread via GraphQL
+       `addPullRequestReviewThreadReply` using file-backed JSON variables.
+     * Check the originating author before resolving: automatically resolve only
+       addressed **bot-authored** threads (such as Copilot or linters) via
+       GraphQL `resolveReviewThread`; never auto-resolve human-authored threads
+       (leave human threads open for reviewer/operator disposition per
+       `.github/instructions/github-pr-automation.instructions.md`).
      * For threadless review-body findings (`UNDISPOSITIONED_BODY_FINDINGS`),
        post a top-level PR issue comment carrying the exact
        `.github/instructions/github-pr-automation.instructions.md` §1.6.1 marker

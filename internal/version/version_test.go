@@ -98,6 +98,24 @@ func TestFormatUpdateStatus(t *testing.T) {
 			want:       "You are on the current stable version (v1.6.0).",
 		},
 		{
+			name:       "running prerelease newer than latest stable",
+			currentVer: "1.7.0-rc.1",
+			latestTag:  "v1.6.0",
+			want:       "No newer release available (running prerelease v1.7.0-rc.1; latest release v1.6.0).",
+		},
+		{
+			name:       "running prerelease equal to latest prerelease",
+			currentVer: "1.6.0-rc.1",
+			latestTag:  "v1.6.0-rc.1",
+			want:       "No newer release available (running prerelease v1.6.0-rc.1; latest release v1.6.0-rc.1).",
+		},
+		{
+			name:       "running stable with hyphenated build metadata",
+			currentVer: "1.6.0+build-1",
+			latestTag:  "v1.6.0",
+			want:       "You are on the current stable version (v1.6.0+build-1).",
+		},
+		{
 			name:       "empty latest tag",
 			currentVer: "1.6.0",
 			latestTag:  "",
