@@ -1720,4 +1720,63 @@ func TestCascadeCloseWorkflow_RejectsSymlinkedAndMismatchedPairEvidenceRecords(t
 			t.Fatalf("%s: RunCascadeClose must reject oversized projection before creating journal", marker)
 		}
 	})
+
+	t.Run("PollCascadeClose retries transient atomic evidence replacement while rejecting symlinks", func(t *testing.T) {
+		tmp, _, _ := engineProbeWorkspace(t)
+		evPath, err := BuildEvidencePath(tmp, "050-S", "050-F")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(evPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runID := strings.Repeat("a", 32)
+		jDir := JournalDir(tmp, "050-S", "050-F")
+		if err := os.MkdirAll(jDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		j := &CloseJournal{
+			SchemaVersion: 1,
+			RunID:         runID,
+			ShipmentID:    "050-S",
+			FeatureID:     "050-F",
+			State:         "complete",
+			Outcome:       "shipped",
+			PhaseWritten:  "post_close",
+			WrapperPID:    os.Getpid(),
+		}
+		zero := 0
+		j.ExitCode = &zero
+		if err := SaveJournal(jDir, j); err != nil {
+			t.Fatal(err)
+		}
+		evRec := map[string]any{
+			"schema_version": 1,
+			"run_id":         runID,
+			"shipment_id":    "050-S",
+			"feature_id":     "050-F",
+			"phase":          "post_close",
+			"post_close":     map[string]any{"postcondition_verdict": "pass"},
+		}
+		if _, err := WriteEvidenceRecord(tmp, "050-S", "050-F", evRec); err != nil {
+			t.Fatal(err)
+		}
+		// Concurrent writer atomically replacing evPath during PollCascadeClose must converge cleanly.
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for i := 0; i < 15; i++ {
+				_, _ = WriteEvidenceRecord(tmp, "050-S", "050-F", evRec)
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+		for i := 0; i < 5; i++ {
+			poll := PollCascadeClose(tmp, "050-S", "050-F", 0)
+			if poll.ExitCode != ExitOK {
+				<-done
+				t.Fatalf("%s: PollCascadeClose during concurrent atomic replacement got exit=%d (%s), want ExitOK", marker, poll.ExitCode, poll.Message)
+			}
+		}
+		<-done
+	})
 }

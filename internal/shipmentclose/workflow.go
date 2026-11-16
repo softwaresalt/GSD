@@ -49,6 +49,9 @@ func readVerifiedEvidenceRecord(evPath string) (map[string]any, []byte, bool, er
 		return nil, nil, true, errors.New("existing evidence record is a symlink, reparse point, or non-regular file")
 	}
 	raw, fdStat, err := ops.ReadContainedReviewFile(parentDir, filepath.Base(cleanEvPath), MaxEvidenceJSONBytes)
+	if errors.Is(err, ops.ErrLeafReplaced) {
+		return nil, nil, true, fmt.Errorf("%w: %w", errEvidenceRecordReplacedDuringRead, err)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, false, errEvidenceRecordReplacedDuringRead
 	}

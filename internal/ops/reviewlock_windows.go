@@ -110,6 +110,9 @@ func acquireOSLockFile(lockAbs string) (func(), error) {
 // ErrReadContainedOversized reports that a workspace-contained file exceeded the caller's size bound.
 var ErrReadContainedOversized = errors.New("contained file exceeds maximum allowed size")
 
+// ErrLeafReplaced reports that a regular leaf file was atomically replaced or disappeared during ReadContainedReviewFile.
+var ErrLeafReplaced = errors.New("contained leaf identity changed during read")
+
 // InspectRegularSingleLinkFile verifies that f is an open handle to a regular,
 // non-reparse, single-link (nlink == 1) file.
 func InspectRegularSingleLinkFile(f *os.File) error {
@@ -270,13 +273,15 @@ func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64
 	postLeafSt, err := curRoot.Lstat(leaf)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, fmt.Errorf("%w: leaf %s disappeared during read", ErrPathEscape, leaf)
+			return nil, nil, fmt.Errorf("%w: %w: leaf %s disappeared during read", ErrPathEscape, ErrLeafReplaced, leaf)
 		}
 		return nil, nil, fmt.Errorf("%w: post-lstat %s: %v", ErrPathEscape, leaf, err)
 	}
-	if !postLeafSt.Mode().IsRegular() || postLeafSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
-		!os.SameFile(preLeafSt, fdStat) || !os.SameFile(fdStat, postLeafSt) {
+	if !postLeafSt.Mode().IsRegular() || postLeafSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return nil, nil, fmt.Errorf("%w: leaf identity mismatch on %s", ErrPathEscape, leaf)
+	}
+	if !os.SameFile(preLeafSt, fdStat) || !os.SameFile(fdStat, postLeafSt) {
+		return nil, nil, fmt.Errorf("%w: %w: leaf identity mismatch on %s", ErrPathEscape, ErrLeafReplaced, leaf)
 	}
 	if maxBytes <= 0 {
 		maxBytes = maxConsumerFileBytes
@@ -365,8 +370,17 @@ func verifyPathStillReachesDescriptor(rootDir *os.Root, segments []string, expec
 	}
 	leaf := segments[len(segments)-1]
 	leafSt, err := cur.Lstat(leaf)
-	if err != nil || !leafSt.Mode().IsRegular() || leafSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !os.SameFile(expected, leafSt) {
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %w: leaf %s disappeared during read", ErrPathEscape, ErrLeafReplaced, leaf)
+		}
 		return fmt.Errorf("%w: leaf %s detached or changed during read", ErrPathEscape, leaf)
+	}
+	if !leafSt.Mode().IsRegular() || leafSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return fmt.Errorf("%w: leaf %s detached or changed during read", ErrPathEscape, leaf)
+	}
+	if !os.SameFile(expected, leafSt) {
+		return fmt.Errorf("%w: %w: leaf %s detached or changed during read", ErrPathEscape, ErrLeafReplaced, leaf)
 	}
 	return nil
 }
