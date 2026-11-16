@@ -8,13 +8,13 @@ Hardening`). It is not the post-merge closure artifact.
 
 ## Revisions
 
-* `last_code_affecting_head`: `7023b548953c244b7544047682ca3d72b1084724`
+* `last_code_affecting_head`: `ae3adc2c456ed333891ef02ff49b4d9f82b128a6`
 * Observed revision for the pre-readiness documentation consistency audit and
   persona review: `7023b548953c244b7544047682ca3d72b1084724` (initial
   multi-persona + `rubber-duck` + `Evidence Consistency Reviewer` audit at
   `45472cdf3e84c339a763fe9f82e411e19a07166f`, remediated in
-  `7023b548953c244b7544047682ca3d72b1084724`, and delta re-audited against the
-  candidate tree adding this record)
+  `7023b548953c244b7544047682ca3d72b128a6` / `7023b548953c244b7544047682ca3d72b1084724`,
+  and delta re-audited against the candidate tree updating this record)
 * Branch: `feat/wave-2-option-4-workflow-efficiency-write-bounda`
 
 The commit that adds this file is never named inside this file; the PR body
@@ -99,6 +99,27 @@ The commit that adds this file is never named inside this file; the PR body
     verification in the REST fallback.
   - `docs/copilot-review-gate.md`: reconciled `--force` audit, `DISABLED` exit
     code, `state_fingerprint`, and multi-page GraphQL pagination documentation.
+* PR #101 Copilot round-1 in-scope findings fixed in `ae3adc2c456ed333891ef02ff49b4d9f82b128a6`:
+  - `internal/ops/atomicwrite.go`, `reviewrecord.go`, `internal/gates/worktree.go`:
+    added `AtomicWriteManagedTextForRelPath` and `atomicWriteManagedTextChecked`
+    so workspace-relative classification paths are passed separately from
+    absolute write destinations (preserving unmanaged exclusions and recovery
+    intent digests).
+  - `internal/ops/reviewlock_unix.go`, `reviewlock_windows.go`: required
+    `Nlink == 1` in `inspectRegularSingleLinkFile` (rejecting unlinked `nlink==0`
+    handles), wrapped post-`Lstat` `OpenRoot`/`Open` failures and missing or
+    unopenable workspace roots with `ErrPathEscape` rather than `fs.ErrNotExist`,
+    and split Unix paths on `filepath.Separator` and `'/'` only so literal
+    backslashes in Unix filenames are preserved.
+  - `internal/checkpoint/finalize.go`: made Case (b) `archivePath` absolute
+    before calling `ops.ReadContainedReviewFile` so relative workspace roots
+    resolve accurately.
+  - `internal/gates/line_endings.go`: enforced full-buffer `utf8.Valid(data)`
+    before newline checks so exact-8192-byte invalid-UTF-8 files are excluded as
+    `ManagedTextBinaryRaw`.
+  - `docs/memory/2026-11-15/2026-11-15-ship-242-s-option4-workflow-efficiency-and-gate-hardening.md`:
+    qualified the `.gsd/config.yaml` carry-forward note as the implementation-phase
+    observation prior to operator commit `8e6c1700e410a3e0ecf16b3080463e40ba9960e9`.
 * Out-of-scope finding captured as a P-021 C2 `DEFERRED SCOPE EXPANSION` stash
   entry:
   - `F6580E6A`: add dead-PID (`IsProcessAlive`) stale-lock recovery and
@@ -125,7 +146,7 @@ The commit that adds this file is never named inside this file; the PR body
 ## Runtime Verification (validator evidence)
 
 * Verdict: `PASS` (`surface: cli`, `adapter: command`).
-* Observed at `last_code_affecting_head`: `7023b548953c244b7544047682ca3d72b1084724`.
+* Observed at `last_code_affecting_head`: `ae3adc2c456ed333891ef02ff49b4d9f82b128a6` (preceded by pre-PR baseline `7023b548953c244b7544047682ca3d72b1084724`).
 
 | Probe | Result |
 |---|---|
