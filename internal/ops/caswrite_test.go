@@ -5,9 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -526,4 +529,207 @@ func TestCASRefusesChangedLockOwnership(t *testing.T) {
 	if got, err := os.ReadFile(lock); err != nil || !bytes.Equal(got, replacement) {
 		t.Fatalf("foreign replacement lock modified: %q, %v", got, err)
 	}
+}
+
+func spawnDeadHelperPID(t *testing.T) int {
+	t.Helper()
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("cmd.exe", "/C", "exit 0")
+	} else {
+		cmd = exec.Command("true")
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start helper process: %v", err)
+	}
+	pid := cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("wait helper process: %v", err)
+	}
+	return pid
+}
+
+func TestCASWriteWithBackoff_RecoversDeadPIDStaleLockAndVerifiesReleaseToken(t *testing.T) {
+	const marker = "237.001-T:TestCASWriteWithBackoff_RecoversDeadPIDStaleLockAndVerifiesReleaseToken"
+
+	t.Run("recovers dead-PID stale lock with zero retries even when leftover recover guard exists", func(t *testing.T) {
+		root, rel := t.TempDir(), "doc.md"
+		writeCASFixture(t, root, rel, []byte("before\n"))
+		deadPID := spawnDeadHelperPID(t)
+		host, _ := os.Hostname()
+		lockPath := filepath.Join(root, "."+rel+".lock")
+		meta, err := json.Marshal(map[string]any{
+			"owner_digest": "dead-owner-token",
+			"pid":          deadPID,
+			"host":         host,
+			"agent":        "gsd",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(lockPath, append(meta, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate a leftover .lock.recover file from a previously crashed recoverer.
+		recoverPath := lockPath + ".recover"
+		if err := os.WriteFile(recoverPath, []byte(`{"pid":999999}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{
+			RandBytes: func(p []byte) error { clear(p); return nil },
+			Sleep: func(context.Context, time.Duration) error {
+				t.Fatalf("%s: unexpected sleep backoff on dead-PID stale lock", marker)
+				return nil
+			},
+		}, func(pre FilePreState) ([]byte, error) {
+			return []byte("after\n"), nil
+		})
+		if err != nil || res.Retries != 0 {
+			t.Fatalf("%s: CASWriteWithBackoff result=%+v err=%v, want retries=0 err=nil", marker, res, err)
+		}
+		if got := string(readCASFixture(t, root, rel)); got != "after\n" {
+			t.Fatalf("%s: got %q, want after\\n", marker, got)
+		}
+		if _, err := os.Lstat(recoverPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: leftover recover file not cleaned up: %v", marker, err)
+		}
+	})
+
+	t.Run("CASBatchWriteWithBackoff recovers dead-PID stale lock", func(t *testing.T) {
+		root := t.TempDir()
+		writeCASFixture(t, root, "a.md", []byte("a\n"))
+		writeCASFixture(t, root, "b.md", []byte("b\n"))
+		deadPID := spawnDeadHelperPID(t)
+		host, _ := os.Hostname()
+		lockPath := filepath.Join(root, ".b.md.lock")
+		meta, _ := json.Marshal(map[string]any{
+			"owner_digest": "dead-batch-token",
+			"pid":          deadPID,
+			"host":         host,
+		})
+		if err := os.WriteFile(lockPath, append(meta, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := CASBatchWriteWithBackoff(context.Background(), root, []string{"a.md", "b.md"}, CASBackoffConfig{
+			Sleep: func(context.Context, time.Duration) error {
+				t.Fatalf("%s: unexpected backoff on dead-PID batch lock", marker)
+				return nil
+			},
+		}, func(pre map[string]FilePreState) (map[string][]byte, error) {
+			return map[string][]byte{"a.md": []byte("A\n"), "b.md": []byte("B\n")}, nil
+		})
+		if err != nil {
+			t.Fatalf("%s: batch err=%v", marker, err)
+		}
+		if string(readCASFixture(t, root, "a.md")) != "A\n" || string(readCASFixture(t, root, "b.md")) != "B\n" {
+			t.Fatalf("%s: batch did not write", marker)
+		}
+	})
+
+	t.Run("refuses live PID, script pid=0, foreign host, and symlinked lock leaves", func(t *testing.T) {
+		root := t.TempDir()
+		host, _ := os.Hostname()
+
+		liveLock := filepath.Join(root, ".live.md.lock")
+		liveMeta, _ := json.Marshal(map[string]any{"owner_digest": "live", "pid": os.Getpid(), "host": host})
+		if err := os.WriteFile(liveLock, liveMeta, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := acquireSharedFileLock(filepath.Join(root, "live.md")); !errors.Is(err, ErrRecordingActive) {
+			t.Fatalf("%s: live PID lock err=%v, want ErrRecordingActive", marker, err)
+		}
+
+		scriptLock := filepath.Join(root, ".script.md.lock")
+		if err := os.WriteFile(scriptLock, []byte(`{"owner_digest":"script-owned"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := acquireSharedFileLock(filepath.Join(root, "script.md")); !errors.Is(err, ErrRecordingActive) {
+			t.Fatalf("%s: script lock err=%v, want ErrRecordingActive", marker, err)
+		}
+
+		foreignLock := filepath.Join(root, ".foreign.md.lock")
+		deadPID := spawnDeadHelperPID(t)
+		foreignMeta, _ := json.Marshal(map[string]any{"owner_digest": "foreign", "pid": deadPID, "host": "definitely-other-host.invalid"})
+		if err := os.WriteFile(foreignLock, foreignMeta, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := acquireSharedFileLock(filepath.Join(root, "foreign.md")); !errors.Is(err, ErrRecordingActive) {
+			t.Fatalf("%s: foreign host lock err=%v, want ErrRecordingActive", marker, err)
+		}
+
+		unknownAliveLock := filepath.Join(root, ".unknown.md.lock")
+		unknownMeta, _ := json.Marshal(map[string]any{"owner_digest": "unknown", "pid": deadPID, "host": host})
+		if err := os.WriteFile(unknownAliveLock, unknownMeta, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		prevAlive := isProcessAliveFunc
+		isProcessAliveFunc = func(int) bool { return true }
+		_, unknownErr := acquireSharedFileLock(filepath.Join(root, "unknown.md"))
+		isProcessAliveFunc = prevAlive
+		if !errors.Is(unknownErr, ErrRecordingActive) {
+			t.Fatalf("%s: unknown/access-denied PID lock err=%v, want ErrRecordingActive", marker, unknownErr)
+		}
+		t.Cleanup(func() { isProcessAliveFunc = prevAlive })
+
+		target := filepath.Join(root, "real.lock")
+		if err := os.WriteFile(target, []byte(`{"owner_digest":"sym","pid":999999}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		symLock := filepath.Join(root, ".sym.md.lock")
+		if err := os.Symlink(target, symLock); err == nil {
+			if _, err := acquireSharedFileLock(filepath.Join(root, "sym.md")); !errors.Is(err, ErrPathEscape) {
+				t.Fatalf("%s: symlinked lock err=%v, want ErrPathEscape", marker, err)
+			}
+			// Also test symlinked .lock.recover leaf.
+			recTarget := filepath.Join(root, "real.recover")
+			if err := os.WriteFile(recTarget, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			recDocLock := filepath.Join(root, ".symrec.md.lock")
+			recMeta, _ := json.Marshal(map[string]any{"owner_digest": "symrec", "pid": deadPID, "host": host})
+			if err := os.WriteFile(recDocLock, recMeta, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(recTarget, recDocLock+".recover"); err == nil {
+				if _, err := acquireSharedFileLock(filepath.Join(root, "symrec.md")); !errors.Is(err, ErrPathEscape) {
+					t.Fatalf("%s: symlinked recover lock err=%v, want ErrPathEscape", marker, err)
+				}
+			}
+		}
+	})
+
+	t.Run("release refuses tampered owner_digest and multiply linked lock leaf", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "tamper.md")
+		lock, err := acquireSharedFileLock(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Tamper with owner_digest.
+		if err := os.WriteFile(lock.path, []byte(`{"owner_digest":"tampered","pid":1}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := lock.release(); err == nil {
+			t.Fatalf("%s: release succeeded despite tampered owner_digest", marker)
+		}
+		if _, err := os.Lstat(lock.path); err != nil {
+			t.Fatalf("%s: tampered lock was removed: %v", marker, err)
+		}
+
+		target2 := filepath.Join(root, "hardlink.md")
+		lock2, err := acquireSharedFileLock(target2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hardLink := filepath.Join(root, "hardlink.alias")
+		if err := os.Link(lock2.path, hardLink); err == nil {
+			if err := lock2.release(); err == nil {
+				t.Fatalf("%s: release succeeded despite nlink > 1", marker)
+			}
+			if _, err := os.Lstat(lock2.path); err != nil {
+				t.Fatalf("%s: multiply-linked lock was removed: %v", marker, err)
+			}
+		}
+	})
 }

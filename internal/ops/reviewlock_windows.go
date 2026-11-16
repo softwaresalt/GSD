@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -108,6 +109,9 @@ func acquireOSLockFile(lockAbs string) (func(), error) {
 
 // ErrReadContainedOversized reports that a workspace-contained file exceeded the caller's size bound.
 var ErrReadContainedOversized = errors.New("contained file exceeds maximum allowed size")
+
+// ErrLeafReplaced reports that a regular leaf file was atomically replaced or disappeared during ReadContainedReviewFile.
+var ErrLeafReplaced = errors.New("contained leaf identity changed during read")
 
 // InspectRegularSingleLinkFile verifies that f is an open handle to a regular,
 // non-reparse, single-link (nlink == 1) file.
@@ -269,13 +273,15 @@ func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64
 	postLeafSt, err := curRoot.Lstat(leaf)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, fmt.Errorf("%w: leaf %s disappeared during read", ErrPathEscape, leaf)
+			return nil, nil, fmt.Errorf("%w: %w: leaf %s disappeared during read", ErrPathEscape, ErrLeafReplaced, leaf)
 		}
 		return nil, nil, fmt.Errorf("%w: post-lstat %s: %v", ErrPathEscape, leaf, err)
 	}
-	if !postLeafSt.Mode().IsRegular() || postLeafSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
-		!os.SameFile(preLeafSt, fdStat) || !os.SameFile(fdStat, postLeafSt) {
+	if !postLeafSt.Mode().IsRegular() || postLeafSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return nil, nil, fmt.Errorf("%w: leaf identity mismatch on %s", ErrPathEscape, leaf)
+	}
+	if !os.SameFile(preLeafSt, fdStat) || !os.SameFile(fdStat, postLeafSt) {
+		return nil, nil, fmt.Errorf("%w: %w: leaf identity mismatch on %s", ErrPathEscape, ErrLeafReplaced, leaf)
 	}
 	if maxBytes <= 0 {
 		maxBytes = maxConsumerFileBytes
@@ -364,8 +370,17 @@ func verifyPathStillReachesDescriptor(rootDir *os.Root, segments []string, expec
 	}
 	leaf := segments[len(segments)-1]
 	leafSt, err := cur.Lstat(leaf)
-	if err != nil || !leafSt.Mode().IsRegular() || leafSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !os.SameFile(expected, leafSt) {
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %w: leaf %s disappeared during read", ErrPathEscape, ErrLeafReplaced, leaf)
+		}
 		return fmt.Errorf("%w: leaf %s detached or changed during read", ErrPathEscape, leaf)
+	}
+	if !leafSt.Mode().IsRegular() || leafSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return fmt.Errorf("%w: leaf %s detached or changed during read", ErrPathEscape, leaf)
+	}
+	if !os.SameFile(expected, leafSt) {
+		return fmt.Errorf("%w: %w: leaf %s detached or changed during read", ErrPathEscape, ErrLeafReplaced, leaf)
 	}
 	return nil
 }
@@ -404,21 +419,32 @@ func inspectRegularSingleLinkFile(f *os.File) error {
 const (
 	processQueryLimitedInformation = 0x1000
 	stillActiveExitCode            = 259
+	errorInvalidParameter          = syscall.Errno(87)
+)
+
+var (
+	openProcessFunc        = syscall.OpenProcess
+	getExitCodeProcessFunc = syscall.GetExitCodeProcess
+	closeHandleFunc        = syscall.CloseHandle
 )
 
 // IsProcessAlive reports whether pid refers to a currently running OS process.
 func IsProcessAlive(pid int) bool {
-	if pid <= 0 {
+	if pid <= 0 || uint64(pid) > math.MaxUint32 {
 		return false
 	}
-	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
+	h, err := openProcessFunc(processQueryLimitedInformation, false, uint32(pid))
 	if err != nil {
-		return false
+		if errors.Is(err, errorInvalidParameter) {
+			return false
+		}
+		// ERROR_ACCESS_DENIED and any unknown OpenProcess error fail closed as alive/unknown.
+		return true
 	}
-	defer func() { _ = syscall.CloseHandle(h) }()
+	defer func() { _ = closeHandleFunc(h) }()
 	var code uint32
-	if err := syscall.GetExitCodeProcess(h, &code); err != nil {
-		return false
+	if err := getExitCodeProcessFunc(h, &code); err != nil {
+		return true
 	}
 	return code == stillActiveExitCode
 }

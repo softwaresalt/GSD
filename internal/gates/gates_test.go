@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -2597,4 +2598,147 @@ engine_compatibility:
 	if !seqOK || len(seqResolved) != 1 || seqResolved[0] != "0.9" {
 		t.Fatalf("%s: config sequence override = %v, %t; want [0.9], true", marker, seqResolved, seqOK)
 	}
+}
+
+func TestRunAllGates_AbortsBeforeExpensiveGatesOnLineEndingPreflightFailureAndCLIBaseFlag(t *testing.T) {
+	const marker = "237.010-T:TestRunAllGates_AbortsBeforeExpensiveGatesOnLineEndingPreflightFailureAndCLIBaseFlag"
+
+	initGitRepo := func(t *testing.T) string {
+		t.Helper()
+		ws := t.TempDir()
+		run := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = ws
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		run("init", "-b", "main")
+		run("config", "user.name", "Test")
+		run("config", "user.email", "test@example.com")
+		if err := os.WriteFile(filepath.Join(ws, "clean.go"), []byte("package main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run("add", "clean.go")
+		run("commit", "-m", "init")
+		return ws
+	}
+
+	t.Run("RunAllGates aborts before subprocess gates on CRLF/BOM/loneCR/missingEOF", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			content []byte
+		}{
+			{name: "crlf", content: []byte("package main\r\n")},
+			{name: "lone_cr", content: []byte("package main\rfunc f() {}\n")},
+			{name: "bom", content: []byte("\xef\xbb\xbfpackage main\n")},
+			{name: "missing_eof_nl", content: []byte("package main")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ws := initGitRepo(t)
+				target := filepath.Join(ws, "dirty.go")
+				if err := os.WriteFile(target, tc.content, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				changed, err := DiscoverChangedFilesStrict(ws, false, "")
+				if err != nil {
+					t.Fatalf("%s: DiscoverChangedFilesStrict failed: %v", marker, err)
+				}
+				if len(changed) != 1 || changed[0] != "dirty.go" {
+					t.Fatalf("%s: changed=%v, want [dirty.go]", marker, changed)
+				}
+
+				origSub := RunSubprocessGateFunc
+				t.Cleanup(func() { RunSubprocessGateFunc = origSub })
+				subCalls := 0
+				RunSubprocessGateFunc = func([]string, string, time.Duration) (int, string, string, bool, error) {
+					subCalls++
+					return 0, "ok", "", false, nil
+				}
+				cfg := GateConfig{
+					AttemptCeiling: 3,
+					Checks: []CheckCommand{
+						{Name: "go-test", CheckType: "test", Command: "go test ./...", Required: true},
+					},
+				}
+				passed, results := RunAllGates(cfg, ws, changed, nil, true)
+				if passed || subCalls != 0 || len(results) != 1 || results[0].Name != "line-endings-preflight" || !strings.Contains(results[0].FailureReason, "LINE_ENDING_PREFLIGHT_FAILED") {
+					t.Fatalf("%s: %s passed=%v subCalls=%d results=%+v", marker, tc.name, passed, subCalls, results)
+				}
+			})
+		}
+	})
+
+	t.Run("RunAllGates runs configured checks when changed files are clean LF", func(t *testing.T) {
+		ws := initGitRepo(t)
+		if err := os.WriteFile(filepath.Join(ws, "ok.go"), []byte("package main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		origSub := RunSubprocessGateFunc
+		t.Cleanup(func() { RunSubprocessGateFunc = origSub })
+		subCalls := 0
+		RunSubprocessGateFunc = func([]string, string, time.Duration) (int, string, string, bool, error) {
+			subCalls++
+			return 0, "ok\tpkg\t0.1s\nPASS\n", "", false, nil
+		}
+		cfg := GateConfig{
+			AttemptCeiling: 3,
+			Checks: []CheckCommand{
+				{Name: "go-test", CheckType: "test", Command: "go test ./...", Required: true},
+			},
+		}
+		passed, results := RunAllGates(cfg, ws, []string{"ok.go"}, nil, true)
+		if !passed || subCalls != 1 || len(results) != 1 || results[0].Name != "go-test" {
+			t.Fatalf("%s: clean RunAllGates passed=%v subCalls=%d results=%+v", marker, passed, subCalls, results)
+		}
+	})
+
+	t.Run("DiscoverChangedFilesStrict and SinceBase handle revision forms, spaces/unicode, staged-only, and invalid refs", func(t *testing.T) {
+		ws := initGitRepo(t)
+		run := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = ws
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		spaceFile := "dir with space/café file.go"
+		if err := os.MkdirAll(filepath.Join(ws, "dir with space"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, filepath.FromSlash(spaceFile)), []byte("package main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Staged-only file discovered in no-base mode without quotepath escaping.
+		run("add", spaceFile)
+		gotNoBase, err := DiscoverChangedFilesStrict(ws, false, "")
+		if err != nil || len(gotNoBase) != 1 || gotNoBase[0] != spaceFile {
+			t.Fatalf("%s: no-base staged space/unicode = %v, err=%v; want [%q]", marker, gotNoBase, err, spaceFile)
+		}
+
+		// Commit second revision so HEAD~1 / HEAD^ / main~1 work.
+		run("commit", "-m", "second")
+		for _, ref := range []string{"HEAD~1", "HEAD^", "main~1", "HEAD"} {
+			got, err := DiscoverChangedFilesSinceBase(ws, ref)
+			if err != nil {
+				t.Fatalf("%s: DiscoverChangedFilesSinceBase(%q) err=%v", marker, ref, err)
+			}
+			if ref != "HEAD" && (len(got) != 1 || got[0] != spaceFile) {
+				t.Fatalf("%s: DiscoverChangedFilesSinceBase(%q) = %v, want [%q]", marker, ref, got, spaceFile)
+			}
+		}
+
+		for _, badRef := range []string{"", "   ", "--upload-pack=evil", "main:evil", "nonexistent-ref-deadbeef", "HEAD\n--evil"} {
+			if _, err := DiscoverChangedFilesSinceBase(ws, badRef); err == nil {
+				t.Fatalf("%s: expected error for invalid baseRef %q", marker, badRef)
+			}
+		}
+		for _, badRef := range []string{"--upload-pack=evil", "main:evil", "nonexistent-ref-deadbeef"} {
+			if _, err := DiscoverChangedFilesStrict(ws, false, badRef); err == nil {
+				t.Fatalf("%s: expected error for invalid DiscoverChangedFilesStrict baseRef %q", marker, badRef)
+			}
+		}
+	})
 }

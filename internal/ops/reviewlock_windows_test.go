@@ -126,3 +126,54 @@ func TestAcquireAndReleaseOSLockFileClosesHandleCleanly(t *testing.T) {
 	}
 	_ = FindDescendantPIDs(os.Getpid())
 }
+
+func TestIsProcessAliveWindowsSeams(t *testing.T) {
+	origOpen := openProcessFunc
+	origExit := getExitCodeProcessFunc
+	origClose := closeHandleFunc
+	t.Cleanup(func() {
+		openProcessFunc = origOpen
+		getExitCodeProcessFunc = origExit
+		closeHandleFunc = origClose
+	})
+	closedHandles := 0
+	closeHandleFunc = func(syscall.Handle) error {
+		closedHandles++
+		return nil
+	}
+
+	// ERROR_ACCESS_DENIED (5) must fail closed as alive (true).
+	openProcessFunc = func(uint32, bool, uint32) (syscall.Handle, error) {
+		return 0, errorAccessDenied
+	}
+	if !IsProcessAlive(12345) {
+		t.Fatal("IsProcessAlive must return true on ERROR_ACCESS_DENIED")
+	}
+
+	// ERROR_INVALID_PARAMETER (87) must report dead (false).
+	openProcessFunc = func(uint32, bool, uint32) (syscall.Handle, error) {
+		return 0, errorInvalidParameter
+	}
+	if IsProcessAlive(12345) {
+		t.Fatal("IsProcessAlive must return false on ERROR_INVALID_PARAMETER")
+	}
+
+	// GetExitCodeProcess failure on a valid handle must fail closed as alive (true).
+	openProcessFunc = func(uint32, bool, uint32) (syscall.Handle, error) {
+		return syscall.Handle(42), nil
+	}
+	getExitCodeProcessFunc = func(syscall.Handle, *uint32) error {
+		return errors.New("exit code query failed")
+	}
+	if !IsProcessAlive(12345) {
+		t.Fatal("IsProcessAlive must return true when GetExitCodeProcess fails")
+	}
+	if closedHandles != 1 {
+		t.Fatalf("closedHandles = %d, want 1", closedHandles)
+	}
+
+	// Non-positive or >uint32 PID must return false without calling OpenProcess.
+	if IsProcessAlive(0) || IsProcessAlive(-1) || IsProcessAlive(1<<33) {
+		t.Fatal("IsProcessAlive must return false for out-of-range PIDs")
+	}
+}

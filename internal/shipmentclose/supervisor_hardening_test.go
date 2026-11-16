@@ -328,3 +328,135 @@ func TestPairLockReleaseRetriesTransientRemoveFailure(t *testing.T) {
 		errf(t, "Release must retry a transient remove failure until the lock file is gone")
 	}
 }
+
+func TestCloseJournalAndEvidenceProducersEmitCanonicalLFWithoutMutatingRawStreams(t *testing.T) {
+	const marker = "237.009-T:TestCloseJournalAndEvidenceProducersEmitCanonicalLFWithoutMutatingRawStreams"
+
+	assertCanonicalLFJSON := func(t *testing.T, p string) {
+		t.Helper()
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("%s: read %s: %v", marker, p, err)
+		}
+		if len(b) == 0 || b[len(b)-1] != '\n' {
+			t.Fatalf("%s: %s missing trailing LF", marker, p)
+		}
+		if len(b) >= 2 && b[len(b)-2] == '\n' {
+			t.Fatalf("%s: %s has duplicate trailing LF", marker, p)
+		}
+		if strings.Contains(string(b), "\r") {
+			t.Fatalf("%s: %s contains CR bytes", marker, p)
+		}
+		if len(b) >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF {
+			t.Fatalf("%s: %s contains UTF-8 BOM", marker, p)
+		}
+	}
+
+	ws := t.TempDir()
+	jDir := JournalDir(ws, "050-S", "050-F")
+	if err := os.MkdirAll(jDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// NormalizeCloseJSONBytes strips BOM, CRLF, lone CR, and duplicate trailing newlines.
+	rawIn := []byte("\xef\xbb\xbf{\"a\":\"x\"}\r\n\r\n")
+	norm := NormalizeCloseJSONBytes(filepath.Join(jDir, "meta.json"), rawIn)
+	if string(norm) != "{\"a\":\"x\"}\n" {
+		t.Fatalf("%s: NormalizeCloseJSONBytes = %q, want single-LF normalized JSON", marker, norm)
+	}
+
+	// SaveJournal writes canonical LF meta.json and outcome.json.
+	rc := 0
+	j := &CloseJournal{
+		SchemaVersion: 1,
+		RunID:         strings.Repeat("a", 32),
+		ShipmentID:    "050-S",
+		FeatureID:     "050-F",
+		State:         "complete",
+		ExitCode:      &rc,
+		Outcome:       "shipped",
+		Failures:      []string{"line1\r\nline2\rline3"},
+	}
+	if err := SaveJournal(jDir, j); err != nil {
+		t.Fatalf("%s: SaveJournal failed: %v", marker, err)
+	}
+	assertCanonicalLFJSON(t, filepath.Join(jDir, "meta.json"))
+	assertCanonicalLFJSON(t, filepath.Join(jDir, "outcome.json"))
+
+	// Handshake records write canonical LF authorize.json and exit.json.
+	if err := WriteAuthorizeRecord(jDir, AuthorizeRecord{
+		SchemaVersion: 1,
+		RunID:         j.RunID,
+		Nonce:         strings.Repeat("b", 32),
+		ParentPID:     os.Getpid(),
+		ShipmentID:    "050-S",
+		FeatureID:     "050-F",
+		IssuedAtUTC:   UTCNow(),
+		ExpiresAtUTC:  UTCNow(),
+	}); err != nil {
+		t.Fatalf("%s: WriteAuthorizeRecord failed: %v", marker, err)
+	}
+	assertCanonicalLFJSON(t, filepath.Join(jDir, AuthorizeFileName))
+
+	if err := WriteExitRecord(jDir, "complete", 0, "post_close", nil); err != nil {
+		t.Fatalf("%s: WriteExitRecord failed: %v", marker, err)
+	}
+	assertCanonicalLFJSON(t, filepath.Join(jDir, ExitFileName))
+
+	// WriteCappedStream preserves raw bytes (BOM + CRLF + no trailing LF) without mutation.
+	rawContent := "\xef\xbb\xbfraw\r\nstream\rno-eof"
+	if _, err := WriteCappedStream(filepath.Join(jDir, "stdout.raw"), rawContent); err != nil {
+		t.Fatalf("%s: WriteCappedStream stdout failed: %v", marker, err)
+	}
+	gotRaw, err := os.ReadFile(filepath.Join(jDir, "stdout.raw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotRaw) != rawContent {
+		t.Fatalf("%s: stdout.raw mutated: got %q, want %q", marker, gotRaw, rawContent)
+	}
+
+	// WriteEvidenceRecord enforces MaxPreCloseEvidenceJSONBytes on pre_close/invoking, and MaxEvidenceJSONBytes overall.
+	tooBigPre := map[string]any{
+		"schema_version": 1,
+		"shipment_id":    "050-S",
+		"feature_id":     "050-F",
+		"phase":          "invoking",
+		"pad":            strings.Repeat("p", MaxPreCloseEvidenceJSONBytes+1024),
+	}
+	if _, err := WriteEvidenceRecord(ws, "050-S", "050-F", tooBigPre); err == nil {
+		t.Fatalf("%s: expected error for >2MiB invoking evidence record", marker)
+	}
+
+	nearLimitInvoking := map[string]any{
+		"schema_version": 1,
+		"shipment_id":    "050-S",
+		"feature_id":     "050-F",
+		"phase":          "invoking",
+		"pad":            strings.Repeat("q", MaxPreCloseEvidenceJSONBytes-4096),
+	}
+	evPath, err := WriteEvidenceRecord(ws, "050-S", "050-F", nearLimitInvoking)
+	if err != nil {
+		t.Fatalf("%s: near-2MiB invoking record failed: %v", marker, err)
+	}
+	assertCanonicalLFJSON(t, evPath)
+
+	// Finalizing to post_close on top of near-2MiB invoking payload succeeds within 4MiB, while >4MiB fails.
+	nearLimitInvoking["phase"] = "post_close"
+	nearLimitInvoking["post_close"] = map[string]any{"postcondition_verdict": "pass"}
+	if _, err := WriteEvidenceRecord(ws, "050-S", "050-F", nearLimitInvoking); err != nil {
+		t.Fatalf("%s: near-2MiB invoking->post_close failed: %v", marker, err)
+	}
+	assertCanonicalLFJSON(t, evPath)
+
+	tooBigPost := map[string]any{
+		"schema_version": 1,
+		"shipment_id":    "050-S",
+		"feature_id":     "050-F",
+		"phase":          "post_close",
+		"pad":            strings.Repeat("z", MaxEvidenceJSONBytes+1024),
+	}
+	if _, err := WriteEvidenceRecord(ws, "050-S", "050-F", tooBigPost); err == nil {
+		t.Fatalf("%s: expected error for >4MiB post_close evidence record", marker)
+	}
+}

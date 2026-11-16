@@ -18,7 +18,192 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/ops"
 )
+
+const (
+	// MaxEvidenceJSONBytes bounds the maximum serialized size of an evidence record JSON file (4 MiB).
+	MaxEvidenceJSONBytes = 4 * 1024 * 1024
+	// MaxPreCloseEvidenceJSONBytes bounds pre_close and invoking evidence records (2 MiB) so post-close finalization and recovery retain 2 MiB headroom.
+	MaxPreCloseEvidenceJSONBytes = 2 * 1024 * 1024
+)
+
+var errEvidenceRecordReplacedDuringRead = errors.New("existing evidence record replaced concurrently")
+
+func readVerifiedEvidenceRecord(evPath string) (map[string]any, []byte, bool, error) {
+	cleanEvPath := filepath.Clean(evPath)
+	parentDir := filepath.Dir(cleanEvPath)
+	if pinfo, perr := os.Lstat(parentDir); perr == nil {
+		if backlogroot.IsSymlinkOrReparsePoint(parentDir) || !pinfo.IsDir() || pinfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return nil, nil, true, errors.New("existing evidence record parent directory is a symlink, reparse point, or non-directory")
+		}
+	} else if !errors.Is(perr, os.ErrNotExist) {
+		return nil, nil, true, fmt.Errorf("existing evidence record parent directory cannot be inspected: %w", perr)
+	}
+	linfo, lerr := os.Lstat(cleanEvPath)
+	isLink := backlogroot.IsSymlinkOrReparsePoint(cleanEvPath)
+	if errors.Is(lerr, os.ErrNotExist) && !isLink {
+		return nil, nil, false, nil
+	}
+	if isLink || lerr != nil || !linfo.Mode().IsRegular() || linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return nil, nil, true, errors.New("existing evidence record is a symlink, reparse point, or non-regular file")
+	}
+	raw, fdStat, err := ops.ReadContainedReviewFile(parentDir, filepath.Base(cleanEvPath), MaxEvidenceJSONBytes)
+	if errors.Is(err, ops.ErrLeafReplaced) {
+		return nil, nil, true, fmt.Errorf("%w: %w", errEvidenceRecordReplacedDuringRead, err)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, false, errEvidenceRecordReplacedDuringRead
+	}
+	if errors.Is(err, ops.ErrReadContainedOversized) {
+		return nil, nil, true, fmt.Errorf("existing evidence record exceeds maximum allowed size (%d bytes): %w", MaxEvidenceJSONBytes, err)
+	}
+	if err != nil {
+		return nil, nil, true, fmt.Errorf("existing evidence record cannot be read safely: %w", err)
+	}
+	if !os.SameFile(linfo, fdStat) {
+		return nil, nil, true, fmt.Errorf("%w: changed while opening", errEvidenceRecordReplacedDuringRead)
+	}
+	postSt, perr := os.Lstat(cleanEvPath)
+	if perr != nil {
+		if errors.Is(perr, os.ErrNotExist) {
+			return nil, nil, true, fmt.Errorf("%w: disappeared while reading", errEvidenceRecordReplacedDuringRead)
+		}
+		return nil, nil, true, errors.New("existing evidence record changed while reading")
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(cleanEvPath) || !postSt.Mode().IsRegular() || postSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return nil, nil, true, errors.New("existing evidence record is a symlink, reparse point, or non-regular file")
+	}
+	if !os.SameFile(fdStat, postSt) {
+		return nil, nil, true, fmt.Errorf("%w: changed while reading", errEvidenceRecordReplacedDuringRead)
+	}
+	var rec map[string]any
+	if json.Unmarshal(raw, &rec) != nil {
+		return nil, nil, true, errors.New("existing evidence record is malformed JSON")
+	}
+	return rec, raw, true, nil
+}
+
+// ReadAndVerifyPairEvidenceRecord reads an evidence record safely and verifies its shipment_id and feature_id match.
+func ReadAndVerifyPairEvidenceRecord(evPath, shipmentID, featureID string) (map[string]any, []byte, bool, error) {
+	rec, raw, exists, err := readVerifiedEvidenceRecord(evPath)
+	if !exists || err != nil {
+		return nil, nil, exists, err
+	}
+	recShipment, ok := rec["shipment_id"].(string)
+	if !ok || recShipment != shipmentID {
+		return nil, nil, true, errors.New("existing evidence record shipment_id does not match requested shipment")
+	}
+	if featureID != "" {
+		recFeature, ok := rec["feature_id"].(string)
+		if !ok || recFeature != featureID {
+			return nil, nil, true, errors.New("existing evidence record feature_id does not match requested feature")
+		}
+	} else if rawFeature, hasFeature := rec["feature_id"]; hasFeature && rawFeature != nil {
+		if s, ok := rawFeature.(string); !ok || s != "" {
+			return nil, nil, true, errors.New("existing evidence record feature_id does not match empty requested feature")
+		}
+	}
+	return rec, raw, true, nil
+}
+
+// rawEvidenceLeafPath inspects the uncanonicalized evidence path and its docs/closure/evidence
+// directory components before BuildEvidencePath resolves symlinks.
+func rawEvidenceLeafPath(workspaceRoot, shipmentID, featureID string) (string, error) {
+	vShip, err := gates.ValidateClosureID(shipmentID, "shipment_id")
+	if err != nil {
+		return "", err
+	}
+	vFeat, err := gates.ValidateClosureID(featureID, "feature_id")
+	if err != nil {
+		return "", err
+	}
+	absWS, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return "", err
+	}
+	cur := absWS
+	for _, seg := range []string{"docs", "closure", "evidence"} {
+		cur = filepath.Join(cur, seg)
+		isLink := backlogroot.IsSymlinkOrReparsePoint(cur)
+		info, lerr := os.Lstat(cur)
+		if errors.Is(lerr, os.ErrNotExist) && !isLink {
+			return filepath.Join(absWS, "docs", "closure", "evidence", fmt.Sprintf("%s-%s-close-evidence.json", vShip, vFeat)), nil
+		}
+		if isLink || lerr != nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+			return filepath.Join(absWS, "docs", "closure", "evidence", fmt.Sprintf("%s-%s-close-evidence.json", vShip, vFeat)),
+				errors.New("existing evidence record parent directory is a symlink, reparse point, or non-directory")
+		}
+	}
+	rawEvPath := filepath.Join(cur, fmt.Sprintf("%s-%s-close-evidence.json", vShip, vFeat))
+	isLink := backlogroot.IsSymlinkOrReparsePoint(rawEvPath)
+	info, lerr := os.Lstat(rawEvPath)
+	if errors.Is(lerr, os.ErrNotExist) && !isLink {
+		return rawEvPath, nil
+	}
+	if isLink || lerr != nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return rawEvPath, errors.New("existing evidence record is a symlink, reparse point, or non-regular file")
+	}
+	return rawEvPath, nil
+}
+
+func checkPreClosePayloadBudget(evPath string, record map[string]any) error {
+	b, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	redacted := Redact(string(b)) + "\n"
+	normalized := NormalizeCloseJSONBytes(evPath, []byte(redacted))
+	if len(normalized) > MaxPreCloseEvidenceJSONBytes {
+		return fmt.Errorf("pre-close evidence record exceeds %d-byte limit (%d bytes)", MaxPreCloseEvidenceJSONBytes, len(normalized))
+	}
+	return nil
+}
+
+// checkCascadeFinalSizeBudget conservatively bounds the projected post_close evidence size
+// before CreateJournal or `backlogit shipment ship` mutates the backlog.
+var cascadeFinalOverheadEstimate int
+
+func checkCascadeFinalSizeBudget(evPath string, invokingRecord map[string]any, preClose map[string]any, bundleOverheadEstimate int) error {
+	if err := checkPreClosePayloadBudget(evPath, invokingRecord); err != nil {
+		return err
+	}
+	preBytes, err := json.MarshalIndent(preClose, "", "  ")
+	if err != nil {
+		return err
+	}
+	invBytes, err := json.MarshalIndent(invokingRecord, "", "  ")
+	if err != nil {
+		return err
+	}
+	// post_close retains invoking's pre_close AND embeds bundle.ToMap(), which repeats
+	// pre_*_snapshots and adds post_*_snapshots of comparable size plus invocation/bundle fields.
+	const finalDiagnosticHeadroom = 256 * 1024
+	projected := len(invBytes) + 2*len(preBytes) + bundleOverheadEstimate + finalDiagnosticHeadroom
+	if projected > MaxEvidenceJSONBytes {
+		return fmt.Errorf("projected post_close evidence record (%d bytes) exceeds %d-byte limit; refusing to invoke shipment ship", projected, MaxEvidenceJSONBytes)
+	}
+	return nil
+}
+
+func boundDiagnosticStrings(items []string, maxItems, maxItemBytes int) []string {
+	if len(items) == 0 {
+		return items
+	}
+	limit := len(items)
+	if limit > maxItems {
+		limit = maxItems
+	}
+	out := make([]string, 0, limit)
+	for i := 0; i < limit; i++ {
+		s := items[i]
+		if len(s) > maxItemBytes {
+			s = s[:maxItemBytes] + "...[truncated]"
+		}
+		out = append(out, s)
+	}
+	return out
+}
 
 var (
 	sha40Re                  = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -383,6 +568,15 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 		return CascadeCloseOutcome{ExitCode: ExitLocked, Message: msg, Failures: []string{msg}}
 	}
 	var supersedesRunID string
+	rawEvPath, leafErr := rawEvidenceLeafPath(workspaceRoot, shipmentID, featureID)
+	if leafErr != nil && rawEvPath != "" {
+		return CascadeCloseOutcome{
+			ExitCode:     ExitLocked,
+			Message:      leafErr.Error(),
+			EvidencePath: strPtr(rawEvPath),
+			Failures:     []string{leafErr.Error()},
+		}
+	}
 	evPath, err := BuildEvidencePath(workspaceRoot, shipmentID, featureID)
 	if err != nil {
 		return CascadeCloseOutcome{
@@ -402,23 +596,14 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 	}
 	defer pairLock.Release()
 
-	if info, err := os.Stat(evPath); err == nil && info.Mode().IsRegular() {
-		raw, err := os.ReadFile(evPath)
-		if err != nil {
-			return CascadeCloseOutcome{
-				ExitCode: ExitLocked,
-				Message:  "existing evidence record cannot be read",
-				Failures: []string{"existing evidence record cannot be read"},
-			}
+	if existing, raw, exists, readErr := ReadAndVerifyPairEvidenceRecord(evPath, shipmentID, featureID); exists && readErr != nil {
+		return CascadeCloseOutcome{
+			ExitCode:     ExitLocked,
+			Message:      readErr.Error(),
+			EvidencePath: strPtr(evPath),
+			Failures:     []string{readErr.Error()},
 		}
-		var existing map[string]any
-		if json.Unmarshal(raw, &existing) != nil {
-			return CascadeCloseOutcome{
-				ExitCode: ExitLocked,
-				Message:  "existing evidence record is malformed JSON",
-				Failures: []string{"existing evidence record is malformed JSON"},
-			}
-		}
+	} else if exists {
 		if existing["phase"] == "invoking" {
 			recAvail, _ := EvaluateRecoveryAvailability("invoking", false, nil, LivenessReport{}, nil)
 			return CascadeCloseOutcome{
@@ -496,6 +681,13 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 	if supersedesRunID != "" {
 		record["supersedes_run_id"] = supersedesRunID
 	}
+	if err := checkPreClosePayloadBudget(evPath, record); err != nil {
+		return CascadeCloseOutcome{
+			ExitCode: ExitInput,
+			Message:  err.Error(),
+			Failures: []string{err.Error()},
+		}
+	}
 
 	writtenPath, err := WriteEvidenceRecord(workspaceRoot, shipmentID, featureID, record)
 	if err != nil {
@@ -550,18 +742,10 @@ func newShipCommand(ctx context.Context, argv []string, cwd string) *exec.Cmd {
 }
 
 // loadEvidenceRecordMap reads and parses the evidence record at evPath, returning nil when it is missing,
-// unreadable, not a regular file, or a symlink.
+// unreadable, not a regular file, oversized, or a symlink.
 func loadEvidenceRecordMap(evPath string) map[string]any {
-	info, err := os.Lstat(evPath)
-	if err != nil || !info.Mode().IsRegular() || backlogroot.IsSymlinkOrReparsePoint(evPath) {
-		return nil
-	}
-	raw, err := os.ReadFile(evPath)
+	rec, _, _, err := readVerifiedEvidenceRecord(evPath)
 	if err != nil {
-		return nil
-	}
-	var rec map[string]any
-	if json.Unmarshal(raw, &rec) != nil {
 		return nil
 	}
 	return rec
@@ -606,7 +790,11 @@ func pairLockFailure(err error) (int, string) {
 
 // inspectLockedPairRecoveryAvailable reports, read-only, whether a pair that refused the lock holds a recoverable invoking record.
 func inspectLockedPairRecoveryAvailable(workspaceRoot, shipmentID, featureID, evPath string) bool {
-	phase, _ := loadEvidenceRecordMap(evPath)["phase"].(string)
+	rec, _, exists, readErr := ReadAndVerifyPairEvidenceRecord(evPath, shipmentID, featureID)
+	phase := ""
+	if exists && readErr == nil && rec != nil {
+		phase, _ = rec["phase"].(string)
+	}
 	lock, locked, _ := ObservePairLock(workspaceRoot, shipmentID, featureID)
 	var liveness LivenessReport
 	if lock != nil {
@@ -696,6 +884,15 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		}
 	}
 
+	rawEvPath, leafErr := rawEvidenceLeafPath(opts.Workspace, opts.ShipmentID, opts.FeatureID)
+	if leafErr != nil && rawEvPath != "" {
+		return CascadeCloseOutcome{
+			ExitCode:     ExitLocked,
+			Message:      leafErr.Error(),
+			EvidencePath: strPtr(rawEvPath),
+			Failures:     []string{leafErr.Error()},
+		}
+	}
 	evPath, err := BuildEvidencePath(opts.Workspace, opts.ShipmentID, opts.FeatureID)
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
@@ -729,15 +926,9 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	defer lock.Release()
 
 	var priorRecord map[string]any
-	if info, err := os.Stat(evPath); err == nil && info.Mode().IsRegular() {
-		raw, err := os.ReadFile(evPath)
-		if err != nil {
-			return CascadeCloseOutcome{ExitCode: ExitLocked, Message: "existing evidence record cannot be read", EvidencePath: strPtr(evPath), Failures: []string{"existing evidence record cannot be read"}}
-		}
-		var existing map[string]any
-		if json.Unmarshal(raw, &existing) != nil {
-			return CascadeCloseOutcome{ExitCode: ExitLocked, Message: "existing evidence record is malformed", EvidencePath: strPtr(evPath), Failures: []string{"existing evidence record is malformed"}}
-		}
+	if existing, raw, exists, readErr := ReadAndVerifyPairEvidenceRecord(evPath, opts.ShipmentID, opts.FeatureID); exists && readErr != nil {
+		return CascadeCloseOutcome{ExitCode: ExitLocked, Message: readErr.Error(), EvidencePath: strPtr(evPath), Failures: []string{readErr.Error()}}
+	} else if exists {
 		priorRecord = existing
 		if existing["phase"] == "invoking" || existing["phase"] == "post_close" {
 			phase, _ := existing["phase"].(string)
@@ -748,6 +939,14 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 				EvidencePath:      strPtr(evPath),
 				RecoveryAvailable: boolPtr(recAvail),
 				Failures:          []string{fmt.Sprintf("existing evidence record is in phase %v", existing["phase"])},
+			}
+		}
+		if len(raw) > MaxPreCloseEvidenceJSONBytes {
+			return CascadeCloseOutcome{
+				ExitCode:     ExitLocked,
+				Message:      fmt.Sprintf("existing pre_close evidence record exceeds %d-byte pre-close limit", MaxPreCloseEvidenceJSONBytes),
+				EvidencePath: strPtr(evPath),
+				Failures:     []string{fmt.Sprintf("existing pre_close evidence record exceeds %d-byte pre-close limit", MaxPreCloseEvidenceJSONBytes)},
 			}
 		}
 	}
@@ -803,6 +1002,9 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 			"selected_close_path": closeSel.SelectedClosePath,
 			"pre_close":           preClose,
 		}
+		if err := checkPreClosePayloadBudget(evPath, record); err != nil {
+			return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
+		}
 		written, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record)
 		if err != nil {
 			return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
@@ -835,6 +1037,25 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	}
 
 	shipArgv := []string{opts.Resolved.Path, "shipment", "ship", opts.ShipmentID, "--sha", opts.MergeSHA, "--message", opts.Message, "--author", opts.Author}
+	invokingRecord := map[string]any{
+		"schema_version":      1,
+		"run_id":              runID,
+		"shipment_id":         opts.ShipmentID,
+		"feature_id":          opts.FeatureID,
+		"merge_commit_sha":    opts.MergeSHA,
+		"phase":               "invoking",
+		"captured_at":         UTCNow(),
+		"classifier_verdict":  "CASCADE",
+		"engine_verdict":      engineVerdict,
+		"selected_close_path": "cascade",
+		"tool":                map[string]any{"binary_path": opts.Resolved.Path, "binary_sha256": opts.Resolved.SHA256},
+		"argv_sha256":         ArgvSHA256(shipArgv),
+		"argv_match":          true,
+		"pre_close":           preClose,
+	}
+	if err := checkCascadeFinalSizeBudget(evPath, invokingRecord, preClose, cascadeFinalOverheadEstimate); err != nil {
+		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
+	}
 	journal, jDir, err := CreateJournal(opts.Workspace, opts.ShipmentID, opts.FeatureID, opts.MergeSHA, mode, timeout, opts.CallerWaitSeconds, shipArgv)
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
@@ -850,22 +1071,6 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		clearHandshakeFiles(jDir)
 	}
 
-	invokingRecord := map[string]any{
-		"schema_version":      1,
-		"run_id":              journal.RunID,
-		"shipment_id":         opts.ShipmentID,
-		"feature_id":          opts.FeatureID,
-		"merge_commit_sha":    opts.MergeSHA,
-		"phase":               "invoking",
-		"captured_at":         UTCNow(),
-		"classifier_verdict":  "CASCADE",
-		"engine_verdict":      engineVerdict,
-		"selected_close_path": "cascade",
-		"tool":                map[string]any{"binary_path": opts.Resolved.Path, "binary_sha256": opts.Resolved.SHA256},
-		"argv_sha256":         journal.ArgvSHA256,
-		"argv_match":          true,
-		"pre_close":           preClose,
-	}
 	if _, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, invokingRecord); err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), JournalPath: strPtr(jDir), Failures: []string{err.Error()}}
 	}
@@ -1018,12 +1223,16 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 		return CascadeCloseOutcome{ExitCode: ExitPostWriteFailed, Message: err.Error(), JournalPath: strPtr(jDir), Failures: []string{err.Error()}}
 	}
 	if obsMutations := verifyObservationSetInvariance(storageRoot, s.preCloseRecord); len(obsMutations) > 0 {
+		obsMutations = boundDiagnosticStrings(obsMutations, 64, 512)
 		bundle.Passed = false
-		bundle.MemberMutationsDetected = append(bundle.MemberMutationsDetected, obsMutations...)
+		bundle.MemberMutationsDetected = boundDiagnosticStrings(append(bundle.MemberMutationsDetected, obsMutations...), 64, 512)
 		if bundle.FailureDiagnosisCode == "" || bundle.FailureDiagnosisCode == "NONE" {
 			bundle.FailureDiagnosisCode = "POSTCONDITION_MEMBER_MUTATED"
 		}
 		bundle.Summary = strings.TrimSpace(bundle.Summary + " " + strings.Join(obsMutations, " "))
+		if len(bundle.Summary) > 8192 {
+			bundle.Summary = bundle.Summary[:8192] + "...[truncated]"
+		}
 	}
 
 	postVerdict := "fail"
@@ -1299,6 +1508,17 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
 	}
 	jDir := JournalDir(workspaceRoot, shipmentID, featureID)
+	rawEvPath, leafErr := rawEvidenceLeafPath(workspaceRoot, shipmentID, featureID)
+	if leafErr != nil && rawEvPath != "" {
+		return CascadeCloseOutcome{
+			ExitCode:          ExitLocked,
+			Message:           leafErr.Error(),
+			EvidencePath:      strPtr(rawEvPath),
+			JournalPath:       strPtr(jDir),
+			RecoveryAvailable: boolPtr(false),
+			Failures:          []string{leafErr.Error()},
+		}
+	}
 	evPath, _ := BuildEvidencePath(workspaceRoot, shipmentID, featureID)
 
 	deadline := time.Now().Add(time.Duration(waitSeconds) * time.Second)
@@ -1306,10 +1526,33 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 	// knownRunID is the run identity of the last journal that loaded; terminal evidence read after the journal
 	// later becomes unreadable must still belong to that run.
 	knownRunID := ""
+	readEvidenceBounded := func() (map[string]any, bool, error) {
+		for attempt := 0; attempt < 5; attempt++ {
+			rec, _, exists, readErr := ReadAndVerifyPairEvidenceRecord(evPath, shipmentID, featureID)
+			if errors.Is(readErr, errEvidenceRecordReplacedDuringRead) {
+				time.Sleep(20 * time.Millisecond)
+				continue
+			}
+			return rec, exists, readErr
+		}
+		rec, _, exists, readErr := ReadAndVerifyPairEvidenceRecord(evPath, shipmentID, featureID)
+		return rec, exists, readErr
+	}
+
 	for {
 		j, err := LoadJournal(jDir)
 		if err != nil {
-			rec := loadEvidenceRecordMap(evPath)
+			rec, exists, readErr := readEvidenceBounded()
+			if exists && readErr != nil {
+				return CascadeCloseOutcome{
+					ExitCode:          ExitLocked,
+					Message:           readErr.Error(),
+					EvidencePath:      strPtr(evPath),
+					JournalPath:       strPtr(jDir),
+					RecoveryAvailable: boolPtr(false),
+					Failures:          []string{readErr.Error()},
+				}
+			}
 			phase := rec["phase"]
 			if phase == "post_close" && knownRunID != "" && rec["run_id"] != knownRunID {
 				phase = "foreign_run_post_close"
@@ -1386,7 +1629,26 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 			}
 		}
 
-		rec := loadEvidenceRecordMap(evPath)
+		rec, exists, readErr := readEvidenceBounded()
+		if exists && readErr != nil {
+			allowUnreadablePostWrite := false
+			if j.Outcome == OutcomePostWriteFailed && !backlogroot.IsSymlinkOrReparsePoint(evPath) {
+				if info, lerr := os.Lstat(evPath); lerr == nil && info.IsDir() {
+					allowUnreadablePostWrite = true
+				}
+			}
+			if !allowUnreadablePostWrite {
+				return CascadeCloseOutcome{
+					ExitCode:          ExitLocked,
+					Message:           readErr.Error(),
+					EvidencePath:      strPtr(evPath),
+					JournalPath:       strPtr(jDir),
+					RecoveryAvailable: boolPtr(false),
+					Failures:          []string{readErr.Error()},
+				}
+			}
+			rec = nil
+		}
 		if knownRunID != "" && j.RunID != knownRunID {
 			// A retry replaced the journal: the dead-wrapper observation belongs to the previous run, so the
 			// new run's wrapper must be probed afresh.
@@ -1506,14 +1768,26 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 	if err := validateCascadeIdentifiers(shipmentID, featureID, "", false); err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), DryRun: opts.DryRun, Failures: []string{err.Error()}}
 	}
+	jDir := JournalDir(workspaceRoot, shipmentID, featureID)
+	rawEvPath, leafErr := rawEvidenceLeafPath(workspaceRoot, shipmentID, featureID)
+	if leafErr != nil && rawEvPath != "" {
+		return CascadeCloseOutcome{
+			ExitCode:     ExitRecoveryRefused,
+			Message:      leafErr.Error(),
+			EvidencePath: strPtr(rawEvPath),
+			JournalPath:  strPtr(jDir),
+			DryRun:       opts.DryRun,
+			Recovered:    false,
+			Failures:     []string{leafErr.Error()},
+		}
+	}
 	evPath, err := BuildEvidencePath(workspaceRoot, shipmentID, featureID)
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), DryRun: opts.DryRun, Failures: []string{err.Error()}}
 	}
-	jDir := JournalDir(workspaceRoot, shipmentID, featureID)
 
-	raw, err := os.ReadFile(evPath)
-	if err != nil {
+	rec, _, exists, readErr := ReadAndVerifyPairEvidenceRecord(evPath, shipmentID, featureID)
+	if !exists {
 		msg := "no invoking evidence record found to recover"
 		return CascadeCloseOutcome{
 			ExitCode:    ExitRecoveryRefused,
@@ -1524,8 +1798,18 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 			Failures:    []string{msg},
 		}
 	}
-	var rec map[string]any
-	if json.Unmarshal(raw, &rec) != nil || rec["phase"] != "invoking" {
+	if readErr != nil {
+		return CascadeCloseOutcome{
+			ExitCode:     ExitRecoveryRefused,
+			Message:      readErr.Error(),
+			EvidencePath: strPtr(evPath),
+			JournalPath:  strPtr(jDir),
+			DryRun:       opts.DryRun,
+			Recovered:    false,
+			Failures:     []string{readErr.Error()},
+		}
+	}
+	if rec["phase"] != "invoking" {
 		if out, cleaned := cleanupOrphanedRecoveryLock(workspaceRoot, shipmentID, featureID, evPath, jDir, rec, opts); cleaned {
 			return out
 		}
@@ -1626,9 +1910,11 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 		recoverFailures = append(recoverFailures, fmt.Sprintf("shipment %s not in shipped archive state (location=%s status=%s)", shipmentID, obs.ShipmentLocation, obs.ShipmentStatus))
 	}
 	if len(obsMutations) > 0 {
+		obsMutations = boundDiagnosticStrings(obsMutations, 64, 512)
 		postVerdict = "fail"
 		recoverFailures = append(recoverFailures, obsMutations...)
 	}
+	recoverFailures = boundDiagnosticStrings(recoverFailures, 64, 512)
 	finalExit, _ := DeriveCloseExitCode("post_close", false, nil, postVerdict, false, false)
 
 	classifier, engine, selected := recordString(rec, "classifier_verdict"), recordString(rec, "engine_verdict"), recordString(rec, "selected_close_path")

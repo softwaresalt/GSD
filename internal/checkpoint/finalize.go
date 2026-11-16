@@ -513,14 +513,17 @@ func acquireFinalizeLock(workspace string) (*finalizeLockHandle, error) {
 			}
 		}
 	}
-	lockPath, err := ops.ResolveContainedPath(absWS, filepath.Join(".gsd", "runtime", "checkpoint-finalize.lock"))
+	resolvedRuntimeDir, err := ops.ResolveContainedPath(absWS, filepath.Join(".gsd", "runtime"))
 	if err != nil {
-		return nil, fmt.Errorf("resolve finalize lock path: %w", err)
+		return nil, fmt.Errorf("resolve finalize lock dir: %w", err)
 	}
+	lockPath := filepath.Join(resolvedRuntimeDir, "checkpoint-finalize.lock")
 	if st, lerr := os.Lstat(lockPath); lerr == nil {
 		if backlogroot.IsSymlinkOrReparsePoint(lockPath) || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !st.Mode().IsRegular() {
 			return nil, fmt.Errorf("unsafe finalize lock file %q", lockPath)
 		}
+	} else if !errors.Is(lerr, fs.ErrNotExist) {
+		return nil, fmt.Errorf("inspect finalize lock file %q: %w", lockPath, lerr)
 	}
 	var rawToken [32]byte
 	if _, err := rand.Read(rawToken[:]); err != nil {
@@ -530,15 +533,27 @@ func acquireFinalizeLock(workspace string) (*finalizeLockHandle, error) {
 	owner := hex.EncodeToString(sum[:])
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if errors.Is(err, fs.ErrExist) {
-		return nil, ops.ErrRecordingActive
+		recovered, recErr := ops.TryRecoverStaleSharedFileLock(lockPath)
+		if recErr != nil {
+			return nil, recErr
+		}
+		if !recovered {
+			return nil, ops.ErrRecordingActive
+		}
+		f, err = os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			return nil, ops.ErrRecordingActive
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open finalize lock: %w", err)
 	}
 	info, statErr := f.Stat()
+	currentHost, _ := os.Hostname()
 	meta, _ := json.Marshal(map[string]any{
 		"owner_digest": owner,
 		"pid":          os.Getpid(),
+		"host":         currentHost,
 		"timestamp":    time.Now().UTC().Format(time.RFC3339Nano),
 	})
 	_, writeErr := f.Write(append(meta, '\n'))
@@ -554,14 +569,10 @@ func acquireFinalizeLock(workspace string) (*finalizeLockHandle, error) {
 }
 
 func (l *finalizeLockHandle) release() error {
-	cur, err := os.Lstat(l.path)
-	if err != nil {
-		return err
+	if l == nil {
+		return errors.New("invalid finalize lock handle")
 	}
-	if !cur.Mode().IsRegular() || !os.SameFile(l.info, cur) {
-		return errors.New("finalize lock identity changed")
-	}
-	return os.Remove(l.path)
+	return ops.VerifyAndRemoveOwnedLockFile(l.path, l.info, l.token)
 }
 
 func finalizeBackoffDelay(retry int, randBytes func([]byte) error) time.Duration {

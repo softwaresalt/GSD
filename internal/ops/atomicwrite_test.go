@@ -2,11 +2,15 @@ package ops
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -528,6 +532,166 @@ func TestAtomicWriteManagedText_ProducerBoundary(t *testing.T) {
 	if !bytes.Equal(gotRaw, rawBytes) {
 		t.Fatalf("raw = %q, want untouched %q", gotRaw, rawBytes)
 	}
+}
+
+func TestR12CrossShellProducerParity_GoAndPowerShell(t *testing.T) {
+	const marker = "237.008-T:TestR12CrossShellProducerParity_GoAndPowerShell"
+
+	t.Run("R11_R15_unmanaged_archive_checkpoint_reconcile_paths", func(t *testing.T) {
+		rawSample := []byte("\xef\xbb\xbflegacy\r\ncontent\r\n")
+		paths := []string{
+			".backlogit/archive/243-S.md",
+			".backlogit/checkpoints/checkpoint-20261116-080647.json",
+			".backlogit/reconcile/243-S-pre.md",
+			".backlog/archive/old.md",
+			".backlog/checkpoints/cp.json",
+			".backlog/reconcile/rec.md",
+			"docs/archive/memory/old.md",
+			"checkpoints/cp.json",
+			"archive/checkpoints/cp.json",
+			"testdata/checkpoints/cp.json",
+			"internal/ops/testdata/checkpoints/checkpoint-20260821-203531.json",
+			filepath.Join(t.TempDir(), ".backlogit", "archive", "243-S.md"),
+			filepath.Join(t.TempDir(), ".backlogit", "checkpoints", "checkpoint-20261116-080647.json"),
+			filepath.Join(t.TempDir(), ".backlogit", "reconcile", "243-S-pre.md"),
+			filepath.Join(t.TempDir(), "docs", "archive", "memory", "old.md"),
+			filepath.Join(t.TempDir(), "internal", "ops", "testdata", "checkpoints", "checkpoint-20260821-203531.json"),
+		}
+		for _, p := range paths {
+			if got := ClassifyManagedTextForPath(p, rawSample); got != ManagedTextUnmanaged {
+				t.Fatalf("%s: ClassifyManagedTextForPath(%q) = %q, want %q", marker, p, got, ManagedTextUnmanaged)
+			}
+			if norm := NormalizeManagedTextBytesForPath(p, rawSample); !bytes.Equal(norm, rawSample) {
+				t.Fatalf("%s: NormalizeManagedTextBytesForPath(%q) mutated unmanaged bytes", marker, p)
+			}
+		}
+	})
+
+	var pwshBins []string
+	seenBins := make(map[string]bool)
+	for _, cand := range []string{"pwsh", "powershell.exe", "powershell"} {
+		if p, err := exec.LookPath(cand); err == nil {
+			key := strings.ToLower(filepath.Clean(p))
+			if !seenBins[key] {
+				seenBins[key] = true
+				pwshBins = append(pwshBins, p)
+			}
+		}
+	}
+	if len(pwshBins) == 0 {
+		t.Skipf("%s: neither pwsh nor powershell available on PATH", marker)
+	}
+	pwshBin := pwshBins[0]
+
+	script := PowerShellWriteManagedTextScript()
+	if !strings.Contains(script, "$fs.Flush($true)") || !strings.Contains(script, "Move-Item -LiteralPath") {
+		t.Fatalf("%s: PowerShellWriteManagedTextScript missing $fs.Flush($true) or Move-Item -LiteralPath", marker)
+	}
+
+	largePayload := append([]byte("\xef\xbb\xbf"), bytes.Repeat([]byte("line-with-crlf\r\n"), 3000)...) // > 40 KiB
+	cases := []struct {
+		name      string
+		rel       string
+		in        []byte
+		overwrite []byte
+	}{
+		{name: "json_bom_crlf", rel: "docs/closure/evidence/out.json", in: []byte("\xef\xbb\xbf{\"ok\":true}\r\n\r\n")},
+		{name: "yaml_lone_cr", rel: ".gsd/config.yaml", in: []byte("a: 1\rb: 2")},
+		{name: "markdown_overwrite", rel: "docs/guide.md", in: []byte("\xef\xbb\xbf# Title\r\nBody"), overwrite: []byte("old\r\n")},
+		{name: "spaces_and_brackets", rel: "sub dir [v1]/test file.json", in: []byte("\xef\xbb\xbf{\"v\":1}\r\n")},
+		{name: "large_40kib_payload", rel: "docs/large.md", in: largePayload},
+		{name: "empty_payload", rel: "docs/empty.md", in: []byte{}},
+		{name: "bom_only_payload", rel: "docs/bom.md", in: []byte("\xef\xbb\xbf")},
+		{name: "only_newlines", rel: "docs/nl.md", in: []byte("\r\n\n")},
+		{name: "bat_crlf_exception", rel: "scripts/build.bat", in: []byte("\xef\xbb\xbf@echo off\necho hi\n\n")},
+		{name: "cmd_crlf_exception", rel: "scripts/run.cmd", in: []byte("@echo off\recho ok")},
+		{name: "raw_unmanaged", rel: "logs/stdout.raw", in: []byte("\xef\xbb\xbfraw\r\n\r\n")},
+		{name: "patch_unmanaged", rel: "diffs/a.patch", in: []byte("diff --git a/x b/x\r\n")},
+		{name: "golden_unmanaged", rel: "testdata/x.golden", in: []byte("\xef\xbb\xbfgolden\r\n")},
+		{name: "archive_unmanaged", rel: ".backlogit/archive/244-S.md", in: []byte("\xef\xbb\xbf---\r\nid: 244-S\r\n---")},
+		{name: "checkpoint_unmanaged", rel: ".backlogit/checkpoints/cp.json", in: []byte("{\"ok\":true}\r\n")},
+		{name: "binary_nul_bytes", rel: "docs/has_nul.md", in: []byte("abc\x00def\r\n")},
+		{name: "binary_invalid_utf8", rel: "docs/bad.md", in: []byte{0xff, 0xfe, '\r', '\n'}},
+	}
+
+	for _, bin := range pwshBins {
+		t.Run("shell_"+filepath.Base(bin), func(t *testing.T) {
+			t.Setenv("GSD_MANAGED_WRITE_DST_PATH", filepath.Join(t.TempDir(), "should-be-overridden.txt"))
+			t.Setenv("GSD_MANAGED_WRITE_REL_PATH", "should-be-overridden.txt")
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					goRoot := t.TempDir()
+					psRoot := t.TempDir()
+					goDst := filepath.Join(goRoot, filepath.FromSlash(tc.rel))
+					psDst := filepath.Join(psRoot, filepath.FromSlash(tc.rel))
+					if err := os.MkdirAll(filepath.Dir(goDst), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.MkdirAll(filepath.Dir(psDst), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if tc.overwrite != nil {
+						_ = os.WriteFile(goDst, tc.overwrite, 0o644)
+						_ = os.WriteFile(psDst, tc.overwrite, 0o644)
+					}
+
+					if err := AtomicWriteManagedTextForRelPath(goDst, tc.rel, tc.in, 0o644); err != nil {
+						t.Fatalf("%s: Go write failed: %v", marker, err)
+					}
+					if err := WriteManagedTextViaPowerShell(context.Background(), bin, psDst, tc.rel, tc.in); err != nil {
+						t.Fatalf("%s: PowerShell (%s) write failed: %v", marker, bin, err)
+					}
+
+					goBytes, err := os.ReadFile(goDst)
+					if err != nil {
+						t.Fatal(err)
+					}
+					psBytes, err := os.ReadFile(psDst)
+					if err != nil {
+						t.Fatal(err)
+					}
+					goSum := sha256.Sum256(goBytes)
+					psSum := sha256.Sum256(psBytes)
+					if goSum != psSum {
+						t.Fatalf("%s: SHA-256 mismatch for %s (%s): go=%s ps=%s (len go=%d ps=%d)",
+							marker, tc.rel, bin, hex.EncodeToString(goSum[:]), hex.EncodeToString(psSum[:]), len(goBytes), len(psBytes))
+					}
+					if ClassifyManagedTextForPath(tc.rel, tc.in) == ManagedTextLF {
+						if bytes.Contains(psBytes, []byte("\r\n")) || bytes.HasPrefix(psBytes, []byte{0xef, 0xbb, 0xbf}) {
+							t.Fatalf("%s: managed-lf output contains CRLF or BOM", marker)
+						}
+					}
+					assertNoTempFiles(t, filepath.Dir(psDst), 1)
+				})
+			}
+		})
+	}
+
+	t.Run("failure_paths_refuse_directory_and_reparse_point_with_no_temp_leaks", func(t *testing.T) {
+		dir := t.TempDir()
+		sub := filepath.Join(dir, "subdir")
+		if err := os.Mkdir(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteManagedTextViaPowerShell(context.Background(), pwshBin, sub, "subdir", []byte("hi\n")); err == nil {
+			t.Fatalf("%s: expected error for directory destination", marker)
+		}
+		assertNoTempFiles(t, dir, 1)
+
+		target := filepath.Join(dir, "target.md")
+		link := filepath.Join(dir, "link.md")
+		_ = os.WriteFile(target, []byte("keep\n"), 0o644)
+		if err := os.Symlink(target, link); err == nil {
+			if err := WriteManagedTextViaPowerShell(context.Background(), pwshBin, link, "link.md", []byte("new\n")); err == nil {
+				t.Fatalf("%s: expected error for symlink/reparse destination", marker)
+			}
+			got, _ := os.ReadFile(target)
+			if string(got) != "keep\n" {
+				t.Fatalf("%s: symlink target modified: %q", marker, got)
+			}
+			assertNoTempFiles(t, dir, 3)
+		}
+	})
 
 	// Absolute destination under an unmanaged workspace-relative path must keep unmanaged bytes when relPath is supplied.
 	ws := t.TempDir()

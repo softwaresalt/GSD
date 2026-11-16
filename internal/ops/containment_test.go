@@ -471,6 +471,33 @@ func TestInspectRegularSingleLinkFileAndReadContainedReviewFile_RejectsHardLinks
 			t.Fatalf("leaf swap-and-restore race err = %v, want ErrPathEscape", err)
 		}
 
+		// Atomic regular-file replacement between Lstat and Open must wrap both ErrPathEscape and ErrLeafReplaced;
+		// swapping to a symlink must NOT wrap ErrLeafReplaced.
+		leaf2 := filepath.Join(ws, "docs", "leaf-replace.md")
+		if err := os.WriteFile(leaf2, []byte("orig-2"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testHookAfterLeafOpen = nil
+		testHookAfterLeafLstat = func(name string) {
+			if name == "leaf-replace.md" {
+				tmpSwap := filepath.Join(ws, "docs", ".leaf-replace.md.swap")
+				_ = os.WriteFile(tmpSwap, []byte("new-inode"), 0o600)
+				_ = os.Rename(tmpSwap, leaf2)
+			}
+		}
+		if _, _, err := ReadContainedReviewFile(ws, "docs/leaf-replace.md", 1024); !errors.Is(err, ErrPathEscape) || !errors.Is(err, ErrLeafReplaced) {
+			t.Fatalf("atomic regular leaf replacement err = %v, want ErrPathEscape + ErrLeafReplaced", err)
+		}
+		testHookAfterLeafLstat = func(name string) {
+			if name == "leaf-replace.md" {
+				_ = os.Remove(leaf2)
+				_ = os.Symlink(other, leaf2)
+			}
+		}
+		if _, _, err := ReadContainedReviewFile(ws, "docs/leaf-replace.md", 1024); err != nil && errors.Is(err, ErrLeafReplaced) {
+			t.Fatalf("symlink leaf replacement must NOT wrap ErrLeafReplaced: %v", err)
+		}
+
 		if runtime.GOOS != "windows" {
 			fifo := filepath.Join(ws, "docs", "fifo.md")
 			if err := os.WriteFile(fifo, []byte("orig"), 0o600); err != nil {

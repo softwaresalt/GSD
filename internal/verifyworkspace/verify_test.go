@@ -1237,3 +1237,62 @@ func TestVerifyWorkspaceEscalationChainValidation(t *testing.T) {
 	validate("1.4.0 chain+flat", doc("1.4.0", flatAndChain), true)
 	validate("1.4.0 bad unavailable item", doc("1.4.0", map[string]any{"unavailable_routes": []any{""}}), true)
 }
+
+func TestVerifyWorkspaceMap_SurfacesGSDHomeBundleOpenErrorsAsBlocker(t *testing.T) {
+	const marker = "237.007-T:TestVerifyWorkspaceMap_SurfacesGSDHomeBundleOpenErrorsAsBlocker"
+
+	t.Run("missing gsdHome path", func(t *testing.T) {
+		ws := writeContainmentWorkspace(t, "out.md", "ok.tmpl")
+		missingHome := filepath.Join(t.TempDir(), "does-not-exist")
+		report, err := VerifyWorkspaceMap(ws, missingHome, t.TempDir())
+		if err != nil {
+			t.Fatalf("%s: VerifyWorkspaceMap error=%v", marker, err)
+		}
+		if !blockerKinds(report)["invalid-gsd-home-bundle"] {
+			t.Fatalf("%s: expected invalid-gsd-home-bundle blocker, got %+v", marker, report["blockers"])
+		}
+		if !ReportHasFailures(report) {
+			t.Fatalf("%s: expected ReportHasFailures(report) == true", marker)
+		}
+	})
+
+	t.Run("corrupt zip gsdHome file", func(t *testing.T) {
+		ws := writeContainmentWorkspace(t, "out.md", "ok.tmpl")
+		corruptZip := filepath.Join(t.TempDir(), "corrupt.zip")
+		if err := os.WriteFile(corruptZip, []byte("not-a-zip"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		report, err := VerifyWorkspaceMap(ws, corruptZip, t.TempDir())
+		if err != nil {
+			t.Fatalf("%s: VerifyWorkspaceMap error=%v", marker, err)
+		}
+		if !blockerKinds(report)["invalid-gsd-home-bundle"] {
+			t.Fatalf("%s: expected invalid-gsd-home-bundle blocker, got %+v", marker, report["blockers"])
+		}
+		if !ReportHasFailures(report) {
+			t.Fatalf("%s: expected ReportHasFailures(report) == true", marker)
+		}
+	})
+
+	t.Run("symlinked zip gsdHome file", func(t *testing.T) {
+		ws := writeContainmentWorkspace(t, "out.md", "ok.tmpl")
+		realZip := filepath.Join(t.TempDir(), "real.zip")
+		if err := os.WriteFile(realZip, []byte("PK\x05\x06"+strings.Repeat("\x00", 18)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		linkZip := filepath.Join(t.TempDir(), "link.zip")
+		if err := os.Symlink(realZip, linkZip); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		report, err := VerifyWorkspaceMap(ws, linkZip, t.TempDir())
+		if err != nil {
+			t.Fatalf("%s: VerifyWorkspaceMap error=%v", marker, err)
+		}
+		if !blockerKinds(report)["invalid-gsd-home-bundle"] {
+			t.Fatalf("%s: expected invalid-gsd-home-bundle blocker, got %+v", marker, report["blockers"])
+		}
+		if !ReportHasFailures(report) {
+			t.Fatalf("%s: expected ReportHasFailures(report) == true", marker)
+		}
+	})
+}

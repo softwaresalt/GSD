@@ -14,6 +14,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/backlogsuf"
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/detectors"
@@ -179,13 +180,68 @@ func openParExternalCandidate(cand string) (*parTemplateSource, []detectors.Dete
 	return nil, nil
 }
 
-// par01ResolveTemplateRoot resolves the template/registry source: in-workspace templates/ first,
-// then ctx.DetectorMetadata["gsd_home"], GSD_HOME, <ws>/.gsd (via ResolveArchiveForVersion only), and version.HomeE().
+func isRegularNonLinkedMarker(tmplDir, marker string) bool {
+	cur := tmplDir
+	parts := strings.Split(marker, "/")
+	for i, seg := range parts {
+		cur = filepath.Join(cur, seg)
+		if backlogroot.IsSymlinkOrReparsePoint(cur) {
+			return false
+		}
+		info, err := os.Lstat(cur)
+		if err != nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return false
+		}
+		if i < len(parts)-1 {
+			if !info.IsDir() {
+				return false
+			}
+		} else if !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	resolved, err := ops.ResolveContainedPath(tmplDir, marker)
+	if err != nil {
+		return false
+	}
+	info, err := os.Lstat(resolved)
+	return err == nil && !backlogroot.IsSymlinkOrReparsePoint(resolved) && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && info.Mode().IsRegular()
+}
+
+// IsGSDEngineTemplatesRoot reports whether tmplDir contains canonical GSD engine template markers
+// as regular, non-symlink/non-reparse files.
+func IsGSDEngineTemplatesRoot(tmplDir string) bool {
+	if strings.TrimSpace(tmplDir) == "" {
+		return false
+	}
+	dirInfo, err := os.Lstat(tmplDir)
+	if err != nil || backlogroot.IsSymlinkOrReparsePoint(tmplDir) || dirInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !dirInfo.IsDir() {
+		return false
+	}
+	markers := []string{
+		"harness-config.yaml.tmpl",
+		"foundation/AGENTS.md.tmpl",
+		"backlog/registries/backlogit.registry.yaml",
+	}
+	for _, marker := range markers {
+		if isRegularNonLinkedMarker(tmplDir, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// par01ResolveTemplateRoot resolves the template/registry source: in-workspace templates/ first
+// when it passes IsGSDEngineTemplatesRoot, then ctx.DetectorMetadata["gsd_home"], ctx.GSDHome,
+// GSD_HOME, <ws>/.gsd (via ResolveArchiveForVersion only), and version.HomeE().
 func par01ResolveTemplateRoot(ctx detectors.DetectorContext) (*parTemplateSource, []detectors.DetectorFinding) {
 	root := ctx.WorkspaceRoot
-	if tmplDir, terr := ops.ResolveContainedPath(root, "templates"); terr == nil {
-		if info, serr := os.Stat(tmplDir); serr == nil && info.IsDir() {
-			return &parTemplateSource{templatesRoot: tmplDir}, nil
+	rawTmplDir := filepath.Join(root, "templates")
+	if !backlogroot.IsSymlinkOrReparsePoint(rawTmplDir) {
+		if linfo, lerr := os.Lstat(rawTmplDir); lerr == nil && linfo.IsDir() && linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+			if tmplDir, terr := ops.ResolveContainedPath(root, "templates"); terr == nil && IsGSDEngineTemplatesRoot(tmplDir) {
+				return &parTemplateSource{templatesRoot: tmplDir}, nil
+			}
 		}
 	}
 

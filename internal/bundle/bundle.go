@@ -22,6 +22,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 // DefaultBundleFilename is the canonical filename for the GSD content archive
@@ -243,14 +246,15 @@ func ListVersionedArchivesInDir(dir string) ([]string, error) {
 	}
 	var found []verEntry
 	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
 		ver, ok := ParseVersionedBundleFilename(e.Name())
 		if !ok {
 			continue
 		}
-		if IsZipPath(filepath.Join(dir, e.Name())) {
+		cand := filepath.Join(dir, e.Name())
+		if err := rejectSymlinkOrNonRegularZipCandidate(cand); err != nil {
+			return nil, err
+		}
+		if IsZipPath(cand) {
 			found = append(found, verEntry{name: e.Name(), ver: ver})
 		}
 	}
@@ -320,9 +324,12 @@ func checkUncommittedIntentInDir(dir string) error {
 	intentPath := filepath.Join(dir, ActivationIntentFilename)
 	iInfo, err := os.Lstat(intentPath)
 	if err != nil {
+		if backlogroot.IsSymlinkOrReparsePoint(intentPath) {
+			return ErrActivationRecoveryRequired
+		}
 		return nil
 	}
-	if !iInfo.Mode().IsRegular() {
+	if backlogroot.IsSymlinkOrReparsePoint(intentPath) || iInfo.Mode()&os.ModeSymlink != 0 || !iInfo.Mode().IsRegular() {
 		return ErrActivationRecoveryRequired
 	}
 	rawIntent, rerr := os.ReadFile(intentPath)
@@ -341,6 +348,9 @@ func checkUncommittedIntentInDir(dir string) error {
 		return ErrActivationRecoveryRequired
 	}
 	manifestPath := filepath.Join(dir, RuntimeManifestFilename)
+	if mInfo, mStatErr := os.Lstat(manifestPath); mStatErr != nil || backlogroot.IsSymlinkOrReparsePoint(manifestPath) || mInfo.Mode()&os.ModeSymlink != 0 || !mInfo.Mode().IsRegular() {
+		return ErrActivationRecoveryRequired
+	}
 	rawRM, merr := os.ReadFile(manifestPath)
 	if merr != nil {
 		return ErrActivationRecoveryRequired
@@ -421,7 +431,7 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 	// 2. Check runtime-manifest.json when present.
 	manifestPath := filepath.Join(dir, RuntimeManifestFilename)
 	if mInfo, err := os.Lstat(manifestPath); err == nil {
-		if mInfo.Mode()&os.ModeSymlink != 0 || !mInfo.Mode().IsRegular() {
+		if backlogroot.IsSymlinkOrReparsePoint(manifestPath) || mInfo.Mode()&os.ModeSymlink != 0 || !mInfo.Mode().IsRegular() {
 			return "", ErrRuntimeManifestInvalid
 		}
 		rawRM, rerr := os.ReadFile(manifestPath)
@@ -437,6 +447,9 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 		}
 		activeVer := NormalizeSemver(rm.ActiveVersion)
 		activeBundleAbs := filepath.Join(dir, rm.BundlePath)
+		if err := rejectSymlinkOrNonRegularZipCandidate(activeBundleAbs); err != nil {
+			return "", err
+		}
 		if !IsZipPath(activeBundleAbs) {
 			return "", ErrRuntimeManifestInvalid
 		}
@@ -444,6 +457,9 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 			return activeBundleAbs, nil
 		}
 		sideBySide := filepath.Join(dir, VersionedBundleFilename(wantVer))
+		if err := rejectSymlinkOrNonRegularZipCandidate(sideBySide); err != nil {
+			return "", err
+		}
 		if IsZipPath(sideBySide) {
 			return sideBySide, nil
 		}
@@ -451,9 +467,15 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 	}
 
 	// 3. runtime-manifest.json is absent: check version-named archives before unversioned aliases.
-	versioned, _ := ListVersionedArchivesInDir(dir)
+	versioned, verr := ListVersionedArchivesInDir(dir)
+	if verr != nil {
+		return "", verr
+	}
 	if wantVer != "" {
 		exact := filepath.Join(dir, VersionedBundleFilename(wantVer))
+		if err := rejectSymlinkOrNonRegularZipCandidate(exact); err != nil {
+			return "", err
+		}
 		if IsZipPath(exact) {
 			return exact, nil
 		}
@@ -468,6 +490,9 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 
 	for _, name := range []string{DefaultBundleFilename, AltBundleFilename} {
 		cand := filepath.Join(dir, name)
+		if err := rejectSymlinkOrNonRegularZipCandidate(cand); err != nil {
+			return "", err
+		}
 		if IsZipPath(cand) {
 			return cand, nil
 		}
@@ -529,7 +554,23 @@ func (b *Bundle) OpenFile(relPath string) (io.ReadCloser, int64, error) {
 		}
 		return rc, int64(zf.UncompressedSize64), nil
 	}
-	f, err := os.Open(filepath.Join(b.sourcePath, filepath.FromSlash(norm)))
+	leafPath := filepath.Join(b.sourcePath, filepath.FromSlash(norm))
+	if backlogroot.IsSymlinkOrReparsePoint(leafPath) {
+		return nil, 0, fmt.Errorf("refusing symlink or reparse point bundle file %s", norm)
+	}
+	dirRoot, err := os.OpenRoot(b.sourcePath)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = dirRoot.Close() }()
+	linfo, lerr := dirRoot.Lstat(filepath.FromSlash(norm))
+	if lerr != nil {
+		return nil, 0, lerr
+	}
+	if linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !linfo.Mode().IsRegular() {
+		return nil, 0, &os.PathError{Op: "open", Path: norm, Err: os.ErrInvalid}
+	}
+	f, err := dirRoot.Open(filepath.FromSlash(norm))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -538,7 +579,7 @@ func (b *Bundle) OpenFile(relPath string) (io.ReadCloser, int64, error) {
 		_ = f.Close()
 		return nil, 0, err
 	}
-	if !info.Mode().IsRegular() {
+	if !info.Mode().IsRegular() || !os.SameFile(linfo, info) {
 		_ = f.Close()
 		return nil, 0, &os.PathError{Op: "open", Path: norm, Err: os.ErrInvalid}
 	}
@@ -573,7 +614,22 @@ func (b *Bundle) ReadFileBounded(relPath string, maxBytes int64) ([]byte, error)
 	return data, nil
 }
 
-// IsZipPath reports whether p points to a .zip file on disk.
+func rejectSymlinkOrNonRegularZipCandidate(p string) error {
+	if p == "" {
+		return nil
+	}
+	linfo, err := os.Lstat(p)
+	isLink := backlogroot.IsSymlinkOrReparsePoint(p)
+	if errors.Is(err, fs.ErrNotExist) && !isLink {
+		return nil
+	}
+	if isLink || err != nil || linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !linfo.Mode().IsRegular() {
+		return fmt.Errorf("refusing symlink, reparse point, or non-regular zip bundle %s", p)
+	}
+	return nil
+}
+
+// IsZipPath reports whether p points to a regular, non-symlink/non-reparse .zip file on disk.
 func IsZipPath(p string) bool {
 	if p == "" {
 		return false
@@ -581,8 +637,8 @@ func IsZipPath(p string) bool {
 	if !strings.HasSuffix(strings.ToLower(p), ".zip") {
 		return false
 	}
-	info, err := os.Stat(p)
-	return err == nil && info.Mode().IsRegular()
+	info, err := os.Lstat(p)
+	return err == nil && !backlogroot.IsSymlinkOrReparsePoint(p) && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && info.Mode().IsRegular()
 }
 
 // ResolveArchiveInDir resolves a version-compatible bundle archive in dir using the canonical policy.
@@ -606,19 +662,30 @@ func Open(sourcePath string) (*Bundle, error) {
 	if err != nil {
 		abs = filepath.Clean(sourcePath)
 	}
-	info, err := os.Stat(abs)
+	if strings.HasSuffix(strings.ToLower(abs), ".zip") {
+		if err := rejectSymlinkOrNonRegularZipCandidate(abs); err != nil {
+			return nil, err
+		}
+	}
+	info, err := os.Lstat(abs)
 	if err != nil {
 		return nil, err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(abs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return nil, fmt.Errorf("refusing symlink or reparse point bundle source %s", abs)
 	}
 	if info.Mode().IsRegular() && strings.HasSuffix(strings.ToLower(abs), ".zip") {
 		return openZipBundle(abs)
 	}
 	if info.IsDir() {
-		// If the directory has templates/ and schemas/ directly, use directory mode;
+		// If the directory has non-symlink templates/ and schemas/ directly, use directory mode;
 		// otherwise resolve a zip archive in abs or abs/.gsd via the canonical policy.
-		tInfo, err1 := os.Stat(filepath.Join(abs, "templates"))
-		sInfo, err2 := os.Stat(filepath.Join(abs, "schemas"))
-		if err1 == nil && tInfo.IsDir() && err2 == nil && sInfo.IsDir() {
+		tmplDir := filepath.Join(abs, "templates")
+		schemaDir := filepath.Join(abs, "schemas")
+		tInfo, err1 := os.Lstat(tmplDir)
+		sInfo, err2 := os.Lstat(schemaDir)
+		if err1 == nil && tInfo.IsDir() && !backlogroot.IsSymlinkOrReparsePoint(tmplDir) && tInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 &&
+			err2 == nil && sInfo.IsDir() && !backlogroot.IsSymlinkOrReparsePoint(schemaDir) && sInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
 			return &Bundle{sourcePath: abs, isZip: false}, nil
 		}
 		if zipCand, rerr := ResolveArchiveForVersion(abs, ""); rerr != nil {
@@ -627,10 +694,15 @@ func Open(sourcePath string) (*Bundle, error) {
 			return openZipBundle(zipCand)
 		}
 		gsdSub := filepath.Join(abs, ".gsd")
-		if zipCand, rerr := ResolveArchiveForVersion(gsdSub, ""); rerr != nil {
-			return nil, rerr
-		} else if zipCand != "" {
-			return openZipBundle(zipCand)
+		if gInfo, gErr := os.Lstat(gsdSub); gErr == nil {
+			if backlogroot.IsSymlinkOrReparsePoint(gsdSub) || gInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !gInfo.IsDir() {
+				return nil, fmt.Errorf("refusing symlink, reparse point, or non-directory %s", gsdSub)
+			}
+			if zipCand, rerr := ResolveArchiveForVersion(gsdSub, ""); rerr != nil {
+				return nil, rerr
+			} else if zipCand != "" {
+				return openZipBundle(zipCand)
+			}
 		}
 		return &Bundle{sourcePath: abs, isZip: false}, nil
 	}
@@ -638,23 +710,52 @@ func Open(sourcePath string) (*Bundle, error) {
 }
 
 func openZipBundle(zipPath string) (*Bundle, error) {
-	zr, err := zip.OpenReader(zipPath)
+	clean := filepath.Clean(zipPath)
+	if err := rejectSymlinkOrNonRegularZipCandidate(clean); err != nil {
+		return nil, err
+	}
+	preInfo, err := os.Lstat(clean)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open zip bundle %s: %w", zipPath, err)
+		return nil, fmt.Errorf("failed to stat zip bundle %s: %w", clean, err)
+	}
+	f, err := os.Open(clean)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open zip bundle %s: %w", clean, err)
+	}
+	if err := ops.InspectRegularSingleLinkFile(f); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("failed to verify zip bundle %s: %w", clean, err)
+	}
+	fdInfo, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("failed to stat open zip bundle %s: %w", clean, err)
+	}
+	postInfo, err := os.Lstat(clean)
+	if err != nil || backlogroot.IsSymlinkOrReparsePoint(clean) ||
+		postInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !postInfo.Mode().IsRegular() ||
+		!os.SameFile(preInfo, fdInfo) || !os.SameFile(fdInfo, postInfo) {
+		_ = f.Close()
+		return nil, fmt.Errorf("zip bundle %s changed or is unsafe during open", clean)
+	}
+	zr, err := zip.NewReader(f, fdInfo.Size())
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("failed to open zip bundle %s: %w", clean, err)
 	}
 	entries := make(map[string]*zip.File, len(zr.File))
-	for _, f := range zr.File {
-		norm := normalizeRel(f.Name)
-		if norm == "" || f.FileInfo().IsDir() {
+	for _, zf := range zr.File {
+		norm := normalizeRel(zf.Name)
+		if norm == "" || zf.FileInfo().IsDir() {
 			continue
 		}
-		entries[norm] = f
+		entries[norm] = zf
 	}
 	return &Bundle{
-		sourcePath: zipPath,
+		sourcePath: clean,
 		isZip:      true,
 		zipEntries: entries,
-		closer:     zr,
+		closer:     f,
 	}, nil
 }
 
@@ -674,6 +775,9 @@ func (b *Bundle) IsZip() bool { return b.isZip }
 
 func normalizeRel(relPath string) string {
 	s := strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")
+	if strings.Contains(s, ":") || strings.HasPrefix(s, "//") {
+		return ""
+	}
 	s = strings.TrimPrefix(s, "./")
 	s = strings.TrimPrefix(s, "/")
 	if s == "" || s == "." {
@@ -693,11 +797,15 @@ func (b *Bundle) Exists(relPath string) bool {
 		return false
 	}
 	if b.isZip {
-		_, ok := b.zipEntries[norm]
-		return ok
+		zf, ok := b.zipEntries[norm]
+		return ok && zf.Mode().IsRegular()
 	}
-	info, err := os.Stat(filepath.Join(b.sourcePath, filepath.FromSlash(norm)))
-	return err == nil && info.Mode().IsRegular()
+	full := filepath.Join(b.sourcePath, filepath.FromSlash(norm))
+	if backlogroot.IsSymlinkOrReparsePoint(full) {
+		return false
+	}
+	info, err := os.Lstat(full)
+	return err == nil && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && info.Mode().IsRegular()
 }
 
 // ReadFile reads the raw bytes of relPath, bounded by DefaultMaxBundleFileBytes.

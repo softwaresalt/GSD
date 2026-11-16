@@ -1347,3 +1347,161 @@ func TestVersionCommandUpdateCheck(t *testing.T) {
 		}
 	})
 }
+
+func TestGateCheckAndLineEndingsCLI_OptionalBaseStrictDiscoveryAndInvalidBase(t *testing.T) {
+	const marker = "237.011-T:TestGateCheckAndLineEndingsCLI_OptionalBaseStrictDiscoveryAndInvalidBase"
+
+	initCLIGitRepo := func(t *testing.T, withGateCheck bool) string {
+		t.Helper()
+		ws := t.TempDir()
+		run := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = ws
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		run("init", "-b", "main")
+		run("config", "user.name", "Test")
+		run("config", "user.email", "test@example.com")
+		if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cfgBody := "schema_version: \"1.3.0\"\n"
+		if err := os.WriteFile(filepath.Join(ws, ".gsd", "config.yaml"), []byte(cfgBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gatesBody := "attempt_ceiling: 3\nchecks: []\n"
+		if withGateCheck {
+			gatesBody = "attempt_ceiling: 3\nchecks:\n  - name: go-test\n    check_type: test\n    command: \"go test ./...\"\n    required: true\n"
+		}
+		if err := os.WriteFile(filepath.Join(ws, ".gsd", "gates.yaml"), []byte(gatesBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "base.go"), []byte("package main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run("add", ".")
+		run("commit", "-m", "init")
+		return ws
+	}
+
+	t.Run("gate check optional no-base mode discovers staged, untracked, and space/unicode files and aborts before subprocess", func(t *testing.T) {
+		ws := initCLIGitRepo(t, true)
+		run := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = ws
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		spaceFile := "sub dir/café file.go"
+		if err := os.MkdirAll(filepath.Join(ws, "sub dir"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, filepath.FromSlash(spaceFile)), []byte("package main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run("add", spaceFile)
+
+		origSub := gates.RunSubprocessGateFunc
+		t.Cleanup(func() { gates.RunSubprocessGateFunc = origSub })
+		subCalls := 0
+		gates.RunSubprocessGateFunc = func([]string, string, time.Duration) (int, string, string, bool, error) {
+			subCalls++
+			return 0, "ok\tpkg\t0.1s\nPASS\n", "", false, nil
+		}
+
+		var out, errBuf bytes.Buffer
+		rc := Run([]string{"gate", "check", "--workspace", ws, "--json"}, &out, &errBuf)
+		if rc != 0 || subCalls != 1 {
+			t.Fatalf("%s: clean no-base gate check rc=%d subCalls=%d out=%s err=%s", marker, rc, subCalls, out.String(), errBuf.String())
+		}
+
+		// Untracked file with CRLF causes gate check (no --base) to fail with exit 1 and 0 subprocess calls.
+		if err := os.WriteFile(filepath.Join(ws, "untracked_bad.go"), []byte("package main\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		subCalls = 0
+		out.Reset()
+		errBuf.Reset()
+		rc = Run([]string{"gate", "check", "--workspace", ws, "--json"}, &out, &errBuf)
+		if rc != 1 || subCalls != 0 || !strings.Contains(out.String(), "LINE_ENDING_PREFLIGHT_FAILED") {
+			t.Fatalf("%s: dirty no-base gate check rc=%d subCalls=%d out=%s err=%s", marker, rc, subCalls, out.String(), errBuf.String())
+		}
+	})
+
+	t.Run("gate check and line-endings --base <ref> modes and fail-closed invalid bases", func(t *testing.T) {
+		ws := initCLIGitRepo(t, true)
+		run := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = ws
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(ws, "second.go"), []byte("package main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run("add", "second.go")
+		run("commit", "-m", "second")
+
+		origSub := gates.RunSubprocessGateFunc
+		t.Cleanup(func() { gates.RunSubprocessGateFunc = origSub })
+		gates.RunSubprocessGateFunc = func([]string, string, time.Duration) (int, string, string, bool, error) {
+			return 0, "ok\tpkg\t0.1s\nPASS\n", "", false, nil
+		}
+
+		for _, ref := range []string{"HEAD~1", "HEAD^", "main~1", "HEAD"} {
+			var out, errBuf bytes.Buffer
+			if rc := Run([]string{"gate", "check", "--workspace", ws, "--base", ref, "--json"}, &out, &errBuf); rc != 0 {
+				t.Fatalf("%s: gate check --base %q rc=%d out=%s err=%s", marker, ref, rc, out.String(), errBuf.String())
+			}
+			out.Reset()
+			errBuf.Reset()
+			if rc := Run([]string{"gate", "line-endings", "--workspace", ws, "--base", ref, "--json"}, &out, &errBuf); rc != 0 {
+				t.Fatalf("%s: gate line-endings --base %q rc=%d out=%s err=%s", marker, ref, rc, out.String(), errBuf.String())
+			}
+		}
+
+		// Dirty file against HEAD~1 fails line-endings --base HEAD~1 with exit 1.
+		if err := os.WriteFile(filepath.Join(ws, "second.go"), []byte("package main\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var out, errBuf bytes.Buffer
+		if rc := Run([]string{"gate", "line-endings", "--workspace", ws, "--base=HEAD~1", "--json"}, &out, &errBuf); rc != 1 {
+			t.Fatalf("%s: dirty line-endings --base=HEAD~1 rc=%d, want 1 (out=%s err=%s)", marker, rc, out.String(), errBuf.String())
+		}
+
+		// Invalid, empty, duplicate, and unknown --base refs exit 2 on both commands (even when len(cfg.Checks) == 0).
+		emptyCfgWS := initCLIGitRepo(t, false)
+		for _, targetWS := range []string{ws, emptyCfgWS} {
+			for _, badArgs := range [][]string{
+				{"gate", "check", "--workspace", targetWS, "--base", ""},
+				{"gate", "check", "--workspace", targetWS, "--base="},
+				{"gate", "check", "--workspace", targetWS, "--base", "HEAD", "--base", "HEAD~1"},
+				{"gate", "check", "--workspace", targetWS, "--base", "--upload-pack=evil"},
+				{"gate", "check", "--workspace", targetWS, "--base", "main:evil"},
+				{"gate", "check", "--workspace", targetWS, "--base", "nonexistent-ref-deadbeef"},
+				{"gate", "line-endings", "--workspace", targetWS, "--base", ""},
+				{"gate", "line-endings", "--workspace", targetWS, "--base="},
+				{"gate", "line-endings", "--workspace", targetWS, "--base", "HEAD", "--base", "HEAD~1"},
+				{"gate", "line-endings", "--workspace", targetWS, "--base", "--upload-pack=evil"},
+				{"gate", "line-endings", "--workspace", targetWS, "--base", "main:evil"},
+				{"gate", "line-endings", "--workspace", targetWS, "--base", "nonexistent-ref-deadbeef"},
+				{"gate", "line-endings", "--workspace", targetWS, "--base", "HEAD", "--path", ""},
+				{"gate", "line-endings", "--workspace", targetWS, "--base", "HEAD", "--path", "../docs"},
+				{"gate", "line-endings", "--workspace", targetWS, "--base", "HEAD", "--path", filepath.Join(targetWS, "base.go")},
+			} {
+				out.Reset()
+				errBuf.Reset()
+				if rc := Run(badArgs, &out, &errBuf); rc != 2 {
+					t.Fatalf("%s: %v expected exit 2, got %d (out=%s err=%s)", marker, badArgs, rc, out.String(), errBuf.String())
+				}
+			}
+		}
+	})
+}
