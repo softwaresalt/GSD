@@ -17,7 +17,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/ops"
 )
+
+// NormalizeCloseJSONBytes normalizes serialized close JSON bytes for targetPath
+// using ops.NormalizeManagedTextBytesForPath.
+func NormalizeCloseJSONBytes(targetPath string, data []byte) []byte {
+	return ops.NormalizeManagedTextBytesForPath(targetPath, data)
+}
 
 // Constants for journal and persistence.
 const (
@@ -250,7 +257,7 @@ func SaveJournal(journalDir string, j *CloseJournal) error {
 		return err
 	}
 	metaPath := filepath.Join(journalDir, "meta.json")
-	if err := AtomicWriteBytes(metaPath, append(b, '\n')); err != nil {
+	if err := AtomicWriteBytes(metaPath, NormalizeCloseJSONBytes(metaPath, append(b, '\n'))); err != nil {
 		return err
 	}
 	if TerminalJournalStates[j.State] && j.ExitCode != nil {
@@ -263,7 +270,8 @@ func SaveJournal(journalDir string, j *CloseJournal) error {
 			"written_at":     j.UpdatedAtUTC,
 		}
 		ob, _ := json.MarshalIndent(outcomePayload, "", "  ")
-		_ = AtomicWriteBytes(filepath.Join(journalDir, "outcome.json"), append(ob, '\n'))
+		outcomePath := filepath.Join(journalDir, "outcome.json")
+		_ = AtomicWriteBytes(outcomePath, NormalizeCloseJSONBytes(outcomePath, append(ob, '\n')))
 	}
 	return nil
 }
@@ -668,7 +676,7 @@ func writeHandshakeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	return AtomicWriteBytes(path, append(b, '\n'))
+	return AtomicWriteBytes(path, NormalizeCloseJSONBytes(path, append(b, '\n')))
 }
 
 // WriteAuthorizeRecord atomically writes authorize.json into jDir.
@@ -920,7 +928,15 @@ func WriteEvidenceRecord(workspaceRoot, shipmentID, featureID string, record map
 		return "", err
 	}
 	redacted := Redact(string(b)) + "\n"
-	if err := AtomicWriteBytes(evPath, []byte(redacted)); err != nil {
+	normalized := NormalizeCloseJSONBytes(evPath, []byte(redacted))
+	phase, _ := record["phase"].(string)
+	if (phase == "pre_close" || phase == "invoking") && len(normalized) > MaxPreCloseEvidenceJSONBytes {
+		return "", fmt.Errorf("evidence record (%s) exceeds %d-byte pre-close limit (%d bytes)", phase, MaxPreCloseEvidenceJSONBytes, len(normalized))
+	}
+	if len(normalized) > MaxEvidenceJSONBytes {
+		return "", fmt.Errorf("evidence record exceeds %d-byte limit (%d bytes)", MaxEvidenceJSONBytes, len(normalized))
+	}
+	if err := AtomicWriteBytes(evPath, normalized); err != nil {
 		return "", err
 	}
 	return evPath, nil
