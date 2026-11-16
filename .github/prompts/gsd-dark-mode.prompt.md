@@ -42,8 +42,10 @@ Copilot review resolution.
    verification before opening any PR.
 4. Exercise pre-authorized PR creation and merge approval (`--merge`, `P-009`),
    wait patiently across multiple Copilot review rounds (`gsd gate copilot-review`
-   `status: "PASS"` / `SATISFIED` or `NOT_APPLICABLE`), commit and **push** fixes
-   before replying, resolve inline threads via `gh api graphql`
+   with configured `--enforcement` / `--max-wait` and explicit `--operator-reason`
+   when `disabled`, requiring `status: "PASS"` / `SATISFIED`, `NOT_APPLICABLE`,
+   or audited `DISABLED` without claiming review completion), commit and **push**
+   fixes before replying, resolve inline threads via `gh api graphql`
    (`resolveReviewThread`), and post `Copilot-Review-Body-Disposition: <review databaseId>`
    markers per `.github/instructions/github-pr-automation.instructions.md` §1.6.1 for
    review-body findings.

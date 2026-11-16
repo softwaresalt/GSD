@@ -497,7 +497,7 @@ func validateVersionReleaseURL(raw string) (string, error) {
 	if u.User != nil {
 		return "", fmt.Errorf("userinfo not permitted in release URL")
 	}
-	if u.RawQuery != "" || u.Fragment != "" {
+	if u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(val, "?#") {
 		return "", fmt.Errorf("query and fragment not permitted in release URL")
 	}
 	switch strings.ToLower(u.Scheme) {

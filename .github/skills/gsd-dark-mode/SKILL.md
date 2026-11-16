@@ -177,8 +177,14 @@ Before opening or updating any pull request:
      default `auto`) and `copilot_review.max_wait_seconds` (default `600`)
      from `.gsd/workspace-profile.yaml` and pass `--enforcement <mode>` and
      `--max-wait <seconds>` to `gsd gate copilot-review <pr> --repo softwaresalt/GSD --enforcement <mode> --max-wait <seconds> --json`.
-   * Inspect GraphQL `reviewThreads` plus suppressed/review-body comments
-     for the current `HEAD` across as many review rounds as Copilot produces.
+   * When `copilot_review.enforcement` is `disabled`, require explicit operator
+     authorization and pass `--operator-reason "<reason>"` to both the polling
+     and final `gsd gate copilot-review` invocations (or halt if no explicit
+     operator reason was granted).
+   * Paginate **all** Copilot `reviews` (preserving review-body dispositions
+     across earlier pushes) and all `reviewThreads` across the PR per
+     `.github/instructions/github-pr-automation.instructions.md` §1.9.1; apply
+     `HEAD` freshness only to review completion.
    * Never proceed while Copilot review is pending, timed out, or has open
      threads or undispositioned review-body findings.
 3. **Push-Before-Reply & Programmatic GraphQL Resolution**:
@@ -200,10 +206,18 @@ Before opening or updating any pull request:
      `DARK_MODE_ACTIVE` activation record with `merge_approval_pre_authorized: true`
      or separate explicit operator merge approval; otherwise halt with
      `DARK_MODE_HALTED` and await explicit operator approval.
-   * Update PR body `Reviewed HEAD` to match `headRefOid`, re-run
-     `gsd gate copilot-review` unconditionally with the configured `--enforcement <mode>`
-     resolved from `.gsd/workspace-profile.yaml` and require `status: "PASS"`
-     (`SATISFIED` or `NOT_APPLICABLE` per `.github/instructions/github-pr-automation.instructions.md` §1.9.4),
+   * Whenever commits (including carry-forward or review fixes) advance `HEAD`
+     after the prior local review, re-run local review and applicable
+     build/quality gates for that changed `HEAD`, update PR body `Reviewed HEAD`
+     to match the newly reviewed `headRefOid`, and verify all
+     `.github/instructions/github-pr-automation.instructions.md` §1.9 readiness
+     checks (Checks 1–5) pass before authorizing merge.
+   * Re-run `gsd gate copilot-review` unconditionally with the configured
+     `--enforcement <mode>` resolved from `.gsd/workspace-profile.yaml` (plus
+     `--operator-reason "<reason>"` when `disabled`) and require `status: "PASS"`
+     (`SATISFIED`, `NOT_APPLICABLE`, or explicitly operator-authorized audited
+     `DISABLED` without claiming review completion, per
+     `.github/instructions/github-pr-automation.instructions.md` §1.9.4 Check 5),
      emit `DARK_MODE_MERGE_AUTHORIZED`, and merge via `gh pr merge <pr> --merge --delete-branch=false`
      (or authorized `admin_fallback_pre_authorized` handling per
      `.github/agents/_ship.agent.md` Step 4 item 9, using `--merge` two-parent

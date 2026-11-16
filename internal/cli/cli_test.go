@@ -1301,7 +1301,7 @@ func TestVersionCommandUpdateCheck(t *testing.T) {
 			called = true
 			return "v99.0.0", "", nil
 		}
-		for _, badEnv := range []string{"http://169.254.169.254/latest", "ftp://example.com", "https://user:pass@example.com"} {
+		for _, badEnv := range []string{"http://169.254.169.254/latest", "ftp://example.com", "https://user:pass@example.com", "https://example.com?", "http://127.0.0.1:8080#"} {
 			t.Setenv("GSD_RELEASE_URL", badEnv)
 			called = false
 			var out, errBuf bytes.Buffer
@@ -1324,6 +1324,8 @@ func TestVersionCommandUpdateCheck(t *testing.T) {
 			{"version", "--release-url", "http://169.254.169.254/latest"},
 			{"version", "--release-url", "https://user:pass@example.com"},
 			{"version", "--release-url", "https://example.com?q=1"},
+			{"version", "--release-url", "https://example.com?"},
+			{"version", "--release-url", "http://127.0.0.1:8080#"},
 			{"version", "--release-url", "https://a.example", "--release-url", "https://b.example"},
 		}
 		for _, args := range cases {
