@@ -35,7 +35,8 @@ The commit that adds this file is never named inside this file; the PR body
   `9e761bfd0dc05d57db9f8f9fe7608be10ac8809e` and
   `84afde3fba5490105c2fb243a192495a74d542f1`, and delta re-audited against the
   candidate tree adding this record and
-  `docs/memory/2026-11-16/ship-243-s-option1-operator-pipeline-skills-and-cli-ergonomics.md`.
+  `docs/memory/2026-11-16/ship-243-s-option1-operator-pipeline-skills-and-cli-ergonomics.md`,
+  followed by Stage-handback remediation of `50212CA6` and `8B30C0D7`.
 * In-scope finding resolved in `9e761bfd0dc05d57db9f8f9fe7608be10ac8809e`:
   - `templates/agents/_orchestrator.agent.md.tmpl`: updated the dogfood
     example in `## Model Routing` to reflect `.gsd/config.yaml`
@@ -43,22 +44,29 @@ The commit that adds this file is never named inside this file; the PR body
     for `ship`) rather than retired `claude-opus-5`/`claude-sonnet-5` values.
 * Out-of-scope pre-existing items captured as P-021 C2 `DEFERRED SCOPE EXPANSION`
   stash entries in `.backlogit/stash.jsonl` (`84afde3fba5490105c2fb243a192495a74d542f1`):
-  - `8B30C0D7` (`bug`, `high`): `docs/closure/242-S-235-F-post-merge-closure.md:244`
-    unescaped pipe inside inline code breaking the 3-column Follow-ups table
-    (`DOC-01` finding on `main`).
-  - `0A2BA2DE` (`bug`, `medium`): `internal/deploy/deploy.go` URL validation,
-    uppercase-`V` normalization order in `ResolveReleaseTag`, and `downloadFile`
-    redirect/size bounds.
-  - `6E3E768E` (`task`, `low`): `.github/skills/install-harness/SKILL.md`
-    pre-existing `Status Variables` table split (`lines 242-299`) and Step 4.4
-    item 8 dark-factory verification expansion.
-  - `50F5C620` (`task`, `low`): `.github/prompts/install-harness.prompt.md:16`
-    stale `"all 14 remaining template skills"` phrasing.
-  - `50212CA6` (`task`, `low`, Stage-owned data-currency gap routed to Stage per
-    the Stage-Handback Rule): `plan_review_cycles: 1` vs `2` and
-    `install-harness/SKILL.md:577` vs `:622` line citations in
-    `docs/plans/2026-11-16-option1-operator-pipeline-skills-and-cli-ergonomics-plan.md`
-    and `docs/reviews/2026-11-16-option1-operator-pipeline-skills-and-cli-ergonomics-plan-review.md`.
+  - **Consumed & archived in `243-S` Stage-handback remediation** (moved to
+    `.backlogit/archive/stash.jsonl`):
+    - `8B30C0D7` (`bug`, `high`): `docs/closure/242-S-235-F-post-merge-closure.md:244`
+      unescaped pipe inside `` `O_CREATE|O_EXCL` `` breaking the 3-column
+      Follow-ups table (`DOC-01` / `TestDOC01ZeroFindingsOnCurrentRepository`
+      finding on `main`); resolved via Stage-authorized `fix-ci` replacement to
+      `` `O_CREATE` / `O_EXCL` ``.
+    - `50212CA6` (`task`, `low`, Stage-owned data-currency gap routed to Stage
+      per the Stage-Handback Rule): `plan_review_cycles: 1` vs `2` and
+      `install-harness/SKILL.md:577` vs `:622` line citations in
+      `docs/plans/2026-11-16-option1-operator-pipeline-skills-and-cli-ergonomics-plan.md`
+      and `docs/reviews/2026-11-16-option1-operator-pipeline-skills-and-cli-ergonomics-plan-review.md`;
+      resolved in place by Stage.
+  - **Retained active in `.backlogit/stash.jsonl`** (`3` remaining `243-S`
+    deferred entries):
+    - `0A2BA2DE` (`bug`, `medium`): `internal/deploy/deploy.go` URL validation,
+      uppercase-`V` normalization order in `ResolveReleaseTag`, and `downloadFile`
+      redirect/size bounds.
+    - `6E3E768E` (`task`, `low`): `.github/skills/install-harness/SKILL.md`
+      pre-existing `Status Variables` table split (`lines 242-299`) and Step 4.4
+      item 8 dark-factory verification expansion.
+    - `50F5C620` (`task`, `low`): `.github/prompts/install-harness.prompt.md:16`
+      stale `"all 14 remaining template skills"` phrasing.
 
 ## Local Review
 
@@ -109,8 +117,10 @@ The commit that adds this file is never named inside this file; the PR body
     route example to `gemini-4-argon`/`google` and `gemini-4-hydrogen`/`google`.
   - `.gsd/harness-manifest.yaml`: refreshed LF-normalized SHA-256 checksums for
     the four updated manifest-tracked artifacts.
-* Out-of-scope follow-ups captured in `.backlogit/stash.jsonl`: `8B30C0D7`,
-  `0A2BA2DE`, `6E3E768E`, `50F5C620`, `50212CA6`.
+* Out-of-scope follow-ups remaining active in `.backlogit/stash.jsonl`:
+  `0A2BA2DE`, `6E3E768E`, `50F5C620` (`8B30C0D7` and `50212CA6` were consumed
+  and archived into `.backlogit/archive/stash.jsonl` during `243-S`
+  Stage-handback remediation).
 * PR #104 Copilot round-1 in-scope findings (`PRRT_kwDOVWDC_s63zV5Y`,
   `PRRT_kwDOVWDC_s63zV5l`, `PRRT_kwDOVWDC_s63zV5y`, `PRRT_kwDOVWDC_s63zV59` on
   review `5915752406`) fixed in `e219133f2aed39792e3028f47b33271090e33db2`:
@@ -198,7 +208,7 @@ The commit that adds this file is never named inside this file; the PR body
 | `go build -o .\.bin\gsd.exe ./cmd/gsd` | exit `0`; `.\.bin\gsd.exe version --no-update-check` prints `1.6.0` |
 | `go vet ./...` and `GOOS=linux go vet ./...` | exit `0`, `0` issues on Windows and Linux |
 | `GOTOOLCHAIN=go1.27.0 golangci-lint run` | exit `0`, `0 issues.` |
-| `go test -count=1 ./cmd/gsd ./internal/version/... ./internal/verifyworkspace/... ./internal/cli/...` | PASS (`0` failures across all 4 packages covering every modified Go package) |
+| `go test -count=1 ./internal/detectors/doc/...` and full `go test -count=1 ./...` | PASS (`0` failures across the entire repository, including `TestDOC01ZeroFindingsOnCurrentRepository`; `go test -p 4 -count=1 ./...` passed 27/28 packages and `go test -count=1 ./internal/ops/...` passed standalone in `47.321s` without Windows NTFS lock contention) |
 | `.\.bin\gsd.exe verify-workspace --workspace . --json` | exit `0`; `blockers: []`, `strict_schema_blockers: []`, `unresolved: []`, `rendered: 93`, `skipped: 12`, `0` checksum mismatches |
 | `.\.bin\gsd.exe gate pre-review --base main --json` | exit `0`; `ART-01: 0`, `ART-02: 0`, `DOC-01: 0`, `PAR-01: 0` (`total_findings: 0`) |
 | `.\.bin\gsd.exe gate line-endings --json` | `crlf_count: 0`, `lone_cr_count: 0`, `mixed_newline_count: 0`, `bom_count: 0`, and `0` missing-EOF-newline hits across all `243-S` modified/added files (on the committed branch tree `.backlogit/queue/243-S.md`, `.backlogit/queue/236-F.md`, and `.backlogit/queue/236.001-T.md`..`236.008-T.md` remain at `status: queued` while local `backlogit` move-to-done copies are uncommitted working-tree state deferred to Step 5 post-merge closure) |
