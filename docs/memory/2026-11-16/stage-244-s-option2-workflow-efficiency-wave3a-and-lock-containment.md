@@ -1,6 +1,6 @@
 ---
 title: "Stage Session Memory — Option 2: Workflow Efficiency Wave 3A (EF9402A4 R11/R12/R14/R15) & Lock/Containment Closure (Feature 237-F / Shipment 244-S)"
-description: "Stage dark-factory session memory recording P-021 C5/C6 triage, deliberation, plan hardening, 2-pass multi-persona + rubber-duck plan review, harvest of 237-F (237.001-T..237.010-T), assembly of Shipment 244-S (blocked by 243-S), and stash archival."
+description: "Stage dark-factory session memory recording P-021 C5/C6 triage, deliberation, plan hardening, 2-pass multi-persona + rubber-duck plan review, harvest of 237-F (237.001-T..237.011-T), assembly of Shipment 244-S (blocked by 243-S), and stash archival."
 doc_type: memory
 date: "2026-11-16"
 shipment_id: "244-S"
@@ -50,16 +50,16 @@ status: "complete"
     11. `237.011-T` (`S` / `low`, blocked by `237.010-T`): `internal/cli/cli.go`, `internal/cli/cli_test.go`
 - **Assembled Shipment**: `244-S` (wired with `blocks` dependency on `243-S`; predecessor `243-S` closure status is `READY` with `0` open closure conditions).
 - **Size-Composition Read-Back Gate**: `unsized: 0` (int), `histogram: {"S": 11}` (mapping), `ruleset_version: null` -> **PASS** (`[SC-B1]`, `[SC-B5]`).
-- **Harness Resolver Preflight**: `gsd harness resolve --workspace . --shipment 244-S --json` -> `state: "HARNESS_READY"`, `exit_code: 0`, `reason_code: "ALL_SURFACES_PRESENT"`, `inputs_sha256: "f03dab12e2f59fefcaf954d4f9fd68bc4b3c3ffcf0dba5537297543e5454a0ee"`.
+- **Harness Resolver Preflight**: `gsd harness resolve --workspace . --shipment 244-S --json` -> `state: "HARNESS_READY"`, `exit_code: 0`, `reason_code: "ALL_SURFACES_PRESENT"`, `inputs_sha256: "01101c33c6260967f2309a515d6d1ddff7951be23c05f11dbb83b4af4da660ad"`.
 
 ## 4. Shipment Documentation Consistency Audit
 
-- **Recorded Outcome**: `AUDIT_CLEAN` (per `.github/instructions/shipment-documentation-audit.instructions.md`, `0` unresolved findings across all 10 audit categories after resolving the `Evidence Consistency Reviewer` pre-PR findings in `821d5196b881ef60c5cf16521a3afcb737296564` and the PR #106 Copilot round-1 through round-5 review findings).
-- **Observed Base & Candidate Revisions**: Evaluated against `main` at `4f24bd0189fc9a467f4a004b8939be52f9e069ab` and the `chore/stage-244-S` staging commits (`9a1d1f7e84815e2d30e5a88ba2bbb8d66e533ee8`, `821d5196b881ef60c5cf16521a3afcb737296564`, `3b5d815f7e773e07f199132c3dc8dd0f2520df16`, `a5fbbadf1f6ae663e9e568a2b6ffa36a1afc5b7d`, `1b7f1371a8aafd308326a433c00900010760516f`, `7d3657c0d64f94163aec1c1c047ad4f7e0d9260b`).
+- **Recorded Outcome**: `AUDIT_CLEAN` (per `.github/instructions/shipment-documentation-audit.instructions.md`, `0` unresolved findings across all 10 audit categories after resolving the `Evidence Consistency Reviewer` pre-PR findings in `821d5196b881ef60c5cf16521a3afcb737296564` and the PR #106 Copilot round-1 through round-6 review findings).
+- **Observed Base & Candidate Revisions**: Evaluated against `main` at `4f24bd0189fc9a467f4a004b8939be52f9e069ab` and the `chore/stage-244-S` staging commits (`9a1d1f7e84815e2d30e5a88ba2bbb8d66e533ee8`, `821d5196b881ef60c5cf16521a3afcb737296564`, `3b5d815f7e773e07f199132c3dc8dd0f2520df16`, `a5fbbadf1f6ae663e9e568a2b6ffa36a1afc5b7d`, `1b7f1371a8aafd308326a433c00900010760516f`, `7d3657c0d64f94163aec1c1c047ad4f7e0d9260b`, `7babc1a8eae972ab17bc957f54cbf120127f076f`).
 - **Checked Documentation & Backlog Surfaces (20 files)**: `docs/decisions/2026-11-16-option2-workflow-efficiency-wave3a-and-lock-containment-deliberation.md`, `docs/plans/2026-11-16-option2-workflow-efficiency-wave3a-and-lock-containment-plan.md`, `docs/reviews/2026-11-16-option2-workflow-efficiency-wave3a-and-lock-containment-plan-review.md`, `docs/memory/2026-11-16/stage-244-s-option2-workflow-efficiency-wave3a-and-lock-containment.md`, `.backlogit/queue/244-S.md`, `.backlogit/queue/237-F.md`, `.backlogit/queue/237.001-T.md`..`.backlogit/queue/237.011-T.md`, `.backlogit/stash.jsonl`, `.backlogit/archive/stash.jsonl`, and `.backlogit/checkpoints/checkpoint-20261116-101554.json`.
 - **Deferred Follow-Up IDs**: `none`.
 
 ## 5. Next Steps (Handoff to Orchestrator & Ship)
 
 - **Orchestrator Step 1.5 Staging Artifact Merge Gate**: Publish staged artifacts on branch `chore/stage-244-S`, run pre-review & Copilot review gates, and merge to `main`.
-- **Ship Execution**: Claim and execute Shipment `244-S` (`237-F`, tasks `237.001-T`..`237.010-T`).
+- **Ship Execution**: Claim and execute Shipment `244-S` (`237-F`, tasks `237.001-T`..`237.011-T`).
