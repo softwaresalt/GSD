@@ -231,6 +231,10 @@ func TestReadReviewManifest(t *testing.T) {
 			t.Errorf("%s: want quarantine, got %+v", rel, r)
 		}
 	}
+	missingRoot := filepath.Join(t.TempDir(), "missing-ws")
+	if r := ReadReviewManifest(missingRoot, "docs/reviews/missing.md"); r.Quarantine == nil || r.Absent {
+		t.Errorf("missing workspace root: want quarantine (not Absent), got %+v", r)
+	}
 }
 
 // bindingOf returns the binding a caller that harvests exactly the manifest's

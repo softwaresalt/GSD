@@ -528,4 +528,24 @@ func TestAtomicWriteManagedText_ProducerBoundary(t *testing.T) {
 	if !bytes.Equal(gotRaw, rawBytes) {
 		t.Fatalf("raw = %q, want untouched %q", gotRaw, rawBytes)
 	}
+
+	// Absolute destination under an unmanaged workspace-relative path must keep unmanaged bytes when relPath is supplied.
+	ws := t.TempDir()
+	for _, rel := range []string{"vendor/file.txt", "build/docs/summary.md"} {
+		abs := filepath.Join(ws, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		unmanaged := []byte("\xef\xbb\xbfkeep\r\nunmanaged")
+		if err := AtomicWriteManagedTextForRelPath(abs, rel, unmanaged, 0o644); err != nil {
+			t.Fatalf("AtomicWriteManagedTextForRelPath(%q): %v", rel, err)
+		}
+		got, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, unmanaged) {
+			t.Fatalf("%s normalized unmanaged bytes: got %q, want %q", rel, got, unmanaged)
+		}
+	}
 }

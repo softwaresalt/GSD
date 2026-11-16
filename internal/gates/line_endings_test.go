@@ -534,4 +534,24 @@ func TestEvaluateLineEndingPreflight_R14ElapsedMSMissingEOFNewlineAndBatCmdExcep
 			t.Fatalf("committed clean tracked missing EOF newline not flagged: %+v", rep)
 		}
 	})
+
+	t.Run("exact_8192_byte_invalid_utf8_excluded", func(t *testing.T) {
+		ws := t.TempDir()
+		initCmd := exec.Command("git", "init", "-q")
+		initCmd.Dir = ws
+		if out, ierr := initCmd.CombinedOutput(); ierr != nil {
+			t.Fatalf("git init: %v: %s", ierr, out)
+		}
+		exact8k := append(bytes.Repeat([]byte("a"), 8191), 0xc3)
+		if err := os.WriteFile(filepath.Join(ws, "exact8k.md"), exact8k, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rep, rerr := EvaluateLineEndingPreflight(ws, nil)
+		if rerr != nil {
+			t.Fatalf("EvaluateLineEndingPreflight: %v", rerr)
+		}
+		if rep.ScannedCount != 1 || rep.MissingEOFNewlineCount != 0 || len(rep.Files) != 0 {
+			t.Fatalf("exact 8192-byte invalid UTF-8 file must be excluded as binary-raw: %+v", rep)
+		}
+	})
 }

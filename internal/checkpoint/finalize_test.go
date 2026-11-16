@@ -732,3 +732,43 @@ func TestVerifyCheckpointTerminalCondition_CaseBRejectsInvalidBaseRef(t *testing
 		})
 	}
 }
+
+func TestVerifyCheckpointTerminalCondition_CaseBRelativeWorkspaceResolvesArchivePath(t *testing.T) {
+	parent := t.TempDir()
+	ws := filepath.Join(parent, "repo")
+	if err := os.MkdirAll(filepath.Join(ws, ".backlogit", "archive"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BACKLOGIT_WORKSPACE_DIR", ".backlogit")
+	if err := os.WriteFile(filepath.Join(ws, ".backlogit", "archive", "236-S.md"), []byte("---\nid: 236-S\nstatus: archived\narchived_status: shipped\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(parent)
+	rec := CheckpointRecord{
+		SchemaVersion: 1,
+		Agent:         "ship",
+		Phase:         "post-merge-closure",
+		Status:        "active",
+		ResumeHint:    "Close 236-S",
+		Context: map[string]any{
+			"shipment_id":   "236-S",
+			"base_ref_name": "main",
+		},
+	}
+	stub := func(ctx context.Context, workspace string, argv []string) (ops.ExecResult, error) {
+		if len(argv) >= 2 && argv[0] == "git" && argv[1] == "ls-tree" {
+			return ops.ExecResult{ExitCode: 0, Stdout: []byte("236-S-229-F-post-merge-closure.md\n")}, nil
+		}
+		if len(argv) >= 2 && argv[0] == "git" && argv[1] == "show" {
+			return ops.ExecResult{ExitCode: 0, Stdout: []byte("---\nshipment_id: \"236-S\"\nfeature_id: \"229-F\"\nclosure_status: \"READY\"\ncompaction_status: \"done\"\n---\n")}, nil
+		}
+		return ops.ExecResult{ExitCode: 1}, nil
+	}
+	proof, err := VerifyCheckpointTerminalCondition(context.Background(), "repo", "ship", "checkpoint-20261115-010000.json", rec, stub)
+	if err != nil {
+		t.Fatalf("Case (b) with relative workspace failed: %v", err)
+	}
+	if proof.Kind != "shipment_closed" || proof.ShipmentID != "236-S" {
+		t.Fatalf("unexpected proof: %+v", proof)
+	}
+}

@@ -228,7 +228,7 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 	}
 	// A parent-sync failure means the rename already took effect on disk, so
 	// rollback must undo it.
-	if err := AtomicWriteManagedText(p.artifactAbs, p.artifactBody, 0o644); err != nil {
+	if err := AtomicWriteManagedTextForRelPath(p.artifactAbs, p.artifactRel, p.artifactBody, 0o644); err != nil {
 		wrote.artifact = errors.Is(err, ErrAtomicWriteParentSync)
 		return rollback(fmt.Errorf("record review: write artifact: %w", err))
 	}
@@ -237,7 +237,7 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 	if err := step(recordStepManifest); err != nil {
 		return rollback(err)
 	}
-	if err := AtomicWriteManagedText(p.manifestAbs, p.manifestNew, 0o644); err != nil {
+	if err := AtomicWriteManagedTextForRelPath(p.manifestAbs, p.manifestRel, p.manifestNew, 0o644); err != nil {
 		wrote.manifest = errors.Is(err, ErrAtomicWriteParentSync)
 		return rollback(fmt.Errorf("record review: write manifest: %w", err))
 	}
@@ -246,7 +246,7 @@ func recordReviewResult(root string, r ReviewResult, hook func(step string) erro
 	if err := step(recordStepPlan); err != nil {
 		return rollback(err)
 	}
-	if err := AtomicWriteManagedText(p.planAbs, p.planNew, p.planPerm); err != nil {
+	if err := AtomicWriteManagedTextForRelPath(p.planAbs, p.planRel, p.planNew, p.planPerm); err != nil {
 		wrote.plan = errors.Is(err, ErrAtomicWriteParentSync)
 		return rollback(fmt.Errorf("record review: write plan: %w", err))
 	}
@@ -457,7 +457,7 @@ func casBatchContainedInPlace(ctx context.Context, root, realRoot, planOrig, pla
 			if t.old.Exists {
 				perm = casFilePerm(t.old.Mode)
 			}
-			writeErr := atomicWriteNormalizedChecked(t.abs, t.newB, perm, func() error {
+			writeErr := atomicWriteManagedTextChecked(t.abs, t.rel, t.newB, perm, func() error {
 				if e := ctx.Err(); e != nil {
 					return e
 				}
@@ -680,6 +680,7 @@ func restoreManifest(p *preparedRecording) error {
 
 type preparedRecording struct {
 	realRoot                                     string
+	planRel, manifestRel, artifactRel            string
 	planAbs, manifestAbs, artifactAbs, intentAbs string
 	planOld, planNew                             []byte
 	planPerm                                     os.FileMode
@@ -930,6 +931,7 @@ func prepareRecording(root string, r ReviewResult) (*preparedRecording, error) {
 	if p.artifactAbs, artifactRel, err = containedRel(realRoot, root, r.ArtifactPath); err != nil {
 		return nil, err
 	}
+	p.planRel, p.manifestRel, p.artifactRel = planRel, manifestRel, artifactRel
 	for _, s := range []struct{ rel, role string }{{planRel, "plan"}, {manifestRel, "manifest"}, {artifactRel, "artifact"}} {
 		if err := validateReviewSurfacePath(realRoot, s.rel, s.role); err != nil {
 			return nil, err

@@ -850,7 +850,7 @@ func writeWorktreeBaseline(workspace string, b WorktreeBaseline) error {
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
-	return ops.AtomicWriteManagedText(full, append(raw, '\n'), 0o644)
+	return ops.AtomicWriteManagedTextForRelPath(full, rel, append(raw, '\n'), 0o644)
 }
 
 // LoadWorktreeBaseline reads the persisted Part B baseline. An absent file yields (nil, nil); an

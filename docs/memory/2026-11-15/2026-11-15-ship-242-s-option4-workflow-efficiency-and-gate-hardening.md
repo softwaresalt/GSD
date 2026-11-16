@@ -41,7 +41,7 @@ predecessor_shipment_id: "241-S"
 - `last_code_affecting_head`: `7023b548953c244b7544047682ca3d72b1084724`.
 - Pre-PR multi-persona (`Correctness Reviewer`, `Security Reviewer`, `Concurrency Reviewer`, `Evidence Consistency Reviewer`) and `rubber-duck` reviews completed (`READY_WITH_FOLLOWUPS`, `P0=0, P1=0`; in-scope findings resolved in `7023b548953c244b7544047682ca3d72b1084724`; out-of-scope persistent lock-liveness item captured as P-021 C2 stash entry `F6580E6A`).
 - Detailed command outputs, audit outcomes, and package statuses are recorded in `docs/closure/runtime-verification-242-s-2026-11-15.md`.
-- `.gsd/config.yaml` remains uncommitted carry-forward state on disk (never staged or committed).
+- Implementation-phase observation (prior to operator commit `8e6c1700e410a3e0ecf16b3080463e40ba9960e9`): `.gsd/config.yaml` initially remained uncommitted carry-forward state on disk, and was subsequently committed on the feature branch by operator commit `8e6c1700e410a3e0ecf16b3080463e40ba9960e9` (`Add changes to model routing and reasoning effort.`, updating `model_routing.tier1.reasoning_effort` to `"high"`).
 
 ## 4. Next Steps
 

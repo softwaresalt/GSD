@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/ops"
 )
@@ -160,7 +161,7 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 					continue
 				}
 				class := ClassifyManagedTextPath(p, data)
-				if class == ops.ManagedTextUnmanaged || class == ops.ManagedTextBinaryRaw {
+				if class == ops.ManagedTextUnmanaged || class == ops.ManagedTextBinaryRaw || !utf8.Valid(data) {
 					continue
 				}
 				r := &results[i]

@@ -336,7 +336,10 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 	if err != nil {
 		return TerminalProof{}, fmt.Errorf("resolve workspace: %w", err)
 	}
-	archivePath := filepath.Join(backlogRoot, "archive", shipmentID+".md")
+	archivePath, err := filepath.Abs(filepath.Join(backlogRoot, "archive", shipmentID+".md"))
+	if err != nil {
+		return TerminalProof{}, fmt.Errorf("resolve archive path: %w", err)
+	}
 	archiveBytes, _, err := ops.ReadContainedReviewFile(absWS, archivePath, 4<<20)
 	if err != nil {
 		return TerminalProof{}, fmt.Errorf("read archived shipment record %s: %w", archivePath, err)

@@ -122,11 +122,22 @@ func NormalizeManagedTextBytesForPath(relPath string, data []byte) []byte {
 
 // AtomicWriteManagedText normalizes data via NormalizeManagedTextBytesForPath and writes it atomically.
 func AtomicWriteManagedText(path string, data []byte, perm fs.FileMode) error {
-	normalized := NormalizeManagedTextBytesForPath(path, data)
-	return atomicWriteFuncChecked(path, perm, func(w io.Writer) error {
+	return AtomicWriteManagedTextForRelPath(path, path, data, perm)
+}
+
+// AtomicWriteManagedTextForRelPath classifies and normalizes data using relPath
+// (workspace-relative when available so directory exclusions match consistently)
+// and atomically writes the resulting bytes to dstPath.
+func AtomicWriteManagedTextForRelPath(dstPath, relPath string, data []byte, perm fs.FileMode) error {
+	return atomicWriteManagedTextChecked(dstPath, relPath, data, perm, nil)
+}
+
+func atomicWriteManagedTextChecked(dstPath, relPath string, data []byte, perm fs.FileMode, beforeRename func() error) error {
+	normalized := NormalizeManagedTextBytesForPath(relPath, data)
+	return atomicWriteFuncChecked(dstPath, perm, func(w io.Writer) error {
 		_, err := w.Write(normalized)
 		return err
-	}, nil)
+	}, beforeRename)
 }
 
 func NormalizeManagedTextBytes(relPath string, data []byte) []byte {

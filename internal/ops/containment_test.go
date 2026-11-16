@@ -489,4 +489,80 @@ func TestInspectRegularSingleLinkFileAndReadContainedReviewFile_RejectsHardLinks
 		}
 		_ = bytes.Equal(nil, nil)
 	})
+
+	t.Run("f_post_lstat_disappearance_and_missing_root_are_not_absence", func(t *testing.T) {
+		ws := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, "docs", "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f := filepath.Join(ws, "docs", "sub", "item.md")
+		if err := os.WriteFile(f, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		origAnc := testHookAfterAncestorLstat
+		origLeaf := testHookAfterLeafLstat
+		t.Cleanup(func() {
+			testHookAfterAncestorLstat = origAnc
+			testHookAfterLeafLstat = origLeaf
+		})
+
+		testHookAfterLeafLstat = func(name string) {
+			if name == "item.md" {
+				_ = os.Remove(f)
+			}
+		}
+		if _, _, err := ReadContainedReviewFile(ws, "docs/sub/item.md", 1024); !errors.Is(err, ErrPathEscape) || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("post-Lstat leaf disappearance err = %v, want ErrPathEscape (not fs.ErrNotExist)", err)
+		}
+		testHookAfterLeafLstat = nil
+
+		testHookAfterAncestorLstat = func(seg string) {
+			if seg == "sub" {
+				_ = os.RemoveAll(filepath.Join(ws, "docs", "sub"))
+			}
+		}
+		if _, _, err := ReadContainedReviewFile(ws, "docs/sub/item.md", 1024); !errors.Is(err, ErrPathEscape) || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("post-Lstat ancestor disappearance err = %v, want ErrPathEscape (not fs.ErrNotExist)", err)
+		}
+		testHookAfterAncestorLstat = nil
+
+		missingRoot := filepath.Join(t.TempDir(), "does-not-exist")
+		if _, _, err := ReadContainedReviewFile(missingRoot, "docs/reviews/m.md", 1024); !errors.Is(err, ErrPathEscape) || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("missing root err = %v, want ErrPathEscape (not fs.ErrNotExist)", err)
+		}
+	})
+
+	t.Run("g_unix_unlinked_inode_rejected_and_backslash_filename_preserved", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX-specific unlink-while-open and backslash-in-filename semantics")
+		}
+		ws := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, ".github", "skills"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		unlinked := filepath.Join(ws, "unlinked.txt")
+		if err := os.WriteFile(unlinked, []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fh, err := os.Open(unlinked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = fh.Close() }()
+		if err := os.Remove(unlinked); err != nil {
+			t.Fatal(err)
+		}
+		if err := InspectRegularSingleLinkFile(fh); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("InspectRegularSingleLinkFile(nlink=0) = %v, want ErrPathEscape", err)
+		}
+
+		bsPath := filepath.Join(ws, ".github", "skills", `a\SKILL.md`)
+		if err := os.WriteFile(bsPath, []byte("literal backslash"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := ReadContainedReviewFile(ws, `.github/skills/a\SKILL.md`, 1024)
+		if err != nil || string(got) != "literal backslash" {
+			t.Fatalf("ReadContainedReviewFile(backslash leaf) = (%q, %v), want literal backslash", got, err)
+		}
+	})
 }

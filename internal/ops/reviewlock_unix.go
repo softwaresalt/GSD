@@ -122,11 +122,11 @@ func resolveContainedRelSegments(workspaceRoot, candidatePath string) (string, [
 	}
 	absWS, err := filepath.Abs(workspaceRoot)
 	if err != nil {
-		return "", nil, fmt.Errorf("containment: root: %w", err)
+		return "", nil, fmt.Errorf("containment: root: %v", err)
 	}
 	resolvedWorkspaceRoot, err := filepath.EvalSymlinks(absWS)
 	if err != nil {
-		return "", nil, fmt.Errorf("containment: resolve root: %w", err)
+		return "", nil, fmt.Errorf("%w: resolve root: %v", ErrPathEscape, err)
 	}
 	if st, serr := os.Stat(resolvedWorkspaceRoot); serr != nil || !st.IsDir() {
 		return "", nil, errors.New("containment: root is not a directory")
@@ -147,7 +147,7 @@ func resolveContainedRelSegments(workspaceRoot, candidatePath string) (string, [
 		return "", nil, fmt.Errorf("%w: %q: %v", ErrPathEscape, candidatePath, err)
 	}
 	var segments []string
-	for _, seg := range strings.FieldsFunc(rawRel, func(r rune) bool { return r == '/' || r == '\\' }) {
+	for _, seg := range strings.FieldsFunc(rawRel, func(r rune) bool { return r == filepath.Separator || r == '/' }) {
 		if seg == "" || seg == "." {
 			continue
 		}
@@ -172,7 +172,7 @@ func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64
 	}
 	rootDir, err := os.OpenRoot(resolvedWorkspaceRoot)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open workspace root: %w", err)
+		return nil, nil, fmt.Errorf("%w: open workspace root: %v", ErrPathEscape, err)
 	}
 	defer func() {
 		_ = rootDir.Close()
@@ -199,9 +199,6 @@ func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64
 		}
 		nextRoot, oerr := curRoot.OpenRoot(seg)
 		if oerr != nil {
-			if errors.Is(oerr, fs.ErrNotExist) {
-				return nil, nil, oerr
-			}
 			return nil, nil, fmt.Errorf("%w: open root %s: %v", ErrPathEscape, seg, oerr)
 		}
 		if testHookAfterAncestorOpenRoot != nil {
@@ -236,9 +233,6 @@ func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64
 	}
 	f, err := openContainedLeafReadOnly(curRoot, leaf)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, err
-		}
 		return nil, nil, fmt.Errorf("%w: open %s: %v", ErrPathEscape, leaf, err)
 	}
 	defer func() { _ = f.Close() }()
@@ -327,11 +321,15 @@ var (
 )
 
 func inspectRegularSingleLinkFile(f *os.File) error {
+	if f == nil {
+		return fmt.Errorf("%w: nil file handle", ErrPathEscape)
+	}
 	fdStat, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("lifecycle telemetry: stat log handle: %w", err)
 	}
-	if !fdStat.Mode().IsRegular() || multiplyLinked(fdStat) {
+	st, ok := fdStat.Sys().(*syscall.Stat_t)
+	if !fdStat.Mode().IsRegular() || !ok || st.Nlink != 1 {
 		return fmt.Errorf("%w: opened lifecycle log is not a single-linked regular file", ErrPathEscape)
 	}
 	return nil
