@@ -602,4 +602,37 @@ func TestInspectRegularSingleLinkFileAndReadContainedReviewFile_RejectsHardLinks
 			t.Fatalf("detached ancestor sub-dir ENOENT err = %v, want ErrPathEscape (not fs.ErrNotExist)", err)
 		}
 	})
+
+	t.Run("i_workspace_root_replacement_after_leaf_open_rejected", func(t *testing.T) {
+		parent := t.TempDir()
+		ws := filepath.Join(parent, "ws")
+		wsOld := filepath.Join(parent, "ws_old")
+		if err := os.MkdirAll(filepath.Join(ws, "docs", "reviews"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "docs", "reviews", "m.md"), []byte("stale"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		origHook := testHookAfterLeafOpen
+		t.Cleanup(func() { testHookAfterLeafOpen = origHook })
+		var renameErr error
+		swapped := false
+		testHookAfterLeafOpen = func(leaf string) {
+			if leaf == "m.md" && !swapped {
+				swapped = true
+				renameErr = os.Rename(ws, wsOld)
+				if renameErr == nil {
+					_ = os.MkdirAll(filepath.Join(ws, "docs", "reviews"), 0o755)
+					_ = os.WriteFile(filepath.Join(ws, "docs", "reviews", "m.md"), []byte("fresh"), 0o600)
+				}
+			}
+		}
+		_, _, err := ReadContainedReviewFile(ws, "docs/reviews/m.md", 1024)
+		if renameErr != nil {
+			t.Skipf("host OS prevents renaming open workspace directory: %v", renameErr)
+		}
+		if !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("workspace root replacement after leaf open err = %v, want ErrPathEscape", err)
+		}
+	})
 }

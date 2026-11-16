@@ -281,6 +281,9 @@ func ReadContainedReviewFile(workspaceRoot, candidatePath string, maxBytes int64
 	if err := InspectRegularSingleLinkFile(f); err != nil {
 		return nil, nil, err
 	}
+	if err := verifyAncestorsStillReachable(rootDir, resolvedWorkspaceRoot, segments[:len(segments)-1], ancestorStats); err != nil {
+		return nil, nil, err
+	}
 	if err := verifyPathStillReachesDescriptor(rootDir, segments, fdStat); err != nil {
 		return nil, nil, err
 	}
