@@ -24,10 +24,12 @@ mode: "DARK_MODE_ACTIVE"
 
 ## 2. P-021 C5/C6 Triage & Stash Disposition
 
-- **Obligation (A) Unconditional Duplicate Scan**: `CLEAN DUPLICATE SCAN` across `340` active + `191` archived = `531` pre-harvest stash entries (`332` active + `199` archived = `531` post-harvest stash entries).
+- **Obligation (A) Unconditional Duplicate Scan**: `CLEAN DUPLICATE SCAN` across `340` active + `191` archived = `531` pre-harvest stash entries (`333` active + `198` archived = `531` post-harvest stash entries).
 - **Obligation (B) Late-Identifier Reconciliation**: Reconciled `6EE60109`, `DF95BC45`, and `B1F86C75` in place from `docs/closure/244-S-237-F-post-merge-closure.md` and `docs/closure/runtime-verification-244-s-2026-11-16.md` (`pr=#107`, merge commit `ccd9d6597c2322654e93e1dbebe90d361f99e84b`, `last_code_affecting_head` `b071a85317d36c16e3f334637600bddefb3c9baa`, reviewed head `f8021ad52f19937bd20200fdc6f9a7acba174c6c`, `thread=N/A (pre-PR local review)`, `DISCOVERY-STATUS: RECONCILED`).
-- **Consumed & Archived Stash Entries (`8`)**: `A34432A2`, `B99B661D`, `6EE60109`, `DF95BC45`, `B1F86C75`, `0A2BA2DE`, `6E3E768E`, `50F5C620`.
-- **Living Epic Tracker (`1`, retained ACTIVE in `.backlogit/stash.jsonl`)**: `EF9402A4` (updated with Wave 3B progress note; retains `R2`, `R3`, `R7`–`R10`, `R17`, `R18`, and remaining Python/Node.js adapter rollout).
+- **Consumed & Archived Stash Entries (`7`)**: `B99B661D`, `6EE60109`, `DF95BC45`, `B1F86C75`, `0A2BA2DE`, `6E3E768E`, `50F5C620`.
+- **Partially-Consumed Living Trackers (`2`, retained ACTIVE in `.backlogit/stash.jsonl`)**:
+  - `EF9402A4` (updated with Wave 3B progress note; retains `R2`, `R3`, `R7`–`R10`, `R17`, `R18`, and remaining Python/Node.js adapter rollout).
+  - `A34432A2` (updated with Wave 3B pre-push temp-containment progress note for `238.007-T`..`238.008-T`; retains `start.sh`, `templates/scripts/start.{ps1,sh}.tmpl`, `.env.local.tmpl`, `docs/environment-setup.md`, and `startup_temp_reroute_test.go` for a subsequent startup-script wave).
 
 ## 3. Artifacts Authored & Reviewed
 
