@@ -9,15 +9,16 @@ artifact.
 
 ## Revisions
 
-* `last_code_affecting_head`: `9e761bfd0dc05d57db9f8f9fe7608be10ac8809e`
+* `last_code_affecting_head`: `e219133f2aed39792e3028f47b33271090e33db2`
 * Observed revision for the pre-readiness documentation consistency audit and
-  persona review: `84afde3fba5490105c2fb243a192495a74d542f1` (initial
+  persona review: `e219133f2aed39792e3028f47b33271090e33db2` (initial
   multi-persona + `rubber-duck` + `Evidence Consistency Reviewer` audit at
-  `72d93dc31891ad9a40c26905d549fdad72d6da89`, in-scope fixes committed in
-  `9e761bfd0dc05d57db9f8f9fe7608be10ac8809e`, P-021 C2 stash intake committed in
-  `84afde3fba5490105c2fb243a192495a74d542f1`, and bounded delta re-audit run
-  against the candidate tree adding this evidence record and the Ship memory
-  record)
+  `72d93dc31891ad9a40c26905d549fdad72d6da89`, pre-PR review fixes in
+  `9e761bfd0dc05d57db9f8f9fe7608be10ac8809e`, P-021 C2 stash intake in
+  `84afde3fba5490105c2fb243a192495a74d542f1`, PR #104 round-1 Copilot review
+  fixes in `e219133f2aed39792e3028f47b33271090e33db2`, and bounded delta re-audit
+  run against the candidate tree updating this evidence record and the Ship
+  memory record)
 * Branch: `feat/wave-1-option-1-operator-pipeline-skills-gsd-sho`
 
 The commit that adds this file is never named inside this file; the PR body
@@ -108,6 +109,25 @@ The commit that adds this file is never named inside this file; the PR body
     the four updated manifest-tracked artifacts.
 * Out-of-scope follow-ups captured in `.backlogit/stash.jsonl`: `8B30C0D7`,
   `0A2BA2DE`, `6E3E768E`, `50F5C620`, `50212CA6`.
+* PR #104 Copilot round-1 in-scope findings (`PRRT_kwDOVWDC_s63zV5Y`,
+  `PRRT_kwDOVWDC_s63zV5l`, `PRRT_kwDOVWDC_s63zV5y`, `PRRT_kwDOVWDC_s63zV59` on
+  review `5915752406`) fixed in `e219133f2aed39792e3028f47b33271090e33db2`:
+  - `templates/skills/gsd-dark-mode/SKILL.md.tmpl` &
+    `.github/skills/gsd-dark-mode/SKILL.md`: resolved `copilot_review.enforcement`
+    and `copilot_review.max_wait_seconds` from `.gsd/workspace-profile.yaml`
+    rather than hardcoding `--enforcement auto`, required a scope-matching
+    `DARK_MODE_ACTIVE` activation record with `merge_approval_pre_authorized: true`
+    (or explicit operator approval) before emitting `DARK_MODE_MERGE_AUTHORIZED`,
+    and passed `--mode agent --shipment {shipment_id}` explicitly to the
+    `lifecycle --capture-baseline` command.
+  - `templates/prompts/gsd-show-dag-queue.prompt.md.tmpl` &
+    `.github/prompts/gsd-show-dag-queue.prompt.md`: aligned `pre_claim` gating
+    with the skill (`queued` candidates only when `features.shipments` is
+    enabled, reporting `active` shipments as in-flight, and evaluating task
+    dependencies directly otherwise).
+  - `.gsd/harness-manifest.yaml`: refreshed LF-normalized SHA-256 checksums for
+    `.github/skills/gsd-dark-mode/SKILL.md` and
+    `.github/prompts/gsd-show-dag-queue.prompt.md`.
 
 ## Task Commits (`236.001-T`..`236.008-T`) & Post-Task Commits
 
@@ -124,11 +144,12 @@ The commit that adds this file is never named inside this file; the PR body
 | Post-task `references/*` | `72d93dc31891ad9a40c26905d549fdad72d6da89` | Commit 4 `references/*` submodule gitlinks per operator directive |
 | Pre-PR review fixes | `9e761bfd0dc05d57db9f8f9fe7608be10ac8809e` | Address multi-persona and `rubber-duck` review findings |
 | P-021 C2 stash intake | `84afde3fba5490105c2fb243a192495a74d542f1` | Commit captured deferred entries `8B30C0D7`, `0A2BA2DE`, `6E3E768E`, `50F5C620`, `50212CA6` |
+| PR #104 Copilot R1 fixes | `e219133f2aed39792e3028f47b33271090e33db2` | Resolve all 4 PR #104 Copilot round-1 threads (`enforcement`, `merge_approval_pre_authorized`, `pre_claim` queued-only, `--shipment` flag) |
 
 ## Runtime Verification (validator evidence)
 
 * Verdict: `PASS` (`surface: cli`, `adapter: command`).
-* Observed at `last_code_affecting_head`: `9e761bfd0dc05d57db9f8f9fe7608be10ac8809e`.
+* Observed at `last_code_affecting_head`: `e219133f2aed39792e3028f47b33271090e33db2`.
 
 | Probe | Result |
 |---|---|
