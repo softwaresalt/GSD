@@ -73,13 +73,20 @@ before filtering or classifying any item:
         (`2a-hold`).
 2. **Deterministic DAG & Pre-Claim Gates**:
    * Run `gsd gate dag-readiness --json` to capture ready-set, critical-path,
-     and downstream-dependent relationships across shipments and items.
-   * For each candidate `queued` or `active` shipment, run
+     and downstream-dependent relationships across shipments and items when
+     shipment workflows are enabled (`features.shipments: true`;
+     for stashless adapters with `features.shipments: false`, evaluate
+     task-level dependencies directly from the configured item sources).
+   * When `features.shipments: true` is enabled (`true`), report
+     `active` shipments as in-flight without probing `--phase pre_claim`
+     (which always returns `PRECLAIM_ACTIVE_SHIPMENT_PRESENT` whenever any
+     shipment is active). For each candidate `queued` shipment, run
      the read-only probe
      `gsd gate pipeline-topology --mode agent --shipment <id> --phase pre_claim --json`
      to record authoritative `predecessor_provenance` (`explicit`,
      `declared_root`, `genesis`, or `unsequenced`), `hold_eligibility`, and
-     `shipment_readiness` verdicts.
+     `shipment_readiness` verdicts, distinguishing global
+     `PRECLAIM_ACTIVE_SHIPMENT_PRESENT` from per-candidate readiness or holds.
 3. **Open Closure-Condition & Artifact Context Scan**:
    * Scan `docs/closure/*.md` for any `READY_WITH_CONDITIONS` records
      containing open (`satisfied: false`) post-merge conditions that block
@@ -96,8 +103,8 @@ actionable, eligible pipeline candidates (with a brief exclusion count summary):
 1. **Exclude**:
    * Shipped, completed, or archived items (`status: shipped`, `done`, or
      `archived`)
-   * Operator-held or hold-gated items (`HOLD:` clauses, hold labels, `207-S` /
-     `039-DL` hold gates, or `must not be claimed` / `do not claim` directives,
+   * Operator-held or hold-gated items (`HOLD:` clauses, hold labels, hold-gate
+     records, or `must not be claimed` / `do not claim` directives,
      propagated across shipment, feature, and task boundaries)
    * Externally blocked items (unfinished external dependencies, unmet
      predecessor closure conditions, or non-executable external blockers)
@@ -158,7 +165,7 @@ tracks and presents self-contained recommended choices conforming to the
    each option states:
    * Item / Shipment / Stash IDs, priority, and kind/type
    * One-line plain-language summary of the capability outcome
-   * Recommended execution sequence (e.g., `[243-S -> 244-S]` or Stage-first
+   * Recommended execution sequence (e.g., `[001-S -> 002-S]` or Stage-first
      stash harvest)
    * The exact choice requested from the operator (such as running `/gsd-dark-mode`
      on a chosen sequence or invoking Stage on selected stash IDs)

@@ -1257,6 +1257,7 @@ func TestVersionCommandUpdateCheck(t *testing.T) {
 		}
 
 		t.Setenv("GSD_NO_UPDATE_CHECK", "")
+		called = false
 		var out, errBuf bytes.Buffer
 		rc := Run([]string{"version", "--no-update-check"}, &out, &errBuf)
 		if rc != 0 || called || strings.TrimSpace(out.String()) != version.Version {
@@ -1265,6 +1266,7 @@ func TestVersionCommandUpdateCheck(t *testing.T) {
 
 		for _, val := range []string{"1", "true", "TRUE", "yes"} {
 			t.Setenv("GSD_NO_UPDATE_CHECK", val)
+			called = false
 			out.Reset()
 			errBuf.Reset()
 			rc = Run([]string{"version"}, &out, &errBuf)
@@ -1290,6 +1292,26 @@ func TestVersionCommandUpdateCheck(t *testing.T) {
 		}
 	})
 
+	t.Run("unsafe GSD_RELEASE_URL skips check cleanly", func(t *testing.T) {
+		t.Setenv("GSD_NO_UPDATE_CHECK", "")
+		orig := resolveVersionReleaseTagFunc
+		defer func() { resolveVersionReleaseTagFunc = orig }()
+		called := false
+		resolveVersionReleaseTagFunc = func(ctx context.Context, baseURL string) (string, string, error) {
+			called = true
+			return "v99.0.0", "", nil
+		}
+		for _, badEnv := range []string{"http://169.254.169.254/latest", "ftp://example.com", "https://user:pass@example.com"} {
+			t.Setenv("GSD_RELEASE_URL", badEnv)
+			called = false
+			var out, errBuf bytes.Buffer
+			rc := Run([]string{"version"}, &out, &errBuf)
+			if rc != 0 || called || errBuf.Len() != 0 || strings.TrimSpace(out.String()) != version.Version {
+				t.Fatalf("%s: unsafe GSD_RELEASE_URL=%q failed: rc=%d called=%v stderr=%q out=%q", marker, badEnv, rc, called, errBuf.String(), out.String())
+			}
+		}
+	})
+
 	t.Run("invalid flags exit 2", func(t *testing.T) {
 		cases := [][]string{
 			{"version", "--bad-flag"},
@@ -1297,6 +1319,11 @@ func TestVersionCommandUpdateCheck(t *testing.T) {
 			{"version", "--release-url="},
 			{"version", "--release-url"},
 			{"version", "--release-url", "--foo"},
+			{"version", "--release-url", "not-a-url"},
+			{"version", "--release-url", "ftp://example.com"},
+			{"version", "--release-url", "http://169.254.169.254/latest"},
+			{"version", "--release-url", "https://user:pass@example.com"},
+			{"version", "--release-url", "https://example.com?q=1"},
 			{"version", "--release-url", "https://a.example", "--release-url", "https://b.example"},
 		}
 		for _, args := range cases {

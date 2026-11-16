@@ -1250,7 +1250,7 @@ Generate skill files:
     * `brainstorm/SKILL.md` — Install when Primitive 4 is selected. Front-door requirements-intake skill that complements `deliberate` and hands a requirements artifact to `impl-plan`.
     * `grill-me/SKILL.md` — Install when Primitive 4 is selected. Front-door Socratic design-tree frontier interview and intent-engineering skill (GROUND -> ELICIT -> CRYSTALLIZE) that makes operator intent and runnable objective acceptance checks explicit before `brainstorm`, `deliberate`, or `impl-plan`.
     * `gsd-show-dag-queue/SKILL.md` — Install when Primitive 4 is selected. Read-only, eligible-only, capability-oriented DAG pipeline readiness and operator choice view.
-    * `gsd-dark-mode/SKILL.md` — Install when Primitive 4 is selected. Bounded P-017 Stage & Ship dark-factory methodology skill (shipment sequences/sets, pre-PR multi-persona + `rubber-duck` review, carry-forward handling, patient Copilot polling, and GraphQL thread resolution).
+    * `gsd-dark-mode/SKILL.md` — Install when Primitive 4 and P-017 are selected. Bounded P-017 Stage & Ship dark-factory methodology skill (shipment sequences/sets, pre-PR multi-persona + `rubber-duck` review, carry-forward handling, patient Copilot polling, and GraphQL thread resolution).
     * `spike/SKILL.md`
     * `plan-harden/SKILL.md` — Install when Primitive 4 is selected so risky plans can be strengthened before review
     * `compact-context/SKILL.md`

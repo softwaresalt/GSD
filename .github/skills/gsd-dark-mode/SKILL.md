@@ -67,11 +67,16 @@ and `docs/memory/` artifacts.
    * Identify the scope head — the first in-scope shipment in dependency/sequence
      order that is not yet shipped (`queued` or already
      `active` on resume).
-   * Run the read-only preflight probe:
+   * If the scope head is already `active` (resuming an in-flight run),
+     do **not** run `--phase pre_claim` (which deterministically returns
+     `PRECLAIM_ACTIVE_SHIPMENT_PRESENT` when any shipment is active); record
+     `head: active (resume)` in `preflight` and let Ship's lifecycle gates
+     govern the in-flight shipment.
+   * When the scope head is `queued`, run the read-only preflight probe:
      `gsd gate pipeline-topology --mode agent --shipment {head_id} --phase pre_claim --json`
-   * If the scope head is blocked (for example `HOLD`, `UNSEQUENCED_SHIPMENT`,
-     or an unfinished external predecessor), halt immediately with
-     `DARK_MODE_PREFLIGHT_BLOCKED` and record no activation.
+   * If the `queued` scope head is blocked (for example `HOLD`,
+     `UNSEQUENCED_SHIPMENT`, or an unfinished external predecessor), halt
+     immediately with `DARK_MODE_PREFLIGHT_BLOCKED` and record no activation.
    * Report downstream in-scope shipments as `PENDING` (blocked only on earlier
      in-scope shipments) or `EXTERNAL_BLOCKER` (blocked outside `DARK_MODE_SCOPE`).
 3. **Record Activation**:
@@ -121,12 +126,15 @@ Before opening or updating any pull request:
      pass multi-persona adversarial review **including `rubber-duck`** before
      tasks are harvested and queued.
 2. **Code, Template & Evidence Review (Ship)**:
-   * Run full local build, `go vet ./...`, `golangci-lint run`, full test suite
-     (`go test -count=1 ./...`), `gsd verify-workspace --workspace . --json`,
-     `gsd gate pre-review --base main --json`, `gsd gate line-endings --json`,
-     and `markdownlint-cli2` over touched Markdown files.
-   * Invoke multi-persona adversarial review **including `rubber-duck`** across
-     the active review roster (`Correctness Reviewer`, `Security Reviewer`,
+   * Run full local build and quality gates (`go build ./...`,
+     `golangci-lint run`, `go test ./...`, `gsd verify-workspace --workspace . --json`,
+     `gsd gate pre-review --base main --json`,
+     `gsd gate line-endings --json`, and markdown lint over touched Markdown
+     files).
+   * Invoke multi-persona adversarial review **including `rubber-duck`**
+     (external/second-opinion adversarial review when available, degrading cleanly
+     to same-roster adversarial review if unavailable) across the active review
+     roster (`Correctness Reviewer`, `Security Reviewer`,
      `Concurrency Reviewer`, `Evidence Consistency Reviewer`,
      `Architecture Strategist`, `Maintainability Reviewer`,
      `Scope Boundary Auditor`, `Constitution Reviewer`,
@@ -162,10 +170,11 @@ Before opening or updating any pull request:
      `## Local Review Readiness` (`Reviewed HEAD` matching `headRefOid`,
      `P0=0`, `P1=0`, full local build evidence) and
      `## Documentation Consistency Audit` blocks.
-   * Request Copilot review explicitly via GraphQL (`BOT_kgDOCnlnWA`) when
-     applicable.
+   * Request Copilot review per `.github/instructions/github-pr-automation.instructions.md`
+     when applicable.
 2. **Patient Multi-Round Copilot Review Polling (`P-018`)**:
-   * Poll `gsd gate copilot-review <pr> --repo <owner/name> --enforcement auto --max-wait 900 --json`
+   * Poll `gsd gate copilot-review <pr> --repo softwaresalt/GSD --enforcement auto --max-wait 600 --json`
+     (increasing `--max-wait` up to `900` when configured in `copilot_review.max_wait_seconds`)
      and inspect GraphQL `reviewThreads` plus suppressed/review-body comments
      for the current `HEAD` across as many review rounds as Copilot produces.
    * Never proceed while Copilot review is pending, timed out, or has open
@@ -180,16 +189,19 @@ Before opening or updating any pull request:
      `addPullRequestReviewThreadReply` using file-backed JSON variables, then
      programmatically resolve the thread via GraphQL `resolveReviewThread`.
    * For threadless review-body findings (`UNDISPOSITIONED_BODY_FINDINGS`),
-     post a top-level PR issue comment carrying the exact §1.6.1 marker
+     post a top-level PR issue comment carrying the exact
+     `.github/instructions/github-pr-automation.instructions.md` §1.6.1 marker
      `Copilot-Review-Body-Disposition: <review databaseId>` detailing each
      finding's disposition, then re-request Copilot review if code changed.
 4. **Final Pre-Merge Re-Verification & Merge (`P-009`)**:
    * Confirm all required CI checks are green, update PR body `Reviewed HEAD`
      to match `headRefOid`, re-run `gsd gate copilot-review` unconditionally
      and require `status: "PASS"` (`SATISFIED` or `NOT_APPLICABLE` per
-     §1.9.4), emit `DARK_MODE_MERGE_AUTHORIZED`, and merge exclusively via
-     `gh pr merge <pr> --merge --delete-branch=false` (`P-009` two-parent merge
-     commit — never `--squash` or `--rebase`).
+     `.github/instructions/github-pr-automation.instructions.md` §1.9.4), emit
+     `DARK_MODE_MERGE_AUTHORIZED`, and merge via `gh pr merge <pr> --merge --delete-branch=false`
+     (or authorized `admin_fallback_pre_authorized` handling per
+     `.github/agents/_ship.agent.md` Step 4 item 9, using `--merge` two-parent
+     merge commits only — never `--squash` or `--rebase`).
    * Complete Step 5 post-merge closure (`docs/closure/`, `docs/memory/`)
      before advancing to the next shipment in `DARK_MODE_SCOPE`.
 

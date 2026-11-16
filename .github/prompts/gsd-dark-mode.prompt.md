@@ -45,7 +45,8 @@ Copilot review resolution.
    `status: "PASS"` / `SATISFIED` or `NOT_APPLICABLE`), commit and **push** fixes
    before replying, resolve inline threads via `gh api graphql`
    (`resolveReviewThread`), and post `Copilot-Review-Body-Disposition: <review databaseId>`
-   markers per §1.6.1 for review-body findings.
+   markers per `.github/instructions/github-pr-automation.instructions.md` §1.6.1 for
+   review-body findings.
 5. Handle `P-011` carry-forward commits for `.backlogit/stash.jsonl`,
    `.gsd/config.yaml` (legacy `.autoharness/config.yaml`), and operator-designated
    gitlinks onto the feature branch without listing `ForeignPaths` in task file
