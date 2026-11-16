@@ -2265,6 +2265,12 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 		homeBundle = b
 		toolCtx = LoadToolScopeContext(homeBundle)
 		defer func() { _ = homeBundle.Close() }()
+	} else {
+		blockers = append(blockers, map[string]any{
+			"kind":    "invalid-gsd-home-bundle",
+			"path":    homeAbs,
+			"message": fmt.Sprintf("Failed to open GSD home bundle %q: %v", homeAbs, bErr),
+		})
 	}
 
 	if installMode, _ := manifest["install_mode"].(string); installMode == "self-install" || hasAllEscalationParityPairs(wsAbs) || hasAnyEscalationMirrorFile(wsAbs) {
