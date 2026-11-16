@@ -8,17 +8,18 @@ Consistency Audit and the runtime-verification validator evidence of shipment
 
 ## Revisions
 
-* `last_code_affecting_head`: `3277a18d2d326d28c9a2bc8a886b8eebad2db941`
+* `last_code_affecting_head`: `b071a85317d36c16e3f334637600bddefb3c9baa`
 * Observed revision for the pre-readiness documentation consistency audit and
-  persona review: `3277a18d2d326d28c9a2bc8a886b8eebad2db941` (initial
+  persona review: `b071a85317d36c16e3f334637600bddefb3c9baa` (initial
   5-persona + `rubber-duck` + `Evidence Consistency Reviewer` audit at
   `57956548df2e3ecd3f4c9ab89280faf2a6afe2e4`, pre-PR review fixes in
   `a3fd7e6e5127e29188967e380ecb16f27fae3d77`, P-021 C2 stash intake in
   `1caaee7f5741efbf5d987552858718376b720d24`, PR #107 round-1 Copilot review
   fixes in `8a6fb42db8444f9e4b78e1e2c5705749526c9df3`, PR #107 round-2 Copilot
-  review fixes in `3277a18d2d326d28c9a2bc8a886b8eebad2db941`, and bounded delta
-  re-audit run against the candidate tree updating this evidence record and
-  the Ship session memory record)
+  review fixes in `3277a18d2d326d28c9a2bc8a886b8eebad2db941`, PR #107 round-3
+  Copilot review-body fix in `b071a85317d36c16e3f334637600bddefb3c9baa`, and
+  bounded delta re-audit run against the candidate tree updating this evidence
+  record and the Ship session memory record)
 * Branch: `feat/option-2-workflow-efficiency-wave-3a-ef9402a4-r1`
 
 The commit that adds this file is never named inside this file; the PR body
@@ -31,9 +32,10 @@ The commit that adds this file is never named inside this file; the PR body
   (23 `.go` source/test files, 0 documentation or backlog files modified vs.
   `main`) recorded `AUDIT_NOT_APPLICABLE` with `0` findings.
 * Bounded delta re-audit across `.backlogit/stash.jsonl`
-  (`1caaee7f5741efbf5d987552858718376b720d24`), the PR #107 round-1 and round-2
-  Copilot review fixes (`8a6fb42db8444f9e4b78e1e2c5705749526c9df3` and
-  `3277a18d2d326d28c9a2bc8a886b8eebad2db941`), this evidence record, and
+  (`1caaee7f5741efbf5d987552858718376b720d24`), the PR #107 round-1, round-2,
+  and round-3 Copilot review fixes (`8a6fb42db8444f9e4b78e1e2c5705749526c9df3`,
+  `3277a18d2d326d28c9a2bc8a886b8eebad2db941`, and
+  `b071a85317d36c16e3f334637600bddefb3c9baa`), this evidence record, and
   `docs/memory/2026-11-16/ship-244-s-option2-workflow-efficiency-wave3a-and-lock-containment.md`
   identified three terminology/precision items in the initial draft
   (`AUDIT_PASS` -> normative outcome token, 30 test-bearing Go packages vs. 29,
@@ -133,6 +135,17 @@ The commit that adds this file is never named inside this file; the PR body
     symlinks, and updated `workflow_test.go` to use a replaceable `pre_close`
     inside-workspace target asserting explicit symlink rejection across all
     four entry points.
+* PR #107 Copilot round-3 in-scope review-body finding
+  (`PRR_kwDOVWDC_s8AAAABYPtlCw:body:1` on review `5922055435`) fixed in
+  `b071a85317d36c16e3f334637600bddefb3c9baa`:
+  - `internal/ops/reviewlock_windows.go`, `reviewlock_unix.go`,
+    `containment_test.go`, `internal/shipmentclose/workflow.go`, and
+    `workflow_test.go`: added `ops.ErrLeafReplaced` (wrapped alongside
+    `ops.ErrPathEscape` only on transient regular-file identity changes, never on
+    symlinks/FIFO/irregular leaves), mapped it in `readVerifiedEvidenceRecord`
+    to `errEvidenceRecordReplacedDuringRead` so `PollCascadeClose` retries
+    transient atomic replacements cleanly on both Windows and Unix, and added
+    regression tests in `containment_test.go` and `workflow_test.go`.
 
 ## Task Commits (`237.001-T`..`237.011-T`) & Post-Task Commits
 
@@ -153,11 +166,12 @@ The commit that adds this file is never named inside this file; the PR body
 | P-021 C2 stash intake | `1caaee7f5741efbf5d987552858718376b720d24` | Commit deferred scope expansions `6EE60109`, `DF95BC45`, and `B1F86C75` |
 | PR #107 Copilot R1 fixes | `8a6fb42db8444f9e4b78e1e2c5705749526c9df3` | Address all 3 PR #107 Copilot round-1 threads (`PRRT_kwDOVWDC_s639qcN`, `PRRT_kwDOVWDC_s639qdU`, `PRRT_kwDOVWDC_s639qeV`) |
 | PR #107 Copilot R2 fixes | `3277a18d2d326d28c9a2bc8a886b8eebad2db941` | Preserve raw evidence leaf for symlink checks (`PRRT_kwDOVWDC_s63-O2V`) |
+| PR #107 Copilot R3 fixes | `b071a85317d36c16e3f334637600bddefb3c9baa` | Export `ops.ErrLeafReplaced` and retry transient evidence replacements in `PollCascadeClose` (`PRR_kwDOVWDC_s8AAAABYPtlCw:body:1`) |
 
 ## Runtime Verification (validator evidence)
 
 * Verdict: `PASS` (`surface: cli`, `adapter: command`).
-* Observed at `last_code_affecting_head`: `3277a18d2d326d28c9a2bc8a886b8eebad2db941`.
+* Observed at `last_code_affecting_head`: `b071a85317d36c16e3f334637600bddefb3c9baa`.
 
 | Probe | Result |
 |---|---|
@@ -167,7 +181,7 @@ The commit that adds this file is never named inside this file; the PR body
 | `go test -count=1 ./...` (`TMP`/`TEMP=%LOCALAPPDATA%\Temp`, `-p 1` on `internal/ops`) | PASS (`0` failures across all 30 test-bearing Go packages; 31 listed, `schemas` has no test files) |
 | `.\.bin\gsd.exe verify-workspace --workspace . --json` | exit `0`; `blockers: []`, `strict_schema_blockers: []`, `unresolved: []`, `0` warnings |
 | `.\.bin\gsd.exe gate pre-review --base main --json` | exit `0`; `ART-01: 0`, `ART-02: 0`, `DOC-01: 0`, `PAR-01: 0` (`total_findings: 0`) |
-| `.\.bin\gsd.exe gate line-endings --base main --json` | exit `0`; `crlf_count: 0`, `lone_cr_count: 0`, `mixed_newline_count: 0`, `bom_count: 0`, `missing_eof_newline_count: 0` (`scanned_count: 40`, covering the 24 `.go` files at `3277a18d2d326d28c9a2bc8a886b8eebad2db941`, `.backlogit/stash.jsonl`, the 2 Markdown evidence/memory files, and 13 uncommitted working-tree `.backlogit/queue/` tracking edits) |
+| `.\.bin\gsd.exe gate line-endings --base main --json` | exit `0`; `crlf_count: 0`, `lone_cr_count: 0`, `mixed_newline_count: 0`, `bom_count: 0`, `missing_eof_newline_count: 0` (`scanned_count: 42`, covering the 26 `.go` files at `b071a85317d36c16e3f334637600bddefb3c9baa`, `.backlogit/stash.jsonl`, the 2 Markdown evidence/memory files, and 13 uncommitted working-tree `.backlogit/queue/` tracking edits) |
 | `.\.bin\gsd.exe gate line-endings --path docs/closure/runtime-verification-244-s-2026-11-16.md --path docs/memory/2026-11-16/ship-244-s-option2-workflow-efficiency-wave3a-and-lock-containment.md --json` | exit `0`; `crlf_count: 0`, `lone_cr_count: 0`, `mixed_newline_count: 0`, `bom_count: 0`, `missing_eof_newline_count: 0` (`scanned_count: 2`) |
 | `npx --yes markdownlint-cli2` over modified `.md` files | exit `0`; `0 issues` |
 

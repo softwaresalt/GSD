@@ -83,7 +83,10 @@ verification, `go test`, `go vet`, and `backlogit` completion + commit tracking:
   `PRRT_kwDOVWDC_s639qeV`) were resolved in
   `8a6fb42db8444f9e4b78e1e2c5705749526c9df3`, PR #107 Copilot round-2 finding
   (`PRRT_kwDOVWDC_s63-O2V`) was resolved in
-  `3277a18d2d326d28c9a2bc8a886b8eebad2db941` (`last_code_affecting_head`), and
+  `3277a18d2d326d28c9a2bc8a886b8eebad2db941`, PR #107 Copilot round-3
+  review-body finding (`PRR_kwDOVWDC_s8AAAABYPtlCw:body:1` on review
+  `5922055435`) was resolved in `b071a85317d36c16e3f334637600bddefb3c9baa`
+  (`last_code_affecting_head`), and
   out-of-scope pre-existing items were captured as P-021 C2 stash entries
   `6EE60109`, `DF95BC45`, and `B1F86C75` in
   `1caaee7f5741efbf5d987552858718376b720d24` (with `3BEC34F1` reused).
