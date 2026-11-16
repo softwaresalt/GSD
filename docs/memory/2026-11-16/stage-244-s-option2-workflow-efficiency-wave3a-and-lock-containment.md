@@ -45,7 +45,7 @@ status: "complete"
     6. `237.006-T` (`S` / `low`): `internal/detectors/par/par01.go`, `internal/detectors/par/par01_test.go`
     7. `237.007-T` (`S` / `low`, blocked by `237.004-T`): `internal/verifyworkspace/verify.go`, `internal/verifyworkspace/verify_test.go`
     8. `237.008-T` (`S` / `medium`, blocked by `237.001-T`): `internal/ops/atomicwrite.go`, `internal/ops/atomicwrite_test.go`
-    9. `237.009-T` (`S` / `low`, blocked by `237.008-T`): `internal/shipmentclose/journal_persist.go`, `internal/shipmentclose/supervisor_hardening_test.go`
+    9. `237.009-T` (`S` / `low`, blocked by `237.003-T`, `237.008-T`): `internal/shipmentclose/journal_persist.go`, `internal/shipmentclose/supervisor_hardening_test.go`
     10. `237.010-T` (`S` / `medium`, blocked by `237.008-T`): `internal/gates/core.go`, `internal/gates/gates_test.go`, `internal/cli/cli.go`
 - **Assembled Shipment**: `244-S` (wired with `blocks` dependency on `243-S`; predecessor `243-S` closure status is `READY` with `0` open closure conditions).
 - **Size-Composition Read-Back Gate**: `unsized: 0` (int), `histogram: {"S": 10}` (mapping), `ruleset_version: null` -> **PASS** (`[SC-B1]`, `[SC-B5]`).
@@ -53,8 +53,8 @@ status: "complete"
 
 ## 4. Shipment Documentation Consistency Audit
 
-- **Recorded Outcome**: `AUDIT_CLEAN` (per `.github/instructions/shipment-documentation-audit.instructions.md`, `0` unresolved findings across all 10 audit categories after resolving the `Evidence Consistency Reviewer` pre-PR findings in `821d5196b881ef60c5cf16521a3afcb737296564` and the PR #106 Copilot round-1 review findings).
-- **Observed Base & Candidate Revisions**: Evaluated against `main` at `4f24bd0189fc9a467f4a004b8939be52f9e069ab` and the `chore/stage-244-S` staging commits (`9a1d1f7e84815e2d30e5a88ba2bbb8d66e533ee8` / `821d5196b881ef60c5cf16521a3afcb737296564`).
+- **Recorded Outcome**: `AUDIT_CLEAN` (per `.github/instructions/shipment-documentation-audit.instructions.md`, `0` unresolved findings across all 10 audit categories after resolving the `Evidence Consistency Reviewer` pre-PR findings in `821d5196b881ef60c5cf16521a3afcb737296564` and the PR #106 Copilot round-1 and round-2 review findings).
+- **Observed Base & Candidate Revisions**: Evaluated against `main` at `4f24bd0189fc9a467f4a004b8939be52f9e069ab` and the `chore/stage-244-S` staging commits (`9a1d1f7e84815e2d30e5a88ba2bbb8d66e533ee8`, `821d5196b881ef60c5cf16521a3afcb737296564`, `3b5d815f7e773e07f199132c3dc8dd0f2520df16`).
 - **Checked Documentation & Backlog Surfaces (19 files)**: `docs/decisions/2026-11-16-option2-workflow-efficiency-wave3a-and-lock-containment-deliberation.md`, `docs/plans/2026-11-16-option2-workflow-efficiency-wave3a-and-lock-containment-plan.md`, `docs/reviews/2026-11-16-option2-workflow-efficiency-wave3a-and-lock-containment-plan-review.md`, `docs/memory/2026-11-16/stage-244-s-option2-workflow-efficiency-wave3a-and-lock-containment.md`, `.backlogit/queue/244-S.md`, `.backlogit/queue/237-F.md`, `.backlogit/queue/237.001-T.md`..`.backlogit/queue/237.010-T.md`, `.backlogit/stash.jsonl`, `.backlogit/archive/stash.jsonl`, and `.backlogit/checkpoints/checkpoint-20261116-101554.json`.
 - **Deferred Follow-Up IDs**: `none`.
 
