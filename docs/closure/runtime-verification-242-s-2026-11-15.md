@@ -8,12 +8,13 @@ Hardening`). It is not the post-merge closure artifact.
 
 ## Revisions
 
-* `last_code_affecting_head`: `ae3adc2c456ed333891ef02ff49b4d9f82b128a6`
+* `last_code_affecting_head`: `6618c6d944295f51ea23aa1ac69aec2c84d93d08`
 * Observed revision for the pre-readiness documentation consistency audit and
   persona review: `7023b548953c244b7544047682ca3d72b1084724` (initial
   multi-persona + `rubber-duck` + `Evidence Consistency Reviewer` audit at
   `45472cdf3e84c339a763fe9f82e411e19a07166f`, remediated in
-  `7023b548953c244b7544047682ca3d72b128a6` / `7023b548953c244b7544047682ca3d72b1084724`,
+  `ae3adc2c456ed333891ef02ff49b4d9f82b128a6` / `6618c6d944295f51ea23aa1ac69aec2c84d93d08` /
+  `7023b548953c244b7544047682ca3d72b1084724`,
   and delta re-audited against the candidate tree updating this record)
 * Branch: `feat/wave-2-option-4-workflow-efficiency-write-bounda`
 
@@ -120,6 +121,22 @@ The commit that adds this file is never named inside this file; the PR body
   - `docs/memory/2026-11-15/2026-11-15-ship-242-s-option4-workflow-efficiency-and-gate-hardening.md`:
     qualified the `.gsd/config.yaml` carry-forward note as the implementation-phase
     observation prior to operator commit `8e6c1700e410a3e0ecf16b3080463e40ba9960e9`.
+* PR #101 Copilot round-2 in-scope findings (3 inline + 2 suppressed review-body
+  findings on `PRR_kwDOVWDC_s8AAAABYH2MYw` / databaseId `5913807971`) fixed in
+  `6618c6d944295f51ea23aa1ac69aec2c84d93d08`:
+  - `internal/gates/copilot_review.go`: rejected JSON `null` for GraphQL
+    `nodes` arrays at all three validation points (`fetchSnapshot`,
+    `reviewThreads[].comments`, and paginated `node.comments`).
+  - `internal/ops/reviewlock_unix.go`, `reviewlock_windows.go`: added
+    `verifyAncestorsStillReachable` to re-verify the workspace root and opened
+    ancestors before returning `fs.ErrNotExist` on ancestor or leaf `Lstat`,
+    returning `ErrPathEscape` if an ancestor was detached or replaced.
+  - `internal/ops/reviewrecord.go`: registered and verified committed targets
+    before rolling back `ErrAtomicWriteParentSync` in `casBatchContainedInPlace`.
+  - `internal/gates/leaf_diff.go`: matched hook-queue logs by exact filename
+    rather than prefix in `PartitionLeafBaselineState`.
+  - `internal/gates/line_endings.go`: scanned clean-tracked LF-index files for
+    lone CR characters while continuing to exempt checkout-generated CRLF.
 * Out-of-scope finding captured as a P-021 C2 `DEFERRED SCOPE EXPANSION` stash
   entry:
   - `F6580E6A`: add dead-PID (`IsProcessAlive`) stale-lock recovery and
@@ -146,7 +163,7 @@ The commit that adds this file is never named inside this file; the PR body
 ## Runtime Verification (validator evidence)
 
 * Verdict: `PASS` (`surface: cli`, `adapter: command`).
-* Observed at `last_code_affecting_head`: `ae3adc2c456ed333891ef02ff49b4d9f82b128a6` (preceded by pre-PR baseline `7023b548953c244b7544047682ca3d72b1084724`).
+* Observed at `last_code_affecting_head`: `6618c6d944295f51ea23aa1ac69aec2c84d93d08` (preceded by `ae3adc2c456ed333891ef02ff49b4d9f82b128a6` and pre-PR baseline `7023b548953c244b7544047682ca3d72b1084724`).
 
 | Probe | Result |
 |---|---|
