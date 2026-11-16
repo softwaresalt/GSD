@@ -104,6 +104,46 @@ func ReadAndVerifyPairEvidenceRecord(evPath, shipmentID, featureID string) (map[
 	return rec, raw, true, nil
 }
 
+// rawEvidenceLeafPath inspects the uncanonicalized evidence path and its docs/closure/evidence
+// directory components before BuildEvidencePath resolves symlinks.
+func rawEvidenceLeafPath(workspaceRoot, shipmentID, featureID string) (string, error) {
+	vShip, err := gates.ValidateClosureID(shipmentID, "shipment_id")
+	if err != nil {
+		return "", err
+	}
+	vFeat, err := gates.ValidateClosureID(featureID, "feature_id")
+	if err != nil {
+		return "", err
+	}
+	absWS, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return "", err
+	}
+	cur := absWS
+	for _, seg := range []string{"docs", "closure", "evidence"} {
+		cur = filepath.Join(cur, seg)
+		isLink := backlogroot.IsSymlinkOrReparsePoint(cur)
+		info, lerr := os.Lstat(cur)
+		if errors.Is(lerr, os.ErrNotExist) && !isLink {
+			return filepath.Join(absWS, "docs", "closure", "evidence", fmt.Sprintf("%s-%s-close-evidence.json", vShip, vFeat)), nil
+		}
+		if isLink || lerr != nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+			return filepath.Join(absWS, "docs", "closure", "evidence", fmt.Sprintf("%s-%s-close-evidence.json", vShip, vFeat)),
+				errors.New("existing evidence record parent directory is a symlink, reparse point, or non-directory")
+		}
+	}
+	rawEvPath := filepath.Join(cur, fmt.Sprintf("%s-%s-close-evidence.json", vShip, vFeat))
+	isLink := backlogroot.IsSymlinkOrReparsePoint(rawEvPath)
+	info, lerr := os.Lstat(rawEvPath)
+	if errors.Is(lerr, os.ErrNotExist) && !isLink {
+		return rawEvPath, nil
+	}
+	if isLink || lerr != nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return rawEvPath, errors.New("existing evidence record is a symlink, reparse point, or non-regular file")
+	}
+	return rawEvPath, nil
+}
+
 func checkPreClosePayloadBudget(evPath string, record map[string]any) error {
 	b, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
@@ -525,6 +565,15 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 		return CascadeCloseOutcome{ExitCode: ExitLocked, Message: msg, Failures: []string{msg}}
 	}
 	var supersedesRunID string
+	rawEvPath, leafErr := rawEvidenceLeafPath(workspaceRoot, shipmentID, featureID)
+	if leafErr != nil && rawEvPath != "" {
+		return CascadeCloseOutcome{
+			ExitCode:     ExitLocked,
+			Message:      leafErr.Error(),
+			EvidencePath: strPtr(rawEvPath),
+			Failures:     []string{leafErr.Error()},
+		}
+	}
 	evPath, err := BuildEvidencePath(workspaceRoot, shipmentID, featureID)
 	if err != nil {
 		return CascadeCloseOutcome{
@@ -832,6 +881,15 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		}
 	}
 
+	rawEvPath, leafErr := rawEvidenceLeafPath(opts.Workspace, opts.ShipmentID, opts.FeatureID)
+	if leafErr != nil && rawEvPath != "" {
+		return CascadeCloseOutcome{
+			ExitCode:     ExitLocked,
+			Message:      leafErr.Error(),
+			EvidencePath: strPtr(rawEvPath),
+			Failures:     []string{leafErr.Error()},
+		}
+	}
 	evPath, err := BuildEvidencePath(opts.Workspace, opts.ShipmentID, opts.FeatureID)
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
@@ -1447,6 +1505,17 @@ func PollCascadeClose(workspaceRoot, shipmentID, featureID string, waitSeconds i
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
 	}
 	jDir := JournalDir(workspaceRoot, shipmentID, featureID)
+	rawEvPath, leafErr := rawEvidenceLeafPath(workspaceRoot, shipmentID, featureID)
+	if leafErr != nil && rawEvPath != "" {
+		return CascadeCloseOutcome{
+			ExitCode:          ExitLocked,
+			Message:           leafErr.Error(),
+			EvidencePath:      strPtr(rawEvPath),
+			JournalPath:       strPtr(jDir),
+			RecoveryAvailable: boolPtr(false),
+			Failures:          []string{leafErr.Error()},
+		}
+	}
 	evPath, _ := BuildEvidencePath(workspaceRoot, shipmentID, featureID)
 
 	deadline := time.Now().Add(time.Duration(waitSeconds) * time.Second)
@@ -1696,11 +1765,23 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 	if err := validateCascadeIdentifiers(shipmentID, featureID, "", false); err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), DryRun: opts.DryRun, Failures: []string{err.Error()}}
 	}
+	jDir := JournalDir(workspaceRoot, shipmentID, featureID)
+	rawEvPath, leafErr := rawEvidenceLeafPath(workspaceRoot, shipmentID, featureID)
+	if leafErr != nil && rawEvPath != "" {
+		return CascadeCloseOutcome{
+			ExitCode:     ExitRecoveryRefused,
+			Message:      leafErr.Error(),
+			EvidencePath: strPtr(rawEvPath),
+			JournalPath:  strPtr(jDir),
+			DryRun:       opts.DryRun,
+			Recovered:    false,
+			Failures:     []string{leafErr.Error()},
+		}
+	}
 	evPath, err := BuildEvidencePath(workspaceRoot, shipmentID, featureID)
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), DryRun: opts.DryRun, Failures: []string{err.Error()}}
 	}
-	jDir := JournalDir(workspaceRoot, shipmentID, featureID)
 
 	rec, _, exists, readErr := ReadAndVerifyPairEvidenceRecord(evPath, shipmentID, featureID)
 	if !exists {

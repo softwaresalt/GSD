@@ -1572,25 +1572,32 @@ func TestCascadeCloseWorkflow_RejectsSymlinkedAndMismatchedPairEvidenceRecords(t
 		if err := os.MkdirAll(filepath.Dir(evPath), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		outside := filepath.Join(tmp, "inside-target.json")
-		if err := os.WriteFile(outside, []byte(`{"phase":"invoking","shipment_id":"050-S","feature_id":"050-F"}`+"\n"), 0o644); err != nil {
+		// Use a replaceable pre_close target inside the workspace so RunClassifyOnly(--replace-pre-close)
+		// and RunCascadeClose would succeed if symlink rejection were bypassed.
+		insideTarget := filepath.Join(tmp, "inside-target.json")
+		preCloseJSON := fmt.Sprintf(`{"schema_version":1,"run_id":"run-sym","phase":"pre_close","shipment_id":"050-S","feature_id":"050-F","merge_commit_sha":%q,"classifier_verdict":"CASCADE","engine_verdict":"VERIFIED","selected_close_path":"cascade","pre_close":{"engine_semantics":{"engine_verdict":"VERIFIED","binary_sha256":"%s","probe_command":["backlogit","version"]}}}`+"\n",
+			sha, strings.Repeat("c", 64))
+		if err := os.WriteFile(insideTarget, []byte(preCloseJSON), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(outside, evPath); err != nil {
+		if err := os.Symlink(insideTarget, evPath); err != nil {
 			t.Skipf("symlink unavailable: %v", err)
 		}
 
-		if cls := RunClassifyOnly(tmp, "050-S", "050-F", sha, testResolvedBinary(), true); cls.ExitCode != ExitLocked {
-			t.Fatalf("%s: classify-only symlink exit=%d, want %d (%s)", marker, cls.ExitCode, ExitLocked, cls.Message)
+		if _, _, _, err := ReadAndVerifyPairEvidenceRecord(evPath, "050-S", "050-F"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "symlink") {
+			t.Fatalf("%s: ReadAndVerifyPairEvidenceRecord symlink err=%v, want symlink error", marker, err)
 		}
-		if out := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60}); out.ExitCode != ExitLocked {
-			t.Fatalf("%s: cascade-close symlink exit=%d, want %d (%s)", marker, out.ExitCode, ExitLocked, out.Message)
+		if cls := RunClassifyOnly(tmp, "050-S", "050-F", sha, testResolvedBinary(), true); cls.ExitCode != ExitLocked || cls.EvidencePath == nil || !strings.Contains(strings.ToLower(cls.Message), "symlink") {
+			t.Fatalf("%s: classify-only symlink outcome=%+v, want ExitLocked with EvidencePath and symlink message", marker, cls)
 		}
-		if poll := PollCascadeClose(tmp, "050-S", "050-F", 0); poll.ExitCode != ExitLocked || poll.EvidencePath == nil {
-			t.Fatalf("%s: poll symlink outcome=%+v, want ExitLocked with EvidencePath", marker, poll)
+		if out := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60}); out.ExitCode != ExitLocked || out.EvidencePath == nil || !strings.Contains(strings.ToLower(out.Message), "symlink") {
+			t.Fatalf("%s: cascade-close symlink outcome=%+v, want ExitLocked with EvidencePath and symlink message", marker, out)
 		}
-		if rec := RecoverCascadeClose(tmp, "050-S", "050-F", RecoverOptions{DryRun: true}); rec.ExitCode != ExitRecoveryRefused || rec.EvidencePath == nil {
-			t.Fatalf("%s: recover symlink outcome=%+v, want ExitRecoveryRefused with EvidencePath", marker, rec)
+		if poll := PollCascadeClose(tmp, "050-S", "050-F", 0); poll.ExitCode != ExitLocked || poll.EvidencePath == nil || !strings.Contains(strings.ToLower(poll.Message), "symlink") {
+			t.Fatalf("%s: poll symlink outcome=%+v, want ExitLocked with EvidencePath and symlink message", marker, poll)
+		}
+		if rec := RecoverCascadeClose(tmp, "050-S", "050-F", RecoverOptions{DryRun: true}); rec.ExitCode != ExitRecoveryRefused || rec.EvidencePath == nil || !strings.Contains(strings.ToLower(rec.Message), "symlink") {
+			t.Fatalf("%s: recover symlink outcome=%+v, want ExitRecoveryRefused with EvidencePath and symlink message", marker, rec)
 		}
 	})
 
