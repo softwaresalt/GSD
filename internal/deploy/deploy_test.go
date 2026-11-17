@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -626,4 +628,149 @@ func TestRunUpdateImmutableTagAndMandatoryChecksumValidation(t *testing.T) {
 	if codeDown == 0 || !strings.Contains(errBuf.String(), ErrDowngradeRefused.Error()) {
 		t.Fatalf("expected ErrDowngradeRefused without --force, got code=%d err=%s", codeDown, errBuf.String())
 	}
+}
+
+func TestResolveReleaseTagAndDownloadFileURLSemverAndRedirectHardening(t *testing.T) {
+	const marker = "238.005-T:TestResolveReleaseTagAndDownloadFileURLSemverAndRedirectHardening"
+
+	t.Run("ResolveReleaseTag rejects unsafe endpoint URLs", func(t *testing.T) {
+		ctx := context.Background()
+		for _, badURL := range []string{
+			"http://example.com/releases/download/v1.7.0",
+			"file:///tmp/releases/download/v1.7.0",
+			"ftp://example.com/releases/download/v1.7.0",
+			"https://user:pass@example.com/releases/download/v1.7.0",
+			"https://example.com/releases/download/v1.7.0?foo=bar",
+			"https://example.com/releases/download/v1.7.0#frag",
+			"https://example.com/releases/download/v1.7.0?",
+			"http://0.0.0.0/releases/download/v1.7.0",
+			"http://169.254.169.254/releases/download/v1.7.0",
+			"http://[fe80::1]/releases/download/v1.7.0",
+		} {
+			if _, _, err := ResolveReleaseTag(ctx, badURL); err == nil {
+				t.Fatalf("%s: ResolveReleaseTag(%q) succeeded, expected error", marker, badURL)
+			}
+			if err := downloadFile(badURL, filepath.Join(t.TempDir(), "out.bin"), 0o644); err == nil {
+				t.Fatalf("%s: downloadFile(%q) succeeded, expected error", marker, badURL)
+			}
+		}
+
+		// RunUpdate must also validate baseURL when opts.Version != ""
+		var out, errBuf bytes.Buffer
+		if _, code := RunUpdate(UpdateOptions{
+			Workspace:  t.TempDir(),
+			Version:    "1.7.0",
+			ReleaseURL: "http://example.com/releases/latest/download",
+			Register:   "none",
+		}, &out, &errBuf); code == 0 {
+			t.Fatalf("%s: RunUpdate with opts.Version and non-loopback http ReleaseURL must fail", marker)
+		}
+	})
+
+	t.Run("ResolveReleaseTag accepts loopback and normalizes semver and rejects unsafe Location", func(t *testing.T) {
+		ctx := context.Background()
+		for _, good := range []string{
+			"http://127.0.0.1:8080/releases/download/V1.7.0",
+			"http://localhost:8080/releases/download/v1.7.0",
+			"http://[::1]:8080/releases/download/1.7.0",
+		} {
+			tag, assetBase, err := ResolveReleaseTag(ctx, good)
+			if err != nil || tag != "v1.7.0" || !strings.HasSuffix(assetBase, "/releases/download/v1.7.0") {
+				t.Fatalf("%s: ResolveReleaseTag(%q) = (%q, %q, %v)", marker, good, tag, assetBase, err)
+			}
+		}
+
+		// Reject invalid semver and unsafe Location headers (query/fragment/downgrade).
+		locToServe := "/releases/tag/v1.8.0?token=bad"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", locToServe)
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer srv.Close()
+
+		for _, badLoc := range []string{
+			"/releases/tag/v1.8.0?token=bad",
+			"/releases/tag/v1.8.0#frag",
+			"http://example.com/releases/tag/v1.8.0",
+			"/releases/tag/not-a-semver",
+		} {
+			locToServe = badLoc
+			if _, _, err := ResolveReleaseTag(ctx, srv.URL); err == nil {
+				t.Fatalf("%s: expected ResolveReleaseTag to reject Location %q", marker, badLoc)
+			}
+		}
+	})
+
+	t.Run("validateDownloadRedirectURL permits signed HTTPS query redirects and blocks downgrades/userinfo/fragments/hops", func(t *testing.T) {
+		httpsOrigin, _ := url.Parse("https://github.com/softwaresalt/GSD/releases/download/v1.7.0/SHA256SUMS")
+		signedCDN, _ := url.Parse("https://objects.githubusercontent.com/github-production-release-asset/123?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef&token=abc")
+		if err := validateDownloadRedirectURL(signedCDN, []*http.Request{{URL: httpsOrigin}}); err != nil {
+			t.Fatalf("%s: signed HTTPS CDN redirect with query params must be permitted, got %v", marker, err)
+		}
+
+		// Reject HTTPS -> HTTP downgrade (even to loopback).
+		loopHTTP, _ := url.Parse("http://127.0.0.1:8080/asset?token=abc")
+		if err := validateDownloadRedirectURL(loopHTTP, []*http.Request{{URL: httpsOrigin}}); err == nil {
+			t.Fatalf("%s: expected HTTPS-to-HTTP downgrade redirect to fail", marker)
+		}
+
+		// Reject non-loopback HTTPS -> loopback HTTPS redirect.
+		loopHTTPS, _ := url.Parse("https://127.0.0.1:8080/asset?token=abc")
+		if err := validateDownloadRedirectURL(loopHTTPS, []*http.Request{{URL: httpsOrigin}}); err == nil {
+			t.Fatalf("%s: expected non-loopback to loopback redirect to fail", marker)
+		}
+
+		// Reject userinfo, fragment, link-local, and >= maxDownloadRedirects.
+		for _, badTarget := range []string{
+			"https://user:pass@objects.githubusercontent.com/asset?sig=1",
+			"https://objects.githubusercontent.com/asset#frag",
+			"https://169.254.169.254/latest/meta-data",
+			"ftp://objects.githubusercontent.com/asset",
+		} {
+			u, _ := url.Parse(badTarget)
+			if err := validateDownloadRedirectURL(u, []*http.Request{{URL: httpsOrigin}}); err == nil {
+				t.Fatalf("%s: expected redirect to %q to fail", marker, badTarget)
+			}
+		}
+		many := make([]*http.Request, maxDownloadRedirects)
+		for i := range many {
+			many[i] = &http.Request{URL: httpsOrigin}
+		}
+		if err := validateDownloadRedirectURL(signedCDN, many); err == nil {
+			t.Fatalf("%s: expected >= maxDownloadRedirects hops to fail", marker)
+		}
+	})
+
+	t.Run("downloadFile enforces signed redirect success and maxDownloadFileBytes cap", func(t *testing.T) {
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/asset":
+				http.Redirect(w, r, srv.URL+"/cdn?X-Amz-Signature=ok&token=1", http.StatusFound)
+			case "/cdn":
+				_, _ = w.Write([]byte("signed-payload"))
+			case "/big":
+				_, _ = w.Write(bytes.Repeat([]byte("A"), 64))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		dst := filepath.Join(t.TempDir(), "asset.txt")
+		if err := downloadFile(srv.URL+"/asset", dst, 0o644); err != nil {
+			t.Fatalf("%s: downloadFile signed-query loopback redirect failed: %v", marker, err)
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || string(got) != "signed-payload" {
+			t.Fatalf("%s: downloaded content = %q, err=%v", marker, got, err)
+		}
+
+		prevMax := maxDownloadFileBytes
+		maxDownloadFileBytes = 32
+		t.Cleanup(func() { maxDownloadFileBytes = prevMax })
+		if err := downloadFile(srv.URL+"/big", filepath.Join(t.TempDir(), "big.bin"), 0o644); err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+			t.Fatalf("%s: expected size cap error, got %v", marker, err)
+		}
+	})
 }
