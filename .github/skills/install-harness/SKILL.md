@@ -264,6 +264,8 @@ Derive all template variables from the profile. The variable resolution table de
 
 **Status Variables** (derived from `registry.status_values` — these map abstract status names to tool-specific strings):
 
+| Template Variable | Source | Example (backlogit) | Example (backlog-md) |
+|---|---|---|---|
 | `{{STATUS_QUEUED}}` | Registry `status_values.queued` | `queued` | `To Do` |
 | `{{STATUS_ACTIVE}}` | Registry `status_values.active` | `active` | `In Progress` |
 | `{{STATUS_DONE}}` | Registry `status_values.done` | `done` | `Done` |
@@ -1726,12 +1728,12 @@ For each enabled capability pack:
    d. Confirm `_stage.agent.md` limits extra worktrees to explicit Stage spike/research investigation with no implementation, template/source/config mutation, shipment claim, PR preparation, or Ship execution
    e. Confirm `_orchestrator.agent.md` describes planning overlap without requiring different implementation branches
    f. Report FAIL for stale guidance that endorses parallel implementation branches/worktrees outside the Stage spike/research exception
-8. **Dark factory verification** (when P-017 or `feature-flow-dark` is installed):
+8. **Dark factory verification** (when P-017, `gsd-dark-mode`, or `feature-flow-dark` is installed):
    a. Confirm `workflow-policies` contains `P-017`, exact trigger `Run pipeline in dark mode`, and `DARK_MODE_ACTIVE`
    b. Confirm `_orchestrator.agent.md` records bounded scope, merge approval authority, admin fallback authority, stop conditions, and `DARK_MODE_START` / `DARK_MODE_COMPLETE`
    c. Confirm `_ship.agent.md` or `pr-lifecycle` requires current-HEAD local readiness, P-009 merge commit strategy, required checks, P-016 topology, and immediate `headRefOid` re-check before merge/admin fallback
    d. Confirm the `workflow-policies` P-017 Dark Factory Visibility Protocol contains the dark-mode visibility events, including `BRAINSTORM_HANDOFF_READY`, and degraded-visibility halt behavior
-   e. Confirm `feature-flow-dark.prompt.md` routes through Orchestrator and does not bypass Stage, Ship, backlog/shipment policy, local readiness, telemetry, or closure
+   e. Confirm `.github/skills/gsd-dark-mode/SKILL.md`, `.github/prompts/gsd-dark-mode.prompt.md`, and `.github/prompts/feature-flow-dark.prompt.md` route through Orchestrator and do not bypass Stage, Ship, backlog/shipment policy, local readiness, telemetry, or closure
    f. Report FAIL for missing or stale guidance that treats dark mode as a safety bypass, allows vague trigger phrases, or omits closure evidence (decisions, gates, reviewed HEADs, merge/fallback status, closure status, follow-ups)
 9. **Pipeline-topology hook verification** (mixed scope: item (a) applies only when
    `local_gating.pre_push_enabled` is `true` for this workspace — the pre-push scripts
