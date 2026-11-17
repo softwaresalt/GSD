@@ -1176,7 +1176,11 @@ func runGatePreReview(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, err.Error())
 		return 2
 	}
-	changed := gates.DiscoverChangedFiles(".", false, baseRef)
+	changed, err := gates.DiscoverChangedFilesSinceBase(".", baseRef)
+	if err != nil {
+		writef(stderr, "gate pre-review changed-files discovery: %v\n", err)
+		return 2
+	}
 	ctx := detectors.NewDetectorContext(".")
 	ctx.TargetFiles = changed
 	report := detectors.AssembleSignals(reg, ctx, detectors.AssembleOptions{})
@@ -4007,11 +4011,20 @@ func runTestGraph(args []string, stdout, stderr io.Writer) int {
 		}
 		touched := explicitFiles
 		if len(touched) == 0 {
+			if _, statErr := os.Stat(filepath.Join(g.Workspace, ".git")); statErr != nil {
+				writef(stderr, "Error discovering changed files: workspace %q is not a git repository: %v\n", g.Workspace, statErr)
+				return 1
+			}
 			ref := baseRef
 			if ref == "" {
 				ref = g.BaseRef
 			}
-			touched = gates.DiscoverChangedFiles(g.Workspace, false, ref)
+			var dErr error
+			touched, dErr = gates.DiscoverChangedFilesStrict(g.Workspace, false, ref)
+			if dErr != nil {
+				writef(stderr, "Error discovering changed files: %v\n", dErr)
+				return 1
+			}
 		}
 		sel := testgraph.SelectImpacted(g, touched, cumulative, runnerCmd)
 		_, _ = testgraph.Save(g)

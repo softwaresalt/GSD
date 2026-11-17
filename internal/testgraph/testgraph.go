@@ -1035,11 +1035,18 @@ func RunSelective(workspace, shipmentID, baseRef string, explicitFiles []string,
 
 	touched := append([]string{}, explicitFiles...)
 	if len(touched) == 0 {
+		if _, statErr := os.Stat(filepath.Join(g.Workspace, ".git")); statErr != nil {
+			return nil, fmt.Errorf("workspace %q is not a git repository: %w", g.Workspace, statErr)
+		}
 		ref := baseRef
 		if ref == "" {
 			ref = g.BaseRef
 		}
-		touched = gates.DiscoverChangedFiles(g.Workspace, false, ref)
+		var dErr error
+		touched, dErr = gates.DiscoverChangedFilesStrict(g.Workspace, false, ref)
+		if dErr != nil {
+			return nil, fmt.Errorf("discover changed files: %w", dErr)
+		}
 	}
 
 	sel := SelectImpacted(g, touched, cumulative, baseRunnerCmd)
@@ -1067,6 +1074,11 @@ func RunSelective(workspace, shipmentID, baseRef string, explicitFiles []string,
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = g.Workspace
+	env := gates.SanitizedGitEnv()
+	if ceiling, ok := os.LookupEnv("GIT_CEILING_DIRECTORIES"); ok && ceiling != "" {
+		env = append(env, "GIT_CEILING_DIRECTORIES="+ceiling)
+	}
+	cmd.Env = env
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf

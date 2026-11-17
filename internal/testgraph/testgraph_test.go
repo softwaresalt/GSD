@@ -354,6 +354,80 @@ func TestBuildGoGraphSkipsNestedGoModSubdirectories(t *testing.T) {
 	if !shouldExcludeNestedModuleDir(ws, filepath.Join(ws, "nested")) {
 		t.Errorf("%s: nested module must be excluded", marker)
 	}
+}
+
+func runGitForTest(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, out)
+	}
+	return string(out)
+}
+
+func TestRunSelectiveAndSelectFailClosedOnInvalidBaseRefAndUseStrictDiscovery(t *testing.T) {
+	const marker = "238.001-T:TestRunSelectiveAndSelectFailClosedOnInvalidBaseRefAndUseStrictDiscovery"
+
+	// 1. Non-Git workspace with empty explicitFiles must fail closed.
+	nonGitWS := setupGoWorkspaceFixture(t)
+	if _, err := RunSelective(nonGitWS, "238-S", "HEAD", nil, false, ""); err == nil {
+		t.Fatalf("%s: expected RunSelective on non-git workspace to fail closed", marker)
+	}
+
+	// 2. Git workspace with invalid baseRefs must fail closed.
+	ws := setupGoWorkspaceFixture(t)
+	runGitForTest(t, ws, "init", "-b", "main")
+	runGitForTest(t, ws, "config", "user.email", "test@example.com")
+	runGitForTest(t, ws, "config", "user.name", "Test User")
+	runGitForTest(t, ws, "add", ".")
+	runGitForTest(t, ws, "commit", "-m", "initial")
+
+	for _, badRef := range []string{"--bad-flag", "HEAD:pkg/c/c.go", "bad ref", "HEAD\n--flag", "nonexistent-ref-xyz"} {
+		if _, err := RunSelective(ws, "238-S", badRef, nil, false, ""); err == nil {
+			t.Fatalf("%s: expected RunSelective to fail closed for invalid baseRef %q", marker, badRef)
+		}
+	}
+
+	// 3. NUL-delimited discovery with spaces and non-ASCII filename, plus sanitized Git env preserving GIT_CEILING_DIRECTORIES.
+	writeFile(t, ws, "pkg/c/café notes.go", "package c\n\nfunc Cafe() int { return 42 }\n")
+	writeFile(t, ws, "pkg/c/env_check_test.go", `package c
+
+import (
+	"os"
+	"testing"
+)
+
+func TestChildGitEnvSanitizedAndCeilingPreserved(t *testing.T) {
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"} {
+		if v := os.Getenv(k); v != "" {
+			t.Fatalf("expected %s to be scrubbed, got %q", k, v)
+		}
+	}
+	if got := os.Getenv("GIT_CEILING_DIRECTORIES"); got != "/tmp/ceiling-test" {
+		t.Fatalf("expected GIT_CEILING_DIRECTORIES=/tmp/ceiling-test, got %q", got)
+	}
+}
+`)
+	t.Setenv("GIT_DIR", "/tmp/poisoned-git-dir")
+	t.Setenv("GIT_WORK_TREE", "/tmp/poisoned-work-tree")
+	t.Setenv("GIT_INDEX_FILE", "/tmp/poisoned-index")
+	t.Setenv("GIT_CEILING_DIRECTORIES", "/tmp/ceiling-test")
+
+	res, err := RunSelective(ws, "238-S", "", nil, false, "")
+	if err != nil {
+		t.Fatalf("%s: RunSelective failed: %v", marker, err)
+	}
+	if !res.Executed || !res.Passed {
+		t.Fatalf("%s: expected selective run to pass, got executed=%v passed=%v exit=%d stdout=%s stderr=%s", marker, res.Executed, res.Passed, res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if !slices.Contains(res.Selection.TouchedFiles, "pkg/c/café notes.go") {
+		t.Fatalf("%s: expected TouchedFiles to preserve non-ASCII space path, got %v", marker, res.Selection.TouchedFiles)
+	}
+	if !slices.Equal(res.Selection.SelectedTests, []string{"./pkg/c"}) {
+		t.Fatalf("%s: expected [./pkg/c], got %v", marker, res.Selection.SelectedTests)
+	}
 	g, err := Build(ws, "231-S", "")
 	if err != nil {
 		t.Fatalf("Build fixture: %v", err)
