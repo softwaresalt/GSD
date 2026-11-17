@@ -586,3 +586,224 @@ func TestEvaluateLineEndingPreflight_R14ElapsedMSMissingEOFNewlineAndBatCmdExcep
 		}
 	})
 }
+
+func TestEvaluateLineEndingPreflight_SanitizedGitEnvAndHandleBoundSameFile(t *testing.T) {
+	const marker = "238.003-T:TestEvaluateLineEndingPreflight_SanitizedGitEnvAndHandleBoundSameFile"
+
+	t.Run("poisoned git env vars are scrubbed", func(t *testing.T) {
+		ws := t.TempDir()
+		runGit := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = ws
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		runGit("init", "-q")
+		runGit("config", "user.email", "test@example.com")
+		runGit("config", "user.name", "Test")
+		if err := os.WriteFile(filepath.Join(ws, "clean.md"), []byte("hello\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", "clean.md")
+		runGit("commit", "-q", "-m", "init")
+
+		poison := filepath.Join(t.TempDir(), "nonexistent.git")
+		t.Setenv("GIT_DIR", poison)
+		t.Setenv("GIT_WORK_TREE", filepath.Join(t.TempDir(), "missing-wt"))
+		t.Setenv("GIT_INDEX_FILE", filepath.Join(t.TempDir(), "missing-idx"))
+
+		rep, err := EvaluateLineEndingPreflight(ws, nil)
+		if err != nil {
+			t.Fatalf("%s: expected poisoned GIT_* env vars to be scrubbed, got %v", marker, err)
+		}
+		if rep.ScannedCount != 1 {
+			t.Fatalf("%s: expected ScannedCount=1, got %+v", marker, rep)
+		}
+	})
+
+	t.Run("deleted tracked file and deleted parent directory skip cleanly", func(t *testing.T) {
+		ws := t.TempDir()
+		runGit := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = ws
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		runGit("init", "-q")
+		runGit("config", "user.email", "test@example.com")
+		runGit("config", "user.name", "Test")
+		if err := os.MkdirAll(filepath.Join(ws, "nested", "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "nested", "sub", "gone.md"), []byte("gone\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "keep.md"), []byte("keep\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", ".")
+		runGit("commit", "-q", "-m", "init")
+		if err := os.RemoveAll(filepath.Join(ws, "nested")); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := EvaluateLineEndingPreflight(ws, nil)
+		if err != nil {
+			t.Fatalf("%s: expected deleted file+parent to skip cleanly, got %v", marker, err)
+		}
+		if rep.HasViolations() {
+			t.Fatalf("%s: unexpected violations: %+v", marker, rep)
+		}
+	})
+
+	t.Run("docs/x subdirectory alongside docs/guide.md passes cleanly", func(t *testing.T) {
+		ws := t.TempDir()
+		runGit := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = ws
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		runGit("init", "-q")
+		runGit("config", "user.email", "test@example.com")
+		runGit("config", "user.name", "Test")
+		if err := os.MkdirAll(filepath.Join(ws, "docs", "x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "docs", "guide.md"), []byte("# Guide\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "docs", "x", "note.md"), []byte("# Note\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", ".")
+		runGit("commit", "-q", "-m", "init")
+		rep, err := EvaluateLineEndingPreflight(ws, nil)
+		if err != nil {
+			t.Fatalf("%s: expected docs/x + docs/guide.md to pass cleanly, got %v", marker, err)
+		}
+		if rep.HasViolations() {
+			t.Fatalf("%s: unexpected violations: %+v", marker, rep)
+		}
+	})
+
+	t.Run("initialized submodule gitlink directory skips cleanly", func(t *testing.T) {
+		parent := t.TempDir()
+		subSrc := t.TempDir()
+		runGit := func(dir string, args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
+			}
+		}
+		runGit(subSrc, "init", "-q")
+		runGit(subSrc, "config", "user.email", "test@example.com")
+		runGit(subSrc, "config", "user.name", "Test")
+		if err := os.WriteFile(filepath.Join(subSrc, "sub.md"), []byte("sub\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(subSrc, "add", ".")
+		runGit(subSrc, "commit", "-q", "-m", "sub")
+
+		runGit(parent, "init", "-q")
+		runGit(parent, "config", "user.email", "test@example.com")
+		runGit(parent, "config", "user.name", "Test")
+		if err := os.WriteFile(filepath.Join(parent, "root.md"), []byte("root\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(parent, "add", "root.md")
+		runGit(parent, "commit", "-q", "-m", "root")
+		runGit(parent, "-c", "protocol.file.allow=always", "submodule", "add", subSrc, "vendor/sub")
+		runGit(parent, "commit", "-q", "-m", "add submodule")
+
+		rep, err := EvaluateLineEndingPreflight(parent, nil)
+		if err != nil {
+			t.Fatalf("%s: expected initialized submodule to skip cleanly, got %v", marker, err)
+		}
+		if rep.HasViolations() {
+			t.Fatalf("%s: unexpected violations: %+v", marker, rep)
+		}
+	})
+
+	t.Run("ancestor-directory swap before leaf Lstat fails closed", func(t *testing.T) {
+		ws := t.TempDir()
+		extDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, "docs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "docs", "guide.md"), []byte("safe\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(extDir, "guide.md"), []byte("external\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		docsDir := filepath.Join(ws, "docs")
+		origDocs := filepath.Join(ws, "docs-orig")
+		swapped := false
+		prev := testHookBeforePreflightLeafLstat
+		t.Cleanup(func() {
+			testHookBeforePreflightLeafLstat = prev
+			if swapped {
+				_ = os.Remove(docsDir)
+				_ = os.Rename(origDocs, docsDir)
+			}
+		})
+		testHookBeforePreflightLeafLstat = func(relPath string) {
+			if swapped || relPath != "docs/guide.md" {
+				return
+			}
+			if err := os.Rename(docsDir, origDocs); err != nil {
+				return
+			}
+			if err := os.Symlink(extDir, docsDir); err != nil {
+				_ = os.Rename(origDocs, docsDir)
+				return
+			}
+			swapped = true
+		}
+		_, _, err := readPreflightCandidateFile(ws, "docs/guide.md")
+		if !swapped {
+			t.Skipf("directory symlink unavailable for swap regression")
+		}
+		if err == nil || !strings.Contains(err.Error(), "unsafe workspace file") {
+			t.Fatalf("%s: expected unsafe workspace file error on ancestor swap, got %v", marker, err)
+		}
+	})
+
+	t.Run("post-Lstat leaf replacement fails closed without blocking", func(t *testing.T) {
+		ws := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, "docs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(ws, "docs", "guide.md")
+		replacement := filepath.Join(ws, "replacement.md")
+		if err := os.WriteFile(target, []byte("original\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(replacement, []byte("replaced\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		swapped := false
+		prev := testHookAfterPreflightLstat
+		t.Cleanup(func() { testHookAfterPreflightLstat = prev })
+		testHookAfterPreflightLstat = func(relPath string) {
+			if swapped || relPath != "docs/guide.md" {
+				return
+			}
+			_ = os.Remove(target)
+			_ = os.Rename(replacement, target)
+			swapped = true
+		}
+		_, _, err := readPreflightCandidateFile(ws, "docs/guide.md")
+		if err == nil || !strings.Contains(err.Error(), "unsafe workspace file") {
+			t.Fatalf("%s: expected unsafe workspace file error on post-Lstat leaf replacement, got %v", marker, err)
+		}
+	})
+}
