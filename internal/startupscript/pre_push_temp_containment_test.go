@@ -120,9 +120,9 @@ func TestPrePushHooksAndTemplatesEnforceInRepoTempAndGitCeilingContainment(t *te
 	root := repoRootForPrePushTest(t)
 
 	scripts := []struct {
-		rel      string
-		isBash   bool
-		isTmpl   bool
+		rel    string
+		isBash bool
+		isTmpl bool
 	}{
 		{rel: ".githooks/pre-push.ps1", isBash: false, isTmpl: false},
 		{rel: ".githooks/pre-push.sh", isBash: true, isTmpl: false},

@@ -510,4 +510,3 @@ func TestRunVerificationCommandRejectsVacuousCapturesPanicsAndBindsTreeDigest(t 
 		})
 	}
 }
-

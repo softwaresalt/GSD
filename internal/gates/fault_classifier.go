@@ -118,7 +118,7 @@ type VerificationTicket struct {
 }
 
 var (
-	testHookBeforeCounterDirWalk        func(wsAbs, relParent string)
+	testHookBeforeCounterDirWalk          func(wsAbs, relParent string)
 	testHookAfterIssuePersistBeforeReturn func(ticket VerificationTicket)
 )
 
