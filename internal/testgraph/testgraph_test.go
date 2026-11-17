@@ -354,6 +354,37 @@ func TestBuildGoGraphSkipsNestedGoModSubdirectories(t *testing.T) {
 	if !shouldExcludeNestedModuleDir(ws, filepath.Join(ws, "nested")) {
 		t.Errorf("%s: nested module must be excluded", marker)
 	}
+	g, err := Build(ws, "231-S", "")
+	if err != nil {
+		t.Fatalf("Build fixture: %v", err)
+	}
+	for id := range g.Nodes {
+		if id == "./nested" || strings.HasPrefix(id, "./nested/") || id == "./references" || strings.HasPrefix(id, "./references/") {
+			t.Errorf("%s: graph contains excluded node %q", marker, id)
+		}
+	}
+	for file := range g.FileHashes {
+		if strings.HasPrefix(file, "nested/") || strings.HasPrefix(file, "references/") {
+			t.Errorf("%s: graph hashes excluded file %q", marker, file)
+		}
+	}
+	if _, ok := g.Nodes["./pkg/a"]; !ok {
+		t.Error("root module package ./pkg/a missing from graph")
+	}
+	for _, file := range []string{"go.mod", "nested/go.mod", "references/go.mod"} {
+		if sel := SelectImpacted(g, []string{file}, false, ""); !sel.FullSuiteFallback {
+			t.Errorf("changing %s must trigger full suite fallback: %+v", file, sel)
+		}
+	}
+
+	languageWS := t.TempDir()
+	writeFile(t, languageWS, "app.py", "print('root')\n")
+	writeFile(t, languageWS, "nested/go.mod", "module example.com/nested\n\ngo 1.24.0\n")
+	writeFile(t, languageWS, "nested/a.go", "package nested\n")
+	writeFile(t, languageWS, "nested/b.go", "package nested\n")
+	if got := detectWorkspaceLanguage(languageWS); got != "python" {
+		t.Errorf("%s: nested module changed workspace language: got %q, want python", marker, got)
+	}
 }
 
 func runGitForTest(t *testing.T, dir string, args ...string) string {
@@ -427,36 +458,5 @@ func TestChildGitEnvSanitizedAndCeilingPreserved(t *testing.T) {
 	}
 	if !slices.Equal(res.Selection.SelectedTests, []string{"./pkg/c"}) {
 		t.Fatalf("%s: expected [./pkg/c], got %v", marker, res.Selection.SelectedTests)
-	}
-	g, err := Build(ws, "231-S", "")
-	if err != nil {
-		t.Fatalf("Build fixture: %v", err)
-	}
-	for id := range g.Nodes {
-		if id == "./nested" || strings.HasPrefix(id, "./nested/") || id == "./references" || strings.HasPrefix(id, "./references/") {
-			t.Errorf("%s: graph contains excluded node %q", marker, id)
-		}
-	}
-	for file := range g.FileHashes {
-		if strings.HasPrefix(file, "nested/") || strings.HasPrefix(file, "references/") {
-			t.Errorf("%s: graph hashes excluded file %q", marker, file)
-		}
-	}
-	if _, ok := g.Nodes["./pkg/a"]; !ok {
-		t.Error("root module package ./pkg/a missing from graph")
-	}
-	for _, file := range []string{"go.mod", "nested/go.mod", "references/go.mod"} {
-		if sel := SelectImpacted(g, []string{file}, false, ""); !sel.FullSuiteFallback {
-			t.Errorf("changing %s must trigger full suite fallback: %+v", file, sel)
-		}
-	}
-
-	languageWS := t.TempDir()
-	writeFile(t, languageWS, "app.py", "print('root')\n")
-	writeFile(t, languageWS, "nested/go.mod", "module example.com/nested\n\ngo 1.24.0\n")
-	writeFile(t, languageWS, "nested/a.go", "package nested\n")
-	writeFile(t, languageWS, "nested/b.go", "package nested\n")
-	if got := detectWorkspaceLanguage(languageWS); got != "python" {
-		t.Errorf("%s: nested module changed workspace language: got %q, want python", marker, got)
 	}
 }
