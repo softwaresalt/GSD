@@ -34,8 +34,8 @@ mode: "DARK_MODE_ACTIVE"
 ## 3. Artifacts Authored & Reviewed
 
 1. **Deliberation**: `docs/decisions/2026-11-16-option1-workflow-efficiency-wave3b-and-post244s-stabilization-deliberation.md` (`decision_status: decided`, `promoted_to: plan`)
-2. **Implementation Plan (Revision 2, Hardened)**: `docs/plans/2026-11-16-option1-workflow-efficiency-wave3b-and-post244s-stabilization-plan.md` (`revision: 2`, `status: approved`, `plan_hardening_status: hardened`, incorporating all PR #109 round-1, round-2, round-3, round-4, round-5, round-6, round-7, round-8, and round-9 Copilot review remediations across `U2`, `U3`, `U4`, `U5`, `U7`, `U8`, `U10`, `U11a`, and `U11b` as reviewed specification requirements for `Ship` to implement and execute during `245-S`).
-3. **Plan Review Manifest (Attempt 2 `PASS`)**: `docs/reviews/2026-11-16-option1-workflow-efficiency-wave3b-and-post244s-stabilization-plan-review.md` (`latest_attempt: 2`, `verdict: PASS`, `p0_open: 0`, `p1_open: 0`, reviewed by `Architecture Strategist`, `Security Lens Reviewer`, `Scope Boundary Auditor`, `Constitution Reviewer`, `rubber-duck`, and PR #109 `github-actions[bot]` Copilot review rounds 1, 2, 3, 4, 5, 6, 7, 8, and 9).
+2. **Implementation Plan (Revision 2, Hardened)**: `docs/plans/2026-11-16-option1-workflow-efficiency-wave3b-and-post244s-stabilization-plan.md` (`revision: 2`, `status: approved`, `plan_hardening_status: hardened`, incorporating all PR #109 round-1, round-2, round-3, round-4, round-5, round-6, round-7, round-8, round-9, and round-10 Copilot review remediations across `U2`, `U3`, `U4`, `U5`, `U7`, `U8`, `U10`, `U11a`, and `U11b` as reviewed specification requirements for `Ship` to implement and execute during `245-S`).
+3. **Plan Review Manifest (Attempt 2 `PASS`)**: `docs/reviews/2026-11-16-option1-workflow-efficiency-wave3b-and-post244s-stabilization-plan-review.md` (`latest_attempt: 2`, `verdict: PASS`, `p0_open: 0`, `p1_open: 0`, reviewed by `Architecture Strategist`, `Security Lens Reviewer`, `Scope Boundary Auditor`, `Constitution Reviewer`, `rubber-duck`, and PR #109 `github-actions[bot]` Copilot review rounds 1, 2, 3, 4, 5, 6, 7, 8, 9, and 10).
 
 ## 4. Harvested Backlog Hierarchy & Shipment Assembly
 
@@ -43,7 +43,7 @@ mode: "DARK_MODE_ACTIVE"
 - **Shipment**: `245-S` (wired with `blocks` dependency on `244-S`)
 - **Size Composition Gate (`[SC-B1]` / `[SC-B5]`)**: `unsized: 0` (int), `histogram: {"S": 12}`, `ruleset_version: null` (`PASS`)
 - **Harness Surface Resolver Preflight (`gsd harness resolve --workspace . --shipment 245-S --json`)**: `state: "HARNESS_READY"`, `reason_code: "ALL_SURFACES_PRESENT"`, `exit_code: 0`
-- **Harvested Tasks (`12` tasks, `29` unique files, `0` inter-task overlaps, `0` overlap with carried-forward files)**:
+- **Harvested Tasks (`12` tasks, `28` unique files, `0` inter-task overlaps, `0` overlap with carried-forward files)**:
   - `238.001-T` (`S` / `low`, `harness-surface:harness-architect`): `internal/testgraph/testgraph.go`, `internal/testgraph/testgraph_test.go`, `internal/cli/cli.go`
   - `238.002-T` (`S` / `medium`, `harness-surface:harness-architect`): `internal/docsonlycheck/docsonlycheck.go`, `internal/docsonlycheck/docsonlycheck_test.go`
   - `238.003-T` (`S` / `low`, `harness-surface:harness-architect`): `internal/gates/line_endings.go`, `internal/gates/line_endings_test.go`
@@ -54,7 +54,7 @@ mode: "DARK_MODE_ACTIVE"
   - `238.008-T` (`S` / `low`, `harness-surface:none`, depends on `238.007-T`): `templates/scripts/pre-push-quality-gates.sh.tmpl`, `internal/startupscript/pre_push_temp_containment_test.go`
   - `238.009-T` (`S` / `medium`, `harness-surface:harness-architect`): `internal/telemetry/phasespan.go`, `internal/telemetry/phasespan_test.go`
   - `238.010-T` (`S` / `medium`, `harness-surface:harness-architect`, depends on `238.003-T`, `238.004-T`): `internal/gates/fault_classifier.go`, `internal/gates/fault_classifier_test.go`
-  - `238.011-T` (`S` / `medium`, `harness-surface:harness-architect`, depends on `238.004-T`): `internal/ops/verifyrunner.go`, `internal/ops/verifyrunner_windows.go`, `internal/ops/verifyrunner_other.go`
+  - `238.011-T` (`S` / `medium`, `harness-surface:harness-architect`, depends on `238.004-T`): `internal/ops/verifyrunner.go`, `internal/ops/verifyrunner_windows.go`
   - `238.012-T` (`S` / `medium`, `harness-surface:harness-architect`, depends on `238.011-T`): `internal/ops/verifyrunner_linux.go`, `internal/ops/verifyrunner_test.go`
 
 ## 5. Next Steps for Orchestrator & Ship
