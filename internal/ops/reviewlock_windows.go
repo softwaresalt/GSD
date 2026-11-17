@@ -29,6 +29,9 @@ const (
 	lockOpenRetryWait = 2 * time.Millisecond
 )
 
+// createLockFileFunc is an injectable seam for testing Windows CreateFile lock acquisition.
+var createLockFileFunc = syscall.CreateFile
+
 // acquireOSLockFile opens lockAbs with share mode 0, so any second open by any
 // process fails with ERROR_SHARING_VIOLATION while the holder lives and the
 // kernel releases the lock when the holder dies. The leaf is opened with
@@ -44,6 +47,7 @@ func acquireOSLockFile(lockAbs string) (func(), error) {
 	}
 	var h syscall.Handle
 	opened := false
+	accessDeniedNoLeafStreak := 0
 	for attempt := 0; attempt < lockOpenAttempts; attempt++ {
 		if attempt > 0 {
 			time.Sleep(lockOpenRetryWait)
@@ -54,14 +58,18 @@ func acquireOSLockFile(lockAbs string) (func(), error) {
 			}
 			continue // a delete-pending leaf fails the stat itself
 		}
-		h, err = syscall.CreateFile(name, syscall.GENERIC_READ|syscall.GENERIC_WRITE, 0, nil,
+		h, err = createLockFileFunc(name, syscall.GENERIC_READ|syscall.GENERIC_WRITE, 0, nil,
 			syscall.OPEN_ALWAYS, syscall.FILE_ATTRIBUTE_NORMAL|fileFlagOpenReparsePoint, 0)
 		if err == nil {
 			opened = true
 			break
 		}
 		if errors.Is(err, errorSharingViolation) {
-			return nil, ErrRecordingActive
+			accessDeniedNoLeafStreak = 0
+			if uerr := rejectUnsafeLockLeaf(lockAbs); uerr != nil && errors.Is(uerr, ErrPathEscape) {
+				return nil, uerr
+			}
+			continue
 		}
 		if !errors.Is(err, errorAccessDenied) {
 			return nil, fmt.Errorf("record review: open lock file: %w", err)
@@ -69,9 +77,14 @@ func acquireOSLockFile(lockAbs string) (func(), error) {
 		if uerr := rejectUnsafeLockLeaf(lockAbs); uerr != nil && errors.Is(uerr, ErrPathEscape) {
 			return nil, uerr
 		}
-		if _, lerr := os.Lstat(lockAbs); attempt > 0 && errors.Is(lerr, fs.ErrNotExist) {
-			// Denied across retries with no leaf to contend on (for example an ACL on the directory).
-			return nil, fmt.Errorf("record review: open lock file: %w", err)
+		if _, lerr := os.Lstat(lockAbs); errors.Is(lerr, fs.ErrNotExist) {
+			accessDeniedNoLeafStreak++
+			if accessDeniedNoLeafStreak > 1 {
+				// Denied across consecutive retries with no leaf to contend on (for example an ACL on the directory).
+				return nil, fmt.Errorf("record review: open lock file: %w", err)
+			}
+		} else {
+			accessDeniedNoLeafStreak = 0
 		}
 	}
 	if !opened {

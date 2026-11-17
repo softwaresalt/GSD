@@ -48,32 +48,67 @@ type CASWriteResult struct {
 	SHA256Hex string
 }
 
+var testHookBeforeCaptureLeafLstat func(relPath string)
+
 func CaptureFilePreState(root, relPath string) (FilePreState, error) {
 	var pre FilePreState
 	if relPath == "" || filepath.IsAbs(relPath) || filepath.Clean(relPath) == "." {
 		return pre, fmt.Errorf("invalid relative target %q", relPath)
 	}
-	path, err := ResolveContainedPath(root, relPath)
-	if err != nil {
+	if _, err := ResolveContainedPath(root, relPath); err != nil {
 		return pre, err
 	}
-	// ResolveContainedPath follows a final link; inspect the original leaf too.
-	leaf := filepath.Join(root, relPath)
-	info, err := os.Lstat(leaf)
+	cleanRel := filepath.ToSlash(filepath.Clean(relPath))
+	parts := strings.Split(cleanRel, "/")
+	cur := root
+	for _, seg := range parts[:len(parts)-1] {
+		if seg == "" || seg == "." || seg == ".." {
+			return pre, fmt.Errorf("%w: invalid ancestor segment %q", ErrPathEscape, seg)
+		}
+		cur = filepath.Join(cur, seg)
+		if backlogroot.IsSymlinkOrReparsePoint(cur) {
+			return pre, fmt.Errorf("%w: ancestor %q is a symlink or reparse point", ErrPathEscape, seg)
+		}
+		aInfo, aErr := os.Lstat(cur)
+		if errors.Is(aErr, fs.ErrNotExist) {
+			return pre, nil
+		}
+		if aErr != nil {
+			return pre, fmt.Errorf("stat ancestor %q: %w", seg, aErr)
+		}
+		if !aInfo.IsDir() || aInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return pre, fmt.Errorf("%w: ancestor %q is not a directory", ErrPathEscape, seg)
+		}
+	}
+
+	wsRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return pre, fmt.Errorf("%w: open workspace root: %v", ErrPathEscape, err)
+	}
+	defer func() { _ = wsRoot.Close() }()
+
+	if testHookBeforeCaptureLeafLstat != nil {
+		testHookBeforeCaptureLeafLstat(cleanRel)
+	}
+	info, err := wsRoot.Lstat(cleanRel)
 	if errors.Is(err, fs.ErrNotExist) {
 		return pre, nil
 	}
 	if err != nil {
-		return pre, fmt.Errorf("stat target: %w", err)
+		return pre, fmt.Errorf("%w: stat target: %v", ErrPathEscape, err)
 	}
-	if !info.Mode().IsRegular() {
-		return pre, fmt.Errorf("refusing non-regular target %q", relPath)
+	leaf := filepath.Join(root, filepath.FromSlash(cleanRel))
+	if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() || backlogroot.IsSymlinkOrReparsePoint(leaf) {
+		return pre, fmt.Errorf("%w: refusing non-regular or symlinked target %q", ErrPathEscape, relPath)
 	}
-	f, err := os.Open(path)
+	f, err := openContainedLeafReadOnly(wsRoot, cleanRel)
 	if err != nil {
-		return pre, fmt.Errorf("open target: %w", err)
+		return pre, fmt.Errorf("%w: open target: %v", ErrPathEscape, err)
 	}
 	defer func() { _ = f.Close() }()
+	if err := InspectRegularSingleLinkFile(f); err != nil {
+		return pre, err
+	}
 	opened, err := f.Stat()
 	if err != nil {
 		return pre, fmt.Errorf("stat open target: %w", err)
@@ -85,7 +120,10 @@ func CaptureFilePreState(root, relPath string) (FilePreState, error) {
 	if err != nil {
 		return pre, fmt.Errorf("read target: %w", err)
 	}
-	after, err := os.Lstat(leaf)
+	if err := InspectRegularSingleLinkFile(f); err != nil {
+		return pre, err
+	}
+	after, err := wsRoot.Lstat(cleanRel)
 	if err != nil || !os.SameFile(info, after) || info.Size() != after.Size() || !info.ModTime().Equal(after.ModTime()) {
 		return pre, fmt.Errorf("target changed while reading: %w", ErrCASConflict)
 	}

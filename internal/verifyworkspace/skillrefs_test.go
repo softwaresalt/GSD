@@ -130,6 +130,29 @@ func TestSkillRefsGlobalSkillsResolveInstalled(t *testing.T) {
 	}
 }
 
+func TestSkillRefsGlobalEngineSkillsResolveFromHomeWhenNotInstalledInConsumerWorkspace(t *testing.T) {
+	ws := skillRefWorkspace(t)
+	globals := []string{"install-harness", "tune-harness", "verify-harness", "workspace-discovery"}
+	var b strings.Builder
+	for _, n := range globals {
+		fmt.Fprintf(&b, "See .github/skills/%s/SKILL.md for details.\n", n)
+	}
+	writeAgent(t, ws, b.String())
+	root, _ := filepath.Abs(repoRootRel)
+	rep := CheckAgentSkillReferences(ws, root)
+	if len(rep.Failures) != 0 {
+		t.Fatalf("unexpected failures for engine skills resolved via gsdHome: %v", rep.Failures)
+	}
+	if len(rep.Refs) != len(globals) {
+		t.Fatalf("refs=%d want %d", len(rep.Refs), len(globals))
+	}
+	for _, r := range rep.Refs {
+		if r.Status != SkillRefKnownTemplate || r.TemplatePath == "" {
+			t.Errorf("%s: status %s template %q, want KNOWN_TEMPLATE", r.Skill, r.Status, r.TemplatePath)
+		}
+	}
+}
+
 func TestSkillRefsDanglingReportsFileAndLine(t *testing.T) {
 	ws := skillRefWorkspace(t)
 	writeAgent(t, ws, "# Agent\n\nIntro line.\nThen invoke the `no-such-skill` skill.\n")

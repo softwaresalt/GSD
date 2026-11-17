@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -143,17 +145,100 @@ func buildImmutableTagAssetBaseURL(baseURL, tag string) string {
 	return b + "/releases/download/" + tag
 }
 
+var maxDownloadFileBytes int64 = 256 << 20
+
+const maxDownloadRedirects = 10
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSuffix(strings.TrimSpace(host), ".")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func isForbiddenIPLiteral(host string) bool {
+	h := strings.TrimSpace(host)
+	if strings.Contains(h, "%") {
+		base, _, _ := strings.Cut(h, "%")
+		if ip := net.ParseIP(base); ip != nil {
+			// Any zoned IP literal (e.g. fe80::1%eth0) is link-local/interface-scoped and forbidden.
+			return true
+		}
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || (ip.IsPrivate() && !ip.IsLoopback())
+	}
+	return false
+}
+
+func validateReleaseEndpointURL(rawURL string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || strings.ContainsAny(trimmed, "?#") {
+		return nil, fmt.Errorf("invalid release URL %q", rawURL)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, fmt.Errorf("invalid release URL %q", rawURL)
+	}
+	host := u.Hostname()
+	if host == "" || isForbiddenIPLiteral(host) {
+		return nil, fmt.Errorf("invalid release URL host %q", rawURL)
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return u, nil
+	}
+	if strings.EqualFold(u.Scheme, "http") && isLoopbackHost(host) {
+		return u, nil
+	}
+	return nil, fmt.Errorf("unsafe release URL scheme/host %q", rawURL)
+}
+
+func validateDownloadRedirectURL(target *url.URL, via []*http.Request) error {
+	if len(via) >= maxDownloadRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxDownloadRedirects)
+	}
+	if target == nil || target.Scheme == "" || target.Host == "" || target.User != nil || target.Fragment != "" || strings.Contains(target.String(), "#") {
+		return errors.New("unsafe download redirect URL")
+	}
+	host := target.Hostname()
+	if host == "" || isForbiddenIPLiteral(host) {
+		return fmt.Errorf("unsafe download redirect host %q", host)
+	}
+	if !strings.EqualFold(target.Scheme, "https") && !(strings.EqualFold(target.Scheme, "http") && isLoopbackHost(host)) {
+		return fmt.Errorf("unsafe download redirect scheme/host %q", target.Redacted())
+	}
+	if len(via) > 0 {
+		first := via[0].URL
+		prev := via[len(via)-1].URL
+		if (first != nil && strings.EqualFold(first.Scheme, "https") && !strings.EqualFold(target.Scheme, "https")) ||
+			(prev != nil && strings.EqualFold(prev.Scheme, "https") && !strings.EqualFold(target.Scheme, "https")) {
+			return errors.New("refusing HTTPS-to-HTTP redirect downgrade")
+		}
+		if first != nil && !isLoopbackHost(first.Hostname()) && isLoopbackHost(host) {
+			return errors.New("refusing redirect from non-loopback origin to loopback target")
+		}
+	}
+	return nil
+}
+
 // ResolveReleaseTag resolves the concrete release tag (v<ver>) from baseURL once.
 func ResolveReleaseTag(ctx context.Context, baseURL string) (string, string, error) {
 	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if b == "" {
 		b = releaseDownloadBase
 	}
+	if _, err := validateReleaseEndpointURL(b); err != nil {
+		return "", "", err
+	}
 	if idx := strings.Index(b, "/releases/download/"); idx >= 0 {
 		tail := strings.Trim(b[idx+len("/releases/download/"):], "/")
 		seg := strings.Split(tail, "/")[0]
-		if bundle.IsValidSemver(seg) {
-			ver := bundle.NormalizeSemver(seg)
+		ver := bundle.NormalizeSemver(seg)
+		if bundle.IsValidSemver(ver) {
 			tag := "v" + ver
 			return tag, b[:idx] + "/releases/download/" + tag, nil
 		}
@@ -185,7 +270,18 @@ func ResolveReleaseTag(ctx context.Context, baseURL string) (string, string, err
 
 	var rawCandidate string
 	if loc := strings.TrimSpace(resp.Header.Get("Location")); loc != "" {
-		parts := strings.Split(strings.TrimRight(loc, "/"), "/")
+		if strings.ContainsAny(loc, "?#") {
+			return "", "", fmt.Errorf("unsafe release redirect Location %q", loc)
+		}
+		locURL, pErr := url.Parse(loc)
+		if pErr != nil {
+			return "", "", fmt.Errorf("invalid release redirect Location %q: %w", loc, pErr)
+		}
+		resolvedLoc := req.URL.ResolveReference(locURL)
+		if rErr := validateDownloadRedirectURL(resolvedLoc, []*http.Request{req}); rErr != nil {
+			return "", "", fmt.Errorf("unsafe release redirect Location %q: %w", loc, rErr)
+		}
+		parts := strings.Split(strings.TrimRight(resolvedLoc.Path, "/"), "/")
 		rawCandidate = parts[len(parts)-1]
 	}
 	if rawCandidate == "" && resp.StatusCode == http.StatusOK {
@@ -205,10 +301,10 @@ func ResolveReleaseTag(ctx context.Context, baseURL string) (string, string, err
 			rawCandidate = strings.TrimSpace(string(body))
 		}
 	}
-	if !bundle.IsValidSemver(rawCandidate) {
+	ver := bundle.NormalizeSemver(rawCandidate)
+	if !bundle.IsValidSemver(ver) {
 		return "", "", fmt.Errorf("failed to resolve immutable release tag from %s (got %q, HTTP %d)", probeBase, rawCandidate, resp.StatusCode)
 	}
-	ver := bundle.NormalizeSemver(rawCandidate)
 	tag := "v" + ver
 	return tag, buildImmutableTagAssetBaseURL(b, tag), nil
 }
@@ -1260,24 +1356,36 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	return os.WriteFile(dstAbs, raw, mode)
 }
 
-func downloadFile(url, dst string, mode os.FileMode) error {
+func downloadFile(rawURL, dst string, mode os.FileMode) error {
+	if _, err := validateReleaseEndpointURL(rawURL); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{
+		Timeout: 60 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return validateDownloadRedirectURL(req.URL, via)
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
+		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, rawURL)
 	}
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadFileBytes+1))
 	if err != nil {
 		return err
+	}
+	if int64(len(raw)) > maxDownloadFileBytes {
+		return fmt.Errorf("download %s exceeds maximum allowed size (%d bytes)", rawURL, maxDownloadFileBytes)
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -1535,11 +1643,16 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 		defer cancel()
 		var tag, assetBaseURL string
 		if strings.TrimSpace(opts.Version) != "" {
-			if !bundle.IsValidSemver(opts.Version) {
+			if _, vErr := validateReleaseEndpointURL(baseURL); vErr != nil {
+				_, _ = fmt.Fprintf(stderr, "Error: invalid release URL %q: %v\n", baseURL, vErr)
+				return nil, 2
+			}
+			normVer := bundle.NormalizeSemver(opts.Version)
+			if !bundle.IsValidSemver(normVer) {
 				_, _ = fmt.Fprintf(stderr, "Error: invalid --version %q\n", opts.Version)
 				return nil, 2
 			}
-			resolvedVer = bundle.NormalizeSemver(opts.Version)
+			resolvedVer = normVer
 			tag = "v" + resolvedVer
 			assetBaseURL = buildImmutableTagAssetBaseURL(baseURL, tag)
 		} else {

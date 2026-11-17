@@ -196,7 +196,10 @@ function Assert-WorkspaceContainedPath {
 
 function Write-Utf8NoBomLf([string]$LiteralPath, [string]$Content) {
     Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $LiteralPath
-    $lfContent = $Content -replace "`r`n", "`n" -replace "`r", "`n"
+    $lfContent = $Content.TrimStart([char]0xFEFF) -replace "`r`n", "`n" -replace "`r", "`n"
+    if ($lfContent.Length -gt 0) {
+        $lfContent = $lfContent.TrimEnd("`n") + "`n"
+    }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($LiteralPath, $lfContent, $utf8NoBom)
 }
@@ -644,6 +647,7 @@ if ((-not $SkipKbdbConvert) -and (Test-Path -LiteralPath $graphtorDir -PathType 
 }
 
 # ── 3. Provision Local .gsd/ Runtime (gsd.exe + gsd-assets-v<ver>.zip) ───────
+$tempBuiltZip = $null
 if ($null -eq $resolvedBundle) {
     if (-not [string]::IsNullOrWhiteSpace($BundlePath)) {
         if (-not (Test-Path -LiteralPath $BundlePath -PathType Leaf)) {
@@ -663,7 +667,7 @@ if ($null -eq $resolvedBundle) {
                 break
             }
         }
-        if ($null -eq $resolvedBundle -and (Test-Path -LiteralPath (Join-Path $scriptRepoRoot 'templates') -PathType Container)) {
+        if ((-not $WhatIfPreference) -and $null -eq $resolvedBundle -and (Test-Path -LiteralPath (Join-Path $scriptRepoRoot 'templates') -PathType Container)) {
             $tmpBuildDir = Join-Path $scriptRepoRoot '.bin\tmp'
             New-Item -ItemType Directory -Path $tmpBuildDir -Force | Out-Null
             $builtZip = Join-Path $tmpBuildDir "gsd-assets-v$gsdVer.zip"
@@ -673,6 +677,7 @@ if ($null -eq $resolvedBundle) {
                 throw "Failed to build gsd asset bundle at $builtZip"
             }
             $resolvedBundle = $builtZip
+            $tempBuiltZip = $builtZip
         }
     }
 }
@@ -739,6 +744,30 @@ function Update-PackListText([string]$YamlText) {
     $outLines = New-Object System.Collections.Generic.List[string]
     $seenKbdb = $false
     foreach ($line in $lines) {
+        if ($line -match '^(\s*capability_packs\s*:\s*)\[(.*?)(\]\s*(?:#.*)?)$') {
+            $prefix = $Matches[1]
+            $inner = $Matches[2]
+            $suffix = $Matches[3]
+            $kept = New-Object System.Collections.Generic.List[string]
+            $seenInlineKbdb = $false
+            foreach ($rawItem in ($inner -split ',')) {
+                $clean = $rawItem.Trim().Trim('"', "'")
+                if ([string]::IsNullOrWhiteSpace($clean)) { continue }
+                if ($retiredOrFoldedPacks -contains $clean) { continue }
+                if ($clean -eq 'graphtor-docs' -or $clean -eq 'kbdb') {
+                    if ($seenInlineKbdb) { continue }
+                    $seenInlineKbdb = $true
+                    $kept.Add('"kbdb"')
+                    continue
+                }
+                $kept.Add("`"$clean`"")
+            }
+            $outLines.Add("$prefix[$($kept -join ', ')$suffix")
+            continue
+        }
+        if ($line -match '^\s*[a-zA-Z0-9_]+\s*:') {
+            $seenKbdb = $false
+        }
         if ($line -match '^\s*-\s*["'']?([a-z0-9_-]+)["'']?\s*(?:#.*)?$') {
             $packCandidate = $Matches[1]
             if ($retiredOrFoldedPacks -contains $packCandidate) {
@@ -760,6 +789,74 @@ function Update-PackListText([string]$YamlText) {
     return ($outLines -join "`n")
 }
 
+function Update-RecommendationReasonsPackList([string]$YamlText) {
+    $lines = $YamlText -replace "`r`n", "`n" -split "`n"
+    $outLines = New-Object System.Collections.Generic.List[string]
+    $skipIndent = -1
+    foreach ($line in $lines) {
+        if ($skipIndent -ge 0) {
+            if ($line -match '^\s*$') {
+                continue
+            }
+            if ($line -match '^(\s*)\S') {
+                $curIndent = $Matches[1].Length
+                if ($curIndent -gt $skipIndent) {
+                    continue
+                }
+                $skipIndent = -1
+            }
+        }
+        if ($line -match '^(\s*)-\s*item\s*:\s*["'']?([a-z0-9_-]+)["'']?\s*(?:#.*)?$') {
+            $itemIndent = $Matches[1].Length
+            $itemName = $Matches[2]
+            if ($retiredOrFoldedPacks -contains $itemName) {
+                $skipIndent = $itemIndent
+                continue
+            }
+            if ($itemName -eq 'graphtor-docs') {
+                $outLines.Add(($line -replace 'graphtor-docs', 'kbdb'))
+                continue
+            }
+        }
+        $outLines.Add($line)
+    }
+    return ($outLines -join "`n")
+}
+
+function Update-ManifestOverlays([string]$YamlText) {
+    $lines = $YamlText -replace "`r`n", "`n" -split "`n"
+    $outLines = New-Object System.Collections.Generic.List[string]
+    $skipIndent = -1
+    foreach ($line in $lines) {
+        if ($skipIndent -ge 0) {
+            if ($line -match '^\s*$') {
+                continue
+            }
+            if ($line -match '^(\s*)\S') {
+                $curIndent = $Matches[1].Length
+                if ($curIndent -gt $skipIndent) {
+                    continue
+                }
+                $skipIndent = -1
+            }
+        }
+        if ($line -match '^(\s*)-\s*pack\s*:\s*["'']?([a-z0-9_-]+)["'']?\s*(?:#.*)?$') {
+            $packIndent = $Matches[1].Length
+            $packName = $Matches[2]
+            if ($retiredOrFoldedPacks -contains $packName) {
+                $skipIndent = $packIndent
+                continue
+            }
+            if ($packName -eq 'graphtor-docs') {
+                $outLines.Add(($line -replace 'graphtor-docs', 'kbdb'))
+                continue
+            }
+        }
+        $outLines.Add($line)
+    }
+    return ($outLines -join "`n")
+}
+
 $configPath = Join-Path $newDir 'config.yaml'
 if (Test-Path -LiteralPath $configPath -PathType Leaf) {
     Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $configPath
@@ -771,10 +868,26 @@ if (Test-Path -LiteralPath $configPath -PathType Leaf) {
     }
     $updatedCfg = $updatedCfg `
         -replace '(?m)^(\s*schema_version\s*:\s*)["'']?1\.[012]\.0["'']?', "`${1}`"$targetSchema`"" `
+        -replace '(?m)^(\s*)graphtor_docs\s*:', '${1}kbdb:' `
+        -replace '\bgraphtor-docs\.exe\b', 'kbdb.exe' `
         -replace '\.autoharness\b', '.gsd' `
         -replace '\bautoharness\b', 'gsd' `
         -replace '\bgraphtor-docs\b', 'kbdb' `
         -replace '\.graphtor\b', '.kbdb'
+    if ($updatedCfg -match '(?m)^\s*tool\s*:\s*["'']?backlogit["'']?' -and $updatedCfg -notmatch '(?m)^\s*verified_cascade_minor_lines\s*:') {
+        $minorLinesBlock = @(
+            '  verified_cascade_minor_lines:',
+            '    - "1.11"',
+            '    - "1.12"',
+            '    - "1.13"',
+            '  verified_minor_lines:',
+            '    - "1.10"',
+            '    - "1.11"',
+            '    - "1.12"',
+            '    - "1.13"'
+        ) -join "`n"
+        $updatedCfg = $updatedCfg -replace '(?m)^(\s*directory\s*:\s*["'']?\.backlogit["'']?\s*)$', "`$1`n$minorLinesBlock"
+    }
     if ($updatedCfg -ne ($rawCfg -replace "`r`n", "`n")) {
         if ($PSCmdlet.ShouldProcess($configPath, "Upgrade .gsd/config.yaml to schema $targetSchema and GSD naming")) {
             $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
@@ -790,11 +903,16 @@ if (Test-Path -LiteralPath $profilePath -PathType Leaf) {
     Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $profilePath
     $rawProf = [System.IO.File]::ReadAllText($profilePath)
     $updatedProf = Update-PackListText $rawProf
+    $updatedProf = Update-RecommendationReasonsPackList $updatedProf
     # Remove top-level or nested agent_intercom block if present
     $updatedProf = $updatedProf `
         -replace '(?ms)^  agent_intercom:\n(?:    .*\n)*', '' `
         -replace '(?m)^(\s*schema_version\s*:\s*)["'']?1\.0\.0["'']?', '${1}"1.1.0"' `
         -replace '(?m)^(\s*)graphtor_docs\s*:', '${1}kbdb:' `
+        -replace '\bautoharness_install_command\b', 'gsd_install_command' `
+        -replace 'pip\s+install\s+autoharness==([0-9.]+)', 'gsd update --version $1' `
+        -replace '(?i)\bautoharness-generated\b', 'GSD-generated' `
+        -replace '\bgraphtor-docs\.exe\b', 'kbdb.exe' `
         -replace '\.autoharness\b', '.gsd' `
         -replace '\bautoharness\b', 'gsd' `
         -replace '\bgraphtor-docs\b', 'kbdb' `
@@ -837,6 +955,25 @@ if (Test-Path -LiteralPath $gitignorePath -PathType Leaf) {
         -replace '\.autoharness/autoharness-assets', '.gsd/gsd-assets' `
         -replace '\.autoharness\b', '.gsd' `
         -replace '\bautoharness\b', 'gsd'
+    $requiredGiEntries = @(
+        '.gsd/gsd',
+        '.gsd/gsd.exe',
+        '.gsd/*.exe',
+        '.gsd/*.old',
+        '.gsd/*.bak',
+        '.gsd/*.zip',
+        '.gsd/SHA256SUMS',
+        '.gsd/runtime-manifest.json',
+        '.gsd/activation-intent.json',
+        '.gsd/runtime/',
+        '.gsd/worktree-baseline.json'
+    )
+    $existingGiLines = @($updatedGi -split "`n" | ForEach-Object { $_.Trim() })
+    $missingGiEntries = @($requiredGiEntries | Where-Object { $existingGiLines -notcontains $_ })
+    if ($missingGiEntries.Count -gt 0) {
+        $giBlock = (@('', '# gsd-runtime-ignore') + $missingGiEntries) -join "`n"
+        $updatedGi = $updatedGi.TrimEnd("`n") + "`n$giBlock`n"
+    }
     if ($updatedGi -ne ($rawGi -replace "`r`n", "`n")) {
         if ($PSCmdlet.ShouldProcess($gitignorePath, "Update .gitignore from .autoharness to .gsd")) {
             Write-Utf8NoBomLf -LiteralPath $gitignorePath -Content $updatedGi
@@ -963,6 +1100,9 @@ foreach ($filePath in $targetFiles) {
         -replace '\bautoharness-assets', 'gsd-assets' `
         -replace '\bautoharness-review_', 'gsd-review_' `
         -replace '\bautoharness-checkpoint_', 'gsd-checkpoint_' `
+        -replace '\bgraphtor-docs\.exe\b', 'kbdb.exe' `
+        -replace '\bgraphtor-docs\b', 'kbdb' `
+        -replace '\.graphtor\b', '.kbdb' `
         -replace '\.autoharness\b', '.gsd' `
         -replace '\bautoharness\.exe\b', 'gsd.exe' `
         -replace '\bautoharness\b', 'gsd' `
@@ -979,22 +1119,22 @@ if ($rewrittenCount -gt 0) {
 }
 
 # ── 6. Update .gsd/harness-manifest.yaml & Recompute Canonical LF Checksums ──
-$manifestPath = Join-Path $newDir 'harness-manifest.yaml'
-if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
-    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $manifestPath
-    $rawMan = [System.IO.File]::ReadAllText($manifestPath)
-    $updatedMan = Update-PackListText $rawMan
+function Refresh-ManifestText([string]$RawManifestText) {
+    $updatedMan = Update-PackListText $RawManifestText
+    $updatedMan = Update-ManifestOverlays $updatedMan
     $updatedMan = $updatedMan `
-        -replace '\bautoharness_version\s*:\s*["'']?[^"'']*["'']?', "gsd_version: `"$gsdVer`"" `
-        -replace '\bgsd_version\s*:\s*["'']?[^"'']*["'']?', "gsd_version: `"$gsdVer`"" `
+        -replace '(?m)^(\s*)(?:autoharness_version|gsd_version)\s*:\s*["'']?[^\r\n"'']*["'']?\s*$', "`${1}gsd_version: `"$gsdVer`"" `
+        -replace '\bCI_AUTOHARNESS_INSTALL_COMMAND\b', 'CI_GSD_INSTALL_COMMAND' `
+        -replace '\bAUTOHARNESS_VERSION\b', 'GSD_VERSION' `
+        -replace 'local-autoharness-home', 'local-gsd-home' `
         -replace '\bautoharness_home\s*:', 'gsd_home:' `
+        -replace 'pip\s+install\s+autoharness==([0-9.]+)', 'gsd update --version $1' `
         -replace '\.autoharness\b', '.gsd' `
         -replace '\bautoharness\b', 'gsd' `
         -replace 'graphtor-docs\.instructions\.md', 'kbdb.instructions.md' `
         -replace '\bgraphtor-docs\b', 'kbdb' `
         -replace '\.graphtor\b', '.kbdb'
 
-    # Recompute profile_hash and config_hash if present
     if (Test-Path -LiteralPath $profilePath -PathType Leaf) {
         $profHash = Get-CanonicalLfSha256 $profilePath
         $updatedMan = $updatedMan -replace '(?m)^(\s*profile_hash\s*:\s*)["'']?[0-9a-fA-F]{64}["'']?', "`${1}`"$profHash`""
@@ -1004,7 +1144,6 @@ if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
         $updatedMan = $updatedMan -replace '(?m)^(\s*config_hash\s*:\s*)["'']?[0-9a-fA-F]{64}["'']?', "`${1}`"$cfgHash`""
     }
 
-    # Recompute per-artifact checksums and drop removed agent-intercom.instructions.md entry
     $manLines = $updatedMan -split "`n"
     $finalManLines = New-Object System.Collections.Generic.List[string]
     $currentArtifactRel = $null
@@ -1023,6 +1162,10 @@ if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
             continue
         }
 
+        if (($currentArtifactRel -eq 'start.ps1' -or $currentArtifactRel -eq 'start.sh') -and $line -match '^(\s*contract_version\s*:\s*)["'']?1\.[012]\.0["'']?(.*)$') {
+            $line = "$($Matches[1])`"1.3.0`"$($Matches[2])"
+        }
+
         if ($null -ne $currentArtifactRel -and $line -match '^(\s*checksum\s*:\s*)["'']?[0-9a-fA-F]{64}["'']?(.*)$') {
             $prefix = $Matches[1]
             $suffix = $Matches[2]
@@ -1034,11 +1177,112 @@ if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
         }
         $finalManLines.Add($line)
     }
-    $updatedMan = ($finalManLines -join "`n")
+    return ($finalManLines -join "`n")
+}
+
+$manifestPath = Join-Path $newDir 'harness-manifest.yaml'
+if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $manifestPath
+    $rawMan = [System.IO.File]::ReadAllText($manifestPath)
+    $updatedMan = Refresh-ManifestText $rawMan
 
     if ($PSCmdlet.ShouldProcess($manifestPath, "Update .gsd/harness-manifest.yaml and refresh SHA-256 checksums")) {
         Write-Utf8NoBomLf -LiteralPath $manifestPath -Content $updatedMan
         Write-Ok "Updated .gsd/harness-manifest.yaml and refreshed artifact SHA-256 checksums"
+    }
+}
+
+# ── 6b. Sync Core 1.6.0 Escalation/Pipeline Mirrors & Normalize Line Endings ─
+if (-not $WhatIfPreference) {
+    $wsGsdExe = Join-Path $newDir 'gsd.exe'
+    $verifyExe = if (Test-Path -LiteralPath $wsGsdExe -PathType Leaf) { $wsGsdExe } else { $gsdExe }
+
+    if ($null -ne $verifyExe -and (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & $verifyExe verify-workspace --workspace $workspaceRoot *> $null
+        } finally {
+            $ErrorActionPreference = $prevPref
+        }
+
+        $stagingDir = Join-Path $newDir 'staging'
+        $coreSyncRelPaths = @(
+            '.github/instructions/escalation-protocol.instructions.md',
+            '.github/agents/_orchestrator.agent.md',
+            '.github/agents/_stage.agent.md',
+            '.github/agents/_ship.agent.md',
+            '.github/policies/workflow-policies.md',
+            'start.ps1',
+            'start.sh'
+        )
+        $syncedCoreCount = 0
+        foreach ($relSync in $coreSyncRelPaths) {
+            $stagedFile = Join-Path $stagingDir ($relSync -replace '/', '\')
+            $destFile = Join-Path $workspaceRoot ($relSync -replace '/', '\')
+            if ((Test-Path -LiteralPath $stagedFile -PathType Leaf) -and (Test-Path -LiteralPath $destFile -PathType Leaf)) {
+                Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $destFile
+                $stagedContent = [System.IO.File]::ReadAllText($stagedFile)
+                if ($relSync -eq '.github/agents/_orchestrator.agent.md') {
+                    $stagedContent = $stagedContent -replace '`~/\.gsd/?`', '`<gsd_home>`'
+                }
+                Write-Utf8NoBomLf -LiteralPath $destFile -Content $stagedContent
+                $syncedCoreCount++
+            }
+        }
+        if ($syncedCoreCount -gt 0) {
+            Write-Ok "Synchronized $syncedCoreCount core pipeline/escalation/startup artifact(s) from 1.6.0 templates"
+        }
+
+        # Normalize any managed-lf files in the workspace reported by 'gsd gate line-endings --json'
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $leJsonRaw = $null
+        try {
+            $leJsonRaw = (& $verifyExe gate line-endings --workspace $workspaceRoot --json 2>$null | Out-String)
+        } finally {
+            $ErrorActionPreference = $prevPref
+        }
+        if (-not [string]::IsNullOrWhiteSpace($leJsonRaw)) {
+            try {
+                $leObj = $leJsonRaw | ConvertFrom-Json
+                $pathsToNormalize = New-Object System.Collections.Generic.HashSet[string]
+                if ($null -ne $leObj.PSObject.Properties['files'] -and $null -ne $leObj.files) {
+                    foreach ($fEntry in $leObj.files) {
+                        if ($fEntry.class -eq 'managed-lf' -and -not [string]::IsNullOrWhiteSpace($fEntry.path)) {
+                            [void]$pathsToNormalize.Add([string]$fEntry.path)
+                        }
+                    }
+                }
+                if ($null -ne $leObj.PSObject.Properties['missing_eof_newline_files'] -and $null -ne $leObj.missing_eof_newline_files) {
+                    foreach ($eofRel in $leObj.missing_eof_newline_files) {
+                        if (-not [string]::IsNullOrWhiteSpace($eofRel)) {
+                            [void]$pathsToNormalize.Add([string]$eofRel)
+                        }
+                    }
+                }
+                $normCount = 0
+                foreach ($relNorm in $pathsToNormalize) {
+                    $fullNorm = Join-Path $workspaceRoot ($relNorm -replace '/', '\')
+                    if ((Test-Path -LiteralPath $fullNorm -PathType Leaf) -and (-not (Test-IsReparsePoint $fullNorm))) {
+                        Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $fullNorm
+                        $rawNorm = [System.IO.File]::ReadAllText($fullNorm)
+                        Write-Utf8NoBomLf -LiteralPath $fullNorm -Content $rawNorm
+                        $normCount++
+                    }
+                }
+                if ($normCount -gt 0) {
+                    Write-Ok "Normalized line endings and trailing newlines across $normCount workspace file(s)"
+                }
+            } catch {
+                Write-WarnMsg "Line-ending JSON parse skipped: $_"
+            }
+        }
+
+        # Re-refresh manifest checksums after syncing core templates and normalizing line endings
+        $rawManAfter = [System.IO.File]::ReadAllText($manifestPath)
+        $updatedManAfter = Refresh-ManifestText $rawManAfter
+        Write-Utf8NoBomLf -LiteralPath $manifestPath -Content $updatedManAfter
     }
 }
 
@@ -1066,4 +1310,7 @@ if (-not $SkipVerify -and -not $WhatIfPreference) {
 
 if (Test-Path -LiteralPath $ghDownloadDir -PathType Container) {
     Remove-Item -LiteralPath $ghDownloadDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+if ($null -ne $tempBuiltZip -and (Test-Path -LiteralPath $tempBuiltZip -PathType Leaf)) {
+    Remove-Item -LiteralPath $tempBuiltZip -Force -ErrorAction SilentlyContinue
 }

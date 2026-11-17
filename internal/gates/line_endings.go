@@ -90,6 +90,7 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	cmd.Dir = root
+	cmd.Env = SanitizedGitEnv()
 	raw, err := cmd.Output()
 	if err != nil {
 		return LineEndingPreflightReport{}, fmt.Errorf("list workspace files: %w", err)
@@ -97,6 +98,7 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 	dirtyPaths := make(map[string]bool)
 	statusCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
 	statusCmd.Dir = root
+	statusCmd.Env = SanitizedGitEnv()
 	if statusOut, serr := statusCmd.Output(); serr == nil {
 		for _, rec := range strings.Split(string(statusOut), "\x00") {
 			if len(rec) > 3 {
@@ -107,6 +109,7 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 	cachedCRLF := make(map[string]bool)
 	grepCmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "grep", "-Il", "-z", "--cached", "-e", "\r")
 	grepCmd.Dir = root
+	grepCmd.Env = SanitizedGitEnv()
 	if grepOut, gerr := grepCmd.Output(); gerr == nil {
 		for _, p := range strings.Split(string(grepOut), "\x00") {
 			if p != "" {
@@ -143,21 +146,12 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 			defer workers.Done()
 			for i := range jobs {
 				p := selected[i]
-				full := filepath.Join(root, filepath.FromSlash(p))
-				if st, lerr := os.Lstat(full); lerr == nil && st.IsDir() && st.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && !isReparsePoint(st) && pathNoLinks(root, p+"/x") {
-					// Gitlink/submodule directory entry from git ls-files.
-					continue
-				}
-				if !pathNoLinks(root, p) {
-					results[i].err = fmt.Errorf("unsafe workspace file %q", p)
-					continue
-				}
-				data, err := os.ReadFile(full)
-				if errors.Is(err, os.ErrNotExist) {
+				data, skip, err := readPreflightCandidateFile(root, p)
+				if skip {
 					continue
 				}
 				if err != nil {
-					results[i].err = fmt.Errorf("read %q: %w", p, err)
+					results[i].err = err
 					continue
 				}
 				class := ClassifyManagedTextPath(p, data)
@@ -308,6 +302,115 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 	}
 	report.ElapsedMS = time.Since(preflightStart).Milliseconds()
 	return report, nil
+}
+
+var (
+	testHookBeforePreflightLeafLstat func(relPath string)
+	testHookAfterPreflightLstat      func(relPath string)
+)
+
+const maxPreflightFileBytes int64 = 256 << 20
+
+func ancestorDirsNoLinks(wsRoot *os.Root, root, relPath string) (ok bool, missingAncestor bool) {
+	parts := strings.Split(filepath.ToSlash(relPath), "/")
+	if len(parts) <= 1 {
+		return true, false
+	}
+	for i := 0; i < len(parts)-1; i++ {
+		part := parts[i]
+		if part == "" || part == "." || part == ".." {
+			return false, false
+		}
+		curRel := strings.Join(parts[:i+1], "/")
+		st, err := wsRoot.Lstat(curRel)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return true, true
+			}
+			return false, false
+		}
+		if !st.IsDir() || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || isReparsePoint(st) {
+			return false, false
+		}
+		fullCur := filepath.Join(root, filepath.FromSlash(curRel))
+		if linfo, lerr := os.Lstat(fullCur); lerr != nil || !linfo.IsDir() || linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || isReparsePoint(linfo) {
+			return false, false
+		}
+	}
+	return true, false
+}
+
+func containedSubmoduleDirNoLinks(wsRoot *os.Root, root, relPath string) bool {
+	parts := strings.Split(filepath.ToSlash(relPath), "/")
+	for i := 0; i < len(parts); i++ {
+		part := parts[i]
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+		curRel := strings.Join(parts[:i+1], "/")
+		st, err := wsRoot.Lstat(curRel)
+		if err != nil || !st.IsDir() || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || isReparsePoint(st) {
+			return false
+		}
+		fullCur := filepath.Join(root, filepath.FromSlash(curRel))
+		if linfo, lerr := os.Lstat(fullCur); lerr != nil || !linfo.IsDir() || linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || isReparsePoint(linfo) {
+			return false
+		}
+	}
+	return true
+}
+
+func readPreflightCandidateFile(root, relPath string) ([]byte, bool, error) {
+	wsRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, false, fmt.Errorf("open workspace root %q: %w", root, err)
+	}
+	defer func() { _ = wsRoot.Close() }()
+
+	ok, missingAncestor := ancestorDirsNoLinks(wsRoot, root, relPath)
+	if !ok {
+		return nil, false, fmt.Errorf("unsafe workspace file %q", relPath)
+	}
+	if missingAncestor {
+		return nil, true, nil
+	}
+
+	if testHookBeforePreflightLeafLstat != nil {
+		testHookBeforePreflightLeafLstat(relPath)
+	}
+	st, lerr := wsRoot.Lstat(relPath)
+	if errors.Is(lerr, os.ErrNotExist) {
+		return nil, true, nil
+	}
+	if lerr != nil {
+		return nil, false, fmt.Errorf("unsafe workspace file %q: %w", relPath, lerr)
+	}
+	if st.IsDir() && st.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && !isReparsePoint(st) && containedSubmoduleDirNoLinks(wsRoot, root, relPath) {
+		// Initialized gitlink/submodule directory entry from git ls-files.
+		return nil, true, nil
+	}
+	if !pathNoLinks(root, relPath) || !st.Mode().IsRegular() || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || isReparsePoint(st) {
+		return nil, false, fmt.Errorf("unsafe workspace file %q", relPath)
+	}
+
+	if testHookAfterPreflightLstat != nil {
+		testHookAfterPreflightLstat(relPath)
+	}
+	data, fStat, err := ops.ReadContainedReviewFile(root, relPath, maxPreflightFileBytes)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("unsafe workspace file %q: %w", relPath, err)
+	}
+	if !fStat.Mode().IsRegular() || fStat.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || isReparsePoint(fStat) || !os.SameFile(st, fStat) {
+		return nil, false, fmt.Errorf("unsafe workspace file %q: file identity changed during open", relPath)
+	}
+	postSt, perr := wsRoot.Lstat(relPath)
+	if perr != nil || !postSt.Mode().IsRegular() || postSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || isReparsePoint(postSt) || !os.SameFile(fStat, postSt) {
+		return nil, false, fmt.Errorf("unsafe workspace file %q: file identity changed during read", relPath)
+	}
+	return data, false, nil
 }
 
 var zeroTestsPattern = regexp.MustCompile(`(?i)\b(?:0\s+(?:tests?\s+(?:executed|run|passed)|(?:passed|executed)\b)|ran\s+0\s+tests?\b)`)
