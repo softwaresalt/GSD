@@ -733,3 +733,121 @@ func TestCASWriteWithBackoff_RecoversDeadPIDStaleLockAndVerifiesReleaseToken(t *
 		}
 	})
 }
+
+func TestCaptureFilePreStateSingleLinkAndWindowsLockSharingRetry(t *testing.T) {
+	const marker = "238.004-T:TestCaptureFilePreStateSingleLinkAndWindowsLockSharingRetry"
+
+	t.Run("rejects hard-linked target file with ErrPathEscape", func(t *testing.T) {
+		root := t.TempDir()
+		orig := filepath.Join(root, "orig.md")
+		if err := os.WriteFile(orig, []byte("hello\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		alias := filepath.Join(root, "alias.md")
+		if err := os.Link(orig, alias); err != nil {
+			t.Skipf("hard link unavailable: %v", err)
+		}
+		if _, err := CaptureFilePreState(root, "orig.md"); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("%s: expected ErrPathEscape on nlink>1 file, got %v", marker, err)
+		}
+	})
+
+	t.Run("rejects intermediate in-repo directory symlink and symlink leaf", func(t *testing.T) {
+		root := t.TempDir()
+		realDir := filepath.Join(root, "real")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(realDir, "note.md"), []byte("hi\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		symDir := filepath.Join(root, "linkdir")
+		if err := os.Symlink(realDir, symDir); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		if _, err := CaptureFilePreState(root, "linkdir/note.md"); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("%s: expected ErrPathEscape on intermediate dir symlink, got %v", marker, err)
+		}
+		symLeaf := filepath.Join(root, "leaf.md")
+		if err := os.Symlink(filepath.Join(realDir, "note.md"), symLeaf); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		if _, err := CaptureFilePreState(root, "leaf.md"); !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("%s: expected ErrPathEscape on symlink leaf, got %v", marker, err)
+		}
+	})
+
+	t.Run("rejects ancestor directory swapped to external symlink before leaf stat", func(t *testing.T) {
+		root := t.TempDir()
+		extDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "sub", "doc.md"), []byte("safe\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(extDir, "doc.md"), []byte("external\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		subDir := filepath.Join(root, "sub")
+		origSub := filepath.Join(root, "sub-orig")
+		swapped := false
+		prev := testHookBeforeCaptureLeafLstat
+		t.Cleanup(func() {
+			testHookBeforeCaptureLeafLstat = prev
+			if swapped {
+				_ = os.Remove(subDir)
+				_ = os.Rename(origSub, subDir)
+			}
+		})
+		testHookBeforeCaptureLeafLstat = func(relPath string) {
+			if swapped || relPath != "sub/doc.md" {
+				return
+			}
+			if err := os.Rename(subDir, origSub); err != nil {
+				return
+			}
+			if err := os.Symlink(extDir, subDir); err != nil {
+				_ = os.Rename(origSub, subDir)
+				return
+			}
+			swapped = true
+		}
+		_, err := CaptureFilePreState(root, "sub/doc.md")
+		if !swapped {
+			t.Skipf("directory symlink unavailable for swap regression")
+		}
+		if !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("%s: expected ErrPathEscape on ancestor swap, got %v", marker, err)
+		}
+	})
+
+	t.Run("acquireOSLockFile retries transient contention and returns ErrRecordingActive when exhausted", func(t *testing.T) {
+		root := t.TempDir()
+		lockPath := filepath.Join(root, "review.lock")
+
+		release1, err := acquireOSLockFile(lockPath)
+		if err != nil {
+			t.Fatalf("%s: initial acquireOSLockFile failed: %v", marker, err)
+		}
+		go func() {
+			time.Sleep(15 * time.Millisecond)
+			release1()
+		}()
+		release2, err := acquireOSLockFile(lockPath)
+		if err != nil {
+			t.Fatalf("%s: expected transient contention retry to succeed, got %v", marker, err)
+		}
+		release2()
+
+		// Hold past the retry budget and confirm ErrRecordingActive is returned.
+		release3, err := acquireOSLockFile(lockPath)
+		if err != nil {
+			t.Fatalf("%s: acquireOSLockFile failed: %v", marker, err)
+		}
+		defer release3()
+		if _, err := acquireOSLockFile(lockPath); !errors.Is(err, ErrRecordingActive) {
+			t.Fatalf("%s: expected ErrRecordingActive when lock remains held, got %v", marker, err)
+		}
+	})
+}
