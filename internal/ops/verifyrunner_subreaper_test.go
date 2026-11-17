@@ -245,6 +245,9 @@ except PermissionError:
 # Spawn detached grandchild in new session with close_fds=True and env={}
 gc = subprocess.Popen(
     [sys.executable, "-c", "import time; time.sleep(30)"],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
     start_new_session=True,
     close_fds=True,
     env={},
@@ -255,7 +258,12 @@ with open(f"/proc/{sup_pid}/stat") as f:
     s = f.read()
 sup_pgid = int(s[s.rfind(")")+2:].split()[2])
 os.setpgid(0, sup_pgid)
-gc2 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+gc2 = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(30)"],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
 with open(pid_file, "w") as f:
     f.write(f"{gc.pid},{gc2.pid}")
 print("ok example.com/linuxsubreaper 0.01s")

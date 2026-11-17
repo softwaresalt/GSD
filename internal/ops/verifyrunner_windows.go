@@ -150,19 +150,26 @@ func runWindowsJobSupervisedFixedArgv(runCtx context.Context, spec VerificationS
 
 	waitErr := cmd.Wait()
 	// Terminate any surviving descendants in the job (including pipe-holding grandchildren after ErrWaitDelay)
-	// and wait briefly for kernel job accounting to reach 0 active processes.
+	// and require explicit kernel proof that job accounting reached 0 active processes.
 	_ = windows.TerminateJobObject(job, 1)
-	drainDeadline := time.Now().Add(500 * time.Millisecond)
+	quiesced := false
+	var lastActive uint32
+	var lastQueryErr error
+	drainDeadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(drainDeadline) {
 		var acct jobObjectBasicAccountingInformation
 		var retLen uint32
-		if qErr := windows.QueryInformationJobObject(
+		qErr := windows.QueryInformationJobObject(
 			job,
 			windows.JobObjectBasicAccountingInformation,
 			uintptr(unsafe.Pointer(&acct)),
 			uint32(unsafe.Sizeof(acct)),
 			&retLen,
-		); qErr == nil && acct.ActiveProcesses == 0 {
+		)
+		lastQueryErr = qErr
+		lastActive = acct.ActiveProcesses
+		if qErr == nil && acct.ActiveProcesses == 0 {
+			quiesced = true
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -174,6 +181,12 @@ func runWindowsJobSupervisedFixedArgv(runCtx context.Context, spec VerificationS
 	}
 	if runCtx.Err() != nil {
 		return res, runCtx.Err()
+	}
+	if !quiesced {
+		if res.ExitCode == 0 {
+			res.ExitCode = 1
+		}
+		return res, fmt.Errorf("%w: job descendants failed to quiesce (active=%d, queryErr=%v)", ErrVerificationDescendantQuiescenceFailed, lastActive, lastQueryErr)
 	}
 	if waitErr != nil {
 		var ee *exec.ExitError

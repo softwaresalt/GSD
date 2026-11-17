@@ -65,21 +65,17 @@ validate_candidate_temp_dir() {
     .git|.git/*) return 1 ;;
   esac
   cur="$REPO_ROOT"
-  old_ifs="$IFS"
-  IFS="/"
-  for seg in $rel; do
+  IFS="/" read -r -a _segs <<< "$rel"
+  for seg in "${_segs[@]}"; do
     [ -n "$seg" ] || continue
     if [ "$seg" = "." ] || [ "$seg" = ".." ]; then
-      IFS="$old_ifs"
       return 1
     fi
     cur="$cur/$seg"
     if [ -L "$cur" ] || { [ -e "$cur" ] && [ ! -d "$cur" ]; }; then
-      IFS="$old_ifs"
       return 1
     fi
   done
-  IFS="$old_ifs"
   AGENT_TEMP_DIR="$cand"
   return 0
 }
@@ -90,18 +86,15 @@ fi
 
 rel_final="${AGENT_TEMP_DIR#"$REPO_ROOT"/}"
 cur_check="$REPO_ROOT"
-old_ifs="$IFS"
-IFS="/"
-for seg in $rel_final; do
+IFS="/" read -r -a _final_segs <<< "$rel_final"
+for seg in "${_final_segs[@]}"; do
   [ -n "$seg" ] || continue
   cur_check="$cur_check/$seg"
   if [ -L "$cur_check" ] || { [ -e "$cur_check" ] && [ ! -d "$cur_check" ]; }; then
-    IFS="$old_ifs"
     echo "ERROR: refusing symlink or non-directory ancestor in AGENT_TEMP_DIR: $cur_check" >&2
     exit 1
   fi
 done
-IFS="$old_ifs"
 
 mkdir -p "$AGENT_TEMP_DIR" || exit 1
 [ -d "$AGENT_TEMP_DIR" ] && [ ! -L "$AGENT_TEMP_DIR" ] || exit 1

@@ -361,5 +361,36 @@ printf "PROBE_AGENT=%s\nPROBE_TEMP=%s\nPROBE_TMP=%s\nPROBE_TMPDIR=%s\nPROBE_CEIL
 		if _, err := os.Stat(filepath.Join(extTarget, "runtime")); err == nil {
 			t.Fatalf("%s: bash created runtime inside external symlink target", marker)
 		}
+
+		// 5. Glob-metacharacter path (cache[1]/tmp) with sibling cache1/ does not glob-expand past symlinked cache[1].
+		wsGlob := initTempGitRepoForHook(t)
+		extGlobTarget := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(wsGlob, "cache1"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(extGlobTarget, filepath.Join(wsGlob, "cache[1]")); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(wsGlob, "pre-push.sh"), []byte(rendered), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wsGlob, "probe.sh"), []byte(probeScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmdGlob := exec.Command(bash, "./pre-push.sh")
+		cmdGlob.Dir = wsGlob
+		cmdGlob.Env = envWithoutKeys(map[string]string{
+			"AGENT_TEMP_DIR": "cache[1]/tmp",
+		}, "GIT_CEILING_DIRECTORIES")
+		outGlob, errGlob := cmdGlob.CombinedOutput()
+		if errGlob != nil {
+			t.Fatalf("%s: bash glob-safe cache[1]/tmp fallback failed: %v\n%s", marker, errGlob, outGlob)
+		}
+		if _, err := os.Stat(filepath.Join(extGlobTarget, "tmp")); err == nil {
+			t.Fatalf("%s: bash glob expansion allowed mkdir inside symlinked cache[1] external target", marker)
+		}
+		if !strings.Contains(string(outGlob), "/.gsd/runtime/tmp") {
+			t.Fatalf("%s: bash symlinked cache[1]/tmp did not fall back to default tmp:\n%s", marker, outGlob)
+		}
 	})
 }
