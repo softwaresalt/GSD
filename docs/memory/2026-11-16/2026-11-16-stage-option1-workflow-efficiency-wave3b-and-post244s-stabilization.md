@@ -34,8 +34,8 @@ mode: "DARK_MODE_ACTIVE"
 ## 3. Artifacts Authored & Reviewed
 
 1. **Deliberation**: `docs/decisions/2026-11-16-option1-workflow-efficiency-wave3b-and-post244s-stabilization-deliberation.md` (`decision_status: decided`, `promoted_to: plan`)
-2. **Implementation Plan (Revision 2, Hardened)**: `docs/plans/2026-11-16-option1-workflow-efficiency-wave3b-and-post244s-stabilization-plan.md` (`revision: 2`, `status: approved`, `plan_hardening_status: hardened`, incorporating all PR #109 round-1, round-2, round-3, round-4, round-5, and round-6 Copilot review remediations across `U2`, `U3`, `U4`, `U5`, `U7`, `U8`, `U10`, and `U11` as reviewed specification requirements for `Ship` to implement and execute during `245-S`).
-3. **Plan Review Manifest (Attempt 2 `PASS`)**: `docs/reviews/2026-11-16-option1-workflow-efficiency-wave3b-and-post244s-stabilization-plan-review.md` (`latest_attempt: 2`, `verdict: PASS`, `p0_open: 0`, `p1_open: 0`, reviewed by `Architecture Strategist`, `Security Lens Reviewer`, `Scope Boundary Auditor`, `Constitution Reviewer`, `rubber-duck`, and PR #109 `github-actions[bot]` Copilot review rounds 1, 2, 3, 4, 5, and 6).
+2. **Implementation Plan (Revision 2, Hardened)**: `docs/plans/2026-11-16-option1-workflow-efficiency-wave3b-and-post244s-stabilization-plan.md` (`revision: 2`, `status: approved`, `plan_hardening_status: hardened`, incorporating all PR #109 round-1, round-2, round-3, round-4, round-5, round-6, and round-7 Copilot review remediations across `U2`, `U3`, `U4`, `U5`, `U7`, `U8`, `U10`, and `U11` as reviewed specification requirements for `Ship` to implement and execute during `245-S`).
+3. **Plan Review Manifest (Attempt 2 `PASS`)**: `docs/reviews/2026-11-16-option1-workflow-efficiency-wave3b-and-post244s-stabilization-plan-review.md` (`latest_attempt: 2`, `verdict: PASS`, `p0_open: 0`, `p1_open: 0`, reviewed by `Architecture Strategist`, `Security Lens Reviewer`, `Scope Boundary Auditor`, `Constitution Reviewer`, `rubber-duck`, and PR #109 `github-actions[bot]` Copilot review rounds 1, 2, 3, 4, 5, 6, and 7).
 
 ## 4. Harvested Backlog Hierarchy & Shipment Assembly
 
