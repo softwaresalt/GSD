@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/ops"
 	"gopkg.in/yaml.v3"
 )
 
@@ -166,7 +168,21 @@ func sanitizedGitEnv() []string {
 	var out []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(k, "GIT_CONFIG") || k == "GIT_DIR" || k == "GIT_WORK_TREE" || k == "GIT_INDEX_FILE" {
+		upper := strings.ToUpper(k)
+		if strings.HasPrefix(upper, "GIT_CONFIG") {
+			continue
+		}
+		switch upper {
+		case "GIT_DIR",
+			"GIT_WORK_TREE",
+			"GIT_INDEX_FILE",
+			"GIT_COMMON_DIR",
+			"GIT_NAMESPACE",
+			"GIT_OBJECT_DIRECTORY",
+			"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+			"GIT_CEILING_DIRECTORIES",
+			"GIT_DISCOVERY_ACROSS_FILESYSTEM",
+			"GIT_PREFIX":
 			continue
 		}
 		out = append(out, kv)
@@ -328,7 +344,68 @@ func FrontmatterFingerprints(path string, data []byte) (string, string, error) {
 	return LFSha256([]byte(bodyText)), LFSha256(canonical), nil
 }
 
-func worktreeEntry(fullPath string) (*string, error) {
+var (
+	testHookBeforeWorktreeLeafLstat func(relPath string)
+	testHookAfterWorktreeLstat      func(relPath string)
+)
+
+const maxContainedWorktreeFileBytes int64 = 256 << 20
+
+func readRegularWorktreeFile(root, rel string) ([]byte, os.FileInfo, error) {
+	normRel, nerr := normalizeRelPath(rel, "worktree path")
+	if nerr != nil {
+		return nil, nil, &DocsOnlyError{Message: "INVALID_INPUT: " + nerr.Error()}
+	}
+	if linkInPath(root, normRel) {
+		return nil, nil, &DocsOnlyError{Message: fmt.Sprintf("INVALID_INPUT: backlog path %s is or sits under a symlink or reparse point", normRel)}
+	}
+	wsRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, nil, &DocsOnlyError{Message: fmt.Sprintf("IO_FAILURE: %v", err)}
+	}
+	defer func() { _ = wsRoot.Close() }()
+
+	if testHookBeforeWorktreeLeafLstat != nil {
+		testHookBeforeWorktreeLeafLstat(normRel)
+	}
+	lstatInfo, err := wsRoot.Lstat(normRel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, os.ErrNotExist
+		}
+		return nil, nil, &DocsOnlyError{Message: fmt.Sprintf("IO_FAILURE: %v", err)}
+	}
+	fullPath := filepath.Join(root, filepath.FromSlash(normRel))
+	if !lstatInfo.Mode().IsRegular() || lstatInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(fullPath) {
+		return nil, nil, &DocsOnlyError{Message: fmt.Sprintf("INVALID_INPUT: backlog path %s is not a regular file", normRel)}
+	}
+	if testHookAfterWorktreeLstat != nil {
+		testHookAfterWorktreeLstat(normRel)
+	}
+	raw, fStatInfo, err := ops.ReadContainedReviewFile(root, normRel, maxContainedWorktreeFileBytes)
+	if err != nil {
+		return nil, nil, &DocsOnlyError{Message: fmt.Sprintf("IO_FAILURE: %v", err)}
+	}
+	if !fStatInfo.Mode().IsRegular() || fStatInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !os.SameFile(lstatInfo, fStatInfo) {
+		return nil, nil, &DocsOnlyError{Message: fmt.Sprintf("IO_FAILURE: %s changed identity during open", normRel)}
+	}
+	postInfo, err := wsRoot.Lstat(normRel)
+	if err != nil || !postInfo.Mode().IsRegular() || postInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !os.SameFile(fStatInfo, postInfo) {
+		return nil, nil, &DocsOnlyError{Message: fmt.Sprintf("IO_FAILURE: %s changed identity during read", normRel)}
+	}
+	return raw, fStatInfo, nil
+}
+
+func worktreeEntry(repoRoot, relPath string) (*string, error) {
+	normRel, nerr := normalizeRelPath(relPath, "worktree path")
+	if nerr != nil {
+		return nil, &DocsOnlyError{Message: "INVALID_INPUT: " + nerr.Error()}
+	}
+	if dir := filepath.ToSlash(filepath.Dir(normRel)); dir != "." && dir != "" && linkInPath(repoRoot, dir) {
+		s := "other"
+		return &s, nil
+	}
+	fullPath := filepath.Join(repoRoot, filepath.FromSlash(normRel))
 	if backlogroot.IsSymlinkOrReparsePoint(fullPath) {
 		target, err := os.Readlink(fullPath)
 		if err != nil {
@@ -338,17 +415,36 @@ func worktreeEntry(fullPath string) (*string, error) {
 		s := "symlink " + hex.EncodeToString(sum[:])
 		return &s, nil
 	}
-	info, err := os.Lstat(fullPath)
+	wsRoot, err := os.OpenRoot(repoRoot)
+	if err != nil {
+		return nil, &DocsOnlyError{Message: "IO_FAILURE: OSError"}
+	}
+	defer func() { _ = wsRoot.Close() }()
+
+	if testHookBeforeWorktreeLeafLstat != nil {
+		testHookBeforeWorktreeLeafLstat(normRel)
+	}
+	info, err := wsRoot.Lstat(normRel)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, &DocsOnlyError{Message: "IO_FAILURE: OSError"}
 	}
-	if info.Mode().IsRegular() {
-		raw, err := os.ReadFile(fullPath)
+	if info.Mode().IsRegular() && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 && !backlogroot.IsSymlinkOrReparsePoint(fullPath) {
+		if testHookAfterWorktreeLstat != nil {
+			testHookAfterWorktreeLstat(normRel)
+		}
+		raw, fStatInfo, err := ops.ReadContainedReviewFile(repoRoot, normRel, maxContainedWorktreeFileBytes)
 		if err != nil {
-			return nil, &DocsOnlyError{Message: "IO_FAILURE: OSError"}
+			return nil, &DocsOnlyError{Message: fmt.Sprintf("IO_FAILURE: %v", err)}
+		}
+		if !fStatInfo.Mode().IsRegular() || fStatInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !os.SameFile(info, fStatInfo) {
+			return nil, &DocsOnlyError{Message: fmt.Sprintf("IO_FAILURE: %s changed identity during open", normRel)}
+		}
+		postInfo, err := wsRoot.Lstat(normRel)
+		if err != nil || !postInfo.Mode().IsRegular() || postInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !os.SameFile(fStatInfo, postInfo) {
+			return nil, &DocsOnlyError{Message: fmt.Sprintf("IO_FAILURE: %s changed identity during read", normRel)}
 		}
 		mode := "100644"
 		if info.Mode()&0o100 != 0 {
@@ -449,10 +545,9 @@ func fingerprintedEntry(root string, entry Entry) (Entry, error) {
 	if entry.Worktree == nil || !strings.HasSuffix(strings.ToLower(entry.Path), ".md") || *entry.Worktree == "other" || strings.HasPrefix(*entry.Worktree, "symlink") {
 		return entry, nil
 	}
-	fullPath := filepath.Join(root, filepath.FromSlash(entry.Path))
-	raw, err := os.ReadFile(fullPath)
+	raw, _, err := readRegularWorktreeFile(root, entry.Path)
 	if err != nil {
-		return entry, &DocsOnlyError{Message: "IO_FAILURE: OSError"}
+		return entry, err
 	}
 	body, prot, err := FrontmatterFingerprints(entry.Path, raw)
 	if err != nil {
@@ -539,7 +634,7 @@ func TakeSnapshot(repoRoot string, backlogRoot *string) (Snapshot, error) {
 			val := v
 			idxPtr = &val
 		}
-		wtPtr, err := worktreeEntry(filepath.Join(repoRoot, filepath.FromSlash(p)))
+		wtPtr, err := worktreeEntry(repoRoot, p)
 		if err != nil {
 			return Snapshot{}, err
 		}
@@ -835,17 +930,12 @@ func ReadManifestIDs(repoRoot, backlogRoot, shipmentID string) ([]string, error)
 		return nil, err
 	}
 	for _, cand := range itemCandidates(backlog, shipmentID) {
-		if linkInPath(repoRoot, cand) {
-			return nil, &DocsOnlyError{Message: fmt.Sprintf("INVALID_INPUT: backlog path %s is or sits under a symlink or reparse point", cand)}
-		}
-		p := filepath.Join(repoRoot, filepath.FromSlash(cand))
-		info, err := os.Lstat(p)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		raw, err := os.ReadFile(p)
+		raw, _, err := readRegularWorktreeFile(repoRoot, cand)
 		if err != nil {
-			return nil, &DocsOnlyError{Message: "IO_FAILURE: OSError"}
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, err
 		}
 		if _, _, err := FrontmatterFingerprints(cand, raw); err != nil {
 			return nil, err
@@ -960,48 +1050,45 @@ func baselineCopies(root string, byPath map[string]map[string]any, backlog, item
 func currentCopies(root, backlog, itemID string) (map[string][2]string, error) {
 	copies := make(map[string][2]string)
 	for _, cand := range itemCandidates(backlog, itemID) {
-		if linkInPath(root, cand) {
-			return nil, &DocsOnlyError{Message: fmt.Sprintf("INVALID_INPUT: backlog path %s is or sits under a symlink or reparse point", cand)}
-		}
-		p := filepath.Join(root, filepath.FromSlash(cand))
-		info, err := os.Lstat(p)
-		if err == nil && info.Mode().IsRegular() {
-			raw, err := os.ReadFile(p)
-			if err != nil {
-				return nil, &DocsOnlyError{Message: "IO_FAILURE: OSError"}
+		raw, _, err := readRegularWorktreeFile(root, cand)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
 			}
-			bSha, pSha, err := FrontmatterFingerprints(cand, raw)
-			if err != nil {
-				return nil, err
-			}
-			copies[cand] = [2]string{bSha, pSha}
+			return nil, err
 		}
+		bSha, pSha, err := FrontmatterFingerprints(cand, raw)
+		if err != nil {
+			return nil, err
+		}
+		copies[cand] = [2]string{bSha, pSha}
 	}
 	return copies, nil
 }
 
 func taskParent(root, backlog, task string) (string, error) {
-	var found []string
+	type foundFile struct {
+		cand string
+		raw  []byte
+	}
+	var found []foundFile
 	for _, cand := range itemCandidates(backlog, task) {
-		if linkInPath(root, cand) {
-			return "", &DocsOnlyError{Message: fmt.Sprintf("INVALID_INPUT: backlog path %s is or sits under a symlink or reparse point", cand)}
+		raw, _, err := readRegularWorktreeFile(root, cand)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return "", err
 		}
-		p := filepath.Join(root, filepath.FromSlash(cand))
-		if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() {
-			found = append(found, p)
-		}
+		found = append(found, foundFile{cand: cand, raw: raw})
 	}
 	if len(found) != 1 {
 		return "", &DocsOnlyError{Message: fmt.Sprintf("INVALID_INPUT: task %s must have exactly one item file under the backlog root", task)}
 	}
-	raw, err := os.ReadFile(found[0])
-	if err != nil {
-		return "", &DocsOnlyError{Message: "IO_FAILURE: OSError"}
-	}
-	if _, _, err := FrontmatterFingerprints(filepath.Base(found[0]), raw); err != nil {
+	if _, _, err := FrontmatterFingerprints(filepath.Base(found[0].cand), found[0].raw); err != nil {
 		return "", err
 	}
-	m := frontmatterRe.FindSubmatch(raw)
+	m := frontmatterRe.FindSubmatch(found[0].raw)
 	var meta map[string]any
 	if m != nil {
 		_ = yaml.Unmarshal(m[1], &meta)
@@ -1076,15 +1163,7 @@ func stashAppendProblem(root, rel string, byPath map[string]map[string]any) stri
 			return refusal
 		}
 	}
-	fullPath := filepath.Join(root, filepath.FromSlash(rel))
-	if linkInPath(root, rel) {
-		return refusal
-	}
-	info, err := os.Stat(fullPath)
-	if err != nil || !info.Mode().IsRegular() {
-		return refusal
-	}
-	wtBytes, err := os.ReadFile(fullPath)
+	wtBytes, _, err := readRegularWorktreeFile(root, rel)
 	if err != nil {
 		return refusal
 	}
@@ -1362,8 +1441,8 @@ func newlyIgnoredPaths(repoRoot string) ([]string, error) {
 	return hidden, nil
 }
 
-func isPartAAllowedPath(rel, backlogRoot string) bool {
-	return rel == ".gitignore" || rel == ".gsd/config.yaml" || rel == backlogRoot+"/stash.jsonl"
+func isPartAAllowedPath(rel, _ string) bool {
+	return rel == ".gitignore" || rel == ".gsd/config.yaml"
 }
 
 // CompletionPhase judges the task delta against the recorded baseline.
@@ -1448,14 +1527,15 @@ func CompletionPhase(repoRoot string, owned []string, docsRoot, backlogRoot stri
 		}
 		featureExists := false
 		for _, cand := range itemCandidates(backlogRoot, feature) {
-			if linkInPath(repoRoot, cand) {
-				return &DocsOnlyError{Message: fmt.Sprintf("INVALID_INPUT: backlog path %s is or sits under a symlink or reparse point", cand)}
+			_, _, err := readRegularWorktreeFile(repoRoot, cand)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return err
 			}
-			p := filepath.Join(repoRoot, filepath.FromSlash(cand))
-			if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() {
-				featureExists = true
-				break
-			}
+			featureExists = true
+			break
 		}
 		if !featureExists {
 			return &DocsOnlyError{Message: "INVALID_INPUT: the task's parent feature has no item file under the backlog root"}
@@ -1588,9 +1668,25 @@ func CompletionPhase(repoRoot string, owned []string, docsRoot, backlogRoot stri
 			}
 			if isPartAAllowedPath(p, backlogRoot) {
 				curEntry, inCur := snap.Entries[p]
-				if !linkInPath(repoRoot, p) && (!inCur || isPartAEntryRegular(curEntry)) {
+				if linkInPath(repoRoot, p) {
+					implViols = append(implViols, Violation{
+						Rule:       "SYMLINK",
+						Path:       p,
+						Message:    "Part A file or a parent is a symlink or reparse point",
+						CheckClass: "implementation",
+					})
 					continue
 				}
+				if inCur && !isPartAEntryRegular(curEntry) {
+					implViols = append(implViols, Violation{
+						Rule:       "NOT_REGULAR_FILE",
+						Path:       p,
+						Message:    "Part A file is not a regular file",
+						CheckClass: "implementation",
+					})
+					continue
+				}
+				continue
 			}
 			if !strings.HasPrefix(lower, backlogLower+"/") {
 				if !ownedLower[lower] {

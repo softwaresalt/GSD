@@ -230,8 +230,7 @@ func TestCompletionPhaseAllowsPartAFilesAndIgnoresBaselineState(t *testing.T) {
 	runCmd("git", "add", ".")
 	runCmd("git", "commit", "-m", "initial")
 
-	// Part A files already dirty at baseline, then changed again (non-append) during the task.
-	write(".backlogit/stash.jsonl", "{\"text\":\"b\"}\n")
+	// Part A files already dirty at baseline, then changed again during the task; stash.jsonl remains clean at baseline for valid DSE append.
 	baseRes := BaselinePhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit")
 	if baseRes.ExitCode() != 0 {
 		t.Fatalf("BaselinePhase failed: %+v", baseRes)
@@ -239,13 +238,21 @@ func TestCompletionPhaseAllowsPartAFilesAndIgnoresBaselineState(t *testing.T) {
 	write("docs/guide.md", "# Guide\nUpdated\n")
 	write(".gitignore", "bin/\n.gsd/worktree-baseline.json\n")
 	write(".gsd/config.yaml", "docs:\n  root: docs\nx: 1\n")
-	write(".backlogit/stash.jsonl", "{\"text\":\"c\"}\n")
+	write(".backlogit/stash.jsonl", "{\"text\":\"a\"}\n{\"id\":\"ST-99\",\"text\":\"DEFERRED SCOPE EXPANSION: carry forward\"}\n")
 	write(".gsd/worktree-baseline.json", "{}\n")
 
 	res := CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
 	if res.ExitCode() != 0 {
-		t.Fatalf("expected Part A files and baseline state to be allowed, got %+v", res)
+		t.Fatalf("expected Part A files and valid DSE stash append to be allowed, got %+v", res)
 	}
+
+	// Non-DSE overwrite of stash.jsonl must be rejected with BACKLOG_PATH_NOT_LIFECYCLE.
+	write(".backlogit/stash.jsonl", "{\"text\":\"c\"}\n")
+	res = CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+	if res.ExitCode() != 1 {
+		t.Fatalf("expected violation for non-DSE stash overwrite, got %+v", res)
+	}
+	write(".backlogit/stash.jsonl", "{\"text\":\"a\"}\n")
 
 	// A non-Part-A foreign file is still not owned.
 	write("other.txt", "x\n")
@@ -435,14 +442,21 @@ func TestCompletionPhaseAllowsDeletedPartAFiles(t *testing.T) {
 	if baseRes.ExitCode() != 0 {
 		t.Fatalf("BaselinePhase failed: %+v", baseRes)
 	}
-	for _, rel := range []string{".gitignore", ".gsd/config.yaml", ".backlogit/stash.jsonl"} {
+	for _, rel := range []string{".gitignore", ".gsd/config.yaml"} {
 		if err := os.Remove(filepath.Join(tmp, filepath.FromSlash(rel))); err != nil {
 			t.Fatal(err)
 		}
 	}
 	res := CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
 	if res.ExitCode() != 0 {
-		t.Fatalf("deleted Part A files must be allowed, got %+v", res)
+		t.Fatalf("deleted Part A files (.gitignore, .gsd/config.yaml) must be allowed, got %+v", res)
+	}
+	if err := os.Remove(filepath.Join(tmp, ".backlogit", "stash.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	res = CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+	if res.ExitCode() != 1 || len(res.Violations) == 0 || res.Violations[0].Rule != "BACKLOG_PATH_NOT_LIFECYCLE" {
+		t.Fatalf("deleted stash.jsonl must be rejected with BACKLOG_PATH_NOT_LIFECYCLE, got %+v", res)
 	}
 }
 
@@ -680,6 +694,177 @@ func TestDocsOnlyCheckRejectsSymlinkedBacklogItemsFailClosed(t *testing.T) {
 		compRes := CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
 		if compRes.ExitCode() != 2 || !strings.Contains(fmt.Sprint(compRes.Record["errors"]), "INVALID_INPUT") {
 			t.Fatalf("%s: CompletionPhase res=%+v, want ExitCode=2 with INVALID_INPUT", marker, compRes)
+		}
+	})
+}
+
+func TestCompletionPhaseEnforcesStashAppendOnlyAndSnapshotRejectsSymlinkedAncestors(t *testing.T) {
+	const marker = "238.002-T:TestCompletionPhaseEnforcesStashAppendOnlyAndSnapshotRejectsSymlinkedAncestors"
+
+	setupRepo := func(t *testing.T) string {
+		t.Helper()
+		tmp := t.TempDir()
+		run := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = tmp
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		run("init")
+		run("config", "user.email", "test@example.com")
+		run("config", "user.name", "Test")
+		for _, dir := range []string{
+			filepath.Join(tmp, "docs"),
+			filepath.Join(tmp, ".gsd"),
+			filepath.Join(tmp, ".backlogit", "queue"),
+			filepath.Join(tmp, ".backlogit", "archive"),
+		} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = os.WriteFile(filepath.Join(tmp, "docs", "guide.md"), []byte("# Guide\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(tmp, ".gitignore"), []byte("bin/\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(tmp, ".gsd", "config.yaml"), []byte("docs:\n  root: docs\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(tmp, ".backlogit", "stash.jsonl"), []byte("{\"id\":\"ST-1\",\"text\":\"initial\"}\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(tmp, ".backlogit", "queue", "010-F.md"), []byte("---\nid: 010-F\nartifact_type: feature\nstatus: active\n---\nFeature\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(tmp, ".backlogit", "queue", "010.001-T.md"), []byte("---\nid: 010.001-T\nartifact_type: task\nparent_id: 010-F\nstatus: active\n---\nTask\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(tmp, ".backlogit", "queue", "010-S.md"), []byte("---\nid: 010-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 010-F\n    - 010.001-T\n---\nShipment\n"), 0o644)
+		run("add", ".")
+		run("commit", "-m", "init")
+		return tmp
+	}
+
+	t.Run("stash append vs non-DSE overwrite and deletion", func(t *testing.T) {
+		tmp := setupRepo(t)
+		baseRes := BaselinePhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit")
+		if baseRes.ExitCode() != 0 {
+			t.Fatalf("%s: baseline failed: %+v", marker, baseRes)
+		}
+		_ = os.WriteFile(filepath.Join(tmp, "docs", "guide.md"), []byte("# Guide\nUpdated\n"), 0o644)
+
+		// Valid DEFERRED SCOPE EXPANSION append passes.
+		stashPath := filepath.Join(tmp, ".backlogit", "stash.jsonl")
+		_ = os.WriteFile(stashPath, []byte("{\"id\":\"ST-1\",\"text\":\"initial\"}\n{\"id\":\"ST-2\",\"text\":\"DEFERRED SCOPE EXPANSION: follow-up\"}\n"), 0o644)
+		res := CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+		if res.ExitCode() != 0 {
+			t.Fatalf("%s: valid DSE stash append must pass, got %+v", marker, res)
+		}
+
+		// Non-DSE append or overwrite fails with BACKLOG_PATH_NOT_LIFECYCLE.
+		_ = os.WriteFile(stashPath, []byte("{\"id\":\"ST-1\",\"text\":\"tampered\"}\n"), 0o644)
+		res = CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+		if res.ExitCode() != 1 || len(res.Violations) == 0 || res.Violations[0].Rule != "BACKLOG_PATH_NOT_LIFECYCLE" {
+			t.Fatalf("%s: expected BACKLOG_PATH_NOT_LIFECYCLE on stash overwrite, got %+v", marker, res)
+		}
+
+		// Deleting stash.jsonl fails with BACKLOG_PATH_NOT_LIFECYCLE.
+		_ = os.Remove(stashPath)
+		res = CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+		if res.ExitCode() != 1 || len(res.Violations) == 0 || res.Violations[0].Rule != "BACKLOG_PATH_NOT_LIFECYCLE" {
+			t.Fatalf("%s: expected BACKLOG_PATH_NOT_LIFECYCLE on stash deletion, got %+v", marker, res)
+		}
+	})
+
+	t.Run("sanitizedGitEnv scrubs case-insensitive git repo/config variables", func(t *testing.T) {
+		t.Setenv("git_dir", "/tmp/evil-git-dir")
+		t.Setenv("GIT_COMMON_DIR", "/tmp/evil-common")
+		t.Setenv("git_object_directory", "/tmp/evil-objects")
+		t.Setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", "/tmp/evil-alt")
+		t.Setenv("git_prefix", "subdir/")
+		t.Setenv("git_config_global", "/tmp/evil-gitconfig")
+		t.Setenv("GIT_CEILING_DIRECTORIES", "/tmp/ceiling")
+		env := sanitizedGitEnv()
+		for _, kv := range env {
+			k, _, _ := strings.Cut(kv, "=")
+			u := strings.ToUpper(k)
+			if strings.HasPrefix(u, "GIT_CONFIG") || u == "GIT_DIR" || u == "GIT_COMMON_DIR" || u == "GIT_OBJECT_DIRECTORY" || u == "GIT_ALTERNATE_OBJECT_DIRECTORIES" || u == "GIT_PREFIX" || u == "GIT_CEILING_DIRECTORIES" {
+				t.Fatalf("%s: sanitizedGitEnv leaked %q", marker, kv)
+			}
+		}
+	})
+
+	t.Run("Part A symlink and non-regular violations emit SYMLINK or NOT_REGULAR_FILE", func(t *testing.T) {
+		tmp := setupRepo(t)
+		baseRes := BaselinePhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit")
+		if baseRes.ExitCode() != 0 {
+			t.Fatalf("%s: baseline failed: %+v", marker, baseRes)
+		}
+		_ = os.WriteFile(filepath.Join(tmp, "docs", "guide.md"), []byte("# Guide\nUpdated\n"), 0o644)
+		target := filepath.Join(t.TempDir(), "external-gitignore")
+		_ = os.WriteFile(target, []byte("bin/\n"), 0o644)
+		giPath := filepath.Join(tmp, ".gitignore")
+		_ = os.Remove(giPath)
+		if err := os.Symlink(target, giPath); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		res := CompletionPhase(tmp, []string{"docs/guide.md"}, "docs", ".backlogit", baseRes.Record, "010.001-T", "010-F", "010-S", []string{"010-F", "010.001-T"})
+		if res.ExitCode() != 1 || len(res.Violations) == 0 || res.Violations[0].Rule != "SYMLINK" {
+			t.Fatalf("%s: expected SYMLINK violation for symlinked .gitignore, got %+v", marker, res)
+		}
+	})
+
+	t.Run("ancestor-directory swap before leaf Lstat fails closed", func(t *testing.T) {
+		tmp := setupRepo(t)
+		extDir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(extDir, "010-S.md"), []byte("---\nid: 010-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 010-F\n    - 010.001-T\n---\nExternal\n"), 0o644)
+		queueDir := filepath.Join(tmp, ".backlogit", "queue")
+		origQueue := filepath.Join(tmp, ".backlogit", "queue-orig")
+
+		swapped := false
+		prevHook := testHookBeforeWorktreeLeafLstat
+		t.Cleanup(func() {
+			testHookBeforeWorktreeLeafLstat = prevHook
+			if swapped {
+				_ = os.Remove(queueDir)
+				_ = os.Rename(origQueue, queueDir)
+			}
+		})
+		testHookBeforeWorktreeLeafLstat = func(relPath string) {
+			if swapped || relPath != ".backlogit/queue/010-S.md" {
+				return
+			}
+			if err := os.Rename(queueDir, origQueue); err != nil {
+				return
+			}
+			if err := os.Symlink(extDir, queueDir); err != nil {
+				_ = os.Rename(origQueue, queueDir)
+				return
+			}
+			swapped = true
+		}
+
+		_, _, err := readRegularWorktreeFile(tmp, ".backlogit/queue/010-S.md")
+		if !swapped {
+			t.Skipf("directory symlink unavailable for swap regression")
+		}
+		if err == nil {
+			t.Fatalf("%s: expected ancestor swap before leaf Lstat to fail closed", marker)
+		}
+	})
+
+	t.Run("post-Lstat leaf replacement fails closed without hanging", func(t *testing.T) {
+		tmp := setupRepo(t)
+		replacement := filepath.Join(tmp, ".backlogit", "replacement.md")
+		_ = os.WriteFile(replacement, []byte("---\nid: 010-S\nartifact_type: shipment\n---\nReplaced\n"), 0o644)
+		target := filepath.Join(tmp, ".backlogit", "queue", "010-S.md")
+
+		swapped := false
+		prevHook := testHookAfterWorktreeLstat
+		t.Cleanup(func() { testHookAfterWorktreeLstat = prevHook })
+		testHookAfterWorktreeLstat = func(relPath string) {
+			if swapped || relPath != ".backlogit/queue/010-S.md" {
+				return
+			}
+			_ = os.Remove(target)
+			_ = os.Rename(replacement, target)
+			swapped = true
+		}
+
+		if _, _, err := readRegularWorktreeFile(tmp, ".backlogit/queue/010-S.md"); err == nil {
+			t.Fatalf("%s: expected post-Lstat leaf replacement to fail closed", marker)
 		}
 	})
 }
