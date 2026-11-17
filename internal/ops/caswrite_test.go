@@ -826,19 +826,21 @@ func TestCaptureFilePreStateSingleLinkAndWindowsLockSharingRetry(t *testing.T) {
 		root := t.TempDir()
 		lockPath := filepath.Join(root, "review.lock")
 
-		release1, err := acquireOSLockFile(lockPath)
-		if err != nil {
-			t.Fatalf("%s: initial acquireOSLockFile failed: %v", marker, err)
+		if runtime.GOOS == "windows" {
+			release1, err := acquireOSLockFile(lockPath)
+			if err != nil {
+				t.Fatalf("%s: initial acquireOSLockFile failed: %v", marker, err)
+			}
+			go func() {
+				time.Sleep(15 * time.Millisecond)
+				release1()
+			}()
+			release2, err := acquireOSLockFile(lockPath)
+			if err != nil {
+				t.Fatalf("%s: expected transient contention retry to succeed, got %v", marker, err)
+			}
+			release2()
 		}
-		go func() {
-			time.Sleep(15 * time.Millisecond)
-			release1()
-		}()
-		release2, err := acquireOSLockFile(lockPath)
-		if err != nil {
-			t.Fatalf("%s: expected transient contention retry to succeed, got %v", marker, err)
-		}
-		release2()
 
 		// Hold past the retry budget and confirm ErrRecordingActive is returned.
 		release3, err := acquireOSLockFile(lockPath)

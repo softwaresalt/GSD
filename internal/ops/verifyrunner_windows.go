@@ -52,6 +52,17 @@ func resumeSuspendedProcess(procHandle windows.Handle) error {
 	return nil
 }
 
+type jobObjectBasicAccountingInformation struct {
+	TotalUserTime             int64
+	TotalKernelTime           int64
+	ThisPeriodTotalUserTime   int64
+	ThisPeriodTotalKernelTime int64
+	TotalPageFaultCount       uint32
+	TotalProcesses            uint32
+	ActiveProcesses           uint32
+	TotalTerminatedProcesses  uint32
+}
+
 func runWindowsJobSupervisedFixedArgv(runCtx context.Context, spec VerificationSpec, resolvedDir string, argv []string) (supervisedExecResult, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -81,8 +92,8 @@ func runWindowsJobSupervisedFixedArgv(runCtx context.Context, spec VerificationS
 	execCtx, cancel := context.WithCancel(runCtx)
 	defer cancel()
 	var overflow atomic.Bool
-	out := &boundedBuffer{limit: limit, overflow: &overflow, cancel: cancel}
-	errb := &boundedBuffer{limit: limit, overflow: &overflow, cancel: cancel}
+	out := &syncBoundedBuffer{limit: limit, overflow: &overflow, cancel: cancel}
+	errb := &syncBoundedBuffer{limit: limit, overflow: &overflow, cancel: cancel}
 
 	const createSuspended = 0x00000004
 	cmd := exec.CommandContext(execCtx, argv[0], argv[1:]...)
@@ -124,21 +135,40 @@ func runWindowsJobSupervisedFixedArgv(runCtx context.Context, spec VerificationS
 		_ = windows.TerminateJobObject(job, 1)
 		_ = windows.CloseHandle(procHandle)
 		_ = cmd.Wait()
-		return supervisedExecResult{Stdout: out.buf.Bytes(), Stderr: errb.buf.Bytes(), ExitCode: 1}, execCtx.Err()
+		return supervisedExecResult{Stdout: out.Bytes(), Stderr: errb.Bytes(), ExitCode: 1}, execCtx.Err()
 	}
 	if resumeErr := resumeSuspendedProcess(procHandle); resumeErr != nil {
 		_ = windows.TerminateJobObject(job, 1)
 		_ = windows.CloseHandle(procHandle)
 		_ = cmd.Wait()
+		if runCtx.Err() != nil {
+			return supervisedExecResult{Stdout: out.Bytes(), Stderr: errb.Bytes(), ExitCode: 1}, runCtx.Err()
+		}
 		return supervisedExecResult{}, fmt.Errorf("%w: resume child: %v", ErrVerificationDescendantQuiescenceFailed, resumeErr)
 	}
 	_ = windows.CloseHandle(procHandle)
 
 	waitErr := cmd.Wait()
-	// Terminate any surviving descendants in the job (including pipe-holding grandchildren after ErrWaitDelay).
+	// Terminate any surviving descendants in the job (including pipe-holding grandchildren after ErrWaitDelay)
+	// and wait briefly for kernel job accounting to reach 0 active processes.
 	_ = windows.TerminateJobObject(job, 1)
+	drainDeadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(drainDeadline) {
+		var acct jobObjectBasicAccountingInformation
+		var retLen uint32
+		if qErr := windows.QueryInformationJobObject(
+			job,
+			windows.JobObjectBasicAccountingInformation,
+			uintptr(unsafe.Pointer(&acct)),
+			uint32(unsafe.Sizeof(acct)),
+			&retLen,
+		); qErr == nil && acct.ActiveProcesses == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
-	res := supervisedExecResult{Stdout: out.buf.Bytes(), Stderr: errb.buf.Bytes()}
+	res := supervisedExecResult{Stdout: out.Bytes(), Stderr: errb.Bytes()}
 	if overflow.Load() {
 		return res, fmt.Errorf("%w: limit %d bytes", ErrExecOutputTooLarge, limit)
 	}

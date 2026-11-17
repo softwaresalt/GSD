@@ -150,13 +150,27 @@ var maxDownloadFileBytes int64 = 256 << 20
 const maxDownloadRedirects = 10
 
 func isLoopbackHost(host string) bool {
-	h := strings.TrimSpace(host)
-	return strings.EqualFold(h, "localhost") || h == "127.0.0.1" || h == "::1"
+	h := strings.TrimSuffix(strings.TrimSpace(host), ".")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
 }
 
 func isForbiddenIPLiteral(host string) bool {
-	if ip := net.ParseIP(strings.TrimSpace(host)); ip != nil {
-		return ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+	h := strings.TrimSpace(host)
+	if strings.Contains(h, "%") {
+		base, _, _ := strings.Cut(h, "%")
+		if ip := net.ParseIP(base); ip != nil {
+			// Any zoned IP literal (e.g. fe80::1%eth0) is link-local/interface-scoped and forbidden.
+			return true
+		}
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || (ip.IsPrivate() && !ip.IsLoopback())
 	}
 	return false
 }

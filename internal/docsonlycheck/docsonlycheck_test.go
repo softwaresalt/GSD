@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -865,6 +866,24 @@ func TestCompletionPhaseEnforcesStashAppendOnlyAndSnapshotRejectsSymlinkedAncest
 
 		if _, _, err := readRegularWorktreeFile(tmp, ".backlogit/queue/010-S.md"); err == nil {
 			t.Fatalf("%s: expected post-Lstat leaf replacement to fail closed", marker)
+		}
+
+		if runtime.GOOS != "windows" {
+			if mkfifoBin, err := exec.LookPath("mkfifo"); err == nil {
+				fifoSwapped := false
+				_ = os.WriteFile(target, []byte("---\nid: 010-S\n---\n"), 0o644)
+				testHookAfterWorktreeLstat = func(relPath string) {
+					if fifoSwapped || relPath != ".backlogit/queue/010-S.md" {
+						return
+					}
+					_ = os.Remove(target)
+					_ = exec.Command(mkfifoBin, target).Run()
+					fifoSwapped = true
+				}
+				if _, _, err := readRegularWorktreeFile(tmp, ".backlogit/queue/010-S.md"); err == nil {
+					t.Fatalf("%s: expected post-Lstat FIFO swap to fail closed without blocking", marker)
+				}
+			}
 		}
 	})
 }

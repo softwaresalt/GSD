@@ -36,6 +36,11 @@ AGENT_TEMP_DIR="${AGENT_TEMP_DIR//\\//}"
 validate_candidate_temp_dir() {
   cand="$1"
   [ -n "$cand" ] || return 1
+  if [ "$CEILING_ROOT" != "$REPO_ROOT" ]; then
+    case "$cand" in
+      "$CEILING_ROOT"/*) cand="${REPO_ROOT}/${cand#"$CEILING_ROOT"/}" ;;
+    esac
+  fi
   case "$cand" in
     *:*|*\;*|..|*/..|../*|*/../*) return 1 ;;
   esac
@@ -43,7 +48,14 @@ validate_candidate_temp_dir() {
     /*) ;;
     *) cand="$REPO_ROOT/${cand#./}" ;;
   esac
-  cand="${cand%/}"
+  while :; do
+    collapsed="${cand//\/\///}"
+    [ "$collapsed" = "$cand" ] && break
+    cand="$collapsed"
+  done
+  while [ "${cand%/}" != "$cand" ]; do
+    cand="${cand%/}"
+  done
   case "$cand" in
     "$REPO_ROOT"/*) ;;
     *) return 1 ;;

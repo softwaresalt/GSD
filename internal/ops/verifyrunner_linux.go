@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -142,7 +143,7 @@ func collectSessionDescendants(rootPID, supervisorPID, supervisorPGID int) (owne
 	ownedSet := make(map[int]bool)
 	var queue []int
 	if rootPID > 1 && rootPID != supervisorPID {
-		if _, exists := byPID[rootPID]; exists {
+		if rp, exists := byPID[rootPID]; exists && (rp.PPID == supervisorPID || (supervisorSID > 0 && rp.SID == supervisorSID)) {
 			ownedSet[rootPID] = true
 			queue = append(queue, rootPID)
 		}
@@ -262,6 +263,12 @@ func runVerifySubreaperHelperMain() int {
 
 	specFile := os.NewFile(3, "spec")
 	statusFile := os.NewFile(4, "status")
+	if specFile != nil {
+		unix.CloseOnExec(int(specFile.Fd()))
+	}
+	if statusFile != nil {
+		unix.CloseOnExec(int(statusFile.Fd()))
+	}
 	writeResp := func(resp linuxSubreaperResponse) {
 		if statusFile == nil {
 			return
@@ -306,7 +313,14 @@ func runVerifySubreaperHelperMain() int {
 	}
 
 	supervisorPID := os.Getpid()
-	supervisorPGID, _ := syscall.Getpgid(0)
+	supervisorPGID, pgidErr := syscall.Getpgid(0)
+	if pgidErr != nil || supervisorPGID <= 0 {
+		writeResp(linuxSubreaperResponse{
+			ExitCode:      1,
+			QuiescenceErr: fmt.Sprintf("%s: getpgid(0): %v", ErrVerificationDescendantQuiescenceFailed.Error(), pgidErr),
+		})
+		return 1
+	}
 
 	var childEnv []string
 	if req.HasExplicitEnv {
@@ -346,8 +360,8 @@ func runVerifySubreaperHelperMain() int {
 	}()
 
 	var overflow atomic.Bool
-	pOut := &boundedBuffer{limit: limit, overflow: &overflow, cancel: pCancel}
-	pErr := &boundedBuffer{limit: limit, overflow: &overflow, cancel: pCancel}
+	pOut := &syncBoundedBuffer{limit: limit, overflow: &overflow, cancel: pCancel}
+	pErr := &syncBoundedBuffer{limit: limit, overflow: &overflow, cancel: pCancel}
 
 	pCmd := exec.CommandContext(pCtx, req.Argv[0], req.Argv[1:]...)
 	pCmd.WaitDelay = 5 * time.Second
@@ -358,6 +372,12 @@ func runVerifySubreaperHelperMain() int {
 	pCmd.Stderr = pErr
 	pCmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid: true,
+	}
+	pCmd.Cancel = func() error {
+		if pCmd.Process != nil {
+			_ = unix.Kill(-pCmd.Process.Pid, syscall.SIGKILL)
+		}
+		return terminateAndReapSubreaperOwnedTree(0, supervisorPID, supervisorPGID)
 	}
 
 	if err := pCmd.Start(); err != nil {
@@ -373,8 +393,8 @@ func runVerifySubreaperHelperMain() int {
 	quiesceErr := terminateAndReapSubreaperOwnedTree(rootPID, supervisorPID, supervisorPGID)
 
 	resp := linuxSubreaperResponse{
-		Stdout:   pOut.buf.Bytes(),
-		Stderr:   pErr.buf.Bytes(),
+		Stdout:   pOut.Bytes(),
+		Stderr:   pErr.Bytes(),
 		Overflow: overflow.Load(),
 		TimedOut: disconnected.Load(),
 	}
@@ -473,19 +493,29 @@ func runLinuxSubreaperSupervisedFixedArgv(runCtx context.Context, spec Verificat
 		return supervisedExecResult{}, fmt.Errorf("%w: send subreaper spec: %v", ErrVerificationDescendantQuiescenceFailed, writeErr)
 	}
 
+	var closeLifelineOnce sync.Once
+	closeLifeline := func() {
+		closeLifelineOnce.Do(func() {
+			_ = lifelineW.Close()
+		})
+	}
 	ctxWatcherDone := make(chan struct{})
+	var watcherWG sync.WaitGroup
+	watcherWG.Add(1)
 	go func() {
+		defer watcherWG.Done()
 		select {
 		case <-runCtx.Done():
-			_ = lifelineW.Close()
+			closeLifeline()
 		case <-ctxWatcherDone:
 		}
 	}()
 
-	statusBytes, readErr := io.ReadAll(io.LimitReader(statusR, 64<<20))
+	statusBytes, readErr := io.ReadAll(io.LimitReader(statusR, 256<<20))
 	_ = statusR.Close()
 	close(ctxWatcherDone)
-	_ = lifelineW.Close()
+	watcherWG.Wait()
+	closeLifeline()
 	waitErr := subCmd.Wait()
 
 	var resp linuxSubreaperResponse
@@ -502,6 +532,9 @@ func runLinuxSubreaperSupervisedFixedArgv(runCtx context.Context, spec Verificat
 		Stderr:   resp.Stderr,
 		ExitCode: resp.ExitCode,
 	}
+	if resp.QuiescenceErr != "" {
+		return res, fmt.Errorf("%w: %s", ErrVerificationDescendantQuiescenceFailed, resp.QuiescenceErr)
+	}
 	if resp.Overflow {
 		limit := spec.MaxOutputBytes
 		if limit <= 0 {
@@ -511,9 +544,6 @@ func runLinuxSubreaperSupervisedFixedArgv(runCtx context.Context, spec Verificat
 	}
 	if runCtx.Err() != nil {
 		return res, runCtx.Err()
-	}
-	if resp.QuiescenceErr != "" {
-		return res, fmt.Errorf("%w: %s", ErrVerificationDescendantQuiescenceFailed, resp.QuiescenceErr)
 	}
 	if resp.ExecErr != "" {
 		return res, fmt.Errorf("verifyrunner: %s", resp.ExecErr)

@@ -120,15 +120,16 @@ func TestVerifyRunnerSubreaperSupervisionAndParentDisconnectCleanup(t *testing.T
 		t.Setenv("GSD_PARENT_ONLY_SENTINEL", "secret")
 
 		// (a) Inherited env (spec.Env == nil)
+		t.Setenv("GSD_VERIFY_OPSLINKED_CHILD", "1")
 		recNil, err := RunVerificationCommand(ctx, VerificationSpec{
 			WorkspaceRoot:     ws,
 			CommandID:         "opslinked-nil-env",
 			Allowlist:         []string{exe},
-			Argv:              []string{exe, "-test.run=^TestVerifyRunnerOpsLinkedChildWorkload$"},
+			Argv:              []string{exe, "-test.run=^TestVerifyRunnerOpsLinkedChildWorkload$", "-test.v"},
 			RequireNonVacuous: true,
 		})
-		if err != nil || !recNil.Passed {
-			t.Fatalf("%s: nil env run failed: rec=%+v err=%v", marker, recNil, err)
+		if err != nil || !recNil.Passed || !strings.Contains(recNil.StdoutLog, `SUBREAPER_ENV=""`) {
+			t.Fatalf("%s: nil env run failed or did not execute workload: rec=%+v err=%v", marker, recNil, err)
 		}
 
 		// (b) Explicit env containing GSD_INTERNAL_VERIFY_SUBREAPER=1 is scrubbed for P
@@ -190,6 +191,38 @@ func TestVerifyRunnerSubreaperSupervisionAndParentDisconnectCleanup(t *testing.T
 			}
 		case <-time.After(30 * time.Second):
 			t.Fatalf("%s: timed out waiting for creating-OS-thread exit test", marker)
+		}
+	})
+
+	t.Run("concurrent unrelated caller subprocess survives normal and cancelled verification cleanup on Linux", func(t *testing.T) {
+		ws := initVerifyRepoFixture(t)
+		for _, cancelled := range []bool{false, true} {
+			unrelated := exec.Command(exe, "-test.run=^TestVerifyRunnerChildHelper$")
+			unrelated.Env = append(os.Environ(), "GSD_VERIFY_HELPER_MODE=unrelated-sleeper")
+			if err := unrelated.Start(); err != nil {
+				t.Fatal(err)
+			}
+			runCtx := ctx
+			var cancelFn context.CancelFunc
+			mode := "pass"
+			if cancelled {
+				runCtx, cancelFn = context.WithTimeout(ctx, 150*time.Millisecond)
+				mode = "sleep-30s"
+			}
+			_, _ = RunVerificationCommand(runCtx, VerificationSpec{
+				WorkspaceRoot:     ws,
+				CommandID:         "linux-unrelated-survival",
+				Allowlist:         []string{exe},
+				Argv:              []string{exe, "-test.run=^TestVerifyRunnerChildHelper$"},
+				Env:               append(os.Environ(), "GSD_VERIFY_HELPER_MODE="+mode),
+				RequireNonVacuous: !cancelled,
+			})
+			if cancelFn != nil {
+				cancelFn()
+			}
+			if uErr := unrelated.Wait(); uErr != nil {
+				t.Fatalf("%s: unrelated caller subprocess did not survive (cancelled=%v): %v", marker, cancelled, uErr)
+			}
 		}
 	})
 

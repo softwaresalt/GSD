@@ -12,7 +12,12 @@
 
 $ErrorActionPreference = 'Continue'
 
-$RepoRoot = [IO.Path]::GetFullPath((& git rev-parse --show-toplevel).Trim())
+$rawTop = (& git rev-parse --show-toplevel).Trim()
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($rawTop)) {
+    Write-Error "git rev-parse --show-toplevel failed."
+    exit 1
+}
+$RepoRoot = [IO.Path]::GetFullPath($rawTop)
 Set-Location -LiteralPath $RepoRoot
 
 $DefaultAgentTempDir = Join-Path $RepoRoot ".gsd\runtime\tmp"

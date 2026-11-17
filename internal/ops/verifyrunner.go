@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -93,6 +94,36 @@ var (
 	testHookDuringTreeDigestWalk   func(relPath, seg string)
 	testHookBeforeSubmoduleGitCall func(subRel string)
 )
+
+type syncBoundedBuffer struct {
+	mu       sync.Mutex
+	buf      bytes.Buffer
+	limit    int64
+	overflow *atomic.Bool
+	cancel   context.CancelFunc
+}
+
+func (b *syncBoundedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	room := b.limit - int64(b.buf.Len())
+	if int64(len(p)) <= room {
+		return b.buf.Write(p)
+	}
+	if room > 0 {
+		_, _ = b.buf.Write(p[:room])
+	}
+	if !b.overflow.Swap(true) && b.cancel != nil {
+		b.cancel()
+	}
+	return len(p), nil
+}
+
+func (b *syncBoundedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
+}
 
 func runPlatformSupervisedFixedArgv(runCtx context.Context, spec VerificationSpec, resolvedDir string, argv []string) (supervisedExecResult, error) {
 	if platformSupervisedRunner != nil {
@@ -390,6 +421,34 @@ func verifySubmoduleDotGit(wsRoot *os.Root, resolvedWS, subRel string) error {
 		if h != wsRoot {
 			_ = h.Close()
 		}
+		commondirRel := dotGitRel + "/commondir"
+		if commData, exists, cerr := readContainedWorktreeLeaf(wsRoot, commondirRel, 4096); cerr != nil {
+			return cerr
+		} else if exists {
+			cdTarget := strings.TrimSpace(string(commData))
+			if cdTarget != "" {
+				dotGitAbs := filepath.Join(resolvedWS, filepath.FromSlash(dotGitRel))
+				cdCand := cdTarget
+				if !filepath.IsAbs(cdCand) {
+					cdCand = filepath.Join(dotGitAbs, filepath.FromSlash(cdCand))
+				}
+				cdResolved, rerr := ResolveContainedPath(resolvedWS, cdCand)
+				if rerr != nil {
+					return fmt.Errorf("%w: submodule commondir %q escapes workspace: %v", ErrPathEscape, cdTarget, rerr)
+				}
+				cdRel, relErr := filepath.Rel(resolvedWS, cdResolved)
+				if relErr != nil || cdRel == ".." || strings.HasPrefix(cdRel, ".."+string(filepath.Separator)) {
+					return fmt.Errorf("%w: submodule commondir %q escapes workspace", ErrPathEscape, cdTarget)
+				}
+				cdHandle, _, dwerr := walkContainedDirHandle(wsRoot, filepath.ToSlash(cdRel))
+				if dwerr != nil {
+					return dwerr
+				}
+				if cdHandle != wsRoot {
+					_ = cdHandle.Close()
+				}
+			}
+		}
 		return nil
 	}
 	raw, exists, rerr := readContainedWorktreeLeaf(wsRoot, dotGitRel, 4096)
@@ -550,6 +609,7 @@ func collectTreeDigestEntries(ctx context.Context, gitExe, resolvedWS string, ws
 			return fmt.Errorf("%w: tracked symlink 120000 %q refused", ErrPathEscape, wsRel)
 		}
 		if mode == "160000" {
+			seenWorktreePaths[wsRel] = true
 			*entries = append(*entries, "gitlink:"+wsRel+":"+objSHA)
 			if err := collectTreeDigestEntries(ctx, gitExe, resolvedWS, wsRoot, wsRel, depth+1, entries); err != nil {
 				return err
@@ -582,6 +642,23 @@ func collectTreeDigestEntries(ctx context.Context, gitExe, resolvedWS string, ws
 			rel := string(rec[3:])
 			if seenWorktreePaths[rel] {
 				continue
+			}
+			cleanStatusRel := strings.TrimSuffix(filepath.ToSlash(rel), "/")
+			if cleanStatusRel != "" {
+				if stInfo, stErr := wsRoot.Lstat(cleanStatusRel); stErr == nil && stInfo.IsDir() {
+					if stInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || isWindowsReparsePointFunc(stInfo) {
+						return fmt.Errorf("%w: status directory %q is a symlink or reparse point", ErrPathEscape, rel)
+					}
+					dh, _, dwErr := walkContainedDirHandle(wsRoot, cleanStatusRel)
+					if dwErr != nil {
+						return dwErr
+					}
+					if dh != wsRoot {
+						_ = dh.Close()
+					}
+					*entries = append(*entries, fmt.Sprintf("status:%s:%s:dir", cleanStatusRel, xy))
+					continue
+				}
 			}
 			data, exists, rerr := readContainedWorktreeLeaf(wsRoot, rel, 256<<20)
 			if rerr != nil {
@@ -785,6 +862,57 @@ func resolveAllowedExecPath(spec VerificationSpec, resolvedDir string) (string, 
 	return execPath, nil
 }
 
+// EnsureContainedParentDirs creates relParent segment-by-segment under wsAbs using
+// handle-confined os.Root traversal with symlink, irregular-file, reparse-point, and SameFile checks.
+func EnsureContainedParentDirs(wsAbs, relParent string) error {
+	if relParent == "" || relParent == "." {
+		return nil
+	}
+	wsRoot, rerr := os.OpenRoot(wsAbs)
+	if rerr != nil {
+		return fmt.Errorf("%w: open workspace root: %v", ErrPathEscape, rerr)
+	}
+	defer func() { _ = wsRoot.Close() }()
+	curRoot := wsRoot
+	defer func() {
+		if curRoot != nil && curRoot != wsRoot {
+			_ = curRoot.Close()
+		}
+	}()
+	for _, seg := range strings.Split(filepath.ToSlash(relParent), "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("%w: invalid parent segment %q", ErrPathEscape, seg)
+		}
+		if mkErr := curRoot.Mkdir(seg, 0o755); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
+			return fmt.Errorf("%w: mkdir %s: %v", ErrPathEscape, seg, mkErr)
+		}
+		preSt, lerr := curRoot.Lstat(seg)
+		if lerr != nil {
+			return fmt.Errorf("%w: lstat %s: %v", ErrPathEscape, seg, lerr)
+		}
+		if !preSt.IsDir() || preSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || isWindowsReparsePointFunc(preSt) {
+			return fmt.Errorf("%w: unsafe ancestor %q", ErrPathEscape, seg)
+		}
+		nextRoot, oerr := curRoot.OpenRoot(seg)
+		if oerr != nil {
+			return fmt.Errorf("%w: open root %s: %v", ErrPathEscape, seg, oerr)
+		}
+		dotSt, derr := nextRoot.Stat(".")
+		postSt, perr := curRoot.Lstat(seg)
+		if derr != nil || perr != nil || !dotSt.IsDir() || !postSt.IsDir() ||
+			postSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || isWindowsReparsePointFunc(postSt) ||
+			!os.SameFile(preSt, dotSt) || !os.SameFile(dotSt, postSt) {
+			_ = nextRoot.Close()
+			return fmt.Errorf("%w: ancestor identity mismatch on %s", ErrPathEscape, seg)
+		}
+		if curRoot != wsRoot {
+			_ = curRoot.Close()
+		}
+		curRoot = nextRoot
+	}
+	return nil
+}
+
 func persistVerificationReceipt(ctx context.Context, resolvedWS, relPath string, receipt VerificationReceipt) error {
 	resolvedDst, err := ResolveContainedPath(resolvedWS, relPath)
 	if err != nil {
@@ -795,44 +923,8 @@ func persistVerificationReceipt(ctx context.Context, resolvedWS, relPath string,
 		return fmt.Errorf("%w: %q", ErrPathEscape, relPath)
 	}
 	relParent := filepath.ToSlash(filepath.Dir(relFromWS))
-	if relParent != "." && relParent != "" {
-		wsRoot, rerr := os.OpenRoot(resolvedWS)
-		if rerr != nil {
-			return fmt.Errorf("%w: open workspace root: %v", ErrPathEscape, rerr)
-		}
-		defer func() { _ = wsRoot.Close() }()
-		curRoot := wsRoot
-		defer func() {
-			if curRoot != nil && curRoot != wsRoot {
-				_ = curRoot.Close()
-			}
-		}()
-		for _, seg := range strings.Split(relParent, "/") {
-			if seg == "" || seg == "." || seg == ".." {
-				return fmt.Errorf("%w: invalid parent segment %q", ErrPathEscape, seg)
-			}
-			if mkErr := curRoot.Mkdir(seg, 0o755); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
-				return fmt.Errorf("%w: mkdir %s: %v", ErrPathEscape, seg, mkErr)
-			}
-			preSt, lerr := curRoot.Lstat(seg)
-			if lerr != nil || !preSt.IsDir() || preSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || isWindowsReparsePointFunc(preSt) {
-				return fmt.Errorf("%w: unsafe receipt ancestor %q", ErrPathEscape, seg)
-			}
-			nextRoot, oerr := curRoot.OpenRoot(seg)
-			if oerr != nil {
-				return fmt.Errorf("%w: open root %s: %v", ErrPathEscape, seg, oerr)
-			}
-			dotSt, derr := nextRoot.Stat(".")
-			postSt, perr := curRoot.Lstat(seg)
-			if derr != nil || perr != nil || !dotSt.IsDir() || !postSt.IsDir() || !os.SameFile(preSt, dotSt) || !os.SameFile(dotSt, postSt) {
-				_ = nextRoot.Close()
-				return fmt.Errorf("%w: receipt ancestor identity mismatch on %s", ErrPathEscape, seg)
-			}
-			if curRoot != wsRoot {
-				_ = curRoot.Close()
-			}
-			curRoot = nextRoot
-		}
+	if err := EnsureContainedParentDirs(resolvedWS, relParent); err != nil {
+		return err
 	}
 	data, err := json.MarshalIndent(receipt, "", "  ")
 	if err != nil {
@@ -932,6 +1024,7 @@ func RunVerificationCommand(ctx context.Context, spec VerificationSpec) (Verific
 		receipt.FailureReason = runErr.Error()
 		receipt.ReceiptSHA256 = computeReceiptDigest(receipt)
 		if spec.ReceiptRelPath != "" {
+			// Best-effort receipt persistence on pre-existing run failure; original runErr takes precedence.
 			_ = persistVerificationReceipt(ctx, resolvedWS, spec.ReceiptRelPath, receipt)
 		}
 		return receipt, runErr
@@ -945,6 +1038,7 @@ func RunVerificationCommand(ctx context.Context, spec VerificationSpec) (Verific
 			receipt.FailureReason = verr.Error()
 			receipt.ReceiptSHA256 = computeReceiptDigest(receipt)
 			if spec.ReceiptRelPath != "" {
+				// Best-effort receipt persistence on vacuous refusal; original verr takes precedence.
 				_ = persistVerificationReceipt(ctx, resolvedWS, spec.ReceiptRelPath, receipt)
 			}
 			return receipt, verr

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -804,6 +805,24 @@ func TestEvaluateLineEndingPreflight_SanitizedGitEnvAndHandleBoundSameFile(t *te
 		_, _, err := readPreflightCandidateFile(ws, "docs/guide.md")
 		if err == nil || !strings.Contains(err.Error(), "unsafe workspace file") {
 			t.Fatalf("%s: expected unsafe workspace file error on post-Lstat leaf replacement, got %v", marker, err)
+		}
+
+		if runtime.GOOS != "windows" {
+			if mkfifoBin, err := exec.LookPath("mkfifo"); err == nil {
+				fifoSwapped := false
+				_ = os.WriteFile(target, []byte("original\n"), 0o644)
+				testHookAfterPreflightLstat = func(relPath string) {
+					if fifoSwapped || relPath != "docs/guide.md" {
+						return
+					}
+					_ = os.Remove(target)
+					_ = exec.Command(mkfifoBin, target).Run()
+					fifoSwapped = true
+				}
+				if _, _, err := readPreflightCandidateFile(ws, "docs/guide.md"); err == nil || !strings.Contains(err.Error(), "unsafe workspace file") {
+					t.Fatalf("%s: expected unsafe workspace file error on post-Lstat FIFO swap without blocking, got %v", marker, err)
+				}
+			}
 		}
 	})
 }

@@ -7,9 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"math"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -312,54 +310,7 @@ func ensureContainedParentDirs(wsAbs, relParent string) error {
 	if testHookBeforePhaseSpanDirWalk != nil {
 		testHookBeforePhaseSpanDirWalk(wsAbs, relParent)
 	}
-	wsRoot, err := os.OpenRoot(wsAbs)
-	if err != nil {
-		return fmt.Errorf("%w: open workspace root: %v", ops.ErrPathEscape, err)
-	}
-	defer func() { _ = wsRoot.Close() }()
-
-	if relParent == "" || relParent == "." {
-		return nil
-	}
-	curRoot := wsRoot
-	defer func() {
-		if curRoot != nil && curRoot != wsRoot {
-			_ = curRoot.Close()
-		}
-	}()
-
-	for _, seg := range strings.Split(filepath.ToSlash(relParent), "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return fmt.Errorf("%w: invalid parent segment %q", ops.ErrPathEscape, seg)
-		}
-		if mkErr := curRoot.Mkdir(seg, 0o755); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
-			return fmt.Errorf("%w: mkdir %s: %v", ops.ErrPathEscape, seg, mkErr)
-		}
-		preSt, lerr := curRoot.Lstat(seg)
-		if lerr != nil {
-			return fmt.Errorf("%w: lstat %s: %v", ops.ErrPathEscape, seg, lerr)
-		}
-		if !preSt.IsDir() || preSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return fmt.Errorf("%w: ancestor %s is not a regular directory", ops.ErrPathEscape, seg)
-		}
-		nextRoot, oerr := curRoot.OpenRoot(seg)
-		if oerr != nil {
-			return fmt.Errorf("%w: open root %s: %v", ops.ErrPathEscape, seg, oerr)
-		}
-		dotStat, dotErr := nextRoot.Stat(".")
-		postSt, postErr := curRoot.Lstat(seg)
-		if dotErr != nil || postErr != nil ||
-			!dotStat.IsDir() || !postSt.IsDir() || postSt.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
-			!os.SameFile(preSt, dotStat) || !os.SameFile(dotStat, postSt) {
-			_ = nextRoot.Close()
-			return fmt.Errorf("%w: ancestor directory identity mismatch on %s", ops.ErrPathEscape, seg)
-		}
-		if curRoot != wsRoot {
-			_ = curRoot.Close()
-		}
-		curRoot = nextRoot
-	}
-	return nil
+	return ops.EnsureContainedParentDirs(wsAbs, relParent)
 }
 
 // AppendPhaseSpan validates span and appends it as an LF-normalized JSONL line
