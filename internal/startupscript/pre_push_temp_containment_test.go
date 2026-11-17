@@ -392,5 +392,22 @@ printf "PROBE_AGENT=%s\nPROBE_TEMP=%s\nPROBE_TMP=%s\nPROBE_TMPDIR=%s\nPROBE_CEIL
 		if !strings.Contains(string(outGlob), "/.gsd/runtime/tmp") {
 			t.Fatalf("%s: bash symlinked cache[1]/tmp did not fall back to default tmp:\n%s", marker, outGlob)
 		}
+
+		// 6. Newline-containing AGENT_TEMP_DIR ($'cache\nlink/tmp') is rejected before ancestor walk / mkdir -p.
+		cmdNL := exec.Command(bash, "./pre-push.sh")
+		cmdNL.Dir = wsGlob
+		cmdNL.Env = envWithoutKeys(map[string]string{
+			"AGENT_TEMP_DIR": "cache\nlink/tmp",
+		}, "GIT_CEILING_DIRECTORIES")
+		outNL, errNL := cmdNL.CombinedOutput()
+		if errNL != nil {
+			t.Fatalf("%s: bash newline AGENT_TEMP_DIR fallback failed: %v\n%s", marker, errNL, outNL)
+		}
+		if !strings.Contains(string(outNL), "/.gsd/runtime/tmp") {
+			t.Fatalf("%s: bash newline AGENT_TEMP_DIR did not fall back to default tmp:\n%s", marker, outNL)
+		}
+		if _, statErr := os.Stat(filepath.Join(wsGlob, "cache\nlink")); statErr == nil {
+			t.Fatalf("%s: bash created directory for newline-containing AGENT_TEMP_DIR", marker)
+		}
 	})
 }

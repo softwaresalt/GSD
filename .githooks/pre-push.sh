@@ -42,7 +42,7 @@ validate_candidate_temp_dir() {
     esac
   fi
   case "$cand" in
-    *:*|*\;*|..|*/..|../*|*/../*) return 1 ;;
+    *$'\n'*|*$'\r'*|*:*|*\;*|..|*/..|../*|*/../*) return 1 ;;
   esac
   case "$cand" in
     /*) ;;
