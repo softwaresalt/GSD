@@ -38,7 +38,116 @@
 set -uo pipefail
 
 # Run from repo root so repo-root-relative gate commands are valid.
-cd "$(git rev-parse --show-toplevel)" || exit 1
+GIT_TOPLEVEL="$(git rev-parse --show-toplevel)" || exit 1
+cd "$GIT_TOPLEVEL" || exit 1
+REPO_ROOT="$(pwd -P)" || exit 1
+
+case "$GIT_TOPLEVEL" in
+  [A-Za-z]:/*)
+    CEILING_SEP=";"
+    CEILING_ROOT="$GIT_TOPLEVEL"
+    ;;
+  *)
+    CEILING_SEP=":"
+    CEILING_ROOT="$REPO_ROOT"
+    ;;
+esac
+
+DEFAULT_AGENT_TEMP_DIR="$REPO_ROOT/.gsd/runtime/tmp"
+AGENT_TEMP_DIR="${AGENT_TEMP_DIR:-}"
+AGENT_TEMP_DIR="${AGENT_TEMP_DIR%$'\r'}"
+AGENT_TEMP_DIR="${AGENT_TEMP_DIR//\\//}"
+
+validate_candidate_temp_dir() {
+  cand="$1"
+  [ -n "$cand" ] || return 1
+  case "$cand" in
+    *:*|*\;*|..|*/..|../*|*/../*) return 1 ;;
+  esac
+  case "$cand" in
+    /*) ;;
+    *) cand="$REPO_ROOT/${cand#./}" ;;
+  esac
+  cand="${cand%/}"
+  case "$cand" in
+    "$REPO_ROOT"/*) ;;
+    *) return 1 ;;
+  esac
+  rel="${cand#"$REPO_ROOT"/}"
+  case "$rel" in
+    .git|.git/*) return 1 ;;
+  esac
+  cur="$REPO_ROOT"
+  old_ifs="$IFS"
+  IFS="/"
+  for seg in $rel; do
+    [ -n "$seg" ] || continue
+    if [ "$seg" = "." ] || [ "$seg" = ".." ]; then
+      IFS="$old_ifs"
+      return 1
+    fi
+    cur="$cur/$seg"
+    if [ -L "$cur" ] || { [ -e "$cur" ] && [ ! -d "$cur" ]; }; then
+      IFS="$old_ifs"
+      return 1
+    fi
+  done
+  IFS="$old_ifs"
+  AGENT_TEMP_DIR="$cand"
+  return 0
+}
+
+if ! validate_candidate_temp_dir "$AGENT_TEMP_DIR"; then
+  AGENT_TEMP_DIR="$DEFAULT_AGENT_TEMP_DIR"
+fi
+
+rel_final="${AGENT_TEMP_DIR#"$REPO_ROOT"/}"
+cur_check="$REPO_ROOT"
+old_ifs="$IFS"
+IFS="/"
+for seg in $rel_final; do
+  [ -n "$seg" ] || continue
+  cur_check="$cur_check/$seg"
+  if [ -L "$cur_check" ] || { [ -e "$cur_check" ] && [ ! -d "$cur_check" ]; }; then
+    IFS="$old_ifs"
+    echo "ERROR: refusing symlink or non-directory ancestor in AGENT_TEMP_DIR: $cur_check" >&2
+    exit 1
+  fi
+done
+IFS="$old_ifs"
+
+mkdir -p "$AGENT_TEMP_DIR" || exit 1
+[ -d "$AGENT_TEMP_DIR" ] && [ ! -L "$AGENT_TEMP_DIR" ] || exit 1
+RESOLVED_AGENT_TEMP_DIR="$(cd -P -- "$AGENT_TEMP_DIR" && pwd -P)" || exit 1
+[ "$RESOLVED_AGENT_TEMP_DIR" = "$AGENT_TEMP_DIR" ] || exit 1
+case "$RESOLVED_AGENT_TEMP_DIR" in
+  "$REPO_ROOT"/*) ;;
+  *) exit 1 ;;
+esac
+
+export AGENT_TEMP_DIR
+export TEMP="$AGENT_TEMP_DIR"
+export TMP="$AGENT_TEMP_DIR"
+export TMPDIR="$AGENT_TEMP_DIR"
+
+append_git_ceiling() {
+  val="$1"
+  [ -n "$val" ] || return 0
+  if [ -z "${GIT_CEILING_DIRECTORIES:-}" ]; then
+    GIT_CEILING_DIRECTORIES="$val"
+    return 0
+  fi
+  case "${CEILING_SEP}${GIT_CEILING_DIRECTORIES}${CEILING_SEP}" in
+    *"${CEILING_SEP}${val}${CEILING_SEP}"*) ;;
+    *) GIT_CEILING_DIRECTORIES="${GIT_CEILING_DIRECTORIES}${CEILING_SEP}${val}" ;;
+  esac
+}
+
+append_git_ceiling "$AGENT_TEMP_DIR"
+if [ "$CEILING_ROOT" != "$REPO_ROOT" ]; then
+  append_git_ceiling "${CEILING_ROOT}/${AGENT_TEMP_DIR#"$REPO_ROOT"/}"
+fi
+export GIT_CEILING_DIRECTORIES
 
 # Drain stdin (ref updates) so git does not see a broken pipe.
 cat >/dev/null 2>&1 || true
