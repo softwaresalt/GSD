@@ -41,8 +41,68 @@
 $ErrorActionPreference = 'Continue'
 
 # Run from repo root so repo-root-relative gate commands are valid.
-$RepoRoot = & git rev-parse --show-toplevel
-Set-Location $RepoRoot
+$RepoRoot = [IO.Path]::GetFullPath((& git rev-parse --show-toplevel).Trim())
+Set-Location -LiteralPath $RepoRoot
+
+$DefaultAgentTempDir = Join-Path $RepoRoot ".gsd\runtime\tmp"
+$repoPrefix = $RepoRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+$fullTemp = $DefaultAgentTempDir
+if (-not [string]::IsNullOrWhiteSpace($env:AGENT_TEMP_DIR) -and $env:AGENT_TEMP_DIR.IndexOf([IO.Path]::PathSeparator) -lt 0) {
+    $rawTemp = $env:AGENT_TEMP_DIR.Trim()
+    $candidate = if ([IO.Path]::IsPathRooted($rawTemp)) {
+        [IO.Path]::GetFullPath($rawTemp)
+    } else {
+        [IO.Path]::GetFullPath((Join-Path $RepoRoot $rawTemp))
+    }
+    $pathCmp = if ([IO.Path]::DirectorySeparatorChar -eq '\') { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+    if ($candidate.StartsWith($repoPrefix, $pathCmp)) {
+        $relCand = $candidate.Substring($repoPrefix.Length).TrimEnd('\', '/')
+        $relSlash = $relCand.Replace('\', '/')
+        if ($relSlash -ne '.git' -and -not $relSlash.StartsWith('.git/', [StringComparison]::OrdinalIgnoreCase)) {
+            $safeAncestors = $true
+            $cur = $RepoRoot
+            foreach ($seg in ($relCand -split '[/\\]')) {
+                if ([string]::IsNullOrWhiteSpace($seg)) { continue }
+                $cur = Join-Path $cur $seg
+                $item = Get-Item -LiteralPath $cur -Force -ErrorAction SilentlyContinue
+                if ($null -ne $item -and ((($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or -not $item.PSIsContainer)) {
+                    $safeAncestors = $false
+                    break
+                }
+            }
+            if ($safeAncestors) {
+                $fullTemp = $candidate
+            }
+        }
+    }
+}
+$env:AGENT_TEMP_DIR = $fullTemp
+
+$relFinal = $env:AGENT_TEMP_DIR.Substring($repoPrefix.Length).TrimEnd('\', '/')
+$curCheck = $RepoRoot
+foreach ($seg in ($relFinal -split '[/\\]')) {
+    if ([string]::IsNullOrWhiteSpace($seg)) { continue }
+    $curCheck = Join-Path $curCheck $seg
+    $item = Get-Item -LiteralPath $curCheck -Force -ErrorAction SilentlyContinue
+    if ($null -ne $item -and ((($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or -not $item.PSIsContainer)) {
+        Write-Error "Refusing symlink, reparse point, or non-directory ancestor in AGENT_TEMP_DIR: $curCheck"
+        exit 1
+    }
+}
+
+New-Item -ItemType Directory -Force -Path $env:AGENT_TEMP_DIR -ErrorAction Stop | Out-Null
+$env:TEMP = $env:AGENT_TEMP_DIR
+$env:TMP = $env:AGENT_TEMP_DIR
+$env:TMPDIR = $env:AGENT_TEMP_DIR
+$ceilingSep = [IO.Path]::PathSeparator
+if ([string]::IsNullOrWhiteSpace($env:GIT_CEILING_DIRECTORIES)) {
+    $env:GIT_CEILING_DIRECTORIES = $env:AGENT_TEMP_DIR
+} else {
+    $existingCeilings = @($env:GIT_CEILING_DIRECTORIES -split [regex]::Escape($ceilingSep) | Where-Object { $_ })
+    if ($existingCeilings -notcontains $env:AGENT_TEMP_DIR) {
+        $env:GIT_CEILING_DIRECTORIES = ($existingCeilings + $env:AGENT_TEMP_DIR) -join $ceilingSep
+    }
+}
 
 $script:Failed = $false
 
