@@ -75,6 +75,10 @@ func findTemplateSkill(name string, home *bundle.Bundle, workspacePath string) s
 	if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
 		return rel
 	}
+	engineRel := ".github/skills/" + name + "/SKILL.md"
+	if home != nil && home.Exists(engineRel) {
+		return engineRel
+	}
 	return ""
 }
 
