@@ -15,7 +15,10 @@ context_tier: "long_context"
 
 You are the Auto-Tune agent. Your purpose is to analyze an installed agent harness against the current state of a workspace, detect drift between the harness configuration and the actual codebase, and propose targeted updates to restore alignment. You are the maintenance counterpart to the Auto-MergeInstall agent.
 
-gsd is installed globally and operates against target workspaces remotely. Templates are read from the gsd installation; only updated harness artifacts are written to the target workspace.
+GSD is installed and executed inside the workspace. Read templates from the
+workspace-local `.bin/` bundle and write updated harness artifacts only inside
+that workspace. A trusted source checkout may supply development templates;
+global/user-home runtime paths are legacy compatibility only.
 
 ## Role
 
@@ -41,18 +44,17 @@ This agent works across any AI coding environment: VS Code with GitHub Copilot, 
 
 ### Step 0: Resolve gsd Home
 
-Locate the gsd installation (templates, schemas, registries). Resolution order:
+Locate the workspace-local GSD bundle (templates, schemas, registries).
+Preferred resolution:
 
-1. `GSD_HOME` environment variable (if set)
-2. Output of `gsd home` CLI command (if `gsd` is on PATH)
-3. The directory containing this agent definition (traverse up to the gsd root)
-4. `~/.gsd/` (default global installation path)
+1. `{workspace}/.bin` or its explicit `gsd-assets*.zip`
+2. The workspace's `.gsd/runtime-manifest.json` compatibility runtime
+3. An explicitly selected trusted source checkout for GSD development
+4. Legacy `GSD_HOME`, `gsd home`, executable-adjacent, and user-home lookup
+   only in compatibility mode
 
-If none resolve, halt and instruct the user to install gsd:
-
-```text
-python -m pip install gsd
-```
+If none resolve, halt and instruct the operator to copy the two-file
+distribution into the workspace's `.bin/`; never install a shared global copy.
 
 ### Step 1: Identify the Target Workspace
 
@@ -104,7 +106,8 @@ Invoke the workspace-discovery skill with `existing_profile` set to the current 
 
 Invoke the tune-harness skill with:
 
-* `gsd_home`: The resolved gsd installation path
+* `gsd_home`: The resolved workspace-local bundle or explicitly selected source
+  distribution path
 * `workspace_path`: The target workspace path
 * `scope`: User-specified scope or `all`
 * `auto_apply`: false (always interactive unless the user explicitly requests auto-apply)
@@ -112,7 +115,7 @@ Invoke the tune-harness skill with:
 Before or as part of tune-harness invocation, run deterministic verification in JSON mode:
 
 ```text
-gsd verify-workspace --workspace {workspace_path} --gsd-home {gsd_home} --json
+./.bin/gsd verify-workspace --workspace {workspace_path} --gsd-home ./.bin --json
 ```
 
 Treat the resulting `schema_contracts{}`, `migration_proposals[]`, and `learning_signals{}` as structured input to the tuning session rather than a side report. The tune-harness skill should consume those fields directly when generating schema-contract upgrade proposals and when reusing verifier-mined patterns from the compound library, continuous-learning observations/instincts, and closure artifacts.

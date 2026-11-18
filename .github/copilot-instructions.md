@@ -6,14 +6,23 @@ description: "Shared development guidelines for the gsd project"
 
 Last updated: 2026-03-31
 
-gsd is a globally-installed agent harness framework that composes AI coding assistant primitives into any repository workspace. It is installed once to a global location (e.g. `~/.gsd/`) and invoked against target workspaces to discover their characteristics and generate customized agents, skills, instructions, policies, and constitutional foundations. The target workspace receives only the generated output artifacts — never gsd engine files.
+gsd is a workspace-local, sandboxed agent harness framework. Each repository
+owns its GSD executable and asset bundle plus external tools under `.bin/`, its
+generated agents/skills/instructions under `.github/`, and its configuration and
+mutable state under `.gsd/` and the configured docs/backlog roots. A shared
+release/source package is only a distribution source; normal execution must not
+depend on or write to a user-home installation.
 
 gsd is environment-agnostic: it works with VS Code + GitHub Copilot, GitHub Copilot CLI, Codex, Cursor, Claude Code, or any environment that supports agent/skill conventions.
 
 ## Project Structure
 
 ```text
-gsd/                             # Global installation root
+workspace/
+  .bin/
+    gsd(.exe)                    # Workspace-owned runtime
+    gsd-assets.zip               # Workspace-owned asset bundle
+    {engram,backlogit,kbdb,...}   # Workspace-owned supporting tools
   .github/
     agents/                              # Agents that power gsd itself
       auto-mergeinstall.agent.md         # Workspace discovery + harness composition
@@ -39,21 +48,27 @@ gsd/                             # Global installation root
   docs/                                  # Documentation
 ```
 
-## Key Architectural Concept: Global Tool, Local Output
+## Key Architectural Concept: Local Tools, Workspace-Owned Output and State
 
-The gsd installation (`gsd_home`) contains:
+The workspace-local GSD bundle (`.bin/`, or a local `.gsd/` compatibility
+mirror created by older/current compatibility commands) contains:
 * **Templates** — `.tmpl` files with `{{VARIABLE}}` placeholders, read-only during install/tune
 * **Schemas** — JSON schemas for validation of profiles, manifests, and registries
 * **Agents & Skills** — The installer, tuner, and discovery workflows that execute the install/tune pipeline
 * **Documentation** — Guides for installation, tuning, and customization
 
-The target workspace receives:
+The workspace receives and owns:
 * **Generated artifacts** — AGENTS.md, agent definitions, skills, instructions, policies, prompts
 * **Backlog structure** — `.backlog/` directory with task/plan/review directories
 * **Harness metadata** — `.gsd/` with workspace profile, manifest, and backlog registry
-* **Workspace-local runtime (gitignored)** — `.gsd/gsd(.exe)`, side-by-side pre-built `.gsd/gsd-assets-v<version>.zip` (plus `.gsd/gsd-assets.zip`), and `.gsd/runtime-manifest.json` for sandbox-contained operation without unpacking `templates/` or `schemas/` into the target workspace
+* **Workspace-local tools (preferred)** — `.bin/gsd(.exe)`, the side-by-side asset bundle, and enabled supporting executables
+* **Runtime compatibility state (not the preferred install location)** — current code may mirror a GSD runtime and `.gsd/runtime-manifest.json` under `.gsd/`
 
-The `gsd_home` path is resolved via the single canonical compatibility policy: `GSD_HOME` env var → `gsd home` CLI → `<workspace>/.gsd/runtime-manifest.json` active `bundle_path` (`gsd-assets-v<version>.zip`, verified against `version.Version`) → `<workspace>/.gsd/gsd-assets.zip` → agent directory traversal → `~/.gsd/`.
+The existing `gsd_home` resolver still has `GSD_HOME`, source/executable,
+`.gsd`, and user-home compatibility fallbacks. Use an explicit
+workspace-local `--home ./.bin` where the command supports it. Never rely on or
+write to the user-home fallback during a sandbox-local install, tune, or
+verification run.
 
 ## Core Concepts
 

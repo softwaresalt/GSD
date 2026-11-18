@@ -1,15 +1,19 @@
 ---
 title: gsd
-description: Globally-installed agent harness framework that generates AI coding assistant primitives into any target workspace
+description: Workspace-local, sandboxed agent harness framework that composes AI coding assistant primitives inside each repository
 doc_type: guide
 source: README.md
 ---
 
 # gsd
 
-A globally-installed agent harness framework that composes AI coding assistant primitives into any repository workspace. Discover your workspace's technology stack, then generate a customized set of agents, instructions, skills, prompts, policies, and constitutional foundations — all tailored to your codebase.
+A workspace-local, sandboxed agent harness framework that composes AI coding assistant primitives inside each repository. Discover your workspace's technology stack, then generate a customized set of agents, instructions, skills, prompts, policies, and constitutional foundations — all tailored to your codebase.
 
-Install once globally. Invoke against any workspace. The target receives only finished harness artifacts, never engine files.
+Each workspace owns its GSD executable, asset bundle, external-tool binaries,
+harness artifacts, and mutable state. Put workspace tools in the root `.bin/`
+directory and invoke them by an explicit workspace-relative path. A shared
+release or source distribution may supply copies, but normal execution does not
+discover or traverse a user-home installation.
 
 ## The Problem
 
@@ -28,15 +32,13 @@ Modern AI coding assistants (GitHub Copilot, Claude Code, Cursor, Codex) work dr
 
 ```text
 ┌──────────────────────────┐       ┌──────────────────────────┐
-│  gsd (global)    │       │  target workspace        │
-│                          │       │                          │
-│  templates/              │──────▶│  AGENTS.md               │
-│  schemas/                │ reads │  .github/agents/         │
-│  agents/                 │ tmpl, │  .github/skills/         │
-│  skills/                 │ writes│  .github/instructions/   │
-│  docs/                   │ output│  .github/policies/       │
-│                          │       │  .backlog/               │
-│                          │       │  .gsd/           │
+│ shared distribution      │       │ one workspace sandbox    │
+│ release / trusted source │──────▶│ .bin/                    │
+│                          │ copy  │   gsd(.exe) + assets     │
+│ no shared runtime state  │       │   backlogit, Engram, ... │
+│                          │       │ .github/ harness output  │
+│                          │       │ AGENTS.md                │
+│                          │       │ .gsd/ config + state     │
 └──────────────────────────┘       └──────────────────────────┘
 ```
 
@@ -82,14 +84,21 @@ See [Capability Packs](docs/capability-packs.md) for the full overlay contract a
 
 ## Quick Start
 
-GSD ships as a **two-file package**: the compiled `gsd` executable (`gsd.exe` on Windows) and `gsd-assets.zip`. `gsd` reads templates, schemas, agents, and skills directly from `gsd-assets.zip` in memory without unpacking it. Full installation details live in the **[Installation](docs/installation.md)** guide.
+GSD ships as a **two-file distribution package**: the compiled `gsd`
+executable (`gsd.exe` on Windows) and `gsd-assets.zip`. Copy that distribution
+into the workspace's root `.bin/` directory for normal use. `gsd` reads the
+bundle directly in memory without extracting an engine tree into the
+workspace. Full installation details live in the
+**[Installation](docs/installation.md)** guide.
 
-```bash
-# Bootstrap or update the global two-file package (~/.gsd/gsd + ~/.gsd/gsd-assets.zip)
-gsd update
+```powershell
+# Windows: bootstrap or update this workspace's .bin copy.
+# Run from a previously available local GSD executable or after copying
+# the release's two files into .bin.
+.\.bin\gsd.exe update --workspace . --target-dir .\.bin --register none
 
-# Or bootstrap, register your AI environment, and scaffold .gsd/config.yaml in one command:
-gsd install --bootstrap --preset full
+# Scaffold this workspace without global registration:
+.\.bin\gsd.exe install --workspace . --home .\.bin --preset full --register none
 
 # Compose a harness (from the target workspace — reads directly from gsd-assets.zip without unpacking)
 /install-harness preset=standard
@@ -104,19 +113,27 @@ gsd install --bootstrap --preset full
 /feature-flow-dark
 
 # Run deterministic verification against an installed workspace
-gsd verify-workspace --workspace .
+.\.bin\gsd.exe verify-workspace --workspace . --gsd-home .\.bin
 ```
+
+On POSIX systems, use the equivalent executable spelling
+`./.bin/gsd` and `--target-dir ./.bin`. A current `gsd install` compatibility
+path may mirror its executable and bundle under `.gsd/`; that is runtime
+compatibility state, not the preferred tool-install location.
 
 ### MCP runtime prerequisites
 
-Workspaces that enable JavaScript-based MCP tools need Bun and `bunx` installed
-on `PATH`. Native-binary MCP tools such as backlogit, Engram, and kbdb
-still need their own executables on `PATH`. If an MCP launcher must remain bare
-`bunx` instead of verified `bunx --bun`, keep Node available too because package
-shebangs may still delegate to Node.
+Put JavaScript launchers and native tools under the workspace root `.bin/`
+(`bun`, `bunx`, backlogit, Engram, kbdb, and GSD). Configure MCP and scripts
+with workspace-relative commands such as `./.bin/gsd`; do not require user-home
+discovery or a global `PATH` entry. If an MCP launcher must remain bare `bunx`
+instead of verified `bunx --bun`, keep a workspace-local Node-compatible
+runtime available because package shebangs may still delegate to Node.
 
 See [Installation](docs/installation.md) for environment registration, install
-methods, upgrade/migration steps, and the `gsd_home` resolution order.
+methods, upgrade/migration steps, and the legacy `gsd_home` compatibility
+order. Global and user-home lookup are compatibility behavior, not the
+recommended sandbox-local setup.
 
 If the target workspace is Git-backed, treat install and tune output as
 feature-branch work. gsd may still generate local uncommitted changes

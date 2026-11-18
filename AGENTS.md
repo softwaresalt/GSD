@@ -11,7 +11,13 @@ This file defines the authoritative rules for working in the gsd repository.
 
 ## Core Rules
 
-1. **Global tool, local output.** gsd is installed globally and operated against target workspaces. Templates are read from `gsd_home`; only generated artifacts are written to the target. Never mix gsd engine files with target workspace output.
+1. **Workspace-local sandbox.** GSD and its supporting executables are owned by
+   the current workspace and normally live in the repository-root `.bin/`
+   directory. Templates may come from the workspace-local bundle or a trusted
+   development checkout, but execution, generated artifacts, and mutable state
+   must stay inside the workspace. Never require a shared user-home engine or
+   traverse outside the workspace as normal operation. Historical `GSD_HOME`,
+   `gsd home`, and global paths are legacy compatibility mechanisms only.
 
 2. **Templates are the product.** This project produces template files, not application code. All templates must be technology-agnostic with `{{VARIABLE}}` placeholders for customization points.
 

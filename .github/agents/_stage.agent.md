@@ -90,7 +90,7 @@ Safety-critical operations registered in `internal/ops` are invoked by operation
 
 ## Domain Context
 
-gsd is a globally-installed agent harness framework. Development work
+gsd is a workspace-local agent harness framework. Development work
 falls into these categories:
 
 * **Template authoring**: Creating or modifying `.tmpl` files in `templates/`

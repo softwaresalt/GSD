@@ -499,7 +499,8 @@ selects `kbdb` with a `LEGACY_PACK_ALIAS` warning. `scripts/convert-to-kbdb.ps1`
 * `.kbdb/config/sources.yaml` declares which documentation sources to index
 * `.mcp.json` references `kbdb` or any of the 8 kbdb MCP tool names
 * legacy editor settings still reference kbdb tool names (compatibility fallback only)
-* `kbdb` binary is on PATH or at `.kbdb/bin/`
+* `kbdb` binary is in the workspace root `.bin/` (PATH and `.kbdb/bin/` are
+  legacy compatibility signals)
 
 ### Recommendation logic
 

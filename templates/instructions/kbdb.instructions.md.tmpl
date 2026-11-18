@@ -84,7 +84,9 @@ Documentation sources are configured at `{{KBDB_SOURCES_PATH}}`. This file decla
 local paths, Git repositories, and URLs kbdb indexes. Agents should not modify this file
 unless the task is specifically to manage doc sources.
 
-When the binary is not on PATH, it may be found at `{{KBDB_BINARY_PATH}}`.
+Invoke the workspace-local executable at `{{KBDB_BINARY_PATH}}` (normally
+`.bin/kbdb` or `.bin/kbdb.exe`). A PATH lookup is legacy compatibility, not the
+recommended dependency path.
 
 The local sentence-transformer embedding model used for offline vector search is
 configured via the `KBDB_EMBED_MODEL_DIR` environment variable, set in the

@@ -55,7 +55,7 @@ any code/config/unknown-type change falls through into the gate (fail-closed).
 | `{{TYPECHECK_COMMAND}}` | `typecheck.command` | Omit the step when no typecheck gate is discovered. |
 | `{{TEST_COMMAND}}` | `test.command` | The primary gate. |
 | `{{BUILD_CHECK_COMMAND}}` | `build.check_command` | Omit the step when no build-check gate is discovered. |
-| `{{CI_GSD_INSTALL_COMMAND}}` | `ci.gsd_install_command` (default `pip install gsd`) | Installs the `gsd` package on the `topology-check` job's runner so `scripts/ci-topology-check.sh` can invoke the CLI. This product is always a pip-installable Python CLI regardless of the consuming workspace's own primary language; a self-hosting dogfood install (this repo) resolves it to `pip install -e .` instead. |
+| `{{CI_GSD_INSTALL_COMMAND}}` | `ci.gsd_install_command` | Materializes the pinned GSD executable and `gsd-assets*.zip` into the checkout's workspace root `.bin/` before `scripts/ci-topology-check.sh` invokes it. Package-manager/global installation is legacy compatibility only. The self-hosting GSD source checkout may build its local binary explicitly; ordinary consumers should copy or fetch a verified release into `.bin/`. |
 
 ### Optional gate steps
 
@@ -76,10 +76,14 @@ permanent BLOCK once `PIPELINE_TOPOLOGY_GATE_REQUIRED` is promoted to
 required. `install-harness` omits the job and its entrypoint script entirely
 for those workspaces rather than rendering it advisory-only as a workaround.
 
-The always-running `topology-check` job checks out the repo, installs
-`gsd`, and runs `scripts/ci-topology-check.sh` (resolved from
+The always-running `topology-check` job checks out the repo, materializes that
+workspace's pinned GSD distribution under `.bin/`, and runs
+`scripts/ci-topology-check.sh` (resolved from
 `templates/ci/ci-topology-check.sh.tmpl` — see
 [`docs/pipeline-topology-gate.md`](../../docs/pipeline-topology-gate.md#ci-topology-check-entrypoint-gate-c)).
+The current entrypoint still uses PATH lookup as legacy compatibility; a
+sandbox-local workflow should prepend the checkout's `.bin/` directory to PATH
+for the entrypoint step rather than install a user/runner-global package.
 It is **not** gated on the `changes` job's path-filter output — the ambient
 check is inexpensive and non-shipment-scoped, and skipping it for docs/backlog
 -only changes would leave exactly the commits most likely to touch

@@ -7,7 +7,20 @@ description: High-level gsd architecture and ownership boundaries.
 
 ## Product Boundary
 
-gsd is a globally installed agent harness framework. It is operated from an gsd home that contains templates, schemas, instructions, skills, policies, prompts, and documentation. Target workspaces receive generated harness artifacts and workspace-local state only.
+gsd is a hyper-local, workspace-sandboxed agent harness framework. Every
+workspace owns the GSD executable, asset bundle, external-tool binaries,
+generated harness artifacts, and mutable state. The preferred tool location is
+the repository-root `.bin/` directory; harness metadata and configuration live
+under `.gsd/`, and generated agent artifacts live under `.github/` and the
+configured docs/backlog roots.
+
+Release archives and trusted source checkouts are distribution sources, not a
+shared runtime boundary. Copy or update a distribution into each workspace;
+do not make normal execution depend on a user-home directory, a globally
+installed executable, or state shared by multiple workspaces. Current GSD code
+retains legacy discovery and a `.gsd/` runtime compatibility mirror, but those
+paths are compatibility behavior rather than the intended workspace-local
+architecture.
 
 ## Frontmatter Contract
 

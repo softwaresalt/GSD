@@ -1,75 +1,65 @@
 ---
 title: Environment Setup
-description: Register gsd with your AI coding environment — VS Code, Copilot CLI, Claude Code, Codex, or Cursor
+description: Configure each AI coding environment to use the current workspace's local GSD harness and .bin tools
 ---
 
 > **Navigation**: [README](../README.md) · [Getting Started](getting-started.md) · [Installation](installation.md) · [Environment Setup](environment-setup.md) · [Primitives](primitives.md) · [Capability Packs](capability-packs.md) · [Tuning Guide](tuning-guide.md) · [Backlog Integration](backlog-integration.md) · [Credits](credits.md)
 
 ## Overview
 
-gsd is environment-agnostic. Register it once in whichever environment(s) you use. This page covers per-environment setup; see [Getting Started](getting-started.md) for global installation and harness composition.
+GSD is environment-agnostic, but its recommended execution boundary is the
+current workspace. Keep GSD, backlogit, Engram, kbdb, Bun, and other enabled
+executables in `<workspace>/.bin/`. Launch the AI client from the workspace root
+and use workspace-relative agent, skill, prompt, MCP, and tool paths. See
+[Getting Started](getting-started.md) for workspace-local installation and
+harness composition.
 
 ## VS Code with GitHub Copilot
 
-The Auto-MergeInstall agent writes the agent and prompt discovery settings to your **VS Code user settings** (`%APPDATA%\Code\User\settings.json` on Windows; `~/Library/Application Support/Code/User/settings.json` on macOS; `~/.config/Code/User/settings.json` on Linux). These are user-scoped settings so the Auto-MergeInstall agent is available from every workspace, not just the one it was installed into.
+Prefer repository-owned `.github/agents/`, `.github/skills/`, and
+`.github/prompts/` discovery in the workspace. Do not make the workspace depend
+on a user-profile copy of the GSD repository or a `gsd_home` path.
 
-After the first-time setup described below, entries like these will be present in your user settings without any manual editing:
+If the client requires explicit discovery paths, scope them to this workspace
+using settings that the current client version supports. For example, a
+workspace configuration can expose the installed artifact roots; use an
+absolute workspace path only where that client cannot express a workspace
+variable.
 
 ```jsonc
-// VS Code user settings — written automatically by gsd install
-// The exact path is the output of: gsd home
+// Example shape only; use your client's supported workspace setting.
 {
-  "chat.agentFilesLocations":  { "C:\\Users\\you\\AppData\\Roaming\\uv\\tools\\gsd\\Lib\\site-packages\\gsd\\data\\.github\\agents":  true },
-  "chat.agentSkillsLocations": { "C:\\Users\\you\\AppData\\Roaming\\uv\\tools\\gsd\\Lib\\site-packages\\gsd\\data\\.github\\skills":  true },
-  "chat.promptFilesLocations": { "C:\\Users\\you\\AppData\\Roaming\\uv\\tools\\gsd\\Lib\\site-packages\\gsd\\data\\.github\\prompts": true }
+  "chat.agentFilesLocations":  { "${workspaceFolder}/.github/agents":  true },
+  "chat.agentSkillsLocations": { "${workspaceFolder}/.github/skills":  true },
+  "chat.promptFilesLocations": { "${workspaceFolder}/.github/prompts": true }
 }
 ```
 
-The installer resolves the path by running `gsd home` — tilde shorthand (`~`) is not expanded in VS Code JSON settings on Windows and is never used. Existing settings are preserved; only the gsd-specific entries are added.
+The existing `gsd setup-vscode` command is retained as legacy compatibility. It
+writes user settings and may refer to a global/package location, so it is not a
+hyper-local setup and is not the recommended path.
 
-Once those settings are in place, the **Auto-MergeInstall** agent appears in the **agents dropdown** at the top of the Chat view. Select it there before typing your prompt. The `/install-harness` slash command (from the gsd prompt file) is also available in chat.
+## GitHub Copilot CLI
 
-> **First-time setup:** Run this command once after installing gsd (cwd does not matter):
->
-> ```bash
-> gsd setup-vscode
-> ```
->
-> This writes the three `chat.*` entries into your VS Code user settings using the fully-resolved path from `gsd home`. Then reload the VS Code window (`Ctrl+Shift+P` → **Reload Window**) and the **Auto-MergeInstall** agent will appear in the agents dropdown. Re-run `gsd setup-vscode` only if the resolved `gsd home` path changes after a reinstall or environment move.
+Launch Copilot CLI from the workspace root with the workspace-local startup
+script so tool paths, `.mcp.json`, backlog state, and agent memory all resolve
+inside the same sandbox. The installed `.github/agents/`, `.github/skills/`,
+and `.github/prompts/` artifacts are the workspace source of truth.
 
-## GitHub Copilot CLI — Plugin Install (Recommended)
-
-The fastest way to get gsd agents into Copilot CLI is the **plugin system**:
-
-```bash
-gsd setup-copilot-cli
-gsd setup-copilot-cli
-```
-
-This installs the Auto-MergeInstall and Auto-Tune agents plus all skills in a single command — no Python required. Updates are equally simple:
-
-```bash
-copilot plugin update gsd
-```
-
-The plugin is discovered from the repository-root `.gsd/harness-manifest.yaml` manifest.
+The current `gsd setup-copilot-cli` command and the Copilot plugin path are
+legacy global-distribution mechanisms. They copy or install agent definitions
+outside the workspace and should be treated as compatibility options, not the
+normal GSD architecture.
 
 ## GitHub Copilot CLI — VS Code Background Sessions
 
 VS Code integrates with the Copilot CLI as **background agent sessions** that run autonomously while you continue other work. VS Code installs and configures the Copilot CLI agent runtime automatically.
 
-For the **Auto-MergeInstall** and **Auto-Tune** agents to appear in Copilot CLI sessions, install the plugin (see above). The global CLI is the supported distribution path for these two global agents.
-
-The legacy `setup-copilot-cli` command remains available but no longer copies `Auto-MergeInstall` / `Auto-Tune` — those are provided by the plugin and upgraded globally. It only syncs the local pipeline agents and skills:
-
-```bash
-gsd setup-copilot-cli
-```
-
-> **Deprecation notice:** `setup-copilot-cli` is superseded by registering the gsd marketplace and installing `gsd@gsd`. The plugin provides the same agents and skills with built-in versioning and no Python dependency. The CLI command will be removed in a future release.
-> Direct `owner/repo` plugin installs currently work, but Copilot CLI warns that they are deprecated in favor of marketplace-based installs.
-
-This copies the local pipeline agent `.md` files (orchestrator, stage, ship) and skill `SKILL.md` files from the gsd installation into your Copilot CLI global config directory (`~/.copilot/agents/` and `~/.copilot/skills/`). The global `Auto-MergeInstall` / `Auto-Tune` agents are intentionally excluded — install or upgrade the plugin to refresh those. Re-run this command after upgrading gsd to pick up updated pipeline agents and skill files.
+Use a workspace that has the agents and skills installed under `.github/`.
+Global plugin copies are not required for a sandbox-local workspace and can
+shadow newer workspace-owned content. If a legacy global copy must remain
+available for another workflow, explicitly treat it as client-level
+compatibility state rather than GSD workspace ownership.
 
 To run the Auto-MergeInstall agent as a background session:
 
@@ -92,29 +82,35 @@ VS Code registers a **GitHub Copilot CLI** terminal profile. To open a session:
 
 VS Code handles authentication automatically. Once the session is open, type `/install-harness` to run the install prompt, or describe the task naturally.
 
-For standalone Copilot CLI sessions outside VS Code, install the global CLI so the global `Auto-MergeInstall` / `Auto-Tune` agents are available, then use the generated `start.ps1` (or `start.sh`) at the workspace root to set workspace-local state before launching. The startup scripts do not copy or refresh agent files.
+For standalone Copilot CLI sessions outside VS Code, use the generated
+`start.ps1` (or `start.sh`) at the workspace root. It sets workspace-local
+state before launching and does not copy or refresh agent files.
 
 > **First install (before `start.ps1` exists):** The startup scripts are generated *by* the installer, so they do not exist yet. Use the VS Code terminal approach above — VS Code handles auth. The `start.ps1` / `start.sh` scripts are for subsequent sessions outside VS Code.
 
 ## Claude Code
 
-Run once after installing gsd:
+Claude Code should read agents and skills from the current workspace. The
+existing setup command:
 
 ```bash
-gsd setup-claude
+./.bin/gsd setup-claude
 ```
 
-This copies agent `.md` files into `~/.claude/agents/` and skill `SKILL.md` files into `~/.claude/skills/`. Claude Code discovers agents and skills from those directories at startup. The `CLAUDE_CONFIG_DIR` environment variable overrides the default `~/.claude/` path. Restart Claude Code after running, and again after upgrading gsd.
+is a legacy compatibility command that copies into `~/.claude/`. It is not a
+sandbox-local setup and is not recommended. Prefer Claude's workspace-scoped
+discovery mechanism when available.
 
 ## Codex
 
-Run once after installing gsd:
+Codex should read the installed workspace skills. The existing setup command:
 
 ```bash
-gsd setup-codex
+./.bin/gsd setup-codex
 ```
 
-This copies skill `SKILL.md` files into `~/.codex/skills/`. Codex uses a unified skills model — the `install-harness` and `tune-harness` skills serve as the agent entry points. The `CODEX_HOME` environment variable overrides the default `~/.codex/` path. Restart Codex after running, and again after upgrading gsd.
+is a legacy compatibility command that writes into `~/.codex/`. It is not a
+sandbox-local setup and can share stale skills across repositories.
 
 ## Cursor
 
@@ -140,21 +136,24 @@ export GITHUB_TOKEN="$(gh auth token)"
 
 By redirecting `COPILOT_HOME` (and optionally `ENGRAM_DATA_DIR` for agent-engram) to a workspace-local directory, the agent's memories, checkpoints, and database are stored inside the project and become visible to git. This keeps agent state isolated per project rather than shared across all workspaces.
 
-The startup scripts are runtime launchers only. They do not install `Auto-MergeInstall` or `Auto-Tune` into the workspace, and they intentionally never copy those two global agents into the workspace-local `.copilot` — a stale local copy would shadow the global agent during an upgrade. For Copilot CLI, refresh those global agents by upgrading the global CLI (`gsd setup-copilot-cli`). For VS Code, the user-settings registration normally survives upgrades and only needs to be rerun if the resolved install path changes.
+The startup scripts are runtime launchers only. They must never refresh agents
+from a global source. Update workspace-owned artifacts through the
+workspace-local tuner and review the resulting repository diff.
 
 Sections for Claude Code and OpenAI Codex are included in each script as commented-out blocks; activate the one you need.
 
 ## MCP Runtime Prerequisites
 
-JavaScript-based MCP tools require Bun and `bunx` on `PATH`. Bun supplies the
-lightweight launcher used by the committed `.mcp.json` and the backlog-md
-registry. Native-binary servers such as backlogit, Engram, and kbdb
-remain separate executables and must also be installed on `PATH` when those
-packs are enabled.
+JavaScript-based MCP tools require workspace-local Bun and `bunx` in `.bin/`.
+Native servers such as backlogit, Engram, and kbdb remain separate workspace
+executables in the same directory. Configure the workspace root `.mcp.json`
+with explicit `./.bin/...` commands rather than requiring `PATH` or a
+user-home binary.
 
 The committed `.mcp.json` also retains the existing PowerShell wrappers for
 Tavily and GitHub until 077-F resolves wrapper removal and replacement targets.
-That means `pwsh` must be on `PATH` for those two entries. The GitHub entry also
+Those two legacy wrapper entries still require `pwsh` to be discoverable by the
+client process. The GitHub entry also
 requires an authenticated GitHub CLI (`gh auth status` succeeds) because it reads
 `gh auth token` at launch instead of committing a literal token. The Tavily entry
 still requires `TAVILY_API_KEY` in the environment before the server starts.
@@ -199,11 +198,14 @@ powershell -c "irm bun.sh/install.ps1 | iex"
 curl -fsSL https://bun.sh/install | bash
 ```
 
-Then verify both entrypoints:
+Where Bun is already available outside the workspace, this is legacy package
+compatibility only. Copy the resulting `bun` / `bunx` launchers and their
+required runtime into `.bin/` before registering workspace-local MCP commands.
+Verify the workspace entrypoints with:
 
 ```bash
-bun --version
-bunx --version
+./.bin/bun --version
+./.bin/bunx --version
 ```
 
 Runtime facts verified for this workspace:

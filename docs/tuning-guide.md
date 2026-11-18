@@ -33,7 +33,11 @@ Agent harnesses degrade over time. Common causes:
 
 ## How to Tune
 
-The tuner is invoked from the global gsd installation against a target workspace. It reads updated templates from gsd home and proposes changes to the target's harness artifacts.
+The tuner is invoked from the current workspace's local GSD executable
+(normally `./.bin/gsd`). It reads the workspace-owned versioned asset bundle or,
+for GSD development, the trusted source checkout, and proposes changes only to
+that workspace's harness artifacts. A global installation is not required and
+must not be the normal source.
 
 Capability packs are tuned using the same overlay contract used during installation: eligibility signals, target artifacts, behavior deltas, verification checks, and drift heuristics. See [Capability Packs](capability-packs.md).
 
@@ -58,7 +62,7 @@ Open the target workspace in VS Code, then select **Auto-Tune** from the agents 
 The tuner will:
 
 1. Re-run workspace discovery to produce a fresh profile
-2. Run `gsd verify-workspace --json` to collect deterministic contract, warning, and targeted-check results
+2. Run `./.bin/gsd verify-workspace --workspace . --gsd-home ./.bin --json` to collect deterministic contract, warning, and targeted-check results
 3. Compare against the profile used during installation
 4. Compare manifest checksums against installed artifacts and classify missing, user-modified, unchanged, or ignored paths
 5. Categorize each difference by impact
@@ -171,7 +175,7 @@ just YAML blobs to parse once.
 Use deterministic verification as the system of record for contract state:
 
 ```text
-gsd verify-workspace --workspace {workspace_path} --gsd-home {gsd_home} --json
+./.bin/gsd verify-workspace --workspace {workspace_path} --gsd-home ./.bin --json
 ```
 
 Review these fields from the JSON report before proposing tune changes:
@@ -262,8 +266,11 @@ Value rules:
 
 ### Plugin-Global Agents
 
-Plugin-distributed agents (for example `auto-tune` and `auto-mergeinstall`) are
-shipped verbatim and are never install-rendered. They declare only the tier
+`plugin-global` is a retained distribution-profile name, not the recommended
+runtime architecture. The normal path is workspace-owned agents and tools under
+`.github/` and `.bin/`. Legacy plugin-distributed agents (for example
+`auto-tune` and `auto-mergeinstall`) are shipped verbatim and are never
+install-rendered. They declare only the tier
 keys — `max_subagent_tier`, the ceiling for the subagents they dispatch, and
 `subagent_depth` — plus the tier statement in their persona body ("operates at
 Tier N"). They carry no route-value frontmatter and run on the operator's
