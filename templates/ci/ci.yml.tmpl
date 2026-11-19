@@ -156,7 +156,7 @@ jobs:
       - name: Materialize workspace-local gsd
         run: {{CI_GSD_INSTALL_COMMAND}}
       - name: Run CI topology-check entrypoint
-        run: bash scripts/ci-topology-check.sh
+        run: PATH="$PWD/.bin:$PATH" bash scripts/ci-topology-check.sh
 
   # Always-reporting aggregation gate. REQUIRE THIS job in branch protection
   # instead of the guarded expensive job: when the expensive job is skipped for a

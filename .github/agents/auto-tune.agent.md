@@ -112,10 +112,10 @@ Invoke the tune-harness skill with:
 * `scope`: User-specified scope or `all`
 * `auto_apply`: false (always interactive unless the user explicitly requests auto-apply)
 
-Before or as part of tune-harness invocation, run deterministic verification in JSON mode:
+Before or as part of tune-harness invocation, run deterministic verification in JSON mode using the `gsd_home` resolved in Step 0 and the workspace-owned executable for the chosen mode (`{workspace_path}/.bin/gsd` in normal `.bin/` or development-checkout mode, or `{workspace_path}/.gsd/gsd` in `.gsd/` compatibility mode; `.exe` on Windows):
 
 ```text
-./.bin/gsd verify-workspace --workspace {workspace_path} --gsd-home ./.bin --json
+{workspace_path}/.bin/gsd verify-workspace --workspace {workspace_path} --gsd-home {gsd_home} --json
 ```
 
 Treat the resulting `schema_contracts{}`, `migration_proposals[]`, and `learning_signals{}` as structured input to the tuning session rather than a side report. The tune-harness skill should consume those fields directly when generating schema-contract upgrade proposals and when reusing verifier-mined patterns from the compound library, continuous-learning observations/instincts, and closure artifacts.

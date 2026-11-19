@@ -62,7 +62,7 @@ Open the target workspace in VS Code, then select **Auto-Tune** from the agents 
 The tuner will:
 
 1. Re-run workspace discovery to produce a fresh profile
-2. Run `./.bin/gsd verify-workspace --workspace . --gsd-home ./.bin --json` to collect deterministic contract, warning, and targeted-check results
+2. Run `{workspace_path}/.bin/gsd verify-workspace --workspace {workspace_path} --gsd-home {gsd_home} --json` (using `{workspace_path}/.gsd/gsd` when operating a `.gsd/` compatibility runtime) to collect deterministic contract, warning, and targeted-check results
 3. Compare against the profile used during installation
 4. Compare manifest checksums against installed artifacts and classify missing, user-modified, unchanged, or ignored paths
 5. Categorize each difference by impact
@@ -172,10 +172,10 @@ The installed `.gsd/config.yaml`, `.gsd/workspace-profile.yaml`,
 and `.gsd/harness-manifest.yaml` files are versioned contracts, not
 just YAML blobs to parse once.
 
-Use deterministic verification as the system of record for contract state:
+Use deterministic verification as the system of record for contract state, passing the resolved `{gsd_home}` (typically `{workspace_path}/.bin`, a `.gsd/` compatibility runtime, or a selected development checkout) and invoking the workspace-owned executable for the chosen mode (`{workspace_path}/.bin/gsd` or `{workspace_path}/.gsd/gsd`; `.exe` on Windows):
 
 ```text
-./.bin/gsd verify-workspace --workspace {workspace_path} --gsd-home ./.bin --json
+{workspace_path}/.bin/gsd verify-workspace --workspace {workspace_path} --gsd-home {gsd_home} --json
 ```
 
 Review these fields from the JSON report before proposing tune changes:

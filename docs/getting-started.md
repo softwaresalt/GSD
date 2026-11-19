@@ -34,9 +34,16 @@ details live in the authoritative **[Installation](installation.md)** guide.
 ```bash
 ./.bin/gsd update --workspace . --target-dir ./.bin --register none
 ./.bin/gsd install --workspace . --home ./.bin --preset full --register none
+for entry in \
+  .github/agents/auto-mergeinstall.agent.md \
+  .github/skills/install-harness/SKILL.md \
+  .github/skills/workspace-discovery/SKILL.md \
+  .github/prompts/install-harness.prompt.md; do
+  ./.bin/gsd bundle extract-file "$entry" --output "$entry" --gsd-home ./.bin
+done
 ```
 
-On Windows use `.\.bin\gsd.exe`. Verify with `./.bin/gsd home` and
+On Windows use `.\.bin\gsd.exe` (and the equivalent `foreach ($entry in ...)` loop shown in the [README](../README.md#quick-start)). Because `--register none` skips global registration, extracting the installer agent (`auto-mergeinstall.agent.md`), install/discovery skills (`install-harness/SKILL.md`, `workspace-discovery/SKILL.md`), and prompt (`install-harness.prompt.md`) into `.github/` makes `/install-harness` and **Auto-MergeInstall** discoverable locally by your AI client before composition runs. Verify with `./.bin/gsd home` and
 `./.bin/gsd version`. See [Installation](installation.md) for all flags and
 the legacy `gsd_home` compatibility order. Current `gsd install` may mirror a
 runtime into `.gsd/`; treat that as compatibility state, not the preferred

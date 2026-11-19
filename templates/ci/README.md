@@ -81,9 +81,11 @@ workspace's pinned GSD distribution under `.bin/`, and runs
 `scripts/ci-topology-check.sh` (resolved from
 `templates/ci/ci-topology-check.sh.tmpl` — see
 [`docs/pipeline-topology-gate.md`](../../docs/pipeline-topology-gate.md#ci-topology-check-entrypoint-gate-c)).
-The current entrypoint still uses PATH lookup as legacy compatibility; a
-sandbox-local workflow should prepend the checkout's `.bin/` directory to PATH
-for the entrypoint step rather than install a user/runner-global package.
+The current entrypoint still uses PATH lookup (`command -v gsd`) as legacy
+compatibility, so the `topology-check` entrypoint step prepends `$PWD/.bin` to
+PATH (`PATH="$PWD/.bin:$PATH" bash scripts/ci-topology-check.sh`) rather than
+relying on a user/runner-global package or an `export PATH` in the preceding
+step.
 It is **not** gated on the `changes` job's path-filter output — the ambient
 check is inexpensive and non-shipment-scoped, and skipping it for docs/backlog
 -only changes would leave exactly the commits most likely to touch

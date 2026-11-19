@@ -49,14 +49,29 @@ preferred tool location.
 
 ## One-Command Native Install (`gsd install`)
 
-Run the workspace-local executable:
+Run the workspace-local executable, then bootstrap the installer agent, install/discovery skills, and prompt into client-discoverable workspace paths (`.github/...`) because `--register none` skips global client registration:
 
 ```powershell
 .\.bin\gsd.exe install --workspace . --home .\.bin --preset full --register none
+foreach ($entry in @(
+  '.github/agents/auto-mergeinstall.agent.md',
+  '.github/skills/install-harness/SKILL.md',
+  '.github/skills/workspace-discovery/SKILL.md',
+  '.github/prompts/install-harness.prompt.md'
+)) {
+  .\.bin\gsd.exe bundle extract-file $entry --output $entry --gsd-home .\.bin
+}
 ```
 
 ```bash
 ./.bin/gsd install --workspace . --home ./.bin --preset full --register none
+for entry in \
+  .github/agents/auto-mergeinstall.agent.md \
+  .github/skills/install-harness/SKILL.md \
+  .github/skills/workspace-discovery/SKILL.md \
+  .github/prompts/install-harness.prompt.md; do
+  ./.bin/gsd bundle extract-file "$entry" --output "$entry" --gsd-home ./.bin
+done
 ```
 
 ### What `gsd install` does (six phases)
@@ -100,6 +115,13 @@ First-time bootstrap and workspace scaffold:
 
 ```bash
 ./.bin/gsd install --workspace . --home ./.bin --preset full --register none
+for entry in \
+  .github/agents/auto-mergeinstall.agent.md \
+  .github/skills/install-harness/SKILL.md \
+  .github/skills/workspace-discovery/SKILL.md \
+  .github/prompts/install-harness.prompt.md; do
+  ./.bin/gsd bundle extract-file "$entry" --output "$entry" --gsd-home ./.bin
+done
 ```
 
 Exit codes: `0` success, `1` preflight, `2` bootstrap, `3` register, `4` scaffold, `5` verify.

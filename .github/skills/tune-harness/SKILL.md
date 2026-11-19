@@ -116,10 +116,10 @@ New installations since v1.0.0 use `suffix_map` from the start and will not trig
 
 Treat every schema-bearing workspace artifact as a versioned contract, not just a file to parse once.
 
-Run deterministic verification before interpreting contract state:
+Run deterministic verification before interpreting contract state, passing the resolved `{gsd_home}` and invoking the workspace-owned executable for the chosen mode (`{workspace_path}/.bin/gsd` in normal `.bin/` or development-checkout mode, or `{workspace_path}/.gsd/gsd` in `.gsd/` compatibility mode; `.exe` on Windows):
 
 ```text
-./.bin/gsd verify-workspace --workspace {workspace_path} --gsd-home ./.bin --json
+{workspace_path}/.bin/gsd verify-workspace --workspace {workspace_path} --gsd-home {gsd_home} --json
 ```
 
 Treat the verifier's JSON report as the authoritative structured input for this step. In particular, consume:
