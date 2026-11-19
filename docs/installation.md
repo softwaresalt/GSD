@@ -49,7 +49,7 @@ preferred tool location.
 
 ## One-Command Native Install (`gsd install`)
 
-Run the workspace-local executable, then bootstrap the installer agent, install/discovery skills, and prompt into client-discoverable workspace paths (`.github/...`) because `--register none` skips global client registration:
+Run the workspace-local executable, then bootstrap any missing installer agent, install/discovery skill, and prompt files into client-discoverable workspace paths (`.github/...`) because `--register none` skips global client registration. Extract only missing files so existing local customizations are never overwritten without going through the reviewed merge/backup workflow (`/install-harness` or `/tune-harness`):
 
 ```powershell
 .\.bin\gsd.exe install --workspace . --home .\.bin --preset full --register none
@@ -59,7 +59,9 @@ foreach ($entry in @(
   '.github/skills/workspace-discovery/SKILL.md',
   '.github/prompts/install-harness.prompt.md'
 )) {
-  .\.bin\gsd.exe bundle extract-file $entry --output $entry --gsd-home .\.bin
+  if (-not (Test-Path -LiteralPath $entry)) {
+    .\.bin\gsd.exe bundle extract-file $entry --output $entry --gsd-home .\.bin
+  }
 }
 ```
 
@@ -70,7 +72,7 @@ for entry in \
   .github/skills/install-harness/SKILL.md \
   .github/skills/workspace-discovery/SKILL.md \
   .github/prompts/install-harness.prompt.md; do
-  ./.bin/gsd bundle extract-file "$entry" --output "$entry" --gsd-home ./.bin
+  [ -e "$entry" ] || ./.bin/gsd bundle extract-file "$entry" --output "$entry" --gsd-home ./.bin
 done
 ```
 
@@ -120,7 +122,7 @@ for entry in \
   .github/skills/install-harness/SKILL.md \
   .github/skills/workspace-discovery/SKILL.md \
   .github/prompts/install-harness.prompt.md; do
-  ./.bin/gsd bundle extract-file "$entry" --output "$entry" --gsd-home ./.bin
+  [ -e "$entry" ] || ./.bin/gsd bundle extract-file "$entry" --output "$entry" --gsd-home ./.bin
 done
 ```
 

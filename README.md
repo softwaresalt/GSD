@@ -101,14 +101,18 @@ workspace. Full installation details live in the
 .\.bin\gsd.exe install --workspace . --home .\.bin --preset full --register none
 
 # Bootstrap the installer agent, install/discovery skills, and prompt into
-# client-discoverable workspace paths (.github/...) before invoking /install-harness:
+# client-discoverable workspace paths (.github/...) before invoking /install-harness.
+# Extract only missing files; route existing-file updates through the reviewed
+# merge/backup workflow (/install-harness or /tune-harness):
 foreach ($entry in @(
   '.github/agents/auto-mergeinstall.agent.md',
   '.github/skills/install-harness/SKILL.md',
   '.github/skills/workspace-discovery/SKILL.md',
   '.github/prompts/install-harness.prompt.md'
 )) {
-  .\.bin\gsd.exe bundle extract-file $entry --output $entry --gsd-home .\.bin
+  if (-not (Test-Path -LiteralPath $entry)) {
+    .\.bin\gsd.exe bundle extract-file $entry --output $entry --gsd-home .\.bin
+  }
 }
 
 # Compose a harness (from the target workspace — reads directly from gsd-assets.zip without unpacking)

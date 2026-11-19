@@ -39,11 +39,11 @@ for entry in \
   .github/skills/install-harness/SKILL.md \
   .github/skills/workspace-discovery/SKILL.md \
   .github/prompts/install-harness.prompt.md; do
-  ./.bin/gsd bundle extract-file "$entry" --output "$entry" --gsd-home ./.bin
+  [ -e "$entry" ] || ./.bin/gsd bundle extract-file "$entry" --output "$entry" --gsd-home ./.bin
 done
 ```
 
-On Windows use `.\.bin\gsd.exe` (and the equivalent `foreach ($entry in ...)` loop shown in the [README](../README.md#quick-start)). Because `--register none` skips global registration, extracting the installer agent (`auto-mergeinstall.agent.md`), install/discovery skills (`install-harness/SKILL.md`, `workspace-discovery/SKILL.md`), and prompt (`install-harness.prompt.md`) into `.github/` makes `/install-harness` and **Auto-MergeInstall** discoverable locally by your AI client before composition runs. Verify with `./.bin/gsd home` and
+On Windows use `.\.bin\gsd.exe` (and the equivalent `if (-not (Test-Path -LiteralPath $entry))` loop shown in the [README](../README.md#quick-start)). Because `--register none` skips global registration, extracting missing copies of the installer agent (`auto-mergeinstall.agent.md`), install/discovery skills (`install-harness/SKILL.md`, `workspace-discovery/SKILL.md`), and prompt (`install-harness.prompt.md`) into `.github/` makes `/install-harness` and **Auto-MergeInstall** discoverable locally by your AI client before composition runs; route updates to existing files through the reviewed merge/backup workflow (`/install-harness` or `/tune-harness`). Verify with `./.bin/gsd home` and
 `./.bin/gsd version`. See [Installation](installation.md) for all flags and
 the legacy `gsd_home` compatibility order. Current `gsd install` may mirror a
 runtime into `.gsd/`; treat that as compatibility state, not the preferred

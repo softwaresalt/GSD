@@ -48,7 +48,7 @@ Never traverse or write user-home paths for the normal install. If no local
 bundle exists, instruct the operator to copy the two-file distribution into the
 workspace `.bin/` directory; do not install a global package.
 
-Confirm that `templates/`, `schemas/`, and `docs/` exist at the resolved path.
+When the resolved path is a ZIP archive or a directory containing `gsd-assets*.zip` (such as `{workspace}/.bin` or a `.gsd/` compatibility runtime), confirm that `templates/`, `schemas/`, and `docs/` entries exist in the archive via `gsd bundle list --gsd-home {gsd_home}` without unpacking it; use filesystem directory checks only when `gsd_home` is an unpacked source checkout.
 
 ### Step 1: Identify the Target Workspace
 
