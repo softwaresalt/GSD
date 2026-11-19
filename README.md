@@ -100,15 +100,18 @@ workspace. Full installation details live in the
 # Scaffold this workspace without global registration:
 .\.bin\gsd.exe install --workspace . --home .\.bin --preset full --register none
 
-# Bootstrap the installer agent, install/discovery skills, and prompt into
-# client-discoverable workspace paths (.github/...) before invoking /install-harness.
+# Bootstrap the installer/tuner agents, install/tune/discovery skills, and prompts into
+# client-discoverable workspace paths (.github/...) before invoking /install-harness or /tune-harness.
 # Extract only missing files; route existing-file updates through the reviewed
 # merge/backup workflow (/install-harness or /tune-harness):
 foreach ($entry in @(
   '.github/agents/auto-mergeinstall.agent.md',
+  '.github/agents/auto-tune.agent.md',
   '.github/skills/install-harness/SKILL.md',
+  '.github/skills/tune-harness/SKILL.md',
   '.github/skills/workspace-discovery/SKILL.md',
-  '.github/prompts/install-harness.prompt.md'
+  '.github/prompts/install-harness.prompt.md',
+  '.github/prompts/tune-harness.prompt.md'
 )) {
   if (-not (Test-Path -LiteralPath $entry)) {
     .\.bin\gsd.exe bundle extract-file $entry --output $entry --gsd-home .\.bin

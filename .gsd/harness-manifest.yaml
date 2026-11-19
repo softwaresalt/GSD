@@ -153,7 +153,7 @@ artifacts:
   - path: ".github/agents/auto-mergeinstall.agent.md"
     primitive: 4
     template: "global agent definition"
-    checksum: "e853d40ef512bbcda0203167150d3dada4a5d639f6f3d1f6fa421b98305f6b58"
+    checksum: "08a41f35dfe385bd8b6d66863cb0687f94fe4089f834ed84b4ec05cdeaa7f149"
     note: "pre-existing, source-controlled global artifact; checksum refreshed 199-S/193.002-T (tier-routed max_subagent_tier: 2, no route-value keys); 199-S review fix rewords Subagent Depth prose; checksum refreshed 216-S/209.017-T (the retired capability pack is dropped from the add-pack list and the post-install reminders, which are renumbered; LF-normalized SHA-256 of the working-tree content)"
   - path: ".github/agents/auto-tune.agent.md"
     primitive: 4

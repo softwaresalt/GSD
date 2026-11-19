@@ -49,15 +49,18 @@ preferred tool location.
 
 ## One-Command Native Install (`gsd install`)
 
-Run the workspace-local executable, then bootstrap any missing installer agent, install/discovery skill, and prompt files into client-discoverable workspace paths (`.github/...`) because `--register none` skips global client registration. Extract only missing files so existing local customizations are never overwritten without going through the reviewed merge/backup workflow (`/install-harness` or `/tune-harness`):
+Run the workspace-local executable, then bootstrap any missing installer/tuner agents, install/tune/discovery skills, and prompts into client-discoverable workspace paths (`.github/...`) because `--register none` skips global client registration. Extract only missing files so existing local customizations are never overwritten without going through the reviewed merge/backup workflow (`/install-harness` or `/tune-harness`):
 
 ```powershell
 .\.bin\gsd.exe install --workspace . --home .\.bin --preset full --register none
 foreach ($entry in @(
   '.github/agents/auto-mergeinstall.agent.md',
+  '.github/agents/auto-tune.agent.md',
   '.github/skills/install-harness/SKILL.md',
+  '.github/skills/tune-harness/SKILL.md',
   '.github/skills/workspace-discovery/SKILL.md',
-  '.github/prompts/install-harness.prompt.md'
+  '.github/prompts/install-harness.prompt.md',
+  '.github/prompts/tune-harness.prompt.md'
 )) {
   if (-not (Test-Path -LiteralPath $entry)) {
     .\.bin\gsd.exe bundle extract-file $entry --output $entry --gsd-home .\.bin
@@ -69,9 +72,12 @@ foreach ($entry in @(
 ./.bin/gsd install --workspace . --home ./.bin --preset full --register none
 for entry in \
   .github/agents/auto-mergeinstall.agent.md \
+  .github/agents/auto-tune.agent.md \
   .github/skills/install-harness/SKILL.md \
+  .github/skills/tune-harness/SKILL.md \
   .github/skills/workspace-discovery/SKILL.md \
-  .github/prompts/install-harness.prompt.md; do
+  .github/prompts/install-harness.prompt.md \
+  .github/prompts/tune-harness.prompt.md; do
   [ -e "$entry" ] || ./.bin/gsd bundle extract-file "$entry" --output "$entry" --gsd-home ./.bin
 done
 ```
@@ -119,9 +125,12 @@ First-time bootstrap and workspace scaffold:
 ./.bin/gsd install --workspace . --home ./.bin --preset full --register none
 for entry in \
   .github/agents/auto-mergeinstall.agent.md \
+  .github/agents/auto-tune.agent.md \
   .github/skills/install-harness/SKILL.md \
+  .github/skills/tune-harness/SKILL.md \
   .github/skills/workspace-discovery/SKILL.md \
-  .github/prompts/install-harness.prompt.md; do
+  .github/prompts/install-harness.prompt.md \
+  .github/prompts/tune-harness.prompt.md; do
   [ -e "$entry" ] || ./.bin/gsd bundle extract-file "$entry" --output "$entry" --gsd-home ./.bin
 done
 ```

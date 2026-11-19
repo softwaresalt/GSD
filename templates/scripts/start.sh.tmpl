@@ -24,9 +24,9 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # was invoked from (matches start.ps1.tmpl's Set-Location).
 cd "$script_dir"
 # Preferred GSD-managed tools live under <workspace>/.bin. The additional
-# .kbdb/.gsd entries are retained compatibility lookup paths; this script's
-# executable-resolution behavior is unchanged by these explanatory comments.
-for path_entry in "$script_dir" "$script_dir/.kbdb/bin" "$script_dir/.gsd"; do
+# .kbdb/.gsd entries are retained compatibility lookup paths; .bin is prepended
+# last so it takes highest precedence on PATH.
+for path_entry in "$script_dir" "$script_dir/.kbdb/bin" "$script_dir/.gsd" "$script_dir/.bin"; do
 	export PATH="$path_entry:$PATH"
 done
 
