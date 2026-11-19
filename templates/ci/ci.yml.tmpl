@@ -150,10 +150,13 @@ jobs:
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: '3.12'
-      - name: Install gsd
+      # Resolve this command to a workspace-local .bin materialization in
+      # normal consumer workspaces. Global/package-manager installation is
+      # retained only as legacy compatibility.
+      - name: Materialize workspace-local gsd
         run: {{CI_GSD_INSTALL_COMMAND}}
       - name: Run CI topology-check entrypoint
-        run: bash scripts/ci-topology-check.sh
+        run: PATH="$PWD/.bin:$PATH" bash scripts/ci-topology-check.sh
 
   # Always-reporting aggregation gate. REQUIRE THIS job in branch protection
   # instead of the guarded expensive job: when the expensive job is skipped for a

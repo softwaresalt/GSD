@@ -7,7 +7,13 @@ applyTo: '**'
 
 This document defines the reference architecture for the 10 irreducible primitives that compose any effective agent harness. Use this as a guide when creating, modifying, or reviewing harness templates and installed harness artifacts.
 
-gsd operates as a global tool: templates and schemas live in the gsd installation (`gsd_home`), and only the generated harness artifacts are installed into target workspaces. All artifact paths below refer to locations in the target workspace after installation. The templates that produce them live in `{gsd_home}/templates/`.
+GSD operates as a workspace-local tool: executables and tool dependencies live
+under the repository-root `.bin/`, while the workspace owns generated
+artifacts, state, and configuration. Templates and schemas are read from the
+workspace-local asset bundle (or a trusted GSD development checkout when
+maintaining GSD itself); they are not extracted into a consumer repository and
+they do not come from a shared runtime by default. Existing `gsd_home`
+resolution and user-home lookup remain legacy compatibility behavior only.
 
 ## Capability-Pack Overlay Pattern
 

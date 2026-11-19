@@ -10,9 +10,10 @@ repositories that serve as source material for curating community templates in
 `templates/community/`.
 
 These repositories are **never deployed to target workspaces** and are
-**not included in the gsd PyPI wheel** (they are not listed in
-`pyproject.toml` distribution targets). End-users who install from PyPI with
-`python -m pip install gsd` never encounter the submodule trees.
+**not included in the distributable GSD asset bundle**. A legacy PyPI package
+is a separate compatibility distribution path; it is not the recommended
+way to provision a workspace sandbox and does not make the reference trees a
+runtime dependency.
 
 The submodules are registered in `.gitmodules` and can be initialised
 individually by maintainers when deeper exploration of a reference repository
@@ -293,7 +294,7 @@ Each entry contains:
 | `title` / `description` | Human-readable summary detailed enough for the installer to assess relevance |
 | `source_repo` / `source_path` | Attribution to the upstream reference repository and original file |
 | `license` | License of the source repository |
-| `template_path` | Path to the `.tmpl` file relative to `gsd_home` |
+| `template_path` | Path to the `.tmpl` file inside the workspace-local GSD bundle/source selected as `gsd_home` |
 | `applicable_profiles` | Technology profile tags this template applies to (e.g., `any`, `python`, `web-app`) |
 | `prerequisite_packs` | Capability packs required for the template to be useful |
 | `tags` | Freeform tags for categorization and search |
@@ -304,7 +305,7 @@ Each entry contains:
 
 During Step 1.3a of the install-harness skill, the installer:
 
-1. Reads the registry from `gsd_home`
+1. Reads the registry from the workspace-local bundle/source selected as `gsd_home`
 2. Filters entries by `applicable_profiles` and `prerequisite_packs`
 3. Ranks matches by profile overlap and primitive relevance
 4. Presents the ranked list to the operator for opt-in selection

@@ -73,13 +73,17 @@ The 10 primitives are the irreducible architecture. Flag changes that:
 - Break the pipeline sequence without updating all references (pipeline: Brainstorm/Deliberate/Spike → Plan → Plan-Harden (when needed) → Review → Harvest → Harness → Build → Review → PR → Fix-CI → Runtime Verification → Operational Closure)
 - Violate the 2-hour rule for task granularity without explicit justification
 
-### 7. Global Tool / Local Output Boundary
+### 7. Workspace Sandbox and Local Tool Boundary
 
-gsd engine files (templates, schemas, `.github/` agents and skills that power gsd itself) must never be mixed with target workspace output artifacts. Flag any change that:
+GSD tooling, assets, generated harness artifacts, and mutable state must remain
+owned by the current workspace. Workspace executables normally live under
+`.bin/`; generated artifacts and workspace state live in their normal
+repository paths. Flag any change that:
 
-- Writes gsd engine files to a target workspace path
-- References `gsd_home` paths in generated output templates
-- Puts generated artifacts in the gsd installation directory
+- Writes outside the current workspace
+- Makes normal execution depend on user-home or global discovery
+- References a shared `gsd_home` in generated output
+- Confuses the `.gsd/` compatibility runtime mirror with the preferred `.bin/` tool location
 
 ### 8. Environment Agnosticism
 

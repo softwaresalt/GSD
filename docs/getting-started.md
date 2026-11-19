@@ -1,6 +1,6 @@
 ---
 title: Getting Started
-description: Install gsd globally, configure your workspace, install a harness, and verify the results
+description: Install GSD inside one workspace, configure the harness, and verify the result
 doc_type: guide
 source: docs/getting-started.md
 ---
@@ -9,33 +9,48 @@ source: docs/getting-started.md
 
 ## Overview
 
-gsd is installed once to a global location and invoked against target workspaces. The target workspace receives only the generated harness artifacts — never gsd engine files, templates, or schemas.
+GSD is installed and executed inside each workspace. The workspace's `.bin/`
+directory owns GSD and supporting tools; `.gsd/` owns configuration and
+workspace state; generated harness artifacts live in the repository's normal
+documentation and `.github/` paths.
 
 ```text
-┌──────────────────────────┐       ┌──────────────────────────┐
-│  gsd (global)    │       │  target workspace        │
-│  ~/.gsd/         │       │  ~/projects/my-app/      │
-│                          │       │                          │
-│  templates/              │──────▶│  AGENTS.md               │
-│  schemas/                │ reads │  .github/agents/         │
-│  .github/agents/         │ tmpl, │  .github/skills/         │
-│  .github/skills/         │ writes│  .github/instructions/   │
-│                          │ output│  .github/policies/       │
-│                          │       │  .backlog/               │
-│                          │       │  .gsd/           │
-└──────────────────────────┘       └──────────────────────────┘
+trusted distribution ──copy──▶ my-project/
+                               .bin/gsd(.exe)
+                               .bin/gsd-assets.zip
+                               .bin/<workspace tools>
+                               .github/<installed harness>
+                               .gsd/<profile, manifest, config>
+                               AGENTS.md
 ```
 
-## Step 1: Install gsd Globally
+## Step 1: Install GSD for This Workspace
 
-GSD is distributed as a two-file package (`gsd` / `gsd.exe` + `gsd-assets.zip`) with native `gsd install` and `gsd update` commands — no `.ps1` or `.sh` installer scripts required. Full details live in the authoritative **[Installation](installation.md)** guide. In short:
+GSD is distributed as a two-file package (`gsd` / `gsd.exe` +
+`gsd-assets.zip`). Copy those files from a trusted release into the workspace's
+root `.bin/`; keep every other enabled tool in that same directory. Full
+details live in the authoritative **[Installation](installation.md)** guide.
 
 ```bash
-gsd update                              # install or update ~/.gsd/gsd + ~/.gsd/gsd-assets.zip
-gsd install --bootstrap --preset full   # bootstrap, register environment, and scaffold .gsd/config.yaml
+./.bin/gsd update --workspace . --target-dir ./.bin --register none
+./.bin/gsd install --workspace . --home ./.bin --preset full --register none
+for entry in \
+  .github/agents/auto-mergeinstall.agent.md \
+  .github/agents/auto-tune.agent.md \
+  .github/skills/install-harness/SKILL.md \
+  .github/skills/tune-harness/SKILL.md \
+  .github/skills/workspace-discovery/SKILL.md \
+  .github/prompts/install-harness.prompt.md \
+  .github/prompts/tune-harness.prompt.md; do
+  [ -e "$entry" ] || ./.bin/gsd bundle extract-file "$entry" --output "$entry" --gsd-home ./.bin
+done
 ```
 
-Then verify with `gsd home` and `gsd version`. See [Installation](installation.md) for all flags and `gsd_home` resolution order.
+On Windows use `.\.bin\gsd.exe` (and the equivalent `if (-not (Test-Path -LiteralPath $entry))` loop shown in the [README](../README.md#quick-start)). Because `--register none` skips global registration, extracting missing copies of the installer/tuner agents (`auto-mergeinstall.agent.md`, `auto-tune.agent.md`), install/tune/discovery skills (`install-harness/SKILL.md`, `tune-harness/SKILL.md`, `workspace-discovery/SKILL.md`), and prompts (`install-harness.prompt.md`, `tune-harness.prompt.md`) into `.github/` makes `/install-harness`, `/tune-harness`, **Auto-MergeInstall**, and **Auto-Tune** discoverable locally by your AI client; route updates to existing files through the reviewed merge/backup workflow (`/install-harness` or `/tune-harness`). Verify with `./.bin/gsd home` and
+`./.bin/gsd version`. See [Installation](installation.md) for all flags and
+the legacy `gsd_home` compatibility order. Current `gsd install` may mirror a
+runtime into `.gsd/`; treat that as compatibility state, not the preferred
+tool-install directory.
 
 ## Step 2: Configure Your Workspace (Optional)
 
@@ -252,10 +267,14 @@ Generate artifacts to a staging directory without installing:
 
 ## What Gets Installed in the Target
 
-The target workspace receives only generated harness artifacts:
+The workspace receives generated harness artifacts plus its own tool runtime:
 
 ```text
 target-workspace/
+  .bin/
+    gsd(.exe)                            # Workspace-local GSD
+    gsd-assets.zip                       # Workspace-local distribution bundle
+    {enabled tool executables}           # backlogit, Engram, kbdb, launchers
   AGENTS.md                              # Root agent instructions (adapted to tech stack)
   .github/
     copilot-instructions.md              # Shared development guidelines
@@ -344,7 +363,10 @@ target-workspace/
     harness-manifest.yaml                # Installation tracking (includes gsd_home)
 ```
 
-**Not installed in the target**: gsd templates, schemas, installer/tuner agents, documentation, or any engine files.
+**Not extracted into the repository**: GSD's `templates/` or `schemas/`
+source trees. They are read from the workspace-local Zip bundle. The installed
+`.github/` agents and skills are generated or copied workspace artifacts, not
+references to a shared user-home installation.
 
 ### Review Personas
 
@@ -443,14 +465,12 @@ If you want to drive the lifecycle manually instead of using the workflow entryp
 To get new templates, improved agents, and updated schemas:
 
 ```bash
-# If installed with pip
-python -m pip install --upgrade gsd
-
-# If installed with git clone
-cd ~/.gsd && git pull
+./.bin/gsd update --workspace . --target-dir ./.bin --register none
 ```
 
-If your existing install still points at `git+https://github.com/softwaresalt/GSD.git` or an older `uv tool` environment, switch once to the PyPI wheel by uninstalling the current install first (`python -m pip uninstall gsd` for pip Git-URL installs, `uv tool uninstall gsd` for uv installs) and then running `python -m pip install gsd` so future upgrades use the published wheel instead of a Git checkout.
+Pip, `uv tool`, Git-clone, `~/.gsd`, and user-home registrations are legacy
+distribution/compatibility paths. They are not a sandbox-local setup and
+should not be used for the recommended workspace-owned installation.
 
 Existing target workspace harnesses are not affected until you run the tuner against them. The tuner will detect template improvements and propose updates.
 

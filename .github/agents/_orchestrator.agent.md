@@ -119,7 +119,10 @@ Per-closure destructive approval for the mutating `gsd shipment cascade-close` i
 
 ## Domain Context
 
-gsd is a globally-installed agent harness framework. The product is templates, schemas, skills, and documentation — not application code.
+gsd is a workspace-local agent harness framework. Executables and supporting
+tools normally live in the current workspace's root `.bin/` directory. The
+product is templates, schemas, skills, and documentation — not application
+code.
 
 ## Backlog Tool
 

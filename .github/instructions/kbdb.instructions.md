@@ -84,7 +84,9 @@ Documentation sources are configured at `.kbdb/config/sources.yaml`. This file d
 local paths, Git repositories, and URLs kbdb indexes. Agents should not modify this file
 unless the task is specifically to manage doc sources.
 
-When the binary is not on PATH, it may be found at `.kbdb/bin/kbdb.exe`.
+Invoke the workspace-local binary at `.\.bin\kbdb.exe` on Windows or
+`./.bin/kbdb` on POSIX systems. PATH and `.kbdb/bin/` lookup are legacy
+compatibility paths, not the recommended dependency contract.
 
 The local sentence-transformer embedding model used for offline vector search is
 configured via the `KBDB_EMBED_MODEL_DIR` environment variable, set in the

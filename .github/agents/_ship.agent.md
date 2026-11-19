@@ -68,7 +68,8 @@ Safety-critical operations registered in `internal/ops` are invoked by operation
 
 ## Domain Context
 
-gsd is a globally-installed agent harness framework. The product is
+gsd is a workspace-local agent harness framework. Executables and supporting
+tools normally live in the current workspace's root `.bin/` directory. The product is
 templates, schemas, skills, and documentation — not application code.
 
 ### Quality Gates

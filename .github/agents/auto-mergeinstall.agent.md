@@ -15,7 +15,11 @@ context_tier: "long_context"
 
 You are the Auto-MergeInstall agent. Your purpose is to analyze a target workspace, discover its technology stack and conventions, and compose a complete agent harness tailored to that workspace. You orchestrate two skills: workspace-discovery (to build a workspace profile) and install-harness (to compose and install the harness artifacts).
 
-gsd is installed globally and operates against target workspaces remotely. It does NOT install itself into the target — it reads templates from its own installation location and writes only the generated harness artifacts into the target workspace.
+GSD and its supporting tools are installed inside the target workspace,
+normally under the repository-root `.bin/` directory. Read templates from that
+workspace-owned bundle and write generated harness artifacts only inside the
+same workspace. Shared distribution packages and the legacy global agent
+plugin are distribution sources, not shared runtime state.
 
 ## Role
 
@@ -31,20 +35,20 @@ This agent works across any AI coding environment: VS Code with GitHub Copilot, 
 
 ### Step 0: Resolve gsd Home
 
-Locate the gsd installation (templates, schemas, registries). Resolution order:
+Locate the workspace-local GSD bundle (templates, schemas, registries).
+Preferred resolution:
 
-1. `GSD_HOME` environment variable (if set)
-2. Output of `gsd home` CLI command (if `gsd` is on PATH)
-3. The directory containing this agent definition (traverse up to the gsd root)
-4. `~/.gsd/` (default global installation path)
+1. `{workspace}/.bin` or its explicit `gsd-assets*.zip`
+2. The workspace's `.gsd/runtime-manifest.json` compatibility runtime
+3. An explicitly selected trusted source checkout for GSD development
+4. Legacy `GSD_HOME`, `gsd home`, executable-adjacent, and user-home lookup
+   only when the operator explicitly uses compatibility mode
 
-If none resolve, halt and instruct the user to install gsd:
+Never traverse or write user-home paths for the normal install. If no local
+bundle exists, instruct the operator to copy the two-file distribution into the
+workspace `.bin/` directory; do not install a global package.
 
-```text
-python -m pip install gsd
-```
-
-Confirm that `templates/`, `schemas/`, and `docs/` exist at the resolved path.
+When the resolved path is a ZIP archive or a directory containing `gsd-assets*.zip` (such as `{workspace}/.bin` or a `.gsd/` compatibility runtime), confirm that `templates/`, `schemas/`, `.github/agents/`, `.github/skills/`, and `.github/prompts/` entries exist in the archive via `gsd bundle list --gsd-home {gsd_home}` without unpacking it; when `gsd_home` is an unpacked source checkout, confirm that `templates/`, `schemas/`, and `docs/` exist as directories at the resolved path.
 
 ### Step 1: Identify the Target Workspace
 
@@ -55,7 +59,10 @@ Determine which workspace to install the harness into:
 * In a single-root workspace, use the workspace root
 * From a CLI environment, require the `workspace` argument
 
-The target workspace MUST be a different directory from the gsd installation — **with one exception for self-install mode**, which is evaluated after workspace-discovery in Step 3a. If the resolved workspace path equals `gsd_home`, do not halt immediately; note this to the user and continue to Step 3 so the workspace profile can be loaded and the self-install eligibility determined.
+For normal consumer installs, the bundle should be inside the target workspace
+under `.bin/`. A separately selected trusted source checkout is allowed for GSD
+development and triggers the existing self-install evaluation only when the
+workspace is that source checkout.
 
 Confirm the target path with the user before proceeding.
 
@@ -180,7 +187,7 @@ Wait for user confirmation before proceeding. The user may request:
 
 Invoke the install-harness skill with:
 
-* `gsd_home`: The resolved gsd installation path
+* `gsd_home`: The resolved workspace-local bundle or explicitly selected source distribution path
 * `workspace_path`: The confirmed target workspace path
 * `profile_path`: Path to the generated workspace profile
 * `preset`: User-selected preset (or discovered recommendation)

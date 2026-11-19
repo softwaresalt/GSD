@@ -23,7 +23,10 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Anchor every child process to the workspace regardless of where this script
 # was invoked from (matches start.ps1.tmpl's Set-Location).
 cd "$script_dir"
-for path_entry in "$script_dir" "$script_dir/.kbdb/bin" "$script_dir/.gsd"; do
+# Preferred GSD-managed tools live under <workspace>/.bin. The additional
+# .kbdb/.gsd entries are retained compatibility lookup paths; .bin is prepended
+# last so it takes highest precedence on PATH.
+for path_entry in "$script_dir" "$script_dir/.kbdb/bin" "$script_dir/.gsd" "$script_dir/.bin"; do
 	export PATH="$path_entry:$PATH"
 done
 
@@ -49,12 +52,11 @@ if [[ -f "$env_local" ]]; then
 fi
 
 # ── GitHub Copilot CLI ──────────────────────────────────────────────────────
-# This script does NOT install or refresh Auto-MergeInstall / Auto-Tune.
-# Those are GLOBAL agents provided by the gsd global CLI --
-# the versions used when upgrading gsd -- and are intentionally NOT
-# copied into this workspace's local agent config, where a stale copy would
-# shadow the global agent during an upgrade. Upgrade them globally with
-# `gsd setup-copilot-cli`.
+# This script does NOT install or refresh agents from a global source.
+# Auto-MergeInstall / Auto-Tune should come from this workspace's installed
+# `.github/agents/` content and the workspace-local GSD distribution. Any
+# client-level global copy is legacy compatibility state and can shadow newer
+# workspace-owned agents; update the workspace through its local tuner.
 #
 # COPILOT_HOME/ENGRAM_DATA_DIR redirect AI-tool state to workspace-local
 # hidden directories so agent memories, checkpoints, and database files are

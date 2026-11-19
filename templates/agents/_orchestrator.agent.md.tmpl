@@ -491,15 +491,15 @@ before any P-013.5 invocation-time resolution above is performed:
    never in place of — `verify-workspace`'s own compatibility classification.
    Only once the precheck passes, validate the config against the harness-config
    schema version matching the document's own `schema_version` before resolving any role or escalation route from it. Installed
-   target workspaces do not receive the engine's `schemas/` directory -- the
-   schema lives in the gsd installation
+   target workspaces do not receive an extracted engine `schemas/` directory --
+   the schema remains in the workspace-local GSD bundle
    (`{gsd_home}/schemas/harness-config/<schema_version>.schema.json` for the document's own version; the root `harness-config.schema.json` tracks only the current version; per Core Rule 3 and
    `harness-architecture.instructions.md`), never assumed workspace-relative.
-   Resolve `gsd_home` via the same order used elsewhere in this agent
-   (`GSD_HOME` env var → `gsd home` CLI → the directory
-   containing this agent definition, traversed up → `~/.gsd/`), then
-   run the globally installed CLI:
-   `gsd verify-workspace --workspace {workspace_path} --gsd-home {gsd_home} --json`
+   Resolve the workspace-owned bundle under `{workspace_path}/.bin` and pass it
+   explicitly. Legacy `GSD_HOME`, `gsd home`, `.gsd/`, and user-home lookup
+   remain compatibility paths, never the normal recommendation. Then run the
+   workspace-local CLI:
+   `./.bin/gsd verify-workspace --workspace {workspace_path} --gsd-home {workspace_path}/.bin --json`
    and inspect the harness-config schema result (`strict_schema_blockers` for
    the `config` contract) for anything beyond the two precheck conditions above.
    Do not assume a `uv run`/Python-project-local invocation is available in the
