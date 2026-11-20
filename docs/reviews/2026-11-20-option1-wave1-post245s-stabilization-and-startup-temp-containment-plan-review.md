@@ -14,13 +14,20 @@ attempts:
       p1_open: 0
       plan_revision: 2
       verdict: PASS
-latest_artifact: docs/reviews/2026-11-20-option1-wave1-post245s-stabilization-and-startup-temp-containment-plan-review.md
-latest_attempt: 2
+    - artifact: docs/reviews/2026-11-20-option1-wave1-post245s-stabilization-and-startup-temp-containment-plan-review-attempt-03.md
+      attempt: 3
+      dispatch_mode: multi-agent
+      p0_open: 0
+      p1_open: 0
+      plan_revision: 3
+      verdict: PASS
+latest_artifact: docs/reviews/2026-11-20-option1-wave1-post245s-stabilization-and-startup-temp-containment-plan-review-attempt-03.md
+latest_attempt: 3
 p0_open: 0
 p1_open: 0
 plan_id: option1-wave1-post245s-stabilization-and-startup-temp-containment
 plan_path: docs/plans/2026-11-20-option1-wave1-post245s-stabilization-and-startup-temp-containment-plan.md
-plan_revision: 2
+plan_revision: 3
 title: 'Plan Review Manifest: Option 1 (Wave 1 / Track A) — Post-245-S Stabilization and Startup-Script In-Repo Temp Containment Completion (239-F / 246-S)'
 verdict: PASS
 ---
@@ -28,6 +35,30 @@ verdict: PASS
 # Plan Review Manifest: Option 1 (Wave 1 / Track A) — Post-`245-S` Stabilization and Startup-Script In-Repo Temp Containment Completion (`239-F` / `246-S`)
 
 ## Latest Review Summary
+
+### Attempt 3 Summary (Plan Revision 3 — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
+
+* `dispatch_mode: multi-agent`
+* `decision: PASS`
+* **Plan Hardening Requirement (`P-006`)**: Required (`yes`) and **satisfied** in Section 4 (`4.1`–`4.5`).
+* **Personas Dispatched (`TOOL_OK: reviewer-subagent-dispatch`)**:
+  - `Architecture Strategist` (`gpt-6.1-sol` anchor route — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
+  - `Scope Boundary Auditor` (subagent — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
+  - `Constitution Reviewer` (subagent — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
+  - `Security Lens Reviewer` (subagent — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
+  - `rubber-duck` (`Correctness Reviewer` adversarial & evidence-consistency critic — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
+
+1. **Part A Evidence Consistency & `HEAD` Line-Citation Fixes — VERIFIED**:
+   - Plan frontmatter updated to `revision: 3`, `plan_revision: 3`, `plan_review_cycles: 3`, `status: "approved"`, and all `pre-review` invocations standardized to `gsd gate pre-review --base main --json`.
+   - Exact `HEAD` line citations verified across `internal/ops/exec.go` (`137`, `155–177`), `scripts/convert-to-gsd.ps1` (`281–420`, `386–405` vs preserved `407–419`, `438`, `671`, `1311–1316`), `internal/ops/reviewlock_unix.go` (`77–84`), `internal/ops/reviewlock_windows.go` (`48–89`, `108–116`), `internal/gates/line_endings.go` (`141–271`, `268`, `363–414`, `416–462`), `internal/ops/verifyrunner.go` (`678–715`, `717–773`), and `start.ps1` (`57–59` vs `60–63`) across Deliberation, Plan Revision 3, and `.backlogit/queue/239*.md`.
+2. **Part B Technical Plan & Task Soundness Fixes — VERIFIED**:
+   - **Candidate-Overlay Snapshot Verification & `--capture-baseline` (`Section 1.1`, `U11`, `Section 4.4`, `Section 5`)**: Explicit `gsd gate pipeline-topology --workspace . --mode agent --shipment 246-S --phase pre_claim --capture-baseline --json` command specified; snapshot verification inside `.gsd/runtime/tmp/verify-snapshot-246-S` overlays modified/new/deleted candidate working-tree paths (excluding foreign/runtime `.mcp.json` and `.gsd/carry-forward.yaml`), records the candidate tree digest, clears `GSD_HOME`, and builds `go build -o .bin/gsd.exe ./cmd/gsd` inside the snapshot before running unfiltered `go test -count=1 ./...` and CLI gates.
+   - **`P-004` Compilable Non-Panicking RED Stubs (`239.001-T`..`239.007-T`)**: Every `harness-surface:harness-architect` task defines a concrete compilable non-panicking, non-skipping production RED stub and deterministic `<task_id>:<TestName>` RED roster test while keeping existing package tests GREEN in T2.
+   - **Validation-Before-Mutation in `convert-to-gsd.ps1` (`239.002-T`)**: Step 0 pre-scans `.autoharness` via a non-following `Test-IsReparsePoint` queue and stages release downloads/checksum validation in contained `.gsd-migrate-tmp-$PID` **before** Step 1 mutates `.autoharness` (preventing half-migrated state on failure while preserving atomic `git mv -- '.autoharness' '.gsd'`), relocating post-Step-1 via StrictMode-safe `Split-Path -Leaf $resolvedBundle`.
+   - **Directory-Backed `home` Containment (`239.003-T`) & Startup Classifier Boundary (`239.008-T`)**: `skillrefs.go` enforces `hasContainedRegularSkillFile` across both `workspacePath` and directory-backed `home` (`!home.IsZip()` via `home.SourcePath()`), and `P-021 C2` `DEFERRED SCOPE EXPANSION` stash entries `266FA048` (`internal/bundle/bundle.go` `Exists`/`List` directory-mode traversal) and `0E1BD25A` (`internal/startupscript/startupscript.go` `1.2.0` legacy classifier bump) are captured in `.backlogit/stash.jsonl`.
+   - **100% Rooted Go `1.24.0` `os.Root` Lock & CAS Metadata Architecture (`239.004-T` & `239.005-T`)**: `U4` exposes handle-relative `acquireOSLockFileInRoot(dirRoot *os.Root, lockLeaf string)` (`Flock` on Unix, `LockFileEx` at `0x7fffffff` on Windows), and `U5` executes 100% of post-`os.OpenRoot(parentDir)` operations inside `dirRoot` (zero pathname mutations, zero external artifacts on parent swap, `nlink == 1` at every instant, zero `0`-byte/partial lock visibility, crashed `0`-byte orphan recovery under `.recover`, and `pid=0` script-lock preservation).
+
+---
 
 ### Attempt 2 Summary (Plan Revision 2 — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
 
