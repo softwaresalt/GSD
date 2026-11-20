@@ -28,13 +28,20 @@ attempts:
       p1_open: 0
       plan_revision: 4
       verdict: PASS
-latest_artifact: docs/reviews/2026-11-20-option1-wave1-post245s-stabilization-and-startup-temp-containment-plan-review-attempt-04.md
-latest_attempt: 4
+    - artifact: docs/reviews/2026-11-20-option1-wave1-post245s-stabilization-and-startup-temp-containment-plan-review-attempt-05.md
+      attempt: 5
+      dispatch_mode: multi-agent
+      p0_open: 0
+      p1_open: 0
+      plan_revision: 5
+      verdict: PASS
+latest_artifact: docs/reviews/2026-11-20-option1-wave1-post245s-stabilization-and-startup-temp-containment-plan-review-attempt-05.md
+latest_attempt: 5
 p0_open: 0
 p1_open: 0
 plan_id: option1-wave1-post245s-stabilization-and-startup-temp-containment
 plan_path: docs/plans/2026-11-20-option1-wave1-post245s-stabilization-and-startup-temp-containment-plan.md
-plan_revision: 4
+plan_revision: 5
 title: 'Plan Review Manifest: Option 1 (Wave 1 / Track A) — Post-245-S Stabilization and Startup-Script In-Repo Temp Containment Completion (239-F / 246-S)'
 verdict: PASS
 ---
@@ -42,6 +49,28 @@ verdict: PASS
 # Plan Review Manifest: Option 1 (Wave 1 / Track A) — Post-`245-S` Stabilization and Startup-Script In-Repo Temp Containment Completion (`239-F` / `246-S`)
 
 ## Latest Review Summary
+
+### Attempt 5 Summary (Plan Revision 5 — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
+
+* `dispatch_mode: multi-agent`
+* `decision: PASS`
+* **Plan Hardening Requirement (`P-006`)**: Required (`yes`) and **satisfied** in Section 4 (`4.1`–`4.5`).
+* **Personas Dispatched (`TOOL_OK: reviewer-subagent-dispatch`)**:
+  - `Architecture Strategist` (`gpt-6.1-sol` anchor route — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
+  - `Scope Boundary Auditor` (subagent — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
+  - `Constitution Reviewer` (subagent — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
+  - `Security Lens Reviewer` (subagent — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
+  - `rubber-duck` (`Correctness Reviewer` adversarial & evidence-consistency critic — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
+
+1. **Fail-Closed `0`-Byte Lock Handling & `DFAE249E` Atomic Shell Publication Gate (`239.005-T`, Deliberation `D4`, Plan `U5`) — VERIFIED**:
+   - Removed `0`-byte lock reaping (`staleEmptyLockGrace`) from `tryRecoverStaleSharedFileLockLocked` (`internal/ops/caswrite.go`): `if len(data) == 0 { return false, nil }` fails closed on `0`-byte locks regardless of file age, just like non-JSON YAML script locks (`json.Unmarshal(data, &meta) != nil -> false, nil`) and `pid=0` JSON script locks (`meta.PID <= 0 -> false, nil`), preserving **100% mutual exclusion** if `scripts/acquire_lock.sh` (`lines 205–206`) is `SIGSTOP`-paused or delayed after `noclobber` (`> "$LOCKFILE"`) before its write completes.
+   - Under rooted `.recover` serialization (`acquireOSLockFileInRoot(dirRoot, lockLeaf+".recover")`), Go lock publication (`O_CREATE|O_EXCL` -> `Write` -> `Sync` -> `InspectRegularSingleLinkFile` -> `Stat` -> `Close`, with rollback `dirRoot.Remove(lockLeaf)` inside `dirRoot` on write/sync/stat/parent-check failure before releasing `.recover`) is **100% atomic** with respect to all Go readers, writers, and releasers (`acquireSharedFileLock`, `TryRecoverStaleSharedFileLock`, `sharedFileLock.checkOwnership`, and `VerifyAndRemoveOwnedLockFile` / `sharedFileLock.release`), while `0`-byte crash-orphan reaping is gated on `P-021 C2` stash `DFAE249E`'s `scripts/acquire_lock.sh` + `templates/skills/file-lock/scripts/acquire_lock.sh` temp-file + `ln` link-and-unlink atomic publication.
+2. **Bounded `.recover` Acquisition Window on Ownership & Release (`releaseRecoverLockBudget = 30 * time.Second`) (`239.005-T`, Deliberation `D4`, Plan `U5`) — VERIFIED**:
+   - Because `.recover` is an OS-kernel-released lock (`Flock` on Unix, `LockFileEx` on Windows — automatically dropped by the kernel on process exit/crash and held only across microsecond local file operations), `VerifyAndRemoveOwnedLockFile` (`sharedFileLock.release()`) and `sharedFileLock.checkOwnership()` retry `ErrRecordingActive` contention across package-private `var releaseRecoverLockBudget = 30 * time.Second` (`1ms`..`25ms` backoff steps capped at remaining budget, failing closed immediately without sleeping on `ErrPathEscape` or non-`ErrRecordingActive` errors, and fast-overridable in unit tests via `t.Cleanup` without slow sleeps) so heavy contention never strands a live process's own lock.
+3. **Cross-Artifact Parity Across Deliberation, Plan Revision 5, `239-F` / `239.001-T`..`239.011-T`, and Stash `DFAE249E` — VERIFIED**:
+   - Verified `0` stale `staleEmptyLockGrace` references, exact `Revision 5` alignment across `239-F` and `239.001-T`..`239.011-T`, `25` unique files (`<= 3` files/task, `0` inter-task overlaps, `0` overlap with foreign `.gsd/carry-forward.yaml` and `.mcp.json`), and complete `P-021 C2` metadata on `DFAE249E`.
+
+---
 
 ### Attempt 4 Summary (Plan Revision 4 — `PASS`, `P0=0, P1=0, P2=0, P3=0`)
 
