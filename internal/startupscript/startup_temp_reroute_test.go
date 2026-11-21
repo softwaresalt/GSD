@@ -1,0 +1,796 @@
+package startupscript
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+const startupTempMarker = "239.010-T:TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment"
+
+func TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment(t *testing.T) {
+	root := repoRootForPrePushTest(t)
+	bash := findBashForTest(t)
+
+	paths := []struct {
+		path  string
+		isPS1 bool
+	}{
+		{"start.ps1", true},
+		{filepath.FromSlash("templates/scripts/start.ps1.tmpl"), true},
+		{"start.sh", false},
+		{filepath.FromSlash("templates/scripts/start.sh.tmpl"), false},
+	}
+	contents := make(map[string]string, len(paths))
+	for _, item := range paths {
+		data, err := os.ReadFile(filepath.Join(root, item.path))
+		if err != nil {
+			t.Fatalf("%s: read %s: %v", startupTempMarker, item.path, err)
+		}
+		text := string(data)
+		contents[item.path] = text
+		for _, required := range []string{"AGENT_TEMP_DIR", "TEMP", "TMP", "TMPDIR", "GIT_CEILING_DIRECTORIES", "Refusing symlink"} {
+			if !strings.Contains(text, required) {
+				t.Fatalf("%s: %s missing %q", startupTempMarker, item.path, required)
+			}
+		}
+		for _, forbidden := range []string{
+			"GSD_STARTUP_TEST_HOOK",
+			"GSD_TEST_",
+			"STARTUP_TEMP_REROUTE_HOOK",
+			"STARTUP_ANCESTOR_SWAP",
+		} {
+			if strings.Contains(text, forbidden) {
+				t.Fatalf("%s: %s contains production backdoor hook %q", startupTempMarker, item.path, forbidden)
+			}
+		}
+		if item.isPS1 {
+			for _, required := range []string{"CreateFileW", "0x3", "/bin/sh", "mkdir -- \"$seg\""} {
+				if !strings.Contains(text, required) {
+					t.Fatalf("%s: %s missing PowerShell containment literal %q", startupTempMarker, item.path, required)
+				}
+			}
+			if strings.Contains(text, "FILE_SHARE_DELETE") {
+				t.Fatalf("%s: %s names forbidden FILE_SHARE_DELETE", startupTempMarker, item.path)
+			}
+		} else {
+			if strings.Contains(text, "mkdir -p") {
+				t.Fatalf("%s: %s invokes forbidden mkdir -p", startupTempMarker, item.path)
+			}
+			for _, required := range []string{"cd -P -- \"$REPO_ROOT\"", "mkdir -- \"$seg\"", "logical_norm", "physical_norm"} {
+				if !strings.Contains(text, required) {
+					t.Fatalf("%s: %s missing Bash containment literal %q", startupTempMarker, item.path, required)
+				}
+			}
+		}
+	}
+
+	renderedPS1 := renderStartupScript(contents[filepath.FromSlash("templates/scripts/start.ps1.tmpl")], true)
+	renderedSH := renderStartupScript(contents[filepath.FromSlash("templates/scripts/start.sh.tmpl")], false)
+	canonicalTempBase, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("bash behavioral containment", func(t *testing.T) {
+		for _, script := range []struct {
+			name    string
+			content string
+		}{
+			{"installed", contents["start.sh"]},
+			{"template", renderedSH},
+		} {
+			t.Run(script.name, func(t *testing.T) {
+				assertStartupBashBehavior(t, bash, script.content, canonicalTempBase)
+			})
+		}
+	})
+
+	t.Run("powershell behavioral containment", func(t *testing.T) {
+		pwsh := findPowerShellForTest(t)
+		assertStartupPowerShellBehavior(t, pwsh, renderedPS1, canonicalTempBase, false)
+		if runtime.GOOS == "windows" {
+			assertStartupPowerShellBehavior(t, pwsh, contents["start.ps1"], canonicalTempBase, true)
+		}
+	})
+
+	t.Run("symlinked entrypoints refuse", func(t *testing.T) {
+		assertStartupSymlinkRefusal(t, bash, renderedSH, false)
+		pwsh := findPowerShellForTest(t)
+		assertStartupSymlinkRefusal(t, pwsh, renderedPS1, true)
+		if runtime.GOOS == "windows" {
+			assertStartupSymlinkRefusal(t, pwsh, contents["start.ps1"], true)
+		}
+		assertStartupSymlinkRefusal(t, bash, contents["start.sh"], false)
+	})
+
+	t.Run("raced ancestor swap stays contained", func(t *testing.T) {
+		if bashCanAccessWindowsWorkspace(bash) {
+			assertStartupAncestorSwapContainment(t, bash, renderedSH, false)
+		}
+		pwsh := findPowerShellForTest(t)
+		assertStartupAncestorSwapContainment(t, pwsh, renderedPS1, true)
+	})
+
+	t.Run("windows pinned handle blocks rename", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("requires Windows handle sharing semantics")
+		}
+		assertStartupWindowsPinnedRenameBlock(t, findPowerShellForTest(t))
+	})
+
+	t.Run("non git workspace without git", func(t *testing.T) {
+		plain := filepath.Join(canonicalTempBase, "plain-"+safeStartupLeaf(t))
+		if err := os.MkdirAll(plain, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if bashCanAccessWindowsWorkspace(bash) {
+			if !runBashStartupProbe(t, bash, renderedSH, plain, "", map[string]string{
+				"PATH": filepath.Join(canonicalTempBase, "no-tools"),
+			}) {
+				t.Fatal("Bash startup unexpectedly failed without git on PATH")
+			}
+		}
+		pwsh := findPowerShellForTest(t)
+		if !runPowerShellStartupProbe(t, pwsh, renderedPS1, plain, "", map[string]string{
+			"PATH": filepath.Join(canonicalTempBase, "no-tools"),
+		}) {
+			t.Fatal("PowerShell startup unexpectedly failed without git on PATH")
+		}
+	})
+
+	t.Run("darwin alias semantics", func(t *testing.T) {
+		assertSandboxedDarwinAliasSemantics(t, bash)
+		if runtime.GOOS == "darwin" {
+			assertNativeDarwinAliasAcceptance(t, bash, contents["start.sh"])
+		}
+	})
+}
+
+func renderStartupScript(text string, isPS1 bool) string {
+	text = strings.NewReplacer(
+		"{{PROJECT_NAME}}", "gsd",
+		"{{COPILOT_EXE_PATH}}", "copilot",
+		"{{COPILOT_CLI_ARGS_PS1}}", "",
+		"{{COPILOT_CLI_ARGS_SH}}", "",
+		"{{ENABLED_SIDECARS_PS1}}", "",
+		"{{ENABLED_SIDECARS_SH}}", "",
+	).Replace(text)
+	if isPS1 {
+		return text
+	}
+	return text
+}
+
+func safeStartupLeaf(t *testing.T) string {
+	t.Helper()
+	return fmt.Sprintf("%d-%d", time.Now().UnixNano(), len(t.Name()))
+}
+
+func assertStartupBashBehavior(t *testing.T, bash, script, base string) {
+	t.Helper()
+	if !bashCanAccessWindowsWorkspace(bash) {
+		t.Skip("available Bash cannot execute Windows workspace paths")
+	}
+	ws := initTempGitRepoForHook(t)
+	defaultTemp := filepath.Join(ws, ".gsd", "runtime", "tmp")
+	cases := []struct {
+		name      string
+		override  string
+		want      string
+		envLocal  string
+		setupLink bool
+		envLink   bool
+	}{
+		{name: "absent", want: defaultTemp},
+		{name: "env local", envLocal: "AGENT_TEMP_DIR=.gsd/runtime/from-env-local\n", want: filepath.Join(ws, ".gsd", "runtime", "from-env-local")},
+		{name: "symlink env local", envLink: true, want: defaultTemp},
+		{name: "relative", override: ".gsd/runtime/custom-tmp", want: filepath.Join(ws, ".gsd", "runtime", "custom-tmp")},
+		{name: "external", override: filepath.Join(t.TempDir(), "outside"), want: defaultTemp},
+		{name: "dotdot", override: ".gsd/runtime/../escape", want: defaultTemp},
+		{name: "git", override: ".git/tmp", want: defaultTemp},
+		{name: "delimiter", override: "cache:tmp", want: defaultTemp},
+		{name: "newline", override: "cache\nlink/tmp", want: defaultTemp},
+		{name: "glob", override: "cache[1]/*", want: defaultTemp},
+		{name: "illegal", override: "cache|tmp", want: defaultTemp},
+		{name: "symlink override", override: "linked/tmp", want: defaultTemp, setupLink: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			caseWS := ws
+			if tc.name != "absent" {
+				caseWS = initTempGitRepoForHook(t)
+			}
+			want := tc.want
+			if caseWS != ws {
+				want = strings.ReplaceAll(want, ws, caseWS)
+			}
+			if tc.envLocal != "" {
+				if err := os.WriteFile(filepath.Join(caseWS, ".env.local"), []byte(tc.envLocal), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if tc.envLink {
+					envTarget := filepath.Join(t.TempDir(), "env.local")
+					if err := os.WriteFile(envTarget, []byte("AGENT_TEMP_DIR=.gsd/runtime/escaped\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(envTarget, filepath.Join(caseWS, ".env.local")); err != nil {
+						t.Skipf("symlink unavailable: %v", err)
+					}
+				}
+			}
+			if tc.setupLink {
+				external := t.TempDir()
+				if err := os.Symlink(external, filepath.Join(caseWS, "linked")); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+			}
+			extra := map[string]string{}
+			if tc.override != "" {
+				extra["AGENT_TEMP_DIR"] = tc.override
+			}
+			if !runBashStartupProbe(t, bash, script, caseWS, tc.envLocal, extra) {
+				t.Fatal("startup probe failed")
+			}
+			output := readStartupProbeLog(t, caseWS)
+			assertStartupProbeOutput(t, output, want, caseWS)
+		})
+	}
+}
+
+func assertStartupPowerShellBehavior(t *testing.T, pwsh, script, base string, installed bool) {
+	t.Helper()
+	ws := initTempGitRepoForHook(t)
+	defaultTemp := filepath.Join(ws, ".gsd", "runtime", "tmp")
+	for _, tc := range []struct {
+		name     string
+		override string
+		envLocal string
+		envLink  bool
+		want     string
+	}{
+		{"absent", "", "", false, defaultTemp},
+		{"env local", "", "AGENT_TEMP_DIR=.gsd/runtime/from-env-local\n", false, filepath.Join(ws, ".gsd", "runtime", "from-env-local")},
+		{"symlink env local", "", "", true, defaultTemp},
+		{"relative", ".gsd/runtime/custom-tmp", "", false, filepath.Join(ws, ".gsd", "runtime", "custom-tmp")},
+		{"external", filepath.Join(t.TempDir(), "outside"), "", false, defaultTemp},
+		{"dotdot", ".gsd/runtime/../escape", "", false, defaultTemp},
+		{"dotgit", ".git/tmp", "", false, defaultTemp},
+		{"delimiter", "cache;tmp", "", false, defaultTemp},
+		{"glob", "cache[1]/*", "", false, defaultTemp},
+		{"illegal", "cache|tmp", "", false, defaultTemp},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caseWS := ws
+			if tc.name != "absent" {
+				caseWS = initTempGitRepoForHook(t)
+			}
+			want := strings.ReplaceAll(tc.want, ws, caseWS)
+			extra := map[string]string{}
+			if tc.override != "" {
+				extra["AGENT_TEMP_DIR"] = tc.override
+			}
+			if tc.envLocal != "" {
+				if err := os.WriteFile(filepath.Join(caseWS, ".env.local"), []byte(tc.envLocal), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.envLink {
+				envTarget := filepath.Join(t.TempDir(), "env.local")
+				if err := os.WriteFile(envTarget, []byte("AGENT_TEMP_DIR=.gsd/runtime/escaped\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(envTarget, filepath.Join(caseWS, ".env.local")); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+			}
+			if installed && runtime.GOOS == "windows" {
+				installWindowsStartupFixtures(t, caseWS)
+			}
+			if !runPowerShellStartupProbe(t, pwsh, script, caseWS, "", extra) {
+				t.Fatal("startup probe failed")
+			}
+			assertStartupProbeOutput(t, readStartupProbeLog(t, caseWS), want, caseWS)
+		})
+	}
+}
+
+func runBashStartupProbe(t *testing.T, bash, script, ws, envLocal string, extra map[string]string) bool {
+	t.Helper()
+	start := filepath.Join(ws, "start.sh")
+	if err := os.WriteFile(start, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(ws, "copilot-probe.sh")
+	probeText := `#!/usr/bin/env bash
+set -euo pipefail
+child="$AGENT_TEMP_DIR/probe-child"
+mkdir -- "$child"
+if command -v git >/dev/null 2>&1 && git -C "$child" rev-parse --git-dir >/dev/null 2>&1; then
+  echo "ceiling breach" >&2
+  exit 91
+fi
+printf 'AGENT=%s\nTEMP=%s\nTMP=%s\nTMPDIR=%s\nCEIL=%s\n' "$AGENT_TEMP_DIR" "$TEMP" "$TMP" "$TMPDIR" "$GIT_CEILING_DIRECTORIES" > "$GSD_STARTUP_PROBE_LOG"
+`
+	if err := os.WriteFile(probe, []byte(probeText), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	omit := []string{"AGENT_TEMP_DIR", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "TEMP", "TMP", "TMPDIR"}
+	env := make(map[string]string, len(extra)+2)
+	for key, value := range extra {
+		env[key] = value
+	}
+	env["COPILOT_EXE_PATH"] = probe
+	env["GSD_STARTUP_PROBE_LOG"] = filepath.Join(ws, "probe.log")
+	cmd := exec.Command(bash, start)
+	cmd.Dir = filepath.Dir(ws)
+	cmd.Env = envWithoutKeys(env, omit...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Logf("%s: bash failed: %v\n%s", startupTempMarker, err, out)
+		return false
+	}
+	return true
+}
+
+func runPowerShellStartupProbe(t *testing.T, pwsh, script, ws, envLocal string, extra map[string]string) bool {
+	t.Helper()
+	start := filepath.Join(ws, "start.ps1")
+	if err := os.WriteFile(start, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(ws, "copilot-probe.ps1")
+	probeText := `$child = Join-Path $env:AGENT_TEMP_DIR 'probe-child'
+New-Item -ItemType Directory -Path $child -Force | Out-Null
+$git = Get-Command git -ErrorAction SilentlyContinue
+if ($git) {
+    & $git.Source -C $child rev-parse --git-dir *> $null
+    if ($LASTEXITCODE -eq 0) { throw "ceiling breach" }
+}
+@(
+    "AGENT=$($env:AGENT_TEMP_DIR)"
+    "TEMP=$($env:TEMP)"
+    "TMP=$($env:TMP)"
+    "TMPDIR=$($env:TMPDIR)"
+    "CEIL=$($env:GIT_CEILING_DIRECTORIES)"
+) | Set-Content -LiteralPath $env:GSD_STARTUP_PROBE_LOG -Encoding utf8
+exit 0
+`
+	if err := os.WriteFile(probe, []byte(probeText), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	omit := []string{"AGENT_TEMP_DIR", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "TEMP", "TMP", "TMPDIR"}
+	env := make(map[string]string, len(extra)+2)
+	for key, value := range extra {
+		env[key] = value
+	}
+	env["COPILOT_EXE_PATH"] = probe
+	env["GSD_STARTUP_PROBE_LOG"] = filepath.Join(ws, "probe.log")
+	cmd := exec.Command(pwsh, "-NoProfile", "-NonInteractive", "-File", start)
+	cmd.Dir = filepath.Dir(ws)
+	cmd.Env = envWithoutKeys(env, omit...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Logf("%s: PowerShell failed: %v\n%s", startupTempMarker, err, out)
+		return false
+	}
+	return true
+}
+
+func readStartupProbeLog(t *testing.T, ws string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(ws, "probe.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func assertStartupProbeOutput(t *testing.T, output, wantTemp, ws string) {
+	t.Helper()
+	wantTemp, _ = filepath.EvalSymlinks(wantTemp)
+	for _, prefix := range []string{"AGENT=", "TEMP=", "TMP=", "TMPDIR="} {
+		if !strings.Contains(strings.ToLower(output), strings.ToLower(prefix+wantTemp)) {
+			t.Fatalf("%s: probe output missing %s%s:\n%s", startupTempMarker, prefix, wantTemp, output)
+		}
+	}
+	if !strings.Contains(strings.ToLower(output), strings.ToLower("CEIL=")) ||
+		!strings.Contains(strings.ToLower(output), strings.ToLower(wantTemp)) {
+		t.Fatalf("%s: missing Git ceiling %s:\n%s", startupTempMarker, wantTemp, output)
+	}
+	child := filepath.Join(wantTemp, "probe-child")
+	cmd := exec.Command("git", "-C", child, "rev-parse", "--git-dir")
+	cmd.Env = envWithoutKeys(map[string]string{"GIT_CEILING_DIRECTORIES": wantTemp}, "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
+	if err := cmd.Run(); err == nil {
+		t.Fatalf("%s: git escaped ceiling at %s", startupTempMarker, child)
+	}
+	if entries, err := os.ReadDir(filepath.Join(ws, ".gsd", "runtime", "tmp", "outside")); err == nil && len(entries) != 0 {
+		t.Fatalf("%s: unexpected escaped output entries: %v", startupTempMarker, entries)
+	}
+}
+
+func installWindowsStartupFixtures(t *testing.T, ws string) {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"backlogit", "engram", "kbdb", "bun", "bunx", "github-mcp-server", "gsd"} {
+		path := filepath.Join(ws, ".bin", tool+".exe")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(executable, path); err != nil {
+			data, readErr := os.ReadFile(executable)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if err := os.WriteFile(path, data, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, path := range []string{
+		filepath.Join(ws, "tools", "mcp", "node_modules", "@upstash", "context7-mcp", "dist", "index.js"),
+		filepath.Join(ws, "tools", "mcp", "node_modules", "tavily-mcp", "build", "index.js"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(""), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("GSD_STARTUP_HELPER", "1")
+	t.Setenv("GSD_STARTUP_WORKSPACE", ws)
+	t.Setenv("GSD_STARTUP_LOG", filepath.Join(ws, "sidecars.log"))
+}
+
+func assertStartupSymlinkRefusal(t *testing.T, shell, script string, isPS1 bool) {
+	t.Helper()
+	if !isPS1 && !bashCanAccessWindowsWorkspace(shell) {
+		t.Skip("available Bash cannot execute Windows workspace paths")
+	}
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.MkdirAll(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start := filepath.Join(real, map[bool]string{true: "start.ps1", false: "start.sh"}[isPS1])
+	if err := os.WriteFile(start, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	external := t.TempDir()
+	leaf := filepath.Join(base, "leaf-link")
+	if err := os.Symlink(real, leaf); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	ancestor := filepath.Join(base, "untrusted-link")
+	project := filepath.Join(ancestor, "project")
+	if err := os.Symlink(real, ancestor); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(real, "project"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ancestorStart := filepath.Join(project, filepath.Base(start))
+	if err := os.WriteFile(filepath.Join(real, "project", filepath.Base(start)), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, invocation := range []struct {
+		name string
+		path string
+		dir  string
+	}{
+		{"leaf", filepath.Join(leaf, filepath.Base(start)), leaf},
+		{"ancestor", ancestorStart, project},
+	} {
+		t.Run(invocation.name, func(t *testing.T) {
+			var cmd *exec.Cmd
+			if isPS1 {
+				cmd = exec.Command(shell, "-NoProfile", "-NonInteractive", "-File", invocation.path)
+			} else {
+				cmd = exec.Command(shell, invocation.path)
+			}
+			cmd.Dir = invocation.dir
+			cmd.Env = envWithoutKeys(map[string]string{
+				"PWD":              invocation.dir,
+				"COPILOT_EXE_PATH": filepath.Join(base, "unused-probe"),
+			}, "AGENT_TEMP_DIR", "GIT_CEILING_DIRECTORIES")
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "Refusing symlink") {
+				t.Fatalf("%s: %s did not refuse symlink: %v\n%s", startupTempMarker, invocation.name, err, out)
+			}
+		})
+	}
+
+	realGSd := filepath.Join(real, ".gsd")
+	if err := os.Symlink(external, realGSd); err != nil && !os.IsExist(err) {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	var seeded *exec.Cmd
+	if isPS1 {
+		seeded = exec.Command(shell, "-NoProfile", "-NonInteractive", "-File", start)
+	} else {
+		seeded = exec.Command(shell, start)
+	}
+	seeded.Dir = base
+	seeded.Env = envWithoutKeys(nil, "AGENT_TEMP_DIR", "GIT_CEILING_DIRECTORIES")
+	out, err := seeded.CombinedOutput()
+	if err == nil {
+		t.Fatalf("%s: seeded .gsd symlink unexpectedly succeeded:\n%s", startupTempMarker, out)
+	}
+	entries, readErr := os.ReadDir(external)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("%s: symlink target mutated: %v", startupTempMarker, entries)
+	}
+
+	if err := os.Remove(realGSd); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(realGSd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, filepath.Join(realGSd, "runtime")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	seeded = exec.Command(shell, "-NoProfile", "-NonInteractive", "-File", start)
+	if !isPS1 {
+		seeded = exec.Command(shell, start)
+	}
+	seeded.Dir = base
+	seeded.Env = envWithoutKeys(nil, "AGENT_TEMP_DIR", "GIT_CEILING_DIRECTORIES")
+	out, err = seeded.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "Refusing symlink") {
+		t.Fatalf("%s: seeded .gsd/runtime symlink unexpectedly succeeded:\n%s", startupTempMarker, out)
+	}
+}
+
+func assertSandboxedDarwinAliasSemantics(t *testing.T, bash string) {
+	t.Helper()
+	if !bashCanAccessWindowsWorkspace(bash) {
+		t.Skip("available Bash cannot execute Windows workspace paths")
+	}
+	base := t.TempDir()
+	private := filepath.Join(base, "private")
+	for _, alias := range []string{"tmp", "var", "etc"} {
+		if err := os.MkdirAll(filepath.Join(private, alias), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projects := []string{
+		filepath.Join(private, "var", "folders", "xx", "project"),
+		filepath.Join(private, "tmp", "project"),
+	}
+	for _, project := range projects {
+		if err := os.MkdirAll(project, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, alias := range []string{"var", "tmp"} {
+		if err := os.Symlink(filepath.Join("private", alias), filepath.Join(base, alias)); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+	}
+	harness := `#!/usr/bin/env bash
+set -euo pipefail
+mode="$1"; sandbox="$2"; logical="$3"
+if [[ "$mode" == Darwin && "$logical" =~ ^/(var|tmp|etc)(/.*)?$ ]]; then
+  top="${BASH_REMATCH[1]}"
+  rest="${BASH_REMATCH[2]:-}"
+  target="$(readlink "$sandbox/$top")"
+  [[ "$target" == "private/$top" || "$target" == "$sandbox/private/$top" ]] || exit 1
+  logical="/private/$top$rest"
+fi
+[[ "$mode" == Darwin ]] || exit 1
+candidate="$sandbox$logical"
+physical="$(cd -P -- "$candidate" && pwd -P)"
+[[ "$physical" == "$candidate" ]] || exit 1
+printf '%s\n' "$candidate"
+`
+	path := filepath.Join(base, "alias-harness.sh")
+	if err := os.WriteFile(path, []byte(harness), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, logical := range []string{"/var/folders/xx/project", "/tmp/project"} {
+		for _, mode := range []string{"Darwin", "Linux"} {
+			cmd := exec.Command(bash, path, mode, base, logical)
+			out, err := cmd.CombinedOutput()
+			if mode == "Darwin" && err != nil {
+				t.Fatalf("%s: trusted Darwin alias %s rejected: %v\n%s", startupTempMarker, logical, err, out)
+			}
+			if mode == "Linux" && err == nil {
+				t.Fatalf("%s: non-Darwin alias accepted", startupTempMarker)
+			}
+		}
+	}
+
+	untrusted := filepath.Join(base, "elsewhere")
+	if err := os.MkdirAll(untrusted, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(base, "var")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(untrusted, filepath.Join(base, "var")); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bash, path, "Darwin", base, "/var/project")
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("%s: untrusted Darwin alias accepted:\n%s", startupTempMarker, out)
+	}
+
+	deepTarget := filepath.Join(private, "var", "untrusted_link")
+	if err := os.Symlink(externalPathForStartupTest(t), deepTarget); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	cmd = exec.Command(bash, path, "Darwin", base, "/private/var/untrusted_link/project")
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("%s: nested untrusted symlink accepted:\n%s", startupTempMarker, out)
+	}
+}
+
+func externalPathForStartupTest(t *testing.T) string {
+	t.Helper()
+	path := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(path, "project"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func assertStartupAncestorSwapContainment(t *testing.T, shell, script string, isPS1 bool) {
+	t.Helper()
+	const iterations = 6
+	for i := 0; i < iterations; i++ {
+		ws := initTempGitRepoForHook(t)
+		outside := t.TempDir()
+		stop := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				gsd := filepath.Join(ws, ".gsd")
+				parked := filepath.Join(ws, fmt.Sprintf(".gsd-race-%d", i))
+				_ = os.RemoveAll(gsd)
+				if err := os.Rename(gsd, parked); err == nil {
+					_ = os.Symlink(outside, gsd)
+					time.Sleep(time.Millisecond)
+					_ = os.Remove(gsd)
+					_ = os.Rename(parked, gsd)
+				} else {
+					_ = os.Symlink(outside, gsd)
+					time.Sleep(time.Millisecond)
+					_ = os.Remove(gsd)
+				}
+			}
+		}()
+		if isPS1 {
+			_ = runPowerShellStartupProbe(t, shell, script, ws, "", nil)
+		} else {
+			_ = runBashStartupProbe(t, shell, script, ws, "", nil)
+		}
+		close(stop)
+		<-done
+		entries, err := os.ReadDir(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("%s: raced ancestor swap created %d entries outside workspace", startupTempMarker, len(entries))
+		}
+	}
+}
+
+func assertStartupWindowsPinnedRenameBlock(t *testing.T, pwsh string) {
+	t.Helper()
+	ws := t.TempDir()
+	target := filepath.Join(ws, ".gsd")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(ws, "ready")
+	probe := filepath.Join(ws, "pin.ps1")
+	probeText := `$asm = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly(
+    [Reflection.AssemblyName]::new("GsdStartupPinProbe"),
+    [Reflection.Emit.AssemblyBuilderAccess]::Run
+)
+$mod = $asm.DefineDynamicModule("GsdStartupPinProbe")
+$type = $mod.DefineType("GsdStartupPinProbe.Native")
+$method = $type.DefinePInvokeMethod(
+    "CreateFileW", "kernel32.dll", "Public, Static, PinvokeImpl",
+    [Reflection.CallingConventions]::Standard, [IntPtr],
+    [Type[]]@([string],[UInt32],[UInt32],[IntPtr],[UInt32],[UInt32],[IntPtr]),
+    [Runtime.InteropServices.CallingConvention]::Winapi,
+    [Runtime.InteropServices.CharSet]::Unicode
+)
+$method.SetImplementationFlags([Reflection.MethodImplAttributes]::PreserveSig)
+$native = $type.CreateType()
+$raw = $native::CreateFileW($args[0], [UInt32]0x80, [UInt32]0x3, [IntPtr]::Zero, [UInt32]3, [UInt32]0x02200000, [IntPtr]::Zero)
+if ($raw.ToInt64() -eq -1) { exit 1 }
+$handle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($raw, $true)
+try {
+    [IO.File]::WriteAllText($args[1], "ready")
+    Start-Sleep -Seconds 5
+} finally {
+    $handle.Dispose()
+}
+`
+	if err := os.WriteFile(probe, []byte(probeText), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(pwsh, "-NoProfile", "-NonInteractive", "-File", probe, target, ready)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pinned-handle probe did not become ready")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	renamed := filepath.Join(ws, ".gsd-renamed")
+	err := os.Rename(target, renamed)
+	if err == nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Skipf("%s: this Windows filesystem permits directory inode rename despite FILE_SHARE_DELETE omission", startupTempMarker)
+	}
+	if waitErr := cmd.Wait(); waitErr != nil {
+		t.Fatalf("%s: pinned-handle probe failed: %v", startupTempMarker, waitErr)
+	}
+}
+
+func assertNativeDarwinAliasAcceptance(t *testing.T, bash, script string) {
+	t.Helper()
+	for _, parent := range []string{"/tmp", "/var/folders"} {
+		entries, err := os.ReadDir(parent)
+		if err != nil {
+			t.Logf("skip %s: %v", parent, err)
+			continue
+		}
+
+		_ = entries
+		ws, err := os.MkdirTemp(parent, "gsd-startup-")
+		if err != nil {
+			t.Log(err)
+			continue
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(ws) })
+		if !runBashStartupProbe(t, bash, script, ws, "", nil) {
+			t.Fatalf("%s: native Darwin alias %s rejected", startupTempMarker, parent)
+		}
+	}
+
+}
+
+func bashCanAccessWindowsWorkspace(bash string) bool {
+	if runtime.GOOS != "windows" {
+		return true
+	}
+	path := filepath.Join(os.TempDir(), fmt.Sprintf("gsd-bash-%d.sh", time.Now().UnixNano()))
+	if err := os.WriteFile(path, []byte("#!/usr/bin/env bash\nexit 0\n"), 0o700); err != nil {
+		return false
+	}
+	defer os.Remove(path)
+	return exec.Command(bash, path).Run() == nil
+}
