@@ -45,6 +45,15 @@ func readCASFixture(t *testing.T, root, rel string) []byte {
 	return data
 }
 
+func mustOpenRoot(t *testing.T, path string) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
 func TestCASWriteWithBackoff_UncontendedSuccess(t *testing.T) {
 	defer reportCASStub(t)
 	root, rel := t.TempDir(), t.Name()+".md"
@@ -850,6 +859,352 @@ func TestCaptureFilePreStateSingleLinkAndWindowsLockSharingRetry(t *testing.T) {
 		defer release3()
 		if _, err := acquireOSLockFile(lockPath); !errors.Is(err, ErrRecordingActive) {
 			t.Fatalf("%s: expected ErrRecordingActive when lock remains held, got %v", marker, err)
+		}
+	})
+}
+
+func TestAcquireSharedFileLockPublishesCompleteSingleLinkMetadataAtomically(t *testing.T) {
+	const marker = "239.005-T:TestAcquireSharedFileLockPublishesCompleteSingleLinkMetadataAtomically"
+
+	originalRemove := removeLeafInRootFunc
+	originalAfterOpen := testHookAfterLockDirOpenRoot
+	originalPublished := testHookOnSharedLockPublished
+	originalBeforeLink := testHookBeforeLink
+	originalAfterLink := testHookAfterLink
+	t.Cleanup(func() {
+		removeLeafInRootFunc = originalRemove
+		testHookAfterLockDirOpenRoot = originalAfterOpen
+		testHookOnSharedLockPublished = originalPublished
+		testHookBeforeLink = originalBeforeLink
+		testHookAfterLink = originalAfterLink
+		abandonedSameProcessLocksMu.Lock()
+		abandonedSameProcessLocks = make(map[string]abandonedLockRecord)
+		abandonedSameProcessLocksMu.Unlock()
+	})
+
+	assertNoTempLeaves := func(t *testing.T, dir string) {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.Contains(entry.Name(), ".tmp.") || strings.HasSuffix(entry.Name(), ".writing") {
+				t.Fatalf("%s: unexpected temporary leaf %q", marker, entry.Name())
+			}
+		}
+	}
+
+	t.Run("publishes complete single-link metadata and supports 220-byte targets", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, strings.Repeat("x", 220))
+		published := false
+		testHookOnSharedLockPublished = func(lockPath string) {
+			data, err := os.ReadFile(lockPath)
+			if err != nil || len(data) == 0 || data[len(data)-1] != '\n' {
+				t.Fatalf("%s: incomplete published metadata data=%q err=%v", marker, data, err)
+			}
+			var meta map[string]any
+			if err := json.Unmarshal(data, &meta); err != nil {
+				t.Fatalf("%s: invalid published metadata: %v", marker, err)
+			}
+			f, err := os.Open(lockPath)
+			if err != nil {
+				t.Fatalf("%s: open published lock in hook: %v", marker, err)
+			}
+			inspectErr := InspectRegularSingleLinkFile(f)
+			_ = f.Close()
+			if inspectErr != nil {
+				t.Fatalf("%s: publication hook observed non-single link: %v", marker, inspectErr)
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				t.Fatalf("%s: enumerate parent in hook: %v", marker, err)
+			}
+			for _, entry := range entries {
+				if strings.Contains(entry.Name(), ".tmp.") {
+					t.Fatalf("%s: publication hook observed temp %q", marker, entry.Name())
+				}
+			}
+			published = true
+		}
+		lock, err := acquireSharedFileLock(target)
+		testHookOnSharedLockPublished = nil
+		if err != nil {
+			t.Fatalf("%s: acquire long-name lock: %v", marker, err)
+		}
+		if !published {
+			t.Fatalf("%s: publication hook did not run", marker)
+		}
+		rootHandle := mustOpenRoot(t, root)
+		defer func() { _ = rootHandle.Close() }()
+		f, err := openContainedLeafReadOnly(rootHandle, filepath.Base(lock.path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		if err := InspectRegularSingleLinkFile(f); err != nil {
+			t.Fatalf("%s: published lock link count is not one: %v", marker, err)
+		}
+		assertNoTempLeaves(t, root)
+		if err := lock.release(); err != nil {
+			t.Fatalf("%s: release: %v", marker, err)
+		}
+	})
+
+	t.Run("rolls back temporary unlink failure and recovers double-failure abandonment", func(t *testing.T) {
+		singleRoot := t.TempDir()
+		errTmpOnly := errors.New("injected single temporary unlink failure")
+		removeLeafInRootFunc = func(r *os.Root, name string) error {
+			if strings.Contains(name, ".tmp.") {
+				return errTmpOnly
+			}
+			return r.Remove(name)
+		}
+		lock, err := acquireSharedFileLock(filepath.Join(singleRoot, "single.md"))
+		removeLeafInRootFunc = originalRemove
+		if lock != nil || !errors.Is(err, errTmpOnly) {
+			t.Fatalf("%s: single temp failure lock=%+v err=%v", marker, lock, err)
+		}
+		assertNoTempLeaves(t, singleRoot)
+		if _, err := os.Lstat(filepath.Join(singleRoot, ".single.md.lock")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: single failure retained published lock: %v", marker, err)
+		}
+
+		root := t.TempDir()
+		target := filepath.Join(root, "double.md")
+		lockLeaf := filepath.Base(filepath.Join(root, ".double.md.lock"))
+		errTmp := errors.New("injected temporary unlink failure")
+		errRollback := errors.New("injected rollback unlink failure")
+		removeLeafInRootFunc = func(r *os.Root, name string) error {
+			switch name {
+			case lockLeaf:
+				return errRollback
+			default:
+				if strings.Contains(name, ".tmp.") {
+					return errTmp
+				}
+				return r.Remove(name)
+			}
+		}
+		lock, err = acquireSharedFileLock(target)
+		removeLeafInRootFunc = originalRemove
+		if lock != nil || !errors.Is(err, errTmp) || !errors.Is(err, errRollback) {
+			t.Fatalf("%s: double failure lock=%+v err=%v, want nil with both injected errors", marker, lock, err)
+		}
+		assertNoTempLeaves(t, root)
+		abandonedSameProcessLocksMu.Lock()
+		abandonedCount := len(abandonedSameProcessLocks)
+		abandonedSameProcessLocksMu.Unlock()
+		if abandonedCount != 1 {
+			t.Fatalf("%s: abandoned registry count=%d, want 1", marker, abandonedCount)
+		}
+
+		recovered, err := acquireSharedFileLock(target)
+		if err != nil {
+			t.Fatalf("%s: same-process recovery acquire: %v", marker, err)
+		}
+		abandonedSameProcessLocksMu.Lock()
+		abandonedCount = len(abandonedSameProcessLocks)
+		abandonedSameProcessLocksMu.Unlock()
+		if abandonedCount != 0 {
+			t.Fatalf("%s: abandoned registry retained %d entries", marker, abandonedCount)
+		}
+		if err := recovered.release(); err != nil {
+			t.Fatalf("%s: recovered release: %v", marker, err)
+		}
+	})
+
+	t.Run("release and ownership checks do not wait on recover lock", func(t *testing.T) {
+		root := t.TempDir()
+		target := filepath.Join(root, "release.md")
+		lock, err := acquireSharedFileLock(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dirRoot := mustOpenRoot(t, root)
+		defer func() { _ = dirRoot.Close() }()
+		releaseRecover, err := acquireOSLockFileInRoot(dirRoot, filepath.Base(lock.path)+".recover")
+		if err != nil {
+			t.Fatalf("%s: hold recover lock: %v", marker, err)
+		}
+		defer releaseRecover()
+		if err := lock.checkOwnership(); err != nil {
+			t.Fatalf("%s: ownership check contended on recover: %v", marker, err)
+		}
+		if err := lock.release(); err != nil {
+			t.Fatalf("%s: release contended on recover: %v", marker, err)
+		}
+	})
+
+	t.Run("fails closed on parent swap without mutating symlink target", func(t *testing.T) {
+		for _, hookPoint := range []string{"after-open", "before-link"} {
+			t.Run(hookPoint, func(t *testing.T) {
+				base := t.TempDir()
+				parent := filepath.Join(base, "parent")
+				outside := filepath.Join(base, "outside")
+				original := filepath.Join(base, "original")
+				if err := os.MkdirAll(parent, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(outside, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				swapped := false
+				swap := func(string) {
+					if swapped {
+						return
+					}
+					if err := os.Rename(parent, original); err != nil {
+						return
+					}
+					if err := os.Symlink(outside, parent); err != nil {
+						_ = os.Rename(original, parent)
+						return
+					}
+					swapped = true
+				}
+				defer func() {
+					testHookAfterLockDirOpenRoot = nil
+					testHookBeforeLink = nil
+					if swapped {
+						_ = os.Remove(parent)
+						_ = os.Rename(original, parent)
+					}
+				}()
+				switch hookPoint {
+				case "after-open":
+					testHookAfterLockDirOpenRoot = swap
+				case "before-link":
+					testHookBeforeLink = swap
+				}
+				_, err := acquireSharedFileLock(filepath.Join(parent, "swap.md"))
+				if !swapped {
+					t.Skipf("directory symlink swap unavailable")
+				}
+				if !errors.Is(err, ErrPathEscape) {
+					t.Fatalf("%s: %s error=%v, want ErrPathEscape", marker, hookPoint, err)
+				}
+				entries, err := os.ReadDir(outside)
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("%s: outside target mutated: %v %v", marker, entries, err)
+				}
+			})
+		}
+	})
+
+	t.Run("moved parent rollback removes rooted artifacts on Unix", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Unix-only parent relocation regression")
+		}
+		base := t.TempDir()
+		parent := filepath.Join(base, "parent")
+		moved := filepath.Join(base, "moved")
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		movedParent := false
+		testHookBeforeLink = func(string) {
+			if !movedParent && os.Rename(parent, moved) == nil {
+				movedParent = true
+			}
+		}
+		_, err := acquireSharedFileLock(filepath.Join(parent, "moved.md"))
+		testHookBeforeLink = nil
+		if !movedParent {
+			t.Skipf("parent relocation unavailable")
+		}
+		defer func() { _ = os.Rename(moved, parent) }()
+		if !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("%s: moved parent error=%v, want ErrPathEscape", marker, err)
+		}
+		entries, err := os.ReadDir(moved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.Contains(entry.Name(), ".tmp.") || strings.HasSuffix(entry.Name(), ".recover") || strings.HasSuffix(entry.Name(), ".lock") {
+				t.Fatalf("%s: moved parent retained %q", marker, entry.Name())
+			}
+		}
+	})
+
+	t.Run("recovers dead orphan and twin while preserving invalid live locks", func(t *testing.T) {
+		root := t.TempDir()
+		deadPID := spawnDeadHelperPID(t)
+		host, _ := os.Hostname()
+		lockPath := filepath.Join(root, ".recover.md.lock")
+		lockLeaf := filepath.Base(lockPath)
+		nonce := strings.Repeat("a", 32)
+		tmpLeaf := sharedLockTempLeaf(lockLeaf, deadPID, nonce)
+		tmpPath := filepath.Join(root, tmpLeaf)
+		if err := os.WriteFile(tmpPath, []byte("orphan\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		zeroLock := filepath.Join(root, ".shell.md.lock")
+		zeroLockBytes := []byte{}
+		if err := os.WriteFile(zeroLock, zeroLockBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ok, err := TryRecoverStaleSharedFileLock(lockPath)
+		if err != nil || !ok {
+			t.Fatalf("%s: orphan recovery ok=%v err=%v", marker, ok, err)
+		}
+		if _, err := os.Lstat(tmpPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: dead orphan remains: %v", marker, err)
+		}
+		if data, err := os.ReadFile(zeroLock); err != nil || len(data) != 0 {
+			t.Fatalf("%s: zero-byte shell lock changed: %q %v", marker, data, err)
+		}
+
+		meta, _ := json.Marshal(map[string]any{"owner_digest": "dead-crash", "pid": deadPID, "host": host})
+		if err := os.WriteFile(tmpPath, append(meta, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(tmpPath, lockPath); err != nil {
+			t.Skipf("hard-link recovery regression unavailable: %v", err)
+		}
+		ok, err = TryRecoverStaleSharedFileLock(lockPath)
+		if err != nil || !ok {
+			t.Fatalf("%s: twin recovery ok=%v err=%v", marker, ok, err)
+		}
+		if _, err := os.Lstat(tmpPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: twin temp remains: %v", marker, err)
+		}
+		if _, err := os.Lstat(lockPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: dead twin lock remains: %v", marker, err)
+		}
+	})
+
+	t.Run("rejects multiply linked and symlinked temporary leaves", func(t *testing.T) {
+		for _, mode := range []string{"symlink", "hardlink"} {
+			t.Run(mode, func(t *testing.T) {
+				root := t.TempDir()
+				lockPath := filepath.Join(root, ".unsafe.md.lock")
+				tmpLeaf := sharedLockTempLeaf(filepath.Base(lockPath), spawnDeadHelperPID(t), strings.Repeat("b", 32))
+				tmpPath := filepath.Join(root, tmpLeaf)
+				switch mode {
+				case "symlink":
+					external := filepath.Join(root, "external")
+					if err := os.WriteFile(external, []byte("external\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(external, tmpPath); err != nil {
+						t.Skipf("symlink unavailable: %v", err)
+					}
+				case "hardlink":
+					if err := os.WriteFile(tmpPath, []byte("unsafe\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Link(tmpPath, filepath.Join(root, "alias")); err != nil {
+						t.Skipf("hard link unavailable: %v", err)
+					}
+				}
+				_, err := TryRecoverStaleSharedFileLock(lockPath)
+				if !errors.Is(err, ErrPathEscape) {
+					t.Fatalf("%s: %s temp error=%v, want ErrPathEscape", marker, mode, err)
+				}
+			})
 		}
 	})
 }
