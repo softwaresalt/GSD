@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -134,7 +135,7 @@ func ExecFixedArgv(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 	}
 	cmd.Stdout, cmd.Stderr = out, errb
 	runErr := cmd.Run()
-	res := ExecResult{Stdout: out.buf.Bytes(), Stderr: errb.buf.Bytes()}
+	res := ExecResult{Stdout: out.Bytes(), Stderr: errb.Bytes()}
 	if overflow.Load() {
 		return res, fmt.Errorf("%w: limit %d bytes", ErrExecOutputTooLarge, limit)
 	}
@@ -156,6 +157,7 @@ func ExecFixedArgv(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 // records the overflow and cancels the run so a runaway child is killed, then
 // keeps discarding so the child never blocks on a full pipe.
 type boundedBuffer struct {
+	mu       sync.Mutex
 	buf      bytes.Buffer
 	limit    int64
 	overflow *atomic.Bool
@@ -163,17 +165,31 @@ type boundedBuffer struct {
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
 	room := b.limit - int64(b.buf.Len())
 	if int64(len(p)) <= room {
-		return b.buf.Write(p)
+		n, err := b.buf.Write(p)
+		b.mu.Unlock()
+		return n, err
 	}
 	if room > 0 {
 		b.buf.Write(p[:room])
 	}
-	if !b.overflow.Swap(true) {
+	shouldCancel := b.overflow != nil && !b.overflow.Swap(true) && b.cancel != nil
+	b.mu.Unlock()
+	if shouldCancel {
 		b.cancel()
 	}
 	return len(p), nil
+}
+
+func (b *boundedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.buf.Len() == 0 {
+		return nil
+	}
+	return append([]byte(nil), b.buf.Bytes()...)
 }
 
 // validateWorkingDir resolves dir to the canonical absolute directory the child
