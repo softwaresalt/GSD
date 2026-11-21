@@ -10,12 +10,174 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 )
 
 const lockOpenAttempts = 8
+
+func acquireOSLockFileInRoot(dirRoot *os.Root, lockLeaf string) (func(), error) {
+	if dirRoot == nil {
+		return nil, fmt.Errorf("%w: nil review lock root", ErrPathEscape)
+	}
+	if err := validateReviewLockLeaf(lockLeaf); err != nil {
+		return nil, err
+	}
+	for attempt := 0; attempt < lockOpenAttempts; attempt++ {
+		preStat, err := dirRoot.Lstat(lockLeaf)
+		switch {
+		case err == nil && (preStat.Mode()&os.ModeSymlink != 0 || !preStat.Mode().IsRegular() || multiplyLinked(preStat)):
+			return nil, fmt.Errorf("%w: review lock leaf is not a single-linked regular file", ErrPathEscape)
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			return nil, fmt.Errorf("record review: stat rooted lock file: %w", err)
+		}
+
+		f, err := dirRoot.OpenFile(lockLeaf, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+		if err != nil {
+			if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
+				return nil, fmt.Errorf("%w: review lock file is a symlink", ErrPathEscape)
+			}
+			return nil, fmt.Errorf("record review: open rooted lock file: %w", err)
+		}
+		fdStat, statErr := f.Stat()
+		if statErr != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("record review: stat rooted lock file: %w", statErr)
+		}
+		if !fdStat.Mode().IsRegular() || multiplyLinked(fdStat) {
+			_ = f.Close()
+			return nil, fmt.Errorf("%w: review lock leaf is not a single-linked regular file", ErrPathEscape)
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			_ = f.Close()
+			if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+				return nil, ErrRecordingActive
+			}
+			return nil, fmt.Errorf("record review: lock rooted file: %w", err)
+		}
+		pathStat, pathErr := dirRoot.Lstat(lockLeaf)
+		if errors.Is(pathErr, fs.ErrNotExist) || (pathErr == nil && !os.SameFile(fdStat, pathStat)) {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = f.Close()
+			continue
+		}
+		if pathErr != nil || !pathStat.Mode().IsRegular() || multiplyLinked(pathStat) {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = f.Close()
+			if pathErr != nil {
+				return nil, fmt.Errorf("record review: stat rooted lock file: %w", pathErr)
+			}
+			return nil, fmt.Errorf("%w: rooted review lock changed identity", ErrPathEscape)
+		}
+
+		var releaseOnce sync.Once
+		release := func() {
+			releaseOnce.Do(func() {
+				if cur, lerr := dirRoot.Lstat(lockLeaf); lerr == nil && os.SameFile(fdStat, cur) && !multiplyLinked(cur) {
+					_ = dirRoot.Remove(lockLeaf)
+				}
+				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+				_ = f.Close()
+			})
+		}
+		if err := stampLockOwner(f, release); err != nil {
+			return nil, err
+		}
+		return release, nil
+	}
+	return nil, fmt.Errorf("record review: rooted lock file kept changing identity: %w", ErrRecordingActive)
+}
+
+func linkLeafInPinnedDir(dirRoot *os.Root, parentDir string, dotStat os.FileInfo, tmpLeaf, lockLeaf string, tmpStat os.FileInfo) error {
+	if dirRoot == nil || dotStat == nil || tmpStat == nil {
+		return fmt.Errorf("%w: nil pinned-directory argument", ErrPathEscape)
+	}
+	if err := validateReviewLockLeaf(tmpLeaf); err != nil {
+		return err
+	}
+	if err := validateReviewLockLeaf(lockLeaf); err != nil {
+		return err
+	}
+	tmpCheck, err := dirRoot.Lstat(tmpLeaf)
+	if err != nil || !tmpCheck.Mode().IsRegular() || tmpCheck.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !os.SameFile(tmpStat, tmpCheck) {
+		if pathErr := verifyUnixPinnedDirPath(parentDir, dotStat); pathErr != nil {
+			return errors.Join(pathErr, normalizeRemoveError(dirRoot.Remove(tmpLeaf)))
+		}
+		return fmt.Errorf("%w: temporary lock leaf changed identity", ErrPathEscape)
+	}
+
+	dirFile, err := os.OpenFile(parentDir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		cleanupErr := dirRoot.Remove(tmpLeaf)
+		return errors.Join(fmt.Errorf("%w: open pinned review directory: %v", ErrPathEscape, err), normalizeRemoveError(cleanupErr))
+	}
+	defer func() { _ = dirFile.Close() }()
+	dirFileStat, err := dirFile.Stat()
+	if err != nil || !dirFileStat.IsDir() || !os.SameFile(dotStat, dirFileStat) {
+		cleanupErr := dirRoot.Remove(tmpLeaf)
+		return errors.Join(fmt.Errorf("%w: pinned review directory identity changed", ErrPathEscape), normalizeRemoveError(cleanupErr))
+	}
+	if err := verifyUnixPinnedDirPath(parentDir, dotStat); err != nil {
+		return errors.Join(err, normalizeRemoveError(dirRoot.Remove(tmpLeaf)))
+	}
+	if testHookBeforeLink != nil {
+		testHookBeforeLink(parentDir)
+	}
+
+	linkErr := unix.Linkat(int(dirFile.Fd()), tmpLeaf, int(dirFile.Fd()), lockLeaf, 0)
+	runtime.KeepAlive(dirFile)
+	if testHookAfterLink != nil {
+		testHookAfterLink(parentDir)
+	}
+	pathErr := verifyUnixPinnedDirPath(parentDir, dotStat)
+	if linkErr != nil {
+		if pathErr != nil {
+			return errors.Join(pathErr, normalizeRemoveError(dirRoot.Remove(tmpLeaf)))
+		}
+		switch {
+		case errors.Is(linkErr, unix.EEXIST), errors.Is(linkErr, fs.ErrExist):
+			return fs.ErrExist
+		case errors.Is(linkErr, unix.ENOENT), errors.Is(linkErr, unix.ELOOP), errors.Is(linkErr, fs.ErrNotExist):
+			return fmt.Errorf("%w: publish rooted lock leaf: %v", ErrPathEscape, linkErr)
+		default:
+			return fmt.Errorf("publish rooted lock leaf: %w", linkErr)
+		}
+	}
+
+	linkedStat, linkedErr := dirRoot.Lstat(lockLeaf)
+	if pathErr != nil || linkedErr != nil || !linkedStat.Mode().IsRegular() || linkedStat.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !os.SameFile(tmpStat, linkedStat) {
+		rollbackErr := rollbackPublishedReviewLock(dirRoot, tmpStat, tmpLeaf, lockLeaf)
+		return errors.Join(fmt.Errorf("%w: published rooted lock changed identity", ErrPathEscape), pathErr, linkedErr, rollbackErr)
+	}
+	return nil
+}
+
+func isSingleOrTwinLink(f *os.File, maxLinks uint32) (uint32, error) {
+	if f == nil {
+		return 0, fmt.Errorf("%w: nil review lock file", ErrPathEscape)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("%w: stat review lock file: %v", ErrPathEscape, err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || !ok || uint64(st.Nlink) > uint64(maxLinks) {
+		return 0, fmt.Errorf("%w: review lock file is not regular or link count is unsafe", ErrPathEscape)
+	}
+	return uint32(st.Nlink), nil
+}
+
+var (
+	testHookBeforeLink func(parentDir string)
+	testHookAfterLink  func(parentDir string)
+)
 
 // acquireOSLockFile takes a non-blocking exclusive flock on lockAbs. The leaf is
 // opened with O_NOFOLLOW so a planted symlink is never followed, and the held
@@ -74,20 +236,62 @@ func acquireOSLockFile(lockAbs string) (func(), error) {
 			return nil, errLockLeafMultiplyLinked
 		}
 
+		var releaseOnce sync.Once
 		release := func() {
-			// Never unlink a leaf that gained another link while it was held.
-			if cur, lerr := os.Lstat(lockAbs); lerr == nil && os.SameFile(fdStat, cur) && !multiplyLinked(cur) {
-				_ = os.Remove(lockAbs)
-			}
-			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-			_ = f.Close()
+			releaseOnce.Do(func() {
+				// Never unlink a leaf that gained another link while it was held.
+				if cur, lerr := os.Lstat(lockAbs); lerr == nil && os.SameFile(fdStat, cur) && !multiplyLinked(cur) {
+					_ = os.Remove(lockAbs)
+				}
+				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+				_ = f.Close()
+			})
 		}
 		if err := stampLockOwner(f, release); err != nil {
 			return nil, err
 		}
+
 		return release, nil
 	}
 	return nil, fmt.Errorf("record review: lock file kept changing identity: %w", ErrRecordingActive)
+}
+
+func validateReviewLockLeaf(leaf string) error {
+	if leaf == "" || leaf == "." || leaf == ".." || strings.ContainsAny(leaf, `/\`) {
+		return fmt.Errorf("%w: invalid review lock leaf %q", ErrPathEscape, leaf)
+	}
+	return nil
+}
+
+func verifyUnixPinnedDirPath(parentDir string, dotStat os.FileInfo) error {
+	pathStat, err := os.Lstat(parentDir)
+	if err != nil || !pathStat.IsDir() || pathStat.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
+		backlogroot.IsSymlinkOrReparsePoint(parentDir) || !os.SameFile(dotStat, pathStat) {
+		return fmt.Errorf("%w: pinned review directory changed identity", ErrPathEscape)
+	}
+	return nil
+}
+
+func normalizeRemoveError(err error) error {
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return fmt.Errorf("rollback review lock leaf: %w", err)
+}
+
+func rollbackPublishedReviewLock(dirRoot *os.Root, tmpStat os.FileInfo, tmpLeaf, lockLeaf string) error {
+	var rollbackErrs []error
+	cur, err := dirRoot.Lstat(lockLeaf)
+	switch {
+	case err == nil:
+		if os.SameFile(tmpStat, cur) {
+			rollbackErrs = append(rollbackErrs, normalizeRemoveError(dirRoot.Remove(lockLeaf)))
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		rollbackErrs = append(rollbackErrs, fmt.Errorf("stat published review lock leaf: %w", err))
+	}
+	rollbackErrs = append(rollbackErrs, normalizeRemoveError(dirRoot.Remove(tmpLeaf)))
+	return errors.Join(rollbackErrs...)
 }
 
 var errLockLeafMultiplyLinked = fmt.Errorf("%w: review lock file is multiply linked (nlink > 1)", ErrPathEscape)
