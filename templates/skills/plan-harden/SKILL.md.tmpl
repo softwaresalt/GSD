@@ -3,7 +3,7 @@ name: plan-harden
 description: "Risk-triggered plan reinforcement that deepens verification, rollback, and guardrail detail before plan review"
 ---
 
-## Plan Hardening
+# Plan Hardening
 
 Strengthen an implementation plan before review when the work has elevated
 runtime, migration, security, or blast-radius risk. This is a narrow middle
@@ -70,6 +70,9 @@ Enrich the plan so risky work is specific and reviewable:
 * enumerate risky actions as `ProposedAction` entries when the work has
   destructive, contract, migration, or high-blast-radius potential
 * assign `ActionRisk` for each risky action and note whether approval is needed
+* enforce the `#### Section 4.3 Strict-Safety Table Contract` below for every
+  risky-action table: use only the exact contract vocabulary from
+  `.github/instructions/strict-safety.instructions.md`
 * deepen runtime verification with environment prechecks, target scenarios, and
   blocked-path handling
 * deepen operational closure with monitoring signals, rollback triggers,
@@ -90,6 +93,21 @@ Append a `## Plan Hardening` section to the plan with:
 * any review-gate capability risk, required fallback declaration, and expected
   `dispatch_mode:` / `decision:` marker handling
 * unresolved operator decisions that still block safe execution
+
+#### Section 4.3 Strict-Safety Table Contract
+
+When the hardened plan contains a strict-safety table:
+
+* `ActionRisk` is a closed 4-value enum: `low`, `moderate`, `high`, or
+  `destructive`. Non-schema values such as `safe`, `none`, `info`, and `medium`
+  are forbidden.
+* every `ProposedAction` includes all 5 required fields: `summary`, `targets`,
+  `change_kind`, `rollback`, and `approval_required`.
+* `ActionResult` is a closed 6-value enum: `planned`, `approved`, `blocked`,
+  `applied`, `rolled-back`, or `abandoned`. Record unexecuted downstream
+  actions as `planned` at Stage plan-hardening time.
+* Markdown table rows contain zero unescaped `|` characters inside inline code
+  spans (`DOC-01`).
 
 ## Quality Criteria
 
