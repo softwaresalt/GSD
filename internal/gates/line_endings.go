@@ -3,14 +3,12 @@ package gates
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -54,6 +52,16 @@ type LineEndingPreflightReport struct {
 }
 
 func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPreflightReport, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return EvaluateLineEndingPreflightContext(ctx, workspace, paths)
+}
+
+// EvaluateLineEndingPreflightContext evaluates line endings in workspace using ctx.
+func EvaluateLineEndingPreflightContext(ctx context.Context, workspace string, paths []string) (LineEndingPreflightReport, error) {
+	if err := ctx.Err(); err != nil {
+		return LineEndingPreflightReport{}, fmt.Errorf("line ending preflight: %w", err)
+	}
 	preflightStart := time.Now()
 	root, err := filepath.Abs(workspace)
 	if err != nil {
@@ -86,8 +94,6 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 		}
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	cmd.Dir = root
 	cmd.Env = SanitizedGitEnv()
@@ -138,13 +144,29 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 		err                                      error
 	}
 	results := make([]result, len(selected))
+	if err := ctx.Err(); err != nil {
+		return LineEndingPreflightReport{}, fmt.Errorf("line ending preflight: %w", err)
+	}
 	jobs := make(chan int)
 	var workers sync.WaitGroup
 	for n := 0; n < 8; n++ {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			for i := range jobs {
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				var i int
+				select {
+				case <-ctx.Done():
+					return
+				case next, ok := <-jobs:
+					if !ok {
+						return
+					}
+					i = next
+				}
 				p := selected[i]
 				data, skip, err := readPreflightCandidateFile(root, p)
 				if skip {
@@ -264,8 +286,13 @@ func EvaluateLineEndingPreflight(workspace string, paths []string) (LineEndingPr
 			}
 		}()
 	}
+sendLoop:
 	for i := range selected {
-		jobs <- i
+		select {
+		case <-ctx.Done():
+			break sendLoop
+		case jobs <- i:
+		}
 	}
 	close(jobs)
 	workers.Wait()
@@ -413,50 +440,6 @@ func readPreflightCandidateFile(root, relPath string) ([]byte, bool, error) {
 	return data, false, nil
 }
 
-var zeroTestsPattern = regexp.MustCompile(`(?i)\b(?:0\s+(?:tests?\s+(?:executed|run|passed)|(?:passed|executed)\b)|ran\s+0\s+tests?\b)`)
-var positiveTestsPattern = regexp.MustCompile(`(?i)\b(?:[1-9]\d*\s+(?:tests?\s+)?(?:passed|passing|executed|run)|ran\s+[1-9]\d*\s+tests?)\b`)
-
 func ValidateNonVacuousTestRun(stdout, stderr []byte, exitCode int) error {
-	if exitCode != 0 {
-		return nil
-	}
-	vacuous, executed := false, false
-	for _, line := range strings.Split(string(stdout)+"\n"+string(stderr), "\n") {
-		s := strings.TrimSpace(line)
-		lower := strings.ToLower(s)
-		if strings.Contains(lower, "[no tests to run]") || strings.Contains(lower, "testing: warning: no tests to run") || zeroTestsPattern.MatchString(s) || (strings.HasPrefix(s, "?") && strings.Contains(lower, "[no test files]")) {
-			vacuous = true
-		}
-		if strings.HasPrefix(s, "ok ") || strings.HasPrefix(s, "ok\t") {
-			if !strings.Contains(lower, "[no tests to run]") {
-				executed = true
-			}
-		}
-		if strings.HasPrefix(s, "=== RUN ") || strings.HasPrefix(s, "--- PASS:") || positiveTestsPattern.MatchString(s) {
-			executed = true
-		}
-		if strings.HasPrefix(s, "{") {
-			var event struct {
-				Action string
-				Test   string
-				Output string
-			}
-			if json.Unmarshal([]byte(s), &event) == nil {
-				if event.Test != "" && event.Action == "run" {
-					executed = true
-				}
-				output := strings.ToLower(event.Output)
-				if positiveTestsPattern.MatchString(event.Output) {
-					executed = true
-				}
-				if strings.Contains(output, "[no tests to run]") || strings.Contains(output, "testing: warning: no tests to run") || strings.Contains(output, "[no test files]") || zeroTestsPattern.MatchString(output) {
-					vacuous = true
-				}
-			}
-		}
-	}
-	if vacuous && !executed {
-		return errors.New("VACUOUS_TEST_RUN_REFUSED: no tests executed")
-	}
-	return nil
+	return ops.ValidateNonVacuousTestRun(stdout, stderr, exitCode)
 }
