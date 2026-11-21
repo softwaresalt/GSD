@@ -116,6 +116,61 @@ func initVerifyRepoFixture(t *testing.T) string {
 	return ws
 }
 
+func TestValidateNonVacuousTestRunCanonicalContract(t *testing.T) {
+	const marker = "239.006-T:TestValidateNonVacuousTestRunCanonicalContract"
+
+	t.Run("rejects vacuous successful output", func(t *testing.T) {
+		err := ValidateNonVacuousTestRun(
+			[]byte("ok example.com/demo 0.01s [no tests to run]\n"),
+			[]byte("testing: warning: no tests to run\n"),
+			0,
+		)
+		if !errors.Is(err, ErrVacuousTestRunRefused) {
+			t.Fatalf("%s: expected ErrVacuousTestRunRefused, got %v", marker, err)
+		}
+		if got, want := err.Error(), "VACUOUS_TEST_RUN_REFUSED: no tests executed"; got != want {
+			t.Fatalf("%s: error text = %q, want %q", marker, got, want)
+		}
+	})
+
+	t.Run("allows executed or failed commands", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			stdout string
+			stderr string
+			exit   int
+		}{
+			{
+				name:   "mixed vacuous and executed",
+				stdout: "ok example.com/empty 0.01s [no tests to run]\nok example.com/demo 0.01s\n",
+			},
+			{
+				name:   "nonzero exit",
+				stdout: "0 tests executed\n",
+				exit:   1,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := ValidateNonVacuousTestRun([]byte(tc.stdout), []byte(tc.stderr), tc.exit); err != nil {
+					t.Fatalf("%s: unexpected refusal: %v", marker, err)
+				}
+			})
+		}
+	})
+
+	t.Run("legacy validator preserves both sentinels", func(t *testing.T) {
+		err := validateNonVacuousVerificationOutput(
+			[]byte("ok example.com/demo 0.01s [no tests to run]\n"),
+			nil,
+			0,
+		)
+		if !errors.Is(err, ErrVerificationCommandVacuous) || !errors.Is(err, ErrVacuousTestRunRefused) {
+			t.Fatalf("%s: expected both legacy and canonical sentinels, got %v", marker, err)
+		}
+	})
+}
+
 func TestRunVerificationCommandRejectsVacuousCapturesPanicsAndBindsTreeDigest(t *testing.T) {
 	const marker = "238.011-T:TestRunVerificationCommandRejectsVacuousCapturesPanicsAndBindsTreeDigest"
 	ctx := context.Background()
