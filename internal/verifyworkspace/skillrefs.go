@@ -1,15 +1,19 @@
 package verifyworkspace
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 var (
@@ -47,18 +51,178 @@ type SkillRefReport struct {
 	Failures []string   `json:"failures"`
 }
 
+func hasContainedRegularSkillFile(rootPath, slashRel string) (bool, error) {
+	segments, err := skillRelativeSegments(slashRel)
+	if err != nil {
+		return false, err
+	}
+	rootInfo, err := os.Lstat(rootPath)
+	if err != nil {
+		return false, err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(rootPath) || rootInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !rootInfo.IsDir() {
+		return false, fmt.Errorf("%w: skill root is not a regular directory: %s", ops.ErrPathEscape, rootPath)
+	}
+	wsRoot, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return false, fmt.Errorf("%w: open skill root: %v", ops.ErrPathEscape, err)
+	}
+	defer func() { _ = wsRoot.Close() }()
+
+	curRoot := wsRoot
+	curPath := rootPath
+	defer func() {
+		if curRoot != nil && curRoot != wsRoot {
+			_ = curRoot.Close()
+		}
+	}()
+	for _, seg := range segments[:len(segments)-1] {
+		nextPath := filepath.Join(curPath, seg)
+		pathInfo, lErr := os.Lstat(nextPath)
+		if lErr != nil {
+			if errors.Is(lErr, fs.ErrNotExist) {
+				return false, nil
+			}
+			return false, fmt.Errorf("%w: inspect skill ancestor %s: %v", ops.ErrPathEscape, nextPath, lErr)
+		}
+		rootInfo, lErr = curRoot.Lstat(seg)
+		if lErr != nil {
+			return false, fmt.Errorf("%w: lstat skill ancestor %s: %v", ops.ErrPathEscape, seg, lErr)
+		}
+		if backlogroot.IsSymlinkOrReparsePoint(nextPath) ||
+			pathInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !pathInfo.IsDir() ||
+			rootInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !rootInfo.IsDir() ||
+			!os.SameFile(pathInfo, rootInfo) {
+			return false, fmt.Errorf("%w: skill ancestor %s is not a regular directory", ops.ErrPathEscape, seg)
+		}
+		nextRoot, openErr := curRoot.OpenRoot(seg)
+		if openErr != nil {
+			return false, fmt.Errorf("%w: open skill ancestor %s: %v", ops.ErrPathEscape, seg, openErr)
+		}
+		dotInfo, statErr := nextRoot.Stat(".")
+		postInfo, postErr := curRoot.Lstat(seg)
+		if statErr != nil || postErr != nil || !dotInfo.IsDir() || !postInfo.IsDir() ||
+			postInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
+			!os.SameFile(pathInfo, dotInfo) || !os.SameFile(dotInfo, postInfo) {
+			_ = nextRoot.Close()
+			return false, fmt.Errorf("%w: skill ancestor identity changed on %s", ops.ErrPathEscape, seg)
+		}
+		if curRoot != wsRoot {
+			_ = curRoot.Close()
+		}
+		curRoot = nextRoot
+		curPath = nextPath
+	}
+
+	leaf := segments[len(segments)-1]
+	leafPath := filepath.Join(curPath, leaf)
+	leafInfo, leafErr := curRoot.Lstat(leaf)
+	if leafErr != nil {
+		if errors.Is(leafErr, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("%w: lstat skill leaf %s: %v", ops.ErrPathEscape, leaf, leafErr)
+	}
+	pathLeafInfo, pathLeafErr := os.Lstat(leafPath)
+	if pathLeafErr != nil {
+		if errors.Is(pathLeafErr, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("%w: inspect skill leaf %s: %v", ops.ErrPathEscape, leafPath, pathLeafErr)
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(leafPath) ||
+		leafInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !leafInfo.Mode().IsRegular() ||
+		pathLeafInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !pathLeafInfo.Mode().IsRegular() ||
+		!os.SameFile(leafInfo, pathLeafInfo) {
+		return false, fmt.Errorf("%w: skill leaf %s is not a regular file", ops.ErrPathEscape, slashRel)
+	}
+	if curRoot != wsRoot {
+		_ = curRoot.Close()
+		curRoot = wsRoot
+	}
+
+	if _, _, err := ops.ReadContainedReviewFile(rootPath, slashRel, 1<<20); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func skillRelativeSegments(slashRel string) ([]string, error) {
+	if slashRel == "" || strings.ContainsRune(slashRel, 0) || strings.Contains(slashRel, `\`) {
+		return nil, fmt.Errorf("%w: invalid skill relative path %q", ops.ErrPathEscape, slashRel)
+	}
+	cleaned := path.Clean(slashRel)
+	if cleaned == "." || cleaned == ".." || path.IsAbs(cleaned) || strings.HasPrefix(cleaned, "../") {
+		return nil, fmt.Errorf("%w: invalid skill relative path %q", ops.ErrPathEscape, slashRel)
+	}
+	segments := strings.Split(cleaned, "/")
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." {
+			return nil, fmt.Errorf("%w: invalid skill relative path %q", ops.ErrPathEscape, slashRel)
+		}
+	}
+	return segments, nil
+}
+
+func requireRegularDirectory(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(dir) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+		return fmt.Errorf("%w: path is not a regular directory: %s", ops.ErrPathEscape, dir)
+	}
+	return nil
+}
+
+func requireContainedDirectory(rootPath, slashRel string) error {
+	segments, err := skillRelativeSegments(slashRel)
+	if err != nil {
+		return err
+	}
+	if err := requireRegularDirectory(rootPath); err != nil {
+		return err
+	}
+	cur := rootPath
+	for _, seg := range segments {
+		cur = filepath.Join(cur, seg)
+		if err := requireRegularDirectory(cur); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // installedSkillSet returns the names of <name>/SKILL.md skills under dir.
 func installedSkillSet(dir string) (map[string]bool, error) {
+	if err := requireRegularDirectory(dir); err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	set := map[string]bool{}
 	for _, e := range entries {
+		entryPath := filepath.Join(dir, e.Name())
+		if backlogroot.IsSymlinkOrReparsePoint(entryPath) || e.Type()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: installed skill entry %s is a symlink, reparse point, or special file", ops.ErrPathEscape, entryPath)
+		}
 		if !e.IsDir() {
+			info, infoErr := e.Info()
+			if infoErr != nil {
+				return nil, infoErr
+			}
+			if !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("%w: installed skill entry %s is not a regular file or directory", ops.ErrPathEscape, entryPath)
+			}
 			continue
 		}
-		if st, err := os.Stat(filepath.Join(dir, e.Name(), "SKILL.md")); err == nil && !st.IsDir() {
+		ok, err := hasContainedRegularSkillFile(dir, path.Join(e.Name(), "SKILL.md"))
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			set[e.Name()] = true
 		}
 	}
@@ -66,20 +230,91 @@ func installedSkillSet(dir string) (map[string]bool, error) {
 }
 
 func findTemplateSkill(name string, home *bundle.Bundle, workspacePath string) string {
+	found, _ := findTemplateSkillChecked(name, home, workspacePath)
+	return found
+}
+
+func findTemplateSkillChecked(name string, home *bundle.Bundle, workspacePath string) (string, error) {
 	rel := "templates/skills/" + name + "/SKILL.md.tmpl"
-	// The gsd home may be a directory or a two-file zip bundle (gsd-assets.zip).
-	if home != nil && home.Exists(rel) {
-		return rel
+	if home != nil {
+		if home.IsZip() {
+			if home.Exists(rel) {
+				return rel, nil
+			}
+		} else {
+			ok, err := hasContainedRegularSkillFile(home.SourcePath(), rel)
+			if err != nil {
+				return "", err
+			}
+			if ok {
+				return rel, nil
+			}
+		}
 	}
-	p := filepath.Join(workspacePath, filepath.FromSlash(rel))
-	if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
-		return rel
+	ok, err := hasContainedRegularSkillFile(workspacePath, rel)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		return rel, nil
 	}
 	engineRel := ".github/skills/" + name + "/SKILL.md"
-	if home != nil && home.Exists(engineRel) {
-		return engineRel
+	if home != nil {
+		if home.IsZip() {
+			if home.Exists(engineRel) {
+				return engineRel, nil
+			}
+		} else {
+			ok, err := hasContainedRegularSkillFile(home.SourcePath(), engineRel)
+			if err != nil {
+				return "", err
+			}
+			if ok {
+				return engineRel, nil
+			}
+		}
 	}
-	return ""
+	return "", nil
+}
+
+func coreTemplateSkillNamesAt(rootPath string) ([]string, error) {
+	const skillsRel = "templates/skills"
+	if err := requireContainedDirectory(rootPath, skillsRel); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	dir := filepath.Join(rootPath, filepath.FromSlash(skillsRel))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		entryPath := filepath.Join(dir, e.Name())
+		if backlogroot.IsSymlinkOrReparsePoint(entryPath) || e.Type()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: template skill entry %s is a symlink, reparse point, or special file", ops.ErrPathEscape, entryPath)
+		}
+		if !e.IsDir() {
+			info, infoErr := e.Info()
+			if infoErr != nil {
+				return nil, infoErr
+			}
+			if !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("%w: template skill entry %s is not a regular file or directory", ops.ErrPathEscape, entryPath)
+			}
+			continue
+		}
+		ok, err := hasContainedRegularSkillFile(rootPath, path.Join(skillsRel, e.Name(), "SKILL.md.tmpl"))
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			names = append(names, e.Name())
+		}
+	}
+	return names, nil
 }
 
 // CoreTemplateSkillNames returns the sorted names of every skill directory in
@@ -88,34 +323,40 @@ func findTemplateSkill(name string, home *bundle.Bundle, workspacePath string) s
 func CoreTemplateSkillNames(gsdHome, workspacePath string) ([]string, error) {
 	var names []string
 	if gsdHome != "" {
-		if b, err := bundle.Open(gsdHome); err == nil {
-			defer func() { _ = b.Close() }()
-			if files, lErr := b.List("templates/skills"); lErr == nil {
-				seen := map[string]bool{}
-				for _, f := range files {
-					parts := strings.Split(strings.TrimPrefix(f, "templates/skills/"), "/")
-					if len(parts) == 2 && parts[1] == "SKILL.md.tmpl" && !seen[parts[0]] {
-						seen[parts[0]] = true
-						names = append(names, parts[0])
+		info, statErr := os.Lstat(gsdHome)
+		if statErr == nil && (backlogroot.IsSymlinkOrReparsePoint(gsdHome) || info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0) {
+			return nil, fmt.Errorf("%w: gsd home is a symlink, reparse point, or special file: %s", ops.ErrPathEscape, gsdHome)
+		}
+		switch {
+		case statErr == nil && info.IsDir():
+			homeNames, err := coreTemplateSkillNamesAt(gsdHome)
+			if err != nil {
+				return nil, err
+			}
+			names = homeNames
+		case statErr == nil:
+			b, err := bundle.Open(gsdHome)
+			if err == nil {
+				if files, listErr := b.List("templates/skills"); listErr == nil {
+					seen := map[string]bool{}
+					for _, f := range files {
+						parts := strings.Split(strings.TrimPrefix(f, "templates/skills/"), "/")
+						if len(parts) == 2 && parts[1] == "SKILL.md.tmpl" && !seen[parts[0]] {
+							seen[parts[0]] = true
+							names = append(names, parts[0])
+						}
 					}
 				}
+				_ = b.Close()
 			}
 		}
 	}
 	if len(names) == 0 {
-		dir := filepath.Join(workspacePath, "templates", "skills")
-		entries, err := os.ReadDir(dir)
+		workspaceNames, err := coreTemplateSkillNamesAt(workspacePath)
 		if err != nil {
-			return nil, fmt.Errorf("cannot enumerate template skills at %s: %w", dir, err)
+			return nil, fmt.Errorf("cannot enumerate template skills at %s: %w", filepath.Join(workspacePath, "templates", "skills"), err)
 		}
-		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			if st, sErr := os.Stat(filepath.Join(dir, e.Name(), "SKILL.md.tmpl")); sErr == nil && st.Mode().IsRegular() {
-				names = append(names, e.Name())
-			}
-		}
+		names = workspaceNames
 	}
 	if len(names) == 0 {
 		return nil, fmt.Errorf("no template skills found")
@@ -134,6 +375,19 @@ func CheckAgentSkillReferences(workspacePath, gsdHome string) SkillRefReport {
 	agentsDir := filepath.Join(workspacePath, ".github", "agents")
 	skillsDir := filepath.Join(workspacePath, ".github", "skills")
 
+	if err := requireRegularDirectory(workspacePath); err != nil {
+		rep.Failures = append(rep.Failures, fmt.Sprintf("cannot inspect workspace root: %v", err))
+		return rep
+	}
+	if err := requireContainedDirectory(workspacePath, ".github"); err != nil {
+		rep.Failures = append(rep.Failures, fmt.Sprintf("cannot inspect .github directory: %v", err))
+		return rep
+	}
+	if err := requireContainedDirectory(workspacePath, ".github/agents"); err != nil {
+		rep.Failures = append(rep.Failures, fmt.Sprintf("cannot inspect .github/agents directory: %v", err))
+		return rep
+	}
+
 	installed, err := installedSkillSet(skillsDir)
 	if err != nil {
 		rep.Failures = append(rep.Failures, fmt.Sprintf("cannot enumerate installed skills at .github/skills: %v", err))
@@ -149,10 +403,22 @@ func CheckAgentSkillReferences(workspacePath, gsdHome string) SkillRefReport {
 		if err != nil {
 			return err
 		}
+		if d.Type()&os.ModeSymlink != 0 || backlogroot.IsSymlinkOrReparsePoint(path) {
+			rep.Failures = append(rep.Failures, fmt.Sprintf("rejected non-regular entry %s (symlink, reparse point, or special file)", filepath.ToSlash(path)))
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if d.IsDir() {
 			return nil
 		}
-		if !d.Type().IsRegular() {
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			rep.Failures = append(rep.Failures, fmt.Sprintf("cannot inspect entry %s: %v", filepath.ToSlash(path), infoErr))
+			return nil
+		}
+		if !info.Mode().IsRegular() {
 			// Symlinks (including a symlinked subtree), FIFOs and devices are rejected
 			// before any name filtering so no subtree can be silently unenumerated.
 			rep.Failures = append(rep.Failures, fmt.Sprintf("rejected non-regular entry %s (symlink or special file)", filepath.ToSlash(path)))
@@ -176,22 +442,26 @@ func CheckAgentSkillReferences(workspacePath, gsdHome string) SkillRefReport {
 
 	var homeBundle *bundle.Bundle
 	if gsdHome != "" {
-		if b, bErr := bundle.Open(gsdHome); bErr == nil {
+		if b, bErr := bundle.Open(gsdHome); bErr != nil {
+			rep.Failures = append(rep.Failures, fmt.Sprintf("cannot open gsd home %s: %v", gsdHome, bErr))
+			return rep
+		} else {
 			homeBundle = b
 			defer func() { _ = homeBundle.Close() }()
 		}
 	}
 	for _, path := range agentFiles {
-		raw, err := os.ReadFile(path)
+		rel, relErr := filepath.Rel(workspacePath, path)
+		if relErr != nil {
+			rep.Failures = append(rep.Failures, fmt.Sprintf("cannot make agent path relative to workspace %s: %v", path, relErr))
+			continue
+		}
+		rel = filepath.ToSlash(rel)
+		raw, _, err := ops.ReadContainedReviewFile(workspacePath, rel, 1<<20)
 		if err != nil {
 			rep.Failures = append(rep.Failures, fmt.Sprintf("cannot read agent %s: %v", path, err))
 			continue
 		}
-		rel, relErr := filepath.Rel(workspacePath, path)
-		if relErr != nil {
-			rel = path
-		}
-		rel = filepath.ToSlash(rel)
 		// Match over the whole text so an invocation wrapped across Markdown lines
 		// is still found; the reported line is where the match starts.
 		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
@@ -223,7 +493,11 @@ func CheckAgentSkillReferences(workspacePath, gsdHome string) SkillRefReport {
 			case installed[name]:
 				ref.Status = SkillRefInstalled
 			default:
-				if tp := findTemplateSkill(name, homeBundle, workspacePath); tp != "" {
+				tp, findErr := findTemplateSkillChecked(name, homeBundle, workspacePath)
+				if findErr != nil {
+					ref.Status = SkillRefDangling
+					rep.Failures = append(rep.Failures, fmt.Sprintf("%s:%d: cannot resolve skill reference %q: %v", rel, line, name, findErr))
+				} else if tp != "" {
 					ref.Status = SkillRefKnownTemplate
 					ref.TemplatePath = tp
 				} else {
