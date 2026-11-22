@@ -156,7 +156,10 @@ Five workflow metrics:
 
 - Recurrence rate: `3 / 3 = 1.00`; zero repeated intra-PR findings.
 - First-detected phase: hosted review for `3 / 3` findings.
-- Escaped-to-hosted-review count: `3`.
+- Escaped-to-hosted-review: raw hosted detections `3`; checklist-mapped
+  escapes `1 of 3`, because only the root-junction finding maps to the `RC-3`
+  producer-contract proactive check. The case-variant `.git` and ceiling
+  separator findings remained `unclassified`.
 - Time-to-disposition: `26m43s` to `32m52s`; all intervals nonnegative.
 - Class coverage: one finding mapped to `RC-3`; two remained correctly
   `unclassified` because they did not match the evidence-oriented taxonomy.
