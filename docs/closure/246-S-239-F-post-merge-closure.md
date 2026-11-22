@@ -185,9 +185,12 @@ done`.
 `0e57edc6c2d92525b454423a26d55472fb234b1e` passed all ten audit categories with
 `P0=0`, `P1=0`, `P2=0`, and `P3=0`. The committed closure delta was then observed
 at `7afc49a6207d492e2a65fb9dd1dc8ab690f1e17e` and received the same
-`AUDIT_FINDINGS_RESOLVED` verdict with zero P0/P1/P2/P3. These are historical
-observed revisions/candidates, not the current closure PR HEAD; the mutable
-PR body carries current-HEAD readiness.
+`AUDIT_FINDINGS_RESOLVED` verdict with zero P0/P1/P2/P3. The substantive PR #115
+remediation commit was separately observed at
+`fa4628e177d78a1482c45b1ff1e12d2140335b28` and received
+`AUDIT_FINDINGS_RESOLVED`, again with zero P0/P1/P2/P3. These are historical
+observed revisions/candidates, not the current closure PR HEAD; the mutable PR
+body carries current-HEAD readiness.
 
 ## Source Artifact Cleanup
 
