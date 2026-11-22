@@ -63,6 +63,22 @@ func TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment(t
 			if strings.Contains(text, "mkdir -p") {
 				t.Fatalf("%s: %s invokes forbidden mkdir -p", startupTempMarker, item.path)
 			}
+			separatorCheck := `if [[ "$REPO_ROOT" == *"$CEILING_SEP"* ]]; then`
+			separatorCheckAt := strings.Index(text, separatorCheck)
+			ceilingBranchAt := strings.Index(text, "CEILING_SEP=")
+			tempDefaultAt := strings.Index(text, "DEFAULT_AGENT_TEMP_DIR=")
+			tempExportAt := strings.Index(text, "export AGENT_TEMP_DIR")
+			tempCreateAt := strings.Index(text, `mkdir -- "$seg"`)
+			if separatorCheckAt < 0 ||
+				separatorCheckAt < ceilingBranchAt ||
+				separatorCheckAt > tempDefaultAt ||
+				separatorCheckAt > tempExportAt ||
+				separatorCheckAt > tempCreateAt {
+				t.Fatalf("%s: %s must reject REPO_ROOT separators after ceiling selection and before temp mutation", startupTempMarker, item.path)
+			}
+			if !strings.Contains(text, `ERROR: Refusing workspace root containing GIT_CEILING_DIRECTORIES separator`) {
+				t.Fatalf("%s: %s missing clear ceiling-separator refusal", startupTempMarker, item.path)
+			}
 			for _, forbidden := range []string{",,", "[@]:-"} {
 				if strings.Contains(text, forbidden) {
 					t.Fatalf("%s: %s contains Bash-4-only or empty-array-unsafe token %q", startupTempMarker, item.path, forbidden)
@@ -146,6 +162,20 @@ func TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment(t
 		} {
 			t.Run(script.name, func(t *testing.T) {
 				assertStartupBashBehavior(t, bash, script.content, canonicalTempBase)
+			})
+		}
+	})
+
+	t.Run("bash rejects ceiling separator in repo root", func(t *testing.T) {
+		for _, script := range []struct {
+			name    string
+			content string
+		}{
+			{"installed", contents["start.sh"]},
+			{"template", renderedSH},
+		} {
+			t.Run(script.name, func(t *testing.T) {
+				assertStartupBashRepoRootSeparatorRefusal(t, bash, script.content)
 			})
 		}
 	})
@@ -321,6 +351,41 @@ func assertStartupBashBehavior(t *testing.T, bash, script, base string) {
 			output := readStartupProbeLog(t, caseWS)
 			assertStartupProbeOutput(t, output, want, caseWS)
 		})
+	}
+}
+
+func assertStartupBashRepoRootSeparatorRefusal(t *testing.T, bash, script string) {
+	t.Helper()
+	if !bashCanAccessWindowsWorkspace(bash) {
+		t.Skip("available Bash cannot execute Windows workspace paths")
+	}
+	separator := ":"
+	if runtime.GOOS == "windows" {
+		separator = ";"
+	}
+	ws := filepath.Join(t.TempDir(), "repo"+separator+"root")
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start := filepath.Join(ws, "start.sh")
+	if err := os.WriteFile(start, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bash, start)
+	cmd.Dir = filepath.Dir(ws)
+	cmd.Env = envWithoutKeys(nil, "AGENT_TEMP_DIR", "GIT_CEILING_DIRECTORIES", "TEMP", "TMP", "TMPDIR")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("%s: startup accepted REPO_ROOT containing ceiling separator %q:\n%s", startupTempMarker, separator, out)
+	}
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 {
+		t.Fatalf("%s: separator refusal exit = %v, want 1:\n%s", startupTempMarker, cmd.ProcessState, out)
+	}
+	if !strings.Contains(string(out), "Refusing workspace root containing GIT_CEILING_DIRECTORIES separator") {
+		t.Fatalf("%s: missing clear separator refusal:\n%s", startupTempMarker, out)
+	}
+	if _, statErr := os.Stat(filepath.Join(ws, ".gsd")); !os.IsNotExist(statErr) {
+		t.Fatalf("%s: separator refusal created temp state before exit: %v", startupTempMarker, statErr)
 	}
 }
 

@@ -113,6 +113,10 @@ else
 	CEILING_SEP=":"
 	CEILING_ROOT="$REPO_ROOT"
 fi
+if [[ "$REPO_ROOT" == *"$CEILING_SEP"* ]]; then
+	echo "ERROR: Refusing workspace root containing GIT_CEILING_DIRECTORIES separator '$CEILING_SEP': $REPO_ROOT" >&2
+	exit 1
+fi
 
 DEFAULT_AGENT_TEMP_DIR="$REPO_ROOT/.gsd/runtime/tmp"
 AGENT_TEMP_DIR="${AGENT_TEMP_DIR:-}"

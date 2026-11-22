@@ -128,7 +128,7 @@ artifacts:
   - path: "start.sh"
     primitive: 1
     template: "scripts/start.sh.tmpl"
-    checksum: "30eb80d17da4eb38754af659f36b076ddb4a786c2923cefcc61cc3e38af5aebf"
+    checksum: "a9cfe22af419df62735e83b912ff4806cc82920e4595aac9f663ac88e5effe9d"
     note: "checksum refreshed on PR #429 Copilot review round 4 fix: added `cd \"$script_dir\"` immediately after computing script_dir, anchoring every child process (including the Copilot CLI launch) to the workspace root regardless of invoking cwd -- restores parity with start.ps1/start.ps1.tmpl's Set-Location addition from round 2, which had left the POSIX script anchored only for path construction, not for the actual working directory of the launched process. Checksum computed from the `core.autocrlf=true`-normalized (LF) staged git blob via `git show :start.sh` piped through a direct subprocess byte read and hashlib.sha256, matching the start.ps1 convention in docs/compound/115-S-109-F-checksum-and-branch-ownership-patterns.md. This same PR (round 3 fix) also added an explicit `start.sh text eol=lf` pin to .gitattributes, mirroring the pre-existing start.ps1 pin, after the missing pin was found to leave the on-disk working-tree checksum vulnerable to drifting from LF once core.autocrlf-driven normalization no longer applied outside stage/commit; checksum value itself is unaffected by that pin (it always reflects the LF-normalized committed blob), and the working tree was forcibly re-checked-out to LF immediately so `verify-workspace` observes a matching checksum without waiting on a future re-clone."
   - path: "start.ps1"
     primitive: 1
