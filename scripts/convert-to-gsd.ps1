@@ -406,7 +406,15 @@ function Get-PosixFileIdentity([string]$LiteralPath) {
     if ([System.IO.Path]::DirectorySeparatorChar -eq '\') {
         return $null
     }
-    $identity = (& stat -Lc '%d:%i:%h' -- $LiteralPath 2>$null | Out-String).Trim()
+    $item = Get-Item -LiteralPath $LiteralPath -Force -ErrorAction Stop
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or $item.PSIsContainer) {
+        throw "Staged release asset must be a regular file, not a symlink or reparse point: $LiteralPath"
+    }
+    if ([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)) {
+        $identity = (& stat -f '%d:%i:%l' $LiteralPath 2>$null | Out-String).Trim()
+    } else {
+        $identity = (& stat -Lc '%d:%i:%h' -- $LiteralPath 2>$null | Out-String).Trim()
+    }
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($identity)) {
         throw "Failed to inspect staged release identity: $LiteralPath"
     }

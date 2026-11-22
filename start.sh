@@ -132,8 +132,8 @@ if [[ "$host_os" == "Darwin" && "$AGENT_TEMP_DIR" =~ ^/(tmp|var|etc)(/.*)?$ ]]; 
 	fi
 fi
 
-ceiling_fold="${CEILING_ROOT,,}"
-agent_temp_fold="${AGENT_TEMP_DIR,,}"
+ceiling_fold="$(printf '%s' "$CEILING_ROOT" | tr '[:upper:]' '[:lower:]')"
+agent_temp_fold="$(printf '%s' "$AGENT_TEMP_DIR" | tr '[:upper:]' '[:lower:]')"
 if [[ "$CEILING_ROOT" != "$REPO_ROOT" && "$agent_temp_fold" == "$ceiling_fold"/* ]]; then
 	AGENT_TEMP_DIR="$REPO_ROOT/${AGENT_TEMP_DIR:${#CEILING_ROOT}+1}"
 fi
@@ -325,7 +325,7 @@ enabled_sidecars=("backlogit" "engram" "kbdb")
 
 _sidecar_enabled() {
 	local name="$1"
-	for s in "${enabled_sidecars[@]:-}"; do
+	for s in ${enabled_sidecars[@]+"${enabled_sidecars[@]}"}; do
 		[[ "$s" == "$name" ]] && return 0
 	done
 	return 1
@@ -361,7 +361,7 @@ fi
 # always passed before the operator's own argv (e.g. ["--remote"]).
 copilot_arguments=()
 
-exec "$copilot_exe" "${copilot_arguments[@]:-}" "$@"
+exec "$copilot_exe" ${copilot_arguments[@]+"${copilot_arguments[@]}"} "$@"
 
 # ── Claude Code ─────────────────────────────────────────────────────────────
 # Uncomment to run Claude Code with workspace-local state directories.

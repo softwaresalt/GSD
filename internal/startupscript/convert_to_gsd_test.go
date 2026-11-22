@@ -142,6 +142,18 @@ Assert-Probe (Test-ValidReleaseSemverTag 'v1.7.0+build.1') 'build-metadata SemVe
 Assert-Probe (-not (Test-ValidReleaseSemverTag 'v01.7.0')) 'invalid SemVer accepted'
 Assert-ProbeThrows { Assert-ValidReleaseRepository 'softwaresalt/GSD/extra' } 'invalid release repository accepted'
 
+if ([System.IO.Path]::DirectorySeparatorChar -ne '\') {
+    $identityFile = Join-Path $workspaceRoot 'identity-probe'
+    [System.IO.File]::WriteAllText($identityFile, 'identity')
+    $identity = Get-PosixFileIdentity -LiteralPath $identityFile
+    Assert-Probe (-not [string]::IsNullOrWhiteSpace($identity)) 'regular file identity was not returned'
+    $identityLink = Join-Path $workspaceRoot 'identity-probe-link'
+    New-Item -ItemType SymbolicLink -Path $identityLink -Target $identityFile -ErrorAction Stop | Out-Null
+    Assert-ProbeThrows { Get-PosixFileIdentity -LiteralPath $identityLink } 'staged symlink identity was accepted'
+    Remove-Item -LiteralPath $identityLink -Force
+    Remove-Item -LiteralPath $identityFile -Force
+}
+
 $assetDir = Join-Path $workspaceRoot 'strict-sums'
 [System.IO.Directory]::CreateDirectory($assetDir) | Out-Null
 $validSums = Join-Path $assetDir 'valid-SHA256SUMS'
@@ -285,6 +297,8 @@ $createdMigrateTmp = $false
 			`[System.IO.FileShare]::Read`,
 			`Get-StreamSha256Hex $script:stagedZipStream`,
 			`Get-StreamSha256Hex $script:stagedExeStream`,
+			`& stat -f '%d:%i:%l' $LiteralPath`,
+			`& stat -Lc '%d:%i:%h' -- $LiteralPath`,
 			`& $stagedExe update --workspace $workspaceRoot --target-dir $newDir --source $stagedZip --version $gsdVer --sha256 $expectedZipSha256 --binary-sha256 $expectedExeSha256`,
 			`Copy-Item -LiteralPath $stagedExe -Destination $wsBinExe`,
 			`Join-Path $newDir $exeLeafName`,
@@ -300,6 +314,7 @@ $createdMigrateTmp = $false
 			`[System.IO.FileShare]::Write`,
 			`[System.IO.FileShare]::Delete`,
 			`$stagedWinExe`,
+			`& stat -f '%d:%i:%l' -- $LiteralPath`,
 		} {
 			forbidConvertScriptToken(t, s, token)
 		}

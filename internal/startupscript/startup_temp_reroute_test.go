@@ -62,9 +62,48 @@ func TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment(t
 			if strings.Contains(text, "mkdir -p") {
 				t.Fatalf("%s: %s invokes forbidden mkdir -p", startupTempMarker, item.path)
 			}
+			for _, forbidden := range []string{",,", "[@]:-"} {
+				if strings.Contains(text, forbidden) {
+					t.Fatalf("%s: %s contains Bash-4-only or empty-array-unsafe token %q", startupTempMarker, item.path, forbidden)
+				}
+			}
 			for _, required := range []string{"cd -P -- \"$REPO_ROOT\"", "mkdir -- \"$seg\"", "logical_norm", "physical_norm"} {
 				if !strings.Contains(text, required) {
 					t.Fatalf("%s: %s missing Bash containment literal %q", startupTempMarker, item.path, required)
+				}
+			}
+			for _, required := range []string{
+				`${enabled_sidecars[@]+"${enabled_sidecars[@]}"}`,
+				`${copilot_arguments[@]+"${copilot_arguments[@]}"}`,
+			} {
+				if !strings.Contains(text, required) {
+					t.Fatalf("%s: %s missing Bash 3.2 safe array expansion %q", startupTempMarker, item.path, required)
+				}
+			}
+		}
+		if item.isPS1 {
+			pinMarker := strings.Index(text, "$nativeAssemblyName")
+			windowsStart := -1
+			if pinMarker >= 0 {
+				windowsStart = strings.LastIndex(text[:pinMarker], `if ($directorySeparator -eq '\') {`)
+			}
+			if windowsStart < 0 {
+				t.Fatalf("%s: %s missing Windows path-pinning branch", startupTempMarker, item.path)
+			}
+			posixStart := strings.Index(text[windowsStart:], "} else {")
+			if posixStart < 0 {
+				t.Fatalf("%s: %s missing post-Windows branch", startupTempMarker, item.path)
+			}
+			windowsBlock := text[windowsStart : windowsStart+posixStart]
+			for _, required := range []string{`[string[]]@(".bin")`, `[string[]]@(".bin", "bun-cache")`} {
+				if !strings.Contains(windowsBlock, required) {
+					t.Fatalf("%s: %s does not create %q in the Windows pinned-handle path", startupTempMarker, item.path, required)
+				}
+			}
+			beforeWindows := text[:windowsStart]
+			for _, forbidden := range []string{`[IO.Directory]::CreateDirectory($workspaceBinDirectory)`, `[string[]]@(".bin", "bun-cache")`} {
+				if strings.Contains(beforeWindows, forbidden) {
+					t.Fatalf("%s: %s creates workspace runtime directories before Windows path pinning via %q", startupTempMarker, item.path, forbidden)
 				}
 			}
 		}

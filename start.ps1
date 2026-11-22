@@ -206,22 +206,6 @@ foreach ($seg in $relTempSegments) {
     }
 }
 
-foreach ($relativeSegments in @(
-    [string[]]@(".bin"),
-    [string[]]@(".bin", "bun-cache")
-)) {
-    $createdPath = $RepoRoot
-    foreach ($seg in $relativeSegments) {
-        $createdPath = [IO.Path]::Combine($createdPath, $seg)
-        $null = [IO.Directory]::CreateDirectory($createdPath)
-        $createdItem = Get-Item -LiteralPath $createdPath -Force -ErrorAction Stop
-        if (-not $createdItem.PSIsContainer -or (($createdItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
-            Write-Error "Refusing symlink or reparse point in workspace runtime path: $createdPath"
-            exit 1
-        }
-    }
-}
-
 if ($directorySeparator -eq '\') {
     $nativeAssemblyName = [Reflection.AssemblyName]::new("GsdStartupPathPin")
     $nativeAssembly = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly(
@@ -262,32 +246,38 @@ if ($directorySeparator -eq '\') {
         $rootHandle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($rootRawHandle, $true)
         $pinnedHandles.Add($rootHandle)
 
-        $createdPath = $RepoRoot
-        foreach ($seg in $relTempSegments) {
-            $createdPath = [IO.Path]::Combine($createdPath, $seg)
-            $null = [IO.Directory]::CreateDirectory($createdPath)
-            $childRawHandle = $nativePathMethods::CreateFileW(
-                $createdPath,
-                [UInt32]0x80,
-                [UInt32]0x3,
-                [IntPtr]::Zero,
-                [UInt32]3,
-                [UInt32]0x02200000,
-                [IntPtr]::Zero
-            )
-            if ($childRawHandle.ToInt64() -eq -1) {
-                throw [System.ComponentModel.Win32Exception]::new([Runtime.InteropServices.Marshal]::GetLastWin32Error())
-            }
-            $childHandle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($childRawHandle, $true)
-            $pinnedHandles.Add($childHandle)
-            $childItem = Get-Item -LiteralPath $createdPath -Force -ErrorAction Stop
-            if (-not $childItem.PSIsContainer -or (($childItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
-                Write-Error "Refusing symlink or reparse point in AGENT_TEMP_DIR: $createdPath"
-                exit 1
+        foreach ($relativeSegments in @(
+            [string[]]@($relTempSegments),
+            [string[]]@(".bin"),
+            [string[]]@(".bin", "bun-cache")
+        )) {
+            $createdPath = $RepoRoot
+            foreach ($seg in $relativeSegments) {
+                $createdPath = [IO.Path]::Combine($createdPath, $seg)
+                $null = [IO.Directory]::CreateDirectory($createdPath)
+                $childRawHandle = $nativePathMethods::CreateFileW(
+                    $createdPath,
+                    [UInt32]0x80,
+                    [UInt32]0x3,
+                    [IntPtr]::Zero,
+                    [UInt32]3,
+                    [UInt32]0x02200000,
+                    [IntPtr]::Zero
+                )
+                if ($childRawHandle.ToInt64() -eq -1) {
+                    throw [System.ComponentModel.Win32Exception]::new([Runtime.InteropServices.Marshal]::GetLastWin32Error())
+                }
+                $childHandle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($childRawHandle, $true)
+                $pinnedHandles.Add($childHandle)
+                $childItem = Get-Item -LiteralPath $createdPath -Force -ErrorAction Stop
+                if (-not $childItem.PSIsContainer -or (($childItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                    Write-Error "Refusing symlink or reparse point in workspace runtime path: $createdPath"
+                    exit 1
+                }
             }
         }
     } catch {
-        Write-Error "Unable to create AGENT_TEMP_DIR safely: $_"
+        Write-Error "Unable to create workspace runtime directories safely: $_"
         exit 1
     } finally {
         for ($i = $pinnedHandles.Count - 1; $i -ge 0; $i--) {
