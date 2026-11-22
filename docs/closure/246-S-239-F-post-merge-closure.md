@@ -108,6 +108,28 @@ The approved attached cascade close ran from `2026-11-22T05:21:30Z` to
   verify-workspace probes passed with zero checksum drift.
 - Runtime report:
   `docs/closure/2026-11-22-246-s-runtime-verification.md`.
+- Structured probe disposition:
+  - Candidate clean-snapshot build and CLI help: expected exit 0; observed exit
+    0; verdict `PASS`.
+  - Required line-ending, checksum, and workspace verification: expected zero
+    drift/blockers; observed zero; verdict `PASS`.
+  - Native Windows targeted lock probes for `239.004-T` and `239.012-T`:
+    expected PASS; observed PASS; verdict `PASS`.
+  - Ubuntu PR `#114` full `test` and `ci gate`: expected GREEN; observed GREEN;
+    verdict `PASS`.
+  - Native Windows full-suite snapshot: expected full PASS; observed
+    `internal/deploy` atomic-rename `Access is denied`, KBDB direct-stdio EOF,
+    and verification-snapshot temp-path `NAME_MAX` failures. Verdict
+    `ACCEPTED VERIFICATION LIMITATION`, not a closure condition: native
+    Windows targeted lock tests passed, and the required Ubuntu full suite,
+    P-018 job, and `ci gate` passed at the feature PR HEAD. The deploy rename
+    gap is carried by `82469288`; the KBDB EOF and `NAME_MAX` failures were
+    snapshot-host limitations, not reproduced by the required CI environment.
+  - Stock macOS Bash 3.2 and BSD `stat` manual checkpoint: expected platform
+    execution, not available on this Windows host; verdict `POST-RELEASE
+    MONITORING`, not a closure condition. Required Linux behavior and
+    cross-platform builds/vet passed; the next normal macOS operator startup is
+    the named post-release observation.
 - The CLI is the required runtime surface. Monitoring is operator-observed:
   startup containment, CLI build/help, manifest verification, and lock
   contention must remain failure-free. A failed startup-refusal invariant,
@@ -159,12 +181,13 @@ done`.
 
 ## Documentation Audit
 
-Observed candidate
-`0724a119c74d0c8f621ee23b3f9bd4cfded49a19` produced `AUDIT_FOLLOWUPS` and its
-approval, metrics, and memory-propagation findings were remediated in the next
-candidate. The final `AUDIT_*` verdict is owned by the mutable closure PR
-readiness block, where the exact current HEAD can be recorded without a
-self-reference.
+**AUDIT_FINDINGS_RESOLVED**. Immutable post-remediation candidate tree
+`0e57edc6c2d92525b454423a26d55472fb234b1e` passed all ten audit categories with
+`P0=0`, `P1=0`, `P2=0`, and `P3=0`. The committed closure delta was then observed
+at `7afc49a6207d492e2a65fb9dd1dc8ab690f1e17e` and received the same
+`AUDIT_FINDINGS_RESOLVED` verdict with zero P0/P1/P2/P3. These are historical
+observed revisions/candidates, not the current closure PR HEAD; the mutable
+PR body carries current-HEAD readiness.
 
 ## Source Artifact Cleanup
 
