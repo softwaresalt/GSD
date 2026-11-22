@@ -7,9 +7,13 @@ shipment_id: "246-S"
 feature_id: "239-F"
 observed_revision: "1f8651937a08e20ac111dae7626ef1a54ef82a10"
 verdict: PASS_WITH_FOLLOW_UP
+documentation_audit: AUDIT_FINDINGS_RESOLVED
 ---
 
 # 246-S Runtime Verification
+
+The `observed_revision` field is immutable historical implementation evidence.
+Current-HEAD readiness is carried by the mutable pull-request readiness block.
 
 ## Runtime Surface
 
@@ -26,9 +30,9 @@ verdict: PASS_WITH_FOLLOW_UP
 |---|---|---|
 | `go build -o .bin/gsd.exe ./cmd/gsd` in a clean candidate snapshot | Exit 0 and build `.bin/gsd.exe` | PASS, exit 0 |
 | `.\\.bin\\gsd.exe --help` in the same snapshot | Usage renders and exit is 0 | PASS, exit 0 |
-| `gsd gate line-endings --base main --json` | No newline/BOM violations | PASS; 30 files scanned, zero findings |
-| `gsd verify-workspace --workspace . --json` | No blockers and no checksum drift | PASS; zero blockers and zero checksum drift |
-| `gsd gate pre-review --base main --json` | No shipment-owned findings | PASS for shipment-owned surfaces; one asserted historical `DOC-01` fixture remains in `docs/closure/170-S-162-F-post-merge-closure.md` and is not modified by 246-S |
+| `.\\.bin\\gsd.exe gate line-endings --base main --json` in the clean snapshot | No newline/BOM violations | PASS; 30 files scanned, zero findings |
+| `.\\.bin\\gsd.exe verify-workspace --workspace . --json` in the clean snapshot | No blockers and no checksum drift | PASS; zero blockers and zero checksum drift |
+| `.\\.bin\\gsd.exe gate pre-review --base main --json` in the clean snapshot | No shipment-owned findings | PASS for 246-S surfaces; ART-01, ART-02, and PAR-01 returned zero findings. The expected historical `DOC-01` fixture in `docs/closure/170-S-162-F-post-merge-closure.md` remains unchanged and is not a 246-S finding. |
 | Candidate snapshot `go test -count=1 ./...` | Full suite passes | PARTIAL on the Windows host: shipment-targeted tests passed; unrelated native-Windows deploy rename failures, KBDB stdio EOF, and temp-path `NAME_MAX` failures remain. Ubuntu CI is required for the Linux execution record. |
 
 ## Manual Checkpoints
@@ -50,8 +54,9 @@ verdict: PASS_WITH_FOLLOW_UP
 
 - Runtime verdict: `PASS_WITH_FOLLOW_UP`
 - Minimum CLI release invariant: satisfied
-- Rollback trigger: CLI help/build smoke regression or startup containment refusal
-  regression.
+- Rollback triggers: CLI help/build smoke regression, startup containment refusal
+  regression, unexpected review-lock contention failure, or manifest checksum
+  mismatch.
 - Rollback procedure: revert the merge commit and redeploy the previous release
   artifact.
 - Monitoring/validation window: CI plus one normal operator startup cycle on
