@@ -253,6 +253,276 @@ function Get-FileSha256Hex([string]$LiteralPath) {
     }
 }
 
+function Test-ValidReleaseSemverTag([string]$Tag) {
+    if ([string]::IsNullOrWhiteSpace($Tag) -or $Tag -cnotmatch '^[\x21-\x7E]+$') {
+        return $false
+    }
+    $pattern = '^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$'
+    return [System.Text.RegularExpressions.Regex]::IsMatch(
+        $Tag,
+        $pattern,
+        [System.Text.RegularExpressions.RegexOptions]::ECMAScript
+    )
+}
+
+function Assert-ValidReleaseRepository([string]$Repository) {
+    if ($Repository -cnotmatch '^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?/[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$') {
+        throw "Invalid GitHub release repository '$Repository'; expected owner/repo."
+    }
+    $parts = $Repository -split '/', 0, 'SimpleMatch'
+    if ($parts.Count -ne 2 -or $parts -contains '.' -or $parts -contains '..') {
+        throw "Invalid GitHub release repository '$Repository'; expected owner/repo."
+    }
+}
+
+function Set-PrivatePosixMode([string]$LiteralPath, [string]$OctalMode) {
+    if ([System.IO.Path]::DirectorySeparatorChar -eq '\') {
+        return
+    }
+    & chmod $OctalMode -- $LiteralPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to set mode $OctalMode on $LiteralPath."
+    }
+}
+
+function Get-WindowsExecutablePath([string]$LiteralPath) {
+    if ([System.IO.Path]::DirectorySeparatorChar -ne '\') {
+        return $LiteralPath
+    }
+    if ($null -eq ('GsdKernel32ShortPath' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class GsdKernel32ShortPath
+{
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint GetShortPathName(
+        string longPath,
+        StringBuilder shortPath,
+        uint bufferSize);
+}
+'@
+    }
+    $buffer = New-Object System.Text.StringBuilder(32768)
+    $apiPath = if ($LiteralPath.StartsWith('\\?\')) { $LiteralPath } else { '\\?\' + $LiteralPath }
+    $length = [GsdKernel32ShortPath]::GetShortPathName($apiPath, $buffer, $buffer.Capacity)
+    if ($length -eq 0 -or $length -ge $buffer.Capacity) {
+        return $LiteralPath
+    }
+    return $buffer.ToString()
+}
+
+function Ensure-MigrateTmpDir {
+    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $script:migrateTmpDir
+    if ($script:createdMigrateTmp) {
+        if (-not (Test-Path -LiteralPath $script:migrateTmpDir -PathType Container) -or
+            (Test-IsReparsePoint $script:migrateTmpDir)) {
+            throw "Owned migration staging directory disappeared or changed: $script:migrateTmpDir"
+        }
+        Set-PrivatePosixMode -LiteralPath $script:migrateTmpDir -OctalMode '0700'
+        return
+    }
+    New-Item -ItemType Directory -Path $script:migrateTmpDir -ErrorAction Stop | Out-Null
+    $script:createdMigrateTmp = $true
+    Set-PrivatePosixMode -LiteralPath $script:migrateTmpDir -OctalMode '0700'
+}
+
+function Assert-NoReparsePointsUnderDirectory([string]$LiteralPath) {
+    if (-not (Test-Path -LiteralPath $LiteralPath -PathType Container)) {
+        return
+    }
+    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $LiteralPath
+    $pending = New-Object System.Collections.Generic.Queue[string]
+    $pending.Enqueue($LiteralPath)
+    while ($pending.Count -gt 0) {
+        $current = $pending.Dequeue()
+        if (Test-IsReparsePoint $current) {
+            throw "Refusing to migrate directory tree containing a symlink or junction: $current"
+        }
+        foreach ($entry in @(Get-ChildItem -LiteralPath $current -Force -ErrorAction Stop)) {
+            Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $entry.FullName
+            if (Test-IsReparsePoint $entry.FullName) {
+                throw "Refusing to migrate directory tree containing a symlink or junction: $($entry.FullName)"
+            }
+            if ($entry.PSIsContainer) {
+                $pending.Enqueue($entry.FullName)
+            }
+        }
+    }
+}
+
+function Read-ValidatedReleaseSha256Sums([string]$SumsFile, [string[]]$RequiredAssets) {
+    if (-not (Test-Path -LiteralPath $SumsFile -PathType Leaf) -or (Test-IsReparsePoint $SumsFile)) {
+        throw "SHA256SUMS is not a regular file: $SumsFile"
+    }
+    $linePattern = '^([0-9a-fA-F]{64})\s+\*?(\./)?([A-Za-z0-9._+-]+)$'
+    $result = @{}
+    foreach ($line in [System.IO.File]::ReadAllLines($SumsFile)) {
+        if ($line.Length -eq 0) {
+            throw "Malformed SHA256SUMS line: blank lines are not allowed."
+        }
+        $match = [System.Text.RegularExpressions.Regex]::Match(
+            $line,
+            $linePattern,
+            [System.Text.RegularExpressions.RegexOptions]::ECMAScript
+        )
+        if (-not $match.Success) {
+            throw "Malformed SHA256SUMS line: $line"
+        }
+        $name = $match.Groups[3].Value
+        if ($name -eq '.' -or $name -eq '..' -or $name.Contains('..') -or
+            $name.Contains('/') -or $name.Contains('\') -or $name.Contains(':') -or
+            $name -cnotmatch '^[A-Za-z0-9._+-]+$') {
+            throw "Unsafe asset name in SHA256SUMS: $name"
+        }
+        if ($result.ContainsKey($name)) {
+            throw "Duplicate SHA256SUMS asset key: $name"
+        }
+        $result[$name] = $match.Groups[1].Value.ToLowerInvariant()
+    }
+    foreach ($required in $RequiredAssets) {
+        if (-not $result.ContainsKey($required)) {
+            throw "SHA256SUMS is missing required asset: $required"
+        }
+    }
+    return $result
+}
+
+function Get-StreamSha256Hex([System.IO.FileStream]$Stream) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $Stream.Position = 0
+        $hash = $sha.ComputeHash($Stream)
+        return ([System.BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+        $Stream.Position = 0
+    }
+}
+
+function Get-PosixFileIdentity([string]$LiteralPath) {
+    if ([System.IO.Path]::DirectorySeparatorChar -eq '\') {
+        return $null
+    }
+    $item = Get-Item -LiteralPath $LiteralPath -Force -ErrorAction Stop
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or $item.PSIsContainer) {
+        throw "Staged release asset must be a regular file, not a symlink or reparse point: $LiteralPath"
+    }
+    if ([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)) {
+        $identity = (& stat -f '%d:%i:%l' $LiteralPath 2>$null | Out-String).Trim()
+    } else {
+        $identity = (& stat -Lc '%d:%i:%h' -- $LiteralPath 2>$null | Out-String).Trim()
+    }
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($identity)) {
+        throw "Failed to inspect staged release identity: $LiteralPath"
+    }
+    $parts = $identity -split ':'
+    if ($parts.Count -ne 3 -or $parts[2] -ne '1') {
+        throw "Staged release asset must be a single-link regular file: $LiteralPath"
+    }
+    return ($parts[0] + ':' + $parts[1])
+}
+
+function Assert-UnchangedStagedReleaseAssets {
+    if ($null -eq $script:stagedExeStream -or $null -eq $script:stagedZipStream) {
+        throw "Verified staged release streams are not open."
+    }
+    if ((Get-StreamSha256Hex $script:stagedZipStream) -ne $script:expectedZipSha256 -or
+        (Get-StreamSha256Hex $script:stagedExeStream) -ne $script:expectedExeSha256) {
+        throw "Verified staged release artifact changed after verification."
+    }
+    if ([System.IO.Path]::DirectorySeparatorChar -ne '\') {
+        $zipIdentityNow = Get-PosixFileIdentity -LiteralPath $script:stagedZip
+        $exeIdentityNow = Get-PosixFileIdentity -LiteralPath $script:stagedExe
+        if ($zipIdentityNow -ne $script:stagedZipIdentity -or $exeIdentityNow -ne $script:stagedExeIdentity) {
+            throw "Staged release artifact identity changed after verification."
+        }
+    }
+}
+
+function Open-VerifiedStagedExecutable([string]$StagedExe, [string]$ExpectedExeSha256) {
+    if ($null -eq $script:stagedExeStream) {
+        $script:stagedExe = $StagedExe
+        $script:expectedExeSha256 = $ExpectedExeSha256
+        $script:stagedExeStream = [System.IO.File]::Open(
+            $StagedExe,
+            [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read,
+            [System.IO.FileShare]::Read
+        )
+        $script:stagedExeIdentity = Get-PosixFileIdentity -LiteralPath $StagedExe
+    }
+    try {
+        if ((Get-StreamSha256Hex $script:stagedExeStream) -ne $ExpectedExeSha256) {
+            throw "SHA-256 mismatch for staged executable $StagedExe."
+        }
+        if ([System.IO.Path]::DirectorySeparatorChar -ne '\' -and
+            (Get-PosixFileIdentity -LiteralPath $StagedExe) -ne $script:stagedExeIdentity) {
+            throw "Staged executable identity changed during verification: $StagedExe"
+        }
+    } catch {
+        if ($null -ne $script:stagedExeStream) {
+            $script:stagedExeStream.Dispose()
+            $script:stagedExeStream = $null
+        }
+        throw
+    }
+}
+
+function Open-VerifiedStagedReleaseAssets([string]$StagedZip, [string]$StagedExe, [string]$ExpectedZipSha256, [string]$ExpectedExeSha256) {
+    $exeStream = $null
+    $zipStream = $null
+    try {
+        $script:stagedZip = $StagedZip
+        $script:stagedExe = $StagedExe
+        $script:expectedZipSha256 = $ExpectedZipSha256
+        $script:expectedExeSha256 = $ExpectedExeSha256
+        Open-VerifiedStagedExecutable -StagedExe $StagedExe -ExpectedExeSha256 $ExpectedExeSha256
+        $exeStream = $script:stagedExeStream
+        $zipStream = [System.IO.File]::Open(
+            $StagedZip,
+            [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read,
+            [System.IO.FileShare]::Read
+        )
+        $script:stagedZipStream = $zipStream
+        $script:stagedZipIdentity = Get-PosixFileIdentity -LiteralPath $StagedZip
+        if ((Get-StreamSha256Hex $zipStream) -ne $ExpectedZipSha256) {
+            throw "SHA-256 mismatch for staged bundle $StagedZip."
+        }
+        $script:stagedExeStream = $exeStream
+        $script:stagedZipStream = $zipStream
+        Assert-UnchangedStagedReleaseAssets
+        return @{
+            ExeStream = $exeStream
+            ZipStream = $zipStream
+        }
+    } catch {
+        if ($null -ne $zipStream) {
+            $zipStream.Dispose()
+        }
+        if ($null -ne $exeStream) {
+            $exeStream.Dispose()
+        }
+        $script:stagedExeStream = $null
+        $script:stagedZipStream = $null
+        throw
+    }
+}
+
+function Close-VerifiedStagedReleaseAssets {
+    if ($null -ne $script:stagedZipStream) {
+        $script:stagedZipStream.Dispose()
+        $script:stagedZipStream = $null
+    }
+    if ($null -ne $script:stagedExeStream) {
+        $script:stagedExeStream.Dispose()
+        $script:stagedExeStream = $null
+    }
+}
+
 function Resolve-LocalFallbackGsdExecutable {
     if (-not [string]::IsNullOrWhiteSpace($GsdBinaryPath)) {
         if (-not (Test-Path -LiteralPath $GsdBinaryPath -PathType Leaf)) {
@@ -279,6 +549,11 @@ function Resolve-LocalFallbackGsdExecutable {
 }
 
 function Fetch-GitHubReleasePackage([string]$DownloadDir) {
+    Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $DownloadDir
+    Assert-ValidReleaseRepository -Repository $ReleaseRepo
+    if ($ReleaseTag -ne 'latest' -and -not (Test-ValidReleaseSemverTag $ReleaseTag)) {
+        throw "Invalid GitHub release tag '$ReleaseTag'; expected a SemVer 2.0 tag."
+    }
     if (-not [string]::IsNullOrWhiteSpace($GsdBinaryPath) -and -not [string]::IsNullOrWhiteSpace($BundlePath)) {
         return $null
     }
@@ -296,7 +571,7 @@ function Fetch-GitHubReleasePackage([string]$DownloadDir) {
             }
             $ghArgs += @('--repo', $ReleaseRepo, '--json', 'tagName', '--jq', '.tagName')
             $tagOut = (& $ghCmd.Source @ghArgs 2>$null | Out-String).Trim()
-            if ($LASTEXITCODE -eq 0 -and $tagOut -match '^v?\d+\.\d+\.\d+$') {
+            if ($LASTEXITCODE -eq 0 -and (Test-ValidReleaseSemverTag $tagOut)) {
                 $resolvedTag = $tagOut
             }
         } finally {
@@ -318,7 +593,10 @@ function Fetch-GitHubReleasePackage([string]$DownloadDir) {
             }
             $relInfo = Invoke-RestMethod -Uri $apiUrl -Headers $headers -TimeoutSec 20 -ErrorAction Stop
             if ($relInfo -and $relInfo.tag_name) {
-                $resolvedTag = [string]$relInfo.tag_name
+                $candidateTag = [string]$relInfo.tag_name
+                if (Test-ValidReleaseSemverTag $candidateTag) {
+                    $resolvedTag = $candidateTag
+                }
             }
         } catch {
             $resolvedTag = $null
@@ -335,7 +613,13 @@ function Fetch-GitHubReleasePackage([string]$DownloadDir) {
 
     $ver = $resolvedTag.TrimStart('v')
     $verZipName = "gsd-assets-v$ver.zip"
-    $binAssetName = 'gsd-windows-amd64.exe'
+    $binAssetName = if ([System.IO.Path]::DirectorySeparatorChar -eq '\') {
+        'gsd-windows-amd64.exe'
+    } elseif ($IsMacOS) {
+        'gsd-darwin-arm64'
+    } else {
+        'gsd-linux-amd64'
+    }
 
     if ($WhatIfPreference) {
         Write-Step "[WhatIf] Would download $resolvedTag ($binAssetName, $verZipName, SHA256SUMS) from https://github.com/$ReleaseRepo/releases/download/$resolvedTag"
@@ -350,73 +634,99 @@ function Fetch-GitHubReleasePackage([string]$DownloadDir) {
         }
     }
 
-    New-Item -ItemType Directory -Path $DownloadDir -Force | Out-Null
-    $downloadedViaGh = $false
-    if ($null -ne $ghCmd) {
-        $prevPref = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try {
-            Write-Step "Downloading release $resolvedTag assets from $ReleaseRepo via 'gh release download'..."
-            & $ghCmd.Source release download $resolvedTag --repo $ReleaseRepo --dir $DownloadDir --pattern 'SHA256SUMS' --pattern $binAssetName --pattern $verZipName --clobber 2>$null
-            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath (Join-Path $DownloadDir 'SHA256SUMS') -PathType Leaf)) {
-                $downloadedViaGh = $true
+    $downloadDirCreated = $false
+    try {
+        if ($null -ne $script:migrateTmpDir) {
+            Ensure-MigrateTmpDir
+        }
+        New-Item -ItemType Directory -Path $DownloadDir -ErrorAction Stop | Out-Null
+        $downloadDirCreated = $true
+        $downloadedViaGh = $false
+        if ($null -ne $ghCmd) {
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                Write-Step "Downloading release $resolvedTag assets from $ReleaseRepo via 'gh release download'..."
+                & $ghCmd.Source release download $resolvedTag --repo $ReleaseRepo --dir $DownloadDir --pattern 'SHA256SUMS' --pattern $binAssetName --pattern $verZipName 2>$null
+                if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath (Join-Path $DownloadDir 'SHA256SUMS') -PathType Leaf)) {
+                    $downloadedViaGh = $true
+                }
+            } finally {
+                $ErrorActionPreference = $prevPref
             }
-        } finally {
-            $ErrorActionPreference = $prevPref
         }
-    }
 
-    if (-not $downloadedViaGh) {
-        $baseDownloadUrl = "https://github.com/$ReleaseRepo/releases/download/$resolvedTag"
-        Write-Step "Downloading release $resolvedTag assets from $baseDownloadUrl..."
-        foreach ($asset in @('SHA256SUMS', $binAssetName, $verZipName)) {
-            $assetUrl = "$baseDownloadUrl/$asset"
-            $destFile = Join-Path $DownloadDir $asset
-            Invoke-WebRequest -Uri $assetUrl -OutFile $destFile -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+        if (-not $downloadedViaGh) {
+            $baseDownloadUrl = "https://github.com/$ReleaseRepo/releases/download/$resolvedTag"
+            Write-Step "Downloading release $resolvedTag assets from $baseDownloadUrl..."
+            foreach ($asset in @('SHA256SUMS', $binAssetName, $verZipName)) {
+                $assetUrl = "$baseDownloadUrl/$asset"
+                $destFile = Join-Path $DownloadDir $asset
+                Invoke-WebRequest -Uri $assetUrl -OutFile $destFile -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+            }
         }
-    }
 
-    $sumsFile = Join-Path $DownloadDir 'SHA256SUMS'
-    $dlExe = Join-Path $DownloadDir $binAssetName
-    $dlZip = Join-Path $DownloadDir $verZipName
-    if (-not (Test-Path -LiteralPath $sumsFile -PathType Leaf) -or -not (Test-Path -LiteralPath $dlExe -PathType Leaf) -or -not (Test-Path -LiteralPath $dlZip -PathType Leaf)) {
-        throw "Downloaded GitHub release $resolvedTag is missing one or more required assets (SHA256SUMS, $binAssetName, $verZipName)."
-    }
-
-    $expectedSums = @{}
-    foreach ($line in ([System.IO.File]::ReadAllLines($sumsFile))) {
-        $trimmed = $line.Trim()
-        if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { continue }
-        $parts = $trimmed -split '\s+'
-        if ($parts.Count -ge 2) {
-            $hash = $parts[0].ToLowerInvariant()
-            $name = [System.IO.Path]::GetFileName(($parts[$parts.Count - 1].TrimStart('*', './')))
-            $expectedSums[$name] = $hash
+        $sumsFile = Join-Path $DownloadDir 'SHA256SUMS'
+        $dlExe = Join-Path $DownloadDir $binAssetName
+        $dlZip = Join-Path $DownloadDir $verZipName
+        if (-not (Test-Path -LiteralPath $sumsFile -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $dlExe -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $dlZip -PathType Leaf)) {
+            throw "Downloaded GitHub release $resolvedTag is missing one or more required assets (SHA256SUMS, $binAssetName, $verZipName)."
         }
-    }
 
-    $actualExeSha = Get-FileSha256Hex $dlExe
-    $actualZipSha = Get-FileSha256Hex $dlZip
-    if ($expectedSums.ContainsKey($binAssetName) -and $expectedSums[$binAssetName] -ne $actualExeSha) {
-        throw "SHA-256 mismatch for downloaded $binAssetName (expected $($expectedSums[$binAssetName]), got $actualExeSha)."
-    }
-    if ($expectedSums.ContainsKey($verZipName) -and $expectedSums[$verZipName] -ne $actualZipSha) {
-        throw "SHA-256 mismatch for downloaded $verZipName (expected $($expectedSums[$verZipName]), got $actualZipSha)."
-    }
+        $expectedSums = Read-ValidatedReleaseSha256Sums -SumsFile $sumsFile -RequiredAssets @($binAssetName, $verZipName)
+        $expectedExeSha256 = $expectedSums[$binAssetName]
+        $expectedZipSha256 = $expectedSums[$verZipName]
+        $actualExeSha = Get-FileSha256Hex $dlExe
+        $actualZipSha = Get-FileSha256Hex $dlZip
+        if ($expectedExeSha256 -ne $actualExeSha) {
+            throw "SHA-256 mismatch for downloaded $binAssetName (expected $expectedExeSha256, got $actualExeSha)."
+        }
+        if ($expectedZipSha256 -ne $actualZipSha) {
+            throw "SHA-256 mismatch for downloaded $verZipName (expected $expectedZipSha256, got $actualZipSha)."
+        }
 
-    $localGsdExe = Join-Path $DownloadDir 'gsd.exe'
-    Copy-Item -LiteralPath $dlExe -Destination $localGsdExe -Force
-    Write-Ok "Downloaded and verified GitHub Release $resolvedTag from $ReleaseRepo"
+        $localGsdExe = Join-Path $DownloadDir $exeLeafName
+        Copy-Item -LiteralPath $dlExe -Destination $localGsdExe -Force
+        Set-PrivatePosixMode -LiteralPath $localGsdExe -OctalMode '0500'
+        if ((Get-FileSha256Hex $localGsdExe) -ne $expectedExeSha256) {
+            throw "SHA-256 mismatch after copying verified release executable."
+        }
+        Write-Ok "Downloaded and verified GitHub Release $resolvedTag from $ReleaseRepo"
 
-    return @{
-        Version    = $ver
-        Tag        = $resolvedTag
-        ExePath    = $localGsdExe
-        BundlePath = $dlZip
-        ZipSha256  = $actualZipSha
-        ExeSha256  = $actualExeSha
-        WhatIf     = $false
+        return @{
+            Version    = $ver
+            Tag        = $resolvedTag
+            ExePath    = $localGsdExe
+            BundlePath = $dlZip
+            ZipSha256  = $expectedZipSha256
+            ExeSha256  = $expectedExeSha256
+            WhatIf     = $false
+        }
+    } catch {
+        if ($downloadDirCreated -and (Test-Path -LiteralPath $DownloadDir)) {
+            Remove-Item -LiteralPath $DownloadDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        throw
     }
+}
+
+$exeLeafName = if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { 'gsd.exe' } else { 'gsd' }
+$workspaceRoot = $null
+$migrateTmpDir = $null
+$createdMigrateTmp = $false
+$expectedExeSha256 = $null
+$expectedZipSha256 = $null
+$stagedExe = $null
+$stagedZip = $null
+$stagedExeStream = $null
+$stagedZipStream = $null
+$stagedExeIdentity = $null
+$stagedZipIdentity = $null
+
+if ($MyInvocation.InvocationName -eq '.') {
+    return
 }
 
 # ── 0. Validate Workspace & Pull Latest GSD Release from GitHub ──────────────
@@ -435,29 +745,43 @@ $newDir = Join-Path $workspaceRoot '.gsd'
 Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $oldDir
 Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $newDir
 
-$ghDownloadDir = Join-Path $scriptRepoRoot ".bin\tmp\gh-release-$PID"
-$ghReleasePkg = Fetch-GitHubReleasePackage -DownloadDir $ghDownloadDir
+$migrateTmpDir = Join-Path $workspaceRoot (".gsd-migrate-tmp-$PID-" + [Guid]::NewGuid().ToString('N'))
+$ghDownloadDir = Join-Path $migrateTmpDir 'gh-release'
+$stageSrcDir = $null
+$tempBuiltZip = $null
 
-$gsdExe = $null
-$gsdVer = '1.6.0'
-$resolvedBundle = $null
+try {
+    Assert-NoReparsePointsUnderDirectory -LiteralPath $oldDir
+    Assert-NoReparsePointsUnderDirectory -LiteralPath $newDir
+    $ghReleasePkg = Fetch-GitHubReleasePackage -DownloadDir $ghDownloadDir
 
-if ($null -ne $ghReleasePkg) {
-    $gsdVer = $ghReleasePkg.Version
-    if (-not $ghReleasePkg.WhatIf) {
-        $gsdExe = $ghReleasePkg.ExePath
-        $resolvedBundle = $ghReleasePkg.BundlePath
+    $gsdExe = $null
+    $gsdVer = '1.6.0'
+    $resolvedBundle = $null
+
+    if ($null -ne $ghReleasePkg) {
+        $gsdVer = $ghReleasePkg.Version
+        if (-not $ghReleasePkg.WhatIf) {
+            $gsdExe = $ghReleasePkg.ExePath
+            $resolvedBundle = $ghReleasePkg.BundlePath
+            $expectedExeSha256 = $ghReleasePkg.ExeSha256
+            $expectedZipSha256 = $ghReleasePkg.ZipSha256
+        } else {
+            $gsdExe = Resolve-LocalFallbackGsdExecutable
+        }
     } else {
         $gsdExe = Resolve-LocalFallbackGsdExecutable
+        $verOutput = (& $gsdExe version 2>$null | Out-String).Trim()
+        $versionCandidate = $null
+        if ($verOutput -match '(?i)(?:gsd\s+)?(v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)') {
+            $versionCandidate = $Matches[1]
+        }
+        if (-not [string]::IsNullOrWhiteSpace($versionCandidate) -and (Test-ValidReleaseSemverTag $versionCandidate)) {
+            $gsdVer = $versionCandidate.TrimStart('v')
+        }
+        Write-Step "Using local gsd binary: $gsdExe (version $gsdVer)"
+        $expectedExeSha256 = Get-FileSha256Hex $gsdExe
     }
-} else {
-    $gsdExe = Resolve-LocalFallbackGsdExecutable
-    $verOutput = (& $gsdExe version 2>$null | Out-String).Trim()
-    if ($verOutput -match 'v?(\d+\.\d+\.\d+)') {
-        $gsdVer = $Matches[1]
-    }
-    Write-Step "Using local gsd binary: $gsdExe (version $gsdVer)"
-}
 
 # ── 1. Rename or Merge .autoharness -> .gsd ──────────────────────────────────
 if (Test-Path -LiteralPath $oldDir -PathType Container) {
@@ -648,76 +972,90 @@ if ((-not $SkipKbdbConvert) -and (Test-Path -LiteralPath $graphtorDir -PathType 
 
 # ── 3. Provision Local .gsd/ Runtime (gsd.exe + gsd-assets-v<ver>.zip) ───────
 $tempBuiltZip = $null
-if ($null -eq $resolvedBundle) {
-    if (-not [string]::IsNullOrWhiteSpace($BundlePath)) {
-        if (-not (Test-Path -LiteralPath $BundlePath -PathType Leaf)) {
-            throw "Specified -BundlePath does not exist: $BundlePath"
-        }
-        $resolvedBundle = (Resolve-Path -LiteralPath $BundlePath).Path
-    } else {
-        $bundleCandidates = @(
-            (Join-Path $scriptRepoRoot ".gsd\gsd-assets-v$gsdVer.zip"),
-            (Join-Path $scriptRepoRoot ".bin\gsd-assets-v$gsdVer.zip"),
-            (Join-Path $scriptRepoRoot '.gsd\gsd-assets.zip'),
-            (Join-Path $HOME ".gsd\gsd-assets-v$gsdVer.zip")
-        )
-        foreach ($bc in $bundleCandidates) {
-            if (Test-Path -LiteralPath $bc -PathType Leaf) {
-                $resolvedBundle = (Resolve-Path -LiteralPath $bc).Path
-                break
+if (-not $WhatIfPreference) {
+    Ensure-MigrateTmpDir
+    $stageSrcDir = Join-Path $migrateTmpDir ("migrate-src-$PID-" + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stageSrcDir -ErrorAction Stop | Out-Null
+    Set-PrivatePosixMode -LiteralPath $stageSrcDir -OctalMode '0700'
+    $stagedExe = Join-Path $stageSrcDir $exeLeafName
+    if ([string]::IsNullOrWhiteSpace($expectedExeSha256)) {
+        $expectedExeSha256 = Get-FileSha256Hex $gsdExe
+    }
+    Copy-Item -LiteralPath $gsdExe -Destination $stagedExe -ErrorAction Stop
+    Set-PrivatePosixMode -LiteralPath $stagedExe -OctalMode '0500'
+    $stagedExe = Get-WindowsExecutablePath -LiteralPath $stagedExe
+    Open-VerifiedStagedExecutable -StagedExe $stagedExe -ExpectedExeSha256 $expectedExeSha256
+
+    if ($null -eq $resolvedBundle) {
+        if (-not [string]::IsNullOrWhiteSpace($BundlePath)) {
+            if (-not (Test-Path -LiteralPath $BundlePath -PathType Leaf)) {
+                throw "Specified -BundlePath does not exist: $BundlePath"
             }
-        }
-        if ((-not $WhatIfPreference) -and $null -eq $resolvedBundle -and (Test-Path -LiteralPath (Join-Path $scriptRepoRoot 'templates') -PathType Container)) {
-            $tmpBuildDir = Join-Path $scriptRepoRoot '.bin\tmp'
-            New-Item -ItemType Directory -Path $tmpBuildDir -Force | Out-Null
-            $builtZip = Join-Path $tmpBuildDir "gsd-assets-v$gsdVer.zip"
-            Write-Step "Building release asset bundle $builtZip via 'gsd bundle build'..."
-            & $gsdExe bundle build --source $scriptRepoRoot --output $builtZip | Out-Null
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $builtZip -PathType Leaf)) {
-                throw "Failed to build gsd asset bundle at $builtZip"
+            $resolvedBundle = (Resolve-Path -LiteralPath $BundlePath).Path
+        } else {
+            $bundleCandidates = @(
+                (Join-Path $scriptRepoRoot ".gsd\gsd-assets-v$gsdVer.zip"),
+                (Join-Path $scriptRepoRoot ".bin\gsd-assets-v$gsdVer.zip"),
+                (Join-Path $scriptRepoRoot '.gsd\gsd-assets.zip'),
+                (Join-Path $HOME ".gsd\gsd-assets-v$gsdVer.zip")
+            )
+            foreach ($bc in $bundleCandidates) {
+                if (Test-Path -LiteralPath $bc -PathType Leaf) {
+                    $resolvedBundle = (Resolve-Path -LiteralPath $bc).Path
+                    break
+                }
             }
-            $resolvedBundle = $builtZip
-            $tempBuiltZip = $builtZip
+            if ($null -eq $resolvedBundle -and (Test-Path -LiteralPath (Join-Path $scriptRepoRoot 'templates') -PathType Container)) {
+                $tmpBuildDir = Join-Path $migrateTmpDir 'bundle-build'
+                New-Item -ItemType Directory -Path $tmpBuildDir -ErrorAction Stop | Out-Null
+                Set-PrivatePosixMode -LiteralPath $tmpBuildDir -OctalMode '0700'
+                $builtZip = Join-Path $tmpBuildDir "gsd-assets-v$gsdVer.zip"
+                Write-Step "Building release asset bundle $builtZip via verified '$stagedExe'..."
+                & $stagedExe bundle build --source $scriptRepoRoot --output $builtZip | Out-Null
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $builtZip -PathType Leaf)) {
+                    throw "Failed to build gsd asset bundle at $builtZip"
+                }
+                $resolvedBundle = $builtZip
+                $tempBuiltZip = $builtZip
+            }
         }
     }
 }
 
 if ($null -ne $resolvedBundle) {
     if ($PSCmdlet.ShouldProcess($newDir, "Provision gsd.exe and gsd-assets-v$gsdVer.zip from $resolvedBundle")) {
-        $stageSrcDir = Join-Path $newDir "migrate-src-$PID"
-        New-Item -ItemType Directory -Path $stageSrcDir -Force | Out-Null
-        try {
-            $verZipName = "gsd-assets-v$gsdVer.zip"
-            $stagedZip = Join-Path $stageSrcDir $verZipName
-            $stagedExe = Join-Path $stageSrcDir 'gsd.exe'
-            $stagedWinExe = Join-Path $stageSrcDir 'gsd-windows-amd64.exe'
-            Copy-Item -LiteralPath $resolvedBundle -Destination $stagedZip -Force
-            Copy-Item -LiteralPath $gsdExe -Destination $stagedExe -Force
-            Copy-Item -LiteralPath $gsdExe -Destination $stagedWinExe -Force
-
-            $shaZip = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($stagedZip))) -replace '-', '').ToLowerInvariant()
-            $shaExe = ([System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($stagedExe))) -replace '-', '').ToLowerInvariant()
-            $sumsContent = "$shaZip  $verZipName`n$shaExe  gsd.exe`n$shaExe  gsd-windows-amd64.exe`n"
-            [System.IO.File]::WriteAllText((Join-Path $stageSrcDir 'SHA256SUMS'), $sumsContent, (New-Object System.Text.UTF8Encoding($false)))
-
-            & $gsdExe update --workspace $workspaceRoot --target-dir $newDir --source $stagedZip --version $gsdVer --sha256 $shaZip --binary-sha256 $shaExe --force --register $Register
-            if ($LASTEXITCODE -ne 0) {
-                throw "'gsd update' failed with exit code $LASTEXITCODE."
-            }
-            Write-Ok "Provisioned .gsd\gsd.exe, .gsd\$verZipName, and .gsd\runtime-manifest.json"
-        } finally {
-            Remove-Item -LiteralPath $stageSrcDir -Recurse -Force -ErrorAction SilentlyContinue
+        $verZipName = "gsd-assets-v$gsdVer.zip"
+        $stagedZip = Join-Path $stageSrcDir $verZipName
+        Copy-Item -LiteralPath $resolvedBundle -Destination $stagedZip -ErrorAction Stop
+        Set-PrivatePosixMode -LiteralPath $stagedZip -OctalMode '0400'
+        if ([string]::IsNullOrWhiteSpace($expectedZipSha256)) {
+            $expectedZipSha256 = Get-FileSha256Hex $resolvedBundle
         }
+        Open-VerifiedStagedReleaseAssets -StagedZip $stagedZip -StagedExe $stagedExe -ExpectedZipSha256 $expectedZipSha256 -ExpectedExeSha256 $expectedExeSha256 | Out-Null
 
-        # Also update .bin\gsd.exe if workspace has a .bin directory
+        & $stagedExe update --workspace $workspaceRoot --target-dir $newDir --source $stagedZip --version $gsdVer --sha256 $expectedZipSha256 --binary-sha256 $expectedExeSha256 --force --register $Register
+        if ($LASTEXITCODE -ne 0) {
+            throw "'gsd update' failed with exit code $LASTEXITCODE."
+        }
+        Assert-UnchangedStagedReleaseAssets
+        $installedGsdExe = Join-Path $newDir $exeLeafName
+        if ((Get-FileSha256Hex $installedGsdExe) -ne $expectedExeSha256) {
+            throw "Post-update executable SHA-256 verification failed for $installedGsdExe."
+        }
+        Write-Ok "Provisioned .gsd\$exeLeafName, .gsd\$verZipName, and .gsd\runtime-manifest.json"
+
         $wsBinDir = Join-Path $workspaceRoot '.bin'
         if (Test-Path -LiteralPath $wsBinDir -PathType Container) {
             Assert-WorkspaceContainedPath -WorkspaceRoot $workspaceRoot -LiteralPath $wsBinDir
-            $wsBinExe = Join-Path $wsBinDir 'gsd.exe'
-            if ([System.IO.Path]::GetFullPath($gsdExe) -ne [System.IO.Path]::GetFullPath($wsBinExe)) {
-                Copy-Item -LiteralPath $gsdExe -Destination $wsBinExe -Force
+            $wsBinExe = Join-Path $wsBinDir $exeLeafName
+            if ([System.IO.Path]::GetFullPath($stagedExe) -ne [System.IO.Path]::GetFullPath($wsBinExe)) {
+                Copy-Item -LiteralPath $stagedExe -Destination $wsBinExe -Force
+                if ((Get-FileSha256Hex $wsBinExe) -ne $expectedExeSha256) {
+                    throw "Post-copy executable SHA-256 verification failed for $wsBinExe."
+                }
                 Write-Step "Updated $wsBinExe"
             }
+            Assert-UnchangedStagedReleaseAssets
             $oldBinAh = Join-Path $wsBinDir 'autoharness.exe'
             if (Test-Path -LiteralPath $oldBinAh -PathType Leaf) {
                 Remove-Item -LiteralPath $oldBinAh -Force
@@ -1194,8 +1532,19 @@ if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
 
 # ── 6b. Sync Core 1.6.0 Escalation/Pipeline Mirrors & Normalize Line Endings ─
 if (-not $WhatIfPreference) {
-    $wsGsdExe = Join-Path $newDir 'gsd.exe'
-    $verifyExe = if (Test-Path -LiteralPath $wsGsdExe -PathType Leaf) { $wsGsdExe } else { $gsdExe }
+    $wsGsdExe = Join-Path $newDir $exeLeafName
+    $installedGsdExists = Test-Path -LiteralPath $wsGsdExe -PathType Leaf
+    $verifyExe = if ($installedGsdExists) {
+        $wsGsdExe
+    } elseif ($null -ne $stagedExe -and (Test-Path -LiteralPath $stagedExe -PathType Leaf)) {
+        $stagedExe
+    } else {
+        $null
+    }
+    if ($installedGsdExists -and $createdMigrateTmp -and (Test-Path -LiteralPath $migrateTmpDir)) {
+        Close-VerifiedStagedReleaseAssets
+        Remove-Item -LiteralPath $migrateTmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 
     if ($null -ne $verifyExe -and (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
         $prevPref = $ErrorActionPreference
@@ -1288,8 +1637,14 @@ if (-not $WhatIfPreference) {
 
 # ── 7. Run Verification Gates ────────────────────────────────────────────────
 if (-not $SkipVerify -and -not $WhatIfPreference) {
-    $wsGsdExe = Join-Path $newDir 'gsd.exe'
-    $verifyExe = if (Test-Path -LiteralPath $wsGsdExe -PathType Leaf) { $wsGsdExe } else { $gsdExe }
+    $wsGsdExe = Join-Path $newDir $exeLeafName
+    $verifyExe = if (Test-Path -LiteralPath $wsGsdExe -PathType Leaf) {
+        $wsGsdExe
+    } elseif ($null -ne $stagedExe -and (Test-Path -LiteralPath $stagedExe -PathType Leaf)) {
+        $stagedExe
+    } else {
+        throw "No verified staged or installed GSD executable is available for final verification."
+    }
 
     Write-Step "Running 'gsd gate line-endings' on $workspaceRoot..."
     & $verifyExe gate line-endings --workspace $workspaceRoot
@@ -1308,9 +1663,10 @@ if (-not $SkipVerify -and -not $WhatIfPreference) {
     Write-Step "Migration complete (verification skipped or -WhatIf mode)."
 }
 
-if (Test-Path -LiteralPath $ghDownloadDir -PathType Container) {
-    Remove-Item -LiteralPath $ghDownloadDir -Recurse -Force -ErrorAction SilentlyContinue
-}
-if ($null -ne $tempBuiltZip -and (Test-Path -LiteralPath $tempBuiltZip -PathType Leaf)) {
-    Remove-Item -LiteralPath $tempBuiltZip -Force -ErrorAction SilentlyContinue
+} finally {
+    Close-VerifiedStagedReleaseAssets
+    if ($createdMigrateTmp -and -not [string]::IsNullOrWhiteSpace($migrateTmpDir) -and
+        (Test-Path -LiteralPath $migrateTmpDir)) {
+        Remove-Item -LiteralPath $migrateTmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }

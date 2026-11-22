@@ -136,6 +136,35 @@ export GITHUB_TOKEN="$(gh auth token)"
 
 By redirecting `COPILOT_HOME` (and optionally `ENGRAM_DATA_DIR` for agent-engram) to a workspace-local directory, the agent's memories, checkpoints, and database are stored inside the project and become visible to git. This keeps agent state isolated per project rather than shared across all workspaces.
 
+Both `start.ps1` and `start.sh` also redirect agent temporary state to
+`<workspace>/.gsd/runtime/tmp`. If `AGENT_TEMP_DIR` is unset or its value is
+invalid or outside the workspace, the scripts use that default. They accept a
+valid workspace-contained relative or absolute override from the inherited
+environment or `.env.local`, then export the resolved value as
+`AGENT_TEMP_DIR`, `TEMP`, `TMP`, and `TMPDIR`.
+
+Before using the resolved directory, each script validates every component from
+the workspace root to the temp directory. It refuses symlink or reparse-point
+ancestors and creates missing relative segments one at a time. Windows uses
+pinned directory handles while it walks and creates the segments; POSIX shells
+anchor each step to the current directory with `cd -P` and `mkdir` instead of
+recursively traversing a pathname. The complete path is checked again after
+creation.
+
+On macOS, the startup scripts recognize only the operating system's top-level
+`/tmp`, `/var`, and `/etc` aliases when they point exactly to
+`/private/tmp`, `/private/var`, and `/private/etc`, respectively. After
+rewriting those aliases to their `/private/...` form, they apply the same strict
+component-by-component validation. No symlink or reparse-point exception is
+made for an ancestor below those approved system aliases.
+
+The scripts preserve existing `GIT_CEILING_DIRECTORIES` entries and append the
+resolved temp directory (plus path-form equivalents needed by Windows Git when
+applicable). This stops Git discovery at the temp directory itself, so temporary
+test checkouts under `.gsd/runtime/tmp` do not inherit the enclosing workspace
+repository. The pre-push hooks apply the same temp containment rules. See
+[In-repo TEMP containment for test runs and git hooks](compound/2026-10-06-in-repo-temp-containment-and-git-ceiling-directories.md).
+
 The startup scripts are runtime launchers only. They must never refresh agents
 from a global source. Update workspace-owned artifacts through the
 workspace-local tuner and review the resulting repository diff.
@@ -236,6 +265,9 @@ quotes is stripped from the value):
 # absolute workspace root, seeded at install
 workspaceFolder=C:\Source\GitHub\my-app
 
+# optional workspace-contained temp override
+# AGENT_TEMP_DIR=.gsd/runtime/tmp
+
 # optional per-developer secrets
 # GITHUB_TOKEN=...
 ```
@@ -253,6 +285,21 @@ for machine-specific values such as `workspaceFolder` and for local secrets
 
 Because `.env.local` is never regenerated, an existing install will not gain new
 keys automatically.
+
+`AGENT_TEMP_DIR` and `GIT_CEILING_DIRECTORIES` can be set in `.env.local` before
+startup. The loader honors those values only when the same variable is not
+already present in the inherited environment. A valid `AGENT_TEMP_DIR` may be
+relative to the workspace root or an absolute path inside it; `start.ps1` and
+`start.sh` otherwise fall back to `<workspace>/.gsd/runtime/tmp`. A symlink or
+reparse point at `.gsd`, any temp ancestor, or the resolved destination is
+rejected rather than followed.
+
+After `AGENT_TEMP_DIR` is validated and created, `TEMP`, `TMP`, and `TMPDIR` are
+all set to the same path. Existing `.env.local` values for
+`GIT_CEILING_DIRECTORIES` are retained, then the resolved temp path is appended.
+On macOS, an absolute override under the approved `/tmp`, `/var`, or `/etc`
+system aliases is rewritten to the corresponding `/private/{tmp,var,etc}`
+physical path and subsequently validated one component at a time.
 
 To configure the Copilot CLI path or extra arguments (e.g. `--remote`), set them in
 `.gsd/config.yaml` before running install or tune:

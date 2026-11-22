@@ -3,9 +3,13 @@ package verifyworkspace
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/softwaresalt/GSD/internal/bundle"
 )
 
 const repoRootRel = "../.."
@@ -249,5 +253,124 @@ func TestSkillRefsMissingAgentsDirFailsClosed(t *testing.T) {
 	root, _ := filepath.Abs(repoRootRel)
 	if rep := CheckAgentSkillReferences(ws, root); len(rep.Failures) == 0 {
 		t.Fatal("missing agents dir must fail closed")
+	}
+}
+
+func TestSkillRefsFindTemplateSkillRejectsSymlinkAndReparseEscapes(t *testing.T) {
+	const marker = "239.003-T:TestSkillRefsFindTemplateSkillRejectsSymlinkAndReparseEscapes"
+
+	t.Run("valid-contained-regular-file", func(t *testing.T) {
+		root := t.TempDir()
+		mustWrite(t, filepath.Join(root, "templates", "skills", "contained", "SKILL.md.tmpl"), "---\nname: contained\n---\n")
+		ok, err := hasContainedRegularSkillFile(root, "templates/skills/contained/SKILL.md.tmpl")
+		if err != nil || !ok {
+			t.Fatalf("%s: valid contained regular file: ok=%v err=%v", marker, ok, err)
+		}
+	})
+
+	linkDirectory := func(t *testing.T, target, link string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, link); err == nil {
+			return
+		}
+		if runtime.GOOS == "windows" {
+			if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err == nil {
+				return
+			} else {
+				t.Fatalf("create directory link %s -> %s: %v\n%s", link, target, err, out)
+			}
+		}
+		t.Fatalf("create directory link %s -> %s", link, target)
+	}
+
+	assertEscapeRejected := func(t *testing.T, root, rel string) {
+		t.Helper()
+		ok, err := hasContainedRegularSkillFile(root, rel)
+		if err == nil || ok {
+			t.Fatalf("%s: escape accepted: ok=%v err=%v root=%s rel=%s", marker, ok, err, root, rel)
+		}
+	}
+
+	t.Run("workspace-template-directory-link", func(t *testing.T) {
+		ws := t.TempDir()
+		outside := t.TempDir()
+		mustWrite(t, filepath.Join(outside, "SKILL.md.tmpl"), "---\n")
+		linkDirectory(t, outside, filepath.Join(ws, "templates", "skills", "escape"))
+		assertEscapeRejected(t, ws, "templates/skills/escape/SKILL.md.tmpl")
+		writeAgent(t, ws, "Invoke the `escape` skill.\n")
+		mustWrite(t, filepath.Join(ws, ".github", "skills", "placeholder", "SKILL.md"), "---\n")
+		home, err := bundle.Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = home.Close() })
+		if got, err := findTemplateSkillChecked("escape", home, ws); err == nil || got != "" {
+			t.Fatalf("%s: workspace escape accepted: path=%q err=%v", marker, got, err)
+		}
+	})
+
+	t.Run("directory-home-template-directory-link", func(t *testing.T) {
+		homePath := t.TempDir()
+		ws := skillRefWorkspace(t)
+		outside := t.TempDir()
+		mustWrite(t, filepath.Join(outside, "SKILL.md.tmpl"), "---\n")
+		linkDirectory(t, outside, filepath.Join(homePath, "templates", "skills", "escape"))
+		home, err := bundle.Open(homePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = home.Close() })
+		if got, err := findTemplateSkillChecked("escape", home, ws); err == nil || got != "" {
+			t.Fatalf("%s: directory-home escape accepted: path=%q err=%v", marker, got, err)
+		}
+	})
+
+	t.Run("installed-skill-directory-link", func(t *testing.T) {
+		ws := skillRefWorkspace(t)
+		outside := t.TempDir()
+		mustWrite(t, filepath.Join(outside, "SKILL.md"), "---\n")
+		linkDirectory(t, outside, filepath.Join(ws, ".github", "skills", "escape"))
+		writeAgent(t, ws, "Invoke the `escape` skill.\n")
+		rep := CheckAgentSkillReferences(ws, "")
+		if len(rep.Failures) == 0 {
+			t.Fatalf("%s: installed linked skill accepted: %+v", marker, rep)
+		}
+	})
+
+	t.Run("agent-directory-link", func(t *testing.T) {
+		ws := skillRefWorkspace(t)
+		outside := t.TempDir()
+		mustWrite(t, filepath.Join(outside, "escape.agent.md"), "Invoke the `placeholder` skill.\n")
+		linkDirectory(t, outside, filepath.Join(ws, ".github", "agents", "linked"))
+		rep := CheckAgentSkillReferences(ws, "")
+		if len(rep.Failures) == 0 {
+			t.Fatalf("%s: linked agent subtree accepted: %+v", marker, rep)
+		}
+	})
+
+	t.Run("regular-dot-keep-is-skipped", func(t *testing.T) {
+		ws := t.TempDir()
+		mustWrite(t, filepath.Join(ws, ".github", "skills", ".keep"), "")
+		writeAgent(t, ws, "Invoke the `review` skill.\n")
+		if rep := CheckAgentSkillReferences(ws, ""); len(rep.Failures) == 0 {
+			t.Fatal("empty skills directory must still fail closed")
+		}
+	})
+
+	if runtime.GOOS != "windows" {
+		t.Run("unix-leaf-fifo-rejected-without-blocking", func(t *testing.T) {
+			root := t.TempDir()
+			leaf := filepath.Join(root, "templates", "skills", "fifo", "SKILL.md.tmpl")
+			if err := os.MkdirAll(filepath.Dir(leaf), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("mkfifo", leaf).CombinedOutput(); err != nil {
+				t.Fatalf("mkfifo: %v\n%s", err, out)
+			}
+			assertEscapeRejected(t, root, "templates/skills/fifo/SKILL.md.tmpl")
+		})
 	}
 }

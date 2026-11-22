@@ -4,7 +4,7 @@ tuned_at: "2026-10-24T19:30:00Z"
 gsd_version: "1.6.0"
 gsd_home: null
 profile_hash: "11baa2f143837bd50e9c07b97c16056f239857277718714315373aefa884b2cb"
-config_hash: "b777e7bbef442ef19d82fc8ce6d38a900f46f2320337ad341332032e436bbd50"
+config_hash: "d7cfc79fcae4e354c8c00f7029086cd678ad53714f27b252974b917573992a67"
 install_preset: "full"
 install_mode: "self-install"
 primary_stack_pack: "cli-tool"
@@ -98,7 +98,7 @@ artifacts:
   - path: ".gsd/config.yaml"
     primitive: 1
     template: "harness-config.yaml.tmpl"
-    checksum: "b777e7bbef442ef19d82fc8ce6d38a900f46f2320337ad341332032e436bbd50"
+    checksum: "d7cfc79fcae4e354c8c00f7029086cd678ad53714f27b252974b917573992a67"
     note: "216-S/209.008-T: operator-directed removal of the retired agent-intercom capability_packs entry only (no schema_version bump, no model_routing or context_tier change; top-level config_hash refreshed to the same LF-normalized staged blob digest); 215-S/208.006-T: (B5 atomic harness-config 1.2.0 cut-over: schema_version marker 1.1.0 -> 1.2.0, marker only, operator-confirmed in 040-DL 'Operator Confirmation (2026-10-12)' OQ9; no model_routing value changed; top-level config_hash refreshed to the same LF-normalized SHA-256); checksum refreshed 2026-10-14 chore/model-routing-config (operator model_routing edit: tier3/stage gemini-4-argon/google, long_context on tiers/orchestrator/stage/escalation, orchestrator effort medium, ship.escalation effort high; installed mirrors and top-level config_hash refreshed from LF-normalized blobs); checksum refreshed 208-S carry-forward (operator model_routing edit 2026-10-09 carried forward per operator directive: ship route claude-haiku-5.5/anthropic/xhigh with nested ship.escalation claude-sonnet-5.5/anthropic/medium; stage route claude-sonnet-5.5/anthropic/xhigh; tier1-3/orchestrator reassigned; flat escalation block removed; top-level config_hash refreshed to the same LF-normalized SHA-256; computed from the LF-normalized git blob 6c22c19e); checksum refreshed 2026-09-25 for an operator-approved model-routing change (orchestrator and ship routes set to claude-opus-5.5/anthropic/high, matching stage; route comments corrected), which also records the previously unrecorded 89b0db6d routing change; computed from the LF-normalized staged git blob `git cat-file blob :<path>`; checksum refreshed 157-S/149-F PR #420 Copilot review round 6 fix: det:D-ART/ART-01@1's applies_when.changed_paths_any now also matches the default `.backlog/**` root (previously matched only the legacy `.backlogit/**` path, so a default-`.backlog/`-rooted change was marked not_applicable before the fixed producer ever ran); no detector behavior/schema_version change otherwise. Checksum computed from the LF-normalized committed git blob via `git cat-file -p :<path>` per the procedure established in 115-S; checksum refreshed 200-S/194.005-T (194-F C4a, operator ruling 5a: model_routing.ship gains context_tier: \"long_context\", the durable Ship pin; no other key changes; top-level config_hash refreshed to the same raw-blob SHA-256); checksum computed from the LF-normalized staged git blob `git cat-file blob :<path>`; checksum refreshed 230-S/223.005-T (operator-committed model_routing change in 3efcf44: orchestrator, stage and stage.escalation, ship.escalation routes; checksum over the LF-normalized blob)"
   - path: ".gsd/carry-forward.yaml"
     primitive: 8
@@ -128,12 +128,12 @@ artifacts:
   - path: "start.sh"
     primitive: 1
     template: "scripts/start.sh.tmpl"
-    checksum: "77200bf6ec3f23c4d53bdd9fd39eae24665ed572f8119d92e2b6cc89ef641c4e"
+    checksum: "a9cfe22af419df62735e83b912ff4806cc82920e4595aac9f663ac88e5effe9d"
     note: "checksum refreshed on PR #429 Copilot review round 4 fix: added `cd \"$script_dir\"` immediately after computing script_dir, anchoring every child process (including the Copilot CLI launch) to the workspace root regardless of invoking cwd -- restores parity with start.ps1/start.ps1.tmpl's Set-Location addition from round 2, which had left the POSIX script anchored only for path construction, not for the actual working directory of the launched process. Checksum computed from the `core.autocrlf=true`-normalized (LF) staged git blob via `git show :start.sh` piped through a direct subprocess byte read and hashlib.sha256, matching the start.ps1 convention in docs/compound/115-S-109-F-checksum-and-branch-ownership-patterns.md. This same PR (round 3 fix) also added an explicit `start.sh text eol=lf` pin to .gitattributes, mirroring the pre-existing start.ps1 pin, after the missing pin was found to leave the on-disk working-tree checksum vulnerable to drifting from LF once core.autocrlf-driven normalization no longer applied outside stage/commit; checksum value itself is unaffected by that pin (it always reflects the LF-normalized committed blob), and the working tree was forcibly re-checked-out to LF immediately so `verify-workspace` observes a matching checksum without waiting on a future re-clone."
   - path: "start.ps1"
     primitive: 1
     template: "scripts/start.ps1.tmpl"
-    checksum: "fee98fcf8ea733565634f21deb309c37e829c0d1692ca5a726443a92416c3381"
+    checksum: "f3d2fe3904804e166c59f94eec4d773ff5938517b7960dee7055fecb78e0e382"
     note: "pre-existing, custom self-install version with agent injection; checksum refreshed 158-S-150-F closure-repair follow-up PR #429 Copilot review round 2 fix (Set-Location workspace anchoring; graphtor-docs sync sidecar block removed in favor of the scripts/graphtor-mcp-shim.cjs MCP-level fix); refreshed again on PR #429 Copilot review round 3 fix, which reverted an interim always-override `.env.local` change back to its original no-clobber semantics (`if ($null -eq [Environment]::GetEnvironmentVariable(...))`) to restore documented cross-platform parity with start.sh/start.sh.tmpl's no-clobber loader (docs/environment-setup.md, CHANGELOG.md) that the interim change had silently broken. Also corrects pre-existing drift discovered during round 2: the checksum recorded before this PR did not match either the pre-PR-429 committed content or any recent commit on this path's history, so verify-workspace would already have classified start.ps1 as user-modified before this PR touched it; refreshed again on PR #429 Copilot review round 4 fix, which restored the graphtor-docs sidecar sync block removed in round 2 -- the shim's `.mcp.json` invocation runs `serve --read-only`, which disables graphtor-docs' own background sync even against a resolvable local source, so removing the explicit sync step (round 2) left the index with no refresh path at all; restored the original block verbatim from commit da9327b1 with an added comment explaining why it is still required alongside the read-only shim. checksum computed via `git cat-file -p HEAD:start.ps1` (or a direct working-tree byte read once committed) piped through a direct subprocess byte read (never a PowerShell redirect) and hashlib.sha256, per docs/compound/115-S-109-F-checksum-and-branch-ownership-patterns.md"
   - path: "AGENTS.md"
     primitive: 9
@@ -248,7 +248,7 @@ artifacts:
   - path: ".github/skills/plan-harden/SKILL.md"
     primitive: 4
     template: "skills/plan-harden/SKILL.md.tmpl"
-    checksum: "58f3b027dae6662e7662c73615df6c75375b6ee4d4ae7c80742da3a4a9dbae39"
+    checksum: "676de81f359698eac21064fdc806f6929c5e5422d5a93bc0229f7a7e0ac383a0"
     note: "installed by scoped merge-install (stash 8AC574F1) closing a pre-existing install gap: this skill is invoked by the installed pipeline agents but had never been rendered into this dogfood workspace, so every invocation was a dangling reference; the template's leading `## ` title was promoted to `# ` so the installed artifact satisfies MD041/MD025/MD001 per P-008; written LF-only and checksum computed with SHA-256 over the raw LF file bytes;     checksum refreshed 199-S/193.003-T (skill name: frontmatter key); checksum refreshed 216-S/209.014-T (agent-intercom removal: Required Protocol intercom paragraph deleted; template and mirror changed atomically)"
   - path: ".github/skills/plan-review/SKILL.md"
     primitive: 7

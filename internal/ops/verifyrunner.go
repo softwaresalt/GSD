@@ -32,6 +32,7 @@ const (
 var (
 	ErrVerificationCommandVacuous             = errors.New("VERIFICATION_COMMAND_VACUOUS")
 	ErrVacuousVerificationRun                 = ErrVerificationCommandVacuous
+	ErrVacuousTestRunRefused                  = errors.New("VACUOUS_TEST_RUN_REFUSED")
 	ErrVerificationWorkdirInvalid             = errors.New("VERIFICATION_WORKDIR_INVALID")
 	ErrVerificationHeadInvalid                = errors.New("VERIFICATION_HEAD_INVALID")
 	ErrVerificationTreeStateMismatch          = errors.New("VERIFICATION_TREE_STATE_MISMATCH")
@@ -719,7 +720,8 @@ var (
 	verifyPositiveTestsRe = regexp.MustCompile(`(?i)\b(?:[1-9]\d*\s+(?:tests?\s+)?(?:passed|passing|executed|run)|ran\s+[1-9]\d*\s+tests?)\b`)
 )
 
-func validateNonVacuousVerificationOutput(stdout, stderr []byte, exitCode int) error {
+// ValidateNonVacuousTestRun validates that a successful test command executed at least one test.
+func ValidateNonVacuousTestRun(stdout, stderr []byte, exitCode int) error {
 	if exitCode != 0 {
 		return nil
 	}
@@ -764,9 +766,20 @@ func validateNonVacuousVerificationOutput(stdout, stderr []byte, exitCode int) e
 		}
 	}
 	if vacuous && !executed {
-		return fmt.Errorf("%w: command produced vacuous test output with no tests executed", ErrVerificationCommandVacuous)
+		return fmt.Errorf("%w: no tests executed", ErrVacuousTestRunRefused)
 	}
-	if !executed && strings.TrimSpace(combined) == "" {
+	return nil
+}
+
+func validateNonVacuousVerificationOutput(stdout, stderr []byte, exitCode int) error {
+	if err := ValidateNonVacuousTestRun(stdout, stderr, exitCode); err != nil {
+		return fmt.Errorf("%w: %w", ErrVerificationCommandVacuous, err)
+	}
+	if exitCode != 0 {
+		return nil
+	}
+	combined := string(stdout) + "\n" + string(stderr)
+	if strings.TrimSpace(combined) == "" {
 		return fmt.Errorf("%w: verification command produced empty output", ErrVerificationCommandVacuous)
 	}
 	return nil

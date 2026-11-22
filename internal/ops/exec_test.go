@@ -6,11 +6,14 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -20,6 +23,28 @@ import (
 // be exercised against a real executable without any shell.
 func TestMain(m *testing.M) {
 	if os.Getenv("GSD_OPS_EXEC_HELPER") == "1" {
+		if os.Getenv("GSD_OPS_EXEC_GRANDCHILD") == "1" {
+			deadline := time.Now().Add(7 * time.Second)
+			for time.Now().Before(deadline) {
+				_, _ = os.Stdout.WriteString("stdout-trickle")
+				_, _ = os.Stderr.WriteString("stderr-trickle")
+				time.Sleep(25 * time.Millisecond)
+			}
+			os.Exit(0)
+		}
+		if os.Getenv("GSD_OPS_EXEC_PIPE_HOLDER") == "1" {
+			grandchild := exec.Command(os.Args[0])
+			grandchild.Env = append(os.Environ(),
+				"GSD_OPS_EXEC_PIPE_HOLDER=0",
+				"GSD_OPS_EXEC_GRANDCHILD=1",
+			)
+			grandchild.Stdout = os.Stdout
+			grandchild.Stderr = os.Stderr
+			if err := grandchild.Start(); err != nil {
+				os.Exit(5)
+			}
+			os.Exit(0)
+		}
 		if os.Getenv("GSD_OPS_EXEC_PWD") == "1" {
 			wd, _ := os.Getwd()
 			_, _ = os.Stdout.WriteString(wd)
@@ -59,6 +84,75 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
+}
+
+func TestBoundedBufferConcurrentWriteAndWaitDelaySafety(t *testing.T) {
+	const marker = "239.001-T:TestBoundedBufferConcurrentWriteAndWaitDelaySafety"
+
+	var overflow atomic.Bool
+	buffer := &boundedBuffer{
+		limit:    128,
+		overflow: &overflow,
+		cancel:   func() {},
+	}
+	_, _ = buffer.Write([]byte("seed"))
+	got := buffer.Bytes()
+	if len(got) == 0 {
+		t.Fatalf("%s: boundedBuffer.Bytes() returned empty/nil stub slice", marker)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for j := 0; j < 100; j++ {
+				_, _ = buffer.Write([]byte("concurrent-write"))
+			}
+		}()
+	}
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for j := 0; j < 100; j++ {
+				_ = buffer.Bytes()
+				_ = overflow.Load()
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if got := buffer.Bytes(); len(got) != int(buffer.limit) {
+		t.Fatalf("%s: boundedBuffer.Bytes() length = %d, want %d", marker, len(got), buffer.limit)
+	}
+	if !overflow.Load() {
+		t.Fatalf("%s: overflow was not recorded", marker)
+	}
+	before := append([]byte(nil), buffer.Bytes()...)
+	copyToMutate := buffer.Bytes()
+	copyToMutate[0] ^= 0xff
+	if after := buffer.Bytes(); !bytes.Equal(after, before) {
+		t.Fatalf("%s: mutating returned Bytes() slice corrupted internal buffer: before %q after %q", marker, before, after)
+	}
+
+	exe := os.Args[0]
+	res, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist:      []string{exe},
+		Argv:           []string{exe},
+		Env:            append(helperEnv(), "GSD_OPS_EXEC_PIPE_HOLDER=1"),
+		MaxOutputBytes: 1 << 20,
+	})
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("%s: ExecFixedArgv pipe-holder error = %v, want nil or exec.ErrWaitDelay", marker, err)
+	}
+	if len(res.Stdout) == 0 || len(res.Stderr) == 0 {
+		t.Fatalf("%s: pipe-holder output missing: stdout=%d stderr=%d", marker, len(res.Stdout), len(res.Stderr))
+	}
 }
 
 func helperEnv() []string {

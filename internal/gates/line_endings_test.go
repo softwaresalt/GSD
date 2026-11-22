@@ -2,16 +2,21 @@ package gates
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 func TestManifestArtifactsPinnedToLFInGitattributes(t *testing.T) {
@@ -134,6 +139,67 @@ func TestLineEndingHarnessMarkersAreDistinct(t *testing.T) {
 		}
 		seen[marker] = true
 	}
+}
+
+func TestEvaluateLineEndingPreflightWorkerContextCancellationAndOpsDelegation(t *testing.T) {
+	const marker = "239.007-T:TestEvaluateLineEndingPreflightWorkerContextCancellationAndOpsDelegation"
+
+	t.Run("canceled entry", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := EvaluateLineEndingPreflightContext(ctx, t.TempDir(), nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: canceled entry returned %v", marker, err)
+		}
+	})
+
+	t.Run("worker dispatch cancellation", func(t *testing.T) {
+		root := t.TempDir()
+		for i := 0; i < 32; i++ {
+			name := filepath.Join(root, fmt.Sprintf("file-%02d.txt", i))
+			if err := os.WriteFile(name, []byte("clean\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("git", "init", "-q")
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v: %s", err, out)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		var reads atomic.Int32
+		previous := testHookBeforePreflightLeafLstat
+		t.Cleanup(func() { testHookBeforePreflightLeafLstat = previous })
+		testHookBeforePreflightLeafLstat = func(string) {
+			reads.Add(1)
+			cancel()
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := EvaluateLineEndingPreflightContext(ctx, root, nil)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("%s: worker cancellation returned %v", marker, err)
+			}
+			if got := reads.Load(); got == 0 || got >= 32 {
+				t.Errorf("%s: worker reads after cancellation = %d, want 1..31", marker, got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("%s: producer/worker cancellation deadlocked", marker)
+		}
+	})
+
+	t.Run("ops delegation preserves sentinel", func(t *testing.T) {
+		err := ValidateNonVacuousTestRun([]byte("ok example/pkg 0.1s [no tests to run]\n"), nil, 0)
+		if !errors.Is(err, ops.ErrVacuousTestRunRefused) {
+			t.Errorf("%s: gates validator did not preserve ops sentinel: %v", marker, err)
+		}
+	})
 }
 
 func TestEvaluateLineEndingPreflight_NonMutatingRecallAndSpeed(t *testing.T) {
