@@ -166,6 +166,13 @@ a missing post-mode report; a closure artifact that pointed at a runtime
 report instead of inlining the required structured evidence; a
 linked-deliberation scan that read 1 of 3 engine-defined sources.
 
+* **PR #114 (`246-S` / `239-F`, review `6009934079`, 2026-11-22)**: the
+  pre-`CreateFileW` root scan did not bind the later child-directory creation
+  to the same verified directory identity. The fix pinned the root handle
+  without delete sharing and revalidated that exact handle before creation.
+  The finding escaped local review and CI (signal `(c)`), so RC-3 is promoted;
+  fixed in `28d6f2cd`.
+
 ### RC-1 — Evidence–artifact content error (3)
 
 A statement about a file/PR/record doesn't match that file/PR/record.

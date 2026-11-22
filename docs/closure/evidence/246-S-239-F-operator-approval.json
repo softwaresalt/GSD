@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "shipment_id": "246-S",
+  "feature_id": "239-F",
+  "approval_actor": "operator",
+  "approved_at_utc": "2026-11-22T05:17:50.296Z",
+  "selected_checkpoint": "checkpoint-20261122-051232.json",
+  "approval": "Approve",
+  "approved_actions": [
+    {
+      "action": "resume selected Ship checkpoint and run shipment repair-evidence for 239.010-T",
+      "action_result": "approved"
+    },
+    {
+      "action": "remove untracked repository-root gsd cross-compile binary",
+      "action_result": "approved"
+    },
+    {
+      "action": "run approved mutating gsd shipment cascade-close for 246-S",
+      "action_result": "approved"
+    },
+    {
+      "action": "merge the 246-S post-merge closure PR after P-014 and P-018 pass",
+      "action_result": "approved"
+    }
+  ],
+  "execution_record": {
+    "repair_completed_at_utc": "2026-11-22T05:18:25.962Z",
+    "checkpoint_resolved_at_utc": "2026-11-22T05:19:02.102Z",
+    "cascade_run_id": "d82b6bf01e1503abb4a5fe138b620eb9",
+    "cascade_postcondition_verdict": "pass"
+  }
+}
