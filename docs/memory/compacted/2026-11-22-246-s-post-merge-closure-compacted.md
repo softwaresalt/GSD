@@ -43,8 +43,9 @@ observed_revision: "982dd209bfe01a38e9d57eb784ca111343bba839"
   is not part of this documentation compaction.
 - Active P-021/source follow-ups `266FA048`, `0E1BD25A`, `DFAE249E`,
   `F4CA2DB7`, `ED58AA34`, `D7AB45CF`, `E17152B7`, `F77640A3`,
-  `A4896BA1`, `D77D4B00`, `9916EA4C`, `82469288`, and `657E396F`, plus
-  operator intake `1BA1B6E2`, remain preserved.
+  `A4896BA1`, `D77D4B00`, `9916EA4C`, `82469288`, `657E396F`, `EF9402A4`,
+  `B2E20BBF`, `2BF2ABC0`, `03ADCC69`, `F4078D0A`, `CF41AB28`, and
+  `5D787D70`, plus operator intake `1BA1B6E2`, remain preserved.
 - Feature `239-F` had no source stash or source deliberation ID; no
   independent source-archive operation was appropriate.
 
@@ -52,8 +53,10 @@ observed_revision: "982dd209bfe01a38e9d57eb784ca111343bba839"
 
 P-020 Tier-1 consolidation is complete for the just-closed memory. Active
 checkpoints and the fresh runtime-verification record were preserved. The
-canonical post-merge closure artifact is a separate, not-yet-created output
-and is deliberately outside this compaction pass.
+canonical post-merge closure artifact was not yet created at the compaction
+capture boundary and was deliberately outside that pass. It was created later
+on the same closure candidate as
+`docs/closure/246-S-239-F-post-merge-closure.md`.
 
 ## Archived Original
 

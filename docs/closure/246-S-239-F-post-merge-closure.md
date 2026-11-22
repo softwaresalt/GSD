@@ -43,8 +43,24 @@ the `repair-evidence` break-glass path. `backlogit` repaired `239.010-T` against
 implementation commit `dee6bb2e5985e72c2dd2fdffe608f42a1eeede68`, verified as
 part of merged PR `#114`.
 
+The pre-authorization context in `checkpoint-20261122-051232.json` is a
+historical halt snapshot: it correctly records `action_result: blocked` and
+`approval_required: true`. In the resumption turn timestamped
+`2026-11-22T05:17:50.296Z`, the operator explicitly selected that checkpoint,
+authorized the operator-only `239.010-T` evidence repair, and approved the
+mutating cascade close. The repair command completed at
+`2026-11-22T05:18:25.962Z`; checkpoint
+`checkpoint-20261122-051232.json` resolved at
+`2026-11-22T05:19:02Z`. The stale blocked fields therefore describe the
+historical halt that preceded the operator's later authorization, not the
+closure's final state.
+The independent disposition is recorded in
+`docs/closure/evidence/246-S-239-F-operator-approval.json`.
+
 The failed post-close record was preserved byte-exact as
 `docs/closure/evidence/246-S-239-F-close-evidence.superseded-085b025b7e4bf9a92ac853ded28386b5.json`.
+Its preserved SHA-256 is
+`9e39a51c66090aa73ec30ab70a3fabfc101a0b27dd46738bfd8885362f3cf4fe`.
 The closure retry refreshed `--classify-only --replace-pre-close`, wrote fresh
 pre-close evidence, and Step 0(d) recorded `agreed` for `CASCADE` and qualifying
 feature `239-F`.
@@ -102,18 +118,17 @@ The approved attached cascade close ran from `2026-11-22T05:21:30Z` to
 
 ## Review Metrics
 
-PR `#114` had four Copilot rounds at four distinct feature heads: three
-actionable rounds and one final clean round. All three distinct findings escaped
-both the pre-PR local review and CI and were dispositioned through the hosted
-review workflow.
+PR `#114` had four Copilot reviews at four distinct feature heads: two
+finding-bearing reviews and two continuation records with zero open findings.
+All three distinct findings escaped both the pre-PR local review and CI and
+were dispositioned through the hosted review workflow.
 
-- Root-junction swap before `CreateFileW` — class `RC-3`, fixed in `28d6f2cd`,
-  disposition `32m46s`.
-- Case-variant `.git` temp path — `unclassified` behavioral containment
-  finding, fixed in `28d6f2cd`, disposition `32m52s`.
-- Ceiling separator in the default POSIX workspace temp path —
-  `unclassified` path-contract finding, fixed in `00036bbb`, body disposition
-  `26m43s`.
+| Review | Observed head | Finding record | First detected | Fixed / dispositioned | Duration |
+|---|---|---|---|---|---|
+| `6009934079` | `c311dc5d3fa510a0383d87268b7003e5fc4e0097` | threads `PRRT_kwDOVWDC_s66fkMB` (`RC-3`) and `PRRT_kwDOVWDC_s66fkMM` (`unclassified`) | `2026-11-22T03:05:14Z` / `03:05:15Z` | `28d6f2cd` at `03:38:00Z` / `03:38:07Z` | `32m46s` / `32m52s` |
+| `6010115219` | `28d6f2cd355e2fb774d1a167c3af329d03ed2066` | body finding, `unclassified` | `2026-11-22T03:42:23Z` | `00036bbb`; disposition at `2026-11-22T04:09:06Z` | `26m43s` |
+| `6010258829` | `00036bbb68026bfa9c090478a0419d8617d8776f` | zero open findings; continuation record | `2026-11-22T04:12:14Z` | current code carried to final head | `0 open` |
+| `6010381833` | `c2d2faa531004092dbfdad8768b88abaeec38f6f` | zero open findings; final current-head review record | `2026-11-22T04:40:18Z` | P-018 PASS | `0 open` |
 
 Five workflow metrics:
 
@@ -144,10 +159,12 @@ done`.
 
 ## Documentation Audit
 
-**AUDIT_FINDINGS_RESOLVED**. The closure evidence and compaction outputs were
-audited against the shipment documentation instruction, with no unresolved
-in-scope consistency findings. The mutable closure PR readiness block will
-carry the exact PR current HEAD and hosted-review state.
+Observed candidate
+`0724a119c74d0c8f621ee23b3f9bd4cfded49a19` produced `AUDIT_FOLLOWUPS` and its
+approval, metrics, and memory-propagation findings were remediated in the next
+candidate. The final `AUDIT_*` verdict is owned by the mutable closure PR
+readiness block, where the exact current HEAD can be recorded without a
+self-reference.
 
 ## Source Artifact Cleanup
 
@@ -172,6 +189,13 @@ Active deferred/source entries preserved for Stage disposition:
 - `F77640A3`
 - `A4896BA1`
 - `D77D4B00`
+- `EF9402A4`
+- `B2E20BBF`
+- `2BF2ABC0`
+- `03ADCC69`
+- `F4078D0A`
+- `CF41AB28`
+- `5D787D70`
 - `9916EA4C`
 - `82469288`
 - `657E396F`

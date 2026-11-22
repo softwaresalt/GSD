@@ -54,13 +54,22 @@ status: complete
 
 - Preserve active P-021/source follow-ups: `266FA048`, `0E1BD25A`,
   `DFAE249E`, `F4CA2DB7`, `ED58AA34`, `D7AB45CF`, `E17152B7`, `F77640A3`,
-  `A4896BA1`, `D77D4B00`, `9916EA4C`, `82469288`, and `657E396F`.
+  `A4896BA1`, `D77D4B00`, `9916EA4C`, `82469288`, `657E396F`, `EF9402A4`,
+  `B2E20BBF`, `2BF2ABC0`, `03ADCC69`, `F4078D0A`, `CF41AB28`, and
+  `5D787D70`.
 - Preserve operator stash intake `1BA1B6E2` in the closure commit.
 - `239-F` declares no `source_stash_id` and no `source_deliberation_id`; Ship
   performed no independent source-archive operation.
 
 ## Next Closure Step
 
+The following was a historical pre-compaction checklist captured before the
+final closure artifact existed. At the compaction capture boundary, P-020 had
+not yet run and the closure PR had not yet opened or merged:
+
 - Complete P-020 context compaction.
 - Write and gate the canonical post-merge closure artifact.
 - Open, review, and merge the dedicated post-merge closure PR.
+
+P-020 and the closure artifact were completed later in the closure candidate.
+The closure PR operations remained downstream at this captured moment.
