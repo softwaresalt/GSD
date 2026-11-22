@@ -150,7 +150,8 @@ raw_temp_segments=()
 if [[ -n "$AGENT_TEMP_DIR" ]]; then
 	IFS='/' read -r -a raw_temp_segments <<< "$AGENT_TEMP_DIR"
 	for seg in "${raw_temp_segments[@]}"; do
-		if [[ "$seg" == ".." || "$seg" == ".git" ]]; then
+		seg_fold="$(printf '%s' "$seg" | tr '[:upper:]' '[:lower:]')"
+		if [[ "$seg" == ".." || "$seg_fold" == ".git" ]]; then
 			valid_temp=false
 			break
 		fi
@@ -173,7 +174,8 @@ temp_segments=()
 if [[ -n "$rel_temp" ]]; then
 	IFS='/' read -r -a temp_segments <<< "$rel_temp"
 	for seg in "${temp_segments[@]}"; do
-		if [[ -z "$seg" || "$seg" == "." || "$seg" == ".." || "$seg" == ".git" ]]; then
+		seg_fold="$(printf '%s' "$seg" | tr '[:upper:]' '[:lower:]')"
+		if [[ -z "$seg" || "$seg" == "." || "$seg" == ".." || "$seg_fold" == ".git" ]]; then
 			valid_temp=false
 			break
 		fi
@@ -186,6 +188,11 @@ if [[ "$valid_temp" == true ]]; then
 	rebased_temp="$REPO_ROOT"
 	if [[ -n "$rel_temp" ]]; then
 		for seg in "${temp_segments[@]}"; do
+			seg_fold="$(printf '%s' "$seg" | tr '[:upper:]' '[:lower:]')"
+			if [[ "$seg_fold" == ".git" ]]; then
+				valid_temp=false
+				break
+			fi
 			rebased_temp="$rebased_temp/$seg"
 			if [[ -L "$rebased_temp" ]] || { [[ -e "$rebased_temp" ]] && [[ ! -d "$rebased_temp" ]]; }; then
 				valid_temp=false
@@ -213,7 +220,8 @@ fi
 	expected_prefix="$REPO_ROOT"
 	if [[ -n "$rel_temp" ]]; then
 		for seg in "${temp_segments[@]}"; do
-			[[ -n "$seg" && "$seg" != "." && "$seg" != ".." && "$seg" != ".git" ]] || exit 1
+			seg_fold="$(printf '%s' "$seg" | tr '[:upper:]' '[:lower:]')"
+			[[ -n "$seg" && "$seg" != "." && "$seg" != ".." && "$seg_fold" != ".git" ]] || exit 1
 			if [[ -L "$seg" ]]; then
 				echo "ERROR: Refusing symlink in AGENT_TEMP_DIR: $expected_prefix/$seg" >&2
 				exit 1
@@ -239,6 +247,8 @@ post_temp="$REPO_ROOT"
 	cd -P -- "$REPO_ROOT" || exit 1
 	if [[ -n "$rel_temp" ]]; then
 		for seg in "${temp_segments[@]}"; do
+			seg_fold="$(printf '%s' "$seg" | tr '[:upper:]' '[:lower:]')"
+			[[ "$seg_fold" != ".git" ]] || exit 1
 			[[ ! -L "$seg" && -d "$seg" ]] || {
 				echo "ERROR: Refusing symlink or non-directory in AGENT_TEMP_DIR: $seg" >&2
 				exit 1

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -107,6 +108,18 @@ func TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment(t
 					t.Fatalf("%s: %s does not create %q in the Windows pinned-handle path", startupTempMarker, item.path, required)
 				}
 			}
+			rootOpen := strings.Index(windowsBlock, "$rootRawHandle = $nativePathMethods::CreateFileW(")
+			rootCheck := strings.Index(windowsBlock, "$rootItem = Get-Item -LiteralPath $RepoRoot")
+			directoryCreation := strings.Index(windowsBlock, "foreach ($relativeSegments in @(")
+			if rootOpen < 0 || rootCheck < rootOpen || directoryCreation < rootCheck {
+				t.Fatalf("%s: %s must verify the pinned workspace root after CreateFileW and before directory creation", startupTempMarker, item.path)
+			}
+			rootVerification := windowsBlock[rootCheck:directoryCreation]
+			for _, required := range []string{"PSIsContainer", "[IO.FileAttributes]::ReparsePoint"} {
+				if !strings.Contains(rootVerification, required) {
+					t.Fatalf("%s: %s pinned-root verification missing %q", startupTempMarker, item.path, required)
+				}
+			}
 			beforeWindows := text[:windowsStart]
 			for _, forbidden := range []string{`[IO.Directory]::CreateDirectory($workspaceBinDirectory)`, `[string[]]@(".bin", "bun-cache")`} {
 				if strings.Contains(beforeWindows, forbidden) {
@@ -168,6 +181,24 @@ func TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment(t
 			t.Skip("requires Windows handle sharing semantics")
 		}
 		assertStartupWindowsPinnedRenameBlock(t, findPowerShellForTest(t))
+	})
+
+	t.Run("windows root reparse introduced before pin refuses", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("requires Windows junction semantics")
+		}
+		pwsh := findPowerShellForTest(t)
+		for _, script := range []struct {
+			name    string
+			content string
+		}{
+			{"installed", contents["start.ps1"]},
+			{"template", renderedPS1},
+		} {
+			t.Run(script.name, func(t *testing.T) {
+				assertStartupWindowsRootReparseRefusal(t, pwsh, script.content)
+			})
+		}
 	})
 
 	t.Run("non git workspace without git", func(t *testing.T) {
@@ -242,6 +273,8 @@ func assertStartupBashBehavior(t *testing.T, bash, script, base string) {
 		{name: "external", override: filepath.Join(t.TempDir(), "outside"), want: defaultTemp},
 		{name: "dotdot", override: ".gsd/runtime/../escape", want: defaultTemp},
 		{name: "git", override: ".git/tmp", want: defaultTemp},
+		{name: "git uppercase", override: ".GIT/tmp", want: defaultTemp},
+		{name: "git mixed case", override: ".gsd/.GiT/tmp", want: defaultTemp},
 		{name: "delimiter", override: "cache:tmp", want: defaultTemp},
 		{name: "newline", override: "cache\nlink/tmp", want: defaultTemp},
 		{name: "glob", override: "cache[1]/*", want: defaultTemp},
@@ -442,13 +475,15 @@ func readStartupProbeLog(t *testing.T, ws string) string {
 func assertStartupProbeOutput(t *testing.T, output, wantTemp, ws string) {
 	t.Helper()
 	wantTemp, _ = filepath.EvalSymlinks(wantTemp)
+	normalizedOutput := normalizeStartupProbePath(output)
+	normalizedWant := normalizeStartupProbePath(wantTemp)
 	for _, prefix := range []string{"AGENT=", "TEMP=", "TMP=", "TMPDIR="} {
-		if !strings.Contains(strings.ToLower(output), strings.ToLower(prefix+wantTemp)) {
+		if !strings.Contains(normalizedOutput, strings.ToLower(prefix+normalizedWant)) {
 			t.Fatalf("%s: probe output missing %s%s:\n%s", startupTempMarker, prefix, wantTemp, output)
 		}
 	}
-	if !strings.Contains(strings.ToLower(output), strings.ToLower("CEIL=")) ||
-		!strings.Contains(strings.ToLower(output), strings.ToLower(wantTemp)) {
+	if !strings.Contains(normalizedOutput, "ceil=") ||
+		!strings.Contains(normalizedOutput, strings.ToLower(normalizedWant)) {
 		t.Fatalf("%s: missing Git ceiling %s:\n%s", startupTempMarker, wantTemp, output)
 	}
 	child := filepath.Join(wantTemp, "probe-child")
@@ -460,6 +495,11 @@ func assertStartupProbeOutput(t *testing.T, output, wantTemp, ws string) {
 	if entries, err := os.ReadDir(filepath.Join(ws, ".gsd", "runtime", "tmp", "outside")); err == nil && len(entries) != 0 {
 		t.Fatalf("%s: unexpected escaped output entries: %v", startupTempMarker, entries)
 	}
+}
+
+func normalizeStartupProbePath(value string) string {
+	normalized := strings.ToLower(strings.ReplaceAll(value, `\`, "/"))
+	return regexp.MustCompile(`([a-z]):/`).ReplaceAllString(normalized, `/$1/`)
 }
 
 func installWindowsStartupFixtures(t *testing.T, ws string) {
@@ -805,6 +845,54 @@ try {
 	}
 	if waitErr := cmd.Wait(); waitErr != nil {
 		t.Fatalf("%s: pinned-handle probe failed: %v", startupTempMarker, waitErr)
+	}
+}
+
+func assertStartupWindowsRootReparseRefusal(t *testing.T, pwsh, script string) {
+	t.Helper()
+	base := t.TempDir()
+	ws := filepath.Join(base, "workspace")
+	junction := filepath.Join(base, "workspace-junction")
+	outside := filepath.Join(base, "outside")
+	for _, path := range []string{ws, outside} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := filepath.Join(ws, "start.ps1")
+	quotePS1 := func(value string) string {
+		return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+	}
+	injection := fmt.Sprintf(`
+$junctionRoot = %s
+$outsideRoot = %s
+$null = New-Item -ItemType Junction -Path $junctionRoot -Target $outsideRoot
+$RepoRoot = $junctionRoot
+`, quotePS1(junction), quotePS1(outside))
+	needle := "        $rootRawHandle = $nativePathMethods::CreateFileW("
+	if strings.Count(script, needle) != 1 {
+		t.Fatalf("%s: expected one Windows root CreateFileW call", startupTempMarker)
+	}
+	script = strings.Replace(script, needle, injection+needle, 1)
+	if err := os.WriteFile(start, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(pwsh, "-NoProfile", "-NonInteractive", "-File", start)
+	cmd.Dir = base
+	cmd.Env = envWithoutKeys(nil, "AGENT_TEMP_DIR", "GIT_CEILING_DIRECTORIES")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("%s: startup accepted workspace root changed to a junction:\n%s", startupTempMarker, out)
+	}
+	if !strings.Contains(string(out), "Refusing symlink or reparse point in workspace root") {
+		t.Fatalf("%s: startup did not report pinned-root junction refusal:\n%s", startupTempMarker, out)
+	}
+	entries, readErr := os.ReadDir(outside)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("%s: startup created %d entries outside the original workspace root", startupTempMarker, len(entries))
 	}
 }
 

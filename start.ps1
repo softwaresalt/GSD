@@ -245,6 +245,11 @@ if ($directorySeparator -eq '\') {
         }
         $rootHandle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($rootRawHandle, $true)
         $pinnedHandles.Add($rootHandle)
+        $rootItem = Get-Item -LiteralPath $RepoRoot -Force -ErrorAction Stop
+        if (-not $rootItem.PSIsContainer -or (($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+            Write-Error "Refusing symlink or reparse point in workspace root: $RepoRoot"
+            exit 1
+        }
 
         foreach ($relativeSegments in @(
             [string[]]@($relTempSegments),
