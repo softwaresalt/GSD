@@ -236,16 +236,25 @@ func TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment(t
 		if err := os.MkdirAll(plain, 0o700); err != nil {
 			t.Fatal(err)
 		}
+		toolBin, err := noGitToolBinForStartupTest(t, bash)
+		powerShellPath := toolBin
+		if err != nil {
+			if runtime.GOOS != "windows" {
+				t.Fatalf("cannot build no-git Bash tool bin: %v", err)
+			}
+			t.Logf("cannot build no-git Bash tool bin; skipping only Bash fixture: %v", err)
+			powerShellPath = t.TempDir()
+		}
 		if bashCanAccessWindowsWorkspace(bash) {
-			if !runBashStartupProbe(t, bash, renderedSH, plain, "", map[string]string{
-				"PATH": filepath.Join(canonicalTempBase, "no-tools"),
+			if err == nil && !runBashStartupProbe(t, bash, renderedSH, plain, "", map[string]string{
+				"PATH": toolBin,
 			}) {
 				t.Fatal("Bash startup unexpectedly failed without git on PATH")
 			}
 		}
 		pwsh := findPowerShellForTest(t)
 		if !runPowerShellStartupProbe(t, pwsh, renderedPS1, plain, "", map[string]string{
-			"PATH": filepath.Join(canonicalTempBase, "no-tools"),
+			"PATH": powerShellPath,
 		}) {
 			t.Fatal("PowerShell startup unexpectedly failed without git on PATH")
 		}
@@ -277,6 +286,61 @@ func renderStartupScript(text string, isPS1 bool) string {
 func safeStartupLeaf(t *testing.T) string {
 	t.Helper()
 	return fmt.Sprintf("%d-%d", time.Now().UnixNano(), len(t.Name()))
+}
+
+func noGitToolBinForStartupTest(t *testing.T, bash string) (string, error) {
+	t.Helper()
+	toolBin := t.TempDir()
+
+	tools := []string{"bash", "dirname", "mkdir", "tr", "uname"}
+	if runtime.GOOS == "darwin" {
+		tools = append(tools, "readlink")
+	}
+	for _, name := range tools {
+		source, lookupErr := exec.LookPath(name)
+		if lookupErr != nil {
+			return "", fmt.Errorf("locate %s: %w", name, lookupErr)
+		}
+		source, lookupErr = filepath.Abs(source)
+		if lookupErr != nil {
+			return "", fmt.Errorf("resolve %s: %w", name, lookupErr)
+		}
+		destination := filepath.Join(toolBin, name)
+		if runtime.GOOS == "windows" && strings.EqualFold(filepath.Ext(source), ".exe") {
+			destination += ".exe"
+		}
+		if linkErr := os.Symlink(source, destination); linkErr != nil {
+			data, readErr := os.ReadFile(source)
+			if readErr != nil {
+				return "", fmt.Errorf("link or read %s: %w", name, readErr)
+			}
+			info, statErr := os.Stat(source)
+			if statErr != nil {
+				return "", fmt.Errorf("stat %s: %w", name, statErr)
+			}
+			if writeErr := os.WriteFile(destination, data, info.Mode().Perm()); writeErr != nil {
+				return "", fmt.Errorf("copy %s: %w", name, writeErr)
+			}
+		}
+	}
+
+	check := exec.Command(bash, "-c", `
+set -e
+for tool in bash dirname mkdir tr uname; do
+  command -v "$tool" >/dev/null
+done
+command -v git >/dev/null 2>&1 && exit 91
+uname -s >/dev/null
+dirname "$PWD/probe" >/dev/null
+mkdir "$PWD/check"
+[[ "$(printf 'probe' | tr '[:lower:]' '[:upper:]')" == PROBE ]]
+`)
+	check.Dir = toolBin
+	check.Env = envWithoutKeys(map[string]string{"PATH": toolBin})
+	if output, runErr := check.CombinedOutput(); runErr != nil {
+		return "", fmt.Errorf("validate tool bin: %w: %s", runErr, strings.TrimSpace(string(output)))
+	}
+	return toolBin, nil
 }
 
 func assertStartupBashBehavior(t *testing.T, bash, script, base string) {
