@@ -75,10 +75,17 @@ func TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment(t
 			for _, required := range []string{
 				`${enabled_sidecars[@]+"${enabled_sidecars[@]}"}`,
 				`${copilot_arguments[@]+"${copilot_arguments[@]}"}`,
+				`if [[ -n "$AGENT_TEMP_DIR" ]]; then`,
+				`for seg in "${raw_temp_segments[@]}"`,
+				`if [[ -n "$rel_temp" ]]; then`,
+				`for seg in "${temp_segments[@]}"`,
 			} {
 				if !strings.Contains(text, required) {
 					t.Fatalf("%s: %s missing Bash 3.2 safe array expansion %q", startupTempMarker, item.path, required)
 				}
+			}
+			if strings.Contains(text, "${#temp_segments[@]}") {
+				t.Fatalf("%s: %s expands an empty temp_segments array under set -u", startupTempMarker, item.path)
 			}
 		}
 		if item.isPS1 {
@@ -225,8 +232,10 @@ func assertStartupBashBehavior(t *testing.T, bash, script, base string) {
 		envLocal  string
 		setupLink bool
 		envLink   bool
+		setEmpty  bool
 	}{
 		{name: "absent", want: defaultTemp},
+		{name: "explicit empty", want: defaultTemp, setEmpty: true},
 		{name: "env local", envLocal: "AGENT_TEMP_DIR=.gsd/runtime/from-env-local\n", want: filepath.Join(ws, ".gsd", "runtime", "from-env-local")},
 		{name: "symlink env local", envLink: true, want: defaultTemp},
 		{name: "relative", override: ".gsd/runtime/custom-tmp", want: filepath.Join(ws, ".gsd", "runtime", "custom-tmp")},
@@ -270,7 +279,7 @@ func assertStartupBashBehavior(t *testing.T, bash, script, base string) {
 				}
 			}
 			extra := map[string]string{}
-			if tc.override != "" {
+			if tc.override != "" || tc.setEmpty {
 				extra["AGENT_TEMP_DIR"] = tc.override
 			}
 			if !runBashStartupProbe(t, bash, script, caseWS, tc.envLocal, extra) {

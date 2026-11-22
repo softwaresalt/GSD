@@ -146,13 +146,16 @@ if [[ "$AGENT_TEMP_DIR" =~ [[:cntrl:]] ]] || [[ "$AGENT_TEMP_DIR" == *:* || "$AG
 	valid_temp=false
 fi
 
-IFS='/' read -r -a raw_temp_segments <<< "$AGENT_TEMP_DIR"
-for seg in "${raw_temp_segments[@]}"; do
-	if [[ "$seg" == ".." || "$seg" == ".git" ]]; then
-		valid_temp=false
-		break
-	fi
-done
+raw_temp_segments=()
+if [[ -n "$AGENT_TEMP_DIR" ]]; then
+	IFS='/' read -r -a raw_temp_segments <<< "$AGENT_TEMP_DIR"
+	for seg in "${raw_temp_segments[@]}"; do
+		if [[ "$seg" == ".." || "$seg" == ".git" ]]; then
+			valid_temp=false
+			break
+		fi
+	done
+fi
 
 rel_temp=""
 if [[ -z "$AGENT_TEMP_DIR" ]]; then
@@ -169,26 +172,27 @@ fi
 temp_segments=()
 if [[ -n "$rel_temp" ]]; then
 	IFS='/' read -r -a temp_segments <<< "$rel_temp"
-fi
-if (( ${#temp_segments[@]} == 0 )); then
-	valid_temp=false
-fi
-for seg in "${temp_segments[@]}"; do
-	if [[ -z "$seg" || "$seg" == "." || "$seg" == ".." || "$seg" == ".git" ]]; then
-		valid_temp=false
-		break
-	fi
-done
-
-if [[ "$valid_temp" == true ]]; then
-	rebased_temp="$REPO_ROOT"
 	for seg in "${temp_segments[@]}"; do
-		rebased_temp="$rebased_temp/$seg"
-		if [[ -L "$rebased_temp" ]] || { [[ -e "$rebased_temp" ]] && [[ ! -d "$rebased_temp" ]]; }; then
+		if [[ -z "$seg" || "$seg" == "." || "$seg" == ".." || "$seg" == ".git" ]]; then
 			valid_temp=false
 			break
 		fi
 	done
+else
+	valid_temp=false
+fi
+
+if [[ "$valid_temp" == true ]]; then
+	rebased_temp="$REPO_ROOT"
+	if [[ -n "$rel_temp" ]]; then
+		for seg in "${temp_segments[@]}"; do
+			rebased_temp="$rebased_temp/$seg"
+			if [[ -L "$rebased_temp" ]] || { [[ -e "$rebased_temp" ]] && [[ ! -d "$rebased_temp" ]]; }; then
+				valid_temp=false
+				break
+			fi
+		done
+	fi
 	if [[ "$valid_temp" == true ]]; then
 		AGENT_TEMP_DIR="$rebased_temp"
 	else
@@ -199,44 +203,51 @@ else
 fi
 
 rel_temp="${AGENT_TEMP_DIR#"$REPO_ROOT"/}"
-IFS='/' read -r -a temp_segments <<< "$rel_temp"
+temp_segments=()
+if [[ -n "$rel_temp" ]]; then
+	IFS='/' read -r -a temp_segments <<< "$rel_temp"
+fi
 (
 	cd -P -- "$REPO_ROOT" || exit 1
 	[[ "$(pwd -P)" == "$REPO_ROOT" ]] || exit 1
 	expected_prefix="$REPO_ROOT"
-	for seg in "${temp_segments[@]}"; do
-		[[ -n "$seg" && "$seg" != "." && "$seg" != ".." && "$seg" != ".git" ]] || exit 1
-		if [[ -L "$seg" ]]; then
-			echo "ERROR: Refusing symlink in AGENT_TEMP_DIR: $expected_prefix/$seg" >&2
-			exit 1
-		fi
-		if [[ ! -e "$seg" ]]; then
-			mkdir -- "$seg" 2>/dev/null || {
-				[[ -d "$seg" && ! -L "$seg" ]] || exit 1
+	if [[ -n "$rel_temp" ]]; then
+		for seg in "${temp_segments[@]}"; do
+			[[ -n "$seg" && "$seg" != "." && "$seg" != ".." && "$seg" != ".git" ]] || exit 1
+			if [[ -L "$seg" ]]; then
+				echo "ERROR: Refusing symlink in AGENT_TEMP_DIR: $expected_prefix/$seg" >&2
+				exit 1
+			fi
+			if [[ ! -e "$seg" ]]; then
+				mkdir -- "$seg" 2>/dev/null || {
+					[[ -d "$seg" && ! -L "$seg" ]] || exit 1
+				}
+			fi
+			[[ ! -L "$seg" && -d "$seg" ]] || {
+				echo "ERROR: Refusing symlink or non-directory in AGENT_TEMP_DIR: $expected_prefix/$seg" >&2
+				exit 1
 			}
-		fi
-		[[ ! -L "$seg" && -d "$seg" ]] || {
-			echo "ERROR: Refusing symlink or non-directory in AGENT_TEMP_DIR: $expected_prefix/$seg" >&2
-			exit 1
-		}
-		cd -P -- "$seg" || exit 1
-		expected_prefix="${expected_prefix%/}/$seg"
-		[[ "$(pwd -P)" == "$expected_prefix" ]] || exit 1
-	done
+			cd -P -- "$seg" || exit 1
+			expected_prefix="${expected_prefix%/}/$seg"
+			[[ "$(pwd -P)" == "$expected_prefix" ]] || exit 1
+		done
+	fi
 ) || exit 1
 
 post_temp="$REPO_ROOT"
 (
 	cd -P -- "$REPO_ROOT" || exit 1
-	for seg in "${temp_segments[@]}"; do
-		[[ ! -L "$seg" && -d "$seg" ]] || {
-			echo "ERROR: Refusing symlink or non-directory in AGENT_TEMP_DIR: $seg" >&2
-			exit 1
-		}
-		cd -P -- "$seg" || exit 1
-		post_temp="$post_temp/$seg"
-		[[ "$(pwd -P)" == "$post_temp" ]] || exit 1
-	done
+	if [[ -n "$rel_temp" ]]; then
+		for seg in "${temp_segments[@]}"; do
+			[[ ! -L "$seg" && -d "$seg" ]] || {
+				echo "ERROR: Refusing symlink or non-directory in AGENT_TEMP_DIR: $seg" >&2
+				exit 1
+			}
+			cd -P -- "$seg" || exit 1
+			post_temp="$post_temp/$seg"
+			[[ "$(pwd -P)" == "$post_temp" ]] || exit 1
+		done
+	fi
 	[[ "$post_temp" == "$AGENT_TEMP_DIR" ]] || exit 1
 ) || exit 1
 
