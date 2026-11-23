@@ -123,7 +123,7 @@ func TestCascadeCloseDetachReturnsRunningAndPollCompletesViaCLI(t *testing.T) {
 		shipmentclose.SupervisorGetwdFunc = origGetwd
 	})
 	gates.ProbeBacklogitVersionFunc = func(string, time.Duration) (string, string, time.Duration, error) {
-		return "1.12.0", "718e710", 5 * time.Millisecond, nil
+		return "1.13.0", "5d47e8d", 5 * time.Millisecond, nil
 	}
 	shipmentclose.ResolveBacklogitBinaryFunc = func(string) (shipmentclose.ResolvedBinary, error) {
 		return shipmentclose.ResolvedBinary{Path: filepath.Join(ws, "backlogit"), SHA256: strings.Repeat("c", 64)}, nil

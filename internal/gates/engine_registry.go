@@ -42,7 +42,7 @@ const (
 
 // VerifiedCascadeEngineMinorLines lists the backlogit minor lines whose cascade
 // engine semantics were verified against released builds.
-var VerifiedCascadeEngineMinorLines = []string{"1.11", "1.12"}
+var VerifiedCascadeEngineMinorLines = []string{"1.13"}
 
 // EngineBehaviorEntry records one backlogit engine behavior GSD relies on and
 // the released minor lines against which that behavior was verified.
@@ -62,8 +62,8 @@ var BacklogitEngineCompatibilityRegistry = []EngineBehaviorEntry{
 	{
 		ID:                   engineEntryShipFlatCascade,
 		AssumedBehavior:      "backlogit shipment ship archives only manifest members and leaves unlisted linked deliberations untouched",
-		VerifiedMinorLines:   []string{"1.11", "1.12"},
-		EngineCommit:         "5a4b70dd / 718e710",
+		VerifiedMinorLines:   []string{"1.13"},
+		EngineCommit:         "5d47e8d",
 		EngineTest:           "TestUArchiveCandidateFlat_UnlistedLinkedDeliberationIsUntouched",
 		ContractSurfaces:     []string{"P-015", "shipment-reconcile Cascade Close Sub-Procedure"},
 		FallbackOnUnverified: "SAFE_CLOSE with ENGINE_SEMANTICS_UNVERIFIED",
@@ -71,7 +71,7 @@ var BacklogitEngineCompatibilityRegistry = []EngineBehaviorEntry{
 	{
 		ID:                   "shipment_claim_cascade",
 		AssumedBehavior:      "backlogit shipment claim cascades member status transitions to active",
-		VerifiedMinorLines:   []string{"1.10", "1.11", "1.12"},
+		VerifiedMinorLines:   []string{"1.13"},
 		EngineCommit:         "",
 		EngineTest:           "",
 		ContractSurfaces:     []string{"P-002.7 Claim-Cascade Gate"},
@@ -80,7 +80,7 @@ var BacklogitEngineCompatibilityRegistry = []EngineBehaviorEntry{
 	{
 		ID:                   engineEntryArchiveItem,
 		AssumedBehavior:      "backlogit archive_item archives exactly the single named artifact",
-		VerifiedMinorLines:   []string{"1.11", "1.12"},
+		VerifiedMinorLines:   []string{"1.13"},
 		EngineCommit:         "",
 		EngineTest:           "",
 		ContractSurfaces:     []string{"internal/core/archive.go ArchiveItem", "P-015 SAFE_CLOSE", "INV-12 Linked-Deliberation Disposition"},
@@ -89,7 +89,7 @@ var BacklogitEngineCompatibilityRegistry = []EngineBehaviorEntry{
 	{
 		ID:                   "archived_ids_transition_log",
 		AssumedBehavior:      "shipment lifecycle logs archived_ids so allowed_ids and required_ids can be compared",
-		VerifiedMinorLines:   []string{"1.10", "1.11", "1.12"},
+		VerifiedMinorLines:   []string{"1.13"},
 		EngineCommit:         "",
 		EngineTest:           "",
 		ContractSurfaces:     []string{"internal/core/shipment_lifecycle.go archiveItems", "P-015 two-set allowed_ids/required_ids gate"},
@@ -98,7 +98,7 @@ var BacklogitEngineCompatibilityRegistry = []EngineBehaviorEntry{
 	{
 		ID:                   "stash_archive_non_destructive",
 		AssumedBehavior:      "backlogit stash archive retires an entry without deleting its record",
-		VerifiedMinorLines:   []string{"1.11", "1.12"},
+		VerifiedMinorLines:   []string{"1.13"},
 		EngineCommit:         "",
 		EngineTest:           "",
 		ContractSurfaces:     []string{"internal/core/stash.go", "Stage P-021 C5/C6 duplicate archival", "Stage Step 5.6"},
@@ -107,7 +107,7 @@ var BacklogitEngineCompatibilityRegistry = []EngineBehaviorEntry{
 	{
 		ID:                   "checkpoint_schema_v1",
 		AssumedBehavior:      "backlogit validates and persists CheckpointV1 records",
-		VerifiedMinorLines:   []string{"1.11", "1.12"},
+		VerifiedMinorLines:   []string{"1.13"},
 		EngineCommit:         "",
 		EngineTest:           "",
 		ContractSurfaces:     []string{"CheckpointV1", "Stage/Ship/Orchestrator crash-resumption protocol"},
