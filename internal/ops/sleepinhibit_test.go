@@ -3,6 +3,8 @@ package ops
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -109,5 +111,66 @@ func TestSleepInhibitionAndSuspensionAccounting(t *testing.T) {
 	}()
 	if !released {
 		t.Fatalf("%s: panic path did not release inhibition", marker)
+	}
+}
+
+func TestSleepInhibitionAcquireErrorStillRestoresAcquiredState(t *testing.T) {
+	const marker = "240.007-T:TestSleepInhibitionAcquireErrorStillRestoresAcquiredState"
+	previousAcquire := platformAcquireIdleInhibition
+	previousRelease := platformReleaseIdleInhibition
+	t.Cleanup(func() {
+		platformAcquireIdleInhibition = previousAcquire
+		platformReleaseIdleInhibition = previousRelease
+	})
+
+	acquireErr := errors.New("failed to preserve prior state")
+	releaseErr := errors.New("final restoration failed")
+	callbackRan := false
+	releaseCalled := false
+	platformAcquireIdleInhibition = func() (InhibitionAdapterMode, uint32, uint32, bool, error) {
+		return InhibitionWindowsThread, 0x00000002, 23, true, acquireErr
+	}
+	platformReleaseIdleInhibition = func(previous uint32) (uint32, error) {
+		if previous != 0x00000002 {
+			t.Fatalf("%s: release previous state=%#x", marker, previous)
+		}
+		releaseCalled = true
+		return 23, releaseErr
+	}
+
+	result, err := WithThreadScopedIdleInhibition(context.Background(), true, func(context.Context) error {
+		callbackRan = true
+		return nil
+	})
+	if !errors.Is(err, acquireErr) || !errors.Is(err, releaseErr) {
+		t.Fatalf("%s: joined errors=%v", marker, err)
+	}
+	if callbackRan || !releaseCalled || !result.Acquired || result.Released {
+		t.Fatalf("%s: result=%#v callback=%t releaseCalled=%t", marker, result, callbackRan, releaseCalled)
+	}
+	if result.AcquireThreadID != 23 || result.ReleaseThreadID != 23 {
+		t.Fatalf("%s: thread mismatch=%#v", marker, result)
+	}
+}
+
+func TestWindowsSleepInhibitionRollbackContract(t *testing.T) {
+	const marker = "240.007-T:TestWindowsSleepInhibitionRollbackContract"
+	raw, err := os.ReadFile("sleepinhibit_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(raw)
+	for _, clause := range []string{
+		"rollback := setThreadExecutionStateForTest(persistent | esContinuous)",
+		"errors.Join(acquireErr, rollbackErr)",
+		"return InhibitionWindowsThread, persistent, threadID, true, acquireErr",
+		"ErrSleepInhibitionReleaseFailed",
+	} {
+		if !strings.Contains(source, clause) {
+			t.Errorf("%s: missing rollback contract %q", marker, clause)
+		}
+	}
+	if strings.Contains(source, "_ = setThreadExecutionStateForTest(persistent | esContinuous)") {
+		t.Errorf("%s: rollback result is silently discarded", marker)
 	}
 }

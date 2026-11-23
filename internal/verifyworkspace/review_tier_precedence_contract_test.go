@@ -33,9 +33,9 @@ func TestReviewTierPrecedenceContract(t *testing.T) {
 		"gsd gate review-governance --mode ack-preflight --context-file",
 		"Persona responses remain a JSON array",
 		"Before Step 3.5, the caller—not persona files—binds each array into a `ReviewerPayload` envelope",
-		"`ReviewID`, `SubjectID`, candidate head/tree identity",
-		"`AssignedRequiredPaths`, `ReadPaths`, `AllowedScopePaths`, `LeafDepth`",
-		"`source_fingerprint`",
+		"`ReviewID`, `SubjectID`, `CandidateHeadOrTreeOID`, `ReadPaths`, `Files`, `LeafDepth`",
+		"`Body`/`Text`, `ACK`/`ACKToken`, and `SourceFingerprint`",
+		"`AssignedRequiredPaths` and `AllowedScopePaths` remain in the caller-owned `ReviewAuthorityContext`",
 		"`ACK:<review_id>:<source_fingerprint>`",
 		"Step 3.5 accepts that caller-bound `ReviewerPayload` envelope",
 		"gsd gate review-governance --mode tier-precedence --context-file",
@@ -62,6 +62,12 @@ func TestReviewTierPrecedenceContract(t *testing.T) {
 			if !strings.Contains(content, clause) {
 				t.Errorf("%s: %s missing clause %q", marker, label, clause)
 			}
+		}
+	}
+	const stalePayloadFieldList = "`AssignedRequiredPaths`, `ReadPaths`, `AllowedScopePaths`, `LeafDepth`"
+	for label, content := range map[string]string{"template": string(template), "mirror": string(mirror)} {
+		if strings.Contains(content, stalePayloadFieldList) {
+			t.Errorf("%s: %s still places authority-only fields in ReviewerPayload", marker, label)
 		}
 	}
 	unresolved := regexp.MustCompile(`\{\{[^}]+\}\}`)

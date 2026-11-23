@@ -225,7 +225,7 @@ Spawn all selected personas. Each receives:
 - Instructions to return structured findings
 - Codebase search directive (use grep/glob for context)
 
-Persona responses remain a JSON array. Before Step 3.5, the caller—not persona files—binds each array into a `ReviewerPayload` envelope owned by the caller. The caller supplies `ReviewID`, `SubjectID`, candidate head/tree identity, `AssignedRequiredPaths`, `ReadPaths`, `AllowedScopePaths`, `LeafDepth`, source fingerprint (`source_fingerprint`), and trailing `ACK:<review_id>:<source_fingerprint>`.
+Persona responses remain a JSON array. Before Step 3.5, the caller—not persona files—binds each array into a `ReviewerPayload` envelope owned by the caller. The caller supplies `ReviewID`, `SubjectID`, `CandidateHeadOrTreeOID`, `ReadPaths`, `Files`, `LeafDepth`; it carries reviewer output and acknowledgement as `Body`/`Text`, `ACK`/`ACKToken`, and `SourceFingerprint`, followed by trailing `ACK:<review_id>:<source_fingerprint>`. `AssignedRequiredPaths` and `AllowedScopePaths` remain in the caller-owned `ReviewAuthorityContext`.
 
 ### Step 3.5: ACK and Source-Fingerprint Preflight
 

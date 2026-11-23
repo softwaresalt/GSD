@@ -83,7 +83,23 @@ var (
 	ErrMisleadingAggregateCompletion = errors.New("progress accounting: misleading aggregate completion claim")
 )
 
-var progressRatioRE = regexp.MustCompile(`(?i)\b([0-9]+)\s*/\s*([0-9]+)\b`)
+var (
+	progressRatioRE      = regexp.MustCompile(`(?i)\b([0-9]+)\s*/\s*([0-9]+)\b`)
+	progressPercentageRE = regexp.MustCompile(
+		`(?i)(?:^|[^[:alnum:]_])([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))\s*(?:%|\bpercent(?:age)?\b)`,
+	)
+	progressClauseSeparatorRE   = regexp.MustCompile(`(?i)[,;\n\r|]|\.\s+|\s*\+\s*|\s+(?:and|plus)\s+`)
+	progressFeatureCompletionRE = regexp.MustCompile(
+		`(?i)\bfeature(?:\s+(?:is|remains?))?\s+(?:fully\s+)?(?:complete|done|finished)\b`,
+	)
+	progressFalseFeatureCompletionRE = regexp.MustCompile(
+		`(?i)\bfeature(?:\s+(?:is|remains?))?\s+(?:fully\s+)?(?:complete|done|finished)(?:\s*[:=]\s*|\s+is\s+)(?:false|no|0|not\s+true)\b`,
+	)
+	progressFullCompletionRE   = regexp.MustCompile(`(?i)\bfully\s+(?:complete|done|finished)\b`)
+	progressAggregateLabelRE   = regexp.MustCompile(`(?i)\b(?:aggregate|overall|total|all\s+tasks?|shipment\s+tasks?)\b`)
+	progressSupportLabelRE     = regexp.MustCompile(`(?i)\b(?:support|repair)\b`)
+	progressDeliverableLabelRE = regexp.MustCompile(`(?i)\b(?:deliverables?|original\s+work)\b`)
+)
 
 // BuildProgressReport validates origin classes and computes independent
 // deliverable/support/aggregate completion views.
@@ -156,20 +172,9 @@ func ValidateFeatureCompletionClaim(report ProgressReport, claimedPct *float64, 
 		return nil
 	}
 	aggregatePct, hasAggregatePct := progressAggregatePercent(report.AggregateShipmentTasksDone)
-	const epsilon = 1e-6
-	aggregateDiffers := hasAggregatePct &&
-		math.Abs(aggregatePct-report.OriginalDeliverablesPct) > epsilon
+	supportPct, hasSupportPct := progressAggregatePercent(report.SupportOrRepairTasksDone)
 	if claimedPct != nil {
-		if math.IsNaN(*claimedPct) || math.IsInf(*claimedPct, 0) || *claimedPct < 0 || *claimedPct > 100 {
-			return ErrMisleadingAggregateCompletion
-		}
-		if *claimedPct >= 100-epsilon {
-			return ErrMisleadingAggregateCompletion
-		}
-		if *claimedPct > report.OriginalDeliverablesPct+epsilon {
-			return ErrMisleadingAggregateCompletion
-		}
-		if aggregateDiffers && math.Abs(*claimedPct-aggregatePct) <= epsilon {
+		if !progressPercentageWithinDeliverables(*claimedPct, report.OriginalDeliverablesPct) {
 			return ErrMisleadingAggregateCompletion
 		}
 	}
@@ -177,26 +182,124 @@ func ValidateFeatureCompletionClaim(report ProgressReport, claimedPct *float64, 
 	if lower == "" {
 		return nil
 	}
-	if strings.Contains(lower, "100%") || strings.Contains(lower, "100 percent") ||
-		strings.Contains(lower, "feature complete") || strings.Contains(lower, "fully complete") {
-		return ErrMisleadingAggregateCompletion
-	}
-	normalizedAggregate := strings.ReplaceAll(report.AggregateShipmentTasksDone, " ", "")
-	compact := strings.ReplaceAll(lower, " ", "")
-	if aggregateDiffers && normalizedAggregate != "" && strings.Contains(compact, normalizedAggregate) {
-		return ErrMisleadingAggregateCompletion
-	}
-	for _, match := range progressRatioRE.FindAllStringSubmatch(lower, -1) {
-		done, doneErr := strconv.Atoi(match[1])
-		total, totalErr := strconv.Atoi(match[2])
-		if doneErr == nil && totalErr == nil && total > 0 {
-			pct := 100 * float64(done) / float64(total)
-			if aggregateDiffers && math.Abs(pct-aggregatePct) <= epsilon {
+	for _, clause := range progressClauseSeparatorRE.Split(lower, -1) {
+		clause = strings.TrimSpace(clause)
+		if clause == "" {
+			continue
+		}
+		withoutFalseCompletion := progressFalseFeatureCompletionRE.ReplaceAllString(clause, "")
+		if progressFeatureCompletionRE.MatchString(withoutFalseCompletion) {
+			return ErrMisleadingAggregateCompletion
+		}
+		scope := classifyProgressClaimScope(clause)
+		claimContext := progressClaimContext{
+			scope:           scope,
+			originalPct:     report.OriginalDeliverablesPct,
+			aggregatePct:    aggregatePct,
+			hasAggregatePct: hasAggregatePct,
+			supportPct:      supportPct,
+			hasSupportPct:   hasSupportPct,
+		}
+		if progressFullCompletionRE.MatchString(withoutFalseCompletion) &&
+			!claimContext.allowsProgressPercentage(100) {
+			return ErrMisleadingAggregateCompletion
+		}
+		for _, match := range progressPercentageRE.FindAllStringSubmatch(clause, -1) {
+			pct, err := strconv.ParseFloat(match[1], 64)
+			if err != nil || !progressPercentageWithinDeliverables(pct, report.OriginalDeliverablesPct) {
+				return ErrMisleadingAggregateCompletion
+			}
+		}
+		for _, match := range progressRatioRE.FindAllStringSubmatch(clause, -1) {
+			done, doneErr := strconv.Atoi(match[1])
+			total, totalErr := strconv.Atoi(match[2])
+			if doneErr != nil || totalErr != nil {
+				continue
+			}
+			if total <= 0 || !claimContext.allowsProgressPercentage(100*float64(done)/float64(total)) {
 				return ErrMisleadingAggregateCompletion
 			}
 		}
 	}
 	return nil
+}
+
+const progressPercentageEpsilon = 1e-4
+
+type progressClaimScope uint8
+
+const (
+	progressClaimUnlabeled progressClaimScope = iota
+	progressClaimDeliverable
+	progressClaimSupport
+	progressClaimAggregate
+	progressClaimMixed
+)
+
+type progressClaimContext struct {
+	scope           progressClaimScope
+	originalPct     float64
+	aggregatePct    float64
+	hasAggregatePct bool
+	supportPct      float64
+	hasSupportPct   bool
+}
+
+func classifyProgressClaimScope(clause string) progressClaimScope {
+	deliverable := progressDeliverableLabelRE.MatchString(clause)
+	support := progressSupportLabelRE.MatchString(clause)
+	aggregate := progressAggregateLabelRE.MatchString(clause)
+	labels := 0
+	for _, present := range []bool{deliverable, support, aggregate} {
+		if present {
+			labels++
+		}
+	}
+	if labels > 1 {
+		return progressClaimMixed
+	}
+	switch {
+	case deliverable:
+		return progressClaimDeliverable
+	case support:
+		return progressClaimSupport
+	case aggregate:
+		return progressClaimAggregate
+	default:
+		return progressClaimUnlabeled
+	}
+}
+
+func (context progressClaimContext) allowsProgressPercentage(pct float64) bool {
+	switch context.scope {
+	case progressClaimSupport:
+		return context.hasSupportPct && progressPercentageEqual(pct, context.supportPct)
+	case progressClaimAggregate:
+		return context.hasAggregatePct && progressPercentageEqual(pct, context.aggregatePct)
+	case progressClaimMixed:
+		if context.hasSupportPct && progressPercentageEqual(pct, context.supportPct) {
+			return true
+		}
+		if context.hasAggregatePct && progressPercentageEqual(pct, context.aggregatePct) {
+			return true
+		}
+	}
+	return progressPercentageWithinDeliverables(pct, context.originalPct)
+}
+
+func progressPercentageWithinDeliverables(pct, originalPct float64) bool {
+	return !math.IsNaN(pct) &&
+		!math.IsInf(pct, 0) &&
+		pct >= 0 &&
+		pct <= 100 &&
+		pct < 100-progressPercentageEpsilon &&
+		pct <= originalPct+progressPercentageEpsilon
+}
+
+func progressPercentageEqual(left, right float64) bool {
+	return !math.IsNaN(left) &&
+		!math.IsNaN(right) &&
+		math.Abs(left-right) <= progressPercentageEpsilon
 }
 
 func progressAggregatePercent(ratio string) (float64, bool) {

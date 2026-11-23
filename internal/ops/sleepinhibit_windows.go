@@ -3,6 +3,7 @@
 package ops
 
 import (
+	"errors"
 	"fmt"
 	"syscall"
 )
@@ -37,8 +38,14 @@ func windowsAcquireIdleInhibition() (InhibitionAdapterMode, uint32, uint32, bool
 	if persistent&^esSystemRequired != 0 {
 		reapplied := setThreadExecutionStateForTest((persistent) | esContinuous | esSystemRequired)
 		if reapplied == 0 {
-			_ = setThreadExecutionStateForTest(persistent | esContinuous)
-			return InhibitionWindowsThread, persistent, threadID, false, fmt.Errorf("%w: failed to preserve prior persistent state", ErrSleepInhibitionAcquireFailed)
+			acquireErr := fmt.Errorf("%w: failed to preserve prior persistent state", ErrSleepInhibitionAcquireFailed)
+			rollbackErr := error(nil)
+			rollback := setThreadExecutionStateForTest(persistent | esContinuous)
+			if rollback == 0 {
+				rollbackErr = fmt.Errorf("%w: rollback on thread %d", ErrSleepInhibitionReleaseFailed, threadID)
+			}
+			acquireErr = errors.Join(acquireErr, rollbackErr)
+			return InhibitionWindowsThread, persistent, threadID, true, acquireErr
 		}
 	}
 	return InhibitionWindowsThread, persistent, threadID, true, nil
