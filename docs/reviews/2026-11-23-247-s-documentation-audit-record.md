@@ -4,8 +4,8 @@ doc_type: review
 status: complete
 shipment_id: "247-S"
 feature_id: "240-F"
-observed_revision: "ce7e8e9df73cd397077da448fd3ee32330cc4aaf"
-last_code_affecting_head: "cb312efa647c1def59199c6a4cc910b7e5e44549"
+observed_revision: "b00e531b2d95ff0db528532e37dc52b7c1ddf867"
+last_code_affecting_head: "b00e531b2d95ff0db528532e37dc52b7c1ddf867"
 audit_outcome: "AUDIT_FOLLOWUPS"
 reviewed_at: "2026-11-23T22:05:00Z"
 ---
@@ -34,9 +34,13 @@ under P-021 C1 and retain these deferred entry IDs:
 - Local review: `P0=0, P1=0`
 - Rubber-duck delta review: `READY`
 - Last code-affecting revision:
-  `cb312efa647c1def59199c6a4cc910b7e5e44549`
+  `b00e531b2d95ff0db528532e37dc52b7c1ddf867`
 - Observed candidate revision:
-  `ce7e8e9df73cd397077da448fd3ee32330cc4aaf`
+  `b00e531b2d95ff0db528532e37dc52b7c1ddf867`
 
 The unresolved findings are deferred follow-ups, not defects in the reviewed
 shipment surfaces.
+
+The PR 117 delta re-audit covered the Copilot fix commit's POSIX rollback,
+review-skill envelope, progress-ratio, template/mirror, and manifest changes.
+No new in-scope inconsistency remains.
