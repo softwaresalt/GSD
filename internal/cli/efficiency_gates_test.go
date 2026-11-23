@@ -3,6 +3,10 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -78,6 +82,7 @@ review_manifest: docs/reviews/cli-cadence-review.md
 ### U1 (240.001-T): first
 * **Wave**: A
 * **Cadence**: per_task_full
+* **Surface / Sizing**: ` + "`harness-surface:harness-architect`" + `
 * **Depends On**: none
 `
 		if err := os.WriteFile(filepath.Join(root, "plan.md"), []byte(plan), 0o600); err != nil {
@@ -93,9 +98,10 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		}
 		manifest := manifestFor(digest)
 		artifacts := map[string]string{
+			".gsd/config.yaml":                   "docs:\n  root: docs\n  subdirectories:\n    closure: closure\nbacklog:\n  directory: .backlogit\noverrides:\n  suite_governance_pubkey_hex: pinned-key\n  suite_governance_baseline_timeouts_json: '{\"default\":600}'\n",
 			"docs/reviews/cli-cadence-review.md": manifest,
 			".backlogit/queue/247-S.md":          "---\nid: 247-S\nartifact_type: shipment\ncustom_fields:\n  items: [240.001-T]\n---\n",
-			".backlogit/queue/240.001-T.md":      "---\nid: 240.001-T\nartifact_type: task\n---\n# U1\n* **Wave**: A\n* **Cadence**: per_task_full\n",
+			".backlogit/queue/240.001-T.md":      "---\nid: 240.001-T\nartifact_type: task\ntitle: 'U1: first'\nlabels: [harness-surface:harness-architect]\n---\n# U1\n* **Wave**: A\n* **Cadence**: per_task_full\n",
 		}
 		for name, content := range artifacts {
 			abs := filepath.Join(root, filepath.FromSlash(name))
@@ -109,6 +115,7 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		runGit("add", ".")
 		runGit("commit", "-qm", "trusted cadence base")
 		trustedBaseOID := runGit("rev-parse", "HEAD")
+		runGit("update-ref", "refs/remotes/origin/main", trustedBaseOID)
 		if err := os.WriteFile(filepath.Join(root, "candidate.txt"), []byte("candidate\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -130,9 +137,53 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		if code != 0 || payload["status"] != "pass" {
 			t.Fatalf("pre-claim code=%d payload=%v stderr=%q", code, payload, stderr)
 		}
+		sideTree := runGit("rev-parse", "HEAD^{tree}")
+		sideOID := runGit("commit-tree", sideTree, "-m", "unrelated trusted candidate")
+		ancestorRefusal := append([]string(nil), preClaim...)
+		ancestorRefusal[len(ancestorRefusal)-1] = sideOID
+		if code, payload, stderr := runJSON(ancestorRefusal); code != 1 ||
+			!strings.Contains(payload["error"].(string), "not an ancestor") {
+			t.Fatalf("non-main ancestor code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+		mainOnlyOID := runGit("commit-tree", trustedBaseOID+"^{tree}", "-p", trustedBaseOID,
+			"-m", "main-only trusted candidate")
+		runGit("update-ref", "refs/remotes/origin/main", mainOnlyOID)
+		candidateUnrelated := append([]string(nil), preClaim...)
+		candidateUnrelated[len(candidateUnrelated)-1] = mainOnlyOID
+		if code, payload, stderr := runJSON(candidateUnrelated); code != 1 ||
+			!strings.Contains(payload["error"].(string), "candidate HEAD") {
+			t.Fatalf("candidate-unrelated trusted base code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+		runGit("update-ref", "refs/remotes/origin/main", trustedBaseOID)
+
+		driftPath := filepath.Join(root, ".backlogit", "queue", "240.001-T.md")
+		wrongIdentity := []struct {
+			name    string
+			content string
+		}{
+			{
+				name:    "title",
+				content: strings.Replace(artifacts[".backlogit/queue/240.001-T.md"], "U1: first", "U1: other", 1),
+			},
+			{
+				name:    "surface",
+				content: strings.Replace(artifacts[".backlogit/queue/240.001-T.md"], "harness-surface:harness-architect", "harness-surface:none", 1),
+			},
+		}
+		for _, test := range wrongIdentity {
+			if err := os.WriteFile(driftPath, []byte(test.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if code, payload, stderr := runJSON(preClaim); code != 1 ||
+				!strings.Contains(payload["error"].(string), test.name) {
+				t.Fatalf("wrong %s accepted: code=%d payload=%v stderr=%q", test.name, code, payload, stderr)
+			}
+		}
+		if err := os.WriteFile(driftPath, []byte(artifacts[".backlogit/queue/240.001-T.md"]), 0o600); err != nil {
+			t.Fatal(err)
+		}
 
 		drifted := "---\nid: 240.001-T\nartifact_type: task\ndependencies: [240.999-T]\n---\n# U1\n* **Wave**: A\n* **Cadence**: per_task_full\n"
-		driftPath := filepath.Join(root, ".backlogit", "queue", "240.001-T.md")
 		if err := os.WriteFile(driftPath, []byte(drifted), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -145,8 +196,24 @@ review_manifest: docs/reviews/cli-cadence-review.md
 			t.Fatal(err)
 		}
 		code, payload, stderr = runJSON(preClaim)
-		if code != 1 || !strings.Contains(payload["error"].(string), "CADENCE_HARVEST_PLAN_DRIFT") {
-			t.Fatalf("harvest omission code=%d payload=%v stderr=%q", code, payload, stderr)
+		if code != 0 || payload["status"] != "pass" {
+			t.Fatalf("approved harvest omission was not inherited: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+		declared := "---\nid: 240.001-T\nartifact_type: task\n---\n# U1\n* **cadence_mode**: `per_task_full`\n* **wave_index**: `A`\n"
+		if err := os.WriteFile(driftPath, []byte(declared), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, payload, stderr = runJSON(preClaim)
+		if code != 0 || payload["status"] != "pass" {
+			t.Fatalf("explicit declaration markers failed: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+		ambiguous := "---\nid: 240.001-T\nartifact_type: task\n---\n# U1\nImplement Unit `U2` for this task.\n"
+		if err := os.WriteFile(driftPath, []byte(ambiguous), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, payload, stderr = runJSON(preClaim); code != 1 ||
+			!strings.Contains(payload["error"].(string), "ambiguous") {
+			t.Fatalf("ambiguous unit markers accepted: code=%d payload=%v stderr=%q", code, payload, stderr)
 		}
 		if err := os.WriteFile(driftPath, []byte(artifacts[".backlogit/queue/240.001-T.md"]), 0o600); err != nil {
 			t.Fatal(err)
@@ -170,6 +237,53 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		if code != 1 || !strings.Contains(payload["error"].(string), "CADENCE_APPROVAL_DIGEST_MISMATCH") &&
 			!strings.Contains(payload["error"].(string), "CADENCE_HARVEST_PLAN_DRIFT") {
 			t.Fatalf("coordinated plan/manifest edit accepted: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+
+		baseConfig := artifacts[".gsd/config.yaml"]
+		reviewRotations := []struct {
+			name string
+			old  string
+			new  string
+		}{
+			{name: "docs.root", old: "root: docs", new: "root: archive"},
+			{name: "docs.subdirectories.closure", old: "closure: closure", new: "closure: release-notes"},
+			{name: "backlog.directory", old: "directory: .backlogit", new: "directory: shadow-backlog"},
+		}
+		for _, rotation := range reviewRotations {
+			rotatedConfig := strings.Replace(baseConfig, rotation.old, rotation.new, 1)
+			if err := os.WriteFile(filepath.Join(root, ".gsd", "config.yaml"), []byte(rotatedConfig), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runGit("add", ".gsd/config.yaml")
+			runGit("commit", "-qm", "rotate "+rotation.name)
+			runGit("update-ref", "refs/remotes/origin/main", runGit("rev-parse", "HEAD"))
+			code, payload, stderr = runJSON(preClaim)
+			if code != 1 || !strings.Contains(payload["error"].(string), "config rotation") {
+				t.Fatalf("trusted %s rotation accepted: code=%d payload=%v stderr=%q",
+					rotation.name, code, payload, stderr)
+			}
+		}
+
+		suiteRotatedConfig := strings.NewReplacer(
+			"suite_governance_pubkey_hex: pinned-key", "suite_governance_pubkey_hex: rotated-key",
+			`'{"default":600}'`, `'{"default":300}'`,
+		).Replace(baseConfig)
+		if err := os.WriteFile(filepath.Join(root, ".gsd", "config.yaml"), []byte(suiteRotatedConfig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", ".gsd/config.yaml")
+		runGit("commit", "-qm", "rotate trusted suite config")
+		runGit("update-ref", "refs/remotes/origin/main", runGit("rev-parse", "HEAD"))
+		if err := os.WriteFile(filepath.Join(root, "plan.md"), []byte(plan), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash("docs/reviews/cli-cadence-review.md")),
+			[]byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, payload, stderr = runJSON(preClaim)
+		if code != 1 || !strings.Contains(payload["error"].(string), "config rotation") {
+			t.Fatalf("trusted config rotation accepted: code=%d payload=%v stderr=%q", code, payload, stderr)
 		}
 	})
 	t.Run("authoritative plan parses", func(t *testing.T) {
@@ -341,24 +455,183 @@ review_manifest: docs/reviews/cli-cadence-review.md
 			t.Fatalf("%s: Windows trust mode rejected: %v", marker, err)
 		}
 	})
-	t.Run("capability reuse and trace", func(t *testing.T) {
+	t.Run("suite governance signed lower baseline", func(t *testing.T) {
 		root := t.TempDir()
-		args := []string{"gate", "capability-reuse", "--workspace", root, "--mode", "probe-or-reuse",
-			"--session-id", "session", "--phase", "step-1", "--index-token", "v1", "--surface", "engram"}
-		req := ops.CapabilityProbeRequest{
-			WorkspaceRoot: root, SessionID: "session", PhaseID: "step-1",
-			IndexFreshnessToken: "v1", ToolSurface: "engram",
+		home := t.TempDir()
+		runGit := func(args ...string) string {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = root
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=Test",
+				"GIT_AUTHOR_EMAIL=test@example.invalid",
+				"GIT_COMMITTER_NAME=Test",
+				"GIT_COMMITTER_EMAIL=test@example.invalid",
+			)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v: %s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
 		}
-		cache := ops.NewPhaseCapabilityCache(root)
-		probe := func(context.Context) (ops.SurfaceHealthSnapshot, error) {
-			return ops.SurfaceHealthSnapshot{Status: "ok", Healthy: true, LoadedInSession: true}, nil
-		}
-		if _, _, err := cache.ProbeOrReuseCapabilitySurface(context.Background(), req, probe); err != nil {
+		runGit("init", "-q")
+
+		rootPublic, rootPrivate, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
 			t.Fatal(err)
 		}
+		waiverPublic, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policyJSON := `{"default":600,"review":300}`
+		keyDigest := sha256.Sum256(waiverPublic)
+		policyDigest := sha256.Sum256([]byte(policyJSON))
+		previousTrust := gates.DefaultSuiteGovernanceRootTrust
+		gates.DefaultSuiteGovernanceRootTrust = gates.SuiteGovernanceRootTrust{
+			RootVerifyPubKey:                ed25519.PublicKey(append([]byte(nil), rootPublic...)),
+			CanonicalWaiverPubKeySHA256:     hex.EncodeToString(keyDigest[:]),
+			CanonicalBaselineTimeoutsSHA256: hex.EncodeToString(policyDigest[:]),
+		}
+		t.Cleanup(func() { gates.DefaultSuiteGovernanceRootTrust = previousTrust })
+
+		config := "overrides:\n  suite_governance_pubkey_hex: " + hex.EncodeToString(waiverPublic) +
+			"\n  suite_governance_baseline_timeouts_json: '" + policyJSON + "'\n"
+		if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, ".gsd", "config.yaml"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", ".")
+		runGit("commit", "-qm", "trusted lower baseline")
+		trustedOID := runGit("rev-parse", "HEAD")
+		runGit("update-ref", "refs/remotes/origin/main", trustedOID)
+		t.Setenv("GSD_HOME", "")
+
+		immutableRequest := map[string]any{
+			"scope": "review", "timeout_seconds": 300,
+			"mandatory_full_suite_ci_enabled": true, "composite_passed": true,
+		}
+		input := writeInput(t, root, "suite-immutable-lower.json", map[string]any{"request": immutableRequest})
+		code, payload, stderr := runJSON([]string{"gate", "suite-governance", "--workspace", root, "--input", input})
+		if code != 0 || payload["authoritative_baseline_timeout_sec"] != float64(300) ||
+			payload["trusted_base_source"] != "immutable_base_ref" {
+			t.Fatalf("immutable lower baseline pass: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+		immutableRequest["timeout_seconds"] = 301
+		immutableRequest["waiver"] = map[string]any{"operator_id": "unsigned", "scope": "review"}
+		input = writeInput(t, root, "suite-immutable-elevation.json", map[string]any{"request": immutableRequest})
+		if code, payload, stderr = runJSON([]string{"gate", "suite-governance", "--workspace", root, "--input", input}); code != 1 ||
+			!strings.Contains(payload["error"].(string), "SUITE_WAIVER_NO_TRUSTED_BASELINE") {
+			t.Fatalf("immutable baseline authorized timeout elevation: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+
+		manifest := gates.SignedOperatorTrustManifest{
+			RepoID: "softwaresalt/GSD", TrustedBaseOID: trustedOID,
+			TrustedPubKey:          append([]byte(nil), waiverPublic...),
+			PubKeySHA256:           hex.EncodeToString(keyDigest[:]),
+			BaselineTimeoutsSHA256: hex.EncodeToString(policyDigest[:]),
+		}
+		manifest.Signature = ed25519.Sign(rootPrivate, gates.CanonicalOperatorTrustSigningPayload(
+			manifest.RepoID, manifest.TrustedBaseOID, manifest.PubKeySHA256, manifest.BaselineTimeoutsSHA256,
+		))
+		manifestRaw, err := json.Marshal(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trustDir := filepath.Join(home, "trust")
+		if err := os.MkdirAll(trustDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(trustDir, "suite-governance-trust.json"), append(manifestRaw, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GSD_HOME", home)
+
+		request := map[string]any{
+			"scope": "review", "timeout_seconds": 300,
+			"mandatory_full_suite_ci_enabled": true, "composite_passed": true,
+		}
+		input = writeInput(t, root, "suite-lower.json", map[string]any{"request": request})
+		code, payload, stderr = runJSON([]string{"gate", "suite-governance", "--workspace", root,
+			"--repo-id", "softwaresalt/GSD", "--input", input})
+		if code != 0 || payload["authoritative_baseline_timeout_sec"] != float64(300) ||
+			payload["trusted_base_source"] != "signed_operator_trust_manifest" {
+			t.Fatalf("lower signed baseline pass: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+		request["timeout_seconds"] = 301
+		input = writeInput(t, root, "suite-lower-fail.json", map[string]any{"request": request})
+		if code, payload, stderr = runJSON([]string{"gate", "suite-governance", "--workspace", root,
+			"--repo-id", "softwaresalt/GSD", "--input", input}); code != 1 {
+			t.Fatalf("lower signed baseline overrun: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+
+		if err := os.WriteFile(filepath.Join(root, "candidate.txt"), []byte("candidate\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", "candidate.txt")
+		runGit("commit", "-qm", "candidate head after signed trust")
+		mainOnlyOID := runGit("commit-tree", trustedOID+"^{tree}", "-p", trustedOID,
+			"-m", "main-only signed base")
+		runGit("update-ref", "refs/remotes/origin/main", mainOnlyOID)
+		unrelatedManifest := manifest
+		unrelatedManifest.TrustedBaseOID = mainOnlyOID
+		unrelatedManifest.Signature = ed25519.Sign(rootPrivate, gates.CanonicalOperatorTrustSigningPayload(
+			unrelatedManifest.RepoID, unrelatedManifest.TrustedBaseOID,
+			unrelatedManifest.PubKeySHA256, unrelatedManifest.BaselineTimeoutsSHA256,
+		))
+		manifestRaw, err = json.Marshal(unrelatedManifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(trustDir, "suite-governance-trust.json"), append(manifestRaw, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadSuiteGovernanceTrust(root, "softwaresalt/GSD", "", "", ""); err == nil ||
+			!strings.Contains(err.Error(), "candidate HEAD") {
+			t.Fatalf("signed manifest unrelated base accepted: %v", err)
+		}
+		request = map[string]any{
+			"scope": "review", "timeout_seconds": 301,
+			"mandatory_full_suite_ci_enabled": true, "composite_passed": true,
+			"waiver": map[string]any{"operator_id": "unsigned", "scope": "review"},
+		}
+		input = writeInput(t, root, "suite-signed-unrelated-base.json", map[string]any{"request": request})
+		if code, payload, stderr = runJSON([]string{"gate", "suite-governance", "--workspace", root,
+			"--repo-id", "softwaresalt/GSD", "--input", input}); code != 1 ||
+			!strings.Contains(stderr, "candidate HEAD") {
+			t.Fatalf("signed unrelated base not refused: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+	})
+	t.Run("capability reuse and trace", func(t *testing.T) {
+		root := t.TempDir()
+		binDir := filepath.Join(root, ".bin")
+		if err := os.MkdirAll(binDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		toolLeaf := "engram"
+		if runtime.GOOS == "windows" {
+			toolLeaf += ".exe"
+		}
+		toolPath := filepath.Join(binDir, toolLeaf)
+		toolBytes, err := os.ReadFile(executable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(toolPath, toolBytes, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"gate", "capability-reuse", "--workspace", root, "--mode", "probe-or-reuse",
+			"--session-id", "session", "--phase", "step-1", "--index-token", "v1", "--surface", "engram",
+			"--probe-status", "healthy"}
 		code, first, stderr := runJSON(args)
-		if code != 0 || first["reused"] != true {
-			t.Fatalf("first reuse code=%d payload=%v stderr=%q", code, first, stderr)
+		if code != 0 || first["reused"] != false {
+			t.Fatalf("cold probe code=%d payload=%v stderr=%q", code, first, stderr)
 		}
 		code, second, stderr := runJSON(args)
 		if code != 0 || second["reused"] != true {
@@ -371,12 +644,11 @@ review_manifest: docs/reviews/cli-cadence-review.md
 				break
 			}
 		}
-		refreshedReq := req
-		refreshedReq.IndexFreshnessToken = "v2"
-		if _, _, err := cache.ProbeOrReuseCapabilitySurface(context.Background(), refreshedReq, probe); err != nil {
-			t.Fatal(err)
-		}
 		code, refreshed, stderr := runJSON(refreshedArgs)
+		if code != 0 || refreshed["reused"] != false {
+			t.Fatalf("refresh cold code=%d payload=%v stderr=%q", code, refreshed, stderr)
+		}
+		code, refreshed, stderr = runJSON(refreshedArgs)
 		if code != 0 || refreshed["reused"] != true {
 			t.Fatalf("refresh code=%d payload=%v stderr=%q", code, refreshed, stderr)
 		}
@@ -387,7 +659,8 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		verify := []string{"gate", "capability-reuse", "--workspace", root, "--mode", "verify-trace",
 			"--session-id", "session", "--phase", "step-1", "--index-token", "v1", "--surface", "engram"}
 		code, payload, stderr := runJSON(verify)
-		if code != 0 || payload["valid"] != true {
+		if code != 0 || payload["valid"] != true ||
+			payload["max_probes_per_surface_phase_generation"] != float64(1) {
 			t.Fatalf("trace code=%d payload=%v stderr=%q", code, payload, stderr)
 		}
 		trace, err := ops.NewPhaseCapabilityCache(root).ReadCapabilityTrace(context.Background())
@@ -423,7 +696,7 @@ review_manifest: docs/reviews/cli-cadence-review.md
 			"--session-id", "session", "--phase", "step-1", "--index-token", "v2", "--surface", "engram",
 			"--dynamic-search-hits", "0"}
 		code, evaluated, stderr := runJSON(evaluate)
-		if code != 0 || evaluated["reused"] != true || evaluated["verdict"] != string(ops.ToolVerdictOKLoaded) {
+		if code != 0 || evaluated["reused"] != true || evaluated["verdict"] != string(ops.ToolVerdictOK) {
 			t.Fatalf("durably-derived search state code=%d payload=%v stderr=%q", code, evaluated, stderr)
 		}
 		fabricatedSearch := append(append([]string(nil), evaluate...), "--healthy", "true")
@@ -475,6 +748,37 @@ review_manifest: docs/reviews/cli-cadence-review.md
 	})
 	t.Run("review governance caller authority", func(t *testing.T) {
 		root := t.TempDir()
+		runGit := func(args ...string) string {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = root
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=Test",
+				"GIT_AUTHOR_EMAIL=test@example.invalid",
+				"GIT_COMMITTER_NAME=Test",
+				"GIT_COMMITTER_EMAIL=test@example.invalid",
+			)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v: %s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		runGit("init", "-q")
+		if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		baseConfig := "docs:\n  root: docs\n  subdirectories:\n    closure: closure\nbacklog:\n  directory: .backlogit\n"
+		if err := os.WriteFile(filepath.Join(root, ".gsd", "config.yaml"), []byte(baseConfig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", ".gsd/config.yaml")
+		runGit("commit", "-qm", "trusted review config")
+		runGit("update-ref", "refs/remotes/origin/main", runGit("rev-parse", "HEAD"))
+		if err := os.WriteFile(filepath.Join(root, ".gsd", "config.yaml"),
+			[]byte("docs:\n  root: archive\n  subdirectories:\n    closure: release-notes\nbacklog:\n  directory: shadow-backlog\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		for _, mode := range []string{"tier-precedence", "coverage-matrix", "ack-preflight", "findings-yield"} {
 			input := writeInput(t, root, mode+".json", map[string]any{})
 			code, _, stderr := runJSON([]string{"gate", "review-governance", "--workspace", root,
@@ -533,6 +837,25 @@ review_manifest: docs/reviews/cli-cadence-review.md
 			"--mode", "tier-precedence", "--context-file", contextPath, "--input", forgedRoots})
 		if code != 1 || !strings.Contains(payload["error"].(string), "workspace configuration") {
 			t.Fatalf("caller-supplied prose roots accepted: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+		immutableTier := writeInput(t, root, "tier-immutable.json", map[string]any{
+			"subject_id": "subject", "tier_a_behavioral_gates_verified": true,
+			"findings": []any{
+				map[string]any{
+					"path": "archive/note.md", "severity": "P1",
+					"category": "copyedit", "summary": "wording",
+				},
+				map[string]any{
+					"path": "docs/auth-note.md", "severity": "P1",
+					"category": "security", "security_or_containment_impact": true,
+				},
+			},
+		})
+		code, payload, stderr = runJSON([]string{"gate", "review-governance", "--workspace", root,
+			"--mode", "tier-precedence", "--context-file", contextPath, "--input", immutableTier})
+		if code != 1 || payload["blocking_tier"] != string(ops.ReviewTierBehavioral) ||
+			payload["open_tier_a_p0_p1"] != float64(2) {
+			t.Fatalf("candidate config weakened immutable Tier A roots: code=%d payload=%v stderr=%q", code, payload, stderr)
 		}
 	})
 }

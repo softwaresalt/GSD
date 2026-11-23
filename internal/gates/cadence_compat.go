@@ -56,9 +56,13 @@ type TaskCadenceSpec struct {
 	TaskID               string             `json:"task_id,omitempty"`
 	ID                   string             `json:"id,omitempty"`
 	ArtifactType         string             `json:"artifact_type,omitempty"`
+	Title                string             `json:"title,omitempty"`
+	Surface              string             `json:"surface,omitempty"`
 	Wave                 string             `json:"wave,omitempty"`
+	WaveIndex            string             `json:"wave_index,omitempty"`
 	Mode                 CadenceMode        `json:"mode,omitempty"`
 	Cadence              CadenceMode        `json:"cadence,omitempty"`
+	CadenceMode          CadenceMode        `json:"cadence_mode,omitempty"`
 	Ordinal              int                `json:"ordinal,omitempty"`
 	DependsOn            []string           `json:"depends_on,omitempty"`
 	Dependencies         []string           `json:"dependencies,omitempty"`
@@ -140,8 +144,8 @@ type CadenceSimulationResult struct {
 var ErrVacuousRedReceipt = errors.New("RED_RECEIPT_VACUOUS")
 
 var (
-	planUnitHeadingRE    = regexp.MustCompile(`(?m)^###\s+(?:\x60)?U([0-9]+)(?:\x60)?\s+\(([^)\n]+)\)\s*:[^\n]*$`)
-	planUnitAnyRE        = regexp.MustCompile(`(?m)^#{1,6}\s+(?:\x60)?U([0-9]+)(?:\x60)?\s+\(([^)\n]+)\)\s*:[^\n]*$`)
+	planUnitHeadingRE    = regexp.MustCompile(`(?m)^###[ \t]+(?:\x60)?U([0-9]+)(?:\x60)?[ \t]+\(([^)\n]+)\)[ \t]*:[ \t]*([^\r\n]*)[ \t]*$`)
+	planUnitAnyRE        = regexp.MustCompile(`(?m)^#{1,6}[ \t]+(?:\x60)?U([0-9]+)(?:\x60)?[ \t]+\(([^)\n]+)\)[ \t]*:[ \t]*([^\r\n]*)[ \t]*$`)
 	planUnitBoundaryRE   = regexp.MustCompile(`(?m)^(?:---[ \t]*$|#{1,3}[ \t]+)`)
 	taskIDRE             = regexp.MustCompile(`(?i)\b[0-9]+(?:\.[0-9]+)?-(?:T|F|S|C|D)\b`)
 	unitIDRE             = regexp.MustCompile(`(?i)\bU[0-9]+\b`)
@@ -217,6 +221,7 @@ func ParsePlanUnitCadenceGraph(planMarkdown []byte) (CadenceSimulationInput, str
 		seenOrdinal[ordinal] = true
 		taskID := strings.TrimSpace(text[loc[4]:loc[5]])
 		taskID = strings.Trim(taskID, "` ")
+		title := cadenceDisplayText(text[loc[6]:loc[7]])
 		section := text[headingEnd:sectionEnd]
 		if !taskIDRE.MatchString(taskID) || seenTask[taskID] {
 			return CadenceSimulationInput{}, "", cadenceViolationError("CADENCE_PLAN_INVALID", fmt.Sprintf("invalid or duplicate task ID %q", taskID))
@@ -233,9 +238,13 @@ func ParsePlanUnitCadenceGraph(planMarkdown []byte) (CadenceSimulationInput, str
 			UnitID:       "U" + strconv.Itoa(ordinal),
 			TaskID:       taskID,
 			ArtifactType: "task",
+			Title:        title,
+			Surface:      extractPlanSurface(section),
 			Ordinal:      ordinal,
 			Wave:         wave,
+			WaveIndex:    wave,
 			Mode:         mode,
+			CadenceMode:  mode,
 			DependsOn:    uniqueSorted(deps),
 			OpenRed:      openRed,
 			GreenMakers:  greenMakersForUnit(taskID, openRed),
@@ -684,6 +693,27 @@ func extractExplicitWave(section string) string {
 	return ""
 }
 
+func extractPlanSurface(section string) string {
+	re := regexp.MustCompile(`(?i)\bharness-surface\s*:\s*` + "`" + `?([A-Za-z0-9_.-]+)`)
+	if match := re.FindStringSubmatch(section); len(match) == 2 {
+		return "harness-surface:" + strings.ToLower(strings.TrimSpace(match[1]))
+	}
+	return ""
+}
+
+func cadenceDisplayText(value string) string {
+	value = strings.Trim(strings.TrimSpace(value), "`* ")
+	if match := regexp.MustCompile(`(?i)^U[0-9]+[ \t]*:[ \t]*(.*)$`).FindStringSubmatch(value); len(match) == 2 {
+		value = match[1]
+	}
+	return strings.Join(strings.Fields(value), " ")
+}
+
+func cadenceSurfaceIdentity(value string) string {
+	value = strings.ToLower(cadenceDisplayText(value))
+	return strings.TrimSpace(strings.TrimPrefix(value, "harness-surface:"))
+}
+
 func greenMakersForUnit(taskID string, assertions []OpenRedAssertion) []string {
 	var makers []string
 	for _, assertion := range assertions {
@@ -747,6 +777,20 @@ func normalizeCadenceTask(task TaskCadenceSpec, fallbackOrdinal int) TaskCadence
 	if task.Mode == "" {
 		task.Mode = task.Cadence
 	}
+	if task.Mode == "" {
+		task.Mode = task.CadenceMode
+	}
+	if task.CadenceMode == "" {
+		task.CadenceMode = task.Mode
+	}
+	if task.Wave == "" {
+		task.Wave = strings.TrimSpace(task.WaveIndex)
+	}
+	if task.WaveIndex == "" {
+		task.WaveIndex = task.Wave
+	}
+	task.Title = cadenceDisplayText(task.Title)
+	task.Surface = strings.TrimSpace(task.Surface)
 	task.DependsOn = append(task.DependsOn, task.Dependencies...)
 	task.DependsOn = uniqueSorted(task.DependsOn)
 	task.OpenRed = append(task.OpenRed, task.OpenRedAssertions...)
@@ -934,18 +978,25 @@ func reconcileHarvestedTasks(planTasks, harvested []TaskCadenceSpec) ([]TaskCade
 	for _, candidate := range harvested {
 		normalized := normalizeCadenceTask(candidate, len(tasks)+1)
 		artifactType := strings.ToLower(strings.TrimSpace(normalized.ArtifactType))
-		planTask, ok := byTask[canonicalNodeID(normalized.TaskID)]
-		if !ok && normalized.UnitID != "" {
-			planTask, ok = byUnit[strings.ToUpper(normalized.UnitID)]
-		}
 		if artifactType != "" {
 			if artifactType != "task" {
 				continue
 			}
-		} else if !strings.HasSuffix(strings.ToUpper(firstNonBlankCadenceID(normalized.TaskID, planTask.TaskID)), "-T") {
+		} else if !strings.HasSuffix(strings.ToUpper(normalized.TaskID), "-T") {
 			continue
 		}
-		if !ok {
+		if normalized.TaskID == "" {
+			return nil, cadenceViolationError("CADENCE_HARVEST_PLAN_DRIFT", "harvested task identity is missing")
+		}
+		planTask, taskOK := byTask[canonicalNodeID(normalized.TaskID)]
+		unitTask, unitOK := byUnit[strings.ToUpper(normalized.UnitID)]
+		if unitOK && taskOK && !strings.EqualFold(planTask.TaskID, unitTask.TaskID) {
+			return nil, cadenceViolationError("CADENCE_HARVEST_PLAN_DRIFT", fmt.Sprintf(
+				"harvested identity %s / %s is ambiguous across plan units",
+				normalized.TaskID, normalized.UnitID,
+			))
+		}
+		if !taskOK {
 			return nil, cadenceViolationError("CADENCE_HARVEST_PLAN_DRIFT", fmt.Sprintf("harvested task %q is not present in plan graph", normalized.TaskID))
 		}
 		if seen[canonicalNodeID(planTask.TaskID)] {
@@ -954,6 +1005,20 @@ func reconcileHarvestedTasks(planTasks, harvested []TaskCadenceSpec) ([]TaskCade
 		seen[canonicalNodeID(planTask.TaskID)] = true
 		if normalized.UnitID != "" && !strings.EqualFold(normalized.UnitID, planTask.UnitID) {
 			return nil, cadenceViolationError("CADENCE_HARVEST_PLAN_DRIFT", fmt.Sprintf("task %s has unit %q, want %q", planTask.TaskID, normalized.UnitID, planTask.UnitID))
+		}
+		if normalized.Title != "" && planTask.Title != "" &&
+			!strings.EqualFold(cadenceDisplayText(normalized.Title), cadenceDisplayText(planTask.Title)) {
+			return nil, cadenceViolationError("CADENCE_HARVEST_PLAN_DRIFT", fmt.Sprintf("task %s title changed from %q to %q", planTask.TaskID, planTask.Title, normalized.Title))
+		}
+		if normalized.Surface != "" && planTask.Surface != "" &&
+			!strings.EqualFold(cadenceSurfaceIdentity(normalized.Surface), cadenceSurfaceIdentity(planTask.Surface)) {
+			return nil, cadenceViolationError("CADENCE_HARVEST_PLAN_DRIFT", fmt.Sprintf("task %s surface changed from %q to %q", planTask.TaskID, planTask.Surface, normalized.Surface))
+		}
+		if normalized.Mode == "" {
+			normalized.Mode = planTask.Mode
+		}
+		if normalized.Wave == "" {
+			normalized.Wave = planTask.Wave
 		}
 		if normalized.Mode != planTask.Mode {
 			return nil, cadenceViolationError("CADENCE_HARVEST_PLAN_DRIFT", fmt.Sprintf("task %s cadence changed from %s to %s", planTask.TaskID, planTask.Mode, normalized.Mode))
@@ -968,14 +1033,30 @@ func reconcileHarvestedTasks(planTasks, harvested []TaskCadenceSpec) ([]TaskCade
 				return nil, cadenceViolationError("CADENCE_HARVEST_PLAN_DRIFT", fmt.Sprintf("task %s dependencies changed from %v to %v", planTask.TaskID, planDependencies, harvestDependencies))
 			}
 		}
-		planAssertions := assertionKeys(planTask.OpenRed)
-		harvestAssertions := assertionKeys(normalized.OpenRed)
+		planAssertions := assertionKeys(planTask.OpenRed, byUnit)
+		harvestAssertions := assertionKeys(normalized.OpenRed, byUnit)
 		if !equalStrings(planAssertions, harvestAssertions) {
 			return nil, cadenceViolationError("CADENCE_HARVEST_PLAN_DRIFT", fmt.Sprintf("task %s open_red linkages changed from %v to %v", planTask.TaskID, planAssertions, harvestAssertions))
+		}
+		planGreenMakers := resolveDependencyIDs(
+			append(append([]string(nil), planTask.GreenMakers...), greenMakersForUnit(planTask.TaskID, planTask.OpenRed)...),
+			byUnit,
+		)
+		harvestGreenMakers := resolveDependencyIDs(
+			append(append([]string(nil), normalized.GreenMakers...), greenMakersForUnit(normalized.TaskID, normalized.OpenRed)...),
+			byUnit,
+		)
+		if !equalStrings(planGreenMakers, harvestGreenMakers) {
+			return nil, cadenceViolationError("CADENCE_HARVEST_PLAN_DRIFT", fmt.Sprintf(
+				"task %s green_makers changed from %v to %v",
+				planTask.TaskID, planGreenMakers, harvestGreenMakers,
+			))
 		}
 		normalized.TaskID = planTask.TaskID
 		normalized.UnitID = planTask.UnitID
 		normalized.Ordinal = planTask.Ordinal
+		normalized.CadenceMode = normalized.Mode
+		normalized.WaveIndex = normalized.Wave
 		tasks = append(tasks, normalized)
 	}
 	if len(tasks) != len(planTasks) {
@@ -1250,10 +1331,18 @@ func resolveDependencyIDs(values []string, byUnit map[string]TaskCadenceSpec) []
 	return uniqueSorted(out)
 }
 
-func assertionKeys(assertions []OpenRedAssertion) []string {
+func assertionKeys(assertions []OpenRedAssertion, byUnit map[string]TaskCadenceSpec) []string {
 	out := make([]string, 0, len(assertions))
 	for _, assertion := range assertions {
-		out = append(out, strings.ToUpper(strings.TrimSpace(assertion.IntroducedByTaskID))+"->"+strings.ToUpper(strings.TrimSpace(assertion.GreenMakerTaskID)))
+		introduced := strings.TrimSpace(assertion.IntroducedByTaskID)
+		greenMaker := strings.TrimSpace(assertion.GreenMakerTaskID)
+		if task, ok := byUnit[strings.ToUpper(introduced)]; ok {
+			introduced = task.TaskID
+		}
+		if task, ok := byUnit[strings.ToUpper(greenMaker)]; ok {
+			greenMaker = task.TaskID
+		}
+		out = append(out, strings.ToUpper(introduced)+"->"+strings.ToUpper(greenMaker))
 	}
 	return uniqueSorted(out)
 }

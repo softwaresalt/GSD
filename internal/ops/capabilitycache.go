@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -467,6 +468,162 @@ func verifyCapabilityProjectionBinding(root string, req CapabilityProbeRequest, 
 // ProbeOrReuseSurface is the concise convenience wrapper.
 func (cache *PhaseCapabilityCache) ProbeOrReuseSurface(ctx context.Context, req CapabilityProbeRequest, probeFn func(context.Context) (SurfaceHealthSnapshot, error)) (CompactSurfaceProjection, bool, error) {
 	return cache.ProbeOrReuseCapabilitySurface(ctx, req, probeFn)
+}
+
+// ProbeWorkspaceLocalCapability verifies one configured workspace-local
+// executable with a bounded help invocation before returning healthy state.
+func ProbeWorkspaceLocalCapability(ctx context.Context, workspaceRoot, toolSurface, declaredStatus string) (SurfaceHealthSnapshot, error) {
+	if ctx == nil {
+		return SurfaceHealthSnapshot{}, errors.New("capability local probe: nil context")
+	}
+	if err := ctx.Err(); err != nil {
+		return SurfaceHealthSnapshot{}, err
+	}
+	root, err := resolveCapabilityRoot(workspaceRoot)
+	if err != nil {
+		return SurfaceHealthSnapshot{}, err
+	}
+	toolName, err := capabilityLocalToolName(toolSurface)
+	if err != nil {
+		return SurfaceHealthSnapshot{}, err
+	}
+	status := strings.ToLower(strings.TrimSpace(declaredStatus))
+	switch status {
+	case "", "ok", "pass", "healthy":
+	default:
+		return SurfaceHealthSnapshot{}, fmt.Errorf("capability local probe: unsupported declared status %q", declaredStatus)
+	}
+	executable, leaf, err := resolveWorkspaceCapabilityExecutable(root, toolName)
+	if err != nil {
+		return SurfaceHealthSnapshot{}, err
+	}
+	tempRoot, err := ensureCapabilityProbeTemp(root)
+	if err != nil {
+		return SurfaceHealthSnapshot{}, err
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, capabilityProbeTimeout)
+	defer cancel()
+	result, err := ExecFixedArgv(probeCtx, ExecSpec{
+		Allowlist:      []string{executable},
+		Argv:           []string{executable, "--help"},
+		Dir:            ".",
+		Env:            sanitizedCapabilityProbeEnv(root, tempRoot),
+		MaxOutputBytes: 64 << 10,
+		WorkspaceRoot:  root,
+	})
+	if err != nil {
+		return SurfaceHealthSnapshot{}, fmt.Errorf("capability local probe %s: %w", leaf, err)
+	}
+	if result.ExitCode != 0 {
+		return SurfaceHealthSnapshot{}, fmt.Errorf(
+			"capability local probe %s --help exited %d: %s",
+			leaf, result.ExitCode, strings.TrimSpace(string(result.Stderr)),
+		)
+	}
+	metadata := map[string]any{
+		"probe":      "workspace-local-help",
+		"executable": filepath.ToSlash(filepath.Join(".bin", leaf)),
+		"status":     "verified",
+	}
+	if status != "" {
+		metadata["declared_status"] = status
+	}
+	return SurfaceHealthSnapshot{
+		Status: "ok", Healthy: true, LoadedInSession: false, Metadata: metadata,
+	}, nil
+}
+
+func capabilityLocalToolName(surface string) (string, error) {
+	name := strings.ToLower(strings.TrimSpace(surface))
+	switch name {
+	case "agent-engram":
+		name = "engram"
+	case "graphtor-docs":
+		name = "kbdb"
+	}
+	if name == "" || len(name) > 64 || strings.HasPrefix(name, ".") {
+		return "", errors.New("capability local probe: invalid tool surface")
+	}
+	for _, char := range name {
+		if char >= 'a' && char <= 'z' || char >= '0' && char <= '9' ||
+			char == '-' || char == '_' || char == '.' {
+			continue
+		}
+		return "", errors.New("capability local probe: tool surface must name one workspace-local executable")
+	}
+	return name, nil
+}
+
+func resolveWorkspaceCapabilityExecutable(root, toolName string) (string, string, error) {
+	leaf := toolName
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(leaf), ".exe") {
+		leaf += ".exe"
+	}
+	relative := filepath.Join(".bin", leaf)
+	resolved, err := ResolveContainedPath(root, relative)
+	if err != nil {
+		return "", "", fmt.Errorf("capability local probe: resolve %s: %w", relative, err)
+	}
+	info, err := os.Lstat(resolved)
+	if err != nil {
+		return "", "", fmt.Errorf("capability local probe executable %s is unavailable: %w", filepath.ToSlash(relative), err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", "", fmt.Errorf("capability local probe executable %s is not a regular file", filepath.ToSlash(relative))
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+		return "", "", fmt.Errorf("capability local probe executable %s is not executable", filepath.ToSlash(relative))
+	}
+	return resolved, leaf, nil
+}
+
+func ensureCapabilityProbeTemp(root string) (string, error) {
+	runtimeRoot, err := ensureCapabilityRuntime(root)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = runtimeRoot.Close() }()
+	if err := runtimeRoot.Mkdir("tmp", 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", fmt.Errorf("capability local probe: create runtime temp directory: %w", err)
+	}
+	info, err := runtimeRoot.Lstat("tmp")
+	if err != nil || !info.IsDir() {
+		return "", errors.New("capability local probe: runtime temp path is not a directory")
+	}
+	tempRoot, err := runtimeRoot.OpenRoot("tmp")
+	if err != nil {
+		return "", fmt.Errorf("capability local probe: open runtime temp directory: %w", err)
+	}
+	defer func() { _ = tempRoot.Close() }()
+	dot, dotErr := tempRoot.Stat(".")
+	pathInfo, pathErr := os.Lstat(filepath.Join(root, ".gsd", "runtime", "tmp"))
+	if dotErr != nil || pathErr != nil || !os.SameFile(dot, pathInfo) || !os.SameFile(info, pathInfo) {
+		return "", errors.New("capability local probe: runtime temp directory changed identity")
+	}
+	return filepath.Join(root, ".gsd", "runtime", "tmp"), nil
+}
+
+func sanitizedCapabilityProbeEnv(root, tempRoot string) []string {
+	binRoot := filepath.Join(root, ".bin")
+	env := []string{
+		"PATH=" + binRoot,
+		"HOME=" + tempRoot,
+		"USERPROFILE=" + tempRoot,
+		"XDG_CONFIG_HOME=" + tempRoot,
+		"XDG_CACHE_HOME=" + tempRoot,
+		"TEMP=" + tempRoot,
+		"TMP=" + tempRoot,
+		"TMPDIR=" + tempRoot,
+		"GIT_CEILING_DIRECTORIES=" + filepath.Dir(root),
+		"NO_COLOR=1",
+		"CI=1",
+	}
+	for _, key := range []string{"SystemRoot", "SYSTEMROOT", "WINDIR", "PATHEXT"} {
+		if value, ok := os.LookupEnv(key); ok && value != "" {
+			env = append(env, key+"="+value)
+		}
+	}
+	return env
 }
 
 // RunMandatoryIndexSync always performs the authoritative index freshness

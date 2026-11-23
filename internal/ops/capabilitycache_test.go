@@ -3,11 +3,43 @@ package ops
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestProbeWorkspaceLocalCapability(t *testing.T) {
+	root := t.TempDir()
+	binDir := filepath.Join(root, ".bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testExecutable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := "gsd"
+	if runtime.GOOS == "windows" {
+		leaf += ".exe"
+	}
+	raw, err := os.ReadFile(testExecutable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, leaf), raw, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	health, err := ProbeWorkspaceLocalCapability(context.Background(), root, "gsd", "healthy")
+	if err != nil || !health.Healthy || health.Status != "ok" {
+		t.Fatalf("workspace-local capability probe: %#v %v", health, err)
+	}
+	if _, err := ProbeWorkspaceLocalCapability(context.Background(), root, "gsd", "fabricated"); err == nil {
+		t.Fatal("unverified caller-declared status was accepted")
+	}
+}
 
 func TestPhaseCapabilityCache(t *testing.T) {
 	const marker = "240.006-T:TestPhaseCapabilityCache"

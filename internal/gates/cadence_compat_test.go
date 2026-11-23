@@ -88,3 +88,83 @@ plan_revision: 7
 		t.Fatalf("%s: sentinel-only receipt accepted or misclassified: %v", marker, err)
 	}
 }
+
+func TestReconcileHarvestedCadenceGraphInheritsApprovedCadence(t *testing.T) {
+	planTasks := []TaskCadenceSpec{
+		{
+			UnitID: "U1", TaskID: "240.001-T", ArtifactType: "task", Ordinal: 1,
+			Title: "first", Surface: "harness-surface:harness-architect",
+			Wave: "A", Mode: CadencePerTaskFull,
+		},
+		{
+			UnitID: "U2", TaskID: "240.002-T", ArtifactType: "task", Ordinal: 2,
+			Wave: "A", Mode: CadenceWaveDeferred, DependsOn: []string{"U1"},
+			OpenRed: []OpenRedAssertion{{
+				IntroducedByTaskID: "240.001-T",
+				GreenMakerTaskID:   "240.002-T",
+				Kind:               "open_red",
+			}},
+			GreenMakers: []string{"240.002-T"},
+		},
+	}
+	harvested, err := reconcileHarvestedTasks(planTasks, []TaskCadenceSpec{
+		{UnitID: "U1", TaskID: "240.001-T", ArtifactType: "task", Ordinal: 1},
+		{
+			UnitID: "U2", TaskID: "240.002-T", ArtifactType: "task", Ordinal: 2,
+			DependsOn: []string{"240.001-T"},
+			OpenRed: []OpenRedAssertion{{
+				IntroducedByTaskID: "240.001-T",
+				GreenMakerTaskID:   "240.002-T",
+				Kind:               "open_red",
+			}},
+			GreenMakers: []string{"240.002-T"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if harvested[0].Mode != CadencePerTaskFull || harvested[0].Wave != "A" ||
+		harvested[1].Mode != CadenceWaveDeferred || harvested[1].Wave != "A" {
+		t.Fatalf("approved cadence was not inherited: %#v", harvested)
+	}
+
+	wrongTask, err := reconcileHarvestedTasks(planTasks, []TaskCadenceSpec{
+		{UnitID: "U1", TaskID: "240.999-T", ArtifactType: "task", Wave: "A", Mode: CadencePerTaskFull},
+		{
+			UnitID: "U2", TaskID: "240.002-T", ArtifactType: "task", Wave: "A", Mode: CadenceWaveDeferred,
+			DependsOn:   []string{"240.001-T"},
+			OpenRed:     []OpenRedAssertion{{IntroducedByTaskID: "240.001-T", GreenMakerTaskID: "240.002-T", Kind: "open_red"}},
+			GreenMakers: []string{"240.002-T"},
+		},
+	})
+	if err == nil || len(wrongTask) != 0 {
+		t.Fatalf("U marker with a different task identity was accepted: %#v %v", wrongTask, err)
+	}
+	for name, candidate := range map[string]TaskCadenceSpec{
+		"title": {
+			UnitID: "U1", TaskID: "240.001-T", ArtifactType: "task", Title: "wrong",
+			Wave: "A", Mode: CadencePerTaskFull,
+		},
+		"surface": {
+			UnitID: "U1", TaskID: "240.001-T", ArtifactType: "task", Title: "first",
+			Surface: "harness-surface:none", Wave: "A", Mode: CadencePerTaskFull,
+		},
+	} {
+		_, err := reconcileHarvestedTasks(planTasks, []TaskCadenceSpec{
+			candidate,
+			{
+				UnitID: "U2", TaskID: "240.002-T", ArtifactType: "task",
+				Wave: "A", Mode: CadenceWaveDeferred, DependsOn: []string{"240.001-T"},
+				OpenRed: []OpenRedAssertion{{
+					IntroducedByTaskID: "240.001-T",
+					GreenMakerTaskID:   "240.002-T",
+					Kind:               "open_red",
+				}},
+				GreenMakers: []string{"240.002-T"},
+			},
+		})
+		if err == nil {
+			t.Fatalf("%s drift was accepted", name)
+		}
+	}
+}

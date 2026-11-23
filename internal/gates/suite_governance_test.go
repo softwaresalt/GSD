@@ -97,6 +97,33 @@ func TestSuiteGovernance(t *testing.T) {
 		}
 	})
 
+	t.Run("scope baseline below 600 is authoritative", func(t *testing.T) {
+		authority := TrustedSuiteGovernanceAuthority{
+			TrustedBaseEstablished: true,
+			TrustedBaseCommitOID:   "1111111111111111111111111111111111111111",
+			TrustedBaseSource:      "immutable_base_ref",
+			ScopeBaselineTimeoutsSec: map[string]int{
+				"review": 300,
+			},
+			DefaultBaselineTimeoutSec: 600,
+		}
+		request := plain
+		request.Scope = "review"
+		request.TimeoutSeconds = 300
+		result, err := EvaluateSuiteGovernance(now, request, authority)
+		if err != nil || !result.Passed || result.AuthoritativeBaselineTimeoutSec != 300 {
+			t.Fatalf("%s: lower baseline pass=%#v err=%v", marker, result, err)
+		}
+		request.TimeoutSeconds = 301
+		if result, err = EvaluateSuiteGovernance(now, request, authority); !errors.Is(err, ErrUnapprovedTimeoutIncrease) || result.Passed {
+			t.Fatalf("%s: lower baseline overrun passed=%#v err=%v", marker, result, err)
+		}
+		request.Waiver = &SuiteWaiver{}
+		if result, err = EvaluateSuiteGovernance(now, request, authority); !errors.Is(err, ErrNoTrustedSuiteBaseline) || result.Passed {
+			t.Fatalf("%s: immutable baseline accepted as signed waiver authority=%#v err=%v", marker, result, err)
+		}
+	})
+
 	waiver, authority := signedSuiteWaiverFixture(t, now)
 
 	t.Run("offline signed manifest and waiver fixture", func(t *testing.T) {

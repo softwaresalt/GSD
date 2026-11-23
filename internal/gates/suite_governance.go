@@ -523,11 +523,18 @@ func EvaluateSuiteGovernance(nowUTC time.Time, req SuiteGovernanceRequest, auth 
 	}
 	authoritative := DefaultCanonicalSuiteTimeoutSec
 	trustedAuthority := auth.TrustedBaseEstablished &&
-		(auth.TrustedBaseSource == "compiled_root_trust" || auth.TrustedBaseSource == "signed_operator_trust_manifest") &&
+		(auth.TrustedBaseSource == "compiled_root_trust" ||
+			auth.TrustedBaseSource == "signed_operator_trust_manifest" ||
+			auth.TrustedBaseSource == "immutable_base_ref") &&
 		strings.TrimSpace(auth.TrustedBaseCommitOID) != ""
 	if trustedAuthority {
-		if scopeTimeout := auth.ScopeBaselineTimeoutsSec[req.Scope]; scopeTimeout > 0 {
+		if scopeTimeout, present := auth.ScopeBaselineTimeoutsSec[req.Scope]; present {
+			if scopeTimeout <= 0 {
+				return result, ErrInvalidSuiteTimeout
+			}
 			authoritative = scopeTimeout
+		} else if auth.DefaultBaselineTimeoutSec < 0 {
+			return result, ErrInvalidSuiteTimeout
 		} else if auth.DefaultBaselineTimeoutSec > 0 {
 			authoritative = auth.DefaultBaselineTimeoutSec
 		}
@@ -560,6 +567,9 @@ func EvaluateSuiteGovernance(nowUTC time.Time, req SuiteGovernanceRequest, auth 
 	if !trustedAuthority {
 		return result, ErrNoTrustedSuiteBaseline
 	}
+	if req.TimeoutSeconds > authoritative && req.Waiver == nil {
+		return result, ErrUnapprovedTimeoutIncrease
+	}
 	if auth.TrustedBaseSource != "signed_operator_trust_manifest" ||
 		strings.TrimSpace(auth.RepositoryID) == "" ||
 		!validSuiteDigest(auth.TrustManifestSHA256) {
@@ -573,9 +583,6 @@ func EvaluateSuiteGovernance(nowUTC time.Time, req SuiteGovernanceRequest, auth 
 	}
 	if len(req.BuildTags) > 0 && req.Waiver == nil {
 		return result, ErrUnapprovedBuildTagFilter
-	}
-	if req.TimeoutSeconds > authoritative && req.Waiver == nil {
-		return result, ErrUnapprovedTimeoutIncrease
 	}
 	if len(auth.TrustedPubKey) != ed25519.PublicKeySize {
 		return result, ErrNoTrustedSuiteBaseline

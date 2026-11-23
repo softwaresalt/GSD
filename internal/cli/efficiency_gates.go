@@ -47,7 +47,7 @@ func parseEfficiencyArgs(args []string) (efficiencyCLIOptions, map[string]string
 			opts.JSON = true
 		case "--workspace", "--input", "--mode", "--plan", "--phase", "--shipment",
 			"--session-id", "--phase-id", "--index-token", "--surface", "--context-file",
-			"--trusted-base-ref", "--repo-id", "--probe-status", "--loaded", "--healthy",
+			"--base", "--trusted-base-ref", "--repo-id", "--probe-status", "--loaded", "--healthy",
 			"--dynamic-search-hits", "--rebind-requested", "--claim-pct":
 			index++
 			if index >= len(args) {
@@ -343,6 +343,9 @@ func loadTrustedCadenceEvidence(workspace, ref, planPath string) (string, []byte
 	if strings.EqualFold(oid, headOID) {
 		return "", nil, "", "", nil, errors.New("trusted cadence base resolves to candidate HEAD")
 	}
+	if err := verifyUntrustedBaseAnchor(workspaceAbs, oid); err != nil {
+		return "", nil, "", "", nil, fmt.Errorf("trusted cadence base anchor: %w", err)
+	}
 	normalizedPlanPath, err := efficiencyGitPath(planPath)
 	if err != nil {
 		return "", nil, "", "", nil, err
@@ -420,9 +423,13 @@ func loadHarvestedCadenceTasks(workspace, shipmentID string) ([]gates.TaskCadenc
 			return nil, splitErr
 		}
 		var item struct {
-			ID           string   `yaml:"id"`
-			ArtifactType string   `yaml:"artifact_type"`
-			Dependencies []string `yaml:"dependencies"`
+			ID           string    `yaml:"id"`
+			ArtifactType string    `yaml:"artifact_type"`
+			Title        string    `yaml:"title"`
+			Dependencies []string  `yaml:"dependencies"`
+			Labels       []string  `yaml:"labels"`
+			CadenceMode  yaml.Node `yaml:"cadence_mode"`
+			WaveIndex    yaml.Node `yaml:"wave_index"`
 		}
 		if err := yaml.Unmarshal(frontmatter, &item); err != nil {
 			return nil, err
@@ -430,7 +437,10 @@ func loadHarvestedCadenceTasks(workspace, shipmentID string) ([]gates.TaskCadenc
 		if item.ArtifactType != "task" {
 			continue
 		}
-		unit := extractHarvestedUnit(body)
+		unit, unitErr := extractHarvestedUnit(body)
+		if unitErr != nil {
+			return nil, unitErr
+		}
 		ordinal := 0
 		if strings.HasPrefix(unit, "U") {
 			ordinal, _ = strconv.Atoi(strings.TrimPrefix(unit, "U"))
@@ -438,9 +448,34 @@ func loadHarvestedCadenceTasks(workspace, shipmentID string) ([]gates.TaskCadenc
 		tasks = append(tasks, gates.TaskCadenceSpec{
 			UnitID: unit, TaskID: item.ID, ID: item.ID, ArtifactType: "task", Ordinal: ordinal,
 			DependsOn: item.Dependencies,
+			Surface:   extractHarvestedSurface(item.Labels),
 		})
 		spec := &tasks[len(tasks)-1]
-		spec.Wave, spec.Mode, spec.OpenRed = extractHarvestedCadence(body, item.ID, unit)
+		initialWave := harvestedYAMLScalar(item.WaveIndex)
+		initialMode := gates.CadenceMode("")
+		if rawMode := strings.ToLower(strings.TrimSpace(harvestedYAMLScalar(item.CadenceMode))); rawMode != "" {
+			initialMode = gates.CadenceMode(rawMode)
+			switch initialMode {
+			case gates.CadencePerTaskFull, gates.CadenceWaveDeferred, gates.CadenceFinalOnly:
+			default:
+				return nil, fmt.Errorf("CADENCE_HARVEST_PLAN_DRIFT: task %s has invalid cadence_mode %q", item.ID, rawMode)
+			}
+		}
+		wave, mode, links, title, surface, extractErr := extractHarvestedCadence(
+			body, item.ID, unit, initialWave, initialMode,
+		)
+		if extractErr != nil {
+			return nil, extractErr
+		}
+		spec.Wave, spec.WaveIndex, spec.Mode, spec.CadenceMode, spec.OpenRed =
+			wave, wave, mode, mode, links
+		spec.Title = title
+		if spec.Title == "" {
+			spec.Title = item.Title
+		}
+		if surface != "" {
+			spec.Surface = surface
+		}
 		for _, linkage := range spec.OpenRed {
 			if linkage.GreenMakerTaskID != "" {
 				spec.GreenMakers = append(spec.GreenMakers, linkage.GreenMakerTaskID)
@@ -515,37 +550,73 @@ func readBacklogArtifact(workspace, itemID string) ([]byte, error) {
 	return raw, nil
 }
 
-var harvestedCadenceLinkRE = regexp.MustCompile(`(?i)\b([0-9]+(?:\.[0-9]+)?-T|U[0-9]+)\b\s*(?:->|→)\s*([0-9]+(?:\.[0-9]+)?-T|U[0-9]+)\b`)
+var (
+	harvestedCadenceLinkRE   = regexp.MustCompile(`(?i)\b([0-9]+(?:\.[0-9]+)?-T|U[0-9]+)\b\s*(?:->|→)\s*([0-9]+(?:\.[0-9]+)?-T|U[0-9]+)\b`)
+	harvestedCadenceFieldRE  = regexp.MustCompile(`(?i)^\s*(?:[-*]\s*)?(?:\*\*)?(cadence(?:[\s_-]*mode)?|wave(?:[\s_-]*(?:index|phase))?)(?:\*\*)?\s*[:=]\s*(.*?)\s*$`)
+	harvestedUnitHeadingRE   = regexp.MustCompile(`(?i)^\s*#{1,6}\s+(?:\x60)?(U[0-9]+)\b`)
+	harvestedUnitDeclaredRE  = regexp.MustCompile(`(?i)\b(?:plan[\s_-]*unit|unit(?:[\s_-]*marker)?)\s*(?:[:=]\s*)?(?:\x60)?(U[0-9]+)\b`)
+	harvestedTitleRE         = regexp.MustCompile(`(?i)^\s*(?:[-*]\s*)?(?:\*\*)?(?:task[\s_-]*)?title(?:\*\*)?\s*[:=]\s*(.*?)\s*$`)
+	harvestedSurfaceFieldRE  = regexp.MustCompile(`(?i)^\s*(?:[-*]\s*)?(?:\*\*)?surface(?:[\s_-]*label)?(?:\*\*)?\s*[:=]\s*(.*?)\s*$`)
+	harvestedSurfaceInlineRE = regexp.MustCompile(`(?i)\bharness-surface\s*:\s*([A-Za-z0-9_.-]+)`)
+)
 
-func extractHarvestedCadence(body []byte, taskID, unitID string) (string, gates.CadenceMode, []gates.OpenRedAssertion) {
-	wave := ""
-	mode := gates.CadenceMode("")
+func extractHarvestedCadence(body []byte, taskID, unitID, initialWave string, initialMode gates.CadenceMode) (string, gates.CadenceMode, []gates.OpenRedAssertion, string, string, error) {
+	wave := strings.TrimSpace(initialWave)
+	mode := initialMode
 	links := []gates.OpenRedAssertion{}
+	title := ""
+	surface := ""
 	for _, line := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
 		trimmed := strings.TrimSpace(line)
 		lower := strings.ToLower(trimmed)
-		if wave == "" && (strings.HasPrefix(lower, "wave:") || strings.HasPrefix(lower, "* **wave**:")) {
-			prefixLength := len("wave:")
-			if strings.HasPrefix(lower, "* **wave**:") {
-				prefixLength = len("* **wave**:")
-			}
-			value := strings.TrimSpace(trimmed[prefixLength:])
-			value = strings.Trim(value, "*` ")
-			if value != "" {
+		if match := harvestedCadenceFieldRE.FindStringSubmatch(trimmed); len(match) == 3 {
+			name := strings.ToLower(strings.NewReplacer("_", "", "-", "", " ", "").Replace(match[1]))
+			value := harvestedMarkerValue(match[2])
+			switch {
+			case strings.HasPrefix(name, "cadence"):
+				parsed := gates.CadenceMode(strings.ToLower(value))
+				switch parsed {
+				case gates.CadencePerTaskFull, gates.CadenceWaveDeferred, gates.CadenceFinalOnly:
+				default:
+					return "", "", nil, "", "", fmt.Errorf("CADENCE_HARVEST_PLAN_DRIFT: task %s has invalid cadence marker %q", taskID, value)
+				}
+				if mode != "" && mode != parsed {
+					return "", "", nil, "", "", fmt.Errorf("CADENCE_HARVEST_PLAN_DRIFT: task %s has conflicting cadence markers", taskID)
+				}
+				mode = parsed
+			case strings.HasPrefix(name, "wave"):
+				if value == "" {
+					return "", "", nil, "", "", fmt.Errorf("CADENCE_HARVEST_PLAN_DRIFT: task %s has empty wave marker", taskID)
+				}
+				if wave != "" && !strings.EqualFold(wave, value) {
+					return "", "", nil, "", "", fmt.Errorf("CADENCE_HARVEST_PLAN_DRIFT: task %s has conflicting wave markers", taskID)
+				}
 				wave = value
 			}
 		}
-		if mode == "" && (strings.HasPrefix(lower, "cadence:") || strings.HasPrefix(lower, "* **cadence**:")) {
-			prefixLength := len("cadence:")
-			if strings.HasPrefix(lower, "* **cadence**:") {
-				prefixLength = len("* **cadence**:")
+		if match := harvestedTitleRE.FindStringSubmatch(trimmed); len(match) == 2 {
+			parsed := harvestedMarkerValue(match[1])
+			if parsed != "" {
+				if title != "" && !strings.EqualFold(title, parsed) {
+					return "", "", nil, "", "", fmt.Errorf("CADENCE_HARVEST_PLAN_DRIFT: task %s has conflicting title markers", taskID)
+				}
+				title = parsed
 			}
-			value := strings.TrimSpace(trimmed[prefixLength:])
-			value = strings.Trim(value, "*` ")
-			switch gates.CadenceMode(strings.ToLower(value)) {
-			case gates.CadencePerTaskFull, gates.CadenceWaveDeferred, gates.CadenceFinalOnly:
-				mode = gates.CadenceMode(strings.ToLower(value))
+		}
+		if match := harvestedSurfaceFieldRE.FindStringSubmatch(trimmed); len(match) == 2 {
+			parsed := harvestedSurfaceIdentity(match[1])
+			if parsed != "" {
+				if surface != "" && !strings.EqualFold(surface, parsed) {
+					return "", "", nil, "", "", fmt.Errorf("CADENCE_HARVEST_PLAN_DRIFT: task %s has conflicting surface markers", taskID)
+				}
+				surface = parsed
 			}
+		} else if match := harvestedSurfaceInlineRE.FindStringSubmatch(trimmed); len(match) == 2 {
+			parsed := "harness-surface:" + strings.ToLower(match[1])
+			if surface != "" && !strings.EqualFold(surface, parsed) {
+				return "", "", nil, "", "", fmt.Errorf("CADENCE_HARVEST_PLAN_DRIFT: task %s has conflicting surface markers", taskID)
+			}
+			surface = parsed
 		}
 		if !strings.Contains(lower, "open_red") && !strings.Contains(lower, "wave_deferred") {
 			continue
@@ -568,7 +639,7 @@ func extractHarvestedCadence(body []byte, taskID, unitID string) (string, gates.
 		return links[i].IntroducedByTaskID+"\x00"+links[i].GreenMakerTaskID <
 			links[j].IntroducedByTaskID+"\x00"+links[j].GreenMakerTaskID
 	})
-	return wave, mode, links
+	return wave, mode, links, title, surface, nil
 }
 
 func splitYAMLFrontmatter(raw []byte) ([]byte, []byte, error) {
@@ -586,25 +657,58 @@ func splitYAMLFrontmatter(raw []byte) ([]byte, []byte, error) {
 	return []byte(text[start:closeAt]), []byte(strings.TrimPrefix(text[bodyStart:], "\n")), nil
 }
 
-func extractHarvestedUnit(body []byte) string {
-	lower := strings.ToLower(string(body))
-	for index := 0; index+1 < len(lower); index++ {
-		if lower[index] != 'u' || index > 0 && isEfficiencyIdentifier(lower[index-1]) {
-			continue
+func extractHarvestedUnit(body []byte) (string, error) {
+	seen := map[string]bool{}
+	for _, line := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
+		for _, pattern := range []*regexp.Regexp{harvestedUnitHeadingRE, harvestedUnitDeclaredRE} {
+			for _, match := range pattern.FindAllStringSubmatch(line, -1) {
+				if len(match) == 2 {
+					seen[strings.ToUpper(match[1])] = true
+				}
+			}
 		}
-		end := index + 1
-		for end < len(lower) && lower[end] >= '0' && lower[end] <= '9' {
-			end++
+	}
+	if len(seen) > 1 {
+		units := make([]string, 0, len(seen))
+		for unit := range seen {
+			units = append(units, unit)
 		}
-		if end > index+1 && (end == len(lower) || !isEfficiencyIdentifier(lower[end])) {
-			return strings.ToUpper(string(body[index:end]))
-		}
+		sort.Strings(units)
+		return "", fmt.Errorf("CADENCE_HARVEST_PLAN_DRIFT: ambiguous harvested unit markers: %s", strings.Join(units, ", "))
+	}
+	for unit := range seen {
+		return unit, nil
+	}
+	return "", nil
+}
+
+func harvestedYAMLScalar(node yaml.Node) string {
+	if node.Kind == yaml.ScalarNode {
+		return strings.TrimSpace(node.Value)
 	}
 	return ""
 }
 
-func isEfficiencyIdentifier(value byte) bool {
-	return value == '_' || value >= 'a' && value <= 'z' || value >= '0' && value <= '9'
+func harvestedMarkerValue(value string) string {
+	return strings.Trim(strings.TrimSpace(value), "`*'\" ")
+}
+
+func harvestedSurfaceIdentity(value string) string {
+	value = strings.TrimSpace(harvestedMarkerValue(value))
+	value = strings.TrimSpace(strings.TrimPrefix(strings.ToLower(value), "harness-surface:"))
+	if value == "" {
+		return ""
+	}
+	return "harness-surface:" + value
+}
+
+func extractHarvestedSurface(labels []string) string {
+	for _, label := range labels {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(label)), "harness-surface:") {
+			return harvestedSurfaceIdentity(label)
+		}
+	}
+	return ""
 }
 
 type suiteGovernanceCLIInput struct {
@@ -620,7 +724,7 @@ func runGateSuiteGovernance(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if extra["help"] != "" {
-		return efficiencyUsage(stdout, "suite-governance", "--input PATH --workspace PATH [--repo-id OWNER/REPO] [--trusted-base-ref REF] [--json]")
+		return efficiencyUsage(stdout, "suite-governance", "--input PATH --workspace PATH [--repo-id OWNER/REPO] [--base REF|--trusted-base-ref REF] [--json]")
 	}
 	raw, readErr := readEfficiencyRaw(opts.Workspace, opts.Input)
 	if readErr != nil {
@@ -640,17 +744,31 @@ func runGateSuiteGovernance(args []string, stdout, stderr io.Writer) int {
 	requiresSignedWaiver := input.Request.Waiver != nil ||
 		len(input.Request.SkipFlags) > 0 || len(input.Request.BuildTags) > 0 ||
 		input.Request.TimeoutSeconds > gates.DefaultCanonicalSuiteTimeoutSec
-	if trust, trustErr := loadSuiteGovernanceTrust(
-		opts.Workspace, extra["--repo-id"], extra["--trusted-base-ref"],
+	trustedBaseRef := strings.TrimSpace(extra["--trusted-base-ref"])
+	if trustedBaseRef == "" {
+		trustedBaseRef = strings.TrimSpace(extra["--base"])
+	}
+	trust, trustErr := loadSuiteGovernanceTrust(
+		opts.Workspace, extra["--repo-id"], trustedBaseRef,
 		input.SuiteGovernancePubKeyHex, input.SuiteGovernancePolicyJSON,
-	); trustErr == nil && requiresSignedWaiver {
+	)
+	if trustErr == nil {
 		authority = trust
 	} else if trustErr != nil && requiresSignedWaiver && os.Getenv("GSD_HOME") != "" {
 		writef(stderr, "suite trust manifest refused: %v\n", trustErr)
 	}
-	if !requiresSignedWaiver {
-		if trust, trustErr := loadCompiledSuiteGovernanceTrust(input); trustErr == nil {
-			authority = trust
+	if authority.TrustedBaseSource == "none" {
+		immutable, immutableErr := loadImmutableSuiteGovernanceTrust(opts.Workspace, trustedBaseRef)
+		switch {
+		case immutableErr == nil:
+			authority = immutable
+		case trustedBaseRef != "":
+			return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, immutableErr)
+		}
+	}
+	if authority.TrustedBaseSource == "none" {
+		if compiled, compiledErr := loadCompiledSuiteGovernanceTrust(input); compiledErr == nil {
+			authority = compiled
 		}
 	}
 	result, gateErr := gates.EvaluateSuiteGovernance(time.Now().UTC(), *input.Request, authority)
@@ -696,6 +814,8 @@ func loadCompiledSuiteGovernanceTrust(input suiteGovernanceCLIInput) (gates.Trus
 }
 
 func loadSuiteGovernanceTrust(workspace, expectedRepoID, trustedBaseRef, candidatePubKeyHex, candidatePolicyJSON string) (gates.TrustedSuiteGovernanceAuthority, error) {
+	_ = candidatePubKeyHex
+	_ = candidatePolicyJSON
 	home := os.Getenv("GSD_HOME")
 	if home == "" || expectedRepoID == "" {
 		return gates.TrustedSuiteGovernanceAuthority{}, errors.New("signed operator trust manifest is unavailable")
@@ -753,6 +873,9 @@ func loadSuiteGovernanceTrust(workspace, expectedRepoID, trustedBaseRef, candida
 	if err != nil {
 		return gates.TrustedSuiteGovernanceAuthority{}, err
 	}
+	if err := verifyUntrustedBaseAnchor(workspaceReal, verified.TrustedBaseOID); err != nil {
+		return gates.TrustedSuiteGovernanceAuthority{}, fmt.Errorf("signed suite trust base anchor: %w", err)
+	}
 	if trustedBaseRef != "" {
 		oid, resolveErr := suiteGovernanceGitOutput(workspaceReal, "rev-parse", "--verify", "--end-of-options", trustedBaseRef+"^{commit}")
 		if resolveErr != nil {
@@ -782,9 +905,6 @@ func loadSuiteGovernanceTrust(workspace, expectedRepoID, trustedBaseRef, candida
 	}
 	policyJSON := strings.TrimSpace(trustedConfigValues.Overrides.BaselineJSON)
 	if policyJSON == "" {
-		policyJSON = strings.TrimSpace(candidatePolicyJSON)
-	}
-	if policyJSON == "" {
 		return gates.TrustedSuiteGovernanceAuthority{}, errors.New("signed suite trust baseline policy is unavailable")
 	}
 	policyDigest := sha256.Sum256([]byte(policyJSON))
@@ -801,13 +921,10 @@ func loadSuiteGovernanceTrust(workspace, expectedRepoID, trustedBaseRef, candida
 		}
 	}
 	defaultBaseline := scopes["default"]
-	if defaultBaseline <= 0 {
-		return gates.TrustedSuiteGovernanceAuthority{}, errors.New("signed suite trust default baseline is missing")
+	if defaultBaseline < 0 {
+		return gates.TrustedSuiteGovernanceAuthority{}, errors.New("signed suite trust default baseline is invalid")
 	}
 	pubKeyHex := strings.TrimSpace(trustedConfigValues.Overrides.PublicKeyHex)
-	if pubKeyHex == "" {
-		pubKeyHex = strings.TrimSpace(candidatePubKeyHex)
-	}
 	if pubKeyHex != "" {
 		pub, decodeErr := hex.DecodeString(pubKeyHex)
 		if decodeErr != nil || len(pub) != ed25519.PublicKeySize {
@@ -827,6 +944,249 @@ func loadSuiteGovernanceTrust(workspace, expectedRepoID, trustedBaseRef, candida
 		ExpectedWaiverPubKeySHA256:         verified.PubKeySHA256,
 		CandidateBranchModifiedKeyOrPolicy: candidateModified,
 	}, nil
+}
+
+type suiteGovernanceOverrideConfig struct {
+	PublicKeyHex string `yaml:"suite_governance_pubkey_hex"`
+	BaselineJSON string `yaml:"suite_governance_baseline_timeouts_json"`
+}
+
+func loadImmutableSuiteGovernanceTrust(workspace, trustedBaseRef string) (gates.TrustedSuiteGovernanceAuthority, error) {
+	workspaceReal, err := efficiencyGitWorkspaceRoot(workspace)
+	if err != nil {
+		return gates.TrustedSuiteGovernanceAuthority{}, err
+	}
+	ref := strings.TrimSpace(trustedBaseRef)
+	if ref == "" {
+		ref = "refs/remotes/origin/main"
+	}
+	oid, err := suiteGovernanceGitOutput(workspaceReal, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return gates.TrustedSuiteGovernanceAuthority{}, fmt.Errorf("resolve suite trusted base ref: %w", err)
+	}
+	oid = strings.TrimSpace(oid)
+	if err := verifyUntrustedBaseAnchor(workspaceReal, oid); err != nil {
+		return gates.TrustedSuiteGovernanceAuthority{}, fmt.Errorf("suite trusted base anchor: %w", err)
+	}
+	trustedConfigRaw, err := suiteGovernanceGitOutput(workspaceReal, "show", oid+":.gsd/config.yaml")
+	if err != nil {
+		return gates.TrustedSuiteGovernanceAuthority{}, fmt.Errorf("trusted base config is unavailable: %w", err)
+	}
+	overrides, err := parseSuiteGovernanceOverrides([]byte(trustedConfigRaw))
+	if err != nil {
+		return gates.TrustedSuiteGovernanceAuthority{}, err
+	}
+	policyJSON := strings.TrimSpace(overrides.BaselineJSON)
+	if policyJSON == "" {
+		return gates.TrustedSuiteGovernanceAuthority{}, errors.New("trusted base suite baseline policy is unavailable")
+	}
+	scopes, err := decodeEfficiencyJSON[map[string]int]([]byte(policyJSON))
+	if err != nil {
+		return gates.TrustedSuiteGovernanceAuthority{}, fmt.Errorf("trusted base suite baseline JSON: %w", err)
+	}
+	if len(scopes) == 0 {
+		return gates.TrustedSuiteGovernanceAuthority{}, errors.New("trusted base suite baseline policy is empty")
+	}
+	for scope, timeout := range scopes {
+		if strings.TrimSpace(scope) == "" || timeout <= 0 {
+			return gates.TrustedSuiteGovernanceAuthority{}, fmt.Errorf("trusted base suite baseline %q is invalid", scope)
+		}
+	}
+	currentConfig, currentErr := os.ReadFile(filepath.Join(workspaceReal, ".gsd", "config.yaml"))
+	return gates.TrustedSuiteGovernanceAuthority{
+		TrustedBaseEstablished:             true,
+		TrustedBaseCommitOID:               oid,
+		TrustedBaseSource:                  "immutable_base_ref",
+		ScopeBaselineTimeoutsSec:           scopes,
+		DefaultBaselineTimeoutSec:          scopes["default"],
+		CandidateBranchModifiedKeyOrPolicy: currentErr != nil || !bytes.Equal([]byte(trustedConfigRaw), currentConfig),
+	}, nil
+}
+
+func efficiencyGitWorkspaceRoot(workspace string) (string, error) {
+	workspaceAbs, err := filepath.Abs(workspace)
+	if err != nil {
+		return "", fmt.Errorf("resolve workspace: %w", err)
+	}
+	workspaceReal, err := filepath.EvalSymlinks(workspaceAbs)
+	if err != nil {
+		return "", fmt.Errorf("canonicalize workspace: %w", err)
+	}
+	top, err := suiteGovernanceGitOutput(workspaceReal, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", fmt.Errorf("confined git repository: %w", err)
+	}
+	topReal, err := filepath.EvalSymlinks(strings.TrimSpace(top))
+	if err != nil {
+		return "", fmt.Errorf("canonicalize git repository: %w", err)
+	}
+	workspaceInfo, workspaceErr := os.Stat(workspaceReal)
+	topInfo, topErr := os.Stat(topReal)
+	if workspaceErr != nil || topErr != nil || !workspaceInfo.IsDir() ||
+		!os.SameFile(workspaceInfo, topInfo) {
+		return "", errors.New("workspace must be the enclosing git root")
+	}
+	return workspaceReal, nil
+}
+
+func verifyUntrustedBaseAnchor(workspace, oid string) error {
+	oid = strings.TrimSpace(oid)
+	if !regexp.MustCompile(`^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$`).MatchString(oid) {
+		return errors.New("trusted base did not resolve to a commit OID")
+	}
+	const mainRef = "refs/remotes/origin/main"
+	mainOID, err := suiteGovernanceGitOutput(workspace, "rev-parse", "--verify", "--end-of-options", mainRef+"^{commit}")
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", mainRef, err)
+	}
+	mainOID = strings.TrimSpace(mainOID)
+	if _, err := suiteGovernanceGitOutput(
+		workspace, "merge-base", "--is-ancestor", oid, mainOID,
+	); err != nil {
+		return fmt.Errorf("trusted base OID %s is not an ancestor of %s: %w", oid, mainRef, err)
+	}
+	headOID, err := suiteGovernanceGitOutput(
+		workspace, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}",
+	)
+	if err != nil {
+		return fmt.Errorf("resolve candidate HEAD: %w", err)
+	}
+	headOID = strings.TrimSpace(headOID)
+	if _, err := suiteGovernanceGitOutput(
+		workspace, "merge-base", "--is-ancestor", oid, headOID,
+	); err != nil {
+		return fmt.Errorf("trusted base OID %s is not an ancestor of candidate HEAD %s: %w", oid, headOID, err)
+	}
+	trustedConfig, err := suiteGovernanceGitOutput(workspace, "show", oid+":.gsd/config.yaml")
+	if err != nil {
+		return fmt.Errorf("trusted base .gsd/config.yaml is unavailable: %w", err)
+	}
+	mainConfig, err := suiteGovernanceGitOutput(workspace, "show", mainOID+":.gsd/config.yaml")
+	if err != nil {
+		return fmt.Errorf("origin/main .gsd/config.yaml is unavailable: %w", err)
+	}
+	trustedAnchor, err := parseSuiteGovernanceAnchorConfig([]byte(trustedConfig))
+	if err != nil {
+		return err
+	}
+	mainAnchor, err := parseSuiteGovernanceAnchorConfig([]byte(mainConfig))
+	if err != nil {
+		return err
+	}
+	if trustedAnchor.Overrides != mainAnchor.Overrides ||
+		trustedAnchor.Docs.Root != mainAnchor.Docs.Root ||
+		trustedAnchor.Docs.Subdirectories.Closure != mainAnchor.Docs.Subdirectories.Closure ||
+		trustedAnchor.Backlog.Directory != mainAnchor.Backlog.Directory {
+		return errors.New("trusted base config rotation differs from refs/remotes/origin/main")
+	}
+	return nil
+}
+
+type suiteGovernanceAnchorConfig struct {
+	Overrides suiteGovernanceOverrideConfig `yaml:"overrides"`
+	Docs      struct {
+		Root           string `yaml:"root"`
+		Subdirectories struct {
+			Closure string `yaml:"closure"`
+		} `yaml:"subdirectories"`
+	} `yaml:"docs"`
+	Backlog struct {
+		Directory string `yaml:"directory"`
+	} `yaml:"backlog"`
+}
+
+func parseSuiteGovernanceAnchorConfig(raw []byte) (suiteGovernanceAnchorConfig, error) {
+	var config suiteGovernanceAnchorConfig
+	if err := yaml.Unmarshal(raw, &config); err != nil {
+		return suiteGovernanceAnchorConfig{}, fmt.Errorf("trusted base config YAML: %w", err)
+	}
+	config.Overrides.PublicKeyHex = strings.TrimSpace(config.Overrides.PublicKeyHex)
+	config.Overrides.BaselineJSON = strings.TrimSpace(config.Overrides.BaselineJSON)
+	config.Docs.Root = strings.TrimSpace(config.Docs.Root)
+	config.Docs.Subdirectories.Closure = strings.TrimSpace(config.Docs.Subdirectories.Closure)
+	config.Backlog.Directory = strings.TrimSpace(config.Backlog.Directory)
+	return config, nil
+}
+
+func parseSuiteGovernanceOverrides(raw []byte) (suiteGovernanceOverrideConfig, error) {
+	config, err := parseSuiteGovernanceAnchorConfig(raw)
+	if err != nil {
+		return suiteGovernanceOverrideConfig{}, err
+	}
+	return config.Overrides, nil
+}
+
+func loadImmutableReviewProseRoots(workspace, baseRef string) (ops.ReviewProseRootConfig, error) {
+	workspaceReal, err := efficiencyGitWorkspaceRoot(workspace)
+	if err != nil {
+		return ops.ReviewProseRootConfig{}, err
+	}
+	ref := strings.TrimSpace(baseRef)
+	if ref == "" {
+		ref = "refs/remotes/origin/main"
+	}
+	oid, err := suiteGovernanceGitOutput(workspaceReal, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return ops.ReviewProseRootConfig{}, fmt.Errorf("resolve review trusted base: %w", err)
+	}
+	oid = strings.TrimSpace(oid)
+	if err := verifyUntrustedBaseAnchor(workspaceReal, oid); err != nil {
+		return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base anchor: %w", err)
+	}
+	raw, err := suiteGovernanceGitOutput(workspaceReal, "show", oid+":.gsd/config.yaml")
+	if err != nil {
+		return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base config: %w", err)
+	}
+	var config struct {
+		Docs struct {
+			Root           string `yaml:"root"`
+			Subdirectories struct {
+				Closure string `yaml:"closure"`
+			} `yaml:"subdirectories"`
+		} `yaml:"docs"`
+		Backlog struct {
+			Directory string `yaml:"directory"`
+		} `yaml:"backlog"`
+	}
+	if err := yaml.Unmarshal([]byte(raw), &config); err != nil {
+		return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base config YAML: %w", err)
+	}
+	if config.Docs.Root == "" {
+		config.Docs.Root = "docs"
+	}
+	if config.Docs.Subdirectories.Closure == "" {
+		config.Docs.Subdirectories.Closure = "closure"
+	}
+	docsRoot, err := efficiencyGitPath(config.Docs.Root)
+	if err != nil {
+		return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base docs.root: %w", err)
+	}
+	closureSubdir, err := efficiencyGitPath(config.Docs.Subdirectories.Closure)
+	if err != nil {
+		return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base docs.subdirectories.closure: %w", err)
+	}
+	closureRoot := path.Join(docsRoot, closureSubdir)
+	roots := ops.ReviewProseRootConfig{
+		WorkspaceRoot:       workspaceReal,
+		DocsRoot:            docsRoot,
+		DocsClosureSubdir:   closureSubdir,
+		ClosureSubdir:       closureSubdir,
+		DocsClosureRoot:     closureRoot,
+		ClosureRoot:         closureRoot,
+		ClosureEvidenceRoot: path.Join(closureRoot, "evidence"),
+	}
+	if config.Backlog.Directory != "" {
+		backlogRoot, err := efficiencyGitPath(config.Backlog.Directory)
+		if err != nil {
+			return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base backlog.directory: %w", err)
+		}
+		roots.BacklogDirectory = backlogRoot
+		roots.BacklogRoots = []string{backlogRoot}
+	} else {
+		roots.BacklogRoots = []string{".backlog", ".backlogit"}
+		roots.LegacyBacklogRoots = []string{".backlogit"}
+	}
+	return roots, nil
 }
 
 func validateSuiteTrustManifestFile(info os.FileInfo) error {
@@ -929,7 +1289,7 @@ func runGateCapabilityReuse(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if extra["help"] != "" {
-		return efficiencyUsage(stdout, "capability-reuse", "--mode probe-or-reuse|evaluate-search|verify-trace --session-id ID --phase ID --index-token TOKEN --surface ID --workspace PATH [--json]\nprobe-or-reuse accepts only authenticated durable reuse; CLI health flags cannot manufacture a live probe")
+		return efficiencyUsage(stdout, "capability-reuse", "--mode probe-or-reuse|evaluate-search|verify-trace --session-id ID --phase ID --index-token TOKEN --surface ID [--probe-status pass|healthy] --workspace PATH [--json]\nCold probes execute the named workspace-local .bin executable with a bounded --help invocation; health flags cannot manufacture a probe")
 	}
 	req := ops.CapabilityProbeRequest{
 		WorkspaceRoot: opts.Workspace, SessionID: extra["--session-id"], PhaseID: extra["--phase-id"],
@@ -941,7 +1301,7 @@ func runGateCapabilityReuse(args []string, stdout, stderr io.Writer) int {
 	cache := ops.NewPhaseCapabilityCache(opts.Workspace)
 	switch opts.Mode {
 	case "probe-or-reuse":
-		for _, flag := range []string{"--probe-status", "--loaded", "--healthy"} {
+		for _, flag := range []string{"--loaded", "--healthy"} {
 			if _, supplied := extra[flag]; supplied {
 				writef(stderr, "%s is not accepted by probe-or-reuse; live probe state cannot be caller-manufactured\n", flag)
 				return 2
@@ -951,8 +1311,8 @@ func runGateCapabilityReuse(args []string, stdout, stderr io.Writer) int {
 			writef(stderr, "probe-or-reuse cannot replace a durable probe with --input\n")
 			return 2
 		}
-		projection, reused, probeErr := cache.ProbeOrReuseCapabilitySurface(context.Background(), req, func(context.Context) (ops.SurfaceHealthSnapshot, error) {
-			return ops.SurfaceHealthSnapshot{}, errors.New("capability cache: cold miss requires an actual workspace probe before CLI reuse")
+		projection, reused, probeErr := cache.ProbeOrReuseCapabilitySurface(context.Background(), req, func(ctx context.Context) (ops.SurfaceHealthSnapshot, error) {
+			return ops.ProbeWorkspaceLocalCapability(ctx, opts.Workspace, req.ToolSurface, extra["--probe-status"])
 		})
 		payload := map[string]any{"status": "pass", "reused": reused, "projection": projection}
 		return efficiencyJSONOrText(stdout, stderr, opts.JSON, payload, probeErr)
@@ -981,8 +1341,8 @@ func runGateCapabilityReuse(args []string, stdout, stderr io.Writer) int {
 			input.RebindRequested = parseEfficiencyBool(extra["--rebind-requested"], false)
 		}
 		input.CapabilityProbeRequest = req
-		projection, reused, probeErr := cache.ProbeOrReuseCapabilitySurface(context.Background(), req, func(context.Context) (ops.SurfaceHealthSnapshot, error) {
-			return ops.SurfaceHealthSnapshot{}, errors.New("capability cache: evaluate-search requires an actual durable probe")
+		projection, reused, probeErr := cache.ProbeOrReuseCapabilitySurface(context.Background(), req, func(ctx context.Context) (ops.SurfaceHealthSnapshot, error) {
+			return ops.ProbeWorkspaceLocalCapability(ctx, opts.Workspace, req.ToolSurface, extra["--probe-status"])
 		})
 		if probeErr != nil {
 			return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, probeErr)
@@ -1101,7 +1461,7 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if extra["help"] != "" {
-		return efficiencyUsage(stdout, "review-governance", "--mode tier-precedence|coverage-matrix|ack-preflight|findings-yield --context-file PATH --input PATH --workspace PATH [--json]")
+		return efficiencyUsage(stdout, "review-governance", "--mode tier-precedence|coverage-matrix|ack-preflight|findings-yield --context-file PATH --input PATH --workspace PATH [--base REF] [--json]")
 	}
 	contextPath := extra["--context-file"]
 	if contextPath == "" {
@@ -1117,7 +1477,7 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "review context is incomplete\n")
 		return 2
 	}
-	proseRoots, rootsErr := ops.ResolveReviewProseRoots(opts.Workspace)
+	proseRoots, rootsErr := loadImmutableReviewProseRoots(opts.Workspace, extra["--base"])
 	if rootsErr != nil {
 		writef(stderr, "%v\n", rootsErr)
 		return 2
