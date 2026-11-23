@@ -763,11 +763,11 @@ in memory) and release it on completion with `-Token <token>` (PowerShell) /
       `reason_code`, never by following it to hash a target.
 
       Superseded provenance only: the prior 1.10-era contract followed
-      Backlogit's removed `linkedDeliberationIDs` helper. Under the verified
-      engine-semantics line (cascade commit `5a4b70dd`, released as
-      `v1.11.0` / `131577c`; re-verified at `v1.12.0` / `718e710`), the engine does not
-      archive these disposition-set deliberations; their outcome is handled
-      by INV-12 after the close-path gate.
+      Backlogit's removed `linkedDeliberationIDs` helper. Current flat-cascade
+      behavior is verified only at `v1.13.0` / `5d47e8d`; 1.10, 1.11, and 1.12
+      remain historical provenance and are retired from the verified registry.
+      The current engine does not archive these disposition-set deliberations;
+      their outcome is handled by INV-12 after the close-path gate.
 
       **Engine-semantics gate (P-015 engine-semantics precondition).** Before
       the classifier result is acted on, probe the installed backlogit engine
@@ -784,7 +784,7 @@ in memory) and release it on completion with `-Token <token>` (PowerShell) /
       other workspaces apply the equivalent rules: the probed version is a
       released `X.Y.Z` or `vX.Y.Z` build (no pre-release or build metadata); its `X.Y`
       minor line is listed in P-015's token "Verified engine-semantics lines:
-      `1.11`, `1.12`"; and the probe surface equals the surface the close path will
+      `1.13`"; and the probe surface equals the surface the close path will
       invoke. Anything else, including a probe failure, timeout, or
       unparseable result, is `UNVERIFIED` with reason
       `ENGINE_SEMANTICS_UNVERIFIED`.
