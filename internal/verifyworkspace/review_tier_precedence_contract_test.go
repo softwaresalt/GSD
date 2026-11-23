@@ -35,7 +35,13 @@ func TestReviewTierPrecedenceContract(t *testing.T) {
 		"Before Step 3.5, the caller—not persona files—binds each array into a `ReviewerPayload` envelope",
 		"`ReviewID`, `SubjectID`, `CandidateHeadOrTreeOID`, `ReadPaths`, `Files`, `LeafDepth`",
 		"`Body`/`Text`, `ACK`/`ACKToken`, and `SourceFingerprint`",
-		"`AssignedRequiredPaths` and `AllowedScopePaths` remain in the caller-owned `ReviewAuthorityContext`",
+		"`AssignedRequiredPaths`, `DeletedPaths`, and `AllowedScopePaths` remain in the caller-owned `ReviewAuthorityContext`",
+		"Deleted paths stay in the coverage matrix",
+		`{"path":"<path>","deleted":true}`,
+		"tombstones for `DeletedPaths`",
+		"fixed deterministic `{\"deleted\":true}` evidence",
+		"a disk read",
+		"Remaining Tier A or Tier B P2/P3 findings also require",
 		"`ACK:<review_id>:<source_fingerprint>`",
 		"Step 3.5 accepts that caller-bound `ReviewerPayload` envelope",
 		"gsd gate review-governance --mode tier-precedence --context-file",
@@ -66,8 +72,13 @@ func TestReviewTierPrecedenceContract(t *testing.T) {
 	}
 	const stalePayloadFieldList = "`AssignedRequiredPaths`, `ReadPaths`, `AllowedScopePaths`, `LeafDepth`"
 	for label, content := range map[string]string{"template": string(template), "mirror": string(mirror)} {
-		if strings.Contains(content, stalePayloadFieldList) {
-			t.Errorf("%s: %s still places authority-only fields in ReviewerPayload", marker, label)
+		for _, stale := range []string{
+			stalePayloadFieldList,
+			"`AssignedRequiredPaths`, `DeletedPaths`, `ReadPaths`, `AllowedScopePaths`, `LeafDepth`",
+		} {
+			if strings.Contains(content, stale) {
+				t.Errorf("%s: %s still places authority-only fields in ReviewerPayload", marker, label)
+			}
 		}
 	}
 	unresolved := regexp.MustCompile(`\{\{[^}]+\}\}`)

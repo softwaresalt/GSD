@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -25,6 +26,7 @@ func TestReviewGovernance(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+
 	write(".gsd/config.yaml", "docs:\n  root: knowledge\n  subdirectories:\n    closure: releases\nbacklog:\n  directory: work\n")
 	roots, err := ResolveReviewProseRoots(root)
 	if err != nil {
@@ -127,12 +129,13 @@ func TestReviewGovernance(t *testing.T) {
 			{RouteID: "beta", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
 			{RouteID: "gamma", ModelFamily: "family-c", ModelProvider: "provider-c", ReasoningEffort: "high"},
 		},
-		ChangedFiles:           []string{"internal/ops/a.go", "internal/ops/b.go"},
-		ChangedSincePriorCycle: []string{"internal/ops/a.go"},
+		ChangedFiles:           []string{"internal/ops/a.go", "internal/ops/b.go", "internal/ops/deleted.go"},
+		ChangedSincePriorCycle: []string{"internal/ops/a.go", "internal/ops/deleted.go"},
 		NeighborFiles:          []string{"internal/ops/b.go"},
 		Personas:               []string{"correctness", "security", "maintainability"},
 	})
-	if err != nil || !coverage.Complete || len(coverage.CoveredPaths) != 2 {
+	if err != nil || !coverage.Complete || len(coverage.CoveredPaths) != 3 ||
+		!reviewGovStringSet(coverage.CoveredPaths)["internal/ops/deleted.go"] {
 		t.Fatalf("%s: coverage matrix: %#v %v", marker, coverage, err)
 	}
 	for name, request := range map[string]ReviewCoverageRequest{
@@ -217,5 +220,110 @@ func TestReviewGovernance(t *testing.T) {
 	yield := ComputeFindingsYield([]ClassifiedFindingOutcome{{Outcome: "true_positive"}, {Outcome: "duplicate"}, {Outcome: "invalid_evidence"}})
 	if yield.TruePositive != 1 || yield.Duplicate != 1 || yield.InvalidEvidence != 1 {
 		t.Fatalf("%s: yield summary: %#v", marker, yield)
+	}
+}
+
+func TestTieredReviewPrecedenceRequiresTierAP2P3Disclosure(t *testing.T) {
+	for _, severity := range []string{"P2", "P3"} {
+		t.Run(severity, func(t *testing.T) {
+			input := TieredReviewEvaluationInput{
+				Cycle:                        1,
+				SubjectID:                    "review-subject",
+				TierABehavioralGatesVerified: true,
+				Findings: []ReviewFindingInput{{
+					Path:     "internal/ops/reviewgovernance.go",
+					Severity: severity,
+				}},
+			}
+			decision, err := EvaluateTieredReviewPrecedence(input)
+			if !errors.Is(err, ErrMissingFollowUpDisclosure) {
+				t.Fatalf("missing-disclosure error=%v, decision=%#v", err, decision)
+			}
+			if decision.Outcome != "READY_WITH_FOLLOWUPS" || !decision.FollowUpRequired {
+				t.Fatalf("missing-disclosure decision=%#v", decision)
+			}
+
+			input.FollowUpItemIDs = []string{"240.999-T"}
+			decision, err = EvaluateTieredReviewPrecedence(input)
+			if err != nil || decision.Outcome != "READY_WITH_FOLLOWUPS" || !decision.FollowUpRequired {
+				t.Fatalf("disclosed decision=%#v err=%v", decision, err)
+			}
+		})
+	}
+}
+
+func TestValidateReviewerPayloadPreflightDeletedPaths(t *testing.T) {
+	root := t.TempDir()
+	const (
+		deletedPath       = "internal/ops/deleted.go"
+		tombstoneEvidence = `{"deleted":true}`
+	)
+	fingerprint, err := ReviewSourceFingerprint(
+		[]string{deletedPath},
+		map[string][]byte{deletedPath: []byte(tombstoneEvidence)},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := ReviewerExpectation{
+		ReviewID:               "review-deleted",
+		SubjectID:              "subject-deleted",
+		CandidateHeadOrTreeOID: "tree-deleted",
+		AssignedRequiredPaths:  []string{deletedPath},
+		DeletedPaths:           []string{deletedPath},
+		AllowedScopePaths:      []string{deletedPath},
+	}
+	payload := ReviewerPayload{
+		ReviewID:               expected.ReviewID,
+		SubjectID:              expected.SubjectID,
+		CandidateHeadOrTreeOID: expected.CandidateHeadOrTreeOID,
+		ReadPaths:              []string{deletedPath},
+		Files: []ReviewerPayloadFile{{
+			Path:    deletedPath,
+			Deleted: true,
+		}},
+		LeafDepth:         1,
+		SourceFingerprint: fingerprint,
+		ACK:               "ACK:" + expected.ReviewID + ":" + fingerprint,
+	}
+
+	if err := ValidateReviewerPayloadPreflight(context.Background(), root, expected, payload); err != nil {
+		t.Fatalf("deleted tombstone payload: %v", err)
+	}
+
+	missingTombstone := payload
+	missingTombstone.Files = nil
+	if err := ValidateReviewerPayloadPreflight(context.Background(), root, expected, missingTombstone); err == nil ||
+		!strings.Contains(err.Error(), "missing deleted tombstone") {
+		t.Fatalf("missing tombstone error=%v", err)
+	}
+
+	unexpectedExpectation := expected
+	unexpectedExpectation.DeletedPaths = nil
+	if err := ValidateReviewerPayloadPreflight(context.Background(), root, unexpectedExpectation, payload); err == nil ||
+		!strings.Contains(err.Error(), "unexpected deleted tombstone") {
+		t.Fatalf("unexpected tombstone error=%v", err)
+	}
+
+	unassignedExpectation := expected
+	unassignedExpectation.AssignedRequiredPaths = []string{"internal/ops/other.go"}
+	unassignedExpectation.AllowedScopePaths = []string{deletedPath, "internal/ops/other.go"}
+	unassignedPayload := payload
+	unassignedPayload.ReadPaths = append([]string(nil), unassignedExpectation.AllowedScopePaths...)
+	if err := ValidateReviewerPayloadPreflight(context.Background(), root, unassignedExpectation, unassignedPayload); err == nil ||
+		!strings.Contains(err.Error(), "not assigned as required") {
+		t.Fatalf("unassigned deleted path error=%v", err)
+	}
+
+	diskPath := filepath.Join(root, filepath.FromSlash(deletedPath))
+	if err := os.MkdirAll(filepath.Dir(diskPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(diskPath, []byte("package ops\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateReviewerPayloadPreflight(context.Background(), root, expected, payload); err == nil ||
+		!strings.Contains(err.Error(), "still exists") {
+		t.Fatalf("on-disk deleted path error=%v", err)
 	}
 }

@@ -125,7 +125,9 @@ all Tier A exclusions. Bind the `MaxSemanticProsePasses = 1` cap to
 `SubjectID`: on a later subject-bound pass, pure Tier B P1 findings are
 reclassified to effective P2 (`OpenP0Count == 0`, `OpenP1Count == 0`) and
 require concrete follow-up item IDs or residual-risk notes for
-`READY_WITH_FOLLOWUPS`. Missing disclosure fails closed.
+`READY_WITH_FOLLOWUPS`. Remaining Tier A or Tier B P2/P3 findings also require
+the same disclosure; only the P1 reclassification is limited to Tier B.
+Missing disclosure fails closed.
 
 ### Local Review Readiness and Dark Mode
 
@@ -225,7 +227,7 @@ Spawn all selected personas. Each receives:
 - Instructions to return structured findings
 - Codebase search directive (use grep/glob for context)
 
-Persona responses remain a JSON array. Before Step 3.5, the caller—not persona files—binds each array into a `ReviewerPayload` envelope owned by the caller. The caller supplies `ReviewID`, `SubjectID`, `CandidateHeadOrTreeOID`, `ReadPaths`, `Files`, `LeafDepth`; it carries reviewer output and acknowledgement as `Body`/`Text`, `ACK`/`ACKToken`, and `SourceFingerprint`, followed by trailing `ACK:<review_id>:<source_fingerprint>`. `AssignedRequiredPaths` and `AllowedScopePaths` remain in the caller-owned `ReviewAuthorityContext`.
+Persona responses remain a JSON array. Before Step 3.5, the caller—not persona files—binds each array into a `ReviewerPayload` envelope owned by the caller. The caller supplies `ReviewID`, `SubjectID`, `CandidateHeadOrTreeOID`, `ReadPaths`, `Files`, `LeafDepth`; it carries reviewer output and acknowledgement as `Body`/`Text`, `ACK`/`ACKToken`, and `SourceFingerprint`, followed by trailing `ACK:<review_id>:<source_fingerprint>`. `AssignedRequiredPaths`, `DeletedPaths`, and `AllowedScopePaths` remain in the caller-owned `ReviewAuthorityContext`. Deleted paths stay in the coverage matrix and in the strict `AssignedRequiredPaths ⊆ ReadPaths ⊆ AllowedScopePaths` chain. For each authority-owned deleted path, `Files` must carry a tombstone entry `{"path":"<path>","deleted":true}`; the validator rejects that tombstone for any path not listed in `DeletedPaths`.
 
 ### Step 3.5: ACK and Source-Fingerprint Preflight
 
@@ -235,8 +237,11 @@ persona array. Before synthesis, run
 The caller-owned context—not reviewer input—must bind `ReviewID`, `SubjectID`,
 candidate head/tree identity, required paths, and allowed scope. Enforce the
 `<= 5s` deadline, `AssignedRequiredPaths ⊆ ReadPaths ⊆ AllowedScopePaths`,
-`LeafDepth <= 1`, on-disk fingerprint verification, and trailing
-`ACK:<review_id>:<source_fingerprint>`.
+`LeafDepth <= 1`, on-disk fingerprint verification for live paths, required
+tombstones for `DeletedPaths`, failure when a tombstoned path still exists, and
+trailing `ACK:<review_id>:<source_fingerprint>`. Tombstones participate in the
+fingerprint through fixed deterministic `{"deleted":true}` evidence rather than
+a disk read.
 
 ### Step 4: Collect and Merge Findings
 

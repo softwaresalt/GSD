@@ -33,18 +33,38 @@ under P-021 C1 and retain these deferred entry IDs:
 
 - Local review: `P0=0, P1=0`
 - Rubber-duck delta review: `READY`
-- Last code-affecting revision:
-  `125cc158b3ed9089758cbde5cd67b2cef8630f0a`
-- Observed candidate revision:
-  `125cc158b3ed9089758cbde5cd67b2cef8630f0a`
+- Initial reviewed revision:
+  `ce7e8e9df73cd397077da448fd3ee32330cc4aaf`
+- Initial observed candidate revision:
+  `ce7e8e9df73cd397077da448fd3ee32330cc4aaf`
 
 The unresolved findings are deferred follow-ups, not defects in the reviewed
 shipment surfaces.
 
-The PR 117 delta re-audit covered the Copilot fix commit's POSIX rollback,
-review-skill envelope, progress-ratio, template/mirror, and manifest changes.
-No new in-scope inconsistency remains.
+## Delta Re-Audits
 
-The round 2 delta re-audit covered progress percentage/negation handling,
-review-payload authority separation, and Windows sleep-inhibition rollback
-preservation. No new in-scope inconsistency remains.
+- **Copilot round 1 delta**
+  - Observed at: `2026-11-23T22:47:43Z`
+  - Observed revision: `b00e531b2d95ff0db528532e37dc52b7c1ddf867`
+  - Outcome: `AUDIT_FINDINGS_RESOLVED`
+  - The bounded delta covered the POSIX rollback, review-skill envelope,
+    progress-ratio, template/mirror, and manifest changes. No new in-scope
+    inconsistency remained.
+- **Copilot round 2 delta**
+  - Observed at: `2026-11-23T23:22:08Z`
+  - Observed revision: `125cc158b3ed9089758cbde5cd67b2cef8630f0a`
+  - Outcome: `AUDIT_FINDINGS_RESOLVED`
+  - The bounded delta covered progress percentage/negation handling,
+    review-payload authority separation, and Windows sleep-inhibition rollback
+    preservation. No new in-scope inconsistency remained.
+- **Copilot round 3 delta**
+  - Observed at: `2026-11-23T23:31:09Z`
+  - Observed candidate: uncommitted round-3 changes based on
+    `41cdb509880aac60dafe0aa06a5aa7f260ca07dc`
+  - Outcome: `AUDIT_FINDINGS_RESOLVED`
+  - The bounded delta covered Windows behavioral tests, Tier A P2/P3 follow-up
+    disclosure, deleted-path tombstone preflight, review skill/template parity,
+    and this chronology correction. No new in-scope inconsistency remained.
+
+Each delta entry names its own observation; none is represented as having been
+part of the initial `2026-11-23T22:05:00Z` audit.

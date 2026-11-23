@@ -1449,6 +1449,7 @@ type ReviewAuthorityContext struct {
 	ChangedFiles           []string                          `json:"changed_files,omitempty"`
 	NeighborFiles          []string                          `json:"neighbor_files,omitempty"`
 	AssignedRequiredPaths  []string                          `json:"assigned_required_paths,omitempty"`
+	DeletedPaths           []string                          `json:"deleted_paths,omitempty"`
 	AllowedScopePaths      []string                          `json:"allowed_scope_paths,omitempty"`
 	ModelRoutes            []ops.ReviewModelRoute            `json:"model_routes,omitempty"`
 	DeclaredDegradation    bool                              `json:"declared_degradation,omitempty"`
@@ -1534,7 +1535,7 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		}
 		gateErr := ops.ValidateReviewerPayloadPreflight(context.Background(), opts.Workspace, ops.ReviewerExpectation{
 			ReviewID: authority.ExpectedReviewID, SubjectID: authority.SubjectID, CandidateHeadOrTreeOID: authority.CandidateHeadOrTreeOID,
-			AssignedRequiredPaths: authority.AssignedRequiredPaths, AllowedScopePaths: authority.AllowedScopePaths,
+			AssignedRequiredPaths: authority.AssignedRequiredPaths, DeletedPaths: authority.DeletedPaths, AllowedScopePaths: authority.AllowedScopePaths,
 		}, payload)
 		return efficiencyJSONOrText(stdout, stderr, opts.JSON, map[string]any{"status": "pass"}, gateErr)
 	case "findings-yield":

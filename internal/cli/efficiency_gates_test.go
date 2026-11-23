@@ -857,6 +857,40 @@ review_manifest: docs/reviews/cli-cadence-review.md
 			payload["open_tier_a_p0_p1"] != float64(2) {
 			t.Fatalf("candidate config weakened immutable Tier A roots: code=%d payload=%v stderr=%q", code, payload, stderr)
 		}
+		const deletedPath = "internal/deleted.go"
+		deletedFingerprint, err := ops.ReviewSourceFingerprint(
+			[]string{deletedPath},
+			map[string][]byte{deletedPath: []byte(`{"deleted":true}`)},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deletedContext := writeInput(t, root, "context-deleted.json", ReviewAuthorityContext{
+			SubjectID:              "subject-deleted",
+			CandidateHeadOrTreeOID: "tree-deleted",
+			Cycle:                  1,
+			ExpectedReviewID:       "review-deleted",
+			AssignedRequiredPaths:  []string{deletedPath},
+			DeletedPaths:           []string{deletedPath},
+			AllowedScopePaths:      []string{deletedPath},
+		})
+		deletedPayload := writeInput(t, root, "payload-deleted.json", ops.ReviewerPayload{
+			ReviewID:               "review-deleted",
+			SubjectID:              "subject-deleted",
+			CandidateHeadOrTreeOID: "tree-deleted",
+			ReadPaths:              []string{deletedPath},
+			Files: []ops.ReviewerPayloadFile{{
+				Path: deletedPath, Deleted: true,
+			}},
+			LeafDepth:         1,
+			ACK:               "ACK:review-deleted:" + deletedFingerprint,
+			SourceFingerprint: deletedFingerprint,
+		})
+		code, payload, stderr = runJSON([]string{"gate", "review-governance", "--workspace", root,
+			"--mode", "ack-preflight", "--context-file", deletedContext, "--input", deletedPayload})
+		if code != 0 || payload["status"] != "pass" {
+			t.Fatalf("deleted payload rejected: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
 	})
 }
 

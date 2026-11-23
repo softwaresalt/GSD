@@ -27,9 +27,10 @@ const (
 	// MinAdversarialDistinctModels preserves adversarial model-route diversity.
 	MinAdversarialDistinctModels = 3
 	// MaxAckValidationDuration bounds reviewer-payload source verification.
-	MaxAckValidationDuration = 5 * time.Second
-	maxReviewPayloadFiles    = 128
-	maxReviewPayloadBytes    = 8 << 20
+	MaxAckValidationDuration      = 5 * time.Second
+	maxReviewPayloadFiles         = 128
+	maxReviewPayloadBytes         = 8 << 20
+	reviewDeletedTombstoneContent = `{"deleted":true}`
 )
 
 // ReviewGateTier identifies the deterministic review-gate precedence tier.
@@ -160,17 +161,19 @@ type ReviewerExpectation struct {
 	SubjectID              string   `json:"subject_id"`
 	CandidateHeadOrTreeOID string   `json:"candidate_head_or_tree_oid"`
 	AssignedRequiredPaths  []string `json:"assigned_required_paths"`
+	DeletedPaths           []string `json:"deleted_paths,omitempty"`
 	AllowedScopePaths      []string `json:"allowed_scope_paths"`
 }
 
 // ReviewerPayloadFile optionally carries client-observed bytes or digests for
-// a read path.
+// a live path, or marks an authority-expected path as deleted.
 type ReviewerPayloadFile struct {
 	Path      string `json:"path"`
 	RawBytes  []byte `json:"raw_bytes,omitempty"`
 	Bytes     []byte `json:"bytes,omitempty"`
 	ByteLen   int    `json:"byte_len,omitempty"`
 	SHA256Hex string `json:"sha256_hex,omitempty"`
+	Deleted   bool   `json:"deleted,omitempty"`
 }
 
 // ReviewerPayload is the reviewer EOF acknowledgement validated at preflight.
@@ -398,7 +401,7 @@ func EvaluateTieredReviewPrecedence(in TieredReviewEvaluationInput) (TieredRevie
 			tierAP1++
 		case tier == ReviewTierSemantic && severity == "P1":
 			tierBP1++
-		case tier == ReviewTierSemantic && (severity == "P2" || severity == "P3"):
+		case severity == "P2" || severity == "P3":
 			followupCount++
 		}
 	}
@@ -421,7 +424,7 @@ func EvaluateTieredReviewPrecedence(in TieredReviewEvaluationInput) (TieredRevie
 			decision.FollowUpRequired = true
 			decision.Outcome = "READY_WITH_FOLLOWUPS"
 			if !hasDisclosure {
-				return decision, fmt.Errorf("%w: Tier B P2/P3 findings require an item ID or residual-risk note", ErrMissingFollowUpDisclosure)
+				return decision, fmt.Errorf("%w: P2/P3 findings require an item ID or residual-risk note", ErrMissingFollowUpDisclosure)
 			}
 			return decision, nil
 		}
@@ -436,7 +439,7 @@ func EvaluateTieredReviewPrecedence(in TieredReviewEvaluationInput) (TieredRevie
 		decision.OpenP0Count = 0
 		decision.OpenP1Count = 0
 		if !hasDisclosure {
-			return decision, fmt.Errorf("%w: capped Tier B findings require an item ID or residual-risk note", ErrMissingFollowUpDisclosure)
+			return decision, fmt.Errorf("%w: capped Tier B P1 or P2/P3 findings require an item ID or residual-risk note", ErrMissingFollowUpDisclosure)
 		}
 		return decision, nil
 	}
@@ -563,7 +566,8 @@ func reviewGovCallerRouteIdentity(route ReviewModelRoute) (string, string, error
 }
 
 // ValidateReviewerPayloadPreflight verifies a trailing ACK, caller-authoritative
-// identity, scope subsets, safe read depth, and on-disk source fingerprint.
+// identity, scope subsets, safe read depth, and source fingerprint. Live paths
+// use contained on-disk bytes; authority-owned deleted paths use tombstones.
 func ValidateReviewerPayloadPreflight(ctx context.Context, workspaceRoot string, expected ReviewerExpectation, payload ReviewerPayload) error {
 	if ctx == nil {
 		return errors.New("review payload: context is required")
@@ -594,6 +598,10 @@ func ValidateReviewerPayloadPreflight(ctx context.Context, workspaceRoot string,
 	if err != nil {
 		return fmt.Errorf("review payload: allowed paths: %w", err)
 	}
+	deleted, err := reviewGovCanonicalPathSet(expected.DeletedPaths)
+	if err != nil {
+		return fmt.Errorf("review payload: deleted paths: %w", err)
+	}
 	reads, err := reviewGovCanonicalPathSet(payload.ReadPaths)
 	if err != nil {
 		return fmt.Errorf("review payload: read paths: %w", err)
@@ -608,7 +616,9 @@ func ValidateReviewerPayloadPreflight(ctx context.Context, workspaceRoot string,
 		return fmt.Errorf("review payload: read path count %d exceeds %d", len(reads), maxReviewPayloadFiles)
 	}
 	allowedSet := reviewGovStringSet(allowed)
+	requiredSet := reviewGovStringSet(required)
 	readSet := reviewGovStringSet(reads)
+	deletedSet := reviewGovStringSet(deleted)
 	for _, name := range reads {
 		if !allowedSet[name] {
 			return fmt.Errorf("review payload: read path %q is outside allowed scope", name)
@@ -617,6 +627,11 @@ func ValidateReviewerPayloadPreflight(ctx context.Context, workspaceRoot string,
 	for _, name := range required {
 		if !readSet[name] {
 			return fmt.Errorf("review payload: assigned required path %q was not read", name)
+		}
+	}
+	for _, name := range deleted {
+		if !requiredSet[name] {
+			return fmt.Errorf("review payload: expected deleted path %q is not assigned as required", name)
 		}
 	}
 
@@ -629,11 +644,20 @@ func ValidateReviewerPayloadPreflight(ctx context.Context, workspaceRoot string,
 		if _, duplicate := filesByPath[name]; duplicate {
 			return fmt.Errorf("review payload: duplicate file payload %q", name)
 		}
+		if file.Deleted && !deletedSet[name] {
+			return fmt.Errorf("review payload: unexpected deleted tombstone %q", name)
+		}
 		filesByPath[name] = file
 	}
 	for name := range filesByPath {
 		if !readSet[name] {
 			return fmt.Errorf("review payload: file payload %q is not in read_paths", name)
+		}
+	}
+	for _, name := range deleted {
+		file, ok := filesByPath[name]
+		if !ok || !file.Deleted {
+			return fmt.Errorf("review payload: missing deleted tombstone for %q", name)
 		}
 	}
 	actual := make(map[string][]byte, len(reads))
@@ -642,9 +666,26 @@ func ValidateReviewerPayloadPreflight(ctx context.Context, workspaceRoot string,
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("review payload: context expired while reading %q: %w", name, err)
 		}
-		raw, _, err := ReadContainedReviewFile(workspaceRoot, name, maxReviewPayloadBytes+1)
-		if err != nil {
-			return fmt.Errorf("review payload: read %q: %w", name, err)
+		var raw []byte
+		if deletedSet[name] {
+			resolved, resolveErr := ResolveContainedPath(workspaceRoot, filepath.FromSlash(name))
+			if resolveErr != nil {
+				return fmt.Errorf("review payload: resolve deleted path %q: %w", name, resolveErr)
+			}
+			_, statErr := os.Lstat(resolved)
+			switch {
+			case statErr == nil:
+				return fmt.Errorf("review payload: deleted path %q still exists on disk", name)
+			case !errors.Is(statErr, os.ErrNotExist):
+				return fmt.Errorf("review payload: inspect deleted path %q: %w", name, statErr)
+			}
+			raw = []byte(reviewDeletedTombstoneContent)
+		} else {
+			var readErr error
+			raw, _, readErr = ReadContainedReviewFile(workspaceRoot, name, maxReviewPayloadBytes+1)
+			if readErr != nil {
+				return fmt.Errorf("review payload: read %q: %w", name, readErr)
+			}
 		}
 		totalBytes += len(raw)
 		if totalBytes > maxReviewPayloadBytes {
@@ -699,7 +740,7 @@ func ValidateReviewerPayloadPreflight(ctx context.Context, workspaceRoot string,
 }
 
 // ReviewSourceFingerprint computes the canonical length-prefixed SHA-256
-// fingerprint of reviewer read paths and their on-disk bytes.
+// fingerprint of reviewer read paths and their live bytes or tombstone evidence.
 func ReviewSourceFingerprint(readPaths []string, files map[string][]byte) (string, error) {
 	paths := append([]string(nil), readPaths...)
 	sort.Strings(paths)
