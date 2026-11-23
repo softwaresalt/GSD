@@ -4,8 +4,8 @@ doc_type: review
 status: complete
 shipment_id: "247-S"
 feature_id: "240-F"
-observed_revision: "b00e531b2d95ff0db528532e37dc52b7c1ddf867"
-last_code_affecting_head: "b00e531b2d95ff0db528532e37dc52b7c1ddf867"
+observed_revision: "125cc158b3ed9089758cbde5cd67b2cef8630f0a"
+last_code_affecting_head: "125cc158b3ed9089758cbde5cd67b2cef8630f0a"
 audit_outcome: "AUDIT_FOLLOWUPS"
 reviewed_at: "2026-11-23T22:05:00Z"
 ---
@@ -34,9 +34,9 @@ under P-021 C1 and retain these deferred entry IDs:
 - Local review: `P0=0, P1=0`
 - Rubber-duck delta review: `READY`
 - Last code-affecting revision:
-  `b00e531b2d95ff0db528532e37dc52b7c1ddf867`
+  `125cc158b3ed9089758cbde5cd67b2cef8630f0a`
 - Observed candidate revision:
-  `b00e531b2d95ff0db528532e37dc52b7c1ddf867`
+  `125cc158b3ed9089758cbde5cd67b2cef8630f0a`
 
 The unresolved findings are deferred follow-ups, not defects in the reviewed
 shipment surfaces.
@@ -44,3 +44,7 @@ shipment surfaces.
 The PR 117 delta re-audit covered the Copilot fix commit's POSIX rollback,
 review-skill envelope, progress-ratio, template/mirror, and manifest changes.
 No new in-scope inconsistency remains.
+
+The round 2 delta re-audit covered progress percentage/negation handling,
+review-payload authority separation, and Windows sleep-inhibition rollback
+preservation. No new in-scope inconsistency remains.
