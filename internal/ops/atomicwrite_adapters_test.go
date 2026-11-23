@@ -513,6 +513,72 @@ func TestR12CrossRuntimeProducerAPIShape(t *testing.T) {
 	_ = WriteManagedTextInRootViaNode
 }
 
+func TestPOSIXPreRenameRejectsMovedDescendant(t *testing.T) {
+	const marker = "240.001-T:TestPOSIXPreRenameRejectsMovedDescendant"
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX descendant move regression")
+	}
+	root := t.TempDir()
+	child := filepath.Join(root, "child")
+	moved := filepath.Join(root, "moved-child")
+	if err := os.Mkdir(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(child, "note.md")
+	if err := os.WriteFile(target, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pin, err := openManagedWritePin(root, "child/note.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pin.close()
+
+	oldHook := managedWritePreRenameHook
+	managedWritePreRenameHook = func(_, _ string) {
+		if err := os.Rename(child, moved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() { managedWritePreRenameHook = oldHook }()
+
+	err = commitManagedTextOutput(pin, []byte("new\n"))
+	if !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("%s: moved descendant error = %v, want ErrPathEscape", marker, err)
+	}
+	assertPathBytes(t, filepath.Join(moved, "note.md"), []byte("old\n"), true)
+	assertNoManagedWriteTemps(t, moved)
+}
+
+func TestPOSIXRenameAndRollbackOrderingContract(t *testing.T) {
+	const marker = "240.001-T:TestPOSIXRenameAndRollbackOrderingContract"
+	source, err := os.ReadFile("atomicwrite_adapters_unix.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(source)
+	commitStart := strings.Index(text, "func commitManagedTextAdapterPOSIX(")
+	rollbackStart := strings.Index(text, "func rollbackManagedWritePOSIX(")
+	if commitStart < 0 || rollbackStart < 0 || rollbackStart <= commitStart {
+		t.Fatalf("%s: POSIX commit or rollback function not found", marker)
+	}
+	commit := text[commitStart:rollbackStart]
+	hook := strings.Index(commit, "managedWritePreRenameHook(pin.destinationPath, tmpLeaf)")
+	ancestorCheck := strings.Index(commit, "pin.verifyAncestors()")
+	rename := strings.Index(commit, "unix.Renameat(parentFD, tmpLeaf, parentFD, pin.leafName)")
+	if hook < 0 || ancestorCheck <= hook || rename <= ancestorCheck {
+		t.Fatalf("%s: pinned ancestors must be revalidated after the hook and before Renameat", marker)
+	}
+
+	rollback := text[rollbackStart:]
+	backupRename := strings.Index(rollback, "unix.Renameat(parentFD, backupLeaf, parentFD, pin.leafName)")
+	destinationUnlink := strings.Index(rollback, "unix.Unlinkat(parentFD, pin.leafName, 0)")
+	if backupRename < 0 || destinationUnlink <= backupRename ||
+		!strings.Contains(rollback, "if pin.leafStat != nil {") {
+		t.Fatalf("%s: original destination must be restored by replace-rename before the no-original unlink path", marker)
+	}
+}
+
 func firstAvailableRuntime(candidates ...string) (string, bool) {
 	for _, candidate := range candidates {
 		resolved, err := resolveManagedRuntime(runtimeNameForCandidate(candidate), candidate)

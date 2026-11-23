@@ -225,9 +225,12 @@ Spawn all selected personas. Each receives:
 - Instructions to return structured findings
 - Codebase search directive (use grep/glob for context)
 
+Persona responses remain a JSON array. Before Step 3.5, the caller—not persona files—binds each array into a `ReviewerPayload` envelope owned by the caller. The caller supplies `ReviewID`, `SubjectID`, candidate head/tree identity, `AssignedRequiredPaths`, `ReadPaths`, `AllowedScopePaths`, `LeafDepth`, source fingerprint (`source_fingerprint`), and trailing `ACK:<review_id>:<source_fingerprint>`.
+
 ### Step 3.5: ACK and Source-Fingerprint Preflight
 
-Before synthesis, run
+Step 3.5 accepts that caller-bound `ReviewerPayload` envelope, not the raw
+persona array. Before synthesis, run
 `gsd gate review-governance --mode ack-preflight --context-file <review-authority-context.json> --input <reviewer-payload.json> --workspace . --json`.
 The caller-owned context—not reviewer input—must bind `ReviewID`, `SubjectID`,
 candidate head/tree identity, required paths, and allowed scope. Enforce the

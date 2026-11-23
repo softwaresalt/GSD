@@ -156,19 +156,20 @@ func ValidateFeatureCompletionClaim(report ProgressReport, claimedPct *float64, 
 		return nil
 	}
 	aggregatePct, hasAggregatePct := progressAggregatePercent(report.AggregateShipmentTasksDone)
+	const epsilon = 1e-6
+	aggregateDiffers := hasAggregatePct &&
+		math.Abs(aggregatePct-report.OriginalDeliverablesPct) > epsilon
 	if claimedPct != nil {
 		if math.IsNaN(*claimedPct) || math.IsInf(*claimedPct, 0) || *claimedPct < 0 || *claimedPct > 100 {
 			return ErrMisleadingAggregateCompletion
 		}
-		epsilon := 1e-6
 		if *claimedPct >= 100-epsilon {
 			return ErrMisleadingAggregateCompletion
 		}
 		if *claimedPct > report.OriginalDeliverablesPct+epsilon {
 			return ErrMisleadingAggregateCompletion
 		}
-		if hasAggregatePct && math.Abs(*claimedPct-aggregatePct) <= 1e-6 &&
-			math.Abs(aggregatePct-report.OriginalDeliverablesPct) > epsilon {
+		if aggregateDiffers && math.Abs(*claimedPct-aggregatePct) <= epsilon {
 			return ErrMisleadingAggregateCompletion
 		}
 	}
@@ -182,7 +183,7 @@ func ValidateFeatureCompletionClaim(report ProgressReport, claimedPct *float64, 
 	}
 	normalizedAggregate := strings.ReplaceAll(report.AggregateShipmentTasksDone, " ", "")
 	compact := strings.ReplaceAll(lower, " ", "")
-	if normalizedAggregate != "" && strings.Contains(compact, normalizedAggregate) {
+	if aggregateDiffers && normalizedAggregate != "" && strings.Contains(compact, normalizedAggregate) {
 		return ErrMisleadingAggregateCompletion
 	}
 	for _, match := range progressRatioRE.FindAllStringSubmatch(lower, -1) {
@@ -190,7 +191,7 @@ func ValidateFeatureCompletionClaim(report ProgressReport, claimedPct *float64, 
 		total, totalErr := strconv.Atoi(match[2])
 		if doneErr == nil && totalErr == nil && total > 0 {
 			pct := 100 * float64(done) / float64(total)
-			if hasAggregatePct && math.Abs(pct-aggregatePct) <= 1e-6 {
+			if aggregateDiffers && math.Abs(pct-aggregatePct) <= epsilon {
 				return ErrMisleadingAggregateCompletion
 			}
 		}

@@ -37,3 +37,71 @@ func TestProgressAccounting(t *testing.T) {
 		t.Fatalf("%s: zero-deliverable report=%#v err=%v", marker, zero, err)
 	}
 }
+
+func TestProgressTextRatiosMatchDeliverableCompletion(t *testing.T) {
+	const marker = "240.008-T:TestProgressTextRatiosMatchDeliverableCompletion"
+	now := time.Date(2026, 11, 22, 21, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name        string
+		items       []TrackedProgressItem
+		summary     string
+		wantMislead bool
+	}{
+		{
+			name:    "one deliverable without support tasks",
+			items:   []TrackedProgressItem{{ID: "one", Origin: OriginDeliverable}},
+			summary: "deliverables 0/1 complete",
+		},
+		{
+			name: "two deliverables without support tasks",
+			items: []TrackedProgressItem{
+				{ID: "one", Origin: OriginDeliverable, Done: true},
+				{ID: "two", Origin: OriginDeliverable},
+			},
+			summary: "deliverables 1/2 complete; aggregate tasks 1/2",
+		},
+		{
+			name: "aggregate substitution differs from deliverables",
+			items: []TrackedProgressItem{
+				{ID: "one", Origin: OriginDeliverable, Done: true},
+				{ID: "two", Origin: OriginDeliverable},
+				{ID: "support", Origin: OriginSupportOrRepair, Done: true},
+			},
+			summary:     "aggregate 2/3 complete",
+			wantMislead: true,
+		},
+		{
+			name: "100 percent remains misleading",
+			items: []TrackedProgressItem{
+				{ID: "one", Origin: OriginDeliverable},
+			},
+			summary:     "100% complete",
+			wantMislead: true,
+		},
+		{
+			name: "feature complete remains misleading",
+			items: []TrackedProgressItem{
+				{ID: "one", Origin: OriginDeliverable},
+			},
+			summary:     "feature complete",
+			wantMislead: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report, err := BuildProgressReport(now, ProgressReportInput{
+				Items: tt.items, NextConcreteAction: "finish remaining deliverables",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = ValidateFeatureCompletionClaim(report, nil, tt.summary)
+			if tt.wantMislead && !errors.Is(err, ErrMisleadingAggregateCompletion) {
+				t.Fatalf("%s: claim accepted: %v", marker, err)
+			}
+			if !tt.wantMislead && err != nil {
+				t.Fatalf("%s: equivalent ratio rejected: %v", marker, err)
+			}
+		})
+	}
+}

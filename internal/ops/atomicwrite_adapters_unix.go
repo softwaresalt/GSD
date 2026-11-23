@@ -136,6 +136,9 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 		pin.leafStat != nil && (currentBeforeRename == nil || !os.SameFile(pin.leafStat, currentBeforeRename)) {
 		return fmt.Errorf("%w: destination changed immediately before POSIX rename", ErrPathEscape)
 	}
+	if err := pin.verifyAncestors(); err != nil {
+		return err
+	}
 
 	renameErr := unix.Renameat(parentFD, tmpLeaf, parentFD, pin.leafName)
 	if renameErr != nil {
@@ -161,6 +164,8 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 	ancestorErr := pin.verifyAncestors()
 	if committedErr != nil || ancestorErr != nil {
 		rollbackErr := rollbackManagedWritePOSIX(pin, tmpStat, backupLeaf)
+		// A failed restore must preserve the only original backup link for
+		// operator recovery rather than letting the deferred cleanup remove it.
 		backupLinked = false
 		return errors.Join(
 			fmt.Errorf("%w: POSIX commit identity check failed", ErrPathEscape),
@@ -171,6 +176,8 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 	}
 	if err := unix.Fsync(parentFD); err != nil {
 		rollbackErr := rollbackManagedWritePOSIX(pin, tmpStat, backupLeaf)
+		// On rollback failure the backup link is the recovery artifact and must
+		// not be removed by deferred cleanup.
 		backupLinked = false
 		return errors.Join(fmt.Errorf("managed write: fsync destination directory: %w", err), rollbackErr)
 	}
@@ -179,15 +186,16 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 
 func rollbackManagedWritePOSIX(pin *managedWritePin, newInfo os.FileInfo, backupLeaf string) error {
 	parentFD := int(pin.parentHandlePin.Fd())
+	if pin.leafStat != nil {
+		if err := unix.Renameat(parentFD, backupLeaf, parentFD, pin.leafName); err != nil {
+			return fmt.Errorf("managed write rollback restore: %w", err)
+		}
+		return nil
+	}
 	current, err := pin.parent.Lstat(pin.leafName)
 	if err == nil && os.SameFile(newInfo, current) {
 		if err := unix.Unlinkat(parentFD, pin.leafName, 0); err != nil {
 			return fmt.Errorf("managed write rollback unlink: %w", err)
-		}
-	}
-	if pin.leafStat != nil {
-		if err := unix.Renameat(parentFD, backupLeaf, parentFD, pin.leafName); err != nil {
-			return fmt.Errorf("managed write rollback restore: %w", err)
 		}
 	}
 	return nil
