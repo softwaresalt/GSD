@@ -564,7 +564,7 @@ Every agent definition (installed `.agent.md` or `.agent.md.tmpl`) must declare 
 
 **Statement**: No pull request — feature, chore, or post-merge closure — may be presented as merge-ready or merged until both conditions are met and verified in order:
 
-1. The local review readiness contract has passed for the current HEAD: the latest local review result records `READY` or `READY_WITH_FOLLOWUPS`, covers the current HEAD SHA, and leaves no unresolved P0/P1 findings.
+1. The local review readiness contract has passed for the current HEAD through P-014.1: the latest local review result records `READY` or `READY_WITH_FOLLOWUPS`, covers the current HEAD SHA, verifies every Tier A behavioral/control-plane gate, leaves no unresolved Tier A P0/P1 finding, and handles Tier B semantic P1 churn through the bounded single-pass rule below.
 2. The operator has given an explicit merge approval signal after the local readiness gate passed. Green CI and a passing readiness gate are necessary but not sufficient — they do not constitute merge authorization.
 
 Optional Copilot or other GitHub-hosted review may run in advisory shadow mode during migration, but those remote reviews are not a required dependency for this policy unless the operator explicitly elevates them for the current PR.
@@ -573,9 +573,62 @@ Neither condition may be waived by the agent. Green CI alone is not approval. Op
 
 **Precondition**: `github-pr-automation.instructions.md` is installed at `.github/instructions/github-pr-automation.instructions.md`, and the local review summary records: reviewed HEAD SHA, readiness outcome, blocking finding count, and any required follow-up item IDs or residual-risk notes.
 
-**Postcondition**: The PR readiness summary or merge record includes: (a) the reviewed HEAD SHA that passed the local readiness gate, (b) readiness outcome `READY` or `READY_WITH_FOLLOWUPS`, (c) zero unresolved P0/P1 findings at gate time, (d) explicit follow-up handling for any residual P2/P3 findings, and (e) operator approval received after the gate passed.
+**Postcondition**: The PR readiness summary or merge record includes: (a) the reviewed HEAD SHA that passed the local readiness gate, (b) readiness outcome `READY` or `READY_WITH_FOLLOWUPS`, (c) verified Tier A gates with zero unresolved Tier A P0/P1 findings, (d) the P-014.1 Tier B semantic-pass/cap outcome plus explicit follow-up handling for residual P2/P3 or capped P1 findings, and (e) operator approval received after the gate passed.
 
 **Violation Action**: Halt. Record a P-014 violation (via P-005 telemetry) naming the failed condition (missing current-HEAD review coverage, blocking findings still open, follow-up handling missing, or absent operator approval). Do not proceed with PR presentation or merge. Surface the violation in the PR description and session output.
+
+### P-014.1 — Two-Tier Review-Gate Precedence (Behavioral TDD/BDD Gates Ahead of Single-Pass Semantic Prose Gates)
+
+Tier A (`ReviewTierBehavioral`) is the fail-closed default. It covers TDD/BDD
+RED-to-GREEN evidence, compile/runtime behavior, security/containment,
+evidence-integrity failures, P0 findings, `gated_auto`, and machine-parsed
+control-plane surfaces. Tier B (`ReviewTierSemantic`) is limited to pure
+non-P0 prose over PR bodies, `README.md`, `CHANGELOG.md`,
+`docs/**`, and `.backlogit/**` after every Tier A exclusion
+passes. Subject-bound `MaxSemanticProsePasses = 1`: an uncapped Tier B P1
+blocks; after one completed semantic pass, later pure Tier B P1 findings become
+effective P2 and require follow-up item IDs or residual-risk notes for
+`READY_WITH_FOLLOWUPS`.
+
+Stage and Ship MUST invoke the following deterministic contracts:
+
+1. **Review governance**: run
+   `gsd gate review-governance --mode coverage-matrix` during scope routing,
+   `--mode ack-preflight` before synthesis, and `--mode tier-precedence` plus
+   `--mode findings-yield` at disposition time. Every mode carries the
+   caller-owned `--context-file`; reviewer input cannot self-authorize subject,
+   candidate-head/tree identity, required paths, or allowed scope.
+2. **Cadence**: Stage Step 3 runs
+   `gsd gate cadence-check --mode plan-simulation --phase pre_approval --plan <path>`;
+   the canonical `plan_graph_digest_sha256` is embedded in the review
+   artifact's `## Latest Review Summary` by the unmodified
+   `gsd op review record-result --in-place` path. Stage Step 5 and Ship Step 1
+   run `--phase pre_claim --plan <path> --shipment <id>` with zero digest
+   overrides, filter shipment members to tasks, and reconcile the harvested
+   graph 1-to-1. T2 and Step 4.6 run `--mode red-receipt --input <path>` over
+   native `go test -json` / `go test -v` output.
+3. **Suite trust**: `gsd gate suite-governance` may establish
+   `TrustedBaseEstablished = true` only from compiled
+   `gates.DefaultSuiteGovernanceRootTrust` or an Ed25519 root-signed
+   `$GSD_HOME/trust/suite-governance-trust.json` whose realpath is outside the
+   workspace and enclosing Git repository and whose signature/digests verify.
+   Caller `GITHUB_EVENT_PATH`, `GITHUB_ACTIONS`, unprovenanced refs, and mutable
+   candidate policy/key material are never roots of trust. All waivers remain
+   denied when the baseline cannot be authenticated.
+4. **Capability reuse**: Stage/Ship phase transitions use
+   `gsd gate capability-reuse` backed by
+   `.gsd/runtime/capability-health-cache.json`. It enforces at most one live
+   probe per `(session_id, phase, tool_surface, index_freshness_token)` and
+   records token-generation refreshes without duplicate rebinds or same-token
+   replay.
+5. **Closure evidence**: milestone/progress gates use
+   `gsd gate provenance-check` and `gsd gate progress-report`; each returns
+   explicit blocker/action evidence and never substitutes aggregate support or
+   repair counts for original-deliverable completion.
+
+Tier A failure or missing caller authority is a P-014 violation and halts
+before lower-tier prose churn. A Tier B cap must preserve all original findings
+and their dispositions; it is a convergence rule, not a quality-gate bypass.
 
 ---
 
@@ -618,7 +671,7 @@ Neither condition may be waived by the agent. Green CI alone is not approval. Op
 
 `validated_linked_deliberations(S)` is the **disposition set**, exactly as the read-only disposition planner computes it (self-hosting implementation: `compute_linked_deliberation_disposition`): every deliberation record (`artifact_type: deliberation`) linked from any explicit member of `items(S)`, regardless of that member's `artifact_type`, through the three gsd-defined link sources (frozen from backlogit 1.10.x `linkedDeliberationIDs`; the 1.11.x engine no longer uses them for archival): (1) the member's literal `source_deliberation_id`; (2) its Markdown description body; and (3) its references — each entry of the member's frontmatter `references` list. The description body and each `references` entry are scanned as text with the planner's deliberation-ID matcher. The disposition set excludes self-references and every ID in `closure_scope(S)` (H10): a deliberation that is itself an explicit manifest member is an ordinary `closure_scope(S)` member and never a disposition-set member. Existence is validated before location: a linked ID must first resolve to a deliberation record before any `queue/`/`archive/` location rule applies, and an ID that resolves to no such record is reported as an unresolved reference and never halts closure. Reachability never runs through `parent_id`, ancestry, or sibling walking. The disposition set enters neither `allowed_ids(S)` nor `required_ids(S)`, and never enters `manifest_scope(S)` or `closure_scope(S)`; its members are accounted for only by INV-12.
 
-**Engine-semantics precondition (CASCADE).** `CASCADE` additionally requires verified engine semantics: the close-path selection (`select_close_path`; this repository: `SelectClosePath` in `internal/gates/engine_registry.go`) must return `CASCADE` for the classifier verdict together with the engine-semantics decision. Workspaces with a Python implementation obtain that decision from `assess_cascade_engine_semantics`; this repository's Go implementation is `AssessCascadeEngineSemantics`; any other workspace uses an equivalent check — a fresh probe of the installed backlogit version on the same surface (MCP or CLI) that the close path will invoke, released builds only — and the `shipment-reconcile` skill records the `probe_surface`, `version`, and `commit` it observed. Verified engine-semantics lines: `1.11`, `1.12` (the flat-cascade engine line is `1.11.x` / `1.12.x`; the operator upgraded backlogit to 1.12.0). Any other probe result (an unverified engine line, an unreleased or unparseable build, a stale probe, or a probe of a different surface) selects `SAFE_CLOSE` with reason `ENGINE_SEMANTICS_UNVERIFIED`. The authoritative registry of backlogit engine behaviors GSD relies on is `BacklogitEngineCompatibilityRegistry` in `internal/gates/engine_registry.go` (delivered for general registry `8928EC67`); its `VerifiedCascadeEngineMinorLines` (`1.11`, `1.12`) is the machine-checked form of the token above. The Go implementation records a contemporaneous CLI engine probe (`probe_surface`, `version`, `commit`, `engine_verdict`) in the `pre_close` evidence record, and re-probes immediately before the mutating invocation, halting on any drift. `gsd verify-workspace` reports registry drift through its `backlogit_engine_compatibility` targeted check.
+**Engine-semantics precondition (CASCADE).** `CASCADE` additionally requires verified engine semantics: the close-path selection (`select_close_path`; this repository: `SelectClosePath` in `internal/gates/engine_registry.go`) must return `CASCADE` for the classifier verdict together with the engine-semantics decision. Workspaces with a Python implementation obtain that decision from `assess_cascade_engine_semantics`; this repository's Go implementation is `AssessCascadeEngineSemantics`; any other workspace uses an equivalent check — a fresh probe of the installed backlogit version on the same surface (MCP or CLI) that the close path will invoke, released builds only — and the `shipment-reconcile` skill records the `probe_surface`, `version`, and `commit` it observed. Verified engine-semantics lines: `1.13` (the verified build is `v1.13.0`, commit `5d47e8d`; the operator standardizes exclusively on the 1.13 line). Any other probe result (an unverified engine line, an unreleased or unparseable build, a stale probe, or a probe of a different surface) selects `SAFE_CLOSE` with reason `ENGINE_SEMANTICS_UNVERIFIED`. The authoritative registry of backlogit engine behaviors GSD relies on is `BacklogitEngineCompatibilityRegistry` in `internal/gates/engine_registry.go`; its `VerifiedCascadeEngineMinorLines` (`1.13`) is the machine-checked form of the token above. The Go implementation records a contemporaneous CLI engine probe (`probe_surface`, `version`, `commit`, `engine_verdict`) in the `pre_close` evidence record, and re-probes immediately before the mutating invocation, halting on any drift. `gsd verify-workspace` reports registry drift through its `backlogit_engine_compatibility` targeted check.
 
 **SAFE_CLOSE reliance.** `SAFE_CLOSE` does not depend on cascade semantics: it fails closed and never invokes the cascade. It depends on `archive_item` semantics (the single-artifact, non-cascading archive), which is a verified-line assumption rather than a proven proposition, tracked by general registry `8928EC67`.
 
@@ -1017,3 +1070,4 @@ emitted.
 | 1.45.0  | 2026-11-01 | Amended P-018 | 231-S (224.005-T): require verified effective permissions for User disposition authors and explicit operator authorization with durable audit for gate overrides; dark mode cannot self-authorize force |
 | 1.46.0  | 2026-11-09 | Amended P-011    | 236-S (229-F, 229.008-T, stash DEF97955; `docs/plans/2026-11-08-pragmatic-workflow-simplification-plan.md` Unit 8): updates P-011 for path-intersection ownership (`FOREIGN_FILE_OVERLAP` only when `task_or_shipment_touched_paths ∩ dirty_foreign_paths != ∅`), side-effect-free `pre_claim` probes, single Git-canonical `LF` digest domain (`canonicalGitBlobDigest`), `gsd op git sync-main` carry-forward stash/restore across branch switches, direct literal-pathspec custody verified via `git diff-tree` subset check plus pre/post raw-byte SHA-256, mode, and existence verification on non-target dirty paths, and `CASWriteWithBackoff` (up to 3 exponential retries: `100ms`, `400ms`, `1600ms`) while preserving Hard Gates HG-1..HG-6 |
 | 1.47.0  | 2026-11-13 | Amended P-013.6 | 239-S (232-F, 232.009-T, stash C2EA31FA; `docs/plans/2026-11-13-s2-soundness-linter-and-r2-escalation-chain-plan.md` Unit 9): P-013.6 specifies `gsd routing resolve --workspace . --site <role> --kind escalation [--unavailable <failed_family>] --json` as the resolver, deterministic runtime `--unavailable` chain advancement without re-executing the failed operation, immediate `ESCALATION_DEGRADED: chain-exhausted` on chain-free routes whose resolved family is unavailable, ordered `model_routing.<role>.escalation.chain` (`1..3` levels with `unavailable_routes` / `unavailable_families` dispatchability and per-level same-route evaluation), the extended `AMBIGUOUS_ESCALATION_CONFIG` guard, `ROUTING_ESCALATION_CHAIN_INVALID` (`max_cycles` rejection), and the `schema_version: "1.4.0"` requirement for `escalation.chain` and `unavailable_*` |
+| 1.48.0  | 2026-11-22 | Added P-014.1 / Updated P-015 | 247-S (240-F): establishes Tier A behavioral/control-plane review precedence, one-pass Tier B prose convergence, PASS-manifest-attested cadence checks, cryptographically pinned suite/provenance/capability/progress gates, and the sole verified backlogit engine line `1.13` (`v1.13.0` / `5d47e8d`) |
