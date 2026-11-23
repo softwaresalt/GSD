@@ -17,7 +17,7 @@ import (
 func TestMain(m *testing.M) {
 	orig := gates.ProbeBacklogitVersionFunc
 	gates.ProbeBacklogitVersionFunc = func(string, time.Duration) (string, string, time.Duration, error) {
-		return "1.12.0", "718e710", 5 * time.Millisecond, nil
+		return "1.13.0", "5d47e8d", 5 * time.Millisecond, nil
 	}
 	code := m.Run()
 	gates.ProbeBacklogitVersionFunc = orig
@@ -344,10 +344,10 @@ func assertPreCloseContract(t *testing.T, rec map[string]any, classifier, engine
 }
 
 func TestEngineProbeVerifiedSelectsCascade(t *testing.T) {
-	for _, version := range []string{"1.11.0", "1.12.0"} {
+	for _, version := range []string{"1.13.0"} {
 		t.Run(version, func(t *testing.T) {
 			tmp, qDir, aDir := engineProbeWorkspace(t)
-			stubProbe(t, probeResult{version: version, commit: "718e710"})
+			stubProbe(t, probeResult{version: version, commit: "5d47e8d"})
 			execs := stubShip(t, qDir, aDir)
 			sha := strings.Repeat("b", 40)
 			resolved := ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("c", 64)}
@@ -373,8 +373,9 @@ func TestEngineProbeVerifiedSelectsCascade(t *testing.T) {
 
 func TestEngineProbeUnverifiedFailsClosedToSafeClose(t *testing.T) {
 	cases := map[string]probeResult{
-		"newer minor line": {version: "1.13.0", commit: "abc1234"},
-		"dirty build":      {version: "1.12.0+dirty", commit: "abc1234"},
+		"older minor line": {version: "1.12.0", commit: "718e710"},
+		"newer minor line": {version: "1.14.0", commit: "abc1234"},
+		"dirty build":      {version: "1.13.0+dirty", commit: "5d47e8d"},
 		"probe error":      {err: errors.New("exec: backlogit not found")},
 	}
 	for name, pr := range cases {
@@ -406,10 +407,10 @@ func TestEngineProbeUnverifiedFailsClosedToSafeClose(t *testing.T) {
 }
 
 func TestEngineProbeReprobeDriftHaltsBeforeInvocation(t *testing.T) {
-	initial := probeResult{version: "1.12.0", commit: "718e710"}
+	initial := probeResult{version: "1.13.0", commit: "5d47e8d"}
 	cases := map[string]probeResult{
-		"version drift": {version: "1.11.0", commit: "718e710"},
-		"commit drift":  {version: "1.12.0", commit: "deadbee"},
+		"version drift": {version: "1.13.1", commit: "5d47e8d"},
+		"commit drift":  {version: "1.13.0", commit: "deadbee"},
 		"probe error":   {err: errors.New("probe timed out")},
 	}
 	for name, second := range cases {
@@ -430,7 +431,7 @@ func TestEngineProbeReprobeDriftHaltsBeforeInvocation(t *testing.T) {
 
 func TestEngineProbePriorCascadeRecordDriftHaltsWithoutWriting(t *testing.T) {
 	tmp, qDir, aDir := engineProbeWorkspace(t)
-	stubProbe(t, probeResult{version: "1.12.0", commit: "718e710"})
+	stubProbe(t, probeResult{version: "1.13.0", commit: "5d47e8d"})
 	execs := stubShip(t, qDir, aDir)
 	sha := strings.Repeat("b", 40)
 	resolved := ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("c", 64)}
@@ -444,7 +445,7 @@ func TestEngineProbePriorCascadeRecordDriftHaltsWithoutWriting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stubProbe(t, probeResult{version: "1.13.0", commit: "718e710"})
+	stubProbe(t, probeResult{version: "1.14.0", commit: "5d47e8d"})
 	out := RunCascadeClose(RunCascadeCloseOptions{Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: sha, Message: "Ship", Author: "ship", Resolved: resolved, Timeout: 60})
 	if out.ExitCode != ExitRevalidationDrift || *execs != 0 {
 		t.Fatalf("want exit 4 with no execution, got %+v (execs=%d)", out, *execs)
