@@ -1,6 +1,7 @@
 package gates
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -18,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/ops"
+	"gopkg.in/yaml.v3"
 )
 
 // ProvenanceReportSchemaVersion identifies the milestone-provenance report.
@@ -122,6 +125,13 @@ func ValidateMilestoneProvenance(ctx context.Context, workspaceRoot string, summ
 		return report, provenanceReportError(report)
 	}
 	report.Bytes = len(rawSummary)
+	if len(bytes.TrimSpace(rawSummary)) == 0 {
+		report.Violations = append(report.Violations, ProvenanceViolation{
+			Code: "PROVENANCE_SUMMARY_INVALID", FieldPath: summaryField,
+			Message: "summary payload is empty",
+		})
+		return report, provenanceReportError(report)
+	}
 	if len(rawSummary) > MaxCanonicalSummaryBytes {
 		report.Violations = append(report.Violations, ProvenanceViolation{
 			Code: "PROVENANCE_SUMMARY_OVERSIZED", FieldPath: summaryField,
@@ -165,6 +175,13 @@ func ValidateMilestoneProvenance(ctx context.Context, workspaceRoot string, summ
 	if err != nil {
 		return report, err
 	}
+	if len(summary.Events) > 0 && len(summary.PhaseEvents) > 0 {
+		report.Violations = append(report.Violations, ProvenanceViolation{
+			Code: "PROVENANCE_SUMMARY_INVALID", FieldPath: "events",
+			Message: "events and phase_events aliases cannot both be populated",
+		})
+		return report, provenanceReportError(report)
+	}
 	events := summary.Events
 	if len(events) == 0 {
 		events = summary.PhaseEvents
@@ -174,12 +191,23 @@ func ValidateMilestoneProvenance(ctx context.Context, workspaceRoot string, summ
 	}
 	claims := provenanceModelClaims(summary)
 	for _, model := range claims {
-		if receiptModels[strings.ToLower(strings.TrimSpace(model))] {
+		if len(receiptModels[strings.ToLower(strings.TrimSpace(model))]) > 0 {
 			report.ModelsVerified++
 		} else {
 			report.Violations = append(report.Violations, ProvenanceViolation{
 				Code: "PROVENANCE_UNBACKED_MODEL_CLAIM", FieldPath: "claimed_distinct_models",
 				Message: fmt.Sprintf("model %q has no verified receipt", model),
+			})
+		}
+	}
+	for index, claim := range summary.ModelClaims {
+		model := strings.ToLower(strings.TrimSpace(firstProvenanceString(claim.ModelFamily, claim.Model)))
+		rel, relErr := normalizeProvenanceReceiptPath(claim.ReceiptPath)
+		if model == "" || relErr != nil || !receiptModels[model][rel] {
+			report.Violations = append(report.Violations, ProvenanceViolation{
+				Code:      "PROVENANCE_UNBACKED_MODEL_CLAIM",
+				FieldPath: fmt.Sprintf("model_claims[%d].receipt_path", index),
+				Message:   fmt.Sprintf("model %q is not linked to a verified receipt", model),
 			})
 		}
 	}
@@ -191,24 +219,54 @@ func ValidateMilestoneProvenance(ctx context.Context, workspaceRoot string, summ
 }
 
 func provenanceSummaryBytes(summary MilestoneSummary) ([]byte, string, error) {
-	switch {
-	case len(summary.RawBytes) > 0:
-		return append([]byte(nil), summary.RawBytes...), "raw_bytes", nil
-	case len(summary.CanonicalBody) > 0:
-		return append([]byte(nil), summary.CanonicalBody...), "canonical_body", nil
-	case len(summary.Body) > 0:
-		return append([]byte(nil), summary.Body...), "body", nil
-	case len(summary.Payload) > 0:
-		return append([]byte(nil), summary.Payload...), "payload", nil
-	default:
-		raw, err := json.Marshal(summary)
-		return raw, "canonical_json", err
+	for _, candidate := range []struct {
+		name string
+		raw  []byte
+	}{
+		{name: "raw_bytes", raw: summary.RawBytes},
+		{name: "canonical_body", raw: summary.CanonicalBody},
+		{name: "body", raw: summary.Body},
+		{name: "payload", raw: summary.Payload},
+	} {
+		if len(candidate.raw) == 0 {
+			continue
+		}
+		for _, other := range [][]byte{summary.RawBytes, summary.CanonicalBody, summary.Body, summary.Payload} {
+			if len(other) > 0 && !bytes.Equal(candidate.raw, other) {
+				return nil, candidate.name, errors.New("summary byte aliases disagree")
+			}
+		}
+		return append([]byte(nil), candidate.raw...), candidate.name, nil
 	}
+	raw, err := json.Marshal(summary)
+	return raw, "canonical_json", err
 }
 
-func validateProvenanceReceipts(ctx context.Context, root string, summary MilestoneSummary, receipts []CompactReceipt, report *ProvenanceReport) (map[string]bool, error) {
-	models := map[string]bool{}
-	linked := provenanceStringSet(summary.Receipts)
+func validateProvenanceReceipts(ctx context.Context, root string, summary MilestoneSummary, receipts []CompactReceipt, report *ProvenanceReport) (map[string]map[string]bool, error) {
+	models := map[string]map[string]bool{}
+	linked := map[string]bool{}
+	for _, rawRel := range summary.Receipts {
+		rel, err := normalizeProvenanceReceiptPath(rawRel)
+		if err != nil {
+			report.Violations = append(report.Violations, ProvenanceViolation{
+				Code: "PROVENANCE_RECEIPT_MISSING", ArtifactPath: rawRel, Message: "linked receipt path is invalid",
+			})
+			continue
+		}
+		if linked[rel] {
+			report.Violations = append(report.Violations, ProvenanceViolation{
+				Code: "PROVENANCE_RECEIPT_DUPLICATE", ArtifactPath: rel, Message: "summary links the receipt more than once",
+			})
+			continue
+		}
+		linked[rel] = true
+	}
+	if len(linked) == 0 || len(receipts) == 0 {
+		report.Violations = append(report.Violations, ProvenanceViolation{
+			Code: "PROVENANCE_RECEIPT_MISSING", FieldPath: "receipts",
+			Message: "at least one linked, verified receipt is required",
+		})
+	}
 	seen := map[string]bool{}
 	for index, receipt := range receipts {
 		if err := ctx.Err(); err != nil {
@@ -222,7 +280,14 @@ func validateProvenanceReceipts(ctx context.Context, root string, summary Milest
 			})
 			continue
 		}
-		rel = strings.ReplaceAll(rel, `\`, "/")
+		normalizedRel, err := normalizeProvenanceReceiptPath(rel)
+		if err != nil {
+			report.Violations = append(report.Violations, ProvenanceViolation{
+				Code: "PROVENANCE_RECEIPT_MISSING", ArtifactPath: rel, Message: "receipt path is invalid",
+			})
+			continue
+		}
+		rel = normalizedRel
 		if seen[rel] {
 			report.Violations = append(report.Violations, ProvenanceViolation{
 				Code: "PROVENANCE_RECEIPT_DUPLICATE", ArtifactPath: rel, Message: "receipt is cited more than once",
@@ -230,7 +295,7 @@ func validateProvenanceReceipts(ctx context.Context, root string, summary Milest
 			continue
 		}
 		seen[rel] = true
-		if len(linked) > 0 && !linked[rel] {
+		if !linked[rel] {
 			report.Violations = append(report.Violations, ProvenanceViolation{
 				Code: "PROVENANCE_SCOPE_MISMATCH", ArtifactPath: rel, Message: "receipt is not linked by the milestone summary",
 			})
@@ -252,6 +317,12 @@ func validateProvenanceReceipts(ctx context.Context, root string, summary Milest
 			})
 			continue
 		}
+		if len(bytes.TrimSpace(raw)) == 0 {
+			report.Violations = append(report.Violations, ProvenanceViolation{
+				Code: "PROVENANCE_RECEIPT_INVALID", ArtifactPath: rel, Message: "receipt bytes are empty",
+			})
+			continue
+		}
 		if provenanceContainsSecret(raw) {
 			report.Violations = append(report.Violations, ProvenanceViolation{
 				Code: "PROVENANCE_SECRET_DETECTED", ArtifactPath: rel, FieldPath: "content",
@@ -262,44 +333,66 @@ func validateProvenanceReceipts(ctx context.Context, root string, summary Milest
 		expectedDigest := strings.ToLower(firstProvenanceString(receipt.SHA256Hex, receipt.DigestSHA256, receipt.SHA256))
 		actual := sha256.Sum256(raw)
 		actualDigest := hex.EncodeToString(actual[:])
-		if expectedDigest == "" || expectedDigest != actualDigest {
+		digestBytes, digestErr := hex.DecodeString(expectedDigest)
+		if digestErr != nil || len(digestBytes) != sha256.Size || expectedDigest != actualDigest {
 			report.Violations = append(report.Violations, ProvenanceViolation{
 				Code: "PROVENANCE_RECEIPT_HASH_MISMATCH", ArtifactPath: rel,
 				Message: "receipt SHA-256 does not match on-disk bytes",
 			})
 			continue
 		}
-		if summary.Scope != "" && receipt.Scope != "" && summary.Scope != receipt.Scope {
+		metadata, metadataErr := parseProvenanceReceiptMetadata(raw)
+		if metadataErr != nil {
+			report.Violations = append(report.Violations, ProvenanceViolation{
+				Code: "PROVENANCE_RECEIPT_METADATA_MISSING", ArtifactPath: rel,
+				Message: metadataErr.Error(),
+			})
+			continue
+		}
+		outerModels := provenanceStringSet(append(receipt.ReviewerModels, receipt.Models...))
+		receiptModels := provenanceStringSet(metadata.Models)
+		if strings.TrimSpace(receipt.Scope) != "" && !strings.EqualFold(strings.TrimSpace(receipt.Scope), metadata.Scope) ||
+			strings.TrimSpace(receipt.SubjectID) != "" && !strings.EqualFold(strings.TrimSpace(receipt.SubjectID), metadata.SubjectID) ||
+			len(outerModels) > 0 && !equalProvenanceStringSets(outerModels, receiptModels) {
+			report.Violations = append(report.Violations, ProvenanceViolation{
+				Code: "PROVENANCE_RECEIPT_METADATA_MISMATCH", ArtifactPath: rel,
+				Message: "compact receipt metadata differs from verified receipt bytes",
+			})
+			continue
+		}
+		if summary.Scope != "" && metadata.Scope != summary.Scope {
 			report.Violations = append(report.Violations, ProvenanceViolation{
 				Code: "PROVENANCE_SCOPE_MISMATCH", ArtifactPath: rel, Message: "receipt scope differs from summary scope",
 			})
 			continue
 		}
-		if summary.SubjectID != "" && receipt.SubjectID != "" && summary.SubjectID != receipt.SubjectID {
+		if summary.SubjectID != "" && metadata.SubjectID != summary.SubjectID {
 			report.Violations = append(report.Violations, ProvenanceViolation{
 				Code: "PROVENANCE_SCOPE_MISMATCH", ArtifactPath: rel, Message: "receipt subject differs from summary subject",
 			})
 			continue
 		}
-		if supplied := append(append([]byte(nil), receipt.RawBytes...), receipt.Content...); len(supplied) > 0 && !bytesEqualProvenance(supplied, raw) {
+		supplied, ambiguous := firstProvenanceBytes(receipt.RawBytes, receipt.Content)
+		if ambiguous || len(supplied) > 0 && !bytesEqualProvenance(supplied, raw) {
 			report.Violations = append(report.Violations, ProvenanceViolation{
 				Code: "PROVENANCE_RECEIPT_HASH_MISMATCH", ArtifactPath: rel,
 				Message: "embedded receipt bytes differ from on-disk bytes",
 			})
 			continue
 		}
-		for _, model := range append(receipt.ReviewerModels, receipt.Models...) {
-			models[strings.ToLower(strings.TrimSpace(model))] = true
+		for key := range receiptModels {
+			if models[key] == nil {
+				models[key] = map[string]bool{}
+			}
+			models[key][rel] = true
 		}
 		report.ReceiptsVerified++
 	}
-	if len(linked) > 0 {
-		for rel := range linked {
-			if !seen[rel] {
-				report.Violations = append(report.Violations, ProvenanceViolation{
-					Code: "PROVENANCE_RECEIPT_MISSING", ArtifactPath: rel, Message: "linked receipt has no compact citation",
-				})
-			}
+	for rel := range linked {
+		if !seen[rel] {
+			report.Violations = append(report.Violations, ProvenanceViolation{
+				Code: "PROVENANCE_RECEIPT_MISSING", ArtifactPath: rel, Message: "linked receipt has no compact citation",
+			})
 		}
 	}
 	if len(report.Violations) > 0 {
@@ -308,20 +401,169 @@ func validateProvenanceReceipts(ctx context.Context, root string, summary Milest
 	return models, nil
 }
 
+type provenanceReceiptMetadata struct {
+	Scope     string
+	SubjectID string
+	Models    []string
+}
+
+type provenanceReceiptDocument struct {
+	Scope          string   `yaml:"scope"`
+	SubjectID      string   `yaml:"subject_id"`
+	Subject        string   `yaml:"subject"`
+	ReviewerModels []string `yaml:"reviewer_models"`
+	Reviewers      []string `yaml:"reviewers"`
+	Models         []string `yaml:"models"`
+	ReviewerModel  string   `yaml:"reviewer_model"`
+	ModelFamily    string   `yaml:"model_family"`
+	Model          string   `yaml:"model"`
+}
+
+func parseProvenanceReceiptMetadata(raw []byte) (provenanceReceiptMetadata, error) {
+	metadata := provenanceReceiptMetadata{}
+	documentBytes := raw
+	text := strings.ReplaceAll(strings.TrimPrefix(string(raw), "\uFEFF"), "\r\n", "\n")
+	if strings.HasPrefix(text, "---\n") {
+		if end := strings.Index(text[4:], "\n---"); end >= 0 {
+			documentBytes = []byte(text[4 : 4+end])
+		}
+	}
+	var document provenanceReceiptDocument
+	if err := yaml.Unmarshal(documentBytes, &document); err == nil {
+		metadata.Scope = strings.TrimSpace(document.Scope)
+		metadata.SubjectID = strings.TrimSpace(firstProvenanceString(document.SubjectID, document.Subject))
+		metadata.Models = append(metadata.Models, document.ReviewerModels...)
+		metadata.Models = append(metadata.Models, document.Reviewers...)
+		metadata.Models = append(metadata.Models, document.Models...)
+		metadata.Models = append(metadata.Models, document.ReviewerModel, document.ModelFamily, document.Model)
+	}
+
+	structuredComplete := strings.TrimSpace(metadata.Scope) != "" &&
+		strings.TrimSpace(metadata.SubjectID) != "" &&
+		len(provenanceStringSet(metadata.Models)) > 0
+	if !structuredComplete {
+		for _, line := range strings.Split(strings.ReplaceAll(text, "\r", "\n"), "\n") {
+			line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "-*"))
+			key, value, found := strings.Cut(line, "=")
+			if !found {
+				key, value, found = strings.Cut(line, ":")
+			}
+			if !found {
+				continue
+			}
+			key = strings.ToLower(strings.Trim(strings.TrimSpace(key), "`\"'"))
+			value = strings.TrimSpace(strings.Trim(value, "`\"' "))
+			switch key {
+			case "scope":
+				if metadata.Scope != "" && !strings.EqualFold(metadata.Scope, value) {
+					return provenanceReceiptMetadata{}, errors.New("receipt scope fields disagree")
+				}
+				metadata.Scope = value
+			case "subject_id", "subject":
+				if metadata.SubjectID != "" && !strings.EqualFold(metadata.SubjectID, value) {
+					return provenanceReceiptMetadata{}, errors.New("receipt subject fields disagree")
+				}
+				metadata.SubjectID = value
+			case "reviewer_models", "reviewers", "models":
+				metadata.Models = append(metadata.Models, parseProvenanceReceiptList(value)...)
+			case "reviewer_model", "model_family", "model":
+				metadata.Models = append(metadata.Models, value)
+			}
+		}
+	}
+	metadata.Scope = strings.TrimSpace(metadata.Scope)
+	metadata.SubjectID = strings.TrimSpace(metadata.SubjectID)
+	models := provenanceStringSet(metadata.Models)
+	metadata.Models = metadata.Models[:0]
+	for model := range models {
+		metadata.Models = append(metadata.Models, model)
+	}
+	sort.Strings(metadata.Models)
+	switch {
+	case metadata.Scope == "":
+		return provenanceReceiptMetadata{}, errors.New("receipt bytes do not declare scope")
+	case metadata.SubjectID == "":
+		return provenanceReceiptMetadata{}, errors.New("receipt bytes do not declare subject_id")
+	case len(metadata.Models) == 0:
+		return provenanceReceiptMetadata{}, errors.New("receipt bytes do not declare a reviewer model")
+	}
+	return metadata, nil
+}
+
+func parseProvenanceReceiptList(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimPrefix(raw, "[")
+	raw = strings.TrimSuffix(raw, "]")
+	return strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';'
+	})
+}
+
+func provenanceStringSet(values []string) map[string]bool {
+	set := map[string]bool{}
+	for _, value := range values {
+		value = strings.ToLower(strings.Trim(strings.TrimSpace(value), "\"'` "))
+		if value != "" {
+			set[value] = true
+		}
+	}
+	return set
+}
+
+func equalProvenanceStringSets(left, right map[string]bool) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for value := range left {
+		if !right[value] {
+			return false
+		}
+	}
+	return true
+}
+
 func validateProvenanceEvents(ctx context.Context, root string, events []CitedPhaseEvent, report *ProvenanceReport) error {
+	if len(events) == 0 {
+		report.Violations = append(report.Violations, ProvenanceViolation{
+			Code: "PROVENANCE_EVENT_SEQUENCE_INVALID", FieldPath: "events",
+			Message: "at least one verified event is required",
+		})
+		return provenanceReportError(*report)
+	}
 	var previousSeq int
 	var previousTime time.Time
 	for index, event := range events {
 		sequence := event.EventSeq
+		if event.EventSeq != 0 && event.Sequence != 0 && event.EventSeq != event.Sequence {
+			report.Violations = append(report.Violations, ProvenanceViolation{
+				Code: "PROVENANCE_EVENT_SEQUENCE_INVALID", FieldPath: fmt.Sprintf("events[%d]", index),
+				Message: "event sequence aliases disagree",
+			})
+			continue
+		}
 		if sequence == 0 {
 			sequence = event.Sequence
 		}
 		stamp := firstProvenanceString(event.TimestampUTC, event.Timestamp)
+		if event.TimestampUTC != "" && event.Timestamp != "" && event.TimestampUTC != event.Timestamp {
+			report.Violations = append(report.Violations, ProvenanceViolation{
+				Code: "PROVENANCE_EVENT_SEQUENCE_INVALID", FieldPath: fmt.Sprintf("events[%d].timestamp_utc", index),
+				Message: "event timestamp aliases disagree",
+			})
+			continue
+		}
 		oid := strings.TrimSpace(firstProvenanceString(event.CommitOID, event.CommitSHA))
-		if sequence < previousSeq {
+		if event.CommitOID != "" && event.CommitSHA != "" && !strings.EqualFold(event.CommitOID, event.CommitSHA) {
+			report.Violations = append(report.Violations, ProvenanceViolation{
+				Code: "PROVENANCE_COMMIT_NOT_FOUND", FieldPath: fmt.Sprintf("events[%d].commit_oid", index),
+				Message: "event commit aliases disagree",
+			})
+			continue
+		}
+		if sequence != index+1 || sequence <= previousSeq {
 			report.Violations = append(report.Violations, ProvenanceViolation{
 				Code: "PROVENANCE_EVENT_SEQUENCE_INVALID", FieldPath: fmt.Sprintf("events[%d].event_seq", index),
-				Message: "event sequence decreased",
+				Message: "event sequence must be a contiguous positive 1..N series",
 			})
 			continue
 		}
@@ -505,15 +747,34 @@ func firstProvenanceString(values ...string) string {
 	return ""
 }
 
-func provenanceStringSet(values []string) map[string]bool {
-	out := map[string]bool{}
+func normalizeProvenanceReceiptPath(value string) (string, error) {
+	value = strings.TrimSpace(strings.ReplaceAll(value, `\`, "/"))
+	if value == "" || path.IsAbs(value) || strings.ContainsRune(value, 0) {
+		return "", errors.New("receipt path is not workspace-relative")
+	}
+	clean := path.Clean(value)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || clean != value {
+		return "", errors.New("receipt path is not a clean workspace-relative path")
+	}
+	return clean, nil
+}
+
+func firstProvenanceBytes(values ...[]byte) ([]byte, bool) {
+	var selected []byte
+	ambiguous := false
 	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value != "" {
-			out[value] = true
+		if len(value) == 0 {
+			continue
+		}
+		if len(selected) == 0 {
+			selected = append([]byte(nil), value...)
+			continue
+		}
+		if !bytes.Equal(selected, value) {
+			ambiguous = true
 		}
 	}
-	return out
+	return selected, ambiguous
 }
 
 func provenanceReportError(report ProvenanceReport) error {

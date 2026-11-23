@@ -124,6 +124,9 @@ func BuildProgressReport(nowUTC time.Time, in ProgressReportInput) (ProgressRepo
 	report.AggregateShipmentTasksDone = fmt.Sprintf("%d/%d", aggregateDone, len(in.Items))
 
 	for index, blocker := range in.Blockers {
+		if !blocker.CriticalPath {
+			continue
+		}
 		if blocker.OpenedAtUTC.IsZero() {
 			return report, fmt.Errorf("blocker %d has no opened_at_utc", index)
 		}

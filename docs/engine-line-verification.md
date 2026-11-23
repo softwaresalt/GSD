@@ -24,7 +24,7 @@ number alone.**
 
 ## Single source of truth
 
-Three artifacts must always name the same verified set and are changed together:
+Four artifacts must always name the same verified set and are changed together:
 
 1. The variable `VerifiedCascadeEngineMinorLines` in
    `internal/gates/engine_registry.go` (currently `[]string{"1.13"}`),
@@ -35,6 +35,8 @@ Three artifacts must always name the same verified set and are changed together:
    `.github/policies/workflow-policies.md` (currently `1.13`).
 3. The `shipment-reconcile` skill, `templates/skills/shipment-reconcile/SKILL.md.tmpl`
    and its installed copy `.github/skills/shipment-reconcile/SKILL.md`.
+4. `.gsd/config.yaml`, whose `backlog.verified_cascade_minor_lines` and
+   `backlog.verified_minor_lines` lists remain pinned to the same `1.13` line.
 
 The gate function is `AssessCascadeEngineSemantics` (`internal/gates/engine_registry.go`), and
 `SelectClosePath` composes it with the classifier verdict. A close consults the
@@ -66,15 +68,17 @@ revalidation halts the close; it is never a permission to switch to `SAFE_CLOSE`
    the engine version probe on the same surface (CLI or MCP) that the close
    path will invoke.
 4. Compare the candidate's `ArchiveItem` and `ShipShipment` cascade semantics with
-   the verified facts at `v1.13.0` in `internal/core/archive.go`:
+   the repository-pinned `v1.13.0` / `5d47e8d` facts in
+   `internal/gates/engine_registry.go` and this runbook's **Verified lines**
+   record:
    * an already-archived out-of-manifest `parent_id` descendant is left untouched;
    * a linked deliberation that is not an explicit manifest member is left
      independent;
    * `ArchiveItem` side effects (linked stash archival) are unchanged.
 5. Only if every comparison matches, update `VerifiedCascadeEngineMinorLines` and the
-   affected `BacklogitEngineCompatibilityRegistry` entries, the P-015 token, and
-   the `shipment-reconcile` skill in one change, and extend the pin tests in
-   `internal/gates/engine_registry_test.go`.
+   affected `BacklogitEngineCompatibilityRegistry` entries, the P-015 token,
+   `.gsd/config.yaml`, and the `shipment-reconcile` skill in one change, and extend
+   the pin tests in `internal/gates/engine_registry_test.go`.
 6. Record the probe (version, commit, surface, comparison result) in
    [Backlogit Compatibility Matrix](backlogit-compatibility-matrix.md).
 

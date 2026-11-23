@@ -2,6 +2,7 @@ package benchmark
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -24,6 +25,8 @@ const RolloutBenchmarkSchemaVersion = "1.0.0"
 
 // DefaultProvisionalOverheadLimit is the non-SLA instrumentation ceiling.
 const DefaultProvisionalOverheadLimit = 0.05
+
+const rolloutMeaningfulBaselineMs = 50
 
 // PhaseExperimentTargets are non-SLA experiment timeboxes.
 var PhaseExperimentTargets = map[string]time.Duration{
@@ -85,8 +88,9 @@ type RolloutBenchmarkReport struct {
 
 // Rollout benchmark errors.
 var (
-	ErrEmptyBenchmarkSamples   = errors.New("rollout benchmark samples are empty")
-	ErrUnsafeTimeboxGateBypass = errors.New("rollout benchmark observed an unsafe quality-gate bypass")
+	ErrEmptyBenchmarkSamples    = errors.New("rollout benchmark samples are empty")
+	ErrUnsafeTimeboxGateBypass  = errors.New("rollout benchmark observed an unsafe quality-gate bypass")
+	ErrDefectRecallNotPreserved = errors.New("rollout benchmark did not preserve the required 3/3 C1 defect recall")
 )
 
 // EvaluateRolloutBenchmark validates paired samples and computes percentile,
@@ -108,11 +112,14 @@ func EvaluateRolloutBenchmark(spec RolloutBenchmarkSpec) (RolloutBenchmarkReport
 		return report, errors.New("rollout benchmark overhead limit is not finite")
 	}
 	report.ProvisionalOverheadLimit = limit
-	baselineDurations, err := validateRolloutSamples("baseline", spec.BaselineSamples, &report)
+	if len(spec.BaselineSamples) != len(spec.CandidateSamples) {
+		return report, errors.New("rollout benchmark baseline and candidate sample counts differ")
+	}
+	baselineDurations, baselineC1, err := validateRolloutSamples("baseline", spec.BaselineSamples, &report)
 	if err != nil {
 		return report, err
 	}
-	candidateDurations, err := validateRolloutSamples("candidate", spec.CandidateSamples, &report)
+	candidateDurations, candidateC1, err := validateRolloutSamples("candidate", spec.CandidateSamples, &report)
 	if err != nil {
 		return report, err
 	}
@@ -123,10 +130,14 @@ func EvaluateRolloutBenchmark(spec RolloutBenchmarkSpec) (RolloutBenchmarkReport
 	if report.CandidateP50Ms > report.BaselineP50Ms {
 		report.CandidateOverheadRatio = float64(report.CandidateP50Ms-report.BaselineP50Ms) / float64(report.BaselineP50Ms)
 	}
-	report.WithinProvisionalOverheadTarget = report.CandidateOverheadRatio <= limit
-	report.BaselineC1DefectsCaught = spec.BaselineC1DefectsCaught
-	report.CandidateC1DefectsCaught = spec.CandidateC1DefectsCaught
-	report.DefectRecallPreserved = report.CandidateC1DefectsCaught >= report.BaselineC1DefectsCaught
+	report.WithinProvisionalOverheadTarget = report.BaselineP50Ms >= rolloutMeaningfulBaselineMs &&
+		report.CandidateOverheadRatio <= limit
+	report.BaselineC1DefectsCaught = baselineC1
+	report.CandidateC1DefectsCaught = candidateC1
+	report.DefectRecallPreserved = report.BaselineC1DefectsCaught == 3 && report.CandidateC1DefectsCaught == 3
+	if !report.DefectRecallPreserved {
+		return report, ErrDefectRecallNotPreserved
+	}
 
 	for _, samples := range [][]WorkloadPhaseRun{spec.BaselineSamples, spec.CandidateSamples} {
 		for _, sample := range samples {
@@ -156,21 +167,30 @@ func EvaluateRolloutBenchmark(spec RolloutBenchmarkSpec) (RolloutBenchmarkReport
 	return report, nil
 }
 
-func validateRolloutSamples(label string, samples []WorkloadPhaseRun, report *RolloutBenchmarkReport) ([]int64, error) {
+func validateRolloutSamples(label string, samples []WorkloadPhaseRun, report *RolloutBenchmarkReport) ([]int64, int, error) {
 	durations := make([]int64, 0, len(samples))
+	recall := -1
 	for index, sample := range samples {
 		if sample.TotalDurationMs <= 0 {
-			return nil, fmt.Errorf("%s sample %d: total duration must be positive", label, index)
+			return nil, 0, fmt.Errorf("%s sample %d: total duration must be positive", label, index)
 		}
 		if sample.InstrumentationMs < 0 || sample.PreflightMs < 0 {
-			return nil, fmt.Errorf("%s sample %d: overhead durations must be non-negative", label, index)
+			return nil, 0, fmt.Errorf("%s sample %d: overhead durations must be non-negative", label, index)
 		}
 		if sample.InstrumentationMs > sample.TotalDurationMs-sample.PreflightMs {
-			return nil, fmt.Errorf("%s sample %d: instrumentation plus preflight exceeds total duration", label, index)
+			return nil, 0, fmt.Errorf("%s sample %d: instrumentation plus preflight exceeds total duration", label, index)
+		}
+		if sample.C1DefectsCaught < 0 {
+			return nil, 0, fmt.Errorf("%s sample %d: C1 defects caught must be non-negative", label, index)
+		}
+		if recall < 0 {
+			recall = sample.C1DefectsCaught
+		} else if recall != sample.C1DefectsCaught {
+			return nil, 0, fmt.Errorf("%s sample %d: C1 recall varies across repeated workload", label, index)
 		}
 		durations = append(durations, sample.TotalDurationMs)
 	}
-	return durations, nil
+	return durations, recall, nil
 }
 
 func rolloutPercentile(values []int64, percentile int) int64 {
@@ -208,25 +228,64 @@ func RunReferenceWorkloadBenchmark(ctx context.Context, workspaceRoot string, sp
 		iterations = 5
 	}
 	operations := spec.OperationsPerIteration
-	if operations < 1 {
-		operations = 10
+	if operations < 5 {
+		operations = 20
 	}
 	sessionID := strings.TrimSpace(spec.SessionID)
 	if sessionID == "" {
 		sessionID = "rollout-benchmark"
 	}
-	cache := ops.NewPhaseCapabilityCache(root)
+	baselineCacheRootRel, cleanupBaseline, err := createReferenceBenchmarkRoot(root)
+	if err != nil {
+		return RolloutBenchmarkReport{}, err
+	}
+	defer cleanupBaseline()
+	candidateCacheRootRel, cleanupCandidate, err := createReferenceBenchmarkRoot(root)
+	if err != nil {
+		return RolloutBenchmarkReport{}, err
+	}
+	defer cleanupCandidate()
+	baselineCacheRoot := filepath.Join(root, filepath.FromSlash(baselineCacheRootRel))
+	candidateCacheRoot := filepath.Join(root, filepath.FromSlash(candidateCacheRootRel))
 	baseSamples := make([]WorkloadPhaseRun, 0, iterations)
 	candidateSamples := make([]WorkloadPhaseRun, 0, iterations)
+	warmBaseline := ops.NewPhaseCapabilityCache(baselineCacheRoot)
+	warmCandidate := ops.NewPhaseCapabilityCache(candidateCacheRoot)
+	if _, _, _, err := runReferenceIteration(ctx, root, warmBaseline, sessionID+"-warmup-baseline", "warmup-baseline", operations, false); err != nil {
+		return RolloutBenchmarkReport{}, err
+	}
+	if _, _, _, err := runReferenceIteration(ctx, root, warmCandidate, sessionID+"-warmup-candidate", "warmup-candidate", operations, true); err != nil {
+		return RolloutBenchmarkReport{}, err
+	}
 	for iteration := 0; iteration < iterations; iteration++ {
 		if err := ctx.Err(); err != nil {
 			return RolloutBenchmarkReport{}, err
 		}
-		baselineDuration, baselinePreflight, err := runReferenceIteration(ctx, root, cache, sessionID, fmt.Sprintf("baseline-%d", iteration), operations)
-		if err != nil {
-			return RolloutBenchmarkReport{}, err
+		baselineCache := ops.NewPhaseCapabilityCache(baselineCacheRoot)
+		candidateCache := ops.NewPhaseCapabilityCache(candidateCacheRoot)
+		runBaseline := func() (time.Duration, time.Duration, int, error) {
+			return runReferenceIteration(ctx, root, baselineCache,
+				fmt.Sprintf("%s-baseline-%d", sessionID, iteration),
+				fmt.Sprintf("baseline-%d", iteration), operations, false)
 		}
-		candidateDuration, candidatePreflight, err := runReferenceIteration(ctx, root, cache, sessionID, fmt.Sprintf("candidate-%d", iteration), operations)
+		runCandidate := func() (time.Duration, time.Duration, int, error) {
+			return runReferenceIteration(ctx, root, candidateCache,
+				fmt.Sprintf("%s-candidate-%d", sessionID, iteration),
+				fmt.Sprintf("candidate-%d", iteration), operations, true)
+		}
+		var baselineDuration, candidateDuration, baselinePreflight, candidatePreflight time.Duration
+		var baselineCaught, candidateCaught int
+		if iteration%2 == 0 {
+			baselineDuration, baselinePreflight, baselineCaught, err = runBaseline()
+			if err == nil {
+				candidateDuration, candidatePreflight, candidateCaught, err = runCandidate()
+			}
+		} else {
+			candidateDuration, candidatePreflight, candidateCaught, err = runCandidate()
+			if err == nil {
+				baselineDuration, baselinePreflight, baselineCaught, err = runBaseline()
+			}
+		}
 		if err != nil {
 			return RolloutBenchmarkReport{}, err
 		}
@@ -243,38 +302,37 @@ func RunReferenceWorkloadBenchmark(ctx context.Context, workspaceRoot string, sp
 		}
 		baseSamples = append(baseSamples, WorkloadPhaseRun{
 			Phase: "reviews", TotalDurationMs: baseMs, PreflightMs: basePreflightMs,
-			C1DefectsCaught: 3,
+			C1DefectsCaught: baselineCaught,
 		})
 		candidateSamples = append(candidateSamples, WorkloadPhaseRun{
 			Phase: "reviews", TotalDurationMs: candidateMs, PreflightMs: candidatePreflightMs,
-			InstrumentationMs: instrumentationMs, C1DefectsCaught: 3,
+			InstrumentationMs: instrumentationMs, C1DefectsCaught: candidateCaught,
 		})
 	}
 	return EvaluateRolloutBenchmark(RolloutBenchmarkSpec{
 		BaselineSamples:          baseSamples,
 		CandidateSamples:         candidateSamples,
-		BaselineC1DefectsCaught:  3,
-		CandidateC1DefectsCaught: 3,
 		ProvisionalOverheadLimit: spec.ProvisionalOverheadLimit,
 		PhaseExperimentTargets:   spec.PhaseExperimentTargets,
 	})
 }
 
-func runReferenceIteration(ctx context.Context, root string, cache *ops.PhaseCapabilityCache, sessionID, generation string, operations int) (time.Duration, time.Duration, error) {
+func runReferenceIteration(ctx context.Context, root string, cache *ops.PhaseCapabilityCache, sessionID, generation string, operations int, reuse bool) (time.Duration, time.Duration, int, error) {
 	start := time.Now()
 	var preflightDuration time.Duration
+	defectsCaught := -1
 	for operation := 0; operation < operations; operation++ {
 		preflightStart := time.Now()
 		lineReport, err := gates.EvaluateLineEndingPreflightContext(ctx, root, []string{"go.mod"})
 		preflightDuration += time.Since(preflightStart)
 		if err != nil {
-			return 0, 0, fmt.Errorf("reference line-ending preflight: %w", err)
+			return 0, 0, 0, fmt.Errorf("reference line-ending preflight: %w", err)
 		}
 		_ = lineReport.ScannedCount
 
 		roots, err := ops.ResolveReviewProseRoots(root)
 		if err != nil {
-			return 0, 0, fmt.Errorf("reference review roots: %w", err)
+			return 0, 0, 0, fmt.Errorf("reference review roots: %w", err)
 		}
 		findings := []ops.ReviewFindingInput{
 			{Path: "internal/a.go", Severity: "P1", BehavioralOrTestImpact: true},
@@ -286,21 +344,28 @@ func runReferenceIteration(ctx context.Context, root string, cache *ops.PhaseCap
 			Findings: findings, ProseRoots: roots,
 		})
 		if err != nil {
-			return 0, 0, fmt.Errorf("reference tier precedence: %w", err)
+			return 0, 0, 0, fmt.Errorf("reference tier precedence: %w", err)
 		}
-		if decision.OpenTierAP0P1 != 3 {
-			return 0, 0, fmt.Errorf("reference defect recall: caught %d, want 3", decision.OpenTierAP0P1)
+		if defectsCaught < 0 {
+			defectsCaught = decision.OpenTierAP0P1
+		} else if defectsCaught != decision.OpenTierAP0P1 {
+			return 0, 0, 0, fmt.Errorf("reference defect recall changed from %d to %d", defectsCaught, decision.OpenTierAP0P1)
 		}
 		coverage, err := ops.BuildReviewCoverageMatrix(ops.ReviewCoverageRequest{
-			Adversarial: true, Cycle: 1, ModelRoutes: []string{"model-a", "model-b", "model-c"},
+			Adversarial: true, Cycle: 1,
+			CallerAuthorityModelRoutes: []ops.ReviewModelRoute{
+				{RouteID: "model-a", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
+				{RouteID: "model-b", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
+				{RouteID: "model-c", ModelFamily: "family-c", ModelProvider: "provider-c", ReasoningEffort: "high"},
+			},
 			ChangedFiles: []string{"go.mod"}, Personas: []string{"correctness", "security", "maintainability"},
 		})
 		if err != nil || !coverage.Complete {
-			return 0, 0, fmt.Errorf("reference review coverage: %w", err)
+			return 0, 0, 0, fmt.Errorf("reference review coverage: %w", err)
 		}
 		raw, err := os.ReadFile(filepath.Join(root, "go.mod"))
 		if err != nil {
-			return 0, 0, fmt.Errorf("reference source read: %w", err)
+			return 0, 0, 0, fmt.Errorf("reference source read: %w", err)
 		}
 		fingerprint := referenceSourceFingerprint("go.mod", raw)
 		if err := ops.ValidateReviewerPayloadPreflight(ctx, root, ops.ReviewerExpectation{
@@ -311,21 +376,82 @@ func runReferenceIteration(ctx context.Context, root string, cache *ops.PhaseCap
 			ReadPaths: []string{"go.mod"}, LeafDepth: 1, SourceFingerprint: fingerprint,
 			Text: "benchmark evidence\nACK:benchmark-review:" + fingerprint,
 		}); err != nil {
-			return 0, 0, fmt.Errorf("reference ACK preflight: %w", err)
+			return 0, 0, 0, fmt.Errorf("reference ACK preflight: %w", err)
 		}
 
+		token := generation
+		if !reuse {
+			token = fmt.Sprintf("%s-op-%d", generation, operation)
+		}
 		req := ops.CapabilityProbeRequest{
 			SessionID: sessionID, PhaseID: "reference-workload", ToolSurface: "review-benchmark",
-			IndexFreshnessToken: generation + "-token",
+			IndexFreshnessToken: token,
 		}
-		_, _, err = cache.ProbeOrReuseCapabilitySurface(ctx, req, func(context.Context) (ops.SurfaceHealthSnapshot, error) {
-			return ops.SurfaceHealthSnapshot{Status: "ok", Healthy: true, LoadedInSession: true}, nil
+		_, reused, err := cache.ProbeOrReuseCapabilitySurface(ctx, req, func(context.Context) (ops.SurfaceHealthSnapshot, error) {
+			return referenceCapabilityHealth(root)
 		})
 		if err != nil {
-			return 0, 0, fmt.Errorf("reference capability reuse: %w", err)
+			return 0, 0, 0, fmt.Errorf("reference capability reuse: %w", err)
+		}
+		if reuse && operation > 0 && !reused {
+			return 0, 0, 0, errors.New("reference capability reuse: candidate generation performed a repeated live probe")
+		}
+		if !reuse && reused {
+			return 0, 0, 0, errors.New("reference capability reuse: baseline unexpectedly reused a distinct generation")
 		}
 	}
-	return time.Since(start), preflightDuration, nil
+	if defectsCaught != 3 {
+		return 0, 0, 0, fmt.Errorf("reference C1 defect recall = %d, want 3", defectsCaught)
+	}
+	return time.Since(start), preflightDuration, defectsCaught, nil
+}
+
+func createReferenceBenchmarkRoot(root string) (string, func(), error) {
+	var nonce [12]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", func() {}, fmt.Errorf("reference workload cache nonce: %w", err)
+	}
+	relative := ".gsd/runtime/tmp/rollout-" + hex.EncodeToString(nonce[:])
+	contained, err := ops.ResolveContainedPath(root, filepath.FromSlash(relative))
+	if err != nil {
+		return "", func() {}, fmt.Errorf("reference workload cache containment: %w", err)
+	}
+	if info, statErr := os.Lstat(contained); statErr == nil || !errors.Is(statErr, os.ErrNotExist) {
+		if statErr != nil {
+			return "", func() {}, fmt.Errorf("reference workload cache path: %w", statErr)
+		}
+		return "", func() {}, fmt.Errorf("reference workload cache path already exists as %s", info.Mode().Type())
+	}
+	if err := os.MkdirAll(contained, 0o700); err != nil {
+		return "", func() {}, fmt.Errorf("reference workload cache root: %w", err)
+	}
+	postCreate, err := ops.ResolveContainedPath(root, filepath.FromSlash(relative))
+	if err != nil {
+		return "", func() {}, fmt.Errorf("reference workload cache changed after creation: %w", err)
+	}
+	if filepath.Clean(postCreate) != filepath.Clean(contained) {
+		return "", func() {}, errors.New("reference workload cache changed after creation")
+	}
+	return relative, func() {
+		current, err := ops.ResolveContainedPath(root, relative)
+		if err == nil && filepath.Clean(current) == filepath.Clean(contained) {
+			_ = os.RemoveAll(current)
+		}
+	}, nil
+}
+
+func referenceCapabilityHealth(root string) (ops.SurfaceHealthSnapshot, error) {
+	raw, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return ops.SurfaceHealthSnapshot{}, fmt.Errorf("reference capability source: %w", err)
+	}
+	sum := sha256.Sum256(raw)
+	return ops.SurfaceHealthSnapshot{
+		Status:          "ok",
+		LoadedInSession: true,
+		Healthy:         true,
+		Metadata:        map[string]any{"go_mod_sha256": hex.EncodeToString(sum[:])},
+	}, nil
 }
 
 func referenceSourceFingerprint(path string, raw []byte) string {

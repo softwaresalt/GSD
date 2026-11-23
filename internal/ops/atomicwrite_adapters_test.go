@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestR12CrossRuntimeProducerParity(t *testing.T) {
@@ -44,9 +46,9 @@ func TestR12CrossRuntimeProducerParity(t *testing.T) {
 		{name: "multiple_boms", rel: "docs/boms.md", data: []byte("\xef\xbb\xbf\xef\xbb\xbftext")},
 		{name: "only_newlines", rel: "docs/nl.md", data: []byte("\r\n\n")},
 		{name: "bat_crlf_exception", rel: "scripts/build.bat", data: []byte("\xef\xbb\xbf@echo off\necho hi\n\n")},
-		{name: "cmd_crlf_exception", rel: "scripts/run.cmd", data: []byte("@echo off\recho ok")},
+		{name: "dotfile_cmd_crlf_exception", rel: "scripts/.cmd", data: []byte("@echo off\recho ok")},
 		{name: "raw_unmanaged", rel: "logs/stdout.raw", data: []byte("\xef\xbb\xbfraw\r\n\r\n")},
-		{name: "patch_unmanaged", rel: "diffs/a.patch", data: []byte("diff --git a/x b/x\r\n")},
+		{name: "dotfile_patch_unmanaged", rel: "diffs/.patch", data: []byte("diff --git a/x b/x\r\n")},
 		{name: "golden_unmanaged", rel: "testdata/x.golden", data: []byte("\xef\xbb\xbfgolden\r\n")},
 		{name: "archive_unmanaged", rel: ".backlogit/archive/244-S.md", data: []byte("\xef\xbb\xbf---\r\nid: 244-S\r\n---")},
 		{name: "binary_nul_bytes", rel: "docs/has_nul.md", data: []byte("abc\x00def\r\n")},
@@ -345,6 +347,126 @@ func TestR12CrossRuntimeProducerParity(t *testing.T) {
 		assertNoManagedWriteTemps(t, moved)
 	})
 
+	t.Run("cooperative_competing_writers_are_serialized_without_leaks", func(t *testing.T) {
+		if !pythonOK {
+			t.Skip("cooperative writer regression requires Python")
+		}
+		root := t.TempDir()
+		target := filepath.Join(root, "note.md")
+		if err := os.WriteFile(target, []byte("old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		firstHook := make(chan struct{})
+		releaseFirst := make(chan struct{})
+		var hookOnce sync.Once
+		oldHook := managedWriteCommitHook
+		managedWriteCommitHook = func(path string) {
+			if path != target {
+				return
+			}
+			hookOnce.Do(func() {
+				close(firstHook)
+				<-releaseFirst
+			})
+		}
+		defer func() { managedWriteCommitHook = oldHook }()
+
+		type result struct {
+			name string
+			err  error
+		}
+		results := make(chan result, 2)
+		go func() {
+			results <- result{name: "writer-one", err: WriteManagedTextInRootViaPython(
+				context.Background(), pythonBin, root, "note.md", []byte("writer one\n"),
+			)}
+		}()
+		<-firstHook
+		go func() {
+			results <- result{name: "writer-two", err: WriteManagedTextInRootViaPython(
+				context.Background(), pythonBin, root, "note.md", []byte("writer two\n"),
+			)}
+		}()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			temps := 0
+			for _, entry := range entries {
+				if strings.Contains(entry.Name(), ".tmp.") {
+					temps++
+				}
+			}
+			if temps == 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: second writer did not stage before the deadline", marker)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		close(releaseFirst)
+		first, second := <-results, <-results
+		successes := 0
+		conflicts := 0
+		for _, outcome := range []result{first, second} {
+			switch {
+			case outcome.err == nil:
+				successes++
+			case errors.Is(outcome.err, ErrPathEscape):
+				conflicts++
+			default:
+				t.Fatalf("%s: %s: unexpected cooperative writer result: %v", marker, outcome.name, outcome.err)
+			}
+		}
+		if successes != 1 || conflicts != 1 {
+			t.Fatalf("%s: writer outcomes=%#v %#v", marker, first, second)
+		}
+		managedWriteCommitHook = oldHook
+		assertNoManagedWriteTemps(t, root)
+		got, err := os.ReadFile(target)
+		if err != nil || string(got) != "writer one\n" {
+			t.Fatalf("%s: committed bytes=%q err=%v", marker, got, err)
+		}
+	})
+
+	t.Run("temporary replacement immediately before rename is refused", func(t *testing.T) {
+		if !pythonOK {
+			t.Skip("managed producer regression requires Python")
+		}
+		root := t.TempDir()
+		target := filepath.Join(root, "note.md")
+		if err := os.WriteFile(target, []byte("old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		oldHook := managedWritePreRenameHook
+		var displaced string
+		managedWritePreRenameHook = func(_ string, tmpLeaf string) {
+			tmpPath := filepath.Join(root, tmpLeaf)
+			displaced = filepath.Join(root, "displaced-"+tmpLeaf)
+			if err := os.Rename(tmpPath, displaced); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(tmpPath, []byte("replacement\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		defer func() { managedWritePreRenameHook = oldHook }()
+		err := WriteManagedTextInRootViaPython(context.Background(), pythonBin, root, "note.md", []byte("new\n"))
+		managedWritePreRenameHook = oldHook
+		if !errors.Is(err, ErrPathEscape) {
+			t.Fatalf("%s: replaced temporary error = %v, want ErrPathEscape", marker, err)
+		}
+		assertPathBytes(t, target, []byte("old\n"), true)
+		if displaced != "" {
+			_ = os.Remove(displaced)
+		}
+		assertNoManagedWriteTemps(t, root)
+	})
+
 	t.Run("posix_untrusted_parent_and_descendant_refusal", func(t *testing.T) {
 		if runtime.GOOS == "windows" || !pythonOK {
 			t.Skip("POSIX trust regression requires Python")
@@ -423,7 +545,7 @@ func assertNoManagedWriteTemps(t *testing.T, dir string) {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.Contains(name, ".tmp.") || strings.Contains(name, ".bak.") {
+		if strings.Contains(name, ".tmp.") || strings.Contains(name, ".bak.") || strings.Contains(name, ".managed-write.lock") {
 			t.Fatalf("managed-write temporary leaked in %s: %s", dir, name)
 		}
 	}

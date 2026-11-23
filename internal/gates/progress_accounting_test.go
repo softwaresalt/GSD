@@ -17,11 +17,15 @@ func TestProgressAccounting(t *testing.T) {
 		items = append(items, TrackedProgressItem{ID: string(rune('k' + i)), Origin: OriginSupportOrRepair, Done: true})
 	}
 	report, err := BuildProgressReport(now, ProgressReportInput{
-		Items: items, Blockers: []BlockerRecord{{ID: "blocker-1", OpenedAtUTC: now.Add(-90 * time.Second), CriticalPath: true}},
+		Items: items, Blockers: []BlockerRecord{
+			{ID: "blocker-1", OpenedAtUTC: now.Add(-90 * time.Second), CriticalPath: true},
+			{ID: "support-noise", OpenedAtUTC: now.Add(-24 * time.Hour)},
+		},
 		NextConcreteAction: "complete deliverable c",
 	})
 	if err != nil || report.OriginalDeliverablesDone != "2/7" || report.SupportOrRepairTasksDone != "7/7" ||
-		report.AggregateShipmentTasksDone != "9/14" || report.FeatureComplete || report.MaxBlockerAgeSeconds != 90 {
+		report.AggregateShipmentTasksDone != "9/14" || report.FeatureComplete ||
+		len(report.CriticalPathBlockers) != 1 || report.MaxBlockerAgeSeconds != 90 {
 		t.Fatalf("%s: report=%#v err=%v", marker, report, err)
 	}
 	aggregate := 100.0 * 9.0 / 14.0

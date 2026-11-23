@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"strings"
@@ -87,14 +88,18 @@ type SuiteGovernanceRootTrust struct {
 	CanonicalBaselineTimeoutsSHA256 string            `json:"canonical_baseline_timeouts_sha256"`
 }
 
-// DefaultSuiteGovernanceRootTrust is derived deterministically from the
-// canonical compiled policy. The private root key is intentionally absent.
+// DefaultSuiteGovernanceRootTrust is the independently generated public
+// root-of-trust pin. The corresponding private key is never present in this
+// repository.
 var DefaultSuiteGovernanceRootTrust = buildDefaultSuiteRootTrust()
 
 func buildDefaultSuiteRootTrust() SuiteGovernanceRootTrust {
-	seed := sha256.Sum256([]byte("gsd-suite-governance-root-v1"))
-	private := ed25519.NewKeyFromSeed(seed[:])
-	pub := append(ed25519.PublicKey(nil), private.Public().(ed25519.PublicKey)...)
+	pub := ed25519.PublicKey{
+		0x3e, 0x77, 0xd2, 0x1f, 0x2e, 0xec, 0xfb, 0xda,
+		0x92, 0x9e, 0x45, 0xc6, 0xf4, 0xdf, 0xf3, 0x02,
+		0x4f, 0x6a, 0xec, 0x62, 0x27, 0xa6, 0x47, 0x6f,
+		0x01, 0x88, 0xed, 0xa8, 0xc6, 0x16, 0x14, 0x39,
+	}
 	pubDigest := sha256.Sum256(pub)
 	baselineDigest := sha256.Sum256([]byte(`{"default":600}`))
 	return SuiteGovernanceRootTrust{
@@ -122,22 +127,26 @@ type VerifiedOperatorTrustManifest struct {
 	TrustedPubKey          ed25519.PublicKey `json:"trusted_pub_key"`
 	PubKeySHA256           string            `json:"pubkey_sha256"`
 	BaselineTimeoutsSHA256 string            `json:"baseline_timeouts_sha256"`
+	TrustManifestSHA256    string            `json:"trust_manifest_sha256"`
 	SignatureValid         bool              `json:"signature_valid"`
 }
 
 // SuiteWaiver is an Ed25519-authorized exception for bounded skip/tag/timeout
 // changes.
 type SuiteWaiver struct {
-	OperatorID        string    `json:"operator_id"`
-	Scope             string    `json:"scope"`
-	ApprovedSkipFlags []string  `json:"approved_skip_flags,omitempty"`
-	ApprovedBuildTags []string  `json:"approved_build_tags,omitempty"`
-	MaxTimeoutSeconds int       `json:"max_timeout_seconds"`
-	IssuedAtUTC       time.Time `json:"issued_at_utc"`
-	ExpiresAtUTC      time.Time `json:"expires_at_utc"`
-	Reason            string    `json:"reason"`
-	Signature         []byte    `json:"signature"`
-	Authorization     []byte    `json:"authorization,omitempty"`
+	OperatorID           string    `json:"operator_id"`
+	RepositoryID         string    `json:"repository_id"`
+	TrustedBaseCommitOID string    `json:"trusted_base_commit_oid"`
+	TrustManifestSHA256  string    `json:"trust_manifest_sha256"`
+	Scope                string    `json:"scope"`
+	ApprovedSkipFlags    []string  `json:"approved_skip_flags,omitempty"`
+	ApprovedBuildTags    []string  `json:"approved_build_tags,omitempty"`
+	MaxTimeoutSeconds    int       `json:"max_timeout_seconds"`
+	IssuedAtUTC          time.Time `json:"issued_at_utc"`
+	ExpiresAtUTC         time.Time `json:"expires_at_utc"`
+	Reason               string    `json:"reason"`
+	Signature            []byte    `json:"signature"`
+	Authorization        []byte    `json:"authorization,omitempty"`
 }
 
 // SuiteGovernanceRequest is the candidate suite invocation to govern.
@@ -161,7 +170,9 @@ type SuiteGovernanceRequest struct {
 type TrustedSuiteGovernanceAuthority struct {
 	TrustedBaseEstablished             bool              `json:"trusted_base_established"`
 	TrustedPubKey                      ed25519.PublicKey `json:"trusted_pub_key,omitempty"`
+	RepositoryID                       string            `json:"repository_id,omitempty"`
 	TrustedBaseCommitOID               string            `json:"trusted_base_commit_oid,omitempty"`
+	TrustManifestSHA256                string            `json:"trust_manifest_sha256,omitempty"`
 	TrustedBaseSource                  string            `json:"trusted_base_source,omitempty"`
 	ScopeBaselineTimeoutsSec           map[string]int    `json:"scope_baseline_timeouts_sec,omitempty"`
 	DefaultBaselineTimeoutSec          int               `json:"default_baseline_timeout_sec,omitempty"`
@@ -449,11 +460,24 @@ func VerifySignedOperatorTrustManifest(manifestRaw []byte, rootTrust SuiteGovern
 	if err := decoder.Decode(&manifest); err != nil {
 		return VerifiedOperatorTrustManifest{}, fmt.Errorf("suite trust: manifest JSON: %w", err)
 	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return VerifiedOperatorTrustManifest{}, errors.New("suite trust: manifest JSON has trailing data")
+	}
 	if strings.TrimSpace(manifest.RepoID) == "" || manifest.RepoID != expectedRepoID {
 		return VerifiedOperatorTrustManifest{}, errors.New("suite trust: repository binding mismatch")
 	}
 	if strings.TrimSpace(manifest.TrustedBaseOID) == "" {
 		return VerifiedOperatorTrustManifest{}, errors.New("suite trust: trusted base OID is missing")
+	}
+	trustedBaseOID := strings.ToLower(strings.TrimSpace(manifest.TrustedBaseOID))
+	decodedBaseOID, err := hex.DecodeString(trustedBaseOID)
+	if err != nil || (len(decodedBaseOID) != 20 && len(decodedBaseOID) != 32) {
+		return VerifiedOperatorTrustManifest{}, errors.New("suite trust: trusted base OID is not a commit object ID")
+	}
+	manifest.TrustedBaseOID = trustedBaseOID
+	if !validSuiteDigest(manifest.PubKeySHA256) || !validSuiteDigest(manifest.BaselineTimeoutsSHA256) {
+		return VerifiedOperatorTrustManifest{}, errors.New("suite trust: manifest pin digest is malformed")
 	}
 	if len(manifest.TrustedPubKey) != ed25519.PublicKeySize || len(manifest.Signature) != ed25519.SignatureSize {
 		return VerifiedOperatorTrustManifest{}, errors.New("suite trust: malformed public key or signature")
@@ -463,21 +487,23 @@ func VerifySignedOperatorTrustManifest(manifestRaw []byte, rootTrust SuiteGovern
 	if !strings.EqualFold(encodedKeyDigest, manifest.PubKeySHA256) {
 		return VerifiedOperatorTrustManifest{}, errors.New("suite trust: public-key digest mismatch")
 	}
-	if rootTrust.CanonicalWaiverPubKeySHA256 != "" && rootTrust.CanonicalWaiverPubKeySHA256 != manifest.PubKeySHA256 {
+	if rootTrust.CanonicalWaiverPubKeySHA256 != "" && !strings.EqualFold(rootTrust.CanonicalWaiverPubKeySHA256, manifest.PubKeySHA256) {
 		return VerifiedOperatorTrustManifest{}, errors.New("suite trust: waiver key differs from compiled pin")
 	}
-	if rootTrust.CanonicalBaselineTimeoutsSHA256 != "" && rootTrust.CanonicalBaselineTimeoutsSHA256 != manifest.BaselineTimeoutsSHA256 {
+	if rootTrust.CanonicalBaselineTimeoutsSHA256 != "" && !strings.EqualFold(rootTrust.CanonicalBaselineTimeoutsSHA256, manifest.BaselineTimeoutsSHA256) {
 		return VerifiedOperatorTrustManifest{}, errors.New("suite trust: baseline policy digest differs from compiled pin")
 	}
 	message := CanonicalOperatorTrustSigningPayload(manifest.RepoID, manifest.TrustedBaseOID, manifest.PubKeySHA256, manifest.BaselineTimeoutsSHA256)
 	if !ed25519.Verify(rootTrust.RootVerifyPubKey, message, manifest.Signature) {
 		return VerifiedOperatorTrustManifest{}, errors.New("suite trust: Ed25519 root signature verification failed")
 	}
+	manifestDigest := sha256.Sum256(manifestRaw)
 	return VerifiedOperatorTrustManifest{
 		RepoID: manifest.RepoID, TrustedBaseOID: manifest.TrustedBaseOID,
 		TrustedPubKey: ed25519.PublicKey(append([]byte(nil), manifest.TrustedPubKey...)),
 		PubKeySHA256:  manifest.PubKeySHA256, BaselineTimeoutsSHA256: manifest.BaselineTimeoutsSHA256,
-		SignatureValid: true,
+		TrustManifestSHA256: hex.EncodeToString(manifestDigest[:]),
+		SignatureValid:      true,
 	}, nil
 }
 
@@ -520,6 +546,9 @@ func EvaluateSuiteGovernance(nowUTC time.Time, req SuiteGovernanceRequest, auth 
 	if req.MaskedPackageFailures || len(req.PackageFailures) > 0 || len(req.OmittedPackages) > 0 {
 		return result, ErrMaskedCompositeSuiteFailure
 	}
+	if !req.CompositePassed && !req.CompositeSuitePassed {
+		return result, ErrMaskedCompositeSuiteFailure
+	}
 	needsWaiver := req.Waiver != nil || len(req.SkipFlags) > 0 || len(req.BuildTags) > 0 || req.TimeoutSeconds > authoritative
 	if !needsWaiver {
 		result.Passed = true
@@ -529,6 +558,11 @@ func EvaluateSuiteGovernance(nowUTC time.Time, req SuiteGovernanceRequest, auth 
 		return result, nil
 	}
 	if !trustedAuthority {
+		return result, ErrNoTrustedSuiteBaseline
+	}
+	if auth.TrustedBaseSource != "signed_operator_trust_manifest" ||
+		strings.TrimSpace(auth.RepositoryID) == "" ||
+		!validSuiteDigest(auth.TrustManifestSHA256) {
 		return result, ErrNoTrustedSuiteBaseline
 	}
 	if auth.CandidateBranchModifiedKeyOrPolicy {
@@ -548,18 +582,25 @@ func EvaluateSuiteGovernance(nowUTC time.Time, req SuiteGovernanceRequest, auth 
 	}
 	keyDigest := sha256.Sum256(auth.TrustedPubKey)
 	result.TrustedPubKeySHA256 = hex.EncodeToString(keyDigest[:])
-	if auth.TrustedBaseSource == "compiled_root_trust" &&
-		!strings.EqualFold(result.TrustedPubKeySHA256, DefaultSuiteGovernanceRootTrust.CanonicalWaiverPubKeySHA256) {
+	if !strings.EqualFold(result.TrustedPubKeySHA256, DefaultSuiteGovernanceRootTrust.CanonicalWaiverPubKeySHA256) {
 		return result, ErrUntrustedKeyOrPolicyRotation
 	}
-	if auth.ExpectedWaiverPubKeySHA256 != "" && !strings.EqualFold(auth.ExpectedWaiverPubKeySHA256, result.TrustedPubKeySHA256) {
+	if strings.TrimSpace(auth.ExpectedWaiverPubKeySHA256) == "" ||
+		!strings.EqualFold(auth.ExpectedWaiverPubKeySHA256, result.TrustedPubKeySHA256) {
 		return result, ErrUntrustedKeyOrPolicyRotation
 	}
 	waiver := req.Waiver
 	if waiver == nil {
 		return result, ErrWaiverAuthorizationMismatch
 	}
-	if strings.TrimSpace(waiver.OperatorID) == "" || strings.TrimSpace(waiver.Reason) == "" {
+	if strings.TrimSpace(waiver.OperatorID) == "" || strings.TrimSpace(waiver.Reason) == "" ||
+		strings.TrimSpace(waiver.RepositoryID) == "" || strings.TrimSpace(waiver.TrustedBaseCommitOID) == "" ||
+		!validSuiteDigest(waiver.TrustManifestSHA256) {
+		return result, ErrWaiverAuthorizationMismatch
+	}
+	if waiver.RepositoryID != auth.RepositoryID ||
+		waiver.TrustedBaseCommitOID != auth.TrustedBaseCommitOID ||
+		!strings.EqualFold(waiver.TrustManifestSHA256, auth.TrustManifestSHA256) {
 		return result, ErrWaiverAuthorizationMismatch
 	}
 	if waiver.IssuedAtUTC.IsZero() || waiver.ExpiresAtUTC.IsZero() || nowUTC.Before(waiver.IssuedAtUTC) || !nowUTC.Before(waiver.ExpiresAtUTC) {
@@ -593,6 +634,9 @@ func CanonicalSuiteWaiverPayload(waiver SuiteWaiver) []byte {
 	tags := strings.Join(sortedSuiteStrings(waiver.ApprovedBuildTags), ",")
 	return lengthPrefixSuiteStrings(
 		waiver.OperatorID,
+		waiver.RepositoryID,
+		waiver.TrustedBaseCommitOID,
+		waiver.TrustManifestSHA256,
 		waiver.Scope,
 		skips,
 		tags,
@@ -601,6 +645,11 @@ func CanonicalSuiteWaiverPayload(waiver SuiteWaiver) []byte {
 		waiver.ExpiresAtUTC.UTC().Format(time.RFC3339Nano),
 		waiver.Reason,
 	)
+}
+
+func validSuiteDigest(raw string) bool {
+	decoded, err := hex.DecodeString(strings.TrimSpace(raw))
+	return err == nil && len(decoded) == sha256.Size
 }
 
 // ValidateSuiteGovernancePolicy is the policy-shaped wrapper around

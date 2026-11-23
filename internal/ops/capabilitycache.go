@@ -27,7 +27,14 @@ const (
 	capabilityProbeLockLeaf = ".capability-health-cache.probe.lock"
 	capabilityCacheMaxBytes = 8 << 20
 	capabilityLockWait      = 5 * time.Second
+	capabilityProbeTimeout  = 5 * time.Second
 )
+
+// ErrCapabilityProbeReentrant reports a probe callback that tried to probe the
+// same workspace before the outer probe completed.
+var ErrCapabilityProbeReentrant = errors.New("capability cache: reentrant probe callback is forbidden")
+
+var errCapabilityProbeAborted = errors.New("capability cache: live probe leader terminated before returning")
 
 // SurfaceHealthSnapshot is the live result produced by one tool-surface probe.
 type SurfaceHealthSnapshot struct {
@@ -58,6 +65,7 @@ type CompactSurfaceProjection struct {
 	WorkspaceRootDigest string                `json:"workspace_root_canonical_digest"`
 	Health              SurfaceHealthSnapshot `json:"health"`
 	Reused              bool                  `json:"reused,omitempty"`
+	ProbeMarker         string                `json:"probe_marker,omitempty"`
 	DegradedLoggedOnce  bool                  `json:"degraded_logged_once,omitempty"`
 	CreatedAtUTC        string                `json:"created_at_utc,omitempty"`
 }
@@ -71,6 +79,7 @@ type CapabilityProbeEvent struct {
 	EventType                string            `json:"event_type"`
 	Reused                   bool              `json:"reused,omitempty"`
 	LiveProbe                bool              `json:"live_probe,omitempty"`
+	ProbeMarker              string            `json:"probe_marker,omitempty"`
 	LoadedInSession          bool              `json:"loaded_in_session,omitempty"`
 	DynamicSearchHits        int               `json:"dynamic_search_hits,omitempty"`
 	DegradedLoggedOnce       bool              `json:"degraded_logged_once,omitempty"`
@@ -95,6 +104,23 @@ type capabilityCacheDocument struct {
 type PhaseCapabilityCache struct {
 	WorkspaceRoot string
 	mu            sync.Mutex
+}
+
+type capabilityProbeFlight struct {
+	done       chan struct{}
+	projection CompactSurfaceProjection
+	err        error
+}
+
+var capabilityProbeCoordinator = struct {
+	sync.Mutex
+	flights map[string]*capabilityProbeFlight
+}{flights: map[string]*capabilityProbeFlight{}}
+
+type capabilityProbeContextKey struct{}
+
+type capabilityProbeContextMarker struct {
+	workspaceDigest string
 }
 
 // NewPhaseCapabilityCache creates a cache bound to one canonical workspace.
@@ -151,8 +177,11 @@ func (cache *PhaseCapabilityCache) ProbeOrReuseCapabilitySurface(ctx context.Con
 		return CompactSurfaceProjection{}, false, err
 	}
 	req = normalized
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
+	rootDigest := capabilityWorkspaceDigest(root)
+	if marker, ok := ctx.Value(capabilityProbeContextKey{}).(capabilityProbeContextMarker); ok &&
+		marker.workspaceDigest == rootDigest {
+		return CompactSurfaceProjection{}, false, ErrCapabilityProbeReentrant
+	}
 	runtimeRoot, err := ensureCapabilityRuntime(root)
 	if err != nil {
 		return CompactSurfaceProjection{}, false, err
@@ -164,95 +193,162 @@ func (cache *PhaseCapabilityCache) ProbeOrReuseCapabilitySurface(ctx context.Con
 		return CompactSurfaceProjection{}, false, err
 	}
 	key := capabilityProjectionKey(root, req)
-	if projection, ok := doc.Projections[key]; ok {
-		projection.Reused = true
-		event := capabilityEvent(req, "reuse", false)
-		event.Reused = true
-		event.LoadedInSession = projection.Health.LoadedInSession
-		if err := recordCapabilityMutation(ctx, root, func(current *capabilityCacheDocument) error {
-			current.Events = append(current.Events, event)
-			return nil
-		}); err != nil {
-			return CompactSurfaceProjection{}, false, err
-		}
-		return projection, true, nil
-	}
 	if err := verifyCapabilityGenerationAllowed(doc.Events, req); err != nil {
 		return CompactSurfaceProjection{}, false, err
 	}
+	if projection, ok := doc.Projections[key]; ok {
+		if err := verifyCapabilityProjectionBinding(root, req, projection, doc.Events); err != nil {
+			return CompactSurfaceProjection{}, false, err
+		}
+		reusedProjection, err := recordCapabilityReuse(ctx, root, req, projection)
+		if err != nil {
+			return CompactSurfaceProjection{}, false, err
+		}
+		return reusedProjection, true, nil
+	}
+	if capabilityGenerationProbed(doc.Events, req) {
+		return CompactSurfaceProjection{}, false, errors.New("capability cache: live probe exists but its projection is missing")
+	}
 
+	flight, leader := beginCapabilityProbeFlight(key)
+	if !leader {
+		select {
+		case <-ctx.Done():
+			return CompactSurfaceProjection{}, false, ctx.Err()
+		case <-flight.done:
+			if flight.err != nil {
+				return CompactSurfaceProjection{}, false, flight.err
+			}
+			projection := flight.projection
+			projection.Reused = true
+			reusedProjection, err := recordCapabilityReuse(ctx, root, req, projection)
+			if err != nil {
+				return CompactSurfaceProjection{}, false, err
+			}
+			return reusedProjection, true, nil
+		}
+	}
+	projection, err := cache.runCapabilityProbeLeader(ctx, root, runtimeRoot, req, probeFn, key, flight)
+	return projection, projection.Reused, err
+}
+
+func (cache *PhaseCapabilityCache) runCapabilityProbeLeader(
+	ctx context.Context,
+	root string,
+	runtimeRoot *os.Root,
+	req CapabilityProbeRequest,
+	probeFn func(context.Context) (SurfaceHealthSnapshot, error),
+	key string,
+	flight *capabilityProbeFlight,
+) (projection CompactSurfaceProjection, err error) {
+	returned := false
+	defer func() {
+		if returned {
+			completeCapabilityProbeFlight(key, flight, projection, err)
+			return
+		}
+		panicValue := recover()
+		flightErr := errCapabilityProbeAborted
+		if panicValue != nil {
+			flightErr = fmt.Errorf("%w: panic: %v", errCapabilityProbeAborted, panicValue)
+		}
+		completeCapabilityProbeFlight(key, flight, CompactSurfaceProjection{}, flightErr)
+		if panicValue != nil {
+			panic(panicValue)
+		}
+	}()
+	projection, err = cache.probeCapabilityGeneration(ctx, root, runtimeRoot, req, probeFn, key)
+	returned = true
+	return projection, err
+}
+
+func (cache *PhaseCapabilityCache) probeCapabilityGeneration(ctx context.Context, root string, runtimeRoot *os.Root, req CapabilityProbeRequest, probeFn func(context.Context) (SurfaceHealthSnapshot, error), key string) (CompactSurfaceProjection, error) {
 	lockCtx, cancel := context.WithTimeout(ctx, capabilityLockWait)
 	defer cancel()
 	var release func()
+	var err error
 	for attempt := 1; ; attempt++ {
 		release, err = acquireOSLockFileInRoot(runtimeRoot, capabilityProbeLockLeaf)
 		if err == nil {
 			break
 		}
 		if !errors.Is(err, ErrRecordingActive) {
-			return CompactSurfaceProjection{}, false, err
+			return CompactSurfaceProjection{}, err
 		}
-		doc, err = readCapabilityDocument(root)
+		doc, err := readCapabilityDocument(root)
 		if err != nil {
-			return CompactSurfaceProjection{}, false, err
+			return CompactSurfaceProjection{}, err
+		}
+		if err := verifyCapabilityGenerationAllowed(doc.Events, req); err != nil {
+			return CompactSurfaceProjection{}, err
 		}
 		if projection, ok := doc.Projections[key]; ok {
-			projection.Reused = true
-			event := capabilityEvent(req, "reuse", false)
-			event.Reused = true
-			event.LoadedInSession = projection.Health.LoadedInSession
-			if err := recordCapabilityMutation(ctx, root, func(current *capabilityCacheDocument) error {
-				current.Events = append(current.Events, event)
-				return nil
-			}); err != nil {
-				return CompactSurfaceProjection{}, false, err
+			if err := verifyCapabilityProjectionBinding(root, req, projection, doc.Events); err != nil {
+				return CompactSurfaceProjection{}, err
 			}
-			return projection, true, nil
+			reusedProjection, err := recordCapabilityReuse(ctx, root, req, projection)
+			if err != nil {
+				return CompactSurfaceProjection{}, err
+			}
+			return reusedProjection, nil
 		}
 		if sleepErr := casSleep(lockCtx, CASBackoffConfig{}, attempt); sleepErr != nil {
-			return CompactSurfaceProjection{}, false, fmt.Errorf("capability cache: lock contention: %w", sleepErr)
+			return CompactSurfaceProjection{}, fmt.Errorf("capability cache: lock contention: %w", sleepErr)
 		}
 	}
 	defer release()
 
 	// Re-read after lock acquisition: another process may have populated the
 	// generation immediately before the lock became ours.
-	doc, err = readCapabilityDocument(root)
+	doc, err := readCapabilityDocument(root)
 	if err != nil {
-		return CompactSurfaceProjection{}, false, err
-	}
-	if projection, ok := doc.Projections[key]; ok {
-		projection.Reused = true
-		event := capabilityEvent(req, "reuse", false)
-		event.Reused = true
-		event.LoadedInSession = projection.Health.LoadedInSession
-		if err := recordCapabilityMutation(ctx, root, func(current *capabilityCacheDocument) error {
-			current.Events = append(current.Events, event)
-			return nil
-		}); err != nil {
-			return CompactSurfaceProjection{}, false, err
-		}
-		return projection, true, nil
+		return CompactSurfaceProjection{}, err
 	}
 	if err := verifyCapabilityGenerationAllowed(doc.Events, req); err != nil {
-		return CompactSurfaceProjection{}, false, err
+		return CompactSurfaceProjection{}, err
 	}
-	health, probeErr := probeFn(ctx)
-	if err := ctx.Err(); err != nil {
-		return CompactSurfaceProjection{}, false, err
+	if projection, ok := doc.Projections[key]; ok {
+		if err := verifyCapabilityProjectionBinding(root, req, projection, doc.Events); err != nil {
+			return CompactSurfaceProjection{}, err
+		}
+		reusedProjection, err := recordCapabilityReuse(ctx, root, req, projection)
+		if err != nil {
+			return CompactSurfaceProjection{}, err
+		}
+		return reusedProjection, nil
+	}
+	if capabilityGenerationProbed(doc.Events, req) {
+		return CompactSurfaceProjection{}, errors.New("capability cache: live probe exists but its projection is missing")
+	}
+	probeCtx, probeCancel := context.WithTimeout(ctx, capabilityProbeTimeout)
+	probeCtx = context.WithValue(probeCtx, capabilityProbeContextKey{}, capabilityProbeContextMarker{
+		workspaceDigest: capabilityWorkspaceDigest(root),
+	})
+	health, probeErr := probeFn(probeCtx)
+	probeCancel()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return CompactSurfaceProjection{}, ctxErr
 	}
 	if probeErr != nil {
-		return CompactSurfaceProjection{}, false, probeErr
+		return CompactSurfaceProjection{}, probeErr
 	}
 	rootDigest := capabilityWorkspaceDigest(root)
+	marker, err := capabilitySuccessfulProbeMarker(rootDigest, req, health)
+	if err != nil {
+		return CompactSurfaceProjection{}, err
+	}
 	projection := CompactSurfaceProjection{
 		SessionID: req.SessionID, PhaseID: req.PhaseID, ToolSurface: req.ToolSurface,
 		IndexFreshnessToken: req.IndexFreshnessToken, WorkspaceRootDigest: rootDigest,
-		Health: health, CreatedAtUTC: time.Now().UTC().Format(time.RFC3339Nano),
+		Health: health, ProbeMarker: marker, CreatedAtUTC: time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	event := capabilityEvent(req, "probe", true)
+	event.ProbeMarker = marker
 	event.LoadedInSession = health.LoadedInSession
 	if err := recordCapabilityMutation(ctx, root, func(current *capabilityCacheDocument) error {
+		if err := verifyCapabilityGenerationAllowed(current.Events, req); err != nil {
+			return err
+		}
 		if _, exists := current.Projections[key]; exists {
 			return errors.New("capability cache generation appeared during publication")
 		}
@@ -260,9 +356,112 @@ func (cache *PhaseCapabilityCache) ProbeOrReuseCapabilitySurface(ctx context.Con
 		current.Events = append(current.Events, event)
 		return nil
 	}); err != nil {
-		return CompactSurfaceProjection{}, false, err
+		return CompactSurfaceProjection{}, err
 	}
-	return projection, false, nil
+	return projection, nil
+}
+
+func recordCapabilityReuse(ctx context.Context, root string, req CapabilityProbeRequest, projection CompactSurfaceProjection) (CompactSurfaceProjection, error) {
+	key := capabilityProjectionKey(root, req)
+	var reused CompactSurfaceProjection
+	err := recordCapabilityMutation(ctx, root, func(current *capabilityCacheDocument) error {
+		if err := verifyCapabilityGenerationAllowed(current.Events, req); err != nil {
+			return err
+		}
+		durable, ok := current.Projections[key]
+		if !ok {
+			return errors.New("capability cache: reusable projection disappeared before reuse publication")
+		}
+		if err := verifyCapabilityProjectionBinding(root, req, durable, current.Events); err != nil {
+			return err
+		}
+		expectedMarker, markerErr := capabilitySuccessfulProbeMarker(capabilityWorkspaceDigest(root), req, durable.Health)
+		if markerErr != nil {
+			return markerErr
+		}
+		if !strings.EqualFold(durable.ProbeMarker, expectedMarker) ||
+			!strings.EqualFold(durable.ProbeMarker, projection.ProbeMarker) {
+			return errors.New("capability cache: durable reuse marker changed")
+		}
+		durable.Reused = true
+		event := capabilityEvent(req, "reuse", false)
+		event.Reused = true
+		event.ProbeMarker = durable.ProbeMarker
+		event.LoadedInSession = durable.Health.LoadedInSession
+		current.Events = append(current.Events, event)
+		reused = durable
+		return nil
+	})
+	return reused, err
+}
+
+func beginCapabilityProbeFlight(key string) (*capabilityProbeFlight, bool) {
+	capabilityProbeCoordinator.Lock()
+	defer capabilityProbeCoordinator.Unlock()
+	if flight := capabilityProbeCoordinator.flights[key]; flight != nil {
+		return flight, false
+	}
+	flight := &capabilityProbeFlight{done: make(chan struct{})}
+	capabilityProbeCoordinator.flights[key] = flight
+	return flight, true
+}
+
+func completeCapabilityProbeFlight(key string, flight *capabilityProbeFlight, projection CompactSurfaceProjection, err error) {
+	capabilityProbeCoordinator.Lock()
+	flight.projection = projection
+	flight.err = err
+	close(flight.done)
+	delete(capabilityProbeCoordinator.flights, key)
+	capabilityProbeCoordinator.Unlock()
+}
+
+func capabilitySuccessfulProbeMarker(workspaceDigest string, req CapabilityProbeRequest, health SurfaceHealthSnapshot) (string, error) {
+	binding := struct {
+		WorkspaceRootDigest string                `json:"workspace_root_canonical_digest"`
+		SessionID           string                `json:"session_id"`
+		PhaseID             string                `json:"phase_id"`
+		ToolSurface         string                `json:"tool_surface"`
+		IndexFreshnessToken string                `json:"index_freshness_token"`
+		Health              SurfaceHealthSnapshot `json:"health"`
+	}{
+		WorkspaceRootDigest: workspaceDigest,
+		SessionID:           req.SessionID,
+		PhaseID:             req.PhaseID,
+		ToolSurface:         req.ToolSurface,
+		IndexFreshnessToken: req.IndexFreshnessToken,
+		Health:              health,
+	}
+	raw, err := json.Marshal(binding)
+	if err != nil {
+		return "", fmt.Errorf("capability cache probe marker: %w", err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func verifyCapabilityProjectionBinding(root string, req CapabilityProbeRequest, projection CompactSurfaceProjection, events []CapabilityProbeEvent) error {
+	rootDigest := capabilityWorkspaceDigest(root)
+	expectedMarker, err := capabilitySuccessfulProbeMarker(rootDigest, req, projection.Health)
+	if err != nil {
+		return err
+	}
+	if projection.SessionID != req.SessionID ||
+		projection.PhaseID != req.PhaseID ||
+		projection.ToolSurface != req.ToolSurface ||
+		projection.IndexFreshnessToken != req.IndexFreshnessToken ||
+		!strings.EqualFold(projection.WorkspaceRootDigest, rootDigest) ||
+		!strings.EqualFold(projection.ProbeMarker, expectedMarker) {
+		return errors.New("capability cache: projection is not bound to the successful probe")
+	}
+	for _, event := range events {
+		if event.EventType == "probe" && event.LiveProbe && !event.Reused &&
+			event.SessionID == req.SessionID && event.PhaseID == req.PhaseID &&
+			event.ToolSurface == req.ToolSurface && event.IndexFreshnessToken == req.IndexFreshnessToken &&
+			strings.EqualFold(event.ProbeMarker, expectedMarker) {
+			return nil
+		}
+	}
+	return errors.New("capability cache: projection has no successful probe marker")
 }
 
 // ProbeOrReuseSurface is the concise convenience wrapper.
@@ -379,6 +578,7 @@ func VerifyPhaseCapabilityTrace(trace []CapabilityProbeEvent) (PhaseCapabilityTr
 	type groupState struct {
 		probeTokens map[string]bool
 		tokenOrder  []string
+		latestToken string
 		rebinds     int
 	}
 	groups := map[string]*groupState{}
@@ -390,8 +590,16 @@ func VerifyPhaseCapabilityTrace(trace []CapabilityProbeEvent) (PhaseCapabilityTr
 			state = &groupState{probeTokens: map[string]bool{}}
 			groups[key] = state
 		}
-		if event.LiveProbe && !event.Reused {
+		liveProbe := event.LiveProbe && !event.Reused
+		if !liveProbe && state.latestToken != "" &&
+			(strings.TrimSpace(event.IndexFreshnessToken) == "" || event.IndexFreshnessToken != state.latestToken) {
+			invalid = append(invalid, "stale capability event after generation "+state.latestToken+": "+event.IndexFreshnessToken)
+		}
+		if liveProbe {
 			report.ProbeGenerations++
+			if strings.TrimSpace(event.ProbeMarker) == "" {
+				invalid = append(invalid, "successful probe marker is missing for "+event.IndexFreshnessToken)
+			}
 			if state.probeTokens[event.IndexFreshnessToken] {
 				invalid = append(invalid, "duplicate live probe for "+event.IndexFreshnessToken)
 				report.MaxProbesPerSurfacePhaseGeneration = 2
@@ -406,6 +614,7 @@ func VerifyPhaseCapabilityTrace(trace []CapabilityProbeEvent) (PhaseCapabilityTr
 				}
 				state.probeTokens[event.IndexFreshnessToken] = true
 				state.tokenOrder = append(state.tokenOrder, event.IndexFreshnessToken)
+				state.latestToken = event.IndexFreshnessToken
 				if report.MaxProbesPerSurfacePhaseGeneration == 0 {
 					report.MaxProbesPerSurfacePhaseGeneration = 1
 				}
@@ -477,8 +686,8 @@ func (cache *PhaseCapabilityCache) resolveRequest(req CapabilityProbeRequest) (s
 	req.PhaseID = firstCapabilityString(req.PhaseID, req.Phase)
 	req.ToolSurface = firstCapabilityString(req.ToolSurface, req.SurfaceID)
 	req.IndexFreshnessToken = strings.TrimSpace(req.IndexFreshnessToken)
-	if req.SessionID == "" || req.PhaseID == "" || req.ToolSurface == "" {
-		return "", req, errors.New("capability cache: session_id, phase_id, and tool_surface are required")
+	if req.SessionID == "" || req.PhaseID == "" || req.ToolSurface == "" || req.IndexFreshnessToken == "" {
+		return "", req, errors.New("capability cache: session_id, phase_id, tool_surface, and index_freshness_token are required")
 	}
 	return root, req, nil
 }
@@ -662,23 +871,40 @@ func capabilityWorkspaceDigest(root string) string {
 func verifyCapabilityGenerationAllowed(events []CapabilityProbeEvent, req CapabilityProbeRequest) error {
 	seen := map[string]bool{}
 	group := capabilityGroupKey(req)
-	var last string
+	last := ""
 	for _, event := range events {
 		eventGroup := strings.Join([]string{event.SessionID, event.PhaseID, event.ToolSurface}, "\x00")
 		if eventGroup != group || !event.LiveProbe || event.Reused {
 			continue
 		}
-		if event.IndexFreshnessToken == req.IndexFreshnessToken {
-			return errors.New("capability cache: duplicate live probe for the same freshness generation")
+		if event.IndexFreshnessToken == "" {
+			return errors.New("capability cache: live probe trace contains an empty freshness token")
+		}
+		if seen[event.IndexFreshnessToken] {
+			return fmt.Errorf("capability cache: duplicate live probe or freshness-token revert for %q", event.IndexFreshnessToken)
 		}
 		seen[event.IndexFreshnessToken] = true
 		last = event.IndexFreshnessToken
 	}
-	if req.IndexFreshnessToken == "" && last != "" {
-		return errors.New("capability cache: empty freshness token follows an established generation")
+	if req.IndexFreshnessToken == last {
+		return nil
 	}
-	_ = seen
+	if seen[req.IndexFreshnessToken] {
+		return fmt.Errorf("capability cache: freshness token %q reverted after %q", req.IndexFreshnessToken, last)
+	}
 	return nil
+}
+
+func capabilityGenerationProbed(events []CapabilityProbeEvent, req CapabilityProbeRequest) bool {
+	group := capabilityGroupKey(req)
+	for _, event := range events {
+		eventGroup := strings.Join([]string{event.SessionID, event.PhaseID, event.ToolSurface}, "\x00")
+		if eventGroup == group && event.LiveProbe && !event.Reused &&
+			event.IndexFreshnessToken == req.IndexFreshnessToken {
+			return true
+		}
+	}
+	return false
 }
 
 func firstCapabilityString(values ...string) string {

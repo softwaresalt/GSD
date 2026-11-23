@@ -114,9 +114,6 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 	}
 	defer func() {
 		runtime.KeepAlive(pin.parentHandlePin)
-		if backupLinked && err != nil {
-			return
-		}
 		if backupLinked {
 			unlinkErr := unix.Unlinkat(parentFD, backupLeaf, 0)
 			if unlinkErr != nil && !errors.Is(unlinkErr, fs.ErrNotExist) {
@@ -124,6 +121,21 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 			}
 		}
 	}()
+	if managedWritePreRenameHook != nil {
+		managedWritePreRenameHook(pin.destinationPath, tmpLeaf)
+	}
+	stagedBeforeRename, err := pin.parent.Lstat(tmpLeaf)
+	if err != nil || !stagedBeforeRename.Mode().IsRegular() || !os.SameFile(tmpStat, stagedBeforeRename) {
+		return fmt.Errorf("%w: managed temporary changed immediately before POSIX rename", ErrPathEscape)
+	}
+	currentBeforeRename, err := pin.inspectLeaf()
+	if err != nil {
+		return err
+	}
+	if pin.leafStat == nil && currentBeforeRename != nil ||
+		pin.leafStat != nil && (currentBeforeRename == nil || !os.SameFile(pin.leafStat, currentBeforeRename)) {
+		return fmt.Errorf("%w: destination changed immediately before POSIX rename", ErrPathEscape)
+	}
 
 	renameErr := unix.Renameat(parentFD, tmpLeaf, parentFD, pin.leafName)
 	if renameErr != nil {

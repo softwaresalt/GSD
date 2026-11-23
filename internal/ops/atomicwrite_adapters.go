@@ -47,8 +47,13 @@ var (
 	managedWriteCommitPOSIX      = func(*managedWritePin, string, os.FileInfo, string) error {
 		return errors.New("managed write: POSIX committer unavailable")
 	}
-	managedWriteRootOpenHook func(string)
-	managedWriteCommitHook   func(string)
+	managedWriteRenameWindows = func(*managedWritePin, string, os.FileInfo) error {
+		return errors.New("managed write: Windows committer unavailable")
+	}
+	managedWriteTransientRenameError = isTransientRenameError
+	managedWriteRootOpenHook         func(string)
+	managedWriteCommitHook           func(string)
+	managedWritePreRenameHook        func(string, string)
 )
 
 // PythonWriteManagedTextScript returns the Python managed-text producer used
@@ -65,7 +70,8 @@ dst_path = os.environ.get("GSD_MANAGED_WRITE_DST_PATH", "")
 lower_slash = rel_path.replace("\\", "/").lower()
 clean = lower_slash[2:] if lower_slash.startswith("./") else lower_slash
 slash_prefixed = "/" + clean
-ext = os.path.splitext(rel_path)[1].lower()
+rel_name = rel_path.replace("\\", "/").rsplit("/", 1)[-1]
+ext = "." + rel_name.rsplit(".", 1)[-1].lower() if "." in rel_name else ""
 
 unmanaged_segments = (
     "/.backlogit/archive/", "/.backlog/archive/", "/docs/archive/",
@@ -195,7 +201,10 @@ const relPath = process.env.GSD_MANAGED_WRITE_REL_PATH || '';
 const lowerSlash = relPath.replaceAll('\\', '/').toLowerCase();
 const clean = lowerSlash.startsWith('./') ? lowerSlash.slice(2) : lowerSlash;
 const slashPrefixed = '/' + clean;
-const ext = path.posix.extname(lowerSlash.replaceAll('\\', '/'));
+const slashPath = lowerSlash.replaceAll('\\', '/');
+const relName = slashPath.includes('/') ? slashPath.slice(slashPath.lastIndexOf('/') + 1) : slashPath;
+const dot = relName.lastIndexOf('.');
+const ext = dot >= 0 ? relName.slice(dot) : '';
 const unmanagedSegments = [
   '/.backlogit/archive/', '/.backlog/archive/', '/docs/archive/',
   '/archive/checkpoints/', '/.backlogit/checkpoints/', '/.backlog/checkpoints/',
@@ -687,6 +696,17 @@ func commitManagedTextOutput(p *managedWritePin, normalized []byte) (err error) 
 	if err := p.verifyAncestors(); err != nil {
 		return err
 	}
+	release, err := acquireManagedWriteCommitLock(p)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if managedWriteCommitHook != nil {
+		managedWriteCommitHook(p.destinationPath)
+	}
+	if err := p.verifyAncestors(); err != nil {
+		return err
+	}
 	currentLeaf, err := p.inspectLeaf()
 	if err != nil {
 		return err
@@ -694,11 +714,9 @@ func commitManagedTextOutput(p *managedWritePin, normalized []byte) (err error) 
 	if p.leafStat == nil && currentLeaf != nil || p.leafStat != nil && (currentLeaf == nil || !os.SameFile(p.leafStat, currentLeaf)) {
 		return fmt.Errorf("%w: destination changed before commit", ErrPathEscape)
 	}
-	if managedWriteCommitHook != nil {
-		managedWriteCommitHook(p.destinationPath)
-	}
-	if err := p.verifyAncestors(); err != nil {
-		return err
+	stagedAgain, err := p.parent.Lstat(tmpLeaf)
+	if err != nil || !stagedAgain.Mode().IsRegular() || !os.SameFile(tmpStat, stagedAgain) {
+		return fmt.Errorf("%w: managed-write temporary changed under commit lock", ErrPathEscape)
 	}
 	var backupLeaf string
 	if p.leafStat != nil {
@@ -717,7 +735,6 @@ func commitManagedTextOutput(p *managedWritePin, normalized []byte) (err error) 
 
 func commitManagedTextAdapterWindows(p *managedWritePin, tmpLeaf string, tmpStat os.FileInfo) error {
 	const maxAttempts = 6
-	src := filepath.Join(filepath.Dir(p.destinationPath), tmpLeaf)
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if err := p.verifyAncestors(); err != nil {
 			return err
@@ -729,7 +746,7 @@ func commitManagedTextAdapterWindows(p *managedWritePin, tmpLeaf string, tmpStat
 		if p.leafStat == nil && current != nil || p.leafStat != nil && (current == nil || !os.SameFile(p.leafStat, current)) {
 			return fmt.Errorf("%w: destination changed before Windows commit", ErrPathEscape)
 		}
-		renameErr := os.Rename(src, p.destinationPath)
+		renameErr := managedWriteRenameWindows(p, tmpLeaf, tmpStat)
 		if renameErr == nil {
 			committed, err := p.parent.Lstat(p.leafName)
 			if err != nil || !committed.Mode().IsRegular() || !os.SameFile(tmpStat, committed) {
@@ -740,13 +757,31 @@ func commitManagedTextAdapterWindows(p *managedWritePin, tmpLeaf string, tmpStat
 			}
 			return nil
 		}
-		if attempt+1 < maxAttempts && isTransientRenameError(renameErr) && current != nil && current.Mode().IsRegular() && current.Mode().Perm()&0o200 != 0 {
+		if attempt+1 < maxAttempts && managedWriteTransientRenameError(renameErr) && current != nil && current.Mode().IsRegular() && current.Mode().Perm()&0o200 != 0 {
 			time.Sleep(time.Duration(1<<attempt) * 5 * time.Millisecond)
 			continue
 		}
 		return fmt.Errorf("managed write: Windows rename: %w", renameErr)
 	}
 	return fmt.Errorf("managed write: Windows rename exhausted retries")
+}
+
+func acquireManagedWriteCommitLock(p *managedWritePin) (func(), error) {
+	if p == nil || p.parent == nil {
+		return nil, fmt.Errorf("%w: managed-write destination is not pinned", ErrPathEscape)
+	}
+	lockLeaf := "." + p.leafName + ".managed-write.lock"
+	for attempt := 0; attempt < 8; attempt++ {
+		release, err := acquireOSLockFileInRoot(p.parent, lockLeaf)
+		if err == nil {
+			return release, nil
+		}
+		if !errors.Is(err, ErrRecordingActive) {
+			return nil, err
+		}
+		time.Sleep(time.Duration(1<<min(attempt, 6)) * 5 * time.Millisecond)
+	}
+	return nil, fmt.Errorf("managed write: commit lock contention: %w", ErrRecordingActive)
 }
 
 func removeManagedTemp(root *os.Root, leaf string) error {

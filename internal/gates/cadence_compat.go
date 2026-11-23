@@ -140,17 +140,22 @@ type CadenceSimulationResult struct {
 var ErrVacuousRedReceipt = errors.New("RED_RECEIPT_VACUOUS")
 
 var (
-	planUnitHeadingRE = regexp.MustCompile(`(?m)^###\s+(?:\x60)?U([0-9]+)(?:\x60)?\s+\(([^)\n]+)\)\s*:[^\n]*$`)
-	planUnitAnyRE     = regexp.MustCompile(`(?m)^#{1,6}\s+(?:\x60)?U([0-9]+)(?:\x60)?\s+\(([^)\n]+)\)\s*:[^\n]*$`)
-	taskIDRE          = regexp.MustCompile(`(?i)\b[0-9]+(?:\.[0-9]+)?-(?:T|F|S|C|D)\b`)
-	unitIDRE          = regexp.MustCompile(`(?i)\bU[0-9]+\b`)
-	cadenceLinkRE     = regexp.MustCompile(`(?i)(?:IntroducedByTaskID|IntroducedBy)\s*:\s*([^,\s)` + "`" + `]+)\s*(?:->|→|to)\s*(?:GreenMakerTaskID|GreenMaker)\s*:\s*([^,\s)` + "`" + `]+)`)
-	plainLinkRE       = regexp.MustCompile(`(?i)\b([0-9]+(?:\.[0-9]+)?-T|U[0-9]+)\b\s*(?:->|→)\s*([0-9]+(?:\.[0-9]+)?-T|U[0-9]+)\b`)
-	manifestDigestRE  = regexp.MustCompile(`(?i)plan_graph_digest_sha256\s*:\s*([0-9a-f]{64})`)
-	manifestTokenRE   = regexp.MustCompile(`(?i)plan_graph_digest_sha256\s*:`)
-	runTextRE         = regexp.MustCompile(`^=== RUN\s+(.+?)\s*$`)
-	failTextRE        = regexp.MustCompile(`^(?:\s*)--- FAIL:\s+(.+?)\s+\(`)
-	hexDigestRE       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	planUnitHeadingRE    = regexp.MustCompile(`(?m)^###\s+(?:\x60)?U([0-9]+)(?:\x60)?\s+\(([^)\n]+)\)\s*:[^\n]*$`)
+	planUnitAnyRE        = regexp.MustCompile(`(?m)^#{1,6}\s+(?:\x60)?U([0-9]+)(?:\x60)?\s+\(([^)\n]+)\)\s*:[^\n]*$`)
+	planUnitBoundaryRE   = regexp.MustCompile(`(?m)^(?:---[ \t]*$|#{1,3}[ \t]+)`)
+	taskIDRE             = regexp.MustCompile(`(?i)\b[0-9]+(?:\.[0-9]+)?-(?:T|F|S|C|D)\b`)
+	unitIDRE             = regexp.MustCompile(`(?i)\bU[0-9]+\b`)
+	cadenceLinkRE        = regexp.MustCompile(`(?i)(?:IntroducedByTaskID|IntroducedBy)\s*:\s*([^,\s)` + "`" + `]+)\s*(?:->|→|to)\s*(?:GreenMakerTaskID|GreenMaker)\s*:\s*([^,\s)` + "`" + `]+)`)
+	plainLinkRE          = regexp.MustCompile(`(?i)\b([0-9]+(?:\.[0-9]+)?-T|U[0-9]+)\b\s*(?:->|→)\s*([0-9]+(?:\.[0-9]+)?-T|U[0-9]+)\b`)
+	manifestDigestRE     = regexp.MustCompile(`(?i)plan_graph_digest_sha256\s*:\s*([0-9a-f]{64})`)
+	manifestTokenRE      = regexp.MustCompile(`(?i)plan_graph_digest_sha256\s*:`)
+	runTextRE            = regexp.MustCompile(`^=== RUN\s+(.+?)\s*$`)
+	failTextRE           = regexp.MustCompile(`^(?:\s*)--- FAIL:\s+(.+?)\s+\(`)
+	hexDigestRE          = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	planDependsOnRE      = regexp.MustCompile(`(?i)^\s*(?:\*|-)?\s*(?:\*\*)?depends on(?:\*\*)?\s*:\s*(.*?)\s*$`)
+	planDependencyPairRE = regexp.MustCompile("(?i)" + "`" + `?(U[0-9]+)` + "`" + `?\s+\(\s*` + "`" + `?[0-9]+(?:\.[0-9]+)?-T` + "`" + `?\s*\)`)
+	planCadenceRE        = regexp.MustCompile(`(?i)^\s*(?:\*|-)?\s*(?:\*\*)?cadence(?:\*\*)?\s*:\s*` + "`" + `?([a-z_]+)` + "`" + `?`)
+	planLinkageRE        = regexp.MustCompile(`(?i)^\s*(?:\*|-)?\s*(?:\*\*)?cadence linkage(?:\*\*)?\s*:`)
 )
 
 type digestCadenceTask struct {
@@ -198,6 +203,9 @@ func ParsePlanUnitCadenceGraph(planMarkdown []byte) (CadenceSimulationInput, str
 		sectionEnd := len(text)
 		if i+1 < len(headingIndexes) {
 			sectionEnd = headingIndexes[i+1][0]
+		}
+		if boundary := planUnitBoundaryRE.FindIndex([]byte(text[headingEnd:sectionEnd])); len(boundary) == 2 {
+			sectionEnd = headingEnd + boundary[0]
 		}
 		ordinal, err := strconv.Atoi(text[loc[2]:loc[3]])
 		if err != nil {
@@ -451,14 +459,26 @@ func ValidateExecutorRedReceipt(proof RedReceiptProof) error {
 	if err != nil {
 		return err
 	}
-	textWindows, textRuns := parseTextTestWindows(combined)
-	allWindows := jsonWindows
+	textWindows, textRuns, err := parseTextTestWindows(combined)
+	if err != nil {
+		return err
+	}
+	allWindows := make(map[string][]testRunWindow, len(jsonWindows)+len(textWindows))
+	for key, windows := range jsonWindows {
+		allWindows[key] = append(allWindows[key], windows...)
+	}
 	for name, windows := range textWindows {
-		allWindows[name] = append(allWindows[name], windows...)
+		if _, exists := allWindows[name]; exists {
+			return cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", fmt.Sprintf("duplicate runner observation for %q", testIdentityDisplay(name)))
+		}
+		allWindows[name] = windows
 	}
 	ranTests := len(jsonRuns) + len(textRuns)
 	uniqueRuns := map[string]bool{}
 	for name := range jsonRuns {
+		if _, duplicate := textRuns[name]; duplicate {
+			return cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", fmt.Sprintf("duplicate runner observation for %q", testIdentityDisplay(name)))
+		}
 		uniqueRuns[name] = true
 	}
 	for name := range textRuns {
@@ -472,21 +492,38 @@ func ValidateExecutorRedReceipt(proof RedReceiptProof) error {
 		return cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", fmt.Sprintf("ran test count %d is less than roster count %d", ranTests, len(expected)))
 	}
 	fullOutput := string(combined)
+	expectedTests := map[string]bool{}
 	for _, assertionID := range expected {
 		parts := strings.SplitN(assertionID, ":", 2)
 		if len(parts) != 2 {
 			return cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", fmt.Sprintf("assertion %q has no test name", assertionID))
 		}
 		testName := parts[1]
-		windows := allWindows[testName]
-		found := false
-		for _, window := range windows {
-			if window.Failed && strings.Contains(window.Output, assertionID) {
-				found = true
-				break
+		if expectedTests[testName] {
+			return cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", fmt.Sprintf("roster test %q has multiple assertions", testName))
+		}
+		expectedTests[testName] = true
+		identities := make([]string, 0, 1)
+		matches := 0
+		for identity, windows := range allWindows {
+			_, identityTest := splitTestIdentity(identity)
+			if identityTest != testName {
+				continue
+			}
+			identities = append(identities, identity)
+			for _, window := range windows {
+				if window.Failed && strings.Contains(window.Output, assertionID) {
+					matches++
+				}
 			}
 		}
-		if found {
+		if len(identities) > 1 {
+			return cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", fmt.Sprintf("test %q has ambiguous package observations: %s", testName, strings.Join(sortedTestIdentityDisplays(identities), ", ")))
+		}
+		if matches > 1 {
+			return cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", fmt.Sprintf("assertion %q has duplicate correlated failure observations", assertionID))
+		}
+		if matches == 1 {
 			continue
 		}
 		if strings.Contains(fullOutput, assertionID) {
@@ -547,23 +584,29 @@ func parsePlanWaveAssignments(text string) map[int]string {
 }
 
 func extractPlanDependencies(section string) []string {
-	var deps []string
-	lines := strings.Split(section, "\n")
-	for _, line := range lines {
-		lower := strings.ToLower(line)
-		index := strings.Index(lower, "depends on")
-		if index < 0 {
+	for _, line := range strings.Split(section, "\n") {
+		match := planDependsOnRE.FindStringSubmatch(line)
+		if len(match) != 2 {
 			continue
 		}
-		value := line[index+len("Depends On"):]
-		value = strings.TrimSpace(strings.TrimLeft(value, ":*`"))
-		if strings.EqualFold(value, "none") || value == "" {
-			continue
+		value := strings.TrimSpace(match[1])
+		if value == "" || strings.EqualFold(strings.Trim(value, "`* "), "none") {
+			return nil
 		}
-		deps = append(deps, unitIDRE.FindAllString(value, -1)...)
-		deps = append(deps, taskIDRE.FindAllString(value, -1)...)
+		pairs := planDependencyPairRE.FindAllStringSubmatch(value, -1)
+		if len(pairs) > 0 {
+			units := make([]string, 0, len(pairs))
+			for _, pair := range pairs {
+				units = append(units, pair[1])
+			}
+			return units
+		}
+		if units := unitIDRE.FindAllString(value, -1); len(units) > 0 {
+			return units
+		}
+		return taskIDRE.FindAllString(value, -1)
 	}
-	return deps
+	return nil
 }
 
 func extractOpenRedAssertions(section string) []OpenRedAssertion {
@@ -597,7 +640,7 @@ func extractOpenRedAssertions(section string) []OpenRedAssertion {
 	}
 	for _, line := range strings.Split(section, "\n") {
 		lower := strings.ToLower(line)
-		if !strings.Contains(lower, "cadence linkage") && !strings.Contains(lower, "open_red") && !strings.Contains(lower, "wave_deferred") {
+		if !planLinkageRE.MatchString(line) {
 			continue
 		}
 		kind := "open_red"
@@ -613,14 +656,19 @@ func extractOpenRedAssertions(section string) []OpenRedAssertion {
 }
 
 func extractCadenceMode(section string, openRed []OpenRedAssertion) CadenceMode {
-	lower := strings.ToLower(section)
-	switch {
-	case strings.Contains(lower, "wave_deferred"):
-		return CadenceWaveDeferred
-	case strings.Contains(lower, "final_only"):
-		return CadenceFinalOnly
-	case strings.Contains(lower, "per_task_full"):
-		return CadencePerTaskFull
+	for _, line := range strings.Split(section, "\n") {
+		match := planCadenceRE.FindStringSubmatch(line)
+		if len(match) != 2 {
+			continue
+		}
+		switch CadenceMode(strings.ToLower(strings.TrimSpace(match[1]))) {
+		case CadencePerTaskFull:
+			return CadencePerTaskFull
+		case CadenceWaveDeferred:
+			return CadenceWaveDeferred
+		case CadenceFinalOnly:
+			return CadenceFinalOnly
+		}
 	}
 	if len(openRed) > 0 {
 		return CadenceWaveDeferred
@@ -789,21 +837,38 @@ func validateCadenceGraph(tasks []TaskCadenceSpec, forceFinalFullSuite bool) []C
 			if !reachable(graph, canonicalNodeID(to), canonicalNodeID(from)) {
 				violations = append(violations, CadenceViolation{Code: "CADENCE_GREEN_MAKER_ORDER_INVALID", TaskID: task.TaskID, IntroducedByTaskID: from, GreenMakerTaskID: to, Message: "IntroducedBy must reach GreenMaker through the ordered dependency graph"})
 			}
-			fromTask := byTask[canonicalNodeID(from)]
-			toTask := byTask[canonicalNodeID(to)]
-			if fromTask.Ordinal >= toTask.Ordinal {
-				violations = append(violations, CadenceViolation{Code: "CADENCE_GREEN_MAKER_ORDER_INVALID", TaskID: task.TaskID, IntroducedByTaskID: from, GreenMakerTaskID: to, Message: "green maker is not after its introducer"})
-			}
 		}
 	}
 	if hasDeferred || forceFinalFullSuite {
-		closing := tasks[len(tasks)-1]
-		if closing.Mode != CadencePerTaskFull {
+		dependedOn := map[string]bool{}
+		for _, dependencies := range graph {
+			for _, dependency := range dependencies {
+				dependedOn[canonicalNodeID(dependency)] = true
+			}
+		}
+		terminalCount := 0
+		for _, task := range tasks {
+			if dependedOn[canonicalNodeID(task.TaskID)] {
+				continue
+			}
+			terminalCount++
+			mode := task.Mode
+			if mode == "" {
+				mode = CadencePerTaskFull
+			}
+			if mode != CadencePerTaskFull {
+				violations = append(violations, CadenceViolation{
+					Code:    "CADENCE_UNRESOLVED_AT_CLOSING_GATE",
+					TaskID:  task.TaskID,
+					UnitID:  task.UnitID,
+					Message: "deferred cadence graph terminates in a non-resolved cadence gate",
+				})
+			}
+		}
+		if terminalCount == 0 {
 			violations = append(violations, CadenceViolation{
 				Code:    "CADENCE_UNRESOLVED_AT_CLOSING_GATE",
-				TaskID:  closing.TaskID,
-				UnitID:  closing.UnitID,
-				Message: "deferred cadence graph does not end in a resolved per_task_full gate",
+				Message: "deferred cadence graph has no terminal closing gate",
 			})
 		}
 	}
@@ -890,10 +955,10 @@ func reconcileHarvestedTasks(planTasks, harvested []TaskCadenceSpec) ([]TaskCade
 		if normalized.UnitID != "" && !strings.EqualFold(normalized.UnitID, planTask.UnitID) {
 			return nil, cadenceViolationError("CADENCE_HARVEST_PLAN_DRIFT", fmt.Sprintf("task %s has unit %q, want %q", planTask.TaskID, normalized.UnitID, planTask.UnitID))
 		}
-		if normalized.Mode != "" && normalized.Mode != planTask.Mode {
+		if normalized.Mode != planTask.Mode {
 			return nil, cadenceViolationError("CADENCE_HARVEST_PLAN_DRIFT", fmt.Sprintf("task %s cadence changed from %s to %s", planTask.TaskID, planTask.Mode, normalized.Mode))
 		}
-		if normalized.Wave != "" && normalized.Wave != planTask.Wave {
+		if normalized.Wave != planTask.Wave {
 			return nil, cadenceViolationError("CADENCE_HARVEST_PLAN_DRIFT", fmt.Sprintf("task %s wave changed from %q to %q", planTask.TaskID, planTask.Wave, normalized.Wave))
 		}
 		planDependencies := resolveDependencyIDs(planTask.DependsOn, byUnit)
@@ -952,39 +1017,67 @@ func parseJSONTestWindows(raw []byte) (map[string][]testRunWindow, map[string]bo
 		if json.Unmarshal(line, &event) != nil || event.Test == "" {
 			continue
 		}
+		pkg := strings.TrimSpace(event.Package)
+		if pkg == "" {
+			return windows, runs, cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", fmt.Sprintf("runner event for %q has no package identity", event.Test))
+		}
+		identity := testIdentity(pkg, event.Test)
 		switch event.Action {
 		case "run", "pause", "cont":
 			if event.Action == "run" {
-				runs[event.Test] = true
+				if runs[identity] {
+					return windows, runs, cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", fmt.Sprintf("duplicate run observation for %q", testIdentityDisplay(identity)))
+				}
+				runs[identity] = true
 				builder := &strings.Builder{}
-				active[event.Test] = builder
+				active[identity] = builder
 			}
 		case "output":
-			if builder := active[event.Test]; builder != nil {
+			if builder := active[identity]; builder != nil {
 				builder.WriteString(event.Output)
 			}
 		case "fail":
-			builder := active[event.Test]
-			window := testRunWindow{Failed: true}
-			if builder != nil {
-				window.Output = builder.String()
-				delete(active, event.Test)
+			builder := active[identity]
+			if builder == nil {
+				return windows, runs, cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", fmt.Sprintf("failure without run observation for %q", testIdentityDisplay(identity)))
 			}
-			windows[event.Test] = append(windows[event.Test], window)
+			window := testRunWindow{Failed: true}
+			window.Output = builder.String()
+			delete(active, identity)
+			windows[identity] = append(windows[identity], window)
+		case "pass", "skip":
+			delete(active, identity)
 		}
 	}
 	return windows, runs, scanner.Err()
 }
 
-func parseTextTestWindows(raw []byte) (map[string][]testRunWindow, map[string]bool) {
+func parseTextTestWindows(raw []byte) (map[string][]testRunWindow, map[string]bool, error) {
 	windows := map[string][]testRunWindow{}
 	runs := map[string]bool{}
+	pendingRuns := map[string]bool{}
+	pendingWindows := map[string][]testRunWindow{}
 	active := map[string]*strings.Builder{}
+	packageSummaryRE := regexp.MustCompile(`^(?:ok|FAIL|\?)\s+(\S+)(?:\s+.*)?$`)
+	terminalRE := regexp.MustCompile(`^--- (?:PASS|SKIP):\s+(.+?)\s+\(`)
+	flush := func(pkg string) {
+		for name := range pendingRuns {
+			runs[testIdentity(pkg, name)] = true
+		}
+		for name, observations := range pendingWindows {
+			windows[testIdentity(pkg, name)] = append(windows[testIdentity(pkg, name)], observations...)
+		}
+		pendingRuns = map[string]bool{}
+		pendingWindows = map[string][]testRunWindow{}
+	}
 	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if match := runTextRE.FindStringSubmatch(trimmed); len(match) == 2 {
 			name := strings.TrimSpace(match[1])
-			runs[name] = true
+			if pendingRuns[name] {
+				return windows, runs, cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", fmt.Sprintf("duplicate text run observation for %q", name))
+			}
+			pendingRuns[name] = true
 			active[name] = &strings.Builder{}
 			continue
 		}
@@ -995,15 +1088,59 @@ func parseTextTestWindows(raw []byte) (map[string][]testRunWindow, map[string]bo
 		if match := failTextRE.FindStringSubmatch(line); len(match) == 2 {
 			name := strings.TrimSpace(match[1])
 			builder := active[name]
-			window := testRunWindow{Failed: true}
-			if builder != nil {
-				window.Output = builder.String()
-				delete(active, name)
+			if builder == nil {
+				return windows, runs, cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", fmt.Sprintf("text failure without run observation for %q", name))
 			}
-			windows[name] = append(windows[name], window)
+			window := testRunWindow{Failed: true}
+			window.Output = builder.String()
+			delete(active, name)
+			pendingWindows[name] = append(pendingWindows[name], window)
+			continue
+		}
+		if match := terminalRE.FindStringSubmatch(line); len(match) == 2 {
+			delete(active, strings.TrimSpace(match[1]))
+			continue
+		}
+		if match := packageSummaryRE.FindStringSubmatch(trimmed); len(match) == 2 {
+			if len(active) != 0 {
+				return windows, runs, cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", "package summary arrived with unterminated test observations")
+			}
+			flush(strings.TrimSpace(match[1]))
 		}
 	}
-	return windows, runs
+	if len(pendingRuns) != 0 || len(pendingWindows) != 0 || len(active) != 0 {
+		return windows, runs, cadenceViolationError("RED_RECEIPT_UNCORRELATED_ROSTER", "text runner observations are missing a package summary")
+	}
+	return windows, runs, nil
+}
+
+func testIdentity(pkg, test string) string {
+	return strings.TrimSpace(pkg) + "\x00" + strings.TrimSpace(test)
+}
+
+func splitTestIdentity(identity string) (string, string) {
+	pkg, test, ok := strings.Cut(identity, "\x00")
+	if !ok {
+		return "", identity
+	}
+	return pkg, test
+}
+
+func testIdentityDisplay(identity string) string {
+	pkg, test := splitTestIdentity(identity)
+	if pkg == "" {
+		return test
+	}
+	return pkg + ":" + test
+}
+
+func sortedTestIdentityDisplays(values []string) []string {
+	displays := make([]string, 0, len(values))
+	for _, value := range values {
+		displays = append(displays, testIdentityDisplay(value))
+	}
+	sort.Strings(displays)
+	return displays
 }
 
 func reachable(graph map[string][]string, from, target string) bool {

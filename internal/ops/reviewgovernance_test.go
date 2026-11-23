@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestReviewGovernance(t *testing.T) {
@@ -43,6 +45,29 @@ func TestReviewGovernance(t *testing.T) {
 	for _, path := range behavioralPaths {
 		if got := ClassifyReviewFindingTier(roots, ReviewFindingInput{Path: path, Severity: "P2"}); got != ReviewTierBehavioral {
 			t.Fatalf("%s: %s classified %s, want behavioral", marker, path, got)
+		}
+	}
+
+	defaultRoots, err := ResolveReviewProseRoots(t.TempDir())
+	if err != nil {
+		t.Fatalf("%s: default roots: %v", marker, err)
+	}
+	for _, path := range []string{".backlog/queue/240.001-T.md", ".backlogit/queue/240.001-T.md"} {
+		if got := ClassifyReviewFindingTier(defaultRoots, ReviewFindingInput{Path: path, Severity: "P2"}); got != ReviewTierSemantic {
+			t.Fatalf("%s: default prose root %s classified %s", marker, path, got)
+		}
+	}
+	for _, backlogRoot := range []string{".backlog", ".backlogit"} {
+		for _, path := range []string{
+			backlogRoot + "/stash.jsonl",
+			backlogRoot + "/archive/stash.jsonl",
+			backlogRoot + "/checkpoints/current.json",
+			backlogRoot + "/archive/checkpoints/current.json",
+			backlogRoot + "/reconcile/247-S.md",
+		} {
+			if got := ClassifyReviewFindingTier(defaultRoots, ReviewFindingInput{Path: path, Severity: "P2"}); got != ReviewTierBehavioral {
+				t.Fatalf("%s: default exclusion %s classified %s", marker, path, got)
+			}
 		}
 	}
 	for _, finding := range []ReviewFindingInput{
@@ -84,9 +109,24 @@ func TestReviewGovernance(t *testing.T) {
 	if err != nil || capped.Outcome != "READY_WITH_FOLLOWUPS" || capped.OpenP1Count != 0 || capped.ReclassifiedTierBP1 != 1 {
 		t.Fatalf("%s: semantic cap not applied: %#v %v", marker, capped, err)
 	}
+	_, err = EvaluateTieredReviewPrecedence(TieredReviewEvaluationInput{
+		Cycle: 2, SubjectID: subject, TierABehavioralGatesVerified: true,
+		PriorCompletedAttempts: []PriorCompletedReviewAttempt{{
+			SubjectID: "different-subject", CompletedTierBSemanticPass: true,
+		}},
+		ProseRoots: roots,
+	})
+	if !errors.Is(err, ErrMismatchedSubjectAttempt) {
+		t.Fatalf("%s: cross-subject replay accepted: %v", marker, err)
+	}
 
 	coverage, err := BuildReviewCoverageMatrix(ReviewCoverageRequest{
-		Adversarial: true, Cycle: 2, ModelRoutes: []string{"alpha", "beta", "gamma"},
+		Adversarial: true, Cycle: 2,
+		CallerAuthorityModelRoutes: []ReviewModelRoute{
+			{RouteID: "alpha", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
+			{RouteID: "beta", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
+			{RouteID: "gamma", ModelFamily: "family-c", ModelProvider: "provider-c", ReasoningEffort: "high"},
+		},
 		ChangedFiles:           []string{"internal/ops/a.go", "internal/ops/b.go"},
 		ChangedSincePriorCycle: []string{"internal/ops/a.go"},
 		NeighborFiles:          []string{"internal/ops/b.go"},
@@ -94,6 +134,52 @@ func TestReviewGovernance(t *testing.T) {
 	})
 	if err != nil || !coverage.Complete || len(coverage.CoveredPaths) != 2 {
 		t.Fatalf("%s: coverage matrix: %#v %v", marker, coverage, err)
+	}
+	for name, request := range map[string]ReviewCoverageRequest{
+		"numeric route fabrication": {
+			Adversarial: true, Cycle: 1, DistinctModelRoutes: 3,
+			ChangedFiles: []string{"internal/ops/a.go"},
+		},
+		"candidate supplied routes": {
+			Adversarial: true, Cycle: 1, ModelRoutes: []string{"alpha", "beta", "gamma"},
+			ChangedFiles: []string{"internal/ops/a.go"},
+		},
+		"insufficient distinct authority": {
+			Adversarial: true, Cycle: 1,
+			CallerAuthorityModelRoutes: []ReviewModelRoute{
+				{RouteID: "alpha", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
+				{RouteID: "alpha", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
+			},
+			ChangedFiles: []string{"internal/ops/a.go"},
+		},
+		"duplicate tuple behind distinct identifiers": {
+			Adversarial: true, Cycle: 1,
+			CallerAuthorityModelRoutes: []ReviewModelRoute{
+				{RouteID: "alpha", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
+				{RouteID: "beta", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
+			},
+			ChangedFiles: []string{"internal/ops/a.go"},
+		},
+		"incomplete model tuple": {
+			Adversarial: true, Cycle: 1,
+			CallerAuthorityModelRoutes: []ReviewModelRoute{
+				{RouteID: "alpha", ModelFamily: "family-a", ModelProvider: "provider-a"},
+			},
+			ChangedFiles: []string{"internal/ops/a.go"},
+		},
+		"candidate degradation declaration": {
+			Adversarial: true, Cycle: 1, DeclaredDegradation: true,
+			CallerAuthorityModelRoutes: []ReviewModelRoute{
+				{RouteID: "alpha", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
+			},
+			ChangedFiles: []string{"internal/ops/a.go"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := BuildReviewCoverageMatrix(request); !errors.Is(err, ErrInsufficientAdversarialModels) {
+				t.Fatalf("%s: fabricated/insufficient route authority accepted: %v", marker, err)
+			}
+		})
 	}
 
 	write("internal/ops/a.go", "package ops\n")
@@ -118,6 +204,15 @@ func TestReviewGovernance(t *testing.T) {
 	}, payload)
 	if err != nil {
 		t.Fatalf("%s: payload preflight: %v", marker, err)
+	}
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	err = ValidateReviewerPayloadPreflight(expired, root, ReviewerExpectation{
+		ReviewID: "review-1", SubjectID: subject, CandidateHeadOrTreeOID: "tree-1",
+		AssignedRequiredPaths: []string{"internal/ops/a.go"}, AllowedScopePaths: []string{"internal/ops/a.go"},
+	}, payload)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("%s: expired payload context=%v", marker, err)
 	}
 	yield := ComputeFindingsYield([]ClassifiedFindingOutcome{{Outcome: "true_positive"}, {Outcome: "duplicate"}, {Outcome: "invalid_evidence"}})
 	if yield.TruePositive != 1 || yield.Duplicate != 1 || yield.InvalidEvidence != 1 {

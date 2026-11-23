@@ -36,11 +36,11 @@ func TestSleepInhibitionAndSuspensionAccounting(t *testing.T) {
 		platformReleaseIdleInhibition = previousRelease
 	})
 	const (
-		continuous   = uint32(0x80000000)
-		system       = uint32(0x00000001)
-		display      = uint32(0x00000002)
-		persistent   = uint32(system | display)
-		threadID     = uint32(17)
+		continuous = uint32(0x80000000)
+		system     = uint32(0x00000001)
+		display    = uint32(0x00000002)
+		persistent = uint32(system | display)
+		threadID   = uint32(17)
 	)
 	state := continuous | display
 	var stateMu sync.Mutex

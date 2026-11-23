@@ -115,18 +115,28 @@ type TieredReviewDecision struct {
 	FollowUpRequired        bool           `json:"follow_up_required,omitempty"`
 }
 
+// ReviewModelRoute is caller-authoritative evidence identifying one model route.
+type ReviewModelRoute struct {
+	RouteID         string `json:"route_id,omitempty"`
+	ModelFamily     string `json:"model_family,omitempty"`
+	ModelProvider   string `json:"model_provider,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+}
+
 // ReviewCoverageRequest defines reviewer routes and the candidate read scope.
 type ReviewCoverageRequest struct {
-	Adversarial            bool     `json:"adversarial,omitempty"`
-	DeclaredDegradation    bool     `json:"declared_degradation,omitempty"`
-	ChangedFiles           []string `json:"changed_files,omitempty"`
-	ChangedSincePriorCycle []string `json:"changed_since_prior_cycle,omitempty"`
-	NeighborFiles          []string `json:"neighbor_files,omitempty"`
-	ModelRoutes            []string `json:"model_routes,omitempty"`
-	Models                 []string `json:"models,omitempty"`
-	Personas               []string `json:"personas,omitempty"`
-	DistinctModelRoutes    int      `json:"distinct_model_routes,omitempty"`
-	Cycle                  int      `json:"cycle"`
+	Adversarial                bool               `json:"adversarial,omitempty"`
+	DeclaredDegradation        bool               `json:"declared_degradation,omitempty"`
+	ChangedFiles               []string           `json:"changed_files,omitempty"`
+	ChangedSincePriorCycle     []string           `json:"changed_since_prior_cycle,omitempty"`
+	NeighborFiles              []string           `json:"neighbor_files,omitempty"`
+	ModelRoutes                []string           `json:"model_routes,omitempty"`
+	Models                     []string           `json:"models,omitempty"`
+	Personas                   []string           `json:"personas,omitempty"`
+	DistinctModelRoutes        int                `json:"distinct_model_routes,omitempty"`
+	CallerAuthorityModelRoutes []ReviewModelRoute `json:"-"`
+	CallerAuthorityDegradation bool               `json:"-"`
+	Cycle                      int                `json:"cycle"`
 }
 
 // ReviewCoverageAssignment assigns a disjoint read slice to one route/persona.
@@ -440,15 +450,42 @@ func BuildReviewCoverageMatrix(req ReviewCoverageRequest) (ReviewCoveragePlan, e
 	if req.Cycle < 1 {
 		return ReviewCoveragePlan{}, fmt.Errorf("%w: cycle must be at least 1", ErrCycle2UnscopedFullRead)
 	}
-	routes := append([]string(nil), req.ModelRoutes...)
-	routes = append(routes, req.Models...)
-	routes = reviewGovUniqueSorted(routes)
-	if req.DistinctModelRoutes > len(routes) && req.DistinctModelRoutes > 0 {
-		for len(routes) < req.DistinctModelRoutes {
-			routes = append(routes, fmt.Sprintf("declared-route-%d", len(routes)+1))
+	authorityRoutes := make([]string, 0, len(req.CallerAuthorityModelRoutes))
+	authorityIdentifiers := map[string]bool{}
+	authorityTuples := map[string]bool{}
+	for index, route := range req.CallerAuthorityModelRoutes {
+		identifier, tuple, err := reviewGovCallerRouteIdentity(route)
+		if err != nil {
+			return ReviewCoveragePlan{}, fmt.Errorf("%w: authoritative route %d: %v", ErrInsufficientAdversarialModels, index, err)
 		}
+		identifierKey := strings.ToLower(identifier)
+		if authorityIdentifiers[identifierKey] {
+			return ReviewCoveragePlan{}, fmt.Errorf("%w: duplicate authoritative route identifier %q", ErrInsufficientAdversarialModels, identifier)
+		}
+		if authorityTuples[tuple] {
+			return ReviewCoveragePlan{}, fmt.Errorf("%w: duplicate authoritative model tuple %q", ErrInsufficientAdversarialModels, identifier)
+		}
+		authorityIdentifiers[identifierKey] = true
+		authorityTuples[tuple] = true
+		authorityRoutes = append(authorityRoutes, identifier)
 	}
-	if req.Adversarial && !req.DeclaredDegradation && len(routes) < MinAdversarialDistinctModels {
+	authorityRoutes = reviewGovUniqueSorted(authorityRoutes)
+	if req.DistinctModelRoutes != 0 {
+		return ReviewCoveragePlan{}, fmt.Errorf("%w: numeric route count is not caller-authenticated", ErrInsufficientAdversarialModels)
+	}
+	if req.DeclaredDegradation {
+		return ReviewCoveragePlan{}, fmt.Errorf("%w: degradation declaration is not caller-authenticated", ErrInsufficientAdversarialModels)
+	}
+	routes := append([]string(nil), authorityRoutes...)
+	if req.Adversarial && (len(req.ModelRoutes) != 0 || len(req.Models) != 0) {
+		return ReviewCoveragePlan{}, fmt.Errorf("%w: adversarial routes must come from caller authority", ErrInsufficientAdversarialModels)
+	}
+	if !req.Adversarial {
+		routes = append(routes, req.ModelRoutes...)
+		routes = append(routes, req.Models...)
+		routes = reviewGovUniqueSorted(routes)
+	}
+	if req.Adversarial && !req.CallerAuthorityDegradation && len(routes) < MinAdversarialDistinctModels {
 		return ReviewCoveragePlan{}, fmt.Errorf("%w: got %d distinct routes, require %d", ErrInsufficientAdversarialModels, len(routes), MinAdversarialDistinctModels)
 	}
 	if len(routes) == 0 {
@@ -504,6 +541,25 @@ func BuildReviewCoverageMatrix(req ReviewCoverageRequest) (ReviewCoveragePlan, e
 		}
 	}
 	return plan, nil
+}
+
+func reviewGovCallerRouteIdentity(route ReviewModelRoute) (string, string, error) {
+	identifier := strings.TrimSpace(route.RouteID)
+	family := strings.TrimSpace(route.ModelFamily)
+	provider := strings.TrimSpace(route.ModelProvider)
+	effort := strings.TrimSpace(route.ReasoningEffort)
+	if family == "" || provider == "" || effort == "" {
+		return "", "", errors.New("model-family, model-provider, and reasoning-effort tuple is required")
+	}
+	tuple := strings.ToLower(provider) + "/" + strings.ToLower(family) + "/" + strings.ToLower(effort)
+	if identifier == "" {
+		identifier = provider + "/" + family
+		identifier += "/" + effort
+	}
+	if strings.HasPrefix(strings.ToLower(identifier), "declared-route-") {
+		return "", "", errors.New("synthetic declared-route identifier is forbidden")
+	}
+	return identifier, tuple, nil
 }
 
 // ValidateReviewerPayloadPreflight verifies a trailing ACK, caller-authoritative
