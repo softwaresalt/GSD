@@ -65,6 +65,12 @@ Usage:
   gsd gate closure-evidence  Write-time validation of a post-merge closure artifact
   gsd gate line-endings   Fast (<30s) non-mutating newline and UTF-8 BOM preflight
   gsd gate leaf-diff      Two-point leaf dispatch snapshot capture and surface-bounds verification
+  gsd gate cadence-check  Validate structured plan cadence and RED receipts
+  gsd gate suite-governance  Apply pinned suite-governance policy and waivers
+  gsd gate provenance-check  Validate milestone Git and receipt provenance
+  gsd gate capability-reuse  Reuse or validate session/phase capability state
+  gsd gate progress-report  Report deliverable vs support/repair progress
+  gsd gate review-governance  Apply tiered review precedence and evidence preflight
   gsd shipment cascade-close  Evidence-capturing CASCADE close (see ` + "`gsd shipment --help`" + `)
   gsd telemetry begin    Create a pre-execution telemetry context artifact
   gsd telemetry record  Record an execution epoch to the configured sink(s)
@@ -97,6 +103,12 @@ Subcommands:
   closure-evidence   Write-time validation of a post-merge closure artifact.
   line-endings       Fast (<30s) non-mutating newline and UTF-8 BOM preflight.
   leaf-diff          Two-point leaf dispatch snapshot capture and surface-bounds verification.
+  cadence-check      Validate structured plan cadence and RED receipts.
+  suite-governance   Apply pinned suite-governance policy and waivers.
+  provenance-check   Validate milestone Git and receipt provenance.
+  capability-reuse   Reuse or validate session/phase capability state.
+  progress-report    Report deliverable vs support/repair progress.
+  review-governance  Apply tiered review precedence and evidence preflight.
 
 Copilot review:
   gsd gate copilot-review <pr> --repo <owner/name> [--enforcement auto|required|disabled]
@@ -713,6 +725,18 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 		return runGateDAGReadiness(rest, stdout, stderr)
 	case "closure-evidence":
 		return runGateClosureEvidence(rest, stdout, stderr)
+	case "cadence-check":
+		return runGateCadenceCheck(rest, stdout, stderr)
+	case "suite-governance":
+		return runGateSuiteGovernance(rest, stdout, stderr)
+	case "provenance-check":
+		return runGateProvenanceCheck(rest, stdout, stderr)
+	case "capability-reuse":
+		return runGateCapabilityReuse(rest, stdout, stderr)
+	case "progress-report":
+		return runGateProgressReport(rest, stdout, stderr)
+	case "review-governance":
+		return runGateReviewGovernance(rest, stdout, stderr)
 	default:
 		writef(stderr, "Unknown gate subcommand: %s\n", sub)
 		write(stderr, GateUsage)
