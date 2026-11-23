@@ -85,9 +85,9 @@ Every review run must produce one of these outcomes for the reviewed HEAD:
 
 | Outcome | Meaning | Ship / PR action |
 |---|---|---|
-| `READY` | Zero unresolved P0/P1 findings and no required follow-up items | PR may be prepared |
-| `READY_WITH_FOLLOWUPS` | Zero unresolved P0/P1 findings, but one or more P2/P3 findings need explicit follow-up tracking or residual-risk notes | PR may be prepared only with follow-up handling recorded |
-| `BLOCKED` | One or more unresolved P0/P1 findings remain | Do not create or present a PR |
+| `READY` | Tier A has no unresolved P0/P1 findings; no Tier B finding remains blocking under the bounded precedence rule; no follow-up is required | PR may be prepared |
+| `READY_WITH_FOLLOWUPS` | Tier A P0/P1 is clear and only P2/P3 findings—including capped Tier B P1 findings—require explicit item IDs or residual-risk notes | PR may be prepared only with follow-up handling recorded |
+| `BLOCKED` | An unresolved Tier A P0/P1 remains, behavioral gates are not verified, or an uncapped Tier B P1 remains | Do not create or present a PR |
 
 The readiness summary must include:
 
@@ -96,13 +96,44 @@ The readiness summary must include:
 * follow-up item IDs or residual-risk notes when outcome is `READY_WITH_FOLLOWUPS`
 * whether runtime verification follow-up is required
 
+### Two-Tier Gate Precedence (`P-014.1`)
+
+Apply `ReviewTierBehavioral` (**Tier A**) first as the strict fail-closed
+default. Tier A covers TDD/BDD RED-to-GREEN evidence, compile/runtime and
+behavioral contract correctness, security/containment, `RC-1` / `RC-4` /
+`RC-11` evidence-integrity failures, all P0 findings, `gated_auto` findings,
+policy/schema/template/CLI contract changes, and these control-plane/data
+surfaces:
+
+* `.backlogit/stash.jsonl`
+* `.backlogit/archive/stash.jsonl`
+* `.backlogit/checkpoints/**`
+* `.backlogit/archive/checkpoints/**`
+* `.backlogit/reconcile/**`
+* `docs/closure/evidence/*.json`
+* `.github/**`, `templates/**`, `schemas/**`, `.gsd/**`, `scripts/**`,
+  `.githooks/**`, `cmd/**`, `internal/**`
+* `ART-01`, `ART-02`, `PAR-01`, `DOC-01`, and gate-read frontmatter keys
+  `closure_status`, `compaction_status`, `verdict`, `p0_open`, `p1_open`,
+  `schema_version`, `status`, `dependencies`, `items`
+
+An unverified behavioral gate or unresolved Tier A P0/P1 short-circuits every
+lower tier (`SuppressTierBLoops: true`). `ReviewTierSemantic` (**Tier B**) is
+allowed only for pure, non-P0 prose findings on PR bodies, `README.md`,
+`CHANGELOG.md`, `docs/**`, or `.backlogit/**` that passed
+all Tier A exclusions. Bind the `MaxSemanticProsePasses = 1` cap to
+`SubjectID`: on a later subject-bound pass, pure Tier B P1 findings are
+reclassified to effective P2 (`OpenP0Count == 0`, `OpenP1Count == 0`) and
+require concrete follow-up item IDs or residual-risk notes for
+`READY_WITH_FOLLOWUPS`. Missing disclosure fails closed.
+
 ### Local Review Readiness and Dark Mode
 
 This readiness outcome is the local review record consumed by Ship and
 pr-lifecycle before PR presentation. When `DARK_MODE_ACTIVE` is present under
 P-017, this local review record is the authoritative merge-readiness signal:
 
-* unresolved P0/P1 findings always produce `BLOCKED`
+* unresolved Tier A P0/P1 findings or an uncapped Tier B P1 produce `BLOCKED`
 * `READY_WITH_FOLLOWUPS` must include concrete follow-up item IDs or explicit
   residual-risk notes
 * hosted Copilot/GitHub review cannot replace this local review record
@@ -180,6 +211,10 @@ hosted round at a time.
    * Select **Schema-CLI-Docs Coupling Reviewer** (`schema-cli-docs-coupling-reviewer.agent.md`) when the diff spans schema files, `src/` verification logic, install/tune skills, or operator-facing documentation in the same change set
    * Select **Evidence Consistency Reviewer** (`evidence-consistency-reviewer.agent.md`) when the diff touches `docs/closure/**`, `docs/memory/**`, `.backlogit/**`, `docs/reviews/**`, or any file whose frontmatter carries a key read by the workspace's own gates (`closure_status`, `compaction_status`, `conditions[].satisfied`), or when Step 1.5 marked it required, or when the shipment's universal documentation consistency audit (`.github/instructions/shipment-documentation-audit.instructions.md`) requires a non-fast-path review. The audit obligation itself applies to every shipment; a shipment that touches no documentation surface may fast-path, but must record that outcome. It reads the branch tree (`git show <rev>:<path>`, `git grep ... <rev>`), never the working tree. The review caller passes the candidate revision `<rev>`: `HEAD` for a committed branch, or, for a pre-commit review (such as the docs-route review that runs before the task commit while `HEAD` is still the baseline), a candidate tree built from a temporary index (`GIT_INDEX_FILE=<scratch path>`, `git read-tree HEAD`, `git add -A -- <owned paths>`, `git write-tree`), which includes the pending changes without touching the real index or advancing `HEAD`, so the persona sees the newly added evidence rather than the old documents
 3. When `model_routing.anchor_review` is dispatchable and the diff touches high-risk template, policy, review-surface, or schema/skill contracts, assign the anchor reviewer to one triggered conditional persona (Template Integrity Reviewer by default, otherwise Schema-CLI-Docs Coupling Reviewer). If model-specific dispatch is unavailable, record `TOOL_DEGRADED: model-specific-review-routing — declared fallback: same-model rubric pass` and apply the same rubric.
+4. Before spawning, run
+   `gsd gate review-governance --mode coverage-matrix --context-file <review-authority-context.json> --input <coverage-request.json> --workspace . --json`.
+   Preserve at least three distinct adversarial model routes when required and
+   restrict cycle-2+ reads to changed files plus one-hop neighbors.
 
 ### Step 3: Spawn Persona Subagents
 
@@ -190,6 +225,16 @@ Spawn all selected personas. Each receives:
 - Instructions to return structured findings
 - Codebase search directive (use grep/glob for context)
 
+### Step 3.5: ACK and Source-Fingerprint Preflight
+
+Before synthesis, run
+`gsd gate review-governance --mode ack-preflight --context-file <review-authority-context.json> --input <reviewer-payload.json> --workspace . --json`.
+The caller-owned context—not reviewer input—must bind `ReviewID`, `SubjectID`,
+candidate head/tree identity, required paths, and allowed scope. Enforce the
+`<= 5s` deadline, `AssignedRequiredPaths ⊆ ReadPaths ⊆ AllowedScopePaths`,
+`LeafDepth <= 1`, on-disk fingerprint verification, and trailing
+`ACK:<review_id>:<source_fingerprint>`.
+
 ### Step 4: Collect and Merge Findings
 
 As each persona returns:
@@ -198,11 +243,16 @@ As each persona returns:
 2. Deduplicate: merge findings that identify the same issue
 3. Assign final severity (more conservative on disagreement)
 4. Assign final action routing
-5. Derive the readiness outcome:
-   * `BLOCKED` if any unresolved P0/P1 findings remain
-   * `READY_WITH_FOLLOWUPS` if P0/P1 is clear but actionable P2/P3 findings require backlog follow-up or explicit residual-risk notes
+5. Evaluate deterministic precedence with
+   `gsd gate review-governance --mode tier-precedence --context-file <review-authority-context.json> --input <tier-evaluation.json> --workspace . --json`,
+   then derive the readiness outcome:
+   * `BLOCKED` for unverified behavioral gates, unresolved Tier A P0/P1, or uncapped Tier B P1
+   * `READY_WITH_FOLLOWUPS` when Tier A is clear and remaining P2/P3—or capped Tier B P1—findings have explicit follow-up item IDs or residual-risk notes
    * `READY` otherwise
-6. Report the readiness outcome and the P0-P3 finding counts in the session output
+6. Run
+   `gsd gate review-governance --mode findings-yield --context-file <review-authority-context.json> --input <classified-outcomes.json> --workspace . --json`
+   and retain the `true_positive`, `duplicate`, and `invalid_evidence` totals.
+7. Report the readiness outcome, tier, and P0-P3 finding counts in the session output
 
 ### Step 5: Apply Actions (mode-dependent)
 
