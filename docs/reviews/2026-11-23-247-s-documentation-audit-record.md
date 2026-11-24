@@ -4,8 +4,8 @@ doc_type: review
 status: complete
 shipment_id: "247-S"
 feature_id: "240-F"
-observed_revision: "349b6baca58236b951fa86dfc6e24b56582a80ee"
-last_code_affecting_head: "349b6baca58236b951fa86dfc6e24b56582a80ee"
+observed_revision: "5a4732cbe19a5d129cc1d41f45b2736242d890c9"
+last_code_affecting_head: "5a4732cbe19a5d129cc1d41f45b2736242d890c9"
 audit_outcome: "AUDIT_FOLLOWUPS"
 reviewed_at: "2026-11-23T22:05:00Z"
 ---
@@ -80,6 +80,13 @@ shipment surfaces.
     and non-Git behavior, conservative Tier A roots, and template/mirror
     manifest synchronization. Candidate configuration is never trusted by
     the bootstrap path.
+- **CI candidate-OID fixture delta**
+  - Observed at: `2026-11-24T01:40:00Z`
+  - Observed revision: `5a4732cbe19a5d129cc1d41f45b2736242d890c9`
+  - Outcome: `AUDIT_FINDINGS_RESOLVED`
+  - The bounded CI delta updated review and benchmark fixtures to bind
+    preflight evidence to real committed candidate OIDs rather than synthetic
+    labels. No new in-scope inconsistency remained.
 
 Each delta entry names its own observation; none is represented as having been
 part of the initial `2026-11-23T22:05:00Z` audit.
