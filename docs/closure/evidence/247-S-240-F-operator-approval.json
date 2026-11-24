@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "shipment_id": "247-S",
+  "feature_id": "240-F",
+  "approval_actor": "operator",
+  "approved_at_utc": "2026-11-24T02:20:31Z",
+  "selected_checkpoint": "checkpoint-20261124-020123.json",
+  "approval": "Approved",
+  "approved_actions": [
+    {
+      "action": "execute the mutating gsd shipment cascade-close for 247-S",
+      "action_result": "approved"
+    },
+    {
+      "action": "complete shipment-reconcile post mode and linked-deliberation disposition",
+      "action_result": "approved"
+    },
+    {
+      "action": "complete P-020 compaction and canonical post-merge closure evidence",
+      "action_result": "approved"
+    },
+    {
+      "action": "merge the 247-S post-merge closure PR after P-014 and P-018 pass",
+      "action_result": "approved"
+    }
+  ],
+  "execution_record": {
+    "checkpoint_resolved_at_utc": "2026-11-24T02:21:52.3214242Z",
+    "cascade_run_id": "ce5eb8de3faa44948e3e9a2f727dc87b",
+    "cascade_exit_code": 0,
+    "cascade_postcondition_verdict": "pass"
+  }
+}

@@ -87,6 +87,15 @@ shipment surfaces.
   - The bounded CI delta updated review and benchmark fixtures to bind
     preflight evidence to real committed candidate OIDs rather than synthetic
     labels. No new in-scope inconsistency remained.
+- **Post-merge closure delta**
+  - Observed at: `2026-11-24T02:40:00Z`
+  - Observed candidate tree: `1ec461045bdc5b9944fb0a34fc2274a6debc4ca6`
+  - Outcome: `AUDIT_FINDINGS_RESOLVED`
+  - The bounded closure delta covered the canonical closure artifact, runtime
+    verification, close evidence, reconciliation reports, operator-approval
+    disposition, linked-deliberation outcome, compaction paths, and archived
+    memory. Initial P1/P1/P2 findings were corrected and re-verified with
+    `P0=0, P1=0, P2=0, P3=0`.
 
 Each delta entry names its own observation; none is represented as having been
 part of the initial `2026-11-23T22:05:00Z` audit.
