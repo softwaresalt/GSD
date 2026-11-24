@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "shipment_id": "247-S",
+  "feature_id": "240-F",
+  "merge_commit_sha": "8754d64221de381337158b13de7edced8d3fddd0",
+  "captured_at_utc": "2026-11-24T03:04:00Z",
+  "probes": [
+    {
+      "id": "rv4-benchmark",
+      "command": "go run .bin/tmp/247-runtime-probe.go",
+      "exit_code": 0,
+      "measurement_basis": "RunReferenceWorkloadBenchmark captured five paired baseline/candidate samples and exported the aggregate report. The documented API exposes aggregate P50/P95, defect recall, overhead, and bypass totals rather than the private per-sample slice.",
+      "probe_program": "package main\n\nimport (\n  \"context\"\n  \"encoding/json\"\n  \"fmt\"\n  \"os\"\n  \"github.com/softwaresalt/GSD/internal/eval/benchmark\"\n)\n\nfunc main() {\n  report, err := benchmark.RunReferenceWorkloadBenchmark(context.Background(), \".\", benchmark.ReferenceWorkloadSpec{Iterations: 5, SessionID: \"247-s-post-merge-runtime\"})\n  if err != nil { fmt.Fprintln(os.Stderr, err); os.Exit(1) }\n  encoded, err := json.MarshalIndent(report, \"\", \"  \")\n  if err != nil { fmt.Fprintln(os.Stderr, err); os.Exit(1) }\n  fmt.Println(string(encoded))\n}\n",
+      "iterations": 5,
+      "baseline_p50_ms": 44368,
+      "baseline_p95_ms": 45057,
+      "candidate_p50_ms": 44103,
+      "candidate_p95_ms": 44252,
+      "candidate_overhead_ratio": 0,
+      "provisional_overhead_limit": 0.05,
+      "defect_recall_preserved": true,
+      "baseline_c1_defects_caught": 3,
+      "candidate_c1_defects_caught": 3,
+      "auto_gate_bypass_count": 0
+    },
+    {
+      "id": "r12-cross-runtime",
+      "command": "GSD_REQUIRE_R12_RUNTIMES=1 go test -v -count=1 -run TestR12CrossRuntimeProducerParity ./internal/ops",
+      "exit_code": 0,
+      "executed_runtimes": ["Go", "PowerShell", "Python", "Node"]
+    },
+    {
+      "id": "six-gate-cli",
+      "command": "go test -v -count=1 -run \"TestEfficiencyGatesCLI|TestReviewGovernanceTrustedBootstrap\" ./internal/cli",
+      "exit_code": 0
+    },
+    {
+      "id": "capability-reuse-and-zero-bypass",
+      "command": "go test -v -count=1 -run \"TestReferenceWorkloadCapabilityReuseCoverage|TestEvaluateRolloutBenchmark\" ./internal/eval/benchmark",
+      "exit_code": 0,
+      "duplicate_live_probes": 0,
+      "auto_gate_bypass_count": 0
+    },
+    {
+      "id": "sleep-accounting",
+      "command": "go test -v -count=1 -run TestSleepInhibitionAndSuspensionAccounting ./internal/ops",
+      "exit_code": 0
+    }
+  ]
+}
