@@ -90,6 +90,13 @@ func TestReferenceWorkloadRolloutBenchmarkReport(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.test\n\ngo 1.24.0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	for _, args := range [][]string{{"add", "go.mod"}, {"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "benchmark fixture"}} {
+		cmd = exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: git %v: %v: %s", marker, args, err, out)
+		}
+	}
 	report, err := RunReferenceWorkloadBenchmark(context.Background(), root, ReferenceWorkloadSpec{Iterations: 5, SessionID: "benchmark"})
 	if err != nil || report.Iterations != 5 || report.BaselineC1DefectsCaught != 3 || report.CandidateC1DefectsCaught != 3 ||
 		!report.WithinProvisionalOverheadTarget || !report.DefectRecallPreserved {
@@ -120,6 +127,13 @@ func TestReferenceWorkloadCapabilityReuseCoverage(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.test\n\ngo 1.24.0\n"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "go.mod"}, {"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "benchmark fixture"}} {
+		cmd = exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: git %v: %v: %s", marker, args, err, out)
+		}
 	}
 	baselineRoot := t.TempDir()
 	candidateRoot := t.TempDir()

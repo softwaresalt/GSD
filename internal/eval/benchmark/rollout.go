@@ -321,6 +321,10 @@ func runReferenceIteration(ctx context.Context, root string, cache *ops.PhaseCap
 	start := time.Now()
 	var preflightDuration time.Duration
 	defectsCaught := -1
+	candidateOID, err := referenceCandidateOID(ctx, root)
+	if err != nil {
+		return 0, 0, 0, err
+	}
 	for operation := 0; operation < operations; operation++ {
 		preflightStart := time.Now()
 		lineReport, err := gates.EvaluateLineEndingPreflightContext(ctx, root, []string{"go.mod"})
@@ -369,10 +373,10 @@ func runReferenceIteration(ctx context.Context, root string, cache *ops.PhaseCap
 		}
 		fingerprint := referenceSourceFingerprint("go.mod", raw)
 		if err := ops.ValidateReviewerPayloadPreflight(ctx, root, ops.ReviewerExpectation{
-			ReviewID: "benchmark-review", SubjectID: "rollout-defect-recall", CandidateHeadOrTreeOID: "benchmark-tree",
+			ReviewID: "benchmark-review", SubjectID: "rollout-defect-recall", CandidateHeadOrTreeOID: candidateOID,
 			AssignedRequiredPaths: []string{"go.mod"}, AllowedScopePaths: []string{"go.mod"},
 		}, ops.ReviewerPayload{
-			ReviewID: "benchmark-review", SubjectID: "rollout-defect-recall", CandidateHeadOrTreeOID: "benchmark-tree",
+			ReviewID: "benchmark-review", SubjectID: "rollout-defect-recall", CandidateHeadOrTreeOID: candidateOID,
 			ReadPaths: []string{"go.mod"}, LeafDepth: 1, SourceFingerprint: fingerprint,
 			Text: "benchmark evidence\nACK:benchmark-review:" + fingerprint,
 		}); err != nil {
@@ -404,6 +408,25 @@ func runReferenceIteration(ctx context.Context, root string, cache *ops.PhaseCap
 		return 0, 0, 0, fmt.Errorf("reference C1 defect recall = %d, want 3", defectsCaught)
 	}
 	return time.Since(start), preflightDuration, defectsCaught, nil
+}
+
+func referenceCandidateOID(ctx context.Context, root string) (string, error) {
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist:      []string{"git"},
+		Argv:           []string{"git", "--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}"},
+		Dir:            root,
+		Env:            []string{"GIT_OPTIONAL_LOCKS=0"},
+		MaxOutputBytes: 4096,
+		WorkspaceRoot:  root,
+	})
+	if err != nil {
+		return "", fmt.Errorf("reference candidate OID: %w", err)
+	}
+	oid := strings.TrimSpace(string(result.Stdout))
+	if result.ExitCode != 0 || len(oid) != 40 {
+		return "", fmt.Errorf("reference candidate OID: git exited %d: %s", result.ExitCode, strings.TrimSpace(string(result.Stderr)))
+	}
+	return oid, nil
 }
 
 func createReferenceBenchmarkRoot(root string) (string, func(), error) {

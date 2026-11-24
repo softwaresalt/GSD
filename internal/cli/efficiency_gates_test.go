@@ -775,6 +775,7 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		runGit("add", ".gsd/config.yaml")
 		runGit("commit", "-qm", "trusted review config")
 		runGit("update-ref", "refs/remotes/origin/main", runGit("rev-parse", "HEAD"))
+		trustedCandidateOID := runGit("rev-parse", "HEAD")
 		if err := os.WriteFile(filepath.Join(root, ".gsd", "config.yaml"),
 			[]byte("docs:\n  root: archive\n  subdirectories:\n    closure: release-notes\nbacklog:\n  directory: shadow-backlog\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -788,7 +789,7 @@ review_manifest: docs/reviews/cli-cadence-review.md
 			}
 		}
 		contextPath := writeInput(t, root, "context.json", ReviewAuthorityContext{
-			SubjectID: "subject", CandidateHeadOrTreeOID: "tree", Cycle: 1, ExpectedReviewID: "review",
+			SubjectID: "subject", CandidateHeadOrTreeOID: trustedCandidateOID, Cycle: 1, ExpectedReviewID: "review",
 			ModelRoutes: []ops.ReviewModelRoute{
 				{RouteID: "a", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
 				{RouteID: "b", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
@@ -867,7 +868,7 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		}
 		deletedContext := writeInput(t, root, "context-deleted.json", ReviewAuthorityContext{
 			SubjectID:              "subject-deleted",
-			CandidateHeadOrTreeOID: "tree-deleted",
+			CandidateHeadOrTreeOID: trustedCandidateOID,
 			Cycle:                  1,
 			ExpectedReviewID:       "review-deleted",
 			AssignedRequiredPaths:  []string{deletedPath},
@@ -877,7 +878,7 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		deletedPayload := writeInput(t, root, "payload-deleted.json", ops.ReviewerPayload{
 			ReviewID:               "review-deleted",
 			SubjectID:              "subject-deleted",
-			CandidateHeadOrTreeOID: "tree-deleted",
+			CandidateHeadOrTreeOID: trustedCandidateOID,
 			ReadPaths:              []string{deletedPath},
 			Files: []ops.ReviewerPayloadFile{{
 				Path: deletedPath, Deleted: true,
