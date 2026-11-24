@@ -263,7 +263,7 @@ func newDetachHarness(t *testing.T, cfg detachConfig) *detachHarness {
 
 	if cfg.latency > 0 {
 		gates.ProbeBacklogitVersionFunc = func(string, time.Duration) (string, string, time.Duration, error) {
-			return "1.12.0", "718e710", cfg.latency, nil
+			return "1.13.0", "5d47e8d", cfg.latency, nil
 		}
 	}
 	VerifyBinarySHA256Func = func(string, string) error { return nil }
@@ -1279,7 +1279,7 @@ func TestPreCloseRecordsAuthorizeCalibrationFromHelpers(t *testing.T) {
 	origProbe := gates.ProbeBacklogitVersionFunc
 	t.Cleanup(func() { gates.ProbeBacklogitVersionFunc = origProbe })
 	gates.ProbeBacklogitVersionFunc = func(string, time.Duration) (string, string, time.Duration, error) {
-		return "1.12.0", "718e710", latency, nil
+		return "1.13.0", "5d47e8d", latency, nil
 	}
 	sha := strings.Repeat("b", 40)
 

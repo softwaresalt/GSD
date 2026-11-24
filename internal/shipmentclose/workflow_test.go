@@ -968,7 +968,7 @@ func TestRunClassifyOnlyHoldsPairLockWhileClassifying(t *testing.T) {
 				if !locked || lock == nil || lock.OwnerPID != os.Getpid() || lock.Mode != tc.wantMode {
 					t.Errorf("the pair lock must be held (mode %q) while classifying, observed locked=%v lock=%+v", tc.wantMode, locked, lock)
 				}
-				return "1.12.0", "718e710", 5 * time.Millisecond, nil
+				return "1.13.0", "5d47e8d", 5 * time.Millisecond, nil
 			}
 
 			out := RunClassifyOnly(tmp, "050-S", "050-F", sha, testResolvedBinary(), tc.replace)

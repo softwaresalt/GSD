@@ -78,10 +78,10 @@ func compatibilityWorkspace(t *testing.T, cascade, behaviors string) string {
 }
 
 func TestVerifyWorkspace_EngineCompatibilityUsesTargetWorkspaceNotCallerEnv(t *testing.T) {
-	caller := compatibilityWorkspace(t, `"1.11"`, `"1.11"`)
-	target := compatibilityWorkspace(t, `"1.12"`, `"1.12"`)
+	caller := compatibilityWorkspace(t, `"1.12"`, `"1.12"`)
+	target := compatibilityWorkspace(t, `"1.13"`, `"1.13"`)
 	t.Setenv("GSD_WORKSPACE", caller)
-	stubBacklogitEngineProbe(t, "backlogit", "1.12.0", "test", nil)
+	stubBacklogitEngineProbe(t, "backlogit", "1.13.0", "5d47e8d", nil)
 	raw, err := VerifyWorkspaceMap(target, version.Home(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -114,10 +114,10 @@ func TestVerifyWorkspace_UnverifiedEngineWarningReportsWorkspaceMinorLines(t *te
 
 func TestVerifyWorkspaceBacklogitEngineCompatibility(t *testing.T) {
 	t.Run("verified engine", func(t *testing.T) {
-		stubBacklogitEngineProbe(t, "backlogit", "1.12.0", "718e710", nil)
+		stubBacklogitEngineProbe(t, "backlogit", "1.13.0", "5d47e8d", nil)
 		raw, check := backlogitEngineCheck(t)
-		if check["ok"] != true || check["probed"] != true || check["version"] != "1.12.0" ||
-			check["commit"] != "718e710" || check["engine_verdict"] != "VERIFIED" {
+		if check["ok"] != true || check["probed"] != true || check["version"] != "1.13.0" ||
+			check["commit"] != "5d47e8d" || check["engine_verdict"] != "VERIFIED" {
 			t.Fatalf("check = %v", check)
 		}
 		if hasEngineDriftWarning(raw) {
@@ -138,6 +138,43 @@ func TestVerifyWorkspaceBacklogitEngineCompatibility(t *testing.T) {
 		}
 		if b, _ := raw["blockers"].([]map[string]any); len(b) != 0 {
 			t.Errorf("drift must not create blockers: %v", b)
+		}
+	})
+	t.Run("retired 1.12.0 warns in 1.13-only workspace", func(t *testing.T) {
+		for _, probedVersion := range []string{"1.9.0", "1.12.0"} {
+			t.Run(probedVersion, func(t *testing.T) {
+				explicit := compatibilityWorkspace(t, `"1.13"`, `"1.13"`)
+				inherited := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(inherited, ".gsd"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				for name, content := range map[string]string{
+					"config.yaml":           "backlog:\n  tool: backlogit\n",
+					"backlog-registry.yaml": "tool_name: backlogit\n",
+					"harness-manifest.yaml": "artifacts: []\n",
+				} {
+					if err := os.WriteFile(filepath.Join(inherited, ".gsd", name), []byte(content), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for name, ws := range map[string]string{"explicit": explicit, "compiled-default": inherited} {
+					t.Run(name, func(t *testing.T) {
+						stubBacklogitEngineProbe(t, "backlogit", probedVersion, "historical", nil)
+						raw, err := VerifyWorkspaceMap(ws, version.Home(), t.TempDir())
+						if err != nil {
+							t.Fatal(err)
+						}
+						checks, _ := raw["targeted_checks"].(map[string]any)
+						check, _ := checks["backlogit_engine_compatibility"].(map[string]any)
+						if check["engine_verdict"] != "UNVERIFIED" || !hasEngineDriftWarning(raw) {
+							t.Fatalf("retired engine did not warn as unverified: %v", raw)
+						}
+						if blockers, _ := raw["blockers"].([]map[string]any); len(blockers) != 0 {
+							t.Fatalf("retired engine warning must not create blockers: %v", blockers)
+						}
+					})
+				}
+			})
 		}
 	})
 	t.Run("binary not installed", func(t *testing.T) {
@@ -163,7 +200,7 @@ func TestVerifyWorkspaceBacklogitEngineCompatibility(t *testing.T) {
 }
 
 func TestVerifyWorkspaceOnRepository(t *testing.T) {
-	stubBacklogitEngineProbe(t, "backlogit", "1.12.0", "718e710", nil)
+	stubBacklogitEngineProbe(t, "backlogit", "1.13.0", "5d47e8d", nil)
 	home := version.Home()
 	staging := t.TempDir()
 	report, err := VerifyWorkspace(home, home, staging)

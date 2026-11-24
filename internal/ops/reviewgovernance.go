@@ -1,0 +1,1439 @@
+package ops
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
+)
+
+// ReviewGovernanceSchemaVersion identifies the review-governance contract.
+const ReviewGovernanceSchemaVersion = "1.0.0"
+
+const (
+	// MaxSemanticProsePasses bounds Tier B semantic review churn.
+	MaxSemanticProsePasses = 1
+	// MinAdversarialDistinctModels preserves adversarial model-route diversity.
+	MinAdversarialDistinctModels = 3
+	// MaxAckValidationDuration bounds reviewer-payload source verification.
+	MaxAckValidationDuration      = 5 * time.Second
+	maxReviewPayloadFiles         = 128
+	maxReviewPayloadBytes         = 8 << 20
+	reviewDeletedTombstoneContent = `{"deleted":true}`
+)
+
+// ReviewGateTier identifies the deterministic review-gate precedence tier.
+type ReviewGateTier string
+
+// Review gate tiers.
+const (
+	ReviewTierBehavioral ReviewGateTier = "tier_a_behavioral"
+	ReviewTierSemantic   ReviewGateTier = "tier_b_semantic"
+)
+
+// ReviewProseRootConfig contains normalized Tier B prose roots and Tier A
+// evidence/control-plane exclusions.
+type ReviewProseRootConfig struct {
+	WorkspaceRoot       string   `json:"workspace_root,omitempty"`
+	DocsRoot            string   `json:"docs_root"`
+	DocsClosureSubdir   string   `json:"docs_closure_subdir"`
+	ClosureSubdir       string   `json:"closure_subdir,omitempty"`
+	DocsClosureRoot     string   `json:"docs_closure_root"`
+	ClosureRoot         string   `json:"closure_root,omitempty"`
+	ClosureEvidenceRoot string   `json:"closure_evidence_root"`
+	BacklogDirectory    string   `json:"backlog_directory,omitempty"`
+	BacklogRoots        []string `json:"backlog_roots"`
+	LegacyBacklogRoots  []string `json:"legacy_backlog_roots,omitempty"`
+}
+
+// ReviewFindingInput describes the evidence-bearing attributes of a review
+// finding before tier precedence is applied.
+type ReviewFindingInput struct {
+	Path                        string   `json:"path,omitempty"`
+	TargetPath                  string   `json:"target_path,omitempty"`
+	Severity                    string   `json:"severity,omitempty"`
+	AutofixClass                string   `json:"autofix_class,omitempty"`
+	BehavioralOrTestImpact      bool     `json:"behavioral_or_test_impact,omitempty"`
+	SecurityOrContainmentImpact bool     `json:"security_or_containment_impact,omitempty"`
+	EvidenceIntegrityImpact     bool     `json:"evidence_integrity_impact,omitempty"`
+	MachineGateContractImpact   bool     `json:"machine_gate_contract_impact,omitempty"`
+	Category                    string   `json:"category,omitempty"`
+	Persona                     string   `json:"persona,omitempty"`
+	Dimension                   string   `json:"dimension,omitempty"`
+	Summary                     string   `json:"summary,omitempty"`
+	Body                        string   `json:"body,omitempty"`
+	LineText                    string   `json:"line_text,omitempty"`
+	GateKey                     string   `json:"gate_key,omitempty"`
+	FollowUpItemIDs             []string `json:"follow_up_item_ids,omitempty"`
+	ResidualRiskNotes           []string `json:"residual_risk_notes,omitempty"`
+}
+
+// PriorCompletedReviewAttempt records a subject-bound completed review
+// attempt used to enforce the semantic-pass cap.
+type PriorCompletedReviewAttempt struct {
+	SubjectID                    string `json:"subject_id"`
+	Outcome                      string `json:"outcome,omitempty"`
+	TierABehavioralGatesVerified bool   `json:"tier_a_behavioral_gates_verified,omitempty"`
+	OpenTierAP0P1                int    `json:"open_tier_a_p0_p1,omitempty"`
+	SuppressTierBLoops           bool   `json:"suppress_tier_b_loops,omitempty"`
+	CompletedTierBSemanticPass   bool   `json:"completed_tier_b_semantic_pass,omitempty"`
+}
+
+// TieredReviewEvaluationInput is the bounded input to tier-precedence
+// evaluation.
+type TieredReviewEvaluationInput struct {
+	Cycle                        int                           `json:"cycle"`
+	SubjectID                    string                        `json:"subject_id"`
+	PriorCompletedAttempts       []PriorCompletedReviewAttempt `json:"prior_completed_attempts,omitempty"`
+	TierABehavioralGatesVerified bool                          `json:"tier_a_behavioral_gates_verified"`
+	Findings                     []ReviewFindingInput          `json:"findings,omitempty"`
+	ProseRoots                   ReviewProseRootConfig         `json:"prose_roots,omitempty"`
+	FollowUpItemIDs              []string                      `json:"follow_up_item_ids,omitempty"`
+	ResidualRiskNotes            []string                      `json:"residual_risk_notes,omitempty"`
+}
+
+// TieredReviewDecision reports the deterministic merge-readiness decision.
+type TieredReviewDecision struct {
+	Outcome                 string         `json:"outcome"`
+	BlockingTier            ReviewGateTier `json:"blocking_tier,omitempty"`
+	SuppressTierBLoops      bool           `json:"suppress_tier_b_loops,omitempty"`
+	OpenP0Count             int            `json:"open_p0_count,omitempty"`
+	OpenP1Count             int            `json:"open_p1_count,omitempty"`
+	OpenTierAP0P1           int            `json:"open_tier_a_p0_p1,omitempty"`
+	ReclassifiedTierBP1     int            `json:"reclassified_tier_b_p1,omitempty"`
+	SemanticPassesCompleted int            `json:"semantic_passes_completed,omitempty"`
+	FollowUpRequired        bool           `json:"follow_up_required,omitempty"`
+}
+
+// ReviewModelRoute is caller-authoritative evidence identifying one model route.
+type ReviewModelRoute struct {
+	RouteID         string `json:"route_id,omitempty"`
+	ModelFamily     string `json:"model_family,omitempty"`
+	ModelProvider   string `json:"model_provider,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+}
+
+// ReviewCoverageRequest defines reviewer routes and the candidate read scope.
+type ReviewCoverageRequest struct {
+	Adversarial                bool               `json:"adversarial,omitempty"`
+	DeclaredDegradation        bool               `json:"declared_degradation,omitempty"`
+	ChangedFiles               []string           `json:"changed_files,omitempty"`
+	ChangedSincePriorCycle     []string           `json:"changed_since_prior_cycle,omitempty"`
+	NeighborFiles              []string           `json:"neighbor_files,omitempty"`
+	ModelRoutes                []string           `json:"model_routes,omitempty"`
+	Models                     []string           `json:"models,omitempty"`
+	Personas                   []string           `json:"personas,omitempty"`
+	DistinctModelRoutes        int                `json:"distinct_model_routes,omitempty"`
+	CallerAuthorityModelRoutes []ReviewModelRoute `json:"-"`
+	CallerAuthorityDegradation bool               `json:"-"`
+	Cycle                      int                `json:"cycle"`
+}
+
+// ReviewCoverageAssignment assigns a disjoint read slice to one route/persona.
+type ReviewCoverageAssignment struct {
+	ModelRoute string   `json:"model_route"`
+	Persona    string   `json:"persona,omitempty"`
+	ReadPaths  []string `json:"read_paths,omitempty"`
+}
+
+// ReviewCoveragePlan is the deduplicated, complete reviewer read plan.
+type ReviewCoveragePlan struct {
+	Assignments       []ReviewCoverageAssignment `json:"assignments,omitempty"`
+	CoveredPaths      []string                   `json:"covered_paths,omitempty"`
+	AllowedScopePaths []string                   `json:"allowed_scope_paths,omitempty"`
+	Complete          bool                       `json:"complete"`
+}
+
+// ReviewerExpectation binds a payload to caller-authoritative review state.
+type ReviewerExpectation struct {
+	ReviewID               string   `json:"review_id"`
+	SubjectID              string   `json:"subject_id"`
+	CandidateHeadOrTreeOID string   `json:"candidate_head_or_tree_oid"`
+	AssignedRequiredPaths  []string `json:"assigned_required_paths"`
+	DeletedPaths           []string `json:"deleted_paths,omitempty"`
+	AllowedScopePaths      []string `json:"allowed_scope_paths"`
+}
+
+// ReviewerPayloadFile optionally carries client-observed bytes or digests for
+// a live path, or marks an authority-expected path as deleted.
+type ReviewerPayloadFile struct {
+	Path      string `json:"path"`
+	RawBytes  []byte `json:"raw_bytes,omitempty"`
+	Bytes     []byte `json:"bytes,omitempty"`
+	ByteLen   int    `json:"byte_len,omitempty"`
+	SHA256Hex string `json:"sha256_hex,omitempty"`
+	Deleted   bool   `json:"deleted,omitempty"`
+}
+
+// ReviewerPayload is the reviewer EOF acknowledgement validated at preflight.
+type ReviewerPayload struct {
+	ReviewID               string                `json:"review_id"`
+	SubjectID              string                `json:"subject_id"`
+	CandidateHeadOrTreeOID string                `json:"candidate_head_or_tree_oid"`
+	ReadPaths              []string              `json:"read_paths,omitempty"`
+	Files                  []ReviewerPayloadFile `json:"files,omitempty"`
+	LeafDepth              int                   `json:"leaf_depth,omitempty"`
+	Body                   string                `json:"body,omitempty"`
+	Text                   string                `json:"text,omitempty"`
+	ACK                    string                `json:"ack,omitempty"`
+	ACKToken               string                `json:"ack_token,omitempty"`
+	SourceFingerprint      string                `json:"source_fingerprint,omitempty"`
+}
+
+// ClassifiedFindingOutcome is one classified reviewer finding result.
+type ClassifiedFindingOutcome struct {
+	Classification string `json:"classification,omitempty"`
+	Outcome        string `json:"outcome,omitempty"`
+}
+
+// FindingsYieldSummary tallies finding quality classes.
+type FindingsYieldSummary struct {
+	TruePositive    int `json:"true_positive"`
+	Duplicate       int `json:"duplicate"`
+	InvalidEvidence int `json:"invalid_evidence"`
+	Total           int `json:"total"`
+}
+
+// Review governance errors.
+var (
+	ErrInvalidReviewEvaluationInput  = errors.New("invalid review evaluation input")
+	ErrMismatchedSubjectAttempt      = errors.New("mismatched subject review attempt")
+	ErrMissingFollowUpDisclosure     = errors.New("missing follow-up disclosure")
+	ErrInsufficientAdversarialModels = errors.New("insufficient adversarial models")
+	ErrCycle2UnscopedFullRead        = errors.New("cycle-2 unscoped full read")
+)
+
+var (
+	reviewGateKeys = []string{
+		"closure_status", "compaction_status", "conditions", "verdict",
+		"p0_open", "p1_open", "schema_version", "status", "dependencies", "items",
+	}
+	reviewMachineCodes = []string{"ART-01", "ART-02", "PAR-01", "DOC-01"}
+	reviewTierAPaths   = []string{
+		"templates/", "schemas/", ".github/", ".gsd/", "scripts/", ".githooks/",
+		"cmd/", "internal/", "src/", "tests/", "test/", "pkg/", "lib/",
+	}
+)
+
+// ResolveReviewProseRoots reads workspace configuration and derives normalized
+// Tier B prose roots plus Tier A control-plane/evidence exclusions.
+func ResolveReviewProseRoots(workspaceRoot string) (ReviewProseRootConfig, error) {
+	root, err := filepath.Abs(workspaceRoot)
+	if err != nil || root == "" {
+		return ReviewProseRootConfig{}, fmt.Errorf("review roots: resolve workspace: %w", err)
+	}
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return ReviewProseRootConfig{}, fmt.Errorf("review roots: workspace is unavailable: %w", err)
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err == nil {
+		root = realRoot
+	}
+
+	type configShape struct {
+		Docs struct {
+			Root           string `yaml:"root"`
+			Subdirectories struct {
+				Closure string `yaml:"closure"`
+			} `yaml:"subdirectories"`
+		} `yaml:"docs"`
+		Backlog struct {
+			Directory string `yaml:"directory"`
+		} `yaml:"backlog"`
+	}
+	cfg := configShape{}
+	configPath := filepath.Join(root, ".gsd", "config.yaml")
+	raw, readErr := os.ReadFile(configPath)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return ReviewProseRootConfig{}, fmt.Errorf("review roots: read config: %w", readErr)
+	}
+	if readErr == nil {
+		if err := yaml.Unmarshal(raw, &cfg); err != nil {
+			return ReviewProseRootConfig{}, fmt.Errorf("review roots: config YAML: %w", err)
+		}
+	}
+	if cfg.Docs.Root == "" {
+		cfg.Docs.Root = "docs"
+	}
+	if cfg.Docs.Subdirectories.Closure == "" {
+		cfg.Docs.Subdirectories.Closure = "closure"
+	}
+	docsRoot, err := reviewGovValidatePrefix(root, cfg.Docs.Root)
+	if err != nil {
+		return ReviewProseRootConfig{}, fmt.Errorf("review roots: docs.root: %w", err)
+	}
+	closureSubdir, err := reviewGovValidatePrefix(root, cfg.Docs.Subdirectories.Closure)
+	if err != nil {
+		return ReviewProseRootConfig{}, fmt.Errorf("review roots: docs.subdirectories.closure: %w", err)
+	}
+	closureRoot := path.Join(docsRoot, closureSubdir)
+	roots := ReviewProseRootConfig{
+		WorkspaceRoot:       root,
+		DocsRoot:            docsRoot,
+		DocsClosureSubdir:   closureSubdir,
+		ClosureSubdir:       closureSubdir,
+		DocsClosureRoot:     closureRoot,
+		ClosureRoot:         closureRoot,
+		ClosureEvidenceRoot: path.Join(closureRoot, "evidence"),
+	}
+	if cfg.Backlog.Directory != "" {
+		backlogRoot, err := reviewGovValidatePrefix(root, cfg.Backlog.Directory)
+		if err != nil {
+			return ReviewProseRootConfig{}, fmt.Errorf("review roots: backlog.directory: %w", err)
+		}
+		roots.BacklogDirectory = backlogRoot
+		roots.BacklogRoots = []string{backlogRoot}
+	} else {
+		roots.BacklogRoots = []string{".backlog", ".backlogit"}
+		roots.LegacyBacklogRoots = []string{".backlogit"}
+		for _, prefix := range roots.BacklogRoots {
+			if _, err := reviewGovValidatePrefix(root, prefix); err != nil {
+				return ReviewProseRootConfig{}, fmt.Errorf("review roots: backlog root %q: %w", prefix, err)
+			}
+		}
+	}
+	return roots, nil
+}
+
+// ConservativeReviewProseRoots returns fixed bootstrap-only prose roots
+// without reading candidate workspace configuration.
+func ConservativeReviewProseRoots(workspaceRoot string) (ReviewProseRootConfig, error) {
+	root, err := filepath.Abs(workspaceRoot)
+	if err != nil || root == "" {
+		return ReviewProseRootConfig{}, fmt.Errorf("review bootstrap roots: resolve workspace: %w", err)
+	}
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return ReviewProseRootConfig{}, fmt.Errorf("review bootstrap roots: workspace is unavailable: %w", err)
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err == nil {
+		root = realRoot
+	}
+	roots := defaultReviewProseRoots()
+	roots.WorkspaceRoot = root
+	prefixes := []string{
+		roots.DocsRoot,
+		roots.ClosureRoot,
+		roots.ClosureEvidenceRoot,
+	}
+	prefixes = append(prefixes, roots.BacklogRoots...)
+	for _, prefix := range prefixes {
+		if _, err := reviewGovValidatePrefix(root, prefix); err != nil {
+			return ReviewProseRootConfig{}, fmt.Errorf("review bootstrap root %q: %w", prefix, err)
+		}
+	}
+	return roots, nil
+}
+
+// ClassifyReviewFindingTier applies fail-closed Tier A exclusions and only
+// admits strict pure-prose roots to Tier B.
+func ClassifyReviewFindingTier(roots ReviewProseRootConfig, f ReviewFindingInput) ReviewGateTier {
+	roots = normalizeReviewProseRoots(roots)
+	target := strings.TrimSpace(f.TargetPath)
+	if target == "" {
+		target = strings.TrimSpace(f.Path)
+	}
+	if reviewGovHasTierAHardImpact(f) {
+		return ReviewTierBehavioral
+	}
+	if isPRBodyTarget(target) {
+		return ReviewTierSemantic
+	}
+	canonical, ok := reviewGovCanonicalSlashPath(target)
+	if !ok {
+		return ReviewTierBehavioral
+	}
+	lower := strings.ToLower(canonical)
+	if strings.EqualFold(canonical, "README.md") || strings.EqualFold(canonical, "CHANGELOG.md") {
+		return ReviewTierSemantic
+	}
+	for _, prefix := range reviewTierAPaths {
+		if lower == strings.TrimSuffix(prefix, "/") || strings.HasPrefix(lower, prefix) {
+			return ReviewTierBehavioral
+		}
+	}
+	if isControlPlaneBacklogPath(roots, canonical) {
+		return ReviewTierBehavioral
+	}
+	if reviewGovPathInRoot(canonical, roots.ClosureEvidenceRoot) {
+		return ReviewTierBehavioral
+	}
+	if !reviewGovIsProseFile(canonical) {
+		return ReviewTierBehavioral
+	}
+	if reviewGovPathInRoot(canonical, roots.DocsRoot) {
+		return ReviewTierSemantic
+	}
+	for _, backlogRoot := range roots.BacklogRoots {
+		if reviewGovPathInRoot(canonical, backlogRoot) {
+			return ReviewTierSemantic
+		}
+	}
+	return ReviewTierBehavioral
+}
+
+// ClassifyFindingGateTier classifies using the environment-agnostic default
+// roots when a workspace-specific config has not been supplied.
+func ClassifyFindingGateTier(f ReviewFindingInput) ReviewGateTier {
+	return ClassifyReviewFindingTier(defaultReviewProseRoots(), f)
+}
+
+// EvaluateTieredReviewPrecedence enforces Tier A short-circuiting, the bounded
+// semantic loop, and mandatory follow-up disclosure after P1 reclassification.
+func EvaluateTieredReviewPrecedence(in TieredReviewEvaluationInput) (TieredReviewDecision, error) {
+	if in.Cycle < 1 || strings.TrimSpace(in.SubjectID) == "" {
+		return TieredReviewDecision{}, fmt.Errorf("%w: cycle >= 1 and non-empty subject_id are required", ErrInvalidReviewEvaluationInput)
+	}
+	semanticPasses := 0
+	for i, attempt := range in.PriorCompletedAttempts {
+		if strings.TrimSpace(attempt.SubjectID) == "" || attempt.SubjectID != in.SubjectID {
+			return TieredReviewDecision{}, fmt.Errorf("%w: prior attempt %d is bound to %q, want %q", ErrMismatchedSubjectAttempt, i, attempt.SubjectID, in.SubjectID)
+		}
+		completed := attempt.CompletedTierBSemanticPass
+		if !completed && (strings.EqualFold(attempt.Outcome, "READY") || strings.EqualFold(attempt.Outcome, "READY_WITH_FOLLOWUPS")) {
+			completed = attempt.TierABehavioralGatesVerified && attempt.OpenTierAP0P1 == 0
+		}
+		if completed && !attempt.SuppressTierBLoops && attempt.TierABehavioralGatesVerified && attempt.OpenTierAP0P1 == 0 {
+			semanticPasses++
+		}
+	}
+	roots := normalizeReviewProseRoots(in.ProseRoots)
+	decision := TieredReviewDecision{SemanticPassesCompleted: semanticPasses}
+	if !in.TierABehavioralGatesVerified {
+		decision.Outcome = "BLOCKED"
+		decision.BlockingTier = ReviewTierBehavioral
+		decision.SuppressTierBLoops = true
+		return decision, nil
+	}
+	var tierAP0, tierAP1, tierBP1, followupCount int
+	for _, finding := range in.Findings {
+		tier := ClassifyReviewFindingTier(roots, finding)
+		severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
+		if severity == "P0" {
+			decision.OpenP0Count++
+		}
+		switch {
+		case tier == ReviewTierBehavioral && severity == "P0":
+			tierAP0++
+		case tier == ReviewTierBehavioral && severity == "P1":
+			tierAP1++
+		case tier == ReviewTierSemantic && severity == "P1":
+			tierBP1++
+		case severity == "P2" || severity == "P3":
+			followupCount++
+		}
+	}
+	decision.OpenTierAP0P1 = tierAP0 + tierAP1
+	decision.OpenP1Count = tierAP1 + tierBP1
+	if tierAP0 > 0 || tierAP1 > 0 {
+		decision.Outcome = "BLOCKED"
+		decision.BlockingTier = ReviewTierBehavioral
+		decision.SuppressTierBLoops = true
+		return decision, nil
+	}
+	hasDisclosure := len(in.FollowUpItemIDs) > 0 || len(in.ResidualRiskNotes) > 0
+	if semanticPasses < MaxSemanticProsePasses {
+		if tierBP1 > 0 {
+			decision.Outcome = "BLOCKED"
+			decision.BlockingTier = ReviewTierSemantic
+			return decision, nil
+		}
+		if followupCount > 0 {
+			decision.FollowUpRequired = true
+			decision.Outcome = "READY_WITH_FOLLOWUPS"
+			if !hasDisclosure {
+				return decision, fmt.Errorf("%w: P2/P3 findings require an item ID or residual-risk note", ErrMissingFollowUpDisclosure)
+			}
+			return decision, nil
+		}
+		decision.Outcome = "READY"
+		return decision, nil
+	}
+	decision.ReclassifiedTierBP1 = tierBP1
+	decision.OpenP1Count -= tierBP1
+	if tierBP1+followupCount > 0 {
+		decision.FollowUpRequired = true
+		decision.Outcome = "READY_WITH_FOLLOWUPS"
+		decision.OpenP0Count = 0
+		decision.OpenP1Count = 0
+		if !hasDisclosure {
+			return decision, fmt.Errorf("%w: capped Tier B P1 or P2/P3 findings require an item ID or residual-risk note", ErrMissingFollowUpDisclosure)
+		}
+		return decision, nil
+	}
+	decision.Outcome = "READY"
+	return decision, nil
+}
+
+// BuildReviewCoverageMatrix deduplicates reads, preserves changed-file
+// coverage, and restricts cycle-2+ reads to the delta-plus-neighbor closure.
+func BuildReviewCoverageMatrix(req ReviewCoverageRequest) (ReviewCoveragePlan, error) {
+	if req.Cycle < 1 {
+		return ReviewCoveragePlan{}, fmt.Errorf("%w: cycle must be at least 1", ErrCycle2UnscopedFullRead)
+	}
+	authorityRoutes := make([]string, 0, len(req.CallerAuthorityModelRoutes))
+	authorityIdentifiers := map[string]bool{}
+	authorityTuples := map[string]bool{}
+	for index, route := range req.CallerAuthorityModelRoutes {
+		identifier, tuple, err := reviewGovCallerRouteIdentity(route)
+		if err != nil {
+			return ReviewCoveragePlan{}, fmt.Errorf("%w: authoritative route %d: %v", ErrInsufficientAdversarialModels, index, err)
+		}
+		identifierKey := strings.ToLower(identifier)
+		if authorityIdentifiers[identifierKey] {
+			return ReviewCoveragePlan{}, fmt.Errorf("%w: duplicate authoritative route identifier %q", ErrInsufficientAdversarialModels, identifier)
+		}
+		if authorityTuples[tuple] {
+			return ReviewCoveragePlan{}, fmt.Errorf("%w: duplicate authoritative model tuple %q", ErrInsufficientAdversarialModels, identifier)
+		}
+		authorityIdentifiers[identifierKey] = true
+		authorityTuples[tuple] = true
+		authorityRoutes = append(authorityRoutes, identifier)
+	}
+	authorityRoutes = reviewGovUniqueSorted(authorityRoutes)
+	if req.DistinctModelRoutes != 0 {
+		return ReviewCoveragePlan{}, fmt.Errorf("%w: numeric route count is not caller-authenticated", ErrInsufficientAdversarialModels)
+	}
+	if req.DeclaredDegradation {
+		return ReviewCoveragePlan{}, fmt.Errorf("%w: degradation declaration is not caller-authenticated", ErrInsufficientAdversarialModels)
+	}
+	routes := append([]string(nil), authorityRoutes...)
+	if req.Adversarial && (len(req.ModelRoutes) != 0 || len(req.Models) != 0) {
+		return ReviewCoveragePlan{}, fmt.Errorf("%w: adversarial routes must come from caller authority", ErrInsufficientAdversarialModels)
+	}
+	if !req.Adversarial {
+		routes = append(routes, req.ModelRoutes...)
+		routes = append(routes, req.Models...)
+		routes = reviewGovUniqueSorted(routes)
+	}
+	if req.Adversarial && !req.CallerAuthorityDegradation && len(routes) < MinAdversarialDistinctModels {
+		return ReviewCoveragePlan{}, fmt.Errorf("%w: got %d distinct routes, require %d", ErrInsufficientAdversarialModels, len(routes), MinAdversarialDistinctModels)
+	}
+	if len(routes) == 0 {
+		routes = []string{"standard"}
+	}
+
+	changed, err := reviewGovCanonicalPathSet(req.ChangedFiles)
+	if err != nil {
+		return ReviewCoveragePlan{}, err
+	}
+	scope := changed
+	if req.Cycle >= 2 {
+		delta, err := reviewGovCanonicalPathSet(req.ChangedSincePriorCycle)
+		if err != nil {
+			return ReviewCoveragePlan{}, err
+		}
+		neighbors, err := reviewGovCanonicalPathSet(req.NeighborFiles)
+		if err != nil {
+			return ReviewCoveragePlan{}, err
+		}
+		allowed := reviewGovUniqueSorted(append(append([]string(nil), delta...), neighbors...))
+		allowedSet := reviewGovStringSet(allowed)
+		for _, name := range changed {
+			if !allowedSet[name] {
+				return ReviewCoveragePlan{}, fmt.Errorf("%w: %q is outside changed-since-prior-cycle + neighbor scope", ErrCycle2UnscopedFullRead, name)
+			}
+		}
+		scope = allowed
+	}
+	personas := reviewGovUniqueSorted(req.Personas)
+	if len(personas) == 0 {
+		personas = []string{"standard"}
+	}
+	plan := ReviewCoveragePlan{
+		AllowedScopePaths: append([]string(nil), scope...),
+		CoveredPaths:      append([]string(nil), scope...),
+		Complete:          true,
+	}
+	plan.Assignments = make([]ReviewCoverageAssignment, len(routes))
+	for i, route := range routes {
+		persona := personas[i%len(personas)]
+		plan.Assignments[i] = ReviewCoverageAssignment{ModelRoute: route, Persona: persona}
+	}
+	covered := map[string]bool{}
+	for i, name := range scope {
+		assignment := i % len(plan.Assignments)
+		plan.Assignments[assignment].ReadPaths = append(plan.Assignments[assignment].ReadPaths, name)
+		covered[name] = true
+	}
+	for _, name := range scope {
+		if !covered[name] {
+			plan.Complete = false
+		}
+	}
+	return plan, nil
+}
+
+func reviewGovCallerRouteIdentity(route ReviewModelRoute) (string, string, error) {
+	identifier := strings.TrimSpace(route.RouteID)
+	family := strings.TrimSpace(route.ModelFamily)
+	provider := strings.TrimSpace(route.ModelProvider)
+	effort := strings.TrimSpace(route.ReasoningEffort)
+	if family == "" || provider == "" || effort == "" {
+		return "", "", errors.New("model-family, model-provider, and reasoning-effort tuple is required")
+	}
+	tuple := strings.ToLower(provider) + "/" + strings.ToLower(family) + "/" + strings.ToLower(effort)
+	if identifier == "" {
+		identifier = provider + "/" + family
+		identifier += "/" + effort
+	}
+	if strings.HasPrefix(strings.ToLower(identifier), "declared-route-") {
+		return "", "", errors.New("synthetic declared-route identifier is forbidden")
+	}
+	return identifier, tuple, nil
+}
+
+// ValidateReviewerPayloadPreflight verifies a trailing ACK, caller-authoritative
+// identity, scope subsets, safe read depth, and source fingerprint. Git
+// workspaces bind live paths to the candidate commit/tree; non-Git workspaces
+// use a contained on-disk snapshot. Authority-owned deleted paths use tombstones.
+func ValidateReviewerPayloadPreflight(ctx context.Context, workspaceRoot string, expected ReviewerExpectation, payload ReviewerPayload) error {
+	if ctx == nil {
+		return errors.New("review payload: context is required")
+	}
+	ctx, cancel := context.WithTimeout(ctx, MaxAckValidationDuration)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("review payload: context: %w", err)
+	}
+	if strings.TrimSpace(expected.ReviewID) == "" || strings.TrimSpace(expected.SubjectID) == "" || strings.TrimSpace(expected.CandidateHeadOrTreeOID) == "" {
+		return errors.New("review payload: expected review, subject, and candidate identity are required")
+	}
+	if payload.ReviewID != expected.ReviewID || payload.SubjectID != expected.SubjectID || payload.CandidateHeadOrTreeOID != expected.CandidateHeadOrTreeOID {
+		return errors.New("review payload: payload identity does not match caller-authoritative expectation")
+	}
+	if payload.LeafDepth < 0 || payload.LeafDepth > 1 {
+		return fmt.Errorf("review payload: leaf_depth %d exceeds 1", payload.LeafDepth)
+	}
+	text := strings.TrimSpace(payload.Text + "\n" + payload.Body)
+	if !utf8.ValidString(payload.Text) || !utf8.ValidString(payload.Body) {
+		return errors.New("review payload: text payload is not valid UTF-8")
+	}
+	required, err := reviewGovCanonicalPathSet(expected.AssignedRequiredPaths)
+	if err != nil {
+		return fmt.Errorf("review payload: required paths: %w", err)
+	}
+	allowed, err := reviewGovCanonicalPathSet(expected.AllowedScopePaths)
+	if err != nil {
+		return fmt.Errorf("review payload: allowed paths: %w", err)
+	}
+	deleted, err := reviewGovCanonicalPathSet(expected.DeletedPaths)
+	if err != nil {
+		return fmt.Errorf("review payload: deleted paths: %w", err)
+	}
+	reads, err := reviewGovCanonicalPathSet(payload.ReadPaths)
+	if err != nil {
+		return fmt.Errorf("review payload: read paths: %w", err)
+	}
+	if len(required) == 0 || len(allowed) == 0 {
+		return errors.New("review payload: assigned-required and allowed-scope paths are required")
+	}
+	if len(reads) == 0 {
+		return errors.New("review payload: read_paths is empty")
+	}
+	if len(reads) > maxReviewPayloadFiles {
+		return fmt.Errorf("review payload: read path count %d exceeds %d", len(reads), maxReviewPayloadFiles)
+	}
+	allowedSet := reviewGovStringSet(allowed)
+	requiredSet := reviewGovStringSet(required)
+	readSet := reviewGovStringSet(reads)
+	deletedSet := reviewGovStringSet(deleted)
+	for _, name := range reads {
+		if !allowedSet[name] {
+			return fmt.Errorf("review payload: read path %q is outside allowed scope", name)
+		}
+	}
+	for _, name := range required {
+		if !readSet[name] {
+			return fmt.Errorf("review payload: assigned required path %q was not read", name)
+		}
+	}
+	for _, name := range deleted {
+		if !requiredSet[name] {
+			return fmt.Errorf("review payload: expected deleted path %q is not assigned as required", name)
+		}
+	}
+
+	filesByPath := map[string]ReviewerPayloadFile{}
+	for _, file := range payload.Files {
+		name, ok := reviewGovCanonicalSlashPath(file.Path)
+		if !ok {
+			return fmt.Errorf("review payload: invalid file path %q", file.Path)
+		}
+		if _, duplicate := filesByPath[name]; duplicate {
+			return fmt.Errorf("review payload: duplicate file payload %q", name)
+		}
+		if file.Deleted && !deletedSet[name] {
+			return fmt.Errorf("review payload: unexpected deleted tombstone %q", name)
+		}
+		filesByPath[name] = file
+	}
+	for name := range filesByPath {
+		if !readSet[name] {
+			return fmt.Errorf("review payload: file payload %q is not in read_paths", name)
+		}
+	}
+	for _, name := range deleted {
+		file, ok := filesByPath[name]
+		if !ok || !file.Deleted {
+			return fmt.Errorf("review payload: missing deleted tombstone for %q", name)
+		}
+	}
+	actual, err := reviewGovReadCandidateFiles(ctx, workspaceRoot, expected.CandidateHeadOrTreeOID, reads, deletedSet)
+	if err != nil {
+		return err
+	}
+	for _, name := range reads {
+		raw := actual[name]
+		if file, ok := filesByPath[name]; ok {
+			claimed := file.RawBytes
+			if len(claimed) == 0 {
+				claimed = file.Bytes
+			}
+			if len(claimed) > 0 && !reviewGovBytesEqual(claimed, raw) {
+				return fmt.Errorf("review payload: file bytes disagree with candidate source for %q", name)
+			}
+			if file.ByteLen != 0 && file.ByteLen != len(raw) {
+				return fmt.Errorf("review payload: byte length disagrees for %q", name)
+			}
+			sum := sha256.Sum256(raw)
+			if file.SHA256Hex != "" && !strings.EqualFold(file.SHA256Hex, hex.EncodeToString(sum[:])) {
+				return fmt.Errorf("review payload: SHA-256 disagrees for %q", name)
+			}
+		}
+	}
+	fingerprint, err := ReviewSourceFingerprint(reads, actual)
+	if err != nil {
+		return err
+	}
+	declaredFingerprint := strings.ToLower(strings.TrimSpace(payload.SourceFingerprint))
+	ackText := strings.TrimSpace(text)
+	if payload.ACK != "" {
+		ackText = strings.TrimSpace(payload.ACK)
+	}
+	if payload.ACKToken != "" {
+		ackText = strings.TrimSpace(payload.ACKToken)
+	}
+	ackPrefix := "ACK:" + expected.ReviewID + ":"
+	ackIndex := strings.LastIndex(ackText, ackPrefix)
+	if ackIndex < 0 || strings.TrimSpace(ackText[ackIndex:]) != ackText[ackIndex:] {
+		return errors.New("review payload: trailing ACK is missing")
+	}
+	ackFingerprint := strings.TrimPrefix(ackText[ackIndex:], ackPrefix)
+	if strings.ContainsAny(ackFingerprint, " \t\r\n") || len(ackFingerprint) != 64 {
+		return errors.New("review payload: trailing ACK fingerprint is invalid")
+	}
+	if !strings.EqualFold(ackFingerprint, fingerprint) {
+		return errors.New("review payload: trailing ACK fingerprint does not match candidate source bytes")
+	}
+	if declaredFingerprint != "" && !strings.EqualFold(declaredFingerprint, fingerprint) {
+		return errors.New("review payload: declared source fingerprint does not match candidate source bytes")
+	}
+	return nil
+}
+
+type reviewGovCandidateSource struct {
+	workspaceRoot string
+	oid           string
+	git           bool
+}
+
+type reviewGovGitPathState struct {
+	readPath string
+}
+
+func reviewGovReadCandidateFiles(
+	ctx context.Context,
+	workspaceRoot string,
+	candidateOID string,
+	reads []string,
+	deletedSet map[string]bool,
+) (map[string][]byte, error) {
+	source, err := reviewGovResolveCandidateSource(ctx, workspaceRoot, candidateOID)
+	if err != nil {
+		return nil, err
+	}
+	if source.git {
+		return reviewGovReadGitCandidateFiles(ctx, source, reads, deletedSet)
+	}
+	return reviewGovReadSnapshotFiles(ctx, source.workspaceRoot, reads, deletedSet)
+}
+
+func reviewGovResolveCandidateSource(ctx context.Context, workspaceRoot, candidateOID string) (reviewGovCandidateSource, error) {
+	absRoot, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: resolve workspace root: %w", err)
+	}
+	root, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: resolve workspace root: %w", err)
+	}
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return reviewGovCandidateSource{}, errors.New("review payload: workspace root is not a directory")
+	}
+	gitMarker := filepath.Join(root, ".git")
+	_, markerErr := os.Lstat(gitMarker)
+	hasGitMarker := markerErr == nil
+	if markerErr != nil && !errors.Is(markerErr, os.ErrNotExist) {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: inspect Git workspace marker: %w", markerErr)
+	}
+
+	probe, err := reviewGovRunGit(ctx, root, []string{"rev-parse", "--show-toplevel"}, 64<<10)
+	if err != nil {
+		if !hasGitMarker {
+			return reviewGovCandidateSource{workspaceRoot: root}, nil
+		}
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: probe Git workspace: %w", err)
+	}
+	if probe.ExitCode != 0 {
+		stderr := strings.ToLower(string(probe.Stderr))
+		if strings.Contains(stderr, "not a git repository") || strings.Contains(stderr, "not in a git directory") {
+			return reviewGovCandidateSource{workspaceRoot: root}, nil
+		}
+		return reviewGovCandidateSource{}, fmt.Errorf(
+			"review payload: probe Git workspace failed: %s",
+			reviewGovGitDiagnostic(probe.Stderr),
+		)
+	}
+
+	topRaw, err := reviewGovGitSingleLine(probe.Stdout, "working tree root")
+	if err != nil {
+		return reviewGovCandidateSource{}, err
+	}
+	topAbs, err := filepath.Abs(topRaw)
+	if err != nil {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: resolve Git working tree root: %w", err)
+	}
+	top, err := filepath.EvalSymlinks(topAbs)
+	if err != nil {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: resolve Git working tree root: %w", err)
+	}
+	rel, err := filepath.Rel(top, root)
+	if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return reviewGovCandidateSource{}, errors.New("review payload: Git working tree is not bound to the workspace root")
+	}
+	if rel != "." {
+		return reviewGovCandidateSource{workspaceRoot: root}, nil
+	}
+	if !reviewGovValidCandidateOID(candidateOID) {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: candidate Git OID %q is invalid", candidateOID)
+	}
+
+	resolved, err := reviewGovRunGit(ctx, root, []string{
+		"rev-parse", "--disambiguate=" + candidateOID,
+	}, 64<<10)
+	if err != nil {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: resolve candidate Git OID %q: %w", candidateOID, err)
+	}
+	if resolved.ExitCode != 0 {
+		return reviewGovCandidateSource{}, fmt.Errorf(
+			"review payload: candidate Git OID %q is unresolvable or ambiguous: %s",
+			candidateOID,
+			reviewGovGitDiagnostic(resolved.Stderr),
+		)
+	}
+	oidRaw := bytes.TrimSpace(resolved.Stdout)
+	if len(oidRaw) == 0 || !utf8.Valid(oidRaw) || bytes.ContainsAny(oidRaw, "\r\n") {
+		return reviewGovCandidateSource{}, fmt.Errorf(
+			"review payload: candidate Git OID %q is unresolvable or ambiguous",
+			candidateOID,
+		)
+	}
+	oid := string(oidRaw)
+	if !reviewGovValidCandidateOID(oid) || len(oid) < 40 {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: candidate Git OID %q did not resolve to a full object ID", candidateOID)
+	}
+
+	objectType, err := reviewGovRunGit(ctx, root, []string{"cat-file", "-t", oid}, 64<<10)
+	if err != nil {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: inspect candidate Git OID %q: %w", candidateOID, err)
+	}
+	if objectType.ExitCode != 0 {
+		return reviewGovCandidateSource{}, fmt.Errorf(
+			"review payload: candidate Git OID %q cannot be inspected: %s",
+			candidateOID,
+			reviewGovGitDiagnostic(objectType.Stderr),
+		)
+	}
+	kind, err := reviewGovGitSingleLine(objectType.Stdout, "candidate object type")
+	if err != nil {
+		return reviewGovCandidateSource{}, err
+	}
+	if kind != "commit" && kind != "tree" {
+		return reviewGovCandidateSource{}, fmt.Errorf(
+			"review payload: candidate Git OID %q resolves to %q, not commit or tree",
+			candidateOID,
+			kind,
+		)
+	}
+	return reviewGovCandidateSource{
+		workspaceRoot: root,
+		oid:           oid,
+		git:           true,
+	}, nil
+}
+
+func reviewGovReadSnapshotFiles(
+	ctx context.Context,
+	workspaceRoot string,
+	reads []string,
+	deletedSet map[string]bool,
+) (map[string][]byte, error) {
+	actual := make(map[string][]byte, len(reads))
+	totalBytes := 0
+	for _, name := range reads {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("review payload: context expired while reading %q: %w", name, err)
+		}
+		var raw []byte
+		if deletedSet[name] {
+			resolved, err := ResolveContainedPath(workspaceRoot, filepath.FromSlash(name))
+			if err != nil {
+				return nil, fmt.Errorf("review payload: resolve deleted path %q: %w", name, err)
+			}
+			_, statErr := os.Lstat(resolved)
+			switch {
+			case statErr == nil:
+				return nil, fmt.Errorf("review payload: deleted path %q still exists on disk", name)
+			case !errors.Is(statErr, os.ErrNotExist):
+				return nil, fmt.Errorf("review payload: inspect deleted path %q: %w", name, statErr)
+			}
+			raw = []byte(reviewDeletedTombstoneContent)
+		} else {
+			remaining := maxReviewPayloadBytes - totalBytes
+			var err error
+			raw, _, err = ReadContainedReviewFile(workspaceRoot, name, int64(remaining)+1)
+			if err != nil {
+				return nil, fmt.Errorf("review payload: read %q: %w", name, err)
+			}
+		}
+		totalBytes += len(raw)
+		if totalBytes > maxReviewPayloadBytes {
+			return nil, fmt.Errorf("review payload: cumulative bytes %d exceed %d", totalBytes, maxReviewPayloadBytes)
+		}
+		actual[name] = raw
+	}
+	return actual, nil
+}
+
+func reviewGovReadGitCandidateFiles(
+	ctx context.Context,
+	source reviewGovCandidateSource,
+	reads []string,
+	deletedSet map[string]bool,
+) (map[string][]byte, error) {
+	states := make([]reviewGovGitPathState, len(reads))
+	var metadataInput bytes.Buffer
+	for index, name := range reads {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("review payload: context expired while binding %q: %w", name, err)
+		}
+		if _, err := ResolveContainedPath(source.workspaceRoot, filepath.FromSlash(name)); err != nil {
+			return nil, fmt.Errorf("review payload: candidate path %q escapes workspace: %w", name, err)
+		}
+		if strings.ContainsAny(name, "\r\n") {
+			return nil, fmt.Errorf("review payload: candidate path %q contains a Git batch delimiter", name)
+		}
+		repoPath := name
+		spec := source.oid + ":" + repoPath
+		states[index] = reviewGovGitPathState{readPath: name}
+		metadataInput.WriteString(spec)
+		metadataInput.WriteByte('\n')
+	}
+	if metadataInput.Len() > maxReviewPayloadBytes {
+		return nil, fmt.Errorf(
+			"review payload: candidate path metadata exceeds %d bytes",
+			maxReviewPayloadBytes,
+		)
+	}
+
+	outputLimit := int64(maxReviewPayloadBytes+metadataInput.Len()) + int64(len(states))*128 + 4096
+	candidate, err := reviewGovRunGitBatch(ctx, source.workspaceRoot, "--batch", metadataInput.Bytes(), outputLimit)
+	if err != nil {
+		return nil, fmt.Errorf("review payload: read candidate paths: %w", err)
+	}
+	return reviewGovDecodeGitCandidateBatch(candidate, states, deletedSet)
+}
+
+func reviewGovDecodeGitCandidateBatch(
+	raw []byte,
+	states []reviewGovGitPathState,
+	deletedSet map[string]bool,
+) (map[string][]byte, error) {
+	actual := make(map[string][]byte, len(states))
+	totalBytes := 0
+	offset := 0
+	for _, state := range states {
+		relativeEnd := bytes.IndexByte(raw[offset:], '\n')
+		if relativeEnd < 0 {
+			return nil, fmt.Errorf("review payload: malformed Git candidate header for %q", state.readPath)
+		}
+		header := raw[offset : offset+relativeEnd]
+		offset += relativeEnd + 1
+		if bytes.HasSuffix(header, []byte(" missing")) {
+			if !deletedSet[state.readPath] {
+				return nil, fmt.Errorf(
+					"review payload: path %q is deleted in the candidate but was supplied as live",
+					state.readPath,
+				)
+			}
+			tombstone := []byte(reviewDeletedTombstoneContent)
+			totalBytes += len(tombstone)
+			if totalBytes > maxReviewPayloadBytes {
+				return nil, fmt.Errorf("review payload: cumulative bytes %d exceed %d", totalBytes, maxReviewPayloadBytes)
+			}
+			actual[state.readPath] = tombstone
+			continue
+		}
+		fields := bytes.Fields(header)
+		if len(fields) != 3 || !reviewGovValidFullOID(string(fields[0])) {
+			return nil, fmt.Errorf("review payload: malformed Git candidate header for %q", state.readPath)
+		}
+		size, err := strconv.ParseInt(string(fields[2]), 10, 64)
+		remaining := len(raw) - offset
+		if err != nil || size < 0 || remaining <= 0 || size > int64(remaining-1) {
+			return nil, fmt.Errorf("review payload: malformed Git object size for %q", state.readPath)
+		}
+		end := offset + int(size)
+		if raw[end] != '\n' {
+			return nil, fmt.Errorf("review payload: truncated Git candidate object for %q", state.readPath)
+		}
+		data := raw[offset:end]
+		offset = end + 1
+		if deletedSet[state.readPath] {
+			return nil, fmt.Errorf(
+				"review payload: path %q is present in the candidate but was claimed deleted",
+				state.readPath,
+			)
+		}
+		kind := string(fields[1])
+		if kind != "blob" {
+			return nil, fmt.Errorf(
+				"review payload: path %q is %q in the candidate, not a file",
+				state.readPath,
+				kind,
+			)
+		}
+		totalBytes += len(data)
+		if totalBytes > maxReviewPayloadBytes {
+			return nil, fmt.Errorf("review payload: cumulative bytes %d exceed %d", totalBytes, maxReviewPayloadBytes)
+		}
+		actual[state.readPath] = bytes.Clone(data)
+	}
+	if offset != len(raw) {
+		return nil, errors.New("review payload: unexpected trailing Git candidate data")
+	}
+	return actual, nil
+}
+
+func reviewGovRunGit(ctx context.Context, root string, args []string, maxOutputBytes int64) (ExecResult, error) {
+	argv := append([]string{"git", "--no-replace-objects", "--no-optional-locks"}, args...)
+	return ExecFixedArgv(ctx, ExecSpec{
+		Allowlist:      []string{"git"},
+		Argv:           argv,
+		Dir:            root,
+		Env:            reviewGovSanitizedGitEnv(),
+		MaxOutputBytes: maxOutputBytes,
+		WorkspaceRoot:  root,
+	})
+}
+
+func reviewGovRunGitBatch(
+	ctx context.Context,
+	root string,
+	mode string,
+	input []byte,
+	maxOutputBytes int64,
+) ([]byte, error) {
+	if mode != "--batch" {
+		return nil, fmt.Errorf("review payload: unsupported Git batch mode %q", mode)
+	}
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		return nil, fmt.Errorf("resolve git executable: %w", err)
+	}
+	if !filepath.IsAbs(gitPath) {
+		return nil, fmt.Errorf("resolve git executable: non-absolute path %q", gitPath)
+	}
+	if err := rejectScriptExecutable(gitPath, root); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var overflow atomic.Bool
+	stdout := &boundedBuffer{limit: maxOutputBytes, overflow: &overflow, cancel: cancel}
+	stderr := &boundedBuffer{limit: 64 << 10, overflow: &overflow, cancel: cancel}
+	cmd := exec.CommandContext(
+		runCtx,
+		gitPath,
+		"--no-replace-objects",
+		"--no-optional-locks",
+		"cat-file",
+		mode,
+	)
+	cmd.Dir = root
+	cmd.Env = reviewGovSanitizedGitEnv()
+	cmd.Stdin = bytes.NewReader(input)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	cmd.WaitDelay = 500 * time.Millisecond
+	err = cmd.Run()
+	if overflow.Load() {
+		return nil, fmt.Errorf("%w: Git output exceeded %d bytes", ErrExecOutputTooLarge, maxOutputBytes)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("git cat-file %s: %s", mode, reviewGovGitDiagnostic(stderr.Bytes()))
+	}
+	return stdout.Bytes(), nil
+}
+
+func reviewGovSanitizedGitEnv() []string {
+	env := make([]string, 0, len(os.Environ())+4)
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		upper := strings.ToUpper(name)
+		if strings.HasPrefix(upper, "GIT_") || upper == "LC_ALL" || upper == "LANG" || upper == "LANGUAGE" {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_OPTIONAL_LOCKS=0",
+		"LC_ALL=C",
+	)
+}
+
+func reviewGovGitSingleLine(raw []byte, label string) (string, error) {
+	if !utf8.Valid(raw) {
+		return "", fmt.Errorf("review payload: Git %s is not valid UTF-8", label)
+	}
+	value := strings.TrimSpace(string(raw))
+	if value == "" || strings.ContainsAny(value, "\r\n") {
+		return "", fmt.Errorf("review payload: malformed Git %s", label)
+	}
+	return value, nil
+}
+
+func reviewGovGitDiagnostic(raw []byte) string {
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return "git command failed"
+	}
+	const limit = 1024
+	if len(text) > limit {
+		text = text[:limit] + "..."
+	}
+	return text
+}
+
+func reviewGovValidCandidateOID(value string) bool {
+	if value == "" || len(value) < 4 || len(value) > 64 {
+		return false
+	}
+	for _, r := range value {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func reviewGovValidFullOID(value string) bool {
+	return reviewGovValidCandidateOID(value) && (len(value) == 40 || len(value) == 64)
+}
+
+// ReviewSourceFingerprint computes the canonical length-prefixed SHA-256
+// fingerprint of reviewer read paths and their candidate bytes or tombstone evidence.
+func ReviewSourceFingerprint(readPaths []string, files map[string][]byte) (string, error) {
+	paths := append([]string(nil), readPaths...)
+	sort.Strings(paths)
+	h := sha256.New()
+	var size [8]byte
+	for _, name := range paths {
+		raw, ok := files[name]
+		if !ok {
+			return "", fmt.Errorf("review payload: fingerprint is missing bytes for %q", name)
+		}
+		binary.BigEndian.PutUint64(size[:], uint64(len(name)))
+		_, _ = h.Write(size[:])
+		_, _ = h.Write([]byte(name))
+		binary.BigEndian.PutUint64(size[:], uint64(len(raw)))
+		_, _ = h.Write(size[:])
+		_, _ = h.Write(raw)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ComputeFindingsYield tallies normalized true-positive, duplicate, and
+// invalid-evidence outcomes.
+func ComputeFindingsYield(outcomes []ClassifiedFindingOutcome) FindingsYieldSummary {
+	summary := FindingsYieldSummary{Total: len(outcomes)}
+	for _, item := range outcomes {
+		value := strings.ToLower(strings.TrimSpace(item.Outcome))
+		if value == "" {
+			value = strings.ToLower(strings.TrimSpace(item.Classification))
+		}
+		switch value {
+		case "true_positive", "true-positive", "valid":
+			summary.TruePositive++
+		case "duplicate", "deduplicated":
+			summary.Duplicate++
+		case "invalid_evidence", "invalid-evidence", "invalid":
+			summary.InvalidEvidence++
+		}
+	}
+	return summary
+}
+
+func reviewGovValidatePrefix(workspaceRoot, raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" || strings.Contains(value, `\`) {
+		return "", errors.New("must be a non-empty clean slash path")
+	}
+	clean, ok := reviewGovCanonicalSlashPath(value)
+	if !ok || clean == "." {
+		return "", fmt.Errorf("%q is not a clean workspace-relative path", raw)
+	}
+	if _, err := ResolveContainedPath(workspaceRoot, filepath.FromSlash(clean)); err != nil {
+		return "", fmt.Errorf("%q is not contained in the workspace: %w", raw, err)
+	}
+	return clean, nil
+}
+
+func reviewGovCanonicalSlashPath(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.Contains(value, `\`) || filepath.IsAbs(value) || path.IsAbs(value) || reviewGovHasDrivePrefix(value) {
+		return "", false
+	}
+	clean := path.Clean(value)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || clean != strings.TrimPrefix(value, "./") {
+		return "", false
+	}
+	return strings.TrimPrefix(clean, "./"), true
+}
+
+func reviewGovHasDrivePrefix(value string) bool {
+	return len(value) >= 2 && ((value[0] >= 'A' && value[0] <= 'Z') || (value[0] >= 'a' && value[0] <= 'z')) && value[1] == ':'
+}
+
+func normalizeReviewProseRoots(roots ReviewProseRootConfig) ReviewProseRootConfig {
+	defaults := defaultReviewProseRoots()
+	if roots.DocsRoot == "" {
+		roots.DocsRoot = defaults.DocsRoot
+	}
+	if roots.DocsClosureSubdir == "" {
+		roots.DocsClosureSubdir = reviewGovFirstNonEmpty(roots.ClosureSubdir, defaults.DocsClosureSubdir)
+	}
+	if roots.ClosureSubdir == "" {
+		roots.ClosureSubdir = roots.DocsClosureSubdir
+	}
+	if roots.DocsClosureRoot == "" {
+		roots.DocsClosureRoot = reviewGovFirstNonEmpty(roots.ClosureRoot, path.Join(roots.DocsRoot, roots.DocsClosureSubdir))
+	}
+	roots.ClosureRoot = roots.DocsClosureRoot
+	if roots.ClosureEvidenceRoot == "" {
+		roots.ClosureEvidenceRoot = path.Join(roots.DocsClosureRoot, "evidence")
+	}
+	if len(roots.BacklogRoots) == 0 {
+		roots.BacklogRoots = defaults.BacklogRoots
+	}
+	return roots
+}
+
+func defaultReviewProseRoots() ReviewProseRootConfig {
+	return ReviewProseRootConfig{
+		DocsRoot:            "docs",
+		DocsClosureSubdir:   "closure",
+		ClosureSubdir:       "closure",
+		DocsClosureRoot:     "docs/closure",
+		ClosureRoot:         "docs/closure",
+		ClosureEvidenceRoot: "docs/closure/evidence",
+		BacklogRoots:        []string{".backlog", ".backlogit"},
+		LegacyBacklogRoots:  []string{".backlogit"},
+	}
+}
+
+func reviewGovHasTierAHardImpact(f ReviewFindingInput) bool {
+	if f.BehavioralOrTestImpact || f.SecurityOrContainmentImpact || f.EvidenceIntegrityImpact || f.MachineGateContractImpact {
+		return true
+	}
+	severity := strings.ToUpper(strings.TrimSpace(f.Severity))
+	if severity == "P0" || strings.EqualFold(strings.TrimSpace(f.AutofixClass), "gated_auto") {
+		return true
+	}
+	combined := strings.ToLower(strings.Join([]string{
+		f.Category, f.Persona, f.Dimension, f.Summary, f.Body, f.LineText, f.GateKey,
+	}, "\n"))
+	if combined == "" {
+		combined = strings.ToLower(strings.TrimSpace(f.Path))
+	}
+	for _, code := range reviewMachineCodes {
+		if strings.Contains(strings.ToUpper(combined), code) {
+			return true
+		}
+	}
+	for _, key := range reviewGateKeys {
+		if reviewGovContainsToken(combined, key) {
+			return true
+		}
+	}
+	for _, token := range []string{
+		"rc-1", "rc-4", "rc-11", "security", "containment", "constitution", "policy",
+		"template-integrity", "template parity", "schema", "frontmatter", "behavioral",
+		"test impact", "tdd", "bdd", "compile", "runtime", "machine gate", "gate contract",
+	} {
+		if strings.Contains(combined, token) {
+			return true
+		}
+	}
+	for i := 1; i <= 21; i++ {
+		if strings.Contains(combined, fmt.Sprintf("p-%03d", i)) {
+			return true
+		}
+	}
+	return false
+}
+
+func reviewGovContainsToken(haystack, token string) bool {
+	index := strings.Index(haystack, token)
+	for index >= 0 {
+		beforeOK := index == 0 || !(reviewGovIdentifierChar(haystack[index-1]))
+		after := index + len(token)
+		afterOK := after == len(haystack) || !reviewGovIdentifierChar(haystack[after])
+		if beforeOK && afterOK {
+			return true
+		}
+		next := strings.Index(haystack[index+len(token):], token)
+		if next < 0 {
+			break
+		}
+		index += len(token) + next
+	}
+	return false
+}
+
+func reviewGovIdentifierChar(value byte) bool {
+	return value == '_' || value == '-' || (value >= 'a' && value <= 'z') || (value >= '0' && value <= '9')
+}
+
+func isControlPlaneBacklogPath(roots ReviewProseRootConfig, target string) bool {
+	for _, backlogRoot := range roots.BacklogRoots {
+		controls := []string{
+			path.Join(backlogRoot, "stash.jsonl"),
+			path.Join(backlogRoot, "archive", "stash.jsonl"),
+			path.Join(backlogRoot, "checkpoints"),
+			path.Join(backlogRoot, "archive", "checkpoints"),
+			path.Join(backlogRoot, "reconcile"),
+		}
+		for _, control := range controls {
+			if reviewGovPathInRoot(target, control) || strings.EqualFold(target, control) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func reviewGovPathInRoot(target, root string) bool {
+	target = strings.TrimSuffix(target, "/")
+	root = strings.TrimSuffix(root, "/")
+	return strings.EqualFold(target, root) || strings.HasPrefix(strings.ToLower(target), strings.ToLower(root)+"/")
+}
+
+func reviewGovIsProseFile(target string) bool {
+	lower := strings.ToLower(target)
+	return strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".markdown")
+}
+
+func isPRBodyTarget(target string) bool {
+	lower := strings.ToLower(strings.TrimSpace(target))
+	return lower == "pr body" || lower == "pr_body" || lower == "pull request body" || lower == "github pr body"
+}
+
+func reviewGovCanonicalPathSet(values []string) ([]string, error) {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		canonical, ok := reviewGovCanonicalSlashPath(value)
+		if !ok {
+			return nil, fmt.Errorf("invalid workspace-relative slash path %q", value)
+		}
+		if !seen[canonical] {
+			seen[canonical] = true
+			out = append(out, canonical)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func reviewGovStringSet(values []string) map[string]bool {
+	out := map[string]bool{}
+	for _, value := range values {
+		out[value] = true
+	}
+	return out
+}
+
+func reviewGovUniqueSorted(values []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func reviewGovFirstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func reviewGovBytesEqual(left, right []byte) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
+}

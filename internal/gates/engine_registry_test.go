@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	case "json":
-		fmt.Println(`{"version":"1.12.0","current":"1.12.0","commit":"718e710"}`)
+		fmt.Println(`{"version":"1.13.0","current":"1.13.0","commit":"5d47e8d"}`)
 		fmt.Fprintln(os.Stderr, "args:", strings.Join(os.Args[1:], " "))
 		os.Exit(0)
 	case "current-only":
@@ -67,22 +67,23 @@ func TestEngineRegistryAssessCascadeEngineSemantics(t *testing.T) {
 		wantVerdict     string
 		wantMinor       string
 	}{
-		{"released 1.11.0", "cli", "cli", "1.11.0", "VERIFIED", "1.11"},
-		{"v-prefixed 1.11.7", "cli", "cli", "v1.11.7", "VERIFIED", "1.11"},
-		{"released 1.12.0", "cli", "cli", "1.12.0", "VERIFIED", "1.12"},
-		{"mcp surface match", "mcp", "mcp", "1.12.3", "VERIFIED", "1.12"},
+		{"released 1.13.0", "cli", "cli", "1.13.0", "VERIFIED", "1.13"},
+		{"v-prefixed 1.13.2", "cli", "cli", "v1.13.2", "VERIFIED", "1.13"},
+		{"mcp surface match", "mcp", "mcp", "1.13.3", "VERIFIED", "1.13"},
 		{"older 1.10.1", "cli", "cli", "1.10.1", "UNVERIFIED", "1.10"},
-		{"newer 1.13.0", "cli", "cli", "1.13.0", "UNVERIFIED", "1.13"},
+		{"older 1.11.0", "cli", "cli", "1.11.0", "UNVERIFIED", "1.11"},
+		{"older 1.12.0", "cli", "cli", "1.12.0", "UNVERIFIED", "1.12"},
 		{"newer 1.14.0", "cli", "cli", "1.14.0", "UNVERIFIED", "1.14"},
-		{"prerelease rc", "cli", "cli", "1.12.0-rc1", "UNVERIFIED", ""},
-		{"dirty build", "cli", "cli", "1.12.0+dirty", "UNVERIFIED", ""},
-		{"pseudo version", "cli", "cli", "v1.11.0-829-ga623b0af", "UNVERIFIED", ""},
-		{"surface mismatch", "mcp", "cli", "1.12.0", "UNVERIFIED", "1.12"},
-		{"empty probe surface", "", "", "1.12.0", "UNVERIFIED", "1.12"},
+		{"prerelease rc", "cli", "cli", "1.13.0-rc1", "UNVERIFIED", ""},
+		{"dirty build", "cli", "cli", "1.13.0+dirty", "UNVERIFIED", ""},
+		{"pseudo version", "cli", "cli", "v1.13.0-829-ga623b0af", "UNVERIFIED", ""},
+		{"surface mismatch", "mcp", "cli", "1.13.0", "UNVERIFIED", "1.13"},
+		{"empty probe surface", "", "", "1.13.0", "UNVERIFIED", "1.13"},
 		{"empty version", "cli", "cli", "", "UNVERIFIED", ""},
-		{"whitespace version", "cli", "cli", " 1.12.0", "UNVERIFIED", ""},
-		{"two-part version", "cli", "cli", "1.12", "UNVERIFIED", ""},
+		{"whitespace version", "cli", "cli", " 1.13.0", "UNVERIFIED", ""},
+		{"two-part version", "cli", "cli", "1.13", "UNVERIFIED", ""},
 	}
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			d := AssessCascadeEngineSemanticsForWorkspace(root, tc.probe, tc.expected, tc.version, "5d47e8d")
@@ -102,20 +103,35 @@ func TestEngineRegistryAssessCascadeEngineSemantics(t *testing.T) {
 			if d.Version != tc.version || d.Commit != "5d47e8d" || d.ProbeSurface != tc.probe {
 				t.Errorf("decision did not echo inputs: %+v", d)
 			}
-			if got := strings.Join(d.VerifiedMinorLines, ","); got != "1.11,1.12" {
+			if got := strings.Join(d.VerifiedMinorLines, ","); got != "1.13" {
 				t.Errorf("verified minor lines = %q", got)
 			}
 		})
 	}
 }
 
+func TestEngineRegistryBuiltin113Only(t *testing.T) {
+	const marker = "240.013-T:TestEngineRegistryBuiltin113Only"
+	if got := strings.Join(VerifiedCascadeEngineMinorLines, ","); got != "1.13" {
+		t.Fatalf("%s: VerifiedCascadeEngineMinorLines = %q", marker, got)
+	}
+	for _, entry := range BacklogitEngineCompatibilityRegistry {
+		if got := strings.Join(entry.VerifiedMinorLines, ","); got != "1.13" {
+			t.Fatalf("%s: %s verified lines = %q", marker, entry.ID, got)
+		}
+		if entry.ID == engineEntryShipFlatCascade && entry.EngineCommit != "5d47e8d" {
+			t.Fatalf("%s: ship commit = %q", marker, entry.EngineCommit)
+		}
+	}
+}
+
 func TestEngineRegistryDecisionToMap(t *testing.T) {
-	m := AssessCascadeEngineSemantics("cli", "cli", "1.12.0", "718e710").ToMap()
+	m := AssessCascadeEngineSemantics("cli", "cli", "1.13.0", "5d47e8d").ToMap()
 	for k, want := range map[string]any{
 		"probe_surface":  "cli",
-		"version":        "1.12.0",
-		"commit":         "718e710",
-		"minor_line":     "1.12",
+		"version":        "1.13.0",
+		"commit":         "5d47e8d",
+		"minor_line":     "1.13",
 		"engine_verdict": "VERIFIED",
 		"reason_code":    "ENGINE_SEMANTICS_VERIFIED",
 	} {
@@ -123,13 +139,13 @@ func TestEngineRegistryDecisionToMap(t *testing.T) {
 			t.Errorf("ToMap[%q] = %v, want %v", k, m[k], want)
 		}
 	}
-	if lines, ok := m["verified_minor_lines"].([]string); !ok || len(lines) != 2 {
+	if lines, ok := m["verified_minor_lines"].([]string); !ok || len(lines) != 1 || lines[0] != "1.13" {
 		t.Errorf("verified_minor_lines = %#v", m["verified_minor_lines"])
 	}
 }
 
 func TestEngineRegistrySelectClosePath(t *testing.T) {
-	verified := AssessCascadeEngineSemantics("cli", "cli", "1.12.0", "c")
+	verified := AssessCascadeEngineSemantics("cli", "cli", "1.13.0", "c")
 	unverified := AssessCascadeEngineSemantics("cli", "cli", "1.9.0", "c")
 	cases := []struct {
 		name       string
@@ -161,12 +177,12 @@ func TestEngineRegistrySelectClosePath(t *testing.T) {
 
 func TestEngineRegistryEntries(t *testing.T) {
 	want := map[string]string{
-		"shipment_ship_flat_cascade":    "1.11,1.12",
-		"shipment_claim_cascade":        "1.10,1.11,1.12",
-		"archive_item_single_artifact":  "1.11,1.12",
-		"archived_ids_transition_log":   "1.10,1.11,1.12",
-		"stash_archive_non_destructive": "1.11,1.12",
-		"checkpoint_schema_v1":          "1.11,1.12",
+		"shipment_ship_flat_cascade":    "1.13",
+		"shipment_claim_cascade":        "1.13",
+		"archive_item_single_artifact":  "1.13",
+		"archived_ids_transition_log":   "1.13",
+		"stash_archive_non_destructive": "1.13",
+		"checkpoint_schema_v1":          "1.13",
 	}
 	if len(BacklogitEngineCompatibilityRegistry) != len(want) {
 		t.Fatalf("registry has %d entries, want %d", len(BacklogitEngineCompatibilityRegistry), len(want))
@@ -184,7 +200,7 @@ func TestEngineRegistryEntries(t *testing.T) {
 			t.Errorf("%s has incomplete metadata: %+v", e.ID, e)
 		}
 	}
-	if got := strings.Join(VerifiedCascadeEngineMinorLines, ","); got != "1.11,1.12" {
+	if got := strings.Join(VerifiedCascadeEngineMinorLines, ","); got != "1.13" {
 		t.Errorf("VerifiedCascadeEngineMinorLines = %q", got)
 	}
 }
@@ -193,31 +209,31 @@ func TestEngineRegistryEvaluateCompatibility(t *testing.T) {
 	// Legacy wrappers discover the workspace; pin this defaults test to an
 	// empty workspace so repository YAML cannot change its expectations.
 	t.Setenv("GSD_WORKSPACE", t.TempDir())
-	t.Run("all verified on 1.12.0", func(t *testing.T) {
-		r := EvaluateEngineRegistryCompatibility("1.12.0", "718e710", "cli")
+	t.Run("all verified on 1.13.0", func(t *testing.T) {
+		r := EvaluateEngineRegistryCompatibility("1.13.0", "5d47e8d", "cli")
 		if r.EngineVerdict != "VERIFIED" || len(r.UnverifiedEntries) != 0 {
 			t.Fatalf("report = %+v", r)
 		}
 		if len(r.Entries) != len(BacklogitEngineCompatibilityRegistry) {
 			t.Errorf("entries = %d", len(r.Entries))
 		}
-		if r.Version != "1.12.0" || r.Commit != "718e710" || r.MinorLine != "1.12" {
+		if r.Version != "1.13.0" || r.Commit != "5d47e8d" || r.MinorLine != "1.13" {
 			t.Errorf("report did not carry probe facts: %+v", r)
 		}
 	})
-	t.Run("1.10.2 verifies only 1.10 entries", func(t *testing.T) {
-		r := EvaluateEngineRegistryCompatibility("1.10.2", "x", "cli")
+	t.Run("older 1.12.0 is unverified across all entries", func(t *testing.T) {
+		r := EvaluateEngineRegistryCompatibility("1.12.0", "x", "cli")
 		if r.EngineVerdict != "UNVERIFIED" {
 			t.Fatalf("verdict = %q", r.EngineVerdict)
 		}
 		got := strings.Join(r.UnverifiedEntries, ",")
-		want := "shipment_ship_flat_cascade,archive_item_single_artifact,stash_archive_non_destructive,checkpoint_schema_v1"
+		want := "shipment_ship_flat_cascade,shipment_claim_cascade,archive_item_single_artifact,archived_ids_transition_log,stash_archive_non_destructive,checkpoint_schema_v1"
 		if got != want {
 			t.Errorf("unverified = %q, want %q", got, want)
 		}
 	})
 	t.Run("unreleased build is wholly unverified", func(t *testing.T) {
-		r := EvaluateEngineRegistryCompatibility("1.12.0-rc1", "x", "cli")
+		r := EvaluateEngineRegistryCompatibility("1.13.0-rc1", "x", "cli")
 		if r.EngineVerdict != "UNVERIFIED" || len(r.UnverifiedEntries) != len(BacklogitEngineCompatibilityRegistry) {
 			t.Fatalf("report = %+v", r)
 		}
@@ -229,11 +245,11 @@ func TestEngineRegistryEvaluateCompatibility(t *testing.T) {
 		}
 	})
 	t.Run("ToMap shape", func(t *testing.T) {
-		m := EvaluateEngineRegistryCompatibility("1.10.2", "x", "cli").ToMap()
-		if m["engine_verdict"] != "UNVERIFIED" || m["version"] != "1.10.2" {
+		m := EvaluateEngineRegistryCompatibility("1.12.0", "x", "cli").ToMap()
+		if m["engine_verdict"] != "UNVERIFIED" || m["version"] != "1.12.0" {
 			t.Errorf("ToMap = %v", m)
 		}
-		if u, ok := m["unverified_entries"].([]string); !ok || len(u) != 4 {
+		if u, ok := m["unverified_entries"].([]string); !ok || len(u) != len(BacklogitEngineCompatibilityRegistry) {
 			t.Errorf("unverified_entries = %#v", m["unverified_entries"])
 		}
 	})
@@ -331,13 +347,13 @@ func TestEngineRegistryWorkspaceLayers(t *testing.T) {
 	write("config.yaml", "backlog: [malformed")
 	write("backlog-registry.yaml", "engine_compatibility: [malformed")
 	cascade, behaviors = LoadWorkspaceEngineCompatibility(root)
-	if !reflect.DeepEqual(cascade, VerifiedCascadeEngineMinorLines) || !reflect.DeepEqual(behaviors[engineEntryArchiveItem], []string{"1.11", "1.12"}) {
+	if !reflect.DeepEqual(cascade, VerifiedCascadeEngineMinorLines) || !reflect.DeepEqual(behaviors[engineEntryArchiveItem], []string{"1.13"}) {
 		t.Fatalf("malformed files must retain defaults: %v %v", cascade, behaviors)
 	}
 	cascade[0] = "changed"
 	behaviors[engineEntryArchiveItem][0] = "changed"
 	cascade, behaviors = LoadWorkspaceEngineCompatibility(root)
-	if cascade[0] != "1.11" || behaviors[engineEntryArchiveItem][0] != "1.11" {
+	if cascade[0] != "1.13" || behaviors[engineEntryArchiveItem][0] != "1.13" {
 		t.Fatal("returned lists alias shared state")
 	}
 }
@@ -398,7 +414,7 @@ second: &second
 engine_compatibility:
   <<: [*first, *second]
 `,
-			cascade: []string{"1.11", "1.12"}, ship: []string{"1.11"}, archive: []string{"1.11"},
+			cascade: []string{"1.13"}, ship: []string{"1.11"}, archive: []string{"1.11"},
 		},
 		{
 			name: "merge within behaviors and behavior mapping",
@@ -412,7 +428,7 @@ engine_compatibility:
   behaviors:
     <<: *behaviors
 `,
-			cascade: []string{"1.11", "1.12"}, ship: []string{}, archive: []string{"1.14"},
+			cascade: []string{"1.13"}, ship: []string{}, archive: []string{"1.14"},
 		},
 		{
 			name: "explicit null overrides merged field and inherits previous layer",
@@ -439,7 +455,7 @@ backlog:
   engine_compatibility:
     verified_cascade_minor_lines: []
 `,
-			cascade: []string{}, ship: []string{"1.11", "1.12"}, archive: []string{"1.11", "1.12"},
+			cascade: []string{}, ship: []string{"1.13"}, archive: []string{"1.13"},
 		},
 		{
 			name: "malformed merged nested layer preserves flat",
@@ -462,7 +478,7 @@ backlog:
   engine_compatibility:
     verified_cascade_minor_lines: []
 `,
-			cascade: []string{}, ship: []string{"1.11", "1.12"}, archive: []string{"1.11", "1.12"},
+			cascade: []string{}, ship: []string{"1.13"}, archive: []string{"1.13"},
 		},
 		{
 			name: "duplicate unrelated field does not invalidate flat",
@@ -471,7 +487,7 @@ backlog:
   unrelated: second
   verified_cascade_minor_lines: []
 `,
-			cascade: []string{}, ship: []string{"1.11", "1.12"}, archive: []string{"1.11", "1.12"},
+			cascade: []string{}, ship: []string{"1.13"}, archive: []string{"1.13"},
 		},
 		{
 			name: "cyclic flat merge preserves explicit nested layer",
@@ -482,7 +498,7 @@ backlog:
   engine_compatibility:
     verified_cascade_minor_lines: []
 `,
-			cascade: []string{}, ship: []string{"1.11", "1.12"}, archive: []string{"1.11", "1.12"},
+			cascade: []string{}, ship: []string{"1.13"}, archive: []string{"1.13"},
 		},
 	}
 	for _, tt := range tests {
@@ -612,14 +628,14 @@ func TestEngineRegistry_MalformedFlatFieldPreservesValidNestedLayer(t *testing.T
 			root := engineLayerHarnessWorkspace(t, "backlog:\n  "+tc.flat+"\n  engine_compatibility:\n    verified_cascade_minor_lines: [\"1.11\"]\n")
 			cascade, behaviors := LoadWorkspaceEngineCompatibility(root)
 			if !reflect.DeepEqual(cascade, []string{"1.11"}) ||
-				!reflect.DeepEqual(behaviors[engineEntryShipFlatCascade], []string{"1.11", "1.12"}) ||
-				!reflect.DeepEqual(behaviors[engineEntryArchiveItem], []string{"1.11", "1.12"}) {
+				!reflect.DeepEqual(behaviors[engineEntryShipFlatCascade], []string{"1.13"}) ||
+				!reflect.DeepEqual(behaviors[engineEntryArchiveItem], []string{"1.13"}) {
 				t.Fatalf("malformed flat layer was not rejected atomically: %v %v", cascade, behaviors)
 			}
 			if d := AssessCascadeEngineSemanticsForWorkspace(root, "cli", "cli", "1.12.0", "test"); d.EngineVerdict != EngineVerdictUnverified {
 				t.Fatalf("nested cascade restriction lost: %+v", d)
 			}
-			if r := EvaluateEngineRegistryCompatibilityForWorkspace(root, "1.12.0", "test", "cli"); r.EngineVerdict != EngineVerdictVerified {
+			if r := EvaluateEngineRegistryCompatibilityForWorkspace(root, "1.12.0", "test", "cli"); r.EngineVerdict != EngineVerdictUnverified {
 				t.Fatalf("malformed flat behavior restriction applied: %+v", r)
 			}
 		})
@@ -719,7 +735,7 @@ func TestEngineRegistryWorkspaceDiscovery(t *testing.T) {
 	if got := engineCompatibilityRoot(""); got != "" {
 		t.Fatalf("unbound test caller discovered workspace %q", got)
 	}
-	if d := AssessCascadeEngineSemantics("cli", "cli", "1.14.0", "test"); d.EngineVerdict != EngineVerdictUnverified || !reflect.DeepEqual(d.VerifiedMinorLines, []string{"1.11", "1.12"}) {
+	if d := AssessCascadeEngineSemantics("cli", "cli", "1.14.0", "test"); d.EngineVerdict != EngineVerdictUnverified || !reflect.DeepEqual(d.VerifiedMinorLines, []string{"1.13"}) {
 		t.Fatalf("unbound test caller must retain built-in baseline: %+v", d)
 	}
 	t.Setenv("GSD_WORKSPACE", root)
@@ -807,7 +823,7 @@ func TestEngineRegistryBehaviorAliases(t *testing.T) {
 			if !reflect.DeepEqual(literal, aliased) {
 				t.Fatalf("alias differs from literal: literal=%v alias=%v", literal, aliased)
 			}
-			if containsString(aliased[engineEntryShipFlatCascade], "1.12") {
+			if containsString(aliased[engineEntryShipFlatCascade], "1.13") {
 				t.Fatal("explicit alias restriction retained previously allowed line")
 			}
 		})
@@ -832,8 +848,8 @@ func TestEngineRegistryMalformedBehaviorLayerIsAtomic(t *testing.T) {
 			}
 			cascade, behaviors := LoadWorkspaceEngineCompatibility(root)
 			if !reflect.DeepEqual(cascade, VerifiedCascadeEngineMinorLines) ||
-				!reflect.DeepEqual(behaviors[engineEntryShipFlatCascade], []string{"1.11", "1.12"}) ||
-				!reflect.DeepEqual(behaviors[engineEntryArchiveItem], []string{"1.11", "1.12"}) {
+				!reflect.DeepEqual(behaviors[engineEntryShipFlatCascade], []string{"1.13"}) ||
+				!reflect.DeepEqual(behaviors[engineEntryArchiveItem], []string{"1.13"}) {
 				t.Fatalf("malformed layer applied partially: %v %v", cascade, behaviors)
 			}
 			if d := AssessCascadeEngineSemanticsForWorkspace(root, "cli", "cli", "1.14.0", "test"); d.EngineVerdict != EngineVerdictUnverified {
@@ -921,7 +937,7 @@ func TestEngineRegistryProbeBacklogitVersionCLI(t *testing.T) {
 	t.Run("version and commit", func(t *testing.T) {
 		t.Setenv(engineProbeHelperEnv, "json")
 		v, c, lat, err := ProbeBacklogitVersionCLI(self, 10*time.Second)
-		if err != nil || v != "1.12.0" || c != "718e710" {
+		if err != nil || v != "1.13.0" || c != "5d47e8d" {
 			t.Fatalf("got (%q, %q, %v, %v)", v, c, lat, err)
 		}
 		if lat <= 0 {
@@ -969,10 +985,10 @@ func TestEngineRegistryProbeFuncIsInjectable(t *testing.T) {
 	orig := ProbeBacklogitVersionFunc
 	t.Cleanup(func() { ProbeBacklogitVersionFunc = orig })
 	ProbeBacklogitVersionFunc = func(string, time.Duration) (string, string, time.Duration, error) {
-		return "1.12.0", "718e710", time.Millisecond, nil
+		return "1.13.0", "5d47e8d", time.Millisecond, nil
 	}
 	v, c, _, err := ProbeBacklogitVersionFunc("backlogit", time.Second)
-	if err != nil || v != "1.12.0" || c != "718e710" {
+	if err != nil || v != "1.13.0" || c != "5d47e8d" {
 		t.Fatalf("stub not honored: %q %q %v", v, c, err)
 	}
 }
