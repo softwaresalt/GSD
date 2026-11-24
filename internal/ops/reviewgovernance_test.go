@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -326,4 +327,167 @@ func TestValidateReviewerPayloadPreflightDeletedPaths(t *testing.T) {
 		!strings.Contains(err.Error(), "still exists") {
 		t.Fatalf("on-disk deleted path error=%v", err)
 	}
+}
+
+func TestValidateReviewerPayloadPreflightUsesGitCandidateDespiteDirtyWorktree(t *testing.T) {
+	root := t.TempDir()
+	const (
+		readPath       = "internal/ops/candidate.go"
+		committedBytes = "package ops\n\nconst Candidate = \"committed\"\n"
+		dirtyBytes     = "package ops\n\nconst Candidate = \"dirty\"\n"
+		reviewID       = "review-git-candidate"
+		subjectID      = "subject-git-candidate"
+	)
+
+	reviewGovTestRunGit(t, root, "init", "-q")
+	reviewGovTestRunGit(t, root, "config", "user.name", "Review Governance Test")
+	reviewGovTestRunGit(t, root, "config", "user.email", "review-governance@example.invalid")
+
+	diskPath := filepath.Join(root, filepath.FromSlash(readPath))
+	if err := os.MkdirAll(filepath.Dir(diskPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(diskPath, []byte(committedBytes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reviewGovTestRunGit(t, root, "add", "--", readPath)
+	reviewGovTestRunGit(t, root, "commit", "-q", "-m", "candidate")
+	candidateOID := strings.TrimSpace(reviewGovTestRunGit(t, root, "rev-parse", "--verify", "HEAD^{commit}"))
+	candidateTreeOID := strings.TrimSpace(reviewGovTestRunGit(t, root, "rev-parse", "--verify", "HEAD^{tree}"))
+
+	if err := os.WriteFile(diskPath, []byte(dirtyBytes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	expectedFor := func(oid string) ReviewerExpectation {
+		return ReviewerExpectation{
+			ReviewID:               reviewID,
+			SubjectID:              subjectID,
+			CandidateHeadOrTreeOID: oid,
+			AssignedRequiredPaths:  []string{readPath},
+			AllowedScopePaths:      []string{readPath},
+		}
+	}
+	payloadFor := func(oid string, raw []byte) ReviewerPayload {
+		fingerprint, err := ReviewSourceFingerprint(
+			[]string{readPath},
+			map[string][]byte{readPath: raw},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ReviewerPayload{
+			ReviewID:               reviewID,
+			SubjectID:              subjectID,
+			CandidateHeadOrTreeOID: oid,
+			ReadPaths:              []string{readPath},
+			Files: []ReviewerPayloadFile{{
+				Path:     readPath,
+				RawBytes: raw,
+			}},
+			LeafDepth:         1,
+			SourceFingerprint: fingerprint,
+			ACK:               "ACK:" + reviewID + ":" + fingerprint,
+		}
+	}
+
+	for _, oid := range []string{candidateOID, candidateTreeOID} {
+		if err := ValidateReviewerPayloadPreflight(
+			context.Background(),
+			root,
+			expectedFor(oid),
+			payloadFor(oid, []byte(committedBytes)),
+		); err != nil {
+			t.Fatalf("committed candidate payload %s rejected after dirtying worktree: %v", oid, err)
+		}
+		if err := ValidateReviewerPayloadPreflight(
+			context.Background(),
+			root,
+			expectedFor(oid),
+			payloadFor(oid, []byte(dirtyBytes)),
+		); err == nil {
+			t.Fatalf("dirty worktree payload accepted for candidate %s: %v", oid, err)
+		}
+	}
+
+	invalidOID := "not-an-object-id"
+	if err := ValidateReviewerPayloadPreflight(
+		context.Background(),
+		root,
+		expectedFor(invalidOID),
+		payloadFor(invalidOID, []byte(committedBytes)),
+	); err == nil || !strings.Contains(err.Error(), "invalid") {
+		t.Fatalf("invalid candidate OID accepted: %v", err)
+	}
+
+	const deletedPath = "internal/ops/deleted.go"
+	tombstone := []byte(reviewDeletedTombstoneContent)
+	tombstoneFingerprint, err := ReviewSourceFingerprint(
+		[]string{readPath},
+		map[string][]byte{readPath: tombstone},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	presentDeletedExpected := expectedFor(candidateOID)
+	presentDeletedExpected.AssignedRequiredPaths = []string{readPath}
+	presentDeletedExpected.DeletedPaths = []string{readPath}
+	presentDeletedExpected.AllowedScopePaths = []string{readPath}
+	presentDeletedPayload := payloadFor(candidateOID, tombstone)
+	presentDeletedPayload.Files = []ReviewerPayloadFile{{Path: readPath, Deleted: true}}
+	presentDeletedPayload.SourceFingerprint = tombstoneFingerprint
+	presentDeletedPayload.ACK = "ACK:" + reviewID + ":" + tombstoneFingerprint
+	if err := ValidateReviewerPayloadPreflight(
+		context.Background(),
+		root,
+		presentDeletedExpected,
+		presentDeletedPayload,
+	); err == nil || !strings.Contains(err.Error(), "present in the candidate") {
+		t.Fatalf("present candidate path accepted as deleted: %v", err)
+	}
+
+	missingExpected := expectedFor(candidateOID)
+	missingExpected.AssignedRequiredPaths = []string{deletedPath}
+	missingExpected.AllowedScopePaths = []string{deletedPath}
+	missingPayload := payloadFor(candidateOID, []byte(committedBytes))
+	missingPayload.ReadPaths = []string{deletedPath}
+	missingPayload.Files = nil
+	if err := ValidateReviewerPayloadPreflight(
+		context.Background(),
+		root,
+		missingExpected,
+		missingPayload,
+	); err == nil || !strings.Contains(err.Error(), "deleted in the candidate") {
+		t.Fatalf("candidate-deleted path accepted as live: %v", err)
+	}
+}
+
+func reviewGovTestRunGit(t *testing.T, root string, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	argv := append([]string{"--no-replace-objects", "--no-optional-locks", "-C", root}, args...)
+	cmd := exec.CommandContext(ctx, "git", argv...)
+	cmd.Env = reviewGovTestSanitizedGitEnv()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
+	}
+	return string(out)
+}
+
+func reviewGovTestSanitizedGitEnv() []string {
+	env := make([]string, 0, len(os.Environ())+3)
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToUpper(name), "GIT_") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_OPTIONAL_LOCKS=0",
+	)
 }

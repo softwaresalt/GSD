@@ -237,8 +237,10 @@ persona array. Before synthesis, run
 The caller-owned context—not reviewer input—must bind `ReviewID`, `SubjectID`,
 candidate head/tree identity, required paths, and allowed scope. Enforce the
 `<= 5s` deadline, `AssignedRequiredPaths ⊆ ReadPaths ⊆ AllowedScopePaths`,
-`LeafDepth <= 1`, on-disk fingerprint verification for live paths, required
-tombstones for `DeletedPaths`, failure when a tombstoned path still exists, and
+`LeafDepth <= 1`, candidate Git-tree bytes for live paths (or a contained
+snapshot only for a non-Git workspace or one byte-verified against the bound
+tree), never a dirty-worktree substitution through a disk read, required tombstones for `DeletedPaths`,
+failure when a tombstoned path still exists in the bound candidate, and
 trailing `ACK:<review_id>:<source_fingerprint>`. Tombstones participate in the
 fingerprint through fixed deterministic `{"deleted":true}` evidence rather than
 a disk read.

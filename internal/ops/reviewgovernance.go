@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -8,10 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -566,8 +570,9 @@ func reviewGovCallerRouteIdentity(route ReviewModelRoute) (string, string, error
 }
 
 // ValidateReviewerPayloadPreflight verifies a trailing ACK, caller-authoritative
-// identity, scope subsets, safe read depth, and source fingerprint. Live paths
-// use contained on-disk bytes; authority-owned deleted paths use tombstones.
+// identity, scope subsets, safe read depth, and source fingerprint. Git
+// workspaces bind live paths to the candidate commit/tree; non-Git workspaces
+// use a contained on-disk snapshot. Authority-owned deleted paths use tombstones.
 func ValidateReviewerPayloadPreflight(ctx context.Context, workspaceRoot string, expected ReviewerExpectation, payload ReviewerPayload) error {
 	if ctx == nil {
 		return errors.New("review payload: context is required")
@@ -660,45 +665,19 @@ func ValidateReviewerPayloadPreflight(ctx context.Context, workspaceRoot string,
 			return fmt.Errorf("review payload: missing deleted tombstone for %q", name)
 		}
 	}
-	actual := make(map[string][]byte, len(reads))
-	totalBytes := 0
+	actual, err := reviewGovReadCandidateFiles(ctx, workspaceRoot, expected.CandidateHeadOrTreeOID, reads, deletedSet)
+	if err != nil {
+		return err
+	}
 	for _, name := range reads {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("review payload: context expired while reading %q: %w", name, err)
-		}
-		var raw []byte
-		if deletedSet[name] {
-			resolved, resolveErr := ResolveContainedPath(workspaceRoot, filepath.FromSlash(name))
-			if resolveErr != nil {
-				return fmt.Errorf("review payload: resolve deleted path %q: %w", name, resolveErr)
-			}
-			_, statErr := os.Lstat(resolved)
-			switch {
-			case statErr == nil:
-				return fmt.Errorf("review payload: deleted path %q still exists on disk", name)
-			case !errors.Is(statErr, os.ErrNotExist):
-				return fmt.Errorf("review payload: inspect deleted path %q: %w", name, statErr)
-			}
-			raw = []byte(reviewDeletedTombstoneContent)
-		} else {
-			var readErr error
-			raw, _, readErr = ReadContainedReviewFile(workspaceRoot, name, maxReviewPayloadBytes+1)
-			if readErr != nil {
-				return fmt.Errorf("review payload: read %q: %w", name, readErr)
-			}
-		}
-		totalBytes += len(raw)
-		if totalBytes > maxReviewPayloadBytes {
-			return fmt.Errorf("review payload: cumulative bytes %d exceed %d", totalBytes, maxReviewPayloadBytes)
-		}
-		actual[name] = raw
+		raw := actual[name]
 		if file, ok := filesByPath[name]; ok {
 			claimed := file.RawBytes
 			if len(claimed) == 0 {
 				claimed = file.Bytes
 			}
 			if len(claimed) > 0 && !reviewGovBytesEqual(claimed, raw) {
-				return fmt.Errorf("review payload: file bytes disagree with disk for %q", name)
+				return fmt.Errorf("review payload: file bytes disagree with candidate source for %q", name)
 			}
 			if file.ByteLen != 0 && file.ByteLen != len(raw) {
 				return fmt.Errorf("review payload: byte length disagrees for %q", name)
@@ -731,16 +710,436 @@ func ValidateReviewerPayloadPreflight(ctx context.Context, workspaceRoot string,
 		return errors.New("review payload: trailing ACK fingerprint is invalid")
 	}
 	if !strings.EqualFold(ackFingerprint, fingerprint) {
-		return errors.New("review payload: trailing ACK fingerprint does not match disk bytes")
+		return errors.New("review payload: trailing ACK fingerprint does not match candidate source bytes")
 	}
 	if declaredFingerprint != "" && !strings.EqualFold(declaredFingerprint, fingerprint) {
-		return errors.New("review payload: declared source fingerprint does not match disk bytes")
+		return errors.New("review payload: declared source fingerprint does not match candidate source bytes")
 	}
 	return nil
 }
 
+type reviewGovCandidateSource struct {
+	workspaceRoot string
+	oid           string
+	git           bool
+}
+
+type reviewGovGitPathState struct {
+	readPath string
+}
+
+func reviewGovReadCandidateFiles(
+	ctx context.Context,
+	workspaceRoot string,
+	candidateOID string,
+	reads []string,
+	deletedSet map[string]bool,
+) (map[string][]byte, error) {
+	source, err := reviewGovResolveCandidateSource(ctx, workspaceRoot, candidateOID)
+	if err != nil {
+		return nil, err
+	}
+	if source.git {
+		return reviewGovReadGitCandidateFiles(ctx, source, reads, deletedSet)
+	}
+	return reviewGovReadSnapshotFiles(ctx, source.workspaceRoot, reads, deletedSet)
+}
+
+func reviewGovResolveCandidateSource(ctx context.Context, workspaceRoot, candidateOID string) (reviewGovCandidateSource, error) {
+	absRoot, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: resolve workspace root: %w", err)
+	}
+	root, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: resolve workspace root: %w", err)
+	}
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return reviewGovCandidateSource{}, errors.New("review payload: workspace root is not a directory")
+	}
+	gitMarker := filepath.Join(root, ".git")
+	_, markerErr := os.Lstat(gitMarker)
+	hasGitMarker := markerErr == nil
+	if markerErr != nil && !errors.Is(markerErr, os.ErrNotExist) {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: inspect Git workspace marker: %w", markerErr)
+	}
+
+	probe, err := reviewGovRunGit(ctx, root, []string{"rev-parse", "--show-toplevel"}, 64<<10)
+	if err != nil {
+		if !hasGitMarker {
+			return reviewGovCandidateSource{workspaceRoot: root}, nil
+		}
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: probe Git workspace: %w", err)
+	}
+	if probe.ExitCode != 0 {
+		stderr := strings.ToLower(string(probe.Stderr))
+		if strings.Contains(stderr, "not a git repository") || strings.Contains(stderr, "not in a git directory") {
+			return reviewGovCandidateSource{workspaceRoot: root}, nil
+		}
+		return reviewGovCandidateSource{}, fmt.Errorf(
+			"review payload: probe Git workspace failed: %s",
+			reviewGovGitDiagnostic(probe.Stderr),
+		)
+	}
+
+	topRaw, err := reviewGovGitSingleLine(probe.Stdout, "working tree root")
+	if err != nil {
+		return reviewGovCandidateSource{}, err
+	}
+	topAbs, err := filepath.Abs(topRaw)
+	if err != nil {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: resolve Git working tree root: %w", err)
+	}
+	top, err := filepath.EvalSymlinks(topAbs)
+	if err != nil {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: resolve Git working tree root: %w", err)
+	}
+	rel, err := filepath.Rel(top, root)
+	if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return reviewGovCandidateSource{}, errors.New("review payload: Git working tree is not bound to the workspace root")
+	}
+	if rel != "." {
+		return reviewGovCandidateSource{workspaceRoot: root}, nil
+	}
+	if !reviewGovValidCandidateOID(candidateOID) {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: candidate Git OID %q is invalid", candidateOID)
+	}
+
+	resolved, err := reviewGovRunGit(ctx, root, []string{
+		"rev-parse", "--disambiguate=" + candidateOID,
+	}, 64<<10)
+	if err != nil {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: resolve candidate Git OID %q: %w", candidateOID, err)
+	}
+	if resolved.ExitCode != 0 {
+		return reviewGovCandidateSource{}, fmt.Errorf(
+			"review payload: candidate Git OID %q is unresolvable or ambiguous: %s",
+			candidateOID,
+			reviewGovGitDiagnostic(resolved.Stderr),
+		)
+	}
+	oidRaw := bytes.TrimSpace(resolved.Stdout)
+	if len(oidRaw) == 0 || !utf8.Valid(oidRaw) || bytes.ContainsAny(oidRaw, "\r\n") {
+		return reviewGovCandidateSource{}, fmt.Errorf(
+			"review payload: candidate Git OID %q is unresolvable or ambiguous",
+			candidateOID,
+		)
+	}
+	oid := string(oidRaw)
+	if !reviewGovValidCandidateOID(oid) || len(oid) < 40 {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: candidate Git OID %q did not resolve to a full object ID", candidateOID)
+	}
+
+	objectType, err := reviewGovRunGit(ctx, root, []string{"cat-file", "-t", oid}, 64<<10)
+	if err != nil {
+		return reviewGovCandidateSource{}, fmt.Errorf("review payload: inspect candidate Git OID %q: %w", candidateOID, err)
+	}
+	if objectType.ExitCode != 0 {
+		return reviewGovCandidateSource{}, fmt.Errorf(
+			"review payload: candidate Git OID %q cannot be inspected: %s",
+			candidateOID,
+			reviewGovGitDiagnostic(objectType.Stderr),
+		)
+	}
+	kind, err := reviewGovGitSingleLine(objectType.Stdout, "candidate object type")
+	if err != nil {
+		return reviewGovCandidateSource{}, err
+	}
+	if kind != "commit" && kind != "tree" {
+		return reviewGovCandidateSource{}, fmt.Errorf(
+			"review payload: candidate Git OID %q resolves to %q, not commit or tree",
+			candidateOID,
+			kind,
+		)
+	}
+	return reviewGovCandidateSource{
+		workspaceRoot: root,
+		oid:           oid,
+		git:           true,
+	}, nil
+}
+
+func reviewGovReadSnapshotFiles(
+	ctx context.Context,
+	workspaceRoot string,
+	reads []string,
+	deletedSet map[string]bool,
+) (map[string][]byte, error) {
+	actual := make(map[string][]byte, len(reads))
+	totalBytes := 0
+	for _, name := range reads {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("review payload: context expired while reading %q: %w", name, err)
+		}
+		var raw []byte
+		if deletedSet[name] {
+			resolved, err := ResolveContainedPath(workspaceRoot, filepath.FromSlash(name))
+			if err != nil {
+				return nil, fmt.Errorf("review payload: resolve deleted path %q: %w", name, err)
+			}
+			_, statErr := os.Lstat(resolved)
+			switch {
+			case statErr == nil:
+				return nil, fmt.Errorf("review payload: deleted path %q still exists on disk", name)
+			case !errors.Is(statErr, os.ErrNotExist):
+				return nil, fmt.Errorf("review payload: inspect deleted path %q: %w", name, statErr)
+			}
+			raw = []byte(reviewDeletedTombstoneContent)
+		} else {
+			remaining := maxReviewPayloadBytes - totalBytes
+			var err error
+			raw, _, err = ReadContainedReviewFile(workspaceRoot, name, int64(remaining)+1)
+			if err != nil {
+				return nil, fmt.Errorf("review payload: read %q: %w", name, err)
+			}
+		}
+		totalBytes += len(raw)
+		if totalBytes > maxReviewPayloadBytes {
+			return nil, fmt.Errorf("review payload: cumulative bytes %d exceed %d", totalBytes, maxReviewPayloadBytes)
+		}
+		actual[name] = raw
+	}
+	return actual, nil
+}
+
+func reviewGovReadGitCandidateFiles(
+	ctx context.Context,
+	source reviewGovCandidateSource,
+	reads []string,
+	deletedSet map[string]bool,
+) (map[string][]byte, error) {
+	states := make([]reviewGovGitPathState, len(reads))
+	var metadataInput bytes.Buffer
+	for index, name := range reads {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("review payload: context expired while binding %q: %w", name, err)
+		}
+		if _, err := ResolveContainedPath(source.workspaceRoot, filepath.FromSlash(name)); err != nil {
+			return nil, fmt.Errorf("review payload: candidate path %q escapes workspace: %w", name, err)
+		}
+		if strings.ContainsAny(name, "\r\n") {
+			return nil, fmt.Errorf("review payload: candidate path %q contains a Git batch delimiter", name)
+		}
+		repoPath := name
+		spec := source.oid + ":" + repoPath
+		states[index] = reviewGovGitPathState{readPath: name}
+		metadataInput.WriteString(spec)
+		metadataInput.WriteByte('\n')
+	}
+	if metadataInput.Len() > maxReviewPayloadBytes {
+		return nil, fmt.Errorf(
+			"review payload: candidate path metadata exceeds %d bytes",
+			maxReviewPayloadBytes,
+		)
+	}
+
+	outputLimit := int64(maxReviewPayloadBytes+metadataInput.Len()) + int64(len(states))*128 + 4096
+	candidate, err := reviewGovRunGitBatch(ctx, source.workspaceRoot, "--batch", metadataInput.Bytes(), outputLimit)
+	if err != nil {
+		return nil, fmt.Errorf("review payload: read candidate paths: %w", err)
+	}
+	return reviewGovDecodeGitCandidateBatch(candidate, states, deletedSet)
+}
+
+func reviewGovDecodeGitCandidateBatch(
+	raw []byte,
+	states []reviewGovGitPathState,
+	deletedSet map[string]bool,
+) (map[string][]byte, error) {
+	actual := make(map[string][]byte, len(states))
+	totalBytes := 0
+	offset := 0
+	for _, state := range states {
+		relativeEnd := bytes.IndexByte(raw[offset:], '\n')
+		if relativeEnd < 0 {
+			return nil, fmt.Errorf("review payload: malformed Git candidate header for %q", state.readPath)
+		}
+		header := raw[offset : offset+relativeEnd]
+		offset += relativeEnd + 1
+		if bytes.HasSuffix(header, []byte(" missing")) {
+			if !deletedSet[state.readPath] {
+				return nil, fmt.Errorf(
+					"review payload: path %q is deleted in the candidate but was supplied as live",
+					state.readPath,
+				)
+			}
+			tombstone := []byte(reviewDeletedTombstoneContent)
+			totalBytes += len(tombstone)
+			if totalBytes > maxReviewPayloadBytes {
+				return nil, fmt.Errorf("review payload: cumulative bytes %d exceed %d", totalBytes, maxReviewPayloadBytes)
+			}
+			actual[state.readPath] = tombstone
+			continue
+		}
+		fields := bytes.Fields(header)
+		if len(fields) != 3 || !reviewGovValidFullOID(string(fields[0])) {
+			return nil, fmt.Errorf("review payload: malformed Git candidate header for %q", state.readPath)
+		}
+		size, err := strconv.ParseInt(string(fields[2]), 10, 64)
+		remaining := len(raw) - offset
+		if err != nil || size < 0 || remaining <= 0 || size > int64(remaining-1) {
+			return nil, fmt.Errorf("review payload: malformed Git object size for %q", state.readPath)
+		}
+		end := offset + int(size)
+		if raw[end] != '\n' {
+			return nil, fmt.Errorf("review payload: truncated Git candidate object for %q", state.readPath)
+		}
+		data := raw[offset:end]
+		offset = end + 1
+		if deletedSet[state.readPath] {
+			return nil, fmt.Errorf(
+				"review payload: path %q is present in the candidate but was claimed deleted",
+				state.readPath,
+			)
+		}
+		kind := string(fields[1])
+		if kind != "blob" {
+			return nil, fmt.Errorf(
+				"review payload: path %q is %q in the candidate, not a file",
+				state.readPath,
+				kind,
+			)
+		}
+		totalBytes += len(data)
+		if totalBytes > maxReviewPayloadBytes {
+			return nil, fmt.Errorf("review payload: cumulative bytes %d exceed %d", totalBytes, maxReviewPayloadBytes)
+		}
+		actual[state.readPath] = bytes.Clone(data)
+	}
+	if offset != len(raw) {
+		return nil, errors.New("review payload: unexpected trailing Git candidate data")
+	}
+	return actual, nil
+}
+
+func reviewGovRunGit(ctx context.Context, root string, args []string, maxOutputBytes int64) (ExecResult, error) {
+	argv := append([]string{"git", "--no-replace-objects", "--no-optional-locks"}, args...)
+	return ExecFixedArgv(ctx, ExecSpec{
+		Allowlist:      []string{"git"},
+		Argv:           argv,
+		Dir:            root,
+		Env:            reviewGovSanitizedGitEnv(),
+		MaxOutputBytes: maxOutputBytes,
+		WorkspaceRoot:  root,
+	})
+}
+
+func reviewGovRunGitBatch(
+	ctx context.Context,
+	root string,
+	mode string,
+	input []byte,
+	maxOutputBytes int64,
+) ([]byte, error) {
+	if mode != "--batch" {
+		return nil, fmt.Errorf("review payload: unsupported Git batch mode %q", mode)
+	}
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		return nil, fmt.Errorf("resolve git executable: %w", err)
+	}
+	if !filepath.IsAbs(gitPath) {
+		return nil, fmt.Errorf("resolve git executable: non-absolute path %q", gitPath)
+	}
+	if err := rejectScriptExecutable(gitPath, root); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var overflow atomic.Bool
+	stdout := &boundedBuffer{limit: maxOutputBytes, overflow: &overflow, cancel: cancel}
+	stderr := &boundedBuffer{limit: 64 << 10, overflow: &overflow, cancel: cancel}
+	cmd := exec.CommandContext(
+		runCtx,
+		gitPath,
+		"--no-replace-objects",
+		"--no-optional-locks",
+		"cat-file",
+		mode,
+	)
+	cmd.Dir = root
+	cmd.Env = reviewGovSanitizedGitEnv()
+	cmd.Stdin = bytes.NewReader(input)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	cmd.WaitDelay = 500 * time.Millisecond
+	err = cmd.Run()
+	if overflow.Load() {
+		return nil, fmt.Errorf("%w: Git output exceeded %d bytes", ErrExecOutputTooLarge, maxOutputBytes)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("git cat-file %s: %s", mode, reviewGovGitDiagnostic(stderr.Bytes()))
+	}
+	return stdout.Bytes(), nil
+}
+
+func reviewGovSanitizedGitEnv() []string {
+	env := make([]string, 0, len(os.Environ())+4)
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		upper := strings.ToUpper(name)
+		if strings.HasPrefix(upper, "GIT_") || upper == "LC_ALL" || upper == "LANG" || upper == "LANGUAGE" {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_OPTIONAL_LOCKS=0",
+		"LC_ALL=C",
+	)
+}
+
+func reviewGovGitSingleLine(raw []byte, label string) (string, error) {
+	if !utf8.Valid(raw) {
+		return "", fmt.Errorf("review payload: Git %s is not valid UTF-8", label)
+	}
+	value := strings.TrimSpace(string(raw))
+	if value == "" || strings.ContainsAny(value, "\r\n") {
+		return "", fmt.Errorf("review payload: malformed Git %s", label)
+	}
+	return value, nil
+}
+
+func reviewGovGitDiagnostic(raw []byte) string {
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return "git command failed"
+	}
+	const limit = 1024
+	if len(text) > limit {
+		text = text[:limit] + "..."
+	}
+	return text
+}
+
+func reviewGovValidCandidateOID(value string) bool {
+	if value == "" || len(value) < 4 || len(value) > 64 {
+		return false
+	}
+	for _, r := range value {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func reviewGovValidFullOID(value string) bool {
+	return reviewGovValidCandidateOID(value) && (len(value) == 40 || len(value) == 64)
+}
+
 // ReviewSourceFingerprint computes the canonical length-prefixed SHA-256
-// fingerprint of reviewer read paths and their live bytes or tombstone evidence.
+// fingerprint of reviewer read paths and their candidate bytes or tombstone evidence.
 func ReviewSourceFingerprint(readPaths []string, files map[string][]byte) (string, error) {
 	paths := append([]string(nil), readPaths...)
 	sort.Strings(paths)
