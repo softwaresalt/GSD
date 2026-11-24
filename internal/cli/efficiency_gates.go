@@ -63,6 +63,8 @@ func parseEfficiencyArgs(args []string) (efficiencyCLIOptions, map[string]string
 			default:
 				extra[arg] = args[index]
 			}
+		case "--trusted-bootstrap":
+			extra[arg] = "1"
 		case "--help", "-h":
 			extra["help"] = "1"
 		default:
@@ -1116,27 +1118,109 @@ func parseSuiteGovernanceOverrides(raw []byte) (suiteGovernanceOverrideConfig, e
 	return config.Overrides, nil
 }
 
-func loadImmutableReviewProseRoots(workspace, baseRef string) (ops.ReviewProseRootConfig, error) {
+func loadImmutableReviewProseRoots(workspace, baseRef string, bootstrap ...bool) (ops.ReviewProseRootConfig, error) {
+	trustedBootstrap := len(bootstrap) > 0 && bootstrap[0]
 	workspaceReal, err := efficiencyGitWorkspaceRoot(workspace)
 	if err != nil {
-		return ops.ReviewProseRootConfig{}, err
+		if !trustedBootstrap {
+			return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted roots require a confined git workspace or --trusted-bootstrap: %w", err)
+		}
+		if top, gitErr := suiteGovernanceGitOutput(workspace, "rev-parse", "--show-toplevel"); gitErr == nil && strings.TrimSpace(top) != "" {
+			return ops.ReviewProseRootConfig{}, err
+		}
+		roots, fallbackErr := ops.ConservativeReviewProseRoots(workspace)
+		if fallbackErr != nil {
+			return ops.ReviewProseRootConfig{}, fallbackErr
+		}
+		return roots, nil
 	}
+
 	ref := strings.TrimSpace(baseRef)
+	const mainRef = "refs/remotes/origin/main"
+	mainOID, mainErr := suiteGovernanceGitOutput(
+		workspaceReal, "rev-parse", "--verify", "--end-of-options", mainRef+"^{commit}",
+	)
+	if mainErr != nil {
+		if !trustedBootstrap {
+			return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base requires %s or an explicit authenticated --base with --trusted-bootstrap: %w", mainRef, mainErr)
+		}
+		if ref == "" {
+			return ops.ConservativeReviewProseRoots(workspaceReal)
+		}
+		oid, resolveErr := resolveReviewBootstrapBase(workspaceReal, ref)
+		if resolveErr != nil {
+			return ops.ReviewProseRootConfig{}, resolveErr
+		}
+		raw, exists, configErr := readReviewBaseConfig(workspaceReal, oid)
+		if configErr != nil {
+			return ops.ReviewProseRootConfig{}, configErr
+		}
+		if !exists {
+			return ops.ConservativeReviewProseRoots(workspaceReal)
+		}
+		return parseImmutableReviewProseRoots(workspaceReal, raw)
+	}
+
 	if ref == "" {
-		ref = "refs/remotes/origin/main"
+		ref = mainRef
 	}
 	oid, err := suiteGovernanceGitOutput(workspaceReal, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 	if err != nil {
 		return ops.ReviewProseRootConfig{}, fmt.Errorf("resolve review trusted base: %w", err)
 	}
 	oid = strings.TrimSpace(oid)
+	_, mainConfigExists, configErr := readReviewBaseConfig(workspaceReal, strings.TrimSpace(mainOID))
+	if configErr != nil {
+		return ops.ReviewProseRootConfig{}, configErr
+	}
+	if !mainConfigExists {
+		if !trustedBootstrap {
+			return ops.ReviewProseRootConfig{}, errors.New("review trusted base .gsd/config.yaml is unavailable; pass --trusted-bootstrap for an explicit first-harness bootstrap")
+		}
+		return ops.ConservativeReviewProseRoots(workspaceReal)
+	}
 	if err := verifyUntrustedBaseAnchor(workspaceReal, oid); err != nil {
 		return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base anchor: %w", err)
 	}
-	raw, err := suiteGovernanceGitOutput(workspaceReal, "show", oid+":.gsd/config.yaml")
+	raw, exists, err := readReviewBaseConfig(workspaceReal, oid)
 	if err != nil {
-		return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base config: %w", err)
+		return ops.ReviewProseRootConfig{}, err
 	}
+	if !exists {
+		return ops.ReviewProseRootConfig{}, errors.New("review trusted base config is unavailable")
+	}
+	return parseImmutableReviewProseRoots(workspaceReal, raw)
+}
+
+func resolveReviewBootstrapBase(workspace, ref string) (string, error) {
+	commitOID, commitErr := suiteGovernanceGitOutput(
+		workspace, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}",
+	)
+	if commitErr == nil {
+		return strings.TrimSpace(commitOID), nil
+	}
+	treeOID, treeErr := suiteGovernanceGitOutput(
+		workspace, "rev-parse", "--verify", "--end-of-options", ref+"^{tree}",
+	)
+	if treeErr == nil {
+		return strings.TrimSpace(treeOID), nil
+	}
+	return "", fmt.Errorf("resolve authenticated review bootstrap base %q: commit: %v; tree: %w", ref, commitErr, treeErr)
+}
+
+func readReviewBaseConfig(workspace, oid string) ([]byte, bool, error) {
+	spec := strings.TrimSpace(oid) + ":.gsd/config.yaml"
+	if _, err := suiteGovernanceGitOutput(workspace, "cat-file", "-e", spec); err != nil {
+		return nil, false, nil
+	}
+	raw, err := suiteGovernanceGitOutput(workspace, "show", spec)
+	if err != nil {
+		return nil, false, fmt.Errorf("read review trusted base config %s: %w", spec, err)
+	}
+	return []byte(raw), true, nil
+}
+
+func parseImmutableReviewProseRoots(workspace string, raw []byte) (ops.ReviewProseRootConfig, error) {
 	var config struct {
 		Docs struct {
 			Root           string `yaml:"root"`
@@ -1148,7 +1232,7 @@ func loadImmutableReviewProseRoots(workspace, baseRef string) (ops.ReviewProseRo
 			Directory string `yaml:"directory"`
 		} `yaml:"backlog"`
 	}
-	if err := yaml.Unmarshal([]byte(raw), &config); err != nil {
+	if err := yaml.Unmarshal(raw, &config); err != nil {
 		return ops.ReviewProseRootConfig{}, fmt.Errorf("review trusted base config YAML: %w", err)
 	}
 	if config.Docs.Root == "" {
@@ -1167,7 +1251,7 @@ func loadImmutableReviewProseRoots(workspace, baseRef string) (ops.ReviewProseRo
 	}
 	closureRoot := path.Join(docsRoot, closureSubdir)
 	roots := ops.ReviewProseRootConfig{
-		WorkspaceRoot:       workspaceReal,
+		WorkspaceRoot:       workspace,
 		DocsRoot:            docsRoot,
 		DocsClosureSubdir:   closureSubdir,
 		ClosureSubdir:       closureSubdir,
@@ -1462,7 +1546,7 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if extra["help"] != "" {
-		return efficiencyUsage(stdout, "review-governance", "--mode tier-precedence|coverage-matrix|ack-preflight|findings-yield --context-file PATH --input PATH --workspace PATH [--base REF] [--json]")
+		return efficiencyUsage(stdout, "review-governance", "--mode tier-precedence|coverage-matrix|ack-preflight|findings-yield --context-file PATH --input PATH --workspace PATH [--base REF] [--trusted-bootstrap] [--json]")
 	}
 	contextPath := extra["--context-file"]
 	if contextPath == "" {
@@ -1478,7 +1562,9 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "review context is incomplete\n")
 		return 2
 	}
-	proseRoots, rootsErr := loadImmutableReviewProseRoots(opts.Workspace, extra["--base"])
+	proseRoots, rootsErr := loadImmutableReviewProseRoots(
+		opts.Workspace, extra["--base"], extra["--trusted-bootstrap"] != "",
+	)
 	if rootsErr != nil {
 		writef(stderr, "%v\n", rootsErr)
 		return 2

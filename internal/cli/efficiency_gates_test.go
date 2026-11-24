@@ -894,6 +894,176 @@ review_manifest: docs/reviews/cli-cadence-review.md
 	})
 }
 
+func TestReviewGovernanceTrustedBootstrap(t *testing.T) {
+	writeJSON := func(t *testing.T, root, name string, value any) string {
+		t.Helper()
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), append(raw, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	runJSON := func(t *testing.T, args ...string) (int, map[string]any, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := Run(append(args, "--json"), &stdout, &stderr)
+		payload := map[string]any{}
+		_ = json.Unmarshal(stdout.Bytes(), &payload)
+		return code, payload, stderr.String()
+	}
+	initGit := func(t *testing.T, root string) func(...string) string {
+		t.Helper()
+		run := func(args ...string) string {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = root
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=Review Test",
+				"GIT_AUTHOR_EMAIL=review-test@example.invalid",
+				"GIT_COMMITTER_NAME=Review Test",
+				"GIT_COMMITTER_EMAIL=review-test@example.invalid",
+			)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v: %s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		run("init", "-q")
+		return run
+	}
+	writeFile := func(t *testing.T, root, name, content string) {
+		t.Helper()
+		abs := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("explicit base without origin requires opt in and remains immutable", func(t *testing.T) {
+		root := t.TempDir()
+		runGit := initGit(t, root)
+		writeFile(t, root, ".gsd/config.yaml", "docs:\n  root: trusted-docs\n  subdirectories:\n    closure: closure\nbacklog:\n  directory: .trusted-backlog\n")
+		runGit("add", ".gsd/config.yaml")
+		runGit("commit", "-qm", "trusted explicit base")
+		baseOID := runGit("rev-parse", "HEAD^{commit}")
+
+		writeFile(t, root, ".gsd/config.yaml", "docs:\n  root: candidate-docs\n  subdirectories:\n    closure: releases\nbacklog:\n  directory: .candidate-backlog\n")
+		runGit("add", ".gsd/config.yaml")
+		runGit("commit", "-qm", "candidate config")
+
+		context := writeJSON(t, root, "context.json", ReviewAuthorityContext{
+			SubjectID: "no-origin", CandidateHeadOrTreeOID: runGit("rev-parse", "HEAD"),
+			Cycle: 1, ExpectedReviewID: "review-no-origin",
+		})
+		input := writeJSON(t, root, "input.json", ops.TieredReviewEvaluationInput{
+			SubjectID: "no-origin", TierABehavioralGatesVerified: true,
+			Findings: []ops.ReviewFindingInput{{
+				Path: "trusted-docs/guide.md", Severity: "P1", Summary: "wording",
+			}},
+		})
+		args := []string{"gate", "review-governance", "--workspace", root,
+			"--mode", "tier-precedence", "--context-file", context, "--input", input,
+			"--base", baseOID}
+		code, _, stderr := runJSON(t, args...)
+		if code != 2 || !strings.Contains(stderr, "--trusted-bootstrap") {
+			t.Fatalf("no-origin explicit base without opt-in: code=%d stderr=%q", code, stderr)
+		}
+
+		code, payload, stderr := runJSON(t, append(args, "--trusted-bootstrap")...)
+		if code != 1 || payload["blocking_tier"] != string(ops.ReviewTierSemantic) {
+			t.Fatalf("explicit base roots: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+
+		treeArgs := append([]string(nil), args...)
+		treeArgs[len(treeArgs)-1] = runGit("rev-parse", baseOID+"^{tree}")
+		code, payload, stderr = runJSON(t, append(treeArgs, "--trusted-bootstrap")...)
+		if code != 1 || payload["blocking_tier"] != string(ops.ReviewTierSemantic) {
+			t.Fatalf("explicit base tree roots: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+	})
+
+	t.Run("origin main without base config needs conservative bootstrap", func(t *testing.T) {
+		root := t.TempDir()
+		runGit := initGit(t, root)
+		writeFile(t, root, "README.md", "before harness\n")
+		runGit("add", "README.md")
+		runGit("commit", "-qm", "pre-harness base")
+		runGit("update-ref", "refs/remotes/origin/main", runGit("rev-parse", "HEAD^{commit}"))
+
+		writeFile(t, root, ".gsd/config.yaml", "docs:\n  root: candidate-docs\n  subdirectories:\n    closure: releases\nbacklog:\n  directory: .candidate-backlog\n")
+		runGit("add", ".gsd/config.yaml")
+		runGit("commit", "-qm", "candidate harness config")
+
+		context := writeJSON(t, root, "context.json", ReviewAuthorityContext{
+			SubjectID: "first-harness", CandidateHeadOrTreeOID: runGit("rev-parse", "HEAD"),
+			Cycle: 1, ExpectedReviewID: "review-first-harness",
+		})
+		input := writeJSON(t, root, "input.json", ops.TieredReviewEvaluationInput{
+			SubjectID: "first-harness", TierABehavioralGatesVerified: true,
+			Findings: []ops.ReviewFindingInput{{
+				Path: "docs/guide.md", Severity: "P1", Summary: "wording",
+			}},
+		})
+		args := []string{"gate", "review-governance", "--workspace", root,
+			"--mode", "tier-precedence", "--context-file", context, "--input", input}
+		code, _, stderr := runJSON(t, args...)
+		if code != 2 {
+			t.Fatalf("first-harness base without opt-in: code=%d stderr=%q", code, stderr)
+		}
+
+		code, payload, stderr := runJSON(t, append(args, "--trusted-bootstrap")...)
+		if code != 1 || payload["blocking_tier"] != string(ops.ReviewTierSemantic) {
+			t.Fatalf("first-harness conservative roots: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+	})
+
+	t.Run("non git bootstrap never reads candidate config", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, root, ".gsd/config.yaml", "docs: [\n")
+		context := writeJSON(t, root, "context.json", ReviewAuthorityContext{
+			SubjectID: "non-git", CandidateHeadOrTreeOID: "snapshot-tree",
+			Cycle: 1, ExpectedReviewID: "review-non-git",
+		})
+		candidateInput := writeJSON(t, root, "candidate-input.json", ops.TieredReviewEvaluationInput{
+			SubjectID: "non-git", TierABehavioralGatesVerified: true,
+			Findings: []ops.ReviewFindingInput{{
+				Path: "candidate-docs/guide.md", Severity: "P1", Summary: "wording",
+			}},
+		})
+		args := []string{"gate", "review-governance", "--workspace", root,
+			"--mode", "tier-precedence", "--context-file", context, "--input", candidateInput}
+		code, _, stderr := runJSON(t, args...)
+		if code != 2 || !strings.Contains(stderr, "--trusted-bootstrap") {
+			t.Fatalf("non-Git bootstrap without opt-in: code=%d stderr=%q", code, stderr)
+		}
+
+		code, payload, stderr := runJSON(t, append(args, "--trusted-bootstrap")...)
+		if code != 1 || payload["blocking_tier"] != string(ops.ReviewTierBehavioral) ||
+			payload["open_tier_a_p0_p1"] != float64(1) {
+			t.Fatalf("candidate config was trusted: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+
+		standardInput := writeJSON(t, root, "standard-input.json", ops.TieredReviewEvaluationInput{
+			SubjectID: "non-git", TierABehavioralGatesVerified: true,
+			Findings: []ops.ReviewFindingInput{{
+				Path: "docs/guide.md", Severity: "P1", Summary: "wording",
+			}},
+		})
+		standardArgs := append(args[:len(args)-1:len(args)-1], standardInput)
+		code, payload, stderr = runJSON(t, append(standardArgs, "--trusted-bootstrap")...)
+		if code != 1 || payload["blocking_tier"] != string(ops.ReviewTierSemantic) {
+			t.Fatalf("conservative standard docs roots missing: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+	})
+}
+
 func TestEfficiencyGatesProjectionAllowlistCharacterization(t *testing.T) {
 	before := append([]string(nil), ops.DefaultRegistry().ProjectionAllowlist()...)
 	var stdout, stderr bytes.Buffer

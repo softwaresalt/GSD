@@ -253,6 +253,50 @@ func TestTieredReviewPrecedenceRequiresTierAP2P3Disclosure(t *testing.T) {
 	}
 }
 
+func TestConservativeReviewProseRootsIgnoreCandidateConfig(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".gsd"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(root, ".gsd", "config.yaml"),
+		[]byte("docs: [\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	roots, err := ConservativeReviewProseRoots(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if roots.DocsRoot != "docs" || roots.ClosureEvidenceRoot != "docs/closure/evidence" ||
+		!reviewGovStringSet(roots.BacklogRoots)[".backlog"] ||
+		!reviewGovStringSet(roots.BacklogRoots)[".backlogit"] {
+		t.Fatalf("unexpected conservative roots: %#v", roots)
+	}
+	for _, name := range []string{"docs/guide.md", ".backlog/queue/task.md", ".backlogit/queue/task.md"} {
+		if got := ClassifyReviewFindingTier(roots, ReviewFindingInput{Path: name}); got != ReviewTierSemantic {
+			t.Fatalf("conservative prose path %q classified %s", name, got)
+		}
+	}
+	for _, name := range []string{
+		"candidate-docs/guide.md",
+		"docs/closure/evidence/state.md",
+		".backlog/stash.jsonl",
+		".backlog/archive/checkpoints/current.json",
+		".backlog/reconcile/row.md",
+		".backlogit/stash.jsonl",
+		".backlogit/archive/checkpoints/current.json",
+		".backlogit/reconcile/row.md",
+		".gsd/config.yaml",
+	} {
+		if got := ClassifyReviewFindingTier(roots, ReviewFindingInput{Path: name}); got != ReviewTierBehavioral {
+			t.Fatalf("conservative Tier A path %q classified %s", name, got)
+		}
+	}
+}
+
 func TestValidateReviewerPayloadPreflightDeletedPaths(t *testing.T) {
 	root := t.TempDir()
 	const (

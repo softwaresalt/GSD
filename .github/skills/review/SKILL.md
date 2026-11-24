@@ -214,9 +214,21 @@ hosted round at a time.
    * Select **Evidence Consistency Reviewer** (`evidence-consistency-reviewer.agent.md`) when the diff touches `docs/closure/**`, `docs/memory/**`, `.backlogit/**`, `docs/reviews/**`, or any file whose frontmatter carries a key read by the workspace's own gates (`closure_status`, `compaction_status`, `conditions[].satisfied`), or when Step 1.5 marked it required, or when the shipment's universal documentation consistency audit (`.github/instructions/shipment-documentation-audit.instructions.md`) requires a non-fast-path review. The audit obligation itself applies to every shipment; a shipment that touches no documentation surface may fast-path, but must record that outcome. It reads the branch tree (`git show <rev>:<path>`, `git grep ... <rev>`), never the working tree. The review caller passes the candidate revision `<rev>`: `HEAD` for a committed branch, or, for a pre-commit review (such as the docs-route review that runs before the task commit while `HEAD` is still the baseline), a candidate tree built from a temporary index (`GIT_INDEX_FILE=<scratch path>`, `git read-tree HEAD`, `git add -A -- <owned paths>`, `git write-tree`), which includes the pending changes without touching the real index or advancing `HEAD`, so the persona sees the newly added evidence rather than the old documents
 3. When `model_routing.anchor_review` is dispatchable and the diff touches high-risk template, policy, review-surface, or schema/skill contracts, assign the anchor reviewer to one triggered conditional persona (Template Integrity Reviewer by default, otherwise Schema-CLI-Docs Coupling Reviewer). If model-specific dispatch is unavailable, record `TOOL_DEGRADED: model-specific-review-routing — declared fallback: same-model rubric pass` and apply the same rubric.
 4. Before spawning, run
-   `gsd gate review-governance --mode coverage-matrix --context-file <review-authority-context.json> --input <coverage-request.json> --workspace . --json`.
+   `gsd gate review-governance --mode coverage-matrix --context-file <review-authority-context.json> --input <coverage-request.json> --workspace . [--base <trusted-workspace-base>] [--trusted-bootstrap] --json`.
    Preserve at least three distinct adversarial model routes when required and
    restrict cycle-2+ reads to changed files plus one-hop neighbors.
+   Every review-governance command uses immutable prose-root authority from
+   `origin/main`, or from an explicit `--base` that remains anchored to
+   `origin/main`. If Git has no `origin/main`, the caller may opt into an
+   authenticated workspace-specific base only by passing
+   `--base <trusted-workspace-base>` together with `--trusted-bootstrap`.
+   For a non-Git snapshot or a first-harness base with no `.gsd/config.yaml`,
+   pass `--trusted-bootstrap` without `--base`. The gate then uses fixed conservative Tier-A-safe roots
+   and never reads candidate `.gsd/config.yaml`.
+   Keep this authority suffix unchanged on the Step 3.5
+   and Step 4 invocations. Without `--trusted-bootstrap`, absent immutable
+   authority is a refusal, not a
+   fallback to candidate configuration.
 
 ### Step 3: Spawn Persona Subagents
 
@@ -233,7 +245,7 @@ Persona responses remain a JSON array. Before Step 3.5, the caller—not persona
 
 Step 3.5 accepts that caller-bound `ReviewerPayload` envelope, not the raw
 persona array. Before synthesis, run
-`gsd gate review-governance --mode ack-preflight --context-file <review-authority-context.json> --input <reviewer-payload.json> --workspace . --json`.
+`gsd gate review-governance --mode ack-preflight --context-file <review-authority-context.json> --input <reviewer-payload.json> --workspace . [--base <trusted-workspace-base>] [--trusted-bootstrap] --json`.
 The caller-owned context—not reviewer input—must bind `ReviewID`, `SubjectID`,
 candidate head/tree identity, required paths, and allowed scope. Enforce the
 `<= 5s` deadline, `AssignedRequiredPaths ⊆ ReadPaths ⊆ AllowedScopePaths`,
@@ -254,13 +266,13 @@ As each persona returns:
 3. Assign final severity (more conservative on disagreement)
 4. Assign final action routing
 5. Evaluate deterministic precedence with
-   `gsd gate review-governance --mode tier-precedence --context-file <review-authority-context.json> --input <tier-evaluation.json> --workspace . --json`,
+   `gsd gate review-governance --mode tier-precedence --context-file <review-authority-context.json> --input <tier-evaluation.json> --workspace . [--base <trusted-workspace-base>] [--trusted-bootstrap] --json`,
    then derive the readiness outcome:
    * `BLOCKED` for unverified behavioral gates, unresolved Tier A P0/P1, or uncapped Tier B P1
    * `READY_WITH_FOLLOWUPS` when Tier A is clear and remaining P2/P3—or capped Tier B P1—findings have explicit follow-up item IDs or residual-risk notes
    * `READY` otherwise
 6. Run
-   `gsd gate review-governance --mode findings-yield --context-file <review-authority-context.json> --input <classified-outcomes.json> --workspace . --json`
+   `gsd gate review-governance --mode findings-yield --context-file <review-authority-context.json> --input <classified-outcomes.json> --workspace . [--base <trusted-workspace-base>] [--trusted-bootstrap] --json`
    and retain the `true_positive`, `duplicate`, and `invalid_evidence` totals.
 7. Report the readiness outcome, tier, and P0-P3 finding counts in the session output
 

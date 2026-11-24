@@ -311,6 +311,37 @@ func ResolveReviewProseRoots(workspaceRoot string) (ReviewProseRootConfig, error
 	return roots, nil
 }
 
+// ConservativeReviewProseRoots returns fixed bootstrap-only prose roots
+// without reading candidate workspace configuration.
+func ConservativeReviewProseRoots(workspaceRoot string) (ReviewProseRootConfig, error) {
+	root, err := filepath.Abs(workspaceRoot)
+	if err != nil || root == "" {
+		return ReviewProseRootConfig{}, fmt.Errorf("review bootstrap roots: resolve workspace: %w", err)
+	}
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return ReviewProseRootConfig{}, fmt.Errorf("review bootstrap roots: workspace is unavailable: %w", err)
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err == nil {
+		root = realRoot
+	}
+	roots := defaultReviewProseRoots()
+	roots.WorkspaceRoot = root
+	prefixes := []string{
+		roots.DocsRoot,
+		roots.ClosureRoot,
+		roots.ClosureEvidenceRoot,
+	}
+	prefixes = append(prefixes, roots.BacklogRoots...)
+	for _, prefix := range prefixes {
+		if _, err := reviewGovValidatePrefix(root, prefix); err != nil {
+			return ReviewProseRootConfig{}, fmt.Errorf("review bootstrap root %q: %w", prefix, err)
+		}
+	}
+	return roots, nil
+}
+
 // ClassifyReviewFindingTier applies fail-closed Tier A exclusions and only
 // admits strict pure-prose roots to Tier B.
 func ClassifyReviewFindingTier(roots ReviewProseRootConfig, f ReviewFindingInput) ReviewGateTier {
