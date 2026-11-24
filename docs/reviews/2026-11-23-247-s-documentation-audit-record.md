@@ -4,8 +4,8 @@ doc_type: review
 status: complete
 shipment_id: "247-S"
 feature_id: "240-F"
-observed_revision: "7a13ed011144945c6866463c85b37aec8463da5f"
-last_code_affecting_head: "7a13ed011144945c6866463c85b37aec8463da5f"
+observed_revision: "7f0ca6413a698308cdccfde53f03f06da75f1f9f"
+last_code_affecting_head: "7f0ca6413a698308cdccfde53f03f06da75f1f9f"
 audit_outcome: "AUDIT_FOLLOWUPS"
 reviewed_at: "2026-11-23T22:05:00Z"
 ---
@@ -64,6 +64,14 @@ shipment surfaces.
   - The bounded delta covered Windows behavioral tests, Tier A P2/P3 follow-up
     disclosure, deleted-path tombstone preflight, review skill/template parity,
     and this chronology correction. No new in-scope inconsistency remained.
+- **Final candidate-tree/carry-forward delta**
+  - Observed at: `2026-11-24T00:48:35Z`
+  - Observed revision: `7f0ca6413a698308cdccfde53f03f06da75f1f9f`
+  - Outcome: `AUDIT_FINDINGS_RESOLVED`
+  - The bounded delta covered bound candidate Git-tree byte and deletion
+    validation, review skill/mirror/manifest synchronization, and restoration
+    of `.gsd/carry-forward.yaml` to the schema-compliant `origin/main` content.
+    No new in-scope inconsistency remained.
 
 Each delta entry names its own observation; none is represented as having been
 part of the initial `2026-11-23T22:05:00Z` audit.
