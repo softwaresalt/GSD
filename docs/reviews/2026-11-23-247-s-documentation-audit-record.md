@@ -4,8 +4,8 @@ doc_type: review
 status: complete
 shipment_id: "247-S"
 feature_id: "240-F"
-observed_revision: "125cc158b3ed9089758cbde5cd67b2cef8630f0a"
-last_code_affecting_head: "125cc158b3ed9089758cbde5cd67b2cef8630f0a"
+observed_revision: "7a13ed011144945c6866463c85b37aec8463da5f"
+last_code_affecting_head: "7a13ed011144945c6866463c85b37aec8463da5f"
 audit_outcome: "AUDIT_FOLLOWUPS"
 reviewed_at: "2026-11-23T22:05:00Z"
 ---
@@ -58,9 +58,8 @@ shipment surfaces.
     review-payload authority separation, and Windows sleep-inhibition rollback
     preservation. No new in-scope inconsistency remained.
 - **Copilot round 3 delta**
-  - Observed at: `2026-11-23T23:31:09Z`
-  - Observed candidate: uncommitted round-3 changes based on
-    `41cdb509880aac60dafe0aa06a5aa7f260ca07dc`
+  - Observed at: `2026-11-23T23:59:36Z`
+  - Observed revision: `7a13ed011144945c6866463c85b37aec8463da5f`
   - Outcome: `AUDIT_FINDINGS_RESOLVED`
   - The bounded delta covered Windows behavioral tests, Tier A P2/P3 follow-up
     disclosure, deleted-path tombstone preflight, review skill/template parity,
