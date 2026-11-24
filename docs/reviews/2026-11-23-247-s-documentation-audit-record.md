@@ -4,8 +4,8 @@ doc_type: review
 status: complete
 shipment_id: "247-S"
 feature_id: "240-F"
-observed_revision: "7f0ca6413a698308cdccfde53f03f06da75f1f9f"
-last_code_affecting_head: "7f0ca6413a698308cdccfde53f03f06da75f1f9f"
+observed_revision: "349b6baca58236b951fa86dfc6e24b56582a80ee"
+last_code_affecting_head: "349b6baca58236b951fa86dfc6e24b56582a80ee"
 audit_outcome: "AUDIT_FOLLOWUPS"
 reviewed_at: "2026-11-23T22:05:00Z"
 ---
@@ -72,6 +72,14 @@ shipment surfaces.
     validation, review skill/mirror/manifest synchronization, and restoration
     of `.gsd/carry-forward.yaml` to the schema-compliant `origin/main` content.
     No new in-scope inconsistency remained.
+- **Final bootstrap-authority delta**
+  - Observed at: `2026-11-24T01:19:00Z`
+  - Observed revision: `349b6baca58236b951fa86dfc6e24b56582a80ee`
+  - Outcome: `AUDIT_FINDINGS_RESOLVED`
+  - The bounded delta covered explicit trusted bootstrap authority, no-origin
+    and non-Git behavior, conservative Tier A roots, and template/mirror
+    manifest synchronization. Candidate configuration is never trusted by
+    the bootstrap path.
 
 Each delta entry names its own observation; none is represented as having been
 part of the initial `2026-11-23T22:05:00Z` audit.
