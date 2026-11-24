@@ -75,6 +75,15 @@ artifact records immutable observations only.
   15 resolved findings.
 - Runtime report:
   `docs/closure/2026-11-24-247-s-runtime-verification.md`.
+- Structured runtime probe evidence:
+  `docs/closure/evidence/247-S-240-F-runtime-probes.json`.
+- Measured RV-4 evidence: five paired runs, baseline `P50=44368ms /
+  P95=45057ms`, candidate `P50=44103ms / P95=44252ms`, overhead `0` versus the
+  provisional `5%` limit, C1 recall `3/3`, and `0` automatic gate bypasses.
+- Cross-runtime evidence: the R12 parity probe executed `Go`, `PowerShell`,
+  `Python`, and `Node` and passed all executable Windows-host fixtures.
+- CLI gate evidence: all six gate subcommands, strict exit/refusal behavior,
+  the live capability-reuse trace, and sleep/suspension accounting passed.
 - Monitoring plan: observe CLI help/build success, efficiency-gate startup,
   candidate-tree review preflight, and workspace verification after normal
   Windows/Linux operator use.

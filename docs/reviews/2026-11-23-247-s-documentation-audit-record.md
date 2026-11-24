@@ -96,6 +96,15 @@ shipment surfaces.
     disposition, linked-deliberation outcome, compaction paths, and archived
     memory. Initial P1/P1/P2 findings were corrected and re-verified with
     `P0=0, P1=0, P2=0, P3=0`.
+- **Closure PR runtime-evidence delta**
+  - Observed at: `2026-11-24T03:15:00Z`
+  - Observed candidate tree: `26bef9a83440478a0038ea1ef188a7c746d1d510`
+  - Outcome: `AUDIT_FINDINGS_RESOLVED`
+  - The bounded delta attached structured immutable evidence and the bounded
+    probe program for the five-run benchmark, zero-bypass and C1 recall checks,
+    live capability trace, all six gate subcommands, and four-runtime/sleep
+    probes. Chronology was corrected to place the verification after the
+    captured evidence. No documentation inconsistency remains.
 
 Each delta entry names its own observation; none is represented as having been
 part of the initial `2026-11-23T22:05:00Z` audit.
