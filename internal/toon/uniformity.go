@@ -188,6 +188,24 @@ func sameShape(left, right any) bool {
 	}
 }
 
+func hasEmptyObjectKey(value any) bool {
+	switch typed := value.(type) {
+	case Object:
+		for _, field := range typed {
+			if field.Key == "" || hasEmptyObjectKey(field.Value) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range typed {
+			if hasEmptyObjectKey(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // EncodeAdaptive emits TOON when the shape is suitable and compact JSON otherwise.
 func EncodeAdaptive(v any, opts ...EncodeOption) ([]byte, FormatKind, error) {
 	o := resolvedOptions(opts)
@@ -199,7 +217,8 @@ func EncodeAdaptive(v any, opts ...EncodeOption) ([]byte, FormatKind, error) {
 		return nil, "", err
 	}
 	metrics := analyzeNormalizedShape(normalized)
-	if metrics.MaxDepth > o.maxTabularDepth ||
+	if hasEmptyObjectKey(normalized) ||
+		metrics.MaxDepth > o.maxTabularDepth ||
 		(metrics.ObjectCollections > 0 && metrics.Uniformity < o.minUniformity) {
 		payload, err := marshalJSON(normalized)
 		return payload, FormatKindJSON, err

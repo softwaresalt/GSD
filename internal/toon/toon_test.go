@@ -383,6 +383,24 @@ func TestNestedFieldGroupsRespectMaxInputDepth(t *testing.T) {
 	})
 }
 
+func TestAdaptiveEmptyKeysFallBackToJSON(t *testing.T) {
+	for _, raw := range [][]byte{
+		[]byte(`{"":1}`),
+		[]byte(`{"":[]}`),
+		[]byte(`{"outer":{"":true}}`),
+		[]byte(`{"items":[{"":1}]}`),
+	} {
+		encoded, kind, err := EncodeJSONBytesAdaptive(raw)
+		if err != nil {
+			t.Fatalf("EncodeJSONBytesAdaptive(%s): %v", raw, err)
+		}
+		if kind != FormatKindJSON {
+			t.Fatalf("EncodeJSONBytesAdaptive(%s) kind = %q, want JSON fallback", raw, kind)
+		}
+		assertDecodedJSONEqual(t, encoded, raw)
+	}
+}
+
 func TestJSONIngressHardening(t *testing.T) {
 	runRoster(t, func(t *testing.T) {
 		invalid := []struct {

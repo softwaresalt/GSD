@@ -151,7 +151,10 @@ func runWithOutputFormat(_ string, args []string, stdout, stderr io.Writer, run 
 	projected, _, err := toon.EncodeJSONBytesAdaptive(trimmed)
 	if err != nil {
 		writef(stderr, "gsd: could not project JSON output as TOON: %v\n", err)
-		return 1
+		if _, writeErr := stdout.Write(raw); writeErr != nil {
+			return 1
+		}
+		return rc
 	}
 	projected = append(projected, '\n')
 	if _, err := stdout.Write(projected); err != nil {

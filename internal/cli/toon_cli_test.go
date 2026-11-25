@@ -251,6 +251,29 @@ func TestCLITOONFormatProjections_OutputFormatValidation(t *testing.T) {
 	}
 }
 
+func TestCLITOONFormatProjections_ProjectionFailurePreservesPayloadAndStatus(t *testing.T) {
+	payload := []byte(`{"stdout":"` + strings.Repeat("x", toon.DefaultMaxInputBytes) + `"}`)
+	var stdout, stderr bytes.Buffer
+	const wantRC = 7
+
+	rc := runWithOutputFormat(
+		"copilot:projection-failure",
+		[]string{"--format", "toon"},
+		&stdout,
+		&stderr,
+		func(_ []string, out, _ io.Writer) int {
+			_, _ = out.Write(payload)
+			return wantRC
+		},
+	)
+	if rc != wantRC {
+		t.Fatalf("projection failure rc=%d, want original rc=%d", rc, wantRC)
+	}
+	if !bytes.Equal(stdout.Bytes(), payload) {
+		t.Fatalf("projection failure changed captured payload: got %d bytes, want %d", stdout.Len(), len(payload))
+	}
+}
+
 func TestCLITOONFormatProjections_JSONPreservation(t *testing.T) {
 	const marker = "241.002-T:TestCLITOONFormatProjections_JSONPreservation"
 	defer recoverTOONProjectionRED(t, marker)
