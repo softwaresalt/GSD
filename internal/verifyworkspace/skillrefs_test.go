@@ -208,6 +208,51 @@ func TestSkillRefsLiveWorkspaceHasNoDangling(t *testing.T) {
 	}
 }
 
+func TestSkillRefsGSDInterviewMeReplacesGrillMe(t *testing.T) {
+	root, _ := filepath.Abs(repoRootRel)
+	names, err := CoreTemplateSkillNames(root, root)
+	if err != nil {
+		t.Fatalf("enumerate core template skills: %v", err)
+	}
+	var hasInterviewMe, hasGrillMe bool
+	for _, n := range names {
+		if n == "gsd-interview-me" {
+			hasInterviewMe = true
+		}
+		if n == "grill-me" {
+			hasGrillMe = true
+		}
+	}
+	if !hasInterviewMe {
+		t.Errorf("expected gsd-interview-me in CoreTemplateSkillNames, got %v", names)
+	}
+	if hasGrillMe {
+		t.Errorf("unexpected legacy grill-me in CoreTemplateSkillNames: %v", names)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".github", "skills", "gsd-interview-me", "SKILL.md")); err != nil {
+		t.Errorf("installed .github/skills/gsd-interview-me/SKILL.md missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".github", "skills", "grill-me", "SKILL.md")); !os.IsNotExist(err) {
+		t.Errorf("legacy .github/skills/grill-me/SKILL.md must not exist, stat err=%v", err)
+	}
+	rep := CheckAgentSkillReferences(root, root)
+	if len(rep.Failures) != 0 {
+		t.Fatalf("skill reference failures: %v", rep.Failures)
+	}
+	var stageInterviewRefs int
+	for _, r := range rep.Refs {
+		if r.Skill == "grill-me" {
+			t.Errorf("unexpected legacy grill-me reference at %s:%d", r.File, r.Line)
+		}
+		if r.File == ".github/agents/_stage.agent.md" && r.Skill == "gsd-interview-me" && r.Status == SkillRefInstalled {
+			stageInterviewRefs++
+		}
+	}
+	if stageInterviewRefs == 0 {
+		t.Errorf("expected .github/agents/_stage.agent.md to reference installed gsd-interview-me skill")
+	}
+}
+
 func TestSkillRefsSymlinkAgentRejected(t *testing.T) {
 	ws := skillRefWorkspace(t)
 	writeAgent(t, ws, "Invoke the `placeholder` skill.\n")

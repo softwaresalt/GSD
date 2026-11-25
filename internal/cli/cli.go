@@ -184,8 +184,8 @@ const TestGraphUsage = `gsd test-graph — shipment-scoped dependency graph and 
 
 Usage:
   gsd test-graph build [--shipment <id>] [--workspace <path>] [--base <ref>] [--json]
-  gsd test-graph select [--shipment <id>] [--workspace <path>] [--base <ref>] [--files <f1,f2>] [--runner <cmd>] [--no-cumulative] [--json]
-  gsd test-graph run [--shipment <id>] [--workspace <path>] [--base <ref>] [--files <f1,f2>] [--runner <cmd>] [--no-cumulative] [--json]
+  gsd test-graph select [--shipment <id>] [--workspace <path>] [--base <ref>] [--since <ref>] [--files <f1,f2>] [--runner <cmd>] [--no-cumulative] [--json]
+  gsd test-graph run [--shipment <id>] [--workspace <path>] [--base <ref>] [--since <ref>] [--files <f1,f2>] [--runner <cmd>] [--no-cumulative] [--json]
 `
 
 func write(w io.Writer, a ...any) {
@@ -1228,6 +1228,10 @@ func runGateSize(args []string, stdout, stderr io.Writer) int {
 	dryRun := false
 	strict := false
 	backlogitBin := "backlogit"
+	complexity := ""
+	batchHomogeneity := ""
+	filesCount := 1
+	estimatedLines := 50
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -1246,6 +1250,44 @@ func runGateSize(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			backlogitBin = args[i]
+		case "--complexity":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --complexity")
+				return 2
+			}
+			complexity = args[i]
+		case "--batch-homogeneity":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --batch-homogeneity")
+				return 2
+			}
+			batchHomogeneity = args[i]
+		case "--files-count":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --files-count")
+				return 2
+			}
+			n, convErr := strconv.Atoi(args[i])
+			if convErr != nil || n < 0 {
+				writeln(stderr, "Invalid --files-count")
+				return 2
+			}
+			filesCount = n
+		case "--lines":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --lines")
+				return 2
+			}
+			n, convErr := strconv.Atoi(args[i])
+			if convErr != nil || n < 0 {
+				writeln(stderr, "Invalid --lines")
+				return 2
+			}
+			estimatedLines = n
 		case "--json":
 			emitJSON = true
 		case "--dry-run":
@@ -1269,8 +1311,34 @@ func runGateSize(args []string, stdout, stderr io.Writer) int {
 		write(stderr, GateUsage)
 		return 2
 	}
-	sizing, _ := telemetry.ExtractBacklogSizing(workspace, taskID)
-	est, err := gates.EstimateTaskSize(1, 50, 1, sizing.DependencyCount, "L")
+	sizing, fm := telemetry.ExtractBacklogSizing(workspace, taskID)
+	if complexity == "" {
+		if rawComp, ok := fm["complexity"].(string); ok && strings.TrimSpace(rawComp) != "" {
+			complexity = strings.TrimSpace(rawComp)
+		} else if cf, ok := fm["custom_fields"].(map[string]any); ok {
+			if rawComp, ok := cf["complexity"].(string); ok {
+				complexity = strings.TrimSpace(rawComp)
+			}
+		}
+	}
+	if batchHomogeneity == "" {
+		if rawHom, ok := fm["batch_homogeneity"].(string); ok && strings.TrimSpace(rawHom) != "" {
+			batchHomogeneity = strings.TrimSpace(rawHom)
+		} else if cf, ok := fm["custom_fields"].(map[string]any); ok {
+			if rawHom, ok := cf["batch_homogeneity"].(string); ok && strings.TrimSpace(rawHom) != "" {
+				batchHomogeneity = strings.TrimSpace(rawHom)
+			}
+		}
+	}
+	if batchHomogeneity == "" {
+		for _, lbl := range sizing.Labels {
+			if strings.EqualFold(strings.TrimSpace(lbl), "batch-homogeneity:mechanical") {
+				batchHomogeneity = "mechanical"
+				break
+			}
+		}
+	}
+	est, err := gates.EstimateTaskSizeWithHomogeneity(filesCount, estimatedLines, 1, sizing.DependencyCount, "L", complexity, batchHomogeneity)
 	if err != nil {
 		writeln(stderr, err)
 		return 2
@@ -1279,6 +1347,9 @@ func runGateSize(args []string, stdout, stderr io.Writer) int {
 		write(stdout, gates.FormatSizeReportJSON(est))
 	} else {
 		write(stdout, gates.FormatSizeReport(est))
+	}
+	if est.SplitRequired {
+		return 1
 	}
 	return 0
 }
@@ -1528,7 +1599,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	mode := "manual"
-	var shipment, phase, grantInvocation string
+	var shipment, phase, grantInvocation, prModeOverride string
 	workspace := "."
 	emitJSON := false
 	force := false
@@ -1583,6 +1654,13 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			ownedPaths = append(ownedPaths, args[i])
+		case "--pr-mode":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --pr-mode")
+				return 2
+			}
+			prModeOverride = args[i]
 		case "--force":
 			force = true
 		default:
@@ -1649,6 +1727,9 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	claimNotObserved := shipmentChecks[0].Status == "retry_required" && shipmentChecks[0].Token == gates.TokenClaimNotObserved
 	for _, check := range shipmentChecks[:3] {
 		appendCheck(check)
+	}
+	if prModeOverride != "" || gates.HasConfiguredWorkflowPRMode(workspace) {
+		appendCheck(gates.EvaluatePRModeStagingAdmission(workspace, shipment, phase, prModeOverride))
 	}
 	// Holds are evaluated independently of the branch verdict: a forced branch
 	// block must never skip hold detection.
@@ -3218,6 +3299,9 @@ func loadRoutingConfig(workspace string) (map[string]any, []string) {
 		}
 		out = append(out, fmt.Sprintf("CONFIG_SCHEMA_INVALID: %s: %s", ve.DotPath(), ve.Message))
 	}
+	for _, vgErr := range schemacontracts.CheckVersionGatedContractFeatures("config", data) {
+		out = append(out, "CONFIG_SCHEMA_INVALID: "+vgErr)
+	}
 	if len(out) > 0 {
 		return nil, out
 	}
@@ -3945,6 +4029,7 @@ func runTestGraph(args []string, stdout, stderr io.Writer) int {
 	workspace := "."
 	shipmentID := ""
 	baseRef := ""
+	sinceRef := ""
 	filesCSV := ""
 	runnerCmd := ""
 	cumulative := true
@@ -3973,6 +4058,14 @@ func runTestGraph(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			baseRef = rest[i]
+		case "--since":
+			i++
+			if i >= len(rest) || strings.TrimSpace(rest[i]) == "" || gates.IsOptionLike(rest[i]) {
+				writeln(stderr, "Missing or invalid value for --since")
+				return 2
+			}
+			sinceRef = strings.TrimSpace(rest[i])
+			cumulative = false
 		case "--files":
 			i++
 			if i >= len(rest) {
@@ -4039,12 +4132,15 @@ func runTestGraph(args []string, stdout, stderr io.Writer) int {
 				writef(stderr, "Error discovering changed files: workspace %q is not a git repository: %v\n", g.Workspace, statErr)
 				return 1
 			}
-			ref := baseRef
+			ref := sinceRef
+			if ref == "" {
+				ref = baseRef
+			}
 			if ref == "" {
 				ref = g.BaseRef
 			}
 			var dErr error
-			touched, dErr = gates.DiscoverChangedFilesStrict(g.Workspace, false, ref)
+			touched, dErr = testgraph.DiscoverChangedAndUntrackedFiles(g.Workspace, ref)
 			if dErr != nil {
 				writef(stderr, "Error discovering changed files: %v\n", dErr)
 				return 1
@@ -4069,7 +4165,7 @@ func runTestGraph(args []string, stdout, stderr io.Writer) int {
 		return 0
 
 	case "run":
-		res, err := testgraph.RunSelective(workspace, shipmentID, baseRef, explicitFiles, cumulative, runnerCmd)
+		res, err := testgraph.RunSelectiveSince(workspace, shipmentID, baseRef, sinceRef, explicitFiles, cumulative, runnerCmd)
 		if err != nil {
 			writef(stderr, "Error running selective tests: %v\n", err)
 			return 1

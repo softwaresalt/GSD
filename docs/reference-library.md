@@ -1,6 +1,8 @@
 ---
 title: Reference Library
 description: "Guide to the community agent and skill reference repositories indexed from references/ — how to browse, refresh, and use them for template curation"
+doc_type: guide
+source: docs/reference-library.md
 ---
 
 # Reference Library
@@ -215,9 +217,88 @@ Token-Oriented Object Notation (TOON), a compact, human-readable serialization
 of the JSON data model designed for LLM prompts, with a TypeScript SDK, CLI,
 and benchmarks.
 
-**Best for**: Ideas for shrinking structured data that agents place in
-context (tabular backlog, telemetry, or profile payloads) and for comparing
-encoding token costs against JSON or YAML.
+**Best for**: Shrinking structured JSON data placed into LLM context (tabular
+backlog queues, stash listings, DAG readiness matrices, `test-graph` selections,
+and telemetry roll-ups) via GSD's planned native Go `internal/toon` (`--format toon`)
+projection layer while keeping canonical JSON/YAML on disk.
+
+---
+
+### `references/skillopt`
+
+**Source**: [microsoft/SkillOpt](https://github.com/microsoft/SkillOpt)
+
+Executive strategy and offline self-evolution framework (`SkillOpt` / `SkillOpt-Sleep`)
+that treats agent `SKILL.md` documents as trainable parameters behind a held-out
+validation gate, adding zero inference-time model calls at deployment.
+
+**Best for**: Offline, validation-gated optimization of GSD skill templates inside
+the `observe -> learn -> evolve` loop, ensuring candidate skill edits only land
+when held-out benchmark scores improve and a human reviews the resulting PR.
+
+---
+
+### `references/waza`
+
+**Source**: [microsoft/waza](https://github.com/microsoft/waza)
+
+A Go CLI for evaluating agent workflows, skills, and custom agents across
+repeatable scenarios, graders, execution-attempt lineage, shard duration
+histograms, and authoritative single-count session usage accounting.
+
+**Best for**: Offline harness/skill evaluation scenarios, package test-duration
+histograms (`P50`/`P90`/`P99`) feeding `gsd test-graph`, attempt-lineage recovery
+patterns, and strict per-session AIC/token attribution.
+
+---
+
+### `references/conductor`
+
+**Source**: [microsoft/conductor](https://github.com/microsoft/conductor)
+
+A deterministic YAML workflow engine for multi-agent pipelines across GitHub
+Copilot and Claude, featuring zero-LLM `script`, `set`, and direct `mcp` steps,
+strict `run`/`resume` parity, provider capability contracts, and Fleet TUI
+session management.
+
+**Best for**: Two-layer Go integration — housing the outer `copilot-sdk/go`
+workflow orchestrator and Fleet TUI in **`intercom`** (`github.com/softwaresalt/intercom-go`)
+while building coarse-grained deterministic CLI composite steps (`gsd workflow`,
+`gsd shipment close-bundle`) and `acquire`/`resume` session leases in **`GSD`**.
+
+---
+
+### `references/akv`
+
+**Source**: [thu-nics/AKV](https://github.com/thu-nics/AKV)
+
+Cache Engineering for Agents (`CachePolicy` with `TurnTrigger`, `TurnSelection`,
+and `TurnReposition`), combining agent-side policies for dropping superseded
+prior-turn tool outputs with KV-cache position compaction.
+
+**Best for**: Task-boundary context eviction in long-running Ship sessions
+(retaining full tool output only for the active task while compacting completed
+tasks into `.toon` receipts, plus optional `CachePolicy` metadata for self-hosted
+SGLang/BYOK endpoints).
+
+---
+
+## External Design Provenance (Non-Submodule References)
+
+The upstream projects below inform GSD design and companion workspaces without
+being registered in `.gitmodules`:
+
+* **[microsoft/amplifier-smart-tool-reality-check](https://github.com/microsoft/amplifier-smart-tool-reality-check)** —
+  design inspiration for **`testdrive`** (`github.com/softwaresalt/testdrive`),
+  maintained in its own dedicated Go workspace and distributed as an optional
+  `.bin/testdrive(.exe)` Primitive 10 (`runtime-verification`) capability pack.
+* **[microsoft/verus-proof-synthesis](https://github.com/microsoft/verus-proof-synthesis)** —
+  provenance for the localized 3-step error-span repair discipline
+  (`Extract Failing Span -> Targeted Hypothesis -> Minimal Span Repair`) in
+  `build-feature`, without adopting the Rust/Verus/Z3 toolchain.
+* **[MrLesk/Backlog.md](https://github.com/MrLesk/Backlog.md)** — upstream
+  comparison reference for GSD's `backlog-md` adapter registry
+  (`templates/backlog/registries/backlog-md.registry.yaml`).
 
 ---
 

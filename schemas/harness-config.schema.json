@@ -7,27 +7,131 @@
   "required": [
     "schema_version"
   ],
-  "if": { "$ref": "#/definitions/escalationChainFeatures" },
-  "then": {
-    "required": ["schema_version"],
-    "properties": { "schema_version": { "const": "1.4.0" } }
-  },
+  "allOf": [
+    {
+      "if": {
+        "$ref": "#/definitions/escalationChainFeatures"
+      },
+      "then": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "enum": [
+              "1.4.0",
+              "1.5.0"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "$ref": "#/definitions/workflowRefactorFeatures"
+      },
+      "then": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "1.5.0"
+          }
+        }
+      }
+    }
+  ],
   "definitions": {
+    "workflowRefactorFeatures": {
+      "description": "Matches a config that uses a 1.5.0-only feature (workflow, test_graph, or model_routing.ship.cost_override_acknowledged). Requires schema_version 1.5.0 while keeping 1.3.0 and 1.4.0 configs valid.",
+      "anyOf": [
+        {
+          "required": [
+            "workflow"
+          ]
+        },
+        {
+          "required": [
+            "test_graph"
+          ]
+        },
+        {
+          "required": [
+            "model_routing"
+          ],
+          "properties": {
+            "model_routing": {
+              "required": [
+                "ship"
+              ],
+              "properties": {
+                "ship": {
+                  "required": [
+                    "cost_override_acknowledged"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
     "escalationChainFeatures": {
       "description": "040-DL D7: matches a config that uses a 1.4.0-only feature (stage/ship escalation.chain, model_routing.unavailable_routes, or model_routing.unavailable_families). The root schema requires schema_version 1.4.0 whenever this matches; chain-free 1.3.0 configs stay valid.",
-      "required": ["model_routing"],
+      "required": [
+        "model_routing"
+      ],
       "properties": {
         "model_routing": {
           "anyOf": [
-            { "required": ["unavailable_routes"] },
-            { "required": ["unavailable_families"] },
             {
-              "required": ["stage"],
-              "properties": { "stage": { "required": ["escalation"], "properties": { "escalation": { "required": ["chain"] } } } }
+              "required": [
+                "unavailable_routes"
+              ]
             },
             {
-              "required": ["ship"],
-              "properties": { "ship": { "required": ["escalation"], "properties": { "escalation": { "required": ["chain"] } } } }
+              "required": [
+                "unavailable_families"
+              ]
+            },
+            {
+              "required": [
+                "stage"
+              ],
+              "properties": {
+                "stage": {
+                  "required": [
+                    "escalation"
+                  ],
+                  "properties": {
+                    "escalation": {
+                      "required": [
+                        "chain"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "required": [
+                "ship"
+              ],
+              "properties": {
+                "ship": {
+                  "required": [
+                    "escalation"
+                  ],
+                  "properties": {
+                    "escalation": {
+                      "required": [
+                        "chain"
+                      ]
+                    }
+                  }
+                }
+              }
             }
           ]
         }
@@ -37,50 +141,120 @@
       "description": "F02FD596: matches a route object (escalation/stage/ship) that declares at least one non-empty model_family/model_provider/reasoning_effort field. Used to encode the both-present (legacy flat + nested per-role) escalation ambiguity as schema-invalid.",
       "anyOf": [
         {
-          "required": ["model_family"],
-          "properties": { "model_family": { "type": "string", "minLength": 1, "pattern": "\\S" } }
+          "required": [
+            "model_family"
+          ],
+          "properties": {
+            "model_family": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          }
         },
         {
-          "required": ["model_provider"],
-          "properties": { "model_provider": { "type": "string", "minLength": 1, "pattern": "\\S" } }
+          "required": [
+            "model_provider"
+          ],
+          "properties": {
+            "model_provider": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          }
         },
         {
-          "required": ["reasoning_effort"],
-          "properties": { "reasoning_effort": { "type": "string", "minLength": 1, "pattern": "\\S" } }
+          "required": [
+            "reasoning_effort"
+          ],
+          "properties": {
+            "reasoning_effort": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          }
         }
       ]
     },
     "contextTier": {
       "type": "string",
-      "enum": ["", "default", "long_context"],
+      "enum": [
+        "",
+        "default",
+        "long_context"
+      ],
       "description": "194-F (D-C1): optional, provider- and environment-agnostic context-capacity class for a route. Empty string means unset/inherit (per-field fallback: role -> tier -> 'default'; nested escalation -> tier3 -> 'default'). Not a member of nonEmptyRouteFields, so it never participates in the both-present escalation ambiguity (D-C3)."
     },
     "nonEmptyEscalationBlock": {
       "description": "040-DL D7: matches a nested <role>.escalation block that declares either at least one non-empty model_family/model_provider/reasoning_effort field or an escalation.chain. Used to encode the both-present (legacy flat + nested per-role chain or fields) escalation ambiguity as schema-invalid.",
       "anyOf": [
-        { "$ref": "#/definitions/nonEmptyRouteFields" },
-        { "required": ["chain"] }
+        {
+          "$ref": "#/definitions/nonEmptyRouteFields"
+        },
+        {
+          "required": [
+            "chain"
+          ]
+        }
       ]
     },
     "chainWithDirectEscalationFields": {
       "description": "040-DL D7: matches a <role>.escalation block that declares chain alongside any non-empty direct escalation field (model_family, model_provider, reasoning_effort, context_tier). Negated on stage.escalation / ship.escalation so chain and direct fields never coexist (AMBIGUOUS_ESCALATION_CONFIG).",
-      "required": ["chain"],
+      "required": [
+        "chain"
+      ],
       "anyOf": [
         {
-          "required": ["model_family"],
-          "properties": { "model_family": { "type": "string", "minLength": 1, "pattern": "\\S" } }
+          "required": [
+            "model_family"
+          ],
+          "properties": {
+            "model_family": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          }
         },
         {
-          "required": ["model_provider"],
-          "properties": { "model_provider": { "type": "string", "minLength": 1, "pattern": "\\S" } }
+          "required": [
+            "model_provider"
+          ],
+          "properties": {
+            "model_provider": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          }
         },
         {
-          "required": ["reasoning_effort"],
-          "properties": { "reasoning_effort": { "type": "string", "minLength": 1, "pattern": "\\S" } }
+          "required": [
+            "reasoning_effort"
+          ],
+          "properties": {
+            "reasoning_effort": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          }
         },
         {
-          "required": ["context_tier"],
-          "properties": { "context_tier": { "type": "string", "enum": ["default", "long_context"] } }
+          "required": [
+            "context_tier"
+          ],
+          "properties": {
+            "context_tier": {
+              "type": "string",
+              "enum": [
+                "default",
+                "long_context"
+              ]
+            }
+          }
         }
       ]
     },
@@ -89,34 +263,66 @@
       "additionalProperties": false,
       "description": "040-DL D7: one ordered escalation.chain level. Declares a named route (a model_routing.routes entry or a bare tier1-tier3) and/or direct model_family/model_provider/reasoning_effort/context_tier fields; at least a route or one non-empty route field is required. Unset fields fall back per-field to the route's tier (tier3 for a level without a route).",
       "properties": {
-        "route": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Name of a model_routing.routes entry or a bare tier (tier1-tier3)." },
-        "model_family": { "type": "string", "description": "Model family for this chain level." },
-        "model_provider": { "type": "string", "description": "Model provider for this chain level." },
-        "reasoning_effort": { "type": "string", "description": "Reasoning effort for this chain level." },
-        "context_tier": { "$ref": "#/definitions/contextTier" }
+        "route": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Name of a model_routing.routes entry or a bare tier (tier1-tier3)."
+        },
+        "model_family": {
+          "type": "string",
+          "description": "Model family for this chain level."
+        },
+        "model_provider": {
+          "type": "string",
+          "description": "Model provider for this chain level."
+        },
+        "reasoning_effort": {
+          "type": "string",
+          "description": "Reasoning effort for this chain level."
+        },
+        "context_tier": {
+          "$ref": "#/definitions/contextTier"
+        }
       },
       "anyOf": [
-        { "required": ["route"] },
-        { "$ref": "#/definitions/nonEmptyRouteFields" }
+        {
+          "required": [
+            "route"
+          ]
+        },
+        {
+          "$ref": "#/definitions/nonEmptyRouteFields"
+        }
       ]
     },
     "escalationChain": {
       "type": "array",
       "minItems": 1,
       "maxItems": 3,
-      "items": { "$ref": "#/definitions/escalationChainLevel" },
+      "items": {
+        "$ref": "#/definitions/escalationChainLevel"
+      },
       "description": "040-DL D7: ordered 1..3-level escalation chain. The first level that is dispatchable (route not in unavailable_routes, family not in unavailable_families) and not a same-route no-op against the acting role's route and earlier skipped levels is selected; exhaustion is ESCALATION_DEGRADED. max_cycles is not supported."
     },
     "unavailableList": {
       "type": "array",
-      "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
     }
   },
   "properties": {
     "schema_version": {
       "type": "string",
-      "enum": ["1.3.0", "1.4.0"],
-      "description": "Schema version for forward compatibility. This root schema accepts 1.3.0 (chain-free) and 1.4.0; escalation.chain, model_routing.unavailable_routes, and model_routing.unavailable_families require 1.4.0 (040-DL D7 R2). The immutable versioned mirrors under schemas/harness-config/ pin one version each."
+      "enum": [
+        "1.3.0",
+        "1.4.0",
+        "1.5.0"
+      ],
+      "description": "Schema version for forward compatibility. This root schema accepts 1.3.0 (chain-free), 1.4.0 (escalation.chain and unavailable_*), and 1.5.0 (workflow, test_graph, and ship.cost_override_acknowledged). The immutable versioned mirrors under schemas/harness-config/ pin one version each."
     },
     "preset": {
       "type": "string",
@@ -446,26 +652,48 @@
         "description": "F02FD596/H2: the legacy flat model_routing.escalation and any nested <role>.escalation (stage.escalation / ship.escalation) MUST NOT both declare a non-empty field. This is ambiguous configuration -- fail closed at schema validation rather than let the loader silently pick a winner. See docs/decisions/2026-08-07-model-routing-hierarchy-dynamic-reload-deliberation.md.",
         "allOf": [
           {
-            "required": ["escalation"],
-            "properties": { "escalation": { "$ref": "#/definitions/nonEmptyRouteFields" } }
+            "required": [
+              "escalation"
+            ],
+            "properties": {
+              "escalation": {
+                "$ref": "#/definitions/nonEmptyRouteFields"
+              }
+            }
           },
           {
             "anyOf": [
               {
-                "required": ["stage"],
+                "required": [
+                  "stage"
+                ],
                 "properties": {
                   "stage": {
-                    "required": ["escalation"],
-                    "properties": { "escalation": { "$ref": "#/definitions/nonEmptyEscalationBlock" } }
+                    "required": [
+                      "escalation"
+                    ],
+                    "properties": {
+                      "escalation": {
+                        "$ref": "#/definitions/nonEmptyEscalationBlock"
+                      }
+                    }
                   }
                 }
               },
               {
-                "required": ["ship"],
+                "required": [
+                  "ship"
+                ],
                 "properties": {
                   "ship": {
-                    "required": ["escalation"],
-                    "properties": { "escalation": { "$ref": "#/definitions/nonEmptyEscalationBlock" } }
+                    "required": [
+                      "escalation"
+                    ],
+                    "properties": {
+                      "escalation": {
+                        "$ref": "#/definitions/nonEmptyEscalationBlock"
+                      }
+                    }
                   }
                 }
               }
@@ -670,7 +898,7 @@
               "properties": {
                 "model": {
                   "type": "string",
-                  "description": "Model identifier for the Orchestrator. Optional \u2014 not consumed by agent frontmatter directly but recorded for documentation and tooling.",
+                  "description": "Model identifier for the Orchestrator. Optional — not consumed by agent frontmatter directly but recorded for documentation and tooling.",
                   "examples": [
                     "gpt-5.4",
                     "claude-sonnet-5"
@@ -742,7 +970,9 @@
               "type": "object",
               "description": "F02FD596: optional nested per-role escalation route for Stage (P-013.6). When set, Stage's escalation directive resolves to this route in preference to the legacy flat model_routing.escalation; when absent, empty, or any sub-field is unset, resolution falls back per-field to model_routing.tier3 (never to the legacy flat route -- an explicit nested override never silently defers to the shared legacy route). MUST NOT coexist with a non-empty legacy flat model_routing.escalation (see the model_routing-level 'not' constraint) -- both-present is ambiguous and rejected.",
               "additionalProperties": false,
-              "not": { "$ref": "#/definitions/chainWithDirectEscalationFields" },
+              "not": {
+                "$ref": "#/definitions/chainWithDirectEscalationFields"
+              },
               "properties": {
                 "chain": {
                   "$ref": "#/definitions/escalationChain",
@@ -808,11 +1038,18 @@
             "context_tier": {
               "$ref": "#/definitions/contextTier"
             },
+            "cost_override_acknowledged": {
+              "type": "boolean",
+              "default": false,
+              "description": "Explicitly acknowledges frontier/high-reasoning cost amplification on the Ship coordinator route without emitting COST_AMPLIFICATION_WARN. Requires schema_version 1.5.0."
+            },
             "escalation": {
               "type": "object",
               "description": "F02FD596: optional nested per-role escalation route for Ship (P-013.6). When set, Ship's escalation directive resolves to this route in preference to the legacy flat model_routing.escalation; when absent, empty, or any sub-field is unset, resolution falls back per-field to model_routing.tier3 (never to the legacy flat route -- an explicit nested override never silently defers to the shared legacy route). MUST NOT coexist with a non-empty legacy flat model_routing.escalation (see the model_routing-level 'not' constraint) -- both-present is ambiguous and rejected.",
               "additionalProperties": false,
-              "not": { "$ref": "#/definitions/chainWithDirectEscalationFields" },
+              "not": {
+                "$ref": "#/definitions/chainWithDirectEscalationFields"
+              },
               "properties": {
                 "chain": {
                   "$ref": "#/definitions/escalationChain",
@@ -981,18 +1218,29 @@
           "propertyNames": {
             "pattern": "^[a-z][a-z0-9_-]{0,47}$",
             "not": {
-              "enum": ["tier1", "tier2", "tier3", "default"]
+              "enum": [
+                "tier1",
+                "tier2",
+                "tier3",
+                "default"
+              ]
             }
           },
           "additionalProperties": {
             "type": "object",
             "description": "Route delta: a base tier plus optional field overrides.",
-            "required": ["tier"],
+            "required": [
+              "tier"
+            ],
             "additionalProperties": false,
             "properties": {
               "tier": {
                 "type": "string",
-                "enum": ["tier1", "tier2", "tier3"],
+                "enum": [
+                  "tier1",
+                  "tier2",
+                  "tier3"
+                ],
                 "description": "Base tier this route resolves against before applying its overrides."
               },
               "model_family": {
@@ -1021,7 +1269,9 @@
             "^agent:[a-z0-9][a-z0-9_-]*$": {
               "type": "object",
               "description": "Binding delta: a catalog route name plus optional field overrides.",
-              "required": ["route"],
+              "required": [
+                "route"
+              ],
               "additionalProperties": false,
               "properties": {
                 "route": {
@@ -1063,7 +1313,9 @@
             },
             "args": {
               "type": "array",
-              "items": { "type": "string" },
+              "items": {
+                "type": "string"
+              },
               "default": [],
               "description": "Extra arguments always passed to the Copilot CLI before the operator's own argv, e.g. [\"--remote\"]."
             }
@@ -1076,7 +1328,12 @@
       "description": "Sidecar sync operations `gsd run` performs before launching the AI CLI tool. Derived at merge-install time from the capability packs enabled for this workspace (backlogit -> \"backlogit\", agent-engram -> \"engram\", kbdb -> \"kbdb\"; the legacy alias \"graphtor-docs\" is tolerated). Absent means run every known sidecar (backward-compatible default).",
       "items": {
         "type": "string",
-        "enum": ["backlogit", "engram", "kbdb", "graphtor-docs"]
+        "enum": [
+          "backlogit",
+          "engram",
+          "kbdb",
+          "graphtor-docs"
+        ]
       }
     },
     "primitives": {
@@ -1090,7 +1347,7 @@
     },
     "overrides": {
       "type": "object",
-      "description": "Explicit overrides for template variables that take precedence over auto-detected values. Use sparingly \u2014 prefer correcting the workspace setup over overriding discovery.",
+      "description": "Explicit overrides for template variables that take precedence over auto-detected values. Use sparingly — prefer correcting the workspace setup over overriding discovery.",
       "additionalProperties": {
         "type": "string"
       }
@@ -1102,6 +1359,78 @@
     "telemetry": {
       "type": "object",
       "description": "Optional telemetry configuration (Phase 2 sink is not built in Phase 1). Validated in depth against schemas/validation-gates/1.0.0.schema.json by the config loader."
+    },
+    "workflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Stage & Ship workflow topology, session-per-shipment enforcement, and LLM projection preferences. Requires schema_version 1.5.0.",
+      "properties": {
+        "pr_mode": {
+          "type": "string",
+          "enum": [
+            "combined",
+            "split"
+          ],
+          "default": "combined",
+          "description": "PR topology mode: 'combined' executes Stage and Ship on one semantic feature branch and single PR; 'split' opens a Stage Plan PR for merge to main before Ship begins."
+        },
+        "enforce_session_per_shipment": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enforce one isolated fresh Ship session per shipment via .gsd/runtime/sessions/<shipment_id>.json leases."
+        },
+        "output_format_llm": {
+          "type": "string",
+          "enum": [
+            "toon",
+            "json"
+          ],
+          "default": "toon",
+          "description": "Preferred structured output projection for LLM-facing CLI and MCP reads."
+        }
+      }
+    },
+    "test_graph": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Shipment-scoped dependency-graph test selection overrides and non-code artifact impact edges. Requires schema_version 1.5.0.",
+      "properties": {
+        "artifact_edges": {
+          "type": "array",
+          "description": "Declarative glob-to-test-package edges for non-code artifacts (templates, schemas, SQL migrations, specs).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "glob",
+              "targets"
+            ],
+            "properties": {
+              "glob": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S",
+                "description": "Workspace-relative slash glob (supports **)."
+              },
+              "targets": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "description": "Test node IDs in the workspace graph impacted when glob matches."
+              },
+              "transitive": {
+                "type": "boolean",
+                "default": false,
+                "description": "When true, also select reverse dependents of the target nodes."
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

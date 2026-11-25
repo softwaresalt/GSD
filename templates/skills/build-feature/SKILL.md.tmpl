@@ -15,6 +15,8 @@ Invoked by the ship agent when a task has the `harness-ready` label (code route)
 
 * `task_id`: (Required) The backlog task ID to implement.
 * `harness_cmd`: (Required) The test command to run (e.g., `{{TEST_COMMAND}}`).
+* `shipment_id`: (Optional) Active shipment ID passed to `gsd test-graph run --shipment {shipment_id}` during Post-Loop Quality Gates (when omitted in standalone runs, run targeted package tests for the changed files).
+* `prev_sha`: (Optional) Baseline `HEAD` commit SHA captured immediately before the task's edits and passed to `--since {prev_sha}` so selective regression runs only over the task's delta.
 
 ## Output
 
@@ -104,9 +106,15 @@ Before writing any fix, re-read the relevant coding standards:
 * Technology-specific instructions (`{{PRIMARY_LANGUAGE_LOWER}}.instructions.md`)
 * Any instruction files matching the files being modified
 
-#### Step 5: Fix the Code
+#### Step 5: Fix the Code (Localized Error-Span Repair)
 
-Apply targeted fixes to address the specific test failure. Do NOT:
+Apply the 3-step localized error-span repair discipline (distilled from Verus Proof Synthesis) to minimize wasted diagnostic tokens and avoid unintended collateral regressions:
+
+1. **Extract Failing Span**: isolate the exact failing file, line span (`<= 40` lines around the diagnostic), assertion, and compiler/test error message rather than re-reading unrelated files.
+2. **Targeted Hypothesis**: formulate a concise one-sentence root-cause hypothesis connecting the failing span to the test or contract expectation.
+3. **Minimal Span Repair**: edit only the minimal code span needed to satisfy the failing assertion without rewriting surrounding working logic.
+
+Do NOT:
 
 * Modify the test to make it pass (tests are the specification)
 * Add unrelated changes
@@ -126,7 +134,7 @@ After the harness passes:
 1. **Lint**: `{{LINT_COMMAND}}`
 2. **Format**: `{{FORMAT_CHECK_COMMAND}}`
    * If violations found: `{{FORMAT_FIX_COMMAND}}` and re-check
-3. **Full test suite**: `{{TEST_COMMAND}}`
+3. **DAG-scoped selective regression**: `gsd test-graph run --shipment {shipment_id} --since {prev_sha}` (runs ONLY the transitive reverse-dependency closure of changed files plus declarative `test_graph.artifact_edges`, falling back to `{{TEST_COMMAND}}` only when global build manifests change; the unfiltered full test suite runs once at Ship Pre-PR, never after every minor task)
 
 ### Commit
 
@@ -155,7 +163,7 @@ If all quality gates pass:
 * All harness tests pass
 * No lint violations
 * No format violations
-* Full test suite passes
+* DAG-scoped selective regression tests pass (`gsd test-graph run`)
 * Changes are scoped to the task requirements
 
 ## Model Routing

@@ -460,3 +460,90 @@ func TestChildGitEnvSanitizedAndCeilingPreserved(t *testing.T) {
 		t.Fatalf("%s: expected [./pkg/c], got %v", marker, res.Selection.SelectedTests)
 	}
 }
+
+func TestArtifactEdgesAndDAGInnerLoop(t *testing.T) {
+	// 1. Live GSD repository: template, .github, schema, and .gsd/config.yaml edits select contract packages without full-suite fallback.
+	repoRoot := version.Home()
+	g, err := Build(repoRoot, "wave1-artifact-edges", "")
+	if err != nil {
+		t.Fatalf("Build on GSD repo failed: %v", err)
+	}
+
+	selTmpl := SelectImpacted(g, []string{"templates/skills/gsd-interview-me/SKILL.md.tmpl"}, false, "")
+	if selTmpl.FullSuiteFallback || selTmpl.NoTestsImpacted {
+		t.Fatalf("expected selective contract tests for template edit, got fallback=%v noTests=%v (%s)", selTmpl.FullSuiteFallback, selTmpl.NoTestsImpacted, selTmpl.FallbackReason)
+	}
+	for _, want := range []string{"./internal/checkpoint", "./internal/frontmatter", "./internal/verifyworkspace"} {
+		if !slices.Contains(selTmpl.SelectedTests, want) {
+			t.Fatalf("expected %s in template contract tests, got %v", want, selTmpl.SelectedTests)
+		}
+	}
+
+	selSchema := SelectImpacted(g, []string{"schemas/harness-config.schema.json"}, false, "")
+	if selSchema.FullSuiteFallback || selSchema.NoTestsImpacted {
+		t.Fatalf("expected selective contract tests for schema edit, got %+v", selSchema)
+	}
+	for _, want := range []string{"./internal/jsonschema", "./internal/schemacontracts", "./internal/verifyworkspace"} {
+		if !slices.Contains(selSchema.SelectedTests, want) {
+			t.Fatalf("expected %s in schema contract packages, got %v", want, selSchema.SelectedTests)
+		}
+	}
+
+	selCfg := SelectImpacted(g, []string{".gsd/config.yaml"}, false, "")
+	if selCfg.FullSuiteFallback {
+		t.Fatalf(".gsd/config.yaml must select targeted config/routing/verifyworkspace tests instead of full_suite_fallback: %+v", selCfg)
+	}
+	for _, want := range []string{"./internal/gates", "./internal/modelrouting", "./internal/schemacontracts", "./internal/verifyworkspace"} {
+		if !slices.Contains(selCfg.SelectedTests, want) {
+			t.Fatalf("expected %s in config contract packages, got %v", want, selCfg.SelectedTests)
+		}
+	}
+
+	// Consumer workspace without GSD internal packages falls back to full suite when .gsd/config.yaml changes.
+	consumerWS := setupGoWorkspaceFixture(t)
+	consumerG, err := Build(consumerWS, "consumer-cfg", "")
+	if err != nil {
+		t.Fatalf("Build consumer workspace failed: %v", err)
+	}
+	if selConsumerCfg := SelectImpacted(consumerG, []string{".gsd/config.yaml"}, false, ""); !selConsumerCfg.FullSuiteFallback {
+		t.Fatalf("expected consumer workspace .gsd/config.yaml change to fall back to full suite, got %+v", selConsumerCfg)
+	}
+
+	// Invalid configured target in .gsd/config.yaml fails closed at Build time.
+	badWS := setupGoWorkspaceFixture(t)
+	writeFile(t, badWS, ".gsd/config.yaml", "test_graph:\n  artifact_edges:\n    - glob: \"migrations/**\"\n      targets: [\"./pkg/does-not-exist\"]\n")
+	if _, err := Build(badWS, "bad-edges", ""); err == nil {
+		t.Fatal("expected Build to fail closed on unknown test_graph.artifact_edges target")
+	}
+
+	// Recursive ** glob segment matching across 0, 1, and multiple directory levels.
+	if !matchArtifactGlob("**/*.tmpl", "root.tmpl") || !matchArtifactGlob("**/*.tmpl", "a/b/c.tmpl") || !matchArtifactGlob("templates/*/**", "templates/skills/x/SKILL.md.tmpl") {
+		t.Fatal("expected segment-aware ** glob matching across 0, 1, and multiple levels")
+	}
+
+	// 2. Custom test_graph.artifact_edges in .gsd/config.yaml (direct vs transitive).
+	ws := setupGoWorkspaceFixture(t)
+	writeFile(t, ws, ".gsd/config.yaml", `schema_version: "1.5.0"
+test_graph:
+  artifact_edges:
+    - glob: "migrations/**"
+      targets: ["./pkg/b"]
+    - glob: "contracts/*.yaml"
+      targets: ["./pkg/a"]
+      transitive: true
+`)
+	customG, err := Build(ws, "custom-edges", "")
+	if err != nil {
+		t.Fatalf("Build custom workspace failed: %v", err)
+	}
+
+	selMig := SelectImpacted(customG, []string{"migrations/001_init.sql"}, false, "")
+	if selMig.FullSuiteFallback || !slices.Equal(selMig.SelectedTests, []string{"./pkg/b"}) {
+		t.Fatalf("expected direct artifact edge [./pkg/b], got %+v", selMig)
+	}
+
+	selContract := SelectImpacted(customG, []string{"contracts/api.yaml"}, false, "")
+	if selContract.FullSuiteFallback || !slices.Equal(selContract.SelectedTests, []string{"./pkg/a", "./pkg/b", "./pkg/c"}) {
+		t.Fatalf("expected transitive artifact edge [./pkg/a ./pkg/b ./pkg/c] skipping ./pkg/isolated, got %+v", selContract)
+	}
+}

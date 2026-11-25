@@ -1,7 +1,7 @@
 ---
 name: pr-lifecycle
 description: "Manages the full PR lifecycle: creation, review comment handling, CI remediation, and user-approved merge"
-argument-hint: "branch=feature/{feature-number}-{slug}"
+argument-hint: "branch=feat/{capability-slug}"
 input:
   properties:
     branch:
@@ -333,9 +333,10 @@ After a user-approved merge:
 
 1. Report the merge result and resulting default-branch state.
 1a. **Confirmed single-checkpoint finalization (`HG-3`)**: Immediately after `gh pr merge --merge` succeeds and `state == "MERGED"` (with a verified two-parent `mergeCommit.oid` ancestor of `origin/main`) is confirmed, run `gsd checkpoint finalize-merged --role <calling_role> [--checkpoint <filename> --confirm] --pr <pr_number>` (`--role stage` or `--role ship`). Without `--checkpoint` and `--confirm`, `gsd checkpoint finalize-merged` runs in strictly read-only inspection mode; when an explicit single checkpoint for the PR session has been selected and confirmed (`--checkpoint <filename> --confirm`), it resolves that named PR-phase checkpoint.
-2. **Branch transition distinction (Ship implementation PRs vs. plan-publication and staging PRs, `HG-5`)**:
-   * **Ship implementation PRs (`feat/*`, non-staging `chore/*`)**: **Do NOT checkout `main` and start working on it.** Post-merge closure work belongs on a dedicated `post-merge/` branch created by the Ship agent. This skill's responsibility ends at reporting the merge result.
-   * **Plan-publication and staging PRs (`plan/*`, `chore/stage-*`)**: Automatically invoke `gsd op git sync-main --default-branch main` to stash dirty P-011 carry-forward files, switch back to `main`, fast-forward `main` via `git pull --ff-only origin main`, and restore stashed carry-forward state with `git stash apply --index` and digest verification so the workspace returns to synchronized `main` ready for downstream handoff.
+2. **Branch transition distinction & Semantic-Only Branch Contract (`BRANCH_CONTAINS_BACKLOG_ID`, `HG-5`)**:
+   * **Semantic-only branch naming**: Git branch slugs across `feat/{capability_slug}`, `chore/{capability_slug}`, `fix/{capability_slug}`, `plan/{capability_slug}`, and `post-merge/{capability_slug}` MUST use clean customer-meaningful semantic capability slugs ONLY and MUST NOT contain WIT/backlogit artifact IDs (`BRANCH_CONTAINS_BACKLOG_ID`, e.g., never `feat/247-s-foo` or `chore/stage-247-s`).
+   * **Ship implementation PRs (`feat/*`, non-staging `chore/*`)**: **Do NOT checkout `main` and start working on it.** Post-merge closure work belongs on a dedicated semantic `post-merge/{capability_slug}` branch created by the Ship agent. This skill's responsibility ends at reporting the merge result.
+   * **Plan-publication and staging PRs (`plan/{capability_slug}`)**: Automatically invoke `gsd op git sync-main --default-branch main` to stash dirty P-011 carry-forward files, switch back to `main`, fast-forward `main` via `git pull --ff-only origin main`, and restore stashed carry-forward state with `git stash apply --index` and digest verification so the workspace returns to synchronized `main` ready for downstream handoff.
 3. Delete the feature branch only when that cleanup is requested or
    already part of the chosen PR flow.
 4. Summarize any follow-up items, release notes, or residual risks

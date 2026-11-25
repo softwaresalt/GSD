@@ -86,10 +86,18 @@ var RemovedCapabilityPacks = map[string]RemovedPackInfo{
 }
 
 // SupportsEscalationChainSchemaVersion reports whether a config schema_version supports
-// escalation.chain and model_routing.unavailable_routes/unavailable_families (040-DL D7 R2). Only
-// harness-config 1.4.0 declares them; the immutable 1.3.0 mirror rejects both.
+// escalation.chain and model_routing.unavailable_routes/unavailable_families (040-DL D7 R2).
+// Supported at 1.4.0 and 1.5.0; the immutable 1.3.0 mirror rejects both.
 func SupportsEscalationChainSchemaVersion(version string) bool {
-	return strings.TrimSpace(version) == "1.4.0"
+	v := strings.TrimSpace(version)
+	return v == "1.4.0" || v == "1.5.0"
+}
+
+// SupportsWorkflowRefactorSchemaVersion reports whether a config schema_version supports
+// 1.5.0 workflow refactor features (workflow.pr_mode, workflow.enforce_session_per_shipment,
+// workflow.output_format_llm, test_graph.artifact_edges, and ship.cost_override_acknowledged).
+func SupportsWorkflowRefactorSchemaVersion(version string) bool {
+	return strings.TrimSpace(version) == "1.5.0"
 }
 
 // ContractSpec describes a versioned schema contract.
@@ -133,7 +141,7 @@ var SchemaContracts = map[string]ContractSpec{
 		SchemaFile:         "harness-config.schema.json",
 		VersionedSchemaDir: "harness-config",
 		CurrentVersion:     "1.3.0",
-		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"},
+		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"},
 		CompatibilityModel: "versioned-contract",
 	},
 	"profile": {
@@ -459,12 +467,42 @@ func ResolveContractSchemaRelPath(kind string, data map[string]any, b *bundle.Bu
 		if b == nil || b.Exists(cand) {
 			return cand
 		}
+		if kind == "config" && SupportsEscalationChainSchemaVersion(*obs) {
+			return "schemas/" + contract.SchemaFile
+		}
 	}
 	curCand := versionedSchemaRelPath(contract, contract.CurrentVersion)
 	if b == nil || b.Exists(curCand) {
 		return curCand
 	}
 	return "schemas/" + contract.SchemaFile
+}
+
+// CheckVersionGatedContractFeatures enforces cross-version feature gates when validating against
+// historical versioned mirrors whose root object allows additionalProperties (e.g., 1.3.0/1.4.0
+// harness-config mirrors rejecting 1.5.0-only workflow and test_graph blocks).
+func CheckVersionGatedContractFeatures(kind string, data map[string]any) []string {
+	if kind != "config" || data == nil {
+		return nil
+	}
+	obs := observedSchemaVersion(data)
+	ver := ""
+	if obs != nil {
+		ver = strings.TrimSpace(*obs)
+	}
+	var errs []string
+	if !SupportsWorkflowRefactorSchemaVersion(ver) {
+		if _, hasWorkflow := data["workflow"]; hasWorkflow {
+			errs = append(errs, "workflow: 'workflow' requires harness-config schema_version '1.5.0'")
+		}
+		if _, hasTestGraph := data["test_graph"]; hasTestGraph {
+			errs = append(errs, "test_graph: 'test_graph' requires harness-config schema_version '1.5.0'")
+		}
+		if hasAck, _ := lookupNested(data, "model_routing.ship.cost_override_acknowledged"); hasAck {
+			errs = append(errs, "model_routing.ship.cost_override_acknowledged: requires harness-config schema_version '1.5.0'")
+		}
+	}
+	return errs
 }
 
 // ReadContractSchemaBytes reads the resolved contract schema JSON bytes from gsdHome (zip bundle or directory).

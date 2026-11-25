@@ -120,7 +120,7 @@ Shipping a top-level release unit — whether a feature or a chore — involves 
 
 A pipeline of specialized agents, each with a narrow role and explicit handoff expectations:
 
-1. **Grill-Me Skill**: Front-door Socratic intent-engineering and design-tree frontier interview — separate repository facts (which the agent researches itself via GROUND) from operator trade-off decisions (ELICIT in frontier rounds using recommendation-first ❓ Q# / ➡️ Recommended questions), and converge on crystallized intent with runnable objective acceptance checks (CRYSTALLIZE) before brainstorm, deliberate, or impl-plan (with a non-blocking P-017 dark-mode fallback when unattended).
+1. **GSD Interview Me Skill** (`gsd-interview-me`): Front-door Socratic intent-engineering and design-tree frontier interview — separate repository facts (which the agent researches itself via GROUND) from operator trade-off decisions (ELICIT in frontier rounds using recommendation-first ❓ Q# / ➡️ Recommended questions), and converge on crystallized intent with runnable objective acceptance checks (CRYSTALLIZE) before brainstorm, deliberate, or impl-plan (with a non-blocking P-017 dark-mode fallback when unattended).
 2. **Brainstorm Skill**: Front-door requirements intake — frame the problem, elicit stable requirements, define success criteria and scope, and hand a durable requirements artifact to planning. Manually invoked (`/brainstorm`); not automatically routed by Stage.
 3. **Deliberate Skill**: Explore requirements, research options, and capture decisions through structured operator dialogue
 4. **Spike Skill**: Execute time-boxed investigations to answer technical questions, evaluate feasibility, and capture findings

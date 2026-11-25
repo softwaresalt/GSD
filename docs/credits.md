@@ -93,7 +93,7 @@ several gsd capabilities:
 | Additive `stack_packs` and preset composition model | `stack_packs` / `install_layers` fields in workspace profile schema; preset system in `install-harness` SKILL |
 | Deterministic drift classification | Checksum-based artifact scanning in `tune-harness` SKILL |
 | Persona-based review model | Multi-persona review layer; always-on and conditional review personas |
-| `brainstorming` skill (`pkg/scaffold/templates/skills/brainstorming/SKILL.md`): Phase 0 requirement-clarity assessment and non-blocking dark-mode intake | `templates/skills/grill-me/SKILL.md.tmpl` (Phase 0 clarity gate and P-017 `DARK_MODE_ACTIVE` `[ASSUMED]` fallback) and `templates/skills/brainstorm/SKILL.md.tmpl` |
+| `brainstorming` skill (`pkg/scaffold/templates/skills/brainstorming/SKILL.md`): Phase 0 requirement-clarity assessment and non-blocking dark-mode intake | `templates/skills/gsd-interview-me/SKILL.md.tmpl` (Phase 0 clarity gate and P-017 `DARK_MODE_ACTIVE` `[ASSUMED]` fallback) and `templates/skills/brainstorm/SKILL.md.tmpl` |
 
 The gsd **primitive model** and **capability-pack overlay contract**
 predate the atv integration; atv contributed concrete workflow recipes and
@@ -106,13 +106,13 @@ learning-loop mechanics layered on top of that foundation.
 [mattpocock/skills](https://github.com/mattpocock/skills) is a collection of
 engineering and productivity agent skills. Its `grill-me`, `grilling`, and
 `grill-with-docs` skills shaped the interview model in
-`templates/skills/grill-me/SKILL.md.tmpl`: the Design-Tree Frontier Interview
+`templates/skills/gsd-interview-me/SKILL.md.tmpl`: the Design-Tree Frontier Interview
 (branching decisions asked in rounds over the current frontier), the
 recommendation-first `❓ Q#` / `➡️ Recommended` question format, strict
 fact-versus-decision separation (*"Finding facts is your job, never the
 user's"*), and durable domain glossary capture.
 
-**Where it appears**: `templates/skills/grill-me/SKILL.md.tmpl`
+**Where it appears**: `templates/skills/gsd-interview-me/SKILL.md.tmpl`
 
 ---
 
@@ -123,9 +123,9 @@ user's"*), and durable domain glossary capture.
 `ELICIT -> GROUND -> CRYSTALLIZE` Socratic intent lifecycle across Outcome,
 Boundaries, Constraints, and Context, and the practice of converging on runnable
 objective acceptance checks (`saw_red` -> `green_after_red`) in
-`templates/skills/grill-me/SKILL.md.tmpl`.
+`templates/skills/gsd-interview-me/SKILL.md.tmpl`.
 
-**Where it appears**: `templates/skills/grill-me/SKILL.md.tmpl`
+**Where it appears**: `templates/skills/gsd-interview-me/SKILL.md.tmpl`
 
 ---
 

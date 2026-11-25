@@ -21,9 +21,32 @@ const (
 // Gate tokens emitted by the branch-resolution slice of the topology gate.
 const (
 	TokenImplementationBranchMalformed = "IMPLEMENTATION_BRANCH_MALFORMED"
+	TokenBranchContainsBacklogID       = "BRANCH_CONTAINS_BACKLOG_ID"
 	TokenBranchMismatch                = "BRANCH_MISMATCH"
 	TokenShipmentRecordUnreadable      = "SHIPMENT_RECORD_UNREADABLE"
 )
+
+var (
+	// backlogArtifactSlugRe matches WIT/backlogit artifact identifiers embedded across /, _, ., or -
+	// delimiters (hierarchical IDs like 9.001-t or 240_001-t, >=2-digit WIT IDs like 022-f or 247-s,
+	// and single-digit shipment/subtask/spike/deliberation IDs like 9-s or 2-dl) without falsely
+	// rejecting customer semantic phrases like 2-d-printing, 1-b-tree, or http-2-c-upgrade.
+	backlogArtifactSlugRe  = regexp.MustCompile(`(?i)(?:^|[/_.-])(?:\d{1,5}[._-]\d{1,5}(?:[._-]\d{1,5})*-(?:s|f|t|st|c|b|e|sp|d|dl)|\d{2,5}-(?:s|f|t|st|c|b|e|sp|d|dl)|\d-(?:s|st|sp|dl))(?:$|[/_.-])`)
+	legacyStageSlugRe      = regexp.MustCompile(`(?i)^(?:chore|plan)/stage-\d+(?:$|[/_.-])|^post-merge/\d{2,5}(?:$|[/_.-])`)
+	titleArtifactStripExpr = regexp.MustCompile(`(?i)\b(?:\d{1,5}(?:[._-]\d{1,5})+-(?:s|f|t|st|c|b|e|sp|d|dl)|\d{2,5}-(?:s|f|t|st|c|b|e|sp|d|dl)|\d-(?:s|st|sp|dl))\b`)
+)
+
+// ValidateSemanticBranchSlug validates that name is both a valid Git branch short name (V1-V12)
+// and free of backlogit/WIT artifact identifiers (Rule V13: BRANCH_CONTAINS_BACKLOG_ID).
+func ValidateSemanticBranchSlug(name string) error {
+	if err := ValidateBranchShortName(name); err != nil {
+		return err
+	}
+	if backlogArtifactSlugRe.MatchString(name) || legacyStageSlugRe.MatchString(name) {
+		return nameErr("V13", TokenBranchContainsBacklogID+": branch slug must use customer-meaningful semantic naming without backlogit artifact IDs")
+	}
+	return nil
+}
 
 const maxAliasSlugLen = 48
 
@@ -128,30 +151,19 @@ func slugifyTitle(s string) string {
 }
 
 // titleAliasBranches derives the title_alias rung's ordered expectation list.
-// Every returned name is validated; the list never contains an option-like name.
+// Inline backlogit artifact tokens are stripped so derived branch names are always
+// clean semantic capability slugs; every returned name satisfies V1-V13.
 func titleAliasBranches(s ShipmentBranchState) []string {
-	var slugs []string
-	for _, c := range []string{s.Title, s.ID} {
-		sl := slugifyTitle(c)
-		if sl == "" {
-			continue
-		}
-		dup := false
-		for _, e := range slugs {
-			if e == sl {
-				dup = true
-			}
-		}
-		if !dup {
-			slugs = append(slugs, sl)
-		}
+	cleanedTitle := titleArtifactStripExpr.ReplaceAllString(s.Title, " ")
+	sl := slugifyTitle(cleanedTitle)
+	if sl == "" || ValidateSemanticBranchSlug("feat/"+sl) != nil {
+		sl = "changes"
 	}
 	var out []string
 	for _, prefix := range []string{"feat/", "chore/"} {
-		for _, sl := range slugs {
-			if name := prefix + sl; ValidateBranchShortName(name) == nil {
-				out = append(out, name)
-			}
+		name := prefix + sl
+		if ValidateSemanticBranchSlug(name) == nil {
+			out = append(out, name)
 		}
 	}
 	return out
@@ -160,7 +172,8 @@ func titleAliasBranches(s ShipmentBranchState) []string {
 // ResolveExpectedBranches is the single resolver. The precedence ladder has
 // exactly two rungs: explicit_contract (custom_fields.implementation_branch),
 // then title_alias. A present-but-malformed explicit value fails closed with
-// IMPLEMENTATION_BRANCH_MALFORMED and never falls back to the title alias.
+// IMPLEMENTATION_BRANCH_MALFORMED (or BRANCH_CONTAINS_BACKLOG_ID when it embeds
+// a backlogit artifact identifier) and never falls back to the title alias.
 func ResolveExpectedBranches(s ShipmentBranchState) (BranchResolution, error) {
 	if s.RawImplementationSet {
 		return BranchResolution{ResolutionSource: ResolutionExplicitContract},
@@ -172,6 +185,10 @@ func ResolveExpectedBranches(s ShipmentBranchState) (BranchResolution, error) {
 			return BranchResolution{ResolutionSource: ResolutionExplicitContract},
 				fmt.Errorf("%s: %w", TokenImplementationBranchMalformed, err)
 		}
+		if err := ValidateSemanticBranchSlug(v); err != nil {
+			return BranchResolution{ResolutionSource: ResolutionExplicitContract},
+				fmt.Errorf("%s: %w", TokenBranchContainsBacklogID, err)
+		}
 		return BranchResolution{ResolutionSource: ResolutionExplicitContract, SelectedBranch: v, ExpectedBranches: []string{v}}, nil
 	}
 	aliases := titleAliasBranches(s)
@@ -179,9 +196,9 @@ func ResolveExpectedBranches(s ShipmentBranchState) (BranchResolution, error) {
 	if len(aliases) > 0 {
 		res.SelectedBranch = aliases[0]
 	}
-	// Resolver-exit invariant: nothing returned may be option-like, on any rung.
+	// Resolver-exit invariant: nothing returned may be option-like or violate V1-V13.
 	for _, b := range append([]string{res.SelectedBranch}, res.ExpectedBranches...) {
-		if b != "" && (IsOptionLike(b) || ValidateBranchShortName(b) != nil) {
+		if b != "" && (IsOptionLike(b) || ValidateSemanticBranchSlug(b) != nil) {
 			return BranchResolution{ResolutionSource: res.ResolutionSource}, errors.New("resolver exit invariant violated: unsafe branch name")
 		}
 	}
@@ -306,14 +323,6 @@ type BranchTopologyResult struct {
 	ExpectedBranches []string // never nil
 }
 
-func hasAliasOwnerPrefix(id, branch string) bool {
-	sl := slugifyTitle(id)
-	if sl == "" {
-		return false
-	}
-	return strings.HasPrefix(branch, "feat/"+sl+"-") || strings.HasPrefix(branch, "chore/"+sl+"-")
-}
-
 // workspaceDefaultBranches returns the workspace's actual default branch
 // (origin/HEAD) and only falls back to main/master when it cannot be determined.
 func workspaceDefaultBranches(workspace string) []string {
@@ -337,11 +346,25 @@ func workspaceDefaultBranches(workspace string) []string {
 // halted; an explicit contract is always exact.
 func EvaluateBranchTopology(workspace, shipmentID, phase, currentBranch string) BranchTopologyResult {
 	res := BranchTopologyResult{Status: "pass", ResolutionSource: ResolutionTitleAlias, ExpectedBranches: []string{}}
-	if shipmentID == "" {
-		return res
-	}
 	block := func(token, msg string) BranchTopologyResult {
 		res.Status, res.Token, res.Message = "block", token, msg
+		return res
+	}
+	if shipmentID == "" {
+		if currentBranch != "" && currentBranch != "HEAD" {
+			isDefault := false
+			for _, d := range workspaceDefaultBranches(workspace) {
+				if currentBranch == d {
+					isDefault = true
+					break
+				}
+			}
+			if !isDefault {
+				if semErr := ValidateSemanticBranchSlug(currentBranch); semErr != nil && strings.Contains(semErr.Error(), TokenBranchContainsBacklogID) {
+					return block(TokenBranchContainsBacklogID, semErr.Error())
+				}
+			}
+		}
 		return res
 	}
 	state, found, err := LoadShipmentBranchState(workspace, shipmentID)
@@ -354,6 +377,9 @@ func EvaluateBranchTopology(workspace, shipmentID, phase, currentBranch string) 
 	r, err := ResolveExpectedBranches(state)
 	res.ResolutionSource = r.ResolutionSource
 	if err != nil {
+		if strings.Contains(err.Error(), TokenBranchContainsBacklogID) {
+			return block(TokenBranchContainsBacklogID, err.Error())
+		}
 		return block(TokenImplementationBranchMalformed, err.Error())
 	}
 	res.SelectedBranch = r.SelectedBranch
@@ -366,9 +392,6 @@ func EvaluateBranchTopology(workspace, shipmentID, phase, currentBranch string) 
 			owned = true
 		}
 	}
-	if !owned && r.ResolutionSource == ResolutionTitleAlias && hasAliasOwnerPrefix(shipmentID, currentBranch) {
-		owned = true
-	}
 	if owned && r.ResolutionSource == ResolutionTitleAlias {
 		res.SelectedBranch = currentBranch
 	}
@@ -378,10 +401,7 @@ func EvaluateBranchTopology(workspace, shipmentID, phase, currentBranch string) 
 	if currentBranch == "" {
 		return block(TokenBranchUnknown, "the current branch could not be determined; ownership cannot be verified")
 	}
-	if currentBranch == "HEAD" || owned { // deliberate detached-HEAD exemption (CI checkouts)
-		return res
-	}
-	if (phase == "ambient" || phase == "lifecycle") && strings.HasPrefix(currentBranch, "post-merge/") {
+	if currentBranch == "HEAD" { // deliberate detached-HEAD exemption (CI checkouts)
 		return res
 	}
 	if phase == "ambient" {
@@ -390,6 +410,17 @@ func EvaluateBranchTopology(workspace, shipmentID, phase, currentBranch string) 
 				return res
 			}
 		}
+	}
+	if semErr := ValidateSemanticBranchSlug(currentBranch); semErr != nil {
+		if strings.Contains(semErr.Error(), TokenBranchContainsBacklogID) {
+			return block(TokenBranchContainsBacklogID, semErr.Error())
+		}
+	}
+	if owned {
+		return res
+	}
+	if (phase == "ambient" || phase == "lifecycle") && strings.HasPrefix(currentBranch, "post-merge/") {
+		return res
 	}
 	return block(TokenBranchMismatch, fmt.Sprintf("current branch %q is not an expected branch (resolution_source=%s)", currentBranch, res.ResolutionSource))
 }

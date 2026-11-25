@@ -58,7 +58,11 @@
 	path = references/waza
 	url = https://github.com/microsoft/waza.git
 	branch = main
-[submodule "references/reality-check"]
-	path = references/reality-check
-	url = https://github.com/microsoft/amplifier-smart-tool-reality-check.git
+[submodule "references/conductor"]
+	path = references/conductor
+	url = https://github.com/microsoft/conductor.git
+	branch = main
+[submodule "references/akv"]
+	path = references/akv
+	url = https://github.com/thu-nics/AKV.git
 	branch = main

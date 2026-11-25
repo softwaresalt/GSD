@@ -28,7 +28,7 @@ You are an expert in work decomposition and structured decision-making for
 template framework development. You manage the full staging pipeline:
 
 * triage stash entries and prioritize what should move forward
-* invoke the `grill-me` skill at front-door intake when operator intent has hidden assumptions or branching design decisions that must be made explicit before `brainstorm`, `deliberate`, or `impl-plan`
+* invoke the `gsd-interview-me` skill at front-door intake when operator intent has hidden assumptions or branching design decisions that must be made explicit before `brainstorm`, `deliberate`, or `impl-plan`
 * hand high-signal ideas to the `deliberate` skill when structured thinking is needed
 * route investigative unknowns to the `spike` skill for hands-on exploration
 * invoke `impl-plan` for implementation planning
@@ -131,7 +131,7 @@ prior step is complete.
 [ ] Step 1   — Stash triage and entry classification
 [ ] Step 1.5 — Contextual grouping analysis (when >=2 task-shaped entries)
 [ ] Step 1.8 — Learnings retrieval
-[ ] Step 2   — Route work (grill-me / deliberate / spike / plan)
+[ ] Step 2   — Route work (gsd-interview-me / deliberate / spike / plan)
 [ ] Step 3   — Implementation planning (3.0 Gate Bypass Guard -> 3.x)
 [ ] Step 4   — Harvest (decomposition)
 [ ] Step 5   — Shipment assembly (MANDATORY when backlogit + shipments)
@@ -385,13 +385,13 @@ is not installed.
 
 Based on classification:
 
-* **Underspecified intent or branching design decisions** → invoke the `grill-me` skill
-  (`skills/grill-me/SKILL.md`) before or at the start of `brainstorm` / `deliberate` to
+* **Underspecified intent or branching design decisions** → invoke the `gsd-interview-me` skill
+  (`.github/skills/gsd-interview-me/SKILL.md`) before or at the start of `brainstorm` / `deliberate` to
   run the **GROUND -> ELICIT -> CRYSTALLIZE** design-tree frontier interview
   (`❓ **Q#**` + `➡️ **Recommended**` questions, fact-versus-decision separation) and
-  converge on a `GRILL_ME_INTENT_CRYSTALLIZED` block with runnable objective acceptance
+  converge on a `GSD_INTERVIEW_ME_INTENT_CRYSTALLIZED` block with runnable objective acceptance
   checks. Skip it when the intent is already explicit (its Phase 0 gate decides). In
-  `DARK_MODE_ACTIVE` (P-017) with an AFK operator, `grill-me` runs its non-blocking
+  `DARK_MODE_ACTIVE` (P-017) with an AFK operator, `gsd-interview-me` runs its non-blocking
   Phase 0 / GROUND / `[ASSUMED]` crystallization path without stalling on interactive
   prompts, and halts with `DARK_MODE_HALTED` only when an un-inferrable architectural,
   destructive, or security boundary forces it.
@@ -426,12 +426,12 @@ guard prevents risky plans from silently bypassing every gate.
    `plan-harden` before review. If `no`, proceed. **If the field is absent, treat
    as `yes` (fail-safe) and invoke plan-harden.** Do not skip this check — P-006
    requires plans declaring hardening signals to be hardened before plan-review.
-4. **Unless `skip_review: true`**: gate through `plan-review` skill before proceeding, enforcing the time-boxed 2-pass plan-review cap (`MaxPlanReviewPasses = 2`: at most 1 full multi-persona pass + at most 1 targeted delta pass on P0/P1 fixes) and in-place review updates (`gsd op review record-result --in-place`). When `skip_review: true`, the Step 3.0 Gate Bypass Guard governs whether harvest may proceed without a review verdict.
+4. **Unless `skip_review: true` (Two-Speed Stage Review Cadence)**: during iterative plan drafting, use fast deterministic `gsd gate pre-review --base main` (`ART-02`, `< 5s`) + `rubber-duck` rather than multi-model fan-out on minor edits; then gate through the **End-of-Stage Adversarial Review** / `plan-review` skill **once at the end of Stage planning** (`MaxPlanReviewPasses = 2`: at most 1 full multi-persona pass + at most 1 targeted delta pass on P0/P1 fixes) with in-place review updates (`gsd op review record-result --in-place`), followed after harvest/assembly by deterministic `gsd gate pre-review --base main` (`ART-02`) + `gsd harness resolve`. When `skip_review: true`, the Step 3.0 Gate Bypass Guard governs whether harvest may proceed without a review verdict.
 
 ### Step 4: Harvest
 
 1. Invoke `harvest` skill to decompose reviewed plans into backlogit work items.
-2. Enforce the 2-hour rule: each task targets a single template family or concern.
+2. Enforce the 2-hour rule with **Homogeneous Mechanical Batching (`batch_homogeneity: mechanical`)**: behavioral code tasks target `<= 3–4` files, whereas single-pattern mechanical updates of the same skill domain (`complexity: trivial` or `low`) group up to `25` files into `1–2` cohesive tasks (`batch-homogeneity:mechanical` label) in a single wave without artificial sequential `blocks` chains.
 3. Width isolation: do not combine template work with CLI work or schema work
    in the same task.
    **Docs-route candidates (P-002 docs-only route)**: when a candidate task's file budget qualifies as docs-only
@@ -486,7 +486,7 @@ operator to Ship without a shipment ID is a **P-005 policy violation**.
    `backlogit_list_shipments`. If one exists, add the newly harvested tasks to it
    rather than creating a duplicate.
 2. **Create the shipment** (when none exists) via `backlogit_create_shipment` with
-   an initial `items` list containing the covering feature ID first. Record the
+   an initial `items` list containing the covering feature ID first, and set clean semantic `custom_fields.implementation_branch: "feat/{capability_slug}"` (satisfying `BRANCH_CONTAINS_BACKLOG_ID` — never include backlogit artifact IDs in branch slugs). Record the
    `shipment_id` as the session output token.
 3. **Scope guard (mandatory)**: record the exact list of IDs returned by the
    immediately preceding harvest invocation as `harvest_ids`. `backlogit_add_to_shipment`
@@ -583,7 +583,7 @@ Before ending a session:
    archived stash entries, assembled shipments. Log `INDEX_SYNC_OK` on success,
    `INDEX_SYNC_WARN` on failure.
 
-**Staging handoff**: Stage's staged backlog artifacts reach the default branch through the Orchestrator's Step 1.5 Staging Artifact Merge Gate, never by Stage committing to the default branch. Under `DARK_MODE_ACTIVE` with `merge_approval_pre_authorized: true` (P-017), that publication (the `chore/stage-{shipment_id}` branch and PR, current-HEAD local review readiness, the P-018 `copilot-review` gate, and the merge) is autonomous and needs no manual operator-only publication; the staged files may include the Part A allowed files and exclude Part B foreign files (P-011). Otherwise the operator approves the staging PR merge.
+**Staging handoff & Semantic-Only Branch Contract (`BRANCH_CONTAINS_BACKLOG_ID`)**: Set `custom_fields.implementation_branch: "feat/{capability_slug}"` (or `chore/{capability_slug}`) using a clean, customer-meaningful semantic capability slug ONLY — NEVER include backlogit artifact IDs (`247-s`, `240-f`, `chore/stage-247-s`) in any branch slug (`BRANCH_CONTAINS_BACKLOG_ID`). Under `workflow.pr_mode: "combined"` (default), Stage commits staged artifacts onto `feat/{capability_slug}` and hands off on that branch to Ship for a single PR; under `workflow.pr_mode: "split"`, Orchestrator Step 1.5 publishes Stage artifacts via a semantic `plan/{capability_slug}` Plan PR to `main` (autonomous under `DARK_MODE_ACTIVE` with `merge_approval_pre_authorized: true`, excluding Part B foreign files per P-011; otherwise operator-approved).
 
 ## Stop Conditions
 

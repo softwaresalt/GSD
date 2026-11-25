@@ -375,6 +375,92 @@ func TestCLITestGraphSubcommands(t *testing.T) {
 	}
 }
 
+func TestTestGraphIncrementalSinceFlag(t *testing.T) {
+	ws := t.TempDir()
+	_ = os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module example.com/sincetest\n\ngo 1.24.0\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(ws, "pkg", "core"), 0o755)
+	_ = os.MkdirAll(filepath.Join(ws, "pkg", "unused"), 0o755)
+	_ = os.WriteFile(filepath.Join(ws, "pkg", "core", "core.go"), []byte("package core\n\nfunc Core() int { return 1 }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(ws, "pkg", "core", "core_test.go"), []byte("package core\n\nimport \"testing\"\n\nfunc TestCore(t *testing.T) { if Core() != 1 { t.Fatal(\"fail\") } }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(ws, "pkg", "unused", "unused.go"), []byte("package unused\n\nfunc Unused() int { return 2 }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(ws, "pkg", "unused", "unused_test.go"), []byte("package unused\n\nimport \"testing\"\n\nfunc TestUnused(t *testing.T) { if Unused() != 2 { t.Fatal(\"fail\") } }\n"), 0o644)
+
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = ws
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test User")
+	runGit("add", ".")
+	runGit("commit", "-m", "initial")
+
+	// Task 1 modifies pkg/core/core.go and records a cumulative touch in the shipment graph.
+	_ = os.WriteFile(filepath.Join(ws, "pkg", "core", "core.go"), []byte("package core\n\nfunc Core() int { return 1 }\n// task 1\n"), 0o644)
+	var out, errBuf bytes.Buffer
+	if rc := Run([]string{"test-graph", "run", "--workspace", ws, "--shipment", "since-S", "--base", "HEAD", "--json"}, &out, &errBuf); rc != 0 {
+		t.Fatalf("task 1 test-graph run failed: rc=%d err=%s", rc, errBuf.String())
+	}
+	runGit("add", ".")
+	runGit("commit", "-m", "feat: task 1")
+	task1SHA := runGit("rev-parse", "HEAD")
+
+	// Task 2 modifies pkg/unused/unused.go AND adds an untracked new package pkg/fresh after task1SHA.
+	_ = os.WriteFile(filepath.Join(ws, "pkg", "unused", "unused.go"), []byte("package unused\n\nfunc Unused() int { return 2 }\n// task 2\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(ws, "pkg", "fresh"), 0o755)
+	_ = os.WriteFile(filepath.Join(ws, "pkg", "fresh", "fresh.go"), []byte("package fresh\n\nfunc Fresh() bool { return true }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(ws, "pkg", "fresh", "fresh_test.go"), []byte("package fresh\n\nimport \"testing\"\n\nfunc TestFresh(t *testing.T) { if !Fresh() { t.Fatal(\"fail\") } }\n"), 0o644)
+
+	out.Reset()
+	errBuf.Reset()
+	if rc := Run([]string{"test-graph", "run", "--workspace", ws, "--shipment", "since-S", "--since", task1SHA, "--json"}, &out, &errBuf); rc != 0 {
+		t.Fatalf("test-graph run --since failed: rc=%d err=%s", rc, errBuf.String())
+	}
+	var runDoc struct {
+		Selection struct {
+			SelectedTests []string `json:"selected_tests"`
+			ImpactedDirs  []string `json:"impacted_dirs"`
+		} `json:"selection"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &runDoc); err != nil {
+		t.Fatalf("unmarshal run JSON: %v", err)
+	}
+	if len(runDoc.Selection.SelectedTests) != 2 || runDoc.Selection.SelectedTests[0] != "./pkg/fresh" || runDoc.Selection.SelectedTests[1] != "./pkg/unused" {
+		t.Fatalf("expected --since to select [./pkg/fresh ./pkg/unused] (including untracked package), got %v", runDoc.Selection.SelectedTests)
+	}
+	if len(runDoc.Selection.ImpactedDirs) != 2 || runDoc.Selection.ImpactedDirs[0] != "pkg/fresh" || runDoc.Selection.ImpactedDirs[1] != "pkg/unused" {
+		t.Fatalf("expected ImpactedDirs=[pkg/fresh pkg/unused], got %v", runDoc.Selection.ImpactedDirs)
+	}
+
+	// Verify persisted shipment BaseRef remained "HEAD" (not overwritten by task1SHA).
+	rawGraph, err := os.ReadFile(filepath.Join(ws, ".gsd", "test-graphs", "since-S.json"))
+	if err != nil {
+		t.Fatalf("read persisted graph: %v", err)
+	}
+	var loadedGraph struct {
+		BaseRef string `json:"base_ref"`
+	}
+	if err := json.Unmarshal(rawGraph, &loadedGraph); err != nil {
+		t.Fatalf("unmarshal persisted graph: %v", err)
+	}
+	if loadedGraph.BaseRef != "HEAD" {
+		t.Fatalf("expected persisted BaseRef=\"HEAD\" preserved across --since run, got %q", loadedGraph.BaseRef)
+	}
+
+	// Missing/bad --since must fail closed.
+	out.Reset()
+	errBuf.Reset()
+	if rc := Run([]string{"test-graph", "select", "--workspace", ws, "--since"}, &out, &errBuf); rc != 2 {
+		t.Fatalf("expected exit 2 on missing --since value, got %d", rc)
+	}
+}
+
 type fakeGateClock struct {
 	now    time.Time
 	sleeps []time.Duration
