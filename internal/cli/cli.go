@@ -80,6 +80,7 @@ Usage:
   gsd routing resolve   Resolve a site's model route (read-only, fail-closed) to one JSON document
   gsd op                List and run registered agent-safe operations
   gsd mcp               Serve projected operations as an MCP stdio (JSON-RPC 2.0) server
+  gsd format toon       Adapt JSON or JSONL input from stdin or a workspace-contained file to TOON
   gsd checkpoint        Guarded checkpoint create/scan (see "gsd checkpoint help")
   gsd bundle            Build or read directly from the gsd-assets.zip content bundle
   gsd eval              Headless evaluation (frozen-state runner + reviewer matrix)
@@ -117,7 +118,7 @@ Copilot review:
   --force, --enforcement disabled, and --gh require an operator reason.
 
 Pre-review:
-  gsd gate pre-review --base <ref> [--json]
+  gsd gate pre-review --base <ref> [--json] [--format toon|json]
 
 Check / Line-endings:
   gsd gate check [--base <ref>] [--workspace <path>] [--json]
@@ -183,9 +184,9 @@ Usage:
 const TestGraphUsage = `gsd test-graph — shipment-scoped dependency graph and selective regression runner
 
 Usage:
-  gsd test-graph build [--shipment <id>] [--workspace <path>] [--base <ref>] [--json]
-  gsd test-graph select [--shipment <id>] [--workspace <path>] [--base <ref>] [--since <ref>] [--files <f1,f2>] [--runner <cmd>] [--no-cumulative] [--json]
-  gsd test-graph run [--shipment <id>] [--workspace <path>] [--base <ref>] [--since <ref>] [--files <f1,f2>] [--runner <cmd>] [--no-cumulative] [--json]
+  gsd test-graph build [--shipment <id>] [--workspace <path>] [--base <ref>] [--json] [--format toon|json]
+  gsd test-graph select [--shipment <id>] [--workspace <path>] [--base <ref>] [--since <ref>] [--files <f1,f2>] [--runner <cmd>] [--no-cumulative] [--json] [--format toon|json]
+  gsd test-graph run [--shipment <id>] [--workspace <path>] [--base <ref>] [--since <ref>] [--files <f1,f2>] [--runner <cmd>] [--no-cumulative] [--json] [--format toon|json]
 `
 
 func write(w io.Writer, a ...any) {
@@ -209,13 +210,15 @@ func Run(argv []string, stdout, stderr io.Writer) int {
 const MCPUsage = `gsd mcp — MCP stdio (JSON-RPC 2.0) server for projected operations
 
 Usage:
-  gsd mcp [--allow <tool>[,<tool>...]] [--idle-timeout <duration>]
+  gsd mcp [--allow <tool>[,<tool>...]] [--idle-timeout <duration>] [--default-format <json|toon>]
   gsd mcp help
 
 Serves exactly the operations registered with MCP projection (see
 "gsd op allowlist"). --allow (or GSD_MCP_ALLOW) is validated at startup only:
 a wildcard or any tool outside the projection is rejected with exit code 2.
 --idle-timeout (or GSD_MCP_IDLE_TIMEOUT, default 0 disabled) must be in [100ms, 24h].
+--default-format (or GSD_MCP_DEFAULT_FORMAT, default json) selects the startup-only
+projection for tools/call text content; explicit flags take precedence over the environment.
 `
 
 func parseMCPIdleTimeout(raw string) (time.Duration, error) {
@@ -234,6 +237,17 @@ func parseMCPIdleTimeout(raw string) (time.Duration, error) {
 }
 
 func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.Registry) int {
+	if len(args) > 0 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
+		write(stdout, MCPUsage)
+		return 0
+	}
+	defaultFormat, serverArgs, err := parseMCPDefaultFormat(args)
+	if err != nil {
+		writef(stderr, "gsd mcp: %v\n", err)
+		write(stderr, MCPUsage)
+		return 2
+	}
+	args = serverArgs
 	allow, haveAllow := "", false
 	idleRaw, haveIdle := "", false
 	for i := 0; i < len(args); i++ {
@@ -290,6 +304,7 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.R
 		write(stderr, MCPUsage)
 		return 2
 	}
+	stdout = wrapMCPOutput(stdout, defaultFormat)
 
 	ws, _ := os.Getwd()
 	exePath, _ := os.Executable()
@@ -429,21 +444,23 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 	case "verify-workspace":
 		return runVerifyWorkspace(rest, stdout, stderr)
 	case "test-graph":
-		return runTestGraph(rest, stdout, stderr)
+		return runTestGraphWithFormat(rest, stdout, stderr)
 	case "gate":
-		return runGate(rest, stdout, stderr)
+		return runGateWithFormat(rest, stdout, stderr)
 	case "shipment":
 		return runShipment(rest, stdout, stderr)
 	case "telemetry":
 		return runTelemetry(rest, stdout, stderr)
 	case "harness":
-		return runHarness(rest, stdout, stderr)
+		return runHarnessWithFormat(rest, stdout, stderr)
 	case "routing":
-		return runRouting(rest, stdout, stderr)
+		return runRoutingWithFormat(rest, stdout, stderr)
 	case "op":
-		return runOp(rest, stdout, stderr, reg)
+		return runOpWithFormat(rest, stdout, stderr, reg)
 	case "checkpoint":
-		return runCheckpoint(rest, stdout, stderr)
+		return runCheckpointWithFormat(rest, stdout, stderr)
+	case "format":
+		return runFormat(rest, stdin, stdout, stderr)
 	case "mcp":
 		return runMCP(rest, stdin, stdout, stderr, reg)
 	case "bundle":

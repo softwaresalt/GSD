@@ -1,0 +1,579 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/toon"
+)
+
+// OutputFormat selects the structured projection used by a read surface.
+type OutputFormat uint8
+
+const (
+	// FormatUnset leaves the existing command output path unchanged.
+	FormatUnset OutputFormat = iota
+	// FormatJSON selects the command's existing JSON output.
+	FormatJSON
+	// FormatTOON adaptively projects JSON output as TOON.
+	FormatTOON
+)
+
+// MaxFormatInputBytes bounds each gsd format toon input document.
+const MaxFormatInputBytes = 16 << 20
+
+// FormatUsage is the gsd format usage text.
+const FormatUsage = `gsd format — structured JSON/JSONL output adapter
+
+Usage:
+  gsd format toon [--workspace <path> | -w <path>] [--input <path> | <path>]
+  gsd format help
+
+Reads one JSON document or a JSONL stream from stdin (or "-" when supplied as
+the input path), or from a workspace-contained regular file, and emits adaptive
+TOON/JSON on stdout.
+`
+
+func containsFormatFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--format" || strings.HasPrefix(arg, "--format=") {
+			return true
+		}
+	}
+	return false
+}
+
+func parseOutputFormat(args []string) (OutputFormat, []string, error) {
+	format := FormatUnset
+	seenFormat := false
+	seenJSON := false
+	rest := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--format":
+			if seenFormat {
+				return FormatUnset, nil, fmt.Errorf("duplicate --format")
+			}
+			seenFormat = true
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return FormatUnset, nil, fmt.Errorf("--format requires a value")
+			}
+			i++
+			parsed, err := parseOutputFormatValue(args[i])
+			if err != nil {
+				return FormatUnset, nil, err
+			}
+			format = parsed
+		case strings.HasPrefix(arg, "--format="):
+			if seenFormat {
+				return FormatUnset, nil, fmt.Errorf("duplicate --format")
+			}
+			seenFormat = true
+			parsed, err := parseOutputFormatValue(strings.TrimPrefix(arg, "--format="))
+			if err != nil {
+				return FormatUnset, nil, err
+			}
+			format = parsed
+		default:
+			rest = append(rest, arg)
+			seenJSON = seenJSON || arg == "--json"
+		}
+	}
+	if format == FormatTOON && seenJSON {
+		return FormatUnset, nil, fmt.Errorf("--json conflicts with --format toon")
+	}
+	return format, rest, nil
+}
+
+func parseOutputFormatValue(raw string) (OutputFormat, error) {
+	switch raw {
+	case "json":
+		return FormatJSON, nil
+	case "toon":
+		return FormatTOON, nil
+	default:
+		return FormatUnset, fmt.Errorf("unsupported --format value %q (want toon or json)", raw)
+	}
+}
+
+func hasOutputHelpFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "-h" || arg == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+type formattedRunner func(args []string, stdout, stderr io.Writer) int
+
+func runWithOutputFormat(_ string, args []string, stdout, stderr io.Writer, run formattedRunner) int {
+	format, rest, err := parseOutputFormat(args)
+	if err != nil {
+		writef(stderr, "gsd: %v\n", err)
+		return 2
+	}
+	if format == FormatUnset {
+		return run(rest, stdout, stderr)
+	}
+
+	haveJSON := false
+	for _, arg := range rest {
+		if arg == "--json" {
+			haveJSON = true
+			break
+		}
+	}
+	forward := rest
+	if !haveJSON && !hasOutputHelpFlag(rest) {
+		forward = append(append([]string(nil), rest...), "--json")
+	}
+	if format == FormatJSON {
+		return run(forward, stdout, stderr)
+	}
+
+	var captured bytes.Buffer
+	rc := run(forward, &captured, stderr)
+	raw := captured.Bytes()
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
+		_, _ = stdout.Write(raw)
+		return rc
+	}
+	projected, _, err := toon.EncodeJSONBytesAdaptive(trimmed)
+	if err != nil {
+		writef(stderr, "gsd: could not project JSON output as TOON: %v\n", err)
+		return 1
+	}
+	projected = append(projected, '\n')
+	if _, err := stdout.Write(projected); err != nil {
+		return 1
+	}
+	return rc
+}
+
+func runGateWithFormat(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		return runGate(args, stdout, stderr)
+	}
+	switch args[0] {
+	case "dag-readiness", "pipeline-topology", "pre-review":
+		return runWithOutputFormat("", args[1:], stdout, stderr, func(rest []string, out, errOut io.Writer) int {
+			return runGate(append([]string{args[0]}, rest...), out, errOut)
+		})
+	default:
+		return runGate(args, stdout, stderr)
+	}
+}
+
+func runTestGraphWithFormat(args []string, stdout, stderr io.Writer) int {
+	return runWithOutputFormat("", args, stdout, stderr, runTestGraph)
+}
+
+func runHarnessWithFormat(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] != "resolve" {
+		return runHarness(args, stdout, stderr)
+	}
+	return runWithOutputFormat("", args, stdout, stderr, runHarness)
+}
+
+func runRoutingWithFormat(args []string, stdout, stderr io.Writer) int {
+	return runWithOutputFormat("", args, stdout, stderr, runRouting)
+}
+
+func runCheckpointWithFormat(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] != "scan" {
+		return runCheckpoint(args, stdout, stderr)
+	}
+	return runWithOutputFormat("", args[1:], stdout, stderr, func(rest []string, out, errOut io.Writer) int {
+		return runCheckpoint(append([]string{"scan"}, rest...), out, errOut)
+	})
+}
+
+func specHasParam(spec ops.OperationSpec, name string) bool {
+	for _, param := range spec.Params {
+		if param.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func opFormatTarget(args []string, reg *ops.Registry) bool {
+	if len(args) == 0 || !containsFormatFlag(args) {
+		return false
+	}
+	switch args[0] {
+	case "list", "allowlist":
+		return true
+	case "run":
+		args = args[1:]
+	}
+	if len(args) < 2 {
+		return false
+	}
+	spec, ok := reg.Get(args[0], args[1])
+	return ok && !specHasParam(spec, "format")
+}
+
+func runOpWithFormat(args []string, stdout, stderr io.Writer, reg *ops.Registry) int {
+	if !opFormatTarget(args, reg) {
+		return runOp(args, stdout, stderr, reg)
+	}
+	return runWithOutputFormat("", args, stdout, stderr, func(rest []string, out, errOut io.Writer) int {
+		return runOp(rest, out, errOut, reg)
+	})
+}
+
+func parseMCPDefaultFormat(args []string) (OutputFormat, []string, error) {
+	format := FormatJSON
+	rest := make([]string, 0, len(args))
+	haveExplicit := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--allow" || arg == "--idle-timeout":
+			rest = append(rest, arg)
+			if i+1 < len(args) {
+				i++
+				rest = append(rest, args[i])
+			}
+		case arg == "--default-format":
+			if haveExplicit {
+				return FormatUnset, nil, fmt.Errorf("duplicate --default-format")
+			}
+			haveExplicit = true
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return FormatUnset, nil, fmt.Errorf("--default-format requires a value")
+			}
+			i++
+			parsed, err := parseOutputFormatValue(args[i])
+			if err != nil {
+				return FormatUnset, nil, err
+			}
+			format = parsed
+		case strings.HasPrefix(arg, "--default-format="):
+			if haveExplicit {
+				return FormatUnset, nil, fmt.Errorf("duplicate --default-format")
+			}
+			haveExplicit = true
+			parsed, err := parseOutputFormatValue(strings.TrimPrefix(arg, "--default-format="))
+			if err != nil {
+				return FormatUnset, nil, err
+			}
+			format = parsed
+		default:
+			rest = append(rest, arg)
+		}
+	}
+	if !haveExplicit {
+		raw := strings.TrimSpace(os.Getenv("GSD_MCP_DEFAULT_FORMAT"))
+		if raw != "" {
+			parsed, err := parseOutputFormatValue(raw)
+			if err != nil {
+				return FormatUnset, nil, fmt.Errorf("invalid GSD_MCP_DEFAULT_FORMAT: %w", err)
+			}
+			format = parsed
+		}
+	}
+	return format, rest, nil
+}
+
+type mcpTOONTextWriter struct {
+	io.Writer
+	marker string
+}
+
+func (w *mcpTOONTextWriter) Write(p []byte) (int, error) {
+	projected, ok := projectMCPTOONFrame(p)
+	if !ok {
+		projected = p
+	}
+	n := 0
+	for n < len(projected) {
+		written, err := w.Writer.Write(projected[n:])
+		n += written
+		if err != nil {
+			return 0, err
+		}
+		if written == 0 {
+			return 0, io.ErrShortWrite
+		}
+	}
+	return len(p), nil
+}
+
+func (w *mcpTOONTextWriter) Close() error {
+	if closer, ok := w.Writer.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
+}
+
+func projectMCPTOONFrame(p []byte) ([]byte, bool) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(p, &envelope); err != nil {
+		return nil, false
+	}
+	if errRaw, ok := envelope["error"]; ok && string(bytes.TrimSpace(errRaw)) != "null" {
+		return nil, false
+	}
+	resultRaw, ok := envelope["result"]
+	if !ok {
+		return nil, false
+	}
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(resultRaw, &result); err != nil {
+		return nil, false
+	}
+	structured, ok := result["structuredContent"]
+	if !ok || string(bytes.TrimSpace(structured)) == "null" {
+		return nil, false
+	}
+	contentRaw, ok := result["content"]
+	if !ok {
+		return nil, false
+	}
+	var content []map[string]json.RawMessage
+	if err := json.Unmarshal(contentRaw, &content); err != nil || len(content) == 0 {
+		return nil, false
+	}
+	textRaw, ok := content[0]["text"]
+	if !ok {
+		return nil, false
+	}
+	var text string
+	if err := json.Unmarshal(textRaw, &text); err != nil {
+		return nil, false
+	}
+	projected, _, err := toon.EncodeJSONBytesAdaptive([]byte(text))
+	if err != nil {
+		return nil, false
+	}
+	projectedText, err := json.Marshal(string(projected))
+	if err != nil {
+		return nil, false
+	}
+	content[0]["text"] = projectedText
+	updatedContent, err := json.Marshal(content)
+	if err != nil {
+		return nil, false
+	}
+	result["content"] = updatedContent
+	updatedResult, err := json.Marshal(result)
+	if err != nil {
+		return nil, false
+	}
+	envelope["result"] = updatedResult
+	updated, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, false
+	}
+	if len(p) > 0 && p[len(p)-1] == '\n' {
+		updated = append(updated, '\n')
+	}
+	return updated, true
+}
+
+func wrapMCPOutput(stdout io.Writer, format OutputFormat) io.Writer {
+	if format == FormatTOON {
+		return &mcpTOONTextWriter{Writer: stdout}
+	}
+	return stdout
+}
+
+func runFormat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return runFormatWithMarker("", args, stdin, stdout, stderr)
+}
+
+func runFormatWithMarker(_ string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		write(stderr, FormatUsage)
+		return 2
+	}
+	if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		write(stdout, FormatUsage)
+		return 0
+	}
+	if args[0] != "toon" {
+		writef(stderr, "gsd format: unknown format %q\n", args[0])
+		write(stderr, FormatUsage)
+		return 2
+	}
+
+	workspace := "."
+	inputPath := ""
+	haveWorkspace := false
+	haveInput := false
+	positionalInput := false
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-h" || arg == "--help":
+			write(stdout, FormatUsage)
+			return 0
+		case arg == "--workspace" || arg == "-w" ||
+			strings.HasPrefix(arg, "--workspace=") || strings.HasPrefix(arg, "-w="):
+			if haveWorkspace {
+				writef(stderr, "gsd format: duplicate --workspace\n")
+				write(stderr, FormatUsage)
+				return 2
+			}
+			haveWorkspace = true
+			value, err := formatFlagValue(args, &i, arg, "--workspace", "-w")
+			if err != nil {
+				writef(stderr, "gsd format: %v\n", err)
+				write(stderr, FormatUsage)
+				return 2
+			}
+			workspace = value
+		case arg == "--input" || strings.HasPrefix(arg, "--input="):
+			if haveInput || positionalInput {
+				writef(stderr, "gsd format: duplicate --input\n")
+				write(stderr, FormatUsage)
+				return 2
+			}
+			haveInput = true
+			value, err := formatFlagValue(args, &i, arg, "--input")
+			if err != nil {
+				writef(stderr, "gsd format: %v\n", err)
+				write(stderr, FormatUsage)
+				return 2
+			}
+			inputPath = value
+		case strings.HasPrefix(arg, "-") && arg != "-":
+			writef(stderr, "gsd format: unknown option %q\n", arg)
+			write(stderr, FormatUsage)
+			return 2
+		default:
+			if positionalInput || haveInput {
+				writef(stderr, "gsd format: multiple input paths are not allowed\n")
+				write(stderr, FormatUsage)
+				return 2
+			}
+			positionalInput = true
+			inputPath = arg
+		}
+	}
+
+	workspaceRoot, err := validateFormatWorkspaceRoot(workspace)
+	if err != nil {
+		writef(stderr, "gsd format: invalid workspace: %v\n", err)
+		return 2
+	}
+
+	var raw []byte
+	if inputPath == "" || inputPath == "-" {
+		raw, err = io.ReadAll(io.LimitReader(stdin, MaxFormatInputBytes+1))
+		if err == nil && len(raw) > MaxFormatInputBytes {
+			err = fmt.Errorf("stdin exceeds %d bytes", MaxFormatInputBytes)
+		}
+	} else {
+		raw, _, err = ops.ReadContainedReviewFile(workspaceRoot, inputPath, MaxFormatInputBytes)
+	}
+	if err != nil {
+		writef(stderr, "gsd format: read input: %v\n", err)
+		return 1
+	}
+	var projected []byte
+	if json.Valid(bytes.TrimSpace(raw)) {
+		projected, _, err = toon.EncodeJSONBytesAdaptive(raw)
+	} else {
+		projected, _, err = toon.EncodeJSONStreamAdaptive(raw)
+	}
+	if err != nil {
+		writef(stderr, "gsd format: convert input: %v\n", err)
+		return 1
+	}
+	projected = append(projected, '\n')
+	if _, err := stdout.Write(projected); err != nil {
+		writef(stderr, "gsd format: write output: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func formatFlagValue(args []string, index *int, arg string, names ...string) (string, error) {
+	for _, name := range names {
+		if value, ok := strings.CutPrefix(arg, name+"="); ok {
+			if value == "" {
+				return "", fmt.Errorf("%s requires a non-empty value", name)
+			}
+			return value, nil
+		}
+	}
+	if *index+1 >= len(args) || (args[*index+1] != "-" && strings.HasPrefix(args[*index+1], "-")) {
+		return "", fmt.Errorf("%s requires a value", names[0])
+	}
+	*index++
+	return args[*index], nil
+}
+
+func validateFormatWorkspaceRoot(root string) (string, error) {
+	if root == "" {
+		return "", fmt.Errorf("workspace root is empty")
+	}
+	if strings.ContainsRune(root, 0) {
+		return "", fmt.Errorf("workspace root contains NUL")
+	}
+	if strings.HasPrefix(root, `\\`) || strings.HasPrefix(root, `\`) || strings.HasPrefix(root, "//") {
+		return "", fmt.Errorf("workspace root is UNC, device, or rooted without a local drive: %q", root)
+	}
+	if ops.ClassifyDriveRelativeCandidate(root) {
+		return "", fmt.Errorf("workspace root is drive-relative: %q", root)
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("canonicalize workspace root: %w", err)
+	}
+	abs = filepath.Clean(abs)
+	if err := validateFormatWorkspaceIdentity(abs); err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("resolve workspace root: %w", err)
+	}
+	resolved, err = filepath.Abs(resolved)
+	if err != nil {
+		return "", fmt.Errorf("canonicalize resolved workspace root: %w", err)
+	}
+	resolved = filepath.Clean(resolved)
+	if err := validateFormatWorkspaceIdentity(resolved); err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
+func validateFormatWorkspaceIdentity(root string) error {
+	if strings.ContainsRune(root, 0) || strings.HasPrefix(root, `\\`) || strings.HasPrefix(root, `\`) || strings.HasPrefix(root, "//") {
+		return fmt.Errorf("unsafe workspace root %q", root)
+	}
+	info, err := os.Lstat(root)
+	if err != nil {
+		return fmt.Errorf("inspect workspace root: %w", err)
+	}
+	if !info.IsDir() || backlogroot.IsSymlinkOrReparsePoint(root) {
+		return fmt.Errorf("workspace root is not a real directory: %s", root)
+	}
+
+	volume := filepath.VolumeName(root)
+	rest := strings.TrimPrefix(root, volume)
+	parts := strings.FieldsFunc(rest, func(r rune) bool { return r == '/' || r == '\\' })
+	current := volume + string(filepath.Separator)
+	for _, part := range parts {
+		current = filepath.Join(current, part)
+		if backlogroot.IsSymlinkOrReparsePoint(current) {
+			return fmt.Errorf("workspace root traverses symlink or reparse point: %s", current)
+		}
+	}
+	return nil
+}
