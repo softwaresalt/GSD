@@ -2261,16 +2261,15 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 		})
 	}
 	if cfgSV, _ := config["schema_version"].(string); strings.TrimSpace(cfgSV) == "1.5.0" {
+		shipFam, _ := modelrouting.ResolveRouteField(mrBlock["ship"], mrBlock["tier2"], "model_family").(string)
+		tier3Fam, _ := modelrouting.ResolveRouteField(nil, mrBlock["tier3"], "model_family").(string)
 		shipMap, _ := mrBlock["ship"].(map[string]any)
-		tier3Map, _ := mrBlock["tier3"].(map[string]any)
-		shipFam, _ := shipMap["model_family"].(string)
-		tier3Fam, _ := tier3Map["model_family"].(string)
 		ack, _ := shipMap["cost_override_acknowledged"].(bool)
 		if strings.TrimSpace(shipFam) != "" && strings.TrimSpace(shipFam) == strings.TrimSpace(tier3Fam) && !ack {
 			warnings = append(warnings, map[string]any{
 				"kind":    "COST_AMPLIFICATION_WARN",
 				"path":    filepath.Join(wsAbs, ".gsd", "config.yaml"),
-				"message": fmt.Sprintf("COST_AMPLIFICATION_WARN: model_routing.ship.model_family (%q) matches Frontier tier3 without model_routing.ship.cost_override_acknowledged: true", shipFam),
+				"message": fmt.Sprintf("COST_AMPLIFICATION_WARN: effective model_routing.ship.model_family (%q) matches Frontier tier3 without model_routing.ship.cost_override_acknowledged: true", strings.TrimSpace(shipFam)),
 			})
 		}
 	}

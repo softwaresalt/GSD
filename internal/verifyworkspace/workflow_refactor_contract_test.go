@@ -133,3 +133,54 @@ func TestShipSingleFullRegressionAndRubberDuckLoop(t *testing.T) {
 		}
 	}
 }
+
+func TestCostAmplificationWarnResolvesInheritedAndStringTierRoutes(t *testing.T) {
+	home, err := filepath.Abs(repoRootRel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".gsd", "harness-manifest.yaml"), []byte("schema_version: \"1.1.0\"\ngsd_version: \"1.6.0\"\nartifacts: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Ship inherits from tier2 ("claude-opus-5") while tier3 is a plain string ("claude-opus-5") without acknowledgment.
+	cfgUnack := "schema_version: \"1.5.0\"\npreset: full\nmodel_routing:\n  tier1: claude-haiku-5.5\n  tier2:\n    model: claude-opus-5\n  tier3: claude-opus-5\n  ship: {}\n"
+	if err := os.WriteFile(filepath.Join(ws, ".gsd", "config.yaml"), []byte(cfgUnack), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := VerifyWorkspaceMap(ws, home, "")
+	if err != nil {
+		t.Fatalf("VerifyWorkspaceMap failed: %v", err)
+	}
+	foundWarn := false
+	warns, _ := rep["warnings"].([]map[string]any)
+	for _, w := range warns {
+		if w["kind"] == "COST_AMPLIFICATION_WARN" {
+			foundWarn = true
+			break
+		}
+	}
+	if !foundWarn {
+		t.Fatalf("expected COST_AMPLIFICATION_WARN when Ship inherits tier3 Frontier family without acknowledgment, got warnings=%v", rep["warnings"])
+	}
+
+	// Setting cost_override_acknowledged: true suppresses COST_AMPLIFICATION_WARN.
+	cfgAck := "schema_version: \"1.5.0\"\npreset: full\nmodel_routing:\n  tier1: claude-haiku-5.5\n  tier2:\n    model: claude-opus-5\n  tier3: claude-opus-5\n  ship:\n    cost_override_acknowledged: true\n"
+	if err := os.WriteFile(filepath.Join(ws, ".gsd", "config.yaml"), []byte(cfgAck), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repAck, err := VerifyWorkspaceMap(ws, home, "")
+	if err != nil {
+		t.Fatalf("VerifyWorkspaceMap ack failed: %v", err)
+	}
+	warnsAck, _ := repAck["warnings"].([]map[string]any)
+	for _, w := range warnsAck {
+		if w["kind"] == "COST_AMPLIFICATION_WARN" {
+			t.Fatalf("expected COST_AMPLIFICATION_WARN to be suppressed when cost_override_acknowledged: true, got %v", w)
+		}
+	}
+}
+
