@@ -24,6 +24,8 @@ plan_revision: 2
 verdict: PASS
 ---
 
+# Wave 2 TOON and Output Shaper Plan Review
+
 ## Latest Review Summary
 
 ## Plan Review
