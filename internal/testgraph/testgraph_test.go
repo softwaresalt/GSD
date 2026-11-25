@@ -509,11 +509,26 @@ func TestArtifactEdgesAndDAGInnerLoop(t *testing.T) {
 		t.Fatalf("expected consumer workspace .gsd/config.yaml change to fall back to full suite, got %+v", selConsumerCfg)
 	}
 
-	// Invalid configured target in .gsd/config.yaml fails closed at Build time.
+	// Invalid configured target in .gsd/config.yaml (with schema_version 1.5.0) fails closed at Build time with target-specific error.
 	badWS := setupGoWorkspaceFixture(t)
-	writeFile(t, badWS, ".gsd/config.yaml", "test_graph:\n  artifact_edges:\n    - glob: \"migrations/**\"\n      targets: [\"./pkg/does-not-exist\"]\n")
-	if _, err := Build(badWS, "bad-edges", ""); err == nil {
-		t.Fatal("expected Build to fail closed on unknown test_graph.artifact_edges target")
+	writeFile(t, badWS, ".gsd/config.yaml", "schema_version: \"1.5.0\"\ntest_graph:\n  artifact_edges:\n    - glob: \"migrations/**\"\n      targets: [\"./pkg/does-not-exist\"]\n")
+	if _, err := Build(badWS, "bad-edges", ""); err == nil || !strings.Contains(err.Error(), "./pkg/does-not-exist") || !strings.Contains(err.Error(), "unknown target node") {
+		t.Fatalf("expected Build to fail closed naming unknown target ./pkg/does-not-exist, got %v", err)
+	}
+
+	// Pre-1.5.0 config carrying test_graph block fails closed at version check.
+	pre15WS := setupGoWorkspaceFixture(t)
+	writeFile(t, pre15WS, ".gsd/config.yaml", "schema_version: \"1.4.0\"\ntest_graph:\n  artifact_edges:\n    - glob: \"migrations/**\"\n      targets: [\"./pkg/b\"]\n")
+	if _, err := Build(pre15WS, "pre15-edges", ""); err == nil || !strings.Contains(err.Error(), "requires schema_version \"1.5.0\"") {
+		t.Fatalf("expected pre-1.5.0 test_graph config to fail closed at version check, got %v", err)
+	}
+
+	// Configured --runner (e.g. "npm test" or "npx jest") is honored for both selective runs and global-manifest fallback.
+	if got := normalizeBaseRunner("typescript", "npm test"); got != "npm test --" {
+		t.Fatalf("expected typescript 'npm test' runner to normalize to 'npm test --', got %q", got)
+	}
+	if fb := SelectImpacted(consumerG, []string{"go.mod"}, false, "npm test"); fb.Command != "npm test" {
+		t.Fatalf("expected explicit --runner 'npm test' to be preserved on FullSuiteFallback, got %q", fb.Command)
 	}
 
 	// Recursive ** glob segment matching across 0, 1, and multiple directory levels.

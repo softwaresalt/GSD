@@ -1057,6 +1057,23 @@ func normalizeBaseRunner(lang, baseRunnerCmd string) string {
 	}
 	if lang == "go" && strings.HasSuffix(trimmed, "./...") {
 		trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, "./..."))
+	} else if lang == "typescript" && (trimmed == "npm test" || trimmed == "pnpm test") {
+		trimmed = trimmed + " --"
+	} else if lang == "rust" && strings.HasSuffix(trimmed, "--workspace") {
+		trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, "--workspace"))
+	}
+	return trimmed
+}
+
+func fullSuiteFallbackCommand(lang, baseRunnerCmd, runnerPrefix string, allTests []string) string {
+	trimmed := strings.TrimSpace(baseRunnerCmd)
+	if trimmed != "" {
+		if strings.HasSuffix(trimmed, "./...") || trimmed == "npm test" || trimmed == "pnpm test" || trimmed == "yarn test" || strings.Contains(trimmed, "--workspace") {
+			return trimmed
+		}
+	}
+	if len(allTests) > 0 {
+		return runnerPrefix + " " + strings.Join(allTests, " ")
 	}
 	return trimmed
 }
@@ -1122,10 +1139,7 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 	for _, f := range combined {
 		base := path.Base(f)
 		if globalTriggerFiles[f] || globalTriggerFiles[base] {
-			cmd := ""
-			if len(allTests) > 0 {
-				cmd = runnerPrefix + " " + strings.Join(allTests, " ")
-			}
+			cmd := fullSuiteFallbackCommand(g.Language, baseRunnerCmd, runnerPrefix, allTests)
 			return SelectionResult{
 				SchemaVersion:     SchemaVersion,
 				ShipmentID:        g.ShipmentID,
@@ -1171,10 +1185,7 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 			}
 		}
 		if f == ".gsd/config.yaml" && matchedEdgeTargets == 0 {
-			cmd := ""
-			if len(allTests) > 0 {
-				cmd = runnerPrefix + " " + strings.Join(allTests, " ")
-			}
+			cmd := fullSuiteFallbackCommand(g.Language, baseRunnerCmd, runnerPrefix, allTests)
 			return SelectionResult{
 				SchemaVersion:     SchemaVersion,
 				ShipmentID:        g.ShipmentID,
@@ -1203,10 +1214,7 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 			nodeID = f
 		}
 		if _, exists := g.Nodes[nodeID]; !exists {
-			cmd := ""
-			if len(allTests) > 0 {
-				cmd = runnerPrefix + " " + strings.Join(allTests, " ")
-			}
+			cmd := fullSuiteFallbackCommand(g.Language, baseRunnerCmd, runnerPrefix, allTests)
 			return SelectionResult{
 				SchemaVersion:     SchemaVersion,
 				ShipmentID:        g.ShipmentID,

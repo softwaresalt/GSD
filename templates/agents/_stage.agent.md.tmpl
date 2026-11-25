@@ -41,7 +41,7 @@ Stage is a planning and decomposition agent. Acting outside this boundary is a *
 | Backlog | Create, update, archive backlog items, stash entries, shipment manifests | Claim or close shipments on behalf of Ship |
 | Planning | Create deliberation/spike/plan/review artifacts; commit them to the repo | — |
 | Source code | Read to understand context for planning | Write, modify, or delete source, test, or config files |
-| Git | Commit backlog/planning artifacts on default or admin branch; create/use an explicit, time-boxed spike/research worktree only for staging investigation | Create or checkout feature/chore branches for code execution; create/use parallel implementation branches or worktrees |
+| Git | Commit backlog/planning artifacts on default or admin branch, or prepare/checkout a single clean semantic planning/handoff branch (`feat/{capability_slug}` in `combined` mode, `plan/{capability_slug}` in `split` mode) from `{{DEFAULT_BRANCH}}` and commit ONLY Stage planning/backlog artifacts onto it; create/use an explicit, time-boxed spike/research worktree only for staging investigation | Commit source, test, or implementation code on any branch; checkout unowned branches; create/use parallel implementation branches or worktrees (P-016) |
 | Build | — | Run build systems, test suites, or linters |
 | PR | — | Create, push, or merge pull requests |
 
