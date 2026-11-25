@@ -37,12 +37,17 @@ func TestMCPJsonKBDBDirectReadOnlyPosture(t *testing.T) {
 	}
 	cmdStr, _ := kbdb["command"].(string)
 	cmdNorm := strings.ReplaceAll(cmdStr, `\`, "/")
-	if cmdNorm != "kbdb" && cmdNorm != "./.bin/kbdb.exe" {
-		t.Errorf("command = %v, want kbdb or ./.bin/kbdb.exe", kbdb["command"])
-	}
-	wantArgs := []any{"serve", "--read-only"}
-	if !reflect.DeepEqual(kbdb["args"], wantArgs) {
-		t.Errorf("args = %v, want %v", kbdb["args"], wantArgs)
+	direct := cmdNorm == "kbdb" || cmdNorm == "./.bin/kbdb.exe"
+	directArgs := reflect.DeepEqual(kbdb["args"], []any{"serve", "--read-only"})
+	shimArgs := reflect.DeepEqual(kbdb["args"], []any{
+		".copilot/kbdb-mcp-shim.cjs",
+		"./.bin/kbdb.exe",
+		"serve",
+		"--read-only",
+	})
+	shim := cmdNorm == "./.bin/bun.exe" && shimArgs
+	if (!direct || !directArgs) && !shim {
+		t.Errorf("command and args = %v %v, want local KBDB direct or Bun shim posture", kbdb["command"], kbdb["args"])
 	}
 	if kbdb["x-kbdb-managed"] != true {
 		t.Errorf("x-kbdb-managed = %v, want true", kbdb["x-kbdb-managed"])

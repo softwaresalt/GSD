@@ -40,8 +40,15 @@ func TestWorkspaceMCPLocalExecutables(t *testing.T) {
 				t.Fatalf("MCP command must use the workspace .bin directory, got %q", server.Command)
 			}
 			if name == "kbdb" {
-				if command != "./.bin/kbdb.exe" || !reflect.DeepEqual(server.Args, []string{"serve", "--read-only"}) {
-					t.Fatalf("KBDB server must invoke direct native local executable with serve --read-only, got %s %v", server.Command, server.Args)
+				direct := command == "./.bin/kbdb.exe" && reflect.DeepEqual(server.Args, []string{"serve", "--read-only"})
+				shim := command == "./.bin/bun.exe" && reflect.DeepEqual(server.Args, []string{
+					".copilot/kbdb-mcp-shim.cjs",
+					"./.bin/kbdb.exe",
+					"serve",
+					"--read-only",
+				})
+				if !direct && !shim {
+					t.Fatalf("KBDB server must invoke a workspace-local native executable or Bun shim with serve --read-only, got %s %v", server.Command, server.Args)
 				}
 			}
 			if name == "context7" || name == "tavily" {

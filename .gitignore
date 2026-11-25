@@ -21,6 +21,9 @@ go.work.sum
 *.pui
 *.code-workspace
 *.copilot
+!/.copilot/
+/.copilot/*
+!/.copilot/kbdb-mcp-shim.cjs
 *.pyc
 .gsd/staging/
 .gsd/gates/

@@ -291,8 +291,8 @@ func TestGitmodulesAndBacklogIntegrity(t *testing.T) {
 		t.Fatalf("failed to read .gitmodules: %v", err)
 	}
 	gmCount := strings.Count(string(gmRaw), "[submodule ")
-	if gmCount != 17 {
-		t.Errorf("expected 17 submodules in .gitmodules, got %d", gmCount)
+	if gmCount != 18 {
+		t.Errorf("expected 18 submodules in .gitmodules, got %d", gmCount)
 	}
 
 	// Count queue plus archive: completed tasks move to the archive, so the combined total is

@@ -66,3 +66,7 @@
 	path = references/akv
 	url = https://github.com/thu-nics/AKV.git
 	branch = main
+[submodule "references/verus-proof"]
+	path = references/verus-proof
+	url = https://github.com/microsoft/verus-proof-synthesis.git
+	branch = main

@@ -8,8 +8,8 @@
     },
     "kbdb": {
       "type": "stdio",
-      "command": ".\\.bin\\kbdb.exe",
-      "args": ["serve", "--read-only"],
+      "command": "./.bin/bun.exe",
+      "args": [".copilot/kbdb-mcp-shim.cjs", "./.bin/kbdb.exe", "serve", "--read-only"],
       "x-kbdb-managed": true,
       "tools": ["*"]
     },
