@@ -22,6 +22,8 @@ Feature PR #120 merged as two-parent merge commit
 `a750d5d42ab9213e121e98ca487f86d974c10154`. The immutable final
 code-affecting feature HEAD is
 `f6624878463a3dab82b45223286e01869518e643`.
+These are immutable observations; mutable closure-PR readiness owns the
+current-HEAD claim.
 
 Shipment `248-S` delivered Feature `241-F`: the native Go TOON SPEC v4.4
 codec, adaptive JSON fallback, TOON CLI/MCP projections, the `gsd format toon`
@@ -56,6 +58,8 @@ adapter, and the TokenMasterX output shaper.
 - Approval: the operator explicitly approved `248-S replace-pre-close and
   cascade-close retry` for the restored checkpoint
   `checkpoint-20261125-092947.json`.
+- Immutable operator disposition:
+  `docs/closure/evidence/248-S-241-F-operator-approval.json`.
 - Result: applied successfully; close postconditions passed.
 - Rollback: any later release regression uses a P-009 two-parent merge revert.
   Closure-state corruption follows the shipment-reconcile approval-gated
@@ -65,6 +69,10 @@ adapter, and the TokenMasterX output shaper.
 
 - Required CLI smoke probe passed: the packaged `gsd` help surface exits `0`.
 - `go vet ./...` passed.
+- `go test -count=1 ./internal/verifyworkspace/...` passed on the closure
+  branch, including the carried-forward KBDB direct/shim MCP posture.
+- `go test -count=1 ./internal/startupscript -run
+  "TestWorkspaceMCP|TestWorkspaceBacklogit"` passed.
 - Feature PR #120 required checks passed: `detect code changes`, `markdownlint`,
   `pipeline-topology (ambient)`, `test`, `copilot-review (P-018)`, and `ci gate`.
 - The uniform live checkpoint corpus reduced 22,775 JSON bytes / 5,694 tokens
@@ -115,10 +123,12 @@ Mandatory `compact-context target: all` completed with
 
 ## Documentation Audit
 
-Outcome: `AUDIT_FOLLOWUPS`. The feature audit remains
+Outcome: `AUDIT_FOLLOWUPS`. The closure candidate audit is recorded in
+`docs/reviews/2026-11-25-248-s-closure-delta-audit.md`. The feature audit remains
 `AUDIT_FOLLOWUPS` for the captured Stage-owned compound-reference discrepancy
 `C6FDC6F9`; no in-scope inconsistency remains. The closure delta is covered by
-the bounded candidate-tree audit performed before the closure PR is opened.
+the bounded candidate-tree audit named in that record and performed before the
+closure PR is opened.
 
 ## Workspace Carry-Forward
 
@@ -141,6 +151,10 @@ the cleaned ignored Part B worktree baseline.
 - `C6FDC6F9`: existing Stage-owned documentation-evidence discrepancy.
 - `74AF1E14`: Wave 3/4 single-branch Draft-PR-to-ready closure architecture
   capture.
+- `52C8BF78`: preserve `supersedes_run_id` across replace-then-mutate
+  cascade-close finalization.
+- `DB2E092B`: existing Stage-owned archived `harness_status` lifecycle
+  currency finding; reused, not recaptured.
 
 ## Outcome
 

@@ -16,6 +16,8 @@ const child = spawn(command, args, {
 let initializeId;
 let initializeResponseSeen = false;
 let initializedSent = false;
+let initializedPending = false;
+let childClosed = false;
 const queuedClientMessages = [];
 
 function parseMessage(line) {
@@ -27,6 +29,9 @@ function parseMessage(line) {
 }
 
 function writeToChild(line) {
+  if (childClosed || child.stdin.destroyed || !child.stdin.writable) {
+    return;
+  }
   child.stdin.write(`${line}\n`);
 }
 
@@ -46,11 +51,15 @@ function sendInitialized() {
 }
 
 function flushQueuedClientMessages() {
-  if (!initializeResponseSeen || queuedClientMessages.length === 0) {
+  if (
+    !initializeResponseSeen ||
+    (queuedClientMessages.length === 0 && !initializedPending)
+  ) {
     return;
   }
 
   sendInitialized();
+  initializedPending = false;
   for (const line of queuedClientMessages.splice(0)) {
     writeToChild(line);
   }
@@ -82,9 +91,12 @@ clientLines.on('line', (line) => {
   }
 
   if (message?.method === 'notifications/initialized') {
+    if (initializeId !== undefined && !initializeResponseSeen) {
+      initializedPending = true;
+      return;
+    }
     if (!initializedSent) {
-      writeToChild(line);
-      initializedSent = true;
+      sendInitialized();
     }
     return;
   }
@@ -102,7 +114,9 @@ clientLines.on('line', (line) => {
 });
 
 clientLines.on('close', () => {
-  child.stdin.end();
+  if (!childClosed && !child.stdin.destroyed) {
+    child.stdin.end();
+  }
 });
 
 const serverLines = readline.createInterface({
@@ -123,17 +137,34 @@ serverLines.on('line', (line) => {
 
 child.stderr.pipe(process.stderr);
 
+child.stdin.on('error', (error) => {
+  if (!childClosed) {
+    console.error(`Failed to write to kbdb MCP server: ${error.message}`);
+    process.exitCode = 2;
+  }
+});
+
+function finishChild(code, message) {
+  if (childClosed) {
+    return;
+  }
+  childClosed = true;
+  process.exitCode = code;
+  if (message) {
+    console.error(message);
+  }
+  clientLines.close();
+  process.stdin.destroy();
+}
+
 child.on('error', (error) => {
-  console.error(`Failed to launch kbdb MCP server: ${error.message}`);
-  process.exitCode = 2;
+  finishChild(2, `Failed to launch kbdb MCP server: ${error.message}`);
 });
 
 child.on('close', (code, signal) => {
   if (signal) {
-    console.error(`kbdb MCP server terminated by signal ${signal}`);
-    process.exitCode = 2;
-    return;
+    finishChild(2, `kbdb MCP server terminated by signal ${signal}`);
+  } else {
+    finishChild(code ?? 0);
   }
-
-  process.exitCode = code ?? 0;
 });

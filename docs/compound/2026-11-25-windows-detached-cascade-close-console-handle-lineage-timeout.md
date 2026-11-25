@@ -2,7 +2,7 @@
 title: "Windows detached cascade close can stall Git ancestry through consoleless process lineage"
 problem_type: subprocess-runtime-failure
 category: cascade-close-runtime-learning
-root_cause: "A Windows DETACHED_PROCESS supervisor gives backlogit and its Git for Windows descendants no console handle. The descendant ancestry probe can spend its first initialization interval on console-handle setup and exceed backlogit's 10-second member-evidence lineage deadline even though the same ancestry command completes immediately in an attached console."
+root_cause: "Operator-observed Windows reproduction: a DETACHED_PROCESS supervisor gave backlogit and its Git for Windows descendants no console handle, and that detached run exhausted backlogit's 10-second member-evidence lineage deadline while the same ancestry command completed immediately in an attached console. The later successful retry also pre-wrote the commit graph, so the evidence is a high-confidence substrate diagnosis with a confounded remediation pair, not an isolated controlled benchmark."
 resolution_type: process-and-runtime
 severity: high
 component: "shipment cascade-close / detach_windows.go / Git for Windows lineage"
@@ -33,9 +33,12 @@ No backlog mutation occurred.
 ## Root cause
 
 The detached supervisor used `DETACHED_PROCESS`, so Git for Windows inherited a
-consoleless process lineage. Console-handle initialization could consume the
-lineage budget before Git performed the ancestry lookup. Treating the timeout
-as a backlog-invariants failure would misdiagnose the process substrate.
+consoleless process lineage. In the observed run, console-handle
+initialization is the leading diagnosis for the 10-second lineage timeout;
+the successful retry combined attached execution with a pre-written commit
+graph, so this is not a controlled one-variable experiment. Treating the
+timeout as a backlog-invariants failure would still misdiagnose the observable
+process condition.
 
 ## Remediation
 

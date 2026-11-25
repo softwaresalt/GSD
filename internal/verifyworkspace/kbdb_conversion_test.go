@@ -49,6 +49,15 @@ func TestMCPJsonKBDBDirectReadOnlyPosture(t *testing.T) {
 	if (!direct || !directArgs) && !shim {
 		t.Errorf("command and args = %v %v, want local KBDB direct or Bun shim posture", kbdb["command"], kbdb["args"])
 	}
+	if shim {
+		info, err := os.Stat(filepath.Join(repoRootRel, ".copilot", "kbdb-mcp-shim.cjs"))
+		if err != nil {
+			t.Fatalf("KBDB shim is not a workspace-local regular file: %v", err)
+		}
+		if !info.Mode().IsRegular() {
+			t.Fatal("KBDB shim must be a regular file")
+		}
+	}
 	if kbdb["x-kbdb-managed"] != true {
 		t.Errorf("x-kbdb-managed = %v, want true", kbdb["x-kbdb-managed"])
 	}

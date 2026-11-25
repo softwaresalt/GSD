@@ -1,9 +1,12 @@
 ---
 title: "248-S post-merge closure compacted memory"
-doc_type: memory-compacted
-date: "2026-11-25"
-feature_id: "241-F"
+doc_type: compacted-memory
 shipment_id: "248-S"
+feature_id: "241-F"
+created_at: "2026-11-25T16:50:00Z"
+source_archive:
+  - "docs/archive/memory/2026-11-25-stage-248-s-wave2-toon-and-output-shaper.md"
+  - "docs/archive/memory/2026-11-25-ship-248-s-wave2-toon-and-output-shaper.md"
 ---
 
 # 248-S Post-Merge Closure Compacted Memory

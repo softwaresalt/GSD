@@ -1,12 +1,15 @@
 package startupscript
 
 import (
+	"bufio"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -50,6 +53,16 @@ func TestWorkspaceMCPLocalExecutables(t *testing.T) {
 				if !direct && !shim {
 					t.Fatalf("KBDB server must invoke a workspace-local native executable or Bun shim with serve --read-only, got %s %v", server.Command, server.Args)
 				}
+				if shim {
+					shimPath := filepath.Join("..", "..", filepath.FromSlash(server.Args[0]))
+					info, err := os.Stat(shimPath)
+					if err != nil {
+						t.Fatalf("KBDB shim is not a workspace-local regular file: %v", err)
+					}
+					if !info.Mode().IsRegular() {
+						t.Fatal("KBDB shim must be a regular file")
+					}
+				}
 			}
 			if name == "context7" || name == "tavily" {
 				if command != "./.bin/bun.exe" || len(server.Args) == 0 || server.Args[0] != "--no-install" {
@@ -83,5 +96,86 @@ func TestWorkspaceBacklogitCLIExecutable(t *testing.T) {
 	}
 	if binary := strings.ReplaceAll(registry.CLI.Binary, `\`, "/"); binary != "./.bin/backlogit.exe" {
 		t.Fatalf("backlog operations must select the workspace-local executable, got %q", registry.CLI.Binary)
+	}
+}
+
+func TestWorkspaceKBDBShimInitializationOrderingAndChildExit(t *testing.T) {
+	runtimePath, err := exec.LookPath("node")
+	if err != nil {
+		runtimePath = filepath.Join("..", "..", ".bin", "bun.exe")
+		if _, statErr := os.Stat(runtimePath); statErr != nil {
+			t.Skip("neither node nor the workspace Bun runtime is available")
+		}
+	}
+
+	childPath := filepath.Join(t.TempDir(), "fake-kbdb-child.cjs")
+	childScript := `const readline = require('node:readline');
+let timer;
+const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+lines.on('line', (line) => {
+  const message = JSON.parse(line);
+  if (message.method === 'initialize') {
+    timer = setTimeout(() => {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18' } }) + '\n');
+    }, 50);
+    return;
+  }
+  if (message.method === 'notifications/initialized') {
+    clearTimeout(timer);
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'probe/initialized-after-response' }) + '\n');
+    setTimeout(() => process.exit(0), 10);
+  }
+});
+`
+	if err := os.WriteFile(childPath, []byte(childScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	shimPath := filepath.Join("..", "..", ".copilot", "kbdb-mcp-shim.cjs")
+	cmd := exec.Command(runtimePath, shimPath, runtimePath, childPath)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`
+	initialized := `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`
+	if _, err := stdin.Write([]byte(initialize + "\n" + initialized + "\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	scanner := bufio.NewScanner(stdout)
+	lines := make([]string, 0, 2)
+	for scanner.Scan() {
+		lines = append(lines, scanner.Text())
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("shim failed: %v\n%s", err, stderr.String())
+	}
+	if len(lines) != 2 {
+		t.Fatalf("shim emitted %d lines, want initialize response plus post-initialize probe: %v", len(lines), lines)
+	}
+	if !strings.Contains(lines[1], "probe/initialized-after-response") {
+		t.Fatalf("shim forwarded initialized before the child response or lost it: %v", lines)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for cmd.ProcessState == nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if cmd.ProcessState == nil || !cmd.ProcessState.Exited() {
+		t.Fatal("shim did not exit after its child exited")
 	}
 }

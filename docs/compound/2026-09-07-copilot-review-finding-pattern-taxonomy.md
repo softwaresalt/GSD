@@ -158,7 +158,7 @@ signal, not a comment.**
   memory still stated `.gsd/config.yaml` remained uncommitted carry-forward
   state; remediated in `ae3adc2c` by qualifying the implementation-phase note.
 
-### RC-3 — Unsatisfied producer contract (5)
+### RC-3 — Unsatisfied producer contract (7)
 
 A required artifact/section/source-scan the governing contract names was
 never produced, or produced from only some of its required inputs. PR #436:
