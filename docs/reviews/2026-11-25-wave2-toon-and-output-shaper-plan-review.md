@@ -7,17 +7,48 @@ attempts:
       p1_open: 5
       plan_revision: 1
       verdict: FAIL
+    - artifact: docs/reviews/2026-11-25-wave2-toon-and-output-shaper-plan-review.md
+      attempt: 2
+      dispatch_mode: multi-agent
+      p0_open: 0
+      p1_open: 0
+      plan_revision: 2
+      verdict: PASS
 latest_artifact: docs/reviews/2026-11-25-wave2-toon-and-output-shaper-plan-review.md
-latest_attempt: 1
+latest_attempt: 2
 p0_open: 0
-p1_open: 5
+p1_open: 0
 plan_id: wave2-toon-and-output-shaper
 plan_path: docs/plans/2026-11-25-wave2-toon-and-output-shaper-plan.md
-plan_revision: 1
-verdict: FAIL
+plan_revision: 2
+verdict: PASS
 ---
 
 ## Latest Review Summary
+
+## Plan Review
+
+* `dispatch_mode: multi-agent`
+* `decision: PASS`
+* **Attempt**: `2` (reviewed `plan_revision: 2`, delta pass following Pass 1 commit `5472335`)
+* **Open Counts**: `P0: 0`, `P1: 0`, `P2: 0` (all Pass 1 `P1`/`P2` items and Pass 2 Go 1.24 / SPEC v4.4 delta refinements folded in place into `revision: 2`)
+* **Plan Hardening Check (`P-006`)**: Required (`Requires plan hardening: yes`) and satisfied (`FM-W2-1`..`FM-W2-5`, 3-threat model bounds, and `strict-safety` `ProposedAction` / `ActionRisk` / `ActionResult` ledger `PA-W2-1`..`PA-W2-3` complete).
+
+### Persona Coverage & Consensus (`Pass 2 — Targeted Delta & Multi-Model Consensus`)
+
+| Persona | Route / Mode | Pass 2 Delta Verdict | Resolution Summary |
+|---|---|---|---|
+| `Architecture Strategist` | Subagent (`anchor_review`: `gpt-6.2-sol`, `high`) | `Unique` delta items folded in place -> `0` open `P0`/`P1` | Verified `Encode` vs `EncodeAdaptive` separation, `ShapePure` vs `Shape` split, and single-owner MCP `stdin`; its 4 Go 1.24 / SPEC v4.4 edge refinements (empty TOON `{}` root + canonical decimal values, `mcpTOONTextWriter` `io.Closer` + native `--help` forwarding, `Guard`+`NavCap` joint prefix fallback + `<= 240B` clipped failure locus, and Go 1.24 `logsRoot.OpenFile` `O_EXCL` commit + reachability check) are incorporated verbatim in `revision: 2`. |
+| `Security Lens Reviewer` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`) | Confirmed all 3 Pass 1 `P1`s and `strict-safety` / quota `P2`s resolved; its Go 1.24 `logsRoot.OpenFile` `O_EXCL` + post-`EvalSymlinks` UNC re-check advisories are folded in place. |
+| `Agent-Native Parity Reviewer` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`) | Confirmed single-owner MCP `stdin` + startup `--default-format`/`GSD_MCP_DEFAULT_FORMAT` (`D6`/`FM-3` reconciled) and `runCheckpointWithFormat`/`runOpWithFormat` parity; `MCPUsage` and `io.Closer` advisories folded in place. |
+| `Constitution Reviewer` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`) | Confirmed Principle I–XI and `P-001`..`P-021` compliance (`P-004` compilable RED stubs, `P-011` semantic branch `feat/toon-and-output-shaper`, `P-021 C5` non-retiring stash refs). |
+| `Scope Boundary Auditor` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`) | Confirmed 100% Wave 2 scope (`AC5`, `AC6`, `AC8`), zero Wave 3/4 scope creep, `<= 3` files/unit width isolation, and `947C9FD0`/`E547CB70` stash retention. |
+| `Python Reviewer` (Go 1.24 rubric) | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`) | Confirmed Go 1.24 API signatures, bounds, and static/lint/build verification; its 3 `P2` advisories (`{}` empty TOON decode, `mcpTOONTextWriter` `io.Closer`/`json.RawMessage`, Go 1.24 `os.Root` `O_EXCL`) are folded in place. |
+| `Learnings Researcher` | Subagent (`Step 1.8`) | `PASS` | All 13 relevant `docs/compound/` learnings mapped and enforced. |
+
+### Harvest Admission Gate
+
+* `HARVEST_ADMITTED`: `verdict: PASS` recorded at `latest_attempt: 2` matching current frontmatter `revision: 2` with `dispatch_mode: multi-agent` across all 7 personas.
 
 ## Plan Review
 
