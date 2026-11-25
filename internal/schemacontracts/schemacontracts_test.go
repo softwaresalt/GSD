@@ -412,3 +412,102 @@ func TestHarnessConfig1_4_0EscalationChainSchemaAndPreserved1_3_0Mirror(t *testi
 		t.Fatalf("%s: each harness-config schema must pin its own schema_version", cfg140Marker)
 	}
 }
+
+func TestHarnessConfig1_5_0WorkflowAndTestGraphSchema(t *testing.T) {
+	root := repoRoot(t)
+	if !SupportsWorkflowRefactorSchemaVersion("1.5.0") || SupportsWorkflowRefactorSchemaVersion("1.4.0") || SupportsWorkflowRefactorSchemaVersion("1.3.0") {
+		t.Fatal("SupportsWorkflowRefactorSchemaVersion must be true only for 1.5.0")
+	}
+	if !SupportsEscalationChainSchemaVersion("1.5.0") {
+		t.Fatal("1.5.0 must also support escalation.chain features")
+	}
+	if s := SummarizeSchemaContract("config", ".gsd/config.yaml", map[string]any{"schema_version": "1.5.0"}); s["status"] != "current" {
+		t.Fatalf("expected 1.5.0 config status=current, got %+v", s)
+	}
+
+	// Immutable 1.4.0 mirror must reject 1.5.0-only keys.
+	doc140WithWorkflow := map[string]any{
+		"schema_version": "1.4.0",
+		"workflow":       map[string]any{"pr_mode": "combined"},
+	}
+	if errs, err := jsonschema.ValidateFile(filepath.Join(root, "schemas", "harness-config.schema.json"), doc140WithWorkflow); err != nil || len(errs) == 0 {
+		t.Fatalf("root schema must reject workflow block when schema_version is 1.4.0, errs=%v err=%v", errs, err)
+	}
+	if vgErrs := CheckVersionGatedContractFeatures("config", doc140WithWorkflow); len(vgErrs) == 0 {
+		t.Fatal("CheckVersionGatedContractFeatures must reject workflow block on 1.4.0 config")
+	}
+	if vgErrs := CheckVersionGatedContractFeatures("config", map[string]any{"schema_version": "1.3.0", "test_graph": map[string]any{}}); len(vgErrs) == 0 {
+		t.Fatal("CheckVersionGatedContractFeatures must reject test_graph block on 1.3.0 config")
+	}
+
+	valid150 := map[string]any{
+		"schema_version": "1.5.0",
+		"workflow": map[string]any{
+			"pr_mode":                      "combined",
+			"enforce_session_per_shipment": true,
+			"output_format_llm":            "toon",
+		},
+		"test_graph": map[string]any{
+			"artifact_edges": []any{
+				map[string]any{
+					"glob":       "migrations/**",
+					"targets":    []any{"./pkg/db"},
+					"transitive": true,
+				},
+			},
+		},
+		"model_routing": map[string]any{
+			"ship": map[string]any{
+				"model_family":               "mai-code-2",
+				"model_provider":             "microsoft",
+				"reasoning_effort":           "medium",
+				"context_tier":               "default",
+				"cost_override_acknowledged": true,
+				"escalation": map[string]any{
+					"chain": []any{map[string]any{"route": "tier3"}},
+				},
+			},
+		},
+	}
+	for _, schemaPath := range []string{
+		filepath.Join(root, "schemas", "harness-config.schema.json"),
+		filepath.Join(root, "schemas", "harness-config", "1.5.0.schema.json"),
+	} {
+		errs, err := jsonschema.ValidateFile(schemaPath, valid150)
+		if err != nil {
+			t.Fatalf("validate %s: %v", schemaPath, err)
+		}
+		if len(errs) != 0 {
+			t.Fatalf("expected valid 1.5.0 config on %s, got %+v", schemaPath, errs)
+		}
+	}
+
+	// Invalid pr_mode, empty artifact_edges targets, or unknown workflow key must fail closed.
+	for name, bad := range map[string]map[string]any{
+		"bad-pr-mode": {
+			"schema_version": "1.5.0",
+			"workflow":       map[string]any{"pr_mode": "three-prs"},
+		},
+		"unknown-workflow-key": {
+			"schema_version": "1.5.0",
+			"workflow":       map[string]any{"pr_mode": "split", "extra": true},
+		},
+		"empty-edge-targets": {
+			"schema_version": "1.5.0",
+			"test_graph": map[string]any{
+				"artifact_edges": []any{map[string]any{"glob": "a/**", "targets": []any{}}},
+			},
+		},
+		"wrong-version-on-150-mirror": {
+			"schema_version": "1.4.0",
+		},
+	} {
+		errs, err := jsonschema.ValidateFile(filepath.Join(root, "schemas", "harness-config", "1.5.0.schema.json"), bad)
+		if err != nil {
+			t.Fatalf("%s: validate error: %v", name, err)
+		}
+		if len(errs) == 0 {
+			t.Fatalf("%s: expected 1.5.0 schema to reject invalid config", name)
+		}
+	}
+}

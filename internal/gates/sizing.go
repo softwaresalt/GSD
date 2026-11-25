@@ -59,8 +59,24 @@ type SizeEstimate struct {
 	SplitRecommendations []string   `json:"split_recommendations"`
 }
 
+// MechanicalBatchThresholds defines expanded file/line bounds for homogeneous mechanical batches
+// (complexity trivial or low) so single-pattern multi-file updates stay in 1-2 cohesive tasks.
+var MechanicalBatchThresholds = map[TShirtSize]SizeThresholdSpec{
+	SizeXS: {MaxFiles: 2, MaxChangedLines: 100, MaxSubsystems: 1, MaxDependencies: 0},
+	SizeS:  {MaxFiles: 10, MaxChangedLines: 500, MaxSubsystems: 2, MaxDependencies: 2},
+	SizeM:  {MaxFiles: 25, MaxChangedLines: 1200, MaxSubsystems: 2, MaxDependencies: 3},
+	SizeL:  {MaxFiles: 25, MaxChangedLines: 1500, MaxSubsystems: 3, MaxDependencies: 5},
+}
+
 // EstimateTaskSize computes deterministic T-shirt size (XS/S/M/L/XL) for a task or diff.
 func EstimateTaskSize(filesCount, estimatedLines, subsystemsCount, dependenciesCount int, maxAllowedSize string) (SizeEstimate, error) {
+	return EstimateTaskSizeWithHomogeneity(filesCount, estimatedLines, subsystemsCount, dependenciesCount, maxAllowedSize, "", "")
+}
+
+// EstimateTaskSizeWithHomogeneity computes deterministic T-shirt size, honoring the homogeneous
+// mechanical batch allowance (up to 25 same-domain files) when batchHomogeneity is "mechanical"
+// and complexity is "", "trivial", or "low".
+func EstimateTaskSizeWithHomogeneity(filesCount, estimatedLines, subsystemsCount, dependenciesCount int, maxAllowedSize, complexity, batchHomogeneity string) (SizeEstimate, error) {
 	if filesCount < 0 || estimatedLines < 0 || subsystemsCount < 0 || dependenciesCount < 0 {
 		return SizeEstimate{}, fmt.Errorf("task sizing inputs must be non-negative integers")
 	}
@@ -73,9 +89,24 @@ func EstimateTaskSize(filesCount, estimatedLines, subsystemsCount, dependenciesC
 		return SizeEstimate{}, fmt.Errorf("invalid max_allowed_size %q; must be one of %v", maxAllowedSize, SizeOrder)
 	}
 
+	normHomogeneity := strings.ToLower(strings.TrimSpace(batchHomogeneity))
+	if normHomogeneity != "" && normHomogeneity != "none" && normHomogeneity != "standard" && normHomogeneity != "mechanical" {
+		return SizeEstimate{}, fmt.Errorf("invalid batch_homogeneity %q; expected none, standard, or mechanical", batchHomogeneity)
+	}
+	normComp := strings.ToLower(strings.TrimSpace(complexity))
+	if normComp != "" && normComp != "trivial" && normComp != "low" && normComp != "medium" && normComp != "high" {
+		return SizeEstimate{}, fmt.Errorf("invalid complexity %q; expected trivial, low, medium, or high", complexity)
+	}
+
+	thresholds := SizeThresholds
+	isMechanicalLow := normHomogeneity == "mechanical" && (normComp == "trivial" || normComp == "low")
+	if isMechanicalLow {
+		thresholds = MechanicalBatchThresholds
+	}
+
 	computedSize := SizeXL
 	for _, candidate := range []TShirtSize{SizeXS, SizeS, SizeM, SizeL} {
-		bounds := SizeThresholds[candidate]
+		bounds := thresholds[candidate]
 		if filesCount <= bounds.MaxFiles &&
 			estimatedLines <= bounds.MaxChangedLines &&
 			subsystemsCount <= bounds.MaxSubsystems &&
@@ -88,26 +119,26 @@ func EstimateTaskSize(filesCount, estimatedLines, subsystemsCount, dependenciesC
 	var reasons []string
 	var splitRecs []string
 	reasons = append(reasons, fmt.Sprintf(
-		"Metrics: files=%d, lines=%d, subsystems=%d, dependencies=%d -> classified as %s.",
-		filesCount, estimatedLines, subsystemsCount, dependenciesCount, computedSize,
+		"Metrics: files=%d, lines=%d, subsystems=%d, dependencies=%d (homogeneity=%s, complexity=%s) -> classified as %s.",
+		filesCount, estimatedLines, subsystemsCount, dependenciesCount, normHomogeneity, normComp, computedSize,
 	))
 
 	exceeded := SizeRank[computedSize] > maxRank
 	splitRequired := computedSize == SizeXL || exceeded
 
 	if splitRequired {
-		lBounds := SizeThresholds[SizeL]
+		lBounds := thresholds[SizeL]
 		if filesCount > lBounds.MaxFiles {
-			splitRecs = append(splitRecs, fmt.Sprintf("File count (%d) exceeds L ceiling (%d): split into per-module or per-directory subtasks.", filesCount, lBounds.MaxFiles))
+			splitRecs = append(splitRecs, fmt.Sprintf("File count (%d) exceeds ceiling (%d): split into per-module or per-directory subtasks.", filesCount, lBounds.MaxFiles))
 		}
 		if estimatedLines > lBounds.MaxChangedLines {
-			splitRecs = append(splitRecs, fmt.Sprintf("Changed lines (%d) exceeds L ceiling (%d): separate scaffolding/interfaces from implementation and tests.", estimatedLines, lBounds.MaxChangedLines))
+			splitRecs = append(splitRecs, fmt.Sprintf("Changed lines (%d) exceeds ceiling (%d): separate scaffolding/interfaces from implementation and tests.", estimatedLines, lBounds.MaxChangedLines))
 		}
 		if subsystemsCount > lBounds.MaxSubsystems {
-			splitRecs = append(splitRecs, fmt.Sprintf("Subsystems touched (%d) exceeds L ceiling (%d): isolate each subsystem boundary into its own task.", subsystemsCount, lBounds.MaxSubsystems))
+			splitRecs = append(splitRecs, fmt.Sprintf("Subsystems touched (%d) exceeds ceiling (%d): isolate each subsystem boundary into its own task.", subsystemsCount, lBounds.MaxSubsystems))
 		}
 		if dependenciesCount > lBounds.MaxDependencies {
-			splitRecs = append(splitRecs, fmt.Sprintf("Dependency fan-in (%d) exceeds L ceiling (%d): introduce an intermediate milestone task to reduce fan-in.", dependenciesCount, lBounds.MaxDependencies))
+			splitRecs = append(splitRecs, fmt.Sprintf("Dependency fan-in (%d) exceeds ceiling (%d): introduce an intermediate milestone task to reduce fan-in.", dependenciesCount, lBounds.MaxDependencies))
 		}
 		if len(splitRecs) == 0 {
 			splitRecs = append(splitRecs, fmt.Sprintf("Task size %s exceeds max allowed size %s: decompose into smaller sequential subtasks.", computedSize, normMax))

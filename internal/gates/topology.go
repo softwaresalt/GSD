@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -29,7 +30,247 @@ const (
 	TokenUnsequencedShipment             = "UNSEQUENCED_SHIPMENT"
 	TokenWorktreeTopologyBlocked         = "WORKTREE_TOPOLOGY_BLOCKED"
 	TokenWorktreeTopologyUnavailable     = "WORKTREE_TOPOLOGY_UNAVAILABLE"
+	TokenStagingManifestNotOnMain        = "STAGING_MANIFEST_NOT_ON_MAIN"
+	TokenWorkflowPRModeInvalid           = "WORKFLOW_PR_MODE_INVALID"
 )
+
+// HasConfiguredWorkflowPRMode reports whether <workspace>/.gsd/config.yaml declares
+// schema_version >= 1.5.0 or explicitly declares workflow.pr_mode (including an invalid
+// value so callers still fail closed on bad config).
+func HasConfiguredWorkflowPRMode(workspace string) bool {
+	cfgCand := filepath.Join(workspace, ".gsd", "config.yaml")
+	if _, err := os.Lstat(cfgCand); err != nil {
+		return false
+	}
+	raw, rErr := containedRegularFile(workspace, cfgCand)
+	if rErr != nil {
+		return true
+	}
+	var root map[string]any
+	if uErr := yaml.Unmarshal(raw, &root); uErr != nil {
+		return true
+	}
+	if sv, _ := root["schema_version"].(string); strings.TrimSpace(sv) == "1.5.0" {
+		return true
+	}
+	if wfRaw, exists := root["workflow"]; exists {
+		if wfMap, ok := wfRaw.(map[string]any); ok {
+			_, hasPRMode := wfMap["pr_mode"]
+			return hasPRMode || strings.TrimSpace(fmt.Sprint(root["schema_version"])) != "1.5.0"
+		}
+		return true
+	}
+	return false
+}
+
+// ResolveWorkflowPRMode resolves workflow.pr_mode ("combined" | "split"), preferring an explicit
+// CLI override over .gsd/config.yaml and defaulting to "combined" when unset.
+func ResolveWorkflowPRMode(workspace, override string) (string, error) {
+	if override != "" {
+		if override != "combined" && override != "split" {
+			return "", fmt.Errorf("%s: invalid pr_mode %q (expected exact lowercase combined or split)", TokenWorkflowPRModeInvalid, override)
+		}
+		return override, nil
+	}
+	cfgCand := filepath.Join(workspace, ".gsd", "config.yaml")
+	if _, err := os.Lstat(cfgCand); err == nil {
+		raw, rErr := containedRegularFile(workspace, cfgCand)
+		if rErr != nil {
+			return "", fmt.Errorf("%s: unreadable .gsd/config.yaml: %w", TokenWorkflowPRModeInvalid, rErr)
+		}
+		var root map[string]any
+		if uErr := yaml.Unmarshal(raw, &root); uErr != nil {
+			return "", fmt.Errorf("%s: invalid YAML in .gsd/config.yaml: %w", TokenWorkflowPRModeInvalid, uErr)
+		}
+		sv, _ := root["schema_version"].(string)
+		sv = strings.TrimSpace(sv)
+		if wfRaw, exists := root["workflow"]; exists {
+			if sv != "1.5.0" {
+				return "", fmt.Errorf("%s: top-level workflow block requires schema_version \"1.5.0\" (got %q)", TokenWorkflowPRModeInvalid, sv)
+			}
+			wfMap, ok := wfRaw.(map[string]any)
+			if !ok {
+				return "", fmt.Errorf("%s: workflow block in .gsd/config.yaml must be a mapping", TokenWorkflowPRModeInvalid)
+			}
+			if prModeRaw, hasKey := wfMap["pr_mode"]; hasKey {
+				modeStr, isStr := prModeRaw.(string)
+				if !isStr || (modeStr != "combined" && modeStr != "split") {
+					return "", fmt.Errorf("%s: invalid workflow.pr_mode %v in .gsd/config.yaml (expected exact \"combined\" or \"split\")", TokenWorkflowPRModeInvalid, prModeRaw)
+				}
+				return modeStr, nil
+			}
+		}
+	}
+	return "combined", nil
+}
+
+// EvaluatePRModeStagingAdmission enforces workflow.pr_mode ("combined" vs "split") staging manifest
+// admission at pre_claim: "split" requires the shipment manifest to be merged onto main (origin/<default>
+// when present, else <default>), whereas "combined" admits a shipment manifest cleanly committed on
+// the active branch HEAD for single-PR Stage+Ship execution.
+func EvaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride string) TopologyCheck {
+	mode, err := ResolveWorkflowPRMode(workspace, prModeOverride)
+	check := TopologyCheck{
+		Name:    "pr_mode_staging_admission",
+		Status:  "pass",
+		Details: map[string]any{"pr_mode": mode},
+	}
+	if err != nil {
+		check.Status, check.Token, check.Message = "blocked", TokenWorkflowPRModeInvalid, err.Error()
+		return check
+	}
+	check.Message = fmt.Sprintf("pr_mode=%s staging admission not applicable in phase %s", mode, phase)
+	if shipmentID == "" || !safeBacklogID(shipmentID) || (phase != "pre_claim" && phase != "lifecycle") {
+		return check
+	}
+	wsAbs, absErr := filepath.Abs(workspace)
+	if absErr != nil {
+		check.Status, check.Token, check.Message = "blocked", TokenStagingManifestNotOnMain, absErr.Error()
+		return check
+	}
+	backlogDir, bErr := backlogroot.Resolve(wsAbs, nil)
+	if bErr != nil {
+		check.Status, check.Token, check.Message = "blocked", TokenStagingManifestNotOnMain, bErr.Error()
+		return check
+	}
+	backlogAbs, bdAbsErr := filepath.Abs(backlogDir)
+	if bdAbsErr == nil {
+		backlogDir = backlogAbs
+	}
+	if realWS, eErr := filepath.EvalSymlinks(wsAbs); eErr == nil {
+		wsAbs = realWS
+	}
+	if realBD, eErr := filepath.EvalSymlinks(backlogDir); eErr == nil {
+		backlogDir = realBD
+	}
+	relBacklog, rErr := filepath.Rel(wsAbs, backlogDir)
+	if rErr != nil || strings.HasPrefix(relBacklog, "..") {
+		check.Status, check.Token, check.Message = "blocked", TokenStagingManifestNotOnMain, "backlog root escapes workspace"
+		return check
+	}
+	manifestRel := filepath.ToSlash(filepath.Join(relBacklog, "queue", shipmentID+".md"))
+	runGit := func(args ...string) (string, int) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		res, execErr := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+			Allowlist: []string{"git"}, Argv: append([]string{"git"}, args...), Dir: wsAbs, Env: SanitizedGitEnv(),
+		})
+		if execErr != nil {
+			return "", 1
+		}
+		return strings.TrimSpace(string(res.Stdout)), res.ExitCode
+	}
+
+	defs := workspaceDefaultBranches(wsAbs)
+	defBranch := "main"
+	if len(defs) > 0 && defs[0] != "" {
+		defBranch = defs[0]
+	}
+
+	if mode == "split" {
+		targetRef := defBranch
+		if _, hasOriginRC := runGit("remote", "get-url", "origin"); hasOriginRC == 0 {
+			if _, rc := runGit("rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+defBranch); rc != 0 {
+				check.Status = "blocked"
+				check.Token = TokenStagingManifestNotOnMain
+				check.Message = fmt.Sprintf("split PR mode requires fetched remote-tracking ref origin/%s before %s", defBranch, phase)
+				return check
+			}
+			targetRef = "origin/" + defBranch
+		}
+		targetBlob, rc := runGit("rev-parse", "--verify", "--quiet", targetRef+":"+manifestRel)
+		if rc != 0 || targetBlob == "" {
+			check.Status = "blocked"
+			check.Token = TokenStagingManifestNotOnMain
+			check.Message = fmt.Sprintf("split PR mode requires %s to be merged on %s before Ship %s", manifestRel, targetRef, phase)
+			return check
+		}
+		if phase == "pre_claim" {
+			headBlob, hrc := runGit("rev-parse", "--verify", "--quiet", "HEAD:"+manifestRel)
+			dirty, drc := runGit("status", "--porcelain", "--", manifestRel)
+			if hrc != 0 || headBlob != targetBlob || drc != 0 || dirty != "" {
+				check.Status = "blocked"
+				check.Token = TokenStagingManifestNotOnMain
+				check.Message = fmt.Sprintf("split PR mode requires %s at HEAD (and working tree) to match merged %s before Ship pre_claim", manifestRel, targetRef)
+				return check
+			}
+		}
+		check.Message = fmt.Sprintf("split PR mode verified %s on %s", manifestRel, targetRef)
+		return check
+	}
+
+	// Combined mode: enforce semantic expected branch ownership in pre_claim/lifecycle while admitting
+	// Orchestrator default-branch pre_claim probes when the shipment's expected branch already carries
+	// the cleanly committed manifest ref.
+	var expectedBranches []string
+	var selectedBranch string
+	if state, found, sErr := LoadShipmentBranchState(wsAbs, shipmentID); sErr == nil && found {
+		if r, rErr := ResolveExpectedBranches(state); rErr == nil {
+			expectedBranches = r.ExpectedBranches
+			selectedBranch = r.SelectedBranch
+		} else {
+			check.Status = "blocked"
+			if strings.Contains(rErr.Error(), TokenBranchContainsBacklogID) {
+				check.Token = TokenBranchContainsBacklogID
+			} else {
+				check.Token = TokenImplementationBranchMalformed
+			}
+			check.Message = rErr.Error()
+			return check
+		}
+	}
+
+	curBranch, brc := runGit("symbolic-ref", "--short", "-q", "HEAD")
+	if phase == "pre_claim" && brc == 0 && slices.Contains(defs, curBranch) {
+		for _, cand := range expectedBranches {
+			if _, rc := runGit("rev-parse", "--verify", "--quiet", "refs/heads/"+cand); rc == 0 {
+				if _, mrc := runGit("cat-file", "-e", cand+":"+manifestRel); mrc == 0 {
+					check.Details["probed_branch"] = cand
+					check.Message = fmt.Sprintf("combined PR mode verified committed %s on branch %s from default-branch probe", manifestRel, cand)
+					return check
+				}
+			}
+		}
+		check.Status = "blocked"
+		check.Token = TokenStagingManifestNotOnMain
+		check.Message = fmt.Sprintf("combined PR mode requires %s to be committed on semantic branch %q before Ship pre_claim (probed from %s)", manifestRel, selectedBranch, curBranch)
+		return check
+	}
+	if brc != 0 || curBranch == "" || slices.Contains(defs, curBranch) {
+		check.Status = "blocked"
+		check.Token = TokenStagingManifestNotOnMain
+		check.Message = fmt.Sprintf("combined PR mode requires an active non-default implementation branch (got %q) in phase %s", curBranch, phase)
+		return check
+	}
+	if semErr := ValidateSemanticBranchSlug(curBranch); semErr != nil {
+		check.Status = "blocked"
+		check.Token = TokenBranchContainsBacklogID
+		check.Message = semErr.Error()
+		return check
+	}
+	if len(expectedBranches) > 0 && !slices.Contains(expectedBranches, curBranch) && !(phase == "lifecycle" && strings.HasPrefix(curBranch, "post-merge/")) {
+		check.Status = "blocked"
+		check.Token = TokenBranchMismatch
+		check.Message = fmt.Sprintf("combined PR mode requires active branch %q to match shipment expected branches %v", curBranch, expectedBranches)
+		return check
+	}
+	if _, rc := runGit("cat-file", "-e", "HEAD:"+manifestRel); rc != 0 {
+		check.Status = "blocked"
+		check.Token = TokenStagingManifestNotOnMain
+		check.Message = fmt.Sprintf("combined PR mode requires %s to be committed on branch HEAD in phase %s", manifestRel, phase)
+		return check
+	}
+	if phase == "pre_claim" {
+		if dirty, rc := runGit("status", "--porcelain", "--", manifestRel); rc != 0 || dirty != "" {
+			check.Status = "blocked"
+			check.Token = TokenStagingManifestNotOnMain
+			check.Message = fmt.Sprintf("combined PR mode requires clean committed %s before Ship pre_claim", manifestRel)
+			return check
+		}
+	}
+	check.Message = fmt.Sprintf("combined PR mode verified committed %s on branch %s", manifestRel, curBranch)
+	return check
+}
 
 type topologyBacklogRecord struct {
 	id, location string

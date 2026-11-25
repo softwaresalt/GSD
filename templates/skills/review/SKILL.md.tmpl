@@ -146,6 +146,8 @@ P-017, this local review record is the authoritative merge-readiness signal:
 
 ## Reviewer Personas
 
+Run this multi-persona review **once at the end of a full Ship cycle** (`End-of-Ship Adversarial Review` over the complete shipment diff, while individual tasks use a fast `rubber-duck` micro-review). **Docs-only persona pruning (overrides `Always-On` below)**: when the candidate diff touches ONLY non-Tier-A documentation or backlog prose (`{{DOCS_ROOT}}/**`, `{{BACKLOG_DIRECTORY}}/**`, `README.md`, `CHANGELOG.md`) and zero source, template, schema, control-plane, or workflow files, this rule **overrides** the default `Always-On` table below — skip language/correctness/maintainability/concurrency/security code personas and dispatch ONLY **Constitution Reviewer**, **Evidence Consistency Reviewer**, **Scope Boundary Auditor**, and **Learnings Researcher** (plus `rubber-duck`).
+
 ### Always-On (every review)
 
 | Persona Subagent | Focus |

@@ -229,8 +229,9 @@ func TestSevenRowRegressionMatrix(t *testing.T) {
 	}
 	rows := []row{
 		{"explicit-differs-from-alias", strp("feat/totally-different"), ResolutionExplicitContract, "feat/totally-different", false},
-		{"explicit-equals-alias-shape", strp("feat/178-s"), ResolutionExplicitContract, "feat/178-s", false},
-		{"absent-falls-to-title-alias", nil, ResolutionTitleAlias, "", false},
+		{"explicit-equals-alias-shape", strp("feat/branch-resolution"), ResolutionExplicitContract, "feat/branch-resolution", false},
+		{"explicit-backlog-id-rejected", strp("feat/178-s"), ResolutionExplicitContract, "", true},
+		{"absent-falls-to-title-alias", nil, ResolutionTitleAlias, "feat/branch-resolution", false},
 		{"malformed-leading-hyphen", strp("-bad"), ResolutionExplicitContract, "", true},
 		{"malformed-dotdot", strp("a..b"), ResolutionExplicitContract, "", true},
 		{"explicit-chore-prefix", strp("chore/x"), ResolutionExplicitContract, "chore/x", false},
@@ -308,14 +309,18 @@ func TestGateJSONFieldsAllPhasesPassAndBlock(t *testing.T) {
 
 func TestFixtureRegressions018_020_025AndNoFieldCompatibility(t *testing.T) {
 	ws := t.TempDir()
-	// Historical shapes: 018-S/020-S carried title-alias workarounds; 025-S an explicit field.
+	// 018-S/020-S resolve clean semantic title_alias slugs and reject legacy id-prefixed branches; 025-S uses an explicit field.
 	writeShipment(t, ws, "018-S", "Rollout Alpha", "")
 	writeShipment(t, ws, "020-S", "Rollout Beta", "")
 	writeShipment(t, ws, "025-S", "Rollout Gamma", "    implementation_branch: feat/gamma-explicit\n")
-	for _, id := range []string{"018-S", "020-S"} {
-		res := EvaluateBranchTopology(ws, id, "lifecycle", "feat/"+strings.ToLower(id)+"-anything")
+	for id, slug := range map[string]string{"018-S": "feat/rollout-alpha", "020-S": "feat/rollout-beta"} {
+		res := EvaluateBranchTopology(ws, id, "lifecycle", slug)
 		if res.Status != "pass" || res.ResolutionSource != ResolutionTitleAlias {
-			t.Errorf("%s: no-field shipment must behave as title_alias and own its id-prefixed branch: %+v", id, res)
+			t.Errorf("%s: no-field shipment must resolve semantic title_alias %s: %+v", id, slug, res)
+		}
+		legacy := EvaluateBranchTopology(ws, id, "lifecycle", "feat/"+strings.ToLower(id)+"-anything")
+		if legacy.Status != "block" || legacy.Token != TokenBranchContainsBacklogID {
+			t.Errorf("%s: legacy id-prefixed branch must fail closed with %s: %+v", id, TokenBranchContainsBacklogID, legacy)
 		}
 	}
 	res := EvaluateBranchTopology(ws, "025-S", "lifecycle", "feat/rollout-gamma")
@@ -353,5 +358,214 @@ func TestSingleResolverCallSite(t *testing.T) {
 	// Scoped absence of the withdrawn third rung.
 	if strings.Contains(string(b), "workspace_convention") {
 		t.Errorf("third precedence rung must not exist in branch.go")
+	}
+}
+
+func TestBranchRejectsBacklogArtifactIDs(t *testing.T) {
+	// 1. ValidateSemanticBranchSlug rejects any WIT/backlogit artifact identifier in branch slugs.
+	for _, bad := range []string{
+		"feat/9-s",
+		"feat/178-s",
+		"feat/178-s-branch-resolution",
+		"feat/247-s-240-f-toon-codec",
+		"feat/repair.247-s",
+		"feat/247-s.repair",
+		"chore/stage-247-s",
+		"chore/stage-12",
+		"fix/240.001-t-null-check",
+		"fix/240-001-t-null-check",
+		"plan/040-dl-routing",
+		"post-merge/022-stash-filter",
+		"post-merge/228-s-221-f-closure",
+	} {
+		if err := ValidateSemanticBranchSlug(bad); err == nil {
+			t.Errorf("expected ValidateSemanticBranchSlug(%q) to fail with BRANCH_CONTAINS_BACKLOG_ID", bad)
+		}
+	}
+
+	// 2. Clean semantic customer-meaningful slugs pass (including 2-d, 1-b-tree, 2-c).
+	for _, good := range []string{
+		"feat/agent-workflow-refactor",
+		"feat/toon-serialization-and-shaper",
+		"feat/add-2-d-printing",
+		"feat/phase-1-b-tree",
+		"feat/http-2-c-upgrade",
+		"plan/stage-ship-workflow-refactor",
+		"chore/ste-prompt-diet",
+		"fix/oauth-v2-refresh",
+		"post-merge/agent-workflow-refactor",
+		"post-merge/stash-filter",
+		"release/1.7.0",
+	} {
+		if err := ValidateSemanticBranchSlug(good); err != nil {
+			t.Errorf("expected clean semantic branch %q to pass, got %v", good, err)
+		}
+	}
+
+	// 2b. Adjacent artifact IDs separated by a single delimiter strip cleanly without collapsing to feat/changes.
+	rAdj, adjErr := ResolveExpectedBranches(ShipmentBranchState{
+		ID:    "247-S",
+		Title: "247-S/240-F: Workflow Streamlining",
+	})
+	if adjErr != nil || rAdj.SelectedBranch != "feat/workflow-streamlining" {
+		t.Fatalf("expected adjacent-ID title to strip to feat/workflow-streamlining, got %+v err=%v", rAdj, adjErr)
+	}
+
+	// 2c. Ambient mode without shipmentID still enforces V13 on non-default branches.
+	ambBad := EvaluateBranchTopology(t.TempDir(), "", "ambient", "feat/247-s-toon-codec")
+	if ambBad.Status != "block" || ambBad.Token != TokenBranchContainsBacklogID {
+		t.Fatalf("expected ambient mode without shipmentID to block V13 branch, got %+v", ambBad)
+	}
+
+	// 3. ResolveExpectedBranches strips inline artifact IDs from shipment titles and rejects artifact IDs in explicit implementation_branch.
+	rTitle, err := ResolveExpectedBranches(ShipmentBranchState{
+		ID:    "247-S",
+		Title: "Wave 2 (247-S / 240-F): TOON Codec & Output Shaper",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error resolving title_alias: %v", err)
+	}
+	if rTitle.SelectedBranch != "feat/wave-2-toon-codec-output-shaper" {
+		t.Fatalf("expected stripped semantic slug feat/wave-2-toon-codec-output-shaper, got %q (all=%v)", rTitle.SelectedBranch, rTitle.ExpectedBranches)
+	}
+	for _, cand := range rTitle.ExpectedBranches {
+		if err := ValidateSemanticBranchSlug(cand); err != nil {
+			t.Errorf("titleAliasBranches emitted non-semantic branch %q: %v", cand, err)
+		}
+	}
+
+	// Underscore-separated artifact tokens in titles must also be stripped and never produce empty aliases.
+	rUnderscore, uErr := ResolveExpectedBranches(ShipmentBranchState{
+		ID:    "240-S",
+		Title: "Phase 240_001-T",
+	})
+	if uErr != nil || len(rUnderscore.ExpectedBranches) == 0 {
+		t.Fatalf("expected non-empty semantic aliases for underscore artifact title, got %+v err=%v", rUnderscore, uErr)
+	}
+	for _, cand := range rUnderscore.ExpectedBranches {
+		if err := ValidateSemanticBranchSlug(cand); err != nil {
+			t.Errorf("underscore title alias emitted non-semantic branch %q: %v", cand, err)
+		}
+	}
+
+	if _, err := ResolveExpectedBranches(ShipmentBranchState{
+		ID:                   "247-S",
+		Title:                "TOON Codec",
+		ImplementationBranch: strp("feat/247-s-toon-codec"),
+	}); err == nil || !strings.Contains(err.Error(), TokenBranchContainsBacklogID) {
+		t.Fatalf("expected explicit implementation_branch with backlog ID to fail with %s, got %v", TokenBranchContainsBacklogID, err)
+	}
+
+	// 4. EvaluateBranchTopology blocks active/lifecycle branches carrying backlog artifact IDs.
+	ws := t.TempDir()
+	writeShipment(t, ws, "247-S", "TOON Codec", "")
+	blk := EvaluateBranchTopology(ws, "247-S", "lifecycle", "feat/247-s-toon-codec")
+	if blk.Status != "block" || blk.Token != TokenBranchContainsBacklogID {
+		t.Fatalf("expected EvaluateBranchTopology to block feat/247-s-toon-codec with %s, got %+v", TokenBranchContainsBacklogID, blk)
+	}
+}
+
+func TestWorkflowPRModeSplitAndCombined(t *testing.T) {
+	if !gitAvailable() {
+		t.Skip("git unavailable")
+	}
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	writeShipment(t, ws, "250-S", "Workflow Streamlining", "    implementation_branch: feat/workflow-streamlining\n")
+	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Commit baseline main WITHOUT shipment 250-S, then create feat/workflow-streamlining and commit 250-S on the feature branch (combined mode).
+	_ = os.Remove(filepath.Join(ws, ".backlogit", "queue", "250-S.md"))
+	hermeticGit(t, ws, "commit", "--allow-empty", "-m", "initial main")
+	hermeticGit(t, ws, "switch", "-c", "feat/workflow-streamlining")
+	writeShipment(t, ws, "250-S", "Workflow Streamlining", "    implementation_branch: feat/workflow-streamlining\n")
+	hermeticGit(t, ws, "add", ".backlogit/queue/250-S.md")
+	hermeticGit(t, ws, "commit", "-m", "chore: stage shipment on combined branch")
+
+	// Combined mode (default): pre_claim passes when shipment is cleanly committed on feat/workflow-streamlining.
+	mode, err := ResolveWorkflowPRMode(ws, "")
+	if err != nil || mode != "combined" {
+		t.Fatalf("expected default pr_mode=combined, got %q err=%v", mode, err)
+	}
+	combCheck := EvaluatePRModeStagingAdmission(ws, "250-S", "pre_claim", "combined")
+	if combCheck.Status != "pass" {
+		t.Fatalf("expected combined mode pre_claim to pass on feature branch, got %+v", combCheck)
+	}
+
+	// Split mode: pre_claim and lifecycle both block with STAGING_MANIFEST_NOT_ON_MAIN because 250-S.md is not yet merged to main.
+	for _, ph := range []string{"pre_claim", "lifecycle"} {
+		splitCheck := EvaluatePRModeStagingAdmission(ws, "250-S", ph, "split")
+		if splitCheck.Status != "blocked" || splitCheck.Token != TokenStagingManifestNotOnMain {
+			t.Fatalf("expected split mode %s to block with %s when manifest not on main, got %+v", ph, TokenStagingManifestNotOnMain, splitCheck)
+		}
+	}
+
+	// Combined mode on default branch main:
+	// - passes pre_claim when feat/workflow-streamlining already has 250-S.md committed (Orchestrator default-branch probe!),
+	// - blocks lifecycle on main,
+	// - blocks pre_claim on main when expected branch does NOT have the manifest committed.
+	hermeticGit(t, ws, "switch", "main")
+	writeShipment(t, ws, "250-S", "Workflow Streamlining", "    implementation_branch: feat/workflow-streamlining\n")
+	mainProbeComb := EvaluatePRModeStagingAdmission(ws, "250-S", "pre_claim", "combined")
+	if mainProbeComb.Status != "pass" {
+		t.Fatalf("expected Orchestrator default-branch combined pre_claim probe to pass when feature branch has committed manifest, got %+v", mainProbeComb)
+	}
+	mainLifeComb := EvaluatePRModeStagingAdmission(ws, "250-S", "lifecycle", "combined")
+	if mainLifeComb.Status != "blocked" {
+		t.Fatalf("expected combined mode lifecycle on main to block, got %+v", mainLifeComb)
+	}
+	writeShipment(t, ws, "251-S", "Uncommitted Feature", "    implementation_branch: feat/uncommitted-feature\n")
+	mainUncommittedComb := EvaluatePRModeStagingAdmission(ws, "251-S", "pre_claim", "combined")
+	if mainUncommittedComb.Status != "blocked" {
+		t.Fatalf("expected combined mode pre_claim on main to block when feature branch lacks committed manifest, got %+v", mainUncommittedComb)
+	}
+
+	// Explicit null, empty, or uppercase workflow.pr_mode fails closed with WORKFLOW_PR_MODE_INVALID.
+	for _, badYAML := range []string{
+		"schema_version: \"1.5.0\"\nworkflow:\n  pr_mode: \"\"\n",
+		"schema_version: \"1.5.0\"\nworkflow:\n  pr_mode: null\n",
+		"schema_version: \"1.5.0\"\nworkflow:\n  pr_mode: \"Split\"\n",
+		"schema_version: \"1.4.0\"\nworkflow:\n  pr_mode: \"split\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(ws, ".gsd", "config.yaml"), []byte(badYAML), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, mErr := ResolveWorkflowPRMode(ws, ""); mErr == nil || !strings.Contains(mErr.Error(), TokenWorkflowPRModeInvalid) {
+			t.Fatalf("expected bad config %q to fail with %s, got %v", badYAML, TokenWorkflowPRModeInvalid, mErr)
+		}
+	}
+}
+
+func TestMechanicalHomogeneousBatchSizing(t *testing.T) {
+	// 18 mechanical files in 1 subsystem at low complexity -> Size M (SplitRequired=false).
+	est, err := EstimateTaskSizeWithHomogeneity(18, 600, 1, 1, "L", "low", "mechanical")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if est.Size != SizeM || est.SplitRequired {
+		t.Fatalf("expected Size M (SplitRequired=false) for 18-file mechanical low-complexity batch, got %+v", est)
+	}
+
+	// Unspecified ("") complexity does NOT receive mechanical expansion (must be explicitly low or trivial).
+	unspec, err := EstimateTaskSizeWithHomogeneity(18, 600, 1, 1, "L", "", "mechanical")
+	if err != nil || !unspec.SplitRequired {
+		t.Fatalf("expected unspecified complexity mechanical batch to fail closed to standard bounds, got %+v err=%v", unspec, err)
+	}
+
+	// Same 18 files at medium behavioral complexity -> Size XL (SplitRequired=true).
+	beh, err := EstimateTaskSizeWithHomogeneity(18, 600, 1, 1, "L", "medium", "mechanical")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if beh.Size != SizeXL || !beh.SplitRequired {
+		t.Fatalf("expected behavioral medium-complexity 18-file task to remain XL SplitRequired, got %+v", beh)
+	}
+
+	// > 25 files even when mechanical -> Size XL (SplitRequired=true).
+	over, err := EstimateTaskSizeWithHomogeneity(26, 600, 1, 1, "L", "trivial", "mechanical")
+	if err != nil || !over.SplitRequired {
+		t.Fatalf("expected >25 files mechanical batch to require split, got %+v err=%v", over, err)
 	}
 }

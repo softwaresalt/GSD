@@ -460,3 +460,133 @@ func TestChildGitEnvSanitizedAndCeilingPreserved(t *testing.T) {
 		t.Fatalf("%s: expected [./pkg/c], got %v", marker, res.Selection.SelectedTests)
 	}
 }
+
+func TestArtifactEdgesAndDAGInnerLoop(t *testing.T) {
+	// 1. Live GSD repository: template, .github, schema, and .gsd/config.yaml edits select contract packages without full-suite fallback.
+	repoRoot := version.Home()
+	g, err := Build(repoRoot, "wave1-artifact-edges", "")
+	if err != nil {
+		t.Fatalf("Build on GSD repo failed: %v", err)
+	}
+
+	selTmpl := SelectImpacted(g, []string{"templates/skills/gsd-interview-me/SKILL.md.tmpl"}, false, "")
+	if selTmpl.FullSuiteFallback || selTmpl.NoTestsImpacted {
+		t.Fatalf("expected selective contract tests for template edit, got fallback=%v noTests=%v (%s)", selTmpl.FullSuiteFallback, selTmpl.NoTestsImpacted, selTmpl.FallbackReason)
+	}
+	for _, want := range []string{"./internal/checkpoint", "./internal/frontmatter", "./internal/verifyworkspace"} {
+		if !slices.Contains(selTmpl.SelectedTests, want) {
+			t.Fatalf("expected %s in template contract tests, got %v", want, selTmpl.SelectedTests)
+		}
+	}
+
+	selSchema := SelectImpacted(g, []string{"schemas/harness-config.schema.json"}, false, "")
+	if selSchema.FullSuiteFallback || selSchema.NoTestsImpacted {
+		t.Fatalf("expected selective contract tests for schema edit, got %+v", selSchema)
+	}
+	for _, want := range []string{"./internal/jsonschema", "./internal/schemacontracts", "./internal/verifyworkspace"} {
+		if !slices.Contains(selSchema.SelectedTests, want) {
+			t.Fatalf("expected %s in schema contract packages, got %v", want, selSchema.SelectedTests)
+		}
+	}
+
+	selCfg := SelectImpacted(g, []string{".gsd/config.yaml"}, false, "")
+	if selCfg.FullSuiteFallback {
+		t.Fatalf(".gsd/config.yaml must select targeted config/routing/verifyworkspace tests instead of full_suite_fallback: %+v", selCfg)
+	}
+	for _, want := range []string{"./internal/gates", "./internal/modelrouting", "./internal/schemacontracts", "./internal/verifyworkspace"} {
+		if !slices.Contains(selCfg.SelectedTests, want) {
+			t.Fatalf("expected %s in config contract packages, got %v", want, selCfg.SelectedTests)
+		}
+	}
+
+	// Consumer workspace without GSD internal packages falls back to full suite when .gsd/config.yaml changes.
+	consumerWS := setupGoWorkspaceFixture(t)
+	consumerG, err := Build(consumerWS, "consumer-cfg", "")
+	if err != nil {
+		t.Fatalf("Build consumer workspace failed: %v", err)
+	}
+	if selConsumerCfg := SelectImpacted(consumerG, []string{".gsd/config.yaml"}, false, ""); !selConsumerCfg.FullSuiteFallback {
+		t.Fatalf("expected consumer workspace .gsd/config.yaml change to fall back to full suite, got %+v", selConsumerCfg)
+	}
+
+	// Invalid configured target in .gsd/config.yaml (with schema_version 1.5.0) fails closed at Build time with target-specific error.
+	badWS := setupGoWorkspaceFixture(t)
+	writeFile(t, badWS, ".gsd/config.yaml", "schema_version: \"1.5.0\"\ntest_graph:\n  artifact_edges:\n    - glob: \"migrations/**\"\n      targets: [\"./pkg/does-not-exist\"]\n")
+	if _, err := Build(badWS, "bad-edges", ""); err == nil || !strings.Contains(err.Error(), "./pkg/does-not-exist") || !strings.Contains(err.Error(), "unknown target node") {
+		t.Fatalf("expected Build to fail closed naming unknown target ./pkg/does-not-exist, got %v", err)
+	}
+
+	// Pre-1.5.0 config carrying test_graph block fails closed at version check.
+	pre15WS := setupGoWorkspaceFixture(t)
+	writeFile(t, pre15WS, ".gsd/config.yaml", "schema_version: \"1.4.0\"\ntest_graph:\n  artifact_edges:\n    - glob: \"migrations/**\"\n      targets: [\"./pkg/b\"]\n")
+	if _, err := Build(pre15WS, "pre15-edges", ""); err == nil || !strings.Contains(err.Error(), "requires schema_version \"1.5.0\"") {
+		t.Fatalf("expected pre-1.5.0 test_graph config to fail closed at version check, got %v", err)
+	}
+
+	// Configured --runner (e.g. "npm test", "go test ./... -count=1", or Rust "cargo test --workspace")
+	// strips "./..." anywhere in argv for selective Go runs, preserves full-suite commands on fallback,
+	// and avoids passing .rs file paths as Cargo test-name filters.
+	if got := normalizeBaseRunner("typescript", "npm test"); got != "npm test --" {
+		t.Fatalf("expected typescript 'npm test' runner to normalize to 'npm test --', got %q", got)
+	}
+	if got := normalizeBaseRunner("go", "go test ./... -count=1"); got != "go test -count=1" {
+		t.Fatalf("expected trailing-flags Go runner to strip ./..., got %q", got)
+	}
+	selGoFlags := SelectImpacted(consumerG, []string{"pkg/b/b.go"}, false, "go test ./... -count=1")
+	if selGoFlags.Command != "go test -count=1 ./pkg/b ./pkg/c" {
+		t.Fatalf("expected selective Go command with trailing flags 'go test -count=1 ./pkg/b ./pkg/c', got %q", selGoFlags.Command)
+	}
+	if fbGoFlags := SelectImpacted(consumerG, []string{"go.mod"}, false, "go test ./... -count=1"); fbGoFlags.Command != "go test ./... -count=1" {
+		t.Fatalf("expected fallback Go command to preserve 'go test ./... -count=1', got %q", fbGoFlags.Command)
+	}
+	if fb := SelectImpacted(consumerG, []string{"go.mod"}, false, "npm test"); fb.Command != "npm test" {
+		t.Fatalf("expected explicit --runner 'npm test' to be preserved on FullSuiteFallback, got %q", fb.Command)
+	}
+
+	rustWS := t.TempDir()
+	writeFile(t, rustWS, "Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n")
+	writeFile(t, rustWS, "src/lib.rs", "#[test]\nfn works() {}\n")
+	rustG, rErr := Build(rustWS, "rust-sel", "")
+	if rErr != nil {
+		t.Fatalf("Build rust workspace failed: %v", rErr)
+	}
+	selRust := SelectImpacted(rustG, []string{"src/lib.rs"}, false, "cargo test --workspace")
+	if selRust.Command != "cargo test --workspace" {
+		t.Fatalf("expected impacted Rust command to run configured Cargo command without .rs filter, got %q", selRust.Command)
+	}
+	selRustDocs := SelectImpacted(rustG, []string{"README.md"}, false, "cargo test --workspace")
+	if !selRustDocs.NoTestsImpacted || selRustDocs.Command != "" {
+		t.Fatalf("expected non-code Rust edit to skip Cargo execution, got %+v", selRustDocs)
+	}
+
+	// Recursive ** glob segment matching across 0, 1, and multiple directory levels.
+	if !matchArtifactGlob("**/*.tmpl", "root.tmpl") || !matchArtifactGlob("**/*.tmpl", "a/b/c.tmpl") || !matchArtifactGlob("templates/*/**", "templates/skills/x/SKILL.md.tmpl") {
+		t.Fatal("expected segment-aware ** glob matching across 0, 1, and multiple levels")
+	}
+
+	// 2. Custom test_graph.artifact_edges in .gsd/config.yaml (direct vs transitive).
+	ws := setupGoWorkspaceFixture(t)
+	writeFile(t, ws, ".gsd/config.yaml", `schema_version: "1.5.0"
+test_graph:
+  artifact_edges:
+    - glob: "migrations/**"
+      targets: ["./pkg/b"]
+    - glob: "contracts/*.yaml"
+      targets: ["./pkg/a"]
+      transitive: true
+`)
+	customG, err := Build(ws, "custom-edges", "")
+	if err != nil {
+		t.Fatalf("Build custom workspace failed: %v", err)
+	}
+
+	selMig := SelectImpacted(customG, []string{"migrations/001_init.sql"}, false, "")
+	if selMig.FullSuiteFallback || !slices.Equal(selMig.SelectedTests, []string{"./pkg/b"}) {
+		t.Fatalf("expected direct artifact edge [./pkg/b], got %+v", selMig)
+	}
+
+	selContract := SelectImpacted(customG, []string{"contracts/api.yaml"}, false, "")
+	if selContract.FullSuiteFallback || !slices.Equal(selContract.SelectedTests, []string{"./pkg/a", "./pkg/b", "./pkg/c"}) {
+		t.Fatalf("expected transitive artifact edge [./pkg/a ./pkg/b ./pkg/c] skipping ./pkg/isolated, got %+v", selContract)
+	}
+}

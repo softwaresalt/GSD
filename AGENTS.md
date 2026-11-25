@@ -72,7 +72,7 @@ This file defines the authoritative rules for working in the gsd repository.
 | `tune-harness` | Detect drift and propose updates |
 | `verify-harness` | Multi-model adversarial verification of installed artifacts |
 | `doc-review` | Documentation quality review: cross-reference integrity, frontmatter, markdown structure, template variable drift; supports alternate model provider |
-| `grill-me` | Socratic design-tree frontier interview and intent engineering (GROUND -> ELICIT -> CRYSTALLIZE) with runnable objective acceptance checks |
+| `gsd-interview-me` | Socratic design-tree frontier interview and intent engineering (GROUND -> ELICIT -> CRYSTALLIZE) with runnable objective acceptance checks |
 
 ## Enabled Capability Packs
 

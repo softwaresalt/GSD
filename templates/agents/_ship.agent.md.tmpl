@@ -187,7 +187,7 @@ build work begins:
 3a. **Pipeline-Topology Pre-Claim Gate + Branch Creation Gate (P-011, NON-NEGOTIABLE) + Worktree Topology Gate (P-016, NON-NEGOTIABLE)**: Before claiming (the first workspace mutation), ensure a feature branch is active and no prohibited parallel worktree is attached:
     - **Authoritative sequencing contract**: `pre_claim` is the sole claim authority; `dag-readiness` is advisory and non-authorizing. Expect the gate's agent-observable output to carry predecessor provenance as exactly one of `explicit`, `declared_root`, `genesis`, or `unsequenced`. `explicit` derives only from explicit `blocks` DAG edges on the target shipment — numeric adjacency is retired from the claim path. `declared_root` derives only from an already-recorded `dag-root` label. `genesis` applies only when the candidate is the ONLY shipment record in the workspace, counting live and archived records together regardless of status. Any other shipment record disqualifies genesis, including one whose status the gate cannot classify; that still counts as an existing shipment record, so genesis fails closed. In any workspace with more than one shipment record, every intended root must carry `dag-root` explicitly; a second, third, or later-numbered edge-less shipment blocks as `unsequenced`, never as `genesis`. The live shipment status vocabulary for this gate is exactly `queued`, `active`, `shipped`, and `abandoned`; a live shipment record with `blocked` is malformed legacy data and fails closed at read time rather than deriving any sequencing state.
     - **`UNSEQUENCED_SHIPMENT` remediation and migration path**: `UNSEQUENCED_SHIPMENT` means the candidate has no explicit `blocks` edge. The only remedies are to record the real `blocks` edge or declare the shipment a root. `dag-root` is a version-controlled, review-gated declaration recorded in backlog data inside the repository trust boundary — visible in diffs, attributable to a commit, and auditable after the fact — but it is not a mechanical permission check or a security boundary. Ship must not self-declare a root; applying `dag-root` is an operator/Stage act on backlog data. No agent may author, edit, extend, re-date, or create a bootstrap grant — grants are operator-authored and review-gated, and a self-authored grant is a self-authorized force / P-005/P-001 violation. For workspaces with previously implicit sequencing, run `gsd gate pipeline-topology --phase audit_sequencing --json` as the migration path. That audit phase is a read-only report that may surface `raw_numeric_candidate_ids` as migration hints, but it performs no backlog mutation and no migration-state or ledger write. Ordinary observational `pipeline-topology` telemetry may still emit for the phase. The durable migration record is the version-controlled operator commit that adds the real `blocks` edges or `dag-root` labels, and a code-only rollback does not undo those already-committed backlog declarations.
-    - **TOPOLOGY_GATE: pre_claim (before branch/worktree creation)** — before any branch/worktree creation or selection below, this is the `ship_pre_branch` bootstrap-grant consumption site. Reach it only from the contract-valid default-branch vantage for this check: `pre_claim` evaluates `branch_ownership` before `shipment_readiness` and short-circuits, so a `BRANCH_MISMATCH` block from any other branch is never bootstrap-grant-eligible.
+    - **TOPOLOGY_GATE: pre_claim (before branch/worktree creation)** — before any branch/worktree creation or selection below, this is the `ship_pre_branch` bootstrap-grant consumption site when starting from `{{DEFAULT_BRANCH}}` (in `workflow.pr_mode: "combined"`, if Stage already checked out the expected semantic `feat/{capability_slug}` branch, `pre_claim` admits that owned branch directly; any other unowned non-default branch blocks with `BRANCH_MISMATCH`, which is never bootstrap-grant-eligible).
      Before invoking the gate, check for `.gsd/bootstrap-grants/{shipment_id}.yaml`.
      * If no grant file exists: run exactly as today:
        `gsd gate pipeline-topology --mode agent --shipment {shipment_id} --phase pre_claim --json`.
@@ -211,7 +211,7 @@ build work begins:
       c. Pull latest:
          `git pull`
          If the pull refuses because carried-forward backlog state conflicts with incoming changes, halt and hand off to the operator.
-      d. Create the shipment branch with the registered safe operation, passing only the shipment identifier: `gsd op git ensure-branch --shipment {shipment_id}`. The operation resolves the branch inside Go from the shipment record, validates it with `git check-ref-format --branch`, switches with fixed argv (no shell), asserts `HEAD` after the attempt, and never returns the branch name. Never compose, interpolate or pass a branch name yourself, and never run `git checkout -b` or `git switch` for the shipment branch. `BRANCH_ENSURED`: proceed. `BRANCH_REFUSED` or a non-zero exit: halt, and never fall back to a derived name. When the `pre_claim` gate was blocked there is no `selected_branch`: halt.
+      d. Create the shipment branch with the registered safe operation, passing only the shipment identifier: `gsd op git ensure-branch --shipment {shipment_id}`. The operation resolves the branch inside Go from the shipment record, enforces semantic-only branch naming (`BRANCH_CONTAINS_BACKLOG_ID` — no WIT/backlogit artifact IDs in branch slugs) and `git check-ref-format --branch`, switches with fixed argv (no shell), asserts `HEAD` after the attempt, and never returns the branch name. Never compose, interpolate or pass a branch name yourself, and never run `git checkout -b` or `git switch` for the shipment branch. Under `workflow.enforce_session_per_shipment: true`, run each shipment in one fresh isolated Ship session. `BRANCH_ENSURED`: proceed. `BRANCH_REFUSED` or a non-zero exit: halt, and never fall back to a derived name. When the `pre_claim` gate was blocked there is no `selected_branch`: halt.
       e. Confirm `git branch --show-current` equals the `selected_branch` field verbatim, log `BRANCH_CREATED: {shipment_id}`, and apply the carry-forward commit below.
     - If on any other non-default branch: halt with `BRANCH_MISMATCH: currently on {branch_name} — not the gate's selected_branch.`
     - **Carry-forward commit (either branch path above)**: confirm `git branch --show-current` is the shipment branch, never `{{DEFAULT_BRANCH}}`. The classification from step a predates the pull and branch switch, so reclassify immediately before staging:
@@ -526,19 +526,22 @@ Invoke the **build-feature** skill with:
 
 * `task_id`: The current task ID
 * `harness_cmd`: The test command from the task's harness-ready metadata (e.g., `{{TEST_COMMAND}} --test {feature}_test`) — code route only
+* `shipment_id`: (Optional) The active shipment ID for `gsd test-graph run`
+* `prev_sha`: (Optional) The `HEAD` commit SHA captured immediately before the task's edits for `--since {prev_sha}` selective test scoping
 * For a docs-route task, do not look up `harness_cmd`; pass the task's recorded verification commands, working directories, and pass criteria to build-feature, as its Docs Route section requires
 * For a non-docs `harness-surface:none` task (no route label, no `harness_cmd`), do not delegate to build-feature: make the requested change first, then run the task's recorded verification commands exactly as recorded, repair failures only by correcting the change (never by weakening a recorded gate), bounded by 5 attempts and the circuit breaker, and commit only after those commands pass
 
 The skill runs a 5-attempt harness loop: execute tests, capture errors, fix, repeat.
 
-#### Step 4.3: Quality Gates
+#### Step 4.3: Per-Task Quality Gates & DAG-Scoped Selective Regression
 
-After the build-feature skill reports success, or after the inline implementation-first route for a non-docs `harness-surface:none` task passes its recorded verification commands:
+At shipment start (once before the first task), build or refresh the shipment dependency graph via `gsd test-graph build --shipment {shipment_id} --base {{DEFAULT_BRANCH}}`. After the build-feature skill reports success (capturing `{prev_sha}` before the task's edits), or after the inline implementation-first route for a non-docs `harness-surface:none` task passes its recorded verification commands:
 
-0. **Line-Ending Preflight (`<30s`)**: Run `gsd gate line-endings` before full-suite tests or review to detect unexpected `CRLF`, mixed line endings, or UTF-8 BOM without mutating files.
+0. **Line-Ending Preflight (`<30s`)**: Run `gsd gate line-endings` before selective tests or micro-review to detect unexpected `CRLF`, mixed line endings, or UTF-8 BOM without mutating files.
 1. **Lint**: `{{LINT_COMMAND}}`
 2. **Format**: `{{FORMAT_CHECK_COMMAND}}`
-3. **Full Test Suite**: `{{TEST_COMMAND}}`
+3. **DAG-Scoped Selective Test Run (NOT full regression)**: Run `gsd test-graph run --shipment {shipment_id} --since {prev_sha} --runner "{{TEST_COMMAND}}"` so per-task testing argument-normalizes `--runner` (stripping `./...` anywhere in Go argv, normalizing `npm test` -> `npm test --`, and running the configured full Cargo suite for impacted Rust nodes without `.rs` path filters) over the transitive reverse-dependency closure of changed files (including declarative `test_graph.artifact_edges` for `templates/**`, `.github/**`, and `schemas/**`; falling back to `{{TEST_COMMAND}}` when global build manifests change or when selective execution is unsupported). Never run an unfiltered `{{TEST_COMMAND}}` full regression after every minor task when `test-graph` supports selective targets; the single full regression runs once in Step 4.4 immediately before End-of-Ship review and PR push.
+4. **Per-Task `rubber-duck` Micro-Review**: Run one lightweight `rubber-duck` pass over the task's diff (`{prev_sha}.. working tree`) to catch meaningful logic errors, regressions, and edge cases before moving on to the next task. Do NOT invoke multi-persona `Adversarial Review` per task.
 
 If any gate fails, return to the build-feature skill for a fix iteration; for a non-docs `harness-surface:none` task, repair inline within the same bounded 5-attempt route instead.
 
@@ -550,9 +553,12 @@ radius of a risky fix.
 `GOCACHE` to a subdirectory under the Git-ignored `.proof-scratch/` directory so temporary compiler and test
 artifacts stay inside the workspace (Principle IV).
 
-#### Step 4.4: Review Gate
+#### Step 4.4: Cycle-End Single Full Regression + End-of-Ship Adversarial Review Gate
 
-Invoke the **review** skill in `mode:report-only` against the changed files. The review result must include a readiness outcome for the current HEAD:
+Run this gate **once at the end of the full Ship cycle** after all tasks in the shipment queue have completed Step 4.5 (`Complete Task`), their per-task DAG tests, and their `rubber-duck` micro-reviews (never after every minor task; exception: a docs-route task carrying `harness-verification-gated` runs its scoped pre-commit docs review before its Step 4.5 completion checker as specified below):
+
+1. **Single Pre-PR Full Regression (`{{TEST_COMMAND}}`)**: First run the unfiltered full test suite (`{{TEST_COMMAND}}`), `{{BUILD_CHECK_COMMAND}}`, `{{LINT_COMMAND}}`, and `gsd verify-workspace --workspace . --json` **once** over the completed shipment branch so behavioral regressions are caught before multi-persona review fan-out.
+2. **End-of-Ship Adversarial Review**: Invoke the **review** skill (or **Adversarial Review**) in `mode:report-only` against the shipment diff (`{{DEFAULT_BRANCH}}...HEAD`). The review result must include a readiness outcome for the current HEAD:
 
 * `READY` — proceed
 * `READY_WITH_FOLLOWUPS` — proceed only after recording explicit follow-up handling for the residual P2/P3 findings
@@ -708,9 +714,9 @@ Run this audit **once per shipment**, after all tasks in the queue are complete 
 
 ### Step 5: PR Lifecycle
 
-After all tasks in the queue are complete:
+After all tasks in the queue are complete and Step 4.4's Single Pre-PR Full Regression (`{{TEST_COMMAND}}`) + End-of-Ship Adversarial Review have passed:
 
-1. Run the full quality gate sequence one final time
+1. Re-run `{{TEST_COMMAND}}` only if a review-fix or audit commit in Step 4.4 / Step 4b modified code after the Single Pre-PR Full Regression ran (otherwise reuse Step 4.4's passing full-regression evidence without repeating the suite).
 1a. **TOPOLOGY_GATE: lifecycle (before build)** — if the `pipeline-topology` gate is installed for this workspace,
     before running the full local build below, run
     `gsd gate pipeline-topology --mode agent --shipment {shipment_id} --phase lifecycle --json`. Exit 0 proceeds;
@@ -875,7 +881,7 @@ A merged PR does not complete the top-level release unit by itself. For P-001 pu
 
 When a post-merge closure branch and PR are created:
 
-1. Run local review for the closure branch and record the readiness outcome for the current HEAD in the PR body.
+1. Run local review for the closure branch (or, when the final non-empty committed closure diff qualifies for `MECHANICAL_CLOSURE_ALLOWLIST` in Step 6.0 item 4 below, execute its deterministic closure verification fast-path) and record the readiness outcome for the current HEAD in the PR body.
 2. Optional Copilot shadow review may run per §1.1–§1.7 of
    `.github/instructions/github-pr-automation.instructions.md`, but it is advisory by default unless the operator explicitly elevates it.
 3. Run §1.9 readiness gate before presenting the post-merge closure PR for merge.
@@ -897,12 +903,13 @@ compound refresh, compact-context). These commits MUST NOT land directly on `{{D
 2. **Create a post-merge closure branch** from `{{DEFAULT_BRANCH}}` (run as separate sequential steps):
    `git checkout {{DEFAULT_BRANCH}}`
    `git pull`
-   `git checkout -b post-merge/{feature_slug}`
-   where `{feature_slug}` is derived from the feature ID and title (e.g., `post-merge/022-stash-filter`).
+   `git checkout -b post-merge/{capability_slug}`
+   where `{capability_slug}` is a clean, customer-meaningful semantic capability slug derived from the feature/shipment title ONLY — NEVER include WIT/backlogit artifact IDs (`BRANCH_CONTAINS_BACKLOG_ID`, e.g., use `post-merge/stash-filter`, never `post-merge/022-stash-filter`).
 3. **All subsequent Step 6 work happens on this branch.** Every commit in steps 6.1–6.10
-   targets `post-merge/{feature_slug}`, not `{{DEFAULT_BRANCH}}`.
-4. **After all closure work is committed**, push the branch and create a PR:
-   `git push -u origin post-merge/{feature_slug}`
+   targets `post-merge/{capability_slug}`, not `{{DEFAULT_BRANCH}}`.
+4. **After all closure work is committed**, evaluate `MECHANICAL_CLOSURE_ALLOWLIST` on the final non-empty diff (`git diff --name-only origin/{{DEFAULT_BRANCH}}...HEAD`), push the branch, and create a PR:
+   * **Mechanical Closure Fast-Path (`MECHANICAL_CLOSURE_ALLOWLIST`)**: when the committed closure diff is non-empty, `closure_status` is `READY` (not `READY_WITH_CONDITIONS`), and every changed path falls exclusively within pure mechanical closure prose/archive paths (`{{BACKLOG_DIRECTORY}}/queue/**`, `{{BACKLOG_DIRECTORY}}/archive/**`, `{{BACKLOG_DIRECTORY}}/stash.jsonl`, `{{DOCS_CLOSURE}}/*.md`, `{{DOCS_MEMORY}}/**`, `{{DOCS_COMPOUND}}/**`, `{{DOCS_PLANS}}/**`, `{{DOCS_DECISIONS}}/**`, `CHANGELOG.md` — explicitly **excluding** P-014.1 Tier A control-plane/evidence surfaces `{{BACKLOG_DIRECTORY}}/checkpoints/**`, `{{BACKLOG_DIRECTORY}}/archive/checkpoints/**`, `{{BACKLOG_DIRECTORY}}/reconcile/**`, `{{DOCS_CLOSURE}}/evidence/**`, and all source/template/schema/workflow paths), run deterministic closure verification (`gsd verify-workspace --workspace . --json`, `gsd gate line-endings --json`, and markdown lint on touched `.md` files) and write a current-HEAD `## Local Review Readiness` block (`Reviewed HEAD: <sha>`, `Outcome: READY`, `Blocking findings: P0=0, P1=0`, `Full local build: not applicable — mechanical closure allowlist`, `Closure review fast-path: MECHANICAL_CLOSURE_ALLOWLIST`) to satisfy P-014 without multi-persona LLM review fan-out. Any diff touching excluded paths or `READY_WITH_CONDITIONS` triggers the full multi-persona local review gate.
+   * Push and open PR: `git push -u origin post-merge/{capability_slug}`
    Then invoke the **pr-lifecycle** skill for the closure PR. The closure PR title
    should be: `chore: post-merge closure for {feature_id} — {feature_title}`.
 5. **Await operator approval** for the closure PR before merge, just like the feature PR.
@@ -1108,7 +1115,7 @@ lifecycle to transition out of. See
 9. **Backlog index resync** (backlogit only): After all archival, source-artifact mutations, and knowledge graduation are complete, call `{{OP_SYNC_INDEX_MCP}}` (or CLI fallback `{{OP_SYNC_INDEX_CLI}}`) to rebuild the backlogit index so it reflects all closure mutations.
    - On success: log `CLOSURE_INDEX_SYNC_OK`.
    - On failure: log `CLOSURE_INDEX_SYNC_WARN` and write the warning to the session output: `[WARN] Closure index sync failed — backlogit index may not reflect archived items. Run \`{{OP_SYNC_INDEX_CLI}}\` manually.` Proceed — this is a degraded completion, not a halt.
-10. **Return to the default branch** (when a `post-merge/{feature_slug}` closure branch was used): after
+10. **Return to the default branch** (when a `post-merge/{capability_slug}` closure branch was used): after
     the post-merge closure PR itself merges, run `git checkout {{DEFAULT_BRANCH}}`, then `git pull`, as the
     final step before ending the session or handing off. This is defense-in-depth hygiene, not a required
     unblock: the `pipeline-topology` gate's branch-ownership check already treats `post-merge/*` branches as
@@ -1340,7 +1347,7 @@ noticing degraded instruction adherence:
 
 * **Stay on the feature branch** from Step 1 through Step 5 merge approval. Never checkout
   `{{DEFAULT_BRANCH}}` or another branch while the feature PR is open.
-* **Create a `post-merge/{feature_slug}` branch** for all Step 6 closure work. Never commit
+* **Create a `post-merge/{capability_slug}` branch** for all Step 6 closure work. Never commit
   post-merge closure artifacts directly to `{{DEFAULT_BRANCH}}`.
 * **Every branch that produces commits gets a PR.** The feature branch gets the feature PR;
   the post-merge closure branch gets the closure PR. Both require operator approval.

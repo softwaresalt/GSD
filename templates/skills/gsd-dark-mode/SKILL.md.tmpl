@@ -117,21 +117,20 @@ and `{{DOCS_MEMORY}}/` artifacts.
      evidence file, and return a structured `ProposedAction` (`ActionRisk: destructive`,
      `ActionResult: blocked`) instead of running the mutating cascade.
 
-### Step 2: Mandatory Pre-PR Multi-Persona Adversarial Review + `rubber-duck`
+### Step 2: Cycle-End Multi-Persona Adversarial Review + Per-Task `rubber-duck`
 
-Before opening or updating any pull request:
+Enforce the two-speed review and test cadence across Stage and Ship (`workflow.pr_mode: "combined"` single-PR default or `"split"` Plan PR -> Ship PR, with semantic-only branch slugs satisfying `BRANCH_CONTAINS_BACKLOG_ID` and **one fresh isolated Ship session per shipment**):
 
-1. **Plan & Decision Review (Stage)**:
-   * Deliberations (`{{DOCS_DECISIONS}}/`) and plans (`{{DOCS_PLANS}}/`) MUST
-     pass multi-persona adversarial review **including `rubber-duck`** before
-     tasks are harvested and queued.
-2. **Code, Template & Evidence Review (Ship)**:
-   * Run full local build and quality gates (`{{BUILD_CHECK_COMMAND}}`,
+1. **End-of-Stage Adversarial Review (Stage)**:
+   * Use deterministic `gsd gate pre-review --base {{DEFAULT_BRANCH}}` (`ART-02`) + `rubber-duck` during iterative drafting; run the **End-of-Stage Adversarial Review** **including `rubber-duck`** **once at the end of Stage planning** over converged deliberations (`{{DOCS_DECISIONS}}/`) and plans (`{{DOCS_PLANS}}/`) before harvest, followed by post-harvest `gsd gate pre-review --base {{DEFAULT_BRANCH}}` (`ART-02`) + `gsd harness resolve` before Ship handoff.
+2. **Per-Task `rubber-duck` + End-of-Ship Adversarial Review (Ship)**:
+   * During task execution, run DAG-scoped selective tests (`gsd test-graph run --shipment {shipment_id} --since {prev_sha} --runner "{{TEST_COMMAND}}"`, which argument-normalizes `--runner` including trailing Go flags, runs the configured Cargo suite on impacted Rust nodes without `.rs` path filters, and falls back to `{{TEST_COMMAND}}` when global manifests change or selective execution is unsupported) and a fast per-task `rubber-duck` micro-review — never run full test-suite regressions or full multi-model adversarial reviews after every minor task.
+   * **Exactly once before PR push**: run full local build and quality gates (`{{BUILD_CHECK_COMMAND}}`,
      `{{LINT_COMMAND}}`, `{{TEST_COMMAND}}`, `gsd verify-workspace --workspace . --json`,
      `gsd gate pre-review --base {{DEFAULT_BRANCH}} --json`,
      `gsd gate line-endings --json`, and markdown lint over touched Markdown
      files).
-   * Invoke multi-persona adversarial review **including `rubber-duck`**
+   * Invoke the **End-of-Ship Adversarial Review** **including `rubber-duck`**
      (external/second-opinion adversarial review when available, degrading cleanly
      to same-roster adversarial review if unavailable) across the active review
      roster (`Correctness Reviewer`, `Security Reviewer`,
@@ -139,7 +138,7 @@ Before opening or updating any pull request:
      `Architecture Strategist`, `Maintainability Reviewer`,
      `Scope Boundary Auditor`, `Constitution Reviewer`,
      `Template Integrity Reviewer`, and `rubber-duck`) on the branch diff
-     against `{{DEFAULT_BRANCH}}`.
+     against `{{DEFAULT_BRANCH}}` (applying docs-only persona pruning ONLY when the diff passes all `review` skill `P-014.1` non-Tier-A prose eligibility exclusions — never pruning changes that touch Tier A control-plane/evidence surfaces such as `{{BACKLOG_DIRECTORY}}/stash.jsonl`, checkpoints, `reconcile/**`, `{{DOCS_CLOSURE}}/evidence/**`, or gate-read frontmatter keys — and applying the `MECHANICAL_CLOSURE_ALLOWLIST` deterministic fast-path only on non-Tier-A allowlisted `post-merge/{capability_slug}` closure branches).
    * Resolve all in-scope `P0`/`P1` findings (`P0=0, P1=0`), complete the
      Pre-Readiness Documentation Consistency Audit, and emit
      `LOCAL_REVIEW_READY` before PR creation.

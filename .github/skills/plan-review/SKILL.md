@@ -110,7 +110,7 @@ The identity paths are installed artifact paths, not template source paths.
 
 ## Reviewer Personas
 
-Spawn all always-on personas and any triggered cross-model personas. Use different
+Invoke this full multi-persona plan review **once at the end of Stage planning** (`End-of-Stage Adversarial Review` over the converged plan; intermediate plan drafts use fast deterministic `gsd gate pre-review --base main` `ART-02` + `rubber-duck`). Spawn all always-on personas and any triggered cross-model personas. Use different
 models when available to force genuine diversity of critique. When
 `model_routing.anchor_review` can be dispatched, assign it to one eligible
 cross-model persona that is already triggered by the plan (Architecture Strategist

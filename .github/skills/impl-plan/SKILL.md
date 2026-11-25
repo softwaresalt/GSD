@@ -13,9 +13,9 @@ Invoke when a deliberation outcome, brainstorm requirements document, or spike f
 
 ## Inputs
 
-* `source`: (Required) Path to source document — `docs/decisions/{file}.md` for deliberation outcomes or spike findings, or `docs/product-specs/{file}.md` for brainstorm requirements documents or `grill-me` intent specs (`docs/product-specs/{YYYY-MM-DD}-{slug}-intent.md`).
+* `source`: (Required) Path to source document — `docs/decisions/{file}.md` for deliberation outcomes or spike findings, or `docs/product-specs/{file}.md` for brainstorm requirements documents or `gsd-interview-me` intent specs (`docs/product-specs/{YYYY-MM-DD}-{slug}-intent.md`).
 
-The source may embed a `GRILL_ME_INTENT_CRYSTALLIZED` block (settled design-tree decisions `D1..Dn`, domain glossary, and runnable objective acceptance checks `AC1..ACn`) produced by the `grill-me` skill.
+The source may embed a `GSD_INTERVIEW_ME_INTENT_CRYSTALLIZED` (or legacy `GRILL_ME_INTENT_CRYSTALLIZED`) block (settled design-tree decisions `D1..Dn`, domain glossary, and runnable objective acceptance checks `AC1..ACn`) produced by the `gsd-interview-me` skill.
 
 ## Output
 
@@ -39,8 +39,8 @@ kbdb for documentation and API questions.
 1. Read and parse the source document
 2. Extract: problem frame, requirements, success criteria, scope boundaries
 3. Identify any outstanding questions that need resolution before planning
-4. When the source carries a `GRILL_ME_INTENT_CRYSTALLIZED` block, extract its settled design-tree decisions (`D1..Dn`), domain glossary, and runnable objective acceptance checks (`AC1..ACn`), and map each `AC#` into the Requirements Trace and into the failure-first (`saw_red` -> `green_after_red`) verification expectations of the Implementation Units
-5. When invoked interactively and critical design-tree branches remain unresolved, route back to the `grill-me` skill before decomposing units rather than guessing
+4. When the source carries a `GSD_INTERVIEW_ME_INTENT_CRYSTALLIZED` (or legacy `GRILL_ME_INTENT_CRYSTALLIZED`) block, extract its settled design-tree decisions (`D1..Dn`), domain glossary, and runnable objective acceptance checks (`AC1..ACn`), and map each `AC#` into the Requirements Trace and into the failure-first (`saw_red` -> `green_after_red`) verification expectations of the Implementation Units
+5. When invoked interactively and critical design-tree branches remain unresolved, route back to the `gsd-interview-me` skill before decomposing units rather than guessing
 
 ### Phase 2: Research the Codebase
 
@@ -77,7 +77,7 @@ Map each requirement from the source document to specific implementation actions
 
 Break the work into discrete units, each following the granularity constraints:
 
-* **2-Hour Rule**: Fewer than 3 files, fewer than 5 functions, fewer than 4 test scenarios
+* **2-Hour Rule & Homogeneous Mechanical Batching (`batch_homogeneity: mechanical`)**: Behavioral code units target fewer than 3–4 files, 5 functions, and 4 test scenarios; homogeneous mechanical units of the same domain (`complexity: trivial` or `low`) may group up to `25` files into `1–2` cohesive tasks (`batch-homogeneity:mechanical` label) without artificial sequential `blocks` chains
 * **Width Isolation**: Single domain per unit (code OR docs OR tests OR config)
 * **Atomic Milestone**: Each unit produces a verifiable outcome
 

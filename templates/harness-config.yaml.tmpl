@@ -188,6 +188,12 @@ experiments:
 # prefer fixing the workspace setup over overriding discovery results)
 overrides: {{HARNESS_OVERRIDES_YAML}}
 
+# Schema 1.5.0+ preservation note: when schema_version is "1.5.0", operator-authored
+# top-level `workflow` (`pr_mode`: "combined"|"split", `enforce_session_per_shipment`,
+# `output_format_llm`: "toon"|"json"), `test_graph` (`artifact_edges`), and
+# `model_routing.ship.cost_override_acknowledged` are carried over verbatim by Step 3.4
+# and omitted on configs below 1.5.0.
+
 # ---------------------------------------------------------------------------
 # Optional: Deterministic validation gates (lifecycle_hooks + telemetry)
 # ---------------------------------------------------------------------------

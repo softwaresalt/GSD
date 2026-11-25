@@ -4,6 +4,12 @@
 
 ### Changed
 
+- **`grill-me` skill renamed to `gsd-interview-me`:** the front-door Socratic intent-engineering skill is now
+  `gsd-interview-me` (`templates/skills/gsd-interview-me/SKILL.md.tmpl` and `.github/skills/gsd-interview-me/SKILL.md`,
+  emitting `GSD_INTERVIEW_ME_INTENT_CRYSTALLIZED` while consumers continue accepting legacy
+  `GRILL_ME_INTENT_CRYSTALLIZED`), updated across Stage routing, `brainstorm`, `deliberate`, `impl-plan`, `AGENTS.md`,
+  `install-harness`, `.gsd/harness-manifest.yaml`, and documentation.
+
 - **ART-02 soundness linter and ordered escalation chain (239-S / 232-F):** `gsd gate pre-review` now registers the
   ART-02 plan and work-item soundness linter (task width, backticked File Budget paths, exactly one
   `harness-surface:*` label, acceptance criteria, resolvable parent/dependency/reference links, dependency cycles and

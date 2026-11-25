@@ -13,6 +13,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/detectors"
+	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 )
 
@@ -42,27 +43,35 @@ var (
 
 // art02Item is a parsed backlog work item (queue or archive).
 type art02Item struct {
-	ID       string
-	ParentID string
-	Title    string
-	Status   string
-	Labels   []string
-	Deps     []string
-	Refs     []string
-	Rel      string // workspace-relative slash path
-	Body     string
-	InQueue  bool
-	Parsed   bool
+	ID                   string
+	ArtifactType         string
+	ParentID             string
+	Title                string
+	Status               string
+	Complexity           string
+	BatchHomogeneity     string
+	ImplementationBranch string
+	Labels               []string
+	Deps                 []string
+	Refs                 []string
+	Rel                  string // workspace-relative slash path
+	Body                 string
+	InQueue              bool
+	Parsed               bool
 }
 
 type art02Frontmatter struct {
-	ID           string   `yaml:"id"`
-	ParentID     string   `yaml:"parent_id"`
-	Title        string   `yaml:"title"`
-	Status       string   `yaml:"status"`
-	Labels       []string `yaml:"labels"`
-	Dependencies []any    `yaml:"dependencies"`
-	References   []string `yaml:"references"`
+	ID               string         `yaml:"id"`
+	ArtifactType     string         `yaml:"artifact_type"`
+	ParentID         string         `yaml:"parent_id"`
+	Title            string         `yaml:"title"`
+	Status           string         `yaml:"status"`
+	Complexity       string         `yaml:"complexity"`
+	BatchHomogeneity string         `yaml:"batch_homogeneity"`
+	Labels           []string       `yaml:"labels"`
+	Dependencies     []any          `yaml:"dependencies"`
+	References       []string       `yaml:"references"`
+	CustomFields     map[string]any `yaml:"custom_fields"`
 }
 
 func (it art02Item) isTask() bool {
@@ -117,6 +126,14 @@ func DetectART02(ctx detectors.DetectorContext) []detectors.DetectorFinding {
 	var findings []detectors.DetectorFinding
 	for _, id := range openIDs {
 		it := open[id]
+		if inScope(it.Rel) && it.ImplementationBranch != "" {
+			if bErr := gates.ValidateSemanticBranchSlug(it.ImplementationBranch); bErr != nil {
+				findings = append(findings, art02Finding("high",
+					fmt.Sprintf("Invalid custom_fields.implementation_branch %q in %s: %v", it.ImplementationBranch, it.ID, bErr),
+					"Set custom_fields.implementation_branch to a clean customer-meaningful semantic branch slug without backlogit artifact IDs (e.g. feat/capability-slug).",
+					1.0, it.Rel))
+			}
+		}
 		if !it.isTask() || !inScope(it.Rel) {
 			continue
 		}
@@ -290,9 +307,28 @@ func parseART02Item(raw string) art02Item {
 		_ = yaml.Unmarshal([]byte(fmText), &loose)
 		return art02Item{ID: loose.ID, Status: loose.Status, Body: body}
 	}
+	comp := strings.TrimSpace(fm.Complexity)
+	hom := strings.TrimSpace(fm.BatchHomogeneity)
+	implBranch := ""
+	if fm.CustomFields != nil {
+		if comp == "" {
+			if c, ok := fm.CustomFields["complexity"].(string); ok {
+				comp = strings.TrimSpace(c)
+			}
+		}
+		if hom == "" {
+			if bh, ok := fm.CustomFields["batch_homogeneity"].(string); ok {
+				hom = strings.TrimSpace(bh)
+			}
+		}
+		if ib, ok := fm.CustomFields["implementation_branch"].(string); ok {
+			implBranch = strings.TrimSpace(ib)
+		}
+	}
 	it := art02Item{
-		ID: fm.ID, ParentID: strings.TrimSpace(fm.ParentID), Title: fm.Title, Status: fm.Status,
-		Labels: fm.Labels, Refs: fm.References, Body: body, Parsed: true,
+		ID: fm.ID, ArtifactType: strings.TrimSpace(fm.ArtifactType), ParentID: strings.TrimSpace(fm.ParentID),
+		Title: fm.Title, Status: fm.Status, Complexity: comp, BatchHomogeneity: hom,
+		ImplementationBranch: implBranch, Labels: fm.Labels, Refs: fm.References, Body: body, Parsed: true,
 	}
 	for _, d := range fm.Dependencies {
 		switch v := d.(type) {
@@ -387,10 +423,23 @@ func validateART02Task(root string, it art02Item, known map[string]bool, maxFile
 				"Wrap each File Budget path in backticks, e.g. - `internal/pkg/file.go`.", 0.9, it.Rel))
 		}
 	}
-	if entries > maxFiles {
+	effMaxFiles := maxFiles
+	isMech := strings.EqualFold(it.BatchHomogeneity, "mechanical")
+	if !isMech {
+		for _, lbl := range it.Labels {
+			if strings.EqualFold(strings.TrimSpace(lbl), "batch-homogeneity:mechanical") {
+				isMech = true
+				break
+			}
+		}
+	}
+	if isMech && (strings.EqualFold(it.Complexity, "trivial") || strings.EqualFold(it.Complexity, "low")) && effMaxFiles < 25 {
+		effMaxFiles = 25
+	}
+	if entries > effMaxFiles {
 		out = append(out, art02Finding("medium",
-			fmt.Sprintf("Task width budget exceeded in %s: File Budget lists %d files (max %d)", it.ID, entries, maxFiles),
-			fmt.Sprintf("Split the task so its File Budget names at most %d files.", maxFiles), 0.95, it.Rel))
+			fmt.Sprintf("Task width budget exceeded in %s: File Budget lists %d files (max %d)", it.ID, entries, effMaxFiles),
+			fmt.Sprintf("Split the task so its File Budget names at most %d files.", effMaxFiles), 0.95, it.Rel))
 	}
 
 	// Harness surface label.

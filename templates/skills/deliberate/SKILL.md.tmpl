@@ -14,7 +14,7 @@ work item for future pursuit.
 This skill focuses on option selection and rationale: research synthesis, option
 comparison, and queue/stash linkage. It complements `brainstorm`, the front-door
 requirements-intake skill that shapes WHAT to build (stable requirements, success
-criteria, scope) before planning, and `grill-me`, the front-door intent-engineering
+criteria, scope) before planning, and `gsd-interview-me`, the front-door intent-engineering
 interview that surfaces hidden assumptions and crystallizes intent before options
 are generated. Use `brainstorm` for requirements intake and
 `deliberate` for architectural, policy, or tooling trade-off decisions; either
@@ -87,13 +87,13 @@ Ask focused questions to establish:
 Capture the operator's answers as the **problem frame** section of the artifact.
 
 When the request arrives with underspecified intent or unasked branching
-decisions, and no prior `GRILL_ME_INTENT_CRYSTALLIZED` block exists, run the
-`grill-me` skill (or apply its **GROUND -> ELICIT -> CRYSTALLIZE** frontier rounds
+decisions, and no prior `GSD_INTERVIEW_ME_INTENT_CRYSTALLIZED` (or legacy `GRILL_ME_INTENT_CRYSTALLIZED`) block exists, run the
+`gsd-interview-me` skill (or apply its **GROUND -> ELICIT -> CRYSTALLIZE** frontier rounds
 with `❓ **Q#**` + `➡️ **Recommended**` questions and fact-versus-decision
 separation) before generating options in Phase 3. Carry the settled design-tree
 decisions `D1..Dn`, the domain glossary, and the runnable objective acceptance
 checks `AC1..ACn` into the Problem Frame and Decision sections of the
-deliberation artifact. Under P-017 `DARK_MODE_ACTIVE`, use `grill-me`'s
+deliberation artifact. Under P-017 `DARK_MODE_ACTIVE`, use `gsd-interview-me`'s
 non-blocking `[ASSUMED]` fallback when the operator is unattended.
 
 ### Phase 2: Research

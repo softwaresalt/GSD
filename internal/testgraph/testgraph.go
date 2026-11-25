@@ -17,12 +17,14 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/gates"
+	"gopkg.in/yaml.v3"
 )
 
 // SchemaVersion is the schema version for persisted shipment test dependency graphs.
@@ -52,6 +54,14 @@ type RunRecord struct {
 	DurationMs    float64  `json:"duration_ms"`
 }
 
+// ArtifactEdge maps non-code artifact globs (templates, schemas, configs, SQL migrations)
+// to contract or integration test node IDs in the workspace dependency graph.
+type ArtifactEdge struct {
+	Glob       string   `json:"glob" yaml:"glob"`
+	Targets    []string `json:"targets" yaml:"targets"`
+	Transitive bool     `json:"transitive,omitempty" yaml:"transitive,omitempty"`
+}
+
 // Graph is the persisted dependency graph and cumulative touch state for a shipment.
 type Graph struct {
 	SchemaVersion string            `json:"schema_version"`
@@ -63,6 +73,7 @@ type Graph struct {
 	CreatedAt     string            `json:"created_at"`
 	UpdatedAt     string            `json:"updated_at"`
 	Nodes         map[string]*Node  `json:"nodes"`
+	ArtifactEdges []ArtifactEdge    `json:"artifact_edges,omitempty"`
 	FileHashes    map[string]string `json:"file_hashes"`
 	TouchedFiles  []string          `json:"touched_files"`
 	ImpactedNodes []string          `json:"impacted_nodes"`
@@ -77,6 +88,7 @@ type SelectionResult struct {
 	Language          string   `json:"language"`
 	TouchedFiles      []string `json:"touched_files"`
 	ImpactedNodes     []string `json:"impacted_nodes"`
+	ImpactedDirs      []string `json:"impacted_dirs,omitempty"`
 	SelectedTests     []string `json:"selected_tests"`
 	SkippedTests      []string `json:"skipped_tests"`
 	TotalTestTargets  int      `json:"total_test_targets"`
@@ -122,7 +134,214 @@ var globalTriggerFiles = map[string]bool{
 	"Cargo.toml":        true,
 	"Cargo.lock":        true,
 	".gsd/gates.yaml":   true,
-	".gsd/config.yaml":  true,
+}
+
+var defaultHarnessArtifactEdges = []ArtifactEdge{
+	{
+		Glob: "templates/**",
+		Targets: []string{
+			"./internal/bundle",
+			"./internal/checkpoint",
+			"./internal/detectors/par",
+			"./internal/docsonlycheck",
+			"./internal/eval",
+			"./internal/frontmatter",
+			"./internal/gates",
+			"./internal/harnessread",
+			"./internal/harnesssurfaces",
+			"./internal/ops",
+			"./internal/startupscript",
+			"./internal/verifyworkspace",
+		},
+	},
+	{
+		Glob: ".github/**",
+		Targets: []string{
+			"./internal/bundle",
+			"./internal/checkpoint",
+			"./internal/detectors/par",
+			"./internal/docsonlycheck",
+			"./internal/eval",
+			"./internal/frontmatter",
+			"./internal/gates",
+			"./internal/harnessread",
+			"./internal/harnesssurfaces",
+			"./internal/ops",
+			"./internal/startupscript",
+			"./internal/verifyworkspace",
+		},
+	},
+	{Glob: "AGENTS.md", Targets: []string{"./internal/verifyworkspace"}},
+	{Glob: ".gsd/harness-manifest.yaml", Targets: []string{"./internal/verifyworkspace"}},
+	{Glob: ".gsd/workspace-profile.yaml", Targets: []string{"./internal/schemacontracts", "./internal/verifyworkspace"}, Transitive: true},
+	{Glob: ".gsd/config.yaml", Targets: []string{"./internal/gates", "./internal/modelrouting", "./internal/schemacontracts", "./internal/verifyworkspace"}, Transitive: true},
+	{Glob: "schemas/**", Targets: []string{"./internal/bundle", "./internal/checkpoint", "./internal/jsonschema", "./internal/schemacontracts", "./internal/verifyworkspace"}, Transitive: true},
+}
+
+func readContainedWorkspaceConfig(wsAbs string) ([]byte, bool, error) {
+	gsdDir := filepath.Join(wsAbs, ".gsd")
+	dirInfo, err := os.Lstat(gsdDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return nil, false, fmt.Errorf(".gsd directory is a symlink or non-directory")
+	}
+	cfgPath := filepath.Join(gsdDir, "config.yaml")
+	info, err := os.Lstat(cfgPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf(".gsd/config.yaml is not a regular file")
+	}
+	realWS, err := filepath.EvalSymlinks(wsAbs)
+	if err != nil {
+		return nil, false, err
+	}
+	realCfg, err := filepath.EvalSymlinks(cfgPath)
+	if err != nil {
+		return nil, false, err
+	}
+	rel, err := filepath.Rel(realWS, realCfg)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, false, fmt.Errorf(".gsd/config.yaml escapes workspace root")
+	}
+	raw, err := os.ReadFile(realCfg)
+	if err != nil {
+		return nil, false, err
+	}
+	return raw, true, nil
+}
+
+func resolveArtifactEdges(wsAbs string, nodes map[string]*Node) ([]ArtifactEdge, error) {
+	var configured []ArtifactEdge
+	raw, found, err := readContainedWorkspaceConfig(wsAbs)
+	if err != nil {
+		return nil, fmt.Errorf("read .gsd/config.yaml for test_graph: %w", err)
+	}
+	if found {
+		var rawRoot map[string]any
+		if uErr := yaml.Unmarshal(raw, &rawRoot); uErr == nil {
+			if _, hasTG := rawRoot["test_graph"]; hasTG {
+				if sv, _ := rawRoot["schema_version"].(string); strings.TrimSpace(sv) != "1.5.0" {
+					return nil, fmt.Errorf("test_graph block in .gsd/config.yaml requires schema_version \"1.5.0\" (got %q)", strings.TrimSpace(sv))
+				}
+			}
+		}
+		var doc struct {
+			TestGraph *struct {
+				ArtifactEdges []ArtifactEdge `yaml:"artifact_edges"`
+			} `yaml:"test_graph"`
+		}
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			if bytes.Contains(raw, []byte("test_graph:")) {
+				return nil, fmt.Errorf("parse .gsd/config.yaml for test_graph: %w", err)
+			}
+			doc.TestGraph = nil
+		}
+		if doc.TestGraph != nil {
+			for idx, edge := range doc.TestGraph.ArtifactEdges {
+				rawTrim := strings.TrimSpace(edge.Glob)
+				if strings.HasPrefix(rawTrim, "/") || strings.HasPrefix(rawTrim, `\`) || (len(rawTrim) >= 2 && rawTrim[1] == ':') {
+					return nil, fmt.Errorf("test_graph.artifact_edges[%d] (%q): glob must be a workspace-relative path", idx, edge.Glob)
+				}
+				for _, rawSeg := range strings.Split(strings.ReplaceAll(rawTrim, `\`, "/"), "/") {
+					if rawSeg == ".." {
+						return nil, fmt.Errorf("test_graph.artifact_edges[%d] (%q): glob must not contain '..' traversal segments", idx, edge.Glob)
+					}
+				}
+				glob := normalizeRelPath(edge.Glob)
+				if glob == "" {
+					return nil, fmt.Errorf("test_graph.artifact_edges[%d]: glob must not be empty", idx)
+				}
+				for _, seg := range strings.Split(glob, "/") {
+					if seg == "**" {
+						continue
+					}
+					if _, pErr := path.Match(seg, "probe"); pErr != nil {
+						return nil, fmt.Errorf("test_graph.artifact_edges[%d] (%q): malformed glob pattern: %w", idx, glob, pErr)
+					}
+				}
+				if len(edge.Targets) == 0 {
+					return nil, fmt.Errorf("test_graph.artifact_edges[%d] (%q): targets must not be empty", idx, glob)
+				}
+				var validTargets []string
+				for _, t := range edge.Targets {
+					normT := strings.TrimSpace(t)
+					if normT == "" {
+						return nil, fmt.Errorf("test_graph.artifact_edges[%d] (%q): target must not be empty", idx, glob)
+					}
+					if _, ok := nodes[normT]; !ok {
+						return nil, fmt.Errorf("test_graph.artifact_edges[%d] (%q): unknown target node %q", idx, glob, normT)
+					}
+					validTargets = append(validTargets, normT)
+				}
+				configured = append(configured, ArtifactEdge{
+					Glob:       glob,
+					Targets:    uniqueSorted(validTargets),
+					Transitive: edge.Transitive,
+				})
+			}
+		}
+	}
+
+	var resolved []ArtifactEdge
+	resolved = append(resolved, configured...)
+	for _, edge := range defaultHarnessArtifactEdges {
+		var present []string
+		for _, t := range edge.Targets {
+			if _, ok := nodes[t]; ok {
+				present = append(present, t)
+			}
+		}
+		if len(present) > 0 {
+			resolved = append(resolved, ArtifactEdge{
+				Glob:       edge.Glob,
+				Targets:    uniqueSorted(present),
+				Transitive: edge.Transitive,
+			})
+		}
+	}
+	return resolved, nil
+}
+
+func matchGlobSegments(patSegs, pathSegs []string) bool {
+	if len(patSegs) == 0 {
+		return len(pathSegs) == 0
+	}
+	if patSegs[0] == "**" {
+		if matchGlobSegments(patSegs[1:], pathSegs) {
+			return true
+		}
+		if len(pathSegs) > 0 {
+			return matchGlobSegments(patSegs, pathSegs[1:])
+		}
+		return false
+	}
+	if len(pathSegs) == 0 {
+		return false
+	}
+	ok, err := path.Match(patSegs[0], pathSegs[0])
+	if err != nil || !ok {
+		return false
+	}
+	return matchGlobSegments(patSegs[1:], pathSegs[1:])
+}
+
+func matchArtifactGlob(pattern, relSlash string) bool {
+	pat := normalizeRelPath(pattern)
+	rel := normalizeRelPath(relSlash)
+	if pat == "" || rel == "" {
+		return false
+	}
+	return matchGlobSegments(strings.Split(pat, "/"), strings.Split(rel, "/"))
 }
 
 var ignoredWalkDirs = map[string]bool{
@@ -756,6 +975,11 @@ func Build(workspace, shipmentID, baseRef string) (*Graph, error) {
 	if err != nil {
 		return nil, err
 	}
+	edges, err := resolveArtifactEdges(wsAbs, g.Nodes)
+	if err != nil {
+		return nil, err
+	}
+	g.ArtifactEdges = edges
 
 	// Detect hash-modified or newly added source/test files since prior snapshot
 	if prior != nil && len(prior.FileHashes) > 0 {
@@ -827,13 +1051,73 @@ func defaultRunnerCommand(lang string) string {
 	}
 }
 
+func quoteShellToken(tok string) string {
+	if tok == "" {
+		return `""`
+	}
+	if strings.ContainsAny(tok, " \t\"") {
+		return `"` + strings.ReplaceAll(tok, `"`, `\"`) + `"`
+	}
+	return tok
+}
+
 func normalizeBaseRunner(lang, baseRunnerCmd string) string {
 	trimmed := strings.TrimSpace(baseRunnerCmd)
 	if trimmed == "" {
 		return defaultRunnerCommand(lang)
 	}
-	if lang == "go" && strings.HasSuffix(trimmed, "./...") {
-		trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, "./..."))
+	if argv, err := gates.SplitCommandArgv(trimmed); err == nil && len(argv) > 0 {
+		switch lang {
+		case "go":
+			var kept []string
+			for _, tok := range argv {
+				if tok == "./..." {
+					continue
+				}
+				kept = append(kept, quoteShellToken(tok))
+			}
+			if len(kept) > 0 {
+				return strings.Join(kept, " ")
+			}
+		case "rust":
+			var kept []string
+			for _, tok := range argv {
+				if tok == "--workspace" {
+					continue
+				}
+				kept = append(kept, quoteShellToken(tok))
+			}
+			if len(kept) > 0 {
+				return strings.Join(kept, " ")
+			}
+		}
+	}
+	if lang == "typescript" && (trimmed == "npm test" || trimmed == "pnpm test") {
+		return trimmed + " --"
+	}
+	return trimmed
+}
+
+func fullSuiteFallbackCommand(lang, baseRunnerCmd, runnerPrefix string, allTests []string) string {
+	trimmed := strings.TrimSpace(baseRunnerCmd)
+	if lang == "rust" {
+		if trimmed != "" {
+			return trimmed
+		}
+		return defaultRunnerCommand("rust")
+	}
+	if trimmed != "" {
+		if argv, err := gates.SplitCommandArgv(trimmed); err == nil {
+			if slices.Contains(argv, "./...") || slices.Contains(argv, "--workspace") {
+				return trimmed
+			}
+		}
+		if trimmed == "npm test" || trimmed == "pnpm test" || trimmed == "yarn test" {
+			return trimmed
+		}
+	}
+	if len(allTests) > 0 {
+		return runnerPrefix + " " + strings.Join(allTests, " ")
 	}
 	return trimmed
 }
@@ -885,21 +1169,28 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 
 	allTests := allTestNodes(g)
 	runnerPrefix := normalizeBaseRunner(g.Language, baseRunnerCmd)
+	collectDirs := func(nodeIDs []string) []string {
+		var dirs []string
+		for _, id := range nodeIDs {
+			if n, ok := g.Nodes[id]; ok && n.Dir != "" {
+				dirs = append(dirs, n.Dir)
+			}
+		}
+		return uniqueSorted(dirs)
+	}
 
 	// 1. Fail-closed check for global dependency/config files
 	for _, f := range combined {
 		base := path.Base(f)
 		if globalTriggerFiles[f] || globalTriggerFiles[base] {
-			cmd := ""
-			if len(allTests) > 0 {
-				cmd = runnerPrefix + " " + strings.Join(allTests, " ")
-			}
+			cmd := fullSuiteFallbackCommand(g.Language, baseRunnerCmd, runnerPrefix, allTests)
 			return SelectionResult{
 				SchemaVersion:     SchemaVersion,
 				ShipmentID:        g.ShipmentID,
 				Language:          g.Language,
 				TouchedFiles:      combined,
 				ImpactedNodes:     allTests,
+				ImpactedDirs:      collectDirs(allTests),
 				SelectedTests:     allTests,
 				SkippedTests:      []string{},
 				TotalTestTargets:  len(allTests),
@@ -912,9 +1203,50 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 		}
 	}
 
-	// 2. Map touched files to starting graph nodes
+	// 2. Map touched files to starting graph nodes and artifact-edge contract targets
+	edges := g.ArtifactEdges
+	if len(edges) == 0 && g.Workspace != "" {
+		if loadedEdges, eErr := resolveArtifactEdges(g.Workspace, g.Nodes); eErr == nil {
+			edges = loadedEdges
+		}
+	}
 	var startNodes []string
+	directArtifactNodes := map[string]bool{}
 	for _, f := range combined {
+		matchedEdgeTargets := 0
+		for _, edge := range edges {
+			if matchArtifactGlob(edge.Glob, f) {
+				for _, targetID := range edge.Targets {
+					if _, exists := g.Nodes[targetID]; exists {
+						matchedEdgeTargets++
+						if edge.Transitive {
+							startNodes = append(startNodes, targetID)
+						} else {
+							directArtifactNodes[targetID] = true
+						}
+					}
+				}
+			}
+		}
+		if f == ".gsd/config.yaml" && matchedEdgeTargets == 0 {
+			cmd := fullSuiteFallbackCommand(g.Language, baseRunnerCmd, runnerPrefix, allTests)
+			return SelectionResult{
+				SchemaVersion:     SchemaVersion,
+				ShipmentID:        g.ShipmentID,
+				Language:          g.Language,
+				TouchedFiles:      combined,
+				ImpactedNodes:     allTests,
+				ImpactedDirs:      collectDirs(allTests),
+				SelectedTests:     allTests,
+				SkippedTests:      []string{},
+				TotalTestTargets:  len(allTests),
+				ReductionRatio:    0,
+				FullSuiteFallback: true,
+				FallbackReason:    fmt.Sprintf("GLOBAL_DEPENDENCY_CHANGED: %s", f),
+				NoTestsImpacted:   len(allTests) == 0,
+				Command:           cmd,
+			}
+		}
 		if !isCodeFileForLanguage(g.Language, f) {
 			continue
 		}
@@ -926,16 +1258,14 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 			nodeID = f
 		}
 		if _, exists := g.Nodes[nodeID]; !exists {
-			cmd := ""
-			if len(allTests) > 0 {
-				cmd = runnerPrefix + " " + strings.Join(allTests, " ")
-			}
+			cmd := fullSuiteFallbackCommand(g.Language, baseRunnerCmd, runnerPrefix, allTests)
 			return SelectionResult{
 				SchemaVersion:     SchemaVersion,
 				ShipmentID:        g.ShipmentID,
 				Language:          g.Language,
 				TouchedFiles:      combined,
 				ImpactedNodes:     allTests,
+				ImpactedDirs:      collectDirs(allTests),
 				SelectedTests:     allTests,
 				SkippedTests:      []string{},
 				TotalTestTargets:  len(allTests),
@@ -950,8 +1280,8 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 	}
 	startNodes = uniqueSorted(startNodes)
 
-	// 3. BFS over DependedBy (reverse dependency edges)
-	visited := make(map[string]bool, len(startNodes))
+	// 3. BFS over DependedBy (reverse dependency edges), merged with direct artifact-edge targets
+	visited := make(map[string]bool, len(startNodes)+len(directArtifactNodes))
 	queue := append([]string{}, startNodes...)
 	for _, s := range startNodes {
 		visited[s] = true
@@ -967,6 +1297,28 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 			if !visited[depBy] {
 				visited[depBy] = true
 				queue = append(queue, depBy)
+			}
+		}
+	}
+	for directID := range directArtifactNodes {
+		visited[directID] = true
+		if dn, ok := g.Nodes[directID]; ok && !dn.HasTests {
+			expQ := []string{directID}
+			for len(expQ) > 0 {
+				curr := expQ[0]
+				expQ = expQ[1:]
+				cn, exists := g.Nodes[curr]
+				if !exists {
+					continue
+				}
+				for _, depBy := range cn.DependedBy {
+					if !visited[depBy] {
+						visited[depBy] = true
+						if depNode, dOk := g.Nodes[depBy]; dOk && !depNode.HasTests {
+							expQ = append(expQ, depBy)
+						}
+					}
+				}
 			}
 		}
 	}
@@ -1003,7 +1355,14 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 	cmd := ""
 	noTests := len(selectedTests) == 0
 	if !noTests {
-		cmd = runnerPrefix + " " + strings.Join(selectedTests, " ")
+		if g.Language == "rust" {
+			// Cargo treats bare .rs paths (`cargo test src/lib.rs`) as test-name substring filters,
+			// which would exit 0 with 0 tests run. Run the configured full Cargo suite whenever at
+			// least one Rust test node is impacted, while still skipping when NoTestsImpacted is true.
+			cmd = fullSuiteFallbackCommand("rust", baseRunnerCmd, runnerPrefix, nil)
+		} else {
+			cmd = runnerPrefix + " " + strings.Join(selectedTests, " ")
+		}
 	}
 
 	g.ImpactedNodes = impactedNodes
@@ -1015,6 +1374,7 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 		Language:          g.Language,
 		TouchedFiles:      combined,
 		ImpactedNodes:     impactedNodes,
+		ImpactedDirs:      collectDirs(impactedNodes),
 		SelectedTests:     selectedTests,
 		SkippedTests:      skippedTests,
 		TotalTestTargets:  total,
@@ -1025,9 +1385,33 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 	}
 }
 
+// DiscoverChangedAndUntrackedFiles discovers files modified relative to ref AND any
+// untracked working-tree files so newly created files during a task are never missed.
+func DiscoverChangedAndUntrackedFiles(workspace, ref string) ([]string, error) {
+	changed, err := gates.DiscoverChangedFilesStrict(workspace, false, ref)
+	if err != nil {
+		return nil, err
+	}
+	if ref == "" {
+		return changed, nil
+	}
+	working, err := gates.DiscoverChangedFilesStrict(workspace, false, "")
+	if err != nil {
+		return nil, err
+	}
+	combined := append(append([]string{}, changed...), working...)
+	return uniqueSorted(combined), nil
+}
+
 // RunSelective builds/loads the shipment graph, selects impacted tests for explicitFiles (or git diff vs baseRef),
 // executes the selective test command, appends a RunRecord, and saves the updated shipment graph.
 func RunSelective(workspace, shipmentID, baseRef string, explicitFiles []string, cumulative bool, baseRunnerCmd string) (*RunResult, error) {
+	return RunSelectiveSince(workspace, shipmentID, baseRef, "", explicitFiles, cumulative, baseRunnerCmd)
+}
+
+// RunSelectiveSince is like RunSelective, but when sinceRef is non-empty it computes the
+// incremental git diff + untracked files against sinceRef without overwriting g.BaseRef.
+func RunSelectiveSince(workspace, shipmentID, baseRef, sinceRef string, explicitFiles []string, cumulative bool, baseRunnerCmd string) (*RunResult, error) {
 	g, err := Build(workspace, shipmentID, baseRef)
 	if err != nil {
 		return nil, err
@@ -1038,18 +1422,25 @@ func RunSelective(workspace, shipmentID, baseRef string, explicitFiles []string,
 		if _, statErr := os.Stat(filepath.Join(g.Workspace, ".git")); statErr != nil {
 			return nil, fmt.Errorf("workspace %q is not a git repository: %w", g.Workspace, statErr)
 		}
-		ref := baseRef
+		ref := sinceRef
+		if ref == "" {
+			ref = baseRef
+		}
 		if ref == "" {
 			ref = g.BaseRef
 		}
 		var dErr error
-		touched, dErr = gates.DiscoverChangedFilesStrict(g.Workspace, false, ref)
+		touched, dErr = DiscoverChangedAndUntrackedFiles(g.Workspace, ref)
 		if dErr != nil {
 			return nil, fmt.Errorf("discover changed files: %w", dErr)
 		}
 	}
 
-	sel := SelectImpacted(g, touched, cumulative, baseRunnerCmd)
+	selectCumulative := cumulative && sinceRef == ""
+	sel := SelectImpacted(g, touched, selectCumulative, baseRunnerCmd)
+	if cumulative && len(sel.TouchedFiles) > 0 {
+		g.TouchedFiles = uniqueSorted(append(g.TouchedFiles, sel.TouchedFiles...))
+	}
 	res := &RunResult{
 		Selection: sel,
 	}

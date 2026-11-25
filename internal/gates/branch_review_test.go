@@ -86,19 +86,22 @@ func TestLoaderRejectsSymlinkedQueueDirectory(t *testing.T) {
 func TestTitleAliasPreservesAlreadyOwnedBranch(t *testing.T) {
 	ws := t.TempDir()
 	writeShipment(t, ws, "11-S", "Alias Owner", "")
-	for _, cur := range []string{"chore/alias-owner", "feat/11-s-resumed-work"} {
+	for _, cur := range []string{"feat/alias-owner", "chore/alias-owner"} {
 		r := EvaluateBranchTopology(ws, "11-S", "lifecycle", cur)
 		if r.Status != "pass" || r.SelectedBranch != cur {
 			t.Errorf("%s: owned alias must be preserved as selected_branch: %+v", cur, r)
 		}
 	}
+	if bad := EvaluateBranchTopology(ws, "11-S", "lifecycle", "feat/11-s-resumed-work"); bad.Status != "block" || bad.Token != TokenBranchContainsBacklogID {
+		t.Errorf("id-prefixed branch must be rejected with %s: %+v", TokenBranchContainsBacklogID, bad)
+	}
 	r := EvaluateBranchTopology(ws, "11-S", "pre_claim", "main")
 	if r.SelectedBranch != "feat/alias-owner" {
 		t.Errorf("off an owned branch the first alias is selected: %+v", r)
 	}
-	// An explicit contract stays exact.
+	// An explicit contract stays exact (and artifact-ID branches block).
 	writeShipment(t, ws, "12-S", "Alias Owner", "    implementation_branch: feat/exact\n")
-	if r := EvaluateBranchTopology(ws, "12-S", "lifecycle", "feat/12-s-resumed"); r.Status != "block" {
+	if r := EvaluateBranchTopology(ws, "12-S", "lifecycle", "feat/other-semantic"); r.Status != "block" || r.Token != TokenBranchMismatch {
 		t.Errorf("explicit contract must be exact: %+v", r)
 	}
 }

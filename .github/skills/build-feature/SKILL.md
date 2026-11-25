@@ -15,6 +15,8 @@ Invoked by the ship agent when a task has the `harness-ready` label (code route)
 
 * `task_id`: (Required) The backlog task ID to implement.
 * `harness_cmd`: (Required) The test command to run (e.g., `go test ./...`).
+* `shipment_id`: (Optional) Active shipment ID passed to `gsd test-graph run --shipment {shipment_id}` during Post-Loop Quality Gates (when omitted in standalone runs, run targeted package tests for the changed files).
+* `prev_sha`: (Optional) Baseline `HEAD` commit SHA captured immediately before the task's edits and passed to `--since {prev_sha}` so selective regression runs only over the task's delta.
 
 ## Output
 
@@ -104,9 +106,15 @@ Before writing any fix, re-read the relevant coding standards:
 * Technology-specific instructions (`go.instructions.md`)
 * Any instruction files matching the files being modified
 
-#### Step 5: Fix the Code
+#### Step 5: Fix the Code (Localized Error-Span Repair)
 
-Apply targeted fixes to address the specific test failure. Do NOT:
+Apply the 3-step localized error-span repair discipline (distilled from Verus Proof Synthesis) to minimize wasted diagnostic tokens and avoid unintended collateral regressions:
+
+1. **Extract Failing Span**: isolate the exact failing file, line span (`<= 40` lines around the diagnostic), assertion, and compiler/test error message rather than re-reading unrelated files.
+2. **Targeted Hypothesis**: formulate a concise one-sentence root-cause hypothesis connecting the failing span to the test or contract expectation.
+3. **Minimal Span Repair**: edit only the minimal code span needed to satisfy the failing assertion without rewriting surrounding working logic.
+
+Do NOT:
 
 * Modify the test to make it pass (tests are the specification)
 * Add unrelated changes
@@ -126,7 +134,7 @@ After the harness passes:
 1. **Lint**: `golangci-lint run`
 2. **Format**: `gofmt -l cmd internal`
    * If violations found: `gofmt -w cmd internal` and re-check
-3. **Full test suite**: `go test ./...`
+3. **DAG-scoped selective regression**: `gsd test-graph run --shipment {shipment_id} --since {prev_sha} --runner "go test ./..."` (argument-normalizes `--runner` — e.g. stripping `./...` even before trailing flags like `go test ./... -count=1`, normalizing `npm test` to `npm test --`, and running the configured full Cargo command for impacted Rust nodes rather than `.rs` file-path filters — while falling back to `go test ./...` when global build manifests change or when selective execution is unsupported; the unfiltered full test suite runs once at Ship Pre-PR, never after every minor task)
 
 ### Commit
 
@@ -155,7 +163,7 @@ If all quality gates pass:
 * All harness tests pass
 * No lint violations
 * No format violations
-* Full test suite passes
+* DAG-scoped selective regression tests pass (`gsd test-graph run`)
 * Changes are scoped to the task requirements
 
 ## Model Routing
