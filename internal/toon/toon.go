@@ -598,9 +598,9 @@ func encodeFirstObjectLine(field Field, depth int, delimiter rune) string {
 			for i := range value {
 				parts[i] = encodePrimitive(value[i], delimiter)
 			}
-			return indent + "- " + formatArrayHeader(key, len(value), nil, false, delimiter) + " " + strings.Join(parts, string(delimiter))
+			return indent + "- " + formatArrayHeader(field.Key, len(value), nil, false, delimiter) + " " + strings.Join(parts, string(delimiter))
 		}
-		return indent + "- " + formatArrayHeader(key, len(value), nil, false, delimiter)
+		return indent + "- " + formatArrayHeader(field.Key, len(value), nil, false, delimiter)
 	default:
 		return indent + "- " + key + ": " + encodePrimitive(value, delimiter)
 	}

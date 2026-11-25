@@ -108,6 +108,9 @@ func TestFoldSearchRoundTripAndAmbiguity(t *testing.T) {
 		if !strings.HasPrefix(folded, foldSearchHeader) {
 			t.Fatalf("FoldSearch() result is not self-identifying: %q", folded)
 		}
+		if strings.ContainsAny(folded, "\x1d\x1e\x1f") {
+			t.Fatalf("FoldSearch() emitted non-readable framing: %q", folded)
+		}
 		if got := UnfoldSearch(folded); got != raw {
 			t.Fatalf("UnfoldSearch(FoldSearch(raw)) mismatch:\n got %q\nwant %q", got, raw)
 		}
@@ -149,6 +152,9 @@ func TestFoldPathsRoundTripAndRefusal(t *testing.T) {
 		}
 		if !strings.HasPrefix(folded, foldPathsHeader) {
 			t.Fatalf("FoldPaths() result is not self-identifying: %q", folded)
+		}
+		if strings.ContainsAny(folded, "\x1d\x1e\x1f") {
+			t.Fatalf("FoldPaths() emitted non-readable framing: %q", folded)
 		}
 		if got := UnfoldPaths(folded); got != raw {
 			t.Fatalf("UnfoldPaths(FoldPaths(raw)) mismatch:\n got %q\nwant %q", got, raw)
@@ -374,6 +380,47 @@ func TestOutputShaperRetainsGoTestFailureLoci(t *testing.T) {
 			if strings.Contains(line, "--- FAIL:") && len(line) > 240 {
 				t.Errorf("failure anchor line length=%d, want <= 240", len(line))
 			}
+		}
+	})
+}
+
+func TestShapePureReportsOmissionAndReservesFooterForFailureAnchors(t *testing.T) {
+	runRoster(t, func(t *testing.T) {
+		raw := "=== RUN   TestBroken\n" +
+			"--- FAIL: TestBroken (0.01s)\n" +
+			"FAIL\tgithub.com/softwaresalt/GSD/internal/outputshape\t0.01s\n" +
+			strings.Repeat("diagnostic noise\n", 1000)
+		got := ShapePure(raw, Options{Kind: ToolKindGoTest, MaxTokens: 32})
+		if !got.Truncated {
+			t.Fatal("ShapePure() did not report truncation")
+		}
+		if EstimateTokens(got.Shaped) > 32 || len(got.Shaped) >= len(raw) {
+			t.Fatalf("ShapePure() violated output cap: tokens=%d bytes=%d/%d", EstimateTokens(got.Shaped), len(got.Shaped), len(raw))
+		}
+		for _, required := range []string{
+			"--- FAIL: TestBroken",
+			"FAIL\tgithub.com/softwaresalt/GSD/internal/outputshape",
+			"[... lines omitted (",
+		} {
+			if !strings.Contains(got.Shaped, required) {
+				t.Errorf("ShapePure() lost %q after reserving omission footer:\n%s", required, got.Shaped)
+			}
+		}
+	})
+}
+
+func TestShapePointerlessTruncationIncludesOmissionNotice(t *testing.T) {
+	runRoster(t, func(t *testing.T) {
+		raw := strings.Repeat("spill data\n", 2000)
+		got := Shape(raw, Options{MaxTokens: 64, DisableSpill: true})
+		if got.SpillPath != "" || got.SpillErr != nil || !got.Truncated {
+			t.Fatalf("Shape() pointerless result = %#v", got)
+		}
+		if !strings.Contains(got.Shaped, "[... lines omitted (") {
+			t.Fatalf("Shape() omitted truncation notice: %q", got.Shaped)
+		}
+		if strings.Contains(got.Shaped, "full output:") {
+			t.Fatalf("Shape() published a pointer while spill was disabled: %q", got.Shaped)
 		}
 	})
 }
@@ -661,6 +708,60 @@ func TestOpenPinnedDirectorySurvivesNameSwap(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(originalPath, "pinned.log")); !os.IsNotExist(err) {
 		t.Fatalf("pinned write reached replacement path: %v", err)
+	}
+}
+
+func TestVerifySpillReachableRejectsAncestorSwap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("renaming an open ancestor is not portable on Windows")
+	}
+	workspace := newShapeWorkspace(t)
+	raw := "reachability payload"
+	relative := spillRelativePath(raw)
+	path := filepath.Join(workspace, filepath.FromSlash(relative))
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write spill: %v", err)
+	}
+	expected, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat spill: %v", err)
+	}
+	original := filepath.Join(workspace, ".gsd")
+	renamed := original + "-detached"
+	if err := os.Rename(original, renamed); err != nil {
+		t.Fatalf("rename .gsd: %v", err)
+	}
+	if err := os.Mkdir(original, 0o700); err != nil {
+		t.Fatalf("mkdir replacement .gsd: %v", err)
+	}
+	for _, dir := range []string{filepath.Join(original, "runtime"), filepath.Join(original, "runtime", "logs")} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatalf("mkdir replacement %s: %v", dir, err)
+		}
+	}
+	if err := verifySpillReachable(workspace, relative, raw, expected); err == nil {
+		t.Fatal("verifySpillReachable() accepted a detached ancestor")
+	}
+}
+
+func TestVerifyExistingSpillRevalidatesDigestIdentity(t *testing.T) {
+	workspace := newShapeWorkspace(t)
+	logs := filepath.Join(workspace, ".gsd", "runtime", "logs")
+	root, err := os.OpenRoot(logs)
+	if err != nil {
+		t.Fatalf("open logs root: %v", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	raw := "same-length but wrong digest"
+	leaf := filepath.Base(filepath.FromSlash(spillRelativePath(raw)))
+	path := filepath.Join(logs, leaf)
+	payload := strings.Repeat("x", len(raw))
+	if err := os.WriteFile(path, []byte(payload), 0o600); err != nil {
+		t.Fatalf("write conflicting spill: %v", err)
+	}
+	if _, err := verifyExistingSpill(root, leaf, raw); err == nil {
+		t.Fatal("verifyExistingSpill() accepted equal-length content with the wrong digest")
 	}
 }
 

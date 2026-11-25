@@ -83,6 +83,30 @@ func TestUniformTabularArrayRoundTrip(t *testing.T) {
 	})
 }
 
+func TestListItemArrayHeadersEncodeObjectKeysOnce(t *testing.T) {
+	runRoster(t, func(t *testing.T) {
+		for _, value := range []any{
+			[]any{"alpha", "beta"},
+			[]any{
+				Object{{Key: "child key", Value: json.Number("1")}},
+				Object{{Key: "child key", Value: json.Number("2")}},
+			},
+		} {
+			input := Object{{Key: "items", Value: []any{
+				Object{{Key: "quoted key", Value: value}},
+			}}}
+			encoded := mustEncode(t, input)
+			if strings.Contains(string(encoded), `\"quoted key\"`) {
+				t.Fatalf("Encode() double-encoded array-header key: %q", encoded)
+			}
+			if !strings.Contains(string(encoded), `"quoted key"[`) {
+				t.Fatalf("Encode() did not quote array-header key exactly once: %q", encoded)
+			}
+			assertDecodedEqual(t, encoded, input)
+		}
+	})
+}
+
 func TestKeyedTabularMapRoundTrip(t *testing.T) {
 	runRoster(t, func(t *testing.T) {
 		nodes := Object{

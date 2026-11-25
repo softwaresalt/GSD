@@ -30,10 +30,10 @@ const (
 	MaxSpillFiles = 64
 	// MaxTotalSpillBytes bounds retained spill data.
 	MaxTotalSpillBytes    = 128 << 20
-	foldSearchHeader      = "\x1eS1\n"
-	foldPathsHeader       = "\x1eP1\n"
-	foldSearchOwner       = "\x1d"
-	foldSearchEntryMarker = "\x1f"
+	foldSearchHeader      = "#S1\n"
+	foldPathsHeader       = "#P1\n"
+	foldSearchOwner       = "@"
+	foldSearchEntryMarker = "  "
 )
 
 // ToolKind identifies the source grammar used during shaping.
@@ -81,10 +81,15 @@ func EstimateTokens(text string) int {
 
 // FoldSearch losslessly compacts owned search-match lines.
 func FoldSearch(text string) (string, bool) {
-	if strings.ContainsAny(text, foldSearchOwner+foldSearchEntryMarker) {
+	if strings.HasPrefix(text, foldSearchHeader) {
 		return "", false
 	}
 	lines := strings.Split(text, "\n")
+	for _, line := range lines {
+		if strings.HasPrefix(line, foldSearchOwner) {
+			return "", false
+		}
+	}
 	paths := make(map[string]struct{})
 	for _, line := range lines {
 		path, _, _, _, ok := parseSearchLine(line)
@@ -172,9 +177,6 @@ func UnfoldSearch(text string) string {
 			unfolded++
 			continue
 		}
-		if strings.HasPrefix(line, foldSearchOwner) || strings.HasPrefix(line, foldSearchEntryMarker) {
-			return text
-		}
 		out = append(out, line)
 	}
 	if unfolded == 0 {
@@ -186,6 +188,9 @@ func UnfoldSearch(text string) string {
 // FoldPaths losslessly compacts owned path-list entries.
 func FoldPaths(text string) (string, bool) {
 	lines := strings.Split(text, "\n")
+	if len(lines) != 0 && (lines[0] == strings.TrimSuffix(foldPathsHeader, "\n")) {
+		return "", false
+	}
 	trailing := text[len(strings.TrimRight(text, "\n")):]
 	for len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
@@ -398,9 +403,16 @@ func ShapePure(raw string, opts Options) Result {
 
 	truncated := false
 	if EstimateTokens(shaped) > maxTokens {
-		var candidate string
-		if opts.Kind == ToolKindGoTest {
-			candidate = capGoTest(shaped, maxTokens)
+		footer := omissionNotice(before)
+		available := maxTokens*4 - len(footer)
+		var candidate, body string
+		if available > 0 {
+			if opts.Kind == ToolKindGoTest {
+				body = capGoTestBytes(shaped, available)
+			} else {
+				body = truncateUTF8(shaped, available)
+			}
+			candidate = body + footer
 		}
 		if candidate == "" || EstimateTokens(candidate) > maxTokens || !shapeGuard(raw, candidate) {
 			candidate = truncateUTF8(raw, maxTokens*4)
@@ -501,6 +513,13 @@ func truncateUTF8(text string, maxBytes int) string {
 }
 
 func capGoTest(text string, maxTokens int) string {
+	return capGoTestBytes(text, maxTokens*4)
+}
+
+func capGoTestBytes(text string, budget int) string {
+	if budget <= 0 {
+		return ""
+	}
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	ordered := make([]string, 0, len(lines))
 	for priority := 0; priority < 4; priority++ {
@@ -520,7 +539,6 @@ func capGoTest(text string, maxTokens int) string {
 		}
 	}
 
-	budget := maxTokens * 4
 	var kept []string
 	used := 0
 	seen := make(map[string]struct{})
@@ -549,6 +567,10 @@ func capGoTest(text string, maxTokens int) string {
 		used += need
 	}
 	return strings.Join(kept, "\n")
+}
+
+func omissionNotice(totalTokens int) string {
+	return fmt.Sprintf("\n[... lines omitted (%d tokens)]", totalTokens)
 }
 
 func clipGoTestFailureAnchor(line string) string {
@@ -776,14 +798,19 @@ func persistSpill(raw, workspaceRoot string) (string, error) {
 
 	f, err := logsRoot.OpenFile(leaf, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if errors.Is(err, fs.ErrExist) {
-		if verifyErr := verifyExistingSpill(logsRoot, leaf, raw); verifyErr != nil {
+		committed, verifyErr := verifyExistingSpill(logsRoot, leaf, raw)
+		if verifyErr != nil {
 			return "", fmt.Errorf("outputshape: existing spill conflict: %w", verifyErr)
 		}
 		if quotaErr := enforceSpillQuota(logsRoot, int64(len(raw)), leaf); quotaErr != nil {
 			return "", quotaErr
 		}
-		if verifyErr := verifyExistingSpill(logsRoot, leaf, raw); verifyErr != nil {
+		committed, verifyErr = verifyExistingSpill(logsRoot, leaf, raw)
+		if verifyErr != nil {
 			return "", fmt.Errorf("outputshape: existing spill unreachable: %w", verifyErr)
+		}
+		if err := verifySpillReachable(rootPath, relative, raw, committed); err != nil {
+			return "", fmt.Errorf("outputshape: existing spill not reachable from workspace: %w", err)
 		}
 		return relative, nil
 	}
@@ -815,8 +842,12 @@ func persistSpill(raw, workspaceRoot string) (string, error) {
 	if err := f.Close(); err != nil {
 		return "", fmt.Errorf("outputshape: close spill: %w", err)
 	}
-	if err := verifyExistingSpill(logsRoot, leaf, raw); err != nil {
+	committed, err := verifyExistingSpill(logsRoot, leaf, raw)
+	if err != nil {
 		return "", fmt.Errorf("outputshape: verify spill reachability: %w", err)
+	}
+	if err := verifySpillReachable(rootPath, relative, raw, committed); err != nil {
+		return "", fmt.Errorf("outputshape: spill not reachable from workspace: %w", err)
 	}
 	created = false
 	return relative, nil
@@ -993,54 +1024,68 @@ func enforceSpillQuota(root *os.Root, incoming int64, incomingName string) error
 	return nil
 }
 
-func verifyExistingSpill(root *os.Root, leaf, raw string) error {
+func verifyExistingSpill(root *os.Root, leaf, raw string) (os.FileInfo, error) {
 	info, err := root.Lstat(leaf)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
 		!spillPermissionsSecure(info.Mode()) || info.Size() != int64(len(raw)) {
-		return errors.New("spill is not a matching regular file")
+		return nil, errors.New("spill is not a matching regular file")
 	}
 	f, err := root.Open(leaf)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 	if err := ops.InspectRegularSingleLinkFile(f); err != nil {
-		return err
+		return nil, err
 	}
 	opened, err := f.Stat()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	after, err := root.Lstat(leaf)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !os.SameFile(info, opened) || !os.SameFile(opened, after) ||
 		!spillPermissionsSecure(opened.Mode()) || !spillPermissionsSecure(after.Mode()) ||
 		opened.Size() != int64(len(raw)) || after.Size() != int64(len(raw)) {
-		return errors.New("spill changed while opening")
+		return nil, errors.New("spill changed while opening")
 	}
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(data) != len(raw) {
-		return errors.New("spill size mismatch")
+		return nil, errors.New("spill size mismatch")
 	}
 	sum := sha256.Sum256(data)
 	want := sha256.Sum256([]byte(raw))
 	if sum != want {
-		return errors.New("spill digest mismatch")
+		return nil, errors.New("spill digest mismatch")
 	}
 	final, err := root.Lstat(leaf)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !os.SameFile(opened, final) || !spillPermissionsSecure(final.Mode()) || final.Size() != int64(len(raw)) {
-		return errors.New("spill changed while verifying")
+		return nil, errors.New("spill changed while verifying")
+	}
+	return final, nil
+}
+
+func verifySpillReachable(workspaceRoot, relative, raw string, expected os.FileInfo) error {
+	data, reached, err := ops.ReadContainedReviewFile(workspaceRoot, relative, MaxSpillBytes)
+	if err != nil {
+		return err
+	}
+	if reached == nil || expected == nil || !os.SameFile(expected, reached) {
+		return errors.New("spill workspace path reaches a different file")
+	}
+	if len(data) != len(raw) || sha256.Sum256(data) != sha256.Sum256([]byte(raw)) {
+		return errors.New("spill workspace path digest mismatch")
 	}
 	return nil
 }
