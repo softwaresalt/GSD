@@ -7,17 +7,48 @@ attempts:
       p1_open: 10
       plan_revision: 1
       verdict: FAIL
+    - artifact: docs/reviews/2026-11-25-wave3-session-lease-and-workflow-composites-plan-review.md
+      attempt: 2
+      dispatch_mode: multi-agent
+      p0_open: 0
+      p1_open: 0
+      plan_revision: 2
+      verdict: PASS
 latest_artifact: docs/reviews/2026-11-25-wave3-session-lease-and-workflow-composites-plan-review.md
-latest_attempt: 1
-p0_open: 1
-p1_open: 10
+latest_attempt: 2
+p0_open: 0
+p1_open: 0
 plan_id: wave3-session-lease-and-workflow-composites
 plan_path: docs/plans/2026-11-25-wave3-session-lease-and-workflow-composites-plan.md
-plan_revision: 1
-verdict: FAIL
+plan_revision: 2
+verdict: PASS
 ---
 
 ## Latest Review Summary
+
+## Plan Review
+
+* `dispatch_mode: multi-agent`
+* `decision: PASS`
+* **Attempt**: `2` (reviewed `plan_revision: 2`, targeted delta pass following Pass 1 commit `ec041f3`)
+* **Open Counts**: `P0: 0`, `P1: 0`, `P2: 0` (all Pass 1 `P0`/`P1`/`P2` items and all Pass 2 anchor-reviewer / parity / Go 1.24 edge refinements folded in place into `revision: 2`)
+* **Plan Hardening Check (`P-006`)**: Required (`Requires plan hardening: yes`) and satisfied (Lightweight 3-Threat Model `FM-W3-1`..`FM-W3-6` and `strict-safety` `ProposedAction` / `ActionRisk` / `ActionResult` ledger `PA-W3-1`..`PA-W3-5` complete with `approval_required: yes` on all `ActionRisk: high` entries).
+
+### Persona Coverage & Consensus (`Pass 2 — Targeted Delta & Multi-Model Consensus`)
+
+| Persona | Route / Mode | Pass 2 Delta Verdict | Resolution Summary |
+|---|---|---|---|
+| `Architecture Strategist` | Subagent (`anchor_review`: `gpt-6.2-sol`, `high`) | `Unique` delta tightenings folded in place -> `0` open `P0`/`P1` | Confirmed `P0-1` (`--allow-cascade` approval gate) and `P1-1` (`.admission.lease.lock` + interrupted brief recovery) resolved; its 7 edge tightenings (unconditional CLI `session.Verify` + merge-verified `in_branch_closed` `Release` preserving `RecordUsage`, strict committed `VerifyCombinedInBranchClosureProof` + deliberation sync, single-resolved `baseCommitSHA` in `VerifyCheckpointTerminalCondition`, `HEAD`-pinned idempotent `--reanchor-in-branch`, explicit `supervisor.go` ownership in `U3.2b` split from `U3.2f` `close_bundle.go`, shared canonical `owned_paths_digest`, and `telemetry.TaskTelemetryEpoch` `SessionID`/`SessionAttempt` producer fields in `U3.1a`) are incorporated verbatim in `revision: 2`. |
+| `Security Lens Reviewer` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`, `0 P2`, `0 P3`) | Verified `ops.ExecFixedArgv` allowlists across all runners/subprocesses, pre-`Shape` `shipmentclose.Redact` + post-`Shape` `<= maxTokens * 4` cap, `ops.AcquireOSLockFileInRoot`, live-PID `--confirm-owner-dead` refusal, verified `origin/<defBranch>^{commit}` + `merge-base` anti-spoofing, and `PA-W3-1`..`PA-W3-5` + 3-Threat Model. |
+| `Agent-Native Parity Reviewer` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`, `0 P2`, `1 P3` folded) | Verified `--allow-cascade --operator-reason` per-closure gate, unified `ops.PhaseCapabilityCache` (`0` unprobed `--set` flags), mandatory `--session-id` verification, `23`-file `U3.4a` batch (`compact-context`, `gsd-dark-mode.prompt.md`, `workflow-policies.md` `1.49.0`), `format_output.go` budget, and explicit `--reanchor-in-branch` flags in `U3.4a`. |
+| `Constitution Reviewer` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`) | Confirmed Principle I–XI and `P-001`..`P-021` compliance (`P-001`/`P-007`/`P-010`/`P-015`/`P-020`/`P-021 C5` + `Amendment Log 1.49.0` aligned, `10/10` `compound_refs` parity, `.mcp.json` foreign exclusion). |
+| `Scope Boundary Auditor` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`) | Confirmed 100% Wave 3 + `74AF1E14` + `52C8BF78` + Shaper/TOON scope, zero Wave 4 leakage, and `<= 3` files/Go unit + `23 <= 25` mechanical `U3.4a` batch. |
+| `Python Reviewer` (Go 1.24 rubric) | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`, `0 P2`, `1 P3` folded) | Confirmed `ops.AcquireOSLockFileInRoot` cross-platform build, RE2 `|` `-run` alternation, `ClosureMode: "in_branch"` JSON `null` `merge_commit_sha`, `ctx context.Context` first parameters across all I/O/blocking functions, `-cover` timing regex, and integer nearest-rank math. |
+| `Learnings Researcher` | Subagent (`Step 1.8`) | `PASS` | All `10` `docs/compound/` learnings mapped `1:1` into `compound_refs` and `Plan Hardening §1`. |
+
+### Harvest Admission Gate
+
+* `HARVEST_ADMITTED`: `verdict: PASS` recorded at `latest_attempt: 2` matching current frontmatter `revision: 2` with `dispatch_mode: multi-agent` (`p0_open: 0`, `p1_open: 0`) across all 7 personas.
 
 ## Plan Review
 
