@@ -5,7 +5,7 @@ date: "2026-11-25"
 doc_type: runtime-verification
 shipment_id: "248-S"
 feature_id: "241-F"
-observed_revision: "8eebee05aab3cb8173aa5ea2fc805b43aa96e1ac"
+observed_revision: "a11d1b06ed885ccd6afdfd83ec446af1435be7cc"
 verdict: PASS
 documentation_audit: AUDIT_FOLLOWUPS
 ---
@@ -17,9 +17,9 @@ Current-HEAD readiness is carried by the mutable pull-request readiness block.
 
 ## Environment precheck
 
-The CLI surface was verified with a Git-ignored `.bin/gsd.exe` rebuilt at the
-frozen implementation observation point from
-`8eebee05aab3cb8173aa5ea2fc805b43aa96e1ac` with
+The CLI surface was verified with a Git-ignored `.bin/gsd.exe` rebuilt from the
+frozen implementation observation point
+`a11d1b06ed885ccd6afdfd83ec446af1435be7cc` with
 `go build -o .bin/gsd.exe ./cmd/gsd`. The executable starts and `--help`
 exits successfully. No manual checkpoint applies.
 
@@ -37,6 +37,7 @@ exits successfully. No manual checkpoint applies.
 | raw `.backlogit/stash.jsonl` through `gsd format toon` | lossless adaptive output; whole-document compact JSON is required for mixed-key records | exit 0; 660,827 bytes to 660,829 bytes (`-0.00%`); `FormatKindJSON` was selected because 3 of 362 records carry `deliberation_id` in addition to the common five keys |
 | live raw stash through `outputshape.ShapePure` | `len(shaped) <= len(raw)` and `<= 2,400` estimated tokens | raw 660,827 bytes / 165,207 tokens; shaped 9,600 bytes / 2,400 tokens; `98.55%` reduction, `never_expands=true`, `cap=true` |
 | targeted TOON/outputshape/CLI suites | all pass | all pass, including race runs for `internal/outputshape` |
+| Copilot finding regressions | empty-key adaptive round trips remain lossless; failed projections preserve report/status | PASS: root and nested empty-key objects select compact JSON, and an over-limit projection falls back to the captured JSON while preserving the original nonzero exit |
 | scoped clean-surface suites | all pass | `go test -count=1` passed for `toon`, `outputshape`, `cli`, `gates`, `ops`, `schemacontracts`, `frontmatter`, `testgraph`, `harnesssurfaces`, `checkpoint`, `modelrouting`, and `verifyworkspace` with only `TestMCPJsonKBDB*` excluded |
 | `go test -count=1 ./...` | CI exit 0 on a clean checkout | local exit 1 is isolated to four pre-existing environmental/operator-foreign-state tests: three KBDB assertions read the Part B `.mcp.json` shim edit, and one Darwin startup assertion sees Windows Developer Mode / Git Bash MSYS2 `/var/folders` conversion; all Wave 2 packages pass and clean-tree CI remains authoritative |
 | `go vet ./...` | exit 0 | exit 0 |
@@ -75,9 +76,10 @@ resolved in that base. The recorded outcome is `AUDIT_FOLLOWUPS` because the
 Stage-owned 13-versus-9 compound-reference count discrepancy is outside Ship's
 authorized implementation scope. Deferred entry `C6FDC6F9` is the follow-up
 identity; no duplicate entry was created. The current two-document delta is
-covered by a bounded temporary-index delta re-audit: base HEAD
-`d1b6a1bbcd77dfbc62a39db6cec626149854ebe3`, with only this runtime record and
-the Ship memory record changed. The re-audit outcome remains
+covered by a bounded temporary-index delta re-audit over the code-affecting base
+`a11d1b06ed885ccd6afdfd83ec446af1435be7cc`, with only this runtime record and
+the Ship memory record changed. The audited candidate identity is recorded on
+the mutable PR readiness surface; the re-audit outcome remains
 `AUDIT_FOLLOWUPS`.
 
 ## Monitoring and rollback
