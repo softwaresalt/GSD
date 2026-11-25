@@ -55,9 +55,12 @@ func TestWorkspaceMCPLocalExecutables(t *testing.T) {
 				}
 				if shim {
 					shimPath := filepath.Join("..", "..", filepath.FromSlash(server.Args[0]))
-					info, err := os.Stat(shimPath)
+					info, err := os.Lstat(shimPath)
 					if err != nil {
 						t.Fatalf("KBDB shim is not a workspace-local regular file: %v", err)
+					}
+					if info.Mode()&os.ModeSymlink != 0 {
+						t.Fatal("KBDB shim must not be a symlink")
 					}
 					if !info.Mode().IsRegular() {
 						t.Fatal("KBDB shim must be a regular file")

@@ -2,6 +2,10 @@ const readline = require('node:readline');
 const { spawn } = require('node:child_process');
 
 const [command, ...args] = process.argv.slice(2);
+const MAX_LINE_BYTES = 1024 * 1024;
+const MAX_QUEUED_MESSAGES = 64;
+const MAX_QUEUED_BYTES = 1024 * 1024;
+const SHUTDOWN_TIMEOUT_MS = 5000;
 
 if (!command) {
   console.error('Usage: node kbdb-mcp-shim.cjs <command> [args...]');
@@ -18,6 +22,7 @@ let initializeResponseSeen = false;
 let initializedSent = false;
 let initializedPending = false;
 let childClosed = false;
+let queuedBytes = 0;
 const queuedClientMessages = [];
 
 function parseMessage(line) {
@@ -32,7 +37,25 @@ function writeToChild(line) {
   if (childClosed || child.stdin.destroyed || !child.stdin.writable) {
     return;
   }
-  child.stdin.write(`${line}\n`);
+  if (!child.stdin.write(`${line}\n`)) {
+    clientLines.pause();
+  }
+}
+
+function queueClientMessage(line) {
+  const lineBytes = Buffer.byteLength(line, 'utf8');
+  if (
+    lineBytes > MAX_LINE_BYTES ||
+    queuedClientMessages.length >= MAX_QUEUED_MESSAGES ||
+    queuedBytes + lineBytes > MAX_QUEUED_BYTES
+  ) {
+    child.kill('SIGTERM');
+    finishChild(2, 'KBDB MCP shim pre-initialization queue limit exceeded');
+    return false;
+  }
+  queuedClientMessages.push(line);
+  queuedBytes += lineBytes;
+  return true;
 }
 
 function sendInitialized() {
@@ -63,6 +86,7 @@ function flushQueuedClientMessages() {
   for (const line of queuedClientMessages.splice(0)) {
     writeToChild(line);
   }
+  queuedBytes = 0;
 }
 
 const clientLines = readline.createInterface({
@@ -71,6 +95,11 @@ const clientLines = readline.createInterface({
 });
 
 clientLines.on('line', (line) => {
+  if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
+    child.kill('SIGTERM');
+    finishChild(2, 'KBDB MCP shim input line exceeds the 1 MiB limit');
+    return;
+  }
   const message = parseMessage(line);
 
   if (message?.method === 'server/discover') {
@@ -102,7 +131,7 @@ clientLines.on('line', (line) => {
   }
 
   if (initializeId !== undefined && !initializeResponseSeen) {
-    queuedClientMessages.push(line);
+    queueClientMessage(line);
     return;
   }
 
@@ -116,6 +145,12 @@ clientLines.on('line', (line) => {
 clientLines.on('close', () => {
   if (!childClosed && !child.stdin.destroyed) {
     child.stdin.end();
+    const timer = setTimeout(() => {
+      if (!childClosed) {
+        child.kill('SIGTERM');
+      }
+    }, SHUTDOWN_TIMEOUT_MS);
+    timer.unref();
   }
 });
 
@@ -137,10 +172,15 @@ serverLines.on('line', (line) => {
 
 child.stderr.pipe(process.stderr);
 
+child.stdin.on('drain', () => {
+  clientLines.resume();
+});
+
 child.stdin.on('error', (error) => {
   if (!childClosed) {
     console.error(`Failed to write to kbdb MCP server: ${error.message}`);
     process.exitCode = 2;
+    child.kill('SIGTERM');
   }
 });
 
@@ -163,8 +203,12 @@ child.on('error', (error) => {
 
 child.on('close', (code, signal) => {
   if (signal) {
-    finishChild(2, `kbdb MCP server terminated by signal ${signal}`);
+    if (process.exitCode !== 2) {
+      finishChild(2, `kbdb MCP server terminated by signal ${signal}`);
+    } else {
+      finishChild(2);
+    }
   } else {
-    finishChild(code ?? 0);
+    finishChild(process.exitCode === 2 ? 2 : (code ?? 0));
   }
 });
