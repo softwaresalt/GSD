@@ -5,7 +5,7 @@ date: "2026-11-25"
 doc_type: runtime-verification
 shipment_id: "248-S"
 feature_id: "241-F"
-observed_revision: "21bef44390ae81579bce6784e5d15d6c7dbacb2e"
+observed_revision: "8eebee05aab3cb8173aa5ea2fc805b43aa96e1ac"
 verdict: FAIL
 documentation_audit: AUDIT_FOLLOWUPS
 ---
@@ -18,7 +18,8 @@ Current-HEAD readiness is carried by the mutable pull-request readiness block.
 ## Environment precheck
 
 The CLI surface was verified with a Git-ignored scratch executable built from
-`21bef44390ae81579bce6784e5d15d6c7dbacb2e` by
+`21bef44390ae81579bce6784e5d15d6c7dbacb2e` and repeated focused validation on
+`8eebee05aab3cb8173aa5ea2fc805b43aa96e1ac` by
 `go build` of `./cmd/gsd`. The executable starts and
 `--help` exits successfully. No manual checkpoint applies.
 
@@ -49,6 +50,18 @@ output shaper satisfies the hard cap and never-expands invariant. Runtime
 verification is `FAIL` because the requested live-payload `>= 35%` byte/token
 reduction was not achieved for the current irregular stash corpus or its
 dag-readiness payload. No unsupported automation was claimed.
+
+## Documentation consistency audit
+
+The mandatory shipment audit was applied to the Stage plan/review, shipment and
+task records, and this runtime record using a temporary-index candidate tree.
+Observed audit basis: candidate tree
+`26bfe55622959314e637a37f8993c56812421261` over base
+`b73525d3094b63bd1b5c7c5a7f71de44a843d23f`. All backlog lifecycle findings were
+resolved in that base. The recorded outcome is `AUDIT_FOLLOWUPS` because the
+Stage-owned 13-versus-9 compound-reference count discrepancy is outside Ship's
+authorized implementation scope. Deferred entry `C6FDC6F9` is the follow-up
+identity; no duplicate entry was created.
 
 ## Monitoring and rollback
 
