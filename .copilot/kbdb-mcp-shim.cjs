@@ -26,6 +26,7 @@ let clientInputClosed = false;
 let queuedBytes = 0;
 const queuedClientMessages = [];
 let shutdownTimer;
+let forceKillTimer;
 
 function parseMessage(line) {
   try {
@@ -225,6 +226,9 @@ function finishChild(code, message) {
   if (shutdownTimer) {
     clearTimeout(shutdownTimer);
   }
+  if (forceKillTimer) {
+    clearTimeout(forceKillTimer);
+  }
   process.exitCode = code;
   if (message) {
     console.error(message);
@@ -240,14 +244,18 @@ child.on('error', (error) => {
 function forwardShutdownSignal(signal, exitCode) {
   process.exitCode = exitCode;
   if (!childClosed) {
+    if (shutdownTimer) {
+      clearTimeout(shutdownTimer);
+      shutdownTimer = undefined;
+    }
     child.kill(signal);
-    if (!shutdownTimer) {
-      shutdownTimer = setTimeout(() => {
+    if (!forceKillTimer) {
+      forceKillTimer = setTimeout(() => {
         if (!childClosed) {
           child.kill('SIGKILL');
         }
       }, SHUTDOWN_TIMEOUT_MS);
-      shutdownTimer.unref();
+      forceKillTimer.unref();
     }
   }
 }

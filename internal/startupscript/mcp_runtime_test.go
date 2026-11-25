@@ -161,6 +161,16 @@ lines.on('line', (line) => {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	waited := false
+	t.Cleanup(func() {
+		if waited {
+			return
+		}
+		cancel()
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
 
 	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`
 	initialized := `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`
@@ -187,8 +197,10 @@ lines.on('line', (line) => {
 		t.Fatal(err)
 	}
 	if err := cmd.Wait(); err != nil {
+		waited = true
 		t.Fatalf("shim failed: %v\n%s", err, stderr.String())
 	}
+	waited = true
 	if len(lines) != 3 {
 		t.Fatalf("shim emitted %d lines, want ping, initialize response, and post-initialize probe: %v", len(lines), lines)
 	}
