@@ -158,7 +158,7 @@ signal, not a comment.**
   memory still stated `.gsd/config.yaml` remained uncommitted carry-forward
   state; remediated in `ae3adc2c` by qualifying the implementation-phase note.
 
-### RC-3 — Unsatisfied producer contract (5)
+### RC-3 — Unsatisfied producer contract (7)
 
 A required artifact/section/source-scan the governing contract names was
 never produced, or produced from only some of its required inputs. PR #436:
@@ -172,6 +172,13 @@ linked-deliberation scan that read 1 of 3 engine-defined sources.
   without delete sharing and revalidated that exact handle before creation.
   The finding escaped local review and CI (signal `(c)`), so RC-3 is promoted;
   fixed in `28d6f2cd`.
+* **PR #120 (`248-S` / `241-F`, 2026-11-25)**: both hosted-review findings
+  escaped local review and CI and exposed missing producer-contract
+  boundaries: empty object keys did not force adaptive JSON fallback, and a
+  failed TOON projection replaced the original report and exit status.
+  The fixes in `a11d1b06` add regression coverage for both losslessness and
+  failure-preservation invariants; this promotes RC-3 under recurrence,
+  escaped-review, and fail-closed/significant gate signals.
 
 ### RC-1 — Evidence–artifact content error (3)
 

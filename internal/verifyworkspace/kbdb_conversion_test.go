@@ -37,12 +37,29 @@ func TestMCPJsonKBDBDirectReadOnlyPosture(t *testing.T) {
 	}
 	cmdStr, _ := kbdb["command"].(string)
 	cmdNorm := strings.ReplaceAll(cmdStr, `\`, "/")
-	if cmdNorm != "kbdb" && cmdNorm != "./.bin/kbdb.exe" {
-		t.Errorf("command = %v, want kbdb or ./.bin/kbdb.exe", kbdb["command"])
+	direct := cmdNorm == "kbdb" || cmdNorm == "./.bin/kbdb.exe"
+	directArgs := reflect.DeepEqual(kbdb["args"], []any{"serve", "--read-only"})
+	shimArgs := reflect.DeepEqual(kbdb["args"], []any{
+		".copilot/kbdb-mcp-shim.cjs",
+		"./.bin/kbdb.exe",
+		"serve",
+		"--read-only",
+	})
+	shim := cmdNorm == "./.bin/bun.exe" && shimArgs
+	if (!direct || !directArgs) && !shim {
+		t.Errorf("command and args = %v %v, want local KBDB direct or Bun shim posture", kbdb["command"], kbdb["args"])
 	}
-	wantArgs := []any{"serve", "--read-only"}
-	if !reflect.DeepEqual(kbdb["args"], wantArgs) {
-		t.Errorf("args = %v, want %v", kbdb["args"], wantArgs)
+	if shim {
+		info, err := os.Lstat(filepath.Join(repoRootRel, ".copilot", "kbdb-mcp-shim.cjs"))
+		if err != nil {
+			t.Fatalf("KBDB shim is not a workspace-local regular file: %v", err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			t.Fatal("KBDB shim must not be a symlink")
+		}
+		if !info.Mode().IsRegular() {
+			t.Fatal("KBDB shim must be a regular file")
+		}
 	}
 	if kbdb["x-kbdb-managed"] != true {
 		t.Errorf("x-kbdb-managed = %v, want true", kbdb["x-kbdb-managed"])

@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "shipment_id": "248-S",
+  "feature_id": "241-F",
+  "approval_actor": "operator",
+  "approved_at_utc": "2026-11-25T16:37:18.906Z",
+  "selected_checkpoint": "checkpoint-20261125-092947.json",
+  "approval": "Approved",
+  "approval_source": "explicit operator authorization in the 2026-11-25 Ship invocation",
+  "approved_actions": [
+    {
+      "action": "restore and resolve checkpoint-20261125-092947.json",
+      "action_result": "approved"
+    },
+    {
+      "action": "run classify-only --replace-pre-close for 248-S",
+      "action_result": "approved"
+    },
+    {
+      "action": "run the mutating 248-S CASCADE close attached with --timeout 1800 --caller-wait 2400",
+      "action_result": "approved"
+    }
+  ],
+  "execution_record": {
+    "checkpoint_resolved_at_utc": "2026-11-25T16:38:50.7241877Z",
+    "cascade_exit_code": 0,
+    "cascade_postcondition_verdict": "pass"
+  }
+}
