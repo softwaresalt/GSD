@@ -608,7 +608,7 @@ artifacts:
   - path: ".github/skills/gsd-dark-mode/SKILL.md"
     primitive: 4
     template: "skills/gsd-dark-mode/SKILL.md.tmpl"
-    checksum: "77515cecb8c9fd6c8545749631b54797fdf9110b930def8c56aa3cdcd2057ff5"
+    checksum: "2b255679f096e93fbc27deac2709ab0b2d4bafbb71a10c9cb5105a5de8ad4df2"
     note: "installed 243-S/236.005-T (4CBA8629): /gsd-dark-mode skill rendered from skills/gsd-dark-mode/SKILL.md.tmpl; LF-only SHA-256 over raw file bytes"
   - path: ".github/prompts/gsd-dark-mode.prompt.md"
     primitive: 6
