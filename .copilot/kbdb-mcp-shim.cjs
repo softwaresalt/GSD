@@ -24,6 +24,7 @@ let initializedPending = false;
 let childClosed = false;
 let clientInputClosed = false;
 let queuedBytes = 0;
+let clientFrame = Buffer.alloc(0);
 const queuedClientMessages = [];
 let shutdownTimer;
 let forceKillTimer;
@@ -41,7 +42,7 @@ function writeToChild(line) {
     return;
   }
   if (!child.stdin.write(`${line}\n`)) {
-    clientLines.pause();
+    process.stdin.pause();
   }
 }
 
@@ -98,7 +99,7 @@ function armShutdownTimer() {
   }
   shutdownTimer = setTimeout(() => {
     if (!childClosed) {
-      child.kill('SIGTERM');
+      child.kill('SIGKILL');
     }
   }, SHUTDOWN_TIMEOUT_MS);
   shutdownTimer.unref();
@@ -119,12 +120,7 @@ function endChildInputWhenReady() {
   armShutdownTimer();
 }
 
-const clientLines = readline.createInterface({
-  input: process.stdin,
-  crlfDelay: Infinity,
-});
-
-clientLines.on('line', (line) => {
+function handleClientLine(line) {
   if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
     child.kill('SIGTERM');
     finishChild(2, 'KBDB MCP shim input line exceeds the 1 MiB limit');
@@ -174,9 +170,46 @@ clientLines.on('line', (line) => {
   }
 
   writeToChild(line);
+}
+
+process.stdin.on('data', (chunk) => {
+  let offset = 0;
+  for (;;) {
+    const newline = chunk.indexOf(0x0a, offset);
+    const segmentEnd = newline === -1 ? chunk.length : newline;
+    const segment = chunk.subarray(offset, segmentEnd);
+    if (clientFrame.length + segment.length > MAX_LINE_BYTES) {
+      process.exitCode = 2;
+      forwardShutdownSignal(
+        'SIGTERM',
+        2,
+      );
+      console.error('KBDB MCP shim input frame exceeds the 1 MiB limit');
+      return;
+    }
+    clientFrame = Buffer.concat([clientFrame, segment]);
+    if (newline === -1) {
+      return;
+    }
+    const line = clientFrame
+      .subarray(
+        0,
+        clientFrame.length > 0 && clientFrame[clientFrame.length - 1] === 0x0d
+          ? clientFrame.length - 1
+          : clientFrame.length,
+      )
+      .toString('utf8');
+    clientFrame = Buffer.alloc(0);
+    handleClientLine(line);
+    offset = newline + 1;
+  }
 });
 
-clientLines.on('close', () => {
+process.stdin.on('end', () => {
+  if (clientFrame.length > 0) {
+    handleClientLine(clientFrame.toString('utf8'));
+    clientFrame = Buffer.alloc(0);
+  }
   clientInputClosed = true;
   armShutdownTimer();
   endChildInputWhenReady();
@@ -206,8 +239,19 @@ process.stdout.on('drain', () => {
   serverLines.resume();
 });
 
+process.stdout.on('error', (error) => {
+  if (!childClosed) {
+    serverLines.close();
+    forwardShutdownSignal(
+      'SIGTERM',
+      2,
+    );
+    console.error(`Failed to write to the MCP client: ${error.message}`);
+  }
+});
+
 child.stdin.on('drain', () => {
-  clientLines.resume();
+  process.stdin.resume();
 });
 
 child.stdin.on('error', (error) => {
@@ -233,7 +277,6 @@ function finishChild(code, message) {
   if (message) {
     console.error(message);
   }
-  clientLines.close();
   process.stdin.destroy();
 }
 

@@ -85,6 +85,77 @@ func TestWorkspaceMCPLocalExecutables(t *testing.T) {
 	}
 }
 
+func TestWorkspaceKBDBShimClientDisconnectTerminatesChild(t *testing.T) {
+	runtimePath, err := exec.LookPath("node")
+	if err != nil {
+		runtimePath = filepath.Join("..", "..", ".bin", "bun.exe")
+		if _, statErr := os.Stat(runtimePath); statErr != nil {
+			t.Skip("neither node nor the workspace Bun runtime is available")
+		}
+	}
+
+	childPath := filepath.Join(t.TempDir(), "hanging-kbdb-child.cjs")
+	childScript := `const readline = require('node:readline');
+setInterval(() => {}, 1000);
+const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+lines.on('line', (line) => {
+  const message = JSON.parse(line);
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\n');
+  }
+});
+`
+	if err := os.WriteFile(childPath, []byte(childScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	shimPath := filepath.Join("..", "..", ".copilot", "kbdb-mcp-shim.cjs")
+	cmd := exec.CommandContext(ctx, runtimePath, shimPath, runtimePath, childPath)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	t.Cleanup(func() {
+		if waited {
+			return
+		}
+		cancel()
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+
+	if err := stdout.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdin.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	waitErr := cmd.Wait()
+	waited = true
+	if waitErr == nil {
+		t.Fatal("shim unexpectedly succeeded after the client disconnected")
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("shim did not terminate its child within the shutdown deadline: %v", ctx.Err())
+	}
+}
+
 func TestWorkspaceBacklogitCLIExecutable(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join("..", "..", ".gsd", "backlog-registry.yaml"))
 	if err != nil {
