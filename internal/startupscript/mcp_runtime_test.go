@@ -2,6 +2,7 @@ package startupscript
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -114,13 +115,22 @@ func TestWorkspaceKBDBShimInitializationOrderingAndChildExit(t *testing.T) {
 	childPath := filepath.Join(t.TempDir(), "fake-kbdb-child.cjs")
 	childScript := `const readline = require('node:readline');
 let timer;
+let clientResponseSeen = false;
 const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 lines.on('line', (line) => {
   const message = JSON.parse(line);
   if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' }) + '\n');
     timer = setTimeout(() => {
+      if (!clientResponseSeen) {
+        process.exit(7);
+      }
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18' } }) + '\n');
     }, 50);
+    return;
+  }
+  if (message.id === 99 && !message.method) {
+    clientResponseSeen = true;
     return;
   }
   if (message.method === 'notifications/initialized') {
@@ -135,7 +145,9 @@ lines.on('line', (line) => {
 	}
 
 	shimPath := filepath.Join("..", "..", ".copilot", "kbdb-mcp-shim.cjs")
-	cmd := exec.Command(runtimePath, shimPath, runtimePath, childPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, runtimePath, shimPath, runtimePath, childPath)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -155,11 +167,21 @@ lines.on('line', (line) => {
 	if _, err := stdin.Write([]byte(initialize + "\n" + initialized + "\n")); err != nil {
 		t.Fatal(err)
 	}
-
 	scanner := bufio.NewScanner(stdout)
 	lines := make([]string, 0, 2)
 	for scanner.Scan() {
 		lines = append(lines, scanner.Text())
+		if strings.Contains(scanner.Text(), `"method":"ping"`) {
+			// A response sent while initialize is pending must reach the child
+			// before the delayed initialize response is emitted.
+			t.Logf("received initialization-time ping: %s", scanner.Text())
+			if _, err := stdin.Write([]byte(`{"jsonrpc":"2.0","id":99,"result":{}}` + "\n")); err != nil {
+				t.Fatal(err)
+			}
+			if err := stdin.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
@@ -167,18 +189,14 @@ lines.on('line', (line) => {
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("shim failed: %v\n%s", err, stderr.String())
 	}
-	if len(lines) != 2 {
-		t.Fatalf("shim emitted %d lines, want initialize response plus post-initialize probe: %v", len(lines), lines)
+	if len(lines) != 3 {
+		t.Fatalf("shim emitted %d lines, want ping, initialize response, and post-initialize probe: %v", len(lines), lines)
 	}
-	if !strings.Contains(lines[1], "probe/initialized-after-response") {
+	if !strings.Contains(lines[2], "probe/initialized-after-response") {
 		t.Fatalf("shim forwarded initialized before the child response or lost it: %v", lines)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for cmd.ProcessState == nil && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if cmd.ProcessState == nil || !cmd.ProcessState.Exited() {
-		t.Fatal("shim did not exit after its child exited")
+	if ctx.Err() != nil {
+		t.Fatalf("shim exceeded its shutdown deadline: %v", ctx.Err())
 	}
 }

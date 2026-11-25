@@ -22,8 +22,10 @@ let initializeResponseSeen = false;
 let initializedSent = false;
 let initializedPending = false;
 let childClosed = false;
+let clientInputClosed = false;
 let queuedBytes = 0;
 const queuedClientMessages = [];
+let shutdownTimer;
 
 function parseMessage(line) {
   try {
@@ -74,19 +76,46 @@ function sendInitialized() {
 }
 
 function flushQueuedClientMessages() {
-  if (
-    !initializeResponseSeen ||
-    (queuedClientMessages.length === 0 && !initializedPending)
-  ) {
+  if (!initializeResponseSeen) {
     return;
   }
 
-  sendInitialized();
-  initializedPending = false;
-  for (const line of queuedClientMessages.splice(0)) {
-    writeToChild(line);
+  if (initializedPending || queuedClientMessages.length > 0) {
+    sendInitialized();
+    initializedPending = false;
+    for (const line of queuedClientMessages.splice(0)) {
+      writeToChild(line);
+    }
+    queuedBytes = 0;
   }
-  queuedBytes = 0;
+  endChildInputWhenReady();
+}
+
+function armShutdownTimer() {
+  if (shutdownTimer) {
+    return;
+  }
+  shutdownTimer = setTimeout(() => {
+    if (!childClosed) {
+      child.kill('SIGTERM');
+    }
+  }, SHUTDOWN_TIMEOUT_MS);
+  shutdownTimer.unref();
+}
+
+function endChildInputWhenReady() {
+  if (
+    !clientInputClosed ||
+    childClosed ||
+    !initializeResponseSeen ||
+    initializedPending ||
+    queuedClientMessages.length > 0 ||
+    child.stdin.destroyed
+  ) {
+    return;
+  }
+  child.stdin.end();
+  armShutdownTimer();
 }
 
 const clientLines = readline.createInterface({
@@ -130,7 +159,11 @@ clientLines.on('line', (line) => {
     return;
   }
 
-  if (initializeId !== undefined && !initializeResponseSeen) {
+  if (
+    initializeId !== undefined &&
+    !initializeResponseSeen &&
+    Object.hasOwn(message ?? {}, 'method')
+  ) {
     queueClientMessage(line);
     return;
   }
@@ -143,15 +176,9 @@ clientLines.on('line', (line) => {
 });
 
 clientLines.on('close', () => {
-  if (!childClosed && !child.stdin.destroyed) {
-    child.stdin.end();
-    const timer = setTimeout(() => {
-      if (!childClosed) {
-        child.kill('SIGTERM');
-      }
-    }, SHUTDOWN_TIMEOUT_MS);
-    timer.unref();
-  }
+  clientInputClosed = true;
+  armShutdownTimer();
+  endChildInputWhenReady();
 });
 
 const serverLines = readline.createInterface({
@@ -166,11 +193,17 @@ serverLines.on('line', (line) => {
     initializeResponseSeen = true;
   }
 
-  process.stdout.write(`${line}\n`);
+  if (!process.stdout.write(`${line}\n`)) {
+    serverLines.pause();
+  }
   flushQueuedClientMessages();
 });
 
 child.stderr.pipe(process.stderr);
+
+process.stdout.on('drain', () => {
+  serverLines.resume();
+});
 
 child.stdin.on('drain', () => {
   clientLines.resume();
@@ -189,6 +222,9 @@ function finishChild(code, message) {
     return;
   }
   childClosed = true;
+  if (shutdownTimer) {
+    clearTimeout(shutdownTimer);
+  }
   process.exitCode = code;
   if (message) {
     console.error(message);
@@ -201,14 +237,38 @@ child.on('error', (error) => {
   finishChild(2, `Failed to launch kbdb MCP server: ${error.message}`);
 });
 
+function forwardShutdownSignal(signal, exitCode) {
+  process.exitCode = exitCode;
+  if (!childClosed) {
+    child.kill(signal);
+    if (!shutdownTimer) {
+      shutdownTimer = setTimeout(() => {
+        if (!childClosed) {
+          child.kill('SIGKILL');
+        }
+      }, SHUTDOWN_TIMEOUT_MS);
+      shutdownTimer.unref();
+    }
+  }
+}
+
+process.once('SIGINT', () => {
+  forwardShutdownSignal('SIGINT', 130);
+});
+process.once('SIGTERM', () => {
+  forwardShutdownSignal('SIGTERM', 143);
+});
+
 child.on('close', (code, signal) => {
   if (signal) {
-    if (process.exitCode !== 2) {
+    if (process.exitCode === 0) {
+      finishChild(2, `kbdb MCP server terminated by signal ${signal}`);
+    } else if (process.exitCode == null) {
       finishChild(2, `kbdb MCP server terminated by signal ${signal}`);
     } else {
-      finishChild(2);
+      finishChild(process.exitCode);
     }
   } else {
-    finishChild(process.exitCode === 2 ? 2 : (code ?? 0));
+    finishChild(process.exitCode ?? (code ?? 0));
   }
 });
