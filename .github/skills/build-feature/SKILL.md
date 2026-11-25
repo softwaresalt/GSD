@@ -134,7 +134,7 @@ After the harness passes:
 1. **Lint**: `golangci-lint run`
 2. **Format**: `gofmt -l cmd internal`
    * If violations found: `gofmt -w cmd internal` and re-check
-3. **DAG-scoped selective regression**: `gsd test-graph run --shipment {shipment_id} --since {prev_sha} --runner "go test ./..."` (passes the workspace's configured test runner via `--runner` to execute ONLY the transitive reverse-dependency closure of changed files plus declarative `test_graph.artifact_edges`, falling back to `go test ./...` when global build manifests change or when selective execution is unsupported for the workspace's language/runner; the unfiltered full test suite runs once at Ship Pre-PR, never after every minor task)
+3. **DAG-scoped selective regression**: `gsd test-graph run --shipment {shipment_id} --since {prev_sha} --runner "go test ./..."` (argument-normalizes `--runner` — e.g. stripping `./...` even before trailing flags like `go test ./... -count=1`, normalizing `npm test` to `npm test --`, and running the configured full Cargo command for impacted Rust nodes rather than `.rs` file-path filters — while falling back to `go test ./...` when global build manifests change or when selective execution is unsupported; the unfiltered full test suite runs once at Ship Pre-PR, never after every minor task)
 
 ### Commit
 

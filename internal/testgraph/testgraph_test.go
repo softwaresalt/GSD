@@ -523,12 +523,40 @@ func TestArtifactEdgesAndDAGInnerLoop(t *testing.T) {
 		t.Fatalf("expected pre-1.5.0 test_graph config to fail closed at version check, got %v", err)
 	}
 
-	// Configured --runner (e.g. "npm test" or "npx jest") is honored for both selective runs and global-manifest fallback.
+	// Configured --runner (e.g. "npm test", "go test ./... -count=1", or Rust "cargo test --workspace")
+	// strips "./..." anywhere in argv for selective Go runs, preserves full-suite commands on fallback,
+	// and avoids passing .rs file paths as Cargo test-name filters.
 	if got := normalizeBaseRunner("typescript", "npm test"); got != "npm test --" {
 		t.Fatalf("expected typescript 'npm test' runner to normalize to 'npm test --', got %q", got)
 	}
+	if got := normalizeBaseRunner("go", "go test ./... -count=1"); got != "go test -count=1" {
+		t.Fatalf("expected trailing-flags Go runner to strip ./..., got %q", got)
+	}
+	selGoFlags := SelectImpacted(consumerG, []string{"pkg/b/b.go"}, false, "go test ./... -count=1")
+	if selGoFlags.Command != "go test -count=1 ./pkg/b ./pkg/c" {
+		t.Fatalf("expected selective Go command with trailing flags 'go test -count=1 ./pkg/b ./pkg/c', got %q", selGoFlags.Command)
+	}
+	if fbGoFlags := SelectImpacted(consumerG, []string{"go.mod"}, false, "go test ./... -count=1"); fbGoFlags.Command != "go test ./... -count=1" {
+		t.Fatalf("expected fallback Go command to preserve 'go test ./... -count=1', got %q", fbGoFlags.Command)
+	}
 	if fb := SelectImpacted(consumerG, []string{"go.mod"}, false, "npm test"); fb.Command != "npm test" {
 		t.Fatalf("expected explicit --runner 'npm test' to be preserved on FullSuiteFallback, got %q", fb.Command)
+	}
+
+	rustWS := t.TempDir()
+	writeFile(t, rustWS, "Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n")
+	writeFile(t, rustWS, "src/lib.rs", "#[test]\nfn works() {}\n")
+	rustG, rErr := Build(rustWS, "rust-sel", "")
+	if rErr != nil {
+		t.Fatalf("Build rust workspace failed: %v", rErr)
+	}
+	selRust := SelectImpacted(rustG, []string{"src/lib.rs"}, false, "cargo test --workspace")
+	if selRust.Command != "cargo test --workspace" {
+		t.Fatalf("expected impacted Rust command to run configured Cargo command without .rs filter, got %q", selRust.Command)
+	}
+	selRustDocs := SelectImpacted(rustG, []string{"README.md"}, false, "cargo test --workspace")
+	if !selRustDocs.NoTestsImpacted || selRustDocs.Command != "" {
+		t.Fatalf("expected non-code Rust edit to skip Cargo execution, got %+v", selRustDocs)
 	}
 
 	// Recursive ** glob segment matching across 0, 1, and multiple directory levels.

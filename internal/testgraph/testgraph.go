@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1050,25 +1051,68 @@ func defaultRunnerCommand(lang string) string {
 	}
 }
 
+func quoteShellToken(tok string) string {
+	if tok == "" {
+		return `""`
+	}
+	if strings.ContainsAny(tok, " \t\"") {
+		return `"` + strings.ReplaceAll(tok, `"`, `\"`) + `"`
+	}
+	return tok
+}
+
 func normalizeBaseRunner(lang, baseRunnerCmd string) string {
 	trimmed := strings.TrimSpace(baseRunnerCmd)
 	if trimmed == "" {
 		return defaultRunnerCommand(lang)
 	}
-	if lang == "go" && strings.HasSuffix(trimmed, "./...") {
-		trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, "./..."))
-	} else if lang == "typescript" && (trimmed == "npm test" || trimmed == "pnpm test") {
-		trimmed = trimmed + " --"
-	} else if lang == "rust" && strings.HasSuffix(trimmed, "--workspace") {
-		trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, "--workspace"))
+	if argv, err := gates.SplitCommandArgv(trimmed); err == nil && len(argv) > 0 {
+		switch lang {
+		case "go":
+			var kept []string
+			for _, tok := range argv {
+				if tok == "./..." {
+					continue
+				}
+				kept = append(kept, quoteShellToken(tok))
+			}
+			if len(kept) > 0 {
+				return strings.Join(kept, " ")
+			}
+		case "rust":
+			var kept []string
+			for _, tok := range argv {
+				if tok == "--workspace" {
+					continue
+				}
+				kept = append(kept, quoteShellToken(tok))
+			}
+			if len(kept) > 0 {
+				return strings.Join(kept, " ")
+			}
+		}
+	}
+	if lang == "typescript" && (trimmed == "npm test" || trimmed == "pnpm test") {
+		return trimmed + " --"
 	}
 	return trimmed
 }
 
 func fullSuiteFallbackCommand(lang, baseRunnerCmd, runnerPrefix string, allTests []string) string {
 	trimmed := strings.TrimSpace(baseRunnerCmd)
+	if lang == "rust" {
+		if trimmed != "" {
+			return trimmed
+		}
+		return defaultRunnerCommand("rust")
+	}
 	if trimmed != "" {
-		if strings.HasSuffix(trimmed, "./...") || trimmed == "npm test" || trimmed == "pnpm test" || trimmed == "yarn test" || strings.Contains(trimmed, "--workspace") {
+		if argv, err := gates.SplitCommandArgv(trimmed); err == nil {
+			if slices.Contains(argv, "./...") || slices.Contains(argv, "--workspace") {
+				return trimmed
+			}
+		}
+		if trimmed == "npm test" || trimmed == "pnpm test" || trimmed == "yarn test" {
 			return trimmed
 		}
 	}
@@ -1311,7 +1355,14 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 	cmd := ""
 	noTests := len(selectedTests) == 0
 	if !noTests {
-		cmd = runnerPrefix + " " + strings.Join(selectedTests, " ")
+		if g.Language == "rust" {
+			// Cargo treats bare .rs paths (`cargo test src/lib.rs`) as test-name substring filters,
+			// which would exit 0 with 0 tests run. Run the configured full Cargo suite whenever at
+			// least one Rust test node is impacted, while still skipping when NoTestsImpacted is true.
+			cmd = fullSuiteFallbackCommand("rust", baseRunnerCmd, runnerPrefix, nil)
+		} else {
+			cmd = runnerPrefix + " " + strings.Join(selectedTests, " ")
+		}
 	}
 
 	g.ImpactedNodes = impactedNodes
