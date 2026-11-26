@@ -975,20 +975,19 @@ func FinalizeTaskEpoch(epoch TaskTelemetryEpoch) (TaskTelemetryEpoch, error) {
 }
 
 func (e *TaskTelemetryEpoch) populateSessionAttributionFromEnv() error {
-	if e.SessionID == "" {
-		e.SessionID = strings.TrimSpace(os.Getenv("GSD_SESSION_ID"))
-	}
-	if e.SessionAttempt != 0 {
+	if e.SessionID != "" || e.SessionAttempt != 0 {
 		return nil
 	}
-	raw := strings.TrimSpace(os.Getenv("GSD_SESSION_ATTEMPT"))
-	if raw == "" {
+	sessionID := strings.TrimSpace(os.Getenv("GSD_SESSION_ID"))
+	rawAttempt := strings.TrimSpace(os.Getenv("GSD_SESSION_ATTEMPT"))
+	if sessionID == "" || rawAttempt == "" {
 		return nil
 	}
-	attempt, err := strconv.Atoi(raw)
+	attempt, err := strconv.Atoi(rawAttempt)
 	if err != nil || attempt <= 0 {
-		return fmt.Errorf("GSD_SESSION_ATTEMPT must be a positive integer, got %q", raw)
+		return fmt.Errorf("GSD_SESSION_ATTEMPT must be a positive integer, got %q", rawAttempt)
 	}
+	e.SessionID = sessionID
 	e.SessionAttempt = attempt
 	return nil
 }

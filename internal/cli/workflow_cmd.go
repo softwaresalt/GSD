@@ -27,6 +27,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/testgraph"
 	"github.com/softwaresalt/GSD/internal/toon"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -39,6 +40,10 @@ var (
 	workflowTaskPattern = regexp.MustCompile(`^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*-T$`)
 	workflowHex40       = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	runCloseBundleFunc  = shipmentclose.RunCloseBundle
+	workflowRunnerNames = []string{
+		"go", "python", "python3", "pytest", "npx", "npm", "pnpm", "yarn", "bun",
+		"cargo", "dotnet", "mvn", "mvnw", "gradle", "gradlew",
+	}
 )
 
 type workflowTaskReceipt struct {
@@ -98,6 +103,7 @@ type workflowOptions struct {
 	format         string
 	json           bool
 	skipRubber     bool
+	runnerProvided bool
 	p0             int
 	p1             int
 }
@@ -201,6 +207,7 @@ func parseWorkflowArgs(args []string, allowedBool map[string]bool) (workflowOpti
 	opts.sinceRef = values["--since"]
 	if values["--runner"] != "" {
 		opts.runner = values["--runner"]
+		opts.runnerProvided = true
 	}
 	opts.verdict = values["--verdict"]
 	opts.operatorReason = values["--operator-reason"]
@@ -257,30 +264,78 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "resolve --head: %v\n", err)
 		return 2
 	}
-	owned, err := workflowTaskOwnedPaths(opts.workspace, opts.task, head)
+	currentHead, err := workflowResolveCommit(ctx, opts.workspace, "HEAD")
+	if err != nil {
+		writef(stderr, "resolve current HEAD: %v\n", err)
+		return 2
+	}
+	if head != currentHead {
+		writeln(stderr, "task-finish --head must resolve to the current HEAD")
+		return 2
+	}
+	currentOwned, err := workflowTaskOwnedPaths(opts.workspace, opts.task, head)
 	if err != nil {
 		writeln(stderr, err.Error())
 		return 2
 	}
-	digest, err := computeOwnedPathsDigest(opts.workspace, head, owned)
-	if err != nil {
-		writeln(stderr, err.Error())
-		return 2
-	}
-	changed, err := testgraph.DiscoverChangedAndUntrackedFiles(opts.workspace, opts.baseRef)
-	if err != nil {
-		writef(stderr, "derive docs-only status: %v\n", err)
-		return 2
-	}
-	ownedSet := stringSet(owned)
-	changedOwned := make([]string, 0, len(changed))
-	for _, p := range changed {
-		if ownedSet[filepath.ToSlash(filepath.Clean(p))] {
-			changedOwned = append(changedOwned, p)
+	owned := currentOwned
+	var snapshot *gates.LeafDispatchSnapshot
+	changeBase := ""
+	if opts.baseline != "" {
+		snapshot, err = gates.LoadLeafDispatchSnapshot(opts.workspace, opts.baseline)
+		if err != nil {
+			writef(stderr, "load leaf snapshot: %v\n", err)
+			return 2
+		}
+		authoritativeOwned, ownedErr := workflowTaskOwnedPaths(opts.workspace, opts.task, snapshot.HeadSHA)
+		if ownedErr != nil {
+			writef(stderr, "load authoritative File Budget: %v\n", ownedErr)
+			return 2
+		}
+		if !equalStrings(authoritativeOwned, currentOwned) {
+			return workflowFailure(stderr, "workflow task-finish", "the task File Budget changed after leaf dispatch; revoke the self-expanding commit")
+		}
+		owned = authoritativeOwned
+		changeBase = snapshot.HeadSHA
+		if opts.ownedCSV == "" || !equalStrings(splitWorkflowCSV(opts.ownedCSV), authoritativeOwned) {
+			return workflowFailure(stderr, "workflow task-finish", fmt.Sprintf("--owned must exactly match the pre-dispatch task File Budget: %s", strings.Join(authoritativeOwned, ",")))
 		}
 	}
-	if len(changedOwned) == 0 {
-		changedOwned = append(changedOwned, owned...)
+	if changeBase == "" {
+		since := strings.TrimSpace(opts.sinceRef)
+		if since == "" {
+			since = head + "^"
+		}
+		changeBase, err = workflowResolveCommit(ctx, opts.workspace, since)
+		if err != nil {
+			writef(stderr, "resolve change boundary for task-finish: %v\n", err)
+			return 2
+		}
+		boundaryOwned, ownedErr := workflowTaskOwnedPaths(opts.workspace, opts.task, changeBase)
+		if ownedErr != nil {
+			writef(stderr, "load authoritative File Budget at change boundary: %v\n", ownedErr)
+			return 2
+		}
+		if !equalStrings(boundaryOwned, currentOwned) {
+			return workflowFailure(stderr, "workflow task-finish", "the task File Budget changed after the trusted change boundary; revoke the self-expanding commit")
+		}
+		owned = boundaryOwned
+		if opts.ownedCSV != "" && !equalStrings(splitWorkflowCSV(opts.ownedCSV), boundaryOwned) {
+			return workflowFailure(stderr, "workflow task-finish", fmt.Sprintf("--owned must exactly match the change-boundary task File Budget: %s", strings.Join(boundaryOwned, ",")))
+		}
+	}
+	changed, err := workflowCommittedChangedPaths(ctx, opts.workspace, changeBase, head)
+	if err != nil {
+		writef(stderr, "derive committed task delta: %v\n", err)
+		return 2
+	}
+	outsideOwned := changedOutsideOwned(changed, owned)
+	if len(outsideOwned) > 0 {
+		return workflowFailure(stderr, "workflow task-finish", fmt.Sprintf("committed paths outside the authoritative File Budget: %s", strings.Join(outsideOwned, ",")))
+	}
+	classificationPaths := changed
+	if len(classificationPaths) == 0 {
+		classificationPaths = append(classificationPaths, owned...)
 	}
 	backlog, err := backlogroot.Resolve(opts.workspace, nil)
 	if err != nil {
@@ -292,29 +347,27 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "resolve backlog root: %v\n", err)
 		return 2
 	}
-	docsCheck := docsonlycheck.CheckOwnedPaths(opts.workspace, changedOwned, "docs", filepath.ToSlash(relBacklog))
-	if len(docsCheck.Errors) > 0 {
-		writef(stderr, "docs-only classification: %s\n", strings.Join(docsCheck.Errors, "; "))
-		return 2
-	}
+	docsCheck := docsonlycheck.CheckOwnedPaths(opts.workspace, classificationPaths, "docs", filepath.ToSlash(relBacklog))
 	docsOnly := docsCheck.Status() == "pass"
 	if !docsOnly {
-		if opts.baseline == "" || opts.ownedCSV == "" {
+		if snapshot == nil || opts.baseline == "" || opts.ownedCSV == "" {
 			writeln(stderr, "code tasks require --baseline and --owned so leaf-diff verification cannot be skipped")
 			return 2
-		}
-		if got := splitWorkflowCSV(opts.ownedCSV); !equalStrings(got, owned) {
-			return workflowFailure(stderr, "workflow task-finish", fmt.Sprintf("--owned must exactly match the task File Budget: %s", strings.Join(owned, ",")))
 		}
 		var leafOut, leafErr strings.Builder
 		leafArgs := []string{
 			"gate", "leaf-diff", "--workspace", opts.workspace, "--verify", opts.baseline,
-			"--allowed-paths", strings.Join(owned, ","), "--json",
+			"--allowed-paths", strings.Join(owned, ","), "--head", head, "--json",
 		}
 		if rc := Run(leafArgs, &leafOut, &leafErr); rc != 0 {
 			writef(stderr, "leaf-diff verification failed: %s%s\n", leafErr.String(), leafOut.String())
 			return rc
 		}
+	}
+	digest, err := computeOwnedPathsDigest(opts.workspace, head, owned)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
 	}
 	lineReport, err := gates.EvaluateLineEndingPreflightContext(ctx, opts.workspace, owned)
 	if err != nil {
@@ -325,6 +378,10 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		raw, _ := json.Marshal(lineReport)
 		writef(stderr, "line-ending preflight failed: %s\n", raw)
 		return 1
+	}
+	if _, err := parseWorkflowRunner(opts.runner); err != nil {
+		writef(stderr, "invalid --runner: %v\n", err)
+		return 2
 	}
 	run, err := testgraph.RunSelectiveSinceContext(ctx, opts.workspace, opts.shipment, opts.baseRef, opts.sinceRef, nil, false, opts.runner)
 	if err != nil {
@@ -449,6 +506,11 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "session verification: %v\n", err)
 		return 2
 	}
+	argv, err := workflowPrePRRunner(opts.workspace, opts.runner, opts.runnerProvided)
+	if err != nil {
+		writef(stderr, "invalid pre-PR runner attestation: %v\n", err)
+		return 2
+	}
 	backlog, err := backlogroot.Resolve(opts.workspace, nil)
 	if err != nil {
 		writef(stderr, "resolve backlog root: %v\n", err)
@@ -518,17 +580,8 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	argv, err := parseWorkflowRunner(opts.runner)
-	if err != nil {
-		writef(stderr, "invalid --runner: %v\n", err)
-		return 2
-	}
-	if len(argv) != 3 || argv[0] != "go" || argv[1] != "test" || argv[2] != "./..." {
-		writeln(stderr, "pre-pr --runner must be the unfiltered canonical suite: go test ./...")
-		return 2
-	}
 	execResult, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
-		Allowlist:      []string{"go"},
+		Allowlist:      workflowRunnerNames,
 		Argv:           argv,
 		Dir:            opts.workspace,
 		Env:            gates.SanitizedGitEnv(),
@@ -985,6 +1038,47 @@ func workflowGitOutputBytes(ctx context.Context, workspace string, args ...strin
 	return result.Stdout, nil
 }
 
+func workflowCommittedChangedPaths(ctx context.Context, workspace, baseCommit, targetCommit string) ([]string, error) {
+	base, err := workflowResolveCommit(ctx, workspace, baseCommit)
+	if err != nil {
+		return nil, fmt.Errorf("resolve base commit: %w", err)
+	}
+	target, err := workflowResolveCommit(ctx, workspace, targetCommit)
+	if err != nil {
+		return nil, fmt.Errorf("resolve target commit: %w", err)
+	}
+	if _, err := workflowGitOutput(ctx, workspace, "merge-base", "--is-ancestor", base, target); err != nil {
+		return nil, errors.New("change boundary is not an ancestor of the target commit")
+	}
+	raw, err := workflowGitOutputBytes(ctx, workspace, "diff", "--name-only", "--no-renames", "-z", base, target, "--")
+	if err != nil {
+		return nil, err
+	}
+	changed := make([]string, 0)
+	for _, item := range strings.Split(string(raw), "\x00") {
+		if item == "" {
+			continue
+		}
+		normalized, err := normalizeWorkflowOwnedPath(item)
+		if err != nil {
+			return nil, fmt.Errorf("invalid changed path: %w", err)
+		}
+		changed = append(changed, normalized)
+	}
+	return uniqueWorkflowStrings(changed), nil
+}
+
+func changedOutsideOwned(changed, owned []string) []string {
+	allowed := stringSet(owned)
+	outside := make([]string, 0)
+	for _, item := range changed {
+		if !allowed[item] {
+			outside = append(outside, item)
+		}
+	}
+	return outside
+}
+
 func parseWorkflowFileBudget(body string) ([]string, error) {
 	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
 	found := false
@@ -1230,10 +1324,209 @@ func parseWorkflowRunner(command string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(argv) == 0 || argv[0] != "go" {
+	if len(argv) == 0 {
+		return nil, errors.New("runner command must not be empty")
+	}
+	allowed := false
+	for _, name := range workflowRunnerNames {
+		if argv[0] == name {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
 		return nil, fmt.Errorf("runner executable %q is not allowlisted", argv[0])
 	}
 	return argv, nil
+}
+
+func workflowPrePRRunner(workspace, requested string, requestedProvided bool) ([]string, error) {
+	configured, err := workflowConfiguredTestCommand(workspace)
+	if err != nil {
+		return nil, err
+	}
+	expected, err := parseWorkflowRunner(configured)
+	if err != nil {
+		return nil, fmt.Errorf("configured test.command: %w", err)
+	}
+	if err := validateWorkflowFullSuiteRunner(expected); err != nil {
+		return nil, fmt.Errorf("configured test.command: %w", err)
+	}
+	if !requestedProvided {
+		return expected, nil
+	}
+	actual, err := parseWorkflowRunner(requested)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateWorkflowFullSuiteRunner(actual); err != nil {
+		return nil, err
+	}
+	if !workflowArgvEqual(actual, expected) {
+		return nil, fmt.Errorf("--runner must match configured test.command argv exactly: %q", configured)
+	}
+	return actual, nil
+}
+
+func workflowArgvEqual(actual, expected []string) bool {
+	if len(actual) != len(expected) {
+		return false
+	}
+	for i := range actual {
+		if actual[i] != expected[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func workflowConfiguredTestCommand(workspace string) (string, error) {
+	const rel = ".gsd/workspace-profile.yaml"
+	profilePath, err := ops.ResolveContainedPath(workspace, rel)
+	if err != nil {
+		return "", err
+	}
+	info, statErr := os.Lstat(profilePath)
+	if errors.Is(statErr, os.ErrNotExist) {
+		return "go test ./...", nil
+	}
+	if statErr != nil {
+		return "", statErr
+	}
+	if !info.Mode().IsRegular() || backlogroot.IsSymlinkOrReparsePoint(profilePath) {
+		return "", errors.New("workspace profile is not a safe regular file")
+	}
+	raw, _, err := ops.ReadContainedReviewFile(workspace, rel, workflowReadLimit)
+	if err != nil {
+		return "", err
+	}
+	var profile struct {
+		Test struct {
+			Command string `yaml:"command"`
+		} `yaml:"test"`
+	}
+	if err := yaml.Unmarshal(raw, &profile); err != nil {
+		return "", fmt.Errorf("parse workspace profile: %w", err)
+	}
+	command := strings.TrimSpace(profile.Test.Command)
+	if command == "" {
+		return "", errors.New("workspace profile test.command is missing")
+	}
+	return command, nil
+}
+
+func validateWorkflowFullSuiteRunner(argv []string) error {
+	if len(argv) == 0 {
+		return errors.New("runner command is empty")
+	}
+	for i, arg := range argv[1:] {
+		lower := strings.ToLower(arg)
+		pythonModule := (argv[0] == "python" || argv[0] == "python3") && i == 0 && lower == "-m"
+		if strings.ContainsAny(arg, ";&|`") || strings.HasPrefix(lower, "$(") ||
+			lower == "-c" || lower == "--eval" || lower == "--list-tests" || lower == "--listtests" ||
+			lower == "--collect-only" || lower == "--passwithnotests" ||
+			lower == "--only-changed" || lower == "--onlychanged" || lower == "--watch" ||
+			lower == "--findrelatedtests" || lower == "--run-tests-by-path" || lower == "--runtestsbypath" ||
+			lower == "--filter" || strings.HasPrefix(lower, "--filter=") || lower == "--exact" ||
+			lower == "--deselect" || strings.HasPrefix(lower, "--deselect=") ||
+			lower == "--ignore" || strings.HasPrefix(lower, "--ignore=") ||
+			lower == "--lf" || lower == "--ff" || lower == "--failed-first" || lower == "--last-failed" ||
+			lower == "--testnamepattern" || lower == "--testpathpattern" || lower == "--test-name-pattern" ||
+			lower == "--test-path-pattern" || lower == "-t" || strings.HasPrefix(lower, "-t=") ||
+			lower == "--test" || strings.HasPrefix(lower, "--test=") || lower == "--tests" || strings.HasPrefix(lower, "--tests=") ||
+			strings.HasPrefix(lower, "-dtest=") || strings.HasPrefix(lower, "-dit.test=") ||
+			lower == "-k" || strings.HasPrefix(lower, "-k=") || (!pythonModule && lower == "-m") || strings.HasPrefix(lower, "-m=") ||
+			lower == "--grep" || strings.HasPrefix(lower, "--grep=") {
+			return fmt.Errorf("runner contains shell, eval, filtered, or no-op syntax %q", arg)
+		}
+	}
+	switch argv[0] {
+	case "go":
+		if len(argv) < 3 || argv[1] != "test" {
+			return errors.New("Go pre-PR runner must be a full `go test ./...` command")
+		}
+		foundAll := false
+		allowValue := false
+		for _, arg := range argv[2:] {
+			lower := strings.ToLower(arg)
+			if allowValue {
+				allowValue = false
+				continue
+			}
+			switch {
+			case arg == "./...":
+				foundAll = true
+			case arg == "-count", arg == "-timeout", arg == "-tags":
+				allowValue = true
+			case strings.HasPrefix(lower, "-run"), strings.HasPrefix(lower, "-skip"), strings.HasPrefix(lower, "-list"):
+				return fmt.Errorf("Go runner contains a test selector %q", arg)
+			case strings.HasPrefix(arg, "-"):
+				continue
+			default:
+				return fmt.Errorf("Go runner contains a scoped package or operand %q", arg)
+			}
+		}
+		if !foundAll {
+			return errors.New("Go pre-PR runner must include ./...")
+		}
+	case "python", "python3":
+		if len(argv) < 3 || argv[1] != "-m" || argv[2] != "pytest" {
+			return errors.New("Python pre-PR runner must execute pytest as a module")
+		}
+		for _, arg := range argv[3:] {
+			if !strings.HasPrefix(arg, "-") {
+				return fmt.Errorf("Python runner contains a scoped test operand %q", arg)
+			}
+		}
+	case "pytest":
+		for _, arg := range argv[1:] {
+			if !strings.HasPrefix(arg, "-") {
+				return fmt.Errorf("pytest runner contains a scoped test operand %q", arg)
+			}
+		}
+	case "npm", "pnpm", "yarn", "bun":
+		if len(argv) < 2 {
+			return errors.New("JavaScript pre-PR runner is missing its test command")
+		}
+		testIndex := 1
+		if argv[0] == "npm" && argv[1] == "run" {
+			testIndex = 2
+		}
+		if testIndex >= len(argv) || argv[testIndex] != "test" {
+			return errors.New("JavaScript pre-PR runner must execute the test script")
+		}
+		for _, arg := range argv[testIndex+1:] {
+			if arg != "--" && !strings.HasPrefix(arg, "-") {
+				return fmt.Errorf("JavaScript runner contains a scoped test operand %q", arg)
+			}
+		}
+	case "npx":
+		if len(argv) < 3 || argv[1] != "vitest" || argv[2] != "run" {
+			return errors.New("npx pre-PR runner must execute `vitest run`")
+		}
+		for _, arg := range argv[3:] {
+			if !strings.HasPrefix(arg, "-") {
+				return fmt.Errorf("Vitest runner contains a scoped test operand %q", arg)
+			}
+		}
+	case "cargo":
+		if len(argv) < 2 || argv[1] != "test" {
+			return errors.New("Cargo pre-PR runner must execute `cargo test`")
+		}
+	case "dotnet":
+		if len(argv) < 2 || argv[1] != "test" {
+			return errors.New("dotnet pre-PR runner must execute `dotnet test`")
+		}
+	case "mvn", "mvnw":
+		if len(argv) < 2 || (argv[1] != "test" && argv[1] != "verify") {
+			return errors.New("Maven pre-PR runner must execute test or verify")
+		}
+	case "gradle", "gradlew":
+		if len(argv) < 2 || argv[1] != "test" {
+			return errors.New("Gradle pre-PR runner must execute the test task")
+		}
+	}
+	return nil
 }
 
 func workflowShipmentFeatureID(workspace, shipmentID string) (string, error) {

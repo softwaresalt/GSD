@@ -20,6 +20,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/outputshape"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -1207,10 +1208,6 @@ func CheckCompactContextThresholds(ctx context.Context, opts CompactContextOptio
 	if thresholdDays <= 0 {
 		thresholdDays = 14
 	}
-	now := opts.Now
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
 	result := CompactContextResult{
 		Target:           strings.TrimSpace(strings.ToLower(opts.Target)),
 		ThresholdDays:    thresholdDays,
@@ -1223,7 +1220,6 @@ func CheckCompactContextThresholds(ctx context.Context, opts CompactContextOptio
 		result.Target = "all"
 	}
 	var candidates []string
-	var allPaths []string
 	for _, target := range targets {
 		root := filepath.Join(workspace, "docs", target)
 		walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -1273,8 +1269,7 @@ func CheckCompactContextThresholds(ctx context.Context, opts CompactContextOptio
 			if relErr != nil {
 				return relErr
 			}
-			allPaths = append(allPaths, filepath.ToSlash(rel))
-			if now.Sub(info.ModTime()) >= time.Duration(thresholdDays)*24*time.Hour {
+			if compactCompletedWork(raw, target) {
 				candidates = append(candidates, filepath.ToSlash(rel))
 			}
 			return nil
@@ -1282,15 +1277,6 @@ func CheckCompactContextThresholds(ctx context.Context, opts CompactContextOptio
 		if walkErr != nil && !errors.Is(walkErr, os.ErrNotExist) {
 			return CompactContextResult{}, walkErr
 		}
-	}
-	overCount := result.FileCount > maxFiles
-	maxBytes := int64(maxKiB) * 1024
-	if opts.MaxSizeBytes > 0 {
-		maxBytes = opts.MaxSizeBytes
-	}
-	overSize := result.TotalBytes > maxBytes
-	if overCount || overSize {
-		candidates = append(candidates, allPaths...)
 	}
 	sort.Strings(candidates)
 	candidates = compactUnique(candidates)
@@ -1302,6 +1288,76 @@ func CheckCompactContextThresholds(ctx context.Context, opts CompactContextOptio
 	}
 	result.ReasonCode = "threshold_candidates"
 	return result, nil
+}
+
+func compactCompletedWork(raw []byte, target string) bool {
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	start, end := frontmatterBounds(text)
+	if start < 0 {
+		return false
+	}
+	values := map[string]any{}
+	if err := yaml.Unmarshal([]byte(text[start:end]), &values); err != nil || values == nil {
+		return false
+	}
+	switch target {
+	case "memory":
+		phase, _ := values["phase"].(string)
+		if !strings.EqualFold(strings.TrimSpace(phase), "in_branch_closed") {
+			return false
+		}
+		statusValue, hasStatus := values["status"]
+		if !hasStatus {
+			return true
+		}
+		status, ok := statusValue.(string)
+		if !ok {
+			return false
+		}
+		switch strings.ToLower(strings.TrimSpace(status)) {
+		case "complete", "completed", "closed", "resolved", "shipped", "done":
+			return true
+		default:
+			return false
+		}
+	case "closure":
+		status, ok := values["closure_status"].(string)
+		if !ok {
+			return false
+		}
+		conditions, hasConditions := values["conditions"]
+		switch strings.ToUpper(strings.TrimSpace(status)) {
+		case "READY":
+			if !hasConditions {
+				return true
+			}
+			list, ok := conditions.([]any)
+			return ok && len(list) == 0
+		case "READY_WITH_CONDITIONS":
+			list, ok := conditions.([]any)
+			if !ok || len(list) == 0 {
+				return false
+			}
+			for _, item := range list {
+				entry, ok := item.(map[string]any)
+				if !ok {
+					return false
+				}
+				satisfied, ok := entry["satisfied"].(bool)
+				if !ok || !satisfied {
+					return false
+				}
+			}
+			return true
+		}
+	case "plans":
+		status, _ := values["status"].(string)
+		switch strings.ToLower(strings.TrimSpace(status)) {
+		case "complete", "completed", "closed":
+			return true
+		}
+	}
+	return false
 }
 
 func compactUnique(items []string) []string {

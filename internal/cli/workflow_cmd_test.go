@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -593,6 +594,287 @@ func TestWorkflowCompositeRejectsShellRunner(t *testing.T) {
 	_, err := parseWorkflowRunner(`sh -c "go test ./..."`)
 	if err == nil {
 		t.Fatal("shell runner unexpectedly accepted")
+	}
+}
+
+func TestWorkflowRunnerAllowsConfiguredExecutables(t *testing.T) {
+	for _, command := range []string{
+		"go test ./...",
+		"python -m pytest",
+		"pytest -q",
+		"npm test -- --runInBand",
+		"pnpm test",
+		"yarn test",
+		"bun test",
+		"cargo test",
+		"dotnet test",
+		"mvn test",
+		"gradle test",
+		"gradlew test",
+	} {
+		argv, err := parseWorkflowRunner(command)
+		if err != nil {
+			t.Errorf("parseWorkflowRunner(%q): %v", command, err)
+			continue
+		}
+		if strings.Join(argv, " ") != command {
+			t.Errorf("canonical runner = %q, want %q", strings.Join(argv, " "), command)
+		}
+	}
+}
+
+func TestWorkflowPrePRRunnerMatchesConfiguredPythonAndNPMCommands(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command string
+	}{
+		{name: "python", command: `python -m pytest`},
+		{name: "npm", command: `npm test -- --runInBand`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			profile := filepath.Join(workspace, ".gsd", "workspace-profile.yaml")
+			if err := os.MkdirAll(filepath.Dir(profile), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(profile, []byte("test:\n  command: \""+tc.command+"\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			argv, err := workflowPrePRRunner(workspace, tc.command, true)
+			if err != nil {
+				t.Fatalf("configured runner rejected: %v", err)
+			}
+			if strings.Join(argv, " ") != tc.command {
+				t.Fatalf("runner = %q, want %q", strings.Join(argv, " "), tc.command)
+			}
+			if _, err := workflowPrePRRunner(workspace, "go test ./...", true); err == nil {
+				t.Fatal("runner that differs from configured argv was accepted")
+			}
+		})
+	}
+}
+
+func TestWorkflowPrePRRunnerRejectsShellEvalNoOpAndFilteredCommands(t *testing.T) {
+	for _, command := range []string{
+		`sh -c "go test ./..."`,
+		`python -c "import pytest; raise SystemExit(pytest.main())"`,
+		`go test ./... -run ^$`,
+		`python -m pytest -k impossible`,
+		`npm test -- --listTests`,
+		`npm test -- --runTestsByPath src/only.test.js`,
+	} {
+		t.Run(command, func(t *testing.T) {
+			argv, err := parseWorkflowRunner(command)
+			if err == nil {
+				err = validateWorkflowFullSuiteRunner(argv)
+			}
+			if err == nil {
+				t.Fatalf("unsafe runner %q was accepted as full-suite attestation", command)
+			}
+		})
+	}
+}
+
+func TestWorkflowTaskFinishAcceptsCommittedHeadLeafSnapshot(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	files := map[string]string{
+		"go.mod":   "module example.invalid/taskfinish\n\ngo 1.23\n",
+		"owned.go": "package taskfinish\n",
+		".backlogit/queue/249-S.md": `---
+id: 249-S
+artifact_type: shipment
+status: active
+custom_fields:
+  items:
+    - 242.001-T
+---
+`,
+		".backlogit/queue/242.001-T.md": `---
+id: 242.001-T
+artifact_type: task
+status: active
+---
+
+## File Budget
+
+- owned.go
+`,
+	}
+	for rel, content := range files {
+		path := filepath.Join(workspace, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+	baseline := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	var stdout, stderr strings.Builder
+	snapshot := ".gsd/runtime/leaf.json"
+	rc := Run([]string{"gate", "leaf-diff", "--workspace", workspace, "--capture", snapshot, "--json"}, &stdout, &stderr)
+	if rc != 0 {
+		t.Fatalf("capture: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "owned.go"), []byte("package taskfinish\n\nconst Value = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	rc = Run([]string{"gate", "leaf-diff", "--workspace", workspace, "--verify", snapshot, "--allowed-paths", "owned.go", "--json"}, &stdout, &stderr)
+	if rc != 0 {
+		t.Fatalf("strict pre-commit verify: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	mustWorkflowGit(t, workspace, "add", "owned.go")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "task result")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	stdout.Reset()
+	stderr.Reset()
+	rc = Run([]string{
+		"workflow", "task-finish",
+		"--workspace", workspace,
+		"--shipment", "249-S",
+		"--task", "242.001-T",
+		"--head", head,
+		"--baseline", snapshot,
+		"--owned", "owned.go",
+		"--base", baseline,
+		"--since", baseline,
+		"--runner", "go test ./...",
+		"--json",
+	}, &stdout, &stderr)
+	if rc != 0 {
+		t.Fatalf("post-commit task-finish: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	raw, err := os.ReadFile(filepath.Join(workspace, ".gsd", "runtime", "receipts", "tasks", "242.001-T.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt workflowTaskReceipt
+	if err := json.Unmarshal(raw, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	if receipt.HeadSHA != head || !receipt.Passed {
+		t.Fatalf("receipt = %+v, want committed head %s", receipt, head)
+	}
+}
+
+func TestWorkflowTaskFinishRejectsCommitThatExpandsItsOwnFileBudget(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	task := `---
+id: 242.001-T
+artifact_type: task
+status: active
+---
+
+## File Budget
+
+- owned.go
+`
+	for rel, content := range map[string]string{
+		"go.mod":                        "module example.invalid/budget\n\ngo 1.23\n",
+		"owned.go":                      "package budget\n",
+		"unrelated.go":                  "package budget\n",
+		".backlogit/queue/242.001-T.md": task,
+	} {
+		path := filepath.Join(workspace, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "budget baseline")
+	baseline := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	snapshot := ".gsd/runtime/leaf.json"
+	var stdout, stderr strings.Builder
+	if rc := Run([]string{"gate", "leaf-diff", "--workspace", workspace, "--capture", snapshot, "--json"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("capture: rc=%d stderr=%q", rc, stderr.String())
+	}
+	expanded := strings.Replace(task, "- owned.go", "- owned.go\n- unrelated.go", 1)
+	if err := os.WriteFile(filepath.Join(workspace, ".backlogit", "queue", "242.001-T.md"), []byte(expanded), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "owned.go"), []byte("package budget\n\nconst Value = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "expand own budget")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	stdout.Reset()
+	stderr.Reset()
+	rc := Run([]string{
+		"workflow", "task-finish", "--workspace", workspace, "--shipment", "249-S",
+		"--task", "242.001-T", "--head", head, "--baseline", snapshot,
+		"--owned", "owned.go,unrelated.go", "--since", baseline, "--runner", "go test ./...", "--json",
+	}, &stdout, &stderr)
+	if rc == 0 || !strings.Contains(stderr.String(), "self-expanding") {
+		t.Fatalf("budget expansion accepted: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+}
+
+func TestWorkflowTaskFinishDocsOnlyCannotHideUnrelatedProductionChanges(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	for rel, content := range map[string]string{
+		"go.mod":        "module example.invalid/docs\n\ngo 1.23\n",
+		"docs/owned.md": "# Owned\n",
+		"unrelated.go":  "package docs\n",
+		".backlogit/queue/242.001-T.md": `---
+id: 242.001-T
+artifact_type: task
+status: active
+---
+
+## File Budget
+
+- docs/owned.md
+`,
+	} {
+		path := filepath.Join(workspace, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "docs baseline")
+	baseline := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(workspace, "docs", "owned.md"), []byte("# Owned\n\nUpdated.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "unrelated.go"), []byte("package docs\n\nconst Value = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "mixed docs and production")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	var stdout, stderr strings.Builder
+	rc := Run([]string{
+		"workflow", "task-finish", "--workspace", workspace, "--shipment", "249-S",
+		"--task", "242.001-T", "--head", head, "--owned", "docs/owned.md",
+		"--since", baseline, "--runner", "go test ./...", "--json",
+	}, &stdout, &stderr)
+	if rc == 0 || !strings.Contains(stderr.String(), "outside the authoritative File Budget") {
+		t.Fatalf("docs-only task hid production change: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
 	}
 }
 

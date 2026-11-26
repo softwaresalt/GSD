@@ -785,6 +785,7 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 
 func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
 	workspace, capture, verify := ".", "", ""
+	committedHead := ""
 	var allowed []string
 	allowedProvided, allowProduction, emitJSON := false, false, false
 	for i := 0; i < len(args); i++ {
@@ -792,7 +793,7 @@ func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
 		switch {
 		case a == "--json":
 			emitJSON = true
-		case a == "--workspace" || a == "--capture" || a == "--verify" || a == "--allowed-paths" || a == "--owned":
+		case a == "--workspace" || a == "--capture" || a == "--verify" || a == "--allowed-paths" || a == "--owned" || a == "--head":
 			i++
 			if i >= len(args) {
 				writef(stderr, "Missing value for %s\n", a)
@@ -801,6 +802,8 @@ func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
 			switch a {
 			case "--workspace":
 				workspace = args[i]
+			case "--head":
+				committedHead = args[i]
 			case "--capture":
 				capture = args[i]
 			case "--verify":
@@ -823,7 +826,7 @@ func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	if (capture == "") == (verify == "") || (verify != "" && !allowedProvided) {
+	if (capture == "") == (verify == "") || (verify != "" && !allowedProvided) || (capture != "" && committedHead != "") {
 		writeln(stderr, "Specify exactly one of --capture or --verify; verification requires --allowed-paths")
 		return 2
 	}
@@ -904,7 +907,12 @@ func runGateLeafDiff(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "snapshot path existed before capture")
 		return 2
 	}
-	delta, err := gates.ComputeLeafDelta(root, &pre)
+	var delta *gates.LeafDeltaReport
+	if committedHead == "" {
+		delta, err = gates.ComputeLeafDelta(root, &pre)
+	} else {
+		delta, err = gates.ComputeLeafDeltaAtHead(root, &pre, committedHead)
+	}
 	if err != nil {
 		writef(stderr, "leaf delta: %v\n", err)
 		return 2

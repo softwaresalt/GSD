@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -309,6 +310,46 @@ func TestCompactContextThresholdsNoopAndBounded(t *testing.T) {
 	}
 }
 
+func TestCompactContextThresholdsIncludesFreshCompletedWork(t *testing.T) {
+	workspace := t.TempDir()
+	now := time.Now().UTC()
+	files := map[string]string{
+		"docs/memory/fresh-complete.md": `---
+phase: in_branch_closed
+shipment_id: 249-S
+---
+`,
+		"docs/closure/fresh-closure.md": `---
+closure_status: READY
+shipment_id: 249-S
+---
+`,
+	}
+	for rel, content := range files {
+		path := filepath.Join(workspace, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := CheckCompactContextThresholds(context.Background(), CompactContextOptions{
+		Workspace:     workspace,
+		Target:        "all",
+		ThresholdDays: 14,
+		MaxFiles:      40,
+		MaxSizeKiB:    500,
+		Now:           now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.CandidatesFound || got.ReasonCode != "threshold_candidates" || len(got.CandidatePaths) != 2 {
+		t.Fatalf("fresh completed-work candidates missing: %+v", got)
+	}
+}
+
 func TestCompactContextThresholdsNormalizesTargetBeforeScanning(t *testing.T) {
 	workspace := t.TempDir()
 	memoryDir := filepath.Join(workspace, "docs", "memory")
@@ -316,7 +357,7 @@ func TestCompactContextThresholdsNormalizesTargetBeforeScanning(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(memoryDir, "candidate.md")
-	if err := os.WriteFile(path, []byte("candidate"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("---\nphase: in_branch_closed\n---\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, err := CheckCompactContextThresholds(context.Background(), CompactContextOptions{
@@ -333,6 +374,74 @@ func TestCompactContextThresholdsNormalizesTargetBeforeScanning(t *testing.T) {
 	}
 	if !got.CandidatesFound || got.FileCount != 1 || len(got.CandidatePaths) != 1 {
 		t.Fatalf("normalized compact result = %+v", got)
+	}
+}
+
+func TestCompactContextThresholdsExcludeUnresolvedCompletedWorkCandidates(t *testing.T) {
+	workspace := t.TempDir()
+	files := map[string]string{
+		"docs/memory/active.md": `---
+phase: in_branch_closed
+status: active
+shipment_id: 249-S
+---
+`,
+		"docs/memory/completed.md": `---
+phase: in_branch_closed
+shipment_id: 249-S
+---
+`,
+		"docs/closure/blocked.md": `---
+closure_status: BLOCKED
+shipment_id: 249-S
+---
+`,
+		"docs/closure/open.md": `---
+closure_status: READY_WITH_CONDITIONS
+conditions:
+  - condition: pending
+    satisfied: false
+shipment_id: 249-S
+---
+`,
+		"docs/closure/ready-with-open-list.md": `---
+closure_status: READY
+conditions:
+  - condition: already complete but malformed for READY
+    satisfied: true
+shipment_id: 249-S
+---
+`,
+		"docs/closure/satisfied.md": `---
+closure_status: READY_WITH_CONDITIONS
+conditions:
+  - condition: complete
+    satisfied: true
+shipment_id: 249-S
+---
+`,
+	}
+	for rel, content := range files {
+		path := filepath.Join(workspace, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := CheckCompactContextThresholds(context.Background(), CompactContextOptions{
+		Workspace:    workspace,
+		Target:       "all",
+		MaxFiles:     1,
+		MaxSizeBytes: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"docs/closure/satisfied.md", "docs/memory/completed.md"}
+	if !got.CandidatesFound || strings.Join(got.CandidatePaths, ",") != strings.Join(want, ",") {
+		t.Fatalf("over-threshold candidates = %v, want only completed work %v", got.CandidatePaths, want)
 	}
 }
 

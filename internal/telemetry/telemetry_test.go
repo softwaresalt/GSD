@@ -124,6 +124,31 @@ func TestFinalizeTaskEpochAppliesSessionAttributionFromEnvironment(t *testing.T)
 	}
 }
 
+func TestFinalizeTaskEpochDoesNotPartiallyPopulateSessionAttribution(t *testing.T) {
+	t.Setenv("GSD_SESSION_ID", "session-only")
+	t.Setenv("GSD_SESSION_ATTEMPT", "")
+
+	epoch, err := FinalizeTaskEpoch(testTelemetryEpoch())
+	if err != nil {
+		t.Fatalf("FinalizeTaskEpoch failed: %v", err)
+	}
+	if epoch.SessionID != "" || epoch.SessionAttempt != 0 {
+		t.Fatalf("partial environment attribution was applied: SessionID=%q SessionAttempt=%d", epoch.SessionID, epoch.SessionAttempt)
+	}
+
+	t.Setenv("GSD_SESSION_ID", "different-session")
+	t.Setenv("GSD_SESSION_ATTEMPT", "4")
+	existing := testTelemetryEpoch()
+	existing.SessionID = "explicit-session"
+	epoch, err = FinalizeTaskEpoch(existing)
+	if err != nil {
+		t.Fatalf("FinalizeTaskEpoch with explicit attribution failed: %v", err)
+	}
+	if epoch.SessionID != "explicit-session" || epoch.SessionAttempt != 0 {
+		t.Fatalf("environment mixed with explicit attribution: SessionID=%q SessionAttempt=%d", epoch.SessionID, epoch.SessionAttempt)
+	}
+}
+
 func TestHistoricalEpochValidationIgnoresSessionAttributionEnvironment(t *testing.T) {
 	t.Setenv("GSD_SESSION_ID", "new-session")
 	t.Setenv("GSD_SESSION_ATTEMPT", "invalid")
