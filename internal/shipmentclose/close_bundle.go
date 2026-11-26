@@ -1,0 +1,1224 @@
+package shipmentclose
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/outputshape"
+)
+
+const (
+	outputGuardTokens = 2400
+	outputGuardBytes  = outputGuardTokens * 4
+	compactReadLimit  = 8 << 20
+)
+
+// CloseBundleOptions configures the approval-gated close bundle.
+type CloseBundleOptions struct {
+	Workspace              string
+	WorkspaceRoot          string
+	ShipmentID             string
+	FeatureID              string
+	MergeSHA               string
+	ClosureMode            string
+	LastCodeAffectingHead  string
+	PRModeOverride         string
+	TargetRef              string
+	Message                string
+	Author                 string
+	OperatorReason         string
+	AllowCascade           bool
+	RequireCascadeApproval bool
+	ReanchorInBranch       bool
+	AllowReanchor          bool
+	AnchorSHA              string
+	OldAnchorSHA           string
+	PreviousAnchorSHA      string
+	DeltaProofPassed       bool
+	DeltaTestPassed        bool
+	ReviewProofPassed      bool
+	ReviewPassed           bool
+	Resolved               ResolvedBinary
+	Timeout                int
+	CallerWaitSeconds      *int
+	Detach                 bool
+	Classification         *gates.CascadeEligibilityResult
+	SelectClosePath        func(gates.CascadeEligibilityResult) gates.ClosePathSelection
+	Exec                   func(context.Context, ops.ExecSpec) (ops.ExecResult, error)
+	VerifyBinary           func(string, string) error
+	VerifyAfterEach        func(int) error
+	SessionTransitionFunc  func(context.Context) error
+}
+
+// RunCloseBundleOptions is retained as the operation-oriented alias used by callers.
+type RunCloseBundleOptions = CloseBundleOptions
+type CloseBundleResult = CascadeCloseOutcome
+
+// CompactContextOptions configures the P-020 candidate-threshold check.
+type CompactContextOptions struct {
+	Workspace     string
+	WorkspaceRoot string
+	Target        string
+	ThresholdDays int
+	MaxFiles      int
+	MaxSizeKiB    int
+	MaxSizeKB     int
+	MaxSizeBytes  int64
+	Now           time.Time
+}
+
+// CheckCompactContextThresholdsOptions is the operation-oriented alias for compact checks.
+type CheckCompactContextThresholdsOptions = CompactContextOptions
+
+// CompactContextResult is the bounded result of the P-020 threshold check.
+type CompactContextResult struct {
+	Target           string   `json:"target"`
+	CandidatesFound  bool     `json:"candidates_found"`
+	CandidatePaths   []string `json:"candidate_paths"`
+	FileCount        int      `json:"file_count"`
+	TotalBytes       int64    `json:"total_bytes"`
+	ThresholdDays    int      `json:"threshold_days"`
+	MaxFiles         int      `json:"max_files"`
+	MaxSizeKiB       int      `json:"max_size_kib"`
+	CompactionStatus string   `json:"compaction_status"`
+	ReasonCode       string   `json:"reason_code"`
+}
+
+// CompactContextThresholdResult is an alias for callers that name the threshold operation.
+type CompactContextThresholdResult = CompactContextResult
+
+// RunCloseBundle evaluates and executes the closure path selected for a shipment.
+func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOutcome {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	normalizeCloseBundleOptions(&opts)
+	workspace, err := validateCloseBundleWorkspace(opts.Workspace)
+	if err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+	opts.Workspace = workspace
+	if err := validateCascadeIdentifiers(opts.ShipmentID, opts.FeatureID, "", false); err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+	for name, value := range map[string]string{
+		"shipment_id": opts.ShipmentID,
+		"feature_id":  opts.FeatureID,
+		"anchor_sha":  opts.AnchorSHA,
+		"target_ref":  opts.TargetRef,
+	} {
+		if value != "" && gates.IsOptionLike(value) {
+			return closeBundleFailure(ExitInput, fmt.Errorf("%s must not be option-like", name))
+		}
+	}
+
+	if opts.ReanchorInBranch {
+		if !opts.AllowReanchor || strings.TrimSpace(opts.OperatorReason) == "" {
+			return closeBundleFailureAt(ExitInput, "REANCHOR_APPROVAL_REQUIRED: --allow-reanchor and --operator-reason are required", "pre_close")
+		}
+		if err := appendCloseBundleAudit(opts, "reanchor_in_branch"); err != nil {
+			return closeBundleFailure(ExitInput, err)
+		}
+		return reanchorCloseBundle(ctx, opts)
+	}
+	if err := verifyCloseBundleAdmission(opts); err != nil {
+		return closeBundleFailureAt(ExitInput, err.Error(), "pre_close")
+	}
+
+	classification := classifyCloseBundle(opts)
+	selection := classifyCloseSelection(ctx, opts, classification)
+
+	if selection.SelectedClosePath == gates.ClosePathCascade && !opts.AllowCascade {
+		if opts.RequireCascadeApproval {
+			return CascadeCloseOutcome{
+				ExitCode:          ExitInput,
+				Message:           "CASCADE_APPROVAL_REQUIRED: --allow-cascade and --operator-reason are required",
+				PhaseWritten:      strPtr("pre_close"),
+				SelectedClosePath: strPtr(gates.ClosePathCascade),
+				Failures:          []string{"CASCADE_APPROVAL_REQUIRED: --allow-cascade and --operator-reason are required"},
+			}
+		}
+		selection.SelectedClosePath = gates.ClosePathSafeClose
+		if selection.ReasonCode == "" {
+			selection.ReasonCode = "CASCADE_APPROVAL_NOT_GRANTED"
+		}
+	}
+	if selection.SelectedClosePath == gates.ClosePathCascade {
+		if strings.TrimSpace(opts.OperatorReason) == "" {
+			return closeBundleFailureAt(ExitInput, "CASCADE_APPROVAL_REQUIRED: --operator-reason is required with --allow-cascade", "pre_close")
+		}
+		if err := appendCloseBundleAudit(opts, "cascade"); err != nil {
+			return closeBundleFailure(ExitInput, err)
+		}
+		return RunCascadeClose(RunCascadeCloseOptions{
+			Workspace:             opts.Workspace,
+			ShipmentID:            opts.ShipmentID,
+			FeatureID:             opts.FeatureID,
+			MergeSHA:              opts.MergeSHA,
+			ClosureMode:           opts.ClosureMode,
+			LastCodeAffectingHead: opts.LastCodeAffectingHead,
+			Message:               opts.Message,
+			Author:                opts.Author,
+			Resolved:              opts.Resolved,
+			Timeout:               opts.Timeout,
+			CallerWaitSeconds:     opts.CallerWaitSeconds,
+			Detach:                opts.Detach,
+		})
+	}
+
+	return runSafeCloseBundle(ctx, opts, classification, selection)
+}
+
+func classifyCloseBundle(opts CloseBundleOptions) gates.CascadeEligibilityResult {
+	if opts.Classification != nil {
+		return *opts.Classification
+	}
+	return gates.EvaluateShipmentCascadeEligibility(opts.Workspace, opts.ShipmentID, "")
+}
+
+func normalizeCloseBundleOptions(opts *CloseBundleOptions) {
+	if opts.Workspace == "" {
+		opts.Workspace = opts.WorkspaceRoot
+	}
+	if opts.OldAnchorSHA == "" {
+		opts.OldAnchorSHA = opts.PreviousAnchorSHA
+	}
+	opts.DeltaProofPassed = opts.DeltaProofPassed || opts.DeltaTestPassed
+	opts.ReviewProofPassed = opts.ReviewProofPassed || opts.ReviewPassed
+}
+
+func classifyCloseSelection(ctx context.Context, opts CloseBundleOptions, classification gates.CascadeEligibilityResult) gates.ClosePathSelection {
+	if opts.SelectClosePath != nil {
+		return opts.SelectClosePath(classification)
+	}
+	resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved)
+	engine := gates.EngineSemanticsDecision{EngineVerdict: gates.EngineVerdictUnverified, ProbeSurface: "cli"}
+	if err == nil {
+		verifyBinary := opts.VerifyBinary
+		if verifyBinary == nil {
+			verifyBinary = VerifyBinarySHA256Func
+		}
+		if verifyBinary(resolved.Path, resolved.SHA256) == nil {
+			decision, probeErr := probeCloseBundleEngine(ctx, opts, resolved)
+			if probeErr == nil {
+				engine = decision
+			}
+		}
+	}
+	return gates.SelectClosePath(classifierVerdictOf(classification), classification.ReasonCode, engine)
+}
+
+func probeCloseBundleEngine(ctx context.Context, opts CloseBundleOptions, resolved ResolvedBinary) (gates.EngineSemanticsDecision, error) {
+	execFn := opts.Exec
+	if execFn == nil {
+		execFn = ops.ExecFixedArgv
+	}
+	argv := []string{resolved.Path, "version", "--no-update-check", "--format", "json"}
+	started := time.Now()
+	result, err := runCloseBundleExec(ctx, execFn, opts.Workspace, resolved.Path, argv)
+	latency := time.Since(started)
+	_ = latency
+	if err != nil || result.ExitCode != 0 {
+		return gates.EngineSemanticsDecision{EngineVerdict: gates.EngineVerdictUnverified},
+			formatExecFailure("probe backlogit capabilities", argv, result, err)
+	}
+	var payload struct {
+		Version string `json:"version"`
+		Current string `json:"current"`
+		Commit  string `json:"commit"`
+	}
+	raw := []byte(strings.ToValidUTF8(Redact(string(result.Stdout)), "\uFFFD"))
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return gates.EngineSemanticsDecision{EngineVerdict: gates.EngineVerdictUnverified}, fmt.Errorf("probe backlogit capabilities returned invalid JSON: %w", err)
+	}
+	version := strings.TrimSpace(payload.Version)
+	if version == "" {
+		version = strings.TrimSpace(payload.Current)
+	}
+	if version == "" {
+		return gates.EngineSemanticsDecision{EngineVerdict: gates.EngineVerdictUnverified}, errors.New("probe backlogit capabilities reported no version")
+	}
+	return gates.AssessCascadeEngineSemanticsForWorkspace(opts.Workspace, "cli", "cli", version, strings.TrimSpace(payload.Commit)), nil
+}
+
+func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classification gates.CascadeEligibilityResult, selection gates.ClosePathSelection) CascadeCloseOutcome {
+	resolved, err := resolveCloseBundleBinary(opts.Workspace, opts.Resolved)
+	if err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+	verifyBinary := opts.VerifyBinary
+	if verifyBinary == nil {
+		verifyBinary = VerifyBinarySHA256Func
+	}
+	if err := verifyBinary(resolved.Path, resolved.SHA256); err != nil {
+		return closeBundleFailure(ExitInput, fmt.Errorf("verify pinned backlogit binary: %w", err))
+	}
+	execFn := opts.Exec
+	if execFn == nil {
+		execFn = ops.ExecFixedArgv
+	}
+
+	runID := NewRunID()
+	lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, runID, "safe_close")
+	if err != nil {
+		code, message := pairLockFailure(err)
+		return closeBundleFailure(code, errors.New(message))
+	}
+	defer lock.Release()
+
+	storageRoot := gates.ResolveBacklogStorageRoot(opts.Workspace, nil)
+	members := append([]string(nil), classification.ManifestItemIDs...)
+	sort.Strings(members)
+	if opts.Classification == nil {
+		if err := verifySafeCloseEligibility(storageRoot, opts.ShipmentID, members); err != nil {
+			return closeBundleFailure(ExitInput, err)
+		}
+	}
+	memberSnaps := gates.CaptureMemberSnapshots(storageRoot, members)
+	engine := gates.EngineSemanticsDecision{
+		ProbeSurface:  "cli",
+		EngineVerdict: selection.EngineVerdict,
+		ReasonCode:    selection.ReasonCode,
+	}
+	var probeErr error
+	delibPlan := gates.ComputeLinkedDeliberationDisposition(opts.Workspace, opts.ShipmentID, engine.EngineVerdict, storageRoot)
+	protected, snapshotErr := captureProtectedObservationSnapshots(storageRoot, classification, engine, delibPlan)
+	if snapshotErr != nil {
+		return closeBundleFailure(ExitInput, snapshotErr)
+	}
+	preClose := buildPreClose(
+		classification,
+		gates.SimulateCascadeShipSemantics(opts.Workspace, opts.ShipmentID, ""),
+		engine,
+		probeErr,
+		0,
+		selection,
+		delibPlan,
+		memberSnaps,
+		gates.CaptureMemberSnapshots(storageRoot, classification.OutOfManifestDescendantIDs),
+		protected,
+	)
+	record := map[string]any{
+		"schema_version":      1,
+		"run_id":              runID,
+		"shipment_id":         opts.ShipmentID,
+		"feature_id":          opts.FeatureID,
+		"merge_commit_sha":    opts.MergeSHA,
+		"phase":               "pre_close",
+		"captured_at":         UTCNow(),
+		"classifier_verdict":  selection.ClassifierVerdict,
+		"engine_verdict":      selection.EngineVerdict,
+		"selected_close_path": gates.ClosePathSafeClose,
+		"tool":                map[string]any{"binary_path": resolved.Path, "binary_sha256": resolved.SHA256},
+		"pre_close":           preClose,
+	}
+	applySafeCloseIdentity(record, opts, storageRoot)
+	evPath, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record)
+	if err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+	journal, jDir, err := CreateJournal(opts.Workspace, opts.ShipmentID, opts.FeatureID, safeCloseCommandSHA(opts), "safe_close", safeCloseTimeout(opts.Timeout), nil, []string{resolved.Path, "archive", "<manifest-member>"})
+	if err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+	journal.RunID = runID
+	journal.State = "spawned"
+	journal.SelectedClosePath = gates.ClosePathSafeClose
+	journal.PhaseWritten = "pre_close"
+	if err := SaveJournal(jDir, journal); err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+
+	operation := 0
+	fail := func(cause error) CascadeCloseOutcome {
+		return finalizeSafeCloseFailure(ctx, opts, record, evPath, journal, jDir, cause)
+	}
+	for _, memberID := range members {
+		operation++
+		argv := []string{resolved.Path, "archive", memberID}
+		result, execErr := runCloseBundleExec(ctx, execFn, opts.Workspace, resolved.Path, argv)
+		if execErr != nil || result.ExitCode != 0 {
+			return fail(formatExecFailure("archive member", argv, result, execErr))
+		}
+		if err := verifySafeCloseStep(opts, preClose, storageRoot, operation); err != nil {
+			return fail(err)
+		}
+	}
+	for _, argv := range [][]string{
+		{resolved.Path, "move", opts.ShipmentID, "--status", "shipped"},
+		{resolved.Path, "archive", opts.ShipmentID},
+	} {
+		operation++
+		result, execErr := runCloseBundleExec(ctx, execFn, opts.Workspace, resolved.Path, argv)
+		if execErr != nil || result.ExitCode != 0 {
+			return fail(formatExecFailure("close shipment", argv, result, execErr))
+		}
+		if err := verifySafeCloseStep(opts, preClose, storageRoot, operation); err != nil {
+			return fail(err)
+		}
+	}
+	if err := verifyArchiveDeletionBound(ctx, execFn, opts.Workspace); err != nil {
+		return fail(err)
+	}
+	if err := verifySafeCloseFinalState(opts, storageRoot, members, preClose); err != nil {
+		return fail(err)
+	}
+	if opts.SessionTransitionFunc != nil {
+		if err := opts.SessionTransitionFunc(ctx); err != nil {
+			return fail(fmt.Errorf("session transition: %w", err))
+		}
+	}
+	record["phase"] = "post_close"
+	record["mutation_state"] = "complete"
+	record["post_close"] = map[string]any{
+		"postcondition_verdict": "pass",
+		"bundle": map[string]any{
+			"verification_mode": "safe_close_verify_after_each",
+			"operations":        operation,
+			"failures":          []string{},
+		},
+	}
+	record["completed_at"] = UTCNow()
+	written, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record)
+	if err != nil {
+		return fail(err)
+	}
+	journal.State = "complete"
+	journal.Outcome = "completed"
+	zero := ExitOK
+	journal.ExitCode = &zero
+	journal.PhaseWritten = "post_close"
+	journal.PostconditionVerdict = "pass"
+	journal.FinishedAtUTC = UTCNow()
+	if err := SaveJournal(jDir, journal); err != nil {
+		return closeBundleFailure(ExitPostWriteFailed, err)
+	}
+	return CascadeCloseOutcome{
+		ExitCode:             ExitOK,
+		Message:              "SAFE_CLOSE completed with verify-after-each",
+		EvidencePath:         strPtr(written),
+		JournalPath:          strPtr(jDir),
+		PhaseWritten:         strPtr("post_close"),
+		ClassifierVerdict:    strPtr(selection.ClassifierVerdict),
+		EngineVerdict:        strPtr(selection.EngineVerdict),
+		SelectedClosePath:    strPtr(gates.ClosePathSafeClose),
+		PostconditionVerdict: strPtr("pass"),
+		Notes:                []string{},
+		Failures:             []string{},
+	}
+}
+
+func verifyCloseBundleAdmission(opts CloseBundleOptions) error {
+	staging := gates.EvaluatePRModeStagingAdmission(opts.Workspace, opts.ShipmentID, "pre_claim", opts.PRModeOverride)
+	if staging.Status != "pass" {
+		return fmt.Errorf("close-bundle blocked by %s: %s", staging.Token, staging.Message)
+	}
+	active := gates.EvaluateActiveShipmentInvariantWithPRMode(opts.Workspace, opts.ShipmentID, "pre_claim", opts.PRModeOverride)
+	if active.Status != "pass" {
+		return fmt.Errorf("close-bundle blocked by %s: %s", active.Token, active.Message)
+	}
+	return nil
+}
+
+func verifySafeCloseStep(opts CloseBundleOptions, preClose map[string]any, storageRoot string, operation int) error {
+	if opts.VerifyAfterEach != nil {
+		if err := opts.VerifyAfterEach(operation); err != nil {
+			return fmt.Errorf("verify-after-each operation %d: %w", operation, err)
+		}
+	}
+	if mutations := verifyObservationSetInvariance(storageRoot, preClose); len(mutations) > 0 {
+		return fmt.Errorf("verify-after-each operation %d: %s", operation, strings.Join(mutations, "; "))
+	}
+	return nil
+}
+
+func verifySafeCloseEligibility(storageRoot, shipmentID string, members []string) error {
+	// Injected, non-filesystem selection hooks are used by unit tests; production safe close
+	// always has at least one explicit manifest member.
+	if len(members) == 0 {
+		return errors.New("safe-close refused: shipment manifest has no explicit members")
+	}
+	for _, id := range append(append([]string(nil), members...), shipmentID) {
+		if gates.IsOptionLike(id) {
+			return fmt.Errorf("safe-close refused: option-like manifest member %q", id)
+		}
+		location, _, fm := gates.LocateItemFile(storageRoot, id)
+		if location == "missing" || location == "corrupt" || location == "ambiguous" {
+			return fmt.Errorf("safe-close refused: %s is %s", id, location)
+		}
+		if _, ok := fm["id"].(string); !ok {
+			return fmt.Errorf("safe-close refused: %s has no valid id", id)
+		}
+	}
+	return nil
+}
+
+func verifySafeCloseFinalState(opts CloseBundleOptions, storageRoot string, members []string, preClose map[string]any) error {
+	for _, id := range append(append([]string(nil), members...), opts.ShipmentID) {
+		location, _, fm := gates.LocateItemFile(storageRoot, id)
+		if location != "archive" {
+			return fmt.Errorf("safe-close final state: %s is %s, want archive", id, location)
+		}
+		status, _ := fm["status"].(string)
+		archivedStatus, _ := fm["archived_status"].(string)
+		if status != "archived" && status != "shipped" {
+			return fmt.Errorf("safe-close final state: %s status=%q", id, status)
+		}
+		if id == opts.ShipmentID && archivedStatus != "shipped" {
+			return fmt.Errorf("safe-close final state: shipment archived_status=%q, want shipped", archivedStatus)
+		}
+	}
+	if mutations := verifyObservationSetInvariance(storageRoot, preClose); len(mutations) > 0 {
+		return fmt.Errorf("safe-close final observation drift: %s", strings.Join(mutations, "; "))
+	}
+	return nil
+}
+
+func verifyArchiveDeletionBound(ctx context.Context, execFn func(context.Context, ops.ExecSpec) (ops.ExecResult, error), workspace string) error {
+	backlogDir, err := backlogroot.Resolve(workspace, nil)
+	if err != nil || !directoryExists(filepath.Join(workspace, ".git")) {
+		return nil
+	}
+	rel, err := filepath.Rel(workspace, filepath.Join(backlogDir, "archive"))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return errors.New("P-007 archive deletion check: backlog archive escapes workspace")
+	}
+	res, execErr := execFn(ctx, ops.ExecSpec{
+		Allowlist:      []string{"git"},
+		Argv:           []string{"git", "diff", "HEAD", "--name-only", "--diff-filter=D", "--", filepath.ToSlash(rel)},
+		Dir:            workspace,
+		Env:            gates.SanitizedGitEnv(),
+		MaxOutputBytes: ops.DefaultMaxExecOutputBytes,
+		WorkspaceRoot:  workspace,
+	})
+	if execErr != nil {
+		return fmt.Errorf("P-007 archive deletion check: %w", execErr)
+	}
+	if res.ExitCode != 0 {
+		return formatExecFailure("P-007 archive deletion check", []string{"git", "diff"}, res, nil)
+	}
+	deletions := strings.TrimSpace(shapeCloseBundleOutput(string(res.Stdout), workspace))
+	if deletions != "" {
+		return fmt.Errorf("P-007 archive deletion check failed: %s", deletions)
+	}
+	return nil
+}
+
+func finalizeSafeCloseFailure(ctx context.Context, opts CloseBundleOptions, record map[string]any, evPath string, journal *CloseJournal, jDir string, cause error) CascadeCloseOutcome {
+	_ = ctx
+	message := shapeCloseBundleOutput(Redact(cause.Error()), opts.Workspace)
+	record["phase"] = "post_close"
+	record["mutation_state"] = "indeterminate"
+	record["completed_at"] = UTCNow()
+	record["post_close"] = map[string]any{
+		"postcondition_verdict": "fail",
+		"failures":              []string{message},
+	}
+	if _, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record); err != nil {
+		message += "; cannot publish failure evidence: " + err.Error()
+	}
+	journal.State = "failed"
+	journal.Outcome = "postcondition_failed"
+	exitCode := ExitPostconditionFailed
+	journal.ExitCode = &exitCode
+	journal.PhaseWritten = "post_close"
+	journal.PostconditionVerdict = "fail"
+	journal.FinishedAtUTC = UTCNow()
+	_ = SaveJournal(jDir, journal)
+	return CascadeCloseOutcome{
+		ExitCode:             ExitPostconditionFailed,
+		Message:              message,
+		EvidencePath:         strPtr(evPath),
+		JournalPath:          strPtr(jDir),
+		PhaseWritten:         strPtr("post_close"),
+		SelectedClosePath:    strPtr(gates.ClosePathSafeClose),
+		PostconditionVerdict: strPtr("fail"),
+		Failures:             []string{message},
+	}
+}
+
+func applySafeCloseIdentity(record map[string]any, opts CloseBundleOptions, storageRoot string) {
+	if opts.ClosureMode == "in_branch" {
+		anchor := safeCloseCommandSHA(opts)
+		record["closure_mode"] = "in_branch"
+		record["last_code_affecting_head"] = anchor
+		record["merge_commit_sha"] = nil
+	}
+	_ = storageRoot
+	existing, _, exists, err := ReadAndVerifyPairEvidenceRecord(recordEvidencePath(opts), opts.ShipmentID, opts.FeatureID)
+	if err == nil && exists {
+		if prior, priorErr := extractValidSupersedesRunID(existing); priorErr == nil && prior != "" {
+			record["supersedes_run_id"] = prior
+		} else if old, ok := existing["run_id"].(string); ok && runIDRe.MatchString(old) {
+			record["supersedes_run_id"] = old
+		}
+	}
+}
+
+func recordEvidencePath(opts CloseBundleOptions) string {
+	path, _ := BuildEvidencePath(opts.Workspace, opts.ShipmentID, opts.FeatureID)
+	return path
+}
+
+func safeCloseTimeout(timeout int) int {
+	if timeout <= 0 {
+		return DefaultTimeoutSeconds
+	}
+	return timeout
+}
+
+func safeCloseCommandSHA(opts CloseBundleOptions) string {
+	if opts.ClosureMode == "in_branch" && opts.LastCodeAffectingHead != "" {
+		return opts.LastCodeAffectingHead
+	}
+	return opts.MergeSHA
+}
+
+func runCloseBundleExec(ctx context.Context, execFn func(context.Context, ops.ExecSpec) (ops.ExecResult, error), workspace, resolvedPath string, argv []string) (ops.ExecResult, error) {
+	return execFn(ctx, ops.ExecSpec{
+		Allowlist:      []string{resolvedPath},
+		Argv:           argv,
+		Dir:            workspace,
+		Env:            gates.SanitizedGitEnv(),
+		MaxOutputBytes: ops.DefaultMaxExecOutputBytes,
+		WorkspaceRoot:  workspace,
+	})
+}
+
+func formatExecFailure(operation string, argv []string, result ops.ExecResult, err error) error {
+	diag := ""
+	if len(result.Stderr) > 0 {
+		diag = string(result.Stderr)
+	}
+	if diag == "" && len(result.Stdout) > 0 {
+		diag = string(result.Stdout)
+	}
+	diag = shapeCloseBundleOutput(diag, "")
+	if err != nil {
+		return fmt.Errorf("%s (%s): %w%s", operation, strings.Join(RedactArgv(argv), " "), err, suffixDiagnostic(diag))
+	}
+	return fmt.Errorf("%s (%s) exited %d%s", operation, strings.Join(RedactArgv(argv), " "), result.ExitCode, suffixDiagnostic(diag))
+}
+
+func suffixDiagnostic(diag string) string {
+	if diag == "" {
+		return ""
+	}
+	return ": " + diag
+}
+
+func resolveCloseBundleBinary(workspace string, resolved ResolvedBinary) (ResolvedBinary, error) {
+	if resolved.Path == "" {
+		return ResolveBacklogitBinaryFunc(workspace)
+	}
+	abs, err := filepath.Abs(resolved.Path)
+	if err == nil {
+		resolved.Path = abs
+	}
+	if resolved.SHA256 == "" {
+		return ResolvedBinary{}, errors.New("resolved backlogit binary_sha256 is required")
+	}
+	return resolved, nil
+}
+
+func reanchorCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOutcome {
+	if !opts.DeltaProofPassed || !opts.ReviewProofPassed {
+		return closeBundleFailureAt(ExitInput, "reanchor requires passing delta test and review proof", "pre_close")
+	}
+	if err := validateReanchorSHAs(opts); err != nil {
+		return closeBundleFailureAt(ExitInput, err.Error(), "pre_close")
+	}
+	if err := verifyCloseBundleAdmissionForReanchor(opts); err != nil {
+		return closeBundleFailureAt(ExitInput, err.Error(), "pre_close")
+	}
+	execFn := opts.Exec
+	if execFn == nil {
+		execFn = ops.ExecFixedArgv
+	}
+	lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, NewRunID(), "reanchor_in_branch")
+	if err != nil {
+		code, message := pairLockFailure(err)
+		return closeBundleFailure(code, errors.New(message))
+	}
+	defer lock.Release()
+	if out := reanchorGitChecks(ctx, execFn, opts); out.ExitCode != ExitOK {
+		return out
+	}
+
+	evPath, err := BuildEvidencePath(opts.Workspace, opts.ShipmentID, opts.FeatureID)
+	if err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+	existing, raw, exists, err := ReadAndVerifyPairEvidenceRecord(evPath, opts.ShipmentID, opts.FeatureID)
+	if err != nil || !exists {
+		if err == nil {
+			err = errors.New("close evidence record is missing")
+		}
+		return closeBundleFailure(ExitInput, err)
+	}
+	oldRunID, err := reanchorPredecessorRunID(existing, opts.OldAnchorSHA, opts.AnchorSHA)
+	if err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+	backupPath := strings.TrimSuffix(evPath, ".json") + ".superseded-" + oldRunID + ".json"
+	predecessor, predecessorRaw, err := createOrVerifyExclusiveBackup(existing, evPath, backupPath, raw)
+	if err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+	if priorAnchor, ok := predecessor["last_code_affecting_head"].(string); !ok || priorAnchor != opts.OldAnchorSHA {
+		return closeBundleFailure(ExitInput, errors.New("old_anchor_sha does not match predecessor close evidence"))
+	}
+
+	refreshed, closureRaw, closurePath, archiveRaw, err := buildReanchoredBundle(opts, predecessor, predecessorRaw)
+	if err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+	evidenceRaw, err := marshalCloseRecord(evPath, refreshed)
+	if err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+	validation := gates.ValidateClosureBundleBytes(filepath.Base(closurePath), closureRaw, evidenceRaw, archiveRaw, opts.ShipmentID)
+	if !validation.Passed {
+		return closeBundleFailure(ExitInput, fmt.Errorf("reanchor closure bundle invalid: %s", strings.Join(validation.Violations, "; ")))
+	}
+	if opts.SessionTransitionFunc != nil {
+		if err := opts.SessionTransitionFunc(ctx); err != nil {
+			return closeBundleFailure(ExitPostconditionFailed, fmt.Errorf("session transition: %w", err))
+		}
+	}
+	if err := AtomicWriteBytes(evPath, evidenceRaw); err != nil {
+		return closeBundleFailure(ExitPostWriteFailed, err)
+	}
+	if err := AtomicWriteBytes(closurePath, closureRaw); err != nil {
+		return closeBundleFailure(ExitPostWriteFailed, err)
+	}
+	return CascadeCloseOutcome{
+		ExitCode:             ExitOK,
+		Message:              "reanchor-in-branch refreshed close evidence and closure record",
+		EvidencePath:         strPtr(evPath),
+		PhaseWritten:         strPtr("post_close"),
+		SelectedClosePath:    strPtr(gates.ClosePathSafeClose),
+		PostconditionVerdict: strPtr("pass"),
+	}
+}
+
+func reanchorPredecessorRunID(existing map[string]any, oldAnchor, newAnchor string) (string, error) {
+	existingAnchor, _ := existing["last_code_affecting_head"].(string)
+	switch existingAnchor {
+	case newAnchor:
+		immutablePrior, _ := existing["supersedes_run_id"].(string)
+		if !runIDRe.MatchString(immutablePrior) {
+			return "", errors.New("existing reanchor evidence has invalid immutable predecessor")
+		}
+		return immutablePrior, nil
+	case oldAnchor:
+		runID, _ := existing["run_id"].(string)
+		if !runIDRe.MatchString(runID) {
+			return "", errors.New("existing close evidence has invalid run_id")
+		}
+		return runID, nil
+	default:
+		return "", errors.New("old_anchor_sha does not match predecessor close evidence")
+	}
+}
+
+func verifyCloseBundleAdmissionForReanchor(opts CloseBundleOptions) error {
+	staging := gates.EvaluatePRModeStagingAdmission(opts.Workspace, opts.ShipmentID, "lifecycle", opts.PRModeOverride)
+	if staging.Status != "pass" {
+		return fmt.Errorf("reanchor blocked by %s: %s", staging.Token, staging.Message)
+	}
+	active := gates.EvaluateActiveShipmentInvariantWithPRMode(opts.Workspace, opts.ShipmentID, "lifecycle", opts.PRModeOverride)
+	if active.Status != "pass" {
+		return fmt.Errorf("reanchor blocked by %s: %s", active.Token, active.Message)
+	}
+	return nil
+}
+
+func reanchorGitChecks(ctx context.Context, execFn func(context.Context, ops.ExecSpec) (ops.ExecResult, error), opts CloseBundleOptions) CascadeCloseOutcome {
+	spec := func(argv ...string) ops.ExecSpec {
+		return ops.ExecSpec{
+			Allowlist:      []string{"git"},
+			Argv:           argv,
+			Dir:            opts.Workspace,
+			Env:            gates.SanitizedGitEnv(),
+			MaxOutputBytes: ops.DefaultMaxExecOutputBytes,
+			WorkspaceRoot:  opts.Workspace,
+		}
+	}
+	head, err := execFn(ctx, spec("git", "rev-parse", "--verify", "HEAD^{commit}"))
+	if err != nil || head.ExitCode != 0 {
+		return closeBundleFailure(ExitInput, formatExecFailure("verify current HEAD", []string{"git", "rev-parse"}, head, err))
+	}
+	if strings.TrimSpace(string(head.Stdout)) != opts.AnchorSHA {
+		return closeBundleFailure(ExitInput, errors.New("reanchor anchor_sha does not equal verified HEAD"))
+	}
+	ancestorArgv := []string{"git", "merge-base", "--is-ancestor", opts.OldAnchorSHA, opts.AnchorSHA}
+	ancestor, err := execFn(ctx, spec(ancestorArgv...))
+	if err != nil || ancestor.ExitCode != 0 {
+		return closeBundleFailure(ExitInput, formatExecFailure("verify reanchor ancestry", ancestorArgv, ancestor, err))
+	}
+	targetRef := opts.TargetRef
+	if targetRef == "" {
+		targetRef = "origin/main"
+	}
+	storageRoot, err := backlogroot.Resolve(opts.Workspace, nil)
+	if err != nil {
+		return closeBundleFailure(ExitInput, err)
+	}
+	rel, err := filepath.Rel(opts.Workspace, storageRoot)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return closeBundleFailure(ExitInput, errors.New("backlog root escapes workspace"))
+	}
+	archiveRefPath := filepath.ToSlash(filepath.Join(rel, "archive", opts.ShipmentID+".md"))
+	argv := []string{"git", "cat-file", "-e", targetRef + ":" + archiveRefPath}
+	present, execErr := execFn(ctx, spec(argv...))
+	if execErr != nil {
+		return closeBundleFailure(ExitInput, formatExecFailure("inspect target archive state", argv, present, execErr))
+	}
+	if present.ExitCode == 0 {
+		return closeBundleFailure(ExitInput, fmt.Errorf("reanchor refused: %s already contains archive/%s.md", targetRef, opts.ShipmentID))
+	}
+	return CascadeCloseOutcome{ExitCode: ExitOK}
+}
+
+func validateReanchorSHAs(opts CloseBundleOptions) error {
+	if !sha40Re.MatchString(opts.AnchorSHA) {
+		return errors.New("anchor_sha must be 40 lowercase hex characters")
+	}
+	if !sha40Re.MatchString(opts.OldAnchorSHA) {
+		return errors.New("old_anchor_sha must be 40 lowercase hex characters")
+	}
+	return nil
+}
+
+func buildReanchoredBundle(opts CloseBundleOptions, predecessor map[string]any, predecessorRaw []byte) (map[string]any, []byte, string, []byte, error) {
+	refreshed := cloneRecord(predecessor)
+	oldHash := sha256.Sum256(predecessorRaw)
+	refreshed["run_id"] = NewRunID()
+	if oldRunID, ok := predecessor["run_id"].(string); ok {
+		refreshed["supersedes_run_id"] = oldRunID
+	}
+	refreshed["phase"] = "post_close"
+	refreshed["closure_mode"] = "in_branch"
+	refreshed["last_code_affecting_head"] = opts.AnchorSHA
+	refreshed["merge_commit_sha"] = nil
+	refreshed["reanchored_at"] = UTCNow()
+	refreshed["superseded_sha256"] = hex.EncodeToString(oldHash[:])
+	post, _ := refreshed["post_close"].(map[string]any)
+	if post == nil {
+		post = map[string]any{}
+		refreshed["post_close"] = post
+	}
+	post["postcondition_verdict"] = "pass"
+
+	closurePath := filepath.Join(opts.Workspace, "docs", "closure", opts.ShipmentID+"-"+opts.FeatureID+"-closure.md")
+	closureRaw, _, _, err := readSafeCloseFile(closurePath)
+	if err != nil {
+		return nil, nil, "", nil, err
+	}
+	closureRaw = replaceFrontmatterValue(closureRaw, "closure_mode", "in_branch")
+	closureRaw = replaceFrontmatterValue(closureRaw, "last_code_affecting_head", opts.AnchorSHA)
+	closureRaw = replaceFrontmatterValue(closureRaw, "merge_commit_sha", "null")
+	closureRaw = replaceFrontmatterValue(closureRaw, "close_evidence", filepath.ToSlash(mustRel(opts.Workspace, mustEvidencePath(opts))))
+	storageRoot := gates.ResolveBacklogStorageRoot(opts.Workspace, nil)
+	archivePath := filepath.Join(storageRoot, "archive", opts.ShipmentID+".md")
+	archiveRaw, _, _, err := readSafeCloseFile(archivePath)
+	return refreshed, closureRaw, closurePath, archiveRaw, err
+}
+
+func createOrVerifyExclusiveBackup(current map[string]any, evPath, backupPath string, currentRaw []byte) (map[string]any, []byte, error) {
+	parent, leaf := filepath.Dir(backupPath), filepath.Base(backupPath)
+	root, err := os.OpenRoot(parent)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenFile(leaf, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err == nil {
+		_, writeErr := file.Write(currentRaw)
+		syncErr := file.Sync()
+		closeErr := file.Close()
+		if writeErr != nil || syncErr != nil || closeErr != nil {
+			_ = root.Remove(leaf)
+			if writeErr != nil {
+				return nil, nil, writeErr
+			}
+			if syncErr != nil {
+				return nil, nil, syncErr
+			}
+			return nil, nil, closeErr
+		}
+		return current, currentRaw, nil
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return nil, nil, fmt.Errorf("create immutable predecessor backup: %w", err)
+	}
+	existing, err := os.ReadFile(backupPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read existing predecessor backup: %w", err)
+	}
+	actualHash := sha256.Sum256(existing)
+	if expected, ok := current["superseded_sha256"].(string); ok && expected != "" {
+		if expected != hex.EncodeToString(actualHash[:]) {
+			return nil, nil, errors.New("existing predecessor backup hash does not match recorded immutable close evidence")
+		}
+	} else {
+		expectedCurrent := sha256.Sum256(currentRaw)
+		if !equalHash(expectedCurrent, actualHash) {
+			return nil, nil, errors.New("existing predecessor backup does not match the predecessor close evidence")
+		}
+	}
+	var predecessor map[string]any
+	if err := json.Unmarshal(existing, &predecessor); err != nil {
+		return nil, nil, fmt.Errorf("existing predecessor backup is malformed: %w", err)
+	}
+	return predecessor, existing, nil
+}
+
+func equalHash(a, b [sha256.Size]byte) bool {
+	return a == b
+}
+
+func marshalCloseRecord(path string, record map[string]any) ([]byte, error) {
+	raw, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	raw = []byte(strings.ToValidUTF8(Redact(string(raw)), "\uFFFD"))
+	raw = NormalizeCloseJSONBytes(path, append(raw, '\n'))
+	if len(raw) > MaxEvidenceJSONBytes {
+		return nil, fmt.Errorf("close evidence exceeds %d-byte limit", MaxEvidenceJSONBytes)
+	}
+	return raw, nil
+}
+
+func mustEvidencePath(opts CloseBundleOptions) string {
+	path, _ := BuildEvidencePath(opts.Workspace, opts.ShipmentID, opts.FeatureID)
+	return path
+}
+
+func mustRel(root, path string) string {
+	rel, _ := filepath.Rel(root, path)
+	return rel
+}
+
+func cloneRecord(in map[string]any) map[string]any {
+	raw, _ := json.Marshal(in)
+	out := map[string]any{}
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+func replaceFrontmatterValue(markdown []byte, key, value string) []byte {
+	text := string(markdown)
+	start, end := frontmatterBounds(text)
+	if start < 0 {
+		return markdown
+	}
+	block := text[start:end]
+	line := key + ": " + value
+	lines := strings.Split(block, "\n")
+	for i := range lines {
+		if strings.HasPrefix(lines[i], key+":") {
+			lines[i] = line
+			return []byte(text[:start] + strings.Join(lines, "\n") + text[end:])
+		}
+	}
+	lines = append(lines, line)
+	return []byte(text[:start] + strings.Join(lines, "\n") + text[end:])
+}
+
+func frontmatterBounds(text string) (int, int) {
+	if !strings.HasPrefix(text, "---\n") {
+		return -1, -1
+	}
+	end := strings.Index(text[4:], "\n---")
+	if end < 0 {
+		return -1, -1
+	}
+	return 4, end + 4
+}
+
+func readSafeCloseFile(path string) ([]byte, fs.FileInfo, fs.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(path) || !info.Mode().IsRegular() {
+		return nil, nil, nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	raw, openedInfo, err := ops.ReadContainedReviewFile(filepath.Dir(path), filepath.Base(path), compactReadLimit)
+	return raw, info, openedInfo, err
+}
+
+// CheckCompactContextThresholds scans selected documentation roots without mutating them.
+func CheckCompactContextThresholds(ctx context.Context, opts CompactContextOptions) (CompactContextResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if opts.Workspace == "" {
+		opts.Workspace = opts.WorkspaceRoot
+	}
+	workspace, err := validateCloseBundleWorkspace(opts.Workspace)
+	if err != nil {
+		return CompactContextResult{}, err
+	}
+	targets, err := compactTargets(opts.Target)
+	if err != nil {
+		return CompactContextResult{}, err
+	}
+	maxFiles := opts.MaxFiles
+	if maxFiles <= 0 {
+		maxFiles = 40
+	}
+	maxKiB := opts.MaxSizeKiB
+	if maxKiB <= 0 {
+		maxKiB = opts.MaxSizeKB
+	}
+	if maxKiB <= 0 {
+		maxKiB = 500
+	}
+	thresholdDays := opts.ThresholdDays
+	if thresholdDays <= 0 {
+		thresholdDays = 14
+	}
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	result := CompactContextResult{
+		Target:           strings.TrimSpace(strings.ToLower(opts.Target)),
+		ThresholdDays:    thresholdDays,
+		MaxFiles:         maxFiles,
+		MaxSizeKiB:       maxKiB,
+		CompactionStatus: "done",
+		CandidatePaths:   []string{},
+	}
+	if result.Target == "" {
+		result.Target = "all"
+	}
+	var candidates []string
+	var allPaths []string
+	for _, target := range targets {
+		root := filepath.Join(workspace, "docs", target)
+		walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.Type()&os.ModeSymlink != 0 || backlogroot.IsSymlinkOrReparsePoint(path) {
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if !info.Mode().IsRegular() {
+				return nil
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			raw, readErr := io.ReadAll(io.LimitReader(file, compactReadLimit+1))
+			closeErr := file.Close()
+			if readErr != nil {
+				return readErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			if len(raw) > compactReadLimit {
+				return fmt.Errorf("%s exceeds %d-byte compact read limit", path, compactReadLimit)
+			}
+			if !utf8.Valid(raw) {
+				return fmt.Errorf("%s is not valid UTF-8", path)
+			}
+			result.FileCount++
+			result.TotalBytes += int64(len(raw))
+			rel, relErr := filepath.Rel(workspace, path)
+			if relErr != nil {
+				return relErr
+			}
+			allPaths = append(allPaths, filepath.ToSlash(rel))
+			if now.Sub(info.ModTime()) >= time.Duration(thresholdDays)*24*time.Hour {
+				candidates = append(candidates, filepath.ToSlash(rel))
+			}
+			return nil
+		})
+		if walkErr != nil && !errors.Is(walkErr, os.ErrNotExist) {
+			return CompactContextResult{}, walkErr
+		}
+	}
+	overCount := result.FileCount > maxFiles
+	maxBytes := int64(maxKiB) * 1024
+	if opts.MaxSizeBytes > 0 {
+		maxBytes = opts.MaxSizeBytes
+	}
+	overSize := result.TotalBytes > maxBytes
+	if overCount || overSize {
+		candidates = append(candidates, allPaths...)
+	}
+	sort.Strings(candidates)
+	candidates = compactUnique(candidates)
+	result.CandidatePaths = candidates
+	result.CandidatesFound = len(candidates) > 0
+	if !result.CandidatesFound {
+		result.ReasonCode = "threshold_noop"
+		return result, nil
+	}
+	result.ReasonCode = "threshold_candidates"
+	return result, nil
+}
+
+func compactUnique(items []string) []string {
+	if len(items) < 2 {
+		return items
+	}
+	out := items[:0]
+	for _, item := range items {
+		if len(out) == 0 || out[len(out)-1] != item {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func compactTargets(target string) ([]string, error) {
+	normalized := strings.TrimSpace(strings.ToLower(target))
+	switch normalized {
+	case "", "all":
+		return []string{"memory", "plans", "closure"}, nil
+	case "memory", "plans", "closure":
+		return []string{normalized}, nil
+	default:
+		return nil, fmt.Errorf("compact target must be memory, plans, closure, or all (got %q)", target)
+	}
+}
+
+func validateCloseBundleWorkspace(workspace string) (string, error) {
+	abs, err := filepath.Abs(workspace)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || backlogroot.IsSymlinkOrReparsePoint(abs) {
+		return "", errors.New("workspace must be a real directory")
+	}
+	return abs, nil
+}
+
+func appendCloseBundleAudit(opts CloseBundleOptions, action string) error {
+	reason := strings.TrimSpace(opts.OperatorReason)
+	if reason == "" || len(reason) > 4096 {
+		return errors.New("operator reason must be 1..4096 characters")
+	}
+	dir, err := EnsureTrustedDirectory(opts.Workspace, filepath.Join(opts.Workspace, ".gsd", "gates"))
+	if err != nil {
+		return err
+	}
+	entry, err := json.Marshal(map[string]any{
+		"timestamp":       UTCNow(),
+		"action":          action,
+		"shipment_id":     opts.ShipmentID,
+		"feature_id":      opts.FeatureID,
+		"operator_reason": Redact(reason),
+	})
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "close-bundle-audit.jsonl")
+	if backlogroot.IsSymlinkOrReparsePoint(path) {
+		return errors.New("close-bundle audit path is a symlink or reparse point")
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(append(entry, '\n'))
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
+}
+
+func closeBundleFailure(exit int, err error) CascadeCloseOutcome {
+	message := shapeCloseBundleOutput(err.Error(), "")
+	return CascadeCloseOutcome{ExitCode: exit, Message: message, Failures: []string{message}}
+}
+
+func closeBundleFailureAt(exit int, message, phase string) CascadeCloseOutcome {
+	message = shapeCloseBundleOutput(message, "")
+	return CascadeCloseOutcome{
+		ExitCode:     exit,
+		Message:      message,
+		PhaseWritten: strPtr(phase),
+		Failures:     []string{message},
+	}
+}
+
+func directoryExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+// shapeCloseBundleOutput redacts and UTF-8-normalizes before shaping and then enforces the post-shape guard.
+func shapeCloseBundleOutput(raw, workspace string) string {
+	safe := strings.ToValidUTF8(Redact(raw), "\uFFFD")
+	shaped := outputshape.Shape(safe, outputshape.Options{
+		Kind:          outputshape.ToolKindUnknown,
+		MaxTokens:     outputGuardTokens,
+		DisableSpill:  true,
+		WorkspaceRoot: workspace,
+	})
+	out := strings.ToValidUTF8(shaped.Shaped, "\uFFFD")
+	if len(out) > outputGuardBytes {
+		out = truncateUTF8Runes(out, outputGuardBytes)
+	}
+	if outputshape.EstimateTokens(out) > outputGuardTokens {
+		out = truncateUTF8Runes(out, outputGuardBytes)
+	}
+	return out
+}
+
+func truncateUTF8Runes(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	value = value[:limit]
+	for !utf8.ValidString(value) {
+		value = value[:len(value)-1]
+	}
+	return value
+}
