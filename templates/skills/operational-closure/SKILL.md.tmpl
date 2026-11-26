@@ -32,6 +32,26 @@ Invoke when a feature, fix, or risky change is ready to hand off into merge, dep
 
 ## Required Protocol
 
+### Mode-Aware Closure Timing (`74AF1E14`)
+
+Resolve `workflow.pr_mode` before creating evidence:
+
+* **`combined`**: Phase 2 runs on the Draft PR's `feat/{capability_slug}` branch after green CI on
+  `last_code_affecting_head`. `gsd shipment close-bundle --shipment {shipment_id} --session-id
+  {session_id} --in-branch --anchor-sha {last_code_affecting_head} --format toon` produces the
+  canonical `{{DOCS_CLOSURE}}/{shipment_id}-{feature_id}-closure.md`. Run
+  `gsd compact-context --check --format toon`, compact only when candidates exist, retire all
+  distinct explicit-manifest `source_stash_id` values, validate with
+  `gsd gate closure-evidence`, and perform the bounded candidate-tree Delta Re-Audit before commit.
+  Push closure commits and only then `gh pr ready <pr>`. No post-merge closure PR or git commit is
+  created.
+* **`split`**: retain the historical post-merge branch and
+  `{{DOCS_CLOSURE}}/{shipment_id}-{feature_id}-post-merge-closure.md` procedure.
+
+Use `gsd shape --format toon` / `gsd format toon`, `gsd tokenize --format toon`, and
+`gsd tokenomics --format toon` for bounded closure evidence. The closure owner never self-authorizes
+`--allow-cascade` or `--skip-rubber-duck-check`.
+
 Report closure readiness, blocked states, monitoring handoff details, and any rollback
 trigger that the operator should be aware of during the validation window in the
 session output.
@@ -104,7 +124,7 @@ The closure artifact MUST include:
 * **Rollback procedure** — the actual rollback or mitigation action to take when the trigger fires
 * **Validation window** — how long the change should be watched
 * **Owner** — who is responsible for observing or acting
-* **Source artifact cleanup** — the traceable record of which source artifacts feeding the shipped scope were retired. For every shipped top-level item (feature or chore), record the `custom_fields.source_stash_id` and `custom_fields.source_deliberation_id` values, each with its outcome. A `source_stash_id` outcome is one of: archived, skipped because it was already archived, skipped because it was not found, or `none` when the item declares no such field. A `source_deliberation_id` outcome is `none` when the item declares no such field; otherwise it is the report's literal outcome — `archived`, `already-archived`, `retained_read_error`, `retained_engine_unverified`, `retained_ambiguous`, `retained_live_status`, `retained_shared_reference`, or `retained_description_mention` — or `skipped_not_in_disposition_report` (the deliberation is absent from the report). The `source_deliberation_id` outcome and its `reason_code` (and `path`, when present) are copied from the shipment's `linked_deliberation_disposition` report (the `shipment-reconcile` Linked-Deliberation Disposition step, P-015 INV-12), never re-derived; a `skipped_not_in_disposition_report` outcome has no report entry, so its `reason_code` is recorded as absent — never invented — unless the close report's `unresolved_references` lists the ID, in which case that entry's `reason_code` is copied verbatim (an explicit manifest member is never listed there, H10); an unknown `reason_code` is recorded verbatim, and neither Ship nor the disposition step archives a `retained_*` or `skipped_not_in_disposition_report` deliberation (an explicit manifest member is archived by the close path itself, H10). Ship retires the source stash entries and records these outcomes (only the INV-12 disposition step archives a deliberation) against the backlog artifacts under `{{BACKLOG_DIRECTORY}}/` during post-merge closure and reports the resulting IDs here, so this section — not the tool's own logs — is the closure artifact's system of record for source-artifact retirement. The closure checklist and summary MUST also carry the shipment's `linked_deliberation_disposition` record from `shipment-reconcile` (P-015 INV-12) together with any durable advisories it emitted (`ENGINE_SEMANTICS_UNVERIFIED`, `ENGINE_LINE_UNVERIFIED_ADVISORY`, `stranded_linked_deliberation`, `planning_error`), so they are preserved in the canonical closure artifact rather than left only in `{{BACKLOG_DIRECTORY}}/reconcile/`.
+* **Source artifact cleanup** — the traceable record of which source artifacts feeding the shipped scope were retired. For **every explicit manifest member in `items(S)`**, record the `custom_fields.source_stash_id` and `custom_fields.source_deliberation_id` values, each with its outcome. De-duplicate repeated source stash IDs and retire all of them. A `source_stash_id` outcome is one of: archived, skipped because it was already archived, skipped because it was not found, or `none` when the member declares no such field. Deliberation outcomes retain the literal `linked_deliberation_disposition` values and reason codes produced by P-015 INV-12; they are never re-derived. In `combined`, this retirement happens during Phase 2; in `split`, during the retained post-merge closure. The closure artifact is the retirement system of record and carries the complete `linked_deliberation_disposition` record plus any advisories, rather than leaving them only in `{{BACKLOG_DIRECTORY}}/reconcile/`.
 * **Compaction status (P-020)** — the post-merge context compaction state, one of `pending`, `done`, or `degraded`. operational-closure initializes this field to `pending` when it creates the closure artifact; the Ship post-merge closure finalizes it to `done` after compact-context completes, or `degraded` if compact-context was invoked but failed (non-blocking). Allowed transitions are `pending` → `done` and `pending` → `degraded` only. The Orchestrator's next-shipment routing (P-001 + P-020) treats `pending`, unset, or missing as an incomplete post-merge closure that blocks routing, and `done` or `degraded` as satisfied.
 * **Releasability evidence** — the final structured record showing which required evidence from `runtime_validation.releasability` is satisfied, conditional, or still blocked
 
@@ -132,8 +152,12 @@ structured.
 Run the write-time closure-evidence gate against the artifact:
 
 ```text
-gsd gate closure-evidence --path {{DOCS_CLOSURE}}/{shipment_id}-{feature_id}-post-merge-closure.md --shipment {shipment_id} --json
+gsd gate closure-evidence --path {{DOCS_CLOSURE}}/{shipment_id}-{feature_id}-closure.md --shipment {shipment_id} --format toon
 ```
+
+In `split` mode, use
+`{{DOCS_CLOSURE}}/{shipment_id}-{feature_id}-post-merge-closure.md` instead. JSON remains available
+when a caller requires the machine wire, but TOON is the active agent projection.
 
 * **Before every commit of the artifact**, including the first commit while
   `compaction_status` is still `pending`: a `failed_check` of

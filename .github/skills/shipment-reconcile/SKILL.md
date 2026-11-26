@@ -360,6 +360,31 @@ mutated or repaired by this mode.
 
 ## Required Protocol
 
+### In-Branch `74AF1E14` Admission (combined mode)
+
+When `workflow.pr_mode: "combined"`, Ship does not wait for a merge to run this skill. It first
+creates the sole Draft PR and waits for green Phase 1 CI on immutable `last_code_affecting_head`.
+The Phase 2 entry point is the attached, session-bound
+`gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch
+--anchor-sha {last_code_affecting_head} --format toon`. It defaults to verify-after-each
+`SAFE_CLOSE`; never self-authorize `--allow-cascade`, and use it only after a separate live,
+per-closure operator approval with `--operator-reason`. Never self-authorize
+`--skip-rubber-duck-check` either: the workflow-owned rubber-duck receipt must exist over the same
+owned-path digest.
+
+After close-bundle, retire and de-duplicate every non-empty `custom_fields.source_stash_id` from
+explicit `items(S)`, run `gsd compact-context --check --format toon`, invoke compact-context only
+when `candidates_found: true`, validate
+`docs/closure/{shipment_id}-{feature_id}-closure.md`, and run a bounded candidate-tree Delta
+Re-Audit. A P-021 C1 fix that advances the Draft PR uses
+`gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch
+--reanchor-in-branch --allow-reanchor --anchor-sha {new_head_sha}
+--operator-reason "P-021 C1 review fix <thread_or_commit>" --format toon`.
+After push and `gh pr ready`, the single `gh pr merge --merge` is followed immediately by
+`gsd session release --shipment {shipment_id} --session-id {session_id} --merge-sha {merged_sha}
+--format toon`; no post-merge git commit is allowed. Preserve the existing post-merge workflow
+unchanged for `split` mode.
+
 ### Pre-Mode
 
 1. **Acquire single-writer lock** (Ship post-merge closure invocations only, not intake):

@@ -14,7 +14,7 @@ This skill is a **mandatory workflow step** invoked explicitly by the stage or s
 Invoke as part of the standard workflow:
 
 * **Stage or Ship agent**: When checkpoint count for a feature or chore exceeds 10 (mandatory trigger)
-* **Ship agent**: At every post-merge closure (mandatory per-merge trigger — **P-020**), after writing the session memory summary
+* **Ship agent**: At every release closure (mandatory per-merge trigger — **P-020**), after writing the session memory summary — in `combined` mode during Phase 2 on the Draft PR branch before `gh pr ready`, and in `split` mode during post-merge closure
 * **Manual**: When `{{DOCS_MEMORY}}/` file count > 40, total size > 500 KB, or the operator requests it
 
 > **Invocation is mandatory; candidate selection is threshold-gated.** P-020 mandates
@@ -27,6 +27,17 @@ Invoke as part of the standard workflow:
 > of that fresh memory (the intended post-merge floor), degrading to a scan-only
 > no-op only when no completed-work memory exists and nothing else exceeds the
 > thresholds.
+
+### Required Threshold Preflight (`74AF1E14`)
+
+Run `gsd compact-context --check --format toon` before invoking compaction. The result is
+authoritative: `candidates_found: false` with `threshold_noop` satisfies the P-020 invocation floor
+without an LLM compaction pass; `candidates_found: true` requires the skill phases below. In
+`combined` mode this check/skill work is committed in-branch with
+`{{DOCS_CLOSURE}}/{shipment_id}-{feature_id}-closure.md` before the PR is promoted. `split` mode
+retains the post-merge artifact and closure PR. Shape reports with `gsd shape --format toon`,
+budget-check them with `gsd tokenize --format toon`, and keep the skill bound to the verified
+`gsd session`. This skill never authorizes `--allow-cascade` or `--skip-rubber-duck-check`.
 
 ## Inputs
 
