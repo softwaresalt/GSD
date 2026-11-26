@@ -37,8 +37,9 @@ a fresh lease (or checkpoint-attested `gsd session resume` after operator-confir
 one-shipment lease with `gsd session verify --shipment {shipment_id} --session-id {session_id} --format toon`. Capture verbose
 test/build output through `gsd shape --kind go-test --stats --max-tokens 2400 --format toon` (equivalently
 `gsd format toon` after shaping); use `gsd tokenize --budget 120 --format toon` for each compact task
-digest. At task completion Ship records a `gsd workflow task-finish --shipment {shipment_id}
---task {task_id} --session-id {session_id}` receipt, then a separate
+digest. At task completion for a code task, Ship records a `gsd workflow task-finish
+--shipment {shipment_id} --task {task_id} --baseline {leaf_snapshot} --owned {owned_paths_csv}
+--session-id {session_id} --since {previous_sha} --runner "go test ./..."` receipt, then a separate
 `gsd workflow rubber-duck-receipt --shipment {shipment_id} --task {task_id}
 --head {reviewed_head} --verdict PASS --p0 0 --p1 0 --session-id {session_id}` receipt over the
 same owned-path digest. The skill never

@@ -498,7 +498,7 @@ artifacts:
   - path: ".github/skills/build-feature/SKILL.md"
     primitive: 4
     template: "skills/build-feature/SKILL.md.tmpl"
-    checksum: "7413a1dd6f4fd6ab6fc36cdc427b5e47225dea5577e46518cf197aead4c77815"
+    checksum: "251461b753010675ec338f8f5d340597082f493e4330f8d48b3b2013dd684c60"
     note: "installed 212.002-T (core harness consolidation U2): rendered from the core template; LF-only SHA-256 over raw file bytes"
   - path: ".github/skills/compound/SKILL.md"
     primitive: 1

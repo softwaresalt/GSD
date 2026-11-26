@@ -871,9 +871,6 @@ func (e *TaskTelemetryEpoch) Validate() error {
 	if e.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("unsupported schema_version %q; expected %q", e.SchemaVersion, SchemaVersion)
 	}
-	if err := e.populateSessionAttributionFromEnv(); err != nil {
-		return err
-	}
 	if e.SessionAttempt < 0 {
 		return fmt.Errorf("session_attempt must be >= 0, got %d", e.SessionAttempt)
 	}
@@ -964,6 +961,17 @@ func (e *TaskTelemetryEpoch) Validate() error {
 		return fmt.Errorf("success_signal must be between 0.0 and 1.0, got %v", e.SuccessSignal)
 	}
 	return nil
+}
+
+// FinalizeTaskEpoch applies creation-time defaults and validates a new epoch.
+func FinalizeTaskEpoch(epoch TaskTelemetryEpoch) (TaskTelemetryEpoch, error) {
+	if err := epoch.populateSessionAttributionFromEnv(); err != nil {
+		return TaskTelemetryEpoch{}, err
+	}
+	if err := epoch.Validate(); err != nil {
+		return TaskTelemetryEpoch{}, err
+	}
+	return epoch, nil
 }
 
 func (e *TaskTelemetryEpoch) populateSessionAttributionFromEnv() error {
