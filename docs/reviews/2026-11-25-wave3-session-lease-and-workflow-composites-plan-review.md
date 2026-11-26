@@ -24,6 +24,8 @@ plan_revision: 2
 verdict: PASS
 ---
 
+# Wave 3 Session Lease and Workflow Composites Plan Review
+
 ## Latest Review Summary
 
 ## Plan Review
