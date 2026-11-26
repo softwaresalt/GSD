@@ -3,8 +3,8 @@ shipment_id: "249-S"
 feature_id: "242-F"
 surface: "cli"
 verdict: "PASS_WITH_FOLLOW_UP"
-last_code_affecting_head: "6e19888e5b348951b0ecd8996e463ebe508898ed"
-observed_revision: "6e19888e5b348951b0ecd8996e463ebe508898ed"
+last_code_affecting_head: "c5aaed92ce7bd84d1cb5e6fcaf4b5692b534e88f"
+observed_revision: "c5aaed92ce7bd84d1cb5e6fcaf4b5692b534e88f"
 adapter: "command"
 ---
 
@@ -35,6 +35,8 @@ composites, and in-branch closure behavior. The CLI command adapter from
 | `verify-workspace --workspace . --json` | 0 blockers, 0 warnings | PASS |
 | `gate line-endings --base main --json` | 0 findings | PASS |
 | Atomic replacement regression | Safe retry; symlink/hardlink refusal retained | PASS ×10 |
+| Historical telemetry decoding | Reader environment cannot relabel persisted epochs | PASS |
+| Build-feature task completion | Code tasks pass leaf snapshot, owned paths, and runner | PASS |
 
 The final delta review over the three remaining P1 fixes returned `P0=0, P1=0`.
 

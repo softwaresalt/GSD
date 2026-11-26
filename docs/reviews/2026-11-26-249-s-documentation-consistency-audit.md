@@ -2,9 +2,9 @@
 shipment_id: "249-S"
 feature_id: "242-F"
 audit_outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "6e19888e5b348951b0ecd8996e463ebe508898ed"
-audit_candidate_tree: "3cdeaf53ab61108fbd7e6ee7d0724a2e075a1419"
-last_code_affecting_head: "6e19888e5b348951b0ecd8996e463ebe508898ed"
+observed_revision: "c5aaed92ce7bd84d1cb5e6fcaf4b5692b534e88f"
+audit_candidate_tree: "d086f58812b44e63f71dacd8aef2033635701c6c"
+last_code_affecting_head: "c5aaed92ce7bd84d1cb5e6fcaf4b5692b534e88f"
 ---
 
 # 249-S Documentation Consistency Audit
@@ -19,7 +19,12 @@ audited against the immutable candidate tree named in frontmatter. The observed
 revision identifies the historical branch base used for the delta. In-scope
 inconsistencies found by the adversarial review were fixed and re-verified
 before this record. The CI flake exposed by Draft PR `#122` was fixed in the
-same contract surface, reviewed at `P0=0, P1=0`, and repeated ten times. A second Draft PR CI pass exposed a Go-version/root-handle rename defect; the in-scope session fix now uses os.Root.Rename on Go 1.25+ and handle-relative native/platform fallbacks on legacy Go versions.
+same contract surface, reviewed at `P0=0, P1=0`, and repeated ten times. A second Draft PR CI pass exposed a Go-version/root-handle rename defect; the
+in-scope session fix now uses os.Root.Rename on Go 1.25+ and handle-relative
+native/platform fallbacks on legacy Go versions. The first Copilot round fixed
+historical telemetry environment attribution and the build-feature task-finish
+command contract; the close bundle was reanchored to the resulting code revision
+with preserved superseded evidence.
 
 ## Recorded follow-ups
 
