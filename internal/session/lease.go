@@ -1381,9 +1381,7 @@ func writeRootedFile(root *os.Root, leaf string, raw []byte, perm fs.FileMode) e
 	if err := file.Close(); err != nil {
 		return err
 	}
-	src := filepath.Join(root.Name(), tmp)
-	dst := filepath.Join(root.Name(), leaf)
-	if err := os.Rename(src, dst); err != nil {
+	if err := rootedRename(root, tmp, leaf); err != nil {
 		return err
 	}
 	committed = true

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -548,6 +549,129 @@ func TestSessionDirectoryReplacementIsRejectedDuringOpen(t *testing.T) {
 		ShipmentID: "242-S", SessionID: "swapped", Role: RoleShip, PID: os.Getpid(),
 	})
 	requireLeaseCode(t, err, SessionWorkspaceRejected, marker)
+}
+
+func TestWriteRootedFileUsesChildRootRelativeRename(t *testing.T) {
+	parentPath := filepath.Join(t.TempDir(), "parent")
+	childPath := filepath.Join(parentPath, "runtime")
+	if err := os.MkdirAll(childPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(parentPath)
+	parent, err := os.OpenRoot(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = parent.Close() }()
+	child, err := parent.OpenRoot("runtime")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = child.Close() }()
+	if filepath.IsAbs(child.Name()) {
+		t.Fatalf("child root name = %q, want relative name", child.Name())
+	}
+
+	processCWD := filepath.Join(t.TempDir(), "process-cwd")
+	if err := os.MkdirAll(filepath.Join(processCWD, "runtime"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(processCWD)
+
+	const leaf = "lease.json"
+	for _, content := range []string{`{"shipment":"249-S"}`, `{"shipment":"250-S"}`} {
+		if err := writeRootedFile(child, leaf, []byte(content), 0o600); err != nil {
+			t.Fatalf("writeRootedFile through relative child root: %v", err)
+		}
+		got, err := os.ReadFile(filepath.Join(childPath, leaf))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != content {
+			t.Fatalf("rooted content = %q, want %q", got, content)
+		}
+	}
+	entries, err := os.ReadDir(childPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != leaf {
+		t.Fatalf("rooted directory entries = %v, want only %q", entries, leaf)
+	}
+	if entries, err := os.ReadDir(filepath.Join(processCWD, "runtime")); err != nil {
+		t.Fatal(err)
+	} else if len(entries) != 0 {
+		t.Fatalf("process-relative runtime directory changed: %v", entries)
+	}
+}
+
+func TestWriteRootedFileDoesNotFollowRootPathReplacement(t *testing.T) {
+	base := t.TempDir()
+	rootPath := filepath.Join(base, "runtime")
+	pinnedPath := filepath.Join(base, "runtime-pinned")
+	replacementPath := filepath.Join(base, "runtime-replacement")
+	if err := os.Mkdir(pinnedPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(replacementPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const leaf = "lease.json"
+	const original = `{"shipment":"original"}`
+	if err := os.WriteFile(filepath.Join(pinnedPath, leaf), []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const replacement = `{"shipment":"replacement"}`
+	if err := os.WriteFile(filepath.Join(replacementPath, leaf), []byte(replacement), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	linkRoot := func(target string) {
+		t.Helper()
+		var err error
+		if runtime.GOOS == "windows" {
+			var output []byte
+			output, err = exec.Command("cmd", "/c", "mklink", "/J", rootPath, target).CombinedOutput()
+			if err != nil {
+				t.Fatalf("create Windows root junction: %v: %s", err, output)
+			}
+			return
+		}
+		err = os.Symlink(target, rootPath)
+		if err != nil {
+			t.Fatalf("create root symlink: %v", err)
+		}
+	}
+	linkRoot(pinnedPath)
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+
+	if err := os.Remove(rootPath); err != nil {
+		t.Fatal(err)
+	}
+	linkRoot(replacementPath)
+
+	const updated = `{"shipment":"updated"}`
+	if err := writeRootedFile(root, leaf, []byte(updated), 0o600); err != nil {
+		t.Fatalf("writeRootedFile through replaced root path: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(pinnedPath, leaf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != updated {
+		t.Fatalf("pinned root content = %q, want %q", got, updated)
+	}
+	got, err = os.ReadFile(filepath.Join(rootPath, leaf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != replacement {
+		t.Fatalf("replacement root content = %q, want %q", got, replacement)
+	}
 }
 
 func requireLeaseCode(t *testing.T, err error, code ReasonCode, marker string) {
