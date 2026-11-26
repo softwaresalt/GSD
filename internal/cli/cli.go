@@ -73,6 +73,8 @@ Usage:
   gsd gate progress-report  Report deliverable vs support/repair progress
   gsd gate review-governance  Apply tiered review precedence and evidence preflight
   gsd workflow          Run task-finish, rubber-duck-receipt, or pre-pr composites
+  gsd session           Manage one-session-per-shipment leases and capability health
+  gsd tokenomics        Report producer-backed token accounting and export test durations
   gsd shipment cascade-close  Evidence-capturing CASCADE close (see ` + "`gsd shipment --help`" + `)
   gsd shipment close-bundle   Approval-gated SAFE_CLOSE/CASCADE closure bundle
   gsd compact-context --check Check context-compaction thresholds without mutation
@@ -459,6 +461,10 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 		return runShipment(rest, stdout, stderr)
 	case "workflow":
 		return runWorkflow(rest, stdout, stderr)
+	case "session":
+		return runSession(rest, stdout, stderr)
+	case "tokenomics":
+		return runTokenomics(rest, stdout, stderr)
 	case "compact-context":
 		return runCompactContextCheck(rest, stdout, stderr)
 	case "telemetry":
