@@ -21,7 +21,7 @@
     {
       "timestamp_utc": "2026-11-26T19:38:42Z",
       "source": "operator",
-      "scope": "checkpoint-confirmed restore and 249-S continuation"
+      "scope": "checkpoint-confirmed 249-S continuation, including approved C1 --reanchor-in-branch use for code fixes"
     }
   ],
   "operator_reason": "Operator explicitly pre-authorized destructive cascade-close for 249-S in dark-mode activation contract (2026-11-25T23:49:31Z, reaffirmed 2026-11-26T17:04:59Z and 2026-11-26T19:38:42Z)",

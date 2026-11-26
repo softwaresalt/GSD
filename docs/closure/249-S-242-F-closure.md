@@ -5,7 +5,7 @@ closure_status: "READY"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: c5aaed92ce7bd84d1cb5e6fcaf4b5692b534e88f
+last_code_affecting_head: 379703db7c2fafc602b94808963df32e77d9a42e
 close_path: "cascade"
 close_evidence: docs/closure/evidence/249-S-242-F-close-evidence.json
 conditions: []
@@ -23,8 +23,8 @@ passing `post_close.postcondition_verdict`.
 
 The Draft PR is `#122`; this closure is intentionally committed in-branch and
 does not assert that the PR has merged. The immutable code anchor is
-`c5aaed92ce7bd84d1cb5e6fcaf4b5692b534e88f` after the approved
-`--reanchor-in-branch` pass for the Copilot review-fix round.
+`379703db7c2fafc602b94808963df32e77d9a42e` after the approved
+`--reanchor-in-branch` passes for both Copilot review-fix rounds.
 
 ## Invariants and validator evidence
 
@@ -35,6 +35,9 @@ does not assert that the PR has merged. The immutable code anchor is
 - Final local delta review: `P0=0, P1=0`.
 - Copilot round 1 fixed historical telemetry attribution and build-feature
   task-finish receipt syntax; the reanchor preserves superseded evidence.
+- Copilot round 2 fixed atomic session attribution, post-commit receipt
+  binding, configured full-suite runner attestation, and completed-work
+  compaction candidate selection.
 - Closure evidence: `docs/closure/evidence/249-S-242-F-close-evidence.json`.
 - Operator approval: `docs/closure/evidence/249-S-242-F-operator-approval.json`.
 - `gsd compact-context --check` found candidates; bounded 249-S Tier-1 memory

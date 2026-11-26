@@ -3,8 +3,8 @@ shipment_id: "249-S"
 feature_id: "242-F"
 surface: "cli"
 verdict: "PASS_WITH_FOLLOW_UP"
-last_code_affecting_head: "c5aaed92ce7bd84d1cb5e6fcaf4b5692b534e88f"
-observed_revision: "c5aaed92ce7bd84d1cb5e6fcaf4b5692b534e88f"
+last_code_affecting_head: "379703db7c2fafc602b94808963df32e77d9a42e"
+observed_revision: "379703db7c2fafc602b94808963df32e77d9a42e"
 adapter: "command"
 ---
 
@@ -37,6 +37,9 @@ composites, and in-branch closure behavior. The CLI command adapter from
 | Atomic replacement regression | Safe retry; symlink/hardlink refusal retained | PASS ×10 |
 | Historical telemetry decoding | Reader environment cannot relabel persisted epochs | PASS |
 | Build-feature task completion | Code tasks pass leaf snapshot, owned paths, and runner | PASS |
+| Post-commit receipts | Baseline File Budget and all committed paths remain bounded | PASS |
+| Configured pre-PR runner | Exact fixed-argv workspace test command executes | PASS |
+| Completed-work compaction | Fresh closed memory is selected; unresolved closure is excluded | PASS |
 
 The final delta review over the three remaining P1 fixes returned `P0=0, P1=0`.
 
@@ -46,13 +49,15 @@ The final delta review over the three remaining P1 fixes returned `P0=0, P1=0`.
   fixture failure. Linux CI is authoritative for the GitHub Actions confirmation.
 - `CC5A1C6C`: active recurrence for the locally installed `golangci-lint`
   failing to read Go export-data version 5. Historical `8F30C7A9` is archived.
-- `3F38AFD8`, `C0429682`, `E33290C9`: captured records for the three original
-  P1s. The associated code is fixed and the final local delta review is clean,
-  but the captured entries remain active Stage-owned records pending disposition.
+- `3F38AFD8`, `C0429682`, `E33290C9`: historical capture-only problem records
+  for the original three P1s. Their code resolutions are evidenced on this
+  branch; the entries remain active solely as Stage-owned lifecycle records and
+  do not assert an open code defect.
 - `D116A777`: historical closure artifact `170-S` still produces a `DOC-01`
   Stage-owned data-currency finding.
-- `774EA549`: the branch-added Stage review artifact has an MD041 finding and
-  requires CI disposition without Ship editing planning evidence.
+- `774EA549`: Stage remediated MD041 in
+  `7381e28d034265c1f6097b0ce9e2714705599cf8`; the capture remains active only
+  for Stage administrative disposition, not as an open markdown defect.
 
 These follow-ups do not change the CLI verifier result. The verdict is
 `PASS_WITH_FOLLOW_UP`; final merge readiness still requires green GitHub Actions
