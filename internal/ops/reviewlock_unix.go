@@ -592,8 +592,14 @@ func inspectRegularSingleLinkFile(f *os.File) error {
 		return fmt.Errorf("lifecycle telemetry: stat log handle: %w", err)
 	}
 	st, ok := fdStat.Sys().(*syscall.Stat_t)
-	if !fdStat.Mode().IsRegular() || !ok || st.Nlink != 1 {
-		return fmt.Errorf("%w: opened lifecycle log is not a single-linked regular file", ErrPathEscape)
+	if !fdStat.Mode().IsRegular() || !ok {
+		return fmt.Errorf("%w: opened file is not a regular file", ErrPathEscape)
+	}
+	if st.Nlink == 0 {
+		return fmt.Errorf("%w: %w: opened file was detached concurrently", ErrPathEscape, ErrLeafReplaced)
+	}
+	if st.Nlink != 1 {
+		return fmt.Errorf("%w: opened file is not single-linked", ErrPathEscape)
 	}
 	return nil
 }

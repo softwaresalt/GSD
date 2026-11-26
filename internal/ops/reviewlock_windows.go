@@ -745,10 +745,13 @@ func inspectRegularSingleLinkFile(f *os.File) error {
 		return fmt.Errorf("%w: inspect log handle: %v", ErrPathEscape, err)
 	}
 	if info.FileAttributes&(fileAttributeReparsePoint|syscall.FILE_ATTRIBUTE_DIRECTORY) != 0 {
-		return fmt.Errorf("%w: lifecycle log is a reparse point or directory", ErrPathEscape)
+		return fmt.Errorf("%w: opened file is a reparse point or directory", ErrPathEscape)
+	}
+	if info.NumberOfLinks == 0 {
+		return fmt.Errorf("%w: %w: opened file was detached concurrently", ErrPathEscape, ErrLeafReplaced)
 	}
 	if info.NumberOfLinks != 1 {
-		return fmt.Errorf("%w: lifecycle log is not single-linked (nlink=%d)", ErrPathEscape, info.NumberOfLinks)
+		return fmt.Errorf("%w: opened file is not single-linked (nlink=%d)", ErrPathEscape, info.NumberOfLinks)
 	}
 	return nil
 }
