@@ -503,6 +503,21 @@ func engineSemanticsMatchPrior(prior map[string]any, dec gates.EngineSemanticsDe
 
 var runIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
+func extractValidSupersedesRunID(rec map[string]any) (string, error) {
+	raw, present := rec["supersedes_run_id"]
+	if !present || raw == nil {
+		return "", nil
+	}
+	value, ok := raw.(string)
+	if !ok || !runIDRe.MatchString(value) {
+		return "", &PersistError{
+			ExitCode: ExitLocked,
+			Message:  "supersedes_run_id must be a 32-character lowercase hexadecimal run id when present",
+		}
+	}
+	return value, nil
+}
+
 // supersedePostClose decides whether a finalized post_close record may be replaced by a new pre_close record.
 // Only a record that proves no backlog mutation occurred (mutation_state "none") while the shipment still sits
 // in queue/ qualifies; it is preserved verbatim beside the evidence record before being replaced.
@@ -604,6 +619,16 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 			Failures:     []string{readErr.Error()},
 		}
 	} else if exists {
+		priorSupersedesRunID, lineageErr := extractValidSupersedesRunID(existing)
+		if lineageErr != nil {
+			return CascadeCloseOutcome{
+				ExitCode:     ExitLocked,
+				Message:      lineageErr.Error(),
+				EvidencePath: strPtr(evPath),
+				Failures:     []string{lineageErr.Error()},
+			}
+		}
+		supersedesRunID = priorSupersedesRunID
 		if existing["phase"] == "invoking" {
 			recAvail, _ := EvaluateRecoveryAvailability("invoking", false, nil, LivenessReport{}, nil)
 			return CascadeCloseOutcome{
@@ -706,6 +731,31 @@ func RunClassifyOnly(workspaceRoot, shipmentID, featureID, mergeSHA string, reso
 		EngineVerdict:     strPtr(engineVerdict),
 		SelectedClosePath: strPtr(selectedClosePath),
 	}
+}
+
+// PrewriteCommitGraph primes the reachable commit graph in the attached process before a detached supervisor
+// can inherit the repository's Git object traversal work.
+func PrewriteCommitGraph(ctx context.Context, workspaceRoot string) error {
+	commitGraphCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	result, err := ops.ExecFixedArgv(commitGraphCtx, ops.ExecSpec{
+		Allowlist:     []string{"git"},
+		Argv:          []string{"git", "commit-graph", "write", "--reachable"},
+		Dir:           workspaceRoot,
+		Env:           gates.SanitizedGitEnv(),
+		WorkspaceRoot: workspaceRoot,
+	})
+	if err != nil {
+		return fmt.Errorf("prewrite commit graph: %w", err)
+	}
+	if result.ExitCode != 0 {
+		stderr := strings.TrimSpace(string(result.Stderr))
+		if stderr == "" {
+			stderr = "command failed without diagnostics"
+		}
+		return fmt.Errorf("prewrite commit graph: git commit-graph write --reachable exited %d: %s", result.ExitCode, stderr)
+	}
+	return nil
 }
 
 // ExecuteShipSubprocessFunc is an injectable seam for executing backlogit shipment ship.
@@ -848,21 +898,31 @@ func executeShipSubprocessDefault(argv []string, cwd string, timeout time.Durati
 
 // RunCascadeCloseOptions configures a mutating or detached cascade-close run.
 type RunCascadeCloseOptions struct {
-	Workspace         string
-	ShipmentID        string
-	FeatureID         string
-	MergeSHA          string
-	Message           string
-	Author            string
-	Resolved          ResolvedBinary
-	Timeout           int
-	CallerWaitSeconds *int
-	Detach            bool
+	Workspace             string
+	ShipmentID            string
+	FeatureID             string
+	MergeSHA              string
+	ClosureMode           string
+	LastCodeAffectingHead string
+	Message               string
+	Author                string
+	Resolved              ResolvedBinary
+	Timeout               int
+	CallerWaitSeconds     *int
+	Detach                bool
 }
 
 // RunCascadeClose executes the mutating (attached or detached) cascade-close workflow.
 func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
-	if err := validateCascadeIdentifiers(opts.ShipmentID, opts.FeatureID, opts.MergeSHA, true); err != nil {
+	commandSHA := opts.MergeSHA
+	if opts.ClosureMode == "in_branch" {
+		if opts.Detach {
+			msg := `--detach is not supported with closure_mode "in_branch"`
+			return CascadeCloseOutcome{ExitCode: ExitInput, Message: msg, Failures: []string{msg}}
+		}
+		commandSHA = opts.LastCodeAffectingHead
+	}
+	if err := validateCascadeIdentifiers(opts.ShipmentID, opts.FeatureID, commandSHA, true); err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
 	}
 	if strings.TrimSpace(opts.Message) == "" || len(opts.Message) > 1024 {
@@ -926,9 +986,15 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 	defer lock.Release()
 
 	var priorRecord map[string]any
+	var supersedesRunID string
 	if existing, raw, exists, readErr := ReadAndVerifyPairEvidenceRecord(evPath, opts.ShipmentID, opts.FeatureID); exists && readErr != nil {
 		return CascadeCloseOutcome{ExitCode: ExitLocked, Message: readErr.Error(), EvidencePath: strPtr(evPath), Failures: []string{readErr.Error()}}
 	} else if exists {
+		var lineageErr error
+		supersedesRunID, lineageErr = extractValidSupersedesRunID(existing)
+		if lineageErr != nil {
+			return CascadeCloseOutcome{ExitCode: ExitLocked, Message: lineageErr.Error(), EvidencePath: strPtr(evPath), Failures: []string{lineageErr.Error()}}
+		}
 		priorRecord = existing
 		if existing["phase"] == "invoking" || existing["phase"] == "post_close" {
 			phase, _ := existing["phase"].(string)
@@ -1002,6 +1068,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 			"selected_close_path": closeSel.SelectedClosePath,
 			"pre_close":           preClose,
 		}
+		applyClosureIdentity(record, opts.ClosureMode, commandSHA, supersedesRunID)
 		if err := checkPreClosePayloadBudget(evPath, record); err != nil {
 			return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
 		}
@@ -1036,7 +1103,13 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		return driftOutcome()
 	}
 
-	shipArgv := []string{opts.Resolved.Path, "shipment", "ship", opts.ShipmentID, "--sha", opts.MergeSHA, "--message", opts.Message, "--author", opts.Author}
+	if _, statErr := os.Stat(filepath.Join(opts.Workspace, ".git")); statErr == nil {
+		if err := PrewriteCommitGraph(context.Background(), opts.Workspace); err != nil {
+			return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), EvidencePath: strPtr(evPath), Failures: []string{err.Error()}}
+		}
+	}
+
+	shipArgv := []string{opts.Resolved.Path, "shipment", "ship", opts.ShipmentID, "--sha", commandSHA, "--message", opts.Message, "--author", opts.Author}
 	invokingRecord := map[string]any{
 		"schema_version":      1,
 		"run_id":              runID,
@@ -1053,10 +1126,11 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		"argv_match":          true,
 		"pre_close":           preClose,
 	}
+	applyClosureIdentity(invokingRecord, opts.ClosureMode, commandSHA, supersedesRunID)
 	if err := checkCascadeFinalSizeBudget(evPath, invokingRecord, preClose, cascadeFinalOverheadEstimate); err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
 	}
-	journal, jDir, err := CreateJournal(opts.Workspace, opts.ShipmentID, opts.FeatureID, opts.MergeSHA, mode, timeout, opts.CallerWaitSeconds, shipArgv)
+	journal, jDir, err := CreateJournal(opts.Workspace, opts.ShipmentID, opts.FeatureID, commandSHA, mode, timeout, opts.CallerWaitSeconds, shipArgv)
 	if err != nil {
 		return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
 	}
@@ -1079,6 +1153,7 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		opts: opts, shipArgv: shipArgv, timeout: timeout, journal: journal, jDir: jDir, evPath: evPath,
 		engineVerdict: engineVerdict, capturedAt: invokingRecord["captured_at"], preCloseRecord: preClose,
 		preClass: preClass, sim: sim, delibPlan: delibPlan, preSnaps: preSnaps, outSnaps: outSnaps, delibSnaps: delibSnaps, storageRoot: storageRoot,
+		supersedesRunID: supersedesRunID,
 	}
 	if opts.Detach {
 		return launchDetachedSupervisor(state, lock, workspaceAbs, probeLatency)
@@ -1088,22 +1163,34 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 
 // cascadeRunState carries everything the supervised close needs once the invoking evidence record is durable.
 type cascadeRunState struct {
-	opts           RunCascadeCloseOptions
-	shipArgv       []string
-	timeout        int
-	journal        *CloseJournal
-	jDir           string
-	evPath         string
-	engineVerdict  string
-	capturedAt     any
-	preCloseRecord any
-	preClass       gates.CascadeEligibilityResult
-	sim            gates.EngineSemanticsSimulation
-	delibPlan      gates.DispositionPlanResult
-	preSnaps       []gates.MemberEvidenceSnapshot
-	outSnaps       []gates.MemberEvidenceSnapshot
-	delibSnaps     []gates.MemberEvidenceSnapshot
-	storageRoot    string
+	opts            RunCascadeCloseOptions
+	shipArgv        []string
+	timeout         int
+	journal         *CloseJournal
+	jDir            string
+	evPath          string
+	engineVerdict   string
+	capturedAt      any
+	preCloseRecord  any
+	preClass        gates.CascadeEligibilityResult
+	sim             gates.EngineSemanticsSimulation
+	delibPlan       gates.DispositionPlanResult
+	preSnaps        []gates.MemberEvidenceSnapshot
+	outSnaps        []gates.MemberEvidenceSnapshot
+	delibSnaps      []gates.MemberEvidenceSnapshot
+	storageRoot     string
+	supersedesRunID string
+}
+
+func applyClosureIdentity(rec map[string]any, closureMode, commandSHA, supersedesRunID string) {
+	if supersedesRunID != "" {
+		rec["supersedes_run_id"] = supersedesRunID
+	}
+	if closureMode == "in_branch" {
+		rec["closure_mode"] = "in_branch"
+		rec["last_code_affecting_head"] = commandSHA
+		rec["merge_commit_sha"] = nil
+	}
 }
 
 func shortObsDigest(sha string) string {
@@ -1277,6 +1364,7 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 			"bundle":                bundle.ToMap(),
 		},
 	}
+	applyClosureIdentity(postCloseRecord, opts.ClosureMode, shipArgv[5], s.supersedesRunID)
 
 	writtenPath, writeErr := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, postCloseRecord)
 	if writeErr != nil {
@@ -1807,6 +1895,17 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 			DryRun:       opts.DryRun,
 			Recovered:    false,
 			Failures:     []string{readErr.Error()},
+		}
+	}
+	if _, lineageErr := extractValidSupersedesRunID(rec); lineageErr != nil {
+		return CascadeCloseOutcome{
+			ExitCode:     ExitLocked,
+			Message:      lineageErr.Error(),
+			EvidencePath: strPtr(evPath),
+			JournalPath:  strPtr(jDir),
+			DryRun:       opts.DryRun,
+			Recovered:    false,
+			Failures:     []string{lineageErr.Error()},
 		}
 	}
 	if rec["phase"] != "invoking" {
