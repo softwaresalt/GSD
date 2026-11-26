@@ -461,9 +461,6 @@ func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classifica
 }
 
 func resumePendingSafeCloseTransition(ctx context.Context, opts CloseBundleOptions) (CascadeCloseOutcome, bool) {
-	if opts.SessionTransitionFunc == nil {
-		return CascadeCloseOutcome{}, false
-	}
 	evPath, err := BuildEvidencePath(opts.Workspace, opts.ShipmentID, opts.FeatureID)
 	if err != nil {
 		return closeBundleFailure(ExitInput, err), true
@@ -474,9 +471,14 @@ func resumePendingSafeCloseTransition(ctx context.Context, opts CloseBundleOptio
 	}
 	post, _ := record["post_close"].(map[string]any)
 	transition, _ := post["session_transition"].(string)
+	transitionComplete := transition == "complete"
 	if record["phase"] != "post_close" ||
 		record["selected_close_path"] != gates.ClosePathSafeClose ||
-		transition != "pending" {
+		post["postcondition_verdict"] != "pass" ||
+		(!transitionComplete && transition != "pending") {
+		return CascadeCloseOutcome{}, false
+	}
+	if !transitionComplete && opts.SessionTransitionFunc == nil {
 		return CascadeCloseOutcome{}, false
 	}
 	if opts.ClosureMode == "in_branch" {
@@ -490,17 +492,19 @@ func resumePendingSafeCloseTransition(ctx context.Context, opts CloseBundleOptio
 			return closeBundleFailure(ExitPostconditionFailed, errors.New("pending SAFE_CLOSE merge SHA does not match supplied merge SHA")), true
 		}
 	}
-	classification := classifyCloseBundle(opts)
-	storageRoot := gates.ResolveBacklogStorageRoot(opts.Workspace, nil)
-	pre, _ := record["pre_close"].(map[string]any)
-	if err := verifySafeCloseFinalState(opts, storageRoot, classification.ManifestItemIDs, pre); err != nil {
-		return closeBundleFailure(ExitPostconditionFailed, fmt.Errorf("resume pending SAFE_CLOSE: %w", err)), true
+	if !transitionComplete {
+		classification := classifyCloseBundle(opts)
+		storageRoot := gates.ResolveBacklogStorageRoot(opts.Workspace, nil)
+		pre, _ := record["pre_close"].(map[string]any)
+		if err := verifySafeCloseFinalState(opts, storageRoot, classification.ManifestItemIDs, pre); err != nil {
+			return closeBundleFailure(ExitPostconditionFailed, fmt.Errorf("resume pending SAFE_CLOSE: %w", err)), true
+		}
 	}
 	runID, _ := record["run_id"].(string)
 	jDir := JournalDir(opts.Workspace, opts.ShipmentID, opts.FeatureID)
 	journal, err := LoadJournal(jDir)
 	if err != nil || journal.RunID != runID ||
-		(journal.State != "transition_pending" && journal.State != "spawned") {
+		(journal.State != "transition_pending" && journal.State != "spawned" && journal.State != "complete") {
 		message := "pending SAFE_CLOSE journal does not match durable evidence"
 		if err != nil {
 			message += ": " + err.Error()
@@ -516,16 +520,19 @@ func resumePendingSafeCloseTransition(ctx context.Context, opts CloseBundleOptio
 		return closeBundleFailure(code, errors.New(message)), true
 	}
 	defer lock.Release()
-	if err := opts.SessionTransitionFunc(ctx); err != nil {
-		return finalizeSafeCloseTransitionFailure(opts, record, evPath, journal, jDir, err), true
-	}
-	post["session_transition"] = "complete"
-	delete(post, "session_transition_error")
-	delete(post, "failures")
-	record["completed_at"] = UTCNow()
-	written, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record)
-	if err != nil {
-		return closeBundleFailure(ExitPostWriteFailed, err), true
+	written := evPath
+	if !transitionComplete {
+		if err := opts.SessionTransitionFunc(ctx); err != nil {
+			return finalizeSafeCloseTransitionFailure(opts, record, evPath, journal, jDir, err), true
+		}
+		post["session_transition"] = "complete"
+		delete(post, "session_transition_error")
+		delete(post, "failures")
+		record["completed_at"] = UTCNow()
+		written, err = WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record)
+		if err != nil {
+			return closeBundleFailure(ExitPostWriteFailed, err), true
+		}
 	}
 	zero := ExitOK
 	journal.State = "complete"

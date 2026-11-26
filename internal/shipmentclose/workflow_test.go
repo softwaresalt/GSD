@@ -1190,6 +1190,69 @@ func TestRunCascadeClosePersistsFailedSessionTransition(t *testing.T) {
 	}
 }
 
+func TestRunCascadeCloseRecoversDurableCompleteTransitionWithStaleJournal(t *testing.T) {
+	for _, staleState := range []string{"transition_pending", "spawned"} {
+		t.Run(staleState, func(t *testing.T) {
+			tmp, qDir, aDir := engineProbeWorkspace(t)
+			execs := stubShip(t, qDir, aDir)
+			opts := RunCascadeCloseOptions{
+				Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F",
+				MergeSHA: strings.Repeat("b", 40), Message: "Ship", Author: "ship",
+				Resolved: testResolvedBinary(), Timeout: 60,
+				SessionTransitionFunc: func(context.Context) error {
+					return errors.New("leave transition recoverable")
+				},
+			}
+			first := RunCascadeClose(opts)
+			if first.ExitCode != ExitPostconditionFailed {
+				t.Fatalf("first close = %+v", first)
+			}
+			evPath, err := BuildEvidencePath(tmp, "050-S", "050-F")
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := loadEvidenceRecordMap(evPath)
+			post := record["post_close"].(map[string]any)
+			post["session_transition"] = "complete"
+			delete(post, "session_transition_error")
+			delete(post, "failures")
+			record["completed_at"] = UTCNow()
+			if _, err := WriteEvidenceRecord(tmp, "050-S", "050-F", record); err != nil {
+				t.Fatal(err)
+			}
+			jDir := JournalDir(tmp, "050-S", "050-F")
+			journal, err := LoadJournal(jDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal.State = staleState
+			journal.Outcome = "session_transition_pending"
+			journal.ExitCode = nil
+			if err := SaveJournal(jDir, journal); err != nil {
+				t.Fatal(err)
+			}
+
+			transitionCalls := 0
+			opts.SessionTransitionFunc = func(context.Context) error {
+				transitionCalls++
+				return errors.New("completed transition must not replay")
+			}
+			retry := RunCascadeClose(opts)
+			if retry.ExitCode != ExitOK || !retry.Recovered || transitionCalls != 0 || *execs != 1 {
+				t.Fatalf("durable complete recovery = %+v, transition calls = %d, execs = %d", retry, transitionCalls, *execs)
+			}
+			finalJournal, err := LoadJournal(jDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if finalJournal.State != "complete" || finalJournal.Outcome != OutcomeCompleted ||
+				finalJournal.ExitCode == nil || *finalJournal.ExitCode != ExitOK {
+				t.Fatalf("stale journal was not finalized: %+v", finalJournal)
+			}
+		})
+	}
+}
+
 func TestRunCascadeCloseRecoversAfterSuccessfulSessionTransitionCrash(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

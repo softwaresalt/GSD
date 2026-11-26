@@ -498,6 +498,84 @@ func TestSafeCloseRecoversPendingSessionTransitionAfterCrash(t *testing.T) {
 	}
 }
 
+func TestSafeCloseRecoversDurableCompleteTransitionWithStaleJournal(t *testing.T) {
+	for _, staleState := range []string{"transition_pending", "spawned"} {
+		t.Run(staleState, func(t *testing.T) {
+			workspace := t.TempDir()
+			prepareCloseAdmissionWorkspace(t, workspace, []string{"242.001-T"})
+			execCount := 0
+			safeExec := closeTestSafeExec(t, workspace)
+			opts := CloseBundleOptions{
+				Workspace: workspace, ShipmentID: "242-S", FeatureID: "242-F",
+				Resolved: ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("a", 64)},
+				SelectClosePath: func(gates.CascadeEligibilityResult) gates.ClosePathSelection {
+					return gates.ClosePathSelection{
+						ClassifierVerdict: "SAFE_CLOSE", SelectedClosePath: gates.ClosePathSafeClose,
+					}
+				},
+				Classification: &gates.CascadeEligibilityResult{
+					ShipmentID: "242-S", ManifestItemIDs: []string{"242.001-T"},
+				},
+				VerifyBinary: func(string, string) error { return nil },
+				Exec: func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+					execCount++
+					return safeExec(ctx, spec)
+				},
+				SessionTransitionFunc: func(context.Context) error {
+					return errors.New("leave transition recoverable")
+				},
+			}
+			first := RunCloseBundle(context.Background(), opts)
+			if first.ExitCode != ExitPostconditionFailed {
+				t.Fatalf("first close = %+v", first)
+			}
+			evPath, err := BuildEvidencePath(workspace, "242-S", "242-F")
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := readCloseTestRecord(t, evPath)
+			post := record["post_close"].(map[string]any)
+			post["session_transition"] = "complete"
+			delete(post, "session_transition_error")
+			delete(post, "failures")
+			record["completed_at"] = UTCNow()
+			if _, err := WriteEvidenceRecord(workspace, "242-S", "242-F", record); err != nil {
+				t.Fatal(err)
+			}
+			jDir := JournalDir(workspace, "242-S", "242-F")
+			journal, err := LoadJournal(jDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal.State = staleState
+			journal.Outcome = "session_transition_pending"
+			journal.ExitCode = nil
+			if err := SaveJournal(jDir, journal); err != nil {
+				t.Fatal(err)
+			}
+
+			transitionCalls := 0
+			opts.SessionTransitionFunc = func(context.Context) error {
+				transitionCalls++
+				return errors.New("completed transition must not replay")
+			}
+			execsBeforeRetry := execCount
+			retry := RunCloseBundle(context.Background(), opts)
+			if retry.ExitCode != ExitOK || !retry.Recovered || transitionCalls != 0 || execCount != execsBeforeRetry {
+				t.Fatalf("durable complete recovery = %+v, transition calls = %d, execs = %d", retry, transitionCalls, execCount)
+			}
+			finalJournal, err := LoadJournal(jDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if finalJournal.State != "complete" || finalJournal.Outcome != "completed" ||
+				finalJournal.ExitCode == nil || *finalJournal.ExitCode != ExitOK {
+				t.Fatalf("stale journal was not finalized: %+v", finalJournal)
+			}
+		})
+	}
+}
+
 func TestVerifyArchiveDeletionBoundDetectsIndexAndWorktreeDeletions(t *testing.T) {
 	workspace := t.TempDir()
 	archive := filepath.Join(workspace, ".backlogit", "archive")

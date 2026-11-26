@@ -3,6 +3,7 @@ package gates
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -118,6 +119,40 @@ func TestAmbientDefaultBranchComesFromWorkspaceNotHardcoded(t *testing.T) {
 	}
 	if r := EvaluateBranchTopology(ws, "13-S", "ambient", "trunk"); r.Status != "pass" {
 		t.Errorf("the configured default branch is exempt: %+v", r)
+	}
+}
+
+func TestWorkspaceDefaultBranchesFallbackRequiresExistingRefs(t *testing.T) {
+	if !gitAvailable() {
+		t.Skip("git unavailable")
+	}
+	for _, tc := range []struct {
+		name       string
+		initial    string
+		extraRefs  []string
+		remoteRefs []string
+		want       []string
+	}{
+		{name: "local master only", initial: "master", want: []string{"master"}},
+		{name: "remote master only", initial: "trunk", remoteRefs: []string{"refs/remotes/origin/master"}, want: []string{"master"}},
+		{name: "main and master prefer main first", initial: "main", extraRefs: []string{"refs/heads/master"}, want: []string{"main", "master"}},
+		{name: "no conventional refs", initial: "trunk", want: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			hermeticGit(t, ws, "init", "-b", tc.initial)
+			hermeticGit(t, ws, "commit", "--allow-empty", "-m", "init")
+			head, _ := hermeticGit(t, ws, "rev-parse", "HEAD")
+			for _, ref := range tc.extraRefs {
+				hermeticGit(t, ws, "update-ref", ref, head)
+			}
+			for _, ref := range tc.remoteRefs {
+				hermeticGit(t, ws, "update-ref", ref, head)
+			}
+			if got := workspaceDefaultBranches(ws); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("workspaceDefaultBranches() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
