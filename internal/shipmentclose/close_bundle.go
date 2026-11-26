@@ -424,11 +424,15 @@ func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classifica
 }
 
 func verifyCloseBundleAdmission(opts CloseBundleOptions) error {
-	staging := gates.EvaluatePRModeStagingAdmission(opts.Workspace, opts.ShipmentID, "pre_claim", opts.PRModeOverride)
+	phase := "pre_claim"
+	if opts.ClosureMode == "in_branch" {
+		phase = "lifecycle"
+	}
+	staging := gates.EvaluatePRModeStagingAdmission(opts.Workspace, opts.ShipmentID, phase, opts.PRModeOverride)
 	if staging.Status != "pass" {
 		return fmt.Errorf("close-bundle blocked by %s: %s", staging.Token, staging.Message)
 	}
-	active := gates.EvaluateActiveShipmentInvariantWithPRMode(opts.Workspace, opts.ShipmentID, "pre_claim", opts.PRModeOverride)
+	active := gates.EvaluateActiveShipmentInvariantWithPRMode(opts.Workspace, opts.ShipmentID, phase, opts.PRModeOverride)
 	if active.Status != "pass" {
 		return fmt.Errorf("close-bundle blocked by %s: %s", active.Token, active.Message)
 	}

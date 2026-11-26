@@ -569,6 +569,110 @@ func Test242002TVerifyCombinedInBranchClosureProofUsesCommittedHEAD(t *testing.T
 	}
 }
 
+func Test242002TCombinedLifecycleAdmissionFollowsClosurePhases(t *testing.T) {
+	if !gitAvailable() {
+		t.Skip("git unavailable")
+	}
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	hermeticGit(t, ws, "commit", "--allow-empty", "-m", "baseline")
+	base, _ := hermeticGit(t, ws, "rev-parse", "HEAD")
+	hermeticGit(t, ws, "remote", "add", "origin", "https://example.invalid/repo.git")
+	hermeticGit(t, ws, "update-ref", "refs/remotes/origin/main", strings.TrimSpace(base))
+	hermeticGit(t, ws, "switch", "-c", "feat/test")
+
+	topology225Write(t, ws, "queue", "242-S", "artifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/test\n")
+	hermeticGit(t, ws, "add", ".")
+	hermeticGit(t, ws, "commit", "-m", "stage shipment")
+
+	phaseOne, _ := hermeticGit(t, ws, "rev-parse", "HEAD")
+	for name, check := range map[string]TopologyCheck{
+		"staging": EvaluatePRModeStagingAdmission(ws, "242-S", "lifecycle", "combined"),
+		"active":  EvaluateActiveShipmentInvariantWithPRMode(ws, "242-S", "lifecycle", "combined"),
+	} {
+		if check.Status != "pass" {
+			t.Fatalf("Phase 1 %s check = %+v, want pass", name, check)
+		}
+	}
+	if check := EvaluateActiveShipmentInvariantWithPRMode(ws, "242-S", "ambient", "combined"); check.Status != "pass" {
+		t.Fatalf("Phase 1 ambient active check = %+v, want pass", check)
+	}
+
+	queue := filepath.Join(ws, ".backlogit", "queue", "242-S.md")
+	archive := filepath.Join(ws, ".backlogit", "archive", "242-S.md")
+	if err := os.MkdirAll(filepath.Dir(archive), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archiveRaw := []byte("---\nid: 242-S\nartifact_type: shipment\nstatus: archived\narchived_status: shipped\n---\n")
+	if err := os.WriteFile(archive, archiveRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(queue); err != nil {
+		t.Fatal(err)
+	}
+	for name, check := range map[string]TopologyCheck{
+		"pr_mode_staging_admission": EvaluatePRModeStagingAdmission(ws, "242-S", "lifecycle", "combined"),
+		"active_shipment_invariant": EvaluateActiveShipmentInvariantWithPRMode(ws, "242-S", "lifecycle", "combined"),
+	} {
+		if check.Status != "blocked" || check.Token != TokenCombinedInBranchClosurePending || check.Name != name {
+			t.Fatalf("Phase 2 %s check = %+v, want blocked pending preserving name", name, check)
+		}
+	}
+	if check := EvaluateActiveShipmentInvariantWithPRMode(ws, "242-S", "ambient", "combined"); check.Status != "blocked" ||
+		check.Token != TokenCombinedInBranchClosurePending || check.Name != "active_shipment_invariant" {
+		t.Fatalf("Phase 2 ambient active check = %+v, want blocked pending preserving name", check)
+	}
+
+	closurePath := filepath.Join(ws, "docs", "closure", "242-S-235-F-closure.md")
+	evidencePath := filepath.Join(ws, "docs", "closure", "evidence", "242-S-235-F-close-evidence.json")
+	sha := strings.TrimSpace(phaseOne)
+	closure := "---\nshipment_id: \"242-S\"\nfeature_id: \"235-F\"\nclosure_status: \"READY\"\ncompaction_status: \"done\"\n" +
+		"closure_mode: \"in_branch\"\nlast_code_affecting_head: \"" + sha + "\"\nmerge_commit_sha: null\nclose_path: \"safe_close\"\nclose_evidence: \"docs/closure/evidence/242-S-235-F-close-evidence.json\"\n---\n"
+	evidence := `{"shipment_id":"242-S","feature_id":"235-F","phase":"post_close","closure_mode":"in_branch","last_code_affecting_head":"` + sha + `","merge_commit_sha":null,"selected_close_path":"safe_close","close_path":"safe_close","post_close":{"postcondition_verdict":"pass"}}`
+	for path, raw := range map[string][]byte{
+		closurePath:  []byte(closure),
+		evidencePath: []byte(evidence),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hermeticGit(t, ws, "add", ".backlogit", "docs/closure")
+	hermeticGit(t, ws, "commit", "-m", "close in branch")
+
+	for name, check := range map[string]TopologyCheck{
+		"staging":          EvaluatePRModeStagingAdmission(ws, "242-S", "lifecycle", "combined"),
+		"active lifecycle": EvaluateActiveShipmentInvariantWithPRMode(ws, "242-S", "lifecycle", "combined"),
+		"active ambient":   EvaluateActiveShipmentInvariantWithPRMode(ws, "242-S", "ambient", "combined"),
+	} {
+		if check.Status != "pass" {
+			t.Fatalf("Phase 3 %s check = %+v, want pass", name, check)
+		}
+	}
+}
+
+func Test242002TCombinedPhaseOneRequiresFetchedOrigin(t *testing.T) {
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	hermeticGit(t, ws, "commit", "--allow-empty", "-m", "baseline")
+	hermeticGit(t, ws, "switch", "-c", "feat/no-origin")
+	topology225Write(t, ws, "queue", "242-S", "artifact_type: shipment\nstatus: active\n")
+	hermeticGit(t, ws, "add", ".")
+	hermeticGit(t, ws, "commit", "-m", "queue shipment")
+
+	for name, check := range map[string]TopologyCheck{
+		"staging": EvaluatePRModeStagingAdmission(ws, "242-S", "lifecycle", "combined"),
+		"active":  EvaluateActiveShipmentInvariantWithPRMode(ws, "242-S", "lifecycle", "combined"),
+	} {
+		if check.Status != "blocked" || check.Token != TokenStagingManifestNotOnMain {
+			t.Fatalf("unfetched Phase 1 %s check = %+v, want %s", name, check, TokenStagingManifestNotOnMain)
+		}
+	}
+}
+
 func Test242002TEvaluateActiveShipmentInvariantWithPRModeUsesCombinedProof(t *testing.T) {
 	ws := t.TempDir()
 	hermeticGit(t, ws, "init", "-b", "main")

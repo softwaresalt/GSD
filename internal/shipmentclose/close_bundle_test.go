@@ -44,6 +44,87 @@ func TestCloseBundleRequiresExplicitCascadeApproval(t *testing.T) {
 	}
 }
 
+func TestRunCloseBundleAdmitsActiveInBranchShipment(t *testing.T) {
+	workspace := t.TempDir()
+	closeTestGit(t, workspace, "init", "-b", "main")
+	closeTestGit(t, workspace, "config", "user.email", "close-test@example.invalid")
+	closeTestGit(t, workspace, "config", "user.name", "Close Test")
+	closeTestGit(t, workspace, "commit", "--allow-empty", "-m", "baseline")
+	main := strings.TrimSpace(closeTestGitOutput(t, workspace, "rev-parse", "HEAD"))
+	closeTestGit(t, workspace, "remote", "add", "origin", "https://example.invalid/repo.git")
+	closeTestGit(t, workspace, "update-ref", "refs/remotes/origin/main", main)
+	closeTestGit(t, workspace, "switch", "-c", "feat/test")
+	closeTestWriteItem(t, workspace, "242-S", "shipment", "active", []string{"242.001-T"})
+	closeTestWriteItem(t, workspace, "242.001-T", "task", "active", nil)
+	closeTestGit(t, workspace, "add", ".backlogit")
+	closeTestGit(t, workspace, "commit", "-m", "stage active shipment")
+
+	selectorCalled := false
+	out := RunCloseBundle(context.Background(), CloseBundleOptions{
+		Workspace:              workspace,
+		ShipmentID:             "242-S",
+		FeatureID:              "242-F",
+		ClosureMode:            "in_branch",
+		PRModeOverride:         "combined",
+		RequireCascadeApproval: true,
+		Classification: &gates.CascadeEligibilityResult{
+			ShipmentID:      "242-S",
+			ManifestItemIDs: []string{"242.001-T"},
+		},
+		SelectClosePath: func(gates.CascadeEligibilityResult) gates.ClosePathSelection {
+			selectorCalled = true
+			return gates.ClosePathSelection{
+				ClassifierVerdict: "CASCADE",
+				EngineVerdict:     gates.EngineVerdictVerified,
+				SelectedClosePath: gates.ClosePathCascade,
+			}
+		},
+	})
+
+	if !selectorCalled {
+		t.Fatalf("active in-branch shipment blocked before selection: %+v", out)
+	}
+	if out.ExitCode != ExitInput || !strings.Contains(out.Message, "CASCADE_APPROVAL_REQUIRED") {
+		t.Fatalf("active in-branch close outcome = %+v", out)
+	}
+}
+
+func TestRunCloseBundlePreservesPostMergeAdmissionOnMain(t *testing.T) {
+	workspace := t.TempDir()
+	closeTestGit(t, workspace, "init", "-b", "main")
+	closeTestGit(t, workspace, "config", "user.email", "close-test@example.invalid")
+	closeTestGit(t, workspace, "config", "user.name", "Close Test")
+	if err := os.MkdirAll(filepath.Join(workspace, ".backlogit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, ".backlogit", ".keep"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	closeTestWriteItem(t, workspace, "242-S", "shipment", "queued", nil)
+	closeTestGit(t, workspace, "add", ".backlogit")
+	closeTestGit(t, workspace, "commit", "-m", "baseline")
+
+	selectorCalled := false
+	out := RunCloseBundle(context.Background(), CloseBundleOptions{
+		Workspace:      workspace,
+		ShipmentID:     "242-S",
+		FeatureID:      "242-F",
+		PRModeOverride: "split",
+		Classification: &gates.CascadeEligibilityResult{ShipmentID: "242-S"},
+		SelectClosePath: func(gates.CascadeEligibilityResult) gates.ClosePathSelection {
+			selectorCalled = true
+			return gates.ClosePathSelection{
+				ClassifierVerdict: "CASCADE",
+				SelectedClosePath: gates.ClosePathCascade,
+			}
+		},
+		RequireCascadeApproval: true,
+	})
+	if !selectorCalled || out.ExitCode != ExitInput || !strings.Contains(out.Message, "CASCADE_APPROVAL_REQUIRED") {
+		t.Fatalf("post-merge admission on main changed: selector_called=%v outcome=%+v", selectorCalled, out)
+	}
+}
+
 func TestSafeCloseVerifyAfterEachHaltsOnDrift(t *testing.T) {
 	workspace := t.TempDir()
 	prepareCloseAdmissionWorkspace(t, workspace, []string{"242.001-T", "242.002-T"})
@@ -357,6 +438,11 @@ func closeTestWriteItem(t *testing.T, workspace, id, artifactType, status string
 
 func closeTestGit(t *testing.T, workspace string, args ...string) {
 	t.Helper()
+	_ = closeTestGitOutput(t, workspace, args...)
+}
+
+func closeTestGitOutput(t *testing.T, workspace string, args ...string) string {
+	t.Helper()
 	argv := append([]string{"git"}, args...)
 	result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
 		Allowlist:      []string{"git"},
@@ -369,6 +455,7 @@ func closeTestGit(t *testing.T, workspace string, args ...string) {
 	if err != nil || result.ExitCode != 0 {
 		t.Fatalf("%s failed: exit=%d err=%v stdout=%s stderr=%s", strings.Join(argv, " "), result.ExitCode, err, result.Stdout, result.Stderr)
 	}
+	return string(result.Stdout)
 }
 
 func closeTestSafeExec(t *testing.T, workspace string) func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
