@@ -2,9 +2,9 @@
 shipment_id: "249-S"
 feature_id: "242-F"
 audit_outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "3b05c3bf327b03840f2be63560e8a1da9ac5dd3a"
-audit_candidate_tree: "3d54c6194c6e47ea62fb52260ace0f15cd93f94c"
-last_code_affecting_head: "3b05c3bf327b03840f2be63560e8a1da9ac5dd3a"
+observed_revision: "6e19888e5b348951b0ecd8996e463ebe508898ed"
+audit_candidate_tree: "3cdeaf53ab61108fbd7e6ee7d0724a2e075a1419"
+last_code_affecting_head: "6e19888e5b348951b0ecd8996e463ebe508898ed"
 ---
 
 # 249-S Documentation Consistency Audit
@@ -19,7 +19,7 @@ audited against the immutable candidate tree named in frontmatter. The observed
 revision identifies the historical branch base used for the delta. In-scope
 inconsistencies found by the adversarial review were fixed and re-verified
 before this record. The CI flake exposed by Draft PR `#122` was fixed in the
-same contract surface, reviewed at `P0=0, P1=0`, and repeated ten times.
+same contract surface, reviewed at `P0=0, P1=0`, and repeated ten times. A second Draft PR CI pass exposed a Go-version/root-handle rename defect; the in-scope session fix now uses os.Root.Rename on Go 1.25+ and handle-relative native/platform fallbacks on legacy Go versions.
 
 ## Recorded follow-ups
 
@@ -28,6 +28,9 @@ same contract surface, reviewed at `P0=0, P1=0`, and repeated ten times.
 - `774EA549` — Stage-owned branch-added review artifact MD041 finding.
 - `CC5A1C6C` — active recurrence of local `golangci-lint` export-data
   incompatibility; historical `8F30C7A9` is archived.
+- `3F38AFD8`, `C0429682`, `E33290C9` — active captured records for the three
+  original P1s. Their code fixes are present and the local delta review is
+  `P0=0, P1=0`; Stage disposition of the captured records remains pending.
 
 The runtime verification record is
 `docs/closure/2026-11-26-249-s-runtime-verification.md`. Both records bind to

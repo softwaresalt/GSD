@@ -3,8 +3,8 @@ shipment_id: "249-S"
 feature_id: "242-F"
 surface: "cli"
 verdict: "PASS_WITH_FOLLOW_UP"
-last_code_affecting_head: "3b05c3bf327b03840f2be63560e8a1da9ac5dd3a"
-observed_revision: "3b05c3bf327b03840f2be63560e8a1da9ac5dd3a"
+last_code_affecting_head: "6e19888e5b348951b0ecd8996e463ebe508898ed"
+observed_revision: "6e19888e5b348951b0ecd8996e463ebe508898ed"
 adapter: "command"
 ---
 
@@ -44,6 +44,9 @@ The final delta review over the three remaining P1 fixes returned `P0=0, P1=0`.
   fixture failure. Linux CI is authoritative for the GitHub Actions confirmation.
 - `CC5A1C6C`: active recurrence for the locally installed `golangci-lint`
   failing to read Go export-data version 5. Historical `8F30C7A9` is archived.
+- `3F38AFD8`, `C0429682`, `E33290C9`: captured records for the three original
+  P1s. The associated code is fixed and the final local delta review is clean,
+  but the captured entries remain active Stage-owned records pending disposition.
 - `D116A777`: historical closure artifact `170-S` still produces a `DOC-01`
   Stage-owned data-currency finding.
 - `774EA549`: the branch-added Stage review artifact has an MD041 finding and
