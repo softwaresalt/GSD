@@ -1,9 +1,12 @@
 package shipmentclose
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -166,6 +169,211 @@ func TestReplacePreCloseStillRefusesFinalizedPostClose(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReplacePreCloseRejectsMalformedSupersedesBeforeWrite(t *testing.T) {
+	tmp, _, _ := engineProbeWorkspace(t)
+	evPath := writePostClose(t, tmp, strings.Repeat("d", 32), "none")
+	rec := readEvidence(t, CascadeCloseOutcome{EvidencePath: &evPath})
+	rec["supersedes_run_id"] = "not-32-hex"
+	if _, err := WriteEvidenceRecord(tmp, "050-S", "050-F", rec); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(evPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := RunClassifyOnly(tmp, "050-S", "050-F", strings.Repeat("b", 40), testResolvedBinary(), true)
+	if out.ExitCode != ExitLocked {
+		t.Fatalf("malformed supersedes_run_id: exit = %d, want %d (%+v)", out.ExitCode, ExitLocked, out)
+	}
+	after, err := os.ReadFile(evPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("malformed supersedes_run_id must be rejected before evidence replacement")
+	}
+	if backups, _ := filepath.Glob(filepath.Join(filepath.Dir(evPath), "*.superseded-*")); len(backups) != 0 {
+		t.Fatalf("malformed supersedes_run_id must be rejected before backup write: %v", backups)
+	}
+}
+
+func TestPrewriteCommitGraphUsesReachableCommand(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(context.Background(), "git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(gates.SanitizedGitEnv(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.invalid")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	git("init", "-q")
+	git("commit", "--allow-empty", "-qm", "seed")
+	if err := PrewriteCommitGraph(context.Background(), repo); err != nil {
+		t.Fatalf("PrewriteCommitGraph: %v", err)
+	}
+}
+
+func TestInBranchEvidenceUsesNullMergeSHAAndRejectsDetach(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	tmp, qDir, aDir := engineProbeWorkspace(t)
+	stubShip(t, qDir, aDir)
+
+	detached := RunCascadeClose(RunCascadeCloseOptions{
+		Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F",
+		ClosureMode: "in_branch", LastCodeAffectingHead: sha,
+		Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60, Detach: true,
+	})
+	if detached.ExitCode != ExitInput {
+		t.Fatalf("in_branch detach: exit = %d, want %d (%+v)", detached.ExitCode, ExitInput, detached)
+	}
+
+	originalExec := ExecuteShipSubprocessFunc
+	t.Cleanup(func() { ExecuteShipSubprocessFunc = originalExec })
+	ExecuteShipSubprocessFunc = func(argv []string, cwd string, timeout time.Duration) (int, string, string, bool) {
+		if argv[5] != sha {
+			t.Errorf("in_branch --sha = %q, want %q", argv[5], sha)
+		}
+		evPath, err := BuildEvidencePath(tmp, "050-S", "050-F")
+		if err != nil {
+			t.Fatal(err)
+		}
+		invoking, _, exists, readErr := readVerifiedEvidenceRecord(evPath)
+		if readErr != nil || !exists {
+			t.Fatalf("invoking read: exists=%v err=%v", exists, readErr)
+		}
+		assertInBranchEvidence(t, invoking, sha)
+		return originalExec(argv, cwd, timeout)
+	}
+
+	out := RunCascadeClose(RunCascadeCloseOptions{
+		Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F",
+		ClosureMode: "in_branch", LastCodeAffectingHead: sha,
+		Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60,
+	})
+	if out.ExitCode != ExitOK {
+		t.Fatalf("in_branch attached close: exit = %d (%+v)", out.ExitCode, out)
+	}
+	assertInBranchEvidence(t, readEvidence(t, out), sha)
+}
+
+func assertInBranchEvidence(t *testing.T, rec map[string]any, sha string) {
+	t.Helper()
+	if rec["closure_mode"] != "in_branch" || rec["last_code_affecting_head"] != sha {
+		t.Fatalf("in_branch identity missing: closure_mode=%v last_code_affecting_head=%v", rec["closure_mode"], rec["last_code_affecting_head"])
+	}
+	merge, present := rec["merge_commit_sha"]
+	if !present || merge != nil {
+		t.Fatalf("merge_commit_sha must be present JSON null, got %v (present=%v)", merge, present)
+	}
+}
+
+func TestReplacePreClosePreservesSupersedesAcrossRollbackRecoveryAndFinalize(t *testing.T) {
+	legacy := strings.Repeat("c", 32)
+	f := newRecoverFixture(t)
+
+	rec := f.record(t)
+	rec["supersedes_run_id"] = legacy
+	if _, err := WriteEvidenceRecord(f.tmp, "050-S", "050-F", rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := rollbackInvokingEvidence(f.tmp, "050-S", "050-F", f.runID); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.record(t)["supersedes_run_id"]; got != legacy {
+		t.Fatalf("rollback supersedes_run_id = %v, want %s", got, legacy)
+	}
+
+	rec = f.record(t)
+	rec["phase"] = "invoking"
+	rec["selected_close_path"] = "cascade"
+	rec["classifier_verdict"] = "CASCADE"
+	if _, err := WriteEvidenceRecord(f.tmp, "050-S", "050-F", rec); err != nil {
+		t.Fatal(err)
+	}
+	out := RecoverCascadeClose(f.tmp, "050-S", "050-F", RecoverOptions{ConfirmEngineStopped: true})
+	if !out.Recovered {
+		t.Fatalf("recovery failed: %+v", out)
+	}
+	if got := f.record(t)["supersedes_run_id"]; got != legacy {
+		t.Fatalf("recovery supersedes_run_id = %v, want %s", got, legacy)
+	}
+}
+
+func TestReplacePreCloseRejectsMalformedSupersedesAtAllLockedBoundaries(t *testing.T) {
+	malformed := "not-32-hex"
+	t.Run("cascade admission and supervisor validation", func(t *testing.T) {
+		tmp, _, _ := engineProbeWorkspace(t)
+		rec := map[string]any{
+			"schema_version": 1, "run_id": strings.Repeat("a", 32),
+			"shipment_id": "050-S", "feature_id": "050-F", "phase": "pre_close",
+			"supersedes_run_id": malformed,
+		}
+		evPath, err := WriteEvidenceRecord(tmp, "050-S", "050-F", rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, _ := os.ReadFile(evPath)
+		originalExec := ExecuteShipSubprocessFunc
+		spawns := 0
+		ExecuteShipSubprocessFunc = func([]string, string, time.Duration) (int, string, string, bool) {
+			spawns++
+			return 0, "", "", false
+		}
+		t.Cleanup(func() { ExecuteShipSubprocessFunc = originalExec })
+		out := RunCascadeClose(RunCascadeCloseOptions{
+			Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F", MergeSHA: strings.Repeat("b", 40),
+			Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60,
+		})
+		if out.ExitCode != ExitLocked || spawns != 0 {
+			t.Fatalf("cascade malformed lineage: exit=%d spawns=%d outcome=%+v", out.ExitCode, spawns, out)
+		}
+		after, _ := os.ReadFile(evPath)
+		if string(after) != string(before) {
+			t.Fatal("cascade admission rewrote evidence for malformed lineage")
+		}
+
+		ws, auth, journal, invoking, resolved := preSpawnFixture(t)
+		invoking["supersedes_run_id"] = malformed
+		err = ValidateSupervisorPreSpawn(ws, ws, auth, journal, invoking, resolved)
+		var pErr *PersistError
+		if !errors.As(err, &pErr) || pErr.ExitCode != ExitLocked {
+			t.Fatalf("ValidateSupervisorPreSpawn error = %v, want typed ExitLocked", err)
+		}
+	})
+
+	t.Run("rollback and recovery", func(t *testing.T) {
+		f := newRecoverFixture(t)
+		rec := f.record(t)
+		rec["supersedes_run_id"] = malformed
+		if _, err := WriteEvidenceRecord(f.tmp, "050-S", "050-F", rec); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := os.ReadFile(f.evPath)
+		err := rollbackInvokingEvidence(f.tmp, "050-S", "050-F", f.runID)
+		var pErr *PersistError
+		if !errors.As(err, &pErr) || pErr.ExitCode != ExitLocked {
+			t.Fatalf("rollback error = %v, want typed ExitLocked", err)
+		}
+		after, _ := os.ReadFile(f.evPath)
+		if string(after) != string(before) {
+			t.Fatal("rollback rewrote evidence for malformed lineage")
+		}
+		out := RecoverCascadeClose(f.tmp, "050-S", "050-F", RecoverOptions{ConfirmEngineStopped: true})
+		if out.ExitCode != ExitLocked {
+			t.Fatalf("recovery malformed lineage: exit=%d outcome=%+v", out.ExitCode, out)
+		}
+		after, _ = os.ReadFile(f.evPath)
+		if string(after) != string(before) {
+			t.Fatal("recovery rewrote evidence for malformed lineage")
+		}
+	})
 }
 
 func TestCascadeCloseRecordsMutationStateAndCapsStreams(t *testing.T) {

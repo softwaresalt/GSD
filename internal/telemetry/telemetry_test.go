@@ -107,3 +107,85 @@ func TestEpochSinkReaderAndToolEventComposition(t *testing.T) {
 		t.Fatalf("expected model in markdown report: %s", md)
 	}
 }
+
+func TestFinalizeTaskEpochAppliesSessionAttributionFromEnvironment(t *testing.T) {
+	t.Setenv("GSD_SESSION_ID", "new-session")
+	t.Setenv("GSD_SESSION_ATTEMPT", "3")
+
+	epoch, err := FinalizeTaskEpoch(testTelemetryEpoch())
+	if err != nil {
+		t.Fatalf("FinalizeTaskEpoch failed: %v", err)
+	}
+	if epoch.SessionID != "new-session" {
+		t.Fatalf("SessionID = %q, want new-session", epoch.SessionID)
+	}
+	if epoch.SessionAttempt != 3 {
+		t.Fatalf("SessionAttempt = %d, want 3", epoch.SessionAttempt)
+	}
+}
+
+func TestFinalizeTaskEpochDoesNotPartiallyPopulateSessionAttribution(t *testing.T) {
+	t.Setenv("GSD_SESSION_ID", "session-only")
+	t.Setenv("GSD_SESSION_ATTEMPT", "")
+
+	epoch, err := FinalizeTaskEpoch(testTelemetryEpoch())
+	if err != nil {
+		t.Fatalf("FinalizeTaskEpoch failed: %v", err)
+	}
+	if epoch.SessionID != "" || epoch.SessionAttempt != 0 {
+		t.Fatalf("partial environment attribution was applied: SessionID=%q SessionAttempt=%d", epoch.SessionID, epoch.SessionAttempt)
+	}
+
+	t.Setenv("GSD_SESSION_ID", "different-session")
+	t.Setenv("GSD_SESSION_ATTEMPT", "4")
+	existing := testTelemetryEpoch()
+	existing.SessionID = "explicit-session"
+	epoch, err = FinalizeTaskEpoch(existing)
+	if err != nil {
+		t.Fatalf("FinalizeTaskEpoch with explicit attribution failed: %v", err)
+	}
+	if epoch.SessionID != "explicit-session" || epoch.SessionAttempt != 0 {
+		t.Fatalf("environment mixed with explicit attribution: SessionID=%q SessionAttempt=%d", epoch.SessionID, epoch.SessionAttempt)
+	}
+}
+
+func TestHistoricalEpochValidationIgnoresSessionAttributionEnvironment(t *testing.T) {
+	t.Setenv("GSD_SESSION_ID", "new-session")
+	t.Setenv("GSD_SESSION_ATTEMPT", "invalid")
+
+	epoch := testTelemetryEpoch()
+	if err := epoch.Validate(); err != nil {
+		t.Fatalf("Validate failed because of creation-time environment: %v", err)
+	}
+	if epoch.SessionID != "" || epoch.SessionAttempt != 0 {
+		t.Fatalf("Validate populated historical attribution: SessionID=%q SessionAttempt=%d", epoch.SessionID, epoch.SessionAttempt)
+	}
+
+	data := testTelemetryEpoch().ToMap()
+	delete(data, "session_id")
+	delete(data, "session_attempt")
+	decoded, err := EpochFromMap(data)
+	if err != nil {
+		t.Fatalf("EpochFromMap failed because of creation-time environment: %v", err)
+	}
+	if decoded.SessionID != "" || decoded.SessionAttempt != 0 {
+		t.Fatalf("EpochFromMap populated historical attribution: SessionID=%q SessionAttempt=%d", decoded.SessionID, decoded.SessionAttempt)
+	}
+}
+
+func testTelemetryEpoch() TaskTelemetryEpoch {
+	return TaskTelemetryEpoch{
+		TaskID:               "100.001-T",
+		TaskType:             "task",
+		Title:                "Test historical epoch",
+		Subagent:             "direct",
+		PrimaryStage:         "build",
+		StartedAt:            "2026-04-12T10:00:00Z",
+		EndedAt:              "2026-04-12T10:05:00Z",
+		DurationMs:           300000,
+		TerminalDisposition:  "completed",
+		ArtifactStatusBefore: "active",
+		ArtifactStatusAfter:  "done",
+		FirstPassSuccess:     true,
+	}
+}

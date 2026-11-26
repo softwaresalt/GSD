@@ -41,6 +41,9 @@
       "type": "stdio",
       "command": ".\\.bin\\gsd.exe",
       "args": ["mcp"],
+      "env": {
+        "GSD_MCP_DEFAULT_FORMAT": "toon"
+      },
       "tools": ["checkpoint_scan", "review_record-result", "review_recover-recording"]
     }
   }

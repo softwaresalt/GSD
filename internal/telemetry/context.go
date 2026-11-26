@@ -388,8 +388,5 @@ func CompleteEpochFromContext(opts CompleteEpochOptions) (TaskTelemetryEpoch, er
 		Tags:                 opts.Tags,
 		Notes:                opts.Notes,
 	}
-	if err := epoch.Validate(); err != nil {
-		return TaskTelemetryEpoch{}, err
-	}
-	return epoch, nil
+	return FinalizeTaskEpoch(epoch)
 }

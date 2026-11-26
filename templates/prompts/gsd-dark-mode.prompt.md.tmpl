@@ -40,7 +40,23 @@ Copilot review resolution.
 3. Enforce mandatory pre-PR multi-persona adversarial review including
    `rubber-duck` on all decisions/plans and code, plus full local build/test/lint/gate
    verification before opening any PR.
-4. Exercise pre-authorized PR/MR creation and merge-commit approval (`P-009`,
+4. In `workflow.pr_mode: "combined"`, enforce the `74AF1E14` lifecycle:
+   `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --runner "{{TEST_COMMAND}}" --format toon` ->
+   `gh pr create --draft` -> green Phase 1 CI on `last_code_affecting_head` ->
+   `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch
+   --anchor-sha {last_code_affecting_head} --format toon` ->
+   `gsd compact-context --check --format toon` plus LLM compact only when candidates exist ->
+   `{shipment_id}-{feature_id}-closure.md` + Delta Re-Audit -> push -> `gh pr ready <pr>` ->
+   P-018 review -> one `gh pr merge <pr> --merge` -> immediate
+   `gsd session release --shipment {shipment_id} --session-id {session_id}
+   --merge-sha {merged_sha} --format toon`, with zero post-merge git commits. If C1 code
+   review work advances HEAD, use the full `--reanchor-in-branch --allow-reanchor --anchor-sha
+   --delta-proof-passed --review-proof-passed --operator-reason` syntax. Preserve the `split` post-merge closure path.
+5. Start with `gsd session acquire` or recover only through checkpoint-attested
+   `gsd session resume`; then adopt `gsd workflow`, `gsd shape`, `gsd tokenize`, `--format toon` /
+   `gsd format toon`, and `gsd tokenomics` for active bounded evidence. Never self-authorize
+   `--allow-cascade` or `--skip-rubber-duck-check`.
+6. Exercise pre-authorized PR/MR creation and merge-commit approval (`P-009`,
    never squash or rebase): when hosted on GitHub (`{{CI_PLATFORM}}`), wait
    patiently across multiple Copilot review rounds (`gsd gate copilot-review`
    with configured `--enforcement` / `--max-wait` and explicit `--operator-reason`
@@ -53,7 +69,7 @@ Copilot review resolution.
    review-body findings; on non-GitHub hosts, use the configured provider's
    `pr-lifecycle` workflow while preserving local readiness (`P-014`) and
    approval checks.
-5. Handle `P-011` carry-forward commits for `{{BACKLOG_DIRECTORY}}/stash.jsonl`,
+7. Handle `P-011` carry-forward commits for `{{BACKLOG_DIRECTORY}}/stash.jsonl`,
    `.gsd/config.yaml` (legacy `.autoharness/config.yaml`), and operator-designated
    gitlinks onto the feature branch without listing `ForeignPaths` in task file
    budgets.

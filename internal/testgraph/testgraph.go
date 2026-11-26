@@ -3,6 +3,7 @@
 package testgraph
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/ops"
 	"gopkg.in/yaml.v3"
 )
 
@@ -45,13 +47,16 @@ type Node struct {
 
 // RunRecord records a selective test execution event on a shipment graph.
 type RunRecord struct {
-	Timestamp     string   `json:"timestamp"`
-	TouchedFiles  []string `json:"touched_files"`
-	SelectedTests []string `json:"selected_tests"`
-	Command       string   `json:"command"`
-	Passed        bool     `json:"passed"`
-	ExitCode      int      `json:"exit_code"`
-	DurationMs    float64  `json:"duration_ms"`
+	Timestamp          string             `json:"timestamp"`
+	TouchedFiles       []string           `json:"touched_files"`
+	SelectedTests      []string           `json:"selected_tests"`
+	Command            string             `json:"command"`
+	Passed             bool               `json:"passed"`
+	ExitCode           int                `json:"exit_code"`
+	DurationMs         float64            `json:"duration_ms"`
+	Completed          bool               `json:"completed,omitempty"`
+	TimedOut           bool               `json:"timed_out,omitempty"`
+	PackageDurationsMs map[string]float64 `json:"package_durations_ms,omitempty"`
 }
 
 // ArtifactEdge maps non-code artifact globs (templates, schemas, configs, SQL migrations)
@@ -83,20 +88,21 @@ type Graph struct {
 
 // SelectionResult is the result of resolving impacted tests for a set of touched files.
 type SelectionResult struct {
-	SchemaVersion     string   `json:"schema_version"`
-	ShipmentID        string   `json:"shipment_id"`
-	Language          string   `json:"language"`
-	TouchedFiles      []string `json:"touched_files"`
-	ImpactedNodes     []string `json:"impacted_nodes"`
-	ImpactedDirs      []string `json:"impacted_dirs,omitempty"`
-	SelectedTests     []string `json:"selected_tests"`
-	SkippedTests      []string `json:"skipped_tests"`
-	TotalTestTargets  int      `json:"total_test_targets"`
-	ReductionRatio    float64  `json:"reduction_ratio"`
-	FullSuiteFallback bool     `json:"full_suite_fallback"`
-	FallbackReason    string   `json:"fallback_reason,omitempty"`
-	NoTestsImpacted   bool     `json:"no_tests_impacted"`
-	Command           string   `json:"command"`
+	SchemaVersion             string   `json:"schema_version"`
+	ShipmentID                string   `json:"shipment_id"`
+	Language                  string   `json:"language"`
+	TouchedFiles              []string `json:"touched_files"`
+	ImpactedNodes             []string `json:"impacted_nodes"`
+	ImpactedDirs              []string `json:"impacted_dirs,omitempty"`
+	SelectedTests             []string `json:"selected_tests"`
+	SkippedTests              []string `json:"skipped_tests"`
+	TotalTestTargets          int      `json:"total_test_targets"`
+	ReductionRatio            float64  `json:"reduction_ratio"`
+	FullSuiteFallback         bool     `json:"full_suite_fallback"`
+	FallbackReason            string   `json:"fallback_reason,omitempty"`
+	NoTestsImpacted           bool     `json:"no_tests_impacted"`
+	Command                   string   `json:"command"`
+	EstimatedDurationSumP90Ms float64  `json:"estimated_duration_sum_p90_ms,omitempty"`
 }
 
 // RunResult is the result of executing the selected tests.
@@ -112,11 +118,12 @@ type RunResult struct {
 }
 
 var (
-	goModuleLineRe = regexp.MustCompile(`(?m)^\s*module\s+(\S+)`)
-	pyImportRe     = regexp.MustCompile(`(?m)^\s*(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.,\s]+))`)
-	tsImportRe     = regexp.MustCompile(`(?m)(?:import\s+(?:[^'"]+from\s+)?|export\s+[^'"]+from\s+|require\s*\(\s*)['"]([^'"]+)['"]`)
-	rustModUseRe   = regexp.MustCompile(`(?m)^\s*(?:pub\s+)?(?:mod\s+([A-Za-z0-9_]+)\s*;|use\s+(?:crate|super)::([A-Za-z0-9_]+))`)
-	safeIDRe       = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+	goModuleLineRe    = regexp.MustCompile(`(?m)^\s*module\s+(\S+)`)
+	pyImportRe        = regexp.MustCompile(`(?m)^\s*(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.,\s]+))`)
+	tsImportRe        = regexp.MustCompile(`(?m)(?:import\s+(?:[^'"]+from\s+)?|export\s+[^'"]+from\s+|require\s*\(\s*)['"]([^'"]+)['"]`)
+	rustModUseRe      = regexp.MustCompile(`(?m)^\s*(?:pub\s+)?(?:mod\s+([A-Za-z0-9_]+)\s*;|use\s+(?:crate|super)::([A-Za-z0-9_]+))`)
+	safeIDRe          = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+	goPackageTimingRe = regexp.MustCompile(`^(?:ok|FAIL)[ \t]+(\S+)[ \t]+([0-9]+(?:\.[0-9]+)?)s(?:[ \t]+.*)?$`)
 )
 
 var globalTriggerFiles = map[string]bool{
@@ -1149,6 +1156,54 @@ func allTestNodes(g *Graph) []string {
 	return all
 }
 
+func withDurationEstimate(g *Graph, result SelectionResult) SelectionResult {
+	if g == nil || g.Workspace == "" || len(result.SelectedTests) == 0 {
+		return result
+	}
+	rawPath := filepath.Join(g.Workspace, ".gsd", "runtime", "test-durations.tsv")
+	raw, _, err := ops.ReadContainedReviewFile(g.Workspace, rawPath, 8<<20)
+	if err != nil {
+		return result
+	}
+
+	packageToNode := make(map[string]string, len(g.Nodes)*2)
+	for id, node := range g.Nodes {
+		packageToNode[id] = id
+		if node.ImportPath != "" {
+			packageToNode[node.ImportPath] = id
+		}
+		if id == "./..." && node.ImportPath != "" {
+			packageToNode["."] = id
+		}
+	}
+	p90ByNode := make(map[string]float64)
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	scanner.Buffer(make([]byte, 4096), 8<<20)
+	for scanner.Scan() {
+		line := strings.TrimSpace(strings.TrimRight(scanner.Text(), "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.FieldsFunc(line, func(r rune) bool { return r == '\t' })
+		if len(fields) < 5 || fields[0] == "package" {
+			continue
+		}
+		p90, parseErr := strconv.ParseFloat(fields[2], 64)
+		if parseErr != nil || p90 < 0 {
+			continue
+		}
+		if nodeID, ok := packageToNode[fields[0]]; ok {
+			p90ByNode[nodeID] = p90
+		}
+	}
+	var total float64
+	for _, nodeID := range result.SelectedTests {
+		total += p90ByNode[nodeID]
+	}
+	result.EstimatedDurationSumP90Ms = total
+	return result
+}
+
 // SelectImpacted resolves the transitive reverse-dependency closure and impacted test targets
 // for the given touchedFiles (merged with cumulative shipment touches when cumulative is true).
 func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunnerCmd string) SelectionResult {
@@ -1184,7 +1239,7 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 		base := path.Base(f)
 		if globalTriggerFiles[f] || globalTriggerFiles[base] {
 			cmd := fullSuiteFallbackCommand(g.Language, baseRunnerCmd, runnerPrefix, allTests)
-			return SelectionResult{
+			return withDurationEstimate(g, SelectionResult{
 				SchemaVersion:     SchemaVersion,
 				ShipmentID:        g.ShipmentID,
 				Language:          g.Language,
@@ -1199,7 +1254,7 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 				FallbackReason:    fmt.Sprintf("GLOBAL_DEPENDENCY_CHANGED: %s", f),
 				NoTestsImpacted:   len(allTests) == 0,
 				Command:           cmd,
-			}
+			})
 		}
 	}
 
@@ -1230,7 +1285,7 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 		}
 		if f == ".gsd/config.yaml" && matchedEdgeTargets == 0 {
 			cmd := fullSuiteFallbackCommand(g.Language, baseRunnerCmd, runnerPrefix, allTests)
-			return SelectionResult{
+			return withDurationEstimate(g, SelectionResult{
 				SchemaVersion:     SchemaVersion,
 				ShipmentID:        g.ShipmentID,
 				Language:          g.Language,
@@ -1245,7 +1300,7 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 				FallbackReason:    fmt.Sprintf("GLOBAL_DEPENDENCY_CHANGED: %s", f),
 				NoTestsImpacted:   len(allTests) == 0,
 				Command:           cmd,
-			}
+			})
 		}
 		if !isCodeFileForLanguage(g.Language, f) {
 			continue
@@ -1259,7 +1314,7 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 		}
 		if _, exists := g.Nodes[nodeID]; !exists {
 			cmd := fullSuiteFallbackCommand(g.Language, baseRunnerCmd, runnerPrefix, allTests)
-			return SelectionResult{
+			return withDurationEstimate(g, SelectionResult{
 				SchemaVersion:     SchemaVersion,
 				ShipmentID:        g.ShipmentID,
 				Language:          g.Language,
@@ -1274,7 +1329,7 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 				FallbackReason:    fmt.Sprintf("UNMAPPED_CODE_FILE: %s", f),
 				NoTestsImpacted:   len(allTests) == 0,
 				Command:           cmd,
-			}
+			})
 		}
 		startNodes = append(startNodes, nodeID)
 	}
@@ -1368,7 +1423,7 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 	g.ImpactedNodes = impactedNodes
 	g.SelectedTests = selectedTests
 
-	return SelectionResult{
+	return withDurationEstimate(g, SelectionResult{
 		SchemaVersion:     SchemaVersion,
 		ShipmentID:        g.ShipmentID,
 		Language:          g.Language,
@@ -1382,7 +1437,7 @@ func SelectImpacted(g *Graph, touchedFiles []string, cumulative bool, baseRunner
 		FullSuiteFallback: false,
 		NoTestsImpacted:   noTests,
 		Command:           cmd,
-	}
+	})
 }
 
 // DiscoverChangedAndUntrackedFiles discovers files modified relative to ref AND any
@@ -1406,12 +1461,21 @@ func DiscoverChangedAndUntrackedFiles(workspace, ref string) ([]string, error) {
 // RunSelective builds/loads the shipment graph, selects impacted tests for explicitFiles (or git diff vs baseRef),
 // executes the selective test command, appends a RunRecord, and saves the updated shipment graph.
 func RunSelective(workspace, shipmentID, baseRef string, explicitFiles []string, cumulative bool, baseRunnerCmd string) (*RunResult, error) {
-	return RunSelectiveSince(workspace, shipmentID, baseRef, "", explicitFiles, cumulative, baseRunnerCmd)
+	return RunSelectiveSinceContext(context.Background(), workspace, shipmentID, baseRef, "", explicitFiles, cumulative, baseRunnerCmd)
 }
 
 // RunSelectiveSince is like RunSelective, but when sinceRef is non-empty it computes the
 // incremental git diff + untracked files against sinceRef without overwriting g.BaseRef.
 func RunSelectiveSince(workspace, shipmentID, baseRef, sinceRef string, explicitFiles []string, cumulative bool, baseRunnerCmd string) (*RunResult, error) {
+	return RunSelectiveSinceContext(context.Background(), workspace, shipmentID, baseRef, sinceRef, explicitFiles, cumulative, baseRunnerCmd)
+}
+
+// RunSelectiveSinceContext is RunSelectiveSince with caller-controlled cancellation.
+// Test commands execute directly through a fixed-argv allowlist; no shell is involved.
+func RunSelectiveSinceContext(ctx context.Context, workspace, shipmentID, baseRef, sinceRef string, explicitFiles []string, cumulative bool, baseRunnerCmd string) (*RunResult, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("context is required")
+	}
 	g, err := Build(workspace, shipmentID, baseRef)
 	if err != nil {
 		return nil, err
@@ -1459,53 +1523,121 @@ func RunSelectiveSince(workspace, shipmentID, baseRef, sinceRef string, explicit
 	if err != nil || len(argv) == 0 {
 		return nil, fmt.Errorf("invalid selective test command %q: %v", sel.Command, err)
 	}
+	argv, runnerAllowlist, err := resolveSelectiveRunner(argv)
+	if err != nil {
+		return nil, err
+	}
 
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 300*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = g.Workspace
 	env := gates.SanitizedGitEnv()
 	if ceiling, ok := os.LookupEnv("GIT_CEILING_DIRECTORIES"); ok && ceiling != "" {
 		env = append(env, "GIT_CEILING_DIRECTORIES="+ceiling)
 	}
-	cmd.Env = env
-	var stdoutBuf, stderrBuf bytes.Buffer
-	cmd.Stdout = &stdoutBuf
-	cmd.Stderr = &stderrBuf
-
-	runErr := cmd.Run()
+	execResult, execErr := ops.ExecFixedArgv(runCtx, ops.ExecSpec{
+		Allowlist:      runnerAllowlist,
+		Argv:           argv,
+		Dir:            g.Workspace,
+		Env:            env,
+		MaxOutputBytes: 16 << 20,
+		WorkspaceRoot:  g.Workspace,
+	})
 	durMs := float64(time.Since(start).Microseconds()) / 1000.0
-	exitCode := 0
-	passed := true
-	if runErr != nil {
-		passed = false
-		if exitErr, ok := runErr.(*exec.ExitError); ok {
-			exitCode = exitErr.ExitCode()
-		} else {
-			exitCode = 1
-		}
+	if execErr != nil {
+		return nil, fmt.Errorf("execute selective tests: %w", execErr)
 	}
+	exitCode := execResult.ExitCode
+	passed := exitCode == 0
+	packageDurations := parsePackageDurations(g, execResult.Stdout, execResult.Stderr)
 
 	res.Executed = true
 	res.Passed = passed
 	res.ExitCode = exitCode
-	res.Stdout = stdoutBuf.String()
-	res.Stderr = stderrBuf.String()
+	res.Stdout = string(execResult.Stdout)
+	res.Stderr = string(execResult.Stderr)
 	res.DurationMs = durMs
 
 	g.ExecutionLog = append(g.ExecutionLog, RunRecord{
-		Timestamp:     time.Now().UTC().Format(time.RFC3339),
-		TouchedFiles:  sel.TouchedFiles,
-		SelectedTests: sel.SelectedTests,
-		Command:       sel.Command,
-		Passed:        passed,
-		ExitCode:      exitCode,
-		DurationMs:    durMs,
+		Timestamp:          time.Now().UTC().Format(time.RFC3339),
+		TouchedFiles:       sel.TouchedFiles,
+		SelectedTests:      sel.SelectedTests,
+		Command:            sel.Command,
+		Passed:             passed,
+		ExitCode:           exitCode,
+		DurationMs:         durMs,
+		Completed:          true,
+		PackageDurationsMs: packageDurations,
 	})
 
 	if gp, sErr := Save(g); sErr == nil {
 		res.GraphPath = gp
 	}
 	return res, nil
+}
+
+func resolveSelectiveRunner(argv []string) ([]string, []string, error) {
+	allowedNames := []string{"go", "pytest", "npx", "npm", "pnpm", "yarn", "cargo"}
+	if len(argv) == 0 {
+		return nil, nil, fmt.Errorf("%w: empty runner argv", ops.ErrExecNotAllowed)
+	}
+	name := strings.ToLower(filepath.Base(argv[0]))
+	name = strings.TrimSuffix(name, ".exe")
+	if !slices.Contains(allowedNames, name) {
+		return nil, nil, fmt.Errorf("%w: runner %q", ops.ErrExecNotAllowed, argv[0])
+	}
+	if !filepath.IsAbs(argv[0]) && strings.ContainsAny(argv[0], `/\`) {
+		return nil, nil, fmt.Errorf("%w: relative runner path %q", ops.ErrExecNotAllowed, argv[0])
+	}
+	resolved, err := exec.LookPath(argv[0])
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: runner %q is unavailable: %v", ops.ErrExecNotAllowed, argv[0], err)
+	}
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve runner %q: %w", argv[0], err)
+	}
+	resolvedArgv := append([]string(nil), argv...)
+	resolvedArgv[0] = abs
+	return resolvedArgv, []string{abs}, nil
+}
+
+func parsePackageDurations(g *Graph, streams ...[]byte) map[string]float64 {
+	if g == nil {
+		return map[string]float64{}
+	}
+	importPathToNode := make(map[string]string, len(g.Nodes)*2)
+	for id, node := range g.Nodes {
+		importPathToNode[id] = id
+		if node.ImportPath != "" {
+			importPathToNode[node.ImportPath] = id
+		}
+	}
+	if g.ModulePath != "" {
+		if id, ok := importPathToNode[g.ModulePath]; ok {
+			importPathToNode["."] = id
+		}
+	}
+	durations := make(map[string]float64)
+	for _, stream := range streams {
+		scanner := bufio.NewScanner(bytes.NewReader(stream))
+		scanner.Buffer(make([]byte, 4096), 16<<20)
+		for scanner.Scan() {
+			line := strings.TrimRight(scanner.Text(), "\r")
+			match := goPackageTimingRe.FindStringSubmatch(line)
+			if len(match) != 3 {
+				continue
+			}
+			seconds, err := strconv.ParseFloat(match[2], 64)
+			if err != nil || seconds < 0 {
+				continue
+			}
+			nodeID, ok := importPathToNode[match[1]]
+			if !ok {
+				continue
+			}
+			durations[nodeID] = seconds * 1000
+		}
+	}
+	return durations
 }

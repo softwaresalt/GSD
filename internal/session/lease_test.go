@@ -1,0 +1,811 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/outputshape"
+)
+
+func TestLeaseAcquireVerifyUsageAndRecovery(t *testing.T) {
+	const marker = "242.003-T:TestLeaseAcquireVerifyUsageAndRecovery"
+	ws := sessionWorkspace(t)
+
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "242-S",
+		SessionID:  "attempt-one",
+		Role:       RoleShip,
+		PID:        os.Getpid(),
+		PRMode:     "combined",
+		AnchorSHA:  strings.Repeat("a", 40),
+	})
+	if err != nil {
+		t.Fatalf("%s: acquire: %v", marker, err)
+	}
+	if lease.Attempt != 1 || !lease.BriefEmitted || lease.BriefTokens > 320 {
+		t.Fatalf("%s: unexpected first lease %+v", marker, lease)
+	}
+	brief, err := os.ReadFile(filepath.Join(ws, ".gsd", "runtime", "shipment-brief.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outputshape.EstimateTokens(string(brief)) > 320 {
+		t.Fatalf("%s: brief exceeds budget", marker)
+	}
+
+	usage := SessionUsage{InputTokens: 11, CacheReadTokens: 3, OutputTokens: 7, Turns: 2, AICCost: 0.25, EvidenceClass: EvidenceExact}
+	updated, err := RecordUsage(context.Background(), ws, RecordUsageOptions{
+		ShipmentID: "242-S", SessionID: "attempt-one", Usage: usage,
+	})
+	if err != nil {
+		t.Fatalf("%s: record usage: %v", marker, err)
+	}
+	if updated.Usage != usage {
+		t.Fatalf("%s: usage=%+v want %+v", marker, updated.Usage, usage)
+	}
+	if _, err := Verify(context.Background(), ws, VerifyOptions{ShipmentID: "242-S", SessionID: "attempt-one"}); err != nil {
+		t.Fatalf("%s: verify: %v", marker, err)
+	}
+
+	originalBrief := append([]byte(nil), brief...)
+	writeValidCheckpoint(t, ws, "resume.json", "attempt-one", "242-S", RoleShip)
+	lease, err = Resume(context.Background(), ws, ResumeOptions{
+		ShipmentID: "242-S",
+		SessionID:  "attempt-two",
+		Role:       RoleShip,
+		PID:        os.Getpid(),
+		Checkpoint: "resume.json",
+	})
+	if err != nil {
+		t.Fatalf("%s: resume: %v", marker, err)
+	}
+	if lease.Attempt != 2 || len(lease.History) != 1 || lease.History[0].Usage != usage {
+		t.Fatalf("%s: incomplete lineage: %+v", marker, lease)
+	}
+	afterBrief, err := os.ReadFile(filepath.Join(ws, ".gsd", "runtime", "shipment-brief.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterBrief) != string(originalBrief) {
+		t.Fatalf("%s: resume changed brief", marker)
+	}
+}
+
+func TestLeaseAdmissionReasonCodesAndPIDValidation(t *testing.T) {
+	const marker = "242.003-T:TestLeaseAdmissionReasonCodesAndPIDValidation"
+	ws := sessionWorkspace(t)
+	_, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "242-S", SessionID: "shared", Role: RoleShip, PID: os.Getpid(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "242-S", SessionID: "different", Role: RoleShip, PID: os.Getpid(),
+	})
+	requireLeaseCode(t, err, SessionAlreadyActive, marker)
+	_, err = Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "243-S", SessionID: "shared", Role: RoleShip, PID: os.Getpid(),
+	})
+	requireLeaseCode(t, err, MultiShipmentSessionReuse, marker)
+	_, err = Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "243-S", SessionID: "other", Role: RoleShip, PID: os.Getpid(),
+	})
+	requireLeaseCode(t, err, OtherShipmentSessionActive, marker)
+	_, err = Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "243-S", SessionID: "invalid-pid", Role: RoleShip, PID: 1,
+	})
+	requireLeaseCode(t, err, SessionInvalidInput, marker)
+}
+
+func TestBriefClampedAndResumeSkip(t *testing.T) {
+	const marker = "242.003-T:TestBriefClampedAndResumeSkip"
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "242-S",
+		SessionID:  "brief",
+		Role:       RoleShip,
+		PID:        os.Getpid(),
+		Brief: BriefOptions{
+			Tasks:    []string{strings.Repeat("task-", 1000)},
+			Roots:    []string{strings.Repeat("root-", 1000)},
+			Packages: []string{strings.Repeat("package-", 1000)},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	brief, err := EmitShipmentBrief(context.Background(), ws, EmitBriefOptions{
+		ShipmentID: lease.ShipmentID,
+		Force:      false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if brief.Emitted || brief.Tokens > 320 || len(brief.Content) > 1280 {
+		t.Fatalf("%s: %+v", marker, brief)
+	}
+	writeValidCheckpoint(t, ws, "resume.json", "brief", "242-S", RoleShip)
+	lease, err = Resume(context.Background(), ws, ResumeOptions{
+		ShipmentID: "242-S", SessionID: "brief-2", Role: RoleShip,
+		PID: os.Getpid(), Checkpoint: "resume.json",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Attempt != 2 || lease.BriefEmitted {
+		t.Fatalf("%s: resume brief state=%+v", marker, lease)
+	}
+}
+
+func TestCapabilityHealthProjectionUsesCanonicalCache(t *testing.T) {
+	const marker = "242.003-T:TestCapabilityHealthProjectionUsesCanonicalCache"
+	ws := sessionWorkspace(t)
+	health, err := ProjectCapabilityHealth(context.Background(), ws, CapabilityHealthOptions{
+		SessionID: "health", PhaseID: "phase", IndexFreshnessToken: "generation",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health.Engram != CapabilityUnavailable || health.KBDB != CapabilityUnavailable {
+		t.Fatalf("%s: %+v", marker, health)
+	}
+	if got := health.Header(); !strings.Contains(got, "CAPABILITY_HEALTH:") {
+		t.Fatalf("%s: header=%q", marker, got)
+	}
+	health, err = ProjectCapabilityHealth(context.Background(), ws, CapabilityHealthOptions{
+		SessionID: "health", PhaseID: "phase", IndexFreshnessToken: "generation",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !health.Reused.Engram || !health.Reused.KBDB {
+		t.Fatalf("%s: unavailable projections were re-probed: %+v", marker, health)
+	}
+}
+
+func TestReleasePreservesUsageAndGuardsPreMerge(t *testing.T) {
+	const marker = "242.003-T:TestReleasePreservesUsageAndGuardsPreMerge"
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "242-S", SessionID: "release", Role: RoleShip,
+		PID: os.Getpid(), AnchorSHA: strings.Repeat("a", 40),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := SessionUsage{InputTokens: 9, OutputTokens: 4, Turns: 1, EvidenceClass: EvidenceApproximate}
+	lease, err = RecordUsage(context.Background(), ws, RecordUsageOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, Usage: usage,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+	})
+	requireLeaseCode(t, err, SessionReleasePreMerge, marker)
+	stillActive, err := Status(context.Background(), ws, lease.ShipmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stillActive.Usage != usage || stillActive.Status != StatusActive {
+		t.Fatalf("%s: refused release mutated lease: %+v", marker, stillActive)
+	}
+
+	executingWS := sessionWorkspace(t)
+	executingMerge := prepareSplitReleaseMerge(t, executingWS)
+	lease, err = Acquire(context.Background(), executingWS, AcquireOptions{
+		ShipmentID: "243-S", SessionID: "release-executing", Role: RoleShip, PID: os.Getpid(), PRMode: "split",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage = SessionUsage{InputTokens: 6, OutputTokens: 2, EvidenceClass: EvidenceExact}
+	if _, err = RecordUsage(context.Background(), executingWS, RecordUsageOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, Usage: usage,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lease, err = Release(context.Background(), executingWS, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: executingMerge,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Status != StatusClosed || lease.Usage != usage || lease.MergeSHA != executingMerge {
+		t.Fatalf("%s: omitted usage did not preserve snapshot: %+v", marker, lease)
+	}
+}
+
+func TestResumeRejectsLiveOwnerConfirmation(t *testing.T) {
+	const marker = "242.003-T:TestResumeRejectsLiveOwnerConfirmation"
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "242-S", SessionID: "live-owner", Role: RoleShip, PID: os.Getpid(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeValidCheckpoint(t, ws, "live.json", lease.SessionID, lease.ShipmentID, RoleShip)
+	_, err = Resume(context.Background(), ws, ResumeOptions{
+		ShipmentID: lease.ShipmentID, SessionID: "replacement", Role: RoleShip,
+		PID: os.Getpid(), Checkpoint: "live.json", ConfirmOwnerDead: true,
+	})
+	requireLeaseCode(t, err, SessionAlreadyActive, marker)
+}
+
+func TestReleaseRejectsCallerAnchorDifferentFromPersistedAnchor(t *testing.T) {
+	const marker = "242.003-T:TestReleaseRejectsCallerAnchorDifferentFromPersistedAnchor"
+	ws := sessionWorkspace(t)
+	runGitTestCommand(t, ws, "init", "-b", "main")
+	runGitTestCommand(t, ws, "config", "user.email", "session@example.invalid")
+	runGitTestCommand(t, ws, "config", "user.name", "Session Test")
+	if err := os.WriteFile(filepath.Join(ws, "tracked.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCommand(t, ws, "add", "tracked.txt")
+	runGitTestCommand(t, ws, "commit", "-m", "base")
+	base := strings.TrimSpace(runGitTestCommand(t, ws, "rev-parse", "HEAD"))
+	runGitTestCommand(t, ws, "checkout", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(ws, "feature.txt"), []byte("feature\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCommand(t, ws, "add", "feature.txt")
+	runGitTestCommand(t, ws, "commit", "-m", "feature")
+	runGitTestCommand(t, ws, "checkout", "main")
+	runGitTestCommand(t, ws, "merge", "--no-ff", "feature", "-m", "merge feature")
+	mergeSHA := strings.TrimSpace(runGitTestCommand(t, ws, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(ws, "after.txt"), []byte("after\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCommand(t, ws, "add", "after.txt")
+	runGitTestCommand(t, ws, "commit", "-m", "after merge")
+	persistedAnchor := strings.TrimSpace(runGitTestCommand(t, ws, "rev-parse", "HEAD"))
+
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "242-S", SessionID: "anchor", Role: RoleShip, PID: os.Getpid(),
+		AnchorSHA: persistedAnchor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+		MergeSHA: mergeSHA, AnchorSHA: base,
+	})
+	requireLeaseCode(t, err, SessionReleasePreMerge, marker)
+	lease, err = Status(context.Background(), ws, "242-S")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.AnchorSHA != persistedAnchor || lease.Status != StatusActive {
+		t.Fatalf("%s: refused release changed persisted lease: %+v", marker, lease)
+	}
+}
+
+func TestCombinedReleaseRequiresInBranchClosedPhaseAndAncestry(t *testing.T) {
+	ws := sessionWorkspace(t)
+	anchor := strings.Repeat("a", 40)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "244-S", SessionID: "combined-phase", Role: RoleShip,
+		PID: os.Getpid(), PRMode: "combined", AnchorSHA: anchor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: strings.Repeat("b", 40),
+	})
+	requireLeaseCode(t, err, SessionReleasePreMerge, "combined phase")
+	lease, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: strings.Repeat("b", 40),
+	})
+	requireLeaseCode(t, err, SessionReleasePreMerge, "combined ancestry")
+}
+
+func TestSplitReleaseRequiresVerifiedMergeProof(t *testing.T) {
+	ws := sessionWorkspace(t)
+	runGitTestCommand(t, ws, "init", "-b", "main")
+	runGitTestCommand(t, ws, "config", "user.email", "session@example.invalid")
+	runGitTestCommand(t, ws, "config", "user.name", "Session Test")
+	if err := os.WriteFile(filepath.Join(ws, "base.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCommand(t, ws, "add", "base.txt")
+	runGitTestCommand(t, ws, "commit", "-m", "base")
+	base := strings.TrimSpace(runGitTestCommand(t, ws, "rev-parse", "HEAD"))
+	runGitTestCommand(t, ws, "switch", "-c", "feature")
+	if err := os.WriteFile(filepath.Join(ws, "feature.txt"), []byte("feature\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCommand(t, ws, "add", "feature.txt")
+	runGitTestCommand(t, ws, "commit", "-m", "feature")
+	runGitTestCommand(t, ws, "switch", "main")
+	runGitTestCommand(t, ws, "merge", "--no-ff", "feature", "-m", "merge feature")
+	mergeSHA := strings.TrimSpace(runGitTestCommand(t, ws, "rev-parse", "HEAD"))
+	runGitTestCommand(t, ws, "remote", "add", "origin", "https://example.invalid/repo.git")
+	runGitTestCommand(t, ws, "update-ref", "refs/remotes/origin/main", base)
+	runGitTestCommand(t, ws, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "246-S", SessionID: "split-proof", Role: RoleShip, PID: os.Getpid(), PRMode: "split",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+	})
+	requireLeaseCode(t, err, SessionReleasePreMerge, "missing split proof")
+	_, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: base,
+	})
+	requireLeaseCode(t, err, SessionReleasePreMerge, "single-parent split proof")
+	_, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: mergeSHA,
+	})
+	requireLeaseCode(t, err, SessionReleasePreMerge, "unreachable split proof")
+
+	runGitTestCommand(t, ws, "update-ref", "refs/remotes/origin/main", mergeSHA)
+	lease, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: mergeSHA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Status != StatusClosed || lease.MergeSHA != mergeSHA {
+		t.Fatalf("split release did not persist verified proof: %+v", lease)
+	}
+	closedAt := lease.ClosedAtUTC
+	lease, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: mergeSHA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Status != StatusClosed || lease.MergeSHA != mergeSHA || lease.ClosedAtUTC != closedAt {
+		t.Fatalf("split release retry was not idempotent: %+v", lease)
+	}
+}
+
+func TestMarkInBranchClosedRejectsSplitLease(t *testing.T) {
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "245-S", SessionID: "split-phase", Role: RoleShip,
+		PID: os.Getpid(), PRMode: "split",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, AnchorSHA: strings.Repeat("a", 40),
+	})
+	requireLeaseCode(t, err, SessionMismatch, "split phase")
+}
+
+func TestMarkInBranchClosedRetryMatchesPersistedTransition(t *testing.T) {
+	ws := sessionWorkspace(t)
+	anchor := strings.Repeat("a", 40)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "247-S", SessionID: "in-branch-retry", Role: RoleShip,
+		PID: os.Getpid(), PRMode: "combined", AnchorSHA: anchor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, AnchorSHA: anchor,
+		BaseSHA: strings.Repeat("b", 40),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAt := lease.InBranchClosedAtUTC
+	lease, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, AnchorSHA: anchor,
+		BaseSHA: strings.Repeat("b", 40),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Phase != PhaseInBranchClosed || lease.InBranchClosedAtUTC != closedAt {
+		t.Fatalf("matching in-branch retry was not idempotent: %+v", lease)
+	}
+	_, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, AnchorSHA: strings.Repeat("c", 40),
+	})
+	requireLeaseCode(t, err, SessionMismatch, "mismatched in-branch retry")
+}
+
+func TestMarkInBranchClosedRequiresExplicitAuthorizedReanchor(t *testing.T) {
+	ws := sessionWorkspace(t)
+	previousAnchor := strings.Repeat("a", 40)
+	newAnchor := strings.Repeat("b", 40)
+	base := strings.Repeat("c", 40)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "249-S", SessionID: "in-branch-reanchor", Role: RoleShip,
+		PID: os.Getpid(), PRMode: "combined", AnchorSHA: previousAnchor, BaseSHA: base,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAt := lease.InBranchClosedAtUTC
+
+	_, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+		AnchorSHA: newAnchor, PreviousAnchorSHA: previousAnchor,
+	})
+	requireLeaseCode(t, err, SessionMismatch, "unauthorized in-branch reanchor")
+
+	_, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+		AnchorSHA: newAnchor, AllowReanchor: true, PreviousAnchorSHA: strings.Repeat("d", 40),
+	})
+	requireLeaseCode(t, err, SessionMismatch, "mismatched in-branch reanchor")
+
+	lease, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+		AnchorSHA: newAnchor, AllowReanchor: true, PreviousAnchorSHA: previousAnchor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.AnchorSHA != newAnchor || lease.BaseSHA != base ||
+		lease.InBranchClosedAtUTC != closedAt || lease.Phase != PhaseInBranchClosed {
+		t.Fatalf("authorized reanchor did not preserve closed transition semantics: %+v", lease)
+	}
+}
+
+func TestMarkInBranchClosedInitialTransitionRejectsAnchorReplacement(t *testing.T) {
+	ws := sessionWorkspace(t)
+	previousAnchor := strings.Repeat("a", 40)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "249-S", SessionID: "initial-anchor-replacement", Role: RoleShip,
+		PID: os.Getpid(), PRMode: "combined", AnchorSHA: previousAnchor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+		AnchorSHA: strings.Repeat("b", 40), AllowReanchor: true, PreviousAnchorSHA: previousAnchor,
+	})
+	requireLeaseCode(t, err, SessionMismatch, "initial in-branch anchor replacement")
+
+	persisted, err := Status(context.Background(), ws, lease.ShipmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Phase == PhaseInBranchClosed || persisted.AnchorSHA != previousAnchor {
+		t.Fatalf("rejected initial transition mutated lease: %+v", persisted)
+	}
+}
+
+func TestLeaseAdmissionWaitsThroughContentionThenReturnsSemanticCode(t *testing.T) {
+	const marker = "242.003-T:TestLeaseAdmissionWaitsThroughContentionThenReturnsSemanticCode"
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "242-S", SessionID: "holder", Role: RoleShip, PID: os.Getpid(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionDir := filepath.Join(ws, filepath.FromSlash(sessionsRelPath))
+	root, err := os.OpenRoot(sessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	releaseLock, err := ops.AcquireOSLockFileInRoot(context.Background(), root, admissionLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
+	originalHook := testHookBeforeSessionAdmissionLock
+	testHookBeforeSessionAdmissionLock = func() {
+		enteredOnce.Do(func() { close(entered) })
+	}
+	defer func() { testHookBeforeSessionAdmissionLock = originalHook }()
+
+	result := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, acquireErr := Acquire(ctx, ws, AcquireOptions{
+			ShipmentID: lease.ShipmentID, SessionID: "contender", Role: RoleShip, PID: os.Getpid(),
+		})
+		result <- acquireErr
+	}()
+	<-entered
+	select {
+	case early := <-result:
+		releaseLock()
+		t.Fatalf("%s: contended acquisition returned before lock release: %v", marker, early)
+	case <-time.After(50 * time.Millisecond):
+	}
+	releaseLock()
+	err = <-result
+	requireLeaseCode(t, err, SessionAlreadyActive, marker)
+}
+
+func TestResumeUsesPinnedCheckpointBytesAfterPathReplacement(t *testing.T) {
+	const marker = "242.003-T:TestResumeUsesPinnedCheckpointBytesAfterPathReplacement"
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "242-S", SessionID: "checkpoint-owner", Role: RoleShip, PID: os.Getpid(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeValidCheckpoint(t, ws, "pinned.json", lease.SessionID, lease.ShipmentID, RoleShip)
+	checkpointPath := filepath.Join(ws, ".backlogit", "checkpoints", "pinned.json")
+	originalHook := testHookAfterCheckpointScan
+	testHookAfterCheckpointScan = func() {
+		if err := os.Rename(checkpointPath, checkpointPath+".saved"); err != nil {
+			t.Errorf("%s: rename pinned checkpoint: %v", marker, err)
+			return
+		}
+		if err := os.WriteFile(checkpointPath, []byte(`{"replacement":true}`), 0o600); err != nil {
+			t.Errorf("%s: replace checkpoint pathname: %v", marker, err)
+		}
+	}
+	defer func() { testHookAfterCheckpointScan = originalHook }()
+
+	resumed, err := Resume(context.Background(), ws, ResumeOptions{
+		ShipmentID: lease.ShipmentID, SessionID: "checkpoint-resumed", Role: RoleShip,
+		PID: os.Getpid(), Checkpoint: "pinned.json",
+	})
+	if err != nil {
+		t.Fatalf("%s: resume from pinned checkpoint: %v", marker, err)
+	}
+	if resumed.SessionID != "checkpoint-resumed" || resumed.Attempt != 2 {
+		t.Fatalf("%s: unexpected resumed lease: %+v", marker, resumed)
+	}
+}
+
+func TestSessionDirectoryReplacementIsRejectedDuringOpen(t *testing.T) {
+	const marker = "242.003-T:TestSessionDirectoryReplacementIsRejectedDuringOpen"
+	ws := sessionWorkspace(t)
+	originalHook := testHookAfterSessionPathCheck
+	testHookAfterSessionPathCheck = func() {
+		sessionDir := filepath.Join(ws, ".gsd", "runtime", "sessions")
+		if err := os.Rename(sessionDir, sessionDir+".saved"); err != nil {
+			t.Errorf("%s: rename checked session directory: %v", marker, err)
+			return
+		}
+		if err := os.Mkdir(sessionDir, 0o700); err != nil {
+			t.Errorf("%s: replace session directory: %v", marker, err)
+		}
+	}
+	defer func() { testHookAfterSessionPathCheck = originalHook }()
+
+	_, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "242-S", SessionID: "swapped", Role: RoleShip, PID: os.Getpid(),
+	})
+	requireLeaseCode(t, err, SessionWorkspaceRejected, marker)
+}
+
+func TestWriteRootedFileUsesChildRootRelativeRename(t *testing.T) {
+	parentPath := filepath.Join(t.TempDir(), "parent")
+	childPath := filepath.Join(parentPath, "runtime")
+	if err := os.MkdirAll(childPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(parentPath)
+	parent, err := os.OpenRoot(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = parent.Close() }()
+	child, err := parent.OpenRoot("runtime")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = child.Close() }()
+	if filepath.IsAbs(child.Name()) {
+		t.Fatalf("child root name = %q, want relative name", child.Name())
+	}
+
+	processCWD := filepath.Join(t.TempDir(), "process-cwd")
+	if err := os.MkdirAll(filepath.Join(processCWD, "runtime"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(processCWD)
+
+	const leaf = "lease.json"
+	for _, content := range []string{`{"shipment":"249-S"}`, `{"shipment":"250-S"}`} {
+		if err := writeRootedFile(child, leaf, []byte(content), 0o600); err != nil {
+			t.Fatalf("writeRootedFile through relative child root: %v", err)
+		}
+		got, err := os.ReadFile(filepath.Join(childPath, leaf))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != content {
+			t.Fatalf("rooted content = %q, want %q", got, content)
+		}
+	}
+	entries, err := os.ReadDir(childPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != leaf {
+		t.Fatalf("rooted directory entries = %v, want only %q", entries, leaf)
+	}
+	if entries, err := os.ReadDir(filepath.Join(processCWD, "runtime")); err != nil {
+		t.Fatal(err)
+	} else if len(entries) != 0 {
+		t.Fatalf("process-relative runtime directory changed: %v", entries)
+	}
+}
+
+func TestWriteRootedFileDoesNotFollowRootPathReplacement(t *testing.T) {
+	base := t.TempDir()
+	rootPath := filepath.Join(base, "runtime")
+	pinnedPath := filepath.Join(base, "runtime-pinned")
+	replacementPath := filepath.Join(base, "runtime-replacement")
+	if err := os.Mkdir(pinnedPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(replacementPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const leaf = "lease.json"
+	const original = `{"shipment":"original"}`
+	if err := os.WriteFile(filepath.Join(pinnedPath, leaf), []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const replacement = `{"shipment":"replacement"}`
+	if err := os.WriteFile(filepath.Join(replacementPath, leaf), []byte(replacement), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	linkRoot := func(target string) {
+		t.Helper()
+		var err error
+		if runtime.GOOS == "windows" {
+			var output []byte
+			output, err = exec.Command("cmd", "/c", "mklink", "/J", rootPath, target).CombinedOutput()
+			if err != nil {
+				t.Fatalf("create Windows root junction: %v: %s", err, output)
+			}
+			return
+		}
+		err = os.Symlink(target, rootPath)
+		if err != nil {
+			t.Fatalf("create root symlink: %v", err)
+		}
+	}
+	linkRoot(pinnedPath)
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+
+	if err := os.Remove(rootPath); err != nil {
+		t.Fatal(err)
+	}
+	linkRoot(replacementPath)
+
+	const updated = `{"shipment":"updated"}`
+	if err := writeRootedFile(root, leaf, []byte(updated), 0o600); err != nil {
+		t.Fatalf("writeRootedFile through replaced root path: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(pinnedPath, leaf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != updated {
+		t.Fatalf("pinned root content = %q, want %q", got, updated)
+	}
+	got, err = os.ReadFile(filepath.Join(rootPath, leaf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != replacement {
+		t.Fatalf("replacement root content = %q, want %q", got, replacement)
+	}
+}
+
+func requireLeaseCode(t *testing.T, err error, code ReasonCode, marker string) {
+	t.Helper()
+	var leaseErr *LeaseError
+	if !errors.As(err, &leaseErr) || leaseErr.Code != code {
+		t.Fatalf("%s: err=%v, want %s", marker, err, code)
+	}
+}
+
+func sessionWorkspace(t *testing.T) string {
+	t.Helper()
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return ws
+}
+
+func prepareSplitReleaseMerge(t *testing.T, ws string) string {
+	t.Helper()
+	runGitTestCommand(t, ws, "init", "-b", "main")
+	runGitTestCommand(t, ws, "config", "user.email", "session@example.invalid")
+	runGitTestCommand(t, ws, "config", "user.name", "Session Test")
+	if err := os.WriteFile(filepath.Join(ws, "base.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCommand(t, ws, "add", "base.txt")
+	runGitTestCommand(t, ws, "commit", "-m", "base")
+	runGitTestCommand(t, ws, "switch", "-c", "feature")
+	if err := os.WriteFile(filepath.Join(ws, "feature.txt"), []byte("feature\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCommand(t, ws, "add", "feature.txt")
+	runGitTestCommand(t, ws, "commit", "-m", "feature")
+	runGitTestCommand(t, ws, "switch", "main")
+	runGitTestCommand(t, ws, "merge", "--no-ff", "feature", "-m", "merge feature")
+	mergeSHA := strings.TrimSpace(runGitTestCommand(t, ws, "rev-parse", "HEAD"))
+	runGitTestCommand(t, ws, "remote", "add", "origin", "https://example.invalid/repo.git")
+	runGitTestCommand(t, ws, "update-ref", "refs/remotes/origin/main", mergeSHA)
+	return mergeSHA
+}
+
+func writeValidCheckpoint(t *testing.T, ws, name, sessionID, shipmentID string, role SessionRole) {
+	t.Helper()
+	dir := filepath.Join(ws, ".backlogit", "checkpoints")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"schema_version":1,"agent":"` + string(role) + `","session_id":"` + sessionID +
+		`","phase":"active","status":"active","resume_hint":"resume shipment ` + shipmentID +
+		`","context":{"shipment_id":"` + shipmentID + `"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runGitTestCommand(t *testing.T, workspace string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", workspace}, args...)...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
+	}
+	return string(output)
+}

@@ -149,7 +149,11 @@ In addition to the pipeline agents (Stage and Ship), the Orchestrator can route 
 Route the full pipeline in order:
 1. If stash has entries and no queued shipment covers them → invoke Stage
 2. After Stage produces a shipment → invoke Ship with the shipment ID
-3. After Ship merges and completes closure (including any required tag/publish closure and the required post-merge context compaction under P-020) → assess remaining stash and repeat
+3. After Ship merges and completes the mode-specific closure (in `combined`, Draft PR -> in-branch closure -> `gh pr ready` -> one `--merge`; in `split`, the retained post-merge closure PR) including P-020 compaction → assess remaining stash and repeat
+
+### `74AF1E14` Route & Active Composite Contract
+
+For `combined`, one fresh Ship session owns **`1 Shipment == 1 Branch == 1 PR == 1 Merge`**. Ship starts with `gsd session acquire` (or checkpoint-attested `gsd session resume` only for recovery) and then verifies the lease, uses `gsd workflow task-finish` / `rubber-duck-receipt` / `pre-pr`, creates `gh pr create --draft`, performs in-branch `close-bundle` only after green Phase 1 CI on `last_code_affecting_head`, runs `gh pr ready`, and releases the session immediately after the sole merge. Route all large output through `gsd shape --format toon` (or `gsd format toon`), use `gsd tokenize --format toon` for budgets, and record `gsd tokenomics --format toon` evidence. The Orchestrator routes; it never supplies `--allow-cascade` or `--skip-rubber-duck-check` on Ship's behalf. `split` retains its existing Plan PR, Ship PR, and post-merge closure PR.
 
 ### Planning-Overlap Mode (when P-001 and P-016 permit)
 
@@ -266,9 +270,9 @@ This step defines only the Orchestrator's own detection-and-routing responsibili
 
 Resolve `workflow.pr_mode` from `.gsd/config.yaml` (default `"combined"`, or explicit `"split"` when human sign-off on a dedicated Stage Plan PR is desired before Ship begins). Across both modes, enforce **one fresh isolated Ship session per shipment** and enforce **semantic-only branch naming (`BRANCH_CONTAINS_BACKLOG_ID`)**: branch slugs (`feat/{capability_slug}`, `plan/{capability_slug}`) MUST NOT contain backlogit artifact IDs (`247-s`, `240-f`, etc.).
 
-* **Mode A — `workflow.pr_mode: "combined"` (Single Stage + Ship PR, Default)**:
+* **Mode A — `workflow.pr_mode: "combined"` (Single Stage + Ship Draft PR, In-Branch Closure, Default)**:
   1. Ensure Stage created or checked out the clean semantic branch `feat/{capability_slug}` from `main`, recorded `custom_fields.implementation_branch: "feat/{capability_slug}"` on the shipment, completed the 1x End-of-Stage Adversarial Review over the plan followed by post-harvest `gsd gate pre-review --base main` (`ART-02`), and committed all Stage planning + harvested `.backlogit/` (or configured `.backlog/`) artifacts onto `feat/{capability_slug}` via direct literal-pathspec commits.
-  2. Verify `gsd gate pipeline-topology --mode agent --shipment {shipment_id} --phase pre_claim --pr-mode combined --json` exits `0` (`pr_mode_staging_admission` verifies `.backlogit/queue/{shipment_id}.md` is cleanly committed on `feat/{capability_slug}`, whether probed from `main` or on `feat/{capability_slug}`; any `.gsd/bootstrap-grants/{shipment_id}.yaml` is consumed by Ship at `ship_pre_claim`), then proceed directly to Step 2 and dispatch **one fresh isolated Ship session per shipment** on `feat/{capability_slug}` so Stage + Ship deliver via a single customer-legible PR.
+  2. Verify `gsd gate pipeline-topology --mode agent --shipment {shipment_id} --phase pre_claim --pr-mode combined --json` exits `0`, then proceed directly to Step 2 and dispatch **one fresh isolated Ship session per shipment** on `feat/{capability_slug}`. Ship must execute the Draft PR -> `close-bundle --in-branch` -> `gh pr ready` lifecycle on that branch; there is no second closure branch or PR.
 
 * **Mode B — `workflow.pr_mode: "split"` (Separate Stage Plan PR -> Ship PR)**:
   After Stage completes and before routing to Ship, publish Stage artifacts through a dedicated Plan PR so human sign-off occurs before Ship begins, and verify they are merged to `main` **and present on the remote**:

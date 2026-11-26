@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +45,50 @@ type LeafDeltaReport struct {
 
 func CaptureLeafDispatchSnapshot(workspace string) (*LeafDispatchSnapshot, error) {
 	return captureLeafDispatchSnapshot(workspace, true)
+}
+
+// LoadLeafDispatchSnapshot safely reads and validates a captured leaf snapshot.
+func LoadLeafDispatchSnapshot(workspace, snapshotPath string) (*LeafDispatchSnapshot, error) {
+	root, err := filepath.Abs(workspace)
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace: %w", err)
+	}
+	resolved, err := ops.ResolveContainedPath(root, snapshotPath)
+	if err != nil {
+		return nil, fmt.Errorf("resolve leaf snapshot: %w", err)
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, errors.New("invalid leaf snapshot path")
+	}
+	rel = filepath.ToSlash(rel)
+	info, err := os.Lstat(resolved)
+	if err != nil || !info.Mode().IsRegular() || isReparsePoint(info) || info.Size() > 64<<20 {
+		return nil, errors.New("leaf snapshot is missing, unsafe, or oversized")
+	}
+	state, err := ops.CaptureFilePreState(root, rel)
+	if err != nil {
+		return nil, fmt.Errorf("read leaf snapshot: %w", err)
+	}
+	if !state.Exists || state.Size > 64<<20 {
+		return nil, errors.New("leaf snapshot read unavailable or oversized")
+	}
+	var snapshot LeafDispatchSnapshot
+	if err := json.Unmarshal(state.RawBytes, &snapshot); err != nil {
+		return nil, fmt.Errorf("decode leaf snapshot: %w", err)
+	}
+	if !validLeafHeadSHA(snapshot.HeadSHA) || snapshot.Scope != leafObservationScope || snapshot.Paths == nil ||
+		snapshot.CapturePath != rel {
+		return nil, errors.New("invalid or mismatched leaf snapshot")
+	}
+	if _, exists := snapshot.Paths[rel]; exists {
+		return nil, errors.New("leaf snapshot path existed before capture")
+	}
+	after, err := ops.CaptureFilePreState(root, rel)
+	if err != nil || !after.Exists || state.SHA256Hex != after.SHA256Hex || state.Mode != after.Mode {
+		return nil, errors.New("leaf snapshot changed during load")
+	}
+	return &snapshot, nil
 }
 
 // PartitionLeafBaselineState classifies dirty/untracked pre-dispatch paths into
@@ -318,14 +363,42 @@ func captureLeafDispatchSnapshot(workspace string, requireCleanGitlinks bool) (*
 }
 
 func ComputeLeafDelta(workspace string, pre *LeafDispatchSnapshot) (*LeafDeltaReport, error) {
+	return computeLeafDeltaAtHead(workspace, pre, "")
+}
+
+// ComputeLeafDeltaAtHead verifies a pre-edit snapshot against a specific
+// descendant commit while retaining the strict current-state delta checks.
+func ComputeLeafDeltaAtHead(workspace string, pre *LeafDispatchSnapshot, committedHead string) (*LeafDeltaReport, error) {
+	committedHead = strings.TrimSpace(committedHead)
+	if committedHead == "" {
+		return nil, errors.New("committed leaf HEAD is required")
+	}
+	return computeLeafDeltaAtHead(workspace, pre, committedHead)
+}
+
+func computeLeafDeltaAtHead(workspace string, pre *LeafDispatchSnapshot, committedHead string) (*LeafDeltaReport, error) {
 	if pre == nil || pre.HeadSHA == "" || pre.Scope != leafObservationScope || pre.Paths == nil {
 		return nil, errors.New("invalid leaf dispatch snapshot")
+	}
+	var expectedHead string
+	if committedHead != "" {
+		resolved, err := carryForwardGit(workspace, 1024, "--no-optional-locks", "rev-parse", "--verify", "--end-of-options", committedHead+"^{commit}")
+		if err != nil {
+			return nil, fmt.Errorf("resolve committed leaf HEAD: %w", err)
+		}
+		expectedHead = strings.TrimSpace(string(resolved))
+		if _, err := carryForwardGit(workspace, 1024, "--no-optional-locks", "merge-base", "--is-ancestor", pre.HeadSHA, expectedHead); err != nil {
+			return nil, errors.New("leaf committed HEAD is not a descendant of snapshot HEAD")
+		}
 	}
 	post, err := captureLeafDispatchSnapshot(workspace, false)
 	if err != nil {
 		return nil, err
 	}
-	if pre.HeadSHA != post.HeadSHA {
+	if expectedHead != "" && post.HeadSHA != expectedHead {
+		return nil, errors.New("leaf committed HEAD changed during verification")
+	}
+	if expectedHead == "" && pre.HeadSHA != post.HeadSHA {
 		return nil, errors.New("leaf dispatch HEAD changed")
 	}
 	changed := map[string]bool{}
@@ -394,6 +467,18 @@ func validLeafPath(name string) bool {
 	return name != "" && name != "." && !strings.ContainsAny(name, "\\\x00") &&
 		!strings.Contains(name, ":") && !path.IsAbs(name) && path.Clean(name) == name &&
 		name != ".." && !strings.HasPrefix(name, "../")
+}
+
+func validLeafHeadSHA(value string) bool {
+	if len(value) != 40 {
+		return false
+	}
+	for _, ch := range value {
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func excludedLeafRuntimePath(name string) bool {

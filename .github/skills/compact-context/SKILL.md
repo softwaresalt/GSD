@@ -14,7 +14,7 @@ This skill is a **mandatory workflow step** invoked explicitly by the stage or s
 Invoke as part of the standard workflow:
 
 * **Stage or Ship agent**: When checkpoint count for a feature or chore exceeds 10 (mandatory trigger)
-* **Ship agent**: At every post-merge closure (mandatory per-merge trigger — **P-020**), after writing the session memory summary
+* **Ship agent**: At every release closure (mandatory per-merge trigger — **P-020**), after writing the session memory summary — in `combined` mode during Phase 2 on the Draft PR branch before `gh pr ready`, and in `split` mode during post-merge closure
 * **Manual**: When `docs/memory/` file count > 40, total size > 500 KB, or the operator requests it
 
 > **Invocation is mandatory; candidate selection is threshold-gated.** P-020 mandates
@@ -22,15 +22,27 @@ Invoke as part of the standard workflow:
 > heavy compaction: the **candidate selection** below stays threshold-gated
 > (`threshold_days`, `max_files`, `max_size_kb`; active checkpoints are never
 > compacted). One candidate is intended per merge — the just-closed release unit's
-> memory qualifies under the completed-work rule (Phase 2, "completed feature or
-> chore") — so the guaranteed call performs a **bounded, cheap Tier-1 consolidation**
+> memory (`phase: in_branch_closed`) or completed closure document qualifies under
+> the completed-work rule — so the guaranteed call performs a **bounded, cheap Tier-1 consolidation**
 > of that fresh memory (the intended post-merge floor), degrading to a scan-only
 > no-op only when no completed-work memory exists and nothing else exceeds the
 > thresholds.
 
+### Required Threshold Preflight (`74AF1E14`)
+
+Run `gsd compact-context --check --format toon` before invoking compaction. The result is
+authoritative: `candidates_found: false` with `threshold_noop` satisfies the P-020 invocation floor
+without an LLM compaction pass; `candidates_found: true` requires the skill phases below. In
+`combined` mode this check/skill work is committed in-branch with
+`docs/closure/{shipment_id}-{feature_id}-closure.md` before the PR is promoted. `split` mode
+retains the post-merge artifact and closure PR. Shape reports with `gsd shape --format toon`,
+budget-check them with `gsd tokenize --format toon`, and keep the skill bound to the verified
+`gsd session` started by `gsd session acquire` or restored by checkpoint-attested
+`gsd session resume`. This skill never authorizes `--allow-cascade` or `--skip-rubber-duck-check`.
+
 ## Inputs
 
-* `target`: (Optional) One of `memory`, `plans`, `all`. Defaults to `all`.
+* `target`: (Optional) One of `memory`, `plans`, `closure`, `all`. Defaults to `all`.
 * `threshold_days`: (Optional, default 14) Files older than this are candidates for compaction.
 * `max_files`: (Optional, default 40) File count threshold that triggers compaction.
 * `max_size_kb`: (Optional, default 500) Total size threshold in KB.
@@ -53,6 +65,7 @@ Scan the target directories:
 
 * Count files and total size per date subdirectory
 * Identify files older than `threshold_days`
+* Identify fresh completed-work memory marked `phase: in_branch_closed`
 * Cross-reference against active backlog work items (do not compact active task checkpoints)
 
 **Plans** (`docs/plans/`):
@@ -69,10 +82,12 @@ Scan the target directories:
 Mark artifacts as compaction candidates if:
 
 * **Memory files**: Older than threshold AND not referenced by any active work item
-* **Memory files**: Part of a completed feature or chore (all tasks Done)
+* **Memory files**: Part of a completed feature or chore (all tasks Done), including fresh
+  `phase: in_branch_closed` completed-work memory
 * **Memory files**: Superseded by a more recent checkpoint for the same task
 * **Plans**: Feature or chore is complete AND plan has appended review content ready for consolidation
-* **Closure records**: Feature or chore is complete AND more than `threshold_days` old
+* **Closure records**: Feature or chore is complete; a fresh completed closure document is already
+  a candidate and does not need to age past `threshold_days`
 
 ### Phase 3: Compact
 

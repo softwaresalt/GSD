@@ -50,6 +50,17 @@ narration is not required:
 
 ## Workflow
 
+### `74AF1E14` Single-Branch vs Split Dispatch (read first)
+
+Resolve `workflow.pr_mode` before touching the PR:
+
+* **`combined`**: keep `1 Shipment == 1 Branch == 1 PR == 1 Merge`. Start with `gsd session acquire` (or operator-confirmed checkpoint-attested `gsd session resume`), run `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --runner "go test ./..." --format toon`, create `gh pr create --draft`, and only then wait for green hosted Phase 1 CI on `last_code_affecting_head`. Perform Phase 2 `gsd shipment close-bundle ... --in-branch` and closure evidence on the same branch, then push and run `gh pr ready <pr>`. Hosted-review C1 fixes use the explicit `--reanchor-in-branch --allow-reanchor --anchor-sha --delta-proof-passed --review-proof-passed --operator-reason` close-bundle syntax. Merge once with `gh pr merge <pr> --merge`, then run `gsd session release ... --merge-sha ...`; perform zero post-merge git commits.
+* **`split`**: preserve the existing Plan PR, implementation PR, and post-merge closure PR workflow.
+
+Shape diagnostics with `gsd shape --format toon` / `gsd format toon`, verify compact payloads with
+`gsd tokenize --format toon`, and record usage with `gsd tokenomics --format toon`.
+The skill NEVER self-authorizes `--allow-cascade` or `--skip-rubber-duck-check`.
+
 ### Step 1: Prepare the branch
 
 1. Confirm the branch exists locally and is ready to push.
@@ -73,8 +84,8 @@ narration is not required:
 
 ### Step 2: Create or update the pull request
 
-1. Use the GitHub CLI (`gh pr create` or `gh pr edit`) to create or
-   refresh the pull request.
+1. Use the GitHub CLI (`gh pr create --draft` or `gh pr edit` in `combined`; `gh pr create`
+   or `gh pr edit` in `split`) to create or refresh the pull request.
 2. Capture the PR URL, branch, and base branch as the active context.
 3. Reuse an existing PR when the branch already has one instead of
    creating duplicates.
@@ -335,7 +346,8 @@ After a user-approved merge:
 1a. **Confirmed single-checkpoint finalization (`HG-3`)**: Immediately after `gh pr merge --merge` succeeds and `state == "MERGED"` (with a verified two-parent `mergeCommit.oid` ancestor of `origin/main`) is confirmed, run `gsd checkpoint finalize-merged --role <calling_role> [--checkpoint <filename> --confirm] --pr <pr_number>` (`--role stage` or `--role ship`). Without `--checkpoint` and `--confirm`, `gsd checkpoint finalize-merged` runs in strictly read-only inspection mode; when an explicit single checkpoint for the PR session has been selected and confirmed (`--checkpoint <filename> --confirm`), it resolves that named PR-phase checkpoint.
 2. **Branch transition distinction & Semantic-Only Branch Contract (`BRANCH_CONTAINS_BACKLOG_ID`, `HG-5`)**:
    * **Semantic-only branch naming**: Git branch slugs across `feat/{capability_slug}`, `chore/{capability_slug}`, `fix/{capability_slug}`, `plan/{capability_slug}`, and `post-merge/{capability_slug}` MUST use clean customer-meaningful semantic capability slugs ONLY and MUST NOT contain WIT/backlogit artifact IDs (`BRANCH_CONTAINS_BACKLOG_ID`, e.g., never `feat/247-s-foo` or `chore/stage-247-s`).
-   * **Ship implementation PRs (`feat/*`, non-staging `chore/*`)**: **Do NOT checkout `main` and start working on it.** Post-merge closure work belongs on a dedicated semantic `post-merge/{capability_slug}` branch created by the Ship agent. This skill's responsibility ends at reporting the merge result.
+   * **`combined` Ship implementation PRs (`feat/*`, non-staging `chore/*`)**: closure already landed in-branch before `gh pr ready`; remain on the branch through the single merge, then release the session with no post-merge commit. Do not create `post-merge/*`.
+   * **`split` Ship implementation PRs**: **Do NOT checkout `main` and start working on it.** Retain the dedicated semantic `post-merge/{capability_slug}` branch created by the Ship agent. This skill's responsibility ends at reporting the implementation merge result.
    * **Plan-publication and staging PRs (`plan/{capability_slug}`)**: Automatically invoke `gsd op git sync-main --default-branch main` to stash dirty P-011 carry-forward files, switch back to `main`, fast-forward `main` via `git pull --ff-only origin main`, and restore stashed carry-forward state with `git stash apply --index` and digest verification so the workspace returns to synchronized `main` ready for downstream handoff.
 3. Delete the feature branch only when that cleanup is requested or
    already part of the chosen PR flow.

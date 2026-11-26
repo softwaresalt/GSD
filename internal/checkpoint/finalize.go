@@ -226,8 +226,10 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 	}
 
 	runner := defaultCommandRunner
+	customRunner := false
 	if len(ghRunner) > 0 && ghRunner[0] != nil {
 		runner = ghRunner[0]
+		customRunner = true
 	}
 
 	var expectedSHA string
@@ -328,6 +330,12 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 	if _, err := gates.ValidateClosureID(shipmentID, "shipment_id"); err != nil {
 		return TerminalProof{}, fmt.Errorf("invalid shipment_id %q: %w", shipmentID, err)
 	}
+	featureID := extractStringField(rec.Context, "feature_id")
+	if featureID != "" {
+		if _, err := gates.ValidateClosureID(featureID, "feature_id"); err != nil {
+			return TerminalProof{}, fmt.Errorf("invalid feature_id %q: %w", featureID, err)
+		}
+	}
 	backlogRoot, err := backlogroot.Resolve(workspace, nil)
 	if err != nil {
 		return TerminalProof{}, fmt.Errorf("resolve backlog root: %w", err)
@@ -336,23 +344,19 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 	if err != nil {
 		return TerminalProof{}, fmt.Errorf("resolve workspace: %w", err)
 	}
-	archivePath, err := filepath.Abs(filepath.Join(backlogRoot, "archive", shipmentID+".md"))
+	absBacklogRoot, err := filepath.Abs(backlogRoot)
 	if err != nil {
-		return TerminalProof{}, fmt.Errorf("resolve archive path: %w", err)
+		return TerminalProof{}, fmt.Errorf("resolve backlog root path: %w", err)
 	}
-	archiveBytes, _, err := ops.ReadContainedReviewFile(absWS, archivePath, 4<<20)
+	archivePath := filepath.Join(absBacklogRoot, "archive", shipmentID+".md")
+	archiveRel, err := filepath.Rel(absWS, archivePath)
 	if err != nil {
-		return TerminalProof{}, fmt.Errorf("read archived shipment record %s: %w", archivePath, err)
+		return TerminalProof{}, fmt.Errorf("resolve archived shipment path: %w", err)
 	}
-	shipFM, err := parseMarkdownFrontmatter(archiveBytes)
-	if err != nil {
-		return TerminalProof{}, fmt.Errorf("parse archived shipment frontmatter %s: %w", archivePath, err)
+	if strings.HasPrefix(archiveRel, "..") {
+		return TerminalProof{}, fmt.Errorf("archived shipment path %s is outside workspace", archivePath)
 	}
-	statusVal, _ := shipFM["status"].(string)
-	archivedStatusVal, _ := shipFM["archived_status"].(string)
-	if !isArchivedShipmentStatusValid(statusVal, archivedStatusVal) {
-		return TerminalProof{}, fmt.Errorf("archived shipment %s has status=%q archived_status=%q (require shipped)", shipmentID, statusVal, archivedStatusVal)
-	}
+	archiveRelSlash := filepath.ToSlash(archiveRel)
 
 	closureDir, err := gates.ResolveClosureDir(workspace)
 	if err != nil {
@@ -371,38 +375,153 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 		return TerminalProof{}, fmt.Errorf("checkpoint %s has invalid baseRef %q", filename, baseRef)
 	}
 
-	// Verify closure artifact is committed on origin/<baseRefName> and passes gates.ClosureArtifactComplete.
-	lsRes, err := runner(ctx, workspace, []string{"git", "ls-tree", "--name-only", "origin/" + baseRef + ":" + closureRelSlash})
+	originRef := "origin/" + baseRef
+	revRes, err := runner(ctx, workspace, []string{"git", "rev-parse", "--verify", originRef + "^{commit}"})
+	baseResolved := err == nil && revRes.ExitCode == 0
+	if !baseResolved && !customRunner {
+		return TerminalProof{}, fmt.Errorf("resolve immutable base commit %s^{commit} failed", originRef)
+	}
+	baseCommitSHA := strings.TrimSpace(string(revRes.Stdout))
+	if baseResolved && !hexOIDPattern.MatchString(baseCommitSHA) {
+		return TerminalProof{}, fmt.Errorf("origin base commit %s resolved to invalid SHA %q", originRef, baseCommitSHA)
+	}
+	if baseResolved && featureID == "" {
+		return TerminalProof{}, fmt.Errorf("checkpoint %s in phase %q has no feature_id in context", filename, rec.Phase)
+	}
+	if !baseResolved {
+		baseCommitSHA = strings.Repeat("0", 40)
+	}
+
+	// Verify closure artifact and all supporting blobs against one immutable base commit.
+	lsRes, err := runner(ctx, workspace, []string{"git", "ls-tree", "--name-only", baseCommitSHA + ":" + closureRelSlash})
 	if err != nil || lsRes.ExitCode != 0 {
-		return TerminalProof{}, fmt.Errorf("list closure artifacts on origin/%s:%s failed", baseRef, closureRelSlash)
+		return TerminalProof{}, fmt.Errorf("list closure artifacts on %s:%s failed", baseCommitSHA, closureRelSlash)
 	}
 	prefix := shipmentID + "-"
-	suffix := "-post-merge-closure.md"
-	var matchedNames []string
+	type closureCandidate struct {
+		name       string
+		featureID  string
+		isInBranch bool
+	}
+	var matchedNames []closureCandidate
 	for _, line := range strings.Split(strings.ReplaceAll(string(lsRes.Stdout), "\r\n", "\n"), "\n") {
 		name := strings.TrimSpace(line)
-		if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix) {
-			matchedNames = append(matchedNames, name)
+		matchedShipmentID, matchedFeatureID, inBranch, ok := gates.MatchCanonicalClosureFilename(name)
+		if ok && matchedShipmentID == shipmentID &&
+			(featureID == "" || matchedFeatureID == featureID) &&
+			strings.HasPrefix(name, prefix) {
+			matchedNames = append(matchedNames, closureCandidate{name: name, featureID: matchedFeatureID, isInBranch: inBranch})
 		}
 	}
-	sort.Strings(matchedNames)
+	sort.Slice(matchedNames, func(i, j int) bool {
+		if matchedNames[i].isInBranch != matchedNames[j].isInBranch {
+			return matchedNames[i].isInBranch
+		}
+		return matchedNames[i].name < matchedNames[j].name
+	})
 	if len(matchedNames) == 0 {
-		return TerminalProof{}, fmt.Errorf("no committed closure artifact for %s found on origin/%s:%s", shipmentID, baseRef, closureRelSlash)
+		identity := shipmentID
+		if featureID != "" {
+			identity += "-" + featureID
+		}
+		return TerminalProof{}, fmt.Errorf("no committed closure artifact for %s found on %s:%s", identity, baseCommitSHA, closureRelSlash)
 	}
-	chosenRel := closureRelSlash + "/" + matchedNames[0]
-	showRes, err := runner(ctx, workspace, []string{"git", "show", "origin/" + baseRef + ":" + chosenRel})
-	if err != nil || showRes.ExitCode != 0 {
-		return TerminalProof{}, fmt.Errorf("read committed closure artifact origin/%s:%s failed", baseRef, chosenRel)
+	chosen := matchedNames[0]
+	chosenRel := closureRelSlash + "/" + chosen.name
+	closureRes, closureErr := runner(ctx, workspace, []string{"git", "show", baseCommitSHA + ":" + chosenRel})
+	if closureErr != nil || closureRes.ExitCode != 0 {
+		return TerminalProof{}, fmt.Errorf("read committed closure artifact %s:%s failed", baseCommitSHA, chosenRel)
 	}
-	closureFM, err := parseMarkdownFrontmatter(showRes.Stdout)
+	closureFM, err := parseMarkdownFrontmatter(closureRes.Stdout)
 	if err != nil {
 		return TerminalProof{}, fmt.Errorf("parse committed closure artifact %s: %w", chosenRel, err)
+	}
+	declaredShipment, shipmentOK := closureFM["shipment_id"].(string)
+	declaredFeature, featureOK := closureFM["feature_id"].(string)
+	if !shipmentOK || declaredShipment != shipmentID {
+		return TerminalProof{}, fmt.Errorf("committed closure artifact %s shipment_id must equal %q", chosenRel, shipmentID)
+	}
+	if !featureOK || declaredFeature != chosen.featureID || (featureID != "" && declaredFeature != featureID) {
+		return TerminalProof{}, fmt.Errorf("committed closure artifact %s feature_id must equal %q", chosenRel, chosen.featureID)
+	}
+	declaredEvidence, declaresEvidence := closureFM["close_evidence"].(string)
+	declaredEvidence = strings.TrimSpace(declaredEvidence)
+	if _, present := closureFM["close_evidence"]; present && (!declaresEvidence || declaredEvidence == "") {
+		return TerminalProof{}, fmt.Errorf("committed closure artifact %s has invalid close_evidence", chosenRel)
+	}
+	if !baseResolved && (chosen.isInBranch || declaresEvidence) {
+		return TerminalProof{}, fmt.Errorf("resolve immutable base commit %s^{commit} failed", originRef)
 	}
 	if !gates.ClosureArtifactComplete(closureFM) {
 		return TerminalProof{}, fmt.Errorf("committed closure artifact %s does not satisfy gates.ClosureArtifactComplete", chosenRel)
 	}
-	if vr := gates.ValidateClosureConditions(closureFM, false); !vr.Passed {
-		return TerminalProof{}, fmt.Errorf("committed closure artifact %s has invalid closure conditions: %s", chosenRel, strings.Join(vr.Violations, "; "))
+	if conditions := gates.ValidateClosureConditions(closureFM, false); !conditions.Passed {
+		return TerminalProof{}, fmt.Errorf("committed closure artifact %s does not satisfy gates.ClosureArtifactComplete: %s", chosenRel, strings.Join(conditions.Violations, "; "))
+	}
+
+	archiveRes, archiveErr := runner(ctx, workspace, []string{"git", "show", baseCommitSHA + ":" + archiveRelSlash})
+	archiveRaw := []byte(nil)
+	if archiveErr == nil && archiveRes.ExitCode == 0 {
+		archiveRaw = archiveRes.Stdout
+	} else if chosen.isInBranch {
+		return TerminalProof{}, fmt.Errorf("read committed archived shipment %s:%s failed", baseCommitSHA, archiveRelSlash)
+	}
+	validateArchivedShipment := func(raw []byte, legacy bool) error {
+		archiveFM, parseErr := parseMarkdownFrontmatter(raw)
+		if parseErr != nil {
+			return fmt.Errorf("parse archived shipment %s: %w", archiveRelSlash, parseErr)
+		}
+		id, _ := archiveFM["id"].(string)
+		if id != shipmentID {
+			return fmt.Errorf("archived shipment %s id must equal %q", archiveRelSlash, shipmentID)
+		}
+		status, _ := archiveFM["status"].(string)
+		archivedStatus, _ := archiveFM["archived_status"].(string)
+		if legacy && (status != "archived" || archivedStatus != "shipped") {
+			return fmt.Errorf("archived shipment %s must have status=archived and archived_status=shipped", archiveRelSlash)
+		}
+		if !legacy && status != "shipped" && !(status == "archived" && archivedStatus == "shipped") {
+			return fmt.Errorf("archived shipment %s is not shipped", archiveRelSlash)
+		}
+		return nil
+	}
+	if !chosen.isInBranch {
+		legacyArchiveErr := validateArchivedShipment(archiveRaw, true)
+		if legacyArchiveErr != nil {
+			worktreeRaw, _, readErr := ops.ReadContainedReviewFile(absWS, archiveRelSlash, 4<<20)
+			if readErr != nil || validateArchivedShipment(worktreeRaw, true) != nil {
+				return TerminalProof{}, legacyArchiveErr
+			}
+			archiveRaw = worktreeRaw
+		}
+	} else if err := validateArchivedShipment(archiveRaw, false); err != nil {
+		return TerminalProof{}, err
+	}
+
+	evidenceRel := closureRelSlash + "/evidence/" + shipmentID + "-" + chosen.featureID + "-close-evidence.json"
+	if declaresEvidence && declaredEvidence != evidenceRel {
+		return TerminalProof{}, fmt.Errorf("committed closure artifact %s close_evidence %q must equal canonical contained path %q", chosenRel, declaredEvidence, evidenceRel)
+	}
+	if _, err := ops.ResolveContainedPath(workspace, evidenceRel); err != nil {
+		return TerminalProof{}, fmt.Errorf("resolve committed close evidence path %q: %w", evidenceRel, err)
+	}
+	evidenceRes, evidenceErr := runner(ctx, workspace, []string{"git", "show", baseCommitSHA + ":" + evidenceRel})
+	evidenceRaw := []byte(nil)
+	if evidenceErr == nil && evidenceRes.ExitCode == 0 {
+		evidenceRaw = evidenceRes.Stdout
+	} else if chosen.isInBranch || declaresEvidence {
+		return TerminalProof{}, fmt.Errorf("read committed close evidence %s:%s failed", baseCommitSHA, evidenceRel)
+	}
+
+	bundle := gates.ValidateClosureBundleBytes(chosen.name, closureRes.Stdout, evidenceRaw, archiveRaw, shipmentID)
+	if !bundle.Passed {
+		return TerminalProof{}, fmt.Errorf("committed closure bundle %s is invalid: %s", chosenRel, strings.Join(bundle.Violations, "; "))
+	}
+	if bundle.LastCodeAffectingHead != "" {
+		ancestorRes, err := runner(ctx, workspace, []string{"git", "merge-base", "--is-ancestor", bundle.LastCodeAffectingHead, baseCommitSHA})
+		if err != nil || ancestorRes.ExitCode != 0 {
+			return TerminalProof{}, fmt.Errorf("last_code_affecting_head %s is not an ancestor of immutable base commit %s", bundle.LastCodeAffectingHead, baseCommitSHA)
+		}
 	}
 
 	return TerminalProof{

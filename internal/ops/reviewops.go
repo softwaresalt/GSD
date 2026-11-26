@@ -26,6 +26,25 @@ func validDispatchMode(mode string) bool { return slices.Contains(dispatchModes,
 
 const bodyFileREDMarker = "224.004-T:TestReviewOperations_BodyFileReadSourceAllowList"
 
+// AcquireOSLockFileInRoot acquires an OS-backed lock within dirRoot.
+func AcquireOSLockFileInRoot(ctx context.Context, dirRoot *os.Root, lockLeaf string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	release, err := acquireOSLockFileInRoot(dirRoot, lockLeaf)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
 // ReadAllowedArtifactBodyFile validates bodyFile against the workspace docs/scratch
 // allowlist on its cleaned lexical workspace-relative path and reads it via
 // single-link, no-follow handle checks.

@@ -32,6 +32,8 @@ const (
 	TokenWorktreeTopologyUnavailable     = "WORKTREE_TOPOLOGY_UNAVAILABLE"
 	TokenStagingManifestNotOnMain        = "STAGING_MANIFEST_NOT_ON_MAIN"
 	TokenWorkflowPRModeInvalid           = "WORKFLOW_PR_MODE_INVALID"
+	TokenCombinedInBranchClosurePending  = "COMBINED_IN_BRANCH_CLOSURE_PENDING_PHASE_2"
+	TokenCombinedInBranchClosureInvalid  = "COMBINED_IN_BRANCH_CLOSURE_INVALID"
 )
 
 // HasConfiguredWorkflowPRMode reports whether <workspace>/.gsd/config.yaml declares
@@ -166,6 +168,17 @@ func EvaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride
 	if len(defs) > 0 && defs[0] != "" {
 		defBranch = defs[0]
 	}
+	combinedPhaseOne := mode == "combined" && phase == "lifecycle" && combinedClosurePhaseOneOnDisk(wsAbs, shipmentID)
+	if mode == "combined" && phase == "lifecycle" && !combinedPhaseOne {
+		proof := VerifyCombinedInBranchClosureProof(wsAbs, relBacklog, shipmentID, prModeOverride)
+		proof.Name = check.Name
+		if proof.Status != "pass" {
+			return proof
+		}
+		check.Details["combined_closure_proof"] = proof.Details
+		check.Message = "combined PR mode committed in-branch closure proof verified"
+		return check
+	}
 
 	if mode == "split" {
 		targetRef := defBranch
@@ -260,13 +273,20 @@ func EvaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride
 		check.Message = fmt.Sprintf("combined PR mode requires %s to be committed on branch HEAD in phase %s", manifestRel, phase)
 		return check
 	}
-	if phase == "pre_claim" {
+	if phase == "pre_claim" || combinedPhaseOne {
 		if dirty, rc := runGit("status", "--porcelain", "--", manifestRel); rc != 0 || dirty != "" {
 			check.Status = "blocked"
 			check.Token = TokenStagingManifestNotOnMain
-			check.Message = fmt.Sprintf("combined PR mode requires clean committed %s before Ship pre_claim", manifestRel)
+			check.Message = fmt.Sprintf("combined PR mode requires clean committed %s before Ship %s", manifestRel, phase)
 			return check
 		}
+	}
+	if combinedPhaseOne {
+		fetched := verifyCombinedFetchedDefaultBranch(wsAbs, check.Name)
+		if fetched.Status != "pass" {
+			return fetched
+		}
+		check.Details["combined_default_branch"] = fetched.Details
 	}
 	check.Message = fmt.Sprintf("combined PR mode verified committed %s on branch %s", manifestRel, curBranch)
 	return check
@@ -327,6 +347,80 @@ func topologyRecordsForID(records []topologyBacklogRecord, id string) []topology
 		}
 	}
 	return matches
+}
+
+func combinedClosurePhaseOneOnDisk(workspace, shipmentID string) bool {
+	records, err := topologyBacklogRecords(workspace)
+	if err != nil {
+		return false
+	}
+	queueActive := false
+	for _, record := range records {
+		if record.id != shipmentID {
+			continue
+		}
+		if record.location == "archive" {
+			return false
+		}
+		if record.location != "queue" || record.err != nil {
+			continue
+		}
+		if record.fm["artifact_type"] == "shipment" && record.fm["status"] == "active" {
+			queueActive = true
+		}
+	}
+	return queueActive
+}
+
+func verifyCombinedFetchedDefaultBranch(wsAbs, checkName string) TopologyCheck {
+	check := TopologyCheck{
+		Name: checkName, Status: "pass",
+		Message: "combined PR mode fetched default branch verified",
+		Details: map[string]any{},
+	}
+	block := func(message string) TopologyCheck {
+		check.Status, check.Token, check.Message = "blocked", TokenStagingManifestNotOnMain, message
+		return check
+	}
+	runGit := func(args ...string) (string, int) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		result, execErr := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+			Allowlist: []string{"git"}, Argv: append([]string{"git"}, args...), Dir: wsAbs, Env: SanitizedGitEnv(),
+		})
+		if execErr != nil {
+			return "", 1
+		}
+		return strings.TrimSpace(string(result.Stdout)), result.ExitCode
+	}
+	defs := workspaceDefaultBranches(wsAbs)
+	defBranch := "main"
+	if len(defs) > 0 && defs[0] != "" {
+		defBranch = defs[0]
+	}
+	targetRef := "refs/remotes/origin/" + defBranch
+	if _, rc := runGit("remote", "get-url", "origin"); rc != 0 {
+		if !AllowCombinedClosureLocalOnlyProof {
+			return block("combined PR mode requires an origin remote and fetched default branch")
+		}
+		targetRef = "refs/heads/" + defBranch
+	}
+	targetSHA, rc := runGit("rev-parse", "--verify", "--quiet", targetRef+"^{commit}")
+	if rc != 0 && AllowCombinedClosureLocalOnlyProof {
+		targetRef = "refs/heads/" + defBranch
+		targetSHA, rc = runGit("rev-parse", "--verify", "--quiet", targetRef+"^{commit}")
+	}
+	if rc != 0 || targetSHA == "" {
+		return block(fmt.Sprintf("combined PR mode requires fetched %s", targetRef))
+	}
+	mergeBase, rc := runGit("merge-base", "HEAD", targetSHA)
+	if rc != 0 || mergeBase == "" {
+		return block("combined PR mode could not resolve merge-base between HEAD and default branch")
+	}
+	check.Details["target_ref"] = targetRef
+	check.Details["target_commit"] = targetSHA
+	check.Details["merge_base"] = mergeBase
+	return check
 }
 
 func EvaluateShipmentSequencingAndReadiness(workspace, shipmentID, phase string) (string, TopologyCheck) {
@@ -415,7 +509,190 @@ func ambientBacklogLayoutAbsent(workspace string) bool {
 	return len(DiscoverBacklogDirs(workspace)) == 0
 }
 
+// AllowCombinedClosureLocalOnlyProof is an explicit test seam for hermetic
+// repositories that intentionally have no origin remote. Production callers
+// must leave it false so unfetched origin refs fail closed.
+var AllowCombinedClosureLocalOnlyProof bool
+
+// VerifyCombinedInBranchClosureProof verifies the committed, branch-bound
+// Phase-3 closure bundle used by combined PR mode.
+func VerifyCombinedInBranchClosureProof(wsAbs, relBacklog, shipmentID, prModeOverride string) TopologyCheck {
+	check := TopologyCheck{
+		Name: "combined_in_branch_closure_proof", Status: "pass",
+		Message: "combined in-branch closure proof verified",
+		Details: map[string]any{},
+	}
+	block := func(token, message string) TopologyCheck {
+		check.Status, check.Token, check.Message = "blocked", token, message
+		return check
+	}
+	mode, err := ResolveWorkflowPRMode(wsAbs, prModeOverride)
+	if err != nil {
+		return block(TokenWorkflowPRModeInvalid, err.Error())
+	}
+	if mode != "combined" {
+		check.Status, check.Message = "pass", "combined in-branch proof not applicable to "+mode+" PR mode"
+		return check
+	}
+	if !safeBacklogID(shipmentID) {
+		return block(TokenCombinedInBranchClosureInvalid, "shipment ID is not a safe backlog identifier")
+	}
+	if relBacklog == "" || filepath.IsAbs(relBacklog) || strings.HasPrefix(relBacklog, "..") {
+		return block(TokenCombinedInBranchClosureInvalid, "backlog path is not workspace-relative")
+	}
+	runGit := func(args ...string) (string, int, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		result, execErr := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+			Allowlist: []string{"git"}, Argv: append([]string{"git"}, args...), Dir: wsAbs, Env: SanitizedGitEnv(),
+		})
+		if execErr != nil {
+			return "", 1, execErr
+		}
+		return strings.TrimSpace(string(result.Stdout)), result.ExitCode, nil
+	}
+	resolveCommit := func(ref string) (string, error) {
+		out, rc, runErr := runGit("rev-parse", "--verify", "--quiet", ref+"^{commit}")
+		if runErr != nil || rc != 0 || !regexp.MustCompile(`^[0-9a-fA-F]{40,64}$`).MatchString(out) {
+			return "", fmt.Errorf("resolve %s: git rev-parse failed", ref)
+		}
+		return out, nil
+	}
+	defs := workspaceDefaultBranches(wsAbs)
+	defBranch := "main"
+	if len(defs) > 0 && defs[0] != "" {
+		defBranch = defs[0]
+	}
+	remoteRef := "refs/remotes/origin/" + defBranch
+	targetRef := remoteRef
+	if _, rc, _ := runGit("remote", "get-url", "origin"); rc != 0 {
+		if !AllowCombinedClosureLocalOnlyProof {
+			return block(TokenStagingManifestNotOnMain, "combined PR mode requires an origin remote and fetched default branch")
+		}
+		targetRef = "refs/heads/" + defBranch
+	}
+	if AllowCombinedClosureLocalOnlyProof {
+		if _, rc, _ := runGit("rev-parse", "--verify", "--quiet", remoteRef+"^{commit}"); rc != 0 {
+			targetRef = "refs/heads/" + defBranch
+		}
+	}
+	targetSHA, err := resolveCommit(targetRef)
+	if err != nil {
+		return block(TokenStagingManifestNotOnMain, fmt.Sprintf("combined PR mode requires fetched %s: %v", targetRef, err))
+	}
+	mergeBase, rc, runErr := runGit("merge-base", "HEAD", targetSHA)
+	if runErr != nil || rc != 0 || mergeBase == "" {
+		return block(TokenStagingManifestNotOnMain, "combined PR mode could not resolve merge-base between HEAD and default branch")
+	}
+	check.Details["target_ref"] = targetRef
+	check.Details["target_commit"] = targetSHA
+	check.Details["merge_base"] = mergeBase
+
+	archiveRel := filepath.ToSlash(filepath.Join(relBacklog, "archive", shipmentID+".md"))
+	queueRel := filepath.ToSlash(filepath.Join(relBacklog, "queue", shipmentID+".md"))
+	ensureAbsent := func(commit string) TopologyCheck {
+		out, lsRC, lsErr := runGit("ls-tree", "-r", "--name-only", commit, "--", archiveRel)
+		if lsErr != nil || lsRC != 0 {
+			return block(TokenStagingManifestNotOnMain, fmt.Sprintf("cannot prove %s absent from %s", archiveRel, commit))
+		}
+		if strings.TrimSpace(out) != "" {
+			return block(TokenStagingManifestNotOnMain, fmt.Sprintf("%s already exists in resolved %s tree", archiveRel, commit))
+		}
+		return TopologyCheck{Status: "pass"}
+	}
+	for _, commit := range []string{targetSHA, mergeBase} {
+		if absent := ensureAbsent(commit); absent.Status != "pass" {
+			return absent
+		}
+	}
+	if localDefault, rc, _ := runGit("rev-parse", "--verify", "--quiet", "refs/heads/"+defBranch+"^{commit}"); rc == 0 && localDefault != targetSHA {
+		if absent := ensureAbsent(localDefault); absent.Status != "pass" {
+			return absent
+		}
+	}
+	history, rc, runErr := runGit("log", "-n", "1", "--format=%H", mergeBase+"..HEAD", "--", queueRel)
+	if runErr != nil || rc != 0 || history == "" {
+		return block(TokenStagingManifestNotOnMain, fmt.Sprintf("%s is not evidenced in %s..HEAD history", queueRel, mergeBase))
+	}
+
+	archiveAtHEAD, rc, runErr := runGit("ls-tree", "-r", "--name-only", "HEAD", "--", archiveRel)
+	if runErr != nil || rc != 0 {
+		return block(TokenCombinedInBranchClosureInvalid, "cannot inspect committed archive record at HEAD")
+	}
+	if strings.TrimSpace(archiveAtHEAD) == "" {
+		return block(TokenCombinedInBranchClosurePending, "Phase 2 is pending: committed in-branch closure bundle is not yet at HEAD")
+	}
+	queueAtHEAD, rc, runErr := runGit("ls-tree", "-r", "--name-only", "HEAD", "--", queueRel)
+	if runErr != nil || rc != 0 {
+		return block(TokenCombinedInBranchClosureInvalid, "cannot inspect committed queue record at HEAD")
+	}
+	if strings.TrimSpace(queueAtHEAD) != "" {
+		return block(TokenCombinedInBranchClosureInvalid, "queue shipment record remains committed at HEAD after in-branch closure")
+	}
+	closureDir, err := ResolveClosureDir(wsAbs)
+	if err != nil {
+		return block(TokenCombinedInBranchClosureInvalid, "cannot resolve closure directory: "+err.Error())
+	}
+	closureRel, err := filepath.Rel(wsAbs, closureDir)
+	if err != nil || strings.HasPrefix(closureRel, "..") {
+		return block(TokenCombinedInBranchClosureInvalid, "closure directory escapes workspace")
+	}
+	closureRel = filepath.ToSlash(closureRel)
+	closureNames, rc, runErr := runGit("ls-tree", "-r", "--name-only", "HEAD", "--", closureRel)
+	if runErr != nil || rc != 0 {
+		return block(TokenCombinedInBranchClosureInvalid, "cannot list committed closure artifacts at HEAD")
+	}
+	var closureMatches []string
+	for _, name := range strings.Split(closureNames, "\n") {
+		name = strings.TrimSpace(name)
+		if name == "" || filepath.ToSlash(filepath.Dir(name)) != closureRel {
+			continue
+		}
+		matchedShipment, _, isInBranch, ok := MatchCanonicalClosureFilename(filepath.Base(name))
+		if ok && isInBranch && matchedShipment == shipmentID {
+			closureMatches = append(closureMatches, name)
+		}
+	}
+	if len(closureMatches) != 1 {
+		return block(TokenCombinedInBranchClosureInvalid, fmt.Sprintf("HEAD requires exactly one committed in-branch closure for %s; found %d", shipmentID, len(closureMatches)))
+	}
+	readHEAD := func(path string) ([]byte, TopologyCheck) {
+		out, rc, runErr := runGit("show", "HEAD:"+path)
+		if runErr != nil || rc != 0 {
+			return nil, block(TokenCombinedInBranchClosureInvalid, "cannot read committed HEAD:"+path)
+		}
+		return []byte(out), TopologyCheck{Status: "pass"}
+	}
+	closureRaw, readCheck := readHEAD(closureMatches[0])
+	if readCheck.Status != "pass" {
+		return readCheck
+	}
+	_, featureID, _, _ := MatchCanonicalClosureFilename(filepath.Base(closureMatches[0]))
+	evidenceRel := closureRel + "/evidence/" + shipmentID + "-" + featureID + "-close-evidence.json"
+	evidenceRaw, readCheck := readHEAD(evidenceRel)
+	if readCheck.Status != "pass" {
+		return readCheck
+	}
+	archivedRaw, readCheck := readHEAD(archiveRel)
+	if readCheck.Status != "pass" {
+		return readCheck
+	}
+	bundle := ValidateClosureBundleBytes(filepath.Base(closureMatches[0]), closureRaw, evidenceRaw, archivedRaw, shipmentID)
+	if !bundle.Passed {
+		return block(TokenCombinedInBranchClosureInvalid, "committed closure bundle invalid: "+strings.Join(bundle.Violations, "; "))
+	}
+	ancestor, rc, runErr := runGit("merge-base", "--is-ancestor", bundle.LastCodeAffectingHead, "HEAD")
+	if runErr != nil || rc != 0 || ancestor != "" {
+		return block(TokenCombinedInBranchClosureInvalid, "last_code_affecting_head is not an ancestor of committed HEAD")
+	}
+	return check
+}
+
 func EvaluateActiveShipmentInvariant(workspace, shipmentID, phase string) TopologyCheck {
+	return EvaluateActiveShipmentInvariantWithPRMode(workspace, shipmentID, phase, "")
+}
+
+func evaluateActiveShipmentInvariantLegacy(workspace, shipmentID, phase string) TopologyCheck {
 	check := TopologyCheck{Name: "active_shipment_invariant", Status: "pass", Message: "active shipment invariant verified"}
 	block := func(token, message string) TopologyCheck {
 		check.Status, check.Token, check.Message = "blocked", token, message
@@ -478,6 +755,83 @@ func EvaluateActiveShipmentInvariant(workspace, shipmentID, phase string) Topolo
 		return check
 	}
 	return block(TokenActiveShipmentInvariantViolated, fmt.Sprintf("target shipment %s is not the sole active shipment", shipmentID))
+}
+
+// EvaluateActiveShipmentInvariantWithPRMode applies the active-shipment legacy
+// invariant and the committed combined-mode in-branch closure proof at external
+// lifecycle and ambient checkpoints.
+func EvaluateActiveShipmentInvariantWithPRMode(workspace, shipmentID, phase, prModeOverride string) TopologyCheck {
+	mode, err := ResolveWorkflowPRMode(workspace, prModeOverride)
+	if err != nil {
+		return TopologyCheck{
+			Name: "active_shipment_invariant", Status: "blocked",
+			Token: TokenWorkflowPRModeInvalid, Message: err.Error(),
+		}
+	}
+	strictCombinedProof := HasConfiguredWorkflowPRMode(workspace) || prModeOverride != ""
+	if strictCombinedProof && mode == "combined" && shipmentID != "" && (phase == "lifecycle" || phase == "ambient") {
+		legacy := evaluateActiveShipmentInvariantLegacy(workspace, shipmentID, phase)
+		if combinedClosurePhaseOneOnDisk(workspace, shipmentID) {
+			staging := EvaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride)
+			if staging.Status != "pass" {
+				staging.Name = "active_shipment_invariant"
+				return staging
+			}
+			if legacy.Status != "pass" {
+				return legacy
+			}
+			fetched := verifyCombinedFetchedDefaultBranch(workspace, "active_shipment_invariant")
+			if fetched.Status != "pass" {
+				return fetched
+			}
+			legacy.Details["combined_default_branch"] = fetched.Details
+			return legacy
+		}
+		wsAbs, absErr := filepath.Abs(workspace)
+		if absErr != nil {
+			return TopologyCheck{
+				Name: "active_shipment_invariant", Status: "blocked",
+				Token: TokenCombinedInBranchClosureInvalid, Message: absErr.Error(),
+			}
+		}
+		backlogDir, rootErr := backlogroot.Resolve(wsAbs, nil)
+		if rootErr != nil {
+			return TopologyCheck{
+				Name: "active_shipment_invariant", Status: "blocked",
+				Token: TokenCombinedInBranchClosureInvalid, Message: rootErr.Error(),
+			}
+		}
+		relBacklog, relErr := filepath.Rel(wsAbs, backlogDir)
+		if relErr != nil || relBacklog == ".." || strings.HasPrefix(relBacklog, ".."+string(filepath.Separator)) {
+			return TopologyCheck{
+				Name: "active_shipment_invariant", Status: "blocked",
+				Token: TokenCombinedInBranchClosureInvalid, Message: "backlog root escapes workspace",
+			}
+		}
+		proof := VerifyCombinedInBranchClosureProof(wsAbs, relBacklog, shipmentID, prModeOverride)
+		proof.Name = "active_shipment_invariant"
+		if proof.Status != "pass" {
+			return proof
+		}
+		records, scanErr := topologyBacklogRecords(workspace)
+		if scanErr != nil {
+			proof.Status, proof.Token = "blocked", TokenActiveShipmentInvariantViolated
+			proof.Message = scanErr.Error()
+			return proof
+		}
+		for _, record := range records {
+			if record.location != "queue" || (record.fm["artifact_type"] != "shipment" && !shipmentIDSuffixRe.MatchString(record.id)) {
+				continue
+			}
+			if record.err != nil || record.fm["status"] == "active" {
+				proof.Status, proof.Token = "blocked", TokenActiveShipmentInvariantViolated
+				proof.Message = fmt.Sprintf("queue contains an unresolved active or ambiguous shipment %s after combined close", record.id)
+				return proof
+			}
+		}
+		return proof
+	}
+	return evaluateActiveShipmentInvariantLegacy(workspace, shipmentID, phase)
 }
 
 func EvaluateDetectBeforeConsistency(workspace, shipmentID, phase string) TopologyCheck {
@@ -1636,12 +1990,12 @@ func ScanOpenClosureConditions(closureDir string) ([]OpenClosureConditionSummary
 		}
 		shipmentID, _ := fm["shipment_id"].(string)
 		featureID, _ := fm["feature_id"].(string)
-		if m := canonicalClosureFileRe.FindStringSubmatch(filepath.Base(path)); m != nil {
+		if matchedShipment, matchedFeature, _, ok := MatchCanonicalClosureFilename(filepath.Base(path)); ok {
 			if shipmentID == "" {
-				shipmentID = m[1]
+				shipmentID = matchedShipment
 			}
 			if featureID == "" {
-				featureID = m[2]
+				featureID = matchedFeature
 			}
 		}
 		for _, c := range ValidateClosureConditions(fm, false).Conditions {

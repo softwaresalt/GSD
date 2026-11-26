@@ -31,6 +31,8 @@ const (
 var TargetGlobs = []string{
 	"**/*-post-merge-closure.md",
 	"docs/closure/*-post-merge-closure.md",
+	"**/*-closure.md",
+	"docs/closure/*-closure.md",
 	".gsd/config.yaml",
 	".gsd/workspace-profile.yaml",
 }
@@ -41,6 +43,8 @@ var (
 	docHeadingRe     = regexp.MustCompile(`^#{1,6}\s+\S`)
 	docFenceRe       = regexp.MustCompile("^\\s*(`{3,}|~{3,})")
 )
+
+const maxDOC01ReadBytes int64 = 8 << 20
 
 // Detect executes DOC-01 against ctx.
 func Detect(ctx detectors.DetectorContext) []detectors.DetectorFinding {
@@ -140,20 +144,24 @@ func discoverClosureFiles(root, closureDirAbs, closureDirRel string) []string {
 	}
 	var out []string
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "-post-merge-closure.md") {
+		_, _, _, canonical := gates.MatchCanonicalClosureFilename(entry.Name())
+		if entry.IsDir() || !canonical {
 			continue
 		}
 		rel := closureDirRel + "/" + entry.Name()
 		if closureDirRel == "." {
 			rel = entry.Name()
 		}
-		if resolved, rerr := ops.ResolveContainedPath(root, rel); rerr == nil {
-			if info, serr := os.Stat(resolved); serr == nil && info.Mode().IsRegular() {
-				out = append(out, rel)
-			}
-		}
+		out = append(out, rel)
 	}
-	sort.Strings(out)
+	sort.SliceStable(out, func(i, j int) bool {
+		_, _, iInBranch, _ := gates.MatchCanonicalClosureFilename(filepath.Base(out[i]))
+		_, _, jInBranch, _ := gates.MatchCanonicalClosureFilename(filepath.Base(out[j]))
+		if iInBranch != jInBranch {
+			return iInBranch
+		}
+		return out[i] < out[j]
+	})
 	return out
 }
 
@@ -214,10 +222,9 @@ func selectCandidateClosures(ctx detectors.DetectorContext, root, realRoot, clos
 	}
 	// Include explicitly targeted closure files inside closureDirRel even if regular check differs.
 	for rel := range targetSet {
-		if strings.HasSuffix(rel, "-post-merge-closure.md") && (prefix == "" || strings.HasPrefix(rel, prefix)) {
-			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err == nil {
-				selected[rel] = true
-			}
+		_, _, _, canonical := gates.MatchCanonicalClosureFilename(filepath.Base(rel))
+		if canonical && (prefix == "" || strings.HasPrefix(rel, prefix)) {
+			selected[rel] = true
 		}
 	}
 
@@ -230,11 +237,7 @@ func selectCandidateClosures(ctx detectors.DetectorContext, root, realRoot, clos
 }
 
 func extractClosureEvidenceRel(root, realRoot, closureRel string) (string, string) {
-	resolved, err := ops.ResolveContainedPath(root, closureRel)
-	if err != nil {
-		return "", ""
-	}
-	raw, err := os.ReadFile(resolved)
+	raw, _, err := readDOC01File(root, closureRel)
 	if err != nil {
 		return "", ""
 	}
@@ -255,6 +258,10 @@ func extractClosureEvidenceRel(root, realRoot, closureRel string) (string, strin
 		}
 	}
 	return lexRel, resolvedRel
+}
+
+func readDOC01File(root, relPath string) ([]byte, os.FileInfo, error) {
+	return ops.ReadContainedReviewFile(root, relPath, maxDOC01ReadBytes)
 }
 
 func splitClosureFrontmatter(raw string) (map[string]any, string, bool) {
@@ -278,17 +285,7 @@ func resolveOptionalBacklogDir(root string) (string, bool) {
 }
 
 func validateClosureArtifact(root, relPath, backlogDir string, hasBacklog bool) []detectors.DetectorFinding {
-	resolved, err := ops.ResolveContainedPath(root, relPath)
-	if err != nil {
-		return []detectors.DetectorFinding{
-			docFinding(
-				fmt.Sprintf("Closure artifact %q escapes workspace root: %v", relPath, err),
-				[]string{relPath},
-				"Keep closure artifacts within the configured workspace closure directory.",
-			),
-		}
-	}
-	raw, err := os.ReadFile(resolved)
+	raw, _, err := readDOC01File(root, relPath)
 	if err != nil {
 		return []detectors.DetectorFinding{
 			docFinding(
@@ -311,6 +308,14 @@ func validateClosureArtifact(root, relPath, backlogDir string, hasBacklog bool) 
 	}
 
 	var findings []detectors.DetectorFinding
+	matchedShipmentID, matchedFeatureID, isInBranch, canonical := gates.MatchCanonicalClosureFilename(filepath.Base(relPath))
+	if !canonical {
+		findings = append(findings, docFinding(
+			fmt.Sprintf("Closure artifact %q does not use a canonical closure filename (DOC-01/closure-bundle-invalid)", relPath),
+			[]string{relPath},
+			"Name the artifact with the canonical {shipment_id}-{feature_id}-post-merge-closure.md or {shipment_id}-{feature_id}-closure.md form.",
+		))
+	}
 
 	// Check 1: Required frontmatter fields & filename prefix agreement.
 	requiredKeys := []string{
@@ -318,7 +323,6 @@ func validateClosureArtifact(root, relPath, backlogDir string, hasBacklog bool) 
 		"feature_id",
 		"closure_status",
 		"compaction_status",
-		"merge_commit_sha",
 		"close_path",
 		"close_evidence",
 	}
@@ -335,9 +339,20 @@ func validateClosureArtifact(root, relPath, backlogDir string, hasBacklog bool) 
 			))
 		}
 	}
-	if sha := values["merge_commit_sha"]; sha != "" && !docSHARe.MatchString(sha) {
+	mergeValue, mergePresent := fm["merge_commit_sha"]
+	mergeSHA, _ := mergeValue.(string)
+	mergeSHA = strings.TrimSpace(mergeSHA)
+	values["merge_commit_sha"] = mergeSHA
+	if !mergePresent || (!isInBranch && mergeSHA == "") {
 		findings = append(findings, docFinding(
-			fmt.Sprintf("Closure artifact %q merge_commit_sha %q is not a 40-char lowercase hex SHA", relPath, sha),
+			fmt.Sprintf("Closure artifact %q is missing required frontmatter key %q", relPath, "merge_commit_sha"),
+			[]string{relPath},
+			fmt.Sprintf("Populate merge_commit_sha in %s frontmatter.", relPath),
+		))
+	}
+	if !isInBranch && mergeSHA != "" && !docSHARe.MatchString(mergeSHA) {
+		findings = append(findings, docFinding(
+			fmt.Sprintf("Closure artifact %q merge_commit_sha %q is not a 40-char lowercase hex SHA", relPath, mergeSHA),
 			[]string{relPath},
 			"Record the full 40-character lowercase merge commit SHA.",
 		))
@@ -351,7 +366,21 @@ func validateClosureArtifact(root, relPath, backlogDir string, hasBacklog bool) 
 	}
 	sid := values["shipment_id"]
 	fid := values["feature_id"]
-	if sid != "" && fid != "" {
+	if canonical && sid != "" && matchedShipmentID != sid {
+		findings = append(findings, docFinding(
+			fmt.Sprintf("Closure artifact %q filename shipment %q does not match frontmatter shipment_id %q", relPath, matchedShipmentID, sid),
+			[]string{relPath},
+			"Align the closure filename with frontmatter shipment_id and feature_id.",
+		))
+	}
+	if canonical && fid != "" && matchedFeatureID != fid {
+		findings = append(findings, docFinding(
+			fmt.Sprintf("Closure artifact %q filename feature %q does not match frontmatter feature_id %q", relPath, matchedFeatureID, fid),
+			[]string{relPath},
+			"Align the closure filename with frontmatter shipment_id and feature_id.",
+		))
+	}
+	if !canonical && sid != "" && fid != "" {
 		expectedPrefix := sid + "-" + fid + "-"
 		if !strings.HasPrefix(filepath.Base(relPath), expectedPrefix) {
 			findings = append(findings, docFinding(
@@ -376,7 +405,8 @@ func validateClosureArtifact(root, relPath, backlogDir string, hasBacklog bool) 
 
 	// Check 4: Repo-relative close_evidence JSON existence + provenance + backlog citations.
 	if evRel := values["close_evidence"]; evRel != "" {
-		findings = append(findings, checkCloseEvidence(root, relPath, sid, values["merge_commit_sha"], values["close_path"], evRel)...)
+		archivedRaw := readArchivedShipmentBytes(root, backlogDir, hasBacklog, sid)
+		findings = append(findings, checkCloseEvidence(root, relPath, sid, values["merge_commit_sha"], values["close_path"], evRel, raw, archivedRaw)...)
 	}
 	if hasBacklog {
 		for _, id := range []string{sid, fid} {
@@ -394,6 +424,22 @@ func validateClosureArtifact(root, relPath, backlogDir string, hasBacklog bool) 
 	}
 
 	return findings
+}
+
+func readArchivedShipmentBytes(root, backlogDir string, hasBacklog bool, shipmentID string) []byte {
+	if !hasBacklog || shipmentID == "" {
+		return nil
+	}
+	archivePath := filepath.Join(backlogDir, "archive", shipmentID+".md")
+	rel, err := filepath.Rel(root, archivePath)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return nil
+	}
+	raw, _, err := readDOC01File(root, rel)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 func checkMarkdownStructure(relPath, body string) []detectors.DetectorFinding {
@@ -481,32 +527,32 @@ func countMarkdownTableCols(row string) int {
 	return cols
 }
 
-func checkCloseEvidence(root, relPath, shipmentID, mergeCommitSHA, closePath, evRel string) []detectors.DetectorFinding {
-	evAbs, err := ops.ResolveContainedPath(root, evRel)
-	if err != nil {
+func checkCloseEvidence(root, relPath, shipmentID, mergeCommitSHA, closePath, evRel string, closureRaw, archivedRaw []byte) []detectors.DetectorFinding {
+	_, featureID, _, canonical := gates.MatchCanonicalClosureFilename(filepath.Base(relPath))
+	if !canonical {
 		return []detectors.DetectorFinding{
 			docFinding(
-				fmt.Sprintf("Closure artifact %q close_evidence %q escapes workspace root: %v", relPath, evRel, err),
+				fmt.Sprintf("Closure artifact %q does not use a canonical filename for close_evidence identity", relPath),
 				[]string{relPath, evRel},
-				"Point close_evidence to a contained JSON file inside the workspace.",
+				"Use a canonical closure filename before referencing close_evidence.",
 			),
 		}
 	}
-	info, err := os.Stat(evAbs)
-	if err != nil || !info.Mode().IsRegular() {
+	expectedEvidenceRel := filepath.ToSlash(filepath.Join(filepath.Dir(filepath.FromSlash(relPath)), "evidence", shipmentID+"-"+featureID+"-close-evidence.json"))
+	if filepath.ToSlash(filepath.Clean(filepath.FromSlash(evRel))) != evRel || evRel != expectedEvidenceRel {
 		return []detectors.DetectorFinding{
 			docFinding(
-				fmt.Sprintf("Closure artifact %q close_evidence %q does not exist as a regular file", relPath, evRel),
+				fmt.Sprintf("Closure artifact %q close_evidence %q is not the canonical contained path %q (DOC-01/closure-bundle-invalid)", relPath, evRel, expectedEvidenceRel),
 				[]string{relPath, evRel},
-				"Commit the referenced close-evidence JSON record alongside the closure artifact.",
+				"Point close_evidence to the exact canonical workspace-relative evidence path for the closure shipment and feature.",
 			),
 		}
 	}
-	raw, err := os.ReadFile(evAbs)
+	raw, _, err := readDOC01File(root, evRel)
 	if err != nil {
 		return []detectors.DetectorFinding{
 			docFinding(
-				fmt.Sprintf("Failed to read close_evidence %q for %q: %v", evRel, relPath, err),
+				fmt.Sprintf("Failed to read close_evidence %q for %q (DOC-01/evidence-identity-mismatch): %v", evRel, relPath, err),
 				[]string{relPath, evRel},
 				"Ensure the referenced close-evidence JSON file is readable.",
 			),
@@ -522,6 +568,20 @@ func checkCloseEvidence(root, relPath, shipmentID, mergeCommitSHA, closePath, ev
 			),
 		}
 	}
+	_, _, isInBranch, _ := gates.MatchCanonicalClosureFilename(filepath.Base(relPath))
+	if canonical && isInBranch {
+		bundle := gates.ValidateClosureBundleBytes(filepath.Base(relPath), closureRaw, raw, archivedRaw, shipmentID)
+		if !bundle.Passed {
+			return []detectors.DetectorFinding{
+				docFinding(
+					fmt.Sprintf("Closure artifact %q has invalid canonical bundle (DOC-01/closure-bundle-invalid): %s", relPath, strings.Join(bundle.Violations, "; ")),
+					[]string{relPath, evRel},
+					"Align the in-branch closure, close-evidence JSON, and archived shipment with the canonical closure bundle contract.",
+				),
+			}
+		}
+		return nil
+	}
 	var findings []detectors.DetectorFinding
 	evSID, _ := payload["shipment_id"].(string)
 	evSID = strings.TrimSpace(evSID)
@@ -530,6 +590,15 @@ func checkCloseEvidence(root, relPath, shipmentID, mergeCommitSHA, closePath, ev
 			fmt.Sprintf("Closure artifact %q shipment_id %q mismatches close_evidence %q shipment_id %q (DOC-01/evidence-identity-mismatch)", relPath, shipmentID, evRel, evSID),
 			[]string{relPath, evRel},
 			"Ensure close_evidence JSON shipment_id matches the closure frontmatter shipment_id.",
+		))
+	}
+	evFeatureID, _ := payload["feature_id"].(string)
+	evFeatureID = strings.TrimSpace(evFeatureID)
+	if _, expectedFeatureID, _, ok := gates.MatchCanonicalClosureFilename(filepath.Base(relPath)); ok && evFeatureID != expectedFeatureID {
+		findings = append(findings, docFinding(
+			fmt.Sprintf("Closure artifact %q feature_id %q mismatches close_evidence %q feature_id %q (DOC-01/evidence-identity-mismatch)", relPath, expectedFeatureID, evRel, evFeatureID),
+			[]string{relPath, evRel},
+			"Ensure close_evidence JSON feature_id exactly matches the closure filename and frontmatter feature_id.",
 		))
 	}
 	evSHA, _ := payload["merge_commit_sha"].(string)

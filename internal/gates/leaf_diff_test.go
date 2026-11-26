@@ -28,6 +28,39 @@ func TestLeafDiff_ParentClaimWritesBeforeSnapshotCauseZeroFalseHalts(t *testing.
 	}
 }
 
+func TestLoadLeafDispatchSnapshotUsesContainedValidatedCapture(t *testing.T) {
+	dir := wtRepo(t)
+	pre, err := CaptureLeafDispatchSnapshot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := ".gsd/runtime/leaf.json"
+	resolved := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pre.CapturePath = rel
+	raw, err := json.Marshal(pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(resolved, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadLeafDispatchSnapshot(dir, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.HeadSHA != pre.HeadSHA || loaded.CapturePath != rel {
+		t.Fatalf("loaded snapshot = %+v", loaded)
+	}
+	for _, invalid := range []string{"../outside.json", ".gsd/runtime/missing.json"} {
+		if _, err := LoadLeafDispatchSnapshot(dir, invalid); err == nil {
+			t.Fatalf("unsafe or missing snapshot %q loaded", invalid)
+		}
+	}
+}
+
 func TestLeafDiff_LeafFurtherMutatesCallerTouchedFileFailsClosed(t *testing.T) {
 	dir := wtRepo(t)
 	cfWrite(t, dir, "src/main.go", "one\r\ntwo\r\n")
@@ -43,6 +76,38 @@ func TestLeafDiff_LeafFurtherMutatesCallerTouchedFileFailsClosed(t *testing.T) {
 	check := VerifyLeafSurfaceBounds(delta, []string{"other.go"}, false)
 	if check.Token != "RED_DELIVERABLE_DELTA_OUT_OF_SURFACE" {
 		t.Fatalf("newline-only mutation must block: %+v", check)
+	}
+}
+
+func TestLeafDiff_CommittedHeadAcceptsDescendantButStrictVerifyRejectsIt(t *testing.T) {
+	dir := wtRepo(t)
+	cfWrite(t, dir, "src/owned.go", "package owned\n")
+	cfCommit(t, dir)
+	pre, err := CaptureLeafDispatchSnapshot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfWrite(t, dir, "src/owned.go", "package owned\n\nconst Value = 1\n")
+	head := cfCommit(t, dir)
+
+	if _, err := ComputeLeafDelta(dir, pre); err == nil {
+		t.Fatal("strict leaf delta unexpectedly accepted changed HEAD")
+	}
+	delta, err := ComputeLeafDeltaAtHead(dir, pre, head)
+	if err != nil {
+		t.Fatalf("committed-head leaf delta: %v", err)
+	}
+	if check := VerifyLeafSurfaceBounds(delta, []string{"src/owned.go"}, false); check.Status != "passed" {
+		t.Fatalf("owned committed change did not pass: %+v", check)
+	}
+
+	cfWrite(t, dir, "src/foreign.go", "package foreign\n")
+	delta, err = ComputeLeafDeltaAtHead(dir, pre, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check := VerifyLeafSurfaceBounds(delta, []string{"src/owned.go"}, false); check.Token != "RED_DELIVERABLE_DELTA_OUT_OF_SURFACE" {
+		t.Fatalf("post-commit foreign working-tree delta passed: %+v", check)
 	}
 }
 

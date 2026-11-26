@@ -125,6 +125,7 @@ Enforce the two-speed review and test cadence across Stage and Ship (`workflow.p
    * Use deterministic `gsd gate pre-review --base main` (`ART-02`) + `rubber-duck` during iterative drafting; run the **End-of-Stage Adversarial Review** **including `rubber-duck`** **once at the end of Stage planning** over converged deliberations (`docs/decisions/`) and plans (`docs/plans/`) before harvest, followed by post-harvest `gsd gate pre-review --base main` (`ART-02`) + `gsd harness resolve` before Ship handoff.
 2. **Per-Task `rubber-duck` + End-of-Ship Adversarial Review (Ship)**:
    * During task execution, run DAG-scoped selective tests (`gsd test-graph run --shipment {shipment_id} --since {prev_sha} --runner "go test ./..."`, which argument-normalizes `--runner` including trailing Go flags, runs the configured Cargo suite on impacted Rust nodes without `.rs` path filters, and falls back to `go test ./...` when global manifests change or selective execution is unsupported) and a fast per-task `rubber-duck` micro-review — never run full test-suite regressions or full multi-model adversarial reviews after every minor task.
+   * Start the shipment session lease with `gsd session acquire` (or use checkpoint-attested `gsd session resume` only for recovery), verify it with `gsd session verify --shipment {shipment_id} --session-id {session_id}`, bind task evidence through `gsd workflow task-finish` and `gsd workflow rubber-duck-receipt`, and shape or budget-check all bulky evidence with `gsd shape --format toon`, `gsd format toon`, and `gsd tokenize --format toon`. The skill may record `gsd tokenomics --format toon`, but never supplies `--skip-rubber-duck-check` or `--allow-cascade` itself.
    * **Exactly once before PR push**: run full local build and quality gates (`go build ./...`,
      `golangci-lint run`, `go test ./...`, `gsd verify-workspace --workspace . --json`,
      `gsd gate pre-review --base main --json`,
@@ -162,7 +163,7 @@ Enforce the two-speed review and test cadence across Stage and Ship (`workflow.p
      post-task literal-pathspec commit after task execution completes and
      re-capture `.gsd/worktree-baseline.json` (`gsd gate pipeline-topology --mode agent --shipment {shipment_id} --phase lifecycle --capture-baseline --json`).
 
-### Step 4: Pre-Authorized PR/MR Creation, Hosting-Aware Review Polling & Merge (`P-009`, `P-014`, `P-018`)
+### Step 4: `74AF1E14` Pre-Authorized PR/MR Creation, Hosting-Aware Review Polling & Merge (`P-009`, `P-014`, `P-018`)
 
 Execute PR/MR lifecycle steps according to the workspace's configured hosting
 provider (`GitHub Actions` / remote origin); apply GitHub Copilot polling,
@@ -177,6 +178,16 @@ rules:
      with complete `## Local Review Readiness` (`Reviewed HEAD` matching the
      branch `HEAD`, `P0=0`, `P1=0`, full local build evidence) and
      `## Documentation Consistency Audit` blocks.
+   * In `workflow.pr_mode: "combined"`, use `gh pr create --draft` after
+     `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --format toon`,
+     wait for Phase 1 CI green on `last_code_affecting_head`, then run
+     `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch
+     --anchor-sha {last_code_affecting_head} --format toon` on the same branch. Run
+     `gsd compact-context --check --format toon`, retire all distinct manifest-member
+     `source_stash_id` values, write/validate
+     `docs/closure/{shipment_id}-{feature_id}-closure.md`, complete Delta Re-Audit, push, and
+     run `gh pr ready <pr>`. This is one branch, one PR, and one merge. `split` retains the
+     post-merge closure branch/PR.
    * When hosted on GitHub, request Copilot review per
      `.github/instructions/github-pr-automation.instructions.md` when applicable;
      on other hosting providers, follow the configured provider's review
@@ -233,6 +244,11 @@ rules:
      build/quality gates for that changed `HEAD`, update PR/MR body `Reviewed HEAD`
      to match the newly reviewed `HEAD`, and verify local readiness checks pass
      before authorizing merge.
+   * In `combined`, an in-scope P-021 C1 code fix must refresh closure evidence with the full
+     `--reanchor-in-branch --allow-reanchor --anchor-sha {new_head_sha}
+     --delta-proof-passed --review-proof-passed
+     --operator-reason "P-021 C1 review fix <thread_or_commit>"` close-bundle syntax before
+     final readiness.
    * **When hosted on GitHub**: verify all
      `.github/instructions/github-pr-automation.instructions.md` §1.9 readiness
      checks (Checks 1–5), re-run `gsd gate copilot-review` unconditionally with
@@ -248,7 +264,10 @@ rules:
    * **When hosted on a non-GitHub provider**: emit `DARK_MODE_MERGE_AUTHORIZED`
      and complete the merge via the configured provider's `pr-lifecycle` adapter
      using a two-parent merge commit (`P-009`, never squash or rebase).
-   * Complete Step 5 post-merge closure (`docs/closure/`, `docs/memory/`)
-     before advancing to the next shipment in `DARK_MODE_SCOPE`.
+   * In `combined`, immediately after the sole merge succeeds run
+     `gsd session release --shipment {shipment_id} --session-id {session_id}
+     --merge-sha {merged_sha} --format toon`; no post-merge git commit is allowed. In `split`,
+     complete the retained post-merge closure (`docs/closure/`, `docs/memory/`) before
+     advancing to the next shipment in `DARK_MODE_SCOPE`.
 
 Generated by gsd | Template: gsd-dark-mode/SKILL.md.tmpl

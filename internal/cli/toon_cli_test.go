@@ -505,3 +505,114 @@ func TestCLIOpFormatParameterRemainsOperationOwned(t *testing.T) {
 		t.Fatalf("operation-owned --format changed: rc=%d out=%q err=%q", rc, stdout.String(), stderr.String())
 	}
 }
+
+func TestShapeAndTokenizeCLI(t *testing.T) {
+	workspace := t.TempDir()
+	secret := "ghp_" + strings.Repeat("a", 24)
+	input := "Error: token=" + secret + " " + strings.Repeat("detail ", 400)
+
+	for _, args := range [][]string{
+		{"shape", "--workspace", workspace, "--max-tokens", "8"},
+		{"format", "shape", "--workspace", workspace, "--max-tokens", "8"},
+	} {
+		var stdout, stderr bytes.Buffer
+		rc := RunWith(args, strings.NewReader(input), &stdout, &stderr, nil)
+		if rc != 0 {
+			t.Fatalf("%v rc=%d stderr=%s", args, rc, stderr.String())
+		}
+		if len(stdout.String()) > 8*4 {
+			t.Fatalf("%v emitted %d bytes, want <= %d", args, stdout.Len(), 8*4)
+		}
+		if strings.Contains(stdout.String(), secret) || strings.Contains(stdout.String(), "ghp_") {
+			t.Fatalf("%v leaked secret: %q", args, stdout.String())
+		}
+	}
+
+	for _, max := range []string{"0", "2401"} {
+		var stdout, stderr bytes.Buffer
+		rc := RunWith([]string{"shape", "--max-tokens", max}, strings.NewReader(input), &stdout, &stderr, nil)
+		if rc != 2 {
+			t.Fatalf("--max-tokens %s rc=%d want=2 stderr=%s", max, rc, stderr.String())
+		}
+	}
+
+	spills, err := filepath.Glob(filepath.Join(workspace, ".gsd", "runtime", "logs", "*.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spills) == 0 {
+		t.Fatal("shape did not persist a redacted spill for bypassed Error output")
+	}
+	raw, err := os.ReadFile(spills[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), secret) || !strings.Contains(string(raw), "[REDACTED]") {
+		t.Fatalf("spill was not redacted: %q", raw)
+	}
+
+	var stdout, stderr bytes.Buffer
+	rc := RunWith([]string{"tokenize", "--compare-toon", "--json"}, strings.NewReader(`{"items":[{"id":"a","n":1}]}`), &stdout, &stderr, nil)
+	if rc != 0 {
+		t.Fatalf("tokenize rc=%d stderr=%s", rc, stderr.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
+		t.Fatalf("tokenize JSON: %v: %s", err, stdout.String())
+	}
+	if payload["tokens"] == nil || payload["toon_tokens"] == nil || payload["tokens_saved"] == nil {
+		t.Fatalf("tokenize payload missing comparison fields: %#v", payload)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	rc = RunWith([]string{"tokenize", "--budget", "1"}, strings.NewReader(strings.Repeat("x", 5)), &stdout, &stderr, nil)
+	if rc != 1 {
+		t.Fatalf("tokenize over budget rc=%d want=1 stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
+	}
+
+	t.Run("lifecycle requires session lease", func(t *testing.T) {
+		workspace := t.TempDir()
+		holdWriteFile(t, workspace, ".gsd/config.yaml", "workflow:\n  enforce_session_per_shipment: true\n")
+		var stdout, stderr bytes.Buffer
+		rc := RunWith([]string{"gate", "pipeline-topology", "--workspace", workspace, "--mode", "agent", "--shipment", "9-S", "--phase", "lifecycle", "--json"}, strings.NewReader(""), &stdout, &stderr, nil)
+		if rc != 1 {
+			t.Fatalf("lifecycle without lease rc=%d want=1 stdout=%s stderr=%s", rc, stdout.String(), stderr.String())
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, raw := range payload["checks"].([]any) {
+			check := raw.(map[string]any)
+			if check["name"] == "session_lease" {
+				found = true
+				if check["token"] != "SESSION_MISMATCH" || check["status"] != "blocked" {
+					t.Fatalf("session check = %#v", check)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("lifecycle payload omitted session lease verification")
+		}
+	})
+}
+
+func TestGateClosureEvidenceSingleBranch(t *testing.T) {
+	workspace := t.TempDir()
+	sha := strings.Repeat("a", 40)
+	closureRel := filepath.ToSlash(filepath.Join("docs", "closure", "9-S-8-F-closure.md"))
+	closure := "---\nshipment_id: \"9-S\"\nfeature_id: \"8-F\"\nclosure_status: \"READY\"\ncompaction_status: \"done\"\nclosure_mode: \"in_branch\"\nlast_code_affecting_head: \"" + sha + "\"\nmerge_commit_sha: null\nclose_path: \"safe_close\"\nclose_evidence: \"docs/closure/evidence/9-S-8-F-close-evidence.json\"\nconditions: []\n---\n"
+	evidence := `{"shipment_id":"9-S","feature_id":"8-F","phase":"post_close","closure_mode":"in_branch","last_code_affecting_head":"` + sha + `","merge_commit_sha":null,"selected_close_path":"safe_close","close_path":"safe_close","post_close":{"postcondition_verdict":"pass"}}`
+	holdWriteFile(t, workspace, closureRel, closure)
+	holdWriteFile(t, workspace, "docs/closure/evidence/9-S-8-F-close-evidence.json", evidence)
+	holdWriteFile(t, workspace, ".backlogit/archive/9-S.md", "---\nid: 9-S\nartifact_type: shipment\nstatus: archived\narchived_status: shipped\n---\n")
+
+	for _, format := range []string{"json", "toon", "text", "table", "raw"} {
+		var stdout, stderr bytes.Buffer
+		rc := RunWith([]string{"gate", "closure-evidence", "--workspace", workspace, "--path", closureRel, "--shipment", "9-S", "--format", format}, strings.NewReader(""), &stdout, &stderr, nil)
+		if rc != 0 {
+			t.Fatalf("--format %s rc=%d stdout=%s stderr=%s", format, rc, stdout.String(), stderr.String())
+		}
+	}
+}

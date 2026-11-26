@@ -30,6 +30,27 @@ For a task carrying the `harness-verification-gated` label (P-002 docs-only rout
 
 ## Required Protocol
 
+### Session-Bound Evidence & Output Contract (`74AF1E14`)
+
+Before the harness loop, require `session_id` (or `GSD_SESSION_ID`), use `gsd session acquire` to establish
+a fresh lease (or checkpoint-attested `gsd session resume` after operator-confirmed recovery), and verify the
+one-shipment lease with `gsd session verify --shipment {shipment_id} --session-id {session_id} --format toon`. Capture verbose
+test/build output through `gsd shape --kind go-test --stats --max-tokens 2400 --format toon` (equivalently
+`gsd format toon` after shaping); use `gsd tokenize --budget 120 --format toon` for each compact task
+digest. At task completion for a code task, Ship records a `gsd workflow task-finish
+--shipment {shipment_id} --task {task_id} --head HEAD --baseline {leaf_snapshot} --owned {owned_paths_csv}
+--session-id {session_id} --since {previous_sha} --runner "{{TEST_COMMAND}}"` receipt **after the
+task commit**, then a separate
+`gsd workflow rubber-duck-receipt --shipment {shipment_id} --task {task_id}
+--head {reviewed_head} --verdict PASS --p0 0 --p1 0 --session-id {session_id}` receipt over the
+same owned-path digest. The skill never
+self-authorizes `--skip-rubber-duck-check`; the workflow's `pre-pr` call is the digest-binding authority.
+Before that commit, run the strict read of the same snapshot while `HEAD` is unchanged:
+`gsd gate leaf-diff --verify {leaf_snapshot} --allowed-paths {owned_paths_csv}`. The post-commit
+`task-finish --head` path is explicitly the committed-head verification path; do not use it to skip
+the pre-commit strict check.
+Use `gsd tokenomics --shipment {shipment_id} --format toon` for the final bounded usage summary.
+
 Route any destructive actions through the workspace's native approval path (`strict-safety`
 classification when that pack is installed, otherwise local confirmation per AGENTS.md
 safe-operations) rather than improvising approval.
@@ -135,6 +156,7 @@ After the harness passes:
 2. **Format**: `{{FORMAT_CHECK_COMMAND}}`
    * If violations found: `{{FORMAT_FIX_COMMAND}}` and re-check
 3. **DAG-scoped selective regression**: `gsd test-graph run --shipment {shipment_id} --since {prev_sha} --runner "{{TEST_COMMAND}}"` (argument-normalizes `--runner` — e.g. stripping `./...` even before trailing flags like `go test ./... -count=1`, normalizing `npm test` to `npm test --`, and running the configured full Cargo command for impacted Rust nodes rather than `.rs` file-path filters — while falling back to `{{TEST_COMMAND}}` when global build manifests change or when selective execution is unsupported; the unfiltered full test suite runs once at Ship Pre-PR, never after every minor task)
+4. **Receipt binding**: verify the leaf snapshot strictly while `HEAD` is still at its capture value, commit the task result, then run `gsd workflow task-finish --head HEAD` with the same baseline/owned paths and the task's `--since` / `--runner` arguments before emitting the rubber-duck receipt. Ship may run `gsd workflow pre-pr` only after both receipts and the owned-path digest agree. `--format toon` is the default evidence projection when supported, not a replacement for raw logs during failure diagnosis.
 
 ### Commit
 

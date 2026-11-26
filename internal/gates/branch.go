@@ -324,7 +324,8 @@ type BranchTopologyResult struct {
 }
 
 // workspaceDefaultBranches returns the workspace's actual default branch
-// (origin/HEAD) and only falls back to main/master when it cannot be determined.
+// (origin/HEAD). When it cannot be determined, the fallback includes only
+// conventional names backed by an existing local or remote-tracking ref.
 func workspaceDefaultBranches(workspace string) []string {
 	cmd := exec.Command("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
 	cmd.Dir = workspace
@@ -334,7 +335,35 @@ func workspaceDefaultBranches(workspace string) []string {
 			return []string{name}
 		}
 	}
-	return []string{"main", "master"}
+	cmd = exec.Command("git", "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes")
+	cmd.Dir = workspace
+	cmd.Env = SanitizedGitEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		return []string{}
+	}
+	refs := strings.Fields(string(out))
+	defaults := []string{}
+	for _, name := range []string{"main", "master"} {
+		exists := false
+		for _, ref := range refs {
+			if ref == "refs/heads/"+name {
+				exists = true
+				break
+			}
+			if strings.HasPrefix(ref, "refs/remotes/") {
+				remoteBranch := strings.TrimPrefix(ref, "refs/remotes/")
+				if slash := strings.IndexByte(remoteBranch, '/'); slash >= 0 && remoteBranch[slash+1:] == name {
+					exists = true
+					break
+				}
+			}
+		}
+		if exists {
+			defaults = append(defaults, name)
+		}
+	}
+	return defaults
 }
 
 // EvaluateBranchTopology resolves the expected branches for shipmentID through

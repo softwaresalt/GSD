@@ -1,6 +1,7 @@
 package doc
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/softwaresalt/GSD/internal/checkpoint"
 	"github.com/softwaresalt/GSD/internal/detectors"
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 func writeDocTestFile(t *testing.T, root, rel, content string) {
@@ -399,5 +402,268 @@ func TestDOC01ZeroFindingsOnCurrentRepository(t *testing.T) {
 	writeDocTestFile(t, tmp, ".backlogit/archive/162-F.md", "---\nid: 162-F\nstatus: done\n---\n")
 	if findings := Detect(detectors.NewDetectorContext(tmp)); len(findings) != 0 {
 		t.Fatalf("expected 0 findings once 170-S-162-F is attested in test copy, got %+v", findings)
+	}
+}
+
+func Test242005T_DOC01ValidatesInBranchClosureBundles(t *testing.T) {
+	const (
+		shipmentID  = "242-S"
+		featureID   = "235-F"
+		anchorSHA   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		closureRel  = "docs/closure/242-S-235-F-closure.md"
+		evidenceRel = "docs/closure/evidence/242-S-235-F-close-evidence.json"
+	)
+	workspace := t.TempDir()
+	closureRaw := `---
+shipment_id: "242-S"
+feature_id: "235-F"
+closure_status: "READY"
+compaction_status: "done"
+closure_mode: "in_branch"
+last_code_affecting_head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+merge_commit_sha: null
+close_path: "safe_close"
+close_evidence: "docs/closure/evidence/242-S-235-F-close-evidence.json"
+---
+# Closure 242-S
+`
+	evidenceRaw := `{"shipment_id":"242-S","feature_id":"235-F","phase":"post_close","closure_mode":"in_branch","last_code_affecting_head":"` + anchorSHA + `","merge_commit_sha":null,"close_path":"safe_close","selected_close_path":"safe_close","post_close":{"postcondition_verdict":"pass"}}`
+	archiveRaw := "---\nid: 242-S\nartifact_type: shipment\nstatus: archived\narchived_status: shipped\n---\n"
+
+	writeDocTestFile(t, workspace, closureRel, closureRaw)
+	writeDocTestFile(t, workspace, evidenceRel, evidenceRaw)
+	writeDocTestFile(t, workspace, ".backlogit/archive/242-S.md", archiveRaw)
+	writeDocTestFile(t, workspace, ".backlogit/archive/235-F.md", "---\nid: 235-F\nstatus: done\n---\n")
+
+	ctx := detectors.NewDetectorContext(workspace)
+	ctx.TargetFiles = []string{evidenceRel}
+	if findings := Detect(ctx); len(findings) != 0 {
+		t.Fatalf("expected valid in-branch bundle to pass, got %+v", findings)
+	}
+
+	writeDocTestFile(t, workspace, evidenceRel, strings.Replace(evidenceRaw, `"postcondition_verdict":"pass"`, `"postcondition_verdict":"fail"`, 1))
+	findings := Detect(ctx)
+	if !hasFindingToken(findings, "DOC-01/closure-bundle-invalid") {
+		t.Fatalf("expected invalid in-branch post_close verdict to be detected, got %+v", findings)
+	}
+
+	nonCanonical := strings.Replace(closureRaw, evidenceRel, "./"+evidenceRel, 1)
+	writeDocTestFile(t, workspace, closureRel, nonCanonical)
+	if findings := Detect(ctx); !hasFindingToken(findings, "DOC-01/closure-bundle-invalid") {
+		t.Fatalf("expected non-canonical close_evidence path to be rejected, got %+v", findings)
+	}
+}
+
+func Test242005T_DOC01EvidenceReadRejectsSymlinkRetargetRace(t *testing.T) {
+	const (
+		closureRel  = "docs/closure/242-S-235-F-post-merge-closure.md"
+		evidenceRel = "docs/closure/evidence/242-S-235-F-close-evidence.json"
+	)
+	workspace := seedClosureWorkspace(t, "docs/closure", "242-S", "235-F", "", "")
+	evidencePath := filepath.Join(workspace, filepath.FromSlash(evidenceRel))
+	renamedPath := evidencePath + ".original"
+	if err := os.Rename(evidencePath, renamedPath); err != nil {
+		t.Fatal(err)
+	}
+	wrongPath := filepath.Join(workspace, "docs", "closure", "evidence", "wrong.json")
+	writeDocTestFile(t, workspace, "docs/closure/evidence/wrong.json", `{"shipment_id":"999-S","feature_id":"999-F"}`)
+	if err := os.Symlink(renamedPath, evidencePath); err != nil {
+		os.Remove(evidencePath)
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	stop := make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		targets := []string{renamedPath, wrongPath}
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = os.Remove(evidencePath)
+			_ = os.Symlink(targets[i%len(targets)], evidencePath)
+		}
+	}()
+
+	ctx := detectors.NewDetectorContext(workspace)
+	ctx.TargetFiles = []string{closureRel, evidenceRel}
+	for i := 0; i < 50; i++ {
+		findings := Detect(ctx)
+		if !hasFindingToken(findings, "DOC-01/evidence-identity-mismatch") {
+			close(stop)
+			<-writerDone
+			t.Fatalf("iteration %d followed retargetable symlink instead of rejecting it: %+v", i, findings)
+		}
+	}
+	close(stop)
+	<-writerDone
+}
+
+func Test242005T_CheckpointFinalizerPinsOriginBaseCommit(t *testing.T) {
+	const (
+		shipmentID  = "242-S"
+		featureID   = "235-F"
+		baseSHA     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		anchorSHA   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		closureRel  = "docs/closure/242-S-235-F-closure.md"
+		evidenceRel = "docs/closure/evidence/242-S-235-F-close-evidence.json"
+		archiveRel  = ".backlogit/archive/242-S.md"
+	)
+	workspace := t.TempDir()
+	archiveRaw := "---\nid: 242-S\nartifact_type: shipment\nstatus: archived\narchived_status: shipped\n---\n"
+	writeDocTestFile(t, workspace, archiveRel, archiveRaw)
+	closureRaw := `---
+shipment_id: "242-S"
+feature_id: "235-F"
+closure_status: "READY"
+compaction_status: "done"
+closure_mode: "in_branch"
+last_code_affecting_head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+merge_commit_sha: null
+close_path: "safe_close"
+close_evidence: "docs/closure/evidence/242-S-235-F-close-evidence.json"
+---
+# Closure 242-S
+`
+	evidenceRaw := `{"shipment_id":"242-S","feature_id":"235-F","phase":"post_close","closure_mode":"in_branch","last_code_affecting_head":"` + anchorSHA + `","merge_commit_sha":null,"close_path":"safe_close","selected_close_path":"safe_close","post_close":{"postcondition_verdict":"pass"}}`
+
+	resolveCount := 0
+	showCount := 0
+	ancestryCount := 0
+	runner := func(_ context.Context, _ string, argv []string) (ops.ExecResult, error) {
+		joined := strings.Join(argv, " ")
+		if len(argv) >= 4 && argv[0] == "git" && argv[1] == "rev-parse" && argv[2] == "--verify" && argv[3] == "origin/main^{commit}" {
+			resolveCount++
+			if resolveCount > 1 {
+				return ops.ExecResult{ExitCode: 1}, fmt.Errorf("origin/main resolved more than once")
+			}
+			return ops.ExecResult{ExitCode: 0, Stdout: []byte(baseSHA + "\n")}, nil
+		}
+		if len(argv) >= 4 && argv[0] == "git" && argv[1] == "ls-tree" {
+			if argv[3] == baseSHA+":"+filepath.ToSlash("docs/closure") {
+				return ops.ExecResult{ExitCode: 0, Stdout: []byte(filepath.Base(closureRel) + "\n")}, nil
+			}
+			return ops.ExecResult{ExitCode: 1}, fmt.Errorf("mutable or unexpected ls-tree: %s", joined)
+		}
+		if len(argv) == 3 && argv[0] == "git" && argv[1] == "show" {
+			showCount++
+			switch argv[2] {
+			case baseSHA + ":" + archiveRel:
+				return ops.ExecResult{ExitCode: 0, Stdout: []byte(archiveRaw)}, nil
+			case baseSHA + ":" + closureRel:
+				return ops.ExecResult{ExitCode: 0, Stdout: []byte(closureRaw)}, nil
+			case baseSHA + ":" + evidenceRel:
+				return ops.ExecResult{ExitCode: 0, Stdout: []byte(evidenceRaw)}, nil
+			}
+			return ops.ExecResult{ExitCode: 1}, fmt.Errorf("mutable or unexpected blob read: %s", joined)
+		}
+		if len(argv) == 5 && argv[0] == "git" && argv[1] == "merge-base" && argv[2] == "--is-ancestor" &&
+			argv[3] == anchorSHA && argv[4] == baseSHA {
+			ancestryCount++
+			return ops.ExecResult{ExitCode: 0}, nil
+		}
+		return ops.ExecResult{ExitCode: 1}, fmt.Errorf("unexpected command: %s", joined)
+	}
+
+	rec := checkpoint.CheckpointRecord{
+		Agent:  "ship",
+		Phase:  "post-merge-closure",
+		Status: "active",
+		Context: map[string]any{
+			"shipment_id": shipmentID,
+			"feature_id":  featureID,
+		},
+	}
+	proof, err := checkpoint.VerifyCheckpointTerminalCondition(context.Background(), workspace, "ship", "checkpoint.json", rec, runner)
+	if err != nil {
+		t.Fatalf("VerifyCheckpointTerminalCondition: %v", err)
+	}
+	if proof.ClosureArtifactPath != closureRel {
+		t.Fatalf("closure path = %q, want %q", proof.ClosureArtifactPath, closureRel)
+	}
+	if resolveCount != 1 || showCount != 3 || ancestryCount != 1 {
+		t.Fatalf("expected one base resolution, three pinned blob reads, and one ancestry check; got resolve=%d show=%d ancestry=%d", resolveCount, showCount, ancestryCount)
+	}
+}
+
+func Test242005T_CheckpointFinalizerSelectsExactInBranchClosureIdentity(t *testing.T) {
+	const (
+		shipmentID = "242-S"
+		featureID  = "235-F"
+		baseSHA    = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		anchorSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		legacyName = "242-S-235-F-post-merge-closure.md"
+		branchName = "242-S-235-F-closure.md"
+	)
+	workspace := t.TempDir()
+	archiveRel := ".backlogit/archive/242-S.md"
+	closureDirRel := "docs/closure"
+	branchRel := closureDirRel + "/" + branchName
+	evidenceRel := closureDirRel + "/evidence/" + shipmentID + "-" + featureID + "-close-evidence.json"
+	archiveRaw := "---\nid: 242-S\nartifact_type: shipment\nstatus: archived\narchived_status: shipped\n---\n"
+	writeDocTestFile(t, workspace, archiveRel, archiveRaw)
+	branchRaw := `---
+shipment_id: "242-S"
+feature_id: "235-F"
+closure_status: "READY"
+compaction_status: "done"
+closure_mode: "in_branch"
+last_code_affecting_head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+merge_commit_sha: null
+close_path: "safe_close"
+close_evidence: "docs/closure/evidence/242-S-235-F-close-evidence.json"
+---
+# Closure 242-S
+`
+	evidenceRaw := `{"shipment_id":"242-S","feature_id":"235-F","phase":"post_close","closure_mode":"in_branch","last_code_affecting_head":"` + anchorSHA + `","merge_commit_sha":null,"close_path":"safe_close","selected_close_path":"safe_close","post_close":{"postcondition_verdict":"pass"}}`
+	readClosures := 0
+	runner := func(_ context.Context, _ string, argv []string) (ops.ExecResult, error) {
+		joined := strings.Join(argv, " ")
+		if len(argv) >= 4 && argv[0] == "git" && argv[1] == "rev-parse" {
+			return ops.ExecResult{ExitCode: 0, Stdout: []byte(baseSHA + "\n")}, nil
+		}
+		if len(argv) >= 4 && argv[0] == "git" && argv[1] == "ls-tree" {
+			return ops.ExecResult{ExitCode: 0, Stdout: []byte(legacyName + "\n" + branchName + "\n242-S-999-F-closure.md\n")}, nil
+		}
+		if len(argv) == 3 && argv[0] == "git" && argv[1] == "show" {
+			switch argv[2] {
+			case baseSHA + ":" + branchRel:
+				readClosures++
+				return ops.ExecResult{ExitCode: 0, Stdout: []byte(branchRaw)}, nil
+			case baseSHA + ":" + archiveRel:
+				return ops.ExecResult{ExitCode: 0, Stdout: []byte(archiveRaw)}, nil
+			case baseSHA + ":" + evidenceRel:
+				return ops.ExecResult{ExitCode: 0, Stdout: []byte(evidenceRaw)}, nil
+			}
+		}
+		if len(argv) == 5 && argv[0] == "git" && argv[1] == "merge-base" &&
+			argv[3] == anchorSHA && argv[4] == baseSHA {
+			return ops.ExecResult{ExitCode: 0}, nil
+		}
+		return ops.ExecResult{ExitCode: 1}, fmt.Errorf("unexpected command: %s", joined)
+	}
+	rec := checkpoint.CheckpointRecord{
+		Agent:  "ship",
+		Phase:  "post-merge-closure",
+		Status: "active",
+		Context: map[string]any{
+			"shipment_id": shipmentID,
+			"feature_id":  featureID,
+		},
+	}
+	proof, err := checkpoint.VerifyCheckpointTerminalCondition(context.Background(), workspace, "ship", "checkpoint.json", rec, runner)
+	if err != nil {
+		t.Fatalf("select exact in-branch closure: %v", err)
+	}
+	if proof.ClosureArtifactPath != branchRel || readClosures != 1 {
+		t.Fatalf("selected proof=%+v, closure reads=%d; want in-branch %q exactly once", proof, readClosures, branchRel)
+	}
+
+	rec.Context["feature_id"] = "999-F"
+	if _, err := checkpoint.VerifyCheckpointTerminalCondition(context.Background(), workspace, "ship", "checkpoint.json", rec, runner); err == nil {
+		t.Fatal("expected mismatched feature selection to fail before accepting another feature's closure")
 	}
 }

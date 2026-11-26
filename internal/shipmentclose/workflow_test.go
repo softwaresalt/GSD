@@ -1,6 +1,8 @@
 package shipmentclose
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1119,6 +1121,183 @@ func TestRunCascadeCloseRecordsJournalPhaseWritten(t *testing.T) {
 		expectField(t, "poll phase_written", poll.PhaseWritten, "invoking")
 		expectField(t, "poll postcondition_verdict", poll.PostconditionVerdict, nil)
 	})
+}
+
+func TestRunCascadeCloseInvokesSessionTransition(t *testing.T) {
+	tmp, qDir, aDir := engineProbeWorkspace(t)
+	stubShip(t, qDir, aDir)
+	called := false
+	out := RunCascadeClose(RunCascadeCloseOptions{
+		Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F",
+		MergeSHA: strings.Repeat("b", 40), Message: "Ship", Author: "ship",
+		Resolved: testResolvedBinary(), Timeout: 60,
+		SessionTransitionFunc: func(context.Context) error {
+			called = true
+			return nil
+		},
+	})
+	if out.ExitCode != ExitOK || !called {
+		t.Fatalf("cascade transition called=%v outcome=%+v", called, out)
+	}
+}
+
+func TestRunCascadeClosePersistsFailedSessionTransition(t *testing.T) {
+	tmp, qDir, aDir := engineProbeWorkspace(t)
+	execs := stubShip(t, qDir, aDir)
+	opts := RunCascadeCloseOptions{
+		Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F",
+		MergeSHA: strings.Repeat("b", 40), Message: "Ship", Author: "ship",
+		Resolved: testResolvedBinary(), Timeout: 60,
+		SessionTransitionFunc: func(context.Context) error {
+			return errors.New("lease transition failed")
+		},
+	}
+	out := RunCascadeClose(opts)
+	if out.ExitCode != ExitPostconditionFailed || out.PostconditionVerdict == nil || *out.PostconditionVerdict != "pass" ||
+		out.RecoveryAvailable == nil || !*out.RecoveryAvailable {
+		t.Fatalf("failed cascade transition outcome=%+v", out)
+	}
+	evPath, err := BuildEvidencePath(tmp, "050-S", "050-F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := loadEvidenceRecordMap(evPath)
+	post, _ := record["post_close"].(map[string]any)
+	if post["session_transition"] != "pending" {
+		t.Fatalf("cascade transition was not retained as pending: %+v", record)
+	}
+	journal, err := LoadJournal(JournalDir(tmp, "050-S", "050-F"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if journal.State != "transition_pending" || journal.PhaseWritten != "post_close" || journal.PostconditionVerdict != "pass" {
+		t.Fatalf("cascade journal is not recoverable: %+v", journal)
+	}
+
+	transitionCalls := 0
+	opts.SessionTransitionFunc = func(context.Context) error {
+		transitionCalls++
+		return nil
+	}
+	retry := RunCascadeClose(opts)
+	if retry.ExitCode != ExitOK || !retry.Recovered || transitionCalls != 1 || *execs != 1 {
+		t.Fatalf("pending cascade transition did not recover without remutation: retry=%+v calls=%d execs=%d", retry, transitionCalls, *execs)
+	}
+	recovered := loadEvidenceRecordMap(evPath)
+	recoveredPost, _ := recovered["post_close"].(map[string]any)
+	if recoveredPost["session_transition"] != "complete" {
+		t.Fatalf("recovered cascade transition is not complete: %+v", recovered)
+	}
+}
+
+func TestRunCascadeCloseRecoversDurableCompleteTransitionWithStaleJournal(t *testing.T) {
+	for _, staleState := range []string{"transition_pending", "spawned"} {
+		t.Run(staleState, func(t *testing.T) {
+			tmp, qDir, aDir := engineProbeWorkspace(t)
+			execs := stubShip(t, qDir, aDir)
+			opts := RunCascadeCloseOptions{
+				Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F",
+				MergeSHA: strings.Repeat("b", 40), Message: "Ship", Author: "ship",
+				Resolved: testResolvedBinary(), Timeout: 60,
+				SessionTransitionFunc: func(context.Context) error {
+					return errors.New("leave transition recoverable")
+				},
+			}
+			first := RunCascadeClose(opts)
+			if first.ExitCode != ExitPostconditionFailed {
+				t.Fatalf("first close = %+v", first)
+			}
+			evPath, err := BuildEvidencePath(tmp, "050-S", "050-F")
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := loadEvidenceRecordMap(evPath)
+			post := record["post_close"].(map[string]any)
+			post["session_transition"] = "complete"
+			delete(post, "session_transition_error")
+			delete(post, "failures")
+			record["completed_at"] = UTCNow()
+			if _, err := WriteEvidenceRecord(tmp, "050-S", "050-F", record); err != nil {
+				t.Fatal(err)
+			}
+			jDir := JournalDir(tmp, "050-S", "050-F")
+			journal, err := LoadJournal(jDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal.State = staleState
+			journal.Outcome = "session_transition_pending"
+			journal.ExitCode = nil
+			if err := SaveJournal(jDir, journal); err != nil {
+				t.Fatal(err)
+			}
+
+			transitionCalls := 0
+			opts.SessionTransitionFunc = func(context.Context) error {
+				transitionCalls++
+				return errors.New("completed transition must not replay")
+			}
+			retry := RunCascadeClose(opts)
+			if retry.ExitCode != ExitOK || !retry.Recovered || transitionCalls != 0 || *execs != 1 {
+				t.Fatalf("durable complete recovery = %+v, transition calls = %d, execs = %d", retry, transitionCalls, *execs)
+			}
+			finalJournal, err := LoadJournal(jDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if finalJournal.State != "complete" || finalJournal.Outcome != OutcomeCompleted ||
+				finalJournal.ExitCode == nil || *finalJournal.ExitCode != ExitOK {
+				t.Fatalf("stale journal was not finalized: %+v", finalJournal)
+			}
+		})
+	}
+}
+
+func TestRunCascadeCloseRecoversAfterSuccessfulSessionTransitionCrash(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		closureMode string
+		sha         string
+	}{
+		{name: "split", sha: strings.Repeat("b", 40)},
+		{name: "in_branch", closureMode: "in_branch", sha: strings.Repeat("c", 40)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp, qDir, aDir := engineProbeWorkspace(t)
+			execs := stubShip(t, qDir, aDir)
+			transitionCompleted := false
+			opts := RunCascadeCloseOptions{
+				Workspace: tmp, ShipmentID: "050-S", FeatureID: "050-F",
+				MergeSHA: tc.sha, ClosureMode: tc.closureMode, LastCodeAffectingHead: tc.sha,
+				Message: "Ship", Author: "ship", Resolved: testResolvedBinary(), Timeout: 60,
+				SessionTransitionFunc: func(context.Context) error {
+					transitionCompleted = true
+					panic("simulated crash after session transition")
+				},
+			}
+			func() {
+				defer func() {
+					if recover() != "simulated crash after session transition" {
+						t.Fatal("missing simulated crash")
+					}
+				}()
+				RunCascadeClose(opts)
+			}()
+
+			transitionCalls := 0
+			opts.SessionTransitionFunc = func(context.Context) error {
+				transitionCalls++
+				if !transitionCompleted {
+					return errors.New("session transition did not survive crash")
+				}
+				return nil
+			}
+			out := RunCascadeClose(opts)
+			if out.ExitCode != ExitOK || !out.Recovered || transitionCalls != 1 || *execs != 1 {
+				t.Fatalf("successful transition crash did not recover idempotently: outcome=%+v calls=%d execs=%d", out, transitionCalls, *execs)
+			}
+		})
+	}
 }
 
 // TestCascadeCloseExitAndOutcomeMatchDeriveCloseExitCode characterizes the exit/outcome mapping that

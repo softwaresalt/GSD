@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -9,6 +10,27 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestAcquireOSLockFileInRootHonorsContextCancellation(t *testing.T) {
+	const marker = "242.001-T:TestAcquireOSLockFileInRootHonorsContextCancellation"
+
+	dirRoot, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dirRoot.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	release, err := AcquireOSLockFileInRoot(ctx, dirRoot, ".session.lock")
+	if release != nil {
+		release()
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("%s: err=%v, want context.Canceled", marker, err)
+	}
+}
 
 func TestAcquireOSLockFileInRootContentionAndIdempotentRelease(t *testing.T) {
 	const marker = "239.004-T:TestAcquireOSLockFileInRootContentionAndIdempotentRelease"

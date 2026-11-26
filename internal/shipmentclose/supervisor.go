@@ -163,6 +163,9 @@ func ValidateSupervisorPreSpawn(workspaceRoot, cwd string, auth *AuthorizeRecord
 	if auth == nil || journal == nil || invoking == nil {
 		return errors.New("authorize.json, the journal, and the invoking record are all required")
 	}
+	if _, err := extractValidSupersedesRunID(invoking); err != nil {
+		return err
+	}
 	if auth.RunID != journal.RunID || auth.ShipmentID != journal.ShipmentID || auth.FeatureID != journal.FeatureID {
 		return errors.New("run_id, shipment_id, or feature_id differ between authorize.json and the journal")
 	}
@@ -414,6 +417,15 @@ func supervisorRefusalDetail(jDir, runID string) string {
 	return rec.Failures[0]
 }
 
+func supervisorRefusalExit(jDir, runID string) (ExitRecord, bool) {
+	var rec ExitRecord
+	if readTrustedJSON(filepath.Join(jDir, ExitFileName), &rec) != nil ||
+		rec.RunID != runID || rec.State != supervisorRefusedState {
+		return ExitRecord{}, false
+	}
+	return rec, true
+}
+
 // failDetachedStartup performs the startup-failure cleanup: it revokes the authorization and terminates a supervisor
 // that never acknowledged, records never_started (evidence rolled back from invoking to pre_close), and reclaims the
 // pair lock. If the supervisor cannot be confirmed gone, nothing is rolled back and the run is left for operator
@@ -434,6 +446,26 @@ func failDetachedStartup(s cascadeRunState, lock *PairLock, nonce string, superv
 	if detail == "" {
 		detail = supervisorRefusalDetail(s.jDir, s.journal.RunID)
 	}
+	if refusal, ok := supervisorRefusalExit(s.jDir, s.journal.RunID); ok &&
+		refusal.ExitCode == ExitLocked &&
+		len(refusal.Failures) > 0 &&
+		strings.Contains(refusal.Failures[0], "supersedes_run_id") {
+		if err := lock.ReclaimAndRelease(); err != nil {
+			refusal.Failures = append(refusal.Failures, "pair lock cleanup: "+err.Error())
+		}
+		return CascadeCloseOutcome{
+			ExitCode:          ExitLocked,
+			Message:           detail,
+			EvidencePath:      strPtr(s.evPath),
+			JournalPath:       strPtr(s.jDir),
+			PhaseWritten:      strPtr("invoking"),
+			ClassifierVerdict: strPtr("CASCADE"),
+			EngineVerdict:     strPtr(s.engineVerdict),
+			SelectedClosePath: strPtr("cascade"),
+			RecoveryAvailable: boolPtr(false),
+			Failures:          refusal.Failures,
+		}
+	}
 	out := recordNeverStarted(s.opts.Workspace, s.journal, s.evPath, s.jDir, s.engineVerdict, detail)
 	if err := lock.ReclaimAndRelease(); err != nil {
 		out.Failures = append(out.Failures, "pair lock cleanup: "+err.Error())
@@ -450,9 +482,23 @@ func rollbackInvokingEvidence(workspaceRoot, shipmentID, featureID, runID string
 	if err != nil {
 		return err
 	}
-	rec := loadEvidenceRecordMap(evPath)
-	if rec == nil {
-		return errors.New("the evidence record is missing or unreadable")
+	rec, _, exists, readErr := readVerifiedEvidenceRecord(evPath)
+	if readErr != nil {
+		return readErr
+	}
+	if !exists {
+		return errors.New("the evidence record is missing")
+	}
+	recShipment, ok := rec["shipment_id"].(string)
+	if !ok || recShipment != shipmentID {
+		return errors.New("the evidence record belongs to a different shipment")
+	}
+	recFeature, ok := rec["feature_id"].(string)
+	if !ok || recFeature != featureID {
+		return errors.New("the evidence record belongs to a different feature")
+	}
+	if _, err := extractValidSupersedesRunID(rec); err != nil {
+		return err
 	}
 	if rec["run_id"] != runID {
 		return errors.New("the evidence record belongs to a different run")
@@ -480,6 +526,21 @@ func recordNeverStarted(workspaceRoot string, journal *CloseJournal, evPath, jDi
 	failures := []string{message}
 	phase, recoverable := "pre_close", false
 	if err := rollbackInvokingEvidence(workspaceRoot, journal.ShipmentID, journal.FeatureID, journal.RunID); err != nil {
+		var pErr *PersistError
+		if errors.As(err, &pErr) && pErr.ExitCode == ExitLocked {
+			return CascadeCloseOutcome{
+				ExitCode:          ExitLocked,
+				Message:           err.Error(),
+				EvidencePath:      strPtr(evPath),
+				JournalPath:       strPtr(jDir),
+				PhaseWritten:      strPtr("invoking"),
+				ClassifierVerdict: strPtr("CASCADE"),
+				EngineVerdict:     strPtr(engineVerdict),
+				SelectedClosePath: strPtr("cascade"),
+				RecoveryAvailable: boolPtr(true),
+				Failures:          []string{message, "evidence rollback: " + err.Error()},
+			}
+		}
 		// The evidence still reads invoking, so the run must not claim pre_close: it stays recoverable.
 		failures = append(failures, "evidence rollback: "+err.Error())
 		phase, recoverable = "invoking", true
@@ -584,9 +645,16 @@ func RunDetachedSupervisor(workspaceRoot, shipmentID, featureID, runID string) C
 	if journal.RunID != runID {
 		return refuse(ExitInput, "the journal belongs to a different run")
 	}
-	invoking := loadEvidenceRecordMap(evPath)
-	if invoking == nil || invoking["phase"] != "invoking" || invoking["run_id"] != runID {
+	invoking, _, exists, readErr := ReadAndVerifyPairEvidenceRecord(evPath, shipmentID, featureID)
+	if readErr != nil || !exists || invoking == nil || invoking["phase"] != "invoking" || invoking["run_id"] != runID {
 		return refuse(ExitInput, "the evidence record is not this run's invoking record")
+	}
+	supersedesRunID, lineageErr := extractValidSupersedesRunID(invoking)
+	if lineageErr != nil {
+		return refuse(ExitLocked, "%v", lineageErr)
+	}
+	if invoking["closure_mode"] == "in_branch" {
+		return refuse(ExitInput, `closure_mode "in_branch" cannot run in the detached supervisor`)
 	}
 	tool, _ := invoking["tool"].(map[string]any)
 	binaryPath, _ := tool["binary_path"].(string)
@@ -602,7 +670,12 @@ func RunDetachedSupervisor(workspaceRoot, shipmentID, featureID, runID string) C
 		return refuse(ExitInput, "cannot determine the working directory: %v", err)
 	}
 	if err := ValidateSupervisorPreSpawn(workspaceRoot, cwd, auth, journal, invoking, resolved); err != nil {
-		return refuse(ExitInput, "supervisor pre-spawn trust check failed: %v", err)
+		code := ExitInput
+		var pErr *PersistError
+		if errors.As(err, &pErr) {
+			code = pErr.ExitCode
+		}
+		return refuse(code, "supervisor pre-spawn trust check failed: %v", err)
 	}
 
 	// Pre-invocation state is captured here, after the parent's last classification but before any mutation.
@@ -635,18 +708,22 @@ func RunDetachedSupervisor(workspaceRoot, shipmentID, featureID, runID string) C
 	}
 
 	journal.WrapperPID = supervisorPID
+	closureMode, _ := invoking["closure_mode"].(string)
+	lastCodeAffectingHead, _ := invoking["last_code_affecting_head"].(string)
 	out := executeSupervisedClose(cascadeRunState{
 		opts: RunCascadeCloseOptions{
 			Workspace: workspaceRoot, ShipmentID: shipmentID, FeatureID: featureID,
-			MergeSHA: journal.Argv[5], Resolved: resolved, Timeout: auth.TimeoutSeconds, Detach: true,
+			MergeSHA: journal.Argv[5], ClosureMode: closureMode, LastCodeAffectingHead: lastCodeAffectingHead,
+			Resolved: resolved, Timeout: auth.TimeoutSeconds, Detach: true,
 		},
 		shipArgv: journal.Argv, timeout: auth.TimeoutSeconds, journal: journal, jDir: jDir, evPath: evPath,
 		engineVerdict: engineVerdict, capturedAt: invoking["captured_at"], preCloseRecord: invoking["pre_close"],
 		preClass: preClass, sim: sim, delibPlan: delibPlan,
-		preSnaps:    gates.CaptureMemberSnapshots(storageRoot, preClass.ManifestItemIDs),
-		outSnaps:    gates.CaptureMemberSnapshots(storageRoot, preClass.OutOfManifestDescendantIDs),
-		delibSnaps:  gates.CaptureMemberSnapshots(storageRoot, delibPlan.DeliberationIDs()),
-		storageRoot: storageRoot,
+		preSnaps:        gates.CaptureMemberSnapshots(storageRoot, preClass.ManifestItemIDs),
+		outSnaps:        gates.CaptureMemberSnapshots(storageRoot, preClass.OutOfManifestDescendantIDs),
+		delibSnaps:      gates.CaptureMemberSnapshots(storageRoot, delibPlan.DeliberationIDs()),
+		storageRoot:     storageRoot,
+		supersedesRunID: supersedesRunID,
 	})
 	if err := WriteExitRecord(jDir, journal.State, out.ExitCode, derefString(out.PhaseWritten), out.Failures); err != nil {
 		out.Failures = append(out.Failures, "exit.json: "+err.Error())

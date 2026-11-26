@@ -2,16 +2,22 @@ package cli
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/outputshape"
+	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/toon"
+	"gopkg.in/yaml.v3"
 )
 
 // OutputFormat selects the structured projection used by a read surface.
@@ -24,6 +30,12 @@ const (
 	FormatJSON
 	// FormatTOON adaptively projects JSON output as TOON.
 	FormatTOON
+	// FormatText selects human-readable text output.
+	FormatText
+	// FormatTable selects tabular human-readable output.
+	FormatTable
+	// FormatRaw leaves output unprojected.
+	FormatRaw
 )
 
 // MaxFormatInputBytes bounds each gsd format toon input document.
@@ -34,6 +46,7 @@ const FormatUsage = `gsd format — structured JSON/JSONL output adapter
 
 Usage:
   gsd format toon [--workspace <path> | -w <path>] [--input <path> | <path>]
+  gsd format shape [--workspace <path> | -w <path>] [--input <path> | <path>]
   gsd format help
 
 Reads one JSON document or a JSONL stream from stdin (or "-" when supplied as
@@ -104,6 +117,121 @@ func parseOutputFormatValue(raw string) (OutputFormat, error) {
 	}
 }
 
+func parseExtendedOutputFormat(args []string) (OutputFormat, []string, error) {
+	format := FormatUnset
+	seenFormat := false
+	seenJSON := false
+	rest := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--format":
+			if seenFormat {
+				return FormatUnset, nil, fmt.Errorf("duplicate --format")
+			}
+			seenFormat = true
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return FormatUnset, nil, fmt.Errorf("--format requires a value")
+			}
+			i++
+			parsed, err := parseExtendedOutputFormatValue(args[i])
+			if err != nil {
+				return FormatUnset, nil, err
+			}
+			format = parsed
+		case strings.HasPrefix(arg, "--format="):
+			if seenFormat {
+				return FormatUnset, nil, fmt.Errorf("duplicate --format")
+			}
+			seenFormat = true
+			parsed, err := parseExtendedOutputFormatValue(strings.TrimPrefix(arg, "--format="))
+			if err != nil {
+				return FormatUnset, nil, err
+			}
+			format = parsed
+		default:
+			seenJSON = seenJSON || arg == "--json"
+			rest = append(rest, arg)
+		}
+	}
+	if seenJSON && (format == FormatTOON || format == FormatText || format == FormatTable || format == FormatRaw) {
+		return FormatUnset, nil, fmt.Errorf("--json conflicts with --format %s", outputFormatName(format))
+	}
+	return format, rest, nil
+}
+
+func parseExtendedOutputFormatValue(raw string) (OutputFormat, error) {
+	switch raw {
+	case "toon":
+		return FormatTOON, nil
+	case "json":
+		return FormatJSON, nil
+	case "text":
+		return FormatText, nil
+	case "table":
+		return FormatTable, nil
+	case "raw":
+		return FormatRaw, nil
+	default:
+		return FormatUnset, fmt.Errorf("unsupported --format value %q (want toon, json, text, table, or raw)", raw)
+	}
+}
+
+func outputFormatName(format OutputFormat) string {
+	switch format {
+	case FormatTOON:
+		return "toon"
+	case FormatJSON:
+		return "json"
+	case FormatText:
+		return "text"
+	case FormatTable:
+		return "table"
+	case FormatRaw:
+		return "raw"
+	default:
+		return ""
+	}
+}
+
+func resolvePreferredStructuredFormat(workspace string, requested OutputFormat, args []string, structuredDefault bool) (OutputFormat, error) {
+	if requested != FormatUnset {
+		return requested, nil
+	}
+	for _, arg := range args {
+		if arg == "--json" {
+			return FormatJSON, nil
+		}
+	}
+	if !structuredDefault {
+		return FormatRaw, nil
+	}
+	root, err := validateFormatWorkspaceRoot(workspace)
+	if err != nil {
+		return FormatUnset, err
+	}
+	configPath := filepath.Join(root, ".gsd", "config.yaml")
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return FormatJSON, nil
+		}
+		return FormatUnset, fmt.Errorf("read workflow output format: %w", err)
+	}
+	var config struct {
+		Workflow struct {
+			OutputFormatLLM string `yaml:"output_format_llm"`
+		} `yaml:"workflow"`
+	}
+	if err := yaml.Unmarshal(raw, &config); err != nil {
+		return FormatUnset, fmt.Errorf("parse workflow output format: %w", err)
+	}
+	if config.Workflow.OutputFormatLLM == "toon" {
+		return FormatTOON, nil
+	}
+	return FormatJSON, nil
+}
+
 func hasOutputHelpFlag(args []string) bool {
 	for _, arg := range args {
 		if arg == "-h" || arg == "--help" {
@@ -172,9 +300,39 @@ func runGateWithFormat(args []string, stdout, stderr io.Writer) int {
 		return runWithOutputFormat("", args[1:], stdout, stderr, func(rest []string, out, errOut io.Writer) int {
 			return runGate(append([]string{args[0]}, rest...), out, errOut)
 		})
+	case "closure-evidence":
+		return runClosureEvidenceWithFormat(args[1:], stdout, stderr)
 	default:
 		return runGate(args, stdout, stderr)
 	}
+}
+
+func runClosureEvidenceWithFormat(args []string, stdout, stderr io.Writer) int {
+	format, rest, err := parseExtendedOutputFormat(args)
+	if err != nil {
+		writef(stderr, "gsd: %v\n", err)
+		return 2
+	}
+	if format == FormatUnset || format == FormatText || format == FormatTable || format == FormatRaw {
+		return runGate(append([]string{"closure-evidence"}, rest...), stdout, stderr)
+	}
+	forward := append(append([]string(nil), rest...), "--json")
+	if format == FormatJSON {
+		return runGate(append([]string{"closure-evidence"}, forward...), stdout, stderr)
+	}
+	var captured bytes.Buffer
+	rc := runGate(append([]string{"closure-evidence"}, forward...), &captured, stderr)
+	trimmed := bytes.TrimSpace(captured.Bytes())
+	projected, _, err := toon.EncodeJSONBytesAdaptive(trimmed)
+	if err != nil {
+		_, _ = stdout.Write(captured.Bytes())
+		return rc
+	}
+	projected = append(projected, '\n')
+	if _, err := stdout.Write(projected); err != nil {
+		return 1
+	}
+	return rc
 }
 
 func runTestGraphWithFormat(args []string, stdout, stderr io.Writer) int {
@@ -406,6 +564,9 @@ func runFormatWithMarker(_ string, args []string, stdin io.Reader, stdout, stder
 		write(stdout, FormatUsage)
 		return 0
 	}
+	if args[0] == "shape" {
+		return runShape(args[1:], stdin, stdout, stderr)
+	}
 	if args[0] != "toon" {
 		writef(stderr, "gsd format: unknown format %q\n", args[0])
 		write(stderr, FormatUsage)
@@ -579,4 +740,459 @@ func validateFormatWorkspaceIdentity(root string) error {
 		}
 	}
 	return nil
+}
+
+type shapeCLIOptions struct {
+	workspace    string
+	inputPath    string
+	kind         outputshape.ToolKind
+	maxTokens    int
+	exactRead    bool
+	disableSpill bool
+	format       OutputFormat
+	stats        bool
+}
+
+func runShape(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	opts, raw, err := parseShapeInput(args, stdin)
+	if err != nil {
+		writef(stderr, "gsd shape: %v\n", err)
+		if strings.Contains(err.Error(), "read input") || strings.Contains(err.Error(), "UTF-8") {
+			return 1
+		}
+		return 2
+	}
+	safe := shipmentclose.Redact(string(raw))
+	res := outputshape.Shape(safe, outputshape.Options{
+		Kind: opts.kind, MaxTokens: opts.maxTokens, ExactRead: opts.exactRead,
+		DisableSpill: opts.disableSpill, WorkspaceRoot: opts.workspace,
+	})
+	if res.Bypassed && !opts.exactRead && res.TokensAfter > opts.maxTokens {
+		res.Shaped = truncateUTF8Bytes(res.Shaped, opts.maxTokens*4)
+		res.Truncated = res.Shaped != safe
+		res.TokensAfter = outputshape.EstimateTokens(res.Shaped)
+		if !opts.disableSpill && len(safe) <= outputshape.MaxSpillBytes {
+			if spillPath, spillErr := persistShapeSpill(opts.workspace, safe); spillErr != nil {
+				res.SpillErr = spillErr
+			} else {
+				res.SpillPath = spillPath
+				footer := "; full output: " + spillPath
+				if len(footer) <= opts.maxTokens*4 {
+					res.Shaped = truncateUTF8Bytes(res.Shaped, opts.maxTokens*4-len(footer)) + footer
+					res.TokensAfter = outputshape.EstimateTokens(res.Shaped)
+				}
+			}
+		}
+	}
+	return writeShapeResult(opts, res, stdout, stderr)
+}
+
+func parseShapeInput(args []string, stdin io.Reader) (shapeCLIOptions, []byte, error) {
+	opts := shapeCLIOptions{workspace: ".", maxTokens: outputshape.DefaultMaxTokens}
+	var parseArgs []string
+	parsedFormat, rest, err := parseExtendedOutputFormat(args)
+	if err != nil {
+		return opts, nil, err
+	}
+	opts.format = parsedFormat
+	parseArgs = rest
+	haveWorkspace, haveInput, positionalInput, seenMax := false, false, false, false
+	for i := 0; i < len(parseArgs); i++ {
+		arg := parseArgs[i]
+		switch {
+		case arg == "-h" || arg == "--help":
+			return opts, nil, fmt.Errorf("usage: gsd shape [--workspace <path>] [--input <path>] [--kind search|paths|go-test] [--max-tokens 1..2400] [--exact-read] [--stats] [--json] [--format toon|json|text|table|raw]")
+		case arg == "--workspace" || arg == "-w" || strings.HasPrefix(arg, "--workspace=") || strings.HasPrefix(arg, "-w="):
+			if haveWorkspace {
+				return opts, nil, fmt.Errorf("duplicate --workspace")
+			}
+			haveWorkspace = true
+			value, valueErr := formatFlagValue(parseArgs, &i, arg, "--workspace", "-w")
+			if valueErr != nil {
+				return opts, nil, valueErr
+			}
+			opts.workspace = value
+		case arg == "--input" || strings.HasPrefix(arg, "--input="):
+			if haveInput || positionalInput {
+				return opts, nil, fmt.Errorf("duplicate --input")
+			}
+			haveInput = true
+			value, valueErr := formatFlagValue(parseArgs, &i, arg, "--input")
+			if valueErr != nil {
+				return opts, nil, valueErr
+			}
+			opts.inputPath = value
+		case arg == "--max-tokens" || strings.HasPrefix(arg, "--max-tokens="):
+			if seenMax {
+				return opts, nil, fmt.Errorf("duplicate --max-tokens")
+			}
+			seenMax = true
+			value, valueErr := formatFlagValue(parseArgs, &i, arg, "--max-tokens")
+			if valueErr != nil {
+				return opts, nil, valueErr
+			}
+			opts.maxTokens, err = strconv.Atoi(value)
+			if err != nil || opts.maxTokens < 1 || opts.maxTokens > outputshape.HardMaxTokens {
+				return opts, nil, fmt.Errorf("--max-tokens must be in [1, %d]", outputshape.HardMaxTokens)
+			}
+		case arg == "--kind":
+			if i+1 >= len(parseArgs) {
+				return opts, nil, fmt.Errorf("--kind requires a value")
+			}
+			i++
+			switch parseArgs[i] {
+			case "search":
+				opts.kind = outputshape.ToolKindSearch
+			case "paths":
+				opts.kind = outputshape.ToolKindPaths
+			case "go-test":
+				opts.kind = outputshape.ToolKindGoTest
+			default:
+				return opts, nil, fmt.Errorf("unsupported --kind %q", parseArgs[i])
+			}
+		case arg == "--exact-read":
+			opts.exactRead = true
+		case arg == "--disable-spill":
+			opts.disableSpill = true
+		case arg == "--stats":
+			opts.stats = true
+		case arg == "--json":
+			if opts.format != FormatUnset && opts.format != FormatJSON {
+				return opts, nil, fmt.Errorf("--json conflicts with --format %s", outputFormatName(opts.format))
+			}
+			opts.format = FormatJSON
+		case strings.HasPrefix(arg, "-") && arg != "-":
+			return opts, nil, fmt.Errorf("unknown option %q", arg)
+		default:
+			if positionalInput || haveInput {
+				return opts, nil, fmt.Errorf("multiple input paths are not allowed")
+			}
+			positionalInput = true
+			opts.inputPath = arg
+		}
+	}
+	root, err := validateFormatWorkspaceRoot(opts.workspace)
+	if err != nil {
+		return opts, nil, fmt.Errorf("invalid workspace: %w", err)
+	}
+	opts.workspace = root
+	raw, err := readBoundedFormatInput(root, opts.inputPath, stdin)
+	if err != nil {
+		return opts, nil, err
+	}
+	if !utf8.Valid(raw) {
+		return opts, nil, fmt.Errorf("read input is not valid UTF-8")
+	}
+	return opts, raw, nil
+}
+
+func readBoundedFormatInput(workspace, inputPath string, stdin io.Reader) ([]byte, error) {
+	var raw []byte
+	var err error
+	if inputPath == "" || inputPath == "-" {
+		raw, err = io.ReadAll(io.LimitReader(stdin, MaxFormatInputBytes+1))
+		if err == nil && len(raw) > MaxFormatInputBytes {
+			err = fmt.Errorf("stdin exceeds %d bytes", MaxFormatInputBytes)
+		}
+	} else {
+		raw, _, err = ops.ReadContainedReviewFile(workspace, inputPath, MaxFormatInputBytes)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read input: %w", err)
+	}
+	return raw, nil
+}
+
+func truncateUTF8Bytes(text string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if len(text) <= max {
+		return text
+	}
+	text = text[:max]
+	for text != "" && !utf8.ValidString(text) {
+		_, size := utf8.DecodeLastRuneInString(text)
+		if size == 0 {
+			break
+		}
+		text = text[:len(text)-1]
+	}
+	return text
+}
+
+func persistShapeSpill(workspace, raw string) (string, error) {
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	const logsDir = ".gsd/runtime/logs"
+	for _, dir := range []string{".gsd", ".gsd/runtime", logsDir} {
+		if err := root.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
+			return "", fmt.Errorf("create spill directory %s: %w", dir, err)
+		}
+	}
+	sum := sha256.Sum256([]byte(raw))
+	leaf := fmt.Sprintf("%x.log", sum)
+	rel := filepath.ToSlash(filepath.Join(logsDir, leaf))
+	f, err := root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if os.IsExist(err) {
+			existing, readErr := root.OpenFile(rel, os.O_RDONLY, 0)
+			if readErr != nil {
+				return "", readErr
+			}
+			data, readErr := io.ReadAll(existing)
+			_ = existing.Close()
+			if readErr == nil && string(data) == raw {
+				return rel, nil
+			}
+		}
+		return "", err
+	}
+	created := true
+	defer func() {
+		_ = f.Close()
+		if created {
+			_ = root.Remove(rel)
+		}
+	}()
+	if err := ops.InspectRegularSingleLinkFile(f); err != nil {
+		return "", err
+	}
+	if _, err := io.WriteString(f, raw); err != nil {
+		return "", err
+	}
+	if err := f.Sync(); err != nil {
+		return "", err
+	}
+	created = false
+	return rel, nil
+}
+
+func shapePayload(res outputshape.Result) map[string]any {
+	payload := map[string]any{
+		"shaped": res.Shaped, "bypassed": res.Bypassed, "folded": res.Folded,
+		"truncated": res.Truncated, "tokens_before": res.TokensBefore,
+		"tokens_after": res.TokensAfter, "spill_path": res.SpillPath,
+	}
+	if res.SpillErr != nil {
+		payload["spill_error"] = res.SpillErr.Error()
+	}
+	return payload
+}
+
+func writeShapeResult(opts shapeCLIOptions, res outputshape.Result, stdout, stderr io.Writer) int {
+	format := opts.format
+	if format == FormatUnset && !opts.stats {
+		_, err := io.WriteString(stdout, res.Shaped)
+		if err != nil {
+			writef(stderr, "gsd shape: write output: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	payload := shapePayload(res)
+	if format == FormatUnset {
+		format = FormatJSON
+	}
+	return writeStructuredCLIOutput(format, payload, res.Shaped, stdout, stderr)
+}
+
+func writeStructuredCLIOutput(format OutputFormat, payload map[string]any, raw string, stdout, stderr io.Writer) int {
+	jsonBytes, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		writef(stderr, "gsd: encode output: %v\n", err)
+		return 1
+	}
+	switch format {
+	case FormatJSON:
+		jsonBytes = append(jsonBytes, '\n')
+		_, err = stdout.Write(jsonBytes)
+	case FormatTOON:
+		var projected []byte
+		projected, _, err = toon.EncodeJSONBytesAdaptive(jsonBytes)
+		if err == nil {
+			projected = append(projected, '\n')
+			_, err = stdout.Write(projected)
+		}
+	case FormatText:
+		_, err = io.WriteString(stdout, raw)
+		if err == nil {
+			_, err = fmt.Fprintf(stdout, "\ntokens_before=%v\ntokens_after=%v\n", payload["tokens_before"], payload["tokens_after"])
+		}
+	case FormatTable:
+		_, err = fmt.Fprintf(stdout, "field\tvalue\nshaped\t%s\ntokens_before\t%v\ntokens_after\t%v\n", raw, payload["tokens_before"], payload["tokens_after"])
+	default:
+		_, err = io.WriteString(stdout, raw)
+	}
+	if err != nil {
+		writef(stderr, "gsd: write output: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runTokenize(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	opts, raw, err := parseTokenizeInput(args, stdin)
+	if err != nil {
+		writef(stderr, "gsd tokenize: %v\n", err)
+		return tokenizeInputExit(err)
+	}
+	tokens := outputshape.EstimateTokens(string(raw))
+	payload := map[string]any{"tokens": tokens}
+	if opts.compareTOON {
+		projected, _, err := toon.EncodeJSONBytesAdaptive(raw)
+		if err != nil {
+			writef(stderr, "gsd tokenize: compare-toon: %v\n", err)
+			return 1
+		}
+		toonTokens := outputshape.EstimateTokens(string(projected))
+		payload["toon_tokens"] = toonTokens
+		payload["tokens_saved"] = tokens - toonTokens
+	}
+	format := opts.format
+	if format == FormatUnset {
+		if opts.budgetSet && tokens > opts.budget {
+			_, _ = fmt.Fprintln(stdout, tokens)
+			return 1
+		}
+		_, err = fmt.Fprintln(stdout, tokens)
+		return tokenizeWriteExit(err, stderr)
+	}
+	rc := 0
+	if opts.budgetSet && tokens > opts.budget {
+		rc = 1
+	}
+	if format == FormatText || format == FormatTable || format == FormatRaw {
+		if format == FormatTable {
+			_, err = fmt.Fprintf(stdout, "metric\tvalue\ntokens\t%d\n", tokens)
+			if opts.compareTOON {
+				_, err = fmt.Fprintf(stdout, "toon_tokens\t%v\ntokens_saved\t%v\n", payload["toon_tokens"], payload["tokens_saved"])
+			}
+		} else if format == FormatText {
+			_, err = fmt.Fprintf(stdout, "tokens=%d\n", tokens)
+			if opts.compareTOON {
+				_, err = fmt.Fprintf(stdout, "toon_tokens=%v\ntokens_saved=%v\n", payload["toon_tokens"], payload["tokens_saved"])
+			}
+		} else {
+			_, err = fmt.Fprintln(stdout, tokens)
+		}
+		return rcOrWriteError(rc, err, stderr)
+	}
+	if writeStructuredCLIOutput(format, payload, strconv.Itoa(tokens), stdout, stderr) != 0 {
+		return 1
+	}
+	return rc
+}
+
+type tokenizeCLIOptions struct {
+	workspace   string
+	inputPath   string
+	format      OutputFormat
+	compareTOON bool
+	budget      int
+	budgetSet   bool
+}
+
+func parseTokenizeInput(args []string, stdin io.Reader) (tokenizeCLIOptions, []byte, error) {
+	opts := tokenizeCLIOptions{workspace: "."}
+	parsedFormat, rest, err := parseExtendedOutputFormat(args)
+	if err != nil {
+		return opts, nil, err
+	}
+	opts.format = parsedFormat
+	haveWorkspace, haveInput, positionalInput := false, false, false
+	for i := 0; i < len(rest); i++ {
+		arg := rest[i]
+		switch {
+		case arg == "-h" || arg == "--help":
+			return opts, nil, fmt.Errorf("usage: gsd tokenize [--workspace <path>] [--input <path>] [--compare-toon] [--budget <tokens>] [--json] [--format toon|json|text|table|raw]")
+		case arg == "--workspace" || arg == "-w" || strings.HasPrefix(arg, "--workspace=") || strings.HasPrefix(arg, "-w="):
+			if haveWorkspace {
+				return opts, nil, fmt.Errorf("duplicate --workspace")
+			}
+			haveWorkspace = true
+			value, valueErr := formatFlagValue(rest, &i, arg, "--workspace", "-w")
+			if valueErr != nil {
+				return opts, nil, valueErr
+			}
+			opts.workspace = value
+		case arg == "--input" || strings.HasPrefix(arg, "--input="):
+			if haveInput || positionalInput {
+				return opts, nil, fmt.Errorf("duplicate --input")
+			}
+			haveInput = true
+			value, valueErr := formatFlagValue(rest, &i, arg, "--input")
+			if valueErr != nil {
+				return opts, nil, valueErr
+			}
+			opts.inputPath = value
+		case arg == "--compare-toon":
+			opts.compareTOON = true
+		case arg == "--budget" || strings.HasPrefix(arg, "--budget="):
+			if opts.budgetSet {
+				return opts, nil, fmt.Errorf("duplicate --budget")
+			}
+			value, valueErr := formatFlagValue(rest, &i, arg, "--budget")
+			if valueErr != nil {
+				return opts, nil, valueErr
+			}
+			opts.budget, err = strconv.Atoi(value)
+			if err != nil || opts.budget < 0 {
+				return opts, nil, fmt.Errorf("--budget must be a non-negative integer")
+			}
+			opts.budgetSet = true
+		case arg == "--json":
+			if opts.format != FormatUnset && opts.format != FormatJSON {
+				return opts, nil, fmt.Errorf("--json conflicts with --format %s", outputFormatName(opts.format))
+			}
+			opts.format = FormatJSON
+		case strings.HasPrefix(arg, "-") && arg != "-":
+			return opts, nil, fmt.Errorf("unknown option %q", arg)
+		default:
+			if positionalInput || haveInput {
+				return opts, nil, fmt.Errorf("multiple input paths are not allowed")
+			}
+			positionalInput = true
+			opts.inputPath = arg
+		}
+	}
+	root, err := validateFormatWorkspaceRoot(opts.workspace)
+	if err != nil {
+		return opts, nil, fmt.Errorf("invalid workspace: %w", err)
+	}
+	opts.workspace = root
+	raw, err := readBoundedFormatInput(root, opts.inputPath, stdin)
+	if err != nil {
+		return opts, nil, err
+	}
+	if !utf8.Valid(raw) {
+		return opts, nil, fmt.Errorf("read input is not valid UTF-8")
+	}
+	return opts, raw, nil
+}
+
+func tokenizeInputExit(err error) int {
+	if strings.Contains(err.Error(), "read input") || strings.Contains(err.Error(), "UTF-8") {
+		return 1
+	}
+	return 2
+}
+
+func tokenizeWriteExit(err error, stderr io.Writer) int {
+	if err != nil {
+		writef(stderr, "gsd tokenize: write output: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func rcOrWriteError(rc int, err error, stderr io.Writer) int {
+	if err != nil {
+		writef(stderr, "gsd tokenize: write output: %v\n", err)
+		return 1
+	}
+	return rc
 }

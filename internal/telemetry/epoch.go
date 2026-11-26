@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -778,6 +780,8 @@ type TaskTelemetryEpoch struct {
 	SchemaVersion        string                `json:"schema_version"`
 	ParentID             string                `json:"parent_id,omitempty"`
 	ShipmentID           string                `json:"shipment_id,omitempty"`
+	SessionID            string                `json:"session_id,omitempty"`
+	SessionAttempt       int                   `json:"session_attempt,omitempty"`
 	Title                string                `json:"title"`
 	Subagent             string                `json:"subagent"`
 	PrimaryStage         string                `json:"primary_stage"`
@@ -866,6 +870,9 @@ func (e *TaskTelemetryEpoch) Validate() error {
 	}
 	if e.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("unsupported schema_version %q; expected %q", e.SchemaVersion, SchemaVersion)
+	}
+	if e.SessionAttempt < 0 {
+		return fmt.Errorf("session_attempt must be >= 0, got %d", e.SessionAttempt)
 	}
 	if strings.TrimSpace(e.TaskID) == "" {
 		return errors.New("task_id must be a non-empty string")
@@ -956,6 +963,35 @@ func (e *TaskTelemetryEpoch) Validate() error {
 	return nil
 }
 
+// FinalizeTaskEpoch applies creation-time defaults and validates a new epoch.
+func FinalizeTaskEpoch(epoch TaskTelemetryEpoch) (TaskTelemetryEpoch, error) {
+	if err := epoch.populateSessionAttributionFromEnv(); err != nil {
+		return TaskTelemetryEpoch{}, err
+	}
+	if err := epoch.Validate(); err != nil {
+		return TaskTelemetryEpoch{}, err
+	}
+	return epoch, nil
+}
+
+func (e *TaskTelemetryEpoch) populateSessionAttributionFromEnv() error {
+	if e.SessionID != "" || e.SessionAttempt != 0 {
+		return nil
+	}
+	sessionID := strings.TrimSpace(os.Getenv("GSD_SESSION_ID"))
+	rawAttempt := strings.TrimSpace(os.Getenv("GSD_SESSION_ATTEMPT"))
+	if sessionID == "" || rawAttempt == "" {
+		return nil
+	}
+	attempt, err := strconv.Atoi(rawAttempt)
+	if err != nil || attempt <= 0 {
+		return fmt.Errorf("GSD_SESSION_ATTEMPT must be a positive integer, got %q", rawAttempt)
+	}
+	e.SessionID = sessionID
+	e.SessionAttempt = attempt
+	return nil
+}
+
 // ToMap serializes TaskTelemetryEpoch to a schema-compliant map.
 func (e TaskTelemetryEpoch) ToMap() map[string]any {
 	st := make([]map[string]any, len(e.StageTimings))
@@ -1028,6 +1064,12 @@ func (e TaskTelemetryEpoch) ToMap() map[string]any {
 	}
 	if e.ShipmentID != "" {
 		d["shipment_id"] = e.ShipmentID
+	}
+	if e.SessionID != "" {
+		d["session_id"] = e.SessionID
+	}
+	if e.SessionAttempt != 0 {
+		d["session_attempt"] = e.SessionAttempt
 	}
 	if e.GitEndSHA != "" {
 		d["git_end_sha"] = e.GitEndSHA
@@ -1167,6 +1209,8 @@ func EpochFromMap(data map[string]any) (TaskTelemetryEpoch, error) {
 		TaskType:             asStr(data["task_type"]),
 		ParentID:             asStr(data["parent_id"]),
 		ShipmentID:           asStr(data["shipment_id"]),
+		SessionID:            asStr(data["session_id"]),
+		SessionAttempt:       asIntDefault(data["session_attempt"], 0),
 		Title:                asStr(data["title"]),
 		Subagent:             asStrDefault(data["subagent"], "direct"),
 		PrimaryStage:         asStrDefault(data["primary_stage"], "build"),

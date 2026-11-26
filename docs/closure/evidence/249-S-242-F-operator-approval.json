@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0.0",
+  "shipment_id": "249-S",
+  "feature_id": "242-F",
+  "approval_kind": "per_closure_destructive_cascade",
+  "approved": true,
+  "approved_for": "gsd shipment close-bundle",
+  "merge_strategy": "merge",
+  "merge_strategy_requires_two_parents": true,
+  "approval_events": [
+    {
+      "timestamp_utc": "2026-11-25T23:49:31Z",
+      "source": "operator",
+      "scope": "249-S destructive cascade-close pre-authorization"
+    },
+    {
+      "timestamp_utc": "2026-11-26T17:04:59Z",
+      "source": "operator",
+      "scope": "reaffirmed 249-S cascade-close and merge approval"
+    },
+    {
+      "timestamp_utc": "2026-11-26T19:38:42Z",
+      "source": "operator",
+      "scope": "checkpoint-confirmed 249-S continuation, including approved C1 --reanchor-in-branch use for code fixes"
+    }
+  ],
+  "operator_reason": "Operator explicitly pre-authorized destructive cascade-close for 249-S in dark-mode activation contract (2026-11-25T23:49:31Z, reaffirmed 2026-11-26T17:04:59Z and 2026-11-26T19:38:42Z)",
+  "last_code_affecting_head": "6e19888e5b348951b0ecd8996e463ebe508898ed"
+}

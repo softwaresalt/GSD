@@ -499,6 +499,33 @@ func TestInspectRegularSingleLinkFileAndReadContainedReviewFile_RejectsHardLinks
 		}
 
 		if runtime.GOOS != "windows" {
+			leaf3 := filepath.Join(ws, "docs", "leaf-detached.md")
+			if err := os.WriteFile(leaf3, []byte("orig-3"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var replaceErr error
+			testHookAfterLeafLstat = nil
+			testHookAfterLeafOpen = func(name string) {
+				if name != "leaf-detached.md" || replaceErr != nil {
+					return
+				}
+				tmpSwap := filepath.Join(ws, "docs", ".leaf-detached.md.swap")
+				if err := os.WriteFile(tmpSwap, []byte("new-inode"), 0o600); err != nil {
+					replaceErr = err
+					return
+				}
+				replaceErr = os.Rename(tmpSwap, leaf3)
+			}
+			_, _, err := ReadContainedReviewFile(ws, "docs/leaf-detached.md", 1024)
+			if replaceErr != nil {
+				t.Fatalf("atomic replacement after leaf open: %v", replaceErr)
+			}
+			if !errors.Is(err, ErrPathEscape) || !errors.Is(err, ErrLeafReplaced) {
+				t.Fatalf("atomic replacement after open err = %v, want ErrPathEscape + ErrLeafReplaced", err)
+			}
+		}
+
+		if runtime.GOOS != "windows" {
 			fifo := filepath.Join(ws, "docs", "fifo.md")
 			if err := os.WriteFile(fifo, []byte("orig"), 0o600); err != nil {
 				t.Fatal(err)
