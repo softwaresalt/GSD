@@ -2,6 +2,7 @@ package gates
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	pathpkg "path"
@@ -1025,17 +1026,20 @@ func nonEmptyOr(s, fallback string) string {
 
 // Naming contract constants (167-F).
 const (
-	CanonicalClosureFilenameTemplate = "{shipment_id}-{feature_id}-post-merge-closure.md"
-	ClosureDirPlaceholder            = "{{DOCS_CLOSURE}}"
-	CanonicalClosurePatternDoc       = "{{DOCS_CLOSURE}}/{shipment_id}-{feature_id}-post-merge-closure.md"
-	DefaultClosureDir                = "docs/closure"
-	ClosurePredicateRequirementDoc   = "a closure artifact is accepted only when its frontmatter carries a compaction_status (or legacy compaction) of done or degraded AND a closure_status of READY (with no open or malformed conditions if conditions is present), or of READY_WITH_CONDITIONS with a non-empty conditions list in which every entry is a mapping with a non-empty condition string (or legacy description), satisfied: true (the literal boolean), a non-empty evidence reference, and, if due_utc is present, a quoted UTC ISO-8601 timestamp ending in Z"
+	CanonicalClosureFilenameTemplate         = "{shipment_id}-{feature_id}-post-merge-closure.md"
+	CanonicalInBranchClosureFilenameTemplate = "{shipment_id}-{feature_id}-closure.md"
+	ClosureDirPlaceholder                    = "{{DOCS_CLOSURE}}"
+	CanonicalClosurePatternDoc               = "{{DOCS_CLOSURE}}/{shipment_id}-{feature_id}-post-merge-closure.md"
+	CanonicalInBranchClosurePatternDoc       = "{{DOCS_CLOSURE}}/{shipment_id}-{feature_id}-closure.md"
+	DefaultClosureDir                        = "docs/closure"
+	ClosurePredicateRequirementDoc           = "a closure artifact is accepted only when its frontmatter carries a compaction_status (or legacy compaction) of done or degraded AND a closure_status of READY (with no open or malformed conditions if conditions is present), or of READY_WITH_CONDITIONS with a non-empty conditions list in which every entry is a mapping with a non-empty condition string (or legacy description), satisfied: true (the literal boolean), a non-empty evidence reference, and, if due_utc is present, a quoted UTC ISO-8601 timestamp ending in Z"
 )
 
 var (
 	ClosureShipmentIDPattern = regexp.MustCompile(`\A([A-Za-z0-9]+)-(S)\z`)
 	ClosureFeatureIDPattern  = regexp.MustCompile(`\A([A-Za-z0-9]+)-(F)\z`)
 	canonicalClosureFileRe   = regexp.MustCompile(`\A(?P<shipment_id>[A-Za-z0-9]+-S)-(?P<feature_id>[A-Za-z0-9]+-F)-post-merge-closure\.md\z`)
+	inBranchClosureFileRe    = regexp.MustCompile(`\A(?P<shipment_id>[A-Za-z0-9]+-S)-(?P<feature_id>[A-Za-z0-9]+-F)-closure\.md\z`)
 	legacyClosureFileRe      = regexp.MustCompile(`\A(?P<date>\d{4}-\d{2}-\d{2})-(?P<shipment_id>[A-Za-z0-9]+-[Ss])-(?P<suffix>.+)-closure\.md\z`)
 	legacyShipmentPosRe      = regexp.MustCompile(`\A\d{4}-\d{2}-\d{2}-([A-Za-z0-9]+-[Ss])(?:-|\z)`)
 	canonicalShipmentPosRe   = regexp.MustCompile(`\A([A-Za-z0-9]+-[Ss])(?:-|\z)`)
@@ -1078,6 +1082,19 @@ func (d ClosureDiscovery) EvaluationOrder() []string {
 	return d.LegacyMatches
 }
 
+// MatchCanonicalClosureFilename recognizes either canonical closure filename.
+// The historical post-merge form is checked first to keep its compatibility
+// behavior unambiguous before considering the in-branch suffix.
+func MatchCanonicalClosureFilename(name string) (shipmentID, featureID string, isInBranch, ok bool) {
+	if m := canonicalClosureFileRe.FindStringSubmatch(name); m != nil {
+		return m[1], m[2], false, true
+	}
+	if m := inBranchClosureFileRe.FindStringSubmatch(name); m != nil {
+		return m[1], m[2], true, true
+	}
+	return "", "", false, false
+}
+
 // AttributeClosureCandidate reports whether filename is a closure candidate for shipmentID (C3).
 func AttributeClosureCandidate(filename, shipmentID string) bool {
 	if m := legacyShipmentPosRe.FindStringSubmatch(filename); m != nil {
@@ -1101,6 +1118,9 @@ func ClassifyClosureCandidates(closureDir, shipmentID string) (ClosureDiscovery,
 	}
 	var names []string
 	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
 		names = append(names, e.Name())
 	}
 	sort.Strings(names)
@@ -1111,7 +1131,7 @@ func ClassifyClosureCandidates(closureDir, shipmentID string) (ClosureDiscovery,
 			continue
 		}
 		full := filepath.Join(closureDir, name)
-		if m := canonicalClosureFileRe.FindStringSubmatch(name); m != nil && m[1] == shipmentID {
+		if matchedShipment, _, _, matched := MatchCanonicalClosureFilename(name); matched && matchedShipment == shipmentID {
 			canonical = append(canonical, full)
 		} else if m := legacyClosureFileRe.FindStringSubmatch(name); m != nil && strings.EqualFold(m[2], shipmentID) {
 			legacy = append(legacy, full)
@@ -1119,6 +1139,14 @@ func ClassifyClosureCandidates(closureDir, shipmentID string) (ClosureDiscovery,
 			unrecognized = append(unrecognized, full)
 		}
 	}
+	sort.SliceStable(canonical, func(i, j int) bool {
+		_, _, iInBranch, _ := MatchCanonicalClosureFilename(filepath.Base(canonical[i]))
+		_, _, jInBranch, _ := MatchCanonicalClosureFilename(filepath.Base(canonical[j]))
+		if iInBranch != jInBranch {
+			return !iInBranch
+		}
+		return canonical[i] < canonical[j]
+	})
 	outcome := "absent"
 	if len(canonical) > 0 || len(legacy) > 0 {
 		outcome = "recognized"
@@ -1325,6 +1353,226 @@ func BuildClosurePath(closureDir, shipmentID, featureID, workspaceRoot string) (
 		}
 	}
 	return output, nil
+}
+
+// BuildInBranchClosurePath builds the canonical in-branch closure-evidence path.
+func BuildInBranchClosurePath(closureDir, shipmentID, featureID, workspaceRoot string) (string, error) {
+	vShip, err := ValidateClosureID(shipmentID, "shipment_id")
+	if err != nil {
+		return "", err
+	}
+	vFeat, err := ValidateClosureID(featureID, "feature_id")
+	if err != nil {
+		return "", err
+	}
+	resolvedDir, err := AssertPathWithinWorkspace(closureDir, workspaceRoot)
+	if err != nil {
+		return "", err
+	}
+	output, err := AssertPathWithinWorkspace(filepath.Join(resolvedDir,
+		fmt.Sprintf("%s-%s-closure.md", vShip, vFeat)), workspaceRoot)
+	if err != nil {
+		return "", err
+	}
+	if filepath.Dir(output) != resolvedDir {
+		return "", &ClosureContractError{
+			Message: fmt.Sprintf("closure path '%s' does not lie directly in the resolved closure directory '%s'", output, resolvedDir),
+		}
+	}
+	return output, nil
+}
+
+// ClosureBundleValidationResult is the mode-aware result of validating a closure bundle.
+type ClosureBundleValidationResult struct {
+	Passed                bool
+	Valid                 bool
+	ShipmentID            string
+	FeatureID             string
+	IsInBranch            bool
+	LastCodeAffectingHead string
+	Violations            []string
+}
+
+func parseLeadingYAMLFrontmatter(raw []byte) (map[string]any, error) {
+	m := frontmatterRegex.FindSubmatch(raw)
+	if m == nil {
+		return nil, errors.New("missing YAML frontmatter")
+	}
+	var parsed map[string]any
+	if err := yaml.Unmarshal(m[1], &parsed); err != nil {
+		return nil, fmt.Errorf("frontmatter is not valid YAML: %w", err)
+	}
+	if parsed == nil {
+		parsed = map[string]any{}
+	}
+	return parsed, nil
+}
+
+var closureCommitSHARe = regexp.MustCompile(`\A[0-9a-f]{40}\z`)
+
+// ValidateClosureBundleBytes validates a closure Markdown record, close evidence,
+// and optional archived shipment without consulting the working tree.
+func ValidateClosureBundleBytes(closureFilename string, closureRaw, evidenceRaw, archivedShipmentRaw []byte, expectedShipmentID string) ClosureBundleValidationResult {
+	shipmentID, featureID, isInBranch, ok := MatchCanonicalClosureFilename(filepath.Base(closureFilename))
+	result := ClosureBundleValidationResult{
+		ShipmentID: shipmentID, FeatureID: featureID, IsInBranch: isInBranch,
+	}
+	fail := func(format string, args ...any) {
+		result.Violations = append(result.Violations, fmt.Sprintf(format, args...))
+	}
+	if !ok {
+		fail("closure filename %q is not canonical", closureFilename)
+		return result
+	}
+	if expectedShipmentID != "" && shipmentID != expectedShipmentID {
+		fail("closure shipment_id %q does not match expected shipment %q", shipmentID, expectedShipmentID)
+	}
+	fm, err := parseLeadingYAMLFrontmatter(closureRaw)
+	if err != nil {
+		fail("closure artifact: %v", err)
+		return result
+	}
+	for field, expected := range map[string]string{"shipment_id": shipmentID, "feature_id": featureID} {
+		if got, present := fm[field]; present {
+			if value, valid := got.(string); !valid || value != expected {
+				fail("%s must equal %q", field, expected)
+			}
+		}
+	}
+	if !ClosureArtifactComplete(fm) {
+		fail("closure artifact is not complete")
+	}
+	if conditions := ValidateClosureConditions(fm, false); !conditions.Passed {
+		fail("closure conditions are invalid: %s", strings.Join(conditions.Violations, "; "))
+	}
+
+	_, declaresEvidence := fm["close_evidence"]
+	if declaresEvidence || isInBranch {
+		if len(evidenceRaw) == 0 {
+			fail("close_evidence JSON is missing")
+		} else {
+			var evidence map[string]any
+			if err := json.Unmarshal(evidenceRaw, &evidence); err != nil {
+				fail("close_evidence JSON is invalid: %v", err)
+			} else {
+				for field, expected := range map[string]string{"shipment_id": shipmentID, "feature_id": featureID, "phase": "post_close"} {
+					if got, valid := evidence[field].(string); !valid || got != expected {
+						fail("close_evidence %s must equal %q", field, expected)
+					}
+				}
+				postClose, valid := evidence["post_close"].(map[string]any)
+				if !valid || postClose["postcondition_verdict"] != "pass" {
+					fail("close_evidence post_close.postcondition_verdict must equal \"pass\"")
+				}
+				closePath, _ := fm["close_path"].(string)
+				if isInBranch && strings.TrimSpace(closePath) == "" {
+					fail("in-branch closure close_path is required")
+				}
+				if closePath != "" {
+					if got, _ := evidence["selected_close_path"].(string); got != closePath {
+						fail("close_evidence selected_close_path %q does not match closure close_path %q", got, closePath)
+					}
+				}
+				if isInBranch {
+					for source, values := range map[string]map[string]any{"closure": fm, "close_evidence": evidence} {
+						if mode, present := values["closure_mode"]; !present || mode != "in_branch" {
+							fail("%s closure_mode must be \"in_branch\"", source)
+						}
+					}
+					closureSHA, closureOK := fm["last_code_affecting_head"].(string)
+					evidenceSHA, evidenceOK := evidence["last_code_affecting_head"].(string)
+					if !closureOK || !closureCommitSHARe.MatchString(closureSHA) {
+						fail("closure last_code_affecting_head must be 40 lowercase hex characters")
+					}
+					if !evidenceOK || !closureCommitSHARe.MatchString(evidenceSHA) {
+						fail("close_evidence last_code_affecting_head must be 40 lowercase hex characters")
+					}
+					if closureOK && evidenceOK && closureSHA != evidenceSHA {
+						fail("closure and close_evidence last_code_affecting_head differ")
+					}
+					result.LastCodeAffectingHead = closureSHA
+					if value, present := fm["merge_commit_sha"]; !present || value != nil {
+						fail("in-branch closure merge_commit_sha must be null")
+					}
+					if value, present := evidence["merge_commit_sha"]; !present || value != nil {
+						fail("in-branch close_evidence merge_commit_sha must be null")
+					}
+				} else {
+					closureSHA, closureOK := fm["merge_commit_sha"].(string)
+					evidenceSHA, evidenceOK := evidence["merge_commit_sha"].(string)
+					if !closureOK || !closureCommitSHARe.MatchString(closureSHA) {
+						fail("legacy closure merge_commit_sha must be 40 lowercase hex characters")
+					}
+					if !evidenceOK || !closureCommitSHARe.MatchString(evidenceSHA) {
+						fail("legacy close_evidence merge_commit_sha must be 40 lowercase hex characters")
+					}
+					if closureOK && evidenceOK && closureSHA != evidenceSHA {
+						fail("legacy closure and close_evidence merge_commit_sha differ")
+					}
+				}
+			}
+		}
+	}
+	if isInBranch && len(archivedShipmentRaw) > 0 {
+		archivedFM, err := parseLeadingYAMLFrontmatter(archivedShipmentRaw)
+		if err != nil {
+			fail("archived shipment: %v", err)
+		} else {
+			status, _ := archivedFM["status"].(string)
+			archivedStatus, _ := archivedFM["archived_status"].(string)
+			if status != "shipped" && !(status == "archived" && archivedStatus == "shipped") {
+				fail("archived shipment is not shipped")
+			}
+		}
+	}
+	result.Passed = len(result.Violations) == 0
+	result.Valid = result.Passed
+	return result
+}
+
+// ValidateClosureArtifactOnDisk validates a closure bundle read through regular,
+// workspace-contained files. Accepted argument order is workspace root,
+// closure path, evidence path, archived shipment path, expected shipment ID.
+func ValidateClosureArtifactOnDisk(paths ...string) ClosureBundleValidationResult {
+	result := ClosureBundleValidationResult{}
+	if len(paths) != 5 {
+		result.Violations = []string{"expected workspace root, closure path, evidence path, archived shipment path, and shipment ID"}
+		return result
+	}
+	workspace, closurePath, evidencePath, archivedPath, shipmentID := paths[0], paths[1], paths[2], paths[3], paths[4]
+	read := func(path string, optional bool) ([]byte, error) {
+		if path == "" && optional {
+			return nil, nil
+		}
+		resolved, err := AssertPathWithinWorkspace(path, workspace)
+		if err != nil {
+			return nil, err
+		}
+		info, err := os.Lstat(resolved)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file", path)
+		}
+		return os.ReadFile(resolved)
+	}
+	closureRaw, err := read(closurePath, false)
+	if err != nil {
+		result.Violations = []string{fmt.Sprintf("read closure: %v", err)}
+		return result
+	}
+	evidenceRaw, err := read(evidencePath, true)
+	if err != nil {
+		result.Violations = []string{fmt.Sprintf("read close evidence: %v", err)}
+		return result
+	}
+	archivedRaw, err := read(archivedPath, true)
+	if err != nil {
+		result.Violations = []string{fmt.Sprintf("read archived shipment: %v", err)}
+		return result
+	}
+	return ValidateClosureBundleBytes(filepath.Base(closurePath), closureRaw, evidenceRaw, archivedRaw, shipmentID)
 }
 
 // ClosureArtifactComplete implements topology._closure_artifact_complete (C5 acceptance predicate).

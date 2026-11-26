@@ -420,6 +420,172 @@ func TestEvaluateActiveShipmentAmbientWithoutBacklogLayout(t *testing.T) {
 	}
 }
 
+func Test242002TMatchCanonicalClosureFilenamePrefersPostMergeForm(t *testing.T) {
+	legacy, feature, inBranch, ok := MatchCanonicalClosureFilename("242-S-235-F-post-merge-closure.md")
+	if !ok || legacy != "242-S" || feature != "235-F" || inBranch {
+		t.Fatalf("post-merge match = %q %q %v %v", legacy, feature, inBranch, ok)
+	}
+	branch, feature, inBranch, ok := MatchCanonicalClosureFilename("242-S-235-F-closure.md")
+	if !ok || branch != "242-S" || feature != "235-F" || !inBranch {
+		t.Fatalf("in-branch match = %q %q %v %v", branch, feature, inBranch, ok)
+	}
+	if _, _, _, ok := MatchCanonicalClosureFilename("242-S-235-F-post-merge-closure.md.exe"); ok {
+		t.Fatal("suffix spoof must not match")
+	}
+}
+
+func Test242002TValidateClosureBundleBytesLegacyAndInBranch(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	baseClosure := "---\n" +
+		"shipment_id: \"242-S\"\nfeature_id: \"235-F\"\n" +
+		"closure_status: \"READY\"\ncompaction_status: \"done\"\n"
+	legacyEvidence := []byte(`{"shipment_id":"242-S","feature_id":"235-F","phase":"post_close","merge_commit_sha":"` + sha + `","close_path":"cascade","selected_close_path":"cascade","post_close":{"postcondition_verdict":"pass"}}`)
+	legacy := ValidateClosureBundleBytes("242-S-235-F-post-merge-closure.md",
+		[]byte(baseClosure+`merge_commit_sha: "`+sha+`"`+"\nclose_path: \"cascade\"\nclose_evidence: \"docs/closure/evidence/242-S-235-F-close-evidence.json\"\n---\n"),
+		legacyEvidence, nil, "242-S")
+	if !legacy.Passed {
+		t.Fatalf("legacy closure rejected: %v", legacy.Violations)
+	}
+
+	inBranchClosure := []byte(baseClosure +
+		"closure_mode: \"in_branch\"\nlast_code_affecting_head: \"" + sha + "\"\nmerge_commit_sha: null\n" +
+		"close_path: \"safe_close\"\nclose_evidence: \"docs/closure/evidence/242-S-235-F-close-evidence.json\"\n---\n")
+	inBranchEvidence := []byte(`{"shipment_id":"242-S","feature_id":"235-F","phase":"post_close","closure_mode":"in_branch","last_code_affecting_head":"` + sha + `","merge_commit_sha":null,"close_path":"safe_close","selected_close_path":"safe_close","post_close":{"postcondition_verdict":"pass"}}`)
+	archived := []byte("---\nid: 242-S\nartifact_type: shipment\nstatus: archived\narchived_status: shipped\n---\n")
+	valid := ValidateClosureBundleBytes("242-S-235-F-closure.md", inBranchClosure, inBranchEvidence, archived, "242-S")
+	if !valid.Passed || !valid.IsInBranch || valid.LastCodeAffectingHead != sha {
+		t.Fatalf("in-branch closure rejected: %+v", valid)
+	}
+	for name, mutate := range map[string]func([]byte, []byte) ([]byte, []byte){
+		"closure mode absent": func(c, e []byte) ([]byte, []byte) {
+			return []byte(strings.Replace(string(c), "closure_mode: \"in_branch\"\n", "", 1)), e
+		},
+		"evidence mode absent": func(c, e []byte) ([]byte, []byte) {
+			return c, []byte(strings.Replace(string(e), `"closure_mode":"in_branch",`, "", 1))
+		},
+		"closure mode incorrect": func(c, e []byte) ([]byte, []byte) {
+			return []byte(strings.Replace(string(c), `closure_mode: "in_branch"`, `closure_mode: "split"`, 1)), e
+		},
+		"evidence mode incorrect": func(c, e []byte) ([]byte, []byte) {
+			return c, []byte(strings.Replace(string(e), `"closure_mode":"in_branch"`, `"closure_mode":"split"`, 1))
+		},
+		"postcondition": func(c, e []byte) ([]byte, []byte) {
+			return c, []byte(strings.Replace(string(e), `"postcondition_verdict":"pass"`, `"postcondition_verdict":"fail"`, 1))
+		},
+		"merge SHA fabricated": func(c, e []byte) ([]byte, []byte) {
+			return []byte(strings.Replace(string(c), "merge_commit_sha: null", `merge_commit_sha: "`+sha+`"`, 1)), e
+		},
+		"anchor mismatch": func(c, e []byte) ([]byte, []byte) {
+			return c, []byte(strings.Replace(string(e), `"last_code_affecting_head":"`+sha+`"`, `"last_code_affecting_head":"`+strings.Repeat("b", 40)+`"`, 1))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			closure, evidence := mutate(inBranchClosure, inBranchEvidence)
+			if got := ValidateClosureBundleBytes("242-S-235-F-closure.md", closure, evidence, archived, "242-S"); got.Passed {
+				t.Fatalf("invalid in-branch bundle passed: %+v", got)
+			}
+		})
+	}
+}
+
+func Test242002TClassifyAndScanIgnoreNonRegularClosureEntries(t *testing.T) {
+	dir := t.TempDir()
+	target := t.TempDir()
+	if err := os.WriteFile(filepath.Join(target, "target.md"), []byte("---\nclosure_status: READY\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "242-S-235-F-closure.md")
+	if err := os.Symlink(filepath.Join(target, "target.md"), link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	discovery, err := ClassifyClosureCandidates(dir, "242-S")
+	if err != nil || discovery.Outcome != "absent" {
+		t.Fatalf("symlink must be ignored: %+v %v", discovery, err)
+	}
+	if open, err := ScanOpenClosureConditions(dir); err != nil || len(open) != 0 {
+		t.Fatalf("symlink must be ignored by scan: %+v %v", open, err)
+	}
+}
+
+func Test242002TVerifyCombinedInBranchClosureProofUsesCommittedHEAD(t *testing.T) {
+	if !gitAvailable() {
+		t.Skip("git unavailable")
+	}
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	hermeticGit(t, ws, "commit", "--allow-empty", "-m", "baseline")
+	base, _ := hermeticGit(t, ws, "rev-parse", "HEAD")
+	hermeticGit(t, ws, "remote", "add", "origin", "https://example.invalid/repo.git")
+	hermeticGit(t, ws, "update-ref", "refs/remotes/origin/main", strings.TrimSpace(base))
+
+	hermeticGit(t, ws, "switch", "-c", "feat/closure-proof")
+	queue := filepath.Join(ws, ".backlogit", "queue", "242-S.md")
+	if err := os.MkdirAll(filepath.Dir(queue), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(queue, []byte("---\nid: 242-S\nartifact_type: shipment\nstatus: active\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hermeticGit(t, ws, "add", queue)
+	hermeticGit(t, ws, "commit", "-m", "stage shipment")
+
+	// Phase 2 data in the working tree is deliberately insufficient for lifecycle admission.
+	archive := filepath.Join(ws, ".backlogit", "archive", "242-S.md")
+	closurePath := filepath.Join(ws, "docs", "closure", "242-S-235-F-closure.md")
+	evidencePath := filepath.Join(ws, "docs", "closure", "evidence", "242-S-235-F-close-evidence.json")
+	sha, _ := hermeticGit(t, ws, "rev-parse", "HEAD")
+	sha = strings.TrimSpace(sha)
+	for path, content := range map[string]string{
+		archive: "---\nid: 242-S\nartifact_type: shipment\nstatus: archived\narchived_status: shipped\n---\n",
+		closurePath: "---\nshipment_id: \"242-S\"\nfeature_id: \"235-F\"\nclosure_status: \"READY\"\ncompaction_status: \"done\"\n" +
+			"closure_mode: \"in_branch\"\nlast_code_affecting_head: \"" + sha + "\"\nmerge_commit_sha: null\nclose_path: \"safe_close\"\nclose_evidence: \"docs/closure/evidence/242-S-235-F-close-evidence.json\"\n---\n",
+		evidencePath: `{"shipment_id":"242-S","feature_id":"235-F","phase":"post_close","closure_mode":"in_branch","last_code_affecting_head":"` + sha + `","merge_commit_sha":null,"selected_close_path":"safe_close","close_path":"safe_close","post_close":{"postcondition_verdict":"pass"}}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(queue); err != nil {
+		t.Fatal(err)
+	}
+	pending := VerifyCombinedInBranchClosureProof(ws, ".backlogit", "242-S", "combined")
+	if pending.Status == "pass" || pending.Token != TokenCombinedInBranchClosurePending {
+		t.Fatalf("uncommitted Phase 2 must not pass: %+v", pending)
+	}
+
+	hermeticGit(t, ws, "add", ".backlogit", "docs/closure")
+	hermeticGit(t, ws, "commit", "-m", "close in branch")
+	passed := VerifyCombinedInBranchClosureProof(ws, ".backlogit", "242-S", "combined")
+	if passed.Status != "pass" {
+		t.Fatalf("committed Phase 3 rejected: %+v", passed)
+	}
+	hermeticGit(t, ws, "update-ref", "-d", "refs/remotes/origin/main")
+	unfetched := VerifyCombinedInBranchClosureProof(ws, ".backlogit", "242-S", "combined")
+	if unfetched.Status != "blocked" || unfetched.Token != TokenStagingManifestNotOnMain {
+		t.Fatalf("unfetched origin must fail closed: %+v", unfetched)
+	}
+}
+
+func Test242002TEvaluateActiveShipmentInvariantWithPRModeUsesCombinedProof(t *testing.T) {
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	hermeticGit(t, ws, "commit", "--allow-empty", "-m", "baseline")
+	hermeticGit(t, ws, "switch", "-c", "feat/no-origin")
+	topology225Write(t, ws, "queue", "242-S", "artifact_type: shipment\nstatus: active\n")
+	hermeticGit(t, ws, "add", ".")
+	hermeticGit(t, ws, "commit", "-m", "queue shipment")
+	check := EvaluateActiveShipmentInvariantWithPRMode(ws, "242-S", "lifecycle", "combined")
+	if check.Status != "blocked" || check.Token != TokenStagingManifestNotOnMain {
+		t.Fatalf("combined lifecycle without origin must block: %+v", check)
+	}
+	if got := EvaluateActiveShipmentInvariantWithPRMode(ws, "242-S", "pre_claim", "split"); got.Status != "blocked" {
+		t.Fatalf("split pre_claim unexpectedly admitted staged shipment: %+v", got)
+	}
+}
+
 func TestEvaluateDetectBefore225(t *testing.T) {
 	for _, tc := range []struct{ name, location, status, kind, shipmentStatus, token string }{
 		{"clean", "queue", "queued", "task", "queued", ""},
