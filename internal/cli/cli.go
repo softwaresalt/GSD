@@ -38,6 +38,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/modelrouting"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/schemacontracts"
+	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/telemetry"
 	"github.com/softwaresalt/GSD/internal/testgraph"
@@ -81,6 +82,9 @@ Usage:
   gsd op                List and run registered agent-safe operations
   gsd mcp               Serve projected operations as an MCP stdio (JSON-RPC 2.0) server
   gsd format toon       Adapt JSON or JSONL input from stdin or a workspace-contained file to TOON
+  gsd format shape      Redact and deterministically shape bounded stdin or a contained file
+  gsd shape             Alias for gsd format shape
+  gsd tokenize          Estimate tokens for bounded stdin or a contained file
   gsd checkpoint        Guarded checkpoint create/scan (see "gsd checkpoint help")
   gsd bundle            Build or read directly from the gsd-assets.zip content bundle
   gsd eval              Headless evaluation (frozen-state runner + reviewer matrix)
@@ -461,6 +465,10 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 		return runCheckpointWithFormat(rest, stdout, stderr)
 	case "format":
 		return runFormat(rest, stdin, stdout, stderr)
+	case "shape":
+		return runShape(rest, stdin, stdout, stderr)
+	case "tokenize":
+		return runTokenize(rest, stdin, stdout, stderr)
 	case "mcp":
 		return runMCP(rest, stdin, stdout, stderr, reg)
 	case "bundle":
@@ -1597,13 +1605,17 @@ func runGateCopilotReview(args []string, stdout, stderr io.Writer) int {
 }
 
 func pipelineTopologyShipmentChecks(workspace, shipment, phase string) (any, []gates.TopologyCheck) {
+	return pipelineTopologyShipmentChecksWithPRMode(workspace, shipment, phase, "")
+}
+
+func pipelineTopologyShipmentChecksWithPRMode(workspace, shipment, phase, prModeOverride string) (any, []gates.TopologyCheck) {
 	var provenance any
 	readiness := gates.TopologyCheck{Name: "shipment_readiness", Status: "pass", Message: "no target shipment in ambient mode"}
 	if shipment != "" {
 		provenance, readiness = gates.EvaluateShipmentSequencingAndReadiness(workspace, shipment, phase)
 	}
 	return provenance, []gates.TopologyCheck{
-		gates.EvaluateActiveShipmentInvariant(workspace, shipment, phase),
+		gates.EvaluateActiveShipmentInvariantWithPRMode(workspace, shipment, phase, prModeOverride),
 		gates.EvaluateDetectBeforeConsistency(workspace, shipment, phase),
 		readiness,
 		gates.EvaluateWorktreeTopology(workspace),
@@ -1616,7 +1628,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	mode := "manual"
-	var shipment, phase, grantInvocation, prModeOverride string
+	var shipment, phase, grantInvocation, prModeOverride, sessionID string
 	workspace := "."
 	emitJSON := false
 	force := false
@@ -1678,11 +1690,30 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			prModeOverride = args[i]
+		case "--session-id":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --session-id")
+				return 2
+			}
+			sessionID = args[i]
 		case "--force":
 			force = true
 		default:
-			writef(stderr, "Unknown gate pipeline-topology argument: %s\n", args[i])
-			return 2
+			if strings.HasPrefix(args[i], "--session-id=") {
+				if sessionID != "" {
+					writeln(stderr, "duplicate --session-id")
+					return 2
+				}
+				sessionID = strings.TrimPrefix(args[i], "--session-id=")
+				if sessionID == "" {
+					writeln(stderr, "--session-id requires a value")
+					return 2
+				}
+			} else {
+				writef(stderr, "Unknown gate pipeline-topology argument: %s\n", args[i])
+				return 2
+			}
 		}
 	}
 	if force && grantInvocation != "" {
@@ -1730,7 +1761,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 	if br.Status == "block" {
 		blocking = append(blocking, blockingCheck{"branch_ownership", br.Token, br.Message})
 	}
-	provenance, shipmentChecks := pipelineTopologyShipmentChecks(workspace, shipment, phase)
+	provenance, shipmentChecks := pipelineTopologyShipmentChecksWithPRMode(workspace, shipment, phase, prModeOverride)
 	appendCheck := func(check gates.TopologyCheck) {
 		value := map[string]any{"name": check.Name, "status": check.Status, "message": check.Message, "details": check.Details}
 		if check.Token != "" {
@@ -1742,8 +1773,38 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	claimNotObserved := shipmentChecks[0].Status == "retry_required" && shipmentChecks[0].Token == gates.TokenClaimNotObserved
+	sessionBlocked := false
 	for _, check := range shipmentChecks[:3] {
 		appendCheck(check)
+	}
+	if phase == "lifecycle" && shipment != "" {
+		enforced, configErr := workflowSessionEnforcement(workspace)
+		switch {
+		case configErr != nil:
+			check := gates.TopologyCheck{Name: "session_lease", Status: "blocked", Token: "SESSION_CONFIGURATION_INVALID", Message: configErr.Error()}
+			appendCheck(check)
+			sessionBlocked = true
+		case enforced:
+			if sessionID == "" {
+				sessionID = strings.TrimSpace(os.Getenv("GSD_SESSION_ID"))
+			}
+			check := gates.TopologyCheck{Name: "session_lease", Status: "pass", Message: "active shipment lease verified"}
+			if sessionID == "" {
+				check.Status = "blocked"
+				check.Token = string(session.SessionMismatch)
+				check.Message = "lifecycle topology requires --session-id or GSD_SESSION_ID"
+			} else if _, err := session.Verify(context.Background(), workspace, session.VerifyOptions{ShipmentID: shipment, SessionID: sessionID}); err != nil {
+				check.Status = "blocked"
+				check.Message = err.Error()
+				check.Token = string(session.SessionPersistenceFailure)
+				var leaseErr *session.LeaseError
+				if errors.As(err, &leaseErr) {
+					check.Token = string(leaseErr.Code)
+				}
+			}
+			appendCheck(check)
+			sessionBlocked = check.Status == "blocked"
+		}
 	}
 	if prModeOverride != "" || gates.HasConfiguredWorkflowPRMode(workspace) {
 		appendCheck(gates.EvaluatePRModeStagingAdmission(workspace, shipment, phase, prModeOverride))
@@ -1831,7 +1892,7 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 		message = primary.message
-		if force && !holdUnavailable {
+		if force && !holdUnavailable && !sessionBlocked {
 			// An override of a real BLOCK must leave durable evidence; fail closed otherwise.
 			var tokens []string
 			var overridden []map[string]string
@@ -1853,7 +1914,11 @@ func runGatePipelineTopology(args []string, stdout, stderr io.Writer) int {
 			}
 		} else {
 			if force {
-				writeln(stderr, "--force cannot override "+gates.TokenStashHoldScanUnavailable+"; the BLOCK stands")
+				if sessionBlocked {
+					writeln(stderr, "--force cannot override the session lease check; the BLOCK stands")
+				} else {
+					writeln(stderr, "--force cannot override "+gates.TokenStashHoldScanUnavailable+"; the BLOCK stands")
+				}
 			}
 			status, exitCode = "block", 1
 		}
@@ -2189,15 +2254,15 @@ func evaluateClosureEvidenceCLI(pathArg, shipmentArg, workspace string) map[stri
 		}
 	}
 	filename := filepath.Base(resolved)
-	if !strings.HasSuffix(filename, "-post-merge-closure.md") {
-		return finish(1, "filename", fmt.Sprintf("closure artifact filename '%s' does not match the canonical write pattern %s", filename, gates.CanonicalClosurePatternDoc), nil)
+	encodedShipment, encodedFeature, inBranch, canonical := gates.MatchCanonicalClosureFilename(filename)
+	if !canonical {
+		pattern := gates.CanonicalClosurePatternDoc
+		return finish(1, "filename", fmt.Sprintf("closure artifact filename '%s' does not match the canonical write pattern %s", filename, pattern), nil)
 	}
-	stem := strings.TrimSuffix(filename, "-post-merge-closure.md")
-	parts := strings.Split(stem, "-")
-	if len(parts) != 4 || parts[1] != "S" || parts[3] != "F" {
-		return finish(1, "filename", fmt.Sprintf("closure artifact filename '%s' does not match the canonical write pattern %s", filename, gates.CanonicalClosurePatternDoc), nil)
+	pattern := gates.CanonicalClosurePatternDoc
+	if inBranch {
+		pattern = gates.CanonicalInBranchClosurePatternDoc
 	}
-	encodedShipment := parts[0] + "-S"
 	declaredShipment := shipmentArg
 	if declaredShipment == "" {
 		declaredShipment = encodedShipment
@@ -2210,7 +2275,45 @@ func evaluateClosureEvidenceCLI(pathArg, shipmentArg, workspace string) map[stri
 	if encodedShipment != declaredShipment {
 		return finish(1, "discoverability", fmt.Sprintf("closure artifact '%s' encodes shipment %s in its filename but the declared shipment is %s", resolved, encodedShipment, declaredShipment), nil)
 	}
-	return finish(0, nil, fmt.Sprintf("closure artifact '%s' satisfies the closure-evidence contract for shipment %s", resolved, declaredShipment), nil)
+	if inBranch {
+		evidencePath, _ := fm["close_evidence"].(string)
+		archivedPath := ""
+		if backlogDir, err := backlogroot.Resolve(wsAbs, nil); err == nil {
+			archivedPath = filepath.Join(backlogDir, "archive", encodedShipment+".md")
+		}
+		validation := gates.ValidateClosureArtifactOnDisk(wsAbs, resolved, evidencePath, archivedPath, declaredShipment)
+		if !validation.Passed {
+			return finish(1, "closure_bundle", fmt.Sprintf("closure artifact '%s' rejected single-branch bundle: %s", resolved, strings.Join(validation.Violations, "; ")), nil)
+		}
+		if encodedFeature != validation.FeatureID {
+			return finish(1, "discoverability", "closure filename and validated feature identity differ", nil)
+		}
+	}
+	payload := finish(0, nil, fmt.Sprintf("closure artifact '%s' satisfies the closure-evidence contract for shipment %s", resolved, declaredShipment), nil)
+	payload["canonical_pattern"] = pattern
+	return payload
+}
+
+func workflowSessionEnforcement(workspace string) (bool, error) {
+	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.Join(".gsd", "config.yaml"), 1<<20)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read session configuration: %w", err)
+	}
+	var config struct {
+		Workflow struct {
+			Enforce *bool `yaml:"enforce_session_per_shipment"`
+		} `yaml:"workflow"`
+	}
+	if err := yaml.Unmarshal(raw, &config); err != nil {
+		return false, fmt.Errorf("parse session configuration: %w", err)
+	}
+	if config.Workflow.Enforce == nil {
+		return false, nil
+	}
+	return *config.Workflow.Enforce, nil
 }
 
 func runShipment(args []string, stdout, stderr io.Writer) int {
