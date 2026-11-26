@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
 
@@ -109,6 +110,8 @@ func TestCloseBundleWiresApprovalFlags(t *testing.T) {
 		"--allow-cascade",
 		"--reanchor-in-branch",
 		"--allow-reanchor",
+		"--anchor-sha", strings.Repeat("b", 40),
+		"--in-branch",
 		"--json",
 	}, &stdout, &stderr)
 	if rc != 2 {
@@ -116,8 +119,300 @@ func TestCloseBundleWiresApprovalFlags(t *testing.T) {
 	}
 	if !captured.AllowCascade || !captured.RequireCascadeApproval ||
 		!captured.ReanchorInBranch || !captured.AllowReanchor ||
-		captured.OperatorReason != "operator approved" {
+		captured.OperatorReason != "operator approved" ||
+		captured.LastCodeAffectingHead != strings.Repeat("b", 40) {
 		t.Fatalf("approval flags not wired: %+v", captured)
+	}
+}
+
+func TestCloseBundleRejectsMissingSplitMergeProofBeforeExecution(t *testing.T) {
+	workspace := t.TempDir()
+	originalResolve := shipmentclose.ResolveBacklogitBinaryFunc
+	originalRun := runCloseBundleFunc
+	shipmentclose.ResolveBacklogitBinaryFunc = func(string) (shipmentclose.ResolvedBinary, error) {
+		return shipmentclose.ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("a", 64)}, nil
+	}
+	called := false
+	runCloseBundleFunc = func(context.Context, shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
+		called = true
+		return shipmentclose.CloseBundleResult{ExitCode: 0}
+	}
+	t.Cleanup(func() {
+		shipmentclose.ResolveBacklogitBinaryFunc = originalResolve
+		runCloseBundleFunc = originalRun
+	})
+	var stdout, stderr strings.Builder
+	rc := Run([]string{
+		"shipment", "close-bundle",
+		"--workspace", workspace,
+		"--shipment", "249-S",
+		"--feature", "242-F",
+		"--pr-mode", "split",
+		"--json",
+	}, &stdout, &stderr)
+	if rc != 2 || called || !strings.Contains(stderr.String(), "--merge-sha") {
+		t.Fatalf("missing split proof rc=%d called=%v stderr=%q", rc, called, stderr.String())
+	}
+}
+
+func TestCloseBundleSessionVerificationAllowsMatchingClosedSplitLease(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-b", "main")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	if err := os.MkdirAll(filepath.Join(workspace, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, ".gsd", "config.yaml"), []byte("workflow:\n  enforce_session_per_shipment: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "base.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", "base.txt")
+	mustWorkflowGit(t, workspace, "commit", "-m", "base")
+	mustWorkflowGit(t, workspace, "switch", "-c", "feature")
+	if err := os.WriteFile(filepath.Join(workspace, "feature.txt"), []byte("feature\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", "feature.txt")
+	mustWorkflowGit(t, workspace, "commit", "-m", "feature")
+	mustWorkflowGit(t, workspace, "switch", "main")
+	mustWorkflowGit(t, workspace, "merge", "--no-ff", "feature", "-m", "merge feature")
+	mergeSHA := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	mustWorkflowGit(t, workspace, "remote", "add", "origin", "https://example.invalid/repo.git")
+	mustWorkflowGit(t, workspace, "update-ref", "refs/remotes/origin/main", mergeSHA)
+	mustWorkflowGit(t, workspace, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+	lease, err := session.Acquire(context.Background(), workspace, session.AcquireOptions{
+		ShipmentID: "249-S", SessionID: "closed-retry", Role: session.RoleShip,
+		PID: os.Getpid(), PRMode: "split",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err = session.Release(context.Background(), workspace, session.ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: mergeSHA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyCloseBundleWorkflowSession(context.Background(), workspace, lease.ShipmentID, lease.SessionID, "", mergeSHA); err != nil {
+		t.Fatalf("matching closed split lease was rejected: %v", err)
+	}
+	if err := verifyCloseBundleWorkflowSession(context.Background(), workspace, lease.ShipmentID, lease.SessionID, "", strings.Repeat("c", 40)); err == nil {
+		t.Fatal("mismatched closed split lease passed verification")
+	}
+}
+
+func TestCloseBundleResolvesFeatureFromManifest(t *testing.T) {
+	workspace := t.TempDir()
+	shipment := filepath.Join(workspace, ".backlogit", "queue", "249-S.md")
+	if err := os.MkdirAll(filepath.Dir(shipment), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := "---\nid: 249-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  items:\n    - 242-F\n    - 242.001-T\n---\n"
+	if err := os.WriteFile(shipment, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := workflowShipmentFeatureID(workspace, "249-S")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "242-F" {
+		t.Fatalf("feature = %q, want 242-F", got)
+	}
+}
+
+func TestWorkflowTOONSavingsIsProducerMeasured(t *testing.T) {
+	value := map[string]any{
+		"schema_version": "1.0.0", "shipment_id": "249-S", "task_id": "242.001-T",
+		"owned_paths_digest": strings.Repeat("a", 64), "summary": strings.Repeat("verbose ", 20),
+	}
+	if got := workflowTOONSavings(value); got <= 0 {
+		t.Fatalf("toon savings=%d, want positive producer measurement", got)
+	}
+	_, shapedSaved := shapeWorkflowOutputWithSavings(
+		strings.Repeat("very verbose deterministic failure detail\n", 20000),
+		"",
+		t.TempDir(),
+	)
+	if shapedSaved <= 0 {
+		t.Fatalf("shaper savings=%d, want positive producer measurement", shapedSaved)
+	}
+}
+
+func TestWorkflowPrePRReceiptFreshnessAcceptsAncestorWithUnchangedOwnedPaths(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	if err := os.MkdirAll(filepath.Join(workspace, "internal", "owned"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "internal", "owned", "feature.go"), []byte("package owned\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "receipt head")
+	receiptHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	digest, err := computeOwnedPathsDigest(workspace, receiptHead, []string{"internal/owned/feature.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "unrelated.txt"), []byte("later commit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "unrelated follow-up")
+	candidateHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	task := workflowTaskReceipt{
+		Passed: true, ShipmentID: "249-S", TaskID: "242.001-T",
+		HeadSHA: receiptHead, OwnedPathsDigest: digest,
+	}
+	duck := workflowRubberDuckReceipt{
+		Verdict: "PASS", ShipmentID: "249-S", TaskID: "242.001-T",
+		HeadSHA: receiptHead, OwnedPathsDigest: digest,
+	}
+	if !workflowTaskReceiptFresh(context.Background(), workspace, task, "249-S", "242.001-T", candidateHead, digest) {
+		t.Fatal("task receipt at ancestor head was rejected despite unchanged owned paths")
+	}
+	if !workflowRubberDuckReceiptFresh(context.Background(), workspace, duck, "249-S", "242.001-T", candidateHead, digest) {
+		t.Fatal("rubber-duck receipt at ancestor head was rejected despite unchanged owned paths")
+	}
+}
+
+func TestWorkflowPrePRReceiptFreshnessRejectsOwnedDriftAndNonAncestor(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(workspace, "owned.go"), []byte("package owned\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "receipt head")
+	receiptHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	receiptDigest, err := computeOwnedPathsDigest(workspace, receiptHead, []string{"owned.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "owned.go"), []byte("package changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "commit", "-am", "owned drift")
+	candidateHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	candidateDigest, err := computeOwnedPathsDigest(workspace, candidateHead, []string{"owned.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	task := workflowTaskReceipt{
+		Passed: true, ShipmentID: "249-S", TaskID: "242.001-T",
+		HeadSHA: receiptHead, OwnedPathsDigest: receiptDigest,
+	}
+	duck := workflowRubberDuckReceipt{
+		Verdict: "PASS", ShipmentID: "249-S", TaskID: "242.001-T",
+		HeadSHA: receiptHead, OwnedPathsDigest: receiptDigest,
+	}
+	if workflowTaskReceiptFresh(context.Background(), workspace, task, "249-S", "242.001-T", candidateHead, candidateDigest) {
+		t.Fatal("task receipt was accepted after owned-path drift")
+	}
+	if workflowRubberDuckReceiptFresh(context.Background(), workspace, duck, "249-S", "242.001-T", candidateHead, candidateDigest) {
+		t.Fatal("rubber-duck receipt was accepted after owned-path drift")
+	}
+
+	task.OwnedPathsDigest = candidateDigest
+	duck.OwnedPathsDigest = candidateDigest
+	task.HeadSHA = strings.Repeat("f", 40)
+	duck.HeadSHA = strings.Repeat("f", 40)
+	if workflowTaskReceiptFresh(context.Background(), workspace, task, "249-S", "242.001-T", candidateHead, candidateDigest) {
+		t.Fatal("task receipt with a non-ancestor head was accepted")
+	}
+	if workflowRubberDuckReceiptFresh(context.Background(), workspace, duck, "249-S", "242.001-T", candidateHead, candidateDigest) {
+		t.Fatal("rubber-duck receipt with a non-ancestor head was accepted")
+	}
+}
+
+func TestWorkflowPrePRAcceptsEarlierReceiptsAndRejectsLaterOwnedDrift(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	for rel, content := range map[string]string{
+		"go.mod":   "module example.invalid/prepr\n\ngo 1.23\n",
+		"owned.go": "package prepr\n",
+		".backlogit/queue/249-S.md": `---
+id: 249-S
+artifact_type: shipment
+status: active
+custom_fields:
+  items:
+    - 242.001-T
+---
+`,
+		".backlogit/queue/242.001-T.md": `---
+id: 242.001-T
+artifact_type: task
+status: active
+---
+
+## File Budget
+
+- owned.go
+`,
+	} {
+		path := filepath.Join(workspace, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "receipt boundary")
+	receiptHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	digest, err := computeOwnedPathsDigest(workspace, receiptHead, []string{"owned.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskReceipt := workflowTaskReceipt{
+		SchemaVersion: "1.0.0", ShipmentID: "249-S", TaskID: "242.001-T",
+		HeadSHA: receiptHead, OwnedPathsDigest: digest, Passed: true, Executed: true,
+	}
+	duckReceipt := workflowRubberDuckReceipt{
+		SchemaVersion: "1.0.0", ShipmentID: "249-S", TaskID: "242.001-T",
+		HeadSHA: receiptHead, OwnedPathsDigest: digest, Verdict: "PASS",
+	}
+	if err := writeWorkflowJSON(workspace, filepath.Join(".gsd", "runtime", "receipts", "tasks", "242.001-T.json"), taskReceipt); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeWorkflowJSON(workspace, filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", "242.001-T.json"), duckReceipt); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "notes.txt"), []byte("unrelated later commit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", "notes.txt")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "unrelated follow-up")
+
+	var stdout, stderr strings.Builder
+	rc := Run([]string{"workflow", "pre-pr", "--workspace", workspace, "--shipment", "249-S", "--json"}, &stdout, &stderr)
+	if rc != 0 {
+		t.Fatalf("multi-commit pre-pr rejected valid ancestor receipts: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+
+	if err := os.WriteFile(filepath.Join(workspace, "owned.go"), []byte("package changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "commit", "-am", "owned-path drift")
+	stdout.Reset()
+	stderr.Reset()
+	rc = Run([]string{"workflow", "pre-pr", "--workspace", workspace, "--shipment", "249-S", "--json"}, &stdout, &stderr)
+	if rc == 0 || !strings.Contains(stderr.String(), "stale or invalid") {
+		t.Fatalf("pre-pr accepted owned-path drift: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
 	}
 }
 

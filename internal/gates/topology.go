@@ -168,23 +168,16 @@ func EvaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride
 	if len(defs) > 0 && defs[0] != "" {
 		defBranch = defs[0]
 	}
-	if mode == "combined" && phase == "lifecycle" {
-		if combinedClosurePhaseOneOnDisk(wsAbs, shipmentID) {
-			fetched := verifyCombinedFetchedDefaultBranch(wsAbs, check.Name)
-			if fetched.Status != "pass" {
-				return fetched
-			}
-			check.Details["combined_default_branch"] = fetched.Details
-		} else {
-			proof := VerifyCombinedInBranchClosureProof(wsAbs, relBacklog, shipmentID, prModeOverride)
-			proof.Name = check.Name
-			if proof.Status != "pass" {
-				return proof
-			}
-			check.Details["combined_closure_proof"] = proof.Details
-			check.Message = "combined PR mode committed in-branch closure proof verified"
-			return check
+	combinedPhaseOne := mode == "combined" && phase == "lifecycle" && combinedClosurePhaseOneOnDisk(wsAbs, shipmentID)
+	if mode == "combined" && phase == "lifecycle" && !combinedPhaseOne {
+		proof := VerifyCombinedInBranchClosureProof(wsAbs, relBacklog, shipmentID, prModeOverride)
+		proof.Name = check.Name
+		if proof.Status != "pass" {
+			return proof
 		}
+		check.Details["combined_closure_proof"] = proof.Details
+		check.Message = "combined PR mode committed in-branch closure proof verified"
+		return check
 	}
 
 	if mode == "split" {
@@ -280,13 +273,20 @@ func EvaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride
 		check.Message = fmt.Sprintf("combined PR mode requires %s to be committed on branch HEAD in phase %s", manifestRel, phase)
 		return check
 	}
-	if phase == "pre_claim" {
+	if phase == "pre_claim" || combinedPhaseOne {
 		if dirty, rc := runGit("status", "--porcelain", "--", manifestRel); rc != 0 || dirty != "" {
 			check.Status = "blocked"
 			check.Token = TokenStagingManifestNotOnMain
-			check.Message = fmt.Sprintf("combined PR mode requires clean committed %s before Ship pre_claim", manifestRel)
+			check.Message = fmt.Sprintf("combined PR mode requires clean committed %s before Ship %s", manifestRel, phase)
 			return check
 		}
+	}
+	if combinedPhaseOne {
+		fetched := verifyCombinedFetchedDefaultBranch(wsAbs, check.Name)
+		if fetched.Status != "pass" {
+			return fetched
+		}
+		check.Details["combined_default_branch"] = fetched.Details
 	}
 	check.Message = fmt.Sprintf("combined PR mode verified committed %s on branch %s", manifestRel, curBranch)
 	return check
@@ -772,6 +772,11 @@ func EvaluateActiveShipmentInvariantWithPRMode(workspace, shipmentID, phase, prM
 	if strictCombinedProof && mode == "combined" && shipmentID != "" && (phase == "lifecycle" || phase == "ambient") {
 		legacy := evaluateActiveShipmentInvariantLegacy(workspace, shipmentID, phase)
 		if combinedClosurePhaseOneOnDisk(workspace, shipmentID) {
+			staging := EvaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride)
+			if staging.Status != "pass" {
+				staging.Name = "active_shipment_invariant"
+				return staging
+			}
 			if legacy.Status != "pass" {
 				return legacy
 			}

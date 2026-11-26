@@ -125,7 +125,7 @@ Enforce the two-speed review and test cadence across Stage and Ship (`workflow.p
    * Use deterministic `gsd gate pre-review --base main` (`ART-02`) + `rubber-duck` during iterative drafting; run the **End-of-Stage Adversarial Review** **including `rubber-duck`** **once at the end of Stage planning** over converged deliberations (`docs/decisions/`) and plans (`docs/plans/`) before harvest, followed by post-harvest `gsd gate pre-review --base main` (`ART-02`) + `gsd harness resolve` before Ship handoff.
 2. **Per-Task `rubber-duck` + End-of-Ship Adversarial Review (Ship)**:
    * During task execution, run DAG-scoped selective tests (`gsd test-graph run --shipment {shipment_id} --since {prev_sha} --runner "go test ./..."`, which argument-normalizes `--runner` including trailing Go flags, runs the configured Cargo suite on impacted Rust nodes without `.rs` path filters, and falls back to `go test ./...` when global manifests change or selective execution is unsupported) and a fast per-task `rubber-duck` micro-review — never run full test-suite regressions or full multi-model adversarial reviews after every minor task.
-   * Require the shipment session lease (`gsd session verify --shipment {shipment_id} --session-id {session_id}`), bind task evidence through `gsd workflow task-finish` and `gsd workflow rubber-duck-receipt`, and shape or budget-check all bulky evidence with `gsd shape --format toon`, `gsd format toon`, and `gsd tokenize --format toon`. The skill may record `gsd tokenomics --format toon`, but never supplies `--skip-rubber-duck-check` or `--allow-cascade` itself.
+   * Start the shipment session lease with `gsd session acquire` (or use checkpoint-attested `gsd session resume` only for recovery), verify it with `gsd session verify --shipment {shipment_id} --session-id {session_id}`, bind task evidence through `gsd workflow task-finish` and `gsd workflow rubber-duck-receipt`, and shape or budget-check all bulky evidence with `gsd shape --format toon`, `gsd format toon`, and `gsd tokenize --format toon`. The skill may record `gsd tokenomics --format toon`, but never supplies `--skip-rubber-duck-check` or `--allow-cascade` itself.
    * **Exactly once before PR push**: run full local build and quality gates (`go build ./...`,
      `golangci-lint run`, `go test ./...`, `gsd verify-workspace --workspace . --json`,
      `gsd gate pre-review --base main --json`,
@@ -246,6 +246,7 @@ rules:
      before authorizing merge.
    * In `combined`, an in-scope P-021 C1 code fix must refresh closure evidence with the full
      `--reanchor-in-branch --allow-reanchor --anchor-sha {new_head_sha}
+     --delta-proof-passed --review-proof-passed
      --operator-reason "P-021 C1 review fix <thread_or_commit>"` close-bundle syntax before
      final readiness.
    * **When hosted on GitHub**: verify all

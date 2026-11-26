@@ -44,6 +44,37 @@ func TestCloseBundleRequiresExplicitCascadeApproval(t *testing.T) {
 	}
 }
 
+func TestCloseBundleCascadeApprovalBindsRunAndScope(t *testing.T) {
+	workspace := t.TempDir()
+	prepareCloseAdmissionWorkspace(t, workspace, []string{"242.001-T"})
+	_ = RunCloseBundle(context.Background(), CloseBundleOptions{
+		Workspace: workspace, ShipmentID: "242-S", FeatureID: "242-F",
+		MergeSHA: strings.Repeat("a", 40), AllowCascade: true,
+		RequireCascadeApproval: true, OperatorReason: "operator approved scoped action",
+		Resolved: ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("a", 64)},
+		Classification: &gates.CascadeEligibilityResult{
+			ShipmentID: "242-S", ManifestItemIDs: []string{"242.001-T"},
+		},
+		SelectClosePath: func(gates.CascadeEligibilityResult) gates.ClosePathSelection {
+			return gates.ClosePathSelection{
+				ClassifierVerdict: "CASCADE", EngineVerdict: gates.EngineVerdictVerified,
+				SelectedClosePath: gates.ClosePathCascade,
+			}
+		},
+		VerifyBinary: func(string, string) error { return nil },
+	})
+	raw, err := os.ReadFile(filepath.Join(workspace, ".gsd", "gates", "close-bundle-audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSpace(string(raw))
+	for _, field := range []string{`"action":"cascade"`, `"shipment_id":"242-S"`, `"feature_id":"242-F"`, `"run_id":`, `"anchor_sha":`} {
+		if !strings.Contains(line, field) {
+			t.Fatalf("approval audit missing %s: %s", field, line)
+		}
+	}
+}
+
 func TestRunCloseBundleAdmitsActiveInBranchShipment(t *testing.T) {
 	workspace := t.TempDir()
 	closeTestGit(t, workspace, "init", "-b", "main")
@@ -65,6 +96,8 @@ func TestRunCloseBundleAdmitsActiveInBranchShipment(t *testing.T) {
 		ShipmentID:             "242-S",
 		FeatureID:              "242-F",
 		ClosureMode:            "in_branch",
+		AnchorSHA:              strings.Repeat("a", 40),
+		LastCodeAffectingHead:  strings.Repeat("a", 40),
 		PRModeOverride:         "combined",
 		RequireCascadeApproval: true,
 		Classification: &gates.CascadeEligibilityResult{
@@ -162,6 +195,33 @@ func TestSafeCloseVerifyAfterEachHaltsOnDrift(t *testing.T) {
 	}
 	if out.PostconditionVerdict == nil || *out.PostconditionVerdict != "fail" {
 		t.Fatalf("drift verdict = %v, want fail", out.PostconditionVerdict)
+	}
+}
+
+func TestCloseBundleNormalizesAnchorIntoEvidenceIdentity(t *testing.T) {
+	opts := CloseBundleOptions{
+		Workspace: t.TempDir(), ShipmentID: "242-S", FeatureID: "242-F",
+		ClosureMode: "in_branch", AnchorSHA: strings.Repeat("a", 40),
+	}
+	normalizeCloseBundleOptions(&opts)
+	record := map[string]any{"shipment_id": opts.ShipmentID}
+	applySafeCloseIdentity(record, opts, opts.Workspace)
+	if opts.LastCodeAffectingHead != opts.AnchorSHA || record["last_code_affecting_head"] != opts.AnchorSHA {
+		t.Fatalf("anchor not propagated: opts=%+v record=%+v", opts, record)
+	}
+}
+
+func TestCloseBundleRejectsMismatchedInBranchAnchors(t *testing.T) {
+	out := RunCloseBundle(context.Background(), CloseBundleOptions{
+		Workspace:             t.TempDir(),
+		ShipmentID:            "242-S",
+		FeatureID:             "242-F",
+		ClosureMode:           "in_branch",
+		AnchorSHA:             strings.Repeat("a", 40),
+		LastCodeAffectingHead: strings.Repeat("b", 40),
+	})
+	if out.ExitCode != ExitInput || !strings.Contains(out.Message, "AnchorSHA") {
+		t.Fatalf("mismatched anchors were not rejected: %+v", out)
 	}
 }
 
@@ -317,7 +377,7 @@ func TestSafeClosePublishesPassOnlyAfterSessionTransition(t *testing.T) {
 				t.Fatal(err)
 			}
 			transitionCalled := false
-			out := RunCloseBundle(context.Background(), CloseBundleOptions{
+			opts := CloseBundleOptions{
 				Workspace:  workspace,
 				ShipmentID: "242-S",
 				FeatureID:  "242-F",
@@ -337,15 +397,17 @@ func TestSafeClosePublishesPassOnlyAfterSessionTransition(t *testing.T) {
 				SessionTransitionFunc: func(context.Context) error {
 					transitionCalled = true
 					record := readCloseTestRecord(t, evidencePath)
-					if phase, _ := record["phase"].(string); phase != "pre_close" {
-						t.Fatalf("transition observed prematurely published phase %q", phase)
+					if phase, _ := record["phase"].(string); phase != "post_close" {
+						t.Fatalf("transition did not observe durable pending phase, got %q", phase)
 					}
-					if _, ok := record["post_close"]; ok {
-						t.Fatalf("transition observed premature post_close: %+v", record)
+					post, ok := record["post_close"].(map[string]any)
+					if !ok || post["session_transition"] != "pending" {
+						t.Fatalf("transition did not observe pending evidence: %+v", record)
 					}
 					return tc.transitionErr
 				},
-			})
+			}
+			out := RunCloseBundle(context.Background(), opts)
 			if !transitionCalled {
 				t.Fatal("session transition was not called")
 			}
@@ -357,10 +419,82 @@ func TestSafeClosePublishesPassOnlyAfterSessionTransition(t *testing.T) {
 			if !ok {
 				t.Fatalf("durable post_close missing: %+v", record)
 			}
-			if verdict, _ := post["postcondition_verdict"].(string); verdict != tc.wantVerdict {
-				t.Fatalf("durable post_close verdict = %q, want %q (%+v)", verdict, tc.wantVerdict, record)
+			if verdict, _ := post["postcondition_verdict"].(string); verdict != "pass" {
+				t.Fatalf("durable post_close verdict = %q, want pass (%+v)", verdict, record)
+			}
+			transition, _ := post["session_transition"].(string)
+			wantTransition := "complete"
+			if tc.transitionErr != nil {
+				wantTransition = "pending"
+			}
+			if transition != wantTransition {
+				t.Fatalf("session_transition = %q, want %q", transition, wantTransition)
+			}
+			if tc.transitionErr != nil {
+				journal, err := LoadJournal(JournalDir(workspace, "242-S", "242-F"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if journal.State != "transition_pending" || journal.PhaseWritten != "post_close" {
+					t.Fatalf("failed transition journal is not recoverable: %+v", journal)
+				}
+				opts.SessionTransitionFunc = func(context.Context) error { return nil }
+				retry := RunCloseBundle(context.Background(), opts)
+				if retry.ExitCode != ExitOK || !retry.Recovered {
+					t.Fatalf("failed transition could not be retried: %+v", retry)
+				}
+				recoveredPost, _ := readCloseTestRecord(t, evidencePath)["post_close"].(map[string]any)
+				if recoveredPost["session_transition"] != "complete" {
+					t.Fatalf("retry did not complete transition: %+v", recoveredPost)
+				}
 			}
 		})
+	}
+}
+
+func TestSafeCloseRecoversPendingSessionTransitionAfterCrash(t *testing.T) {
+	workspace := t.TempDir()
+	prepareCloseAdmissionWorkspace(t, workspace, []string{"242.001-T"})
+	main := strings.TrimSpace(closeTestGitOutput(t, workspace, "rev-parse", "HEAD"))
+	opts := CloseBundleOptions{
+		Workspace: workspace, ShipmentID: "242-S", FeatureID: "242-F",
+		MergeSHA: main,
+		Resolved: ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("a", 64)},
+		SelectClosePath: func(gates.CascadeEligibilityResult) gates.ClosePathSelection {
+			return gates.ClosePathSelection{
+				ClassifierVerdict: "SAFE_CLOSE", SelectedClosePath: gates.ClosePathSafeClose,
+			}
+		},
+		Classification: &gates.CascadeEligibilityResult{
+			ShipmentID: "242-S", ManifestItemIDs: []string{"242.001-T"},
+		},
+		VerifyBinary: func(string, string) error { return nil },
+		Exec:         closeTestSafeExec(t, workspace),
+	}
+	transitionCompleted := false
+	opts.SessionTransitionFunc = func(context.Context) error {
+		transitionCompleted = true
+		panic("simulated crash")
+	}
+	func() {
+		defer func() {
+			if recover() != "simulated crash" {
+				t.Fatal("missing simulated crash")
+			}
+		}()
+		RunCloseBundle(context.Background(), opts)
+	}()
+	transitionCalls := 0
+	opts.SessionTransitionFunc = func(context.Context) error {
+		transitionCalls++
+		if !transitionCompleted {
+			return errors.New("session transition did not survive crash")
+		}
+		return nil
+	}
+	out := RunCloseBundle(context.Background(), opts)
+	if out.ExitCode != ExitOK || !out.Recovered || transitionCalls != 1 {
+		t.Fatalf("pending transition recovery=%+v calls=%d", out, transitionCalls)
 	}
 }
 

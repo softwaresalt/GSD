@@ -1,11 +1,18 @@
 package verifyworkspace
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
+
+var workflowRuntimePlaceholderRE = regexp.MustCompile(`\{\{([a-z][a-z0-9_]*)\}\}`)
 
 type workflowRefactorContractPair struct {
 	name       string
@@ -227,6 +234,7 @@ func workflowRefactorContractPairs() []workflowRefactorContractPair {
 
 func verifyWorkflowRefactorContractPair(root string, pair workflowRefactorContractPair) []string {
 	var failures []string
+	clauses := append(append([]string(nil), pair.clauses...), "gsd session acquire", "gsd session resume")
 	for _, rel := range []string{pair.template, pair.mirror} {
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		raw, err := os.ReadFile(path)
@@ -235,10 +243,114 @@ func verifyWorkflowRefactorContractPair(root string, pair workflowRefactorContra
 			continue
 		}
 		text := string(raw)
-		for _, clause := range pair.clauses {
+		for _, clause := range clauses {
 			if !strings.Contains(text, clause) {
 				failures = append(failures, rel+": missing required clause "+clause)
 			}
+		}
+	}
+	return failures
+}
+
+func verifyWorkflowRefactorPairParity(root string, pair workflowRefactorContractPair, vars map[string]string, toolCtx *ToolScopeContext) []string {
+	templateRaw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(pair.template)))
+	if err != nil {
+		return []string{pair.template + ": " + err.Error()}
+	}
+	mirrorRaw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(pair.mirror)))
+	if err != nil {
+		return []string{pair.mirror + ": " + err.Error()}
+	}
+	rendered, err := RenderTemplateWithToolScopes(pair.template, string(templateRaw), vars, toolCtx)
+	if err != nil {
+		return []string{pair.template + ": render: " + err.Error()}
+	}
+	rendered = workflowRuntimePlaceholderRE.ReplaceAllString(rendered, "{$1}")
+	normalize := func(raw []byte) []byte {
+		return bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+	}
+	renderedRaw := normalize([]byte(workflowRefactorLifecycleProjection(rendered, pair.mutationAt)))
+	normalizedMirror := normalize([]byte(workflowRefactorLifecycleProjection(string(mirrorRaw), pair.mutationAt)))
+	if len(renderedRaw) == 0 || len(normalizedMirror) == 0 {
+		return []string{fmt.Sprintf("%s and %s have no lifecycle projection to compare", pair.template, pair.mirror)}
+	}
+	if !bytes.Equal(renderedRaw, normalizedMirror) {
+		offset := 0
+		for offset < len(renderedRaw) && offset < len(normalizedMirror) && renderedRaw[offset] == normalizedMirror[offset] {
+			offset++
+		}
+		renderedStart, mirrorStart := max(offset-40, 0), max(offset-40, 0)
+		return []string{fmt.Sprintf("%s does not equal canonical render of %s (first difference at byte %d; rendered=%q mirror=%q)", pair.mirror, pair.template, offset,
+			renderedRaw[renderedStart:min(offset+80, len(renderedRaw))],
+			normalizedMirror[mirrorStart:min(offset+80, len(normalizedMirror))])}
+	}
+	return nil
+}
+
+func workflowRefactorLifecycleProjection(text, mutationAt string) string {
+	needles := []string{
+		"workflow.pr_mode",
+		"gsd session acquire",
+		"gsd session resume",
+		"gsd session release",
+		"gsd workflow task-finish",
+		"gsd workflow rubber-duck-receipt",
+		"gsd workflow pre-pr",
+		"gh pr create --draft",
+		"gsd shipment close-bundle",
+		"{shipment_id}-{feature_id}-closure.md",
+		"{shipment_id}-{feature_id}-post-merge-closure.md",
+		"gh pr merge <pr> --merge",
+		"gh pr ready",
+		"gsd compact-context --check",
+		"close-bundle --in-branch",
+	}
+	if mutationAt != "" {
+		needles = append([]string{mutationAt}, needles...)
+	}
+	var projected []string
+	seen := make(map[string]bool, len(needles))
+	for _, needle := range needles {
+		if strings.Contains(text, needle) {
+			seen[needle] = true
+		}
+	}
+	for _, needle := range needles {
+		if seen[needle] {
+			projected = append(projected, needle)
+		}
+	}
+	return strings.Join(projected, "\n")
+}
+
+func verifyWorkflowRefactorManifestChecksums(root string, pairs []workflowRefactorContractPair) []string {
+	manifest, err := loadYAMLFile(filepath.Join(root, ".gsd", "harness-manifest.yaml"))
+	if err != nil {
+		return []string{err.Error()}
+	}
+	checksums := map[string]string{}
+	artifacts, _ := manifest["artifacts"].([]any)
+	for _, raw := range artifacts {
+		entry, ok := raw.(map[string]any)
+		if !ok {
+			return []string{"manifest artifact entry is not a mapping"}
+		}
+		checksums[fmt.Sprintf("%v", entry["path"])] = fmt.Sprintf("%v", entry["checksum"])
+	}
+	var failures []string
+	for _, pair := range pairs {
+		expected, ok := checksums[pair.mirror]
+		if !ok {
+			failures = append(failures, "manifest missing "+pair.mirror)
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(pair.mirror)))
+		if err != nil {
+			failures = append(failures, pair.mirror+": "+err.Error())
+			continue
+		}
+		if !installedArtifactChecksumMatches(pair.mirror, raw, expected) {
+			failures = append(failures, pair.mirror+": manifest checksum is stale")
 		}
 	}
 	return failures
@@ -257,6 +369,38 @@ func copyWorkflowRefactorContractPair(t *testing.T, root string, pair workflowRe
 		}
 		if err := os.WriteFile(dst, raw, 0o644); err != nil {
 			t.Fatalf("write %s fixture: %v", rel, err)
+		}
+	}
+}
+
+func copyWorkflowRefactorManifestFixture(t *testing.T, root string, pairs []workflowRefactorContractPair) {
+	t.Helper()
+	sourceRoot, err := filepath.Abs(repoRootRel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestRaw, err := os.ReadFile(filepath.Join(sourceRoot, ".gsd", "harness-manifest.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(root, ".gsd", "harness-manifest.yaml")
+	if err := os.MkdirAll(filepath.Dir(manifestPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestPath, manifestRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range pairs {
+		raw, err := os.ReadFile(filepath.Join(sourceRoot, filepath.FromSlash(pair.mirror)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(root, filepath.FromSlash(pair.mirror))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, raw, 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -355,11 +499,36 @@ func TestSingleBranchDraftPRClosureAndShaperTOONContract(t *testing.T) {
 	if got := len(pairs); got != 11 {
 		t.Fatalf("contract pair count=%d, want 11", got)
 	}
+	manifest, err := loadYAMLFile(filepath.Join(root, ".gsd", "harness-manifest.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := loadYAMLFile(filepath.Join(root, ".gsd", "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := loadYAMLFile(filepath.Join(root, ".gsd", "workspace-profile.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := loadYAMLFile(filepath.Join(root, ".gsd", "backlog-registry.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, hasModelRouting := config["model_routing"].(map[string]any)
+	vars := deriveTemplateVariables(root, manifest, config, profile, registry, hasModelRouting)
+	toolCtx := LoadToolScopeContext(realFS(t))
+	if toolCtx.Err != nil {
+		t.Fatal(toolCtx.Err)
+	}
 	for _, pair := range pairs {
 		pair := pair
 		t.Run(pair.name+"/positive", func(t *testing.T) {
 			if failures := verifyWorkflowRefactorContractPair(root, pair); len(failures) != 0 {
 				t.Fatalf("positive contract failed:\n%s", strings.Join(failures, "\n"))
+			}
+			if failures := verifyWorkflowRefactorPairParity(root, pair, vars, toolCtx); len(failures) != 0 {
+				t.Fatalf("canonical template/mirror parity failed:\n%s", strings.Join(failures, "\n"))
 			}
 		})
 		for _, rel := range []string{pair.template, pair.mirror} {
@@ -373,23 +542,13 @@ func TestSingleBranchDraftPRClosureAndShaperTOONContract(t *testing.T) {
 				if !strings.Contains(strings.Join(failures, "\n"), want) {
 					t.Fatalf("contract checker did not report %q after stripping it from %s; failures=%v", pair.mutationAt, rel, failures)
 				}
+				if parityFailures := verifyWorkflowRefactorPairParity(fixture, pair, vars, toolCtx); len(parityFailures) == 0 {
+					t.Fatalf("canonical render parity checker accepted mutation in %s", rel)
+				}
 			})
 		}
 	}
 
-	combined := strings.Join([]string{
-		"workflow.pr_mode: combined",
-		"gh pr create --draft",
-		"gsd shipment close-bundle --in-branch",
-		"{shipment_id}-{feature_id}-closure.md",
-		"gh pr ready",
-		"gsd session release",
-	}, "\n")
-	split := strings.Join([]string{
-		"workflow.pr_mode: split",
-		"gh pr merge --merge",
-		"{shipment_id}-{feature_id}-post-merge-closure.md",
-	}, "\n")
 	verifyOrderedFixture := func(t *testing.T, fixture string, ordered []string) {
 		t.Helper()
 		offset := 0
@@ -401,24 +560,124 @@ func TestSingleBranchDraftPRClosureAndShaperTOONContract(t *testing.T) {
 			offset += index + len(clause)
 		}
 	}
-	verifyOrderedFixture(t, combined, []string{
-		"workflow.pr_mode: combined",
-		"gh pr create --draft",
-		"gsd shipment close-bundle --in-branch",
-		"{shipment_id}-{feature_id}-closure.md",
-		"gh pr ready",
-		"gsd session release",
-	})
-	if strings.Contains(combined, "-post-merge-closure.md") {
-		t.Fatal("combined fixture retained a post-merge closure artifact")
+	for _, rel := range []string{
+		"templates/skills/pr-lifecycle/SKILL.md.tmpl",
+		".github/skills/pr-lifecycle/SKILL.md",
+	} {
+		prLifecycle := readRepoFileForWorkflowContract(t, root, rel)
+		verifyOrderedFixture(t, prLifecycle, []string{
+			"gsd workflow pre-pr",
+			"gh pr create --draft",
+			"green hosted Phase 1 CI",
+			"gsd shipment close-bundle",
+			"gh pr ready",
+		})
+		combinedStart := strings.Index(prLifecycle, "* **`combined`**")
+		splitStart := strings.Index(prLifecycle, "* **`split`**")
+		if combinedStart < 0 || splitStart <= combinedStart {
+			t.Fatalf("%s: real combined/split dispatch is missing", rel)
+		}
+		combined := prLifecycle[combinedStart:splitStart]
+		splitEnd := strings.Index(prLifecycle[splitStart:], "Shape diagnostics with")
+		if splitEnd < 0 {
+			t.Fatalf("%s: split dispatch terminator is missing", rel)
+		}
+		split := prLifecycle[splitStart : splitStart+splitEnd]
+		for _, clause := range []string{"1 Shipment == 1 Branch == 1 PR == 1 Merge", "gh pr merge <pr> --merge", "gsd session release ... --merge-sha", "zero post-merge git commits"} {
+			if !strings.Contains(combined, clause) {
+				t.Errorf("%s: combined real dispatch is missing %q", rel, clause)
+			}
+		}
+		if !strings.Contains(split, "Plan PR, implementation PR, and post-merge closure PR") {
+			t.Errorf("%s: split real dispatch lost the historical three-PR semantics", rel)
+		}
+		if strings.Contains(split, "close-bundle") {
+			t.Errorf("%s: split dispatch adopted the combined in-branch close path", rel)
+		}
+		reversed := strings.NewReplacer(
+			"gh pr create --draft", "ORDER_DRAFT_PLACEHOLDER",
+			"gsd workflow pre-pr", "gh pr create --draft",
+			"ORDER_DRAFT_PLACEHOLDER", "gsd workflow pre-pr",
+		).Replace(prLifecycle)
+		if got := workflowContractOrderFailures(reversed, []string{
+			"gsd workflow pre-pr", "gh pr create --draft", "green hosted Phase 1 CI",
+			"gsd shipment close-bundle", "gh pr ready",
+		}); len(got) == 0 {
+			t.Fatalf("%s: negative order checker did not detect PR creation-before-pre-PR drift", rel)
+		}
 	}
-	verifyOrderedFixture(t, split, []string{
-		"workflow.pr_mode: split",
-		"gh pr merge --merge",
-		"{shipment_id}-{feature_id}-post-merge-closure.md",
-	})
-	if strings.Contains(split, "gsd shipment close-bundle --in-branch") {
-		t.Fatal("split fixture incorrectly adopted the in-branch closure path")
+}
+
+func workflowContractOrderFailures(text string, ordered []string) []string {
+	offset := 0
+	var failures []string
+	for _, clause := range ordered {
+		index := strings.Index(text[offset:], clause)
+		if index < 0 {
+			failures = append(failures, clause)
+			continue
+		}
+		offset += index + len(clause)
+	}
+	return failures
+}
+
+func TestWorkflowRefactorManifestRejectsChecksumDrift(t *testing.T) {
+	root, err := filepath.Abs(repoRootRel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairs := workflowRefactorContractPairs()
+	if failures := verifyWorkflowRefactorManifestChecksums(root, pairs); len(failures) != 0 {
+		t.Fatalf("real manifest/checksum parity failed:\n%s", strings.Join(failures, "\n"))
+	}
+
+	fixture := t.TempDir()
+	copyWorkflowRefactorManifestFixture(t, fixture, pairs)
+	mirrorPath := filepath.Join(fixture, filepath.FromSlash(pairs[0].mirror))
+	originalMirror, err := os.ReadFile(mirrorPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mirrorPath, append(append([]byte(nil), originalMirror...), '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	failures := verifyWorkflowRefactorManifestChecksums(fixture, pairs)
+	if !strings.Contains(strings.Join(failures, "\n"), pairs[0].mirror) {
+		t.Fatalf("temp-copy mirror drift was not detected: %v", failures)
+	}
+	if err := os.WriteFile(mirrorPath, originalMirror, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	manifestPath := filepath.Join(fixture, ".gsd", "harness-manifest.yaml")
+	manifest, err := loadYAMLFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifacts, _ := manifest["artifacts"].([]any)
+	mutated := false
+	for _, raw := range artifacts {
+		entry, _ := raw.(map[string]any)
+		if fmt.Sprintf("%v", entry["path"]) == pairs[0].mirror {
+			entry["checksum"] = strings.Repeat("0", 64)
+			mutated = true
+			break
+		}
+	}
+	if !mutated {
+		t.Fatal("manifest fixture mutation target is missing")
+	}
+	rawManifest, err := yaml.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestPath, rawManifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	failures = verifyWorkflowRefactorManifestChecksums(fixture, pairs)
+	if !strings.Contains(strings.Join(failures, "\n"), pairs[0].mirror) {
+		t.Fatalf("temp-copy manifest checksum mutation was not detected: %v", failures)
 	}
 }
 

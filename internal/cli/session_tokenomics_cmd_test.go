@@ -18,7 +18,27 @@ func TestOneSessionPerShipmentLease(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	runSessionCLI(t, ws, "acquire", "--shipment", "249-S", "--session-id", "lease-one", "--pid", strconv.Itoa(os.Getpid()), "--json")
+	mustWorkflowGit(t, ws, "init", "-q", "-b", "main")
+	mustWorkflowGit(t, ws, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, ws, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(ws, "base.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, ws, "add", "base.txt")
+	mustWorkflowGit(t, ws, "commit", "-qm", "base")
+	mustWorkflowGit(t, ws, "switch", "-qc", "feature")
+	if err := os.WriteFile(filepath.Join(ws, "feature.txt"), []byte("feature\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, ws, "add", "feature.txt")
+	mustWorkflowGit(t, ws, "commit", "-qm", "feature")
+	mustWorkflowGit(t, ws, "switch", "-q", "main")
+	mustWorkflowGit(t, ws, "merge", "--no-ff", "-qm", "merge feature", "feature")
+	mergeSHA := mustWorkflowGit(t, ws, "rev-parse", "HEAD")
+	mustWorkflowGit(t, ws, "remote", "add", "origin", "https://example.invalid/repo.git")
+	mustWorkflowGit(t, ws, "update-ref", "refs/remotes/origin/main", mergeSHA)
+
+	runSessionCLI(t, ws, "acquire", "--shipment", "249-S", "--session-id", "lease-one", "--pid", strconv.Itoa(os.Getpid()), "--pr-mode", "split", "--json")
 	runSessionCLI(t, ws, "verify", "--shipment", "249-S", "--session-id", "lease-one", "--json")
 	runSessionCLI(t, ws, "record-usage", "--shipment", "249-S", "--session-id", "lease-one",
 		"--evidence-class", "exact", "--input-tokens", "19", "--output-tokens", "7", "--turns", "2", "--json")
@@ -52,13 +72,14 @@ func TestOneSessionPerShipmentLease(t *testing.T) {
 	if string(after) != string(brief) {
 		t.Fatal("brief changed during resume projection")
 	}
-	runSessionCLI(t, ws, "release", "--shipment", "249-S", "--session-id", "lease-two", "--json")
+	runSessionCLI(t, ws, "release", "--shipment", "249-S", "--session-id", "lease-two", "--merge-sha", mergeSHA, "--json")
 	status := runSessionCLI(t, ws, "status", "--shipment", "249-S", "--json")
 	var lease session.Lease
 	if err := json.Unmarshal([]byte(status), &lease); err != nil {
 		t.Fatalf("decode status: %v\n%s", err, status)
 	}
-	if lease.Status != session.StatusClosed || len(lease.History) != 1 || lease.History[0].Usage.InputTokens != 19 {
+	if lease.Status != session.StatusClosed || lease.MergeSHA != mergeSHA ||
+		len(lease.History) != 1 || lease.History[0].Usage.InputTokens != 19 {
 		t.Fatalf("unexpected lease lineage: %+v", lease)
 	}
 	header := runSessionCLI(t, ws, "capability-health", "--phase", "test", "--header")

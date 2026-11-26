@@ -208,8 +208,9 @@ func TestReleasePreservesUsageAndGuardsPreMerge(t *testing.T) {
 	}
 
 	executingWS := sessionWorkspace(t)
+	executingMerge := prepareSplitReleaseMerge(t, executingWS)
 	lease, err = Acquire(context.Background(), executingWS, AcquireOptions{
-		ShipmentID: "243-S", SessionID: "release-executing", Role: RoleShip, PID: os.Getpid(),
+		ShipmentID: "243-S", SessionID: "release-executing", Role: RoleShip, PID: os.Getpid(), PRMode: "split",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -221,12 +222,12 @@ func TestReleasePreservesUsageAndGuardsPreMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	lease, err = Release(context.Background(), executingWS, ReleaseOptions{
-		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: executingMerge,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lease.Status != StatusClosed || lease.Usage != usage {
+	if lease.Status != StatusClosed || lease.Usage != usage || lease.MergeSHA != executingMerge {
 		t.Fatalf("%s: omitted usage did not preserve snapshot: %+v", marker, lease)
 	}
 }
@@ -301,6 +302,146 @@ func TestReleaseRejectsCallerAnchorDifferentFromPersistedAnchor(t *testing.T) {
 	if lease.AnchorSHA != persistedAnchor || lease.Status != StatusActive {
 		t.Fatalf("%s: refused release changed persisted lease: %+v", marker, lease)
 	}
+}
+
+func TestCombinedReleaseRequiresInBranchClosedPhaseAndAncestry(t *testing.T) {
+	ws := sessionWorkspace(t)
+	anchor := strings.Repeat("a", 40)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "244-S", SessionID: "combined-phase", Role: RoleShip,
+		PID: os.Getpid(), PRMode: "combined", AnchorSHA: anchor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: strings.Repeat("b", 40),
+	})
+	requireLeaseCode(t, err, SessionReleasePreMerge, "combined phase")
+	lease, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: strings.Repeat("b", 40),
+	})
+	requireLeaseCode(t, err, SessionReleasePreMerge, "combined ancestry")
+}
+
+func TestSplitReleaseRequiresVerifiedMergeProof(t *testing.T) {
+	ws := sessionWorkspace(t)
+	runGitTestCommand(t, ws, "init", "-b", "main")
+	runGitTestCommand(t, ws, "config", "user.email", "session@example.invalid")
+	runGitTestCommand(t, ws, "config", "user.name", "Session Test")
+	if err := os.WriteFile(filepath.Join(ws, "base.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCommand(t, ws, "add", "base.txt")
+	runGitTestCommand(t, ws, "commit", "-m", "base")
+	base := strings.TrimSpace(runGitTestCommand(t, ws, "rev-parse", "HEAD"))
+	runGitTestCommand(t, ws, "switch", "-c", "feature")
+	if err := os.WriteFile(filepath.Join(ws, "feature.txt"), []byte("feature\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCommand(t, ws, "add", "feature.txt")
+	runGitTestCommand(t, ws, "commit", "-m", "feature")
+	runGitTestCommand(t, ws, "switch", "main")
+	runGitTestCommand(t, ws, "merge", "--no-ff", "feature", "-m", "merge feature")
+	mergeSHA := strings.TrimSpace(runGitTestCommand(t, ws, "rev-parse", "HEAD"))
+	runGitTestCommand(t, ws, "remote", "add", "origin", "https://example.invalid/repo.git")
+	runGitTestCommand(t, ws, "update-ref", "refs/remotes/origin/main", base)
+	runGitTestCommand(t, ws, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "246-S", SessionID: "split-proof", Role: RoleShip, PID: os.Getpid(), PRMode: "split",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+	})
+	requireLeaseCode(t, err, SessionReleasePreMerge, "missing split proof")
+	_, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: base,
+	})
+	requireLeaseCode(t, err, SessionReleasePreMerge, "single-parent split proof")
+	_, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: mergeSHA,
+	})
+	requireLeaseCode(t, err, SessionReleasePreMerge, "unreachable split proof")
+
+	runGitTestCommand(t, ws, "update-ref", "refs/remotes/origin/main", mergeSHA)
+	lease, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: mergeSHA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Status != StatusClosed || lease.MergeSHA != mergeSHA {
+		t.Fatalf("split release did not persist verified proof: %+v", lease)
+	}
+	closedAt := lease.ClosedAtUTC
+	lease, err = Release(context.Background(), ws, ReleaseOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, MergeSHA: mergeSHA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Status != StatusClosed || lease.MergeSHA != mergeSHA || lease.ClosedAtUTC != closedAt {
+		t.Fatalf("split release retry was not idempotent: %+v", lease)
+	}
+}
+
+func TestMarkInBranchClosedRejectsSplitLease(t *testing.T) {
+	ws := sessionWorkspace(t)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "245-S", SessionID: "split-phase", Role: RoleShip,
+		PID: os.Getpid(), PRMode: "split",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, AnchorSHA: strings.Repeat("a", 40),
+	})
+	requireLeaseCode(t, err, SessionMismatch, "split phase")
+}
+
+func TestMarkInBranchClosedRetryMatchesPersistedTransition(t *testing.T) {
+	ws := sessionWorkspace(t)
+	anchor := strings.Repeat("a", 40)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "247-S", SessionID: "in-branch-retry", Role: RoleShip,
+		PID: os.Getpid(), PRMode: "combined", AnchorSHA: anchor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, AnchorSHA: anchor,
+		BaseSHA: strings.Repeat("b", 40),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAt := lease.InBranchClosedAtUTC
+	lease, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, AnchorSHA: anchor,
+		BaseSHA: strings.Repeat("b", 40),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Phase != PhaseInBranchClosed || lease.InBranchClosedAtUTC != closedAt {
+		t.Fatalf("matching in-branch retry was not idempotent: %+v", lease)
+	}
+	_, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID, AnchorSHA: strings.Repeat("c", 40),
+	})
+	requireLeaseCode(t, err, SessionMismatch, "mismatched in-branch retry")
 }
 
 func TestLeaseAdmissionWaitsThroughContentionThenReturnsSemanticCode(t *testing.T) {
@@ -424,6 +565,30 @@ func sessionWorkspace(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return ws
+}
+
+func prepareSplitReleaseMerge(t *testing.T, ws string) string {
+	t.Helper()
+	runGitTestCommand(t, ws, "init", "-b", "main")
+	runGitTestCommand(t, ws, "config", "user.email", "session@example.invalid")
+	runGitTestCommand(t, ws, "config", "user.name", "Session Test")
+	if err := os.WriteFile(filepath.Join(ws, "base.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCommand(t, ws, "add", "base.txt")
+	runGitTestCommand(t, ws, "commit", "-m", "base")
+	runGitTestCommand(t, ws, "switch", "-c", "feature")
+	if err := os.WriteFile(filepath.Join(ws, "feature.txt"), []byte("feature\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCommand(t, ws, "add", "feature.txt")
+	runGitTestCommand(t, ws, "commit", "-m", "feature")
+	runGitTestCommand(t, ws, "switch", "main")
+	runGitTestCommand(t, ws, "merge", "--no-ff", "feature", "-m", "merge feature")
+	mergeSHA := strings.TrimSpace(runGitTestCommand(t, ws, "rev-parse", "HEAD"))
+	runGitTestCommand(t, ws, "remote", "add", "origin", "https://example.invalid/repo.git")
+	runGitTestCommand(t, ws, "update-ref", "refs/remotes/origin/main", mergeSHA)
+	return mergeSHA
 }
 
 func writeValidCheckpoint(t *testing.T, ws, name, sessionID, shipmentID string, role SessionRole) {

@@ -37,7 +37,8 @@ without an LLM compaction pass; `candidates_found: true` requires the skill phas
 `docs/closure/{shipment_id}-{feature_id}-closure.md` before the PR is promoted. `split` mode
 retains the post-merge artifact and closure PR. Shape reports with `gsd shape --format toon`,
 budget-check them with `gsd tokenize --format toon`, and keep the skill bound to the verified
-`gsd session`. This skill never authorizes `--allow-cascade` or `--skip-rubber-duck-check`.
+`gsd session` started by `gsd session acquire` or restored by checkpoint-attested
+`gsd session resume`. This skill never authorizes `--allow-cascade` or `--skip-rubber-duck-check`.
 
 ## Inputs
 

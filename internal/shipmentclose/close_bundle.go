@@ -63,6 +63,7 @@ type CloseBundleOptions struct {
 	VerifyBinary           func(string, string) error
 	VerifyAfterEach        func(int) error
 	SessionTransitionFunc  func(context.Context) error
+	RunID                  string
 }
 
 // RunCloseBundleOptions is retained as the operation-oriented alias used by callers.
@@ -116,6 +117,9 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 	if err := validateCascadeIdentifiers(opts.ShipmentID, opts.FeatureID, "", false); err != nil {
 		return closeBundleFailure(ExitInput, err)
 	}
+	if !runIDRe.MatchString(opts.RunID) {
+		return closeBundleFailure(ExitInput, errors.New("run_id must be 32 lowercase hexadecimal characters"))
+	}
 	for name, value := range map[string]string{
 		"shipment_id": opts.ShipmentID,
 		"feature_id":  opts.FeatureID,
@@ -126,6 +130,13 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 			return closeBundleFailure(ExitInput, fmt.Errorf("%s must not be option-like", name))
 		}
 	}
+	if opts.ClosureMode == "in_branch" && !sha40Re.MatchString(opts.LastCodeAffectingHead) {
+		return closeBundleFailureAt(ExitInput, "in_branch close-bundle requires a 40-character lowercase anchor", "pre_close")
+	}
+	if opts.ClosureMode == "in_branch" &&
+		(!sha40Re.MatchString(opts.AnchorSHA) || opts.AnchorSHA != opts.LastCodeAffectingHead) {
+		return closeBundleFailureAt(ExitInput, "in_branch close-bundle requires AnchorSHA to equal LastCodeAffectingHead", "pre_close")
+	}
 
 	if opts.ReanchorInBranch {
 		if !opts.AllowReanchor || strings.TrimSpace(opts.OperatorReason) == "" {
@@ -135,6 +146,9 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 			return closeBundleFailure(ExitInput, err)
 		}
 		return reanchorCloseBundle(ctx, opts)
+	}
+	if outcome, handled := resumePendingSafeCloseTransition(ctx, opts); handled {
+		return outcome
 	}
 	if err := verifyCloseBundleAdmission(opts); err != nil {
 		return closeBundleFailureAt(ExitInput, err.Error(), "pre_close")
@@ -178,6 +192,8 @@ func RunCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCloseOu
 			Timeout:               opts.Timeout,
 			CallerWaitSeconds:     opts.CallerWaitSeconds,
 			Detach:                opts.Detach,
+			SessionTransitionFunc: opts.SessionTransitionFunc,
+			RunID:                 opts.RunID,
 		})
 	}
 
@@ -200,6 +216,17 @@ func normalizeCloseBundleOptions(opts *CloseBundleOptions) {
 	}
 	opts.DeltaProofPassed = opts.DeltaProofPassed || opts.DeltaTestPassed
 	opts.ReviewProofPassed = opts.ReviewProofPassed || opts.ReviewPassed
+	if opts.ClosureMode == "in_branch" {
+		if opts.LastCodeAffectingHead == "" {
+			opts.LastCodeAffectingHead = opts.AnchorSHA
+		}
+		if opts.AnchorSHA == "" {
+			opts.AnchorSHA = opts.LastCodeAffectingHead
+		}
+	}
+	if opts.RunID == "" {
+		opts.RunID = NewRunID()
+	}
 }
 
 func classifyCloseSelection(ctx context.Context, opts CloseBundleOptions, classification gates.CascadeEligibilityResult) gates.ClosePathSelection {
@@ -273,7 +300,7 @@ func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classifica
 		execFn = ops.ExecFixedArgv
 	}
 
-	runID := NewRunID()
+	runID := opts.RunID
 	lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, runID, "safe_close")
 	if err != nil {
 		code, message := pairLockFailure(err)
@@ -378,26 +405,36 @@ func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classifica
 	if err := verifySafeCloseFinalState(opts, storageRoot, members, preClose); err != nil {
 		return fail(err)
 	}
-	if opts.SessionTransitionFunc != nil {
-		if err := opts.SessionTransitionFunc(ctx); err != nil {
-			return fail(fmt.Errorf("session transition: %w", err))
-		}
-	}
 	record["phase"] = "post_close"
 	record["mutation_state"] = "complete"
 	record["post_close"] = map[string]any{
 		"postcondition_verdict": "pass",
+		"session_transition":    "pending",
 		"bundle": map[string]any{
 			"verification_mode": "safe_close_verify_after_each",
 			"operations":        operation,
 			"failures":          []string{},
 		},
 	}
+	if opts.SessionTransitionFunc != nil {
+		pending, err := persistPendingSafeCloseTransition(opts, record, journal, jDir, nil)
+		if err != nil {
+			return closeBundleFailure(ExitPostWriteFailed, err)
+		}
+		evPath = pending
+		if err := opts.SessionTransitionFunc(ctx); err != nil {
+			return finalizeSafeCloseTransitionFailure(opts, record, evPath, journal, jDir, err)
+		}
+		record["post_close"].(map[string]any)["session_transition"] = "complete"
+	} else {
+		record["post_close"].(map[string]any)["session_transition"] = "not_applicable"
+	}
 	record["completed_at"] = UTCNow()
 	written, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record)
 	if err != nil {
 		return fail(err)
 	}
+
 	journal.State = "complete"
 	journal.Outcome = "completed"
 	zero := ExitOK
@@ -421,6 +458,93 @@ func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classifica
 		Notes:                []string{},
 		Failures:             []string{},
 	}
+}
+
+func resumePendingSafeCloseTransition(ctx context.Context, opts CloseBundleOptions) (CascadeCloseOutcome, bool) {
+	if opts.SessionTransitionFunc == nil {
+		return CascadeCloseOutcome{}, false
+	}
+	evPath, err := BuildEvidencePath(opts.Workspace, opts.ShipmentID, opts.FeatureID)
+	if err != nil {
+		return closeBundleFailure(ExitInput, err), true
+	}
+	record, _, exists, err := ReadAndVerifyPairEvidenceRecord(evPath, opts.ShipmentID, opts.FeatureID)
+	if err != nil || !exists {
+		return CascadeCloseOutcome{}, false
+	}
+	post, _ := record["post_close"].(map[string]any)
+	transition, _ := post["session_transition"].(string)
+	if record["phase"] != "post_close" ||
+		record["selected_close_path"] != gates.ClosePathSafeClose ||
+		transition != "pending" {
+		return CascadeCloseOutcome{}, false
+	}
+	if opts.ClosureMode == "in_branch" {
+		anchor, _ := record["last_code_affecting_head"].(string)
+		if anchor != opts.LastCodeAffectingHead {
+			return closeBundleFailure(ExitPostconditionFailed, errors.New("pending SAFE_CLOSE anchor does not match supplied anchor")), true
+		}
+	} else {
+		merge, _ := record["merge_commit_sha"].(string)
+		if merge != opts.MergeSHA {
+			return closeBundleFailure(ExitPostconditionFailed, errors.New("pending SAFE_CLOSE merge SHA does not match supplied merge SHA")), true
+		}
+	}
+	classification := classifyCloseBundle(opts)
+	storageRoot := gates.ResolveBacklogStorageRoot(opts.Workspace, nil)
+	pre, _ := record["pre_close"].(map[string]any)
+	if err := verifySafeCloseFinalState(opts, storageRoot, classification.ManifestItemIDs, pre); err != nil {
+		return closeBundleFailure(ExitPostconditionFailed, fmt.Errorf("resume pending SAFE_CLOSE: %w", err)), true
+	}
+	runID, _ := record["run_id"].(string)
+	jDir := JournalDir(opts.Workspace, opts.ShipmentID, opts.FeatureID)
+	journal, err := LoadJournal(jDir)
+	if err != nil || journal.RunID != runID ||
+		(journal.State != "transition_pending" && journal.State != "spawned") {
+		message := "pending SAFE_CLOSE journal does not match durable evidence"
+		if err != nil {
+			message += ": " + err.Error()
+		}
+		return CascadeCloseOutcome{
+			ExitCode: ExitLocked, Message: message, EvidencePath: strPtr(evPath), JournalPath: strPtr(jDir),
+			RecoveryAvailable: boolPtr(true), Failures: []string{message},
+		}, true
+	}
+	lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, runID, "safe_close_recovery")
+	if err != nil {
+		code, message := pairLockFailure(err)
+		return closeBundleFailure(code, errors.New(message)), true
+	}
+	defer lock.Release()
+	if err := opts.SessionTransitionFunc(ctx); err != nil {
+		return finalizeSafeCloseTransitionFailure(opts, record, evPath, journal, jDir, err), true
+	}
+	post["session_transition"] = "complete"
+	delete(post, "session_transition_error")
+	delete(post, "failures")
+	record["completed_at"] = UTCNow()
+	written, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record)
+	if err != nil {
+		return closeBundleFailure(ExitPostWriteFailed, err), true
+	}
+	zero := ExitOK
+	journal.State = "complete"
+	journal.Outcome = "completed"
+	journal.ExitCode = &zero
+	journal.PhaseWritten = "post_close"
+	journal.PostconditionVerdict = "pass"
+	journal.FinishedAtUTC = UTCNow()
+	journal.EvidencePath = written
+	journal.Failures = nil
+	if err := SaveJournal(jDir, journal); err != nil {
+		return closeBundleFailure(ExitPostWriteFailed, err), true
+	}
+	return CascadeCloseOutcome{
+		ExitCode: ExitOK, Message: "SAFE_CLOSE session transition recovered",
+		EvidencePath: strPtr(written), JournalPath: strPtr(jDir), PhaseWritten: strPtr("post_close"),
+		SelectedClosePath: strPtr(gates.ClosePathSafeClose), PostconditionVerdict: strPtr("pass"),
+		Recovered: true,
+	}, true
 }
 
 func verifyCloseBundleAdmission(opts CloseBundleOptions) error {
@@ -556,6 +680,67 @@ func finalizeSafeCloseFailure(ctx context.Context, opts CloseBundleOptions, reco
 	}
 }
 
+func persistPendingSafeCloseTransition(opts CloseBundleOptions, record map[string]any, journal *CloseJournal, jDir string, transitionErr error) (string, error) {
+	post, ok := record["post_close"].(map[string]any)
+	if !ok {
+		return "", errors.New("pending SAFE_CLOSE evidence is missing post_close")
+	}
+	post["session_transition"] = "pending"
+	delete(record, "completed_at")
+	message := ""
+	if transitionErr != nil {
+		message = shapeCloseBundleOutput(Redact(transitionErr.Error()), opts.Workspace)
+		post["session_transition_error"] = message
+		post["failures"] = []string{message}
+	} else {
+		delete(post, "session_transition_error")
+		delete(post, "failures")
+	}
+	written, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record)
+	if err != nil {
+		return "", err
+	}
+	if journal != nil {
+		journal.State = "transition_pending"
+		journal.Outcome = "session_transition_pending"
+		journal.ExitCode = nil
+		journal.PhaseWritten = "post_close"
+		journal.EvidencePath = written
+		journal.SelectedClosePath = gates.ClosePathSafeClose
+		journal.PostconditionVerdict = "pass"
+		journal.FinishedAtUTC = ""
+		journal.Failures = nil
+		if message != "" {
+			journal.Failures = []string{message}
+		}
+		if err := SaveJournal(jDir, journal); err != nil {
+			return written, err
+		}
+	}
+	return written, nil
+}
+
+func finalizeSafeCloseTransitionFailure(opts CloseBundleOptions, record map[string]any, evPath string, journal *CloseJournal, jDir string, cause error) CascadeCloseOutcome {
+	message := shapeCloseBundleOutput(Redact(cause.Error()), opts.Workspace)
+	written, err := persistPendingSafeCloseTransition(opts, record, journal, jDir, cause)
+	if err != nil {
+		message += "; cannot preserve pending transition: " + err.Error()
+	} else {
+		evPath = written
+	}
+	return CascadeCloseOutcome{
+		ExitCode:             ExitPostconditionFailed,
+		Message:              "SAFE_CLOSE session transition pending: " + message,
+		EvidencePath:         strPtr(evPath),
+		JournalPath:          strPtr(jDir),
+		PhaseWritten:         strPtr("post_close"),
+		SelectedClosePath:    strPtr(gates.ClosePathSafeClose),
+		PostconditionVerdict: strPtr("pass"),
+		RecoveryAvailable:    boolPtr(true),
+		Failures:             []string{message},
+	}
+}
+
 func applySafeCloseIdentity(record map[string]any, opts CloseBundleOptions, storageRoot string) {
 	if opts.ClosureMode == "in_branch" {
 		anchor := safeCloseCommandSHA(opts)
@@ -644,7 +829,21 @@ func reanchorCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCl
 	if !opts.DeltaProofPassed || !opts.ReviewProofPassed {
 		return closeBundleFailureAt(ExitInput, "reanchor requires passing delta test and review proof", "pre_close")
 	}
-	if err := validateReanchorSHAs(opts); err != nil {
+	anchorOnly := opts
+	anchorOnly.OldAnchorSHA = opts.OldAnchorSHA
+	if opts.OldAnchorSHA == "" {
+		evPath, err := BuildEvidencePath(opts.Workspace, opts.ShipmentID, opts.FeatureID)
+		if err != nil {
+			return closeBundleFailureAt(ExitInput, err.Error(), "pre_close")
+		}
+		existing, _, exists, err := ReadAndVerifyPairEvidenceRecord(evPath, opts.ShipmentID, opts.FeatureID)
+		if err != nil || !exists {
+			return closeBundleFailureAt(ExitInput, "reanchor cannot resolve predecessor anchor from close evidence", "pre_close")
+		}
+		anchorOnly.OldAnchorSHA, _ = existing["last_code_affecting_head"].(string)
+		opts.OldAnchorSHA = anchorOnly.OldAnchorSHA
+	}
+	if err := validateReanchorSHAs(anchorOnly); err != nil {
 		return closeBundleFailureAt(ExitInput, err.Error(), "pre_close")
 	}
 	if err := verifyCloseBundleAdmissionForReanchor(opts); err != nil {
@@ -654,7 +853,7 @@ func reanchorCloseBundle(ctx context.Context, opts CloseBundleOptions) CascadeCl
 	if execFn == nil {
 		execFn = ops.ExecFixedArgv
 	}
-	lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, NewRunID(), "reanchor_in_branch")
+	lock, err := AcquirePairLock(opts.Workspace, opts.ShipmentID, opts.FeatureID, opts.RunID, "reanchor_in_branch")
 	if err != nil {
 		code, message := pairLockFailure(err)
 		return closeBundleFailure(code, errors.New(message))
@@ -813,7 +1012,7 @@ func validateReanchorSHAs(opts CloseBundleOptions) error {
 func buildReanchoredBundle(opts CloseBundleOptions, predecessor map[string]any, predecessorRaw []byte) (map[string]any, []byte, string, []byte, error) {
 	refreshed := cloneRecord(predecessor)
 	oldHash := sha256.Sum256(predecessorRaw)
-	refreshed["run_id"] = NewRunID()
+	refreshed["run_id"] = opts.RunID
 	if oldRunID, ok := predecessor["run_id"].(string); ok {
 		refreshed["supersedes_run_id"] = oldRunID
 	}
@@ -1149,9 +1348,11 @@ func appendCloseBundleAudit(opts CloseBundleOptions, action string) error {
 	}
 	entry, err := json.Marshal(map[string]any{
 		"timestamp":       UTCNow(),
+		"run_id":          opts.RunID,
 		"action":          action,
 		"shipment_id":     opts.ShipmentID,
 		"feature_id":      opts.FeatureID,
+		"anchor_sha":      safeCloseCommandSHA(opts),
 		"operator_reason": Redact(reason),
 	})
 	if err != nil {

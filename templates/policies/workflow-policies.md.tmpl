@@ -396,7 +396,7 @@ P-005 violation in the session output and record it via P-005 telemetry.
 - Create, update, and merge pull requests (with operator approval)
 - Read plans and deliberation artifacts for execution context
 - Archive a validated linked deliberation only through the P-015 INV-12 Linked-Deliberation Disposition step (and the post-merge source-artifact retirement that consumes its report); this is a closure lifecycle transition, not creation or modification of deliberation content
-- Run `gsd session`, `gsd workflow`, `gsd shape`, `gsd tokenize`, `gsd tokenomics`, and supported `--format toon` projections as bounded execution/evidence surfaces; an agent must never self-authorize `--allow-cascade` or `--skip-rubber-duck-check`
+- Run `gsd session acquire` for a fresh shipment session and `gsd session resume` only after checkpoint-attested recovery; then use `gsd workflow`, `gsd shape`, `gsd tokenize`, `gsd tokenomics`, and supported `--format toon` projections as bounded execution/evidence surfaces; an agent must never self-authorize `--allow-cascade` or `--skip-rubber-duck-check`
 - Create a P2 open-closure-condition tracking task (backlogit_create_item with label closure-condition) and wire blocks dependency edges ({{OP_ADD_DEPENDENCY_MCP}}) on dependent queued successor shipments strictly during post-merge operational closure when a shipment closes READY_WITH_CONDITIONS with an open (satisfied: false) condition; this is a closure-derived tracking obligation (modeled on the P-021 C5 capture-only carve-out), not general backlog decomposition
 
 **Violation Action**: Record a P-010 violation (via P-005 telemetry) and halt. Do not proceed past the boundary even if the operator requests work outside scope — redirect to the correct agent instead.

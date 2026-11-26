@@ -496,6 +496,25 @@ func MarkInBranchClosed(ctx context.Context, workspaceRoot string, options MarkI
 		if lease.Status != StatusActive {
 			return nil, leaseInput(SessionMismatch, "lease is not active", nil)
 		}
+		if lease.PRMode != "combined" {
+			return nil, leaseInput(SessionMismatch, "in_branch_closed is only valid for combined PR mode", nil)
+		}
+		anchor := options.AnchorSHA
+		if anchor == "" {
+			anchor = lease.AnchorSHA
+		}
+		if !sha40Pattern.MatchString(anchor) {
+			return nil, leaseInput(SessionMismatch, "in_branch_closed requires a recorded or supplied 40-hex anchor", nil)
+		}
+		if lease.Phase == PhaseInBranchClosed {
+			if !strings.EqualFold(anchor, lease.AnchorSHA) {
+				return nil, leaseInput(SessionMismatch, "in_branch_closed anchor does not match the persisted anchor", nil)
+			}
+			if options.BaseSHA != "" && lease.BaseSHA != "" && options.BaseSHA != lease.BaseSHA {
+				return nil, leaseInput(SessionMismatch, "in_branch_closed base does not match the persisted base", nil)
+			}
+			return lease, nil
+		}
 		if options.AnchorSHA != "" {
 			lease.AnchorSHA = options.AnchorSHA
 		}
@@ -516,9 +535,42 @@ func MarkInBranchClosed(ctx context.Context, workspaceRoot string, options MarkI
 // Release closes an active lease after any required merge ancestry proof.
 func Release(ctx context.Context, workspaceRoot string, options ReleaseOptions) (*Lease, error) {
 	return withSessionRoot(ctx, workspaceRoot, func(root *os.Root, canonical string) (*Lease, error) {
-		lease, err := verifiedLease(root, options.ShipmentID, options.SessionID)
+		lease, err := readLease(root, options.ShipmentID)
 		if err != nil {
+			var leaseErr *LeaseError
+			if errors.As(err, &leaseErr) && leaseErr.Code == SessionPersistenceFailure {
+				return nil, leaseInput(SessionMismatch, "active lease was not found", err)
+			}
 			return nil, err
+		}
+		if strings.TrimSpace(options.SessionID) == "" || lease.SessionID != options.SessionID {
+			return nil, leaseInput(SessionMismatch, "lease is missing, closed, or owned by another session", nil)
+		}
+		if lease.Status == StatusClosed {
+			anchor := ""
+			anchorMatches := true
+			if lease.PRMode == "combined" {
+				anchor = lease.AnchorSHA
+				anchorMatches = options.AnchorSHA == "" ||
+					(sha40Pattern.MatchString(options.AnchorSHA) && strings.EqualFold(options.AnchorSHA, lease.AnchorSHA))
+			}
+			if !sha40Pattern.MatchString(options.MergeSHA) ||
+				!strings.EqualFold(options.MergeSHA, lease.MergeSHA) ||
+				!anchorMatches {
+				return nil, leaseInput(SessionMismatch, "closed lease does not match the release identity and merge proof", nil)
+			}
+			if err := verifyMergeAncestry(ctx, canonical, options.MergeSHA, anchor); err != nil {
+				return nil, leaseInput(SessionReleasePreMerge, "closed lease merge proof was not verified", err)
+			}
+			return lease, nil
+		}
+		if lease.Status != StatusActive {
+			return nil, leaseInput(SessionMismatch, "lease is missing, closed, or owned by another session", nil)
+		}
+		combined := lease.PRMode == "combined"
+		split := lease.PRMode == "split"
+		if combined && lease.Phase != PhaseInBranchClosed {
+			return nil, leaseInput(SessionReleasePreMerge, "combined release requires in_branch_closed phase", nil)
 		}
 		if lease.Phase == PhaseInBranchClosed {
 			if !sha40Pattern.MatchString(options.MergeSHA) || !sha40Pattern.MatchString(lease.AnchorSHA) {
@@ -530,6 +582,14 @@ func Release(ctx context.Context, workspaceRoot string, options ReleaseOptions) 
 			}
 			if err := verifyMergeAncestry(ctx, canonical, options.MergeSHA, lease.AnchorSHA); err != nil {
 				return nil, leaseInput(SessionReleasePreMerge, "merge ancestry was not verified", err)
+			}
+			lease.MergeSHA = options.MergeSHA
+		} else if split {
+			if !sha40Pattern.MatchString(options.MergeSHA) {
+				return nil, leaseInput(SessionReleasePreMerge, "split release requires --merge-sha as a 40-hex merge commit", nil)
+			}
+			if err := verifyMergeAncestry(ctx, canonical, options.MergeSHA, ""); err != nil {
+				return nil, leaseInput(SessionReleasePreMerge, "split merge proof was not verified", err)
 			}
 			lease.MergeSHA = options.MergeSHA
 		}
@@ -1396,10 +1456,10 @@ func verifyMergeAncestry(ctx context.Context, workspace, mergeSHA, anchorSHA str
 	if err != nil || parents.ExitCode != 0 || len(strings.Fields(string(parents.Stdout))) != 3 {
 		return errors.New("release target is not a two-parent merge commit")
 	}
-	branch, err := runGit("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	branch, err := runGit("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
 	target := ""
 	if err == nil && branch.ExitCode == 0 {
-		target = "refs/remotes/" + strings.TrimSpace(string(branch.Stdout))
+		target = strings.TrimSpace(string(branch.Stdout))
 	} else {
 		for _, candidate := range []string{"refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"} {
 			ref, refErr := runGit("rev-parse", "--verify", "--quiet", candidate+"^{commit}")
@@ -1416,9 +1476,11 @@ func verifyMergeAncestry(ctx context.Context, workspace, mergeSHA, anchorSHA str
 	if err != nil || reachable.ExitCode != 0 {
 		return errors.New("merge commit is not reachable from the default branch")
 	}
-	anchored, err := runGit("merge-base", "--is-ancestor", anchorSHA, mergeSHA)
-	if err != nil || anchored.ExitCode != 0 {
-		return errors.New("recorded anchor is not an ancestor of the merge commit")
+	if anchorSHA != "" {
+		anchored, err := runGit("merge-base", "--is-ancestor", anchorSHA, mergeSHA)
+		if err != nil || anchored.ExitCode != 0 {
+			return errors.New("recorded anchor is not an ancestor of the merge commit")
+		}
 	}
 	return nil
 }

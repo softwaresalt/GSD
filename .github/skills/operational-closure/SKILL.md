@@ -36,6 +36,8 @@ Invoke when a feature, fix, or risky change is ready to hand off into merge, dep
 
 Resolve `workflow.pr_mode` before creating evidence:
 
+Bind the closure to a lease started by `gsd session acquire`, or to operator-confirmed checkpoint recovery through `gsd session resume`.
+
 * **`combined`**: Phase 2 runs on the Draft PR's `feat/{capability_slug}` branch after green CI on
   `last_code_affecting_head`. `gsd shipment close-bundle --shipment {shipment_id} --session-id
   {session_id} --in-branch --anchor-sha {last_code_affecting_head} --format toon` produces the

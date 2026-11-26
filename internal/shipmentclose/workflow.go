@@ -910,6 +910,8 @@ type RunCascadeCloseOptions struct {
 	Timeout               int
 	CallerWaitSeconds     *int
 	Detach                bool
+	SessionTransitionFunc func(context.Context) error
+	RunID                 string
 }
 
 // RunCascadeClose executes the mutating (attached or detached) cascade-close workflow.
@@ -964,7 +966,13 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 			return CascadeCloseOutcome{ExitCode: ExitInput, Message: err.Error(), Failures: []string{err.Error()}}
 		}
 	}
-	runID := NewRunID()
+	runID := opts.RunID
+	if runID == "" {
+		runID = NewRunID()
+	}
+	if !runIDRe.MatchString(runID) {
+		return CascadeCloseOutcome{ExitCode: ExitInput, Message: "run_id must be 32 lowercase hexadecimal characters", Failures: []string{"run_id must be 32 lowercase hexadecimal characters"}}
+	}
 	mode := "mutating"
 	if opts.Detach {
 		mode = "detach"
@@ -994,6 +1002,9 @@ func RunCascadeClose(opts RunCascadeCloseOptions) CascadeCloseOutcome {
 		supersedesRunID, lineageErr = extractValidSupersedesRunID(existing)
 		if lineageErr != nil {
 			return CascadeCloseOutcome{ExitCode: ExitLocked, Message: lineageErr.Error(), EvidencePath: strPtr(evPath), Failures: []string{lineageErr.Error()}}
+		}
+		if hasPendingCascadeTransition(existing) {
+			return resumePendingCascadeTransition(opts, evPath, existing)
 		}
 		priorRecord = existing
 		if existing["phase"] == "invoking" || existing["phase"] == "post_close" {
@@ -1326,14 +1337,11 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 	if !timedOut && rc == 0 && bundle.Passed {
 		postVerdict = "pass"
 	}
+	var transitionErr error
 	finalExit, jOutcome := DeriveCloseExitCode("post_close", timedOut, &rc, postVerdict, false, false)
-	switch {
-	case timedOut:
-		journal.State = "timed_out"
-	case finalExit != ExitOK:
-		journal.State = "failed"
-	default:
-		journal.State = "complete"
+	mutationState := deriveMutationState(finalExit, rc, timedOut, bundle)
+	if postVerdict == "pass" {
+		mutationState = "completed"
 	}
 
 	postCloseRecord := map[string]any{
@@ -1347,7 +1355,7 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 		"classifier_verdict":  "CASCADE",
 		"engine_verdict":      engineVerdict,
 		"selected_close_path": "cascade",
-		"mutation_state":      deriveMutationState(finalExit, rc, timedOut, bundle),
+		"mutation_state":      mutationState,
 		"pre_close":           s.preCloseRecord,
 		"invocation": map[string]any{
 			"started_at":       startedAt,
@@ -1365,6 +1373,45 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 		},
 	}
 	applyClosureIdentity(postCloseRecord, opts.ClosureMode, shipArgv[5], s.supersedesRunID)
+	post := postCloseRecord["post_close"].(map[string]any)
+	if postVerdict == "pass" && opts.SessionTransitionFunc != nil {
+		pendingPath, pendingErr := persistPendingCascadeTransition(opts, postCloseRecord, journal, jDir, nil)
+		if pendingErr != nil {
+			finalExit = ExitPostWriteFailed
+			journal.State = "failed"
+			journal.Outcome = OutcomePostWriteFailed
+			journal.ExitCode = &finalExit
+			journal.PhaseWritten = "invoking"
+			journal.PostconditionVerdict = ""
+			_ = SaveJournal(jDir, journal)
+			return CascadeCloseOutcome{
+				ExitCode: finalExit, Message: pendingErr.Error(), EvidencePath: strPtr(evPath),
+				JournalPath: strPtr(jDir), PhaseWritten: strPtr("invoking"),
+				ClassifierVerdict: strPtr("CASCADE"), EngineVerdict: strPtr(engineVerdict),
+				SelectedClosePath: strPtr("cascade"), Failures: []string{pendingErr.Error()},
+			}
+		}
+		evPath = pendingPath
+		transitionErr = opts.SessionTransitionFunc(context.Background())
+		if transitionErr != nil {
+			return finalizeCascadeTransitionFailure(opts, postCloseRecord, evPath, journal, jDir, transitionErr)
+		}
+		post["session_transition"] = "complete"
+		delete(post, "session_transition_error")
+		delete(post, "failures")
+		postCloseRecord["completed_at"] = UTCNow()
+	} else if postVerdict == "pass" {
+		post["session_transition"] = "not_applicable"
+	}
+
+	switch {
+	case timedOut:
+		journal.State = "timed_out"
+	case finalExit != ExitOK:
+		journal.State = "failed"
+	default:
+		journal.State = "complete"
+	}
 
 	writtenPath, writeErr := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, postCloseRecord)
 	if writeErr != nil {
@@ -1422,6 +1469,149 @@ func executeSupervisedClose(s cascadeRunState) CascadeCloseOutcome {
 		SelectedClosePath:    strPtr("cascade"),
 		PostconditionVerdict: strPtr(postVerdict),
 		Failures:             failures,
+	}
+}
+
+func hasPendingCascadeTransition(record map[string]any) bool {
+	if record["phase"] != "post_close" || record["selected_close_path"] != "cascade" {
+		return false
+	}
+	post, _ := record["post_close"].(map[string]any)
+	return post["postcondition_verdict"] == "pass" && post["session_transition"] == "pending"
+}
+
+func persistPendingCascadeTransition(opts RunCascadeCloseOptions, record map[string]any, journal *CloseJournal, jDir string, transitionErr error) (string, error) {
+	post, ok := record["post_close"].(map[string]any)
+	if !ok {
+		return "", errors.New("pending CASCADE evidence is missing post_close")
+	}
+	post["session_transition"] = "pending"
+	delete(record, "completed_at")
+	message := ""
+	if transitionErr != nil {
+		message = shapeCloseBundleOutput(Redact(transitionErr.Error()), opts.Workspace)
+		post["session_transition_error"] = message
+		post["failures"] = []string{message}
+	} else {
+		delete(post, "session_transition_error")
+		delete(post, "failures")
+	}
+	written, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record)
+	if err != nil {
+		return "", err
+	}
+	if journal != nil {
+		journal.State = "transition_pending"
+		journal.Outcome = "session_transition_pending"
+		journal.ExitCode = nil
+		journal.FinishedAtUTC = ""
+		journal.PhaseWritten = "post_close"
+		journal.ClassifierVerdict = "CASCADE"
+		journal.EngineVerdict, _ = record["engine_verdict"].(string)
+		journal.SelectedClosePath = "cascade"
+		journal.PostconditionVerdict = "pass"
+		journal.EvidencePath = written
+		journal.Failures = nil
+		if message != "" {
+			journal.Failures = []string{message}
+		}
+		if err := SaveJournal(jDir, journal); err != nil {
+			return written, err
+		}
+	}
+	return written, nil
+}
+
+func finalizeCascadeTransitionFailure(opts RunCascadeCloseOptions, record map[string]any, evPath string, journal *CloseJournal, jDir string, cause error) CascadeCloseOutcome {
+	message := shapeCloseBundleOutput(Redact(cause.Error()), opts.Workspace)
+	written, err := persistPendingCascadeTransition(opts, record, journal, jDir, cause)
+	if err != nil {
+		message += "; cannot preserve pending transition: " + err.Error()
+	} else {
+		evPath = written
+	}
+	return CascadeCloseOutcome{
+		ExitCode:             ExitPostconditionFailed,
+		Message:              "CASCADE session transition pending: " + message,
+		EvidencePath:         strPtr(evPath),
+		JournalPath:          strPtr(jDir),
+		PhaseWritten:         strPtr("post_close"),
+		ClassifierVerdict:    strPtr("CASCADE"),
+		EngineVerdict:        recordString(record, "engine_verdict"),
+		SelectedClosePath:    strPtr("cascade"),
+		PostconditionVerdict: strPtr("pass"),
+		RecoveryAvailable:    boolPtr(true),
+		Failures:             []string{message},
+	}
+}
+
+func resumePendingCascadeTransition(opts RunCascadeCloseOptions, evPath string, record map[string]any) CascadeCloseOutcome {
+	runID, _ := record["run_id"].(string)
+	jDir := JournalDir(opts.Workspace, opts.ShipmentID, opts.FeatureID)
+	journal, err := LoadJournal(jDir)
+	if err != nil || journal.RunID != runID ||
+		(journal.State != "transition_pending" && journal.State != "spawned") {
+		message := "pending CASCADE transition journal does not match durable evidence"
+		if err != nil {
+			message += ": " + err.Error()
+		}
+		return CascadeCloseOutcome{
+			ExitCode: ExitLocked, Message: message, EvidencePath: strPtr(evPath), JournalPath: strPtr(jDir),
+			RecoveryAvailable: boolPtr(true), Failures: []string{message},
+		}
+	}
+	identityMatches := false
+	if opts.ClosureMode == "in_branch" {
+		anchor, _ := record["last_code_affecting_head"].(string)
+		identityMatches = anchor == opts.LastCodeAffectingHead
+	} else {
+		merge, _ := record["merge_commit_sha"].(string)
+		identityMatches = merge == opts.MergeSHA
+	}
+	if !identityMatches {
+		message := "pending CASCADE transition identity does not match the retry"
+		return CascadeCloseOutcome{
+			ExitCode: ExitLocked, Message: message, EvidencePath: strPtr(evPath), JournalPath: strPtr(jDir),
+			RecoveryAvailable: boolPtr(true), Failures: []string{message},
+		}
+	}
+	if opts.SessionTransitionFunc == nil {
+		message := "pending CASCADE transition requires a session transition callback on rerun"
+		return CascadeCloseOutcome{
+			ExitCode: ExitLocked, Message: message, EvidencePath: strPtr(evPath), JournalPath: strPtr(jDir),
+			RecoveryAvailable: boolPtr(true), Failures: []string{message},
+		}
+	}
+	if err := opts.SessionTransitionFunc(context.Background()); err != nil {
+		return finalizeCascadeTransitionFailure(opts, record, evPath, journal, jDir, err)
+	}
+	post := record["post_close"].(map[string]any)
+	post["session_transition"] = "complete"
+	delete(post, "session_transition_error")
+	delete(post, "failures")
+	record["completed_at"] = UTCNow()
+	written, err := WriteEvidenceRecord(opts.Workspace, opts.ShipmentID, opts.FeatureID, record)
+	if err != nil {
+		return closeBundleFailure(ExitPostWriteFailed, err)
+	}
+	zero := ExitOK
+	journal.State = "complete"
+	journal.Outcome = OutcomeCompleted
+	journal.ExitCode = &zero
+	journal.FinishedAtUTC = UTCNow()
+	journal.PhaseWritten = "post_close"
+	journal.PostconditionVerdict = "pass"
+	journal.EvidencePath = written
+	journal.Failures = nil
+	if err := SaveJournal(jDir, journal); err != nil {
+		return closeBundleFailure(ExitPostWriteFailed, err)
+	}
+	return CascadeCloseOutcome{
+		ExitCode: ExitOK, Message: "CASCADE session transition recovered",
+		EvidencePath: strPtr(written), JournalPath: strPtr(jDir), PhaseWritten: strPtr("post_close"),
+		ClassifierVerdict: strPtr("CASCADE"), EngineVerdict: recordString(record, "engine_verdict"),
+		SelectedClosePath: strPtr("cascade"), PostconditionVerdict: strPtr("pass"),
+		RecoveryAvailable: boolPtr(false), Recovered: true,
 	}
 }
 
@@ -1528,7 +1718,8 @@ func pollTerminalFromWrapperRecords(jDir, evPath, runID string, rec map[string]a
 	codeExplicit := codeIsNumber && recordedCode == float64(int(recordedCode))
 	haveExit := exitErr == nil && codeExplicit && runID != "" && exit.RunID == runID && TerminalJournalStates[exit.State]
 	// A post_close evidence record from another run (a superseded or stale record) is never this run's result.
-	havePostClose := rec["phase"] == "post_close" && runID != "" && rec["run_id"] == runID
+	havePostClose := rec["phase"] == "post_close" && !hasPendingCascadeTransition(rec) &&
+		runID != "" && rec["run_id"] == runID
 	if !haveExit && !havePostClose {
 		return CascadeCloseOutcome{}, false
 	}
@@ -1906,6 +2097,24 @@ func RecoverCascadeClose(workspaceRoot, shipmentID, featureID string, opts Recov
 			DryRun:       opts.DryRun,
 			Recovered:    false,
 			Failures:     []string{lineageErr.Error()},
+		}
+	}
+	if hasPendingCascadeTransition(rec) {
+		return CascadeCloseOutcome{
+			ExitCode:             ExitPostconditionFailed,
+			Message:              "CASCADE mutation completed; session transition remains pending",
+			EvidencePath:         strPtr(evPath),
+			JournalPath:          strPtr(jDir),
+			PhaseWritten:         strPtr("post_close"),
+			ClassifierVerdict:    recordString(rec, "classifier_verdict"),
+			EngineVerdict:        recordString(rec, "engine_verdict"),
+			SelectedClosePath:    recordString(rec, "selected_close_path"),
+			PostconditionVerdict: strPtr("pass"),
+			RecoveryAvailable:    boolPtr(true),
+			RecoveryMode:         strPtr("session_transition_pending"),
+			Action:               strPtr("rerun_close_bundle_with_session_transition"),
+			DryRun:               opts.DryRun,
+			Failures:             postCloseFailures(rec),
 		}
 	}
 	if rec["phase"] != "invoking" {

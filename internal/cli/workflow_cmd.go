@@ -42,16 +42,18 @@ var (
 )
 
 type workflowTaskReceipt struct {
-	SchemaVersion    string `json:"schema_version"`
-	ShipmentID       string `json:"shipment_id"`
-	TaskID           string `json:"task_id"`
-	HeadSHA          string `json:"head_sha"`
-	OwnedPathsDigest string `json:"owned_paths_digest"`
-	DocsOnly         bool   `json:"docs_only"`
-	Passed           bool   `json:"passed"`
-	Executed         bool   `json:"executed"`
-	CreatedAtUTC     string `json:"created_at_utc"`
-	Runner           string `json:"canonical_runner,omitempty"`
+	SchemaVersion     string `json:"schema_version"`
+	ShipmentID        string `json:"shipment_id"`
+	TaskID            string `json:"task_id"`
+	HeadSHA           string `json:"head_sha"`
+	OwnedPathsDigest  string `json:"owned_paths_digest"`
+	DocsOnly          bool   `json:"docs_only"`
+	Passed            bool   `json:"passed"`
+	Executed          bool   `json:"executed"`
+	CreatedAtUTC      string `json:"created_at_utc"`
+	Runner            string `json:"canonical_runner,omitempty"`
+	ShaperTokensSaved int    `json:"shaper_tokens_saved,omitempty"`
+	ToonTokensSaved   int    `json:"toon_tokens_saved,omitempty"`
 }
 
 type workflowRubberDuckReceipt struct {
@@ -67,15 +69,17 @@ type workflowRubberDuckReceipt struct {
 }
 
 type workflowPrePRReceipt struct {
-	SchemaVersion   string   `json:"schema_version"`
-	ShipmentID      string   `json:"shipment_id"`
-	HeadSHA         string   `json:"head_sha"`
-	CandidateTree   string   `json:"candidate_tree_sha"`
-	CanonicalRunner string   `json:"canonical_runner"`
-	TaskIDs         []string `json:"task_ids"`
-	Passed          bool     `json:"passed"`
-	SkippedRubber   bool     `json:"skipped_rubber_duck_check,omitempty"`
-	CreatedAtUTC    string   `json:"created_at_utc"`
+	SchemaVersion     string   `json:"schema_version"`
+	ShipmentID        string   `json:"shipment_id"`
+	HeadSHA           string   `json:"head_sha"`
+	CandidateTree     string   `json:"candidate_tree_sha"`
+	CanonicalRunner   string   `json:"canonical_runner"`
+	TaskIDs           []string `json:"task_ids"`
+	Passed            bool     `json:"passed"`
+	SkippedRubber     bool     `json:"skipped_rubber_duck_check,omitempty"`
+	CreatedAtUTC      string   `json:"created_at_utc"`
+	ShaperTokensSaved int      `json:"shaper_tokens_saved,omitempty"`
+	ToonTokensSaved   int      `json:"toon_tokens_saved,omitempty"`
 }
 
 type workflowOptions struct {
@@ -327,7 +331,7 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "selective tests: %v\n", err)
 		return 2
 	}
-	shaped := shapeWorkflowOutput(run.Stdout, run.Stderr, opts.workspace)
+	shaped, shaperSaved := shapeWorkflowOutputWithSavings(run.Stdout, run.Stderr, opts.workspace)
 	if !run.Passed {
 		writeln(stderr, shaped)
 		return run.ExitCode
@@ -336,7 +340,7 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 	receipt := workflowTaskReceipt{
 		SchemaVersion: "1.0.0", ShipmentID: opts.shipment, TaskID: opts.task, HeadSHA: head,
 		OwnedPathsDigest: digest, DocsOnly: docsOnly, Passed: true, Executed: run.Executed,
-		CreatedAtUTC: now, Runner: opts.runner,
+		CreatedAtUTC: now, Runner: opts.runner, ShaperTokensSaved: shaperSaved,
 	}
 	digestPayload := map[string]any{
 		"schema_version":     "1.0.0",
@@ -348,6 +352,7 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		"docs_only":          docsOnly,
 		"summary":            shaped,
 	}
+	receipt.ToonTokensSaved = workflowTOONSavings(digestPayload)
 	if err := writeWorkflowTaskArtifacts(opts.workspace, opts.task, digestPayload, receipt); err != nil {
 		writef(stderr, "write task artifacts: %v\n", err)
 		return 2
@@ -472,11 +477,11 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	}
 	sort.Strings(taskIDs)
 	for _, taskID := range taskIDs {
-		owned, ownErr := workflowTaskOwnedPaths(opts.workspace, taskID, "HEAD")
+		owned, ownErr := workflowTaskOwnedPaths(opts.workspace, taskID, head)
 		if ownErr != nil {
 			return workflowFailure(stderr, "pre-pr receipt verification", ownErr.Error())
 		}
-		digest, digestErr := computeOwnedPathsDigest(opts.workspace, "HEAD", owned)
+		digest, digestErr := computeOwnedPathsDigest(opts.workspace, head, owned)
 		if digestErr != nil {
 			return workflowFailure(stderr, "pre-pr digest", digestErr.Error())
 		}
@@ -484,7 +489,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		if err := readWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "tasks", taskID+".json"), &taskReceipt); err != nil {
 			return workflowFailure(stderr, "pre-pr task receipt", fmt.Sprintf("%s: %v", taskID, err))
 		}
-		if !taskReceipt.Passed || taskReceipt.ShipmentID != opts.shipment || taskReceipt.TaskID != taskID || taskReceipt.OwnedPathsDigest != digest {
+		if !workflowTaskReceiptFresh(ctx, opts.workspace, taskReceipt, opts.shipment, taskID, head, digest) {
 			return workflowFailure(stderr, "pre-pr task receipt", fmt.Sprintf("%s is stale or invalid for the current owned-path set", taskID))
 		}
 		if opts.skipRubber {
@@ -494,10 +499,10 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		if err := readWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", taskID+".json"), &duck); err != nil {
 			return workflowFailure(stderr, "pre-pr rubber-duck receipt", fmt.Sprintf("%s: %v", taskID, err))
 		}
-		if duck.Verdict != "PASS" || duck.P0 != 0 || duck.P1 != 0 ||
-			duck.ShipmentID != opts.shipment || duck.TaskID != taskID || duck.OwnedPathsDigest != digest {
+		if !workflowRubberDuckReceiptFresh(ctx, opts.workspace, duck, opts.shipment, taskID, head, digest) {
 			return workflowFailure(stderr, "pre-pr rubber-duck receipt", fmt.Sprintf("%s is stale or did not pass", taskID))
 		}
+
 	}
 	if opts.skipRubber {
 		if strings.TrimSpace(opts.operatorReason) == "" {
@@ -534,12 +539,21 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "run pre-PR suite: %v\n", err)
 		return 2
 	}
-	shaped := shapeWorkflowOutput(string(execResult.Stdout), string(execResult.Stderr), opts.workspace)
+	shaped, shaperSaved := shapeWorkflowOutputWithSavings(string(execResult.Stdout), string(execResult.Stderr), opts.workspace)
 	if execResult.ExitCode != 0 {
 		writeln(stderr, shaped)
 		return execResult.ExitCode
 	}
-	tree, err := workflowGitOutput(ctx, opts.workspace, "rev-parse", "--verify", "HEAD^{tree}")
+	finalHead, err := workflowResolveCommit(ctx, opts.workspace, "HEAD")
+	if err != nil {
+		writef(stderr, "re-resolve candidate HEAD: %v\n", err)
+		return 2
+	}
+	if finalHead != head {
+		writeln(stderr, "candidate HEAD changed while pre-PR verification was running")
+		return 2
+	}
+	tree, err := workflowGitOutput(ctx, opts.workspace, "rev-parse", "--verify", head+"^{tree}")
 	if err != nil {
 		writef(stderr, "resolve candidate tree: %v\n", err)
 		return 2
@@ -547,8 +561,9 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	receipt := workflowPrePRReceipt{
 		SchemaVersion: "1.0.0", ShipmentID: opts.shipment, HeadSHA: head, CandidateTree: tree,
 		CanonicalRunner: strings.Join(argv, " "), TaskIDs: taskIDs, Passed: true, SkippedRubber: opts.skipRubber,
-		CreatedAtUTC: time.Now().UTC().Format(time.RFC3339Nano),
+		CreatedAtUTC: time.Now().UTC().Format(time.RFC3339Nano), ShaperTokensSaved: shaperSaved,
 	}
+	receipt.ToonTokensSaved = workflowTOONSavings(receipt)
 	if err := writeWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "pre-pr", opts.shipment+".json"), receipt); err != nil {
 		writef(stderr, "write pre-PR receipt: %v\n", err)
 		return 2
@@ -557,6 +572,25 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		"passed": true, "shipment_id": opts.shipment, "head_sha": head, "candidate_tree_sha": tree,
 		"canonical_runner": strings.Join(argv, " "), "output": shaped,
 	}, opts.format, stdout, stderr)
+}
+
+func workflowTaskReceiptFresh(ctx context.Context, workspace string, receipt workflowTaskReceipt, shipmentID, taskID, head, digest string) bool {
+	return receipt.Passed && receipt.ShipmentID == shipmentID && receipt.TaskID == taskID &&
+		receipt.OwnedPathsDigest == digest && workflowReceiptHeadIsAncestor(ctx, workspace, receipt.HeadSHA, head)
+}
+
+func workflowRubberDuckReceiptFresh(ctx context.Context, workspace string, receipt workflowRubberDuckReceipt, shipmentID, taskID, head, digest string) bool {
+	return receipt.Verdict == "PASS" && receipt.P0 == 0 && receipt.P1 == 0 &&
+		receipt.ShipmentID == shipmentID && receipt.TaskID == taskID &&
+		receipt.OwnedPathsDigest == digest && workflowReceiptHeadIsAncestor(ctx, workspace, receipt.HeadSHA, head)
+}
+
+func workflowReceiptHeadIsAncestor(ctx context.Context, workspace, receiptHead, candidateHead string) bool {
+	if !workflowHex40.MatchString(receiptHead) || !workflowHex40.MatchString(candidateHead) {
+		return false
+	}
+	_, err := workflowGitOutput(ctx, workspace, "merge-base", "--is-ancestor", receiptHead, candidateHead)
+	return err == nil
 }
 
 func runShipmentCloseBundle(args []string, stdout, stderr io.Writer) int {
@@ -623,10 +657,6 @@ func runShipmentCloseBundle(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx := context.Background()
 	effectiveSessionID := workflowEffectiveSessionID(values["--session-id"])
-	if err := verifyWorkflowSession(ctx, workspace, shipmentID, effectiveSessionID); err != nil {
-		writef(stderr, "session verification: %v\n", err)
-		return 2
-	}
 	timeout := shipmentclose.DefaultTimeoutSeconds
 	if raw := values["--timeout"]; raw != "" {
 		n, parseErr := strconv.Atoi(raw)
@@ -652,10 +682,21 @@ func runShipmentCloseBundle(args []string, stdout, stderr io.Writer) int {
 	closureMode := ""
 	if flags["--in-branch"] {
 		closureMode = "in_branch"
+	} else if mergeSHA == "" {
+		writeln(stderr, "split close-bundle requires --merge-sha merge proof")
+		return 2
+	}
+	if err := verifyCloseBundleWorkflowSession(ctx, workspace, shipmentID, effectiveSessionID, closureMode, mergeSHA); err != nil {
+		writef(stderr, "session verification: %v\n", err)
+		return 2
+	}
+	lastCodeAffectingHead := values["--last-code-affecting-head"]
+	if closureMode == "in_branch" && lastCodeAffectingHead == "" {
+		lastCodeAffectingHead = values["--anchor-sha"]
 	}
 	opts := shipmentclose.CloseBundleOptions{
 		Workspace: workspace, ShipmentID: shipmentID, FeatureID: featureID, MergeSHA: mergeSHA,
-		ClosureMode: closureMode, LastCodeAffectingHead: values["--last-code-affecting-head"],
+		ClosureMode: closureMode, LastCodeAffectingHead: lastCodeAffectingHead,
 		PRModeOverride: values["--pr-mode"], TargetRef: values["--target-ref"],
 		Message: values["--message"], Author: values["--author"], OperatorReason: values["--operator-reason"],
 		AllowCascade: flags["--allow-cascade"], RequireCascadeApproval: flags["--require-cascade-approval"],
@@ -803,6 +844,27 @@ func verifyWorkflowSession(ctx context.Context, workspace, shipmentID, supplied 
 	}
 	_, err = session.Verify(ctx, workspace, session.VerifyOptions{ShipmentID: shipmentID, SessionID: sessionID})
 	return err
+}
+
+func verifyCloseBundleWorkflowSession(ctx context.Context, workspace, shipmentID, supplied, closureMode, mergeSHA string) error {
+	err := verifyWorkflowSession(ctx, workspace, shipmentID, supplied)
+	if err == nil || closureMode == "in_branch" {
+		return err
+	}
+	var leaseErr *session.LeaseError
+	if !errors.As(err, &leaseErr) || leaseErr.Code != session.SessionMismatch {
+		return err
+	}
+	sessionID := workflowEffectiveSessionID(supplied)
+	lease, statusErr := session.Status(ctx, workspace, shipmentID)
+	if statusErr != nil ||
+		lease.Status != session.StatusClosed ||
+		lease.SessionID != sessionID ||
+		lease.PRMode != "split" ||
+		!strings.EqualFold(lease.MergeSHA, mergeSHA) {
+		return err
+	}
+	return nil
 }
 
 func workflowEffectiveSessionID(supplied string) string {
@@ -1092,6 +1154,11 @@ func appendWorkflowJSONL(workspace, rel string, value any) error {
 }
 
 func shapeWorkflowOutput(stdout, stderr, workspace string) string {
+	shaped, _ := shapeWorkflowOutputWithSavings(stdout, stderr, workspace)
+	return shaped
+}
+
+func shapeWorkflowOutputWithSavings(stdout, stderr, workspace string) (string, int) {
 	raw := strings.TrimSpace(stdout)
 	if stderr != "" {
 		if raw != "" {
@@ -1112,7 +1179,19 @@ func shapeWorkflowOutput(stdout, stderr, workspace string) string {
 		limit := len(out) - minWorkflow(4, len(out))
 		out = truncateWorkflowUTF8(out, limit)
 	}
-	return out
+	return out, max(outputshape.EstimateTokens(safe)-outputshape.EstimateTokens(out), 0)
+}
+
+func workflowTOONSavings(value any) int {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return 0
+	}
+	encoded, _, err := toon.EncodeAdaptive(value)
+	if err != nil {
+		return 0
+	}
+	return max(outputshape.EstimateTokens(string(raw))-outputshape.EstimateTokens(string(encoded)), 0)
 }
 
 func truncateWorkflowUTF8(value string, limit int) string {
@@ -1142,6 +1221,13 @@ func workflowShipmentFeatureID(workspace, shipmentID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	relBacklog, err := filepath.Rel(workspace, backlog)
+	if err != nil {
+		return "", fmt.Errorf("resolve shipment backlog root: %w", err)
+	}
+	if relBacklog == ".." || strings.HasPrefix(relBacklog, ".."+string(filepath.Separator)) {
+		return "", errors.New("resolve shipment backlog root: backlog root escapes workspace")
+	}
 	for _, area := range []string{"queue", "archive"} {
 		file := filepath.Join(backlog, area, shipmentID+".md")
 		fm, _, err := gates.ParseMarkdownFrontmatter(file)
@@ -1149,6 +1235,22 @@ func workflowShipmentFeatureID(workspace, shipmentID string) (string, error) {
 			featureID, _ := fm["parent_id"].(string)
 			if featureID != "" {
 				return featureID, nil
+			}
+			manifest, readErr := docsonlycheck.ReadManifestIDs(workspace, filepath.ToSlash(relBacklog), shipmentID)
+			if readErr == nil {
+				features := make([]string, 0, 1)
+				for _, member := range manifest {
+					if strings.HasSuffix(member, "-F") {
+						features = append(features, member)
+					}
+				}
+				features = uniqueWorkflowStrings(features)
+				if len(features) == 1 {
+					return features[0], nil
+				}
+				if len(features) > 1 {
+					return "", fmt.Errorf("shipment %s manifest contains multiple feature roots: %s", shipmentID, strings.Join(features, ","))
+				}
 			}
 		}
 	}

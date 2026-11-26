@@ -659,7 +659,7 @@ func Test242002TCombinedPhaseOneRequiresFetchedOrigin(t *testing.T) {
 	hermeticGit(t, ws, "init", "-b", "main")
 	hermeticGit(t, ws, "commit", "--allow-empty", "-m", "baseline")
 	hermeticGit(t, ws, "switch", "-c", "feat/no-origin")
-	topology225Write(t, ws, "queue", "242-S", "artifact_type: shipment\nstatus: active\n")
+	topology225Write(t, ws, "queue", "242-S", "artifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/no-origin\n")
 	hermeticGit(t, ws, "add", ".")
 	hermeticGit(t, ws, "commit", "-m", "queue shipment")
 
@@ -673,12 +673,38 @@ func Test242002TCombinedPhaseOneRequiresFetchedOrigin(t *testing.T) {
 	}
 }
 
+func Test242002TCombinedPhaseOneRejectsSemanticAndManifestDrift(t *testing.T) {
+	ws := t.TempDir()
+	hermeticGit(t, ws, "init", "-b", "main")
+	hermeticGit(t, ws, "commit", "--allow-empty", "-m", "baseline")
+	base, _ := hermeticGit(t, ws, "rev-parse", "HEAD")
+	hermeticGit(t, ws, "remote", "add", "origin", "https://example.invalid/repo.git")
+	hermeticGit(t, ws, "update-ref", "refs/remotes/origin/main", strings.TrimSpace(base))
+	hermeticGit(t, ws, "switch", "-c", "feat/wrong")
+	topology225Write(t, ws, "queue", "242-S", "artifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/expected\n")
+	hermeticGit(t, ws, "add", ".")
+	hermeticGit(t, ws, "commit", "-m", "queue shipment")
+	branch := EvaluatePRModeStagingAdmission(ws, "242-S", "lifecycle", "combined")
+	if branch.Status != "blocked" || branch.Token != TokenBranchMismatch {
+		t.Fatalf("branch drift admitted: %+v", branch)
+	}
+	hermeticGit(t, ws, "branch", "-m", "feat/expected")
+	queue := filepath.Join(ws, ".backlogit", "queue", "242-S.md")
+	if err := os.WriteFile(queue, []byte("---\nid: 242-S\nartifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/expected\n  dirty: true\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dirty := EvaluatePRModeStagingAdmission(ws, "242-S", "lifecycle", "combined")
+	if dirty.Status != "blocked" || dirty.Token != TokenStagingManifestNotOnMain {
+		t.Fatalf("dirty manifest admitted: %+v", dirty)
+	}
+}
+
 func Test242002TEvaluateActiveShipmentInvariantWithPRModeUsesCombinedProof(t *testing.T) {
 	ws := t.TempDir()
 	hermeticGit(t, ws, "init", "-b", "main")
 	hermeticGit(t, ws, "commit", "--allow-empty", "-m", "baseline")
 	hermeticGit(t, ws, "switch", "-c", "feat/no-origin")
-	topology225Write(t, ws, "queue", "242-S", "artifact_type: shipment\nstatus: active\n")
+	topology225Write(t, ws, "queue", "242-S", "artifact_type: shipment\nstatus: active\ncustom_fields:\n  implementation_branch: feat/no-origin\n")
 	hermeticGit(t, ws, "add", ".")
 	hermeticGit(t, ws, "commit", "-m", "queue shipment")
 	check := EvaluateActiveShipmentInvariantWithPRMode(ws, "242-S", "lifecycle", "combined")

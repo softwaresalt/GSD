@@ -363,7 +363,8 @@ mutated or repaired by this mode.
 ### In-Branch `74AF1E14` Admission (combined mode)
 
 When `workflow.pr_mode: "combined"`, Ship does not wait for a merge to run this skill. It first
-creates the sole Draft PR and waits for green Phase 1 CI on immutable `last_code_affecting_head`.
+uses `gsd session acquire` for a fresh lease (or checkpoint-attested `gsd session resume` for recovery),
+creates the sole Draft PR, and waits for green Phase 1 CI on immutable `last_code_affecting_head`.
 The Phase 2 entry point is the attached, session-bound
 `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch
 --anchor-sha {last_code_affecting_head} --format toon`. It defaults to verify-after-each
@@ -379,6 +380,7 @@ when `candidates_found: true`, validate
 Re-Audit. A P-021 C1 fix that advances the Draft PR uses
 `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch
 --reanchor-in-branch --allow-reanchor --anchor-sha {new_head_sha}
+--delta-proof-passed --review-proof-passed
 --operator-reason "P-021 C1 review fix <thread_or_commit>" --format toon`.
 After push and `gh pr ready`, the single `gh pr merge --merge` is followed immediately by
 `gsd session release --shipment {shipment_id} --session-id {session_id} --merge-sha {merged_sha}
