@@ -2,9 +2,9 @@
 shipment_id: "249-S"
 feature_id: "242-F"
 audit_outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "2cfcc5e80deb9e30313f22186d24b41b489cfb52"
-audit_candidate_tree: "930b2c57b6624230bfc3ecc357f97076ef609ef3"
-last_code_affecting_head: "009cd26515fe16cf57e9eb0a97bace43ba2745a2"
+observed_revision: "3b05c3bf327b03840f2be63560e8a1da9ac5dd3a"
+audit_candidate_tree: "3d54c6194c6e47ea62fb52260ace0f15cd93f94c"
+last_code_affecting_head: "3b05c3bf327b03840f2be63560e8a1da9ac5dd3a"
 ---
 
 # 249-S Documentation Consistency Audit
@@ -18,7 +18,8 @@ prompts, evidence paths, template/mirror pairs, and manifest checksums were
 audited against the immutable candidate tree named in frontmatter. The observed
 revision identifies the historical branch base used for the delta. In-scope
 inconsistencies found by the adversarial review were fixed and re-verified
-before this record.
+before this record. The CI flake exposed by Draft PR `#122` was fixed in the
+same contract surface, reviewed at `P0=0, P1=0`, and repeated ten times.
 
 ## Recorded follow-ups
 

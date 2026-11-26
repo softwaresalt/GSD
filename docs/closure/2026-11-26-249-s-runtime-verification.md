@@ -3,8 +3,8 @@ shipment_id: "249-S"
 feature_id: "242-F"
 surface: "cli"
 verdict: "PASS_WITH_FOLLOW_UP"
-last_code_affecting_head: "009cd26515fe16cf57e9eb0a97bace43ba2745a2"
-observed_revision: "2cfcc5e80deb9e30313f22186d24b41b489cfb52"
+last_code_affecting_head: "3b05c3bf327b03840f2be63560e8a1da9ac5dd3a"
+observed_revision: "3b05c3bf327b03840f2be63560e8a1da9ac5dd3a"
 adapter: "command"
 ---
 
@@ -34,6 +34,7 @@ composites, and in-branch closure behavior. The CLI command adapter from
 | Lifecycle topology gate for `249-S` in Phase 1 | `status: pass` | PASS |
 | `verify-workspace --workspace . --json` | 0 blockers, 0 warnings | PASS |
 | `gate line-endings --base main --json` | 0 findings | PASS |
+| Atomic replacement regression | Safe retry; symlink/hardlink refusal retained | PASS ×10 |
 
 The final delta review over the three remaining P1 fixes returned `P0=0, P1=0`.
 
