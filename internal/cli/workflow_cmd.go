@@ -1,0 +1,1265 @@
+package cli
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/docsonlycheck"
+	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/outputshape"
+	"github.com/softwaresalt/GSD/internal/session"
+	"github.com/softwaresalt/GSD/internal/shipmentclose"
+	"github.com/softwaresalt/GSD/internal/testgraph"
+	"github.com/softwaresalt/GSD/internal/toon"
+)
+
+const (
+	workflowOutputTokens = 2400
+	workflowDigestTokens = 120
+	workflowReadLimit    = 4 << 20
+)
+
+var (
+	workflowTaskPattern = regexp.MustCompile(`^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*-T$`)
+	workflowHex40       = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	runCloseBundleFunc  = shipmentclose.RunCloseBundle
+)
+
+type workflowTaskReceipt struct {
+	SchemaVersion    string `json:"schema_version"`
+	ShipmentID       string `json:"shipment_id"`
+	TaskID           string `json:"task_id"`
+	HeadSHA          string `json:"head_sha"`
+	OwnedPathsDigest string `json:"owned_paths_digest"`
+	DocsOnly         bool   `json:"docs_only"`
+	Passed           bool   `json:"passed"`
+	Executed         bool   `json:"executed"`
+	CreatedAtUTC     string `json:"created_at_utc"`
+	Runner           string `json:"canonical_runner,omitempty"`
+}
+
+type workflowRubberDuckReceipt struct {
+	SchemaVersion    string `json:"schema_version"`
+	ShipmentID       string `json:"shipment_id"`
+	TaskID           string `json:"task_id"`
+	HeadSHA          string `json:"head_sha"`
+	OwnedPathsDigest string `json:"owned_paths_digest"`
+	Verdict          string `json:"verdict"`
+	P0               int    `json:"p0"`
+	P1               int    `json:"p1"`
+	CreatedAtUTC     string `json:"created_at_utc"`
+}
+
+type workflowPrePRReceipt struct {
+	SchemaVersion   string   `json:"schema_version"`
+	ShipmentID      string   `json:"shipment_id"`
+	HeadSHA         string   `json:"head_sha"`
+	CandidateTree   string   `json:"candidate_tree_sha"`
+	CanonicalRunner string   `json:"canonical_runner"`
+	TaskIDs         []string `json:"task_ids"`
+	Passed          bool     `json:"passed"`
+	SkippedRubber   bool     `json:"skipped_rubber_duck_check,omitempty"`
+	CreatedAtUTC    string   `json:"created_at_utc"`
+}
+
+type workflowOptions struct {
+	workspace      string
+	shipment       string
+	task           string
+	head           string
+	sessionID      string
+	baseline       string
+	ownedCSV       string
+	baseRef        string
+	sinceRef       string
+	runner         string
+	verdict        string
+	operatorReason string
+	format         string
+	json           bool
+	skipRubber     bool
+	p0             int
+	p1             int
+}
+
+// WorkflowUsage is the gsd workflow command help text.
+const WorkflowUsage = `gsd workflow — task-bound completion and pre-PR composites
+
+Usage:
+  gsd workflow task-finish --shipment <id> --task <task> [--head <commit>|HEAD] [--session-id <id>]
+    [--baseline <leaf-snapshot> --owned <csv>] [--base <ref>] [--since <ref>] [--runner <command>]
+    [--workspace <path>] [--json|--format toon|json|text]
+  gsd workflow rubber-duck-receipt --shipment <id> --task <task> --head <40-hex-commit>
+    --verdict PASS|FAIL [--p0 <n>] [--p1 <n>] [--session-id <id>] [--workspace <path>]
+  gsd workflow pre-pr --shipment <id> [--runner <command>] [--skip-rubber-duck-check --operator-reason <reason>]
+    [--session-id <id>] [--workspace <path>] [--json|--format toon|json|text]
+`
+
+func runWorkflow(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || hasHelpFlag(args) {
+		write(stdout, WorkflowUsage)
+		return 0
+	}
+	sub := args[0]
+	switch sub {
+	case "task-finish":
+		return runWorkflowTaskFinish(args[1:], stdout, stderr)
+	case "rubber-duck-receipt":
+		return runWorkflowRubberDuckReceipt(args[1:], stdout, stderr)
+	case "pre-pr":
+		return runWorkflowPrePR(args[1:], stdout, stderr)
+	default:
+		writef(stderr, "Unknown workflow subcommand: %s\n", sub)
+		write(stderr, WorkflowUsage)
+		return 2
+	}
+}
+
+func parseWorkflowArgs(args []string, allowedBool map[string]bool) (workflowOptions, map[string]bool, error) {
+	opts := workflowOptions{workspace: ".", baseRef: "main", runner: "go test ./...", format: "text"}
+	seen := map[string]bool{}
+	values := map[string]string{}
+	bools := map[string]bool{}
+	valueFlags := map[string]bool{
+		"--workspace": true, "-w": true, "--shipment": true, "--task": true, "--head": true,
+		"--session-id": true, "--baseline": true, "--owned": true, "--base": true,
+		"--since": true, "--runner": true, "--verdict": true, "--operator-reason": true,
+		"--format": true, "--p0": true, "--p1": true,
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if valueFlags[arg] {
+			if seen[arg] {
+				return opts, nil, fmt.Errorf("duplicate workflow argument: %s", arg)
+			}
+			seen[arg] = true
+			if i+1 >= len(args) {
+				return opts, nil, fmt.Errorf("missing value for %s", arg)
+			}
+			i++
+			value := args[i]
+			if valueFlags[value] || value == "--json" || allowedBool[value] || strings.HasPrefix(value, "--") {
+				return opts, nil, fmt.Errorf("missing value for %s", arg)
+			}
+			key := arg
+			if arg == "-w" {
+				key = "--workspace"
+			}
+			values[key] = value
+			continue
+		}
+		if arg == "--json" {
+			if opts.json {
+				return opts, nil, fmt.Errorf("duplicate workflow argument: --json")
+			}
+			opts.json = true
+			opts.format = "json"
+			continue
+		}
+		if allowedBool[arg] {
+			if bools[arg] {
+				return opts, nil, fmt.Errorf("duplicate workflow argument: %s", arg)
+			}
+			bools[arg] = true
+			continue
+		}
+		return opts, nil, fmt.Errorf("unknown workflow argument: %s", arg)
+	}
+	opts.workspace = values["--workspace"]
+	if opts.workspace == "" {
+		opts.workspace = "."
+	}
+	opts.shipment = values["--shipment"]
+	opts.task = values["--task"]
+	opts.head = values["--head"]
+	opts.sessionID = values["--session-id"]
+	opts.baseline = values["--baseline"]
+	opts.ownedCSV = values["--owned"]
+	if values["--base"] != "" {
+		opts.baseRef = values["--base"]
+	}
+	opts.sinceRef = values["--since"]
+	if values["--runner"] != "" {
+		opts.runner = values["--runner"]
+	}
+	opts.verdict = values["--verdict"]
+	opts.operatorReason = values["--operator-reason"]
+	if values["--format"] != "" {
+		opts.format = strings.ToLower(values["--format"])
+	}
+	if opts.json && values["--format"] != "" && opts.format != "json" {
+		return opts, nil, errors.New("--json cannot be combined with a non-json --format")
+	}
+	switch opts.format {
+	case "toon", "json", "text":
+	default:
+		return opts, nil, fmt.Errorf("--format must be toon, json, or text (got %q)", opts.format)
+	}
+	for flag, dest := range map[string]*int{"--p0": &opts.p0, "--p1": &opts.p1} {
+		if raw := values[flag]; raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 {
+				return opts, nil, fmt.Errorf("%s must be a non-negative integer", flag)
+			}
+			*dest = n
+		}
+	}
+	return opts, bools, nil
+}
+
+func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
+	opts, _, err := parseWorkflowArgs(args, nil)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	workspace, err := workflowWorkspace(opts.workspace)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	opts.workspace = workspace
+	if !workflowTaskPattern.MatchString(opts.task) {
+		writeln(stderr, "--task must match [A-Za-z0-9]+(?:.[A-Za-z0-9]+)*-T")
+		return 2
+	}
+	if strings.TrimSpace(opts.shipment) == "" {
+		writeln(stderr, "workflow task-finish requires --shipment")
+		return 2
+	}
+	ctx := context.Background()
+	if err := verifyWorkflowSession(ctx, opts.workspace, opts.shipment, opts.sessionID); err != nil {
+		writef(stderr, "session verification: %v\n", err)
+		return 2
+	}
+	head, err := workflowResolveCommit(ctx, opts.workspace, opts.head)
+	if err != nil {
+		writef(stderr, "resolve --head: %v\n", err)
+		return 2
+	}
+	owned, err := workflowTaskOwnedPaths(opts.workspace, opts.task, head)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	digest, err := computeOwnedPathsDigest(opts.workspace, head, owned)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	changed, err := testgraph.DiscoverChangedAndUntrackedFiles(opts.workspace, opts.baseRef)
+	if err != nil {
+		writef(stderr, "derive docs-only status: %v\n", err)
+		return 2
+	}
+	ownedSet := stringSet(owned)
+	changedOwned := make([]string, 0, len(changed))
+	for _, p := range changed {
+		if ownedSet[filepath.ToSlash(filepath.Clean(p))] {
+			changedOwned = append(changedOwned, p)
+		}
+	}
+	if len(changedOwned) == 0 {
+		changedOwned = append(changedOwned, owned...)
+	}
+	backlog, err := backlogroot.Resolve(opts.workspace, nil)
+	if err != nil {
+		writef(stderr, "resolve backlog root: %v\n", err)
+		return 2
+	}
+	relBacklog, err := filepath.Rel(opts.workspace, backlog)
+	if err != nil {
+		writef(stderr, "resolve backlog root: %v\n", err)
+		return 2
+	}
+	docsCheck := docsonlycheck.CheckOwnedPaths(opts.workspace, changedOwned, "docs", filepath.ToSlash(relBacklog))
+	if len(docsCheck.Errors) > 0 {
+		writef(stderr, "docs-only classification: %s\n", strings.Join(docsCheck.Errors, "; "))
+		return 2
+	}
+	docsOnly := docsCheck.Status() == "pass"
+	if !docsOnly {
+		if opts.baseline == "" || opts.ownedCSV == "" {
+			writeln(stderr, "code tasks require --baseline and --owned so leaf-diff verification cannot be skipped")
+			return 2
+		}
+		if got := splitWorkflowCSV(opts.ownedCSV); !equalStrings(got, owned) {
+			return workflowFailure(stderr, "workflow task-finish", fmt.Sprintf("--owned must exactly match the task File Budget: %s", strings.Join(owned, ",")))
+		}
+		var leafOut, leafErr strings.Builder
+		leafArgs := []string{
+			"gate", "leaf-diff", "--workspace", opts.workspace, "--verify", opts.baseline,
+			"--allowed-paths", strings.Join(owned, ","), "--json",
+		}
+		if rc := Run(leafArgs, &leafOut, &leafErr); rc != 0 {
+			writef(stderr, "leaf-diff verification failed: %s%s\n", leafErr.String(), leafOut.String())
+			return rc
+		}
+	}
+	lineReport, err := gates.EvaluateLineEndingPreflightContext(ctx, opts.workspace, owned)
+	if err != nil {
+		writef(stderr, "line-ending preflight: %v\n", err)
+		return 2
+	}
+	if lineReport.HasViolations() {
+		raw, _ := json.Marshal(lineReport)
+		writef(stderr, "line-ending preflight failed: %s\n", raw)
+		return 1
+	}
+	run, err := testgraph.RunSelectiveSinceContext(ctx, opts.workspace, opts.shipment, opts.baseRef, opts.sinceRef, nil, false, opts.runner)
+	if err != nil {
+		writef(stderr, "selective tests: %v\n", err)
+		return 2
+	}
+	shaped := shapeWorkflowOutput(run.Stdout, run.Stderr, opts.workspace)
+	if !run.Passed {
+		writeln(stderr, shaped)
+		return run.ExitCode
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	receipt := workflowTaskReceipt{
+		SchemaVersion: "1.0.0", ShipmentID: opts.shipment, TaskID: opts.task, HeadSHA: head,
+		OwnedPathsDigest: digest, DocsOnly: docsOnly, Passed: true, Executed: run.Executed,
+		CreatedAtUTC: now, Runner: opts.runner,
+	}
+	digestPayload := map[string]any{
+		"schema_version":     "1.0.0",
+		"shipment_id":        opts.shipment,
+		"task_id":            opts.task,
+		"head_sha":           head,
+		"owned_paths_digest": digest,
+		"passed":             true,
+		"docs_only":          docsOnly,
+		"summary":            shaped,
+	}
+	if err := writeWorkflowTaskArtifacts(opts.workspace, opts.task, digestPayload, receipt); err != nil {
+		writef(stderr, "write task artifacts: %v\n", err)
+		return 2
+	}
+	payload := map[string]any{
+		"passed": true, "task_id": opts.task, "head_sha": head, "owned_paths_digest": digest,
+		"docs_only": docsOnly, "tests_executed": run.Executed, "output": shaped,
+	}
+	return emitWorkflowValue(payload, opts.format, stdout, stderr)
+}
+
+func runWorkflowRubberDuckReceipt(args []string, stdout, stderr io.Writer) int {
+	opts, _, err := parseWorkflowArgs(args, nil)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	workspace, err := workflowWorkspace(opts.workspace)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	opts.workspace = workspace
+	if !workflowTaskPattern.MatchString(opts.task) {
+		writeln(stderr, "--task must be a valid task identifier")
+		return 2
+	}
+	if opts.shipment == "" {
+		writeln(stderr, "rubber-duck-receipt requires --shipment")
+		return 2
+	}
+	if !workflowHex40.MatchString(opts.head) {
+		writeln(stderr, "rubber-duck-receipt requires a 40-character lowercase --head")
+		return 2
+	}
+	opts.verdict = strings.ToUpper(strings.TrimSpace(opts.verdict))
+	if opts.verdict != "PASS" && opts.verdict != "FAIL" {
+		writeln(stderr, "--verdict must be PASS or FAIL")
+		return 2
+	}
+	ctx := context.Background()
+	if err := verifyWorkflowSession(ctx, opts.workspace, opts.shipment, opts.sessionID); err != nil {
+		writef(stderr, "session verification: %v\n", err)
+		return 2
+	}
+	ancestor, err := workflowGitOutput(ctx, opts.workspace, "merge-base", "--is-ancestor", opts.head, "HEAD")
+	_ = ancestor
+	if err != nil {
+		writeln(stderr, "--head must resolve to an ancestor of HEAD")
+		return 2
+	}
+	owned, err := workflowTaskOwnedPaths(opts.workspace, opts.task, opts.head)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	digest, err := computeOwnedPathsDigest(opts.workspace, opts.head, owned)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	receipt := workflowRubberDuckReceipt{
+		SchemaVersion: "1.0.0", ShipmentID: opts.shipment, TaskID: opts.task, HeadSHA: opts.head,
+		OwnedPathsDigest: digest, Verdict: opts.verdict, P0: opts.p0, P1: opts.p1,
+		CreatedAtUTC: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	rel := filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", opts.task+".json")
+	if err := writeWorkflowJSON(opts.workspace, rel, receipt); err != nil {
+		writef(stderr, "write rubber-duck receipt: %v\n", err)
+		return 2
+	}
+	return emitWorkflowValue(receipt, opts.format, stdout, stderr)
+}
+
+func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
+	opts, flags, err := parseWorkflowArgs(args, map[string]bool{"--skip-rubber-duck-check": true})
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	opts.skipRubber = flags["--skip-rubber-duck-check"]
+	workspace, err := workflowWorkspace(opts.workspace)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	opts.workspace = workspace
+	if opts.shipment == "" {
+		writeln(stderr, "workflow pre-pr requires --shipment")
+		return 2
+	}
+	ctx := context.Background()
+	if err := verifyWorkflowSession(ctx, opts.workspace, opts.shipment, opts.sessionID); err != nil {
+		writef(stderr, "session verification: %v\n", err)
+		return 2
+	}
+	backlog, err := backlogroot.Resolve(opts.workspace, nil)
+	if err != nil {
+		writef(stderr, "resolve backlog root: %v\n", err)
+		return 2
+	}
+	relBacklog, err := filepath.Rel(opts.workspace, backlog)
+	if err != nil {
+		writef(stderr, "resolve backlog root: %v\n", err)
+		return 2
+	}
+	manifest, err := docsonlycheck.ReadManifestIDs(opts.workspace, filepath.ToSlash(relBacklog), opts.shipment)
+	if err != nil {
+		writef(stderr, "read shipment manifest: %v\n", err)
+		return 2
+	}
+	head, err := workflowResolveCommit(ctx, opts.workspace, "HEAD")
+	if err != nil {
+		writef(stderr, "resolve HEAD: %v\n", err)
+		return 2
+	}
+	taskIDs := make([]string, 0, len(manifest))
+	for _, id := range manifest {
+		if workflowTaskPattern.MatchString(id) {
+			taskIDs = append(taskIDs, id)
+		}
+	}
+	sort.Strings(taskIDs)
+	for _, taskID := range taskIDs {
+		owned, ownErr := workflowTaskOwnedPaths(opts.workspace, taskID, "HEAD")
+		if ownErr != nil {
+			return workflowFailure(stderr, "pre-pr receipt verification", ownErr.Error())
+		}
+		digest, digestErr := computeOwnedPathsDigest(opts.workspace, "HEAD", owned)
+		if digestErr != nil {
+			return workflowFailure(stderr, "pre-pr digest", digestErr.Error())
+		}
+		var taskReceipt workflowTaskReceipt
+		if err := readWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "tasks", taskID+".json"), &taskReceipt); err != nil {
+			return workflowFailure(stderr, "pre-pr task receipt", fmt.Sprintf("%s: %v", taskID, err))
+		}
+		if !taskReceipt.Passed || taskReceipt.ShipmentID != opts.shipment || taskReceipt.TaskID != taskID || taskReceipt.OwnedPathsDigest != digest {
+			return workflowFailure(stderr, "pre-pr task receipt", fmt.Sprintf("%s is stale or invalid for the current owned-path set", taskID))
+		}
+		if opts.skipRubber {
+			continue
+		}
+		var duck workflowRubberDuckReceipt
+		if err := readWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", taskID+".json"), &duck); err != nil {
+			return workflowFailure(stderr, "pre-pr rubber-duck receipt", fmt.Sprintf("%s: %v", taskID, err))
+		}
+		if duck.Verdict != "PASS" || duck.P0 != 0 || duck.P1 != 0 ||
+			duck.ShipmentID != opts.shipment || duck.TaskID != taskID || duck.OwnedPathsDigest != digest {
+			return workflowFailure(stderr, "pre-pr rubber-duck receipt", fmt.Sprintf("%s is stale or did not pass", taskID))
+		}
+	}
+	if opts.skipRubber {
+		if strings.TrimSpace(opts.operatorReason) == "" {
+			writeln(stderr, "--skip-rubber-duck-check requires --operator-reason")
+			return 2
+		}
+		audit := map[string]any{
+			"shipment_id": opts.shipment, "head_sha": head, "operator_reason": opts.operatorReason,
+			"created_at_utc": time.Now().UTC().Format(time.RFC3339Nano),
+		}
+		if err := appendWorkflowJSONL(opts.workspace, filepath.Join(".gsd", "gates", "rubber-duck-override-audit.jsonl"), audit); err != nil {
+			writef(stderr, "audit rubber-duck override: %v\n", err)
+			return 2
+		}
+	}
+	argv, err := parseWorkflowRunner(opts.runner)
+	if err != nil {
+		writef(stderr, "invalid --runner: %v\n", err)
+		return 2
+	}
+	if len(argv) != 3 || argv[0] != "go" || argv[1] != "test" || argv[2] != "./..." {
+		writeln(stderr, "pre-pr --runner must be the unfiltered canonical suite: go test ./...")
+		return 2
+	}
+	execResult, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist:      []string{"go"},
+		Argv:           argv,
+		Dir:            opts.workspace,
+		Env:            gates.SanitizedGitEnv(),
+		MaxOutputBytes: 16 << 20,
+		WorkspaceRoot:  opts.workspace,
+	})
+	if err != nil {
+		writef(stderr, "run pre-PR suite: %v\n", err)
+		return 2
+	}
+	shaped := shapeWorkflowOutput(string(execResult.Stdout), string(execResult.Stderr), opts.workspace)
+	if execResult.ExitCode != 0 {
+		writeln(stderr, shaped)
+		return execResult.ExitCode
+	}
+	tree, err := workflowGitOutput(ctx, opts.workspace, "rev-parse", "--verify", "HEAD^{tree}")
+	if err != nil {
+		writef(stderr, "resolve candidate tree: %v\n", err)
+		return 2
+	}
+	receipt := workflowPrePRReceipt{
+		SchemaVersion: "1.0.0", ShipmentID: opts.shipment, HeadSHA: head, CandidateTree: tree,
+		CanonicalRunner: strings.Join(argv, " "), TaskIDs: taskIDs, Passed: true, SkippedRubber: opts.skipRubber,
+		CreatedAtUTC: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	if err := writeWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "pre-pr", opts.shipment+".json"), receipt); err != nil {
+		writef(stderr, "write pre-PR receipt: %v\n", err)
+		return 2
+	}
+	return emitWorkflowValue(map[string]any{
+		"passed": true, "shipment_id": opts.shipment, "head_sha": head, "candidate_tree_sha": tree,
+		"canonical_runner": strings.Join(argv, " "), "output": shaped,
+	}, opts.format, stdout, stderr)
+}
+
+func runShipmentCloseBundle(args []string, stdout, stderr io.Writer) int {
+	values := map[string]string{}
+	flags := map[string]bool{}
+	valueFlags := map[string]bool{
+		"--workspace": true, "-w": true, "--shipment": true, "--feature": true, "--session-id": true,
+		"--sha": true, "--merge-sha": true, "--anchor-sha": true, "--base-sha": true,
+		"--operator-reason": true, "--pr-mode": true, "--target-ref": true, "--message": true,
+		"--author": true, "--timeout": true, "--last-code-affecting-head": true, "--format": true,
+	}
+	boolFlags := map[string]bool{
+		"--allow-cascade": true, "--require-cascade-approval": true,
+		"--reanchor-in-branch": true, "--allow-reanchor": true, "--in-branch": true,
+		"--delta-proof-passed": true, "--review-proof-passed": true, "--json": true,
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if valueFlags[arg] {
+			if i+1 >= len(args) || valueFlags[args[i+1]] || boolFlags[args[i+1]] {
+				writef(stderr, "missing value for %s\n", arg)
+				return 2
+			}
+			key := arg
+			if arg == "-w" {
+				key = "--workspace"
+			}
+			if _, exists := values[key]; exists {
+				writef(stderr, "duplicate close-bundle argument: %s\n", arg)
+				return 2
+			}
+			i++
+			values[key] = args[i]
+			continue
+		}
+		if boolFlags[arg] {
+			if flags[arg] {
+				writef(stderr, "duplicate close-bundle argument: %s\n", arg)
+				return 2
+			}
+			flags[arg] = true
+			continue
+		}
+		writef(stderr, "unknown shipment close-bundle argument: %s\n", arg)
+		return 2
+	}
+	workspace, err := workflowWorkspace(values["--workspace"])
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	shipmentID := values["--shipment"]
+	featureID := values["--feature"]
+	if shipmentID == "" {
+		writeln(stderr, "shipment close-bundle requires --shipment")
+		return 2
+	}
+	if featureID == "" {
+		featureID, err = workflowShipmentFeatureID(workspace, shipmentID)
+		if err != nil {
+			writef(stderr, "resolve shipment feature: %v\n", err)
+			return 2
+		}
+	}
+	ctx := context.Background()
+	effectiveSessionID := workflowEffectiveSessionID(values["--session-id"])
+	if err := verifyWorkflowSession(ctx, workspace, shipmentID, effectiveSessionID); err != nil {
+		writef(stderr, "session verification: %v\n", err)
+		return 2
+	}
+	timeout := shipmentclose.DefaultTimeoutSeconds
+	if raw := values["--timeout"]; raw != "" {
+		n, parseErr := strconv.Atoi(raw)
+		if parseErr != nil {
+			writef(stderr, "--timeout must be an integer: %v\n", parseErr)
+			return 2
+		}
+		timeout, err = shipmentclose.ValidateTimeout(n)
+		if err != nil {
+			writeln(stderr, err.Error())
+			return 2
+		}
+	}
+	resolved, err := shipmentclose.ResolveBacklogitBinaryFunc(workspace)
+	if err != nil {
+		writef(stderr, "resolve backlogit: %v\n", err)
+		return 2
+	}
+	mergeSHA := values["--merge-sha"]
+	if mergeSHA == "" {
+		mergeSHA = values["--sha"]
+	}
+	closureMode := ""
+	if flags["--in-branch"] {
+		closureMode = "in_branch"
+	}
+	opts := shipmentclose.CloseBundleOptions{
+		Workspace: workspace, ShipmentID: shipmentID, FeatureID: featureID, MergeSHA: mergeSHA,
+		ClosureMode: closureMode, LastCodeAffectingHead: values["--last-code-affecting-head"],
+		PRModeOverride: values["--pr-mode"], TargetRef: values["--target-ref"],
+		Message: values["--message"], Author: values["--author"], OperatorReason: values["--operator-reason"],
+		AllowCascade: flags["--allow-cascade"], RequireCascadeApproval: flags["--require-cascade-approval"],
+		ReanchorInBranch: flags["--reanchor-in-branch"], AllowReanchor: flags["--allow-reanchor"],
+		AnchorSHA:        values["--anchor-sha"],
+		DeltaProofPassed: flags["--delta-proof-passed"], ReviewProofPassed: flags["--review-proof-passed"],
+		Resolved: resolved, Timeout: timeout,
+	}
+	if flags["--in-branch"] {
+		opts.SessionTransitionFunc = func(ctx context.Context) error {
+			_, transitionErr := session.MarkInBranchClosed(ctx, workspace, session.MarkInBranchClosedOptions{
+				ShipmentID: shipmentID, SessionID: effectiveSessionID,
+				AnchorSHA: opts.AnchorSHA, BaseSHA: values["--base-sha"],
+			})
+			return transitionErr
+		}
+	} else if mergeSHA != "" {
+		opts.SessionTransitionFunc = func(ctx context.Context) error {
+			_, transitionErr := session.Release(ctx, workspace, session.ReleaseOptions{
+				ShipmentID: shipmentID, SessionID: effectiveSessionID, MergeSHA: mergeSHA, AnchorSHA: opts.AnchorSHA,
+			})
+			return transitionErr
+		}
+	}
+	outcome := runCloseBundleFunc(ctx, opts)
+	format := values["--format"]
+	if flags["--json"] {
+		format = "json"
+	}
+	if format == "" {
+		format = "text"
+	}
+	return emitCloseBundleOutcome(format, outcome, stdout, stderr)
+}
+
+func runCompactContextCheck(args []string, stdout, stderr io.Writer) int {
+	workspace, target, format := ".", "all", "text"
+	check := false
+	jsonOutput := false
+	seen := map[string]bool{}
+	valueFlags := map[string]bool{"--workspace": true, "-w": true, "--target": true, "--format": true}
+	thresholdDays, maxFiles, maxKiB := 0, 0, 0
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--check":
+			check = true
+		case arg == "--json":
+			jsonOutput = true
+		case valueFlags[arg]:
+			key := arg
+			if key == "-w" {
+				key = "--workspace"
+			}
+			if seen[key] || i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+				writef(stderr, "invalid or duplicate %s\n", arg)
+				return 2
+			}
+			seen[key] = true
+			i++
+			switch key {
+			case "--workspace":
+				workspace = args[i]
+			case "--target":
+				target = args[i]
+			case "--format":
+				format = strings.ToLower(args[i])
+			}
+		case arg == "--threshold-days" || arg == "--max-files" || arg == "--max-size-kib":
+			if i+1 >= len(args) {
+				writef(stderr, "missing value for %s\n", arg)
+				return 2
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n < 1 {
+				writef(stderr, "%s requires a positive integer\n", arg)
+				return 2
+			}
+			switch arg {
+			case "--threshold-days":
+				thresholdDays = n
+			case "--max-files":
+				maxFiles = n
+			case "--max-size-kib":
+				maxKiB = n
+			}
+		default:
+			writef(stderr, "unknown compact-context argument: %s\n", arg)
+			return 2
+		}
+	}
+	if !check {
+		writeln(stderr, "compact-context currently requires --check")
+		return 2
+	}
+	if jsonOutput {
+		format = "json"
+	}
+	if format != "text" && format != "json" && format != "toon" {
+		writef(stderr, "--format must be toon, json, or text (got %q)\n", format)
+		return 2
+	}
+	root, err := workflowWorkspace(workspace)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	result, err := shipmentclose.CheckCompactContextThresholds(context.Background(), shipmentclose.CompactContextOptions{
+		Workspace: root, Target: target, ThresholdDays: thresholdDays, MaxFiles: maxFiles, MaxSizeKiB: maxKiB,
+	})
+	if err != nil {
+		writef(stderr, "compact-context check: %v\n", err)
+		return 2
+	}
+	return emitWorkflowValue(result, format, stdout, stderr)
+}
+
+func workflowWorkspace(input string) (string, error) {
+	if input == "" {
+		input = "."
+	}
+	root, err := filepath.Abs(input)
+	if err != nil {
+		return "", fmt.Errorf("resolve workspace: %w", err)
+	}
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("workspace is not a directory: %s", root)
+	}
+	return filepath.Clean(root), nil
+}
+
+func verifyWorkflowSession(ctx context.Context, workspace, shipmentID, supplied string) error {
+	enforce, err := workflowSessionEnforcement(workspace)
+	if err != nil {
+		return err
+	}
+	if !enforce {
+		return nil
+	}
+	sessionID := workflowEffectiveSessionID(supplied)
+	if sessionID == "" {
+		return errors.New("--session-id or GSD_SESSION_ID is required")
+	}
+	_, err = session.Verify(ctx, workspace, session.VerifyOptions{ShipmentID: shipmentID, SessionID: sessionID})
+	return err
+}
+
+func workflowEffectiveSessionID(supplied string) string {
+	sessionID := strings.TrimSpace(supplied)
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(os.Getenv("GSD_SESSION_ID"))
+	}
+	return sessionID
+}
+
+func workflowResolveCommit(ctx context.Context, workspace, value string) (string, error) {
+	if value == "" {
+		value = "HEAD"
+	}
+	sha, err := workflowGitOutput(ctx, workspace, "rev-parse", "--verify", "--end-of-options", value+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	if !workflowHex40.MatchString(sha) {
+		return "", fmt.Errorf("resolved head is not 40-character lowercase hex: %q", sha)
+	}
+	return sha, nil
+}
+
+func workflowGitOutput(ctx context.Context, workspace string, args ...string) (string, error) {
+	argv := append([]string{"git"}, args...)
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{"git"}, Argv: argv, Dir: workspace, Env: gates.SanitizedGitEnv(),
+		MaxOutputBytes: 4 << 20, WorkspaceRoot: workspace,
+	})
+	if err != nil {
+		return "", err
+	}
+	if result.ExitCode != 0 {
+		return "", fmt.Errorf("git %s failed (exit %d): %s", strings.Join(args, " "), result.ExitCode, strings.TrimSpace(string(result.Stderr)))
+	}
+	return strings.TrimSpace(string(result.Stdout)), nil
+}
+
+func workflowTaskOwnedPaths(workspace, taskID, commit string) ([]string, error) {
+	backlog, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return nil, fmt.Errorf("resolve backlog root: %w", err)
+	}
+	relBacklog, err := filepath.Rel(workspace, backlog)
+	if err != nil {
+		return nil, fmt.Errorf("resolve backlog root: %w", err)
+	}
+	relBacklog = filepath.ToSlash(relBacklog)
+	var raw []byte
+	for _, area := range []string{"queue", "archive"} {
+		rel := path.Join(relBacklog, area, taskID+".md")
+		out, showErr := workflowGitOutputBytes(context.Background(), workspace,
+			"show", commit+":"+rel)
+		if showErr == nil {
+			raw = out
+			break
+		}
+	}
+	if raw == nil {
+		return nil, fmt.Errorf("task %s file is not present at %s", taskID, commit)
+	}
+	body, err := workflowMarkdownBody(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse task %s: %w", taskID, err)
+	}
+	return parseWorkflowFileBudget(body)
+}
+
+func workflowMarkdownBody(raw []byte) (string, error) {
+	if !utf8.Valid(raw) {
+		return "", errors.New("task file is not valid UTF-8")
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	if !strings.HasPrefix(text, "---\n") {
+		return text, nil
+	}
+	rest := strings.TrimPrefix(text, "---\n")
+	end := strings.Index(rest, "\n---\n")
+	if end < 0 {
+		return "", errors.New("unterminated frontmatter")
+	}
+	return rest[end+5:], nil
+}
+
+func workflowGitOutputBytes(ctx context.Context, workspace string, args ...string) ([]byte, error) {
+	argv := append([]string{"git"}, args...)
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{"git"}, Argv: argv, Dir: workspace, Env: gates.SanitizedGitEnv(),
+		MaxOutputBytes: workflowReadLimit, WorkspaceRoot: workspace,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if result.ExitCode != 0 {
+		return nil, fmt.Errorf("git %s failed (exit %d)", strings.Join(args, " "), result.ExitCode)
+	}
+	return result.Stdout, nil
+}
+
+func parseWorkflowFileBudget(body string) ([]string, error) {
+	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	found := false
+	var owned []string
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
+		if strings.EqualFold(line, "## File Budget") {
+			found = true
+			continue
+		}
+		if found && strings.HasPrefix(line, "#") {
+			break
+		}
+		if !found || !strings.HasPrefix(line, "-") {
+			continue
+		}
+		item := strings.TrimSpace(strings.TrimPrefix(line, "-"))
+		item = strings.Trim(item, "`")
+		if item == "" {
+			continue
+		}
+		normalized, err := normalizeWorkflowOwnedPath(item)
+		if err != nil {
+			return nil, err
+		}
+		owned = append(owned, normalized)
+	}
+	owned = uniqueWorkflowStrings(owned)
+	if !found || len(owned) == 0 {
+		return nil, errors.New("task has no readable ## File Budget")
+	}
+	return owned, nil
+}
+
+func normalizeWorkflowOwnedPath(value string) (string, error) {
+	value = strings.ReplaceAll(strings.TrimSpace(value), `\`, "/")
+	if value == "" || path.IsAbs(value) || filepath.IsAbs(value) || value != path.Clean(value) ||
+		value == "." || value == ".." || strings.HasPrefix(value, "../") || strings.Contains(value, ":") {
+		return "", fmt.Errorf("invalid owned path %q", value)
+	}
+	return value, nil
+}
+
+func computeOwnedPathsDigest(workspace, commitOrHEAD string, manifestOwnedPaths []string) (string, error) {
+	commit, err := workflowResolveCommit(context.Background(), workspace, commitOrHEAD)
+	if err != nil {
+		return "", fmt.Errorf("resolve owned-path commit: %w", err)
+	}
+	paths := make([]string, 0, len(manifestOwnedPaths))
+	for _, raw := range manifestOwnedPaths {
+		normalized, err := normalizeWorkflowOwnedPath(raw)
+		if err != nil {
+			return "", err
+		}
+		paths = append(paths, normalized)
+	}
+	paths = uniqueWorkflowStrings(paths)
+	var canonical strings.Builder
+	for _, rel := range paths {
+		blob, blobErr := workflowGitOutput(context.Background(), workspace, "rev-parse", "--verify", commit+":"+rel)
+		if blobErr != nil {
+			blob = "MISSING"
+		}
+		canonical.WriteString(rel)
+		canonical.WriteByte(0)
+		canonical.WriteString(blob)
+		canonical.WriteByte('\n')
+	}
+	sum := sha256.Sum256([]byte(canonical.String()))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func workflowTaskReceipts(workspace string) ([]*os.Root, error) {
+	paths := []string{
+		filepath.Join(workspace, ".gsd", "runtime", "task-digests"),
+		filepath.Join(workspace, ".gsd", "runtime", "receipts"),
+	}
+	roots := make([]*os.Root, 0, len(paths))
+	for _, p := range paths {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			for _, r := range roots {
+				_ = r.Close()
+			}
+			return nil, err
+		}
+		root, err := os.OpenRoot(p)
+		if err != nil {
+			for _, r := range roots {
+				_ = r.Close()
+			}
+			return nil, err
+		}
+		roots = append(roots, root)
+	}
+	return roots, nil
+}
+
+func writeWorkflowTaskArtifacts(workspace, taskID string, digest any, receipt workflowTaskReceipt) error {
+	roots, err := workflowTaskReceipts(workspace)
+	if err != nil {
+		return err
+	}
+	for _, root := range roots {
+		defer func(r *os.Root) { _ = r.Close() }(root)
+	}
+	encoded, _, err := toon.EncodeAdaptive(digest)
+	if err != nil {
+		return err
+	}
+	if outputshape.EstimateTokens(string(encoded)) > workflowDigestTokens {
+		m := map[string]any{
+			"schema_version": "1.0.0", "shipment_id": receipt.ShipmentID, "task_id": receipt.TaskID,
+			"head_sha": receipt.HeadSHA, "owned_paths_digest": receipt.OwnedPathsDigest,
+			"passed": receipt.Passed, "docs_only": receipt.DocsOnly,
+		}
+		encoded, _, err = toon.EncodeAdaptive(m)
+		if err != nil {
+			return err
+		}
+	}
+	if outputshape.EstimateTokens(string(encoded)) > workflowDigestTokens {
+		return fmt.Errorf("task digest exceeds %d-token budget", workflowDigestTokens)
+	}
+	if _, err := toon.DecodeAdaptive(encoded); err != nil {
+		return fmt.Errorf("verify task digest: %w", err)
+	}
+	digestPath := filepath.Join(workspace, ".gsd", "runtime", "task-digests", taskID+".toon")
+	if err := ops.AtomicWriteFile(digestPath, append(encoded, '\n'), 0o600); err != nil {
+		return err
+	}
+	return writeWorkflowJSON(workspace, filepath.Join(".gsd", "runtime", "receipts", "tasks", taskID+".json"), receipt)
+}
+
+func writeWorkflowJSON(workspace, rel string, value any) error {
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	resolved, err := ops.ResolveContainedPath(workspace, rel)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(resolved), 0o700); err != nil {
+		return err
+	}
+	return ops.AtomicWriteFile(resolved, raw, 0o600)
+}
+
+func readWorkflowJSON(workspace, rel string, value any) error {
+	raw, _, err := ops.ReadContainedReviewFile(workspace, rel, workflowReadLimit)
+	if err != nil {
+		return err
+	}
+	if !utf8.Valid(raw) {
+		return errors.New("receipt is not valid UTF-8")
+	}
+	return json.Unmarshal(raw, value)
+}
+
+func appendWorkflowJSONL(workspace, rel string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	resolved, err := ops.ResolveContainedPath(workspace, rel)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(resolved), 0o700); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(resolved, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(append(raw, '\n'))
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
+}
+
+func shapeWorkflowOutput(stdout, stderr, workspace string) string {
+	raw := strings.TrimSpace(stdout)
+	if stderr != "" {
+		if raw != "" {
+			raw += "\n"
+		}
+		raw += stderr
+	}
+	safe := strings.ToValidUTF8(shipmentclose.Redact(raw), "\uFFFD")
+	shaped := outputshape.Shape(safe, outputshape.Options{
+		Kind: outputshape.ToolKindGoTest, MaxTokens: workflowOutputTokens,
+		DisableSpill: true, WorkspaceRoot: workspace,
+	})
+	out := strings.ToValidUTF8(shaped.Shaped, "\uFFFD")
+	if len(out) > workflowOutputTokens*4 {
+		out = truncateWorkflowUTF8(out, workflowOutputTokens*4)
+	}
+	for outputshape.EstimateTokens(out) > workflowOutputTokens && len(out) > 0 {
+		limit := len(out) - minWorkflow(4, len(out))
+		out = truncateWorkflowUTF8(out, limit)
+	}
+	return out
+}
+
+func truncateWorkflowUTF8(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	value = value[:limit]
+	for !utf8.ValidString(value) {
+		value = value[:len(value)-1]
+	}
+	return value
+}
+
+func parseWorkflowRunner(command string) ([]string, error) {
+	argv, err := gates.SplitCommandArgv(command)
+	if err != nil {
+		return nil, err
+	}
+	if len(argv) == 0 || argv[0] != "go" {
+		return nil, fmt.Errorf("runner executable %q is not allowlisted", argv[0])
+	}
+	return argv, nil
+}
+
+func workflowShipmentFeatureID(workspace, shipmentID string) (string, error) {
+	backlog, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return "", err
+	}
+	for _, area := range []string{"queue", "archive"} {
+		file := filepath.Join(backlog, area, shipmentID+".md")
+		fm, _, err := gates.ParseMarkdownFrontmatter(file)
+		if err == nil {
+			featureID, _ := fm["parent_id"].(string)
+			if featureID != "" {
+				return featureID, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("shipment %s has no parent feature", shipmentID)
+}
+
+func emitWorkflowValue(value any, format string, stdout, stderr io.Writer) int {
+	var raw []byte
+	var err error
+	switch format {
+	case "toon":
+		raw, _, err = toon.EncodeAdaptive(value)
+	case "json":
+		raw, err = json.MarshalIndent(value, "", "  ")
+	case "text":
+		raw, err = json.Marshal(value)
+	default:
+		err = fmt.Errorf("unsupported format %q", format)
+	}
+	if err != nil {
+		writef(stderr, "encode workflow output: %v\n", err)
+		return 2
+	}
+	writeln(stdout, string(raw))
+	return 0
+}
+
+func emitCloseBundleOutcome(format string, outcome shipmentclose.CascadeCloseOutcome, stdout, stderr io.Writer) int {
+	payload := formatCascadeCloseJSON("close-bundle", outcome)
+	switch format {
+	case "json":
+		raw, _ := json.MarshalIndent(payload, "", "  ")
+		writeln(stdout, string(raw))
+		return outcome.ExitCode
+	case "toon":
+		raw, _, err := toon.EncodeAdaptive(payload)
+		if err != nil {
+			writeln(stderr, err.Error())
+			return 2
+		}
+		writeln(stdout, string(raw))
+		return outcome.ExitCode
+	case "text":
+		stream := stdout
+		if outcome.ExitCode != 0 && outcome.ExitCode != 3 && outcome.ExitCode != 9 {
+			stream = stderr
+		}
+		writef(stream, "close-bundle — exit %d: %s\n", outcome.ExitCode, outcome.Message)
+		return outcome.ExitCode
+	default:
+		writef(stderr, "--format must be toon, json, or text (got %q)\n", format)
+		return 2
+	}
+}
+
+func splitWorkflowCSV(value string) []string {
+	parts := strings.Split(value, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(strings.ReplaceAll(p, `\`, "/"))
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return uniqueWorkflowStrings(out)
+}
+
+func uniqueWorkflowStrings(values []string) []string {
+	seen := make(map[string]bool, len(values))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value != "" && !seen[value] {
+			seen[value] = true
+			out = append(out, value)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func equalStrings(a, b []string) bool {
+	a = uniqueWorkflowStrings(a)
+	b = uniqueWorkflowStrings(b)
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func stringSet(values []string) map[string]bool {
+	out := make(map[string]bool, len(values))
+	for _, value := range values {
+		out[value] = true
+	}
+	return out
+}
+
+func minWorkflow(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func workflowFailure(stderr io.Writer, phase, message string) int {
+	writef(stderr, "%s: %s\n", phase, shipmentclose.Redact(message))
+	return 1
+}

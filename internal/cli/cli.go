@@ -72,7 +72,10 @@ Usage:
   gsd gate capability-reuse  Reuse or validate session/phase capability state
   gsd gate progress-report  Report deliverable vs support/repair progress
   gsd gate review-governance  Apply tiered review precedence and evidence preflight
+  gsd workflow          Run task-finish, rubber-duck-receipt, or pre-pr composites
   gsd shipment cascade-close  Evidence-capturing CASCADE close (see ` + "`gsd shipment --help`" + `)
+  gsd shipment close-bundle   Approval-gated SAFE_CLOSE/CASCADE closure bundle
+  gsd compact-context --check Check context-compaction thresholds without mutation
   gsd telemetry begin    Create a pre-execution telemetry context artifact
   gsd telemetry record  Record an execution epoch to the configured sink(s)
   gsd harness resolve   Resolve a shipment's harness surfaces to one JSON document
@@ -136,6 +139,7 @@ Subcommands:
   cascade-close  Classify, and when selected run, a CASCADE close through backlogit,
                  capturing a durable evidence record at
                  docs/closure/evidence/{S}-{F}-close-evidence.json.
+  close-bundle   Select and run an approval-gated SAFE_CLOSE or CASCADE bundle.
 `
 
 // TelemetryUsage is the `gsd telemetry` usage text.
@@ -453,6 +457,10 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 		return runGateWithFormat(rest, stdout, stderr)
 	case "shipment":
 		return runShipment(rest, stdout, stderr)
+	case "workflow":
+		return runWorkflow(rest, stdout, stderr)
+	case "compact-context":
+		return runCompactContextCheck(rest, stdout, stderr)
 	case "telemetry":
 		return runTelemetry(rest, stdout, stderr)
 	case "harness":
@@ -2321,12 +2329,16 @@ func runShipment(args []string, stdout, stderr io.Writer) int {
 		write(stdout, ShipmentUsage)
 		return 0
 	}
-	if args[0] != "cascade-close" {
+	switch args[0] {
+	case "cascade-close":
+		return runShipmentCascadeClose(args[1:], stdout, stderr)
+	case "close-bundle":
+		return runShipmentCloseBundle(args[1:], stdout, stderr)
+	default:
 		writef(stderr, "Unknown shipment subcommand: %s\n", args[0])
 		write(stderr, ShipmentUsage)
 		return 2
 	}
-	return runShipmentCascadeClose(args[1:], stdout, stderr)
 }
 
 func cascadeCloseMode(args []string) string {
