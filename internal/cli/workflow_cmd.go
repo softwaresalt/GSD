@@ -707,10 +707,30 @@ func runShipmentCloseBundle(args []string, stdout, stderr io.Writer) int {
 	}
 	if flags["--in-branch"] {
 		opts.SessionTransitionFunc = func(ctx context.Context) error {
-			_, transitionErr := session.MarkInBranchClosed(ctx, workspace, session.MarkInBranchClosedOptions{
+			transition := session.MarkInBranchClosedOptions{
 				ShipmentID: shipmentID, SessionID: effectiveSessionID,
 				AnchorSHA: opts.AnchorSHA, BaseSHA: values["--base-sha"],
-			})
+			}
+			if opts.ReanchorInBranch {
+				evPath, err := shipmentclose.BuildEvidencePath(workspace, shipmentID, featureID)
+				if err != nil {
+					return fmt.Errorf("resolve reanchor close evidence: %w", err)
+				}
+				record, _, exists, err := shipmentclose.ReadAndVerifyPairEvidenceRecord(evPath, shipmentID, featureID)
+				if err != nil {
+					return fmt.Errorf("read verified reanchor close evidence: %w", err)
+				}
+				if !exists {
+					return errors.New("read verified reanchor close evidence: record is missing")
+				}
+				previousAnchor, ok := record["last_code_affecting_head"].(string)
+				if !ok || !workflowHex40.MatchString(previousAnchor) {
+					return errors.New("read verified reanchor close evidence: last_code_affecting_head is missing or invalid")
+				}
+				transition.AllowReanchor = opts.AllowReanchor
+				transition.PreviousAnchorSHA = previousAnchor
+			}
+			_, transitionErr := session.MarkInBranchClosed(ctx, workspace, transition)
 			return transitionErr
 		}
 	} else if mergeSHA != "" {

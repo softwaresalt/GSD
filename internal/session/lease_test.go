@@ -445,6 +445,77 @@ func TestMarkInBranchClosedRetryMatchesPersistedTransition(t *testing.T) {
 	requireLeaseCode(t, err, SessionMismatch, "mismatched in-branch retry")
 }
 
+func TestMarkInBranchClosedRequiresExplicitAuthorizedReanchor(t *testing.T) {
+	ws := sessionWorkspace(t)
+	previousAnchor := strings.Repeat("a", 40)
+	newAnchor := strings.Repeat("b", 40)
+	base := strings.Repeat("c", 40)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "249-S", SessionID: "in-branch-reanchor", Role: RoleShip,
+		PID: os.Getpid(), PRMode: "combined", AnchorSHA: previousAnchor, BaseSHA: base,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAt := lease.InBranchClosedAtUTC
+
+	_, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+		AnchorSHA: newAnchor, PreviousAnchorSHA: previousAnchor,
+	})
+	requireLeaseCode(t, err, SessionMismatch, "unauthorized in-branch reanchor")
+
+	_, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+		AnchorSHA: newAnchor, AllowReanchor: true, PreviousAnchorSHA: strings.Repeat("d", 40),
+	})
+	requireLeaseCode(t, err, SessionMismatch, "mismatched in-branch reanchor")
+
+	lease, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+		AnchorSHA: newAnchor, AllowReanchor: true, PreviousAnchorSHA: previousAnchor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.AnchorSHA != newAnchor || lease.BaseSHA != base ||
+		lease.InBranchClosedAtUTC != closedAt || lease.Phase != PhaseInBranchClosed {
+		t.Fatalf("authorized reanchor did not preserve closed transition semantics: %+v", lease)
+	}
+}
+
+func TestMarkInBranchClosedInitialTransitionRejectsAnchorReplacement(t *testing.T) {
+	ws := sessionWorkspace(t)
+	previousAnchor := strings.Repeat("a", 40)
+	lease, err := Acquire(context.Background(), ws, AcquireOptions{
+		ShipmentID: "249-S", SessionID: "initial-anchor-replacement", Role: RoleShip,
+		PID: os.Getpid(), PRMode: "combined", AnchorSHA: previousAnchor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = MarkInBranchClosed(context.Background(), ws, MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+		AnchorSHA: strings.Repeat("b", 40), AllowReanchor: true, PreviousAnchorSHA: previousAnchor,
+	})
+	requireLeaseCode(t, err, SessionMismatch, "initial in-branch anchor replacement")
+
+	persisted, err := Status(context.Background(), ws, lease.ShipmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Phase == PhaseInBranchClosed || persisted.AnchorSHA != previousAnchor {
+		t.Fatalf("rejected initial transition mutated lease: %+v", persisted)
+	}
+}
+
 func TestLeaseAdmissionWaitsThroughContentionThenReturnsSemanticCode(t *testing.T) {
 	const marker = "242.003-T:TestLeaseAdmissionWaitsThroughContentionThenReturnsSemanticCode"
 	ws := sessionWorkspace(t)

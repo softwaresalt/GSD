@@ -234,10 +234,12 @@ type RecordUsageOptions struct {
 
 // MarkInBranchClosedOptions transitions an active lease to the in-branch close phase.
 type MarkInBranchClosedOptions struct {
-	ShipmentID string
-	SessionID  string
-	AnchorSHA  string
-	BaseSHA    string
+	ShipmentID        string
+	SessionID         string
+	AnchorSHA         string
+	BaseSHA           string
+	AllowReanchor     bool
+	PreviousAnchorSHA string
 }
 
 // ReleaseOptions releases an active lease, with usage replacement only when supplied.
@@ -507,16 +509,33 @@ func MarkInBranchClosed(ctx context.Context, workspaceRoot string, options MarkI
 			return nil, leaseInput(SessionMismatch, "in_branch_closed requires a recorded or supplied 40-hex anchor", nil)
 		}
 		if lease.Phase == PhaseInBranchClosed {
-			if !strings.EqualFold(anchor, lease.AnchorSHA) {
+			reanchoring := !strings.EqualFold(anchor, lease.AnchorSHA)
+			if reanchoring && !options.AllowReanchor {
 				return nil, leaseInput(SessionMismatch, "in_branch_closed anchor does not match the persisted anchor", nil)
+			}
+			if reanchoring && !strings.EqualFold(options.PreviousAnchorSHA, lease.AnchorSHA) {
+				return nil, leaseInput(SessionMismatch, "in_branch_closed reanchor previous anchor does not match the persisted anchor", nil)
 			}
 			if options.BaseSHA != "" && lease.BaseSHA != "" && options.BaseSHA != lease.BaseSHA {
 				return nil, leaseInput(SessionMismatch, "in_branch_closed base does not match the persisted base", nil)
 			}
+			if reanchoring {
+				lease.AnchorSHA = anchor
+				lease.UpdatedAtUTC = utcNow()
+				if err := writeLease(root, lease); err != nil {
+					return nil, err
+				}
+			}
 			return lease, nil
 		}
 		if options.AnchorSHA != "" {
-			lease.AnchorSHA = options.AnchorSHA
+			if lease.AnchorSHA != "" {
+				if !strings.EqualFold(options.AnchorSHA, lease.AnchorSHA) {
+					return nil, leaseInput(SessionMismatch, "initial in_branch_closed anchor does not match the persisted anchor", nil)
+				}
+			} else {
+				lease.AnchorSHA = options.AnchorSHA
+			}
 		}
 		if options.BaseSHA != "" {
 			lease.BaseSHA = options.BaseSHA

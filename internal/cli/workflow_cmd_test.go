@@ -125,6 +125,179 @@ func TestCloseBundleWiresApprovalFlags(t *testing.T) {
 	}
 }
 
+func TestCloseBundleWiresAuthorizedInBranchReanchorSessionTransition(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, ".gsd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	previousAnchor := strings.Repeat("a", 40)
+	newAnchor := strings.Repeat("b", 40)
+	base := strings.Repeat("c", 40)
+	lease, err := session.Acquire(context.Background(), workspace, session.AcquireOptions{
+		ShipmentID: "249-S", SessionID: "reanchor-cli", Role: session.RoleShip,
+		PID: os.Getpid(), PRMode: "combined", AnchorSHA: previousAnchor, BaseSHA: base,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err = session.MarkInBranchClosed(context.Background(), workspace, session.MarkInBranchClosedOptions{
+		ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAt := lease.InBranchClosedAtUTC
+	evidencePath, err := shipmentclose.BuildEvidencePath(workspace, "249-S", "242-F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(evidencePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	evidence := `{"shipment_id":"249-S","feature_id":"242-F","last_code_affecting_head":"` + previousAnchor + `"}`
+	if err := os.WriteFile(evidencePath, []byte(evidence), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	originalResolve := shipmentclose.ResolveBacklogitBinaryFunc
+	originalRun := runCloseBundleFunc
+	shipmentclose.ResolveBacklogitBinaryFunc = func(string) (shipmentclose.ResolvedBinary, error) {
+		return shipmentclose.ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("d", 64)}, nil
+	}
+	t.Cleanup(func() {
+		shipmentclose.ResolveBacklogitBinaryFunc = originalResolve
+		runCloseBundleFunc = originalRun
+	})
+	runCloseBundleFunc = func(ctx context.Context, opts shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
+		if !opts.ReanchorInBranch || !opts.AllowReanchor ||
+			!opts.DeltaProofPassed || !opts.ReviewProofPassed || strings.TrimSpace(opts.OperatorReason) == "" {
+			return shipmentclose.CloseBundleResult{ExitCode: 2, Message: "missing reanchor approval or proof"}
+		}
+		if err := opts.SessionTransitionFunc(ctx); err != nil {
+			return shipmentclose.CloseBundleResult{ExitCode: 5, Message: err.Error()}
+		}
+		return shipmentclose.CloseBundleResult{ExitCode: 0, Message: "reanchored"}
+	}
+
+	var stdout, stderr strings.Builder
+	rc := Run([]string{
+		"shipment", "close-bundle",
+		"--workspace", workspace,
+		"--shipment", "249-S",
+		"--feature", "242-F",
+		"--session-id", lease.SessionID,
+		"--in-branch",
+		"--reanchor-in-branch",
+		"--allow-reanchor",
+		"--delta-proof-passed",
+		"--review-proof-passed",
+		"--anchor-sha", newAnchor,
+		"--base-sha", base,
+		"--operator-reason", "review fix",
+		"--json",
+	}, &stdout, &stderr)
+	if rc != 0 {
+		t.Fatalf("rc = %d, stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	lease, err = session.Status(context.Background(), workspace, lease.ShipmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.AnchorSHA != newAnchor || lease.BaseSHA != base || lease.InBranchClosedAtUTC != closedAt {
+		t.Fatalf("CLI reanchor did not preserve session transition semantics: %+v", lease)
+	}
+}
+
+func TestCloseBundleRejectsReanchorWithoutMatchingVerifiedCloseEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		evidenceAnchor string
+		wantError      string
+	}{
+		{name: "missing evidence", wantError: "record is missing"},
+		{name: "mismatched evidence", evidenceAnchor: strings.Repeat("d", 40), wantError: "previous anchor does not match"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(workspace, ".gsd"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			previousAnchor := strings.Repeat("a", 40)
+			newAnchor := strings.Repeat("b", 40)
+			lease, err := session.Acquire(context.Background(), workspace, session.AcquireOptions{
+				ShipmentID: "249-S", SessionID: "reanchor-evidence-" + strings.ReplaceAll(tc.name, " ", "-"),
+				Role: session.RoleShip, PID: os.Getpid(), PRMode: "combined", AnchorSHA: previousAnchor,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease, err = session.MarkInBranchClosed(context.Background(), workspace, session.MarkInBranchClosedOptions{
+				ShipmentID: lease.ShipmentID, SessionID: lease.SessionID,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			closedAt := lease.InBranchClosedAtUTC
+			if tc.evidenceAnchor != "" {
+				evidencePath, err := shipmentclose.BuildEvidencePath(workspace, "249-S", "242-F")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Dir(evidencePath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				evidence := `{"shipment_id":"249-S","feature_id":"242-F","last_code_affecting_head":"` + tc.evidenceAnchor + `"}`
+				if err := os.WriteFile(evidencePath, []byte(evidence), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			originalResolve := shipmentclose.ResolveBacklogitBinaryFunc
+			originalRun := runCloseBundleFunc
+			shipmentclose.ResolveBacklogitBinaryFunc = func(string) (shipmentclose.ResolvedBinary, error) {
+				return shipmentclose.ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("e", 64)}, nil
+			}
+			runCloseBundleFunc = func(ctx context.Context, opts shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
+				if err := opts.SessionTransitionFunc(ctx); err != nil {
+					return shipmentclose.CloseBundleResult{ExitCode: 5, Message: err.Error()}
+				}
+				return shipmentclose.CloseBundleResult{ExitCode: 0}
+			}
+			t.Cleanup(func() {
+				shipmentclose.ResolveBacklogitBinaryFunc = originalResolve
+				runCloseBundleFunc = originalRun
+			})
+
+			var stdout, stderr strings.Builder
+			rc := Run([]string{
+				"shipment", "close-bundle",
+				"--workspace", workspace,
+				"--shipment", "249-S",
+				"--feature", "242-F",
+				"--session-id", lease.SessionID,
+				"--in-branch",
+				"--reanchor-in-branch",
+				"--allow-reanchor",
+				"--delta-proof-passed",
+				"--review-proof-passed",
+				"--anchor-sha", newAnchor,
+				"--operator-reason", "review fix",
+				"--json",
+			}, &stdout, &stderr)
+			if rc != 5 || !strings.Contains(stdout.String(), tc.wantError) {
+				t.Fatalf("rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+			}
+			persisted, err := session.Status(context.Background(), workspace, "249-S")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if persisted.AnchorSHA != previousAnchor || persisted.InBranchClosedAtUTC != closedAt {
+				t.Fatalf("failed evidence verification mutated lease: %+v", persisted)
+			}
+		})
+	}
+}
+
 func TestCloseBundleRejectsMissingSplitMergeProofBeforeExecution(t *testing.T) {
 	workspace := t.TempDir()
 	originalResolve := shipmentclose.ResolveBacklogitBinaryFunc
