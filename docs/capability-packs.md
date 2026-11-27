@@ -182,11 +182,11 @@ point that tells agents to route retrieval through the enabled indexed packs
 before falling back to raw `grep`/`glob` or public web search, and it defers each
 pack's mechanics to that pack's own instruction file:
 
-* **Route block** — a `<!-- BEGIN:capability-pack-routes -->` … `<!-- END:capability-pack-routes -->`
-  block whose `<!-- route:{id} -->` rows represent **exactly** the enabled
+* **Route block** — a bounded `capability-pack-routes` marker pair whose
+  `<!-- route:{id} -->` rows represent **exactly** the enabled
   retrieval-enforced set (one row for a single pack, both rows when both are on).
-* **Deferral block** — a `<!-- BEGIN:capability-pack-deferral -->` … `<!-- END:capability-pack-deferral -->`
-  block whose `<!-- defer:{id} -->` bullets are rendered to the **same** enabled
+* **Deferral block** — a bounded `capability-pack-deferral` marker pair whose
+  `<!-- defer:{id} -->` bullets are rendered to the **same** enabled
   set as the route rows, so a single-pack install never defers to a pack
   instruction file that was not installed.
 * **Safeguard invariants** — four stable markers that survive re-rendering:
