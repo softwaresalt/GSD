@@ -29,6 +29,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/detectors/art"
 	"github.com/softwaresalt/GSD/internal/detectors/doc"
 	"github.com/softwaresalt/GSD/internal/detectors/par"
+	"github.com/softwaresalt/GSD/internal/detectors/rc"
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/eval"
 	"github.com/softwaresalt/GSD/internal/gates"
@@ -457,6 +458,8 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 		return runTestGraphWithFormat(rest, stdout, stderr)
 	case "gate":
 		return runGateWithFormat(rest, stdout, stderr)
+	case "review":
+		return runReview(rest, stdout, stderr)
 	case "shipment":
 		return runShipment(rest, stdout, stderr)
 	case "workflow":
@@ -750,6 +753,8 @@ func runGate(args []string, stdout, stderr io.Writer) int {
 		return runGateCheck(rest, stdout, stderr)
 	case "pre-review":
 		return runGatePreReview(rest, stdout, stderr)
+	case "skillc-evidence":
+		return runGateSkillCEvidence(rest, stdout, stderr)
 	case "size":
 		return runGateSize(rest, stdout, stderr)
 	case "copilot-review":
@@ -1212,6 +1217,8 @@ func runGatePreReview(args []string, stdout, stderr io.Writer) int {
 	}
 	var baseRef string
 	emitJSON := false
+	workspace := "."
+	failOnFindings := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--base":
@@ -1223,6 +1230,15 @@ func runGatePreReview(args []string, stdout, stderr io.Writer) int {
 			baseRef = args[i]
 		case "--json":
 			emitJSON = true
+		case "--workspace":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --workspace")
+				return 2
+			}
+			workspace = args[i]
+		case "--fail-on-findings":
+			failOnFindings = true
 		default:
 			writef(stderr, "Unknown gate pre-review argument: %s\n", args[i])
 			return 2
@@ -1243,16 +1259,22 @@ func runGatePreReview(args []string, stdout, stderr io.Writer) int {
 	if err == nil {
 		reg, err = doc.Register(reg)
 	}
+	if err == nil {
+		reg, err = rc.Register(reg)
+	}
 	if err != nil {
 		writeln(stderr, err.Error())
 		return 2
 	}
-	changed, err := gates.DiscoverChangedFilesSinceBase(".", baseRef)
+	changed, err := gates.DiscoverChangedFilesSinceBase(workspace, baseRef)
 	if err != nil {
 		writef(stderr, "gate pre-review changed-files discovery: %v\n", err)
 		return 2
 	}
-	ctx := detectors.NewDetectorContext(".")
+	ctx := detectors.NewDetectorContext(workspace)
+	if changed == nil {
+		changed = []string{}
+	}
 	ctx.TargetFiles = changed
 	report := detectors.AssembleSignals(reg, ctx, detectors.AssembleOptions{})
 	if emitJSON {
@@ -1260,6 +1282,13 @@ func runGatePreReview(args []string, stdout, stderr io.Writer) int {
 		write(stdout, s)
 	} else {
 		write(stdout, detectors.RenderMarkdownSummary(report))
+	}
+	if failOnFindings {
+		if summary, ok := report["summary"].(map[string]any); ok {
+			if total, _ := summary["total_findings"].(int); total > 0 {
+				return 1
+			}
+		}
 	}
 	return 0
 }
