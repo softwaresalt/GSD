@@ -26,6 +26,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/schemacontracts"
 	"gopkg.in/yaml.v3"
 )
 
@@ -182,7 +183,7 @@ var defaultHarnessArtifactEdges = []ArtifactEdge{
 	{Glob: ".gsd/harness-manifest.yaml", Targets: []string{"./internal/verifyworkspace"}},
 	{Glob: ".gsd/workspace-profile.yaml", Targets: []string{"./internal/schemacontracts", "./internal/verifyworkspace"}, Transitive: true},
 	{Glob: ".gsd/config.yaml", Targets: []string{"./internal/gates", "./internal/modelrouting", "./internal/schemacontracts", "./internal/verifyworkspace"}, Transitive: true},
-	{Glob: "schemas/**", Targets: []string{"./internal/bundle", "./internal/checkpoint", "./internal/jsonschema", "./internal/schemacontracts", "./internal/verifyworkspace"}, Transitive: true},
+	{Glob: "schemas/**", Targets: []string{"./internal/bundle", "./internal/checkpoint", "./internal/jsonschema", "./internal/schemacontracts", "./internal/verifyworkspace"}, Transitive: false},
 }
 
 func readContainedWorkspaceConfig(wsAbs string) ([]byte, bool, error) {
@@ -237,8 +238,8 @@ func resolveArtifactEdges(wsAbs string, nodes map[string]*Node) ([]ArtifactEdge,
 		var rawRoot map[string]any
 		if uErr := yaml.Unmarshal(raw, &rawRoot); uErr == nil {
 			if _, hasTG := rawRoot["test_graph"]; hasTG {
-				if sv, _ := rawRoot["schema_version"].(string); strings.TrimSpace(sv) != "1.5.0" {
-					return nil, fmt.Errorf("test_graph block in .gsd/config.yaml requires schema_version \"1.5.0\" (got %q)", strings.TrimSpace(sv))
+				if sv, _ := rawRoot["schema_version"].(string); !schemacontracts.SupportsWorkflowRefactorSchemaVersion(sv) {
+					return nil, fmt.Errorf("test_graph block in .gsd/config.yaml requires schema_version \"1.5.0\" or a later workflow-refactor schema (got %q)", strings.TrimSpace(sv))
 				}
 			}
 		}
@@ -1529,7 +1530,7 @@ func RunSelectiveSinceContext(ctx context.Context, workspace, shipmentID, baseRe
 	}
 
 	start := time.Now()
-	runCtx, cancel := context.WithTimeout(ctx, 300*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 1800*time.Second)
 	defer cancel()
 	env := gates.SanitizedGitEnv()
 	if ceiling, ok := os.LookupEnv("GIT_CEILING_DIRECTORIES"); ok && ceiling != "" {

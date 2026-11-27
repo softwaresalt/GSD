@@ -511,3 +511,79 @@ func TestHarnessConfig1_5_0WorkflowAndTestGraphSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestWave4SchemaContractAuthorityAndFrozenMirrors(t *testing.T) {
+	root := repoRoot(t)
+
+	for kind, versions := range map[string][]string{
+		"config":   {"1.6.0"},
+		"manifest": {"1.2.0"},
+		"profile":  {"1.2.0"},
+	} {
+		known := make(map[string]bool)
+		for _, version := range SchemaContracts[kind].KnownVersions {
+			known[version] = true
+		}
+		for _, version := range versions {
+			if !known[version] {
+				t.Fatalf("%s KnownVersions must include %s", kind, version)
+			}
+			data := map[string]any{"schema_version": version}
+			if got := SummarizeSchemaContract(kind, "artifact", data)["status"]; got != "current" {
+				t.Fatalf("%s %s must summarize as current, got %v", kind, version, got)
+			}
+		}
+	}
+
+	if !SupportsWave4SchemaVersion("1.6.0") || !SupportsWave4SchemaVersion(" 1.6.0 ") {
+		t.Fatal("SupportsWave4SchemaVersion must accept 1.6.0")
+	}
+	for _, version := range []string{"", "1.5.0", "1.2.0"} {
+		if SupportsWave4SchemaVersion(version) {
+			t.Fatalf("SupportsWave4SchemaVersion must reject %q", version)
+		}
+	}
+	for _, version := range []string{"1.5.0", "1.6.0"} {
+		if !SupportsWorkflowRefactorSchemaVersion(version) {
+			t.Fatalf("SupportsWorkflowRefactorSchemaVersion must accept %s", version)
+		}
+	}
+	for _, version := range []string{"1.4.0", "1.5.0", "1.6.0"} {
+		if !SupportsEscalationChainSchemaVersion(version) {
+			t.Fatalf("SupportsEscalationChainSchemaVersion must accept %s", version)
+		}
+	}
+
+	featureDocs := []struct {
+		kind string
+		data map[string]any
+	}{
+		{"config", map[string]any{"schema_version": "1.5.0", "testdrive": map[string]any{"binary_path": ".bin/testdrive"}}},
+		{"config", map[string]any{"schema_version": "1.5.0", "workflow": map[string]any{"pre_pr": map[string]any{"linux_ci": true}}}},
+		{"manifest", map[string]any{"schema_version": "1.1.0", "capability_packs": []any{"testdrive"}}},
+		{"profile", map[string]any{"schema_version": "1.1.0", "testdrive": map[string]any{"detected": true}}},
+	}
+	for _, tc := range featureDocs {
+		if errs := CheckVersionGatedContractFeatures(tc.kind, tc.data); len(errs) == 0 {
+			t.Fatalf("%s %v must reject Wave 4 features at an older version", tc.kind, tc.data)
+		}
+	}
+
+	frozen := map[string]string{
+		"schemas/harness-config/1.3.0.schema.json":    "9de9ffa9b439c0d885b84c2ef2cb10e96c034c74f97745e979dce463f911d0f8",
+		"schemas/harness-config/1.4.0.schema.json":    "13c524d5793f091998e9754057502afe1aeb428fec3874447a2b6bed283e2af8",
+		"schemas/harness-config/1.5.0.schema.json":    "f5b40afedeafb5b419fac0bfe67640b9040e296f3ab5546666e0ed74964de957",
+		"schemas/harness-manifest/1.1.0.schema.json":  "84da2ea9c723861398af34ae6af8d6501106e7ec93078b409dc66ae67a6f7ab2",
+		"schemas/workspace-profile/1.1.0.schema.json": "4193b8fe1ce78e7038ee6a12de13b4e1f371fabd2a5eaa5cd0fa81774058fd57",
+	}
+	for rel, want := range frozen {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(raw)
+		if got := hex.EncodeToString(sum[:]); got != want {
+			t.Fatalf("%s must remain byte-identical: got %s want %s", rel, got, want)
+		}
+	}
+}

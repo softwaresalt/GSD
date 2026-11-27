@@ -87,17 +87,23 @@ var RemovedCapabilityPacks = map[string]RemovedPackInfo{
 
 // SupportsEscalationChainSchemaVersion reports whether a config schema_version supports
 // escalation.chain and model_routing.unavailable_routes/unavailable_families (040-DL D7 R2).
-// Supported at 1.4.0 and 1.5.0; the immutable 1.3.0 mirror rejects both.
+// Supported at 1.4.0, 1.5.0, and 1.6.0; the immutable 1.3.0 mirror rejects the features.
 func SupportsEscalationChainSchemaVersion(version string) bool {
 	v := strings.TrimSpace(version)
-	return v == "1.4.0" || v == "1.5.0"
+	return v == "1.4.0" || v == "1.5.0" || v == "1.6.0"
 }
 
 // SupportsWorkflowRefactorSchemaVersion reports whether a config schema_version supports
-// 1.5.0 workflow refactor features (workflow.pr_mode, workflow.enforce_session_per_shipment,
+// workflow refactor features (workflow.pr_mode, workflow.enforce_session_per_shipment,
 // workflow.output_format_llm, test_graph.artifact_edges, and ship.cost_override_acknowledged).
 func SupportsWorkflowRefactorSchemaVersion(version string) bool {
-	return strings.TrimSpace(version) == "1.5.0"
+	v := strings.TrimSpace(version)
+	return v == "1.5.0" || v == "1.6.0"
+}
+
+// SupportsWave4SchemaVersion reports whether a config schema_version supports Wave 4 features.
+func SupportsWave4SchemaVersion(version string) bool {
+	return strings.TrimSpace(version) == "1.6.0"
 }
 
 // ContractSpec describes a versioned schema contract.
@@ -133,7 +139,7 @@ var SchemaContracts = map[string]ContractSpec{
 		SchemaFile:         "harness-manifest.schema.json",
 		VersionedSchemaDir: "harness-manifest",
 		CurrentVersion:     "1.1.0",
-		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0"},
+		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0", "1.2.0"},
 		CompatibilityModel: "versioned-contract",
 	},
 	"config": {
@@ -141,7 +147,7 @@ var SchemaContracts = map[string]ContractSpec{
 		SchemaFile:         "harness-config.schema.json",
 		VersionedSchemaDir: "harness-config",
 		CurrentVersion:     "1.3.0",
-		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"},
+		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"},
 		CompatibilityModel: "versioned-contract",
 	},
 	"profile": {
@@ -149,7 +155,7 @@ var SchemaContracts = map[string]ContractSpec{
 		SchemaFile:         "workspace-profile.schema.json",
 		VersionedSchemaDir: "workspace-profile",
 		CurrentVersion:     "1.1.0",
-		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0"},
+		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0", "1.2.0"},
 		CompatibilityModel: "versioned-contract",
 	},
 	"docs-only-check": {
@@ -482,7 +488,7 @@ func ResolveContractSchemaRelPath(kind string, data map[string]any, b *bundle.Bu
 // historical versioned mirrors whose root object allows additionalProperties (e.g., 1.3.0/1.4.0
 // harness-config mirrors rejecting 1.5.0-only workflow and test_graph blocks).
 func CheckVersionGatedContractFeatures(kind string, data map[string]any) []string {
-	if kind != "config" || data == nil {
+	if data == nil {
 		return nil
 	}
 	obs := observedSchemaVersion(data)
@@ -491,6 +497,22 @@ func CheckVersionGatedContractFeatures(kind string, data map[string]any) []strin
 		ver = strings.TrimSpace(*obs)
 	}
 	var errs []string
+	switch kind {
+	case "manifest":
+		if strings.TrimSpace(ver) != "1.2.0" && containsCapabilityPack(data, "testdrive") {
+			errs = append(errs, "capability_packs: 'testdrive' requires harness-manifest schema_version '1.2.0'")
+		}
+		return errs
+	case "profile":
+		_, hasTestdrive := data["testdrive"]
+		if strings.TrimSpace(ver) != "1.2.0" && hasTestdrive {
+			errs = append(errs, "testdrive: 'testdrive' requires workspace-profile schema_version '1.2.0'")
+		}
+		return errs
+	case "config":
+	default:
+		return nil
+	}
 	if !SupportsWorkflowRefactorSchemaVersion(ver) {
 		if _, hasWorkflow := data["workflow"]; hasWorkflow {
 			errs = append(errs, "workflow: 'workflow' requires harness-config schema_version '1.5.0'")
@@ -502,7 +524,36 @@ func CheckVersionGatedContractFeatures(kind string, data map[string]any) []strin
 			errs = append(errs, "model_routing.ship.cost_override_acknowledged: requires harness-config schema_version '1.5.0'")
 		}
 	}
+	if !SupportsWave4SchemaVersion(ver) {
+		if _, hasTestdrive := data["testdrive"]; hasTestdrive {
+			errs = append(errs, "testdrive: 'testdrive' requires harness-config schema_version '1.6.0'")
+		}
+		workflow, _ := data["workflow"].(map[string]any)
+		if workflow != nil {
+			if _, hasPrePR := workflow["pre_pr"]; hasPrePR {
+				errs = append(errs, "workflow.pre_pr: 'workflow.pre_pr' requires harness-config schema_version '1.6.0'")
+			}
+		}
+	}
 	return errs
+}
+
+func containsCapabilityPack(data map[string]any, pack string) bool {
+	if packs, ok := data["capability_packs"].([]any); ok {
+		for _, item := range packs {
+			if value, ok := item.(string); ok && value == pack {
+				return true
+			}
+		}
+	}
+	overlays, _ := data["capability_pack_overlays"].([]any)
+	for _, item := range overlays {
+		overlay, ok := item.(map[string]any)
+		if ok && overlay["pack"] == pack {
+			return true
+		}
+	}
+	return false
 }
 
 // ReadContractSchemaBytes reads the resolved contract schema JSON bytes from gsdHome (zip bundle or directory).
@@ -558,8 +609,12 @@ func SummarizeSchemaContract(kind, path string, data map[string]any) map[string]
 	switch {
 	case obs != nil && *obs == contract.CurrentVersion:
 		status = "current"
+	case kind == "config" && obs != nil && SupportsWave4SchemaVersion(*obs):
+		status = "current"
 	case kind == "config" && obs != nil && SupportsEscalationChainSchemaVersion(*obs):
 		// 1.4.0 is an additive sibling of 1.3.0 (escalation.chain, unavailable_*): both are current.
+		status = "current"
+	case (kind == "manifest" || kind == "profile") && obs != nil && *obs == "1.2.0":
 		status = "current"
 	case obs != nil && known[*obs]:
 		status = "known-legacy"
