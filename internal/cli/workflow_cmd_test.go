@@ -15,6 +15,16 @@ import (
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
 
+func TestWorkflowFormatEqualsAndLinuxFlags(t *testing.T) {
+	opts, flags, err := parseWorkflowArgs([]string{"--format=toon", "--linux-ci"}, map[string]bool{"--linux-ci": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.format != "toon" || !flags["--linux-ci"] {
+		t.Fatalf("opts=%#v flags=%#v", opts, flags)
+	}
+}
+
 func TestWorkflowCompositeOwnedPathsDigestStableForUnchangedBlob(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
