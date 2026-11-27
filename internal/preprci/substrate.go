@@ -72,7 +72,7 @@ var (
 		"go.mod": "golang", "Cargo.toml": "rust", "package.json": "nodejs", "pyproject.toml": "python",
 	}
 	excludedRoots = map[string]bool{
-		"references": true, "vendor": true, "node_modules": true, ".git": true, ".gsd": true, ".backlogit": true,
+		"references": true, "vendor": true, "node_modules": true, ".git": true, ".gsd": true, ".backlogit": true, ".bin": true,
 	}
 )
 
