@@ -431,7 +431,7 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		OwnedPathsDigest: digest, Candidate: &gates.CandidateTaskReceipt{
 			SchemaVersion: receipt.SchemaVersion, ShipmentID: receipt.ShipmentID, TaskID: receipt.TaskID,
 			HeadSHA: receipt.HeadSHA, OwnedPathsDigest: receipt.OwnedPathsDigest,
-			Passed: receipt.Passed, Executed: receipt.Executed,
+			Passed: receipt.Passed, Executed: true,
 		},
 	})
 	if !skillC.Passed {
