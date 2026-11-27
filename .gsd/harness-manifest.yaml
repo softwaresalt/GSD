@@ -153,12 +153,12 @@ artifacts:
   - path: ".github/agents/auto-mergeinstall.agent.md"
     primitive: 4
     template: "global agent definition"
-    checksum: "08a41f35dfe385bd8b6d66863cb0687f94fe4089f834ed84b4ec05cdeaa7f149"
+    checksum: "936e7e89f338d7365856d93c55312c886986e8a0230e10d5addeaa9d6b6de05c"
     note: "pre-existing, source-controlled global artifact; checksum refreshed 199-S/193.002-T (tier-routed max_subagent_tier: 2, no route-value keys); 199-S review fix rewords Subagent Depth prose; checksum refreshed 216-S/209.017-T (the retired capability pack is dropped from the add-pack list and the post-install reminders, which are renumbered; LF-normalized SHA-256 of the working-tree content)"
   - path: ".github/agents/auto-tune.agent.md"
     primitive: 4
     template: "global agent definition"
-    checksum: "4d7e9c3911586a3435a57734d715ff68e9e8b7dcbde6eb8c4f8e38d4de95f9f3"
+    checksum: "165a5bc36eeb67ed1f365d8b7ed1fdeaeba30d83d20584a27074f3497f5785d4"
     note: "pre-existing, source-controlled global artifact; checksum refreshed 199-S/193.002-T (tier-routed max_subagent_tier: 2, no route-value keys); 199-S review fix rewords Subagent Depth prose"
   - path: ".github/skills/install-harness/SKILL.md"
     primitive: 4
@@ -408,37 +408,37 @@ artifacts:
   - path: ".github/agents/subagents/architecture-strategist.agent.md"
     primitive: 7
     template: "agents/review/architecture-strategist.agent.md.tmpl"
-    checksum: "ef0decd3b48444fcee6c8f9e208468faae4938e275cc964145a8214789c7adcf"
+    checksum: "201e0561adaf6f4193ce7b82dc221253375c37b416d825dc95007af5249506e3"
     note: "installed 156-S/148.004-T (U4, 336F3AB7): always-on review persona, resolves the plan-review/SKILL.md L255 DANGLING reference. TIER_1_REASONING_EFFORT='' (unset), TIER_1_PROVIDER='' (unset), TIER_1_FAMILY='gpt-5.6-luna' bound from config.model_routing.tier1. Zero unresolved named placeholders except the closed EXEMPT_OUTPUT_SCHEMA_EXEMPLARS allow-list (D8-D): {{file_path}}, each retained verbatim inside a fenced JSON output-schema block. Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/learnings-researcher.agent.md"
     primitive: 7
     template: "agents/research/learnings-researcher.agent.md.tmpl"
-    checksum: "807cc55275672a75a17108bc87fa2b5ecfe7a872a6929551231d799701e1ad5c"
+    checksum: "08cd96391f5213118a2a4f4634318652ce644c83c4190efbb0f41526153d8abf"
     note: "installed 156-S/148.004-T (U4, 336F3AB7): always-on review persona, resolves the plan-review/SKILL.md L255 DANGLING reference. RK-D: sourced from templates/agents/research/, not templates/agents/review/ -- the trap this unit exists to avoid. DOCS_COMPOUND bound to 'docs/compound' (matches variables_used below). Zero unresolved named placeholders (no output-schema exemplars in this template). Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/python-reviewer.agent.md"
     primitive: 7
     template: "agents/review/technology-reviewer.agent.md.tmpl"
-    checksum: "197766c8b9258287e8a03e3d4477bfaa5db33e45ddfb140762218f38510bcfca"
+    checksum: "ca09df6300dff433c5620945c7749a9566a3498d958098b703a9f65a018b347c"
     note: "installed 156-S/148.005-T (U5, 336F3AB7): security/parity review persona, resolves the plan-review/SKILL.md L255 DANGLING reference (python-reviewer entry). RK-I: installed filename intentionally differs from the template basename (technology-reviewer.agent.md.tmpl -> python-reviewer.agent.md) per install-harness/SKILL.md L1203's language-mapping convention; this is NOT drift, and the `template:` field above records the true source explicitly so a future provenance/checksum check does not misread the pair. PRIMARY_LANGUAGE='Python', PRIMARY_LANGUAGE_LOWER='python' bound from .gsd/harness-manifest.yaml variables_used below. LANGUAGE_SAFETY_CHECKS/LANGUAGE_IDIOM_CHECKS/LANGUAGE_ERROR_HANDLING_CHECKS/LANGUAGE_PERFORMANCE_CHECKS bound verbatim to the D8-B pinned content from docs/plans/2026-08-27-policy-registry-and-review-persona-layer-plan.md (byte-for-byte, no paraphrasing). TIER_1_REASONING_EFFORT='' (unset), TIER_1_PROVIDER='' (unset), TIER_1_FAMILY='gpt-5.6-luna' bound from config.model_routing.tier1. Frontmatter `name` and self-references correctly resolve to 'Python Reviewer' (no residual technology-reviewer identity string; only the expected footer 'Template: technology-reviewer.agent.md.tmpl' provenance line remains, which is correct per RK-I). Zero unresolved named placeholders except the closed EXEMPT_OUTPUT_SCHEMA_EXEMPLARS allow-list (D8-D): {{file_path}}, {{line_number}}. Written LF-only and checksum computed with SHA-256 over the raw LF file bytes. Checksum refreshed 162-S/154.004-T (SHIP-4, F0ADCC03, Decision F2): the Behavioral Constraints style-guide-reference bullet now reads 'when it is present in this composed workspace' with an explicit 'when it is not present, degrade to generic coding-discipline guidance' fallback clause, so the persona never cites an absent python.instructions.md; the {{PRIMARY_LANGUAGE_LOWER}} placeholder is retained (F2 keeps it, it is correct). python.instructions.md remains absent in this repository per F1-SCOPE (composition-time-only, not retroactive) — F2 alone closes F0ADCC03 here. Template and mirror amended together; coverage asserted in tests/test_technology_reviewer_coinstallation_contract.py (M5, RENDER)."
   - path: ".github/agents/subagents/security-reviewer.agent.md"
     primitive: 7
     template: "agents/review/security-reviewer.agent.md.tmpl"
-    checksum: "80b72c5ea84e26d3f7979420fcb9d7cf9b48a4ee1ba466ae4ed98c55f93865b3"
+    checksum: "c4b12f1ab8f1301edd29a1b23540502a6b2fed85a685cdaab421d4edb47a526b"
     note: "installed 156-S/148.005-T (U5, 336F3AB7): security/parity review persona, resolves the review/SKILL.md L265 DANGLING reference. SECURITY_REVIEW_PATTERNS synthesized per install-harness/SKILL.md L354's own Python example (file path patterns auth*.py/permission*.py/middleware*.py/views.py/api.py; content keywords login/token/password/permission/role/secret/key/credential) -- restricted to the same example already given in the skill's own resolution notes, no additional fabrication. TIER_2_REASONING_EFFORT='' (unset), TIER_2_PROVIDER='' (unset), TIER_2_FAMILY='claude-sonnet-5' bound from config.model_routing.tier2 (legacy string form). Zero unresolved named placeholders except the closed EXEMPT_OUTPUT_SCHEMA_EXEMPLARS allow-list (D8-D): {{file_path}}, {{line_number}}. Written LF-only and checksum computed with SHA-256 over the raw LF file bytes. Checksum refreshed 162-S/154.001-T (SHIP-4, BA035180): removed the purpose-based finding-suppression bullet ('Issues that are out of scope for the diff's declared purpose') from the Confidence Threshold 'do not report' list and added a new '## Scope Disposition' section stating REPORT FIRST, CLASSIFY SCOPE AFTERWARDS and naming the P-021 deferred-scope-expansion capture channel as the disposition path for an out-of-scope security finding; the concrete-location requirement (Behavioral Constraints) and the confidence requirement (0.60 threshold) are retained verbatim per binding H1. Template and mirror amended together; both re-verified LF-only, checksum recomputed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/security-lens-reviewer.agent.md"
     primitive: 7
     template: "agents/review/security-lens-reviewer.agent.md.tmpl"
-    checksum: "5f6301949d7c3eedf707622fb4a0f917a5c6a1516d18255796f992780290530a"
+    checksum: "5ad371f419d3bc0ca87a6bf5d88f30cb5e209050cdf5d581d9ed12ebea1a2976"
     note: "installed 156-S/148.005-T (U5, 336F3AB7): security/parity review persona, resolves the plan-review/SKILL.md L255 DANGLING reference. TIER_2_REASONING_EFFORT='' (unset), TIER_2_PROVIDER='' (unset), TIER_2_FAMILY='claude-sonnet-5' bound from config.model_routing.tier2 (legacy string form). Zero unresolved named placeholders (no output-schema exemplars in this template). Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/agent-native-parity-reviewer.agent.md"
     primitive: 7
     template: "agents/review/agent-native-parity-reviewer.agent.md.tmpl"
-    checksum: "b8d7422e6f1af218358a0ddb95ff8e8d8ca828ad6648c7978ae9b89698202cec"
+    checksum: "aa1a7909ff8345794d976a7c5c5169c4b3f561ab74dca97c5fc1aa3d9a34839a"
     note: "installed 156-S/148.005-T (U5, 336F3AB7): security/parity review persona, resolves the plan-review/SKILL.md L255 DANGLING reference. TIER_1_REASONING_EFFORT='' (unset), TIER_1_PROVIDER='' (unset), TIER_1_FAMILY='gpt-5.6-luna' bound from config.model_routing.tier1. Zero unresolved named placeholders except the closed EXEMPT_OUTPUT_SCHEMA_EXEMPLARS allow-list (D8-D): {{file_path}}, {{line_number}}. Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/template-integrity-reviewer.agent.md"
     primitive: 7
     template: "agents/review/template-integrity-reviewer.agent.md.tmpl"
-    checksum: "e2e9db936bcb1f8b5e757785d39cbbcd102f9b4f7960e0b4cab768cd7e0f01e9"
+    checksum: "6d0614b54bec4f178b5cefdd6043415a4b36938bace71e50f6d1b68e97d5e09f"
     note: "installed 156-S/148.006-T (U6, 336F3AB7): domain review persona, resolves the review/SKILL.md L265 DANGLING reference. TIER_1_REASONING_EFFORT='' (unset), TIER_1_PROVIDER='' (unset), TIER_1_FAMILY='gpt-5.6-luna' bound from config.model_routing.tier1. Zero unresolved named placeholders except the closed EXEMPT_OUTPUT_SCHEMA_EXEMPLARS allow-list (D8-D): {{file_path}}, {{line_number}}. Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/evidence-consistency-reviewer.agent.md"
     primitive: 7
@@ -453,17 +453,17 @@ artifacts:
   - path: ".github/agents/subagents/concurrency-reviewer.agent.md"
     primitive: 7
     template: "agents/review/concurrency-reviewer.agent.md.tmpl"
-    checksum: "91b1bd33c0299782297f14a64b46f85ac308573e6d431422b7b62707aba813ea"
+    checksum: "cd793af970bb31d82a8064fa4db85efe01f87d8e1e226cc62b301e35e808a2b7"
     note: "installed 156-S/148.006-T (U6, 336F3AB7): domain review persona. CONCURRENCY_PATTERNS bound to the D8-A verbatim pin 'asyncio, task, queue, thread, process' -- copied, not synthesized, from internal/verify_workspace.py _language_defaults('python')['concurrency_patterns'] (L2200), wired at L2885; cross-checked live against the resolver at execution time, exact match, no HARD STOP. TIER_1_REASONING_EFFORT='' (unset), TIER_1_PROVIDER='' (unset), TIER_1_FAMILY='gpt-5.6-luna' bound from config.model_routing.tier1. Zero unresolved named placeholders except the closed EXEMPT_OUTPUT_SCHEMA_EXEMPLARS allow-list (D8-D): {{file_path}}, {{line_number}}. Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/correctness-reviewer.agent.md"
     primitive: 7
     template: "agents/review/correctness-reviewer.agent.md.tmpl"
-    checksum: "7877c3cad7a6e2536f21d9668f37d339aeacbee99fb0eb867f5ffcc34a8d85ea"
+    checksum: "70d15ac171a4e92c24e277639498229a1d38bf11f6db432c5e9457a0ec4cca4e"
     note: "installed 156-S/148.006-T (U6, 336F3AB7): always-on review persona ADDED by the 2026-08-28 D5 correction -- installed install-harness/SKILL.md L1200-L1201 designates this persona 'Always-on'; installed tune-harness/SKILL.md L462-L469 classifies its absence as local-first review drift. Cited by bare filename (not installed path) in both skills, which is why the original path-shaped-grep audit missed the reader and misclassified this persona as excluded under Law-2 (031-DL) -- corrected here: the exclusion set is now EMPTY. TIER_1_REASONING_EFFORT='' (unset), TIER_1_PROVIDER='' (unset), TIER_1_FAMILY='gpt-5.6-luna' bound from config.model_routing.tier1. Zero unresolved named placeholders except the closed EXEMPT_OUTPUT_SCHEMA_EXEMPLARS allow-list (D8-D): {{file_path}}, {{line_number}}. Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/maintainability-reviewer.agent.md"
     primitive: 7
     template: "agents/review/maintainability-reviewer.agent.md.tmpl"
-    checksum: "5540a782c45bb1952d1455e37fcf1b4c06250604f99b09fbe2418ff068b10c80"
+    checksum: "0b4da29985ee425f7d07325fd952a463f4f75c33d83f42ea9c92a87d6f408e0c"
     note: "installed 156-S/148.006-T (U6, 336F3AB7): always-on review persona ADDED by the 2026-08-28 D5 correction -- installed install-harness/SKILL.md L1200-L1201 designates this persona 'Always-on'; installed tune-harness/SKILL.md L462-L469 classifies its absence as local-first review drift. Cited by bare filename (not installed path) in both skills, which is why the original path-shaped-grep audit missed the reader and misclassified this persona as excluded under Law-2 (031-DL) -- corrected here: the exclusion set is now EMPTY. TIER_1_REASONING_EFFORT='' (unset), TIER_1_PROVIDER='' (unset), TIER_1_FAMILY='gpt-5.6-luna' bound from config.model_routing.tier1. Zero unresolved named placeholders except the closed EXEMPT_OUTPUT_SCHEMA_EXEMPLARS allow-list (D8-D): {{file_path}}, {{line_number}}. Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/instructions/backlogit-sql-schema.instructions.md"
     primitive: 1
