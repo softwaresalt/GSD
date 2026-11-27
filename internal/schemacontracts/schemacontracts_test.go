@@ -87,6 +87,27 @@ func TestCarryForwardSchemaSharedFixtures(t *testing.T) {
 	}
 }
 
+func TestWave4VersionedSchemaResolution(t *testing.T) {
+	root := repoRoot(t)
+	for _, tc := range []struct {
+		kind      string
+		version   string
+		schemaDir string
+	}{
+		{kind: "config", version: "1.6.0", schemaDir: "harness-config"},
+		{kind: "manifest", version: "1.2.0", schemaDir: "harness-manifest"},
+		{kind: "profile", version: "1.2.0", schemaDir: "workspace-profile"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			data := map[string]any{"schema_version": tc.version}
+			want := filepath.Join(root, "schemas", tc.schemaDir, tc.version+".schema.json")
+			if got := ResolveContractSchemaPath(tc.kind, root, data); got != want {
+				t.Fatalf("ResolveContractSchemaPath(%s, %s) = %q, want %q", tc.kind, tc.version, got, want)
+			}
+		})
+	}
+}
+
 func TestSchemaContractsSummaryAndMigrations(t *testing.T) {
 	home := version.Home()
 	data := map[string]any{
