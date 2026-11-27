@@ -68,3 +68,13 @@ packs:
     mcp_requirements: ["kbdb"]
     default_in_preset: ["full"]
     retrieval_enforced: true
+
+  - id: "testdrive"
+    title: "Testdrive"
+    purpose: "Optional workspace-contained post-build runtime validator"
+    primitive_impact: [7, 10]
+    eligibility_signals:
+      - ".bin/testdrive or .bin/testdrive.exe exists"
+    overlay_instruction: ""
+    mcp_requirements: []
+    default_in_preset: []

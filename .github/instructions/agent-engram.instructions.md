@@ -15,6 +15,9 @@ defers pack-specific mechanics to this file: use Engram for code structure, symb
 and history. Honor that coordinator's safeguards (pack deferral, direct-search exemptions, per-phase
 health reuse, internal-first / no-public-web) in addition to the rules below.
 
+
+> **Capability health skip.** Treat a one-line `CAPABILITY_HEALTH:` prompt header as the primary zero-I/O `0ms` signal. If it is `DEGRADED` or `UNAVAILABLE`, skip pack calls for that turn. Top-level coordinators may inspect only case-insensitive `projections[*].health.status` (`degraded`, `unavailable`, or `healthy: false`) in `.gsd/runtime/capability-health-cache.json`; never read raw multi-MB cache files and never probe `.gsd/runtime/capability-health.json`.
+
 ## Required Tool Surface
 
 The workspace should expose an engram-style tool surface for these behaviors:

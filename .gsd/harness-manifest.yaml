@@ -268,7 +268,7 @@ artifacts:
   - path: ".github/skills/runtime-verification/SKILL.md"
     primitive: 10
     template: "skills/runtime-verification/SKILL.md.tmpl"
-    checksum: "af8a143a5c8b853fe7a20bdbf22c59cbb3a017f8b9c6eb4139d0a5409f1f2736"
+    checksum: "27f3c373f3ba53a1a70a58d7afd518500b2c40d804b9e246c459e926aa2315e4"
     note: "installed by scoped merge-install (stash 8AC574F1) closing a pre-existing install gap: this skill is invoked by the installed pipeline agents but had never been rendered into this dogfood workspace, so every invocation was a dangling reference; the template's leading `## ` title was promoted to `# ` so the installed artifact satisfies MD041/MD025/MD001 per P-008; written LF-only and checksum computed with S    HA-256 over the raw LF file bytes; checksum refreshed 199-S/193.003-T (skill name: frontmatter key); checksum refreshed 216-S/209.016-T (agent-intercom removal: Required Protocol intercom paragraph replaced by session-output reporting and the channel-neutral wait rule; template and mirror changed atomically)"
   - path: ".github/skills/shipment-reconcile/SKILL.md"
     primitive: 4
@@ -293,12 +293,12 @@ artifacts:
   - path: ".github/instructions/agent-engram.instructions.md"
     primitive: 1
     template: "instructions/agent-engram.instructions.md.tmpl"
-    checksum: "b2d1c48f4c6f2bab0780e7750100495ddf3bb39d93b5d2f0b33ecb28172f3e91"
+    checksum: "0496404efbb070d01ed78035691168f13b5dcbd98c38249e3fd65d69e62dd383"
     note: "agent-engram capability pack overlay instruction"
   - path: ".github/instructions/kbdb.instructions.md"
     primitive: 1
     template: "instructions/kbdb.instructions.md.tmpl"
-    checksum: "cfc1ee1cb3e96dc69a7ebdb4772d0a5871280095e7569d620b65fe201524ad88"
+    checksum: "4168de94ad08c276eb32b643a56659750c0799e854f33d10f6b5e44f74b7690e"
     note: "kbdb capability pack overlay instruction (renamed from graphtor-docs, 045-DL; vars resolved: KBDB_SOURCES_PATH=.kbdb/config/sources.yaml, KBDB_BINARY_PATH=.kbdb/bin/kbdb.exe)"
   - path: ".github/instructions/backlogit.instructions.md"
     primitive: 1
@@ -323,12 +323,12 @@ artifacts:
   - path: ".github/instructions/copilot-code-review.instructions.md"
     primitive: 7
     template: "instructions/copilot-code-review.instructions.md.tmpl"
-    checksum: "91a77136ded2e3728a13096c218161de57640057bc1f1d52691c6a60a5ca820a"
+    checksum: "bd92c5e2e2de0a190963ee554a7f61274cea463b8c163f1d3d3b5d88a6459fb1"
     note: "GitHub Copilot code-review focus instruction (086-S); GitHub-conditional, base-branch activated; checksum refreshed 143-S/134.010-T (HARNESS_ENFORCED_SUMMARY bumped from P-001-through-P-019 to P-001-through-P-021 in the manifest variables map to cover the newly authored P-021; this bump also corrects a pre-existing stale P-020 omission that had never been added to the range — disclosed here as a mechanical consequence of the C1 same-contract-surface test per hardening H10, not a silent scope creep; the template itself is unchanged, only the manifest variable changed; full re-render is byte-identical and incidentally also restores a single blank line before 'De-prioritizing is not suppression' that pre-existing dogfood drift had dropped)"
   - path: ".github/instructions/capability-pack-enforcement.instructions.md"
     primitive: 6
     template: "instructions/capability-pack-enforcement.instructions.md.tmpl"
-    checksum: "c90601df4145ee144cd2a945ac159793a0cd13d7a66656f6b718f63d8f1abe27"
+    checksum: "1eae5aee651ecb6776688bfb7f21772a179d1690cf2f9e1ef0994b7b296e8556"
     note: "capability-pack usage-enforcement coordinator (075-F/087-S); routes retrieval-enforced packs (agent-engram, kbdb) with safeguard invariants; checksum is EOL-normalized (LF)"
   - path: ".github/instructions/output-timestamps.instructions.md"
     primitive: 7
@@ -378,7 +378,7 @@ artifacts:
   - path: ".github/instructions/escalation-protocol.instructions.md"
     primitive: 5
     template: "instructions/escalation-protocol.instructions.md.tmpl"
-    checksum: "199330db73b7fd27c9e089262a5d731fc92af3b788b60052daae4a5c3a03545f"
+    checksum: "34f03efe76a38d5635647dd47a5959797fc58052f6757ee5e602abfb80e01066"
     note: "telemetry-driven auto-escalation protocol instruction (P-013.6, installed 106.001-T/106.003-T, 110-S); either-agent install condition (Stage or Ship present), distinct from the two-agent-only role-enforcement gate; vars resolved ESCALATION_FAMILY=gpt-5.6-sol, ESCALATION_PROVIDER=openai, ESCALATION_REASONING_EFFORT=high; checksum refreshed 121-S/113.003-T (F02FD596: nested per-role escalation precedence -- <role>.escalation -> legacy flat (DEPRECATED) -> tier3 -- both-present AMBIGUOUS fail-closed (H2), and role-scoped ESCALATION_DEGRADED same-route guard (H3); this workspace declares no nested override so ESCALATION_FAMILY/PROVIDER/REASONING_EFFORT above remain this workspace's currently-resolved legacy-flat values); checksum refreshed 116-S adversarial/Copilot remediation (analysis/handoff wording; no post-threshold re-execution); checksum refreshed again on PR #348 Copilot review round 4 fix (Escalation-Payload Contract table gained a `resolved_escalation_route` field -- the `(model_family, model_provider, reasoning_effort)` tuple actually resolved for the handoff -- and the Terminal Engram Handoff section now names that field explicitly instead of a bare 'the payload'; checksum computed from the LF-normalized (.gitattributes eol=lf) committed git blob via `git cat-file -p :<path>`, verified identical to the raw working-tree read per the same procedure established in 115-S); checksum refreshed 200-S/194.011-T (194-F C6b): payload contract gains the separate resolved_escalation_context_tier row (resolved_escalation_route tuple unchanged), ESCALATION_DEGRADED notes context_tier is excluded from the same-route comparison, Terminal Engram Handoff records both fields; template and mirror changed atomically (checksum over the LF staged blob); checksum refreshed 239-S/232.006-T (040-DL D7 R2): resolution section documents gsd routing resolve with --unavailable runtime chain advancement, ordered escalation.chain (1..3 levels, schema 1.4.0), chain-exhausted/route-unavailable ESCALATION_DEGRADED causes, extended AMBIGUOUS_ESCALATION_CONFIG and ROUTING_ESCALATION_CHAIN_INVALID guards; mirror drops stale gpt-6-sol/claude-opus-5.5 claims in favor of current .gsd/config.yaml routes; template and mirror changed atomically (checksum over the LF-normalized mirror bytes)"
   - path: ".github/instructions/concurrency.instructions.md"
     primitive: 5
@@ -468,12 +468,12 @@ artifacts:
   - path: ".github/instructions/backlogit-sql-schema.instructions.md"
     primitive: 1
     template: "instructions/backlogit-sql-schema.instructions.md.tmpl"
-    checksum: "ca2c5c7f85b12945b47df6fec91838ca9036e05dd7aa5a3abc83dacca827cd6f"
+    checksum: "bc406b7cc0c94fc411d305e3722ea10f2a578f99398a67263ea9345e1ebc17ca"
     note: "installed 2026-10-24 tune-harness 1.6.0 (TUNE-015): backlogit SQL schema reference instruction rendered with BACKLOG_DIRECTORY=.backlogit; LF-only SHA-256"
   - path: ".github/instructions/backlogit-yaml-header-tooling.instructions.md"
     primitive: 1
     template: "instructions/backlogit-yaml-header-tooling.instructions.md.tmpl"
-    checksum: "d5399a2ac5b67c5ae02ca3959f8a7284ed479c883728467c5337372af0d54b85"
+    checksum: "1b4160c35f6f70dd51c7c1174b8dc966cf9a3008ad460bce65024d1323006388"
     note: "installed 2026-10-24 tune-harness 1.6.0 (TUNE-015): backlogit YAML header tooling reference instruction rendered with BACKLOG_DIRECTORY=.backlogit; LF-only SHA-256"
   - path: ".github/prompts/stage-grouping-analysis.prompt.md"
     primitive: 6
@@ -518,7 +518,7 @@ artifacts:
   - path: ".github/skills/evolve/SKILL.md"
     primitive: 1
     template: "skills/evolve/SKILL.md.tmpl"
-    checksum: "f73a09cd76cdd566062ceb8118ce1baf53bbd7619096050b1a4a4ec793f21cb0"
+    checksum: "412f2033d7615a6661d36527d0c43bbdbed9d130d93758ed78a9e039a1920928"
     note: "installed 212.002-T (core harness consolidation U2): rendered from the core template; LF-only SHA-256 over raw file bytes"
   - path: ".github/skills/harness-doctor/SKILL.md"
     primitive: 7
@@ -588,7 +588,7 @@ artifacts:
   - path: ".github/instructions/adversarial-review.instructions.md"
     primitive: 7
     template: "instructions/adversarial-review.instructions.md.tmpl"
-    checksum: "df8e9102fe2ff445fefeebb3da66c06ced49254e0dc30c74670b3dfef4b812ca"
+    checksum: "f991df79afd8adbf65aee108bc5cbceedc452522b1ca19c452291c4afeb59e54"
     note: "installed 212.002-T (core harness consolidation U2): core instruction rendered from template; LF-only SHA-256 over raw file bytes"
   - path: ".github/agents/subagents/adversarial-review.agent.md"
     primitive: 7
@@ -616,6 +616,7 @@ artifacts:
     checksum: "6003523b8942bbe411c046103d886c1d6554c7af66600bf9e0a2438a5e92bba5"
     note: "installed 243-S/236.006-T (4CBA8629): /gsd-dark-mode prompt shim rendered from prompts/gsd-dark-mode.prompt.md.tmpl; LF-only SHA-256 over raw file bytes"
 variables_used:
+  TESTDRIVE_BINARY_PATH: ".bin/testdrive"
   KBDB_SOURCES_PATH: ".kbdb/config/sources.yaml"
   KBDB_BINARY_PATH: ".kbdb/bin/kbdb.exe"
   PROJECT_NAME: "gsd"
@@ -666,7 +667,7 @@ variables_used:
   ALT_REVIEW_PROVIDER: "none"
   ALT_REVIEW_FAMILY: "none"
   ANCHOR_REVIEW_PROVIDER: "openai"
-  ANCHOR_REVIEW_FAMILY: "gpt-6.1-sol"
+  ANCHOR_REVIEW_FAMILY: "gpt-6.2-sol"
   ANCHOR_REVIEW_REASONING_EFFORT: "high"
   AGENTIC_CONFIG_GLOB: ".github/**,.vscode/**"
   FILE_EXT: "go"
