@@ -293,7 +293,7 @@ artifacts:
   - path: ".github/instructions/agent-engram.instructions.md"
     primitive: 1
     template: "instructions/agent-engram.instructions.md.tmpl"
-    checksum: "0496404efbb070d01ed78035691168f13b5dcbd98c38249e3fd65d69e62dd383"
+    checksum: "849df2801a0c0ed29ede96942f24dd0e14640376cd68afee6b34c907fd09cc8b"
     note: "agent-engram capability pack overlay instruction"
   - path: ".github/instructions/kbdb.instructions.md"
     primitive: 1
@@ -468,12 +468,12 @@ artifacts:
   - path: ".github/instructions/backlogit-sql-schema.instructions.md"
     primitive: 1
     template: "instructions/backlogit-sql-schema.instructions.md.tmpl"
-    checksum: "bc406b7cc0c94fc411d305e3722ea10f2a578f99398a67263ea9345e1ebc17ca"
+    checksum: "922f9a70f6b8a9c9f18130d2b603b0b898158c33cb5d5d4472a1497b78e8e537"
     note: "installed 2026-10-24 tune-harness 1.6.0 (TUNE-015): backlogit SQL schema reference instruction rendered with BACKLOG_DIRECTORY=.backlogit; LF-only SHA-256"
   - path: ".github/instructions/backlogit-yaml-header-tooling.instructions.md"
     primitive: 1
     template: "instructions/backlogit-yaml-header-tooling.instructions.md.tmpl"
-    checksum: "1b4160c35f6f70dd51c7c1174b8dc966cf9a3008ad460bce65024d1323006388"
+    checksum: "96c82634673452bb972b6a674b37f90a984f587fa2f2ea41a979ca106e193f1a"
     note: "installed 2026-10-24 tune-harness 1.6.0 (TUNE-015): backlogit YAML header tooling reference instruction rendered with BACKLOG_DIRECTORY=.backlogit; LF-only SHA-256"
   - path: ".github/prompts/stage-grouping-analysis.prompt.md"
     primitive: 6
