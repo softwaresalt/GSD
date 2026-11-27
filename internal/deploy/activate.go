@@ -7,7 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
@@ -22,6 +25,20 @@ const ActivationIntentSchemaVersion = "1.0.0"
 
 // ErrActivationLocked reports that another install/update operation holds .runtime-activate.lock.
 var ErrActivationLocked = errors.New("workspace runtime activation lock is already held by another operation")
+
+var activationPathSequence atomic.Uint64
+
+var activationWindowsBackoffs = []time.Duration{
+	5 * time.Millisecond,
+	10 * time.Millisecond,
+	20 * time.Millisecond,
+	40 * time.Millisecond,
+	80 * time.Millisecond,
+	150 * time.Millisecond,
+	250 * time.Millisecond,
+	400 * time.Millisecond,
+	600 * time.Millisecond,
+}
 
 // ActivationIntent is the durable activation journal written to <gsdDir>/activation-intent.json before binary/manifest swap.
 type ActivationIntent struct {
@@ -89,10 +106,12 @@ func resolveContainedBackupPath(gsdDir, candidate string) (string, error) {
 	if rErr != nil || !isCleanSingleName(rel) {
 		return "", fmt.Errorf("%w: backup path %q escapes %s", ops.ErrPathEscape, candidate, gsdAbs)
 	}
-	if info, lErr := os.Lstat(abs); lErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return "", fmt.Errorf("%w: backup path %q is not a regular file", ops.ErrPathEscape, abs)
-		}
+	exists, lErr := lstatRegularActivationPath(abs)
+	if lErr != nil {
+		return "", lErr
+	}
+	if !exists {
+		return abs, nil
 	}
 	return abs, nil
 }
@@ -150,7 +169,7 @@ func validateActivationIntent(gsdDir string, intent ActivationIntent) (prevExeBa
 // SweepStaleExecutableBackups removes unlocked .gsd/gsd*.bak files left from prior in-use replacements,
 // skipping all sweep deletions whenever an uncommitted activation-intent.json is present.
 func SweepStaleExecutableBackups(gsdDir string) {
-	if _, err := os.Lstat(filepath.Join(gsdDir, bundle.ActivationIntentFilename)); err == nil {
+	if _, err := os.Lstat(filepath.Join(gsdDir, bundle.ActivationIntentFilename)); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
 	entries, err := os.ReadDir(gsdDir)
@@ -158,13 +177,15 @@ func SweepStaleExecutableBackups(gsdDir string) {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() {
+		if !e.Type().IsRegular() {
 			continue
 		}
 		name := e.Name()
 		lower := strings.ToLower(name)
-		if strings.HasPrefix(lower, "gsd") && strings.HasSuffix(lower, ".bak") {
-			_ = os.Remove(filepath.Join(gsdDir, name))
+		if (strings.HasPrefix(lower, "gsd") && strings.HasSuffix(lower, ".bak")) ||
+			(strings.Contains(lower, ".gsd-del-") && strings.HasSuffix(lower, ".tmp")) ||
+			(strings.Contains(lower, ".gsd-old-") && strings.HasSuffix(lower, ".tmp")) {
+			_ = ops.RemoveFileVacatePath(filepath.Join(gsdDir, name))
 		}
 	}
 }
@@ -202,24 +223,111 @@ func isIntentCommittedOnDisk(gsdDir string, intent ActivationIntent, curRM *Runt
 }
 
 func removeOrQuarantineExecutable(gsdDir, targetExe string) error {
-	if err := os.Remove(targetExe); err == nil || errors.Is(err, fs.ErrNotExist) {
+	info, err := os.Lstat(targetExe)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	quarantine := filepath.Join(gsdDir, fmt.Sprintf("%s.uncommitted.%d.bak", platformExecutableName(), time.Now().UnixNano()))
-	return os.Rename(targetExe, quarantine)
-}
-
-func syncFileContents(path string) error {
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
-	sErr := f.Sync()
-	cErr := f.Close()
-	if sErr != nil {
-		return sErr
+	if !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return fmt.Errorf("%w: executable %s is not a regular file", ops.ErrPathEscape, targetExe)
 	}
-	return cErr
+	seq := activationPathSequence.Add(1)
+	quarantine := filepath.Join(gsdDir, fmt.Sprintf("%s.uncommitted.%d-%d.bak", filepath.Base(targetExe), time.Now().UnixNano(), seq))
+	if err := ops.RenameFileReplaceAtomic(targetExe, quarantine); err != nil {
+		return err
+	}
+	if err := ops.RemoveFileVacatePath(quarantine); err != nil {
+		return fmt.Errorf("remove quarantined executable %s: %w", quarantine, err)
+	}
+	return nil
+}
+
+func rollbackActivationBundle(verZipDst, priorBundleBakAbs string, createdTargetBundle bool) error {
+	if priorBundleBakAbs != "" {
+		if err := ops.RemoveFileVacatePath(verZipDst); err != nil {
+			return fmt.Errorf("vacate target bundle %s for rollback: %w", verZipDst, err)
+		}
+		if err := ops.RenameFileReplaceAtomic(priorBundleBakAbs, verZipDst); err != nil {
+			return fmt.Errorf("restore prior bundle %s -> %s: %w", priorBundleBakAbs, verZipDst, err)
+		}
+		return nil
+	}
+	if createdTargetBundle {
+		if err := ops.RemoveFileVacatePath(verZipDst); err != nil {
+			return fmt.Errorf("remove newly created bundle %s during rollback: %w", verZipDst, err)
+		}
+	}
+	return nil
+}
+
+func syncFileContents(path string) error {
+	for attempt := 0; ; attempt++ {
+		info, statErr := lstatActivationPathWithWindowsRetry(path)
+		if statErr != nil {
+			return statErr
+		}
+		if !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return fmt.Errorf("%w: staged executable %s is not a regular file", ops.ErrPathEscape, path)
+		}
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err == nil {
+			sErr := f.Sync()
+			cErr := f.Close()
+			if sErr != nil {
+				return sErr
+			}
+			return cErr
+		}
+		var errno syscall.Errno
+		if info.Mode().Perm()&0o200 == 0 || runtime.GOOS != "windows" ||
+			!errors.As(err, &errno) || (errno != 5 && errno != 32 && errno != 33) ||
+			attempt >= len(activationWindowsBackoffs) {
+			return err
+		}
+		time.Sleep(activationWindowsBackoffs[attempt])
+	}
+}
+
+func lstatActivationPathWithWindowsRetry(path string) (fs.FileInfo, error) {
+	for attempt := 0; ; attempt++ {
+		info, err := os.Lstat(path)
+		var errno syscall.Errno
+		if err == nil || errors.Is(err, fs.ErrNotExist) || runtime.GOOS != "windows" ||
+			!errors.As(err, &errno) || (errno != 5 && errno != 32 && errno != 33) ||
+			attempt >= len(activationWindowsBackoffs) {
+			return info, err
+		}
+		time.Sleep(activationWindowsBackoffs[attempt])
+	}
+}
+
+func lstatRegularActivationPath(path string) (bool, error) {
+	info, err := lstatActivationPathWithWindowsRetry(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return false, fmt.Errorf("%w: %s is not a regular file", ops.ErrPathEscape, path)
+	}
+	return true, nil
+}
+
+func activationSiblingTempPath(path, marker string) (string, error) {
+	clean := filepath.Clean(path)
+	base := filepath.Base(clean)
+	if strings.TrimSpace(path) == "" || clean == "." || clean == ".." ||
+		base == "." || base == ".." || base == string(filepath.Separator) ||
+		strings.ContainsAny(base, `/\:`) {
+		return "", fmt.Errorf("%w: unsafe activation temporary path %q", ops.ErrPathEscape, path)
+	}
+	seq := activationPathSequence.Add(1)
+	return filepath.Join(filepath.Dir(clean), fmt.Sprintf(".%s.%s-%d-%d-%d.tmp",
+		base, marker, os.Getpid(), time.Now().UnixNano(), seq)), nil
 }
 
 func ensureSafeStagingRoot(gsdDir string) (string, error) {
@@ -298,7 +406,7 @@ func RecoverInterruptedActivation(gsdDir string) error {
 
 func recoverInterruptedActivationWithPreserve(gsdDir, preserveStageDir string) error {
 	intentPath := filepath.Join(gsdDir, bundle.ActivationIntentFilename)
-	info, err := os.Lstat(intentPath)
+	info, err := lstatActivationPathWithWindowsRetry(intentPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			if _, lErr := os.Lstat(filepath.Join(gsdDir, "staging")); lErr == nil {
@@ -343,13 +451,21 @@ func recoverInterruptedActivationWithPreserve(gsdDir, preserveStageDir string) e
 		if err := writeRuntimeSHA256Sums(gsdDir, verZipName, curRM.BundleSHA256, curRM.ExecutableSHA256); err != nil {
 			return fmt.Errorf("write SHA256SUMS during roll-forward: %w", err)
 		}
+		var cleanupErr error
 		if prevExeBakAbs != "" {
-			_ = os.Remove(prevExeBakAbs)
+			if err := ops.RemoveFileVacatePath(prevExeBakAbs); err != nil {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove executable backup %s during roll-forward: %w", prevExeBakAbs, err))
+			}
 		}
 		if priorBundleBakAbs != "" {
-			_ = os.Remove(priorBundleBakAbs)
+			if err := ops.RemoveFileVacatePath(priorBundleBakAbs); err != nil {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove bundle backup %s during roll-forward: %w", priorBundleBakAbs, err))
+			}
 		}
-		if err := os.Remove(intentPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if cleanupErr != nil {
+			return cleanupErr
+		}
+		if err := ops.RemoveFileVacatePath(intentPath); err != nil {
 			return err
 		}
 		return ops.SyncDirectoryDurable(gsdDir)
@@ -357,9 +473,17 @@ func recoverInterruptedActivationWithPreserve(gsdDir, preserveStageDir string) e
 
 	// Pre-commit interruption: runtime-manifest.json was NOT committed for intent -> roll back!
 	if prevExeBakAbs != "" {
-		if _, bErr := os.Stat(prevExeBakAbs); bErr == nil {
+		backupExists, bErr := lstatRegularActivationPath(prevExeBakAbs)
+		if bErr != nil {
+			return fmt.Errorf("stat executable backup %s during recovery: %w", prevExeBakAbs, bErr)
+		}
+		if backupExists {
 			needRestoreExe := false
-			if _, tErr := os.Stat(targetExe); tErr != nil {
+			targetExists, tErr := lstatRegularActivationPath(targetExe)
+			if tErr != nil {
+				return fmt.Errorf("stat executable %s during recovery: %w", targetExe, tErr)
+			}
+			if !targetExists {
 				needRestoreExe = true
 			} else if intent.PriorManifest != nil {
 				if curSHA, sErr := sha256FileHex(targetExe); sErr != nil || !strings.EqualFold(curSHA, intent.PriorManifest.ExecutableSHA256) {
@@ -372,16 +496,22 @@ func recoverInterruptedActivationWithPreserve(gsdDir, preserveStageDir string) e
 				if err := removeOrQuarantineExecutable(gsdDir, targetExe); err != nil {
 					return fmt.Errorf("prepare executable rollback for %s: %w", targetExe, err)
 				}
-				if err := os.Rename(prevExeBakAbs, targetExe); err != nil {
+				if err := ops.RenameFileReplaceAtomic(prevExeBakAbs, targetExe); err != nil {
 					return fmt.Errorf("rollback executable %s -> %s: %w", prevExeBakAbs, targetExe, err)
 				}
 			} else {
-				_ = os.Remove(prevExeBakAbs)
+				if err := ops.RemoveFileVacatePath(prevExeBakAbs); err != nil {
+					return fmt.Errorf("remove superseded executable backup %s: %w", prevExeBakAbs, err)
+				}
 			}
 		}
 	} else if intent.PriorManifest == nil {
 		// Fresh install with no prior executable: remove any uncommitted targetExe.
-		if _, tErr := os.Stat(targetExe); tErr == nil {
+		targetExists, tErr := lstatRegularActivationPath(targetExe)
+		if tErr != nil {
+			return fmt.Errorf("stat fresh executable %s during recovery: %w", targetExe, tErr)
+		}
+		if targetExists {
 			if err := removeOrQuarantineExecutable(gsdDir, targetExe); err != nil {
 				return fmt.Errorf("remove uncommitted fresh executable %s: %w", targetExe, err)
 			}
@@ -390,14 +520,22 @@ func recoverInterruptedActivationWithPreserve(gsdDir, preserveStageDir string) e
 
 	// Restore or remove uncommitted versioned bundle archive.
 	if priorBundleBakAbs != "" {
-		if _, bErr := os.Stat(priorBundleBakAbs); bErr == nil {
-			_ = os.Remove(verZipPath)
-			if err := os.Rename(priorBundleBakAbs, verZipPath); err != nil {
+		backupExists, bErr := lstatRegularActivationPath(priorBundleBakAbs)
+		if bErr != nil {
+			return fmt.Errorf("stat bundle backup %s during recovery: %w", priorBundleBakAbs, bErr)
+		}
+		if backupExists {
+			if err := ops.RemoveFileVacatePath(verZipPath); err != nil {
+				return fmt.Errorf("vacate bundle %s during recovery: %w", verZipPath, err)
+			}
+			if err := ops.RenameFileReplaceAtomic(priorBundleBakAbs, verZipPath); err != nil {
 				return fmt.Errorf("rollback bundle %s -> %s: %w", priorBundleBakAbs, verZipPath, err)
 			}
 		}
 	} else if intent.CreatedTargetBundle {
-		_ = os.Remove(verZipPath)
+		if err := ops.RemoveFileVacatePath(verZipPath); err != nil {
+			return fmt.Errorf("remove uncommitted bundle %s: %w", verZipPath, err)
+		}
 	}
 
 	if intent.PriorManifest != nil {
@@ -405,14 +543,21 @@ func recoverInterruptedActivationWithPreserve(gsdDir, preserveStageDir string) e
 			return err
 		}
 		priorZipPath := filepath.Join(gsdDir, intent.PriorManifest.BundlePath)
-		if rawZip, rErr := os.ReadFile(priorZipPath); rErr == nil {
-			_ = ops.AtomicWriteFile(defaultZipDst, rawZip, 0o644)
+		rawZip, rErr := os.ReadFile(priorZipPath)
+		if rErr != nil {
+			return fmt.Errorf("read prior bundle %s during rollback: %w", priorZipPath, rErr)
+		}
+		if err := ops.AtomicWriteFile(defaultZipDst, rawZip, 0o644); err != nil {
+			return fmt.Errorf("restore %s alias during rollback: %w", defaultZipDst, err)
 		}
 	} else {
-		_ = os.Remove(filepath.Join(gsdDir, bundle.RuntimeManifestFilename))
+		manifestPath := filepath.Join(gsdDir, bundle.RuntimeManifestFilename)
+		if err := ops.RemoveFileVacatePath(manifestPath); err != nil {
+			return fmt.Errorf("remove uncommitted manifest %s: %w", manifestPath, err)
+		}
 	}
 
-	if err := os.Remove(intentPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := ops.RemoveFileVacatePath(intentPath); err != nil {
 		return err
 	}
 	return ops.SyncDirectoryDurable(gsdDir)
@@ -479,7 +624,9 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 	createdTargetBundle := false
 	priorBundleBakName := ""
 	priorBundleBakAbs := ""
-	if _, zStatErr := os.Stat(verZipDst); zStatErr == nil {
+	if exists, zStatErr := lstatRegularActivationPath(verZipDst); zStatErr != nil {
+		return nil, false, zStatErr
+	} else if exists {
 		priorBundleBakName = verZipName + ".prev.bak"
 		priorBundleBakAbs = filepath.Join(gsdDir, priorBundleBakName)
 		oldZipBytes, rErr := os.ReadFile(verZipDst)
@@ -497,11 +644,13 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 	hasPrevExe := false
 	prevBakName := ""
 	prevBakPath := ""
-	if _, statErr := os.Stat(targetExe); statErr == nil {
+	if exists, statErr := lstatRegularActivationPath(targetExe); statErr != nil {
+		return nil, false, statErr
+	} else if exists {
 		hasPrevExe = true
 		prevBakName = platformExecutableName() + ".prev.bak"
 		candBak := filepath.Join(gsdDir, prevBakName)
-		if rmErr := os.Remove(candBak); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+		if rmErr := ops.RemoveFileVacatePath(candBak); rmErr != nil {
 			prevVerTag := "prev"
 			if authPrior != nil && authPrior.ActiveVersion != "" {
 				prevVerTag = authPrior.ActiveVersion
@@ -569,34 +718,36 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 
 	// Boundary 3: binary rename swap (existing targetExe -> prevBakPath, stagedExe -> targetExe).
 	if hasPrevExe {
-		if err := os.Rename(targetExe, prevBakPath); err != nil {
-			if priorBundleBakAbs != "" {
-				_ = os.Remove(verZipDst)
-				_ = os.Rename(priorBundleBakAbs, verZipDst)
-			} else if createdTargetBundle {
-				_ = os.Remove(verZipDst)
+		if err := ops.RenameFileReplaceAtomic(targetExe, prevBakPath); err != nil {
+			activationErr := fmt.Errorf("backup existing executable %s -> %s: %w", targetExe, prevBakPath, err)
+			rollbackErr := rollbackActivationBundle(verZipDst, priorBundleBakAbs, createdTargetBundle)
+			if rollbackErr == nil {
+				if cleanupErr := ops.RemoveFileVacatePath(intentPath); cleanupErr != nil {
+					rollbackErr = fmt.Errorf("remove activation-intent after rollback: %w", cleanupErr)
+				} else if syncErr := ops.SyncDirectoryDurable(gsdDir); syncErr != nil {
+					rollbackErr = fmt.Errorf("sync activation directory after rollback: %w", syncErr)
+				}
 			}
-			_ = os.Remove(intentPath)
-			return nil, false, fmt.Errorf("backup existing executable %s -> %s: %w", targetExe, prevBakPath, err)
+			return nil, false, errors.Join(activationErr, rollbackErr)
 		}
 	}
-	if err := os.Rename(staged.StagedExePath, targetExe); err != nil {
-		restoreOK := true
+	if err := ops.RenameFileReplaceAtomic(staged.StagedExePath, targetExe); err != nil {
+		activationErr := fmt.Errorf("activate staged executable %s -> %s: %w", staged.StagedExePath, targetExe, err)
+		var rollbackErr error
 		if hasPrevExe {
-			if rErr := os.Rename(prevBakPath, targetExe); rErr != nil {
-				restoreOK = false
+			if rErr := ops.RenameFileReplaceAtomic(prevBakPath, targetExe); rErr != nil {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore executable %s -> %s: %w", prevBakPath, targetExe, rErr))
 			}
 		}
-		if restoreOK {
-			if priorBundleBakAbs != "" {
-				_ = os.Remove(verZipDst)
-				_ = os.Rename(priorBundleBakAbs, verZipDst)
-			} else if createdTargetBundle {
-				_ = os.Remove(verZipDst)
+		rollbackErr = errors.Join(rollbackErr, rollbackActivationBundle(verZipDst, priorBundleBakAbs, createdTargetBundle))
+		if rollbackErr == nil {
+			if cleanupErr := ops.RemoveFileVacatePath(intentPath); cleanupErr != nil {
+				rollbackErr = fmt.Errorf("remove activation-intent after rollback: %w", cleanupErr)
+			} else if syncErr := ops.SyncDirectoryDurable(gsdDir); syncErr != nil {
+				rollbackErr = fmt.Errorf("sync activation directory after rollback: %w", syncErr)
 			}
-			_ = os.Remove(intentPath)
 		}
-		return nil, false, fmt.Errorf("activate staged executable %s -> %s: %w", staged.StagedExePath, targetExe, err)
+		return nil, false, errors.Join(activationErr, rollbackErr)
 	}
 	if err := ops.SyncDirectoryDurable(gsdDir); err != nil {
 		return nil, false, err
@@ -660,19 +811,46 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 		return nil, false, err
 	}
 	if priorBundleBakAbs != "" {
-		_ = os.Remove(priorBundleBakAbs)
+		if err := ops.RemoveFileVacatePath(priorBundleBakAbs); err != nil {
+			return nil, false, fmt.Errorf("remove committed bundle backup %s: %w", priorBundleBakAbs, err)
+		}
 	}
-	_ = os.Remove(intentPath)
-	_ = ops.SyncDirectoryDurable(gsdDir)
 
 	replacedWhileInUse := false
 	if hasPrevExe && prevBakPath != "" {
-		if rmErr := os.Remove(prevBakPath); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+		probePath, probeErr := activationSiblingTempPath(prevBakPath, "gsd-del")
+		if probeErr != nil {
+			return nil, false, probeErr
+		}
+		if moveErr := ops.RenameFileReplaceAtomic(prevBakPath, probePath); moveErr != nil {
+			if errors.Is(moveErr, fs.ErrNotExist) {
+				rm.RollbackExecutablePath = ""
+				if err := WriteRuntimeManifestAtomic(gsdDir, rm); err != nil {
+					return nil, false, fmt.Errorf("clear missing executable rollback path: %w", err)
+				}
+			} else {
+				replacedWhileInUse = true
+			}
+		} else if rmErr := os.Remove(probePath); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
 			replacedWhileInUse = true
+			if restoreErr := ops.RenameFileReplaceAtomic(probePath, prevBakPath); restoreErr != nil {
+				return nil, replacedWhileInUse, errors.Join(
+					fmt.Errorf("probe stale executable backup %s: %w", prevBakPath, rmErr),
+					fmt.Errorf("restore live executable backup %s -> %s: %w", probePath, prevBakPath, restoreErr),
+				)
+			}
 		} else {
 			rm.RollbackExecutablePath = ""
-			_ = WriteRuntimeManifestAtomic(gsdDir, rm)
+			if err := WriteRuntimeManifestAtomic(gsdDir, rm); err != nil {
+				return nil, replacedWhileInUse, fmt.Errorf("clear removable executable rollback path: %w", err)
+			}
 		}
+	}
+	if err := ops.RemoveFileVacatePath(intentPath); err != nil {
+		return nil, replacedWhileInUse, fmt.Errorf("remove committed activation-intent: %w", err)
+	}
+	if err := ops.SyncDirectoryDurable(gsdDir); err != nil {
+		return nil, replacedWhileInUse, fmt.Errorf("sync committed activation: %w", err)
 	}
 	if hook != nil {
 		if err := hook("boundary_5_complete"); err != nil {

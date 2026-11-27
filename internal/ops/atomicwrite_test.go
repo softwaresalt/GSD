@@ -14,8 +14,65 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
+
+func enableConcreteWindowsErrnoForTest(t *testing.T) {
+	t.Helper()
+	original := concreteWindowsErrnoEnabled
+	concreteWindowsErrnoEnabled = true
+	t.Cleanup(func() { concreteWindowsErrnoEnabled = original })
+}
+
+func holdWindowsFileShareDelete(t *testing.T, path string) func() []byte {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows is required for a FILE_SHARE_DELETE live-handle test")
+	}
+
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("open live-handle directory: %v", err)
+	}
+	f, err := root.Open(filepath.Base(path))
+	if err != nil {
+		_ = root.Close()
+		t.Fatalf("open live handle with FILE_SHARE_DELETE: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := f.Close(); err != nil {
+			t.Errorf("close shared-delete handle: %v", err)
+		}
+		if err := root.Close(); err != nil {
+			t.Errorf("close shared-delete root: %v", err)
+		}
+	})
+	return func() []byte {
+		t.Helper()
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			t.Fatalf("seek shared-delete handle: %v", err)
+		}
+		data, err := io.ReadAll(f)
+		if err != nil {
+			t.Fatalf("read shared-delete handle: %v", err)
+		}
+		return data
+	}
+}
+
+type testFileInfo struct {
+	name string
+	mode fs.FileMode
+}
+
+func (i testFileInfo) Name() string       { return i.name }
+func (i testFileInfo) Size() int64        { return 0 }
+func (i testFileInfo) Mode() fs.FileMode  { return i.mode }
+func (i testFileInfo) ModTime() time.Time { return time.Time{} }
+func (i testFileInfo) IsDir() bool        { return false }
+func (i testFileInfo) Sys() any           { return nil }
 
 func TestAtomicWriteFile_CreatesAndReplaces(t *testing.T) {
 	dir := t.TempDir()
@@ -260,6 +317,7 @@ func assertNoTempFiles(t *testing.T, dir string, wantEntries int) {
 
 func TestAtomicWriteFile_RetriesTransientAccessDeniedOnExistingWritableDestination(t *testing.T) {
 	t.Run("retries_and_succeeds_on_existing_writable_zip", func(t *testing.T) {
+		enableConcreteWindowsErrnoForTest(t)
 		dir := t.TempDir()
 		p := filepath.Join(dir, "gsd-assets.zip")
 		if err := os.WriteFile(p, []byte("old-zip"), 0o644); err != nil {
@@ -272,7 +330,7 @@ func TestAtomicWriteFile_RetriesTransientAccessDeniedOnExistingWritableDestinati
 		renameFile = func(src, dst string) error {
 			attempts++
 			if attempts <= 3 {
-				return &os.LinkError{Op: "rename", Old: src, New: dst, Err: fs.ErrPermission}
+				return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.Errno(32)}
 			}
 			return orig(src, dst)
 		}
@@ -293,7 +351,69 @@ func TestAtomicWriteFile_RetriesTransientAccessDeniedOnExistingWritableDestinati
 		assertNoTempFiles(t, dir, 1)
 	})
 
-	t.Run("invokes_beforeRename_every_attempt_and_aborts_on_cas_loss", func(t *testing.T) {
+	t.Run("rechecks_before_stage_aside_without_callbacks_during_install_retries", func(t *testing.T) {
+		enableConcreteWindowsErrnoForTest(t)
+		dir := t.TempDir()
+		p := filepath.Join(dir, "cas.txt")
+		if err := os.WriteFile(p, []byte("v1"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		origRename := renameFile
+		origBackoffs := windowsRenameBackoffs
+		t.Cleanup(func() {
+			renameFile = origRename
+			windowsRenameBackoffs = origBackoffs
+		})
+		windowsRenameBackoffs = []time.Duration{time.Millisecond, time.Millisecond}
+		renameAttempts := 0
+		beforeAttempts := 0
+		renameFile = func(src, dst string) error {
+			renameAttempts++
+			if renameAttempts == 1 {
+				return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.Errno(5)}
+			}
+			if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("install attempt %d observed destination before staged install: %v", renameAttempts-1, err)
+			}
+			if beforeAttempts != 2 {
+				t.Fatalf("beforeRename attempts at staged install = %d, want 2", beforeAttempts)
+			}
+			if renameAttempts <= 3 {
+				return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.Errno(5)}
+			}
+			return origRename(src, dst)
+		}
+
+		err := atomicWriteNormalizedChecked(p, []byte("v2"), 0o644, func() error {
+			beforeAttempts++
+			got, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatalf("beforeRename %d observed staged-aside destination: %v", beforeAttempts, err)
+			}
+			if string(got) != "v1" {
+				t.Fatalf("beforeRename %d content = %q, want v1", beforeAttempts, got)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("atomicWriteNormalizedChecked: %v", err)
+		}
+		if beforeAttempts != 2 {
+			t.Fatalf("beforeAttempts = %d, want 2 (initial rename and pre-stage recheck)", beforeAttempts)
+		}
+		if renameAttempts != 4 {
+			t.Fatalf("renameAttempts = %d, want 4 (initial plus three staged installs)", renameAttempts)
+		}
+		got, _ := os.ReadFile(p)
+		if string(got) != "v2" {
+			t.Fatalf("content = %q, want v2", got)
+		}
+		assertNoTempFiles(t, dir, 1)
+	})
+
+	t.Run("aborts_on_cas_loss_during_pre_stage_recheck", func(t *testing.T) {
+		enableConcreteWindowsErrnoForTest(t)
 		dir := t.TempDir()
 		p := filepath.Join(dir, "cas.txt")
 		if err := os.WriteFile(p, []byte("v1"), 0o644); err != nil {
@@ -305,11 +425,11 @@ func TestAtomicWriteFile_RetriesTransientAccessDeniedOnExistingWritableDestinati
 		renameAttempts := 0
 		renameFile = func(src, dst string) error {
 			renameAttempts++
-			return &os.LinkError{Op: "rename", Old: src, New: dst, Err: fs.ErrPermission}
+			return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.Errno(5)}
 		}
 
 		beforeAttempts := 0
-		casLost := errors.New("cas digest mismatch during backoff")
+		casLost := errors.New("cas digest mismatch before stage-aside")
 		err := atomicWriteNormalizedChecked(p, []byte("v2"), 0o644, func() error {
 			beforeAttempts++
 			if beforeAttempts == 2 {
@@ -325,7 +445,7 @@ func TestAtomicWriteFile_RetriesTransientAccessDeniedOnExistingWritableDestinati
 			t.Fatalf("beforeAttempts = %d, want 2", beforeAttempts)
 		}
 		if renameAttempts != 1 {
-			t.Fatalf("renameAttempts = %d, want 1 (must abort before second rename)", renameAttempts)
+			t.Fatalf("renameAttempts = %d, want 1 (abort before stage-aside)", renameAttempts)
 		}
 		got, _ := os.ReadFile(p)
 		if string(got) != "concurrent-edit" {
@@ -358,7 +478,7 @@ func TestAtomicWriteFile_RetriesTransientAccessDeniedOnExistingWritableDestinati
 					}
 					t.Cleanup(func() { _ = os.Chmod(p, 0o644) })
 				},
-				retErr:  fs.ErrPermission,
+				retErr:  syscall.Errno(5),
 				entries: 1,
 			},
 			{
@@ -397,10 +517,216 @@ func TestAtomicWriteFile_RetriesTransientAccessDeniedOnExistingWritableDestinati
 		}
 	})
 
-	t.Run("exhausts_retry_budget_after_6_attempts", func(t *testing.T) {
+	t.Run("exhausts_retry_budget", func(t *testing.T) {
+		enableConcreteWindowsErrnoForTest(t)
 		dir := t.TempDir()
 		p := filepath.Join(dir, "always-locked.zip")
-		if err := os.WriteFile(p, []byte("old"), 0o644); err != nil {
+
+		origRename := renameFile
+		origBackoffs := windowsRenameBackoffs
+		t.Cleanup(func() {
+			renameFile = origRename
+			windowsRenameBackoffs = origBackoffs
+		})
+		windowsRenameBackoffs = []time.Duration{time.Millisecond, time.Millisecond}
+		attempts := 0
+		renameFile = func(src, dst string) error {
+			attempts++
+			return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.Errno(5)}
+		}
+
+		err := AtomicWriteFile(p, []byte("new"), 0o644)
+		if !errors.Is(err, syscall.Errno(5)) {
+			t.Fatalf("err = %v, want syscall.Errno(5)", err)
+		}
+		if attempts != len(windowsRenameBackoffs)+1 {
+			t.Fatalf("attempts = %d, want %d", attempts, len(windowsRenameBackoffs)+1)
+		}
+		assertNoTempFiles(t, dir, 0)
+	})
+
+	t.Run("vacant_destination_retries_concrete_windows_errno", func(t *testing.T) {
+		enableConcreteWindowsErrnoForTest(t)
+		dir := t.TempDir()
+		p := filepath.Join(dir, "vacant.zip")
+		origRename := renameFile
+		origBackoffs := windowsRenameBackoffs
+		t.Cleanup(func() {
+			renameFile = origRename
+			windowsRenameBackoffs = origBackoffs
+		})
+		windowsRenameBackoffs = []time.Duration{time.Millisecond, time.Millisecond}
+		attempts := 0
+		renameFile = func(src, dst string) error {
+			attempts++
+			if attempts <= 2 {
+				return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.Errno(32)}
+			}
+			return origRename(src, dst)
+		}
+		if err := AtomicWriteFile(p, []byte("new"), 0o644); err != nil {
+			t.Fatalf("vacant destination retry: %v", err)
+		}
+		if attempts != 3 {
+			t.Fatalf("attempts = %d, want 3", attempts)
+		}
+	})
+}
+
+func TestRenameFileReplaceAtomic_RollbackAndValidation(t *testing.T) {
+	const marker = "243.018-T:TestRenameFileReplaceAtomic_RollbackAndValidation"
+
+	t.Run("same_file_is_noop", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "asset.zip")
+		if err := os.WriteFile(path, []byte("same"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := RenameFileReplaceAtomic(path, path); err != nil {
+			t.Fatalf("%s: same-file rename: %v", marker, err)
+		}
+	})
+
+	t.Run("refuses_symlink_destination", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "new.zip")
+		target := filepath.Join(dir, "target.zip")
+		dst := filepath.Join(dir, "link.zip")
+		_ = os.WriteFile(src, []byte("new"), 0o644)
+		_ = os.WriteFile(target, []byte("old"), 0o644)
+		if err := os.Symlink(target, dst); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		if err := RenameFileReplaceAtomic(src, dst); err == nil {
+			t.Fatalf("%s: accepted symlink destination", marker)
+		}
+		if got, _ := os.ReadFile(target); string(got) != "old" {
+			t.Fatalf("%s: symlink target changed to %q", marker, got)
+		}
+	})
+
+	t.Run("refuses_mode_irregular_destination", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "new.zip")
+		dst := filepath.Join(dir, "asset.zip")
+		_ = os.WriteFile(src, []byte("new"), 0o644)
+		_ = os.WriteFile(dst, []byte("old"), 0o644)
+		origLstat := destinationLstat
+		t.Cleanup(func() { destinationLstat = origLstat })
+		destinationLstat = func(path string) (fs.FileInfo, error) {
+			if path == dst {
+				return testFileInfo{name: filepath.Base(path), mode: os.ModeIrregular | 0o600}, nil
+			}
+			return origLstat(path)
+		}
+		if err := RenameFileReplaceAtomic(src, dst); err == nil {
+			t.Fatalf("%s: accepted ModeIrregular destination", marker)
+		}
+		if got, _ := os.ReadFile(dst); string(got) != "old" {
+			t.Fatalf("%s: ModeIrregular destination changed to %q", marker, got)
+		}
+	})
+
+	t.Run("rollback_failure_retains_displaced_file", func(t *testing.T) {
+		enableConcreteWindowsErrnoForTest(t)
+		dir := t.TempDir()
+		src := filepath.Join(dir, "new.zip")
+		dst := filepath.Join(dir, "asset.zip")
+		_ = os.WriteFile(src, []byte("new"), 0o644)
+		_ = os.WriteFile(dst, []byte("old"), 0o644)
+
+		origRename := renameFile
+		origRollback := rollbackRenameFile
+		origBackoffs := windowsRenameBackoffs
+		t.Cleanup(func() {
+			renameFile = origRename
+			rollbackRenameFile = origRollback
+			windowsRenameBackoffs = origBackoffs
+		})
+		windowsRenameBackoffs = []time.Duration{time.Millisecond}
+		renameAttempts := 0
+		renameFile = func(old, new string) error {
+			renameAttempts++
+			if renameAttempts == 1 {
+				return &os.LinkError{Op: "rename", Old: old, New: new, Err: syscall.Errno(32)}
+			}
+			return fs.ErrNotExist
+		}
+		rollbackRenameFile = func(string, string) error {
+			return &os.LinkError{Op: "rename", Err: syscall.Errno(5)}
+		}
+		err := RenameFileReplaceAtomic(src, dst)
+		if err == nil || !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: err = %v, want install failure", marker, err)
+		}
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		displaced := 0
+		for _, entry := range entries {
+			if strings.Contains(entry.Name(), ".gsd-old-") {
+				displaced++
+				got, readErr := os.ReadFile(filepath.Join(dir, entry.Name()))
+				if readErr != nil || string(got) != "old" {
+					t.Fatalf("%s: displaced contents = %q, %v", marker, got, readErr)
+				}
+			}
+		}
+		if displaced != 1 {
+			t.Fatalf("%s: displaced files = %d, entries = %v", marker, displaced, entries)
+		}
+	})
+
+	t.Run("post_rename_delete_pending_lstat_retries", func(t *testing.T) {
+		enableConcreteWindowsErrnoForTest(t)
+		dir := t.TempDir()
+		src := filepath.Join(dir, "new.zip")
+		dst := filepath.Join(dir, "asset.zip")
+		_ = os.WriteFile(src, []byte("new"), 0o644)
+		_ = os.WriteFile(dst, []byte("old"), 0o644)
+
+		origRename := renameFile
+		origLstat := destinationLstat
+		origBackoffs := windowsRenameBackoffs
+		t.Cleanup(func() {
+			renameFile = origRename
+			destinationLstat = origLstat
+			windowsRenameBackoffs = origBackoffs
+		})
+		windowsRenameBackoffs = []time.Duration{time.Millisecond}
+		renameAttempts := 0
+		renameFile = func(old, new string) error {
+			renameAttempts++
+			if renameAttempts == 1 {
+				return &os.LinkError{Op: "rename", Old: old, New: new, Err: syscall.Errno(32)}
+			}
+			return origRename(old, new)
+		}
+		lstatAttempts := 0
+		destinationLstat = func(path string) (fs.FileInfo, error) {
+			lstatAttempts++
+			if lstatAttempts == 2 {
+				return nil, &os.PathError{Op: "lstat", Path: path, Err: syscall.Errno(5)}
+			}
+			return origLstat(path)
+		}
+		if err := RenameFileReplaceAtomic(src, dst); err != nil {
+			t.Fatalf("%s: post-rename lstat retry: %v", marker, err)
+		}
+		if lstatAttempts < 3 {
+			t.Fatalf("%s: lstat attempts = %d, want retry after DELETE_PENDING", marker, lstatAttempts)
+		}
+	})
+
+	t.Run("failed_install_restores_displaced_file", func(t *testing.T) {
+		enableConcreteWindowsErrnoForTest(t)
+		dir := t.TempDir()
+		src := filepath.Join(dir, "new.zip")
+		dst := filepath.Join(dir, "asset.zip")
+		if err := os.WriteFile(src, []byte("new"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte("old"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
@@ -409,18 +735,214 @@ func TestAtomicWriteFile_RetriesTransientAccessDeniedOnExistingWritableDestinati
 		attempts := 0
 		renameFile = func(src, dst string) error {
 			attempts++
-			return &os.LinkError{Op: "rename", Old: src, New: dst, Err: fs.ErrPermission}
+			if attempts == 1 {
+				return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.Errno(32)}
+			}
+			return fs.ErrNotExist
 		}
-
-		err := AtomicWriteFile(p, []byte("new"), 0o644)
-		if !errors.Is(err, fs.ErrPermission) {
-			t.Fatalf("err = %v, want fs.ErrPermission", err)
+		if err := RenameFileReplaceAtomic(src, dst); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: err = %v, want fs.ErrNotExist", marker, err)
 		}
-		if attempts != 6 {
-			t.Fatalf("attempts = %d, want 6", attempts)
+		if got, _ := os.ReadFile(dst); string(got) != "old" {
+			t.Fatalf("%s: destination not restored: %q", marker, got)
 		}
-		assertNoTempFiles(t, dir, 1)
+		if got, _ := os.ReadFile(src); string(got) != "new" {
+			t.Fatalf("%s: source changed during rollback: %q", marker, got)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 2 {
+			t.Fatalf("%s: displaced sibling leaked: %v", marker, entries)
+		}
 	})
+
+	t.Run("synthetic_permission_fails_after_one_attempt", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "new.zip")
+		dst := filepath.Join(dir, "asset.zip")
+		_ = os.WriteFile(src, []byte("new"), 0o644)
+		_ = os.WriteFile(dst, []byte("old"), 0o644)
+		orig := renameFile
+		t.Cleanup(func() { renameFile = orig })
+		attempts := 0
+		renameFile = func(src, dst string) error {
+			attempts++
+			return fs.ErrPermission
+		}
+		if err := RenameFileReplaceAtomic(src, dst); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("%s: err = %v, want fs.ErrPermission", marker, err)
+		}
+		if attempts != 1 {
+			t.Fatalf("%s: attempts = %d, want 1", marker, attempts)
+		}
+	})
+}
+
+func TestRemoveFileVacatePath_VacatesAndRecreates(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gsd-assets.zip")
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveFileVacatePath(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("path remains after vacate: %v", err)
+	}
+	if err := AtomicWriteFile(path, []byte("new"), 0o644); err != nil {
+		t.Fatalf("recreate vacated path: %v", err)
+	}
+	if err := RemoveFileVacatePath(path); err != nil {
+		t.Fatalf("second vacate: %v", err)
+	}
+	if err := RemoveFileVacatePath(path); err != nil {
+		t.Fatalf("idempotent vacate: %v", err)
+	}
+}
+
+func TestRemoveFileVacatePath_RefusesUnsafeOrReadOnlyPaths(t *testing.T) {
+	t.Run("symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "target.zip")
+		link := filepath.Join(dir, "link.zip")
+		_ = os.WriteFile(target, []byte("keep"), 0o644)
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		if err := RemoveFileVacatePath(link); err == nil {
+			t.Fatal("RemoveFileVacatePath accepted symlink")
+		}
+		if got, _ := os.ReadFile(target); string(got) != "keep" {
+			t.Fatalf("symlink target changed: %q", got)
+		}
+	})
+
+	t.Run("mode_irregular", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "irregular.zip")
+		_ = os.WriteFile(path, []byte("keep"), 0o644)
+		origLstat := destinationLstat
+		t.Cleanup(func() { destinationLstat = origLstat })
+		destinationLstat = func(candidate string) (fs.FileInfo, error) {
+			if candidate == path {
+				return testFileInfo{name: filepath.Base(path), mode: os.ModeIrregular | 0o600}, nil
+			}
+			return origLstat(candidate)
+		}
+		if err := RemoveFileVacatePath(path); err == nil {
+			t.Fatal("RemoveFileVacatePath accepted ModeIrregular path")
+		}
+	})
+
+	t.Run("read_only_one_attempt", func(t *testing.T) {
+		enableConcreteWindowsErrnoForTest(t)
+		path := filepath.Join(t.TempDir(), "read-only.zip")
+		_ = os.WriteFile(path, []byte("keep"), 0o444)
+		origRename := vacateRenameFile
+		origBackoffs := windowsRenameBackoffs
+		t.Cleanup(func() {
+			vacateRenameFile = origRename
+			windowsRenameBackoffs = origBackoffs
+		})
+		windowsRenameBackoffs = []time.Duration{time.Millisecond}
+		attempts := 0
+		vacateRenameFile = func(string, string) error {
+			attempts++
+			return &os.LinkError{Op: "rename", Err: syscall.Errno(5)}
+		}
+		if err := RemoveFileVacatePath(path); err == nil {
+			t.Fatal("RemoveFileVacatePath accepted read-only path")
+		}
+		if attempts != 1 {
+			t.Fatalf("attempts = %d, want 1", attempts)
+		}
+	})
+}
+
+func TestAtomicWriteAndVacateHelpers_WindowsOpenHandleAndDeletePending(t *testing.T) {
+	const marker = "243.018-T:WindowsOpenHandleAndDeletePending"
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows live open-handle regression")
+	}
+
+	t.Run("atomic_write_preserves_open_reader", func(t *testing.T) {
+		dir := t.TempDir()
+		dst := filepath.Join(dir, "gsd-assets.zip")
+		old := []byte("old-open-handle-contents")
+		if err := os.WriteFile(dst, old, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		readOld := holdWindowsFileShareDelete(t, dst)
+		if err := AtomicWriteFile(dst, []byte("new"), 0o644); err != nil {
+			t.Fatalf("%s: AtomicWriteFile: %v", marker, err)
+		}
+		gotOld := readOld()
+		if !bytes.Equal(gotOld, old) {
+			t.Fatalf("%s: open reader changed: %q", marker, gotOld)
+		}
+	})
+
+	t.Run("rename_replace_preserves_open_reader", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "new.zip")
+		dst := filepath.Join(dir, "gsd-assets.zip")
+		old := []byte("old-rename-handle-contents")
+		_ = os.WriteFile(src, []byte("new"), 0o644)
+		_ = os.WriteFile(dst, old, 0o644)
+		readOld := holdWindowsFileShareDelete(t, dst)
+		if err := RenameFileReplaceAtomic(src, dst); err != nil {
+			t.Fatalf("%s: RenameFileReplaceAtomic: %v", marker, err)
+		}
+		gotOld := readOld()
+		if !bytes.Equal(gotOld, old) {
+			t.Fatalf("%s: open reader changed: %q", marker, gotOld)
+		}
+	})
+
+	t.Run("vacate_and_recreate_open_path", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "gsd-assets.zip")
+		_ = os.WriteFile(path, []byte("old"), 0o644)
+		holdWindowsFileShareDelete(t, path)
+		if err := RemoveFileVacatePath(path); err != nil {
+			t.Fatalf("%s: vacate: %v", marker, err)
+		}
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: pathname not vacant: %v", marker, err)
+		}
+		if err := AtomicWriteFile(path, []byte("new"), 0o644); err != nil {
+			t.Fatalf("%s: immediate recreate: %v", marker, err)
+		}
+	})
+}
+
+func TestWindowsRenameRetrySchedule(t *testing.T) {
+	want := []time.Duration{
+		5 * time.Millisecond,
+		10 * time.Millisecond,
+		20 * time.Millisecond,
+		40 * time.Millisecond,
+		80 * time.Millisecond,
+		150 * time.Millisecond,
+		250 * time.Millisecond,
+		400 * time.Millisecond,
+		600 * time.Millisecond,
+	}
+	if len(windowsRenameBackoffs) != len(want) {
+		t.Fatalf("windowsRenameBackoffs = %v, want %v", windowsRenameBackoffs, want)
+	}
+	for i := range want {
+		if windowsRenameBackoffs[i] != want[i] {
+			t.Fatalf("windowsRenameBackoffs = %v, want %v", windowsRenameBackoffs, want)
+		}
+	}
+	script := PowerShellWriteManagedTextScript()
+	if !strings.Contains(script, "@(5, 10, 20, 40, 80, 150, 250, 400, 600)") {
+		t.Fatalf("PowerShell backoffs do not mirror Go schedule")
+	}
 }
 
 func TestClassifyAndNormalizeManagedTextBytes_R11R12Contract(t *testing.T) {
