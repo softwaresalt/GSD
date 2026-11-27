@@ -4,8 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 func TestGolangAdapter(t *testing.T) {
@@ -31,5 +34,39 @@ func TestCommittedGofmtBlobCheck(t *testing.T) {
 	blob := []byte("package x\n\nconst Value=1\n")
 	if err := CheckCommittedGoFormat("fixture.go", blob); err == nil {
 		t.Fatal("unformatted blob accepted")
+	}
+}
+
+type recordingGuest struct {
+	specs []GuestExecSpec
+	err   error
+}
+
+func (g *recordingGuest) Exec(_ context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
+	g.specs = append(g.specs, spec)
+	return ops.ExecResult{}, g.err
+}
+
+func TestGolangAdapterHonorsIsolatedFullMode(t *testing.T) {
+	adapter := GolangAdapter{}
+	target := AdapterTarget{AdapterID: "golang", ModuleRootRel: "."}
+	for _, tc := range []struct {
+		name     string
+		request  CheckRequest
+		wantArgs []string
+	}{
+		{name: "selective", request: CheckRequest{WorkspaceRoot: t.TempDir(), SelectedTests: []string{"./internal/preprci"}}, wantArgs: []string{"go", "test", "-race", "-count=1", "./internal/preprci"}},
+		{name: "full", request: CheckRequest{WorkspaceRoot: t.TempDir(), Full: true, SelectedTests: []string{"./internal/preprci"}}, wantArgs: []string{"go", "test", "-race", "-count=1", "./..."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			guest := &recordingGuest{}
+			report, err := adapter.RunIsolatedLinuxChecks(context.Background(), guest, target, tc.request)
+			if err != nil || report.IsolatedLinuxStatus != IsolatedLinuxExecutedPass {
+				t.Fatalf("report=%#v err=%v", report, err)
+			}
+			if len(guest.specs) != 1 || !slices.Equal(guest.specs[0].Argv, tc.wantArgs) {
+				t.Fatalf("argv=%#v want %#v", guest.specs, tc.wantArgs)
+			}
+		})
 	}
 }
