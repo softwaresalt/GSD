@@ -283,6 +283,18 @@ SGLang/BYOK endpoints).
 
 ---
 
+### `references/verus-proof`
+
+**Source**: [microsoft/verus-proof-synthesis](https://github.com/microsoft/verus-proof-synthesis)
+
+The `microsoft/verus-proof-synthesis` repository is a registered submodule and
+is included in the 18/18 `.gitmodules` catalog. GSD adopts only its localized
+three-step error-span repair discipline (`Extract Failing Span -> Targeted
+Hypothesis -> Minimal Span Repair`) in `build-feature`; the Rust, Verus, and Z3
+toolchains are not adopted.
+
+---
+
 ## External Design Provenance (Non-Submodule References)
 
 The upstream projects below inform GSD design and companion workspaces without
@@ -292,13 +304,20 @@ being registered in `.gitmodules`:
   design inspiration for **`testdrive`** (`github.com/softwaresalt/testdrive`),
   maintained in its own dedicated Go workspace and distributed as an optional
   `.bin/testdrive(.exe)` Primitive 10 (`runtime-verification`) capability pack.
-* **[microsoft/verus-proof-synthesis](https://github.com/microsoft/verus-proof-synthesis)** —
-  provenance for the localized 3-step error-span repair discipline
-  (`Extract Failing Span -> Targeted Hypothesis -> Minimal Span Repair`) in
-  `build-feature`, without adopting the Rust/Verus/Z3 toolchain.
 * **[MrLesk/Backlog.md](https://github.com/MrLesk/Backlog.md)** — upstream
   comparison reference for GSD's `backlog-md` adapter registry
   (`templates/backlog/registries/backlog-md.registry.yaml`).
+
+  | Catalog surface | Observed design |
+  |---|---|
+  | Human entry point | Markdown backlog files |
+  | Agent entry point | Stable command-oriented task operations |
+  | Lifecycle | Queue and archived-state separation |
+  | Integration posture | Adapter-compatible, no submodule checkout |
+
+  Provenance: this project was cataloged through the `references/backlog-md`
+  name in intake `E547CB70`; it is intentionally **not** registered in
+  `.gitmodules`, and no `references/*` checkout is required by this documentation.
 
 ---
 

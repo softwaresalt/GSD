@@ -133,6 +133,12 @@ Capability packs are strictly external-tool integrations. The former internal pa
 | `agent-engram` | Engram-first indexed search, code graph lookup, and workspace context retrieval | 1, 4, 6, 9 |
 | `backlogit` | backlogit-native query, queue, dependencies, memory, checkpoints, traceability, and source-artifact lifecycle guidance | 1, 2, 4, 7, 8, 9 |
 | `kbdb` | Indexed local documentation search and semantic retrieval via kbdb MCP server (renamed from `graphtor-docs`, `045-DL`) | 1, 6, 9 |
+| `testdrive` | Optional external runtime-verification binary at `.bin/testdrive(.exe)`; it has no MCP requirement | 7, 10 |
+
+`testdrive` is opt-in and has `default_in_preset: []`. When enabled, the
+workspace owns and runs the contained `.bin/testdrive` or
+`.bin/testdrive.exe` binary as validator evidence; GSD does not distribute or
+auto-enable it in default presets.
 
 ## Folded into the Core Harness Set (219-S / 212-F)
 
