@@ -131,17 +131,30 @@ Check binding/freshness once. Log `ENGRAM_DEGRADED` and use checkpoint/docs stat
 Check once. Log `KBDB_UNAVAILABLE` and use approved local docs when degraded.
 
 ### Restore Contract
-Resume only through explicit checkpoint recovery. Preserve active cursor, unresolved checkpoint pointer, and gate verdicts; prune only superseded traces. Backlog/checkpoint failure halts; engram-only failure uses checkpoint summarization.
+No docs-memory or `context-overflow` restore of context, cursor, phase or next-action intent occurs before the recovery state machine has enumerated, anomaly-checked, selected, owner-validated and operator-confirmed a checkpoint. Recovery order is fixed: enumerate, anomaly check, unique selection, owner validation, confirmation, restore, prune, resume, then resolution.
+
+A `context-overflow` halt only records the checkpoint path as the resumption point and restores nothing. At session start run the recovery state machine below before shipment validation. No resume from a docs-memory checkpoint bypasses the recovery state machine. A docs-memory file (`docs/memory/`) is never a restore source.
 
 ### Crash-Resumption / Startup Recovery Protocol (fail-closed, owner-exclusive)
-Ship owns only `agent: ship` checkpoints. Enumerate all; reject hintless active or malformed records. Resume one valid approved owner record. Write only through guarded V1 `gsd checkpoint create`; restore → prune/gate → resume.
+Ship owns only `agent: ship` checkpoints. There is no automatic resume under any condition.
+
+1. **ZERO-CANDIDATE NORMAL STARTUP**: enumerate all records and run `gsd checkpoint scan --json`. Fail closed on validation/quarantine anomalies FIRST. No active Ship candidate is a normal start, not a handoff.
+2. **EXPLICIT OPERATOR SELECTION**: present all candidates and require one operator-selected filename.
+3. **OWNER VALIDATION**: require CheckpointV1 `agent: ship`.
+4. **OPERATOR-CONFIRMED RESTORE**: require explicit confirmation, restore the selected record, then Apply bounded prune-on-restore per the backlogit protocol while preserving the active cursor, unresolved checkpoint pointer, and gate verdicts.
+5. Resume from the recorded phase.
+6. **OWNER-SCOPED RESOLUTION**: resolve only the selected ownership-matched checkpoint after confirmed successful resume.
+
+**FAIL CLOSED — NO FRESH-START FALLBACK**. Invalid, ambiguous, malformed, torn, or unreadable records halt for operator handoff.
 
 
 ### Step 0.5: Work Intake
 1. Verify one active shipment and fresh `gsd session acquire` lease (or approved resume), then capture baseline HEAD and branch.
 2. Resolve feature/task membership, dependencies, open closure conditions, owned paths, and file budgets. Reject `BRANCH_CONTAINS_BACKLOG_ID`; use semantic slugs.
-3. Build `gsd test-graph build --shipment {shipment_id} --base main` and resolve harness mode. Fail closed on unresolved `harness-surface` or topology.
-4. Use contained `.gsd/runtime/tmp` scratch and require approval for destructive action.
+3. Resolve and consume the shipment's `selected_branch` verbatim. Compare the current branch with `selected_branch`; never fall back to a derived name.
+4. Create only with `gsd op git ensure-branch --shipment {shipment_id}`, then confirm the current branch equals `selected_branch` verbatim.
+5. Build `gsd test-graph build --shipment {shipment_id} --base main` and resolve harness mode. Fail closed on unresolved `harness-surface` or topology.
+6. Use contained `.gsd/runtime/tmp` scratch and require approval for destructive action.
 
 
 ### Step 1: Pre-Flight Checks
@@ -152,13 +165,32 @@ Ship owns only `agent: ship` checkpoints. Enumerate all; reject hintless active 
 4. Ensure the working branch is clean.
 
 ### Step 2: Task Execution Loop
-1. Claim one dependency-ready task and bind baseline, owned paths, and leaf snapshot.
+**Executable Task Set Derivation (C1–C6):** `already_done` and `pre_archived_skipped` are distinct reported outcomes. Keep `claim-assigned waiting` outside the set until dependencies complete.
+
+<!-- P-002.8:BEGIN ship step 3 claim-marker admission -->
+Claim-marker admission runs before each Claim; indeterminate state halts `WAVE_CLAIM_STATE_INDETERMINATE`.
+<!-- P-002.8:END ship step 3 claim-marker admission -->
+
+**per-task pre-claim step:** for the current task, run the order T1 -> T2 -> T3 -> Claim before its Claim. T1 to T3 do not depend on a member being `queued`; a backlogit 1.10 claim moves members to `active`.
+
+* **T1: Resolve the harness surface.** Run `gsd harness resolve --workspace . --shipment <id> --json` once, with stdout and stderr each redirected as raw bytes to its own file in the Git-ignored `.proof-scratch/harness-resolve/` directory, and record the native exit status. Hand the files to `gsd harness verdict --shipment <id> --status <int> --stdout-file <path> --stderr-file <path>`. Ship must consume the verdict only through its printed line: `accepted <state> <reason_code> <exit_code>` or `resolver-not-observed <sub-code>`. The verdict exits 0, 1 and 2 are kept distinct. After reading it, delete both capture files. On `resolver-not-observed` or any exit other than 0, Ship halts the task with no T2, T3 or Claim.
+* **T2: Harness scaffold.** T2 invokes **harness-architect** for the current task when it declares the surface.
+* **T3: RED record.** T3 requires the current task's valid RED record before Claim. A docs-only `harness-verification-gated` task requires a valid verification record instead.
+
+A `harness-surface:none` task skips T2 and T3.
+
+1. **Claim**: Move the task to active
+   <!-- P-002.8:BEGIN ship step 4.1 start record -->
+   Record the start marker once; unreadable state halts `WAVE_CLAIM_STATE_INDETERMINATE`.
+   <!-- P-002.8:END ship step 4.1 start record -->
 2. Invoke `build-feature`; code tasks follow TDD, docs tasks follow their recorded executable gates and own only prose.
 3. Run selective `gsd test-graph run --shipment {shipment_id} --since {prev_sha} --runner "go test ./..."`; never run unfiltered full tests per task.
 4. Run one per-task `rubber-duck` before commit. The caller executes `gsd review escape-prompt --since {prev_sha} --max-tokens 150 --format toon` and supplies `escape_checks` before review injection.
 5. Strictly verify `gsd gate leaf-diff --verify {leaf_snapshot} --allowed-paths {owned_paths_csv}` before commit.
 6. Commit conventionally, then record `gsd workflow task-finish` and `gsd workflow rubber-duck-receipt` against the same digest.
 7. Use bounded failure loops; same-error attempt 3 trips the universal breaker. Preserve evidence and never retry after trip.
+
+P-011 Carry-forward commit handling and the P-021 capture-only exception remain subject to the Role Boundary allowlist.
 
 
 ### Step 3: Cycle-End Single Full Regression + End-of-Ship Adversarial Review Gate

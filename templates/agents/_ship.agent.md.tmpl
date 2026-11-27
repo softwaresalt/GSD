@@ -129,8 +129,29 @@ Report shipment, branch, mode, route, checkpoints, gates, and degraded surfaces.
 ### Step 0.5: Shipment Intake (backlogit with shipments only)
 1. Confirm exactly one active shipment, one fresh lease, one semantic implementation branch, and all `blocks` predecessors shipped.
 2. Query shipment members, dependencies, task file budgets, harness declarations, and open predecessor closure conditions. Reject `BRANCH_CONTAINS_BACKLOG_ID`, P-003 hierarchy violations, unsupported subtasks, and unowned paths.
-3. Run pre-claim topology and capture baseline. Resolve each task's harness route from its declaration; do not infer missing `harness-surface`.
-4. Build `gsd test-graph build --shipment {shipment_id} --base {{DEFAULT_BRANCH}}`; use contained `.gsd/runtime/tmp` scratch and approval-gated destructive handling.
+3. Resolve and consume the shipment's `selected_branch` verbatim. Compare the current branch with `selected_branch`; never fall back to a derived name.
+4. Create only with `gsd op git ensure-branch --shipment {shipment_id}`, then confirm the current branch equals `selected_branch` verbatim.
+5. Run pre-claim topology and capture baseline. Resolve each task's harness route from its declaration; do not infer missing `harness-surface`.
+6. Build `gsd test-graph build --shipment {shipment_id} --base {{DEFAULT_BRANCH}}`; use contained `.gsd/runtime/tmp` scratch and approval-gated destructive handling.
+
+### Crash-Resumption / Startup Recovery Protocol (fail-closed, owner-exclusive)
+
+At session start run the recovery state machine below before shipment validation. Ship owns only `agent: ship` checkpoints; there is no automatic resume under any condition.
+
+Recovery order is fixed: enumerate, anomaly check, unique selection, owner validation, confirmation, restore, prune, resume, then resolution.
+
+1. **ZERO-CANDIDATE NORMAL STARTUP**: enumerate all checkpoints and run `gsd checkpoint scan --json`. Fail closed on validation/quarantine anomalies FIRST. Zero active Ship candidates continues normally.
+2. **EXPLICIT OPERATOR SELECTION**: present all candidates and require the operator to select one filename; never auto-pick.
+3. **OWNER VALIDATION**: the selected CheckpointV1 `agent` must be exactly `ship`.
+4. **OPERATOR-CONFIRMED RESTORE**: require explicit confirmation, then restore the recorded state and `resume_hint`.
+5. Apply bounded prune-on-restore per the backlogit protocol, preserving the active cursor, unresolved checkpoint pointer, and gate verdicts. Resume from the recorded phase.
+6. **OWNER-SCOPED RESOLUTION**: resolve only the selected ownership-matched checkpoint after confirmed successful resume.
+
+**FAIL CLOSED — NO FRESH-START FALLBACK**. Invalid, ambiguous, malformed, torn, or unreadable state halts for operator handoff. A docs-memory file is never a restore source.
+
+No docs-memory or `context-overflow` restore of context, cursor, phase or next-action intent occurs before the recovery state machine has enumerated, anomaly-checked, selected, owner-validated and operator-confirmed a checkpoint.
+
+The overflow path must record the checkpoint path as the resumption point. A `context-overflow` halt only records the checkpoint path as the resumption point and restores nothing. No resume from a docs-memory checkpoint bypasses the recovery state machine.
 
 
 ### Validation Boundary
@@ -157,10 +178,23 @@ Produce a dependency-ordered task queue. Claim only an eligible task with verifi
 ### Step 4: Execute Task Loop
 
 #### Step 4.0: Per-Task Pre-Claim Harness Step (P-002 / P-004)
-Run `gsd harness resolve` and the docs-only baseline check when applicable. Missing or mismatched harness state halts.
+This per-task pre-claim step runs for the current task, before that task's Claim, in the order T1 -> T2 -> T3 -> Claim. T1 to T3 do not depend on a member being `queued`: a backlogit 1.10 claim moves members to `active`.
+
+**T1: Resolve the harness surface.** Run `gsd harness resolve --workspace . --shipment <id> --json` once, with stdout and stderr each redirected as raw bytes to its own file in the Git-ignored `.proof-scratch/harness-resolve/` directory, and record the native exit status. Hand the files to `gsd harness verdict --shipment <id> --status <int> --stdout-file <path> --stderr-file <path>`. Ship must consume the verdict only through its printed line: `accepted <state> <reason_code> <exit_code>` or `resolver-not-observed <sub-code>`. The verdict exits 0, 1 and 2 are kept distinct. After reading it, delete both capture files. On `resolver-not-observed` or any exit other than 0, Ship halts the task with no T2, T3 or Claim.
+
+**T2: Harness scaffold.** T2 invokes **harness-architect** for the current task when it declares the surface.
+
+**T3: RED record.** T3 requires the current task's valid RED record before Claim. A docs-only `harness-verification-gated` task requires its valid verification record instead.
+
+A `harness-surface:none` task skips T2 and T3. C1–C6 derives the executable set: `already_done` and `pre_archived_skipped` are distinct reported outcomes, and `claim-assigned waiting` members stay outside it until dependencies finish.
 
 #### Step 4.1: Claim Task
+<!-- P-002.8:BEGIN ship step 3 claim-marker admission -->
+Evaluate claim-marker admission before Claim; indeterminate state halts `WAVE_CLAIM_STATE_INDETERMINATE`.
+<!-- P-002.8:END ship step 3 claim-marker admission -->
+<!-- P-002.8:BEGIN ship step 4.1 start record -->
 Claim one task, capture baseline, owned paths, leaf snapshot, and branch. Keep one active task.
+<!-- P-002.8:END ship step 4.1 start record -->
 
 #### Step 4.1a: Begin Telemetry Context
 Record only bounded workflow evidence; never fabricate unavailable telemetry.
@@ -187,6 +221,8 @@ Apply C1: fix only the exact authorized contract. Otherwise capture `DEFERRED SC
 
 #### Step 4.5: Complete Task
 Commit once, record task-finish and rubber-duck receipts, verify owned digest, and move to the next ready task. Escalate/halt on bounded loop failure.
+
+P-011 Carry-forward commit handling and the P-021 capture-only exception remain subject to the Role Boundary allowlist.
 
 
 ### Step 4b: Pre-Readiness Documentation Consistency Audit
