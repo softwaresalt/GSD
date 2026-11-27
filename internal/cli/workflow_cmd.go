@@ -1220,7 +1220,25 @@ func boolCount(values ...bool) int {
 }
 
 func runWorkflowLinuxCI(ctx context.Context, workspace, head string, full, requireRuntime bool) (string, error) {
-	targets, err := preprci.DiscoverAdapterTargets(workspace, []preprci.Adapter{preprci.GolangAdapter{}})
+	cfg := preprci.PrePRConfig{RequireLinuxRuntime: requireRuntime, Full: full}
+	guest, err := preprci.ResolveLinuxGuest(ctx, workspace, cfg)
+	if err != nil {
+		if requireRuntime {
+			return preprci.IsolatedLinuxUnavailable, err
+		}
+		return preprci.IsolatedLinuxUnavailable, nil
+	}
+	return runWorkflowLinuxCIInGuest(ctx, workspace, head, full, requireRuntime, guest)
+}
+
+func runWorkflowLinuxCIInGuest(ctx context.Context, workspace, head string, full, requireRuntime bool, guest preprci.GuestRunner) (string, error) {
+	cfg := preprci.PrePRConfig{RequireLinuxRuntime: requireRuntime, Full: full}
+	snapshot, err := preprci.CreateContainedSnapshot(ctx, workspace, head, cfg)
+	if err != nil {
+		return preprci.IsolatedLinuxUnavailable, err
+	}
+	defer func() { _ = os.RemoveAll(snapshot) }()
+	targets, err := preprci.DiscoverAdapterTargets(snapshot, []preprci.Adapter{preprci.GolangAdapter{}})
 	if err != nil {
 		return "ISOLATED_LINUX_UNAVAILABLE", err
 	}
@@ -1230,14 +1248,24 @@ func runWorkflowLinuxCI(ctx context.Context, workspace, head string, full, requi
 			continue
 		}
 		ran = true
-		report, err := (preprci.GolangAdapter{}).RunHostChecks(ctx, target, preprci.CheckRequest{
-			WorkspaceRoot: workspace, Full: full,
-		})
+		adapter := preprci.GolangAdapter{}
+		req := preprci.CheckRequest{WorkspaceRoot: snapshot, Full: full}
+		host, err := adapter.RunHostChecks(ctx, target, req)
 		if err != nil {
+			return preprci.IsolatedLinuxExecutedFail, err
+		}
+		if !host.HostPass {
+			return preprci.IsolatedLinuxExecutedFail, errors.New("Go host CI checks failed")
+		}
+		report, err := adapter.RunIsolatedLinuxChecks(ctx, guest, target, req)
+		if err != nil {
+			if report.IsolatedLinuxStatus == preprci.IsolatedLinuxUnavailable && !requireRuntime {
+				return report.IsolatedLinuxStatus, nil
+			}
 			return report.IsolatedLinuxStatus, err
 		}
-		if !report.HostPass {
-			return preprci.IsolatedLinuxExecutedFail, errors.New("Go host CI checks failed")
+		if report.IsolatedLinuxStatus != preprci.IsolatedLinuxExecutedPass {
+			return report.IsolatedLinuxStatus, fmt.Errorf("isolated Linux checks returned %s", report.IsolatedLinuxStatus)
 		}
 	}
 	if !ran {
