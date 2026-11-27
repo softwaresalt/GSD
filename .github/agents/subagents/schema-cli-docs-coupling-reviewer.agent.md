@@ -2,9 +2,9 @@
 name: Schema-CLI-Docs Coupling Reviewer
 description: "Reviews cross-domain diffs for mismatches between schemas, CLI behavior, install/tune guidance, and operator-facing documentation"
 maturity: stable
-tools: read, search
+tools: read/readFile, search/changes, search/codebase, search/fileSearch, search/listDirectory, search/textSearch, search/usages
 max_subagent_tier: 1
-reasoning_effort: "xhigh"
+reasoning_effort: "high"
 model_provider: "anthropic"
 model_family: "claude-haiku-5.5"
 context_tier: "long_context"

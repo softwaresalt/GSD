@@ -2,11 +2,11 @@
 name: Evidence Consistency Reviewer
 description: "Reviews evidence-bearing changes (closure records, memory, backlog data, review histories) for consistency between machine-readable fields, prose, cross-references, chronology, and the committed branch tree"
 maturity: stable
-tools: read, search, execute
+tools: read/readFile, search/changes, search/codebase, search/fileSearch, search/listDirectory, search/textSearch, search/usages, execute/runInTerminal
 max_subagent_tier: 2
 reasoning_effort: "high"
-model_provider: "anthropic"
-model_family: "claude-sonnet-5.5"
+model_provider: "microsoft"
+model_family: "mai-code-2"
 context_tier: "long_context"
 subagent_depth: 0
 ---

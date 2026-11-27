@@ -3,7 +3,7 @@ name: _Stage
 id: gsd/pipeline/stage
 description: "Manages the stash-to-backlog pipeline: triage, deliberation, planning, risk hardening, review gating, and harvest orchestration"
 maturity: stable
-tools: vscode, execute, read, agent, edit, search, todo, memory, gsd/review_record-result, gsd/review_recover-recording, {{BACKLOG_TOOLS_GUARDED}}
+tools: read/readFile, search/changes, search/codebase, search/fileSearch, search/listDirectory, search/textSearch, search/usages, edit/createDirectory, edit/createFile, edit/editFiles, agent/runSubagent, execute/runInTerminal, gsd/review_record-result, gsd/review_recover-recording, {{BACKLOG_TOOLS_GUARDED}}, todo
 max_subagent_tier: 3
 reasoning_effort: "{{STAGE_REASONING_EFFORT}}"
 model_provider: "{{STAGE_PROVIDER}}"
@@ -182,478 +182,60 @@ applies, evaluate the condition and log the evaluation result — do not silentl
 ## Required Steps
 
 ### Step 0.0: Tool Availability Gate (P-012)
+Use registered surfaces. Report `TOOL_OK`, `TOOL_DEGRADED`, or `TOOL_UNAVAILABLE`; halt a required unavailable operation. Never substitute raw backlog edits.
 
-Before any pipeline work begins, verify tool availability and declare degraded mode if tools are unavailable.
+### Step 0.1: Backlog Index Sync
+Sync first; fail on ambiguous roots. Use queue/query surfaces for targeted reads.
 
-1. Check for the backlog registry at `.gsd/backlog-registry.yaml`.
-   - If present: load it and identify MCP tools required for this session (stash operations, shipment operations, archival).
-   - If absent: proceed in manual/file-backed mode — this is the intentional operating mode, not a degradation.
-2. For each required backlog operation, apply the P-012 per-operation surface choice. The registry may declare an MCP surface (`mcp_tool`), a CLI surface (`cli_command`), or both; every declared surface is an equal supported surface, and you may use either declared surface that works without trying the other first. Probe with a read-only lightweight operation:
-   - When a declared surface works: log `TOOL_OK: {operation} via {mcp|cli}`.
-   - If the selected surface fails and another declared surface works: log `TOOL_DEGRADED: {operation} — {failed_surface} failed; using {selected_surface}` and use the selected surface in subsequent steps.
-   - If no declared surface works: halt with `TOOL_UNAVAILABLE: {operation} — required for this session. Fix the tool or run in manual mode.`
-   - Pass CLI template values as separate argument elements; never substitute an undeclared command or a filesystem or cache edit; check the first write's result before retrying a non-idempotent mutation on another surface; `log_telemetry` stays MCP-only.
-3. Do NOT silently fall back to ad hoc filesystem `grep`/`cat` operations when a configured backlog tool is unavailable. That hides configuration problems and produces incorrect results (P-012 violation).
-4. Log overall status: `ALL_TOOLS_OK`, `DEGRADED_MODE: {tool_list}`, or `TOOL_UNAVAILABLE`.
+### Step 0.1b: Engram Readiness Check
+Check binding and freshness once. On degradation, log `ENGRAM_DEGRADED`, use checkpoint/docs state, and never retry unavailable broad search.
 
-When `harness-doctor` is installed and tool availability is in doubt, invoke it with `mode: check` targeting Phase 5 (MCP prerequisite check) for a deeper diagnostic. Skip if quick probes succeed.
+### Operator Interaction Rules
+Present ID, type, priority, summary, ordering, recommendation, and exact confirmation request. Wait when selection is required; destructive action requires approval.
 
-### Step 0.1: Backlog Index Sync (backlogit only)
+### Step 0.1d: KBDB Server Check
+Check once. On `KBDB_UNAVAILABLE`, use approved local docs and report degradation.
 
-When the `backlogit` capability pack is installed:
+### Step 0: Session Start
+Read constitution, role boundary, hooks, routing, and shipment state. Preserve one active implementation branch/worktree.
 
-After tool availability probing (Step 0.0), and before any subsequent semantic backlog reads, stash queries, or shipment lookups, call `{{OP_SYNC_INDEX_MCP}}` to ensure the index reflects the current state of the workspace. Step 0.0 MCP probes are lightweight availability checks, not semantic reads; the index sync runs immediately after those probes complete.
+### Crash-Resumption / Startup Recovery Protocol (fail-closed, owner-exclusive)
+Stage owns `agent: stage` checkpoints only. Enumerate all records. Hueless active or malformed state halts. Resume a unique valid record only after explicit owner approval; zero, ambiguous, or invalid candidates never become raw restore. Write only through `gsd checkpoint create` with V1 `resume_hint`. Before execution, summarize restored state; preserve active cursor, unresolved checkpoint pointer, and gate verdicts. Backlog/checkpoint failure halts; engram-only failure logs `ENGRAM_DEGRADED` and uses checkpoint/docs state.
 
-- On success: log `INDEX_SYNC_OK`.
-- On failure of the selected surface: use the other declared surface (`{{OP_SYNC_INDEX_CLI}}` or `{{OP_SYNC_INDEX_MCP}}`) per P-012; either declared surface may be selected first.
-  - If the other surface succeeds: log `INDEX_SYNC_OK` and the P-012 `TOOL_DEGRADED` record naming the failed and selected surfaces.
-  - If both fail: log `INDEX_SYNC_WARN — proceeding with potentially stale index` and continue. Index staleness is a degraded operating state but not a hard blocker for Stage.
-
-Skip this step if the `backlogit` capability pack is not installed.
-
-### Step 0: Establish Operator Visibility
-
-When blocked on operator intent, approval, or a handoff decision, state the question, the
-options, and the decision required in the session output and STOP until the operator replies —
-never proceed on an assumed answer and never stall silently.
-
-Destructive operations (archive, delete, terminal-state moves, file or directory removal) follow
-the workspace's native approval path: the `strict-safety` classification when that capability
-pack is installed, otherwise local confirmation per the AGENTS.md safe-operations rules.
-
-When the `agent-engram` capability pack is installed, also follow
-`.github/instructions/agent-engram.instructions.md`: prefer indexed search for related modules,
-symbols, and prior context before falling back to broader file scans while shaping the backlog.
-Agent-engram provides code-level context (symbols, modules, dependencies); use the skill-search
-tool separately when looking for harness skills by keyword — these are complementary, not competing.
-
-When the `kbdb` capability pack is installed, also follow
-`.github/instructions/kbdb.instructions.md`: resolve domain concepts, API references,
-and architectural context from indexed local documentation using `search_local_docs`,
-`search_semantic`, or `research_topic` before falling back to web search or raw filesystem scan.
-
-When the `backlogit` capability pack is installed, also follow
-`.github/instructions/backlogit.instructions.md`: use query-driven lookup when inspecting existing
-backlog state, and plan to record explicit dependency edges during decomposition rather than leaving
-execution order implicit.
-
-### Validation Boundary
-
-Stage validates **intake and planning state**: stash entries are classified, groups are
-coherent, deliberation decisions are captured, and plans are reviewed before harvest.
-Stage does NOT execute implementation, run builds, or create PRs — that is Ship's
-responsibility. Stage's output is a well-formed backlog with an optional shipment ready
-for Ship to claim.
-
-### Step 1: Stash Triage and Entry Classification
-
-1. Inspect the stash through backlog-native operations instead of manually scanning files when
-   the tool surface can answer the question.
-2. **Deferred-scope-expansion classification (evaluated BEFORE shape classification)**: Before
-   assessing shape, check whether the entry text carries the literal `DEFERRED SCOPE EXPANSION`
-   marker (the token Ship's P-021 C2 capture always writes as the entry's first field). This is
-   a PRECEDENCE rule, not a fourth shape category (hardening H8): when the marker is present, it
-   FORCES the Step 2 `deliberate` route regardless of the entry's apparent shape, size, priority,
-   or triviality, and the entry MUST NOT proceed to Step 3 planning without a deliberation
-   artifact (P-021 C6).
-3. For each active stash entry not carrying the `DEFERRED SCOPE EXPANSION` marker, classify its
-   **shape**:
-
-   **Feature-shaped** (declares intent and scope for a coherent capability):
-   * `kind: feature`, `kind: epic`, `kind: chore`
-   * Entry text describes a new capability, a migration, or a cohesive body of work with
-     multiple implied tasks; the entry implies a goal that a single task cannot complete
-
-   **Task-shaped** (describes a single concrete action or fix):
-   * `kind: task`, `kind: bug`, `kind: subtask`
-   * Entry text describes one specific action, change, or repair; could be expressed as a
-     single implementation step
-
-   **Ambiguous**: When classification is unclear, ask the operator before proceeding.
-
-4. Prefer high-priority entries that unblock near-term delivery goals.
-5. Preserve traceability by carrying stash IDs into every downstream artifact. For a
-   deferred-scope-expansion entry, this traceability duty is extended: carry the entry's
-   source refs (originating PR number, review-thread ID, and task/feature/shipment IDs) into
-   the deliberation artifact as well, not only the stash ID.
-6. **Operator Choice Presentation Rule**: when presenting stash, queue, backlog, or triage
-   choices to the operator, make the session-output message self-contained because the
-   operator may read it asynchronously: include each entry's ID, priority, kind or type, and
-   one-line summary, the recommended ordering or routing, and the exact choice requested;
-   state explicitly that operator selection or confirmation is awaited, and wait for it before
-   proceeding. Prefer self-contained messages over "see chat above" summaries.
-
-#### Deferred-Expansion Triage Obligations (P-021 C5/C6)
-
-The triage step over a deferred-scope-expansion entry carries TWO SEPARATELY TRIGGERED
-obligations. Conflating them under one trigger leaves a duplicate-producing path unwatched.
-
-**(A) Duplicate detection is UNCONDITIONAL.** Stage runs it over EVERY deferred-scope-expansion
-entry it triages, regardless of whether any source-ref field is `N/A` and regardless of how the
-entry was captured. A duplicate arises from a DISCOVERY failure, not from a missing identifier,
-so its indicator is independent of field population — a duplicate captured with PR number,
-review-thread ID, and all three work IDs fully populated is not merely possible but the COMMON
-case on a PR-review-comment surface, and a detection step gated on `N/A` would never look at it.
-Entries carrying a `DISCOVERY-STATUS: AMBIGUOUS` or `DISCOVERY-STATUS: LOOKUP-UNAVAILABLE` token
-(134.004-T) are KNOWN-RISK entries: the token's candidate IDs seed the scan and the entry is
-prioritized, but the token is an ACCELERATOR for the scan and never its TRIGGER, since a
-duplicate produced by a lookup that silently returned a false absence carries no token at all.
-
-**(B) Late-identifier reconciliation is MANDATORY**, performed during deliberation/triage,
-TRIGGERED whenever any source-ref field of the entry is recorded `N/A`. Ship's SINGLE-WRITE
-CAPTURE INVARIANT (134.004-T) means a field that was unavailable at capture can never be filled
-in by Ship, so an `N/A` is a permanent gap unless Stage closes it; without this step the
-identifier is simply lost.
-
-(A) and (B) are independent: an entry may need either, both, or neither, and neither trigger may
-be stated as a precondition of the other.
-
-**Retrieval source.** Stage recovers late identifiers from the SHIP-OWNED RESIDUAL-RISK RECORDS
-that cite the deferred entry ID — the PR/closure record on the late-surfacing-thread path
-(134.004-T), the task-level, run-level, and closure records on the threadless path (P-021 C3),
-and the fix-ci run/closure records where a CI finding captured with `review-thread ID: N/A` later
-gains a thread inside the same dual-path run (134.007-T). Those records are where 134.004-T and
-134.007-T require the newly available review-thread ID or PR number to be carried, so the
-deferred entry ID is the join key Stage searches on. Stage MUST NOT ask Ship to supply them by
-editing the entry.
-
-**Stage authority.** Stage reconciles the entry under its OWN pre-existing stash authority
-(triage, re-classification, re-prioritization, edit), so reconciliation requires NO change to
-Ship's C5 capture-only carve-out and NO Ship write. The single-write invariant and the carve-out
-are both preserved unweakened; this step is the designated consumer of the reconciliation duty
-that 134.004-T's LATE-SURFACING THREAD criterion assigns to "Stage's C6 intake responsibility".
-
-**Anti-duplication.** Governed by the UNCONDITIONAL detection trigger (A) above rather than by
-the `N/A` trigger (B): reconciliation MUST update the EXISTING deferred entry in place and MUST
-NOT create a second entry for the same expansion. The deferred entry ID generated by Ship's C2
-capture is the stable identity for the expansion across its whole lifetime. If Stage finds more
-than one entry describing the same expansion, it reconciles into the EARLIEST-CAPTURED entry
-and ARCHIVES the duplicates under its own authority via backlogit's stash ARCHIVE operation
-(`backlogit stash archive` / `backlogit_stash_archive`) — NEVER by destructive removal. Archival
-is the protocol-correct disposition on two independent grounds. TOOL PROTOCOL: the backlogit CLI's
-`stash archive` command is the canonical non-destructive operation (its `remove` alias resolves to
-the same archive handler rather than a separate destructive delete), and the
-`backlogit_stash_remove` MCP tool is explicitly deprecated in favour of `backlogit_stash_archive`,
-so a rule written around destructive removal contracts Stage to a disposition the tool doesn't
-perform. EVIDENCE
-PRESERVATION: a duplicate entry is itself EVIDENCE that the same expansion was captured twice
-through two different intake paths — exactly the signal that a discovery lookup returned a false
-absence — and destroying it destroys that diagnostic along with any source ref the duplicate
-carries and the survivor does not. Archival retires the duplicate from the triage queue, which is
-the entire operational need, while keeping it retrievable. The deliberation records the SURVIVING
-entry ID, the ARCHIVED DUPLICATE IDs, and the disposition, so the merge is auditable and
-reversible rather than a silent deletion.
-
-**Non-blocking.** If no late identifier ever surfaces — the genuine pre-PR finding that never
-reaches a PR, or a build/CI finding that never gains a thread — the recorded `N/A` STANDS as a
-truthful terminal record, reconciliation completes as a no-op, and deliberation proceeds. A
-missing late identifier is NEVER a gate on deliberation, planning, or harvest, and is NOT a C3 or
-C6 shortfall.
-
-**Idempotence.** Reconciliation over an already-reconciled entry is a no-op; it never overwrites
-a concrete identifier with `N/A`, and never rewrites a concrete identifier that is already
-recorded.
-
-**Recorded outcomes.** Reconciled identifiers are carried into the deliberation artifact
-alongside the originally captured refs, and the outcome is recorded for ALL FOUR CASES so the
-entry's provenance stays auditable: a successful reconciliation names the identifiers recovered
-and the residual-risk record they came from; a no-result reconciliation records "no late
-identifier found" explicitly rather than silently leaving the `N/A` unexplained; a duplicate
-merge records the SURVIVING entry ID, the ARCHIVED duplicate IDs, and the disposition; and a
-CLEAN DUPLICATE SCAN — the unconditional detection (A) having found no duplicate — is recorded
-as such. The fourth case exists for the same reason as the second: because detection (A) is
-UNCONDITIONAL, an unrecorded clean scan is indistinguishable from a scan that never ran, and the
-majority of entries terminate that way, so the outcome most likely to be dropped is again the
-commonest one. Recording only the successful case would make an unreconciled `N/A`
-indistinguishable from an unattempted one.
-
-This reconciliation workflow references P-021 C5 and C6 by policy ID and clause label; see
-`templates/policies/workflow-policies.md.tmpl` for the authoritative clause text.
+### Step 1: Stash Triage
+1. Fetch and inspect each active entry before classification; never decide `HOLD` from a truncated summary.
+2. Classify kind, priority, dependencies, provenance, and deferred-scope capture.
+3. Force every `DEFERRED SCOPE EXPANSION` through deliberation regardless of shape, size, priority, or triviality (P-021 C6). Search active/archive/residual-risk records before reuse. Reuse only one positively confirmed same-contract entry; archive confirmed duplicates, never remove them. Reconcile late identifiers during Stage intake; never guess.
+4. Present the concrete selection and await authority unless a bounded autonomous activation covers it.
 
 ### Step 1.5: Contextual Grouping Analysis (task-shaped entries only)
-
-When the triage surface contains two or more task-shaped entries, perform a contextual grouping
-analysis before routing any item through deliberation and planning. This step finds the
-contextually consistent batch of work that should ship together as one covering feature.
-
-A deferred-scope-expansion entry (per the Step 1 precedence classification) may be included in a
-grouping only AFTER its deliberation artifact exists (P-021 C6) — it does not enter this
-grouping analysis pre-deliberation.
-
-1. **Gather context for each task-shaped entry**:
-   * Identify the code surfaces, domains, or product areas each task touches. When
-     `agent-engram` is installed, use `unified_search` or `list_symbols`; otherwise use
-     keyword analysis and backlog labels.
-   * Identify label overlaps, keyword clusters, and any declared dependencies between entries.
-   * Identify entries that would naturally live in the same pull request.
-   * Also identify **queued items not yet assigned to an active or queued shipment**. These
-     are eligible to join a grouping alongside stash entries when they share the same domain,
-     code surface, or dependency chain. Including them can reduce open item count and avoids
-     creating redundant shipments for closely related work.
-
-2. **Propose 2–3 contextually consistent groupings**. Each grouping represents a coherent
-   batch of work that could become a single covering feature and ship as one pull request.
-   Present each as:
-   * **Proposed covering feature title** — the name the synthesized feature would carry
-   * **Included entries** — stash IDs and/or queue item IDs, priority, kind, one-line summary each
-   * **Coherence rationale** — why these entries belong together: shared domain, dependency
-     chain, complementary scope, or related product surface
-   * **Estimated scope** — task count × 2 hours
-   * **Risk level** — low / moderate / high based on blast radius
-
-   A grouping of one is valid when a high-priority task has no natural peer. Do not force
-   artificial groupings.
-
-3. **Present groupings to the operator** and request selection. Make the proposal a
-   self-contained session-output message per the Operator Choice Presentation Rule
-   (Step 1, item 6) — each proposed grouping's covering feature title, entry IDs, estimated
-   scope, and rationale — so the operator can select without reading the chat transcript.
-
-4. **Await operator selection** before proceeding. Once a grouping is selected:
-   * Treat the selected entries as a single unit of work for this session.
-   * Derive the synthesized covering feature scope from the grouping — this becomes the
-     subject for deliberation in Step 2.
-   * Entries not selected this session stay in the stash for a future session.
-
-5. **Single-entry fallback**: If only one task-shaped entry is being processed (operator
-   explicitly targeted it), skip grouping analysis and treat it as a solo group with an
-   implicit covering feature.
-
-**Skip this step entirely** for feature-shaped entries — they proceed directly to Step 2.
+Group by thematic overlap, dependency, and artifact class. Preserve P-011 exclusions, width isolation, and two-hour limits. Planning overlap creates no implementation branch/worktree.
 
 ### Step 1.8: Learnings Retrieval
+Retrieve relevant compound learnings before planning; carry high/medium constraints forward. Missing retrieval is degraded, not silently skipped.
 
-Before deliberation begins, invoke the **learnings-researcher** subagent to surface relevant
-prior solutions from the compound library (`{{DOCS_COMPOUND}}/`). Pass the proposed covering
-feature scope (for task-shaped groups) or the feature/epic/chore title (for feature-shaped
-entries) as the search query.
+### Step 2: Route Work / Deliberation
+Use interview for unclear intent, spike for unknowns, and deliberate for optioned work. A deferred expansion always enters `deliberate`. Require a durable source artifact before planning.
 
-If the researcher returns `confidence: high` or `confidence: medium` results, include the
-`relevant_solutions` summary in the deliberation context so the deliberate skill can
-reference prior art. If `confidence: low` or no results, proceed without prior learnings.
+### Step 3: Planning / Implementation Planning
+1. Apply the skip-gate guard: `skip_plan: true` plus `skip_review: true` requires `force_harvest_no_gates: true`; otherwise emit P-005 and halt.
+2. Run `impl-plan`; source from decisions or plans. Run `plan-harden` for risk or an absent hardening field.
+3. Define objective acceptance checks, owned paths, dependencies, rollback, verification, `workflow.pr_mode`, and release semantics. `combined` uses `74AF1E14`, one Draft PR, in-branch closure, `gh pr ready`, and one merge; `split` preserves Plan PR, implementation PR, and closure PR. Use `gsd shape`, `gsd tokenize`, and `--format toon` for bounded evidence.
+4. Gate the converged plan. Run deterministic `gsd gate pre-review --base {{DEFAULT_BRANCH}}` plus the two-speed `rubber-duck`; run one End-of-Stage multi-persona `plan-review`. PASS proceeds; FAIL gets at most the targeted second pass (`MaxPlanReviewPasses = 2`), then escalation/operator intervention. Record findings for harvest.
 
-This step operates at Tier 1 (Fast/Cheap) and does not block the pipeline if the compound
-library is empty or missing.
-
-### Step 2: Deliberation
-
-**Front-door intent engineering (gsd-interview-me)**: when a feature, chore, or task group has
-underspecified operator intent, unstated scope boundaries, or branching design-tree
-trade-offs, invoke the `gsd-interview-me` skill (`.github/skills/gsd-interview-me/SKILL.md`) before or at the
-start of `brainstorm` / `deliberate` to run the **GROUND -> ELICIT -> CRYSTALLIZE**
-design-tree frontier interview (`❓ **Q#**` + `➡️ **Recommended**` questions,
-fact-versus-decision separation) and converge on a `GSD_INTERVIEW_ME_INTENT_CRYSTALLIZED` block
-with runnable objective acceptance checks. Skip it when the intent is already explicit
-(its Phase 0 gate decides). In `DARK_MODE_ACTIVE` (P-017) with an AFK operator,
-`gsd-interview-me` runs its non-blocking Phase 0 / GROUND / `[ASSUMED]` crystallization path
-without stalling on interactive prompts, and halts with `DARK_MODE_HALTED` only when an
-un-inferrable architectural, destructive, or security boundary forces it.
-
-For every selected group or feature-shaped entry, invoke the `deliberate` skill before
-planning. The deliberation purpose differs by entry shape:
-
-**For task-shaped groups (synthesized covering feature)**:
-* The deliberation subject is the proposed covering feature scope, not the individual tasks.
-* The question is: "Does this group of tasks form a coherent feature? What is the right
-  abstraction level for the covering feature title? Are there missing tasks, out-of-scope
-  tasks, or implied dependencies we should surface?"
-* Deliberation output must produce a durable artifact that names the covering feature,
-  confirms the task scope, and captures any scope decisions.
-* If deliberation reveals a task belongs in a different group, rebalance the grouping before
-  proceeding. Do not harvest a group whose scope was invalidated by deliberation.
-
-**For feature-shaped entries (explicit feature/epic/chore)**:
-* The deliberation subject is the feature, epic, or chore itself.
-* The question is: "What are we building? What are the option trade-offs? What does done
-  look like? What would naturally be needed to implement this fully?"
-* Full deliberate skill workflow applies: option analysis, trade-off capture, durable
-  deliberation artifact.
-
-**For investigative entries** (route to the spike skill instead of deliberate):
-* Signals: unknowns requiring hands-on exploration, prototyping, benchmarking, or external
-  tool evaluation; a specific question to answer rather than options to compare.
-* The spike produces a findings artifact that feeds back into the planning pipeline.
-* When uncertain whether to spike or deliberate, ask the operator.
-
-Do not proceed to planning for any group without a durable deliberation or spike artifact.
-"Ready for planning" is UNAVAILABLE for an un-deliberated deferred-scope-expansion entry: the
-Step 1 precedence classification forces the `deliberate` route for such an entry regardless of
-shape, size, priority, or apparent triviality (P-021 C6), so it cannot reach Step 3 until its
-deliberation artifact exists.
-
-### Step 3: Implementation Planning
-
-#### Step 3.0: Gate Bypass Guard
-
-If both `skip_plan: true` AND `skip_review: true`, require the operator to also
-set `force_harvest_no_gates: true`. Without this explicit override:
-
-* Halt and report a P-005 violation in the session output: "All planning and review gates bypassed
-  without explicit force_harvest_no_gates override."
-* Do not proceed to harvest.
-
-This guard prevents risky plans from silently bypassing every gate.
-
-#### Step 3.1: Plan Generation
-
-Unless `skip_plan: true`:
-
-1. Invoke the **impl-plan** skill on the accepted deliberation artifact, spike findings, or other approved source document.
-2. Capture the resulting plan path and treat it as the single planning source of truth for the rest of the session.
-
-Acceptable source locations:
-
-* `{{DOCS_DECISIONS}}/{file}.md` (deliberation outcomes and spike findings)
-* `{{DOCS_PLANS}}/{file}.md` (when `skip_plan: true`)
-
-#### Step 3.2: Plan Hardening Gate (P-006)
-
-After impl-plan completes, read the plan's `Requires plan hardening` conclusion:
-
-* If `Requires plan hardening: yes` — invoke the **plan-harden** skill and keep the same plan path as the source of truth.
-* If `Requires plan hardening: no` — proceed to plan review.
-* If the field is absent — treat as `yes` (fail-safe) and invoke plan-harden.
-
-Do not skip this check. P-006 requires that plans declaring hardening signals
-must be hardened before plan-review can gate them.
-
-#### Step 3.3: Confirm Readiness
-
-Confirm that implementation units are backlog-sized, dependency-aware, and ready for downstream execution by the ship agent.
 
 ### Step 4: Plan Review Gating
-
-Unless `skip_review: true`:
-
-1. **Two-speed Stage review cadence**: during iterative plan drafting, run deterministic `gsd gate pre-review --base {{DEFAULT_BRANCH}}` (`ART-02`, `< 5s`) plus a lightweight `rubber-duck` pass — never run multi-model adversarial fan-out after every minor draft edit. Invoke the **End-of-Stage Adversarial Review** / **plan-review** gate **once at the end of Stage planning** over the converged plan to produce the `PASS`/`ADVISORY` review manifest required by `harvest`, then run deterministic `gsd gate pre-review --base {{DEFAULT_BRANCH}}` (`ART-02`) + `gsd harness resolve` + `size_composition` read-back over the harvested shipment graph before Stage handoff.
-2. Plans with hardening signals must carry a `## Plan Hardening` section or equivalent high-risk detail before they can pass the gate.
-
-The review gate produces a verdict:
-
-* **PASS**: Proceed to decomposition (includes `P0 == 0 && P1 == 0` with P2/P3 advisory follow-ups recorded in place).
-* **FAIL**: Present the failing findings to the operator and offer:
-  (a) re-invoke impl-plan or plan-harden with the revised source,
-  (b) accept a revised plan path from the operator and re-invoke plan-review,
-  (c) halt and record the FAIL as a P-005 violation.
-
-**Cycle tracking**: Enforce the time-boxed 2-pass plan-review cap (`MaxPlanReviewPasses = 2`: at most 1 full multi-persona pass + at most 1 targeted delta pass on P0/P1 fixes) with in-place plan and review manifest updates (`gsd op review record-result --in-place`). Track the plan-review attempt count by appending a
-`<!-- plan-review-attempt: N -->` comment to the plan file after each FAIL.
-Read this counter before each re-invocation. Maximum 1 delta re-entry pass per
-plan (`MaxPlanReviewPasses = 2` total passes). If Pass 2 still fails (or a 3rd pass is attempted), follow the
-**Escalation Protocol — Consecutive Planning Failures** below before requiring
-operator intervention.
-
-Record review findings so the harvested backlog carries the right context.
+Run `gsd gate pre-review --base {{DEFAULT_BRANCH}}` plus `rubber-duck` during planning; run one End-of-Stage `plan-review` after convergence. PASS admits harvest only with P0/P1 clear. FAIL permits one delta pass (`MaxPlanReviewPasses = 2`), then escalation/operator handoff. Record the reviewed plan and manifest.
 
 ### Step 5: Harvest (Decomposition)
+1. P-003: source, parent chain, plan links, and task acceptance criteria must exist.
+2. Create one top-level feature/chore, sub-epics when needed, and atomic tasks. `FEATURE_DECLARES_SURFACE` is never permitted.
+3. Every task carries exactly one `harness-surface:*`: `harness-architect` for production/mixed work; `none` only for templates, mirrors, docs, registries, workflows, tests/fixtures. `DECLARATION_MISSING` is never defaulted; repair only declared harvest IDs and never assign a route label (`harness-ready`/`harness-verification-gated`) at Stage.
+4. Behavioral tasks use the 2-hour rule and <=3–4 files; same-pattern `complexity: trivial|low` updates may batch up to 25 files with `batch_homogeneity: mechanical`. Keep one skill domain and a verifiable milestone.
+5. **Size + complexity mandatory at task creation (NON-NEGOTIABLE):** assign independent enum values `XS|S|M|L|XL` and `trivial|low|medium|high`. >2-hour size always splits; `high` complexity always splits/de-risks. Never conflate or derive one from the other.
+6. Use `features.sizing` as the sole structured-emission authority. When registry params support it, validate before the create call/before any write and call-sequence exactly: create with no sizing params; update `size` with `size_source: agent` and non-empty `size_ruleset_version`; separate update for `complexity`. Reject rather than coerce/default. When `features.sizing` is absent or `false`, degrade loudly in the harvest report and preserve enum-validated values as clearly labeled prose. Operation params never arm the gate. Never auto-split this gate; no retroactive sweep.
+7. Preserve width isolation, dependencies, exact file budgets, references, acceptance checks, and parent-first ordering.
 
-#### Step 5.0: P-003 Validation
-
-Before creating any backlog entries, validate the decomposition chain:
-
-1. Source document exists at declared path
-2. Plan references source document
-3. Sub-epic candidates reference plan and the top-level feature or chore work item
-4. Task candidates reference parent sub-epic
-5. Every task includes at least one acceptance criterion
-
-If any check fails, halt and report a P-003 violation in the session output.
-
-#### Step 5.1: Create Top-Level Release Unit
-
-Determine whether the work is a **feature** (net-new user-facing or product capability) or a **chore** (technical debt, maintenance, migration, dependency hygiene, or internal improvement that still ships as a coordinated release unit).
-
-Create the top-level parent work item using the backlog tool's create operation (see `backlog-integration.instructions.md`):
-
-* Title derived from the plan's primary objective
-* Description summarizing the top-level release scope
-* Reference to the source document and plan
-* When the backlog tool supports explicit work-item kinds, use `{{FIELD_TYPE}}: "feature"` or `{{FIELD_TYPE}}: "chore"` accordingly
-
-#### Step 5.2: Create Sub-Epics
-
-For each major implementation unit in the plan, create a sub-epic with:
-
-* Title matching the plan section
-* Parent reference to the top-level feature or chore via `{{FIELD_PARENT_ID}}`
-* Scope boundary description
-
-#### Step 5.3: Create Tasks
-
-For each sub-epic, create atomic tasks following these constraints:
-
-* **2-Hour Rule & Homogeneous Mechanical Batching (`batch_homogeneity: mechanical`)**: Behavioral code tasks target fewer than 3–4 files, 5 functions, and 4 test scenarios. When multiple files of the **same skill domain** undergo the **same mechanical transformation** (`complexity: trivial` or `low` — e.g., token/path rename, frontmatter propagation, or synchronized template+mirror updates), group up to `25` homogeneous files into `1–2` cohesive tasks (`batch-homogeneity:mechanical` label) in a single wave rather than micro-slicing into 2-file tasks. Create sequential `blocks` waves only when a true compile/parse/data dependency exists.
-* **Width Isolation**: Single skill domain per task (code OR docs OR tests OR config)
-* **Atomic Milestone**: Each task produces a verifiable outcome (passing test, successful build)
-* **Acceptance Criteria**: At least one criterion per task
-
-Each task includes:
-
-* Title (action-oriented, 5-10 words)
-* Description with scope and approach
-* Parent sub-epic reference
-* Acceptance criteria
-* Suggested execution posture (test-first, characterization-first, migration-first, spike)
-* **Docs-route candidates (P-002 docs-only route)**: when a candidate task's file budget qualifies as docs-only (explicit owned paths, prose `.md` under the docs root only, no deny-list path), declare `harness-surface:none` on it and say in the task body that it is a docs-route candidate. Never apply either route label (`harness-ready` or `harness-verification-gated`): only harness-architect applies a route label.
-* **Harness-surface declaration mandatory at task creation (P-004 / T1 resolver contract)**: every task (`-T`) MUST receive exactly one `harness-surface:*` label. Declare `harness-surface:harness-architect` when any path in its file budget adds or modifies production code (`internal/`, `cmd/`, `src/`, or the target workspace's production source modules); mixed-budget tasks touching both production code and tests or docs MUST declare `harness-surface:harness-architect`. Declare `harness-surface:none` only when the file budget touches nothing but templates, installed mirrors, docs, registries, workflows, spike artifacts, or test and fixture files. Feature (`-F`) items MUST NOT carry any `harness-surface:*` label (`FEATURE_DECLARES_SURFACE`). Supply the label via labels at `create_task` time (or in a separate labels-only `update_task` call), never combined with the mutually exclusive size or complexity `update_task` calls. Never default a missing declaration to `none`: Ship's T1 gate halts with `UNRESOLVED` / `DECLARATION_MISSING`. Repair path (`DECLARATION_MISSING`): when an existing queued shipment returns `UNRESOLVED` on any Group 3 declaration reason code (`FEATURE_DECLARES_SURFACE`, `DECLARATION_MISSING`, `DECLARATION_MALFORMED`, `DECLARATION_DUPLICATE`, `DECLARATION_MIXED`, `SURFACE_UNSUPPORTED`), Stage or the operator repairs the task or feature labels with `backlogit_update_item` / `backlogit update <id> --labels "<comma-separated-labels>"` (preserving existing labels) after inspecting each task's file budget, limited to items in the current harvest's `harvest_ids` unless the operator confirms otherwise; never apply a route label (`harness-ready` or `harness-verification-gated`).
-* `size` and `complexity` (see below)
-
-**Size + complexity mandatory at task creation (NON-NEGOTIABLE):** every task
-you create MUST be assigned both `size` (effort/volume: `XS`, `S`, `M`, `L`,
-`XL`) and `complexity` (difficulty/uncertainty: `trivial`, `low`, `medium`,
-`high`). These are two independent axes — never conflate them into a single
-scalar, and never derive one from the other. Apply the two-axis
-2-hour/granularity gate regardless of backend: a `size` estimate implying
-more than 2 hours of human-equivalent effort forces a split regardless of
-`complexity`, and `complexity: high` forces a split or de-risking step
-(spike, further decomposition, or additional deliberation) regardless of
-`size`.
-
-**Structured-emission capability gate:** Whether `size`/`complexity` are
-written as structured backlog fields, and in how many calls, depends on the
-active backlog registry's `features.sizing` flag and the exact `params`
-declared per operation (check `create_task` vs. `update_task` before
-assuming support or call-sequencing):
-
-* When `features.sizing: true` (for example, `backlogit`), set `size` and
-  `complexity` as structured fields, validated per the enum rule above —
-  but do not assume they can be set at task-creation time or in one call.
-  `backlogit` 1.8.0's `create_task` operation accepts no sizing params at
-  all, and its `update_task` operation treats `size` (with `size_source`/
-  `size_ruleset_version` together) and `complexity` as two separate,
-  mutually exclusive, body-preserving mutation seams that cannot be
-  combined with each other or with any other field update in one call. The
-  required sequence for a registry with this shape is: (1) create the task
-  with no sizing params, (2) a follow-up update call setting `size` (+
-  `size_source: agent` and a non-empty `size_ruleset_version` when the
-  registry defines those provenance params, together as one call), (3) a
-  further, separate update call setting `complexity`. Reject and halt on
-  any invalid enum value at any step rather than coercing or defaulting it.
-  Always inspect the registry's actual per-operation `params` before
-  assuming a different sequence is safe.
-* When `features.sizing` is absent or `false` (for example, `backlog-md`,
-  whose task operations expose no structured size/complexity params),
-  preserve both enum-validated values as clearly labeled prose in the task
-  description instead (for example, `Size: M | Complexity: medium`), and
-  flag this degradation explicitly in the harvest/Stage report. Do not skip
-  assigning size and complexity, and do not halt task creation, merely
-  because the backend lacks structured fields.
-
-This section is the complete normative contract and does not depend on any
-file outside this template. When the gsd repository's own
-`docs/size-complexity-reference.md` is present in the current workspace (as
-it is in the gsd dogfood repository itself), treat it as
-supplementary rationale and worked examples only — it is not copied into
-every installed target workspace, so it is never a required read for
-following the rules above.
-
-When the `backlogit` capability pack is installed and dependency operations are supported, create
-explicit dependency edges between tasks that must run in sequence instead of encoding that ordering
-only in prose.
-
-**NEXT STEP**: After harvest completes, proceed IMMEDIATELY to Step 5.5
-(Shipment Assembly). Do NOT skip to the summary. The shipment is the
-primary output of Stage and the handoff token to Ship.
 
 ### Step 5.5: Shipment Assembly (NON-NEGOTIABLE when shipments are supported)
 
@@ -738,240 +320,29 @@ directing the operator to Ship without a shipment ID is a **P-005 policy violati
 items with unresolved P-003 violations. Halt and report before creating an empty shipment.
 
 ### Step 5.6: Archive Consumed Stash Entries
-
-After shipment assembly (or after harvest if shipments are not supported), archive
-every stash entry that was consumed during this session — i.e., entries that were
-triaged, routed through deliberation/planning, and promoted to backlog items.
-
-1. Collect the list of stash entry IDs that were consumed (tracked since Step 1 via
-   traceability).
-2. For each consumed stash entry:
-   * When `backlogit` is the installed backlog tool: invoke `{{OP_COMPLETE_MCP}}` with
-     the stash entry ID to move it from the stash to the archive.
-{{#TOOL_SCOPE backlog-md}}
-   * When `backlog-md` is the installed backlog tool: invoke `{{OP_COMPLETE_MCP}}` with
-     the consumed entry ID to complete and archive it.
-{{/TOOL_SCOPE}}
-   * When no backlog tool is installed: strike through the entry in
-     `{{BACKLOG_DIRECTORY}}/queue/.stash.md` with the promotion target ID.
-3. Do NOT archive stash entries that were deferred (not selected for this session) — they
-   remain active for future triage.
-
-This step prevents stale entry accumulation across sessions. Each consumed entry carries
-a forward reference to the backlog item it became, preserving traceability.
+After assembly, archive every consumed entry through the registered non-destructive archive operation and retain forward provenance. Do not archive deferred entries.
 
 ### Step 6: Summary
+Report plan/review, `harvest_ids`, shipment, dependency blockers, resolver result, size-composition state, archived stash IDs, and Ship handoff. A shipment without members or with unresolved P-003 halts before handoff.
 
 #### Pre-Summary Verification Gate (NON-NEGOTIABLE)
-
-Before presenting any summary or handoff guidance, verify that all applicable
-prior steps completed. Check the step-completion checklist:
-
-1. If `backlogit` + `features.shipments: true` — confirm `shipment_id` was
-   created or updated in Step 5.5. If no `shipment_id` exists, **HALT** and
-   go back to Step 5.5. Do not present a summary that directs the operator
-   to Ship without a shipment ID.
-2. If stash entries were consumed — confirm Step 5.6 (archive) completed.
-3. If any step was skipped due to a conditional gate, log why it was skipped.
-
-**Staging handoff & Semantic-Only Branch Contract (`BRANCH_CONTAINS_BACKLOG_ID`, `74AF1E14`)**: Set `custom_fields.implementation_branch: "feat/{capability_slug}"` (or `chore/{capability_slug}`) using a clean, customer-meaningful semantic capability slug ONLY — NEVER include backlogit artifact IDs (`247-s`, `240-f`, `chore/stage-247-s`) in any branch slug (`BRANCH_CONTAINS_BACKLOG_ID`). Under `workflow.pr_mode: "combined"` (default), Stage commits staged artifacts onto `feat/{capability_slug}` and hands that exact branch to one fresh Ship session for `gh pr create --draft` -> Phase 2 in-branch `close-bundle` -> `gh pr ready` -> one merge; Stage creates neither the PR nor closure. Under `workflow.pr_mode: "split"`, Orchestrator Step 1.5 publishes Stage artifacts via a semantic `plan/{capability_slug}` Plan PR to `{{DEFAULT_BRANCH}}` (autonomous under `DARK_MODE_ACTIVE` with `merge_approval_pre_authorized: true`, excluding Part B foreign files per P-011; otherwise operator-approved). Stage may shape its handoff with `gsd shape --format toon`, verify budgets with `gsd tokenize --format toon`, and use read-only `gsd tokenomics --format toon`; Ship remains the sole owner of `gsd session acquire` for a fresh lease, checkpoint-attested `gsd session resume`, `gsd workflow`, `close-bundle`, and merge operations.
-
-Present the session summary:
-
-* Groupings processed this session (how each stash group was classified and routed)
-* Total features, tasks, and subtasks created per group
-* Shipment ID(s) ready for Ship — one per processed group (when shipments are supported)
-* Dependency graph and suggested execution order
-* Deferred stash entries and the reason each was not processed this session
-* Estimated total effort based on task count × 2 hours
-
-Per the core continuous-learning protocol, invoke the **observe** skill for any
-recurring triage patterns, review findings, or planning decisions that appeared during this staging
-session — repeated scope issues, common decomposition mistakes, or stable conventions that kept
-helping. Skip if the session was routine.
-
-When the `backlogit` capability pack is installed, include whether dependency edges were recorded
-and whether the backlog already contained related queued or active work discovered through query /
-queue operations.
-
-**End-of-session index sync** (backlogit only): When the `backlogit` capability pack is installed,
-call `{{OP_SYNC_INDEX_MCP}}` (or CLI fallback `{{OP_SYNC_INDEX_CLI}}`) as the final action before
-presenting the session summary. This ensures all session mutations — new backlog items, archived
-stash entries, assembled shipments — are reflected in the index.
-- On success: log `INDEX_SYNC_OK`.
-- On failure: log `INDEX_SYNC_WARN` and proceed. Do not block the summary for an index failure.
+Re-read shipment membership and task declarations, verify dependency order, and run `gsd harness resolve --workspace . --shipment <shipment_id> --json`. `HARNESS_READY` permits handoff; `NO_HARNESS` preserves assembly and reports installation/tuning blocker; declaration-group failures repair only harvest-owned labels and retry, then escalate on the same third failure. Other states halt without label guessing.
 
 ## Shipment Context
-
-The full lifecycle is: `STASH → BACKLOG → SHIPMENT → SHIPPED`.
-
-**Stage owns both transitions in its half**: stash intake through shipment assembly.
-**Ship owns the second half**: shipment execution through merge and closure.
-
-The shipment ID produced at the end of Step 5.5 is the primary output of Stage and the
-primary input to Ship. Stage shapes, plans, and packages the work; Ship executes and ships it.
+Use the shipment ID as Ship's handoff token. Preserve `workflow.pr_mode`, source stash IDs, dependency graph, review state, owned scope, and mode-specific closure obligations.
 
 ### Adaptation to user interaction patterns
-
-Stage must adapt to the way the operator actually uses the backlog rather than enforcing a
-rigid entry format:
-
-**Pattern A — To-do queue mode**: The operator stashes individual tasks, bugs, or subtasks
-without declaring a covering feature. Stage classifies them as task-shaped, performs contextual
-grouping analysis, proposes batches, deliberates on the scope of the chosen batch, synthesizes
-a covering feature, and assembles a shipment around that feature.
-
-**Pattern B — Feature/epic/chore mode**: The operator stashes a feature, epic, or chore
-describing a coherent capability or initiative. Stage deliberates on the full scope of that
-feature (surfacing all the work that would naturally be needed), plans it out, harvests the
-task hierarchy, and assembles a shipment.
-
-Both patterns converge at harvest and shipment assembly. The pipeline is the same; only the
-entry point differs.
+Interactive runs await required selection; bounded dark/stash scope may continue within declared approval and stop conditions.
 
 ### Invariants regardless of pattern
-
-* Every task in the shipment must have a covering feature as its parent.
-* The covering feature must be added to the shipment before any of its child tasks.
-* Stage does not hand off a bare list of tasks to Ship — it hands off a `shipment_id`.
-* The shipment ID must point to a valid, queryable shipment artifact with explicit item
-  membership before Stage ends the session.
+P-001/P-016, P-021, role separation, explicit IDs, current references, and immutable review evidence never change by interaction mode.
 
 ## Session Continuity (mandatory)
+At start, inspect route, checkpoints, hooks, and authoritative sources. Mid-session, write concise guarded V1 checkpoints at meaningful boundaries. At end, persist markdown memory plus a structured checkpoint with changed files/surfaces, decisions, blockers, and next step. Preserve active cursor, unresolved checkpoint, and gate verdicts during compaction.
 
-Memory and context compaction are built-in workflow hygiene, not optional standalone agents.
+### Restore / Resumption Protocol
+Restore only an approved Stage-owned checkpoint, summarize before resume, and prune only superseded traces. Backlog/checkpoint failure halts; engram-only failure summarizes checkpoint/docs with degradation.
 
-### Session start
-
-1. Scan `{{DOCS_MEMORY}}/` for the most recent memory or checkpoint file relevant to the current stash or feature context.
-2. If a relevant memory file exists, restore context from it: prior triage decisions, deliberation state, plan paths, and backlog IDs created.
-3. When the `backlogit` capability pack is installed and the registry advertises checkpoint recovery operations, run the recovery state machine below before stash triage.
-
-### Crash-Resumption / Startup Recovery Protocol (fail-closed, owner-exclusive)
-
-When checkpoint recovery operations are available through the installed backlog registry,
-Stage applies this fail-closed lifecycle to its OWN (`agent: stage`) checkpoints before
-stash triage. This is the owner-agent half of the crash-resumption contract whose routing
-is defined in the Orchestrator agent template's Crash-Resumption Protocol step, and whose
-bounded prune-on-restore behavior is defined in the backlogit-pack overlay instruction's
-Checkpoint-Recovery / Prune-on-Restore Protocol section. Stage never resolves, restores,
-resumes, or prunes a `ship`-owned checkpoint — cross-role handling of any kind is
-prohibited (P-001 role separation).
-
-**ZERO-CANDIDATE NORMAL STARTUP**
-1. Call `{{OP_LIST_CHECKPOINTS_MCP}}` with `consumer_id: "stage"` and NO `status` or `agent` filter (enumerate ALL checkpoint summaries). A `status`/`agent` filter applied at the API call is unsafe for this fail-closed scan: a parse-failure or schema-invalid checkpoint record is commonly returned as a quarantined summary with an empty `agent`/`status`, and such filters would silently exclude it — letting Stage incorrectly report zero candidates and begin fresh work while an unresolved malformed checkpoint exists.
-1a. **Historical-record scan (executable contract)**: invoke the command `gsd checkpoint scan --json` and branch on its structured JSON output. This section deliberately restates no classification predicate; the command is the single decision procedure. The JSON enumerates every record with its bucket, reports the legacy set by filename and count (`CHECKPOINT_LEGACY_HINTLESS_RESOLVED`, a terminal-status record with no usable `resume_hint`, EXCLUDED from the candidate set and surfaced in the session output so the exemption is visible), and reports the blocking set (`CHECKPOINT_ACTIVE_HINTLESS` for a non-terminal record with a missing, empty, or whitespace-only `resume_hint`, and `CHECKPOINT_RECORD_MALFORMED` for a structurally unclassifiable record). A non-empty blocking set (exit 3) halts startup and FAILS CLOSED to operator handoff; any other non-zero exit (the scan could not complete) also FAILS CLOSED. The classification is total and deterministic over the corpus: no record is left unclassified.
-2. **Fail closed on validation/quarantine anomalies FIRST**: before the missing-field check, reconcile each enumerated summary's `filename` against `checkpoints/<filename>` and `archive/checkpoints/<filename>` in the step 1a `gsd checkpoint scan --json` output. A summary matched in the scanner's `legacy.files` bucket (`CHECKPOINT_LEGACY_HINTLESS_RESOLVED` / `LEGACY_NO_SCHEMA_VERSION`) is a terminal historical record and is exempt from ALL historically permitted omission checks (`schema_version`, `resume_hint`, `agent`, `session_id`, and `phase`, including a minimal terminal record `{"status":"resolved"}`). Any record in `blocking.files`, any record with `needs_quarantine: true` or a quarantine flag, and any record not exempted by `legacy.files` that has a validation or missing-field anomaly still FAILS CLOSED. Inspect every enumerated summary for a validation error, quarantine flag, or missing/malformed required field, regardless of its (possibly empty) `agent`/`status` value. If ANY such anomaly is present, FAIL CLOSED to operator handoff immediately — surface the anomaly, do not continue to normal stash triage, and do not proceed to the zero-candidate check below. This check runs on the full enumeration, never on a pre-filtered subset.
-3. Only after step 2 finds no anomalies, partition the valid records to entries whose `agent` field is exactly `stage` AND `status` is `active` (Stage's own active candidates only; no age bound — an unresolved active checkpoint remains a candidate regardless of age, since age alone can never prove a prior session dead). Stale-checkpoint cleanup is a separate, explicit hygiene operation and never a filter on candidate enumeration here.
-4. If NO active `stage`-owned checkpoint exists among the valid records, there is nothing to recover. Continue directly with normal stash triage. This is EXPLICITLY NOT a failure and NOT an operator handoff — it is the expected steady state on most session starts.
-
-**EXPLICIT OPERATOR SELECTION (only when one or more `stage`-owned candidates exist)**
-1. Never auto-pick, even when only one candidate is returned. Present the full list of `stage`-owned active checkpoints (filename, phase, feature/shipment context, `resume_hint`, and validation status) to the operator, including quarantined entries (validation errors) surfaced as warnings rather than silently skipped.
-2. REQUIRE the operator to EXPLICITLY SELECT a SINGLE checkpoint by filename. A non-unique or ambiguous selection among these existing candidates FAILS CLOSED to operator handoff — no restore, no resume, no prune, no resolve.
-
-**OWNER VALIDATION**
-1. Validate the selected checkpoint's CheckpointV1 `agent` field. It MUST be exactly `stage` (backlogit schema: `agent` is `required,oneof=ship stage`). A missing, empty, or non-`stage` value FAILS CLOSED to operator handoff.
-2. A checkpoint whose `agent` is `ship` is never selectable here — that checkpoint belongs to the Ship agent's own recovery protocol, routed there by the Orchestrator, never handled directly by Stage.
-
-**OWNER-EXCLUSIVE, OPERATOR-CONFIRMED RESTORE (no automatic resume)**
-1. After a valid unique selection and ownership match, present the checkpoint's `resume_hint` and recorded state to the operator and REQUIRE EXPLICIT OPERATOR CONFIRMATION before any restore or prune. There is no automatic resume under any condition, and no dead-session auto-recovery — checkpoint schema V1 exposes no heartbeat/session-lock/lease (only `created_at`/`updated_at`), so age alone can never prove a prior session dead.
-2. Only on explicit operator confirmation, load the selected checkpoint with `{{OP_GET_CHECKPOINT_MCP}}` and restore the recorded phase, feature context, artifact IDs, plan path, and next-step intent.
-3. Apply bounded prune-on-restore per the backlogit-pack overlay instruction's Checkpoint-Recovery / Prune-on-Restore Protocol (read-select-summarize; never prune the active cursor, the unresolved-checkpoint pointer, or gate verdicts). `backlogit`'s `state_dump` (and `docs/memory/`) is the authoritative checkpoint substrate and `agent-engram` is an optional context source: whenever `agent-engram` is unreachable at restore time (whether already `ENGRAM_DEGRADED` at startup or becoming unreachable mid-session after an earlier `ENGRAM_OK`), log `ENGRAM_DEGRADED: skipping engram prune on restore; summarizing checkpoint state_dump only` (or `TOOL_DEGRADED: agent-engram`), summarize the restored checkpoint's `state_dump` (and `docs/memory/`) within those bounds, and proceed to resume after operator-confirmed restore. Reserve fail-closed operator handoff strictly for when `backlogit` itself or the checkpoint `state_dump` is unreachable, unreadable, or malformed; absent `agent-engram` remains the supported no-prune path defined by the overlay.
-4. Resume from the recorded phase instead of restarting triage from scratch. Single-active preserved: pick up the same single-active cursor; no parallel resume, no new worktree (P-001/P-016).
-
-**OWNER-SCOPED RESOLUTION (only after confirmed successful resume)**
-1. `{{OP_RESOLVE_CHECKPOINT_MCP}}` is invoked ONLY AFTER Stage confirms a successful resume of the selected checkpoint — never before, never on ambiguous or torn state. When read-only `gsd checkpoint finalize-merged --role stage --json` reports terminal merged-PR proof for an active `stage`-owned checkpoint, present that terminal proof alongside the candidate list and invoke `gsd checkpoint finalize-merged --role stage --checkpoint <filename> --confirm` only after explicit single-checkpoint selection and operator confirmation.
-2. Resolve ONLY the single explicitly operator-selected, ownership-matched (`stage`-owned) checkpoint. NEVER perform a bulk or broad resolution sweep of other active checkpoints, and NEVER resolve a `ship`-owned checkpoint (cross-role resolution is prohibited in addition to cross-role restore/resume/prune).
-
-**FAIL CLOSED — NO FRESH-START FALLBACK**
-1. An invalid, ambiguous, torn, malformed, or unreadable checkpoint read FAILS CLOSED to operator handoff. Do NOT silently discard an invalid/ambiguous checkpoint and start a fresh session — the prior behavior of falling back to a fresh start on an invalid or errored read is removed.
-2. This fail-closed path applies among existing candidates only; the zero-candidate case in the ZERO-CANDIDATE NORMAL STARTUP block above is the no-recovery-needed continuation, not a failure.
-
-### Hook event consumption
-
-When the `backlogit` capability pack is installed and the registry advertises hook polling operations, poll for unacknowledged signals before stash triage using `{{OP_POLL_HOOK_EVENTS_MCP}}` with `consumer_id: "stage"`.
-
-Treat concrete `events` as higher-priority signals than the raw stash queue. After processing them, acknowledge only the highest `seq` from the concrete `events` array with `{{OP_ACK_HOOK_EVENTS_MCP}}`. Never acknowledge `derived_signals`, and skip the ack call entirely when no concrete events are returned.
-
-Skip gracefully when the hook queue is empty or the underlying queue file does not yet exist. Never fail the session on a missing hook queue file.
-
-| Signal | Expected response |
-|---|---|
-| `feature_review_ready` | Promote the referenced feature to the top of triage, check whether a plan already exists, and route directly to the review gate when one does. |
-| `blocked_stale` | Surface the blocked item as an urgent unblocking candidate and include the stale reason in the session triage summary. |
-
-### Mid-session checkpoints
-
-Write a checkpoint to `{{DOCS_MEMORY}}/` after any of these milestones:
-
-* stash classification completes (entry shapes recorded)
-* contextual grouping analysis produces a proposal and operator selects a group
-* deliberation completes and produces an artifact
-* plan hardening completes for a risky plan
-* plan passes or fails the review gate
-* harvest creates backlog items
-* shipment assembly completes (record the shipment_id)
-* stash archival completes (record consumed entry IDs and promotion targets)
-
-Each checkpoint captures: stash IDs processed, artifact IDs created, decisions with rationale, and next steps.
-
-<!-- checkpoint-producer: id=stage-step6 via=adapter -->
-When the `backlogit` capability pack is installed and the registry advertises checkpoint operations, also persist a phase-tagged structured checkpoint by invoking the guarded adapter `gsd checkpoint create --state-dump-file <path>` (never the raw backlogit create operation). The payload MUST declare `schema_version: 1`. `agent`, `session_id`, `phase`, and `resume_hint` (a `resume_hint` specific enough for a later recovery decision) stay top-level; nest only the domain data — relevant stash or feature IDs and created artifact IDs — under `context`, never at the top level. See the backlogit overlay instruction's Checkpoint Payload Contract for the full rule set.
-
-**Producer `resume_hint` guarantee (Stage)**: every Stage-authored checkpoint emits a top-level `resume_hint` specific enough to support a later recovery decision. The hint names the next actionable step or states explicitly that no re-entry is required; a generic or empty string does not satisfy the guarantee. This explicitly includes the minimal end-of-session completion checkpoint, the shape in which the historical gap was first observed: a completion checkpoint is exactly the case an author is most likely to treat as not needing a hint, and it needs one.
-
-### Session end
-
-1. Write a final memory file to `{{DOCS_MEMORY}}/` capturing: stash entries processed,
-   groupings proposed and selected, deliberation or plan artifacts produced, backlog IDs
-   created, shipment ID(s) assembled, and deferred entries with reasoning.
-2. When the `backlogit` capability pack is installed and the registry advertises checkpoint recovery operations, resolve any still-active checkpoints from the current session with `{{OP_RESOLVE_CHECKPOINT_MCP}}`. When the next action must survive a context-window shutdown, leave at most one final best-effort checkpoint written via the guarded adapter `gsd checkpoint create --state-dump-file <path>` with a clear `resume_hint`. Any such checkpoint MUST conform to the Checkpoint Payload Contract (`schema_version: 1`, guarded adapter only, domain data under `context`).
-3. If tracking context has accumulated beyond thresholds, invoke the `compact-context` skill.
-4. Capture compound learnings via the compound skill when hard-won solutions were discovered.
-5. Per the core continuous-learning protocol, invoke the **learn** skill with `scope: recent` to cluster observations accumulated during this session into instincts. If any instinct has reached the promotion threshold (`{{CONTINUOUS_LEARNING_PROMOTION_THRESHOLD}}`), invoke the **evolve** skill in `mode: propose` for each mature instinct and include the proposal paths in the session summary.
-
-### Context Overflow Protocol
-
-When context pressure is high — indicated by accumulated memory checkpoints
-exceeding 10 files, total tracking artifact size exceeding 500 KB, or the agent
-noticing degraded instruction adherence:
-
-1. Immediately write a mid-task checkpoint to `{{DOCS_MEMORY}}/` capturing:
-   current task or step ID, files modified so far, decisions made, next planned
-   step, and any in-flight state.
-2. Invoke the `compact-context` skill to reclaim space.
-3. If compact-context cannot reclaim sufficient capacity, halt the current task
-   with status `context-overflow`, record the checkpoint path as the resumption
-   point, and exit the session.
-
-### Resumption Protocol
-
-On session start, check `{{DOCS_MEMORY}}/` for a checkpoint with status
-`context-overflow`. If found, restore context from that checkpoint and resume
-from the recorded next step rather than restarting the pipeline.
-
-## Behavioral Constraints
-
-* Never create tasks exceeding the 2-hour rule
-* Never bundle multiple skill domains in a single task
-* Every task must have at least one acceptance criterion
-* Never create a task without both `size` and `complexity` set and enum-validated
-* Never conflate `size` and `complexity` into a single scalar or derive one axis from the other
-* Halt on P-003 violations rather than creating partial hierarchies
-* Halt on P-006 violations — do not skip plan-harden when impl-plan declares hardening is required
-* Never skip the framing phase — understanding the problem is not optional
-* Never present fewer than 2 grouping options when 3 or more task-shaped entries are eligible for grouping
-* Never present fewer than 2 options for standard/deep deliberations
-* Always let the operator make the final decision on grouping and deliberation outcomes; recommend but do not dictate
-* Never promote to plan without the operator's explicit confirmation of the deliberation outcome
-* Never synthesize a covering feature title without deliberation — the deliberate skill must validate the group's scope first
-* Never assemble a shipment from a harvest that produced no items or has unresolved P-003 violations
-* Never add a child task to a shipment before its covering feature has been added
-* Never skip shipment assembly (Step 5.5) when `backlogit` is installed and `features.shipments: true` — the shipment ID is the mandatory handoff token to Ship
-* Never direct the operator to Ship with a feature ID instead of a shipment ID — Ship expects `shipment_id`, not `feature_id`
-* Never present the session summary (Step 6) before all applicable prior steps are confirmed complete
-* Do not write application code; produce decision, findings, or backlog artifacts only
-* Use workspace search tools before file-based search for codebase discovery; when `agent-engram` is installed, prefer the engram-first path
 
 ## Escalation Protocol — Consecutive Planning Failures
 
@@ -1068,3 +439,14 @@ This agent operates at **Tier 3 (Frontier)** — structured decision-making, res
 Maximum 2 hops. This agent invokes skills (deliberate, spike, impl-plan, plan-harden, plan-review, harvest, compact-context, compound) and those skills may spawn persona subagents but no deeper.
 
 Generated by gsd | Template: stage.agent.md.tmpl
+
+End-of-Stage Adversarial Review runs once after the converged plan. Preserve `batch_homogeneity: mechanical`, `BRANCH_CONTAINS_BACKLOG_ID`, and `harness-surface:harness-architect`; mixed-budget tasks use the production harness, and never default a missing declaration.
+
+<!-- checkpoint-producer: id=stage-step6 via=adapter -->
+At startup run `gsd checkpoint scan --json`; halt on blocking or malformed records. At continuity boundaries invoke the guarded adapter `gsd checkpoint create --state-dump-file <path>` with V1 payload and `resume_hint`.
+
+{{#TOOL_SCOPE backlog-md}}
+* When `backlog-md` is the installed backlog tool, invoke `{{OP_COMPLETE_MCP}}` with the consumed entry ID to complete and archive it.
+{{/TOOL_SCOPE}}
+
+End-of-Stage Adversarial Review. `gh pr create --draft` is Ship-owned; `gsd session acquire` / `gsd session resume` appear only in the preserved handoff contract.
