@@ -85,6 +85,39 @@ func TestSkillCEvidenceRejectsDirtyOwnedPath(t *testing.T) {
 	}
 }
 
+func TestSkillCEvidenceDocsOnlyReceiptExecutionException(t *testing.T) {
+	ws := t.TempDir()
+	path := ".gsd/runtime/receipts/tasks/docs-only-T.json"
+	for _, tc := range []struct {
+		name     string
+		receipt  string
+		wantPass bool
+	}{
+		{
+			name:     "docs-only receipt may skip test execution",
+			receipt:  `{"schema_version":"1.0.0","task_id":"docs-only-T","docs_only":true,"passed":true,"executed":false}`,
+			wantPass: true,
+		},
+		{
+			name:     "code receipt requires test execution",
+			receipt:  `{"schema_version":"1.0.0","task_id":"docs-only-T","docs_only":false,"passed":true,"executed":false}`,
+			wantPass: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeSkillCFile(t, ws, path, tc.receipt)
+			res := EvaluateSkillCEvidence(context.Background(), SkillCEvidenceOptions{
+				Workspace: ws,
+				Mode:      ModeTaskPersisted,
+				TaskID:    "docs-only-T",
+			})
+			if res.Passed != tc.wantPass {
+				t.Fatalf("Passed=%v want %v; errors=%v", res.Passed, tc.wantPass, res.Errors)
+			}
+		})
+	}
+}
+
 func TestWorkflowPRMode(t *testing.T) {
 	if !schemacontractsWave4("1.6.0") {
 		t.Fatal("1.6.0 not supported")

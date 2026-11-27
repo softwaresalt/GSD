@@ -31,6 +31,7 @@ type CandidateTaskReceipt struct {
 	TaskID           string `json:"task_id"`
 	HeadSHA          string `json:"head_sha"`
 	OwnedPathsDigest string `json:"owned_paths_digest"`
+	DocsOnly         bool   `json:"docs_only,omitempty"`
 	Passed           bool   `json:"passed"`
 	Executed         bool   `json:"executed"`
 }
@@ -72,7 +73,7 @@ func EvaluateSkillCEvidence(ctx context.Context, opts SkillCEvidenceOptions) Ski
 			add(errors.New("candidate receipt is required"))
 			break
 		}
-		if opts.Candidate.TaskID == "" || !opts.Candidate.Passed || !opts.Candidate.Executed {
+		if opts.Candidate.TaskID == "" || !opts.Candidate.Passed || (!opts.Candidate.DocsOnly && !opts.Candidate.Executed) {
 			add(errors.New("candidate receipt is incomplete or failed"))
 		}
 		add(validateOwnedStatus(ctx, opts.Workspace, opts.OwnedPaths))
@@ -100,7 +101,7 @@ func EvaluateSkillCEvidence(ctx context.Context, opts SkillCEvidenceOptions) Ski
 		var candidate CandidateTaskReceipt
 		if err := json.Unmarshal(data, &candidate); err != nil {
 			add(err)
-		} else if !candidate.Passed || !candidate.Executed {
+		} else if !candidate.Passed || (!candidate.DocsOnly && !candidate.Executed) {
 			add(errors.New("persisted receipt did not pass"))
 		}
 	default:
