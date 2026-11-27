@@ -56,7 +56,7 @@ The caller owns report persistence, backlog creation, and all fixes. This agent 
 
 1. Resolve the scope and load the ruleset.
 2. Select the total slot count. With Anchor: 2 = Anchor + C; 3 = Anchor + A + C; 4 = Anchor + A + B + C; 5 = Anchor + A + B + C + D. Without Anchor: 2 = B + C; 3 = A + B + C; 4 = A + B + C + D; 5 = A + B + C + D + E.
-3. Resolve Anchor from `openai` / `{{ANCHOR_REVIEW_FAMILY}}`; record a declared fallback if unavailable. The Anchor is separate from tier diversity.
+3. Resolve Anchor from `openai` / `gpt-6.2-sol`; record a declared fallback if unavailable. The Anchor is separate from tier diversity.
 4. Resolve the alternate provider. If either value is empty or `none`, Reviewer-B uses the standard Tier 2 route. Otherwise route Reviewer-B to the alternate provider when dispatchable; on failure, log fallback to Tier 2.
 5. Use this deterministic route table:
 

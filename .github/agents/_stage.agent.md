@@ -165,7 +165,7 @@ Use interview for unclear intent, spike for unknowns, and deliberate for optione
 1. Apply the skip-gate guard: `skip_plan: true` plus `skip_review: true` requires `force_harvest_no_gates: true`; otherwise emit P-005 and halt.
 2. Run `impl-plan`; source from decisions or plans. Run `plan-harden` for risk or an absent hardening field.
 3. Define objective acceptance checks, owned paths, dependencies, rollback, verification, `workflow.pr_mode`, and release semantics. `combined` uses `74AF1E14`, one Draft PR, in-branch closure, `gh pr ready`, and one merge; `split` preserves Plan PR, implementation PR, and closure PR. Use `gsd shape`, `gsd tokenize`, and `--format toon` for bounded evidence.
-4. Gate the converged plan. Run deterministic `gsd gate pre-review --base {{DEFAULT_BRANCH}}` plus the two-speed `rubber-duck`; run one End-of-Stage multi-persona `plan-review`. PASS proceeds; FAIL gets at most the targeted second pass (`MaxPlanReviewPasses = 2`), then escalation/operator intervention. Record findings for harvest.
+4. Gate the converged plan. Run deterministic `gsd gate pre-review --base main` plus the two-speed `rubber-duck`; run one End-of-Stage multi-persona `plan-review`. PASS proceeds; FAIL gets at most the targeted second pass (`MaxPlanReviewPasses = 2`), then escalation/operator intervention. Record findings for harvest.
 
 
 ### Step 4: Harvest
