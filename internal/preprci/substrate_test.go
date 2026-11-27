@@ -11,7 +11,7 @@ import (
 
 func TestPrePRCISubstrateDiscoverTargetsAndReportsUnregistered(t *testing.T) {
 	ws := t.TempDir()
-	for _, rel := range []string{"go.mod", "app/Cargo.toml", "vendor/v/package.json", ".bin/cache/go.mod", "web/package.json"} {
+	for _, rel := range []string{"go.mod", "app/Cargo.toml", "vendor/v/package.json", ".bin/cache/go.mod", ".copilot/session-state/go.mod", "web/package.json"} {
 		path := filepath.Join(ws, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
