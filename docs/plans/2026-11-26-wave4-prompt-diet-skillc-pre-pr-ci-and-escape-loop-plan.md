@@ -1,22 +1,23 @@
 ---
 title: "Wave 4 Implementation Plan: STE Prompt Diet, --lean Role Tool Lists, SkillC Evidence Gate, testdrive Pack Slot, Modular Pre-PR Linux CI Parity (154E1312 / CC5A1C6C) & PR-Escape Learning Loop (9B349077)"
-description: "Hardened Wave 4 implementation plan (revision 3, concluding wave of 947C9FD0 / stage-ship-workflow-and-reference-integration) delivering cold instruction applyTo scoping, CAPABILITY_HEALTH 0ms skip, explicit enumerated --lean agent tool allowlists, >=35% STE static prompt compression, pre-persist SkillC evidence gate with entry+variable-scoped manifest digests, optional 1.6.0/1.2.0 testdrive capability pack, Windows atomic destination-asset replace hardening across activate/install/update (82469288), backend-neutral polyglot gsd workflow pre-pr --linux-ci + Go/golangci-lint export-data v5 adapter, authorship-verified zero-LLM gsd review harvest-pr + <=150t escape pre-injection + RC-01 pre-review detector, complete 657E396F route sync, and E547CB70 reference catalog."
+description: "Hardened Wave 4 implementation plan (revision 4, concluding wave of 947C9FD0 / stage-ship-workflow-and-reference-integration) delivering cold instruction applyTo scoping, CAPABILITY_HEALTH 0ms skip, explicit enumerated --lean agent tool allowlists, >=35% STE static prompt compression, pre-persist SkillC evidence gate with entry+variable-scoped manifest digests, optional 1.6.0/1.2.0 testdrive capability pack, Windows atomic destination-asset replace hardening across activate/install/update (82469288), cross-platform Windows Git Bash Darwin alias acceptance in internal/startupscript (F470BE58), backend-neutral polyglot gsd workflow pre-pr --linux-ci + Go/golangci-lint export-data v5 adapter, authorship-verified zero-LLM gsd review harvest-pr + <=150t escape pre-injection + RC-01 pre-review detector, complete 657E396F route sync, and E547CB70 reference catalog."
 doc_type: "plan"
 source: "docs/plans/2026-11-26-wave4-prompt-diet-skillc-pre-pr-ci-and-escape-loop-plan.md"
 date: "2026-11-26"
 plan_id: "wave4-prompt-diet-skillc-pre-pr-ci-and-escape-loop"
-revision: 3
+revision: 4
 status: "approved"
 requires_plan_hardening: "yes"
 plan_hardening_status: "hardened"
 master_plan_path: "docs/plans/2026-11-24-stage-ship-workflow-and-reference-integration-plan.md"
 deliberation_path: "docs/decisions/2026-11-26-wave4-prompt-diet-skillc-pre-pr-ci-and-escape-loop-deliberation.md"
 spec_path: "docs/product-specs/2026-11-24-stage-ship-workflow-and-reference-integration-product-spec.md"
-review_manifest: docs/reviews/2026-11-27-wave4-u40d-windows-atomic-replace-addendum-plan-review.md
+review_manifest: docs/reviews/2026-11-27-wave4-u40e-windows-darwin-alias-addendum-plan-review.md
 source_history:
   - "review attempt 1: FAIL (plan revision 1) -> docs/reviews/2026-11-26-wave4-prompt-diet-skillc-pre-pr-ci-and-escape-loop-plan-review.md"
   - "review attempt 2: PASS (plan revision 2) -> docs/reviews/2026-11-26-wave4-prompt-diet-skillc-pre-pr-ci-and-escape-loop-plan-review.md"
   - "review attempt 1: PASS (plan revision 3) -\u003e docs/reviews/2026-11-27-wave4-u40d-windows-atomic-replace-addendum-plan-review.md"
+  - "review attempt 1: PASS (plan revision 4) -\u003e docs/reviews/2026-11-27-wave4-u40e-windows-darwin-alias-addendum-plan-review.md"
 stash_entries:
   - "947C9FD0"
   - "E547CB70"
@@ -25,6 +26,7 @@ stash_entries:
   - "CC5A1C6C"
   - "657E396F"
   - "82469288"
+  - "F470BE58"
 compound_refs:
   - "docs/compound/2026-08-30-157-s-149-f-schema-mutation-in-place-third-occurrence.md"
   - "docs/compound/115-S-109-F-checksum-and-branch-ownership-patterns.md"
@@ -55,12 +57,12 @@ Waves 1–3 (`247-S` PR `#119`, `248-S` PR `#120`/`#121`, and `249-S` PR `#122` 
 
 ### Explicit Scope Boundary, Foreign-File Protection & Stash Provenance
 
-* **In Scope**: `18` width-isolated tasks (`243.001-T`..`243.018-T`, 100% pairwise file-budget disjoint across Go/Schema tasks) across `9` waves — every Go code task strictly `<= 3` files (`ART-02`), zero Go/Schema files mixed into mechanical template+mirror+manifest batches (`<= 23` files each), and additive schema mirrors (`1.6.0` / `1.2.0`) preserving `1.3.0`/`1.4.0`/`1.5.0`/`1.1.0` snapshots byte-identical.
+* **In Scope**: `19` width-isolated tasks (`243.001-T`..`243.019-T`, 100% pairwise file-budget disjoint across Go/Schema/Test tasks) across `9` waves — every Go code/test task strictly `<= 3` files (`ART-02`), zero Go/Schema files mixed into mechanical template+mirror+manifest batches (`<= 23` files each), and additive schema mirrors (`1.6.0` / `1.2.0`) preserving `1.3.0`/`1.4.0`/`1.5.0`/`1.1.0` snapshots byte-identical.
 * **Out of Scope & Foreign Dirty Path Exclusion (`P-011`)**:
   * **NEVER** touch, stage, commit, or list Part B foreign dirty submodule paths `references/mattpocock-eng-skills`, `references/waza`, or any `references/*` path in any task's `## File Budget`.
   * **NEVER** touch `.gitmodules`, `.gsd/config.yaml`, `.gsd/workspace-profile.yaml`, or `.mcp.json`, and **NEVER** register `MCP: true` operations on `ops.DefaultRegistry()` (`gsd op allowlist == .mcp.json` preserved).
   * **Hold Respected**: Earlier stash `F4078D0A` (`HOLD`) is strictly excluded from Wave 4 harvest/claim and remains active in `.backlogit/stash.jsonl`.
-* **Manifest-Bound Stash Retirement (`Step 5.6` / `74AF1E14` Combined Closure)**: Bind all `7` consumed Wave 4 stash entries `1:1` via `custom_fields.source_stash_id` (`947C9FD0` -> `243-F`, `154E1312` -> `243.002-T`, `9B349077` -> `243.003-T`, `E547CB70` -> `243.004-T`, `CC5A1C6C` -> `243.007-T`, `657E396F` -> `243.015-T`, `82469288` -> `243.018-T`), retaining them active in `.backlogit/stash.jsonl` during Stage so `gsd shipment close-bundle` retires all `7` atomically at Wave 4 closure.
+* **Manifest-Bound Stash Retirement (`Step 5.6` / `74AF1E14` Combined Closure)**: Bind all `8` consumed Wave 4 stash entries `1:1` via `custom_fields.source_stash_id` (`947C9FD0` -> `243-F`, `154E1312` -> `243.002-T`, `9B349077` -> `243.003-T`, `E547CB70` -> `243.004-T`, `CC5A1C6C` -> `243.007-T`, `657E396F` -> `243.015-T`, `82469288` -> `243.018-T`, `F470BE58` -> `243.019-T`), retaining them active in `.backlogit/stash.jsonl` during Stage so `gsd shipment close-bundle` retires all `8` atomically at Wave 4 closure.
 
 ---
 
@@ -74,10 +76,11 @@ Waves 1–3 (`247-S` PR `#119`, `248-S` PR `#120`/`#121`, and `249-S` PR `#122` 
 | `154E1312` & `CC5A1C6C` (Backend-neutral polyglot `gsd workflow pre-pr --linux-ci` substrate, `archive/tar`-verified WSL2 ext4 / hardened Docker snapshot, candidate-built `gsd` ambient topology, `golang` cross-OS + `HEAD:<file>` `gofmt` + `+auto`-free `GOTOOLCHAIN` export-data v5 fix) | Stash `154E1312`; Stash `CC5A1C6C`; `.golangci.yml`; `.github/workflows/ci.yml` | `U4.0a`, `U4.4a`, `U4.0b`, `U4.4b`, `U4.4c`, `U4.2a`, `U4.6` | `saw_red`: `internal/preprci` tests and `gsd workflow pre-pr --linux-ci` fail (`unknown workflow argument: --linux-ci` and unpinned `GOTOOLCHAIN`). `green_after_red`: `go test -count=1 ./internal/preprci/... ./internal/cli/... -run "TestPrePRCI|TestGolangAdapter|TestWorkflowPrePRLinuxCI"` passes across `AdapterTarget` discovery, option-safe regexes, symlink-tar refusal, `HEAD`-pinned ambient topology, `HEAD:<file>` `gofmt`, `+auto`-free `GOTOOLCHAIN` export-data v5 compatibility, and WSL2/Docker classification. |
 | `9B349077` (Authorship-verified zero-LLM `gsd review harvest-pr <pr>`, `<= 150t` selection-time template-rendered `escape-prompt`, read-only `<5s` `RC-01` detector graduation) | Stash `9B349077`; `docs/compound/2026-09-07-copilot-review-finding-pattern-taxonomy.md`; `docs/compound/2026-10-08-copilot-review-body-findings-without-threads.md` | `U4.5a`, `U4.5b`, `U4.5c`, `U4.1`, `U4.2a`, `U4.6` | `saw_red`: `gsd review` does not exist and `runGatePreReview` lacks `RC-01`. `green_after_red`: `go test -count=1 ./internal/reviewescape/... ./internal/detectors/rc/... ./internal/cli/... -run "TestHarvestPR|TestSelectEscapePrompt|TestRC01|TestReviewCLI"` proves authorship-verified idempotent observation dedup, `outputshape.EstimateTokens(prompt) <= 150` rendered from closed templates, preview-vs-`--apply` graduation, and `<5s` `RC-01` detection in `gsd gate pre-review`. |
 | `82469288` (Windows NTFS atomic destination-asset replace & vacate-before-unlink hardening across `activate`, `install`, and `update` without `Access is denied`) | Stash `82469288` (`246-S` / `239-F` PR `#114`); Deliberation Addendum (`P-021 C6`) | `U4.0d`, `U4.1b` | `saw_red`: `atomicwrite_test.go` fails when replacing a regular destination held open with `FILE_SHARE_DELETE`, when `dst` is absent and `src` returns transient `syscall.Errno(5|32|33)`, or when `RemoveFileVacatePath` / `RenameFileReplaceAtomic` are absent, and Windows `go test -count=1 ./internal/deploy/...` intermittently hits `Access is denied`. `green_after_red`: `go test -count=1 ./internal/ops/... ./internal/deploy/...` passes reliably on Windows (including `TestRuntimeActivationLockCommitPointAndCrashRecovery`, `TestRunInstallFromZipBundle`, and `TestRunUpdateLiveRunningExecutableAndContention`) and Linux/Darwin. |
+| `F470BE58` (Cross-platform Windows Git Bash Darwin alias acceptance in `internal/startupscript` `darwin_alias_semantics`) | Stash `F470BE58` (`249-S` / `242-F` PR `#122`); Deliberation Addendum 2 (`P-021 C6`) | `U4.0e` | `saw_red`: `go test -count=1 ./internal/startupscript -run TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment/darwin_alias_semantics` fails on Windows Git Bash (`trusted Darwin alias /var/folders/xx/project rejected`) because `base` (`C:\...`) mismatches MSYS2 `pwd -P` (`/c/...`) and NTFS relative symlinks emit `\`/`pwd -W` targets. `green_after_red`: `go test -count=1 ./internal/startupscript/...` and full `go test ./...` pass on Windows, Linux, and macOS while still rejecting `Linux` mode, untrusted `/var -> elsewhere`, and nested `/private/var/untrusted_link/project` symlinks. |
 
 ---
 
-## Implementation Units (`18` Tasks Across `9` Waves)
+## Implementation Units (`19` Tasks Across `9` Waves)
 
 ### Wave 1: Parallel Foundation — Additive Schemas, `preprci` Core, `reviewescape` Core & `E547CB70` Docs (`4` Disjoint Tasks)
 
@@ -150,7 +153,7 @@ Waves 1–3 (`247-S` PR `#119`, `248-S` PR `#120`/`#121`, and `249-S` PR `#122` 
 
 ---
 
-### Wave 2: Parallel Prerequisite & Domain Layer — Windows Atomic Replace (`82469288`), `schemacontracts`, `golang` Adapter (`CC5A1C6C`) & `RC-01` Detector (`4` Disjoint Go Tasks)
+### Wave 2: Parallel Prerequisite & Domain Layer — Windows Atomic Replace (`82469288`), Windows Git Bash Darwin Alias Acceptance (`F470BE58`), `schemacontracts`, `golang` Adapter (`CC5A1C6C`) & `RC-01` Detector (`5` Disjoint Go/Test Tasks)
 
 #### Unit `U4.0d` (`243.018-T`, `source_stash_id: 82469288`): Harden Windows Atomic Destination Asset Replacement Across `activate`, `install` & `update` (`internal/ops` & `internal/deploy`)
 
@@ -174,6 +177,26 @@ Waves 1–3 (`247-S` PR `#119`, `248-S` PR `#120`/`#121`, and `249-S` PR `#122` 
   * **Failure-First Unit & Live Open-Handle Tests (`internal/ops/atomicwrite_test.go`)**:
     * Keep `exhausts_retry_budget` fast (`<20ms`) by overriding `windowsRenameBackoffs` in that subtest via `t.Cleanup` and asserting `len(windowsRenameBackoffs)+1` attempts; preserve all existing CAS/read-only/synthetic-missing-destination subtests; and add `TestAtomicWriteAndVacateHelpers_WindowsOpenHandleAndDeletePending` proving (1) `AtomicWriteFile` and `RenameFileReplaceAtomic` replace an existing `.zip` held open via `os.Open` (`FILE_SHARE_DELETE` on Windows) without `Access is denied` while the open reader still reads the full old bytes, (2) `RemoveFileVacatePath` vacates an open `.zip` path immediately so immediate `AtomicWriteFile` re-creation at the same path succeeds with `0` `DELETE_PENDING` errors, and (3) `syscall.Errno(32)` / `syscall.Errno(5)` on a vacant destination retries and succeeds.
 * **Verification**: `go test -count=1 ./internal/ops/... ./internal/deploy/...` (and `GOOS=linux GOARCH=amd64 go vet ./internal/ops/... ./internal/deploy/...`).
+
+---
+
+#### Unit `U4.0e` (`243.019-T`, `source_stash_id: F470BE58`): Repair Cross-Platform Windows Git Bash Darwin Alias Acceptance in `internal/startupscript` (`F470BE58`)
+
+* **Execution Posture**: `test-first` (`size: XS`, `complexity: low`, `harness-surface:none` — 100% test-only file budget).
+* **Dependencies**: `blocks` on `243.001-T` (`U4.0a`); blocks `243.013-T` (`U4.1`) so `gsd workflow task-finish` full-suite `go test ./...` passes on Windows across `243.013-T`..`243.016-T`, `243.017-T`, and `gsd workflow pre-pr`.
+* **Files Affected (`1` test file — `0` overlap with all `18` existing tasks `243.001-T`..`243.018-T` in `250-S`; `start.sh`, `templates/scripts/start.sh.tmpl`, and `internal/startupscript/startupscript.go` verified sound read-only and untouched)**:
+  * `internal/startupscript/startup_temp_reroute_test.go`
+* **Changes**:
+  * **Host Temp-Base Canonicalization & Environment Hygiene (`assertSandboxedDarwinAliasSemantics`, `startup_temp_reroute_test.go:774-850`)**:
+    1. Canonicalize `base := t.TempDir()` via `if evalBase, err := filepath.EvalSymlinks(base); err == nil { base = evalBase }` prior to creating `private/{tmp,var,etc}` and directory symlinks so Windows 8.3 short-name segments (`RUNNER~1`) and temp-root junctions are resolved identically to `canonicalTempBase` at line 161.
+    2. Normalize `harness` line endings via `strings.ReplaceAll(harness, "\r\n", "\n")` before writing `alias-harness.sh`, and pass `cmd.Env = envWithoutKeys(nil, "CDPATH")` on every `exec.Command(bash, path, ...)` call inside `assertSandboxedDarwinAliasSemantics` so an exported `CDPATH` cannot pollute `cd -P` stdout inside command substitutions.
+  * **Cross-Platform MSYS2 / Cygwin / POSIX `alias-harness.sh` Normalization (Bash 3.2-safe — zero `${var,,}` or unsafe array expansions)**:
+    1. Validate `[[ -d "$sandbox" && ! -L "$sandbox" ]] || exit 1`, capture optional Win32 forward-slash sandbox path `win_sandbox="$(cd -P -- "$sandbox" && pwd -W 2>/dev/null || true)"` (`win_sandbox="${win_sandbox%/}"`), and canonicalize `sandbox="$(cd -P -- "$sandbox" && pwd -P)"` (stripping trailing `/` except root `/`) so `$sandbox` uses Bash's native POSIX representation (`/c/...` on Windows Git Bash, `/...` on Linux/macOS) matching `physical="$(cd -P -- "$candidate" && pwd -P)"`.
+    2. When `[[ "$mode" == Darwin && "$logical" =~ ^/(var|tmp|etc)(/.*)?$ ]]`: enforce `[[ -L "$sandbox/$top" ]] || exit 1`, read single-hop `target="$(readlink "$sandbox/$top")"`, strip trailing `\r` (`target="${target%$'\r'}"`), convert Windows NTFS backslash separators `target="${target//\\//}"`, collapse duplicate `//`, and strip trailing `/` (without following multi-hop symlinks); accept when `target == "private/$top"` or `target == "$sandbox/private/$top"`, OR under `MINGW*|MSYS*|CYGWIN*` (`uname -s`) when `tr '[:upper:]' '[:lower:]'` case-folded `target` equals case-folded `"$sandbox/private/$top"` or `"${win_sandbox}/private/$top"` (when `win_sandbox` matches `^[A-Za-z]:/`), rewriting `logical="/private/$top$rest"`.
+    3. Compute `candidate="${sandbox%/}$logical"` and `physical="$(cd -P -- "$candidate" && pwd -P)"` (stripping trailing `/`), requiring `[[ "$physical" == "$candidate" ]]` (with `MINGW*|MSYS*|CYGWIN*` case-folded equality fallback only if NTFS drive/component casing differs while non-symlinked physical identity holds).
+  * **Expanded Regression Coverage**:
+    * Verify trusted acceptance in `mode == "Darwin"` for BOTH relative symlink targets (`os.Symlink(filepath.Join("private", alias), ...)`) AND absolute `$base/private/<alias>` symlink targets (`/var/folders/xx/project` and `/tmp/project`), while preserving `mode == "Linux"` rejection, untrusted `/var -> elsewhere` rejection, chained multi-hop `/var -> hop -> private/var` rejection, and nested `/private/var/untrusted_link/project` rejection.
+* **Verification**: Capture `saw_red` against existing `TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment/darwin_alias_semantics` on Windows before applying the fix, then verify `green_after_red` via `go test -count=1 ./internal/startupscript/...` and `GOOS=linux GOARCH=amd64 go test -c ./internal/startupscript -o <contained_tmp_bin>`.
 
 ---
 
@@ -317,7 +340,7 @@ Waves 1–3 (`247-S` PR `#119`, `248-S` PR `#120`/`#121`, and `249-S` PR `#122` 
 #### Unit `U4.1` (`243.013-T`): Scope Cold Instructions, Wire `CAPABILITY_HEALTH:` `0ms` Skip, Sync Instruction Routes (`657E396F`), Register 8-Key `testdrive` Pack & Update `runtime-verification`/`evolve`
 
 * **Execution Posture**: `characterization-first` (`batch-homogeneity:mechanical`, `size: M`, `complexity: low`, `harness-surface:none`).
-* **Dependencies**: `blocks` on `243.006-T` (`U4.1b`), `243.010-T` (`U4.0c`), `243.011-T` (`U4.4c`), and `243.012-T` (`U4.5c`).
+* **Dependencies**: `blocks` on `243.006-T` (`U4.1b`), `243.010-T` (`U4.0c`), `243.011-T` (`U4.4c`), `243.012-T` (`U4.5c`), and `243.019-T` (`U4.0e`).
 * **Files Affected (`23` non-Go files `<= 25` — zero `.go` or `.schema.json` files)**:
   * `templates/instructions/backlogit-sql-schema.instructions.md.tmpl` & `.github/instructions/backlogit-sql-schema.instructions.md`
   * `templates/instructions/backlogit-yaml-header-tooling.instructions.md.tmpl` & `.github/instructions/backlogit-yaml-header-tooling.instructions.md`
@@ -448,6 +471,7 @@ graph LR
   end
   subgraph W2["Wave 2 (Prerequisite & Domain)"]
     T18["243.018-T (U4.0d: atomicwrite + activate.go - 82469288)"]
+    T19["243.019-T (U4.0e: startupscript Darwin Alias - F470BE58)"]
     T5["243.005-T (U4.0b: schemacontracts + testgraph)"]
     T7["243.007-T (U4.4b: golang Adapter - CC5A1C6C)"]
     T8["243.008-T (U4.5b: RC-01 Detector)"]
@@ -478,6 +502,7 @@ graph LR
   end
 
   T1 --> T18
+  T1 --> T19
   T1 --> T5
   T18 --> T5
   T1 --> T6
@@ -497,6 +522,7 @@ graph LR
   T10 --> T13
   T11 --> T13
   T12 --> T13
+  T19 --> T13
   T13 --> T14
   T14 --> T15
   T15 --> T16
@@ -547,7 +573,7 @@ Requires plan hardening: yes
 
 | ID | `summary` | `targets` | `change_kind` | `ActionRisk` | `approval_required` | `rollback` | `ActionResult` |
 |---|---|---|---|---|---|---|---|
-| `PA-W4-1` | Publish additive `1.6.0`/`1.2.0` schemas, single `schemacontracts` version authority + Option 1 `testgraph` `schemas/**` direct-edge scoping, Windows atomic destination-asset replace/vacate hardening (`82469288`), and contained `.bin/testdrive` detection + `1.6.0` scaffolding in `deploy` & `verifyworkspace` | `schemas/**`, `internal/{ops,schemacontracts,testgraph,deploy,verifyworkspace}/**` | `schema-and-pack-execution-surface` | `high` | `yes (satisfied by DARK_MODE_ACTIVE Wave 4 U4.3 + operator 82469288 authorization + merge_approval_pre_authorized: true; refuses Git-tracked/symlinked .bin/testdrive)` | Two-parent `--merge` revert (`P-009`) | `planned` |
+| `PA-W4-1` | Publish additive `1.6.0`/`1.2.0` schemas, single `schemacontracts` version authority + Option 1 `testgraph` `schemas/**` direct-edge scoping, Windows atomic destination-asset replace/vacate hardening (`82469288`), cross-platform Windows Git Bash Darwin alias fixture hardening (`F470BE58`), and contained `.bin/testdrive` detection + `1.6.0` scaffolding in `deploy` & `verifyworkspace` | `schemas/**`, `internal/{ops,startupscript,schemacontracts,testgraph,deploy,verifyworkspace}/**` | `schema-and-pack-execution-surface` | `high` | `yes (satisfied by DARK_MODE_ACTIVE Wave 4 U4.3 + operator 82469288 & F470BE58 authorizations + merge_approval_pre_authorized: true; refuses Git-tracked/symlinked .bin/testdrive)` | Two-parent `--merge` revert (`P-009`) | `planned` |
 | `PA-W4-2` | Implement pre-persist `SkillC` evidence gate, entry+variable-scoped manifest digest, hardened `os.OpenRoot` override audit, and `topology.go` `1.6.0` delegation | `internal/gates/{skillc_evidence*,topology.go}`, `internal/cli/{workflow_cmd.go,cli.go}` | `gate-contract-addition` | `high` | `yes (satisfied by DARK_MODE_ACTIVE Wave 4 scope + merge_approval_pre_authorized: true and P-014/P-018 gates)` | Two-parent `--merge` revert (`P-009`) | `planned` |
 | `PA-W4-3` | Implement backend-neutral `internal/preprci` (`GuestRunner`, `archive/tar` guard, hardened Docker/`0700` WSL2, stripped env) + `golang` adapter + `+auto`-free `GOTOOLCHAIN` (`154E1312`, `CC5A1C6C`) | `internal/preprci/**`, `internal/cli/workflow_cmd.go` | `pre-pr-ci-runner` | `high` | `yes (satisfied by operator 154E1312 Wave 4 intake + DARK_MODE_ACTIVE scope)` | Pass `--no-linux-ci` emergency flag or two-parent `--merge` revert | `planned` |
 | `PA-W4-4` | Implement authorship-verified zero-raw-prose `internal/reviewescape` (`gsd review harvest-pr / escape-prompt / graduate`) and read-only `<5s` `RC-01` detector (`9B349077`) | `internal/reviewescape/**`, `internal/detectors/rc/**`, `internal/cli/{review_cmd.go,cli.go}` | `external-graphql-and-prompt-preinjection` | `high` | `yes (satisfied by operator 9B349077 Wave 4 intake + DARK_MODE_ACTIVE scope; selection-time closed-template rendering eliminates prompt injection)` | Two-parent `--merge` revert (`P-009`) | `planned` |
@@ -564,11 +590,11 @@ Requires plan hardening: yes
 
 | Unit(s) | Runtime Surfaces Changed | Required Runtime Verification Before Closure | Operational Closure Expectations (`docs/closure/`) |
 |---|---|---|---|
-| `U4.0a`, `U4.0d`, `U4.0b`, `U4.1b`, `U4.0c`, `U4.1`, `U4.1c`, `U4.3c` | Additive `1.6.0`/`1.2.0` schemas, Windows atomic destination-asset replace/vacate (`82469288`), `capability-pack-registry.yaml` (`testdrive`), `deploy` `--packs all`/`testdrive`, cold `applyTo`, `CAPABILITY_HEALTH:` `0ms` skip, `docs/` catalogs | Run `gsd verify-workspace --workspace . --gsd-home . --json` (`0` blockers, `0` Wave-4 regression warnings), native Windows `go test -count=1 ./internal/ops/... ./internal/deploy/...` (`0` `Access is denied` failures), and `gsd install` tests (`Preset: "full"` `3` packs at `1.3.0`; `--packs testdrive` and `--packs all` `4` packs at `1.6.0`) | Healthy signal: `4,129t` cold backlogit SQL/YAML instructions excluded from non-backlog turns; Windows `activate`/`install`/`update` replace destination assets cleanly; `1.3.0`/`1.4.0`/`1.5.0`/`1.1.0` schema SHA-256 digests unchanged |
+| `U4.0a`, `U4.0d`, `U4.0e`, `U4.0b`, `U4.1b`, `U4.0c`, `U4.1`, `U4.1c`, `U4.3c` | Additive `1.6.0`/`1.2.0` schemas, Windows atomic destination-asset replace/vacate (`82469288`), Windows Git Bash Darwin alias acceptance (`F470BE58`), `capability-pack-registry.yaml` (`testdrive`), `deploy` `--packs all`/`testdrive`, cold `applyTo`, `CAPABILITY_HEALTH:` `0ms` skip, `docs/` catalogs | Run `gsd verify-workspace --workspace . --gsd-home . --json` (`0` blockers, `0` Wave-4 regression warnings), native Windows `go test -count=1 ./internal/ops/... ./internal/deploy/... ./internal/startupscript/...` (`0` `Access is denied` or `darwin_alias_semantics` failures), and `gsd install` tests (`Preset: "full"` `3` packs at `1.3.0`; `--packs testdrive` and `--packs all` `4` packs at `1.6.0`) | Healthy signal: `4,129t` cold backlogit SQL/YAML instructions excluded from non-backlog turns; Windows `activate`/`install`/`update` and `darwin_alias_semantics` pass cleanly; `1.3.0`/`1.4.0`/`1.5.0`/`1.1.0` schema SHA-256 digests unchanged |
 | `U4.2a`, `U4.2b`, `U4.6` | `.github/agents/**`, `templates/agents/**`, `.gsd/harness-manifest.yaml` | Run `gsd tokenize` over `.github/agents/**` proving `18` `U4.2` mirrors `<= 54,882t` (`>= 35%` reduction from `84,435t`), `gsd tokenomics --format toon`, and `AC10` `TestStaticPromptTokenBudgetAndPrefixStability` | Healthy signal: `>= 35%` static agent token reduction, `0` `edit/*` on `_Orchestrator` + `15` subagents, `0` stale `gemini-4-argon`/`gpt-6.1-sol`/`gemini-4-hydrogen`/`claude-sonnet-5.5`/`xhigh` tokens |
 | `U4.4a`, `U4.4b`, `U4.3a`, `U4.4c` | `gsd gate skillc-evidence`, `gsd workflow task-finish`, `gsd workflow pre-pr --linux-ci` (`golang` adapter + `CC5A1C6C`) | Dogfood `gsd workflow pre-pr --shipment 250-S --linux-ci --format toon` live before opening Draft PR (verifying sequential manifest receipts preserved, `GOOS=linux` cross-compile, `HEAD:<file>` `gofmt`, `HEAD`-pinned candidate-`gsd` ambient topology without `GSD_SESSION_ID`, `+auto`-free `GOTOOLCHAIN` `golangci-lint`, and clean-`HEAD` WSL2/Docker classification) | Healthy signal: catches Linux/markdownlint/topology/`golangci-lint` issues locally before Draft PR push |
-| `U4.5a`, `U4.5b`, `U4.5c` | `gsd review {harvest-pr,escape-prompt,graduate}`, `gsd gate pre-review` (`RC-01`) | Run `gsd review escape-prompt --files internal/gates/skillc_evidence.go,.github/agents/_ship.agent.md --max-tokens 150 --format toon`, `gsd review harvest-pr` over PR fixture, `gsd review graduate` preview + `--apply`, and `gsd gate pre-review --base main --fail-on-findings --format toon` (`<5s`, `0` findings) | Final Wave 4 single-branch closure (`250-S-243-F-closure.md`) retiring all `7` manifest-bound stash entries (`947C9FD0`, `E547CB70`, `154E1312`, `9B349077`, `CC5A1C6C`, `657E396F`, `82469288`) while keeping `F4078D0A` (`HOLD`) untouched |
+| `U4.5a`, `U4.5b`, `U4.5c` | `gsd review {harvest-pr,escape-prompt,graduate}`, `gsd gate pre-review` (`RC-01`) | Run `gsd review escape-prompt --files internal/gates/skillc_evidence.go,.github/agents/_ship.agent.md --max-tokens 150 --format toon`, `gsd review harvest-pr` over PR fixture, `gsd review graduate` preview + `--apply`, and `gsd gate pre-review --base main --fail-on-findings --format toon` (`<5s`, `0` findings) | Final Wave 4 single-branch closure (`250-S-243-F-closure.md`) retiring all `8` manifest-bound stash entries (`947C9FD0`, `E547CB70`, `154E1312`, `9B349077`, `CC5A1C6C`, `657E396F`, `82469288`, `F470BE58`) while keeping `F4078D0A` (`HOLD`) untouched |
 
 ## Plan Review
 
-Review pass 1: **PASS** (plan revision 3). See `docs/reviews/2026-11-27-wave4-u40d-windows-atomic-replace-addendum-plan-review.md`.
+Review pass 1: **PASS** (plan revision 4). See `docs/reviews/2026-11-27-wave4-u40e-windows-darwin-alias-addendum-plan-review.md`.
