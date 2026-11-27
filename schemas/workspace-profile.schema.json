@@ -11,10 +11,68 @@
     "build",
     "test"
   ],
+  "allOf": [
+    {
+      "if": {
+        "anyOf": [
+          {
+            "required": ["testdrive"]
+          },
+          {
+            "required": ["harness_recommendations"],
+            "properties": {
+              "harness_recommendations": {
+                "anyOf": [
+                  {
+                    "required": ["capability_packs"],
+                    "properties": {
+                      "capability_packs": {
+                        "contains": {
+                          "const": "testdrive"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "required": ["recommendation_reasons"],
+                    "properties": {
+                      "recommendation_reasons": {
+                        "required": ["capability_packs"],
+                        "properties": {
+                          "capability_packs": {
+                            "contains": {
+                              "required": ["item"],
+                              "properties": {
+                                "item": {
+                                  "const": "testdrive"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "then": {
+        "required": ["schema_version"],
+        "properties": {
+          "schema_version": {
+            "const": "1.2.0"
+          }
+        }
+      }
+    }
+  ],
   "properties": {
     "schema_version": {
       "type": "string",
-      "const": "1.1.0"
+      "enum": ["1.1.0", "1.2.0"]
     },
     "generated_at": {
       "type": "string",
@@ -634,7 +692,8 @@
               "strict-safety",
               "release-observability",
               "adversarial-review",
-              "kbdb"
+              "kbdb",
+              "testdrive"
             ]
           }
         },
@@ -684,7 +743,8 @@
                       "strict-safety",
                       "release-observability",
                       "adversarial-review",
-                      "kbdb"
+                      "kbdb",
+                      "testdrive"
                     ]
                   },
                   "because": {
@@ -734,6 +794,24 @@
               }
             }
           }
+        }
+      }
+    },
+    "testdrive": {
+      "type": "object",
+      "description": "Detected external testdrive integration markers and recommendation state. Requires schema_version 1.2.0.",
+      "properties": {
+        "detected": {
+          "type": "boolean"
+        },
+        "binary_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recommended": {
+          "type": "boolean"
         }
       }
     },
