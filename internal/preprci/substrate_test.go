@@ -90,6 +90,9 @@ func TestTarSymlinkAndOptionInjectionRefusal(t *testing.T) {
 }
 
 func TestIsolatedLinuxClassification(t *testing.T) {
+	if got := ClassifyLinuxResult(false, ops.ExecResult{}, nil); got != IsolatedLinuxUnavailable {
+		t.Fatalf("host-only result mislabeled isolated: %q", got)
+	}
 	if got := ClassifyLinuxResult(true, ops.ExecResult{}, nil); got != IsolatedLinuxExecutedPass {
 		t.Fatalf("got %q", got)
 	}

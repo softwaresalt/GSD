@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -23,6 +24,173 @@ type GuestExecSpec = ops.ExecSpec
 
 type GuestRunner interface {
 	Exec(context.Context, GuestExecSpec) (ops.ExecResult, error)
+}
+
+type nativeLinuxGuestRunner struct{}
+
+func (nativeLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
+	return ops.ExecFixedArgv(ctx, spec)
+}
+
+type wslLinuxGuestRunner struct {
+	executable string
+	distro     string
+	hostRoot   string
+}
+
+func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
+	root, err := canonicalGuestSpecRoot(spec)
+	if err != nil {
+		return ops.ExecResult{}, err
+	}
+	if _, err := ops.ResolveContainedPath(root, spec.Dir); err != nil {
+		return ops.ExecResult{}, err
+	}
+	linuxRoot, err := windowsPathToWSL(root)
+	if err != nil {
+		return ops.ExecResult{}, err
+	}
+	argv := []string{r.executable}
+	if r.distro != "" {
+		argv = append(argv, "--distribution", r.distro)
+	}
+	argv = append(argv, "--cd", root, "--exec", "env")
+	argv = append(argv, containedGuestEnvironment(linuxRoot)...)
+	argv = append(argv, spec.Argv...)
+	return ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{r.executable}, Argv: argv, Dir: r.hostRoot,
+		Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot,
+	})
+}
+
+type dockerLinuxGuestRunner struct {
+	executable string
+	image      string
+	hostRoot   string
+}
+
+func (r dockerLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
+	root, err := canonicalGuestSpecRoot(spec)
+	if err != nil {
+		return ops.ExecResult{}, err
+	}
+	dir, err := ops.ResolveContainedPath(root, spec.Dir)
+	if err != nil {
+		return ops.ExecResult{}, err
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return ops.ExecResult{}, err
+	}
+	guestRoot := "/workspace"
+	guestDir := path.Join(guestRoot, filepath.ToSlash(rel))
+	argv := []string{
+		r.executable, "run", "--rm", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+		"--pids-limit=512", "--mount", "type=bind,src=" + root + ",dst=" + guestRoot,
+		"--workdir", guestDir,
+	}
+	for _, assignment := range containedGuestEnvironment(guestRoot) {
+		argv = append(argv, "--env", assignment)
+	}
+	argv = append(argv, r.image)
+	argv = append(argv, spec.Argv...)
+	return ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{r.executable}, Argv: argv, Dir: r.hostRoot,
+		Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot,
+	})
+}
+
+func canonicalGuestSpecRoot(spec GuestExecSpec) (string, error) {
+	if spec.WorkspaceRoot == "" {
+		return "", errors.New("isolated guest requires WorkspaceRoot")
+	}
+	root, err := filepath.Abs(spec.WorkspaceRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve guest workspace: %w", err)
+	}
+	if len(spec.Env) == 0 {
+		return "", errors.New("isolated guest requires ChildEnvironment")
+	}
+	return filepath.Clean(root), nil
+}
+
+func containedGuestEnvironment(root string) []string {
+	tmp := path.Join(root, ".gsd/runtime/tmp")
+	return []string{
+		"HOME=" + path.Join(tmp, "home"),
+		"TEMP=" + tmp,
+		"TMP=" + tmp,
+		"TMPDIR=" + tmp,
+		"GOTMPDIR=" + tmp,
+		"GOCACHE=" + path.Join(tmp, "gocache"),
+		"GOMODCACHE=" + path.Join(tmp, "gomodcache"),
+		"GOPATH=" + path.Join(tmp, "gopath"),
+		"GOLANGCI_LINT_CACHE=" + path.Join(tmp, "golangci-lint"),
+		"GIT_CEILING_DIRECTORIES=" + root,
+	}
+}
+
+func windowsPathToWSL(value string) (string, error) {
+	abs, err := filepath.Abs(value)
+	if err != nil {
+		return "", err
+	}
+	vol := filepath.VolumeName(abs)
+	if len(vol) != 2 || vol[1] != ':' {
+		return "", fmt.Errorf("WSL cannot map host path %q", value)
+	}
+	rest := strings.TrimPrefix(abs, vol)
+	return "/mnt/" + strings.ToLower(vol[:1]) + "/" + filepath.ToSlash(strings.TrimPrefix(rest, `\`)), nil
+}
+
+// ResolveLinuxGuest selects a real Linux execution facility. Cross-compilation
+// alone never implements this contract.
+func ResolveLinuxGuest(ctx context.Context, workspace string, cfg PrePRConfig) (GuestRunner, error) {
+	if cfg.WSLDistro != "" {
+		if err := ValidateWSLDistro(cfg.WSLDistro); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.DockerImage != "" {
+		if err := ValidateDockerImage(cfg.DockerImage); err != nil {
+			return nil, err
+		}
+	}
+	if runtime.GOOS == "linux" {
+		return nativeLinuxGuestRunner{}, nil
+	}
+	var failures []string
+	for _, executable := range []string{"wsl.exe", "wsl"} {
+		argv := []string{executable}
+		if cfg.WSLDistro != "" {
+			argv = append(argv, "--distribution", cfg.WSLDistro)
+		}
+		argv = append(argv, "--exec", "go", "version")
+		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+			Allowlist: []string{executable}, Argv: argv, Dir: workspace,
+			Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
+		})
+		if err == nil && result.ExitCode == 0 && strings.Contains(string(result.Stdout), "go version") {
+			return wslLinuxGuestRunner{executable: executable, distro: cfg.WSLDistro, hostRoot: workspace}, nil
+		}
+		failures = append(failures, executable+" unavailable")
+	}
+	image := cfg.DockerImage
+	if image == "" {
+		image = "golang:1.24-bookworm"
+	}
+	for _, executable := range []string{"docker.exe", "docker"} {
+		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+			Allowlist: []string{executable},
+			Argv:      []string{executable, "version", "--format", "{{.Server.Version}}"},
+			Dir:       workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
+		})
+		if err == nil && result.ExitCode == 0 && strings.TrimSpace(string(result.Stdout)) != "" {
+			return dockerLinuxGuestRunner{executable: executable, image: image, hostRoot: workspace}, nil
+		}
+		failures = append(failures, executable+" unavailable")
+	}
+	return nil, fmt.Errorf("no Linux guest runtime: %s", strings.Join(failures, ", "))
 }
 
 type AdapterTarget struct {
@@ -169,7 +337,10 @@ const (
 	IsolatedLinuxUnavailable  = "ISOLATED_LINUX_UNAVAILABLE"
 )
 
-func ClassifyLinuxResult(_ bool, result ops.ExecResult, err error) string {
+func ClassifyLinuxResult(executedInLinux bool, result ops.ExecResult, err error) string {
+	if !executedInLinux {
+		return IsolatedLinuxUnavailable
+	}
 	if err != nil {
 		return IsolatedLinuxUnavailable
 	}
@@ -231,6 +402,9 @@ func CreateContainedSnapshot(ctx context.Context, workspace, ref string, cfg Pre
 		return "", err
 	}
 	if err := extractTarContained(tarPath, dest); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Join(dest, ".gsd", "runtime", "tmp"), 0o700); err != nil {
 		return "", err
 	}
 	cleanup = false
