@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -460,6 +461,7 @@ var SupportedCapabilityPacks = map[string]bool{
 	"agent-engram": true,
 	"backlogit":    true,
 	"kbdb":         true,
+	"testdrive":    true,
 }
 
 // FoldedCorePacks lists the former internal packs folded into the core harness.
@@ -621,9 +623,24 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 	}
 
 	anchor, _ := mr["anchor_review"].(map[string]any)
-	setDef("ANCHOR_REVIEW_PROVIDER", strOr(anchor["model_provider"], "openai"))
-	setDef("ANCHOR_REVIEW_FAMILY", strOr(anchor["model_family"], "gpt-5.6-sol"))
-	setDef("ANCHOR_REVIEW_REASONING_EFFORT", strOr(anchor["reasoning_effort"], "high"))
+	anchorValues := map[string]string{
+		"ANCHOR_REVIEW_PROVIDER":         strOr(anchor["model_provider"], "openai"),
+		"ANCHOR_REVIEW_FAMILY":           strOr(anchor["model_family"], "gpt-5.6-sol"),
+		"ANCHOR_REVIEW_REASONING_EFFORT": strOr(anchor["reasoning_effort"], "high"),
+	}
+	for key, value := range anchorValues {
+		if configAuthoritative {
+			vars[key] = value
+		} else {
+			setDef(key, value)
+		}
+	}
+
+	testdriveCfg, _ := config["testdrive"].(map[string]any)
+	if testdriveCfg == nil {
+		testdriveCfg, _ = profile["testdrive"].(map[string]any)
+	}
+	setDef("TESTDRIVE_BINARY_PATH", strOr(testdriveCfg["binary_path"], ".bin/testdrive"))
 
 	presetBytes, _ := json.Marshal(strOr(config["preset"], "standard"))
 	setDef("INSTALL_PRESET", string(presetBytes))
@@ -2242,6 +2259,22 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	_, hasMR := config["model_routing"].(map[string]any)
 	configAuthoritative := configValid && len(config) > 0 && hasMR
 	variables := deriveTemplateVariables(wsAbs, manifest, config, profile, registry, configAuthoritative)
+	testdriveEnabled := slices.Contains(toStrSlice(config["capability_packs"]), "testdrive") ||
+		slices.Contains(toStrSlice(manifest["capability_packs"]), "testdrive")
+	if testdriveEnabled {
+		testdriveCfg, _ := config["testdrive"].(map[string]any)
+		if testdriveCfg == nil {
+			testdriveCfg, _ = profile["testdrive"].(map[string]any)
+		}
+		testdrivePath := strOr(testdriveCfg["binary_path"], ".bin/testdrive")
+		if _, err := ops.ResolveContainedPath(wsAbs, testdrivePath); err != nil {
+			blockers = append(blockers, map[string]any{
+				"kind":    "invalid-testdrive-binary-path",
+				"message": fmt.Sprintf("testdrive.binary_path must remain inside the workspace: %v", err),
+				"path":    testdrivePath,
+			})
+		}
+	}
 	mrBlock, _ := config["model_routing"].(map[string]any)
 	if mrBlock == nil {
 		mrBlock = map[string]any{}
@@ -2260,7 +2293,7 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 			"message": e,
 		})
 	}
-	if cfgSV, _ := config["schema_version"].(string); strings.TrimSpace(cfgSV) == "1.5.0" {
+	if cfgSV, _ := config["schema_version"].(string); schemacontracts.SupportsWorkflowRefactorSchemaVersion(strings.TrimSpace(cfgSV)) {
 		shipFam, _ := modelrouting.ResolveRouteField(mrBlock["ship"], mrBlock["tier2"], "model_family").(string)
 		tier3Fam, _ := modelrouting.ResolveRouteField(nil, mrBlock["tier3"], "model_family").(string)
 		shipMap, _ := mrBlock["ship"].(map[string]any)
