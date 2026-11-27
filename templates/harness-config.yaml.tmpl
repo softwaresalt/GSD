@@ -193,6 +193,10 @@ overrides: {{HARNESS_OVERRIDES_YAML}}
 # `output_format_llm`: "toon"|"json"), `test_graph` (`artifact_edges`), and
 # `model_routing.ship.cost_override_acknowledged` are carried over verbatim by Step 3.4
 # and omitted on configs below 1.5.0.
+#
+# Schema 1.6.0 preservation note: operator-authored `workflow.pre_pr` and the
+# top-level `testdrive` block are carried over verbatim by Step 3.4 and omitted
+# on configs below 1.6.0.
 
 # ---------------------------------------------------------------------------
 # Optional: Deterministic validation gates (lifecycle_hooks + telemetry)
