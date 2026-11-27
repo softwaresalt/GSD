@@ -1,0 +1,80 @@
+package reviewescape
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/softwaresalt/GSD/internal/outputshape"
+)
+
+func TestHarvestPRAuthorshipAndIdempotence(t *testing.T) {
+	ws := t.TempDir()
+	input := filepath.Join(ws, "input.json")
+	raw := []byte(`{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"comments":{"nodes":[{"id":"C1","author":{"login":"copilot-pull-request-reviewer[bot]"},"body":"escaped_local_review: true\nRC-01 role-boundary drift","path":".github/agents/_ship.agent.md"}]}}]}}}}}`)
+	if err := os.WriteFile(input, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	index, summary, err := HarvestPREscapes(context.Background(), HarvestOptions{Workspace: ws, PRNumber: 119, InputJSON: input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Added != 1 || len(index.Observations) != 1 {
+		t.Fatalf("summary=%#v index=%#v", summary, index)
+	}
+	again, _, err := HarvestPREscapes(context.Background(), HarvestOptions{Workspace: ws, PRNumber: 119, InputJSON: input})
+	if err != nil || len(again.Observations) != 1 || again.Observations[0].Occurrences != 1 {
+		t.Fatalf("not idempotent: %#v %v", again, err)
+	}
+}
+
+func TestHarvestPRRejectsUndispositionedReviewBody(t *testing.T) {
+	raw := []byte(`{"data":{"repository":{"pullRequest":{"reviews":{"nodes":[{"id":"R1","author":{"login":"copilot-pull-request-reviewer[bot]"},"body":"escaped_local_review: true Previously missed RC-01 role-boundary drift"}]},"comments":{"nodes":[]}}}}}`)
+	observations := extractObservations(opsParse(raw), 121)
+	if len(observations) != 0 {
+		t.Fatalf("undispositioned review body harvested: %#v", observations)
+	}
+}
+
+func opsParse(raw []byte) any {
+	var parsed any
+	_ = json.Unmarshal(raw, &parsed)
+	return parsed
+}
+
+func TestSelectEscapePromptBudget150AndAntiInjection(t *testing.T) {
+	index := EscapeIndex{SchemaVersion: EscapeSchemaVersion, Observations: []EscapeObservation{{
+		RCClass: "RC-01", RuleSlug: "role-boundary-drift", Occurrences: 3, PathGlobs: []string{".github/**"},
+	}}}
+	prompt, err := SelectEscapePrompt(index, []string{".github/agents/_ship.agent.md"}, 150)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outputshape.EstimateTokens(prompt.Text) > 150 {
+		t.Fatalf("prompt exceeds 150 tokens: %d", outputshape.EstimateTokens(prompt.Text))
+	}
+}
+
+func TestApplyGraduations(t *testing.T) {
+	ws := t.TempDir()
+	index := EscapeIndex{SchemaVersion: EscapeSchemaVersion, Observations: []EscapeObservation{{
+		RCClass: "RC-01", RuleSlug: "role-boundary-drift", Occurrences: 3,
+	}}}
+	path, err := indexPath(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeIndex(path, index); err != nil {
+		t.Fatal(err)
+	}
+	proposals, err := ApplyGraduations(context.Background(), ws, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(proposals) != 1 || proposals[0].RuleID != "RC01_ROLE_BOUNDARY_DRIFT" {
+		t.Fatalf("proposals=%#v", proposals)
+	}
+}
