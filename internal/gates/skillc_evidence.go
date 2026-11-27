@@ -146,7 +146,7 @@ func ComputeOwnedPathsDigest(ctx context.Context, workspace, commitOrHEAD string
 			return "", err
 		}
 		if rel == filepath.ToSlash(".gsd/harness-manifest.yaml") {
-			manifestEntry, err = scopedManifest(raw, canonical)
+			manifestEntry, err = scopedManifest(ctx, workspace, commitOrHEAD, raw, canonical)
 			if err != nil {
 				return "", err
 			}
@@ -163,7 +163,7 @@ func ComputeOwnedPathsDigest(ctx context.Context, workspace, commitOrHEAD string
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func scopedManifest(raw []byte, owned []string) (map[string]any, error) {
+func scopedManifest(ctx context.Context, workspace, commit string, raw []byte, owned []string) (map[string]any, error) {
 	var root map[string]any
 	if err := yaml.Unmarshal(raw, &root); err != nil {
 		return nil, err
@@ -191,7 +191,7 @@ func scopedManifest(raw []byte, owned []string) (map[string]any, error) {
 		if !strings.HasSuffix(rel, ".tmpl") {
 			continue
 		}
-		blob, err := os.ReadFile(rel)
+		blob, err := gitBlob(ctx, workspace, commit, filepath.ToSlash(rel))
 		if err == nil {
 			matches := regexp.MustCompile(`{{([A-Z0-9_]+)}}`).FindAllSubmatch(blob, -1)
 			for _, match := range matches {

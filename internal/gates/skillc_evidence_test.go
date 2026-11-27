@@ -74,6 +74,52 @@ func TestComputeOwnedPathsDigestEntryScopedManifest(t *testing.T) {
 	}
 }
 
+func TestComputeOwnedPathsDigestUsesCandidateTemplateVariables(t *testing.T) {
+	ws := initSkillCGit(t)
+	manifest := "schema_version: \"1.1.0\"\nvariables_used:\n  KEEP: stable\n  OTHER: candidate\nartifacts:\n  - path: one.tmpl\n    sha256: aaa\n"
+	writeSkillCFile(t, ws, ".gsd/harness-manifest.yaml", manifest)
+	writeSkillCFile(t, ws, "one.tmpl", "{{KEEP}}\n")
+	gitSkillC(t, ws, "add", ".")
+	gitSkillC(t, ws, "commit", "-m", "old template")
+	oldHead := gitSkillC(t, ws, "rev-parse", "HEAD")
+	oldDigest, err := ComputeOwnedPathsDigest(context.Background(), ws, oldHead, []string{".gsd/harness-manifest.yaml", "one.tmpl"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manifest2 := strings.Replace(manifest, "candidate", "candidate-changed", 1)
+	writeSkillCFile(t, ws, ".gsd/harness-manifest.yaml", manifest2)
+	writeSkillCFile(t, ws, "one.tmpl", "{{OTHER}}\n")
+	gitSkillC(t, ws, "add", ".")
+	gitSkillC(t, ws, "commit", "-m", "candidate template")
+	newHead := gitSkillC(t, ws, "rev-parse", "HEAD")
+	writeSkillCFile(t, ws, "one.tmpl", "{{KEEP}}\n")
+
+	manifestBlob, err := gitBlob(context.Background(), ws, newHead, ".gsd/harness-manifest.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected, err := scopedManifest(context.Background(), ws, newHead, manifestBlob, []string{".gsd/harness-manifest.yaml", "one.tmpl"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	variables, ok := projected["variables_used"].(map[string]any)
+	if !ok || variables["OTHER"] != "candidate-changed" {
+		t.Fatalf("candidate variables not read from git tree: %#v", projected)
+	}
+	if _, stale := variables["KEEP"]; stale {
+		t.Fatalf("dirty worktree template polluted candidate projection: %#v", variables)
+	}
+
+	newDigest, err := ComputeOwnedPathsDigest(context.Background(), ws, newHead, []string{".gsd/harness-manifest.yaml", "one.tmpl"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newDigest == oldDigest {
+		t.Fatal("candidate variable change was missed because the digest read the dirty worktree template")
+	}
+}
+
 func TestSkillCEvidenceRejectsDirtyOwnedPath(t *testing.T) {
 	res := EvaluateSkillCEvidence(context.Background(), SkillCEvidenceOptions{
 		Workspace: ".", Mode: ModeTaskFinishCandidate,
