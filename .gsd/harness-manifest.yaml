@@ -268,7 +268,7 @@ artifacts:
   - path: ".github/skills/runtime-verification/SKILL.md"
     primitive: 10
     template: "skills/runtime-verification/SKILL.md.tmpl"
-    checksum: "27f3c373f3ba53a1a70a58d7afd518500b2c40d804b9e246c459e926aa2315e4"
+    checksum: "28140faf3d73597f1acb051677db250a174d84f395bbf27d4be26e4743e9ed8e"
     note: "installed by scoped merge-install (stash 8AC574F1) closing a pre-existing install gap: this skill is invoked by the installed pipeline agents but had never been rendered into this dogfood workspace, so every invocation was a dangling reference; the template's leading `## ` title was promoted to `# ` so the installed artifact satisfies MD041/MD025/MD001 per P-008; written LF-only and checksum computed with S    HA-256 over the raw LF file bytes; checksum refreshed 199-S/193.003-T (skill name: frontmatter key); checksum refreshed 216-S/209.016-T (agent-intercom removal: Required Protocol intercom paragraph replaced by session-output reporting and the channel-neutral wait rule; template and mirror changed atomically)"
   - path: ".github/skills/shipment-reconcile/SKILL.md"
     primitive: 4

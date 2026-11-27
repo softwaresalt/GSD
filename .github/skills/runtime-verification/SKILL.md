@@ -184,7 +184,7 @@ condition.
 
 
 
-When `testdrive` is enabled, execute `.bin/testdrive` / the selected workspace-contained `.bin/testdrive(.exe)` binary as post-build `gsd_validator_evidence`; record adapter, command, result, and prerequisites.
+When `testdrive` is enabled, use the resolved `.bin/testdrive` binary as post-build `gsd_validator_evidence`; record adapter, command, result, and prerequisites.
 
 ## Model Routing
 
