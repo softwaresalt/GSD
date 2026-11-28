@@ -3,6 +3,7 @@ package reviewescape
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,6 +34,9 @@ type GraduationProposal struct {
 func ReadEscapeIndex(workspace string) (EscapeIndex, error) {
 	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.FromSlash(".gsd/continuous-learning/pr-escapes.json"), 8<<20)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return EscapeIndex{SchemaVersion: EscapeSchemaVersion}, nil
+		}
 		return EscapeIndex{}, err
 	}
 	parsed := ops.ParseBoundedJSON(raw, "pr-escapes.json", ops.BoundedLimits{MaxBytes: 8 << 20, MaxDepth: 32})
@@ -65,13 +69,23 @@ func SelectEscapePrompt(index EscapeIndex, changedFiles []string, maxTokens int)
 	seen := map[string]bool{}
 	ordered := append([]EscapeObservation(nil), index.Observations...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Occurrences > ordered[j].Occurrences })
+	if len(ordered) == 0 {
+		keys := make([]string, 0, len(promptTemplates))
+		for key := range promptTemplates {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			seen[promptTemplates[key]] = true
+		}
+	}
 	for _, obs := range ordered {
 		key := obs.RCClass + "/" + obs.RuleSlug
 		template, ok := promptTemplates[key]
 		if !ok {
 			return EscapePromptSlice{}, fmt.Errorf("unknown prompt key %s", key)
 		}
-		if len(obs.PathGlobs) > 0 && !matchesAny(changedFiles, obs.PathGlobs) {
+		if len(changedFiles) > 0 && len(obs.PathGlobs) > 0 && !matchesAny(changedFiles, obs.PathGlobs) {
 			continue
 		}
 		seen[template] = true
@@ -80,11 +94,18 @@ func SelectEscapePrompt(index EscapeIndex, changedFiles []string, maxTokens int)
 		}
 	}
 	checks := make([]string, 0, len(seen))
-	for _, obs := range ordered {
-		template := promptTemplates[obs.RCClass+"/"+obs.RuleSlug]
-		if seen[template] {
+	if len(ordered) == 0 {
+		for template := range seen {
 			checks = append(checks, template)
-			delete(seen, template)
+		}
+		sort.Strings(checks)
+	} else {
+		for _, obs := range ordered {
+			template := promptTemplates[obs.RCClass+"/"+obs.RuleSlug]
+			if seen[template] {
+				checks = append(checks, template)
+				delete(seen, template)
+			}
 		}
 	}
 	text := strings.Join(checks, "\n")

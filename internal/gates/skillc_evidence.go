@@ -55,6 +55,7 @@ type SkillCEvidenceResult struct {
 }
 
 var skillCHex40 = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var skillCHex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func EvaluateSkillCEvidence(ctx context.Context, opts SkillCEvidenceOptions) SkillCEvidenceResult {
 	result := SkillCEvidenceResult{Passed: true}
@@ -73,9 +74,7 @@ func EvaluateSkillCEvidence(ctx context.Context, opts SkillCEvidenceOptions) Ski
 			add(errors.New("candidate receipt is required"))
 			break
 		}
-		if opts.Candidate.TaskID == "" || !opts.Candidate.Passed || (!opts.Candidate.DocsOnly && !opts.Candidate.Executed) {
-			add(errors.New("candidate receipt is incomplete or failed"))
-		}
+		add(validateTaskReceipt(ctx, *opts.Candidate, opts))
 		add(validateOwnedStatus(ctx, opts.Workspace, opts.OwnedPaths))
 	case ModeTaskPersisted, ModePrePR:
 		if opts.TaskID == "" {
@@ -101,13 +100,60 @@ func EvaluateSkillCEvidence(ctx context.Context, opts SkillCEvidenceOptions) Ski
 		var candidate CandidateTaskReceipt
 		if err := json.Unmarshal(data, &candidate); err != nil {
 			add(err)
-		} else if !candidate.Passed || (!candidate.DocsOnly && !candidate.Executed) {
-			add(errors.New("persisted receipt did not pass"))
+		} else {
+			add(validateTaskReceipt(ctx, candidate, opts))
 		}
 	default:
 		add(fmt.Errorf("unknown SkillC mode %q", opts.Mode))
 	}
 	return result
+}
+
+func validateTaskReceipt(ctx context.Context, receipt CandidateTaskReceipt, opts SkillCEvidenceOptions) error {
+	switch {
+	case receipt.SchemaVersion != "1.0.0":
+		return fmt.Errorf("receipt schema_version %q is unsupported", receipt.SchemaVersion)
+	case receipt.ShipmentID == "":
+		return errors.New("receipt shipment_id is missing")
+	case receipt.TaskID == "":
+		return errors.New("receipt task_id is missing")
+	case !skillCHex40.MatchString(receipt.HeadSHA):
+		return errors.New("receipt head_sha is not a lowercase 40-character commit")
+	case !skillCHex64.MatchString(receipt.OwnedPathsDigest):
+		return errors.New("receipt owned_paths_digest is not a lowercase 64-character digest")
+	case !receipt.Passed:
+		return errors.New("receipt did not pass")
+	case !receipt.Executed:
+		return errors.New("receipt lacks executed test evidence")
+	}
+	expected := []struct {
+		name string
+		want string
+		got  string
+	}{
+		{"shipment_id", opts.ShipmentID, receipt.ShipmentID},
+		{"task_id", opts.TaskID, receipt.TaskID},
+		{"owned_paths_digest", opts.OwnedPathsDigest, receipt.OwnedPathsDigest},
+	}
+	for _, item := range expected {
+		if item.want != "" && item.got != item.want {
+			return fmt.Errorf("receipt %s %q does not match candidate %q", item.name, item.got, item.want)
+		}
+	}
+	if opts.HeadSHA != "" {
+		headsMatch := receipt.HeadSHA == opts.HeadSHA
+		if !headsMatch && opts.Mode != ModeTaskFinishCandidate {
+			ancestor, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+				Allowlist: []string{"git"}, Argv: []string{"git", "merge-base", "--is-ancestor", receipt.HeadSHA, opts.HeadSHA},
+				Dir: opts.Workspace, Env: SanitizeSkillCGitEnv(), WorkspaceRoot: opts.Workspace,
+			})
+			headsMatch = err == nil && ancestor.ExitCode == 0
+		}
+		if !headsMatch {
+			return fmt.Errorf("receipt head_sha %q does not match candidate ancestry %q", receipt.HeadSHA, opts.HeadSHA)
+		}
+	}
+	return nil
 }
 
 func validateOwnedStatus(ctx context.Context, workspace string, owned []string) error {
@@ -241,5 +287,3 @@ func SanitizeSkillCGitEnv() []string {
 func schemacontractsWave4(s string) bool {
 	return s == "1.5.0" || s == "1.6.0"
 }
-
-var _ = skillCHex40

@@ -84,6 +84,28 @@ func TestSelectEscapePromptBudget150AndAntiInjection(t *testing.T) {
 	}
 }
 
+func TestEscapePromptWorksWithColdIndexAndNoPathFilter(t *testing.T) {
+	ws := t.TempDir()
+	index, err := ReadEscapeIndex(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := SelectEscapePrompt(index, nil, 150)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prompt.Checks) == 0 || prompt.Text == "" {
+		t.Fatalf("empty cold-index prompt: %#v", prompt)
+	}
+	filtered := EscapeIndex{SchemaVersion: EscapeSchemaVersion, Observations: []EscapeObservation{{
+		RCClass: "RC-01", RuleSlug: "role-boundary-drift", PathGlobs: []string{".github/**"},
+	}}}
+	prompt, err = SelectEscapePrompt(filtered, nil, 150)
+	if err != nil || len(prompt.Checks) == 0 {
+		t.Fatalf("path globs suppressed unfiltered prompt: %#v %v", prompt, err)
+	}
+}
+
 func TestApplyGraduations(t *testing.T) {
 	ws := t.TempDir()
 	index := EscapeIndex{SchemaVersion: EscapeSchemaVersion, Observations: []EscapeObservation{{

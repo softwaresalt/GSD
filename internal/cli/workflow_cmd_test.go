@@ -28,6 +28,33 @@ func TestWorkflowFormatEqualsAndLinuxFlags(t *testing.T) {
 	}
 }
 
+func TestWorkflowLinuxConfigAndCLIPrecedence(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, ".gsd"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw := "workflow:\n  pre_pr:\n    linux_ci: true\n    require_linux_runtime: true\n    wsl_distro: Ubuntu-24.04\n    docker_image: golang:1.24-bookworm\n    adapters: [golang]\n"
+	if err := os.WriteFile(filepath.Join(workspace, ".gsd", "config.yaml"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := preprci.LoadPrePRConfig(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled, required, err := resolveWorkflowLinuxMode(workflowOptions{}, cfg)
+	if err != nil || !enabled || !required {
+		t.Fatalf("configured mode disabled: enabled=%v required=%v err=%v", enabled, required, err)
+	}
+	enabled, required, err = resolveWorkflowLinuxMode(workflowOptions{noLinuxCI: true}, cfg)
+	if err == nil || enabled || required {
+		t.Fatalf("contradictory mode did not fail: enabled=%v required=%v err=%v", enabled, required, err)
+	}
+	enabled, required, err = resolveWorkflowLinuxMode(workflowOptions{noLinuxCI: true}, preprci.PrePRConfig{})
+	if err != nil || enabled || required {
+		t.Fatalf("explicit disable lost precedence: enabled=%v required=%v err=%v", enabled, required, err)
+	}
+}
+
 type workflowGuestRecorder struct {
 	specs []preprci.GuestExecSpec
 	err   error
@@ -103,6 +130,27 @@ func TestWorkflowLinuxCIUnavailableFailsClosedWhenRequired(t *testing.T) {
 	status, err = runWorkflowLinuxCIInGuest(context.Background(), workspace, head, false, false, guest)
 	if status != preprci.IsolatedLinuxUnavailable || err != nil {
 		t.Fatalf("optional unavailable runtime status=%q err=%v", status, err)
+	}
+}
+
+func TestWorkflowLinuxCIGenericWorkspaceDoesNotRequireGoTarget(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(workspace, "README.txt"), []byte("generic fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "generic fixture")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	guest := &workflowGuestRecorder{}
+	status, err := runWorkflowLinuxCIInGuest(context.Background(), workspace, head, false, false, guest)
+	if err != nil || status != preprci.IsolatedLinuxUnavailable {
+		t.Fatalf("generic no-target status=%q err=%v", status, err)
+	}
+	if len(guest.specs) != 0 {
+		t.Fatalf("guest ran without a registered target: %#v", guest.specs)
 	}
 }
 

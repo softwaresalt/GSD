@@ -71,6 +71,26 @@ func TestPrePRCISubstrateSnapshotLifecycle(t *testing.T) {
 	}
 }
 
+func TestPrePRCISnapshotRejectsEscapingRuntimeTmp(t *testing.T) {
+	ws := t.TempDir()
+	mustGitInitPrePR(t, ws)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "tracked.txt"), []byte("fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	commitAllPrePR(t, ws, "fixture")
+	runtimeRoot := filepath.Join(ws, ".gsd", "runtime")
+	if err := os.MkdirAll(runtimeRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(runtimeRoot, "tmp")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := CreateContainedSnapshot(context.Background(), ws, "HEAD", PrePRConfig{}); err == nil {
+		t.Fatal("escaping runtime tmp symlink accepted")
+	}
+}
+
 func TestGenericCIGatesScopeToCandidateDelta(t *testing.T) {
 	ws := t.TempDir()
 	for _, argv := range [][]string{
@@ -84,6 +104,7 @@ func TestGenericCIGatesScopeToCandidateDelta(t *testing.T) {
 		if err != nil || result.ExitCode != 0 {
 			t.Fatalf("%v: %v %s", argv, err, result.Stderr)
 		}
+
 	}
 	for rel, content := range map[string]string{
 		"legacy.md":   "## no historical H1\n",
@@ -120,6 +141,109 @@ func TestGenericCIGatesScopeToCandidateDelta(t *testing.T) {
 	report, err := RunGenericCIGates(context.Background(), ws, base)
 	if err != nil || !report.Pass {
 		t.Fatalf("delta-scoped report=%#v err=%v", report, err)
+	}
+}
+
+func TestGenericCIGatesHandleDeletedBinaryAndManagedLineEndings(t *testing.T) {
+	ws := t.TempDir()
+	mustGitInitPrePR(t, ws)
+	for rel, data := range map[string][]byte{
+		"deleted.md":     []byte("# deleted\n"),
+		"asset.bin":      {0x00, 0xff, 0x0d},
+		"windows.txt":    []byte("one\r\ntwo\r\n"),
+		".gitattributes": []byte("asset.bin -text\nwindows.txt text eol=crlf\n"),
+	} {
+		path := filepath.Join(ws, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commitAllPrePR(t, ws, "base")
+	base := gitSkillCPath(t, ws, "rev-parse", "HEAD")
+	commitChangesPrePR(t, ws, func() error {
+		if err := os.Remove(filepath.Join(ws, "deleted.md")); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(ws, "asset.bin"), []byte{0xff, 0x00, 0x0d, 0xfe}, 0o600)
+	}, "candidate")
+	report, err := RunGenericCIGates(context.Background(), ws, base)
+	if err != nil || !report.Pass {
+		t.Fatalf("valid binary/deletion rejected: report=%#v err=%v", report, err)
+	}
+}
+
+func TestMarkdownGateRejectsFrontmatterAndCountsBodyH1(t *testing.T) {
+	ws := t.TempDir()
+	mustGitInitPrePR(t, ws)
+	if err := os.WriteFile(filepath.Join(ws, ".gitattributes"), []byte("*.md text eol=lf\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	commitAllPrePR(t, ws, "base")
+	base := gitSkillCPath(t, ws, "rev-parse", "HEAD")
+	for _, tc := range []struct {
+		name string
+		data string
+		pass bool
+	}{
+		{name: "frontmatter H1 ignored", data: "---\ntitle: \"# metadata\"\n---\n\n# body\n", pass: true},
+		{name: "invalid frontmatter", data: "---\ntitle: [unterminated\n---\n\n# body\n", pass: false},
+		{name: "two body H1", data: "---\ntitle: fixture\n---\n\n# one\n# two\n", pass: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(ws, "fixture.md"), []byte(tc.data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			commitAllPrePR(t, ws, tc.name)
+			report, err := RunGenericCIGates(context.Background(), ws, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Pass != tc.pass {
+				t.Fatalf("report=%#v want pass=%v", report, tc.pass)
+			}
+		})
+	}
+}
+
+func mustGitInitPrePR(t *testing.T, ws string) {
+	t.Helper()
+	for _, argv := range [][]string{
+		{"git", "init", "-q"},
+		{"git", "config", "user.email", "test@example.invalid"},
+		{"git", "config", "user.name", "Test"},
+		{"git", "config", "core.autocrlf", "false"},
+	} {
+		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+			Allowlist: []string{"git"}, Argv: argv, Dir: ws, Env: os.Environ(), WorkspaceRoot: ws,
+		})
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("%v: %v %s", argv, err, result.Stderr)
+		}
+	}
+}
+
+func commitAllPrePR(t *testing.T, ws, message string) {
+	t.Helper()
+	commitChangesPrePR(t, ws, nil, message)
+}
+
+func commitChangesPrePR(t *testing.T, ws string, change func() error, message string) {
+	t.Helper()
+	if change != nil {
+		if err := change(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, argv := range [][]string{{"git", "add", "-A"}, {"git", "commit", "-qm", message}} {
+		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+			Allowlist: []string{"git"}, Argv: argv, Dir: ws, Env: os.Environ(), WorkspaceRoot: ws,
+		})
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("%v: %v %s", argv, err, result.Stderr)
+		}
 	}
 }
 

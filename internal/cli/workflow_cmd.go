@@ -394,7 +394,8 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "line-ending preflight failed: %s\n", raw)
 		return 1
 	}
-	if _, err := parseWorkflowRunner(opts.runner); err != nil {
+	runnerArgv, err := parseWorkflowRunner(opts.runner)
+	if err != nil {
 		writef(stderr, "invalid --runner: %v\n", err)
 		return 2
 	}
@@ -402,6 +403,21 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		writef(stderr, "selective tests: %v\n", err)
 		return 2
+	}
+	if !run.Executed {
+		result, execErr := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+			Allowlist: workflowRunnerNames, Argv: runnerArgv, Dir: opts.workspace,
+			Env: gates.SanitizedGitEnv(), MaxOutputBytes: 16 << 20, WorkspaceRoot: opts.workspace,
+		})
+		if execErr != nil {
+			writef(stderr, "execute receipt runner: %v\n", execErr)
+			return 2
+		}
+		run.Executed = true
+		run.Passed = result.ExitCode == 0
+		run.ExitCode = result.ExitCode
+		run.Stdout = string(result.Stdout)
+		run.Stderr = string(result.Stderr)
 	}
 	shaped, shaperSaved := shapeWorkflowOutputWithSavings(run.Stdout, run.Stderr, opts.workspace)
 	if !run.Passed {
@@ -431,7 +447,7 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		OwnedPathsDigest: digest, Candidate: &gates.CandidateTaskReceipt{
 			SchemaVersion: receipt.SchemaVersion, ShipmentID: receipt.ShipmentID, TaskID: receipt.TaskID,
 			HeadSHA: receipt.HeadSHA, OwnedPathsDigest: receipt.OwnedPathsDigest,
-			Passed: receipt.Passed, Executed: true,
+			Passed: receipt.Passed, Executed: receipt.Executed, DocsOnly: receipt.DocsOnly,
 		},
 	})
 	if !skillC.Passed {
@@ -528,15 +544,21 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	if boolCount(opts.linuxCI, opts.linuxCIFull, opts.noLinuxCI) > 1 {
 		return workflowFailure(stderr, "pre-PR Linux CI", "--linux-ci, --linux-ci-full, and --no-linux-ci are mutually exclusive")
 	}
-	if opts.requireLinux && opts.noLinuxCI {
-		return workflowFailure(stderr, "pre-PR Linux CI", "--require-linux-runtime cannot be combined with --no-linux-ci")
-	}
 	workspace, err := workflowWorkspace(opts.workspace)
 	if err != nil {
 		writeln(stderr, err.Error())
 		return 2
 	}
 	opts.workspace = workspace
+	linuxCfg, err := preprci.LoadPrePRConfig(opts.workspace)
+	if err != nil {
+		return workflowFailure(stderr, "pre-PR Linux CI config", err.Error())
+	}
+	linuxCI, requireLinux, err := resolveWorkflowLinuxMode(opts, linuxCfg)
+	if err != nil {
+		return workflowFailure(stderr, "pre-PR Linux CI", err.Error())
+	}
+	linuxCfg.RequireLinuxRuntime = requireLinux
 	if opts.shipment == "" {
 		writeln(stderr, "workflow pre-pr requires --shipment")
 		return 2
@@ -614,8 +636,8 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 
 	}
 	linuxStatus := "SKIPPED_NOT_REQUESTED"
-	if opts.linuxCI || opts.linuxCIFull {
-		linuxStatus, err = runWorkflowLinuxCI(ctx, opts.workspace, head, opts.baseRef, opts.linuxCIFull, opts.requireLinux)
+	if linuxCI {
+		linuxStatus, err = runWorkflowLinuxCIWithConfig(ctx, opts.workspace, head, opts.baseRef, opts.linuxCIFull, linuxCfg)
 		if err != nil {
 			return workflowFailure(stderr, "pre-PR Linux CI", err.Error())
 		}
@@ -1219,24 +1241,47 @@ func boolCount(values ...bool) int {
 	return count
 }
 
+func resolveWorkflowLinuxMode(opts workflowOptions, cfg preprci.PrePRConfig) (bool, bool, error) {
+	requireRuntime := opts.requireLinux || cfg.RequireLinuxRuntime
+	enabled := cfg.LinuxCI
+	if opts.linuxCI || opts.linuxCIFull {
+		enabled = true
+	} else if opts.noLinuxCI {
+		enabled = false
+	}
+	if requireRuntime && opts.noLinuxCI {
+		return false, false, errors.New("runtime is required by CLI or workflow.pre_pr, so --no-linux-ci is contradictory")
+	}
+	return enabled || requireRuntime, requireRuntime, nil
+}
+
 func runWorkflowLinuxCI(ctx context.Context, workspace, head, baseRef string, full, requireRuntime bool) (string, error) {
-	cfg := preprci.PrePRConfig{RequireLinuxRuntime: requireRuntime, Full: full}
+	cfg, err := preprci.LoadPrePRConfig(workspace)
+	if err != nil {
+		return preprci.IsolatedLinuxUnavailable, err
+	}
+	cfg.RequireLinuxRuntime = cfg.RequireLinuxRuntime || requireRuntime
+	return runWorkflowLinuxCIWithConfig(ctx, workspace, head, baseRef, full, cfg)
+}
+
+func runWorkflowLinuxCIWithConfig(ctx context.Context, workspace, head, baseRef string, full bool, cfg preprci.PrePRConfig) (string, error) {
+	cfg.Full = full
 	snapshot, err := preprci.CreateContainedSnapshot(ctx, workspace, head, cfg)
 	if err != nil {
 		return preprci.IsolatedLinuxUnavailable, err
 	}
-	defer func() { _ = os.RemoveAll(snapshot) }()
-	if err := runWorkflowLinuxHostCI(ctx, workspace, snapshot, baseRef, full); err != nil {
+	defer func() { _ = preprci.RemoveContainedSnapshot(workspace, snapshot) }()
+	if err := runWorkflowLinuxHostCI(ctx, workspace, snapshot, baseRef, full, cfg); err != nil {
 		return preprci.IsolatedLinuxExecutedFail, err
 	}
 	guest, err := preprci.ResolveLinuxGuest(ctx, workspace, cfg)
 	if err != nil {
-		if requireRuntime {
+		if cfg.RequireLinuxRuntime {
 			return preprci.IsolatedLinuxUnavailable, err
 		}
 		return preprci.IsolatedLinuxUnavailable, nil
 	}
-	return runWorkflowLinuxCIPreparedGuest(ctx, workspace, snapshot, baseRef, full, requireRuntime, guest)
+	return runWorkflowLinuxCIPreparedGuestWithConfig(ctx, workspace, snapshot, baseRef, full, cfg, guest)
 }
 
 func runWorkflowLinuxCIInGuest(ctx context.Context, workspace, head string, full, requireRuntime bool, guest preprci.GuestRunner) (string, error) {
@@ -1245,14 +1290,14 @@ func runWorkflowLinuxCIInGuest(ctx context.Context, workspace, head string, full
 	if err != nil {
 		return preprci.IsolatedLinuxUnavailable, err
 	}
-	defer func() { _ = os.RemoveAll(snapshot) }()
-	if err := runWorkflowLinuxHostCI(ctx, workspace, snapshot, "HEAD", full); err != nil {
+	defer func() { _ = preprci.RemoveContainedSnapshot(workspace, snapshot) }()
+	if err := runWorkflowLinuxHostCI(ctx, workspace, snapshot, "HEAD", full, cfg); err != nil {
 		return preprci.IsolatedLinuxExecutedFail, err
 	}
-	return runWorkflowLinuxCIPreparedGuest(ctx, workspace, snapshot, "HEAD", full, requireRuntime, guest)
+	return runWorkflowLinuxCIPreparedGuestWithConfig(ctx, workspace, snapshot, "HEAD", full, cfg, guest)
 }
 
-func runWorkflowLinuxHostCI(ctx context.Context, workspace, snapshot, baseRef string, full bool) error {
+func runWorkflowLinuxHostCI(ctx context.Context, workspace, snapshot, baseRef string, full bool, cfg preprci.PrePRConfig) error {
 	generic, err := preprci.RunGenericCIGates(ctx, workspace, baseRef)
 	if err != nil {
 		return err
@@ -1264,12 +1309,10 @@ func runWorkflowLinuxHostCI(ctx context.Context, workspace, snapshot, baseRef st
 	if err != nil {
 		return err
 	}
-	ran := false
 	for _, target := range targets {
-		if target.AdapterID != "golang" {
+		if target.AdapterID != "golang" || !preprci.AdapterEnabled(cfg, "golang") {
 			continue
 		}
-		ran = true
 		adapter := preprci.GolangAdapter{}
 		req := preprci.CheckRequest{WorkspaceRoot: snapshot, DeltaWorkspace: workspace, MergeBase: baseRef, Full: full}
 		host, err := adapter.RunHostChecks(ctx, target, req)
@@ -1280,20 +1323,23 @@ func runWorkflowLinuxHostCI(ctx context.Context, workspace, snapshot, baseRef st
 			return errors.New("go host CI checks failed")
 		}
 	}
-	if !ran {
-		return errors.New("no Go CI adapter target found")
-	}
 	return nil
 }
 
 func runWorkflowLinuxCIPreparedGuest(ctx context.Context, workspace, snapshot, baseRef string, full, requireRuntime bool, guest preprci.GuestRunner) (string, error) {
+	return runWorkflowLinuxCIPreparedGuestWithConfig(ctx, workspace, snapshot, baseRef, full, preprci.PrePRConfig{
+		RequireLinuxRuntime: requireRuntime,
+	}, guest)
+}
+
+func runWorkflowLinuxCIPreparedGuestWithConfig(ctx context.Context, workspace, snapshot, baseRef string, full bool, cfg preprci.PrePRConfig, guest preprci.GuestRunner) (string, error) {
 	targets, err := preprci.DiscoverAdapterTargets(snapshot, []preprci.Adapter{preprci.GolangAdapter{}})
 	if err != nil {
 		return preprci.IsolatedLinuxUnavailable, err
 	}
 	ran := false
 	for _, target := range targets {
-		if target.AdapterID != "golang" {
+		if target.AdapterID != "golang" || !preprci.AdapterEnabled(cfg, "golang") {
 			continue
 		}
 		ran = true
@@ -1301,7 +1347,7 @@ func runWorkflowLinuxCIPreparedGuest(ctx context.Context, workspace, snapshot, b
 		req := preprci.CheckRequest{WorkspaceRoot: snapshot, DeltaWorkspace: workspace, MergeBase: baseRef, Full: full}
 		report, err := adapter.RunIsolatedLinuxChecks(ctx, guest, target, req)
 		if err != nil {
-			if report.IsolatedLinuxStatus == preprci.IsolatedLinuxUnavailable && !requireRuntime {
+			if report.IsolatedLinuxStatus == preprci.IsolatedLinuxUnavailable && !cfg.RequireLinuxRuntime {
 				return report.IsolatedLinuxStatus, nil
 			}
 			return report.IsolatedLinuxStatus, err
@@ -1311,7 +1357,7 @@ func runWorkflowLinuxCIPreparedGuest(ctx context.Context, workspace, snapshot, b
 		}
 	}
 	if !ran {
-		if requireRuntime {
+		if cfg.RequireLinuxRuntime {
 			return preprci.IsolatedLinuxUnavailable, errors.New("no isolated Linux adapter target found")
 		}
 		return preprci.IsolatedLinuxUnavailable, nil

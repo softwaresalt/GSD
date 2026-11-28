@@ -327,8 +327,24 @@ func runGateSkillCEvidence(args []string, stdout, stderr io.Writer) int {
 		if task == "" {
 			mode = gates.ModePrePR
 		}
+		head, headErr := workflowResolveCommit(context.Background(), workspace, "HEAD")
+		if headErr != nil {
+			writef(stderr, "resolve receipt HEAD: %v\n", headErr)
+			return 1
+		}
+		owned, ownedErr := workflowTaskOwnedPaths(workspace, id, head)
+		if ownedErr != nil {
+			writef(stderr, "resolve receipt owned paths: %v\n", ownedErr)
+			return 1
+		}
+		digest, digestErr := computeOwnedPathsDigest(workspace, head, owned)
+		if digestErr != nil {
+			writef(stderr, "compute receipt digest: %v\n", digestErr)
+			return 1
+		}
 		result := gates.EvaluateSkillCEvidence(context.Background(), gates.SkillCEvidenceOptions{
 			Workspace: workspace, Mode: mode, ShipmentID: shipment, TaskID: id,
+			HeadSHA: head, OwnedPaths: owned, OwnedPathsDigest: digest,
 		})
 		results = append(results, result)
 		if !result.Passed {

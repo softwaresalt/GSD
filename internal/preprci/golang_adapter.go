@@ -218,7 +218,7 @@ func CheckCommittedGoFormat(rel string, raw []byte) error {
 }
 
 func CheckCommittedGoFiles(ctx context.Context, workspace, mergeBase string) error {
-	pathsArg := []string{"git", "diff", "--name-only", mergeBase + "..HEAD", "--", "*.go"}
+	pathsArg := []string{"git", "diff", "--name-only", "--diff-filter=ACMRT", mergeBase + "..HEAD", "--", "*.go"}
 	if strings.TrimSpace(mergeBase) == "" {
 		pathsArg = []string{"git", "ls-files", "--", "*.go"}
 	}

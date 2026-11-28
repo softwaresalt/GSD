@@ -140,9 +140,9 @@ func TestSkillCEvidenceDocsOnlyReceiptExecutionException(t *testing.T) {
 		wantPass bool
 	}{
 		{
-			name:     "docs-only receipt may skip test execution",
+			name:     "docs-only receipt still requires complete execution evidence",
 			receipt:  `{"schema_version":"1.0.0","task_id":"docs-only-T","docs_only":true,"passed":true,"executed":false}`,
-			wantPass: true,
+			wantPass: false,
 		},
 		{
 			name:     "code receipt requires test execution",
@@ -161,6 +161,50 @@ func TestSkillCEvidenceDocsOnlyReceiptExecutionException(t *testing.T) {
 				t.Fatalf("Passed=%v want %v; errors=%v", res.Passed, tc.wantPass, res.Errors)
 			}
 		})
+	}
+}
+
+func TestSkillCEvidenceBindsPersistedReceiptIdentity(t *testing.T) {
+	ws := t.TempDir()
+	path := ".gsd/runtime/receipts/tasks/242.001-T.json"
+	receipt := `{"schema_version":"1.0.0","shipment_id":"242-S","task_id":"242.001-T","head_sha":"` +
+		strings.Repeat("a", 40) + `","owned_paths_digest":"` + strings.Repeat("b", 64) +
+		`","passed":true,"executed":true}`
+	writeSkillCFile(t, ws, path, receipt)
+	base := SkillCEvidenceOptions{
+		Workspace: ws, Mode: ModeTaskPersisted, ShipmentID: "242-S", TaskID: "242.001-T",
+		HeadSHA: strings.Repeat("a", 40), OwnedPathsDigest: strings.Repeat("b", 64),
+	}
+	if result := EvaluateSkillCEvidence(context.Background(), base); !result.Passed {
+		t.Fatalf("matching receipt failed: %v", result.Errors)
+	}
+	for _, mutate := range []func(*SkillCEvidenceOptions){
+		func(o *SkillCEvidenceOptions) { o.ShipmentID = "243-S" },
+		func(o *SkillCEvidenceOptions) { o.HeadSHA = strings.Repeat("c", 40) },
+		func(o *SkillCEvidenceOptions) { o.OwnedPathsDigest = strings.Repeat("d", 64) },
+		func(o *SkillCEvidenceOptions) { o.TaskID = "242.002-T" },
+	} {
+		opts := base
+		mutate(&opts)
+		if result := EvaluateSkillCEvidence(context.Background(), opts); result.Passed {
+			t.Fatalf("mismatched receipt identity passed: %+v", opts)
+		}
+	}
+}
+
+func TestSkillCEvidenceBindsCandidateReceiptIdentity(t *testing.T) {
+	receipt := CandidateTaskReceipt{
+		SchemaVersion: "1.0.0", ShipmentID: "242-S", TaskID: "242.001-T",
+		HeadSHA: strings.Repeat("a", 40), OwnedPathsDigest: strings.Repeat("b", 64),
+		Passed: true, Executed: true,
+	}
+	result := EvaluateSkillCEvidence(context.Background(), SkillCEvidenceOptions{
+		Workspace: t.TempDir(), Mode: ModeTaskFinishCandidate, ShipmentID: "wrong-S",
+		TaskID: receipt.TaskID, HeadSHA: receipt.HeadSHA, OwnedPathsDigest: receipt.OwnedPathsDigest,
+		OwnedPaths: []string{"."}, Candidate: &receipt,
+	})
+	if result.Passed {
+		t.Fatal("candidate shipment mismatch passed")
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -58,11 +59,21 @@ func checkMarkdown(ctx context.Context, workspace, mergeBase string) error {
 		if err != nil {
 			return err
 		}
-		parsed := frontmatter.ParseFrontmatter(data, frontmatter.ModeInstalled)
-		_ = parsed
 		text := strings.ReplaceAll(string(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})), "\r\n", "\n")
+		body := text
+		if strings.HasPrefix(text, "---\n") {
+			parsed := frontmatter.ParseFrontmatter(data, frontmatter.ModeInstalled)
+			if parsed.Error != nil {
+				return fmt.Errorf("%s: %s", rel, parsed.Error.Message)
+			}
+			end := strings.Index(strings.TrimPrefix(text, "---\n"), "\n---\n")
+			if end < 0 {
+				return fmt.Errorf("%s: unterminated frontmatter", rel)
+			}
+			body = strings.TrimPrefix(text, "---\n")[end+5:]
+		}
 		inFence, h1 := false, 0
-		for _, line := range strings.Split(text, "\n") {
+		for _, line := range strings.Split(body, "\n") {
 			if strings.HasPrefix(line, "```") {
 				inFence = !inFence
 			}
@@ -78,7 +89,17 @@ func checkMarkdown(ctx context.Context, workspace, mergeBase string) error {
 }
 
 func trackedMarkdown(ctx context.Context, workspace, mergeBase string) ([]string, error) {
-	return changedTrackedFiles(ctx, workspace, mergeBase, "**/*.md")
+	paths, err := changedTrackedFiles(ctx, workspace, mergeBase)
+	if err != nil {
+		return nil, err
+	}
+	markdown := make([]string, 0, len(paths))
+	for _, rel := range paths {
+		if strings.EqualFold(filepath.Ext(rel), ".md") {
+			markdown = append(markdown, rel)
+		}
+	}
+	return markdown, nil
 }
 
 func changedTrackedFiles(ctx context.Context, workspace, mergeBase string, pathspec ...string) ([]string, error) {
@@ -86,7 +107,7 @@ func changedTrackedFiles(ctx context.Context, workspace, mergeBase string, paths
 	if strings.TrimSpace(mergeBase) == "" || strings.EqualFold(mergeBase, "HEAD") {
 		args = append([]string{"git", "ls-files", "-z"}, pathspec...)
 	} else {
-		args = append(args, mergeBase+"...HEAD", "--")
+		args = append(args, "--diff-filter=ACMRT", mergeBase+"...HEAD", "--")
 		args = append(args, pathspec...)
 	}
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{Allowlist: []string{"git"}, Argv: args, Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace})
@@ -119,14 +140,55 @@ func checkLineHygiene(ctx context.Context, workspace, mergeBase string) error {
 		if err != nil {
 			return err
 		}
-		if bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}) || !utf8.Valid(data) {
-			return fmt.Errorf("%s: invalid UTF-8/BOM", path)
+		attrs, err := gitLineAttributes(ctx, workspace, path)
+		if err != nil {
+			return err
 		}
-		if bytes.Contains(data, []byte{'\r'}) {
+		managedText := attrs.text == "set" || attrs.eol != "" && attrs.eol != "unspecified"
+		if !managedText {
+			continue
+		}
+		if !utf8.Valid(data) {
+			return fmt.Errorf("%s: managed text is not valid UTF-8", path)
+		}
+		if bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}) {
+			return fmt.Errorf("%s: BOM in managed text", path)
+		}
+		if attrs.eol == "lf" && bytes.Contains(data, []byte{'\r'}) {
 			return fmt.Errorf("%s: CR byte in committed blob", path)
 		}
 	}
 	return nil
+}
+
+type gitLineAttrs struct {
+	text string
+	eol  string
+}
+
+func gitLineAttributes(ctx context.Context, workspace, rel string) (gitLineAttrs, error) {
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{"git"}, Argv: []string{"git", "check-attr", "-z", "text", "eol", "--", rel},
+		Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace,
+	})
+	if err != nil {
+		return gitLineAttrs{}, err
+	}
+	if result.ExitCode != 0 {
+		return gitLineAttrs{}, fmt.Errorf("git check-attr %s: %s", rel, RedactOutput(result.Stderr))
+	}
+	fields := bytes.Split(result.Stdout, []byte{0})
+	attrs := gitLineAttrs{}
+	for i := 0; i+2 < len(fields); i += 3 {
+		key, value := string(fields[i+1]), string(fields[i+2])
+		switch key {
+		case "text":
+			attrs.text = value
+		case "eol":
+			attrs.eol = value
+		}
+	}
+	return attrs, nil
 }
 
 func readCommittedFile(ctx context.Context, workspace, rel string) ([]byte, error) {

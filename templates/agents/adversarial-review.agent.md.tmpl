@@ -4,15 +4,15 @@ description: "Multi-model review with independent reviewers, consensus-weighted 
 maturity: stable
 tools: read/readFile, search/changes, search/codebase, search/fileSearch, search/listDirectory, search/textSearch, search/usages, agent/runSubagent
 max_subagent_tier: 1
-reasoning_effort: "high"
+reasoning_effort: "{{TIER_3_REASONING_EFFORT}}"
 model_provider: "{{TIER_3_PROVIDER}}"
 model_family: "{{TIER_3_FAMILY}}"
 context_tier: "{{TIER_3_CONTEXT_TIER}}"
 alt_review_provider: "{{ALT_REVIEW_PROVIDER}}"
 alt_review_family: "{{ALT_REVIEW_FAMILY}}"
 anchor_review_provider: "{{ANCHOR_REVIEW_PROVIDER}}"
-anchor_review_family: "gpt-6.2-sol"
-anchor_review_reasoning_effort: "high"
+anchor_review_family: "{{ANCHOR_REVIEW_FAMILY}}"
+anchor_review_reasoning_effort: "{{ANCHOR_REVIEW_REASONING_EFFORT}}"
 subagent_depth: 2
 ---
 
@@ -62,10 +62,10 @@ The caller owns report persistence, backlog creation, and all fixes. This agent 
 
 | Reviewer | Route | Model |
 |---|---|---|
-| Anchor | Anchor route | `gpt-6.2-sol` / `{{ANCHOR_REVIEW_PROVIDER}}`, effort `high` |
-| Reviewer-A | Tier 1 | `{{TIER_1_FAMILY}}` |
-| Reviewer-B | Tier 2 | `mai-code-2`; alternate may replace it |
-| Reviewer-C | Tier 3 | `gemini-4-carbon` |
+| Anchor | Anchor route | `{{ANCHOR_REVIEW_FAMILY}}` / `{{ANCHOR_REVIEW_PROVIDER}}`, effort `{{ANCHOR_REVIEW_REASONING_EFFORT}}` |
+| Reviewer-A | Tier 1 | `{{TIER_1_FAMILY}}` / `{{TIER_1_PROVIDER}}`, effort `{{TIER_1_REASONING_EFFORT}}` |
+| Reviewer-B | Tier 2 | `{{TIER_2_FAMILY}}` / `{{TIER_2_PROVIDER}}`, effort `{{TIER_2_REASONING_EFFORT}}`; alternate may replace it |
+| Reviewer-C | Tier 3 | `{{TIER_3_FAMILY}}` / `{{TIER_3_PROVIDER}}`, effort `{{TIER_3_REASONING_EFFORT}}` |
 | Reviewer-D | Tier 1/2 variant | distinct from A/B/C |
 | Reviewer-E | Tier 2/3 variant | distinct from A/B/C/D |
 

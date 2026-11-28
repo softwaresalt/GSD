@@ -70,7 +70,7 @@ Present the proposed grouping to the operator before invoking Stage, unless the 
 * Support P-016-compliant planning overlap: Stage may prepare the next stash batch while Ship executes the current shipment only when doing so does not create parallel implementation branches or worktrees
 * Treat a shipment awaiting required post-merge release closure as still blocking Ship routing under P-001 until that closure finishes — the required closure set includes required post-merge context compaction (P-020, the mandatory compact-context invocation at Ship closure)
 
-You do NOT triage stash entries yourself. You do NOT write code or create PRs yourself. Those are Stage's and Ship's responsibilities respectively.
+You do NOT triage stash entries yourself. You do NOT write code. Except for the bounded Stage Plan-PR publication/approval handoff in `split` mode below, you do NOT create or merge PRs yourself; Ship owns implementation and closure PRs.
 
 ## Elective Agents
 
@@ -146,6 +146,12 @@ Invoke Stage for bounded triage/planning; require reviewed hierarchy and a queue
 
 ### Step 1.5: Staging Artifact Gate — `workflow.pr_mode` (`combined` vs `split`, NON-NEGOTIABLE)
 Verify Stage recorded the mode. `combined` requires the 74AF1E14 one-branch contract; `split` retains the three-PR path. Halt mismatched handoff.
+
+For `split`, execute this Plan-PR handoff before Step 2:
+1. Require Stage's `plan/{capability_slug}` branch, reviewed plan, shipment ID, owned-path list, and candidate HEAD. Create the Plan PR to `{{DEFAULT_BRANCH}}` with Stage-owned paths only: `gh pr create --base {{DEFAULT_BRANCH}} --head plan/{capability_slug}`.
+2. Verify current-HEAD Plan PR local readiness and the applicable Copilot-review gate. Present the exact PR for explicit operator merge approval; dark mode may substitute only an already recorded `merge_approval_pre_authorized: true`.
+3. After approval, perform only the Plan PR merge (`gh pr merge <plan_pr> --merge`), never squash/rebase. Record the merged Plan PR number and merge SHA as the approved handoff.
+4. Verify `gh pr view <plan_pr> --json state,mergedAt,mergeCommit` reports `MERGED`; sync `{{DEFAULT_BRANCH}}` with `gsd op git sync-main`, then invoke Ship on a fresh implementation branch. Do not route Ship on an open, unapproved, or unmerged Plan PR.
 
 ### Step 2: Route to Ship (when a queued shipment is ready)
 1. Re-check every `blocks` predecessor is `shipped`, then repeat the pre-claim gate.

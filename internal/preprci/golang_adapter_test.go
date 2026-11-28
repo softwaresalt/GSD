@@ -3,6 +3,7 @@ package preprci
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -34,6 +35,51 @@ func TestCommittedGofmtBlobCheck(t *testing.T) {
 	blob := []byte("package x\n\nconst Value=1\n")
 	if err := CheckCommittedGoFormat("fixture.go", blob); err == nil {
 		t.Fatal("unformatted blob accepted")
+	}
+}
+
+func TestCommittedGoFilesIgnoreDeletedTrackedPaths(t *testing.T) {
+	ws := t.TempDir()
+	for _, argv := range [][]string{
+		{"git", "init", "-q"},
+		{"git", "config", "user.email", "test@example.invalid"},
+		{"git", "config", "user.name", "Test"},
+	} {
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Dir = ws
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v %s", argv, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws, "gone.go"), []byte("package fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, argv := range [][]string{{"git", "add", "."}, {"git", "commit", "-qm", "base"}} {
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Dir = ws
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v %s", argv, err, out)
+		}
+	}
+	cmd := exec.Command("git", "rev-parse", "HEAD")
+	cmd.Dir = ws
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := strings.TrimSpace(string(out))
+	if err := os.Remove(filepath.Join(ws, "gone.go")); err != nil {
+		t.Fatal(err)
+	}
+	for _, argv := range [][]string{{"git", "add", "-A"}, {"git", "commit", "-qm", "delete"}} {
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Dir = ws
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v %s", argv, err, out)
+		}
+	}
+	if err := CheckCommittedGoFiles(context.Background(), ws, base); err != nil {
+		t.Fatal(err)
 	}
 }
 

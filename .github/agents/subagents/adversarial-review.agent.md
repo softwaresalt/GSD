@@ -63,9 +63,9 @@ The caller owns report persistence, backlog creation, and all fixes. This agent 
 | Reviewer | Route | Model |
 |---|---|---|
 | Anchor | Anchor route | `gpt-6.2-sol` / `openai`, effort `high` |
-| Reviewer-A | Tier 1 | `claude-haiku-5.5` |
-| Reviewer-B | Tier 2 | `mai-code-2`; alternate may replace it |
-| Reviewer-C | Tier 3 | `gemini-4-carbon` |
+| Reviewer-A | Tier 1 | `claude-haiku-5.5` / `anthropic`, effort `high` |
+| Reviewer-B | Tier 2 | `mai-code-2` / `microsoft`, effort `high`; alternate may replace it |
+| Reviewer-C | Tier 3 | `gemini-4-carbon` / `google`, effort `high` |
 | Reviewer-D | Tier 1/2 variant | distinct from A/B/C |
 | Reviewer-E | Tier 2/3 variant | distinct from A/B/C/D |
 

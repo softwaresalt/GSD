@@ -20,6 +20,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"gopkg.in/yaml.v3"
 )
 
 type GuestExecSpec = ops.ExecSpec
@@ -301,10 +302,62 @@ type WorkspaceProfileSummary struct {
 }
 
 type PrePRConfig struct {
-	WSLDistro           string `json:"wsl_distro,omitempty"`
-	DockerImage         string `json:"docker_image,omitempty"`
-	RequireLinuxRuntime bool   `json:"require_linux_runtime,omitempty"`
-	Full                bool   `json:"full,omitempty"`
+	LinuxCI             bool     `json:"linux_ci,omitempty" yaml:"linux_ci,omitempty"`
+	WSLDistro           string   `json:"wsl_distro,omitempty" yaml:"wsl_distro,omitempty"`
+	DockerImage         string   `json:"docker_image,omitempty" yaml:"docker_image,omitempty"`
+	RequireLinuxRuntime bool     `json:"require_linux_runtime,omitempty" yaml:"require_linux_runtime,omitempty"`
+	Full                bool     `json:"full,omitempty" yaml:"full,omitempty"`
+	Adapters            []string `json:"adapters,omitempty" yaml:"adapters,omitempty"`
+}
+
+func LoadPrePRConfig(workspace string) (PrePRConfig, error) {
+	raw, _, err := ops.ReadContainedReviewFile(workspace, filepath.FromSlash(".gsd/config.yaml"), 4<<20)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return PrePRConfig{}, nil
+		}
+		return PrePRConfig{}, err
+	}
+	var root struct {
+		Workflow struct {
+			PrePR PrePRConfig `yaml:"pre_pr"`
+		} `yaml:"workflow"`
+	}
+	if err := yaml.Unmarshal(raw, &root); err != nil {
+		return PrePRConfig{}, fmt.Errorf("parse workflow pre_pr config: %w", err)
+	}
+	cfg := root.Workflow.PrePR
+	if cfg.WSLDistro != "" {
+		if err := ValidateWSLDistro(cfg.WSLDistro); err != nil {
+			return PrePRConfig{}, err
+		}
+	}
+	if cfg.DockerImage != "" {
+		if err := ValidateDockerImage(cfg.DockerImage); err != nil {
+			return PrePRConfig{}, err
+		}
+	}
+	seen := map[string]bool{}
+	for _, adapter := range cfg.Adapters {
+		adapter = strings.TrimSpace(adapter)
+		if adapter == "" || seen[adapter] {
+			return PrePRConfig{}, fmt.Errorf("invalid workflow.pre_pr.adapters entry %q", adapter)
+		}
+		seen[adapter] = true
+	}
+	return cfg, nil
+}
+
+func AdapterEnabled(cfg PrePRConfig, adapterID string) bool {
+	if len(cfg.Adapters) == 0 {
+		return true
+	}
+	for _, configured := range cfg.Adapters {
+		if configured == adapterID {
+			return true
+		}
+	}
+	return false
 }
 
 type CheckRequest struct {
@@ -408,7 +461,11 @@ func ValidateTarNoLinks(tarPath string) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	r := tar.NewReader(f)
+	return validateTarNoLinks(f)
+}
+
+func validateTarNoLinks(reader io.Reader) error {
+	r := tar.NewReader(reader)
 	for {
 		h, err := r.Next()
 		if errors.Is(err, io.EOF) {
@@ -464,8 +521,22 @@ func CreateContainedSnapshot(ctx context.Context, workspace, ref string, cfg Pre
 		return "", fmt.Errorf("invalid git archive ref %q", ref)
 	}
 	tmpRoot := filepath.Join(workspace, ".gsd", "runtime", "tmp")
-	if err := os.MkdirAll(tmpRoot, 0o700); err != nil {
-		return "", err
+	workspaceRoot, err := ops.ResolveContainedPath(workspace, ".")
+	if err != nil {
+		return "", fmt.Errorf("pin workspace: %w", err)
+	}
+	root, err := os.OpenRoot(workspaceRoot)
+	if err != nil {
+		return "", fmt.Errorf("pin workspace: %w", err)
+	}
+	if err := rootMkdirAll(root, filepath.FromSlash(".gsd/runtime/tmp")); err != nil {
+		_ = root.Close()
+		return "", fmt.Errorf("create runtime tmp: %w", err)
+	}
+	_ = root.Close()
+	tmpRoot, err = ops.ResolveContainedPath(workspaceRoot, tmpRoot)
+	if err != nil {
+		return "", fmt.Errorf("contain runtime tmp: %w", err)
 	}
 	pinned, err := os.OpenRoot(tmpRoot)
 	if err != nil {
@@ -477,18 +548,18 @@ func CreateContainedSnapshot(ctx context.Context, workspace, ref string, cfg Pre
 		return "", err
 	}
 	stem := fmt.Sprintf("gsd-ci-check-%x", nonce)
-	tarPath := filepath.Join(tmpRoot, stem+".tar")
+	tarRel := stem + ".tar"
 	dest := filepath.Join(tmpRoot, stem)
 	cleanup := true
 	defer func() {
-		_ = os.Remove(tarPath)
+		_ = pinned.Remove(tarRel)
 		if cleanup {
-			_ = os.RemoveAll(dest)
+			_ = rootRemoveAll(pinned, stem)
 		}
 	}()
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
-		Allowlist: []string{"git"}, Argv: []string{"git", "archive", "--format=tar", "--output", tarPath, ref},
-		Dir: workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
+		Allowlist: []string{"git"}, Argv: []string{"git", "archive", "--format=tar", ref},
+		Dir: workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace, MaxOutputBytes: 512 << 20,
 	})
 	if err != nil {
 		return "", err
@@ -496,13 +567,16 @@ func CreateContainedSnapshot(ctx context.Context, workspace, ref string, cfg Pre
 	if result.ExitCode != 0 {
 		return "", fmt.Errorf("git archive: %s", RedactOutput(result.Stderr))
 	}
-	if err := ValidateTarNoLinks(tarPath); err != nil {
+	if err := rootWriteFile(pinned, tarRel, result.Stdout); err != nil {
+		return "", fmt.Errorf("pin git archive: %w", err)
+	}
+	if err := validatePinnedTarNoLinks(pinned, tarRel); err != nil {
 		return "", err
 	}
-	if err := extractTarContained(tarPath, dest); err != nil {
+	if err := extractTarContainedRoot(pinned, tarRel, stem); err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Join(dest, ".gsd", "runtime", "tmp"), 0o700); err != nil {
+	if err := rootMkdirAll(pinned, filepath.Join(stem, ".gsd", "runtime", "tmp")); err != nil {
 		return "", err
 	}
 	if err := initializeSnapshotRepository(ctx, dest); err != nil {
@@ -534,11 +608,20 @@ func initializeSnapshotRepository(ctx context.Context, root string) error {
 	return nil
 }
 
-func extractTarContained(tarPath, dest string) error {
-	if err := os.Mkdir(dest, 0o700); err != nil {
+func validatePinnedTarNoLinks(root *os.Root, name string) error {
+	f, err := root.Open(name)
+	if err != nil {
 		return err
 	}
-	f, err := os.Open(tarPath)
+	defer func() { _ = f.Close() }()
+	return validateTarNoLinks(f)
+}
+
+func extractTarContainedRoot(root *os.Root, tarRel, destRel string) error {
+	if err := root.Mkdir(destRel, 0o700); err != nil {
+		return err
+	}
+	f, err := root.Open(tarRel)
 	if err != nil {
 		return err
 	}
@@ -552,22 +635,23 @@ func extractTarContained(tarPath, dest string) error {
 		if err != nil {
 			return err
 		}
-		target, err := ops.ResolveContainedPath(dest, filepath.FromSlash(h.Name))
-		if err != nil {
-			return err
+		name := filepath.ToSlash(h.Name)
+		if path.IsAbs(name) || name == ".." || strings.HasPrefix(name, "../") || strings.Contains("/"+name, "/../") {
+			return fmt.Errorf("tar path escapes root: %q", h.Name)
 		}
+		target := filepath.Join(destRel, filepath.FromSlash(name))
 		switch h.Typeflag {
 		case tar.TypeXHeader, tar.TypeXGlobalHeader:
 			continue
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o700); err != nil {
+			if err := rootMkdirAll(root, target); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			if err := rootMkdirAll(root, filepath.Dir(target)); err != nil {
 				return err
 			}
-			out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			out, err := root.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 			if err != nil {
 				return err
 			}
@@ -583,6 +667,83 @@ func extractTarContained(tarPath, dest string) error {
 			return fmt.Errorf("refuse tar entry %q", h.Name)
 		}
 	}
+}
+
+func RemoveContainedSnapshot(workspace, snapshot string) error {
+	tmpRoot := filepath.Join(workspace, ".gsd", "runtime", "tmp")
+	contained, err := ops.ResolveContainedPath(workspace, snapshot)
+	if err != nil {
+		return err
+	}
+	rootPath, err := ops.ResolveContainedPath(workspace, tmpRoot)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(rootPath, contained)
+	if err != nil || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return errors.New("snapshot is not a direct runtime tmp child")
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return rootRemoveAll(root, rel)
+}
+
+func rootMkdirAll(root *os.Root, name string) error {
+	name = filepath.Clean(name)
+	if name == "." {
+		return nil
+	}
+	parts := strings.FieldsFunc(name, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(parts) == 0 {
+		return errors.New("empty pinned path")
+	}
+	current := ""
+	for _, part := range parts {
+		current = filepath.Join(current, part)
+		if err := root.Mkdir(current, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func rootWriteFile(root *os.Root, name string, data []byte) error {
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
+}
+
+func rootRemoveAll(root *os.Root, name string) error {
+	paths := []string{}
+	err := fs.WalkDir(root.FS(), filepath.ToSlash(name), func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		paths = append(paths, filepath.FromSlash(path))
+		return nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for i := len(paths) - 1; i >= 0; i-- {
+		if err := root.Remove(paths[i]); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 func ChildEnvironment(workspace string) []string {
