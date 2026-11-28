@@ -2,9 +2,9 @@
 shipment_id: "250-S"
 feature_id: "243-F"
 surface: "cli"
-verdict: "PASS"
-last_code_affecting_head: "b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc"
-observed_revision: "b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc"
+verdict: "PASS_WITH_FOLLOW_UP"
+last_code_affecting_head: "64b78d4a65663154ccced63c1a370db19c2e9a89"
+observed_revision: "64b78d4a65663154ccced63c1a370db19c2e9a89"
 adapter: "command"
 ---
 
@@ -25,6 +25,8 @@ script, schema, and review surfaces. The configured CLI adapter is the validator
 | `gsd workflow pre-pr --linux-ci` | Exit 0 | Phase 1 PASS |
 | `close-bundle` | CASCADE, VERIFIED, postcondition pass | PASS |
 | P1 local review-fix delta | Targeted packages and source gates pass | PASS |
+| Pinned `golangci-lint` run | Exit 0 with linter-built Go toolchain | PASS |
+| Required local Linux guest | WSL2 or Docker runtime executes `go test -race` | UNAVAILABLE; GitHub Actions Linux evidence required |
 | Reconcile post-mode | All manifest members archived; 0 deletions | PASS |
 
 ## Operational handoff
@@ -39,3 +41,7 @@ script, schema, and review surfaces. The configured CLI adapter is the validator
 
 The observed revision is immutable historical evidence. Current-HEAD readiness
 belongs to mutable PR `#123` evidence and is not claimed in this file.
+
+No local WSL2 or Docker guest is installed in this operator environment. The
+verifier therefore records `ISOLATED_LINUX_UNAVAILABLE` and requires green
+GitHub Actions Linux checks for the current PR head before merge readiness.

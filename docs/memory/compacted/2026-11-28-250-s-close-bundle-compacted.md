@@ -24,7 +24,8 @@ recovering the interrupted `SAFE_CLOSE` attempt. The guarded CASCADE run exited
 is archived as `shipped`; feature `243-F` is archived as `done`. The guarded
 review-fix reanchor preserved the predecessor evidence and advanced the anchor
 through `93fa7a04712e303f5538a98af151cd896916fbdd` to
-`b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc`.
+`b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc`, then to
+`64b78d4a65663154ccced63c1a370db19c2e9a89`.
 
 ## Delivered contracts
 

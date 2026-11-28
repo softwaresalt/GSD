@@ -2,7 +2,7 @@
 shipment_id: "250-S"
 feature_id: "243-F"
 audit_outcome: "AUDIT_FINDINGS_RESOLVED"
-observed_revision: "b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc"
+observed_revision: "64b78d4a65663154ccced63c1a370db19c2e9a89"
 candidate_kind: "Phase 2 closure delta"
 ---
 
@@ -25,7 +25,10 @@ closure working copy. A post-fix delta review then found whitespace-delimited
 frontmatter bypass in the pre-PR Markdown gate. The P-021 C1 fixes updated all
 mutable closure-facing records, preserved each predecessor evidence record,
 normalized the closure bytes, repaired the parser parity, and re-ran both
-guarded reanchors. No out-of-scope documentation finding remained.
+guarded reanchors. A pinned-toolchain lint run then found dead Linux CI wrappers;
+they were removed at `64b78d4a65663154ccced63c1a370db19c2e9a89` and the third
+guarded reanchor preserved the full predecessor chain. No out-of-scope
+documentation finding remained.
 The current closure artifacts identify the immutable observed revision, use the
 canonical in-branch closure path, distinguish `in_branch_closed` from PR merge
 state, and carry a consistent `READY` / `done` / `cascade` status tuple.

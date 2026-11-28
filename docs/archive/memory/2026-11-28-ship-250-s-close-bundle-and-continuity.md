@@ -21,7 +21,7 @@ reported engine `VERIFIED`, exited `0`, and produced
 `post_close.postcondition_verdict: pass`.
 
 The immutable last code-affecting revision is
-`b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc`. Shipment `250-S` is archived with
+`64b78d4a65663154ccced63c1a370db19c2e9a89`. Shipment `250-S` is archived with
 `archived_status: shipped`, feature `243-F` is archived with
 `archived_status: done`, and all 19 manifest tasks are archived.
 
@@ -52,7 +52,9 @@ installed/template route parity. All confirmed P1 findings were remediated in
 commit `b4b21f3d80c4f243aa37930930a06a8be44e5d1a`; the closure then reanchored
 at `93fa7a04712e303f5538a98af151cd896916fbdd`. A post-fix delta review found and
 fixed whitespace-frontmatter parity at
-`b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc`; both predecessor close-evidence
+`b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc`. The pinned-toolchain lint then
+removed dead Linux-CI wrappers at
+`64b78d4a65663154ccced63c1a370db19c2e9a89`; all predecessor close-evidence
 records remain preserved.
 
 ## Continuity
