@@ -39,6 +39,32 @@ func TestHarvestPRRejectsUndispositionedReviewBody(t *testing.T) {
 	}
 }
 
+func TestHarvestRejectsClosedClassPrefixAndUnreadableObservation(t *testing.T) {
+	ws := t.TempDir()
+	input := filepath.Join(ws, "input.json")
+	raw := []byte(`{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"comments":{"nodes":[{"id":"","author":{"login":"copilot-pull-request-reviewer[bot]"},"body":"escaped_local_review: true RC-01 role-boundary drift","path":"internal/x.go"},{"id":"RC10","author":{"login":"copilot-pull-request-reviewer[bot]"},"body":"escaped_local_review: true RC-10 role boundary propagation","path":"internal/y.go"}]}}]}}}}}`)
+	if err := os.WriteFile(input, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	index, summary, err := HarvestPREscapes(context.Background(), HarvestOptions{
+		Workspace: ws, PRNumber: 122, InputJSON: input,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(index.Observations) != 0 || summary.Added != 0 || summary.Rejected != 2 {
+		t.Fatalf("index=%#v summary=%#v", index, summary)
+	}
+}
+
+func TestTrustedDispositionIsBoundToReviewAndPermission(t *testing.T) {
+	value := opsParse([]byte(`{"reviews":[{"databaseId":10},{"databaseId":11}],"comments":[{"body":"Copilot-Review-Body-Disposition: 11","authorAssociation":"OWNER","author":{"__typename":"User","login":"maintainer"},"permission":"write"},{"body":"Copilot-Review-Body-Disposition: 10","authorAssociation":"NONE","author":{"__typename":"User","login":"viewer"},"permission":"read"}]}`))
+	trusted := trustedDispositionReviewIDs(value)
+	if trusted["11"] != true || trusted["10"] {
+		t.Fatalf("trusted disposition bindings=%#v", trusted)
+	}
+}
+
 func opsParse(raw []byte) any {
 	var parsed any
 	_ = json.Unmarshal(raw, &parsed)
@@ -67,6 +93,7 @@ func TestApplyGraduations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := writeIndex(path, index); err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +102,16 @@ func TestApplyGraduations(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(proposals) != 1 || proposals[0].RuleID != "RC01_ROLE_BOUNDARY_DRIFT" {
+		t.Fatalf("proposals=%#v", proposals)
+	}
+}
+
+func TestApplyGraduationsKeepsClosedLowercaseSlug(t *testing.T) {
+	index := EscapeIndex{SchemaVersion: EscapeSchemaVersion, Observations: []EscapeObservation{{
+		RCClass: "RC-01", RuleSlug: "p014-authority-leak", Occurrences: 3,
+	}}}
+	proposals := EvaluateGraduations(index, 3)
+	if len(proposals) != 1 || proposals[0].RuleSlug != "p014-authority-leak" {
 		t.Fatalf("proposals=%#v", proposals)
 	}
 }

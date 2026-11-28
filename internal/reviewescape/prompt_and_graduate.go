@@ -122,6 +122,7 @@ func EvaluateGraduations(index EscapeIndex, threshold int) []GraduationProposal 
 	}
 	type ruleCount struct {
 		rcClass     string
+		ruleSlug    string
 		occurrences int
 	}
 	counts := map[string]ruleCount{}
@@ -138,6 +139,7 @@ func EvaluateGraduations(index EscapeIndex, threshold int) []GraduationProposal 
 		}
 		count := counts[id]
 		count.rcClass = obs.RCClass
+		count.ruleSlug = obs.RuleSlug
 		count.occurrences += max(obs.Occurrences, 1)
 		counts[id] = count
 	}
@@ -146,7 +148,7 @@ func EvaluateGraduations(index EscapeIndex, threshold int) []GraduationProposal 
 		if count.occurrences >= threshold && !ids[ruleID] {
 			proposals = append(proposals, GraduationProposal{
 				RuleID: ruleID, RCClass: count.rcClass,
-				RuleSlug:    strings.ReplaceAll(strings.TrimPrefix(ruleID, "RC01_"), "_", "-"),
+				RuleSlug:    count.ruleSlug,
 				Occurrences: count.occurrences,
 			})
 		}
