@@ -21,7 +21,9 @@ Shipment `250-S` completed the combined-mode in-branch close-bundle after
 recovering the interrupted `SAFE_CLOSE` attempt. The guarded CASCADE run exited
 `0`, selected `cascade`, reported engine `VERIFIED`, and verified
 `post_close.postcondition_verdict: pass` for the 20-member manifest. The shipment
-is archived as `shipped`; feature `243-F` is archived as `done`.
+is archived as `shipped`; feature `243-F` is archived as `done`. The guarded
+review-fix reanchor preserved the predecessor evidence and advanced the anchor
+to `93fa7a04712e303f5538a98af151cd896916fbdd`.
 
 ## Delivered contracts
 

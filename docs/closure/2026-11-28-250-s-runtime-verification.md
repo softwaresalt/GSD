@@ -3,8 +3,8 @@ shipment_id: "250-S"
 feature_id: "243-F"
 surface: "cli"
 verdict: "PASS"
-last_code_affecting_head: "aca1b557f9d94623c619116ac47f730a92113c6b"
-observed_revision: "aca1b557f9d94623c619116ac47f730a92113c6b"
+last_code_affecting_head: "93fa7a04712e303f5538a98af151cd896916fbdd"
+observed_revision: "93fa7a04712e303f5538a98af151cd896916fbdd"
 adapter: "command"
 ---
 
@@ -24,6 +24,7 @@ script, schema, and review surfaces. The configured CLI adapter is the validator
 | `./.bin/gsd.exe --help` | CLI starts and prints help | PASS |
 | `gsd workflow pre-pr --linux-ci` | Exit 0 | Phase 1 PASS |
 | `close-bundle` | CASCADE, VERIFIED, postcondition pass | PASS |
+| P1 local review-fix delta | Targeted packages and source gates pass | PASS |
 | Reconcile post-mode | All manifest members archived; 0 deletions | PASS |
 
 ## Operational handoff
