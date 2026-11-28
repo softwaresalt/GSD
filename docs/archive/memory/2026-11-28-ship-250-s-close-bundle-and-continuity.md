@@ -21,7 +21,7 @@ reported engine `VERIFIED`, exited `0`, and produced
 `post_close.postcondition_verdict: pass`.
 
 The immutable last code-affecting revision is
-`93fa7a04712e303f5538a98af151cd896916fbdd`. Shipment `250-S` is archived with
+`b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc`. Shipment `250-S` is archived with
 `archived_status: shipped`, feature `243-F` is archived with
 `archived_status: done`, and all 19 manifest tasks are archived.
 
@@ -50,8 +50,10 @@ The local End-of-Ship review found Tier A P1 defects in containment, SkillC,
 pre-PR Linux behavior, deletion/binary handling, escape prompting, and
 installed/template route parity. All confirmed P1 findings were remediated in
 commit `b4b21f3d80c4f243aa37930930a06a8be44e5d1a`; the closure then reanchored
-at `93fa7a04712e303f5538a98af151cd896916fbdd` and preserved the predecessor
-close-evidence record.
+at `93fa7a04712e303f5538a98af151cd896916fbdd`. A post-fix delta review found and
+fixed whitespace-frontmatter parity at
+`b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc`; both predecessor close-evidence
+records remain preserved.
 
 ## Continuity
 

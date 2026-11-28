@@ -3,8 +3,8 @@ shipment_id: "250-S"
 feature_id: "243-F"
 surface: "cli"
 verdict: "PASS"
-last_code_affecting_head: "93fa7a04712e303f5538a98af151cd896916fbdd"
-observed_revision: "93fa7a04712e303f5538a98af151cd896916fbdd"
+last_code_affecting_head: "b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc"
+observed_revision: "b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc"
 adapter: "command"
 ---
 

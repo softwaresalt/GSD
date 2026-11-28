@@ -20,5 +20,5 @@
     }
   ],
   "operator_reason": "Operator explicitly approved the per-closure destructive CASCADE close for 250-S / 243-F and PR #123 merge via two-parent --merge at 2026-11-28T08:07:12Z",
-  "last_code_affecting_head": "93fa7a04712e303f5538a98af151cd896916fbdd"
+  "last_code_affecting_head": "b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc"
 }
