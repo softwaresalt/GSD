@@ -173,7 +173,7 @@ func TestIsolatedLinuxClassification(t *testing.T) {
 
 func TestWSLGuestUsesNativeCopyAndModuleRoot(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		t.Skip("WSL host path mapping is Windows-specific")
+		t.Skipf("WSL host path mapping is Windows-specific on %s", runtime.GOOS)
 	}
 	ws := t.TempDir()
 	module := filepath.Join(ws, "nested", "module")
