@@ -406,7 +406,7 @@ func ValidateTarNoLinks(tarPath string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	r := tar.NewReader(f)
 	for {
 		h, err := r.Next()
@@ -421,7 +421,7 @@ func ValidateTarNoLinks(tarPath string) error {
 			return fmt.Errorf("tar path escapes root: %q", h.Name)
 		}
 		switch h.Typeflag {
-		case tar.TypeReg, tar.TypeRegA, tar.TypeDir, tar.TypeXHeader, tar.TypeXGlobalHeader:
+		case tar.TypeReg, tar.TypeDir, tar.TypeXHeader, tar.TypeXGlobalHeader:
 		default:
 			return fmt.Errorf("tar entry type %d refused: %q", h.Typeflag, h.Name)
 		}
@@ -470,7 +470,7 @@ func CreateContainedSnapshot(ctx context.Context, workspace, ref string, cfg Pre
 	if err != nil {
 		return "", fmt.Errorf("pin runtime tmp: %w", err)
 	}
-	defer pinned.Close()
+	defer func() { _ = pinned.Close() }()
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return "", err
@@ -541,7 +541,7 @@ func extractTarContained(tarPath, dest string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	reader := tar.NewReader(f)
 	for {
 		h, err := reader.Next()
@@ -562,7 +562,7 @@ func extractTarContained(tarPath, dest string) error {
 			if err := os.MkdirAll(target, 0o700); err != nil {
 				return err
 			}
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 				return err
 			}
