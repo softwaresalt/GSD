@@ -120,7 +120,11 @@ func EvaluateGraduations(index EscapeIndex, threshold int) []GraduationProposal 
 	for _, rule := range index.GraduatedDetectors {
 		ids[rule] = true
 	}
-	var proposals []GraduationProposal
+	type ruleCount struct {
+		rcClass     string
+		occurrences int
+	}
+	counts := map[string]ruleCount{}
 	for _, obs := range index.Observations {
 		id := ""
 		switch obs.RuleSlug {
@@ -129,10 +133,25 @@ func EvaluateGraduations(index EscapeIndex, threshold int) []GraduationProposal 
 		case "p014-authority-leak":
 			id = "RC01_P014_AUTHORITY_LEAK"
 		}
-		if id != "" && obs.Occurrences >= threshold && !ids[id] {
-			proposals = append(proposals, GraduationProposal{RuleID: id, RCClass: obs.RCClass, RuleSlug: obs.RuleSlug, Occurrences: obs.Occurrences})
+		if id == "" {
+			continue
+		}
+		count := counts[id]
+		count.rcClass = obs.RCClass
+		count.occurrences += max(obs.Occurrences, 1)
+		counts[id] = count
+	}
+	var proposals []GraduationProposal
+	for ruleID, count := range counts {
+		if count.occurrences >= threshold && !ids[ruleID] {
+			proposals = append(proposals, GraduationProposal{
+				RuleID: ruleID, RCClass: count.rcClass,
+				RuleSlug:    strings.ReplaceAll(strings.TrimPrefix(ruleID, "RC01_"), "_", "-"),
+				Occurrences: count.occurrences,
+			})
 		}
 	}
+	sort.Slice(proposals, func(i, j int) bool { return proposals[i].RuleID < proposals[j].RuleID })
 	return proposals
 }
 

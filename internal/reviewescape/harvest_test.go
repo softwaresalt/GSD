@@ -78,3 +78,15 @@ func TestApplyGraduations(t *testing.T) {
 		t.Fatalf("proposals=%#v", proposals)
 	}
 }
+
+func TestEvaluateGraduationsAggregatesDistinctObservations(t *testing.T) {
+	index := EscapeIndex{SchemaVersion: EscapeSchemaVersion, Observations: []EscapeObservation{
+		{ID: "one", RCClass: "RC-01", RuleSlug: "role-boundary-drift", Occurrences: 1},
+		{ID: "two", RCClass: "RC-01", RuleSlug: "role-boundary-drift", Occurrences: 1},
+		{ID: "three", RCClass: "RC-01", RuleSlug: "role-boundary-drift", Occurrences: 1},
+	}}
+	proposals := EvaluateGraduations(index, 3)
+	if len(proposals) != 1 || proposals[0].RuleID != "RC01_ROLE_BOUNDARY_DRIFT" || proposals[0].Occurrences != 3 {
+		t.Fatalf("proposals=%#v", proposals)
+	}
+}
