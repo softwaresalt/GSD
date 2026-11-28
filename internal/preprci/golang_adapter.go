@@ -58,8 +58,12 @@ func (GolangAdapter) RunHostChecks(ctx context.Context, target AdapterTarget, re
 		report.HostPass = false
 		return report, err
 	}
+	lintArgs := []string{"golangci-lint", "run"}
+	if req.MergeBase != "" && !strings.EqualFold(req.MergeBase, "HEAD") {
+		lintArgs = append(lintArgs, "--new-from-rev", req.MergeBase)
+	}
 	lint, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
-		Allowlist: []string{"golangci-lint"}, Argv: []string{"golangci-lint", "run"},
+		Allowlist: []string{"golangci-lint"}, Argv: lintArgs,
 		Dir: root, Env: lintEnv, WorkspaceRoot: req.WorkspaceRoot,
 	})
 	if err != nil {
@@ -108,9 +112,13 @@ func (GolangAdapter) RunIsolatedLinuxChecks(ctx context.Context, guest GuestRunn
 		report.IsolatedLinuxStatus = IsolatedLinuxUnavailable
 		return report, err
 	}
+	lintArgs := []string{"golangci-lint", "run"}
+	if req.MergeBase != "" && !strings.EqualFold(req.MergeBase, "HEAD") {
+		lintArgs = append(lintArgs, "--new-from-rev", req.MergeBase)
+	}
 	lint, err := guest.Exec(ctx, GuestExecSpec{
 		Allowlist: []string{"golangci-lint"},
-		Argv:      []string{"golangci-lint", "run"},
+		Argv:      lintArgs,
 		Dir:       filepath.FromSlash(target.ModuleRootRel),
 		Env:       lintEnv, WorkspaceRoot: req.WorkspaceRoot,
 	})
