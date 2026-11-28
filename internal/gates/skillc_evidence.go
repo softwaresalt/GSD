@@ -139,14 +139,13 @@ func ComputeOwnedPathsDigest(ctx context.Context, workspace, commitOrHEAD string
 	canonical := append([]string(nil), owned...)
 	sort.Strings(canonical)
 	projection := make([]map[string]string, 0, len(canonical))
-	manifestEntry := map[string]any{}
 	for _, rel := range canonical {
 		raw, err := gitBlob(ctx, workspace, commitOrHEAD, rel)
 		if err != nil {
 			return "", err
 		}
 		if rel == filepath.ToSlash(".gsd/harness-manifest.yaml") {
-			manifestEntry, err = scopedManifest(ctx, workspace, commitOrHEAD, raw, canonical)
+			manifestEntry, err := scopedManifest(ctx, workspace, commitOrHEAD, raw, canonical)
 			if err != nil {
 				return "", err
 			}
