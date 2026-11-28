@@ -177,11 +177,17 @@ Use a different model from the caller when available to force genuine diversity 
 
 ### Step 1: Determine Review Scope
 
-Before persona injection, the caller runs `gsd review escape-prompt --since {prev_sha} --max-tokens 150 --format toon`; bind the returned checks as `escape_checks`. The review skill consumes them and never executes the command itself.
-
 1. Identify changed files from git diff, explicit file list, or caller-provided scope
 2. Categorize each file by type and domain
 3. Identify which instruction files apply (via `applyTo` patterns)
+
+After determining the complete review file scope, the caller runs
+`gsd review escape-prompt --files <complete-comma-separated-review-file-scope>
+--max-tokens 150 --format toon`; bind the returned checks as `escape_checks`.
+If and only if that filtered selection fails with
+`no escape checks fit 150-token budget`, retry once without `--files` and carry
+the unfiltered checks. Keep every other failure blocking. The review skill
+consumes the checks and never executes this command itself.
 
 ### Step 1.5: Review-Pattern Retrieval
 

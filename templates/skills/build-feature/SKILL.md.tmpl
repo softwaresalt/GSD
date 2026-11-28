@@ -60,7 +60,12 @@ When the `agent-engram` capability pack is installed, follow
 impact lookup while diagnosing failures, verify the workspace is bound before trusting engram
 results, and refresh stale indexes before concluding the code graph is wrong.
 
-Before any review injection, the caller runs `gsd review escape-prompt --since {prev_sha} --max-tokens 150 --format toon` and carries the resulting `escape_checks` into the review request.
+Before any review injection, the caller runs
+`gsd review escape-prompt --since {prev_sha} --max-tokens 150 --format toon`.
+If and only if that filtered selection fails with
+`no escape checks fit 150-token budget`, retry once without `--since` and
+carry the unfiltered `escape_checks` into the review request. Keep every other
+failure blocking.
 
 ### The Harness Loop (5-Attempt Circuit Breaker)
 
