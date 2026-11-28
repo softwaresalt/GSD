@@ -615,7 +615,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	}
 	linuxStatus := "SKIPPED_NOT_REQUESTED"
 	if opts.linuxCI || opts.linuxCIFull {
-		linuxStatus, err = runWorkflowLinuxCI(ctx, opts.workspace, head, opts.linuxCIFull, opts.requireLinux)
+		linuxStatus, err = runWorkflowLinuxCI(ctx, opts.workspace, head, opts.baseRef, opts.linuxCIFull, opts.requireLinux)
 		if err != nil {
 			return workflowFailure(stderr, "pre-PR Linux CI", err.Error())
 		}
@@ -1219,14 +1219,14 @@ func boolCount(values ...bool) int {
 	return count
 }
 
-func runWorkflowLinuxCI(ctx context.Context, workspace, head string, full, requireRuntime bool) (string, error) {
+func runWorkflowLinuxCI(ctx context.Context, workspace, head, baseRef string, full, requireRuntime bool) (string, error) {
 	cfg := preprci.PrePRConfig{RequireLinuxRuntime: requireRuntime, Full: full}
 	snapshot, err := preprci.CreateContainedSnapshot(ctx, workspace, head, cfg)
 	if err != nil {
 		return preprci.IsolatedLinuxUnavailable, err
 	}
 	defer func() { _ = os.RemoveAll(snapshot) }()
-	if err := runWorkflowLinuxHostCI(ctx, snapshot, full); err != nil {
+	if err := runWorkflowLinuxHostCI(ctx, workspace, snapshot, baseRef, full); err != nil {
 		return preprci.IsolatedLinuxExecutedFail, err
 	}
 	guest, err := preprci.ResolveLinuxGuest(ctx, workspace, cfg)
@@ -1246,14 +1246,14 @@ func runWorkflowLinuxCIInGuest(ctx context.Context, workspace, head string, full
 		return preprci.IsolatedLinuxUnavailable, err
 	}
 	defer func() { _ = os.RemoveAll(snapshot) }()
-	if err := runWorkflowLinuxHostCI(ctx, snapshot, full); err != nil {
+	if err := runWorkflowLinuxHostCI(ctx, workspace, snapshot, "HEAD", full); err != nil {
 		return preprci.IsolatedLinuxExecutedFail, err
 	}
 	return runWorkflowLinuxCIPreparedGuest(ctx, snapshot, full, requireRuntime, guest)
 }
 
-func runWorkflowLinuxHostCI(ctx context.Context, snapshot string, full bool) error {
-	generic, err := preprci.RunGenericCIGates(ctx, snapshot, "HEAD")
+func runWorkflowLinuxHostCI(ctx context.Context, workspace, snapshot, baseRef string, full bool) error {
+	generic, err := preprci.RunGenericCIGates(ctx, workspace, baseRef)
 	if err != nil {
 		return err
 	}
