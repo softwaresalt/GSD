@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -171,6 +172,9 @@ func TestIsolatedLinuxClassification(t *testing.T) {
 }
 
 func TestWSLGuestUsesNativeCopyAndModuleRoot(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("WSL host path mapping is Windows-specific")
+	}
 	ws := t.TempDir()
 	module := filepath.Join(ws, "nested", "module")
 	if err := os.MkdirAll(module, 0o700); err != nil {
