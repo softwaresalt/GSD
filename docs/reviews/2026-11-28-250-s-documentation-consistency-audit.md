@@ -2,7 +2,7 @@
 shipment_id: "250-S"
 feature_id: "243-F"
 audit_outcome: "AUDIT_FINDINGS_RESOLVED"
-observed_revision: "03d8f91adee5f94cdc181dc81eaf9fe407598f35"
+observed_revision: "c13d698340a1045a1db77837e9c112e07875bfa2"
 candidate_kind: "Phase 2 closure delta"
 ---
 
@@ -33,7 +33,11 @@ at `1eb8747e36d50e2c5208fb271355b53674c1734b`. Copilot round one then found a
 non-transitive schema graph edge and a missing `--repo` argument in PR harvest
 guidance; both C1 defects were fixed and reanchored at
 `03d8f91adee5f94cdc181dc81eaf9fe407598f35`. No out-of-scope documentation
-finding remained.
+finding remained. Copilot round two then found stale workspace route tuples,
+a hard-coded anchor-default claim, and Tier 1 template effort overrides. All
+three C1 findings were fixed and reanchored at
+`c13d698340a1045a1db77837e9c112e07875bfa2`; the threadless review-body item was
+dispositioned after the pushed fix.
 The current closure artifacts identify the immutable observed revision, use the
 canonical in-branch closure path, distinguish `in_branch_closed` from PR merge
 state, and carry a consistent `READY` / `done` / `cascade` status tuple.

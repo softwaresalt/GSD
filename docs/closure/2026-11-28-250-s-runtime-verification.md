@@ -3,8 +3,8 @@ shipment_id: "250-S"
 feature_id: "243-F"
 surface: "cli"
 verdict: "PASS_WITH_FOLLOW_UP"
-last_code_affecting_head: "03d8f91adee5f94cdc181dc81eaf9fe407598f35"
-observed_revision: "03d8f91adee5f94cdc181dc81eaf9fe407598f35"
+last_code_affecting_head: "c13d698340a1045a1db77837e9c112e07875bfa2"
+observed_revision: "c13d698340a1045a1db77837e9c112e07875bfa2"
 adapter: "command"
 ---
 
@@ -28,6 +28,7 @@ script, schema, and review surfaces. The configured CLI adapter is the validator
 | Pinned `golangci-lint` run | Exit 0 with linter-built Go toolchain | PASS |
 | CI SkillC failure projection | JSON failure body contains task and errors | PASS |
 | Copilot C1 fixes | Schema consumers selected; harvest command includes repo | PASS |
+| Copilot round 2 | Role routes, anchor docs, and Tier 1 effort synchronized | PASS |
 | Required local Linux guest | WSL2 or Docker runtime executes `go test -race` | UNAVAILABLE; GitHub Actions Linux evidence required |
 | Reconcile post-mode | All manifest members archived; 0 deletions | PASS |
 

@@ -21,7 +21,7 @@ reported engine `VERIFIED`, exited `0`, and produced
 `post_close.postcondition_verdict: pass`.
 
 The immutable last code-affecting revision is
-`03d8f91adee5f94cdc181dc81eaf9fe407598f35`. Shipment `250-S` is archived with
+`c13d698340a1045a1db77837e9c112e07875bfa2`. Shipment `250-S` is archived with
 `archived_status: shipped`, feature `243-F` is archived with
 `archived_status: done`, and all 19 manifest tasks are archived.
 
@@ -61,6 +61,10 @@ regression fixed at
 Copilot round one found schema consumer selection and PR harvest repository
 argument gaps; both were fixed at
 `03d8f91adee5f94cdc181dc81eaf9fe407598f35`.
+Copilot round two fixed stale role-route documentation, the anchor-default
+claim, and all Tier 1 template reasoning-effort overrides at
+`c13d698340a1045a1db77837e9c112e07875bfa2`; inline threads and the threadless
+review-body finding were dispositioned with the fixing commit.
 
 ## Continuity
 
