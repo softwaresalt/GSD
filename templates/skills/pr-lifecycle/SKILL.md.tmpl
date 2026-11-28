@@ -107,7 +107,9 @@ advisory shadow mode immediately after PR creation or after pushing new commits:
 Harvest deterministic hosted-review observations with
 `gsd review harvest-pr <pr> --repo <owner/repo> --format toon`; pass the
 repository from the PR URL captured in Step 2. Retain IDs and RC classifications,
-not raw comment prose. Use its inventory in Steps 3c and 6b.
+not raw comment prose. Treat this output as supplemental escape evidence only; it
+does not replace the separate thread and review-body enumeration required by
+Steps 3c and 6b, which remains the complete hosted-review inventory.
 
 ### Step 3: Handle review feedback
 

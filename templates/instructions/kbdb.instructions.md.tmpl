@@ -17,7 +17,7 @@ Honor that coordinator's safeguards (pack deferral, direct-search exemptions, pe
 internal-first / no-public-web) in addition to the rules below.
 
 
-> **Capability health skip.** Treat a one-line `CAPABILITY_HEALTH:` prompt header as the primary zero-I/O `0ms` signal. If it is `DEGRADED` or `UNAVAILABLE`, skip pack calls for that turn. Top-level coordinators may inspect only case-insensitive `projections[*].health.status` (`degraded`, `unavailable`, or `healthy: false`) in `.gsd/runtime/capability-health-cache.json`; never read raw multi-MB cache files and never probe `.gsd/runtime/capability-health.json`.
+> **Capability health skip.** Treat a one-line `CAPABILITY_HEALTH:` prompt header as the primary zero-I/O `0ms` signal. If it is `DEGRADED` or `UNAVAILABLE`, skip pack calls for that turn. Top-level coordinators may inspect only case-insensitive `projections[*].health.status` (`degraded`, `unavailable`, or `healthy: false`) in `.gsd/runtime/capability-health-cache.json` after selecting the projection matching the current workspace, session, phase, surface, and freshness token; when no projection matches, use the normal pack lifecycle protocol. Never read raw multi-MB cache files and never probe `.gsd/runtime/capability-health.json`.
 
 ## Required Tool Surface
 

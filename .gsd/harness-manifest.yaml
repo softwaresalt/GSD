@@ -258,7 +258,7 @@ artifacts:
   - path: ".github/skills/pr-lifecycle/SKILL.md"
     primitive: 4
     template: "skills/pr-lifecycle/SKILL.md.tmpl"
-    checksum: "ff018aae36140b6f04526f8f510254b32031a1d2c6f17ea3e6281c2544710dac"
+    checksum: "fe210618cd948e7c980cc90091d94a41fe038c21b1929af5c6c35e0251718f87"
     note: "checksum refreshed 172-S/164.008-T (task 164.006-T added the PR-Body Concision Contract section after Step 3c: PR body carries only audit verdict, evidence-record pointer and deferred follow-up IDs, with an affirmative MUST NOT prohibition on pasting the category list, and current-HEAD readiness owned by the mutable PR body per D6; template and mirror changed together; checksum over the LF staged blob); installed by scoped merge-install (stash 8AC574F1) closing a pre-existing install gap: this skill is invoked by the installed pipeline agents but had never been rendered into this dogfood workspace, so every invocation was a dangling reference; DEFAULT_BRANCH resolved to 'main' via git symbolic-ref on     origin/HEAD; written LF-only and checksum computed with SHA-256 over the raw LF file bytes; checksum refreshed 216-S/209.015-T (agent-intercom removal: Agent-Intercom Communication table replaced by a Session-Output Reports section; template and mirror changed atomically); checksum refreshed 216-S/209.015-T Copilot review (the PR-ready approval wait is conditional on Step 5b, so a validated DARK_MODE_ACTIVE record continues to Step 5c; template and mirror changed atomically)"
   - path: ".github/skills/review/SKILL.md"
     primitive: 7
@@ -293,12 +293,12 @@ artifacts:
   - path: ".github/instructions/agent-engram.instructions.md"
     primitive: 1
     template: "instructions/agent-engram.instructions.md.tmpl"
-    checksum: "849df2801a0c0ed29ede96942f24dd0e14640376cd68afee6b34c907fd09cc8b"
+    checksum: "b8559b6e40b16cb1a1f55c9a426cf75c295c317b1d23d814e07cfafee926961d"
     note: "agent-engram capability pack overlay instruction"
   - path: ".github/instructions/kbdb.instructions.md"
     primitive: 1
     template: "instructions/kbdb.instructions.md.tmpl"
-    checksum: "4168de94ad08c276eb32b643a56659750c0799e854f33d10f6b5e44f74b7690e"
+    checksum: "3a27cb4b9b33c9b851ca8705741d70e1b993144a7c672377a4a13a6885c93f02"
     note: "kbdb capability pack overlay instruction (renamed from graphtor-docs, 045-DL; vars resolved: KBDB_SOURCES_PATH=.kbdb/config/sources.yaml, KBDB_BINARY_PATH=.kbdb/bin/kbdb.exe)"
   - path: ".github/instructions/backlogit.instructions.md"
     primitive: 1
@@ -328,7 +328,7 @@ artifacts:
   - path: ".github/instructions/capability-pack-enforcement.instructions.md"
     primitive: 6
     template: "instructions/capability-pack-enforcement.instructions.md.tmpl"
-    checksum: "1eae5aee651ecb6776688bfb7f21772a179d1690cf2f9e1ef0994b7b296e8556"
+    checksum: "256ab6566a118ec4280578bf107380d3e8a6d4b1df1b422ac91273f2515c7c5a"
     note: "capability-pack usage-enforcement coordinator (075-F/087-S); routes retrieval-enforced packs (agent-engram, kbdb) with safeguard invariants; checksum is EOL-normalized (LF)"
   - path: ".github/instructions/output-timestamps.instructions.md"
     primitive: 7
@@ -498,7 +498,7 @@ artifacts:
   - path: ".github/skills/build-feature/SKILL.md"
     primitive: 4
     template: "skills/build-feature/SKILL.md.tmpl"
-    checksum: "2ca24bcecd8dc0dd10f7a32d379c9f92250793e7efbf9b06a7d10ab6ae4890eb"
+    checksum: "ad039225f0a21d9c9f4ad78d4405ff2961e985549c04df7229d9ce2b3358747c"
     note: "installed 212.002-T (core harness consolidation U2): rendered from the core template; LF-only SHA-256 over raw file bytes"
   - path: ".github/skills/compound/SKILL.md"
     primitive: 1
