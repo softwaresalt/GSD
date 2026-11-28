@@ -108,41 +108,6 @@ func wave4Replace(t *testing.T, root, rel, old, replacement string) {
 	}
 }
 
-func wave4Files(t *testing.T, root, relRoot, suffix string) []string {
-	t.Helper()
-	var out []string
-	base := filepath.Join(root, filepath.FromSlash(relRoot))
-	if err := filepath.WalkDir(base, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), suffix) {
-			rel, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
-			out = append(out, filepath.ToSlash(rel))
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func wave4U42AgentFiles(t *testing.T, root string) []string {
-	t.Helper()
-	var out []string
-	for _, rel := range wave4Files(t, root, ".github/agents", ".agent.md") {
-		if rel == ".github/agents/auto-mergeinstall.agent.md" || rel == ".github/agents/auto-tune.agent.md" {
-			continue
-		}
-		out = append(out, rel)
-	}
-	return out
-}
-
 type wave4TokenStats struct {
 	Files      int
 	Total      int
