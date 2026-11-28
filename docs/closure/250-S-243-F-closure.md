@@ -5,7 +5,7 @@ closure_status: "READY"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: c13d698340a1045a1db77837e9c112e07875bfa2
+last_code_affecting_head: c1340800c9ec3cd7d77867f8f6dc779d57dc5995
 close_path: "cascade"
 close_evidence: docs/closure/evidence/250-S-243-F-close-evidence.json
 conditions: []
@@ -24,7 +24,7 @@ feature `243-F` as `done`, and verified a passing postcondition.
 Draft PR `#123` remains the mutable readiness surface. This in-branch closure is
 intentionally committed before merge and does not assert that the PR has merged.
 The immutable last code-affecting revision is
-`c13d698340a1045a1db77837e9c112e07875bfa2`.
+`c1340800c9ec3cd7d77867f8f6dc779d57dc5995`.
 
 ## Invariants and validator evidence
 
@@ -45,8 +45,9 @@ The immutable last code-affecting revision is
   `docs/closure/evidence/250-S-243-F-close-evidence.superseded-2ddb378dd81a449d49ee2358d0c7714d.json`,
   `docs/closure/evidence/250-S-243-F-close-evidence.superseded-dfab953d79fd498c030284a9f76f96cc.json`,
   `docs/closure/evidence/250-S-243-F-close-evidence.superseded-9c0e24ce5b09b71131f3e519f1edba0a.json`,
+  `docs/closure/evidence/250-S-243-F-close-evidence.superseded-940a51e039598ce2185fbcf2bde47ad9.json`,
   and
-  `docs/closure/evidence/250-S-243-F-close-evidence.superseded-940a51e039598ce2185fbcf2bde47ad9.json`.
+  `docs/closure/evidence/250-S-243-F-close-evidence.superseded-157958bf69e367dc79497204c5bca85e.json`.
 - Linked-deliberation disposition plan contains no entries.
 
 ## Source artifact cleanup

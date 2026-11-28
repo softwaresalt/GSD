@@ -3,8 +3,8 @@ shipment_id: "250-S"
 feature_id: "243-F"
 surface: "cli"
 verdict: "PASS_WITH_FOLLOW_UP"
-last_code_affecting_head: "c13d698340a1045a1db77837e9c112e07875bfa2"
-observed_revision: "c13d698340a1045a1db77837e9c112e07875bfa2"
+last_code_affecting_head: "c1340800c9ec3cd7d77867f8f6dc779d57dc5995"
+observed_revision: "c1340800c9ec3cd7d77867f8f6dc779d57dc5995"
 adapter: "command"
 ---
 
@@ -29,6 +29,7 @@ script, schema, and review surfaces. The configured CLI adapter is the validator
 | CI SkillC failure projection | JSON failure body contains task and errors | PASS |
 | Copilot C1 fixes | Schema consumers selected; harvest command includes repo | PASS |
 | Copilot round 2 | Role routes, anchor docs, and Tier 1 effort synchronized | PASS |
+| Copilot round 3 | Complete-scope escape retrieval and no-fit fallback documented | PASS |
 | Required local Linux guest | WSL2 or Docker runtime executes `go test -race` | UNAVAILABLE; GitHub Actions Linux evidence required |
 | Reconcile post-mode | All manifest members archived; 0 deletions | PASS |
 

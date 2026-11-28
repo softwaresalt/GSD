@@ -2,7 +2,7 @@
 shipment_id: "250-S"
 feature_id: "243-F"
 audit_outcome: "AUDIT_FINDINGS_RESOLVED"
-observed_revision: "c13d698340a1045a1db77837e9c112e07875bfa2"
+observed_revision: "c1340800c9ec3cd7d77867f8f6dc779d57dc5995"
 candidate_kind: "Phase 2 closure delta"
 ---
 
@@ -37,7 +37,10 @@ finding remained. Copilot round two then found stale workspace route tuples,
 a hard-coded anchor-default claim, and Tier 1 template effort overrides. All
 three C1 findings were fixed and reanchored at
 `c13d698340a1045a1db77837e9c112e07875bfa2`; the threadless review-body item was
-dispositioned after the pushed fix.
+dispositioned after the pushed fix. Copilot round three found task-local
+`prev_sha` reuse and missing no-fit fallback in escape-check guidance; both C1
+findings were fixed and reanchored at
+`c1340800c9ec3cd7d77867f8f6dc779d57dc5995`.
 The current closure artifacts identify the immutable observed revision, use the
 canonical in-branch closure path, distinguish `in_branch_closed` from PR merge
 state, and carry a consistent `READY` / `done` / `cascade` status tuple.

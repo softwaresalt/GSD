@@ -21,7 +21,7 @@ reported engine `VERIFIED`, exited `0`, and produced
 `post_close.postcondition_verdict: pass`.
 
 The immutable last code-affecting revision is
-`c13d698340a1045a1db77837e9c112e07875bfa2`. Shipment `250-S` is archived with
+`c1340800c9ec3cd7d77867f8f6dc779d57dc5995`. Shipment `250-S` is archived with
 `archived_status: shipped`, feature `243-F` is archived with
 `archived_status: done`, and all 19 manifest tasks are archived.
 
@@ -65,6 +65,9 @@ Copilot round two fixed stale role-route documentation, the anchor-default
 claim, and all Tier 1 template reasoning-effort overrides at
 `c13d698340a1045a1db77837e9c112e07875bfa2`; inline threads and the threadless
 review-body finding were dispositioned with the fixing commit.
+Copilot round three fixed complete-scope escape selection and the exact
+no-fit unfiltered fallback at
+`c1340800c9ec3cd7d77867f8f6dc779d57dc5995`.
 
 ## Continuity
 
