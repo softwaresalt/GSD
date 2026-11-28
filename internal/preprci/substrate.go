@@ -308,10 +308,11 @@ type PrePRConfig struct {
 }
 
 type CheckRequest struct {
-	WorkspaceRoot string   `json:"workspace_root"`
-	MergeBase     string   `json:"merge_base,omitempty"`
-	SelectedTests []string `json:"selected_tests,omitempty"`
-	Full          bool     `json:"full,omitempty"`
+	WorkspaceRoot  string   `json:"workspace_root"`
+	DeltaWorkspace string   `json:"delta_workspace,omitempty"`
+	MergeBase      string   `json:"merge_base,omitempty"`
+	SelectedTests  []string `json:"selected_tests,omitempty"`
+	Full           bool     `json:"full,omitempty"`
 }
 
 type AdapterReport struct {
