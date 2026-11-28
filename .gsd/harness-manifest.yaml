@@ -378,7 +378,7 @@ artifacts:
   - path: ".github/instructions/escalation-protocol.instructions.md"
     primitive: 5
     template: "instructions/escalation-protocol.instructions.md.tmpl"
-    checksum: "34f03efe76a38d5635647dd47a5959797fc58052f6757ee5e602abfb80e01066"
+    checksum: "ffd678b410858ee6dd641e829002ec7661b58dc37b3443f3eb622a46688b52c1"
     note: "telemetry-driven auto-escalation protocol instruction (P-013.6, installed 106.001-T/106.003-T, 110-S); either-agent install condition (Stage or Ship present), distinct from the two-agent-only role-enforcement gate; vars resolved ESCALATION_FAMILY=gpt-5.6-sol, ESCALATION_PROVIDER=openai, ESCALATION_REASONING_EFFORT=high; checksum refreshed 121-S/113.003-T (F02FD596: nested per-role escalation precedence -- <role>.escalation -> legacy flat (DEPRECATED) -> tier3 -- both-present AMBIGUOUS fail-closed (H2), and role-scoped ESCALATION_DEGRADED same-route guard (H3); this workspace declares no nested override so ESCALATION_FAMILY/PROVIDER/REASONING_EFFORT above remain this workspace's currently-resolved legacy-flat values); checksum refreshed 116-S adversarial/Copilot remediation (analysis/handoff wording; no post-threshold re-execution); checksum refreshed again on PR #348 Copilot review round 4 fix (Escalation-Payload Contract table gained a `resolved_escalation_route` field -- the `(model_family, model_provider, reasoning_effort)` tuple actually resolved for the handoff -- and the Terminal Engram Handoff section now names that field explicitly instead of a bare 'the payload'; checksum computed from the LF-normalized (.gitattributes eol=lf) committed git blob via `git cat-file -p :<path>`, verified identical to the raw working-tree read per the same procedure established in 115-S); checksum refreshed 200-S/194.011-T (194-F C6b): payload contract gains the separate resolved_escalation_context_tier row (resolved_escalation_route tuple unchanged), ESCALATION_DEGRADED notes context_tier is excluded from the same-route comparison, Terminal Engram Handoff records both fields; template and mirror changed atomically (checksum over the LF staged blob); checksum refreshed 239-S/232.006-T (040-DL D7 R2): resolution section documents gsd routing resolve with --unavailable runtime chain advancement, ordered escalation.chain (1..3 levels, schema 1.4.0), chain-exhausted/route-unavailable ESCALATION_DEGRADED causes, extended AMBIGUOUS_ESCALATION_CONFIG and ROUTING_ESCALATION_CHAIN_INVALID guards; mirror drops stale gpt-6-sol/claude-opus-5.5 claims in favor of current .gsd/config.yaml routes; template and mirror changed atomically (checksum over the LF-normalized mirror bytes)"
   - path: ".github/instructions/concurrency.instructions.md"
     primitive: 5
@@ -588,7 +588,7 @@ artifacts:
   - path: ".github/instructions/adversarial-review.instructions.md"
     primitive: 7
     template: "instructions/adversarial-review.instructions.md.tmpl"
-    checksum: "f991df79afd8adbf65aee108bc5cbceedc452522b1ca19c452291c4afeb59e54"
+    checksum: "7ea6a82efc2f1d6562bcea3cfef6be64ee8d98d31bf56555cbe8d06c9a6c4b70"
     note: "installed 212.002-T (core harness consolidation U2): core instruction rendered from template; LF-only SHA-256 over raw file bytes"
   - path: ".github/agents/subagents/adversarial-review.agent.md"
     primitive: 7

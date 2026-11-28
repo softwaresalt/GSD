@@ -158,10 +158,10 @@ The escalation route resolves via a role-scoped precedence:
    `default` when `tier3` declares none.
 
 **This workspace's current routes** (`.gsd/config.yaml`, `schema_version:
-"1.3.0"`, no `escalation.chain`): the Stage role route is `gemini-4-carbon` /
-`google` / `high` / `long_context` with nested `stage.escalation`
+"1.5.0"`, no `escalation.chain`): the Stage role route is `gemini-4-carbon` /
+`google` / `medium` / `long_context` with nested `stage.escalation`
 `gpt-6.2-sol` / `openai` / `high` / `long_context`; the Ship role route is
-`gemini-4-carbon` / `google` / `high` / `long_context` with nested
+`mai-code-2` / `microsoft` / `high` / `long_context` with nested
 `ship.escalation` `gpt-6.2-sol` / `openai` / `medium` / `long_context`. Both
 roles therefore resolve a direct nested route (chain-free), each a distinct
 vendor/family from its own role route, so the handoff can provide genuinely
