@@ -329,17 +329,26 @@ func runGateSkillCEvidence(args []string, stdout, stderr io.Writer) int {
 		}
 		head, headErr := workflowResolveCommit(context.Background(), workspace, "HEAD")
 		if headErr != nil {
-			writef(stderr, "resolve receipt HEAD: %v\n", headErr)
+			emitRC := emitWorkflowValue(map[string]any{"passed": false, "task_id": id, "errors": []string{headErr.Error()}}, format, stdout, stderr)
+			if emitRC != 0 {
+				return emitRC
+			}
 			return 1
 		}
 		owned, ownedErr := workflowTaskOwnedPaths(workspace, id, head)
 		if ownedErr != nil {
-			writef(stderr, "resolve receipt owned paths: %v\n", ownedErr)
+			emitRC := emitWorkflowValue(map[string]any{"passed": false, "task_id": id, "errors": []string{ownedErr.Error()}}, format, stdout, stderr)
+			if emitRC != 0 {
+				return emitRC
+			}
 			return 1
 		}
 		digest, digestErr := computeOwnedPathsDigest(workspace, head, owned)
 		if digestErr != nil {
-			writef(stderr, "compute receipt digest: %v\n", digestErr)
+			emitRC := emitWorkflowValue(map[string]any{"passed": false, "task_id": id, "errors": []string{digestErr.Error()}}, format, stdout, stderr)
+			if emitRC != 0 {
+				return emitRC
+			}
 			return 1
 		}
 		result := gates.EvaluateSkillCEvidence(context.Background(), gates.SkillCEvidenceOptions{
