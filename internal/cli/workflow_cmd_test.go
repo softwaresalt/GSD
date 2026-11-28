@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -38,6 +39,7 @@ func (g *workflowGuestRecorder) Exec(_ context.Context, spec preprci.GuestExecSp
 }
 
 func TestWorkflowLinuxCIExecutesAgainstContainedSnapshot(t *testing.T) {
+	installWorkflowFakeLinter(t)
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
 	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
@@ -74,6 +76,7 @@ func TestWorkflowLinuxCIExecutesAgainstContainedSnapshot(t *testing.T) {
 }
 
 func TestWorkflowLinuxCIUnavailableFailsClosedWhenRequired(t *testing.T) {
+	installWorkflowFakeLinter(t)
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
 	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
@@ -101,6 +104,27 @@ func TestWorkflowLinuxCIUnavailableFailsClosedWhenRequired(t *testing.T) {
 	if status != preprci.IsolatedLinuxUnavailable || err != nil {
 		t.Fatalf("optional unavailable runtime status=%q err=%v", status, err)
 	}
+}
+
+func installWorkflowFakeLinter(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	source := filepath.Join(bin, "main.go")
+	if err := os.WriteFile(source, []byte("package main\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name := "golangci-lint"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	output := filepath.Join(bin, name)
+	cmd := exec.Command("go", "build", "-o", output, source)
+	cmd.Env = os.Environ()
+	build, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("build fake golangci-lint: %v\n%s", err, build)
+	}
+	t.Setenv("PATH", bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
 }
 
 func TestWorkflowLinuxHostGatesFailBeforeGuestAcceptance(t *testing.T) {
