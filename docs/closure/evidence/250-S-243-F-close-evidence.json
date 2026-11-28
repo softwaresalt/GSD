@@ -14,7 +14,7 @@
     "stdout_truncated": false,
     "timed_out": false
   },
-  "last_code_affecting_head": "c1340800c9ec3cd7d77867f8f6dc779d57dc5995",
+  "last_code_affecting_head": "1ff810d0a46b5c7205a19695c1795946d7e38e70",
   "merge_commit_sha": null,
   "mutation_state": "completed",
   "phase": "post_close",
@@ -1194,11 +1194,11 @@
     ],
     "recommended_timeout_budget": 2618
   },
-  "reanchored_at": "2026-11-28T17:22:12.620354Z",
-  "run_id": "f7633919c7eebb6cc8d078553f58290b",
+  "reanchored_at": "2026-11-28T19:42:08.296889Z",
+  "run_id": "e2862b42ceab39b4f789acf24a218c3a",
   "schema_version": 1,
   "selected_close_path": "cascade",
   "shipment_id": "250-S",
-  "superseded_sha256": "a8b372e985967e3dd9413bca4c45382bfd787d605c9a518bceb7d2aa56978ce3",
-  "supersedes_run_id": "157958bf69e367dc79497204c5bca85e"
+  "superseded_sha256": "69191f64cccc370def02f5533ed6e0cd8a867b009c729bba50dba1159f6f7e94",
+  "supersedes_run_id": "f7633919c7eebb6cc8d078553f58290b"
 }

@@ -17,8 +17,13 @@
       "timestamp_utc": "2026-11-28T08:07:12Z",
       "source": "operator",
       "scope": "P-021 C1 review-fix reanchor and PR #123 continuation approval"
+    },
+    {
+      "timestamp_utc": "2026-11-28T19:26:01Z",
+      "source": "operator",
+      "scope": "PR #123 review-fix cycle extension by +2 cycles, including --reanchor-in-branch for P-021 C1 fixes, and merge approval via two-parent --merge once required gates pass"
     }
   ],
   "operator_reason": "Operator explicitly approved the per-closure destructive CASCADE close for 250-S / 243-F and PR #123 merge via two-parent --merge at 2026-11-28T08:07:12Z",
-  "last_code_affecting_head": "c1340800c9ec3cd7d77867f8f6dc779d57dc5995"
+  "last_code_affecting_head": "1ff810d0a46b5c7205a19695c1795946d7e38e70"
 }

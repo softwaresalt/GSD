@@ -5,7 +5,7 @@ closure_status: "READY"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: c1340800c9ec3cd7d77867f8f6dc779d57dc5995
+last_code_affecting_head: 1ff810d0a46b5c7205a19695c1795946d7e38e70
 close_path: "cascade"
 close_evidence: docs/closure/evidence/250-S-243-F-close-evidence.json
 conditions: []
@@ -24,7 +24,12 @@ feature `243-F` as `done`, and verified a passing postcondition.
 Draft PR `#123` remains the mutable readiness surface. This in-branch closure is
 intentionally committed before merge and does not assert that the PR has merged.
 The immutable last code-affecting revision is
-`c1340800c9ec3cd7d77867f8f6dc779d57dc5995`.
+`1ff810d0a46b5c7205a19695c1795946d7e38e70`. Round 4 applied the in-scope
+P-021 C1 wording remediations for Copilot threads
+`PRRT_kwDOVWDC_s69GcAq`, `PRRT_kwDOVWDC_s69GcAu`, and
+`PRRT_kwDOVWDC_s69GcA1`; the in-branch closure evidence was reanchored to that
+verified review-fix commit under the operator-approved `+2` review-fix-cycle
+extension.
 
 ## Invariants and validator evidence
 
