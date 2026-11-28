@@ -1221,6 +1221,14 @@ func boolCount(values ...bool) int {
 
 func runWorkflowLinuxCI(ctx context.Context, workspace, head string, full, requireRuntime bool) (string, error) {
 	cfg := preprci.PrePRConfig{RequireLinuxRuntime: requireRuntime, Full: full}
+	snapshot, err := preprci.CreateContainedSnapshot(ctx, workspace, head, cfg)
+	if err != nil {
+		return preprci.IsolatedLinuxUnavailable, err
+	}
+	defer func() { _ = os.RemoveAll(snapshot) }()
+	if err := runWorkflowLinuxHostCI(ctx, snapshot, full); err != nil {
+		return preprci.IsolatedLinuxExecutedFail, err
+	}
 	guest, err := preprci.ResolveLinuxGuest(ctx, workspace, cfg)
 	if err != nil {
 		if requireRuntime {
@@ -1228,7 +1236,7 @@ func runWorkflowLinuxCI(ctx context.Context, workspace, head string, full, requi
 		}
 		return preprci.IsolatedLinuxUnavailable, nil
 	}
-	return runWorkflowLinuxCIInGuest(ctx, workspace, head, full, requireRuntime, guest)
+	return runWorkflowLinuxCIPreparedGuest(ctx, snapshot, full, requireRuntime, guest)
 }
 
 func runWorkflowLinuxCIInGuest(ctx context.Context, workspace, head string, full, requireRuntime bool, guest preprci.GuestRunner) (string, error) {
@@ -1238,9 +1246,23 @@ func runWorkflowLinuxCIInGuest(ctx context.Context, workspace, head string, full
 		return preprci.IsolatedLinuxUnavailable, err
 	}
 	defer func() { _ = os.RemoveAll(snapshot) }()
+	if err := runWorkflowLinuxHostCI(ctx, snapshot, full); err != nil {
+		return preprci.IsolatedLinuxExecutedFail, err
+	}
+	return runWorkflowLinuxCIPreparedGuest(ctx, snapshot, full, requireRuntime, guest)
+}
+
+func runWorkflowLinuxHostCI(ctx context.Context, snapshot string, full bool) error {
+	generic, err := preprci.RunGenericCIGates(ctx, snapshot, "HEAD")
+	if err != nil {
+		return err
+	}
+	if !generic.Pass {
+		return fmt.Errorf("generic CI gates failed: %s", strings.Join(generic.Errors, "; "))
+	}
 	targets, err := preprci.DiscoverAdapterTargets(snapshot, []preprci.Adapter{preprci.GolangAdapter{}})
 	if err != nil {
-		return "ISOLATED_LINUX_UNAVAILABLE", err
+		return err
 	}
 	ran := false
 	for _, target := range targets {
@@ -1252,11 +1274,31 @@ func runWorkflowLinuxCIInGuest(ctx context.Context, workspace, head string, full
 		req := preprci.CheckRequest{WorkspaceRoot: snapshot, Full: full}
 		host, err := adapter.RunHostChecks(ctx, target, req)
 		if err != nil {
-			return preprci.IsolatedLinuxExecutedFail, err
+			return err
 		}
 		if !host.HostPass {
-			return preprci.IsolatedLinuxExecutedFail, errors.New("Go host CI checks failed")
+			return errors.New("go host CI checks failed")
 		}
+	}
+	if !ran {
+		return errors.New("no Go CI adapter target found")
+	}
+	return nil
+}
+
+func runWorkflowLinuxCIPreparedGuest(ctx context.Context, snapshot string, full, requireRuntime bool, guest preprci.GuestRunner) (string, error) {
+	targets, err := preprci.DiscoverAdapterTargets(snapshot, []preprci.Adapter{preprci.GolangAdapter{}})
+	if err != nil {
+		return preprci.IsolatedLinuxUnavailable, err
+	}
+	ran := false
+	for _, target := range targets {
+		if target.AdapterID != "golang" {
+			continue
+		}
+		ran = true
+		adapter := preprci.GolangAdapter{}
+		req := preprci.CheckRequest{WorkspaceRoot: snapshot, Full: full}
 		report, err := adapter.RunIsolatedLinuxChecks(ctx, guest, target, req)
 		if err != nil {
 			if report.IsolatedLinuxStatus == preprci.IsolatedLinuxUnavailable && !requireRuntime {
