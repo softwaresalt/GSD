@@ -183,7 +183,7 @@ var defaultHarnessArtifactEdges = []ArtifactEdge{
 	{Glob: ".gsd/harness-manifest.yaml", Targets: []string{"./internal/verifyworkspace"}},
 	{Glob: ".gsd/workspace-profile.yaml", Targets: []string{"./internal/schemacontracts", "./internal/verifyworkspace"}, Transitive: true},
 	{Glob: ".gsd/config.yaml", Targets: []string{"./internal/gates", "./internal/modelrouting", "./internal/schemacontracts", "./internal/verifyworkspace"}, Transitive: true},
-	{Glob: "schemas/**", Targets: []string{"./internal/bundle", "./internal/checkpoint", "./internal/jsonschema", "./internal/schemacontracts", "./internal/verifyworkspace"}, Transitive: false},
+	{Glob: "schemas/**", Targets: []string{"./internal/bundle", "./internal/checkpoint", "./internal/jsonschema", "./internal/schemacontracts", "./internal/verifyworkspace"}, Transitive: true},
 }
 
 func readContainedWorkspaceConfig(wsAbs string) ([]byte, bool, error) {

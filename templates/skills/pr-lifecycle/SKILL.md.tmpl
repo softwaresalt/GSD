@@ -104,7 +104,10 @@ advisory shadow mode immediately after PR creation or after pushing new commits:
    local review readiness remains authoritative, and timeout/unavailability is
    recorded in the PR readiness summary instead of blocking merge readiness.
 
-Harvest deterministic hosted-review observations with `gsd review harvest-pr <pr> --format toon`; retain IDs and RC classifications, not raw comment prose. Use its inventory in Steps 3c and 6b.
+Harvest deterministic hosted-review observations with
+`gsd review harvest-pr <pr> --repo <owner/repo> --format toon`; pass the
+repository from the PR URL captured in Step 2. Retain IDs and RC classifications,
+not raw comment prose. Use its inventory in Steps 3c and 6b.
 
 ### Step 3: Handle review feedback
 
