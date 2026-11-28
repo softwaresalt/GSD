@@ -35,6 +35,14 @@ func (GolangAdapter) RunHostChecks(ctx context.Context, target AdapterTarget, re
 	if err != nil {
 		return AdapterReport{}, err
 	}
+	deltaWorkspace := req.DeltaWorkspace
+	if deltaWorkspace == "" {
+		deltaWorkspace = req.WorkspaceRoot
+	}
+	deltaRoot, err := ops.ResolveContainedPath(deltaWorkspace, target.ModuleRootRel)
+	if err != nil {
+		return AdapterReport{}, err
+	}
 	env := append(ChildEnvironment(req.WorkspaceRoot), "GOOS=linux", "GOARCH=amd64")
 	report := AdapterReport{AdapterID: "golang", Target: target, HostPass: true}
 	for _, argv := range [][]string{{"go", "build", "./..."}, {"go", "vet", "./..."}} {
@@ -49,11 +57,11 @@ func (GolangAdapter) RunHostChecks(ctx context.Context, target AdapterTarget, re
 			return report, fmt.Errorf("%s: %s", strings.Join(argv, " "), RedactOutput(result.Stderr))
 		}
 	}
-	if err := CheckCommittedGoFiles(ctx, req.WorkspaceRoot, req.MergeBase); err != nil {
+	if err := CheckCommittedGoFiles(ctx, deltaWorkspace, req.MergeBase); err != nil {
 		report.HostPass = false
 		return report, fmt.Errorf("committed Go format: %w", err)
 	}
-	lintEnv, err := ResolveGolangCILintToolchainEnv(ctx, req.WorkspaceRoot, "golangci-lint")
+	lintEnv, err := ResolveGolangCILintToolchainEnv(ctx, deltaWorkspace, "golangci-lint")
 	if err != nil {
 		report.HostPass = false
 		return report, err
@@ -64,7 +72,7 @@ func (GolangAdapter) RunHostChecks(ctx context.Context, target AdapterTarget, re
 	}
 	lint, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist: []string{"golangci-lint"}, Argv: lintArgs,
-		Dir: root, Env: lintEnv, WorkspaceRoot: req.WorkspaceRoot,
+		Dir: deltaRoot, Env: lintEnv, WorkspaceRoot: deltaWorkspace,
 	})
 	if err != nil {
 		report.HostPass = false
@@ -107,23 +115,7 @@ func (GolangAdapter) RunIsolatedLinuxChecks(ctx context.Context, guest GuestRunn
 	if err != nil || report.IsolatedLinuxStatus != IsolatedLinuxExecutedPass {
 		return report, err
 	}
-	lintEnv, err := ResolveGolangCILintToolchainEnv(ctx, req.WorkspaceRoot, "golangci-lint")
-	if err != nil {
-		report.IsolatedLinuxStatus = IsolatedLinuxUnavailable
-		return report, err
-	}
-	lintArgs := []string{"golangci-lint", "run"}
-	if req.MergeBase != "" && !strings.EqualFold(req.MergeBase, "HEAD") {
-		lintArgs = append(lintArgs, "--new-from-rev", req.MergeBase)
-	}
-	lint, err := guest.Exec(ctx, GuestExecSpec{
-		Allowlist: []string{"golangci-lint"},
-		Argv:      lintArgs,
-		Dir:       filepath.FromSlash(target.ModuleRootRel),
-		Env:       lintEnv, WorkspaceRoot: req.WorkspaceRoot,
-	})
-	report.IsolatedLinuxStatus = ClassifyLinuxResult(true, lint, err)
-	return report, err
+	return report, nil
 }
 
 func buildCandidateGSDBinary(ctx context.Context, workspace, moduleRoot string) (string, error) {

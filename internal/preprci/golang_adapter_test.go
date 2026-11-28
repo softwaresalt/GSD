@@ -70,8 +70,7 @@ func TestGolangAdapterHonorsIsolatedFullMode(t *testing.T) {
 			if err != nil || report.IsolatedLinuxStatus != IsolatedLinuxExecutedPass {
 				t.Fatalf("report=%#v err=%v", report, err)
 			}
-			if len(guest.specs) != 2 || !slices.Equal(guest.specs[0].Argv, tc.wantArgs) ||
-				!slices.Equal(guest.specs[1].Argv, []string{"golangci-lint", "run"}) {
+			if len(guest.specs) != 1 || !slices.Equal(guest.specs[0].Argv, tc.wantArgs) {
 				t.Fatalf("argv=%#v want %#v", guest.specs, tc.wantArgs)
 			}
 		})
