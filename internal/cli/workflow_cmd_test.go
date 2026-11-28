@@ -61,7 +61,7 @@ func TestWorkflowLinuxCIExecutesAgainstContainedSnapshot(t *testing.T) {
 	if err != nil || status != preprci.IsolatedLinuxExecutedPass {
 		t.Fatalf("status=%q err=%v", status, err)
 	}
-	if len(guest.specs) != 2 {
+	if len(guest.specs) != 1 {
 		t.Fatalf("guest executions=%d", len(guest.specs))
 	}
 	spec := guest.specs[0]

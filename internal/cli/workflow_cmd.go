@@ -1236,7 +1236,7 @@ func runWorkflowLinuxCI(ctx context.Context, workspace, head, baseRef string, fu
 		}
 		return preprci.IsolatedLinuxUnavailable, nil
 	}
-	return runWorkflowLinuxCIPreparedGuest(ctx, snapshot, baseRef, full, requireRuntime, guest)
+	return runWorkflowLinuxCIPreparedGuest(ctx, workspace, snapshot, baseRef, full, requireRuntime, guest)
 }
 
 func runWorkflowLinuxCIInGuest(ctx context.Context, workspace, head string, full, requireRuntime bool, guest preprci.GuestRunner) (string, error) {
@@ -1249,7 +1249,7 @@ func runWorkflowLinuxCIInGuest(ctx context.Context, workspace, head string, full
 	if err := runWorkflowLinuxHostCI(ctx, workspace, snapshot, "HEAD", full); err != nil {
 		return preprci.IsolatedLinuxExecutedFail, err
 	}
-	return runWorkflowLinuxCIPreparedGuest(ctx, snapshot, "HEAD", full, requireRuntime, guest)
+	return runWorkflowLinuxCIPreparedGuest(ctx, workspace, snapshot, "HEAD", full, requireRuntime, guest)
 }
 
 func runWorkflowLinuxHostCI(ctx context.Context, workspace, snapshot, baseRef string, full bool) error {
@@ -1271,7 +1271,7 @@ func runWorkflowLinuxHostCI(ctx context.Context, workspace, snapshot, baseRef st
 		}
 		ran = true
 		adapter := preprci.GolangAdapter{}
-		req := preprci.CheckRequest{WorkspaceRoot: snapshot, MergeBase: baseRef, Full: full}
+		req := preprci.CheckRequest{WorkspaceRoot: snapshot, DeltaWorkspace: workspace, MergeBase: baseRef, Full: full}
 		host, err := adapter.RunHostChecks(ctx, target, req)
 		if err != nil {
 			return err
@@ -1286,7 +1286,7 @@ func runWorkflowLinuxHostCI(ctx context.Context, workspace, snapshot, baseRef st
 	return nil
 }
 
-func runWorkflowLinuxCIPreparedGuest(ctx context.Context, snapshot, baseRef string, full, requireRuntime bool, guest preprci.GuestRunner) (string, error) {
+func runWorkflowLinuxCIPreparedGuest(ctx context.Context, workspace, snapshot, baseRef string, full, requireRuntime bool, guest preprci.GuestRunner) (string, error) {
 	targets, err := preprci.DiscoverAdapterTargets(snapshot, []preprci.Adapter{preprci.GolangAdapter{}})
 	if err != nil {
 		return preprci.IsolatedLinuxUnavailable, err
@@ -1298,7 +1298,7 @@ func runWorkflowLinuxCIPreparedGuest(ctx context.Context, snapshot, baseRef stri
 		}
 		ran = true
 		adapter := preprci.GolangAdapter{}
-		req := preprci.CheckRequest{WorkspaceRoot: snapshot, MergeBase: baseRef, Full: full}
+		req := preprci.CheckRequest{WorkspaceRoot: snapshot, DeltaWorkspace: workspace, MergeBase: baseRef, Full: full}
 		report, err := adapter.RunIsolatedLinuxChecks(ctx, guest, target, req)
 		if err != nil {
 			if report.IsolatedLinuxStatus == preprci.IsolatedLinuxUnavailable && !requireRuntime {
