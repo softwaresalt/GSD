@@ -63,7 +63,12 @@ func runRC01(ctx detectors.DetectorContext) []detectors.DetectorFinding {
 	var findings []detectors.DetectorFinding
 	for _, rel := range ctx.TargetFiles {
 		rel = filepath.ToSlash(rel)
-		raw, err := os.ReadFile(filepath.Join(ctx.WorkspaceRoot, filepath.FromSlash(rel)))
+		path := filepath.Join(ctx.WorkspaceRoot, filepath.FromSlash(rel))
+		info, statErr := os.Lstat(path)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		raw, err := os.ReadFile(path)
 		if err != nil {
 			findings = append(findings, finding(rel, RuleMD041Docs, "unable to read governed document: "+err.Error()))
 			continue

@@ -25,6 +25,19 @@ func TestRC01RegistrationAndShortCircuit(t *testing.T) {
 	}
 }
 
+func TestRC01IgnoresSubmoduleDirectoryTargets(t *testing.T) {
+	ws := t.TempDir()
+	rel := "references/foreign"
+	if err := os.MkdirAll(filepath.Join(ws, filepath.FromSlash(rel)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := detectors.NewDetectorContext(ws)
+	ctx.TargetFiles = []string{rel}
+	if findings := EntryRC01().Fn(ctx); len(findings) != 0 {
+		t.Fatalf("foreign directory target produced findings: %#v", findings)
+	}
+}
+
 func TestRC01MD041Docs(t *testing.T) {
 	ws := t.TempDir()
 	rel := "docs/reviews/bad.md"
