@@ -7,6 +7,7 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/docsonlycheck"
 	"github.com/softwaresalt/GSD/internal/gates"
+	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/reviewescape"
 )
 
@@ -24,7 +26,7 @@ var (
 
 const ReviewUsage = `gsd review {harvest-pr,escape-prompt,graduate}
   gsd review harvest-pr <pr> --repo owner/repo [--input-json <path>] [--workspace <path>] [--format toon|json|text]
-  gsd review escape-prompt [--changed <csv>] [--max-tokens 150] [--workspace <path>] [--format toon|json|text]
+  gsd review escape-prompt [--since <ref>] [--files <csv>] [--changed <csv>] [--max-tokens 150] [--workspace <path>] [--format toon|json|text]
   gsd review graduate [--threshold 3] [--apply] [--workspace <path>] [--format toon|json|text]
 `
 
@@ -49,7 +51,10 @@ func runReview(args []string, stdout, stderr io.Writer) int {
 func parseReviewOptions(args []string) (map[string]string, map[string]bool, error) {
 	values := map[string]string{}
 	flags := map[string]bool{}
-	valueFlags := map[string]bool{"--repo": true, "--input-json": true, "--workspace": true, "--format": true, "--changed": true, "--max-tokens": true, "--threshold": true}
+	valueFlags := map[string]bool{
+		"--repo": true, "--input-json": true, "--workspace": true, "--format": true,
+		"--changed": true, "--files": true, "--since": true, "--max-tokens": true, "--threshold": true,
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if strings.HasPrefix(arg, "--format=") {
@@ -129,13 +134,41 @@ func runReviewEscapePrompt(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "read escape index: %v\n", err)
 		return 1
 	}
-	changed := splitWorkflowCSV(values["--changed"])
+	changed := append(splitWorkflowCSV(values["--changed"]), splitWorkflowCSV(values["--files"])...)
+	if since := strings.TrimSpace(values["--since"]); since != "" {
+		sinceFiles, sinceErr := reviewFilesSince(workspace, since)
+		if sinceErr != nil {
+			writef(stderr, "resolve --since files: %v\n", sinceErr)
+			return 2
+		}
+		changed = append(changed, sinceFiles...)
+	}
+	changed = uniqueWorkflowStrings(changed)
 	prompt, err := reviewescape.SelectEscapePrompt(index, changed, maxTokens)
 	if err != nil {
 		writef(stderr, "select escape prompt: %v\n", err)
 		return 1
 	}
 	return emitWorkflowValue(prompt, reviewFormat(values), stdout, stderr)
+}
+
+func reviewFilesSince(workspace, ref string) ([]string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || gates.IsOptionLike(ref) || strings.ContainsRune(ref, 0) {
+		return nil, fmt.Errorf("invalid --since ref %q", ref)
+	}
+	spec := ops.ExecSpec{
+		Allowlist: []string{"git"}, Argv: []string{"git", "diff", "--name-only", ref, "HEAD", "--"},
+		Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace,
+	}
+	result, err := ops.ExecFixedArgv(context.Background(), spec)
+	if err != nil {
+		return nil, err
+	}
+	if result.ExitCode != 0 {
+		return nil, fmt.Errorf("git diff: %s", strings.TrimSpace(string(result.Stderr)))
+	}
+	return strings.Fields(string(result.Stdout)), nil
 }
 
 func runReviewGraduate(args []string, stdout, stderr io.Writer) int {
@@ -240,6 +273,41 @@ func runGateSkillCEvidence(args []string, stdout, stderr io.Writer) int {
 	if format == "" {
 		format = "text"
 	}
+	backlog, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		writef(stderr, "resolve backlog root: %v\n", err)
+		return 1
+	}
+	rel, err := filepath.Rel(workspace, backlog)
+	if err != nil {
+		writef(stderr, "resolve backlog root: %v\n", err)
+		return 1
+	}
+	manifest, err := docsonlycheck.ReadManifestIDs(workspace, filepath.ToSlash(rel), shipment)
+	if err != nil {
+		writef(stderr, "read shipment manifest: %v\n", err)
+		return 1
+	}
+	taskMembers := map[string]bool{}
+	taskIDs := make([]string, 0, len(manifest))
+	for _, id := range manifest {
+		if workflowTaskPattern.MatchString(id) {
+			taskMembers[id] = true
+			taskIDs = append(taskIDs, id)
+		}
+	}
+	sort.Strings(taskIDs)
+	if task != "" {
+		if !taskMembers[task] {
+			writeln(stderr, "--task must identify a task member of the shipment manifest")
+			return 2
+		}
+		taskIDs = []string{task}
+	}
+	if len(taskIDs) == 0 {
+		writeln(stderr, "shipment manifest contains no task members")
+		return 1
+	}
 	if skip {
 		if err := gates.ValidateOperatorReason(reason); err != nil {
 			writeln(stderr, err.Error())
@@ -250,24 +318,6 @@ func runGateSkillCEvidence(args []string, stdout, stderr io.Writer) int {
 			"created_at_utc": time.Now().UTC().Format(time.RFC3339Nano),
 		}); err != nil {
 			writef(stderr, "audit override: %v\n", err)
-			return 1
-		}
-	}
-	taskIDs := []string{task}
-	if task == "" {
-		backlog, err := backlogroot.Resolve(workspace, nil)
-		if err != nil {
-			writef(stderr, "resolve backlog root: %v\n", err)
-			return 1
-		}
-		rel, err := filepath.Rel(workspace, backlog)
-		if err != nil {
-			writef(stderr, "resolve backlog root: %v\n", err)
-			return 1
-		}
-		taskIDs, err = docsonlycheck.ReadManifestIDs(workspace, filepath.ToSlash(rel), shipment)
-		if err != nil {
-			writef(stderr, "read shipment manifest: %v\n", err)
 			return 1
 		}
 	}
@@ -282,7 +332,11 @@ func runGateSkillCEvidence(args []string, stdout, stderr io.Writer) int {
 		})
 		results = append(results, result)
 		if !result.Passed {
-			return emitWorkflowValue(map[string]any{"passed": false, "task_id": id, "errors": result.Errors}, format, stdout, stderr)
+			emitRC := emitWorkflowValue(map[string]any{"passed": false, "task_id": id, "errors": result.Errors}, format, stdout, stderr)
+			if emitRC != 0 {
+				return emitRC
+			}
+			return 1
 		}
 	}
 	payload := map[string]any{"passed": true, "shipment_id": shipment, "task_ids": taskIDs, "results": results}
