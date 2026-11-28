@@ -778,6 +778,11 @@ func assertSandboxedDarwinAliasSemantics(t *testing.T, bash string) {
 		t.Skip("available Bash cannot execute Windows workspace paths")
 	}
 	base := t.TempDir()
+	var err error
+	base, err = filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
 	private := filepath.Join(base, "private")
 	for _, alias := range []string{"tmp", "var", "etc"} {
 		if err := os.MkdirAll(filepath.Join(private, alias), 0o700); err != nil {
@@ -793,40 +798,75 @@ func assertSandboxedDarwinAliasSemantics(t *testing.T, bash string) {
 			t.Fatal(err)
 		}
 	}
-	for _, alias := range []string{"var", "tmp"} {
-		if err := os.Symlink(filepath.Join("private", alias), filepath.Join(base, alias)); err != nil {
-			t.Skipf("symlink unavailable: %v", err)
-		}
-	}
 	harness := `#!/usr/bin/env bash
 set -euo pipefail
 mode="$1"; sandbox="$2"; logical="$3"
+[[ -d "$sandbox" && ! -L "$sandbox" ]] || exit 1
+win_sandbox="$(cd -P -- "$sandbox" && pwd -W 2>/dev/null || true)"
+win_sandbox="${win_sandbox%/}"
+sandbox="$(cd -P -- "$sandbox" && pwd -P)"
+sandbox="${sandbox%/}"
 if [[ "$mode" == Darwin && "$logical" =~ ^/(var|tmp|etc)(/.*)?$ ]]; then
   top="${BASH_REMATCH[1]}"
   rest="${BASH_REMATCH[2]:-}"
-  target="$(readlink "$sandbox/$top")"
-  [[ "$target" == "private/$top" || "$target" == "$sandbox/private/$top" ]] || exit 1
+  [[ -L "$sandbox/$top" ]] || exit 1
+  target="$(readlink "$sandbox/$top" | tr -d '\r')"
+  target="${target//\\//}"
+  target="$(printf '%s\n' "$target" | sed 's@//*@/@g; s@/$@@')"
+  expected="$sandbox/private/$top"
+  trusted=false
+  if [[ "$target" == "private/$top" || "$target" == "$expected" ]]; then
+    trusted=true
+  fi
+  case "${OSTYPE:-}" in
+    msys*|mingw*|cygwin*)
+      if [[ "$win_sandbox" =~ ^[A-Za-z]:/ ]] &&
+         [[ "$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')" ||
+            "$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$win_sandbox/private/$top" | tr '[:upper:]' '[:lower:]')" ]]; then
+        trusted=true
+      fi
+      ;;
+  esac
+  [[ "$trusted" == true ]] || exit 1
   logical="/private/$top$rest"
 fi
 [[ "$mode" == Darwin ]] || exit 1
-candidate="$sandbox$logical"
+candidate="${sandbox%/}$logical"
 physical="$(cd -P -- "$candidate" && pwd -P)"
 [[ "$physical" == "$candidate" ]] || exit 1
 printf '%s\n' "$candidate"
 `
+	harness = strings.ReplaceAll(harness, "\r\n", "\n")
 	path := filepath.Join(base, "alias-harness.sh")
 	if err := os.WriteFile(path, []byte(harness), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, logical := range []string{"/var/folders/xx/project", "/tmp/project"} {
-		for _, mode := range []string{"Darwin", "Linux"} {
-			cmd := exec.Command(bash, path, mode, base, logical)
-			out, err := cmd.CombinedOutput()
-			if mode == "Darwin" && err != nil {
-				t.Fatalf("%s: trusted Darwin alias %s rejected: %v\n%s", startupTempMarker, logical, err, out)
+	for _, targetStyle := range []string{"relative", "absolute"} {
+		for _, alias := range []string{"var", "tmp"} {
+			target := filepath.Join("private", alias)
+			if targetStyle == "absolute" {
+				target = filepath.Join(private, alias)
 			}
-			if mode == "Linux" && err == nil {
-				t.Fatalf("%s: non-Darwin alias accepted", startupTempMarker)
+			if err := os.Symlink(target, filepath.Join(base, alias)); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+		}
+		for _, logical := range []string{"/var/folders/xx/project", "/tmp/project"} {
+			for _, mode := range []string{"Darwin", "Linux"} {
+				cmd := exec.Command(bash, path, mode, base, logical)
+				cmd.Env = envWithoutKeys(nil, "CDPATH")
+				out, err := cmd.CombinedOutput()
+				if mode == "Darwin" && err != nil {
+					t.Fatalf("%s: trusted Darwin alias %s (%s target) rejected: %v\n%s", startupTempMarker, logical, targetStyle, err, out)
+				}
+				if mode == "Linux" && err == nil {
+					t.Fatalf("%s: non-Darwin alias accepted", startupTempMarker)
+				}
+			}
+		}
+		for _, alias := range []string{"var", "tmp"} {
+			if err := os.Remove(filepath.Join(base, alias)); err != nil {
+				t.Fatal(err)
 			}
 		}
 	}
@@ -835,15 +875,39 @@ printf '%s\n' "$candidate"
 	if err := os.MkdirAll(untrusted, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(base, "var")); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Symlink(untrusted, filepath.Join(base, "var")); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(bash, path, "Darwin", base, "/var/project")
+	cmd.Env = envWithoutKeys(nil, "CDPATH")
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("%s: untrusted Darwin alias accepted:\n%s", startupTempMarker, out)
+	}
+
+	if err := os.Remove(filepath.Join(base, "var")); err != nil {
+		t.Fatal(err)
+	}
+	hop := filepath.Join(base, "hop")
+	if err := os.Symlink(filepath.Join("private", "var"), hop); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("hop", filepath.Join(base, "var")); err != nil {
+		t.Fatal(err)
+	}
+	cmd = exec.Command(bash, path, "Darwin", base, "/var/folders/xx/project")
+	cmd.Env = envWithoutKeys(nil, "CDPATH")
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("%s: chained Darwin alias accepted:\n%s", startupTempMarker, out)
+	}
+
+	sandboxLink := filepath.Join(t.TempDir(), "sandbox-link")
+	if err := os.Symlink(base, sandboxLink); err != nil {
+		t.Skipf("sandbox symlink unavailable: %v", err)
+	}
+	cmd = exec.Command(bash, path, "Darwin", sandboxLink, "/var/folders/xx/project")
+	cmd.Env = envWithoutKeys(nil, "CDPATH")
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("%s: symlinked sandbox accepted:\n%s", startupTempMarker, out)
 	}
 
 	deepTarget := filepath.Join(private, "var", "untrusted_link")
@@ -851,6 +915,7 @@ printf '%s\n' "$candidate"
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	cmd = exec.Command(bash, path, "Darwin", base, "/private/var/untrusted_link/project")
+	cmd.Env = envWithoutKeys(nil, "CDPATH")
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("%s: nested untrusted symlink accepted:\n%s", startupTempMarker, out)
 	}

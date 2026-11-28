@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/outputshape"
+	"github.com/softwaresalt/GSD/internal/preprci"
 	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/testgraph"
@@ -106,6 +108,10 @@ type workflowOptions struct {
 	runnerProvided bool
 	p0             int
 	p1             int
+	linuxCI        bool
+	linuxCIFull    bool
+	noLinuxCI      bool
+	requireLinux   bool
 }
 
 // WorkflowUsage is the gsd workflow command help text.
@@ -118,6 +124,7 @@ Usage:
   gsd workflow rubber-duck-receipt --shipment <id> --task <task> --head <40-hex-commit>
     --verdict PASS|FAIL [--p0 <n>] [--p1 <n>] [--session-id <id>] [--workspace <path>]
   gsd workflow pre-pr --shipment <id> [--runner <command>] [--skip-rubber-duck-check --operator-reason <reason>]
+    [--linux-ci|--linux-ci-full|--no-linux-ci] [--require-linux-runtime]
     [--session-id <id>] [--workspace <path>] [--json|--format toon|json|text]
 `
 
@@ -154,6 +161,14 @@ func parseWorkflowArgs(args []string, allowedBool map[string]bool) (workflowOpti
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if strings.HasPrefix(arg, "--format=") {
+			if seen["--format"] {
+				return opts, nil, errors.New("duplicate workflow argument: --format")
+			}
+			seen["--format"] = true
+			values["--format"] = strings.TrimPrefix(arg, "--format=")
+			continue
+		}
 		if valueFlags[arg] {
 			if seen[arg] {
 				return opts, nil, fmt.Errorf("duplicate workflow argument: %s", arg)
@@ -379,7 +394,8 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "line-ending preflight failed: %s\n", raw)
 		return 1
 	}
-	if _, err := parseWorkflowRunner(opts.runner); err != nil {
+	runnerArgv, err := parseWorkflowRunner(opts.runner)
+	if err != nil {
 		writef(stderr, "invalid --runner: %v\n", err)
 		return 2
 	}
@@ -387,6 +403,21 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		writef(stderr, "selective tests: %v\n", err)
 		return 2
+	}
+	if !run.Executed {
+		result, execErr := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+			Allowlist: workflowRunnerNames, Argv: runnerArgv, Dir: opts.workspace,
+			Env: gates.SanitizedGitEnv(), MaxOutputBytes: 16 << 20, WorkspaceRoot: opts.workspace,
+		})
+		if execErr != nil {
+			writef(stderr, "execute receipt runner: %v\n", execErr)
+			return 2
+		}
+		run.Executed = true
+		run.Passed = result.ExitCode == 0
+		run.ExitCode = result.ExitCode
+		run.Stdout = string(result.Stdout)
+		run.Stderr = string(result.Stderr)
 	}
 	shaped, shaperSaved := shapeWorkflowOutputWithSavings(run.Stdout, run.Stderr, opts.workspace)
 	if !run.Passed {
@@ -410,6 +441,18 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		"summary":            shaped,
 	}
 	receipt.ToonTokensSaved = workflowTOONSavings(digestPayload)
+	skillC := gates.EvaluateSkillCEvidence(ctx, gates.SkillCEvidenceOptions{
+		Workspace: opts.workspace, Mode: gates.ModeTaskFinishCandidate,
+		ShipmentID: opts.shipment, TaskID: opts.task, HeadSHA: head, OwnedPaths: owned,
+		OwnedPathsDigest: digest, Candidate: &gates.CandidateTaskReceipt{
+			SchemaVersion: receipt.SchemaVersion, ShipmentID: receipt.ShipmentID, TaskID: receipt.TaskID,
+			HeadSHA: receipt.HeadSHA, OwnedPathsDigest: receipt.OwnedPathsDigest,
+			Passed: receipt.Passed, Executed: receipt.Executed, DocsOnly: receipt.DocsOnly,
+		},
+	})
+	if !skillC.Passed {
+		return workflowFailure(stderr, "SkillC candidate receipt", strings.Join(skillC.Errors, "; "))
+	}
 	if err := writeWorkflowTaskArtifacts(opts.workspace, opts.task, digestPayload, receipt); err != nil {
 		writef(stderr, "write task artifacts: %v\n", err)
 		return 2
@@ -485,18 +528,37 @@ func runWorkflowRubberDuckReceipt(args []string, stdout, stderr io.Writer) int {
 }
 
 func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
-	opts, flags, err := parseWorkflowArgs(args, map[string]bool{"--skip-rubber-duck-check": true})
+	opts, flags, err := parseWorkflowArgs(args, map[string]bool{
+		"--skip-rubber-duck-check": true, "--linux-ci": true, "--linux-ci-full": true,
+		"--no-linux-ci": true, "--require-linux-runtime": true,
+	})
 	if err != nil {
 		writeln(stderr, err.Error())
 		return 2
 	}
 	opts.skipRubber = flags["--skip-rubber-duck-check"]
+	opts.linuxCI = flags["--linux-ci"]
+	opts.linuxCIFull = flags["--linux-ci-full"]
+	opts.noLinuxCI = flags["--no-linux-ci"]
+	opts.requireLinux = flags["--require-linux-runtime"]
+	if boolCount(opts.linuxCI, opts.linuxCIFull, opts.noLinuxCI) > 1 {
+		return workflowFailure(stderr, "pre-PR Linux CI", "--linux-ci, --linux-ci-full, and --no-linux-ci are mutually exclusive")
+	}
 	workspace, err := workflowWorkspace(opts.workspace)
 	if err != nil {
 		writeln(stderr, err.Error())
 		return 2
 	}
 	opts.workspace = workspace
+	linuxCfg, err := preprci.LoadPrePRConfig(opts.workspace)
+	if err != nil {
+		return workflowFailure(stderr, "pre-PR Linux CI config", err.Error())
+	}
+	linuxCI, requireLinux, err := resolveWorkflowLinuxMode(opts, linuxCfg)
+	if err != nil {
+		return workflowFailure(stderr, "pre-PR Linux CI", err.Error())
+	}
+	linuxCfg.RequireLinuxRuntime = requireLinux
 	if opts.shipment == "" {
 		writeln(stderr, "workflow pre-pr requires --shipment")
 		return 2
@@ -554,6 +616,13 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		if !workflowTaskReceiptFresh(ctx, opts.workspace, taskReceipt, opts.shipment, taskID, head, digest) {
 			return workflowFailure(stderr, "pre-pr task receipt", fmt.Sprintf("%s is stale or invalid for the current owned-path set", taskID))
 		}
+		skillC := gates.EvaluateSkillCEvidence(ctx, gates.SkillCEvidenceOptions{
+			Workspace: opts.workspace, Mode: gates.ModeTaskPersisted, ShipmentID: opts.shipment,
+			TaskID: taskID, HeadSHA: head, OwnedPaths: owned, OwnedPathsDigest: digest,
+		})
+		if !skillC.Passed {
+			return workflowFailure(stderr, "pre-pr SkillC", taskID+": "+strings.Join(skillC.Errors, "; "))
+		}
 		if opts.skipRubber {
 			continue
 		}
@@ -565,6 +634,13 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 			return workflowFailure(stderr, "pre-pr rubber-duck receipt", fmt.Sprintf("%s is stale or did not pass", taskID))
 		}
 
+	}
+	linuxStatus := "SKIPPED_NOT_REQUESTED"
+	if linuxCI {
+		linuxStatus, err = runWorkflowLinuxCIWithConfig(ctx, opts.workspace, head, opts.baseRef, opts.linuxCIFull, linuxCfg)
+		if err != nil {
+			return workflowFailure(stderr, "pre-PR Linux CI", err.Error())
+		}
 	}
 	if opts.skipRubber {
 		if strings.TrimSpace(opts.operatorReason) == "" {
@@ -623,6 +699,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	}
 	return emitWorkflowValue(map[string]any{
 		"passed": true, "shipment_id": opts.shipment, "head_sha": head, "candidate_tree_sha": tree,
+		"linux_ci_status":  linuxStatus,
 		"canonical_runner": strings.Join(argv, " "), "output": shaped,
 	}, opts.format, stdout, stderr)
 }
@@ -1123,10 +1200,6 @@ func normalizeWorkflowOwnedPath(value string) (string, error) {
 }
 
 func computeOwnedPathsDigest(workspace, commitOrHEAD string, manifestOwnedPaths []string) (string, error) {
-	commit, err := workflowResolveCommit(context.Background(), workspace, commitOrHEAD)
-	if err != nil {
-		return "", fmt.Errorf("resolve owned-path commit: %w", err)
-	}
 	paths := make([]string, 0, len(manifestOwnedPaths))
 	for _, raw := range manifestOwnedPaths {
 		normalized, err := normalizeWorkflowOwnedPath(raw)
@@ -1136,6 +1209,13 @@ func computeOwnedPathsDigest(workspace, commitOrHEAD string, manifestOwnedPaths 
 		paths = append(paths, normalized)
 	}
 	paths = uniqueWorkflowStrings(paths)
+	if slices.Contains(paths, ".gsd/harness-manifest.yaml") {
+		return gates.ComputeOwnedPathsDigest(context.Background(), workspace, commitOrHEAD, paths)
+	}
+	commit, err := workflowResolveCommit(context.Background(), workspace, commitOrHEAD)
+	if err != nil {
+		return "", err
+	}
 	var canonical strings.Builder
 	for _, rel := range paths {
 		blob, blobErr := workflowGitOutput(context.Background(), workspace, "rev-parse", "--verify", commit+":"+rel)
@@ -1149,6 +1229,125 @@ func computeOwnedPathsDigest(workspace, commitOrHEAD string, manifestOwnedPaths 
 	}
 	sum := sha256.Sum256([]byte(canonical.String()))
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func boolCount(values ...bool) int {
+	count := 0
+	for _, value := range values {
+		if value {
+			count++
+		}
+	}
+	return count
+}
+
+func resolveWorkflowLinuxMode(opts workflowOptions, cfg preprci.PrePRConfig) (bool, bool, error) {
+	requireRuntime := opts.requireLinux || cfg.RequireLinuxRuntime
+	enabled := cfg.LinuxCI
+	if opts.linuxCI || opts.linuxCIFull {
+		enabled = true
+	} else if opts.noLinuxCI {
+		enabled = false
+	}
+	if requireRuntime && opts.noLinuxCI {
+		return false, false, errors.New("runtime is required by CLI or workflow.pre_pr, so --no-linux-ci is contradictory")
+	}
+	return enabled || requireRuntime, requireRuntime, nil
+}
+
+func runWorkflowLinuxCIWithConfig(ctx context.Context, workspace, head, baseRef string, full bool, cfg preprci.PrePRConfig) (string, error) {
+	cfg.Full = full
+	snapshot, err := preprci.CreateContainedSnapshot(ctx, workspace, head, cfg)
+	if err != nil {
+		return preprci.IsolatedLinuxUnavailable, err
+	}
+	defer func() { _ = preprci.RemoveContainedSnapshot(workspace, snapshot) }()
+	if err := runWorkflowLinuxHostCI(ctx, workspace, snapshot, baseRef, full, cfg); err != nil {
+		return preprci.IsolatedLinuxExecutedFail, err
+	}
+	guest, err := preprci.ResolveLinuxGuest(ctx, workspace, cfg)
+	if err != nil {
+		if cfg.RequireLinuxRuntime {
+			return preprci.IsolatedLinuxUnavailable, err
+		}
+		return preprci.IsolatedLinuxUnavailable, nil
+	}
+	return runWorkflowLinuxCIPreparedGuestWithConfig(ctx, workspace, snapshot, baseRef, full, cfg, guest)
+}
+
+func runWorkflowLinuxCIInGuest(ctx context.Context, workspace, head string, full, requireRuntime bool, guest preprci.GuestRunner) (string, error) {
+	cfg := preprci.PrePRConfig{RequireLinuxRuntime: requireRuntime, Full: full}
+	snapshot, err := preprci.CreateContainedSnapshot(ctx, workspace, head, cfg)
+	if err != nil {
+		return preprci.IsolatedLinuxUnavailable, err
+	}
+	defer func() { _ = preprci.RemoveContainedSnapshot(workspace, snapshot) }()
+	if err := runWorkflowLinuxHostCI(ctx, workspace, snapshot, "HEAD", full, cfg); err != nil {
+		return preprci.IsolatedLinuxExecutedFail, err
+	}
+	return runWorkflowLinuxCIPreparedGuestWithConfig(ctx, workspace, snapshot, "HEAD", full, cfg, guest)
+}
+
+func runWorkflowLinuxHostCI(ctx context.Context, workspace, snapshot, baseRef string, full bool, cfg preprci.PrePRConfig) error {
+	generic, err := preprci.RunGenericCIGates(ctx, workspace, baseRef)
+	if err != nil {
+		return err
+	}
+	if !generic.Pass {
+		return fmt.Errorf("generic CI gates failed: %s", strings.Join(generic.Errors, "; "))
+	}
+	targets, err := preprci.DiscoverAdapterTargets(snapshot, []preprci.Adapter{preprci.GolangAdapter{}})
+	if err != nil {
+		return err
+	}
+	for _, target := range targets {
+		if target.AdapterID != "golang" || !preprci.AdapterEnabled(cfg, "golang") {
+			continue
+		}
+		adapter := preprci.GolangAdapter{}
+		req := preprci.CheckRequest{WorkspaceRoot: snapshot, DeltaWorkspace: workspace, MergeBase: baseRef, Full: full}
+		host, err := adapter.RunHostChecks(ctx, target, req)
+		if err != nil {
+			return err
+		}
+		if !host.HostPass {
+			return errors.New("go host CI checks failed")
+		}
+	}
+	return nil
+}
+
+func runWorkflowLinuxCIPreparedGuestWithConfig(ctx context.Context, workspace, snapshot, baseRef string, full bool, cfg preprci.PrePRConfig, guest preprci.GuestRunner) (string, error) {
+	targets, err := preprci.DiscoverAdapterTargets(snapshot, []preprci.Adapter{preprci.GolangAdapter{}})
+	if err != nil {
+		return preprci.IsolatedLinuxUnavailable, err
+	}
+	ran := false
+	for _, target := range targets {
+		if target.AdapterID != "golang" || !preprci.AdapterEnabled(cfg, "golang") {
+			continue
+		}
+		ran = true
+		adapter := preprci.GolangAdapter{}
+		req := preprci.CheckRequest{WorkspaceRoot: snapshot, DeltaWorkspace: workspace, MergeBase: baseRef, Full: full}
+		report, err := adapter.RunIsolatedLinuxChecks(ctx, guest, target, req)
+		if err != nil {
+			if report.IsolatedLinuxStatus == preprci.IsolatedLinuxUnavailable && !cfg.RequireLinuxRuntime {
+				return report.IsolatedLinuxStatus, nil
+			}
+			return report.IsolatedLinuxStatus, err
+		}
+		if report.IsolatedLinuxStatus != preprci.IsolatedLinuxExecutedPass {
+			return report.IsolatedLinuxStatus, fmt.Errorf("isolated Linux checks returned %s", report.IsolatedLinuxStatus)
+		}
+	}
+	if !ran {
+		if cfg.RequireLinuxRuntime {
+			return preprci.IsolatedLinuxUnavailable, errors.New("no isolated Linux adapter target found")
+		}
+		return preprci.IsolatedLinuxUnavailable, nil
+	}
+	return preprci.IsolatedLinuxExecutedPass, nil
 }
 
 func workflowTaskReceipts(workspace string) ([]*os.Root, error) {
@@ -1251,8 +1450,17 @@ func appendWorkflowJSONL(workspace, rel string, value any) error {
 	if err := os.MkdirAll(filepath.Dir(resolved), 0o700); err != nil {
 		return err
 	}
-	file, err := os.OpenFile(resolved, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	root, err := os.OpenRoot(filepath.Dir(resolved))
 	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenFile(filepath.Base(resolved), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := ops.InspectRegularSingleLinkFile(file); err != nil {
+		_ = file.Close()
 		return err
 	}
 	_, writeErr := file.Write(append(raw, '\n'))

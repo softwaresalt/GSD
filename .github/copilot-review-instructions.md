@@ -192,3 +192,7 @@ The adversarial review report contains four sections in this order:
 The `adversarial-review` agent template (`templates/agents/adversarial-review.agent.md.tmpl`) implements
 this protocol as a first-class harness capability installable into target workspaces.
 
+
+## Escape-loop review hooks
+
+Use `gsd review escape-prompt --max-tokens 150` for changed-file checks and `gsd review graduate` for preview or `--apply` graduation. Treat `RC-01` as a pre-review gate; never bypass verified authorship or disposition evidence.

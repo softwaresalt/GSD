@@ -2,9 +2,9 @@
 name: Constitution Reviewer
 description: "Reviews code changes for compliance with the workspace constitution — all principles mapped against each change"
 maturity: stable
-tools: read, search
+tools: read/readFile, search/changes, search/codebase, search/fileSearch, search/listDirectory, search/textSearch, search/usages
 max_subagent_tier: 1
-reasoning_effort: "xhigh"
+reasoning_effort: "high"
 model_provider: "anthropic"
 model_family: "claude-haiku-5.5"
 context_tier: "long_context"

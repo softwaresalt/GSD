@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -274,7 +275,7 @@ try {
   } finally {
     $fs.Dispose()
   }
-  $backoffsMs = @(5, 10, 20, 40, 80)
+  $backoffsMs = @(5, 10, 20, 40, 80, 150, 250, 400, 600)
   for ($attempt = 0; $attempt -le $backoffsMs.Length; $attempt++) {
     $null = Assert-SafeManagedDst $dstPath $false
     try {
@@ -377,7 +378,12 @@ type atomicRenameFunc = func(src, dst string) error
 // renameFile is the rename seam; tests replace it.
 var renameFile atomicRenameFunc = os.Rename
 
+var destinationLstat = os.Lstat
+var vacateRenameFile = os.Rename
+var rollbackRenameFile = os.Rename
+
 var renameWithRetry = renameWithWindowsRetry
+var concreteWindowsErrnoEnabled = runtime.GOOS == "windows"
 
 var windowsRenameBackoffs = []time.Duration{
 	5 * time.Millisecond,
@@ -385,6 +391,18 @@ var windowsRenameBackoffs = []time.Duration{
 	20 * time.Millisecond,
 	40 * time.Millisecond,
 	80 * time.Millisecond,
+	150 * time.Millisecond,
+	250 * time.Millisecond,
+	400 * time.Millisecond,
+	600 * time.Millisecond,
+}
+
+var atomicDisplacementSequence atomic.Uint64
+
+func isConcreteWindowsTransientError(err error) bool {
+	var errno syscall.Errno
+	return concreteWindowsErrnoEnabled && errors.As(err, &errno) &&
+		(errno == syscall.Errno(5) || errno == syscall.Errno(32) || errno == syscall.Errno(33))
 }
 
 func isTransientRenameError(err error) bool {
@@ -392,24 +410,52 @@ func isTransientRenameError(err error) bool {
 		return true
 	}
 	var errno syscall.Errno
-	if errors.As(err, &errno) {
-		// Windows ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33).
-		return errno == 5 || errno == 32 || errno == 33
-	}
-	return false
+	return errors.As(err, &errno) && (errno == syscall.Errno(5) || errno == syscall.Errno(32) || errno == syscall.Errno(33))
 }
 
-func isExistingWritableRegularFile(path string) bool {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return false
+func validateRegularFileInfo(path string, info fs.FileInfo) error {
+	if info == nil || info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing %s: not a regular file", path)
 	}
-	return info.Mode().IsRegular() && info.Mode().Perm()&0o200 != 0
+	return nil
+}
+
+func lstatDestinationWithWindowsRetry(path string) (fs.FileInfo, error) {
+	for attempt := 0; ; attempt++ {
+		info, err := destinationLstat(path)
+		if err == nil || errors.Is(err, fs.ErrNotExist) || attempt >= len(windowsRenameBackoffs) || !isConcreteWindowsTransientError(err) {
+			return info, err
+		}
+		time.Sleep(windowsRenameBackoffs[attempt])
+	}
+}
+
+func siblingDisplacementPath(path, marker string) (string, error) {
+	clean := filepath.Clean(path)
+	base := filepath.Base(clean)
+	if strings.TrimSpace(path) == "" || clean == "." || clean == ".." ||
+		base == "." || base == ".." || base == string(filepath.Separator) ||
+		strings.ContainsAny(base, `/\:`) {
+		return "", fmt.Errorf("unsafe displacement path %q", path)
+	}
+	seq := atomicDisplacementSequence.Add(1)
+	name := fmt.Sprintf(".%s.%s-%d-%d-%d.tmp", base, marker, os.Getpid(), time.Now().UnixNano(), seq)
+	return filepath.Join(filepath.Dir(clean), name), nil
+}
+
+func rollbackDisplacedFile(displaced, dst string) error {
+	var err error
+	for attempt := 0; ; attempt++ {
+		err = rollbackRenameFile(displaced, dst)
+		if err == nil || attempt >= len(windowsRenameBackoffs) || !isConcreteWindowsTransientError(err) {
+			return err
+		}
+		time.Sleep(windowsRenameBackoffs[attempt])
+	}
 }
 
 func renameWithWindowsRetry(src, dst string, beforeRename func() error) error {
-	maxAttempts := len(windowsRenameBackoffs) + 1
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for attempt := 0; ; attempt++ {
 		if beforeRename != nil {
 			if err := beforeRename(); err != nil {
 				return fmt.Errorf("atomic write: pre-rename check: %w", err)
@@ -419,11 +465,125 @@ func renameWithWindowsRetry(src, dst string, beforeRename func() error) error {
 		if err == nil {
 			return nil
 		}
-		if attempt < len(windowsRenameBackoffs) && isTransientRenameError(err) && isExistingWritableRegularFile(dst) {
+		if !isConcreteWindowsTransientError(err) {
+			return fmt.Errorf("atomic write: rename: %w", err)
+		}
+
+		dstInfo, statErr := lstatDestinationWithWindowsRetry(dst)
+		if statErr == nil {
+			if validateErr := validateRegularFileInfo(dst, dstInfo); validateErr != nil {
+				return fmt.Errorf("atomic write: destination validation: %w: %w", validateErr, err)
+			}
+			if dstInfo.Mode().Perm()&0o200 == 0 {
+				return fmt.Errorf("atomic write: rename: %w", err)
+			}
+			displaced, pathErr := siblingDisplacementPath(dst, "gsd-old")
+			if pathErr != nil {
+				return fmt.Errorf("atomic write: stage destination: %w", pathErr)
+			}
+			if beforeRename != nil {
+				if checkErr := beforeRename(); checkErr != nil {
+					return fmt.Errorf("atomic write: pre-stage check: %w", checkErr)
+				}
+			}
+			if stageErr := os.Rename(dst, displaced); stageErr == nil {
+				var renameErr error
+				for installAttempt := 0; ; installAttempt++ {
+					renameErr = renameFile(src, dst)
+					if renameErr == nil {
+						_ = os.Remove(displaced)
+						return nil
+					}
+					if installAttempt >= len(windowsRenameBackoffs) || !isConcreteWindowsTransientError(renameErr) {
+						break
+					}
+					time.Sleep(windowsRenameBackoffs[installAttempt])
+				}
+				restoreErr := rollbackDisplacedFile(displaced, dst)
+				if restoreErr != nil {
+					return fmt.Errorf("atomic write: install staged file: %w", errors.Join(renameErr, fmt.Errorf("restore displaced destination %s -> %s: %w", displaced, dst, restoreErr)))
+				}
+				return fmt.Errorf("atomic write: rename after stage-aside: %w", renameErr)
+			} else if !isConcreteWindowsTransientError(stageErr) {
+				return fmt.Errorf("atomic write: stage destination aside: %w", stageErr)
+			}
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			return fmt.Errorf("atomic write: stat destination after rename failure: %w", statErr)
+		}
+
+		if attempt < len(windowsRenameBackoffs) {
 			time.Sleep(windowsRenameBackoffs[attempt])
 			continue
 		}
 		return fmt.Errorf("atomic write: rename: %w", err)
+	}
+}
+
+// RenameFileReplaceAtomic renames src over dst while tolerating bounded
+// Windows sharing/contention errors for regular files.
+func RenameFileReplaceAtomic(src, dst string) error {
+	srcInfo, err := os.Lstat(src)
+	if err != nil {
+		return fmt.Errorf("atomic replace: stat source: %w", err)
+	}
+	if err := validateRegularFileInfo(src, srcInfo); err != nil {
+		return fmt.Errorf("atomic replace: source validation: %w", err)
+	}
+	dstInfo, err := lstatDestinationWithWindowsRetry(dst)
+	if err == nil {
+		if err := validateRegularFileInfo(dst, dstInfo); err != nil {
+			return fmt.Errorf("atomic replace: destination validation: %w", err)
+		}
+		if os.SameFile(srcInfo, dstInfo) {
+			return nil
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("atomic replace: stat destination: %w", err)
+	}
+	return renameWithWindowsRetry(src, dst, nil)
+}
+
+// RemoveFileVacatePath removes a regular file, vacating its pathname first on
+// Windows so a subsequent create cannot observe a DELETE_PENDING ghost.
+func RemoveFileVacatePath(path string) error {
+	info, err := lstatDestinationWithWindowsRetry(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("vacate path: stat: %w", err)
+	}
+	if err := validateRegularFileInfo(path, info); err != nil {
+		return fmt.Errorf("vacate path: validation: %w", err)
+	}
+	if !concreteWindowsErrnoEnabled {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("vacate path: remove: %w", err)
+		}
+		return nil
+	}
+	displaced, err := siblingDisplacementPath(path, "gsd-del")
+	if err != nil {
+		return fmt.Errorf("vacate path: name temporary path: %w", err)
+	}
+	for attempt := 0; ; attempt++ {
+		err = vacateRenameFile(path, displaced)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if info.Mode().Perm()&0o200 == 0 {
+			return fmt.Errorf("vacate path: stage aside: %w", err)
+		}
+		if attempt >= len(windowsRenameBackoffs) || !isConcreteWindowsTransientError(err) {
+			return fmt.Errorf("vacate path: stage aside: %w", err)
+		}
+		time.Sleep(windowsRenameBackoffs[attempt])
+	}
+	if err := os.Remove(displaced); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("vacate path: remove staged file %s: %w", displaced, err)
 	}
 	return nil
 }
@@ -494,8 +654,8 @@ func AtomicWriteFunc(path string, perm fs.FileMode, fill func(w io.Writer) error
 
 func atomicWriteFuncChecked(path string, perm fs.FileMode, fill func(w io.Writer) error, beforeRename func() error) (err error) {
 	dir := filepath.Dir(path)
-	if info, lerr := os.Lstat(path); lerr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+	if info, lerr := lstatDestinationWithWindowsRetry(path); lerr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !info.Mode().IsRegular() {
 			return fmt.Errorf("atomic write: refusing %s: destination is a symlink or not a regular file", filepath.Base(path))
 		}
 	} else if !errors.Is(lerr, fs.ErrNotExist) {

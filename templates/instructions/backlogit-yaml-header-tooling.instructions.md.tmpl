@@ -1,6 +1,6 @@
 ---
 description: "YAML frontmatter field reference for backlogit artifacts with MCP tool coverage and gap analysis"
-applyTo: '**'
+applyTo: '.backlogit/**,.backlog/**'
 ---
 
 # Backlogit YAML Header Tooling Coverage

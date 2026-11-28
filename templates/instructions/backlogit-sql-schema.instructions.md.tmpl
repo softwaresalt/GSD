@@ -1,6 +1,6 @@
 ---
 description: "SQLite schema reference and example queries for agents using the backlogit MCP backlogit_query_sql tool"
-applyTo: '**'
+applyTo: '.backlogit/**,.backlog/**'
 ---
 
 # Backlogit SQL Schema Reference

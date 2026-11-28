@@ -32,13 +32,15 @@ instances across different model tiers:
 
 ## Anchor Reviewer Support
 
-When `openai` and `gpt-6.1-sol` are configured,
+When `openai` and `gpt-6.2-sol` are configured,
 launch an **Anchor Reviewer** as a separately identified reviewer slot before
 standard Tier 1/2/3 assignment. Pass `high` to the
 anchor reviewer when it is non-empty; an empty value means use the model default.
-The default anchor route is OpenAI GPT-5.6 Sol, but generated artifacts stay
-environment-agnostic by using the configured provider and family identifiers
-rather than hard-coding a runtime.
+The anchor route is configuration-driven. Generated artifacts resolve provider,
+family, and effort from the workspace's `model_routing.anchor_review`; no
+unconfigured fallback route is presented as a hard-coded runtime default.
+
+The adversarial-review agent returns findings and `escape_checks`; the caller owns persistence, receipt writes, and work-item mutation.
 
 If the anchor route is unavailable, record `TOOL_DEGRADED: anchor-review-model`
 with a declared fallback and continue only when the remaining reviewer pool still

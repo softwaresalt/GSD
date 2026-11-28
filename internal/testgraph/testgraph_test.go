@@ -483,7 +483,7 @@ func TestArtifactEdgesAndDAGInnerLoop(t *testing.T) {
 	if selSchema.FullSuiteFallback || selSchema.NoTestsImpacted {
 		t.Fatalf("expected selective contract tests for schema edit, got %+v", selSchema)
 	}
-	for _, want := range []string{"./internal/jsonschema", "./internal/schemacontracts", "./internal/verifyworkspace"} {
+	for _, want := range []string{"./internal/cli", "./internal/jsonschema", "./internal/schemacontracts", "./internal/verifyworkspace"} {
 		if !slices.Contains(selSchema.SelectedTests, want) {
 			t.Fatalf("expected %s in schema contract packages, got %v", want, selSchema.SelectedTests)
 		}

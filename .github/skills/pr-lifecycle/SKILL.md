@@ -54,7 +54,7 @@ narration is not required:
 
 Resolve `workflow.pr_mode` before touching the PR:
 
-* **`combined`**: keep `1 Shipment == 1 Branch == 1 PR == 1 Merge`. Start with `gsd session acquire` (or operator-confirmed checkpoint-attested `gsd session resume`), run `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --runner "go test ./..." --format toon`, create `gh pr create --draft`, and only then wait for green hosted Phase 1 CI on `last_code_affecting_head`. Perform Phase 2 `gsd shipment close-bundle ... --in-branch` and closure evidence on the same branch, then push and run `gh pr ready <pr>`. Hosted-review C1 fixes use the explicit `--reanchor-in-branch --allow-reanchor --anchor-sha --delta-proof-passed --review-proof-passed --operator-reason` close-bundle syntax. Merge once with `gh pr merge <pr> --merge`, then run `gsd session release ... --merge-sha ...`; perform zero post-merge git commits.
+* **`combined`**: keep `1 Shipment == 1 Branch == 1 PR == 1 Merge`. Start with `gsd session acquire` (or operator-confirmed checkpoint-attested `gsd session resume`), run `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --runner "go test ./..." --linux-ci --format toon`, create `gh pr create --draft`, and only then wait for green hosted Phase 1 CI on `last_code_affecting_head`. Perform Phase 2 `gsd shipment close-bundle ... --in-branch` and closure evidence on the same branch, then push and run `gh pr ready <pr>`. Hosted-review C1 fixes use the explicit `--reanchor-in-branch --allow-reanchor --anchor-sha --delta-proof-passed --review-proof-passed --operator-reason` close-bundle syntax. Merge once with `gh pr merge <pr> --merge`, then run `gsd session release ... --merge-sha ...`; perform zero post-merge git commits.
 * **`split`**: preserve the existing Plan PR, implementation PR, and post-merge closure PR workflow.
 
 Shape diagnostics with `gsd shape --format toon` / `gsd format toon`, verify compact payloads with
@@ -103,6 +103,13 @@ advisory shadow mode immediately after PR creation or after pushing new commits:
 4. When `DARK_MODE_ACTIVE` is present, keep shadow review advisory by default:
    local review readiness remains authoritative, and timeout/unavailability is
    recorded in the PR readiness summary instead of blocking merge readiness.
+
+Harvest deterministic hosted-review observations with
+`gsd review harvest-pr <pr> --repo <owner/repo> --format toon`; pass the
+repository from the PR URL captured in Step 2. Retain IDs and RC classifications,
+not raw comment prose. Treat this output as supplemental escape evidence only; it
+does not replace the separate thread and review-body enumeration required by
+Steps 3c and 6b, which remains the complete hosted-review inventory.
 
 ### Step 3: Handle review feedback
 

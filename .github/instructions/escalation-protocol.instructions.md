@@ -149,7 +149,7 @@ The escalation route resolves via a role-scoped precedence:
    text.
 4. **Tier3 fallback**: any field still unresolved after (1)-(3) falls back
    per-field to `model_routing.tier3`. This workspace's `tier3` is a mapping
-   (`model_family = gemini-4-argon`, `model_provider = google`,
+   (`model_family = gemini-4-carbon`, `model_provider = google`,
    `reasoning_effort = high`, `context_tier = long_context`), so provider and
    reasoning effort resolve to those values rather than empty via fallback. An
    unresolved escalation
@@ -158,11 +158,11 @@ The escalation route resolves via a role-scoped precedence:
    `default` when `tier3` declares none.
 
 **This workspace's current routes** (`.gsd/config.yaml`, `schema_version:
-"1.3.0"`, no `escalation.chain`): the Stage role route is `gemini-4-argon` /
-`google` / `high` / `long_context` with nested `stage.escalation`
-`gpt-6.1-sol` / `openai` / `high` / `long_context`; the Ship role route is
-`gemini-4-hydrogen` / `google` / `high` / `long_context` with nested
-`ship.escalation` `gpt-6.1-sol` / `openai` / `medium` / `long_context`. Both
+"1.5.0"`, no `escalation.chain`): the Stage role route is `gemini-4-carbon` /
+`google` / `medium` / `long_context` with nested `stage.escalation`
+`gpt-6.2-sol` / `openai` / `high` / `long_context`; the Ship role route is
+`mai-code-2` / `microsoft` / `high` / `long_context` with nested
+`ship.escalation` `gpt-6.2-sol` / `openai` / `medium` / `long_context`. Both
 roles therefore resolve a direct nested route (chain-free), each a distinct
 vendor/family from its own role route, so the handoff can provide genuinely
 independent analysis rather than a same-route no-op. A chain-free route has no

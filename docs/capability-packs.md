@@ -3,6 +3,8 @@ title: Capability Packs
 description: Formal overlay pattern for optional cross-cutting harness capabilities in gsd
 ---
 
+# Capability Packs
+
 > **Navigation**: [README](../README.md) · [Getting Started](getting-started.md) · [Installation](installation.md) · [Environment Setup](environment-setup.md) · [Primitives](primitives.md) · [Capability Packs](capability-packs.md) · [Tuning Guide](tuning-guide.md) · [Backlog Integration](backlog-integration.md) · [Credits](credits.md)
 
 ## Overview
@@ -133,6 +135,12 @@ Capability packs are strictly external-tool integrations. The former internal pa
 | `agent-engram` | Engram-first indexed search, code graph lookup, and workspace context retrieval | 1, 4, 6, 9 |
 | `backlogit` | backlogit-native query, queue, dependencies, memory, checkpoints, traceability, and source-artifact lifecycle guidance | 1, 2, 4, 7, 8, 9 |
 | `kbdb` | Indexed local documentation search and semantic retrieval via kbdb MCP server (renamed from `graphtor-docs`, `045-DL`) | 1, 6, 9 |
+| `testdrive` | Optional external runtime-verification binary at `.bin/testdrive(.exe)`; it has no MCP requirement | 7, 10 |
+
+`testdrive` is opt-in and has `default_in_preset: []`. When enabled, the
+workspace owns and runs the contained `.bin/testdrive` or
+`.bin/testdrive.exe` binary as validator evidence; GSD does not distribute or
+auto-enable it in default presets.
 
 ## Folded into the Core Harness Set (219-S / 212-F)
 
@@ -176,11 +184,11 @@ point that tells agents to route retrieval through the enabled indexed packs
 before falling back to raw `grep`/`glob` or public web search, and it defers each
 pack's mechanics to that pack's own instruction file:
 
-* **Route block** — a `<!-- BEGIN:capability-pack-routes -->` … `<!-- END:capability-pack-routes -->`
-  block whose `<!-- route:{id} -->` rows represent **exactly** the enabled
+* **Route block** — a bounded `capability-pack-routes` marker pair whose
+  `<!-- route:{id} -->` rows represent **exactly** the enabled
   retrieval-enforced set (one row for a single pack, both rows when both are on).
-* **Deferral block** — a `<!-- BEGIN:capability-pack-deferral -->` … `<!-- END:capability-pack-deferral -->`
-  block whose `<!-- defer:{id} -->` bullets are rendered to the **same** enabled
+* **Deferral block** — a bounded `capability-pack-deferral` marker pair whose
+  `<!-- defer:{id} -->` bullets are rendered to the **same** enabled
   set as the route rows, so a single-pack install never defers to a pack
   instruction file that was not installed.
 * **Safeguard invariants** — four stable markers that survive re-rendering:

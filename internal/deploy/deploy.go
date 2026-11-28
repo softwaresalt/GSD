@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/verifyworkspace"
@@ -856,6 +857,9 @@ func isRetiredPack(packID string) bool {
 }
 
 func detectPack(workspace, packName string) PackDetection {
+	if packName == "testdrive" {
+		return detectContainedTestdrive(workspace)
+	}
 	exePath, err := exec.LookPath(packName)
 	if err != nil || exePath == "" {
 		if packName == "kbdb" || packName == "graphtor-docs" {
@@ -863,6 +867,7 @@ func detectPack(workspace, packName string) PackDetection {
 				filepath.Join(workspace, ".kbdb", "bin", "kbdb.exe"),
 				filepath.Join(workspace, ".kbdb", "bin", "kbdb"),
 			}
+
 			if packName == "graphtor-docs" {
 				cands = append(cands,
 					filepath.Join(workspace, ".graphtor", "bin", "graphtor-docs.exe"),
@@ -909,6 +914,56 @@ func detectPack(workspace, packName string) PackDetection {
 	}
 }
 
+func detectContainedTestdrive(workspace string) PackDetection {
+	absent := func(reason string) PackDetection {
+		return PackDetection{Pack: "testdrive", Status: "absent", RecommendedAction: reason, Selected: "n/a"}
+	}
+	var executable string
+	for _, candidate := range []string{".bin/testdrive.exe", ".bin/testdrive"} {
+		path, err := ops.ResolveContainedPath(workspace, filepath.FromSlash(candidate))
+		if err != nil {
+			continue
+		}
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || backlogroot.IsSymlinkOrReparsePoint(path) {
+			continue
+		}
+		executable = path
+		break
+	}
+	if executable == "" {
+		return absent("needs-install (deferred)")
+	}
+	tracked, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		Allowlist: []string{"git"}, Argv: []string{"git", "ls-files", "--error-unmatch", "--", executable},
+		Dir: workspace, Env: ChildGitEnv(), WorkspaceRoot: workspace, MaxOutputBytes: 1 << 20,
+	})
+	if err == nil && tracked.ExitCode == 0 {
+		return absent("tracked-binary refused")
+	}
+	result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		Allowlist: []string{executable}, Argv: []string{executable, "--version"},
+		Dir: workspace, Env: ChildGitEnv(), WorkspaceRoot: workspace, MaxOutputBytes: 1 << 20,
+	})
+	if err != nil || result.ExitCode != 0 {
+		return PackDetection{Pack: "testdrive", Status: "undetectable", RecommendedAction: "unsupported-undetectable", Selected: "n/a"}
+	}
+	return PackDetection{Pack: "testdrive", Status: "present", Version: strings.TrimSpace(string(result.Stdout)), RecommendedAction: "retain-present", Selected: "n/a"}
+}
+
+func ChildGitEnv() []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env))
+	for _, item := range env {
+		name, _, _ := strings.Cut(item, "=")
+		upper := strings.ToUpper(name)
+		if strings.HasPrefix(upper, "GIT_") || upper == "GSD_SESSION_ID" || upper == "GSD_SESSION_ATTEMPT" {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
 func validatePreset(preset string) bool {
 	switch preset {
 	case "starter", "standard", "full":
@@ -1004,7 +1059,7 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 	}
 
 	var detections []PackDetection
-	for _, mcp := range []string{"backlogit", "engram", "kbdb"} {
+	for _, mcp := range []string{"backlogit", "engram", "kbdb", "testdrive"} {
 		d := detectPack(wsAbs, mcp)
 		detections = append(detections, d)
 		switch d.Status {
@@ -1213,7 +1268,11 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 	configPath := filepath.Join(gsdDir, "config.yaml")
 
 	var lines []string
-	lines = append(lines, `schema_version: "1.3.0"`, fmt.Sprintf("preset: %s", opts.Preset))
+	configSchema := "1.3.0"
+	if slices.Contains(selectedPacks, "testdrive") {
+		configSchema = "1.6.0"
+	}
+	lines = append(lines, fmt.Sprintf(`schema_version: %q`, configSchema), fmt.Sprintf("preset: %s", opts.Preset))
 	if len(selectedPacks) > 0 {
 		lines = append(lines, "capability_packs:")
 		for _, p := range selectedPacks {
@@ -1248,7 +1307,7 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 			stamp := time.Now().Format("20060102-150405")
 			backup := fmt.Sprintf("%s.%s.bak", configPath, stamp)
 			if raw, rErr := os.ReadFile(configPath); rErr == nil {
-				_ = os.WriteFile(backup, raw, 0o644)
+				_ = ops.AtomicWriteFile(backup, raw, 0o644)
 				logf("  [OK]   backed up existing config to %s\n", backup)
 			}
 			if !opts.Force {
@@ -1257,7 +1316,7 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 			}
 		}
 		if writeConfig {
-			if err := os.WriteFile(configPath, []byte(configBody), 0o644); err != nil {
+			if err := ops.AtomicWriteFile(configPath, []byte(configBody), 0o644); err != nil {
 				failf("failed to write %s: %v", configPath, err)
 				return nil, ExitScaffold
 			}

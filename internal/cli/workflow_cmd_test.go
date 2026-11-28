@@ -8,12 +8,201 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/preprci"
 	"github.com/softwaresalt/GSD/internal/session"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
+
+func TestWorkflowFormatEqualsAndLinuxFlags(t *testing.T) {
+	opts, flags, err := parseWorkflowArgs([]string{"--format=toon", "--linux-ci"}, map[string]bool{"--linux-ci": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.format != "toon" || !flags["--linux-ci"] {
+		t.Fatalf("opts=%#v flags=%#v", opts, flags)
+	}
+}
+
+func TestWorkflowLinuxConfigAndCLIPrecedence(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, ".gsd"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw := "workflow:\n  pre_pr:\n    linux_ci: true\n    require_linux_runtime: true\n    wsl_distro: Ubuntu-24.04\n    docker_image: golang:1.24-bookworm\n    adapters: [golang]\n"
+	if err := os.WriteFile(filepath.Join(workspace, ".gsd", "config.yaml"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := preprci.LoadPrePRConfig(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled, required, err := resolveWorkflowLinuxMode(workflowOptions{}, cfg)
+	if err != nil || !enabled || !required {
+		t.Fatalf("configured mode disabled: enabled=%v required=%v err=%v", enabled, required, err)
+	}
+	enabled, required, err = resolveWorkflowLinuxMode(workflowOptions{noLinuxCI: true}, cfg)
+	if err == nil || enabled || required {
+		t.Fatalf("contradictory mode did not fail: enabled=%v required=%v err=%v", enabled, required, err)
+	}
+	enabled, required, err = resolveWorkflowLinuxMode(workflowOptions{noLinuxCI: true}, preprci.PrePRConfig{})
+	if err != nil || enabled || required {
+		t.Fatalf("explicit disable lost precedence: enabled=%v required=%v err=%v", enabled, required, err)
+	}
+}
+
+type workflowGuestRecorder struct {
+	specs []preprci.GuestExecSpec
+	err   error
+}
+
+func (g *workflowGuestRecorder) Exec(_ context.Context, spec preprci.GuestExecSpec) (ops.ExecResult, error) {
+	g.specs = append(g.specs, spec)
+	return ops.ExecResult{}, g.err
+}
+
+func TestWorkflowLinuxCIExecutesAgainstContainedSnapshot(t *testing.T) {
+	installWorkflowFakeLinter(t)
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	mustWorkflowGit(t, workspace, "config", "core.autocrlf", "false")
+	if err := os.WriteFile(filepath.Join(workspace, "go.mod"), []byte("module example.invalid/linux-ci\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "fixture.go"), []byte("package fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, ".golangci.yml"), []byte("version: \"2\"\nrun:\n  modules-download-mode: readonly\nlinters:\n  exclusions:\n    paths:\n      - \"^references/\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "fixture")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	guest := &workflowGuestRecorder{}
+	status, err := runWorkflowLinuxCIInGuest(context.Background(), workspace, head, true, true, guest)
+	if err != nil || status != preprci.IsolatedLinuxExecutedPass {
+		t.Fatalf("status=%q err=%v", status, err)
+	}
+	if len(guest.specs) != 1 {
+		t.Fatalf("guest executions=%d", len(guest.specs))
+	}
+	spec := guest.specs[0]
+	if spec.WorkspaceRoot == workspace || !strings.Contains(spec.WorkspaceRoot, filepath.Join(".gsd", "runtime", "tmp")) {
+		t.Fatalf("guest did not receive contained candidate snapshot: %q", spec.WorkspaceRoot)
+	}
+	if strings.Join(spec.Argv, " ") != "go test -race -count=1 ./..." {
+		t.Fatalf("full Linux CI argv=%q", spec.Argv)
+	}
+}
+
+func TestWorkflowLinuxCIUnavailableFailsClosedWhenRequired(t *testing.T) {
+	installWorkflowFakeLinter(t)
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	mustWorkflowGit(t, workspace, "config", "core.autocrlf", "false")
+	if err := os.WriteFile(filepath.Join(workspace, "go.mod"), []byte("module example.invalid/linux-ci\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "fixture.go"), []byte("package fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, ".golangci.yml"), []byte("version: \"2\"\nrun:\n  modules-download-mode: readonly\nlinters:\n  exclusions:\n    paths:\n      - \"^references/\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "fixture")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	guest := &workflowGuestRecorder{err: os.ErrNotExist}
+	status, err := runWorkflowLinuxCIInGuest(context.Background(), workspace, head, false, true, guest)
+	if status != preprci.IsolatedLinuxUnavailable || err == nil {
+		t.Fatalf("required unavailable runtime status=%q err=%v", status, err)
+	}
+	status, err = runWorkflowLinuxCIInGuest(context.Background(), workspace, head, false, false, guest)
+	if status != preprci.IsolatedLinuxUnavailable || err != nil {
+		t.Fatalf("optional unavailable runtime status=%q err=%v", status, err)
+	}
+}
+
+func TestWorkflowLinuxCIGenericWorkspaceDoesNotRequireGoTarget(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(workspace, "README.txt"), []byte("generic fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "generic fixture")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	guest := &workflowGuestRecorder{}
+	status, err := runWorkflowLinuxCIInGuest(context.Background(), workspace, head, false, false, guest)
+	if err != nil || status != preprci.IsolatedLinuxUnavailable {
+		t.Fatalf("generic no-target status=%q err=%v", status, err)
+	}
+	if len(guest.specs) != 0 {
+		t.Fatalf("guest ran without a registered target: %#v", guest.specs)
+	}
+}
+
+func installWorkflowFakeLinter(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	source := filepath.Join(bin, "main.go")
+	if err := os.WriteFile(source, []byte("package main\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name := "golangci-lint"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	output := filepath.Join(bin, name)
+	cmd := exec.Command("go", "build", "-o", output, source)
+	cmd.Env = os.Environ()
+	build, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("build fake golangci-lint: %v\n%s", err, build)
+	}
+	t.Setenv("PATH", bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+}
+
+func TestWorkflowLinuxHostGatesFailBeforeGuestAcceptance(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	mustWorkflowGit(t, workspace, "config", "core.autocrlf", "false")
+	for rel, content := range map[string]string{
+		"go.mod":        "module example.invalid/linux-ci\n\ngo 1.24.0\n",
+		"fixture.go":    "package fixture\n\nconst bad=1\n",
+		".golangci.yml": "version: \"2\"\nrun:\n  modules-download-mode: readonly\nlinters:\n  exclusions:\n    paths:\n      - \"^references/\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(workspace, filepath.FromSlash(rel)), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "unformatted fixture")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	guest := &workflowGuestRecorder{}
+	status, err := runWorkflowLinuxCIInGuest(context.Background(), workspace, head, false, true, guest)
+	if status != preprci.IsolatedLinuxExecutedFail || err == nil {
+		t.Fatalf("status=%q err=%v, want committed-format failure", status, err)
+	}
+	if len(guest.specs) != 0 {
+		t.Fatalf("guest accepted before required host gates: %#v", guest.specs)
+	}
+}
 
 func TestWorkflowCompositeOwnedPathsDigestStableForUnchangedBlob(t *testing.T) {
 	workspace := t.TempDir()

@@ -186,10 +186,10 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 		HomePath:    repoRoot,
 		Interactive: true,
 		Force:       true,
-		Stdin:       strings.NewReader("y\nn\ny\n"),
+		Stdin:       strings.NewReader("y\nn\ny\nn\n"),
 	}, &out, &errBuf)
-	if code != ExitOK || rep == nil || len(rep.SelectedPacks) != 3 {
-		t.Fatalf("expected --packs all to select exactly the 3 external packs, got code=%d rep=%+v", code, rep)
+	if code != ExitOK || rep == nil || len(rep.SelectedPacks) != len(RegistryPacks(repoRoot)) {
+		t.Fatalf("expected --packs all to select every registry pack, got code=%d rep=%+v", code, rep)
 	}
 	for _, want := range []string{"agent-engram", "backlogit", "kbdb"} {
 		found := false

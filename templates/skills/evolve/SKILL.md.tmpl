@@ -48,6 +48,8 @@ Invoke when:
 * Insufficiently mature instincts do not get hardened into workflow law
 
 
+Before promotion, run `gsd review escape-prompt --max-tokens 150`, apply the resulting RC-01 checks, and use `gsd review graduate` as a preview; only `gsd review graduate --apply` persists graduation.
+
 ## Model Routing
 
 This skill operates at **Tier 1 (Fast/Cheap)** — promotion decision is low-complexity.

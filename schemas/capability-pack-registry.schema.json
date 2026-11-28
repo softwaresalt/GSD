@@ -45,7 +45,8 @@
             "strict-safety",
             "release-observability",
             "adversarial-review",
-            "kbdb"
+            "kbdb",
+            "testdrive"
           ]
         },
         "title": {

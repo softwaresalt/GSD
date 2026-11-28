@@ -15,6 +15,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/schemacontracts"
 	"gopkg.in/yaml.v3"
 )
 
@@ -52,13 +53,13 @@ func HasConfiguredWorkflowPRMode(workspace string) bool {
 	if uErr := yaml.Unmarshal(raw, &root); uErr != nil {
 		return true
 	}
-	if sv, _ := root["schema_version"].(string); strings.TrimSpace(sv) == "1.5.0" {
+	if sv, _ := root["schema_version"].(string); schemacontracts.SupportsWorkflowRefactorSchemaVersion(strings.TrimSpace(sv)) {
 		return true
 	}
 	if wfRaw, exists := root["workflow"]; exists {
 		if wfMap, ok := wfRaw.(map[string]any); ok {
 			_, hasPRMode := wfMap["pr_mode"]
-			return hasPRMode || strings.TrimSpace(fmt.Sprint(root["schema_version"])) != "1.5.0"
+			return hasPRMode || !schemacontracts.SupportsWorkflowRefactorSchemaVersion(strings.TrimSpace(fmt.Sprint(root["schema_version"])))
 		}
 		return true
 	}
@@ -87,8 +88,8 @@ func ResolveWorkflowPRMode(workspace, override string) (string, error) {
 		sv, _ := root["schema_version"].(string)
 		sv = strings.TrimSpace(sv)
 		if wfRaw, exists := root["workflow"]; exists {
-			if sv != "1.5.0" {
-				return "", fmt.Errorf("%s: top-level workflow block requires schema_version \"1.5.0\" (got %q)", TokenWorkflowPRModeInvalid, sv)
+			if !schemacontracts.SupportsWorkflowRefactorSchemaVersion(sv) {
+				return "", fmt.Errorf("%s: top-level workflow block requires schema_version supporting workflow refactor (got %q)", TokenWorkflowPRModeInvalid, sv)
 			}
 			wfMap, ok := wfRaw.(map[string]any)
 			if !ok {

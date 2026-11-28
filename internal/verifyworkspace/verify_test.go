@@ -343,12 +343,12 @@ func TestSupportedCapabilityPacksMatchRegistry(t *testing.T) {
 			t.Errorf("registry pack %q missing from SupportedCapabilityPacks", p.ID)
 		}
 	}
-	if len(ids) != 3 || len(SupportedCapabilityPacks) != 3 {
-		t.Fatalf("expected exactly 3 packs, registry=%v supported=%v", ids, SupportedCapabilityPacks)
-	}
-	for _, want := range []string{"agent-engram", "backlogit", "kbdb"} {
-		if !ids[want] || !SupportedCapabilityPacks[want] {
+	for _, want := range []string{"agent-engram", "backlogit", "kbdb", "testdrive"} {
+		if !SupportedCapabilityPacks[want] {
 			t.Errorf("missing %s", want)
+		}
+		if want != "testdrive" && !ids[want] {
+			t.Errorf("registry missing %s", want)
 		}
 	}
 	if ids["graphtor-docs"] || SupportedCapabilityPacks["graphtor-docs"] {

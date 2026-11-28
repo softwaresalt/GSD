@@ -286,6 +286,8 @@ When discovery operations are supported:
 5. Use `get_version` to confirm the backlogit version when diagnosing compatibility issues.
 6. Use `export_command_map` to generate a human-readable command reference when onboarding or debugging.
 7. Use `merge_sync` with `dry_run: true` to preview index drift before committing a full sync.
+8. Before authoring a complex `backlogit_query_sql` query, read `.github/instructions/backlogit-sql-schema.instructions.md` for the current cache schema and supported examples.
+9. When inspecting frontmatter field mutability, read `.github/instructions/backlogit-yaml-header-tooling.instructions.md` before changing an artifact.
 
 ## Checkpoint-Recovery / Prune-on-Restore Protocol
 

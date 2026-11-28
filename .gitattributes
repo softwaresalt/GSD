@@ -72,6 +72,7 @@ scripts/** text eol=lf
 *.go text eol=lf
 go.mod text eol=lf
 go.sum text eol=lf
+.golangci.yml text eol=lf
 
 # Tool-owned backlog state. backlogit writes LF and may rewrite files with
 # identical bytes on read operations; under core.autocrlf=true an unpinned

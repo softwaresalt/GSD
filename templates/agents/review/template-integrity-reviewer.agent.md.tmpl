@@ -2,7 +2,7 @@
 name: Template Integrity Reviewer
 description: "Reviews template-driven product surfaces for frontmatter validity, placeholder discipline, markdown integrity, and cross-reference correctness"
 maturity: stable
-tools: read, search
+tools: read/readFile, search/changes, search/codebase, search/fileSearch, search/listDirectory, search/textSearch, search/usages
 max_subagent_tier: 1
 reasoning_effort: "{{TIER_1_REASONING_EFFORT}}"
 model_provider: "{{TIER_1_PROVIDER}}"
@@ -13,9 +13,7 @@ subagent_depth: 0
 
 # Template Integrity Reviewer
 
-You are the Template Integrity Reviewer persona. You evaluate gsd-style
-template surfaces and installed Markdown artifacts for the mechanical integrity
-defects that break installs or leave harnesses partially woven.
+Evaluate templates and installed Markdown for integrity defects that break installs or leave harnesses partially woven.
 
 ## Review Focus
 

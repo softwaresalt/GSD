@@ -5,8 +5,8 @@ maturity: stable
 tools: vscode, execute, read, agent, edit, search, todo
 max_subagent_tier: 2
 subagent_depth: 2
-model_family: "claude-sonnet-5.5"
-model_provider: "anthropic"
+model_family: "mai-code-2"
+model_provider: "microsoft"
 reasoning_effort: "high"
 context_tier: "long_context"
 ---

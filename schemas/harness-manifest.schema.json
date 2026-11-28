@@ -4,10 +4,51 @@
   "description": "Schema for tracking the installed state of a harness in a target workspace",
   "type": "object",
   "required": ["schema_version", "installed_at", "gsd_version", "profile_hash", "primitives_installed", "artifacts"],
+  "allOf": [
+    {
+      "if": {
+        "anyOf": [
+          {
+            "required": ["capability_packs"],
+            "properties": {
+              "capability_packs": {
+                "contains": {
+                  "const": "testdrive"
+                }
+              }
+            }
+          },
+          {
+            "required": ["capability_pack_overlays"],
+            "properties": {
+              "capability_pack_overlays": {
+                "contains": {
+                  "required": ["pack"],
+                  "properties": {
+                    "pack": {
+                      "const": "testdrive"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "then": {
+        "required": ["schema_version"],
+        "properties": {
+          "schema_version": {
+            "const": "1.2.0"
+          }
+        }
+      }
+    }
+  ],
   "properties": {
     "schema_version": {
       "type": "string",
-      "const": "1.1.0"
+      "enum": ["1.0.0", "1.1.0", "1.2.0"]
     },
     "installed_at": {
       "type": "string",
@@ -64,7 +105,7 @@
       "description": "Optional capability packs enabled during installation",
       "items": {
         "type": "string",
-        "enum": ["agent-engram", "backlogit", "browser-verification", "continuous-learning", "strict-safety", "release-observability", "adversarial-review", "kbdb"]
+        "enum": ["agent-engram", "backlogit", "browser-verification", "continuous-learning", "strict-safety", "release-observability", "adversarial-review", "kbdb", "testdrive"]
       }
     },
     "community_templates": {
@@ -112,7 +153,7 @@
         "properties": {
             "pack": {
               "type": "string",
-              "enum": ["agent-engram", "backlogit", "browser-verification", "continuous-learning", "strict-safety", "release-observability", "adversarial-review", "kbdb"]
+              "enum": ["agent-engram", "backlogit", "browser-verification", "continuous-learning", "strict-safety", "release-observability", "adversarial-review", "kbdb", "testdrive"]
             },
           "overlay_targets": {
             "type": "array",

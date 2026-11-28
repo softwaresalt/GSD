@@ -448,6 +448,10 @@ func TestStageEndOfCycleAdversarialReviewContract(t *testing.T) {
 			"split",
 			"plan/{capability_slug}",
 			"one fresh isolated Ship session per shipment",
+			"gh pr create --base",
+			"gh pr merge <plan_pr> --merge",
+			"approved handoff",
+			"Do not route Ship on an open, unapproved, or unmerged Plan PR",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s: missing required clause %q", rel, want)
