@@ -59,18 +59,9 @@ func checkMarkdown(ctx context.Context, workspace, mergeBase string) error {
 		if err != nil {
 			return err
 		}
-		text := strings.ReplaceAll(string(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})), "\r\n", "\n")
-		body := text
-		if strings.HasPrefix(text, "---\n") {
-			parsed := frontmatter.ParseFrontmatter(data, frontmatter.ModeInstalled)
-			if parsed.Error != nil {
-				return fmt.Errorf("%s: %s", rel, parsed.Error.Message)
-			}
-			end := strings.Index(strings.TrimPrefix(text, "---\n"), "\n---\n")
-			if end < 0 {
-				return fmt.Errorf("%s: unterminated frontmatter", rel)
-			}
-			body = strings.TrimPrefix(text, "---\n")[end+5:]
+		body, err := markdownGateBody(data)
+		if err != nil {
+			return fmt.Errorf("%s: %w", rel, err)
 		}
 		inFence, h1 := false, 0
 		for _, line := range strings.Split(body, "\n") {
@@ -86,6 +77,24 @@ func checkMarkdown(ctx context.Context, workspace, mergeBase string) error {
 		}
 	}
 	return nil
+}
+
+func markdownGateBody(data []byte) (string, error) {
+	text := strings.ReplaceAll(string(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})), "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	if len(lines) == 0 || strings.TrimRight(lines[0], " \t") != "---" {
+		return text, nil
+	}
+	parsed := frontmatter.ParseFrontmatter([]byte(text), frontmatter.ModeInstalled)
+	if parsed.Error != nil {
+		return "", fmt.Errorf("frontmatter parse error: %s", parsed.Error.Message)
+	}
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimRight(lines[i], " \t") == "---" {
+			return strings.Join(lines[i+1:], "\n"), nil
+		}
+	}
+	return "", fmt.Errorf("frontmatter parse error: unclosed frontmatter")
 }
 
 func trackedMarkdown(ctx context.Context, workspace, mergeBase string) ([]string, error) {

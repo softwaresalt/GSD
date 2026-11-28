@@ -189,7 +189,10 @@ func TestMarkdownGateRejectsFrontmatterAndCountsBodyH1(t *testing.T) {
 		pass bool
 	}{
 		{name: "frontmatter H1 ignored", data: "---\ntitle: \"# metadata\"\n---\n\n# body\n", pass: true},
+		{name: "whitespace frontmatter H1 ignored", data: "--- \ntitle: \"# metadata\"\n---\t\n\n# body\n", pass: true},
 		{name: "invalid frontmatter", data: "---\ntitle: [unterminated\n---\n\n# body\n", pass: false},
+		{name: "whitespace opening invalid frontmatter", data: "--- \ntitle: [unterminated\n--- \n\n# body\n", pass: false},
+		{name: "whitespace closing invalid frontmatter", data: "---\ntitle: [unterminated\n--- \n\n# body\n", pass: false},
 		{name: "two body H1", data: "---\ntitle: fixture\n---\n\n# one\n# two\n", pass: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
