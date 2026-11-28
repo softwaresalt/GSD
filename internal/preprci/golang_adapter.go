@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/format"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -48,6 +49,39 @@ func (GolangAdapter) RunHostChecks(ctx context.Context, target AdapterTarget, re
 			return report, fmt.Errorf("%s: %s", strings.Join(argv, " "), RedactOutput(result.Stderr))
 		}
 	}
+	if err := CheckCommittedGoFiles(ctx, req.WorkspaceRoot, req.MergeBase); err != nil {
+		report.HostPass = false
+		return report, fmt.Errorf("committed Go format: %w", err)
+	}
+	lintEnv, err := ResolveGolangCILintToolchainEnv(ctx, req.WorkspaceRoot, "golangci-lint")
+	if err != nil {
+		report.HostPass = false
+		return report, err
+	}
+	lint, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{"golangci-lint"}, Argv: []string{"golangci-lint", "run"},
+		Dir: root, Env: lintEnv, WorkspaceRoot: req.WorkspaceRoot,
+	})
+	if err != nil {
+		report.HostPass = false
+		return report, fmt.Errorf("golangci-lint run: %w", err)
+	}
+	if lint.ExitCode != 0 {
+		report.HostPass = false
+		return report, fmt.Errorf("golangci-lint run: %s", RedactOutput(lint.Stderr))
+	}
+	candidate, err := buildCandidateGSDBinary(ctx, req.WorkspaceRoot, root)
+	if err != nil {
+		report.HostPass = false
+		return report, err
+	}
+	if candidate != "" {
+		report.CandidateGSDBinary = candidate
+		if err := RunCandidateTopologyChecks(ctx, req.WorkspaceRoot, candidate); err != nil {
+			report.HostPass = false
+			return report, err
+		}
+	}
 	return report, nil
 }
 
@@ -66,12 +100,93 @@ func (GolangAdapter) RunIsolatedLinuxChecks(ctx context.Context, guest GuestRunn
 		Env: ChildEnvironment(req.WorkspaceRoot), WorkspaceRoot: req.WorkspaceRoot,
 	})
 	report := AdapterReport{AdapterID: "golang", Target: target, IsolatedLinuxStatus: ClassifyLinuxResult(true, result, err)}
+	if err != nil || report.IsolatedLinuxStatus != IsolatedLinuxExecutedPass {
+		return report, err
+	}
+	lintEnv, err := ResolveGolangCILintToolchainEnv(ctx, req.WorkspaceRoot, "golangci-lint")
+	if err != nil {
+		report.IsolatedLinuxStatus = IsolatedLinuxUnavailable
+		return report, err
+	}
+	lint, err := guest.Exec(ctx, GuestExecSpec{
+		Allowlist: []string{"golangci-lint"},
+		Argv:      []string{"golangci-lint", "run"},
+		Dir:       filepath.FromSlash(target.ModuleRootRel),
+		Env:       lintEnv, WorkspaceRoot: req.WorkspaceRoot,
+	})
+	report.IsolatedLinuxStatus = ClassifyLinuxResult(true, lint, err)
 	return report, err
+}
+
+func buildCandidateGSDBinary(ctx context.Context, workspace, moduleRoot string) (string, error) {
+	mod, err := os.ReadFile(filepath.Join(moduleRoot, "go.mod"))
+	if err != nil || !strings.Contains(string(mod), "module github.com/softwaresalt/GSD") {
+		return "", nil
+	}
+	if _, err := os.Stat(filepath.Join(moduleRoot, "cmd", "gsd")); err != nil {
+		return "", fmt.Errorf("candidate gsd source: %w", err)
+	}
+	name := "gsd-preprci"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	output := filepath.Join(workspace, ".gsd", "runtime", "tmp", name)
+	if err := os.MkdirAll(filepath.Dir(output), 0o700); err != nil {
+		return "", err
+	}
+	env := replaceEnvironment(ChildEnvironment(workspace), map[string]string{"GOOS": runtime.GOOS, "GOARCH": runtime.GOARCH})
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{"go"}, Argv: []string{"go", "build", "-o", output, "./cmd/gsd"},
+		Dir: moduleRoot, Env: env, WorkspaceRoot: workspace,
+	})
+	if err != nil {
+		return "", fmt.Errorf("build candidate gsd: %w", err)
+	}
+	if result.ExitCode != 0 {
+		return "", fmt.Errorf("build candidate gsd: %s", RedactOutput(result.Stderr))
+	}
+	return output, nil
+}
+
+func RunCandidateTopologyChecks(ctx context.Context, workspace, candidate string) error {
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{candidate},
+		Argv:      []string{candidate, "gate", "pipeline-topology", "--workspace", workspace, "--mode", "ci", "--json"},
+		Dir:       workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
+	})
+	if err != nil {
+		return fmt.Errorf("candidate gsd topology: %w", err)
+	}
+	if result.ExitCode != 0 {
+		return fmt.Errorf("candidate gsd topology: %s", RedactOutput(result.Stderr))
+	}
+	return nil
+}
+
+func replaceEnvironment(base []string, values map[string]string) []string {
+	out := make([]string, 0, len(base)+len(values))
+	for _, item := range base {
+		name, _, _ := strings.Cut(item, "=")
+		if _, replace := values[name]; !replace {
+			out = append(out, item)
+		}
+	}
+	for name, value := range values {
+		out = append(out, name+"="+value)
+	}
+	return out
 }
 
 func ResolveGolangCILintToolchainEnv(ctx context.Context, workspace, linterPath string) ([]string, error) {
 	if err := gates.ValidateGolangCILintConfig(workspace); err != nil {
 		return nil, err
+	}
+	if !filepath.IsAbs(linterPath) {
+		resolved, err := exec.LookPath(linterPath)
+		if err != nil {
+			return nil, fmt.Errorf("resolve golangci-lint: %w", err)
+		}
+		linterPath = resolved
 	}
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist: []string{"go"}, Argv: []string{"go", "version", "-m", linterPath},
@@ -103,12 +218,19 @@ func CheckCommittedGoFormat(rel string, raw []byte) error {
 }
 
 func CheckCommittedGoFiles(ctx context.Context, workspace, mergeBase string) error {
+	pathsArg := []string{"git", "diff", "--name-only", mergeBase + "..HEAD", "--", "*.go"}
+	if strings.TrimSpace(mergeBase) == "" {
+		pathsArg = []string{"git", "ls-files", "--", "*.go"}
+	}
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
-		Allowlist: []string{"git"}, Argv: []string{"git", "diff", "--name-only", mergeBase + "..HEAD", "--", "*.go"},
+		Allowlist: []string{"git"}, Argv: pathsArg,
 		Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace,
 	})
 	if err != nil {
 		return err
+	}
+	if result.ExitCode != 0 {
+		return fmt.Errorf("list committed Go files: %s", RedactOutput(result.Stderr))
 	}
 	scanner := bufio.NewScanner(strings.NewReader(string(result.Stdout)))
 	for scanner.Scan() {

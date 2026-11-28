@@ -60,11 +60,18 @@ func TestGolangAdapterHonorsIsolatedFullMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guest := &recordingGuest{}
+			if err := os.MkdirAll(tc.request.WorkspaceRoot, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(tc.request.WorkspaceRoot, ".golangci.yml"), []byte("version: \"2\"\nrun:\n  modules-download-mode: readonly\nlinters:\n  exclusions:\n    paths:\n      - \"^references/\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			report, err := adapter.RunIsolatedLinuxChecks(context.Background(), guest, target, tc.request)
 			if err != nil || report.IsolatedLinuxStatus != IsolatedLinuxExecutedPass {
 				t.Fatalf("report=%#v err=%v", report, err)
 			}
-			if len(guest.specs) != 1 || !slices.Equal(guest.specs[0].Argv, tc.wantArgs) {
+			if len(guest.specs) != 2 || !slices.Equal(guest.specs[0].Argv, tc.wantArgs) ||
+				!slices.Equal(guest.specs[1].Argv, []string{"golangci-lint", "run"}) {
 				t.Fatalf("argv=%#v want %#v", guest.specs, tc.wantArgs)
 			}
 		})
