@@ -1255,15 +1255,6 @@ func resolveWorkflowLinuxMode(opts workflowOptions, cfg preprci.PrePRConfig) (bo
 	return enabled || requireRuntime, requireRuntime, nil
 }
 
-func runWorkflowLinuxCI(ctx context.Context, workspace, head, baseRef string, full, requireRuntime bool) (string, error) {
-	cfg, err := preprci.LoadPrePRConfig(workspace)
-	if err != nil {
-		return preprci.IsolatedLinuxUnavailable, err
-	}
-	cfg.RequireLinuxRuntime = cfg.RequireLinuxRuntime || requireRuntime
-	return runWorkflowLinuxCIWithConfig(ctx, workspace, head, baseRef, full, cfg)
-}
-
 func runWorkflowLinuxCIWithConfig(ctx context.Context, workspace, head, baseRef string, full bool, cfg preprci.PrePRConfig) (string, error) {
 	cfg.Full = full
 	snapshot, err := preprci.CreateContainedSnapshot(ctx, workspace, head, cfg)
@@ -1324,12 +1315,6 @@ func runWorkflowLinuxHostCI(ctx context.Context, workspace, snapshot, baseRef st
 		}
 	}
 	return nil
-}
-
-func runWorkflowLinuxCIPreparedGuest(ctx context.Context, workspace, snapshot, baseRef string, full, requireRuntime bool, guest preprci.GuestRunner) (string, error) {
-	return runWorkflowLinuxCIPreparedGuestWithConfig(ctx, workspace, snapshot, baseRef, full, preprci.PrePRConfig{
-		RequireLinuxRuntime: requireRuntime,
-	}, guest)
 }
 
 func runWorkflowLinuxCIPreparedGuestWithConfig(ctx context.Context, workspace, snapshot, baseRef string, full bool, cfg preprci.PrePRConfig, guest preprci.GuestRunner) (string, error) {
