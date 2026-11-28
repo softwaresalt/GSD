@@ -3,8 +3,8 @@ shipment_id: "250-S"
 feature_id: "243-F"
 surface: "cli"
 verdict: "PASS_WITH_FOLLOW_UP"
-last_code_affecting_head: "64b78d4a65663154ccced63c1a370db19c2e9a89"
-observed_revision: "64b78d4a65663154ccced63c1a370db19c2e9a89"
+last_code_affecting_head: "1eb8747e36d50e2c5208fb271355b53674c1734b"
+observed_revision: "1eb8747e36d50e2c5208fb271355b53674c1734b"
 adapter: "command"
 ---
 
@@ -26,6 +26,7 @@ script, schema, and review surfaces. The configured CLI adapter is the validator
 | `close-bundle` | CASCADE, VERIFIED, postcondition pass | PASS |
 | P1 local review-fix delta | Targeted packages and source gates pass | PASS |
 | Pinned `golangci-lint` run | Exit 0 with linter-built Go toolchain | PASS |
+| CI SkillC failure projection | JSON failure body contains task and errors | PASS |
 | Required local Linux guest | WSL2 or Docker runtime executes `go test -race` | UNAVAILABLE; GitHub Actions Linux evidence required |
 | Reconcile post-mode | All manifest members archived; 0 deletions | PASS |
 

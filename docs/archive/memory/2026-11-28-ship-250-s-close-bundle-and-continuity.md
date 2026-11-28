@@ -21,7 +21,7 @@ reported engine `VERIFIED`, exited `0`, and produced
 `post_close.postcondition_verdict: pass`.
 
 The immutable last code-affecting revision is
-`64b78d4a65663154ccced63c1a370db19c2e9a89`. Shipment `250-S` is archived with
+`1eb8747e36d50e2c5208fb271355b53674c1734b`. Shipment `250-S` is archived with
 `archived_status: shipped`, feature `243-F` is archived with
 `archived_status: done`, and all 19 manifest tasks are archived.
 
@@ -55,7 +55,9 @@ fixed whitespace-frontmatter parity at
 `b2ad1c7f8811df3fc5bbde7d7c4dbec911a8e5fc`. The pinned-toolchain lint then
 removed dead Linux-CI wrappers at
 `64b78d4a65663154ccced63c1a370db19c2e9a89`; all predecessor close-evidence
-records remain preserved.
+records remain preserved. GitHub Actions then exposed a SkillC error-format
+regression fixed at
+`1eb8747e36d50e2c5208fb271355b53674c1734b`.
 
 ## Continuity
 

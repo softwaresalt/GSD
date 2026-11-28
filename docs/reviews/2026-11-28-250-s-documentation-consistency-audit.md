@@ -2,7 +2,7 @@
 shipment_id: "250-S"
 feature_id: "243-F"
 audit_outcome: "AUDIT_FINDINGS_RESOLVED"
-observed_revision: "64b78d4a65663154ccced63c1a370db19c2e9a89"
+observed_revision: "1eb8747e36d50e2c5208fb271355b53674c1734b"
 candidate_kind: "Phase 2 closure delta"
 ---
 
@@ -27,8 +27,10 @@ mutable closure-facing records, preserved each predecessor evidence record,
 normalized the closure bytes, repaired the parser parity, and re-ran both
 guarded reanchors. A pinned-toolchain lint run then found dead Linux CI wrappers;
 they were removed at `64b78d4a65663154ccced63c1a370db19c2e9a89` and the third
-guarded reanchor preserved the full predecessor chain. No out-of-scope
-documentation finding remained.
+guarded reanchor preserved the full predecessor chain. GitHub Actions then
+exposed a non-JSON SkillC failure path; that C1 defect was fixed and reanchored
+at `1eb8747e36d50e2c5208fb271355b53674c1734b`. No out-of-scope documentation
+finding remained.
 The current closure artifacts identify the immutable observed revision, use the
 canonical in-branch closure path, distinguish `in_branch_closed` from PR merge
 state, and carry a consistent `READY` / `done` / `cascade` status tuple.
