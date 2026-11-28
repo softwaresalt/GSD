@@ -36,7 +36,7 @@ func RunGenericCIGates(ctx context.Context, workspace, mergeBase string) (Generi
 		report.Pass = false
 		report.Errors = append(report.Errors, err.Error())
 	}
-	if err := checkLineHygiene(ctx, workspace); err != nil {
+	if err := checkLineHygiene(ctx, workspace, mergeBase); err != nil {
 		report.Pass = false
 		report.Errors = append(report.Errors, err.Error())
 	}
@@ -78,39 +78,52 @@ func checkMarkdown(ctx context.Context, workspace, mergeBase string) error {
 }
 
 func trackedMarkdown(ctx context.Context, workspace, mergeBase string) ([]string, error) {
-	args := []string{"git", "ls-files", "--", "**/*.md"}
+	return changedTrackedFiles(ctx, workspace, mergeBase, "**/*.md")
+}
+
+func changedTrackedFiles(ctx context.Context, workspace, mergeBase string, pathspec ...string) ([]string, error) {
+	args := []string{"git", "diff", "--name-only", "-z"}
+	if strings.TrimSpace(mergeBase) == "" || strings.EqualFold(mergeBase, "HEAD") {
+		args = append([]string{"git", "ls-files", "-z"}, pathspec...)
+	} else {
+		args = append(args, mergeBase+"...HEAD", "--")
+		args = append(args, pathspec...)
+	}
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{Allowlist: []string{"git"}, Argv: args, Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace})
 	if err != nil {
 		return nil, err
 	}
 	if result.ExitCode != 0 {
-		return nil, fmt.Errorf("git ls-files: %s", RedactOutput(result.Stderr))
+		return nil, fmt.Errorf("git changed-files: %s", RedactOutput(result.Stderr))
 	}
-	return strings.Fields(string(result.Stdout)), nil
+	raw := bytes.Split(result.Stdout, []byte{0})
+	paths := make([]string, 0, len(raw))
+	for _, rel := range raw {
+		if len(rel) != 0 {
+			paths = append(paths, string(rel))
+		}
+	}
+	return paths, nil
 }
 
-func checkLineHygiene(ctx context.Context, workspace string) error {
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
-		Allowlist: []string{"git"}, Argv: []string{"git", "ls-files", "-z"},
-		Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace,
-	})
+func checkLineHygiene(ctx context.Context, workspace, mergeBase string) error {
+	paths, err := changedTrackedFiles(ctx, workspace, mergeBase)
 	if err != nil {
 		return err
 	}
-	for _, rel := range bytes.Split(result.Stdout, []byte{0}) {
-		if len(rel) == 0 {
+	for _, path := range paths {
+		if path == "" {
 			continue
 		}
-		path := string(rel)
 		data, err := readCommittedFile(ctx, workspace, path)
 		if err != nil {
 			return err
 		}
 		if bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}) || !utf8.Valid(data) {
-			return fmt.Errorf("%s: invalid UTF-8/BOM", rel)
+			return fmt.Errorf("%s: invalid UTF-8/BOM", path)
 		}
 		if bytes.Contains(data, []byte{'\r'}) {
-			return fmt.Errorf("%s: CR byte in committed blob", rel)
+			return fmt.Errorf("%s: CR byte in committed blob", path)
 		}
 	}
 	return nil

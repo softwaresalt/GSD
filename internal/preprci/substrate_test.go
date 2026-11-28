@@ -3,6 +3,7 @@ package preprci
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -67,6 +68,69 @@ func TestPrePRCISubstrateSnapshotLifecycle(t *testing.T) {
 	if _, err := CreateContainedSnapshot(context.Background(), ws, "HEAD", PrePRConfig{}); err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}
+}
+
+func TestGenericCIGatesScopeToCandidateDelta(t *testing.T) {
+	ws := t.TempDir()
+	for _, argv := range [][]string{
+		{"git", "init", "-q"},
+		{"git", "config", "user.email", "test@example.invalid"},
+		{"git", "config", "user.name", "Test"},
+	} {
+		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+			Allowlist: []string{"git"}, Argv: argv, Dir: ws, Env: os.Environ(), WorkspaceRoot: ws,
+		})
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("%v: %v %s", argv, err, result.Stderr)
+		}
+	}
+	for rel, content := range map[string]string{
+		"legacy.md":   "## no historical H1\n",
+		"legacy.bin":  "historical\r\n",
+		"changed.txt": "before\n",
+	} {
+		if err := os.WriteFile(filepath.Join(ws, rel), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, argv := range [][]string{{"git", "add", "."}, {"git", "commit", "-m", "baseline"}} {
+		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+			Allowlist: []string{"git"}, Argv: argv, Dir: ws, Env: os.Environ(), WorkspaceRoot: ws,
+		})
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("%v: %v %s", argv, err, result.Stderr)
+		}
+	}
+	base := gitSkillCPath(t, ws, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(ws, "changed.txt"), []byte("after\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "current.md"), []byte("# current\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, argv := range [][]string{{"git", "add", "."}, {"git", "commit", "-m", "candidate"}} {
+		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+			Allowlist: []string{"git"}, Argv: argv, Dir: ws, Env: os.Environ(), WorkspaceRoot: ws,
+		})
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("%v: %v %s", argv, err, result.Stderr)
+		}
+	}
+	report, err := RunGenericCIGates(context.Background(), ws, base)
+	if err != nil || !report.Pass {
+		t.Fatalf("delta-scoped report=%#v err=%v", report, err)
+	}
+}
+
+func gitSkillCPath(t *testing.T, workspace string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = workspace
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func TestTarSymlinkAndOptionInjectionRefusal(t *testing.T) {
