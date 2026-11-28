@@ -21,7 +21,7 @@ reported engine `VERIFIED`, exited `0`, and produced
 `post_close.postcondition_verdict: pass`.
 
 The immutable last code-affecting revision is
-`1eb8747e36d50e2c5208fb271355b53674c1734b`. Shipment `250-S` is archived with
+`03d8f91adee5f94cdc181dc81eaf9fe407598f35`. Shipment `250-S` is archived with
 `archived_status: shipped`, feature `243-F` is archived with
 `archived_status: done`, and all 19 manifest tasks are archived.
 
@@ -58,6 +58,9 @@ removed dead Linux-CI wrappers at
 records remain preserved. GitHub Actions then exposed a SkillC error-format
 regression fixed at
 `1eb8747e36d50e2c5208fb271355b53674c1734b`.
+Copilot round one found schema consumer selection and PR harvest repository
+argument gaps; both were fixed at
+`03d8f91adee5f94cdc181dc81eaf9fe407598f35`.
 
 ## Continuity
 
