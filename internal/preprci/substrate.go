@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +30,8 @@ type GuestRunner interface {
 
 type nativeLinuxGuestRunner struct{}
 
+var execGuestFixedArgv = ops.ExecFixedArgv
+
 func (nativeLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
 	return ops.ExecFixedArgv(ctx, spec)
 }
@@ -50,17 +54,51 @@ func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.
 	if err != nil {
 		return ops.ExecResult{}, err
 	}
+	dir, err := ops.ResolveContainedPath(root, spec.Dir)
+	if err != nil {
+		return ops.ExecResult{}, err
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return ops.ExecResult{}, err
+	}
+	guestRoot := path.Join("/tmp", "gsd-ci-"+guestPathID(root))
+	guestDir := path.Join(guestRoot, filepath.ToSlash(rel))
+	copySpec := ops.ExecSpec{Allowlist: []string{r.executable}, Dir: r.hostRoot, Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot}
+	if result, err := r.execGuestCopy(ctx, copySpec, guestRoot, linuxRoot); err != nil || result.ExitCode != 0 {
+		return result, guestCommandError("prepare WSL snapshot", result, err)
+	}
+	defer func() {
+		_, _ = r.execWSL(ctx, copySpec, "--exec", "rm", "-rf", guestRoot)
+	}()
 	argv := []string{r.executable}
 	if r.distro != "" {
 		argv = append(argv, "--distribution", r.distro)
 	}
-	argv = append(argv, "--cd", root, "--exec", "env")
-	argv = append(argv, containedGuestEnvironment(linuxRoot)...)
+	argv = append(argv, "--cd", guestDir, "--exec", "env")
+	argv = append(argv, containedGuestEnvironment(guestRoot, spec.Env)...)
 	argv = append(argv, spec.Argv...)
-	return ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	return execGuestFixedArgv(ctx, ops.ExecSpec{
 		Allowlist: []string{r.executable}, Argv: argv, Dir: r.hostRoot,
 		Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot,
 	})
+}
+
+func (r wslLinuxGuestRunner) execGuestCopy(ctx context.Context, spec ops.ExecSpec, guestRoot, linuxRoot string) (ops.ExecResult, error) {
+	if result, err := r.execWSL(ctx, spec, "--exec", "mkdir", "-p", guestRoot); err != nil || result.ExitCode != 0 {
+		return result, guestCommandError("mkdir WSL snapshot", result, err)
+	}
+	return r.execWSL(ctx, spec, "--exec", "cp", "-a", linuxRoot+"/.", guestRoot)
+}
+
+func (r wslLinuxGuestRunner) execWSL(ctx context.Context, spec ops.ExecSpec, args ...string) (ops.ExecResult, error) {
+	argv := []string{r.executable}
+	if r.distro != "" {
+		argv = append(argv, "--distribution", r.distro)
+	}
+	argv = append(argv, args...)
+	spec.Argv = argv
+	return execGuestFixedArgv(ctx, spec)
 }
 
 type dockerLinuxGuestRunner struct {
@@ -84,20 +122,72 @@ func (r dockerLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (o
 	}
 	guestRoot := "/workspace"
 	guestDir := path.Join(guestRoot, filepath.ToSlash(rel))
+	volume := "gsd-ci-" + guestPathID(root)
+	copyID, err := r.prepareDockerVolume(ctx, volume, root)
+	if err != nil {
+		return ops.ExecResult{}, err
+	}
+	defer func() {
+		_, _ = r.execDocker(ctx, "rm", "-f", copyID)
+		_, _ = r.execDocker(ctx, "volume", "rm", "-f", volume)
+	}()
 	argv := []string{
 		r.executable, "run", "--rm", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-		"--pids-limit=512", "--mount", "type=bind,src=" + root + ",dst=" + guestRoot,
+		"--pids-limit=512", "--mount", "type=volume,src=" + volume + ",dst=" + guestRoot,
 		"--workdir", guestDir,
 	}
-	for _, assignment := range containedGuestEnvironment(guestRoot) {
+	for _, assignment := range containedGuestEnvironment(guestRoot, spec.Env) {
 		argv = append(argv, "--env", assignment)
 	}
 	argv = append(argv, r.image)
 	argv = append(argv, spec.Argv...)
-	return ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	return execGuestFixedArgv(ctx, ops.ExecSpec{
 		Allowlist: []string{r.executable}, Argv: argv, Dir: r.hostRoot,
 		Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot,
 	})
+}
+
+func (r dockerLinuxGuestRunner) prepareDockerVolume(ctx context.Context, volume, root string) (string, error) {
+	if result, err := r.execDocker(ctx, "volume", "create", volume); err != nil || result.ExitCode != 0 {
+		return "", guestCommandError("create Docker volume", result, err)
+	}
+	result, err := r.execDocker(ctx, "create", "--mount", "type=volume,src="+volume+",dst=/workspace", r.image, "true")
+	if err != nil || result.ExitCode != 0 {
+		_, _ = r.execDocker(ctx, "volume", "rm", "-f", volume)
+		return "", guestCommandError("create Docker copy container", result, err)
+	}
+	containerID := strings.TrimSpace(string(result.Stdout))
+	if containerID == "" {
+		_, _ = r.execDocker(ctx, "volume", "rm", "-f", volume)
+		return "", errors.New("create Docker copy container returned no ID")
+	}
+	result, err = r.execDocker(ctx, "cp", root+"/.", containerID+":/workspace")
+	if err != nil || result.ExitCode != 0 {
+		_, _ = r.execDocker(ctx, "rm", "-f", containerID)
+		_, _ = r.execDocker(ctx, "volume", "rm", "-f", volume)
+		return "", guestCommandError("copy snapshot into Docker volume", result, err)
+	}
+	return containerID, nil
+}
+
+func (r dockerLinuxGuestRunner) execDocker(ctx context.Context, args ...string) (ops.ExecResult, error) {
+	argv := append([]string{r.executable}, args...)
+	return execGuestFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{r.executable}, Argv: argv, Dir: r.hostRoot,
+		Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot,
+	})
+}
+
+func guestPathID(root string) string {
+	sum := sha256.Sum256([]byte(root))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+func guestCommandError(action string, result ops.ExecResult, err error) error {
+	if err != nil {
+		return fmt.Errorf("%s: %w", action, err)
+	}
+	return fmt.Errorf("%s: exit %d: %s", action, result.ExitCode, RedactOutput(result.Stderr))
 }
 
 func canonicalGuestSpecRoot(spec GuestExecSpec) (string, error) {
@@ -114,9 +204,9 @@ func canonicalGuestSpecRoot(spec GuestExecSpec) (string, error) {
 	return filepath.Clean(root), nil
 }
 
-func containedGuestEnvironment(root string) []string {
+func containedGuestEnvironment(root string, inherited []string) []string {
 	tmp := path.Join(root, ".gsd/runtime/tmp")
-	return []string{
+	env := []string{
 		"HOME=" + path.Join(tmp, "home"),
 		"TEMP=" + tmp,
 		"TMP=" + tmp,
@@ -128,6 +218,13 @@ func containedGuestEnvironment(root string) []string {
 		"GOLANGCI_LINT_CACHE=" + path.Join(tmp, "golangci-lint"),
 		"GIT_CEILING_DIRECTORIES=" + root,
 	}
+	for _, assignment := range inherited {
+		name, _, _ := strings.Cut(assignment, "=")
+		if name == "GOTOOLCHAIN" || name == "GOSUMDB" {
+			env = append(env, assignment)
+		}
+	}
+	return env
 }
 
 func windowsPathToWSL(value string) (string, error) {
@@ -407,8 +504,33 @@ func CreateContainedSnapshot(ctx context.Context, workspace, ref string, cfg Pre
 	if err := os.MkdirAll(filepath.Join(dest, ".gsd", "runtime", "tmp"), 0o700); err != nil {
 		return "", err
 	}
+	if err := initializeSnapshotRepository(ctx, dest); err != nil {
+		return "", err
+	}
 	cleanup = false
 	return dest, nil
+}
+
+func initializeSnapshotRepository(ctx context.Context, root string) error {
+	for _, argv := range [][]string{
+		{"git", "init", "-q", "-b", "main"},
+		{"git", "config", "user.email", "preprci@localhost"},
+		{"git", "config", "user.name", "GSD Pre-PR CI"},
+		{"git", "add", "-A"},
+		{"git", "commit", "-qm", "candidate snapshot"},
+	} {
+		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+			Allowlist: []string{"git"}, Argv: argv, Dir: root,
+			Env: gates.SanitizedGitEnv(), WorkspaceRoot: root,
+		})
+		if err != nil {
+			return fmt.Errorf("initialize candidate snapshot: %w", err)
+		}
+		if result.ExitCode != 0 {
+			return fmt.Errorf("initialize candidate snapshot %q: %s", strings.Join(argv, " "), RedactOutput(result.Stderr))
+		}
+	}
+	return nil
 }
 
 func extractTarContained(tarPath, dest string) error {

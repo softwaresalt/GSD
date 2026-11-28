@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -101,6 +103,102 @@ func TestIsolatedLinuxClassification(t *testing.T) {
 	}
 	if got := ClassifyLinuxResult(true, ops.ExecResult{}, os.ErrNotExist); got != IsolatedLinuxUnavailable {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestWSLGuestUsesNativeCopyAndModuleRoot(t *testing.T) {
+	ws := t.TempDir()
+	module := filepath.Join(ws, "nested", "module")
+	if err := os.MkdirAll(module, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := execGuestFixedArgv
+	t.Cleanup(func() { execGuestFixedArgv = original })
+	var calls []ops.ExecSpec
+	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		calls = append(calls, spec)
+		return ops.ExecResult{}, nil
+	}
+	runner := wslLinuxGuestRunner{executable: "wsl.exe", hostRoot: ws}
+	_, err := runner.Exec(context.Background(), GuestExecSpec{
+		WorkspaceRoot: ws, Dir: filepath.FromSlash("nested/module"),
+		Env: ChildEnvironment(ws), Argv: []string{"go", "test", "./..."},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var copied, ranModule bool
+	for _, call := range calls {
+		joined := strings.Join(call.Argv, " ")
+		if slices.Contains(call.Argv, "cp") && strings.Contains(joined, "/mnt/") {
+			copied = true
+		}
+		for i := range call.Argv {
+			if call.Argv[i] == "--cd" && i+1 < len(call.Argv) &&
+				strings.HasSuffix(filepath.ToSlash(call.Argv[i+1]), "/nested/module") {
+				ranModule = true
+			}
+		}
+	}
+	if !copied || !ranModule {
+		argv := make([][]string, len(calls))
+		for i := range calls {
+			argv[i] = calls[i].Argv
+		}
+		t.Fatalf("WSL calls did not copy into native tmpfs and select module root: %#v", argv)
+	}
+}
+
+func TestDockerGuestUsesVolumeCopyNotHostBind(t *testing.T) {
+	ws := t.TempDir()
+	module := filepath.Join(ws, "nested", "module")
+	if err := os.MkdirAll(module, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := execGuestFixedArgv
+	t.Cleanup(func() { execGuestFixedArgv = original })
+	var calls []ops.ExecSpec
+	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		calls = append(calls, spec)
+		result := ops.ExecResult{}
+		if len(spec.Argv) > 1 && spec.Argv[1] == "create" {
+			result.Stdout = []byte("container-id\n")
+		}
+		return result, nil
+	}
+	runner := dockerLinuxGuestRunner{executable: "docker.exe", image: "golang:test", hostRoot: ws}
+	_, err := runner.Exec(context.Background(), GuestExecSpec{
+		WorkspaceRoot: ws, Dir: filepath.FromSlash("nested/module"),
+		Env: ChildEnvironment(ws), Argv: []string{"go", "test", "./..."},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var copied, volumeRun, moduleDir bool
+	for _, call := range calls {
+		joined := strings.Join(call.Argv, " ")
+		if slices.Contains(call.Argv, "cp") {
+			copied = true
+		}
+		if slices.Contains(call.Argv, "run") && strings.Contains(joined, "type=volume") {
+			volumeRun = true
+		}
+		if strings.Contains(joined, "type=bind") {
+			t.Fatalf("host bind mount used: %q", joined)
+		}
+		for i := range call.Argv {
+			if call.Argv[i] == "--workdir" && i+1 < len(call.Argv) &&
+				call.Argv[i+1] == "/workspace/nested/module" {
+				moduleDir = true
+			}
+		}
+	}
+	if !copied || !volumeRun || !moduleDir {
+		argv := make([][]string, len(calls))
+		for i := range calls {
+			argv[i] = calls[i].Argv
+		}
+		t.Fatalf("Docker calls did not volume-copy and select module root: %#v", argv)
 	}
 }
 

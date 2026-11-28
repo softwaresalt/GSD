@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -56,7 +54,7 @@ func checkMarkdown(ctx context.Context, workspace, mergeBase string) error {
 			continue
 		}
 		seen[rel] = true
-		data, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(rel)))
+		data, err := readCommittedFile(ctx, workspace, rel)
 		if err != nil {
 			return err
 		}
@@ -103,7 +101,8 @@ func checkLineHygiene(ctx context.Context, workspace string) error {
 		if len(rel) == 0 {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(string(rel))))
+		path := string(rel)
+		data, err := readCommittedFile(ctx, workspace, path)
 		if err != nil {
 			return err
 		}
@@ -115,4 +114,18 @@ func checkLineHygiene(ctx context.Context, workspace string) error {
 		}
 	}
 	return nil
+}
+
+func readCommittedFile(ctx context.Context, workspace, rel string) ([]byte, error) {
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{"git"}, Argv: []string{"git", "show", "HEAD:" + rel},
+		Dir: workspace, Env: gates.SanitizedGitEnv(), WorkspaceRoot: workspace,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if result.ExitCode != 0 {
+		return nil, fmt.Errorf("git show HEAD:%s: %s", rel, RedactOutput(result.Stderr))
+	}
+	return result.Stdout, nil
 }
