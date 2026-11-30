@@ -14,19 +14,52 @@ attempts:
       p1_open: 0
       plan_revision: 2
       verdict: PASS
+    - artifact: docs/reviews/2026-11-29-single-binary-install-bootstrap-plan-review.md
+      attempt: 3
+      dispatch_mode: multi-agent
+      p0_open: 0
+      p1_open: 0
+      plan_revision: 3
+      verdict: PASS
 latest_artifact: docs/reviews/2026-11-29-single-binary-install-bootstrap-plan-review.md
-latest_attempt: 2
+latest_attempt: 3
 p0_open: 0
 p1_open: 0
 plan_id: single-binary-install-bootstrap
 plan_path: docs/plans/2026-11-29-single-binary-install-bootstrap-plan.md
-plan_revision: 2
+plan_revision: 3
 verdict: PASS
 ---
 
 # Single-Binary Install Bootstrap Plan Review
 
 ## Latest Review Summary
+
+### Plan Review (Pass 3 — Operator-Authorized Scope Addition Delta Review)
+
+* `dispatch_mode: multi-agent`
+* `decision: PASS`
+* **Attempt**: `3` (reviewed `plan_revision: 3`, targeted `rubber-duck` + multi-model delta pass on operator-authorized Wave 1 scope addition `U16` / `244.016-T` from intake stash `4B6FFB62`)
+* **Open Counts**: `P0: 0`, `P1: 0`, `P2: 0` (all Pass 3 `Architecture Strategist` and `Security Lens Reviewer` delta findings folded in place into `revision: 3`)
+* **Plan Hardening Check (`P-006`)**: Required (`Requires plan hardening: yes`) and satisfied (`INV-SC-1`..`INV-SC-5`, Principle VIII `careful` + `freeze-scope` execution posture, and closed-enum `ProposedAction` / `ActionRisk` / `ActionResult` ledger `PA-1`..`PA-7` with boolean `approval_required` and `ActionResult: approved`).
+* **Learnings Mapping Parity**: Verified exact `10` unique `docs/compound/` learnings mapped `1:1` across Plan frontmatter `compound_refs` and `Plan Hardening §2`.
+* **Capability Posture (`P-012`)**: `TOOL_OK: reviewer-subagent-dispatch` (`dispatch_mode: multi-agent` across `Architecture Strategist` on `anchor_review` `gpt-6.2-sol`, `Security Lens Reviewer`, and `Scope Boundary Auditor`, plus `rubber-duck` and full rubric delta checks); `ENGRAM_DEGRADED` and `KBDB_UNAVAILABLE` declared and handled via direct `docs/compound/` and repository reads.
+* `plan_graph_digest_sha256: d35c28a989e0b3f347bb68e4bd580be88db3695f9eb7b7bb047ee83e954d5ef4`
+
+#### Persona Coverage & Consensus (`Pass 3` Delta on `U16` / `4B6FFB62`)
+
+| Persona | Route / Mode | Pass 3 Delta Verdict | Resolution Summary |
+|---|---|---|---|
+| `Architecture Strategist` | Subagent (`anchor_review`: `gpt-6.2-sol`, `high`) | `Unique` delta catches folded in place -> `0` open `P0`/`P1` | Caught two critical Wave 1 execution invariants and one `U10` refresh nuance, all folded into `revision: 3`: (1) added `internal/startupscript/startup_temp_reroute_test.go` (`installWindowsStartupFixtures`) to `U16`'s 8-file budget alongside `mcp_runtime_test.go` and `start_ps1_test.go` so `go test ./internal/startupscript/...` passes `100%` on Windows; (2) kept `start.ps1`'s LF SHA-256 refresh in `.gsd/harness-manifest.yaml` in downstream Wave 8 `U13` (`244.013-T`, blocked on `U16` alongside `U14`) rather than `U16` so `U16`'s deleted `tools/mcp/{install.ps1,package.json}` paths resolve cleanly via `workflow_cmd.go`'s non-manifest `MISSING`-blob digest branch instead of failing `gates.ComputeOwnedPathsDigest` (`git show HEAD:<rel>`), while `gsd verify-workspace --workspace .` already exits `0` (`0` blockers) at Wave 1; and (3) explicitly preserved custom dogfood `start.{ps1,sh}` scripts in `U10` when `isGSDHome(wsAbs)` is true. |
+| `Security Lens Reviewer` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`, `0 P2`, `1 P3` folded) | Verified `.bin/` `.gitignore` containment of `.bin/mcp/`, preserved Bun `--no-install` + `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0` + `-PathType Leaf` fail-closed preflight in `TestWorkspaceMCPLocalExecutables` and `TestWorkspaceStartupLocalSidecars`, P-011 isolation of the 6 `references/*` submodule gitlinks, and closed-enum `PA-7` (`ActionRisk: destructive`, `approval_required: true`, `ActionResult: approved`); folded `P3` updating `Plan Hardening §5` summary to `PA-1..PA-7`. |
+| `Scope Boundary Auditor` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`, `0 P2`, `0 P3`) | Verified `100%` alignment with operator intake `4B6FFB62`, valid `harness-surface:none` + `batch-homogeneity:mechanical` (`complexity: low`, `size: XS`, zero production Go source files, `8 <= 25` files under `ART-02`), zero YAGNI/scope creep, and `references/*` P-011 isolation. |
+| `Rubber-Duck` & Coupled Rubric Delta Check (`Constitution`, `Parity`, `Learnings`, `Go`, `Template`) | Deterministic gates + inline rubric pass | `PASS` (`0` findings) | `gsd gate cadence-check --mode plan-simulation --phase pre_approval` passed (`16` tasks), `gsd gate pre-review --base main` (`ART-01`, `ART-02`, `DOC-01`, `PAR-01`, `RC-01`) reported `0` findings, `gsd gate line-endings --base main` reported `0` violations, and `U1`..`U16` headings align `1:1` with harvested task titles for `pre_claim` reconciliation. |
+
+#### Harvest Admission Gate
+
+* `HARVEST_ADMITTED`: `verdict: PASS` recorded at `latest_attempt: 3` matching current frontmatter `revision: 3` (`plan_revision: 3`) with `dispatch_mode: multi-agent` (`p0_open: 0`, `p1_open: 0`).
+
+## Pass 2 Historical Record (Attempt 2 — PASS)
 
 ### Plan Review (Pass 2 — Targeted Delta & Multi-Model Consensus)
 
@@ -37,7 +70,7 @@ verdict: PASS
 * **Plan Hardening Check (`P-006`)**: Required (`Requires plan hardening: yes`) and satisfied (`INV-SC-1`..`INV-SC-5`, Principle VIII `careful` + `freeze-scope` execution posture, and closed-enum `ProposedAction` / `ActionRisk` / `ActionResult` ledger `PA-1`..`PA-6` with boolean `approval_required` and `ActionResult: approved`).
 * **Learnings Mapping Parity**: Verified exact `10` unique `docs/compound/` learnings mapped `1:1` across Plan frontmatter `compound_refs` and `Plan Hardening §2`.
 * **Capability Posture (`P-012`)**: `TOOL_OK: reviewer-subagent-dispatch` (`dispatch_mode: multi-agent` across 8 leaf personas including `anchor_review` on `gpt-6.2-sol`); `ENGRAM_DEGRADED` and `KBDB_UNAVAILABLE` declared and handled via direct `docs/compound/` and repository reads.
-* `plan_graph_digest_sha256: 1afb79543fbab47b1eb4308c820c8cf4dc56a497b91c053a1f525088f9b7e9cc`
+* `pass2_graph_digest`: `1afb79543fbab47b1eb4308c820c8cf4dc56a497b91c053a1f525088f9b7e9cc`
 
 #### Persona Coverage & Consensus (`Pass 2`)
 

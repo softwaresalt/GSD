@@ -1,7 +1,7 @@
 ---
 plan_id: "single-binary-install-bootstrap"
-revision: 2
-plan_revision: 2
+revision: 3
+plan_revision: 3
 title: "Single-Binary Customer gsd install Bootstrap, .bin/ Capability-Pack Provisioning, v1.13.0+ Floor Supportability, and TUI-Ready Engine"
 doc_type: "plan"
 source: "docs/product-specs/2026-11-29-single-binary-install-bootstrap-intent.md"
@@ -13,6 +13,7 @@ plan_hardening_status: "hardened"
 workflow_pr_mode: "combined"
 stash_entries:
   - "13A813D4"
+  - "4B6FFB62"
 compound_refs:
   - "docs/compound/2026-08-30-157-s-149-f-schema-mutation-in-place-third-occurrence.md"
   - "docs/compound/2026-10-05-windows-realpath-containment-short-names-and-case-sensitive-dirs.md"
@@ -28,6 +29,7 @@ review_manifest: docs/reviews/2026-11-29-single-binary-install-bootstrap-plan-re
 source_history:
   - "review attempt 1: FAIL (plan revision 1) -\u003e docs/reviews/2026-11-29-single-binary-install-bootstrap-plan-review.md"
   - "review attempt 2: PASS (plan revision 2) -\u003e docs/reviews/2026-11-29-single-binary-install-bootstrap-plan-review.md"
+  - "review attempt 3: PASS (plan revision 3) -\u003e docs/reviews/2026-11-29-single-binary-install-bootstrap-plan-review.md"
 ---
 
 # Implementation Plan: Single-Binary Customer `gsd install` Bootstrap, `.bin/` Capability-Pack Provisioning, `v1.13.0+` Baseline Supportability & TUI-Ready Engine
@@ -54,16 +56,16 @@ Origin specification: `docs/product-specs/2026-11-29-single-binary-install-boots
 | **R2 / AC4** | Harden `.github/workflows/release.yml` (drop unused `id-token: write`, add `-trimpath` to cross-OS `go build` invocations, pass `VERSION` via `env:`, and run isolated `--offline --home` bootstrap + no-`--home` self-discovery smoke check) | `U12` |
 | **R3 / AC2, AC5** | Declarative `runtime_distribution` schema + registry metadata + parity-tested compiled fallback catalog and stdlib provisioner installing `backlogit` (`1.13.0+`), `engram` (`0.3.0-rc.1+`, preferring stable `>= 0.3.0`), and `kbdb` (`0.3.1+`, `kbdb-*` then `graphtor-docs-*` -> `.bin/kbdb(.exe)`) into `<workspace>/.bin/` with `git ls-files` tracked-binary refusal, mandatory SHA-256 + header verification, Windows `.exe.old` move-aside, `>= baseline` retention, `--offline`, and `--skip-pack-binaries` | `U1`, `U2`, `U6`, `U8`, `U9` |
 | **R4 / AC6** | Replace exact `"1.13"` matching with `"1.13+"` (`>= 1.13.0, < 2.0.0` same-major released SemVer floor) across `engine_registry.go`, `engine_registry_test.go`, `shipmentclose_test.go`, policy/reconcile/config templates & mirrors, `.gsd/config.yaml`, `.gsd/harness-manifest.yaml`, compatibility/verification docs, and `2026-09-29` compound runbook while preserving exact, `min_version`/`min_cascade_version`, and empty-slice `[]` overrides | `U3`, `U13`, `U14`, `U15` |
-| **R5 / AC7, AC8, AC9** | Harden `LoadEnvLocal`; write `.gitignore` (`.bin/`, `/.env`, `/.env.*`, `!/.env.example`, `.gsd/backups/`, `.gsd/*`) first; render create-only `.env.local` (`0600`), `start.ps1`/`start.sh` (preserving custom tails), and non-destructive `.mcp.json` (`x-kbdb-managed: true`, accepting `./.bin/gsd` in `TestOperationSubstrateActivationContract`); default `--register` to `workspace` across `install` & `update` seeding only the 8 universal `.github/` bootstrap files; enforce workspace-contained `vscode` & `setup-*` universal allowlist + checked UTC `Z` backups | `U5`, `U7`, `U8`, `U10`, `U13`, `U14`, `U15` |
+| **R5 / AC7, AC8, AC9** | Harden `LoadEnvLocal`; write `.gitignore` (`.bin/`, `/.env`, `/.env.*`, `!/.env.example`, `.gsd/backups/`, `.gsd/*`, removing obsolete `tools/mcp/*` rules) first; render create-only `.env.local` (`0600`), `start.ps1`/`start.sh` (preserving custom tails), and non-destructive `.mcp.json` (`x-kbdb-managed: true`, accepting `./.bin/gsd` in `TestOperationSubstrateActivationContract`, and consolidating dogfood workspace MCP runtime from `tools/mcp` to `.bin/mcp` across `.mcp.json`, `start.ps1`, `internal/startupscript/*_test.go`, and `.gsd/harness-manifest.yaml`); default `--register` to `workspace` across `install` & `update` seeding only the 8 universal `.github/` bootstrap files; enforce workspace-contained `vscode` & `setup-*` universal allowlist + checked UTC `Z` backups | `U5`, `U7`, `U8`, `U10`, `U13`, `U14`, `U15`, `U16` |
 | **R6 / AC10** | Factor `internal/deploy` into `InspectWorkspace -> BuildBootstrapPlan -> ExecuteBootstrapPlan` (`BootstrapPlan` as sole execution authority, zero raw operator content in JSON reports, structured JSON on failure exits) with `ChecklistPrompter` and `InstallObserver` interfaces and zero new third-party dependencies in `go.mod` | `U7`, `U8`, `U11` |
 
 ---
 
-## Implementation Units (`15` Width-Isolated Tasks Across `9` Waves)
+## Implementation Units (`16` Width-Isolated Tasks Across `9` Waves)
 
-Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`), carries `harness-surface:harness-architect`, and leaves `go test ./...` green and hermetic at its commit boundary. Homogeneous template/mirror (`U13`, `10` files) and documentation (`U15`, `7` files) tasks carry `batch-homogeneity:mechanical` and `complexity: low`. Zero tasks mix Go source, JSON schemas, templates/mirrors, CI workflows, `.gsd/` dogfood config, and documentation.
+Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`), carries `harness-surface:harness-architect`, and leaves `go test ./...` green and hermetic at its commit boundary. Homogeneous template/mirror (`U13`, `10` files), documentation (`U15`, `7` files), and dogfood `.bin/mcp` consolidation (`U16`, `8` non-production config/script/deletion/`*_test.go` files) tasks carry `batch-homogeneity:mechanical` and `complexity: low`. Zero tasks mix production Go source with JSON schemas, templates/mirrors, CI workflows, or documentation.
 
-### U1 (244.001-T): Extend `capability-pack-registry.schema.json` with optional `runtime_distribution` release contract
+### U1 (244.001-T): Extend capability-pack-registry.schema.json with optional runtime_distribution contract
 
 * **Depends on**: none
 * **Cadence**: `per_task_full`
@@ -79,7 +81,7 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Verification**:
   * Validate `schemas/capability-pack-registry.schema.json` syntax and validate `templates/packs/capability-pack-registry.yaml` against it (`go test ./internal/jsonschema/... ./internal/verifyworkspace/...`).
 
-### U2 (244.002-T): Populate `capability-pack-registry.yaml` with verified `runtime_distribution` metadata
+### U2 (244.002-T): Populate capability-pack-registry.yaml with verified runtime_distribution metadata
 
 * **Depends on**: `U1` (`244.001-T`)
 * **Cadence**: `per_task_full`
@@ -96,7 +98,7 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Verification**:
   * `go test ./internal/verifyworkspace/... -run "TestSupportedCapabilityPacksMatchRegistry|TestTestdriveCapabilityPack"`
 
-### U3 (244.003-T): Implement same-major `1.13+` SemVer floor supportability in `internal/gates/engine_registry.go`
+### U3 (244.003-T): Implement same-major 1.13+ SemVer floor supportability in internal/gates/engine_registry.go
 
 * **Depends on**: none
 * **Cadence**: `per_task_full`
@@ -118,7 +120,7 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Verification**:
   * `go test ./internal/gates/... ./internal/shipmentclose/...`
 
-### U4 (244.004-T): Centralize `.bin`-first archive resolution, return `""` on `HomeE()` miss, honor `GIT_CEILING_DIRECTORIES`, and remove `runtime.Caller(0)`
+### U4 (244.004-T): Centralize .bin-first archive resolution, return empty HomeE on miss, honor GIT_CEILING_DIRECTORIES & remove runtime.Caller(0)
 
 * **Depends on**: none
 * **Cadence**: `per_task_full`
@@ -141,7 +143,7 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Verification**:
   * `go test ./internal/bundle/... ./internal/version/... ./internal/verifyworkspace/...`
 
-### U5 (244.005-T): Align `PAR-01`, `verify-workspace` `.bin/backlogit` probe, and POSIX `./.bin/gsd` substrate contract test
+### U5 (244.005-T): Align PAR-01, verify-workspace .bin/backlogit probe & POSIX ./.bin/gsd substrate contract test
 
 * **Depends on**: `U4` (`244.004-T`)
 * **Cadence**: `per_task_full`
@@ -159,7 +161,7 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Verification**:
   * `go test ./internal/detectors/... ./internal/verifyworkspace/...`
 
-### U6 (244.006-T): Harden `internal/deploy/activate.go` Windows reparse checks and add shared `.exe.old` sidecar replacement helper
+### U6 (244.006-T): Harden activate.go Windows reparse checks & add shared .exe.old sidecar replacement helper
 
 * **Depends on**: `U4` (`244.004-T`)
 * **Cadence**: `per_task_full`
@@ -175,7 +177,7 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Verification**:
   * `go test ./internal/deploy/... -run "TestRuntimeActivation|TestActivateSidecarBinary"`
 
-### U7 (244.007-T): Implement single-binary GSD `.bin/` bootstrap, `LoadEnvLocal` hardening, `.gitignore` pre-write & `RunUpdate` `.bin/` default
+### U7 (244.007-T): Implement single-binary GSD .bin/ bootstrap, LoadEnvLocal hardening, .gitignore pre-write & RunUpdate .bin/ default
 
 * **Depends on**: `U6` (`244.006-T`)
 * **Cadence**: `per_task_full`
@@ -201,7 +203,7 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Verification**:
   * `go test ./internal/deploy/...`
 
-### U8 (244.008-T): Wire CLI flags, enforce `--register workspace`/`vscode` containment, harden `setup-*` helpers, and keep `cli_test.go` hermetic
+### U8 (244.008-T): Wire CLI install flags, enforce --register workspace/vscode containment, harden setup-* & keep cli_test.go hermetic
 
 * **Depends on**: `U5` (`244.005-T`), `U7` (`244.007-T`)
 * **Cadence**: `per_task_full`
@@ -221,7 +223,7 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Verification**:
   * `go test ./internal/cli/... ./cmd/gsd/...`
 
-### U9 (244.009-T): Implement capability-pack binary provisioner (`packbins.go`) with parity-tested compiled catalog fallback
+### U9 (244.009-T): Implement capability-pack binary provisioner (packbins.go) with parity-tested compiled catalog fallback
 
 * **Depends on**: `U2` (`244.002-T`), `U7` (`244.007-T`), `U8` (`244.008-T`)
 * **Cadence**: `per_task_full`
@@ -244,7 +246,7 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Verification**:
   * `go test ./internal/deploy/... ./internal/cli/...`
 
-### U10 (244.010-T): Scaffold `.env.local`, `start.{ps1,sh}`, `.mcp.json`, and 8-file `.github/` bootstrap seed (`scaffold_surfaces.go`)
+### U10 (244.010-T): Scaffold create-only .env.local, Go-rendered start.{ps1,sh}, non-destructive .mcp.json & 8-file .github/ bootstrap seed
 
 * **Depends on**: `U9` (`244.009-T`)
 * **Cadence**: `per_task_full`
@@ -258,13 +260,13 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Changes**:
   * Reject control characters (`\r`, `\n`, `\x00`) in `PROJECT_NAME` and `WORKSPACE_ROOT` before rendering templates, and enforce `os.Lstat` + `backlogroot.IsSymlinkOrReparsePoint` on every ancestor and target path.
   * **Create-only `.env.local` (`0o600`)**: render from `templates/scripts/.env.local.tmpl` (`{{PROJECT_NAME}}`, `{{WORKSPACE_ROOT}}`, and `{{KBDB_ENV_BLOCK}}` emitting a leading blank line, `#` comment, and uncommented `KBDB_EMBED_MODEL_DIR=<filepath.Join(wsAbs, ".kbdb", "models", "all-MiniLM-L6-v2")>` when `kbdb` is selected, or `""` when unselected) **only** when `os.Lstat` reports `fs.ErrNotExist`. Never overwrite `.env.local` even under `--force` (guard exact `0o600` / `0o755` permission-bit assertions in `scaffold_surfaces_test.go` with `runtime.GOOS != "windows"`).
-  * **Native Go `start.ps1` (`0o644`) & `start.sh` (`0o755`, LF-only) rendering**: read existing `.gsd/config.yaml` `ai_tools.copilot_cli.{exe_path,args}` (rejecting `\r`, `\n`, `\x00`, `"`, `$`, and `` ` `` in `exe_path` and single-quote-escaping `args` matching `verifyworkspace` `powershellQuotedList`/`posixQuotedList`, or probing contained untracked non-symlink `<ws>/.bin/copilot(.exe)` before defaulting to `"copilot"` / empty args); format `{{ENABLED_SIDECARS_PS1}}` as comma-separated quoted strings (`"backlogit", "engram", "kbdb"`) and `{{ENABLED_SIDECARS_SH}}` as space-separated quoted strings (`"backlogit" "engram" "kbdb"`); preserve custom tails on disk for both `"customized"` and `"known-legacy"` classifications (`startupscript.ClassifyStartupScript`); and write checked UTC `Z` backups under `<ws>/.gsd/backups/` before `--force` updates.
+  * **Native Go `start.ps1` (`0o644`) & `start.sh` (`0o755`, LF-only) rendering**: read existing `.gsd/config.yaml` `ai_tools.copilot_cli.{exe_path,args}` (rejecting `\r`, `\n`, `\x00`, `"`, `$`, and `` ` `` in `exe_path` and single-quote-escaping `args` matching `verifyworkspace` `powershellQuotedList`/`posixQuotedList`, or probing contained untracked non-symlink `<ws>/.bin/copilot(.exe)` before defaulting to `"copilot"` / empty args); format `{{ENABLED_SIDECARS_PS1}}` as comma-separated quoted strings (`"backlogit", "engram", "kbdb"`) and `{{ENABLED_SIDECARS_SH}}` as space-separated quoted strings (`"backlogit" "engram" "kbdb"`); preserve custom tails on disk for both `"customized"` and `"known-legacy"` classifications (`startupscript.ClassifyStartupScript`), and when `isGSDHome(wsAbs)` is true (dogfood checkout), preserve existing custom dogfood `start.{ps1,sh}` scripts intact rather than replacing their `.bin/mcp` preflight checks with a consumer template; and write checked UTC `Z` backups under `<ws>/.gsd/backups/` before `--force` updates.
   * **Non-destructive `<ws>/.mcp.json` create/merge**: refuse symlink/reparse or malformed JSON fail-closed; preserve unrelated top-level keys and user `mcpServers` entries; upsert `mcpServers.gsd` (`type: "stdio"`, `command: "./.bin/gsd.exe"` on Windows or `"./.bin/gsd"` on POSIX, `args: ["mcp"]`, `env: {"GSD_MCP_DEFAULT_FORMAT": "toon"}`, `tools: ops.DefaultRegistry().ProjectionAllowlist()`); add `mcpServers.engram` (`type: "stdio"`, `command: "./.bin/engram(.exe)"`, `args: ["shim"]`, `tools: ["*"]`, preserving existing customized `engram` server unless `--force`) when `agent-engram` is selected and `mcpServers.kbdb` (`type: "stdio"`, `command: "./.bin/kbdb(.exe)"`, `args: ["serve", "--read-only"]`, `"x-kbdb-managed": true`, `tools: ["*"]`, preserving existing customized `kbdb` unless `--force` and migrating any `x-graphtor-managed` `graphtor-docs` entry) when `kbdb` is selected; **never** add `backlogit` to `.mcp.json`.
   * **8-file `.github/` universal bootstrap seed**: execute once per invocation via a single shared helper when `Register == "workspace"` (or `"vscode"`, ahead of `<ws>/.vscode/settings.json`), seeding missing files from `UniversalBootstrapFiles` into `<ws>/.github/`; on `--force`, write checked UTC `Z` backups under `<ws>/.gsd/backups/<UTC>/` (propagating any backup error fail-closed before overwrite); without `--force`, leave existing files untouched. Keep newly scaffolded `.gsd/config.yaml` clean (omitting redundant `verified_*_minor_lines` overrides so workspaces inherit `U3`'s `"1.13+"` built-in floor while preserving existing operator config on backup/non-force).
 * **Verification**:
   * `go test ./internal/deploy/... ./internal/startupscript/... ./internal/verifyworkspace/... -run "Test|TestTestdriveCapabilityPack"`
 
-### U11 (244.011-T): Factor `internal/deploy` into TUI-ready `InspectWorkspace -> BuildBootstrapPlan -> ExecuteBootstrapPlan` (`engine.go`)
+### U11 (244.011-T): Factor internal/deploy into TUI-ready InspectWorkspace -> BuildBootstrapPlan -> ExecuteBootstrapPlan engine
 
 * **Depends on**: `U10` (`244.010-T`)
 * **Cadence**: `per_task_full`
@@ -285,7 +287,7 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Verification**:
   * `go test ./internal/deploy/... ./internal/cli/...`
 
-### U12 (244.012-T): Harden `.github/workflows/release.yml` with `-trimpath`, least-privilege permissions, and self-discovery smoke check
+### U12 (244.012-T): Harden .github/workflows/release.yml with -trimpath, least-privilege permissions & self-discovery smoke check
 
 * **Depends on**: `U8` (`244.008-T`), `U11` (`244.011-T`)
 * **Cadence**: `per_task_full`
@@ -304,9 +306,9 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Verification**:
   * Workflow YAML validation + local execution of the smoke-check sequence (`go test ./internal/cli/... ./internal/deploy/...`).
 
-### U13 (244.013-T): Synchronize `1.13+` same-major floor, config round-trip rules, and `.bin/` bundle paths across templates and mirrors
+### U13 (244.013-T): Synchronize 1.13+ same-major floor, config round-trip rules & .bin/ bundle paths across templates and mirrors
 
-* **Depends on**: `U3` (`244.003-T`), `U11` (`244.011-T`)
+* **Depends on**: `U3` (`244.003-T`), `U11` (`244.011-T`), `U16` (`244.016-T`)
 * **Cadence**: `per_task_full`
 * **Wave**: `8`
 * **Surface**: `harness-surface:none` (`batch-homogeneity:mechanical`, `complexity: low`)
@@ -326,13 +328,13 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
   * Update `templates/policies/workflow-policies.md.tmpl` and `.github/policies/workflow-policies.md`: update token `"Verified engine-semantics lines: \`1.13+\`"` and all surrounding P-015 / `INV-4` / `INV-11` clauses (`exclusively on the 1.13 line`, `sole verified v1.13.0 / 5d47e8d line`) to state the same-major released SemVer floor `1.13+` (`>= 1.13.0` and `< 2.0.0` for released `X.Y.Z` builds anchored at `v1.13.0` / `5d47e8d`, while `< 1.13.0`, `>= 2.0.0`, and unreleased builds select `SAFE_CLOSE`), and append an Amendment Log row keeping `{{DATE}}` in `.tmpl` and `2026-11-29` in `.github/policies/workflow-policies.md`.
   * Update `templates/skills/shipment-reconcile/SKILL.md.tmpl` and `.github/skills/shipment-reconcile/SKILL.md` (Step 0(c) lines 794, 811–815 and `INV-4`/`INV-11` lines 2080–2087) from literal `X.Y` list membership / `sole verified` wording to the `1.13+` same-major released SemVer floor rule.
   * Update `templates/harness-config.yaml.tmpl`, `.github/skills/install-harness/SKILL.md` (Step 3.4 + lines 456, 546–576, 658, 1420–1461, 1647–1703), `.github/skills/tune-harness/SKILL.md` (line 1163), `.github/agents/auto-mergeinstall.agent.md` (Step 0 lines 48–50), and `.github/agents/auto-tune.agent.md` (Step 0 line 55) so: (1) `backlog.verified_cascade_minor_lines`, `backlog.verified_minor_lines`, `backlog.min_version`, `backlog.min_cascade_version`, and `backlog.engine_compatibility` round-trip intact across `/install-harness` and `/tune-harness`; (2) `<workspace>/.bin/gsd-assets-v<ver>.zip` and `<workspace>/.bin/runtime-manifest.json` are referenced ahead of legacy `.gsd/`; and (3) both `auto-mergeinstall` and `auto-tune` Step 0 direct operators to `gsd install --workspace <dir>`.
-  * Refresh staged LF git-blob SHA-256 checksums (`git cat-file blob :<path>`) in `.gsd/harness-manifest.yaml` for all modified `.github/` artifacts in this unit.
+  * Refresh staged LF git-blob SHA-256 checksums (`git cat-file blob :<path>`) in `.gsd/harness-manifest.yaml` for all modified `.github/` artifacts in this unit AND for `start.ps1` (`git cat-file blob HEAD:start.ps1`, modified in prerequisite Wave 1 `U16` / `244.016-T`; kept in `U13` rather than `U16` so `U16`'s deleted `tools/mcp/*` paths use `workflow_cmd.go`'s non-manifest `MISSING`-blob digest branch instead of failing `gates.ComputeOwnedPathsDigest` `git show`).
 * **Verification**:
   * `gsd verify-workspace --workspace .`, `go test ./internal/frontmatter/... ./internal/markdownlintscope/... ./internal/verifyworkspace/...`, and `gsd gate line-endings`.
 
-### U14 (244.014-T): Update `.gsd/config.yaml` to `1.13+` floor and refresh `.gsd/harness-manifest.yaml` config checksum
+### U14 (244.014-T): Update .gsd/config.yaml to 1.13+ floor and refresh .gsd/harness-manifest.yaml config checksum
 
-* **Depends on**: `U3` (`244.003-T`), `U13` (`244.013-T`)
+* **Depends on**: `U3` (`244.003-T`), `U13` (`244.013-T`), `U16` (`244.016-T`)
 * **Cadence**: `per_task_full`
 * **Wave**: `9`
 * **Surface**: `harness-surface:none`
@@ -346,7 +348,7 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Verification**:
   * `gsd verify-workspace --workspace .` and `go test ./internal/gates/... ./internal/verifyworkspace/...`
 
-### U15 (244.015-T): Align customer installation, compatibility, engine-verification, and `2026-09-29` compound runbook docs
+### U15 (244.015-T): Align customer installation, compatibility, engine-verification & 2026-09-29 compound runbook docs
 
 * **Depends on**: `U11` (`244.011-T`), `U13` (`244.013-T`)
 * **Cadence**: `per_task_full`
@@ -367,19 +369,43 @@ Every behavioral Go task (`U3`..`U11`) owns `1–3` files (`<= 3` under `ART-02`
 * **Verification**:
   * `go test ./internal/frontmatter/... ./internal/markdownlintscope/... ./internal/detectors/...` and `gsd gate line-endings`.
 
+### U16 (244.016-T): Consolidate workspace MCP runtime from tools/mcp to .bin/mcp across .mcp.json, start.ps1, .gitignore & startupscript tests
+
+* **Depends on**: none
+* **Cadence**: `per_task_full`
+* **Wave**: `1`
+* **Surface**: `harness-surface:none` (`batch-homogeneity:mechanical`, `complexity: low`)
+* **Execution posture**: operator-authorized carry-forward path consolidation + contract test sync (`stash@{0}` popped by Ship after `leaf-diff --capture`; `start.ps1` manifest checksum refreshed in downstream Wave 8 `U13`)
+* **Files affected** (8):
+  * `.mcp.json`
+  * `start.ps1`
+  * `tools/mcp/install.ps1`
+  * `tools/mcp/package.json`
+  * `.gitignore`
+  * `internal/startupscript/mcp_runtime_test.go`
+  * `internal/startupscript/start_ps1_test.go`
+  * `internal/startupscript/startup_temp_reroute_test.go`
+* **Changes**:
+  * Carry forward the operator's `stash@{0}` (`operator-carry-forward-bin-mcp`) changes inside `244.016-T` execution (after `gsd gate leaf-diff --capture`): point `context7` and `tavily` in `.mcp.json` to `.bin\mcp\node_modules\...`, update `start.ps1` sidecar entrypoint checks and recovery guidance to `.bin\mcp\node_modules\...` / `.bin\mcp\install.ps1`, and delete obsolete `tools/mcp/install.ps1` and `tools/mcp/package.json`.
+  * Remove obsolete `tools/mcp/node_modules/` and `tools/mcp/*.lock` entries from `.gitignore` (`.bin/` already ignores `.bin/mcp/`).
+  * Update all three startupscript test suites — `internal/startupscript/mcp_runtime_test.go` (`TestWorkspaceMCPLocalExecutables`), `internal/startupscript/start_ps1_test.go` (`TestWorkspaceStartupLocalSidecars`), and `internal/startupscript/startup_temp_reroute_test.go` (`installWindowsStartupFixtures`) — from `tools/mcp/node_modules/` (`"tools", "mcp", "node_modules"`) to `.bin/mcp/node_modules/` (`".bin", "mcp", "node_modules"`) so `go test ./internal/startupscript/...` passes 100% on Windows and POSIX.
+  * Keep `.gsd/harness-manifest.yaml` (`start.ps1` LF git-blob SHA-256 refresh) in downstream Wave 8 `U13` (`244.013-T`, which blocks on `U16` alongside `U14`) so `U16`'s deleted `tools/mcp/*` paths resolve via `workflow_cmd.go`'s `MISSING`-blob digest branch rather than failing `gates.ComputeOwnedPathsDigest` (`git show HEAD:<rel>`), while `gsd verify-workspace --workspace .` already exits `0` with `0` blockers at Wave 1 and `start.ps1` reaches `"unchanged"` checksum parity in `U13`.
+* **Verification**:
+  * `go test -count=1 ./internal/startupscript/... ./internal/verifyworkspace/...`, `gsd verify-workspace --workspace .` (`0` blockers), and `gsd gate line-endings --base main`.
+
 ---
 
 ## Dependency Graph
 
-* **Wave 1 (Independent foundations)**: `U1` (`244.001-T`), `U3` (`244.003-T`), `U4` (`244.004-T`)
+* **Wave 1 (Independent foundations & operator `.bin/mcp` consolidation)**: `U1` (`244.001-T`), `U3` (`244.003-T`), `U4` (`244.004-T`), `U16` (`244.016-T`)
 * **Wave 2 (Pack catalog, verifier/detector `.bin` precedence, activation helpers)**: `U2` (`244.002-T` <- `U1`), `U5` (`244.005-T` <- `U4`), `U6` (`244.006-T` <- `U4`)
 * **Wave 3 (Core `.bin/` single-binary GSD bootstrap & `LoadEnvLocal` hardening)**: `U7` (`244.007-T` <- `U6`)
 * **Wave 4 (CLI flags, `setup-*` allowlist/containment & hermetic `cli_test.go`)**: `U8` (`244.008-T` <- `U5`, `U7`)
 * **Wave 5 (Capability-pack binary provisioner + compiled catalog fallback)**: `U9` (`244.009-T` <- `U2`, `U7`, `U8`)
 * **Wave 6 (Runnable workspace surfaces `.env.local`, `start.{ps1,sh}`, `.mcp.json`, 8-file `.github/`)**: `U10` (`244.010-T` <- `U9`)
 * **Wave 7 (TUI-ready 3-stage Footstep engine)**: `U11` (`244.011-T` <- `U10`)
-* **Wave 8 (CI release smoke gate & synchronized templates/mirrors)**: `U12` (`244.012-T` <- `U8`, `U11`), `U13` (`244.013-T` <- `U3`, `U11`)
-* **Wave 9 (Dogfood `.gsd/config.yaml` + manifest checksum & customer/runbook docs)**: `U14` (`244.014-T` <- `U3`, `U13`), `U15` (`244.015-T` <- `U11`, `U13`)
+* **Wave 8 (CI release smoke gate & synchronized templates/mirrors)**: `U12` (`244.012-T` <- `U8`, `U11`), `U13` (`244.013-T` <- `U3`, `U11`, `U16`)
+* **Wave 9 (Dogfood `.gsd/config.yaml` + manifest checksum & customer/runbook docs)**: `U14` (`244.014-T` <- `U3`, `U13`, `U16`), `U15` (`244.015-T` <- `U11`, `U13`)
 
 Graph is a strict DAG with zero cycles and 100% wave-green intermediate commits.
 
@@ -398,7 +424,7 @@ Graph is a strict DAG with zero cycles and 100% wave-green intermediate commits.
 
 ## Risks and Caveats
 
-* **Risk 1 — Foreign dirty working-tree files (`P-011`)**: `.mcp.json`, `start.ps1`, `references/*`, and `tools/mcp/*` are dirty in this dogfood worktree; `U1..U15` are 100% disjoint from them and all commits use literal pathspecs with pre/post SHA-256 verification.
+* **Risk 1 — Foreign dirty working-tree submodule gitlinks (`P-011`)**: The 6 `references/*` submodule gitlinks (`references/{ai-skills,awesome-agents,mattpocock-eng-skills,skillopt,toon,waza}`) are foreign in this dogfood worktree, while the operator's `tools/mcp -> .bin/mcp` edits (`.mcp.json`, `start.ps1`, `tools/mcp/{install.ps1,package.json}`) are stashed in `stash@{0}` (`operator-carry-forward-bin-mcp`) and absorbed cleanly in Wave 1 `U16` (`244.016-T`). `U1..U16` are 100% disjoint from `references/*`, and all commits use literal pathspecs with pre/post SHA-256/gitlink verification.
 * **Risk 2 — Untrusted cloned workspace `.bin/` or `.env.local` hijack**: Mitigated by `git ls-files --error-unmatch` refusal on `.bin/*`, `.kbdb/bin/*`, and `.env.local`, `os.Lstat` + `backlogroot.IsSymlinkOrReparsePoint`, and `LoadEnvLocal` denylisting of `GSD_HOME`, `HTTPS_PROXY`, `SSL_CERT_FILE`, `PATH`, `GITHUB_TOKEN`, etc.
 * **Risk 3 — Unauthenticated GitHub API rate limits & redirect token leakage**: Mitigated by sending ambient `GITHUB_TOKEN` strictly to `https://api.github.com` (stripping on any scheme/host:port redirect) and falling back to `/releases/latest` `Location` header + `baseline_tag` verified against `BaselineSHA256`.
 * **Risk 4 — Malicious archives & Windows locked `.exe` upgrades**: Mitigated by pre-open SHA-256 verification, `512 MiB` gunzip + `256 MiB` entry + `64`-entry caps, zip/tar-slip & symlink/hardlink/device refusal, PE/ELF/Mach-O header checks, and `ActivateSidecarBinaryLocked` `.exe.old` move-aside with `RestartRequired` reporting.
@@ -426,7 +452,7 @@ Requires plan hardening: yes
 | `U3` | Yes (`gsd gate` / `cascade-close` / `verify-workspace` engine check) | `gsd verify-workspace --workspace .` + `go test ./internal/gates/... ./internal/shipmentclose/...` confirming `1.13.0` and `1.14.0` -> `VERIFIED` and `1.12.0`, `2.0.0`, `1.13.0-rc1` -> `UNVERIFIED` | Record `engine_verdict: VERIFIED` and `"1.13+"` (`>= 1.13.0, < 2.0.0`) parity across all coupled surfaces |
 | `U4`..`U11` | Yes (`gsd install`, `gsd update`, `gsd home`, `gsd bundle`, `gsd setup-*`) | Build `-trimpath` binary into workspace-contained `.proof-scratch/<shipment>/tmp/bin/gsd(.exe)` with `TEMP`, `TMP`, `TMPDIR`, and `GIT_CEILING_DIRECTORIES` pinned to `.proof-scratch/<shipment>/tmp` (`Principle IV` / `2026-10-06`) and verify: (1) `--offline` without bundle fails closed (`ExitBootstrap`, JSON report on `--json`); (2) local `httptest` release install provisions `.bin/gsd(.exe)`, `.bin/gsd-assets-v<ver>.zip`, `.bin/{backlogit,engram,kbdb}`, `.gitignore`, `.env.local`, `start.{ps1,sh}`, `.mcp.json`, and exact 8 `.github/` files; (3) `--force` re-run preserves `.env.local`, user `.mcp.json` servers, and custom `start.ps1` tail; (4) git-tracked `.bin/backlogit` or `.env.local` is refused | Closure artifact records contained CLI validator probes, rollback procedure (`git revert -m 1 <merge_sha>` + `.bin/*.old` / `runtime-manifest.json` rollback fields), owner (`operator`), and post-merge validation window |
 | `U12` | Yes (`.github/workflows/release.yml`) | Execute the exact `-trimpath` + `bundle build` + isolated `--offline --home` + no-`--home` `bundle list` smoke sequence inside `.proof-scratch/<shipment>/tmp` | Automated smoke gate runs prior to `gh release create/upload` on next `v*` tag |
-| `U13`, `U14`, `U15` | No (templates, mirrors, dogfood config/manifest, docs) | `gsd verify-workspace --workspace .` (0 blockers), verify `U13` `ComputeOwnedPathsDigest` survives `U14`, and run `gsd gate line-endings` + `gsd gate check` | Manifest checksums verified against raw LF staged git blobs |
+| `U13`, `U14`, `U15`, `U16` | Dogfood workspace runtime config (`U16`: `.mcp.json`, `start.ps1`) + templates, mirrors, config/manifest, docs (`U13`–`U15`) | `go test -count=1 ./internal/startupscript/...`, `gsd verify-workspace --workspace .` (0 blockers), verify `U16` and `U13` `ComputeOwnedPathsDigest` survive downstream `.gsd/harness-manifest.yaml` updates, and run `gsd gate line-endings` + `gsd gate check` | Manifest checksums verified against raw LF staged git blobs; `tools/mcp` consolidated to `.bin/mcp` |
 
 ---
 
@@ -473,11 +499,12 @@ Hardening is **required** (`Requires plan hardening: yes`). Pursuant to Constitu
 | `PA-4` | Harden `LoadEnvLocal`; scaffold `.gitignore` first, create-only `.env.local` (`0600`), custom-tail-preserving `start.{ps1,sh}`, non-destructive `.mcp.json`, and 8-file `.github/` bootstrap seed (`--register workspace` default + contained `vscode`/`setup-*` allowlist) | `internal/deploy/scaffold_surfaces.go`, `internal/cli/cli.go`, `internal/verifyworkspace/verify.go`, `internal/detectors/par/par01.go` | local scaffold + config merge | Create-only `.env.local` never overwrites; `--force` refreshes write checked UTC `Z` backups under `.gsd/backups/`; `.mcp.json` preserves user servers | false | `moderate` | `approved` |
 | `PA-5` | Drop unused `id-token: write`, add `-trimpath`, and add isolated `--offline --home` + self-discovery smoke check to `.github/workflows/release.yml` | `.github/workflows/release.yml` | CI/release workflow hardening | Non-destructive fail-closed check before `gh release create`; revertible in one commit | false | `moderate` | `approved` |
 | `PA-6` | Factor `internal/deploy` into UI-agnostic `InspectWorkspace -> BuildBootstrapPlan -> ExecuteBootstrapPlan` engine with single-authority `BootstrapPlan` | `internal/deploy/engine.go`, `internal/deploy/deploy.go` | internal architectural refactoring | `RunInstall` signature and `InstallReport` existing JSON fields remain backward-compatible; full `deploy_test.go` & `cli_test.go` suites guard parity | false | `low` | `approved` |
+| `PA-7` | Carry forward operator-authorized `tools/mcp -> .bin/mcp` runtime directory consolidation (`stash@{0}`), delete obsolete `tools/mcp/{install.ps1,package.json}`, remove obsolete `tools/mcp/*` `.gitignore` lines, update all 3 `internal/startupscript/*_test.go` suites (`U16` / `244.016-T`), and refresh `start.ps1` checksum in `.gsd/harness-manifest.yaml` in `U13` (`244.013-T`) | `.mcp.json`, `start.ps1`, `tools/mcp/install.ps1`, `tools/mcp/package.json`, `.gitignore`, `internal/startupscript/mcp_runtime_test.go`, `internal/startupscript/start_ps1_test.go`, `internal/startupscript/startup_temp_reroute_test.go`, `.gsd/harness-manifest.yaml` | config change + deletion | `.bin/mcp` is already byte-identical on disk; `git revert` restores `tools/mcp/{install.ps1,package.json}` and `.mcp.json`/`start.ps1` paths in one commit | true | `destructive` | `approved` |
 
 ### 5. Deepened Runtime Verification, Rollback, and Review-Gate Capability Handling
 
 * **Environment prechecks for Ship runtime verification**:
-  1. Confirm foreign dirty paths in the dogfood repo (`.mcp.json`, `start.ps1`, `references/*`, `tools/mcp/*`) match their pre-session SHA-256/gitlink baseline before and after every task commit (`P-011`).
+  1. Confirm foreign dirty submodule gitlinks in the dogfood repo (`references/{ai-skills,awesome-agents,mattpocock-eng-skills,skillopt,toon,waza}`) match their pre-session gitlink baseline before and after every task commit (`P-011`), and pop `stash@{0}` (`operator-carry-forward-bin-mcp`) inside Wave 1 `244.016-T` strictly after `gsd gate leaf-diff --capture`.
   2. Create `<repo>/.proof-scratch/<shipment>/tmp` (cleaned up before commit), pin `TEMP`, `TMP`, `TMPDIR`, and `GIT_CEILING_DIRECTORIES` to `<repo>/.proof-scratch/<shipment>/tmp` (`Principle IV` + `2026-10-06`), build `go build -trimpath -o .proof-scratch/<shipment>/tmp/bin/gsd(.exe) ./cmd/gsd`, and run customer bootstrap probes inside `.proof-scratch/<shipment>/tmp/customer-ws`.
   3. Verify blocked/negative paths explicitly: `--offline` without bundle exits `ExitBootstrap` (`2`) with valid JSON on `--json`; tampered `SHA256SUMS` exits `ExitBootstrap` with `ErrChecksumMismatch`; git-tracked `.bin/backlogit` or `.env.local` is refused before execution/load; pre-populated `.env.local` (`SECRET=keep`) stays byte-identical after `gsd install --force` and never appears in `--json` output.
 * **Operational closure & rollback triggers**:
@@ -487,8 +514,8 @@ Hardening is **required** (`Requires plan hardening: yes`). Pursuant to Constitu
 * **Review-gate capability risks & P-012 fallback requirements**:
   * `plan-review` records literal `dispatch_mode: multi-agent` and `decision: PASS` / `FAIL` via `gsd op review record-result --in-place` (`MaxPlanReviewPasses = 2`).
   * `ENGRAM_DEGRADED` and `KBDB_UNAVAILABLE` are surfaced explicitly per P-012; all reviewer personas inspect `docs/compound/` and repository files directly.
-  * Unresolved operator decisions blocking execution: **none** (`PA-1..PA-6` pre-approved in operator intake).
+  * Unresolved operator decisions blocking execution: **none** (`PA-1..PA-7` pre-approved in operator intake, including `PA-7` via stash `4B6FFB62`).
 
 ## Plan Review
 
-Review pass 2: **PASS** (plan revision 2). See `docs/reviews/2026-11-29-single-binary-install-bootstrap-plan-review.md`.
+Review pass 3: **PASS** (plan revision 3; `dispatch_mode: multi-agent`, `decision: PASS`). See `docs/reviews/2026-11-29-single-binary-install-bootstrap-plan-review.md`.
