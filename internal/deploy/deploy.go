@@ -1527,6 +1527,10 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (report *InstallR
 		if _, err := os.Stat(filepath.Join(wsAbs, ".env.local")); err == nil {
 			logf("  [..]   .env.local present; left untouched (never clobbered).\n")
 		}
+		if err := ScaffoldWorkspaceSurfaces(context.Background(), wsAbs, resolvedHome, opts, selectedPacks); err != nil {
+			failf("failed to scaffold runnable workspace surfaces: %v", err)
+			return nil, ExitScaffold
+		}
 	}
 
 	// Phase 5: compose (handoff)
