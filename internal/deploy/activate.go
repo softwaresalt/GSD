@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/ops"
 )
@@ -27,6 +28,8 @@ const ActivationIntentSchemaVersion = "1.0.0"
 var ErrActivationLocked = errors.New("workspace runtime activation lock is already held by another operation")
 
 var activationPathSequence atomic.Uint64
+var activateSidecarRenameFile = ops.RenameFileReplaceAtomic
+var activateSidecarRemoveFile = ops.RemoveFileVacatePath
 
 var activationWindowsBackoffs = []time.Duration{
 	5 * time.Millisecond,
@@ -73,15 +76,118 @@ type StagedArtifacts struct {
 // AcquireRuntimeActivationLock acquires an exclusive OS-level lock on <gsdDir>/.runtime-activate.lock.
 func AcquireRuntimeActivationLock(gsdDir string) (func(), error) {
 	if info, lErr := os.Lstat(gsdDir); lErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
-			return nil, fmt.Errorf("%w: %s is a symlink or reparse point", ops.ErrPathEscape, gsdDir)
+		if backlogroot.IsSymlinkOrReparsePoint(gsdDir) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+			return nil, fmt.Errorf("%w: %s is a symlink, reparse point, or non-directory", ops.ErrPathEscape, gsdDir)
 		}
+	} else if !errors.Is(lErr, fs.ErrNotExist) {
+		return nil, lErr
 	}
 	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
 		return nil, err
 	}
+	info, err := os.Lstat(gsdDir)
+	if err != nil || backlogroot.IsSymlinkOrReparsePoint(gsdDir) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("%w: %s is not a safe directory", ops.ErrPathEscape, gsdDir)
+	}
 	lockAbs := filepath.Join(gsdDir, ActivationLockFilename)
 	return acquireOSActivationLock(lockAbs)
+}
+
+// ActivateSidecarBinaryLocked atomically replaces a sidecar binary while the runtime activation lock is held.
+func ActivateSidecarBinaryLocked(binDir, binaryName, stagedExePath string) (replacedWhileInUse bool, err error) {
+	binDir, err = filepath.Abs(binDir)
+	if err != nil {
+		return false, err
+	}
+	binInfo, err := os.Lstat(binDir)
+	if err != nil {
+		return false, err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(binDir) || binInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !binInfo.IsDir() {
+		return false, fmt.Errorf("%w: sidecar binary directory %s is not a safe directory", ops.ErrPathEscape, binDir)
+	}
+	if !isCleanSingleName(binaryName) {
+		return false, fmt.Errorf("%w: unsafe sidecar binary name %q", ops.ErrPathEscape, binaryName)
+	}
+	exeName := binaryName
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(exeName), ".exe") {
+		exeName += ".exe"
+	}
+	target, err := ops.ResolveContainedPath(binDir, exeName)
+	if err != nil {
+		return false, err
+	}
+	stagedAbs, err := filepath.Abs(stagedExePath)
+	if err != nil {
+		return false, err
+	}
+	relStage, err := filepath.Rel(binDir, stagedAbs)
+	if err != nil || relStage == "." || relStage == ".." || strings.HasPrefix(relStage, ".."+string(filepath.Separator)) {
+		return false, fmt.Errorf("%w: staged sidecar %s escapes %s", ops.ErrPathEscape, stagedAbs, binDir)
+	}
+	stagedAbs, err = ops.ResolveContainedPath(binDir, relStage)
+	if err != nil {
+		return false, err
+	}
+	stagedInfo, err := os.Lstat(stagedAbs)
+	if err != nil {
+		return false, err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(stagedAbs) || stagedInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !stagedInfo.Mode().IsRegular() {
+		return false, fmt.Errorf("%w: staged sidecar %s is not a regular non-linked file", ops.ErrPathEscape, stagedAbs)
+	}
+	if err := syncFileContents(stagedAbs); err != nil {
+		return false, fmt.Errorf("sync staged sidecar %s: %w", stagedAbs, err)
+	}
+
+	targetInfo, statErr := os.Lstat(target)
+	if errors.Is(statErr, fs.ErrNotExist) {
+		if err := activateSidecarRenameFile(stagedAbs, target); err != nil {
+			return false, fmt.Errorf("activate staged sidecar %s -> %s: %w", stagedAbs, target, err)
+		}
+		return false, ops.SyncDirectoryDurable(binDir)
+	}
+	if statErr != nil {
+		return false, statErr
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(target) || targetInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !targetInfo.Mode().IsRegular() {
+		return false, fmt.Errorf("%w: sidecar target %s is not a regular non-linked file", ops.ErrPathEscape, target)
+	}
+
+	oldTarget := target + ".old"
+	if oldInfo, oldErr := os.Lstat(oldTarget); oldErr == nil {
+		if backlogroot.IsSymlinkOrReparsePoint(oldTarget) || oldInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !oldInfo.Mode().IsRegular() {
+			return false, fmt.Errorf("%w: stale sidecar backup %s is not a regular non-linked file", ops.ErrPathEscape, oldTarget)
+		}
+		if err := activateSidecarRemoveFile(oldTarget); err != nil {
+			return false, fmt.Errorf("remove stale sidecar backup %s: %w", oldTarget, err)
+		}
+	} else if !errors.Is(oldErr, fs.ErrNotExist) {
+		return false, oldErr
+	}
+	if err := activateSidecarRenameFile(target, oldTarget); err != nil {
+		return false, fmt.Errorf("move existing sidecar %s -> %s: %w", target, oldTarget, err)
+	}
+	if err := activateSidecarRenameFile(stagedAbs, target); err != nil {
+		rollbackErr := activateSidecarRenameFile(oldTarget, target)
+		if rollbackErr != nil {
+			return false, errors.Join(
+				fmt.Errorf("activate staged sidecar %s -> %s: %w", stagedAbs, target, err),
+				fmt.Errorf("rollback sidecar %s -> %s: %w", oldTarget, target, rollbackErr),
+			)
+		}
+		return false, fmt.Errorf("activate staged sidecar %s -> %s: %w", stagedAbs, target, err)
+	}
+	if err := ops.SyncDirectoryDurable(binDir); err != nil {
+		return false, err
+	}
+	if err := activateSidecarRemoveFile(oldTarget); err != nil {
+		if runtime.GOOS == "windows" {
+			return true, nil
+		}
+		return false, fmt.Errorf("remove replaced sidecar backup %s: %w", oldTarget, err)
+	}
+	return false, ops.SyncDirectoryDurable(binDir)
 }
 
 func resolveContainedBackupPath(gsdDir, candidate string) (string, error) {
@@ -332,9 +438,11 @@ func activationSiblingTempPath(path, marker string) (string, error) {
 
 func ensureSafeStagingRoot(gsdDir string) (string, error) {
 	if info, lErr := os.Lstat(gsdDir); lErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !info.IsDir() {
+		if backlogroot.IsSymlinkOrReparsePoint(gsdDir) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 			return "", fmt.Errorf("%w: %s is not a safe directory", ops.ErrPathEscape, gsdDir)
 		}
+	} else if !errors.Is(lErr, fs.ErrNotExist) {
+		return "", lErr
 	}
 	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
 		return "", err
@@ -345,7 +453,7 @@ func ensureSafeStagingRoot(gsdDir string) (string, error) {
 	}
 	stagingRoot := filepath.Join(gsdDir, "staging")
 	if info, lErr := os.Lstat(stagingRoot); lErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !info.IsDir() {
+		if backlogroot.IsSymlinkOrReparsePoint(stagingRoot) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 			return "", fmt.Errorf("%w: %s is a symlink, reparse point, or non-directory", ops.ErrPathEscape, stagingRoot)
 		}
 	}

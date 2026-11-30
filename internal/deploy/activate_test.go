@@ -4,9 +4,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
+	"github.com/softwaresalt/GSD/internal/ops"
 )
 
 func TestRuntimeActivationLockCommitPointAndCrashRecovery(t *testing.T) {
@@ -162,4 +165,128 @@ func TestRuntimeActivationLockCommitPointAndCrashRecovery(t *testing.T) {
 		t.Fatal("expected RecoverInterruptedActivation to reject path traversal in prev_exe_backup_path")
 	}
 	_ = os.Remove(filepath.Join(gsdDir, bundle.ActivationIntentFilename))
+}
+
+func TestActivateSidecarBinaryLocked(t *testing.T) {
+	const marker = "244.006-T:TestActivateSidecarBinaryLocked"
+	binDir := t.TempDir()
+	gsdName := "sidecar"
+	exeName := gsdName
+	if runtime.GOOS == "windows" {
+		exeName += ".exe"
+	}
+	target := filepath.Join(binDir, exeName)
+	staged := filepath.Join(binDir, "staging", "op", exeName)
+	if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("new-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("fresh install", func(t *testing.T) {
+		replaced, err := ActivateSidecarBinaryLocked(binDir, gsdName, staged)
+		if err != nil || replaced {
+			t.Fatalf("%s: fresh install replaced=%v err=%v", marker, replaced, err)
+		}
+		if raw, err := os.ReadFile(target); err != nil || string(raw) != "new-binary" {
+			t.Fatalf("%s: installed=%q err=%v", marker, raw, err)
+		}
+	})
+
+	t.Run("replacement", func(t *testing.T) {
+		stage := filepath.Join(binDir, "staging", "replace", exeName)
+		if err := os.MkdirAll(filepath.Dir(stage), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("old-binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(stage, []byte("replacement-binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		replaced, err := ActivateSidecarBinaryLocked(binDir, gsdName, stage)
+		if err != nil || replaced {
+			t.Fatalf("%s: replacement replaced=%v err=%v", marker, replaced, err)
+		}
+		if raw, err := os.ReadFile(target); err != nil || string(raw) != "replacement-binary" {
+			t.Fatalf("%s: replacement=%q err=%v", marker, raw, err)
+		}
+		if _, err := os.Lstat(target + ".old"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: stale .old path remains: %v", marker, err)
+		}
+	})
+
+	t.Run("rollback on staged rename failure", func(t *testing.T) {
+		stage := filepath.Join(binDir, "staging", "rollback", exeName)
+		if err := os.MkdirAll(filepath.Dir(stage), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("rollback-old"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(stage, []byte("rollback-new"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		originalRename := activateSidecarRenameFile
+		activateSidecarRenameFile = func(src, dst string) error {
+			if src == stage {
+				return errors.New("injected staged rename failure")
+			}
+			return originalRename(src, dst)
+		}
+		t.Cleanup(func() { activateSidecarRenameFile = originalRename })
+		_, err := ActivateSidecarBinaryLocked(binDir, gsdName, stage)
+		if err == nil || !strings.Contains(err.Error(), "injected staged rename failure") {
+			t.Fatalf("%s: expected staged rename failure, got %v", marker, err)
+		}
+		if raw, readErr := os.ReadFile(target); readErr != nil || string(raw) != "rollback-old" {
+			t.Fatalf("%s: rollback target=%q err=%v", marker, raw, readErr)
+		}
+		activateSidecarRenameFile = originalRename
+	})
+
+	t.Run("windows stale old reports restart", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("Windows move-aside behavior")
+		}
+		stage := filepath.Join(binDir, "staging", "live", exeName)
+		if err := os.MkdirAll(filepath.Dir(stage), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("running-binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(stage, []byte("new-running-binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		originalRemove := activateSidecarRemoveFile
+		activateSidecarRemoveFile = func(path string) error {
+			if strings.HasSuffix(strings.ToLower(path), ".old") {
+				return errors.New("in-use executable")
+			}
+			return originalRemove(path)
+		}
+		t.Cleanup(func() { activateSidecarRemoveFile = originalRemove })
+		replaced, err := ActivateSidecarBinaryLocked(binDir, gsdName, stage)
+		activateSidecarRemoveFile = originalRemove
+		if err != nil || !replaced {
+			t.Fatalf("%s: Windows in-use replacement replaced=%v err=%v", marker, replaced, err)
+		}
+	})
+}
+
+func TestRuntimeActivationRejectsLinkedSidecarDirectory(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	linkDir := filepath.Join(root, "linked")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := AcquireRuntimeActivationLock(linkDir); !errors.Is(err, ops.ErrPathEscape) {
+		t.Fatalf("expected ErrPathEscape for linked activation directory, got %v", err)
+	}
 }
