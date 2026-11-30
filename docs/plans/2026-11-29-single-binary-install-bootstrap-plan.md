@@ -1,6 +1,7 @@
 ---
 plan_id: "single-binary-install-bootstrap"
 revision: 2
+plan_revision: 2
 title: "Single-Binary Customer gsd install Bootstrap, .bin/ Capability-Pack Provisioning, v1.13.0+ Floor Supportability, and TUI-Ready Engine"
 doc_type: "plan"
 source: "docs/product-specs/2026-11-29-single-binary-install-bootstrap-intent.md"
