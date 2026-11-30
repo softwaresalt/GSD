@@ -277,7 +277,7 @@ func TestTwoFileZipBundleEndToEnd(t *testing.T) {
 	freshWs := t.TempDir()
 	out.Reset()
 	errBuf.Reset()
-	rc = Run([]string{"install", "--workspace", freshWs, "--preset", "full", "--register", "copilot-cli", "--home", zipPath, "--json"}, &out, &errBuf)
+	rc = Run([]string{"install", "--workspace", freshWs, "--preset", "full", "--register", "copilot-cli", "--home", zipPath, "--skip-pack-binaries", "--json"}, &out, &errBuf)
 	if rc != 0 {
 		t.Fatalf("gsd install from zip bundle failed: rc=%d out=%s err=%s", rc, out.String(), errBuf.String())
 	}
@@ -331,6 +331,186 @@ func TestTwoFileZipBundleEndToEnd(t *testing.T) {
 		if rc := Run(helpArgs, &out, &errBuf); rc != 0 || out.Len() == 0 {
 			t.Fatalf("help for %v failed: rc=%d", helpArgs, rc)
 		}
+	}
+}
+
+func TestSetupArgumentParsing(t *testing.T) {
+	const marker = "244.008-T:TestSetupArgumentParsing"
+	force, help, err := parseSetupArgs([]string{"--force"})
+	if err != nil || !force || help {
+		t.Fatalf("%s: force=%v help=%v err=%v", marker, force, help, err)
+	}
+	_, _, err = parseSetupArgs([]string{"--unknown"})
+	if err == nil {
+		t.Fatalf("%s: unknown setup flag was accepted", marker)
+	}
+}
+
+func TestInstallCLIWorkspaceFlagsAndStructuredErrors(t *testing.T) {
+	home := version.Home()
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+	}{
+		{
+			name: "workspace default and new acquisition flags",
+			args: []string{"install", "--workspace", t.TempDir(), "--preset", "starter", "--home", home,
+				"--offline", "--skip-pack-binaries", "--release-url", "http://127.0.0.1:9", "--dry-run", "--json"},
+			code: 0,
+		},
+		{
+			name: "interactive json rejected structurally",
+			args: []string{"install", "--workspace", t.TempDir(), "--home", home, "--interactive", "--json"},
+			code: 2,
+		},
+		{
+			name: "unknown flag remains structured",
+			args: []string{"install", "--workspace", t.TempDir(), "--unknown", "--json"},
+			code: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			if code := Run(tc.args, &out, &errBuf); code != tc.code {
+				t.Fatalf("244.008-T:%s: exit=%d want=%d out=%s err=%s", tc.name, code, tc.code, out.String(), errBuf.String())
+			}
+			var report map[string]any
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+				t.Fatalf("244.008-T:%s: invalid JSON %q: %v", tc.name, out.String(), err)
+			}
+			if tc.code == 0 && report["register"] != "workspace" {
+				t.Fatalf("244.008-T:%s: default register=%v", tc.name, report["register"])
+			}
+		})
+	}
+}
+
+func TestSetupUniversalBootstrapContainmentAndBackups(t *testing.T) {
+	home := t.TempDir()
+	owned := []string{
+		".github/agents/auto-mergeinstall.agent.md",
+		".github/agents/auto-tune.agent.md",
+		".github/skills/workspace-discovery/SKILL.md",
+		".github/skills/install-harness/SKILL.md",
+		".github/skills/tune-harness/SKILL.md",
+		".github/skills/verify-harness/SKILL.md",
+		".github/prompts/install-harness.prompt.md",
+		".github/prompts/tune-harness.prompt.md",
+	}
+	for _, rel := range append(owned,
+		".github/agents/_ship.agent.md",
+		".github/skills/build-feature/SKILL.md",
+	) {
+		p := filepath.Join(home, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("source:"+rel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	workspace := t.TempDir()
+	existing := filepath.Join(workspace, filepath.FromSlash(owned[0]))
+	if err := os.MkdirAll(filepath.Dir(existing), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(existing, []byte("custom"), 0o644)
+	var out, errBuf bytes.Buffer
+	if rc := seedWorkspaceBootstrap(workspace, home, false, &out, &errBuf); rc != 0 {
+		t.Fatalf("initial workspace seed failed: rc=%d err=%s", rc, errBuf.String())
+	}
+	for _, rel := range owned[1:] {
+		if _, err := os.Stat(filepath.Join(workspace, filepath.FromSlash(rel))); err != nil {
+			t.Fatalf("missing universal bootstrap file %s: %v", rel, err)
+		}
+	}
+	if raw, _ := os.ReadFile(existing); string(raw) != "custom" {
+		t.Fatalf("existing file clobbered without --force: %q", raw)
+	}
+	for _, rel := range []string{".github/agents/_ship.agent.md", ".github/skills/build-feature/SKILL.md"} {
+		if _, err := os.Stat(filepath.Join(workspace, filepath.FromSlash(rel))); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("non-universal file copied: %s", rel)
+		}
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if rc := seedWorkspaceBootstrap(workspace, home, true, &out, &errBuf); rc != 0 {
+		t.Fatalf("forced workspace seed failed: rc=%d err=%s", rc, errBuf.String())
+	}
+	backs, err := filepath.Glob(filepath.Join(workspace, ".gsd", "backups", "*", filepath.FromSlash(owned[0])))
+	if err != nil || len(backs) != 1 {
+		t.Fatalf("expected one checked workspace backup for %s, got %v (%v)", owned[0], backs, err)
+	}
+	if raw, err := os.ReadFile(backs[0]); err != nil || string(raw) != "custom" {
+		t.Fatalf("backup contents=%q err=%v", raw, err)
+	}
+
+	linkedWorkspace := t.TempDir()
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(linkedWorkspace, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(linkedWorkspace, ".github", "agents")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if rc := seedWorkspaceBootstrap(linkedWorkspace, home, false, &out, &errBuf); rc == 0 {
+		t.Fatal("expected linked .github/agents to be refused")
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatalf("linked outside directory was mutated: entries=%v err=%v", entries, err)
+	}
+}
+
+func TestWorkspaceVSCodeRegistrationStaysContained(t *testing.T) {
+	workspace := t.TempDir()
+	home := version.Home()
+	var out, errBuf bytes.Buffer
+	if rc := registerEnvironment("vscode", home, workspace, false, &out, &errBuf); rc != 0 {
+		t.Fatalf("workspace vscode registration failed: rc=%d err=%s", rc, errBuf.String())
+	}
+	raw, err := os.ReadFile(filepath.Join(workspace, ".vscode", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"chat.agentFilesLocations", "chat.agentSkillsLocations", "chat.promptFilesLocations"} {
+		if _, ok := settings[key].(map[string]any); !ok {
+			t.Fatalf("missing workspace settings object %s: %v", key, settings)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(workspace, ".github", "agents", "auto-mergeinstall.agent.md")); err != nil {
+		t.Fatalf("workspace vscode registration did not seed bootstrap: %v", err)
+	}
+}
+
+func TestUpdateCLIDefaultWorkspaceAndOfflineJSON(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	ws := t.TempDir()
+	rc := Run([]string{"update", "--workspace", ws, "--offline", "--dry-run", "--json"}, &out, &errBuf)
+	if rc != 0 {
+		t.Fatalf("update dry-run failed: rc=%d err=%s", rc, errBuf.String())
+	}
+	var report map[string]any
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report["register"] != "workspace" || report["target_dir"] != filepath.Join(ws, ".bin") {
+		t.Fatalf("unexpected update report: %v", report)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	rc = Run([]string{"update", "--unknown", "--json"}, &out, &errBuf)
+	if rc != 2 || json.Unmarshal(out.Bytes(), &report) != nil || report["status"] != "failed" {
+		t.Fatalf("structured update parse failure missing: rc=%d out=%s", rc, out.String())
 	}
 }
 

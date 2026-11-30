@@ -54,8 +54,8 @@ const Usage = `gsd — agent harness framework
 Usage:
   gsd home              Print the gsd installation path
   gsd version [--no-update-check] [--release-url <url>]  Print the installed version and check for updates
-  gsd install           Bootstrap, register, scaffold .gsd/config.yaml, and verify a workspace
-  gsd update            Install or update the two-file (gsd + gsd-assets.zip) global package
+  gsd install           Bootstrap .bin; register workspace/vscode/copilot-cli/claude/codex; --offline and --skip-pack-binaries
+  gsd update            Install/update the two-file runtime in .bin; supports --offline and workspace registration
   gsd verify-workspace  Deterministically verify an installed workspace harness
   gsd test-graph        Build, select, or run shipment-scoped dependency-graph selective tests
   gsd gate check        Run deterministic validation gates on modified files
@@ -177,7 +177,8 @@ const InstallUsage = `gsd install — native workspace bootstrap, registration, 
 
 Usage:
   gsd install [--workspace <path>] [--preset starter|standard|full] [--packs all|a,b]
-              [--register vscode|copilot-cli|claude|codex|none] [--home <path>]
+              [--register workspace|vscode|copilot-cli|claude|codex|none] [--home <path>]
+              [--offline] [--skip-pack-binaries] [--release-url <url>]
               [--bootstrap] [--interactive] [--dry-run] [--force] [--json]
 `
 
@@ -188,7 +189,8 @@ Usage:
   gsd update [--workspace <path>] [--target-dir <dir>] [--source <dir-or-zip>]
              [--release-url <base-url>] [--version <ver>] [--sha256 <hex>]
              [--binary-sha256 <hex>] [--force]
-             [--register vscode|copilot-cli|claude|codex|none] [--dry-run] [--json]
+             [--register workspace|vscode|copilot-cli|claude|codex|none]
+             [--offline] [--dry-run] [--json]
 `
 
 // TestGraphUsage is the `gsd test-graph` usage text.
@@ -493,13 +495,13 @@ func RunWith(argv []string, stdin io.Reader, stdout, stderr io.Writer, reg *ops.
 	case "eval":
 		return runEval(rest, stdout, stderr)
 	case "setup-vscode":
-		return runSetupVSCode(stdout, stderr)
+		return runSetupVSCode(rest, stdout, stderr)
 	case "setup-copilot-cli":
-		return runSetupCopilotCLI(stdout, stderr)
+		return runSetupCopilotCLI(rest, stdout, stderr)
 	case "setup-claude":
-		return runSetupClaude(stdout, stderr)
+		return runSetupClaude(rest, stdout, stderr)
 	case "setup-codex":
-		return runSetupCodex(stdout, stderr)
+		return runSetupCodex(rest, stdout, stderr)
 	default:
 		writef(stderr, "Unknown command: %s\n", cmd)
 		write(stderr, Usage)
@@ -3768,7 +3770,87 @@ func vscodeUserSettingsPath() string {
 	}
 }
 
-func runSetupVSCode(stdout, stderr io.Writer) int {
+func parseSetupArgs(args []string) (force bool, help bool, err error) {
+	for _, arg := range args {
+		switch arg {
+		case "--force":
+			force = true
+		case "--help", "-h", "help":
+			help = true
+		default:
+			return false, false, fmt.Errorf("unknown setup argument: %s", arg)
+		}
+	}
+	return force, help, nil
+}
+
+func writeVSCodeSettings(settingsPath string, locations map[string]string) error {
+	if strings.TrimSpace(settingsPath) == "" {
+		return errors.New("could not determine VS Code settings path")
+	}
+	if err := rejectLinkedSetupAncestors(settingsPath); err != nil {
+		return err
+	}
+	info, err := os.Lstat(settingsPath)
+	if err == nil && (backlogroot.IsSymlinkOrReparsePoint(settingsPath) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular()) {
+		return fmt.Errorf("%w: VS Code settings path is not a regular non-linked file", ops.ErrPathEscape)
+	}
+	settings := make(map[string]any)
+	if err == nil {
+		raw, readErr := os.ReadFile(settingsPath)
+		if readErr != nil {
+			return readErr
+		}
+		if json.Unmarshal(raw, &settings) != nil {
+			cleaned, cleanErr := StripJSONC(string(raw))
+			if cleanErr != nil || json.Unmarshal([]byte(cleaned), &settings) != nil {
+				return fmt.Errorf("could not parse %s", settingsPath)
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for key, location := range locations {
+		var bucket map[string]any
+		switch existing := settings[key].(type) {
+		case nil:
+			bucket = make(map[string]any)
+			settings[key] = bucket
+		case map[string]any:
+			bucket = existing
+		default:
+			return fmt.Errorf("%s in %s is not an object", key, settingsPath)
+		}
+		bucket[location] = true
+	}
+	raw, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+		return err
+	}
+	return ops.AtomicWriteFile(settingsPath, append(raw, '\n'), 0o644)
+}
+
+func workspaceVSCodeLocations() map[string]string {
+	return map[string]string{
+		"chat.agentFilesLocations":  ".github/agents",
+		"chat.agentSkillsLocations": ".github/skills",
+		"chat.promptFilesLocations": ".github/prompts",
+	}
+}
+
+func runSetupVSCode(args []string, stdout, stderr io.Writer) int {
+	_, help, err := parseSetupArgs(args)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	if help {
+		writeln(stdout, "Usage: gsd setup-vscode [--force] [--help]")
+		return 0
+	}
 	home, err := version.HomeE()
 	if err != nil || home == "" {
 		if err != nil {
@@ -3776,70 +3858,120 @@ func runSetupVSCode(stdout, stderr io.Writer) int {
 		}
 		return 1
 	}
-	settingsPath := vscodeUserSettingsPath()
-	if settingsPath == "" {
-		writeln(stderr, "Error: could not determine VS Code user settings path for this OS.")
+	if bundle.IsZipPath(home) {
+		writeln(stderr, "Error: setup-vscode requires an unpacked source home; refusing a .zip bundle.")
 		return 1
 	}
-	entries := [][2]string{
-		{"chat.agentFilesLocations", filepath.ToSlash(filepath.Join(home, ".github", "agents"))},
-		{"chat.agentSkillsLocations", filepath.ToSlash(filepath.Join(home, ".github", "skills"))},
-		{"chat.promptFilesLocations", filepath.ToSlash(filepath.Join(home, ".github", "prompts"))},
+	settingsPath := vscodeUserSettingsPath()
+	entries := map[string]string{
+		"chat.agentFilesLocations":  filepath.ToSlash(filepath.Join(home, ".github", "agents")),
+		"chat.agentSkillsLocations": filepath.ToSlash(filepath.Join(home, ".github", "skills")),
+		"chat.promptFilesLocations": filepath.ToSlash(filepath.Join(home, ".github", "prompts")),
 	}
-	settings := make(map[string]any)
-	if raw, err := os.ReadFile(settingsPath); err == nil {
-		if json.Unmarshal(raw, &settings) != nil {
-			cleaned, cErr := StripJSONC(string(raw))
-			if cErr != nil || json.Unmarshal([]byte(cleaned), &settings) != nil {
-				writef(stderr, "Error parsing %s\n", settingsPath)
-				return 1
-			}
-		}
-	} else {
-		_ = os.MkdirAll(filepath.Dir(settingsPath), 0o755)
+	if err := writeVSCodeSettings(settingsPath, entries); err != nil {
+		writef(stderr, "Error: %v\n", err)
+		return 1
 	}
-	var added, skipped []string
-	for _, pair := range entries {
-		sKey, eKey := pair[0], pair[1]
-		var bucket map[string]any
-		if existing, exists := settings[sKey]; !exists || existing == nil {
-			bucket = make(map[string]any)
-			settings[sKey] = bucket
-		} else if bm, ok := existing.(map[string]any); ok {
-			bucket = bm
-		} else {
-			writef(stderr, "Error: '%s' in %s is not an object.\n", sKey, settingsPath)
-			return 1
-		}
-		if _, present := bucket[eKey]; present {
-			skipped = append(skipped, fmt.Sprintf("  %s  (already present)", sKey))
-		} else {
-			bucket[eKey] = true
-			added = append(added, fmt.Sprintf("  %s", sKey))
-		}
-	}
-	b, _ := json.MarshalIndent(settings, "", "  ")
-	_ = os.WriteFile(settingsPath, append(b, '\n'), 0o644)
 	writef(stdout, "VS Code user settings: %s\n", settingsPath)
-	if len(added) > 0 {
-		writeln(stdout, "Added:")
-		for _, l := range added {
-			writeln(stdout, l)
-		}
-	}
-	if len(skipped) > 0 {
-		writeln(stdout, "Already present (skipped):")
-		for _, l := range skipped {
-			writeln(stdout, l)
-		}
-	}
 	return 0
 }
 
-func copyTree(srcDir, dstDir, matchName string) ([]string, []string) {
+func universalBootstrapPath(rel string) bool {
+	norm := filepath.ToSlash(strings.TrimPrefix(rel, "./"))
+	for _, allowed := range deploy.UniversalBootstrapFiles {
+		if norm == filepath.ToSlash(allowed) {
+			return true
+		}
+	}
+	return false
+}
+
+func setupCopyBackup(dstFile, backupRoot, rel string) (string, error) {
+	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
+	if strings.TrimSpace(backupRoot) == "" {
+		return dstFile + "." + stamp + ".bak", nil
+	}
+	cleanRel := path.Clean(filepath.ToSlash(rel))
+	if cleanRel == "." || strings.HasPrefix(cleanRel, "../") || path.IsAbs(cleanRel) {
+		return "", fmt.Errorf("%w: invalid backup relative path %q", ops.ErrPathEscape, rel)
+	}
+	return filepath.Join(backupRoot, stamp, filepath.FromSlash(cleanRel)), nil
+}
+
+func rejectLinkedSetupAncestors(target string) error {
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return err
+	}
+	for current := abs; ; current = filepath.Dir(current) {
+		info, statErr := os.Lstat(current)
+		if statErr == nil && (backlogroot.IsSymlinkOrReparsePoint(current) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0) {
+			return fmt.Errorf("%w: setup path %s traverses a symlink or reparse point", ops.ErrPathEscape, target)
+		}
+		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			return statErr
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return nil
+		}
+	}
+}
+
+func writeSetupCopy(dstFile, rel string, raw []byte, force bool, backupRoot string) (added, updated bool, err error) {
+	if err := rejectLinkedSetupAncestors(dstFile); err != nil {
+		return false, false, err
+	}
+	info, statErr := os.Lstat(dstFile)
+	existed := statErr == nil
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return false, false, statErr
+	}
+	if existed {
+		if backlogroot.IsSymlinkOrReparsePoint(dstFile) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
+			return false, false, fmt.Errorf("%w: setup target %s is not a regular non-linked file", ops.ErrPathEscape, dstFile)
+		}
+		if !force {
+			return false, false, nil
+		}
+		backupPath, backupErr := setupCopyBackup(dstFile, backupRoot, rel)
+		if backupErr != nil {
+			return false, false, backupErr
+		}
+		if err := rejectLinkedSetupAncestors(backupPath); err != nil {
+			return false, false, err
+		}
+		existingRaw, readErr := os.ReadFile(dstFile)
+		if readErr != nil {
+			return false, false, readErr
+		}
+		if err := os.MkdirAll(filepath.Dir(backupPath), 0o755); err != nil {
+			return false, false, err
+		}
+		if err := ops.AtomicWriteFile(backupPath, existingRaw, 0o644); err != nil {
+			return false, false, err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(dstFile), 0o755); err != nil {
+		return false, false, err
+	}
+	parentInfo, err := os.Lstat(filepath.Dir(dstFile))
+	if err != nil || backlogroot.IsSymlinkOrReparsePoint(filepath.Dir(dstFile)) || parentInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !parentInfo.IsDir() {
+		return false, false, fmt.Errorf("%w: setup target directory %s is unsafe", ops.ErrPathEscape, filepath.Dir(dstFile))
+	}
+	if err := ops.AtomicWriteFile(dstFile, raw, 0o644); err != nil {
+		return false, false, err
+	}
+	return !existed, existed, nil
+}
+
+func copyTree(srcDir, dstDir, bundlePrefix, matchName string, force bool, backupRoot string) ([]string, []string, error) {
 	var added, updated []string
-	_ = filepath.WalkDir(srcDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	err := filepath.WalkDir(srcDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
 			return nil
 		}
 		matched, _ := filepath.Match(matchName, d.Name())
@@ -3848,24 +3980,34 @@ func copyTree(srcDir, dstDir, matchName string) ([]string, []string) {
 		}
 		rel, err := filepath.Rel(srcDir, p)
 		if err != nil {
+			return err
+		}
+		fullRel := path.Join(filepath.ToSlash(bundlePrefix), filepath.ToSlash(rel))
+		if !universalBootstrapPath(fullRel) {
 			return nil
 		}
+		info, err := os.Lstat(p)
+		if err != nil || backlogroot.IsSymlinkOrReparsePoint(p) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: setup source %s is not a regular non-linked file", ops.ErrPathEscape, p)
+		}
 		dstFile := filepath.Join(dstDir, rel)
-		_ = os.MkdirAll(filepath.Dir(dstFile), 0o755)
-		_, statErr := os.Stat(dstFile)
-		existed := statErr == nil
 		raw, err := os.ReadFile(p)
-		if err == nil {
-			_ = os.WriteFile(dstFile, raw, 0o644)
-			if existed {
-				updated = append(updated, "  "+rel)
-			} else {
-				added = append(added, "  "+rel)
-			}
+		if err != nil {
+			return err
+		}
+		wasAdded, wasUpdated, err := writeSetupCopy(dstFile, fullRel, raw, force, backupRoot)
+		if err != nil {
+			return err
+		}
+		if wasAdded {
+			added = append(added, "  "+rel)
+		}
+		if wasUpdated {
+			updated = append(updated, "  "+rel)
 		}
 		return nil
 	})
-	return added, updated
+	return added, updated, err
 }
 
 func reportCopy(stdout io.Writer, label string, added, updated []string) {
@@ -3881,42 +4023,56 @@ func reportCopy(stdout io.Writer, label string, added, updated []string) {
 	writeln(stdout)
 }
 
-func copyFromBundleOrTree(home, bundlePrefix, dstDir, matchName string) ([]string, []string) {
+func copyFromBundleOrTree(home, bundlePrefix, dstDir, matchName string, force bool, backupRoot string) ([]string, []string, error) {
 	if b, err := bundle.Open(home); err == nil {
 		defer func() { _ = b.Close() }()
 		entries, lErr := b.List(bundlePrefix)
-		if lErr == nil && len(entries) > 0 {
+		if lErr != nil {
+			return nil, nil, lErr
+		}
+		if len(entries) > 0 {
 			var added, updated []string
 			p := strings.Trim(strings.ReplaceAll(bundlePrefix, "\\", "/"), "/") + "/"
 			for _, relEntry := range entries {
 				baseName := filepath.Base(filepath.FromSlash(relEntry))
 				matched, _ := filepath.Match(matchName, baseName)
-				if !matched {
+				if !matched || !universalBootstrapPath(relEntry) {
 					continue
 				}
 				rel := strings.TrimPrefix(relEntry, p)
 				relOS := filepath.FromSlash(rel)
 				dstFile := filepath.Join(dstDir, relOS)
-				_ = os.MkdirAll(filepath.Dir(dstFile), 0o755)
-				_, statErr := os.Stat(dstFile)
-				existed := statErr == nil
 				raw, rErr := b.ReadFile(relEntry)
-				if rErr == nil {
-					_ = os.WriteFile(dstFile, raw, 0o644)
-					if existed {
-						updated = append(updated, "  "+relOS)
-					} else {
-						added = append(added, "  "+relOS)
-					}
+				if rErr != nil {
+					return nil, nil, rErr
+				}
+				wasAdded, wasUpdated, writeErr := writeSetupCopy(dstFile, relEntry, raw, force, backupRoot)
+				if writeErr != nil {
+					return nil, nil, writeErr
+				}
+				if wasAdded {
+					added = append(added, "  "+relOS)
+				}
+				if wasUpdated {
+					updated = append(updated, "  "+relOS)
 				}
 			}
-			return added, updated
+			return added, updated, nil
 		}
+	} else if bundle.IsZipPath(home) {
+		return nil, nil, err
 	}
-	return copyTree(filepath.Join(home, filepath.FromSlash(bundlePrefix)), dstDir, matchName)
+	return copyTree(filepath.Join(home, filepath.FromSlash(bundlePrefix)), dstDir, bundlePrefix, matchName, force, backupRoot)
 }
 
-func runSetupCopilotCLIWithHome(home string, stdout, stderr io.Writer) int {
+func setupBackupRoot(workspace string) string {
+	if strings.TrimSpace(workspace) == "" {
+		return ""
+	}
+	return filepath.Join(workspace, ".gsd", "backups")
+}
+
+func runSetupCopilotCLIWithHome(home, workspace string, force bool, stdout, stderr io.Writer) int {
 	if home == "" {
 		var err error
 		home, err = version.HomeE()
@@ -3933,23 +4089,41 @@ func runSetupCopilotCLIWithHome(home string, stdout, stderr io.Writer) int {
 		cfgDir = filepath.Join(uh, ".copilot")
 	}
 	writef(stdout, "Copilot CLI config dir: %s\n\n", cfgDir)
-	a, u := copyFromBundleOrTree(home, ".github/agents", filepath.Join(cfgDir, "agents"), "*.md")
+	backupRoot := setupBackupRoot(workspace)
+	a, u, err := copyFromBundleOrTree(home, ".github/agents", filepath.Join(cfgDir, "agents"), "*.md", force, backupRoot)
+	if err != nil {
+		writef(stderr, "setup-copilot-cli agents: %v\n", err)
+		return 1
+	}
 	reportCopy(stdout, "Agents", a, u)
-	a, u = copyFromBundleOrTree(home, ".github/skills", filepath.Join(cfgDir, "skills"), "SKILL.md")
+	a, u, err = copyFromBundleOrTree(home, ".github/skills", filepath.Join(cfgDir, "skills"), "SKILL.md", force, backupRoot)
+	if err != nil {
+		writef(stderr, "setup-copilot-cli skills: %v\n", err)
+		return 1
+	}
 	reportCopy(stdout, "Skills", a, u)
 	return 0
 }
 
-func runSetupCopilotCLI(stdout, stderr io.Writer) int {
+func runSetupCopilotCLI(args []string, stdout, stderr io.Writer) int {
+	force, help, err := parseSetupArgs(args)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	if help {
+		writeln(stdout, "Usage: gsd setup-copilot-cli [--force] [--help]")
+		return 0
+	}
 	home, err := version.HomeE()
 	if err != nil {
 		writeln(stderr, err.Error())
 		return 1
 	}
-	return runSetupCopilotCLIWithHome(home, stdout, stderr)
+	return runSetupCopilotCLIWithHome(home, "", force, stdout, stderr)
 }
 
-func runSetupClaudeWithHome(home string, stdout, stderr io.Writer) int {
+func runSetupClaudeWithHome(home, workspace string, force bool, stdout, stderr io.Writer) int {
 	if home == "" {
 		var err error
 		home, err = version.HomeE()
@@ -3966,23 +4140,41 @@ func runSetupClaudeWithHome(home string, stdout, stderr io.Writer) int {
 		cfgDir = filepath.Join(uh, ".claude")
 	}
 	writef(stdout, "Claude Code config dir: %s\n\n", cfgDir)
-	a, u := copyFromBundleOrTree(home, ".github/agents", filepath.Join(cfgDir, "agents"), "*.md")
+	backupRoot := setupBackupRoot(workspace)
+	a, u, err := copyFromBundleOrTree(home, ".github/agents", filepath.Join(cfgDir, "agents"), "*.md", force, backupRoot)
+	if err != nil {
+		writef(stderr, "setup-claude agents: %v\n", err)
+		return 1
+	}
 	reportCopy(stdout, "Agents", a, u)
-	a, u = copyFromBundleOrTree(home, ".github/skills", filepath.Join(cfgDir, "skills"), "SKILL.md")
+	a, u, err = copyFromBundleOrTree(home, ".github/skills", filepath.Join(cfgDir, "skills"), "SKILL.md", force, backupRoot)
+	if err != nil {
+		writef(stderr, "setup-claude skills: %v\n", err)
+		return 1
+	}
 	reportCopy(stdout, "Skills", a, u)
 	return 0
 }
 
-func runSetupClaude(stdout, stderr io.Writer) int {
+func runSetupClaude(args []string, stdout, stderr io.Writer) int {
+	force, help, err := parseSetupArgs(args)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	if help {
+		writeln(stdout, "Usage: gsd setup-claude [--force] [--help]")
+		return 0
+	}
 	home, err := version.HomeE()
 	if err != nil {
 		writeln(stderr, err.Error())
 		return 1
 	}
-	return runSetupClaudeWithHome(home, stdout, stderr)
+	return runSetupClaudeWithHome(home, "", force, stdout, stderr)
 }
 
-func runSetupCodexWithHome(home string, stdout, stderr io.Writer) int {
+func runSetupCodexWithHome(home, workspace string, force bool, stdout, stderr io.Writer) int {
 	if home == "" {
 		var err error
 		home, err = version.HomeE()
@@ -3999,30 +4191,81 @@ func runSetupCodexWithHome(home string, stdout, stderr io.Writer) int {
 		cfgDir = filepath.Join(uh, ".codex")
 	}
 	writef(stdout, "Codex config dir: %s\n\n", cfgDir)
-	a, u := copyFromBundleOrTree(home, ".github/skills", filepath.Join(cfgDir, "skills"), "SKILL.md")
+	a, u, err := copyFromBundleOrTree(home, ".github/skills", filepath.Join(cfgDir, "skills"), "SKILL.md", force, setupBackupRoot(workspace))
+	if err != nil {
+		writef(stderr, "setup-codex skills: %v\n", err)
+		return 1
+	}
 	reportCopy(stdout, "Skills", a, u)
 	return 0
 }
 
-func runSetupCodex(stdout, stderr io.Writer) int {
+func runSetupCodex(args []string, stdout, stderr io.Writer) int {
+	force, help, err := parseSetupArgs(args)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 2
+	}
+	if help {
+		writeln(stdout, "Usage: gsd setup-codex [--force] [--help]")
+		return 0
+	}
 	home, err := version.HomeE()
 	if err != nil {
 		writeln(stderr, err.Error())
 		return 1
 	}
-	return runSetupCodexWithHome(home, stdout, stderr)
+	return runSetupCodexWithHome(home, "", force, stdout, stderr)
 }
 
-func registerEnvironment(target, homePath string, stdout, stderr io.Writer) int {
+func seedWorkspaceBootstrap(workspace, homePath string, force bool, stdout, stderr io.Writer) int {
+	wsAbs, err := filepath.Abs(workspace)
+	if err != nil {
+		writeln(stderr, err.Error())
+		return 1
+	}
+	backupRoot := setupBackupRoot(wsAbs)
+	for _, prefix := range []string{".github/agents", ".github/skills", ".github/prompts"} {
+		dst := filepath.Join(wsAbs, filepath.FromSlash(prefix))
+		added, updated, copyErr := copyFromBundleOrTree(homePath, prefix, dst, "*", force, backupRoot)
+		if copyErr != nil {
+			writef(stderr, "seed %s: %v\n", prefix, copyErr)
+			return 1
+		}
+		reportCopy(stdout, prefix, added, updated)
+	}
+	return 0
+}
+
+func registerEnvironment(target, homePath, workspace string, force bool, stdout, stderr io.Writer) int {
+	workspace = strings.TrimSpace(workspace)
 	switch target {
+	case "workspace":
+		return seedWorkspaceBootstrap(workspace, homePath, force, stdout, stderr)
 	case "vscode":
-		return runSetupVSCode(stdout, stderr)
+		if workspace == "" {
+			return runSetupVSCode(nil, stdout, stderr)
+		}
+		if seedWorkspaceBootstrap(workspace, homePath, force, stdout, stderr) != 0 {
+			return 1
+		}
+		wsAbs, err := filepath.Abs(workspace)
+		if err != nil {
+			writeln(stderr, err.Error())
+			return 1
+		}
+		settingsPath := filepath.Join(wsAbs, ".vscode", "settings.json")
+		if err := writeVSCodeSettings(settingsPath, workspaceVSCodeLocations()); err != nil {
+			writef(stderr, "workspace VS Code settings: %v\n", err)
+			return 1
+		}
+		return 0
 	case "copilot-cli":
-		return runSetupCopilotCLIWithHome(homePath, stdout, stderr)
+		return runSetupCopilotCLIWithHome(homePath, workspace, force, stdout, stderr)
 	case "claude":
-		return runSetupClaudeWithHome(homePath, stdout, stderr)
+		return runSetupClaudeWithHome(homePath, workspace, force, stdout, stderr)
 	case "codex":
-		return runSetupCodexWithHome(homePath, stdout, stderr)
+		return runSetupCodexWithHome(homePath, workspace, force, stdout, stderr)
 	case "none":
 		return 0
 	default:
@@ -4031,13 +4274,59 @@ func registerEnvironment(target, homePath string, stdout, stderr io.Writer) int 
 	}
 }
 
+func argsRequestJSON(args []string) bool {
+	for _, arg := range args {
+		if arg == "--json" {
+			return true
+		}
+	}
+	return false
+}
+
+func emitInstallCLIError(stdout io.Writer, emitJSON bool, opts deploy.InstallOptions, code int, message string) int {
+	if emitJSON {
+		payload := deploy.InstallReport{
+			Workspace:     opts.Workspace,
+			Preset:        opts.Preset,
+			Register:      opts.Register,
+			SelectedPacks: []string{},
+			PackChecklist: []deploy.PackDetection{},
+			Status:        "failed",
+			ExitCode:      code,
+			Phase:         "parse",
+			Error:         message,
+		}
+		raw, _ := json.MarshalIndent(payload, "", "  ")
+		writeln(stdout, string(raw))
+	}
+	return code
+}
+
+func emitUpdateCLIError(stdout io.Writer, emitJSON bool, opts deploy.UpdateOptions, code int, message string) int {
+	if emitJSON {
+		payload := deploy.UpdateReport{
+			TargetDir: opts.TargetDir,
+			Source:    opts.SourceDir,
+			Register:  opts.Register,
+			Status:    "failed",
+			ExitCode:  code,
+			Phase:     "parse",
+			Error:     message,
+		}
+		raw, _ := json.MarshalIndent(payload, "", "  ")
+		writeln(stdout, string(raw))
+	}
+	return code
+}
+
 func runInstall(args []string, stdout, stderr io.Writer) int {
+	emitJSON := argsRequestJSON(args)
 	opts := deploy.InstallOptions{
-		Workspace:  ".",
-		Preset:     "full",
-		Register:   "copilot-cli",
-		RegisterFn: registerEnvironment,
-		Stdin:      os.Stdin,
+		Workspace: ".",
+		Preset:    "full",
+		Register:  "workspace",
+		EmitJSON:  emitJSON,
+		Stdin:     os.Stdin,
 	}
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -4048,37 +4337,48 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --workspace")
-				return 1
+				return emitInstallCLIError(stdout, emitJSON, opts, 2, "missing --workspace value")
 			}
 			opts.Workspace = args[i]
 		case "--preset":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --preset")
-				return 1
+				return emitInstallCLIError(stdout, emitJSON, opts, 2, "missing --preset value")
 			}
 			opts.Preset = args[i]
 		case "--packs":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --packs")
-				return 1
+				return emitInstallCLIError(stdout, emitJSON, opts, 2, "missing --packs value")
 			}
 			opts.Packs = args[i]
 		case "--register":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --register")
-				return 1
+				return emitInstallCLIError(stdout, emitJSON, opts, 2, "missing --register value")
 			}
 			opts.Register = args[i]
 		case "--home", "--gsd-home":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --home")
-				return 1
+				return emitInstallCLIError(stdout, emitJSON, opts, 2, "missing --home value")
 			}
 			opts.HomePath = args[i]
+		case "--offline":
+			opts.Offline = true
+		case "--skip-pack-binaries":
+			opts.SkipPackBinaries = true
+		case "--release-url":
+			i++
+			if i >= len(args) {
+				writeln(stderr, "Missing value for --release-url")
+				return emitInstallCLIError(stdout, emitJSON, opts, 2, "missing --release-url value")
+			}
+			opts.ReleaseURL = args[i]
 		case "--bootstrap":
 			opts.Bootstrap = true
 		case "--interactive":
@@ -4091,9 +4391,15 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 			opts.EmitJSON = true
 		default:
 			writef(stderr, "Unknown argument for install: %s\n", args[i])
-			write(stderr, InstallUsage)
-			return 1
+			return emitInstallCLIError(stdout, emitJSON, opts, 2, "invalid install arguments")
 		}
+	}
+	if opts.Interactive && opts.EmitJSON {
+		writeln(stderr, "--interactive cannot be combined with --json")
+		return emitInstallCLIError(stdout, true, opts, 2, "interactive install cannot emit JSON")
+	}
+	opts.RegisterFn = func(target, homePath string, regStdout, regStderr io.Writer) int {
+		return registerEnvironment(target, homePath, opts.Workspace, opts.Force, regStdout, regStderr)
 	}
 	rep, code := deploy.RunInstall(opts, stdout, stderr)
 	if opts.EmitJSON && rep != nil {
@@ -4104,9 +4410,9 @@ func runInstall(args []string, stdout, stderr io.Writer) int {
 }
 
 func runUpdate(args []string, stdout, stderr io.Writer) int {
+	emitJSON := argsRequestJSON(args)
 	opts := deploy.UpdateOptions{
-		Register:   "copilot-cli",
-		RegisterFn: registerEnvironment,
+		EmitJSON: emitJSON,
 	}
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -4117,49 +4423,49 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --workspace")
-				return 2
+				return emitUpdateCLIError(stdout, emitJSON, opts, 2, "missing --workspace value")
 			}
 			opts.Workspace = args[i]
 		case "--target-dir", "-t":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --target-dir")
-				return 2
+				return emitUpdateCLIError(stdout, emitJSON, opts, 2, "missing --target-dir value")
 			}
 			opts.TargetDir = args[i]
 		case "--source", "-s":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --source")
-				return 2
+				return emitUpdateCLIError(stdout, emitJSON, opts, 2, "missing --source value")
 			}
 			opts.SourceDir = args[i]
 		case "--release-url":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --release-url")
-				return 2
+				return emitUpdateCLIError(stdout, emitJSON, opts, 2, "missing --release-url value")
 			}
 			opts.ReleaseURL = args[i]
 		case "--version":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --version")
-				return 2
+				return emitUpdateCLIError(stdout, emitJSON, opts, 2, "missing --version value")
 			}
 			opts.Version = args[i]
 		case "--sha256":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --sha256")
-				return 2
+				return emitUpdateCLIError(stdout, emitJSON, opts, 2, "missing --sha256 value")
 			}
 			opts.SHA256 = args[i]
 		case "--binary-sha256":
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --binary-sha256")
-				return 2
+				return emitUpdateCLIError(stdout, emitJSON, opts, 2, "missing --binary-sha256 value")
 			}
 			opts.BinarySHA256 = args[i]
 		case "--force":
@@ -4168,18 +4474,22 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 			i++
 			if i >= len(args) {
 				writeln(stderr, "Missing value for --register")
-				return 2
+				return emitUpdateCLIError(stdout, emitJSON, opts, 2, "missing --register value")
 			}
 			opts.Register = args[i]
+		case "--offline":
+			opts.Offline = true
 		case "--dry-run":
 			opts.DryRun = true
 		case "--json":
 			opts.EmitJSON = true
 		default:
 			writef(stderr, "Unknown argument for update: %s\n", args[i])
-			write(stderr, UpdateUsage)
-			return 2
+			return emitUpdateCLIError(stdout, emitJSON, opts, 2, "invalid update arguments")
 		}
+	}
+	opts.RegisterFn = func(target, homePath string, regStdout, regStderr io.Writer) int {
+		return registerEnvironment(target, homePath, opts.Workspace, opts.Force, regStdout, regStderr)
 	}
 	rep, code := deploy.RunUpdate(opts, stdout, stderr)
 	if opts.EmitJSON && rep != nil {
