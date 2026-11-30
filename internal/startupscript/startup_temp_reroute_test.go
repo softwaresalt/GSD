@@ -653,8 +653,8 @@ func installWindowsStartupFixtures(t *testing.T, ws string) {
 		}
 	}
 	for _, path := range []string{
-		filepath.Join(ws, "tools", "mcp", "node_modules", "@upstash", "context7-mcp", "dist", "index.js"),
-		filepath.Join(ws, "tools", "mcp", "node_modules", "tavily-mcp", "build", "index.js"),
+		filepath.Join(ws, ".bin", "mcp", "node_modules", "@upstash", "context7-mcp", "dist", "index.js"),
+		filepath.Join(ws, ".bin", "mcp", "node_modules", "tavily-mcp", "build", "index.js"),
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)

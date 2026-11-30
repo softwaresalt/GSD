@@ -16,7 +16,7 @@
     "context7": {
       "type": "stdio",
       "command": ".\\.bin\\bun.exe",
-      "args": ["--no-install", "tools\\mcp\\node_modules\\@upstash\\context7-mcp\\dist\\index.js"],
+      "args": ["--no-install", ".bin\\mcp\\node_modules\\@upstash\\context7-mcp\\dist\\index.js"],
       "env": {
         "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0"
       },
@@ -25,7 +25,7 @@
     "tavily": {
       "type": "stdio",
       "command": ".\\.bin\\bun.exe",
-      "args": ["--no-install", "tools\\mcp\\node_modules\\tavily-mcp\\build\\index.js"],
+      "args": ["--no-install", ".bin\\mcp\\node_modules\\tavily-mcp\\build\\index.js"],
       "env": {
         "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0"
       },
