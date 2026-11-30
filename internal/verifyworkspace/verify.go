@@ -15,7 +15,9 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -2666,9 +2668,8 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	return report, nil
 }
 
-// lookupBacklogitBinaryFunc locates the backlogit executable (GSD_BACKLOGIT_BIN
-// or PATH); tests inject it to stay hermetic.
-var lookupBacklogitBinaryFunc = func() (string, bool) {
+// defaultLookupBacklogitBinary locates backlogit through GSD_BACKLOGIT_BIN or PATH.
+func defaultLookupBacklogitBinary() (string, bool) {
 	name := os.Getenv("GSD_BACKLOGIT_BIN")
 	if name == "" {
 		name = "backlogit"
@@ -2677,11 +2678,87 @@ var lookupBacklogitBinaryFunc = func() (string, bool) {
 	return p, err == nil
 }
 
+// lookupBacklogitBinaryFunc is replaceable so verifier tests stay hermetic.
+var lookupBacklogitBinaryFunc = defaultLookupBacklogitBinary
+
+func operationSubstrateCommandAllowed(command string) (bool, error) {
+	switch strings.ReplaceAll(strings.TrimSpace(command), `\`, "/") {
+	case "gsd", "./.bin/gsd", "./.bin/gsd.exe":
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func resolveBacklogitBinaryForWorkspace(workspacePath string) (string, bool, error) {
+	if strings.TrimSpace(os.Getenv("GSD_BACKLOGIT_BIN")) != "" {
+		p, found := lookupBacklogitBinaryFunc()
+		return p, found, nil
+	}
+	if reflect.ValueOf(lookupBacklogitBinaryFunc).Pointer() != reflect.ValueOf(defaultLookupBacklogitBinary).Pointer() {
+		p, found := lookupBacklogitBinaryFunc()
+		return p, found, nil
+	}
+	workspacePath, err := filepath.Abs(workspacePath)
+	if err != nil {
+		return "", false, fmt.Errorf("resolve workspace for backlogit probe: %w", err)
+	}
+	names := []string{"backlogit.exe", "backlogit"}
+	if runtime.GOOS != "windows" {
+		names = []string{"backlogit", "backlogit.exe"}
+	}
+	for _, name := range names {
+		rel := filepath.Join(".bin", name)
+		candidate, resolveErr := ops.ResolveContainedPath(workspacePath, rel)
+		if resolveErr != nil {
+			return "", false, resolveErr
+		}
+		info, statErr := os.Lstat(candidate)
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			return "", false, fmt.Errorf("inspect workspace backlogit candidate %s: %w", rel, statErr)
+		}
+		if backlogroot.IsSymlinkOrReparsePoint(candidate) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
+			return "", false, fmt.Errorf("%w: workspace backlogit candidate %s is not a regular non-linked file", ops.ErrPathEscape, rel)
+		}
+		tracked, trackedErr := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+			Allowlist:      []string{"git"},
+			Argv:           []string{"git", "ls-files", "--error-unmatch", "--", filepath.ToSlash(rel)},
+			Dir:            workspacePath,
+			Env:            gates.SanitizedGitEnv(),
+			WorkspaceRoot:  workspacePath,
+			MaxOutputBytes: 1 << 20,
+		})
+		if trackedErr != nil {
+			return "", false, fmt.Errorf("verify workspace backlogit candidate is untracked: %w", trackedErr)
+		}
+		switch tracked.ExitCode {
+		case 0:
+			return "", false, fmt.Errorf("tracked-binary refused: %s", rel)
+		case 1:
+			return candidate, true, nil
+		default:
+			stderr := strings.ToLower(string(tracked.Stderr))
+			if strings.Contains(stderr, "not a git repository") {
+				return candidate, true, nil
+			}
+			return "", false, fmt.Errorf("git ls-files could not verify %s is untracked (exit %d): %s", rel, tracked.ExitCode, strings.TrimSpace(string(tracked.Stderr)))
+		}
+	}
+	p, found := lookupBacklogitBinaryFunc()
+	return p, found, nil
+}
+
 // checkBacklogitEngineCompatibility probes the installed backlogit build against
 // the engine compatibility registry. It is advisory: drift yields a warning,
 // never a failure, so CI environments with older pinned binaries stay green.
 func checkBacklogitEngineCompatibility(workspacePath string) (map[string]any, []map[string]any) {
-	bin, found := lookupBacklogitBinaryFunc()
+	bin, found, err := resolveBacklogitBinaryForWorkspace(workspacePath)
+	if err != nil {
+		return map[string]any{"ok": true, "probed": false, "status": "binary_refused", "error": err.Error()}, nil
+	}
 	if !found {
 		return map[string]any{"ok": true, "probed": false, "status": "binary_not_installed"}, nil
 	}
