@@ -416,6 +416,33 @@ func ValidateDirectArchiveForVersion(zipPath, wantVersion string) (string, error
 	return zipPath, nil
 }
 
+// ResolveWorkspaceArchiveForVersion resolves the version-compatible archive available
+// to a workspace, preferring the workspace root, then .bin, then .gsd.
+func ResolveWorkspaceArchiveForVersion(dir, wantVersion string) (string, error) {
+	archivePath, err := ResolveArchiveForVersion(dir, wantVersion)
+	if err != nil || archivePath != "" {
+		return archivePath, err
+	}
+	for _, subdir := range []string{".bin", ".gsd"} {
+		candidateDir := filepath.Join(dir, subdir)
+		info, statErr := os.Lstat(candidateDir)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			return "", fmt.Errorf("inspect workspace archive directory %s: %w", candidateDir, statErr)
+		}
+		if backlogroot.IsSymlinkOrReparsePoint(candidateDir) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+			return "", fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", ops.ErrPathEscape, candidateDir)
+		}
+		archivePath, err = ResolveArchiveForVersion(candidateDir, wantVersion)
+		if err != nil || archivePath != "" {
+			return archivePath, err
+		}
+	}
+	return "", nil
+}
+
 // ResolveArchiveForVersion resolves the version-compatible bundle archive in dir per the single canonical compatibility policy.
 func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 	if strings.TrimSpace(dir) == "" {
@@ -624,7 +651,7 @@ func rejectSymlinkOrNonRegularZipCandidate(p string) error {
 		return nil
 	}
 	if isLink || err != nil || linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !linfo.Mode().IsRegular() {
-		return fmt.Errorf("refusing symlink, reparse point, or non-regular zip bundle %s", p)
+		return fmt.Errorf("%w: refusing symlink, reparse point, or non-regular zip bundle %s", ops.ErrPathEscape, p)
 	}
 	return nil
 }
@@ -672,37 +699,31 @@ func Open(sourcePath string) (*Bundle, error) {
 		return nil, err
 	}
 	if backlogroot.IsSymlinkOrReparsePoint(abs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-		return nil, fmt.Errorf("refusing symlink or reparse point bundle source %s", abs)
+		return nil, fmt.Errorf("%w: refusing symlink or reparse point bundle source %s", ops.ErrPathEscape, abs)
 	}
 	if info.Mode().IsRegular() && strings.HasSuffix(strings.ToLower(abs), ".zip") {
 		return openZipBundle(abs)
 	}
 	if info.IsDir() {
-		// If the directory has non-symlink templates/ and schemas/ directly, use directory mode;
-		// otherwise resolve a zip archive in abs or abs/.gsd via the canonical policy.
+		// Prefer a checked source/dev directory before workspace archive resolution.
 		tmplDir := filepath.Join(abs, "templates")
 		schemaDir := filepath.Join(abs, "schemas")
 		tInfo, err1 := os.Lstat(tmplDir)
 		sInfo, err2 := os.Lstat(schemaDir)
+		if err1 == nil && (backlogroot.IsSymlinkOrReparsePoint(tmplDir) || tInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !tInfo.IsDir()) {
+			return nil, fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", ops.ErrPathEscape, tmplDir)
+		}
+		if err2 == nil && (backlogroot.IsSymlinkOrReparsePoint(schemaDir) || sInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !sInfo.IsDir()) {
+			return nil, fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", ops.ErrPathEscape, schemaDir)
+		}
 		if err1 == nil && tInfo.IsDir() && !backlogroot.IsSymlinkOrReparsePoint(tmplDir) && tInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 &&
 			err2 == nil && sInfo.IsDir() && !backlogroot.IsSymlinkOrReparsePoint(schemaDir) && sInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
 			return &Bundle{sourcePath: abs, isZip: false}, nil
 		}
-		if zipCand, rerr := ResolveArchiveForVersion(abs, ""); rerr != nil {
+		if zipCand, rerr := ResolveWorkspaceArchiveForVersion(abs, ""); rerr != nil {
 			return nil, rerr
 		} else if zipCand != "" {
 			return openZipBundle(zipCand)
-		}
-		gsdSub := filepath.Join(abs, ".gsd")
-		if gInfo, gErr := os.Lstat(gsdSub); gErr == nil {
-			if backlogroot.IsSymlinkOrReparsePoint(gsdSub) || gInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !gInfo.IsDir() {
-				return nil, fmt.Errorf("refusing symlink, reparse point, or non-directory %s", gsdSub)
-			}
-			if zipCand, rerr := ResolveArchiveForVersion(gsdSub, ""); rerr != nil {
-				return nil, rerr
-			} else if zipCand != "" {
-				return openZipBundle(zipCand)
-			}
 		}
 		return &Bundle{sourcePath: abs, isZip: false}, nil
 	}
