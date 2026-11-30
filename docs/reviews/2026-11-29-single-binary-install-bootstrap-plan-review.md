@@ -7,17 +7,56 @@ attempts:
       p1_open: 11
       plan_revision: 1
       verdict: FAIL
+    - artifact: docs/reviews/2026-11-29-single-binary-install-bootstrap-plan-review.md
+      attempt: 2
+      dispatch_mode: multi-agent
+      p0_open: 0
+      p1_open: 0
+      plan_revision: 2
+      verdict: PASS
 latest_artifact: docs/reviews/2026-11-29-single-binary-install-bootstrap-plan-review.md
-latest_attempt: 1
-p0_open: 1
-p1_open: 11
+latest_attempt: 2
+p0_open: 0
+p1_open: 0
 plan_id: single-binary-install-bootstrap
 plan_path: docs/plans/2026-11-29-single-binary-install-bootstrap-plan.md
-plan_revision: 1
-verdict: FAIL
+plan_revision: 2
+verdict: PASS
 ---
 
+# Single-Binary Install Bootstrap Plan Review
+
 ## Latest Review Summary
+
+### Plan Review (Pass 2 — Targeted Delta & Multi-Model Consensus)
+
+* `dispatch_mode: multi-agent`
+* `decision: PASS`
+* **Attempt**: `2` (reviewed `plan_revision: 2`, targeted delta pass following Pass 1 remediation; `MaxPlanReviewPasses = 2`)
+* **Open Counts**: `P0: 0`, `P1: 0`, `P2: 0` (all Pass 1 `P0`/`P1`/`P2`/`P3` items and all Pass 2 anchor/Go/security/parity/template edge tightenings folded in place into `revision: 2`)
+* **Plan Hardening Check (`P-006`)**: Required (`Requires plan hardening: yes`) and satisfied (`INV-SC-1`..`INV-SC-5`, Principle VIII `careful` + `freeze-scope` execution posture, and closed-enum `ProposedAction` / `ActionRisk` / `ActionResult` ledger `PA-1`..`PA-6` with boolean `approval_required` and `ActionResult: approved`).
+* **Learnings Mapping Parity**: Verified exact `10` unique `docs/compound/` learnings mapped `1:1` across Plan frontmatter `compound_refs` and `Plan Hardening §2`.
+* **Capability Posture (`P-012`)**: `TOOL_OK: reviewer-subagent-dispatch` (`dispatch_mode: multi-agent` across 8 leaf personas including `anchor_review` on `gpt-6.2-sol`); `ENGRAM_DEGRADED` and `KBDB_UNAVAILABLE` declared and handled via direct `docs/compound/` and repository reads.
+* `plan_graph_digest_sha256: 1afb79543fbab47b1eb4308c820c8cf4dc56a497b91c053a1f525088f9b7e9cc`
+
+#### Persona Coverage & Consensus (`Pass 2`)
+
+| Persona | Route / Mode | Pass 2 Delta Verdict | Resolution Summary |
+|---|---|---|---|
+| `Architecture Strategist` | Subagent (`anchor_review`: `gpt-6.2-sol`, `high`) | `Unique` delta tightenings folded in place -> `0` open `P0`/`P1` | Confirmed Pass 1 architectural `P1`s resolved and folded its Pass 2 edge tightenings into `revision: 2`: `bundle.Open(dir)` preserves its low-level directory-reader fallback for `bundle_test.go` and `skillrefs_test.go` while `version.HomeE()` returns `""` on miss and `ResolveInstallHomeE` enforces a single version-aware contract (invalid `--home`/`GSD_HOME` overrides fail closed; implicit misses check only `<ws>/.bin`, `<ws>/.gsd`, and `exeDir`); `--bootstrap` routes through the unified `AcquisitionPolicy` (`UpdateOptions.Offline` included); all explicit-pack non-network fixtures in `deploy_test.go` (`216`, `232`, `265`) set `SkipPackBinaries: true`; `BootstrapPlan` freezes effective `RuntimeDistribution` records; and `release.yml` asserts `gsd home` resolves to `<smoke-ws>/.bin/gsd-assets-v$VERSION.zip`. |
+| `Security Lens Reviewer` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`, `2 P2` folded, `0 P3`) | Verified `git ls-files --error-unmatch` tracked-binary refusal + exit-code `0` (`INV-SC-5`), `LoadEnvLocal` symlink/reparse + git-tracked refusal + case-folded `strings.ToUpper` `GSD_*`/proxy/TLS/token denylist (`INV-SC-4`), `os.Executable()` SHA-256 + header check (`INV-SC-2`), authoritative `BaselineSHA256` on `BaselineTag`, `https://api.github.com`-only ambient token scoping + scheme/host:port redirect stripping (`INV-SC-1`), `512 MiB` gunzip bound (`INV-SC-3`), `start.{ps1,sh}` `exe_path`/`args` shell-injection escaping (`U10`), `release.yml` removal of `id-token: write`, and `PA-1..PA-6`. |
+| `Agent-Native Parity Reviewer` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`, `1 P2` + `1 P3` folded) | Verified compiled pack-catalog fallback for pre-bundle `InspectWorkspace` / `BuildBootstrapPlan` / `--dry-run --json`, `--register workspace` + contained `vscode` parity across `install` & `update`, `UniversalBootstrapFiles` filtering across `bundle.Open` and `copyTree`, `RunWith` `rest` forwarding into `setup-*` (`--force`/`--help`), `Usage`/`InstallUsage`/`UpdateUsage` help sync, pre-scanned `--json` failure payloads, and `"x-kbdb-managed": true` + non-`--force` preservation on `mcpServers.{engram,kbdb}`. |
+| `Constitution Reviewer` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`, `0 P2`, `2 P3` folded) | Verified Principles I–XI and Core Rules 1–8 compliance (`withWorkspaceRegistrationEnv` + `vscode` containment, `ResolveInstallHomeE` external-walk elimination, checked `error` returns on `copyFromBundleOrTree`/`copyTree` and `.gsd/backups/` UTC `Z` backups, single-pass `.github/` bootstrap seeding, Principle VIII `careful` + `freeze-scope`, and P-011 foreign-dirty-file exclusion). |
+| `Scope Boundary Auditor` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`, `0 P2`, `0 P3`) | Verified `100%` alignment with `AC1..AC10` and `D1..D6`, strict `ART-02` width isolation (`U3..U11` `2–3` files each; `U13` `10` files and `U15` `7` files mechanical `complexity: low`), `<= 2h` task granularity across `9` waves, zero `go.mod` additions, and zero P-011 foreign-file overlap. |
+| `Learnings Researcher` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`, `0 P2`, `0 P3`) | Verified all `6` Pass 1 findings (`LR-001`..`LR-006`) resolved (`"1.13+"` bounded to `>= 1.13.0, < 2.0.0` so `2.0.0` -> `SAFE_CLOSE`; `2026-09-29` Step 3 runbook update in `U15`; `GIT_CEILING_DIRECTORIES` + `.proof-scratch/<shipment>/tmp` per `2026-10-06`; `ActivateSidecarBinaryLocked` `.exe.old` move-aside per `2026-08-12`; exit-code `0` probe per `2026-08-08`; zero raw operator content in JSON per `2026-08-15`; and `10/10` `compound_refs` parity). |
+| `Python Reviewer` (Go 1.24 rubric) | Subagent (`multi-agent`) | `Unique` `U4`/`U7` fixture check folded -> `0` open `P0`/`P1` | Confirmed zero Go import cycles and full Go 1.24 compatibility across `U3..U11`, and verified `bundle.Open(dir)` directory-reader preservation keeps `bundle_test.go` and `skillrefs_test.go` green at Wave 1 while `U7` synthesizes `stagedZip` via `bundle.BuildZip` when unpacked `HomePath: repoRoot` is supplied. |
+| `Template Integrity Reviewer` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`, `2 P2` + `2 P3` folded) | Verified `MD001`/`MD025`/`MD041`, `DOC-01` table pipe safety across all 3 artifacts, explicit 8-path `UniversalBootstrapFiles` enumeration in `U7`, `install-harness` line 456 + `auto-mergeinstall`/`auto-tune` Step 0 sync in `U13`, `testdrive` 8-key invariant in `U2`, and raw LF git-blob SHA-256 checksum updates in `U13`/`U14`. |
+
+#### Harvest Admission Gate
+
+* `HARVEST_ADMITTED`: `verdict: PASS` recorded at `latest_attempt: 2` matching current frontmatter `revision: 2` (`<= MaxPlanReviewPasses = 2`) with `dispatch_mode: multi-agent` (`p0_open: 0`, `p1_open: 0`) across all `8` personas.
+
+## Pass 1 Historical Record (Attempt 1 — FAIL)
 
 ### Plan Review (Pass 1 — End-of-Stage Multi-Persona Review)
 
@@ -27,14 +66,14 @@ verdict: FAIL
 * **Open Counts**: `P0: 1`, `P1: 11`, `P2: 11`, `P3: 6`
 * **Plan Hardening Check (`P-006`)**: Required (`Requires plan hardening: yes`) and present; Pass 1 identified concrete supply-chain, containment, intermediate-commit hermeticity, and SemVer major-floor tightenings to fold into `revision: 2`.
 * **Capability Posture (`P-012`)**: `TOOL_OK: reviewer-subagent-dispatch` (`dispatch_mode: multi-agent` across 8 leaf personas including `anchor_review` on `gpt-6.2-sol`); `ENGRAM_DEGRADED` and `KBDB_UNAVAILABLE` declared and handled via direct `docs/compound/` and repository reads.
-* `plan_graph_digest_sha256: 12dcd311dbbdca300d4890aa2217827be3936d90a4a2e69eb199c7d87fb4fa94`
+* `pass1_graph_digest`: `12dcd311dbbdca300d4890aa2217827be3936d90a4a2e69eb199c7d87fb4fa94`
 
 #### Persona Coverage (`Pass 1`)
 
 | Persona | Route / Mode | Recommendation | Summary |
 |---|---|---|---|
 | `Architecture Strategist` | Subagent (`anchor_review`: `gpt-6.2-sol`, `high`) | `FAIL` | Flagged `5 P1`s (`ResolveInstallHomeE` / `version.HomeE()` returning `"."` and `bundle.Open` accepting bare directories so clean single-binary detection is unreachable; `U9` `InspectWorkspace`/`BuildBootstrapPlan` needing an embedded/compiled pack-catalog fallback when no local bundle exists yet; `ExecuteBootstrapPlan` needing `BootstrapPlan` as sole execution authority without duplicate `InstallOptions`; `deploy_windows_live_test.go` and `cli_test.go:280` intermediate-commit greenness; unified `--offline` + `--skip-pack-binaries` + `--bootstrap` `AcquisitionPolicy`) and `4 P2`s (`.bin`-first helper + `PAR-01`, `min_version` precedence, `verify-workspace` `.bin/backlogit` probe, `release.yml` smoke `cwd` + no-`--home` self-discovery check). |
-| `Security Lens Reviewer` | Subagent (`multi-agent`) | `FAIL` | Flagged `2 P1`s (`git ls-files --error-unmatch` tracked-binary refusal required before running `--version` or retaining `.bin/` / `.kbdb/bin/` pack binaries; `LoadEnvLocal` `os.Lstat` + reparse + git-tracked refusal + denylist blocking `GSD_HOME`, `HTTPS_PROXY`, `SSL_CERT_FILE`, `PATH`, `GITHUB_TOKEN`, etc.) and `3 P2`s (`U6` `!matchesSHA256 || !validHeader` condition, authoritative `baseline_sha256` on `BaselineTag`, ambient `GITHUB_TOKEN` restricted strictly to `https://api.github.com` with scheme+host:port redirect stripping, `copyFromBundleOrTree` / `activate.go` Windows reparse checks, `\r\n\0` sanitization in `PROJECT_NAME`/`WORKSPACE_ROOT`). |
+| `Security Lens Reviewer` | Subagent (`multi-agent`) | `FAIL` | Flagged `2 P1`s (`git ls-files --error-unmatch` tracked-binary refusal required before running `--version` or retaining `.bin/` / `.kbdb/bin/` pack binaries; `LoadEnvLocal` `os.Lstat` + reparse + git-tracked refusal + denylist blocking `GSD_HOME`, `HTTPS_PROXY`, `SSL_CERT_FILE`, `PATH`, `GITHUB_TOKEN`, etc.) and `3 P2`s (`U6` not-matching-SHA256 or invalid-header condition, authoritative `baseline_sha256` on `BaselineTag`, ambient `GITHUB_TOKEN` restricted strictly to `https://api.github.com` with scheme+host:port redirect stripping, `copyFromBundleOrTree` / `activate.go` Windows reparse checks, `\r\n\0` sanitization in `PROJECT_NAME`/`WORKSPACE_ROOT`). |
 | `Agent-Native Parity Reviewer` | Subagent (`multi-agent`) | `FAIL` | Flagged `2 P1`s (embedded/compiled `capability-pack-registry.yaml` fallback for pre-bundle `InspectWorkspace` / `BuildBootstrapPlan` / `--dry-run --json`; `runUpdate` / `RunUpdate` / `registerEnvironment` / `runSetupVSCode` / `copyTree` `--register workspace` + containment parity) and `1 P2` (structured non-nil `InstallReport` JSON on non-zero failure exits + `--interactive --json` handling) + `1 P3` (`"x-kbdb-managed": true` on `mcpServers.kbdb` and `auto-mergeinstall.agent.md` Step 0 sync). |
 | `Constitution Reviewer` | Subagent (`multi-agent`) | `FAIL` | Flagged `3 P1`s (Principle IV containment in `withWorkspaceRegistrationEnv`, `--register vscode`, and `RunUpdate` `wsForReg` `.bin` handling; Principle III/IV `ResolveInstallHomeE` external `cwd`/`~/.gsd` walk skipping `<ws>/.bin/gsd` activation; Principle I silent `_ =` write/backup error discards in `copyFromBundleOrTree`/`copyTree` and `.bak` creation) and `4 P2`s (`LoadEnvLocal` symlink read, UTC `Z` backup timestamps under `.gsd/backups/` + root-anchored `/.env*` ignore rules, `--json` failure observability, `setup-*` `--force`/backup guards). |
 | `Scope Boundary Auditor` | Subagent (`multi-agent`) | `PASS` | Confirmed `0 P0`, `0 P1`; all `AC1..AC10` and `D1..D6` covered with zero third-party TUI deps and zero foreign-file overlap; raised `2 P2`s (`min_version` precedence clarity and `U1`/`U2` schema/catalog verification posture placing `jsonschema` Go test in `packbins_test.go`) and `1 P3`. |
