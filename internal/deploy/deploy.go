@@ -625,18 +625,19 @@ type PackDetection struct {
 
 // InstallReport holds the structured result of `gsd install`.
 type InstallReport struct {
-	Workspace     string          `json:"workspace"`
-	Preset        string          `json:"preset"`
-	Register      string          `json:"register"`
-	GSDHome       string          `json:"gsd_home"`
-	SelectedPacks []string        `json:"selected_packs"`
-	PackChecklist []PackDetection `json:"pack_checklist"`
-	ConfigPath    string          `json:"config_path"`
-	DryRun        bool            `json:"dry_run"`
-	Status        string          `json:"status"`
-	ExitCode      int             `json:"exit_code,omitempty"`
-	Phase         string          `json:"phase,omitempty"`
-	Error         string          `json:"error,omitempty"`
+	Workspace           string                    `json:"workspace"`
+	Preset              string                    `json:"preset"`
+	Register            string                    `json:"register"`
+	GSDHome             string                    `json:"gsd_home"`
+	SelectedPacks       []string                  `json:"selected_packs"`
+	PackChecklist       []PackDetection           `json:"pack_checklist"`
+	ProvisionedBinaries []ProvisionedBinaryReport `json:"provisioned_binaries,omitempty"`
+	ConfigPath          string                    `json:"config_path"`
+	DryRun              bool                      `json:"dry_run"`
+	Status              string                    `json:"status"`
+	ExitCode            int                       `json:"exit_code,omitempty"`
+	Phase               string                    `json:"phase,omitempty"`
+	Error               string                    `json:"error,omitempty"`
 }
 
 // UpdateOptions configures `gsd update`.
@@ -880,8 +881,16 @@ func ResolveInstallHome(explicitHome, workspace string) string {
 }
 
 type registryEntry struct {
-	ID              string   `yaml:"id"`
-	DefaultInPreset []string `yaml:"default_in_preset"`
+	ID                  string               `yaml:"id" json:"id"`
+	Title               string               `yaml:"title" json:"title"`
+	Purpose             string               `yaml:"purpose" json:"purpose"`
+	PrimitiveImpact     []int                `yaml:"primitive_impact" json:"primitive_impact"`
+	EligibilitySignals  []string             `yaml:"eligibility_signals" json:"eligibility_signals"`
+	OverlayInstruction  string               `yaml:"overlay_instruction" json:"overlay_instruction"`
+	MCPRequirements     []string             `yaml:"mcp_requirements" json:"mcp_requirements"`
+	DefaultInPreset     []string             `yaml:"default_in_preset" json:"default_in_preset"`
+	RetrievalEnforced   bool                 `yaml:"retrieval_enforced,omitempty" json:"retrieval_enforced,omitempty"`
+	RuntimeDistribution *RuntimeDistribution `yaml:"runtime_distribution,omitempty" json:"runtime_distribution,omitempty"`
 }
 
 type registryDoc struct {
@@ -890,7 +899,7 @@ type registryDoc struct {
 
 func loadPackRegistry(homePath string) ([]registryEntry, error) {
 	if homePath == "" {
-		return nil, fmt.Errorf("empty gsd_home")
+		return compiledPackRegistry(), nil
 	}
 	b, err := bundle.Open(homePath)
 	if err != nil {
@@ -952,6 +961,39 @@ func isRetiredPack(packID string) bool {
 func detectPack(workspace, packName string) PackDetection {
 	if packName == "testdrive" {
 		return detectContainedTestdrive(workspace)
+	}
+	registryName := packName
+	if packName == "engram" {
+		registryName = "agent-engram"
+	}
+	if entries, err := loadPackRegistry(""); err == nil {
+		for _, entry := range entries {
+			if entry.ID != registryName || entry.RuntimeDistribution == nil {
+				continue
+			}
+			if local, found, localErr := findContainedPackBinary(workspace, entry.RuntimeDistribution); localErr != nil {
+				return PackDetection{
+					Pack: packName, Status: "undetectable",
+					RecommendedAction: localErr.Error(), Selected: "n/a",
+				}
+			} else if found {
+				version, versionErr := probePackBinaryVersion(context.Background(), workspace, local)
+				if versionErr != nil {
+					return PackDetection{
+						Pack: packName, Status: "undetectable",
+						RecommendedAction: "unsupported-undetectable", Selected: "n/a",
+					}
+				}
+				action := "retain-present"
+				if bundle.CompareSemver(version, entry.RuntimeDistribution.MinSupportedVersion) < 0 {
+					action = "upgrade-required"
+				}
+				return PackDetection{
+					Pack: packName, Status: "present", Version: version,
+					RecommendedAction: action, Selected: "n/a",
+				}
+			}
+		}
 	}
 	exePath, err := exec.LookPath(packName)
 	if err != nil || exePath == "" {
@@ -1419,6 +1461,16 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (report *InstallR
 		}
 	}
 
+	var provisionedBinaries []ProvisionedBinaryReport
+	if !opts.DryRun && len(selectedPacks) > 0 {
+		failurePhase = "scaffold"
+		provisionedBinaries, err = ProvisionSelectedPackBinaries(context.Background(), wsAbs, opts, selectedPacks)
+		if err != nil {
+			failf("capability-pack binary provisioning failed: %v", err)
+			return nil, ExitBootstrap
+		}
+	}
+
 	configPath := filepath.Join(gsdDir, "config.yaml")
 
 	var lines []string
@@ -1514,15 +1566,16 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (report *InstallR
 		selectedPacks = []string{}
 	}
 	report = &InstallReport{
-		Workspace:     wsAbs,
-		Preset:        opts.Preset,
-		Register:      opts.Register,
-		GSDHome:       resolvedHome,
-		SelectedPacks: selectedPacks,
-		PackChecklist: detections,
-		ConfigPath:    configPath,
-		DryRun:        opts.DryRun,
-		Status:        "ok",
+		Workspace:           wsAbs,
+		Preset:              opts.Preset,
+		Register:            opts.Register,
+		GSDHome:             resolvedHome,
+		SelectedPacks:       selectedPacks,
+		PackChecklist:       detections,
+		ProvisionedBinaries: provisionedBinaries,
+		ConfigPath:          configPath,
+		DryRun:              opts.DryRun,
+		Status:              "ok",
 	}
 	return report, ExitOK
 }

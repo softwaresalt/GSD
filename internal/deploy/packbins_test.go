@@ -1,0 +1,281 @@
+package deploy
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/softwaresalt/GSD/internal/jsonschema"
+	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/version"
+	"gopkg.in/yaml.v3"
+)
+
+func TestCompiledPackRegistryParityAndSchema(t *testing.T) {
+	home := version.Home()
+	compiled, err := loadPackRegistry("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := loadPackRegistry(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(compiled, catalog) {
+		t.Fatalf("compiled fallback differs from capability-pack registry:\ncompiled=%#v\ncatalog=%#v", compiled, catalog)
+	}
+
+	schemaRaw, err := os.ReadFile(filepath.Join(home, "schemas", "capability-pack-registry.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogRaw, err := os.ReadFile(filepath.Join(home, packRegistryRelPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(schemaRaw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	var valid map[string]any
+	if err := yaml.Unmarshal(catalogRaw, &valid); err != nil {
+		t.Fatal(err)
+	}
+	if errs := jsonschema.Validate(schema, valid); len(errs) != 0 {
+		t.Fatalf("catalog schema errors: %v", errs)
+	}
+
+	var invalid map[string]any
+	if err := yaml.Unmarshal(catalogRaw, &invalid); err != nil {
+		t.Fatal(err)
+	}
+	packs := invalid["packs"].([]any)
+	first := packs[0].(map[string]any)
+	first["runtime_distribution"].(map[string]any)["repo"] = "bad repo"
+	if errs := jsonschema.Validate(schema, invalid); len(errs) == 0 {
+		t.Fatal("invalid runtime_distribution repo unexpectedly passed schema validation")
+	}
+}
+
+func TestProvisionSelectedPackBinariesOffline(t *testing.T) {
+	const marker = "244.009-T:TestProvisionSelectedPackBinariesOffline"
+	_, err := ProvisionSelectedPackBinaries(context.Background(), t.TempDir(), InstallOptions{
+		Offline: true,
+	}, []string{"backlogit"})
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "offline") {
+		t.Fatalf("%s: err=%v, want offline refusal", marker, err)
+	}
+}
+
+func compilePackVersionBinary(t *testing.T, version string) string {
+	t.Helper()
+	srcDir := t.TempDir()
+	src := filepath.Join(srcDir, "main.go")
+	if err := os.WriteFile(src, []byte(fmt.Sprintf("package main\nimport \"fmt\"\nfunc main(){fmt.Println(%q)}\n", version)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(srcDir, platformPackExecutableName("pack-probe"))
+	cmd := exec.Command("go", "build", "-o", out, src)
+	cmd.Env = os.Environ()
+	if raw, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build version probe binary: %v\n%s", err, raw)
+	}
+	return out
+}
+
+func TestProvisionSelectedPackBinariesRetainsVersionAndSkipsOffline(t *testing.T) {
+	ws := t.TempDir()
+	binDir := filepath.Join(ws, ".bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probe := compilePackVersionBinary(t, "backlogit 1.14.0")
+	target := filepath.Join(binDir, platformPackExecutableName("backlogit"))
+	if err := copyFile(probe, target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
+		Offline: true,
+	}, []string{"backlogit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || reports[0].Action != "retain-present" || reports[0].Version != "1.14.0" {
+		t.Fatalf("unexpected retained report: %+v", reports)
+	}
+
+	older := compilePackVersionBinary(t, "backlogit 1.12.0")
+	if err := copyFile(older, target, 0o755); err != nil && !errors.Is(err, ErrSameSourceAndDestination) {
+		t.Fatal(err)
+	}
+	reports, err = ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
+		Offline: true, SkipPackBinaries: true,
+	}, []string{"backlogit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || reports[0].Action != "skip-pack-binaries" {
+		t.Fatalf("unexpected skip report: %+v", reports)
+	}
+}
+
+func TestProvisionSelectedPackBinariesVerifiesDownloadAndScopesToken(t *testing.T) {
+	assetName := "backlogit-" + runtime.GOOS + "-" + runtime.GOARCH
+	assetFileName := assetName
+	if runtime.GOOS == "windows" {
+		assetFileName += ".exe"
+	}
+	assetRaw := fakePlatformExecutableBytes(runtime.GOOS)
+	sum := sha256.Sum256(assetRaw)
+	digest := "sha256:" + fmt.Sprintf("%x", sum[:])
+
+	var redirected atomic.Bool
+	var sinkSawAuth atomic.Bool
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sinkSawAuth.Store(strings.TrimSpace(r.Header.Get("Authorization")) != "")
+		_, _ = w.Write(assetRaw)
+	}))
+	defer sink.Close()
+
+	var assetRequests atomic.Int32
+	var api *httptest.Server
+	api = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/softwaresalt/backlogit/releases":
+			assetRequests.Add(1)
+			if r.Header.Get("Authorization") != "Bearer loopback-token" {
+				t.Errorf("API request did not carry scoped loopback token: %q", r.Header.Get("Authorization"))
+			}
+			_ = json.NewEncoder(w).Encode([]packRelease{
+				{TagName: "v1.15.0-rc.1", Prerelease: true},
+				{TagName: "v1.14.0", Assets: []packReleaseAsset{{
+					Name: assetFileName, BrowserDownloadURL: api.URL + "/asset", Digest: digest,
+				}}},
+			})
+		case "/asset":
+			assetRequests.Add(1)
+			if r.Header.Get("Authorization") != "Bearer loopback-token" {
+				t.Errorf("asset request did not carry scoped loopback token: %q", r.Header.Get("Authorization"))
+			}
+			redirected.Store(true)
+			http.Redirect(w, r, sink.URL+"/binary", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+
+	ws := t.TempDir()
+	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{
+		PackReleaseBaseURL: api.URL,
+		PackAuthToken:      "loopback-token",
+	}, []string{"backlogit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 || reports[0].Action != "installed" || reports[0].Version != "1.14.0" {
+		t.Fatalf("unexpected provision report: %+v", reports)
+	}
+	raw, err := os.ReadFile(filepath.Join(ws, ".bin", platformPackExecutableName("backlogit")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(raw)) != strings.TrimPrefix(digest, "sha256:") {
+		t.Fatal("provisioned binary digest mismatch")
+	}
+	if !redirected.Load() || sinkSawAuth.Load() {
+		t.Fatalf("redirect=%v sink saw Authorization=%v", redirected.Load(), sinkSawAuth.Load())
+	}
+}
+
+func TestExtractPackArchivesRefusesUnsafeEntries(t *testing.T) {
+	t.Run("tar safe binary", func(t *testing.T) {
+		archive := filepath.Join(t.TempDir(), "pack.tar.gz")
+		f, err := os.Create(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gz := gzip.NewWriter(f)
+		tw := tar.NewWriter(gz)
+		data := fakePlatformExecutableBytes(runtime.GOOS)
+		if err := tw.WriteHeader(&tar.Header{Name: "nested/kbdb" + func() string {
+			if runtime.GOOS == "windows" {
+				return ".exe"
+			}
+			return ""
+		}(), Mode: 0o755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = tw.Write(data)
+		_ = tw.Close()
+		_ = gz.Close()
+		_ = f.Close()
+		got, err := extractPackTarGz(archive, t.TempDir(), []string{"kbdb", "graphtor-docs"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateExecutableHeader(got, runtime.GOOS); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("zip traversal", func(t *testing.T) {
+		archive := filepath.Join(t.TempDir(), "bad.zip")
+		f, err := os.Create(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(f)
+		w, err := zw.Create("../kbdb")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte("bad"))
+		_ = zw.Close()
+		_ = f.Close()
+		if _, err := extractPackZip(archive, t.TempDir(), []string{"kbdb"}); err == nil || !errors.Is(err, ops.ErrPathEscape) {
+			t.Fatalf("unsafe zip error=%v", err)
+		}
+	})
+}
+
+func TestProvisionSelectedPackBinariesRefusesTrackedCandidate(t *testing.T) {
+	ws := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = ws
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init")
+	runGit("config", "user.email", "pack-test@example.com")
+	runGit("config", "user.name", "Pack Test")
+	tracked := filepath.Join(ws, ".bin", platformPackExecutableName("backlogit"))
+	if err := os.MkdirAll(filepath.Dir(tracked), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(tracked, []byte("tracked"), 0o755)
+	runGit("add", "-f", ".")
+	runGit("commit", "-m", "tracked")
+	_, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{Offline: true}, []string{"backlogit"})
+	if err == nil || !strings.Contains(err.Error(), "tracked-binary refused") {
+		t.Fatalf("tracked pack binary error=%v", err)
+	}
+}
