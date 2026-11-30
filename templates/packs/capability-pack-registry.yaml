@@ -42,6 +42,21 @@ packs:
     mcp_requirements: ["engram"]
     default_in_preset: ["full"]
     retrieval_enforced: true
+    runtime_distribution:
+      repo: "softwaresalt/agent-engram"
+      binary_name: "engram"
+      min_supported_version: "0.3.0-rc.1"
+      baseline_tag: "v0.3.0-rc.1"
+      archive_format: "tar.gz"
+      archive_binary_candidates: ["engram"]
+      asset_patterns:
+        darwin/arm64: ["aarch64-apple-darwin.tar.gz"]
+        linux/amd64: ["x86_64-unknown-linux-gnu.tar.gz"]
+        windows/amd64: ["x86_64-pc-windows-msvc.zip"]
+      baseline_sha256:
+        aarch64-apple-darwin.tar.gz: "03805de09126c86b0f433ecbc57e207473b3ac1699cbfc7ceddd2e9b1748a817"
+        x86_64-pc-windows-msvc.zip: "324bc50060646c8eaba2097b2e5019807c19b8ef3d37fe4e0581de9b04357710"
+        x86_64-unknown-linux-gnu.tar.gz: "ea6cf5fd16a7a265afa12d6b5ac9992d58f9fd772d1243ec1afc5915188730fb"
 
   - id: "backlogit"
     title: "Backlogit"
@@ -54,6 +69,26 @@ packs:
     overlay_instruction: "templates/instructions/backlogit.instructions.md.tmpl"
     mcp_requirements: ["backlogit"]
     default_in_preset: ["full"]
+    runtime_distribution:
+      repo: "softwaresalt/backlogit"
+      binary_name: "backlogit"
+      min_supported_version: "1.13.0"
+      baseline_tag: "v1.13.0"
+      archive_format: "raw"
+      asset_patterns:
+        darwin/amd64: ["backlogit-darwin-amd64"]
+        darwin/arm64: ["backlogit-darwin-arm64"]
+        linux/amd64: ["backlogit-linux-amd64"]
+        linux/arm64: ["backlogit-linux-arm64"]
+        windows/amd64: ["backlogit-windows-amd64.exe"]
+        windows/arm64: ["backlogit-windows-arm64.exe"]
+      baseline_sha256:
+        backlogit-darwin-amd64: "bdd5503fa5ed320f703938118b1d84a74cc0049aa44d8195bee942f631150bab"
+        backlogit-darwin-arm64: "e2de482fe4e2bd88d50a41a397221ef1eee0edc84b9d4e8a0936b95baf31a5e8"
+        backlogit-linux-amd64: "b79c9e5fa7eaf0ab1d74b4bef1fc902c21cbf4333cf45d0e043151388dc2f6c9"
+        backlogit-linux-arm64: "48a36e172c3aaa907a870ce912fd846d0ac16bb0d157eaa5073667743a659878"
+        backlogit-windows-amd64.exe: "62804242796d3bd7965794218d30bacbb8906b6ed61783c24aa14aa814d969d0"
+        backlogit-windows-arm64.exe: "b340d59f0d188daa67d1370979154d36c7f5dbaf35a1b48cbdd3700a1f133209"
 
   - id: "kbdb"
     title: "KBDB"
@@ -68,6 +103,31 @@ packs:
     mcp_requirements: ["kbdb"]
     default_in_preset: ["full"]
     retrieval_enforced: true
+    runtime_distribution:
+      repo: "softwaresalt/kbdb"
+      binary_name: "kbdb"
+      min_supported_version: "0.3.1"
+      baseline_tag: "v0.3.1"
+      archive_format: "tar.gz"
+      archive_binary_candidates: ["kbdb", "graphtor-docs"]
+      asset_patterns:
+        darwin/amd64:
+          - "kbdb-{tag}-x86_64-apple-darwin.*"
+          - "graphtor-docs-{tag}-x86_64-apple-darwin.*"
+        darwin/arm64:
+          - "kbdb-{tag}-aarch64-apple-darwin.*"
+          - "graphtor-docs-{tag}-aarch64-apple-darwin.*"
+        windows/amd64:
+          - "kbdb-{tag}-x86_64-pc-windows-msvc.*"
+          - "graphtor-docs-{tag}-x86_64-pc-windows-msvc.*"
+        linux/amd64:
+          - "kbdb-{tag}-x86_64-unknown-linux-gnu.*"
+          - "graphtor-docs-{tag}-x86_64-unknown-linux-gnu.*"
+      baseline_sha256:
+        aarch64-apple-darwin.tar.gz: "2388161ae8359c50dc5ae1a9010dbfed7ad7d31e15889543ac94083d745b0eaf"
+        x86_64-apple-darwin.tar.gz: "c635a628bc4a3c19c96e9feaa050326ea3f9154a768482d48f3674036dbb4a12"
+        x86_64-pc-windows-msvc.zip: "d7105b24d8b0817faae6f9a5f3926d11de99527fdbde4d603a338d06266b946f"
+        x86_64-unknown-linux-gnu.tar.gz: "08701d61e3cce1f63ac2eef64446c1095b8b4746b3078bc331d9060fc1c97267"
 
   - id: "testdrive"
     title: "Testdrive"
