@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -387,6 +388,12 @@ func WriteRuntimeManifestAtomic(gsdDir string, rm RuntimeManifest) error {
 
 var runtimeIgnoreRules = []string{
 	"# gsd-runtime-ignore",
+	".bin/",
+	"/.env",
+	"/.env.*",
+	"!/.env.example",
+	".gsd/backups/",
+	".gsd/*",
 	".gsd/gsd",
 	".gsd/gsd.exe",
 	".gsd/*.exe",
@@ -402,7 +409,7 @@ var runtimeIgnoreRules = []string{
 
 // EnsureWorkspaceRuntimeIgnoreRules idempotently writes the # gsd-runtime-ignore block to .gitignore or .git/info/exclude.
 func EnsureWorkspaceRuntimeIgnoreRules(wsAbs, excludeMode string) (string, error) {
-	if info, err := os.Lstat(wsAbs); err != nil || info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
+	if info, err := os.Lstat(wsAbs); err != nil || backlogroot.IsSymlinkOrReparsePoint(wsAbs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 		return "", fmt.Errorf("workspace root %s is not a safe directory", wsAbs)
 	}
 	target := filepath.Join(wsAbs, ".gitignore")
@@ -410,7 +417,7 @@ func EnsureWorkspaceRuntimeIgnoreRules(wsAbs, excludeMode string) (string, error
 		target = filepath.Join(wsAbs, ".git", "info", "exclude")
 	}
 	if info, err := os.Lstat(target); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		if backlogroot.IsSymlinkOrReparsePoint(target) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
 			return "", fmt.Errorf("refusing symlink or non-regular ignore file: %s", target)
 		}
 	}
@@ -563,18 +570,48 @@ func provisionWorkspaceRuntimeFromZip(gsdDir, zipSourcePath string, force bool) 
 
 // InstallOptions configures `gsd install` / `gsd deploy`.
 type InstallOptions struct {
-	Workspace   string
-	Preset      string
-	Packs       string
-	Register    string
-	HomePath    string
-	Bootstrap   bool
-	Interactive bool
-	DryRun      bool
-	Force       bool
-	EmitJSON    bool
-	RegisterFn  func(registerTarget, homePath string, stdout, stderr io.Writer) int
-	Stdin       io.Reader
+	Workspace          string
+	Preset             string
+	Packs              string
+	Register           string
+	HomePath           string
+	Bootstrap          bool
+	Interactive        bool
+	DryRun             bool
+	Force              bool
+	Offline            bool
+	SkipPackBinaries   bool
+	ReleaseURL         string
+	PackReleaseBaseURL string
+	PackAuthToken      string
+	EmitJSON           bool
+	RegisterFn         func(registerTarget, homePath string, stdout, stderr io.Writer) int
+	Stdin              io.Reader
+}
+
+// AcquisitionPolicy freezes whether the install may use network and provision selected pack binaries.
+type AcquisitionPolicy struct {
+	AllowNetwork   bool
+	ProvisionPacks bool
+}
+
+// UniversalBootstrapFiles lists the environment-agnostic .github/ bootstrap surface.
+var UniversalBootstrapFiles = []string{
+	".github/agents/auto-mergeinstall.agent.md",
+	".github/agents/auto-tune.agent.md",
+	".github/skills/workspace-discovery/SKILL.md",
+	".github/skills/install-harness/SKILL.md",
+	".github/skills/tune-harness/SKILL.md",
+	".github/skills/verify-harness/SKILL.md",
+	".github/prompts/install-harness.prompt.md",
+	".github/prompts/tune-harness.prompt.md",
+}
+
+func installAcquisitionPolicy(opts InstallOptions) (AcquisitionPolicy, error) {
+	return AcquisitionPolicy{
+		AllowNetwork:   !opts.Offline,
+		ProvisionPacks: !opts.SkipPackBinaries,
+	}, nil
 }
 
 // PackDetection holds per-pack presence and version detection results.
@@ -597,6 +634,9 @@ type InstallReport struct {
 	ConfigPath    string          `json:"config_path"`
 	DryRun        bool            `json:"dry_run"`
 	Status        string          `json:"status"`
+	ExitCode      int             `json:"exit_code,omitempty"`
+	Phase         string          `json:"phase,omitempty"`
+	Error         string          `json:"error,omitempty"`
 }
 
 // UpdateOptions configures `gsd update`.
@@ -612,6 +652,7 @@ type UpdateOptions struct {
 	Register     string
 	DryRun       bool
 	EmitJSON     bool
+	Offline      bool
 	RegisterFn   func(registerTarget, homePath string, stdout, stderr io.Writer) int
 }
 
@@ -629,20 +670,64 @@ type UpdateReport struct {
 	Register                        string `json:"register"`
 	DryRun                          bool   `json:"dry_run"`
 	Status                          string `json:"status"`
+	ExitCode                        int    `json:"exit_code,omitempty"`
+	Phase                           string `json:"phase,omitempty"`
+	Error                           string `json:"error,omitempty"`
 }
 
 var envLineRe = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$`)
 
 // LoadEnvLocal loads unset KEY=VALUE pairs from <workspace>/.env.local if present.
-func LoadEnvLocal(workspace string) {
-	p := filepath.Join(workspace, ".env.local")
-	info, err := os.Stat(p)
-	if err != nil || info.IsDir() {
-		return
+func LoadEnvLocal(workspace string) error {
+	wsAbs, err := filepath.Abs(workspace)
+	if err != nil {
+		return err
+	}
+	wsInfo, err := os.Lstat(wsAbs)
+	if err != nil {
+		return err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(wsAbs) || wsInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !wsInfo.IsDir() {
+		return fmt.Errorf("%w: workspace %s is not a safe directory", ops.ErrPathEscape, wsAbs)
+	}
+	p, err := ops.ResolveContainedPath(wsAbs, ".env.local")
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(p) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: .env.local is not a regular non-linked file", ops.ErrPathEscape)
+	}
+	tracked, trackedErr := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		Allowlist:      []string{"git"},
+		Argv:           []string{"git", "ls-files", "--error-unmatch", "--", ".env.local"},
+		Dir:            wsAbs,
+		Env:            ChildGitEnv(),
+		WorkspaceRoot:  wsAbs,
+		MaxOutputBytes: 1 << 20,
+	})
+	if trackedErr != nil {
+		return fmt.Errorf("verify .env.local is untracked: %w", trackedErr)
+	}
+	switch tracked.ExitCode {
+	case 0:
+		return fmt.Errorf("tracked .env.local refused")
+	case 1:
+	default:
+		stderr := strings.ToLower(string(tracked.Stderr))
+		if !strings.Contains(stderr, "not a git repository") {
+			return fmt.Errorf("git ls-files could not verify .env.local is untracked (exit %d): %s", tracked.ExitCode, strings.TrimSpace(string(tracked.Stderr)))
+		}
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
-		return
+		return err
 	}
 	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
 		m := envLineRe.FindStringSubmatch(line)
@@ -650,21 +735,42 @@ func LoadEnvLocal(workspace string) {
 			continue
 		}
 		name := m[1]
+		if deniedEnvLocalKey(name) {
+			return fmt.Errorf("refusing process override from .env.local: %s", name)
+		}
 		val := strings.TrimSpace(m[2])
 		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
 			val = val[1 : len(val)-1]
 		}
 		if _, exists := os.LookupEnv(name); !exists {
-			_ = os.Setenv(name, val)
+			if err := os.Setenv(name, val); err != nil {
+				return fmt.Errorf("set environment from .env.local key %s: %w", name, err)
+			}
 		}
 	}
+	return nil
 }
 
-func defaultGSDDir() string {
-	if uh, err := os.UserHomeDir(); err == nil && uh != "" {
-		return filepath.Join(uh, ".gsd")
+func deniedEnvLocalKey(name string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	if upper == "" {
+		return true
 	}
-	return ".gsd"
+	for _, exact := range []string{
+		"PATH", "PATHEXT", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+		"SSL_CERT_FILE", "SSL_CERT_DIR", "GODEBUG", "HOME", "USERPROFILE",
+		"COPILOT_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GITHUB_TOKEN", "GH_TOKEN",
+	} {
+		if upper == exact {
+			return true
+		}
+	}
+	for _, prefix := range []string{"GSD_", "LD_", "DYLD_", "GIT_"} {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func withWorkspaceRegistrationEnv(wsDir string, fn func() int) int {
@@ -680,10 +786,8 @@ func withWorkspaceRegistrationEnv(wsDir string, fn func() int) int {
 		{key: "CODEX_HOME", val: filepath.Join(wsDir, ".codex")},
 	} {
 		cur, ok := os.LookupEnv(ed.key)
-		if !ok || strings.TrimSpace(cur) == "" {
-			saved = append(saved, savedEnv{key: ed.key, existed: ok, val: cur})
-			_ = os.Setenv(ed.key, ed.val)
-		}
+		saved = append(saved, savedEnv{key: ed.key, existed: ok, val: cur})
+		_ = os.Setenv(ed.key, ed.val)
 	}
 	defer func() {
 		for _, s := range saved {
@@ -696,82 +800,71 @@ func withWorkspaceRegistrationEnv(wsDir string, fn func() int) int {
 	}()
 	return fn()
 }
-func isRuntimePolicyError(err error) bool {
-	return errors.Is(err, bundle.ErrRuntimeManifestInvalid) ||
-		errors.Is(err, bundle.ErrBundleVersionMismatch) ||
-		errors.Is(err, bundle.ErrActivationRecoveryRequired)
-}
 
 // ResolveInstallHomeE resolves the active gsd_home (zip file or directory) and propagates
 // runtime compatibility or recovery errors instead of silently falling back to another directory.
 func ResolveInstallHomeE(explicitHome, workspace string) (string, error) {
-	if explicitHome != "" {
-		if bundle.IsZipPath(explicitHome) {
-			return bundle.ValidateDirectArchiveForVersion(explicitHome, version.Version)
+	resolveExplicit := func(candidate string) (string, error) {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			return "", errors.New("empty explicit gsd home")
 		}
-		b, err := bundle.Open(explicitHome)
-		if err == nil {
-			sp := b.SourcePath()
-			_ = b.Close()
-			return sp, nil
+		if bundle.IsZipPath(candidate) {
+			return bundle.ValidateDirectArchiveForVersion(candidate, version.Version)
 		}
-		if isRuntimePolicyError(err) {
+		abs, err := filepath.Abs(candidate)
+		if err != nil {
 			return "", err
 		}
-		return explicitHome, nil
-	}
-	if env := os.Getenv("GSD_HOME"); env != "" {
-		if bundle.IsZipPath(env) {
-			return bundle.ValidateDirectArchiveForVersion(env, version.Version)
-		}
-		b, err := bundle.Open(env)
-		if err == nil {
-			sp := b.SourcePath()
-			_ = b.Close()
-			return sp, nil
-		}
-		if isRuntimePolicyError(err) {
+		info, err := os.Lstat(abs)
+		if err != nil {
 			return "", err
 		}
-		return env, nil
+		if backlogroot.IsSymlinkOrReparsePoint(abs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+			return "", fmt.Errorf("%w: explicit gsd home %s is not a safe directory", ops.ErrPathEscape, abs)
+		}
+		if archive, resolveErr := bundle.ResolveWorkspaceArchiveForVersion(abs, version.Version); resolveErr != nil {
+			return "", resolveErr
+		} else if archive != "" {
+			return archive, nil
+		}
+		b, err := bundle.Open(abs)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = b.Close() }()
+		if b.IsZip() {
+			return b.SourcePath(), nil
+		}
+		if err := bundle.ValidateCompleteness(b); err != nil {
+			return "", err
+		}
+		return b.SourcePath(), nil
 	}
-	if workspace != "" {
-		if z, zErr := bundle.ResolveArchiveForVersion(filepath.Join(workspace, ".gsd"), version.Version); zErr != nil {
+	if strings.TrimSpace(explicitHome) != "" {
+		return resolveExplicit(explicitHome)
+	}
+	if env := strings.TrimSpace(os.Getenv("GSD_HOME")); env != "" {
+		return resolveExplicit(env)
+	}
+	if strings.TrimSpace(workspace) != "" {
+		if z, zErr := bundle.ResolveWorkspaceArchiveForVersion(workspace, version.Version); zErr != nil {
 			return "", zErr
 		} else if z != "" {
 			return z, nil
 		}
 	}
-	h, hErr := version.HomeE()
-	if hErr != nil {
-		return "", hErr
-	}
-	if h != "" {
-		b, err := bundle.Open(h)
-		if err == nil {
-			sp := b.SourcePath()
-			_ = b.Close()
-			return sp, nil
-		}
-		if isRuntimePolicyError(err) {
-			return "", err
-		}
-	}
-	defDir := defaultGSDDir()
-	if b, err := bundle.Open(defDir); err == nil {
-		sp := b.SourcePath()
-		_ = b.Close()
-		return sp, nil
-	} else if isRuntimePolicyError(err) {
-		return "", err
-	}
-	if workspace != "" {
-		if b, err := bundle.Open(workspace); err == nil {
-			sp := b.SourcePath()
-			_ = b.Close()
-			return sp, nil
-		} else if isRuntimePolicyError(err) {
-			return "", err
+	exe, err := os.Executable()
+	if err == nil {
+		exeDir := filepath.Dir(exe)
+		for _, candidateDir := range []string{exeDir, filepath.Join(exeDir, "data")} {
+			archive, resolveErr := bundle.ResolveArchiveForVersion(candidateDir, version.Version)
+			if resolveErr != nil {
+				return "", resolveErr
+			}
+			if archive != "" {
+				return archive, nil
+			}
 		}
 	}
 	return "", nil
@@ -975,15 +1068,62 @@ func validatePreset(preset string) bool {
 
 func validateRegister(reg string) bool {
 	switch reg {
-	case "vscode", "copilot-cli", "claude", "codex", "none":
+	case "workspace", "vscode", "copilot-cli", "claude", "codex", "none":
 		return true
 	default:
 		return false
 	}
 }
 
+func isGSDSourceWorkspace(workspace string) bool {
+	for _, rel := range []string{
+		"templates/harness-config.yaml.tmpl",
+		"schemas/harness-config.schema.json",
+		"internal/deploy/deploy.go",
+	} {
+		info, err := os.Lstat(filepath.Join(workspace, filepath.FromSlash(rel)))
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(filepath.Join(workspace, filepath.FromSlash(rel))) {
+			return false
+		}
+	}
+	return true
+}
+
+func provisionInstallRuntime(runtimeDir, resolvedHome string, force bool) (string, error) {
+	zipPath := resolvedHome
+	if !bundle.IsZipPath(zipPath) {
+		b, err := bundle.Open(resolvedHome)
+		if err != nil {
+			return "", err
+		}
+		if err := bundle.ValidateCompleteness(b); err != nil {
+			_ = b.Close()
+			return "", err
+		}
+		_ = b.Close()
+		stagingRoot, err := ensureSafeStagingRoot(runtimeDir)
+		if err != nil {
+			return "", err
+		}
+		stageDir := filepath.Join(stagingRoot, fmt.Sprintf("install-%d", time.Now().UnixNano()))
+		if err := os.MkdirAll(stageDir, 0o755); err != nil {
+			return "", err
+		}
+		defer func() { _ = os.RemoveAll(stageDir) }()
+		zipPath = filepath.Join(stageDir, bundle.VersionedBundleFilename(version.Version))
+		if _, err := bundle.BuildZip(resolvedHome, zipPath); err != nil {
+			return "", err
+		}
+	}
+	rm, err := provisionWorkspaceRuntimeFromZip(runtimeDir, zipPath, force)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(runtimeDir, rm.BundlePath), nil
+}
+
 // RunInstall executes the six-phase install/deploy flow natively in Go without shell scripts.
-func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, int) {
+func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (report *InstallReport, exitCode int) {
 	if opts.Preset == "" {
 		opts.Preset = "full"
 	}
@@ -997,17 +1137,45 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 	if err != nil {
 		wsAbs = opts.Workspace
 	}
+	failurePhase, failureMessage := "preflight", ""
+	defer func() {
+		if exitCode != ExitOK && report == nil {
+			report = &InstallReport{
+				Workspace:     wsAbs,
+				Preset:        opts.Preset,
+				Register:      opts.Register,
+				SelectedPacks: []string{},
+				PackChecklist: []PackDetection{},
+				Status:        "failed",
+				ExitCode:      exitCode,
+				Phase:         failurePhase,
+				Error:         failureMessage,
+			}
+		}
+	}()
 
 	if !validatePreset(opts.Preset) {
+		failureMessage = fmt.Sprintf("invalid --preset: %s", opts.Preset)
 		_, _ = fmt.Fprintf(stderr, "  [FAIL] invalid --preset: %s (expected starter|standard|full)\n", opts.Preset)
 		return nil, ExitPreflight
 	}
 	if !validateRegister(opts.Register) {
-		_, _ = fmt.Fprintf(stderr, "  [FAIL] invalid --register: %s (expected vscode|copilot-cli|claude|codex|none)\n", opts.Register)
+		failureMessage = fmt.Sprintf("invalid --register: %s", opts.Register)
+		_, _ = fmt.Fprintf(stderr, "  [FAIL] invalid --register: %s (expected workspace|vscode|copilot-cli|claude|codex|none)\n", opts.Register)
 		return nil, ExitPreflight
 	}
 
-	LoadEnvLocal(wsAbs)
+	if err := LoadEnvLocal(wsAbs); err != nil {
+		failureMessage = err.Error()
+		_, _ = fmt.Fprintf(stderr, "  [FAIL] failed to load .env.local: %v\n", err)
+		return nil, ExitPreflight
+	}
+	policy, err := installAcquisitionPolicy(opts)
+	if err != nil {
+		failureMessage = err.Error()
+		_, _ = fmt.Fprintf(stderr, "  [FAIL] failed to resolve acquisition policy: %v\n", err)
+		return nil, ExitPreflight
+	}
 
 	logf := func(format string, a ...any) {
 		if !opts.EmitJSON {
@@ -1018,6 +1186,7 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 		_, _ = fmt.Fprintf(stderr, "  [WARN] "+format+"\n", a...)
 	}
 	failf := func(format string, a ...any) {
+		failureMessage = fmt.Sprintf(format, a...)
 		_, _ = fmt.Fprintf(stderr, "  [FAIL] "+format+"\n", a...)
 	}
 
@@ -1076,6 +1245,13 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 		return nil, ExitPreflight
 	}
 	logf("  [OK]   preflight passed\n")
+	if !opts.DryRun {
+		failurePhase = "bootstrap"
+		if _, err := EnsureWorkspaceRuntimeIgnoreRules(wsAbs, ""); err != nil {
+			failf("failed to pre-write runtime ignore rules in %s: %v", wsAbs, err)
+			return nil, ExitBootstrap
+		}
+	}
 
 	// Phase 1b: checklist
 	logf("== checklist (pre-merge-install; report only) ==\n")
@@ -1115,74 +1291,51 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 	// Phase 2: bootstrap
 	logf("== bootstrap ==\n")
 	gsdDir := filepath.Join(wsAbs, ".gsd")
+	runtimeDir := filepath.Join(wsAbs, ".bin")
+	if isGSDSourceWorkspace(wsAbs) {
+		runtimeDir = gsdDir
+	}
+	failurePhase = "bootstrap"
 	resolvedHome, resolveErr := ResolveInstallHomeE(opts.HomePath, wsAbs)
-	if resolveErr != nil && !opts.Bootstrap {
+	if resolveErr != nil {
 		failf("failed to resolve gsd_home: %v", resolveErr)
 		return nil, ExitBootstrap
 	}
-	if opts.Bootstrap {
-		targetDir := gsdDir
+	if resolvedHome == "" {
 		if opts.DryRun {
-			logf("  [..]   [dry-run] would install two-file package (gsd + %s) to %s\n", bundle.DefaultBundleFilename, targetDir)
-			if resolvedHome == "" {
-				resolvedHome = filepath.Join(targetDir, bundle.DefaultBundleFilename)
-			}
+			resolvedHome = filepath.Join(runtimeDir, bundle.VersionedBundleFilename(version.Version))
+			logf("  [..]   [dry-run] would download and activate gsd v%s in %s\n", version.Version, runtimeDir)
+		} else if !policy.AllowNetwork {
+			failf("offline install cannot acquire missing gsd runtime")
+			return nil, ExitBootstrap
 		} else {
-			bootVer := ""
-			if resolvedHome != "" {
-				if v, ok := bundle.ParseVersionedBundleFilename(resolvedHome); ok {
-					bootVer = v
-				} else {
-					bootVer = version.Version
-				}
-			}
 			uRep, uCode := RunUpdate(UpdateOptions{
-				Workspace: wsAbs,
-				TargetDir: targetDir,
-				SourceDir: resolvedHome,
-				Version:   bootVer,
-				Register:  "none",
+				Workspace:  wsAbs,
+				TargetDir:  runtimeDir,
+				Version:    version.Version,
+				ReleaseURL: opts.ReleaseURL,
+				Offline:    opts.Offline,
+				Force:      opts.Force,
+				Register:   "none",
 			}, stdout, stderr)
-			if uCode != 0 || uRep == nil {
-				failf("bootstrap failed to populate %s", targetDir)
+			if uCode != 0 || uRep == nil || uRep.Status != "ok" {
+				failf("single-binary bootstrap failed to populate %s", runtimeDir)
 				return nil, ExitBootstrap
 			}
 			resolvedHome = uRep.BundlePath
-			logf("  [OK]   bootstrapped two-file gsd package to %s\n", resolvedHome)
+			logf("  [OK]   bootstrapped gsd runtime to %s\n", runtimeDir)
 		}
-	} else if resolvedHome != "" {
-		if !opts.DryRun {
-			for _, guard := range []string{wsAbs, gsdDir} {
-				if info, lErr := os.Lstat(guard); lErr == nil {
-					if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
-						failf("refusing to write: %s is a symlink/reparse point (cwd containment).", guard)
-						return nil, ExitScaffold
-					}
-				}
-			}
-			zipSrc := ""
-			if bundle.IsZipPath(resolvedHome) {
-				zipSrc = resolvedHome
-			} else if z, zErr := bundle.ResolveArchiveForVersion(resolvedHome, version.Version); zErr == nil && z != "" {
-				zipSrc = z
-			}
-			if zipSrc != "" {
-				if _, pErr := provisionWorkspaceRuntimeFromZip(gsdDir, zipSrc, opts.Force); pErr != nil {
-					failf("failed to provision workspace runtime in %s: %v", gsdDir, pErr)
-					return nil, ExitBootstrap
-				}
-			}
-		}
-		logf("  [OK]   gsd_home found: %s (reusing; idempotent skip)\n", resolvedHome)
 	} else if opts.DryRun {
-		resolvedHome = filepath.Join(gsdDir, bundle.DefaultBundleFilename)
-		logf("  [..]   [dry-run] would install two-file gsd bundle to %s (requires --bootstrap on a real run)\n", resolvedHome)
-	} else {
-		warnf("gsd-assets.zip not found. Place gsd-assets.zip next to gsd, set --home / GSD_HOME, or re-run with --bootstrap.")
+		logf("  [..]   [dry-run] would activate gsd_home %s in %s\n", resolvedHome, runtimeDir)
+	} else if _, err := provisionInstallRuntime(runtimeDir, resolvedHome, opts.Force); err != nil {
+		failf("failed to provision workspace runtime in %s: %v", runtimeDir, err)
 		return nil, ExitBootstrap
+	} else {
+		logf("  [OK]   activated gsd_home %s in %s\n", resolvedHome, runtimeDir)
 	}
 
 	// Phase 3: register
+	failurePhase = "register"
 	logf("== register ==\n")
 	if opts.Register == "none" {
 		logf("  [..]   register skipped (--register none)\n")
@@ -1205,6 +1358,7 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 
 	// Phase 4: scaffold
 	logf("== scaffold ==\n")
+	failurePhase = "scaffold"
 	var selectedPacks []string
 	packsTrimmed := strings.TrimSpace(opts.Packs)
 	switch packsTrimmed {
@@ -1298,10 +1452,6 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 			failf("failed to create %s: %v", gsdDir, err)
 			return nil, ExitScaffold
 		}
-		if _, err := EnsureWorkspaceRuntimeIgnoreRules(wsAbs, ""); err != nil {
-			failf("failed to write runtime ignore rules in %s: %v", wsAbs, err)
-			return nil, ExitScaffold
-		}
 		writeConfig := true
 		if info, sErr := os.Stat(configPath); sErr == nil && !info.IsDir() {
 			stamp := time.Now().Format("20060102-150405")
@@ -1329,6 +1479,7 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 
 	// Phase 5: compose (handoff)
 	logf("== compose (handoff) ==\n")
+	failurePhase = "compose"
 	logf("  [..]   Template composition is an AI-agent reasoning task.\n\n")
 	logf("  Next step -- run the harness installer agent:\n")
 	logf("    /install-harness preset=%s\n\n", opts.Preset)
@@ -1336,6 +1487,7 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 
 	// Phase 6: verify
 	logf("== verify ==\n")
+	failurePhase = "verify"
 	manifestPath := filepath.Join(wsAbs, ".gsd", "harness-manifest.yaml")
 	if _, err := os.Stat(manifestPath); err != nil {
 		logf("  [..]   no harness manifest yet (composition not run); skipping deterministic verify.\n")
@@ -1361,7 +1513,7 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (*InstallReport, 
 	if selectedPacks == nil {
 		selectedPacks = []string{}
 	}
-	report := &InstallReport{
+	report = &InstallReport{
 		Workspace:     wsAbs,
 		Preset:        opts.Preset,
 		Register:      opts.Register,
@@ -1415,11 +1567,11 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	return os.WriteFile(dstAbs, raw, mode)
 }
 
-func downloadFile(rawURL, dst string, mode os.FileMode) error {
+func downloadFile(ctx context.Context, rawURL, dst string, mode os.FileMode) error {
 	if _, err := validateReleaseEndpointURL(rawURL); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -1458,7 +1610,7 @@ func rejectUnsafeTargetAndAncestors(targetAbs, wsAbs string) error {
 			continue
 		}
 		if info, lErr := os.Lstat(guard); lErr == nil {
-			if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !info.IsDir() {
+			if backlogroot.IsSymlinkOrReparsePoint(guard) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 				return fmt.Errorf("%w: %s is a symlink, reparse point, or non-directory", ops.ErrPathEscape, guard)
 			}
 		}
@@ -1477,7 +1629,7 @@ func rejectUnsafeTargetAndAncestors(targetAbs, wsAbs string) error {
 }
 
 // RunUpdate installs or updates the two-file (`gsd` + `gsd-assets-v<ver>.zip`) package in TargetDir.
-func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int) {
+func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (report *UpdateReport, exitCode int) {
 	ws := strings.TrimSpace(opts.Workspace)
 	var wsAbs string
 	if ws != "" {
@@ -1493,18 +1645,31 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 		if baseWs == "" {
 			baseWs, _ = filepath.Abs(".")
 		}
-		targetDir = filepath.Join(baseWs, ".gsd")
+		targetDir = filepath.Join(baseWs, ".bin")
 	}
 	targetAbs, err := filepath.Abs(targetDir)
 	if err != nil {
 		targetAbs = targetDir
 	}
 	if opts.Register == "" {
-		opts.Register = "copilot-cli"
+		if wsAbs != "" {
+			opts.Register = "workspace"
+		} else {
+			opts.Register = "none"
+		}
 	}
 	if !validateRegister(opts.Register) {
 		_, _ = fmt.Fprintf(stderr, "Invalid --register: %s\n", opts.Register)
-		return nil, 2
+		return &UpdateReport{
+			TargetDir:  targetAbs,
+			BinaryPath: filepath.Join(targetAbs, platformExecutableName()),
+			BundlePath: filepath.Join(targetAbs, bundle.DefaultBundleFilename),
+			Register:   opts.Register,
+			Status:     "failed",
+			ExitCode:   2,
+			Phase:      "update",
+			Error:      fmt.Sprintf("invalid --register: %s", opts.Register),
+		}, 2
 	}
 
 	targetExe := filepath.Join(targetAbs, platformExecutableName())
@@ -1518,6 +1683,22 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 	if srcDesc == "" {
 		srcDesc = baseURL
 	}
+	policy := AcquisitionPolicy{AllowNetwork: !opts.Offline}
+	defer func() {
+		if exitCode != 0 && report == nil {
+			report = &UpdateReport{
+				TargetDir:  targetAbs,
+				BinaryPath: targetExe,
+				BundlePath: targetZip,
+				Source:     srcDesc,
+				Register:   opts.Register,
+				Status:     "failed",
+				ExitCode:   exitCode,
+				Phase:      "update",
+				Error:      "update failed",
+			}
+		}
+	}()
 
 	if opts.DryRun {
 		if !opts.EmitJSON {
@@ -1534,6 +1715,16 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 		}, 0
 	}
 
+	if !policy.AllowNetwork && strings.TrimSpace(opts.SourceDir) == "" {
+		_, _ = fmt.Fprintf(stderr, "Error: offline update requires a local --source\n")
+		return nil, ExitBootstrap
+	}
+	if wsAbs != "" {
+		if _, err := EnsureWorkspaceRuntimeIgnoreRules(wsAbs, ""); err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error writing workspace runtime ignore rules: %v\n", err)
+			return nil, 1
+		}
+	}
 	if err := rejectUnsafeTargetAndAncestors(targetAbs, wsAbs); err != nil {
 		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
 		return nil, 1
@@ -1726,7 +1917,7 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 
 		sumsURL := assetBaseURL + "/SHA256SUMS"
 		stagedSums := filepath.Join(stageDir, "SHA256SUMS")
-		if err := downloadFile(sumsURL, stagedSums, 0o644); err != nil {
+		if err := downloadFile(ctx, sumsURL, stagedSums, 0o644); err != nil {
 			_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v (%v)\n", sumsURL, ErrChecksumManifestMissing, err)
 			return nil, 1
 		}
@@ -1755,13 +1946,24 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 		stagedExe = filepath.Join(stageDir, platformExecutableName())
 		zipURL := assetBaseURL + "/" + verZipName
 		binURL := assetBaseURL + "/" + binAssetName
-		if err := downloadFile(zipURL, stagedZip, 0o644); err != nil {
+		if err := downloadFile(ctx, zipURL, stagedZip, 0o644); err != nil {
 			_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v\n", zipURL, err)
 			return nil, 1
 		}
-		if err := downloadFile(binURL, stagedExe, 0o755); err != nil {
-			_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v\n", binURL, err)
-			return nil, 1
+		reusedSelf := false
+		if selfPath, selfErr := os.Executable(); selfErr == nil {
+			if selfSHA, hashErr := sha256FileHex(selfPath); hashErr == nil && strings.EqualFold(selfSHA, wantExeSHA) &&
+				ValidateExecutableHeader(selfPath, runtime.GOOS) == nil {
+				if err := copyFile(selfPath, stagedExe, 0o755); err == nil {
+					reusedSelf = true
+				}
+			}
+		}
+		if !reusedSelf {
+			if err := downloadFile(ctx, binURL, stagedExe, 0o755); err != nil {
+				_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v\n", binURL, err)
+				return nil, 1
+			}
 		}
 		srcDesc = zipURL
 	}
@@ -1843,7 +2045,7 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (*UpdateReport, int
 		}
 		wsForReg := strings.TrimSpace(opts.Workspace)
 		if wsForReg == "" {
-			if strings.EqualFold(filepath.Base(targetAbs), ".gsd") {
+			if base := strings.ToLower(filepath.Base(targetAbs)); base == ".gsd" || base == ".bin" {
 				wsForReg = filepath.Dir(targetAbs)
 			} else {
 				wsForReg = targetAbs

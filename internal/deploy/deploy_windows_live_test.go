@@ -66,7 +66,7 @@ func buildRealExecutableReleaseFixture(t *testing.T, ver string) (dir string, zi
 
 func TestRunUpdateLiveRunningExecutableAndContention(t *testing.T) {
 	ws := t.TempDir()
-	gsdDir := filepath.Join(ws, ".gsd")
+	gsdDir := filepath.Join(ws, ".bin")
 	src160, _, _ := buildRealExecutableReleaseFixture(t, "1.6.0")
 	src170, _, exeSHA170 := buildRealExecutableReleaseFixture(t, "1.7.0")
 
@@ -80,7 +80,7 @@ func TestRunUpdateLiveRunningExecutableAndContention(t *testing.T) {
 		t.Fatalf("227.007-T:TestRunUpdateLiveRunningExecutableAndContention: initial v1.6.0 install failed: code=%d rep=%+v err=%s", code160, rep160, errBuf.String())
 	}
 
-	// Spawn a real child subprocess from <ws>/.gsd/gsd(.exe) holding the executable image open on a blocked stdio pipe.
+	// Spawn a real child subprocess from <ws>/.bin/gsd(.exe) holding the executable image open on a blocked stdio pipe.
 	targetExe := filepath.Join(gsdDir, platformExecutableName())
 	cmd := exec.Command(targetExe, "-test.run=^TestHelperLiveRunningExecutableChild$")
 	cmd.Env = append(os.Environ(), "GSD_LIVE_EXE_CHILD=1")

@@ -35,10 +35,11 @@ func TestRunInstallFromZipBundle(t *testing.T) {
 	var out, errBuf bytes.Buffer
 
 	rep, code := RunInstall(InstallOptions{
-		Workspace: targetWs,
-		Preset:    "full",
-		Register:  "copilot-cli",
-		HomePath:  zipPath,
+		Workspace:        targetWs,
+		Preset:           "full",
+		Register:         "copilot-cli",
+		HomePath:         zipPath,
+		SkipPackBinaries: true,
 		RegisterFn: func(reg, home string, _, _ io.Writer) int {
 			registeredTarget = reg
 			registeredHome = home
@@ -151,17 +152,19 @@ func TestRunUpdateProducesTwoFileInstall(t *testing.T) {
 func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 	ws := t.TempDir()
 	envLocal := filepath.Join(ws, ".env.local")
-	_ = os.WriteFile(envLocal, []byte("# comment\nGSD_TEST_ENV_ONE=\"quoted_val\"\nGSD_TEST_ENV_TWO='single_quoted'\n"), 0o644)
-	_ = os.Unsetenv("GSD_TEST_ENV_ONE")
-	_ = os.Unsetenv("GSD_TEST_ENV_TWO")
+	_ = os.WriteFile(envLocal, []byte("# comment\nU7_TEST_ENV_ONE=\"quoted_val\"\nU7_TEST_ENV_TWO='single_quoted'\n"), 0o644)
+	_ = os.Unsetenv("U7_TEST_ENV_ONE")
+	_ = os.Unsetenv("U7_TEST_ENV_TWO")
 	t.Cleanup(func() {
-		_ = os.Unsetenv("GSD_TEST_ENV_ONE")
-		_ = os.Unsetenv("GSD_TEST_ENV_TWO")
+		_ = os.Unsetenv("U7_TEST_ENV_ONE")
+		_ = os.Unsetenv("U7_TEST_ENV_TWO")
 	})
 
-	LoadEnvLocal(ws)
-	if os.Getenv("GSD_TEST_ENV_ONE") != "quoted_val" || os.Getenv("GSD_TEST_ENV_TWO") != "single_quoted" {
-		t.Fatalf("unexpected env values: %q / %q", os.Getenv("GSD_TEST_ENV_ONE"), os.Getenv("GSD_TEST_ENV_TWO"))
+	if err := LoadEnvLocal(ws); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("U7_TEST_ENV_ONE") != "quoted_val" || os.Getenv("U7_TEST_ENV_TWO") != "single_quoted" {
+		t.Fatalf("unexpected env values: %q / %q", os.Getenv("U7_TEST_ENV_ONE"), os.Getenv("U7_TEST_ENV_TWO"))
 	}
 
 	repoRoot := version.Home()
@@ -179,14 +182,15 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	rep, code := RunInstall(InstallOptions{
-		Workspace:   ws,
-		Preset:      "standard",
-		Packs:       "all",
-		Register:    "none",
-		HomePath:    repoRoot,
-		Interactive: true,
-		Force:       true,
-		Stdin:       strings.NewReader("y\nn\ny\nn\n"),
+		Workspace:        ws,
+		Preset:           "standard",
+		Packs:            "all",
+		Register:         "none",
+		HomePath:         repoRoot,
+		SkipPackBinaries: true,
+		Interactive:      true,
+		Force:            true,
+		Stdin:            strings.NewReader("y\nn\ny\nn\n"),
 	}, &out, &errBuf)
 	if code != ExitOK || rep == nil || len(rep.SelectedPacks) != len(RegistryPacks(repoRoot)) {
 		t.Fatalf("expected --packs all to select every registry pack, got code=%d rep=%+v", code, rep)
@@ -205,12 +209,13 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	repL, codeL := RunInstall(InstallOptions{
-		Workspace: ws,
-		Preset:    "standard",
-		Packs:     "backlogit,graphtor-docs",
-		Register:  "none",
-		HomePath:  repoRoot,
-		Force:     true,
+		Workspace:        ws,
+		Preset:           "standard",
+		Packs:            "backlogit,graphtor-docs",
+		Register:         "none",
+		HomePath:         repoRoot,
+		SkipPackBinaries: true,
+		Force:            true,
 	}, &out, &errBuf)
 	if codeL != ExitOK || repL == nil || len(repL.SelectedPacks) != 2 || repL.SelectedPacks[0] != "backlogit" || repL.SelectedPacks[1] != "kbdb" {
 		t.Fatalf("expected legacy alias to select [backlogit kbdb], got code=%d rep=%+v err=%s", codeL, repL, errBuf.String())
@@ -223,12 +228,13 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	repF, codeF := RunInstall(InstallOptions{
-		Workspace: ws,
-		Preset:    "standard",
-		Packs:     "backlogit,strict-safety,continuous-learning",
-		Register:  "none",
-		HomePath:  repoRoot,
-		Force:     true,
+		Workspace:        ws,
+		Preset:           "standard",
+		Packs:            "backlogit,strict-safety,continuous-learning",
+		Register:         "none",
+		HomePath:         repoRoot,
+		SkipPackBinaries: true,
+		Force:            true,
 	}, &out, &errBuf)
 	if codeF != ExitOK || repF == nil || len(repF.SelectedPacks) != 1 || repF.SelectedPacks[0] != "backlogit" {
 		t.Fatalf("expected folded packs skipped leaving [backlogit], got code=%d rep=%+v err=%s", codeF, repF, errBuf.String())
@@ -259,12 +265,13 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	rep2, code2 := RunInstall(InstallOptions{
-		Workspace: ws,
-		Preset:    "standard",
-		Packs:     "backlogit,agent-intercom",
-		Register:  "none",
-		HomePath:  repoRoot,
-		Force:     true,
+		Workspace:        ws,
+		Preset:           "standard",
+		Packs:            "backlogit,agent-intercom",
+		Register:         "none",
+		HomePath:         repoRoot,
+		SkipPackBinaries: true,
+		Force:            true,
 	}, &out, &errBuf)
 	if code2 != ExitOK || len(rep2.SelectedPacks) != 1 || rep2.SelectedPacks[0] != "backlogit" {
 		t.Fatalf("expected retired pack skipped leaving [backlogit], got code=%d packs=%v", code2, rep2.SelectedPacks)
@@ -381,7 +388,7 @@ func TestRunInstallWorkspaceLocalRuntimeAndGitignore(t *testing.T) {
 		t.Fatal("expected ValidateRuntimeManifest to reject invalid sha256")
 	}
 
-	// 2. RunInstall provisions <targetWs>/.gsd/gsd(.exe), gsd-assets-v<ver>.zip, gsd-assets.zip, runtime-manifest.json, and .gitignore rules.
+	// 2. RunInstall provisions <targetWs>/.bin/gsd(.exe), gsd-assets-v<ver>.zip, gsd-assets.zip, runtime-manifest.json, and .gitignore rules.
 	repoRoot := version.Home()
 	srcDir := t.TempDir()
 	ver := bundle.NormalizeSemver(version.Version)
@@ -420,16 +427,18 @@ func TestRunInstallWorkspaceLocalRuntimeAndGitignore(t *testing.T) {
 		t.Fatalf("expected registration env confined to targetWs, got COPILOT_HOME=%q CLAUDE_CONFIG_DIR=%q CODEX_HOME=%q", gotCopilotHome, gotClaudeDir, gotCodexHome)
 	}
 
-	gsdDir := filepath.Join(targetWs, ".gsd")
+	gsdDir := filepath.Join(targetWs, ".bin")
 	for _, wantFile := range []string{
 		platformExecutableName(),
 		verZipName,
 		bundle.DefaultBundleFilename,
 		bundle.RuntimeManifestFilename,
-		"config.yaml",
 	} {
 		if _, err := os.Stat(filepath.Join(gsdDir, wantFile)); err != nil {
 			t.Fatalf("expected %s provisioned in %s: %v", wantFile, gsdDir, err)
+		}
+		if _, err := os.Stat(filepath.Join(targetWs, ".gsd", "config.yaml")); err != nil {
+			t.Fatalf("expected config.yaml provisioned in <ws>/.gsd: %v", err)
 		}
 	}
 
@@ -446,7 +455,7 @@ func TestRunInstallWorkspaceLocalRuntimeAndGitignore(t *testing.T) {
 		t.Fatalf("expected .gitignore written: %v", err)
 	}
 	giText := string(giRaw)
-	for _, rule := range []string{"# gsd-runtime-ignore", ".gsd/gsd", ".gsd/gsd.exe", ".gsd/*.zip", ".gsd/runtime-manifest.json", ".gsd/activation-intent.json"} {
+	for _, rule := range []string{"# gsd-runtime-ignore", ".bin/", "/.env", "/.env.*", "!/.env.example", ".gsd/backups/", ".gsd/*"} {
 		if !strings.Contains(giText, rule) {
 			t.Fatalf(".gitignore missing %q:\n%s", rule, giText)
 		}
@@ -536,8 +545,8 @@ func TestRunUpdateImmutableTagAndMandatoryChecksumValidation(t *testing.T) {
 		BinarySHA256: exeSHA160,
 		Register:     "none",
 	}, &out, &errBuf)
-	if codeOffline != 0 || repOffline == nil || repOffline.TargetDir != filepath.Join(ws, ".gsd") {
-		t.Fatalf("expected offline update with explicit SHA flags to succeed into <ws>/.gsd, got code=%d err=%s", codeOffline, errBuf.String())
+	if codeOffline != 0 || repOffline == nil || repOffline.TargetDir != filepath.Join(ws, ".bin") {
+		t.Fatalf("expected offline update with explicit SHA flags to succeed into <ws>/.bin, got code=%d err=%s", codeOffline, errBuf.String())
 	}
 
 	// (e) Single-resolution immutable tag from latest -> v1.7.0, plus tampered SHA256SUMS / missing SHA256SUMS rejection
@@ -591,7 +600,7 @@ func TestRunUpdateImmutableTagAndMandatoryChecksumValidation(t *testing.T) {
 	if codeTampered == 0 || !strings.Contains(errBuf.String(), ErrChecksumMismatch.Error()) {
 		t.Fatalf("expected ErrChecksumMismatch on tampered digest, got code=%d err=%s", codeTampered, errBuf.String())
 	}
-	rmStill160, err := ReadRuntimeManifest(filepath.Join(ws, ".gsd"))
+	rmStill160, err := ReadRuntimeManifest(filepath.Join(ws, ".bin"))
 	if err != nil || rmStill160.ActiveVersion != "1.6.0" {
 		t.Fatalf("expected active version to remain 1.6.0 after failed update, got %+v (err=%v)", rmStill160, err)
 	}
@@ -611,7 +620,7 @@ func TestRunUpdateImmutableTagAndMandatoryChecksumValidation(t *testing.T) {
 	if gotHits := atomic.LoadInt32(&latestHits); gotHits != 1 {
 		t.Fatalf("expected latest resolved exactly once, got %d hits", gotHits)
 	}
-	rm170, err := ReadRuntimeManifest(filepath.Join(ws, ".gsd"))
+	rm170, err := ReadRuntimeManifest(filepath.Join(ws, ".bin"))
 	if err != nil || rm170.ActiveVersion != "1.7.0" || rm170.PreviousVersion != "1.6.0" || len(rm170.InstalledBundles) != 2 {
 		t.Fatalf("unexpected RuntimeManifest after upgrade to 1.7.0: %+v (err=%v)", rm170, err)
 	}
@@ -650,7 +659,7 @@ func TestResolveReleaseTagAndDownloadFileURLSemverAndRedirectHardening(t *testin
 			if _, _, err := ResolveReleaseTag(ctx, badURL); err == nil {
 				t.Fatalf("%s: ResolveReleaseTag(%q) succeeded, expected error", marker, badURL)
 			}
-			if err := downloadFile(badURL, filepath.Join(t.TempDir(), "out.bin"), 0o644); err == nil {
+			if err := downloadFile(context.Background(), badURL, filepath.Join(t.TempDir(), "out.bin"), 0o644); err == nil {
 				t.Fatalf("%s: downloadFile(%q) succeeded, expected error", marker, badURL)
 			}
 		}
@@ -758,7 +767,7 @@ func TestResolveReleaseTagAndDownloadFileURLSemverAndRedirectHardening(t *testin
 		defer srv.Close()
 
 		dst := filepath.Join(t.TempDir(), "asset.txt")
-		if err := downloadFile(srv.URL+"/asset", dst, 0o644); err != nil {
+		if err := downloadFile(context.Background(), srv.URL+"/asset", dst, 0o644); err != nil {
 			t.Fatalf("%s: downloadFile signed-query loopback redirect failed: %v", marker, err)
 		}
 		got, err := os.ReadFile(dst)
@@ -769,8 +778,135 @@ func TestResolveReleaseTagAndDownloadFileURLSemverAndRedirectHardening(t *testin
 		prevMax := maxDownloadFileBytes
 		maxDownloadFileBytes = 32
 		t.Cleanup(func() { maxDownloadFileBytes = prevMax })
-		if err := downloadFile(srv.URL+"/big", filepath.Join(t.TempDir(), "big.bin"), 0o644); err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+		if err := downloadFile(context.Background(), srv.URL+"/big", filepath.Join(t.TempDir(), "big.bin"), 0o644); err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
 			t.Fatalf("%s: expected size cap error, got %v", marker, err)
 		}
 	})
+}
+
+func TestInstallAcquisitionPolicy(t *testing.T) {
+	const marker = "244.007-T:TestInstallAcquisitionPolicy"
+	policy, err := installAcquisitionPolicy(InstallOptions{Offline: true, SkipPackBinaries: true})
+	if err != nil {
+		t.Fatalf("%s: policy err=%v", marker, err)
+	}
+	if policy.AllowNetwork || policy.ProvisionPacks {
+		t.Fatalf("%s: offline skipped policy=%+v", marker, policy)
+	}
+	policy, err = installAcquisitionPolicy(InstallOptions{})
+	if err != nil || !policy.AllowNetwork || !policy.ProvisionPacks {
+		t.Fatalf("%s: default policy=%+v err=%v", marker, policy, err)
+	}
+}
+
+func TestLoadEnvLocalSafeValues(t *testing.T) {
+	const marker = "244.007-T:TestLoadEnvLocalSafeValues"
+	ws := t.TempDir()
+	_ = os.WriteFile(filepath.Join(ws, ".env.local"), []byte("U7_SAFE_VALUE=loaded\n"), 0o600)
+	_ = os.Unsetenv("U7_SAFE_VALUE")
+	t.Cleanup(func() { _ = os.Unsetenv("U7_SAFE_VALUE") })
+	if err := LoadEnvLocal(ws); err != nil {
+		t.Fatalf("%s: LoadEnvLocal err=%v", marker, err)
+	}
+	if os.Getenv("U7_SAFE_VALUE") != "loaded" {
+		t.Fatalf("%s: safe env was not loaded", marker)
+	}
+}
+
+func TestRunInstallSingleBinaryBootstrapAndOfflineRefusal(t *testing.T) {
+	ver := bundle.NormalizeSemver(version.Version)
+	_, _, zipBytes, exeBytes, _, _, sumsText := buildPrebuiltReleaseFixture(t, ver)
+	verZipName := bundle.VersionedBundleFilename(ver)
+	binAssetName := platformReleaseAssetName()
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		switch r.URL.Path {
+		case "/releases/download/v" + ver + "/SHA256SUMS":
+			_, _ = w.Write([]byte(sumsText))
+		case "/releases/download/v" + ver + "/" + verZipName:
+			_, _ = w.Write(zipBytes)
+		case "/releases/download/v" + ver + "/" + binAssetName:
+			_, _ = w.Write(exeBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ws := t.TempDir()
+	var out, errBuf bytes.Buffer
+	rep, code := RunInstall(InstallOptions{
+		Workspace:        ws,
+		Preset:           "starter",
+		Register:         "none",
+		ReleaseURL:       srv.URL + "/releases/latest/download",
+		SkipPackBinaries: true,
+	}, &out, &errBuf)
+	if code != ExitOK || rep == nil || rep.Status != "ok" {
+		t.Fatalf("single-binary bootstrap failed: code=%d rep=%+v err=%s", code, rep, errBuf.String())
+	}
+	for _, rel := range []string{
+		filepath.Join(".bin", platformExecutableName()),
+		filepath.Join(".bin", verZipName),
+		filepath.Join(".bin", bundle.DefaultBundleFilename),
+		filepath.Join(".bin", bundle.RuntimeManifestFilename),
+	} {
+		if _, err := os.Lstat(filepath.Join(ws, rel)); err != nil {
+			t.Fatalf("missing bootstrapped %s: %v", rel, err)
+		}
+	}
+	if requests.Load() < 3 {
+		t.Fatalf("expected sums, bundle, and executable requests, got %d", requests.Load())
+	}
+
+	for _, bootstrap := range []bool{false, true} {
+		requests.Store(0)
+		offlineWS := t.TempDir()
+		out.Reset()
+		errBuf.Reset()
+		failed, offlineCode := RunInstall(InstallOptions{
+			Workspace:  offlineWS,
+			Preset:     "starter",
+			Register:   "none",
+			Bootstrap:  bootstrap,
+			Offline:    true,
+			ReleaseURL: srv.URL + "/releases/latest/download",
+		}, &out, &errBuf)
+		if offlineCode != ExitBootstrap || failed == nil || failed.Status != "failed" || requests.Load() != 0 {
+			t.Fatalf("offline bootstrap=%v code=%d rep=%+v requests=%d err=%s", bootstrap, offlineCode, failed, requests.Load(), errBuf.String())
+		}
+	}
+}
+
+func TestResolveInstallHomeRejectsBareAndWrongVersionOverrides(t *testing.T) {
+	ws := t.TempDir()
+	bare := t.TempDir()
+	if got, err := ResolveInstallHomeE(bare, ws); err == nil || got != "" {
+		t.Fatalf("bare explicit home=%q err=%v, want fail-closed error", got, err)
+	}
+	t.Setenv("GSD_HOME", bare)
+	if got, err := ResolveInstallHomeE("", ws); err == nil || got != "" {
+		t.Fatalf("bare GSD_HOME=%q err=%v, want fail-closed error", got, err)
+	}
+	t.Setenv("GSD_HOME", "")
+
+	_, wrongZip, _, _, _, _, _ := buildPrebuiltReleaseFixture(t, "0.0.1")
+	if got, err := ResolveInstallHomeE(wrongZip, ws); err == nil || got != "" || !errors.Is(err, bundle.ErrBundleVersionMismatch) {
+		t.Fatalf("wrong-version home=%q err=%v, want ErrBundleVersionMismatch", got, err)
+	}
+}
+
+func TestLoadEnvLocalRejectsCaseFoldedProcessOverrides(t *testing.T) {
+	for _, key := range []string{"gSd_Home", "PaTh", "HtTpS_PrOxY", "sSl_CeRt_FiLe", "GiT_Config_Nosystem", "lD_Preload", "Gh_ToKeN"} {
+		t.Run(key, func(t *testing.T) {
+			ws := t.TempDir()
+			if err := os.WriteFile(filepath.Join(ws, ".env.local"), []byte(key+"=forbidden\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := LoadEnvLocal(ws); err == nil {
+				t.Fatalf("expected %s to be refused", key)
+			}
+		})
+	}
 }
