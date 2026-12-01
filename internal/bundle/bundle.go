@@ -659,11 +659,11 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 		if err := rejectSymlinkOrNonRegularZipCandidate(cand); err != nil {
 			return "", err
 		}
-		if IsZipPath(cand) && wantVer == "" {
-			return cand, nil
-		}
-		if IsZipPath(cand) && wantVer != "" {
-			continue
+		if IsZipPath(cand) {
+			if wantVer == "" {
+				return cand, nil
+			}
+			return "", fmt.Errorf("%w: unbound alias %s cannot establish version %s", ErrBundleVersionMismatch, cand, wantVer)
 		}
 	}
 	return "", nil

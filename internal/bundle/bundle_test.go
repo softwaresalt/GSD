@@ -747,10 +747,42 @@ func TestResolveArchiveVerifiesManifestRuntimePairAndRejectsUnboundAlias(t *test
 	if err := os.WriteFile(aliasPath, archiveRaw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ResolveArchiveForVersion(aliasDir, ver); err != nil || got != "" {
-		t.Fatalf("unbound exact-version alias resolved as %q (%v), want no implicit match", got, err)
+	if got, err := ResolveArchiveForVersion(aliasDir, ver); got != "" || !errors.Is(err, ErrBundleVersionMismatch) {
+		t.Fatalf("unbound exact-version alias resolved as %q (%v), want ErrBundleVersionMismatch", got, err)
 	}
 	if _, err := ValidateDirectArchiveForVersion(aliasPath, ver); !errors.Is(err, ErrBundleVersionMismatch) {
 		t.Fatalf("direct unbound exact-version alias error=%v, want ErrBundleVersionMismatch", err)
+	}
+
+	boundAliasDir := t.TempDir()
+	boundAliasPath := filepath.Join(boundAliasDir, DefaultBundleFilename)
+	if err := os.WriteFile(boundAliasPath, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	boundExePath := filepath.Join(boundAliasDir, exeName)
+	if err := os.WriteFile(boundExePath, exeRaw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	boundRM := RuntimeManifest{
+		SchemaVersion:    RuntimeManifestSchemaVersion,
+		ActiveVersion:    ver,
+		ReleaseTag:       "v" + ver,
+		ExecutablePath:   exeName,
+		ExecutableSHA256: fixtureSHA256(exeRaw),
+		BundlePath:       filepath.Base(boundAliasPath),
+		BundleSHA256:     fixtureSHA256(archiveRaw),
+	}
+	boundRaw, err := json.Marshal(boundRM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(boundAliasDir, RuntimeManifestFilename), boundRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveArchiveForVersion(boundAliasDir, ver); err != nil || got != boundAliasPath {
+		t.Fatalf("manifest-bound alias resolved as %q (%v), want %q", got, err, boundAliasPath)
+	}
+	if got, err := ValidateDirectArchiveForVersion(boundAliasPath, ver); err != nil || got != boundAliasPath {
+		t.Fatalf("direct manifest-bound alias resolved as %q (%v), want %q", got, err, boundAliasPath)
 	}
 }
