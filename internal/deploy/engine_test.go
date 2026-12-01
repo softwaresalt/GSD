@@ -370,6 +370,49 @@ func TestBootstrapPlanRevalidatesFrozenSourceProvenance(t *testing.T) {
 	}
 }
 
+func TestBootstrapPlanBindsRegistryToInspectionSource(t *testing.T) {
+	opts := InstallOptions{
+		Workspace: t.TempDir(), Preset: "starter", Register: "none",
+		HomePath: version.Home(), DryRun: true, SkipPackBinaries: true,
+	}
+	inspection, code, err := InspectWorkspace(context.Background(), opts)
+	if err != nil || code != ExitOK {
+		t.Fatalf("inspect code=%d err=%v", code, err)
+	}
+	inspection.GSDHomeProvenance.Path = filepath.Join(inspection.GSDHomeProvenance.Path, "changed")
+	plan, code, err := BuildBootstrapPlan(context.Background(), inspection, opts, NonInteractiveChecklistPrompter{})
+	if err == nil || code != ExitBootstrap || plan != nil {
+		t.Fatalf("changed registry source plan=%+v code=%d err=%v", plan, code, err)
+	}
+}
+
+func TestBootstrapPlanOmittedIgnoreActionCannotMutateIgnoreFile(t *testing.T) {
+	opts := InstallOptions{
+		Workspace: t.TempDir(), Preset: "starter", Register: "none",
+		HomePath: version.Home(), SkipPackBinaries: true,
+	}
+	inspection, code, err := InspectWorkspace(context.Background(), opts)
+	if err != nil || code != ExitOK {
+		t.Fatalf("inspect code=%d err=%v", code, err)
+	}
+	plan, code, err := BuildBootstrapPlan(context.Background(), inspection, opts, NonInteractiveChecklistPrompter{})
+	if err != nil || code != ExitOK {
+		t.Fatalf("build code=%d err=%v", code, err)
+	}
+	plan.Actions = []PlannedBootstrapAction{{
+		Name: "scaffold-runtime-surfaces", Description: "planned scaffold only",
+	}}
+	plan.PlanDigest, plan.PlanIdentity = "", ""
+	if err := sealBootstrapPlan(plan); err != nil {
+		t.Fatal(err)
+	}
+	plan.stdout, plan.stderr = io.Discard, io.Discard
+	_, _, _ = ExecuteBootstrapPlan(context.Background(), plan, nil)
+	if _, statErr := os.Lstat(filepath.Join(plan.Workspace, ".gitignore")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("nested scaffold wrote .gitignore without plan authority: %v", statErr)
+	}
+}
+
 func TestBootstrapPlanEmptySourceAndApprovedActionsFailClosed(t *testing.T) {
 	ws := t.TempDir()
 	plan := &BootstrapPlan{

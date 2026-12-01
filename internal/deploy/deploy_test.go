@@ -462,10 +462,13 @@ func TestRunInstallWorkspaceLocalRuntimeAndGitignore(t *testing.T) {
 		t.Fatalf("expected .gitignore written: %v", err)
 	}
 	giText := string(giRaw)
-	for _, rule := range []string{"# gsd-runtime-ignore", ".bin/", "/.env", "/.env.*", "!/.env.example", ".gsd/backups/", ".gsd/*"} {
+	for _, rule := range []string{"# gsd-runtime-ignore", ".bin/", "/.env", "/.env.*", "!/.env.example"} {
 		if !strings.Contains(giText, rule) {
 			t.Fatalf(".gitignore missing %q:\n%s", rule, giText)
 		}
+	}
+	if strings.Contains(giText, ".gsd/*") {
+		t.Fatalf(".gitignore contains overbroad runtime rule not backed by the plan:\n%s", giText)
 	}
 }
 
@@ -1004,14 +1007,15 @@ func TestEnsureWorkspaceRuntimeIgnoreRulesRefusesToOverrideOperatorNegation(t *t
 		raw.WriteByte('\n')
 	}
 	raw.WriteString("!/.env.local\n")
+	original := raw.String()
 	if err := os.WriteFile(filepath.Join(ws, ".gitignore"), []byte(raw.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := EnsureWorkspaceRuntimeIgnoreRules(ws, ""); err == nil || !strings.Contains(err.Error(), "operator negations") {
 		t.Fatalf("operator negation error=%v", err)
 	}
-	if got := mustReadFile(t, filepath.Join(ws, ".gitignore")); !strings.Contains(got, "!/.env.local") {
-		t.Fatalf("operator negation was removed or overridden:\n%s", got)
+	if got := mustReadFile(t, filepath.Join(ws, ".gitignore")); got != original {
+		t.Fatalf("operator negation file changed despite refusal:\ngot:\n%s\nwant:\n%s", got, original)
 	}
 }
 
@@ -1062,6 +1066,15 @@ model_routing:
 		t.Fatalf("force install code=%d rep=%+v err=%s", code, rep, errBuf.String())
 	}
 	raw := mustReadFile(t, configPath)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("forced config rewrite mode=%o, want 0600", info.Mode().Perm())
+		}
+	}
 	for _, want := range []string{
 		"# operator-owned compatibility",
 		`schema_version: "1.5.0"`,
@@ -1075,6 +1088,31 @@ model_routing:
 	} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("force install lost compatibility setting %q:\n%s", want, raw)
+		}
+	}
+}
+
+func TestMCPDependencyInstallerUsesPortablePinnedRegistry(t *testing.T) {
+	root := version.Home()
+	lockPath := filepath.Join(root, "scripts", "mcp", "bun.lock")
+	lockRaw, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := string(lockRaw)
+	if strings.Contains(lock, "ms-feed-25.pkgs.visualstudio.com") ||
+		!strings.Contains(lock, "https://registry.npmjs.org/") {
+		t.Fatalf("bun.lock does not use the public portable npm registry")
+	}
+	installPath := filepath.Join(root, "scripts", "mcp", "install.ps1")
+	installRaw, err := os.ReadFile(installPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := string(installRaw)
+	for _, required := range []string{"--frozen-lockfile", "--ignore-scripts", "--backend", "copyfile"} {
+		if !strings.Contains(install, required) {
+			t.Fatalf("install.ps1 missing frozen portable install contract %q", required)
 		}
 	}
 }

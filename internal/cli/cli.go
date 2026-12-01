@@ -3927,6 +3927,7 @@ func writeSetupCopy(dstFile, rel string, raw []byte, force bool, backupRoot stri
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 		return false, false, statErr
 	}
+	liveMode := os.FileMode(0o644)
 	if existed {
 		if backlogroot.IsSymlinkOrReparsePoint(dstFile) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
 			return false, false, fmt.Errorf("%w: setup target %s is not a regular non-linked file", ops.ErrPathEscape, dstFile)
@@ -3945,12 +3946,27 @@ func writeSetupCopy(dstFile, rel string, raw []byte, force bool, backupRoot stri
 		if readErr != nil {
 			return false, false, readErr
 		}
-		if err := os.MkdirAll(filepath.Dir(backupPath), 0o755); err != nil {
+		backupDir := filepath.Dir(backupPath)
+		if err := os.MkdirAll(backupDir, 0o700); err != nil {
 			return false, false, err
 		}
-		if err := ops.AtomicWriteFile(backupPath, existingRaw, 0o644); err != nil {
+		if strings.TrimSpace(backupRoot) != "" {
+			for current := backupDir; ; current = filepath.Dir(current) {
+				if err := os.Chmod(current, 0o700); err != nil {
+					return false, false, err
+				}
+				if filepath.Clean(current) == filepath.Clean(backupRoot) {
+					break
+				}
+				if parent := filepath.Dir(current); parent == current {
+					break
+				}
+			}
+		}
+		if err := ops.AtomicWriteFile(backupPath, existingRaw, 0o600); err != nil {
 			return false, false, err
 		}
+		liveMode = info.Mode().Perm() & liveMode
 	}
 	if err := os.MkdirAll(filepath.Dir(dstFile), 0o755); err != nil {
 		return false, false, err
@@ -3959,7 +3975,7 @@ func writeSetupCopy(dstFile, rel string, raw []byte, force bool, backupRoot stri
 	if err != nil || backlogroot.IsSymlinkOrReparsePoint(filepath.Dir(dstFile)) || parentInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !parentInfo.IsDir() {
 		return false, false, fmt.Errorf("%w: setup target directory %s is unsafe", ops.ErrPathEscape, filepath.Dir(dstFile))
 	}
-	if err := ops.AtomicWriteFile(dstFile, raw, 0o644); err != nil {
+	if err := ops.AtomicWriteFile(dstFile, raw, liveMode); err != nil {
 		return false, false, err
 	}
 	return !existed, existed, nil

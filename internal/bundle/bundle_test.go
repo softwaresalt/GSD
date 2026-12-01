@@ -838,6 +838,9 @@ func TestResolveArchiveVerifiesManifestRuntimePairAndRejectsUnboundAlias(t *test
 	if got, err := ResolveWorkspaceArchiveForVersion(legacyRoot, ver); err != nil || got != legacyAliasPath {
 		t.Fatalf("workspace legacy self-runtime alias resolved as %q (%v), want %q", got, err, legacyAliasPath)
 	}
+	if got, err := ValidateDirectArchiveForVersion(legacyAliasPath, ver); err != nil || got != legacyAliasPath {
+		t.Fatalf("direct legacy self-runtime alias resolved as %q (%v), want %q", got, err, legacyAliasPath)
+	}
 	tamperedAlias := append(append([]byte(nil), archiveRaw...), 0)
 	if err := os.WriteFile(legacyAliasPath, tamperedAlias, 0o600); err != nil {
 		t.Fatal(err)
@@ -975,5 +978,14 @@ func TestResolveWorkspaceArchiveContinuesPastForeignLegacyAlias(t *testing.T) {
 	}
 	if got, err := ResolveWorkspaceArchiveForVersion(root, ver); err != nil || got != activePath {
 		t.Fatalf("workspace fallback=%q err=%v, want %q", got, err, activePath)
+	}
+	if err := os.Remove(activePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(gsdDir, RuntimeManifestFilename)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveWorkspaceArchiveForVersion(root, ver); !errors.Is(err, ErrBundleAliasUnbound) {
+		t.Fatalf("foreign alias without a viable fallback error=%v, want ErrBundleAliasUnbound", err)
 	}
 }

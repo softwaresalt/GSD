@@ -3,9 +3,11 @@ package deploy
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -414,6 +416,59 @@ func TestContainedTestdriveGitProbeFailsClosed(t *testing.T) {
 	got := detectContainedTestdrive(ws)
 	if got.Status != "undetectable" {
 		t.Fatalf("Git-index probe failure was not fail-closed: %+v", got)
+	}
+}
+
+func TestContainedTestdriveRejectsInvalidExecutableImage(t *testing.T) {
+	ws := t.TempDir()
+	binary := filepath.Join(ws, ".bin", platformPackExecutableName("testdrive"))
+	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, bytes.Repeat([]byte{'x'}, 4096), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got := detectContainedTestdrive(ws)
+	if got.Status != "undetectable" || !strings.Contains(got.RecommendedAction, "header") {
+		t.Fatalf("invalid testdrive executable image was accepted: %+v", got)
+	}
+}
+
+func TestProvisionPackRejectsUntrustedReleaseFilename(t *testing.T) {
+	assetRaw := fakePlatformExecutableBytes(runtime.GOOS)
+	sum := sha256.Sum256(assetRaw)
+	digest := hex.EncodeToString(sum[:])
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/example/pack/releases":
+			_ = json.NewEncoder(w).Encode([]packRelease{{
+				TagName: "v1.0.0",
+				Assets: []packReleaseAsset{{
+					Name: "../escape", BrowserDownloadURL: server.URL + "/asset",
+					Digest: "sha256:" + digest,
+				}},
+			}})
+		case "/asset":
+			_, _ = w.Write(assetRaw)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	dist := RuntimeDistribution{
+		Repo: "example/pack", BinaryName: "pack", MinSupportedVersion: "1.0.0",
+		BaselineTag: "v1.0.0", ArchiveFormat: "raw",
+		AssetPatterns: map[string][]string{runtime.GOOS + "/" + runtime.GOARCH: {"../escape"}},
+	}
+	stageDir := filepath.Join(t.TempDir(), "staging")
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := provisionPackBinary(context.Background(), t.TempDir(), t.TempDir(), stageDir,
+		InstallOptions{PackReleaseBaseURL: server.URL}, &dist, "pack", "", "")
+	if err == nil || !errors.Is(err, ops.ErrPathEscape) {
+		t.Fatalf("unsafe release filename error=%v, want ErrPathEscape", err)
 	}
 }
 

@@ -20,12 +20,13 @@ import (
 
 // WorkspaceInspection is a safe, read-only snapshot of install-relevant workspace state.
 type WorkspaceInspection struct {
-	SchemaVersion string          `json:"schema_version"`
-	Workspace     string          `json:"workspace"`
-	GSDHome       string          `json:"gsd_home,omitempty"`
-	PackChecklist []PackDetection `json:"pack_checklist"`
-	PackRegistry  []registryEntry `json:"pack_registry"`
-	options       InstallOptions
+	SchemaVersion     string                     `json:"schema_version"`
+	Workspace         string                     `json:"workspace"`
+	GSDHome           string                     `json:"gsd_home,omitempty"`
+	GSDHomeProvenance *BootstrapSourceProvenance `json:"gsd_home_provenance,omitempty"`
+	PackChecklist     []PackDetection            `json:"pack_checklist"`
+	PackRegistry      []registryEntry            `json:"pack_registry"`
+	options           InstallOptions
 }
 
 // BootstrapSourceProvenance binds a bootstrap plan to immutable source identity.
@@ -51,6 +52,7 @@ type BootstrapPlan struct {
 	GSDHome             string                                         `json:"gsd_home,omitempty"`
 	GSDHomeProvenance   *BootstrapSourceProvenance                     `json:"gsd_home_provenance,omitempty"`
 	Preset              string                                         `json:"preset"`
+	PackRequest         string                                         `json:"pack_request,omitempty"`
 	AcquisitionPolicy   AcquisitionPolicy                              `json:"acquisition_policy"`
 	SelectedPacks       []string                                       `json:"selected_packs"`
 	PackChecklist       []PackDetection                                `json:"pack_checklist"`
@@ -199,9 +201,11 @@ func (e *bootstrapActionExecutor) run(name string, work func() error) error {
 
 func (p *BootstrapPlan) installOptions() InstallOptions {
 	return InstallOptions{
-		Workspace:          p.Workspace,
-		Preset:             p.Preset,
-		Packs:              strings.Join(p.SelectedPacks, ","),
+		Workspace: p.Workspace,
+		Preset:    p.Preset,
+		Packs:     p.PackRequest,
+		// Keep the frozen selected set authoritative; PackRequest only preserves
+		// operator-facing compatibility aliases for warning emission.
 		Register:           p.Register,
 		HomePath:           p.GSDHome,
 		DryRun:             p.DryRun,
@@ -294,6 +298,7 @@ func sealBootstrapPlan(plan *BootstrapPlan) error {
 		GSDHome             string
 		GSDHomeProvenance   *BootstrapSourceProvenance
 		Preset              string
+		PackRequest         string
 		AcquisitionPolicy   AcquisitionPolicy
 		SelectedPacks       []string
 		PackChecklist       []PackDetection
@@ -314,6 +319,7 @@ func sealBootstrapPlan(plan *BootstrapPlan) error {
 		GSDHome:             plan.GSDHome,
 		GSDHomeProvenance:   plan.GSDHomeProvenance,
 		Preset:              plan.Preset,
+		PackRequest:         plan.PackRequest,
 		AcquisitionPolicy:   plan.AcquisitionPolicy,
 		SelectedPacks:       plan.SelectedPacks,
 		PackChecklist:       plan.PackChecklist,
@@ -366,21 +372,37 @@ func InspectWorkspace(ctx context.Context, opts InstallOptions) (*WorkspaceInspe
 	if err != nil {
 		return nil, ExitBootstrap, err
 	}
+	sourceBefore, err := captureBootstrapSourceProvenance(home)
+	if err != nil {
+		return nil, ExitBootstrap, err
+	}
 	entries, err := loadPackRegistry(home)
 	if err != nil {
 		return nil, ExitBootstrap, err
+	}
+	sourceAfter, err := captureBootstrapSourceProvenance(home)
+	if err != nil {
+		return nil, ExitBootstrap, err
+	}
+	if (sourceBefore == nil) != (sourceAfter == nil) ||
+		(sourceBefore != nil && (sourceBefore.Identity != sourceAfter.Identity ||
+			sourceBefore.Path != sourceAfter.Path ||
+			sourceBefore.Kind != sourceAfter.Kind ||
+			sourceBefore.Digest != sourceAfter.Digest)) {
+		return nil, ExitBootstrap, errors.New("bootstrap source changed during registry inspection")
 	}
 	checklist := make([]PackDetection, 0, 4)
 	for _, pack := range []string{"backlogit", "engram", "kbdb", "testdrive"} {
 		checklist = append(checklist, inspectPack(workspaceAbs, pack))
 	}
 	return &WorkspaceInspection{
-		SchemaVersion: "1.0.0",
-		Workspace:     workspaceAbs,
-		GSDHome:       home,
-		PackChecklist: checklist,
-		PackRegistry:  entries,
-		options:       opts,
+		SchemaVersion:     "1.0.0",
+		Workspace:         workspaceAbs,
+		GSDHome:           home,
+		GSDHomeProvenance: sourceAfter,
+		PackChecklist:     checklist,
+		PackRegistry:      entries,
+		options:           opts,
 	}, ExitOK, nil
 }
 
@@ -516,12 +538,21 @@ func BuildBootstrapPlan(ctx context.Context, inspection *WorkspaceInspection, op
 	if err != nil {
 		return nil, ExitBootstrap, fmt.Errorf("freeze bootstrap source provenance: %w", err)
 	}
+	if (provenance == nil) != (inspection.GSDHomeProvenance == nil) ||
+		(provenance != nil && inspection.GSDHomeProvenance != nil &&
+			(provenance.Identity != inspection.GSDHomeProvenance.Identity ||
+				provenance.Path != inspection.GSDHomeProvenance.Path ||
+				provenance.Kind != inspection.GSDHomeProvenance.Kind ||
+				provenance.Digest != inspection.GSDHomeProvenance.Digest)) {
+		return nil, ExitBootstrap, errors.New("bootstrap source changed after registry inspection")
+	}
 	plan := &BootstrapPlan{
 		SchemaVersion:       "1.0.0",
 		Workspace:           inspection.Workspace,
 		GSDHome:             inspection.GSDHome,
 		GSDHomeProvenance:   provenance,
 		Preset:              opts.Preset,
+		PackRequest:         opts.Packs,
 		AcquisitionPolicy:   policy,
 		SelectedPacks:       append([]string(nil), selected...),
 		PackChecklist:       append([]PackDetection(nil), checklist...),

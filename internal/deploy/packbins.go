@@ -204,7 +204,15 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 	if info, statErr := os.Lstat(workspaceAbs); statErr != nil || backlogroot.IsSymlinkOrReparsePoint(workspaceAbs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 		return nil, fmt.Errorf("%w: workspace %s is not a safe directory", ops.ErrPathEscape, workspaceAbs)
 	}
-	if _, err := EnsureWorkspaceRuntimeIgnoreRulesContext(ctx, workspaceAbs, ""); err != nil {
+	if opts.planned != nil {
+		effective, err := verifyEffectiveRuntimeIgnorePathsContext(ctx, workspaceAbs, planRuntimeIgnoreProbePaths(workspaceAbs, opts.planned))
+		if err != nil {
+			return nil, fmt.Errorf("verify runtime ignore rules before pack provisioning: %w", err)
+		}
+		if !effective {
+			return nil, errors.New("runtime ignore rules are not effective before pack provisioning")
+		}
+	} else if _, err := EnsureWorkspaceRuntimeIgnoreRulesContext(ctx, workspaceAbs, ""); err != nil {
 		return nil, fmt.Errorf("verify runtime ignore rules before pack provisioning: %w", err)
 	}
 	entries, err := packRegistryForExecution(opts, selectedPacks)
@@ -974,7 +982,17 @@ func provisionPackBinary(ctx context.Context, workspace, binDir, stageDir string
 	if err != nil {
 		return ProvisionedBinaryReport{}, err
 	}
-	assetPath := filepath.Join(stageDir, asset.Name)
+	if !isCleanSingleName(asset.Name) {
+		return ProvisionedBinaryReport{}, fmt.Errorf("%w: unsafe pack release filename %q", ops.ErrPathEscape, asset.Name)
+	}
+	assetPath, err := ops.ResolveContainedPath(stageDir, asset.Name)
+	if err != nil {
+		return ProvisionedBinaryReport{}, err
+	}
+	rel, err := filepath.Rel(stageDir, assetPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ProvisionedBinaryReport{}, fmt.Errorf("%w: pack release destination %s escapes staging root", ops.ErrPathEscape, assetPath)
+	}
 	gotSHA, err := downloadPackAsset(ctx, opts, asset.BrowserDownloadURL, assetPath)
 	if err != nil {
 		return ProvisionedBinaryReport{}, fmt.Errorf("download %s: %w", packID, err)

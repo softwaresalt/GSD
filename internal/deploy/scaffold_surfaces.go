@@ -555,7 +555,15 @@ func ScaffoldWorkspaceSurfaces(ctx context.Context, workspace, homePath string, 
 	if backlogroot.IsSymlinkOrReparsePoint(workspaceAbs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 		return fmt.Errorf("%w: workspace is not a safe directory", ops.ErrPathEscape)
 	}
-	if _, err := EnsureWorkspaceRuntimeIgnoreRulesContext(ctx, workspaceAbs, ""); err != nil {
+	if opts.planned != nil {
+		effective, err := verifyEffectiveRuntimeIgnorePathsContext(ctx, workspaceAbs, planRuntimeIgnoreProbePaths(workspaceAbs, opts.planned))
+		if err != nil {
+			return fmt.Errorf("verify runtime ignore rules before scaffold writes: %w", err)
+		}
+		if !effective {
+			return errors.New("runtime ignore rules are not effective before scaffold writes")
+		}
+	} else if _, err := EnsureWorkspaceRuntimeIgnoreRulesContext(ctx, workspaceAbs, ""); err != nil {
 		return fmt.Errorf("verify runtime ignore rules before scaffold writes: %w", err)
 	}
 	projectName := filepath.Base(workspaceAbs)

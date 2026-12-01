@@ -365,7 +365,6 @@ var runtimeIgnoreRules = []string{
 	"/.env.*",
 	"!/.env.example",
 	".gsd/backups/",
-	".gsd/*",
 	".gsd/gsd",
 	".gsd/gsd.exe",
 	".gsd/*.exe",
@@ -379,7 +378,7 @@ var runtimeIgnoreRules = []string{
 	".gsd/runtime/",
 }
 
-func verifyEffectiveRuntimeIgnoreRulesContext(ctx context.Context, wsAbs string) (bool, error) {
+func verifyEffectiveRuntimeIgnorePathsContext(ctx context.Context, wsAbs string, probePaths []string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -404,19 +403,7 @@ func verifyEffectiveRuntimeIgnoreRulesContext(ctx context.Context, wsAbs string)
 	if strings.TrimSpace(string(repo.Stdout)) != "true" {
 		return true, nil
 	}
-	for _, rel := range []string{
-		".bin/gsd", ".bin/gsd.exe",
-		".bin/" + bundle.DefaultBundleFilename,
-		".bin/" + bundle.VersionedBundleFilename(version.Version),
-		".bin/" + bundle.RuntimeManifestFilename,
-		".bin/" + bundle.ActivationIntentFilename,
-		".gsd/gsd", ".gsd/gsd.exe",
-		".gsd/" + bundle.DefaultBundleFilename,
-		".gsd/" + bundle.VersionedBundleFilename(version.Version),
-		".gsd/" + bundle.RuntimeManifestFilename,
-		".env", ".env.local",
-		".gsd/backups/probe", ".gsd/runtime/probe", ".gsd/runtime-manifest.json",
-	} {
+	for _, rel := range probePaths {
 		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 			Allowlist:      []string{"git"},
 			Argv:           []string{"git", "check-ignore", "-q", "--", filepath.ToSlash(rel)},
@@ -439,8 +426,123 @@ func verifyEffectiveRuntimeIgnoreRulesContext(ctx context.Context, wsAbs string)
 	return true, nil
 }
 
-// EnsureWorkspaceRuntimeIgnoreRules idempotently writes the # gsd-runtime-ignore block to .gitignore or .git/info/exclude.
-func EnsureWorkspaceRuntimeIgnoreRulesContext(ctx context.Context, wsAbs, excludeMode string) (string, error) {
+func defaultRuntimeIgnoreProbePaths() []string {
+	return []string{
+		".bin/gsd", ".bin/gsd.exe",
+		".bin/" + bundle.DefaultBundleFilename,
+		".bin/" + bundle.VersionedBundleFilename(version.Version),
+		".bin/" + bundle.RuntimeManifestFilename,
+		".bin/" + bundle.ActivationIntentFilename,
+		".gsd/gsd", ".gsd/gsd.exe",
+		".gsd/" + bundle.DefaultBundleFilename,
+		".gsd/" + bundle.VersionedBundleFilename(version.Version),
+		".gsd/" + bundle.RuntimeManifestFilename,
+		".env", ".env.local",
+		".gsd/backups/probe", ".gsd/runtime/probe", ".gsd/runtime-manifest.json",
+	}
+}
+
+func planRuntimeIgnoreProbePaths(wsAbs string, plan *BootstrapPlan) []string {
+	if plan == nil {
+		return defaultRuntimeIgnoreProbePaths()
+	}
+	paths := make([]string, 0, 20)
+	seen := make(map[string]bool)
+	add := func(path ...string) {
+		for _, item := range path {
+			if !seen[item] {
+				seen[item] = true
+				paths = append(paths, item)
+			}
+		}
+	}
+	for _, action := range plan.Actions {
+		switch {
+		case action.Name == "bootstrap-runtime" || action.Name == "activate-runtime":
+			if isGSDSourceWorkspace(wsAbs) {
+				add(".gsd/gsd", ".gsd/gsd.exe",
+					".gsd/"+bundle.DefaultBundleFilename,
+					".gsd/"+bundle.VersionedBundleFilename(version.Version),
+					".gsd/SHA256SUMS", ".gsd/"+bundle.RuntimeManifestFilename,
+					".gsd/"+bundle.ActivationIntentFilename, ".gsd/staging/probe")
+			} else {
+				add(".bin/gsd", ".bin/gsd.exe", ".bin/"+bundle.DefaultBundleFilename,
+					".bin/"+bundle.VersionedBundleFilename(version.Version),
+					".bin/"+bundle.RuntimeManifestFilename, ".bin/"+bundle.ActivationIntentFilename)
+			}
+		case strings.HasPrefix(action.Name, "provision-pack:"):
+			pack := strings.TrimPrefix(action.Name, "provision-pack:")
+			switch pack {
+			case "backlogit":
+				add(".bin/backlogit", ".bin/backlogit.exe")
+			case "agent-engram":
+				add(".bin/engram", ".bin/engram.exe")
+			case "kbdb":
+				add(".bin/kbdb", ".bin/kbdb.exe")
+			}
+		case action.Name == "scaffold-runtime-surfaces":
+			add(".env", ".env.local")
+		}
+		if plan.Force && (action.Name == "scaffold-config" ||
+			action.Name == "scaffold-runtime-surfaces" ||
+			strings.HasPrefix(action.Name, "register:")) {
+			add(".gsd/backups/probe")
+		}
+		if action.Name == "scaffold-config" {
+			if _, err := os.Lstat(filepath.Join(wsAbs, ".gsd", "config.yaml")); err == nil {
+				add(".gsd/backups/probe")
+			}
+		}
+	}
+	return paths
+}
+
+func planRuntimeIgnoreRules(wsAbs string, plan *BootstrapPlan) []string {
+	if plan == nil {
+		return append([]string(nil), runtimeIgnoreRules...)
+	}
+	rules := []string{"# gsd-runtime-ignore"}
+	seen := map[string]bool{rules[0]: true}
+	add := func(rule ...string) {
+		for _, item := range rule {
+			if !seen[item] {
+				seen[item] = true
+				rules = append(rules, item)
+			}
+		}
+	}
+	for _, action := range plan.Actions {
+		switch {
+		case action.Name == "bootstrap-runtime" || action.Name == "activate-runtime":
+			if isGSDSourceWorkspace(wsAbs) {
+				add(".gsd/gsd", ".gsd/gsd.exe", ".gsd/*.exe", ".gsd/*.old",
+					".gsd/*.bak", ".gsd/*.zip", ".gsd/SHA256SUMS",
+					".gsd/runtime-manifest.json", ".gsd/activation-intent.json",
+					".gsd/staging/")
+			} else {
+				add(".bin/")
+			}
+		case strings.HasPrefix(action.Name, "provision-pack:"):
+			add(".bin/")
+		case action.Name == "scaffold-runtime-surfaces":
+			add("/.env", "/.env.*", "!/.env.example")
+		}
+		needsBackup := plan.Force &&
+			(action.Name == "scaffold-config" || action.Name == "scaffold-runtime-surfaces" ||
+				strings.HasPrefix(action.Name, "register:"))
+		if action.Name == "scaffold-config" {
+			if _, err := os.Lstat(filepath.Join(wsAbs, ".gsd", "config.yaml")); err == nil {
+				needsBackup = true
+			}
+		}
+		if needsBackup {
+			add(".gsd/backups/")
+		}
+	}
+	return rules
+}
+
+func ensureWorkspaceRuntimeIgnoreRulesForPlan(ctx context.Context, wsAbs, excludeMode string, plan *BootstrapPlan) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -451,10 +553,16 @@ func EnsureWorkspaceRuntimeIgnoreRulesContext(ctx context.Context, wsAbs, exclud
 	if excludeMode == "info-exclude" {
 		target = filepath.Join(wsAbs, ".git", "info", "exclude")
 	}
+	targetMode := os.FileMode(0o644)
+	targetExisted := false
 	if info, err := os.Lstat(target); err == nil {
 		if backlogroot.IsSymlinkOrReparsePoint(target) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
 			return "", fmt.Errorf("refusing symlink or non-regular ignore file: %s", target)
 		}
+		targetMode = info.Mode().Perm() & targetMode
+		targetExisted = true
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return "", err
@@ -471,7 +579,7 @@ func EnsureWorkspaceRuntimeIgnoreRulesContext(ctx context.Context, wsAbs, exclud
 	for _, l := range lines {
 		lineSet[strings.TrimSpace(l)] = true
 	}
-	for _, rule := range runtimeIgnoreRules {
+	for _, rule := range planRuntimeIgnoreRules(wsAbs, plan) {
 		if !lineSet[rule] {
 			missing = append(missing, rule)
 		}
@@ -490,22 +598,34 @@ func EnsureWorkspaceRuntimeIgnoreRulesContext(ctx context.Context, wsAbs, exclud
 			b.WriteString(existing)
 		}
 		existing = b.String()
-		if err := ops.AtomicWriteFile(target, []byte(existing), 0o644); err != nil {
+		if err := ops.AtomicWriteFile(target, []byte(existing), targetMode); err != nil {
 			return err
 		}
 		return nil
 	}
+	original := existing
 	if err := prependRules(missing); err != nil {
 		return "", err
 	}
-	effective, err := verifyEffectiveRuntimeIgnoreRulesContext(ctx, wsAbs)
+	rollback := func() error {
+		if targetExisted {
+			return ops.AtomicWriteFile(target, []byte(original), targetMode)
+		}
+		return ops.RemoveFileVacatePath(target)
+	}
+	effective, err := verifyEffectiveRuntimeIgnorePathsContext(ctx, wsAbs, planRuntimeIgnoreProbePaths(wsAbs, plan))
 	if err != nil {
-		return "", err
+		return "", errors.Join(err, rollback())
 	}
 	if !effective {
-		return "", errors.New("runtime ignore rules are not effective; refusing to override operator negations")
+		return "", errors.Join(errors.New("runtime ignore rules are not effective; refusing to override operator negations"), rollback())
 	}
 	return target, nil
+}
+
+// EnsureWorkspaceRuntimeIgnoreRulesContext idempotently writes the # gsd-runtime-ignore block to .gitignore or .git/info/exclude.
+func EnsureWorkspaceRuntimeIgnoreRulesContext(ctx context.Context, wsAbs, excludeMode string) (string, error) {
+	return ensureWorkspaceRuntimeIgnoreRulesForPlan(ctx, wsAbs, excludeMode, nil)
 }
 
 func EnsureWorkspaceRuntimeIgnoreRules(wsAbs, excludeMode string) (string, error) {
@@ -823,9 +943,7 @@ func writeBootstrapConfig(wsAbs, gsdDir, configPath string, opts InstallOptions,
 		if readErr != nil {
 			return false, false, readErr
 		}
-		if info.Mode().Perm()&0o077 == 0 {
-			mode = info.Mode().Perm()
-		}
+		mode = info.Mode().Perm() & mode
 		if opts.Force {
 			rendered, err = renderInstallConfig(existing, opts.Preset, selectedPacks)
 			if err != nil {
@@ -1328,35 +1446,17 @@ func detectContainedTestdriveMode(workspace string, execute bool) PackDetection 
 			RecommendedAction: "verify-on-execution", Selected: "n/a",
 		}
 	}
-	tracked, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
-		Allowlist: []string{"git"}, Argv: []string{"git", "ls-files", "--error-unmatch", "--", executable},
-		Dir: workspace, Env: ChildGitEnv(), WorkspaceRoot: workspace, MaxOutputBytes: 1 << 20,
-	})
-	if err != nil {
+	if err := ValidateExecutableHeader(executable, runtime.GOOS); err != nil {
 		return PackDetection{
 			Pack: "testdrive", Status: "undetectable",
 			RecommendedAction: err.Error(), Selected: "n/a",
 		}
 	}
-	switch tracked.ExitCode {
-	case 0:
-		return absent("tracked-binary refused")
-	case 1:
-	default:
-		return PackDetection{
-			Pack: "testdrive", Status: "undetectable",
-			RecommendedAction: fmt.Sprintf("git ls-files exited %d: %s", tracked.ExitCode, strings.TrimSpace(string(tracked.Stderr))),
-			Selected:          "n/a",
-		}
-	}
-	result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
-		Allowlist: []string{executable}, Argv: []string{executable, "--version"},
-		Dir: workspace, Env: packProbeEnvironment(), WorkspaceRoot: workspace, MaxOutputBytes: 1 << 20,
-	})
-	if err != nil || result.ExitCode != 0 {
+	version, err := probePackBinaryVersion(context.Background(), workspace, executable)
+	if err != nil {
 		return PackDetection{Pack: "testdrive", Status: "undetectable", RecommendedAction: "unsupported-undetectable", Selected: "n/a"}
 	}
-	return PackDetection{Pack: "testdrive", Status: "present", Version: strings.TrimSpace(string(result.Stdout)), RecommendedAction: "retain-present", Selected: "n/a"}
+	return PackDetection{Pack: "testdrive", Status: "present", Version: version, RecommendedAction: "retain-present", Selected: "n/a"}
 }
 
 func ChildGitEnv() []string {
@@ -1587,7 +1687,7 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 		if opts.DryRun {
 			return nil
 		}
-		_, err := EnsureWorkspaceRuntimeIgnoreRulesContext(ctx, wsAbs, "")
+		_, err := ensureWorkspaceRuntimeIgnoreRulesForPlan(ctx, wsAbs, "", opts.planned)
 		return err
 	})
 	if ignoreErr != nil {

@@ -564,7 +564,13 @@ func ValidateDirectArchiveForVersion(zipPath, wantVersion string) (string, error
 		if _, ok := ParseVersionedBundleFilename(zipPath); !ok {
 			manifestPath = filepath.Join(dir, RuntimeManifestFilename)
 			if _, err := os.Lstat(manifestPath); errors.Is(err, fs.ErrNotExist) {
-				return "", ErrBundleVersionMismatch
+				if resolved, aliasErr := resolveLegacySelfRuntimeAliasForVersion(dir, zipPath, wantVer); aliasErr == nil {
+					return resolved, nil
+				} else if errors.Is(aliasErr, ErrBundleAliasUnbound) {
+					return "", fmt.Errorf("%w: %w", ErrBundleVersionMismatch, aliasErr)
+				} else {
+					return "", aliasErr
+				}
 			}
 		}
 	}
@@ -647,6 +653,7 @@ func ResolveWorkspaceArchiveForVersion(dir, wantVersion string) (string, error) 
 	if err != nil || archivePath != "" {
 		return archivePath, err
 	}
+	var aliasErr error
 	for _, subdir := range []string{".bin", ".gsd"} {
 		candidateDir := filepath.Join(dir, subdir)
 		info, statErr := os.Lstat(candidateDir)
@@ -661,11 +668,15 @@ func ResolveWorkspaceArchiveForVersion(dir, wantVersion string) (string, error) 
 		}
 		archivePath, err = ResolveArchiveForVersion(candidateDir, wantVersion)
 		if errors.Is(err, ErrBundleAliasUnbound) {
+			aliasErr = err
 			continue
 		}
 		if err != nil || archivePath != "" {
 			return archivePath, err
 		}
+	}
+	if aliasErr != nil {
+		return "", aliasErr
 	}
 	return "", nil
 }

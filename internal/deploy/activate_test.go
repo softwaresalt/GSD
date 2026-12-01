@@ -167,6 +167,38 @@ func TestRuntimeActivationLockCommitPointAndCrashRecovery(t *testing.T) {
 	_ = os.Remove(filepath.Join(gsdDir, bundle.ActivationIntentFilename))
 }
 
+func TestRuntimeActivationRejectsStagedProvenanceMismatch(t *testing.T) {
+	gsdDir := filepath.Join(t.TempDir(), ".gsd")
+	_, zipPath, _, exeRaw, zipSHA, exeSHA, _ := buildPrebuiltReleaseFixture(t, "1.6.0")
+	stage := filepath.Join(gsdDir, "staging", "mismatch")
+	if err := os.MkdirAll(stage, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stagedZip := filepath.Join(stage, bundle.VersionedBundleFilename("1.6.0"))
+	stagedExe := filepath.Join(stage, platformExecutableName())
+	if err := copyFile(zipPath, stagedZip, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stagedExe, exeRaw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staged := StagedArtifacts{
+		OpID: "mismatch", TargetVersion: "1.6.0",
+		StagedZipPath: stagedZip, StagedExePath: stagedExe,
+		TargetBundleSHA256: zipSHA, TargetExeSHA256: exeSHA,
+	}
+	if err := os.WriteFile(stagedExe, append(exeRaw, 0), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := ActivateStagedRuntime(gsdDir, staged, nil)
+	if err == nil || !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("staged executable tamper error=%v, want ErrChecksumMismatch", err)
+	}
+	if _, statErr := os.Lstat(filepath.Join(gsdDir, bundle.RuntimeManifestFilename)); !os.IsNotExist(statErr) {
+		t.Fatalf("activation manifest written despite tampered staging: %v", statErr)
+	}
+}
+
 func TestActivateSidecarBinaryLocked(t *testing.T) {
 	const marker = "244.006-T:TestActivateSidecarBinaryLocked"
 	binDir := t.TempDir()

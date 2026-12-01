@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -446,6 +447,11 @@ func TestSetupUniversalBootstrapContainmentAndBackups(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(existing, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if rc := seedWorkspaceBootstrap(workspace, home, true, &out, &errBuf); rc != 0 {
 		t.Fatalf("forced workspace seed failed: rc=%d err=%s", rc, errBuf.String())
 	}
@@ -455,6 +461,23 @@ func TestSetupUniversalBootstrapContainmentAndBackups(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(backs[0]); err != nil || string(raw) != "custom" {
 		t.Fatalf("backup contents=%q err=%v", raw, err)
+	}
+	if runtime.GOOS != "windows" {
+		liveInfo, err := os.Stat(existing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backupInfo, err := os.Stat(backs[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		backupDirInfo, err := os.Stat(filepath.Dir(backs[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if liveInfo.Mode().Perm() != 0o600 || backupInfo.Mode().Perm() != 0o600 || backupDirInfo.Mode().Perm() != 0o700 {
+			t.Fatalf("force rewrite modes live=%o backup=%o backup-dir=%o", liveInfo.Mode().Perm(), backupInfo.Mode().Perm(), backupDirInfo.Mode().Perm())
+		}
 	}
 
 	linkedWorkspace := t.TempDir()

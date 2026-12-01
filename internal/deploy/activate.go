@@ -1,6 +1,8 @@
 package deploy
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -681,6 +683,71 @@ func ActivateStagedRuntime(gsdDir string, staged StagedArtifacts, hook func(boun
 	return activateStagedRuntimeLocked(gsdDir, staged, hook)
 }
 
+func validateStagedRuntimeArtifacts(gsdDir string, staged StagedArtifacts) error {
+	if !isValidSHA256Hex(staged.TargetBundleSHA256) || !isValidSHA256Hex(staged.TargetExeSHA256) {
+		return errors.New("staged runtime provenance contains an invalid SHA-256 digest")
+	}
+	stagingRoot, err := ensureSafeStagingRoot(gsdDir)
+	if err != nil {
+		return err
+	}
+	targetVer := bundle.NormalizeSemver(staged.TargetVersion)
+	if parsed, ok := bundle.ParseVersionedBundleFilename(staged.StagedZipPath); !ok ||
+		parsed != targetVer {
+		return fmt.Errorf("staged bundle filename does not bind target version %s", targetVer)
+	}
+	if filepath.Base(staged.StagedExePath) != platformExecutableName() {
+		return fmt.Errorf("staged executable filename does not bind the platform executable")
+	}
+	for _, candidate := range []struct {
+		path string
+		sha  string
+		zip  bool
+	}{
+		{path: staged.StagedZipPath, sha: staged.TargetBundleSHA256, zip: true},
+		{path: staged.StagedExePath, sha: staged.TargetExeSHA256},
+	} {
+		abs, err := filepath.Abs(candidate.path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(stagingRoot, abs)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("%w: staged runtime path %s escapes %s", ops.ErrPathEscape, abs, stagingRoot)
+		}
+		if _, err := inspectRegularFile(abs); err != nil {
+			return err
+		}
+		got, err := sha256FileHex(abs)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(got, candidate.sha) {
+			return fmt.Errorf("%w: staged runtime artifact %s (got %s, want %s)", ErrChecksumMismatch, abs, got, candidate.sha)
+		}
+		if candidate.zip {
+			if !bundle.IsZipPath(abs) {
+				return fmt.Errorf("%w: staged bundle %s is not a valid zip archive", ErrChecksumMismatch, abs)
+			}
+			b, err := bundle.Open(abs)
+			if err != nil {
+				return err
+			}
+			validationErr := bundle.ValidateInstallCompleteness(b)
+			closeErr := b.Close()
+			if validationErr != nil {
+				return validationErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		} else if err := ValidateExecutableHeader(abs, runtime.GOOS); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook func(boundary string) error) (*RuntimeManifest, bool, error) {
 	// Boundary 0: recover any prior interrupted activation under lock.
 	if err := recoverInterruptedActivationWithPreserve(gsdDir, filepath.Dir(staged.StagedExePath)); err != nil {
@@ -699,6 +766,9 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 	if opID == "" {
 		opID = fmt.Sprintf("op-%d", time.Now().UnixNano())
 	}
+	if err := validateStagedRuntimeArtifacts(gsdDir, staged); err != nil {
+		return nil, false, err
+	}
 
 	// Re-read authoritative runtime-manifest.json under the lock and recheck downgrade eligibility.
 	var authPrior *RuntimeManifest
@@ -710,8 +780,10 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 		authPrior = rmNow
 	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		return nil, false, statErr
+	} else if staged.PriorManifest != nil {
+		return nil, false, errors.New("staged prior runtime manifest is not bound to on-disk provenance")
 	} else {
-		authPrior = staged.PriorManifest
+		authPrior = nil
 	}
 	if authPrior != nil && bundle.CompareSemver(targetVer, authPrior.ActiveVersion) < 0 && !staged.Force {
 		return nil, false, fmt.Errorf("%w (active=%s target=%s)", ErrDowngradeRefused, authPrior.ActiveVersion, targetVer)
@@ -808,6 +880,10 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 	if err != nil {
 		return nil, false, err
 	}
+	rawZipSum := sha256.Sum256(rawZip)
+	if got := hex.EncodeToString(rawZipSum[:]); !strings.EqualFold(got, staged.TargetBundleSHA256) {
+		return nil, false, fmt.Errorf("%w: staged bundle changed before placement", ErrChecksumMismatch)
+	}
 	if err := ops.AtomicWriteFile(verZipDst, rawZip, 0o644); err != nil {
 		return nil, false, err
 	}
@@ -859,6 +935,18 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 	}
 	if err := ops.SyncDirectoryDurable(gsdDir); err != nil {
 		return nil, false, err
+	}
+	activatedBundleSHA, err := sha256FileHex(verZipDst)
+	if err != nil {
+		return nil, false, fmt.Errorf("verify activated bundle: %w", err)
+	}
+	activatedExeSHA, err := sha256FileHex(targetExe)
+	if err != nil {
+		return nil, false, fmt.Errorf("verify activated executable: %w", err)
+	}
+	if !strings.EqualFold(activatedBundleSHA, staged.TargetBundleSHA256) ||
+		!strings.EqualFold(activatedExeSHA, staged.TargetExeSHA256) {
+		return nil, false, fmt.Errorf("%w: activated artifacts no longer match staged provenance", ErrChecksumMismatch)
 	}
 	if hook != nil {
 		if err := hook("boundary_3_binary_swapped"); err != nil {

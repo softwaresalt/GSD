@@ -634,12 +634,9 @@ func TestHarnessConfigBacklogCompatibilityPresenceRoundTrip(t *testing.T) {
 		wantKeys map[string]bool
 	}{
 		{
-			name:    "omitted compatibility fields",
-			backlog: map[string]any{},
-			wantKeys: map[string]bool{
-				"verified_cascade_minor_lines": true,
-				"verified_minor_lines":         true,
-			},
+			name:     "omitted compatibility fields",
+			backlog:  map[string]any{},
+			wantKeys: map[string]bool{},
 		},
 		{
 			name: "null compatibility fields",
@@ -665,6 +662,17 @@ func TestHarnessConfigBacklogCompatibilityPresenceRoundTrip(t *testing.T) {
 			wantKeys: map[string]bool{
 				"verified_cascade_minor_lines": true,
 				"verified_minor_lines":         true,
+			},
+		},
+		{
+			name: "minimum-only compatibility",
+			backlog: map[string]any{
+				"min_version":         "1.13.0",
+				"min_cascade_version": "1.14.0",
+			},
+			wantKeys: map[string]bool{
+				"min_version":         true,
+				"min_cascade_version": true,
 			},
 		},
 		{
@@ -694,9 +702,7 @@ func TestHarnessConfigBacklogCompatibilityPresenceRoundTrip(t *testing.T) {
 				},
 			},
 			wantKeys: map[string]bool{
-				"verified_cascade_minor_lines": true,
-				"verified_minor_lines":         true,
-				"engine_compatibility":         true,
+				"engine_compatibility": true,
 			},
 		},
 	}
@@ -719,9 +725,16 @@ func TestHarnessConfigBacklogCompatibilityPresenceRoundTrip(t *testing.T) {
 			}
 			got, ok := parsed["backlog"].(map[string]any)
 			if !ok {
+				if len(tc.wantKeys) == 0 && len(tc.backlog) == 0 && parsed["backlog"] == nil {
+					return
+				}
 				t.Fatalf("round-trip backlog=%T, want mapping", parsed["backlog"])
 			}
-			for key, wantPresent := range tc.wantKeys {
+			for _, key := range []string{
+				"verified_cascade_minor_lines", "verified_minor_lines",
+				"min_version", "min_cascade_version", "engine_compatibility",
+			} {
+				wantPresent := tc.wantKeys[key]
 				_, present := got[key]
 				if present != wantPresent {
 					t.Fatalf("presence %s=%v, want %v\n%s", key, present, wantPresent, fragment)
