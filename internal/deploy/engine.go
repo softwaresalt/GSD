@@ -20,11 +20,23 @@ import (
 	"github.com/softwaresalt/GSD/internal/bundle"
 )
 
+// SourceKind identifies the authority under which an install source was selected.
+type SourceKind string
+
+const (
+	sourceMissing           SourceKind = ""
+	sourceExplicitArchive   SourceKind = "explicit-archive"
+	sourceExplicitUnpacked  SourceKind = "explicit-unpacked"
+	sourceWorkspaceArchive  SourceKind = "workspace-archive"
+	sourceExecutableArchive SourceKind = "executable-archive"
+)
+
 // WorkspaceInspection is a safe, read-only snapshot of install-relevant workspace state.
 type WorkspaceInspection struct {
 	SchemaVersion     string                     `json:"schema_version"`
 	Workspace         string                     `json:"workspace"`
 	GSDHome           string                     `json:"gsd_home,omitempty"`
+	SourceKind        SourceKind                 `json:"source_kind,omitempty"`
 	GSDHomeProvenance *BootstrapSourceProvenance `json:"gsd_home_provenance,omitempty"`
 	PackChecklist     []PackDetection            `json:"pack_checklist"`
 	PackRegistry      []registryEntry            `json:"pack_registry"`
@@ -52,6 +64,7 @@ type BootstrapPlan struct {
 	PlanIdentity        string                                         `json:"plan_identity"`
 	Workspace           string                                         `json:"workspace"`
 	GSDHome             string                                         `json:"gsd_home,omitempty"`
+	SourceKind          SourceKind                                     `json:"source_kind,omitempty"`
 	GSDHomeProvenance   *BootstrapSourceProvenance                     `json:"gsd_home_provenance,omitempty"`
 	Preset              string                                         `json:"preset"`
 	PackRequest         string                                         `json:"pack_request,omitempty"`
@@ -315,8 +328,8 @@ func revalidateBootstrapSource(ctx context.Context, plan *BootstrapPlan) error {
 		return err
 	}
 	if plan.GSDHome == "" {
-		if plan.GSDHomeProvenance != nil {
-			return errors.New("empty bootstrap source must retain empty provenance")
+		if plan.GSDHomeProvenance != nil || plan.SourceKind != sourceMissing {
+			return errors.New("empty bootstrap source must retain empty kind and provenance")
 		}
 		return nil
 	}
@@ -332,7 +345,17 @@ func revalidateBootstrapSource(ctx context.Context, plan *BootstrapPlan) error {
 		current.Path != want.Path || current.Kind != want.Kind || current.Digest != want.Digest {
 		return errors.New("bootstrap source changed after planning")
 	}
-	return nil
+	switch plan.SourceKind {
+	case sourceExplicitUnpacked:
+		if current.Kind == "directory" {
+			return nil
+		}
+	case sourceExplicitArchive, sourceWorkspaceArchive, sourceExecutableArchive:
+		if current.Kind == "archive" {
+			return nil
+		}
+	}
+	return errors.New("bootstrap source kind does not match frozen provenance")
 }
 
 func sealBootstrapPlan(plan *BootstrapPlan) error {
@@ -344,6 +367,7 @@ func sealBootstrapPlan(plan *BootstrapPlan) error {
 		SchemaVersion       string
 		Workspace           string
 		GSDHome             string
+		SourceKind          SourceKind
 		GSDHomeProvenance   *BootstrapSourceProvenance
 		Preset              string
 		PackRequest         string
@@ -366,6 +390,7 @@ func sealBootstrapPlan(plan *BootstrapPlan) error {
 		SchemaVersion:       plan.SchemaVersion,
 		Workspace:           plan.Workspace,
 		GSDHome:             plan.GSDHome,
+		SourceKind:          plan.SourceKind,
 		GSDHomeProvenance:   plan.GSDHomeProvenance,
 		Preset:              plan.Preset,
 		PackRequest:         plan.PackRequest,
@@ -418,7 +443,7 @@ func InspectWorkspace(ctx context.Context, opts InstallOptions) (*WorkspaceInspe
 		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return nil, ExitPreflight, fmt.Errorf("inspect workspace %s: not a directory", workspaceAbs)
 	}
-	home, err := ResolveInstallHomeE(opts.HomePath, workspaceAbs)
+	home, sourceKind, err := resolveInstallHomeSource(opts.HomePath, workspaceAbs)
 	if err != nil {
 		return nil, ExitBootstrap, err
 	}
@@ -449,6 +474,7 @@ func InspectWorkspace(ctx context.Context, opts InstallOptions) (*WorkspaceInspe
 		SchemaVersion:     "1.0.0",
 		Workspace:         workspaceAbs,
 		GSDHome:           home,
+		SourceKind:        sourceKind,
 		GSDHomeProvenance: sourceAfter,
 		PackChecklist:     checklist,
 		PackRegistry:      entries,
@@ -464,6 +490,7 @@ func BuildBootstrapPlan(ctx context.Context, inspection *WorkspaceInspection, op
 	if inspection == nil {
 		return nil, ExitPreflight, errors.New("workspace inspection is required")
 	}
+	sourceKind := inspection.SourceKind
 	if opts.Preset == "" {
 		opts.Preset = "full"
 	}
@@ -600,6 +627,7 @@ func BuildBootstrapPlan(ctx context.Context, inspection *WorkspaceInspection, op
 		SchemaVersion:       "1.0.0",
 		Workspace:           inspection.Workspace,
 		GSDHome:             inspection.GSDHome,
+		SourceKind:          sourceKind,
 		GSDHomeProvenance:   provenance,
 		Preset:              opts.Preset,
 		PackRequest:         opts.Packs,

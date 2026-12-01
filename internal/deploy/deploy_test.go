@@ -24,11 +24,6 @@ import (
 	"github.com/softwaresalt/GSD/internal/version"
 )
 
-func testSHA256Hex(raw []byte) string {
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
-}
-
 func TestRunInstallFromZipBundle(t *testing.T) {
 	_, zipPath, _, _, _, _, _ := buildPrebuiltReleaseFixture(t, version.Version)
 
@@ -899,48 +894,89 @@ func TestResolveInstallHomeRejectsBareAndWrongVersionOverrides(t *testing.T) {
 }
 
 func TestImplicitRuntimePairRequiresVerifiedProvenance(t *testing.T) {
-	source := t.TempDir()
-	zipPath := filepath.Join(source, bundle.VersionedBundleFilename(version.Version))
-	if _, err := bundle.BuildZip(version.Home(), zipPath); err != nil {
-		t.Fatal(err)
-	}
-	exePath := filepath.Join(source, platformReleaseAssetName())
-	exeRaw := fakePlatformExecutableBytes(runtime.GOOS)
-	if err := os.WriteFile(exePath, exeRaw, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := provisionWorkspaceRuntimeFromZip(t.TempDir(), zipPath, false); err == nil ||
-		!errors.Is(err, ErrChecksumRequired) {
-		t.Fatalf("unverified implicit pair error=%v, want ErrChecksumRequired", err)
-	}
-
-	zipRaw, err := os.ReadFile(zipPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest := bundle.RuntimeManifest{
+	t.Setenv("GSD_HOME", "")
+	_, zipPath, zipRaw, exeRaw, zipSHA, exeSHA, sums := buildPrebuiltReleaseFixture(t, version.Version)
+	zipName := filepath.Base(zipPath)
+	exeName := platformReleaseAssetName()
+	manifest, err := json.Marshal(bundle.RuntimeManifest{
 		SchemaVersion:    bundle.RuntimeManifestSchemaVersion,
 		ActiveVersion:    version.Version,
 		ReleaseTag:       "v" + version.Version,
-		ExecutablePath:   filepath.Base(exePath),
-		ExecutableSHA256: testSHA256Hex(exeRaw),
-		BundlePath:       filepath.Base(zipPath),
-		BundleSHA256:     testSHA256Hex(zipRaw),
-	}
-	raw, err := json.Marshal(manifest)
+		ExecutablePath:   exeName,
+		ExecutableSHA256: exeSHA,
+		BundlePath:       zipName,
+		BundleSHA256:     zipSHA,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(source, bundle.RuntimeManifestFilename), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	target := t.TempDir()
-	got, err := provisionWorkspaceRuntimeFromZip(target, zipPath, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got == nil || bundle.NormalizeSemver(got.ActiveVersion) != bundle.NormalizeSemver(version.Version) {
-		t.Fatalf("verified pair activation=%+v err=%v", got, err)
+	for _, tc := range []struct {
+		name        string
+		localFile   string
+		local       []byte
+		releaseSums string
+		wantErr     error
+	}{
+		{"offline-unverified", "", nil, "", ErrChecksumRequired},
+		{"offline-local-sums", "SHA256SUMS", []byte(sums), "", ErrChecksumRequired},
+		{"offline-local-manifest", bundle.RuntimeManifestFilename, manifest, "", ErrChecksumRequired},
+		{"publisher-bundle-mismatch", "SHA256SUMS", []byte(sums), strings.ReplaceAll(sums, zipSHA, strings.Repeat("0", 64)), ErrChecksumMismatch},
+		{"publisher-executable-mismatch", "SHA256SUMS", []byte(sums), strings.ReplaceAll(sums, exeSHA, strings.Repeat("0", 64)), ErrChecksumMismatch},
+		{"publisher-verified-pair", "", nil, sums, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			source := filepath.Join(workspace, ".gsd")
+			if err := os.Mkdir(source, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, raw := range map[string][]byte{zipName: zipRaw, exeName: exeRaw, tc.localFile: tc.local} {
+				if name != "" {
+					if err := os.WriteFile(filepath.Join(source, name), raw, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.URL.Path != "/releases/download/v"+version.Version+"/SHA256SUMS" {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = io.WriteString(w, tc.releaseSums)
+			}))
+			defer srv.Close()
+			opts := InstallOptions{
+				Workspace: workspace, Preset: "starter", Register: "none", SkipPackBinaries: true,
+				Offline: tc.releaseSums == "", ReleaseURL: srv.URL + "/releases/latest/download",
+			}
+			var stderr bytes.Buffer
+			report, code := RunInstall(opts, io.Discard, &stderr)
+			activeExe := filepath.Join(workspace, ".bin", platformExecutableName())
+			if tc.wantErr != nil {
+				if code != ExitBootstrap || report == nil || !strings.Contains(report.Error, tc.wantErr.Error()) {
+					t.Errorf("installed unverified source: code=%d report=%+v stderr=%s", code, report, &stderr)
+				}
+				if _, err := os.Lstat(activeExe); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("unverified executable reached active path: %v", err)
+				}
+			} else {
+				if code != ExitOK || report == nil {
+					t.Fatalf("verified install: code=%d report=%+v stderr=%s", code, report, &stderr)
+				}
+				if got, err := os.ReadFile(activeExe); err != nil || !bytes.Equal(got, exeRaw) {
+					t.Fatalf("activated executable differs from verified fixture: %v", err)
+				}
+			}
+			wantRequests := int32(1)
+			if opts.Offline {
+				wantRequests = 0
+			}
+			if got := requests.Load(); got != wantRequests {
+				t.Errorf("publisher requests = %d, want %d", got, wantRequests)
+			}
+		})
 	}
 }
 

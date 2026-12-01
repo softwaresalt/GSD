@@ -362,15 +362,18 @@ func platformPackExecutableName(binaryName string) string {
 	return binaryName
 }
 
-func candidatePackPaths(workspace string, dist *RuntimeDistribution) []string {
+func candidatePackPaths(dist *RuntimeDistribution) []string {
 	name := platformPackExecutableName(dist.BinaryName)
-	out := []string{filepath.Join(".bin", name)}
+	var alternate string
 	if runtime.GOOS == "windows" {
-		out = append(out, filepath.Join(".bin", dist.BinaryName))
+		alternate = dist.BinaryName
 	} else {
-		out = append(out, filepath.Join(".bin", dist.BinaryName+".exe"))
+		alternate = dist.BinaryName + ".exe"
 	}
-	_ = workspace
+	out := []string{filepath.Join(".bin", name), filepath.Join(".bin", alternate)}
+	if dist.BinaryName == "kbdb" {
+		out = append(out, filepath.Join(".kbdb", "bin", name), filepath.Join(".kbdb", "bin", alternate))
+	}
 	return out
 }
 
@@ -418,30 +421,50 @@ func safePackCandidate(workspace, rel string) (string, bool, error) {
 }
 
 func gitTracksPackCandidate(ctx context.Context, workspace, rel string) (bool, error) {
-	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+	env := append(ChildGitEnv(), "LC_ALL=C")
+	spec := ops.ExecSpec{
 		Allowlist:      []string{"git"},
-		Argv:           []string{"git", "ls-files", "-z", "--", ".bin"},
+		Argv:           []string{"git", "rev-parse", "--is-inside-work-tree"},
 		Dir:            workspace,
-		Env:            ChildGitEnv(),
+		Env:            env,
 		WorkspaceRoot:  workspace,
 		MaxOutputBytes: 1 << 20,
-	})
+	}
+	repo, err := ops.ExecFixedArgv(ctx, spec)
 	if err != nil {
 		return false, err
 	}
-	switch result.ExitCode {
-	case 0:
-		want := filepath.ToSlash(rel)
-		for _, tracked := range strings.Split(string(result.Stdout), "\x00") {
-			tracked = filepath.ToSlash(tracked)
-			if tracked == want || (runtime.GOOS == "windows" && strings.EqualFold(tracked, want)) {
-				return true, nil
-			}
+	if repo.ExitCode == 128 && strings.HasPrefix(string(repo.Stderr), "fatal: not a git repository") {
+		// A broken local repository marker can produce the same diagnostic.
+		if _, err := os.Lstat(filepath.Join(workspace, ".git")); errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		} else if err != nil {
+			return false, fmt.Errorf("inspect workspace repository marker: %w", err)
 		}
-		return false, nil
-	default:
+	}
+	if repo.ExitCode != 0 || strings.TrimSpace(string(repo.Stdout)) != "true" {
+		return false, fmt.Errorf("git rev-parse could not verify workspace work tree for %s (exit %d): %s", rel, repo.ExitCode, strings.TrimSpace(string(repo.Stderr)))
+	}
+
+	want := filepath.ToSlash(rel)
+	pathspec := ":(literal)" + want
+	if runtime.GOOS == "windows" {
+		pathspec = ":(icase,literal)" + want
+	}
+	spec.Argv = []string{"git", "ls-files", "-z", "--", pathspec}
+	result, err := ops.ExecFixedArgv(ctx, spec)
+	if err != nil {
+		return false, err
+	}
+	if result.ExitCode != 0 {
 		return false, fmt.Errorf("git ls-files could not verify %s is untracked (exit %d): %s", rel, result.ExitCode, strings.TrimSpace(string(result.Stderr)))
 	}
+	for _, tracked := range strings.Split(string(result.Stdout), "\x00") {
+		if tracked == want || (runtime.GOOS == "windows" && strings.EqualFold(tracked, want)) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func findContainedPackBinary(workspace string, dist *RuntimeDistribution) (string, bool, error) {
@@ -449,7 +472,7 @@ func findContainedPackBinary(workspace string, dist *RuntimeDistribution) (strin
 }
 
 func findContainedPackBinaryContext(ctx context.Context, workspace string, dist *RuntimeDistribution) (string, bool, error) {
-	for _, rel := range candidatePackPaths(workspace, dist) {
+	for _, rel := range candidatePackPaths(dist) {
 		candidate, found, err := safePackCandidate(workspace, rel)
 		if err != nil {
 			return "", false, err

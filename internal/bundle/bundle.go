@@ -656,7 +656,6 @@ func resolveLegacySelfRuntimeAliasForVersion(dir, aliasPath, wantVersion string)
 // to a workspace, preferring the workspace root, then .bin, then .gsd.
 func ResolveWorkspaceArchiveForVersion(dir, wantVersion string) (string, error) {
 	var aliasErr error
-	var mismatchErr error
 	for i, candidateDir := range []string{dir, filepath.Join(dir, ".bin"), filepath.Join(dir, ".gsd")} {
 		if i == 0 && strings.TrimSpace(candidateDir) == "" {
 			continue
@@ -673,24 +672,16 @@ func ResolveWorkspaceArchiveForVersion(dir, wantVersion string) (string, error) 
 		}
 		archivePath, err := ResolveArchiveForVersion(candidateDir, wantVersion)
 		if errors.Is(err, ErrBundleAliasUnbound) {
+			// A legacy alias is not a version claim. Keep looking, but never
+			// fall back past an archive that claims a different version.
 			aliasErr = err
-			continue
-		}
-		if errors.Is(err, ErrBundleVersionMismatch) {
-			mismatchErr = err
 			continue
 		}
 		if err != nil || archivePath != "" {
 			return archivePath, err
 		}
 	}
-	if aliasErr != nil {
-		return "", aliasErr
-	}
-	if mismatchErr != nil {
-		return "", mismatchErr
-	}
-	return "", nil
+	return "", aliasErr
 }
 
 // ResolveArchiveForVersion resolves the version-compatible bundle archive in dir per the single canonical compatibility policy.

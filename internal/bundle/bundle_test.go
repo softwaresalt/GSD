@@ -908,6 +908,32 @@ func TestResolveArchiveVerifiesManifestRuntimePairAndRejectsUnboundAlias(t *test
 	}
 }
 
+func TestResolveWorkspaceArchiveVersionMismatchStopsBeforeLegacyDirectory(t *testing.T) {
+	const ver = "1.6.0"
+	root := t.TempDir()
+	binDir, gsdDir := filepath.Join(root, ".bin"), filepath.Join(root, ".gsd")
+	for _, dir := range []string{binDir, gsdDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archiveRaw := []byte("PK\x05\x06" + strings.Repeat("\x00", 18))
+	want := filepath.Join(gsdDir, VersionedBundleFilename(ver))
+	if err := os.WriteFile(want, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveWorkspaceArchiveForVersion(root, ver); err != nil || got != want {
+		t.Fatalf("without a .bin bundle: got %q, err=%v; want %q", got, err, want)
+	}
+	wrong := filepath.Join(binDir, VersionedBundleFilename("1.5.0"))
+	if err := os.WriteFile(wrong, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveWorkspaceArchiveForVersion(root, ver); got != "" || !errors.Is(err, ErrBundleVersionMismatch) {
+		t.Fatalf("with a mismatching .bin bundle: got %q, err=%v; want ErrBundleVersionMismatch", got, err)
+	}
+}
+
 func TestResolveWorkspaceArchiveContinuesPastForeignLegacyAlias(t *testing.T) {
 	const ver = "1.6.0"
 	root := t.TempDir()

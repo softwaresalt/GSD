@@ -278,28 +278,39 @@ func TestExtractPackArchivesRefusesUnsafeEntries(t *testing.T) {
 }
 
 func TestProvisionSelectedPackBinariesRefusesTrackedCandidate(t *testing.T) {
-	ws := t.TempDir()
-	runGit := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = ws
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	runGit("init")
-	runGit("config", "user.email", "pack-test@example.com")
-	runGit("config", "user.name", "Pack Test")
-	tracked := filepath.Join(ws, ".bin", platformPackExecutableName("backlogit"))
-	if err := os.MkdirAll(filepath.Dir(tracked), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.WriteFile(tracked, []byte("tracked"), 0o755)
-	runGit("add", "-f", ".")
-	runGit("commit", "-m", "tracked")
-	_, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{Offline: true}, []string{"backlogit"})
-	if err == nil || !strings.Contains(err.Error(), "tracked-binary refused") {
-		t.Fatalf("tracked pack binary error=%v", err)
+	for _, tc := range []struct {
+		pack string
+		dir  string
+	}{
+		{pack: "backlogit", dir: ".bin"},
+		{pack: "kbdb", dir: filepath.Join(".kbdb", "bin")},
+	} {
+		t.Run(tc.pack, func(t *testing.T) {
+			ws := t.TempDir()
+			runGit := func(args ...string) {
+				t.Helper()
+				cmd := exec.Command("git", args...)
+				cmd.Dir = ws
+				cmd.Env = ChildGitEnv()
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+			}
+			runGit("init")
+			tracked := filepath.Join(tc.dir, platformPackExecutableName(tc.pack))
+			target := filepath.Join(ws, tracked)
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, []byte("not executable"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runGit("add", "-f", "--", filepath.ToSlash(tracked))
+			_, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{Offline: true}, []string{tc.pack})
+			if err == nil || !strings.Contains(err.Error(), "tracked-binary refused") {
+				t.Fatalf("tracked pack binary error=%v", err)
+			}
+		})
 	}
 }
 
@@ -483,29 +494,40 @@ func TestPackProbeEnvironmentIsAllowlisted(t *testing.T) {
 	}
 }
 
-func TestProvisionRetainsManagedKBDBTarget(t *testing.T) {
+func TestProvisionAdoptsLegacyKBDBAndRetainsManagedTargetOffline(t *testing.T) {
 	ws := t.TempDir()
-	existing := filepath.Join(ws, ".bin", platformPackExecutableName("kbdb"))
-	if err := os.MkdirAll(filepath.Dir(existing), 0o755); err != nil {
+	name := platformPackExecutableName("kbdb")
+	legacy := filepath.Join(ws, ".kbdb", "bin", name)
+	managed := filepath.Join(ws, ".bin", name)
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	probe := compilePackVersionBinary(t, "kbdb 0.4.0")
-	if err := copyFile(probe, existing, 0o755); err != nil {
+	if err := copyFile(probe, legacy, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{Offline: true}, []string{"kbdb"})
-	if err != nil {
-		t.Fatal(err)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	opts := InstallOptions{Offline: true, PackReleaseBaseURL: server.URL}
+	for _, wantAction := range []string{"adopt-retained", "retain-present"} {
+		reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, opts, []string{"kbdb"})
+		if err != nil {
+			t.Fatalf("%s: %v", wantAction, err)
+		}
+		if len(reports) != 1 || filepath.Clean(reports[0].BinaryPath) != filepath.Clean(managed) ||
+			reports[0].Action != wantAction || reports[0].Version != "0.4.0" {
+			t.Fatalf("want %s of KBDB 0.4.0 at %q, got %+v", wantAction, managed, reports)
+		}
 	}
-	managed := filepath.Join(ws, ".bin", platformPackExecutableName("kbdb"))
-	if _, err := os.Lstat(managed); err != nil {
-		t.Fatalf("managed KBDB target missing after retaining legacy binary: %v", err)
+	if requests.Load() != 0 {
+		t.Fatalf("offline provision made %d network requests", requests.Load())
 	}
-	if len(reports) != 1 || filepath.Clean(reports[0].BinaryPath) != filepath.Clean(managed) {
-		t.Fatalf("KBDB report does not point to managed target: %+v", reports)
-	}
-	if reports[0].Action != "retain-present" {
-		t.Fatalf("KBDB retained action=%q, want retain-present", reports[0].Action)
+	if _, err := os.Lstat(legacy); err != nil {
+		t.Fatalf("adoption did not preserve the legacy KBDB executable: %v", err)
 	}
 }
 

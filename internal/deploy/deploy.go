@@ -685,45 +685,23 @@ func inspectRegularFile(path string) (os.FileInfo, error) {
 	return info, nil
 }
 
-func verifySiblingRuntimePair(zipPath, exePath, wantVer string) error {
-	zipInfo, err := inspectRegularFile(zipPath)
-	if err != nil {
-		return err
-	}
-	exeInfo, err := inspectRegularFile(exePath)
-	if err != nil {
-		return err
-	}
-	if zipInfo.Size() == 0 || exeInfo.Size() == 0 {
-		return ErrInvalidExecutableImage
-	}
-	if err := ValidateExecutableHeader(exePath, runtime.GOOS); err != nil {
-		return err
-	}
+func explicitRuntimePairDigests(zipPath, exePath, wantVer string) (string, string, error) {
 	dir := filepath.Dir(zipPath)
 	rm, manifestErr := ReadRuntimeManifest(dir)
 	if manifestErr == nil && rm != nil &&
 		bundle.NormalizeSemver(rm.ActiveVersion) == bundle.NormalizeSemver(wantVer) &&
 		filepath.Clean(filepath.Join(dir, rm.BundlePath)) == filepath.Clean(zipPath) &&
 		filepath.Clean(filepath.Join(dir, rm.ExecutablePath)) == filepath.Clean(exePath) {
-		return bundle.ValidateRuntimeManifestPair(dir, *rm)
+		return rm.BundleSHA256, rm.ExecutableSHA256, nil
 	}
 	if manifestErr != nil && !errors.Is(manifestErr, fs.ErrNotExist) {
-		return fmt.Errorf("%w: runtime manifest pair rejected: %v", ErrChecksumRequired, manifestErr)
+		return "", "", fmt.Errorf("%w: runtime manifest pair rejected: %v", ErrChecksumRequired, manifestErr)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
 	if err != nil {
-		return fmt.Errorf("%w: sibling archive/executable pair requires runtime-manifest.json or SHA256SUMS: %v", ErrChecksumRequired, err)
+		return "", "", fmt.Errorf("%w: explicit archive/executable pair requires runtime-manifest.json or SHA256SUMS: %v", ErrChecksumRequired, err)
 	}
 	sums := ParseSHA256Sums(raw)
-	zipDigest, err := sha256FileHex(zipPath)
-	if err != nil {
-		return err
-	}
-	exeDigest, err := sha256FileHex(exePath)
-	if err != nil {
-		return err
-	}
 	wantZip := sums[filepath.Base(zipPath)]
 	if wantZip == "" {
 		wantZip = sums[bundle.VersionedBundleFilename(wantVer)]
@@ -732,155 +710,138 @@ func verifySiblingRuntimePair(zipPath, exePath, wantVer string) error {
 	if wantExe == "" {
 		wantExe = sums[platformReleaseAssetName()]
 	}
-	if !strings.EqualFold(zipDigest, wantZip) || !strings.EqualFold(exeDigest, wantExe) {
-		return ErrChecksumMismatch
+	if wantZip == "" || wantExe == "" {
+		return "", "", ErrChecksumManifestMissing
 	}
+	return wantZip, wantExe, nil
+}
+
+func publisherRuntimePairDigests(ctx context.Context, ver, releaseURL string, allowNetwork bool) (string, string, error) {
+	if !allowNetwork {
+		return "", "", fmt.Errorf("offline install cannot authenticate an implicitly discovered runtime: %w", ErrChecksumRequired)
+	}
+	base := strings.TrimSpace(releaseURL)
+	if base == "" {
+		base = releaseDownloadBase
+	}
+	if _, err := validateReleaseEndpointURL(base); err != nil {
+		return "", "", err
+	}
+	sumsURL := buildImmutableTagAssetBaseURL(base, "v"+ver) + "/SHA256SUMS"
+	raw, err := downloadReleaseBytes(ctx, sumsURL)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: read release checksums: %w", ErrChecksumManifestMissing, err)
+	}
+	sums := ParseSHA256Sums(raw)
+	wantZip := sums[bundle.VersionedBundleFilename(ver)]
+	wantExe := sums[platformReleaseAssetName()]
+	if wantZip == "" || wantExe == "" {
+		return "", "", ErrChecksumManifestMissing
+	}
+	return wantZip, wantExe, nil
+}
+
+func findSiblingRuntimeExecutable(dir string) (string, error) {
+	for _, name := range []string{platformReleaseAssetName(), platformExecutableName()} {
+		path := filepath.Join(dir, name)
+		if _, err := inspectRegularFile(path); err == nil {
+			return path, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return "", nil
+}
+
+func provisionWorkspaceRuntimeFromZip(ctx context.Context, source *BootstrapSourceProvenance, kind SourceKind, staged *StagedArtifacts, releaseURL string, allowNetwork bool) error {
+	if _, err := inspectRegularFile(source.Path); err != nil {
+		return err
+	}
+	if err := copyFile(source.Path, staged.StagedZipPath, 0o644); err != nil {
+		return err
+	}
+	zipSHA, err := sha256FileHex(staged.StagedZipPath)
+	if err != nil {
+		return err
+	}
+	if zipSHA != source.Digest {
+		return fmt.Errorf("%w: staged bundle differs from frozen bootstrap source", ErrChecksumMismatch)
+	}
+
+	var executable, wantZip, wantExe string
+	srcDir := filepath.Dir(source.Path)
+	switch kind {
+	case sourceExplicitArchive:
+		executable, err = findSiblingRuntimeExecutable(srcDir)
+		if err != nil {
+			return err
+		}
+		if executable != "" {
+			wantZip, wantExe, err = explicitRuntimePairDigests(source.Path, executable, staged.TargetVersion)
+		} else {
+			executable, wantZip, wantExe, err = explicitRunningExecutableBinding(srcDir, source.Path, staged.TargetVersion)
+		}
+	case sourceWorkspaceArchive, sourceExecutableArchive:
+		// Adjacent checksums and runtime manifests describe local state, not publisher provenance.
+		wantZip, wantExe, err = publisherRuntimePairDigests(ctx, staged.TargetVersion, releaseURL, allowNetwork)
+	default:
+		return errors.New("archive activation requires a recognized bootstrap source kind")
+	}
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(zipSHA, wantZip) {
+		return fmt.Errorf("%w: staged bundle", ErrChecksumMismatch)
+	}
+	if kind != sourceExplicitArchive {
+		executable, err = findSiblingRuntimeExecutable(srcDir)
+		if err != nil {
+			return err
+		}
+		if executable == "" {
+			executable, err = os.Executable()
+			if err != nil {
+				return err
+			}
+		}
+	}
+	exeSHA, err := stageRuntimeExecutable(executable, staged.StagedExePath)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(exeSHA, wantExe) {
+		return fmt.Errorf("%w: staged executable", ErrChecksumMismatch)
+	}
+	staged.TargetBundleSHA256, staged.TargetExeSHA256 = wantZip, wantExe
 	return nil
 }
 
-func provisionWorkspaceRuntimeFromZip(gsdDir, zipSourcePath string, force bool) (*RuntimeManifest, error) {
-	release, err := AcquireRuntimeActivationLock(gsdDir)
+func explicitRunningExecutableBinding(srcDir, zipPath, ver string) (string, string, string, error) {
+	rm, err := readRuntimeManifestBinding(srcDir, srcDir)
+	if errors.Is(err, fs.ErrNotExist) && filepath.Base(srcDir) == ".bin" {
+		rm, err = readRuntimeManifestBinding(filepath.Join(filepath.Dir(srcDir), ".gsd"), srcDir)
+	}
 	if err != nil {
-		return nil, err
+		return "", "", "", fmt.Errorf("%w: cannot bind running executable to explicit archive: %v", bundle.ErrBundleAliasUnbound, err)
 	}
-	defer release()
-	if err := recoverInterruptedActivationWithPreserve(gsdDir, filepath.Dir(zipSourcePath)); err != nil {
-		return nil, err
+	if bundle.NormalizeSemver(rm.ActiveVersion) != ver || filepath.Join(srcDir, rm.BundlePath) != zipPath {
+		return "", "", "", bundle.ErrBundleAliasUnbound
 	}
-	stagingRoot, err := ensureSafeStagingRoot(gsdDir)
-	if err != nil {
-		return nil, err
-	}
+	self, err := os.Executable()
+	return self, rm.BundleSHA256, rm.ExecutableSHA256, err
+}
 
-	b, err := bundle.Open(zipSourcePath)
-	if err != nil {
-		return nil, err
+func stageRuntimeExecutable(executable, stagedExe string) (string, error) {
+	if _, err := inspectRegularFile(executable); err != nil {
+		return "", err
 	}
-	cErr := bundle.ValidateInstallCompleteness(b)
-	_ = b.Close()
-	if cErr != nil {
-		return nil, cErr
-	}
-	ver, ok := bundle.ParseVersionedBundleFilename(zipSourcePath)
-	if !ok || !bundle.IsValidSemver(ver) {
-		ver = bundle.NormalizeSemver(version.Version)
-		if !bundle.IsValidSemver(ver) {
-			ver = "0.0.0"
-		}
-	}
-	prevRM, _ := ReadRuntimeManifest(gsdDir)
-
-	exeName := platformExecutableName()
-	var exeBytes []byte
-	srcDir := filepath.Dir(zipSourcePath)
-	srcAbs, _ := filepath.Abs(srcDir)
-	gsdAbs, _ := filepath.Abs(gsdDir)
-	if !strings.EqualFold(srcAbs, gsdAbs) {
-		for _, cand := range []string{
-			filepath.Join(srcDir, platformReleaseAssetName()),
-			filepath.Join(srcDir, exeName),
-		} {
-			if _, statErr := os.Lstat(cand); statErr != nil {
-				if errors.Is(statErr, fs.ErrNotExist) {
-					continue
-				}
-				return nil, statErr
-			}
-			if err := verifySiblingRuntimePair(zipSourcePath, cand, ver); err != nil {
-				return nil, fmt.Errorf("verify implicit runtime pair %s + %s: %w", zipSourcePath, cand, err)
-			}
-			rawExe, readErr := os.ReadFile(cand)
-			if readErr != nil {
-				return nil, readErr
-			}
-			exeBytes = rawExe
-			break
-		}
-	}
-	if len(exeBytes) == 0 {
-		if ver != bundle.NormalizeSemver(version.Version) {
-			return nil, fmt.Errorf("%w: cannot activate bundle v%s without matching v%s executable", bundle.ErrBundleVersionMismatch, ver, ver)
-		}
-		runningAliasDir := filepath.Dir(zipSourcePath)
-		verified, verifyErr := bundle.ResolveArchiveForVersion(runningAliasDir, ver)
-		if verifyErr != nil || filepath.Clean(verified) != filepath.Clean(zipSourcePath) {
-			return nil, fmt.Errorf("%w: cannot reuse running executable without a verified archive: %v", bundle.ErrBundleAliasUnbound, verifyErr)
-		}
-		manifestDir := runningAliasDir
-		manifest, manifestErr := readRuntimeManifestBinding(manifestDir, runningAliasDir)
-		if manifestErr != nil && errors.Is(manifestErr, fs.ErrNotExist) &&
-			filepath.Base(filepath.Clean(runningAliasDir)) == ".bin" {
-			manifestDir = filepath.Join(filepath.Dir(runningAliasDir), ".gsd")
-			manifest, manifestErr = readRuntimeManifestBinding(manifestDir, runningAliasDir)
-		}
-		if manifestErr == nil && manifest != nil {
-			if err := bundle.ValidateRuntimeManifestPair(runningAliasDir, *manifest); err != nil {
-				return nil, fmt.Errorf("%w: cannot reuse running executable without independently verified pair binding: %v", bundle.ErrBundleAliasUnbound, err)
-			}
-		}
-		if selfExe, sErr := os.Executable(); sErr == nil {
-			if _, inspectErr := inspectRegularFile(selfExe); inspectErr != nil {
-				return nil, inspectErr
-			}
-			if err := ValidateExecutableHeader(selfExe, runtime.GOOS); err != nil {
-				return nil, err
-			}
-			rawExe, rErr := os.ReadFile(selfExe)
-			if rErr != nil {
-				return nil, rErr
-			}
-			runningSHA := sha256.Sum256(rawExe)
-			if manifestErr != nil || manifest == nil ||
-				!strings.EqualFold(hex.EncodeToString(runningSHA[:]), manifest.ExecutableSHA256) {
-				return nil, fmt.Errorf("%w: running executable is not bound to the verified runtime manifest", bundle.ErrBundleAliasUnbound)
-			}
-			if len(rawExe) > 0 {
-				exeBytes = rawExe
-			}
-		}
-	}
-	if len(exeBytes) == 0 {
-		return nil, ErrInvalidExecutableImage
-	}
-
-	opID := fmt.Sprintf("install-%d", time.Now().UnixNano())
-	stageDir := filepath.Join(stagingRoot, opID)
-	if err := os.MkdirAll(stageDir, 0o755); err != nil {
-		return nil, err
-	}
-	defer func() { _ = os.RemoveAll(stageDir) }()
-
-	stagedZip := filepath.Join(stageDir, bundle.VersionedBundleFilename(ver))
-	stagedExe := filepath.Join(stageDir, exeName)
-	rawZip, err := os.ReadFile(zipSourcePath)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(stagedZip, rawZip, 0o644); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(stagedExe, exeBytes, 0o755); err != nil {
-		return nil, err
+	if err := copyFile(executable, stagedExe, 0o755); err != nil {
+		return "", err
 	}
 	if err := ValidateExecutableHeader(stagedExe, runtime.GOOS); err != nil {
-		return nil, err
+		return "", err
 	}
-	sumZip := sha256.Sum256(rawZip)
-	zipSHA := hex.EncodeToString(sumZip[:])
-	sumExe := sha256.Sum256(exeBytes)
-	exeSHA := hex.EncodeToString(sumExe[:])
-
-	rm, _, err := activateStagedRuntimeLocked(gsdDir, StagedArtifacts{
-		OpID:               opID,
-		TargetVersion:      ver,
-		StagedZipPath:      stagedZip,
-		StagedExePath:      stagedExe,
-		TargetBundleSHA256: zipSHA,
-		TargetExeSHA256:    exeSHA,
-		PriorManifest:      prevRM,
-		Force:              force,
-	}, nil)
-	return rm, err
+	return sha256FileHex(stagedExe)
 }
 
 // InstallOptions configures `gsd install` / `gsd deploy`.
@@ -1040,6 +1001,9 @@ var UniversalBootstrapFiles = []string{
 }
 
 func installAcquisitionPolicy(opts InstallOptions) (AcquisitionPolicy, error) {
+	if opts.planned != nil {
+		return opts.planned.AcquisitionPolicy, nil
+	}
 	return AcquisitionPolicy{
 		AllowNetwork:   !opts.Offline,
 		ProvisionPacks: !opts.SkipPackBinaries,
@@ -1245,6 +1209,11 @@ func withWorkspaceRegistrationEnv(wsDir string, fn func() int) int {
 // ResolveInstallHomeE resolves the active gsd_home (zip file or directory) and propagates
 // runtime compatibility or recovery errors instead of silently falling back to another directory.
 func ResolveInstallHomeE(explicitHome, workspace string) (string, error) {
+	home, _, err := resolveInstallHomeSource(explicitHome, workspace)
+	return home, err
+}
+
+func resolveInstallHomeSource(explicitHome, workspace string) (string, SourceKind, error) {
 	resolveExplicit := func(candidate string) (string, error) {
 		candidate = strings.TrimSpace(candidate)
 		if candidate == "" {
@@ -1294,17 +1263,26 @@ func ResolveInstallHomeE(explicitHome, workspace string) (string, error) {
 		}
 		return b.SourcePath(), nil
 	}
-	if strings.TrimSpace(explicitHome) != "" {
-		return resolveExplicit(explicitHome)
+	explicit := strings.TrimSpace(explicitHome)
+	if explicit == "" {
+		explicit = strings.TrimSpace(os.Getenv("GSD_HOME"))
 	}
-	if env := strings.TrimSpace(os.Getenv("GSD_HOME")); env != "" {
-		return resolveExplicit(env)
+	if explicit != "" {
+		home, err := resolveExplicit(explicit)
+		switch {
+		case err != nil:
+			return "", sourceMissing, err
+		case bundle.IsZipPath(home):
+			return home, sourceExplicitArchive, nil
+		default:
+			return home, sourceExplicitUnpacked, nil
+		}
 	}
 	if strings.TrimSpace(workspace) != "" {
 		if z, zErr := bundle.ResolveWorkspaceArchiveForVersion(workspace, version.Version); zErr != nil {
-			return "", zErr
+			return "", sourceMissing, zErr
 		} else if z != "" {
-			return z, nil
+			return z, sourceWorkspaceArchive, nil
 		}
 	}
 	exe, err := os.Executable()
@@ -1313,14 +1291,14 @@ func ResolveInstallHomeE(explicitHome, workspace string) (string, error) {
 		for _, candidateDir := range []string{exeDir, filepath.Join(exeDir, "data")} {
 			archive, resolveErr := bundle.ResolveArchiveForVersion(candidateDir, version.Version)
 			if resolveErr != nil {
-				return "", resolveErr
+				return "", sourceMissing, resolveErr
 			}
 			if archive != "" {
-				return archive, nil
+				return archive, sourceExecutableArchive, nil
 			}
 		}
 	}
-	return "", nil
+	return "", sourceMissing, nil
 }
 
 // ResolveInstallHome resolves the active gsd_home (zip file or directory).
@@ -1554,37 +1532,61 @@ func isGSDSourceWorkspace(workspace string) bool {
 	return true
 }
 
-func provisionInstallRuntime(runtimeDir, resolvedHome string, force bool) (string, error) {
-	zipPath := resolvedHome
-	if !bundle.IsZipPath(zipPath) {
-		b, err := bundle.Open(resolvedHome)
-		if err != nil {
-			return "", err
-		}
-		if err := bundle.ValidateInstallCompleteness(b); err != nil {
-			_ = b.Close()
-			return "", err
-		}
-		_ = b.Close()
-		stagingRoot, err := ensureSafeStagingRoot(runtimeDir)
-		if err != nil {
-			return "", err
-		}
-		stageDir := filepath.Join(stagingRoot, fmt.Sprintf("install-%d", time.Now().UnixNano()))
-		if err := os.MkdirAll(stageDir, 0o755); err != nil {
-			return "", err
-		}
-		defer func() { _ = os.RemoveAll(stageDir) }()
-		zipPath = filepath.Join(stageDir, bundle.VersionedBundleFilename(version.Version))
-		if _, err := bundle.BuildZip(resolvedHome, zipPath); err != nil {
-			return "", err
-		}
+func provisionInstallRuntime(ctx context.Context, runtimeDir string, source *BootstrapSourceProvenance, kind SourceKind, policy AcquisitionPolicy, opts InstallOptions) error {
+	if source == nil {
+		return errors.New("runtime activation requires frozen bootstrap source provenance")
 	}
-	rm, err := provisionWorkspaceRuntimeFromZip(runtimeDir, zipPath, force)
+	ver := bundle.NormalizeSemver(version.Version)
+	if !bundle.IsValidSemver(ver) {
+		return fmt.Errorf("%w: invalid running GSD version %q", bundle.ErrBundleVersionMismatch, ver)
+	}
+	release, err := AcquireRuntimeActivationLock(runtimeDir)
 	if err != nil {
-		return "", err
+		return err
 	}
-	return filepath.Join(runtimeDir, rm.BundlePath), nil
+	defer release()
+	if err := recoverInterruptedActivationWithPreserve(runtimeDir, filepath.Dir(source.Path)); err != nil {
+		return err
+	}
+	stagingRoot, err := ensureSafeStagingRoot(runtimeDir)
+	if err != nil {
+		return err
+	}
+	stageDir, err := os.MkdirTemp(stagingRoot, "install-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
+	staged := StagedArtifacts{
+		OpID:          filepath.Base(stageDir),
+		TargetVersion: ver,
+		StagedZipPath: filepath.Join(stageDir, bundle.VersionedBundleFilename(ver)),
+		StagedExePath: filepath.Join(stageDir, platformExecutableName()),
+		Force:         opts.Force,
+	}
+	if kind == sourceExplicitUnpacked {
+		built, err := bundle.BuildZip(source.Path, staged.StagedZipPath)
+		if err != nil {
+			return err
+		}
+		staged.TargetBundleSHA256 = built.SHA256
+		self, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		staged.TargetExeSHA256, err = stageRuntimeExecutable(self, staged.StagedExePath)
+		if err != nil {
+			return err
+		}
+	} else if err := provisionWorkspaceRuntimeFromZip(ctx, source, kind, &staged, opts.ReleaseURL, policy.AllowNetwork); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	staged.PriorManifest, _ = ReadRuntimeManifest(runtimeDir) // Activation revalidates the authoritative prior manifest under lock.
+	_, _, err = activateStagedRuntimeLocked(runtimeDir, staged, nil)
+	return err
 }
 
 // runInstallExecution applies the frozen six-phase install plan natively in Go without shell scripts.
@@ -1593,6 +1595,18 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 		ctx = context.Background()
 	}
 	actions := bootstrapActionExecutor{ctx: ctx, plan: opts.planned, observer: observer}
+	var resolvedHome string
+	var sourceKind SourceKind
+	var source *BootstrapSourceProvenance
+	if opts.planned != nil {
+		resolvedHome = opts.planned.GSDHome
+		sourceKind = opts.planned.SourceKind
+		if opts.planned.GSDHomeProvenance != nil {
+			// Keep the verified source stable across execution callbacks.
+			frozen := *opts.planned.GSDHomeProvenance
+			source = &frozen
+		}
+	}
 	if opts.Preset == "" {
 		opts.Preset = "full"
 	}
@@ -1797,19 +1811,21 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 		runtimeDir = gsdDir
 	}
 	failurePhase = "bootstrap"
-	var resolvedHome string
-	var resolveErr error
-	if opts.planned != nil {
-		resolvedHome = opts.planned.GSDHome
-	} else {
-		resolvedHome, resolveErr = ResolveInstallHomeE(opts.HomePath, wsAbs)
-	}
-	if resolveErr != nil {
-		failf("failed to resolve gsd_home: %v", resolveErr)
-		return nil, ExitBootstrap
+	if opts.planned == nil {
+		var resolveErr error
+		resolvedHome, sourceKind, resolveErr = resolveInstallHomeSource(opts.HomePath, wsAbs)
+		if resolveErr != nil {
+			failf("failed to resolve gsd_home: %v", resolveErr)
+			return nil, ExitBootstrap
+		}
+		source, resolveErr = captureBootstrapSourceProvenance(resolvedHome)
+		if resolveErr != nil {
+			failf("failed to inspect gsd_home: %v", resolveErr)
+			return nil, ExitBootstrap
+		}
 	}
 	runtimeAction := "activate-runtime"
-	if opts.planned != nil && opts.planned.GSDHome == "" {
+	if opts.planned != nil && resolvedHome == "" {
 		runtimeAction = "bootstrap-runtime"
 	}
 	runtimeErr := actions.run(runtimeAction, func(actionCtx context.Context) error {
@@ -1845,7 +1861,7 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 		if err := actionCtx.Err(); err != nil {
 			return err
 		}
-		if _, err := provisionInstallRuntime(runtimeDir, resolvedHome, opts.Force); err != nil {
+		if err := provisionInstallRuntime(actionCtx, runtimeDir, source, sourceKind, policy, opts); err != nil {
 			return fmt.Errorf("provision workspace runtime in %s: %w", runtimeDir, err)
 		}
 		if err := actionCtx.Err(); err != nil {
@@ -2186,14 +2202,25 @@ func copyFile(src, dst string, mode os.FileMode) error {
 }
 
 func downloadFile(ctx context.Context, rawURL, dst string, mode os.FileMode) error {
-	if _, err := validateReleaseEndpointURL(rawURL); err != nil {
+	raw, err := downloadReleaseBytes(ctx, rawURL)
+	if err != nil {
 		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(dst, raw, mode)
+}
+
+func downloadReleaseBytes(ctx context.Context, rawURL string) ([]byte, error) {
+	if _, err := validateReleaseEndpointURL(rawURL); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	client := &http.Client{
 		Timeout: 60 * time.Second,
@@ -2203,23 +2230,20 @@ func downloadFile(ctx context.Context, rawURL, dst string, mode os.FileMode) err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, rawURL)
+		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, rawURL)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDownloadFileBytes+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if int64(len(raw)) > maxDownloadFileBytes {
-		return fmt.Errorf("download %s exceeds maximum allowed size (%d bytes)", rawURL, maxDownloadFileBytes)
+		return nil, fmt.Errorf("download %s exceeds maximum allowed size (%d bytes)", rawURL, maxDownloadFileBytes)
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(dst, raw, mode)
+	return raw, nil
 }
 
 func rejectUnsafeTargetAndAncestors(targetAbs, wsAbs string) error {
