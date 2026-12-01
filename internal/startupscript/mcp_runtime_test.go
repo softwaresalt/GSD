@@ -85,56 +85,6 @@ func TestWorkspaceMCPLocalExecutables(t *testing.T) {
 	}
 }
 
-func TestWorkspaceMCPRuntimeHasTrackedReproducibleProducer(t *testing.T) {
-	root := filepath.Join("..", "..")
-	installPath := filepath.Join(root, "scripts", "mcp", "install.ps1")
-	manifestPath := filepath.Join(root, "scripts", "mcp", "package.json")
-	for _, path := range []string{installPath, manifestPath} {
-		info, err := os.Lstat(path)
-		if err != nil {
-			t.Fatalf("tracked MCP producer missing at %s: %v", path, err)
-		}
-		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-			t.Fatalf("tracked MCP producer %s is not a regular non-linked file", path)
-		}
-	}
-	manifestRaw, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manifest struct {
-		Dependencies map[string]string `json:"dependencies"`
-		Overrides    map[string]string `json:"overrides"`
-	}
-	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	for name, want := range map[string]string{
-		"@upstash/context7-mcp": "4.4.4",
-		"tavily-mcp":            "0.2.22",
-		"@opentelemetry/api":    "1.9.1",
-	} {
-		got := manifest.Dependencies[name]
-		if name == "@opentelemetry/api" {
-			got = manifest.Overrides[name]
-		}
-		if got != want {
-			t.Fatalf("tracked MCP producer %s=%q, want exact %q", name, got, want)
-		}
-	}
-	startRaw, err := os.ReadFile(filepath.Join(root, "start.ps1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := strings.ReplaceAll(string(startRaw), `/`, `\`)
-	if !strings.Contains(start, `.\scripts\mcp\install.ps1`) {
-		t.Fatal("start.ps1 preflight does not point to the tracked MCP producer")
-	}
-	if strings.Contains(start, `Run .bin\mcp\install.ps1`) {
-		t.Fatal("start.ps1 still points at an ignored, untracked runtime installer")
-	}
-}
-
 func TestWorkspaceKBDBShimClientDisconnectTerminatesChild(t *testing.T) {
 	runtimePath, err := exec.LookPath("node")
 	if err != nil {

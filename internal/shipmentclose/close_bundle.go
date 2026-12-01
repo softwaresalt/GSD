@@ -791,7 +791,7 @@ func runCloseBundleExec(ctx context.Context, execFn func(context.Context, ops.Ex
 		Allowlist:      []string{resolvedPath},
 		Argv:           argv,
 		Dir:            workspace,
-		Env:            gates.SanitizedRuntimeProbeEnvironment(),
+		Env:            gates.SanitizedGitEnv(),
 		MaxOutputBytes: ops.DefaultMaxExecOutputBytes,
 		WorkspaceRoot:  workspace,
 	})

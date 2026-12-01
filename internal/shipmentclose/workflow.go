@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -233,71 +232,20 @@ type ResolvedBinary struct {
 var ResolveBacklogitBinaryFunc = resolveBacklogitBinaryDefault
 
 func resolveBacklogitBinaryDefault(workspaceRoot string) (ResolvedBinary, error) {
-	workspaceAbs, err := filepath.Abs(workspaceRoot)
+	exeName := os.Getenv("GSD_BACKLOGIT_BIN")
+	if exeName == "" {
+		exeName = "backlogit"
+	}
+	found, err := exec.LookPath(exeName)
 	if err != nil {
-		return ResolvedBinary{}, &PersistError{ExitCode: ExitInput, Message: fmt.Sprintf("resolve workspace for backlogit binary: %v", err)}
-	}
-	name := strings.TrimSpace(os.Getenv("GSD_BACKLOGIT_BIN"))
-	var abs string
-	if name != "" {
-		abs = name
-		if !filepath.IsAbs(abs) {
-			abs = filepath.Join(workspaceAbs, abs)
-		}
-		abs, err = filepath.Abs(abs)
-		if err != nil {
-			return ResolvedBinary{}, &PersistError{ExitCode: ExitInput, Message: fmt.Sprintf("resolve GSD_BACKLOGIT_BIN: %v", err)}
-		}
-	} else {
-		names := []string{"backlogit.exe", "backlogit"}
-		if runtime.GOOS != "windows" {
-			names = []string{"backlogit", "backlogit.exe"}
-		}
-		for _, candidateName := range names {
-			candidate := filepath.Join(workspaceAbs, ".bin", candidateName)
-			info, statErr := os.Lstat(candidate)
-			if errors.Is(statErr, os.ErrNotExist) {
-				continue
-			}
-			if statErr != nil {
-				return ResolvedBinary{}, &PersistError{ExitCode: ExitInput, Message: fmt.Sprintf("inspect workspace backlogit binary %s: %v", candidate, statErr)}
-			}
-			rel := filepath.ToSlash(filepath.Join(".bin", candidateName))
-			tracked, trackedErr := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
-				Allowlist:      []string{"git"},
-				Argv:           []string{"git", "ls-files", "-z", "--", ".bin"},
-				Dir:            workspaceAbs,
-				Env:            gates.SanitizedGitEnv(),
-				WorkspaceRoot:  workspaceAbs,
-				MaxOutputBytes: 1 << 20,
-			})
-			if trackedErr != nil {
-				return ResolvedBinary{}, &PersistError{ExitCode: ExitInput, Message: fmt.Sprintf("verify workspace backlogit binary is untracked: %v", trackedErr)}
-			}
-			if tracked.ExitCode != 0 {
-				return ResolvedBinary{}, &PersistError{ExitCode: ExitInput, Message: fmt.Sprintf("git ls-files could not verify %s is untracked (exit %d)", rel, tracked.ExitCode)}
-			}
-			for _, entry := range strings.Split(string(tracked.Stdout), "\x00") {
-				entry = filepath.ToSlash(entry)
-				if entry == rel || (runtime.GOOS == "windows" && strings.EqualFold(entry, rel)) {
-					return ResolvedBinary{}, &PersistError{ExitCode: ExitInput, Message: fmt.Sprintf("tracked-binary refused: %s", rel)}
-				}
-			}
-			_ = info
-			abs = candidate
-			break
+		return ResolvedBinary{}, &PersistError{
+			ExitCode: ExitInput,
+			Message:  fmt.Sprintf("backlogit executable %q not found on PATH", exeName),
 		}
 	}
-	if abs == "" {
-		return ResolvedBinary{}, &PersistError{ExitCode: ExitInput, Message: "workspace-local backlogit executable not found under .bin"}
-	}
-	info, err := os.Lstat(abs)
+	abs, err := filepath.Abs(found)
 	if err != nil {
-		return ResolvedBinary{}, &PersistError{ExitCode: ExitInput, Message: fmt.Sprintf("inspect backlogit binary %q: %v", abs, err)}
-	}
-	if backlogroot.IsSymlinkOrReparsePoint(abs) ||
-		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
-		return ResolvedBinary{}, &PersistError{ExitCode: ExitInput, Message: fmt.Sprintf("backlogit binary %q is not a regular non-linked file", abs)}
+		abs = found
 	}
 	raw, err := os.ReadFile(abs)
 	if err != nil {
