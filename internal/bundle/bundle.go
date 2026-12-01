@@ -121,6 +121,32 @@ func ValidateRuntimeManifest(rm RuntimeManifest) error {
 	return nil
 }
 
+// ValidateInstallCompleteness verifies the mandatory inputs required before install activation.
+func ValidateInstallCompleteness(b *Bundle) error {
+	if err := ValidateCompleteness(b); err != nil {
+		return err
+	}
+	requiredFiles := []string{
+		"templates/scripts/.env.local.tmpl",
+		"templates/scripts/start.ps1.tmpl",
+		"templates/scripts/start.sh.tmpl",
+		".github/agents/auto-mergeinstall.agent.md",
+		".github/agents/auto-tune.agent.md",
+		".github/skills/workspace-discovery/SKILL.md",
+		".github/skills/install-harness/SKILL.md",
+		".github/skills/tune-harness/SKILL.md",
+		".github/skills/verify-harness/SKILL.md",
+		".github/prompts/install-harness.prompt.md",
+		".github/prompts/tune-harness.prompt.md",
+	}
+	for _, req := range requiredFiles {
+		if !b.Exists(req) {
+			return fmt.Errorf("bundle incomplete: missing required install input %s", req)
+		}
+	}
+	return nil
+}
+
 // ValidateExecutableHeader verifies platform magic headers and a non-truncated executable size.
 func ValidateExecutableHeader(path, goos string) error {
 	info, err := os.Lstat(path)
@@ -230,6 +256,8 @@ var (
 	ErrRuntimeManifestInvalid = errors.New("runtime-manifest.json is malformed, unsupported, or references a missing/corrupt bundle")
 	// ErrBundleVersionMismatch reports that the available versioned bundle archive does not match the requested executable version.
 	ErrBundleVersionMismatch = errors.New("installed bundle archive version does not match executable version")
+	// ErrBundleAliasUnbound reports that an unversioned archive lacks trustworthy version provenance.
+	ErrBundleAliasUnbound = errors.New("unversioned bundle alias lacks trustworthy runtime version binding")
 	// ErrActivationRecoveryRequired reports an uncommitted activation-intent.json requiring recovery before bundle resolution.
 	ErrActivationRecoveryRequired = errors.New("interrupted runtime activation detected; recovery required")
 )
@@ -376,7 +404,7 @@ func ListVersionedArchivesInDir(dir string) ([]string, error) {
 	return out, nil
 }
 
-// ValidateCompleteness verifies that b contains all required core templates, schemas, and bundled root directories.
+// ValidateCompleteness verifies that b contains the legacy low-level bundle contract.
 func ValidateCompleteness(b *Bundle) error {
 	if b == nil {
 		return errors.New("bundle is nil")
@@ -389,17 +417,6 @@ func ValidateCompleteness(b *Bundle) error {
 		"templates/packs/capability-pack-registry.yaml",
 		"schemas/harness-config.schema.json",
 		"schemas/harness-manifest.schema.json",
-		"templates/scripts/.env.local.tmpl",
-		"templates/scripts/start.ps1.tmpl",
-		"templates/scripts/start.sh.tmpl",
-		".github/agents/auto-mergeinstall.agent.md",
-		".github/agents/auto-tune.agent.md",
-		".github/skills/workspace-discovery/SKILL.md",
-		".github/skills/install-harness/SKILL.md",
-		".github/skills/tune-harness/SKILL.md",
-		".github/skills/verify-harness/SKILL.md",
-		".github/prompts/install-harness.prompt.md",
-		".github/prompts/tune-harness.prompt.md",
 		"AGENTS.md",
 		"README.md",
 	}
@@ -552,6 +569,75 @@ func ValidateDirectArchiveForVersion(zipPath, wantVersion string) (string, error
 	return zipPath, nil
 }
 
+func resolveLegacySelfRuntimeAliasForVersion(dir, aliasPath, wantVersion string) (string, error) {
+	if filepath.Base(filepath.Clean(dir)) != ".bin" {
+		return "", ErrBundleAliasUnbound
+	}
+	manifestDir := filepath.Join(filepath.Dir(dir), ".gsd")
+	runtimeInfo, runtimeErr := os.Lstat(dir)
+	manifestDirInfo, manifestDirErr := os.Lstat(manifestDir)
+	if runtimeErr != nil || backlogroot.IsSymlinkOrReparsePoint(dir) ||
+		runtimeInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !runtimeInfo.IsDir() {
+		return "", ErrRuntimeManifestInvalid
+	}
+	if errors.Is(manifestDirErr, fs.ErrNotExist) {
+		return "", ErrBundleAliasUnbound
+	}
+	if manifestDirErr != nil || backlogroot.IsSymlinkOrReparsePoint(manifestDir) ||
+		manifestDirInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !manifestDirInfo.IsDir() {
+		return "", ErrRuntimeManifestInvalid
+	}
+	manifestPath := filepath.Join(manifestDir, RuntimeManifestFilename)
+	mInfo, err := os.Lstat(manifestPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", ErrBundleAliasUnbound
+	}
+	if err != nil || backlogroot.IsSymlinkOrReparsePoint(manifestPath) ||
+		mInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !mInfo.Mode().IsRegular() {
+		return "", ErrRuntimeManifestInvalid
+	}
+	if err := checkUncommittedIntentInDir(manifestDir); err != nil {
+		return "", err
+	}
+	rawRM, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return "", ErrRuntimeManifestInvalid
+	}
+	var rm RuntimeManifest
+	if err := json.Unmarshal(rawRM, &rm); err != nil {
+		return "", ErrRuntimeManifestInvalid
+	}
+	if err := ValidateRuntimeManifest(rm); err != nil {
+		return "", err
+	}
+	wantVer := NormalizeSemver(wantVersion)
+	if wantVer != "" && NormalizeSemver(rm.ActiveVersion) != wantVer {
+		return "", ErrBundleVersionMismatch
+	}
+	if err := ValidateRuntimeManifestPair(dir, rm); err != nil {
+		return "", err
+	}
+	runningPath, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve running executable: %v", ErrRuntimeManifestInvalid, err)
+	}
+	runningSHA, err := fileSHA256Hex(runningPath)
+	if err != nil {
+		return "", fmt.Errorf("%w: hash running executable: %v", ErrRuntimeManifestInvalid, err)
+	}
+	if !strings.EqualFold(runningSHA, rm.ExecutableSHA256) {
+		return "", fmt.Errorf("%w: manifest executable does not match the running binary", ErrRuntimeManifestInvalid)
+	}
+	aliasSHA, err := fileSHA256Hex(aliasPath)
+	if err != nil {
+		return "", fmt.Errorf("%w: hash alias bundle: %v", ErrRuntimeManifestInvalid, err)
+	}
+	if !strings.EqualFold(aliasSHA, rm.BundleSHA256) {
+		return "", fmt.Errorf("%w: alias bundle SHA-256 mismatch", ErrRuntimeManifestInvalid)
+	}
+	return aliasPath, nil
+}
+
 // ResolveWorkspaceArchiveForVersion resolves the version-compatible archive available
 // to a workspace, preferring the workspace root, then .bin, then .gsd.
 func ResolveWorkspaceArchiveForVersion(dir, wantVersion string) (string, error) {
@@ -663,7 +749,12 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 			if wantVer == "" {
 				return cand, nil
 			}
-			return "", fmt.Errorf("%w: unbound alias %s cannot establish version %s", ErrBundleVersionMismatch, cand, wantVer)
+			if resolved, selfErr := resolveLegacySelfRuntimeAliasForVersion(dir, cand, wantVer); selfErr == nil {
+				return resolved, nil
+			} else if !errors.Is(selfErr, ErrBundleAliasUnbound) {
+				return "", selfErr
+			}
+			return "", fmt.Errorf("%w: %w: unbound alias %s cannot establish version %s", ErrBundleVersionMismatch, ErrBundleAliasUnbound, cand, wantVer)
 		}
 	}
 	return "", nil

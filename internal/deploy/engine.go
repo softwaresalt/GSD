@@ -195,20 +195,6 @@ func InspectWorkspace(ctx context.Context, opts InstallOptions) (*WorkspaceInspe
 	if err != nil {
 		return nil, ExitBootstrap, err
 	}
-	if home != "" {
-		b, openErr := bundle.Open(home)
-		if openErr != nil {
-			return nil, ExitBootstrap, openErr
-		}
-		completeErr := bundle.ValidateCompleteness(b)
-		closeErr := b.Close()
-		if completeErr != nil {
-			return nil, ExitBootstrap, completeErr
-		}
-		if closeErr != nil {
-			return nil, ExitBootstrap, closeErr
-		}
-	}
 	entries, err := loadPackRegistry(home)
 	if err != nil {
 		return nil, ExitBootstrap, err
@@ -401,7 +387,7 @@ func ExecuteBootstrapPlan(ctx context.Context, plan *BootstrapPlan, observer Ins
 		if openErr != nil {
 			return nil, ExitBootstrap, openErr
 		}
-		completeErr := bundle.ValidateCompleteness(b)
+		completeErr := bundle.ValidateInstallCompleteness(b)
 		closeErr := b.Close()
 		if completeErr != nil {
 			return nil, ExitBootstrap, completeErr

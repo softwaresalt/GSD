@@ -292,7 +292,7 @@ func TestBootstrapPlanCancelsAtActionBoundary(t *testing.T) {
 	}
 }
 
-func TestInspectWorkspaceRejectsBundleMissingInstallerInputs(t *testing.T) {
+func TestInspectWorkspaceDefersInstallerInputValidationToActivation(t *testing.T) {
 	homeDir := t.TempDir()
 	zipPath := filepath.Join(homeDir, bundle.VersionedBundleFilename(version.Version))
 	f, err := os.Create(zipPath)
@@ -318,11 +318,23 @@ func TestInspectWorkspaceRejectsBundleMissingInstallerInputs(t *testing.T) {
 	}
 	_ = f.Close()
 
-	_, code, err := InspectWorkspace(context.Background(), InstallOptions{
+	inspection, code, err := InspectWorkspace(context.Background(), InstallOptions{
 		Workspace: t.TempDir(), HomePath: zipPath, Preset: "starter",
 		Register: "none", SkipPackBinaries: true,
 	})
-	if err == nil || code != ExitBootstrap {
-		t.Fatalf("incomplete installer bundle code=%d err=%v", code, err)
+	if err != nil || code != ExitOK {
+		t.Fatalf("low-level inspection rejected synthetic bundle: code=%d err=%v", code, err)
+	}
+	plan, code, err := BuildBootstrapPlan(context.Background(), inspection, InstallOptions{
+		Workspace: inspection.Workspace, HomePath: zipPath, Preset: "starter",
+		Register: "none", SkipPackBinaries: true, DryRun: true,
+	}, NonInteractiveChecklistPrompter{})
+	if err != nil || code != ExitOK {
+		t.Fatalf("build code=%d err=%v", code, err)
+	}
+	_, code, err = ExecuteBootstrapPlan(context.Background(), plan, nil)
+	if err == nil || code != ExitBootstrap ||
+		!strings.Contains(err.Error(), "templates/foundation/AGENTS.md.tmpl") {
+		t.Fatalf("activation did not enforce complete installer bundle: code=%d err=%v", code, err)
 	}
 }

@@ -2,6 +2,7 @@
 package version
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +24,13 @@ func resolveArchiveCandidate(dir string) (string, error) {
 	return bundle.ResolveWorkspaceArchiveForVersion(dir, Version)
 }
 
+func sourceHomeAfterUnboundAlias(dir string, err error) (string, bool) {
+	if errors.Is(err, bundle.ErrBundleAliasUnbound) && isGSDHome(dir) {
+		return dir, true
+	}
+	return "", false
+}
+
 // HomeE resolves the gsd home location and propagates compatibility/recovery errors
 // (such as ErrRuntimeManifestInvalid, ErrBundleVersionMismatch, or ErrActivationRecoveryRequired)
 // instead of silently falling back to another installation directory.
@@ -33,6 +41,9 @@ func HomeE() (string, error) {
 		}
 		z, err := resolveArchiveCandidate(env)
 		if err != nil {
+			if source, ok := sourceHomeAfterUnboundAlias(env, err); ok {
+				return source, nil
+			}
 			return "", err
 		}
 		if z != "" {
@@ -52,6 +63,9 @@ func HomeE() (string, error) {
 			}
 			z, zErr := resolveArchiveCandidate(dir)
 			if zErr != nil {
+				if source, ok := sourceHomeAfterUnboundAlias(dir, zErr); ok {
+					return source, nil
+				}
 				return "", zErr
 			}
 			if isGSDHome(dir) {
@@ -77,6 +91,9 @@ func HomeE() (string, error) {
 		} {
 			z, zErr := resolveArchiveCandidate(candidate)
 			if zErr != nil {
+				if source, ok := sourceHomeAfterUnboundAlias(candidate, zErr); ok {
+					return source, nil
+				}
 				return "", zErr
 			}
 			if isGSDHome(candidate) {
@@ -91,6 +108,9 @@ func HomeE() (string, error) {
 		globalDir := filepath.Join(uh, ".gsd")
 		z, zErr := resolveArchiveCandidate(globalDir)
 		if zErr != nil {
+			if source, ok := sourceHomeAfterUnboundAlias(globalDir, zErr); ok {
+				return source, nil
+			}
 			return "", zErr
 		}
 		if z != "" {

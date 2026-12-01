@@ -533,7 +533,7 @@ func provisionWorkspaceRuntimeFromZip(gsdDir, zipSourcePath string, force bool) 
 	if err != nil {
 		return nil, err
 	}
-	cErr := bundle.ValidateCompleteness(b)
+	cErr := bundle.ValidateInstallCompleteness(b)
 	_ = b.Close()
 	if cErr != nil {
 		return nil, cErr
@@ -1028,6 +1028,9 @@ func ResolveInstallHomeE(explicitHome, workspace string) (string, error) {
 	}
 	if strings.TrimSpace(workspace) != "" {
 		if z, zErr := bundle.ResolveWorkspaceArchiveForVersion(workspace, version.Version); zErr != nil {
+			if errors.Is(zErr, bundle.ErrBundleAliasUnbound) && isGSDSourceWorkspace(workspace) {
+				return workspace, nil
+			}
 			return "", zErr
 		} else if z != "" {
 			return z, nil
@@ -1352,7 +1355,7 @@ func provisionInstallRuntime(runtimeDir, resolvedHome string, force bool) (strin
 		if err != nil {
 			return "", err
 		}
-		if err := bundle.ValidateCompleteness(b); err != nil {
+		if err := bundle.ValidateInstallCompleteness(b); err != nil {
 			_ = b.Close()
 			return "", err
 		}
@@ -2385,7 +2388,7 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (report *UpdateRepo
 		_, _ = fmt.Fprintf(stderr, "Error opening staged bundle: %v\n", err)
 		return nil, 1
 	}
-	compErr := bundle.ValidateCompleteness(bCheck)
+	compErr := bundle.ValidateInstallCompleteness(bCheck)
 	_ = bCheck.Close()
 	if compErr != nil {
 		_, _ = fmt.Fprintf(stderr, "Error validating staged bundle completeness: %v\n", compErr)

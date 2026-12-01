@@ -318,6 +318,27 @@ func TestHomeERejectsInvalidExplicitDirectory(t *testing.T) {
 	}
 }
 
+func TestHomeEUsesTrustedSourceDespiteUnboundBinAlias(t *testing.T) {
+	const marker = "251-S:TestHomeEUsesTrustedSourceDespiteUnboundBinAlias"
+	root := t.TempDir()
+	makeGSDHome(t, root)
+	_ = writeTestArchive(t, filepath.Join(root, ".bin"), "legacy")
+	cwd := filepath.Join(root, "nested")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	isolateHomeLookup(t, cwd)
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+
+	got, err := HomeE()
+	if err != nil {
+		t.Fatalf("%s: HomeE: %v", marker, err)
+	}
+	if got != root {
+		t.Fatalf("%s: HomeE() = %q, want trusted source %q", marker, got, root)
+	}
+}
+
 func TestHomeEHonorsGitCeilingDirectories(t *testing.T) {
 	const marker = "244.004-T:TestHomeEHonorsGitCeilingDirectories"
 	parent := t.TempDir()

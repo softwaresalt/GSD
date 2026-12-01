@@ -532,6 +532,42 @@ func TestBuildZipBoundsPerFileReads(t *testing.T) {
 	}
 }
 
+func TestValidateCompletenessRetainsLowLevelContract(t *testing.T) {
+	zipPath := writeTestZip(t, func(zw *zip.Writer) {
+		for _, name := range []string{
+			"templates/foundation/AGENTS.md.tmpl",
+			"templates/harness-config.yaml.tmpl",
+			"templates/packs/capability-pack-registry.yaml",
+			"templates/backlog/registries/backlogit.registry.yaml",
+			"schemas/harness-config.schema.json",
+			"schemas/harness-manifest.schema.json",
+			".github/agents/fixture.md",
+			".github/skills/fixture/SKILL.md",
+			".github/instructions/fixture.md",
+			".github/prompts/fixture.md",
+			".github/policies/fixture.md",
+			"scripts/fixture.ps1",
+			"AGENTS.md",
+			"README.md",
+		} {
+			addZipFile(t, zw, name, []byte("fixture\n"))
+		}
+	})
+	b, err := Open(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+
+	if err := ValidateCompleteness(b); err != nil {
+		t.Fatalf("low-level bundle completeness rejected legacy fixture: %v", err)
+	}
+	if err := ValidateInstallCompleteness(b); err == nil ||
+		!strings.Contains(err.Error(), "templates/scripts/.env.local.tmpl") {
+		t.Fatalf("install completeness error=%v, want missing mandatory install input", err)
+	}
+}
+
 func TestVersionedBundleResolutionAndCompatibilityPolicy(t *testing.T) {
 	if got := VersionedBundleFilename("1.6.0"); got != "gsd-assets-v1.6.0.zip" {
 		t.Fatalf("227.001-T:TestVersionedBundleResolutionAndCompatibilityPolicy: VersionedBundleFilename(1.6.0) = %q, want gsd-assets-v1.6.0.zip", got)
@@ -752,6 +788,70 @@ func TestResolveArchiveVerifiesManifestRuntimePairAndRejectsUnboundAlias(t *test
 	}
 	if _, err := ValidateDirectArchiveForVersion(aliasPath, ver); !errors.Is(err, ErrBundleVersionMismatch) {
 		t.Fatalf("direct unbound exact-version alias error=%v, want ErrBundleVersionMismatch", err)
+	}
+
+	legacyRoot := t.TempDir()
+	legacyBin := filepath.Join(legacyRoot, ".bin")
+	legacyGSD := filepath.Join(legacyRoot, ".gsd")
+	if err := os.MkdirAll(legacyBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(legacyGSD, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyAliasPath := filepath.Join(legacyBin, DefaultBundleFilename)
+	if err := os.WriteFile(legacyAliasPath, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runningPath, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runningRaw, err := os.ReadFile(runningPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyExePath := filepath.Join(legacyBin, exeName)
+	if err := os.WriteFile(legacyExePath, runningRaw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyRM := RuntimeManifest{
+		SchemaVersion:    RuntimeManifestSchemaVersion,
+		ActiveVersion:    ver,
+		ReleaseTag:       "v" + ver,
+		ExecutablePath:   exeName,
+		ExecutableSHA256: fixtureSHA256(runningRaw),
+		BundlePath:       filepath.Base(legacyAliasPath),
+		BundleSHA256:     fixtureSHA256(archiveRaw),
+	}
+	legacyRaw, err := json.Marshal(legacyRM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyGSD, RuntimeManifestFilename), legacyRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveArchiveForVersion(legacyBin, ver); err != nil || got != legacyAliasPath {
+		t.Fatalf("legacy self-runtime alias resolved as %q (%v), want %q", got, err, legacyAliasPath)
+	}
+	if got, err := ResolveWorkspaceArchiveForVersion(legacyRoot, ver); err != nil || got != legacyAliasPath {
+		t.Fatalf("workspace legacy self-runtime alias resolved as %q (%v), want %q", got, err, legacyAliasPath)
+	}
+	tamperedAlias := append(append([]byte(nil), archiveRaw...), 0)
+	if err := os.WriteFile(legacyAliasPath, tamperedAlias, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveArchiveForVersion(legacyBin, ver); !errors.Is(err, ErrRuntimeManifestInvalid) {
+		t.Fatalf("tampered legacy alias error=%v, want ErrRuntimeManifestInvalid", err)
+	}
+	if err := os.WriteFile(legacyAliasPath, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyExePath, append(append([]byte(nil), runningRaw...), 0), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveArchiveForVersion(legacyBin, ver); !errors.Is(err, ErrRuntimeManifestInvalid) {
+		t.Fatalf("tampered legacy executable error=%v, want ErrRuntimeManifestInvalid", err)
 	}
 
 	boundAliasDir := t.TempDir()
