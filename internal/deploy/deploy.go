@@ -1166,7 +1166,7 @@ func provisionInstallRuntime(runtimeDir, resolvedHome string, force bool) (strin
 	return filepath.Join(runtimeDir, rm.BundlePath), nil
 }
 
-// RunInstall executes the six-phase install/deploy flow natively in Go without shell scripts.
+// runInstallExecution applies the frozen six-phase install plan natively in Go without shell scripts.
 func runInstallExecution(opts InstallOptions, stdout, stderr io.Writer) (report *InstallReport, exitCode int) {
 	if opts.Preset == "" {
 		opts.Preset = "full"
