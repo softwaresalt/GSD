@@ -354,7 +354,7 @@ func TestReleaseWorkflowAndInstallTuneZipProvenanceContract(t *testing.T) {
 	requiredWorkflowSnippets := []string{
 		"permissions:\n  contents: read",
 		"concurrency:\n  group: release-${{ github.ref }}",
-		"permissions:\n      contents: write\n      id-token: write",
+		"permissions:\n      contents: write",
 		"persist-credentials: false",
 		"actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5",
 		"actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b",
@@ -367,6 +367,9 @@ func TestReleaseWorkflowAndInstallTuneZipProvenanceContract(t *testing.T) {
 		if !strings.Contains(wf, snip) {
 			t.Errorf("227.004-T:TestReleaseWorkflowAndInstallTuneZipProvenanceContract: release.yml missing required snippet %q", snip)
 		}
+	}
+	if strings.Contains(wf, "id-token: write") {
+		t.Error("227.004-T:TestReleaseWorkflowAndInstallTuneZipProvenanceContract: release.yml must not grant unused id-token: write")
 	}
 
 	gitignorePath := filepath.Join(home, ".gitignore")
