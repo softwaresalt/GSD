@@ -18,7 +18,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -74,9 +73,9 @@ jobs:
       - name: Build cross-platform gsd binaries, versioned gsd-assets-v<version>.zip bundle, and SHA256SUMS
         run: |
           mkdir -p dist
-          GOOS=linux GOARCH=amd64 go build -o dist/gsd-linux-amd64 ./cmd/gsd
-          GOOS=darwin GOARCH=arm64 go build -o dist/gsd-darwin-arm64 ./cmd/gsd
-          GOOS=windows GOARCH=amd64 go build -o dist/gsd-windows-amd64.exe ./cmd/gsd
+          GOOS=linux GOARCH=amd64 go build -trimpath -o dist/gsd-linux-amd64 ./cmd/gsd
+          GOOS=darwin GOARCH=arm64 go build -trimpath -o dist/gsd-darwin-arm64 ./cmd/gsd
+          GOOS=windows GOARCH=amd64 go build -trimpath -o dist/gsd-windows-amd64.exe ./cmd/gsd
           ./dist/gsd-linux-amd64 version --no-update-check
           ./dist/gsd-linux-amd64 bundle build --source . --output "dist/gsd-assets-v${{ steps.version.outputs.version }}.zip"
           cp "dist/gsd-assets-v${{ steps.version.outputs.version }}.zip" dist/gsd-assets.zip
@@ -89,6 +88,52 @@ jobs:
               "gsd-assets-v${{ steps.version.outputs.version }}.zip" \
               gsd-assets.zip > SHA256SUMS
             sha256sum -c SHA256SUMS
+          )
+
+      - name: Smoke-verify built gsd-assets bundle and offline single-binary bootstrap
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          smoke_bin="$RUNNER_TEMP/smoke-bin"
+          smoke_ws="$RUNNER_TEMP/smoke-ws"
+          smoke_home="$RUNNER_TEMP/smoke-home"
+          mkdir -p "$smoke_bin" "$smoke_ws" "$smoke_home"
+          cp dist/gsd-linux-amd64 "$smoke_bin/gsd"
+          chmod +x "$smoke_bin/gsd"
+          unset GSD_HOME
+          (
+            cd "$smoke_ws"
+            HOME="$smoke_home" \
+              GIT_CEILING_DIRECTORIES="$RUNNER_TEMP" \
+              "$smoke_bin/gsd" install \
+                --workspace "$smoke_ws" \
+                --preset starter \
+                --register workspace \
+                --offline \
+                --home "$GITHUB_WORKSPACE/dist/gsd-assets-v$VERSION.zip"
+
+            for required in \
+              "$smoke_ws/.bin/gsd" \
+              "$smoke_ws/.bin/gsd-assets-v$VERSION.zip" \
+              "$smoke_ws/.bin/runtime-manifest.json" \
+              "$smoke_ws/.env.local" \
+              "$smoke_ws/start.sh" \
+              "$smoke_ws/.mcp.json" \
+              "$smoke_ws/.github/agents/auto-mergeinstall.agent.md"; do
+              test -f "$required"
+            done
+
+            HOME="$smoke_home" \
+              GIT_CEILING_DIRECTORIES="$RUNNER_TEMP" \
+              GSD_HOME= \
+              "$smoke_ws/.bin/gsd" bundle list >/dev/null
+            resolved_home="$(
+              HOME="$smoke_home" \
+                GIT_CEILING_DIRECTORIES="$RUNNER_TEMP" \
+                GSD_HOME= \
+                "$smoke_ws/.bin/gsd" home
+            )"
+            test "$resolved_home" = "$smoke_ws/.bin/gsd-assets-v$VERSION.zip"
           )
 
       - name: Create or update GitHub Release
