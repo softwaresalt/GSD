@@ -4,6 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/flate"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"hash/crc32"
 	"io"
@@ -39,6 +42,33 @@ func addZipFile(t *testing.T, zw *zip.Writer, name string, data []byte) {
 	if _, err := w.Write(data); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func writeRuntimeExecutableFixture(t *testing.T, p string, goos string, validHeader bool) []byte {
+	t.Helper()
+	raw := make([]byte, 4096)
+	if validHeader {
+		switch goos {
+		case "windows":
+			copy(raw, []byte{'M', 'Z'})
+		case "darwin":
+			copy(raw, []byte{0xfe, 0xed, 0xfa, 0xcf})
+		default:
+			copy(raw, []byte{0x7f, 'E', 'L', 'F'})
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, raw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func fixtureSHA256(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // addZipFileDeclared writes a deflated entry whose central-directory uncompressed size is declared,
@@ -565,8 +595,16 @@ func TestVersionedBundleResolutionAndCompatibilityPolicy(t *testing.T) {
 	if err := os.WriteFile(v170Path, []byte("PK\x05\x06"+strings.Repeat("\x00", 18)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sha64 := strings.Repeat("a", 64)
-	validManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","release_tag":"v1.6.0","executable_path":"gsd.exe","executable_sha256":"` + sha64 + `","bundle_path":"gsd-assets-v1.6.0.zip","bundle_sha256":"` + sha64 + `"}`
+	v160Raw, err := os.ReadFile(v160Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exeName := "gsd"
+	if runtime.GOOS == "windows" {
+		exeName += ".exe"
+	}
+	exeRaw := writeRuntimeExecutableFixture(t, filepath.Join(gsdDir, exeName), runtime.GOOS, true)
+	validManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","release_tag":"v1.6.0","executable_path":"` + exeName + `","executable_sha256":"` + fixtureSHA256(exeRaw) + `","bundle_path":"gsd-assets-v1.6.0.zip","bundle_sha256":"` + fixtureSHA256(v160Raw) + `"}`
 	if err := os.WriteFile(manifestPath, []byte(validManifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -578,7 +616,7 @@ func TestVersionedBundleResolutionAndCompatibilityPolicy(t *testing.T) {
 	}
 
 	// Manifest with mismatched active_version and versioned bundle_path fails closed with ErrRuntimeManifestInvalid.
-	mismatchedManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","release_tag":"v1.6.0","executable_path":"gsd.exe","executable_sha256":"` + sha64 + `","bundle_path":"gsd-assets-v1.7.0.zip","bundle_sha256":"` + sha64 + `"}`
+	mismatchedManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","release_tag":"v1.6.0","executable_path":"` + exeName + `","executable_sha256":"` + fixtureSHA256(exeRaw) + `","bundle_path":"gsd-assets-v1.7.0.zip","bundle_sha256":"` + fixtureSHA256(v160Raw) + `"}`
 	if err := os.WriteFile(manifestPath, []byte(mismatchedManifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -638,5 +676,81 @@ func TestBundleRejectsSymlinkAndReparseZipLeaf(t *testing.T) {
 	}
 	if _, err := Open(verDir); err == nil {
 		t.Fatalf("%s: Open(%q) succeeded on symlinked versioned zip, want error", marker, verDir)
+	}
+}
+
+func TestResolveArchiveVerifiesManifestRuntimePairAndRejectsUnboundAlias(t *testing.T) {
+	const ver = "1.6.0"
+	dir := t.TempDir()
+	archivePath := filepath.Join(dir, VersionedBundleFilename(ver))
+	archiveRaw := []byte("PK\x05\x06" + strings.Repeat("\x00", 18))
+	if err := os.WriteFile(archivePath, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exeName := "gsd"
+	if runtime.GOOS == "windows" {
+		exeName += ".exe"
+	}
+	exePath := filepath.Join(dir, exeName)
+	exeRaw := writeRuntimeExecutableFixture(t, exePath, runtime.GOOS, true)
+	rm := RuntimeManifest{
+		SchemaVersion:    RuntimeManifestSchemaVersion,
+		ActiveVersion:    ver,
+		ReleaseTag:       "v" + ver,
+		ExecutablePath:   exeName,
+		ExecutableSHA256: fixtureSHA256(exeRaw),
+		BundlePath:       filepath.Base(archivePath),
+		BundleSHA256:     fixtureSHA256(archiveRaw),
+	}
+	writeManifest := func() {
+		t.Helper()
+		raw, err := json.Marshal(rm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, RuntimeManifestFilename), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeManifest()
+
+	got, err := ResolveArchiveForVersion(dir, ver)
+	if err != nil || got != archivePath {
+		t.Fatalf("valid runtime pair resolved as %q (%v), want %q", got, err, archivePath)
+	}
+
+	if err := os.WriteFile(archivePath, append(append([]byte(nil), archiveRaw...), 0), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveArchiveForVersion(dir, ver); !errors.Is(err, ErrRuntimeManifestInvalid) {
+		t.Fatalf("tampered manifest archive error=%v, want ErrRuntimeManifestInvalid", err)
+	}
+	if err := os.WriteFile(archivePath, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	invalidExe := append([]byte(nil), exeRaw...)
+	for i := range invalidExe[:4] {
+		invalidExe[i] = 0
+	}
+	if err := os.WriteFile(exePath, invalidExe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rm.ExecutableSHA256 = fixtureSHA256(invalidExe)
+	writeManifest()
+	if _, err := ResolveArchiveForVersion(dir, ver); !errors.Is(err, ErrRuntimeManifestInvalid) {
+		t.Fatalf("invalid executable header error=%v, want ErrRuntimeManifestInvalid", err)
+	}
+
+	aliasDir := t.TempDir()
+	aliasPath := filepath.Join(aliasDir, DefaultBundleFilename)
+	if err := os.WriteFile(aliasPath, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveArchiveForVersion(aliasDir, ver); err != nil || got != "" {
+		t.Fatalf("unbound exact-version alias resolved as %q (%v), want no implicit match", got, err)
+	}
+	if _, err := ValidateDirectArchiveForVersion(aliasPath, ver); !errors.Is(err, ErrBundleVersionMismatch) {
+		t.Fatalf("direct unbound exact-version alias error=%v, want ErrBundleVersionMismatch", err)
 	}
 }

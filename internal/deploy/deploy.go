@@ -4,6 +4,7 @@ package deploy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -69,36 +70,8 @@ var (
 
 // ValidateExecutableHeader verifies platform magic headers (PE/ELF/Mach-O) and non-truncated size.
 func ValidateExecutableHeader(path, goos string) error {
-	raw, err := os.ReadFile(path)
-	if err != nil {
+	if err := bundle.ValidateExecutableHeader(path, goos); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidExecutableImage, err)
-	}
-	if len(raw) < 4096 {
-		return fmt.Errorf("%w: size %d < 4096 bytes", ErrInvalidExecutableImage, len(raw))
-	}
-	isPE := raw[0] == 'M' && raw[1] == 'Z'
-	isELF := raw[0] == 0x7f && raw[1] == 'E' && raw[2] == 'L' && raw[3] == 'F'
-	isMachO := (raw[0] == 0xfe && raw[1] == 0xed && raw[2] == 0xfa && (raw[3] == 0xce || raw[3] == 0xcf)) ||
-		((raw[0] == 0xce || raw[0] == 0xcf) && raw[1] == 0xfa && raw[2] == 0xed && raw[3] == 0xfe) ||
-		(raw[0] == 0xca && raw[1] == 0xfe && raw[2] == 0xba && raw[3] == 0xbe) ||
-		(raw[0] == 0xbe && raw[1] == 0xba && raw[2] == 0xfe && raw[3] == 0xca)
-	switch strings.ToLower(strings.TrimSpace(goos)) {
-	case "windows":
-		if !isPE {
-			return fmt.Errorf("%w: missing Windows MZ header", ErrInvalidExecutableImage)
-		}
-	case "linux":
-		if !isELF {
-			return fmt.Errorf("%w: missing Linux ELF header", ErrInvalidExecutableImage)
-		}
-	case "darwin":
-		if !isMachO {
-			return fmt.Errorf("%w: missing macOS Mach-O header", ErrInvalidExecutableImage)
-		}
-	default:
-		if !isPE && !isELF && !isMachO {
-			return fmt.Errorf("%w: unrecognized executable header", ErrInvalidExecutableImage)
-		}
 	}
 	return nil
 }
@@ -360,9 +333,8 @@ func ReadRuntimeManifest(gsdDir string) (*RuntimeManifest, error) {
 	if err := ValidateRuntimeManifest(rm); err != nil {
 		return nil, err
 	}
-	bp := filepath.Join(gsdDir, rm.BundlePath)
-	if !bundle.IsZipPath(bp) {
-		return nil, fmt.Errorf("%w: active bundle %s is missing or invalid", bundle.ErrRuntimeManifestInvalid, rm.BundlePath)
+	if err := bundle.ValidateRuntimeManifestPair(gsdDir, rm); err != nil {
+		return nil, err
 	}
 	return &rm, nil
 }
@@ -407,6 +379,54 @@ var runtimeIgnoreRules = []string{
 	".gsd/runtime/",
 }
 
+func verifyEffectiveRuntimeIgnoreRules(wsAbs string) (bool, error) {
+	repo, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		Allowlist:      []string{"git"},
+		Argv:           []string{"git", "rev-parse", "--is-inside-work-tree"},
+		Dir:            wsAbs,
+		Env:            ChildGitEnv(),
+		WorkspaceRoot:  wsAbs,
+		MaxOutputBytes: 1 << 20,
+	})
+	if err != nil {
+		return false, err
+	}
+	if repo.ExitCode != 0 {
+		stderr := strings.ToLower(string(repo.Stderr))
+		if strings.Contains(stderr, "not a git repository") {
+			return true, nil
+		}
+		return false, fmt.Errorf("git rev-parse could not verify workspace repository (exit %d): %s", repo.ExitCode, strings.TrimSpace(string(repo.Stderr)))
+	}
+	if strings.TrimSpace(string(repo.Stdout)) != "true" {
+		return true, nil
+	}
+	for _, rel := range []string{
+		".bin/gsd", ".bin/gsd.exe", ".env", ".env.local",
+		".gsd/backups/probe", ".gsd/runtime/probe", ".gsd/runtime-manifest.json",
+	} {
+		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+			Allowlist:      []string{"git"},
+			Argv:           []string{"git", "check-ignore", "--no-index", "-q", "--", filepath.ToSlash(rel)},
+			Dir:            wsAbs,
+			Env:            ChildGitEnv(),
+			WorkspaceRoot:  wsAbs,
+			MaxOutputBytes: 1 << 20,
+		})
+		if err != nil {
+			return false, err
+		}
+		switch result.ExitCode {
+		case 0:
+		case 1:
+			return false, nil
+		default:
+			return false, fmt.Errorf("git check-ignore could not verify %s (exit %d): %s", rel, result.ExitCode, strings.TrimSpace(string(result.Stderr)))
+		}
+	}
+	return true, nil
+}
+
 // EnsureWorkspaceRuntimeIgnoreRules idempotently writes the # gsd-runtime-ignore block to .gitignore or .git/info/exclude.
 func EnsureWorkspaceRuntimeIgnoreRules(wsAbs, excludeMode string) (string, error) {
 	if info, err := os.Lstat(wsAbs); err != nil || backlogroot.IsSymlinkOrReparsePoint(wsAbs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
@@ -427,6 +447,8 @@ func EnsureWorkspaceRuntimeIgnoreRules(wsAbs, excludeMode string) (string, error
 	var existing string
 	if raw, err := os.ReadFile(target); err == nil {
 		existing = strings.ReplaceAll(string(raw), "\r\n", "\n")
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
 	}
 	var missing []string
 	lines := strings.Split(existing, "\n")
@@ -439,23 +461,47 @@ func EnsureWorkspaceRuntimeIgnoreRules(wsAbs, excludeMode string) (string, error
 			missing = append(missing, rule)
 		}
 	}
-	if len(missing) == 0 {
-		return target, nil
+	appendRules := func(rules []string) error {
+		if len(rules) == 0 {
+			return nil
+		}
+		var b strings.Builder
+		b.WriteString(existing)
+		if existing != "" && !strings.HasSuffix(existing, "\n") {
+			b.WriteByte('\n')
+		}
+		if existing != "" && !lineSet["# gsd-runtime-ignore"] {
+			b.WriteByte('\n')
+		}
+		for _, rule := range rules {
+			b.WriteString(rule)
+			b.WriteByte('\n')
+		}
+		existing = b.String()
+		if err := ops.AtomicWriteFile(target, []byte(existing), 0o644); err != nil {
+			return err
+		}
+		return nil
 	}
-	var b strings.Builder
-	b.WriteString(existing)
-	if existing != "" && !strings.HasSuffix(existing, "\n") {
-		b.WriteByte('\n')
-	}
-	if existing != "" && !lineSet["# gsd-runtime-ignore"] {
-		b.WriteByte('\n')
-	}
-	for _, m := range missing {
-		b.WriteString(m)
-		b.WriteByte('\n')
-	}
-	if err := ops.AtomicWriteFile(target, []byte(b.String()), 0o644); err != nil {
+	if err := appendRules(missing); err != nil {
 		return "", err
+	}
+	effective, err := verifyEffectiveRuntimeIgnoreRules(wsAbs)
+	if err != nil {
+		return "", err
+	}
+	if !effective {
+		lineSet = make(map[string]bool)
+		if err := appendRules(runtimeIgnoreRules); err != nil {
+			return "", err
+		}
+		effective, err = verifyEffectiveRuntimeIgnoreRules(wsAbs)
+		if err != nil {
+			return "", err
+		}
+		if !effective {
+			return "", errors.New("runtime ignore rules are not effective after reassertion")
+		}
 	}
 	return target, nil
 }
@@ -475,7 +521,7 @@ func provisionWorkspaceRuntimeFromZip(gsdDir, zipSourcePath string, force bool) 
 		return nil, err
 	}
 	defer release()
-	if err := RecoverInterruptedActivation(gsdDir); err != nil {
+	if err := recoverInterruptedActivationWithPreserve(gsdDir, filepath.Dir(zipSourcePath)); err != nil {
 		return nil, err
 	}
 	stagingRoot, err := ensureSafeStagingRoot(gsdDir)
@@ -588,6 +634,124 @@ type InstallOptions struct {
 	RegisterFn         func(registerTarget, homePath string, stdout, stderr io.Writer) int
 	Stdin              io.Reader
 	planned            *BootstrapPlan
+}
+
+func renderInstallConfig(existing []byte, preset string, selectedPacks []string) ([]byte, error) {
+	targetSchema := "1.3.0"
+	if slices.Contains(selectedPacks, "testdrive") {
+		targetSchema = "1.6.0"
+	}
+	doc := yaml.Node{Kind: yaml.DocumentNode}
+	mapping := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	doc.Content = []*yaml.Node{mapping}
+	if len(bytes.TrimSpace(existing)) != 0 {
+		doc = yaml.Node{}
+		if err := yaml.Unmarshal(existing, &doc); err != nil {
+			return nil, fmt.Errorf("parse existing .gsd/config.yaml: %w", err)
+		}
+		if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+			return nil, errors.New("existing .gsd/config.yaml root is not a mapping")
+		}
+		mapping = doc.Content[0]
+	}
+	find := func(key string) (index int, value *yaml.Node) {
+		for i := 0; i+1 < len(mapping.Content); i += 2 {
+			if mapping.Content[i].Value == key {
+				return i, mapping.Content[i+1]
+			}
+		}
+		return -1, nil
+	}
+	setScalar := func(key, value string, style yaml.Style) {
+		index, existingValue := find(key)
+		node := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value, Style: style}
+		if index >= 0 {
+			node.HeadComment = existingValue.HeadComment
+			node.LineComment = existingValue.LineComment
+			node.FootComment = existingValue.FootComment
+			mapping.Content[index+1] = node
+			return
+		}
+		mapping.Content = append(mapping.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+			node,
+		)
+	}
+	index, schemaNode := find("schema_version")
+	if index < 0 || schemaNode == nil || !bundle.IsValidSemver(schemaNode.Value) ||
+		bundle.CompareSemver(schemaNode.Value, targetSchema) < 0 {
+		setScalar("schema_version", targetSchema, yaml.DoubleQuotedStyle)
+	}
+	setScalar("preset", preset, 0)
+	packs := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	if len(selectedPacks) == 0 {
+		packs.Style = yaml.FlowStyle
+	}
+	for _, pack := range selectedPacks {
+		packs.Content = append(packs.Content, &yaml.Node{
+			Kind: yaml.ScalarNode, Tag: "!!str", Value: pack,
+		})
+	}
+	if index, old := find("capability_packs"); index >= 0 {
+		packs.HeadComment = old.HeadComment
+		packs.LineComment = old.LineComment
+		packs.FootComment = old.FootComment
+		mapping.Content[index+1] = packs
+	} else {
+		mapping.Content = append(mapping.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "capability_packs"},
+			packs,
+		)
+	}
+	return yaml.Marshal(&doc)
+}
+
+func writeBootstrapConfig(wsAbs, gsdDir, configPath string, opts InstallOptions, selectedPacks []string, rendered []byte) (written, backedUp bool, err error) {
+	for _, guard := range []string{gsdDir, configPath} {
+		if info, lErr := os.Lstat(guard); lErr == nil {
+			if backlogroot.IsSymlinkOrReparsePoint(guard) ||
+				info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+				return false, false, fmt.Errorf("%w: refusing to write symlink or reparse point %s", ops.ErrPathEscape, guard)
+			}
+		} else if !errors.Is(lErr, fs.ErrNotExist) {
+			return false, false, lErr
+		}
+	}
+	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
+		return false, false, err
+	}
+	mode := os.FileMode(0o644)
+	if info, statErr := os.Lstat(configPath); statErr == nil {
+		if info.IsDir() || !info.Mode().IsRegular() {
+			return false, false, fmt.Errorf("%w: config target %s is not a regular file", ops.ErrPathEscape, configPath)
+		}
+		existing, readErr := os.ReadFile(configPath)
+		if readErr != nil {
+			return false, false, readErr
+		}
+		if info.Mode().Perm()&0o077 == 0 {
+			mode = info.Mode().Perm()
+		}
+		if opts.Force {
+			rendered, err = renderInstallConfig(existing, opts.Preset, selectedPacks)
+			if err != nil {
+				return false, false, err
+			}
+		}
+		if err := backupScaffoldTarget(wsAbs, ".gsd/config.yaml", configPath); err != nil {
+			return false, false, fmt.Errorf("create config backup: %w", err)
+		}
+		backedUp = true
+		if !opts.Force {
+			return false, true, nil
+		}
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		return false, false, statErr
+	}
+	if err := ops.AtomicWriteFile(configPath, rendered, mode); err != nil {
+		return false, backedUp, err
+	}
+	return true, backedUp, nil
 }
 
 // AcquisitionPolicy freezes whether the install may use network and provision selected pack binaries.
@@ -826,6 +990,18 @@ func ResolveInstallHomeE(explicitHome, workspace string) (string, error) {
 		if backlogroot.IsSymlinkOrReparsePoint(abs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 			return "", fmt.Errorf("%w: explicit gsd home %s is not a safe directory", ops.ErrPathEscape, abs)
 		}
+		sourceBundle, sourceErr := bundle.Open(abs)
+		if sourceErr == nil {
+			if !sourceBundle.IsZip() {
+				completeErr := bundle.ValidateCompleteness(sourceBundle)
+				_ = sourceBundle.Close()
+				if completeErr == nil {
+					return abs, nil
+				}
+			} else {
+				_ = sourceBundle.Close()
+			}
+		}
 		if archive, resolveErr := bundle.ResolveWorkspaceArchiveForVersion(abs, version.Version); resolveErr != nil {
 			return "", resolveErr
 		} else if archive != "" {
@@ -960,9 +1136,17 @@ func isRetiredPack(packID string) bool {
 	return packID == "agent-intercom"
 }
 
+func inspectPack(workspace, packName string) PackDetection {
+	return detectPackMode(workspace, packName, false)
+}
+
 func detectPack(workspace, packName string) PackDetection {
+	return detectPackMode(workspace, packName, true)
+}
+
+func detectPackMode(workspace, packName string, execute bool) PackDetection {
 	if packName == "testdrive" {
-		return detectContainedTestdrive(workspace)
+		return detectContainedTestdriveMode(workspace, execute)
 	}
 	registryName := packName
 	if packName == "engram" {
@@ -973,12 +1157,28 @@ func detectPack(workspace, packName string) PackDetection {
 			if entry.ID != registryName || entry.RuntimeDistribution == nil {
 				continue
 			}
-			if local, found, localErr := findContainedPackBinary(workspace, entry.RuntimeDistribution); localErr != nil {
+			local, found, localErr := inspectContainedPackBinary(workspace, entry.RuntimeDistribution)
+			if execute {
+				local, found, localErr = findContainedPackBinary(workspace, entry.RuntimeDistribution)
+			}
+			if localErr != nil {
 				return PackDetection{
 					Pack: packName, Status: "undetectable",
 					RecommendedAction: localErr.Error(), Selected: "n/a",
 				}
 			} else if found {
+				if !execute {
+					return PackDetection{
+						Pack: packName, Status: "present",
+						RecommendedAction: "verify-on-execution", Selected: "n/a",
+					}
+				}
+				if err := ValidateExecutableHeader(local, runtime.GOOS); err != nil {
+					return PackDetection{
+						Pack: packName, Status: "undetectable",
+						RecommendedAction: err.Error(), Selected: "n/a",
+					}
+				}
 				version, versionErr := probePackBinaryVersion(context.Background(), workspace, local)
 				if versionErr != nil {
 					return PackDetection{
@@ -1027,6 +1227,14 @@ func detectPack(workspace, packName string) PackDetection {
 			Selected:          "n/a",
 		}
 	}
+	if !execute {
+		return PackDetection{
+			Pack:              packName,
+			Status:            "present",
+			RecommendedAction: "verify-on-execution",
+			Selected:          "n/a",
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exePath, "--version")
@@ -1052,24 +1260,28 @@ func detectPack(workspace, packName string) PackDetection {
 }
 
 func detectContainedTestdrive(workspace string) PackDetection {
+	return detectContainedTestdriveMode(workspace, true)
+}
+
+func detectContainedTestdriveMode(workspace string, execute bool) PackDetection {
 	absent := func(reason string) PackDetection {
 		return PackDetection{Pack: "testdrive", Status: "absent", RecommendedAction: reason, Selected: "n/a"}
 	}
-	var executable string
-	for _, candidate := range []string{".bin/testdrive.exe", ".bin/testdrive"} {
-		path, err := ops.ResolveContainedPath(workspace, filepath.FromSlash(candidate))
-		if err != nil {
-			continue
+	executable, found, err := inspectContainedPackBinary(workspace, &RuntimeDistribution{BinaryName: "testdrive"})
+	if err != nil {
+		return PackDetection{
+			Pack: "testdrive", Status: "undetectable",
+			RecommendedAction: err.Error(), Selected: "n/a",
 		}
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() || backlogroot.IsSymlinkOrReparsePoint(path) {
-			continue
-		}
-		executable = path
-		break
 	}
-	if executable == "" {
+	if !found {
 		return absent("needs-install (deferred)")
+	}
+	if !execute {
+		return PackDetection{
+			Pack: "testdrive", Status: "present",
+			RecommendedAction: "verify-on-execution", Selected: "n/a",
+		}
 	}
 	tracked, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
 		Allowlist: []string{"git"}, Argv: []string{"git", "ls-files", "--error-unmatch", "--", executable},
@@ -1167,7 +1379,11 @@ func provisionInstallRuntime(runtimeDir, resolvedHome string, force bool) (strin
 }
 
 // runInstallExecution applies the frozen six-phase install plan natively in Go without shell scripts.
-func runInstallExecution(opts InstallOptions, stdout, stderr io.Writer) (report *InstallReport, exitCode int) {
+func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stderr io.Writer, observer InstallObserver) (report *InstallReport, exitCode int) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	actions := bootstrapActionExecutor{ctx: ctx, plan: opts.planned, observer: observer}
 	if opts.Preset == "" {
 		opts.Preset = "full"
 	}
@@ -1176,6 +1392,14 @@ func runInstallExecution(opts InstallOptions, stdout, stderr io.Writer) (report 
 	}
 	if opts.Workspace == "" {
 		opts.Workspace = "."
+	}
+	if err := ctx.Err(); err != nil {
+		workspace, _ := filepath.Abs(opts.Workspace)
+		return &InstallReport{
+			Workspace: workspace, Preset: opts.Preset, Register: opts.Register,
+			SelectedPacks: []string{}, PackChecklist: []PackDetection{},
+			Status: "failed", ExitCode: ExitPreflight, Phase: "preflight", Error: err.Error(),
+		}, ExitPreflight
 	}
 	wsAbs, err := filepath.Abs(opts.Workspace)
 	if err != nil {
@@ -1209,10 +1433,12 @@ func runInstallExecution(opts InstallOptions, stdout, stderr io.Writer) (report 
 		return nil, ExitPreflight
 	}
 
-	if err := LoadEnvLocal(wsAbs); err != nil {
-		failureMessage = err.Error()
-		_, _ = fmt.Fprintf(stderr, "  [FAIL] failed to load .env.local: %v\n", err)
-		return nil, ExitPreflight
+	if !opts.DryRun {
+		if err := LoadEnvLocal(wsAbs); err != nil {
+			failureMessage = err.Error()
+			_, _ = fmt.Fprintf(stderr, "  [FAIL] failed to load .env.local: %v\n", err)
+			return nil, ExitPreflight
+		}
 	}
 	policy, err := installAcquisitionPolicy(opts)
 	if err != nil {
@@ -1272,32 +1498,51 @@ func runInstallExecution(opts InstallOptions, stdout, stderr io.Writer) (report 
 	}
 
 	var detections []PackDetection
-	for _, mcp := range []string{"backlogit", "engram", "kbdb", "testdrive"} {
-		d := detectPack(wsAbs, mcp)
-		detections = append(detections, d)
-		switch d.Status {
-		case "present":
-			logf("  [OK]   %s MCP prereq present (version: %s)\n", mcp, d.Version)
-		case "undetectable":
-			warnf("%s present but version undetectable (optional pack MCP prereq)", mcp)
-		default:
-			logf("  [..]   %s not found (optional pack MCP prereq)\n", mcp)
-		}
-	}
 	if opts.planned != nil {
 		detections = append([]PackDetection(nil), opts.planned.PackChecklist...)
+	} else {
+		for _, mcp := range []string{"backlogit", "engram", "kbdb", "testdrive"} {
+			if err := ctx.Err(); err != nil {
+				failureMessage = err.Error()
+				return nil, ExitPreflight
+			}
+			d := detectPack(wsAbs, mcp)
+			if opts.DryRun {
+				d = inspectPack(wsAbs, mcp)
+			}
+			detections = append(detections, d)
+		}
+	}
+	for _, detection := range detections {
+		switch detection.Status {
+		case "present":
+			logf("  [OK]   %s MCP prereq present (version: %s)\n", detection.Pack, detection.Version)
+		case "undetectable":
+			warnf("%s present but version undetectable (optional pack MCP prereq)", detection.Pack)
+		default:
+			logf("  [..]   %s not found (optional pack MCP prereq)\n", detection.Pack)
+		}
 	}
 	if len(hardMissing) > 0 {
 		failf("Missing hard prerequisites: %s", strings.Join(hardMissing, ", "))
 		return nil, ExitPreflight
 	}
 	logf("  [OK]   preflight passed\n")
-	if !opts.DryRun {
-		failurePhase = "bootstrap"
-		if _, err := EnsureWorkspaceRuntimeIgnoreRules(wsAbs, ""); err != nil {
-			failf("failed to pre-write runtime ignore rules in %s: %v", wsAbs, err)
-			return nil, ExitBootstrap
+	failurePhase = "bootstrap"
+	ignoreErr := actions.run("write-runtime-ignore", func() error {
+		if opts.DryRun {
+			return nil
 		}
+		_, err := EnsureWorkspaceRuntimeIgnoreRules(wsAbs, "")
+		return err
+	})
+	if ignoreErr != nil {
+		if errors.Is(ignoreErr, context.Canceled) || errors.Is(ignoreErr, context.DeadlineExceeded) {
+			failureMessage = ignoreErr.Error()
+			return nil, ExitPreflight
+		}
+		failf("failed to pre-write runtime ignore rules in %s: %v", wsAbs, ignoreErr)
+		return nil, ExitBootstrap
 	}
 
 	// Phase 1b: checklist
@@ -1354,14 +1599,20 @@ func runInstallExecution(opts InstallOptions, stdout, stderr io.Writer) (report 
 		failf("failed to resolve gsd_home: %v", resolveErr)
 		return nil, ExitBootstrap
 	}
-	if resolvedHome == "" {
-		if opts.DryRun {
-			resolvedHome = filepath.Join(runtimeDir, bundle.VersionedBundleFilename(version.Version))
-			logf("  [..]   [dry-run] would download and activate gsd v%s in %s\n", version.Version, runtimeDir)
-		} else if !policy.AllowNetwork {
-			failf("offline install cannot acquire missing gsd runtime")
-			return nil, ExitBootstrap
-		} else {
+	runtimeAction := "activate-runtime"
+	if opts.planned != nil && opts.planned.GSDHome == "" {
+		runtimeAction = "bootstrap-runtime"
+	}
+	runtimeErr := actions.run(runtimeAction, func() error {
+		if resolvedHome == "" {
+			if opts.DryRun {
+				resolvedHome = filepath.Join(runtimeDir, bundle.VersionedBundleFilename(version.Version))
+				logf("  [..]   [dry-run] would download and activate gsd v%s in %s\n", version.Version, runtimeDir)
+				return nil
+			}
+			if !policy.AllowNetwork {
+				return errors.New("offline install cannot acquire missing gsd runtime")
+			}
 			uRep, uCode := RunUpdate(UpdateOptions{
 				Workspace:  wsAbs,
 				TargetDir:  runtimeDir,
@@ -1372,41 +1623,66 @@ func runInstallExecution(opts InstallOptions, stdout, stderr io.Writer) (report 
 				Register:   "none",
 			}, stdout, stderr)
 			if uCode != 0 || uRep == nil || uRep.Status != "ok" {
-				failf("single-binary bootstrap failed to populate %s", runtimeDir)
-				return nil, ExitBootstrap
+				return fmt.Errorf("single-binary bootstrap failed to populate %s", runtimeDir)
 			}
 			resolvedHome = uRep.BundlePath
 			logf("  [OK]   bootstrapped gsd runtime to %s\n", runtimeDir)
+			return nil
 		}
-	} else if opts.DryRun {
-		logf("  [..]   [dry-run] would activate gsd_home %s in %s\n", resolvedHome, runtimeDir)
-	} else if _, err := provisionInstallRuntime(runtimeDir, resolvedHome, opts.Force); err != nil {
-		failf("failed to provision workspace runtime in %s: %v", runtimeDir, err)
-		return nil, ExitBootstrap
-	} else {
+		if opts.DryRun {
+			logf("  [..]   [dry-run] would activate gsd_home %s in %s\n", resolvedHome, runtimeDir)
+			return nil
+		}
+		if _, err := provisionInstallRuntime(runtimeDir, resolvedHome, opts.Force); err != nil {
+			return fmt.Errorf("provision workspace runtime in %s: %w", runtimeDir, err)
+		}
 		logf("  [OK]   activated gsd_home %s in %s\n", resolvedHome, runtimeDir)
+		return nil
+	})
+	if runtimeErr != nil {
+		if errors.Is(runtimeErr, context.Canceled) || errors.Is(runtimeErr, context.DeadlineExceeded) {
+			failureMessage = runtimeErr.Error()
+			return nil, ExitPreflight
+		}
+		failf("%v", runtimeErr)
+		return nil, ExitBootstrap
 	}
 
 	// Phase 3: register
 	failurePhase = "register"
 	logf("== register ==\n")
-	if opts.Register == "none" {
-		logf("  [..]   register skipped (--register none)\n")
-	} else if opts.DryRun {
-		logf("  [..]   [dry-run] would register %s environment from %s\n", opts.Register, resolvedHome)
-	} else if opts.RegisterFn != nil {
-		regOut := stdout
-		if opts.EmitJSON {
-			regOut = io.Discard
+	registerAction := "register:" + opts.Register
+	registerErr := actions.run(registerAction, func() error {
+		if opts.Register == "none" {
+			logf("  [..]   register skipped (--register none)\n")
+			return nil
 		}
-		rc := withWorkspaceRegistrationEnv(wsAbs, func() int {
-			return opts.RegisterFn(opts.Register, resolvedHome, regOut, stderr)
-		})
-		if rc != 0 {
-			failf("register failed for %s", opts.Register)
-			return nil, ExitRegister
+		if opts.DryRun {
+			logf("  [..]   [dry-run] would register %s environment from %s\n", opts.Register, resolvedHome)
+			return nil
 		}
-		logf("  [OK]   registered %s environment\n", opts.Register)
+		if opts.RegisterFn != nil {
+			regOut := stdout
+			if opts.EmitJSON {
+				regOut = io.Discard
+			}
+			rc := withWorkspaceRegistrationEnv(wsAbs, func() int {
+				return opts.RegisterFn(opts.Register, resolvedHome, regOut, stderr)
+			})
+			if rc != 0 {
+				return fmt.Errorf("register failed for %s", opts.Register)
+			}
+			logf("  [OK]   registered %s environment\n", opts.Register)
+		}
+		return nil
+	})
+	if registerErr != nil {
+		if errors.Is(registerErr, context.Canceled) || errors.Is(registerErr, context.DeadlineExceeded) {
+			failureMessage = registerErr.Error()
+			return nil, ExitPreflight
+		}
+		failf("%v", registerErr)
+		return nil, ExitRegister
 	}
 
 	// Phase 4: scaffold
@@ -1490,75 +1766,82 @@ func runInstallExecution(opts InstallOptions, stdout, stderr io.Writer) (report 
 	}
 
 	var provisionedBinaries []ProvisionedBinaryReport
-	if !opts.DryRun && len(selectedPacks) > 0 {
-		failurePhase = "scaffold"
-		provisionedBinaries, err = ProvisionSelectedPackBinaries(context.Background(), wsAbs, opts, selectedPacks)
-		if err != nil {
-			failf("capability-pack binary provisioning failed: %v", err)
+	failurePhase = "scaffold"
+	for _, selectedPack := range selectedPacks {
+		selectedPack := selectedPack
+		actionErr := actions.run("provision-pack:"+selectedPack, func() error {
+			if opts.DryRun {
+				return nil
+			}
+			packReports, provisionErr := ProvisionSelectedPackBinaries(ctx, wsAbs, opts, []string{selectedPack})
+			if provisionErr != nil {
+				return provisionErr
+			}
+			provisionedBinaries = append(provisionedBinaries, packReports...)
+			return nil
+		})
+		if actionErr != nil {
+			if errors.Is(actionErr, context.Canceled) || errors.Is(actionErr, context.DeadlineExceeded) {
+				failureMessage = actionErr.Error()
+				return nil, ExitPreflight
+			}
+			failf("capability-pack binary provisioning failed: %v", actionErr)
 			return nil, ExitBootstrap
 		}
 	}
 
 	configPath := filepath.Join(gsdDir, "config.yaml")
 
-	var lines []string
-	configSchema := "1.3.0"
-	if slices.Contains(selectedPacks, "testdrive") {
-		configSchema = "1.6.0"
+	configBody, err := renderInstallConfig(nil, opts.Preset, selectedPacks)
+	if err != nil {
+		failf("failed to render %s: %v", configPath, err)
+		return nil, ExitScaffold
 	}
-	lines = append(lines, fmt.Sprintf(`schema_version: %q`, configSchema), fmt.Sprintf("preset: %s", opts.Preset))
-	if len(selectedPacks) > 0 {
-		lines = append(lines, "capability_packs:")
-		for _, p := range selectedPacks {
-			lines = append(lines, "  - "+p)
-		}
-	} else {
-		lines = append(lines, "capability_packs: []")
-	}
-	configBody := strings.Join(lines, "\n") + "\n"
 
-	if opts.DryRun {
-		logf("  [..]   [dry-run] would write %s with preset '%s' and %d packs.\n", configPath, opts.Preset, len(selectedPacks))
-	} else {
-		for _, guard := range []string{gsdDir, configPath} {
-			if info, lErr := os.Lstat(guard); lErr == nil {
-				if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
-					failf("refusing to write: %s is a symlink/reparse point (cwd containment).", guard)
-					return nil, ExitScaffold
-				}
-			}
+	configErr := actions.run("scaffold-config", func() error {
+		if opts.DryRun {
+			logf("  [..]   [dry-run] would write %s with preset '%s' and %d packs.\n", configPath, opts.Preset, len(selectedPacks))
+			return nil
 		}
-		if err := os.MkdirAll(gsdDir, 0o755); err != nil {
-			failf("failed to create %s: %v", gsdDir, err)
-			return nil, ExitScaffold
+		written, backedUp, err := writeBootstrapConfig(wsAbs, gsdDir, configPath, opts, selectedPacks, configBody)
+		if err != nil {
+			return err
 		}
-		writeConfig := true
-		if info, sErr := os.Stat(configPath); sErr == nil && !info.IsDir() {
-			stamp := time.Now().Format("20060102-150405")
-			backup := fmt.Sprintf("%s.%s.bak", configPath, stamp)
-			if raw, rErr := os.ReadFile(configPath); rErr == nil {
-				_ = ops.AtomicWriteFile(backup, raw, 0o644)
-				logf("  [OK]   backed up existing config to %s\n", backup)
-			}
-			if !opts.Force {
-				warnf("config.yaml exists; not overwriting without --force (backup written). Re-run with --force to replace.")
-				writeConfig = false
-			}
+		if backedUp {
+			logf("  [OK]   backed up existing config\n")
 		}
-		if writeConfig {
-			if err := ops.AtomicWriteFile(configPath, []byte(configBody), 0o644); err != nil {
-				failf("failed to write %s: %v", configPath, err)
-				return nil, ExitScaffold
-			}
+		if !written {
+			warnf("config.yaml exists; not overwriting without --force (backup written). Re-run with --force to replace.")
+		} else {
 			logf("  [OK]   wrote %s\n", configPath)
+		}
+		return nil
+	})
+	if configErr != nil {
+		if errors.Is(configErr, context.Canceled) || errors.Is(configErr, context.DeadlineExceeded) {
+			failureMessage = configErr.Error()
+			return nil, ExitPreflight
+		}
+		failf("failed to scaffold %s: %v", configPath, configErr)
+		return nil, ExitScaffold
+	}
+
+	scaffoldErr := actions.run("scaffold-runtime-surfaces", func() error {
+		if opts.DryRun {
+			return nil
 		}
 		if _, err := os.Stat(filepath.Join(wsAbs, ".env.local")); err == nil {
 			logf("  [..]   .env.local present; left untouched (never clobbered).\n")
 		}
-		if err := ScaffoldWorkspaceSurfaces(context.Background(), wsAbs, resolvedHome, opts, selectedPacks); err != nil {
-			failf("failed to scaffold runnable workspace surfaces: %v", err)
-			return nil, ExitScaffold
+		return ScaffoldWorkspaceSurfaces(ctx, wsAbs, resolvedHome, opts, selectedPacks)
+	})
+	if scaffoldErr != nil {
+		if errors.Is(scaffoldErr, context.Canceled) || errors.Is(scaffoldErr, context.DeadlineExceeded) {
+			failureMessage = scaffoldErr.Error()
+			return nil, ExitPreflight
 		}
+		failf("failed to scaffold runnable workspace surfaces: %v", scaffoldErr)
+		return nil, ExitScaffold
 	}
 
 	// Phase 5: compose (handoff)
@@ -1573,23 +1856,37 @@ func runInstallExecution(opts InstallOptions, stdout, stderr io.Writer) (report 
 	logf("== verify ==\n")
 	failurePhase = "verify"
 	manifestPath := filepath.Join(wsAbs, ".gsd", "harness-manifest.yaml")
-	if _, err := os.Stat(manifestPath); err != nil {
-		logf("  [..]   no harness manifest yet (composition not run); skipping deterministic verify.\n")
-	} else if opts.DryRun {
-		logf("  [..]   [dry-run] would run: gsd verify-workspace --workspace %s\n", wsAbs)
-	} else {
+	verifyErr := actions.run("verify-workspace", func() error {
+		if _, err := os.Stat(manifestPath); err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			logf("  [..]   no harness manifest yet (composition not run); skipping deterministic verify.\n")
+			return nil
+		}
+		if opts.DryRun {
+			logf("  [..]   [dry-run] would run: gsd verify-workspace --workspace %s\n", wsAbs)
+			return nil
+		}
 		rep, err := verifyworkspace.VerifyWorkspaceMap(wsAbs, resolvedHome, "")
 		if err != nil {
-			failf("verify failed: %v", err)
-			return nil, ExitVerify
+			return err
 		}
 		blockers, _ := rep["blockers"].([]map[string]any)
 		strictBlockers, _ := rep["strict_schema_blockers"].([]map[string]any)
 		if len(blockers) > 0 || len(strictBlockers) > 0 {
-			failf("verify-workspace reported %d blockers and %d strict schema blockers", len(blockers), len(strictBlockers))
-			return nil, ExitVerify
+			return fmt.Errorf("verify-workspace reported %d blockers and %d strict schema blockers", len(blockers), len(strictBlockers))
 		}
 		logf("  [OK]   verify-workspace completed (0 blockers)\n")
+		return nil
+	})
+	if verifyErr != nil {
+		if errors.Is(verifyErr, context.Canceled) || errors.Is(verifyErr, context.DeadlineExceeded) {
+			failureMessage = verifyErr.Error()
+			return nil, ExitPreflight
+		}
+		failf("verify failed: %v", verifyErr)
+		return nil, ExitVerify
 	}
 
 	logf("\n  [OK]   gsd install completed. Run '/install-harness preset=%s' to compose the harness.\n", opts.Preset)

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,6 +26,12 @@ import (
 	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
 )
+
+type packRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f packRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
 
 func TestCompiledPackRegistryParityAndSchema(t *testing.T) {
 	home := version.Home()
@@ -69,6 +76,20 @@ func TestCompiledPackRegistryParityAndSchema(t *testing.T) {
 	first["runtime_distribution"].(map[string]any)["repo"] = "bad repo"
 	if errs := jsonschema.Validate(schema, invalid); len(errs) == 0 {
 		t.Fatal("invalid runtime_distribution repo unexpectedly passed schema validation")
+	}
+	var engram RuntimeDistribution
+	for _, entry := range compiled {
+		if entry.ID == "agent-engram" && entry.RuntimeDistribution != nil {
+			engram = *entry.RuntimeDistribution
+			break
+		}
+	}
+	for platform, patterns := range engram.AssetPatterns {
+		for _, pattern := range patterns {
+			if !strings.HasPrefix(pattern, "engram-{tag}-") {
+				t.Fatalf("engram %s pattern %q is not bound to its tagged release asset", platform, pattern)
+			}
+		}
 	}
 }
 
@@ -277,5 +298,104 @@ func TestProvisionSelectedPackBinariesRefusesTrackedCandidate(t *testing.T) {
 	_, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{Offline: true}, []string{"backlogit"})
 	if err == nil || !strings.Contains(err.Error(), "tracked-binary refused") {
 		t.Fatalf("tracked pack binary error=%v", err)
+	}
+}
+
+func TestResolveNormalPackReleaseUsesPinnedBaselineDigest(t *testing.T) {
+	var backlog registryEntry
+	for _, entry := range compiledPackRegistry() {
+		if entry.ID == "backlogit" {
+			backlog = entry
+			break
+		}
+	}
+	if backlog.RuntimeDistribution == nil {
+		t.Fatal("backlogit runtime distribution missing")
+	}
+	dist := cloneRuntimeDistribution(*backlog.RuntimeDistribution)
+	assetName := "backlogit-" + runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "windows" {
+		assetName += ".exe"
+	}
+	gotSHA := strings.Repeat("0", 64)
+	payload, err := json.Marshal([]packRelease{{
+		TagName: dist.BaselineTag,
+		Assets: []packReleaseAsset{{
+			Name: assetName, BrowserDownloadURL: "https://github.com/example/download/" + assetName,
+			Digest: "sha256:" + gotSHA,
+		}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldTransport := http.DefaultTransport
+	http.DefaultTransport = packRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(string(payload))),
+			Request:    req,
+		}, nil
+	})
+	t.Cleanup(func() { http.DefaultTransport = oldTransport })
+
+	release, defaultOrigin, err := resolvePackRelease(context.Background(), InstallOptions{}, &dist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !defaultOrigin {
+		t.Fatal("normal GitHub release API discovery was not marked authoritative for baseline digest enforcement")
+	}
+	asset, err := selectPackAsset(release, &dist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = verifyPackAssetDigest(context.Background(), InstallOptions{}, release, &dist, asset, gotSHA, filepath.Join(t.TempDir(), asset.Name), defaultOrigin)
+	if err == nil || !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("normal baseline discovery accepted a release digest that conflicts with pinned baseline: %v", err)
+	}
+}
+
+func TestPackProbeRejectsSymlinkedLexicalAncestor(t *testing.T) {
+	ws := t.TempDir()
+	external := t.TempDir()
+	legacyBin := filepath.Join(external, "bin")
+	if err := os.MkdirAll(legacyBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(legacyBin, platformPackExecutableName("kbdb"))
+	if err := os.WriteFile(legacy, fakePlatformExecutableBytes(runtime.GOOS), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, filepath.Join(ws, ".kbdb")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	dist := cloneRuntimeDistribution(*compiledPackRegistry()[2].RuntimeDistribution)
+	_, _, err := findContainedPackBinary(ws, &dist)
+	if err == nil || !errors.Is(err, ops.ErrPathEscape) {
+		t.Fatalf("symlinked pack probe ancestor error=%v, want ErrPathEscape", err)
+	}
+}
+
+func TestProvisionRetainedLegacyKBDBUsesManagedTarget(t *testing.T) {
+	ws := t.TempDir()
+	legacy := filepath.Join(ws, ".kbdb", "bin", platformPackExecutableName("kbdb"))
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probe := compilePackVersionBinary(t, "kbdb 0.4.0")
+	if err := copyFile(probe, legacy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{Offline: true}, []string{"kbdb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed := filepath.Join(ws, ".bin", platformPackExecutableName("kbdb"))
+	if _, err := os.Lstat(managed); err != nil {
+		t.Fatalf("managed KBDB target missing after retaining legacy binary: %v", err)
+	}
+	if len(reports) != 1 || filepath.Clean(reports[0].BinaryPath) != filepath.Clean(managed) {
+		t.Fatalf("KBDB report does not point to managed target: %+v", reports)
 	}
 }

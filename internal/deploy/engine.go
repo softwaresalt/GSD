@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/bundle"
 )
 
 // WorkspaceInspection is a safe, read-only snapshot of install-relevant workspace state.
@@ -129,6 +132,44 @@ type InstallObserver interface {
 	OnActionComplete(context.Context, PlannedBootstrapAction, error)
 }
 
+type bootstrapActionExecutor struct {
+	ctx      context.Context
+	plan     *BootstrapPlan
+	observer InstallObserver
+}
+
+func (e bootstrapActionExecutor) run(name string, work func() error) error {
+	if err := e.ctx.Err(); err != nil {
+		return err
+	}
+	var action *PlannedBootstrapAction
+	if e.plan != nil {
+		for i := range e.plan.Actions {
+			if e.plan.Actions[i].Name == name {
+				action = &e.plan.Actions[i]
+				break
+			}
+		}
+	}
+	if action == nil {
+		return work()
+	}
+	if e.observer != nil {
+		e.observer.OnActionStart(e.ctx, *action)
+	}
+	if err := e.ctx.Err(); err != nil {
+		if e.observer != nil {
+			e.observer.OnActionComplete(e.ctx, *action, err)
+		}
+		return err
+	}
+	err := work()
+	if e.observer != nil {
+		e.observer.OnActionComplete(e.ctx, *action, err)
+	}
+	return err
+}
+
 // InspectWorkspace performs read-only install discovery.
 func InspectWorkspace(ctx context.Context, opts InstallOptions) (*WorkspaceInspection, int, error) {
 	if err := ctx.Err(); err != nil {
@@ -146,12 +187,27 @@ func InspectWorkspace(ctx context.Context, opts InstallOptions) (*WorkspaceInspe
 	if err != nil {
 		return nil, ExitPreflight, fmt.Errorf("inspect workspace %s: %w", workspaceAbs, err)
 	}
-	if !info.IsDir() {
+	if !info.IsDir() || backlogroot.IsSymlinkOrReparsePoint(workspaceAbs) ||
+		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return nil, ExitPreflight, fmt.Errorf("inspect workspace %s: not a directory", workspaceAbs)
 	}
 	home, err := ResolveInstallHomeE(opts.HomePath, workspaceAbs)
 	if err != nil {
 		return nil, ExitBootstrap, err
+	}
+	if home != "" {
+		b, openErr := bundle.Open(home)
+		if openErr != nil {
+			return nil, ExitBootstrap, openErr
+		}
+		completeErr := bundle.ValidateCompleteness(b)
+		closeErr := b.Close()
+		if completeErr != nil {
+			return nil, ExitBootstrap, completeErr
+		}
+		if closeErr != nil {
+			return nil, ExitBootstrap, closeErr
+		}
 	}
 	entries, err := loadPackRegistry(home)
 	if err != nil {
@@ -159,7 +215,7 @@ func InspectWorkspace(ctx context.Context, opts InstallOptions) (*WorkspaceInspe
 	}
 	checklist := make([]PackDetection, 0, 4)
 	for _, pack := range []string{"backlogit", "engram", "kbdb", "testdrive"} {
-		checklist = append(checklist, detectPack(workspaceAbs, pack))
+		checklist = append(checklist, inspectPack(workspaceAbs, pack))
 	}
 	return &WorkspaceInspection{
 		SchemaVersion: "1.0.0",
@@ -326,7 +382,8 @@ func ExecuteBootstrapPlan(ctx context.Context, plan *BootstrapPlan, observer Ins
 		return nil, ExitPreflight, errors.New("invalid bootstrap plan")
 	}
 	info, err := os.Lstat(plan.Workspace)
-	if err != nil || !info.IsDir() {
+	if err != nil || !info.IsDir() || backlogroot.IsSymlinkOrReparsePoint(plan.Workspace) ||
+		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return nil, ExitPreflight, fmt.Errorf("bootstrap workspace is unavailable: %v", err)
 	}
 	plan.options.Workspace = plan.Workspace
@@ -337,16 +394,20 @@ func ExecuteBootstrapPlan(ctx context.Context, plan *BootstrapPlan, observer Ins
 		if resolveErr != nil {
 			return nil, ExitBootstrap, resolveErr
 		}
-		if currentHome != "" && filepath.Clean(currentHome) != filepath.Clean(plan.GSDHome) {
+		if currentHome == "" || filepath.Clean(currentHome) != filepath.Clean(plan.GSDHome) {
 			return nil, ExitBootstrap, errors.New("bootstrap source changed after planning")
 		}
-	}
-	for _, action := range plan.Actions {
-		if observer != nil {
-			observer.OnActionStart(ctx, action)
+		b, openErr := bundle.Open(currentHome)
+		if openErr != nil {
+			return nil, ExitBootstrap, openErr
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, ExitPreflight, err
+		completeErr := bundle.ValidateCompleteness(b)
+		closeErr := b.Close()
+		if completeErr != nil {
+			return nil, ExitBootstrap, completeErr
+		}
+		if closeErr != nil {
+			return nil, ExitBootstrap, closeErr
 		}
 	}
 	stdout, stderr := plan.stdout, plan.stderr
@@ -356,17 +417,15 @@ func ExecuteBootstrapPlan(ctx context.Context, plan *BootstrapPlan, observer Ins
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	report, code := runInstallExecution(plan.options, stdout, stderr)
+	report, code := runInstallExecution(ctx, plan.options, stdout, stderr, observer)
+	if err := ctx.Err(); err != nil {
+		return report, ExitPreflight, err
+	}
 	var executionErr error
 	if code != ExitOK {
 		executionErr = fmt.Errorf("bootstrap plan execution failed (exit %d)", code)
 		if report != nil && report.Error != "" {
 			executionErr = fmt.Errorf("%s: %w", report.Error, executionErr)
-		}
-	}
-	for _, action := range plan.Actions {
-		if observer != nil {
-			observer.OnActionComplete(ctx, action, executionErr)
 		}
 	}
 	if executionErr != nil {

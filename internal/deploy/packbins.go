@@ -75,9 +75,9 @@ func compiledPackRegistry() []registryEntry {
 				ArchiveFormat:           "tar.gz",
 				ArchiveBinaryCandidates: []string{"engram"},
 				AssetPatterns: map[string][]string{
-					"darwin/arm64":  {"aarch64-apple-darwin.tar.gz"},
-					"linux/amd64":   {"x86_64-unknown-linux-gnu.tar.gz"},
-					"windows/amd64": {"x86_64-pc-windows-msvc.zip"},
+					"darwin/arm64":  {"engram-{tag}-aarch64-apple-darwin.tar.gz"},
+					"linux/amd64":   {"engram-{tag}-x86_64-unknown-linux-gnu.tar.gz"},
+					"windows/amd64": {"engram-{tag}-x86_64-pc-windows-msvc.zip"},
 				},
 				BaselineSHA256: map[string]string{
 					"aarch64-apple-darwin.tar.gz":     "03805de09126c86b0f433ecbc57e207473b3ac1699cbfc7ceddd2e9b1748a817",
@@ -172,8 +172,32 @@ func compiledPackRegistry() []registryEntry {
 	}
 }
 
+func packRegistryForExecution(opts InstallOptions, selectedPacks []string) ([]registryEntry, error) {
+	if opts.planned == nil {
+		return loadPackRegistry(opts.HomePath)
+	}
+	entries := make([]registryEntry, 0, len(selectedPacks))
+	for _, selected := range selectedPacks {
+		packID := strings.TrimSpace(selected)
+		if packID == "graphtor-docs" {
+			packID = "kbdb"
+		}
+		dist, ok := opts.planned.RuntimeDistribution[packID]
+		entry := registryEntry{ID: packID}
+		if ok {
+			frozen := cloneRuntimeDistribution(dist)
+			entry.RuntimeDistribution = &frozen
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
 // ProvisionSelectedPackBinaries verifies or installs selected capability-pack executables under <workspace>/.bin.
 func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts InstallOptions, selectedPacks []string) ([]ProvisionedBinaryReport, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	workspaceAbs, err := filepath.Abs(workspace)
 	if err != nil {
 		return nil, err
@@ -181,7 +205,10 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 	if info, statErr := os.Lstat(workspaceAbs); statErr != nil || backlogroot.IsSymlinkOrReparsePoint(workspaceAbs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 		return nil, fmt.Errorf("%w: workspace %s is not a safe directory", ops.ErrPathEscape, workspaceAbs)
 	}
-	entries, err := loadPackRegistry(opts.HomePath)
+	if _, err := EnsureWorkspaceRuntimeIgnoreRules(workspaceAbs, ""); err != nil {
+		return nil, fmt.Errorf("verify runtime ignore rules before pack provisioning: %w", err)
+	}
+	entries, err := packRegistryForExecution(opts, selectedPacks)
 	if err != nil {
 		return nil, err
 	}
@@ -219,6 +246,9 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 	seen := make(map[string]bool)
 	var reports []ProvisionedBinaryReport
 	for _, selected := range selectedPacks {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		packID := strings.TrimSpace(selected)
 		if packID == "graphtor-docs" {
 			packID = "kbdb"
@@ -236,17 +266,45 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 			continue
 		}
 		dist := entry.RuntimeDistribution
-		presentPath, present, probeErr := findContainedPackBinary(workspaceAbs, dist)
+		presentPath, present, probeErr := findContainedPackBinaryContext(ctx, workspaceAbs, dist)
 		if probeErr != nil {
 			return nil, fmt.Errorf("probe %s binary: %w", packID, probeErr)
 		}
 		var installedVersion string
 		if present {
+			if err := ValidateExecutableHeader(presentPath, runtime.GOOS); err != nil {
+				return nil, fmt.Errorf("validate present %s executable %s: %w", packID, presentPath, err)
+			}
 			installedVersion, err = probePackBinaryVersion(ctx, workspaceAbs, presentPath)
 			if err != nil {
 				return nil, fmt.Errorf("probe %s %s: %w", packID, presentPath, err)
 			}
 			if bundle.CompareSemver(installedVersion, dist.MinSupportedVersion) >= 0 {
+				target := filepath.Join(binDir, platformPackExecutableName(dist.BinaryName))
+				if filepath.Clean(target) != filepath.Clean(presentPath) {
+					if err := ValidateExecutableHeader(presentPath, runtime.GOOS); err != nil {
+						return nil, fmt.Errorf("validate retained %s executable %s: %w", packID, presentPath, err)
+					}
+					adoptDir := filepath.Join(stagingRoot, fmt.Sprintf("adopt-%s-%d", packID, time.Now().UnixNano()))
+					if err := os.MkdirAll(adoptDir, 0o755); err != nil {
+						return nil, err
+					}
+					staged := filepath.Join(adoptDir, platformPackExecutableName(dist.BinaryName))
+					if err := copyFile(presentPath, staged, 0o755); err != nil {
+						_ = os.RemoveAll(adoptDir)
+						return nil, err
+					}
+					replaced, activateErr := ActivateSidecarBinaryLocked(binDir, dist.BinaryName, staged)
+					_ = os.RemoveAll(adoptDir)
+					if activateErr != nil {
+						return nil, activateErr
+					}
+					reports = append(reports, ProvisionedBinaryReport{
+						Pack: packID, BinaryPath: target, Version: installedVersion,
+						Action: "adopt-retained", RestartRequired: replaced,
+					})
+					continue
+				}
 				reports = append(reports, ProvisionedBinaryReport{
 					Pack: packID, BinaryPath: presentPath, Version: installedVersion, Action: "retain-present",
 				})
@@ -315,6 +373,49 @@ func candidatePackPaths(workspace string, dist *RuntimeDistribution) []string {
 	return out
 }
 
+func safePackCandidate(workspace, rel string) (string, bool, error) {
+	workspaceAbs, err := filepath.Abs(workspace)
+	if err != nil {
+		return "", false, err
+	}
+	rootInfo, err := os.Lstat(workspaceAbs)
+	if err != nil {
+		return "", false, err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(workspaceAbs) ||
+		rootInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !rootInfo.IsDir() {
+		return "", false, fmt.Errorf("%w: pack probe workspace %s is not a safe directory", ops.ErrPathEscape, workspaceAbs)
+	}
+	candidate, err := ops.ResolveContainedPath(workspaceAbs, rel)
+	if err != nil {
+		return "", false, err
+	}
+	parts := strings.FieldsFunc(filepath.Clean(rel), func(r rune) bool {
+		return r == '/' || r == '\\'
+	})
+	current := workspaceAbs
+	for i, part := range parts {
+		current = filepath.Join(current, part)
+		info, statErr := os.Lstat(current)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			return "", false, nil
+		}
+		if statErr != nil {
+			return "", false, statErr
+		}
+		if backlogroot.IsSymlinkOrReparsePoint(current) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return "", false, fmt.Errorf("%w: pack probe path %s traverses a symlink or reparse point", ops.ErrPathEscape, rel)
+		}
+		if i < len(parts)-1 && !info.IsDir() {
+			return "", false, fmt.Errorf("%w: pack probe ancestor %s is not a directory", ops.ErrPathEscape, current)
+		}
+		if i == len(parts)-1 && !info.Mode().IsRegular() {
+			return "", false, fmt.Errorf("%w: pack binary %s is not a regular file", ops.ErrPathEscape, rel)
+		}
+	}
+	return candidate, true, nil
+}
+
 func gitTracksPackCandidate(ctx context.Context, workspace, rel string) (bool, error) {
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist:      []string{"git"},
@@ -341,22 +442,19 @@ func gitTracksPackCandidate(ctx context.Context, workspace, rel string) (bool, e
 }
 
 func findContainedPackBinary(workspace string, dist *RuntimeDistribution) (string, bool, error) {
+	return findContainedPackBinaryContext(context.Background(), workspace, dist)
+}
+
+func findContainedPackBinaryContext(ctx context.Context, workspace string, dist *RuntimeDistribution) (string, bool, error) {
 	for _, rel := range candidatePackPaths(workspace, dist) {
-		candidate, err := ops.ResolveContainedPath(workspace, rel)
+		candidate, found, err := safePackCandidate(workspace, rel)
 		if err != nil {
 			return "", false, err
 		}
-		info, statErr := os.Lstat(candidate)
-		if errors.Is(statErr, fs.ErrNotExist) {
+		if !found {
 			continue
 		}
-		if statErr != nil {
-			return "", false, statErr
-		}
-		if backlogroot.IsSymlinkOrReparsePoint(candidate) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
-			return "", false, fmt.Errorf("%w: pack binary %s is not a regular non-linked file", ops.ErrPathEscape, rel)
-		}
-		tracked, err := gitTracksPackCandidate(context.Background(), workspace, rel)
+		tracked, err := gitTracksPackCandidate(ctx, workspace, rel)
 		if err != nil {
 			return "", false, err
 		}
@@ -364,6 +462,19 @@ func findContainedPackBinary(workspace string, dist *RuntimeDistribution) (strin
 			return "", false, fmt.Errorf("tracked-binary refused: %s", rel)
 		}
 		return candidate, true, nil
+	}
+	return "", false, nil
+}
+
+func inspectContainedPackBinary(workspace string, dist *RuntimeDistribution) (string, bool, error) {
+	for _, rel := range candidatePackPaths(workspace, dist) {
+		candidate, found, err := safePackCandidate(workspace, rel)
+		if err != nil {
+			return "", false, err
+		}
+		if found {
+			return candidate, true, nil
+		}
 	}
 	return "", false, nil
 }
@@ -565,25 +676,25 @@ func resolvePackRelease(ctx context.Context, opts InstallOptions, dist *RuntimeD
 	}
 	if status == http.StatusOK {
 		if selected, ok := choosePackRelease(releases, dist.MinSupportedVersion); ok {
-			return selected, false, nil
+			return selected, strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
 		}
 	}
 	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
-		return synthesizePackRelease(opts, dist), opts.PackReleaseBaseURL == "", nil
+		return synthesizePackRelease(opts, dist), strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
 	}
 
 	var latest packRelease
 	latestStatus, latestErr := readPackJSON(ctx, releasesURL+"/latest", opts, &latest)
 	if latestErr == nil && latestStatus == http.StatusOK && releaseQualifies(latest, dist.MinSupportedVersion) {
-		return latest, false, nil
+		return latest, strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
 	}
 
 	var baseline packRelease
 	tagStatus, tagErr := readPackJSON(ctx, releasesURL+"/tags/"+url.PathEscape(dist.BaselineTag), opts, &baseline)
 	if tagErr == nil && tagStatus == http.StatusOK && len(baseline.Assets) > 0 {
-		return baseline, opts.PackReleaseBaseURL == "", nil
+		return baseline, strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
 	}
-	return synthesizePackRelease(opts, dist), opts.PackReleaseBaseURL == "", nil
+	return synthesizePackRelease(opts, dist), strings.TrimSpace(opts.PackReleaseBaseURL) == "", nil
 }
 
 func packPatternMatches(pattern, tag, asset string) bool {

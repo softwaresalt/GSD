@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/detectors/art"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/modelrouting"
@@ -207,6 +208,14 @@ func TestTwoFileZipBundleEndToEnd(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Name() != "gsd-assets.zip" {
 		t.Fatalf("expected only gsd-assets.zip in isolated dir, got %v", entries)
 	}
+	versionedZipPath := filepath.Join(isolatedInstallDir, bundle.VersionedBundleFilename(version.Version))
+	zipRaw, err := os.ReadFile(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(versionedZipPath, zipRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	// 2. Test `gsd bundle list` directly against gsd-assets.zip
 	out.Reset()
@@ -248,9 +257,9 @@ func TestTwoFileZipBundleEndToEnd(t *testing.T) {
 		t.Fatalf("expected 0 blockers and >=50 rendered templates from zip bundle, got blockers=%d rendered=%d", len(blockers), len(rendered))
 	}
 
-	// 5. Test `gsd setup-copilot-cli` and `gsd routing resolve` with GSD_HOME pointing to gsd-assets.zip
+	// 5. Test `gsd setup-copilot-cli` and `gsd routing resolve` with an exact-version GSD_HOME.
 	copilotDir := t.TempDir()
-	t.Setenv("GSD_HOME", zipPath)
+	t.Setenv("GSD_HOME", versionedZipPath)
 	t.Setenv("COPILOT_HOME", copilotDir)
 
 	out.Reset()
@@ -273,11 +282,11 @@ func TestTwoFileZipBundleEndToEnd(t *testing.T) {
 		t.Fatalf("routing resolve with zip GSD_HOME failed: rc=%d out=%s err=%s", rc, out.String(), errBuf.String())
 	}
 
-	// 6. Test native `gsd install` against a fresh workspace using only gsd-assets.zip
+	// 6. Test native `gsd install` against a fresh workspace using only the versioned bundle.
 	freshWs := t.TempDir()
 	out.Reset()
 	errBuf.Reset()
-	rc = Run([]string{"install", "--workspace", freshWs, "--preset", "full", "--register", "copilot-cli", "--home", zipPath, "--skip-pack-binaries", "--json"}, &out, &errBuf)
+	rc = Run([]string{"install", "--workspace", freshWs, "--preset", "full", "--register", "copilot-cli", "--home", versionedZipPath, "--skip-pack-binaries", "--json"}, &out, &errBuf)
 	if rc != 0 {
 		t.Fatalf("gsd install from zip bundle failed: rc=%d out=%s err=%s", rc, out.String(), errBuf.String())
 	}

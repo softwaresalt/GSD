@@ -360,12 +360,18 @@ func TestReleaseWorkflowAndInstallTuneZipProvenanceContract(t *testing.T) {
 		"actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b",
 		`./dist/gsd-linux-amd64 bundle build --source . --output "dist/gsd-assets-v${{ steps.version.outputs.version }}.zip"`,
 		`cp "dist/gsd-assets-v${{ steps.version.outputs.version }}.zip" dist/gsd-assets.zip`,
+		"Smoke-verify built gsd-assets bundle and offline single-binary bootstrap",
+		"GOOS=linux GOARCH=amd64 go build -trimpath -o dist/gsd-linux-amd64 ./cmd/gsd",
+		"GOOS=darwin GOARCH=arm64 go build -trimpath -o dist/gsd-darwin-arm64 ./cmd/gsd",
+		"GOOS=windows GOARCH=amd64 go build -trimpath -o dist/gsd-windows-amd64.exe ./cmd/gsd",
+		`"$smoke_ws/.bin/gsd" home`,
+		`test "$resolved_home" = "$smoke_ws/.bin/gsd-assets-v$VERSION.zip"`,
 		"SHA256SUMS",
 		"sha256sum -c SHA256SUMS",
 	}
 	for _, snip := range requiredWorkflowSnippets {
 		if !strings.Contains(wf, snip) {
-			t.Errorf("227.004-T:TestReleaseWorkflowAndInstallTuneZipProvenanceContract: release.yml missing required snippet %q", snip)
+			t.Errorf("251-S-A33:TestReleaseWorkflowAndInstallTuneZipProvenanceContract: release.yml missing required snippet %q", snip)
 		}
 	}
 	if strings.Contains(wf, "id-token: write") {

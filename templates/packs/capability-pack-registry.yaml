@@ -50,9 +50,9 @@ packs:
       archive_format: "tar.gz"
       archive_binary_candidates: ["engram"]
       asset_patterns:
-        darwin/arm64: ["aarch64-apple-darwin.tar.gz"]
-        linux/amd64: ["x86_64-unknown-linux-gnu.tar.gz"]
-        windows/amd64: ["x86_64-pc-windows-msvc.zip"]
+        darwin/arm64: ["engram-{tag}-aarch64-apple-darwin.tar.gz"]
+        linux/amd64: ["engram-{tag}-x86_64-unknown-linux-gnu.tar.gz"]
+        windows/amd64: ["engram-{tag}-x86_64-pc-windows-msvc.zip"]
       baseline_sha256:
         aarch64-apple-darwin.tar.gz: "03805de09126c86b0f433ecbc57e207473b3ac1699cbfc7ceddd2e9b1748a817"
         x86_64-pc-windows-msvc.zip: "324bc50060646c8eaba2097b2e5019807c19b8ef3d37fe4e0581de9b04357710"

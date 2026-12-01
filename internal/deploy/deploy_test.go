@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -25,7 +26,7 @@ import (
 func TestRunInstallFromZipBundle(t *testing.T) {
 	repoRoot := version.Home()
 	isolatedInstallDir := t.TempDir()
-	zipPath := filepath.Join(isolatedInstallDir, bundle.DefaultBundleFilename)
+	zipPath := filepath.Join(isolatedInstallDir, bundle.VersionedBundleFilename(version.Version))
 	if _, err := bundle.BuildZip(repoRoot, zipPath); err != nil {
 		t.Fatalf("BuildZip failed: %v", err)
 	}
@@ -908,5 +909,127 @@ func TestLoadEnvLocalRejectsCaseFoldedProcessOverrides(t *testing.T) {
 				t.Fatalf("expected %s to be refused", key)
 			}
 		})
+	}
+}
+
+func TestEnsureWorkspaceRuntimeIgnoreRulesRestoresEffectiveExclusions(t *testing.T) {
+	ws := t.TempDir()
+	runGit := exec.Command("git", "init", ws)
+	if out, err := runGit.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	var raw strings.Builder
+	for _, rule := range runtimeIgnoreRules {
+		raw.WriteString(rule)
+		raw.WriteByte('\n')
+	}
+	raw.WriteString("!/.env.local\n")
+	if err := os.WriteFile(filepath.Join(ws, ".gitignore"), []byte(raw.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureWorkspaceRuntimeIgnoreRules(ws, ""); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "check-ignore", "--no-index", "-q", "--", ".env.local")
+	cmd.Dir = ws
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("effective .env.local exclusion is not restored: %v\n%s", err, mustReadFile(t, filepath.Join(ws, ".gitignore")))
+	}
+}
+
+func mustReadFile(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestRunInstallForcePreservesCompatibilityConfig(t *testing.T) {
+	home := t.TempDir()
+	zipPath := filepath.Join(home, bundle.VersionedBundleFilename(version.Version))
+	if _, err := bundle.BuildZip(version.Home(), zipPath); err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	gsdDir := filepath.Join(ws, ".gsd")
+	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	original := `# operator-owned compatibility
+schema_version: "1.5.0"
+preset: starter
+capability_packs: []
+backlog:
+  verified_cascade_minor_lines: []
+  min_cascade_version: "1.14.0"
+  verified_minor_lines: ["1.14"]
+  engine_compatibility:
+    min_version: "1.14.0"
+model_routing:
+  stage:
+    model_family: operator-family
+`
+	configPath := filepath.Join(gsdDir, "config.yaml")
+	if err := os.WriteFile(configPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errBuf bytes.Buffer
+	rep, code := RunInstall(InstallOptions{
+		Workspace: ws, Preset: "full", Register: "none", HomePath: zipPath,
+		Force: true, SkipPackBinaries: true,
+	}, &out, &errBuf)
+	if code != ExitOK || rep == nil {
+		t.Fatalf("force install code=%d rep=%+v err=%s", code, rep, errBuf.String())
+	}
+	raw := mustReadFile(t, configPath)
+	for _, want := range []string{
+		"# operator-owned compatibility",
+		`schema_version: "1.5.0"`,
+		"verified_cascade_minor_lines: []",
+		`min_cascade_version: "1.14.0"`,
+		`verified_minor_lines: ["1.14"]`,
+		"engine_compatibility:",
+		`min_version: "1.14.0"`,
+		"model_routing:",
+		"model_family: operator-family",
+	} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("force install lost compatibility setting %q:\n%s", want, raw)
+		}
+	}
+}
+
+func TestRunInstallForcePropagatesConfigBackupFailure(t *testing.T) {
+	home := t.TempDir()
+	zipPath := filepath.Join(home, bundle.VersionedBundleFilename(version.Version))
+	if _, err := bundle.BuildZip(version.Home(), zipPath); err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	gsdDir := filepath.Join(ws, ".gsd")
+	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(gsdDir, "config.yaml")
+	const original = "schema_version: \"1.5.0\"\npreset: starter\ncapability_packs: []\n"
+	if err := os.WriteFile(configPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gsdDir, "backups"), []byte("blocks backup directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	rep, code := RunInstall(InstallOptions{
+		Workspace: ws, Preset: "full", Register: "none", HomePath: zipPath,
+		Force: true, SkipPackBinaries: true,
+	}, &out, &errBuf)
+	if code != ExitScaffold || rep == nil || rep.Status != "failed" {
+		t.Fatalf("backup failure code=%d rep=%+v err=%s", code, rep, errBuf.String())
+	}
+	if got := mustReadFile(t, configPath); got != original {
+		t.Fatalf("config changed despite backup failure:\n%s", got)
 	}
 }

@@ -187,3 +187,60 @@ func TestScaffoldWorkspaceSurfacesQuotesCopilotConfig(t *testing.T) {
 		t.Fatalf("copilot args not shell-escaped:\nPS=%s\nSH=%s", ps1, sh)
 	}
 }
+
+func TestScaffoldMCPConfigPreservesPrivateModeAndBackupMode(t *testing.T) {
+	ws := t.TempDir()
+	opts := InstallOptions{Register: "none"}
+	mcpPath := filepath.Join(ws, ".mcp.json")
+	original := []byte("{\n  \"mcpServers\": {\n    \"custom\": {\n      \"command\": \"keep\"\n    }\n  }\n}\n")
+	if err := os.WriteFile(mcpPath, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(mcpPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := scaffoldMCPConfig(ws, opts, []string{"agent-engram"}); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(mcpPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("merged .mcp.json mode=%o, want 0600", info.Mode().Perm())
+		}
+	}
+
+	opts.Force = true
+	if err := scaffoldMCPConfig(ws, opts, []string{"agent-engram", "kbdb"}); err != nil {
+		t.Fatal(err)
+	}
+	matches, err := filepath.Glob(filepath.Join(ws, ".gsd", "backups", "*", ".mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) == 0 {
+		t.Fatal("force MCP merge did not create a backup")
+	}
+	backup := matches[len(matches)-1]
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(backup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("MCP backup mode=%o, want 0600", info.Mode().Perm())
+		}
+		info, err = os.Stat(mcpPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("forced .mcp.json mode=%o, want 0600", info.Mode().Perm())
+		}
+	}
+}

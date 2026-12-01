@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,6 +86,9 @@ func ValidateRuntimeManifest(rm RuntimeManifest) error {
 	if rm.ReleaseTag == "" || !IsValidSemver(rm.ReleaseTag) {
 		return fmt.Errorf("%w: invalid release_tag %q", ErrRuntimeManifestInvalid, rm.ReleaseTag)
 	}
+	if NormalizeSemver(rm.ReleaseTag) != NormalizeSemver(rm.ActiveVersion) {
+		return fmt.Errorf("%w: release_tag %q does not match active_version %q", ErrRuntimeManifestInvalid, rm.ReleaseTag, rm.ActiveVersion)
+	}
 	if !isCleanSingleFilename(rm.ExecutablePath) {
 		return fmt.Errorf("%w: invalid executable_path %q", ErrRuntimeManifestInvalid, rm.ExecutablePath)
 	}
@@ -113,6 +117,110 @@ func ValidateRuntimeManifest(rm RuntimeManifest) error {
 		if !IsValidSemver(ib.Version) || !isCleanSingleFilename(ib.Path) || !strings.HasSuffix(strings.ToLower(ib.Path), ".zip") || !isValidSHA256Hex(ib.SHA256) {
 			return fmt.Errorf("%w: invalid installed_bundles entry %+v", ErrRuntimeManifestInvalid, ib)
 		}
+	}
+	return nil
+}
+
+// ValidateExecutableHeader verifies platform magic headers and a non-truncated executable size.
+func ValidateExecutableHeader(path, goos string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(path) ||
+		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing non-regular executable %s", path)
+	}
+	if info.Size() < 4096 {
+		return fmt.Errorf("executable size %d < 4096 bytes", info.Size())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	var raw [4]byte
+	if _, err := io.ReadFull(f, raw[:]); err != nil {
+		return err
+	}
+	isPE := raw[0] == 'M' && raw[1] == 'Z'
+	isELF := raw[0] == 0x7f && raw[1] == 'E' && raw[2] == 'L' && raw[3] == 'F'
+	isMachO := (raw[0] == 0xfe && raw[1] == 0xed && raw[2] == 0xfa && (raw[3] == 0xce || raw[3] == 0xcf)) ||
+		((raw[0] == 0xce || raw[0] == 0xcf) && raw[1] == 0xfa && raw[2] == 0xed && raw[3] == 0xfe) ||
+		(raw[0] == 0xca && raw[1] == 0xfe && raw[2] == 0xba && raw[3] == 0xbe) ||
+		(raw[0] == 0xbe && raw[1] == 0xba && raw[2] == 0xfe && raw[3] == 0xca)
+	switch strings.ToLower(strings.TrimSpace(goos)) {
+	case "windows":
+		if !isPE {
+			return errors.New("missing Windows MZ header")
+		}
+	case "linux":
+		if !isELF {
+			return errors.New("missing Linux ELF header")
+		}
+	case "darwin":
+		if !isMachO {
+			return errors.New("missing macOS Mach-O header")
+		}
+	default:
+		if !isPE && !isELF && !isMachO {
+			return errors.New("unrecognized executable header")
+		}
+	}
+	return nil
+}
+
+func fileSHA256Hex(p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ValidateRuntimeManifestPair verifies the active manifest's archive and executable provenance.
+func ValidateRuntimeManifestPair(dir string, rm RuntimeManifest) error {
+	if err := ValidateRuntimeManifest(rm); err != nil {
+		return err
+	}
+	archivePath := filepath.Join(dir, rm.BundlePath)
+	if err := rejectSymlinkOrNonRegularZipCandidate(archivePath); err != nil {
+		return fmt.Errorf("%w: %v", ErrRuntimeManifestInvalid, err)
+	}
+	if !IsZipPath(archivePath) {
+		return fmt.Errorf("%w: active bundle %s is missing or invalid", ErrRuntimeManifestInvalid, rm.BundlePath)
+	}
+	bundleSHA, err := fileSHA256Hex(archivePath)
+	if err != nil {
+		return fmt.Errorf("%w: hash active bundle: %v", ErrRuntimeManifestInvalid, err)
+	}
+	if !strings.EqualFold(bundleSHA, rm.BundleSHA256) {
+		return fmt.Errorf("%w: active bundle SHA-256 mismatch", ErrRuntimeManifestInvalid)
+	}
+	executablePath := filepath.Join(dir, rm.ExecutablePath)
+	executableInfo, err := os.Lstat(executablePath)
+	if err != nil {
+		return fmt.Errorf("%w: stat active executable: %v", ErrRuntimeManifestInvalid, err)
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(executablePath) ||
+		executableInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
+		!executableInfo.Mode().IsRegular() {
+		return fmt.Errorf("%w: active executable %s is not a regular non-linked file", ErrRuntimeManifestInvalid, rm.ExecutablePath)
+	}
+	executableSHA, err := fileSHA256Hex(executablePath)
+	if err != nil {
+		return fmt.Errorf("%w: hash active executable: %v", ErrRuntimeManifestInvalid, err)
+	}
+	if !strings.EqualFold(executableSHA, rm.ExecutableSHA256) {
+		return fmt.Errorf("%w: active executable SHA-256 mismatch", ErrRuntimeManifestInvalid)
+	}
+	if err := ValidateExecutableHeader(executablePath, runtime.GOOS); err != nil {
+		return fmt.Errorf("%w: active executable header is invalid: %v", ErrRuntimeManifestInvalid, err)
 	}
 	return nil
 }
@@ -281,6 +389,17 @@ func ValidateCompleteness(b *Bundle) error {
 		"templates/packs/capability-pack-registry.yaml",
 		"schemas/harness-config.schema.json",
 		"schemas/harness-manifest.schema.json",
+		"templates/scripts/.env.local.tmpl",
+		"templates/scripts/start.ps1.tmpl",
+		"templates/scripts/start.sh.tmpl",
+		".github/agents/auto-mergeinstall.agent.md",
+		".github/agents/auto-tune.agent.md",
+		".github/skills/workspace-discovery/SKILL.md",
+		".github/skills/install-harness/SKILL.md",
+		".github/skills/tune-harness/SKILL.md",
+		".github/skills/verify-harness/SKILL.md",
+		".github/prompts/install-harness.prompt.md",
+		".github/prompts/tune-harness.prompt.md",
 		"AGENTS.md",
 		"README.md",
 	}
@@ -411,6 +530,23 @@ func ValidateDirectArchiveForVersion(zipPath, wantVersion string) (string, error
 			if !strings.EqualFold(aliasSHA, rm.BundleSHA256) {
 				return "", ErrRuntimeManifestInvalid
 			}
+			if err := ValidateRuntimeManifestPair(dir, rm); err != nil {
+				return "", err
+			}
+		} else if wantVer != "" && NormalizeSemver(rm.ActiveVersion) == wantVer && filepath.Base(rm.BundlePath) == base {
+			if err := ValidateRuntimeManifestPair(dir, rm); err != nil {
+				return "", err
+			}
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", ErrRuntimeManifestInvalid
+	}
+	if wantVer != "" {
+		if _, ok := ParseVersionedBundleFilename(zipPath); !ok {
+			manifestPath = filepath.Join(dir, RuntimeManifestFilename)
+			if _, err := os.Lstat(manifestPath); errors.Is(err, fs.ErrNotExist) {
+				return "", ErrBundleVersionMismatch
+			}
 		}
 	}
 	return zipPath, nil
@@ -481,6 +617,9 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 			return "", ErrRuntimeManifestInvalid
 		}
 		if wantVer == "" || wantVer == activeVer {
+			if err := ValidateRuntimeManifestPair(dir, rm); err != nil {
+				return "", err
+			}
 			return activeBundleAbs, nil
 		}
 		sideBySide := filepath.Join(dir, VersionedBundleFilename(wantVer))
@@ -520,8 +659,11 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 		if err := rejectSymlinkOrNonRegularZipCandidate(cand); err != nil {
 			return "", err
 		}
-		if IsZipPath(cand) {
+		if IsZipPath(cand) && wantVer == "" {
 			return cand, nil
+		}
+		if IsZipPath(cand) && wantVer != "" {
+			continue
 		}
 	}
 	return "", nil
