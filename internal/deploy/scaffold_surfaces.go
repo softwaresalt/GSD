@@ -93,14 +93,29 @@ func backupScaffoldTarget(workspace, rel, target string) error {
 	if err != nil {
 		return err
 	}
-	info, err := os.Lstat(target)
+	backupDir := filepath.Dir(backup)
+	backupRoot, err := scaffoldTarget(workspace, filepath.Join(".gsd", "backups"))
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(backup), 0o755); err != nil {
+	parts := strings.FieldsFunc(filepath.ToSlash(filepath.Clean(strings.TrimPrefix(backupDir, backupRoot))), func(r rune) bool { return r == '/' })
+	current := backupRoot
+	if err := os.MkdirAll(current, 0o700); err != nil {
 		return err
 	}
-	return ops.AtomicWriteFile(backup, raw, info.Mode().Perm())
+	if err := os.Chmod(current, 0o700); err != nil {
+		return err
+	}
+	for _, part := range parts {
+		current = filepath.Join(current, part)
+		if err := os.MkdirAll(current, 0o700); err != nil {
+			return err
+		}
+		if err := os.Chmod(current, 0o700); err != nil {
+			return err
+		}
+	}
+	return ops.AtomicWriteFile(backup, raw, 0o600)
 }
 
 func renderScaffoldTemplate(raw []byte, vars map[string]string) ([]byte, error) {
@@ -155,9 +170,7 @@ func writeScaffoldFile(workspace, rel string, raw []byte, mode os.FileMode, forc
 		if err != nil {
 			return false, err
 		}
-		if info.Mode().Perm()&0o077 == 0 {
-			liveMode = info.Mode().Perm()
-		}
+		liveMode = info.Mode().Perm() & mode
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return false, err
@@ -191,9 +204,7 @@ func mergeScaffoldFile(workspace, rel string, raw []byte, mode os.FileMode, forc
 		if err != nil {
 			return false, err
 		}
-		if info.Mode().Perm()&0o077 == 0 {
-			liveMode = info.Mode().Perm()
-		}
+		liveMode = info.Mode().Perm() & mode
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return false, err
@@ -544,7 +555,7 @@ func ScaffoldWorkspaceSurfaces(ctx context.Context, workspace, homePath string, 
 	if backlogroot.IsSymlinkOrReparsePoint(workspaceAbs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 		return fmt.Errorf("%w: workspace is not a safe directory", ops.ErrPathEscape)
 	}
-	if _, err := EnsureWorkspaceRuntimeIgnoreRules(workspaceAbs, ""); err != nil {
+	if _, err := EnsureWorkspaceRuntimeIgnoreRulesContext(ctx, workspaceAbs, ""); err != nil {
 		return fmt.Errorf("verify runtime ignore rules before scaffold writes: %w", err)
 	}
 	projectName := filepath.Base(workspaceAbs)

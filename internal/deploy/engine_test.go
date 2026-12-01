@@ -70,7 +70,7 @@ func TestBootstrapPlanDryRunActionParity(t *testing.T) {
 	if len(plan.Actions) == 0 {
 		t.Fatalf("%s: plan contains no actions", marker)
 	}
-	plan.options.PackAuthToken = "synthetic-secret-token"
+	plan.PackAuthToken = "synthetic-secret-token"
 	raw, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +132,7 @@ func TestBootstrapPlanExplicitPacksBypassPrompterAndFailOnMissingDistribution(t 
 	prompter := &mockChecklistPrompter{err: errors.New("must not run")}
 	plan, code, err := BuildBootstrapPlan(context.Background(), inspection, InstallOptions{
 		Workspace: inspection.Workspace, Preset: "full", Register: "none",
-		Packs: "backlogit",
+		Packs: "backlogit", SkipPackBinaries: true,
 	}, prompter)
 	if err == nil || plan != nil || code != ExitBootstrap {
 		t.Fatalf("missing runtime distribution plan=%+v code=%d err=%v", plan, code, err)
@@ -253,7 +253,7 @@ func TestBootstrapPlanExecutionUsesFrozenRuntimeDistribution(t *testing.T) {
 	if err != nil || code != ExitOK {
 		t.Fatalf("build code=%d err=%v", code, err)
 	}
-	_, err = ProvisionSelectedPackBinaries(context.Background(), ws, plan.options, plan.SelectedPacks)
+	_, err = ProvisionSelectedPackBinaries(context.Background(), ws, plan.installOptions(), plan.SelectedPacks)
 	if err == nil || !strings.Contains(err.Error(), "minimum 9.9.9") {
 		t.Fatalf("execution did not use frozen distribution: %v", err)
 	}
@@ -336,5 +336,83 @@ func TestInspectWorkspaceDefersInstallerInputValidationToActivation(t *testing.T
 	if err == nil || code != ExitBootstrap ||
 		!strings.Contains(err.Error(), "templates/foundation/AGENTS.md.tmpl") {
 		t.Fatalf("activation did not enforce complete installer bundle: code=%d err=%v", code, err)
+	}
+}
+
+func TestBootstrapPlanRevalidatesFrozenSourceProvenance(t *testing.T) {
+	ws := t.TempDir()
+	home := t.TempDir()
+	template := filepath.Join(home, "templates", "harness-config.yaml.tmpl")
+	if err := os.MkdirAll(filepath.Dir(template), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(template, []byte("schema_version: 1.3.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	provenance, err := captureBootstrapSourceProvenance(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := &BootstrapPlan{
+		SchemaVersion: "1.0.0", Workspace: ws, GSDHome: home,
+		GSDHomeProvenance: provenance, Preset: "starter", Register: "none",
+		AcquisitionPolicy: AcquisitionPolicy{}, Actions: nil,
+	}
+	if err := sealBootstrapPlan(plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(template, []byte("schema_version: 9.9.9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, code, err := ExecuteBootstrapPlan(context.Background(), plan, nil)
+	if err == nil || code != ExitBootstrap || !strings.Contains(err.Error(), "source changed") {
+		t.Fatalf("tampered source code=%d err=%v", code, err)
+	}
+}
+
+func TestBootstrapPlanEmptySourceAndApprovedActionsFailClosed(t *testing.T) {
+	ws := t.TempDir()
+	plan := &BootstrapPlan{
+		SchemaVersion: "1.0.0", Workspace: ws, Preset: "starter", Register: "none",
+		AcquisitionPolicy: AcquisitionPolicy{}, Actions: []PlannedBootstrapAction{{
+			Name: "unknown-action",
+		}},
+	}
+	if _, code, err := ExecuteBootstrapPlan(context.Background(), plan, nil); err == nil || code != ExitPreflight {
+		t.Fatalf("unknown action code=%d err=%v", code, err)
+	}
+
+	plan.Actions = nil
+	plan.DryRun = true
+	plan.stdout, plan.stderr = io.Discard, io.Discard
+	if err := sealBootstrapPlan(plan); err != nil {
+		t.Fatal(err)
+	}
+	report, code, err := ExecuteBootstrapPlan(context.Background(), plan, nil)
+	if err != nil || code != ExitOK || report == nil {
+		t.Fatalf("empty-source nil-action execution code=%d report=%+v err=%v", code, report, err)
+	}
+	if plan.GSDHome != "" || plan.GSDHomeProvenance != nil {
+		t.Fatalf("empty source was fabricated: home=%q provenance=%+v", plan.GSDHome, plan.GSDHomeProvenance)
+	}
+}
+
+func TestBootstrapPlanRejectsPostSealMutation(t *testing.T) {
+	opts := InstallOptions{
+		Workspace: t.TempDir(), Preset: "starter", Register: "none",
+		HomePath: version.Home(), DryRun: true, SkipPackBinaries: true,
+	}
+	inspection, code, err := InspectWorkspace(context.Background(), opts)
+	if err != nil || code != ExitOK {
+		t.Fatalf("inspect code=%d err=%v", code, err)
+	}
+	plan, code, err := BuildBootstrapPlan(context.Background(), inspection, opts, NonInteractiveChecklistPrompter{})
+	if err != nil || code != ExitOK {
+		t.Fatalf("build code=%d err=%v", code, err)
+	}
+	plan.Force = !plan.Force
+	if _, code, err := ExecuteBootstrapPlan(context.Background(), plan, nil); err == nil ||
+		code != ExitPreflight || !strings.Contains(err.Error(), "changed after sealing") {
+		t.Fatalf("post-seal mutation code=%d err=%v", code, err)
 	}
 }

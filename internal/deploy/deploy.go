@@ -379,8 +379,11 @@ var runtimeIgnoreRules = []string{
 	".gsd/runtime/",
 }
 
-func verifyEffectiveRuntimeIgnoreRules(wsAbs string) (bool, error) {
-	repo, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+func verifyEffectiveRuntimeIgnoreRulesContext(ctx context.Context, wsAbs string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	repo, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "rev-parse", "--is-inside-work-tree"},
 		Dir:            wsAbs,
@@ -402,12 +405,21 @@ func verifyEffectiveRuntimeIgnoreRules(wsAbs string) (bool, error) {
 		return true, nil
 	}
 	for _, rel := range []string{
-		".bin/gsd", ".bin/gsd.exe", ".env", ".env.local",
+		".bin/gsd", ".bin/gsd.exe",
+		".bin/" + bundle.DefaultBundleFilename,
+		".bin/" + bundle.VersionedBundleFilename(version.Version),
+		".bin/" + bundle.RuntimeManifestFilename,
+		".bin/" + bundle.ActivationIntentFilename,
+		".gsd/gsd", ".gsd/gsd.exe",
+		".gsd/" + bundle.DefaultBundleFilename,
+		".gsd/" + bundle.VersionedBundleFilename(version.Version),
+		".gsd/" + bundle.RuntimeManifestFilename,
+		".env", ".env.local",
 		".gsd/backups/probe", ".gsd/runtime/probe", ".gsd/runtime-manifest.json",
 	} {
-		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 			Allowlist:      []string{"git"},
-			Argv:           []string{"git", "check-ignore", "--no-index", "-q", "--", filepath.ToSlash(rel)},
+			Argv:           []string{"git", "check-ignore", "-q", "--", filepath.ToSlash(rel)},
 			Dir:            wsAbs,
 			Env:            ChildGitEnv(),
 			WorkspaceRoot:  wsAbs,
@@ -428,7 +440,10 @@ func verifyEffectiveRuntimeIgnoreRules(wsAbs string) (bool, error) {
 }
 
 // EnsureWorkspaceRuntimeIgnoreRules idempotently writes the # gsd-runtime-ignore block to .gitignore or .git/info/exclude.
-func EnsureWorkspaceRuntimeIgnoreRules(wsAbs, excludeMode string) (string, error) {
+func EnsureWorkspaceRuntimeIgnoreRulesContext(ctx context.Context, wsAbs, excludeMode string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if info, err := os.Lstat(wsAbs); err != nil || backlogroot.IsSymlinkOrReparsePoint(wsAbs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 		return "", fmt.Errorf("workspace root %s is not a safe directory", wsAbs)
 	}
@@ -461,21 +476,18 @@ func EnsureWorkspaceRuntimeIgnoreRules(wsAbs, excludeMode string) (string, error
 			missing = append(missing, rule)
 		}
 	}
-	appendRules := func(rules []string) error {
+	prependRules := func(rules []string) error {
 		if len(rules) == 0 {
 			return nil
 		}
 		var b strings.Builder
-		b.WriteString(existing)
-		if existing != "" && !strings.HasSuffix(existing, "\n") {
-			b.WriteByte('\n')
-		}
-		if existing != "" && !lineSet["# gsd-runtime-ignore"] {
-			b.WriteByte('\n')
-		}
 		for _, rule := range rules {
 			b.WriteString(rule)
 			b.WriteByte('\n')
+		}
+		if existing != "" {
+			b.WriteByte('\n')
+			b.WriteString(existing)
 		}
 		existing = b.String()
 		if err := ops.AtomicWriteFile(target, []byte(existing), 0o644); err != nil {
@@ -483,27 +495,21 @@ func EnsureWorkspaceRuntimeIgnoreRules(wsAbs, excludeMode string) (string, error
 		}
 		return nil
 	}
-	if err := appendRules(missing); err != nil {
+	if err := prependRules(missing); err != nil {
 		return "", err
 	}
-	effective, err := verifyEffectiveRuntimeIgnoreRules(wsAbs)
+	effective, err := verifyEffectiveRuntimeIgnoreRulesContext(ctx, wsAbs)
 	if err != nil {
 		return "", err
 	}
 	if !effective {
-		lineSet = make(map[string]bool)
-		if err := appendRules(runtimeIgnoreRules); err != nil {
-			return "", err
-		}
-		effective, err = verifyEffectiveRuntimeIgnoreRules(wsAbs)
-		if err != nil {
-			return "", err
-		}
-		if !effective {
-			return "", errors.New("runtime ignore rules are not effective after reassertion")
-		}
+		return "", errors.New("runtime ignore rules are not effective; refusing to override operator negations")
 	}
 	return target, nil
+}
+
+func EnsureWorkspaceRuntimeIgnoreRules(wsAbs, excludeMode string) (string, error) {
+	return EnsureWorkspaceRuntimeIgnoreRulesContext(context.Background(), wsAbs, excludeMode)
 }
 
 func sha256FileHex(p string) (string, error) {
@@ -513,6 +519,70 @@ func sha256FileHex(p string) (string, error) {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func inspectRegularFile(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(path) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular non-linked file", ops.ErrPathEscape, path)
+	}
+	return info, nil
+}
+
+func verifySiblingRuntimePair(zipPath, exePath, wantVer string) error {
+	zipInfo, err := inspectRegularFile(zipPath)
+	if err != nil {
+		return err
+	}
+	exeInfo, err := inspectRegularFile(exePath)
+	if err != nil {
+		return err
+	}
+	if zipInfo.Size() == 0 || exeInfo.Size() == 0 {
+		return ErrInvalidExecutableImage
+	}
+	if err := ValidateExecutableHeader(exePath, runtime.GOOS); err != nil {
+		return err
+	}
+	dir := filepath.Dir(zipPath)
+	rm, manifestErr := ReadRuntimeManifest(dir)
+	if manifestErr == nil && rm != nil &&
+		bundle.NormalizeSemver(rm.ActiveVersion) == bundle.NormalizeSemver(wantVer) &&
+		filepath.Clean(filepath.Join(dir, rm.BundlePath)) == filepath.Clean(zipPath) &&
+		filepath.Clean(filepath.Join(dir, rm.ExecutablePath)) == filepath.Clean(exePath) {
+		return nil
+	}
+	if manifestErr != nil && !errors.Is(manifestErr, fs.ErrNotExist) {
+		return fmt.Errorf("%w: runtime manifest pair rejected: %v", ErrChecksumRequired, manifestErr)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	if err != nil {
+		return fmt.Errorf("%w: sibling archive/executable pair requires runtime-manifest.json or SHA256SUMS: %v", ErrChecksumRequired, err)
+	}
+	sums := ParseSHA256Sums(raw)
+	zipDigest, err := sha256FileHex(zipPath)
+	if err != nil {
+		return err
+	}
+	exeDigest, err := sha256FileHex(exePath)
+	if err != nil {
+		return err
+	}
+	wantZip := sums[filepath.Base(zipPath)]
+	if wantZip == "" {
+		wantZip = sums[bundle.VersionedBundleFilename(wantVer)]
+	}
+	wantExe := sums[filepath.Base(exePath)]
+	if wantExe == "" {
+		wantExe = sums[platformReleaseAssetName()]
+	}
+	if !strings.EqualFold(zipDigest, wantZip) || !strings.EqualFold(exeDigest, wantExe) {
+		return ErrChecksumMismatch
+	}
+	return nil
 }
 
 func provisionWorkspaceRuntimeFromZip(gsdDir, zipSourcePath string, force bool) (*RuntimeManifest, error) {
@@ -557,17 +627,38 @@ func provisionWorkspaceRuntimeFromZip(gsdDir, zipSourcePath string, force bool) 
 			filepath.Join(srcDir, platformReleaseAssetName()),
 			filepath.Join(srcDir, exeName),
 		} {
-			if rawExe, rErr := os.ReadFile(cand); rErr == nil && len(rawExe) > 0 {
-				exeBytes = rawExe
-				break
+			if _, statErr := os.Lstat(cand); statErr != nil {
+				if errors.Is(statErr, fs.ErrNotExist) {
+					continue
+				}
+				return nil, statErr
 			}
+			if err := verifySiblingRuntimePair(zipSourcePath, cand, ver); err != nil {
+				return nil, fmt.Errorf("verify implicit runtime pair %s + %s: %w", zipSourcePath, cand, err)
+			}
+			rawExe, readErr := os.ReadFile(cand)
+			if readErr != nil {
+				return nil, readErr
+			}
+			exeBytes = rawExe
+			break
 		}
 	}
 	if len(exeBytes) == 0 {
 		if ver != bundle.NormalizeSemver(version.Version) {
 			return nil, fmt.Errorf("%w: cannot activate bundle v%s without matching v%s executable", bundle.ErrBundleVersionMismatch, ver, ver)
 		}
+		if verified, verifyErr := bundle.ValidateDirectArchiveForVersion(zipSourcePath, ver); verifyErr != nil ||
+			filepath.Clean(verified) != filepath.Clean(zipSourcePath) {
+			return nil, fmt.Errorf("%w: cannot reuse running executable without a verified archive: %v", bundle.ErrBundleAliasUnbound, verifyErr)
+		}
 		if selfExe, sErr := os.Executable(); sErr == nil {
+			if _, inspectErr := inspectRegularFile(selfExe); inspectErr != nil {
+				return nil, inspectErr
+			}
+			if err := ValidateExecutableHeader(selfExe, runtime.GOOS); err != nil {
+				return nil, err
+			}
 			if rawExe, rErr := os.ReadFile(selfExe); rErr == nil && len(rawExe) > 0 {
 				exeBytes = rawExe
 			}
@@ -594,6 +685,9 @@ func provisionWorkspaceRuntimeFromZip(gsdDir, zipSourcePath string, force bool) 
 		return nil, err
 	}
 	if err := os.WriteFile(stagedExe, exeBytes, 0o755); err != nil {
+		return nil, err
+	}
+	if err := ValidateExecutableHeader(stagedExe, runtime.GOOS); err != nil {
 		return nil, err
 	}
 	sumZip := sha256.Sum256(rawZip)
@@ -846,6 +940,13 @@ var envLineRe = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$
 
 // LoadEnvLocal loads unset KEY=VALUE pairs from <workspace>/.env.local if present.
 func LoadEnvLocal(workspace string) error {
+	return LoadEnvLocalContext(context.Background(), workspace)
+}
+
+func LoadEnvLocalContext(ctx context.Context, workspace string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	wsAbs, err := filepath.Abs(workspace)
 	if err != nil {
 		return err
@@ -871,7 +972,7 @@ func LoadEnvLocal(workspace string) error {
 	if backlogroot.IsSymlinkOrReparsePoint(p) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: .env.local is not a regular non-linked file", ops.ErrPathEscape)
 	}
-	tracked, trackedErr := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+	tracked, trackedErr := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "ls-files", "--error-unmatch", "--", ".env.local"},
 		Dir:            wsAbs,
@@ -1028,9 +1129,6 @@ func ResolveInstallHomeE(explicitHome, workspace string) (string, error) {
 	}
 	if strings.TrimSpace(workspace) != "" {
 		if z, zErr := bundle.ResolveWorkspaceArchiveForVersion(workspace, version.Version); zErr != nil {
-			if errors.Is(zErr, bundle.ErrBundleAliasUnbound) && isGSDSourceWorkspace(workspace) {
-				return workspace, nil
-			}
 			return "", zErr
 		} else if z != "" {
 			return z, nil
@@ -1200,65 +1298,9 @@ func detectPackMode(workspace, packName string, execute bool) PackDetection {
 			}
 		}
 	}
-	exePath, err := exec.LookPath(packName)
-	if err != nil || exePath == "" {
-		if packName == "kbdb" || packName == "graphtor-docs" {
-			cands := []string{
-				filepath.Join(workspace, ".kbdb", "bin", "kbdb.exe"),
-				filepath.Join(workspace, ".kbdb", "bin", "kbdb"),
-			}
-
-			if packName == "graphtor-docs" {
-				cands = append(cands,
-					filepath.Join(workspace, ".graphtor", "bin", "graphtor-docs.exe"),
-					filepath.Join(workspace, ".graphtor", "bin", "graphtor-docs"),
-				)
-			}
-			for _, cand := range cands {
-				if info, sErr := os.Stat(cand); sErr == nil && !info.IsDir() {
-					exePath = cand
-					break
-				}
-			}
-		}
-	}
-	if exePath == "" {
-		return PackDetection{
-			Pack:              packName,
-			Status:            "absent",
-			RecommendedAction: "needs-install (deferred)",
-			Selected:          "n/a",
-		}
-	}
-	if !execute {
-		return PackDetection{
-			Pack:              packName,
-			Status:            "present",
-			RecommendedAction: "verify-on-execution",
-			Selected:          "n/a",
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, exePath, "--version")
-	out, err := cmd.Output()
-	if err == nil && len(out) > 0 {
-		firstLine := strings.TrimSpace(strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")[0])
-		if firstLine != "" {
-			return PackDetection{
-				Pack:              packName,
-				Status:            "present",
-				Version:           firstLine,
-				RecommendedAction: "retain-present",
-				Selected:          "n/a",
-			}
-		}
-	}
 	return PackDetection{
-		Pack:              packName,
-		Status:            "undetectable",
-		RecommendedAction: "unsupported-undetectable",
-		Selected:          "n/a",
+		Pack: packName, Status: "absent",
+		RecommendedAction: "needs-install (deferred)", Selected: "n/a",
 	}
 }
 
@@ -1290,12 +1332,26 @@ func detectContainedTestdriveMode(workspace string, execute bool) PackDetection 
 		Allowlist: []string{"git"}, Argv: []string{"git", "ls-files", "--error-unmatch", "--", executable},
 		Dir: workspace, Env: ChildGitEnv(), WorkspaceRoot: workspace, MaxOutputBytes: 1 << 20,
 	})
-	if err == nil && tracked.ExitCode == 0 {
+	if err != nil {
+		return PackDetection{
+			Pack: "testdrive", Status: "undetectable",
+			RecommendedAction: err.Error(), Selected: "n/a",
+		}
+	}
+	switch tracked.ExitCode {
+	case 0:
 		return absent("tracked-binary refused")
+	case 1:
+	default:
+		return PackDetection{
+			Pack: "testdrive", Status: "undetectable",
+			RecommendedAction: fmt.Sprintf("git ls-files exited %d: %s", tracked.ExitCode, strings.TrimSpace(string(tracked.Stderr))),
+			Selected:          "n/a",
+		}
 	}
 	result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
 		Allowlist: []string{executable}, Argv: []string{executable, "--version"},
-		Dir: workspace, Env: ChildGitEnv(), WorkspaceRoot: workspace, MaxOutputBytes: 1 << 20,
+		Dir: workspace, Env: packProbeEnvironment(), WorkspaceRoot: workspace, MaxOutputBytes: 1 << 20,
 	})
 	if err != nil || result.ExitCode != 0 {
 		return PackDetection{Pack: "testdrive", Status: "undetectable", RecommendedAction: "unsupported-undetectable", Selected: "n/a"}
@@ -1304,17 +1360,12 @@ func detectContainedTestdriveMode(workspace string, execute bool) PackDetection 
 }
 
 func ChildGitEnv() []string {
-	env := os.Environ()
-	out := make([]string, 0, len(env))
-	for _, item := range env {
-		name, _, _ := strings.Cut(item, "=")
-		upper := strings.ToUpper(name)
-		if strings.HasPrefix(upper, "GIT_") || upper == "GSD_SESSION_ID" || upper == "GSD_SESSION_ATTEMPT" {
-			continue
-		}
-		out = append(out, item)
+	allow := map[string]bool{
+		"PATH": true, "PATHEXT": true, "SYSTEMROOT": true, "WINDIR": true,
+		"COMSPEC": true, "TEMP": true, "TMP": true, "HOME": true,
+		"USERPROFILE": true, "LANG": true, "LC_ALL": true, "OS": true,
 	}
-	return out
+	return allowlistedEnvironment(allow)
 }
 func validatePreset(preset string) bool {
 	switch preset {
@@ -1437,7 +1488,7 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 	}
 
 	if !opts.DryRun {
-		if err := LoadEnvLocal(wsAbs); err != nil {
+		if err := LoadEnvLocalContext(ctx, wsAbs); err != nil {
 			failureMessage = err.Error()
 			_, _ = fmt.Fprintf(stderr, "  [FAIL] failed to load .env.local: %v\n", err)
 			return nil, ExitPreflight
@@ -1536,7 +1587,7 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 		if opts.DryRun {
 			return nil
 		}
-		_, err := EnsureWorkspaceRuntimeIgnoreRules(wsAbs, "")
+		_, err := EnsureWorkspaceRuntimeIgnoreRulesContext(ctx, wsAbs, "")
 		return err
 	})
 	if ignoreErr != nil {
@@ -1616,7 +1667,7 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 			if !policy.AllowNetwork {
 				return errors.New("offline install cannot acquire missing gsd runtime")
 			}
-			uRep, uCode := RunUpdate(UpdateOptions{
+			uRep, uCode := RunUpdateContext(ctx, UpdateOptions{
 				Workspace:  wsAbs,
 				TargetDir:  runtimeDir,
 				Version:    version.Version,
@@ -2021,6 +2072,16 @@ func rejectUnsafeTargetAndAncestors(targetAbs, wsAbs string) error {
 
 // RunUpdate installs or updates the two-file (`gsd` + `gsd-assets-v<ver>.zip`) package in TargetDir.
 func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (report *UpdateReport, exitCode int) {
+	return RunUpdateContext(context.Background(), opts, stdout, stderr)
+}
+
+func RunUpdateContext(ctx context.Context, opts UpdateOptions, stdout, stderr io.Writer) (report *UpdateReport, exitCode int) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, ExitPreflight
+	}
 	ws := strings.TrimSpace(opts.Workspace)
 	var wsAbs string
 	if ws != "" {
@@ -2111,7 +2172,7 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (report *UpdateRepo
 		return nil, ExitBootstrap
 	}
 	if wsAbs != "" {
-		if _, err := EnsureWorkspaceRuntimeIgnoreRules(wsAbs, ""); err != nil {
+		if _, err := EnsureWorkspaceRuntimeIgnoreRulesContext(ctx, wsAbs, ""); err != nil {
 			_, _ = fmt.Fprintf(stderr, "Error writing workspace runtime ignore rules: %v\n", err)
 			return nil, 1
 		}
@@ -2280,7 +2341,7 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (report *UpdateRepo
 		}
 		srcDesc = srcZipPath
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		downloadCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
 		var tag, assetBaseURL string
 		if strings.TrimSpace(opts.Version) != "" {
@@ -2298,7 +2359,7 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (report *UpdateRepo
 			assetBaseURL = buildImmutableTagAssetBaseURL(baseURL, tag)
 		} else {
 			var rErr error
-			tag, assetBaseURL, rErr = ResolveReleaseTag(ctx, baseURL)
+			tag, assetBaseURL, rErr = ResolveReleaseTag(downloadCtx, baseURL)
 			if rErr != nil {
 				_, _ = fmt.Fprintf(stderr, "Error resolving release tag from %s: %v\n", baseURL, rErr)
 				return nil, 1
@@ -2308,7 +2369,7 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (report *UpdateRepo
 
 		sumsURL := assetBaseURL + "/SHA256SUMS"
 		stagedSums := filepath.Join(stageDir, "SHA256SUMS")
-		if err := downloadFile(ctx, sumsURL, stagedSums, 0o644); err != nil {
+		if err := downloadFile(downloadCtx, sumsURL, stagedSums, 0o644); err != nil {
 			_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v (%v)\n", sumsURL, ErrChecksumManifestMissing, err)
 			return nil, 1
 		}
@@ -2337,7 +2398,7 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (report *UpdateRepo
 		stagedExe = filepath.Join(stageDir, platformExecutableName())
 		zipURL := assetBaseURL + "/" + verZipName
 		binURL := assetBaseURL + "/" + binAssetName
-		if err := downloadFile(ctx, zipURL, stagedZip, 0o644); err != nil {
+		if err := downloadFile(downloadCtx, zipURL, stagedZip, 0o644); err != nil {
 			_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v\n", zipURL, err)
 			return nil, 1
 		}
@@ -2351,7 +2412,7 @@ func RunUpdate(opts UpdateOptions, stdout, stderr io.Writer) (report *UpdateRepo
 			}
 		}
 		if !reusedSelf {
-			if err := downloadFile(ctx, binURL, stagedExe, 0o755); err != nil {
+			if err := downloadFile(downloadCtx, binURL, stagedExe, 0o755); err != nil {
 				_, _ = fmt.Fprintf(stderr, "Error downloading %s: %v\n", binURL, err)
 				return nil, 1
 			}

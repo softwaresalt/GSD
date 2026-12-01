@@ -213,6 +213,9 @@ func TestScaffoldMCPConfigPreservesPrivateModeAndBackupMode(t *testing.T) {
 		if info.Mode().Perm() != 0o600 {
 			t.Fatalf("merged .mcp.json mode=%o, want 0600", info.Mode().Perm())
 		}
+		if err := os.Chmod(mcpPath, 0o640); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	opts.Force = true
@@ -239,8 +242,16 @@ func TestScaffoldMCPConfigPreservesPrivateModeAndBackupMode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Mode().Perm() != 0o600 {
-			t.Fatalf("forced .mcp.json mode=%o, want 0600", info.Mode().Perm())
+		if info.Mode().Perm() != 0o640 {
+			t.Fatalf("forced .mcp.json mode=%o, want 0640", info.Mode().Perm())
+		}
+		backupDir := filepath.Dir(backup)
+		info, err = os.Stat(backupDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o700 {
+			t.Fatalf("backup directory mode=%o, want 0700", info.Mode().Perm())
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,11 @@ import (
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/version"
 )
+
+func testSHA256Hex(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
 
 func TestRunInstallFromZipBundle(t *testing.T) {
 	repoRoot := version.Home()
@@ -898,6 +904,80 @@ func TestResolveInstallHomeRejectsBareAndWrongVersionOverrides(t *testing.T) {
 	}
 }
 
+func TestImplicitRuntimePairRequiresVerifiedProvenance(t *testing.T) {
+	source := t.TempDir()
+	zipPath := filepath.Join(source, bundle.VersionedBundleFilename(version.Version))
+	if _, err := bundle.BuildZip(version.Home(), zipPath); err != nil {
+		t.Fatal(err)
+	}
+	exePath := filepath.Join(source, platformReleaseAssetName())
+	exeRaw := fakePlatformExecutableBytes(runtime.GOOS)
+	if err := os.WriteFile(exePath, exeRaw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provisionWorkspaceRuntimeFromZip(t.TempDir(), zipPath, false); err == nil ||
+		!errors.Is(err, ErrChecksumRequired) {
+		t.Fatalf("unverified implicit pair error=%v, want ErrChecksumRequired", err)
+	}
+
+	zipRaw, err := os.ReadFile(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := bundle.RuntimeManifest{
+		SchemaVersion:    bundle.RuntimeManifestSchemaVersion,
+		ActiveVersion:    version.Version,
+		ReleaseTag:       "v" + version.Version,
+		ExecutablePath:   filepath.Base(exePath),
+		ExecutableSHA256: testSHA256Hex(exeRaw),
+		BundlePath:       filepath.Base(zipPath),
+		BundleSHA256:     testSHA256Hex(zipRaw),
+	}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, bundle.RuntimeManifestFilename), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := t.TempDir()
+	got, err := provisionWorkspaceRuntimeFromZip(target, zipPath, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || bundle.NormalizeSemver(got.ActiveVersion) != bundle.NormalizeSemver(version.Version) {
+		t.Fatalf("verified pair activation=%+v err=%v", got, err)
+	}
+}
+
+func TestResolveInstallHomeDoesNotTrustImplicitSourceWorkspace(t *testing.T) {
+	ws := t.TempDir()
+	for _, rel := range []string{
+		"templates/harness-config.yaml.tmpl",
+		"schemas/harness-config.schema.json",
+		"internal/deploy/deploy.go",
+	} {
+		path := filepath.Join(ws, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("fixture\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aliasDir := filepath.Join(ws, ".bin")
+	if err := os.MkdirAll(aliasDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(aliasDir, bundle.DefaultBundleFilename)
+	if err := os.WriteFile(alias, []byte("PK\x05\x06"+strings.Repeat("\x00", 18)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveInstallHomeE("", ws); got != "" || got == ws {
+		t.Fatalf("implicit source workspace resolved home=%q err=%v", got, err)
+	}
+}
+
 func TestLoadEnvLocalRejectsCaseFoldedProcessOverrides(t *testing.T) {
 	for _, key := range []string{"gSd_Home", "PaTh", "HtTpS_PrOxY", "sSl_CeRt_FiLe", "GiT_Config_Nosystem", "lD_Preload", "Gh_ToKeN"} {
 		t.Run(key, func(t *testing.T) {
@@ -912,7 +992,7 @@ func TestLoadEnvLocalRejectsCaseFoldedProcessOverrides(t *testing.T) {
 	}
 }
 
-func TestEnsureWorkspaceRuntimeIgnoreRulesRestoresEffectiveExclusions(t *testing.T) {
+func TestEnsureWorkspaceRuntimeIgnoreRulesRefusesToOverrideOperatorNegation(t *testing.T) {
 	ws := t.TempDir()
 	runGit := exec.Command("git", "init", ws)
 	if out, err := runGit.CombinedOutput(); err != nil {
@@ -927,13 +1007,11 @@ func TestEnsureWorkspaceRuntimeIgnoreRulesRestoresEffectiveExclusions(t *testing
 	if err := os.WriteFile(filepath.Join(ws, ".gitignore"), []byte(raw.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EnsureWorkspaceRuntimeIgnoreRules(ws, ""); err != nil {
-		t.Fatal(err)
+	if _, err := EnsureWorkspaceRuntimeIgnoreRules(ws, ""); err == nil || !strings.Contains(err.Error(), "operator negations") {
+		t.Fatalf("operator negation error=%v", err)
 	}
-	cmd := exec.Command("git", "check-ignore", "--no-index", "-q", "--", ".env.local")
-	cmd.Dir = ws
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("effective .env.local exclusion is not restored: %v\n%s", err, mustReadFile(t, filepath.Join(ws, ".gitignore")))
+	if got := mustReadFile(t, filepath.Join(ws, ".gitignore")); !strings.Contains(got, "!/.env.local") {
+		t.Fatalf("operator negation was removed or overridden:\n%s", got)
 	}
 }
 

@@ -14,9 +14,10 @@ if (-not (Test-Path -LiteralPath $bunExe -PathType Leaf)) {
 New-Item -ItemType Directory -Path $runtimeDirectory -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "package.json") -Destination (Join-Path $runtimeDirectory "package.json") -Force
 $lockSource = Join-Path $PSScriptRoot "bun.lock"
-if (Test-Path -LiteralPath $lockSource -PathType Leaf) {
-    Copy-Item -LiteralPath $lockSource -Destination (Join-Path $runtimeDirectory "bun.lock") -Force
+if (-not (Test-Path -LiteralPath $lockSource -PathType Leaf)) {
+    throw "Pinned Bun lockfile is missing: $lockSource"
 }
+Copy-Item -LiteralPath $lockSource -Destination (Join-Path $runtimeDirectory "bun.lock") -Force
 
 $env:BUN_INSTALL = Join-Path $binDirectory "bun"
 $env:BUN_INSTALL_CACHE_DIR = Join-Path $binDirectory "bun-cache"
@@ -27,9 +28,7 @@ $env:TMPDIR = $env:TEMP
 New-Item -ItemType Directory -Path $env:BUN_INSTALL_CACHE_DIR, $env:TEMP -Force | Out-Null
 
 $installArgs = @("install", "--cwd", $runtimeDirectory, "--ignore-scripts", "--backend", "copyfile", "--no-progress")
-if (Test-Path -LiteralPath $lockSource -PathType Leaf) {
-    $installArgs += "--frozen-lockfile"
-}
+$installArgs += "--frozen-lockfile"
 & $bunExe @installArgs
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE

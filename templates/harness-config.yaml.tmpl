@@ -25,8 +25,11 @@ capability_packs: {{CAPABILITY_PACKS_YAML}}
 backlog:
   tool: {{BACKLOG_TOOL_NAME}}
   directory: {{BACKLOG_DIRECTORY}}
-  verified_cascade_minor_lines: ["1.13+"]
-  verified_minor_lines: ["1.13+"]
+{{BACKLOG_VERIFIED_CASCADE_MINOR_LINES_YAML}}
+{{BACKLOG_VERIFIED_MINOR_LINES_YAML}}
+{{BACKLOG_MIN_VERSION}}
+{{BACKLOG_MIN_CASCADE_VERSION}}
+{{BACKLOG_ENGINE_COMPATIBILITY_YAML}}
   # Preserve operator-authored min_version, min_cascade_version, and
   # engine_compatibility keys verbatim during install/tune. Omit them when absent;
   # an explicit list (including []) takes precedence over the matching min_* key.

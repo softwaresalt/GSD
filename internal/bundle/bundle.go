@@ -554,6 +554,8 @@ func ValidateDirectArchiveForVersion(zipPath, wantVersion string) (string, error
 			if err := ValidateRuntimeManifestPair(dir, rm); err != nil {
 				return "", err
 			}
+		} else if _, versioned := ParseVersionedBundleFilename(zipPath); !versioned {
+			return "", fmt.Errorf("%w: explicit unversioned archive %s is not bound by runtime-manifest.json", ErrBundleVersionMismatch, zipPath)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", ErrRuntimeManifestInvalid
@@ -612,28 +614,28 @@ func resolveLegacySelfRuntimeAliasForVersion(dir, aliasPath, wantVersion string)
 	}
 	wantVer := NormalizeSemver(wantVersion)
 	if wantVer != "" && NormalizeSemver(rm.ActiveVersion) != wantVer {
-		return "", ErrBundleVersionMismatch
+		return "", fmt.Errorf("%w: manifest version %s does not describe alias for %s", ErrBundleAliasUnbound, rm.ActiveVersion, wantVer)
 	}
 	if err := ValidateRuntimeManifestPair(dir, rm); err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %v", ErrBundleAliasUnbound, err)
 	}
 	runningPath, err := os.Executable()
 	if err != nil {
-		return "", fmt.Errorf("%w: resolve running executable: %v", ErrRuntimeManifestInvalid, err)
+		return "", fmt.Errorf("%w: resolve running executable: %v", ErrBundleAliasUnbound, err)
 	}
 	runningSHA, err := fileSHA256Hex(runningPath)
 	if err != nil {
-		return "", fmt.Errorf("%w: hash running executable: %v", ErrRuntimeManifestInvalid, err)
+		return "", fmt.Errorf("%w: hash running executable: %v", ErrBundleAliasUnbound, err)
 	}
 	if !strings.EqualFold(runningSHA, rm.ExecutableSHA256) {
-		return "", fmt.Errorf("%w: manifest executable does not match the running binary", ErrRuntimeManifestInvalid)
+		return "", fmt.Errorf("%w: manifest executable does not match the running binary", ErrBundleAliasUnbound)
 	}
 	aliasSHA, err := fileSHA256Hex(aliasPath)
 	if err != nil {
-		return "", fmt.Errorf("%w: hash alias bundle: %v", ErrRuntimeManifestInvalid, err)
+		return "", fmt.Errorf("%w: hash alias bundle: %v", ErrBundleAliasUnbound, err)
 	}
 	if !strings.EqualFold(aliasSHA, rm.BundleSHA256) {
-		return "", fmt.Errorf("%w: alias bundle SHA-256 mismatch", ErrRuntimeManifestInvalid)
+		return "", fmt.Errorf("%w: alias bundle SHA-256 mismatch", ErrBundleAliasUnbound)
 	}
 	return aliasPath, nil
 }
@@ -658,6 +660,9 @@ func ResolveWorkspaceArchiveForVersion(dir, wantVersion string) (string, error) 
 			return "", fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", ops.ErrPathEscape, candidateDir)
 		}
 		archivePath, err = ResolveArchiveForVersion(candidateDir, wantVersion)
+		if errors.Is(err, ErrBundleAliasUnbound) {
+			continue
+		}
 		if err != nil || archivePath != "" {
 			return archivePath, err
 		}

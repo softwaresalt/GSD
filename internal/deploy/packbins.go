@@ -25,7 +25,6 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
-	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 )
 
@@ -205,7 +204,7 @@ func ProvisionSelectedPackBinaries(ctx context.Context, workspace string, opts I
 	if info, statErr := os.Lstat(workspaceAbs); statErr != nil || backlogroot.IsSymlinkOrReparsePoint(workspaceAbs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 		return nil, fmt.Errorf("%w: workspace %s is not a safe directory", ops.ErrPathEscape, workspaceAbs)
 	}
-	if _, err := EnsureWorkspaceRuntimeIgnoreRules(workspaceAbs, ""); err != nil {
+	if _, err := EnsureWorkspaceRuntimeIgnoreRulesContext(ctx, workspaceAbs, ""); err != nil {
 		return nil, fmt.Errorf("verify runtime ignore rules before pack provisioning: %w", err)
 	}
 	entries, err := packRegistryForExecution(opts, selectedPacks)
@@ -421,7 +420,7 @@ func gitTracksPackCandidate(ctx context.Context, workspace, rel string) (bool, e
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "ls-files", "--error-unmatch", "--", filepath.ToSlash(rel)},
 		Dir:            workspace,
-		Env:            gates.SanitizedGitEnv(),
+		Env:            ChildGitEnv(),
 		WorkspaceRoot:  workspace,
 		MaxOutputBytes: 1 << 20,
 	})
@@ -467,25 +466,11 @@ func findContainedPackBinaryContext(ctx context.Context, workspace string, dist 
 }
 
 func inspectContainedPackBinary(workspace string, dist *RuntimeDistribution) (string, bool, error) {
-	for _, rel := range candidatePackPaths(workspace, dist) {
-		candidate, found, err := safePackCandidate(workspace, rel)
-		if err != nil {
-			return "", false, err
-		}
-		if found {
-			return candidate, true, nil
-		}
-	}
-	return "", false, nil
+	return findContainedPackBinary(workspace, dist)
 }
 
-func packProbeEnvironment() []string {
-	allow := map[string]bool{
-		"PATH": true, "PATHEXT": true, "SYSTEMROOT": true, "WINDIR": true,
-		"COMSPEC": true, "TEMP": true, "TMP": true, "HOME": true,
-		"USERPROFILE": true, "LANG": true, "LC_ALL": true, "OS": true,
-	}
-	var env []string
+func allowlistedEnvironment(allow map[string]bool) []string {
+	env := make([]string, 0, len(allow))
 	for _, item := range os.Environ() {
 		name, _, _ := strings.Cut(item, "=")
 		if allow[strings.ToUpper(name)] {
@@ -493,6 +478,13 @@ func packProbeEnvironment() []string {
 		}
 	}
 	return env
+}
+
+func packProbeEnvironment() []string {
+	return allowlistedEnvironment(map[string]bool{
+		"PATH": true, "PATHEXT": true, "SYSTEMROOT": true, "WINDIR": true,
+		"COMSPEC": true, "TEMP": true, "TMP": true, "LANG": true, "LC_ALL": true, "OS": true,
+	})
 }
 
 func probePackBinaryVersion(ctx context.Context, workspace, binaryPath string) (string, error) {

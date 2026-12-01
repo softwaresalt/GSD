@@ -329,6 +329,7 @@ func TestResolveNormalPackReleaseUsesPinnedBaselineDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = oldTransport })
 	http.DefaultTransport = packRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
@@ -337,7 +338,6 @@ func TestResolveNormalPackReleaseUsesPinnedBaselineDigest(t *testing.T) {
 			Request:    req,
 		}, nil
 	})
-	t.Cleanup(func() { http.DefaultTransport = oldTransport })
 
 	release, defaultOrigin, err := resolvePackRelease(context.Background(), InstallOptions{}, &dist)
 	if err != nil {
@@ -377,6 +377,57 @@ func TestPackProbeRejectsSymlinkedLexicalAncestor(t *testing.T) {
 	}
 }
 
+func TestPackDetectionIgnoresArbitraryPathExecutables(t *testing.T) {
+	external := t.TempDir()
+	name := "backlogit"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(external, name), fakePlatformExecutableBytes(runtime.GOOS), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", external)
+	got := detectPack(t.TempDir(), "backlogit")
+	if got.Status != "absent" {
+		t.Fatalf("PATH-only pack detection=%+v, want absent", got)
+	}
+}
+
+func TestContainedTestdriveGitProbeFailsClosed(t *testing.T) {
+	ws := t.TempDir()
+	cmd := exec.Command("git", "init", ws)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	indexPath := filepath.Join(ws, ".git", "index")
+	if err := os.Mkdir(indexPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(ws, ".bin", platformPackExecutableName("testdrive"))
+	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probe := compilePackVersionBinary(t, "testdrive 1.0.0")
+	if err := copyFile(probe, binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got := detectContainedTestdrive(ws)
+	if got.Status != "undetectable" {
+		t.Fatalf("Git-index probe failure was not fail-closed: %+v", got)
+	}
+}
+
+func TestPackProbeEnvironmentIsAllowlisted(t *testing.T) {
+	t.Setenv("PACK_PROBE_SECRET", "must-not-pass")
+	t.Setenv("LD_PRELOAD", "must-not-pass")
+	for _, item := range packProbeEnvironment() {
+		name, _, _ := strings.Cut(item, "=")
+		if name == "PACK_PROBE_SECRET" || name == "LD_PRELOAD" || strings.HasPrefix(name, "GIT_") {
+			t.Fatalf("probe environment leaked %s", name)
+		}
+	}
+}
+
 func TestProvisionRetainedLegacyKBDBUsesManagedTarget(t *testing.T) {
 	ws := t.TempDir()
 	legacy := filepath.Join(ws, ".kbdb", "bin", platformPackExecutableName("kbdb"))
@@ -397,5 +448,99 @@ func TestProvisionRetainedLegacyKBDBUsesManagedTarget(t *testing.T) {
 	}
 	if len(reports) != 1 || filepath.Clean(reports[0].BinaryPath) != filepath.Clean(managed) {
 		t.Fatalf("KBDB report does not point to managed target: %+v", reports)
+	}
+}
+
+func TestPackReleaseAssetsSynthesisAndBaselineDigests(t *testing.T) {
+	entries := compiledPackRegistry()
+	tests := []struct {
+		id  string
+		tag string
+	}{
+		{id: "backlogit", tag: "v1.13.0"},
+		{id: "agent-engram", tag: "v0.3.0-rc.1"},
+		{id: "kbdb", tag: "v0.3.1"},
+	}
+	byID := make(map[string]registryEntry, len(entries))
+	for _, entry := range entries {
+		byID[entry.ID] = entry
+	}
+	for _, tc := range tests {
+		t.Run(tc.id, func(t *testing.T) {
+			entry := byID[tc.id]
+			if entry.RuntimeDistribution == nil {
+				t.Fatalf("%s runtime distribution missing", tc.id)
+			}
+			dist := cloneRuntimeDistribution(*entry.RuntimeDistribution)
+			if dist.BaselineTag != tc.tag {
+				t.Fatalf("%s baseline tag=%q, want %q", tc.id, dist.BaselineTag, tc.tag)
+			}
+			for platform, patterns := range dist.AssetPatterns {
+				extension := "tar.gz"
+				if strings.HasPrefix(platform, "windows/") || dist.ArchiveFormat == "zip" {
+					extension = "zip"
+				}
+				for _, pattern := range patterns {
+					name := strings.ReplaceAll(pattern, "{tag}", dist.BaselineTag)
+					name = strings.ReplaceAll(name, ".*", "."+extension)
+					name = strings.ReplaceAll(name, "*", extension)
+					if !packPatternMatches(pattern, dist.BaselineTag, name) {
+						t.Errorf("%s/%s synthesized %q does not match pattern", tc.id, platform, name)
+					}
+					if dist.ArchiveFormat != "raw" && baselineSHAForAsset(&dist, name) == "" {
+						t.Errorf("%s/%s release asset %q has no pinned baseline digest", tc.id, platform, name)
+					}
+					if dist.ArchiveFormat == "raw" && dist.BaselineSHA256[name] == "" {
+						t.Errorf("%s/%s raw asset %q has no exact pinned baseline digest", tc.id, platform, name)
+					}
+				}
+			}
+
+			key := runtime.GOOS + "/" + runtime.GOARCH
+			if len(dist.AssetPatterns[key]) == 0 {
+				t.Skipf("no current-platform %s asset", key)
+			}
+			release := synthesizePackRelease(InstallOptions{}, &dist)
+			asset, err := selectPackAsset(release, &dist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if baselineSHAForAsset(&dist, asset.Name) == "" {
+				t.Fatalf("synthesized %s asset %q has no baseline digest", tc.id, asset.Name)
+			}
+			fallback := &RuntimeDistribution{
+				Repo:                    "example.invalid/" + tc.id,
+				BinaryName:              dist.BinaryName,
+				MinSupportedVersion:     dist.MinSupportedVersion,
+				BaselineTag:             dist.BaselineTag,
+				ArchiveFormat:           dist.ArchiveFormat,
+				ArchiveBinaryCandidates: append([]string(nil), dist.ArchiveBinaryCandidates...),
+				AssetPatterns:           map[string][]string{key: append([]string(nil), dist.AssetPatterns[key]...)},
+				BaselineSHA256:          map[string]string{asset.Name: strings.Repeat("a", 64)},
+			}
+			fallbackAsset := synthesizePackRelease(InstallOptions{PackReleaseBaseURL: "https://example.invalid"}, fallback)
+			if _, err := selectPackAsset(fallbackAsset, fallback); err != nil {
+				t.Fatalf("fallback synthesized release is not selectable: %v", err)
+			}
+			oldTransport := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = oldTransport })
+			http.DefaultTransport = packRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusNotFound, Header: make(http.Header),
+					Body: io.NopCloser(strings.NewReader(`{}`)), Request: req,
+				}, nil
+			})
+			resolvedFallback, _, err := resolvePackRelease(
+				context.Background(),
+				InstallOptions{PackReleaseBaseURL: "https://example.invalid"},
+				fallback,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := selectPackAsset(resolvedFallback, fallback); err != nil {
+				t.Fatalf("resolved API fallback is not selectable: %v", err)
+			}
+		})
 	}
 }

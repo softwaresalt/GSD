@@ -691,6 +691,35 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 	setDef("DEFAULT_BRANCH", resolveDefaultBranch(workspacePath))
 
 	backlogCfg, _ := config["backlog"].(map[string]any)
+	renderRawBacklogField := func(key string, value any, present bool, defaultValue any) string {
+		if !present {
+			value = defaultValue
+			if value == nil {
+				return ""
+			}
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return ""
+		}
+		return "  " + key + ": " + string(raw)
+	}
+	if value, present := backlogCfg["verified_cascade_minor_lines"]; present {
+		vars["BACKLOG_VERIFIED_CASCADE_MINOR_LINES_YAML"] = renderRawBacklogField("verified_cascade_minor_lines", value, true, nil)
+	} else {
+		vars["BACKLOG_VERIFIED_CASCADE_MINOR_LINES_YAML"] = renderRawBacklogField("verified_cascade_minor_lines", nil, false, []string{"1.13+"})
+	}
+	if value, present := backlogCfg["verified_minor_lines"]; present {
+		vars["BACKLOG_VERIFIED_MINOR_LINES_YAML"] = renderRawBacklogField("verified_minor_lines", value, true, nil)
+	} else {
+		vars["BACKLOG_VERIFIED_MINOR_LINES_YAML"] = renderRawBacklogField("verified_minor_lines", nil, false, []string{"1.13+"})
+	}
+	value, present := backlogCfg["min_version"]
+	vars["BACKLOG_MIN_VERSION"] = renderRawBacklogField("min_version", value, present, nil)
+	value, present = backlogCfg["min_cascade_version"]
+	vars["BACKLOG_MIN_CASCADE_VERSION"] = renderRawBacklogField("min_cascade_version", value, present, nil)
+	value, present = backlogCfg["engine_compatibility"]
+	vars["BACKLOG_ENGINE_COMPATIBILITY_YAML"] = renderRawBacklogField("engine_compatibility", value, present, nil)
 	suffixMap, _ := backlogCfg["suffix_map"].(map[string]any)
 	for k, def := range defaultSuffixes {
 		pk := "PREFIX_" + strings.ToUpper(k)

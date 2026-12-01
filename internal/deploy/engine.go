@@ -3,6 +3,9 @@ package deploy
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +28,14 @@ type WorkspaceInspection struct {
 	options       InstallOptions
 }
 
+// BootstrapSourceProvenance binds a bootstrap plan to immutable source identity.
+type BootstrapSourceProvenance struct {
+	Path     string `json:"path"`
+	Kind     string `json:"kind"`
+	Digest   string `json:"digest"`
+	Identity string `json:"identity"`
+}
+
 // PlannedBootstrapAction is an approved, immutable execution step.
 type PlannedBootstrapAction struct {
 	Name        string `json:"name"`
@@ -33,17 +44,27 @@ type PlannedBootstrapAction struct {
 
 // BootstrapPlan is the sole authority consumed by ExecuteBootstrapPlan.
 type BootstrapPlan struct {
-	SchemaVersion       string                         `json:"schema_version"`
-	Workspace           string                         `json:"workspace"`
-	GSDHome             string                         `json:"gsd_home,omitempty"`
-	AcquisitionPolicy   AcquisitionPolicy              `json:"acquisition_policy"`
-	SelectedPacks       []string                       `json:"selected_packs"`
-	PackChecklist       []PackDetection                `json:"pack_checklist"`
-	RuntimeDistribution map[string]RuntimeDistribution `json:"runtime_distribution,omitempty"`
-	Actions             []PlannedBootstrapAction       `json:"planned_actions"`
-	Register            string                         `json:"register"`
-	DryRun              bool                           `json:"dry_run"`
-	options             InstallOptions
+	SchemaVersion       string                                         `json:"schema_version"`
+	PlanDigest          string                                         `json:"plan_digest"`
+	PlanIdentity        string                                         `json:"plan_identity"`
+	Workspace           string                                         `json:"workspace"`
+	GSDHome             string                                         `json:"gsd_home,omitempty"`
+	GSDHomeProvenance   *BootstrapSourceProvenance                     `json:"gsd_home_provenance,omitempty"`
+	Preset              string                                         `json:"preset"`
+	AcquisitionPolicy   AcquisitionPolicy                              `json:"acquisition_policy"`
+	SelectedPacks       []string                                       `json:"selected_packs"`
+	PackChecklist       []PackDetection                                `json:"pack_checklist"`
+	RuntimeDistribution map[string]RuntimeDistribution                 `json:"runtime_distribution,omitempty"`
+	Actions             []PlannedBootstrapAction                       `json:"planned_actions"`
+	Register            string                                         `json:"register"`
+	DryRun              bool                                           `json:"dry_run"`
+	Force               bool                                           `json:"force,omitempty"`
+	Offline             bool                                           `json:"offline,omitempty"`
+	SkipPackBinaries    bool                                           `json:"skip_pack_binaries,omitempty"`
+	EmitJSON            bool                                           `json:"emit_json,omitempty"`
+	ReleaseURL          string                                         `json:"release_url,omitempty"`
+	PackReleaseBaseURL  string                                         `json:"pack_release_base_url,omitempty"`
+	PackAuthToken       string                                         `json:"-"`
 	RegisterRunner      func(string, string, io.Writer, io.Writer) int `json:"-"`
 	stdout              io.Writer
 	stderr              io.Writer
@@ -136,23 +157,29 @@ type bootstrapActionExecutor struct {
 	ctx      context.Context
 	plan     *BootstrapPlan
 	observer InstallObserver
+	last     int
 }
 
-func (e bootstrapActionExecutor) run(name string, work func() error) error {
+func (e *bootstrapActionExecutor) run(name string, work func() error) error {
 	if err := e.ctx.Err(); err != nil {
 		return err
 	}
+	if e.plan == nil {
+		return nil
+	}
 	var action *PlannedBootstrapAction
-	if e.plan != nil {
-		for i := range e.plan.Actions {
-			if e.plan.Actions[i].Name == name {
-				action = &e.plan.Actions[i]
-				break
+	for i := range e.plan.Actions {
+		if e.plan.Actions[i].Name == name {
+			if i < e.last {
+				return fmt.Errorf("bootstrap action %q executed out of order", name)
 			}
+			action = &e.plan.Actions[i]
+			e.last = i + 1
+			break
 		}
 	}
 	if action == nil {
-		return work()
+		return nil
 	}
 	if e.observer != nil {
 		e.observer.OnActionStart(e.ctx, *action)
@@ -168,6 +195,150 @@ func (e bootstrapActionExecutor) run(name string, work func() error) error {
 		e.observer.OnActionComplete(e.ctx, *action, err)
 	}
 	return err
+}
+
+func (p *BootstrapPlan) installOptions() InstallOptions {
+	return InstallOptions{
+		Workspace:          p.Workspace,
+		Preset:             p.Preset,
+		Packs:              strings.Join(p.SelectedPacks, ","),
+		Register:           p.Register,
+		HomePath:           p.GSDHome,
+		DryRun:             p.DryRun,
+		Force:              p.Force,
+		Offline:            p.Offline,
+		SkipPackBinaries:   p.SkipPackBinaries,
+		EmitJSON:           p.EmitJSON,
+		ReleaseURL:         p.ReleaseURL,
+		PackReleaseBaseURL: p.PackReleaseBaseURL,
+		PackAuthToken:      p.PackAuthToken,
+		RegisterFn:         p.RegisterRunner,
+		planned:            p,
+	}
+}
+
+func captureBootstrapSourceProvenance(home string) (*BootstrapSourceProvenance, error) {
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return nil, nil
+	}
+	abs, err := filepath.Abs(home)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return nil, err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(abs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return nil, fmt.Errorf("bootstrap source %s is not a regular file or safe directory", abs)
+	}
+	b, err := bundle.Open(abs)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = b.Close() }()
+	kind := "directory"
+	roots := append([]string(nil), bundle.BundledRoots...)
+	if b.IsZip() {
+		kind = "archive"
+		roots = []string{""}
+	}
+	seen := make(map[string]bool)
+	var paths []string
+	for _, root := range roots {
+		listed, err := b.List(root)
+		if err != nil {
+			return nil, err
+		}
+		for _, rel := range listed {
+			if !seen[rel] {
+				seen[rel] = true
+				paths = append(paths, rel)
+			}
+		}
+	}
+	sort.Strings(paths)
+	digest := ""
+	if kind == "archive" {
+		digest, err = sha256FileHex(abs)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		h := sha256.New()
+		for _, rel := range paths {
+			raw, err := b.ReadFile(rel)
+			if err != nil {
+				return nil, err
+			}
+			_, _ = fmt.Fprintf(h, "%s\x00%d\x00", filepath.ToSlash(rel), len(raw))
+			_, _ = h.Write(raw)
+		}
+		digest = hex.EncodeToString(h.Sum(nil))
+	}
+	identitySum := sha256.Sum256([]byte(kind + "\x00" + abs + "\x00" + digest))
+	return &BootstrapSourceProvenance{
+		Path: abs, Kind: kind, Digest: digest,
+		Identity: hex.EncodeToString(identitySum[:]),
+	}, nil
+}
+
+func sealBootstrapPlan(plan *BootstrapPlan) error {
+	if plan == nil {
+		return errors.New("bootstrap plan is required")
+	}
+	payload := struct {
+		SchemaVersion       string
+		Workspace           string
+		GSDHome             string
+		GSDHomeProvenance   *BootstrapSourceProvenance
+		Preset              string
+		AcquisitionPolicy   AcquisitionPolicy
+		SelectedPacks       []string
+		PackChecklist       []PackDetection
+		RuntimeDistribution map[string]RuntimeDistribution
+		Actions             []PlannedBootstrapAction
+		Register            string
+		DryRun              bool
+		Force               bool
+		Offline             bool
+		SkipPackBinaries    bool
+		EmitJSON            bool
+		ReleaseURL          string
+		PackReleaseBaseURL  string
+		SecretDigest        string
+	}{
+		SchemaVersion:       plan.SchemaVersion,
+		Workspace:           plan.Workspace,
+		GSDHome:             plan.GSDHome,
+		GSDHomeProvenance:   plan.GSDHomeProvenance,
+		Preset:              plan.Preset,
+		AcquisitionPolicy:   plan.AcquisitionPolicy,
+		SelectedPacks:       plan.SelectedPacks,
+		PackChecklist:       plan.PackChecklist,
+		RuntimeDistribution: plan.RuntimeDistribution,
+		Actions:             plan.Actions,
+		Register:            plan.Register,
+		DryRun:              plan.DryRun,
+		Force:               plan.Force,
+		Offline:             plan.Offline,
+		SkipPackBinaries:    plan.SkipPackBinaries,
+		EmitJSON:            plan.EmitJSON,
+		ReleaseURL:          plan.ReleaseURL,
+		PackReleaseBaseURL:  plan.PackReleaseBaseURL,
+	}
+	secretSum := sha256.Sum256([]byte(plan.PackAuthToken))
+	payload.SecretDigest = hex.EncodeToString(secretSum[:])
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(raw)
+	plan.PlanDigest = hex.EncodeToString(sum[:])
+	identity := sha256.Sum256([]byte(plan.SchemaVersion + "\x00" + plan.PlanDigest))
+	plan.PlanIdentity = hex.EncodeToString(identity[:])
+	return nil
 }
 
 // InspectWorkspace performs read-only install discovery.
@@ -318,7 +489,7 @@ func BuildBootstrapPlan(ctx context.Context, inspection *WorkspaceInspection, op
 		}
 		if entry.RuntimeDistribution != nil {
 			runtimeDistributions[pack] = cloneRuntimeDistribution(*entry.RuntimeDistribution)
-		} else if policy.ProvisionPacks && pack != "testdrive" {
+		} else if pack != "testdrive" {
 			return nil, ExitBootstrap, fmt.Errorf("selected pack %q is missing runtime_distribution", pack)
 		}
 	}
@@ -328,23 +499,29 @@ func BuildBootstrapPlan(ctx context.Context, inspection *WorkspaceInspection, op
 	} else {
 		actions = append(actions, PlannedBootstrapAction{Name: "activate-runtime", Description: "Activate the frozen GSD runtime source"})
 	}
+	if opts.Register != "none" {
+		actions = append(actions, PlannedBootstrapAction{Name: "register:" + opts.Register, Description: "Register the frozen workspace target"})
+	}
 	for _, pack := range selected {
 		if _, ok := runtimeDistributions[pack]; ok {
 			actions = append(actions, PlannedBootstrapAction{Name: "provision-pack:" + pack, Description: "Retain or provision the selected pack binary"})
 		}
-	}
-	if opts.Register != "none" {
-		actions = append(actions, PlannedBootstrapAction{Name: "register:" + opts.Register, Description: "Register the frozen workspace target"})
 	}
 	actions = append(actions,
 		PlannedBootstrapAction{Name: "scaffold-config", Description: "Write or preserve .gsd/config.yaml"},
 		PlannedBootstrapAction{Name: "scaffold-runtime-surfaces", Description: "Create runnable env, startup, MCP, and bootstrap files"},
 		PlannedBootstrapAction{Name: "verify-workspace", Description: "Verify the installed workspace when a manifest exists"},
 	)
+	provenance, err := captureBootstrapSourceProvenance(inspection.GSDHome)
+	if err != nil {
+		return nil, ExitBootstrap, fmt.Errorf("freeze bootstrap source provenance: %w", err)
+	}
 	plan := &BootstrapPlan{
 		SchemaVersion:       "1.0.0",
 		Workspace:           inspection.Workspace,
 		GSDHome:             inspection.GSDHome,
+		GSDHomeProvenance:   provenance,
+		Preset:              opts.Preset,
 		AcquisitionPolicy:   policy,
 		SelectedPacks:       append([]string(nil), selected...),
 		PackChecklist:       append([]PackDetection(nil), checklist...),
@@ -352,11 +529,51 @@ func BuildBootstrapPlan(ctx context.Context, inspection *WorkspaceInspection, op
 		Actions:             actions,
 		Register:            opts.Register,
 		DryRun:              opts.DryRun,
-		options:             opts,
+		Force:               opts.Force,
+		Offline:             opts.Offline,
+		SkipPackBinaries:    opts.SkipPackBinaries,
+		EmitJSON:            opts.EmitJSON,
+		ReleaseURL:          opts.ReleaseURL,
+		PackReleaseBaseURL:  opts.PackReleaseBaseURL,
+		PackAuthToken:       opts.PackAuthToken,
 		RegisterRunner:      opts.RegisterFn,
 	}
-	plan.options.planned = plan
+	if err := sealBootstrapPlan(plan); err != nil {
+		return nil, ExitBootstrap, fmt.Errorf("seal bootstrap plan: %w", err)
+	}
 	return plan, ExitOK, nil
+}
+
+func validateBootstrapPlanActions(plan *BootstrapPlan) error {
+	allowed := map[string]bool{
+		"write-runtime-ignore":      true,
+		"bootstrap-runtime":         true,
+		"activate-runtime":          true,
+		"scaffold-config":           true,
+		"scaffold-runtime-surfaces": true,
+		"verify-workspace":          true,
+	}
+	allowed["register:"+plan.Register] = true
+	for _, pack := range plan.SelectedPacks {
+		allowed["provision-pack:"+pack] = true
+	}
+	seen := make(map[string]bool)
+	for _, action := range plan.Actions {
+		if !allowed[action.Name] {
+			return fmt.Errorf("unknown bootstrap plan action %q", action.Name)
+		}
+		if seen[action.Name] {
+			return fmt.Errorf("duplicate bootstrap plan action %q", action.Name)
+		}
+		if strings.HasPrefix(action.Name, "provision-pack:") {
+			pack := strings.TrimPrefix(action.Name, "provision-pack:")
+			if _, ok := plan.RuntimeDistribution[pack]; !ok {
+				return fmt.Errorf("bootstrap plan action %q is missing frozen pack authority", action.Name)
+			}
+		}
+		seen[action.Name] = true
+	}
+	return nil
 }
 
 // ExecuteBootstrapPlan executes only the immutable plan authority.
@@ -367,23 +584,43 @@ func ExecuteBootstrapPlan(ctx context.Context, plan *BootstrapPlan, observer Ins
 	if plan == nil || plan.SchemaVersion != "1.0.0" {
 		return nil, ExitPreflight, errors.New("invalid bootstrap plan")
 	}
+	if strings.TrimSpace(plan.PlanDigest) == "" || strings.TrimSpace(plan.PlanIdentity) == "" {
+		return nil, ExitPreflight, errors.New("bootstrap plan is not sealed")
+	}
+	wantDigest, wantIdentity := plan.PlanDigest, plan.PlanIdentity
+	plan.PlanDigest, plan.PlanIdentity = "", ""
+	sealErr := sealBootstrapPlan(plan)
+	actualDigest, actualIdentity := plan.PlanDigest, plan.PlanIdentity
+	plan.PlanDigest, plan.PlanIdentity = wantDigest, wantIdentity
+	if sealErr != nil {
+		return nil, ExitPreflight, sealErr
+	}
+	if actualDigest != wantDigest || actualIdentity != wantIdentity {
+		return nil, ExitPreflight, errors.New("bootstrap plan changed after sealing")
+	}
+	if err := validateBootstrapPlanActions(plan); err != nil {
+		return nil, ExitPreflight, err
+	}
 	info, err := os.Lstat(plan.Workspace)
 	if err != nil || !info.IsDir() || backlogroot.IsSymlinkOrReparsePoint(plan.Workspace) ||
 		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return nil, ExitPreflight, fmt.Errorf("bootstrap workspace is unavailable: %v", err)
 	}
-	plan.options.Workspace = plan.Workspace
-	plan.options.RegisterFn = plan.RegisterRunner
-	plan.options.planned = plan
 	if plan.GSDHome != "" {
-		currentHome, resolveErr := ResolveInstallHomeE(plan.options.HomePath, plan.Workspace)
-		if resolveErr != nil {
-			return nil, ExitBootstrap, resolveErr
+		if plan.GSDHomeProvenance == nil {
+			return nil, ExitBootstrap, errors.New("bootstrap plan is missing frozen source provenance")
 		}
-		if currentHome == "" || filepath.Clean(currentHome) != filepath.Clean(plan.GSDHome) {
+		current, provenanceErr := captureBootstrapSourceProvenance(plan.GSDHome)
+		if provenanceErr != nil {
+			return nil, ExitBootstrap, provenanceErr
+		}
+		if current == nil || current.Identity != plan.GSDHomeProvenance.Identity ||
+			current.Path != plan.GSDHomeProvenance.Path ||
+			current.Kind != plan.GSDHomeProvenance.Kind ||
+			current.Digest != plan.GSDHomeProvenance.Digest {
 			return nil, ExitBootstrap, errors.New("bootstrap source changed after planning")
 		}
-		b, openErr := bundle.Open(currentHome)
+		b, openErr := bundle.Open(plan.GSDHome)
 		if openErr != nil {
 			return nil, ExitBootstrap, openErr
 		}
@@ -395,6 +632,8 @@ func ExecuteBootstrapPlan(ctx context.Context, plan *BootstrapPlan, observer Ins
 		if closeErr != nil {
 			return nil, ExitBootstrap, closeErr
 		}
+	} else if plan.GSDHomeProvenance != nil {
+		return nil, ExitBootstrap, errors.New("empty bootstrap source must retain empty provenance")
 	}
 	stdout, stderr := plan.stdout, plan.stderr
 	if stdout == nil {
@@ -403,7 +642,7 @@ func ExecuteBootstrapPlan(ctx context.Context, plan *BootstrapPlan, observer Ins
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	report, code := runInstallExecution(ctx, plan.options, stdout, stderr, observer)
+	report, code := runInstallExecution(ctx, plan.installOptions(), stdout, stderr, observer)
 	if err := ctx.Err(); err != nil {
 		return report, ExitPreflight, err
 	}
