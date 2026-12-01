@@ -825,6 +825,7 @@ func ProbeBacklogitVersionCLI(binaryPath string, timeout time.Duration) (version
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binaryPath, "version", "--no-update-check", "--format", "json")
 	cmd.WaitDelay = 2 * time.Second
+	cmd.Env = SanitizedRuntimeProbeEnvironment()
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	start := time.Now()
@@ -852,4 +853,23 @@ func ProbeBacklogitVersionCLI(binaryPath string, timeout time.Duration) (version
 		return "", "", latency, errors.New("backlogit version probe reported no version")
 	}
 	return version, strings.TrimSpace(payload.Commit), latency, nil
+}
+
+// SanitizedRuntimeProbeEnvironment returns the bounded environment inherited by
+// workspace-owned runtime binaries during passive and lifecycle probes.
+func SanitizedRuntimeProbeEnvironment() []string {
+	allow := map[string]bool{
+		"PATH": true, "PATHEXT": true, "SYSTEMROOT": true, "WINDIR": true,
+		"COMSPEC": true, "TEMP": true, "TMP": true, "TMPDIR": true,
+		"LANG": true, "LC_ALL": true, "OS": true,
+		"GO_WANT_HELPER_PROCESS": true, "GSD_ENGINE_PROBE_HELPER": true,
+	}
+	var env []string
+	for _, item := range os.Environ() {
+		name, _, _ := strings.Cut(item, "=")
+		if allow[strings.ToUpper(name)] {
+			env = append(env, item)
+		}
+	}
+	return env
 }

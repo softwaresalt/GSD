@@ -293,8 +293,9 @@ type RuntimeManifest = bundle.RuntimeManifest
 var sha256HexRe = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
 func isCleanSingleName(name string) bool {
+	original := name
 	name = strings.TrimSpace(name)
-	if name == "" || name == "." || name == ".." {
+	if original != name || name == "" || name == "." || name == ".." {
 		return false
 	}
 	if strings.ContainsAny(name, `/\:`) {
@@ -334,6 +335,33 @@ func ReadRuntimeManifest(gsdDir string) (*RuntimeManifest, error) {
 		return nil, err
 	}
 	if err := bundle.ValidateRuntimeManifestPair(gsdDir, rm); err != nil {
+		return nil, err
+	}
+	return &rm, nil
+}
+
+func readRuntimeManifestBinding(manifestDir, pairDir string) (*RuntimeManifest, error) {
+	path := filepath.Join(manifestDir, bundle.RuntimeManifestFilename)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(path) ||
+		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: runtime-manifest.json is not a regular file", bundle.ErrRuntimeManifestInvalid)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var rm RuntimeManifest
+	if err := json.Unmarshal(raw, &rm); err != nil {
+		return nil, fmt.Errorf("%w: %w", bundle.ErrRuntimeManifestInvalid, err)
+	}
+	if err := ValidateRuntimeManifest(rm); err != nil {
+		return nil, err
+	}
+	if err := bundle.ValidateRuntimeManifestPair(pairDir, rm); err != nil {
 		return nil, err
 	}
 	return &rm, nil
@@ -433,6 +461,9 @@ func defaultRuntimeIgnoreProbePaths() []string {
 		".bin/" + bundle.VersionedBundleFilename(version.Version),
 		".bin/" + bundle.RuntimeManifestFilename,
 		".bin/" + bundle.ActivationIntentFilename,
+		".bin/SHA256SUMS",
+		".bin/staging/probe",
+		".bin/runtime/probe",
 		".gsd/gsd", ".gsd/gsd.exe",
 		".gsd/" + bundle.DefaultBundleFilename,
 		".gsd/" + bundle.VersionedBundleFilename(version.Version),
@@ -468,7 +499,9 @@ func planRuntimeIgnoreProbePaths(wsAbs string, plan *BootstrapPlan) []string {
 			} else {
 				add(".bin/gsd", ".bin/gsd.exe", ".bin/"+bundle.DefaultBundleFilename,
 					".bin/"+bundle.VersionedBundleFilename(version.Version),
-					".bin/"+bundle.RuntimeManifestFilename, ".bin/"+bundle.ActivationIntentFilename)
+					".bin/SHA256SUMS", ".bin/"+bundle.RuntimeManifestFilename,
+					".bin/"+bundle.ActivationIntentFilename, ".bin/staging/probe",
+					".bin/runtime/probe")
 			}
 		case strings.HasPrefix(action.Name, "provision-pack:"):
 			pack := strings.TrimPrefix(action.Name, "provision-pack:")
@@ -673,7 +706,7 @@ func verifySiblingRuntimePair(zipPath, exePath, wantVer string) error {
 		bundle.NormalizeSemver(rm.ActiveVersion) == bundle.NormalizeSemver(wantVer) &&
 		filepath.Clean(filepath.Join(dir, rm.BundlePath)) == filepath.Clean(zipPath) &&
 		filepath.Clean(filepath.Join(dir, rm.ExecutablePath)) == filepath.Clean(exePath) {
-		return nil
+		return bundle.ValidateRuntimeManifestPair(dir, *rm)
 	}
 	if manifestErr != nil && !errors.Is(manifestErr, fs.ErrNotExist) {
 		return fmt.Errorf("%w: runtime manifest pair rejected: %v", ErrChecksumRequired, manifestErr)
@@ -768,9 +801,22 @@ func provisionWorkspaceRuntimeFromZip(gsdDir, zipSourcePath string, force bool) 
 		if ver != bundle.NormalizeSemver(version.Version) {
 			return nil, fmt.Errorf("%w: cannot activate bundle v%s without matching v%s executable", bundle.ErrBundleVersionMismatch, ver, ver)
 		}
-		if verified, verifyErr := bundle.ValidateDirectArchiveForVersion(zipSourcePath, ver); verifyErr != nil ||
-			filepath.Clean(verified) != filepath.Clean(zipSourcePath) {
+		runningAliasDir := filepath.Dir(zipSourcePath)
+		verified, verifyErr := bundle.ResolveArchiveForVersion(runningAliasDir, ver)
+		if verifyErr != nil || filepath.Clean(verified) != filepath.Clean(zipSourcePath) {
 			return nil, fmt.Errorf("%w: cannot reuse running executable without a verified archive: %v", bundle.ErrBundleAliasUnbound, verifyErr)
+		}
+		manifestDir := runningAliasDir
+		manifest, manifestErr := readRuntimeManifestBinding(manifestDir, runningAliasDir)
+		if manifestErr != nil && errors.Is(manifestErr, fs.ErrNotExist) &&
+			filepath.Base(filepath.Clean(runningAliasDir)) == ".bin" {
+			manifestDir = filepath.Join(filepath.Dir(runningAliasDir), ".gsd")
+			manifest, manifestErr = readRuntimeManifestBinding(manifestDir, runningAliasDir)
+		}
+		if manifestErr == nil && manifest != nil {
+			if err := bundle.ValidateRuntimeManifestPair(runningAliasDir, *manifest); err != nil {
+				return nil, fmt.Errorf("%w: cannot reuse running executable without independently verified pair binding: %v", bundle.ErrBundleAliasUnbound, err)
+			}
 		}
 		if selfExe, sErr := os.Executable(); sErr == nil {
 			if _, inspectErr := inspectRegularFile(selfExe); inspectErr != nil {
@@ -779,7 +825,16 @@ func provisionWorkspaceRuntimeFromZip(gsdDir, zipSourcePath string, force bool) 
 			if err := ValidateExecutableHeader(selfExe, runtime.GOOS); err != nil {
 				return nil, err
 			}
-			if rawExe, rErr := os.ReadFile(selfExe); rErr == nil && len(rawExe) > 0 {
+			rawExe, rErr := os.ReadFile(selfExe)
+			if rErr != nil {
+				return nil, rErr
+			}
+			runningSHA := sha256.Sum256(rawExe)
+			if manifestErr != nil || manifest == nil ||
+				!strings.EqualFold(hex.EncodeToString(runningSHA[:]), manifest.ExecutableSHA256) {
+				return nil, fmt.Errorf("%w: running executable is not bound to the verified runtime manifest", bundle.ErrBundleAliasUnbound)
+			}
+			if len(rawExe) > 0 {
 				exeBytes = rawExe
 			}
 		}
@@ -1683,11 +1738,11 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 	}
 	logf("  [OK]   preflight passed\n")
 	failurePhase = "bootstrap"
-	ignoreErr := actions.run("write-runtime-ignore", func() error {
+	ignoreErr := actions.run("write-runtime-ignore", func(actionCtx context.Context) error {
 		if opts.DryRun {
 			return nil
 		}
-		_, err := ensureWorkspaceRuntimeIgnoreRulesForPlan(ctx, wsAbs, "", opts.planned)
+		_, err := ensureWorkspaceRuntimeIgnoreRulesForPlan(actionCtx, wsAbs, "", opts.planned)
 		return err
 	})
 	if ignoreErr != nil {
@@ -1757,7 +1812,7 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 	if opts.planned != nil && opts.planned.GSDHome == "" {
 		runtimeAction = "bootstrap-runtime"
 	}
-	runtimeErr := actions.run(runtimeAction, func() error {
+	runtimeErr := actions.run(runtimeAction, func(actionCtx context.Context) error {
 		if resolvedHome == "" {
 			if opts.DryRun {
 				resolvedHome = filepath.Join(runtimeDir, bundle.VersionedBundleFilename(version.Version))
@@ -1767,7 +1822,7 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 			if !policy.AllowNetwork {
 				return errors.New("offline install cannot acquire missing gsd runtime")
 			}
-			uRep, uCode := RunUpdateContext(ctx, UpdateOptions{
+			uRep, uCode := RunUpdateContext(actionCtx, UpdateOptions{
 				Workspace:  wsAbs,
 				TargetDir:  runtimeDir,
 				Version:    version.Version,
@@ -1787,8 +1842,14 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 			logf("  [..]   [dry-run] would activate gsd_home %s in %s\n", resolvedHome, runtimeDir)
 			return nil
 		}
+		if err := actionCtx.Err(); err != nil {
+			return err
+		}
 		if _, err := provisionInstallRuntime(runtimeDir, resolvedHome, opts.Force); err != nil {
 			return fmt.Errorf("provision workspace runtime in %s: %w", runtimeDir, err)
+		}
+		if err := actionCtx.Err(); err != nil {
+			return err
 		}
 		logf("  [OK]   activated gsd_home %s in %s\n", resolvedHome, runtimeDir)
 		return nil
@@ -1806,7 +1867,10 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 	failurePhase = "register"
 	logf("== register ==\n")
 	registerAction := "register:" + opts.Register
-	registerErr := actions.run(registerAction, func() error {
+	registerErr := actions.run(registerAction, func(actionCtx context.Context) error {
+		if err := actionCtx.Err(); err != nil {
+			return err
+		}
 		if opts.Register == "none" {
 			logf("  [..]   register skipped (--register none)\n")
 			return nil
@@ -1825,6 +1889,9 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 			})
 			if rc != 0 {
 				return fmt.Errorf("register failed for %s", opts.Register)
+			}
+			if err := actionCtx.Err(); err != nil {
+				return err
 			}
 			logf("  [OK]   registered %s environment\n", opts.Register)
 		}
@@ -1923,11 +1990,11 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 	failurePhase = "scaffold"
 	for _, selectedPack := range selectedPacks {
 		selectedPack := selectedPack
-		actionErr := actions.run("provision-pack:"+selectedPack, func() error {
+		actionErr := actions.run("provision-pack:"+selectedPack, func(actionCtx context.Context) error {
 			if opts.DryRun {
 				return nil
 			}
-			packReports, provisionErr := ProvisionSelectedPackBinaries(ctx, wsAbs, opts, []string{selectedPack})
+			packReports, provisionErr := ProvisionSelectedPackBinaries(actionCtx, wsAbs, opts, []string{selectedPack})
 			if provisionErr != nil {
 				return provisionErr
 			}
@@ -1952,7 +2019,10 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 		return nil, ExitScaffold
 	}
 
-	configErr := actions.run("scaffold-config", func() error {
+	configErr := actions.run("scaffold-config", func(actionCtx context.Context) error {
+		if err := actionCtx.Err(); err != nil {
+			return err
+		}
 		if opts.DryRun {
 			logf("  [..]   [dry-run] would write %s with preset '%s' and %d packs.\n", configPath, opts.Preset, len(selectedPacks))
 			return nil
@@ -1980,14 +2050,14 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 		return nil, ExitScaffold
 	}
 
-	scaffoldErr := actions.run("scaffold-runtime-surfaces", func() error {
+	scaffoldErr := actions.run("scaffold-runtime-surfaces", func(actionCtx context.Context) error {
 		if opts.DryRun {
 			return nil
 		}
 		if _, err := os.Stat(filepath.Join(wsAbs, ".env.local")); err == nil {
 			logf("  [..]   .env.local present; left untouched (never clobbered).\n")
 		}
-		return ScaffoldWorkspaceSurfaces(ctx, wsAbs, resolvedHome, opts, selectedPacks)
+		return ScaffoldWorkspaceSurfaces(actionCtx, wsAbs, resolvedHome, opts, selectedPacks)
 	})
 	if scaffoldErr != nil {
 		if errors.Is(scaffoldErr, context.Canceled) || errors.Is(scaffoldErr, context.DeadlineExceeded) {
@@ -2010,7 +2080,10 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 	logf("== verify ==\n")
 	failurePhase = "verify"
 	manifestPath := filepath.Join(wsAbs, ".gsd", "harness-manifest.yaml")
-	verifyErr := actions.run("verify-workspace", func() error {
+	verifyErr := actions.run("verify-workspace", func(actionCtx context.Context) error {
+		if err := actionCtx.Err(); err != nil {
+			return err
+		}
 		if _, err := os.Stat(manifestPath); err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
 				return err
@@ -2024,6 +2097,9 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 		}
 		rep, err := verifyworkspace.VerifyWorkspaceMap(wsAbs, resolvedHome, "")
 		if err != nil {
+			return err
+		}
+		if err := actionCtx.Err(); err != nil {
 			return err
 		}
 		blockers, _ := rep["blockers"].([]map[string]any)

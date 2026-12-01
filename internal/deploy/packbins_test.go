@@ -361,15 +361,15 @@ func TestResolveNormalPackReleaseUsesPinnedBaselineDigest(t *testing.T) {
 func TestPackProbeRejectsSymlinkedLexicalAncestor(t *testing.T) {
 	ws := t.TempDir()
 	external := t.TempDir()
-	legacyBin := filepath.Join(external, "bin")
-	if err := os.MkdirAll(legacyBin, 0o755); err != nil {
+	externalBin := filepath.Join(external, "managed")
+	if err := os.MkdirAll(externalBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	legacy := filepath.Join(legacyBin, platformPackExecutableName("kbdb"))
-	if err := os.WriteFile(legacy, fakePlatformExecutableBytes(runtime.GOOS), 0o755); err != nil {
+	managed := filepath.Join(externalBin, platformPackExecutableName("kbdb"))
+	if err := os.WriteFile(managed, fakePlatformExecutableBytes(runtime.GOOS), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(external, filepath.Join(ws, ".kbdb")); err != nil {
+	if err := os.Symlink(external, filepath.Join(ws, ".bin")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	dist := cloneRuntimeDistribution(*compiledPackRegistry()[2].RuntimeDistribution)
@@ -483,14 +483,14 @@ func TestPackProbeEnvironmentIsAllowlisted(t *testing.T) {
 	}
 }
 
-func TestProvisionRetainedLegacyKBDBUsesManagedTarget(t *testing.T) {
+func TestProvisionRetainsManagedKBDBTarget(t *testing.T) {
 	ws := t.TempDir()
-	legacy := filepath.Join(ws, ".kbdb", "bin", platformPackExecutableName("kbdb"))
-	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+	existing := filepath.Join(ws, ".bin", platformPackExecutableName("kbdb"))
+	if err := os.MkdirAll(filepath.Dir(existing), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	probe := compilePackVersionBinary(t, "kbdb 0.4.0")
-	if err := copyFile(probe, legacy, 0o755); err != nil {
+	if err := copyFile(probe, existing, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	reports, err := ProvisionSelectedPackBinaries(context.Background(), ws, InstallOptions{Offline: true}, []string{"kbdb"})
@@ -503,6 +503,9 @@ func TestProvisionRetainedLegacyKBDBUsesManagedTarget(t *testing.T) {
 	}
 	if len(reports) != 1 || filepath.Clean(reports[0].BinaryPath) != filepath.Clean(managed) {
 		t.Fatalf("KBDB report does not point to managed target: %+v", reports)
+	}
+	if reports[0].Action != "retain-present" {
+		t.Fatalf("KBDB retained action=%q, want retain-present", reports[0].Action)
 	}
 }
 

@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -59,6 +61,7 @@ type BootstrapPlan struct {
 	RuntimeDistribution map[string]RuntimeDistribution                 `json:"runtime_distribution,omitempty"`
 	Actions             []PlannedBootstrapAction                       `json:"planned_actions"`
 	Register            string                                         `json:"register"`
+	RegisterAuthority   string                                         `json:"register_authority"`
 	DryRun              bool                                           `json:"dry_run"`
 	Force               bool                                           `json:"force,omitempty"`
 	Offline             bool                                           `json:"offline,omitempty"`
@@ -162,7 +165,7 @@ type bootstrapActionExecutor struct {
 	last     int
 }
 
-func (e *bootstrapActionExecutor) run(name string, work func() error) error {
+func (e *bootstrapActionExecutor) run(name string, work func(context.Context) error) error {
 	if err := e.ctx.Err(); err != nil {
 		return err
 	}
@@ -192,7 +195,13 @@ func (e *bootstrapActionExecutor) run(name string, work func() error) error {
 		}
 		return err
 	}
-	err := work()
+	if err := revalidateBootstrapSource(e.ctx, e.plan); err != nil {
+		if e.observer != nil {
+			e.observer.OnActionComplete(e.ctx, *action, err)
+		}
+		return err
+	}
+	err := work(e.ctx)
 	if e.observer != nil {
 		e.observer.OnActionComplete(e.ctx, *action, err)
 	}
@@ -288,10 +297,49 @@ func captureBootstrapSourceProvenance(home string) (*BootstrapSourceProvenance, 
 	}, nil
 }
 
+func registrationAuthority(register string, runner func(string, string, io.Writer, io.Writer) int) string {
+	if register == "none" || runner == nil {
+		return ""
+	}
+	pc := reflect.ValueOf(runner).Pointer()
+	name := "anonymous"
+	if fn := runtime.FuncForPC(pc); fn != nil {
+		name = fn.Name()
+	}
+	sum := sha256.Sum256([]byte(register + "\x00" + name + "\x00" + fmt.Sprintf("%x", pc)))
+	return hex.EncodeToString(sum[:])
+}
+
+func revalidateBootstrapSource(ctx context.Context, plan *BootstrapPlan) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if plan.GSDHome == "" {
+		if plan.GSDHomeProvenance != nil {
+			return errors.New("empty bootstrap source must retain empty provenance")
+		}
+		return nil
+	}
+	if plan.GSDHomeProvenance == nil {
+		return errors.New("bootstrap plan is missing frozen source provenance")
+	}
+	current, err := captureBootstrapSourceProvenance(plan.GSDHome)
+	if err != nil {
+		return err
+	}
+	want := plan.GSDHomeProvenance
+	if current == nil || current.Identity != want.Identity ||
+		current.Path != want.Path || current.Kind != want.Kind || current.Digest != want.Digest {
+		return errors.New("bootstrap source changed after planning")
+	}
+	return nil
+}
+
 func sealBootstrapPlan(plan *BootstrapPlan) error {
 	if plan == nil {
 		return errors.New("bootstrap plan is required")
 	}
+	plan.RegisterAuthority = registrationAuthority(plan.Register, plan.RegisterRunner)
 	payload := struct {
 		SchemaVersion       string
 		Workspace           string
@@ -305,6 +353,7 @@ func sealBootstrapPlan(plan *BootstrapPlan) error {
 		RuntimeDistribution map[string]RuntimeDistribution
 		Actions             []PlannedBootstrapAction
 		Register            string
+		RegisterAuthority   string
 		DryRun              bool
 		Force               bool
 		Offline             bool
@@ -326,6 +375,7 @@ func sealBootstrapPlan(plan *BootstrapPlan) error {
 		RuntimeDistribution: plan.RuntimeDistribution,
 		Actions:             plan.Actions,
 		Register:            plan.Register,
+		RegisterAuthority:   plan.RegisterAuthority,
 		DryRun:              plan.DryRun,
 		Force:               plan.Force,
 		Offline:             plan.Offline,
@@ -559,6 +609,7 @@ func BuildBootstrapPlan(ctx context.Context, inspection *WorkspaceInspection, op
 		RuntimeDistribution: runtimeDistributions,
 		Actions:             actions,
 		Register:            opts.Register,
+		RegisterAuthority:   registrationAuthority(opts.Register, opts.RegisterFn),
 		DryRun:              opts.DryRun,
 		Force:               opts.Force,
 		Offline:             opts.Offline,
@@ -588,8 +639,38 @@ func validateBootstrapPlanActions(plan *BootstrapPlan) error {
 	for _, pack := range plan.SelectedPacks {
 		allowed["provision-pack:"+pack] = true
 	}
+	actionRank := func(name string) int {
+		switch {
+		case name == "write-runtime-ignore":
+			return 0
+		case name == "bootstrap-runtime" || name == "activate-runtime":
+			return 1
+		case name == "register:"+plan.Register:
+			return 2
+		case strings.HasPrefix(name, "provision-pack:"):
+			return 3
+		case name == "scaffold-config":
+			return 4
+		case name == "scaffold-runtime-surfaces":
+			return 5
+		case name == "verify-workspace":
+			return 6
+		default:
+			return -1
+		}
+	}
 	seen := make(map[string]bool)
+	lastRank := -1
+	runtimeActionSeen := false
+	lastProvisionPack := -1
+	planPackRank := make(map[string]int, len(plan.SelectedPacks))
+	for i, pack := range plan.SelectedPacks {
+		planPackRank[pack] = i
+	}
 	for _, action := range plan.Actions {
+		if strings.TrimSpace(action.Name) == "" {
+			return errors.New("bootstrap plan contains an empty action")
+		}
 		if !allowed[action.Name] {
 			return fmt.Errorf("unknown bootstrap plan action %q", action.Name)
 		}
@@ -601,6 +682,22 @@ func validateBootstrapPlanActions(plan *BootstrapPlan) error {
 			if _, ok := plan.RuntimeDistribution[pack]; !ok {
 				return fmt.Errorf("bootstrap plan action %q is missing frozen pack authority", action.Name)
 			}
+			packRank, ok := planPackRank[pack]
+			if !ok || packRank < lastProvisionPack {
+				return fmt.Errorf("bootstrap plan action %q is out of canonical pack order", action.Name)
+			}
+			lastProvisionPack = packRank
+		}
+		rank := actionRank(action.Name)
+		if rank < lastRank {
+			return fmt.Errorf("bootstrap plan action %q is out of canonical order", action.Name)
+		}
+		lastRank = rank
+		if action.Name == "bootstrap-runtime" || action.Name == "activate-runtime" {
+			if runtimeActionSeen {
+				return errors.New("bootstrap plan has multiple runtime activation actions")
+			}
+			runtimeActionSeen = true
 		}
 		seen[action.Name] = true
 	}
@@ -628,6 +725,9 @@ func ExecuteBootstrapPlan(ctx context.Context, plan *BootstrapPlan, observer Ins
 	}
 	if actualDigest != wantDigest || actualIdentity != wantIdentity {
 		return nil, ExitPreflight, errors.New("bootstrap plan changed after sealing")
+	}
+	if plan.RegisterAuthority != registrationAuthority(plan.Register, plan.RegisterRunner) {
+		return nil, ExitPreflight, errors.New("bootstrap plan registration authority changed after sealing")
 	}
 	if err := validateBootstrapPlanActions(plan); err != nil {
 		return nil, ExitPreflight, err
@@ -663,8 +763,9 @@ func ExecuteBootstrapPlan(ctx context.Context, plan *BootstrapPlan, observer Ins
 		if closeErr != nil {
 			return nil, ExitBootstrap, closeErr
 		}
-	} else if plan.GSDHomeProvenance != nil {
-		return nil, ExitBootstrap, errors.New("empty bootstrap source must retain empty provenance")
+	}
+	if err := revalidateBootstrapSource(ctx, plan); err != nil {
+		return nil, ExitBootstrap, err
 	}
 	stdout, stderr := plan.stdout, plan.stderr
 	if stdout == nil {

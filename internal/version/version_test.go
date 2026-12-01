@@ -302,6 +302,31 @@ func TestHomeEMissesWithoutCandidate(t *testing.T) {
 	}
 }
 
+func TestHomeEDoesNotTreatOrdinaryTargetMarkersAsSource(t *testing.T) {
+	root := t.TempDir()
+	isolateHomeLookup(t, root)
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+	for _, rel := range []string{
+		"templates/harness-config.yaml.tmpl",
+		"schemas/harness-config.schema.json",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := HomeE()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "" {
+		t.Fatalf("HomeE() = %q, want no ordinary marker-only source", got)
+	}
+}
+
 func TestHomeERejectsInvalidExplicitDirectory(t *testing.T) {
 	const marker = "244.004-T:TestHomeERejectsInvalidExplicitDirectory"
 	root := t.TempDir()
@@ -432,8 +457,29 @@ func writeTestArchive(t *testing.T, dir, selected string) string {
 func makeGSDHome(t *testing.T, root string) {
 	t.Helper()
 	for _, rel := range []string{
+		"templates/foundation/AGENTS.md.tmpl",
 		"templates/harness-config.yaml.tmpl",
+		"templates/packs/capability-pack-registry.yaml",
+		"templates/backlog/registries/backlogit.registry.yaml",
+		"templates/scripts/.env.local.tmpl",
+		"templates/scripts/start.ps1.tmpl",
+		"templates/scripts/start.sh.tmpl",
 		"schemas/harness-config.schema.json",
+		"schemas/harness-manifest.schema.json",
+		"AGENTS.md",
+		"README.md",
+		".github/agents/auto-mergeinstall.agent.md",
+		".github/agents/auto-tune.agent.md",
+		".github/skills/workspace-discovery/SKILL.md",
+		".github/skills/install-harness/SKILL.md",
+		".github/skills/tune-harness/SKILL.md",
+		".github/skills/verify-harness/SKILL.md",
+		".github/instructions/fixture.md",
+		".github/prompts/install-harness.prompt.md",
+		".github/prompts/tune-harness.prompt.md",
+		".github/policies/fixture.md",
+		"scripts/fixture.ps1",
+		"internal/deploy/deploy.go",
 	} {
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

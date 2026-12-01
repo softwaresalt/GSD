@@ -87,6 +87,7 @@ func TestBootstrapPlanFreezesPrompterSelectionAndExecution(t *testing.T) {
 		Register:         "none",
 		HomePath:         version.Home(),
 		Interactive:      true,
+		DryRun:           true,
 		SkipPackBinaries: true,
 		Stdin:            strings.NewReader("n\nn\nn\nn\n"),
 	}

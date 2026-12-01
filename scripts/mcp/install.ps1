@@ -17,6 +17,14 @@ $lockSource = Join-Path $PSScriptRoot "bun.lock"
 if (-not (Test-Path -LiteralPath $lockSource -PathType Leaf)) {
     throw "Pinned Bun lockfile is missing: $lockSource"
 }
+$lockText = [IO.File]::ReadAllText($lockSource)
+$registryUrls = [regex]::Matches($lockText, 'https?://[^"\s]+') | ForEach-Object { $_.Value }
+$nonPublicRegistries = @($registryUrls | Where-Object {
+        ([uri]$_).IsAbsoluteUri -and ([uri]$_).Host -ne 'registry.npmjs.org'
+    })
+if ($nonPublicRegistries.Count -ne 0) {
+    throw "Pinned Bun lockfile contains non-public registry URLs: $($nonPublicRegistries -join ', ')"
+}
 Copy-Item -LiteralPath $lockSource -Destination (Join-Path $runtimeDirectory "bun.lock") -Force
 
 $env:BUN_INSTALL = Join-Path $binDirectory "bun"

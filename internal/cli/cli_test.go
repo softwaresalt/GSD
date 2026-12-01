@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -284,6 +287,31 @@ func TestTwoFileZipBundleEndToEnd(t *testing.T) {
 	}
 
 	// 6. Test native `gsd install` against a fresh workspace using only the versioned bundle.
+	runningPath, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runningRaw, err := os.ReadFile(runningPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetName := "gsd-linux-amd64"
+	if runtime.GOOS == "windows" {
+		assetName = "gsd-windows-amd64.exe"
+	} else if runtime.GOOS == "darwin" {
+		assetName = "gsd-darwin-arm64"
+	}
+	if err := os.WriteFile(filepath.Join(isolatedInstallDir, assetName), runningRaw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	zipSum := sha256.Sum256(zipRaw)
+	exeSum := sha256.Sum256(runningRaw)
+	sums := fmt.Sprintf("%s  %s\n%s  %s\n",
+		hex.EncodeToString(zipSum[:]), filepath.Base(versionedZipPath),
+		hex.EncodeToString(exeSum[:]), assetName)
+	if err := os.WriteFile(filepath.Join(isolatedInstallDir, "SHA256SUMS"), []byte(sums), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	freshWs := t.TempDir()
 	out.Reset()
 	errBuf.Reset()

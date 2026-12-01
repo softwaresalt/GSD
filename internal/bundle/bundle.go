@@ -535,6 +535,9 @@ func ValidateDirectArchiveForVersion(zipPath, wantVersion string) (string, error
 		}
 		base := filepath.Base(zipPath)
 		if base == DefaultBundleFilename || base == AltBundleFilename {
+			if filepath.Base(rm.BundlePath) != base {
+				return "", fmt.Errorf("%w: explicit unversioned archive %s is not bound to the manifest path", ErrBundleVersionMismatch, zipPath)
+			}
 			if wantVer != "" && NormalizeSemver(rm.ActiveVersion) != wantVer {
 				return "", ErrBundleVersionMismatch
 			}
@@ -550,11 +553,14 @@ func ValidateDirectArchiveForVersion(zipPath, wantVersion string) (string, error
 			if err := ValidateRuntimeManifestPair(dir, rm); err != nil {
 				return "", err
 			}
-		} else if wantVer != "" && NormalizeSemver(rm.ActiveVersion) == wantVer && filepath.Base(rm.BundlePath) == base {
+		} else if _, versioned := ParseVersionedBundleFilename(zipPath); versioned {
+			if wantVer != "" && (NormalizeSemver(rm.ActiveVersion) != wantVer || filepath.Base(rm.BundlePath) != base) {
+				return "", fmt.Errorf("%w: manifest does not bind explicit archive %s", ErrBundleVersionMismatch, base)
+			}
 			if err := ValidateRuntimeManifestPair(dir, rm); err != nil {
 				return "", err
 			}
-		} else if _, versioned := ParseVersionedBundleFilename(zipPath); !versioned {
+		} else {
 			return "", fmt.Errorf("%w: explicit unversioned archive %s is not bound by runtime-manifest.json", ErrBundleVersionMismatch, zipPath)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -649,13 +655,12 @@ func resolveLegacySelfRuntimeAliasForVersion(dir, aliasPath, wantVersion string)
 // ResolveWorkspaceArchiveForVersion resolves the version-compatible archive available
 // to a workspace, preferring the workspace root, then .bin, then .gsd.
 func ResolveWorkspaceArchiveForVersion(dir, wantVersion string) (string, error) {
-	archivePath, err := ResolveArchiveForVersion(dir, wantVersion)
-	if err != nil || archivePath != "" {
-		return archivePath, err
-	}
 	var aliasErr error
-	for _, subdir := range []string{".bin", ".gsd"} {
-		candidateDir := filepath.Join(dir, subdir)
+	var mismatchErr error
+	for i, candidateDir := range []string{dir, filepath.Join(dir, ".bin"), filepath.Join(dir, ".gsd")} {
+		if i == 0 && strings.TrimSpace(candidateDir) == "" {
+			continue
+		}
 		info, statErr := os.Lstat(candidateDir)
 		if errors.Is(statErr, fs.ErrNotExist) {
 			continue
@@ -666,9 +671,13 @@ func ResolveWorkspaceArchiveForVersion(dir, wantVersion string) (string, error) 
 		if backlogroot.IsSymlinkOrReparsePoint(candidateDir) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 			return "", fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", ops.ErrPathEscape, candidateDir)
 		}
-		archivePath, err = ResolveArchiveForVersion(candidateDir, wantVersion)
+		archivePath, err := ResolveArchiveForVersion(candidateDir, wantVersion)
 		if errors.Is(err, ErrBundleAliasUnbound) {
 			aliasErr = err
+			continue
+		}
+		if errors.Is(err, ErrBundleVersionMismatch) {
+			mismatchErr = err
 			continue
 		}
 		if err != nil || archivePath != "" {
@@ -677,6 +686,9 @@ func ResolveWorkspaceArchiveForVersion(dir, wantVersion string) (string, error) 
 	}
 	if aliasErr != nil {
 		return "", aliasErr
+	}
+	if mismatchErr != nil {
+		return "", mismatchErr
 	}
 	return "", nil
 }
@@ -729,6 +741,23 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 			return "", err
 		}
 		if IsZipPath(sideBySide) {
+			base := filepath.Base(sideBySide)
+			for _, installed := range rm.InstalledBundles {
+				if NormalizeSemver(installed.Version) != wantVer {
+					continue
+				}
+				if installed.Path != base {
+					return "", fmt.Errorf("%w: installed bundle record for %s names %s, not %s", ErrRuntimeManifestInvalid, wantVer, installed.Path, base)
+				}
+				digest, err := fileSHA256Hex(sideBySide)
+				if err != nil {
+					return "", fmt.Errorf("%w: hash installed bundle %s: %v", ErrRuntimeManifestInvalid, base, err)
+				}
+				if !strings.EqualFold(digest, installed.SHA256) {
+					return "", fmt.Errorf("%w: installed bundle %s SHA-256 mismatch", ErrRuntimeManifestInvalid, base)
+				}
+				break
+			}
 			return sideBySide, nil
 		}
 		return "", ErrBundleVersionMismatch

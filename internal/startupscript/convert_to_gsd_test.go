@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -15,6 +17,35 @@ import (
 )
 
 const convertToGsdMarker = "239.002-T:TestConvertToGsdReleaseValidationAndContainedStaging"
+
+func TestMCPBunLockUsesFrozenPublicRegistryContract(t *testing.T) {
+	root := repoRootForPrePushTest(t)
+	lockPath := filepath.Join(root, "scripts", "mcp", "bun.lock")
+	raw, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := regexp.MustCompile(`https?://[^"\s]+`).FindAllString(string(raw), -1)
+	if len(matches) == 0 {
+		t.Fatal("scripts/mcp/bun.lock contains no registry URLs")
+	}
+	for _, rawURL := range matches {
+		parsed, err := url.Parse(rawURL)
+		if err != nil || !parsed.IsAbs() || parsed.Host != "registry.npmjs.org" {
+			t.Fatalf("lockfile contains non-public registry URL %q", rawURL)
+		}
+	}
+	installRaw, err := os.ReadFile(filepath.Join(root, "scripts", "mcp", "install.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := string(installRaw)
+	for _, contract := range []string{"--frozen-lockfile", "registry.npmjs.org", "$lockSource"} {
+		if !strings.Contains(install, contract) {
+			t.Fatalf("install.ps1 lost frozen public-registry contract %q", contract)
+		}
+	}
+}
 
 func resolvePowerShellForConvertTest(t *testing.T) string {
 	t.Helper()

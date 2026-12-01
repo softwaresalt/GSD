@@ -2,6 +2,8 @@ package verifyworkspace_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/checkpoint"
 	"github.com/softwaresalt/GSD/internal/deploy"
 	"github.com/softwaresalt/GSD/internal/frontmatter"
@@ -34,6 +37,45 @@ func wave4RepoRoot(t *testing.T) string {
 		t.Fatal("resolve wave4 test source path")
 	}
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+}
+
+func wave4TrustedReleaseArchive(t *testing.T, sourceRoot string) string {
+	t.Helper()
+	dir := wave4TempDir(t)
+	archivePath := filepath.Join(dir, bundle.VersionedBundleFilename("1.6.0"))
+	if _, err := bundle.BuildZip(sourceRoot, archivePath); err != nil {
+		t.Fatal(err)
+	}
+	archiveRaw, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executablePath, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	executableRaw, err := os.ReadFile(executablePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetName := "gsd-linux-amd64"
+	if runtime.GOOS == "windows" {
+		assetName = "gsd-windows-amd64.exe"
+	} else if runtime.GOOS == "darwin" {
+		assetName = "gsd-darwin-arm64"
+	}
+	if err := os.WriteFile(filepath.Join(dir, assetName), executableRaw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archiveSum := sha256.Sum256(archiveRaw)
+	executableSum := sha256.Sum256(executableRaw)
+	sums := fmt.Sprintf("%s  %s\n%s  %s\n",
+		hex.EncodeToString(executableSum[:]), assetName,
+		hex.EncodeToString(archiveSum[:]), filepath.Base(archivePath))
+	if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(sums), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return archivePath
 }
 
 func wave4TempDir(t *testing.T) string {
@@ -702,12 +744,13 @@ variables_used:
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
+	trustedArchive := wave4TrustedReleaseArchive(t, root)
 	report, code := deploy.RunInstall(deploy.InstallOptions{
 		Workspace: installRoot,
 		Preset:    "standard",
 		Packs:     "testdrive",
 		Register:  "none",
-		HomePath:  root,
+		HomePath:  trustedArchive,
 	}, &stdout, &stderr)
 	if code != deploy.ExitOK || report == nil {
 		t.Fatalf("RunInstall(testdrive): code=%d stderr=%s stdout=%s", code, stderr.String(), stdout.String())

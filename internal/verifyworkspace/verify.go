@@ -785,30 +785,10 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 
 	kBin := strOr(kbdbCfg["binary_path"], "")
 	if kBin == "" {
-		kBin = "kbdb"
-		if p, err := exec.LookPath("kbdb"); err == nil && p != "" {
-			kBin = p
+		if runtime.GOOS == "windows" {
+			kBin = ".bin/kbdb.exe"
 		} else {
-			found := false
-			for _, cand := range []string{".kbdb/bin/kbdb.exe", ".kbdb/bin/kbdb"} {
-				if _, err := os.Stat(filepath.Join(workspacePath, filepath.FromSlash(cand))); err == nil {
-					kBin = cand
-					found = true
-					break
-				}
-			}
-			if !found {
-				if p, err := exec.LookPath("graphtor"); err == nil && p != "" {
-					kBin = p
-				} else {
-					for _, cand := range []string{".graphtor/bin/graphtor-docs.exe", ".graphtor/bin/graphtor-docs"} {
-						if _, err := os.Stat(filepath.Join(workspacePath, filepath.FromSlash(cand))); err == nil {
-							kBin = cand
-							break
-						}
-					}
-				}
-			}
+			kBin = ".bin/kbdb"
 		}
 	}
 	setDef("KBDB_BINARY_PATH", kBin)
@@ -2691,14 +2671,22 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	return report, nil
 }
 
-// defaultLookupBacklogitBinary locates backlogit through GSD_BACKLOGIT_BIN or PATH.
+// defaultLookupBacklogitBinary resolves an explicitly opted-in backlogit binary.
 func defaultLookupBacklogitBinary() (string, bool) {
-	name := os.Getenv("GSD_BACKLOGIT_BIN")
+	name := strings.TrimSpace(os.Getenv("GSD_BACKLOGIT_BIN"))
 	if name == "" {
-		name = "backlogit"
+		return "", false
 	}
-	p, err := exec.LookPath(name)
-	return p, err == nil
+	abs, err := filepath.Abs(name)
+	if err != nil {
+		return "", false
+	}
+	info, err := os.Lstat(abs)
+	if err != nil || backlogroot.IsSymlinkOrReparsePoint(abs) ||
+		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
+		return "", false
+	}
+	return abs, true
 }
 
 // lookupBacklogitBinaryFunc is replaceable so verifier tests stay hermetic.
@@ -2714,9 +2702,28 @@ func operationSubstrateCommandAllowed(command string) (bool, error) {
 }
 
 func resolveBacklogitBinaryForWorkspace(workspacePath string) (string, bool, error) {
-	if strings.TrimSpace(os.Getenv("GSD_BACKLOGIT_BIN")) != "" {
-		p, found := lookupBacklogitBinaryFunc()
-		return p, found, nil
+	if explicit := strings.TrimSpace(os.Getenv("GSD_BACKLOGIT_BIN")); explicit != "" {
+		if reflect.ValueOf(lookupBacklogitBinaryFunc).Pointer() != reflect.ValueOf(defaultLookupBacklogitBinary).Pointer() {
+			p, found := lookupBacklogitBinaryFunc()
+			return p, found, nil
+		}
+		p := explicit
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(workspacePath, p)
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return "", false, fmt.Errorf("resolve GSD_BACKLOGIT_BIN: %w", err)
+		}
+		info, err := os.Lstat(abs)
+		if err != nil {
+			return "", false, fmt.Errorf("inspect GSD_BACKLOGIT_BIN %s: %w", abs, err)
+		}
+		if backlogroot.IsSymlinkOrReparsePoint(abs) ||
+			info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
+			return "", false, fmt.Errorf("%w: GSD_BACKLOGIT_BIN %s is not a regular non-linked file", ops.ErrPathEscape, abs)
+		}
+		return abs, true, nil
 	}
 	if reflect.ValueOf(lookupBacklogitBinaryFunc).Pointer() != reflect.ValueOf(defaultLookupBacklogitBinary).Pointer() {
 		p, found := lookupBacklogitBinaryFunc()
@@ -2748,7 +2755,7 @@ func resolveBacklogitBinaryForWorkspace(workspacePath string) (string, bool, err
 		}
 		tracked, trackedErr := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
 			Allowlist:      []string{"git"},
-			Argv:           []string{"git", "ls-files", "--error-unmatch", "--", filepath.ToSlash(rel)},
+			Argv:           []string{"git", "ls-files", "-z", "--", ".bin"},
 			Dir:            workspacePath,
 			Env:            gates.SanitizedGitEnv(),
 			WorkspaceRoot:  workspacePath,
@@ -2759,19 +2766,19 @@ func resolveBacklogitBinaryForWorkspace(workspacePath string) (string, bool, err
 		}
 		switch tracked.ExitCode {
 		case 0:
-			return "", false, fmt.Errorf("tracked-binary refused: %s", rel)
-		case 1:
+			want := filepath.ToSlash(rel)
+			for _, entry := range strings.Split(string(tracked.Stdout), "\x00") {
+				entry = filepath.ToSlash(entry)
+				if entry == want || (runtime.GOOS == "windows" && strings.EqualFold(entry, want)) {
+					return "", false, fmt.Errorf("tracked-binary refused: %s", rel)
+				}
+			}
 			return candidate, true, nil
 		default:
-			stderr := strings.ToLower(string(tracked.Stderr))
-			if strings.Contains(stderr, "not a git repository") {
-				return candidate, true, nil
-			}
 			return "", false, fmt.Errorf("git ls-files could not verify %s is untracked (exit %d): %s", rel, tracked.ExitCode, strings.TrimSpace(string(tracked.Stderr)))
 		}
 	}
-	p, found := lookupBacklogitBinaryFunc()
-	return p, found, nil
+	return "", false, nil
 }
 
 // checkBacklogitEngineCompatibility probes the installed backlogit build against

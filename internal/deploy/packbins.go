@@ -370,12 +370,6 @@ func candidatePackPaths(workspace string, dist *RuntimeDistribution) []string {
 	} else {
 		out = append(out, filepath.Join(".bin", dist.BinaryName+".exe"))
 	}
-	if dist.BinaryName == "kbdb" {
-		if runtime.GOOS == "windows" {
-			out = append(out, filepath.Join(".kbdb", "bin", "kbdb.exe"))
-		}
-		out = append(out, filepath.Join(".kbdb", "bin", "kbdb"))
-	}
 	_ = workspace
 	return out
 }
@@ -426,7 +420,7 @@ func safePackCandidate(workspace, rel string) (string, bool, error) {
 func gitTracksPackCandidate(ctx context.Context, workspace, rel string) (bool, error) {
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist:      []string{"git"},
-		Argv:           []string{"git", "ls-files", "--error-unmatch", "--", filepath.ToSlash(rel)},
+		Argv:           []string{"git", "ls-files", "-z", "--", ".bin"},
 		Dir:            workspace,
 		Env:            ChildGitEnv(),
 		WorkspaceRoot:  workspace,
@@ -437,14 +431,16 @@ func gitTracksPackCandidate(ctx context.Context, workspace, rel string) (bool, e
 	}
 	switch result.ExitCode {
 	case 0:
-		return true, nil
-	case 1:
+		want := filepath.ToSlash(rel)
+		for _, tracked := range strings.Split(string(result.Stdout), "\x00") {
+			tracked = filepath.ToSlash(tracked)
+			if tracked == want || (runtime.GOOS == "windows" && strings.EqualFold(tracked, want)) {
+				return true, nil
+			}
+		}
 		return false, nil
 	default:
-		if strings.Contains(strings.ToLower(string(result.Stderr)), "not a git repository") {
-			return false, nil
-		}
-		return false, fmt.Errorf("git ls-files could not verify %s (exit %d): %s", rel, result.ExitCode, strings.TrimSpace(string(result.Stderr)))
+		return false, fmt.Errorf("git ls-files could not verify %s is untracked (exit %d): %s", rel, result.ExitCode, strings.TrimSpace(string(result.Stderr)))
 	}
 }
 

@@ -30,12 +30,7 @@ func testSHA256Hex(raw []byte) string {
 }
 
 func TestRunInstallFromZipBundle(t *testing.T) {
-	repoRoot := version.Home()
-	isolatedInstallDir := t.TempDir()
-	zipPath := filepath.Join(isolatedInstallDir, bundle.VersionedBundleFilename(version.Version))
-	if _, err := bundle.BuildZip(repoRoot, zipPath); err != nil {
-		t.Fatalf("BuildZip failed: %v", err)
-	}
+	_, zipPath, _, _, _, _, _ := buildPrebuiltReleaseFixture(t, version.Version)
 
 	targetWs := t.TempDir()
 	var registeredTarget, registeredHome string
@@ -175,6 +170,7 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 	}
 
 	repoRoot := version.Home()
+	_, trustedZipPath, _, _, _, _, _ := buildPrebuiltReleaseFixture(t, version.Version)
 	var out, errBuf bytes.Buffer
 
 	// Invalid preset and invalid register fail preflight
@@ -193,7 +189,7 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 		Preset:           "standard",
 		Packs:            "all",
 		Register:         "none",
-		HomePath:         repoRoot,
+		HomePath:         trustedZipPath,
 		SkipPackBinaries: true,
 		Interactive:      true,
 		Force:            true,
@@ -220,7 +216,7 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 		Preset:           "standard",
 		Packs:            "backlogit,graphtor-docs",
 		Register:         "none",
-		HomePath:         repoRoot,
+		HomePath:         trustedZipPath,
 		SkipPackBinaries: true,
 		Force:            true,
 	}, &out, &errBuf)
@@ -239,7 +235,7 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 		Preset:           "standard",
 		Packs:            "backlogit,strict-safety,continuous-learning",
 		Register:         "none",
-		HomePath:         repoRoot,
+		HomePath:         trustedZipPath,
 		SkipPackBinaries: true,
 		Force:            true,
 	}, &out, &errBuf)
@@ -254,7 +250,7 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 	for _, preset := range []string{"starter", "standard"} {
 		out.Reset()
 		errBuf.Reset()
-		repP, codeP := RunInstall(InstallOptions{Workspace: t.TempDir(), Preset: preset, Register: "none", HomePath: repoRoot}, &out, &errBuf)
+		repP, codeP := RunInstall(InstallOptions{Workspace: t.TempDir(), Preset: preset, Register: "none", HomePath: trustedZipPath}, &out, &errBuf)
 		if codeP != ExitOK || repP == nil || len(repP.SelectedPacks) != 0 {
 			t.Fatalf("%s: expected no default packs, got code=%d rep=%+v", preset, codeP, repP)
 		}
@@ -276,7 +272,7 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 		Preset:           "standard",
 		Packs:            "backlogit,agent-intercom",
 		Register:         "none",
-		HomePath:         repoRoot,
+		HomePath:         trustedZipPath,
 		SkipPackBinaries: true,
 		Force:            true,
 	}, &out, &errBuf)
@@ -292,7 +288,7 @@ func TestLoadEnvLocalAndInstallEdgeCases(t *testing.T) {
 		Workspace: dryWs,
 		Preset:    "starter",
 		Register:  "copilot-cli",
-		HomePath:  repoRoot,
+		HomePath:  trustedZipPath,
 		DryRun:    true,
 	}, &out, &errBuf)
 	if codeDry != ExitOK || repDry == nil || !repDry.DryRun {
@@ -396,14 +392,9 @@ func TestRunInstallWorkspaceLocalRuntimeAndGitignore(t *testing.T) {
 	}
 
 	// 2. RunInstall provisions <targetWs>/.bin/gsd(.exe), gsd-assets-v<ver>.zip, gsd-assets.zip, runtime-manifest.json, and .gitignore rules.
-	repoRoot := version.Home()
-	srcDir := t.TempDir()
 	ver := bundle.NormalizeSemver(version.Version)
 	verZipName := bundle.VersionedBundleFilename(ver)
-	zipPath := filepath.Join(srcDir, verZipName)
-	if _, err := bundle.BuildZip(repoRoot, zipPath); err != nil {
-		t.Fatalf("BuildZip failed: %v", err)
-	}
+	_, zipPath, _, _, _, _, _ := buildPrebuiltReleaseFixture(t, ver)
 
 	targetWs := t.TempDir()
 	_ = os.Unsetenv("COPILOT_HOME")
@@ -1029,11 +1020,7 @@ func mustReadFile(t *testing.T, path string) string {
 }
 
 func TestRunInstallForcePreservesCompatibilityConfig(t *testing.T) {
-	home := t.TempDir()
-	zipPath := filepath.Join(home, bundle.VersionedBundleFilename(version.Version))
-	if _, err := bundle.BuildZip(version.Home(), zipPath); err != nil {
-		t.Fatal(err)
-	}
+	_, zipPath, _, _, _, _, _ := buildPrebuiltReleaseFixture(t, version.Version)
 	ws := t.TempDir()
 	gsdDir := filepath.Join(ws, ".gsd")
 	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
@@ -1118,11 +1105,7 @@ func TestMCPDependencyInstallerUsesPortablePinnedRegistry(t *testing.T) {
 }
 
 func TestRunInstallForcePropagatesConfigBackupFailure(t *testing.T) {
-	home := t.TempDir()
-	zipPath := filepath.Join(home, bundle.VersionedBundleFilename(version.Version))
-	if _, err := bundle.BuildZip(version.Home(), zipPath); err != nil {
-		t.Fatal(err)
-	}
+	_, zipPath, _, _, _, _, _ := buildPrebuiltReleaseFixture(t, version.Version)
 	ws := t.TempDir()
 	gsdDir := filepath.Join(ws, ".gsd")
 	if err := os.MkdirAll(gsdDir, 0o755); err != nil {

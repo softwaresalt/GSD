@@ -216,9 +216,16 @@ func Home() string {
 }
 
 func isGSDHome(dir string) bool {
-	tmplInfo, err1 := os.Stat(filepath.Join(dir, "templates", "harness-config.yaml.tmpl"))
-	schemaInfo, err2 := os.Stat(filepath.Join(dir, "schemas", "harness-config.schema.json"))
-	return err1 == nil && !tmplInfo.IsDir() && err2 == nil && !schemaInfo.IsDir()
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	b, err := bundle.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = b.Close() }()
+	return bundle.ValidateInstallCompleteness(b) == nil
 }
 
 func missingSite(site string) string {
