@@ -587,6 +587,7 @@ type InstallOptions struct {
 	EmitJSON           bool
 	RegisterFn         func(registerTarget, homePath string, stdout, stderr io.Writer) int
 	Stdin              io.Reader
+	planned            *BootstrapPlan
 }
 
 // AcquisitionPolicy freezes whether the install may use network and provision selected pack binaries.
@@ -632,6 +633,7 @@ type InstallReport struct {
 	SelectedPacks       []string                  `json:"selected_packs"`
 	PackChecklist       []PackDetection           `json:"pack_checklist"`
 	ProvisionedBinaries []ProvisionedBinaryReport `json:"provisioned_binaries,omitempty"`
+	PlannedActions      []PlannedBootstrapAction  `json:"planned_actions,omitempty"`
 	ConfigPath          string                    `json:"config_path"`
 	DryRun              bool                      `json:"dry_run"`
 	Status              string                    `json:"status"`
@@ -1165,7 +1167,7 @@ func provisionInstallRuntime(runtimeDir, resolvedHome string, force bool) (strin
 }
 
 // RunInstall executes the six-phase install/deploy flow natively in Go without shell scripts.
-func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (report *InstallReport, exitCode int) {
+func runInstallExecution(opts InstallOptions, stdout, stderr io.Writer) (report *InstallReport, exitCode int) {
 	if opts.Preset == "" {
 		opts.Preset = "full"
 	}
@@ -1282,6 +1284,9 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (report *InstallR
 			logf("  [..]   %s not found (optional pack MCP prereq)\n", mcp)
 		}
 	}
+	if opts.planned != nil {
+		detections = append([]PackDetection(nil), opts.planned.PackChecklist...)
+	}
 	if len(hardMissing) > 0 {
 		failf("Missing hard prerequisites: %s", strings.Join(hardMissing, ", "))
 		return nil, ExitPreflight
@@ -1300,7 +1305,7 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (report *InstallR
 	logf("\n  Pre-merge-install checklist (REPORT ONLY -- no install/upgrade is executed):\n")
 	logf("  %-16s %-14s %-36s %-24s %-10s\n", "PACK", "DETECTED", "VERSION", "RECOMMENDED-ACTION", "SELECTED")
 	var reader *bufio.Reader
-	if opts.Interactive && opts.Stdin != nil {
+	if opts.Interactive && opts.Stdin != nil && opts.planned == nil {
 		reader = bufio.NewReader(opts.Stdin)
 	}
 	for i := range detections {
@@ -1338,7 +1343,13 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (report *InstallR
 		runtimeDir = gsdDir
 	}
 	failurePhase = "bootstrap"
-	resolvedHome, resolveErr := ResolveInstallHomeE(opts.HomePath, wsAbs)
+	var resolvedHome string
+	var resolveErr error
+	if opts.planned != nil {
+		resolvedHome = opts.planned.GSDHome
+	} else {
+		resolvedHome, resolveErr = ResolveInstallHomeE(opts.HomePath, wsAbs)
+	}
 	if resolveErr != nil {
 		failf("failed to resolve gsd_home: %v", resolveErr)
 		return nil, ExitBootstrap
@@ -1403,8 +1414,25 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (report *InstallR
 	failurePhase = "scaffold"
 	var selectedPacks []string
 	packsTrimmed := strings.TrimSpace(opts.Packs)
-	switch packsTrimmed {
-	case "":
+	plannedSelection := opts.planned != nil
+	if plannedSelection {
+		selectedPacks = append([]string(nil), opts.planned.SelectedPacks...)
+	}
+	switch {
+	case plannedSelection:
+		for _, raw := range strings.Split(packsTrimmed, ",") {
+			pack := strings.TrimSpace(raw)
+			switch {
+			case pack == "graphtor-docs":
+				warnf("LEGACY_PACK_ALIAS: graphtor-docs is now kbdb; selecting kbdb")
+			case isRetiredPack(pack):
+				warnf("RETIRED_PACK: %s ignored", pack)
+			case isFoldedCorePack(pack):
+				warnf("FOLDED_CORE_PACK: %s is now part of the core harness (ignored as capability pack)", pack)
+			}
+		}
+		logf("  [OK]   executing frozen selection of %d packs\n", len(selectedPacks))
+	case packsTrimmed == "":
 		selectedPacks = PresetDefaultPacks(resolvedHome, opts.Preset)
 		if opts.Preset == "starter" || opts.Preset == "standard" {
 			logf("  [..]   %s preset with no explicit packs: no capability packs by default.\n", opts.Preset)
@@ -1413,7 +1441,7 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (report *InstallR
 		} else {
 			logf("  [OK]   enumerated %d default packs for preset '%s'\n", len(selectedPacks), opts.Preset)
 		}
-	case "all":
+	case packsTrimmed == "all":
 		for _, p := range RegistryPacks(resolvedHome) {
 			if !isRetiredPack(p) && !isFoldedCorePack(p) {
 				selectedPacks = append(selectedPacks, p)
@@ -1577,9 +1605,15 @@ func RunInstall(opts InstallOptions, stdout, stderr io.Writer) (report *InstallR
 		SelectedPacks:       selectedPacks,
 		PackChecklist:       detections,
 		ProvisionedBinaries: provisionedBinaries,
-		ConfigPath:          configPath,
-		DryRun:              opts.DryRun,
-		Status:              "ok",
+		PlannedActions: func() []PlannedBootstrapAction {
+			if opts.planned == nil {
+				return nil
+			}
+			return append([]PlannedBootstrapAction(nil), opts.planned.Actions...)
+		}(),
+		ConfigPath: configPath,
+		DryRun:     opts.DryRun,
+		Status:     "ok",
 	}
 	return report, ExitOK
 }
