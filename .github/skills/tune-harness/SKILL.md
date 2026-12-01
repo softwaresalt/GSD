@@ -548,6 +548,8 @@ Tune reads route values from the workspace config (`.gsd/config.yaml`) and from 
 
 **Catalog, bindings, and `1.4.0` escalation chain preservation.** Any config write tune makes (an accepted proposal or a re-render) keeps the operator-authored `model_routing.routes`, `model_routing.bindings`, and (in `1.4.0` configs) `<role>.escalation.chain`, `model_routing.unavailable_routes`, and `model_routing.unavailable_families` verbatim, never regenerating, emptying, or reordering them. When the retained `schema_version` is below `1.2.0`, a key the config does not declare stays absent: tune never adds the template's empty `routes: {}` / `bindings: {}` defaults to such a config, because `routing_inert_keys` flags key presence below `1.2.0`. The empty defaults belong only to a fresh install or a config written at `1.2.0` or later; configs below `1.4.0` similarly omit `1.4.0`-only `escalation.chain` and `unavailable_*` keys.
 
+**Backlog compatibility-layer preservation.** A tune write-back carries `backlog.verified_cascade_minor_lines`, `backlog.verified_minor_lines`, `backlog.min_version`, `backlog.min_cascade_version`, and the complete `backlog.engine_compatibility` layer verbatim. Preserve omitted-vs-null-vs-empty distinctions, list ordering, exact-minor pins, same-major `+` floors, released SemVer scalars, and explicit empty-list restrictions. Never evaluate or collapse these keys during tune; the engine registry decoder owns same-layer list-over-`min_*` precedence.
+
 #### Step 1.6: Preset, Stack-Pack, Layer, and Capability-Pack Drift
 
 Compare the installed preset, primary stack pack, additive stack packs, install
@@ -1160,7 +1162,7 @@ Update `.gsd/harness-manifest.yaml`:
 * Update artifact checksums
 * Store the new workspace profile hash
 * Store the new primary stack pack, additive stack packs, install layers, preset, and capability-pack metadata when composition changed
-* When tuning against a side-by-side versioned archive in `<workspace>/.gsd/` (`gsd-assets-v<version>.zip`, selected via `.gsd/runtime-manifest.json`), update `gsd_home`, `gsd_version`, and the `variables_used` provenance keys (`GSD_BUNDLE_PATH`, `GSD_BUNDLE_VERSION`, `GSD_BUNDLE_SHA256`, `GSD_RELEASE_TAG`) to match the active versioned bundle archive
+* When tuning against a side-by-side versioned archive in `<workspace>/.bin/` (`gsd-assets-v<version>.zip`, selected via `.bin/runtime-manifest.json`, with legacy `.gsd/runtime-manifest.json` only as compatibility), update `gsd_home`, `gsd_version`, and the `variables_used` provenance keys (`GSD_BUNDLE_PATH`, `GSD_BUNDLE_VERSION`, `GSD_BUNDLE_SHA256`, `GSD_RELEASE_TAG`) to match the active versioned bundle archive
 
 ### Phase 5: Verification
 

@@ -39,16 +39,17 @@ Locate the workspace-local GSD bundle (templates, schemas, registries).
 Preferred resolution:
 
 1. `{workspace}/.bin` or its explicit `gsd-assets*.zip`
-2. The workspace's `.gsd/runtime-manifest.json` compatibility runtime
+2. The workspace's `.bin/runtime-manifest.json` runtime (then the legacy `.gsd/runtime-manifest.json` compatibility runtime)
 3. An explicitly selected trusted source checkout for GSD development
 4. Legacy `GSD_HOME`, `gsd home`, executable-adjacent, and user-home lookup
    only when the operator explicitly uses compatibility mode
 
 Never traverse or write user-home paths for the normal install. If no local
 bundle exists, instruct the operator to copy the two-file distribution into the
-workspace `.bin/` directory; do not install a global package.
+workspace `.bin/` directory; for the normal single-binary bootstrap, direct the
+operator to run `gsd install --workspace <dir>`. Do not install a global package.
 
-When the resolved path is a ZIP archive or a directory containing `gsd-assets*.zip` (such as `{workspace}/.bin` or a `.gsd/` compatibility runtime), confirm that `templates/`, `schemas/`, `.github/agents/`, `.github/skills/`, and `.github/prompts/` entries exist in the archive via `gsd bundle list --gsd-home {gsd_home}` without unpacking it; when `gsd_home` is an unpacked source checkout, confirm that `templates/`, `schemas/`, and `docs/` exist as directories at the resolved path.
+When the resolved path is a ZIP archive or a directory containing `gsd-assets*.zip` (prefer `{workspace}/.bin`, with `.gsd/` retained only for compatibility), confirm that `templates/`, `schemas/`, `.github/agents/`, `.github/skills/`, and `.github/prompts/` entries exist in the archive via `gsd bundle list --gsd-home {gsd_home}` without unpacking it; when `gsd_home` is an unpacked source checkout, confirm that `templates/`, `schemas/`, and `docs/` exist as directories at the resolved path.
 
 ### Step 1: Identify the Target Workspace
 
