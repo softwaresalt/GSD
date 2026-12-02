@@ -96,6 +96,7 @@ func AcquireRuntimeActivationLock(gsdDir string) (func(), error) {
 }
 
 // ActivateSidecarBinaryLocked atomically replaces a sidecar binary while the runtime activation lock is held.
+// A true result reports that the replacement succeeded but Windows could not remove the backup.
 func ActivateSidecarBinaryLocked(binDir, binaryName, stagedExePath string) (replacedWhileInUse bool, err error) {
 	binDir, err = filepath.Abs(binDir)
 	if err != nil {
