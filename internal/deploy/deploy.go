@@ -1581,6 +1581,7 @@ func provisionInstallRuntime(ctx context.Context, runtimeDir string, source *Boo
 }
 
 // runInstallExecution applies the frozen six-phase install plan natively in Go without shell scripts.
+// It copies the plan's source provenance before any execution callbacks run.
 func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stderr io.Writer, observer InstallObserver) (report *InstallReport, exitCode int) {
 	if ctx == nil {
 		ctx = context.Background()
