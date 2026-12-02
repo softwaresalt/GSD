@@ -37,11 +37,15 @@ type mockInstallObserver struct {
 	started   []string
 	completed []string
 	events    []string
+	onStart   func()
 }
 
 func (m *mockInstallObserver) OnActionStart(_ context.Context, action PlannedBootstrapAction) {
 	m.started = append(m.started, action.Name)
 	m.events = append(m.events, "start:"+action.Name)
+	if len(m.started) == 1 && m.onStart != nil {
+		m.onStart()
+	}
 }
 
 func (m *mockInstallObserver) OnActionComplete(_ context.Context, action PlannedBootstrapAction, err error) {
@@ -121,6 +125,47 @@ func TestBootstrapPlanFreezesPrompterSelectionAndExecution(t *testing.T) {
 	}
 	if !reflect.DeepEqual(observer.events, wantEvents) {
 		t.Fatalf("observer events=%v, want per-action pairs %v", observer.events, wantEvents)
+	}
+}
+
+func TestBootstrapPlanIgnoresObserverMutationOfCallerPlan(t *testing.T) {
+	ctx := context.Background()
+	opts := InstallOptions{
+		Workspace: t.TempDir(), Preset: "starter", Register: "none",
+		HomePath: version.Home(), Packs: "kbdb", DryRun: true, SkipPackBinaries: true,
+	}
+	inspection, code, err := InspectWorkspace(ctx, opts)
+	if err != nil || code != ExitOK {
+		t.Fatalf("inspect code=%d err=%v", code, err)
+	}
+	plan, code, err := BuildBootstrapPlan(ctx, inspection, opts, NonInteractiveChecklistPrompter{})
+	if err != nil || code != ExitOK {
+		t.Fatalf("build code=%d err=%v", code, err)
+	}
+	wantActions := append([]PlannedBootstrapAction(nil), plan.Actions...)
+	wantChecklist := append([]PackDetection(nil), plan.PackChecklist...)
+	wantPacks := append([]string(nil), plan.SelectedPacks...)
+	if len(wantActions) < 2 || len(wantChecklist) == 0 || len(wantPacks) == 0 || plan.GSDHomeProvenance == nil {
+		t.Fatal("expected a sealed plan with source provenance, packs and multiple actions")
+	}
+	observer := &mockInstallObserver{onStart: func() {
+		plan.GSDHomeProvenance.Digest = "observer changed caller-owned provenance"
+		plan.Actions[len(plan.Actions)-1].Name = "observer changed a future action"
+		plan.PackChecklist[0].Pack = "observer changed a checklist entry"
+		plan.SelectedPacks[0] = "observer changed a selected pack"
+	}}
+	report, code, err := ExecuteBootstrapPlan(ctx, plan, observer)
+	if err != nil || code != ExitOK || report == nil {
+		t.Fatalf("observer changed execution: code=%d err=%v", code, err)
+	}
+	if len(observer.completed) == 0 || !reflect.DeepEqual(observer.started, observer.completed) ||
+		observer.completed[len(observer.completed)-1] != wantActions[len(wantActions)-1].Name {
+		t.Fatalf("observer changed action execution: start=%v complete=%v", observer.started, observer.completed)
+	}
+	if !reflect.DeepEqual(report.PlannedActions, wantActions) ||
+		!reflect.DeepEqual(report.PackChecklist, wantChecklist) ||
+		!reflect.DeepEqual(report.SelectedPacks, wantPacks) {
+		t.Fatal("observer changed the sealed actions, checklist or selected packs in the report")
 	}
 }
 

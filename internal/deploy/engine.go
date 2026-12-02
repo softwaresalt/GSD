@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -153,16 +155,29 @@ func (NonInteractiveChecklistPrompter) SelectPacks(ctx context.Context, inspecti
 
 func cloneRuntimeDistribution(in RuntimeDistribution) RuntimeDistribution {
 	out := in
-	out.ArchiveBinaryCandidates = append([]string(nil), in.ArchiveBinaryCandidates...)
-	out.AssetPatterns = make(map[string][]string, len(in.AssetPatterns))
+	out.ArchiveBinaryCandidates = slices.Clone(in.ArchiveBinaryCandidates)
+	out.AssetPatterns = maps.Clone(in.AssetPatterns)
 	for platform, patterns := range in.AssetPatterns {
-		out.AssetPatterns[platform] = append([]string(nil), patterns...)
+		out.AssetPatterns[platform] = slices.Clone(patterns)
 	}
-	out.BaselineSHA256 = make(map[string]string, len(in.BaselineSHA256))
-	for asset, digest := range in.BaselineSHA256 {
-		out.BaselineSHA256[asset] = digest
-	}
+	out.BaselineSHA256 = maps.Clone(in.BaselineSHA256)
 	return out
+}
+
+func cloneBootstrapPlan(plan *BootstrapPlan) *BootstrapPlan {
+	frozen := *plan
+	if plan.GSDHomeProvenance != nil {
+		provenance := *plan.GSDHomeProvenance
+		frozen.GSDHomeProvenance = &provenance
+	}
+	frozen.SelectedPacks = slices.Clone(plan.SelectedPacks)
+	frozen.PackChecklist = slices.Clone(plan.PackChecklist)
+	frozen.Actions = slices.Clone(plan.Actions)
+	frozen.RuntimeDistribution = maps.Clone(plan.RuntimeDistribution)
+	for id, distribution := range plan.RuntimeDistribution {
+		frozen.RuntimeDistribution[id] = cloneRuntimeDistribution(distribution)
+	}
+	return &frozen
 }
 
 // InstallObserver observes immutable plan actions during execution.
@@ -740,22 +755,21 @@ func ExecuteBootstrapPlan(ctx context.Context, plan *BootstrapPlan, observer Ins
 	if plan == nil || plan.SchemaVersion != "1.0.0" {
 		return nil, ExitPreflight, errors.New("invalid bootstrap plan")
 	}
+	// Verify and execute the same private snapshot. In particular, observer
+	// callbacks may hold and edit the caller's plan while actions are running.
+	plan = cloneBootstrapPlan(plan)
 	if strings.TrimSpace(plan.PlanDigest) == "" || strings.TrimSpace(plan.PlanIdentity) == "" {
 		return nil, ExitPreflight, errors.New("bootstrap plan is not sealed")
 	}
-	wantDigest, wantIdentity := plan.PlanDigest, plan.PlanIdentity
-	plan.PlanDigest, plan.PlanIdentity = "", ""
-	sealErr := sealBootstrapPlan(plan)
-	actualDigest, actualIdentity := plan.PlanDigest, plan.PlanIdentity
-	plan.PlanDigest, plan.PlanIdentity = wantDigest, wantIdentity
-	if sealErr != nil {
-		return nil, ExitPreflight, sealErr
-	}
-	if actualDigest != wantDigest || actualIdentity != wantIdentity {
-		return nil, ExitPreflight, errors.New("bootstrap plan changed after sealing")
-	}
 	if plan.RegisterAuthority != registrationAuthority(plan.Register, plan.RegisterRunner) {
 		return nil, ExitPreflight, errors.New("bootstrap plan registration authority changed after sealing")
+	}
+	wantDigest, wantIdentity := plan.PlanDigest, plan.PlanIdentity
+	if err := sealBootstrapPlan(plan); err != nil {
+		return nil, ExitPreflight, err
+	}
+	if plan.PlanDigest != wantDigest || plan.PlanIdentity != wantIdentity {
+		return nil, ExitPreflight, errors.New("bootstrap plan changed after sealing")
 	}
 	if err := validateBootstrapPlanActions(plan); err != nil {
 		return nil, ExitPreflight, err
