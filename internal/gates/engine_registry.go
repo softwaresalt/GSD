@@ -588,6 +588,7 @@ func readEngineCompatibilityYAML(workspaceRoot, name string) ([]byte, error) {
 // layer a behavior-specific declaration overrides verified_minor_lines.
 // Missing, unreadable or malformed YAML leaves the previous layer intact.
 // Explicit empty sequences disable verification; absent/null fields inherit.
+// Minor floors such as 1.13+ match only released versions within the same major.
 func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[string][]string) {
 	cascade := append([]string{}, VerifiedCascadeEngineMinorLines...)
 	behaviors := make(map[string][]string, len(BacklogitEngineCompatibilityRegistry))
