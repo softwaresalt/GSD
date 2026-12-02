@@ -1832,6 +1832,7 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 			}
 			updateOut := stdout
 			if opts.EmitJSON {
+				// Reserve stdout for the final install JSON report.
 				updateOut = io.Discard
 			}
 			uRep, uCode := RunUpdateContext(actionCtx, UpdateOptions{
