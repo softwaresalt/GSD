@@ -685,6 +685,7 @@ func ResolveWorkspaceArchiveForVersion(dir, wantVersion string) (string, error) 
 }
 
 // ResolveArchiveForVersion resolves the version-compatible bundle archive in dir per the single canonical compatibility policy.
+// Without a manifest, it checks version-named archives before unversioned aliases.
 func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 	if strings.TrimSpace(dir) == "" {
 		return "", nil
