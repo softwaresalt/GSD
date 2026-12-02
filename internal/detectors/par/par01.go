@@ -287,7 +287,7 @@ func par01ResolveTemplateRoot(ctx detectors.DetectorContext) (*parTemplateSource
 	return nil, nil
 }
 
-// Detect executes PAR-01 against ctx.
+// Detect runs PAR-01's manifest, MCP, and backlog registry parity checks.
 func Detect(ctx detectors.DetectorContext) []detectors.DetectorFinding {
 	root := ctx.WorkspaceRoot
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
