@@ -263,8 +263,8 @@ Derive all template variables from the profile. The variable resolution table de
 | `{{BACKLOG_TOOL_NAME}}` | `backlog_tool.tool_name` | `backlogit` | `backlog-md` |
 | `{{BACKLOG_DIRECTORY}}` | `backlog_tool.directory` | `.backlogit` | `backlog` |
 | `{{BACKLOG_TOOL_TYPE}}` | `backlog_tool.tool_type` | `both` | `both` |
-| `{{BACKLOG_VERIFIED_CASCADE_MINOR_LINES_YAML}}` | Raw `config.backlog.verified_cascade_minor_lines` or `_lines`-omitted fallback | `["1.13+"]` | Preserve the operator value; render an explicit `[]` as `[]` |
-| `{{BACKLOG_VERIFIED_MINOR_LINES_YAML}}` | Raw `config.backlog.verified_minor_lines` or `_lines`-omitted fallback | `["1.13+"]` | Preserve explicit list order, exact pins, `+` floors, and `[]` restrictions |
+| `{{BACKLOG_VERIFIED_CASCADE_MINOR_LINES_YAML}}` | Raw `config.backlog.verified_cascade_minor_lines` | `["1.13+"]` is the effective fresh-install default with no operator override, including no `min_cascade_version` scalar | Preserve an explicit list, including `[]`. An absent key resolves to _(omit)_ on both fresh and existing config; do not inject a list that would shadow `min_cascade_version`. |
+| `{{BACKLOG_VERIFIED_MINOR_LINES_YAML}}` | Raw `config.backlog.verified_minor_lines` | `["1.13+"]` is the effective fresh-install default with no operator override, including no `min_version` scalar | Preserve list order, exact pins, `+` floors, and `[]`. An absent key resolves to _(omit)_ on both fresh and existing config; do not inject a list that would shadow `min_version`. |
 | `{{BACKLOG_MIN_VERSION}}` | Raw `config.backlog.min_version` | _(omit)_ | Preserve released SemVer scalar exactly; omitted when the config does not declare it |
 | `{{BACKLOG_MIN_CASCADE_VERSION}}` | Raw `config.backlog.min_cascade_version` | _(omit)_ | Preserve released SemVer scalar exactly; an explicit list in the same layer still wins |
 | `{{BACKLOG_ENGINE_COMPATIBILITY_YAML}}` | Raw `config.backlog.engine_compatibility` object/list | _(omit)_ | Carry the operator-authored compatibility layer verbatim, including nested `verified_*`, `min_*`, and empty-list overrides |

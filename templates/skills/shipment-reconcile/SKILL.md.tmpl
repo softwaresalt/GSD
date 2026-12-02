@@ -802,13 +802,23 @@ in memory) and release it on completion with `-Token <token>` (PowerShell) /
       `backlogit version --no-update-check --format json`. Record
       `probe_surface` (`mcp` or `cli`), `version`, and `commit` exactly as the
       probe returned them. Workspaces with a Python implementation
-      apply `assess_cascade_engine_semantics`; this repository's Go
-      implementation is `AssessCascadeEngineSemantics` in
+      apply the workspace-aware equivalent of `assess_cascade_engine_semantics`;
+      this repository's Go implementation is `AssessCascadeEngineSemanticsForWorkspace` in
       `internal/gates/engine_registry.go` (registry
       `BacklogitEngineCompatibilityRegistry`,
       `VerifiedCascadeEngineMinorLines`);
       other workspaces apply the equivalent rules: the probed version is a
-      released `X.Y.Z` or `vX.Y.Z` build (no pre-release or build metadata); it matches P-015's `1.13+` same-major released SemVer floor (`>= 1.13.0, < 2.0.0`, anchored at `v1.13.0` / `5d47e8d`); and the probe surface equals the surface the close path will invoke. Anything else, including a probe failure, timeout, or
+      released `X.Y.Z` or `vX.Y.Z` build (no pre-release or build metadata);
+      it matches the effective cascade, flat-cascade behavior, and single-artifact
+      archive behavior allowlists; and the probe surface equals the surface
+      the close path will invoke. Resolve the allowlists from built-ins,
+      then workspace `backlog` fields (including `verified_cascade_minor_lines`
+      and `min_cascade_version`), nested `backlog.engine_compatibility`, and
+      then the backlog registry's `engine_compatibility`. Honor exact pins
+      and explicit `[]` restrictions; only an unoverridden allowlist
+      inherits P-015's `1.13+` same-major released SemVer floor
+      (`>= 1.13.0, < 2.0.0`, anchored at `v1.13.0` / `5d47e8d`).
+      Anything else, including a probe failure, timeout, or
       unparseable result, is `UNVERIFIED` with reason
       `ENGINE_SEMANTICS_UNVERIFIED`.
 
