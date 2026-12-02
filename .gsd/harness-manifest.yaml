@@ -4,6 +4,7 @@ tuned_at: "2026-10-24T19:30:00Z"
 gsd_version: "1.6.0"
 gsd_home: null
 profile_hash: "11baa2f143837bd50e9c07b97c16056f239857277718714315373aefa884b2cb"
+# Keep config_hash and the .gsd/config.yaml artifact checksum in sync with the same LF-normalized blob.
 config_hash: "476d3ee723b605c1f9bf58c749628c914fc044c28cceeaed88e9c0a31a5b14ed"
 install_preset: "full"
 install_mode: "self-install"
