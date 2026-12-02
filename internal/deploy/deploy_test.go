@@ -860,6 +860,37 @@ func TestRunInstallSingleBinaryBootstrapAndOfflineRefusal(t *testing.T) {
 		t.Fatalf("expected sums, bundle, and executable requests, got %d", requests.Load())
 	}
 
+	t.Run("online JSON stdout", func(t *testing.T) {
+		requests.Store(0)
+		var stdout, stderr bytes.Buffer
+		rep, code := RunInstall(InstallOptions{
+			Workspace:        t.TempDir(),
+			Preset:           "starter",
+			Register:         "none",
+			ReleaseURL:       srv.URL + "/releases/latest/download",
+			SkipPackBinaries: true,
+			EmitJSON:         true,
+		}, &stdout, &stderr)
+		if code != ExitOK || rep == nil || requests.Load() < 3 {
+			t.Fatalf("online bootstrap code=%d requests=%d stderr=%s", code, requests.Load(), stderr.String())
+		}
+		// The CLI appends the install report to the same writer it passed to RunInstall.
+		raw, err := json.MarshalIndent(rep, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprintln(&stdout, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		var decoded InstallReport
+		if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {
+			t.Fatalf("install stdout is not a single JSON document: %v; stdout=%q", err, stdout.String())
+		}
+		if decoded.Status != "ok" || decoded.ExitCode != ExitOK {
+			t.Fatalf("unexpected install report: status=%q code=%d", decoded.Status, decoded.ExitCode)
+		}
+	})
+
 	for _, bootstrap := range []bool{false, true} {
 		requests.Store(0)
 		offlineWS := t.TempDir()

@@ -1830,6 +1830,10 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 			if !policy.AllowNetwork {
 				return errors.New("offline install cannot acquire missing gsd runtime")
 			}
+			updateOut := stdout
+			if opts.EmitJSON {
+				updateOut = io.Discard
+			}
 			uRep, uCode := RunUpdateContext(actionCtx, UpdateOptions{
 				Workspace:  wsAbs,
 				TargetDir:  runtimeDir,
@@ -1838,7 +1842,7 @@ func runInstallExecution(ctx context.Context, opts InstallOptions, stdout, stder
 				Offline:    opts.Offline,
 				Force:      opts.Force,
 				Register:   "none",
-			}, stdout, stderr)
+			}, updateOut, stderr)
 			if uCode != 0 || uRep == nil || uRep.Status != "ok" {
 				return fmt.Errorf("single-binary bootstrap failed to populate %s", runtimeDir)
 			}
