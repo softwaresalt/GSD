@@ -34,6 +34,7 @@ func sourceHomeAfterUnboundAlias(dir string, err error) (string, bool) {
 func implicitHome(dir, archive string) string {
 	// Prefer a workspace-local runtime, but keep a real development checkout
 	// usable when only a legacy archive (e.g. under .gsd) is installed.
+	// A .bin archive takes precedence even when the checkout is runnable.
 	if filepath.Base(filepath.Dir(archive)) != ".bin" && isGSDHome(dir) {
 		return dir
 	}
