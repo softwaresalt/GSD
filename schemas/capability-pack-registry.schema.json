@@ -99,7 +99,7 @@
         },
         "runtime_distribution": {
           "type": "object",
-          "description": "Release-distribution metadata used to provision the pack's runtime binary.",
+          "description": "Optional release metadata for provisioning the pack's runtime binary. When provided, includes asset patterns and baseline SHA-256 digests.",
           "additionalProperties": false,
           "required": [
             "repo",
