@@ -111,6 +111,7 @@ packs:
       archive_format: "tar.gz"
       archive_binary_candidates: ["kbdb", "graphtor-docs"]
       asset_patterns:
+        # Try the current product name before the legacy release asset name.
         darwin/amd64:
           - "kbdb-{tag}-x86_64-apple-darwin.*"
           - "graphtor-docs-{tag}-x86_64-apple-darwin.*"
