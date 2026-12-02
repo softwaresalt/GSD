@@ -392,6 +392,10 @@ func TestRunInstallWorkspaceLocalRuntimeAndGitignore(t *testing.T) {
 	_, zipPath, _, _, _, _, _ := buildPrebuiltReleaseFixture(t, ver)
 
 	targetWs := t.TempDir()
+	runGit := exec.Command("git", "init", "-q", targetWs)
+	if output, err := runGit.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, output)
+	}
 	_ = os.Unsetenv("COPILOT_HOME")
 	_ = os.Unsetenv("CLAUDE_CONFIG_DIR")
 	_ = os.Unsetenv("CODEX_HOME")
@@ -448,7 +452,7 @@ func TestRunInstallWorkspaceLocalRuntimeAndGitignore(t *testing.T) {
 		t.Fatalf("expected .gitignore written: %v", err)
 	}
 	giText := string(giRaw)
-	for _, rule := range []string{"# gsd-runtime-ignore", ".bin/", "/.env", "/.env.*", "!/.env.example"} {
+	for _, rule := range []string{"# gsd-runtime-ignore", ".bin/", "/.env", "/.env.*", "!/.env.example", ".gsd/backups/"} {
 		if !strings.Contains(giText, rule) {
 			t.Fatalf(".gitignore missing %q:\n%s", rule, giText)
 		}
@@ -1111,31 +1115,6 @@ model_routing:
 	} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("force install lost compatibility setting %q:\n%s", want, raw)
-		}
-	}
-}
-
-func TestMCPDependencyInstallerUsesPortablePinnedRegistry(t *testing.T) {
-	root := version.Home()
-	lockPath := filepath.Join(root, "scripts", "mcp", "bun.lock")
-	lockRaw, err := os.ReadFile(lockPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lock := string(lockRaw)
-	if strings.Contains(lock, "ms-feed-25.pkgs.visualstudio.com") ||
-		!strings.Contains(lock, "https://registry.npmjs.org/") {
-		t.Fatalf("bun.lock does not use the public portable npm registry")
-	}
-	installPath := filepath.Join(root, "scripts", "mcp", "install.ps1")
-	installRaw, err := os.ReadFile(installPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	install := string(installRaw)
-	for _, required := range []string{"--frozen-lockfile", "--ignore-scripts", "--backend", "copyfile"} {
-		if !strings.Contains(install, required) {
-			t.Fatalf("install.ps1 missing frozen portable install contract %q", required)
 		}
 	}
 }

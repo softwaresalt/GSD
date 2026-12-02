@@ -515,16 +515,12 @@ func planRuntimeIgnoreProbePaths(wsAbs string, plan *BootstrapPlan) []string {
 			}
 		case action.Name == "scaffold-runtime-surfaces":
 			add(".env", ".env.local")
-		}
-		if plan.Force && (action.Name == "scaffold-config" ||
-			action.Name == "scaffold-runtime-surfaces" ||
-			strings.HasPrefix(action.Name, "register:")) {
+		case action.Name == "scaffold-config":
 			add(".gsd/backups/probe")
 		}
-		if action.Name == "scaffold-config" {
-			if _, err := os.Lstat(filepath.Join(wsAbs, ".gsd", "config.yaml")); err == nil {
-				add(".gsd/backups/probe")
-			}
+		if plan.Force && (action.Name == "scaffold-runtime-surfaces" ||
+			strings.HasPrefix(action.Name, "register:")) {
+			add(".gsd/backups/probe")
 		}
 	}
 	return paths
@@ -559,16 +555,11 @@ func planRuntimeIgnoreRules(wsAbs string, plan *BootstrapPlan) []string {
 			add(".bin/")
 		case action.Name == "scaffold-runtime-surfaces":
 			add("/.env", "/.env.*", "!/.env.example")
+		case action.Name == "scaffold-config":
+			add(".gsd/backups/")
 		}
-		needsBackup := plan.Force &&
-			(action.Name == "scaffold-config" || action.Name == "scaffold-runtime-surfaces" ||
-				strings.HasPrefix(action.Name, "register:"))
-		if action.Name == "scaffold-config" {
-			if _, err := os.Lstat(filepath.Join(wsAbs, ".gsd", "config.yaml")); err == nil {
-				needsBackup = true
-			}
-		}
-		if needsBackup {
+		if plan.Force && (action.Name == "scaffold-runtime-surfaces" ||
+			strings.HasPrefix(action.Name, "register:")) {
 			add(".gsd/backups/")
 		}
 	}
