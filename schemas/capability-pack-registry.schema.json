@@ -177,6 +177,7 @@
             },
             "baseline_sha256": {
               "type": "object",
+              "description": "SHA-256 digests of the baseline release's downloadable assets, keyed by exact asset filename.",
               "additionalProperties": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
