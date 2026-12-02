@@ -4337,6 +4337,7 @@ func emitUpdateCLIError(stdout io.Writer, emitJSON bool, opts deploy.UpdateOptio
 
 func runInstall(args []string, stdout, stderr io.Writer) int {
 	emitJSON := argsRequestJSON(args)
+	// Default registration to the workspace; other modes require an explicit flag.
 	opts := deploy.InstallOptions{
 		Workspace: ".",
 		Preset:    "full",
