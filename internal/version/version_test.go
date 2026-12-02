@@ -327,6 +327,55 @@ func TestHomeEDoesNotTreatOrdinaryTargetMarkersAsSource(t *testing.T) {
 	}
 }
 
+func TestHomeEPrefersExactInstalledArchive(t *testing.T) {
+	source := t.TempDir()
+	makeGSDHome(t, source)
+	for _, tc := range []struct {
+		name       string
+		sourceTree bool
+		inBin      bool
+	}{
+		{name: "installed workspace"},
+		{name: "source checkout with installed archive", sourceTree: true},
+		{name: "directory beside executable", inBin: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			if tc.sourceTree {
+				makeGSDHome(t, ws)
+			}
+			bin := filepath.Join(ws, ".bin")
+			want := filepath.Join(bin, bundle.VersionedBundleFilename(Version))
+			if _, err := bundle.BuildZip(source, want); err != nil {
+				t.Fatal(err)
+			}
+			cwd := ws
+			if tc.inBin {
+				cwd = bin
+			}
+			isolateHomeLookup(t, cwd)
+			t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(ws))
+			if got, err := HomeE(); err != nil || got != want {
+				t.Fatalf("HomeE() = %q, %v; want exact archive %q", got, err, want)
+			}
+		})
+	}
+}
+
+func TestHomeEFallsBackToUnpackedCheckout(t *testing.T) {
+	root := t.TempDir()
+	makeGSDHome(t, root)
+	legacy := filepath.Join(root, ".gsd", bundle.VersionedBundleFilename(Version))
+	if _, err := bundle.BuildZip(root, legacy); err != nil {
+		t.Fatal(err)
+	}
+	isolateHomeLookup(t, root)
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+	if got, err := HomeE(); err != nil || got != root {
+		t.Fatalf("HomeE() = %q, %v; want unpacked checkout %q", got, err, root)
+	}
+}
+
 func TestHomeERejectsInvalidExplicitDirectory(t *testing.T) {
 	const marker = "244.004-T:TestHomeERejectsInvalidExplicitDirectory"
 	root := t.TempDir()

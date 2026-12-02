@@ -31,6 +31,15 @@ func sourceHomeAfterUnboundAlias(dir string, err error) (string, bool) {
 	return "", false
 }
 
+func implicitHome(dir, archive string) string {
+	// Prefer a workspace-local runtime, but keep a real development checkout
+	// usable when only a legacy archive (e.g. under .gsd) is installed.
+	if filepath.Base(filepath.Dir(archive)) != ".bin" && isGSDHome(dir) {
+		return dir
+	}
+	return archive
+}
+
 // HomeE resolves the gsd home location and propagates compatibility/recovery errors
 // (such as ErrRuntimeManifestInvalid, ErrBundleVersionMismatch, or ErrActivationRecoveryRequired)
 // instead of silently falling back to another installation directory.
@@ -65,11 +74,8 @@ func HomeE() (string, error) {
 				}
 				return "", zErr
 			}
-			if isGSDHome(dir) {
-				return dir, nil
-			}
-			if z != "" {
-				return z, nil
+			if home := implicitHome(dir, z); home != "" {
+				return home, nil
 			}
 			parent := filepath.Dir(dir)
 			if parent == dir {
@@ -93,11 +99,8 @@ func HomeE() (string, error) {
 				}
 				return "", zErr
 			}
-			if isGSDHome(candidate) {
-				return candidate, nil
-			}
-			if z != "" {
-				return z, nil
+			if home := implicitHome(candidate, z); home != "" {
+				return home, nil
 			}
 		}
 	}
@@ -222,7 +225,7 @@ func isGSDHome(dir string) bool {
 		return false
 	}
 	defer func() { _ = b.Close() }()
-	return bundle.ValidateInstallCompleteness(b) == nil
+	return !b.IsZip() && bundle.ValidateInstallCompleteness(b) == nil
 }
 
 func missingSite(site string) string {
