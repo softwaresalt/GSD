@@ -57,10 +57,7 @@ func HomeE() (string, error) {
 	ceilings := gitCeilingDirectories()
 	if cwd, err := os.Getwd(); err == nil {
 		dir := cwd
-		for {
-			if matchesGitCeiling(dir, ceilings) {
-				break
-			}
+		for !matchesGitCeiling(dir, ceilings) {
 			z, zErr := resolveArchiveCandidate(dir)
 			if zErr != nil {
 				if source, ok := sourceHomeAfterUnboundAlias(dir, zErr); ok {

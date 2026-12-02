@@ -296,9 +296,10 @@ func TestTwoFileZipBundleEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	assetName := "gsd-linux-amd64"
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		assetName = "gsd-windows-amd64.exe"
-	} else if runtime.GOOS == "darwin" {
+	case "darwin":
 		assetName = "gsd-darwin-arm64"
 	}
 	if err := os.WriteFile(filepath.Join(isolatedInstallDir, assetName), runningRaw, 0o755); err != nil {
