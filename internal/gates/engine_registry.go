@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
-	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
 )
@@ -31,8 +30,6 @@ const (
 	ReasonEngineSemanticsVerified = "ENGINE_SEMANTICS_VERIFIED"
 	// ReasonEngineSemanticsUnverified is the reason code for an unverified engine decision.
 	ReasonEngineSemanticsUnverified = "ENGINE_SEMANTICS_UNVERIFIED"
-	// MinBacklogitVersion is the minimum released backlogit version supported by GSD.
-	MinBacklogitVersion = "1.13.0"
 
 	// ClosePathCascade selects backlogit's flat cascade ship.
 	ClosePathCascade = "cascade"
@@ -45,7 +42,7 @@ const (
 
 // VerifiedCascadeEngineMinorLines lists the backlogit minor lines whose cascade
 // engine semantics were verified against released builds.
-var VerifiedCascadeEngineMinorLines = []string{"1.13+"}
+var VerifiedCascadeEngineMinorLines = []string{"1.13"}
 
 // EngineBehaviorEntry records one backlogit engine behavior GSD relies on and
 // the released minor lines against which that behavior was verified.
@@ -65,7 +62,7 @@ var BacklogitEngineCompatibilityRegistry = []EngineBehaviorEntry{
 	{
 		ID:                   engineEntryShipFlatCascade,
 		AssumedBehavior:      "backlogit shipment ship archives only manifest members and leaves unlisted linked deliberations untouched",
-		VerifiedMinorLines:   []string{"1.13+"},
+		VerifiedMinorLines:   []string{"1.13"},
 		EngineCommit:         "5d47e8d",
 		EngineTest:           "TestUArchiveCandidateFlat_UnlistedLinkedDeliberationIsUntouched",
 		ContractSurfaces:     []string{"P-015", "shipment-reconcile Cascade Close Sub-Procedure"},
@@ -74,7 +71,7 @@ var BacklogitEngineCompatibilityRegistry = []EngineBehaviorEntry{
 	{
 		ID:                   "shipment_claim_cascade",
 		AssumedBehavior:      "backlogit shipment claim cascades member status transitions to active",
-		VerifiedMinorLines:   []string{"1.13+"},
+		VerifiedMinorLines:   []string{"1.13"},
 		EngineCommit:         "",
 		EngineTest:           "",
 		ContractSurfaces:     []string{"P-002.7 Claim-Cascade Gate"},
@@ -83,7 +80,7 @@ var BacklogitEngineCompatibilityRegistry = []EngineBehaviorEntry{
 	{
 		ID:                   engineEntryArchiveItem,
 		AssumedBehavior:      "backlogit archive_item archives exactly the single named artifact",
-		VerifiedMinorLines:   []string{"1.13+"},
+		VerifiedMinorLines:   []string{"1.13"},
 		EngineCommit:         "",
 		EngineTest:           "",
 		ContractSurfaces:     []string{"internal/core/archive.go ArchiveItem", "P-015 SAFE_CLOSE", "INV-12 Linked-Deliberation Disposition"},
@@ -92,7 +89,7 @@ var BacklogitEngineCompatibilityRegistry = []EngineBehaviorEntry{
 	{
 		ID:                   "archived_ids_transition_log",
 		AssumedBehavior:      "shipment lifecycle logs archived_ids so allowed_ids and required_ids can be compared",
-		VerifiedMinorLines:   []string{"1.13+"},
+		VerifiedMinorLines:   []string{"1.13"},
 		EngineCommit:         "",
 		EngineTest:           "",
 		ContractSurfaces:     []string{"internal/core/shipment_lifecycle.go archiveItems", "P-015 two-set allowed_ids/required_ids gate"},
@@ -101,7 +98,7 @@ var BacklogitEngineCompatibilityRegistry = []EngineBehaviorEntry{
 	{
 		ID:                   "stash_archive_non_destructive",
 		AssumedBehavior:      "backlogit stash archive retires an entry without deleting its record",
-		VerifiedMinorLines:   []string{"1.13+"},
+		VerifiedMinorLines:   []string{"1.13"},
 		EngineCommit:         "",
 		EngineTest:           "",
 		ContractSurfaces:     []string{"internal/core/stash.go", "Stage P-021 C5/C6 duplicate archival", "Stage Step 5.6"},
@@ -110,7 +107,7 @@ var BacklogitEngineCompatibilityRegistry = []EngineBehaviorEntry{
 	{
 		ID:                   "checkpoint_schema_v1",
 		AssumedBehavior:      "backlogit validates and persists CheckpointV1 records",
-		VerifiedMinorLines:   []string{"1.13+"},
+		VerifiedMinorLines:   []string{"1.13"},
 		EngineCommit:         "",
 		EngineTest:           "",
 		ContractSurfaces:     []string{"CheckpointV1", "Stage/Ship/Orchestrator crash-resumption protocol"},
@@ -118,11 +115,7 @@ var BacklogitEngineCompatibilityRegistry = []EngineBehaviorEntry{
 	},
 }
 
-var releasedSemverRe = regexp.MustCompile(`^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
-var releasedMinimumSemverRe = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
-var exactEngineMinorRe = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
-var floorEngineMinorRe = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\+$`)
-var floorEngineVersionRe = regexp.MustCompile(`^>=(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
+var releasedSemverRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)$`)
 
 // releasedMinorLine returns the "major.minor" line of a released X.Y.Z or
 // vX.Y.Z build; pre-release, build-metadata, and pseudo versions are rejected.
@@ -137,35 +130,6 @@ func releasedMinorLine(version string) (string, bool) {
 func containsString(list []string, s string) bool {
 	for _, v := range list {
 		if v == s {
-			return true
-		}
-	}
-	return false
-}
-
-func matchesEngineLineSpec(releasedVersion, minorLine string, specs []string) bool {
-	parsed := releasedSemverRe.FindStringSubmatch(releasedVersion)
-	if parsed == nil || minorLine != parsed[1]+"."+parsed[2] {
-		return false
-	}
-	normVersion := strings.TrimPrefix(releasedVersion, "v")
-	for _, spec := range specs {
-		if exact := exactEngineMinorRe.FindStringSubmatch(spec); exact != nil {
-			if minorLine == exact[1]+"."+exact[2] {
-				return true
-			}
-			continue
-		}
-
-		var floor, floorMajor string
-		if sameMajorMinor := floorEngineMinorRe.FindStringSubmatch(spec); sameMajorMinor != nil {
-			floorMajor = sameMajorMinor[1]
-			floor = sameMajorMinor[1] + "." + sameMajorMinor[2] + ".0"
-		} else if sameMajorVersion := floorEngineVersionRe.FindStringSubmatch(spec); sameMajorVersion != nil {
-			floorMajor = sameMajorVersion[1]
-			floor = sameMajorVersion[1] + "." + sameMajorVersion[2] + "." + sameMajorVersion[3]
-		}
-		if floorMajor == parsed[1] && bundle.CompareSemver(normVersion, floor) >= 0 {
 			return true
 		}
 	}
@@ -287,71 +251,6 @@ func engineCompatibilityFields(node *yaml.Node, names ...string) (map[string]yam
 	return fields, true
 }
 
-func decodeEngineBehaviorOverride(node *yaml.Node) ([]string, bool, bool) {
-	resolve := func(n *yaml.Node) *yaml.Node {
-		seen := make(map[*yaml.Node]bool)
-		for n != nil && n.Kind == yaml.AliasNode {
-			if seen[n] {
-				return nil
-			}
-			seen[n] = true
-			n = n.Alias
-		}
-		return n
-	}
-	node = resolve(node)
-	if node == nil {
-		return nil, false, false
-	}
-	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
-		return nil, false, true
-	}
-	if node.Kind == yaml.SequenceNode {
-		var lines []string
-		if err := node.Decode(&lines); err != nil {
-			return nil, false, false
-		}
-		return lines, true, true
-	}
-	if node.Kind != yaml.MappingNode {
-		return nil, false, false
-	}
-	fields, ok := engineCompatibilityFields(node, "verified_minor_lines", "min_version")
-	if !ok {
-		return nil, false, false
-	}
-	if field, found := fields["verified_minor_lines"]; found {
-		value := resolve(&field)
-		if value == nil {
-			return nil, false, false
-		}
-		if value.Kind != yaml.ScalarNode || value.Tag != "!!null" {
-			if value.Kind != yaml.SequenceNode {
-				return nil, false, false
-			}
-			var lines []string
-			if err := value.Decode(&lines); err != nil {
-				return nil, false, false
-			}
-			return lines, true, true
-		}
-	}
-	if field, found := fields["min_version"]; found {
-		value := resolve(&field)
-		if value == nil {
-			return nil, false, false
-		}
-		if value.Kind == yaml.ScalarNode && value.Tag == "!!null" {
-			return nil, false, true
-		}
-		if value.Kind != yaml.ScalarNode || value.Tag != "!!str" || !releasedMinimumSemverRe.MatchString(value.Value) {
-			return nil, false, false
-		}
-		return []string{">=" + value.Value}, true, true
-	}
-	return nil, false, true
-}
-
 func decodeEngineCompatibilityLayer(node *yaml.Node) (engineCompatibilityYAML, bool) {
 	var layer engineCompatibilityYAML
 	resolve := func(n *yaml.Node) *yaml.Node {
@@ -401,53 +300,11 @@ func decodeEngineCompatibilityLayer(node *yaml.Node) (engineCompatibilityYAML, b
 		complete[n] = true
 		return true
 	}
-	fields, ok := engineCompatibilityFields(node, "verified_cascade_minor_lines", "verified_minor_lines", "min_cascade_version", "min_version", "behaviors")
+	fields, ok := engineCompatibilityFields(node, "verified_cascade_minor_lines", "verified_minor_lines", "behaviors")
 	if !ok {
 		return layer, false
 	}
-	decodeLines := func(listKey, minKey string) ([]string, bool, bool) {
-		if field, found := fields[listKey]; found {
-			value := resolve(&field)
-			if value == nil || !acyclic(value) {
-				return nil, false, false
-			}
-			if value.Kind != yaml.ScalarNode || value.Tag != "!!null" {
-				if value.Kind != yaml.SequenceNode {
-					return nil, false, false
-				}
-				var lines []string
-				if err := value.Decode(&lines); err != nil {
-					return nil, false, false
-				}
-				return lines, true, true
-			}
-		}
-		if field, found := fields[minKey]; found {
-			value := resolve(&field)
-			if value == nil || !acyclic(value) {
-				return nil, false, false
-			}
-			if value.Kind == yaml.ScalarNode && value.Tag == "!!null" {
-				return nil, false, true
-			}
-			if value.Kind != yaml.ScalarNode || value.Tag != "!!str" || !releasedMinimumSemverRe.MatchString(value.Value) {
-				return nil, false, false
-			}
-			return []string{">=" + value.Value}, true, true
-		}
-		return nil, false, true
-	}
-	if lines, present, valid := decodeLines("verified_cascade_minor_lines", "min_cascade_version"); !valid {
-		return engineCompatibilityYAML{}, false
-	} else if present {
-		layer.Cascade = lines
-	}
-	if lines, present, valid := decodeLines("verified_minor_lines", "min_version"); !valid {
-		return engineCompatibilityYAML{}, false
-	} else if present {
-		layer.All = lines
-	}
-	for _, key := range []string{"behaviors"} {
+	for _, key := range []string{"verified_cascade_minor_lines", "verified_minor_lines", "behaviors"} {
 		field, ok := fields[key]
 		if !ok {
 			continue
@@ -460,6 +317,19 @@ func decodeEngineCompatibilityLayer(node *yaml.Node) (engineCompatibilityYAML, b
 			continue
 		}
 		switch key {
+		case "verified_cascade_minor_lines", "verified_minor_lines":
+			if value.Kind != yaml.SequenceNode {
+				return engineCompatibilityYAML{}, false
+			}
+			var lines []string
+			if err := value.Decode(&lines); err != nil {
+				return engineCompatibilityYAML{}, false
+			}
+			if key == "verified_cascade_minor_lines" {
+				layer.Cascade = lines
+			} else {
+				layer.All = lines
+			}
 		case "behaviors":
 			if value.Kind != yaml.MappingNode {
 				return engineCompatibilityYAML{}, false
@@ -468,7 +338,27 @@ func decodeEngineCompatibilityLayer(node *yaml.Node) (engineCompatibilityYAML, b
 				return engineCompatibilityYAML{}, false
 			}
 			for _, entry := range layer.Behaviors {
-				if _, _, valid := decodeEngineBehaviorOverride(&entry); !valid {
+				resolved := resolve(&entry)
+				if resolved == nil {
+					return engineCompatibilityYAML{}, false
+				}
+				if resolved.Kind == yaml.ScalarNode && resolved.Tag == "!!null" {
+					continue
+				}
+				switch resolved.Kind {
+				case yaml.SequenceNode:
+					var lines []string
+					if err := resolved.Decode(&lines); err != nil {
+						return engineCompatibilityYAML{}, false
+					}
+				case yaml.MappingNode:
+					var behavior struct {
+						Lines []string `yaml:"verified_minor_lines"`
+					}
+					if err := resolved.Decode(&behavior); err != nil {
+						return engineCompatibilityYAML{}, false
+					}
+				default:
 					return engineCompatibilityYAML{}, false
 				}
 			}
@@ -600,13 +490,43 @@ func LoadWorkspaceEngineCompatibility(workspaceRoot string) ([]string, map[strin
 		// restriction must not leave the layer's broad authorization in effect.
 		overrides := make(map[string][]string, len(layer.Behaviors))
 		for id, node := range layer.Behaviors {
-			lines, present, valid := decodeEngineBehaviorOverride(&node)
-			if !valid {
+			resolved := &node
+			seen := make(map[*yaml.Node]bool)
+			for resolved != nil && resolved.Kind == yaml.AliasNode {
+				if seen[resolved] {
+					resolved = nil
+					break
+				}
+				seen[resolved] = true
+				resolved = resolved.Alias
+			}
+			if resolved == nil {
 				return
 			}
-			if present {
-				overrides[id] = lines
+			if resolved.Kind == yaml.ScalarNode && resolved.Tag == "!!null" {
+				continue
 			}
+			var lines []string
+			switch resolved.Kind {
+			case yaml.SequenceNode:
+				if err := resolved.Decode(&lines); err != nil {
+					return
+				}
+			case yaml.MappingNode:
+				var entry struct {
+					Lines []string `yaml:"verified_minor_lines"`
+				}
+				if err := resolved.Decode(&entry); err != nil {
+					return
+				}
+				if entry.Lines == nil {
+					continue
+				}
+				lines = entry.Lines
+			default:
+				return
+			}
+			overrides[id] = lines
 		}
 		if layer.Cascade != nil {
 			cascade = append([]string{}, layer.Cascade...)
@@ -690,9 +610,9 @@ func AssessCascadeEngineSemanticsForWorkspace(workspaceRoot, probeSurface, expec
 	minorLine, released := releasedMinorLine(version)
 	surfaceOK := (probeSurface == "cli" || probeSurface == "mcp") && probeSurface == expectedSurface
 	verified := surfaceOK && released &&
-		matchesEngineLineSpec(version, minorLine, cascadeLines) &&
-		matchesEngineLineSpec(version, minorLine, behaviorLines[engineEntryShipFlatCascade]) &&
-		matchesEngineLineSpec(version, minorLine, behaviorLines[engineEntryArchiveItem])
+		containsString(cascadeLines, minorLine) &&
+		containsString(behaviorLines[engineEntryShipFlatCascade], minorLine) &&
+		containsString(behaviorLines[engineEntryArchiveItem], minorLine)
 	d := EngineSemanticsDecision{
 		ProbeSurface:       probeSurface,
 		Version:            version,
@@ -802,7 +722,7 @@ func EvaluateEngineRegistryCompatibilityForWorkspace(workspaceRoot, version, com
 		UnverifiedEntries: []string{},
 	}
 	for _, e := range BacklogitEngineCompatibilityRegistry {
-		ok := released && matchesEngineLineSpec(version, minorLine, behaviorLines[e.ID])
+		ok := released && containsString(behaviorLines[e.ID], minorLine)
 		report.Entries = append(report.Entries, EngineEntryProbe{ID: e.ID, Verified: ok})
 		if !ok {
 			report.UnverifiedEntries = append(report.UnverifiedEntries, e.ID)
