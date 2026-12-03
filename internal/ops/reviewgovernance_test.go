@@ -41,7 +41,11 @@ func TestReviewGovernance(t *testing.T) {
 	}
 	behavioralPaths := []string{
 		"knowledge/releases/evidence/state.json", "work/stash.jsonl", "work/archive/stash.jsonl",
-		"work/checkpoints/current.json", "work/archive/checkpoints/current.json", "work/reconcile/row.json",
+		"work/checkpoints/current.json", "work/archive/checkpoints/current.json",
+		"work/archive/checkpoint-amendments/current.amendment.json",
+		"work/archive/checkpoint-amendments/current.md",
+		"work/archive/checkpoint-repairs/current.repair.json",
+		"work/archive/checkpoint-repairs/current.md", "work/reconcile/row.json",
 		".github/skill.md", "templates/a.tmpl", "schemas/a.json", ".gsd/config.yaml", "scripts/a.ps1",
 		".githooks/pre-push", "cmd/gsd/main.go", "internal/ops/a.go",
 	}
@@ -66,6 +70,10 @@ func TestReviewGovernance(t *testing.T) {
 			backlogRoot + "/archive/stash.jsonl",
 			backlogRoot + "/checkpoints/current.json",
 			backlogRoot + "/archive/checkpoints/current.json",
+			backlogRoot + "/archive/checkpoint-amendments/current.amendment.json",
+			backlogRoot + "/archive/checkpoint-amendments/current.md",
+			backlogRoot + "/archive/checkpoint-repairs/current.repair.json",
+			backlogRoot + "/archive/checkpoint-repairs/current.md",
 			backlogRoot + "/reconcile/247-S.md",
 		} {
 			if got := ClassifyReviewFindingTier(defaultRoots, ReviewFindingInput{Path: path, Severity: "P2"}); got != ReviewTierBehavioral {
