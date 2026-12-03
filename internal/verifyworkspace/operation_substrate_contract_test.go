@@ -293,6 +293,10 @@ func TestVerifyWorkspacePrefersWorkspaceBacklogit(t *testing.T) {
 	if err := os.WriteFile(localBinary, []byte("test binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	init := exec.Command("git", "init", "--quiet", ws)
+	if output, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("%s: initialize fixture repository: %v: %s", marker, err, output)
+	}
 
 	origProbe := gates.ProbeBacklogitVersionFunc
 	t.Cleanup(func() {
