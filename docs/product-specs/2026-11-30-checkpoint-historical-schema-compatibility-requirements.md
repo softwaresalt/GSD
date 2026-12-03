@@ -4,7 +4,10 @@ description: "Requirements for schema-identified checkpoint history, immutable q
 doc_type: spec
 source: "docs/product-specs/2026-11-30-checkpoint-historical-schema-compatibility-requirements.md"
 date: "2026-11-30"
-source_stash_ids: []
+source_stash_ids:
+  - "39B23187"
+  - "F6321F30"
+companion_intent_spec: "docs/product-specs/2026-12-03-historical-checkpoint-schema-compatibility-intent.md"
 source_research:
   - "docs/design-docs/checkpoint-administrative-disposition.md"
   - "docs/decisions/2026-09-06-checkpoint-create-schema-reject-deliberation.md"
@@ -289,3 +292,13 @@ GSD deliberation, planning, review, and harvest.
 `docs/product-specs/2026-11-30-checkpoint-historical-schema-compatibility-requirements.md`;
 unresolved questions are deferred to planning; handoff target is source-GSD
 backlog intake.
+
+**GSD_INTERVIEW_ME_INTENT_CRYSTALLIZED**: companion intent specification
+`docs/product-specs/2026-12-03-historical-checkpoint-schema-compatibility-intent.md`
+settles all `Deferred to Planning` items via operator-approved decisions `D1`–`D15`
+(including case-fold enum equivalence, `gsd checkpoint amend`, `backlogit`
+producer-repair attestation + upstream `backlogit` handoff product-spec,
+self-improvement-safe continuity checks, and GSD-native provenance resolution for
+Stash `F6321F30`) and defines runnable failure-first acceptance checks `AC1`–`AC9`.
+Stage `deliberate` and `impl-plan` for Stash `39B23187` + `F6321F30` MUST consume
+both documents together as mandatory Option 1 delivery inputs.

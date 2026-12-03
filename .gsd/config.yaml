@@ -82,14 +82,14 @@ model_routing:
     model_family: "gemini-4-carbon"
     context_tier: "long_context"
   orchestrator:
-    model_family: "gemini-4-carbon"
+    model_family: "gemini-4-neon"
     model_provider: "google"
-    reasoning_effort: "medium"
+    reasoning_effort: "high"
     context_tier: "long_context"
   stage:
-    model_family: "gemini-4-carbon"             # Stage role route (falls back to tier3 when empty)
+    model_family: "gemini-4-neon"             # Stage role route (falls back to tier3 when empty)
     model_provider: "google"
-    reasoning_effort: "medium"
+    reasoning_effort: "high"
     context_tier: "long_context"
     escalation:
       model_family: "gpt-6.2-sol"
