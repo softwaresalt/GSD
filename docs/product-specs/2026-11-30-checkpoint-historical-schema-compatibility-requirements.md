@@ -9,13 +9,16 @@ source_stash_ids:
   - "F6321F30"
 companion_intent_spec: "docs/product-specs/2026-12-03-historical-checkpoint-schema-compatibility-intent.md"
 source_research:
-  - "docs/design-docs/checkpoint-administrative-disposition.md"
-  - "docs/decisions/2026-09-06-checkpoint-create-schema-reject-deliberation.md"
-  - "docs/plans/2026-09-06-checkpoint-create-schema-reject-plan.md"
-  - "internal/events/checkpoint_schema.go"
-  - "internal/events/checkpoint_disposition_types.go"
-  - ".backlogit/archive/checkpoints/checkpoint-20260406-171334.json"
-  - ".backlogit/archive/checkpoints/checkpoint-20260406-171334.json.disposition.json"
+  - "docs/product-specs/2026-12-03-historical-checkpoint-schema-compatibility-intent.md"
+  - "internal/checkpoint/types.go"
+  - "internal/checkpoint/decide.go"
+  - "internal/checkpoint/scan.go"
+  - "internal/checkpoint/create.go"
+  - "internal/checkpoint/register.go"
+  - "internal/cli/checkpoint.go"
+  - "internal/session/lease.go"
+  - "internal/ops/atomicwrite.go"
+  - "schemas/embed.go"
 scope: deep
 handoff_status: ready_for_plan
 dark_factory_ready: false
