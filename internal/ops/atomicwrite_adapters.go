@@ -75,7 +75,8 @@ ext = "." + rel_name.rsplit(".", 1)[-1].lower() if "." in rel_name else ""
 
 unmanaged_segments = (
     "/.backlogit/archive/", "/.backlog/archive/", "/docs/archive/",
-    "/archive/checkpoints/", "/.backlogit/checkpoints/", "/.backlog/checkpoints/",
+    "/archive/checkpoints/", "/archive/checkpoint-amendments/", "/archive/checkpoint-repairs/",
+    "/.backlogit/checkpoints/", "/.backlog/checkpoints/",
     "/.backlogit/reconcile/", "/.backlog/reconcile/",
     "/internal/ops/testdata/checkpoints/", "/testdata/checkpoints/",
 )
@@ -207,7 +208,8 @@ const dot = relName.lastIndexOf('.');
 const ext = dot >= 0 ? relName.slice(dot) : '';
 const unmanagedSegments = [
   '/.backlogit/archive/', '/.backlog/archive/', '/docs/archive/',
-  '/archive/checkpoints/', '/.backlogit/checkpoints/', '/.backlog/checkpoints/',
+  '/archive/checkpoints/', '/archive/checkpoint-amendments/', '/archive/checkpoint-repairs/',
+  '/.backlogit/checkpoints/', '/.backlog/checkpoints/',
   '/.backlogit/reconcile/', '/.backlog/reconcile/',
   '/internal/ops/testdata/checkpoints/', '/testdata/checkpoints/'
 ];

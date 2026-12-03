@@ -1015,6 +1015,45 @@ func TestClassifyAndNormalizeManagedTextBytes_R11R12Contract(t *testing.T) {
 	}
 }
 
+func TestCheckpointContinuityPathsAreUnmanagedAcrossAdapters(t *testing.T) {
+	paths := []string{
+		".backlogit/archive/checkpoint-amendments/x.amendment.json",
+		".backlogit/archive/checkpoint-repairs/x.repair.json",
+		".backlog/archive/checkpoint-amendments/x.amendment.json",
+		".backlog/archive/checkpoint-repairs/x.repair.json",
+		"work/archive/checkpoint-amendments/x.amendment.json",
+		"work/archive/checkpoint-repairs/x.repair.json",
+	}
+	for _, path := range paths {
+		t.Run(strings.ReplaceAll(path, "/", "_"), func(t *testing.T) {
+			const marker = "245.005-T:TestCheckpointContinuityPathsAreUnmanagedAcrossAdapters"
+			raw := []byte("\xef\xbb\xbflegacy\r\nbytes\r\n")
+			if got := ClassifyManagedTextForPath(path, raw); got != ManagedTextUnmanaged {
+				t.Fatalf("%s: ClassifyManagedTextForPath(%q) = %q, want %q", marker, path, got, ManagedTextUnmanaged)
+			}
+			if got := NormalizeManagedTextBytesForPath(path, raw); !bytes.Equal(got, raw) {
+				t.Fatalf("%s: NormalizeManagedTextBytesForPath(%q) mutated unmanaged bytes", marker, path)
+			}
+		})
+	}
+
+	for name, script := range map[string]string{
+		"powershell": PowerShellWriteManagedTextScript(),
+		"python":     PythonWriteManagedTextScript(),
+	} {
+		t.Run(name+"_segments", func(t *testing.T) {
+			for _, segment := range []string{
+				"/archive/checkpoint-amendments/",
+				"/archive/checkpoint-repairs/",
+			} {
+				if !strings.Contains(script, segment) {
+					t.Fatalf("%s script missing unmanaged segment %q", name, segment)
+				}
+			}
+		})
+	}
+}
+
 func TestAtomicWriteManagedText_ProducerBoundary(t *testing.T) {
 	dir := t.TempDir()
 
