@@ -3,6 +3,8 @@ title: Environment Setup
 description: Configure each AI coding environment to use the current workspace's local GSD harness and .bin tools
 ---
 
+# Environment Setup
+
 > **Navigation**: [README](../README.md) · [Getting Started](getting-started.md) · [Installation](installation.md) · [Environment Setup](environment-setup.md) · [Primitives](primitives.md) · [Capability Packs](capability-packs.md) · [Tuning Guide](tuning-guide.md) · [Backlog Integration](backlog-integration.md) · [Credits](credits.md)
 
 ## Overview
