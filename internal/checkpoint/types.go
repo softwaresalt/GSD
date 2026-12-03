@@ -15,6 +15,46 @@ const (
 	OriginHistorical Origin = "historical"
 )
 
+// RecordType identifies the checkpoint record family before schema validation.
+type RecordType string
+
+// Record types.
+const (
+	RecordTypeCheckpoint         RecordType = "checkpoint"
+	RecordTypeDispositionSidecar RecordType = "disposition_sidecar"
+	RecordTypeAmendment          RecordType = "amendment"
+	RecordTypeRepairAttestation  RecordType = "repair_attestation"
+	RecordTypeUnknownJSON        RecordType = "unknown_json"
+)
+
+// CompatibilityState describes how a record participates in startup and
+// historical recovery.
+type CompatibilityState string
+
+// Compatibility states.
+const (
+	CompatLiveActive         CompatibilityState = "LIVE_ACTIVE"
+	CompatLiveTerminal       CompatibilityState = "LIVE_TERMINAL"
+	CompatArchivedValid      CompatibilityState = "ARCHIVED_VALID"
+	CompatArchivedAmended    CompatibilityState = "ARCHIVED_AMENDED"
+	CompatArchivedUnresolved CompatibilityState = "ARCHIVED_UNRESOLVED"
+	CompatUnknownSchema      CompatibilityState = "UNKNOWN_SCHEMA"
+)
+
+// SchemaID identifies the selected checkpoint catalog schema.
+type SchemaID string
+
+// Schema IDs.
+const (
+	SchemaGSDCheckpointV1         SchemaID = "gsd-checkpoint-v1"
+	SchemaGSDCheckpointV0         SchemaID = "gsd-checkpoint-v0"
+	SchemaAutoHarnessLegacy       SchemaID = "autoharness-checkpoint-legacy"
+	SchemaCheckpointDispositionV1 SchemaID = "checkpoint-disposition-v1"
+	SchemaCheckpointAmendmentV1   SchemaID = "checkpoint-amendment-v1"
+	SchemaCheckpointRepairV1      SchemaID = "checkpoint-repair-attestation-v1"
+	SchemaUnknown                 SchemaID = "unknown"
+)
+
 // Class is the bucket a record resolves to. Classification is total: every
 // record resolves to exactly one Class.
 type Class string
@@ -38,21 +78,64 @@ type Token string
 // and the two historical tokens only from OriginHistorical; malformed is
 // reachable from both.
 const (
-	TokenResumeHintMissing      Token = "CHECKPOINT_RESUME_HINT_MISSING"
-	TokenResumeHintEmpty        Token = "CHECKPOINT_RESUME_HINT_EMPTY"
-	TokenLegacyHintlessResolved Token = "CHECKPOINT_LEGACY_HINTLESS_RESOLVED"
-	TokenActiveHintless         Token = "CHECKPOINT_ACTIVE_HINTLESS"
-	TokenRecordMalformed        Token = "CHECKPOINT_RECORD_MALFORMED"
-	TokenNone                   Token = ""
+	TokenResumeHintMissing        Token = "CHECKPOINT_RESUME_HINT_MISSING"
+	TokenResumeHintEmpty          Token = "CHECKPOINT_RESUME_HINT_EMPTY"
+	TokenLegacyHintlessResolved   Token = "CHECKPOINT_LEGACY_HINTLESS_RESOLVED"
+	TokenActiveHintless           Token = "CHECKPOINT_ACTIVE_HINTLESS"
+	TokenRecordMalformed          Token = "CHECKPOINT_RECORD_MALFORMED"
+	TokenAmendmentIntegrityFailed Token = "CHECKPOINT_AMENDMENT_INTEGRITY_FAILED"
+	TokenNone                     Token = ""
 )
 
 // Outcome is DATA, never an exception: the scan reports it while the adapter
 // halts on it.
 type Outcome struct {
-	Class    Class  `json:"class"`
-	Token    Token  `json:"token,omitempty"`
-	Blocking bool   `json:"blocking"`
-	Reason   string `json:"reason,omitempty"`
+	Class              Class              `json:"class"`
+	Token              Token              `json:"token,omitempty"`
+	Blocking           bool               `json:"blocking"`
+	Reason             string             `json:"reason,omitempty"`
+	SchemaID           SchemaID           `json:"schema_id,omitempty"`
+	CompatibilityState CompatibilityState `json:"compatibility_state,omitempty"`
+	NormalizedStatus   string             `json:"normalized_status,omitempty"`
+}
+
+// ScanOptions controls optional tightening of checkpoint archive policy.
+type ScanOptions struct {
+	StrictArchive bool `json:"strict_archive,omitempty"`
+}
+
+// SidecarResult summarizes a validated disposition sidecar.
+type SidecarResult struct {
+	File           string   `json:"file"`
+	TargetPath     string   `json:"target_path,omitempty"`
+	Disposition    string   `json:"disposition,omitempty"`
+	OriginalSHA256 string   `json:"original_sha256,omitempty"`
+	SHA256         string   `json:"sha256,omitempty"`
+	Blocking       bool     `json:"blocking"`
+	Reason         string   `json:"reason,omitempty"`
+	SchemaID       SchemaID `json:"schema_id,omitempty"`
+}
+
+// AmendmentResult summarizes an amendment applied to an archived checkpoint.
+type AmendmentResult struct {
+	File            string   `json:"file"`
+	TargetPath      string   `json:"target_path,omitempty"`
+	AmendmentSHA256 string   `json:"amendment_sha256,omitempty"`
+	Blocking        bool     `json:"blocking"`
+	Reason          string   `json:"reason,omitempty"`
+	SchemaID        SchemaID `json:"schema_id,omitempty"`
+}
+
+// RepairResult summarizes a repair attestation chain.
+type RepairResult struct {
+	File                string   `json:"file"`
+	TargetPath          string   `json:"target_path,omitempty"`
+	AttestationSHA256   string   `json:"attestation_sha256,omitempty"`
+	RepairHops          int      `json:"repair_hops,omitempty"`
+	TrustAnchorVerified bool     `json:"trust_anchor_verified"`
+	Blocking            bool     `json:"blocking"`
+	Reason              string   `json:"reason,omitempty"`
+	SchemaID            SchemaID `json:"schema_id,omitempty"`
 }
 
 // Status partition.
