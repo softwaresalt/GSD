@@ -1,6 +1,8 @@
 package deploy
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/ops"
 )
@@ -27,6 +30,8 @@ const ActivationIntentSchemaVersion = "1.0.0"
 var ErrActivationLocked = errors.New("workspace runtime activation lock is already held by another operation")
 
 var activationPathSequence atomic.Uint64
+var activateSidecarRenameFile = ops.RenameFileReplaceAtomic
+var activateSidecarRemoveFile = ops.RemoveFileVacatePath
 
 var activationWindowsBackoffs = []time.Duration{
 	5 * time.Millisecond,
@@ -73,15 +78,119 @@ type StagedArtifacts struct {
 // AcquireRuntimeActivationLock acquires an exclusive OS-level lock on <gsdDir>/.runtime-activate.lock.
 func AcquireRuntimeActivationLock(gsdDir string) (func(), error) {
 	if info, lErr := os.Lstat(gsdDir); lErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 {
-			return nil, fmt.Errorf("%w: %s is a symlink or reparse point", ops.ErrPathEscape, gsdDir)
+		if backlogroot.IsSymlinkOrReparsePoint(gsdDir) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+			return nil, fmt.Errorf("%w: %s is a symlink, reparse point, or non-directory", ops.ErrPathEscape, gsdDir)
 		}
+	} else if !errors.Is(lErr, fs.ErrNotExist) {
+		return nil, lErr
 	}
 	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
 		return nil, err
 	}
+	info, err := os.Lstat(gsdDir)
+	if err != nil || backlogroot.IsSymlinkOrReparsePoint(gsdDir) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("%w: %s is not a safe directory", ops.ErrPathEscape, gsdDir)
+	}
 	lockAbs := filepath.Join(gsdDir, ActivationLockFilename)
 	return acquireOSActivationLock(lockAbs)
+}
+
+// ActivateSidecarBinaryLocked atomically replaces a sidecar binary while the runtime activation lock is held.
+// A true result reports that the replacement succeeded but Windows could not remove the backup.
+func ActivateSidecarBinaryLocked(binDir, binaryName, stagedExePath string) (replacedWhileInUse bool, err error) {
+	binDir, err = filepath.Abs(binDir)
+	if err != nil {
+		return false, err
+	}
+	binInfo, err := os.Lstat(binDir)
+	if err != nil {
+		return false, err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(binDir) || binInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !binInfo.IsDir() {
+		return false, fmt.Errorf("%w: sidecar binary directory %s is not a safe directory", ops.ErrPathEscape, binDir)
+	}
+	if !isCleanSingleName(binaryName) {
+		return false, fmt.Errorf("%w: unsafe sidecar binary name %q", ops.ErrPathEscape, binaryName)
+	}
+	exeName := binaryName
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(exeName), ".exe") {
+		exeName += ".exe"
+	}
+	target, err := ops.ResolveContainedPath(binDir, exeName)
+	if err != nil {
+		return false, err
+	}
+	stagedAbs, err := filepath.Abs(stagedExePath)
+	if err != nil {
+		return false, err
+	}
+	relStage, err := filepath.Rel(binDir, stagedAbs)
+	if err != nil || relStage == "." || relStage == ".." || strings.HasPrefix(relStage, ".."+string(filepath.Separator)) {
+		return false, fmt.Errorf("%w: staged sidecar %s escapes %s", ops.ErrPathEscape, stagedAbs, binDir)
+	}
+	stagedAbs, err = ops.ResolveContainedPath(binDir, relStage)
+	if err != nil {
+		return false, err
+	}
+	stagedInfo, err := os.Lstat(stagedAbs)
+	if err != nil {
+		return false, err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(stagedAbs) || stagedInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !stagedInfo.Mode().IsRegular() {
+		return false, fmt.Errorf("%w: staged sidecar %s is not a regular non-linked file", ops.ErrPathEscape, stagedAbs)
+	}
+	if err := syncFileContents(stagedAbs); err != nil {
+		return false, fmt.Errorf("sync staged sidecar %s: %w", stagedAbs, err)
+	}
+
+	targetInfo, statErr := os.Lstat(target)
+	if errors.Is(statErr, fs.ErrNotExist) {
+		if err := activateSidecarRenameFile(stagedAbs, target); err != nil {
+			return false, fmt.Errorf("activate staged sidecar %s -> %s: %w", stagedAbs, target, err)
+		}
+		return false, ops.SyncDirectoryDurable(binDir)
+	}
+	if statErr != nil {
+		return false, statErr
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(target) || targetInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !targetInfo.Mode().IsRegular() {
+		return false, fmt.Errorf("%w: sidecar target %s is not a regular non-linked file", ops.ErrPathEscape, target)
+	}
+
+	oldTarget := target + ".old"
+	if oldInfo, oldErr := os.Lstat(oldTarget); oldErr == nil {
+		if backlogroot.IsSymlinkOrReparsePoint(oldTarget) || oldInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !oldInfo.Mode().IsRegular() {
+			return false, fmt.Errorf("%w: stale sidecar backup %s is not a regular non-linked file", ops.ErrPathEscape, oldTarget)
+		}
+		if err := activateSidecarRemoveFile(oldTarget); err != nil {
+			return false, fmt.Errorf("remove stale sidecar backup %s: %w", oldTarget, err)
+		}
+	} else if !errors.Is(oldErr, fs.ErrNotExist) {
+		return false, oldErr
+	}
+	if err := activateSidecarRenameFile(target, oldTarget); err != nil {
+		return false, fmt.Errorf("move existing sidecar %s -> %s: %w", target, oldTarget, err)
+	}
+	if err := activateSidecarRenameFile(stagedAbs, target); err != nil {
+		rollbackErr := activateSidecarRenameFile(oldTarget, target)
+		if rollbackErr != nil {
+			return false, errors.Join(
+				fmt.Errorf("activate staged sidecar %s -> %s: %w", stagedAbs, target, err),
+				fmt.Errorf("rollback sidecar %s -> %s: %w", oldTarget, target, rollbackErr),
+			)
+		}
+		return false, fmt.Errorf("activate staged sidecar %s -> %s: %w", stagedAbs, target, err)
+	}
+	if err := ops.SyncDirectoryDurable(binDir); err != nil {
+		return false, err
+	}
+	if err := activateSidecarRemoveFile(oldTarget); err != nil {
+		if runtime.GOOS == "windows" {
+			return true, nil
+		}
+		return false, fmt.Errorf("remove replaced sidecar backup %s: %w", oldTarget, err)
+	}
+	return false, ops.SyncDirectoryDurable(binDir)
 }
 
 func resolveContainedBackupPath(gsdDir, candidate string) (string, error) {
@@ -332,9 +441,11 @@ func activationSiblingTempPath(path, marker string) (string, error) {
 
 func ensureSafeStagingRoot(gsdDir string) (string, error) {
 	if info, lErr := os.Lstat(gsdDir); lErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !info.IsDir() {
+		if backlogroot.IsSymlinkOrReparsePoint(gsdDir) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 			return "", fmt.Errorf("%w: %s is not a safe directory", ops.ErrPathEscape, gsdDir)
 		}
+	} else if !errors.Is(lErr, fs.ErrNotExist) {
+		return "", lErr
 	}
 	if err := os.MkdirAll(gsdDir, 0o755); err != nil {
 		return "", err
@@ -345,7 +456,7 @@ func ensureSafeStagingRoot(gsdDir string) (string, error) {
 	}
 	stagingRoot := filepath.Join(gsdDir, "staging")
 	if info, lErr := os.Lstat(stagingRoot); lErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 || !info.IsDir() {
+		if backlogroot.IsSymlinkOrReparsePoint(stagingRoot) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
 			return "", fmt.Errorf("%w: %s is a symlink, reparse point, or non-directory", ops.ErrPathEscape, stagingRoot)
 		}
 	}
@@ -573,6 +684,71 @@ func ActivateStagedRuntime(gsdDir string, staged StagedArtifacts, hook func(boun
 	return activateStagedRuntimeLocked(gsdDir, staged, hook)
 }
 
+func validateStagedRuntimeArtifacts(gsdDir string, staged StagedArtifacts) error {
+	if !isValidSHA256Hex(staged.TargetBundleSHA256) || !isValidSHA256Hex(staged.TargetExeSHA256) {
+		return errors.New("staged runtime provenance contains an invalid SHA-256 digest")
+	}
+	stagingRoot, err := ensureSafeStagingRoot(gsdDir)
+	if err != nil {
+		return err
+	}
+	targetVer := bundle.NormalizeSemver(staged.TargetVersion)
+	if parsed, ok := bundle.ParseVersionedBundleFilename(staged.StagedZipPath); !ok ||
+		parsed != targetVer {
+		return fmt.Errorf("staged bundle filename does not bind target version %s", targetVer)
+	}
+	if filepath.Base(staged.StagedExePath) != platformExecutableName() {
+		return fmt.Errorf("staged executable filename does not bind the platform executable")
+	}
+	for _, candidate := range []struct {
+		path string
+		sha  string
+		zip  bool
+	}{
+		{path: staged.StagedZipPath, sha: staged.TargetBundleSHA256, zip: true},
+		{path: staged.StagedExePath, sha: staged.TargetExeSHA256},
+	} {
+		abs, err := filepath.Abs(candidate.path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(stagingRoot, abs)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("%w: staged runtime path %s escapes %s", ops.ErrPathEscape, abs, stagingRoot)
+		}
+		if _, err := inspectRegularFile(abs); err != nil {
+			return err
+		}
+		got, err := sha256FileHex(abs)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(got, candidate.sha) {
+			return fmt.Errorf("%w: staged runtime artifact %s (got %s, want %s)", ErrChecksumMismatch, abs, got, candidate.sha)
+		}
+		if candidate.zip {
+			if !bundle.IsZipPath(abs) {
+				return fmt.Errorf("%w: staged bundle %s is not a valid zip archive", ErrChecksumMismatch, abs)
+			}
+			b, err := bundle.Open(abs)
+			if err != nil {
+				return err
+			}
+			validationErr := bundle.ValidateInstallCompleteness(b)
+			closeErr := b.Close()
+			if validationErr != nil {
+				return validationErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		} else if err := ValidateExecutableHeader(abs, runtime.GOOS); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook func(boundary string) error) (*RuntimeManifest, bool, error) {
 	// Boundary 0: recover any prior interrupted activation under lock.
 	if err := recoverInterruptedActivationWithPreserve(gsdDir, filepath.Dir(staged.StagedExePath)); err != nil {
@@ -591,6 +767,9 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 	if opID == "" {
 		opID = fmt.Sprintf("op-%d", time.Now().UnixNano())
 	}
+	if err := validateStagedRuntimeArtifacts(gsdDir, staged); err != nil {
+		return nil, false, err
+	}
 
 	// Re-read authoritative runtime-manifest.json under the lock and recheck downgrade eligibility.
 	var authPrior *RuntimeManifest
@@ -602,8 +781,10 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 		authPrior = rmNow
 	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		return nil, false, statErr
+	} else if staged.PriorManifest != nil {
+		return nil, false, errors.New("staged prior runtime manifest is not bound to on-disk provenance")
 	} else {
-		authPrior = staged.PriorManifest
+		authPrior = nil
 	}
 	if authPrior != nil && bundle.CompareSemver(targetVer, authPrior.ActiveVersion) < 0 && !staged.Force {
 		return nil, false, fmt.Errorf("%w (active=%s target=%s)", ErrDowngradeRefused, authPrior.ActiveVersion, targetVer)
@@ -700,6 +881,10 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 	if err != nil {
 		return nil, false, err
 	}
+	rawZipSum := sha256.Sum256(rawZip)
+	if got := hex.EncodeToString(rawZipSum[:]); !strings.EqualFold(got, staged.TargetBundleSHA256) {
+		return nil, false, fmt.Errorf("%w: staged bundle changed before placement", ErrChecksumMismatch)
+	}
 	if err := ops.AtomicWriteFile(verZipDst, rawZip, 0o644); err != nil {
 		return nil, false, err
 	}
@@ -751,6 +936,18 @@ func activateStagedRuntimeLocked(gsdDir string, staged StagedArtifacts, hook fun
 	}
 	if err := ops.SyncDirectoryDurable(gsdDir); err != nil {
 		return nil, false, err
+	}
+	activatedBundleSHA, err := sha256FileHex(verZipDst)
+	if err != nil {
+		return nil, false, fmt.Errorf("verify activated bundle: %w", err)
+	}
+	activatedExeSHA, err := sha256FileHex(targetExe)
+	if err != nil {
+		return nil, false, fmt.Errorf("verify activated executable: %w", err)
+	}
+	if !strings.EqualFold(activatedBundleSHA, staged.TargetBundleSHA256) ||
+		!strings.EqualFold(activatedExeSHA, staged.TargetExeSHA256) {
+		return nil, false, fmt.Errorf("%w: activated artifacts no longer match staged provenance", ErrChecksumMismatch)
 	}
 	if hook != nil {
 		if err := hook("boundary_3_binary_swapped"); err != nil {

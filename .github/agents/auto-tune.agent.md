@@ -48,13 +48,15 @@ Locate the workspace-local GSD bundle (templates, schemas, registries).
 Preferred resolution:
 
 1. `{workspace}/.bin` or its explicit `gsd-assets*.zip`
-2. The workspace's `.gsd/runtime-manifest.json` compatibility runtime
+2. The workspace's `.bin/runtime-manifest.json` runtime (then the legacy `.gsd/runtime-manifest.json` compatibility runtime)
 3. An explicitly selected trusted source checkout for GSD development
 4. Legacy `GSD_HOME`, `gsd home`, executable-adjacent, and user-home lookup
    only in compatibility mode
 
-If none resolve, halt and instruct the operator to copy the two-file
-distribution into the workspace's `.bin/`; never install a shared global copy.
+If none resolve, halt and direct the operator to run
+`gsd install --workspace <dir>` (or copy the release two-file distribution into
+the workspace's `.bin/` for an offline bootstrap); never install a shared global
+copy.
 
 ### Step 1: Identify the Target Workspace
 

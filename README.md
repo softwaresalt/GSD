@@ -34,7 +34,7 @@ Modern AI coding assistants (GitHub Copilot, Claude Code, Cursor, Codex) work dr
 ┌──────────────────────────┐       ┌──────────────────────────┐
 │ shared distribution      │       │ one workspace sandbox    │
 │ release / trusted source │──────▶│ .bin/                    │
-│                          │ copy  │   gsd(.exe) + assets     │
+│ single release binary    │ build │   gsd(.exe) + assets zip │
 │ no shared runtime state  │       │   backlogit, Engram, ... │
 │                          │       │ .github/ harness output  │
 │                          │       │ AGENTS.md                │
@@ -84,39 +84,28 @@ See [Capability Packs](docs/capability-packs.md) for the full overlay contract a
 
 ## Quick Start
 
-GSD ships as a **two-file distribution package**: the compiled `gsd`
-executable (`gsd.exe` on Windows) and `gsd-assets.zip`. Copy that distribution
-into the workspace's root `.bin/` directory for normal use. `gsd` reads the
-bundle directly in memory without extracting an engine tree into the
-workspace. Full installation details live in the
-**[Installation](docs/installation.md)** guide.
+GSD can start from one downloaded release executable (`gsd` or `gsd.exe`).
+Run it with `install --workspace <dir>` in a clean workspace; the executable
+fetches and SHA-256-verifies the matching versioned `gsd-assets-v<version>.zip`,
+activates `gsd`, the bundle, and the runtime manifest in `<workspace>/.bin/`,
+and provisions selected `backlogit`, `engram`, and `kbdb` release binaries there.
+Use `--offline` with a local `--home` archive for a network-free bootstrap, and
+use `--skip-pack-binaries` when the operator will manage those tools.
+
+`--register workspace` is the default. It seeds only the eight universal
+installer/tuner bootstrap files in `.github/`, creates `.env.local` once,
+renders Go-owned `start.ps1` and `start.sh`, and merges `.mcp.json`
+non-destructively. `gsd` reads the bundle directly without extracting an engine
+tree. Full installation details live in the **[Installation](docs/installation.md)**
+guide.
 
 ```powershell
-# Windows: bootstrap or update this workspace's .bin copy.
-# Run from a previously available local GSD executable or after copying
-# the release's two files into .bin.
-.\.bin\gsd.exe update --workspace . --target-dir .\.bin --register none
+# Windows: run a downloaded release binary in a clean workspace.
+.\gsd-windows-amd64.exe install --workspace . --preset full
 
-# Scaffold this workspace without global registration:
-.\.bin\gsd.exe install --workspace . --home .\.bin --preset full --register none
-
-# Bootstrap the installer/tuner agents, install/tune/discovery skills, and prompts into
-# client-discoverable workspace paths (.github/...) before invoking /install-harness or /tune-harness.
-# Extract only missing files; route existing-file updates through the reviewed
-# merge/backup workflow (/install-harness or /tune-harness):
-foreach ($entry in @(
-  '.github/agents/auto-mergeinstall.agent.md',
-  '.github/agents/auto-tune.agent.md',
-  '.github/skills/install-harness/SKILL.md',
-  '.github/skills/tune-harness/SKILL.md',
-  '.github/skills/workspace-discovery/SKILL.md',
-  '.github/prompts/install-harness.prompt.md',
-  '.github/prompts/tune-harness.prompt.md'
-)) {
-  if (-not (Test-Path -LiteralPath $entry)) {
-    .\.bin\gsd.exe bundle extract-file $entry --output $entry --gsd-home .\.bin
-  }
-}
+# Offline source (no release network requests):
+.\gsd-windows-amd64.exe install --workspace . --offline `
+  --home .\dist\gsd-assets-v1.6.0.zip --preset starter
 
 # Compose a harness (from the target workspace — reads directly from gsd-assets.zip without unpacking)
 /install-harness preset=standard
@@ -135,9 +124,13 @@ foreach ($entry in @(
 ```
 
 On POSIX systems, use the equivalent executable spelling
-`./.bin/gsd` and `--target-dir ./.bin`. A current `gsd install` compatibility
-path may mirror its executable and bundle under `.gsd/`; that is runtime
-compatibility state, not the preferred tool-install location.
+`./.bin/gsd`. A legacy compatibility runtime may still exist under `.gsd/`, but
+normal activation and self-discovery use `<workspace>/.bin/`.
+
+After bootstrap, `start.ps1` or `start.sh` launches the configured AI client from
+the workspace. Run `/install-harness` there to compose the full harness. The
+native installer never downloads KBDB's Hugging Face embedding weights;
+workspace KBDB `setup` and `sync` commands own that data.
 
 ### MCP runtime prerequisites
 

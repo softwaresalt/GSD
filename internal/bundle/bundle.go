@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,6 +86,9 @@ func ValidateRuntimeManifest(rm RuntimeManifest) error {
 	if rm.ReleaseTag == "" || !IsValidSemver(rm.ReleaseTag) {
 		return fmt.Errorf("%w: invalid release_tag %q", ErrRuntimeManifestInvalid, rm.ReleaseTag)
 	}
+	if NormalizeSemver(rm.ReleaseTag) != NormalizeSemver(rm.ActiveVersion) {
+		return fmt.Errorf("%w: release_tag %q does not match active_version %q", ErrRuntimeManifestInvalid, rm.ReleaseTag, rm.ActiveVersion)
+	}
 	if !isCleanSingleFilename(rm.ExecutablePath) {
 		return fmt.Errorf("%w: invalid executable_path %q", ErrRuntimeManifestInvalid, rm.ExecutablePath)
 	}
@@ -117,11 +121,143 @@ func ValidateRuntimeManifest(rm RuntimeManifest) error {
 	return nil
 }
 
+// ValidateInstallCompleteness verifies the mandatory inputs required before install activation.
+func ValidateInstallCompleteness(b *Bundle) error {
+	if err := ValidateCompleteness(b); err != nil {
+		return err
+	}
+	requiredFiles := []string{
+		"templates/scripts/.env.local.tmpl",
+		"templates/scripts/start.ps1.tmpl",
+		"templates/scripts/start.sh.tmpl",
+		".github/agents/auto-mergeinstall.agent.md",
+		".github/agents/auto-tune.agent.md",
+		".github/skills/workspace-discovery/SKILL.md",
+		".github/skills/install-harness/SKILL.md",
+		".github/skills/tune-harness/SKILL.md",
+		".github/skills/verify-harness/SKILL.md",
+		".github/prompts/install-harness.prompt.md",
+		".github/prompts/tune-harness.prompt.md",
+	}
+	for _, req := range requiredFiles {
+		if !b.Exists(req) {
+			return fmt.Errorf("bundle incomplete: missing required install input %s", req)
+		}
+	}
+	return nil
+}
+
+// ValidateExecutableHeader verifies platform magic headers and a non-truncated executable size.
+func ValidateExecutableHeader(path, goos string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(path) ||
+		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing non-regular executable %s", path)
+	}
+	if info.Size() < 4096 {
+		return fmt.Errorf("executable size %d < 4096 bytes", info.Size())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	var raw [4]byte
+	if _, err := io.ReadFull(f, raw[:]); err != nil {
+		return err
+	}
+	isPE := raw[0] == 'M' && raw[1] == 'Z'
+	isELF := raw[0] == 0x7f && raw[1] == 'E' && raw[2] == 'L' && raw[3] == 'F'
+	isMachO := (raw[0] == 0xfe && raw[1] == 0xed && raw[2] == 0xfa && (raw[3] == 0xce || raw[3] == 0xcf)) ||
+		((raw[0] == 0xce || raw[0] == 0xcf) && raw[1] == 0xfa && raw[2] == 0xed && raw[3] == 0xfe) ||
+		(raw[0] == 0xca && raw[1] == 0xfe && raw[2] == 0xba && raw[3] == 0xbe) ||
+		(raw[0] == 0xbe && raw[1] == 0xba && raw[2] == 0xfe && raw[3] == 0xca)
+	switch strings.ToLower(strings.TrimSpace(goos)) {
+	case "windows":
+		if !isPE {
+			return errors.New("missing Windows MZ header")
+		}
+	case "linux":
+		if !isELF {
+			return errors.New("missing Linux ELF header")
+		}
+	case "darwin":
+		if !isMachO {
+			return errors.New("missing macOS Mach-O header")
+		}
+	default:
+		if !isPE && !isELF && !isMachO {
+			return errors.New("unrecognized executable header")
+		}
+	}
+	return nil
+}
+
+func fileSHA256Hex(p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ValidateRuntimeManifestPair verifies the active manifest's archive and executable provenance.
+func ValidateRuntimeManifestPair(dir string, rm RuntimeManifest) error {
+	if err := ValidateRuntimeManifest(rm); err != nil {
+		return err
+	}
+	archivePath := filepath.Join(dir, rm.BundlePath)
+	if err := rejectSymlinkOrNonRegularZipCandidate(archivePath); err != nil {
+		return fmt.Errorf("%w: %v", ErrRuntimeManifestInvalid, err)
+	}
+	if !IsZipPath(archivePath) {
+		return fmt.Errorf("%w: active bundle %s is missing or invalid", ErrRuntimeManifestInvalid, rm.BundlePath)
+	}
+	bundleSHA, err := fileSHA256Hex(archivePath)
+	if err != nil {
+		return fmt.Errorf("%w: hash active bundle: %v", ErrRuntimeManifestInvalid, err)
+	}
+	if !strings.EqualFold(bundleSHA, rm.BundleSHA256) {
+		return fmt.Errorf("%w: active bundle SHA-256 mismatch", ErrRuntimeManifestInvalid)
+	}
+	executablePath := filepath.Join(dir, rm.ExecutablePath)
+	executableInfo, err := os.Lstat(executablePath)
+	if err != nil {
+		return fmt.Errorf("%w: stat active executable: %v", ErrRuntimeManifestInvalid, err)
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(executablePath) ||
+		executableInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 ||
+		!executableInfo.Mode().IsRegular() {
+		return fmt.Errorf("%w: active executable %s is not a regular non-linked file", ErrRuntimeManifestInvalid, rm.ExecutablePath)
+	}
+	executableSHA, err := fileSHA256Hex(executablePath)
+	if err != nil {
+		return fmt.Errorf("%w: hash active executable: %v", ErrRuntimeManifestInvalid, err)
+	}
+	if !strings.EqualFold(executableSHA, rm.ExecutableSHA256) {
+		return fmt.Errorf("%w: active executable SHA-256 mismatch", ErrRuntimeManifestInvalid)
+	}
+	if err := ValidateExecutableHeader(executablePath, runtime.GOOS); err != nil {
+		return fmt.Errorf("%w: active executable header is invalid: %v", ErrRuntimeManifestInvalid, err)
+	}
+	return nil
+}
+
 var (
 	// ErrRuntimeManifestInvalid reports a malformed, unsupported, or dangling runtime-manifest.json.
 	ErrRuntimeManifestInvalid = errors.New("runtime-manifest.json is malformed, unsupported, or references a missing/corrupt bundle")
 	// ErrBundleVersionMismatch reports that the available versioned bundle archive does not match the requested executable version.
 	ErrBundleVersionMismatch = errors.New("installed bundle archive version does not match executable version")
+	// ErrBundleAliasUnbound reports that an unversioned archive lacks trustworthy version provenance.
+	ErrBundleAliasUnbound = errors.New("unversioned bundle alias lacks trustworthy runtime version binding")
 	// ErrActivationRecoveryRequired reports an uncommitted activation-intent.json requiring recovery before bundle resolution.
 	ErrActivationRecoveryRequired = errors.New("interrupted runtime activation detected; recovery required")
 )
@@ -268,7 +404,7 @@ func ListVersionedArchivesInDir(dir string) ([]string, error) {
 	return out, nil
 }
 
-// ValidateCompleteness verifies that b contains all required core templates, schemas, and bundled root directories.
+// ValidateCompleteness verifies that b contains the legacy low-level bundle contract.
 func ValidateCompleteness(b *Bundle) error {
 	if b == nil {
 		return errors.New("bundle is nil")
@@ -399,6 +535,9 @@ func ValidateDirectArchiveForVersion(zipPath, wantVersion string) (string, error
 		}
 		base := filepath.Base(zipPath)
 		if base == DefaultBundleFilename || base == AltBundleFilename {
+			if filepath.Base(rm.BundlePath) != base {
+				return "", fmt.Errorf("%w: explicit unversioned archive %s is not bound to the manifest path", ErrBundleVersionMismatch, zipPath)
+			}
 			if wantVer != "" && NormalizeSemver(rm.ActiveVersion) != wantVer {
 				return "", ErrBundleVersionMismatch
 			}
@@ -411,12 +550,142 @@ func ValidateDirectArchiveForVersion(zipPath, wantVersion string) (string, error
 			if !strings.EqualFold(aliasSHA, rm.BundleSHA256) {
 				return "", ErrRuntimeManifestInvalid
 			}
+			if err := ValidateRuntimeManifestPair(dir, rm); err != nil {
+				return "", err
+			}
+		} else if _, versioned := ParseVersionedBundleFilename(zipPath); versioned {
+			if wantVer != "" && (NormalizeSemver(rm.ActiveVersion) != wantVer || filepath.Base(rm.BundlePath) != base) {
+				return "", fmt.Errorf("%w: manifest does not bind explicit archive %s", ErrBundleVersionMismatch, base)
+			}
+			if err := ValidateRuntimeManifestPair(dir, rm); err != nil {
+				return "", err
+			}
+		} else {
+			return "", fmt.Errorf("%w: explicit unversioned archive %s is not bound by runtime-manifest.json", ErrBundleVersionMismatch, zipPath)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", ErrRuntimeManifestInvalid
+	}
+	if wantVer != "" {
+		if _, ok := ParseVersionedBundleFilename(zipPath); !ok {
+			manifestPath = filepath.Join(dir, RuntimeManifestFilename)
+			if _, err := os.Lstat(manifestPath); errors.Is(err, fs.ErrNotExist) {
+				if resolved, aliasErr := resolveLegacySelfRuntimeAliasForVersion(dir, zipPath, wantVer); aliasErr == nil {
+					return resolved, nil
+				} else if errors.Is(aliasErr, ErrBundleAliasUnbound) {
+					return "", fmt.Errorf("%w: %w", ErrBundleVersionMismatch, aliasErr)
+				} else {
+					return "", aliasErr
+				}
+			}
 		}
 	}
 	return zipPath, nil
 }
 
+func resolveLegacySelfRuntimeAliasForVersion(dir, aliasPath, wantVersion string) (string, error) {
+	if filepath.Base(filepath.Clean(dir)) != ".bin" {
+		return "", ErrBundleAliasUnbound
+	}
+	manifestDir := filepath.Join(filepath.Dir(dir), ".gsd")
+	runtimeInfo, runtimeErr := os.Lstat(dir)
+	manifestDirInfo, manifestDirErr := os.Lstat(manifestDir)
+	if runtimeErr != nil || backlogroot.IsSymlinkOrReparsePoint(dir) ||
+		runtimeInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !runtimeInfo.IsDir() {
+		return "", ErrRuntimeManifestInvalid
+	}
+	if errors.Is(manifestDirErr, fs.ErrNotExist) {
+		return "", ErrBundleAliasUnbound
+	}
+	if manifestDirErr != nil || backlogroot.IsSymlinkOrReparsePoint(manifestDir) ||
+		manifestDirInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !manifestDirInfo.IsDir() {
+		return "", ErrRuntimeManifestInvalid
+	}
+	manifestPath := filepath.Join(manifestDir, RuntimeManifestFilename)
+	mInfo, err := os.Lstat(manifestPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", ErrBundleAliasUnbound
+	}
+	if err != nil || backlogroot.IsSymlinkOrReparsePoint(manifestPath) ||
+		mInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !mInfo.Mode().IsRegular() {
+		return "", ErrRuntimeManifestInvalid
+	}
+	if err := checkUncommittedIntentInDir(manifestDir); err != nil {
+		return "", err
+	}
+	rawRM, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return "", ErrRuntimeManifestInvalid
+	}
+	var rm RuntimeManifest
+	if err := json.Unmarshal(rawRM, &rm); err != nil {
+		return "", ErrRuntimeManifestInvalid
+	}
+	if err := ValidateRuntimeManifest(rm); err != nil {
+		return "", err
+	}
+	wantVer := NormalizeSemver(wantVersion)
+	if wantVer != "" && NormalizeSemver(rm.ActiveVersion) != wantVer {
+		return "", fmt.Errorf("%w: manifest version %s does not describe alias for %s", ErrBundleAliasUnbound, rm.ActiveVersion, wantVer)
+	}
+	if err := ValidateRuntimeManifestPair(dir, rm); err != nil {
+		return "", fmt.Errorf("%w: %v", ErrBundleAliasUnbound, err)
+	}
+	runningPath, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve running executable: %v", ErrBundleAliasUnbound, err)
+	}
+	runningSHA, err := fileSHA256Hex(runningPath)
+	if err != nil {
+		return "", fmt.Errorf("%w: hash running executable: %v", ErrBundleAliasUnbound, err)
+	}
+	if !strings.EqualFold(runningSHA, rm.ExecutableSHA256) {
+		return "", fmt.Errorf("%w: manifest executable does not match the running binary", ErrBundleAliasUnbound)
+	}
+	aliasSHA, err := fileSHA256Hex(aliasPath)
+	if err != nil {
+		return "", fmt.Errorf("%w: hash alias bundle: %v", ErrBundleAliasUnbound, err)
+	}
+	if !strings.EqualFold(aliasSHA, rm.BundleSHA256) {
+		return "", fmt.Errorf("%w: alias bundle SHA-256 mismatch", ErrBundleAliasUnbound)
+	}
+	return aliasPath, nil
+}
+
+// ResolveWorkspaceArchiveForVersion resolves the version-compatible archive available
+// to a workspace, preferring the workspace root, then .bin, then .gsd.
+func ResolveWorkspaceArchiveForVersion(dir, wantVersion string) (string, error) {
+	var aliasErr error
+	for i, candidateDir := range []string{dir, filepath.Join(dir, ".bin"), filepath.Join(dir, ".gsd")} {
+		if i == 0 && strings.TrimSpace(candidateDir) == "" {
+			continue
+		}
+		info, statErr := os.Lstat(candidateDir)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			return "", fmt.Errorf("inspect workspace archive directory %s: %w", candidateDir, statErr)
+		}
+		if backlogroot.IsSymlinkOrReparsePoint(candidateDir) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+			return "", fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", ops.ErrPathEscape, candidateDir)
+		}
+		archivePath, err := ResolveArchiveForVersion(candidateDir, wantVersion)
+		if errors.Is(err, ErrBundleAliasUnbound) {
+			// A legacy alias is not a version claim. Keep looking, but never
+			// fall back past an archive that claims a different version.
+			aliasErr = err
+			continue
+		}
+		if err != nil || archivePath != "" {
+			return archivePath, err
+		}
+	}
+	return "", aliasErr
+}
+
 // ResolveArchiveForVersion resolves the version-compatible bundle archive in dir per the single canonical compatibility policy.
+// Without a manifest, it checks version-named archives before unversioned aliases.
 func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 	if strings.TrimSpace(dir) == "" {
 		return "", nil
@@ -454,6 +723,9 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 			return "", ErrRuntimeManifestInvalid
 		}
 		if wantVer == "" || wantVer == activeVer {
+			if err := ValidateRuntimeManifestPair(dir, rm); err != nil {
+				return "", err
+			}
 			return activeBundleAbs, nil
 		}
 		sideBySide := filepath.Join(dir, VersionedBundleFilename(wantVer))
@@ -461,6 +733,23 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 			return "", err
 		}
 		if IsZipPath(sideBySide) {
+			base := filepath.Base(sideBySide)
+			for _, installed := range rm.InstalledBundles {
+				if NormalizeSemver(installed.Version) != wantVer {
+					continue
+				}
+				if installed.Path != base {
+					return "", fmt.Errorf("%w: installed bundle record for %s names %s, not %s", ErrRuntimeManifestInvalid, wantVer, installed.Path, base)
+				}
+				digest, err := fileSHA256Hex(sideBySide)
+				if err != nil {
+					return "", fmt.Errorf("%w: hash installed bundle %s: %v", ErrRuntimeManifestInvalid, base, err)
+				}
+				if !strings.EqualFold(digest, installed.SHA256) {
+					return "", fmt.Errorf("%w: installed bundle %s SHA-256 mismatch", ErrRuntimeManifestInvalid, base)
+				}
+				break
+			}
 			return sideBySide, nil
 		}
 		return "", ErrBundleVersionMismatch
@@ -494,7 +783,15 @@ func ResolveArchiveForVersion(dir, wantVersion string) (string, error) {
 			return "", err
 		}
 		if IsZipPath(cand) {
-			return cand, nil
+			if wantVer == "" {
+				return cand, nil
+			}
+			if resolved, selfErr := resolveLegacySelfRuntimeAliasForVersion(dir, cand, wantVer); selfErr == nil {
+				return resolved, nil
+			} else if !errors.Is(selfErr, ErrBundleAliasUnbound) {
+				return "", selfErr
+			}
+			return "", fmt.Errorf("%w: %w: unbound alias %s cannot establish version %s", ErrBundleVersionMismatch, ErrBundleAliasUnbound, cand, wantVer)
 		}
 	}
 	return "", nil
@@ -624,7 +921,7 @@ func rejectSymlinkOrNonRegularZipCandidate(p string) error {
 		return nil
 	}
 	if isLink || err != nil || linfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !linfo.Mode().IsRegular() {
-		return fmt.Errorf("refusing symlink, reparse point, or non-regular zip bundle %s", p)
+		return fmt.Errorf("%w: refusing symlink, reparse point, or non-regular zip bundle %s", ops.ErrPathEscape, p)
 	}
 	return nil
 }
@@ -672,37 +969,31 @@ func Open(sourcePath string) (*Bundle, error) {
 		return nil, err
 	}
 	if backlogroot.IsSymlinkOrReparsePoint(abs) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-		return nil, fmt.Errorf("refusing symlink or reparse point bundle source %s", abs)
+		return nil, fmt.Errorf("%w: refusing symlink or reparse point bundle source %s", ops.ErrPathEscape, abs)
 	}
 	if info.Mode().IsRegular() && strings.HasSuffix(strings.ToLower(abs), ".zip") {
 		return openZipBundle(abs)
 	}
 	if info.IsDir() {
-		// If the directory has non-symlink templates/ and schemas/ directly, use directory mode;
-		// otherwise resolve a zip archive in abs or abs/.gsd via the canonical policy.
+		// Prefer a checked source/dev directory before workspace archive resolution.
 		tmplDir := filepath.Join(abs, "templates")
 		schemaDir := filepath.Join(abs, "schemas")
 		tInfo, err1 := os.Lstat(tmplDir)
 		sInfo, err2 := os.Lstat(schemaDir)
+		if err1 == nil && (backlogroot.IsSymlinkOrReparsePoint(tmplDir) || tInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !tInfo.IsDir()) {
+			return nil, fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", ops.ErrPathEscape, tmplDir)
+		}
+		if err2 == nil && (backlogroot.IsSymlinkOrReparsePoint(schemaDir) || sInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !sInfo.IsDir()) {
+			return nil, fmt.Errorf("%w: refusing symlink, reparse point, or non-directory %s", ops.ErrPathEscape, schemaDir)
+		}
 		if err1 == nil && tInfo.IsDir() && !backlogroot.IsSymlinkOrReparsePoint(tmplDir) && tInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 &&
 			err2 == nil && sInfo.IsDir() && !backlogroot.IsSymlinkOrReparsePoint(schemaDir) && sInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
 			return &Bundle{sourcePath: abs, isZip: false}, nil
 		}
-		if zipCand, rerr := ResolveArchiveForVersion(abs, ""); rerr != nil {
+		if zipCand, rerr := ResolveWorkspaceArchiveForVersion(abs, ""); rerr != nil {
 			return nil, rerr
 		} else if zipCand != "" {
 			return openZipBundle(zipCand)
-		}
-		gsdSub := filepath.Join(abs, ".gsd")
-		if gInfo, gErr := os.Lstat(gsdSub); gErr == nil {
-			if backlogroot.IsSymlinkOrReparsePoint(gsdSub) || gInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !gInfo.IsDir() {
-				return nil, fmt.Errorf("refusing symlink, reparse point, or non-directory %s", gsdSub)
-			}
-			if zipCand, rerr := ResolveArchiveForVersion(gsdSub, ""); rerr != nil {
-				return nil, rerr
-			} else if zipCand != "" {
-				return openZipBundle(zipCand)
-			}
 		}
 		return &Bundle{sourcePath: abs, isZip: false}, nil
 	}

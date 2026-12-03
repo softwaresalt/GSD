@@ -76,7 +76,7 @@ func TestWorkspaceMCPLocalExecutables(t *testing.T) {
 					t.Fatal("Bun runtime must not use a shared transpiler cache")
 				}
 				args := strings.ReplaceAll(strings.Join(server.Args, " "), `\`, "/")
-				if !strings.Contains(args, "tools/mcp/node_modules/") {
+				if !strings.Contains(args, ".bin/mcp/node_modules/") {
 					t.Fatalf("MCP package entrypoint must be installed locally, got %v", server.Args)
 				}
 			}

@@ -4,6 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/flate"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"hash/crc32"
 	"io"
@@ -39,6 +42,33 @@ func addZipFile(t *testing.T, zw *zip.Writer, name string, data []byte) {
 	if _, err := w.Write(data); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func writeRuntimeExecutableFixture(t *testing.T, p string, goos string, validHeader bool) []byte {
+	t.Helper()
+	raw := make([]byte, 4096)
+	if validHeader {
+		switch goos {
+		case "windows":
+			copy(raw, []byte{'M', 'Z'})
+		case "darwin":
+			copy(raw, []byte{0xfe, 0xed, 0xfa, 0xcf})
+		default:
+			copy(raw, []byte{0x7f, 'E', 'L', 'F'})
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, raw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func fixtureSHA256(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // addZipFileDeclared writes a deflated entry whose central-directory uncompressed size is declared,
@@ -502,6 +532,42 @@ func TestBuildZipBoundsPerFileReads(t *testing.T) {
 	}
 }
 
+func TestValidateCompletenessRetainsLowLevelContract(t *testing.T) {
+	zipPath := writeTestZip(t, func(zw *zip.Writer) {
+		for _, name := range []string{
+			"templates/foundation/AGENTS.md.tmpl",
+			"templates/harness-config.yaml.tmpl",
+			"templates/packs/capability-pack-registry.yaml",
+			"templates/backlog/registries/backlogit.registry.yaml",
+			"schemas/harness-config.schema.json",
+			"schemas/harness-manifest.schema.json",
+			".github/agents/fixture.md",
+			".github/skills/fixture/SKILL.md",
+			".github/instructions/fixture.md",
+			".github/prompts/fixture.md",
+			".github/policies/fixture.md",
+			"scripts/fixture.ps1",
+			"AGENTS.md",
+			"README.md",
+		} {
+			addZipFile(t, zw, name, []byte("fixture\n"))
+		}
+	})
+	b, err := Open(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+
+	if err := ValidateCompleteness(b); err != nil {
+		t.Fatalf("low-level bundle completeness rejected legacy fixture: %v", err)
+	}
+	if err := ValidateInstallCompleteness(b); err == nil ||
+		!strings.Contains(err.Error(), "templates/scripts/.env.local.tmpl") {
+		t.Fatalf("install completeness error=%v, want missing mandatory install input", err)
+	}
+}
+
 func TestVersionedBundleResolutionAndCompatibilityPolicy(t *testing.T) {
 	if got := VersionedBundleFilename("1.6.0"); got != "gsd-assets-v1.6.0.zip" {
 		t.Fatalf("227.001-T:TestVersionedBundleResolutionAndCompatibilityPolicy: VersionedBundleFilename(1.6.0) = %q, want gsd-assets-v1.6.0.zip", got)
@@ -565,8 +631,16 @@ func TestVersionedBundleResolutionAndCompatibilityPolicy(t *testing.T) {
 	if err := os.WriteFile(v170Path, []byte("PK\x05\x06"+strings.Repeat("\x00", 18)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sha64 := strings.Repeat("a", 64)
-	validManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","release_tag":"v1.6.0","executable_path":"gsd.exe","executable_sha256":"` + sha64 + `","bundle_path":"gsd-assets-v1.6.0.zip","bundle_sha256":"` + sha64 + `"}`
+	v160Raw, err := os.ReadFile(v160Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exeName := "gsd"
+	if runtime.GOOS == "windows" {
+		exeName += ".exe"
+	}
+	exeRaw := writeRuntimeExecutableFixture(t, filepath.Join(gsdDir, exeName), runtime.GOOS, true)
+	validManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","release_tag":"v1.6.0","executable_path":"` + exeName + `","executable_sha256":"` + fixtureSHA256(exeRaw) + `","bundle_path":"gsd-assets-v1.6.0.zip","bundle_sha256":"` + fixtureSHA256(v160Raw) + `"}`
 	if err := os.WriteFile(manifestPath, []byte(validManifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -578,7 +652,7 @@ func TestVersionedBundleResolutionAndCompatibilityPolicy(t *testing.T) {
 	}
 
 	// Manifest with mismatched active_version and versioned bundle_path fails closed with ErrRuntimeManifestInvalid.
-	mismatchedManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","release_tag":"v1.6.0","executable_path":"gsd.exe","executable_sha256":"` + sha64 + `","bundle_path":"gsd-assets-v1.7.0.zip","bundle_sha256":"` + sha64 + `"}`
+	mismatchedManifest := `{"schema_version":"1.0.0","active_version":"1.6.0","release_tag":"v1.6.0","executable_path":"` + exeName + `","executable_sha256":"` + fixtureSHA256(exeRaw) + `","bundle_path":"gsd-assets-v1.7.0.zip","bundle_sha256":"` + fixtureSHA256(v160Raw) + `"}`
 	if err := os.WriteFile(manifestPath, []byte(mismatchedManifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -638,5 +712,306 @@ func TestBundleRejectsSymlinkAndReparseZipLeaf(t *testing.T) {
 	}
 	if _, err := Open(verDir); err == nil {
 		t.Fatalf("%s: Open(%q) succeeded on symlinked versioned zip, want error", marker, verDir)
+	}
+}
+
+func TestResolveArchiveVerifiesManifestRuntimePairAndRejectsUnboundAlias(t *testing.T) {
+	const ver = "1.6.0"
+	dir := t.TempDir()
+	archivePath := filepath.Join(dir, VersionedBundleFilename(ver))
+	archiveRaw := []byte("PK\x05\x06" + strings.Repeat("\x00", 18))
+	if err := os.WriteFile(archivePath, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	exeName := "gsd"
+	if runtime.GOOS == "windows" {
+		exeName += ".exe"
+	}
+	exePath := filepath.Join(dir, exeName)
+	exeRaw := writeRuntimeExecutableFixture(t, exePath, runtime.GOOS, true)
+	rm := RuntimeManifest{
+		SchemaVersion:    RuntimeManifestSchemaVersion,
+		ActiveVersion:    ver,
+		ReleaseTag:       "v" + ver,
+		ExecutablePath:   exeName,
+		ExecutableSHA256: fixtureSHA256(exeRaw),
+		BundlePath:       filepath.Base(archivePath),
+		BundleSHA256:     fixtureSHA256(archiveRaw),
+	}
+	writeManifest := func() {
+		t.Helper()
+		raw, err := json.Marshal(rm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, RuntimeManifestFilename), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeManifest()
+
+	got, err := ResolveArchiveForVersion(dir, ver)
+	if err != nil || got != archivePath {
+		t.Fatalf("valid runtime pair resolved as %q (%v), want %q", got, err, archivePath)
+	}
+
+	if err := os.WriteFile(archivePath, append(append([]byte(nil), archiveRaw...), 0), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveArchiveForVersion(dir, ver); !errors.Is(err, ErrRuntimeManifestInvalid) {
+		t.Fatalf("tampered manifest archive error=%v, want ErrRuntimeManifestInvalid", err)
+	}
+	if err := os.WriteFile(archivePath, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	invalidExe := append([]byte(nil), exeRaw...)
+	for i := range invalidExe[:4] {
+		invalidExe[i] = 0
+	}
+	if err := os.WriteFile(exePath, invalidExe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rm.ExecutableSHA256 = fixtureSHA256(invalidExe)
+	writeManifest()
+	if _, err := ResolveArchiveForVersion(dir, ver); !errors.Is(err, ErrRuntimeManifestInvalid) {
+		t.Fatalf("invalid executable header error=%v, want ErrRuntimeManifestInvalid", err)
+	}
+
+	aliasDir := t.TempDir()
+	aliasPath := filepath.Join(aliasDir, DefaultBundleFilename)
+	if err := os.WriteFile(aliasPath, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveArchiveForVersion(aliasDir, ver); got != "" || !errors.Is(err, ErrBundleVersionMismatch) {
+		t.Fatalf("unbound exact-version alias resolved as %q (%v), want ErrBundleVersionMismatch", got, err)
+	}
+	if _, err := ValidateDirectArchiveForVersion(aliasPath, ver); !errors.Is(err, ErrBundleVersionMismatch) {
+		t.Fatalf("direct unbound exact-version alias error=%v, want ErrBundleVersionMismatch", err)
+	}
+
+	legacyRoot := t.TempDir()
+	legacyBin := filepath.Join(legacyRoot, ".bin")
+	legacyGSD := filepath.Join(legacyRoot, ".gsd")
+	if err := os.MkdirAll(legacyBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(legacyGSD, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyAliasPath := filepath.Join(legacyBin, DefaultBundleFilename)
+	if err := os.WriteFile(legacyAliasPath, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runningPath, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runningRaw, err := os.ReadFile(runningPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyExePath := filepath.Join(legacyBin, exeName)
+	if err := os.WriteFile(legacyExePath, runningRaw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyRM := RuntimeManifest{
+		SchemaVersion:    RuntimeManifestSchemaVersion,
+		ActiveVersion:    ver,
+		ReleaseTag:       "v" + ver,
+		ExecutablePath:   exeName,
+		ExecutableSHA256: fixtureSHA256(runningRaw),
+		BundlePath:       filepath.Base(legacyAliasPath),
+		BundleSHA256:     fixtureSHA256(archiveRaw),
+	}
+	legacyRaw, err := json.Marshal(legacyRM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyGSD, RuntimeManifestFilename), legacyRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveArchiveForVersion(legacyBin, ver); err != nil || got != legacyAliasPath {
+		t.Fatalf("legacy self-runtime alias resolved as %q (%v), want %q", got, err, legacyAliasPath)
+	}
+	if got, err := ResolveWorkspaceArchiveForVersion(legacyRoot, ver); err != nil || got != legacyAliasPath {
+		t.Fatalf("workspace legacy self-runtime alias resolved as %q (%v), want %q", got, err, legacyAliasPath)
+	}
+	if got, err := ValidateDirectArchiveForVersion(legacyAliasPath, ver); err != nil || got != legacyAliasPath {
+		t.Fatalf("direct legacy self-runtime alias resolved as %q (%v), want %q", got, err, legacyAliasPath)
+	}
+	tamperedAlias := append(append([]byte(nil), archiveRaw...), 0)
+	if err := os.WriteFile(legacyAliasPath, tamperedAlias, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveArchiveForVersion(legacyBin, ver); !errors.Is(err, ErrBundleAliasUnbound) {
+		t.Fatalf("tampered legacy alias error=%v, want ErrBundleAliasUnbound", err)
+	}
+	if err := os.WriteFile(legacyAliasPath, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyExePath, append(append([]byte(nil), runningRaw...), 0), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveArchiveForVersion(legacyBin, ver); !errors.Is(err, ErrBundleAliasUnbound) {
+		t.Fatalf("tampered legacy executable error=%v, want ErrBundleAliasUnbound", err)
+	}
+
+	boundAliasDir := t.TempDir()
+	boundAliasPath := filepath.Join(boundAliasDir, DefaultBundleFilename)
+	if err := os.WriteFile(boundAliasPath, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	boundExePath := filepath.Join(boundAliasDir, exeName)
+	if err := os.WriteFile(boundExePath, exeRaw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	boundRM := RuntimeManifest{
+		SchemaVersion:    RuntimeManifestSchemaVersion,
+		ActiveVersion:    ver,
+		ReleaseTag:       "v" + ver,
+		ExecutablePath:   exeName,
+		ExecutableSHA256: fixtureSHA256(exeRaw),
+		BundlePath:       filepath.Base(boundAliasPath),
+		BundleSHA256:     fixtureSHA256(archiveRaw),
+	}
+	boundRaw, err := json.Marshal(boundRM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(boundAliasDir, RuntimeManifestFilename), boundRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveArchiveForVersion(boundAliasDir, ver); err != nil || got != boundAliasPath {
+		t.Fatalf("manifest-bound alias resolved as %q (%v), want %q", got, err, boundAliasPath)
+	}
+	if got, err := ValidateDirectArchiveForVersion(boundAliasPath, ver); err != nil || got != boundAliasPath {
+		t.Fatalf("direct manifest-bound alias resolved as %q (%v), want %q", got, err, boundAliasPath)
+	}
+
+	customPath := filepath.Join(t.TempDir(), "renamed-assets.zip")
+	if err := os.WriteFile(customPath, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	customRM := rm
+	customRM.BundlePath = "other.zip"
+	customRaw, err := json.Marshal(customRM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(customPath), RuntimeManifestFilename), customRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateDirectArchiveForVersion(customPath, ver); !errors.Is(err, ErrBundleVersionMismatch) {
+		t.Fatalf("custom unversioned archive escaped manifest binding: %v", err)
+	}
+}
+
+func TestResolveWorkspaceArchiveVersionMismatchStopsBeforeLegacyDirectory(t *testing.T) {
+	const ver = "1.6.0"
+	root := t.TempDir()
+	binDir, gsdDir := filepath.Join(root, ".bin"), filepath.Join(root, ".gsd")
+	for _, dir := range []string{binDir, gsdDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archiveRaw := []byte("PK\x05\x06" + strings.Repeat("\x00", 18))
+	want := filepath.Join(gsdDir, VersionedBundleFilename(ver))
+	if err := os.WriteFile(want, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveWorkspaceArchiveForVersion(root, ver); err != nil || got != want {
+		t.Fatalf("without a .bin bundle: got %q, err=%v; want %q", got, err, want)
+	}
+	wrong := filepath.Join(binDir, VersionedBundleFilename("1.5.0"))
+	if err := os.WriteFile(wrong, archiveRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveWorkspaceArchiveForVersion(root, ver); got != "" || !errors.Is(err, ErrBundleVersionMismatch) {
+		t.Fatalf("with a mismatching .bin bundle: got %q, err=%v; want ErrBundleVersionMismatch", got, err)
+	}
+}
+
+func TestResolveWorkspaceArchiveContinuesPastForeignLegacyAlias(t *testing.T) {
+	const ver = "1.6.0"
+	root := t.TempDir()
+	binDir := filepath.Join(root, ".bin")
+	gsdDir := filepath.Join(root, ".gsd")
+	for _, dir := range []string{binDir, gsdDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archiveRaw := []byte("PK\x05\x06" + strings.Repeat("\x00", 18))
+	aliasPath := filepath.Join(binDir, DefaultBundleFilename)
+	activePath := filepath.Join(gsdDir, VersionedBundleFilename(ver))
+	for _, p := range []string{aliasPath, activePath} {
+		if err := os.WriteFile(p, archiveRaw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exeName := "gsd"
+	if runtime.GOOS == "windows" {
+		exeName += ".exe"
+	}
+	foreignExe := writeRuntimeExecutableFixture(t, filepath.Join(binDir, exeName), runtime.GOOS, true)
+	gsdExe := filepath.Join(gsdDir, exeName)
+	if err := os.WriteFile(gsdExe, foreignExe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	foreignExe = append([]byte(nil), foreignExe...)
+	foreignExe[0] ^= 0xff
+	manifest := RuntimeManifest{
+		SchemaVersion:    RuntimeManifestSchemaVersion,
+		ActiveVersion:    ver,
+		ReleaseTag:       "v" + ver,
+		ExecutablePath:   exeName,
+		ExecutableSHA256: fixtureSHA256(foreignExe),
+		BundlePath:       filepath.Base(aliasPath),
+		BundleSHA256:     fixtureSHA256(archiveRaw),
+	}
+	manifestRaw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gsdDir, RuntimeManifestFilename), manifestRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// .bin has a valid archive/executable pair but not the running executable identity.
+	if err := os.WriteFile(filepath.Join(binDir, exeName), foreignExe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// .gsd is independently bound to the same bytes and is the valid fallback.
+	manifest.BundlePath = filepath.Base(activePath)
+	manifestRaw, _ = json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(gsdDir, RuntimeManifestFilename), manifestRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveArchiveForVersion(binDir, ver); !errors.Is(err, ErrBundleAliasUnbound) {
+		t.Fatalf("foreign .bin alias error=%v, want ErrBundleAliasUnbound", err)
+	}
+	foreignGSDExe := append([]byte(nil), foreignExe...)
+	foreignGSDExe[0] ^= 0xff
+	if err := os.WriteFile(gsdExe, foreignGSDExe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest.ExecutableSHA256 = fixtureSHA256(foreignGSDExe)
+	manifestRaw, _ = json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(gsdDir, RuntimeManifestFilename), manifestRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveWorkspaceArchiveForVersion(root, ver); err != nil || got != activePath {
+		t.Fatalf("workspace fallback=%q err=%v, want %q", got, err, activePath)
+	}
+	if err := os.Remove(activePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(gsdDir, RuntimeManifestFilename)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveWorkspaceArchiveForVersion(root, ver); !errors.Is(err, ErrBundleAliasUnbound) {
+		t.Fatalf("foreign alias without a viable fallback error=%v, want ErrBundleAliasUnbound", err)
 	}
 }

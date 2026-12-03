@@ -84,13 +84,13 @@ The recurrence, not the single defect, is the lesson.
 
 ## The rule
 
-Every engine-behavior assumption carries a verified backlogit version line.
+Every engine-behavior assumption carries a verified backlogit version spec.
 CASCADE and linked-deliberation disposition mutation fail closed outside that
 line: an unverified engine selects SAFE_CLOSE with `ENGINE_SEMANTICS_UNVERIFIED`
 and disposition records `retained_engine_unverified` without mutating anything.
 The single source of truth for the verified lines is
-`VERIFIED_CASCADE_ENGINE_MINOR_LINES` in
-`internal/gates/shipment_closure.py`, mirrored by
+`VerifiedCascadeEngineMinorLines` in
+`internal/gates/engine_registry.go`, mirrored by
 the "Verified engine-semantics lines" tokens in P-015 and the
 `shipment-reconcile` skill. Linked deliberations are now handled only by the
 path-independent Linked-Deliberation Disposition step (P-015 INV-12), never by
@@ -118,6 +118,22 @@ do not bump anything until that deliberation is decided.
    * this learning (append a dated verification note).
 4. **If any behavior changed,** stop: realign the contract through Stage
    deliberation first, exactly as 038-DL did for 1.11.0.
+
+## 2026-11-29 supersession: same-major `1.13+` floor
+
+The exact-minor `1.13` restriction is superseded by the same-major released
+SemVer floor `1.13+`: `>= 1.13.0` and `< 2.0.0`, anchored by the original
+`v1.13.0` / `5d47e8d` verification. Released `1.14.0`, `1.15.0`, and later
+same-major builds match automatically. A version below `1.13.0`, a version
+`>= 2.0.0`, a prerelease, a `+dirty` build, or an `-N-gSHA` pseudo-build remains
+`UNVERIFIED` and therefore selects `SAFE_CLOSE`.
+
+Configuration keeps its deterministic override precedence. An explicit exact
+token (for example `["1.13"]`) still pins one minor line; an explicit empty
+slice `[]` remains deny-all; and `min_version` or `min_cascade_version` applies
+only when the corresponding list field is omitted or null in the same layer.
+This floor broadens only released same-major compatibility; it never authorizes
+unreleased or next-major behavior without a new verification decision.
 
 ## Pointers
 

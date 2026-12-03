@@ -120,8 +120,8 @@ func TestWorkspaceStartupLocalSidecars(t *testing.T) {
 			log := filepath.Join(root, "commands.log")
 			files := map[string][]byte{start: script, copilot: helper}
 			entrypoints := map[string]string{
-				"context7": filepath.Join(workspace, "tools", "mcp", "node_modules", "@upstash", "context7-mcp", "dist", "index.js"),
-				"tavily":   filepath.Join(workspace, "tools", "mcp", "node_modules", "tavily-mcp", "build", "index.js"),
+				"context7": filepath.Join(workspace, ".bin", "mcp", "node_modules", "@upstash", "context7-mcp", "dist", "index.js"),
+				"tavily":   filepath.Join(workspace, ".bin", "mcp", "node_modules", "tavily-mcp", "build", "index.js"),
 			}
 			for name, path := range entrypoints {
 				if tc.missingMCP != name {

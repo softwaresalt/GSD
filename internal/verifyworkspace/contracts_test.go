@@ -19,6 +19,7 @@ func TestAllTemplateFrontmatterConformity(t *testing.T) {
 		if err != nil || d.IsDir() {
 			return err
 		}
+
 		if !strings.HasSuffix(d.Name(), ".agent.md.tmpl") {
 			return nil
 		}
@@ -354,19 +355,28 @@ func TestReleaseWorkflowAndInstallTuneZipProvenanceContract(t *testing.T) {
 	requiredWorkflowSnippets := []string{
 		"permissions:\n  contents: read",
 		"concurrency:\n  group: release-${{ github.ref }}",
-		"permissions:\n      contents: write\n      id-token: write",
+		"permissions:\n      contents: write",
 		"persist-credentials: false",
 		"actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5",
 		"actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b",
 		`./dist/gsd-linux-amd64 bundle build --source . --output "dist/gsd-assets-v${{ steps.version.outputs.version }}.zip"`,
 		`cp "dist/gsd-assets-v${{ steps.version.outputs.version }}.zip" dist/gsd-assets.zip`,
+		"Smoke-verify built gsd-assets bundle and offline single-binary bootstrap",
+		"GOOS=linux GOARCH=amd64 go build -trimpath -o dist/gsd-linux-amd64 ./cmd/gsd",
+		"GOOS=darwin GOARCH=arm64 go build -trimpath -o dist/gsd-darwin-arm64 ./cmd/gsd",
+		"GOOS=windows GOARCH=amd64 go build -trimpath -o dist/gsd-windows-amd64.exe ./cmd/gsd",
+		`"$smoke_ws/.bin/gsd" home`,
+		`test "$resolved_home" = "$smoke_ws/.bin/gsd-assets-v$VERSION.zip"`,
 		"SHA256SUMS",
 		"sha256sum -c SHA256SUMS",
 	}
 	for _, snip := range requiredWorkflowSnippets {
 		if !strings.Contains(wf, snip) {
-			t.Errorf("227.004-T:TestReleaseWorkflowAndInstallTuneZipProvenanceContract: release.yml missing required snippet %q", snip)
+			t.Errorf("251-S-A33:TestReleaseWorkflowAndInstallTuneZipProvenanceContract: release.yml missing required snippet %q", snip)
 		}
+	}
+	if strings.Contains(wf, "id-token: write") {
+		t.Error("227.004-T:TestReleaseWorkflowAndInstallTuneZipProvenanceContract: release.yml must not grant unused id-token: write")
 	}
 
 	gitignorePath := filepath.Join(home, ".gitignore")
@@ -599,4 +609,144 @@ func TestOrdinaryConsumerEscalationParityAnd140ConfigTemplateVariables(t *testin
 			t.Fatalf("%s: rendered 1.4.0 chain config triggered escalation errors: %v\n%s", marker, escErrs, rendered)
 		}
 	})
+}
+
+func TestHarnessConfigBacklogCompatibilityPresenceRoundTrip(t *testing.T) {
+	templateRaw, err := os.ReadFile(filepath.Join(version.Home(), "templates", "harness-config.yaml.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, placeholder := range []string{
+		"{{BACKLOG_VERIFIED_CASCADE_MINOR_LINES_YAML}}",
+		"{{BACKLOG_VERIFIED_MINOR_LINES_YAML}}",
+		"{{BACKLOG_MIN_VERSION}}",
+		"{{BACKLOG_MIN_CASCADE_VERSION}}",
+		"{{BACKLOG_ENGINE_COMPATIBILITY_YAML}}",
+	} {
+		if !strings.Contains(string(templateRaw), placeholder) {
+			t.Fatalf("harness-config template is missing %s", placeholder)
+		}
+	}
+
+	tests := []struct {
+		name     string
+		backlog  map[string]any
+		wantKeys map[string]bool
+	}{
+		{
+			name:     "omitted compatibility fields",
+			backlog:  map[string]any{},
+			wantKeys: map[string]bool{},
+		},
+		{
+			name: "null compatibility fields",
+			backlog: map[string]any{
+				"verified_cascade_minor_lines": nil,
+				"verified_minor_lines":         nil,
+				"min_version":                  nil,
+				"engine_compatibility":         nil,
+			},
+			wantKeys: map[string]bool{
+				"verified_cascade_minor_lines": true,
+				"verified_minor_lines":         true,
+				"min_version":                  true,
+				"engine_compatibility":         true,
+			},
+		},
+		{
+			name: "explicit empty lists",
+			backlog: map[string]any{
+				"verified_cascade_minor_lines": []any{},
+				"verified_minor_lines":         []any{},
+			},
+			wantKeys: map[string]bool{
+				"verified_cascade_minor_lines": true,
+				"verified_minor_lines":         true,
+			},
+		},
+		{
+			name: "minimum-only compatibility",
+			backlog: map[string]any{
+				"min_version":         "1.13.0",
+				"min_cascade_version": "1.14.0",
+			},
+			wantKeys: map[string]bool{
+				"min_version":         true,
+				"min_cascade_version": true,
+			},
+		},
+		{
+			name: "exact pins and minimums",
+			backlog: map[string]any{
+				"verified_cascade_minor_lines": []any{"1.14"},
+				"verified_minor_lines":         []any{"1.13", "1.14"},
+				"min_version":                  "1.13.0",
+				"min_cascade_version":          "1.14.0",
+			},
+			wantKeys: map[string]bool{
+				"verified_cascade_minor_lines": true,
+				"verified_minor_lines":         true,
+				"min_version":                  true,
+				"min_cascade_version":          true,
+			},
+		},
+		{
+			name: "nested compatibility state",
+			backlog: map[string]any{
+				"engine_compatibility": map[string]any{
+					"verified_minor_lines": []any{"1.13+"},
+					"min_version":          "1.13.0",
+					"behaviors": map[string]any{
+						"shipment_ship_flat_cascade": map[string]any{"verified_minor_lines": []any{}},
+					},
+				},
+			},
+			wantKeys: map[string]bool{
+				"engine_compatibility": true,
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			config := map[string]any{"backlog": tc.backlog}
+			vars := deriveTemplateVariables(t.TempDir(), map[string]any{}, config, map[string]any{}, map[string]any{}, true)
+			fragment := strings.Join([]string{
+				"backlog:",
+				vars["BACKLOG_VERIFIED_CASCADE_MINOR_LINES_YAML"],
+				vars["BACKLOG_VERIFIED_MINOR_LINES_YAML"],
+				vars["BACKLOG_MIN_VERSION"],
+				vars["BACKLOG_MIN_CASCADE_VERSION"],
+				vars["BACKLOG_ENGINE_COMPATIBILITY_YAML"],
+			}, "\n") + "\n"
+			var parsed map[string]any
+			if err := yaml.Unmarshal([]byte(fragment), &parsed); err != nil {
+				t.Fatalf("round-trip YAML invalid: %v\n%s", err, fragment)
+			}
+			got, ok := parsed["backlog"].(map[string]any)
+			if !ok {
+				if len(tc.wantKeys) == 0 && len(tc.backlog) == 0 && parsed["backlog"] == nil {
+					return
+				}
+				t.Fatalf("round-trip backlog=%T, want mapping", parsed["backlog"])
+			}
+			for _, key := range []string{
+				"verified_cascade_minor_lines", "verified_minor_lines",
+				"min_version", "min_cascade_version", "engine_compatibility",
+			} {
+				wantPresent := tc.wantKeys[key]
+				_, present := got[key]
+				if present != wantPresent {
+					t.Fatalf("presence %s=%v, want %v\n%s", key, present, wantPresent, fragment)
+				}
+			}
+			for key, want := range tc.backlog {
+				gotJSON, _ := json.Marshal(got[key])
+				wantJSON, _ := json.Marshal(want)
+				if string(gotJSON) != string(wantJSON) {
+					t.Fatalf("%s round-trip=%s, want %s\n%s", key, gotJSON, wantJSON, fragment)
+				}
+			}
+		})
+	}
 }

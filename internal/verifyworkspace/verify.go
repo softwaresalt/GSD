@@ -15,7 +15,9 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -689,6 +691,29 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 	setDef("DEFAULT_BRANCH", resolveDefaultBranch(workspacePath))
 
 	backlogCfg, _ := config["backlog"].(map[string]any)
+	renderRawBacklogField := func(key string, value any, present bool, defaultValue any) string {
+		if !present {
+			value = defaultValue
+			if value == nil {
+				return ""
+			}
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return ""
+		}
+		return "  " + key + ": " + string(raw)
+	}
+	value, present := backlogCfg["verified_cascade_minor_lines"]
+	vars["BACKLOG_VERIFIED_CASCADE_MINOR_LINES_YAML"] = renderRawBacklogField("verified_cascade_minor_lines", value, present, nil)
+	value, present = backlogCfg["verified_minor_lines"]
+	vars["BACKLOG_VERIFIED_MINOR_LINES_YAML"] = renderRawBacklogField("verified_minor_lines", value, present, nil)
+	value, present = backlogCfg["min_version"]
+	vars["BACKLOG_MIN_VERSION"] = renderRawBacklogField("min_version", value, present, nil)
+	value, present = backlogCfg["min_cascade_version"]
+	vars["BACKLOG_MIN_CASCADE_VERSION"] = renderRawBacklogField("min_cascade_version", value, present, nil)
+	value, present = backlogCfg["engine_compatibility"]
+	vars["BACKLOG_ENGINE_COMPATIBILITY_YAML"] = renderRawBacklogField("engine_compatibility", value, present, nil)
 	suffixMap, _ := backlogCfg["suffix_map"].(map[string]any)
 	for k, def := range defaultSuffixes {
 		pk := "PREFIX_" + strings.ToUpper(k)
@@ -760,30 +785,10 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 
 	kBin := strOr(kbdbCfg["binary_path"], "")
 	if kBin == "" {
-		kBin = "kbdb"
-		if p, err := exec.LookPath("kbdb"); err == nil && p != "" {
-			kBin = p
+		if runtime.GOOS == "windows" {
+			kBin = ".bin/kbdb.exe"
 		} else {
-			found := false
-			for _, cand := range []string{".kbdb/bin/kbdb.exe", ".kbdb/bin/kbdb"} {
-				if _, err := os.Stat(filepath.Join(workspacePath, filepath.FromSlash(cand))); err == nil {
-					kBin = cand
-					found = true
-					break
-				}
-			}
-			if !found {
-				if p, err := exec.LookPath("graphtor"); err == nil && p != "" {
-					kBin = p
-				} else {
-					for _, cand := range []string{".graphtor/bin/graphtor-docs.exe", ".graphtor/bin/graphtor-docs"} {
-						if _, err := os.Stat(filepath.Join(workspacePath, filepath.FromSlash(cand))); err == nil {
-							kBin = cand
-							break
-						}
-					}
-				}
-			}
+			kBin = ".bin/kbdb"
 		}
 	}
 	setDef("KBDB_BINARY_PATH", kBin)
@@ -2666,22 +2671,124 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	return report, nil
 }
 
-// lookupBacklogitBinaryFunc locates the backlogit executable (GSD_BACKLOGIT_BIN
-// or PATH); tests inject it to stay hermetic.
-var lookupBacklogitBinaryFunc = func() (string, bool) {
-	name := os.Getenv("GSD_BACKLOGIT_BIN")
+// defaultLookupBacklogitBinary resolves an explicitly opted-in backlogit binary.
+func defaultLookupBacklogitBinary() (string, bool) {
+	name := strings.TrimSpace(os.Getenv("GSD_BACKLOGIT_BIN"))
 	if name == "" {
-		name = "backlogit"
+		return "", false
 	}
-	p, err := exec.LookPath(name)
-	return p, err == nil
+	abs, err := filepath.Abs(name)
+	if err != nil {
+		return "", false
+	}
+	info, err := os.Lstat(abs)
+	if err != nil || backlogroot.IsSymlinkOrReparsePoint(abs) ||
+		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
+		return "", false
+	}
+	return abs, true
+}
+
+// lookupBacklogitBinaryFunc is replaceable so verifier tests stay hermetic.
+var lookupBacklogitBinaryFunc = defaultLookupBacklogitBinary
+
+func operationSubstrateCommandAllowed(command string) (bool, error) {
+	switch strings.ReplaceAll(strings.TrimSpace(command), `\`, "/") {
+	case "gsd", "./.bin/gsd", "./.bin/gsd.exe":
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func resolveBacklogitBinaryForWorkspace(workspacePath string) (string, bool, error) {
+	if explicit := strings.TrimSpace(os.Getenv("GSD_BACKLOGIT_BIN")); explicit != "" {
+		if reflect.ValueOf(lookupBacklogitBinaryFunc).Pointer() != reflect.ValueOf(defaultLookupBacklogitBinary).Pointer() {
+			p, found := lookupBacklogitBinaryFunc()
+			return p, found, nil
+		}
+		p := explicit
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(workspacePath, p)
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return "", false, fmt.Errorf("resolve GSD_BACKLOGIT_BIN: %w", err)
+		}
+		info, err := os.Lstat(abs)
+		if err != nil {
+			return "", false, fmt.Errorf("inspect GSD_BACKLOGIT_BIN %s: %w", abs, err)
+		}
+		if backlogroot.IsSymlinkOrReparsePoint(abs) ||
+			info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
+			return "", false, fmt.Errorf("%w: GSD_BACKLOGIT_BIN %s is not a regular non-linked file", ops.ErrPathEscape, abs)
+		}
+		return abs, true, nil
+	}
+	if reflect.ValueOf(lookupBacklogitBinaryFunc).Pointer() != reflect.ValueOf(defaultLookupBacklogitBinary).Pointer() {
+		p, found := lookupBacklogitBinaryFunc()
+		return p, found, nil
+	}
+	workspacePath, err := filepath.Abs(workspacePath)
+	if err != nil {
+		return "", false, fmt.Errorf("resolve workspace for backlogit probe: %w", err)
+	}
+	names := []string{"backlogit.exe", "backlogit"}
+	if runtime.GOOS != "windows" {
+		names = []string{"backlogit", "backlogit.exe"}
+	}
+	for _, name := range names {
+		rel := filepath.Join(".bin", name)
+		candidate, resolveErr := ops.ResolveContainedPath(workspacePath, rel)
+		if resolveErr != nil {
+			return "", false, resolveErr
+		}
+		info, statErr := os.Lstat(candidate)
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			return "", false, fmt.Errorf("inspect workspace backlogit candidate %s: %w", rel, statErr)
+		}
+		if backlogroot.IsSymlinkOrReparsePoint(candidate) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
+			return "", false, fmt.Errorf("%w: workspace backlogit candidate %s is not a regular non-linked file", ops.ErrPathEscape, rel)
+		}
+		tracked, trackedErr := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+			Allowlist:      []string{"git"},
+			Argv:           []string{"git", "ls-files", "-z", "--", ".bin"},
+			Dir:            workspacePath,
+			Env:            gates.SanitizedGitEnv(),
+			WorkspaceRoot:  workspacePath,
+			MaxOutputBytes: 1 << 20,
+		})
+		if trackedErr != nil {
+			return "", false, fmt.Errorf("verify workspace backlogit candidate is untracked: %w", trackedErr)
+		}
+		switch tracked.ExitCode {
+		case 0:
+			want := filepath.ToSlash(rel)
+			for _, entry := range strings.Split(string(tracked.Stdout), "\x00") {
+				entry = filepath.ToSlash(entry)
+				if entry == want || (runtime.GOOS == "windows" && strings.EqualFold(entry, want)) {
+					return "", false, fmt.Errorf("tracked-binary refused: %s", rel)
+				}
+			}
+			return candidate, true, nil
+		default:
+			return "", false, fmt.Errorf("git ls-files could not verify %s is untracked (exit %d): %s", rel, tracked.ExitCode, strings.TrimSpace(string(tracked.Stderr)))
+		}
+	}
+	return "", false, nil
 }
 
 // checkBacklogitEngineCompatibility probes the installed backlogit build against
 // the engine compatibility registry. It is advisory: drift yields a warning,
 // never a failure, so CI environments with older pinned binaries stay green.
 func checkBacklogitEngineCompatibility(workspacePath string) (map[string]any, []map[string]any) {
-	bin, found := lookupBacklogitBinaryFunc()
+	bin, found, err := resolveBacklogitBinaryForWorkspace(workspacePath)
+	if err != nil {
+		return map[string]any{"ok": true, "probed": false, "status": "binary_refused", "error": err.Error()}, nil
+	}
 	if !found {
 		return map[string]any{"ok": true, "probed": false, "status": "binary_not_installed"}, nil
 	}

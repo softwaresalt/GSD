@@ -5,12 +5,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"gopkg.in/yaml.v3"
 )
@@ -200,9 +204,9 @@ func TestOperationSubstrateActivationContract(t *testing.T) {
 	if err := json.Unmarshal(gsdRaw, &srv); err != nil {
 		t.Fatalf("parse mcpServers.gsd: %v", err)
 	}
-	cmdNorm := strings.ReplaceAll(srv.Command, `\`, "/")
-	if srv.Type != "stdio" || (cmdNorm != "gsd" && cmdNorm != "./.bin/gsd.exe") || !reflect.DeepEqual(srv.Args, []string{"mcp"}) {
-		t.Errorf("mcpServers.gsd must be stdio/(gsd|./.bin/gsd.exe)/[mcp], got %+v", srv)
+	allowedCommand, commandErr := operationSubstrateCommandAllowed(srv.Command)
+	if srv.Type != "stdio" || commandErr != nil || !allowedCommand || !reflect.DeepEqual(srv.Args, []string{"mcp"}) {
+		t.Errorf("mcpServers.gsd must be stdio/(gsd|./.bin/gsd|./.bin/gsd.exe)/[mcp], got %+v (allowed=%v err=%v)", srv, allowedCommand, commandErr)
 	}
 	for _, tool := range srv.Tools {
 		if strings.Contains(tool, "*") {
@@ -262,5 +266,55 @@ func TestOpContractHelpers(t *testing.T) {
 	}
 	if _, ok := opContractSection("# T\n"); ok {
 		t.Fatal("section found in doc without it")
+	}
+}
+
+func TestOperationSubstrateCommandAllowsPOSIXWorkspaceBin(t *testing.T) {
+	const marker = "244.005-T:TestOperationSubstrateCommandAllowsPOSIXWorkspaceBin"
+	for _, command := range []string{"gsd", "./.bin/gsd", "./.bin/gsd.exe"} {
+		allowed, err := operationSubstrateCommandAllowed(command)
+		if err != nil || !allowed {
+			t.Fatalf("%s: command %q allowed=%v err=%v", marker, command, allowed, err)
+		}
+	}
+}
+
+func TestVerifyWorkspacePrefersWorkspaceBacklogit(t *testing.T) {
+	const marker = "244.005-T:TestVerifyWorkspacePrefersWorkspaceBacklogit"
+	ws := t.TempDir()
+	binaryName := "backlogit"
+	if runtime.GOOS == "windows" {
+		binaryName += ".exe"
+	}
+	localBinary := filepath.Join(ws, ".bin", binaryName)
+	if err := os.MkdirAll(filepath.Dir(localBinary), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(localBinary, []byte("test binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	init := exec.Command("git", "init", "--quiet", ws)
+	if output, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("%s: initialize fixture repository: %v: %s", marker, err, output)
+	}
+
+	origProbe := gates.ProbeBacklogitVersionFunc
+	t.Cleanup(func() {
+		gates.ProbeBacklogitVersionFunc = origProbe
+	})
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(gitPath))
+	var probed string
+	gates.ProbeBacklogitVersionFunc = func(path string, _ time.Duration) (string, string, time.Duration, error) {
+		probed = path
+		return "1.13.0", "5d47e8d", time.Millisecond, nil
+	}
+
+	check, _ := checkBacklogitEngineCompatibility(ws)
+	if probed != localBinary {
+		t.Fatalf("%s: probed %q, want workspace-local %q; check=%v", marker, probed, localBinary, check)
 	}
 }

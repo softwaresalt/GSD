@@ -96,6 +96,94 @@
         "retrieval_enforced": {
           "type": "boolean",
           "description": "True when the pack provides indexed/context retrieval that the capability-pack usage-enforcement overlay routes to before falling back to broad search. Optional; absent or false means the pack participates in no retrieval-routing enforcement."
+        },
+        "runtime_distribution": {
+          "type": "object",
+          "description": "Optional release metadata for provisioning the pack's runtime binary. When present, it declares the supported version floor, baseline release, platform asset patterns, and baseline SHA-256 digests.",
+          "additionalProperties": false,
+          "required": [
+            "repo",
+            "binary_name",
+            "min_supported_version",
+            "baseline_tag",
+            "archive_format",
+            "asset_patterns",
+            "baseline_sha256"
+          ],
+          "properties": {
+            "repo": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+            },
+            "binary_name": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            },
+            "min_supported_version": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\\+([0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*))?$"
+            },
+            "baseline_tag": {
+              "type": "string",
+              "pattern": "^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\\+([0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*))?$"
+            },
+            "archive_format": {
+              "type": "string",
+              "enum": ["raw", "zip", "tar.gz"]
+            },
+            "archive_binary_candidates": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+              }
+            },
+            "asset_patterns": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "darwin/amd64": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string" }
+                },
+                "darwin/arm64": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string" }
+                },
+                "linux/amd64": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string" }
+                },
+                "linux/arm64": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string" }
+                },
+                "windows/amd64": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string" }
+                },
+                "windows/arm64": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string" }
+                }
+              }
+            },
+            "baseline_sha256": {
+              "type": "object",
+              "description": "SHA-256 digests of the baseline release's downloadable assets, keyed by exact asset filename or an unambiguous filename suffix.",
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
         }
       }
     }

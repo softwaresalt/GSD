@@ -160,22 +160,20 @@ func openParExternalCandidate(cand string) (*parTemplateSource, []detectors.Dete
 			return &parTemplateSource{templatesRoot: tmplDir}, nil
 		}
 	}
-	for _, dir := range []string{cand, filepath.Join(cand, ".gsd")} {
-		zipPath, err := bundle.ResolveArchiveForVersion(dir, version.Version)
-		if err != nil {
+	zipPath, err := bundle.ResolveWorkspaceArchiveForVersion(cand, version.Version)
+	if err != nil {
+		return nil, []detectors.DetectorFinding{
+			parFinding(fmt.Sprintf("External GSD bundle resolution in %q failed: %v", cand, err), []string{".gsd/harness-manifest.yaml"}, "Install a matching GSD bundle version or repair runtime-manifest.json."),
+		}
+	}
+	if zipPath != "" {
+		b, berr := bundle.Open(zipPath)
+		if berr != nil {
 			return nil, []detectors.DetectorFinding{
-				parFinding(fmt.Sprintf("External GSD bundle resolution in %q failed: %v", dir, err), []string{".gsd/harness-manifest.yaml"}, "Install a matching GSD bundle version or repair runtime-manifest.json."),
+				parFinding(fmt.Sprintf("Failed to open resolved GSD bundle %q: %v", zipPath, berr), []string{".gsd/harness-manifest.yaml"}, "Ensure the resolved GSD bundle archive is readable and valid."),
 			}
 		}
-		if zipPath != "" {
-			b, berr := bundle.Open(zipPath)
-			if berr != nil {
-				return nil, []detectors.DetectorFinding{
-					parFinding(fmt.Sprintf("Failed to open resolved GSD bundle %q: %v", zipPath, berr), []string{".gsd/harness-manifest.yaml"}, "Ensure the resolved GSD bundle archive is readable and valid."),
-				}
-			}
-			return &parTemplateSource{bundle: b}, nil
-		}
+		return &parTemplateSource{bundle: b}, nil
 	}
 	return nil, nil
 }
@@ -233,7 +231,7 @@ func IsGSDEngineTemplatesRoot(tmplDir string) bool {
 
 // par01ResolveTemplateRoot resolves the template/registry source: in-workspace templates/ first
 // when it passes IsGSDEngineTemplatesRoot, then ctx.DetectorMetadata["gsd_home"], ctx.GSDHome,
-// GSD_HOME, <ws>/.gsd (via ResolveArchiveForVersion only), and version.HomeE().
+// GSD_HOME, the workspace-local .bin/.gsd runtime, and version.HomeE().
 func par01ResolveTemplateRoot(ctx detectors.DetectorContext) (*parTemplateSource, []detectors.DetectorFinding) {
 	root := ctx.WorkspaceRoot
 	rawTmplDir := filepath.Join(root, "templates")
@@ -261,24 +259,20 @@ func par01ResolveTemplateRoot(ctx detectors.DetectorContext) (*parTemplateSource
 		return openParExternalCandidate(envHome)
 	}
 
-	if wsGsdDir, err := ops.ResolveContainedPath(root, ".gsd"); err == nil {
-		if info, serr := os.Stat(wsGsdDir); serr == nil && info.IsDir() {
-			zipPath, rerr := bundle.ResolveArchiveForVersion(wsGsdDir, version.Version)
-			if rerr != nil {
-				return nil, []detectors.DetectorFinding{
-					parFinding(fmt.Sprintf("Workspace .gsd bundle resolution failed: %v", rerr), []string{".gsd/harness-manifest.yaml"}, "Install a matching gsd-assets bundle for the current gsd version or repair .gsd/runtime-manifest.json."),
-				}
-			}
-			if zipPath != "" {
-				b, berr := bundle.Open(zipPath)
-				if berr != nil {
-					return nil, []detectors.DetectorFinding{
-						parFinding(fmt.Sprintf("Failed to open workspace .gsd bundle %q: %v", zipPath, berr), []string{".gsd/harness-manifest.yaml"}, "Ensure the workspace bundle archive is readable and valid."),
-					}
-				}
-				return &parTemplateSource{bundle: b}, nil
+	zipPath, rerr := bundle.ResolveWorkspaceArchiveForVersion(root, version.Version)
+	if rerr != nil {
+		return nil, []detectors.DetectorFinding{
+			parFinding(fmt.Sprintf("Workspace bundle resolution failed: %v", rerr), []string{".gsd/harness-manifest.yaml"}, "Install a matching gsd-assets bundle for the current gsd version or repair runtime-manifest.json."),
+		}
+	}
+	if zipPath != "" {
+		b, berr := bundle.Open(zipPath)
+		if berr != nil {
+			return nil, []detectors.DetectorFinding{
+				parFinding(fmt.Sprintf("Failed to open workspace bundle %q: %v", zipPath, berr), []string{".gsd/harness-manifest.yaml"}, "Ensure the workspace bundle archive is readable and valid."),
 			}
 		}
+		return &parTemplateSource{bundle: b}, nil
 	}
 
 	homePath, hErr := version.HomeE()
@@ -293,7 +287,7 @@ func par01ResolveTemplateRoot(ctx detectors.DetectorContext) (*parTemplateSource
 	return nil, nil
 }
 
-// Detect executes PAR-01 against ctx.
+// Detect runs PAR-01's manifest, MCP, and backlog registry parity checks.
 func Detect(ctx detectors.DetectorContext) []detectors.DetectorFinding {
 	root := ctx.WorkspaceRoot
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {

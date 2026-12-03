@@ -5,6 +5,8 @@ doc_type: guide
 source: docs/getting-started.md
 ---
 
+# Getting Started
+
 > **Navigation**: [README](../README.md) · [Getting Started](getting-started.md) · [Installation](installation.md) · [Environment Setup](environment-setup.md) · [Primitives](primitives.md) · [Capability Packs](capability-packs.md) · [Tuning Guide](tuning-guide.md) · [Backlog Integration](backlog-integration.md) · [Credits](credits.md)
 
 ## Overview
@@ -26,31 +28,31 @@ trusted distribution ──copy──▶ my-project/
 
 ## Step 1: Install GSD for This Workspace
 
-GSD is distributed as a two-file package (`gsd` / `gsd.exe` +
-`gsd-assets.zip`). Copy those files from a trusted release into the workspace's
-root `.bin/`; keep every other enabled tool in that same directory. Full
-details live in the authoritative **[Installation](installation.md)** guide.
+Download one trusted GSD release executable and run it against the target
+workspace. No source checkout, pre-staged `.bin/`, or user-home state is
+required. The install resolves its matching versioned bundle, verifies it, and
+activates `<workspace>/.bin/gsd(.exe)`, `gsd-assets-v<version>.zip`,
+`gsd-assets.zip`, and `runtime-manifest.json`. It also provisions selected
+`backlogit`, `engram`, and `kbdb` binaries into `.bin/`.
 
 ```bash
-./.bin/gsd update --workspace . --target-dir ./.bin --register none
-./.bin/gsd install --workspace . --home ./.bin --preset full --register none
-for entry in \
-  .github/agents/auto-mergeinstall.agent.md \
-  .github/agents/auto-tune.agent.md \
-  .github/skills/install-harness/SKILL.md \
-  .github/skills/tune-harness/SKILL.md \
-  .github/skills/workspace-discovery/SKILL.md \
-  .github/prompts/install-harness.prompt.md \
-  .github/prompts/tune-harness.prompt.md; do
-  [ -e "$entry" ] || ./.bin/gsd bundle extract-file "$entry" --output "$entry" --gsd-home ./.bin
-done
+./gsd-linux-amd64 install --workspace . --preset full
 ```
 
-On Windows use `.\.bin\gsd.exe` (and the equivalent `if (-not (Test-Path -LiteralPath $entry))` loop shown in the [README](../README.md#quick-start)). Because `--register none` skips global registration, extracting missing copies of the installer/tuner agents (`auto-mergeinstall.agent.md`, `auto-tune.agent.md`), install/tune/discovery skills (`install-harness/SKILL.md`, `tune-harness/SKILL.md`, `workspace-discovery/SKILL.md`), and prompts (`install-harness.prompt.md`, `tune-harness.prompt.md`) into `.github/` makes `/install-harness`, `/tune-harness`, **Auto-MergeInstall**, and **Auto-Tune** discoverable locally by your AI client; route updates to existing files through the reviewed merge/backup workflow (`/install-harness` or `/tune-harness`). Verify with `./.bin/gsd home` and
-`./.bin/gsd version`. See [Installation](installation.md) for all flags and
-the legacy `gsd_home` compatibility order. Current `gsd install` may mirror a
-runtime into `.gsd/`; treat that as compatibility state, not the preferred
-tool-install directory.
+On Windows use `.\gsd-windows-amd64.exe`. `--register workspace` is the
+default: it seeds the eight universal installer/tuner bootstrap files in
+`.github/`, creates `.env.local` only when absent, renders `start.ps1` and
+`start.sh`, and merges `.mcp.json` while preserving unrelated servers. For an
+air-gapped source, use `--offline --home <verified-bundle>`; `--offline` makes
+zero release requests. Use `--skip-pack-binaries` when GSD should not manage the
+sidecar executables.
+
+After installation, run `./start.sh` or `./start.ps1`, then invoke
+`/install-harness`. The startup script launches the configured AI client with
+workspace-local state. KBDB embedding weights remain KBDB-owned: its setup and
+sync commands populate `.kbdb/models/`; `gsd install` does not download those
+weights. Verify with `./.bin/gsd home`, `./.bin/gsd version`, and
+`./.bin/gsd verify-workspace --workspace .`.
 
 ## Step 2: Configure Your Workspace (Optional)
 
@@ -79,6 +81,8 @@ capability_packs:
   - continuous-learning
 backlog:
   tool: backlogit
+  verified_cascade_minor_lines: ["1.13+"]
+  verified_minor_lines: ["1.13+"]
   suffix_map:
     feature: "F"
     chore: "C"

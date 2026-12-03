@@ -2,11 +2,11 @@
 package version
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 
 	"github.com/softwaresalt/GSD/internal/bundle"
@@ -21,11 +21,24 @@ var (
 )
 
 func resolveArchiveCandidate(dir string) (string, error) {
-	z, err := bundle.ResolveArchiveForVersion(dir, Version)
-	if err != nil || z != "" {
-		return z, err
+	return bundle.ResolveWorkspaceArchiveForVersion(dir, Version)
+}
+
+func sourceHomeAfterUnboundAlias(dir string, err error) (string, bool) {
+	if errors.Is(err, bundle.ErrBundleAliasUnbound) && isGSDHome(dir) {
+		return dir, true
 	}
-	return bundle.ResolveArchiveForVersion(filepath.Join(dir, ".gsd"), Version)
+	return "", false
+}
+
+func implicitHome(dir, archive string) string {
+	// Prefer a workspace-local runtime, but keep a real development checkout
+	// usable when only a legacy archive (e.g. under .gsd) is installed.
+	// A .bin archive takes precedence even when the checkout is runnable.
+	if filepath.Base(filepath.Dir(archive)) != ".bin" && isGSDHome(dir) {
+		return dir
+	}
+	return archive
 }
 
 // HomeE resolves the gsd home location and propagates compatibility/recovery errors
@@ -38,25 +51,32 @@ func HomeE() (string, error) {
 		}
 		z, err := resolveArchiveCandidate(env)
 		if err != nil {
+			if source, ok := sourceHomeAfterUnboundAlias(env, err); ok {
+				return source, nil
+			}
 			return "", err
 		}
 		if z != "" {
 			return z, nil
 		}
-		return env, nil
+		if isGSDHome(env) {
+			return env, nil
+		}
+		return "", fmt.Errorf("invalid GSD_HOME %q: no version-matched archive or complete source home", env)
 	}
+	ceilings := gitCeilingDirectories()
 	if cwd, err := os.Getwd(); err == nil {
 		dir := cwd
-		for {
+		for !matchesGitCeiling(dir, ceilings) {
 			z, zErr := resolveArchiveCandidate(dir)
 			if zErr != nil {
+				if source, ok := sourceHomeAfterUnboundAlias(dir, zErr); ok {
+					return source, nil
+				}
 				return "", zErr
 			}
-			if isGSDHome(dir) {
-				return dir, nil
-			}
-			if z != "" {
-				return z, nil
+			if home := implicitHome(dir, z); home != "" {
+				return home, nil
 			}
 			parent := filepath.Dir(dir)
 			if parent == dir {
@@ -75,33 +95,23 @@ func HomeE() (string, error) {
 		} {
 			z, zErr := resolveArchiveCandidate(candidate)
 			if zErr != nil {
+				if source, ok := sourceHomeAfterUnboundAlias(candidate, zErr); ok {
+					return source, nil
+				}
 				return "", zErr
 			}
-			if isGSDHome(candidate) {
-				return candidate, nil
+			if home := implicitHome(candidate, z); home != "" {
+				return home, nil
 			}
-			if z != "" {
-				return z, nil
-			}
-		}
-	}
-	if _, file, _, ok := runtime.Caller(0); ok {
-		repoRoot := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
-		z, zErr := resolveArchiveCandidate(repoRoot)
-		if zErr != nil {
-			return "", zErr
-		}
-		if isGSDHome(repoRoot) {
-			return repoRoot, nil
-		}
-		if z != "" {
-			return z, nil
 		}
 	}
 	if uh, err := os.UserHomeDir(); err == nil && uh != "" {
 		globalDir := filepath.Join(uh, ".gsd")
 		z, zErr := resolveArchiveCandidate(globalDir)
 		if zErr != nil {
+			if source, ok := sourceHomeAfterUnboundAlias(globalDir, zErr); ok {
+				return source, nil
+			}
 			return "", zErr
 		}
 		if z != "" {
@@ -111,7 +121,89 @@ func HomeE() (string, error) {
 			return globalDir, nil
 		}
 	}
-	return ".", nil
+	return "", nil
+}
+
+func gitCeilingDirectories() []string {
+	raw := os.Getenv("GIT_CEILING_DIRECTORIES")
+	if raw == "" {
+		return nil
+	}
+	ceilings := make([]string, 0, 4)
+	for _, candidate := range filepath.SplitList(raw) {
+		if candidate == "" {
+			continue
+		}
+		canonical, err := canonicalizeDeepestExisting(candidate)
+		if err == nil {
+			ceilings = append(ceilings, canonical)
+		}
+	}
+	return ceilings
+}
+
+func matchesGitCeiling(candidate string, ceilings []string) bool {
+	canonical, err := canonicalizeDeepestExisting(candidate)
+	if err != nil {
+		return false
+	}
+	for _, ceiling := range ceilings {
+		if exactPathComponentsEqual(canonical, ceiling) {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalizeDeepestExisting(candidate string) (string, error) {
+	abs, err := filepath.Abs(candidate)
+	if err != nil {
+		return "", err
+	}
+	probe := filepath.Clean(abs)
+	var missing []string
+	for {
+		resolved, evalErr := filepath.EvalSymlinks(probe)
+		if evalErr == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return "", evalErr
+		}
+		missing = append(missing, filepath.Base(probe))
+		probe = parent
+	}
+}
+
+func exactPathComponentsEqual(left, right string) bool {
+	leftVol, leftParts := pathVolumeAndParts(filepath.Clean(left))
+	rightVol, rightParts := pathVolumeAndParts(filepath.Clean(right))
+	volumesEqual := leftVol == rightVol
+	if leftVol != "" || rightVol != "" {
+		volumesEqual = strings.EqualFold(leftVol, rightVol)
+	}
+	if !volumesEqual || len(leftParts) != len(rightParts) {
+		return false
+	}
+	for i := range leftParts {
+		if leftParts[i] != rightParts[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func pathVolumeAndParts(path string) (string, []string) {
+	volume := filepath.VolumeName(path)
+	rest := strings.TrimPrefix(path, volume)
+	parts := strings.FieldsFunc(rest, func(r rune) bool {
+		return r == '/' || r == '\\'
+	})
+	return volume, parts
 }
 
 // Home resolves the gsd home location (either a path to a version-compatible gsd-assets*.zip
@@ -125,9 +217,16 @@ func Home() string {
 }
 
 func isGSDHome(dir string) bool {
-	tmplInfo, err1 := os.Stat(filepath.Join(dir, "templates", "harness-config.yaml.tmpl"))
-	schemaInfo, err2 := os.Stat(filepath.Join(dir, "schemas", "harness-config.schema.json"))
-	return err1 == nil && !tmplInfo.IsDir() && err2 == nil && !schemaInfo.IsDir()
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	b, err := bundle.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = b.Close() }()
+	return !b.IsZip() && bundle.ValidateInstallCompleteness(b) == nil
 }
 
 func missingSite(site string) string {

@@ -1,7 +1,7 @@
 ---
 title: "Backlogit compatibility matrix"
 description: "Compatibility matrix describing which backlogit surfaces gsd can consume now, which require validation, and which are still incubating."
-ms.date: 2026-11-22
+ms.date: 2026-11-29
 ms.topic: reference
 keywords:
   - gsd
@@ -10,6 +10,8 @@ keywords:
   - operating model
   - capability packs
 ---
+
+# Backlogit compatibility matrix
 
 > **Navigation**: [README](../README.md) · [Getting Started](getting-started.md) · [Installation](installation.md) · [Environment Setup](environment-setup.md) · [Primitives](primitives.md) · [Capability Packs](capability-packs.md) · [Tuning Guide](tuning-guide.md) · [Backlog Integration](backlog-integration.md) · [Credits](credits.md)
 
@@ -47,10 +49,10 @@ Use this matrix together with:
 | Installed registry parity and `features.sizing` | Compatible now | `.gsd/backlog-registry.yaml` is value-equal to `templates/backlog/registries/backlogit.registry.yaml` (54 operations, 23 features). It advertises `features.sizing: true`, so generated Stage agents render the sizing contract (`size`, `complexity`, `size_source`, `size_ruleset_version` through `update_task.params` and `field_mapping`) on the next tune. `features.scheduler_baseline_claim` stays `false` | Feature flags describe tool capabilities, not grants of authority; P-010 role boundaries and destructive-command approval are unchanged. Parity is enforced by `internal/verifyworkspace/backlog_registry_parity_test.go` |
 | `stash_remove` operation | Compatible now (deprecated) | Prefer `stash_archive` (`backlogit_stash_archive` / `backlogit stash archive`). `stash_remove` stays declared for registry parity only | The backlogit tool surface marks `backlogit_stash_remove` deprecated, but the registry template carries no machine-readable deprecation marker. Adding one is a deferred template change, not part of SHIP-7 |
 | Declared MCP and CLI operation surfaces | Compatible now | Treat each declared surface as an equal supported surface per operation (P-012); report `TOOL_OK: {operation} via {mcp\|cli}` | Hook poll and ack declare `backlogit hooks poll` / `backlogit hooks ack`; `log_telemetry` stays MCP-only |
-| Backlogit engine line v1.13.0 (cascade engine semantics) | Compatible now | Sole active verified line `1.13` for P-015 `CASCADE` and all registry behaviors; see [Engine-Line Verification](engine-line-verification.md) | Probed on the CLI surface on 2026-11-22 at `v1.13.0` / `5d47e8d` with `050-S`, archived out-of-manifest `050.002-T`, unlisted `001-DL`, and single-artifact `060-T`; close paths still probe the installed engine contemporaneously |
-| Backlogit engine lines v1.11.0 and v1.12.0 | Incubating | Treat as retired and unverified; close paths select `SAFE_CLOSE` | Historical probes `131577c` and `718e710` remain provenance only. They are removed from `VerifiedCascadeEngineMinorLines` and the compatibility registry under the single-operator `1.13`-only standardization |
+| Backlogit released v1 line `1.13+` (cascade engine semantics) | Compatible now | Same-major released SemVer floor `>= 1.13.0, < 2.0.0` for P-015 `CASCADE` and all registry behaviors, anchored by the `v1.13.0` / `5d47e8d` verification; see [Engine-Line Verification](engine-line-verification.md) | Released `1.14.0`, `1.15.0`, and later same-major builds match automatically. A close still probes the installed engine contemporaneously |
+| Backlogit engine lines below v1.13.0 or at/above v2.0.0 | Incubating | Treat as unverified; close paths select `SAFE_CLOSE` | Historical probes remain provenance only; exact minor pins and an operator-authored explicit `[]` override remain supported configuration restrictions |
 | `verify-workspace` `backlogit_engine_compatibility` check | Compatible now | When the workspace registry tool is `backlogit`, `gsd verify-workspace` probes the installed binary (`GSD_BACKLOGIT_BIN` or `PATH`) and evaluates every `BacklogitEngineCompatibilityRegistry` entry. The targeted check reports `ok: true`, `probed`, `version`, `commit`, `engine_verdict`, and `unverified_entries`; a build outside the verified lines adds an advisory (non-blocking) warning of kind `backlogit-engine-version-unverified` | When no backlogit binary is found the check reports `ok: true`, `probed: false`, `status: binary_not_installed` with no warning, and a failed probe reports `probed: false`, `status: probe_failed`, so hermetic and CI environments that pin an older binary (`ci.yml` pins v1.9.0) stay green |
-| Backlogit engine line HEAD v1.11.0-829-ga623b0af | Incubating | Treat as unverified; closes select `SAFE_CLOSE`. A development build cannot qualify even if the runbook comparison passes; only a future released line can | Changed areas: `archive.go` item-log lock ordering and CAS stash effects, `shipment.go`, `queue.go` shipped-only readiness (188-S) |
+| Backlogit prerelease, dirty, or pseudo build | Incubating | Treat as unverified; closes select `SAFE_CLOSE`. A prerelease, `+dirty`, or `-N-gSHA` development build cannot qualify even if the behavioral comparison passes | Development builds fail before same-major floor evaluation |
 | Shipment dispose (`backlogit_dispose_shipment` / `backlogit shipment dispose`) | Incubating | Do not register; deferred until backlogit 194-F ships, then Stage-only (backlogit condition G-B) | Not implemented in backlogit 1.11.0 or HEAD |
 | Queue view shipment `blocks` release (188-S) | Compatible with validation | The backlogit HEAD queue view releases a shipment `blocks` edge only when the predecessor is `shipped`; the Orchestrator keeps the queue listing as a first filter with `pre_claim` as the sole authority | Hides blocked shipments earlier than backlogit 1.11; no queue-selection wording change |
 | SQL query surface | Compatible with validation | Prefer for targeted backlog lookup when the pack is enabled and the tool is reachable | Must verify MCP or CLI availability first |

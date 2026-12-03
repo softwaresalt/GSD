@@ -2,13 +2,18 @@ package par
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/detectors"
+	"github.com/softwaresalt/GSD/internal/version"
 )
 
 func writeParTestFile(t *testing.T, root, rel, content string) {
@@ -287,6 +292,47 @@ func writeParZipBundle(t *testing.T, zipPath string, files map[string]string) {
 	}
 }
 
+func bindParRuntimeAlias(t *testing.T, runtimeDir, zipPath, activeVersion string) {
+	t.Helper()
+	archiveRaw, err := os.ReadFile(zipPath)
+	if err != nil {
+		t.Fatalf("read bundle alias %s: %v", zipPath, err)
+	}
+	executablePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("resolve test executable: %v", err)
+	}
+	executableRaw, err := os.ReadFile(executablePath)
+	if err != nil {
+		t.Fatalf("read test executable %s: %v", executablePath, err)
+	}
+	executableName := "gsd"
+	if runtime.GOOS == "windows" {
+		executableName += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(runtimeDir, executableName), executableRaw, 0o755); err != nil {
+		t.Fatalf("write runtime executable: %v", err)
+	}
+	archiveSum := sha256.Sum256(archiveRaw)
+	executableSum := sha256.Sum256(executableRaw)
+	rawManifest, err := json.Marshal(bundle.RuntimeManifest{
+		SchemaVersion:    bundle.RuntimeManifestSchemaVersion,
+		ActiveVersion:    activeVersion,
+		ReleaseTag:       "v" + activeVersion,
+		ExecutablePath:   executableName,
+		ExecutableSHA256: hex.EncodeToString(executableSum[:]),
+		BundlePath:       filepath.Base(zipPath),
+		BundleSHA256:     hex.EncodeToString(archiveSum[:]),
+		UpdatedAtUTC:     "2026-12-01T00:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("marshal runtime manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(runtimeDir, bundle.RuntimeManifestFilename), rawManifest, 0o600); err != nil {
+		t.Fatalf("write runtime manifest: %v", err)
+	}
+}
+
 func consumerParWorkspace(t *testing.T, regYAML string) string {
 	t.Helper()
 	ws := t.TempDir()
@@ -383,6 +429,18 @@ field_mapping:
 				t.Fatalf("%s: expected 0 findings with GSD_HOME, got %+v", marker, findings)
 			}
 
+			explicitZip := filepath.Join(t.TempDir(), "gsd-assets.zip")
+			writeParZipBundle(t, explicitZip, map[string]string{
+				"templates/agents/ship.agent.md.tmpl":                  "# Ship tmpl\n",
+				"templates/backlog/registries/backlogit.registry.yaml": regYAML,
+			})
+			bindParRuntimeAlias(t, filepath.Dir(explicitZip), explicitZip, version.Version)
+			ctxExplicit := detectors.NewDetectorContext(ws)
+			ctxExplicit.DetectorMetadata["gsd_home"] = explicitZip
+			if findings := Detect(ctxExplicit); len(findings) != 0 {
+				t.Fatalf("%s: expected 0 findings with manifest-bound explicit .zip gsd_home, got %+v", marker, findings)
+			}
+
 			// Missing explicit .zip path must emit a PAR-01 finding rather than silently skipping.
 			missingZip := filepath.Join(t.TempDir(), "missing.zip")
 			ctxMissing := detectors.NewDetectorContext(ws)
@@ -407,10 +465,30 @@ field_mapping:
 				"templates/agents/ship.agent.md.tmpl":                  "# Ship tmpl\n",
 				"templates/backlog/registries/backlogit.registry.yaml": regYAML,
 			})
+			bindParRuntimeAlias(t, filepath.Join(ws, ".gsd"), zipPath, version.Version)
 			t.Setenv("GSD_HOME", "")
 			ctx := detectors.NewDetectorContext(ws)
 			if findings := Detect(ctx); len(findings) != 0 {
 				t.Fatalf("%s: expected 0 findings with .gsd/gsd-assets.zip, got %+v", marker, findings)
+			}
+
+			// An unbound alias is not trustworthy evidence for the running version.
+			// It must fail closed instead of falling through to the current source checkout.
+			wsUnbound := consumerParWorkspace(t, regYAML)
+			writeParZipBundle(t, filepath.Join(wsUnbound, ".gsd", "gsd-assets.zip"), map[string]string{
+				"templates/agents/ship.agent.md.tmpl":                  "# Ship tmpl\n",
+				"templates/backlog/registries/backlogit.registry.yaml": regYAML,
+			})
+			unboundFindings := Detect(detectors.NewDetectorContext(wsUnbound))
+			foundMismatch := false
+			for _, f := range unboundFindings {
+				if f.DetectorID == DetectorID && f.Severity == "high" &&
+					strings.Contains(f.Summary, bundle.ErrBundleVersionMismatch.Error()) {
+					foundMismatch = true
+				}
+			}
+			if !foundMismatch {
+				t.Fatalf("%s: expected high-severity version mismatch for unbound .gsd/gsd-assets.zip, got %+v", marker, unboundFindings)
 			}
 
 			// Mismatched versioned bundle .gsd/gsd-assets-v0.0.1.zip must NOT fall back to ResolveArchiveInDir
@@ -428,12 +506,30 @@ field_mapping:
 			foundHigh := false
 			for _, f := range findings {
 				if f.DetectorID == DetectorID && f.Severity == "high" &&
-					(strings.Contains(strings.ToLower(f.Summary), "version") || strings.Contains(strings.ToLower(f.Summary), "bundle")) {
+					strings.Contains(f.Summary, bundle.ErrBundleVersionMismatch.Error()) {
 					foundHigh = true
 				}
 			}
 			if !foundHigh {
 				t.Fatalf("%s: expected high-severity bundle version mismatch finding, got %+v", marker, findings)
+			}
+
+			wsCorrupt := consumerParWorkspace(t, regYAML)
+			corruptZip := filepath.Join(wsCorrupt, ".gsd", "gsd-assets.zip")
+			if err := os.WriteFile(corruptZip, []byte("not-a-zip"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			bindParRuntimeAlias(t, filepath.Join(wsCorrupt, ".gsd"), corruptZip, version.Version)
+			corruptFindings := Detect(detectors.NewDetectorContext(wsCorrupt))
+			foundCorrupt := false
+			for _, f := range corruptFindings {
+				if f.DetectorID == DetectorID && f.Severity == "high" &&
+					strings.Contains(strings.ToLower(f.Summary), "failed to open workspace bundle") {
+					foundCorrupt = true
+				}
+			}
+			if !foundCorrupt {
+				t.Fatalf("%s: expected high-severity finding for corrupt workspace bundle, got %+v", marker, corruptFindings)
 			}
 
 			// Invalid .gsd/runtime-manifest.json must fail closed with high-severity PAR-01 finding.

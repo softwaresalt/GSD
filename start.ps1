@@ -452,10 +452,10 @@ foreach ($tool in @("backlogit", "engram", "kbdb", "bun", "bunx", "github-mcp-se
         exit 1
     }
 }
-foreach ($entrypoint in @("tools\mcp\node_modules\@upstash\context7-mcp\dist\index.js", "tools\mcp\node_modules\tavily-mcp\build\index.js")) {
+foreach ($entrypoint in @(".bin\mcp\node_modules\@upstash\context7-mcp\dist\index.js", ".bin\mcp\node_modules\tavily-mcp\build\index.js")) {
     $runtimePath = Join-Path $PSScriptRoot $entrypoint
     if (-not (Test-Path -LiteralPath $runtimePath -PathType Leaf)) {
-        Write-Error "Workspace-local MCP runtime is missing: $runtimePath. Run tools\mcp\install.ps1 before starting."
+        Write-Error "Workspace-local MCP runtime is missing: $runtimePath. Restore the operator-provided runtime bundle before starting."
         exit 1
     }
 }

@@ -31,9 +31,9 @@ backlog:
   tool: "backlogit"
   directory: ".backlogit"
   verified_cascade_minor_lines:
-    - "1.13"
+    - "1.13+"
   verified_minor_lines:
-    - "1.13"
+    - "1.13+"
   suffix_map:
     feature: "F"
     chore: "C"

@@ -711,7 +711,7 @@ in memory) and release it on completion with `-Token <token>` (PowerShell) /
       | has feature member | declares exact canonical `status: archived` | inert — skipped, byte-identical | **PROVEN (ENGINE LAW)** — verify via a path-scoped `git diff --stat <verified-commit-a> <verified-commit-b> -- <archived-artifact-path-a> <archived-artifact-path-b>` returning empty, and `git rev-parse <verified-commit-a>:<path>` / `git rev-parse <verified-commit-b>:<path>` returning identical blob OIDs for each path in this workspace's own history. This is the **only** proven row |
       | has feature member | `status: {{STATUS_DONE}}` | archived (out-of-scope mutation) | **INDICATIVE / UNPROVEN** — not load-bearing: `done` is non-inert and forces `SAFE_CLOSE` regardless |
       | has feature member | live `queued` | archived, with `returned_ids` reported `[]` | **INDICATIVE / UNPROVEN** — rationale only; may never be stated as measured fact and may never authorize `CASCADE` |
-      | no feature member | live sibling | returned, with `parent_id` cleared | **INDICATIVE / UNPROVEN** — follow-up `63363CF5`; may never authorize `CASCADE`. For a genuine split-delivery intermediate shipment, see **INV-11** and safe-close step 8's `RECONCILE_FAIL_NO_SAFE_RECORD_TRANSITION` halt under the verified `v1.13.0` / `5d47e8d` transition gate |
+      | no feature member | live sibling | returned, with `parent_id` cleared | **INDICATIVE / UNPROVEN** — follow-up `63363CF5`; may never authorize `CASCADE`. For a genuine split-delivery intermediate shipment, see **INV-11** and safe-close step 8's `RECONCILE_FAIL_NO_SAFE_RECORD_TRANSITION` halt under the verified `1.13+` transition gate (`>= 1.13.0, < 2.0.0`, anchored at `v1.13.0` / `5d47e8d`) |
       | any | ancestor/parent of a manifest item | untouched (no upward walk) | **INDICATIVE / UNPROVEN** |
 
       An unproven row may never authorize `CASCADE`. Where engine behavior is
@@ -791,8 +791,7 @@ in memory) and release it on completion with `-Token <token>` (PowerShell) /
 
       Superseded provenance only: the prior 1.10-era contract followed
       Backlogit's removed `linkedDeliberationIDs` helper. Current flat-cascade
-      behavior is verified only at `v1.13.0` / `5d47e8d`; 1.10, 1.11, and 1.12
-      remain historical provenance and are retired from the verified registry.
+      behavior is anchored at `v1.13.0` / `5d47e8d` and supported for every released `1.x` build at or above `1.13.0` via the `1.13+` same-major floor (`>= 1.13.0, < 2.0.0`); 1.10, 1.11, and 1.12 remain historical provenance and are retired from the verified registry. Versions below the floor, `>= 2.0.0`, prereleases, `+dirty`, and pseudo-builds remain unverified.
       The current engine does not archive these disposition-set deliberations;
       their outcome is handled by INV-12 after the close-path gate.
 
@@ -803,16 +802,23 @@ in memory) and release it on completion with `-Token <token>` (PowerShell) /
       `backlogit version --no-update-check --format json`. Record
       `probe_surface` (`mcp` or `cli`), `version`, and `commit` exactly as the
       probe returned them. Workspaces with a Python implementation
-      apply `assess_cascade_engine_semantics`; this repository's Go
-      implementation is `AssessCascadeEngineSemantics` in
+      apply the workspace-aware equivalent of `assess_cascade_engine_semantics`;
+      this repository's Go implementation is `AssessCascadeEngineSemanticsForWorkspace` in
       `internal/gates/engine_registry.go` (registry
       `BacklogitEngineCompatibilityRegistry`,
       `VerifiedCascadeEngineMinorLines`);
       other workspaces apply the equivalent rules: the probed version is a
-      released `X.Y.Z` or `vX.Y.Z` build (no pre-release or build metadata); its `X.Y`
-      minor line is listed in P-015's token "Verified engine-semantics lines:
-      `1.13`"; and the probe surface equals the surface the close path will
-      invoke. Anything else, including a probe failure, timeout, or
+      released `X.Y.Z` or `vX.Y.Z` build (no pre-release or build metadata);
+      it matches the effective cascade, flat-cascade behavior, and single-artifact
+      archive behavior allowlists; and the probe surface equals the surface
+      the close path will invoke. Resolve the allowlists from built-ins,
+      then workspace `backlog` fields (including `verified_cascade_minor_lines`
+      and `min_cascade_version`), nested `backlog.engine_compatibility`, and
+      then the backlog registry's `engine_compatibility`. Honor exact pins
+      and explicit `[]` restrictions; only an unoverridden allowlist
+      inherits P-015's `1.13+` same-major released SemVer floor
+      (`>= 1.13.0, < 2.0.0`, anchored at `v1.13.0` / `5d47e8d`).
+      Anything else, including a probe failure, timeout, or
       unparseable result, is `UNVERIFIED` with reason
       `ENGINE_SEMANTICS_UNVERIFIED`.
 
@@ -1095,7 +1101,7 @@ in memory) and release it on completion with `-Token <token>` (PowerShell) /
      while Step 0(c)'s **selected** close path is not `CASCADE` (classifier `CASCADE`
      with `ENGINE_SEMANTICS_UNVERIFIED` selects `SAFE_CLOSE`), halt fail-closed with
      `RECONCILE_FAIL_NO_SAFE_RECORD_TRANSITION`. This is **INV-11**: on the verified
-     `v1.13.0` / `5d47e8d` line, a refused safe transition is engine drift or missing
+     `1.13+` floor (`>= 1.13.0, < 2.0.0`, anchored at `v1.13.0` / `5d47e8d`), a refused safe transition is engine drift or missing
      prerequisite evidence; the repository evidence is pinned by
      `docs/engine-line-verification.md` and `internal/gates/engine_registry.go`.
      The cascade op must **NOT** be substituted: the belief that it can return live
@@ -1647,7 +1653,7 @@ archive, one ID at a time.
      post-closure bytes and any later change to them violates the baseline.
 
    Relative to this baseline, an archive call may change only backlogit
-   `ArchiveItem`'s own side effects verified for `v1.13.0` / `5d47e8d` by
+   `ArchiveItem`'s own side effects anchored at `v1.13.0` / `5d47e8d` and supportable across the released `1.13+` floor by
    `docs/engine-line-verification.md` and the repository's
    `internal/gates/engine_registry.go` registry:
    * the target deliberation's own queue→archive move;
@@ -2077,14 +2083,14 @@ If pre-mode cannot acquire the lock because another process holds it:
 * `INV-1` (Flat closure scope): `closure_scope(S) = items(S) ∪ {S}`. Ancestry never adds a member. Linked deliberations do not extend `closure_scope(S)` or `allowed_ids(S)`; they are accounted for only by INV-12.
 * `INV-2` (Membership is explicit and exhaustive): an artifact is in `manifest_scope(S)` iff its ID appears in `items(S)`. Absence from `items(S)` is complete evidence that the artifact is not part of this delivery.
 * `INV-3` (Exclusion is never a gate): an out-of-manifest descendant may be `queued`, `active`, `blocked`, `done`, `archived`, descoped, or absent, and ancestry alone never makes it a closure blocker or a closure-scope member.
-* `INV-4` (Multi-shipment feature delivery): a feature may be delivered across `S1 … Sn`; `S1..Sn-1` carry no feature member; exactly one shipment, the final `Sn`, carries the feature itself as a manifest entry. Every intermediate shipment remains subject to INV-11's verified-1.13 shipment-transition gate.
+* `INV-4` (Multi-shipment feature delivery): a feature may be delivered across `S1 … Sn`; `S1..Sn-1` carry no feature member; exactly one shipment, the final `Sn`, carries the feature itself as a manifest entry. Every intermediate shipment remains subject to INV-11's verified-`1.13+` shipment-transition gate.
 * `INV-5` (Feature terminality precondition): the final shipment may carry the feature only when every task actually delivered by `S1..Sn` is terminal. Tasks excluded from every manifest in the sequence are not part of this precondition. Intermediate shipment execution never bypasses the INV-11 transition gate.
 * `INV-6` (Engine-inertness containment gate): `CASCADE` is permitted only when every artifact in the `parent_id` descendant set the classifier enumerates (`out_of_manifest_descendant_ids`) that lies outside `closure_scope(S)` is engine-inert — an exact parsed-scalar `isinstance(status, str) and status == "archived"` match, with no `.lower()`, no `.strip()`, no `casefold`, no alias, and no `str()` coercion, and with any out-of-manifest descendant id resolving to more than one record (torn or duplicate) failing closed and forcing `SAFE_CLOSE` for that candidate. This gate never reaches `validated_linked_deliberations(S)`: under the verified engine line the engine leaves linked deliberations independent, so their disposition is INV-12.
 * `INV-7` (Baseline invariance replaces baseline presence): safe-close records each observed artifact's baseline location plus content hash and requires nothing outside `closure_scope(S)` changes relative to baseline. Temporal scope: baseline invariance is evaluated at the close-path gate, before INV-12 disposition; INV-12 then applies its own invariance check against the disposition baseline.
 * `INV-8` (Manifest ordering is a Stage assembly convention, NOT a closure precondition). Stage may enforce feature-last ordering when assembling new shipments, but Ship MUST NOT treat manifest ordering as a closure precondition.
 * `INV-9` (DAG orthogonality): shipment sequencing and pipeline topology are orthogonal to closure scope; closure never consults the DAG when deciding what this shipment may transition.
 * `INV-10` (Close-path gate postconditions (evaluated before INV-12 disposition)): at the close-path gate, `archived_ids ⊆ allowed_ids(S)`; `required_ids(S) ⊆ archived_ids`; every artifact outside `allowed_ids(S)` is byte-identical to baseline, including `parent_id`; and the shipment record declares `status: archived` plus `archived_status: shipped`. INV-12's `archived` deliberations are the only artifacts outside `allowed_ids(S)` that may change after the gate, and only through INV-12.
-* `INV-11` (Verified-line shipment transition gate): on the sole verified `v1.13.0` / `5d47e8d` line, an intermediate shipment carries no feature member, cannot qualify for `CASCADE`, and is therefore a genuine `SAFE_CLOSE` shipment. If `backlogit move <shipment_id> --status shipped` is refused while Step 0(c)'s selected path is not `CASCADE`, Ship MUST halt with `RECONCILE_FAIL_NO_SAFE_RECORD_TRANSITION`. This is observed engine drift or missing prerequisite evidence, not permission to substitute the cascade path; `returned_ids` and `parent_id` clearing remain indicative, and archiving an active shipment record would stamp `archived_status: active`. No silent workaround, retry, or hand-edit is allowed.
+* `INV-11` (Verified-line shipment transition gate): on the verified `1.13+` floor (`>= 1.13.0, < 2.0.0`, anchored at `v1.13.0` / `5d47e8d`), an intermediate shipment carries no feature member, cannot qualify for `CASCADE`, and is therefore a genuine `SAFE_CLOSE` shipment. If `backlogit move <shipment_id> --status shipped` is refused while Step 0(c)'s selected path is not `CASCADE`, Ship MUST halt with `RECONCILE_FAIL_NO_SAFE_RECORD_TRANSITION`. This is observed engine drift or missing prerequisite evidence, not permission to substitute the cascade path; `returned_ids` and `parent_id` clearing remain indicative, and archiving an active shipment record would stamp `archived_status: active`. No silent workaround, retry, or hand-edit is allowed.
 * `INV-12` (Linked-deliberation disposition): after the selected close path's gate passes, the Linked-Deliberation Disposition step assigns each disposition-set member exactly one `LinkedDeliberationOutcome`: `archived`, `already-archived`, `retained_read_error`, `retained_engine_unverified`, `retained_ambiguous`, `retained_live_status`, `retained_shared_reference`, or `retained_description_mention`. Each outcome carries a `reason_code`, which defaults to the outcome value; `retained_read_error` also carries a workspace-relative `path` and a read-error `reason_code` (`path_escape`, `symlink_or_reparse_point`, `unreadable_file`, `malformed_frontmatter`, `body_unseparable`, `malformed_stash_entry`). A read or containment failure yields `retained_read_error` first. A disposition-set member is mutated only by a single-artifact, non-cascading archive, and only when the engine-semantics verdict is VERIFIED, the deliberation is linked from an explicit member's `source_deliberation_id`, its own status is not live (`active`, `blocked`, `review`), it resolves to exactly one record, and it has no live referrer. The step never widens `closure_scope(S)`, is independent of the selected close path, and reports retained outcomes, which never halt; a verification failure halts with P-005 and never advances to post-mode.
 
 ## Deterministic Safe-Close Scenario Matrix
