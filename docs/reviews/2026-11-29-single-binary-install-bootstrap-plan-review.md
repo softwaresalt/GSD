@@ -28,13 +28,20 @@ attempts:
       p1_open: 0
       plan_revision: 4
       verdict: PASS
+    - artifact: docs/reviews/2026-11-29-single-binary-install-bootstrap-plan-review.md
+      attempt: 5
+      dispatch_mode: multi-agent
+      p0_open: 0
+      p1_open: 0
+      plan_revision: 5
+      verdict: PASS
 latest_artifact: docs/reviews/2026-11-29-single-binary-install-bootstrap-plan-review.md
-latest_attempt: 4
+latest_attempt: 5
 p0_open: 0
 p1_open: 0
 plan_id: single-binary-install-bootstrap
 plan_path: docs/plans/2026-11-29-single-binary-install-bootstrap-plan.md
-plan_revision: 4
+plan_revision: 5
 verdict: PASS
 ---
 
@@ -42,7 +49,32 @@ verdict: PASS
 
 ## Latest Review Summary
 
-* `plan_graph_digest_sha256: d681d043af133d6d1d38eee953c9119aa318a33a3af55a72254adc6b9a8cca4f`
+* `plan_graph_digest_sha256: c79227621ad5cef1dd39616c0f389ad0a8b67e5a68e165526e8aa3449ad6115e`
+
+### Plan Review (Pass 5 — Virgin Pre-`WORK_STARTED` `U3-R2` `P-002`/`P-004` Delta Review)
+
+* `dispatch_mode: multi-agent`
+* `decision: PASS`
+* **Attempt**: `5` (reviewed `plan_revision: 5`, targeted `rubber-duck` + multi-model delta pass + bounded re-verification on virgin cleanroom `P-002`/`P-004` remediation unit `U18` / `244.018-T` (`U3-R2`) superseding `244.017-T` from intake stash `F40B724D`)
+* **Open Counts**: `P0: 0`, `P1: 0`, `P2: 0` (all Pass 5 `Architecture Strategist` delta catches folded in place into `revision: 5` and `docs/reviews/2026-11-29-single-binary-install-bootstrap-plan-review.md`)
+* **Plan Hardening Check (`P-006`)**: Required (`Requires plan hardening: yes`) and satisfied (`INV-SC-1`..`INV-SC-5`, Principle VIII `careful` + `freeze-scope` execution posture, and closed-enum `ProposedAction` / `ActionRisk` / `ActionResult` ledger `PA-1`..`PA-9` with boolean `approval_required` and `ActionResult: approved`).
+* **Learnings Mapping Parity**: Verified exact `10` unique `docs/compound/` learnings mapped `1:1` across Plan frontmatter `compound_refs` and `Plan Hardening §2`.
+* **Capability Posture (`P-012`)**: `TOOL_OK: reviewer-subagent-dispatch` (`dispatch_mode: multi-agent` across `Architecture Strategist` on `anchor_review` `gpt-6.2-sol`, `Security Lens Reviewer`, and `Scope Boundary Auditor`, plus `rubber-duck` and full rubric delta checks); `ENGRAM_DEGRADED` and `KBDB_UNAVAILABLE` declared and handled via direct `docs/compound/` and repository reads.
+
+#### Persona Coverage & Consensus (`Pass 5` Delta on `U18` / `244.018-T` / `F40B724D`)
+
+| Persona | Route / Mode | Pass 5 Delta Verdict | Resolution Summary |
+|---|---|---|---|
+| `Architecture Strategist` | Subagent (`anchor_review`: `gpt-6.2-sol`, `high`) | `Unique` delta catches folded in place & re-verified -> `PASS` (`0` open `P0`/`P1`) | Confirmed `U18: U3-R2: ...` heading/wave/cadence/surface compatibility with `cadence-check` and `extractHarvestedUnit`, and caught five execution/manifest invariants, all folded in place: (1) recorded `plan_revision: 5` and placed `* plan_graph_digest_sha256: c79227621ad5cef1dd39616c0f389ad0a8b67e5a68e165526e8aa3449ad6115e` as the sole digest token directly below `## Latest Review Summary` ahead of the first `###` subheading; (2) brought `244-F` (`revision: 5`, `18` tasks) and already-active `251-S` (`combined` mode) into `revision: 5` parity with virgin `244.018-T` (`U18` sole body unit marker, `244.018-T --supersedes--> 244.017-T`, zero `WORK_STARTED` events) and operator/orchestrator-confirmed Ship checkpoint recovery; (3) paired canonical whole-suite `go test ./...` (`exit != 0` + 5 verbatim printed failure lines) with bounded `RedReceiptProof` validation via `gsd gate cadence-check --mode red-receipt` (`<= 1 MiB` native `go test -json ./internal/gates ./internal/shipmentclose` stdout) + `harness-ready` (`scaffolded`) chronologically BEFORE `WORK_STARTED: 251-S`; (4) required a clean code-only pre-GREEN `leaf-diff --capture` boundary and verifying all 6 `.gsd/runtime/` receipts (`244.018-T`, `244.017-T`, `244.003-T`) at `$codeAnchorHead` BEFORE marking `244.018-T` `done`; and (5) added explicit `fb59c30` test-coverage parity checks and interruption rollback in `PA-9` while keeping historical `.backlogit/archive/{244.003-T,244.017-T}.md` and `.backlogit/logs/{244.003-T,244.017-T}.jsonl` at `0` diff bytes. |
+| `Security Lens Reviewer` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`, `0 P2`, `0 P3`) | Verified preservation of `SanitizedRuntimeProbeEnvironment()` and `cmd.Env = SanitizedRuntimeProbeEnvironment()` inside `ProbeBacklogitVersionCLI` across both `57cb128` reset and `fb59c30` GREEN plus `TestEngineRegistryProbeBacklogitVersionCLI/strips_caller_token`, fail-closed `>= 1.13.0, < 2.0.0` `SAFE_CLOSE` boundaries, closed-enum conformance on `PA-9` (`approval_required: false`, `ActionRisk: moderate`, `ActionResult: approved`), and strict `P-011` isolation of all 11 `references/*` gitlinks, `_Ship` checkpoints `checkpoint-20261202-{224928,235226}.json`, and historical archives. |
+| `Scope Boundary Auditor` | Subagent (`multi-agent`) | `PASS` (`0 P0`, `0 P1`, `0 P2`, `0 P3`) | Verified `ART-02` width isolation (`3 <= 3` pure Go/test files, `harness-surface:harness-architect`, `size: S`, `complexity: low`), `P-002`/`P-004`/`P-007`/`P-010`/`P-011` compliance (Stage applies `harness-surface:harness-architect` only, zero `WORK_STARTED` event, `9C8D7F67` preserved intact in `.backlogit/stash.jsonl`, `0` diff bytes on `244.003-T` and `244.017-T`), and zero scope creep. |
+| `Rubber-Duck` & Coupled Rubric Delta Check (`Constitution`, `Parity`, `Learnings`, `Go`, `Template`) | Deterministic gates + inline rubric pass | `PASS` (`0` shipment findings) | `gsd gate cadence-check --mode plan-simulation --phase pre_approval` passed (`18` tasks, `c79227621ad5cef1dd39616c0f389ad0a8b67e5a68e165526e8aa3449ad6115e`), `gsd gate pre-review --base main` reported `0` shipment findings across `ART-01`, `ART-02`, `PAR-01`, `RC-01`, `gsd gate line-endings --base main` reported `0` violations, and `U1`..`U18` headings align `1:1` with harvested task titles. |
+
+#### Harvest Admission Gate
+
+* `HARVEST_ADMITTED`: `verdict: PASS` recorded at `latest_attempt: 5` matching current frontmatter `revision: 5` (`plan_revision: 5`) with `dispatch_mode: multi-agent` (`p0_open: 0`, `p1_open: 0`).
+
+## Pass 4 Historical Record (Attempt 4 — PASS)
 
 ### Plan Review (Pass 4 — Cleanroom `U3-R` `P-002`/`P-004` Re-Execution Delta Review)
 
@@ -53,6 +85,7 @@ verdict: PASS
 * **Plan Hardening Check (`P-006`)**: Required (`Requires plan hardening: yes`) and satisfied (`INV-SC-1`..`INV-SC-5`, Principle VIII `careful` + `freeze-scope` execution posture, and closed-enum `ProposedAction` / `ActionRisk` / `ActionResult` ledger `PA-1`..`PA-8` with boolean `approval_required` and `ActionResult: approved`).
 * **Learnings Mapping Parity**: Verified exact `10` unique `docs/compound/` learnings mapped `1:1` across Plan frontmatter `compound_refs` and `Plan Hardening §2`.
 * **Capability Posture (`P-012`)**: `TOOL_OK: reviewer-subagent-dispatch` (`dispatch_mode: multi-agent` across `Architecture Strategist` on `anchor_review` `gpt-6.2-sol`, `Security Lens Reviewer`, and `Scope Boundary Auditor`, plus `rubber-duck` and full rubric delta checks); `ENGRAM_DEGRADED` and `KBDB_UNAVAILABLE` declared and handled via direct `docs/compound/` and repository reads.
+* `pass4_graph_digest`: `d681d043af133d6d1d38eee953c9119aa318a33a3af55a72254adc6b9a8cca4f`
 
 #### Persona Coverage & Consensus (`Pass 4` Delta on `U17` / `244.017-T` / `8FE6855A`)
 
