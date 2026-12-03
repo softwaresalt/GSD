@@ -87,10 +87,10 @@ var RemovedCapabilityPacks = map[string]RemovedPackInfo{
 
 // SupportsEscalationChainSchemaVersion reports whether a config schema_version supports
 // escalation.chain and model_routing.unavailable_routes/unavailable_families (040-DL D7 R2).
-// Supported at 1.4.0, 1.5.0, and 1.6.0; the immutable 1.3.0 mirror rejects the features.
+// Supported at 1.4.0 and later; the immutable 1.3.0 mirror rejects the features.
 func SupportsEscalationChainSchemaVersion(version string) bool {
 	v := strings.TrimSpace(version)
-	return v == "1.4.0" || v == "1.5.0" || v == "1.6.0"
+	return v == "1.4.0" || v == "1.5.0" || v == "1.6.0" || v == "1.7.0"
 }
 
 // SupportsWorkflowRefactorSchemaVersion reports whether a config schema_version supports
@@ -98,12 +98,18 @@ func SupportsEscalationChainSchemaVersion(version string) bool {
 // workflow.output_format_llm, test_graph.artifact_edges, and ship.cost_override_acknowledged).
 func SupportsWorkflowRefactorSchemaVersion(version string) bool {
 	v := strings.TrimSpace(version)
-	return v == "1.5.0" || v == "1.6.0"
+	return v == "1.5.0" || v == "1.6.0" || v == "1.7.0"
 }
 
 // SupportsWave4SchemaVersion reports whether a config schema_version supports Wave 4 features.
 func SupportsWave4SchemaVersion(version string) bool {
-	return strings.TrimSpace(version) == "1.6.0"
+	v := strings.TrimSpace(version)
+	return v == "1.6.0" || v == "1.7.0"
+}
+
+// SupportsCheckpointConfigSchemaVersion reports whether a config schema_version supports checkpoints.
+func SupportsCheckpointConfigSchemaVersion(version string) bool {
+	return strings.TrimSpace(version) == "1.7.0"
 }
 
 // ContractSpec describes a versioned schema contract.
@@ -147,7 +153,7 @@ var SchemaContracts = map[string]ContractSpec{
 		SchemaFile:         "harness-config.schema.json",
 		VersionedSchemaDir: "harness-config",
 		CurrentVersion:     "1.3.0",
-		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"},
+		KnownVersions:      []string{"0.9.0", "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.7.0"},
 		CompatibilityModel: "versioned-contract",
 	},
 	"profile": {
@@ -512,6 +518,9 @@ func CheckVersionGatedContractFeatures(kind string, data map[string]any) []strin
 	case "config":
 	default:
 		return nil
+	}
+	if _, hasCheckpoints := data["checkpoints"]; hasCheckpoints && !SupportsCheckpointConfigSchemaVersion(ver) {
+		errs = append(errs, "checkpoints: 'checkpoints' requires harness-config schema_version '1.7.0'")
 	}
 	if !SupportsWorkflowRefactorSchemaVersion(ver) {
 		if _, hasWorkflow := data["workflow"]; hasWorkflow {
