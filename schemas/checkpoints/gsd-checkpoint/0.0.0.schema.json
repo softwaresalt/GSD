@@ -1,0 +1,74 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://softwaresalt.github.io/gsd/schemas/checkpoints/gsd-checkpoint/0.0.0.schema.json",
+  "title": "Historical GSD Checkpoint V0",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "status"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 0
+    },
+    "agent": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "session_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "phase": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "shipped",
+        "abandoned",
+        "resolved"
+      ]
+    },
+    "created_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "context": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "progress": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "resume_hint": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}
