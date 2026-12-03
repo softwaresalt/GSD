@@ -421,7 +421,7 @@ Because this plan modifies fail-closed checkpoint recovery gates, workspace-pinn
 * **INV-HC-5 (MCP Projection Parity, Monotonic Strictness & Origin Isolation, `D7`/`D10`/`D14`)**: `Origin` remains unreachable from CLI and MCP. `checkpoint_amend` registers with `MCP: false`; `.mcp.json` `gsd.tools` stays in exact bijection with `ops.DefaultRegistry().ProjectionAllowlist()`. Effective strictness is monotonic (`configStrict || explicitStrict`), so callers can tighten policy but never downgrade a workspace configured with `checkpoints.strict_archive: true`.
 * **INV-HC-6 (Schema Immutability & Self-Improvement Safety, `R20`/`D11`)**: Already-published `schemas/harness-config/1.6.0.schema.json` stays byte-identical (`1.7.0` is purely additive). SHA-256 continuity assertions pin ONLY versioned `schemas/checkpoints/**/*.schema.json` files and synthetic fixtures — never agent, skill, or instruction Markdown prose.
 
-### §2 Institutional Learnings Mapping (`1:1` with Frontmatter `compound_refs`)
+### Section 2: Institutional Learnings Mapping (`4` Unique `docs/compound/` Learnings, 1:1 with Frontmatter `compound_refs`)
 
 | Learning Artifact | Constraint Carried Forward | Units Enforcing |
 |---|---|---|
