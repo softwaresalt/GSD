@@ -472,7 +472,14 @@ func TestCASWritePostRenameCaptureFailurePreservesCommittedWriteClassification(t
 		syncParentDir = oldSync
 	})
 	failCapture := false
-	syncParentDir = func(string) error { return ErrAtomicWriteParentSync }
+	syncCalls := 0
+	syncParentDir = func(string) error {
+		syncCalls++
+		if syncCalls == 1 {
+			return ErrAtomicWriteParentSync
+		}
+		return nil
+	}
 	testHookAfterCASRename = func(path string) error {
 		if filepath.ToSlash(path) == rel {
 			failCapture = true
@@ -493,6 +500,12 @@ func TestCASWritePostRenameCaptureFailurePreservesCommittedWriteClassification(t
 	})
 	if !errors.Is(err, ErrAtomicWriteParentSync) || !errors.Is(err, captureErr) {
 		t.Fatalf("post-rename capture obscured joined classifications: %v", err)
+	}
+	if got := readCASFixture(t, root, rel); !bytes.Equal(got, original) {
+		t.Fatalf("post-rename rollback did not restore original bytes: %q", got)
+	}
+	if errors.Is(err, ErrCASRollbackTerminal) {
+		t.Fatalf("successful rollback was misclassified as terminal: %v", err)
 	}
 }
 

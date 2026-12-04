@@ -709,6 +709,45 @@ func TestCycle6DuplicateSidecarGroupingIncludesSchemaInvalidSibling(t *testing.T
 	}
 }
 
+func TestCycle7BlockingSidecarOverlayIncludesMalformedSibling(t *testing.T) {
+	ws := t.TempDir()
+	root := filepath.Join(ws, ".backlogit")
+	checkpointPath := "archive/checkpoints/Folded.json"
+	checkpoint := []byte(`{"schema_version":1,"status":"resolved","resume_hint":"done"}`)
+	writeAt(t, filepath.Join(root, filepath.FromSlash(checkpointPath)), string(checkpoint))
+	validPath := "archive/checkpoints/Folded.disposition.json"
+	valid := fmt.Sprintf(
+		`{"target_path":%q,"disposition":"retain","reason":"r","actor":"ship","timestamp":"2026-12-03T00:00:00Z","original_sha256":%q}`,
+		strings.ToLower(checkpointPath), sha256Hex(checkpoint),
+	)
+	writeAt(t, filepath.Join(root, filepath.FromSlash(validPath)), valid)
+	writeAt(t, filepath.Join(root, "archive", "checkpoints", "Folded.json.disposition.json"), "{")
+	writeAt(t, filepath.Join(root, "archive", "checkpoint-amendments", "Folded.disposition.json.amendment.json"),
+		`{"schema_id":"checkpoint-amendment","schema_version":"1.0.0","target_path":"`+validPath+`","target_sha256":"`+sha256Hex([]byte(valid))+`","target_record_type":"disposition_sidecar","source_schema_id":"checkpoint-disposition-v1","target_compatibility_view":"ARCHIVED_UNRESOLVED","overlay":{"status":"resolved"},"assumptions":["reviewed"],"evidence":"test","actor":"ship","applied_at_utc":"2026-12-03T23:00:00Z","reason":"project"}`)
+
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Sidecars) != 2 || rep.ExitCode() == 0 {
+		t.Fatalf("malformed same-target sibling was not blocking: %+v", rep.Sidecars)
+	}
+	for _, sidecar := range rep.Sidecars {
+		if sidecar.EffectiveAmendment != nil || sidecar.EffectiveDisposition != sidecar.Disposition {
+			t.Fatalf("blocking sibling retained an effective overlay: %+v", sidecar)
+		}
+	}
+
+	result := Amend(t.Context(), ws, AmendRequest{
+		TargetPath: validPath, Overlay: AmendmentOverlay{Status: "resolved"},
+		Actor: "ship", Reason: "malformed sibling", Assumptions: []string{"must fail closed"},
+		AppliedAtUTC: "2026-12-03T23:00:30Z", Apply: true,
+	})
+	if result.OK || !strings.Contains(result.Message, "sidecar projection cannot be amended") {
+		t.Fatalf("amend disagreed with scan blocking set: %+v", result)
+	}
+}
+
 func TestCycle4BlockingSidecarIntegrityWithholdsEffectiveAmendment(t *testing.T) {
 	ws := t.TempDir()
 	root := filepath.Join(ws, ".backlogit")

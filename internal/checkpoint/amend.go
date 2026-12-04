@@ -463,10 +463,9 @@ func resolveAmendSidecarPairSet(root, sidecarPath string, data []byte) (amendSid
 		return amendSidecarPairSet{}, err
 	}
 	resolved := sidecarTargetCandidate{Path: resolvedPath, Target: target}
-	groups := pairedDispositionSidecarGroups(sidecars, candidates)
 	return amendSidecarPairSet{
 		target:       resolved,
-		sidecarCount: len(groups[strings.ToLower(resolved.Path)]),
+		sidecarCount: len(sidecars),
 	}, nil
 }
 

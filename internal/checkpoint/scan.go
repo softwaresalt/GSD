@@ -978,12 +978,17 @@ func pairedDispositionSidecarGroups(sidecars []sidecarPairCandidate, candidates 
 	}
 	paired := make(map[string][]string)
 	for _, sidecar := range sidecars {
-		targetPath, _, err := resolveSidecarCheckpointPair(sidecar.Path, sidecar.Data, filtered)
-		if err != nil {
+		derived := dispositionTargetPath(sidecar.Path)
+		if strings.EqualFold(sidecar.Path, derived) {
 			continue
 		}
-		key := strings.ToLower(targetPath)
-		paired[key] = append(paired[key], sidecar.Path)
+		for _, candidate := range filtered {
+			if strings.EqualFold(candidate.Path, derived) {
+				key := strings.ToLower(candidate.Path)
+				paired[key] = append(paired[key], sidecar.Path)
+				break
+			}
+		}
 	}
 	return paired
 }
