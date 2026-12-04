@@ -83,3 +83,6 @@ go.sum text eol=lf
 
 # Review-manifest fixtures (180.001-T): frozen bytes, pinned by SHA-256 in tests.
 internal/ops/testdata/manifests/** text eol=lf
+
+# Historical checkpoint fixtures are SHA-256 continuity evidence across platforms.
+internal/checkpoint/testdata/** text eol=lf
