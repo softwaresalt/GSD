@@ -22,6 +22,10 @@ import (
 // parent directory could not be synced, so the write is not known to be durable.
 var ErrAtomicWriteParentSync = errors.New("atomic write committed rename but parent directory sync failed")
 
+// ErrAtomicWriteCommitted reports that a managed atomic write renamed the
+// destination before a later verification or durability step failed.
+var ErrAtomicWriteCommitted = errors.New("atomic write committed rename")
+
 // ManagedTextClass classifies a workspace path/sample for newline and BOM handling.
 type ManagedTextClass string
 

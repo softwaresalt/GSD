@@ -757,11 +757,11 @@ func commitManagedTextOutputAs(p *managedWritePin, normalized []byte, expectedLe
 	}
 	if err == nil {
 		if syncErr := managedWriteSyncParent(p); syncErr != nil {
-			err = fmt.Errorf("managed write: sync destination parent: %w: %w", ErrAtomicWriteParentSync, syncErr)
+			err = fmt.Errorf("managed write: sync destination parent: %w: %w", errors.Join(ErrAtomicWriteCommitted, ErrAtomicWriteParentSync), syncErr)
 		} else if syncErr := syncParentDir(filepath.Dir(p.destinationPath)); syncErr != nil {
-			err = fmt.Errorf("managed write: sync destination parent: %w: %w", ErrAtomicWriteParentSync, syncErr)
+			err = fmt.Errorf("managed write: sync destination parent: %w: %w", errors.Join(ErrAtomicWriteCommitted, ErrAtomicWriteParentSync), syncErr)
 		} else if verifyErr := p.verifyAncestors(); verifyErr != nil {
-			err = verifyErr
+			err = fmt.Errorf("managed write: committed ancestor verification: %w: %w", ErrAtomicWriteCommitted, verifyErr)
 		}
 	}
 	if err == nil {
@@ -786,11 +786,11 @@ func commitManagedTextAdapterWindows(p *managedWritePin, tmpLeaf string, tmpStat
 		renameErr := managedWriteRenameWindows(p, tmpLeaf, tmpStat, beforeRename)
 		if renameErr == nil {
 			committed, err := p.parent.Lstat(p.leafName)
-			if err != nil || !committed.Mode().IsRegular() || !os.SameFile(tmpStat, committed) {
-				return fmt.Errorf("%w: committed destination identity mismatch", ErrPathEscape)
+			if err != nil || committed == nil || !committed.Mode().IsRegular() || !os.SameFile(tmpStat, committed) {
+				return fmt.Errorf("%w: committed destination identity mismatch: %w", ErrPathEscape, errors.Join(ErrAtomicWriteCommitted, err))
 			}
 			if err := p.verifyAncestors(); err != nil {
-				return err
+				return fmt.Errorf("committed ancestor verification: %w: %w", ErrAtomicWriteCommitted, err)
 			}
 			return nil
 		}

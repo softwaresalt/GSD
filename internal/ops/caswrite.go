@@ -57,6 +57,8 @@ type CASWriteResult struct {
 }
 
 var testHookBeforeCaptureLeafLstat func(relPath string)
+var testHookAfterCASRename func(relPath string) error
+var testHookCaptureFilePreState func(relPath string) error
 
 func CaptureFilePreState(root, relPath string) (FilePreState, error) {
 	return captureFilePreState(root, relPath, 0)
@@ -71,6 +73,11 @@ func captureFilePreState(root, relPath string, maxReadBytes int64) (FilePreState
 		return pre, err
 	}
 	cleanRel := filepath.ToSlash(filepath.Clean(relPath))
+	if testHookCaptureFilePreState != nil {
+		if err := testHookCaptureFilePreState(cleanRel); err != nil {
+			return pre, err
+		}
+	}
 	parts := strings.Split(cleanRel, "/")
 	cur := root
 	for _, seg := range parts[:len(parts)-1] {
@@ -1089,7 +1096,18 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 		for i := len(written) - 1; i >= 0; i-- {
 			name := written[i]
 			current, e := captureFilePreState(root, name, cfg.MaxReadBytes)
-			if e != nil || !sameCAS(current, post[name]) {
+			if e != nil {
+				return fmt.Errorf("CAS rollback snapshot failed for %q: %w", name, errors.Join(cause, e))
+			}
+			expectedPost, published := post[name]
+			if !published {
+				expectedSum := sha256.Sum256(normalizedCandidates[name])
+				if !current.Exists || current.SHA256Hex != hex.EncodeToString(expectedSum[:]) {
+					return fmt.Errorf("CAS rollback refused target %q whose post-rename bytes are not the validated candidate: %w", name, cause)
+				}
+				expectedPost = current
+			}
+			if !sameCAS(current, expectedPost) {
 				return fmt.Errorf("CAS rollback refused changed target %q: %w", name, errors.Join(cause, e))
 			}
 			rollbackExpected := make(map[string]FilePreState, len(allOrder))
@@ -1151,19 +1169,31 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 			}
 			return verifyLockedDecisionFor(expectedBeforeWrite)
 		})
+		committed := writeErr == nil || errors.Is(writeErr, ErrAtomicWriteCommitted) || errors.Is(writeErr, ErrAtomicWriteParentSync)
+		singleTargetPublished := committed && len(order) == 1
+		if singleTargetPublished {
+			written = append(written, name)
+		}
+		if singleTargetPublished && testHookAfterCASRename != nil {
+			if hookErr := testHookAfterCASRename(name); hookErr != nil {
+				return rollback(errors.Join(writeErr, hookErr))
+			}
+		}
 		if writeErr != nil && !errors.Is(writeErr, ErrAtomicWriteParentSync) {
 			return rollback(writeErr)
 		}
 		current, e := captureFilePreState(root, name, cfg.MaxReadBytes)
 		if e != nil {
-			return rollback(fmt.Errorf("CAS post-write verification failed for %q: %v", name, e))
+			return rollback(fmt.Errorf("CAS post-write verification failed for %q: %w", name, e))
 		}
 		sum := sha256.Sum256(normalizedCandidates[name])
 		if current.SHA256Hex != hex.EncodeToString(sum[:]) {
 			return rollback(errors.New("CAS post-write digest mismatch"))
 		}
 		post[name] = current
-		written = append(written, name)
+		if !singleTargetPublished {
+			written = append(written, name)
+		}
 		if writeErr != nil {
 			return rollback(writeErr)
 		}
@@ -1175,7 +1205,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 	for _, name := range guards {
 		current, checkErr := captureFilePreState(root, name, cfg.MaxReadBytes)
 		if checkErr != nil {
-			return rollback(fmt.Errorf("CAS guard verification failed for %q: %v", name, checkErr))
+			return rollback(fmt.Errorf("CAS guard verification failed for %q: %w", name, checkErr))
 		}
 		if !sameCAS(pre[name], current) {
 			return rollback(fmt.Errorf("CAS guard changed for %q: %w", name, ErrCASConflict))
