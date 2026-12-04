@@ -2,18 +2,22 @@ package checkpoint
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"gopkg.in/yaml.v3"
 )
 
 // ScanExitBlocking is the distinct exit condition a startup surface branches on
@@ -30,13 +34,30 @@ const (
 // scanLimits bound each historical record read.
 var scanLimits = ops.BoundedLimits{MaxBytes: 1 << 20, MaxDepth: 64}
 
-// RecordResult is one classified record.
+// RecordResult is one classified checkpoint record.
 type RecordResult struct {
-	File     string `json:"file"`
-	Class    Class  `json:"class"`
-	Token    Token  `json:"token,omitempty"`
-	Blocking bool   `json:"blocking"`
-	Reason   string `json:"reason,omitempty"`
+	File                    string             `json:"file"`
+	RecordType              RecordType         `json:"record_type,omitempty"`
+	Class                   Class              `json:"class"`
+	Token                   Token              `json:"token,omitempty"`
+	Blocking                bool               `json:"blocking"`
+	Reason                  string             `json:"reason,omitempty"`
+	SchemaID                SchemaID           `json:"schema_id,omitempty"`
+	CompatibilityState      CompatibilityState `json:"compatibility_state,omitempty"`
+	NormalizedStatus        string             `json:"normalized_status,omitempty"`
+	OriginalSHA256          string             `json:"original_sha256,omitempty"`
+	ByteLength              int64              `json:"byte_length,omitempty"`
+	AmendmentPath           string             `json:"amendment_path,omitempty"`
+	AmendmentSHA256         string             `json:"amendment_sha256,omitempty"`
+	SourceSchema            SchemaID           `json:"source_schema,omitempty"`
+	CompatibilityView       CompatibilityState `json:"compatibility_view,omitempty"`
+	Actor                   string             `json:"actor,omitempty"`
+	AppliedAtUTC            string             `json:"applied_at_utc,omitempty"`
+	Assumptions             []string           `json:"assumptions,omitempty"`
+	RepairHops              int                `json:"repair_hops,omitempty"`
+	TrustAnchorVerified     bool               `json:"trust_anchor_verified"`
+	RepairAttestationPath   string             `json:"repair_attestation_path,omitempty"`
+	RepairAttestationSHA256 string             `json:"repair_attestation_sha256,omitempty"`
 }
 
 // Bucket enumerates a result set by filename and count so no exemption is silent.
@@ -47,11 +68,15 @@ type Bucket struct {
 
 // Report is the machine-readable scan result shared by CLI and MCP.
 type Report struct {
-	Total    int            `json:"total"`
-	Records  []RecordResult `json:"records"`
-	Valid    Bucket         `json:"valid"`
-	Legacy   Bucket         `json:"legacy"`
-	Blocking Bucket         `json:"blocking"`
+	Total              int               `json:"total"`
+	Records            []RecordResult    `json:"records"`
+	Valid              Bucket            `json:"valid"`
+	Legacy             Bucket            `json:"legacy"`
+	ArchivedUnresolved Bucket            `json:"archived_unresolved"`
+	Blocking           Bucket            `json:"blocking"`
+	Sidecars           []SidecarResult   `json:"sidecars"`
+	Amendments         []AmendmentResult `json:"amendments"`
+	Repairs            []RepairResult    `json:"repairs"`
 }
 
 // ExitCode is 0 for an empty blocking set and ScanExitBlocking otherwise.
@@ -59,41 +84,806 @@ func (r Report) ExitCode() int {
 	if r.Blocking.Count > 0 {
 		return ScanExitBlocking
 	}
+	for _, result := range r.Sidecars {
+		if result.Blocking {
+			return ScanExitBlocking
+		}
+	}
+	for _, result := range r.Amendments {
+		if result.Blocking {
+			return ScanExitBlocking
+		}
+	}
+	for _, result := range r.Repairs {
+		if result.Blocking {
+			return ScanExitBlocking
+		}
+	}
 	return 0
 }
 
-// classifyFile reads a record ONCE under the scan bounds (never following a
-// symlinked record) and classifies exactly those bytes.
-func classifyFile(path string) Outcome {
+type scanArea int
+
+const (
+	scanLive scanArea = iota
+	scanArchive
+	scanAmendments
+	scanRepairs
+)
+
+type scanArtifact struct {
+	id         string
+	area       scanArea
+	recordType RecordType
+	data       []byte
+	hash       string
+	size       int64
+	forced     *Outcome
+}
+
+type scanTarget struct {
+	artifact   *scanArtifact
+	outcome    Outcome
+	integrity  bool
+	amendment  *AmendmentRecord
+	continuity ContinuityResult
+	amendSHA   string
+	amendPath  string
+}
+
+// ScanWithOptions classifies the complete checkpoint corpus while applying only
+// monotonic policy tightening.
+func ScanWithOptions(workspace string, opts ScanOptions) (Report, error) {
+	rep := emptyReport()
+	configStrict, err := configuredStrictArchive(workspace)
+	if err != nil {
+		return rep, err
+	}
+	effectiveStrict := configStrict || opts.StrictArchive
+
+	root, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return rep, fmt.Errorf("checkpoint store unavailable: %w", err)
+	}
+	artifacts, err := collectScanArtifacts(root)
+	if err != nil {
+		return rep, err
+	}
+
+	targets := make(map[string]*scanTarget)
+	for index := range artifacts {
+		artifact := &artifacts[index]
+		if artifact.area == scanArchive {
+			if artifact.recordType == RecordTypeCheckpoint || artifact.recordType == RecordTypeDispositionSidecar {
+				targets[artifact.id] = &scanTarget{artifact: artifact}
+			}
+		}
+	}
+
+	repairsByTarget, repairs, repairFailures := classifyRepairs(workspace, artifacts, targets)
+	rep.Repairs = repairs
+	for path := range repairFailures {
+		addBlocking(&rep, path)
+	}
+
+	amendmentsByTarget, amendments, amendmentFailures := classifyAmendments(workspace, artifacts, targets, repairsByTarget)
+	rep.Amendments = amendments
+	for path := range amendmentFailures {
+		addBlocking(&rep, path)
+	}
+
+	sidecars, sidecarFailures := classifySidecars(workspace, artifacts, targets, repairsByTarget)
+	rep.Sidecars = sidecars
+	for path := range sidecarFailures {
+		addBlocking(&rep, path)
+	}
+
+	for index := range artifacts {
+		artifact := &artifacts[index]
+		switch artifact.area {
+		case scanLive:
+			switch artifact.recordType {
+			case RecordTypeCheckpoint:
+				rr := classifyLiveArtifact(artifact)
+				appendCheckpointRecord(&rep, rr)
+			default:
+				if artifact.forced != nil && artifact.recordType == RecordTypeUnknownJSON {
+					appendCheckpointRecord(&rep, resultFromForced(artifact, RecordTypeUnknownJSON))
+					continue
+				}
+				appendLiveNamespaceViolation(&rep, artifact)
+			}
+		case scanArchive:
+			switch artifact.recordType {
+			case RecordTypeCheckpoint:
+				target := targets[artifact.id]
+				if target != nil {
+					target.outcome = classifyArchivedArtifact(artifact)
+					target.amendment = amendmentsByTarget[artifact.id]
+					if target.amendment != nil {
+						target.continuity = amendmentsContinuity(target.amendment, artifact, targets, repairsByTarget)
+						target.amendPath = amendmentPathForTarget(artifacts, artifact.id)
+						target.amendSHA = amendmentSHAForTarget(artifacts, artifact.id)
+					}
+				}
+			case RecordTypeDispositionSidecar:
+				// Classified above; the sidecar is never a checkpoint record.
+			default:
+				if artifact.forced != nil && artifact.recordType == RecordTypeUnknownJSON {
+					appendCheckpointRecord(&rep, resultFromForced(artifact, RecordTypeUnknownJSON))
+					continue
+				}
+				appendArchiveNamespaceViolation(&rep, artifact)
+			}
+		}
+	}
+
+	for _, artifact := range sortedTargetArtifacts(artifacts) {
+		target := targets[artifact.id]
+		rr := classifyTargetResult(target, effectiveStrict)
+		appendCheckpointRecord(&rep, rr)
+	}
+	sort.Slice(rep.Records, func(i, j int) bool { return rep.Records[i].File < rep.Records[j].File })
+	for _, bucket := range []*Bucket{&rep.Valid, &rep.Legacy, &rep.ArchivedUnresolved, &rep.Blocking} {
+		sort.Strings(bucket.Files)
+	}
+	rep.Total = len(rep.Records)
+	return rep, nil
+}
+
+// Scan preserves the non-strict public API and delegates to ScanWithOptions.
+func Scan(workspace string) (Report, error) {
+	return ScanWithOptions(workspace, ScanOptions{})
+}
+
+func emptyReport() Report {
+	return Report{
+		Records:            []RecordResult{},
+		Valid:              Bucket{Files: []string{}},
+		Legacy:             Bucket{Files: []string{}},
+		ArchivedUnresolved: Bucket{Files: []string{}},
+		Blocking:           Bucket{Files: []string{}},
+		Sidecars:           []SidecarResult{},
+		Amendments:         []AmendmentResult{},
+		Repairs:            []RepairResult{},
+	}
+}
+
+func collectScanArtifacts(root string) ([]scanArtifact, error) {
+	type store struct {
+		dir    string
+		prefix string
+		area   scanArea
+	}
+	stores := []store{
+		{filepath.Join(root, "checkpoints"), "checkpoints/", scanLive},
+		{filepath.Join(root, "archive", "checkpoints"), "archive/checkpoints/", scanArchive},
+		{filepath.Join(root, "archive", "checkpoint-amendments"), "archive/checkpoint-amendments/", scanAmendments},
+		{filepath.Join(root, "archive", "checkpoint-repairs"), "archive/checkpoint-repairs/", scanRepairs},
+	}
+	archiveDir := filepath.Join(root, "archive")
+	archiveExists, err := inspectStoreDir(archiveDir, "checkpoint archive")
+	if err != nil {
+		return nil, err
+	}
+	var artifacts []scanArtifact
+	for _, store := range stores {
+		if store.area != scanLive && !archiveExists {
+			continue
+		}
+		exists, err := inspectStoreDir(store.dir, "checkpoint store")
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			continue
+		}
+		walkErr := filepath.WalkDir(store.dir, func(path string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if path == store.dir {
+				return nil
+			}
+			rel, err := filepath.Rel(store.dir, path)
+			if err != nil {
+				return err
+			}
+			artifact := scanArtifact{
+				id:         store.prefix + filepath.ToSlash(rel),
+				area:       store.area,
+				recordType: ClassifyRecordType(store.prefix + filepath.ToSlash(rel)),
+			}
+			if entry.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(path) {
+				out := malformed("a symlink or reparse point is never followed; linked history cannot be examined")
+				artifact.forced = &out
+				artifacts = append(artifacts, artifact)
+				if entry.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
+				return nil
+			}
+			data, size, hash, out := readScanArtifact(path)
+			artifact.data, artifact.size, artifact.hash = data, size, hash
+			if out != nil {
+				artifact.forced = out
+			}
+			artifacts = append(artifacts, artifact)
+			return nil
+		})
+		if walkErr != nil {
+			return nil, fmt.Errorf("checkpoint store could not be enumerated: %w", walkErr)
+		}
+	}
+	sort.Slice(artifacts, func(i, j int) bool { return artifacts[i].id < artifacts[j].id })
+	return artifacts, nil
+}
+
+func readScanArtifact(path string) ([]byte, int64, string, *Outcome) {
 	st, err := os.Lstat(path)
 	if err != nil {
-		return malformed("record could not be inspected: %v", err)
+		out := malformed("record could not be inspected")
+		return nil, 0, "", &out
 	}
 	if !st.Mode().IsRegular() {
-		return malformed("record is not a regular file (a symlink or special file is never followed)")
+		out := malformed("record is not a regular file")
+		return nil, 0, "", &out
 	}
-	f, err := os.Open(path)
+	if st.Size() > scanLimits.MaxBytes {
+		out := malformed("record exceeds the scan size bound")
+		return nil, st.Size(), "", &out
+	}
+	file, err := os.Open(path)
 	if err != nil {
-		return malformed("record could not be opened: %v", err)
+		out := malformed("record could not be opened")
+		return nil, st.Size(), "", &out
 	}
-	defer func() { _ = f.Close() }()
-	if fst, serr := f.Stat(); serr != nil || !os.SameFile(st, fst) {
-		return malformed("record changed while it was being read")
+	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(st, opened) {
+		out := malformed("record changed before it could be read")
+		return nil, st.Size(), "", &out
 	}
-	data, err := io.ReadAll(io.LimitReader(f, scanLimits.MaxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(file, scanLimits.MaxBytes+1))
 	if err != nil {
-		return malformed("record could not be read: %v", err)
+		out := malformed("record could not be read")
+		return nil, st.Size(), "", &out
 	}
-	if res := ops.ParseBoundedJSON(data, path, scanLimits); res.Quarantine != nil {
-		q := res.Quarantine
-		return malformed("unreadable or unparseable record (%s): %s", q.Reason, q.Detail)
+	if int64(len(data)) > scanLimits.MaxBytes {
+		out := malformed("record exceeds the scan size bound")
+		return nil, int64(len(data)), "", &out
+	}
+	after, err := file.Stat()
+	if err != nil || !os.SameFile(st, after) || st.Size() != after.Size() || !st.ModTime().Equal(after.ModTime()) {
+		out := malformed("record changed while it was being read")
+		return nil, int64(len(data)), "", &out
+	}
+	sum := sha256.Sum256(data)
+	return data, int64(len(data)), hex.EncodeToString(sum[:]), nil
+}
+
+func classifyFile(path string) Outcome {
+	data, _, _, forced := readScanArtifact(path)
+	if forced != nil {
+		return *forced
 	}
 	return ClassifyBytes(data, OriginHistorical)
 }
 
+func classifyLiveArtifact(artifact *scanArtifact) RecordResult {
+	if artifact.forced != nil {
+		return resultFromForced(artifact, RecordTypeCheckpoint)
+	}
+	return checkpointResult(artifact, ClassifyBytes(artifact.data, OriginHistorical))
+}
+
+func classifyArchivedArtifact(artifact *scanArtifact) Outcome {
+	if artifact.forced != nil {
+		return sanitizeOutcome(*artifact.forced)
+	}
+	return sanitizeOutcome(ClassifyBytes(artifact.data, OriginHistorical))
+}
+
+func classifyTargetResult(target *scanTarget, strictArchive bool) RecordResult {
+	if target == nil || target.artifact == nil {
+		return RecordResult{}
+	}
+	artifact := target.artifact
+	result := checkpointResult(artifact, target.outcome)
+	if artifact.area != scanArchive {
+		return result
+	}
+	if target.integrity {
+		result.Class = ClassQuarantined
+		result.Token = TokenAmendmentIntegrityFailed
+		result.Blocking = true
+		result.Reason = "archive integrity evidence failed validation"
+		return result
+	}
+	if target.amendment != nil {
+		result.Class = ClassLegacyNoSchemaVersion
+		result.Token = TokenNone
+		result.Blocking = false
+		result.Reason = ""
+		result.SchemaID = schemaID(target.amendment.SourceSchemaID)
+		result.CompatibilityState = CompatArchivedAmended
+		result.NormalizedStatus = target.amendment.Overlay.Status
+		result.SourceSchema = schemaID(target.amendment.SourceSchemaID)
+		result.CompatibilityView = CompatibilityState(target.amendment.TargetCompatibilityView)
+		result.Actor = target.amendment.Actor
+		result.AppliedAtUTC = target.amendment.AppliedAtUTC
+		result.Assumptions = append([]string(nil), target.amendment.Assumptions...)
+		result.AmendmentPath = target.amendPath
+		result.AmendmentSHA256 = target.amendSHA
+		result.RepairHops = target.continuity.RepairHops
+		result.TrustAnchorVerified = target.continuity.TrustAnchorVerified
+		result.RepairAttestationPath = target.continuity.AttestationPath
+		result.RepairAttestationSHA256 = target.continuity.AttestationSHA256
+		return result
+	}
+	if IsTerminalStatus(result.NormalizedStatus) && !result.Blocking {
+		result.CompatibilityState = CompatArchivedValid
+		return result
+	}
+	result.CompatibilityState = archivedUnresolvedState(result.SchemaID)
+	result.Blocking = strictArchive
+	if !strictArchive {
+		result.Class = ClassQuarantined
+		result.Reason = "archived checkpoint is unresolved under the default policy"
+	}
+	return result
+}
+
+func archivedUnresolvedState(schemaID SchemaID) CompatibilityState {
+	if schemaID == SchemaUnknown || schemaID == "" {
+		return CompatUnknownSchema
+	}
+	return CompatArchivedUnresolved
+}
+
+func classifyRepairs(workspace string, artifacts []scanArtifact, targets map[string]*scanTarget) (map[string][]*RepairAttestationRecord, []RepairResult, map[string]bool) {
+	byTarget := make(map[string][]*RepairAttestationRecord)
+	results := []RepairResult{}
+	failures := make(map[string]bool)
+	for index := range artifacts {
+		artifact := &artifacts[index]
+		if artifact.area != scanRepairs {
+			continue
+		}
+		result := RepairResult{File: artifact.id, SchemaID: SchemaCheckpointRepairV1}
+		targetPath, err := repairTargetFromPath(artifact.id)
+		if artifact.forced != nil || err != nil || artifact.recordType != RecordTypeRepairAttestation {
+			result.Blocking = true
+			result.Reason = "repair attestation is unreadable or misplaced"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		record, err := DecodeRepairAttestationRecord(workspace, artifact.id, artifact.data)
+		if err != nil || record.TargetPath != targetPath {
+			result.Blocking = true
+			result.Reason = "repair attestation fails schema or 1:1 target validation"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		target := targets[targetPath]
+		if target == nil || target.artifact.forced != nil || target.artifact.recordType.String() != record.TargetRecordType {
+			result.Blocking = true
+			result.Reason = "repair attestation target is missing or mismatched"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		continuity, err := ResolveHashContinuity(record.Hops[0].PreRepairSHA256, target.artifact.hash, []*RepairAttestationRecord{record})
+		if err != nil {
+			target.integrity = true
+			result.Blocking = true
+			result.Reason = "repair attestation continuity failed"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		result.TargetPath = targetPath
+		result.AttestationSHA256 = artifact.hash
+		result.RepairHops = continuity.RepairHops
+		result.TrustAnchorVerified = continuity.TrustAnchorVerified
+		byTarget[targetPath] = append(byTarget[targetPath], record)
+		results = append(results, result)
+	}
+	for targetPath, records := range byTarget {
+		if len(records) <= 1 {
+			continue
+		}
+		if target := targets[targetPath]; target != nil {
+			target.integrity = true
+		}
+		for index := range results {
+			if results[index].TargetPath == targetPath {
+				results[index].Blocking = true
+				results[index].Reason = "conflicting repair attestations exist for one target"
+				failures[results[index].File] = true
+			}
+		}
+	}
+	return byTarget, results, failures
+}
+
+func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[string]*scanTarget, repairs map[string][]*RepairAttestationRecord) (map[string]*AmendmentRecord, []AmendmentResult, map[string]bool) {
+	byTarget := make(map[string]*AmendmentRecord)
+	results := []AmendmentResult{}
+	failures := make(map[string]bool)
+	for index := range artifacts {
+		artifact := &artifacts[index]
+		if artifact.area != scanAmendments {
+			continue
+		}
+		result := AmendmentResult{File: artifact.id, SchemaID: SchemaCheckpointAmendmentV1}
+		targetPath, err := amendmentTargetFromPath(artifact.id)
+		if artifact.forced != nil || err != nil || artifact.recordType != RecordTypeAmendment {
+			result.Blocking = true
+			result.Reason = "amendment is unreadable or misplaced"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		record, err := decodeAndValidateAmendment(workspace, targetPath, artifact.data)
+		if err != nil {
+			result.Blocking = true
+			result.Reason = "amendment fails schema or 1:1 target validation"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		target := targets[targetPath]
+		if target == nil || target.artifact.forced != nil || string(target.artifact.recordType) != record.TargetRecordType {
+			result.Blocking = true
+			result.Reason = "amendment target is missing or mismatched"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		sourceSchema, compatibilityView := archiveTargetIdentity(target.artifact)
+		if string(sourceSchema) != record.SourceSchemaID || compatibilityView != CompatibilityState(record.TargetCompatibilityView) {
+			target.integrity = true
+			result.Blocking = true
+			result.Reason = "amendment source schema or compatibility view mismatches the target"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		if _, err := ResolveHashContinuity(record.TargetSHA256, target.artifact.hash, repairs[targetPath]); err != nil {
+			target.integrity = true
+			result.Blocking = true
+			result.Reason = "amendment target integrity verification failed"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		if _, exists := byTarget[targetPath]; exists {
+			target.integrity = true
+			result.Blocking = true
+			result.Reason = "conflicting amendments exist for one target"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		result.TargetPath = targetPath
+		result.AmendmentSHA256 = artifact.hash
+		byTarget[targetPath] = &record
+		results = append(results, result)
+	}
+	return byTarget, results, failures
+}
+
+func archiveTargetIdentity(artifact *scanArtifact) (SchemaID, CompatibilityState) {
+	if artifact.recordType == RecordTypeDispositionSidecar {
+		out := ValidateDispositionSidecar(artifact.data)
+		if out.Blocking {
+			return SchemaUnknown, CompatArchivedUnresolved
+		}
+		return out.SchemaID, CompatArchivedValid
+	}
+	out := sanitizeOutcome(ClassifyBytes(artifact.data, OriginHistorical))
+	if IsTerminalStatus(out.NormalizedStatus) && !out.Blocking {
+		return out.SchemaID, CompatArchivedValid
+	}
+	if out.SchemaID == "" {
+		out.SchemaID = SchemaUnknown
+	}
+	return out.SchemaID, archivedUnresolvedState(out.SchemaID)
+}
+
+func classifySidecars(_ string, artifacts []scanArtifact, targets map[string]*scanTarget, repairs map[string][]*RepairAttestationRecord) ([]SidecarResult, map[string]bool) {
+	results := []SidecarResult{}
+	failures := make(map[string]bool)
+	for index := range artifacts {
+		artifact := &artifacts[index]
+		if artifact.area != scanArchive || artifact.recordType != RecordTypeDispositionSidecar {
+			continue
+		}
+		result := SidecarResult{File: artifact.id, SchemaID: SchemaCheckpointDispositionV1}
+		targetPath := strings.TrimSuffix(artifact.id, ".disposition.json") + ".json"
+		target := targets[targetPath]
+		if artifact.forced != nil || target == nil || target.artifact.forced != nil {
+			result.Blocking = true
+			result.Reason = "disposition sidecar is unreadable or has no regular target"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		out := ValidateDispositionSidecar(artifact.data)
+		if out.Blocking {
+			result.Blocking = true
+			result.Reason = "disposition sidecar fails schema validation"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		var sidecar struct {
+			TargetPath     string `json:"target_path"`
+			CheckpointFile string `json:"checkpoint_file"`
+			Disposition    string `json:"disposition"`
+			OriginalSHA256 string `json:"original_sha256"`
+			SHA256         string `json:"sha256"`
+		}
+		if err := json.Unmarshal(artifact.data, &sidecar); err != nil {
+			result.Blocking = true
+			result.Reason = "disposition sidecar cannot be decoded"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		if !sidecarTargetsMatch(sidecar.TargetPath, sidecar.CheckpointFile, targetPath) {
+			result.Blocking = true
+			result.Reason = "disposition sidecar is not paired 1:1 with its target"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
+		hashes := []string{sidecar.OriginalSHA256, sidecar.SHA256}
+		for _, expected := range hashes {
+			if expected == "" {
+				continue
+			}
+			if _, err := ResolveHashContinuity(expected, target.artifact.hash, repairs[targetPath]); err != nil {
+				target.integrity = true
+				result.Blocking = true
+				result.Reason = "disposition sidecar hash continuity failed"
+				break
+			}
+		}
+		result.TargetPath = targetPath
+		result.Disposition = out.NormalizedStatus
+		result.OriginalSHA256 = sidecar.OriginalSHA256
+		result.SHA256 = sidecar.SHA256
+		if result.Blocking {
+			failures[artifact.id] = true
+		}
+		results = append(results, result)
+	}
+	return results, failures
+}
+
+func sidecarTargetsMatch(targetPath, checkpointFile, expected string) bool {
+	relative := strings.TrimPrefix(expected, "archive/checkpoints/")
+	base := pathpkg.Base(expected)
+	matches := func(value string) bool {
+		return value == "" || value == expected || value == relative || value == base
+	}
+	return matches(targetPath) && matches(checkpointFile)
+}
+
+func amendmentsContinuity(amendment *AmendmentRecord, target *scanArtifact, _ map[string]*scanTarget, repairs map[string][]*RepairAttestationRecord) ContinuityResult {
+	result, err := ResolveHashContinuity(amendment.TargetSHA256, target.hash, repairs[amendment.TargetPath])
+	if err != nil {
+		return ContinuityResult{}
+	}
+	return result
+}
+
+func amendmentPathForTarget(artifacts []scanArtifact, targetPath string) string {
+	rel := strings.TrimPrefix(targetPath, "archive/checkpoints/")
+	for _, artifact := range artifacts {
+		if artifact.area == scanAmendments && artifact.id == pathpkg.Join("archive/checkpoint-amendments", rel+".amendment.json") {
+			return artifact.id
+		}
+	}
+	return ""
+}
+
+func amendmentSHAForTarget(artifacts []scanArtifact, targetPath string) string {
+	path := amendmentPathForTarget(artifacts, targetPath)
+	for _, artifact := range artifacts {
+		if artifact.id == path {
+			return artifact.hash
+		}
+	}
+	return ""
+}
+
+func checkpointResult(artifact *scanArtifact, out Outcome) RecordResult {
+	out = sanitizeOutcome(out)
+	return RecordResult{
+		File:               artifact.id,
+		RecordType:         RecordTypeCheckpoint,
+		Class:              out.Class,
+		Token:              out.Token,
+		Blocking:           out.Blocking,
+		Reason:             out.Reason,
+		SchemaID:           out.SchemaID,
+		CompatibilityState: out.CompatibilityState,
+		NormalizedStatus:   safeStatus(out.NormalizedStatus),
+		OriginalSHA256:     artifact.hash,
+		ByteLength:         artifact.size,
+	}
+}
+
+func resultFromForced(artifact *scanArtifact, recordType RecordType) RecordResult {
+	out := sanitizeOutcome(*artifact.forced)
+	result := checkpointResult(artifact, out)
+	result.RecordType = recordType
+	return result
+}
+
+func sanitizeOutcome(out Outcome) Outcome {
+	if !IsTerminalStatus(out.NormalizedStatus) && !IsNonTerminalStatus(out.NormalizedStatus) {
+		out.NormalizedStatus = ""
+	}
+	return out
+}
+
+func safeStatus(status string) string {
+	if IsTerminalStatus(status) || IsNonTerminalStatus(status) {
+		return status
+	}
+	return ""
+}
+
+func schemaID(value string) SchemaID {
+	switch value {
+	case string(SchemaGSDCheckpointV1):
+		return SchemaGSDCheckpointV1
+	case string(SchemaGSDCheckpointV0):
+		return SchemaGSDCheckpointV0
+	case string(SchemaAutoHarnessLegacy):
+		return SchemaAutoHarnessLegacy
+	default:
+		return SchemaID(value)
+	}
+}
+
+func appendLiveNamespaceViolation(rep *Report, artifact *scanArtifact) {
+	result := SidecarResult{File: artifact.id, Blocking: true, Reason: "archive-only record type is forbidden in live checkpoints"}
+	switch artifact.recordType {
+	case RecordTypeDispositionSidecar:
+		result.SchemaID = SchemaCheckpointDispositionV1
+		rep.Sidecars = append(rep.Sidecars, result)
+	case RecordTypeAmendment:
+		rep.Amendments = append(rep.Amendments, AmendmentResult{File: artifact.id, Blocking: true, Reason: result.Reason, SchemaID: SchemaCheckpointAmendmentV1})
+	case RecordTypeRepairAttestation:
+		rep.Repairs = append(rep.Repairs, RepairResult{File: artifact.id, Blocking: true, Reason: result.Reason, SchemaID: SchemaCheckpointRepairV1})
+	default:
+		rep.Sidecars = append(rep.Sidecars, result)
+	}
+	addBlocking(rep, artifact.id)
+}
+
+func appendArchiveNamespaceViolation(rep *Report, artifact *scanArtifact) {
+	switch artifact.recordType {
+	case RecordTypeAmendment:
+		rep.Amendments = append(rep.Amendments, AmendmentResult{File: artifact.id, Blocking: true, Reason: "amendment is misplaced outside archive/checkpoint-amendments", SchemaID: SchemaCheckpointAmendmentV1})
+	case RecordTypeRepairAttestation:
+		rep.Repairs = append(rep.Repairs, RepairResult{File: artifact.id, Blocking: true, Reason: "repair attestation is misplaced outside archive/checkpoint-repairs", SchemaID: SchemaCheckpointRepairV1})
+	default:
+		rep.Sidecars = append(rep.Sidecars, SidecarResult{File: artifact.id, Blocking: true, Reason: "record type is invalid in archive/checkpoints"})
+	}
+	addBlocking(rep, artifact.id)
+}
+
+func appendCheckpointRecord(rep *Report, result RecordResult) {
+	if result.File == "" {
+		return
+	}
+	rep.Records = append(rep.Records, result)
+	switch {
+	case result.Blocking:
+		addBlocking(rep, result.File)
+	case result.CompatibilityState == CompatArchivedUnresolved || result.CompatibilityState == CompatUnknownSchema:
+		rep.ArchivedUnresolved.Files = append(rep.ArchivedUnresolved.Files, result.File)
+		rep.ArchivedUnresolved.Count++
+	case result.Class == ClassLegacyNoSchemaVersion:
+		rep.Legacy.Files = append(rep.Legacy.Files, result.File)
+		rep.Legacy.Count++
+	default:
+		rep.Valid.Files = append(rep.Valid.Files, result.File)
+		rep.Valid.Count++
+	}
+}
+
+func addBlocking(rep *Report, path string) {
+	for _, existing := range rep.Blocking.Files {
+		if existing == path {
+			return
+		}
+	}
+	rep.Blocking.Files = append(rep.Blocking.Files, path)
+	rep.Blocking.Count++
+}
+
+func sortedTargetArtifacts(artifacts []scanArtifact) []scanArtifact {
+	var targets []scanArtifact
+	for _, artifact := range artifacts {
+		if artifact.recordType == RecordTypeCheckpoint && artifact.area == scanArchive {
+			targets = append(targets, artifact)
+		}
+	}
+	sort.Slice(targets, func(i, j int) bool { return targets[i].id < targets[j].id })
+	return targets
+}
+
+func (recordType RecordType) String() string {
+	return string(recordType)
+}
+
+func amendmentTargetFromPath(artifactPath string) (string, error) {
+	const prefix = "archive/checkpoint-amendments/"
+	if !strings.HasPrefix(artifactPath, prefix) || !strings.HasSuffix(artifactPath, ".amendment.json") {
+		return "", errors.New("amendment path is invalid")
+	}
+	rel := strings.TrimSuffix(strings.TrimPrefix(artifactPath, prefix), ".amendment.json")
+	_, target, err := canonicalAmendmentTarget(pathpkg.Join("archive", "checkpoints", rel))
+	return target, err
+}
+
+func repairTargetFromPath(artifactPath string) (string, error) {
+	const prefix = "archive/checkpoint-repairs/"
+	if !strings.HasPrefix(artifactPath, prefix) || !strings.HasSuffix(artifactPath, ".repair.json") {
+		return "", errors.New("repair path is invalid")
+	}
+	rel := strings.TrimSuffix(strings.TrimPrefix(artifactPath, prefix), ".repair.json")
+	_, target, err := canonicalAmendmentTarget(pathpkg.Join("archive", "checkpoints", rel))
+	return target, err
+}
+
+func configuredStrictArchive(workspace string) (bool, error) {
+	gsdDir := filepath.Join(workspace, ".gsd")
+	exists, err := inspectStoreDir(gsdDir, ".gsd directory")
+	if err != nil || !exists {
+		return false, err
+	}
+	configPath := filepath.Join(gsdDir, "config.yaml")
+	st, err := os.Lstat(configPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf(".gsd/config.yaml could not be inspected: %w", err)
+	case backlogroot.IsSymlinkOrReparsePoint(configPath) || !st.Mode().IsRegular():
+		return false, errors.New(".gsd/config.yaml must be a regular non-linked file")
+	case st.Size() > scanLimits.MaxBytes:
+		return false, errors.New(".gsd/config.yaml exceeds the scan size bound")
+	}
+	data, _, _, readOutcome := readScanArtifact(configPath)
+	if readOutcome != nil {
+		return false, errors.New(".gsd/config.yaml could not be safely read")
+	}
+	var config struct {
+		Checkpoints *struct {
+			StrictArchive *bool `yaml:"strict_archive"`
+		} `yaml:"checkpoints"`
+	}
+	if err := yaml.Unmarshal(data, &config); err != nil {
+		return false, errors.New(".gsd/config.yaml is invalid YAML")
+	}
+	return config.Checkpoints != nil && config.Checkpoints.StrictArchive != nil && *config.Checkpoints.StrictArchive, nil
+}
+
 // inspectStoreDir reports whether dir exists as a real directory. Only a missing
-// directory is (false, nil); a symlink, reparse point, non-directory or
-// uninspectable path is an error so the scan fails closed.
+// directory is (false, nil); links and non-directories fail closed.
 func inspectStoreDir(dir, label string) (bool, error) {
 	st, err := os.Lstat(dir)
 	switch {
@@ -109,135 +899,42 @@ func inspectStoreDir(dir, label string) (bool, error) {
 	return true, nil
 }
 
-// Scan classifies EVERY record (every *.json file; the store holds no other
-// record type) under the workspace's checkpoint store with the origin bound
-// internally to "historical". No record is skipped, none is left unclassified,
-// and none is rewritten. A missing store is an empty corpus. A store that cannot
-// be enumerated is an error, and the caller must treat any scan error as
-// fail-closed (the CLI exits 1, distinct from the blocking exit 3).
-func Scan(workspace string) (Report, error) {
-	rep := Report{Records: []RecordResult{}, Valid: Bucket{Files: []string{}}, Legacy: Bucket{Files: []string{}}, Blocking: Bucket{Files: []string{}}}
-	root, err := backlogroot.Resolve(workspace, nil)
-	if err != nil {
-		return rep, fmt.Errorf("checkpoint store unavailable: %w", err)
-	}
-	type entry struct {
-		id     string
-		path   string
-		forced *Outcome
-	}
-	var entries []entry
-	// Identifiers are rooted at the backlog root so the live store and the
-	// archived store can never collide, however either is nested.
-	stores := []struct{ dir, prefix string }{
-		{filepath.Join(root, "checkpoints"), "checkpoints/"},
-		{filepath.Join(root, "archive", "checkpoints"), "archive/checkpoints/"},
-	}
-	for _, s := range stores {
-		if s.prefix == "archive/checkpoints/" {
-			archived, err := inspectStoreDir(filepath.Join(root, "archive"), "checkpoint archive")
-			if err != nil {
-				return rep, err
-			}
-			if !archived {
-				continue
-			}
-		}
-		exists, err := inspectStoreDir(s.dir, "checkpoint store")
-		if err != nil {
-			return rep, err
-		}
-		if !exists {
-			continue
-		}
-		dir := s.dir
-		walkErr := filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
-			if werr != nil {
-				return werr
-			}
-			if p == dir {
-				return nil
-			}
-			rel, rerr := filepath.Rel(dir, p)
-			if rerr != nil {
-				return rerr
-			}
-			id := s.prefix + filepath.ToSlash(rel)
-			// A link or reparse point is never followed and never silently skipped: it
-			// is reported as a blocking record so linked history cannot hide.
-			if d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 || backlogroot.IsSymlinkOrReparsePoint(p) {
-				o := malformed("a symlink or reparse point is never followed; linked records cannot be examined")
-				entries = append(entries, entry{id: id, forced: &o})
-				if d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() || !strings.EqualFold(filepath.Ext(d.Name()), ".json") {
-				return nil
-			}
-			entries = append(entries, entry{id: id, path: p})
-			return nil
-		})
-		if walkErr != nil {
-			return rep, fmt.Errorf("%s could not be enumerated: %w", "checkpoint store", walkErr)
-		}
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].id < entries[j].id })
-	for _, e := range entries {
-		rel := e.id
-		var out Outcome
-		if e.forced != nil {
-			out = *e.forced
-		} else {
-			out = classifyFile(e.path)
-		}
-		rep.Records = append(rep.Records, RecordResult{File: rel, Class: out.Class, Token: out.Token, Blocking: out.Blocking, Reason: out.Reason})
-		switch {
-		case out.Blocking:
-			rep.Blocking.Files = append(rep.Blocking.Files, rel)
-		case out.Class == ClassLegacyNoSchemaVersion:
-			rep.Legacy.Files = append(rep.Legacy.Files, rel)
-		default:
-			rep.Valid.Files = append(rep.Valid.Files, rel)
-		}
-	}
-	rep.Total = len(rep.Records)
-	rep.Valid.Count, rep.Legacy.Count, rep.Blocking.Count = len(rep.Valid.Files), len(rep.Legacy.Files), len(rep.Blocking.Files)
-	return rep, nil
-}
-
 // ToMap renders the report as the JSON object both front ends emit.
 func (r Report) ToMap() map[string]any {
-	b, _ := json.Marshal(r)
-	var m map[string]any
-	_ = json.Unmarshal(b, &m)
-	return m
+	data, _ := json.Marshal(r)
+	var result map[string]any
+	_ = json.Unmarshal(data, &result)
+	return result
 }
 
-// ScanSpec is the guarded, read-only scan operation (MCP-projectable). It accepts
-// no parameters: origin is not a parameter.
+// ScanSpec is the guarded, read-only scan operation projected over MCP.
 func ScanSpec() ops.OperationSpec {
 	return ops.OperationSpec{
 		Namespace:   "checkpoint",
 		Name:        "scan",
-		Description: "Classify every checkpoint record under the store (read-only); reports valid, legacy and blocking sets.",
+		Description: "Classify every checkpoint record under the store (read-only); reports valid, legacy, archived-unresolved, and blocking sets.",
 		MCP:         true,
-		Handler: func(_ context.Context, _ map[string]any) (ops.OperationResult, error) {
+		Params: []ops.ParamSpec{{
+			Name:        "strict_archive",
+			Type:        ops.ParamBool,
+			Description: "Optionally tighten archive-unresolved policy; configured strictness cannot be downgraded.",
+		}},
+		Handler: func(_ context.Context, params map[string]any) (ops.OperationResult, error) {
 			ws, err := os.Getwd()
 			if err != nil {
 				return ops.OperationResult{Outcome: OutcomeScanError, Code: "WORKSPACE_UNAVAILABLE", Message: "working directory could not be determined"}, nil
 			}
-			rep, err := Scan(ws)
+			strictArchive, _ := params["strict_archive"].(bool)
+			rep, err := ScanWithOptions(ws, ScanOptions{StrictArchive: strictArchive})
 			if err != nil {
 				return ops.OperationResult{Outcome: OutcomeScanError, Code: "STORE_UNAVAILABLE", Message: err.Error()}, nil
 			}
-			res := ops.OperationResult{Outcome: OutcomeScanClean, OK: true, Data: rep.ToMap()}
-			if rep.Blocking.Count > 0 {
-				res.Outcome, res.OK = OutcomeScanBlocking, false
-				res.Message = fmt.Sprintf("%d blocking record(s); startup must fail closed to operator handoff", rep.Blocking.Count)
+			result := ops.OperationResult{Outcome: OutcomeScanClean, OK: true, Data: rep.ToMap()}
+			if rep.ExitCode() == ScanExitBlocking {
+				result.Outcome, result.OK = OutcomeScanBlocking, false
+				result.Message = fmt.Sprintf("%d blocking record(s); startup must fail closed to operator handoff", rep.Blocking.Count)
 			}
-			return res, nil
+			return result, nil
 		},
 	}
 }
