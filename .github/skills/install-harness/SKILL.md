@@ -1510,9 +1510,10 @@ Materialize every versioned `schemas/checkpoints/**/*.schema.json` from the
 active bundle or embedded catalog into
 `{workspace_path}/.gsd/schemas/checkpoints/`, preserving its catalog-relative
 path. Pinning is additive-only and never-overwrite: create a catalog path only
-when absent; an existing exact versioned path must byte-match the active source
-or the install fails closed for manual integrity review. Never replace or delete
-a previously pinned schema version. Reject symlink/reparse escapes and any output
+when absent and silently preserve any existing exact versioned path byte-for-byte,
+without promising an automatic integrity comparison or treating pinning as
+schema validation. Never replace or delete a previously pinned schema version.
+Reject symlink/reparse escapes and any output
 that resolves outside the workspace; use the managed atomic-write path.
 
 The pin set is self-improvement-safe (D11): SHA-256 pinning applies only to

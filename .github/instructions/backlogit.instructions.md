@@ -309,7 +309,7 @@ becomes a live recovery candidate merely because it lacks a resume hint.
 | Outcome | Severity | Meaning |
 |---|---|---|
 | `CHECKPOINT_LEGACY_HINTLESS_RESOLVED` | reported, non-blocking | A terminal record with no usable `resume_hint`; enumerate its filename and exclude it from recovery candidates |
-| `CHECKPOINT_ACTIVE_HINTLESS` | BLOCKING | A non-terminal record with a missing, empty, or whitespace-only `resume_hint` |
+| `CHECKPOINT_ACTIVE_HINTLESS` | live BLOCKING; archive strict BLOCKING / default reported | A non-terminal record with a missing, empty, or whitespace-only `resume_hint`; live `checkpoints/` always blocks, while archived occurrences block only with `strict_archive` and otherwise remain archived-unresolved evidence |
 | `CHECKPOINT_RECORD_MALFORMED` | archive-default report / live BLOCKING | The record cannot be classified structurally; `--strict-archive` additionally blocks archive occurrences |
 
 Malformed inputs include an unparseable or truncated document, duplicate keys,
@@ -332,6 +332,11 @@ amendments is idempotent. The amendment auto-computes and binds the original tar
 raw-byte SHA-256, records its source schema and terminal projection, and must
 fail closed on R15 integrity mismatch, path escape, live targets,
 or an unverified supersession chain. Never add this operation to MCP projection.
+For sidecar targets, an amendment is supported only when the sidecar validates,
+is 1:1 paired with a distinct archived checkpoint, and its projection is
+`quarantine`, `retain`, or `supersede`; `resolve` is already terminal, and a
+malformed or mismatched sidecar is not amendable. This projection never masks an
+R15 sidecar, repair, or hash-continuity failure.
 
 `checkpoint-repair-attestation-v1` records producer repairs under
 `archive/checkpoint-repairs/*.repair.json`. Its ordered hops bind

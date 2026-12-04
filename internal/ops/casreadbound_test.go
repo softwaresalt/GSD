@@ -23,6 +23,20 @@ func TestReviewFixCASRejectsOversizedReadBeforeMutation(t *testing.T) {
 	}
 }
 
+func TestReviewFixCASRejectsOversizedNormalizedCandidate(t *testing.T) {
+	root := t.TempDir()
+	rel := "new.json"
+	_, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{MaxReadBytes: 16}, func(FilePreState) ([]byte, error) {
+		return stringsOf('x', 17), nil
+	})
+	if err == nil {
+		t.Fatal("oversized normalized candidate was published")
+	}
+	if _, statErr := os.Stat(filepath.Join(root, rel)); !os.IsNotExist(statErr) {
+		t.Fatalf("oversized normalized candidate left a file: %v", statErr)
+	}
+}
+
 func stringsOf(value byte, count int) []byte {
 	data := make([]byte, count)
 	for index := range data {

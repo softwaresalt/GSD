@@ -86,8 +86,16 @@ func validateDispositionSidecar(workspace string, data []byte) Outcome {
 		}
 		normalized[key] = value
 	}
-	if disposition, ok := normalized["disposition"].(string); ok {
-		normalized["disposition"] = foldASCIIEnum(disposition)
+	disposition, ok := normalized["disposition"].(string)
+	if !ok || strings.TrimSpace(disposition) == "" {
+		return historicalMalformed("disposition sidecar is missing a string disposition")
+	}
+	normalized["disposition"] = foldASCIIEnum(disposition)
+	normalizedDisposition := normalized["disposition"].(string)
+	switch normalizedDisposition {
+	case "quarantine", "retain", "supersede", "resolve":
+	default:
+		return historicalMalformed("disposition sidecar disposition is not recognized")
 	}
 	if err := validateCatalogInstance(workspace, "checkpoint-disposition/1.0.0.schema.json", normalized); err != nil {
 		return historicalMalformed("disposition sidecar does not satisfy its catalog schema")
@@ -96,7 +104,7 @@ func validateDispositionSidecar(workspace string, data []byte) Outcome {
 		Class:              ClassValid,
 		SchemaID:           SchemaCheckpointDispositionV1,
 		CompatibilityState: CompatArchivedValid,
-		NormalizedStatus:   normalized["disposition"].(string),
+		NormalizedStatus:   normalizedDisposition,
 	}
 }
 
@@ -280,6 +288,9 @@ func validateHistorical(workspace string, payload any) Outcome {
 	switch {
 	case !present:
 		if !verPresent {
+			if knownHistoricalShape(obj) {
+				return historicalOutcomeMalformed(SchemaAutoHarnessLegacy, CompatArchivedUnresolved, "", "schema-less historical checkpoint is missing status")
+			}
 			return historicalOutcomeMalformed(SchemaUnknown, CompatUnknownSchema, "", "schema-less historical record is missing status")
 		}
 		return historicalOutcomeMalformed(statusSchema, statusCompatibility, "", "historical record is missing status")
@@ -332,13 +343,14 @@ func validateHistorical(workspace string, payload any) Outcome {
 		}
 		return out
 	case !verPresent:
-		for key := range obj {
-			if !historicalCheckpointKeys[key] {
-				return historicalOutcomeMalformed(SchemaUnknown, CompatUnknownSchema, status, "schema-less historical record contains an unknown field")
-			}
+		if !knownHistoricalShape(obj) {
+			return historicalOutcomeMalformed(SchemaUnknown, CompatUnknownSchema, status, "schema-less historical record contains an unknown field")
 		}
 		if !terminal {
 			return historicalOutcomeMalformed(SchemaUnknown, CompatUnknownSchema, status, "schema-less historical record is not terminal")
+		}
+		if err := validateCatalogInstance(workspace, "autoharness-checkpoint-legacy/1.0.0.schema.json", obj); err != nil {
+			return historicalOutcomeMalformed(SchemaAutoHarnessLegacy, CompatLiveTerminal, status, "schema-less historical record does not satisfy its catalog schema")
 		}
 		out := Outcome{
 			Class:              ClassLegacyNoSchemaVersion,
@@ -377,6 +389,15 @@ func validateHistorical(workspace string, payload any) Outcome {
 			SchemaID: SchemaGSDCheckpointV1, CompatibilityState: state, NormalizedStatus: status,
 		}
 	}
+}
+
+func knownHistoricalShape(obj map[string]any) bool {
+	for key := range obj {
+		if !historicalCheckpointKeys[key] {
+			return false
+		}
+	}
+	return true
 }
 
 func stringValue(obj map[string]any, key string) string {

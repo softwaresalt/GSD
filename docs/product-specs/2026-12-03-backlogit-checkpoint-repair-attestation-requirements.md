@@ -117,7 +117,12 @@ There are no other top-level properties.
 ### `trust_anchor` Properties
 
 All `trust_anchor` properties are optional in the v1 schema, but the object remains
-closed.
+closed. A partial object is valid; an omitted `trust_anchor`, an empty object,
+and independently supplied optional fields all remain unauthenticated v1
+evidence. A non-object value, unknown property, wrong type, or present
+non-conforming value is malformed. GSD MUST report
+`trust_anchor_verified: false` for every v1 combination, including partial
+objects.
 
 | Property | Contract |
 |---|---|

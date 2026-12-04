@@ -40,10 +40,12 @@ type FilePreState struct {
 }
 
 type CASBackoffConfig struct {
-	RandBytes    func([]byte) error
-	Sleep        func(context.Context, time.Duration) error
-	BeforeCheck2 func()
-	MaxReadBytes int64
+	RandBytes             func([]byte) error
+	Sleep                 func(context.Context, time.Duration) error
+	BeforeCheck2          func()
+	MaxReadBytes          int64
+	AdditionalGuards      []string
+	AdditionalGuardSHA256 map[string]string
 }
 
 type CASWriteResult struct {
@@ -913,9 +915,13 @@ func casBatch(ctx context.Context, root string, targets []string, cfg CASBackoff
 	}
 	order := append([]string(nil), targets...)
 	sort.Strings(order)
+	guards := append([]string(nil), cfg.AdditionalGuards...)
+	sort.Strings(guards)
+	allOrder := append(append([]string(nil), order...), guards...)
+	sort.Strings(allOrder)
 	paths := make(map[string]string, len(order))
 	seen := make(map[string]bool, len(order))
-	for _, name := range order {
+	for _, name := range allOrder {
 		if name == "" || filepath.IsAbs(name) || filepath.Clean(name) == "." {
 			return fmt.Errorf("invalid relative target %q", name)
 		}
@@ -939,7 +945,7 @@ func casBatch(ctx context.Context, root string, targets []string, cfg CASBackoff
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := casAttempt(ctx, root, order, paths, cfg, mutate, result)
+		err := casAttempt(ctx, root, order, guards, paths, cfg, mutate, result)
 		if err == nil {
 			return nil
 		}
@@ -956,12 +962,16 @@ func casBatch(ctx context.Context, root string, targets []string, cfg CASBackoff
 	return ErrCASContentionExhausted
 }
 
-func casAttempt(ctx context.Context, root string, order []string, paths map[string]string, cfg CASBackoffConfig, mutate func(map[string]FilePreState) (map[string][]byte, error), result *CASWriteResult) (err error) {
-	pre := make(map[string]FilePreState, len(order))
-	for _, name := range order {
+func casAttempt(ctx context.Context, root string, order, guards []string, paths map[string]string, cfg CASBackoffConfig, mutate func(map[string]FilePreState) (map[string][]byte, error), result *CASWriteResult) (err error) {
+	allOrder := append(append([]string(nil), order...), guards...)
+	pre := make(map[string]FilePreState, len(allOrder))
+	for _, name := range allOrder {
 		pre[name], err = captureFilePreState(root, name, cfg.MaxReadBytes)
 		if err != nil {
 			return err
+		}
+		if expected := cfg.AdditionalGuardSHA256[name]; expected != "" && (!pre[name].Exists || pre[name].SHA256Hex != expected) {
+			return fmt.Errorf("CAS guard %q does not match the expected bytes", name)
 		}
 	}
 	mutationPre := make(map[string]FilePreState, len(pre))
@@ -980,8 +990,12 @@ func casAttempt(ctx context.Context, root string, order []string, paths map[stri
 		if _, ok := candidates[name]; !ok {
 			return fmt.Errorf("missing candidate for %q", name)
 		}
+		normalized := NormalizeManagedTextBytes(paths[name], candidates[name])
+		if cfg.MaxReadBytes > 0 && int64(len(normalized)) > cfg.MaxReadBytes {
+			return fmt.Errorf("candidate %q exceeds the %d-byte publication bound", name, cfg.MaxReadBytes)
+		}
 	}
-	locks := make([]*sharedFileLock, 0, len(order))
+	locks := make([]*sharedFileLock, 0, len(allOrder))
 	defer func() {
 		for i := len(locks) - 1; i >= 0; i-- {
 			if releaseErr := locks[i].release(); releaseErr != nil {
@@ -989,14 +1003,14 @@ func casAttempt(ctx context.Context, root string, order []string, paths map[stri
 			}
 		}
 	}()
-	for _, name := range order {
+	for _, name := range allOrder {
 		lock, lockErr := acquireSharedFileLock(paths[name])
 		if lockErr != nil {
 			return lockErr
 		}
 		locks = append(locks, lock)
 	}
-	for _, name := range order {
+	for _, name := range allOrder {
 		current, checkErr := captureFilePreState(root, name, cfg.MaxReadBytes)
 		if checkErr != nil {
 			return checkErr
@@ -1083,6 +1097,15 @@ func casAttempt(ctx context.Context, root string, order []string, paths map[stri
 		}
 		if result != nil {
 			result.SHA256Hex = current.SHA256Hex
+		}
+	}
+	for _, name := range guards {
+		current, checkErr := captureFilePreState(root, name, cfg.MaxReadBytes)
+		if checkErr != nil {
+			return rollback(fmt.Errorf("CAS guard verification failed for %q: %v", name, checkErr))
+		}
+		if !sameCAS(pre[name], current) {
+			return rollback(fmt.Errorf("CAS guard changed for %q: %w", name, ErrCASConflict))
 		}
 	}
 	return nil

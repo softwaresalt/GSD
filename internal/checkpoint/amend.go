@@ -31,6 +31,7 @@ const (
 )
 
 var errAmendNoop = errors.New("checkpoint amendment is already identical")
+var testHookBeforeAmendPublication func()
 
 // AmendmentOverlay is the terminal compatibility projection authored by Amend.
 type AmendmentOverlay struct {
@@ -119,9 +120,23 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 	if err != nil {
 		return refuse(string(TokenAmendmentIntegrityFailed), "target cannot be amended: %v", err)
 	}
+	if recordType == RecordTypeDispositionSidecar {
+		if err := validateAmendSidecarProjection(workspace, root, req.TargetPath, targetData); err != nil {
+			return refuse(string(TokenAmendmentIntegrityFailed), "sidecar projection cannot be amended: %v", err)
+		}
+	}
 	appliedAt, err := resolveAppliedAt(req.AppliedAtUTC)
 	if err != nil {
 		return refuse(string(TokenAmendmentIntegrityFailed), "applied_at_utc is invalid: %v", err)
+	}
+	targetRepairs, err := readAmendTargetRepairs(workspace, root, req.TargetPath)
+	if err != nil {
+		return refuse(string(TokenAmendmentIntegrityFailed), "repair attestation rejected: %v", err)
+	}
+	if len(targetRepairs) > 0 {
+		if _, err := ResolveHashContinuity(targetRepairs[0].Hops[0].PreRepairSHA256, targetHash, targetRepairs); err != nil {
+			return refuse(string(TokenAmendmentIntegrityFailed), "target repair continuity failed: %v", err)
+		}
 	}
 	record := AmendmentRecord{
 		SchemaID:                "checkpoint-amendment",
@@ -154,12 +169,15 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 			if err != nil {
 				return nil, false, fmt.Errorf("existing amendment is invalid: %w", err)
 			}
-			if existingRecord.TargetSHA256 != targetHash {
-				return nil, false, errors.New("existing amendment is bound to different target bytes")
+			if _, err := ResolveHashContinuity(existingRecord.TargetSHA256, targetHash, targetRepairs); err != nil {
+				return nil, false, fmt.Errorf("existing amendment target continuity failed: %w", err)
 			}
 			if req.AppliedAtUTC == "" {
 				candidate.AppliedAtUTC = existingRecord.AppliedAtUTC
 			}
+			candidate.TargetSHA256 = existingRecord.TargetSHA256
+			candidate.SourceSchemaID = existingRecord.SourceSchemaID
+			candidate.TargetCompatibilityView = existingRecord.TargetCompatibilityView
 			candidate.SupersedesAmendmentSHA256 = existingRecord.SupersedesAmendmentSHA256
 			if reflect.DeepEqual(candidate, existingRecord) {
 				return append([]byte(nil), existing...), true, nil
@@ -196,7 +214,12 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 
 	noop := false
 	var encoded []byte
-	casResult, err := ops.CASWriteWithBackoff(ctx, root, amendmentRel, ops.CASBackoffConfig{MaxReadBytes: scanLimits.MaxBytes}, func(pre ops.FilePreState) ([]byte, error) {
+	casResult, err := ops.CASWriteWithBackoff(ctx, root, amendmentRel, ops.CASBackoffConfig{
+		MaxReadBytes:          scanLimits.MaxBytes,
+		BeforeCheck2:          testHookBeforeAmendPublication,
+		AdditionalGuards:      []string{rel},
+		AdditionalGuardSHA256: map[string]string{rel: targetHash},
+	}, func(pre ops.FilePreState) ([]byte, error) {
 		var err error
 		encoded, noop, err = evaluate(pre.RawBytes, pre.Exists)
 		if err != nil {
@@ -220,9 +243,6 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 	after, err := readAmendTarget(root, amendmentRel)
 	if err != nil || sha256Hex(after) != casResult.SHA256Hex {
 		return refuse(string(TokenAmendmentIntegrityFailed), "amendment post-write verification failed")
-	}
-	if got, err := readAmendTarget(root, rel); err != nil || !reflect.DeepEqual(got, targetData) {
-		return refuse(string(TokenAmendmentIntegrityFailed), "target bytes changed during amendment")
 	}
 	data, err := amendmentResultData(req.TargetPath, amendmentRel, after, targetHash, false)
 	if err != nil {
@@ -264,29 +284,74 @@ func classifyAmendTarget(workspace, targetPath string, data []byte) (RecordType,
 		return recordType, out.SchemaID, compatibility, nil
 	case RecordTypeDispositionSidecar:
 		out := ValidateDispositionSidecarForWorkspace(workspace, data)
-		compatibility := CompatArchivedUnresolved
-		if !out.Blocking && out.NormalizedStatus == "resolve" {
-			compatibility = CompatArchivedValid
+		if out.Blocking {
+			return "", "", "", errors.New("disposition sidecar is malformed")
 		}
-		return recordType, SchemaCheckpointDispositionV1, compatibility, nil
+		if out.NormalizedStatus == "resolve" {
+			return "", "", "", errors.New("resolved disposition sidecar has no unresolved projection to amend")
+		}
+		return recordType, SchemaCheckpointDispositionV1, CompatArchivedUnresolved, nil
 	default:
 		return "", "", "", errors.New("target record type is not amendable")
 	}
+}
+
+func validateAmendSidecarProjection(workspace, root, sidecarPath string, data []byte) error {
+	var sidecar struct {
+		TargetPath     string `json:"target_path"`
+		CheckpointFile string `json:"checkpoint_file"`
+		OriginalSHA256 string `json:"original_sha256"`
+		SHA256         string `json:"sha256"`
+	}
+	if err := json.Unmarshal(data, &sidecar); err != nil {
+		return errors.New("sidecar cannot be decoded")
+	}
+	checkpointPath := dispositionTargetPath(sidecarPath)
+	if strings.EqualFold(sidecarPath, checkpointPath) ||
+		!sidecarTargetsMatch(sidecar.TargetPath, sidecar.CheckpointFile, checkpointPath) {
+		return errors.New("sidecar is not paired 1:1 with a distinct checkpoint")
+	}
+	_, rel, err := canonicalAmendmentTarget(checkpointPath)
+	if err != nil {
+		return err
+	}
+	checkpointData, err := readAmendTarget(root, rel)
+	if err != nil {
+		return fmt.Errorf("paired checkpoint is unavailable: %w", err)
+	}
+	repairs, err := readAmendTargetRepairs(workspace, root, checkpointPath)
+	if err != nil {
+		return err
+	}
+	actual := sha256Hex(checkpointData)
+	for _, expected := range []string{sidecar.OriginalSHA256, sidecar.SHA256} {
+		if expected == "" {
+			continue
+		}
+		if _, err := ResolveHashContinuity(expected, actual, repairs); err != nil {
+			return fmt.Errorf("sidecar checkpoint hash continuity failed: %w", err)
+		}
+	}
+	return nil
 }
 
 func readAmendTarget(root, rel string) ([]byte, error) {
 	if _, err := ops.ResolveContainedPath(root, rel); err != nil {
 		return nil, err
 	}
-	st, err := inspectExistingFilePath(root, rel)
+	contained, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = contained.Close() }()
+	st, err := inspectExistingFilePath(contained, rel)
 	if err != nil {
 		return nil, err
 	}
 	if st.Size() > scanLimits.MaxBytes {
 		return nil, fmt.Errorf("target exceeds the %d-byte bound before hashing", scanLimits.MaxBytes)
 	}
-	abs := filepath.Join(root, filepath.FromSlash(rel))
-	f, err := os.Open(abs)
+	f, err := contained.Open(rel)
 	if err != nil {
 		return nil, err
 	}
@@ -309,19 +374,23 @@ func readAmendTarget(root, rel string) ([]byte, error) {
 	return data, nil
 }
 
-func inspectExistingFilePath(root, rel string) (fs.FileInfo, error) {
+func inspectExistingFilePath(root *os.Root, rel string) (fs.FileInfo, error) {
 	parts, err := safeSlashSegments(rel)
 	if err != nil {
 		return nil, err
 	}
-	cur := root
+	prefix := ""
 	for _, part := range parts {
-		cur = filepath.Join(cur, part)
-		st, err := os.Lstat(cur)
+		if prefix == "" {
+			prefix = part
+		} else {
+			prefix = pathpkg.Join(prefix, part)
+		}
+		st, err := root.Lstat(prefix)
 		if err != nil {
 			return nil, err
 		}
-		if backlogroot.IsSymlinkOrReparsePoint(cur) || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		if st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return nil, errors.New("a symlink, junction, or reparse-point component is forbidden")
 		}
 		if part != parts[len(parts)-1] && !st.IsDir() {
@@ -345,10 +414,15 @@ func inspectOutputPath(root, rel string, create bool) error {
 	if err != nil {
 		return err
 	}
-	cur := root
+	contained, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = contained.Close() }()
+	cur := ""
 	for index, part := range parts {
-		cur = filepath.Join(cur, part)
-		st, err := os.Lstat(cur)
+		cur = pathpkg.Join(cur, part)
+		st, err := contained.Lstat(cur)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			if !create {
@@ -357,17 +431,17 @@ func inspectOutputPath(root, rel string, create bool) error {
 			if index == len(parts)-1 {
 				return nil
 			}
-			if err := os.Mkdir(cur, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			if err := contained.Mkdir(cur, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 				return err
 			}
-			st, err = os.Lstat(cur)
+			st, err = contained.Lstat(cur)
 			if err != nil {
 				return err
 			}
 		case err != nil:
 			return err
 		}
-		if backlogroot.IsSymlinkOrReparsePoint(cur) || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		if st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return errors.New("a symlink, junction, or reparse-point component is forbidden")
 		}
 		if index < len(parts)-1 && !st.IsDir() {
@@ -410,7 +484,12 @@ func unsafePortablePathComponent(component string) bool {
 }
 
 func readOptionalAmendment(root, rel string) ([]byte, bool, error) {
-	st, err := inspectExistingFilePath(root, rel)
+	contained, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = contained.Close() }()
+	st, err := inspectExistingFilePath(contained, rel)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}
@@ -422,6 +501,29 @@ func readOptionalAmendment(root, rel string) ([]byte, bool, error) {
 	}
 	data, err := readAmendTarget(root, rel)
 	return data, true, err
+}
+
+func readAmendTargetRepairs(workspace, root, targetPath string) ([]*RepairAttestationRecord, error) {
+	rel, _, err := canonicalAmendmentTarget(targetPath)
+	if err != nil {
+		return nil, err
+	}
+	repairRel := pathpkg.Join("archive", "checkpoint-repairs", rel+".repair.json")
+	data, exists, err := readOptionalAmendment(root, repairRel)
+	if err != nil || !exists {
+		return nil, err
+	}
+	record, err := DecodeRepairAttestationRecord(workspace, repairRel, data)
+	if err != nil {
+		return nil, err
+	}
+	if record.TargetPath != targetPath {
+		return nil, errors.New("repair attestation is not bound to the amendment target")
+	}
+	if record.TargetRecordType != string(ClassifyRecordType(targetPath)) {
+		return nil, errors.New("repair attestation record type does not match the amendment target")
+	}
+	return []*RepairAttestationRecord{record}, nil
 }
 
 func loadCatalogSchema(workspace, relSchemaPath string) ([]byte, error) {
@@ -559,6 +661,9 @@ func amendmentResultData(targetPath, amendmentPath string, encoded []byte, targe
 	var record AmendmentRecord
 	if err := json.Unmarshal(encoded, &record); err != nil {
 		return nil, err
+	}
+	if record.TargetSHA256 != "" {
+		targetHash = record.TargetSHA256
 	}
 	return map[string]any{
 		"target_path":       targetPath,

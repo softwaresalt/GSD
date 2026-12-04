@@ -653,8 +653,9 @@ agent-engram weaving drift, not a cosmetic wording difference.
 5. The workspace-pinned `.gsd/schemas/checkpoints/` catalog contains every
    versioned schema from the active source. Pinning is additive: Tune may add or
    must-fix missing exact catalog paths, but MUST NOT overwrite or delete prior
-   schema versions. An existing exact version with different bytes is an
-   integrity conflict for operator review, never a re-pin candidate. Apply
+   schema versions. An existing exact version is silently preserved as
+   operator-owned state, even when its bytes differ from the active source;
+   do not promise an integrity conflict or re-pin it. Apply
    D11 boundaries: SHA-256 continuity checks cover
    `schemas/checkpoints/**/*.schema.json` and golden fixtures only, never
    Markdown prose, learned instructions, or `docs/compound/**`.
@@ -1133,7 +1134,8 @@ When applying backlogit checkpoint-catalog drift, pin only missing
 versioned schemas under `.gsd/schemas/checkpoints/` through the same
 workspace-contained atomic-write and path-containment boundary as install.
 Preserve all prior version directories and never overwrite an existing exact
-versioned path; report differing bytes as an integrity conflict. Never propose schema deletion or prose
+versioned path. Existing exact paths are silently preserved and are not an
+automatic integrity-conflict signal. Never propose schema deletion or prose
 Markdown hash-pinning to resolve D11 drift.
 
 `auto_apply` does not bypass the branch-safety policy above. In a Git-backed

@@ -15,11 +15,6 @@
     "trustAnchor": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "scheme",
-        "key_id",
-        "signature"
-      ],
       "properties": {
         "scheme": {
           "type": "string",

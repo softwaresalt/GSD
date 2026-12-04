@@ -180,8 +180,13 @@ func TestTornArchiveAndProducerRepairAttestationChain(t *testing.T) {
 	mismatch.TargetPath = "archive/checkpoints/other.json"
 	assertU8ContinuityRejected(t, tornSHA, secondSHA, []*RepairAttestationRecord{mismatch}, "target path mismatch")
 
+	partialAnchor := u8CloneRepair(one)
+	partialAnchor.Hops[0].TrustAnchor = &RepairTrustAnchor{Scheme: "ed25519"}
+	if _, err := ResolveHashContinuity(tornSHA, secondSHA, []*RepairAttestationRecord{partialAnchor}); err != nil {
+		t.Fatalf("optional partial trust anchor was rejected: %v", err)
+	}
 	malformedAnchor := u8CloneRepair(one)
-	malformedAnchor.Hops[0].TrustAnchor = &RepairTrustAnchor{Scheme: "ed25519"}
+	malformedAnchor.Hops[0].TrustAnchor = &RepairTrustAnchor{Scheme: " "}
 	assertU8ContinuityRejected(t, tornSHA, secondSHA, []*RepairAttestationRecord{malformedAnchor}, "malformed trust anchor")
 }
 

@@ -3,22 +3,35 @@
 package checkpoint
 
 import (
-	"fmt"
 	"os"
-	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 type directoryIdentity struct {
-	key string
+	volumeSerial uint64
+	fileID       [16]byte
+}
+
+type windowsFileIDInfo struct {
+	volumeSerial uint64
+	fileID       [16]byte
 }
 
 func directoryIdentityFromFile(file *os.File) (directoryIdentity, error) {
-	var info syscall.ByHandleFileInformation
-	if err := syscall.GetFileInformationByHandle(syscall.Handle(file.Fd()), &info); err != nil {
+	const fileIDInfoClass = 18
+	var info windowsFileIDInfo
+	buffer := (*byte)(unsafe.Pointer(&info))
+	if err := windows.GetFileInformationByHandleEx(
+		windows.Handle(file.Fd()),
+		fileIDInfoClass,
+		buffer,
+		uint32(unsafe.Sizeof(info)),
+	); err != nil {
 		return directoryIdentity{}, err
 	}
-	return directoryIdentity{key: fmt.Sprintf("%08x:%08x%08x",
-		info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow)}, nil
+	return directoryIdentity{volumeSerial: info.volumeSerial, fileID: info.fileID}, nil
 }
 
 func directoryIdentityFromPath(path string) (directoryIdentity, error) {
@@ -31,5 +44,6 @@ func directoryIdentityFromPath(path string) (directoryIdentity, error) {
 }
 
 func sameDirectoryIdentity(a, b directoryIdentity) bool {
-	return a.key != "" && a.key == b.key
+	zero := directoryIdentity{}
+	return a != zero && a == b
 }

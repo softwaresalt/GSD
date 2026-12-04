@@ -80,6 +80,9 @@ func DecodeRepairAttestationRecord(workspace, attestationPath string, data []byt
 	}
 	record.AttestationPath = filepathToSlash(attestationPath)
 	record.AttestationSHA256 = sha256Hex(data)
+	if err := validateRepairRecordShape(&record); err != nil {
+		return nil, err
+	}
 	derived, err := repairAttestationTarget(record.AttestationPath)
 	if err != nil {
 		return nil, err
@@ -123,6 +126,7 @@ func ResolveHashContinuity(expectedSHA, actualSHA string, attestations []*Repair
 
 	visited := map[string]bool{}
 	expectedSeen := false
+	repairHops := len(record.Hops)
 	var previousPost string
 	for index, hop := range record.Hops {
 		if hop.HopIndex != index {
@@ -153,11 +157,24 @@ func ResolveHashContinuity(expectedSHA, actualSHA string, attestations []*Repair
 		visited[hop.PostRepairSHA256] = true
 		if expectedSHA == hop.PreRepairSHA256 {
 			expectedSeen = true
+			repairHops = len(record.Hops) - index
 		}
 		if hop.TrustAnchor != nil {
 			anchor := hop.TrustAnchor
-			if strings.TrimSpace(anchor.Scheme) == "" || strings.TrimSpace(anchor.KeyID) == "" || strings.TrimSpace(anchor.Signature) == "" {
-				return ContinuityResult{}, continuityError("repair trust_anchor is malformed")
+			validateOptional := func(value, label string) error {
+				if value != "" && strings.TrimSpace(value) == "" {
+					return continuityError(fmt.Sprintf("repair trust_anchor %s is malformed", label))
+				}
+				return nil
+			}
+			if err := validateOptional(anchor.Scheme, "scheme"); err != nil {
+				return ContinuityResult{}, err
+			}
+			if err := validateOptional(anchor.KeyID, "key_id"); err != nil {
+				return ContinuityResult{}, err
+			}
+			if err := validateOptional(anchor.Signature, "signature"); err != nil {
+				return ContinuityResult{}, err
 			}
 		}
 		previousPost = hop.PostRepairSHA256
@@ -168,7 +185,6 @@ func ResolveHashContinuity(expectedSHA, actualSHA string, attestations []*Repair
 	if expectedSHA != actualSHA && !expectedSeen {
 		return ContinuityResult{}, continuityError("expected digest is not present in the attested repair chain")
 	}
-	repairHops := len(record.Hops)
 	if expectedSHA == actualSHA {
 		repairHops = 0
 	}
@@ -181,6 +197,12 @@ func ResolveHashContinuity(expectedSHA, actualSHA string, attestations []*Repair
 }
 
 func validateRepairRecordShape(record *RepairAttestationRecord) error {
+	if record == nil {
+		return continuityError("repair attestation is nil")
+	}
+	if len(record.Hops) == 0 {
+		return continuityError("repair attestation contains no hops")
+	}
 	data, err := json.Marshal(record)
 	if err != nil {
 		return continuityError("repair attestation cannot be encoded")

@@ -263,26 +263,44 @@ func emptyReport() Report {
 func collectScanArtifacts(root string) ([]scanArtifact, error) {
 	type store struct {
 		dir    string
+		rel    string
 		prefix string
 		area   scanArea
 	}
 	stores := []store{
-		{filepath.Join(root, "checkpoints"), "checkpoints/", scanLive},
-		{filepath.Join(root, "archive", "checkpoints"), "archive/checkpoints/", scanArchive},
-		{filepath.Join(root, "archive", "checkpoint-amendments"), "archive/checkpoint-amendments/", scanAmendments},
-		{filepath.Join(root, "archive", "checkpoint-repairs"), "archive/checkpoint-repairs/", scanRepairs},
+		{filepath.Join(root, "checkpoints"), "checkpoints", "checkpoints/", scanLive},
+		{filepath.Join(root, "archive", "checkpoints"), "archive/checkpoints", "archive/checkpoints/", scanArchive},
+		{filepath.Join(root, "archive", "checkpoint-amendments"), "archive/checkpoint-amendments", "archive/checkpoint-amendments/", scanAmendments},
+		{filepath.Join(root, "archive", "checkpoint-repairs"), "archive/checkpoint-repairs", "archive/checkpoint-repairs/", scanRepairs},
 	}
-	archiveDir := filepath.Join(root, "archive")
-	archiveExists, err := inspectStoreDir(archiveDir, "checkpoint archive")
+	containedRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("checkpoint store root could not be opened: %w", err)
+	}
+	defer func() { _ = containedRoot.Close() }()
+	parentHandle, err := containedRoot.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("checkpoint store parent could not be opened: %w", err)
+	}
+	parentIdentity, err := directoryIdentityFromFile(parentHandle)
+	_ = parentHandle.Close()
+	if err != nil {
+		return nil, fmt.Errorf("checkpoint store parent identity could not be captured: %w", err)
+	}
+	archiveRoot, archiveIdentity, archiveExists, err := openContainedStoreDir(containedRoot, "archive", "checkpoint archive")
 	if err != nil {
 		return nil, err
+	}
+	_ = archiveIdentity
+	if archiveRoot != nil {
+		_ = archiveRoot.Close()
 	}
 	var artifacts []scanArtifact
 	for _, store := range stores {
 		if store.area != scanLive && !archiveExists {
 			continue
 		}
-		checkedIdentity, exists, err := inspectStoreDirIdentity(store.dir, "checkpoint store")
+		openedStore, checkedIdentity, exists, err := openContainedStoreDir(containedRoot, store.rel, "checkpoint store")
 		if err != nil {
 			return nil, err
 		}
@@ -292,26 +310,6 @@ func collectScanArtifacts(root string) ([]scanArtifact, error) {
 		if testHookBeforeScanStoreOpen != nil {
 			testHookBeforeScanStoreOpen(store.dir)
 		}
-		openedStore, err := os.OpenRoot(store.dir)
-		if err != nil {
-			return nil, fmt.Errorf("checkpoint store could not be opened: %w", err)
-		}
-		func() {
-			dot, dotErr := openedStore.Open(".")
-			if dotErr == nil {
-				openedIdentity, identityErr := directoryIdentityFromFile(dot)
-				_ = dot.Close()
-				if identityErr != nil || !sameDirectoryIdentity(checkedIdentity, openedIdentity) {
-					err = errors.New("checkpoint store changed while it was being opened")
-				}
-			} else {
-				err = dotErr
-			}
-		}()
-		if err != nil {
-			_ = openedStore.Close()
-			return nil, fmt.Errorf("checkpoint store identity could not be bound: %w", err)
-		}
 		walkErr := fs.WalkDir(scanRootFS{root: openedStore}, ".", func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
@@ -319,10 +317,11 @@ func collectScanArtifacts(root string) ([]scanArtifact, error) {
 			if path == "." {
 				return nil
 			}
+			relative := filepath.ToSlash(path)
 			artifact := scanArtifact{
-				id:         store.prefix + filepath.ToSlash(path),
+				id:         store.prefix + relative,
 				area:       store.area,
-				recordType: ClassifyRecordType(store.prefix + filepath.ToSlash(path)),
+				recordType: ClassifyRecordType(store.prefix + relative),
 			}
 			if entry.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
 				out := malformed("a symlink or reparse point is never followed; linked history cannot be examined")
@@ -344,10 +343,25 @@ func collectScanArtifacts(root string) ([]scanArtifact, error) {
 			artifacts = append(artifacts, artifact)
 			return nil
 		})
-		currentIdentity, identityErr := directoryIdentityFromPath(store.dir)
-		_ = openedStore.Close()
+		currentIdentity, identityErr := directoryRootIdentity(openedStore)
+		pathRoot, pathIdentity, _, pathErr := openContainedStoreDir(containedRoot, store.rel, "checkpoint store")
+		afterParentIdentity, parentErr := directoryIdentityFromPath(root)
 		if identityErr != nil || !sameDirectoryIdentity(checkedIdentity, currentIdentity) {
+			_ = openedStore.Close()
+			if pathRoot != nil {
+				_ = pathRoot.Close()
+			}
 			return nil, errors.New("checkpoint store changed identity during enumeration")
+		}
+		_ = openedStore.Close()
+		if pathRoot != nil {
+			_ = pathRoot.Close()
+		}
+		if pathErr != nil || !sameDirectoryIdentity(checkedIdentity, pathIdentity) {
+			return nil, errors.New("checkpoint store path changed during enumeration")
+		}
+		if parentErr != nil || !sameDirectoryIdentity(parentIdentity, afterParentIdentity) {
+			return nil, errors.New("checkpoint store parent changed identity during enumeration")
 		}
 		if walkErr != nil {
 			return nil, fmt.Errorf("checkpoint store could not be enumerated: %w", walkErr)
@@ -356,6 +370,61 @@ func collectScanArtifacts(root string) ([]scanArtifact, error) {
 	}
 	sort.Slice(artifacts, func(i, j int) bool { return artifacts[i].id < artifacts[j].id })
 	return artifacts, nil
+}
+
+func openContainedStoreDir(root *os.Root, rel, label string) (*os.Root, directoryIdentity, bool, error) {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	prefix := ""
+	var st fs.FileInfo
+	var err error
+	for index, part := range parts {
+		if prefix == "" {
+			prefix = part
+		} else {
+			prefix = pathpkg.Join(prefix, part)
+		}
+		st, err = root.Lstat(prefix)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, directoryIdentity{}, false, nil
+		case err != nil:
+			return nil, directoryIdentity{}, false, fmt.Errorf("%s could not be inspected: %w", label, err)
+		case st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0:
+			return nil, directoryIdentity{}, false, fmt.Errorf("%s is a symlink or reparse point and is never followed", label)
+		case index < len(parts)-1 && !st.IsDir():
+			return nil, directoryIdentity{}, false, fmt.Errorf("%s ancestor is not a directory", label)
+		}
+	}
+	switch {
+	case !st.IsDir():
+		return nil, directoryIdentity{}, false, fmt.Errorf("%s is not a directory", label)
+	}
+	handle, err := root.OpenRoot(rel)
+	if err != nil {
+		return nil, directoryIdentity{}, false, fmt.Errorf("%s could not be opened: %w", label, err)
+	}
+	dot, err := handle.Open(".")
+	if err != nil {
+		_ = handle.Close()
+		return nil, directoryIdentity{}, false, fmt.Errorf("%s handle could not be inspected: %w", label, err)
+	}
+	opened, statErr := dot.Stat()
+	identity, identityErr := directoryIdentityFromFile(dot)
+	_ = dot.Close()
+	if statErr != nil || identityErr != nil || !os.SameFile(st, opened) {
+		_ = handle.Close()
+		return nil, directoryIdentity{}, false, fmt.Errorf("%s changed while it was being opened", label)
+	}
+	return handle, identity, true, nil
+}
+
+func directoryRootIdentity(root *os.Root) (directoryIdentity, error) {
+	handle, err := root.Open(".")
+	if err != nil {
+		return directoryIdentity{}, err
+	}
+	defer func() { _ = handle.Close() }()
+	return directoryIdentityFromFile(handle)
 }
 
 func readBoundScanArtifact(root *os.Root, rel string) ([]byte, int64, string, *Outcome) {
@@ -561,6 +630,14 @@ func classifyRepairs(workspace string, artifacts []scanArtifact, targets map[str
 			failures[artifact.id] = true
 			continue
 		}
+		if len(record.Hops) == 0 {
+			target.integrity = true
+			result.Blocking = true
+			result.Reason = "repair attestation contains no hops"
+			results = append(results, result)
+			failures[artifact.id] = true
+			continue
+		}
 		continuity, err := ResolveHashContinuity(record.Hops[0].PreRepairSHA256, target.artifact.hash, []*RepairAttestationRecord{record})
 		if err != nil {
 			target.integrity = true
@@ -629,6 +706,17 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 			failures[artifact.id] = true
 			continue
 		}
+		if target.artifact.recordType == RecordTypeDispositionSidecar {
+			sidecarOutcome := ValidateDispositionSidecarForWorkspace(workspace, target.artifact.data)
+			if sidecarOutcome.Blocking || sidecarOutcome.NormalizedStatus == "resolve" {
+				target.integrity = true
+				result.Blocking = true
+				result.Reason = "amendment targets an unsupported disposition sidecar projection"
+				results = append(results, result)
+				failures[artifact.id] = true
+				continue
+			}
+		}
 		continuityResult, err := ResolveHashContinuity(record.TargetSHA256, target.artifact.hash, repairs[targetPath])
 		if err != nil {
 			target.integrity = true
@@ -671,7 +759,10 @@ func archiveTargetIdentity(workspace string, artifact *scanArtifact) (SchemaID, 
 		if out.Blocking {
 			return SchemaUnknown, CompatArchivedUnresolved
 		}
-		return out.SchemaID, CompatArchivedValid
+		if out.NormalizedStatus == "resolve" {
+			return out.SchemaID, CompatArchivedValid
+		}
+		return out.SchemaID, CompatArchivedUnresolved
 	}
 	out := sanitizeOutcome(ClassifyBytesForWorkspace(workspace, artifact.data, OriginHistorical))
 	if IsTerminalStatus(out.NormalizedStatus) && !out.Blocking {
@@ -692,9 +783,10 @@ func classifySidecars(workspace string, artifacts []scanArtifact, targets map[st
 			continue
 		}
 		result := SidecarResult{File: artifact.id, SchemaID: SchemaCheckpointDispositionV1}
-		targetPath := dispositionTargetPath(artifact.id)
-		target := targets[targetPath]
-		if artifact.forced != nil || target == nil || target.artifact.forced != nil {
+		derivedTargetPath := dispositionTargetPath(artifact.id)
+		targetPath, target := checkpointTargetForPath(targets, derivedTargetPath)
+		if artifact.forced != nil || target == nil || target.artifact.forced != nil ||
+			strings.EqualFold(artifact.id, targetPath) {
 			result.Blocking = true
 			result.Reason = "disposition sidecar is unreadable or has no regular target"
 			results = append(results, result)
@@ -756,7 +848,10 @@ func classifySidecars(workspace string, artifacts []scanArtifact, targets map[st
 }
 
 func dispositionTargetPath(sidecarPath string) string {
-	target := strings.TrimSuffix(sidecarPath, ".disposition.json")
+	target := trimFoldSuffix(sidecarPath, ".disposition.json")
+	if len(target) == len(sidecarPath) {
+		return sidecarPath
+	}
 	if !strings.HasSuffix(strings.ToLower(target), ".json") {
 		target += ".json"
 	}
@@ -764,12 +859,43 @@ func dispositionTargetPath(sidecarPath string) string {
 }
 
 func sidecarTargetsMatch(targetPath, checkpointFile, expected string) bool {
+	if strings.TrimSpace(targetPath) == "" && strings.TrimSpace(checkpointFile) == "" {
+		return false
+	}
 	relative := strings.TrimPrefix(expected, "archive/checkpoints/")
 	base := pathpkg.Base(expected)
 	matches := func(value string) bool {
-		return value == "" || value == expected || value == relative || value == base
+		return value == "" || strings.EqualFold(value, expected) ||
+			strings.EqualFold(value, relative) || strings.EqualFold(value, base)
 	}
 	return matches(targetPath) && matches(checkpointFile)
+}
+
+func trimFoldSuffix(value, suffix string) string {
+	if len(value) >= len(suffix) && strings.EqualFold(value[len(value)-len(suffix):], suffix) {
+		return value[:len(value)-len(suffix)]
+	}
+	return value
+}
+
+func checkpointTargetForPath(targets map[string]*scanTarget, requested string) (string, *scanTarget) {
+	if target := targets[requested]; target != nil && target.artifact != nil &&
+		target.artifact.recordType == RecordTypeCheckpoint {
+		return target.artifact.id, target
+	}
+	var matched string
+	var result *scanTarget
+	for id, target := range targets {
+		if target == nil || target.artifact == nil || target.artifact.recordType != RecordTypeCheckpoint ||
+			!strings.EqualFold(id, requested) {
+			continue
+		}
+		if result != nil {
+			return "", nil
+		}
+		matched, result = id, target
+	}
+	return matched, result
 }
 
 func amendmentsContinuity(amendment *AmendmentRecord, target *scanArtifact, _ map[string]*scanTarget, repairs map[string][]*RepairAttestationRecord) ContinuityResult {
