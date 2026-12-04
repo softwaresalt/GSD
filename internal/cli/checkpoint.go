@@ -17,7 +17,9 @@ const CheckpointUsage = `gsd checkpoint — guarded checkpoint operations
 
 Usage:
   gsd checkpoint create (--state-dump-file <path> | --state-dump-json <json>)
-  gsd checkpoint scan [--json]
+  gsd checkpoint scan [--strict-archive] [--json]
+  gsd checkpoint amend (--preview | --apply) --target <archive/checkpoints/path> --status <shipped|abandoned|resolved>
+    --actor <id> --reason <text> --assumption <text> [--assumption <text> ...] [--note <text>] [--supersede] [--json]
   gsd checkpoint finalize-merged --role <stage|ship> [--checkpoint <filename> --confirm] [--pr <n>] [--shipment <id>] [--json]
   gsd checkpoint help
 
@@ -29,7 +31,12 @@ never reaches the delegated call.
 
 scan classifies every record under the checkpoint store (VALID,
 LEGACY_NO_SCHEMA_VERSION, QUARANTINED), never rewrites a record, and exits 3 when
-the blocking set is non-empty.
+the blocking set is non-empty. --strict-archive promotes archived unresolved
+records to blocking; configured strictness cannot be downgraded.
+
+amend previews or applies an append-only terminal overlay beside an archived
+checkpoint. It never rewrites the target. --apply writes the amendment;
+--supersede is required to replace a different existing amendment.
 
 finalize-merged inspects active checkpoints for the calling role against terminal
 PR merge or shipment closure proof (read-only when --checkpoint is omitted), or
@@ -47,6 +54,8 @@ func runCheckpoint(args []string, stdout, stderr io.Writer) int {
 		return runCheckpointCreate(args[1:], stdout, stderr)
 	case "scan":
 		return runCheckpointScan(args[1:], stdout, stderr)
+	case "amend":
+		return runCheckpointAmend(args[1:], stdout, stderr)
 	case "finalize-merged":
 		return runCheckpointFinalizeMerged(args[1:], stdout, stderr)
 	}
@@ -125,11 +134,13 @@ func runCheckpointCreate(args []string, stdout, stderr io.Writer) int {
 // runCheckpointScan classifies the whole store. --json emits the Report JSON
 // (identical to the MCP operation's data); a non-empty blocking set exits 3.
 func runCheckpointScan(args []string, stdout, stderr io.Writer) int {
-	asJSON := false
+	asJSON, strictArchive := false, false
 	for _, a := range args {
 		switch a {
 		case "--json":
 			asJSON = true
+		case "--strict-archive":
+			strictArchive = true
 		case "-h", "--help":
 			write(stdout, CheckpointUsage)
 			return 0
@@ -142,7 +153,7 @@ func runCheckpointScan(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "gsd checkpoint: working directory could not be determined")
 		return 1
 	}
-	rep, err := checkpoint.Scan(ws)
+	rep, err := checkpoint.ScanWithOptions(ws, checkpoint.ScanOptions{StrictArchive: strictArchive})
 	if err != nil {
 		writef(stderr, "%s: %v\n", checkpoint.OutcomeScanError, err)
 		return 1
@@ -151,8 +162,9 @@ func runCheckpointScan(args []string, stdout, stderr io.Writer) int {
 		b, _ := json.MarshalIndent(rep, "", "  ")
 		writeln(stdout, string(b))
 	} else {
-		writef(stdout, "records: %d  valid: %d  legacy (reported, non-blocking): %d  blocking: %d\n",
-			rep.Total, rep.Valid.Count, rep.Legacy.Count, rep.Blocking.Count)
+		writef(stdout, "records: %d  valid: %d  legacy (reported, non-blocking): %d  archived_unresolved: %d  blocking: %d  sidecars: %d  amendments: %d  repairs: %d\n",
+			rep.Total, rep.Valid.Count, rep.Legacy.Count, rep.ArchivedUnresolved.Count, rep.Blocking.Count,
+			len(rep.Sidecars), len(rep.Amendments), len(rep.Repairs))
 		for _, f := range rep.Legacy.Files {
 			writef(stdout, "  legacy   %s\n", f)
 		}
@@ -163,6 +175,84 @@ func runCheckpointScan(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return rep.ExitCode()
+}
+
+func runCheckpointAmend(args []string, stdout, stderr io.Writer) int {
+	var (
+		req    checkpoint.AmendRequest
+		asJSON bool
+	)
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, val, hasEq := strings.Cut(a, "=")
+		switch name {
+		case "-h", "--help":
+			write(stdout, CheckpointUsage)
+			return 0
+		case "--preview", "--apply", "--supersede", "--json":
+			if hasEq {
+				return checkpointUsageError(stderr, "amend: %s takes no value", name)
+			}
+			switch name {
+			case "--preview":
+				req.Preview = true
+			case "--apply":
+				req.Apply = true
+			case "--supersede":
+				req.Supersede = true
+			case "--json":
+				asJSON = true
+			}
+		case "--target", "--status", "--actor", "--reason", "--assumption", "--note":
+			if !hasEq {
+				if i+1 >= len(args) {
+					return checkpointUsageError(stderr, "amend: %s requires a value", name)
+				}
+				i++
+				val = args[i]
+			}
+			switch name {
+			case "--target":
+				req.TargetPath = val
+			case "--status":
+				req.Overlay.Status = val
+			case "--actor":
+				req.Actor = val
+			case "--reason":
+				req.Reason = val
+			case "--assumption":
+				req.Assumptions = append(req.Assumptions, val)
+			case "--note":
+				req.Note = val
+			}
+		default:
+			return checkpointUsageError(stderr, "amend: unknown argument %q", a)
+		}
+	}
+
+	ws, err := os.Getwd()
+	if err != nil {
+		writeln(stderr, "gsd checkpoint: working directory could not be determined")
+		return 1
+	}
+	res := checkpoint.Amend(context.Background(), ws, req)
+	if asJSON {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		writeln(stdout, string(b))
+	} else if res.OK {
+		writeln(stdout, res.Outcome)
+		if path, _ := res.Data["amendment_path"].(string); path != "" {
+			writeln(stdout, path)
+		}
+	}
+	if !res.OK {
+		writef(stderr, "%s %s: %s\n", res.Outcome, res.Code, res.Message)
+		if res.Code == checkpoint.CodeInputAmbiguous || res.Code == checkpoint.CodeInputMissing {
+			return 2
+		}
+		return 1
+	}
+	return 0
 }
 
 func runCheckpointFinalizeMerged(args []string, stdout, stderr io.Writer) int {

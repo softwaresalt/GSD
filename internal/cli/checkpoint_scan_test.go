@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -101,6 +102,183 @@ func TestScanCLIMCPParity(t *testing.T) {
 	}
 	if !reflect.DeepEqual(cliRep, map[string]any(resp.Result.StructuredContent.Data)) {
 		t.Fatalf("CLI and MCP JSON diverge:\ncli=%v\nmcp=%v", cliRep, resp.Result.StructuredContent.Data)
+	}
+}
+
+func TestScanCommandStrictArchiveParityAndAlwaysBlockingModes(t *testing.T) {
+	ws := scanWorkspace(t, false)
+	writeFile(t, ws+"/.backlogit/archive/checkpoints/old.json",
+		`{"schema_version":1,"status":"active","resume_hint":"historical"}`)
+
+	rc, out, errs := runCmd(t, ws, "checkpoint", "scan", "--json")
+	if rc != 0 {
+		t.Fatalf("default archive mode must remain non-blocking, rc=%d stderr=%q", rc, errs)
+	}
+	var defaultRep checkpoint.Report
+	if err := json.Unmarshal([]byte(out), &defaultRep); err != nil {
+		t.Fatal(err)
+	}
+	if defaultRep.ArchivedUnresolved.Count != 1 {
+		t.Fatalf("default report missing archived unresolved evidence: %+v", defaultRep)
+	}
+
+	rc, out, errs = runCmd(t, ws, "checkpoint", "scan", "--strict-archive", "--json")
+	if rc != checkpoint.ScanExitBlocking {
+		t.Fatalf("strict archive mode must exit %d, got %d stderr=%q", checkpoint.ScanExitBlocking, rc, errs)
+	}
+	var strictRep checkpoint.Report
+	if err := json.Unmarshal([]byte(out), &strictRep); err != nil {
+		t.Fatal(err)
+	}
+	if strictRep.Blocking.Count != 1 {
+		t.Fatalf("strict report missing archive blocking record: %+v", strictRep)
+	}
+
+	reg := ops.NewRegistry()
+	if err := reg.Register(checkpoint.ScanSpec()); err != nil {
+		t.Fatal(err)
+	}
+	frame := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"checkpoint_scan","arguments":{"strict_archive":true}}}` + "\n"
+	var mcpOut, mcpErr bytes.Buffer
+	if rc := ops.ServeMCP(context.Background(), reg, strings.NewReader(frame), &mcpOut, &mcpErr, ""); rc != 0 {
+		t.Fatalf("mcp rc=%d %s", rc, mcpErr.String())
+	}
+	var resp struct {
+		Result struct {
+			StructuredContent ops.OperationResult `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(mcpOut.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	mcpData, err := json.Marshal(resp.Result.StructuredContent.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mcpRep checkpoint.Report
+	if err := json.Unmarshal(mcpData, &mcpRep); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(strictRep, mcpRep) {
+		t.Fatalf("CLI/MCP strict_archive reports differ:\ncli=%+v\nmcp=%+v", strictRep, mcpRep)
+	}
+
+	writeFile(t, ws+"/.backlogit/checkpoints/blocking.json",
+		`{"schema_version":1,"status":"active","agent":"ship","session_id":"s","phase":"p"}`)
+	if rc, _, _ := runCmd(t, ws, "checkpoint", "scan", "--json"); rc != checkpoint.ScanExitBlocking {
+		t.Fatalf("live blocking must always exit %d, got %d", checkpoint.ScanExitBlocking, rc)
+	}
+
+	t.Run("R15 amendment tamper blocks every mode", func(t *testing.T) {
+		ws := newWorkspace(t)
+		targetPath := "archive/checkpoints/terminal.json"
+		targetAbs := filepath.Join(ws, ".backlogit", filepath.FromSlash(targetPath))
+		writeFile(t, targetAbs, `{"schema_version":1,"status":"resolved","resume_hint":"original"}`+"\n")
+		applied := checkpoint.Amend(context.Background(), ws, checkpoint.AmendRequest{
+			TargetPath: targetPath,
+			Overlay:    checkpoint.AmendmentOverlay{Status: "resolved", ResumeHint: "amended"},
+			Actor:      "ship", Reason: "reviewed", Assumptions: []string{"authoritative"},
+			AppliedAtUTC: "2026-12-03T23:00:00Z", Apply: true,
+		})
+		if !applied.OK {
+			t.Fatalf("create amendment: %s", applied.Message)
+		}
+		writeFile(t, targetAbs, `{"schema_version":1,"status":"resolved","resume_hint":"tampered"}`+"\n")
+		for _, mode := range [][]string{{"--json"}, {"--strict-archive", "--json"}} {
+			rc, _, _ := runCmd(t, ws, append([]string{"checkpoint", "scan"}, mode...)...)
+			if rc != checkpoint.ScanExitBlocking {
+				t.Fatalf("R15 tamper mode %v exit=%d, want %d", mode, rc, checkpoint.ScanExitBlocking)
+			}
+		}
+	})
+}
+
+func TestCheckpointAmendLifecycleAndIntegrityCLI(t *testing.T) {
+	ws := newWorkspace(t)
+	targetPath := "archive/checkpoints/old/session.json"
+	targetAbs := filepath.Join(ws, ".backlogit", filepath.FromSlash(targetPath))
+	target := []byte(`{"schema_version":1,"status":"resolved","resume_hint":"original"}` + "\n")
+	if err := os.MkdirAll(filepath.Dir(targetAbs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(targetAbs, target, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{
+		"checkpoint", "amend", "--target", targetPath, "--status", "resolved",
+		"--actor", "ship", "--reason", "recover terminal evidence",
+		"--assumption", "target is authoritative", "--note", "reviewed",
+	}
+
+	if rc, out, errs := runCmd(t, ws, append(args, "--preview", "--json")...); rc != 0 || !strings.Contains(out, checkpoint.OutcomeAmendPreviewed) {
+		t.Fatalf("preview failed: rc=%d stdout=%q stderr=%q", rc, out, errs)
+	}
+	amendment := filepath.Join(ws, ".backlogit", "archive", "checkpoint-amendments", "old", "session.json.amendment.json")
+	if _, err := os.Stat(amendment); !os.IsNotExist(err) {
+		t.Fatalf("preview wrote amendment: %v", err)
+	}
+
+	if rc, out, errs := runCmd(t, ws, append(args, "--apply", "--json")...); rc != 0 || !strings.Contains(out, checkpoint.OutcomeAmendApplied) {
+		t.Fatalf("apply failed: rc=%d stdout=%q stderr=%q", rc, out, errs)
+	}
+	applied, err := os.ReadFile(amendment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetAfter, err := os.ReadFile(targetAbs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(target, targetAfter) {
+		t.Fatal("amend changed archived checkpoint bytes")
+	}
+
+	if rc, out, errs := runCmd(t, ws, append(args, "--apply", "--json")...); rc != 0 || !strings.Contains(out, checkpoint.OutcomeAmendNoop) {
+		t.Fatalf("idempotent apply failed: rc=%d stdout=%q stderr=%q", rc, out, errs)
+	}
+
+	supersede := append([]string{}, args...)
+	for i, arg := range supersede {
+		if arg == "recover terminal evidence" {
+			supersede[i] = "corrected terminal interpretation"
+		}
+	}
+	supersede = append(supersede, "--apply", "--supersede", "--assumption", "operator confirmed correction", "--json")
+	if rc, out, errs := runCmd(t, ws, supersede...); rc != 0 || !strings.Contains(out, checkpoint.OutcomeAmendApplied) {
+		t.Fatalf("supersede failed: rc=%d stdout=%q stderr=%q", rc, out, errs)
+	}
+	replacement, err := os.ReadFile(amendment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(applied, replacement) {
+		t.Fatal("supersede did not replace amendment")
+	}
+}
+
+func TestCheckpointMCPAllowlistBijectionRemainsCLIOnlyForAmend(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		MCPServers map[string]struct {
+			Tools []string `json:"tools"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.MCPServers["gsd"].Tools, ops.DefaultRegistry().ProjectionAllowlist(); !reflect.DeepEqual(got, want) {
+		t.Fatalf(".mcp.json tools=%v registry=%v", got, want)
+	}
+	if checkpoint.AmendSpec().MCP {
+		t.Fatal("checkpoint amend must not enter the MCP projection")
+	}
+	for _, tool := range cfg.MCPServers["gsd"].Tools {
+		if tool == "checkpoint_amend" {
+			t.Fatal(".mcp.json must not expose checkpoint amend")
+		}
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/checkpoint"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/outputshape"
 )
@@ -78,6 +79,80 @@ func TestLeaseAcquireVerifyUsageAndRecovery(t *testing.T) {
 	if string(afterBrief) != string(originalBrief) {
 		t.Fatalf("%s: resume changed brief", marker)
 	}
+}
+
+func TestScanArchiveBlockingModesAndSessionAttestation(t *testing.T) {
+	const marker = "245.010-T:TestScanArchiveBlockingModesAndSessionAttestation"
+	newResumeWorkspace := func(t *testing.T) (string, *Lease) {
+		t.Helper()
+		ws := sessionWorkspace(t)
+		lease, err := Acquire(context.Background(), ws, AcquireOptions{
+			ShipmentID: "245-S", SessionID: "checkpoint-owner", Role: RoleShip, PID: os.Getpid(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeValidCheckpoint(t, ws, "resume.json", lease.SessionID, lease.ShipmentID, RoleShip)
+		return ws, lease
+	}
+	resume := func(ws string, lease *Lease) error {
+		_, err := Resume(context.Background(), ws, ResumeOptions{
+			ShipmentID: lease.ShipmentID, SessionID: "checkpoint-resumed", Role: RoleShip,
+			PID: os.Getpid(), Checkpoint: "resume.json",
+		})
+		return err
+	}
+
+	t.Run("default archive unresolved permits attestation", func(t *testing.T) {
+		ws, lease := newResumeWorkspace(t)
+		archivePath := filepath.Join(ws, ".backlogit", "archive", "checkpoints", "old.json")
+		if err := os.MkdirAll(filepath.Dir(archivePath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(archivePath, []byte(`{"schema_version":1,"status":"active","resume_hint":"historical"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := resume(ws, lease); err != nil {
+			t.Fatalf("%s: default archive unresolved blocked resume: %v", marker, err)
+		}
+	})
+
+	t.Run("live blocking record rejects attestation", func(t *testing.T) {
+		ws, lease := newResumeWorkspace(t)
+		blocking := filepath.Join(ws, ".backlogit", "checkpoints", "blocking.json")
+		if err := os.WriteFile(blocking, []byte(`{"schema_version":1,"status":"active"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		requireLeaseCode(t, resume(ws, lease), SessionCheckpointAttestFailed, marker)
+	})
+
+	t.Run("archive amendment R15 tamper rejects attestation", func(t *testing.T) {
+		ws, lease := newResumeWorkspace(t)
+		targetPath := "archive/checkpoints/terminal.json"
+		target := filepath.Join(ws, ".backlogit", filepath.FromSlash(targetPath))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		original := []byte(`{"schema_version":1,"status":"resolved","resume_hint":"terminal"}` + "\n")
+		if err := os.WriteFile(target, original, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		applied := checkpoint.Amend(context.Background(), ws, checkpoint.AmendRequest{
+			TargetPath: targetPath,
+			Overlay: checkpoint.AmendmentOverlay{
+				Status: "resolved", ResumeHint: "amended",
+			},
+			Actor: "ship", Reason: "recover terminal evidence", Assumptions: []string{"reviewed"},
+			Evidence: "operator review", AppliedAtUTC: "2026-12-03T23:00:00Z", Apply: true,
+		})
+		if !applied.OK {
+			t.Fatalf("%s: create amendment: %s", marker, applied.Message)
+		}
+		if err := os.WriteFile(target, []byte(`{"schema_version":1,"status":"resolved","resume_hint":"tampered"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		requireLeaseCode(t, resume(ws, lease), SessionCheckpointAttestFailed, marker)
+	})
 }
 
 func TestLeaseAdmissionReasonCodesAndPIDValidation(t *testing.T) {
