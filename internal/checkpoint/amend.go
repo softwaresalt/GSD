@@ -437,7 +437,7 @@ func countPairedDispositionSidecars(root, checkpointPath string) (int, error) {
 			data: checkpointData, hash: sha256Hex(checkpointData), size: int64(len(checkpointData)),
 		}},
 	}
-	count := 0
+	sidecars := make([]sidecarPairCandidate, 0)
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -451,12 +451,10 @@ func countPairedDispositionSidecars(root, checkpointPath string) (int, error) {
 		if err != nil {
 			return 0, fmt.Errorf("sibling sidecar %q cannot be read: %w", sibling, err)
 		}
-		pairedPath, _, err := resolveSidecarCheckpointPair(sibling, data, []sidecarTargetCandidate{candidate})
-		if err == nil && pairedPath == checkpointPath {
-			count++
-		}
+		sidecars = append(sidecars, sidecarPairCandidate{Path: sibling, Data: data})
 	}
-	return count, nil
+	groups := pairedDispositionSidecarGroups(sidecars, []sidecarTargetCandidate{candidate})
+	return len(groups[strings.ToLower(checkpointPath)]), nil
 }
 
 func readAmendTarget(root, rel string) ([]byte, error) {

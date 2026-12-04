@@ -459,6 +459,43 @@ func TestCASWriteSingleTargetRollsBackTransientPostRenameCaptureFailure(t *testi
 	}
 }
 
+func TestCASWritePostRenameCaptureFailurePreservesCommittedWriteClassification(t *testing.T) {
+	root, rel := t.TempDir(), "doc.md"
+	original := []byte("original")
+	writeCASFixture(t, root, rel, original)
+	oldAfter := testHookAfterCASRename
+	oldCapture := testHookCaptureFilePreState
+	oldSync := syncParentDir
+	t.Cleanup(func() {
+		testHookAfterCASRename = oldAfter
+		testHookCaptureFilePreState = oldCapture
+		syncParentDir = oldSync
+	})
+	failCapture := false
+	syncParentDir = func(string) error { return ErrAtomicWriteParentSync }
+	testHookAfterCASRename = func(path string) error {
+		if filepath.ToSlash(path) == rel {
+			failCapture = true
+		}
+		return nil
+	}
+	captureErr := errors.New("injected post-rename capture failure")
+	testHookCaptureFilePreState = func(path string) error {
+		if failCapture && path == rel {
+			failCapture = false
+			return captureErr
+		}
+		return nil
+	}
+
+	_, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
+		return []byte("replacement"), nil
+	})
+	if !errors.Is(err, ErrAtomicWriteParentSync) || !errors.Is(err, captureErr) {
+		t.Fatalf("post-rename capture obscured joined classifications: %v", err)
+	}
+}
+
 func TestCASWriteSingleTargetDigestMismatchRefusesForeignBytes(t *testing.T) {
 	root, rel := t.TempDir(), "doc.md"
 	original := []byte("original")
@@ -472,12 +509,14 @@ func TestCASWriteSingleTargetDigestMismatchRefusesForeignBytes(t *testing.T) {
 		}
 		return nil
 	}
-
 	_, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
 		return []byte("replacement"), nil
 	})
 	if err == nil || !strings.Contains(err.Error(), "validated candidate") {
 		t.Fatalf("digest mismatch was not fail-closed: %v", err)
+	}
+	if !errors.Is(err, ErrCASRollbackTerminal) {
+		t.Fatalf("refused rollback was not terminal: %v", err)
 	}
 	if got := readCASFixture(t, root, rel); !bytes.Equal(got, foreign) {
 		t.Fatalf("rollback overwrote foreign post-rename bytes: %q", got)

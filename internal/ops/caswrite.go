@@ -959,6 +959,9 @@ func casBatch(ctx context.Context, root string, targets []string, cfg CASBackoff
 		if err == nil {
 			return nil
 		}
+		if errors.Is(err, ErrCASRollbackTerminal) {
+			return err
+		}
 		if !errors.Is(err, ErrRecordingActive) && !errors.Is(err, ErrCASConflict) {
 			return err
 		}
@@ -1020,7 +1023,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 	defer func() {
 		for i := len(locks) - 1; i >= 0; i-- {
 			if releaseErr := locks[i].release(); releaseErr != nil {
-				err = fmt.Errorf("CAS lock release failed: %v; operation: %v", releaseErr, err)
+				err = fmt.Errorf("CAS lock release failed: %v; operation: %w", releaseErr, err)
 			}
 		}
 	}()
@@ -1093,28 +1096,35 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 		}
 	}()
 	rollback := func(cause error) error {
+		terminal := func(message string, rollbackErr error) error {
+			joined := errors.Join(ErrCASRollbackTerminal, cause)
+			if rollbackErr != nil {
+				joined = errors.Join(joined, rollbackErr)
+			}
+			return fmt.Errorf("%s: %w", message, joined)
+		}
 		for i := len(written) - 1; i >= 0; i-- {
 			name := written[i]
 			current, e := captureFilePreState(root, name, cfg.MaxReadBytes)
 			if e != nil {
-				return fmt.Errorf("CAS rollback snapshot failed for %q: %w", name, errors.Join(cause, e))
+				return terminal(fmt.Sprintf("CAS rollback snapshot failed for %q", name), e)
 			}
 			expectedPost, published := post[name]
 			if !published {
 				expectedSum := sha256.Sum256(normalizedCandidates[name])
 				if !current.Exists || current.SHA256Hex != hex.EncodeToString(expectedSum[:]) {
-					return fmt.Errorf("CAS rollback refused target %q whose post-rename bytes are not the validated candidate: %w", name, cause)
+					return terminal(fmt.Sprintf("CAS rollback refused target %q whose post-rename bytes are not the validated candidate", name), nil)
 				}
 				expectedPost = current
 			}
 			if !sameCAS(current, expectedPost) {
-				return fmt.Errorf("CAS rollback refused changed target %q: %w", name, errors.Join(cause, e))
+				return terminal(fmt.Sprintf("CAS rollback refused changed target %q", name), nil)
 			}
 			rollbackExpected := make(map[string]FilePreState, len(allOrder))
 			for _, currentName := range allOrder {
 				currentState, currentErr := captureFilePreState(root, currentName, cfg.MaxReadBytes)
 				if currentErr != nil {
-					return fmt.Errorf("CAS rollback snapshot failed for %q: %w", name, errors.Join(cause, currentErr))
+					return terminal(fmt.Sprintf("CAS rollback snapshot failed for %q", name), currentErr)
 				}
 				rollbackExpected[currentName] = currentState
 			}
@@ -1146,7 +1156,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 				}
 			}
 			if e != nil {
-				return fmt.Errorf("CAS rollback failed for %q: %w", name, errors.Join(cause, e))
+				return terminal(fmt.Sprintf("CAS rollback failed for %q", name), e)
 			}
 		}
 		return cause
@@ -1184,11 +1194,11 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 		}
 		current, e := captureFilePreState(root, name, cfg.MaxReadBytes)
 		if e != nil {
-			return rollback(fmt.Errorf("CAS post-write verification failed for %q: %w", name, e))
+			return rollback(errors.Join(writeErr, fmt.Errorf("CAS post-write verification failed for %q: %w", name, e)))
 		}
 		sum := sha256.Sum256(normalizedCandidates[name])
 		if current.SHA256Hex != hex.EncodeToString(sum[:]) {
-			return rollback(errors.New("CAS post-write digest mismatch"))
+			return rollback(errors.Join(writeErr, errors.New("CAS post-write digest mismatch")))
 		}
 		post[name] = current
 		if !singleTargetPublished {

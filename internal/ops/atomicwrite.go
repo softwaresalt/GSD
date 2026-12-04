@@ -26,6 +26,10 @@ var ErrAtomicWriteParentSync = errors.New("atomic write committed rename but par
 // destination before a later verification or durability step failed.
 var ErrAtomicWriteCommitted = errors.New("atomic write committed rename")
 
+// ErrCASRollbackTerminal reports that a CAS publication could not be safely
+// restored and must not be retried from a fresh, potentially foreign snapshot.
+var ErrCASRollbackTerminal = errors.New("CAS rollback is terminal")
+
 // ManagedTextClass classifies a workspace path/sample for newline and BOM handling.
 type ManagedTextClass string
 

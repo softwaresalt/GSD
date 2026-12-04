@@ -809,9 +809,29 @@ func classifySidecars(workspace string, artifacts []scanArtifact, targets map[st
 	failures := make(map[string]bool)
 	candidates := make([]sidecarTargetCandidate, 0, len(targets))
 	for _, target := range targets {
-		if target != nil && target.artifact != nil && target.artifact.recordType == RecordTypeCheckpoint {
+		if isSidecarTargetCandidate(target) {
 			candidates = append(candidates, sidecarTargetCandidate{Path: target.artifact.id, Target: target})
 		}
+	}
+	sidecars := make([]sidecarPairCandidate, 0)
+	for index := range artifacts {
+		artifact := &artifacts[index]
+		if artifact.area == scanArchive && artifact.recordType == RecordTypeDispositionSidecar {
+			sidecars = append(sidecars, sidecarPairCandidate{Path: artifact.id, Data: artifact.data})
+		}
+	}
+	duplicateSidecars := groupedDuplicateDispositionSidecars(sidecars, candidates)
+	appendResult := func(result SidecarResult) {
+		if duplicateSidecars[result.File] {
+			result.Blocking = true
+			result.Reason = "multiple disposition sidecars are paired with one checkpoint target"
+		}
+		if result.Blocking {
+			result.EffectiveDisposition = result.Disposition
+			result.EffectiveAmendment = nil
+			failures[result.File] = true
+		}
+		results = append(results, result)
 	}
 	for index := range artifacts {
 		artifact := &artifacts[index]
@@ -823,16 +843,15 @@ func classifySidecars(workspace string, artifacts []scanArtifact, targets map[st
 		if artifact.forced != nil || pairErr != nil || target == nil || target.artifact.forced != nil {
 			result.Blocking = true
 			result.Reason = "disposition sidecar is unreadable or has no regular target"
-			results = append(results, result)
-			failures[artifact.id] = true
+			appendResult(result)
 			continue
 		}
 		out := ValidateDispositionSidecarForWorkspace(workspace, artifact.data)
 		if out.Blocking {
 			result.Blocking = true
 			result.Reason = "disposition sidecar fails schema validation"
-			results = append(results, result)
-			failures[artifact.id] = true
+			result.Disposition = out.NormalizedStatus
+			appendResult(result)
 			continue
 		}
 
@@ -840,8 +859,7 @@ func classifySidecars(workspace string, artifacts []scanArtifact, targets map[st
 		if err != nil {
 			result.Blocking = true
 			result.Reason = "disposition sidecar cannot be decoded"
-			results = append(results, result)
-			failures[artifact.id] = true
+			appendResult(result)
 			continue
 		}
 		hashes := []string{sidecar.OriginalSHA256, sidecar.SHA256}
@@ -875,28 +893,7 @@ func classifySidecars(workspace string, artifacts []scanArtifact, targets map[st
 				}
 			}
 		}
-		if result.Blocking {
-			failures[artifact.id] = true
-		}
-		results = append(results, result)
-	}
-	seenTargets := make(map[string][]int)
-	for index := range results {
-		if results[index].TargetPath != "" {
-			seenTargets[strings.ToLower(results[index].TargetPath)] = append(seenTargets[strings.ToLower(results[index].TargetPath)], index)
-		}
-	}
-	for _, indexes := range seenTargets {
-		if len(indexes) < 2 {
-			continue
-		}
-		for _, index := range indexes {
-			results[index].Blocking = true
-			results[index].Reason = "multiple disposition sidecars are paired with one checkpoint target"
-			results[index].EffectiveDisposition = results[index].Disposition
-			results[index].EffectiveAmendment = nil
-			failures[results[index].File] = true
-		}
+		appendResult(result)
 	}
 	return results, failures
 }
@@ -942,6 +939,49 @@ type dispositionSidecarPair struct {
 type sidecarTargetCandidate struct {
 	Path   string
 	Target *scanTarget
+}
+
+type sidecarPairCandidate struct {
+	Path string
+	Data []byte
+}
+
+func isSidecarTargetCandidate(target *scanTarget) bool {
+	return target != nil && target.artifact != nil &&
+		target.artifact.recordType == RecordTypeCheckpoint
+}
+
+func groupedDuplicateDispositionSidecars(sidecars []sidecarPairCandidate, candidates []sidecarTargetCandidate) map[string]bool {
+	paired := pairedDispositionSidecarGroups(sidecars, candidates)
+	duplicates := make(map[string]bool)
+	for _, paths := range paired {
+		if len(paths) < 2 {
+			continue
+		}
+		for _, sidecarPath := range paths {
+			duplicates[sidecarPath] = true
+		}
+	}
+	return duplicates
+}
+
+func pairedDispositionSidecarGroups(sidecars []sidecarPairCandidate, candidates []sidecarTargetCandidate) map[string][]string {
+	filtered := make([]sidecarTargetCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if isSidecarTargetCandidate(candidate.Target) {
+			filtered = append(filtered, candidate)
+		}
+	}
+	paired := make(map[string][]string)
+	for _, sidecar := range sidecars {
+		targetPath, _, err := resolveSidecarCheckpointPair(sidecar.Path, sidecar.Data, filtered)
+		if err != nil {
+			continue
+		}
+		key := strings.ToLower(targetPath)
+		paired[key] = append(paired[key], sidecar.Path)
+	}
+	return paired
 }
 
 func decodeDispositionSidecarPair(data []byte) (dispositionSidecarPair, error) {

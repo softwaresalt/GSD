@@ -670,6 +670,45 @@ func TestCycle3SharedSidecarPairingRejectsMultiplicityAndProjectsAmendment(t *te
 	}
 }
 
+func TestCycle6DuplicateSidecarGroupingIncludesSchemaInvalidSibling(t *testing.T) {
+	ws := t.TempDir()
+	root := filepath.Join(ws, ".backlogit")
+	checkpointPath := "archive/checkpoints/Folded.json"
+	checkpoint := []byte(`{"schema_version":1,"status":"resolved","resume_hint":"done"}`)
+	writeAt(t, filepath.Join(root, filepath.FromSlash(checkpointPath)), string(checkpoint))
+	valid := fmt.Sprintf(
+		`{"target_path":%q,"disposition":"retain","reason":"r","actor":"ship","timestamp":"2026-12-03T00:00:00Z","original_sha256":%q}`,
+		strings.ToLower(checkpointPath), sha256Hex(checkpoint),
+	)
+	writeAt(t, filepath.Join(root, "archive", "checkpoints", "Folded.disposition.json"), valid)
+	writeAt(t, filepath.Join(root, "archive", "checkpoints", "Folded.json.disposition.json"),
+		strings.Replace(valid, `"disposition":"retain"`, `"disposition":"not-a-disposition"`, 1))
+
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Sidecars) != 2 || rep.ExitCode() == 0 {
+		t.Fatalf("schema-invalid sibling was not grouped: %+v", rep.Sidecars)
+	}
+	for _, sidecar := range rep.Sidecars {
+		if !sidecar.Blocking || !strings.Contains(sidecar.Reason, "multiple disposition sidecars") ||
+			sidecar.EffectiveAmendment != nil || sidecar.EffectiveDisposition != sidecar.Disposition {
+			t.Fatalf("duplicate sidecar projection is inconsistent: %+v", sidecar)
+		}
+	}
+
+	result := Amend(t.Context(), ws, AmendRequest{
+		TargetPath: "archive/checkpoints/Folded.disposition.json",
+		Overlay:    AmendmentOverlay{Status: "resolved"},
+		Actor:      "ship", Reason: "duplicate invalid sibling", Assumptions: []string{"must fail closed"},
+		AppliedAtUTC: "2026-12-03T23:00:30Z", Apply: true,
+	})
+	if result.OK || !strings.Contains(result.Message, "multiple disposition sidecars") {
+		t.Fatalf("amend disagreed with scan duplicate grouping: %+v", result)
+	}
+}
+
 func TestCycle4BlockingSidecarIntegrityWithholdsEffectiveAmendment(t *testing.T) {
 	ws := t.TempDir()
 	root := filepath.Join(ws, ".backlogit")
