@@ -1,0 +1,628 @@
+package checkpoint
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	pathpkg "path"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/softwaresalt/GSD/internal/backlogroot"
+	"github.com/softwaresalt/GSD/internal/jsonschema"
+	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/schemas"
+)
+
+const (
+	OutcomeAmendPreviewed = "CHECKPOINT_AMEND_PREVIEWED"
+	OutcomeAmendApplied   = "CHECKPOINT_AMEND_APPLIED"
+	OutcomeAmendNoop      = "CHECKPOINT_AMEND_NOOP"
+
+	amendmentSchemaRel = "checkpoint-amendment/1.0.0.schema.json"
+)
+
+var errAmendNoop = errors.New("checkpoint amendment is already identical")
+
+// AmendmentOverlay is the terminal compatibility projection authored by Amend.
+type AmendmentOverlay struct {
+	Status     string         `json:"status"`
+	Agent      string         `json:"agent,omitempty"`
+	SessionID  string         `json:"session_id,omitempty"`
+	Phase      string         `json:"phase,omitempty"`
+	Context    map[string]any `json:"context,omitempty"`
+	Progress   map[string]any `json:"progress,omitempty"`
+	ResumeHint string         `json:"resume_hint,omitempty"`
+	Provenance map[string]any `json:"provenance,omitempty"`
+}
+
+// AmendmentRecord is the append-only record written beside archived checkpoints.
+type AmendmentRecord struct {
+	SchemaID                  string           `json:"schema_id"`
+	SchemaVersion             string           `json:"schema_version"`
+	TargetPath                string           `json:"target_path"`
+	TargetSHA256              string           `json:"target_sha256"`
+	TargetRecordType          string           `json:"target_record_type"`
+	SourceSchemaID            string           `json:"source_schema_id"`
+	TargetCompatibilityView   string           `json:"target_compatibility_view"`
+	Overlay                   AmendmentOverlay `json:"overlay"`
+	Assumptions               []string         `json:"assumptions"`
+	Evidence                  string           `json:"evidence"`
+	Actor                     string           `json:"actor"`
+	AppliedAtUTC              string           `json:"applied_at_utc"`
+	Reason                    string           `json:"reason"`
+	Note                      string           `json:"note,omitempty"`
+	ProducerGeneration        string           `json:"producer_generation,omitempty"`
+	SupersedesAmendmentSHA256 string           `json:"supersedes_amendment_sha256,omitempty"`
+}
+
+// AmendRequest contains the guarded amendment authoring inputs.
+type AmendRequest struct {
+	TargetPath   string
+	Overlay      AmendmentOverlay
+	Actor        string
+	Reason       string
+	Assumptions  []string
+	Evidence     string
+	Note         string
+	AppliedAtUTC string
+	Preview      bool
+	Apply        bool
+	Supersede    bool
+}
+
+// Amend previews or atomically applies an amendment without changing its target.
+func Amend(ctx context.Context, workspace string, req AmendRequest) ops.OperationResult {
+	if req.Preview == req.Apply {
+		return refuse(CodeInputAmbiguous, "supply exactly one of preview and apply")
+	}
+	if req.Supersede && !req.Apply {
+		return refuse(CodeInputAmbiguous, "supersede is valid only when apply is enabled")
+	}
+	if strings.TrimSpace(req.Actor) == "" || strings.TrimSpace(req.Reason) == "" {
+		return refuse(CodeInputMissing, "actor and reason are required")
+	}
+	if len(req.Assumptions) == 0 {
+		return refuse(CodeInputMissing, "at least one assumption is required")
+	}
+	for _, assumption := range req.Assumptions {
+		if strings.TrimSpace(assumption) == "" {
+			return refuse(CodeInputMissing, "assumptions must not be empty")
+		}
+	}
+	if !IsTerminalStatus(req.Overlay.Status) {
+		return refuse(string(TokenAmendmentIntegrityFailed), "overlay status must be terminal")
+	}
+	targetRel, rel, err := canonicalAmendmentTarget(req.TargetPath)
+	if err != nil {
+		return refuse(CodePathRejected, "%v", err)
+	}
+	root, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return refuse(CodePathRejected, "checkpoint store unavailable: %v", err)
+	}
+	targetData, err := readAmendTarget(root, rel)
+	if err != nil {
+		return refuse(CodePathRejected, "target rejected: %v", err)
+	}
+	targetHash := sha256Hex(targetData)
+
+	recordType, sourceSchema, compatView, err := classifyAmendTarget(req.TargetPath, targetData)
+	if err != nil {
+		return refuse(string(TokenAmendmentIntegrityFailed), "target cannot be amended: %v", err)
+	}
+	appliedAt, err := resolveAppliedAt(req.AppliedAtUTC)
+	if err != nil {
+		return refuse(string(TokenAmendmentIntegrityFailed), "applied_at_utc is invalid: %v", err)
+	}
+	record := AmendmentRecord{
+		SchemaID:                "checkpoint-amendment",
+		SchemaVersion:           "1.0.0",
+		TargetPath:              req.TargetPath,
+		TargetSHA256:            targetHash,
+		TargetRecordType:        string(recordType),
+		SourceSchemaID:          string(sourceSchema),
+		TargetCompatibilityView: string(compatView),
+		Overlay:                 req.Overlay,
+		Assumptions:             append([]string(nil), req.Assumptions...),
+		Evidence:                req.Evidence,
+		Actor:                   req.Actor,
+		AppliedAtUTC:            appliedAt,
+		Reason:                  req.Reason,
+		Note:                    req.Note,
+	}
+	amendmentRel := pathpkg.Join("archive", "checkpoint-amendments", targetRel+".amendment.json")
+	if _, err := encodeAndValidateAmendment(workspace, record); err != nil {
+		return refuse(string(TokenAmendmentIntegrityFailed), "authored amendment is invalid: %v", err)
+	}
+	if err := inspectOutputPath(root, amendmentRel, req.Apply); err != nil {
+		return refuse(CodePathRejected, "amendment output rejected: %v", err)
+	}
+
+	evaluate := func(existing []byte, exists bool) ([]byte, bool, error) {
+		candidate := record
+		if exists {
+			existingRecord, err := decodeAndValidateAmendment(workspace, req.TargetPath, existing)
+			if err != nil {
+				return nil, false, fmt.Errorf("existing amendment is invalid: %w", err)
+			}
+			if existingRecord.TargetSHA256 != targetHash {
+				return nil, false, errors.New("existing amendment is bound to different target bytes")
+			}
+			if req.AppliedAtUTC == "" {
+				candidate.AppliedAtUTC = existingRecord.AppliedAtUTC
+			}
+			candidate.SupersedesAmendmentSHA256 = existingRecord.SupersedesAmendmentSHA256
+			if reflect.DeepEqual(candidate, existingRecord) {
+				return append([]byte(nil), existing...), true, nil
+			}
+			if !req.Supersede {
+				return nil, false, errors.New("different amendment already exists; supersede is required")
+			}
+			candidate.AppliedAtUTC = appliedAt
+			candidate.SupersedesAmendmentSHA256 = sha256Hex(existing)
+		}
+		encoded, err := encodeAndValidateAmendment(workspace, candidate)
+		if err != nil {
+			return nil, false, err
+		}
+		return encoded, false, nil
+	}
+
+	if req.Preview {
+		existing, exists, err := readOptionalAmendment(root, amendmentRel)
+		if err != nil {
+			return refuse(CodePathRejected, "existing amendment rejected: %v", err)
+		}
+		encoded, noop, err := evaluate(existing, exists)
+		if err != nil {
+			return refuse(string(TokenAmendmentIntegrityFailed), "%v", err)
+		}
+		data, err := amendmentResultData(req.TargetPath, amendmentRel, encoded, targetHash, noop)
+		if err != nil {
+			return refuse(string(TokenAmendmentIntegrityFailed), "preview result encoding failed: %v", err)
+		}
+		outcome := OutcomeAmendPreviewed
+		return ops.OperationResult{Outcome: outcome, OK: true, Message: "preview completed without disk writes", Data: data}
+	}
+
+	noop := false
+	var encoded []byte
+	casResult, err := ops.CASWriteWithBackoff(ctx, root, amendmentRel, ops.CASBackoffConfig{}, func(pre ops.FilePreState) ([]byte, error) {
+		if pre.Size > scanLimits.MaxBytes {
+			return nil, fmt.Errorf("existing amendment exceeds the %d-byte bound", scanLimits.MaxBytes)
+		}
+		var err error
+		encoded, noop, err = evaluate(pre.RawBytes, pre.Exists)
+		if err != nil {
+			return nil, err
+		}
+		if noop {
+			return nil, errAmendNoop
+		}
+		return encoded, nil
+	})
+	if errors.Is(err, errAmendNoop) {
+		data, resultErr := amendmentResultData(req.TargetPath, amendmentRel, encoded, targetHash, true)
+		if resultErr != nil {
+			return refuse(string(TokenAmendmentIntegrityFailed), "idempotent result encoding failed: %v", resultErr)
+		}
+		return ops.OperationResult{Outcome: OutcomeAmendNoop, OK: true, Message: "identical amendment already exists", Data: data}
+	}
+	if err != nil {
+		return refuse(string(TokenAmendmentIntegrityFailed), "amendment apply failed: %v", err)
+	}
+	after, err := readAmendTarget(root, amendmentRel)
+	if err != nil || sha256Hex(after) != casResult.SHA256Hex {
+		return refuse(string(TokenAmendmentIntegrityFailed), "amendment post-write verification failed")
+	}
+	if got, err := readAmendTarget(root, rel); err != nil || !reflect.DeepEqual(got, targetData) {
+		return refuse(string(TokenAmendmentIntegrityFailed), "target bytes changed during amendment")
+	}
+	data, err := amendmentResultData(req.TargetPath, amendmentRel, after, targetHash, false)
+	if err != nil {
+		return refuse(string(TokenAmendmentIntegrityFailed), "applied result encoding failed: %v", err)
+	}
+	return ops.OperationResult{Outcome: OutcomeAmendApplied, OK: true, Message: "append-only amendment applied atomically", Data: data}
+}
+
+func canonicalAmendmentTarget(target string) (string, string, error) {
+	slash := filepath.ToSlash(target)
+	if target == "" || strings.Contains(target, `\`) || strings.HasPrefix(target, "/") || filepath.IsAbs(target) ||
+		slash != target || pathpkg.Clean(slash) != slash || !strings.HasPrefix(slash, "archive/checkpoints/") {
+		return "", "", errors.New("target must be a canonical archive/checkpoints/ path")
+	}
+	rel := strings.TrimPrefix(slash, "archive/checkpoints/")
+	if rel == "" || rel == "." || strings.HasPrefix(rel, "../") || rel == ".." {
+		return "", "", errors.New("target path is empty or escapes archive/checkpoints")
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if unsafePortablePathComponent(part) {
+			return "", "", errors.New("target path contains a non-portable path component")
+		}
+	}
+	return rel, slash, nil
+}
+
+func classifyAmendTarget(targetPath string, data []byte) (RecordType, SchemaID, CompatibilityState, error) {
+	recordType := ClassifyRecordType(targetPath)
+	switch recordType {
+	case RecordTypeCheckpoint:
+		out := ClassifyBytes(data, OriginHistorical)
+		if !IsTerminalStatus(out.NormalizedStatus) || out.SchemaID == SchemaUnknown {
+			return "", "", "", errors.New("target is not a recognized terminal checkpoint")
+		}
+		return recordType, out.SchemaID, CompatArchivedValid, nil
+	case RecordTypeDispositionSidecar:
+		out := ValidateDispositionSidecar(data)
+		if !out.Blocking && (out.NormalizedStatus == "resolve") {
+			return recordType, out.SchemaID, CompatArchivedValid, nil
+		}
+		return "", "", "", errors.New("disposition sidecar is not terminally resolved")
+	default:
+		return "", "", "", errors.New("target record type is not amendable")
+	}
+}
+
+func readAmendTarget(root, rel string) ([]byte, error) {
+	if _, err := ops.ResolveContainedPath(root, rel); err != nil {
+		return nil, err
+	}
+	st, err := inspectExistingFilePath(root, rel)
+	if err != nil {
+		return nil, err
+	}
+	if st.Size() > scanLimits.MaxBytes {
+		return nil, fmt.Errorf("target exceeds the %d-byte bound before hashing", scanLimits.MaxBytes)
+	}
+	abs := filepath.Join(root, filepath.FromSlash(rel))
+	f, err := os.Open(abs)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(st, opened) {
+		return nil, errors.New("target changed between inspection and open")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, scanLimits.MaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > scanLimits.MaxBytes {
+		return nil, fmt.Errorf("target exceeds the %d-byte bound before hashing", scanLimits.MaxBytes)
+	}
+	after, err := f.Stat()
+	if err != nil || !os.SameFile(st, after) || st.Size() != after.Size() || !st.ModTime().Equal(after.ModTime()) {
+		return nil, errors.New("target changed while it was being read")
+	}
+	return data, nil
+}
+
+func inspectExistingFilePath(root, rel string) (fs.FileInfo, error) {
+	parts, err := safeSlashSegments(rel)
+	if err != nil {
+		return nil, err
+	}
+	cur := root
+	for _, part := range parts {
+		cur = filepath.Join(cur, part)
+		st, err := os.Lstat(cur)
+		if err != nil {
+			return nil, err
+		}
+		if backlogroot.IsSymlinkOrReparsePoint(cur) || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return nil, errors.New("a symlink, junction, or reparse-point component is forbidden")
+		}
+		if part != parts[len(parts)-1] && !st.IsDir() {
+			return nil, errors.New("a target ancestor is not a directory")
+		}
+		if part == parts[len(parts)-1] {
+			if !st.Mode().IsRegular() {
+				return nil, errors.New("target is not a regular file")
+			}
+			return st, nil
+		}
+	}
+	return nil, errors.New("empty path")
+}
+
+func inspectOutputPath(root, rel string, create bool) error {
+	if _, err := ops.ResolveContainedPath(root, rel); err != nil {
+		return err
+	}
+	parts, err := safeSlashSegments(rel)
+	if err != nil {
+		return err
+	}
+	cur := root
+	for index, part := range parts {
+		cur = filepath.Join(cur, part)
+		st, err := os.Lstat(cur)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			if !create {
+				return nil
+			}
+			if index == len(parts)-1 {
+				return nil
+			}
+			if err := os.Mkdir(cur, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			st, err = os.Lstat(cur)
+			if err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		}
+		if backlogroot.IsSymlinkOrReparsePoint(cur) || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return errors.New("a symlink, junction, or reparse-point component is forbidden")
+		}
+		if index < len(parts)-1 && !st.IsDir() {
+			return errors.New("an output ancestor is not a directory")
+		}
+		if index == len(parts)-1 && !st.Mode().IsRegular() {
+			return errors.New("existing amendment is not a regular file")
+		}
+	}
+	return nil
+}
+
+func safeSlashSegments(rel string) ([]string, error) {
+	if rel == "" || filepath.IsAbs(rel) || strings.Contains(rel, `\`) || pathpkg.Clean(rel) != rel {
+		return nil, errors.New("path is not a safe relative slash path")
+	}
+	parts := strings.Split(rel, "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." || unsafePortablePathComponent(part) {
+			return nil, errors.New("path contains an unsafe segment")
+		}
+	}
+	return parts, nil
+}
+
+func unsafePortablePathComponent(component string) bool {
+	if strings.ContainsRune(component, ':') || strings.HasSuffix(component, ".") || strings.HasSuffix(component, " ") {
+		return true
+	}
+	stem := component
+	if index := strings.IndexByte(stem, '.'); index >= 0 {
+		stem = stem[:index]
+	}
+	stem = strings.ToUpper(strings.TrimSpace(stem))
+	if stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" {
+		return true
+	}
+	return len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) &&
+		stem[3] >= '1' && stem[3] <= '9'
+}
+
+func readOptionalAmendment(root, rel string) ([]byte, bool, error) {
+	st, err := inspectExistingFilePath(root, rel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if st.Size() > scanLimits.MaxBytes {
+		return nil, false, fmt.Errorf("existing amendment exceeds the %d-byte bound", scanLimits.MaxBytes)
+	}
+	data, err := readAmendTarget(root, rel)
+	return data, true, err
+}
+
+func loadCatalogSchema(workspace, relSchemaPath string) ([]byte, error) {
+	rel := filepath.ToSlash(relSchemaPath)
+	rel = strings.TrimPrefix(rel, "checkpoints/")
+	segments, err := safeSlashSegments(rel)
+	if err != nil {
+		return nil, fmt.Errorf("schema path: %w", err)
+	}
+	absWS, err := filepath.Abs(workspace)
+	if err != nil {
+		return nil, err
+	}
+	parts := append([]string{".gsd", "schemas", "checkpoints"}, segments...)
+	candidate := filepath.Join(append([]string{absWS}, parts...)...)
+	if _, err := ops.ResolveContainedPath(absWS, candidate); err != nil {
+		return nil, err
+	}
+	cur := absWS
+	for _, part := range parts {
+		cur = filepath.Join(cur, part)
+		st, err := os.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			return fs.ReadFile(schemas.CheckpointSchemasFS, pathpkg.Join("checkpoints", rel))
+		}
+		if err != nil {
+			return nil, err
+		}
+		if backlogroot.IsSymlinkOrReparsePoint(cur) || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return nil, fmt.Errorf("schema catalog component %q is a symlink or reparse point", part)
+		}
+	}
+	st, err := os.Lstat(cur)
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, errors.New("pinned schema catalog entry is not a regular file")
+	}
+	if st.Size() > scanLimits.MaxBytes {
+		return nil, errors.New("pinned schema catalog entry is oversized")
+	}
+	f, err := os.Open(cur)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(st, opened) {
+		return nil, errors.New("pinned schema catalog changed between inspection and open")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, scanLimits.MaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > scanLimits.MaxBytes {
+		return nil, errors.New("pinned schema catalog entry is oversized")
+	}
+	return data, nil
+}
+
+func validateCatalogRecord(workspace, relSchemaPath string, data []byte) error {
+	if int64(len(data)) > scanLimits.MaxBytes {
+		return errors.New("record exceeds the schema validation size bound")
+	}
+	if _, dup := firstDuplicateKey(data); dup {
+		return errors.New("record contains a duplicate key")
+	}
+	var instance any
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&instance); err != nil {
+		return fmt.Errorf("record is not valid JSON: %w", err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return errors.New("record contains trailing JSON")
+	}
+	schemaData, err := loadCatalogSchema(workspace, relSchemaPath)
+	if err != nil {
+		return fmt.Errorf("load schema: %w", err)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(schemaData, &schema); err != nil {
+		return fmt.Errorf("decode schema: %w", err)
+	}
+	if validation := jsonschema.Validate(schema, instance); len(validation) != 0 {
+		return fmt.Errorf("record does not satisfy %s: %s", relSchemaPath, validation[0].Path)
+	}
+	return nil
+}
+
+func encodeAndValidateAmendment(workspace string, record AmendmentRecord) ([]byte, error) {
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	data = append(data, '\n')
+	if err := validateCatalogRecord(workspace, amendmentSchemaRel, data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func decodeAndValidateAmendment(workspace, targetPath string, data []byte) (AmendmentRecord, error) {
+	var record AmendmentRecord
+	if err := validateCatalogRecord(workspace, amendmentSchemaRel, data); err != nil {
+		return record, err
+	}
+	if err := json.Unmarshal(data, &record); err != nil {
+		return record, err
+	}
+	_, expectedPath, err := canonicalAmendmentTarget(record.TargetPath)
+	if err != nil || expectedPath != targetPath {
+		return record, errors.New("amendment target_path does not match its target")
+	}
+	return record, nil
+}
+
+func resolveAppliedAt(raw string) (string, error) {
+	if raw == "" {
+		return time.Now().UTC().Format(time.RFC3339), nil
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasSuffix(raw, "Z") || parsed.Location() != time.UTC {
+		return "", errors.New("timestamp must use the UTC Z suffix")
+	}
+	return raw, nil
+}
+
+func amendmentResultData(targetPath, amendmentPath string, encoded []byte, targetHash string, noop bool) (map[string]any, error) {
+	var record AmendmentRecord
+	if err := json.Unmarshal(encoded, &record); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"target_path":       targetPath,
+		"target_sha256":     targetHash,
+		"amendment_path":    amendmentPath,
+		"amendment_sha256":  sha256Hex(encoded),
+		"amendment":         record,
+		"canonical_overlay": record.Overlay,
+		"noop":              noop,
+	}, nil
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// AmendSpec is the CLI-only guarded checkpoint amendment operation.
+func AmendSpec() ops.OperationSpec {
+	return ops.OperationSpec{
+		Namespace:   "checkpoint",
+		Name:        "amend",
+		Description: "Preview or apply an append-only amendment to an archived terminal checkpoint.",
+		Params: []ops.ParamSpec{
+			{Name: "target_path", Type: ops.ParamString, Required: true},
+			{Name: "status", Type: ops.ParamString, Required: true},
+			{Name: "actor", Type: ops.ParamString, Required: true},
+			{Name: "reason", Type: ops.ParamString, Required: true},
+			{Name: "assumption", Type: ops.ParamString, Required: true},
+			{Name: "evidence", Type: ops.ParamString},
+			{Name: "note", Type: ops.ParamString},
+			{Name: "preview", Type: ops.ParamBool},
+			{Name: "apply", Type: ops.ParamBool},
+			{Name: "supersede", Type: ops.ParamBool},
+		},
+		MCP: false,
+		Handler: func(ctx context.Context, params map[string]any) (ops.OperationResult, error) {
+			ws, err := os.Getwd()
+			if err != nil {
+				return refuse(CodePathRejected, "working directory could not be determined"), nil
+			}
+			stringValue := func(name string) string {
+				value, _ := params[name].(string)
+				return value
+			}
+			boolValue := func(name string) bool {
+				value, _ := params[name].(bool)
+				return value
+			}
+			assumption := stringValue("assumption")
+			req := AmendRequest{
+				TargetPath:  stringValue("target_path"),
+				Overlay:     AmendmentOverlay{Status: stringValue("status")},
+				Actor:       stringValue("actor"),
+				Reason:      stringValue("reason"),
+				Assumptions: []string{assumption},
+				Evidence:    stringValue("evidence"),
+				Note:        stringValue("note"),
+				Preview:     boolValue("preview"),
+				Apply:       boolValue("apply"),
+				Supersede:   boolValue("supersede"),
+			}
+			return Amend(ctx, ws, req), nil
+		},
+	}
+}
+
+func init() {
+	if err := ops.DefaultRegistry().Register(AmendSpec()); err != nil {
+		panic(err)
+	}
+}
