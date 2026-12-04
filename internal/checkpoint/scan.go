@@ -861,15 +861,18 @@ func classifySidecars(workspace string, artifacts []scanArtifact, targets map[st
 		result.EffectiveDisposition = result.Disposition
 		result.OriginalSHA256 = sidecar.OriginalSHA256
 		result.SHA256 = sidecar.SHA256
-		if amendment := amendments[artifact.id]; amendment != nil {
-			result.EffectiveDisposition = amendment.Overlay.Status
-			result.EffectiveAmendment = &SidecarAmendmentSummary{
-				Path:          amendmentPathForTarget(artifacts, artifact.id),
-				SHA256:        amendmentSHAForTarget(artifacts, artifact.id),
-				Actor:         amendment.Actor,
-				AppliedAtUTC:  amendment.AppliedAtUTC,
-				Assumptions:   append([]string(nil), amendment.Assumptions...),
-				OverlayStatus: amendment.Overlay.Status,
+		if !result.Blocking {
+			amendment := amendments[artifact.id]
+			if amendment != nil {
+				result.EffectiveDisposition = amendment.Overlay.Status
+				result.EffectiveAmendment = &SidecarAmendmentSummary{
+					Path:          amendmentPathForTarget(artifacts, artifact.id),
+					SHA256:        amendmentSHAForTarget(artifacts, artifact.id),
+					Actor:         amendment.Actor,
+					AppliedAtUTC:  amendment.AppliedAtUTC,
+					Assumptions:   append([]string(nil), amendment.Assumptions...),
+					OverlayStatus: amendment.Overlay.Status,
+				}
 			}
 		}
 		if result.Blocking {
@@ -890,6 +893,8 @@ func classifySidecars(workspace string, artifacts []scanArtifact, targets map[st
 		for _, index := range indexes {
 			results[index].Blocking = true
 			results[index].Reason = "multiple disposition sidecars are paired with one checkpoint target"
+			results[index].EffectiveDisposition = results[index].Disposition
+			results[index].EffectiveAmendment = nil
 			failures[results[index].File] = true
 		}
 	}

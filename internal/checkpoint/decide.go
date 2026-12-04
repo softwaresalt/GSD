@@ -406,6 +406,17 @@ func stringValue(obj map[string]any, key string) string {
 }
 
 func validateCatalogInstance(workspace, relSchemaPath string, instance any) error {
+	embeddedData, err := loadEmbeddedCatalogSchema(strings.TrimPrefix(filepath.ToSlash(relSchemaPath), "checkpoints/"))
+	if err != nil {
+		return err
+	}
+	var embeddedSchema map[string]any
+	if err := json.Unmarshal(embeddedData, &embeddedSchema); err != nil {
+		return err
+	}
+	if validation := jsonschema.Validate(embeddedSchema, instance); len(validation) != 0 {
+		return fmt.Errorf("record does not satisfy embedded %s", relSchemaPath)
+	}
 	schemaData, err := loadCatalogSchema(workspace, relSchemaPath)
 	if err != nil {
 		return err

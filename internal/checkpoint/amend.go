@@ -31,7 +31,6 @@ const (
 	amendmentSchemaRel = "checkpoint-amendment/1.0.0.schema.json"
 )
 
-var errAmendNoop = fmt.Errorf("checkpoint amendment is already identical: %w", ops.ErrCASNoop)
 var testHookBeforeAmendPublication func()
 
 // AmendmentOverlay is the terminal compatibility projection authored by Amend.
@@ -218,7 +217,6 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 	}
 
 	noop := false
-	var encoded []byte
 	guardPaths, guardHashes, guardAbsent, err := amendmentDecisionGuards(root, req.TargetPath, rel, recordType, targetHash)
 	if err != nil {
 		return refuse(string(TokenAmendmentIntegrityFailed), "decision evidence rejected: %v", err)
@@ -230,18 +228,18 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 		AdditionalGuardSHA256: guardHashes,
 		AdditionalGuardAbsent: guardAbsent,
 	}, func(pre ops.FilePreState) ([]byte, error) {
-		var err error
-		encoded, noop, err = evaluate(pre.RawBytes, pre.Exists)
+		encoded, isNoop, err := evaluate(pre.RawBytes, pre.Exists)
 		if err != nil {
 			return nil, err
 		}
-		if noop {
-			return nil, errAmendNoop
+		noop = isNoop
+		if isNoop {
+			return nil, ops.ErrCASNoop
 		}
 		return encoded, nil
 	})
-	if errors.Is(err, errAmendNoop) || err == nil && noop {
-		data, resultErr := amendmentResultData(req.TargetPath, amendmentRel, encoded, targetHash, true)
+	if err == nil && noop {
+		data, resultErr := amendmentResultData(req.TargetPath, amendmentRel, casResult.RawBytes, targetHash, true)
 		if resultErr != nil {
 			return refuse(string(TokenAmendmentIntegrityFailed), "idempotent result encoding failed: %v", resultErr)
 		}
@@ -250,11 +248,10 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 	if err != nil {
 		return refuse(string(TokenAmendmentIntegrityFailed), "amendment apply failed: %v", err)
 	}
-	after, err := readAmendTarget(root, amendmentRel)
-	if err != nil || sha256Hex(after) != casResult.SHA256Hex {
+	if sha256Hex(casResult.RawBytes) != casResult.SHA256Hex {
 		return refuse(string(TokenAmendmentIntegrityFailed), "amendment post-write verification failed")
 	}
-	data, err := amendmentResultData(req.TargetPath, amendmentRel, after, targetHash, false)
+	data, err := amendmentResultData(req.TargetPath, amendmentRel, casResult.RawBytes, targetHash, false)
 	if err != nil {
 		return refuse(string(TokenAmendmentIntegrityFailed), "applied result encoding failed: %v", err)
 	}
@@ -399,7 +396,67 @@ func validateAmendSidecarProjection(workspace, root, sidecarPath string, data []
 			return fmt.Errorf("sidecar checkpoint hash continuity failed: %w", err)
 		}
 	}
+	duplicateCount, err := countPairedDispositionSidecars(root, checkpointPath)
+	if err != nil {
+		return err
+	}
+	if duplicateCount > 1 {
+		return errors.New("multiple disposition sidecars are paired with one checkpoint target")
+	}
 	return nil
+}
+
+func countPairedDispositionSidecars(root, checkpointPath string) (int, error) {
+	checkpointDir := pathpkg.Dir(checkpointPath)
+	_, rel, err := canonicalAmendmentTarget(checkpointPath)
+	if err != nil {
+		return 0, err
+	}
+	contained, err := os.OpenRoot(root)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = contained.Close() }()
+	dir, err := contained.Open(checkpointDir)
+	if err != nil {
+		return 0, err
+	}
+	entries, err := dir.ReadDir(-1)
+	_ = dir.Close()
+	if err != nil {
+		return 0, err
+	}
+	checkpointData, err := readAmendTarget(root, rel)
+	if err != nil {
+		return 0, err
+	}
+	candidate := sidecarTargetCandidate{
+		Path: checkpointPath,
+		Target: &scanTarget{artifact: &scanArtifact{
+			id: checkpointPath, area: scanArchive, recordType: RecordTypeCheckpoint,
+			data: checkpointData, hash: sha256Hex(checkpointData), size: int64(len(checkpointData)),
+		}},
+	}
+	count := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if ClassifyRecordType(name) != RecordTypeDispositionSidecar {
+			continue
+		}
+		sibling := pathpkg.Join(checkpointDir, name)
+		data, err := readAmendTarget(root, sibling)
+		if err != nil {
+			return 0, fmt.Errorf("sibling sidecar %q cannot be read: %w", sibling, err)
+		}
+		pairedPath, _, err := resolveSidecarCheckpointPair(sibling, data, []sidecarTargetCandidate{candidate})
+		if err == nil && pairedPath == checkpointPath {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func readAmendTarget(root, rel string) ([]byte, error) {
@@ -690,6 +747,9 @@ func encodeAndValidateAmendment(workspace string, record AmendmentRecord) ([]byt
 	}
 	data = append(data, '\n')
 	if err := validateCanonicalAmendmentRecord(data, &record); err != nil {
+		return nil, err
+	}
+	if err := validateEmbeddedCatalogRecord(amendmentSchemaRel, data); err != nil {
 		return nil, err
 	}
 	if err := validateCatalogRecord(workspace, amendmentSchemaRel, data); err != nil {

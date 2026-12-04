@@ -637,6 +637,15 @@ func TestCycle3SharedSidecarPairingRejectsMultiplicityAndProjectsAmendment(t *te
 			t.Fatalf("duplicate pair was not rejected: %+v", result)
 		}
 	}
+	duplicateApply := Amend(t.Context(), ws, AmendRequest{
+		TargetPath: "archive/checkpoints/pair.disposition.json",
+		Overlay:    AmendmentOverlay{Status: "resolved"},
+		Actor:      "ship", Reason: "duplicate pair", Assumptions: []string{"must fail closed"},
+		AppliedAtUTC: "2026-12-03T23:00:30Z", Apply: true,
+	})
+	if duplicateApply.OK || !strings.Contains(duplicateApply.Message, "multiple disposition sidecars") {
+		t.Fatalf("amend accepted duplicate sibling sidecars: %+v", duplicateApply)
+	}
 
 	duplicate := filepath.Join(root, "archive", "checkpoints", "pair.json.disposition.json")
 	if err := os.Remove(duplicate); err != nil {
@@ -658,6 +667,68 @@ func TestCycle3SharedSidecarPairingRejectsMultiplicityAndProjectsAmendment(t *te
 	if rep.ExitCode() != 0 || len(rep.Sidecars) != 1 || rep.Sidecars[0].EffectiveDisposition != "resolved" ||
 		rep.Sidecars[0].EffectiveAmendment == nil || rep.Sidecars[0].EffectiveAmendment.Actor != "ship" {
 		t.Fatalf("sidecar amendment projection or provenance missing: %+v", rep.Sidecars)
+	}
+}
+
+func TestCycle4BlockingSidecarIntegrityWithholdsEffectiveAmendment(t *testing.T) {
+	ws := t.TempDir()
+	root := filepath.Join(ws, ".backlogit")
+	checkpointPath := "archive/checkpoints/blocking.json"
+	original := []byte(`{"schema_version":1,"status":"resolved","resume_hint":"original"}`)
+	writeAt(t, filepath.Join(root, filepath.FromSlash(checkpointPath)), string(original))
+	sidecarPath := "archive/checkpoints/blocking.disposition.json"
+	writeAt(t, filepath.Join(root, filepath.FromSlash(sidecarPath)), fmt.Sprintf(
+		`{"target_path":%q,"disposition":"retain","reason":"r","actor":"ship","timestamp":"2026-12-03T00:00:00Z","original_sha256":%q}`,
+		checkpointPath, sha256Hex(original),
+	))
+	amend := Amend(t.Context(), ws, AmendRequest{
+		TargetPath: sidecarPath, Overlay: AmendmentOverlay{Status: "resolved", ResumeHint: "effective"},
+		Actor: "ship", Reason: "project", Assumptions: []string{"valid"},
+		AppliedAtUTC: "2026-12-03T23:02:00Z", Apply: true,
+	})
+	if !amend.OK {
+		t.Fatalf("seed sidecar amendment: %s", amend.Message)
+	}
+	writeAt(t, filepath.Join(root, filepath.FromSlash(checkpointPath)),
+		`{"schema_version":1,"status":"resolved","resume_hint":"unattested change"}`)
+
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ExitCode() == 0 || len(rep.Sidecars) != 1 {
+		t.Fatalf("blocking hash continuity was not projected: %+v", rep)
+	}
+	sidecar := rep.Sidecars[0]
+	if !sidecar.Blocking || sidecar.EffectiveAmendment != nil || sidecar.EffectiveDisposition != sidecar.Disposition {
+		t.Fatalf("blocking sidecar retained effective amendment: %+v", sidecar)
+	}
+}
+
+func TestCycle4EmbeddedSchemaFloorWinsDuringAmendmentEncodingAndDecision(t *testing.T) {
+	ws := t.TempDir()
+	writeAt(t, filepath.Join(ws, ".gsd", "schemas", "checkpoints", "checkpoint-amendment", "1.0.0.schema.json"),
+		`{"type":"object"}`)
+	invalid := AmendmentRecord{
+		SchemaID: "checkpoint-amendment", SchemaVersion: "1.0.0",
+		TargetPath:   "archive/checkpoints/floor.json",
+		TargetSHA256: strings.Repeat("a", 64), TargetRecordType: string(RecordTypeCheckpoint),
+		SourceSchemaID: "gsd-checkpoint-v1", TargetCompatibilityView: "PERMISSIVE_PIN_ONLY",
+		Overlay: AmendmentOverlay{Status: "resolved"}, Assumptions: []string{"checked"},
+		Actor: "ship", AppliedAtUTC: "2026-12-03T23:03:00Z", Reason: "schema floor",
+	}
+	if _, err := encodeAndValidateAmendment(ws, invalid); err == nil {
+		t.Fatal("permissive workspace pin weakened embedded amendment schema")
+	}
+
+	writeAt(t, filepath.Join(ws, ".gsd", "schemas", "checkpoints", "gsd-checkpoint", "1.0.0.schema.json"),
+		`{"type":"object"}`)
+	out := ClassifyBytesForWorkspace(ws,
+		[]byte(`{"schema_version":1,"status":"resolved","resume_hint":"h","surprise":true}`),
+		OriginHistorical,
+	)
+	if !out.Blocking {
+		t.Fatalf("permissive workspace pin weakened embedded decision schema: %+v", out)
 	}
 }
 

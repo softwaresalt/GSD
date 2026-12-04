@@ -53,6 +53,7 @@ type CASBackoffConfig struct {
 type CASWriteResult struct {
 	Retries   int
 	SHA256Hex string
+	RawBytes  []byte
 }
 
 var testHookBeforeCaptureLeafLstat func(relPath string)
@@ -965,6 +966,10 @@ func casBatch(ctx context.Context, root string, targets []string, cfg CASBackoff
 }
 
 func casAttempt(ctx context.Context, root string, order, guards []string, paths map[string]string, cfg CASBackoffConfig, mutate func(map[string]FilePreState) (map[string][]byte, error), result *CASWriteResult) (err error) {
+	if result != nil {
+		result.RawBytes = nil
+		result.SHA256Hex = ""
+	}
 	allOrder := append(append([]string(nil), order...), guards...)
 	pre := make(map[string]FilePreState, len(allOrder))
 	for _, name := range allOrder {
@@ -1062,6 +1067,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 			return errors.New("CAS no-op requires exactly one existing target")
 		}
 		result.SHA256Hex = pre[order[0]].SHA256Hex
+		result.RawBytes = append([]byte(nil), pre[order[0]].RawBytes...)
 		return nil
 	}
 	written := make([]string, 0, len(order))
@@ -1084,13 +1090,13 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 			name := written[i]
 			current, e := captureFilePreState(root, name, cfg.MaxReadBytes)
 			if e != nil || !sameCAS(current, post[name]) {
-				return fmt.Errorf("CAS rollback refused changed target %q: %v; original: %v", name, e, cause)
+				return fmt.Errorf("CAS rollback refused changed target %q: %w", name, errors.Join(cause, e))
 			}
 			rollbackExpected := make(map[string]FilePreState, len(allOrder))
 			for _, currentName := range allOrder {
 				currentState, currentErr := captureFilePreState(root, currentName, cfg.MaxReadBytes)
 				if currentErr != nil {
-					return fmt.Errorf("CAS rollback snapshot failed for %q: %v; original: %v", name, currentErr, cause)
+					return fmt.Errorf("CAS rollback snapshot failed for %q: %w", name, errors.Join(cause, currentErr))
 				}
 				rollbackExpected[currentName] = currentState
 			}
@@ -1122,7 +1128,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 				}
 			}
 			if e != nil {
-				return fmt.Errorf("CAS rollback failed for %q: %v; original: %v", name, e, cause)
+				return fmt.Errorf("CAS rollback failed for %q: %w", name, errors.Join(cause, e))
 			}
 		}
 		return cause
@@ -1163,6 +1169,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 		}
 		if result != nil {
 			result.SHA256Hex = current.SHA256Hex
+			result.RawBytes = append([]byte(nil), current.RawBytes...)
 		}
 	}
 	for _, name := range guards {

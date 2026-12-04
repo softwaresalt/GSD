@@ -355,6 +355,48 @@ func TestCASBatchRollbackUsesUnmodifiedSnapshot(t *testing.T) {
 	}
 }
 
+func TestCASWriteResultUsesPostRenameValidatedBytes(t *testing.T) {
+	root, rel := t.TempDir(), "doc.md"
+	writeCASFixture(t, root, rel, []byte("before\r\n"))
+	result, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
+		return []byte("after\n"), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte("after\n")
+	wantSum := sha256.Sum256(want)
+	if !bytes.Equal(result.RawBytes, want) || result.SHA256Hex != hex.EncodeToString(wantSum[:]) {
+		t.Fatalf("CAS publication evidence diverged: result=%+v want=%q", result, want)
+	}
+	result.RawBytes[0] = 'X'
+	if got := readCASFixture(t, root, rel); !bytes.Equal(got, want) {
+		t.Fatalf("returned bytes alias committed storage: %q", got)
+	}
+}
+
+func TestCASWriteSingleTargetRollbackPreservesBytesAndSyncClassification(t *testing.T) {
+	root, rel := t.TempDir(), "doc.md"
+	original := []byte("original\r\n")
+	writeCASFixture(t, root, rel, original)
+	oldSync := syncParentDir
+	t.Cleanup(func() { syncParentDir = oldSync })
+	syncParentDir = func(string) error { return errors.New("injected durable sync failure") }
+
+	_, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
+		return []byte("replacement\n"), nil
+	})
+	if !errors.Is(err, ErrAtomicWriteParentSync) {
+		t.Fatalf("post-rename rollback lost sync classification: %v", err)
+	}
+	if !strings.Contains(err.Error(), "CAS rollback failed") {
+		t.Fatalf("rollback sync failure was not classified: %v", err)
+	}
+	if got := readCASFixture(t, root, rel); !bytes.Equal(got, original) {
+		t.Fatalf("post-rename rollback corrupted existing bytes: %q", got)
+	}
+}
+
 func TestCASCheck1RetriesAfterSnapshotBecomesStale(t *testing.T) {
 	root, rel := t.TempDir(), "doc.md"
 	writeCASFixture(t, root, rel, []byte("before"))
