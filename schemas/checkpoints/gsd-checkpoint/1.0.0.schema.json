@@ -6,14 +6,7 @@
   "additionalProperties": false,
   "required": [
     "schema_version",
-    "agent",
-    "session_id",
-    "phase",
-    "created_at",
-    "updated_at",
-    "context",
-    "progress",
-    "resume_hint"
+    "status"
   ],
   "properties": {
     "schema_version": {
@@ -27,17 +20,18 @@
       ]
     },
     "session_id": {
-      "type": "string",
-      "minLength": 1
+      "type": "string"
     },
     "phase": {
-      "type": "string",
-      "minLength": 1
+      "type": "string"
     },
     "status": {
       "type": "string",
       "enum": [
         "active",
+        "queued",
+        "shipped",
+        "abandoned",
         "resolved"
       ]
     },
@@ -70,10 +64,103 @@
         }
       }
     },
+    "target_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "checkpoint_file": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "disposition": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "actor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "operator": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "disposition_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "disposition_operator": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "disposition_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "timestamp": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "disposed_at_utc": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "original_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "shipment_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "notes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "resume_hint": {
-      "type": "string",
-      "minLength": 1,
-      "pattern": "\\S"
+      "type": "string"
     }
   }
 }

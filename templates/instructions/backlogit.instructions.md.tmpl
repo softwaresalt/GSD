@@ -250,8 +250,11 @@ compatibility state:
 | `ARCHIVED_UNRESOLVED` | Archived record that cannot be projected cleanly |
 | `UNKNOWN_SCHEMA` | Record whose schema is not explicitly recognized |
 
-Archived unresolved and malformed archive-only records are reported but
-non-blocking by default (`exit 0`). The tightening is monotonic: explicit
+Archived unresolved historical content is reported but non-blocking by default
+(`exit 0`). Linked, oversized, unreadable, containment/read-failure, and
+continuity/integrity failures are always blocking; malformed archive content is
+non-blocking only as a historical content classification. The tightening is
+monotonic: explicit
 `gsd checkpoint scan --strict-archive`, MCP `strict_archive: true`, or
 `harness-config` `1.7.0` `checkpoints.strict_archive: true` makes them blocking
 (`exit 3`). Live `checkpoints/**` failures and R15 continuity/integrity failures
@@ -284,14 +287,16 @@ No record is silently unclassified.
 
 #### Guarded Amendments and Repair Attestations
 
-Use `gsd checkpoint amend` only for a terminal target in
-`archive/checkpoints/`. The operation is CLI-only (`MCP: false`): `--preview`
+Use `gsd checkpoint amend` only for an original target under
+`archive/checkpoints/`; the original bytes need not already classify as terminal
+or recognized. The amendment overlay itself must project a terminal status.
+Live `checkpoints/` targets remain forbidden. The operation is CLI-only (`MCP: false`): `--preview`
 is non-mutating, `--apply` writes an append-only
 `archive/checkpoint-amendments/*.amendment.json`, and `--supersede` is permitted
 only with `--apply` for an explicit replacement chain. Re-applying identical
-amendments is idempotent. The amendment auto-computes and binds the target's
+amendments is idempotent. The amendment auto-computes and binds the original target's
 raw-byte SHA-256, records its source schema and terminal projection, and must
-fail closed on R15 integrity mismatch, path escape, live/non-terminal targets,
+fail closed on R15 integrity mismatch, path escape, live targets,
 or an unverified supersession chain. Never add this operation to MCP projection.
 
 `checkpoint-repair-attestation-v1` records producer repairs under

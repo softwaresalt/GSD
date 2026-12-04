@@ -115,7 +115,7 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 	}
 	targetHash := sha256Hex(targetData)
 
-	recordType, sourceSchema, compatView, err := classifyAmendTarget(req.TargetPath, targetData)
+	recordType, sourceSchema, compatView, err := classifyAmendTarget(workspace, req.TargetPath, targetData)
 	if err != nil {
 		return refuse(string(TokenAmendmentIntegrityFailed), "target cannot be amended: %v", err)
 	}
@@ -196,10 +196,7 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 
 	noop := false
 	var encoded []byte
-	casResult, err := ops.CASWriteWithBackoff(ctx, root, amendmentRel, ops.CASBackoffConfig{}, func(pre ops.FilePreState) ([]byte, error) {
-		if pre.Size > scanLimits.MaxBytes {
-			return nil, fmt.Errorf("existing amendment exceeds the %d-byte bound", scanLimits.MaxBytes)
-		}
+	casResult, err := ops.CASWriteWithBackoff(ctx, root, amendmentRel, ops.CASBackoffConfig{MaxReadBytes: scanLimits.MaxBytes}, func(pre ops.FilePreState) ([]byte, error) {
 		var err error
 		encoded, noop, err = evaluate(pre.RawBytes, pre.Exists)
 		if err != nil {
@@ -252,21 +249,26 @@ func canonicalAmendmentTarget(target string) (string, string, error) {
 	return rel, slash, nil
 }
 
-func classifyAmendTarget(targetPath string, data []byte) (RecordType, SchemaID, CompatibilityState, error) {
+func classifyAmendTarget(workspace, targetPath string, data []byte) (RecordType, SchemaID, CompatibilityState, error) {
 	recordType := ClassifyRecordType(targetPath)
 	switch recordType {
 	case RecordTypeCheckpoint:
-		out := ClassifyBytes(data, OriginHistorical)
-		if !IsTerminalStatus(out.NormalizedStatus) || out.SchemaID == SchemaUnknown {
-			return "", "", "", errors.New("target is not a recognized terminal checkpoint")
+		out := ClassifyBytesForWorkspace(workspace, data, OriginHistorical)
+		if out.SchemaID == "" {
+			out.SchemaID = SchemaUnknown
 		}
-		return recordType, out.SchemaID, CompatArchivedValid, nil
+		compatibility := CompatArchivedValid
+		if !IsTerminalStatus(out.NormalizedStatus) || out.Blocking {
+			compatibility = archivedUnresolvedState(out.SchemaID)
+		}
+		return recordType, out.SchemaID, compatibility, nil
 	case RecordTypeDispositionSidecar:
-		out := ValidateDispositionSidecar(data)
-		if !out.Blocking && (out.NormalizedStatus == "resolve") {
-			return recordType, out.SchemaID, CompatArchivedValid, nil
+		out := ValidateDispositionSidecarForWorkspace(workspace, data)
+		compatibility := CompatArchivedUnresolved
+		if !out.Blocking && out.NormalizedStatus == "resolve" {
+			compatibility = CompatArchivedValid
 		}
-		return "", "", "", errors.New("disposition sidecar is not terminally resolved")
+		return recordType, SchemaCheckpointDispositionV1, compatibility, nil
 	default:
 		return "", "", "", errors.New("target record type is not amendable")
 	}
@@ -425,6 +427,9 @@ func readOptionalAmendment(root, rel string) ([]byte, bool, error) {
 func loadCatalogSchema(workspace, relSchemaPath string) ([]byte, error) {
 	rel := filepath.ToSlash(relSchemaPath)
 	rel = strings.TrimPrefix(rel, "checkpoints/")
+	if strings.TrimSpace(workspace) == "" {
+		return fs.ReadFile(schemas.CheckpointSchemasFS, pathpkg.Join("checkpoints", rel))
+	}
 	segments, err := safeSlashSegments(rel)
 	if err != nil {
 		return nil, fmt.Errorf("schema path: %w", err)
@@ -618,11 +623,5 @@ func AmendSpec() ops.OperationSpec {
 			}
 			return Amend(ctx, ws, req), nil
 		},
-	}
-}
-
-func init() {
-	if err := ops.DefaultRegistry().Register(AmendSpec()); err != nil {
-		panic(err)
 	}
 }

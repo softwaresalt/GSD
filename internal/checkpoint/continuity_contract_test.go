@@ -19,9 +19,9 @@ func TestCheckpointCatalogPinningAndSchemaContinuity(t *testing.T) {
 		"schemas/checkpoints/autoharness-checkpoint-legacy/1.0.0.schema.json": "92a8829c221085792c89e37961cc44b616116bf15970084ad2c87a0085a5cfb9",
 		"schemas/checkpoints/checkpoint-amendment/1.0.0.schema.json":          "75b30daa346c67da44d36fb8df513aeb7fd13a49322ada213cf033e722d18cef",
 		"schemas/checkpoints/checkpoint-disposition/1.0.0.schema.json":        "48a9e32912c3a9d83b22d624bce0d1fa82118a79cc8442bc9fe63b9fe7bb2e80",
-		"schemas/checkpoints/checkpoint-repair-attestation/1.0.0.schema.json": "56279848deb4729987191bac92bad463008f25be1bd492b6e1d9343bbc478d0b",
+		"schemas/checkpoints/checkpoint-repair-attestation/1.0.0.schema.json": "19ecbd416e70468ca4205ce0ba00984491d6788eec6a88408470c663e8295b5a",
 		"schemas/checkpoints/gsd-checkpoint/0.0.0.schema.json":                "9ca38a5e18551820bfa69751f4e5645efd71b0f3f66b0f569ed4086cbdafc903",
-		"schemas/checkpoints/gsd-checkpoint/1.0.0.schema.json":                "52354e7a6761b40b5ef866002dbd75420c1ca9e14425ef22ff9c655a75f1cb5e",
+		"schemas/checkpoints/gsd-checkpoint/1.0.0.schema.json":                "f49b7d8e822e86cf387b25f7b1495213f1f99136edb01a83590bf8193e47c469",
 	}
 	fixturePins := map[string]string{
 		"internal/checkpoint/testdata/autoharness-legacy.json":                   "d5d47d1245964972a59c1c4d543cc5d6c3c567de2ab94c71d5e973ca368ee901",

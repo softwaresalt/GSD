@@ -43,6 +43,7 @@ type CASBackoffConfig struct {
 	RandBytes    func([]byte) error
 	Sleep        func(context.Context, time.Duration) error
 	BeforeCheck2 func()
+	MaxReadBytes int64
 }
 
 type CASWriteResult struct {
@@ -53,6 +54,10 @@ type CASWriteResult struct {
 var testHookBeforeCaptureLeafLstat func(relPath string)
 
 func CaptureFilePreState(root, relPath string) (FilePreState, error) {
+	return captureFilePreState(root, relPath, 0)
+}
+
+func captureFilePreState(root, relPath string, maxReadBytes int64) (FilePreState, error) {
 	var pre FilePreState
 	if relPath == "" || filepath.IsAbs(relPath) || filepath.Clean(relPath) == "." {
 		return pre, fmt.Errorf("invalid relative target %q", relPath)
@@ -103,6 +108,9 @@ func CaptureFilePreState(root, relPath string) (FilePreState, error) {
 	if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() || backlogroot.IsSymlinkOrReparsePoint(leaf) {
 		return pre, fmt.Errorf("%w: refusing non-regular or symlinked target %q", ErrPathEscape, relPath)
 	}
+	if maxReadBytes > 0 && info.Size() > maxReadBytes {
+		return pre, fmt.Errorf("target %q exceeds the %d-byte read bound", relPath, maxReadBytes)
+	}
 	f, err := openContainedLeafReadOnly(wsRoot, cleanRel)
 	if err != nil {
 		return pre, fmt.Errorf("%w: open target: %v", ErrPathEscape, err)
@@ -118,9 +126,17 @@ func CaptureFilePreState(root, relPath string) (FilePreState, error) {
 	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
 		return pre, fmt.Errorf("target changed while opening: %w", ErrCASConflict)
 	}
-	data, err := io.ReadAll(f)
+	var data []byte
+	if maxReadBytes > 0 {
+		data, err = io.ReadAll(io.LimitReader(f, maxReadBytes+1))
+	} else {
+		data, err = io.ReadAll(f)
+	}
 	if err != nil {
 		return pre, fmt.Errorf("read target: %w", err)
+	}
+	if maxReadBytes > 0 && int64(len(data)) > maxReadBytes {
+		return pre, fmt.Errorf("target %q exceeds the %d-byte read bound", relPath, maxReadBytes)
 	}
 	if err := InspectRegularSingleLinkFile(f); err != nil {
 		return pre, err
@@ -943,7 +959,7 @@ func casBatch(ctx context.Context, root string, targets []string, cfg CASBackoff
 func casAttempt(ctx context.Context, root string, order []string, paths map[string]string, cfg CASBackoffConfig, mutate func(map[string]FilePreState) (map[string][]byte, error), result *CASWriteResult) (err error) {
 	pre := make(map[string]FilePreState, len(order))
 	for _, name := range order {
-		pre[name], err = CaptureFilePreState(root, name)
+		pre[name], err = captureFilePreState(root, name, cfg.MaxReadBytes)
 		if err != nil {
 			return err
 		}
@@ -981,7 +997,7 @@ func casAttempt(ctx context.Context, root string, order []string, paths map[stri
 		locks = append(locks, lock)
 	}
 	for _, name := range order {
-		current, checkErr := CaptureFilePreState(root, name)
+		current, checkErr := captureFilePreState(root, name, cfg.MaxReadBytes)
 		if checkErr != nil {
 			return checkErr
 		}
@@ -994,7 +1010,7 @@ func casAttempt(ctx context.Context, root string, order []string, paths map[stri
 	rollback := func(cause error) error {
 		for i := len(written) - 1; i >= 0; i-- {
 			name := written[i]
-			current, e := CaptureFilePreState(root, name)
+			current, e := captureFilePreState(root, name, cfg.MaxReadBytes)
 			if e != nil || !sameCAS(current, post[name]) {
 				return fmt.Errorf("CAS rollback refused changed target %q: %v; original: %v", name, e, cause)
 			}
@@ -1040,7 +1056,7 @@ func casAttempt(ctx context.Context, root string, order []string, paths map[stri
 			if resolved != paths[name] {
 				return ErrCASConflict
 			}
-			current, e := CaptureFilePreState(root, name)
+			current, e := captureFilePreState(root, name, cfg.MaxReadBytes)
 			if e != nil {
 				return e
 			}
@@ -1052,7 +1068,7 @@ func casAttempt(ctx context.Context, root string, order []string, paths map[stri
 		if writeErr != nil && !errors.Is(writeErr, ErrAtomicWriteParentSync) {
 			return rollback(writeErr)
 		}
-		current, e := CaptureFilePreState(root, name)
+		current, e := captureFilePreState(root, name, cfg.MaxReadBytes)
 		if e != nil {
 			return rollback(fmt.Errorf("CAS post-write verification failed for %q: %v", name, e))
 		}

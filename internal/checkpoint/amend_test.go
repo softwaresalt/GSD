@@ -90,8 +90,8 @@ func TestCheckpointAmendLifecycleAndIntegrity(t *testing.T) {
 	writeU8File(t, activePath, []byte("{\"schema_version\":1,\"status\":\"active\",\"resume_hint\":\"still live\"}\n"))
 	nonTerminal := req
 	nonTerminal.TargetPath = "archive/checkpoints/active.json"
-	if got := Amend(t.Context(), ws, nonTerminal); got.OK {
-		t.Fatal("non-terminal archived checkpoint amendment was accepted")
+	if got := Amend(t.Context(), ws, nonTerminal); !got.OK {
+		t.Fatalf("archived original with a live status was refused: %s", got.Message)
 	}
 
 	t.Run("symlinked output directory", func(t *testing.T) {

@@ -652,7 +652,9 @@ agent-engram weaving drift, not a cosmetic wording difference.
    Treat a missing structural token as catalog drift, but do not freeze prose.
 5. The workspace-pinned `.gsd/schemas/checkpoints/` catalog contains every
    versioned schema from the active source. Pinning is additive: Tune may add or
-   refresh exact catalog paths but MUST NOT delete prior schema versions. Apply
+   must-fix missing exact catalog paths, but MUST NOT overwrite or delete prior
+   schema versions. An existing exact version with different bytes is an
+   integrity conflict for operator review, never a re-pin candidate. Apply
    D11 boundaries: SHA-256 continuity checks cover
    `schemas/checkpoints/**/*.schema.json` and golden fixtures only, never
    Markdown prose, learned instructions, or `docs/compound/**`.
@@ -1127,10 +1129,11 @@ For each accepted proposal:
 2. Apply the change
 3. Update the harness manifest with the new artifact checksum
 
-When applying backlogit checkpoint-catalog drift, pin missing or updated
+When applying backlogit checkpoint-catalog drift, pin only missing
 versioned schemas under `.gsd/schemas/checkpoints/` through the same
 workspace-contained atomic-write and path-containment boundary as install.
-Preserve all prior version directories. Never propose schema deletion or prose
+Preserve all prior version directories and never overwrite an existing exact
+versioned path; report differing bytes as an integrity conflict. Never propose schema deletion or prose
 Markdown hash-pinning to resolve D11 drift.
 
 `auto_apply` does not bypass the branch-safety policy above. In a Git-backed

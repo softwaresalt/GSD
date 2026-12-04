@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"math"
 	"path/filepath"
 	"sort"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/ops"
-	"github.com/softwaresalt/GSD/schemas"
 )
 
 // supportedSchemaVersion is the only schema_version this implementation understands.
@@ -36,6 +34,7 @@ var (
 		"created_at": true, "updated_at": true, "context": true, "progress": true, "resume_hint": true,
 		"target_path": true, "checkpoint_file": true, "disposition": true, "reason": true,
 		"actor": true, "operator": true, "timestamp": true, "disposed_at_utc": true,
+		"disposition_reason": true, "disposition_operator": true, "disposition_at": true,
 		"original_sha256": true, "sha256": true, "shipment_id": true, "notes": true,
 	}
 )
@@ -59,6 +58,16 @@ func ClassifyRecordType(relPath string) RecordType {
 
 // ValidateDispositionSidecar validates a historical checkpoint disposition sidecar.
 func ValidateDispositionSidecar(data []byte) Outcome {
+	return validateDispositionSidecar("", data)
+}
+
+// ValidateDispositionSidecarForWorkspace validates a sidecar against the
+// workspace-pinned catalog, falling back to the embedded catalog when unpinned.
+func ValidateDispositionSidecarForWorkspace(workspace string, data []byte) Outcome {
+	return validateDispositionSidecar(workspace, data)
+}
+
+func validateDispositionSidecar(workspace string, data []byte) Outcome {
 	res := ops.ParseBoundedJSON(data, "", ops.BoundedLimits{})
 	if res.Quarantine != nil {
 		return historicalMalformed("disposition sidecar is unparseable")
@@ -72,21 +81,15 @@ func ValidateDispositionSidecar(data []byte) Outcome {
 	}
 	normalized := make(map[string]any, len(obj))
 	for key, value := range obj {
+		if value == nil {
+			continue
+		}
 		normalized[key] = value
 	}
 	if disposition, ok := normalized["disposition"].(string); ok {
 		normalized["disposition"] = foldASCIIEnum(disposition)
 	}
-	schemaRaw, err := fs.ReadFile(schemas.CheckpointSchemasFS, "checkpoints/checkpoint-disposition/1.0.0.schema.json")
-	if err != nil {
-		return historicalMalformed("disposition sidecar schema is unavailable")
-	}
-	var schemaDoc any
-	if err := json.Unmarshal(schemaRaw, &schemaDoc); err != nil {
-		return historicalMalformed("disposition sidecar schema is invalid")
-	}
-	schema, ok := schemaDoc.(map[string]any)
-	if !ok || len(jsonschema.Validate(schema, normalized)) != 0 {
+	if err := validateCatalogInstance(workspace, "checkpoint-disposition/1.0.0.schema.json", normalized); err != nil {
 		return historicalMalformed("disposition sidecar does not satisfy its catalog schema")
 	}
 	return Outcome{
@@ -118,6 +121,12 @@ func historicalMalformed(reason string) Outcome {
 // document as CHECKPOINT_RECORD_MALFORMED, then applies the single decision
 // procedure. It never panics.
 func ClassifyBytes(data []byte, origin Origin) Outcome {
+	return ClassifyBytesForWorkspace("", data, origin)
+}
+
+// ClassifyBytesForWorkspace applies the same decision procedure using the
+// workspace-pinned checkpoint catalog for historical payloads.
+func ClassifyBytesForWorkspace(workspace string, data []byte, origin Origin) Outcome {
 	res := ops.ParseBoundedJSON(data, "", ops.BoundedLimits{})
 	if q := res.Quarantine; q != nil {
 		if origin == OriginHistorical {
@@ -131,13 +140,17 @@ func ClassifyBytes(data []byte, origin Origin) Outcome {
 		}
 		return malformed("duplicate key %q", key)
 	}
-	return ValidateCheckpointPayload(res.Value, origin)
+	return validateCheckpointPayloadForWorkspace(workspace, res.Value, origin)
 }
 
 // ValidateCheckpointPayload is THE single decision procedure over a decoded
 // payload. It is TOTAL: every input returns an Outcome (never a panic, never an
 // unclassified result), and the outcome is data, not an exception.
 func ValidateCheckpointPayload(payload any, origin Origin) (out Outcome) {
+	return validateCheckpointPayloadForWorkspace("", payload, origin)
+}
+
+func validateCheckpointPayloadForWorkspace(workspace string, payload any, origin Origin) (out Outcome) {
 	defer func() {
 		if r := recover(); r != nil {
 			if origin == OriginHistorical {
@@ -151,7 +164,7 @@ func ValidateCheckpointPayload(payload any, origin Origin) (out Outcome) {
 	case OriginHarness:
 		return validateHarness(payload)
 	case OriginHistorical:
-		return validateHistorical(payload)
+		return validateHistorical(workspace, payload)
 	default:
 		return malformed("unknown origin %q", string(origin))
 	}
@@ -233,7 +246,7 @@ func normalizedHistoricalPayload(payload map[string]any) map[string]any {
 	return normalized
 }
 
-func validateHistorical(payload any) Outcome {
+func validateHistorical(workspace string, payload any) Outcome {
 	root, ok := payload.(map[string]any)
 	if !ok {
 		return historicalMalformed("historical record root is not a JSON object")
@@ -255,22 +268,31 @@ func validateHistorical(payload any) Outcome {
 		return historicalOutcomeMalformed(SchemaUnknown, CompatUnknownSchema, stringValue(obj, "status"), "historical record schema_version is unknown")
 	}
 	status, present, typed := optString(obj, "status")
+	statusSchema := SchemaGSDCheckpointV1
+	statusCompatibility := CompatUnknownSchema
+	if !verPresent {
+		statusSchema = SchemaAutoHarnessLegacy
+		statusCompatibility = CompatLiveTerminal
+	} else if ver == 0 {
+		statusSchema = SchemaGSDCheckpointV0
+		statusCompatibility = CompatLiveActive
+	}
 	switch {
 	case !present:
 		if !verPresent {
 			return historicalOutcomeMalformed(SchemaUnknown, CompatUnknownSchema, "", "schema-less historical record is missing status")
 		}
-		return historicalMalformed("historical record is missing status")
+		return historicalOutcomeMalformed(statusSchema, statusCompatibility, "", "historical record is missing status")
 	case !typed:
 		if !verPresent {
 			return historicalOutcomeMalformed(SchemaUnknown, CompatUnknownSchema, "", "schema-less historical record status has the wrong type")
 		}
-		return historicalMalformed("historical record status has the wrong type")
+		return historicalOutcomeMalformed(statusSchema, statusCompatibility, "", "historical record status has the wrong type")
 	case !terminalStatuses[status] && !nonTerminalStatuses[status]:
 		if !verPresent {
 			return historicalOutcomeMalformed(SchemaUnknown, CompatUnknownSchema, status, "schema-less historical record status is not recognized")
 		}
-		return historicalMalformed("historical record status is not recognized")
+		return historicalOutcomeMalformed(statusSchema, statusCompatibility, status, "historical record status is not recognized")
 	}
 	terminal := terminalStatuses[status]
 
@@ -279,20 +301,23 @@ func validateHistorical(payload any) Outcome {
 	}
 	for _, k := range []string{"agent", "session_id", "phase", "created_at", "updated_at"} {
 		if _, _, ok := optString(obj, k); !ok {
-			return historicalMalformed("historical record has a wrong-typed metadata field")
+			return historicalOutcomeMalformed(statusSchema, statusCompatibility, status, "historical record has a wrong-typed metadata field")
 		}
 	}
 	for _, k := range []string{"context", "progress"} {
 		if _, ok := optObject(obj, k); !ok {
-			return historicalMalformed("historical record has a wrong-typed object field")
+			return historicalOutcomeMalformed(statusSchema, statusCompatibility, status, "historical record has a wrong-typed object field")
 		}
 	}
 	_, usable, hintTyped := hintState(obj)
 	if !hintTyped {
-		return historicalMalformed("historical record resume_hint has the wrong type")
+		return historicalOutcomeMalformed(statusSchema, statusCompatibility, status, "historical record resume_hint has the wrong type")
 	}
 	switch {
 	case verPresent && ver == 0:
+		if err := validateCatalogInstance(workspace, "gsd-checkpoint/0.0.0.schema.json", obj); err != nil {
+			return historicalOutcomeMalformed(SchemaGSDCheckpointV0, CompatLiveTerminal, status, "historical record does not satisfy its catalog schema")
+		}
 		out := Outcome{
 			Class:              ClassLegacyNoSchemaVersion,
 			SchemaID:           SchemaGSDCheckpointV0,
@@ -329,6 +354,9 @@ func validateHistorical(payload any) Outcome {
 		}
 		return out
 	}
+	if err := validateCatalogInstance(workspace, "gsd-checkpoint/1.0.0.schema.json", obj); err != nil {
+		return historicalOutcomeMalformed(SchemaGSDCheckpointV1, CompatUnknownSchema, status, "historical record does not satisfy its catalog schema")
+	}
 	state := CompatLiveActive
 	if terminal {
 		state = CompatLiveTerminal
@@ -354,6 +382,22 @@ func validateHistorical(payload any) Outcome {
 func stringValue(obj map[string]any, key string) string {
 	value, _ := obj[key].(string)
 	return value
+}
+
+func validateCatalogInstance(workspace, relSchemaPath string, instance any) error {
+	schemaData, err := loadCatalogSchema(workspace, relSchemaPath)
+	if err != nil {
+		return err
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(schemaData, &schema); err != nil {
+		return err
+	}
+	validation := jsonschema.Validate(schema, instance)
+	if len(validation) != 0 {
+		return fmt.Errorf("record does not satisfy %s", relSchemaPath)
+	}
+	return nil
 }
 
 func historicalOutcomeMalformed(schemaID SchemaID, compatibility CompatibilityState, status, reason string) Outcome {

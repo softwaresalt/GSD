@@ -168,8 +168,12 @@ func ResolveHashContinuity(expectedSHA, actualSHA string, attestations []*Repair
 	if expectedSHA != actualSHA && !expectedSeen {
 		return ContinuityResult{}, continuityError("expected digest is not present in the attested repair chain")
 	}
+	repairHops := len(record.Hops)
+	if expectedSHA == actualSHA {
+		repairHops = 0
+	}
 	return ContinuityResult{
-		RepairHops:          len(record.Hops),
+		RepairHops:          repairHops,
 		TrustAnchorVerified: false,
 		AttestationPath:     record.AttestationPath,
 		AttestationSHA256:   record.AttestationSHA256,
