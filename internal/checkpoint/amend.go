@@ -120,10 +120,13 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 	if err != nil {
 		return refuse(string(TokenAmendmentIntegrityFailed), "target cannot be amended: %v", err)
 	}
+	var resolvedSidecar *amendSidecarPairSet
 	if recordType == RecordTypeDispositionSidecar {
-		if err := validateAmendSidecarProjection(workspace, root, req.TargetPath, targetData); err != nil {
+		pairSet, err := validateAmendSidecarProjection(workspace, root, req.TargetPath, targetData)
+		if err != nil {
 			return refuse(string(TokenAmendmentIntegrityFailed), "sidecar projection cannot be amended: %v", err)
 		}
+		resolvedSidecar = &pairSet
 	}
 	appliedAt, err := resolveAppliedAt(req.AppliedAtUTC)
 	if err != nil {
@@ -217,7 +220,7 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 	}
 
 	noop := false
-	guardPaths, guardHashes, guardAbsent, err := amendmentDecisionGuards(root, req.TargetPath, rel, recordType, targetHash)
+	guardPaths, guardHashes, guardAbsent, err := amendmentDecisionGuards(root, req.TargetPath, rel, recordType, targetHash, resolvedSidecar)
 	if err != nil {
 		return refuse(string(TokenAmendmentIntegrityFailed), "decision evidence rejected: %v", err)
 	}
@@ -258,7 +261,7 @@ func Amend(ctx context.Context, workspace string, req AmendRequest) ops.Operatio
 	return ops.OperationResult{Outcome: OutcomeAmendApplied, OK: true, Message: "append-only amendment applied atomically", Data: data}
 }
 
-func amendmentDecisionGuards(root, targetPath, rel string, recordType RecordType, targetHash string) ([]string, map[string]string, map[string]bool, error) {
+func amendmentDecisionGuards(root, targetPath, rel string, recordType RecordType, targetHash string, pairSet *amendSidecarPairSet) ([]string, map[string]string, map[string]bool, error) {
 	guards := []string{rel}
 	hashes := map[string]string{rel: targetHash}
 	absent := make(map[string]bool)
@@ -281,13 +284,8 @@ func amendmentDecisionGuards(root, targetPath, rel string, recordType RecordType
 		return nil, nil, nil, err
 	}
 	if recordType == RecordTypeDispositionSidecar {
-		data, err := readAmendTarget(root, rel)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		pairSet, err := resolveAmendSidecarPairSet(root, targetPath, data)
-		if err != nil {
-			return nil, nil, nil, err
+		if pairSet == nil {
+			return nil, nil, nil, errors.New("validated sidecar pair is unavailable")
 		}
 		if pairSet.sidecarCount > 1 {
 			return nil, nil, nil, errors.New("multiple disposition sidecars are paired with one checkpoint target")
@@ -352,20 +350,20 @@ func classifyAmendTarget(workspace, targetPath string, data []byte) (RecordType,
 	}
 }
 
-func validateAmendSidecarProjection(workspace, root, sidecarPath string, data []byte) error {
+func validateAmendSidecarProjection(workspace, root, sidecarPath string, data []byte) (amendSidecarPairSet, error) {
 	pairSet, err := resolveAmendSidecarPairSet(root, sidecarPath, data)
 	if err != nil {
-		return err
+		return amendSidecarPairSet{}, err
 	}
 	checkpointPath := pairSet.target.Path
 	checkpointData := pairSet.target.Target.artifact.data
 	pair, err := decodeDispositionSidecarPair(data)
 	if err != nil {
-		return err
+		return amendSidecarPairSet{}, err
 	}
 	repairs, err := readAmendTargetRepairs(workspace, root, checkpointPath)
 	if err != nil {
-		return err
+		return amendSidecarPairSet{}, err
 	}
 	actual := sha256Hex(checkpointData)
 	for _, expected := range []string{pair.OriginalSHA256, pair.SHA256} {
@@ -373,13 +371,13 @@ func validateAmendSidecarProjection(workspace, root, sidecarPath string, data []
 			continue
 		}
 		if _, err := ResolveHashContinuity(expected, actual, repairs); err != nil {
-			return fmt.Errorf("sidecar checkpoint hash continuity failed: %w", err)
+			return amendSidecarPairSet{}, fmt.Errorf("sidecar checkpoint hash continuity failed: %w", err)
 		}
 	}
 	if pairSet.sidecarCount > 1 {
-		return errors.New("multiple disposition sidecars are paired with one checkpoint target")
+		return amendSidecarPairSet{}, errors.New("multiple disposition sidecars are paired with one checkpoint target")
 	}
-	return nil
+	return pairSet, nil
 }
 
 type amendSidecarPairSet struct {
@@ -389,7 +387,6 @@ type amendSidecarPairSet struct {
 
 func resolveAmendSidecarPairSet(root, sidecarPath string, data []byte) (amendSidecarPairSet, error) {
 	checkpointPath := dispositionTargetPath(sidecarPath)
-	checkpointDir := pathpkg.Dir(checkpointPath)
 	_, _, err := canonicalAmendmentTarget(checkpointPath)
 	if err != nil {
 		return amendSidecarPairSet{}, err
@@ -399,31 +396,24 @@ func resolveAmendSidecarPairSet(root, sidecarPath string, data []byte) (amendSid
 		return amendSidecarPairSet{}, err
 	}
 	defer func() { _ = contained.Close() }()
-	dir, err := contained.Open(checkpointDir)
-	if err != nil {
-		return amendSidecarPairSet{}, err
-	}
-	entries, err := dir.ReadDir(-1)
-	_ = dir.Close()
-	if err != nil {
-		return amendSidecarPairSet{}, err
-	}
 	candidates := make([]sidecarTargetCandidate, 0)
 	sidecars := make([]sidecarPairCandidate, 0)
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
+	err = fs.WalkDir(scanRootFS{root: contained}, "archive/checkpoints", func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
-		name := entry.Name()
-		sibling := pathpkg.Join(checkpointDir, name)
-		switch ClassifyRecordType(name) {
+		if entry.IsDir() {
+			return nil
+		}
+		sibling := filepath.ToSlash(path)
+		switch ClassifyRecordType(sibling) {
 		case RecordTypeCheckpoint:
 			if !strings.EqualFold(sibling, checkpointPath) {
-				continue
+				return nil
 			}
 			data, err := readAmendTarget(root, sibling)
 			if err != nil {
-				return amendSidecarPairSet{}, fmt.Errorf("sibling checkpoint %q cannot be read: %w", sibling, err)
+				return fmt.Errorf("sibling checkpoint %q cannot be read: %w", sibling, err)
 			}
 			candidates = append(candidates, sidecarTargetCandidate{
 				Path: sibling,
@@ -434,35 +424,50 @@ func resolveAmendSidecarPairSet(root, sidecarPath string, data []byte) (amendSid
 			})
 		case RecordTypeDispositionSidecar:
 			if !strings.EqualFold(dispositionTargetPath(sibling), checkpointPath) {
-				continue
+				return nil
 			}
-			data, err := readAmendTarget(root, sibling)
-			if err != nil {
-				return amendSidecarPairSet{}, fmt.Errorf("sibling sidecar %q cannot be read: %w", sibling, err)
+			siblingData := data
+			if sibling != sidecarPath {
+				siblingData, err = readAmendTarget(root, sibling)
+				if err != nil {
+					return fmt.Errorf("sibling sidecar %q cannot be read: %w", sibling, err)
+				}
 			}
-			sidecars = append(sidecars, sidecarPairCandidate{Path: sibling, Data: data})
+			sidecars = append(sidecars, sidecarPairCandidate{Path: sibling, Data: siblingData})
 		}
+		return nil
+	})
+	if err != nil {
+		return amendSidecarPairSet{}, err
 	}
 	var expectedSidecar *sidecarPairCandidate
 	for index := range sidecars {
-		if strings.EqualFold(sidecars[index].Path, sidecarPath) {
+		if sidecars[index].Path == sidecarPath {
 			expectedSidecar = &sidecars[index]
 			break
 		}
 	}
 	if expectedSidecar == nil {
+		for index := range sidecars {
+			if strings.EqualFold(sidecars[index].Path, sidecarPath) {
+				expectedSidecar = &sidecars[index]
+				break
+			}
+		}
+	}
+	if expectedSidecar == nil {
 		return amendSidecarPairSet{}, errors.New("amendment sidecar is missing from the paired sibling set")
 	}
-	if _, target, err := resolveSidecarCheckpointPair(expectedSidecar.Path, expectedSidecar.Data, candidates); err != nil {
+	resolvedPath, target, err := resolveSidecarCheckpointPair(expectedSidecar.Path, expectedSidecar.Data, candidates)
+	if err != nil {
 		return amendSidecarPairSet{}, err
-	} else {
-		resolved := sidecarTargetCandidate{Path: target.artifact.id, Target: target}
-		groups := pairedDispositionSidecarGroups(sidecars, candidates)
-		return amendSidecarPairSet{
-			target:       resolved,
-			sidecarCount: len(groups[strings.ToLower(resolved.Path)]),
-		}, nil
 	}
+	resolved := sidecarTargetCandidate{Path: resolvedPath, Target: target}
+	groups := pairedDispositionSidecarGroups(sidecars, candidates)
+	return amendSidecarPairSet{
+		target:       resolved,
+		sidecarCount: len(groups[strings.ToLower(resolved.Path)]),
+	}, nil
 }
 
 func readAmendTarget(root, rel string) ([]byte, error) {
