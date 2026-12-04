@@ -1180,10 +1180,10 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 			return verifyLockedDecisionFor(expectedBeforeWrite)
 		})
 		committed := writeErr == nil || errors.Is(writeErr, ErrAtomicWriteCommitted) || errors.Is(writeErr, ErrAtomicWriteParentSync)
-		singleTargetPublished := committed && len(order) == 1
-		if singleTargetPublished {
+		if committed {
 			written = append(written, name)
 		}
+		singleTargetPublished := committed && len(order) == 1
 		if singleTargetPublished && testHookAfterCASRename != nil {
 			if hookErr := testHookAfterCASRename(name); hookErr != nil {
 				return rollback(errors.Join(writeErr, hookErr))
@@ -1201,9 +1201,6 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 			return rollback(errors.Join(writeErr, errors.New("CAS post-write digest mismatch")))
 		}
 		post[name] = current
-		if !singleTargetPublished {
-			written = append(written, name)
-		}
 		if writeErr != nil {
 			return rollback(writeErr)
 		}

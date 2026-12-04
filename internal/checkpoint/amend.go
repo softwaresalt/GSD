@@ -396,7 +396,7 @@ func validateAmendSidecarProjection(workspace, root, sidecarPath string, data []
 			return fmt.Errorf("sidecar checkpoint hash continuity failed: %w", err)
 		}
 	}
-	duplicateCount, err := countPairedDispositionSidecars(root, checkpointPath)
+	duplicateCount, err := countPairedDispositionSidecars(root, checkpointPath, sidecarPath)
 	if err != nil {
 		return err
 	}
@@ -406,9 +406,9 @@ func validateAmendSidecarProjection(workspace, root, sidecarPath string, data []
 	return nil
 }
 
-func countPairedDispositionSidecars(root, checkpointPath string) (int, error) {
+func countPairedDispositionSidecars(root, checkpointPath, sidecarPath string) (int, error) {
 	checkpointDir := pathpkg.Dir(checkpointPath)
-	_, rel, err := canonicalAmendmentTarget(checkpointPath)
+	_, _, err := canonicalAmendmentTarget(checkpointPath)
 	if err != nil {
 		return 0, err
 	}
@@ -426,34 +426,55 @@ func countPairedDispositionSidecars(root, checkpointPath string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	checkpointData, err := readAmendTarget(root, rel)
-	if err != nil {
-		return 0, err
-	}
-	candidate := sidecarTargetCandidate{
-		Path: checkpointPath,
-		Target: &scanTarget{artifact: &scanArtifact{
-			id: checkpointPath, area: scanArchive, recordType: RecordTypeCheckpoint,
-			data: checkpointData, hash: sha256Hex(checkpointData), size: int64(len(checkpointData)),
-		}},
-	}
+	candidates := make([]sidecarTargetCandidate, 0)
 	sidecars := make([]sidecarPairCandidate, 0)
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
 		name := entry.Name()
-		if ClassifyRecordType(name) != RecordTypeDispositionSidecar {
-			continue
-		}
 		sibling := pathpkg.Join(checkpointDir, name)
-		data, err := readAmendTarget(root, sibling)
-		if err != nil {
-			return 0, fmt.Errorf("sibling sidecar %q cannot be read: %w", sibling, err)
+		switch ClassifyRecordType(name) {
+		case RecordTypeCheckpoint:
+			if !strings.EqualFold(sibling, checkpointPath) {
+				continue
+			}
+			data, err := readAmendTarget(root, sibling)
+			if err != nil {
+				return 0, fmt.Errorf("sibling checkpoint %q cannot be read: %w", sibling, err)
+			}
+			candidates = append(candidates, sidecarTargetCandidate{
+				Path: sibling,
+				Target: &scanTarget{artifact: &scanArtifact{
+					id: sibling, area: scanArchive, recordType: RecordTypeCheckpoint,
+					data: data, hash: sha256Hex(data), size: int64(len(data)),
+				}},
+			})
+		case RecordTypeDispositionSidecar:
+			if !strings.EqualFold(dispositionTargetPath(sibling), checkpointPath) {
+				continue
+			}
+			data, err := readAmendTarget(root, sibling)
+			if err != nil {
+				return 0, fmt.Errorf("sibling sidecar %q cannot be read: %w", sibling, err)
+			}
+			sidecars = append(sidecars, sidecarPairCandidate{Path: sibling, Data: data})
 		}
-		sidecars = append(sidecars, sidecarPairCandidate{Path: sibling, Data: data})
 	}
-	groups := pairedDispositionSidecarGroups(sidecars, []sidecarTargetCandidate{candidate})
+	var expectedSidecar *sidecarPairCandidate
+	for index := range sidecars {
+		if sidecars[index].Path == sidecarPath {
+			expectedSidecar = &sidecars[index]
+			break
+		}
+	}
+	if expectedSidecar == nil {
+		return 0, errors.New("amendment sidecar is missing from the paired sibling set")
+	}
+	if _, _, err := resolveSidecarCheckpointPair(expectedSidecar.Path, expectedSidecar.Data, candidates); err != nil {
+		return 0, err
+	}
+	groups := pairedDispositionSidecarGroups(sidecars, candidates)
 	return len(groups[strings.ToLower(checkpointPath)]), nil
 }
 

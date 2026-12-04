@@ -827,8 +827,7 @@ func classifySidecars(workspace string, artifacts []scanArtifact, targets map[st
 			result.Reason = "multiple disposition sidecars are paired with one checkpoint target"
 		}
 		if result.Blocking {
-			result.EffectiveDisposition = result.Disposition
-			result.EffectiveAmendment = nil
+			clearBlockedSidecarOverlay(&result)
 			failures[result.File] = true
 		}
 		results = append(results, result)
@@ -944,6 +943,11 @@ type sidecarTargetCandidate struct {
 type sidecarPairCandidate struct {
 	Path string
 	Data []byte
+}
+
+func clearBlockedSidecarOverlay(result *SidecarResult) {
+	result.EffectiveAmendment = nil
+	result.EffectiveDisposition = result.Disposition
 }
 
 func isSidecarTargetCandidate(target *scanTarget) bool {
