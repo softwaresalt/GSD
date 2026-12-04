@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -18,8 +19,89 @@ import (
 	"github.com/softwaresalt/GSD/internal/bundle"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/startupscript"
+	"github.com/softwaresalt/GSD/schemas"
 	"gopkg.in/yaml.v3"
 )
+
+// PinCheckpointSchemas additively materializes the active checkpoint schema catalog.
+func PinCheckpointSchemas(workspace, homePath string) ([]string, error) {
+	workspaceAbs, err := filepath.Abs(workspace)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(workspaceAbs)
+	if err != nil {
+		return nil, err
+	}
+	if backlogroot.IsSymlinkOrReparsePoint(workspaceAbs) ||
+		info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("%w: workspace is not a safe directory", ops.ErrPathEscape)
+	}
+
+	entries, err := schemas.CheckpointSchemaPaths()
+	if err != nil {
+		return nil, err
+	}
+	catalog := make(map[string][]byte, len(entries))
+	for _, rel := range entries {
+		raw, err := fs.ReadFile(schemas.CheckpointSchemasFS, rel)
+		if err != nil {
+			return nil, err
+		}
+		catalog[rel] = raw
+	}
+	b, openErr := bundle.Open(homePath)
+	switch {
+	case openErr == nil:
+		entries, listErr := b.List("schemas/checkpoints")
+		if listErr != nil {
+			_ = b.Close()
+			return nil, listErr
+		}
+		for _, rel := range entries {
+			if !strings.HasSuffix(rel, ".schema.json") {
+				continue
+			}
+			raw, readErr := b.ReadFile(rel)
+			if readErr != nil {
+				_ = b.Close()
+				return nil, readErr
+			}
+			catalog[strings.TrimPrefix(rel, "schemas/")] = raw
+		}
+		_ = b.Close()
+	case strings.TrimSpace(homePath) == "" || errors.Is(openErr, fs.ErrNotExist):
+		// An unavailable bundle falls back to the catalog embedded in this binary.
+	default:
+		return nil, fmt.Errorf("open active checkpoint schema bundle: %w", openErr)
+	}
+
+	paths := make([]string, 0, len(catalog))
+	for rel := range catalog {
+		relative := strings.TrimPrefix(rel, "checkpoints/")
+		relative = strings.TrimPrefix(relative, "schemas/checkpoints/")
+		if relative == rel || path.Clean(relative) != relative ||
+			strings.HasPrefix(relative, "../") || !strings.HasSuffix(relative, ".schema.json") {
+			return nil, fmt.Errorf("invalid checkpoint schema catalog path %q", rel)
+		}
+		paths = append(paths, path.Join(".gsd/schemas/checkpoints", relative))
+	}
+	sort.Strings(paths)
+	for _, rel := range paths {
+		sourceRel := path.Join("checkpoints", strings.TrimPrefix(rel, ".gsd/schemas/checkpoints/"))
+		raw, ok := catalog[sourceRel]
+		if !ok {
+			raw, ok = catalog[path.Join("schemas", sourceRel)]
+		}
+		if !ok {
+			return nil, fmt.Errorf("checkpoint schema catalog entry disappeared for %s", rel)
+		}
+		if _, err := createOnlyScaffoldFile(workspaceAbs, filepath.FromSlash(rel), raw, 0o644); err != nil {
+			return nil, err
+		}
+	}
+	return paths, nil
+}
 
 var scaffoldCustomTailMarkers = []string{
 	"─ Claude Code ─",
@@ -579,6 +661,9 @@ func ScaffoldWorkspaceSurfaces(ctx context.Context, workspace, homePath string, 
 		return err
 	}
 	defer func() { _ = b.Close() }()
+	if _, err := PinCheckpointSchemas(workspaceAbs, homePath); err != nil {
+		return fmt.Errorf("pin checkpoint schemas: %w", err)
+	}
 	if err := scaffoldEnvLocal(ctx, workspaceAbs, b, projectName, workspaceRoot, selectedPacks); err != nil {
 		return err
 	}

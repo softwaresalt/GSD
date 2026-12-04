@@ -1,8 +1,10 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -76,6 +78,96 @@ func TestScaffoldWorkspaceSurfacesCreatesRunnableFiles(t *testing.T) {
 			t.Fatalf("%s: missing bootstrap %s: %v", marker, rel, err)
 		}
 	}
+}
+
+func TestCheckpointCatalogPinningAndSchemaContinuity(t *testing.T) {
+	expected := []string{
+		".gsd/schemas/checkpoints/autoharness-checkpoint-legacy/1.0.0.schema.json",
+		".gsd/schemas/checkpoints/checkpoint-amendment/1.0.0.schema.json",
+		".gsd/schemas/checkpoints/checkpoint-disposition/1.0.0.schema.json",
+		".gsd/schemas/checkpoints/checkpoint-repair-attestation/1.0.0.schema.json",
+		".gsd/schemas/checkpoints/gsd-checkpoint/0.0.0.schema.json",
+		".gsd/schemas/checkpoints/gsd-checkpoint/1.0.0.schema.json",
+	}
+	assertPinned := func(t *testing.T, workspace string) {
+		t.Helper()
+		for _, rel := range expected {
+			raw, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(rel)))
+			if err != nil {
+				t.Fatalf("missing pinned schema %s: %v", rel, err)
+			}
+			var doc any
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				t.Fatalf("invalid pinned schema %s: %v", rel, err)
+			}
+		}
+	}
+
+	t.Run("install", func(t *testing.T) {
+		ws := t.TempDir()
+		if err := ScaffoldWorkspaceSurfaces(context.Background(), ws, version.Home(), InstallOptions{Register: "none"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		assertPinned(t, ws)
+	})
+
+	t.Run("additive-update", func(t *testing.T) {
+		ws := t.TempDir()
+		legacyRel := ".gsd/schemas/checkpoints/gsd-checkpoint/0.0.0.schema.json"
+		legacyPath := filepath.Join(ws, filepath.FromSlash(legacyRel))
+		if err := os.MkdirAll(filepath.Dir(legacyPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		legacy := []byte("{\"historical\":true}\n")
+		if err := os.WriteFile(legacyPath, legacy, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := PinCheckpointSchemas(ws, version.Home())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(paths) != len(expected) {
+			t.Fatalf("pinned paths=%v", paths)
+		}
+		assertPinned(t, ws)
+		after, err := os.ReadFile(legacyPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(after, legacy) {
+			t.Fatal("pre-existing schema was overwritten")
+		}
+
+		source, _, _, _, _, _, _ := buildPrebuiltReleaseFixture(t, version.Version)
+		_, code := RunUpdate(UpdateOptions{
+			Workspace: ws,
+			TargetDir: filepath.Join(ws, ".bin"),
+			SourceDir: source,
+			Register:  "none",
+		}, io.Discard, io.Discard)
+		if code != 0 {
+			t.Fatalf("RunUpdate code=%d", code)
+		}
+		assertPinned(t, ws)
+		after, err = os.ReadFile(legacyPath)
+		if err != nil || !bytes.Equal(after, legacy) {
+			t.Fatalf("update did not preserve legacy schema: err=%v raw=%q", err, after)
+		}
+	})
+
+	t.Run("symlink-escape", func(t *testing.T) {
+		ws := t.TempDir()
+		outside := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(ws, ".gsd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(ws, ".gsd", "schemas")); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		if _, err := PinCheckpointSchemas(ws, version.Home()); err == nil {
+			t.Fatal("symlinked checkpoint schema target was accepted")
+		}
+	})
 }
 
 func bytesContain(raw []byte, want byte) bool {

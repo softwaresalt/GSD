@@ -2671,6 +2671,27 @@ func RunUpdateContext(ctx context.Context, opts UpdateOptions, stdout, stderr io
 	}
 	verZipDst := filepath.Join(targetAbs, rm.BundlePath)
 
+	wsForReg := strings.TrimSpace(opts.Workspace)
+	if wsForReg == "" {
+		if base := strings.ToLower(filepath.Base(targetAbs)); base == ".gsd" || base == ".bin" {
+			wsForReg = filepath.Dir(targetAbs)
+		} else {
+			wsForReg = targetAbs
+		}
+	} else if absWs, err := filepath.Abs(wsForReg); err == nil {
+		wsForReg = absWs
+	}
+	gsdDir := filepath.Join(wsForReg, ".gsd")
+	if _, err := os.Lstat(gsdDir); err == nil {
+		if _, err := PinCheckpointSchemas(wsForReg, verZipDst); err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error pinning checkpoint schemas in %s: %v\n", wsForReg, err)
+			return nil, 1
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		_, _ = fmt.Fprintf(stderr, "Error inspecting checkpoint schema pin directory in %s: %v\n", wsForReg, err)
+		return nil, 1
+	}
+
 	var restartNotice string
 	if replacedInUse {
 		prevTag := rm.PreviousVersion
@@ -2691,16 +2712,6 @@ func RunUpdateContext(ctx context.Context, opts UpdateOptions, stdout, stderr io
 		regOut := stdout
 		if opts.EmitJSON {
 			regOut = io.Discard
-		}
-		wsForReg := strings.TrimSpace(opts.Workspace)
-		if wsForReg == "" {
-			if base := strings.ToLower(filepath.Base(targetAbs)); base == ".gsd" || base == ".bin" {
-				wsForReg = filepath.Dir(targetAbs)
-			} else {
-				wsForReg = targetAbs
-			}
-		} else if absWs, err := filepath.Abs(wsForReg); err == nil {
-			wsForReg = absWs
 		}
 		rc := withWorkspaceRegistrationEnv(wsForReg, func() int {
 			return opts.RegisterFn(opts.Register, verZipDst, regOut, stderr)
