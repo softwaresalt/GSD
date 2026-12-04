@@ -1,6 +1,7 @@
 package checkpoint
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,11 +72,22 @@ type ContinuityResult struct {
 // DecodeRepairAttestationRecord strictly validates pinned-or-embedded catalog
 // data and binds the on-disk attestation path to one archived checkpoint target.
 func DecodeRepairAttestationRecord(workspace, attestationPath string, data []byte) (*RepairAttestationRecord, error) {
+	if _, duplicate := firstDuplicateKey(data); duplicate {
+		return nil, continuityError("repair attestation contains a duplicate key")
+	}
+	// The embedded catalog is the immutable contract. Validate the raw record
+	// before decoding so a permissive workspace pin cannot discard unknown
+	// trust_anchor or record properties during struct unmarshalling.
+	if err := validateEmbeddedCatalogRecord(repairAttestationSchemaRel, data); err != nil {
+		return nil, continuityError(err.Error())
+	}
 	if err := validateCatalogRecord(workspace, repairAttestationSchemaRel, data); err != nil {
 		return nil, continuityError(err.Error())
 	}
 	var record RepairAttestationRecord
-	if err := json.Unmarshal(data, &record); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&record); err != nil {
 		return nil, continuityError("repair attestation cannot be decoded")
 	}
 	record.AttestationPath = filepathToSlash(attestationPath)

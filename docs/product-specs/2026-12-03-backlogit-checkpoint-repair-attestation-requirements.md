@@ -126,9 +126,9 @@ objects.
 
 | Property | Contract |
 |---|---|
-| `scheme` | String of at most 128 characters naming a future authentication or signature scheme. |
-| `key_id` | String of at most 128 characters naming the key intended by that future scheme. |
-| `signature` | String of at most 4096 characters carrying the future scheme's signature representation. |
+| `scheme` | Non-whitespace string of 1 through 128 characters naming a future authentication or signature scheme. |
+| `key_id` | Non-whitespace string of 1 through 128 characters naming the key intended by that future scheme. |
+| `signature` | Non-whitespace string of 1 through 4096 characters carrying the future scheme's signature representation. |
 
 Backlogit v1 writers SHOULD omit `trust_anchor` unless the containing value is
 deliberately reserved for a future verifier. Supplying one now does not make the

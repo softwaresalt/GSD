@@ -106,14 +106,26 @@ type ScanOptions struct {
 
 // SidecarResult summarizes a validated disposition sidecar.
 type SidecarResult struct {
-	File           string   `json:"file"`
-	TargetPath     string   `json:"target_path,omitempty"`
-	Disposition    string   `json:"disposition,omitempty"`
-	OriginalSHA256 string   `json:"original_sha256,omitempty"`
-	SHA256         string   `json:"sha256,omitempty"`
-	Blocking       bool     `json:"blocking"`
-	Reason         string   `json:"reason,omitempty"`
-	SchemaID       SchemaID `json:"schema_id,omitempty"`
+	File                 string                   `json:"file"`
+	TargetPath           string                   `json:"target_path,omitempty"`
+	Disposition          string                   `json:"disposition,omitempty"`
+	OriginalSHA256       string                   `json:"original_sha256,omitempty"`
+	SHA256               string                   `json:"sha256,omitempty"`
+	EffectiveDisposition string                   `json:"effective_disposition,omitempty"`
+	EffectiveAmendment   *SidecarAmendmentSummary `json:"effective_amendment,omitempty"`
+	Blocking             bool                     `json:"blocking"`
+	Reason               string                   `json:"reason,omitempty"`
+	SchemaID             SchemaID                 `json:"schema_id,omitempty"`
+}
+
+// SidecarAmendmentSummary reports the provenance of a projected sidecar amendment.
+type SidecarAmendmentSummary struct {
+	Path          string   `json:"path"`
+	SHA256        string   `json:"sha256"`
+	Actor         string   `json:"actor"`
+	AppliedAtUTC  string   `json:"applied_at_utc"`
+	Assumptions   []string `json:"assumptions,omitempty"`
+	OverlayStatus string   `json:"overlay_status"`
 }
 
 // AmendmentResult summarizes an amendment applied to an archived checkpoint.

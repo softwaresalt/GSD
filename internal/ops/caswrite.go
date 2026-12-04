@@ -27,6 +27,7 @@ var isProcessAliveFunc = IsProcessAlive
 
 var ErrCASContentionExhausted = errors.New("CAS_CONTENTION_EXHAUSTED")
 var ErrCASConflict = errors.New("CAS conflict")
+var ErrCASNoop = errors.New("CAS no-op")
 
 const MaxRetries = 3
 
@@ -46,6 +47,7 @@ type CASBackoffConfig struct {
 	MaxReadBytes          int64
 	AdditionalGuards      []string
 	AdditionalGuardSHA256 map[string]string
+	AdditionalGuardAbsent map[string]bool
 }
 
 type CASWriteResult struct {
@@ -973,6 +975,9 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 		if expected := cfg.AdditionalGuardSHA256[name]; expected != "" && (!pre[name].Exists || pre[name].SHA256Hex != expected) {
 			return fmt.Errorf("CAS guard %q does not match the expected bytes", name)
 		}
+		if cfg.AdditionalGuardAbsent[name] && pre[name].Exists {
+			return fmt.Errorf("CAS guard %q must remain absent", name)
+		}
 	}
 	mutationPre := make(map[string]FilePreState, len(pre))
 	for name, snapshot := range pre {
@@ -980,19 +985,23 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 		mutationPre[name] = snapshot
 	}
 	candidates, err := mutate(mutationPre)
-	if err != nil {
+	noop := errors.Is(err, ErrCASNoop)
+	if err != nil && !noop {
 		return err
 	}
-	if len(candidates) != len(order) {
+	if !noop && len(candidates) != len(order) {
 		return errors.New("CAS batch must produce exactly one value per target")
 	}
+	normalizedCandidates := make(map[string][]byte, len(order))
 	for _, name := range order {
-		if _, ok := candidates[name]; !ok {
-			return fmt.Errorf("missing candidate for %q", name)
-		}
-		normalized := NormalizeManagedTextBytes(paths[name], candidates[name])
-		if cfg.MaxReadBytes > 0 && int64(len(normalized)) > cfg.MaxReadBytes {
-			return fmt.Errorf("candidate %q exceeds the %d-byte publication bound", name, cfg.MaxReadBytes)
+		if !noop {
+			if _, ok := candidates[name]; !ok {
+				return fmt.Errorf("missing candidate for %q", name)
+			}
+			normalizedCandidates[name] = NormalizeManagedTextBytes(paths[name], candidates[name])
+			if cfg.MaxReadBytes > 0 && int64(len(normalizedCandidates[name])) > cfg.MaxReadBytes {
+				return fmt.Errorf("candidate %q exceeds the %d-byte publication bound", name, cfg.MaxReadBytes)
+			}
 		}
 	}
 	locks := make([]*sharedFileLock, 0, len(allOrder))
@@ -1004,65 +1013,26 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 		}
 	}()
 	for _, name := range allOrder {
-		lock, lockErr := acquireSharedFileLock(paths[name])
+		lockTarget := paths[name]
+		if cfg.AdditionalGuardAbsent[name] {
+			if _, statErr := os.Stat(filepath.Dir(lockTarget)); errors.Is(statErr, fs.ErrNotExist) {
+				sum := sha256.Sum256([]byte(filepath.ToSlash(name)))
+				lockTarget = filepath.Join(root, ".gsd-cas-absence-"+hex.EncodeToString(sum[:8]))
+			}
+		}
+		lock, lockErr := acquireSharedFileLock(lockTarget)
 		if lockErr != nil {
 			return lockErr
 		}
 		locks = append(locks, lock)
 	}
-	for _, name := range allOrder {
-		current, checkErr := captureFilePreState(root, name, cfg.MaxReadBytes)
-		if checkErr != nil {
-			return checkErr
-		}
-		if !sameCAS(pre[name], current) {
-			return ErrCASConflict
-		}
-	}
-	written := make([]string, 0, len(order))
-	post := make(map[string]FilePreState, len(order))
-	rollback := func(cause error) error {
-		for i := len(written) - 1; i >= 0; i-- {
-			name := written[i]
-			current, e := captureFilePreState(root, name, cfg.MaxReadBytes)
-			if e != nil || !sameCAS(current, post[name]) {
-				return fmt.Errorf("CAS rollback refused changed target %q: %v; original: %v", name, e, cause)
-			}
-			if pre[name].Exists {
-				e = AtomicWriteFile(paths[name], pre[name].RawBytes, casFilePerm(pre[name].Mode))
-				if e == nil {
-					t := time.Unix(0, pre[name].ModTimeUnixNano)
-					e = os.Chtimes(paths[name], t, t)
-				}
-			} else {
-				e = os.Remove(paths[name])
-				if e == nil {
-					e = syncDirDurable(filepath.Dir(paths[name]))
-				}
-			}
-			if e != nil {
-				return fmt.Errorf("CAS rollback failed for %q: %v; original: %v", name, e, cause)
+	verifyLockedDecisionFor := func(expected map[string]FilePreState) error {
+		for _, lock := range locks {
+			if e := lock.checkOwnership(); e != nil {
+				return fmt.Errorf("CAS lock lost: %w", e)
 			}
 		}
-		return cause
-	}
-	for _, name := range order {
-		perm := fs.FileMode(0o600)
-		if pre[name].Exists {
-			perm = casFilePerm(pre[name].Mode)
-		}
-		writeErr := atomicWriteNormalizedChecked(paths[name], candidates[name], perm, func() error {
-			if e := ctx.Err(); e != nil {
-				return e
-			}
-			if cfg.BeforeCheck2 != nil {
-				cfg.BeforeCheck2()
-			}
-			for _, lock := range locks {
-				if e := lock.checkOwnership(); e != nil {
-					return fmt.Errorf("CAS lock lost: %w", e)
-				}
-			}
+		for _, name := range allOrder {
 			resolved, e := ResolveContainedPath(root, name)
 			if e != nil {
 				return e
@@ -1074,10 +1044,106 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 			if e != nil {
 				return e
 			}
-			if !sameCAS(pre[name], current) {
+			if !sameCAS(expected[name], current) {
 				return ErrCASConflict
 			}
-			return nil
+		}
+		return nil
+	}
+	verifyLockedDecision := func() error { return verifyLockedDecisionFor(pre) }
+	if cfg.BeforeCheck2 != nil {
+		cfg.BeforeCheck2()
+	}
+	if checkErr := verifyLockedDecision(); checkErr != nil {
+		return checkErr
+	}
+	if noop {
+		if len(order) != 1 || !pre[order[0]].Exists || result == nil {
+			return errors.New("CAS no-op requires exactly one existing target")
+		}
+		result.SHA256Hex = pre[order[0]].SHA256Hex
+		return nil
+	}
+	written := make([]string, 0, len(order))
+	post := make(map[string]FilePreState, len(order))
+	pins := make(map[string]*managedWritePin, len(order))
+	for _, name := range order {
+		pin, pinErr := openManagedWritePin(root, name)
+		if pinErr != nil {
+			return pinErr
+		}
+		pins[name] = pin
+	}
+	defer func() {
+		for _, pin := range pins {
+			pin.close()
+		}
+	}()
+	rollback := func(cause error) error {
+		for i := len(written) - 1; i >= 0; i-- {
+			name := written[i]
+			current, e := captureFilePreState(root, name, cfg.MaxReadBytes)
+			if e != nil || !sameCAS(current, post[name]) {
+				return fmt.Errorf("CAS rollback refused changed target %q: %v; original: %v", name, e, cause)
+			}
+			rollbackExpected := make(map[string]FilePreState, len(allOrder))
+			for _, currentName := range allOrder {
+				currentState, currentErr := captureFilePreState(root, currentName, cfg.MaxReadBytes)
+				if currentErr != nil {
+					return fmt.Errorf("CAS rollback snapshot failed for %q: %v; original: %v", name, currentErr, cause)
+				}
+				rollbackExpected[currentName] = currentState
+			}
+			if pre[name].Exists {
+				currentInfo, infoErr := pins[name].inspectLeaf()
+				if infoErr != nil {
+					e = infoErr
+				} else {
+					e = commitManagedTextOutputAs(pins[name], pre[name].RawBytes, currentInfo, casFilePerm(pre[name].Mode), func() error {
+						return verifyLockedDecisionFor(rollbackExpected)
+					})
+					if e == nil {
+						e = managedWriteSetTimes(pins[name], time.Unix(0, pre[name].ModTimeUnixNano))
+					}
+				}
+			} else {
+				e = verifyLockedDecisionFor(rollbackExpected)
+				if e == nil {
+					e = pins[name].verifyAncestors()
+				}
+				if e == nil {
+					e = pins[name].parent.Remove(pins[name].leafName)
+				}
+				if e == nil {
+					e = syncManagedWriteParent(pins[name])
+				}
+				if e == nil {
+					e = pins[name].verifyAncestors()
+				}
+			}
+			if e != nil {
+				return fmt.Errorf("CAS rollback failed for %q: %v; original: %v", name, e, cause)
+			}
+		}
+		return cause
+	}
+	for _, name := range order {
+		expectedBeforeWrite := make(map[string]FilePreState, len(pre))
+		for currentName, state := range pre {
+			expectedBeforeWrite[currentName] = state
+		}
+		for writtenName, state := range post {
+			expectedBeforeWrite[writtenName] = state
+		}
+		perm := fs.FileMode(0o600)
+		if pre[name].Exists {
+			perm = casFilePerm(pre[name].Mode)
+		}
+		writeErr := commitManagedTextOutputAs(pins[name], normalizedCandidates[name], pins[name].leafStat, perm, func() error {
+			if e := ctx.Err(); e != nil {
+				return e
+			}
+			return verifyLockedDecisionFor(expectedBeforeWrite)
 		})
 		if writeErr != nil && !errors.Is(writeErr, ErrAtomicWriteParentSync) {
 			return rollback(writeErr)
@@ -1086,7 +1152,7 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 		if e != nil {
 			return rollback(fmt.Errorf("CAS post-write verification failed for %q: %v", name, e))
 		}
-		sum := sha256.Sum256(NormalizeManagedTextBytes(paths[name], candidates[name]))
+		sum := sha256.Sum256(normalizedCandidates[name])
 		if current.SHA256Hex != hex.EncodeToString(sum[:]) {
 			return rollback(errors.New("CAS post-write digest mismatch"))
 		}

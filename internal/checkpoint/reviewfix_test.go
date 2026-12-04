@@ -3,7 +3,9 @@ package checkpoint
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -504,9 +506,244 @@ func TestReviewFixTrustAnchorPropertiesAreOptionalButClosed(t *testing.T) {
 			t.Fatalf("valid partial trust_anchor %s was rejected: %v", anchor, err)
 		}
 	}
-	for _, anchor := range []string{`{"unknown":true}`, `{"signature":5}`} {
+	for _, anchor := range []string{`{"unknown":true}`, `{"signature":5}`, `{"scheme":" "}`} {
 		if _, err := DecodeRepairAttestationRecord("", "archive/checkpoint-repairs/t.json.repair.json", []byte(fmt.Sprintf(base, anchor))); err == nil {
 			t.Fatalf("malformed trust_anchor %s was accepted", anchor)
 		}
+	}
+}
+
+func TestCycle3CASNoopRevalidatesDecisionEvidenceUnderLock(t *testing.T) {
+	ws := t.TempDir()
+	targetPath := "archive/checkpoints/noop-lock.json"
+	targetAbs := filepath.Join(ws, ".backlogit", filepath.FromSlash(targetPath))
+	writeAt(t, targetAbs, `{"schema_version":1,"status":"resolved","resume_hint":"before"}`)
+	req := AmendRequest{
+		TargetPath: targetPath, Overlay: AmendmentOverlay{Status: "resolved", ResumeHint: "same"},
+		Actor: "ship", Reason: "cycle 3", Assumptions: []string{"locked"},
+		AppliedAtUTC: "2026-12-03T23:00:00Z", Apply: true,
+	}
+	if result := Amend(t.Context(), ws, req); !result.OK {
+		t.Fatalf("seed amendment: %s", result.Message)
+	}
+	amendmentAbs := filepath.Join(ws, ".backlogit", "archive", "checkpoint-amendments", "noop-lock.json.amendment.json")
+	predecessor := readU8File(t, amendmentAbs)
+
+	oldHook := testHookBeforeAmendPublication
+	t.Cleanup(func() { testHookBeforeAmendPublication = oldHook })
+	changed := false
+	testHookBeforeAmendPublication = func() {
+		if changed {
+			return
+		}
+		changed = true
+		writeAt(t, targetAbs, `{"schema_version":1,"status":"resolved","resume_hint":"after"}`)
+	}
+	result := Amend(t.Context(), ws, req)
+	if result.OK || !changed {
+		t.Fatalf("stale no-op was published: %+v", result)
+	}
+	if got := readU8File(t, amendmentAbs); !bytes.Equal(got, predecessor) {
+		t.Fatal("failed no-op changed the predecessor amendment")
+	}
+}
+
+func TestCycle3ScanHoldsOneArchiveGenerationAcrossParentReplacement(t *testing.T) {
+	ws := t.TempDir()
+	archive := filepath.Join(ws, ".backlogit", "archive")
+	writeAt(t, filepath.Join(archive, "checkpoints", "generation.json"),
+		`{"schema_version":1,"status":"resolved","resume_hint":"done"}`)
+	writeAt(t, filepath.Join(archive, "checkpoint-amendments", "placeholder.json"), `{}`)
+	oldHook := testHookBeforeScanStoreOpen
+	t.Cleanup(func() { testHookBeforeScanStoreOpen = oldHook })
+	replaced := false
+	testHookBeforeScanStoreOpen = func(path string) {
+		if replaced || !strings.HasSuffix(filepath.Clean(path), filepath.Join("archive", "checkpoints")) {
+			return
+		}
+		replaced = true
+		moved := archive + ".old"
+		if err := os.Rename(archive, moved); err != nil {
+			replaced = false
+			return
+		}
+		if err := os.MkdirAll(filepath.Join(archive, "checkpoints"), 0o700); err != nil {
+			_ = os.Rename(moved, archive)
+			replaced = false
+		}
+	}
+	_, err := Scan(ws)
+	if !replaced {
+		t.Skip("archive parent replacement unavailable on this platform")
+	}
+	if err == nil {
+		t.Fatal("scan accepted a replacement archive generation")
+	}
+}
+
+func TestCycle3CASRevalidatesExpectedRepairAbsence(t *testing.T) {
+	ws := t.TempDir()
+	targetPath := "archive/checkpoints/repair-absence.json"
+	target := []byte(`{"schema_version":1,"status":"resolved","resume_hint":"done"}`)
+	writeAt(t, filepath.Join(ws, ".backlogit", filepath.FromSlash(targetPath)), string(target))
+	req := AmendRequest{
+		TargetPath: targetPath, Overlay: AmendmentOverlay{Status: "resolved"},
+		Actor: "ship", Reason: "absence", Assumptions: []string{"no repair"},
+		AppliedAtUTC: "2026-12-03T23:00:00Z", Apply: true,
+	}
+	oldHook := testHookBeforeAmendPublication
+	t.Cleanup(func() { testHookBeforeAmendPublication = oldHook })
+	injected := false
+	testHookBeforeAmendPublication = func() {
+		if injected {
+			return
+		}
+		injected = true
+		writeAt(t, filepath.Join(ws, ".backlogit", "archive", "checkpoint-repairs", "repair-absence.json.repair.json"),
+			`{"schema_id":"checkpoint-repair-attestation","schema_version":"1.0.0"}`)
+	}
+	result := Amend(t.Context(), ws, req)
+	if result.OK || !injected {
+		t.Fatalf("expected-absent repair attestation was not revalidated: %+v", result)
+	}
+	amendment := filepath.Join(ws, ".backlogit", "archive", "checkpoint-amendments", "repair-absence.json.amendment.json")
+	if _, err := os.Stat(amendment); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stale amendment was published: %v", err)
+	}
+}
+
+func TestCycle3SharedSidecarPairingRejectsMultiplicityAndProjectsAmendment(t *testing.T) {
+	ws := t.TempDir()
+	root := filepath.Join(ws, ".backlogit")
+	checkpointPath := "archive/checkpoints/pair.json"
+	checkpoint := []byte(`{"schema_version":1,"status":"resolved","resume_hint":"done"}`)
+	writeAt(t, filepath.Join(root, filepath.FromSlash(checkpointPath)), string(checkpoint))
+	sidecarBody := fmt.Sprintf(
+		`{"target_path":%q,"disposition":"retain","reason":"r","actor":"ship","timestamp":"2026-12-03T00:00:00Z","original_sha256":%q}`,
+		checkpointPath, sha256Hex(checkpoint),
+	)
+	for _, name := range []string{"pair.disposition.json", "pair.json.disposition.json"} {
+		writeAt(t, filepath.Join(root, "archive", "checkpoints", name), sidecarBody)
+	}
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Sidecars) != 2 || rep.ExitCode() == 0 {
+		t.Fatalf("multiple sidecars did not block: %+v", rep.Sidecars)
+	}
+	for _, result := range rep.Sidecars {
+		if !result.Blocking || !strings.Contains(result.Reason, "multiple") {
+			t.Fatalf("duplicate pair was not rejected: %+v", result)
+		}
+	}
+
+	duplicate := filepath.Join(root, "archive", "checkpoints", "pair.json.disposition.json")
+	if err := os.Remove(duplicate); err != nil {
+		t.Fatal(err)
+	}
+	sidecarPath := "archive/checkpoints/pair.disposition.json"
+	result := Amend(t.Context(), ws, AmendRequest{
+		TargetPath: sidecarPath, Overlay: AmendmentOverlay{Status: "resolved", ResumeHint: "effective"},
+		Actor: "ship", Reason: "project sidecar", Assumptions: []string{"paired"},
+		AppliedAtUTC: "2026-12-03T23:01:00Z", Apply: true,
+	})
+	if !result.OK {
+		t.Fatalf("sidecar amendment: %s", result.Message)
+	}
+	rep, err = Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ExitCode() != 0 || len(rep.Sidecars) != 1 || rep.Sidecars[0].EffectiveDisposition != "resolved" ||
+		rep.Sidecars[0].EffectiveAmendment == nil || rep.Sidecars[0].EffectiveAmendment.Actor != "ship" {
+		t.Fatalf("sidecar amendment projection or provenance missing: %+v", rep.Sidecars)
+	}
+}
+
+func TestCycle3CanonicalAmendmentAndRepairWinOverPermissivePins(t *testing.T) {
+	ws := t.TempDir()
+	targetPath := "archive/checkpoints/canonical.json"
+	writeAt(t, filepath.Join(ws, ".backlogit", filepath.FromSlash(targetPath)),
+		`{"schema_version":1,"status":"resolved","resume_hint":"done"}`)
+	writeAt(t, filepath.Join(ws, ".gsd", "schemas", "checkpoints", "checkpoint-amendment", "1.0.0.schema.json"),
+		`{"type":"object"}`)
+
+	rawAmendment := []byte(`{"schema_id":"checkpoint-amendment","schema_version":"1.0.0","target_path":"archive/checkpoints/canonical.json","target_sha256":"` +
+		sha256Hex([]byte(`{"schema_version":1,"status":"resolved","resume_hint":"done"}`)) +
+		`","target_record_type":"checkpoint","source_schema_id":"gsd-checkpoint-v1","target_compatibility_view":"ARCHIVED_VALID","overlay":{"status":"resolved"},"assumptions":["x"],"evidence":"","actor":"ship","applied_at_utc":"2026-12-03T23:00:00Z","reason":"r","unknown":true}`)
+	if _, err := decodeAndValidateAmendment(ws, targetPath, rawAmendment); err == nil {
+		t.Fatal("permissive amendment pin accepted an unknown raw field")
+	}
+	amendmentAbs := filepath.Join(ws, ".backlogit", "archive", "checkpoint-amendments", "canonical.json.amendment.json")
+	writeAt(t, amendmentAbs, string(rawAmendment))
+	preview := Amend(t.Context(), ws, AmendRequest{
+		TargetPath: targetPath, Overlay: AmendmentOverlay{Status: "resolved"},
+		Actor: "ship", Reason: "preview", Assumptions: []string{"canonical"},
+		AppliedAtUTC: "2026-12-03T23:00:00Z", Preview: true,
+	})
+	if preview.OK {
+		t.Fatal("preview accepted a permissive-pin amendment with an unknown field")
+	}
+	rep, err := Scan(ws)
+	if err != nil || rep.ExitCode() == 0 {
+		t.Fatalf("scan did not block the permissive-pin amendment: exit=%d err=%v report=%+v", rep.ExitCode(), err, rep)
+	}
+
+	repair := u8RepairRecord("archive/checkpoint-repairs/canonical.json.repair.json", RepairHop{
+		HopIndex: 0, Producer: "backlogit", ProducerVersion: "1.12.0",
+		PreRepairSHA256: strings.Repeat("a", 64), PostRepairSHA256: strings.Repeat("b", 64),
+		RepairKind: "newline_normalization", RepairReason: "repair",
+		RepairedAtUTC: "2026-12-03T23:00:00Z",
+	})
+	repair.TargetPath = targetPath
+	repairJSON, err := json.Marshal(repair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repairJSON = bytes.Replace(repairJSON, []byte(`"repair_reason":"repair"`),
+		[]byte(`"repair_reason":"repair","trust_anchor":{"scheme":"ed25519","unknown":true}`), 1)
+	writeAt(t, filepath.Join(ws, ".gsd", "schemas", "checkpoints", "checkpoint-repair-attestation", "1.0.0.schema.json"),
+		`{"type":"object"}`)
+	if _, err := DecodeRepairAttestationRecord(ws, "archive/checkpoint-repairs/canonical.json.repair.json", repairJSON); err == nil {
+		t.Fatal("permissive repair pin discarded an unknown trust_anchor field")
+	}
+	writeAt(t, filepath.Join(ws, ".backlogit", "archive", "checkpoint-repairs", "canonical.json.repair.json"), string(repairJSON))
+	rep, err = Scan(ws)
+	if err != nil || len(rep.Repairs) != 1 || !rep.Repairs[0].Blocking {
+		t.Fatalf("scan accepted an unknown trust_anchor field under a permissive pin: err=%v repairs=%+v", err, rep.Repairs)
+	}
+}
+
+func TestCycle3SupersessionUsesScanEquivalentPredecessorValidation(t *testing.T) {
+	ws := t.TempDir()
+	targetPath := "archive/checkpoints/predecessor.json"
+	target := []byte(`{"schema_version":1,"status":"resolved","resume_hint":"done"}`)
+	writeAt(t, filepath.Join(ws, ".backlogit", filepath.FromSlash(targetPath)), string(target))
+	req := AmendRequest{
+		TargetPath: targetPath, Overlay: AmendmentOverlay{Status: "resolved", ResumeHint: "first"},
+		Actor: "ship", Reason: "first", Assumptions: []string{"reviewed"},
+		AppliedAtUTC: "2026-12-03T23:00:00Z", Apply: true,
+	}
+	if result := Amend(t.Context(), ws, req); !result.OK {
+		t.Fatalf("seed amendment: %s", result.Message)
+	}
+	amendmentAbs := filepath.Join(ws, ".backlogit", "archive", "checkpoint-amendments", "predecessor.json.amendment.json")
+	var predecessor AmendmentRecord
+	if err := json.Unmarshal(readU8File(t, amendmentAbs), &predecessor); err != nil {
+		t.Fatal(err)
+	}
+	predecessor.SourceSchemaID = "checkpoint-source-tampered"
+	encoded, err := encodeAndValidateAmendment(ws, predecessor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, amendmentAbs, string(encoded))
+
+	req.Overlay.ResumeHint = "second"
+	req.Reason = "second"
+	req.Supersede = true
+	if result := Amend(t.Context(), ws, req); result.OK {
+		t.Fatal("supersession accepted a predecessor scan would reject")
 	}
 }

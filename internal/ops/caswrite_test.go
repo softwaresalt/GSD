@@ -514,6 +514,49 @@ func TestCASBatchRestoresEarlierWriteOnCommittedSyncFailure(t *testing.T) {
 	}
 }
 
+func TestCASWritePinsOutputParentThroughManagedReplacement(t *testing.T) {
+	root := t.TempDir()
+	rel := filepath.Join("archive", "checkpoint-amendments", "x.json")
+	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(rel)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeCASFixture(t, root, rel, []byte("old"))
+	parent := filepath.Join(root, "archive", "checkpoint-amendments")
+	moved := parent + ".old"
+	oldHook := managedWriteCommitHook
+	t.Cleanup(func() { managedWriteCommitHook = oldHook })
+	replaced := false
+	managedWriteCommitHook = func(string) {
+		if replaced {
+			return
+		}
+		if err := os.Rename(parent, moved); err != nil {
+			return
+		}
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			_ = os.Rename(moved, parent)
+			return
+		}
+		replaced = true
+	}
+	_, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
+		return []byte("new"), nil
+	})
+	if !replaced {
+		t.Skip("output-parent replacement unavailable on this platform")
+	}
+	if !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("detached output parent was accepted: %v", err)
+	}
+	entries, readErr := os.ReadDir(parent)
+	if readErr != nil || len(entries) != 0 {
+		t.Fatalf("replacement parent observed stale publication: entries=%v err=%v", entries, readErr)
+	}
+	if got := readCASFixture(t, filepath.Dir(moved), filepath.Join("checkpoint-amendments.old", "x.json")); string(got) != "old" {
+		t.Fatalf("old rooted output was not preserved: %q", got)
+	}
+}
+
 func TestCASRefusesChangedLockOwnership(t *testing.T) {
 	root, rel := t.TempDir(), "doc.md"
 	writeCASFixture(t, root, rel, []byte("old"))

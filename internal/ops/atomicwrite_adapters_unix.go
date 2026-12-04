@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -17,6 +18,25 @@ func init() {
 	managedWriteVerifyRootHandle = verifyManagedWriteRootHandlePOSIX
 	managedWriteVerifyPOSIXTrust = verifyManagedWritePOSIXTrust
 	managedWriteCommitPOSIX = commitManagedTextAdapterPOSIX
+	managedWriteSetTimes = restoreManagedWriteTimesPOSIX
+	managedWriteSyncParent = syncManagedWriteParentPOSIX
+}
+
+func restoreManagedWriteTimesPOSIX(pin *managedWritePin, timestamp time.Time) error {
+	f, err := pin.parent.Open(pin.leafName)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	tv := unix.NsecToTimeval(timestamp.UnixNano())
+	return unix.Futimes(int(f.Fd()), []unix.Timeval{tv, tv})
+}
+
+func syncManagedWriteParentPOSIX(pin *managedWritePin) error {
+	if pin == nil || pin.parentHandlePin == nil {
+		return fmt.Errorf("%w: missing pinned POSIX parent", ErrPathEscape)
+	}
+	return unix.Fsync(int(pin.parentHandlePin.Fd()))
 }
 
 func verifyManagedWriteRootHandlePOSIX(parent *os.File, base string, preRoot, rootDot os.FileInfo) (*os.File, error) {
@@ -84,7 +104,7 @@ func verifyManagedWriteOwnedDirectory(info os.FileInfo) error {
 	return nil
 }
 
-func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat os.FileInfo, backupLeaf string) (err error) {
+func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat os.FileInfo, backupLeaf string, beforeRename func() error) (err error) {
 	if pin == nil || pin.parentHandlePin == nil {
 		return fmt.Errorf("%w: missing pinned POSIX directory handle", ErrPathEscape)
 	}
@@ -123,6 +143,11 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 	}()
 	if managedWritePreRenameHook != nil {
 		managedWritePreRenameHook(pin.destinationPath, tmpLeaf)
+	}
+	if beforeRename != nil {
+		if err := beforeRename(); err != nil {
+			return err
+		}
 	}
 	stagedBeforeRename, err := pin.parent.Lstat(tmpLeaf)
 	if err != nil || !stagedBeforeRename.Mode().IsRegular() || !os.SameFile(tmpStat, stagedBeforeRename) {

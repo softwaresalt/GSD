@@ -183,7 +183,7 @@ func ScanWithOptions(workspace string, opts ScanOptions) (Report, error) {
 		addBlocking(&rep, path)
 	}
 
-	sidecars, sidecarFailures := classifySidecars(workspace, artifacts, targets, repairsByTarget)
+	sidecars, sidecarFailures := classifySidecars(workspace, artifacts, targets, repairsByTarget, amendmentsByTarget)
 	rep.Sidecars = sidecars
 	for path := range sidecarFailures {
 		addBlocking(&rep, path)
@@ -291,16 +291,19 @@ func collectScanArtifacts(root string) ([]scanArtifact, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = archiveIdentity
 	if archiveRoot != nil {
-		_ = archiveRoot.Close()
+		defer func() { _ = archiveRoot.Close() }()
 	}
 	var artifacts []scanArtifact
 	for _, store := range stores {
 		if store.area != scanLive && !archiveExists {
 			continue
 		}
-		openedStore, checkedIdentity, exists, err := openContainedStoreDir(containedRoot, store.rel, "checkpoint store")
+		storeBase, storeRel := containedRoot, store.rel
+		if store.area != scanLive {
+			storeBase, storeRel = archiveRoot, strings.TrimPrefix(store.rel, "archive/")
+		}
+		openedStore, checkedIdentity, exists, err := openContainedStoreDir(storeBase, storeRel, "checkpoint store")
 		if err != nil {
 			return nil, err
 		}
@@ -344,7 +347,7 @@ func collectScanArtifacts(root string) ([]scanArtifact, error) {
 			return nil
 		})
 		currentIdentity, identityErr := directoryRootIdentity(openedStore)
-		pathRoot, pathIdentity, _, pathErr := openContainedStoreDir(containedRoot, store.rel, "checkpoint store")
+		pathRoot, pathIdentity, _, pathErr := openContainedStoreDir(storeBase, storeRel, "checkpoint store")
 		afterParentIdentity, parentErr := directoryIdentityFromPath(root)
 		if identityErr != nil || !sameDirectoryIdentity(checkedIdentity, currentIdentity) {
 			_ = openedStore.Close()
@@ -366,7 +369,18 @@ func collectScanArtifacts(root string) ([]scanArtifact, error) {
 		if walkErr != nil {
 			return nil, fmt.Errorf("checkpoint store could not be enumerated: %w", walkErr)
 		}
-
+	}
+	if archiveRoot != nil {
+		currentArchiveIdentity, identityErr := directoryRootIdentity(archiveRoot)
+		pathArchive, pathIdentity, pathExists, pathErr := openContainedStoreDir(containedRoot, "archive", "checkpoint archive")
+		if pathArchive != nil {
+			_ = pathArchive.Close()
+		}
+		if identityErr != nil || pathErr != nil || !pathExists ||
+			!sameDirectoryIdentity(archiveIdentity, currentArchiveIdentity) ||
+			!sameDirectoryIdentity(archiveIdentity, pathIdentity) {
+			return nil, errors.New("checkpoint archive changed identity during enumeration")
+		}
 	}
 	sort.Slice(artifacts, func(i, j int) bool { return artifacts[i].id < artifacts[j].id })
 	return artifacts, nil
@@ -717,7 +731,7 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 				continue
 			}
 		}
-		continuityResult, err := ResolveHashContinuity(record.TargetSHA256, target.artifact.hash, repairs[targetPath])
+		_, err = validateAmendmentAgainstTarget(workspace, &record, target.artifact, repairs[targetPath])
 		if err != nil {
 			target.integrity = true
 			result.Blocking = true
@@ -725,17 +739,6 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 			results = append(results, result)
 			failures[artifact.id] = true
 			continue
-		}
-		if continuityResult.RepairHops == 0 {
-			sourceSchema, compatibilityView := archiveTargetIdentity(workspace, target.artifact)
-			if string(sourceSchema) != record.SourceSchemaID || compatibilityView != CompatibilityState(record.TargetCompatibilityView) {
-				target.integrity = true
-				result.Blocking = true
-				result.Reason = "amendment source schema or compatibility view mismatches the target"
-				results = append(results, result)
-				failures[artifact.id] = true
-				continue
-			}
 		}
 		if _, exists := byTarget[targetPath]; exists {
 			target.integrity = true
@@ -745,12 +748,39 @@ func classifyAmendments(workspace string, artifacts []scanArtifact, targets map[
 			failures[artifact.id] = true
 			continue
 		}
+
 		result.TargetPath = targetPath
 		result.AmendmentSHA256 = artifact.hash
 		byTarget[targetPath] = &record
 		results = append(results, result)
 	}
 	return byTarget, results, failures
+}
+
+func validateAmendmentAgainstTarget(workspace string, record *AmendmentRecord, artifact *scanArtifact, repairs []*RepairAttestationRecord) (ContinuityResult, error) {
+	if record == nil || artifact == nil {
+		return ContinuityResult{}, errors.New("amendment target is unavailable")
+	}
+	if record.TargetPath != artifact.id {
+		return ContinuityResult{}, errors.New("amendment target_path mismatch")
+	}
+	if record.TargetRecordType != string(artifact.recordType) {
+		return ContinuityResult{}, errors.New("amendment target record type mismatch")
+	}
+	continuity, err := ResolveHashContinuity(record.TargetSHA256, artifact.hash, repairs)
+	if err != nil {
+		return ContinuityResult{}, err
+	}
+	sourceSchema, compatibilityView := archiveTargetIdentity(workspace, artifact)
+	if continuity.RepairHops == 0 {
+		if record.SourceSchemaID != string(sourceSchema) {
+			return ContinuityResult{}, errors.New("amendment source schema mismatch")
+		}
+		if record.TargetCompatibilityView != string(compatibilityView) {
+			return ContinuityResult{}, errors.New("amendment compatibility view mismatch")
+		}
+	}
+	return continuity, nil
 }
 
 func archiveTargetIdentity(workspace string, artifact *scanArtifact) (SchemaID, CompatibilityState) {
@@ -774,19 +804,23 @@ func archiveTargetIdentity(workspace string, artifact *scanArtifact) (SchemaID, 
 	return out.SchemaID, archivedUnresolvedState(out.SchemaID)
 }
 
-func classifySidecars(workspace string, artifacts []scanArtifact, targets map[string]*scanTarget, repairs map[string][]*RepairAttestationRecord) ([]SidecarResult, map[string]bool) {
+func classifySidecars(workspace string, artifacts []scanArtifact, targets map[string]*scanTarget, repairs map[string][]*RepairAttestationRecord, amendments map[string]*AmendmentRecord) ([]SidecarResult, map[string]bool) {
 	results := []SidecarResult{}
 	failures := make(map[string]bool)
+	candidates := make([]sidecarTargetCandidate, 0, len(targets))
+	for _, target := range targets {
+		if target != nil && target.artifact != nil && target.artifact.recordType == RecordTypeCheckpoint {
+			candidates = append(candidates, sidecarTargetCandidate{Path: target.artifact.id, Target: target})
+		}
+	}
 	for index := range artifacts {
 		artifact := &artifacts[index]
 		if artifact.area != scanArchive || artifact.recordType != RecordTypeDispositionSidecar {
 			continue
 		}
 		result := SidecarResult{File: artifact.id, SchemaID: SchemaCheckpointDispositionV1}
-		derivedTargetPath := dispositionTargetPath(artifact.id)
-		targetPath, target := checkpointTargetForPath(targets, derivedTargetPath)
-		if artifact.forced != nil || target == nil || target.artifact.forced != nil ||
-			strings.EqualFold(artifact.id, targetPath) {
+		targetPath, target, pairErr := resolveSidecarCheckpointPair(artifact.id, artifact.data, candidates)
+		if artifact.forced != nil || pairErr != nil || target == nil || target.artifact.forced != nil {
 			result.Blocking = true
 			result.Reason = "disposition sidecar is unreadable or has no regular target"
 			results = append(results, result)
@@ -802,23 +836,10 @@ func classifySidecars(workspace string, artifacts []scanArtifact, targets map[st
 			continue
 		}
 
-		var sidecar struct {
-			TargetPath     string `json:"target_path"`
-			CheckpointFile string `json:"checkpoint_file"`
-			Disposition    string `json:"disposition"`
-			OriginalSHA256 string `json:"original_sha256"`
-			SHA256         string `json:"sha256"`
-		}
-		if err := json.Unmarshal(artifact.data, &sidecar); err != nil {
+		sidecar, err := decodeDispositionSidecarPair(artifact.data)
+		if err != nil {
 			result.Blocking = true
 			result.Reason = "disposition sidecar cannot be decoded"
-			results = append(results, result)
-			failures[artifact.id] = true
-			continue
-		}
-		if !sidecarTargetsMatch(sidecar.TargetPath, sidecar.CheckpointFile, targetPath) {
-			result.Blocking = true
-			result.Reason = "disposition sidecar is not paired 1:1 with its target"
 			results = append(results, result)
 			failures[artifact.id] = true
 			continue
@@ -837,12 +858,40 @@ func classifySidecars(workspace string, artifacts []scanArtifact, targets map[st
 		}
 		result.TargetPath = targetPath
 		result.Disposition = out.NormalizedStatus
+		result.EffectiveDisposition = result.Disposition
 		result.OriginalSHA256 = sidecar.OriginalSHA256
 		result.SHA256 = sidecar.SHA256
+		if amendment := amendments[artifact.id]; amendment != nil {
+			result.EffectiveDisposition = amendment.Overlay.Status
+			result.EffectiveAmendment = &SidecarAmendmentSummary{
+				Path:          amendmentPathForTarget(artifacts, artifact.id),
+				SHA256:        amendmentSHAForTarget(artifacts, artifact.id),
+				Actor:         amendment.Actor,
+				AppliedAtUTC:  amendment.AppliedAtUTC,
+				Assumptions:   append([]string(nil), amendment.Assumptions...),
+				OverlayStatus: amendment.Overlay.Status,
+			}
+		}
 		if result.Blocking {
 			failures[artifact.id] = true
 		}
 		results = append(results, result)
+	}
+	seenTargets := make(map[string][]int)
+	for index := range results {
+		if results[index].TargetPath != "" {
+			seenTargets[strings.ToLower(results[index].TargetPath)] = append(seenTargets[strings.ToLower(results[index].TargetPath)], index)
+		}
+	}
+	for _, indexes := range seenTargets {
+		if len(indexes) < 2 {
+			continue
+		}
+		for _, index := range indexes {
+			results[index].Blocking = true
+			results[index].Reason = "multiple disposition sidecars are paired with one checkpoint target"
+			failures[results[index].File] = true
+		}
 	}
 	return results, failures
 }
@@ -878,24 +927,54 @@ func trimFoldSuffix(value, suffix string) string {
 	return value
 }
 
-func checkpointTargetForPath(targets map[string]*scanTarget, requested string) (string, *scanTarget) {
-	if target := targets[requested]; target != nil && target.artifact != nil &&
-		target.artifact.recordType == RecordTypeCheckpoint {
-		return target.artifact.id, target
+type dispositionSidecarPair struct {
+	TargetPath     string `json:"target_path"`
+	CheckpointFile string `json:"checkpoint_file"`
+	OriginalSHA256 string `json:"original_sha256"`
+	SHA256         string `json:"sha256"`
+}
+
+type sidecarTargetCandidate struct {
+	Path   string
+	Target *scanTarget
+}
+
+func decodeDispositionSidecarPair(data []byte) (dispositionSidecarPair, error) {
+	var pair dispositionSidecarPair
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	if err := decoder.Decode(&pair); err != nil {
+		return pair, err
 	}
-	var matched string
-	var result *scanTarget
-	for id, target := range targets {
-		if target == nil || target.artifact == nil || target.artifact.recordType != RecordTypeCheckpoint ||
-			!strings.EqualFold(id, requested) {
+	return pair, nil
+}
+
+func resolveSidecarCheckpointPair(sidecarPath string, data []byte, candidates []sidecarTargetCandidate) (string, *scanTarget, error) {
+	pair, err := decodeDispositionSidecarPair(data)
+	if err != nil {
+		return "", nil, err
+	}
+	derived := dispositionTargetPath(sidecarPath)
+	if strings.EqualFold(sidecarPath, derived) ||
+		!sidecarTargetsMatch(pair.TargetPath, pair.CheckpointFile, derived) {
+		return "", nil, errors.New("sidecar is not paired 1:1 with a distinct checkpoint")
+	}
+	var matchedPath string
+	var matchedTarget *scanTarget
+	for _, candidate := range candidates {
+		if candidate.Target == nil || candidate.Target.artifact == nil ||
+			candidate.Target.artifact.recordType != RecordTypeCheckpoint ||
+			!strings.EqualFold(candidate.Path, derived) {
 			continue
 		}
-		if result != nil {
-			return "", nil
+		if matchedTarget != nil {
+			return "", nil, errors.New("multiple checkpoint targets match sidecar")
 		}
-		matched, result = id, target
+		matchedPath, matchedTarget = candidate.Path, candidate.Target
 	}
-	return matched, result
+	if matchedTarget == nil {
+		return "", nil, errors.New("sidecar checkpoint target is missing")
+	}
+	return matchedPath, matchedTarget, nil
 }
 
 func amendmentsContinuity(amendment *AmendmentRecord, target *scanArtifact, _ map[string]*scanTarget, repairs map[string][]*RepairAttestationRecord) ContinuityResult {

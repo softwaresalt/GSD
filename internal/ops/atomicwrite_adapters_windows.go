@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -23,17 +25,35 @@ type windowsFileRenameInformation struct {
 func init() {
 	managedWriteRenameWindows = renameManagedTextWindows
 	managedWriteTransientRenameError = isTransientManagedWriteRenameError
+	managedWriteSetTimes = restoreManagedWriteTimesWindows
+	managedWriteSyncParent = syncManagedWriteParentWindows
 }
 
-func renameManagedTextWindows(pin *managedWritePin, tmpLeaf string, tmpStat os.FileInfo) error {
-	if pin == nil || pin.parent == nil {
+func restoreManagedWriteTimesWindows(pin *managedWritePin, timestamp time.Time) error {
+	f, err := pin.parent.OpenFile(pin.leafName, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	ft := windows.NsecToFiletime(timestamp.UnixNano())
+	return windows.SetFileTime(windows.Handle(f.Fd()), &ft, &ft, &ft)
+}
+
+func syncManagedWriteParentWindows(pin *managedWritePin) error {
+	if pin == nil || pin.parentHandlePin == nil {
+		return fmt.Errorf("%w: missing pinned Windows parent", ErrPathEscape)
+	}
+	// FlushFileBuffers is not supported for the read-open directory handles
+	// provided by os.Root on Windows. Keep the pin open and use the existing
+	// Windows directory-sync adapter, then re-verify the pinned ancestry.
+	return syncDirDurable(filepath.Dir(pin.destinationPath))
+}
+
+func renameManagedTextWindows(pin *managedWritePin, tmpLeaf string, tmpStat os.FileInfo, beforeRename func() error) error {
+	if pin == nil || pin.parent == nil || pin.parentHandlePin == nil {
 		return fmt.Errorf("%w: missing pinned Windows destination parent", ErrPathEscape)
 	}
-	parent, err := pin.parent.Open(".")
-	if err != nil {
-		return fmt.Errorf("%w: open pinned Windows destination parent: %v", ErrPathEscape, err)
-	}
-	defer func() { _ = parent.Close() }()
+	parent := pin.parentHandlePin
 
 	name, err := windowsRelativeUTF16(tmpLeaf)
 	if err != nil {
@@ -57,6 +77,11 @@ func renameManagedTextWindows(pin *managedWritePin, tmpLeaf string, tmpStat os.F
 	var sourceHandle windows.Handle
 	if managedWritePreRenameHook != nil {
 		managedWritePreRenameHook(pin.destinationPath, tmpLeaf)
+	}
+	if beforeRename != nil {
+		if err := beforeRename(); err != nil {
+			return err
+		}
 	}
 	staged, err := pin.parent.Lstat(tmpLeaf)
 	if err != nil || !staged.Mode().IsRegular() || !os.SameFile(tmpStat, staged) {
