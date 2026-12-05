@@ -23,13 +23,11 @@ func init() {
 }
 
 func restoreManagedWriteTimesPOSIX(pin *managedWritePin, timestamp time.Time) error {
-	f, err := pin.parent.Open(pin.leafName)
-	if err != nil {
-		return err
+	if pin == nil || pin.parentHandlePin == nil {
+		return fmt.Errorf("%w: missing pinned POSIX parent", ErrPathEscape)
 	}
-	defer func() { _ = f.Close() }()
-	tv := unix.NsecToTimeval(timestamp.UnixNano())
-	return unix.Futimes(int(f.Fd()), []unix.Timeval{tv, tv})
+	ts := unix.NsecToTimespec(timestamp.UnixNano())
+	return unix.UtimesNanoAt(int(pin.parentHandlePin.Fd()), pin.leafName, []unix.Timespec{ts, ts}, 0)
 }
 
 func syncManagedWriteParentPOSIX(pin *managedWritePin) error {
@@ -120,6 +118,14 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 	if pin.leafStat == nil && currentLeaf != nil || pin.leafStat != nil && (currentLeaf == nil || !os.SameFile(pin.leafStat, currentLeaf)) {
 		return fmt.Errorf("%w: destination changed before POSIX commit", ErrPathEscape)
 	}
+	if managedWritePreRenameHook != nil {
+		managedWritePreRenameHook(pin.destinationPath, tmpLeaf)
+	}
+	if beforeRename != nil {
+		if err := beforeRename(); err != nil {
+			return err
+		}
+	}
 	backupLinked := false
 	if pin.leafStat != nil {
 		if err := unix.Linkat(parentFD, pin.leafName, parentFD, backupLeaf, 0); err != nil {
@@ -127,7 +133,9 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 		}
 		backupLinked = true
 		backupInfo, statErr := pin.parent.Lstat(backupLeaf)
-		if statErr != nil || !backupInfo.Mode().IsRegular() || !os.SameFile(pin.leafStat, backupInfo) {
+		backupStat, statOK := backupInfo.Sys().(*syscall.Stat_t)
+		if statErr != nil || !backupInfo.Mode().IsRegular() || !os.SameFile(pin.leafStat, backupInfo) ||
+			!statOK || backupStat.Nlink != 2 {
 			_ = unix.Unlinkat(parentFD, backupLeaf, 0)
 			return fmt.Errorf("%w: rollback link identity mismatch", ErrPathEscape)
 		}
@@ -141,14 +149,6 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 			}
 		}
 	}()
-	if managedWritePreRenameHook != nil {
-		managedWritePreRenameHook(pin.destinationPath, tmpLeaf)
-	}
-	if beforeRename != nil {
-		if err := beforeRename(); err != nil {
-			return err
-		}
-	}
 	stagedBeforeRename, err := pin.parent.Lstat(tmpLeaf)
 	if err != nil || !stagedBeforeRename.Mode().IsRegular() || !os.SameFile(tmpStat, stagedBeforeRename) {
 		return fmt.Errorf("%w: managed temporary changed immediately before POSIX rename", ErrPathEscape)
