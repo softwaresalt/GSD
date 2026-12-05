@@ -1,6 +1,7 @@
 package shipmentclose
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -209,6 +210,17 @@ func TestCloseBundleNormalizesAnchorIntoEvidenceIdentity(t *testing.T) {
 	applySafeCloseIdentity(record, opts, opts.Workspace)
 	if opts.LastCodeAffectingHead != opts.AnchorSHA || record["last_code_affecting_head"] != opts.AnchorSHA {
 		t.Fatalf("anchor not propagated: opts=%+v record=%+v", opts, record)
+	}
+}
+
+func TestReplaceFrontmatterValueNormalizesCRLF(t *testing.T) {
+	input := []byte("---\r\nlast_code_affecting_head: old\r\nclose_path: \"safe_close\"\r\n---\r\n\r\nbody\r\n")
+	got := replaceFrontmatterValue(input, "last_code_affecting_head", strings.Repeat("a", 40))
+	if bytes.Contains(got, []byte{'\r'}) {
+		t.Fatalf("replacement retained CRLF: %q", got)
+	}
+	if !bytes.Contains(got, []byte("last_code_affecting_head: "+strings.Repeat("a", 40)+"\n")) {
+		t.Fatalf("replacement omitted canonical anchor: %q", got)
 	}
 }
 
