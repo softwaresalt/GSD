@@ -50,6 +50,7 @@ var (
 	managedWriteRenameWindows = func(*managedWritePin, string, os.FileInfo, func() error) error {
 		return errors.New("managed write: Windows committer unavailable")
 	}
+	// The expected FileInfo is the committed rollback inode, not a path lookup.
 	managedWriteSetTimes = func(*managedWritePin, os.FileInfo, time.Time) error {
 		return errors.New("managed write: pinned timestamp restore unavailable")
 	}
