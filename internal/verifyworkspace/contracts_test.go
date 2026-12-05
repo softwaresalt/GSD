@@ -285,15 +285,12 @@ func TestCircuitBreakerYAMLSafetyRegressionCases(t *testing.T) {
 	}
 }
 
-func TestGitmodulesAndBacklogIntegrity(t *testing.T) {
+func TestGitmodulesAbsentAndBacklogIntegrity(t *testing.T) {
 	home := version.Home()
-	gmRaw, err := os.ReadFile(filepath.Join(home, ".gitmodules"))
-	if err != nil {
-		t.Fatalf("failed to read .gitmodules: %v", err)
-	}
-	gmCount := strings.Count(string(gmRaw), "[submodule ")
-	if gmCount != 18 {
-		t.Errorf("expected 18 submodules in .gitmodules, got %d", gmCount)
+	if _, err := os.Stat(filepath.Join(home, ".gitmodules")); err == nil {
+		t.Error("expected .gitmodules to be absent")
+	} else if !os.IsNotExist(err) {
+		t.Errorf("failed to check .gitmodules absence: %v", err)
 	}
 
 	// Count queue plus archive: completed tasks move to the archive, so the combined total is
