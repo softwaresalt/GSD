@@ -5,7 +5,7 @@ agent: "ship"
 shipment_id: "252-S"
 session_id: "ship-252-s-dark-1-r5"
 status: "closure_evidence_recorded"
-observed_revision: "f137bbdf24f381a497b7f39b5d4b3f52af5c4e73"
+observed_revision: "cca06628e40959340c2753704d09037cb4e851b9"
 schema_version: "1.0.0"
 ---
 
@@ -25,10 +25,11 @@ nanosecond precision. All affected package tests passed under the CI Go 1.24
 Linux toolchain.
 
 The first in-branch SAFE_CLOSE archived the members but stopped at an obsolete
-generic shipment move. GSD now uses backlogit's governed `shipment ship`
-operation. The successful retry at
-`f137bbdf24f381a497b7f39b5d4b3f52af5c4e73` archived the shipment with a passing
-postcondition and completed the session transition.
+generic shipment move. The closure completed through backlogit's governed
+`shipment ship` operation under P-017 cascade pre-authorization. The temporary
+unapproved SAFE_CLOSE-to-cascade code route was then reverted; the closure
+evidence was reanchored to
+`cca06628e40959340c2753704d09037cb4e851b9` after the Copilot review fixes.
 
 Closure outcome: `READY_WITH_CONDITIONS`. The authoritative operational record
 is `docs/closure/252-S-245-F-closure.md`; Draft PR `#125` remains the mutable

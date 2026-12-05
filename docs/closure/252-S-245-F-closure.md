@@ -5,7 +5,7 @@ closure_status: "READY_WITH_CONDITIONS"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: f137bbdf24f381a497b7f39b5d4b3f52af5c4e73
+last_code_affecting_head: cca06628e40959340c2753704d09037cb4e851b9
 close_path: "safe_close"
 close_evidence: docs/closure/evidence/252-S-245-F-close-evidence.json
 conditions:
@@ -23,26 +23,27 @@ amendments, producer-repair continuity, specification provenance, and the
 associated CAS and path-hygiene verification. All 14 tasks are complete and all
 fresh receipt pairs remain bound to their owned-path anchors.
 
-Draft PR `#125` is the mutable readiness surface. The immutable last
-code-affecting revision is
-`f137bbdf24f381a497b7f39b5d4b3f52af5c4e73`; this record does not assert that
+Draft PR `#125` is the mutable readiness surface. The immutable last code-affecting revision is
+`cca06628e40959340c2753704d09037cb4e851b9`; this record does not assert that
 the PR has merged.
 
 ## Close path and recovery evidence
 
 The initial SAFE_CLOSE run restored the release scope to an engine-inert state
-but encountered the old generic shipment-move contract. The compatibility fix
-uses backlogit's governed `shipment ship` command. The completed retry selected
-`SAFE_CLOSE`, recorded `EngineVerdict: VERIFIED`, archived shipment `252-S` and
-feature `245-F`, and passed the post-close conditions in
+but encountered the old generic shipment-move contract. Completion used the
+governed `shipment ship` operation under the recorded P-017 cascade
+pre-authorization. The temporary code route was then reverted so an
+unapproved SAFE_CLOSE cannot invoke cascade semantics. The completed retry
+selected `SAFE_CLOSE`, recorded `EngineVerdict: VERIFIED`, archived shipment
+`252-S` and feature `245-F`, and passed the post-close conditions in
 `docs/closure/evidence/252-S-245-F-close-evidence.json`.
 
 ## Invariants and validator evidence
 
 - Session: `ship-252-s-dark-1-r5`, transitioned to `in_branch_closed`.
-- Phase 1 CI passed at
-  `f137bbdf24f381a497b7f39b5d4b3f52af5c4e73` after rerunning unrelated flaky
-  failure cases.
+- Phase 1 CI passed at `f137bbdf24f381a497b7f39b5d4b3f52af5c4e73` after
+  rerunning unrelated flaky failure cases; the Copilot review-fix delta passed
+  local pre-PR verification at `cca06628e40959340c2753704d09037cb4e851b9`.
 - Local review: `READY_WITH_FOLLOWUPS`, `P0=0`, `P1=0`.
 - Scoped lint: `golangci-lint run --new-from-rev main ./...` passed with zero
   issues.

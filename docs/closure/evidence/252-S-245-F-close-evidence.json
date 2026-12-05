@@ -5,7 +5,7 @@
   "completed_at": "2026-12-05T03:08:25.791867Z",
   "engine_verdict": "VERIFIED",
   "feature_id": "245-F",
-  "last_code_affecting_head": "f137bbdf24f381a497b7f39b5d4b3f52af5c4e73",
+  "last_code_affecting_head": "cca06628e40959340c2753704d09037cb4e851b9",
   "merge_commit_sha": null,
   "mutation_state": "complete",
   "phase": "post_close",
@@ -418,11 +418,13 @@
     "qualifying_feature_ids": [],
     "recommended_timeout_budget": 2280
   },
-  "run_id": "ca6194bfcc5389b7be8c6e6fc0f0f015",
+  "reanchored_at": "2026-12-05T03:52:25.715832Z",
+  "run_id": "c137fa98e9fbe2f56476f7efd562ce9f",
   "schema_version": 1,
   "selected_close_path": "safe_close",
   "shipment_id": "252-S",
-  "supersedes_run_id": "c9cec996803462c269f720b4a3f4ff90",
+  "superseded_sha256": "27fce710342ca0290496fb57c89107d794302b3ffb219fb126946540a209c258",
+  "supersedes_run_id": "ca6194bfcc5389b7be8c6e6fc0f0f015",
   "tool": {
     "binary_path": "C:\\Source\\GitHub\\GSD\\.bin\\backlogit.exe",
     "binary_sha256": "46974ea86852ea50c5e106b41dc7c773b27fbac4ba9b96d7a4f233084c386b27"
