@@ -5,7 +5,7 @@ agent: "ship"
 shipment_id: "252-S"
 session_id: "ship-252-s-dark-1-r5"
 status: "closure_evidence_recorded"
-observed_revision: "cca06628e40959340c2753704d09037cb4e851b9"
+observed_revision: "ad45887d13520ca17e799ff964fa43b62e0005bf"
 schema_version: "1.0.0"
 ---
 
@@ -29,7 +29,10 @@ generic shipment move. The closure completed through backlogit's governed
 `shipment ship` operation under P-017 cascade pre-authorization. The temporary
 unapproved SAFE_CLOSE-to-cascade code route was then reverted; the closure
 evidence was reanchored to
-`cca06628e40959340c2753704d09037cb4e851b9` after the Copilot review fixes.
+`ad45887d13520ca17e799ff964fa43b62e0005bf` after the Copilot review fixes.
+The next round of hosted review prompted rooted schema-directory publication
+and inode-bound timestamp restoration across POSIX and Windows; focused Linux,
+Windows, task-receipt, and pre-PR verification all passed.
 
 Closure outcome: `READY_WITH_CONDITIONS`. The authoritative operational record
 is `docs/closure/252-S-245-F-closure.md`; Draft PR `#125` remains the mutable

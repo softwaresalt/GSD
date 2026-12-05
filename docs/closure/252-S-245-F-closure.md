@@ -5,7 +5,7 @@ closure_status: "READY_WITH_CONDITIONS"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: cca06628e40959340c2753704d09037cb4e851b9
+last_code_affecting_head: ad45887d13520ca17e799ff964fa43b62e0005bf
 close_path: "safe_close"
 close_evidence: docs/closure/evidence/252-S-245-F-close-evidence.json
 conditions:
@@ -24,7 +24,7 @@ associated CAS and path-hygiene verification. All 14 tasks are complete and all
 fresh receipt pairs remain bound to their owned-path anchors.
 
 Draft PR `#125` is the mutable readiness surface. The immutable last code-affecting revision is
-`cca06628e40959340c2753704d09037cb4e851b9`; this record does not assert that
+`ad45887d13520ca17e799ff964fa43b62e0005bf`; this record does not assert that
 the PR has merged.
 
 ## Close path and recovery evidence
@@ -42,8 +42,8 @@ selected `SAFE_CLOSE`, recorded `EngineVerdict: VERIFIED`, archived shipment
 
 - Session: `ship-252-s-dark-1-r5`, transitioned to `in_branch_closed`.
 - Phase 1 CI passed at `f137bbdf24f381a497b7f39b5d4b3f52af5c4e73` after
-  rerunning unrelated flaky failure cases; the Copilot review-fix delta passed
-  local pre-PR verification at `cca06628e40959340c2753704d09037cb4e851b9`.
+  rerunning unrelated flaky failure cases; both Copilot review-fix rounds passed
+  local pre-PR verification at `ad45887d13520ca17e799ff964fa43b62e0005bf`.
 - Local review: `READY_WITH_FOLLOWUPS`, `P0=0`, `P1=0`.
 - Scoped lint: `golangci-lint run --new-from-rev main ./...` passed with zero
   issues.
@@ -51,6 +51,9 @@ selected `SAFE_CLOSE`, recorded `EngineVerdict: VERIFIED`, archived shipment
   passed.
 - Go 1.24 Linux verification passed for `internal/ops` and
   `internal/checkpoint`.
+- The second hosted-review delta pins schema publication under rooted
+  directories and keeps rollback timestamp updates bound to the restored inode
+  on POSIX and Windows.
 - `gsd workflow pre-pr --linux-ci` passed all 37 tested packages; isolated
   Linux runtime was unavailable and no automation evidence was fabricated.
 - P-020 invocation completed with `compaction_status: done`; this build exposes
