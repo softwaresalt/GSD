@@ -512,10 +512,6 @@ func truncateUTF8(text string, maxBytes int) string {
 	return text[:end]
 }
 
-func capGoTest(text string, maxTokens int) string {
-	return capGoTestBytes(text, maxTokens*4)
-}
-
 func capGoTestBytes(text string, budget int) string {
 	if budget <= 0 {
 		return ""
@@ -798,14 +794,13 @@ func persistSpill(raw, workspaceRoot string) (string, error) {
 
 	f, err := logsRoot.OpenFile(leaf, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if errors.Is(err, fs.ErrExist) {
-		committed, verifyErr := verifyExistingSpill(logsRoot, leaf, raw)
-		if verifyErr != nil {
+		if _, verifyErr := verifyExistingSpill(logsRoot, leaf, raw); verifyErr != nil {
 			return "", fmt.Errorf("outputshape: existing spill conflict: %w", verifyErr)
 		}
 		if quotaErr := enforceSpillQuota(logsRoot, int64(len(raw)), leaf); quotaErr != nil {
 			return "", quotaErr
 		}
-		committed, verifyErr = verifyExistingSpill(logsRoot, leaf, raw)
+		committed, verifyErr := verifyExistingSpill(logsRoot, leaf, raw)
 		if verifyErr != nil {
 			return "", fmt.Errorf("outputshape: existing spill unreachable: %w", verifyErr)
 		}

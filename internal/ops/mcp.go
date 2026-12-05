@@ -133,7 +133,8 @@ func ServeMCPWithOptions(ctx context.Context, reg *Registry, in io.Reader, out, 
 				_ = closer.Close()
 			}
 			select {
-			case <-writeDone:
+			case werr := <-writeDone:
+				_ = werr
 			case <-time.After(100 * time.Millisecond):
 			}
 			return false

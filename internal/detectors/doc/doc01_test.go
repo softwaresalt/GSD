@@ -468,7 +468,7 @@ func Test242005T_DOC01EvidenceReadRejectsSymlinkRetargetRace(t *testing.T) {
 	wrongPath := filepath.Join(workspace, "docs", "closure", "evidence", "wrong.json")
 	writeDocTestFile(t, workspace, "docs/closure/evidence/wrong.json", `{"shipment_id":"999-S","feature_id":"999-F"}`)
 	if err := os.Symlink(renamedPath, evidencePath); err != nil {
-		os.Remove(evidencePath)
+		_ = os.Remove(evidencePath)
 		t.Skipf("symlink unavailable: %v", err)
 	}
 

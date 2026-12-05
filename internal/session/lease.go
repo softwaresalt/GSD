@@ -916,24 +916,6 @@ func rejectLinkedComponents(root string) error {
 	return nil
 }
 
-func ensureSessionDir(canonical, sessionDir string) error {
-	components := []string{filepath.Join(canonical, ".gsd", "runtime"), sessionDir}
-	for _, component := range components {
-		if info, err := os.Lstat(component); err == nil {
-			if backlogroot.IsSymlinkOrReparsePoint(component) || !info.IsDir() {
-				return leaseInput(SessionWorkspaceRejected, "runtime session path is not a real directory", nil)
-			}
-		} else if errors.Is(err, fs.ErrNotExist) {
-			if err := os.Mkdir(component, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-				return leaseInput(SessionPersistenceFailure, "create runtime session directory", err)
-			}
-		} else {
-			return leaseInput(SessionPersistenceFailure, "inspect runtime session directory", err)
-		}
-	}
-	return nil
-}
-
 func openSessionRoot(canonical string) (*os.Root, func(), error) {
 	workspace, err := openPinnedAbsoluteDirectory(canonical)
 	if err != nil {

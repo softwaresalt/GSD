@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1071,10 +1070,4 @@ func firstCapabilityString(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func sortedCapabilityEvents(events []CapabilityProbeEvent) []CapabilityProbeEvent {
-	out := append([]CapabilityProbeEvent(nil), events...)
-	sort.SliceStable(out, func(i, j int) bool { return out[i].TimestampUTC < out[j].TimestampUTC })
-	return out
 }

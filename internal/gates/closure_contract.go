@@ -1520,7 +1520,7 @@ func ValidateClosureBundleBytes(closureFilename string, closureRaw, evidenceRaw,
 		} else {
 			status, _ := archivedFM["status"].(string)
 			archivedStatus, _ := archivedFM["archived_status"].(string)
-			if status != "shipped" && !(status == "archived" && archivedStatus == "shipped") {
+			if status != "shipped" && (status != "archived" || archivedStatus != "shipped") {
 				fail("archived shipment is not shipped")
 			}
 		}

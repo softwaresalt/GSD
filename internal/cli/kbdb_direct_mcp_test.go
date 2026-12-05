@@ -412,7 +412,9 @@ func TestWaitForMockProcessTreeExitDrainsDescendants(t *testing.T) {
 	if alive := waitForMockProcessTreeExit(map[int]bool{pid: true}, 500*time.Millisecond); len(alive) != 0 {
 		t.Fatalf("expected waitForMockProcessTreeExit to drain short-lived child, still alive: %v", alive)
 	}
-	<-done
+	if err := <-done; err != nil {
+		t.Fatalf("mock process exit failed: %v", err)
+	}
 
 	// Verify runSingleKBDBSession drains normal mock sessions cleanly with 0 active processes.
 	t.Setenv("GSD_TEST_MOCK_KBDB_STDIO", "1")

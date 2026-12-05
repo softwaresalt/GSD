@@ -381,7 +381,7 @@ func writeSQLiteEpochs(t *testing.T, root string, epochs ...telemetry.TaskTeleme
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	if _, err := db.Exec(`CREATE TABLE telemetry_epochs (
 		rowid INTEGER PRIMARY KEY,
 		started_at TEXT,

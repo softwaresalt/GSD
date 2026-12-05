@@ -183,7 +183,7 @@ func validateDownloadRedirectURL(target *url.URL, via []*http.Request) error {
 	if host == "" || isForbiddenIPLiteral(host) {
 		return fmt.Errorf("unsafe download redirect host %q", host)
 	}
-	if !strings.EqualFold(target.Scheme, "https") && !(strings.EqualFold(target.Scheme, "http") && isLoopbackHost(host)) {
+	if !strings.EqualFold(target.Scheme, "https") && (!strings.EqualFold(target.Scheme, "http") || !isLoopbackHost(host)) {
 		return fmt.Errorf("unsafe download redirect scheme/host %q", target.Redacted())
 	}
 	if len(via) > 0 {

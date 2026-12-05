@@ -1121,6 +1121,6 @@ func bashCanAccessWindowsWorkspace(bash string) bool {
 	if err := os.WriteFile(path, []byte("#!/usr/bin/env bash\nexit 0\n"), 0o700); err != nil {
 		return false
 	}
-	defer os.Remove(path)
+	defer func() { _ = os.Remove(path) }()
 	return exec.Command(bash, path).Run() == nil
 }

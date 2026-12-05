@@ -1475,11 +1475,6 @@ func appendWorkflowJSONL(workspace, rel string, value any) error {
 	return closeErr
 }
 
-func shapeWorkflowOutput(stdout, stderr, workspace string) string {
-	shaped, _ := shapeWorkflowOutputWithSavings(stdout, stderr, workspace)
-	return shaped
-}
-
 func shapeWorkflowOutputWithSavings(stdout, stderr, workspace string) (string, int) {
 	raw := strings.TrimSpace(stdout)
 	if stderr != "" {
@@ -1651,7 +1646,7 @@ func validateWorkflowFullSuiteRunner(argv []string) error {
 	switch argv[0] {
 	case "go":
 		if len(argv) < 3 || argv[1] != "test" {
-			return errors.New("Go pre-PR runner must be a full `go test ./...` command")
+			return errors.New("go pre-PR runner must be a full `go test ./...` command")
 		}
 		foundAll := false
 		allowValue := false
@@ -1667,23 +1662,23 @@ func validateWorkflowFullSuiteRunner(argv []string) error {
 			case arg == "-count", arg == "-timeout", arg == "-tags":
 				allowValue = true
 			case strings.HasPrefix(lower, "-run"), strings.HasPrefix(lower, "-skip"), strings.HasPrefix(lower, "-list"):
-				return fmt.Errorf("Go runner contains a test selector %q", arg)
+				return fmt.Errorf("go runner contains a test selector %q", arg)
 			case strings.HasPrefix(arg, "-"):
 				continue
 			default:
-				return fmt.Errorf("Go runner contains a scoped package or operand %q", arg)
+				return fmt.Errorf("go runner contains a scoped package or operand %q", arg)
 			}
 		}
 		if !foundAll {
-			return errors.New("Go pre-PR runner must include ./...")
+			return errors.New("go pre-PR runner must include the ./... package pattern")
 		}
 	case "python", "python3":
 		if len(argv) < 3 || argv[1] != "-m" || argv[2] != "pytest" {
-			return errors.New("Python pre-PR runner must execute pytest as a module")
+			return errors.New("python pre-PR runner must execute pytest as a module")
 		}
 		for _, arg := range argv[3:] {
 			if !strings.HasPrefix(arg, "-") {
-				return fmt.Errorf("Python runner contains a scoped test operand %q", arg)
+				return fmt.Errorf("python runner contains a scoped test operand %q", arg)
 			}
 		}
 	case "pytest":
@@ -1714,12 +1709,12 @@ func validateWorkflowFullSuiteRunner(argv []string) error {
 		}
 		for _, arg := range argv[3:] {
 			if !strings.HasPrefix(arg, "-") {
-				return fmt.Errorf("Vitest runner contains a scoped test operand %q", arg)
+				return fmt.Errorf("vitest runner contains a scoped test operand %q", arg)
 			}
 		}
 	case "cargo":
 		if len(argv) < 2 || argv[1] != "test" {
-			return errors.New("Cargo pre-PR runner must execute `cargo test`")
+			return errors.New("cargo pre-PR runner must execute `cargo test`")
 		}
 	case "dotnet":
 		if len(argv) < 2 || argv[1] != "test" {
@@ -1727,11 +1722,11 @@ func validateWorkflowFullSuiteRunner(argv []string) error {
 		}
 	case "mvn", "mvnw":
 		if len(argv) < 2 || (argv[1] != "test" && argv[1] != "verify") {
-			return errors.New("Maven pre-PR runner must execute test or verify")
+			return errors.New("maven pre-PR runner must execute test or verify")
 		}
 	case "gradle", "gradlew":
 		if len(argv) < 2 || argv[1] != "test" {
-			return errors.New("Gradle pre-PR runner must execute the test task")
+			return errors.New("gradle pre-PR runner must execute the test task")
 		}
 	}
 	return nil
