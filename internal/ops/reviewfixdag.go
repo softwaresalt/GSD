@@ -1,0 +1,790 @@
+package ops
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	// ReviewFixDAGSchemaVersion identifies the fix-DAG contract.
+	ReviewFixDAGSchemaVersion = "1.0.0"
+	// ReviewCycleReceiptSchemaVersion identifies the durable review-cycle receipt.
+	ReviewCycleReceiptSchemaVersion = "1.0.0"
+)
+
+// ReviewerVerdictFinding is one strict reviewer finding.
+type ReviewerVerdictFinding struct {
+	ID          string   `json:"id"`
+	Severity    string   `json:"severity"`
+	File        string   `json:"file,omitempty"`
+	LineRange   string   `json:"line_range,omitempty"`
+	C1InScope   *bool    `json:"c1_in_scope"`
+	Summary     string   `json:"summary"`
+	Remediation string   `json:"remediation,omitempty"`
+	OwnedPaths  []string `json:"owned_paths,omitempty"`
+}
+
+// ReviewerVerdict is the normalized, caller-bound result emitted by one persona.
+type ReviewerVerdict struct {
+	SchemaVersion      string                   `json:"schema_version"`
+	Persona            string                   `json:"persona"`
+	ReviewPass         int                      `json:"review_pass"`
+	FixCyclesCompleted int                      `json:"fix_cycles_completed"`
+	ACKHeadSHA         string                   `json:"ack_head_sha"`
+	ScopeMode          string                   `json:"scope_mode"`
+	Verdict            string                   `json:"verdict"`
+	Findings           []ReviewerVerdictFinding `json:"findings"`
+}
+
+// ReviewFixFinding identifies the canonical writes required to remediate one
+// in-scope blocking review finding.
+type ReviewFixFinding struct {
+	ID         string   `json:"id"`
+	Severity   string   `json:"severity"`
+	Summary    string   `json:"summary,omitempty"`
+	C1InScope  *bool    `json:"c1_in_scope"`
+	OwnedPaths []string `json:"owned_paths"`
+	DependsOn  []string `json:"depends_on,omitempty"`
+	Persona    string   `json:"persona,omitempty"`
+}
+
+// ReviewFixNode is one file-disjoint remediation unit in a Fix-DAG wave.
+type ReviewFixNode struct {
+	ID         string   `json:"id"`
+	OwnedPaths []string `json:"owned_paths"`
+	FindingIDs []string `json:"finding_ids,omitempty"`
+	DependsOn  []string `json:"depends_on,omitempty"`
+}
+
+// ReviewFixWave contains nodes that may execute concurrently.
+type ReviewFixWave struct {
+	Index int             `json:"index"`
+	Nodes []ReviewFixNode `json:"nodes"`
+}
+
+// ReviewFixDAG is the deterministic wave plan consumed by Ship.
+type ReviewFixDAG struct {
+	SchemaVersion string          `json:"schema_version"`
+	MaxWorkers    int             `json:"max_workers"`
+	Waves         []ReviewFixWave `json:"waves"`
+}
+
+// ReviewCycle1Proof is caller-authenticated evidence that permits a lean later
+// review pass. Its JSON tag is intentionally absent because callers must
+// populate it outside the untrusted verdict surface.
+type ReviewCycle1Proof struct {
+	SubjectID           string
+	BaseOID             string
+	Cycle1HeadOID       string
+	CandidateHeadOID    string
+	DistinctModelRoutes int
+	Verdict             string
+	Cycle1IsAncestor    bool
+}
+
+// ReviewCycleAttestation records one persona outcome at a committed head.
+type ReviewCycleAttestation struct {
+	Persona            string   `json:"persona"`
+	ReviewPass         int      `json:"review_pass"`
+	FixCyclesCompleted int      `json:"fix_cycles_completed"`
+	HeadOID            string   `json:"head_oid"`
+	Verdict            string   `json:"verdict"`
+	ChangedFiles       []string `json:"changed_files,omitempty"`
+	UnaffectedPaths    []string `json:"unaffected_paths,omitempty"`
+}
+
+// ReviewCycleReceipt is the durable shipment-scoped review continuity record.
+type ReviewCycleReceipt struct {
+	SchemaVersion       string                   `json:"schema_version"`
+	ShipmentID          string                   `json:"shipment_id"`
+	SubjectID           string                   `json:"subject_id"`
+	BaseOID             string                   `json:"base_oid"`
+	Cycle1HeadOID       string                   `json:"cycle1_head_oid"`
+	DistinctModelRoutes int                      `json:"distinct_model_routes"`
+	FixCommits          []string                 `json:"fix_commits,omitempty"`
+	Attestations        []ReviewCycleAttestation `json:"attestations,omitempty"`
+}
+
+type reviewerVerdictWire struct {
+	SchemaVersion      *string                   `json:"schema_version"`
+	Persona            *string                   `json:"persona"`
+	ReviewPass         *int                      `json:"review_pass"`
+	FixCyclesCompleted *int                      `json:"fix_cycles_completed"`
+	ACKHeadSHA         *string                   `json:"ack_head_sha"`
+	ScopeMode          *string                   `json:"scope_mode"`
+	Verdict            *string                   `json:"verdict"`
+	Findings           *[]ReviewerVerdictFinding `json:"findings"`
+}
+
+// ValidateReviewerVerdict validates caller-bound strict JSON reviewer output.
+func ValidateReviewerVerdict(raw []byte, expected ReviewerExpectation) ([]ReviewerVerdict, error) {
+	if !utf8.Valid(raw) {
+		return nil, errors.New("review verdict: JSON is not valid UTF-8")
+	}
+	body := bytes.TrimSpace(raw)
+	if len(body) == 0 {
+		return nil, errors.New("review verdict: empty JSON")
+	}
+	if body[0] == '{' {
+		var envelope ReviewerPayload
+		if err := decodeReviewFixStrictJSON(body, &envelope); err != nil {
+			return nil, fmt.Errorf("review verdict envelope: %w", err)
+		}
+		if envelope.ReviewID != expected.ReviewID ||
+			envelope.SubjectID != expected.SubjectID ||
+			envelope.CandidateHeadOrTreeOID != expected.CandidateHeadOrTreeOID {
+			return nil, errors.New("review verdict: envelope does not match caller-authoritative expectation")
+		}
+		if strings.TrimSpace(envelope.Body) == "" {
+			return nil, errors.New("review verdict: caller-bound envelope body is required")
+		}
+		if err := validateReviewVerdictEnvelopeScope(envelope, expected); err != nil {
+			return nil, err
+		}
+		body = []byte(envelope.Body)
+		if !utf8.Valid(body) {
+			return nil, errors.New("review verdict: envelope body is not valid UTF-8")
+		}
+	}
+
+	var wire []reviewerVerdictWire
+	if err := decodeReviewFixStrictJSON(body, &wire); err != nil {
+		return nil, fmt.Errorf("review verdict: %w", err)
+	}
+	if wire == nil {
+		return nil, errors.New("review verdict: top-level array is required")
+	}
+	verdicts := make([]ReviewerVerdict, len(wire))
+	seenPersonas := make(map[string]bool, len(wire))
+	for index, item := range wire {
+		verdict, err := normalizeReviewerVerdict(item, expected)
+		if err != nil {
+			return nil, fmt.Errorf("review verdict: entry %d: %w", index, err)
+		}
+		personaKey := strings.ToLower(verdict.Persona)
+		if seenPersonas[personaKey] {
+			return nil, fmt.Errorf("review verdict: duplicate persona %q", verdict.Persona)
+		}
+		seenPersonas[personaKey] = true
+		verdicts[index] = verdict
+	}
+	return verdicts, nil
+}
+
+func normalizeReviewerVerdict(item reviewerVerdictWire, expected ReviewerExpectation) (ReviewerVerdict, error) {
+	if item.SchemaVersion == nil || item.Persona == nil || item.ReviewPass == nil ||
+		item.FixCyclesCompleted == nil || item.ACKHeadSHA == nil || item.ScopeMode == nil ||
+		item.Verdict == nil || item.Findings == nil {
+		return ReviewerVerdict{}, errors.New("all schema, pass, cycle, acknowledgement, scope, verdict, and findings fields are required")
+	}
+	if *item.SchemaVersion != ReviewFixDAGSchemaVersion {
+		return ReviewerVerdict{}, fmt.Errorf("schema_version %q is unsupported", *item.SchemaVersion)
+	}
+	persona := strings.TrimSpace(*item.Persona)
+	if persona == "" {
+		return ReviewerVerdict{}, errors.New("persona is required")
+	}
+	if *item.ReviewPass < 1 {
+		return ReviewerVerdict{}, fmt.Errorf("review_pass %d must be 1-based", *item.ReviewPass)
+	}
+	if *item.FixCyclesCompleted < 0 {
+		return ReviewerVerdict{}, fmt.Errorf("fix_cycles_completed %d must be zero or greater", *item.FixCyclesCompleted)
+	}
+	if len(*item.ACKHeadSHA) != 40 || !reviewGovValidFullOID(*item.ACKHeadSHA) {
+		return ReviewerVerdict{}, fmt.Errorf("ack_head_sha %q is not a full 40-character OID", *item.ACKHeadSHA)
+	}
+	if *item.ACKHeadSHA != expected.CandidateHeadOrTreeOID {
+		return ReviewerVerdict{}, errors.New("ack_head_sha does not match caller-authoritative candidate")
+	}
+	switch *item.ScopeMode {
+	case "full_branch", "delta":
+	default:
+		return ReviewerVerdict{}, fmt.Errorf("scope_mode %q is unsupported", *item.ScopeMode)
+	}
+	switch *item.Verdict {
+	case "PASS", "FAIL":
+	default:
+		return ReviewerVerdict{}, fmt.Errorf("verdict %q is unsupported", *item.Verdict)
+	}
+
+	allowed, err := reviewGovCanonicalPathSet(expected.AllowedScopePaths)
+	if err != nil {
+		return ReviewerVerdict{}, fmt.Errorf("allowed scope: %w", err)
+	}
+	allowedSet := reviewGovStringSet(allowed)
+	findings := append([]ReviewerVerdictFinding(nil), (*item.Findings)...)
+	blockers := 0
+	seenIDs := map[string]bool{}
+	for index := range findings {
+		finding := &findings[index]
+		if finding.ID == "" || finding.Summary == "" {
+			return ReviewerVerdict{}, fmt.Errorf("finding %d requires id and summary", index)
+		}
+		if seenIDs[finding.ID] {
+			return ReviewerVerdict{}, fmt.Errorf("finding %q is duplicated", finding.ID)
+		}
+		seenIDs[finding.ID] = true
+		switch finding.Severity {
+		case "P0", "P1":
+			blockers++
+		case "P2", "P3":
+		default:
+			return ReviewerVerdict{}, fmt.Errorf("finding %q severity %q is unsupported", finding.ID, finding.Severity)
+		}
+		if finding.C1InScope == nil {
+			return ReviewerVerdict{}, fmt.Errorf("finding %q requires c1_in_scope", finding.ID)
+		}
+		if finding.File != "" {
+			name, ok := reviewFixCanonicalPath(finding.File)
+			if !ok || !allowedSet[name] {
+				return ReviewerVerdict{}, fmt.Errorf("finding %q file %q is outside caller-authoritative scope", finding.ID, finding.File)
+			}
+			finding.File = name
+		}
+		if finding.OwnedPaths != nil {
+			owned, err := reviewFixCanonicalPaths(finding.OwnedPaths)
+			if err != nil {
+				return ReviewerVerdict{}, fmt.Errorf("finding %q owned paths: %w", finding.ID, err)
+			}
+			for _, name := range owned {
+				if !allowedSet[name] {
+					return ReviewerVerdict{}, fmt.Errorf("finding %q owned path %q is outside caller-authoritative scope", finding.ID, name)
+				}
+			}
+			finding.OwnedPaths = owned
+		}
+	}
+	if *item.Verdict == "PASS" && blockers != 0 {
+		return ReviewerVerdict{}, errors.New("PASS verdict contains P0/P1 findings")
+	}
+
+	return ReviewerVerdict{
+		SchemaVersion:      *item.SchemaVersion,
+		Persona:            persona,
+		ReviewPass:         *item.ReviewPass,
+		FixCyclesCompleted: *item.FixCyclesCompleted,
+		ACKHeadSHA:         *item.ACKHeadSHA,
+		ScopeMode:          *item.ScopeMode,
+		Verdict:            *item.Verdict,
+		Findings:           findings,
+	}, nil
+}
+
+func validateReviewVerdictEnvelopeScope(payload ReviewerPayload, expected ReviewerExpectation) error {
+	reads, err := reviewGovCanonicalPathSet(payload.ReadPaths)
+	if err != nil {
+		return fmt.Errorf("review verdict envelope read paths: %w", err)
+	}
+	required, err := reviewGovCanonicalPathSet(expected.AssignedRequiredPaths)
+	if err != nil {
+		return fmt.Errorf("review verdict expected required paths: %w", err)
+	}
+	allowed, err := reviewGovCanonicalPathSet(expected.AllowedScopePaths)
+	if err != nil {
+		return fmt.Errorf("review verdict expected allowed paths: %w", err)
+	}
+	readSet := reviewGovStringSet(reads)
+	allowedSet := reviewGovStringSet(allowed)
+	for _, name := range reads {
+		if !allowedSet[name] {
+			return fmt.Errorf("review verdict envelope read path %q is outside caller-authoritative scope", name)
+		}
+	}
+	for _, name := range required {
+		if !readSet[name] {
+			return fmt.Errorf("review verdict envelope omitted required path %q", name)
+		}
+	}
+	return nil
+}
+
+// PlanReviewFixes deterministically groups blocking findings into disjoint,
+// dependency-ordered remediation waves.
+func PlanReviewFixes(findings []ReviewFixFinding, impactEdges []ImpactEdge, maxWorkers int) (ReviewFixDAG, error) {
+	if maxWorkers == 0 {
+		maxWorkers = 3
+	}
+	if maxWorkers < 1 || maxWorkers > 3 {
+		return ReviewFixDAG{}, fmt.Errorf("review fix DAG: max_workers must be between 1 and 3, got %d", maxWorkers)
+	}
+	nodes := make(map[string]ReviewFixNode, len(findings))
+	order := make([]string, 0, len(findings))
+	pathOwners := map[string][]string{}
+	severityOrder := map[string]int{"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+	allIDs := map[string]bool{}
+	for index := range findings {
+		finding := findings[index]
+		if finding.ID == "" {
+			return ReviewFixDAG{}, fmt.Errorf("review fix DAG: finding %d has no id", index)
+		}
+		if allIDs[finding.ID] {
+			return ReviewFixDAG{}, fmt.Errorf("review fix DAG: duplicate finding id %q", finding.ID)
+		}
+		allIDs[finding.ID] = true
+		if _, ok := severityOrder[finding.Severity]; !ok {
+			return ReviewFixDAG{}, fmt.Errorf("review fix DAG: finding %q has unsupported severity %q", finding.ID, finding.Severity)
+		}
+		if finding.C1InScope == nil {
+			return ReviewFixDAG{}, fmt.Errorf("review fix DAG: finding %q is missing c1_in_scope", finding.ID)
+		}
+		paths, err := reviewFixCanonicalPaths(finding.OwnedPaths)
+		if err != nil {
+			return ReviewFixDAG{}, fmt.Errorf("review fix DAG: finding %q owned paths: %w", finding.ID, err)
+		}
+		finding.OwnedPaths = paths
+		if !*finding.C1InScope || (finding.Severity != "P0" && finding.Severity != "P1") {
+			continue
+		}
+		if len(paths) == 0 {
+			return ReviewFixDAG{}, fmt.Errorf("review fix DAG: blocking finding %q has no owned_paths", finding.ID)
+		}
+		dependencies := reviewGovUniqueSorted(finding.DependsOn)
+		node := ReviewFixNode{
+			ID:         finding.ID,
+			OwnedPaths: paths,
+			FindingIDs: []string{finding.ID},
+			DependsOn:  dependencies,
+		}
+		nodes[finding.ID] = node
+		order = append(order, finding.ID)
+		for _, name := range paths {
+			pathOwners[name] = append(pathOwners[name], finding.ID)
+		}
+	}
+	for id := range nodes {
+		for _, dependency := range nodes[id].DependsOn {
+			if _, ok := nodes[dependency]; !ok {
+				return ReviewFixDAG{}, fmt.Errorf("review fix DAG: finding %q depends on unknown blocking finding %q", id, dependency)
+			}
+		}
+	}
+	for _, edge := range impactEdges {
+		from, ok := reviewFixCanonicalPath(edge.From)
+		if !ok {
+			return ReviewFixDAG{}, fmt.Errorf("review fix DAG: invalid impact edge source %q", edge.From)
+		}
+		to, ok := reviewFixCanonicalPath(edge.To)
+		if !ok {
+			return ReviewFixDAG{}, fmt.Errorf("review fix DAG: invalid impact edge target %q", edge.To)
+		}
+		for _, importer := range pathOwners[from] {
+			for _, dependency := range pathOwners[to] {
+				if importer != dependency {
+					addReviewFixDependency(nodes, dependency, importer)
+				}
+			}
+		}
+	}
+
+	sort.Slice(order, func(i, j int) bool {
+		left := findings[reviewFixFindingIndex(findings, order[i])]
+		right := findings[reviewFixFindingIndex(findings, order[j])]
+		if left.Severity != right.Severity {
+			return severityOrder[left.Severity] < severityOrder[right.Severity]
+		}
+		return left.ID < right.ID
+	})
+	remainingDependencies := make(map[string]map[string]bool, len(nodes))
+	for id, node := range nodes {
+		remainingDependencies[id] = reviewGovStringSet(node.DependsOn)
+	}
+	plan := ReviewFixDAG{
+		SchemaVersion: ReviewFixDAGSchemaVersion,
+		MaxWorkers:    maxWorkers,
+	}
+	completed := map[string]bool{}
+	for len(completed) < len(nodes) {
+		ready := make([]string, 0)
+		for _, id := range order {
+			if completed[id] {
+				continue
+			}
+			blocked := false
+			for dependency := range remainingDependencies[id] {
+				if !completed[dependency] {
+					blocked = true
+					break
+				}
+			}
+			if !blocked {
+				ready = append(ready, id)
+			}
+		}
+		if len(ready) == 0 {
+			return ReviewFixDAG{}, errors.New("review fix DAG: dependency cycle detected")
+		}
+		selected := make([]string, 0, min(maxWorkers, len(ready)))
+		selectedPaths := map[string]bool{}
+		for _, id := range ready {
+			node := nodes[id]
+			overlap := false
+			for _, name := range node.OwnedPaths {
+				if selectedPaths[name] {
+					overlap = true
+					break
+				}
+			}
+			if overlap {
+				continue
+			}
+			selected = append(selected, id)
+			for _, name := range node.OwnedPaths {
+				selectedPaths[name] = true
+			}
+			if len(selected) == maxWorkers {
+				break
+			}
+		}
+		wave := ReviewFixWave{Index: len(plan.Waves)}
+		for _, id := range selected {
+			node := nodes[id]
+			node.DependsOn = reviewGovUniqueSorted(node.DependsOn)
+			wave.Nodes = append(wave.Nodes, node)
+		}
+		if len(wave.Nodes) == 0 {
+			return ReviewFixDAG{}, errors.New("review fix DAG: no disjoint ready node can be scheduled")
+		}
+		plan.Waves = append(plan.Waves, wave)
+		for _, id := range selected {
+			completed[id] = true
+		}
+	}
+	return plan, nil
+}
+
+func addReviewFixDependency(nodes map[string]ReviewFixNode, predecessor, successor string) {
+	node, ok := nodes[successor]
+	if !ok || predecessor == successor {
+		return
+	}
+	node.DependsOn = append(node.DependsOn, predecessor)
+	nodes[successor] = node
+}
+
+func reviewFixFindingIndex(findings []ReviewFixFinding, id string) int {
+	for index := range findings {
+		if findings[index].ID == id {
+			return index
+		}
+	}
+	return 0
+}
+
+func reviewFixCanonicalPaths(values []string) ([]string, error) {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		name, ok := reviewFixCanonicalPath(value)
+		if !ok {
+			return nil, fmt.Errorf("invalid workspace-relative path %q", value)
+		}
+		seen[name] = true
+	}
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func reviewFixCanonicalPath(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.Contains(value, `\`) || path.IsAbs(value) || filepath.IsAbs(value) || reviewGovHasDrivePrefix(value) {
+		return "", false
+	}
+	clean := path.Clean(value)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", false
+	}
+	return clean, true
+}
+
+// WriteReviewCycleReceipt durably records shipment review-cycle continuity.
+func WriteReviewCycleReceipt(
+	ctx context.Context,
+	workspaceRoot, shipmentID string,
+	receipt ReviewCycleReceipt,
+) (string, error) {
+	if ctx == nil {
+		return "", errors.New("review receipt: context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	root, receiptDir, receiptPath, relPath, err := reviewReceiptPaths(workspaceRoot, shipmentID)
+	if err != nil {
+		return "", err
+	}
+	if err := validateReviewCycleReceipt(shipmentID, receipt); err != nil {
+		return "", err
+	}
+	if err := ensureReviewReceiptDir(root, receiptDir); err != nil {
+		return "", err
+	}
+	lockRoot, err := os.OpenRoot(receiptDir)
+	if err != nil {
+		return "", fmt.Errorf("review receipt: open lock root: %w", err)
+	}
+	defer func() {
+		_ = lockRoot.Close()
+	}()
+	lockLeaf := reviewReceiptLockLeaf(root, relPath)
+	release, err := acquireOSLockFileInRoot(lockRoot, lockLeaf)
+	if err != nil {
+		return "", fmt.Errorf("review receipt: acquire lock: %w", err)
+	}
+	defer release()
+
+	previous, readErr := readReviewCycleReceiptLocked(ctx, receiptPath, shipmentID)
+	switch {
+	case readErr == nil:
+		if err := validateReviewCycleReceiptContinuity(previous, receipt); err != nil {
+			return "", err
+		}
+	case !errors.Is(readErr, os.ErrNotExist):
+		return "", fmt.Errorf("review receipt: read existing receipt: %w", readErr)
+	}
+	raw, err := json.MarshalIndent(receipt, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("review receipt: marshal: %w", err)
+	}
+	raw = append(raw, '\n')
+	if err := AtomicWriteManagedTextForRelPath(receiptPath, filepath.ToSlash(relPath), raw, 0o644); err != nil {
+		return "", fmt.Errorf("review receipt: write: %w", err)
+	}
+	return receiptPath, nil
+}
+
+// ReadReviewCycleReceipt reloads the shipment's durable review-cycle record.
+func ReadReviewCycleReceipt(
+	ctx context.Context,
+	workspaceRoot, shipmentID string,
+) (ReviewCycleReceipt, error) {
+	if ctx == nil {
+		return ReviewCycleReceipt{}, errors.New("review receipt: context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return ReviewCycleReceipt{}, err
+	}
+	root, receiptDir, receiptPath, relPath, err := reviewReceiptPaths(workspaceRoot, shipmentID)
+	if err != nil {
+		return ReviewCycleReceipt{}, err
+	}
+	lockRoot, err := os.OpenRoot(receiptDir)
+	if err != nil {
+		return ReviewCycleReceipt{}, fmt.Errorf("review receipt: open lock root: %w", err)
+	}
+	defer func() {
+		_ = lockRoot.Close()
+	}()
+	lockLeaf := reviewReceiptLockLeaf(root, relPath)
+	release, err := acquireOSLockFileInRoot(lockRoot, lockLeaf)
+	if err != nil {
+		return ReviewCycleReceipt{}, fmt.Errorf("review receipt: acquire lock: %w", err)
+	}
+	defer release()
+	return readReviewCycleReceiptLocked(ctx, receiptPath, shipmentID)
+}
+
+func readReviewCycleReceiptLocked(ctx context.Context, receiptPath, shipmentID string) (ReviewCycleReceipt, error) {
+	if err := ctx.Err(); err != nil {
+		return ReviewCycleReceipt{}, err
+	}
+	raw, err := os.ReadFile(receiptPath)
+	if err != nil {
+		return ReviewCycleReceipt{}, err
+	}
+	if !utf8.Valid(raw) {
+		return ReviewCycleReceipt{}, errors.New("review receipt: JSON is not valid UTF-8")
+	}
+	var receipt ReviewCycleReceipt
+	if err := decodeReviewFixStrictJSON(raw, &receipt); err != nil {
+		return ReviewCycleReceipt{}, fmt.Errorf("review receipt: decode: %w", err)
+	}
+	if err := validateReviewCycleReceipt(shipmentID, receipt); err != nil {
+		return ReviewCycleReceipt{}, err
+	}
+	return receipt, nil
+}
+
+func validateReviewCycleReceipt(shipmentID string, receipt ReviewCycleReceipt) error {
+	if receipt.SchemaVersion != ReviewCycleReceiptSchemaVersion {
+		return fmt.Errorf("review receipt: schema_version %q is unsupported", receipt.SchemaVersion)
+	}
+	if receipt.ShipmentID != shipmentID || strings.TrimSpace(receipt.ShipmentID) == "" {
+		return errors.New("review receipt: shipment_id does not match caller-authoritative shipment")
+	}
+	if strings.TrimSpace(receipt.SubjectID) == "" {
+		return errors.New("review receipt: subject_id is required")
+	}
+	if !reviewGovValidFullOID(receipt.BaseOID) || !reviewGovValidFullOID(receipt.Cycle1HeadOID) {
+		return errors.New("review receipt: base_oid and cycle1_head_oid must be full commit OIDs")
+	}
+	if receipt.DistinctModelRoutes < MinAdversarialDistinctModels {
+		return fmt.Errorf("review receipt: cycle 1 requires at least %d distinct model routes", MinAdversarialDistinctModels)
+	}
+	seenCommits := map[string]bool{}
+	for _, commit := range receipt.FixCommits {
+		if !reviewGovValidFullOID(commit) || seenCommits[commit] {
+			return fmt.Errorf("review receipt: invalid or duplicate fix commit %q", commit)
+		}
+		seenCommits[commit] = true
+	}
+	seenAttestations := map[string]bool{}
+	for index, attestation := range receipt.Attestations {
+		if strings.TrimSpace(attestation.Persona) == "" || attestation.ReviewPass < 1 || attestation.FixCyclesCompleted < 0 {
+			return fmt.Errorf("review receipt: attestation %d is incomplete", index)
+		}
+		if !reviewGovValidFullOID(attestation.HeadOID) {
+			return fmt.Errorf("review receipt: attestation %q has invalid head OID", attestation.Persona)
+		}
+		if attestation.Verdict != "PASS" && attestation.Verdict != "FAIL" {
+			return fmt.Errorf("review receipt: attestation %q has invalid verdict %q", attestation.Persona, attestation.Verdict)
+		}
+		key := fmt.Sprintf("%s\x00%d", strings.ToLower(attestation.Persona), attestation.ReviewPass)
+		if seenAttestations[key] {
+			return fmt.Errorf("review receipt: duplicate attestation for %q pass %d", attestation.Persona, attestation.ReviewPass)
+		}
+		seenAttestations[key] = true
+		changed, err := reviewFixCanonicalPaths(attestation.ChangedFiles)
+		if err != nil {
+			return fmt.Errorf("review receipt: attestation %q changed files: %w", attestation.Persona, err)
+		}
+		unaffected, err := reviewFixCanonicalPaths(attestation.UnaffectedPaths)
+		if err != nil {
+			return fmt.Errorf("review receipt: attestation %q unaffected paths: %w", attestation.Persona, err)
+		}
+		changedSet := reviewGovStringSet(changed)
+		for _, name := range unaffected {
+			if changedSet[name] {
+				return fmt.Errorf("review receipt: attestation %q classifies %q as both changed and unaffected", attestation.Persona, name)
+			}
+		}
+	}
+	return nil
+}
+
+func validateReviewCycleReceiptContinuity(previous, next ReviewCycleReceipt) error {
+	if previous.SubjectID != next.SubjectID ||
+		previous.BaseOID != next.BaseOID ||
+		previous.Cycle1HeadOID != next.Cycle1HeadOID ||
+		previous.DistinctModelRoutes != next.DistinctModelRoutes {
+		return errors.New("review receipt: update would break cycle-1 continuity")
+	}
+	if !reflectSlicePrefix(previous.FixCommits, next.FixCommits) {
+		return errors.New("review receipt: update would rewrite fix-commit continuity")
+	}
+	if len(next.Attestations) < len(previous.Attestations) ||
+		!reflect.DeepEqual(previous.Attestations, next.Attestations[:len(previous.Attestations)]) {
+		return errors.New("review receipt: update would rewrite attestation continuity")
+	}
+	return nil
+}
+
+func reflectSlicePrefix(previous, next []string) bool {
+	return len(next) >= len(previous) && reflect.DeepEqual(previous, next[:len(previous)])
+}
+
+func reviewReceiptPaths(workspaceRoot, shipmentID string) (root, receiptDir, receiptPath, relPath string, err error) {
+	root, err = ResolveContainedPath(workspaceRoot, ".")
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("review receipt: workspace root: %w", err)
+	}
+	if !reviewReceiptComponent(shipmentID) {
+		return "", "", "", "", fmt.Errorf("review receipt: shipment %q is not a safe path component", shipmentID)
+	}
+	relPath = filepath.Join(".gsd", "runtime", "receipts", "review", shipmentID+".json")
+	receiptPath, err = ResolveContainedPath(root, relPath)
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("review receipt: receipt path: %w", err)
+	}
+	receiptDir = filepath.Dir(receiptPath)
+	return root, receiptDir, receiptPath, relPath, nil
+}
+
+func ensureReviewReceiptDir(root, receiptDir string) error {
+	relative, err := filepath.Rel(root, receiptDir)
+	if err != nil {
+		return fmt.Errorf("review receipt: receipt directory: %w", err)
+	}
+	parts := strings.FieldsFunc(relative, func(r rune) bool { return r == '/' || r == '\\' })
+	current := root
+	for _, part := range parts {
+		current = filepath.Join(current, part)
+		resolved, err := ResolveContainedPath(root, current)
+		if err != nil {
+			return fmt.Errorf("review receipt: contained directory %q: %w", part, err)
+		}
+		if err := os.MkdirAll(resolved, 0o755); err != nil {
+			return fmt.Errorf("review receipt: create directory %q: %w", part, err)
+		}
+		resolved, err = ResolveContainedPath(root, current)
+		if err != nil {
+			return fmt.Errorf("review receipt: verify directory %q: %w", part, err)
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || !info.IsDir() {
+			return fmt.Errorf("review receipt: directory %q is unavailable", part)
+		}
+		current = resolved
+	}
+	return nil
+}
+
+func reviewReceiptLockLeaf(root, relPath string) string {
+	canonicalRoot, err := filepath.Abs(root)
+	if err != nil {
+		canonicalRoot = filepath.Clean(root)
+	}
+	identity := strings.ToLower(canonicalRoot) + "\x00" + strings.ToLower(filepath.Clean(relPath))
+	sum := sha256ReviewFix(identity)
+	return ".review-receipt-" + sum[:16] + ".lock"
+}
+
+func sha256ReviewFix(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func reviewReceiptComponent(value string) bool {
+	if value == "" || value == "." || value == ".." || strings.ContainsAny(value, `/\`) {
+		return false
+	}
+	for _, r := range value {
+		if (r < 'a' || r > 'z') &&
+			(r < 'A' || r > 'Z') &&
+			(r < '0' || r > '9') &&
+			r != '-' && r != '_' && r != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeReviewFixStrictJSON(raw []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return errors.New("multiple JSON values")
+		}
+		return err
+	}
+	return nil
+}
