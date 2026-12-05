@@ -31,7 +31,7 @@ func directoryIdentityFromFile(file *os.File) (directoryIdentity, error) {
 	); err != nil {
 		return directoryIdentity{}, err
 	}
-	return directoryIdentity{volumeSerial: info.volumeSerial, fileID: info.fileID}, nil
+	return directoryIdentity(info), nil
 }
 
 func directoryIdentityFromPath(path string) (directoryIdentity, error) {
