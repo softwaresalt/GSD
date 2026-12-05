@@ -219,13 +219,74 @@ func createOnlyScaffoldFile(workspace, rel string, raw []byte, mode os.FileMode)
 	if exists {
 		return false, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+	workspaceRoot, err := os.OpenRoot(workspace)
+	if err != nil {
 		return false, err
 	}
-	if err := ops.AtomicWriteFile(target, raw, mode); err != nil {
+	defer func() { _ = workspaceRoot.Close() }()
+	parentRel, err := filepath.Rel(workspace, filepath.Dir(target))
+	if err != nil {
+		return false, err
+	}
+	if err := mkdirScaffoldParentsRooted(workspaceRoot, filepath.ToSlash(parentRel), 0o755); err != nil {
+		return false, err
+	}
+	_, err = ops.CASWriteWithBackoff(context.Background(), workspace, filepath.ToSlash(rel), ops.CASBackoffConfig{FileMode: mode}, func(pre ops.FilePreState) ([]byte, error) {
+		if pre.Exists {
+			return nil, errScaffoldTargetExists
+		}
+		return raw, nil
+	})
+	if errors.Is(err, errScaffoldTargetExists) {
+		return false, nil
+	}
+	if err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+var errScaffoldTargetExists = errors.New("scaffold target already exists")
+
+func mkdirScaffoldParentsRooted(root *os.Root, rel string, mode os.FileMode) error {
+	parts := strings.FieldsFunc(filepath.ToSlash(rel), func(r rune) bool { return r == '/' })
+	roots := []*os.Root{root}
+	defer func() {
+		for _, item := range roots[1:] {
+			_ = item.Close()
+		}
+	}()
+	current := root
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		info, err := current.Lstat(part)
+		if errors.Is(err, fs.ErrNotExist) {
+			if err := current.Mkdir(part, mode); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			info, err = current.Lstat(part)
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return fmt.Errorf("%w: scaffold parent %s is not a regular directory", ops.ErrPathEscape, part)
+		}
+		next, err := current.OpenRoot(part)
+		if err != nil {
+			return err
+		}
+		dot, err := next.Stat(".")
+		if err != nil || !os.SameFile(info, dot) {
+			_ = next.Close()
+			return fmt.Errorf("%w: scaffold parent %s changed while opening", ops.ErrPathEscape, part)
+		}
+		roots = append(roots, next)
+		current = next
+	}
+	return nil
 }
 
 func writeScaffoldFile(workspace, rel string, raw []byte, mode os.FileMode, force bool) (bool, error) {
