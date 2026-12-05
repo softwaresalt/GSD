@@ -150,24 +150,25 @@ func TestNonTerminalHintlessNeverLegacy(t *testing.T) {
 // TestEveryMalformedClass asserts each enumerated malformed class on its own.
 func TestEveryMalformedClass(t *testing.T) {
 	cases := map[string]string{
-		"unparseable":            `{"status":"active"`,
-		"truncated mid-object":   `{"schema_version":1,"agent":"ship","context":{"a":`,
-		"duplicate keys":         `{"schema_version":1,"status":"active","status":"resolved","agent":"ship","session_id":"s","phase":"p","resume_hint":"h"}`,
-		"non-object root":        `["x"]`,
-		"scalar root":            `42`,
-		"missing status":         rec(1, nil, "h"),
-		"wrong-typed status":     rec(1, 5, "h"),
-		"unrecognized status":    rec(1, "paused", "h"),
-		"future schema_version":  rec(2, "resolved", "h"),
-		"zero schema_version":    rec(0, "resolved", "h"),
-		"wrong-typed schema":     rec("1", "resolved", "h"),
-		"agent wrong type":       `{"schema_version":1,"status":"active","agent":5,"session_id":"s","phase":"p","resume_hint":"h"}`,
-		"session_id wrong type":  `{"schema_version":1,"status":"active","agent":"ship","session_id":5,"phase":"p","resume_hint":"h"}`,
-		"phase wrong type":       `{"schema_version":1,"status":"active","agent":"ship","session_id":"s","phase":[],"resume_hint":"h"}`,
-		"resume_hint wrong type": rec(1, "active", 7),
-		"context wrong type":     rec(1, "active", "h", `"context":"x"`),
-		"progress wrong type":    rec(1, "active", "h", `"progress":[1]`),
-		"non-terminal no schema": rec(nil, "active", "h"),
+		"unparseable":             `{"status":"active"`,
+		"truncated mid-object":    `{"schema_version":1,"agent":"ship","context":{"a":`,
+		"duplicate keys":          `{"schema_version":1,"status":"active","status":"resolved","agent":"ship","session_id":"s","phase":"p","resume_hint":"h"}`,
+		"non-object root":         `["x"]`,
+		"scalar root":             `42`,
+		"missing status":          rec(1, nil, "h"),
+		"wrong-typed status":      rec(1, 5, "h"),
+		"unrecognized status":     rec(1, "paused", "h"),
+		"future schema_version":   rec(2, "resolved", "h"),
+		"negative schema_version": rec(-1, "resolved", "h"),
+		"non-terminal v0":         rec(0, "active", "h"),
+		"wrong-typed schema":      rec("1", "resolved", "h"),
+		"agent wrong type":        `{"schema_version":1,"status":"active","agent":5,"session_id":"s","phase":"p","resume_hint":"h"}`,
+		"session_id wrong type":   `{"schema_version":1,"status":"active","agent":"ship","session_id":5,"phase":"p","resume_hint":"h"}`,
+		"phase wrong type":        `{"schema_version":1,"status":"active","agent":"ship","session_id":"s","phase":[],"resume_hint":"h"}`,
+		"resume_hint wrong type":  rec(1, "active", 7),
+		"context wrong type":      rec(1, "active", "h", `"context":"x"`),
+		"progress wrong type":     rec(1, "active", "h", `"progress":[1]`),
+		"non-terminal no schema":  rec(nil, "active", "h"),
 	}
 	for name, doc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -265,6 +266,57 @@ func TestHarnessUnknownKeyReasonIsDeterministic(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		if got := ClassifyBytes([]byte(doc), OriginHarness).Reason; got != first {
 			t.Fatalf("reason varies between runs: %q vs %q", got, first)
+		}
+	}
+}
+
+func TestHistoricalCatalogAndCaseFoldEquivalence(t *testing.T) {
+	for path, want := range map[string]RecordType{
+		"archive/checkpoints/example.json":                     RecordTypeCheckpoint,
+		"archive/checkpoints/example.disposition.json":         RecordTypeDispositionSidecar,
+		"archive/checkpoint-amendments/example.amendment.json": RecordTypeAmendment,
+		"archive/checkpoint-repairs/example.repair.json":       RecordTypeRepairAttestation,
+		"archive/checkpoint-repairs/example.repair.txt":        RecordTypeUnknownJSON,
+	} {
+		if got := ClassifyRecordType(path); got != want {
+			t.Errorf("%s: got %s, want %s", path, got, want)
+		}
+	}
+
+	v1 := ClassifyBytes([]byte(rec(1, "SHIPPED", "h")), OriginHistorical)
+	if v1.Class != ClassValid || v1.SchemaID != SchemaGSDCheckpointV1 || v1.NormalizedStatus != "shipped" {
+		t.Fatalf("v1 catalog classification: %+v", v1)
+	}
+	v0 := ClassifyBytes([]byte(rec(0, "SHIPPED", "h")), OriginHistorical)
+	if v0.Class != ClassLegacyNoSchemaVersion || v0.SchemaID != SchemaGSDCheckpointV0 || v0.CompatibilityState != CompatLiveTerminal {
+		t.Fatalf("v0 catalog classification: %+v", v0)
+	}
+	legacy := ClassifyBytes([]byte(`{"status":"SHIPPED","resume_hint":"h","agent":"SHIP"}`), OriginHistorical)
+	if legacy.Class != ClassLegacyNoSchemaVersion || legacy.SchemaID != SchemaAutoHarnessLegacy || legacy.NormalizedStatus != "shipped" {
+		t.Fatalf("legacy catalog classification: %+v", legacy)
+	}
+	unknownLegacy := ClassifyBytes([]byte(`{"status":"AKIA_FAKE_SECRET_TOKEN","resume_hint":"h"}`), OriginHistorical)
+	if unknownLegacy.Token != TokenRecordMalformed || unknownLegacy.SchemaID != SchemaUnknown || unknownLegacy.CompatibilityState != CompatUnknownSchema {
+		t.Fatalf("unrecognized schema-less classification: %+v", unknownLegacy)
+	}
+	if strings.Contains(unknownLegacy.Reason, "AKIA_FAKE_SECRET_TOKEN") {
+		t.Fatalf("schema-less reason leaked an untrusted token: %q", unknownLegacy.Reason)
+	}
+	unknown := ClassifyBytes([]byte(`{"schema_version":2,"status":"AKIA_FAKE_SECRET_TOKEN","resume_hint":"h"}`), OriginHistorical)
+	if unknown.Token != TokenRecordMalformed || unknown.SchemaID != SchemaUnknown || unknown.CompatibilityState != CompatUnknownSchema {
+		t.Fatalf("unknown schema classification: %+v", unknown)
+	}
+	if strings.Contains(unknown.Reason, "AKIA_FAKE_SECRET_TOKEN") {
+		t.Fatalf("unknown schema reason leaked an untrusted token: %q", unknown.Reason)
+	}
+	sidecar := ValidateDispositionSidecar([]byte(`{"target_path":"archive/checkpoints/x.json","disposition":"QUARANTINE","reason":"r","actor":"ship","timestamp":"2026-12-03T00:00:00Z"}`))
+	if sidecar.Class != ClassValid || sidecar.SchemaID != SchemaCheckpointDispositionV1 || sidecar.NormalizedStatus != "quarantine" {
+		t.Fatalf("disposition classification: %+v", sidecar)
+	}
+	for _, status := range []string{"ACTIVE", "RESOLVED", "SHIPPED", "SHIP"} {
+		out := ClassifyBytes([]byte(rec(1, status, "h", fmt.Sprintf(`"context":{"status":%q}`, status))), OriginHarness)
+		if !out.Blocking || out.Token != TokenRecordMalformed {
+			t.Fatalf("OriginHarness accepted uppercase %q: %+v", status, out)
 		}
 	}
 }

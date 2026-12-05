@@ -227,45 +227,125 @@ A backlogit structured checkpoint payload MUST:
 }
 ```
 
-### Historical Checkpoint Classification Policy
+### Historical Checkpoint Compatibility Policy
 
-This policy is the vocabulary for classifying checkpoint records that already
-exist. It adds no prohibition of its own: it classifies and reports, and it never
-rewrites a historical record. Producer enforcement lives in rule 2 of the
-Checkpoint Payload Contract above and in the guarded adapter
-`gsd checkpoint create`; the executable form of this policy is
-`gsd checkpoint scan --json`.
+This policy classifies records that already exist without rewriting archived
+checkpoint bytes. Producer enforcement remains in the guarded
+`gsd checkpoint create` adapter; the read/scan surface is
+`gsd checkpoint scan --json`. Workspace installs pin the complete catalog from
+`schemas/checkpoints/**` additively under `.gsd/schemas/checkpoints/`.
 
-**Outcome set (total over every record):**
+#### Schema Catalog and Record Types
+
+The catalog contains these six schemas, selected explicitly rather than through
+trial-and-error downgrade:
+
+| Schema ID | Version | Purpose |
+|---|---|---|
+| `gsd-checkpoint-v1` | `1.0.0` | Current V1 checkpoint |
+| `gsd-checkpoint-v0` | `0.0.0` | Historical V0 checkpoint |
+| `autoharness-checkpoint-legacy` | `1.0.0` | Deterministically classified schema-less legacy checkpoint |
+| `checkpoint-disposition-v1` | `1.0.0` | Archived-checkpoint disposition sidecar |
+| `checkpoint-amendment-v1` | `1.0.0` | Append-only archived-checkpoint amendment |
+| `checkpoint-repair-attestation-v1` | `1.0.0` | Producer repair continuity |
+
+Classify by path and filename suffix before JSON schema validation:
+
+* `<backlog_root>/checkpoints/*.json` and
+  `<backlog_root>/archive/checkpoints/*.json` contain checkpoint records;
+* `<backlog_root>/archive/checkpoints/*.disposition.json` contains disposition
+  sidecars and never contributes to checkpoint `total`;
+* `<backlog_root>/archive/checkpoint-amendments/*.amendment.json` contains
+  amendment records;
+* `<backlog_root>/archive/checkpoint-repairs/*.repair.json` contains repair
+  attestations.
+
+Keep these namespaces disjoint, including in atomic-write and review-governance
+path hygiene. Archived checkpoint bytes and their sidecars are immutable.
+Raw-byte SHA-256 values are computed before JSON parsing so a torn archived
+record remains addressable.
+
+On historical read/scan only, ASCII uppercase enum values are folded
+losslessly to canonical lowercase (for example, `"SHIPPED"` becomes
+`"shipped"` and `"SHIP"` becomes `"ship"`). `OriginHarness` creation retains
+strict canonical lowercase; this read compatibility must not weaken producers.
+
+#### Compatibility States and Blocking Rules
+
+Every checkpoint record reports `record_type`, `schema_id`, and exactly one
+compatibility state:
+
+| State | Meaning |
+|---|---|
+| `LIVE_ACTIVE` | Non-terminal record under live `checkpoints/` |
+| `LIVE_TERMINAL` | Terminal record under live `checkpoints/` |
+| `ARCHIVED_VALID` | Valid archived record with no applied amendment |
+| `ARCHIVED_AMENDED` | Valid archived record projected through an amendment |
+| `ARCHIVED_UNRESOLVED` | Archived record that cannot be projected cleanly |
+| `UNKNOWN_SCHEMA` | Record whose schema is not explicitly recognized |
+
+Archived unresolved historical content is reported but non-blocking by default
+(`exit 0`). Linked, oversized, unreadable, containment/read-failure, and
+continuity/integrity failures are always blocking; malformed archive content is
+non-blocking only as a historical content classification. The tightening is
+monotonic: explicit
+`gsd checkpoint scan --strict-archive`, MCP `strict_archive: true`, or
+`harness-config` `1.7.0` `checkpoints.strict_archive: true` makes them blocking
+(`exit 3`). Live `checkpoints/**` failures and R15 continuity/integrity failures
+always block (`exit 3`); no option can downgrade them. Session resume continues
+to require a passing checkpoint attestation.
+
+The additive report contract retains `Valid`, `Legacy`,
+`ArchivedUnresolved`, and `Blocking`, and separately summarizes `Sidecars`,
+`Amendments`, and `Repairs`; report consumers must not infer those non-checkpoint
+record counts from `total`.
+
+The accepted status partition remains: NON-TERMINAL is `{active, queued}` and
+TERMINAL is `{shipped, abandoned, resolved}`. `abandoned` is terminal and never
+becomes a live recovery candidate merely because it lacks a resume hint.
+
+#### Outcomes and Malformation
 
 | Outcome | Severity | Meaning |
 |---|---|---|
-| `CHECKPOINT_LEGACY_HINTLESS_RESOLVED` | reported, non-blocking | A record in a TERMINAL status carrying no usable `resume_hint`. Excluded from the recovery candidate set and enumerated by filename, so the exemption is visible rather than silent. |
-| `CHECKPOINT_ACTIVE_HINTLESS` | BLOCKING | A record in a NON-TERMINAL status with a missing, empty, or whitespace-only `resume_hint`. Fails closed to operator handoff. |
-| `CHECKPOINT_RECORD_MALFORMED` | BLOCKING | Any record that cannot be classified structurally. Fails closed to operator handoff. |
+| `CHECKPOINT_LEGACY_HINTLESS_RESOLVED` | reported, non-blocking | A terminal record with no usable `resume_hint`; enumerate its filename and exclude it from recovery candidates |
+| `CHECKPOINT_ACTIVE_HINTLESS` | live BLOCKING; archive strict BLOCKING / default reported | A non-terminal record with a missing, empty, or whitespace-only `resume_hint`; live `checkpoints/` always blocks, while archived occurrences block only with `strict_archive` and otherwise remain archived-unresolved evidence |
+| `CHECKPOINT_RECORD_MALFORMED` | archive-default report / live BLOCKING | The record cannot be classified structurally; `--strict-archive` additionally blocks archive occurrences |
 
-**Status partition (total across every accepted status).** The accepted status
-enum is `queued`, `active`, `shipped`, `abandoned`, and `resolved`. NON-TERMINAL
-is `{active, queued}`. TERMINAL is `{shipped, abandoned, resolved}`. `abandoned`
-is named explicitly and is terminal: a record for deliberately stopped work never
-enters the blocking bucket and never halts startup.
+Malformed inputs include an unparseable or truncated document, duplicate keys,
+a non-object root, a missing or wrong-typed `status`, an unrecognized status,
+an unknown/future schema, and wrong-typed required fields. An optional historical
+JSON `null` is treated as absent. A schema-less terminal record is
+deterministically legacy-classified; an active schema-less record is malformed.
+No record is silently unclassified.
 
-**Malformed classes (enumerated, not inferred).** Each of the following is
-`CHECKPOINT_RECORD_MALFORMED` and BLOCKS: an unparseable or truncated document;
-duplicate keys; a non-object root; a missing `status`; a wrong-typed `status`; an
-unrecognized `status` value outside the accepted enum; a `schema_version` this
-implementation does not understand (a FUTURE version blocks rather than
-degrades); a required field present with the wrong type; and a record that has no
-`schema_version` while in a NON-TERMINAL status. A terminal record with no
-`schema_version` is reported in the legacy bucket (`LEGACY_NO_SCHEMA_VERSION`)
-and is non-blocking. For historical records a JSON `null` in an optional field is
-treated as absent, not as a wrong type.
+#### Guarded Amendments and Repair Attestations
 
-**Totality.** No record is ever unclassified and no record falls through to a
-silent pass. Every record resolves to exactly one of `VALID`,
-`LEGACY_NO_SCHEMA_VERSION` (the reported legacy bucket, including
-`CHECKPOINT_LEGACY_HINTLESS_RESOLVED`), or `QUARANTINED` (blocking:
-`CHECKPOINT_ACTIVE_HINTLESS` or `CHECKPOINT_RECORD_MALFORMED`).
+Use `gsd checkpoint amend` only for an original target under
+`archive/checkpoints/`; the original bytes need not already classify as terminal
+or recognized. The amendment overlay itself must project a terminal status.
+Live `checkpoints/` targets remain forbidden. The operation is CLI-only (`MCP: false`): `--preview`
+is non-mutating, `--apply` writes an append-only
+`archive/checkpoint-amendments/*.amendment.json`, and `--supersede` is permitted
+only with `--apply` for an explicit replacement chain. Re-applying identical
+amendments is idempotent. The amendment auto-computes and binds the original target's
+raw-byte SHA-256, records its source schema and terminal projection, and must
+fail closed on R15 integrity mismatch, path escape, live targets,
+or an unverified supersession chain. Never add this operation to MCP projection.
+For sidecar targets, an amendment is supported only when the sidecar validates,
+is 1:1 paired with a distinct archived checkpoint, and its projection is
+`quarantine`, `retain`, or `supersede`; `resolve` is already terminal, and a
+malformed or mismatched sidecar is not amendable. This projection never masks an
+R15 sidecar, repair, or hash-continuity failure.
+
+`checkpoint-repair-attestation-v1` records producer repairs under
+`archive/checkpoint-repairs/*.repair.json`. Its ordered hops bind
+`pre_repair_sha256` to `post_repair_sha256`; the Continuity Resolver verifies a
+contiguous, cycle-free chain from the expected archived bytes to the current
+bytes and recognizes `producer: "backlogit"` only. A missing, mismatched, or
+unverifiable attestation is an R15 integrity failure and always blocks. Repair
+attestations supplement rather than authorize edits to archived checkpoint
+bytes.
 
 ## Traceability Protocol
 

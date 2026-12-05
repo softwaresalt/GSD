@@ -1136,7 +1136,7 @@ func cloneRecord(in map[string]any) map[string]any {
 }
 
 func replaceFrontmatterValue(markdown []byte, key, value string) []byte {
-	text := string(markdown)
+	text := strings.ReplaceAll(string(markdown), "\r\n", "\n")
 	start, end := frontmatterBounds(text)
 	if start < 0 {
 		return markdown

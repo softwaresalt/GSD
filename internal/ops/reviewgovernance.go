@@ -1350,6 +1350,8 @@ func isControlPlaneBacklogPath(roots ReviewProseRootConfig, target string) bool 
 			path.Join(backlogRoot, "archive", "stash.jsonl"),
 			path.Join(backlogRoot, "checkpoints"),
 			path.Join(backlogRoot, "archive", "checkpoints"),
+			path.Join(backlogRoot, "archive", "checkpoint-amendments"),
+			path.Join(backlogRoot, "archive", "checkpoint-repairs"),
 			path.Join(backlogRoot, "reconcile"),
 		}
 		for _, control := range controls {

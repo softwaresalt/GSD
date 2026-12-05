@@ -1,0 +1,114 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://softwaresalt.github.io/gsd/schemas/checkpoints/checkpoint-disposition/1.0.0.schema.json",
+  "title": "Checkpoint Disposition Sidecar",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "disposition",
+    "reason"
+  ],
+  "properties": {
+    "target_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "checkpoint_file": {
+      "type": "string",
+      "minLength": 1
+    },
+    "disposition": {
+      "type": "string",
+      "enum": [
+        "quarantine",
+        "retain",
+        "supersede",
+        "resolve"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "actor": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "operator": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "disposed_at_utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "original_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "shipment_id": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "notes": {
+      "type": "string",
+      "maxLength": 2048
+    }
+  },
+  "allOf": [
+    {
+      "anyOf": [
+        {
+          "required": [
+            "target_path"
+          ]
+        },
+        {
+          "required": [
+            "checkpoint_file"
+          ]
+        }
+      ]
+    },
+    {
+      "anyOf": [
+        {
+          "required": [
+            "actor"
+          ]
+        },
+        {
+          "required": [
+            "operator"
+          ]
+        }
+      ]
+    },
+    {
+      "anyOf": [
+        {
+          "required": [
+            "timestamp"
+          ]
+        },
+        {
+          "required": [
+            "disposed_at_utc"
+          ]
+        }
+      ]
+    }
+  ]
+}

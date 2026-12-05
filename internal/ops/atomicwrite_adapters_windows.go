@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -23,17 +25,60 @@ type windowsFileRenameInformation struct {
 func init() {
 	managedWriteRenameWindows = renameManagedTextWindows
 	managedWriteTransientRenameError = isTransientManagedWriteRenameError
+	managedWriteSetTimes = restoreManagedWriteTimesWindows
+	managedWriteSyncParent = syncManagedWriteParentWindows
 }
 
-func renameManagedTextWindows(pin *managedWritePin, tmpLeaf string, tmpStat os.FileInfo) error {
+func restoreManagedWriteTimesWindows(pin *managedWritePin, expected os.FileInfo, timestamp time.Time) error {
 	if pin == nil || pin.parent == nil {
 		return fmt.Errorf("%w: missing pinned Windows destination parent", ErrPathEscape)
 	}
-	parent, err := pin.parent.Open(".")
+	f, err := pin.parent.OpenFile(pin.leafName, os.O_RDWR, 0)
 	if err != nil {
-		return fmt.Errorf("%w: open pinned Windows destination parent: %v", ErrPathEscape, err)
+		return err
 	}
-	defer func() { _ = parent.Close() }()
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	live, err := pin.parent.Lstat(pin.leafName)
+	if err != nil || expected == nil || !os.SameFile(expected, opened) ||
+		!os.SameFile(opened, live) {
+		return fmt.Errorf("%w: restored destination identity changed", ErrPathEscape)
+	}
+	if err := InspectRegularSingleLinkFile(f); err != nil {
+		return err
+	}
+	ft := windows.NsecToFiletime(timestamp.UnixNano())
+	if err := windows.SetFileTime(windows.Handle(f.Fd()), &ft, &ft, &ft); err != nil {
+		return err
+	}
+	if err := InspectRegularSingleLinkFile(f); err != nil {
+		return err
+	}
+	live, err = pin.parent.Lstat(pin.leafName)
+	if err != nil || !os.SameFile(opened, live) {
+		return fmt.Errorf("%w: restored destination changed while setting timestamps", ErrPathEscape)
+	}
+	return nil
+}
+
+func syncManagedWriteParentWindows(pin *managedWritePin) error {
+	if pin == nil || pin.parentHandlePin == nil {
+		return fmt.Errorf("%w: missing pinned Windows parent", ErrPathEscape)
+	}
+	// FlushFileBuffers is not supported for the read-open directory handles
+	// provided by os.Root on Windows. Keep the pin open and use the existing
+	// Windows directory-sync adapter, then re-verify the pinned ancestry.
+	return syncDirDurable(filepath.Dir(pin.destinationPath))
+}
+
+func renameManagedTextWindows(pin *managedWritePin, tmpLeaf string, tmpStat os.FileInfo, beforeRename func() error) error {
+	if pin == nil || pin.parent == nil || pin.parentHandlePin == nil {
+		return fmt.Errorf("%w: missing pinned Windows destination parent", ErrPathEscape)
+	}
+	parent := pin.parentHandlePin
 
 	name, err := windowsRelativeUTF16(tmpLeaf)
 	if err != nil {
@@ -57,6 +102,11 @@ func renameManagedTextWindows(pin *managedWritePin, tmpLeaf string, tmpStat os.F
 	var sourceHandle windows.Handle
 	if managedWritePreRenameHook != nil {
 		managedWritePreRenameHook(pin.destinationPath, tmpLeaf)
+	}
+	if beforeRename != nil {
+		if err := beforeRename(); err != nil {
+			return err
+		}
 	}
 	staged, err := pin.parent.Lstat(tmpLeaf)
 	if err != nil || !staged.Mode().IsRegular() || !os.SameFile(tmpStat, staged) {

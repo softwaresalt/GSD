@@ -645,8 +645,22 @@ agent-engram weaving drift, not a cosmetic wording difference.
 1. `backlogit.instructions.md` is present in the workspace's instructions directory. If missing while the pack is enabled, (re)install it from `templates/instructions/backlogit.instructions.md.tmpl`, resolving all `{{VARIABLE}}` customization points, and register it under `harness-manifest.yaml` `artifacts[]` with a single `checksum` field (standard first-party contract — not the community-template `installed_checksum`/`source_checksum` pair). Re-tune is idempotent: refresh the existing artifact entry and checksum in place rather than duplicating it.
 2. The installed file's checksum matches the recorded `artifacts[].checksum` manifest entry; a mismatch is `user-modified` or an un-refreshed manifest, not silently accepted.
 3. The instruction contains the Checkpoint-Recovery / Prune-on-Restore Protocol section (applicability gated on the `agent-engram` pack being installed — a backlogit-only install is a supported no-prune no-op, never forced to halt; prune allowlist: active cursor, unresolved-checkpoint pointer, gate verdicts never pruned; `agent-engram` unreachable at restore → graceful `ENGRAM_DEGRADED` / `TOOL_DEGRADED: agent-engram` summarization over `backlogit` `state_dump` and `docs/memory/` with resume, reserving fail-closed operator handoff strictly for `backlogit` / `state_dump` unreachability or malformation) and the Lifecycle Hygiene Protocol's `cleanup_checkpoints` sequencing guard (never called against a checkpoint population until every active checkpoint has reached ACTUAL resolution via `resolve_checkpoint` after a confirmed resume, or a separate explicit named operator archival/abandonment decision — a fail-closed operator handoff alone is NEITHER and does NOT satisfy this gate, since handoff deliberately leaves the checkpoint active/unresolved).
-4. `_orchestrator.agent.md` contains its Crash-Resumption Protocol step (unfiltered enumeration with anomaly-first fail-closed check before any status/candidate filtering; zero-candidate no-op; explicit unique checkpoint selection; CheckpointV1 `agent`-ownership validation; owner-exclusive routing — never performs Stage/Ship-owned restore/resume/prune itself).
-5. `_stage.agent.md` and `_ship.agent.md` each contain their own Crash-Resumption / Startup Recovery Protocol section (unfiltered checkpoint enumeration with anomaly-first fail-closed check before status/owner filtering; zero-candidate normal startup; explicit operator filename selection; owner validation against the agent's own role; owner-scoped resolution only after a confirmed successful owner resume; fail closed with no fresh-start fallback on invalid/ambiguous checkpoint reads).
+4. The same instruction carries the historical checkpoint catalog, the
+   `ARCHIVED_AMENDED` / `ARCHIVED_UNRESOLVED` compatibility states,
+   `gsd checkpoint amend` as a CLI-only operation, the six-schema pin under
+   `.gsd/schemas/checkpoints/`, and repair-attestation / R15 continuity semantics.
+   Treat a missing structural token as catalog drift, but do not freeze prose.
+5. The workspace-pinned `.gsd/schemas/checkpoints/` catalog contains every
+   versioned schema from the active source. Pinning is additive: Tune may add or
+   must-fix missing exact catalog paths, but MUST NOT overwrite or delete prior
+   schema versions. An existing exact version is silently preserved as
+   operator-owned state, even when its bytes differ from the active source;
+   do not promise an integrity conflict or re-pin it. Apply
+   D11 boundaries: SHA-256 continuity checks cover
+   `schemas/checkpoints/**/*.schema.json` and golden fixtures only, never
+   Markdown prose, learned instructions, or `docs/compound/**`.
+6. `_orchestrator.agent.md` contains its Crash-Resumption Protocol step (unfiltered enumeration with anomaly-first fail-closed check before any status/candidate filtering; zero-candidate no-op; explicit unique checkpoint selection; CheckpointV1 `agent`-ownership validation; owner-exclusive routing — never performs Stage/Ship-owned restore/resume/prune itself).
+7. `_stage.agent.md` and `_ship.agent.md` each contain their own Crash-Resumption / Startup Recovery Protocol section (unfiltered checkpoint enumeration with anomaly-first fail-closed check before status/owner filtering; zero-candidate normal startup; explicit operator filename selection; owner validation against the agent's own role; owner-scoped resolution only after a confirmed successful owner resume; fail closed with no fresh-start fallback on invalid/ambiguous checkpoint reads).
 
 Flag missing or incoherent items as `backlogit_overlay_incomplete` drift. Treat a missing checksum, a mismatched checksum, or a missing crash-resumption section in any of the three agent mirrors as real backlogit weaving drift, not a cosmetic wording difference.
 
@@ -1115,6 +1129,14 @@ For each accepted proposal:
 1. Back up the existing artifact to `.gsd/backups/{YYYY-MM-DD}/`
 2. Apply the change
 3. Update the harness manifest with the new artifact checksum
+
+When applying backlogit checkpoint-catalog drift, pin only missing
+versioned schemas under `.gsd/schemas/checkpoints/` through the same
+workspace-contained atomic-write and path-containment boundary as install.
+Preserve all prior version directories and never overwrite an existing exact
+versioned path. Existing exact paths are silently preserved and are not an
+automatic integrity-conflict signal. Never propose schema deletion or prose
+Markdown hash-pinning to resolve D11 drift.
 
 `auto_apply` does not bypass the branch-safety policy above. In a Git-backed
 workspace, applied tune changes should remain on a feature branch or as local

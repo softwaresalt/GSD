@@ -3,10 +3,12 @@ package checkpoint
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -196,8 +198,8 @@ func corpusDir(t *testing.T, files map[string]string) string {
 
 func TestScanOriginIsNotAParameter(t *testing.T) {
 	spec := ScanSpec()
-	if !spec.MCP || len(spec.Params) != 0 {
-		t.Fatalf("scan must be MCP-projectable with no parameters: %+v", spec)
+	if !spec.MCP || len(spec.Params) != 1 || spec.Params[0].Name != "strict_archive" || spec.Params[0].Required {
+		t.Fatalf("scan must expose only optional strict_archive, never origin: %+v", spec)
 	}
 }
 
@@ -248,8 +250,8 @@ func TestScanCoversArchiveCheckpointsWithDisjointIdentifiers(t *testing.T) {
 	if !reflect.DeepEqual(ids, want) || rep.Total != 3 {
 		t.Fatalf("identifiers must be store-rooted and disjoint: got %v want %v", ids, want)
 	}
-	if rep.Blocking.Count != 1 || rep.Blocking.Files[0] != "archive/checkpoints/old.json" {
-		t.Fatalf("the archived hintless active record must block: %+v", rep.Blocking)
+	if rep.ArchivedUnresolved.Count != 1 || rep.ArchivedUnresolved.Files[0] != "archive/checkpoints/old.json" || rep.Blocking.Count != 0 {
+		t.Fatalf("the archived hintless active record must be unresolved and non-blocking by default: %+v", rep)
 	}
 }
 
@@ -275,4 +277,253 @@ func TestScanFailsClosedOnLinkedArchive(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScanSeparatesDispositionSidecarsAndAmendments(t *testing.T) {
+	ws := t.TempDir()
+	targetPath := "archive/checkpoints/history/session.json"
+	targetAbs := filepath.Join(ws, ".backlogit", filepath.FromSlash(targetPath))
+	targetBytes := []byte(`{"schema_version":1,"status":"resolved"}`)
+	writeAt(t, targetAbs, string(targetBytes))
+	targetSHA := sha256Hex(targetBytes)
+
+	amendmentPath := filepath.Join(ws, ".backlogit", "archive", "checkpoint-amendments", "history", "session.json.amendment.json")
+	writeAt(t, amendmentPath, `{"schema_id":"checkpoint-amendment","schema_version":"1.0.0","target_path":"`+targetPath+`","target_sha256":"`+targetSHA+`","target_record_type":"checkpoint","source_schema_id":"gsd-checkpoint-v1","target_compatibility_view":"ARCHIVED_VALID","overlay":{"status":"resolved","resume_hint":"operator-reviewed terminal projection"},"assumptions":["archive evidence is authoritative"],"evidence":"operator review","actor":"ship","applied_at_utc":"2026-12-03T23:00:00Z","reason":"archive disposition"}`)
+	sidecarPath := filepath.Join(ws, ".backlogit", "archive", "checkpoints", "history", "session.disposition.json")
+	writeAt(t, sidecarPath, `{"target_path":"`+targetPath+`","disposition":"resolve","reason":"reviewed","actor":"ship","disposed_at_utc":"2026-12-03T23:00:00Z","original_sha256":"`+targetSHA+`"}`)
+
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := scanReportMap(t, rep)
+	assertCount := func(key string, want int) {
+		items, ok := data[key].([]any)
+		if !ok || len(items) != want {
+			t.Fatalf("U9:%s: %s evidence = %#v, want count %d", t.Name(), key, data[key], want)
+		}
+	}
+	assertCount("sidecars", 1)
+	assertCount("amendments", 1)
+	assertCount("repairs", 0)
+	if rep.Total != 1 {
+		t.Fatalf("U9:%s: sidecars and amendments must not enter checkpoint total: total=%d", t.Name(), rep.Total)
+	}
+	encoded, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), "ARCHIVED_AMENDED") || !strings.Contains(string(encoded), targetSHA) {
+		t.Fatalf("U9:%s: amended audit projection missing: %s", t.Name(), encoded)
+	}
+}
+
+func TestScanArchiveBlockingModesAndSessionAttestation(t *testing.T) {
+	ws := t.TempDir()
+	root := filepath.Join(ws, ".backlogit")
+	writeAt(t, filepath.Join(root, "archive", "checkpoints", "old.json"), rec(1, "active", nil))
+	t.Chdir(ws)
+
+	defaultRep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultJSON := scanReportJSON(t, defaultRep)
+	if defaultRep.ExitCode() != 0 || !strings.Contains(defaultJSON, "ARCHIVED_UNRESOLVED") {
+		t.Fatalf("U9:%s:default: archive unresolved must be non-blocking: %s", t.Name(), defaultJSON)
+	}
+
+	result, err := ScanSpec().Handler(t.Context(), map[string]any{"strict_archive": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	strictJSON, err := json.Marshal(result.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.OK || result.Outcome != OutcomeScanBlocking || !strings.Contains(string(strictJSON), `"blocking"`) {
+		t.Fatalf("U9:%s:strict: archive unresolved must block: %+v", t.Name(), result)
+	}
+}
+
+func TestScanRejectsMisplacedArchiveRecordTypesInAllModes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rel  string
+	}{
+		{"live disposition", "checkpoints/live.disposition.json"},
+		{"live amendment", "checkpoints/live.amendment.json"},
+		{"live repair", "checkpoints/live.repair.json"},
+		{"archived checkpoint amendment", "archive/checkpoints/live.amendment.json"},
+		{"archived checkpoint repair", "archive/checkpoints/live.repair.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			writeAt(t, filepath.Join(ws, ".backlogit", filepath.FromSlash(tc.rel)), `{}`)
+			rep, err := Scan(ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Blocking.Count == 0 || rep.ExitCode() != ScanExitBlocking {
+				t.Fatalf("U9:%s:%s: misplaced archive record type did not block: %+v", t.Name(), tc.name, rep)
+			}
+		})
+	}
+}
+
+func TestScanRejectsOrphanAndMismatchedArchiveEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rel  string
+		body string
+	}{
+		{
+			name: "orphan amendment",
+			rel:  "archive/checkpoint-amendments/orphan.json.amendment.json",
+			body: `{"schema_id":"checkpoint-amendment","schema_version":"1.0.0","target_path":"archive/checkpoints/orphan.json","target_sha256":"` + strings.Repeat("0", 64) + `","target_record_type":"checkpoint","source_schema_id":"gsd-checkpoint-v1","target_compatibility_view":"ARCHIVED_VALID","overlay":{"status":"resolved"},"assumptions":["reviewed"],"evidence":"review","actor":"ship","applied_at_utc":"2026-12-03T23:00:00Z","reason":"reviewed"}`,
+		},
+		{
+			name: "mismatched amendment target",
+			rel:  "archive/checkpoint-amendments/wrong.json.amendment.json",
+			body: `{"schema_id":"checkpoint-amendment","schema_version":"1.0.0","target_path":"archive/checkpoints/other.json","target_sha256":"` + strings.Repeat("0", 64) + `","target_record_type":"checkpoint","source_schema_id":"gsd-checkpoint-v1","target_compatibility_view":"ARCHIVED_VALID","overlay":{"status":"resolved"},"assumptions":["reviewed"],"evidence":"review","actor":"ship","applied_at_utc":"2026-12-03T23:00:00Z","reason":"reviewed"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			writeAt(t, filepath.Join(ws, ".backlogit", filepath.FromSlash(tc.rel)), tc.body)
+			rep, err := Scan(ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Blocking.Count == 0 {
+				t.Fatalf("U9:%s:%s: invalid archive evidence did not block: %+v", t.Name(), tc.name, rep)
+			}
+		})
+	}
+}
+
+func TestScanDispositionHashContinuity(t *testing.T) {
+	ws := t.TempDir()
+	root := filepath.Join(ws, ".backlogit")
+	targetPath := "archive/checkpoints/torn.json"
+	torn := []byte(`{"schema_version":1,"status":"resolved","resume_hint":"cut`)
+	writeAt(t, filepath.Join(root, filepath.FromSlash(targetPath)), string(torn))
+	writeAt(t, filepath.Join(root, "archive", "checkpoints", "torn.disposition.json"),
+		`{"target_path":"`+targetPath+`","disposition":"resolve","reason":"reviewed","actor":"ship","disposed_at_utc":"2026-12-03T23:00:00Z","original_sha256":"`+sha256Hex(torn)+`"}`)
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(scanReportJSON(t, rep), "CHECKPOINT_AMENDMENT_INTEGRITY_FAILED") {
+		t.Fatalf("U9:%s: matching sidecar hash rejected: %+v", t.Name(), rep)
+	}
+
+	writeAt(t, filepath.Join(root, filepath.FromSlash(targetPath)), `{"schema_version":1,"status":"resolved","resume_hint":"repaired"}`)
+	rep, err = Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Blocking.Count == 0 {
+		t.Fatalf("U9:%s: unattested sidecar hash change did not block: %+v", t.Name(), rep)
+	}
+}
+
+func TestScanDispositionHashContinuityThroughRepairAttestation(t *testing.T) {
+	ws := t.TempDir()
+	root := filepath.Join(ws, ".backlogit")
+	targetPath := "archive/checkpoints/torn.json"
+	original := []byte(`{"schema_version":1,"status":"resolved","resume_hint":"cut`)
+	repaired := []byte(`{"schema_version":1,"status":"resolved","resume_hint":"repaired"}`)
+	writeAt(t, filepath.Join(root, filepath.FromSlash(targetPath)), string(repaired))
+	writeAt(t, filepath.Join(root, "archive", "checkpoints", "torn.disposition.json"),
+		`{"target_path":"`+targetPath+`","disposition":"resolve","reason":"reviewed","actor":"ship","disposed_at_utc":"2026-12-03T23:00:00Z","original_sha256":"`+sha256Hex(original)+`"}`)
+	record := u8RepairRecord("archive/checkpoint-repairs/torn.json.repair.json", RepairHop{
+		HopIndex: 0, Producer: "backlogit", ProducerVersion: "1.12.0",
+		PreRepairSHA256: sha256Hex(original), PostRepairSHA256: sha256Hex(repaired),
+		RepairKind: "truncated_json_recovery", RepairReason: "recover terminal JSON",
+		RepairedAtUTC: "2026-12-03T23:00:00Z",
+	})
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repairPath := filepath.Join(root, "archive", "checkpoint-repairs", "torn.json.repair.json")
+	writeAt(t, repairPath, string(encoded))
+
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ExitCode() != 0 || len(rep.Repairs) != 1 || rep.Repairs[0].RepairHops != 1 {
+		t.Fatalf("U9:%s: attested sidecar repair did not resolve: %+v", t.Name(), rep)
+	}
+
+	record.Hops[0].PostRepairSHA256 = strings.Repeat("0", 64)
+	encoded, err = json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, repairPath, string(encoded))
+	rep, err = Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.ExitCode() != ScanExitBlocking {
+		t.Fatalf("U9:%s: tampered repair chain did not block: %+v", t.Name(), rep)
+	}
+}
+
+func TestScanStrictArchiveConfigIsMonotonic(t *testing.T) {
+	ws := t.TempDir()
+	writeAt(t, filepath.Join(ws, ".backlogit", "archive", "checkpoints", "old.json"), rec(1, "active", nil))
+	writeAt(t, filepath.Join(ws, ".gsd", "config.yaml"), "checkpoints:\n  strict_archive: true\n")
+
+	spec := ScanSpec()
+	if len(spec.Params) != 1 || spec.Params[0].Name != "strict_archive" || spec.Params[0].Type != "boolean" {
+		t.Fatalf("U9:%s: strict_archive must be the sole optional boolean parameter: %+v", t.Name(), spec.Params)
+	}
+	t.Chdir(ws)
+	result, err := spec.Handler(t.Context(), map[string]any{"strict_archive": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.OK {
+		t.Fatalf("U9:%s: caller false downgraded configured strict archive: %+v", t.Name(), result)
+	}
+}
+
+func TestScanReportNeverLeaksRawOperatorContent(t *testing.T) {
+	const secret = "AKIA_FAKE_SECRET_TOKEN_9A2F"
+	ws, _ := corpus(t, map[string]string{
+		"status.json":    `{"schema_version":2,"status":"` + secret + `"}`,
+		"key.json":       `{"` + secret + `":"value","status":"resolved"}`,
+		"malformed.json": `{"status":"resolved","note":"` + secret,
+	})
+	rep, err := Scan(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := scanReportJSON(t, rep)
+	if strings.Contains(encoded, secret) {
+		t.Fatalf("U9:%s: report leaked raw operator content: %s", t.Name(), encoded)
+	}
+}
+
+func scanReportMap(t *testing.T, rep Report) map[string]any {
+	t.Helper()
+	raw := scanReportJSON(t, rep)
+	var data map[string]any
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func scanReportJSON(t *testing.T, rep Report) string {
+	t.Helper()
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }

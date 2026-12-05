@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -17,6 +18,50 @@ func init() {
 	managedWriteVerifyRootHandle = verifyManagedWriteRootHandlePOSIX
 	managedWriteVerifyPOSIXTrust = verifyManagedWritePOSIXTrust
 	managedWriteCommitPOSIX = commitManagedTextAdapterPOSIX
+	managedWriteSetTimes = restoreManagedWriteTimesPOSIX
+	managedWriteSyncParent = syncManagedWriteParentPOSIX
+}
+
+func restoreManagedWriteTimesPOSIX(pin *managedWritePin, expected os.FileInfo, timestamp time.Time) error {
+	if pin == nil || pin.parentHandlePin == nil {
+		return fmt.Errorf("%w: missing pinned POSIX parent", ErrPathEscape)
+	}
+	fd, err := unix.Openat(
+		int(pin.parentHandlePin.Fd()),
+		pin.leafName,
+		unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW,
+		0,
+	)
+	if err != nil {
+		return fmt.Errorf("%w: open restored destination without following links: %v", ErrPathEscape, err)
+	}
+	f := os.NewFile(uintptr(fd), pin.leafName)
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("%w: stat restored destination handle: %v", ErrPathEscape, err)
+	}
+	st, ok := opened.Sys().(*syscall.Stat_t)
+	if expected == nil || !opened.Mode().IsRegular() || !ok || st.Nlink != 1 ||
+		!os.SameFile(expected, opened) {
+		return fmt.Errorf("%w: restored destination is not a single-linked regular file", ErrPathEscape)
+	}
+	if err := setManagedWriteTimesHandlePOSIX(fd, timestamp.UnixNano()); err != nil {
+		return err
+	}
+	live, err := pin.parent.Lstat(pin.leafName)
+	if err != nil || !live.Mode().IsRegular() || !os.SameFile(expected, live) ||
+		!os.SameFile(opened, live) {
+		return fmt.Errorf("%w: restored destination changed while setting timestamps", ErrPathEscape)
+	}
+	return nil
+}
+
+func syncManagedWriteParentPOSIX(pin *managedWritePin) error {
+	if pin == nil || pin.parentHandlePin == nil {
+		return fmt.Errorf("%w: missing pinned POSIX parent", ErrPathEscape)
+	}
+	return unix.Fsync(int(pin.parentHandlePin.Fd()))
 }
 
 func verifyManagedWriteRootHandlePOSIX(parent *os.File, base string, preRoot, rootDot os.FileInfo) (*os.File, error) {
@@ -84,7 +129,7 @@ func verifyManagedWriteOwnedDirectory(info os.FileInfo) error {
 	return nil
 }
 
-func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat os.FileInfo, backupLeaf string) (err error) {
+func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat os.FileInfo, backupLeaf string, beforeRename func() error) (err error) {
 	if pin == nil || pin.parentHandlePin == nil {
 		return fmt.Errorf("%w: missing pinned POSIX directory handle", ErrPathEscape)
 	}
@@ -100,6 +145,14 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 	if pin.leafStat == nil && currentLeaf != nil || pin.leafStat != nil && (currentLeaf == nil || !os.SameFile(pin.leafStat, currentLeaf)) {
 		return fmt.Errorf("%w: destination changed before POSIX commit", ErrPathEscape)
 	}
+	if managedWritePreRenameHook != nil {
+		managedWritePreRenameHook(pin.destinationPath, tmpLeaf)
+	}
+	if beforeRename != nil {
+		if err := beforeRename(); err != nil {
+			return err
+		}
+	}
 	backupLinked := false
 	if pin.leafStat != nil {
 		if err := unix.Linkat(parentFD, pin.leafName, parentFD, backupLeaf, 0); err != nil {
@@ -107,7 +160,13 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 		}
 		backupLinked = true
 		backupInfo, statErr := pin.parent.Lstat(backupLeaf)
-		if statErr != nil || !backupInfo.Mode().IsRegular() || !os.SameFile(pin.leafStat, backupInfo) {
+		if statErr != nil {
+			_ = unix.Unlinkat(parentFD, backupLeaf, 0)
+			return fmt.Errorf("%w: stat rollback link: %v", ErrPathEscape, statErr)
+		}
+		backupStat, statOK := backupInfo.Sys().(*syscall.Stat_t)
+		if !backupInfo.Mode().IsRegular() || !os.SameFile(pin.leafStat, backupInfo) ||
+			!statOK || backupStat.Nlink != 2 {
 			_ = unix.Unlinkat(parentFD, backupLeaf, 0)
 			return fmt.Errorf("%w: rollback link identity mismatch", ErrPathEscape)
 		}
@@ -121,9 +180,6 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 			}
 		}
 	}()
-	if managedWritePreRenameHook != nil {
-		managedWritePreRenameHook(pin.destinationPath, tmpLeaf)
-	}
 	stagedBeforeRename, err := pin.parent.Lstat(tmpLeaf)
 	if err != nil || !stagedBeforeRename.Mode().IsRegular() || !os.SameFile(tmpStat, stagedBeforeRename) {
 		return fmt.Errorf("%w: managed temporary changed immediately before POSIX rename", ErrPathEscape)

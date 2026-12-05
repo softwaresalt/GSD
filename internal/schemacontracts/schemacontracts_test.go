@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/jsonschema"
 	"github.com/softwaresalt/GSD/internal/version"
+	"github.com/softwaresalt/GSD/schemas"
 )
 
 func repoRoot(t *testing.T) string {
@@ -594,6 +596,7 @@ func TestWave4SchemaContractAuthorityAndFrozenMirrors(t *testing.T) {
 		"schemas/harness-config/1.3.0.schema.json":    "9de9ffa9b439c0d885b84c2ef2cb10e96c034c74f97745e979dce463f911d0f8",
 		"schemas/harness-config/1.4.0.schema.json":    "13c524d5793f091998e9754057502afe1aeb428fec3874447a2b6bed283e2af8",
 		"schemas/harness-config/1.5.0.schema.json":    "f5b40afedeafb5b419fac0bfe67640b9040e296f3ab5546666e0ed74964de957",
+		"schemas/harness-config/1.6.0.schema.json":    "e82a83741546a4a330cbfc53babb59051c9400fc5242543a4109d1dbd0e4a100",
 		"schemas/harness-manifest/1.1.0.schema.json":  "84da2ea9c723861398af34ae6af8d6501106e7ec93078b409dc66ae67a6f7ab2",
 		"schemas/workspace-profile/1.1.0.schema.json": "4193b8fe1ce78e7038ee6a12de13b4e1f371fabd2a5eaa5cd0fa81774058fd57",
 	}
@@ -606,5 +609,112 @@ func TestWave4SchemaContractAuthorityAndFrozenMirrors(t *testing.T) {
 		if got := hex.EncodeToString(sum[:]); got != want {
 			t.Fatalf("%s must remain byte-identical: got %s want %s", rel, got, want)
 		}
+	}
+}
+
+func TestCheckpointSchemaPaths(t *testing.T) {
+	const marker = "245.004-T:TestCheckpointSchemaPaths"
+	paths, err := schemas.CheckpointSchemaPaths()
+	if err != nil {
+		t.Fatalf("%s: CheckpointSchemaPaths: %v", marker, err)
+	}
+	want := []string{
+		"checkpoints/autoharness-checkpoint-legacy/1.0.0.schema.json",
+		"checkpoints/checkpoint-amendment/1.0.0.schema.json",
+		"checkpoints/checkpoint-disposition/1.0.0.schema.json",
+		"checkpoints/checkpoint-repair-attestation/1.0.0.schema.json",
+		"checkpoints/gsd-checkpoint/0.0.0.schema.json",
+		"checkpoints/gsd-checkpoint/1.0.0.schema.json",
+	}
+	if !slices.Equal(paths, want) {
+		t.Fatalf("%s: got %v, want %v", marker, paths, want)
+	}
+}
+
+func TestSupportsCheckpointConfigSchemaVersion(t *testing.T) {
+	const marker = "245.004-T:TestSupportsCheckpointConfigSchemaVersion"
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			t.Fatalf("%s: %v", marker, recovered)
+		}
+	}()
+	for _, version := range []string{"1.7.0", " 1.7.0 "} {
+		if !SupportsCheckpointConfigSchemaVersion(version) {
+			t.Fatalf("%s: must accept %q", marker, version)
+		}
+	}
+	for _, version := range []string{"", "1.5.0", "1.6.0"} {
+		if SupportsCheckpointConfigSchemaVersion(version) {
+			t.Fatalf("%s: must reject %q", marker, version)
+		}
+	}
+}
+
+func TestHarnessConfig1_7_0CheckpointCompatibility(t *testing.T) {
+	const marker = "245.004-T:TestHarnessConfig1_7_0CheckpointCompatibility"
+	root := repoRoot(t)
+	for _, strictArchive := range []bool{true, false} {
+		doc := map[string]any{
+			"schema_version": "1.7.0",
+			"checkpoints":    map[string]any{"strict_archive": strictArchive},
+		}
+		errs, err := jsonschema.ValidateFile(filepath.Join(root, "schemas", "harness-config", "1.7.0.schema.json"), doc)
+		if err != nil {
+			t.Fatalf("%s: validate 1.7.0: %v", marker, err)
+		}
+		if len(errs) != 0 {
+			t.Fatalf("%s: valid 1.7.0 strict_archive=%v rejected: %v", marker, strictArchive, errs)
+		}
+		if gateErrs := CheckVersionGatedContractFeatures("config", doc); len(gateErrs) != 0 {
+			t.Fatalf("%s: 1.7.0 checkpoint gate rejected: %v", marker, gateErrs)
+		}
+	}
+
+	known := false
+	for _, version := range SchemaContracts["config"].KnownVersions {
+		known = known || version == "1.7.0"
+	}
+	if !known {
+		t.Fatalf("%s: KnownVersions must include 1.7.0", marker)
+	}
+	if got := SummarizeSchemaContract("config", ".gsd/config.yaml", map[string]any{"schema_version": "1.7.0"})["status"]; got != "current" {
+		t.Fatalf("%s: 1.7.0 must be current, got %v", marker, got)
+	}
+	for name, supports := range map[string]func(string) bool{
+		"checkpoint":        SupportsCheckpointConfigSchemaVersion,
+		"escalation-chain":  SupportsEscalationChainSchemaVersion,
+		"workflow-refactor": SupportsWorkflowRefactorSchemaVersion,
+		"wave-4":            SupportsWave4SchemaVersion,
+	} {
+		if !supports("1.7.0") {
+			t.Fatalf("%s: %s version gate must accept 1.7.0", marker, name)
+		}
+	}
+	want170Path := filepath.Join(root, "schemas", "harness-config", "1.7.0.schema.json")
+	if got := ResolveContractSchemaPath("config", root, map[string]any{"schema_version": "1.7.0"}); got != want170Path {
+		t.Fatalf("%s: 1.7.0 schema path = %q, want %q", marker, got, want170Path)
+	}
+
+	invalid170 := []map[string]any{
+		{"schema_version": "1.7.0", "checkpoints": map[string]any{"strict_archive": true, "unknown": true}},
+		{"schema_version": "1.7.0", "checkpoints": map[string]any{"strict_archive": "true"}},
+	}
+	for _, doc := range invalid170 {
+		errs, err := jsonschema.ValidateFile(filepath.Join(root, "schemas", "harness-config", "1.7.0.schema.json"), doc)
+		if err != nil {
+			t.Fatalf("%s: validate invalid 1.7.0: %v", marker, err)
+		}
+		if len(errs) == 0 {
+			t.Fatalf("%s: invalid 1.7.0 config accepted: %v", marker, doc)
+		}
+	}
+
+	legacy := map[string]any{
+		"schema_version": "1.6.0",
+		"checkpoints":    map[string]any{"strict_archive": true},
+	}
+	gateErrs := CheckVersionGatedContractFeatures("config", legacy)
+	if len(gateErrs) != 1 || gateErrs[0] != "checkpoints: 'checkpoints' requires harness-config schema_version '1.7.0'" {
+		t.Fatalf("%s: unexpected 1.6.0 gate result: %v", marker, gateErrs)
 	}
 }

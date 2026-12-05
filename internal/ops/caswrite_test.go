@@ -355,6 +355,187 @@ func TestCASBatchRollbackUsesUnmodifiedSnapshot(t *testing.T) {
 	}
 }
 
+func TestCASWriteResultUsesPostRenameValidatedBytes(t *testing.T) {
+	root, rel := t.TempDir(), "doc.md"
+	writeCASFixture(t, root, rel, []byte("before\r\n"))
+	result, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
+		return []byte("after\n"), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte("after\n")
+	wantSum := sha256.Sum256(want)
+	if !bytes.Equal(result.RawBytes, want) || result.SHA256Hex != hex.EncodeToString(wantSum[:]) {
+		t.Fatalf("CAS publication evidence diverged: result=%+v want=%q", result, want)
+	}
+	result.RawBytes[0] = 'X'
+	if got := readCASFixture(t, root, rel); !bytes.Equal(got, want) {
+		t.Fatalf("returned bytes alias committed storage: %q", got)
+	}
+}
+
+func TestCASWriteSingleTargetRollbackPreservesBytesAndSyncClassification(t *testing.T) {
+	root, rel := t.TempDir(), "doc.md"
+	original := []byte("original\r\n")
+	writeCASFixture(t, root, rel, original)
+	oldSync := syncParentDir
+	t.Cleanup(func() { syncParentDir = oldSync })
+	syncParentDir = func(string) error { return errors.New("injected durable sync failure") }
+
+	_, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
+		return []byte("replacement\n"), nil
+	})
+	if !errors.Is(err, ErrAtomicWriteParentSync) {
+		t.Fatalf("post-rename rollback lost sync classification: %v", err)
+	}
+	if !strings.Contains(err.Error(), "CAS rollback failed") {
+		t.Fatalf("rollback sync failure was not classified: %v", err)
+	}
+	if got := readCASFixture(t, root, rel); !bytes.Equal(got, original) {
+		t.Fatalf("post-rename rollback corrupted existing bytes: %q", got)
+	}
+}
+
+func TestCASWriteSingleTargetRollsBackPostRenameCheckFailure(t *testing.T) {
+	root, rel := t.TempDir(), "doc.md"
+	original := []byte("original")
+	writeCASFixture(t, root, rel, original)
+	oldAfter := testHookAfterCASRename
+	t.Cleanup(func() { testHookAfterCASRename = oldAfter })
+	checkErr := errors.New("injected post-rename check failure")
+	testHookAfterCASRename = func(path string) error {
+		if filepath.ToSlash(path) == rel {
+			return checkErr
+		}
+		return nil
+	}
+
+	_, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
+		return []byte("replacement"), nil
+	})
+	if !errors.Is(err, checkErr) {
+		t.Fatalf("post-rename check failure lost classification: %v", err)
+	}
+	if got := readCASFixture(t, root, rel); !bytes.Equal(got, original) {
+		t.Fatalf("post-rename check failure retained candidate bytes: %q", got)
+	}
+}
+
+func TestCASWriteSingleTargetRollsBackTransientPostRenameCaptureFailure(t *testing.T) {
+	root, rel := t.TempDir(), "doc.md"
+	original := []byte("original")
+	writeCASFixture(t, root, rel, original)
+	oldAfter := testHookAfterCASRename
+	oldCapture := testHookCaptureFilePreState
+	t.Cleanup(func() {
+		testHookAfterCASRename = oldAfter
+		testHookCaptureFilePreState = oldCapture
+	})
+	failCapture := false
+	testHookAfterCASRename = func(path string) error {
+		if filepath.ToSlash(path) == rel {
+			failCapture = true
+		}
+		return nil
+	}
+	captureErr := errors.New("injected post-rename capture failure")
+	testHookCaptureFilePreState = func(path string) error {
+		if failCapture && path == rel {
+			failCapture = false
+			return captureErr
+		}
+		return nil
+	}
+
+	_, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
+		return []byte("replacement"), nil
+	})
+	if !errors.Is(err, captureErr) {
+		t.Fatalf("post-rename capture failure lost classification: %v", err)
+	}
+	if got := readCASFixture(t, root, rel); !bytes.Equal(got, original) {
+		t.Fatalf("capture failure retained candidate bytes: %q", got)
+	}
+}
+
+func TestCASWritePostRenameCaptureFailurePreservesCommittedWriteClassification(t *testing.T) {
+	root, rel := t.TempDir(), "doc.md"
+	original := []byte("original")
+	writeCASFixture(t, root, rel, original)
+	oldAfter := testHookAfterCASRename
+	oldCapture := testHookCaptureFilePreState
+	oldSync := syncParentDir
+	t.Cleanup(func() {
+		testHookAfterCASRename = oldAfter
+		testHookCaptureFilePreState = oldCapture
+		syncParentDir = oldSync
+	})
+	failCapture := false
+	syncCalls := 0
+	syncParentDir = func(string) error {
+		syncCalls++
+		if syncCalls == 1 {
+			return ErrAtomicWriteParentSync
+		}
+		return nil
+	}
+	testHookAfterCASRename = func(path string) error {
+		if filepath.ToSlash(path) == rel {
+			failCapture = true
+		}
+		return nil
+	}
+	captureErr := errors.New("injected post-rename capture failure")
+	testHookCaptureFilePreState = func(path string) error {
+		if failCapture && path == rel {
+			failCapture = false
+			return captureErr
+		}
+		return nil
+	}
+
+	_, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
+		return []byte("replacement"), nil
+	})
+	if !errors.Is(err, ErrAtomicWriteParentSync) || !errors.Is(err, captureErr) {
+		t.Fatalf("post-rename capture obscured joined classifications: %v", err)
+	}
+	if got := readCASFixture(t, root, rel); !bytes.Equal(got, original) {
+		t.Fatalf("post-rename rollback did not restore original bytes: %q", got)
+	}
+	if errors.Is(err, ErrCASRollbackTerminal) {
+		t.Fatalf("successful rollback was misclassified as terminal: %v", err)
+	}
+}
+
+func TestCASWriteSingleTargetDigestMismatchRefusesForeignBytes(t *testing.T) {
+	root, rel := t.TempDir(), "doc.md"
+	original := []byte("original")
+	foreign := []byte("foreign-uncooperative-write")
+	writeCASFixture(t, root, rel, original)
+	oldAfter := testHookAfterCASRename
+	t.Cleanup(func() { testHookAfterCASRename = oldAfter })
+	testHookAfterCASRename = func(path string) error {
+		if filepath.ToSlash(path) == rel {
+			writeCASFixture(t, root, rel, foreign)
+		}
+		return nil
+	}
+	_, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
+		return []byte("replacement"), nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "validated candidate") {
+		t.Fatalf("digest mismatch was not fail-closed: %v", err)
+	}
+	if !errors.Is(err, ErrCASRollbackTerminal) {
+		t.Fatalf("refused rollback was not terminal: %v", err)
+	}
+	if got := readCASFixture(t, root, rel); !bytes.Equal(got, foreign) {
+		t.Fatalf("rollback overwrote foreign post-rename bytes: %q", got)
+	}
+}
+
 func TestCASCheck1RetriesAfterSnapshotBecomesStale(t *testing.T) {
 	root, rel := t.TempDir(), "doc.md"
 	writeCASFixture(t, root, rel, []byte("before"))
@@ -511,6 +692,49 @@ func TestCASBatchRestoresEarlierWriteOnCommittedSyncFailure(t *testing.T) {
 	info, err := os.Stat(filepath.Join(root, "a.md"))
 	if err != nil || !info.ModTime().Equal(original.ModTime()) || string(readCASFixture(t, root, "a.md")) != "a\r\n" || string(readCASFixture(t, root, "b.md")) != "b" {
 		t.Fatalf("batch rollback did not restore original files: %v", err)
+	}
+}
+
+func TestCASWritePinsOutputParentThroughManagedReplacement(t *testing.T) {
+	root := t.TempDir()
+	rel := filepath.Join("archive", "checkpoint-amendments", "x.json")
+	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(rel)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeCASFixture(t, root, rel, []byte("old"))
+	parent := filepath.Join(root, "archive", "checkpoint-amendments")
+	moved := parent + ".old"
+	oldHook := managedWriteCommitHook
+	t.Cleanup(func() { managedWriteCommitHook = oldHook })
+	replaced := false
+	managedWriteCommitHook = func(string) {
+		if replaced {
+			return
+		}
+		if err := os.Rename(parent, moved); err != nil {
+			return
+		}
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			_ = os.Rename(moved, parent)
+			return
+		}
+		replaced = true
+	}
+	_, err := CASWriteWithBackoff(context.Background(), root, rel, CASBackoffConfig{}, func(FilePreState) ([]byte, error) {
+		return []byte("new"), nil
+	})
+	if !replaced {
+		t.Skip("output-parent replacement unavailable on this platform")
+	}
+	if !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("detached output parent was accepted: %v", err)
+	}
+	entries, readErr := os.ReadDir(parent)
+	if readErr != nil || len(entries) != 0 {
+		t.Fatalf("replacement parent observed stale publication: entries=%v err=%v", entries, readErr)
+	}
+	if got := readCASFixture(t, filepath.Dir(moved), filepath.Join("checkpoint-amendments.old", "x.json")); string(got) != "old" {
+		t.Fatalf("old rooted output was not preserved: %q", got)
 	}
 }
 

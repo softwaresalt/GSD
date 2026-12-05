@@ -22,6 +22,14 @@ import (
 // parent directory could not be synced, so the write is not known to be durable.
 var ErrAtomicWriteParentSync = errors.New("atomic write committed rename but parent directory sync failed")
 
+// ErrAtomicWriteCommitted reports that a managed atomic write renamed the
+// destination before a later verification or durability step failed.
+var ErrAtomicWriteCommitted = errors.New("atomic write committed rename")
+
+// ErrCASRollbackTerminal reports that a CAS publication could not be safely
+// restored and must not be retried from a fresh, potentially foreign snapshot.
+var ErrCASRollbackTerminal = errors.New("CAS rollback is terminal")
+
 // ManagedTextClass classifies a workspace path/sample for newline and BOM handling.
 type ManagedTextClass string
 
@@ -43,6 +51,8 @@ func isUnmanagedSlashPath(relPath, lowerSlash string) bool {
 		"/.backlog/archive/",
 		"/docs/archive/",
 		"/archive/checkpoints/",
+		"/archive/checkpoint-amendments/",
+		"/archive/checkpoint-repairs/",
 		"/.backlogit/checkpoints/",
 		"/.backlog/checkpoints/",
 		"/.backlogit/reconcile/",
@@ -205,7 +215,8 @@ $unmanaged = ($ext -eq '.patch' -or $ext -eq '.raw' -or $ext -eq '.golden')
 if (-not $unmanaged) {
   foreach ($seg in @(
     '/.backlogit/archive/', '/.backlog/archive/', '/docs/archive/',
-    '/archive/checkpoints/', '/.backlogit/checkpoints/', '/.backlog/checkpoints/',
+    '/archive/checkpoints/', '/archive/checkpoint-amendments/', '/archive/checkpoint-repairs/',
+    '/.backlogit/checkpoints/', '/.backlog/checkpoints/',
     '/.backlogit/reconcile/', '/.backlog/reconcile/',
     '/internal/ops/testdata/checkpoints/', '/testdata/checkpoints/'
   )) {

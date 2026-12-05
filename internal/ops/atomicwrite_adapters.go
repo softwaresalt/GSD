@@ -44,11 +44,18 @@ var (
 		return nil, nil
 	}
 	managedWriteVerifyPOSIXTrust = func(*managedWritePin) error { return nil }
-	managedWriteCommitPOSIX      = func(*managedWritePin, string, os.FileInfo, string) error {
+	managedWriteCommitPOSIX      = func(*managedWritePin, string, os.FileInfo, string, func() error) error {
 		return errors.New("managed write: POSIX committer unavailable")
 	}
-	managedWriteRenameWindows = func(*managedWritePin, string, os.FileInfo) error {
+	managedWriteRenameWindows = func(*managedWritePin, string, os.FileInfo, func() error) error {
 		return errors.New("managed write: Windows committer unavailable")
+	}
+	// The expected FileInfo is the committed rollback inode, not a path lookup.
+	managedWriteSetTimes = func(*managedWritePin, os.FileInfo, time.Time) error {
+		return errors.New("managed write: pinned timestamp restore unavailable")
+	}
+	managedWriteSyncParent = func(*managedWritePin) error {
+		return errors.New("managed write: pinned parent sync unavailable")
 	}
 	managedWriteTransientRenameError = isTransientRenameError
 	managedWriteRootOpenHook         func(string)
@@ -75,7 +82,8 @@ ext = "." + rel_name.rsplit(".", 1)[-1].lower() if "." in rel_name else ""
 
 unmanaged_segments = (
     "/.backlogit/archive/", "/.backlog/archive/", "/docs/archive/",
-    "/archive/checkpoints/", "/.backlogit/checkpoints/", "/.backlog/checkpoints/",
+    "/archive/checkpoints/", "/archive/checkpoint-amendments/", "/archive/checkpoint-repairs/",
+    "/.backlogit/checkpoints/", "/.backlog/checkpoints/",
     "/.backlogit/reconcile/", "/.backlog/reconcile/",
     "/internal/ops/testdata/checkpoints/", "/testdata/checkpoints/",
 )
@@ -207,7 +215,8 @@ const dot = relName.lastIndexOf('.');
 const ext = dot >= 0 ? relName.slice(dot) : '';
 const unmanagedSegments = [
   '/.backlogit/archive/', '/.backlog/archive/', '/docs/archive/',
-  '/archive/checkpoints/', '/.backlogit/checkpoints/', '/.backlog/checkpoints/',
+  '/archive/checkpoints/', '/archive/checkpoint-amendments/', '/archive/checkpoint-repairs/',
+  '/.backlogit/checkpoints/', '/.backlog/checkpoints/',
   '/.backlogit/reconcile/', '/.backlog/reconcile/',
   '/internal/ops/testdata/checkpoints/', '/testdata/checkpoints/'
 ];
@@ -544,11 +553,11 @@ func (p *managedWritePin) walkAncestors() error {
 		cur = next
 	}
 	p.parent = cur
-	if len(p.ancestorHandles) > 0 {
-		p.parentHandlePin = p.ancestorHandles[len(p.ancestorHandles)-1]
-	} else {
-		p.parentHandlePin = p.rootHandle
+	parentHandle, err := cur.Open(".")
+	if err != nil {
+		return fmt.Errorf("%w: open pinned destination parent handle: %v", ErrPathEscape, err)
 	}
+	p.parentHandlePin = parentHandle
 	parentStat, err := cur.Stat(".")
 	if err != nil || !parentStat.IsDir() {
 		return fmt.Errorf("%w: stat pinned destination parent: %v", ErrPathEscape, err)
@@ -629,6 +638,9 @@ func (p *managedWritePin) close() {
 	for idx := len(p.ancestorHandles) - 1; idx >= 0; idx-- {
 		_ = p.ancestorHandles[idx].Close()
 	}
+	if p.parentHandlePin != nil {
+		_ = p.parentHandlePin.Close()
+	}
 	for idx := len(p.ancestorRoots) - 1; idx >= 0; idx-- {
 		_ = p.ancestorRoots[idx].Close()
 	}
@@ -647,6 +659,17 @@ func (p *managedWritePin) close() {
 }
 
 func commitManagedTextOutput(p *managedWritePin, normalized []byte) (err error) {
+	return commitManagedTextOutputAs(p, normalized, p.leafStat, casFilePerm(p.leafMode()), nil)
+}
+
+func (p *managedWritePin) leafMode() fs.FileMode {
+	if p == nil || p.leafStat == nil {
+		return 0o600
+	}
+	return p.leafStat.Mode()
+}
+
+func commitManagedTextOutputAs(p *managedWritePin, normalized []byte, expectedLeaf os.FileInfo, perm fs.FileMode, beforeRename func() error) (err error) {
 	if p == nil || p.parent == nil {
 		return fmt.Errorf("%w: managed-write destination is not pinned", ErrPathEscape)
 	}
@@ -676,6 +699,9 @@ func commitManagedTextOutput(p *managedWritePin, normalized []byte) (err error) 
 	}()
 	if _, err = tmp.Write(normalized); err != nil {
 		return fmt.Errorf("managed write temporary: %w", err)
+	}
+	if err = tmp.Chmod(perm); err != nil {
+		return fmt.Errorf("managed write temporary chmod: %w", err)
 	}
 	if err = tmp.Sync(); err != nil {
 		return fmt.Errorf("managed write fsync: %w", err)
@@ -711,7 +737,7 @@ func commitManagedTextOutput(p *managedWritePin, normalized []byte) (err error) 
 	if err != nil {
 		return err
 	}
-	if p.leafStat == nil && currentLeaf != nil || p.leafStat != nil && (currentLeaf == nil || !os.SameFile(p.leafStat, currentLeaf)) {
+	if expectedLeaf == nil && currentLeaf != nil || expectedLeaf != nil && (currentLeaf == nil || !os.SameFile(expectedLeaf, currentLeaf)) {
 		return fmt.Errorf("%w: destination changed before commit", ErrPathEscape)
 	}
 	stagedAgain, err := p.parent.Lstat(tmpLeaf)
@@ -719,13 +745,25 @@ func commitManagedTextOutput(p *managedWritePin, normalized []byte) (err error) 
 		return fmt.Errorf("%w: managed-write temporary changed under commit lock", ErrPathEscape)
 	}
 	var backupLeaf string
-	if p.leafStat != nil {
+	if expectedLeaf != nil {
 		backupLeaf = "." + p.leafName + ".bak." + hex.EncodeToString(nonce)
 	}
+	originalLeafStat := p.leafStat
+	p.leafStat = expectedLeaf
+	defer func() { p.leafStat = originalLeafStat }()
 	if runtime.GOOS != "windows" {
-		err = managedWriteCommitPOSIX(p, tmpLeaf, tmpStat, backupLeaf)
+		err = managedWriteCommitPOSIX(p, tmpLeaf, tmpStat, backupLeaf, beforeRename)
 	} else {
-		err = commitManagedTextAdapterWindows(p, tmpLeaf, tmpStat)
+		err = commitManagedTextAdapterWindows(p, tmpLeaf, tmpStat, expectedLeaf, beforeRename)
+	}
+	if err == nil {
+		if syncErr := managedWriteSyncParent(p); syncErr != nil {
+			err = fmt.Errorf("managed write: sync destination parent: %w: %w", errors.Join(ErrAtomicWriteCommitted, ErrAtomicWriteParentSync), syncErr)
+		} else if syncErr := syncParentDir(filepath.Dir(p.destinationPath)); syncErr != nil {
+			err = fmt.Errorf("managed write: sync destination parent: %w: %w", errors.Join(ErrAtomicWriteCommitted, ErrAtomicWriteParentSync), syncErr)
+		} else if verifyErr := p.verifyAncestors(); verifyErr != nil {
+			err = fmt.Errorf("managed write: committed ancestor verification: %w: %w", ErrAtomicWriteCommitted, verifyErr)
+		}
 	}
 	if err == nil {
 		tmpMoved = true
@@ -733,7 +771,7 @@ func commitManagedTextOutput(p *managedWritePin, normalized []byte) (err error) 
 	return err
 }
 
-func commitManagedTextAdapterWindows(p *managedWritePin, tmpLeaf string, tmpStat os.FileInfo) error {
+func commitManagedTextAdapterWindows(p *managedWritePin, tmpLeaf string, tmpStat, expectedLeaf os.FileInfo, beforeRename func() error) error {
 	const maxAttempts = 6
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if err := p.verifyAncestors(); err != nil {
@@ -743,17 +781,17 @@ func commitManagedTextAdapterWindows(p *managedWritePin, tmpLeaf string, tmpStat
 		if err != nil {
 			return err
 		}
-		if p.leafStat == nil && current != nil || p.leafStat != nil && (current == nil || !os.SameFile(p.leafStat, current)) {
+		if expectedLeaf == nil && current != nil || expectedLeaf != nil && (current == nil || !os.SameFile(expectedLeaf, current)) {
 			return fmt.Errorf("%w: destination changed before Windows commit", ErrPathEscape)
 		}
-		renameErr := managedWriteRenameWindows(p, tmpLeaf, tmpStat)
+		renameErr := managedWriteRenameWindows(p, tmpLeaf, tmpStat, beforeRename)
 		if renameErr == nil {
 			committed, err := p.parent.Lstat(p.leafName)
-			if err != nil || !committed.Mode().IsRegular() || !os.SameFile(tmpStat, committed) {
-				return fmt.Errorf("%w: committed destination identity mismatch", ErrPathEscape)
+			if err != nil || committed == nil || !committed.Mode().IsRegular() || !os.SameFile(tmpStat, committed) {
+				return fmt.Errorf("%w: committed destination identity mismatch: %w", ErrPathEscape, errors.Join(ErrAtomicWriteCommitted, err))
 			}
 			if err := p.verifyAncestors(); err != nil {
-				return err
+				return fmt.Errorf("committed ancestor verification: %w: %w", ErrAtomicWriteCommitted, err)
 			}
 			return nil
 		}
@@ -764,6 +802,13 @@ func commitManagedTextAdapterWindows(p *managedWritePin, tmpLeaf string, tmpStat
 		return fmt.Errorf("managed write: Windows rename: %w", renameErr)
 	}
 	return fmt.Errorf("managed write: Windows rename exhausted retries")
+}
+
+func syncManagedWriteParent(p *managedWritePin) error {
+	if p == nil || p.parentHandlePin == nil {
+		return fmt.Errorf("%w: managed-write destination parent is not pinned", ErrPathEscape)
+	}
+	return managedWriteSyncParent(p)
 }
 
 func acquireManagedWriteCommitLock(p *managedWritePin) (func(), error) {

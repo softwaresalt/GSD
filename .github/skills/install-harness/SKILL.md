@@ -1504,6 +1504,26 @@ Write generated artifacts to the target workspace. Use the following directory m
 | Backlog config + stash | `{workspace}/{{BACKLOG_DIRECTORY}}/` (queue/, archive/, config.yml, queue/.stash.md) |
 | Knowledge directories | `{workspace}/` ({{DOCS_COMPOUND}}/, {{DOCS_PLANS}}/, {{DOCS_DECISIONS}}/, {{DOCS_MEMORY}}/, {{DOCS_CLOSURE}}/) |
 
+#### Step 3.2a: Pin the Checkpoint Schema Catalog Additively
+
+Materialize every versioned `schemas/checkpoints/**/*.schema.json` from the
+active bundle or embedded catalog into
+`{workspace_path}/.gsd/schemas/checkpoints/`, preserving its catalog-relative
+path. Pinning is additive-only and never-overwrite: create a catalog path only
+when absent and silently preserve any existing exact versioned path byte-for-byte,
+without promising an automatic integrity comparison or treating pinning as
+schema validation. Never replace or delete a previously pinned schema version.
+Reject symlink/reparse escapes and any output
+that resolves outside the workspace; use the managed atomic-write path.
+
+The pin set is self-improvement-safe (D11): SHA-256 pinning applies only to
+`schemas/checkpoints/**/*.schema.json` and committed golden fixtures. Never
+hash-pin backlogit instructions, this skill, learned instructions, or
+`docs/compound/**` prose as continuity authority. If a catalog source is absent
+or cannot be bound to the workspace, fail closed instead of installing a
+partial catalog. Re-running install is idempotent for identical pins and
+preserves every prior version.
+
 #### Step 3.2b: Update .gitignore
 
 Always ensure the workspace `.gitignore` ignores the generated `.env.local`

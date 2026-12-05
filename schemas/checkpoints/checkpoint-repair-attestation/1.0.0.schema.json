@@ -1,0 +1,130 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://softwaresalt.github.io/gsd/schemas/checkpoints/checkpoint-repair-attestation/1.0.0.schema.json",
+  "title": "Checkpoint Repair Attestation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_id",
+    "schema_version",
+    "target_path",
+    "target_record_type",
+    "hops"
+  ],
+  "definitions": {
+    "trustAnchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scheme": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
+        },
+        "key_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S"
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S"
+        }
+      }
+    }
+  },
+  "properties": {
+    "schema_id": {
+      "const": "checkpoint-repair-attestation"
+    },
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "target_path": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^archive/checkpoints/[^/\\\\\\u0000-\\u001f](?:[^\\\\\\u0000-\\u001f]*[^/\\\\\\u0000-\\u001f])?$",
+      "not": {
+        "pattern": "(^|/)\\.\\.(/|$)"
+      }
+    },
+    "target_record_type": {
+      "type": "string",
+      "enum": [
+        "checkpoint",
+        "disposition_sidecar"
+      ]
+    },
+    "hops": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "hop_index",
+          "producer",
+          "producer_version",
+          "pre_repair_sha256",
+          "post_repair_sha256",
+          "repair_kind",
+          "repair_reason",
+          "repaired_at_utc"
+        ],
+        "properties": {
+          "hop_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "producer": {
+            "const": "backlogit"
+          },
+          "producer_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "pre_repair_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "post_repair_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "repair_kind": {
+            "type": "string",
+            "enum": [
+              "newline_normalization",
+              "truncated_json_recovery",
+              "encoding_utf8_repair",
+              "structural_format_repair"
+            ]
+          },
+          "repair_reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "repaired_at_utc": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "trust_anchor": {
+            "$ref": "#/definitions/trustAnchor"
+          }
+        }
+      }
+    }
+  }
+}
