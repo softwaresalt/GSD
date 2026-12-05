@@ -1,0 +1,424 @@
+package ops
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	rosterCoreMarker       = "246.001-T:TestDynamicRosterCoreTriad"
+	rosterDocsMarker       = "246.001-T:TestDynamicRosterPureDocsOverride"
+	rosterLanguageMarker   = "246.001-T:TestDynamicRosterInstalledLanguages"
+	rosterSpecialistMarker = "246.001-T:TestDynamicRosterActivitySpecialists"
+	rosterCycleTwoMarker   = "246.001-T:TestDynamicRosterCycleTwoStaysLean"
+	rosterClosureMarker    = "246.001-T:TestDynamicRosterClosureEvidence"
+)
+
+var reviewPacketRosterMarkers = []string{
+	rosterCoreMarker,
+	rosterDocsMarker,
+	rosterLanguageMarker,
+	rosterSpecialistMarker,
+	rosterCycleTwoMarker,
+	rosterClosureMarker,
+}
+
+func TestDynamicRosterMarkersAreUnique(t *testing.T) {
+	seen := make(map[string]bool, len(reviewPacketRosterMarkers))
+	for _, marker := range reviewPacketRosterMarkers {
+		if seen[marker] {
+			t.Fatalf("246.001-T:TestDynamicRosterMarkersAreUnique: duplicate marker %q", marker)
+		}
+		seen[marker] = true
+	}
+}
+
+func TestDynamicRosterCoreTriad(t *testing.T) {
+	roster, err := BuildDynamicReviewRoster(ReviewRosterRequest{
+		Workspace:  t.TempDir(),
+		ReviewPass: 1,
+		Phase:      "ship",
+		Changes:    []ReviewPathChange{{Path: "internal/ops/example.go", Mode: "100644"}},
+		ScopeDiff:  []byte("diff --git a/internal/ops/example.go b/internal/ops/example.go\n+func f() {}\n"),
+	})
+	if err != nil {
+		t.Fatalf("%s: %v", rosterCoreMarker, err)
+	}
+	assertRosterEqual(t, rosterCoreMarker, roster.Personas, []string{
+		"Correctness Reviewer",
+		"Security Reviewer",
+		"rubber-duck",
+	})
+	if roster.DocsOnlyTierB {
+		t.Fatalf("%s: code change classified docs-only", rosterCoreMarker)
+	}
+}
+
+func TestDynamicRosterPureDocsOverride(t *testing.T) {
+	roster, err := BuildDynamicReviewRoster(ReviewRosterRequest{
+		Workspace:  t.TempDir(),
+		ReviewPass: 1,
+		Phase:      "ship",
+		Changes:    []ReviewPathChange{{Path: "docs/guide.md", Mode: "100644"}},
+		ScopeDiff:  []byte("diff --git a/docs/guide.md b/docs/guide.md\n+- prose\n"),
+	})
+	if err != nil {
+		t.Fatalf("%s: %v", rosterDocsMarker, err)
+	}
+	assertRosterEqual(t, rosterDocsMarker, roster.Personas, []string{
+		"Evidence Consistency Reviewer",
+		"rubber-duck",
+	})
+	if !roster.DocsOnlyTierB {
+		t.Fatalf("%s: docs_only_tier_b is false", rosterDocsMarker)
+	}
+}
+
+func TestDynamicRosterInstalledLanguages(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"go", "python", "typescript", "rust"} {
+		agent := filepath.Join(root, ".github", "agents", "subagents", name+"-reviewer.agent.md")
+		if err := os.MkdirAll(filepath.Dir(agent), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(agent, []byte("# test\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roster, err := BuildDynamicReviewRoster(ReviewRosterRequest{
+		Workspace:  root,
+		ReviewPass: 1,
+		Phase:      "ship",
+		Changes: []ReviewPathChange{
+			{Path: "one/a.go", Mode: "100644"},
+			{Path: "two/b.py", Mode: "100644"},
+			{Path: "three/c.ts", Mode: "100644"},
+			{Path: "four/d.tsx", Mode: "100644"},
+			{Path: "five/e.js", Mode: "100644"},
+			{Path: "six/f.rs", Mode: "100644"},
+		},
+		ScopeDiff: []byte("+package review\n+def review(): pass\n+const review = true\n+fn review() {}\n"),
+	})
+	if err != nil {
+		t.Fatalf("%s: %v", rosterLanguageMarker, err)
+	}
+	for _, want := range []string{"Go Reviewer", "Python Reviewer", "TypeScript Reviewer", "Rust Reviewer"} {
+		if !containsRoster(roster.Personas, want) {
+			t.Fatalf("%s: missing %q in %v", rosterLanguageMarker, want, roster.Personas)
+		}
+	}
+}
+
+func TestDynamicRosterActivitySpecialists(t *testing.T) {
+	root := t.TempDir()
+	roster, err := BuildDynamicReviewRoster(ReviewRosterRequest{
+		Workspace:  root,
+		ReviewPass: 1,
+		Phase:      "ship",
+		Changes: []ReviewPathChange{
+			{Path: "internal/ops/mcp.go", Mode: "100644"},
+			{Path: "internal/cli/review.go", Mode: "100644"},
+			{Path: "schemas/review.schema.json", Mode: "100644"},
+			{Path: "docs/review.md", Mode: "100644"},
+			{Path: "templates/agent.md.tmpl", Mode: "100644"},
+			{Path: ".github/instructions/review.instructions.md", Mode: "100644"},
+			{Path: "go.mod", Mode: "100644"},
+		},
+		ScopeDiff: []byte(strings.Join([]string{
+			"+++ b/internal/ops/mcp.go",
+			"+var mu sync.Mutex",
+			"+go worker()",
+			"+--review-strict",
+		}, "\n")),
+	})
+	if err != nil {
+		t.Fatalf("%s: %v", rosterSpecialistMarker, err)
+	}
+	for _, want := range []string{
+		"Concurrency Reviewer",
+		"Architecture Strategist",
+		"Template Integrity Reviewer",
+		"Schema-CLI-Docs Coupling Reviewer",
+		"Agent-Native Parity Reviewer",
+		"Scope Boundary Auditor",
+		"Constitution Reviewer",
+	} {
+		if !containsRoster(roster.Personas, want) {
+			t.Fatalf("%s: missing %q in %v", rosterSpecialistMarker, want, roster.Personas)
+		}
+	}
+}
+
+func TestDynamicRosterCycleTwoStaysLean(t *testing.T) {
+	roster, err := BuildDynamicReviewRoster(ReviewRosterRequest{
+		Workspace:  t.TempDir(),
+		ReviewPass: 2,
+		Phase:      "ship",
+		Changes: []ReviewPathChange{
+			{Path: "internal/ops/one.go", Mode: "100644"},
+			{Path: "internal/ops/two.go", Mode: "100644"},
+		},
+		ScopeDiff: []byte("+++ b/internal/ops/one.go\n+return 1\n"),
+	})
+	if err != nil {
+		t.Fatalf("%s: %v", rosterCycleTwoMarker, err)
+	}
+	for _, forbidden := range []string{"Architecture Strategist", "Scope Boundary Auditor"} {
+		if containsRoster(roster.Personas, forbidden) {
+			t.Fatalf("%s: %q selected for a small cycle-2 fix in %v", rosterCycleTwoMarker, forbidden, roster.Personas)
+		}
+	}
+}
+
+func TestDynamicRosterClosureEvidence(t *testing.T) {
+	roster, err := BuildDynamicReviewRoster(ReviewRosterRequest{
+		Workspace:  t.TempDir(),
+		ReviewPass: 1,
+		Phase:      "closure",
+		Changes:    []ReviewPathChange{{Path: "docs/closure/evidence/state.json", Mode: "100644"}},
+		ScopeDiff:  []byte("+{\"status\":\"ready\"}\n"),
+	})
+	if err != nil {
+		t.Fatalf("%s: %v", rosterClosureMarker, err)
+	}
+	if !containsRoster(roster.Personas, "Evidence Consistency Reviewer") {
+		t.Fatalf("%s: closure evidence omitted reviewer: %v", rosterClosureMarker, roster.Personas)
+	}
+}
+
+type fixedImpactProvider struct {
+	neighborhood ImpactNeighborhood
+	err          error
+}
+
+func (p fixedImpactProvider) ResolveImpact(ctx context.Context, workspace, baseOID, headOID string, paths []string) (ImpactNeighborhood, error) {
+	return p.neighborhood, p.err
+}
+
+func TestPrepareReviewPacketExportsLFAndSafeObjectModes(t *testing.T) {
+	const marker = "246.001-T:TestPrepareReviewPacketExportsLFAndSafeObjectModes"
+	repo := newReviewPacketRepo(t)
+	base := packetGit(t, repo, "rev-parse", "HEAD")
+	writePacketFile(t, repo, "docs/guide.md", "alpha\r\nbeta\r\n")
+	writePacketFile(t, repo, "plain.txt", "normal\rline")
+	packetGit(t, repo, "add", "docs/guide.md", "plain.txt")
+	packetGit(t, repo, "commit", "-q", "-m", "review packet files")
+
+	linkPath := filepath.Join(repo, "link.md")
+	if err := os.Symlink("docs/guide.md", linkPath); err != nil && runtime.GOOS != "windows" {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(linkPath); err == nil {
+		packetGit(t, repo, "add", "link.md")
+		packetGit(t, repo, "commit", "-q", "-m", "add symlink")
+	}
+	packetGit(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+base+",vendor/reference")
+	packetGit(t, repo, "commit", "-q", "-m", "add gitlink")
+	head := packetGit(t, repo, "rev-parse", "HEAD")
+
+	poison := t.TempDir()
+	t.Setenv("GIT_DIR", filepath.Join(poison, "repo.git"))
+	t.Setenv("GIT_WORK_TREE", poison)
+	result, err := PrepareReviewPacket(context.Background(), repo, fixedImpactProvider{
+		neighborhood: ImpactNeighborhood{Source: "fixture", DirectCallers: []string{"caller.go"}},
+	}, ReviewPacketOptions{BaseRef: base, HeadRef: head, ReviewPass: 1, Phase: "ship"})
+	if err != nil {
+		t.Fatalf("%s: %v", marker, err)
+	}
+	if result.BaseOID != base || result.HeadOID != head {
+		t.Fatalf("%s: resolved OIDs = %s..%s, want %s..%s", marker, result.BaseOID, result.HeadOID, base, head)
+	}
+	normalized, err := os.ReadFile(filepath.Join(result.PacketDir, "files", "docs", "guide.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(normalized) != "alpha\nbeta\n" {
+		t.Fatalf("%s: normalized blob = %q", marker, normalized)
+	}
+	metadataPath := filepath.Join(result.PacketDir, "files", "link.md")
+	linkInfo, err := os.Lstat(metadataPath)
+	if err == nil {
+		if !linkInfo.Mode().IsRegular() {
+			t.Fatalf("%s: symlink materialized as mode %s", marker, linkInfo.Mode())
+		}
+		var metadata map[string]any
+		if err := json.Unmarshal(mustRead(t, metadataPath), &metadata); err != nil || metadata["mode"] != "120000" {
+			t.Fatalf("%s: symlink metadata = %v, %v", marker, metadata, err)
+		}
+	}
+	gitlink := filepath.Join(result.PacketDir, "files", "vendor", "reference")
+	if _, err := os.Lstat(gitlink); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s: gitlink was materialized: %v", marker, err)
+	}
+	for _, name := range []string{"branch.diff", "impact_neighborhood.json", "required_roster.json", "escape_checks.json"} {
+		if _, err := os.Stat(filepath.Join(result.PacketDir, name)); err != nil {
+			t.Fatalf("%s: missing %s: %v", marker, name, err)
+		}
+	}
+	var checks reviewPacketEscapeChecks
+	if err := json.Unmarshal(mustRead(t, filepath.Join(result.PacketDir, "escape_checks.json")), &checks); err != nil {
+		t.Fatalf("%s: decode escape checks: %v", marker, err)
+	}
+	if checks.FileBudget.Bytes != result.PayloadBytes {
+		t.Fatalf(
+			"%s: escape budget bytes = %d, final payload bytes = %d",
+			marker,
+			checks.FileBudget.Bytes,
+			result.PayloadBytes,
+		)
+	}
+	if !checks.FileBudget.WithinByteLimit {
+		t.Fatalf("%s: final packet unexpectedly exceeds byte limit", marker)
+	}
+}
+
+func TestPrepareReviewPacketBuildsRepresentativePacketPromptly(t *testing.T) {
+	const marker = "246.001-T:TestPrepareReviewPacketBuildsRepresentativePacketPromptly"
+	repo := newReviewPacketRepo(t)
+	base := packetGit(t, repo, "rev-parse", "HEAD")
+	writePacketFile(t, repo, "internal/feature/review.go", "package feature\n\nconst Value = 1\n")
+	packetGit(t, repo, "add", "internal/feature/review.go")
+	packetGit(t, repo, "commit", "-q", "-m", "feature")
+	head := packetGit(t, repo, "rev-parse", "HEAD")
+
+	start := time.Now()
+	_, err := PrepareReviewPacket(context.Background(), repo, fixedImpactProvider{
+		neighborhood: ImpactNeighborhood{Source: "fixture"},
+	}, ReviewPacketOptions{BaseRef: base, HeadRef: head, ReviewPass: 1, Phase: "ship"})
+	if err != nil {
+		t.Fatalf("%s: %v", marker, err)
+	}
+	elapsed := time.Since(start)
+	t.Logf("%s: representative packet preparation took %s", marker, elapsed)
+	if elapsed >= 5*time.Second {
+		t.Fatalf("%s: representative packet preparation took %s", marker, elapsed)
+	}
+}
+
+func TestPrepareReviewPacketCycleTwoDeltaAndValidation(t *testing.T) {
+	const marker = "246.001-T:TestPrepareReviewPacketCycleTwoDeltaAndValidation"
+	repo := newReviewPacketRepo(t)
+	base := packetGit(t, repo, "rev-parse", "HEAD")
+	writePacketFile(t, repo, "first.go", "package review\n")
+	packetGit(t, repo, "add", "first.go")
+	packetGit(t, repo, "commit", "-q", "-m", "first")
+	last := packetGit(t, repo, "rev-parse", "HEAD")
+	writePacketFile(t, repo, "second.go", "package review\n\nconst Second = 2\n")
+	packetGit(t, repo, "add", "second.go")
+	packetGit(t, repo, "commit", "-q", "-m", "second")
+	head := packetGit(t, repo, "rev-parse", "HEAD")
+
+	result, err := PrepareReviewPacket(context.Background(), repo, nil, ReviewPacketOptions{
+		BaseRef: base, HeadRef: head, LastReviewedHead: last, ReviewPass: 2, Phase: "ship",
+		AllowNoImpactProvider: true,
+	})
+	if err != nil {
+		t.Fatalf("%s: %v", marker, err)
+	}
+	if !reflect.DeepEqual(result.DeltaPaths, []string{"second.go"}) {
+		t.Fatalf("%s: delta paths = %v", marker, result.DeltaPaths)
+	}
+	delta, err := os.ReadFile(filepath.Join(result.PacketDir, "delta.diff"))
+	if err != nil || !strings.Contains(string(delta), "second.go") {
+		t.Fatalf("%s: delta.diff = %q, %v", marker, delta, err)
+	}
+	for _, bad := range []string{"--evil", "HEAD:bad", "one..two", "@{bad}", "bad:name"} {
+		_, err := PrepareReviewPacket(context.Background(), repo, nil, ReviewPacketOptions{
+			BaseRef: bad, HeadRef: head, ReviewPass: 1, Phase: "ship",
+		})
+		if err == nil {
+			t.Fatalf("%s: unsafe base ref %q accepted", marker, bad)
+		}
+	}
+}
+
+func TestReviewPacketWorktreeOverlapExcludesReviewPaths(t *testing.T) {
+	const marker = "246.001-T:TestReviewPacketWorktreeOverlapExcludesReviewPaths"
+	repo := newReviewPacketRepo(t)
+	writePacketFile(t, repo, "owned.go", "package owned\n")
+	packetGit(t, repo, "add", "owned.go")
+	packetGit(t, repo, "commit", "-q", "-m", "owned")
+	writePacketFile(t, repo, "owned.go", "package owned\n\nconst changed = true\n")
+	writePacketFile(t, repo, "foreign.go", "package foreign\n")
+
+	overlap, err := reviewPacketWorktreeOverlap(
+		context.Background(),
+		repo,
+		[]string{"owned.go"},
+	)
+	if err != nil {
+		t.Fatalf("%s: %v", marker, err)
+	}
+	if !reflect.DeepEqual(overlap, []string{"foreign.go"}) {
+		t.Fatalf("%s: overlap = %v, want only foreign.go", marker, overlap)
+	}
+}
+
+func newReviewPacketRepo(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	packetGit(t, root, "init", "-q")
+	packetGit(t, root, "config", "user.email", "reviewpacket@example.invalid")
+	packetGit(t, root, "config", "user.name", "Review Packet")
+	writePacketFile(t, root, "README.md", "base\n")
+	packetGit(t, root, "add", "README.md")
+	packetGit(t, root, "commit", "-q", "-m", "base")
+	return root
+}
+
+func packetGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func writePacketFile(t *testing.T, root, rel, content string) {
+	t.Helper()
+	name := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustRead(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func assertRosterEqual(t *testing.T, marker string, got, want []string) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s: roster = %v, want %v", marker, got, want)
+	}
+}
+
+func containsRoster(roster []string, want string) bool {
+	for _, item := range roster {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
