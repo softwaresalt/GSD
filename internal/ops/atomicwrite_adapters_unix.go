@@ -26,8 +26,33 @@ func restoreManagedWriteTimesPOSIX(pin *managedWritePin, timestamp time.Time) er
 	if pin == nil || pin.parentHandlePin == nil {
 		return fmt.Errorf("%w: missing pinned POSIX parent", ErrPathEscape)
 	}
-	ts := unix.NsecToTimespec(timestamp.UnixNano())
-	return unix.UtimesNanoAt(int(pin.parentHandlePin.Fd()), pin.leafName, []unix.Timespec{ts, ts}, 0)
+	fd, err := unix.Openat(
+		int(pin.parentHandlePin.Fd()),
+		pin.leafName,
+		unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW,
+		0,
+	)
+	if err != nil {
+		return fmt.Errorf("%w: open restored destination without following links: %v", ErrPathEscape, err)
+	}
+	f := os.NewFile(uintptr(fd), pin.leafName)
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("%w: stat restored destination handle: %v", ErrPathEscape, err)
+	}
+	st, ok := opened.Sys().(*syscall.Stat_t)
+	if !opened.Mode().IsRegular() || !ok || st.Nlink != 1 {
+		return fmt.Errorf("%w: restored destination is not a single-linked regular file", ErrPathEscape)
+	}
+	if err := setManagedWriteTimesHandlePOSIX(fd, timestamp.UnixNano()); err != nil {
+		return err
+	}
+	live, err := pin.parent.Lstat(pin.leafName)
+	if err != nil || !live.Mode().IsRegular() || !os.SameFile(opened, live) {
+		return fmt.Errorf("%w: restored destination changed while setting timestamps", ErrPathEscape)
+	}
+	return nil
 }
 
 func syncManagedWriteParentPOSIX(pin *managedWritePin) error {
@@ -133,8 +158,12 @@ func commitManagedTextAdapterPOSIX(pin *managedWritePin, tmpLeaf string, tmpStat
 		}
 		backupLinked = true
 		backupInfo, statErr := pin.parent.Lstat(backupLeaf)
+		if statErr != nil {
+			_ = unix.Unlinkat(parentFD, backupLeaf, 0)
+			return fmt.Errorf("%w: stat rollback link: %v", ErrPathEscape, statErr)
+		}
 		backupStat, statOK := backupInfo.Sys().(*syscall.Stat_t)
-		if statErr != nil || !backupInfo.Mode().IsRegular() || !os.SameFile(pin.leafStat, backupInfo) ||
+		if !backupInfo.Mode().IsRegular() || !os.SameFile(pin.leafStat, backupInfo) ||
 			!statOK || backupStat.Nlink != 2 {
 			_ = unix.Unlinkat(parentFD, backupLeaf, 0)
 			return fmt.Errorf("%w: rollback link identity mismatch", ErrPathEscape)
