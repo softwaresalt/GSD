@@ -29,14 +29,39 @@ func init() {
 	managedWriteSyncParent = syncManagedWriteParentWindows
 }
 
-func restoreManagedWriteTimesWindows(pin *managedWritePin, timestamp time.Time) error {
+func restoreManagedWriteTimesWindows(pin *managedWritePin, expected os.FileInfo, timestamp time.Time) error {
+	if pin == nil || pin.parent == nil {
+		return fmt.Errorf("%w: missing pinned Windows destination parent", ErrPathEscape)
+	}
 	f, err := pin.parent.OpenFile(pin.leafName, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	live, err := pin.parent.Lstat(pin.leafName)
+	if err != nil || expected == nil || !os.SameFile(expected, opened) ||
+		!os.SameFile(opened, live) {
+		return fmt.Errorf("%w: restored destination identity changed", ErrPathEscape)
+	}
+	if err := InspectRegularSingleLinkFile(f); err != nil {
+		return err
+	}
 	ft := windows.NsecToFiletime(timestamp.UnixNano())
-	return windows.SetFileTime(windows.Handle(f.Fd()), &ft, &ft, &ft)
+	if err := windows.SetFileTime(windows.Handle(f.Fd()), &ft, &ft, &ft); err != nil {
+		return err
+	}
+	if err := InspectRegularSingleLinkFile(f); err != nil {
+		return err
+	}
+	live, err = pin.parent.Lstat(pin.leafName)
+	if err != nil || !os.SameFile(opened, live) {
+		return fmt.Errorf("%w: restored destination changed while setting timestamps", ErrPathEscape)
+	}
+	return nil
 }
 
 func syncManagedWriteParentWindows(pin *managedWritePin) error {

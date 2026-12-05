@@ -44,6 +44,7 @@ type CASBackoffConfig struct {
 	RandBytes             func([]byte) error
 	Sleep                 func(context.Context, time.Duration) error
 	BeforeCheck2          func()
+	FileMode              fs.FileMode
 	MaxReadBytes          int64
 	AdditionalGuards      []string
 	AdditionalGuardSHA256 map[string]string
@@ -1137,7 +1138,12 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 						return verifyLockedDecisionFor(rollbackExpected)
 					})
 					if e == nil {
-						e = managedWriteSetTimes(pins[name], time.Unix(0, pre[name].ModTimeUnixNano))
+						restored, statErr := pins[name].inspectLeaf()
+						if statErr != nil {
+							e = statErr
+						} else {
+							e = managedWriteSetTimes(pins[name], restored, time.Unix(0, pre[name].ModTimeUnixNano))
+						}
 					}
 				}
 			} else {
@@ -1170,6 +1176,9 @@ func casAttempt(ctx context.Context, root string, order, guards []string, paths 
 			expectedBeforeWrite[writtenName] = state
 		}
 		perm := fs.FileMode(0o600)
+		if cfg.FileMode != 0 {
+			perm = cfg.FileMode
+		}
 		if pre[name].Exists {
 			perm = casFilePerm(pre[name].Mode)
 		}

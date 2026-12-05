@@ -22,7 +22,7 @@ func init() {
 	managedWriteSyncParent = syncManagedWriteParentPOSIX
 }
 
-func restoreManagedWriteTimesPOSIX(pin *managedWritePin, timestamp time.Time) error {
+func restoreManagedWriteTimesPOSIX(pin *managedWritePin, expected os.FileInfo, timestamp time.Time) error {
 	if pin == nil || pin.parentHandlePin == nil {
 		return fmt.Errorf("%w: missing pinned POSIX parent", ErrPathEscape)
 	}
@@ -42,14 +42,16 @@ func restoreManagedWriteTimesPOSIX(pin *managedWritePin, timestamp time.Time) er
 		return fmt.Errorf("%w: stat restored destination handle: %v", ErrPathEscape, err)
 	}
 	st, ok := opened.Sys().(*syscall.Stat_t)
-	if !opened.Mode().IsRegular() || !ok || st.Nlink != 1 {
+	if expected == nil || !opened.Mode().IsRegular() || !ok || st.Nlink != 1 ||
+		!os.SameFile(expected, opened) {
 		return fmt.Errorf("%w: restored destination is not a single-linked regular file", ErrPathEscape)
 	}
 	if err := setManagedWriteTimesHandlePOSIX(fd, timestamp.UnixNano()); err != nil {
 		return err
 	}
 	live, err := pin.parent.Lstat(pin.leafName)
-	if err != nil || !live.Mode().IsRegular() || !os.SameFile(opened, live) {
+	if err != nil || !live.Mode().IsRegular() || !os.SameFile(expected, live) ||
+		!os.SameFile(opened, live) {
 		return fmt.Errorf("%w: restored destination changed while setting timestamps", ErrPathEscape)
 	}
 	return nil

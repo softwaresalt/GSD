@@ -50,7 +50,7 @@ var (
 	managedWriteRenameWindows = func(*managedWritePin, string, os.FileInfo, func() error) error {
 		return errors.New("managed write: Windows committer unavailable")
 	}
-	managedWriteSetTimes = func(*managedWritePin, time.Time) error {
+	managedWriteSetTimes = func(*managedWritePin, os.FileInfo, time.Time) error {
 		return errors.New("managed write: pinned timestamp restore unavailable")
 	}
 	managedWriteSyncParent = func(*managedWritePin) error {
