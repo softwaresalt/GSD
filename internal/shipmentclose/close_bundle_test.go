@@ -789,13 +789,24 @@ func closeTestSafeExec(t *testing.T, workspace string) func(context.Context, ops
 		if argv[0] == "git" {
 			return ops.ExecResult{ExitCode: 0}, nil
 		}
-		if len(argv) < 3 || argv[1] != "archive" && argv[1] != "move" {
+		if len(argv) < 3 || argv[1] != "archive" && argv[1] != "shipment" {
 			return ops.ExecResult{ExitCode: 2}, fmt.Errorf("unexpected close argv %q", argv)
 		}
 		switch argv[1] {
-		case "move":
-			path := filepath.Join(workspace, ".backlogit", "queue", argv[2]+".md")
-			if err := closeTestSetFrontmatter(path, "status", argv[len(argv)-1], ""); err != nil {
+		case "shipment":
+			if len(argv) != 10 || argv[2] != "ship" || argv[4] != "--sha" || argv[6] != "--message" || argv[8] != "--author" {
+				return ops.ExecResult{ExitCode: 2}, fmt.Errorf("unexpected shipment ship argv %q", argv)
+			}
+			id := argv[3]
+			queuePath := filepath.Join(workspace, ".backlogit", "queue", id+".md")
+			archiveDir := filepath.Join(workspace, ".backlogit", "archive")
+			if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+				return ops.ExecResult{ExitCode: 1}, err
+			}
+			if err := closeTestSetFrontmatter(queuePath, "status", "shipped", "shipped"); err != nil {
+				return ops.ExecResult{ExitCode: 1}, err
+			}
+			if err := os.Rename(queuePath, filepath.Join(archiveDir, id+".md")); err != nil {
 				return ops.ExecResult{ExitCode: 1}, err
 			}
 		case "archive":

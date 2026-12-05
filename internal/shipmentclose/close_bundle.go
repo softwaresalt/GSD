@@ -387,18 +387,29 @@ func runSafeCloseBundle(ctx context.Context, opts CloseBundleOptions, classifica
 			return fail(err)
 		}
 	}
-	for _, argv := range [][]string{
-		{resolved.Path, "move", opts.ShipmentID, "--status", "shipped"},
-		{resolved.Path, "archive", opts.ShipmentID},
-	} {
-		operation++
-		result, execErr := runCloseBundleExec(ctx, execFn, opts.Workspace, resolved.Path, argv)
-		if execErr != nil || result.ExitCode != 0 {
-			return fail(formatExecFailure("close shipment", argv, result, execErr))
-		}
-		if err := verifySafeCloseStep(opts, preClose, storageRoot, operation); err != nil {
-			return fail(err)
-		}
+	shipSHA := opts.MergeSHA
+	if shipSHA == "" {
+		shipSHA = opts.AnchorSHA
+	}
+	shipMessage := strings.TrimSpace(opts.Message)
+	if shipMessage == "" {
+		shipMessage = "ship " + opts.ShipmentID
+	}
+	shipAuthor := strings.TrimSpace(opts.Author)
+	if shipAuthor == "" {
+		shipAuthor = "gsd ship"
+	}
+	argv := []string{
+		resolved.Path, "shipment", "ship", opts.ShipmentID,
+		"--sha", shipSHA, "--message", shipMessage, "--author", shipAuthor,
+	}
+	operation++
+	result, execErr := runCloseBundleExec(ctx, execFn, opts.Workspace, resolved.Path, argv)
+	if execErr != nil || result.ExitCode != 0 {
+		return fail(formatExecFailure("close shipment", argv, result, execErr))
+	}
+	if err := verifySafeCloseStep(opts, preClose, storageRoot, operation); err != nil {
+		return fail(err)
 	}
 	if err := verifyArchiveDeletionBound(ctx, execFn, opts.Workspace); err != nil {
 		return fail(err)
