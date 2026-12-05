@@ -480,7 +480,7 @@ func VerifyCheckpointTerminalCondition(ctx context.Context, workspace, callerRol
 		if legacy && (status != "archived" || archivedStatus != "shipped") {
 			return fmt.Errorf("archived shipment %s must have status=archived and archived_status=shipped", archiveRelSlash)
 		}
-		if !legacy && status != "shipped" && (status != "archived" || archivedStatus != "shipped") {
+		if !legacy && status != "shipped" && !(status == "archived" && archivedStatus == "shipped") {
 			return fmt.Errorf("archived shipment %s is not shipped", archiveRelSlash)
 		}
 		return nil

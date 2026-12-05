@@ -255,7 +255,7 @@ func sharedLockTempPID(lockLeaf, name string) (int, bool) {
 		return 0, false
 	}
 	for _, r := range nonce {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
 			return 0, false
 		}
 	}

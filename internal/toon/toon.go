@@ -855,12 +855,12 @@ func encodeKey(key string) string {
 }
 
 func validKey(key string) bool {
-	if key == "" || (key[0] < 'A' || key[0] > 'Z') && (key[0] < 'a' || key[0] > 'z') && key[0] != '_' {
+	if key == "" || !((key[0] >= 'A' && key[0] <= 'Z') || (key[0] >= 'a' && key[0] <= 'z') || key[0] == '_') {
 		return false
 	}
 	for i := 1; i < len(key); i++ {
 		c := key[i]
-		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '.' {
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.') {
 			return false
 		}
 	}
@@ -1729,6 +1729,7 @@ func parseFields(content string, delimiter rune, maxDepth, groupDepth int) ([]fi
 }
 
 func buildObjectFromFields(fields []fieldNode, values []any) Object {
+	object := Object{}
 	index := 0
 	var build func([]fieldNode) Object
 	build = func(nodes []fieldNode) Object {
@@ -1743,7 +1744,8 @@ func buildObjectFromFields(fields []fieldNode, values []any) Object {
 		}
 		return result
 	}
-	return build(fields)
+	object = build(fields)
+	return object
 }
 
 func parseKey(content string) (string, int, error) {
@@ -1833,7 +1835,7 @@ func parseQuoted(token string) (string, error) {
 				return "", fmt.Errorf("invalid Unicode escape")
 			}
 			if value >= 0xD800 && value <= 0xDFFF {
-				return "", fmt.Errorf("unicode escape is a lone surrogate")
+				return "", fmt.Errorf("Unicode escape is a lone surrogate")
 			}
 			builder.WriteRune(rune(value))
 			i += 4

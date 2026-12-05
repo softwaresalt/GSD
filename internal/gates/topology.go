@@ -262,7 +262,7 @@ func EvaluatePRModeStagingAdmission(workspace, shipmentID, phase, prModeOverride
 		check.Message = semErr.Error()
 		return check
 	}
-	if len(expectedBranches) > 0 && !slices.Contains(expectedBranches, curBranch) && (phase != "lifecycle" || !strings.HasPrefix(curBranch, "post-merge/")) {
+	if len(expectedBranches) > 0 && !slices.Contains(expectedBranches, curBranch) && !(phase == "lifecycle" && strings.HasPrefix(curBranch, "post-merge/")) {
 		check.Status = "blocked"
 		check.Token = TokenBranchMismatch
 		check.Message = fmt.Sprintf("combined PR mode requires active branch %q to match shipment expected branches %v", curBranch, expectedBranches)

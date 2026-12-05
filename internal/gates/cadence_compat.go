@@ -144,6 +144,7 @@ type CadenceSimulationResult struct {
 var ErrVacuousRedReceipt = errors.New("RED_RECEIPT_VACUOUS")
 
 var (
+	planUnitHeadingRE    = regexp.MustCompile(`(?m)^###[ \t]+(?:\x60)?U([0-9]+)(?:\x60)?[ \t]+\(([^)\n]+)\)[ \t]*:[ \t]*([^\r\n]*)[ \t]*$`)
 	planUnitAnyRE        = regexp.MustCompile(`(?m)^#{1,6}[ \t]+(?:\x60)?U([0-9]+)(?:\x60)?[ \t]+\(([^)\n]+)\)[ \t]*:[ \t]*([^\r\n]*)[ \t]*$`)
 	planUnitBoundaryRE   = regexp.MustCompile(`(?m)^(?:---[ \t]*$|#{1,3}[ \t]+)`)
 	taskIDRE             = regexp.MustCompile(`(?i)\b[0-9]+(?:\.[0-9]+)?-(?:T|F|S|C|D)\b`)
@@ -481,6 +482,7 @@ func ValidateExecutorRedReceipt(proof RedReceiptProof) error {
 		}
 		allWindows[name] = windows
 	}
+	ranTests := len(jsonRuns) + len(textRuns)
 	uniqueRuns := map[string]bool{}
 	for name := range jsonRuns {
 		if _, duplicate := textRuns[name]; duplicate {
@@ -491,7 +493,7 @@ func ValidateExecutorRedReceipt(proof RedReceiptProof) error {
 	for name := range textRuns {
 		uniqueRuns[name] = true
 	}
-	ranTests := len(uniqueRuns)
+	ranTests = len(uniqueRuns)
 	if ranTests == 0 {
 		return fmt.Errorf("%w: no structured runner events were observed", ErrVacuousRedReceipt)
 	}
@@ -1311,6 +1313,10 @@ func cadenceFirstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func firstNonBlankCadenceID(values ...string) string {
+	return cadenceFirstNonEmpty(values...)
 }
 
 func resolveDependencyIDs(values []string, byUnit map[string]TaskCadenceSpec) []string {

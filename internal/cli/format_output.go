@@ -17,6 +17,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/outputshape"
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/toon"
+	"gopkg.in/yaml.v3"
 )
 
 // OutputFormat selects the structured projection used by a read surface.
@@ -191,6 +192,44 @@ func outputFormatName(format OutputFormat) string {
 	default:
 		return ""
 	}
+}
+
+func resolvePreferredStructuredFormat(workspace string, requested OutputFormat, args []string, structuredDefault bool) (OutputFormat, error) {
+	if requested != FormatUnset {
+		return requested, nil
+	}
+	for _, arg := range args {
+		if arg == "--json" {
+			return FormatJSON, nil
+		}
+	}
+	if !structuredDefault {
+		return FormatRaw, nil
+	}
+	root, err := validateFormatWorkspaceRoot(workspace)
+	if err != nil {
+		return FormatUnset, err
+	}
+	configPath := filepath.Join(root, ".gsd", "config.yaml")
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return FormatJSON, nil
+		}
+		return FormatUnset, fmt.Errorf("read workflow output format: %w", err)
+	}
+	var config struct {
+		Workflow struct {
+			OutputFormatLLM string `yaml:"output_format_llm"`
+		} `yaml:"workflow"`
+	}
+	if err := yaml.Unmarshal(raw, &config); err != nil {
+		return FormatUnset, fmt.Errorf("parse workflow output format: %w", err)
+	}
+	if config.Workflow.OutputFormatLLM == "toon" {
+		return FormatTOON, nil
+	}
+	return FormatJSON, nil
 }
 
 func hasOutputHelpFlag(args []string) bool {
@@ -1026,20 +1065,18 @@ func runTokenize(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if opts.budgetSet && tokens > opts.budget {
 		rc = 1
 	}
-	switch format {
-	case FormatText, FormatTable, FormatRaw:
-		switch format {
-		case FormatTable:
+	if format == FormatText || format == FormatTable || format == FormatRaw {
+		if format == FormatTable {
 			_, err = fmt.Fprintf(stdout, "metric\tvalue\ntokens\t%d\n", tokens)
 			if opts.compareTOON {
 				_, err = fmt.Fprintf(stdout, "toon_tokens\t%v\ntokens_saved\t%v\n", payload["toon_tokens"], payload["tokens_saved"])
 			}
-		case FormatText:
+		} else if format == FormatText {
 			_, err = fmt.Fprintf(stdout, "tokens=%d\n", tokens)
 			if opts.compareTOON {
 				_, err = fmt.Fprintf(stdout, "toon_tokens=%v\ntokens_saved=%v\n", payload["toon_tokens"], payload["tokens_saved"])
 			}
-		default:
+		} else {
 			_, err = fmt.Fprintln(stdout, tokens)
 		}
 		return rcOrWriteError(rc, err, stderr)
