@@ -43,6 +43,16 @@ func TestReviewCLIRosterMarkersAreUnique(t *testing.T) {
 
 func TestReviewCommandFormatContract(t *testing.T) {
 	const marker = "246.004-T:TestReviewCommandFormatContract"
+	for _, required := range []string{
+		"--persona <name>",
+		"--review-pass <n>",
+		"--fix-cycles-completed <n>",
+		"--scope-mode <mode>",
+	} {
+		if !strings.Contains(ReviewUsage, required) {
+			t.Fatalf("%s: ReviewUsage omits mandatory %s", marker, required)
+		}
+	}
 	for _, format := range []string{"toon", "json", "text"} {
 		values, _, err := parseReviewOptions([]string{"--format", format})
 		if err != nil {
@@ -96,11 +106,39 @@ func TestReviewPreparePacketCommand(t *testing.T) {
 
 func TestReviewValidateVerdictCommand(t *testing.T) {
 	workspace := t.TempDir()
+	const sourcePath = "internal/cli/review_cmd.go"
+	mustReviewWorkflowGit(t, workspace, "init", "-q")
+	mustReviewWorkflowGit(t, workspace, "config", "user.email", "review@example.invalid")
+	mustReviewWorkflowGit(t, workspace, "config", "user.name", "Review Test")
+	if err := os.MkdirAll(filepath.Join(workspace, "internal", "cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	source := []byte("package cli\n\nconst ReviewCLIConstraint = true\n")
+	if err := os.WriteFile(filepath.Join(workspace, filepath.FromSlash(sourcePath)), source, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustReviewWorkflowGit(t, workspace, "add", "--", sourcePath)
+	mustReviewWorkflowGit(t, workspace, "commit", "-q", "-m", "review fixture")
+	head := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD^{commit}")
 	input := `[{` +
-		`"schema_version":"1.0.0","persona":"Correctness Reviewer","review_pass":1,` +
-		`"fix_cycles_completed":0,"ack_head_sha":"` + strings.Repeat("a", 40) + `",` +
+		`"schema_version":"1.0.0","persona":"Correctness Reviewer","review_pass":2,` +
+		`"fix_cycles_completed":0,"ack_head_sha":"` + head + `",` +
 		`"scope_mode":"full_branch","verdict":"PASS","findings":[]}]`
-	writeReviewCLIInput(t, workspace, "verdict.json", input)
+	fingerprint, err := ops.ReviewSourceFingerprint([]string{sourcePath}, map[string][]byte{sourcePath: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(ops.ReviewerPayload{
+		ReviewID: "review-u4", SubjectID: "246-F", CandidateHeadOrTreeOID: head,
+		ReadPaths: []string{sourcePath},
+		Files:     []ops.ReviewerPayloadFile{{Path: sourcePath, RawBytes: source}},
+		LeafDepth: 1, SourceFingerprint: fingerprint,
+		ACK: "ACK:review-u4:" + fingerprint, Body: input,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReviewCLIInput(t, workspace, "verdict.json", string(payload))
 	var rc int
 	requireReviewCLIImplementation(t, reviewValidateMarker, func() {
 		var stdout, stderr strings.Builder
@@ -109,15 +147,53 @@ func TestReviewValidateVerdictCommand(t *testing.T) {
 			"--input-json", "verdict.json",
 			"--review-id", "review-u4",
 			"--subject", "246-F",
-			"--candidate-head", strings.Repeat("a", 40),
-			"--assigned-paths", "internal/cli/review_cmd.go",
-			"--allowed-paths", "internal/cli/review_cmd.go,internal/cli/review_cmd_test.go",
+			"--candidate-head", head,
+			"--persona", "Correctness Reviewer",
+			"--review-pass", "2",
+			"--fix-cycles-completed", "0",
+			"--scope-mode", "full_branch",
+			"--assigned-paths", sourcePath,
+			"--allowed-paths", sourcePath + ",internal/cli/review_cmd_test.go",
 			"--workspace", workspace,
 			"--format", "toon",
 		}, &stdout, &stderr)
 	})
 	if rc != 0 {
 		t.Fatalf("%s: rc=%d", reviewValidateMarker, rc)
+	}
+}
+
+func TestReviewValidateVerdictCommandRequiresAuthorityMetadata(t *testing.T) {
+	base := []string{
+		"validate-verdict",
+		"--input-json", "verdict.json",
+		"--review-id", "review-u4",
+		"--subject", "246-F",
+		"--candidate-head", strings.Repeat("a", 40),
+		"--persona", "Correctness Reviewer",
+		"--review-pass", "1",
+		"--fix-cycles-completed", "0",
+		"--scope-mode", "delta",
+	}
+	for _, omitted := range []string{
+		"--persona",
+		"--review-pass",
+		"--fix-cycles-completed",
+		"--scope-mode",
+	} {
+		t.Run(omitted, func(t *testing.T) {
+			args := append([]string(nil), base...)
+			for index, arg := range args {
+				if arg == omitted {
+					args = append(args[:index], args[index+2:]...)
+					break
+				}
+			}
+			var stdout, stderr strings.Builder
+			if rc := runReview(args, &stdout, &stderr); rc != 2 {
+				t.Fatalf("omitted %s rc=%d stderr=%q", omitted, rc, stderr.String())
+			}
+		})
 	}
 }
 
@@ -377,6 +453,45 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 	})
 	if !errors.Is(err, ops.ErrInsufficientAdversarialModels) {
 		t.Fatalf("%s: docs-to-code transition accepted with %v", reviewDocsOnlyMarker, err)
+	}
+}
+
+func TestReviewDocsOnlyTierBUsesMergeBaseWhenBaseDiverges(t *testing.T) {
+	workspace := t.TempDir()
+	mustReviewWorkflowGit(t, workspace, "init", "-q")
+	mustReviewWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustReviewWorkflowGit(t, workspace, "config", "user.name", "Test")
+	if err := os.MkdirAll(filepath.Join(workspace, "docs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	guide := filepath.Join(workspace, "docs", "guide.md")
+	if err := os.WriteFile(guide, []byte("# Guide\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "common")
+	common := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	mustReviewWorkflowGit(t, workspace, "checkout", "-q", "-b", "base-diverged")
+	writeReviewCLIInput(t, workspace, "base.go", "package base\n")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "base code")
+	divergedBase := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	mustReviewWorkflowGit(t, workspace, "checkout", "-q", "-b", "candidate", common)
+	if err := os.WriteFile(guide, []byte("# Guide\n\nCandidate docs.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "candidate docs")
+	head := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	docsOnly, err := reviewDocsOnlyTierB(workspace, divergedBase, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !docsOnly {
+		t.Fatal("diverged base code caused docs-only authority to be denied")
 	}
 }
 

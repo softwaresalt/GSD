@@ -58,16 +58,20 @@ func (engramFirstImpactProvider) ResolveImpact(
 	if err := requireCommittedEngramHead(ctx, root, headOID); err != nil {
 		return fallback()
 	}
-	status, err := runEngramJSON(ctx, root, "workspace-status", "--json")
-	if err != nil || !engramStatusFresh(root, status) {
-		return fallback()
-	}
-
-	changedSymbols, exportedChange, err := engramChangedExportedSymbols(ctx, root, baseOID, headOID, paths)
+	changedSymbols, exportedChange, err := engramChangedExportedSymbolBindings(ctx, root, baseOID, headOID, paths)
 	if err != nil {
 		return fallback()
 	}
 	if len(changedSymbols) == 0 {
+		return fallback()
+	}
+	for _, binding := range changedSymbols {
+		if isReceiverQualifiedEngramSymbol(binding.Name) {
+			return fallback()
+		}
+	}
+	status, err := runEngramJSON(ctx, root, "workspace-status", "--json")
+	if err != nil || !engramStatusFresh(root, status) {
 		return fallback()
 	}
 
@@ -82,7 +86,8 @@ func (engramFirstImpactProvider) ResolveImpact(
 		DeltaPaths:        append([]string(nil), paths...),
 		AffectedFiles:     append([]string(nil), paths...),
 	}
-	for _, symbol := range changedSymbols {
+	for _, binding := range changedSymbols {
+		symbol := binding.Name
 		result, runErr := runEngramJSON(
 			ctx,
 			root,
@@ -96,7 +101,7 @@ func (engramFirstImpactProvider) ResolveImpact(
 		if runErr != nil {
 			return fallback()
 		}
-		if !engramResultProvesSymbol(result, symbol) {
+		if !engramResultProvesSymbol(result, symbol, binding.Paths) {
 			return fallback()
 		}
 		mergeEngramMappedImpact(&impact, result)
@@ -156,6 +161,11 @@ func (engramFirstImpactProvider) ResolveImpact(
 		}
 	}
 	return normalizeEngramImpact(impact), nil
+}
+
+func isReceiverQualifiedEngramSymbol(symbol string) bool {
+	dot := strings.Index(symbol, ".")
+	return dot > 0 && dot < len(symbol)-1
 }
 
 func prepareEngramImpactInputs(
@@ -348,7 +358,30 @@ func engramChangedExportedSymbols(
 	headOID string,
 	paths []string,
 ) ([]string, bool, error) {
-	changedSymbols := map[string]bool{}
+	bindings, exportedChange, err := engramChangedExportedSymbolBindings(ctx, root, baseOID, headOID, paths)
+	if err != nil {
+		return nil, false, err
+	}
+	symbols := make([]string, 0, len(bindings))
+	for _, binding := range bindings {
+		symbols = append(symbols, binding.Name)
+	}
+	return symbols, exportedChange, nil
+}
+
+type engramChangedSymbolBinding struct {
+	Name  string
+	Paths []string
+}
+
+func engramChangedExportedSymbolBindings(
+	ctx context.Context,
+	root string,
+	baseOID string,
+	headOID string,
+	paths []string,
+) ([]engramChangedSymbolBinding, bool, error) {
+	changedSymbols := map[string]map[string]bool{}
 	exportedChange := false
 	for _, repoPath := range paths {
 		if strings.ToLower(path.Ext(repoPath)) != ".go" {
@@ -371,24 +404,29 @@ func engramChangedExportedSymbols(
 			return nil, false, err
 		}
 		for name := range unionExportedGoSymbols(baseExports, headExports) {
-			if index := strings.LastIndex(name, "."); index >= 0 {
-				name = name[index+1:]
+			if changedSymbols[name] == nil {
+				changedSymbols[name] = map[string]bool{}
 			}
-			changedSymbols[name] = true
+			changedSymbols[name][repoPath] = true
 		}
 		if !mapsEqual(baseExports, headExports) {
 			exportedChange = true
 		}
 	}
-	symbols := make([]string, 0, len(changedSymbols))
-	for symbol := range changedSymbols {
-		symbols = append(symbols, symbol)
+	bindings := make([]engramChangedSymbolBinding, 0, len(changedSymbols))
+	for symbol, symbolPaths := range changedSymbols {
+		names := make([]string, 0, len(symbolPaths))
+		for name := range symbolPaths {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		bindings = append(bindings, engramChangedSymbolBinding{Name: symbol, Paths: names})
 	}
-	if len(symbols) > maxEngramImpactSymbols {
-		return nil, false, fmt.Errorf("engram impact: %d exported symbols exceed limit %d", len(symbols), maxEngramImpactSymbols)
+	if len(bindings) > maxEngramImpactSymbols {
+		return nil, false, fmt.Errorf("engram impact: %d exported symbols exceed limit %d", len(bindings), maxEngramImpactSymbols)
 	}
-	sort.Strings(symbols)
-	return symbols, exportedChange, nil
+	sort.Slice(bindings, func(i, j int) bool { return bindings[i].Name < bindings[j].Name })
+	return bindings, exportedChange, nil
 }
 
 func readEngramGitBlob(
@@ -435,11 +473,14 @@ func parseExportedGoSymbols(filename string, raw []byte, exists bool) (map[strin
 			}
 			receiver := ""
 			if typed.Recv != nil {
-				receiverNode, err := formatGoNode(typed.Recv)
+				if len(typed.Recv.List) != 1 {
+					return nil, fmt.Errorf("engram impact: invalid receiver for exported method %s", typed.Name.Name)
+				}
+				receiverNode, err := formatGoNode(typed.Recv.List[0].Type)
 				if err != nil {
 					return nil, err
 				}
-				receiver = receiverNode
+				receiver = "(" + receiverNode + ")"
 			}
 			key := typed.Name.Name
 			if receiver != "" {
@@ -579,7 +620,7 @@ func engramResultRootID(raw json.RawMessage) string {
 	return strings.TrimSpace(result.Root.ID)
 }
 
-func engramResultProvesSymbol(raw json.RawMessage, symbol string) bool {
+func engramResultProvesSymbol(raw json.RawMessage, symbol string, changedPaths []string) bool {
 	var result struct {
 		Source            string           `json:"source"`
 		SymbolLevelProven bool             `json:"symbol_level_proven"`
@@ -593,7 +634,15 @@ func engramResultProvesSymbol(raw json.RawMessage, symbol string) bool {
 	if name == "" {
 		name = strings.TrimSpace(result.Symbol.Name)
 	}
-	return strings.TrimSpace(result.Root.ID) != "" && name == symbol
+	filePath := strings.TrimSpace(result.Root.FilePath)
+	if filePath == "" {
+		filePath = strings.TrimSpace(result.Symbol.FilePath)
+	}
+	filePath = normalizeRelPath(filePath)
+	return strings.TrimSpace(result.Root.ID) != "" &&
+		name == symbol &&
+		len(changedPaths) == 1 &&
+		filePath == changedPaths[0]
 }
 
 func engramNodePaths(nodes []engramImpactNode) []string {

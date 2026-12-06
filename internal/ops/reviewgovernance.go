@@ -901,14 +901,13 @@ func reviewGovResolveCandidateSource(ctx context.Context, workspaceRoot, candida
 
 	probe, err := reviewGovRunGit(ctx, root, []string{"rev-parse", "--show-toplevel"}, 64<<10)
 	if err != nil {
-		if !hasGitMarker {
-			return reviewGovCandidateSource{workspaceRoot: root}, nil
-		}
 		return reviewGovCandidateSource{}, fmt.Errorf("review payload: probe Git workspace: %w", err)
 	}
 	if probe.ExitCode != 0 {
 		stderr := strings.ToLower(string(probe.Stderr))
-		if strings.Contains(stderr, "not a git repository") || strings.Contains(stderr, "not in a git directory") {
+		notRepository := strings.Contains(stderr, "not a git repository") ||
+			strings.Contains(stderr, "not in a git directory")
+		if !hasGitMarker && notRepository {
 			return reviewGovCandidateSource{workspaceRoot: root}, nil
 		}
 		return reviewGovCandidateSource{}, fmt.Errorf(
@@ -934,7 +933,7 @@ func reviewGovResolveCandidateSource(ctx context.Context, workspaceRoot, candida
 		return reviewGovCandidateSource{}, errors.New("review payload: Git working tree is not bound to the workspace root")
 	}
 	if rel != "." {
-		return reviewGovCandidateSource{workspaceRoot: root}, nil
+		return reviewGovCandidateSource{}, errors.New("review payload: workspace resolves below the Git working tree root")
 	}
 	if !reviewGovValidCandidateOID(candidateOID) {
 		return reviewGovCandidateSource{}, fmt.Errorf("review payload: candidate Git OID %q is invalid", candidateOID)

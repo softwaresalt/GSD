@@ -179,6 +179,64 @@ func TestEngramFirstImpactFallsBackWhenRemovedSymbolProofIsIncomplete(t *testing
 	}
 }
 
+func TestEngramFirstImpactFallsBackForSameNameInMultipleChangedFiles(t *testing.T) {
+	root, baseOID, headOID := setupEngramImpactGitFixture(
+		t,
+		"pkg/api/one.go",
+		"package api\n\nfunc Shared() int { return 1 }\n",
+		"package api\n\nfunc Shared() int { return 2 }\n",
+	)
+	writeFile(t, root, "pkg/api/two.go", "package api\n\nfunc Shared() int { return 3 }\n")
+	runGitForTest(t, root, "add", "--", "pkg/api/two.go")
+	runGitForTest(t, root, "commit", "-m", "add duplicate symbol")
+	headOID = strings.TrimSpace(runGitForTest(t, root, "rev-parse", "HEAD^{commit}"))
+	fake := installEngramImpactFake(t, root)
+
+	impact, err := NewEngramFirstImpactProvider().ResolveImpact(
+		context.Background(),
+		root,
+		baseOID,
+		headOID,
+		[]string{"pkg/api/one.go", "pkg/api/two.go"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if impact.Source != "testgraph_fallback" || impact.SymbolLevelProven {
+		t.Fatalf("ambiguous same-name symbol proof was admitted: %#v", impact)
+	}
+	if slices.Contains(fake.mapSymbols, "") {
+		t.Fatalf("map-code received an unbound symbol: %v", fake.mapSymbols)
+	}
+}
+
+func TestEngramFirstImpactFallsBackForReceiverQualifiedMethods(t *testing.T) {
+	root, baseOID, headOID := setupEngramImpactGitFixture(
+		t,
+		"pkg/api/methods.go",
+		"package api\n\ntype A struct{}\ntype B struct{}\nfunc (*A) Run() int { return 1 }\nfunc (*B) Run() int { return 2 }\n",
+		"package api\n\ntype A struct{}\ntype B struct{}\nfunc (*A) Run() int { return 3 }\nfunc (*B) Run() int { return 4 }\n",
+	)
+	fake := installEngramImpactFake(t, root)
+
+	impact, err := NewEngramFirstImpactProvider().ResolveImpact(
+		context.Background(),
+		root,
+		baseOID,
+		headOID,
+		[]string{"pkg/api/methods.go"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if impact.Source != "testgraph_fallback" || impact.SymbolLevelProven {
+		t.Fatalf("receiver-qualified methods did not conservatively fall back: %#v", impact)
+	}
+	if fake.calls != 0 {
+		t.Fatalf("Engram was queried for receiver-qualified methods: %d calls, symbols=%v", fake.calls, fake.mapSymbols)
+	}
+}
+
 func TestEngramFirstImpactFallsBackToTestgraph(t *testing.T) {
 	root, baseOID, headOID := setupEngramImpactGitFixture(
 		t,
@@ -336,13 +394,30 @@ func (f *engramImpactFake) exec(ctx context.Context, spec ops.ExecSpec) (ops.Exe
 			}},
 		})}, nil
 	}
+	changedPath := "pkg/api/engram_binding.go"
+	gitSpec := ops.ExecSpec{
+		Allowlist:      []string{"git"},
+		Argv:           []string{"git", "--no-optional-locks", "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"},
+		Dir:            f.root,
+		Env:            sanitizedEngramEnvironment(f.root),
+		MaxOutputBytes: 64 << 10,
+		WorkspaceRoot:  f.root,
+	}
+	if changed, err := f.original(ctx, gitSpec); err == nil && changed.ExitCode == 0 {
+		for _, name := range strings.Split(strings.TrimSpace(string(changed.Stdout)), "\n") {
+			if strings.HasSuffix(name, ".go") && strings.HasPrefix(name, "pkg/api/") {
+				changedPath = filepath.ToSlash(strings.TrimSpace(name))
+				break
+			}
+		}
+	}
 	return ops.ExecResult{Stdout: engramImpactRPC(map[string]any{
 		"source":              "engram",
 		"symbol_level_proven": true,
 		"root": map[string]string{
 			"id":        "symbol:" + symbol,
 			"name":      symbol,
-			"file_path": "pkg/api",
+			"file_path": changedPath,
 		},
 		"direct_callers": []string{
 			"pkg/consumer/consumer.go",

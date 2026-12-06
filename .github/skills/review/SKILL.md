@@ -309,6 +309,8 @@ persona array. Strictly validate every reviewer with:
 ```text
 gsd review validate-verdict --input-json <reviewer-envelope.json>
   --review-id <id> --subject <id> --candidate-head <40-hex>
+  --persona <name> --review-pass <n> --fix-cycles-completed <n>
+  --scope-mode <full_branch|delta>
   --assigned-paths <csv> --allowed-paths <csv>
   [--deleted-paths <csv>] --workspace . --format json
 ```

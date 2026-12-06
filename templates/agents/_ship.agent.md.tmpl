@@ -248,14 +248,20 @@ Adversarial Review once:
 Before each Fix-DAG wave, capture an attributable pre-wave tracked-and-untracked snapshot
 of the exact worktree. Bind worker identities
 to node IDs and complete `owned_paths`, capture tracked status and content
-hashes, and enumerate untracked paths with
-`git ls-files --others --exclude-standard`, then hash each enumerated
-untracked file. When dispatch completes or any worker fails, cancel, drain, and join every worker
+hashes, enumerate visible untracked paths with
+`git ls-files --others --exclude-standard`, and enumerate ignored untracked
+paths with `git ls-files --others --ignored --exclude-standard`; hash the exact
+file contents at every enumerated regular-file path and snapshot the target of
+every enumerated symlink. Do not broadly scan ignored trees. When dispatch completes or any worker fails, cancel, drain, and join every worker
 and record its terminal
 result. Containment starts only after all workers are terminal: compare
-`git diff --name-only` and the current untracked set from
-`git ls-files --others --exclude-standard` against the pre-wave snapshot and
-the union of wave `owned_paths`, then Ship alone runs consolidated verification. Never
+`git diff --name-only` and both current untracked sets from
+`git ls-files --others --exclude-standard` and
+`git ls-files --others --ignored --exclude-standard` against the pre-wave
+snapshot and the union of wave `owned_paths`; compare the current contents of
+every pre-existing enumerated untracked or ignored path as well as newly
+enumerated paths, so content changes to existing untracked/ignored files
+cannot evade containment. Then Ship alone runs consolidated verification. Never
 contain, test, stage, or commit while a worker remains live.
 
 Disclose follow-ups and preserve P-014's fail-closed readiness contract.

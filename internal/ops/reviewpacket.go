@@ -888,7 +888,7 @@ func reviewPacketCycle2Dispatch(
 ) []string {
 	selected := map[string]bool{"rubber-duck": true}
 	for _, attestation := range attestations {
-		if attestation.ReviewPass < reviewPass && attestation.Verdict == "FAIL" {
+		if reviewPass > 2 && attestation.ReviewPass == reviewPass-1 && attestation.Verdict == "FAIL" {
 			selected[attestation.Persona] = true
 		}
 	}
@@ -899,9 +899,6 @@ func reviewPacketCycle2Dispatch(
 	}
 	if rosterSet["Concurrency Reviewer"] {
 		selected["Concurrency Reviewer"] = true
-	}
-	if len(selected) == 1 {
-		return append([]string(nil), roster...)
 	}
 	preferred := []string{
 		"Correctness Reviewer", "Security Reviewer", "rubber-duck", "Go Reviewer",

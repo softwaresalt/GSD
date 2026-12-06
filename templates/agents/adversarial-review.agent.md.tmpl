@@ -67,13 +67,11 @@ The caller owns report persistence, backlog creation, and all fixes. This agent 
 1. Require the caller-owned packet produced by
    `gsd review prepare-packet`. Resolve its committed scope and ruleset; do
    not reconstruct scope from dirty worktree state.
-2. Resolve every persona in `required_roster.json` to an installed identity.
-   Select route assignments only for that lean roster: Core Triad
-   (Correctness, Security, frontier `rubber-duck` inheriting maintainability),
-   dynamic language reviewer, then evidence-triggered conditional personas.
-   Dispatch every persona in the packet-derived selected roster; there is no
-   fixed five-reviewer cap and route scarcity never authorizes dropping a
-   selected persona.
+2. Resolve `required_roster.json` personas to installed identities. Assign
+   routes in roster order: Core Triad (Correctness, Security, frontier
+   `rubber-duck` with maintainability), dynamic language, then conditional
+   personas. Dispatch every persona in the packet-derived selected roster;
+   route scarcity cannot omit one.
    With Anchor, one selected persona receives the anchor route; the remaining
    selected personas use the route table below.
 3. Resolve Anchor from `{{ANCHOR_REVIEW_PROVIDER}}` / `{{ANCHOR_REVIEW_FAMILY}}`; record a declared fallback if unavailable. The Anchor is separate from tier diversity.
@@ -103,8 +101,12 @@ packet-derived selected roster. Do not serialize, sample, or drop a persona; mis
 blocking rather than an inline silent fallback. Each returns strict JSON only:
 
 ```json
-[{"severity":"CRITICAL|MAJOR|MINOR","rule":"rule","file":"path","line":42,"issue":"precise issue","fix":"required correction"}]
+[{"severity":"CRITICAL|MAJOR|MINOR","rule":"rule","file":"path","line":42,"issue":"precise issue","fix":"required correction","c1_in_scope":true}]
 ```
+
+For every finding, set `c1_in_scope` to `true` only when the proposed fix is an
+exact C1 same-contract-surface completion of the authorized change; set it to
+`false` otherwise.
 
 Do not aggregate partial results. Fewer than the packet's complete selected
 roster stops the run.

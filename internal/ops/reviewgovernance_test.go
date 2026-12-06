@@ -126,7 +126,7 @@ func TestBuildReviewCoverageMatrixU3ProofDeltaAndDocsOnly(t *testing.T) {
 
 func TestReviewGovernance(t *testing.T) {
 	const marker = "240.003-T:TestReviewGovernance"
-	root := t.TempDir()
+	root := reviewGovNonGitFixture(t)
 	write := func(rel, content string) {
 		t.Helper()
 		name := filepath.Join(root, filepath.FromSlash(rel))
@@ -416,7 +416,7 @@ func TestConservativeReviewProseRootsIgnoreCandidateConfig(t *testing.T) {
 }
 
 func TestValidateReviewerPayloadPreflightDeletedPaths(t *testing.T) {
-	root := t.TempDir()
+	root := reviewGovNonGitFixture(t)
 	const (
 		deletedPath       = "internal/ops/deleted.go"
 		tombstoneEvidence = `{"deleted":true}`
@@ -622,6 +622,72 @@ func TestValidateReviewerPayloadPreflightUsesGitCandidateDespiteDirtyWorktree(t 
 	); err == nil || !strings.Contains(err.Error(), "deleted in the candidate") {
 		t.Fatalf("candidate-deleted path accepted as live: %v", err)
 	}
+}
+
+func TestReviewGovResolveCandidateSourceRejectsNestedWorkspace(t *testing.T) {
+	root := t.TempDir()
+	reviewGovTestRunGit(t, root, "init", "-q")
+	workspace := filepath.Join(root, "nested", "workspace")
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := reviewGovResolveCandidateSource(context.Background(), workspace, strings.Repeat("a", 40))
+	if err == nil || !strings.Contains(err.Error(), "below the Git working tree root") {
+		t.Fatalf("nested workspace below Git root accepted: %v", err)
+	}
+}
+
+func TestReviewGovResolveCandidateSourceFailsClosedOnGitProbeError(t *testing.T) {
+	workspace := t.TempDir()
+	t.Setenv("PATH", filepath.Join(workspace, "missing-bin"))
+	_, err := reviewGovResolveCandidateSource(context.Background(), workspace, "snapshot-tree")
+	if err == nil || !strings.Contains(err.Error(), "probe Git workspace") {
+		t.Fatalf("Git probe error fell back to snapshot mode: %v", err)
+	}
+}
+
+func TestReviewGovResolveCandidateSourceFailsClosedOnInvalidGitfile(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(workspace, ".git"),
+		[]byte("gitdir: missing-git-dir\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := reviewGovResolveCandidateSource(context.Background(), workspace, "snapshot-tree")
+	if err == nil || !strings.Contains(err.Error(), "probe Git workspace failed") {
+		t.Fatalf("invalid .git marker fell back to snapshot mode: %v", err)
+	}
+}
+
+func reviewGovNonGitFixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	executableBytes, err := os.ReadFile(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "git-bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitName := "git"
+	if filepath.Ext(executable) == ".exe" {
+		gitName += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(bin, gitName), executableBytes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("GSD_OPS_EXEC_HELPER", "1")
+	t.Setenv("GSD_OPS_EXEC_GIT_NOT_REPOSITORY", "1")
+	return root
 }
 
 func reviewGovTestRunGit(t *testing.T, root string, args ...string) string {

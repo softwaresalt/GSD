@@ -73,6 +73,7 @@ Return a JSON array of findings:
   {
     "section": "Plan section or task title",
     "severity": "P0|P1|P2|P3",
+    "c1_in_scope": true,
     "autofix_class": "manual|advisory",
     "category": "security-plan",
     "confidence": 0.0,
@@ -82,6 +83,8 @@ Return a JSON array of findings:
   }
 ]
 ```
+
+For every finding, set `c1_in_scope` to `true` only when the proposed fix is an exact C1 same-contract-surface completion of the authorized change; set it to `false` otherwise.
 
 ## Severity Guide
 

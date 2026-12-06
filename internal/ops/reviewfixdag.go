@@ -55,6 +55,7 @@ type reviewerLeafFindingWire struct {
 	File         string   `json:"file"`
 	Line         int      `json:"line,omitempty"`
 	Severity     string   `json:"severity"`
+	C1InScope    *bool    `json:"c1_in_scope"`
 	AutofixClass string   `json:"autofix_class,omitempty"`
 	Category     string   `json:"category,omitempty"`
 	Finding      string   `json:"finding,omitempty"`
@@ -146,43 +147,56 @@ type reviewerVerdictWire struct {
 	Findings           *[]ReviewerVerdictFinding `json:"findings"`
 }
 
-// ValidateReviewerVerdict validates caller-bound strict JSON reviewer output.
-func ValidateReviewerVerdict(raw []byte, expected ReviewerExpectation) ([]ReviewerVerdict, error) {
+// ValidateReviewerVerdict authenticates and validates caller-bound strict JSON reviewer output.
+func ValidateReviewerVerdict(
+	ctx context.Context,
+	workspace string,
+	raw []byte,
+	expected ReviewerExpectation,
+) ([]ReviewerVerdict, error) {
+	if err := validateReviewerVerdictExpectation(expected); err != nil {
+		return nil, err
+	}
 	if !utf8.Valid(raw) {
 		return nil, errors.New("review verdict: JSON is not valid UTF-8")
 	}
-	body := bytes.TrimSpace(raw)
-	if len(body) == 0 {
+	encoded := bytes.TrimSpace(raw)
+	if len(encoded) == 0 {
 		return nil, errors.New("review verdict: empty JSON")
 	}
-	if body[0] == '{' {
-		var envelope ReviewerPayload
-		if err := decodeReviewFixStrictJSON(body, &envelope); err != nil {
-			return nil, fmt.Errorf("review verdict envelope: %w", err)
-		}
-		if envelope.ReviewID != expected.ReviewID ||
-			envelope.SubjectID != expected.SubjectID ||
-			envelope.CandidateHeadOrTreeOID != expected.CandidateHeadOrTreeOID {
-			return nil, errors.New("review verdict: envelope does not match caller-authoritative expectation")
-		}
-		if strings.TrimSpace(envelope.Body) == "" {
-			return nil, errors.New("review verdict: caller-bound envelope body is required")
-		}
-		if err := validateReviewVerdictEnvelopeScope(envelope, expected); err != nil {
-			return nil, err
-		}
-		body = []byte(envelope.Body)
-		if !utf8.Valid(body) {
-			return nil, errors.New("review verdict: envelope body is not valid UTF-8")
-		}
+	if encoded[0] != '{' {
+		return nil, errors.New("review verdict: caller-bound envelope is required")
 	}
+	var envelope ReviewerPayload
+	if err := decodeReviewFixStrictJSON(encoded, &envelope); err != nil {
+		return nil, fmt.Errorf("review verdict envelope: %w", err)
+	}
+	if strings.TrimSpace(envelope.Body) == "" {
+		return nil, errors.New("review verdict: caller-bound envelope body is required")
+	}
+	if err := ValidateReviewerPayloadPreflight(ctx, workspace, expected, envelope); err != nil {
+		return nil, fmt.Errorf("review verdict: caller-bound payload: %w", err)
+	}
+	return validateReviewerVerdictBody([]byte(envelope.Body), expected)
+}
 
+func validateReviewerVerdictBody(raw []byte, expected ReviewerExpectation) ([]ReviewerVerdict, error) {
+	if !utf8.Valid(raw) {
+		return nil, errors.New("review verdict: body is not valid UTF-8")
+	}
+	body := bytes.TrimSpace(raw)
+	if len(body) == 0 {
+		return nil, errors.New("review verdict: body is empty")
+	}
 	var wire []reviewerVerdictWire
 	if err := decodeReviewFixStrictJSON(body, &wire); err != nil {
 		return validateReviewerLeafOutput(body, expected)
 	}
 	if wire == nil {
 		return nil, errors.New("review verdict: top-level array is required")
+	}
+	if len(wire) == 0 {
+		return validateReviewerLeafOutput(body, expected)
 	}
 	verdicts := make([]ReviewerVerdict, len(wire))
 	seenPersonas := make(map[string]bool, len(wire))
@@ -210,17 +224,8 @@ func validateReviewerLeafOutput(body []byte, expected ReviewerExpectation) ([]Re
 		return nil, errors.New("review verdict: top-level array is required")
 	}
 	persona := strings.TrimSpace(expected.Persona)
-	if persona == "" {
-		persona = "adversarial-leaf"
-	}
 	reviewPass := expected.ReviewPass
-	if reviewPass < 1 {
-		reviewPass = 1
-	}
-	scopeMode := expected.ScopeMode
-	if scopeMode == "" {
-		scopeMode = "full_branch"
-	}
+	scopeMode := strings.TrimSpace(expected.ScopeMode)
 	findings := make([]ReviewerVerdictFinding, 0, len(leaf))
 	blocking := false
 	seen := map[string]bool{}
@@ -240,6 +245,9 @@ func validateReviewerLeafOutput(body []byte, expected ReviewerExpectation) ([]Re
 		}
 		if summary == "" {
 			return nil, fmt.Errorf("review verdict: leaf entry %d requires finding or issue", index)
+		}
+		if item.C1InScope == nil {
+			return nil, fmt.Errorf("review verdict: leaf entry %d requires c1_in_scope", index)
 		}
 		name, ok := reviewFixCanonicalPath(item.File)
 		if !ok {
@@ -270,13 +278,12 @@ func validateReviewerLeafOutput(body []byte, expected ReviewerExpectation) ([]Re
 			return nil, fmt.Errorf("review verdict: duplicate leaf finding id %q", id)
 		}
 		seen[id] = true
-		c1 := false
 		findings = append(findings, ReviewerVerdictFinding{
 			ID:          id,
 			Severity:    severity,
 			File:        name,
 			LineRange:   lineRange,
-			C1InScope:   &c1,
+			C1InScope:   item.C1InScope,
 			Summary:     summary,
 			Remediation: strings.TrimSpace(item.Fix),
 			OwnedPaths:  canonicalOwned,
@@ -316,6 +323,24 @@ func normalizeReviewerLeafSeverity(raw string) string {
 	}
 }
 
+func validateReviewerVerdictExpectation(expected ReviewerExpectation) error {
+	if strings.TrimSpace(expected.Persona) == "" {
+		return errors.New("review verdict: caller-authoritative persona is required")
+	}
+	if expected.ReviewPass < 1 {
+		return errors.New("review verdict: caller-authoritative review_pass must be 1-based")
+	}
+	if expected.FixCyclesCompleted < 0 {
+		return errors.New("review verdict: caller-authoritative fix_cycles_completed must be zero or greater")
+	}
+	switch strings.TrimSpace(expected.ScopeMode) {
+	case "full_branch", "delta":
+	default:
+		return fmt.Errorf("review verdict: caller-authoritative scope_mode %q is unsupported", expected.ScopeMode)
+	}
+	return nil
+}
+
 func normalizeReviewerVerdict(item reviewerVerdictWire, expected ReviewerExpectation) (ReviewerVerdict, error) {
 	if item.SchemaVersion == nil || item.Persona == nil || item.ReviewPass == nil ||
 		item.FixCyclesCompleted == nil || item.ACKHeadSHA == nil || item.ScopeMode == nil ||
@@ -329,11 +354,21 @@ func normalizeReviewerVerdict(item reviewerVerdictWire, expected ReviewerExpecta
 	if persona == "" {
 		return ReviewerVerdict{}, errors.New("persona is required")
 	}
+	expectedPersona := strings.TrimSpace(expected.Persona)
+	if persona != expectedPersona {
+		return ReviewerVerdict{}, fmt.Errorf("persona %q does not match caller-authoritative persona %q", persona, expectedPersona)
+	}
 	if *item.ReviewPass < 1 {
 		return ReviewerVerdict{}, fmt.Errorf("review_pass %d must be 1-based", *item.ReviewPass)
 	}
+	if *item.ReviewPass != expected.ReviewPass {
+		return ReviewerVerdict{}, fmt.Errorf("review_pass %d does not match caller-authoritative review_pass %d", *item.ReviewPass, expected.ReviewPass)
+	}
 	if *item.FixCyclesCompleted < 0 {
 		return ReviewerVerdict{}, fmt.Errorf("fix_cycles_completed %d must be zero or greater", *item.FixCyclesCompleted)
+	}
+	if *item.FixCyclesCompleted != expected.FixCyclesCompleted {
+		return ReviewerVerdict{}, fmt.Errorf("fix_cycles_completed %d does not match caller-authoritative fix_cycles_completed %d", *item.FixCyclesCompleted, expected.FixCyclesCompleted)
 	}
 	if len(*item.ACKHeadSHA) != 40 || !reviewGovValidFullOID(*item.ACKHeadSHA) {
 		return ReviewerVerdict{}, fmt.Errorf("ack_head_sha %q is not a full 40-character OID", *item.ACKHeadSHA)
@@ -345,6 +380,10 @@ func normalizeReviewerVerdict(item reviewerVerdictWire, expected ReviewerExpecta
 	case "full_branch", "delta":
 	default:
 		return ReviewerVerdict{}, fmt.Errorf("scope_mode %q is unsupported", *item.ScopeMode)
+	}
+	expectedScopeMode := strings.TrimSpace(expected.ScopeMode)
+	if *item.ScopeMode != expectedScopeMode {
+		return ReviewerVerdict{}, fmt.Errorf("scope_mode %q does not match caller-authoritative scope_mode %q", *item.ScopeMode, expectedScopeMode)
 	}
 	switch *item.Verdict {
 	case "PASS", "FAIL":
@@ -415,34 +454,6 @@ func normalizeReviewerVerdict(item reviewerVerdictWire, expected ReviewerExpecta
 	}, nil
 }
 
-func validateReviewVerdictEnvelopeScope(payload ReviewerPayload, expected ReviewerExpectation) error {
-	reads, err := reviewGovCanonicalPathSet(payload.ReadPaths)
-	if err != nil {
-		return fmt.Errorf("review verdict envelope read paths: %w", err)
-	}
-	required, err := reviewGovCanonicalPathSet(expected.AssignedRequiredPaths)
-	if err != nil {
-		return fmt.Errorf("review verdict expected required paths: %w", err)
-	}
-	allowed, err := reviewGovCanonicalPathSet(expected.AllowedScopePaths)
-	if err != nil {
-		return fmt.Errorf("review verdict expected allowed paths: %w", err)
-	}
-	readSet := reviewGovStringSet(reads)
-	allowedSet := reviewGovStringSet(allowed)
-	for _, name := range reads {
-		if !allowedSet[name] {
-			return fmt.Errorf("review verdict envelope read path %q is outside caller-authoritative scope", name)
-		}
-	}
-	for _, name := range required {
-		if !readSet[name] {
-			return fmt.Errorf("review verdict envelope omitted required path %q", name)
-		}
-	}
-	return nil
-}
-
 // PlanReviewFixes deterministically groups blocking findings into disjoint,
 // dependency-ordered remediation waves.
 func PlanReviewFixes(
@@ -462,6 +473,10 @@ func PlanReviewFixes(
 	pathOwners := map[string][]string{}
 	severityOrder := map[string]int{"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 	allIDs := map[string]bool{}
+	workspaceRoot := "."
+	if len(workspaceRoots) > 0 && strings.TrimSpace(workspaceRoots[0]) != "" {
+		workspaceRoot = workspaceRoots[0]
+	}
 	for index := range findings {
 		finding := findings[index]
 		if finding.ID == "" {
@@ -482,6 +497,15 @@ func PlanReviewFixes(
 			return ReviewFixDAG{}, fmt.Errorf("review fix DAG: finding %q owned paths: %w", finding.ID, err)
 		}
 		finding.OwnedPaths = paths
+		for _, ownedPath := range paths {
+			if !reviewFixPhysicalPathContained(workspaceRoot, ownedPath) {
+				return ReviewFixDAG{}, fmt.Errorf(
+					"review fix DAG: finding %q owned path %q resolves outside the workspace root",
+					finding.ID,
+					ownedPath,
+				)
+			}
+		}
 		if !*finding.C1InScope || (finding.Severity != "P0" && finding.Severity != "P1") {
 			continue
 		}
@@ -507,10 +531,6 @@ func PlanReviewFixes(
 				return ReviewFixDAG{}, fmt.Errorf("review fix DAG: finding %q depends on unknown blocking finding %q", id, dependency)
 			}
 		}
-	}
-	workspaceRoot := "."
-	if len(workspaceRoots) > 0 && strings.TrimSpace(workspaceRoots[0]) != "" {
-		workspaceRoot = workspaceRoots[0]
 	}
 	nodeIDs := append([]string(nil), order...)
 	for index, leftID := range nodeIDs {
@@ -705,6 +725,8 @@ func reviewFixPhysicalPath(workspaceRoot, relative string) string {
 	for {
 		if _, err := os.Lstat(existing); err == nil {
 			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return ""
 		}
 		parent := filepath.Dir(existing)
 		if parent == existing {
@@ -719,6 +741,33 @@ func reviewFixPhysicalPath(workspaceRoot, relative string) string {
 	}
 	parts := append([]string{resolved}, suffix...)
 	return filepath.Clean(filepath.Join(parts...))
+}
+
+func reviewFixPhysicalPathContained(workspaceRoot, relative string) bool {
+	rootAbs, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return false
+	}
+	rootPhysical, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil {
+		return false
+	}
+	ownedPhysical := reviewFixPhysicalPath(workspaceRoot, relative)
+	if ownedPhysical == "" {
+		return false
+	}
+	ambiguousLinks, err := reviewFixRegularFileHasAmbiguousLinks(ownedPhysical)
+	if err != nil || ambiguousLinks {
+		return false
+	}
+	relativeToRoot, err := filepath.Rel(rootPhysical, ownedPhysical)
+	if err != nil {
+		return false
+	}
+	return relativeToRoot == "." ||
+		(relativeToRoot != ".." &&
+			!strings.HasPrefix(relativeToRoot, ".."+string(filepath.Separator)) &&
+			!filepath.IsAbs(relativeToRoot))
 }
 
 // WriteReviewCycleReceipt durably records shipment review-cycle continuity.

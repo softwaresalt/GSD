@@ -220,15 +220,23 @@ P-011 Carry-forward commit handling and the P-021 capture-only exception remain 
    or push.
    Before dispatch, capture an attributable pre-wave tracked-and-untracked snapshot,
    bind worker identities to node IDs and complete `owned_paths`,
-   record tracked state and hashes, and enumerate untracked paths with
-   `git ls-files --others --exclude-standard`, then hash each enumerated
-   untracked file. After dispatch completes or any worker fails,
+   record tracked state and hashes, enumerate visible untracked paths with
+   `git ls-files --others --exclude-standard`, and enumerate ignored untracked
+   paths with `git ls-files --others --ignored --exclude-standard`; hash the
+   exact file contents at every enumerated regular-file path and snapshot the
+   target of every enumerated symlink. Do not broadly scan ignored trees.
+   After dispatch completes or any worker fails,
    cancel, drain, and join every worker and record its terminal
    result. Only after all workers are terminal does Ship compare
-   `git diff --name-only` and the current untracked set from
-   `git ls-files --others --exclude-standard` against the pre-wave snapshot and
-   wave `owned_paths`, then Ship alone runs consolidated verification, the
-   Post-Fix Delta Check, and one consolidated commit. Unexpected paths are a hard containment
+   `git diff --name-only` and both current untracked sets from
+   `git ls-files --others --exclude-standard` and
+   `git ls-files --others --ignored --exclude-standard` against the pre-wave
+   snapshot and wave `owned_paths`; compare the current contents of every
+   pre-existing enumerated untracked or ignored path as well as newly enumerated
+   paths, so content changes to existing untracked/ignored files cannot evade
+   containment. Then Ship alone runs consolidated verification, the Post-Fix
+   Delta Check, and one consolidated commit. Unexpected paths or unexpected
+   content changes are a hard containment
    failure, and uncertain or overlapping writes are rejected for replanning by
    `plan-fixes`. Never contain, verify, stage, or commit while a worker remains
    live.

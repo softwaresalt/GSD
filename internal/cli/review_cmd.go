@@ -35,7 +35,7 @@ const ReviewUsage = `gsd review {harvest-pr,escape-prompt,graduate,prepare-packe
   gsd review escape-prompt [--since <ref>] [--files <csv>] [--changed <csv>] [--max-tokens 150] [--workspace <path>] [--format toon|json|text]
   gsd review graduate [--threshold 3] [--apply] [--workspace <path>] [--format toon|json|text]
   gsd review prepare-packet --base <ref> [--head <ref>|HEAD] [--last-reviewed-head <ref>] --review-pass <n> [--fix-cycles-completed <n>] [--phase <phase>] [--shipment <id> --subject <id>] [--workspace <path>] [--format toon|json|text]
-  gsd review validate-verdict --input-json <path> --review-id <id> --subject <id> --candidate-head <40-hex> --assigned-paths <csv> --allowed-paths <csv> [--persona <name>] [--review-pass <n>] [--fix-cycles-completed <n>] [--scope-mode <mode>] [--deleted-paths <csv>] [--workspace <path>] [--format toon|json|text]
+  gsd review validate-verdict --input-json <path> --review-id <id> --subject <id> --candidate-head <40-hex> --persona <name> --review-pass <n> --fix-cycles-completed <n> --scope-mode <mode> --assigned-paths <csv> --allowed-paths <csv> [--deleted-paths <csv>] [--workspace <path>] [--format toon|json|text]
   gsd review record-cycle --shipment <id> --input-json <path> [--workspace <path>] [--format toon|json|text]
   gsd review plan-fixes --input-json <path> [--max-workers 3] [--workspace <path>] [--format toon|json|text]
 `
@@ -233,8 +233,10 @@ func runReviewValidateVerdict(args []string, stdout, stderr io.Writer) int {
 	}
 	workspace := reviewWorkspace(values)
 	if values["--input-json"] == "" || values["--review-id"] == "" ||
-		values["--subject"] == "" || values["--candidate-head"] == "" {
-		writeln(stderr, "review validate-verdict requires --input-json, --review-id, --subject, and --candidate-head")
+		values["--subject"] == "" || values["--candidate-head"] == "" ||
+		values["--persona"] == "" || values["--review-pass"] == "" ||
+		values["--fix-cycles-completed"] == "" || values["--scope-mode"] == "" {
+		writeln(stderr, "review validate-verdict requires --input-json, --review-id, --subject, --candidate-head, --persona, --review-pass, --fix-cycles-completed, and --scope-mode")
 		return 2
 	}
 	raw, err := reviewReadInput(workspace, values["--input-json"])
@@ -242,17 +244,17 @@ func runReviewValidateVerdict(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "read review verdict: %v\n", err)
 		return 1
 	}
-	reviewPass, err := reviewIntegerOption(values, "--review-pass", 1)
+	reviewPass, err := strconv.Atoi(values["--review-pass"])
 	if err != nil || reviewPass < 1 {
 		writeln(stderr, "--review-pass must be a positive integer")
 		return 2
 	}
-	fixCycles, err := reviewIntegerOption(values, "--fix-cycles-completed", 0)
+	fixCycles, err := strconv.Atoi(values["--fix-cycles-completed"])
 	if err != nil || fixCycles < 0 {
 		writeln(stderr, "--fix-cycles-completed must be zero or greater")
 		return 2
 	}
-	verdicts, err := reviewValidateVerdictCommand(raw, ops.ReviewerExpectation{
+	verdicts, err := reviewValidateVerdictCommand(context.Background(), workspace, raw, ops.ReviewerExpectation{
 		ReviewID:               values["--review-id"],
 		SubjectID:              values["--subject"],
 		CandidateHeadOrTreeOID: values["--candidate-head"],
@@ -383,8 +385,13 @@ func reviewPreparePacketCommand(
 	return ops.PrepareReviewPacket(ctx, workspace, provider, opts)
 }
 
-func reviewValidateVerdictCommand(raw []byte, expected ops.ReviewerExpectation) ([]ops.ReviewerVerdict, error) {
-	return ops.ValidateReviewerVerdict(raw, expected)
+func reviewValidateVerdictCommand(
+	ctx context.Context,
+	workspace string,
+	raw []byte,
+	expected ops.ReviewerExpectation,
+) ([]ops.ReviewerVerdict, error) {
+	return ops.ValidateReviewerVerdict(ctx, workspace, raw, expected)
 }
 
 func reviewRecordCycleCommand(
@@ -495,11 +502,15 @@ func reviewDocsOnlyTierB(workspace, baseOID, headOID string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("resolve docs-only head: %w", err)
 	}
+	mergeBase, err := reviewGitMergeBase(ctx, workspace, base, head)
+	if err != nil {
+		return false, fmt.Errorf("resolve docs-only merge base: %w", err)
+	}
 	roots, err := ops.ResolveReviewProseRoots(workspace)
 	if err != nil {
 		return false, err
 	}
-	changes, err := reviewCommittedChanges(ctx, workspace, base, head)
+	changes, err := reviewCommittedChanges(ctx, workspace, mergeBase, head)
 	if err != nil {
 		return false, err
 	}
@@ -519,6 +530,30 @@ func reviewDocsOnlyTierB(workspace, baseOID, headOID string) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+func reviewGitMergeBase(ctx context.Context, workspace, leftOID, rightOID string) (string, error) {
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{"git"},
+		Argv: []string{
+			"git", "--no-optional-locks", "merge-base", leftOID, rightOID,
+		},
+		Dir:            workspace,
+		Env:            gates.SanitizedGitEnv(),
+		MaxOutputBytes: 64 << 10,
+		WorkspaceRoot:  workspace,
+	})
+	if err != nil {
+		return "", err
+	}
+	if result.ExitCode != 0 {
+		return "", fmt.Errorf("git merge-base exited %d", result.ExitCode)
+	}
+	oid := strings.TrimSpace(string(result.Stdout))
+	if !workflowHex40.MatchString(oid) {
+		return "", errors.New("git merge-base did not return one full OID")
+	}
+	return oid, nil
 }
 
 func reviewGitAncestor(ctx context.Context, workspace, ancestorOID, descendantOID string) (bool, error) {

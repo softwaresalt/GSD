@@ -23,6 +23,10 @@ import (
 // be exercised against a real executable without any shell.
 func TestMain(m *testing.M) {
 	if os.Getenv("GSD_OPS_EXEC_HELPER") == "1" {
+		if os.Getenv("GSD_OPS_EXEC_GIT_NOT_REPOSITORY") == "1" {
+			_, _ = os.Stderr.WriteString("fatal: not a git repository (or any of the parent directories): .git\n")
+			os.Exit(128)
+		}
 		if os.Getenv("GSD_OPS_EXEC_GRANDCHILD") == "1" {
 			deadline := time.Now().Add(7 * time.Second)
 			for time.Now().Before(deadline) {

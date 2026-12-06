@@ -3,6 +3,7 @@ package ops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -33,11 +34,15 @@ func TestReviewFixDAGMarkersAreUnique(t *testing.T) {
 }
 
 func TestValidateReviewerVerdict(t *testing.T) {
-	head := strings.Repeat("a", 40)
+	workspace, head := setupReviewerVerdictGitFixture(t, "internal/ops/reviewfixdag.go")
 	expected := ReviewerExpectation{
 		ReviewID:               "review-u2",
 		SubjectID:              "246-F",
 		CandidateHeadOrTreeOID: head,
+		Persona:                "Correctness Reviewer",
+		ReviewPass:             2,
+		FixCyclesCompleted:     1,
+		ScopeMode:              "delta",
 		AssignedRequiredPaths:  []string{"internal/ops/reviewfixdag.go"},
 		AllowedScopePaths:      []string{"internal/ops/reviewfixdag.go"},
 	}
@@ -63,7 +68,12 @@ func TestValidateReviewerVerdict(t *testing.T) {
 
 	var got []ReviewerVerdict
 	requireReviewFixDAGImplementation(t, reviewVerdictMarker, func() {
-		got, err = ValidateReviewerVerdict(validRaw, expected)
+		_, err = ValidateReviewerVerdict(context.Background(), workspace, validRaw, expected)
+		if err == nil {
+			t.Fatal("raw verdict array bypassed caller payload authentication")
+		}
+		envelope := authenticatedReviewerVerdictEnvelope(t, workspace, expected, validRaw)
+		got, err = ValidateReviewerVerdict(context.Background(), workspace, envelope, expected)
 	})
 	if err != nil {
 		t.Fatalf("%s: valid verdict rejected: %v", reviewVerdictMarker, err)
@@ -71,20 +81,19 @@ func TestValidateReviewerVerdict(t *testing.T) {
 	if !reflect.DeepEqual(got, []ReviewerVerdict{valid}) {
 		t.Fatalf("%s: normalized verdict=%#v, want %#v", reviewVerdictMarker, got, []ReviewerVerdict{valid})
 	}
-
-	envelopeRaw, err := json.Marshal(ReviewerPayload{
-		ReviewID:               expected.ReviewID,
-		SubjectID:              expected.SubjectID,
-		CandidateHeadOrTreeOID: expected.CandidateHeadOrTreeOID,
-		ReadPaths:              expected.AssignedRequiredPaths,
-		LeafDepth:              1,
-		Body:                   string(validRaw),
-	})
+	authenticated := authenticatedReviewerVerdictEnvelope(t, workspace, expected, validRaw)
+	var synthetic ReviewerPayload
+	if err := json.Unmarshal(authenticated, &synthetic); err != nil {
+		t.Fatal(err)
+	}
+	synthetic.SourceFingerprint = strings.Repeat("c", 64)
+	synthetic.ACK = "ACK:" + expected.ReviewID + ":" + synthetic.SourceFingerprint
+	syntheticRaw, err := json.Marshal(synthetic)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err = ValidateReviewerVerdict(envelopeRaw, expected); err != nil || len(got) != 1 {
-		t.Fatalf("%s: caller-bound envelope rejected: %#v %v", reviewVerdictMarker, got, err)
+	if _, err := ValidateReviewerVerdict(context.Background(), workspace, syntheticRaw, expected); err == nil {
+		t.Fatalf("%s: synthetic fingerprint and ACK envelope was admitted", reviewVerdictMarker)
 	}
 
 	missingScope := valid
@@ -103,29 +112,128 @@ func TestValidateReviewerVerdict(t *testing.T) {
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ValidateReviewerVerdict(tc.raw, expected); err == nil {
+			envelope := authenticatedReviewerVerdictEnvelope(t, workspace, expected, tc.raw)
+			if _, err := ValidateReviewerVerdict(context.Background(), workspace, envelope, expected); err == nil {
 				t.Fatalf("%s: accepted %s", reviewVerdictMarker, tc.name)
 			}
 
-			leaf := []byte(`[
-				{"file":"internal/ops/reviewfixdag.go","line":17,"severity":"P1","autofix_class":"safe_auto","category":"correctness","finding":"leaf blocker"}
-			]`)
-			leafVerdicts, err := ValidateReviewerVerdict(leaf, ReviewerExpectation{
-				ReviewID:               expected.ReviewID,
-				SubjectID:              expected.SubjectID,
-				CandidateHeadOrTreeOID: head,
-				Persona:                "Correctness Reviewer",
-				ReviewPass:             2,
-				FixCyclesCompleted:     1,
-				ScopeMode:              "delta",
-				AllowedScopePaths:      expected.AllowedScopePaths,
-			})
-			if err != nil || len(leafVerdicts) != 1 || leafVerdicts[0].Verdict != "FAIL" ||
-				leafVerdicts[0].Findings[0].Summary != "leaf blocker" ||
-				leafVerdicts[0].Findings[0].Severity != "P1" {
-				t.Fatalf("%s: adversarial leaf output rejected: %#v %v", reviewVerdictMarker, leafVerdicts, err)
+		})
+	}
+}
+
+func TestValidateReviewerVerdictRequiresAuthenticatedLeafEnvelope(t *testing.T) {
+	workspace, head := setupReviewerVerdictGitFixture(t, "internal/ops/reviewfixdag.go")
+	expected := ReviewerExpectation{
+		ReviewID:               "review-u2",
+		SubjectID:              "246-F",
+		CandidateHeadOrTreeOID: head,
+		Persona:                "Correctness Reviewer",
+		ReviewPass:             2,
+		FixCyclesCompleted:     1,
+		ScopeMode:              "delta",
+		AssignedRequiredPaths:  []string{"internal/ops/reviewfixdag.go"},
+		AllowedScopePaths:      []string{"internal/ops/reviewfixdag.go"},
+	}
+	leaf := []byte(`[
+		{"file":"internal/ops/reviewfixdag.go","line":17,"severity":"P1","c1_in_scope":true,"finding":"leaf blocker"}
+	]`)
+	if _, err := ValidateReviewerVerdict(context.Background(), workspace, leaf, expected); err == nil {
+		t.Fatal("raw caller-bound leaf output was admitted")
+	}
+	if _, err := ValidateReviewerVerdict(context.Background(), workspace, []byte(`[]`), expected); err == nil {
+		t.Fatal("raw empty leaf output was admitted as PASS")
+	}
+
+	envelope := authenticatedReviewerVerdictEnvelope(t, workspace, expected, leaf)
+	verdicts, err := ValidateReviewerVerdict(context.Background(), workspace, envelope, expected)
+	if err != nil {
+		t.Fatalf("authenticated leaf rejected: %v", err)
+	}
+	if len(verdicts) != 1 || verdicts[0].Findings[0].C1InScope == nil || !*verdicts[0].Findings[0].C1InScope {
+		t.Fatalf("leaf C1 scope was not preserved: %#v", verdicts)
+	}
+
+	envelope = authenticatedReviewerVerdictEnvelope(t, workspace, expected, []byte(`[]`))
+	verdicts, err = ValidateReviewerVerdict(context.Background(), workspace, envelope, expected)
+	if err != nil || len(verdicts) != 1 || verdicts[0].Verdict != "PASS" {
+		t.Fatalf("authenticated empty leaf pass=%#v err=%v", verdicts, err)
+	}
+}
+
+func TestValidateReviewerVerdictRejectsCallerMetadataMismatch(t *testing.T) {
+	workspace, head := setupReviewerVerdictGitFixture(t, "internal/ops/reviewfixdag.go")
+	expected := ReviewerExpectation{
+		ReviewID:               "review-u2",
+		SubjectID:              "246-F",
+		CandidateHeadOrTreeOID: head,
+		Persona:                "Correctness Reviewer",
+		ReviewPass:             2,
+		FixCyclesCompleted:     1,
+		ScopeMode:              "delta",
+		AssignedRequiredPaths:  []string{"internal/ops/reviewfixdag.go"},
+		AllowedScopePaths:      []string{"internal/ops/reviewfixdag.go"},
+	}
+	valid := ReviewerVerdict{
+		SchemaVersion:      ReviewFixDAGSchemaVersion,
+		Persona:            expected.Persona,
+		ReviewPass:         expected.ReviewPass,
+		FixCyclesCompleted: expected.FixCyclesCompleted,
+		ACKHeadSHA:         expected.CandidateHeadOrTreeOID,
+		ScopeMode:          expected.ScopeMode,
+		Verdict:            "PASS",
+		Findings:           []ReviewerVerdictFinding{},
+	}
+	tests := []struct {
+		name   string
+		mutate func(*ReviewerVerdict)
+	}{
+		{"persona", func(verdict *ReviewerVerdict) { verdict.Persona = "Security Reviewer" }},
+		{"review pass", func(verdict *ReviewerVerdict) { verdict.ReviewPass++ }},
+		{"fix cycles completed", func(verdict *ReviewerVerdict) { verdict.FixCyclesCompleted++ }},
+		{"scope mode", func(verdict *ReviewerVerdict) { verdict.ScopeMode = "full_branch" }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mismatched := valid
+			tc.mutate(&mismatched)
+			body, err := json.Marshal([]ReviewerVerdict{mismatched})
+			if err != nil {
+				t.Fatal(err)
+			}
+			envelope := authenticatedReviewerVerdictEnvelope(t, workspace, expected, body)
+			if _, err := ValidateReviewerVerdict(context.Background(), workspace, envelope, expected); err == nil {
+				t.Fatalf("accepted caller metadata mismatch for %s", tc.name)
 			}
 		})
+	}
+
+	t.Run("zero fix cycles completed", func(t *testing.T) {
+		zeroExpected := expected
+		zeroExpected.FixCyclesCompleted = 0
+		verdict := valid
+		verdict.FixCyclesCompleted = 1
+		body, err := json.Marshal([]ReviewerVerdict{verdict})
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelope := authenticatedReviewerVerdictEnvelope(t, workspace, zeroExpected, body)
+		if _, err := ValidateReviewerVerdict(context.Background(), workspace, envelope, zeroExpected); err == nil {
+			t.Fatal("accepted mismatch against populated zero fix_cycles_completed")
+		}
+	})
+}
+
+func TestValidateReviewerVerdictRejectsLegacyUnboundLeafCompatibility(t *testing.T) {
+	leaf := []byte(`[
+		{"file":"internal/ops/reviewfixdag.go","line":17,"severity":"P2","c1_in_scope":false,"finding":"leaf advisory"}
+	]`)
+	_, err := ValidateReviewerVerdict(context.Background(), t.TempDir(), leaf, ReviewerExpectation{
+		ReviewID: "review-u2", SubjectID: "246-F", CandidateHeadOrTreeOID: strings.Repeat("a", 40),
+		Persona: "Correctness Reviewer", ReviewPass: 1, ScopeMode: "delta",
+		AllowedScopePaths: []string{"internal/ops/reviewfixdag.go"},
+	})
+	if err == nil {
+		t.Fatal("legacy unbound leaf compatibility was admitted")
 	}
 }
 
@@ -227,6 +335,108 @@ func TestPlanReviewFixes(t *testing.T) {
 			t.Fatalf("%s: symlinked-directory alias overlap was accepted", reviewFixDAGMarker)
 		}
 	}
+}
+
+func TestPlanReviewFixesRejectsOwnedSymlinkOutsideWorkspace(t *testing.T) {
+	yes := true
+	tests := []struct {
+		name  string
+		setup func(*testing.T, string, string) string
+	}{
+		{
+			name: "directory",
+			setup: func(t *testing.T, link, target string) string {
+				t.Helper()
+				if err := os.Symlink(target, link); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+				return "escape/new.go"
+			},
+		},
+		{
+			name: "file",
+			setup: func(t *testing.T, link, target string) string {
+				t.Helper()
+				outsideFile := filepath.Join(target, "outside.go")
+				if err := os.WriteFile(outsideFile, []byte("package outside\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outsideFile, link); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+				return "escape.go"
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			outside := t.TempDir()
+			link := filepath.Join(workspace, map[string]string{"directory": "escape", "file": "escape.go"}[tc.name])
+			ownedPath := tc.setup(t, link, outside)
+			_, err := PlanReviewFixes([]ReviewFixFinding{{
+				ID: "F-1", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{ownedPath},
+			}}, nil, 3, workspace)
+			if err == nil {
+				t.Fatal("owned path resolving outside the workspace was accepted")
+			}
+			if !strings.Contains(err.Error(), "resolves outside the workspace root") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestPlanReviewFixesRejectsOwnedHardlinkAmbiguity(t *testing.T) {
+	yes := true
+	workspace := t.TempDir()
+	owned := filepath.Join(workspace, "owned.go")
+	if err := os.WriteFile(owned, []byte("package owned\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("outside alias", func(t *testing.T) {
+		outside := filepath.Join(t.TempDir(), "outside.go")
+		if err := os.Link(owned, outside); err != nil {
+			t.Skipf("hardlinks unavailable: %v", err)
+		}
+		_, err := PlanReviewFixes([]ReviewFixFinding{{
+			ID: "F-1", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"owned.go"},
+		}}, nil, 3, workspace)
+		if err == nil {
+			t.Fatal("single owned regular file with an outside hardlink alias was accepted")
+		}
+	})
+
+	t.Run("in-root alias overlap", func(t *testing.T) {
+		alias := filepath.Join(workspace, "alias.go")
+		if err := os.Link(owned, alias); err != nil {
+			t.Skipf("hardlinks unavailable: %v", err)
+		}
+		_, err := PlanReviewFixes([]ReviewFixFinding{
+			{ID: "F-1", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"owned.go"}},
+			{ID: "F-2", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"alias.go"}},
+		}, nil, 3, workspace)
+		if err == nil {
+			t.Fatal("overlapping in-root hardlink aliases were accepted")
+		}
+	})
+
+	t.Run("directory link count ignored", func(t *testing.T) {
+		dir := filepath.Join(workspace, "owned-dir")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(workspace, "alias.go")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		_, err := PlanReviewFixes([]ReviewFixFinding{{
+			ID: "F-1", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"owned-dir"},
+		}}, nil, 3, workspace)
+		if err != nil {
+			t.Fatalf("directory link count caused rejection: %v", err)
+		}
+	})
 }
 
 func TestDurableReviewCycleReceipt(t *testing.T) {
@@ -357,6 +567,63 @@ func TestDurableReviewCycleReceipt(t *testing.T) {
 func mustMarshalReviewVerdict(t *testing.T, verdict ReviewerVerdict) []byte {
 	t.Helper()
 	raw, err := json.Marshal([]ReviewerVerdict{verdict})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func setupReviewerVerdictGitFixture(t *testing.T, sourcePath string) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	reviewGovTestRunGit(t, root, "init", "-q")
+	reviewGovTestRunGit(t, root, "config", "user.email", "review@example.invalid")
+	reviewGovTestRunGit(t, root, "config", "user.name", "Review Test")
+	absolute := filepath.Join(root, filepath.FromSlash(sourcePath))
+	if err := os.MkdirAll(filepath.Dir(absolute), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(absolute, []byte("package ops\n\nconst ReviewFixture = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reviewGovTestRunGit(t, root, "add", "--", sourcePath)
+	reviewGovTestRunGit(t, root, "commit", "-q", "-m", "review fixture")
+	return root, strings.TrimSpace(reviewGovTestRunGit(t, root, "rev-parse", "HEAD^{commit}"))
+}
+
+func authenticatedReviewerVerdictEnvelope(
+	t *testing.T,
+	workspace string,
+	expected ReviewerExpectation,
+	body []byte,
+) []byte {
+	t.Helper()
+	paths := append([]string(nil), expected.AssignedRequiredPaths...)
+	sources := make(map[string][]byte, len(paths))
+	files := make([]ReviewerPayloadFile, 0, len(paths))
+	for _, name := range paths {
+		raw, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(name)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources[name] = raw
+		files = append(files, ReviewerPayloadFile{Path: name, RawBytes: raw})
+	}
+	fingerprint, err := ReviewSourceFingerprint(paths, sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(ReviewerPayload{
+		ReviewID:               expected.ReviewID,
+		SubjectID:              expected.SubjectID,
+		CandidateHeadOrTreeOID: expected.CandidateHeadOrTreeOID,
+		ReadPaths:              paths,
+		Files:                  files,
+		LeafDepth:              1,
+		SourceFingerprint:      fingerprint,
+		ACK:                    "ACK:" + expected.ReviewID + ":" + fingerprint,
+		Body:                   string(body),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

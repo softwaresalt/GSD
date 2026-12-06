@@ -33,12 +33,15 @@ Return a JSON array of findings:
   {
     "file": "{{file_path}}",
     "severity": "P0|P1|P2|P3",
+    "c1_in_scope": true,
     "category": "architecture",
     "finding": "Description of the architectural concern",
     "recommendation": "Specific recommendation for improvement"
   }
 ]
 ```
+
+For every finding, set `c1_in_scope` to `true` only when the proposed fix is an exact C1 same-contract-surface completion of the authorized change; set it to `false` otherwise.
 
 ## Severity Guide
 

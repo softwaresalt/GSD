@@ -374,13 +374,33 @@ func TestPrepareReviewPacketPersistsAuthoritativeRoster(t *testing.T) {
 	if !reflect.DeepEqual(persisted, result.RequiredRoster) {
 		t.Fatalf("persisted roster %#v disagrees with result %#v", persisted, result.RequiredRoster)
 	}
-	for _, persona := range []string{"Correctness Reviewer", "Go Reviewer", "rubber-duck"} {
+	for _, persona := range []string{"Go Reviewer", "rubber-duck"} {
 		if !containsRoster(persisted.Personas, persona) {
 			t.Fatalf("prior/latest failure persona %q omitted from %#v", persona, persisted.Personas)
 		}
 	}
+	if containsRoster(persisted.Personas, "Correctness Reviewer") {
+		t.Fatalf("FAILED cycle-1 persona was redispatched in cycle 3: %#v", persisted.Personas)
+	}
 	if _, err := PrepareReviewPacket(context.Background(), repo, nil, options); err != nil {
 		t.Fatalf("sealed packet replacement failed: %v", err)
+	}
+}
+
+func TestReviewPacketCycleTwoDoesNotRedispatchCycleOneFailure(t *testing.T) {
+	roster := reviewPacketCycle2Dispatch(
+		[]string{"Correctness Reviewer", "Security Reviewer", "rubber-duck", "Go Reviewer"},
+		nil,
+		[]ReviewCycleAttestation{{
+			Persona: "Correctness Reviewer", ReviewPass: 1, Verdict: "FAIL",
+		}},
+		2,
+	)
+	if containsRoster(roster, "Correctness Reviewer") {
+		t.Fatalf("cycle-1 FAILED persona redispatched: %v", roster)
+	}
+	if !reflect.DeepEqual(roster, []string{"rubber-duck"}) {
+		t.Fatalf("lean cycle-2 roster=%v, want rubber-duck only", roster)
 	}
 }
 
