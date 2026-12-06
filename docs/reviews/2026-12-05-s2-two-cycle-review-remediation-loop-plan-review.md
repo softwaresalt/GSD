@@ -24,8 +24,6 @@ plan_revision: 2
 verdict: PASS
 ---
 
-## Latest Review Summary
-
 # S2 Plan Review — Two-Cycle Review-Fix Cap & Remediation Interview Loop
 
 ## Latest Review Summary
@@ -48,9 +46,7 @@ verdict: PASS
 
 * `HARVEST_ADMITTED`: `verdict: PASS` at `latest_attempt: 2`, `plan_revision: 2`, `dispatch_mode: multi-agent`, `p0_open: 0`, `p1_open: 0`.
 
-# S2 Plan Review — Two-Cycle Review-Fix Cap & Remediation Interview Loop
-
-## Latest Review Summary
+## Prior Review History
 
 ### Plan Review (Pass 1 — FAIL, Revision 1)
 

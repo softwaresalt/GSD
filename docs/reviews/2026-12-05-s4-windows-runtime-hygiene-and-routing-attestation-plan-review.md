@@ -24,8 +24,6 @@ plan_revision: 2
 verdict: PASS
 ---
 
-## Latest Review Summary
-
 # S4 Plan Review — Windows Runtime Hygiene, Routing Attestation & Polyglot Parity
 
 ## Latest Review Summary
@@ -49,9 +47,7 @@ verdict: PASS
 
 * `HARVEST_ADMITTED`: `verdict: PASS` at `latest_attempt: 2`, `plan_revision: 2`, `dispatch_mode: multi-agent`, `p0_open: 0`, `p1_open: 0`.
 
-# S4 Plan Review — Windows Runtime Hygiene, Routing Attestation & Polyglot Parity
-
-## Latest Review Summary
+## Prior Review History
 
 ### Plan Review (Pass 1 — FAIL, Revision 1)
 
