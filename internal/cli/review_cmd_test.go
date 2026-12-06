@@ -1,12 +1,351 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/softwaresalt/GSD/internal/ops"
 )
+
+const (
+	reviewPreparePacketMarker = "246.004-T:TestReviewPreparePacketCommand"
+	reviewValidateMarker      = "246.004-T:TestReviewValidateVerdictCommand"
+	reviewRecordCycleMarker   = "246.004-T:TestReviewRecordCycleCommand"
+	reviewPlanFixesMarker     = "246.004-T:TestReviewPlanFixesCommand"
+	reviewCycle2ProofMarker   = "246.004-T:TestReviewCycle2LoadsAuthenticatedProof"
+	reviewDocsOnlyMarker      = "246.004-T:TestReviewDocsOnlyTierBDerivesFromCommittedTree"
+)
+
+var reviewCLIRosterMarkers = []string{
+	reviewPreparePacketMarker,
+	reviewValidateMarker,
+	reviewRecordCycleMarker,
+	reviewPlanFixesMarker,
+	reviewCycle2ProofMarker,
+	reviewDocsOnlyMarker,
+}
+
+func TestReviewCLIRosterMarkersAreUnique(t *testing.T) {
+	seen := make(map[string]bool, len(reviewCLIRosterMarkers))
+	for _, marker := range reviewCLIRosterMarkers {
+		if seen[marker] {
+			t.Fatalf("246.004-T:TestReviewCLIRosterMarkersAreUnique: duplicate marker %q", marker)
+		}
+		seen[marker] = true
+	}
+}
+
+func TestReviewCommandFormatContract(t *testing.T) {
+	const marker = "246.004-T:TestReviewCommandFormatContract"
+	for _, format := range []string{"toon", "json", "text"} {
+		values, _, err := parseReviewOptions([]string{"--format", format})
+		if err != nil {
+			t.Fatalf("%s: parse format %s: %v", marker, format, err)
+		}
+		if got := reviewFormat(values); got != format {
+			t.Fatalf("%s: format=%q, want %q", marker, got, format)
+		}
+		if !strings.Contains(ReviewUsage, "--format toon|json|text") {
+			t.Fatalf("%s: ReviewUsage omits format contract", marker)
+		}
+	}
+}
+
+func TestReviewPreparePacketCommand(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	if err := os.MkdirAll(filepath.Join(workspace, "internal", "cli"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "base.go"), []byte("package cli\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "base")
+	base := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "base.go"), []byte("package cli\n\nconst prepared = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "head")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	var rc int
+	requireReviewCLIImplementation(t, reviewPreparePacketMarker, func() {
+		var stdout, stderr strings.Builder
+		rc = runReview([]string{
+			"prepare-packet",
+			"--base", base,
+			"--head", head,
+			"--review-pass", "1",
+			"--workspace", workspace,
+			"--format", "json",
+		}, &stdout, &stderr)
+	})
+	if rc != 0 {
+		t.Fatalf("%s: rc=%d", reviewPreparePacketMarker, rc)
+	}
+}
+
+func TestReviewValidateVerdictCommand(t *testing.T) {
+	workspace := t.TempDir()
+	input := `[{` +
+		`"schema_version":"1.0.0","persona":"Correctness Reviewer","review_pass":1,` +
+		`"fix_cycles_completed":0,"ack_head_sha":"` + strings.Repeat("a", 40) + `",` +
+		`"scope_mode":"full_branch","verdict":"PASS","findings":[]}]`
+	writeReviewCLIInput(t, workspace, "verdict.json", input)
+	var rc int
+	requireReviewCLIImplementation(t, reviewValidateMarker, func() {
+		var stdout, stderr strings.Builder
+		rc = runReview([]string{
+			"validate-verdict",
+			"--input-json", "verdict.json",
+			"--review-id", "review-u4",
+			"--subject", "246-F",
+			"--candidate-head", strings.Repeat("a", 40),
+			"--assigned-paths", "internal/cli/review_cmd.go",
+			"--allowed-paths", "internal/cli/review_cmd.go,internal/cli/review_cmd_test.go",
+			"--workspace", workspace,
+			"--format", "toon",
+		}, &stdout, &stderr)
+	})
+	if rc != 0 {
+		t.Fatalf("%s: rc=%d", reviewValidateMarker, rc)
+	}
+}
+
+func TestReviewRecordCycleCommand(t *testing.T) {
+	workspace := t.TempDir()
+	receipt := ops.ReviewCycleReceipt{
+		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+		ShipmentID:          "253-S",
+		SubjectID:           "246-F",
+		BaseOID:             strings.Repeat("a", 40),
+		Cycle1HeadOID:       strings.Repeat("b", 40),
+		DistinctModelRoutes: 3,
+	}
+	raw, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReviewCLIInput(t, workspace, "receipt.json", string(raw))
+	var rc int
+	requireReviewCLIImplementation(t, reviewRecordCycleMarker, func() {
+		var stdout, stderr strings.Builder
+		rc = runReview([]string{
+			"record-cycle",
+			"--shipment", "253-S",
+			"--input-json", "receipt.json",
+			"--workspace", workspace,
+			"--format", "text",
+		}, &stdout, &stderr)
+	})
+	if rc != 0 {
+		t.Fatalf("%s: rc=%d", reviewRecordCycleMarker, rc)
+	}
+}
+
+func TestReviewPlanFixesCommand(t *testing.T) {
+	workspace := t.TempDir()
+	yes := true
+	input := struct {
+		Findings []ops.ReviewFixFinding `json:"findings"`
+		Edges    []ops.ImpactEdge       `json:"impact_edges"`
+	}{
+		Findings: []ops.ReviewFixFinding{{
+			ID:         "U4-1",
+			Severity:   "P1",
+			Summary:    "wire the CLI",
+			C1InScope:  &yes,
+			OwnedPaths: []string{"internal/cli/review_cmd.go", "internal/cli/review_cmd_test.go"},
+		}},
+		Edges: []ops.ImpactEdge{},
+	}
+	raw, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReviewCLIInput(t, workspace, "fixes.json", string(raw))
+	var rc int
+	requireReviewCLIImplementation(t, reviewPlanFixesMarker, func() {
+		var stdout, stderr strings.Builder
+		rc = runReview([]string{
+			"plan-fixes",
+			"--input-json", "fixes.json",
+			"--max-workers", "3",
+			"--workspace", workspace,
+			"--format", "json",
+		}, &stdout, &stderr)
+	})
+	if rc != 0 {
+		t.Fatalf("%s: rc=%d", reviewPlanFixesMarker, rc)
+	}
+}
+
+func TestReviewCycle2LoadsAuthenticatedProof(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	if err := os.MkdirAll(filepath.Join(workspace, "internal", "cli"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "cycle.go"), []byte("package cli\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "base")
+	base := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "cycle.go"), []byte("package cli\n\nconst cycle1 = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "cycle one")
+	cycle1 := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "cycle.go"), []byte("package cli\n\nconst cycle1 = true\nconst cycle2 = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "cycle two")
+	candidate := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	_, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, "253-S", ops.ReviewCycleReceipt{
+		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+		ShipmentID:          "253-S",
+		SubjectID:           "246-F",
+		BaseOID:             base,
+		Cycle1HeadOID:       cycle1,
+		DistinctModelRoutes: 3,
+		FixCommits:          []string{candidate},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var rc int
+	requireReviewCLIImplementation(t, reviewCycle2ProofMarker, func() {
+		var stdout, stderr strings.Builder
+		rc = runReview([]string{
+			"prepare-packet",
+			"--base", base,
+			"--head", candidate,
+			"--last-reviewed-head", cycle1,
+			"--review-pass", "2",
+			"--fix-cycles-completed", "1",
+			"--shipment", "253-S",
+			"--subject", "246-F",
+			"--workspace", workspace,
+			"--format", "json",
+		}, &stdout, &stderr)
+	})
+	if rc != 0 {
+		t.Fatalf("%s: rc=%d", reviewCycle2ProofMarker, rc)
+	}
+}
+
+func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	if err := os.MkdirAll(filepath.Join(workspace, "docs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	guide := filepath.Join(workspace, "docs", "guide.md")
+	if err := os.WriteFile(guide, []byte("# Guide\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "base")
+	base := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	if err := os.WriteFile(guide, []byte("# Guide\n\nUpdated.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "docs change")
+	docsHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	docsOnly := false
+	var err error
+	requireReviewCLIImplementation(t, reviewDocsOnlyMarker, func() {
+		docsOnly, err = reviewDocsOnlyTierB(workspace, base, docsHead)
+	})
+	if err != nil || !docsOnly {
+		t.Fatalf("%s: docs-only authority=%v err=%v", reviewDocsOnlyMarker, docsOnly, err)
+	}
+	routes := []ops.ReviewModelRoute{
+		{RouteID: "one", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
+		{RouteID: "two", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
+	}
+	if _, err := ops.BuildReviewCoverageMatrix(ops.ReviewCoverageRequest{
+		Adversarial:                  true,
+		Cycle:                        1,
+		ChangedFiles:                 []string{"docs/guide.md"},
+		CallerAuthorityModelRoutes:   routes,
+		CallerAuthorityDocsOnlyTierB: docsOnly,
+		CallerAuthoritySubjectID:     "246-F",
+		CallerAuthorityCandidateHead: docsHead,
+		Personas:                     []string{"Evidence Consistency Reviewer", "rubber-duck"},
+	}); err != nil {
+		t.Fatalf("%s: docs-only admission rejected: %v", reviewDocsOnlyMarker, err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(workspace, "internal", "cli"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "code.go"), []byte("package cli\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "docs to code")
+	codeHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	docsOnly, err = reviewDocsOnlyTierB(workspace, base, codeHead)
+	if err != nil {
+		t.Fatalf("%s: code transition authority: %v", reviewDocsOnlyMarker, err)
+	}
+	if docsOnly {
+		t.Fatalf("%s: docs-to-code transition retained Tier B authority", reviewDocsOnlyMarker)
+	}
+	_, err = ops.BuildReviewCoverageMatrix(ops.ReviewCoverageRequest{
+		Adversarial:                  true,
+		Cycle:                        1,
+		ChangedFiles:                 []string{"docs/guide.md", "internal/cli/code.go"},
+		CallerAuthorityModelRoutes:   routes,
+		CallerAuthorityDocsOnlyTierB: docsOnly,
+		CallerAuthoritySubjectID:     "246-F",
+		CallerAuthorityCandidateHead: codeHead,
+		Personas:                     []string{"Correctness Reviewer", "Security Reviewer", "rubber-duck"},
+	})
+	if !errors.Is(err, ops.ErrInsufficientAdversarialModels) {
+		t.Fatalf("%s: docs-to-code transition accepted with %v", reviewDocsOnlyMarker, err)
+	}
+}
+
+func writeReviewCLIInput(t *testing.T, workspace, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(workspace, name), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireReviewCLIImplementation(t *testing.T, marker string, fn func()) {
+	t.Helper()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			got, ok := recovered.(string)
+			if !ok || got != marker {
+				t.Fatalf("%s: unexpected production RED marker %v", marker, recovered)
+			}
+			t.Fatalf("%s: production RED stub reached", marker)
+		}
+	}()
+	fn()
+}
 
 func TestReviewCLIValidation(t *testing.T) {
 	for _, argv := range [][]string{
