@@ -805,6 +805,45 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		if code != 0 || payload["complete"] != true {
 			t.Fatalf("code=%d payload=%v stderr=%q", code, payload, stderr)
 		}
+		docsContextPath := writeInput(t, root, "context-docs.json", ReviewAuthorityContext{
+			SubjectID: "subject-docs", CandidateHeadOrTreeOID: trustedCandidateOID, Cycle: 1,
+			ExpectedReviewID: "review-docs", DocsOnlyTierB: true,
+			ModelRoutes: []ops.ReviewModelRoute{
+				{RouteID: "a", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
+				{RouteID: "b", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
+			},
+		})
+		docsCoverage := writeInput(t, root, "coverage-docs-authority.json", map[string]any{
+			"adversarial": true, "cycle": 99,
+			"changed_files": []string{"docs/guide.md"},
+		})
+		if code, docsPayload, docsStderr := runJSON([]string{"gate", "review-governance", "--workspace", root,
+			"--mode", "coverage-matrix", "--context-file", docsContextPath, "--input", docsCoverage}); code != 0 ||
+			docsPayload["complete"] != true {
+			t.Fatalf("caller docs-only authority missing: code=%d payload=%v stderr=%q", code, docsPayload, docsStderr)
+		}
+		proofContextPath := writeInput(t, root, "context-proof.json", ReviewAuthorityContext{
+			SubjectID: "subject-proof", CandidateHeadOrTreeOID: trustedCandidateOID, Cycle: 2,
+			ExpectedReviewID: "review-proof",
+			ChangedFiles:     []string{"internal/a.go"}, NeighborFiles: []string{"internal/a_test.go"},
+			ModelRoutes: []ops.ReviewModelRoute{
+				{RouteID: "a", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
+				{RouteID: "b", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
+			},
+			Cycle1Proof: &ops.ReviewCycle1Proof{
+				SubjectID: "subject-proof", BaseOID: strings.Repeat("a", 40),
+				Cycle1HeadOID: strings.Repeat("b", 40), CandidateHeadOID: trustedCandidateOID,
+				DistinctModelRoutes: 3, Verdict: "PASS", Cycle1IsAncestor: true,
+			},
+		})
+		proofCoverage := writeInput(t, root, "coverage-proof.json", map[string]any{
+			"adversarial": true, "changed_files": []string{"internal/a.go"},
+		})
+		if code, proofPayload, proofStderr := runJSON([]string{"gate", "review-governance", "--workspace", root,
+			"--mode", "coverage-matrix", "--context-file", proofContextPath, "--input", proofCoverage}); code != 0 ||
+			proofPayload["complete"] != true {
+			t.Fatalf("caller cycle-1 proof missing: code=%d payload=%v stderr=%q", code, proofPayload, proofStderr)
+		}
 		fabricated := writeInput(t, root, "coverage-fabricated.json", map[string]any{
 			"adversarial": true, "cycle": 99, "distinct_model_routes": 3,
 			"changed_files": []string{"internal/a.go"},

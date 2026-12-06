@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +10,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1209,26 +1206,7 @@ func computeOwnedPathsDigest(workspace, commitOrHEAD string, manifestOwnedPaths 
 		paths = append(paths, normalized)
 	}
 	paths = uniqueWorkflowStrings(paths)
-	if slices.Contains(paths, ".gsd/harness-manifest.yaml") {
-		return gates.ComputeOwnedPathsDigest(context.Background(), workspace, commitOrHEAD, paths)
-	}
-	commit, err := workflowResolveCommit(context.Background(), workspace, commitOrHEAD)
-	if err != nil {
-		return "", err
-	}
-	var canonical strings.Builder
-	for _, rel := range paths {
-		blob, blobErr := workflowGitOutput(context.Background(), workspace, "rev-parse", "--verify", commit+":"+rel)
-		if blobErr != nil {
-			blob = "MISSING"
-		}
-		canonical.WriteString(rel)
-		canonical.WriteByte(0)
-		canonical.WriteString(blob)
-		canonical.WriteByte('\n')
-	}
-	sum := sha256.Sum256([]byte(canonical.String()))
-	return hex.EncodeToString(sum[:]), nil
+	return gates.ComputeOwnedPathsDigest(context.Background(), workspace, commitOrHEAD, paths)
 }
 
 func boolCount(values ...bool) int {

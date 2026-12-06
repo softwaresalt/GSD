@@ -46,6 +46,8 @@ Check arguments for `mode:autofix` or `mode:report-only`. Strip the mode token b
 - Return structured findings plus a readiness outcome to caller
 - Do not write a review artifact
 - Do not create backlog follow-up items
+- A report-only review MUST NOT invoke `gsd review record-cycle`, write any
+  record-cycle input, or persist a review-cycle receipt
 - Safe for the ship agent to invoke during the build loop
 
 ### Stage-run analysis posture (report-only)
@@ -161,7 +163,7 @@ never retain a static ten-persona list. The lean roster is:
 |---|---|
 | **Correctness Reviewer** | Logic errors, edge cases, state, invariants, and behavioral correctness |
 | **Security Reviewer** | Exploitable security defects; skipped only after committed-tree Tier-A/Tier-B classification proves the candidate is pure non-control-plane prose |
-| **Frontier `rubber-duck`** | Independent Tier 3 second opinion, including the maintainability, coupling, and premature-abstraction review formerly assigned to a separate maintenance persona |
+| **Frontier `rubber-duck`** (`rubber-duck.agent.md`) | Independent Tier 3 second opinion, including the maintainability, coupling, and premature-abstraction review formerly assigned to a separate maintenance persona |
 
 ### Dynamic extensions
 
@@ -193,6 +195,9 @@ paths.
 Every selected persona must resolve to an installed
 `.github/agents/subagents/*.agent.md` before dispatch. A missing selected
 identity is `TOOL_UNAVAILABLE`, not a reason to silently prune the roster.
+There is no fixed five-reviewer cap; dispatch every persona in the packet-derived selected roster.
+Run them in one wave, with the complete selected count
+preserved through validation and aggregation.
 
 ## Workflow
 
@@ -283,7 +288,9 @@ hosted round at a time.
 
 ### Step 3: Spawn Persona Subagents
 
-Spawn every selected persona in one mandatory parallel fan-out wave. Do not
+Spawn every selected persona in one mandatory parallel fan-out wave. There is
+no fixed five-reviewer cap; dispatch every persona in the packet-derived selected roster.
+Do not
 serialize personas, stop after a partial batch, or silently replace a missing
 subagent with an inline pass. Each receives:
 
@@ -337,10 +344,11 @@ As each persona returns:
    `gsd gate review-governance --mode findings-yield --context-file <review-authority-context.json> --input <classified-outcomes.json> --workspace . [--base <trusted-workspace-base>] [--trusted-bootstrap] --json`
    and retain the `true_positive`, `duplicate`, and `invalid_evidence` totals.
 7. Report the readiness outcome, tier, and P0-P3 finding counts in the session output
-8. Persist the validated cycle with
+8. For interactive or autofix mode only, persist the validated cycle with
    `gsd review record-cycle --shipment <shipment-id> --input-json <cycle-receipt.json>
    --workspace . --format json`; never populate Cycle-1 proof from reviewer
-   output.
+   output. A report-only review MUST NOT invoke `gsd review record-cycle` or
+   persist a record-cycle receipt.
 
 ### Step 5: Apply Actions (mode-dependent)
 
@@ -376,13 +384,28 @@ three disjoint edit-only workers in the **one active worktree**. A worker may
 edit only files named in its node's complete `owned_paths`; it MUST NOT run Git,
 invoke backlog tools, or mutate `{{BACKLOG_DIRECTORY}}/**` or `.gsd/**`
 (including review receipts); it also cannot stage or commit anything. After
-every wave Ship runs a post-wave
-`git diff --name-only` containment check against the union of the wave's
-`owned_paths`, rejects unexpected paths, then runs consolidated verification
-itself before one Ship-owned commit. Uncertain or overlapping write sets must
-be serialized by `plan-fixes`; the caller never dispatches overlapping
-workers. This parallel fix mechanism does not replace or consume the
-Post-Fix Delta Check below.
+each wave's work is terminal, Ship performs consolidated containment and
+verification itself before one Ship-owned commit.
+For a Fix-DAG worker, edit-only means read and edit owned paths only: no shell,
+process execution, test, build, lint, Git, backlog, staging, commit, or push
+operation is permitted.
+
+Before dispatch, Ship captures an attributable pre-wave tracked-and-untracked snapshot
+for the exact worktree. Bind each worker identity to its node and
+`owned_paths`; capture tracked state with `git status --porcelain=v1
+--untracked-files=all` plus attributable content hashes, enumerate untracked
+paths with `git ls-files --others --exclude-standard`, and hash each enumerated
+untracked file. On normal or failed completion, Ship must cancel, drain, and join every worker,
+collecting
+each terminal result. Containment and verification begin only after all workers are terminal.
+Ship then compares `git diff --name-only` and the new
+untracked-path set from `git ls-files --others --exclude-standard` against the
+pre-wave snapshot and the union of wave `owned_paths`, rejects unexpected
+paths, and runs consolidated verification. Never infer worker completion from
+the first result or run containment while a worker is still live. Uncertain or
+overlapping write sets must be rejected for replanning; the caller never
+dispatches overlapping workers. This parallel fix mechanism does not replace
+or consume the Post-Fix Delta Check below.
 
 When the diff changes runtime surfaces, include an explicit recommendation for whether follow-up runtime verification is required and which mode (`manual`, `api`, `browser`) is appropriate.
 

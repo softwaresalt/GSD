@@ -30,10 +30,11 @@ Use for high-risk architecture, security, data-integrity, or compliance changes;
 * `packet`: required `gsd review prepare-packet` result, including
   `required_roster.json`, candidate identity, impact neighborhood, and deleted
   paths. The packet-derived roster replaces a static persona list.
-* `reviewers`: total selected slots, including a dispatchable Anchor Reviewer.
+* `reviewers`: the exact total of packet-selected persona slots, including a
+  dispatchable Anchor Reviewer.
   Cycle-1 code/Tier-A reviews require at least 3 distinct model routes; a
   caller-proven Tier-B docs-only review or a proof-backed Cycle `2+` delta
-  review may use 2. Maximum 5.
+  review may use 2. There is no fixed five-reviewer cap.
 * `models`: optional explicit route list. It must match `reviewers` and may name `anchor_review`.
 * `alt_provider` / `alt_family`: invocation overrides for `none` / `none`.
 * `anchor_provider` / `anchor_family` / `anchor_reasoning_effort`: Anchor overrides; empty effort means model default.
@@ -70,6 +71,9 @@ The caller owns report persistence, backlog creation, and all fixes. This agent 
    Select route assignments only for that lean roster: Core Triad
    (Correctness, Security, frontier `rubber-duck` inheriting maintainability),
    dynamic language reviewer, then evidence-triggered conditional personas.
+   Dispatch every persona in the packet-derived selected roster; there is no
+   fixed five-reviewer cap and route scarcity never authorizes dropping a
+   selected persona.
    With Anchor, one selected persona receives the anchor route; the remaining
    selected personas use the route table below.
 3. Resolve Anchor from `openai` / `gpt-6.2-sol`; record a declared fallback if unavailable. The Anchor is separate from tier diversity.
@@ -86,12 +90,16 @@ The caller owns report persistence, backlog creation, and all fixes. This agent 
 | Reviewer-E | Tier 2/3 variant | distinct from A/B/C/D |
 
 Interactive mode requires caller confirmation. Record every declared route fallback.
+For more than five selected personas, cycle additional assignments through the
+available distinct route classes without cloning persona slots or omitting
+paths. Route reuse is allowed; packet-persona loss is not.
 
 ### Phase 2: Mandatory Parallel Dispatch
 
 Launch **every selected reviewer simultaneously in one fan-out wave**. Give
 every reviewer its packet-bound read scope, rules, candidate identity, and leaf
-behavior. Do not serialize, sample, or drop a persona; missing dispatch is
+behavior. There is no fixed five-reviewer cap. Dispatch every persona in the
+packet-derived selected roster. Do not serialize, sample, or drop a persona; missing dispatch is
 blocking rather than an inline silent fallback. Each returns strict JSON only:
 
 ```json
@@ -138,8 +146,18 @@ require a new packet for the fixed candidate. The caller's `plan-fixes`
 execution contract permits at most three disjoint file-edit-only workers in one
 worktree. Workers may edit only node `owned_paths`; they cannot run Git/backlog
 tools, mutate `.gsd/**` or `.backlogit/**`, stage, commit, or push. After each wave the caller
-performs `git diff --name-only` containment, consolidated verification, and the
-single commit. Then identify only changed files for the bounded delta re-review.
+enforces that edit-only means read and edit owned paths only: no shell, process
+execution, test, build, lint, Git, backlog, staging, commit, or push. It
+captures an attributable pre-wave tracked-and-untracked snapshot, binding
+worker identities to nodes and complete `owned_paths`. Capture tracked status
+with `git status --porcelain=v1 --untracked-files=all` and content hashes,
+enumerate untracked paths with `git ls-files --others --exclude-standard`, and
+hash each enumerated untracked file.
+After dispatch, the caller must cancel, drain, and join every worker and record
+its terminal state. Only after all workers are terminal may the caller compare
+`git diff --name-only` and the untracked set against the snapshot, perform
+containment and consolidated verification, and make the single commit. Then
+identify only changed files for the bounded delta re-review.
 
 ### Phase 7: Post-Remediation Re-Review
 

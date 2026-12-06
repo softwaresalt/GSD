@@ -201,7 +201,9 @@ P-011 Carry-forward commit handling and the P-021 capture-only exception remain 
    <subject> --workspace . --format json`; Cycle `2+` additionally supplies
    `--last-reviewed-head`. Consume the committed-tree `required_roster.json`,
    not the former static high-width roster. Frontier `rubber-duck` inherits
-   maintainability, coupling, and premature-abstraction critique.
+   maintainability, coupling, and premature-abstraction critique through the
+   installed `rubber-duck.agent.md`. There is no fixed five-reviewer cap:
+   launch every persona in the packet-derived selected roster.
 3. **Mandatory parallel fan-out**: Launch every selected reviewer simultaneously
    and validate each caller-bound result with
    `gsd review validate-verdict`. A partial or invalid batch never reaches
@@ -213,11 +215,23 @@ P-011 Carry-forward commit handling and the P-021 capture-only exception remain 
    workers per wave in this one worktree. Each worker edits only its node's
    complete `owned_paths` and cannot run Git/backlog tools, mutate `.gsd/**`,
    stage, commit, or push; direct edits to `.backlogit/**` are also forbidden.
-   After every wave Ship checks `git diff --name-only`
-   against the union of `owned_paths`; unexpected paths are a hard containment
-   failure. Uncertain or overlapping writes remain serialized by `plan-fixes`.
-   Ship alone runs consolidated verification, the Post-Fix Delta Check, and one
-   consolidated commit.
+   For a Fix-DAG worker, edit-only means read and edit owned paths only: no
+   shell, process execution, test, build, lint, Git, backlog, staging, commit,
+   or push.
+   Before dispatch, capture an attributable pre-wave tracked-and-untracked snapshot,
+   bind worker identities to node IDs and complete `owned_paths`,
+   record tracked state and hashes, and enumerate untracked paths with
+   `git ls-files --others --exclude-standard`, then hash each enumerated
+   untracked file. After dispatch completes or any worker fails,
+   cancel, drain, and join every worker and record its terminal
+   result. Only after all workers are terminal does Ship compare
+   `git diff --name-only` and the current untracked set from
+   `git ls-files --others --exclude-standard` against the pre-wave snapshot and
+   wave `owned_paths`, then Ship alone runs consolidated verification, the
+   Post-Fix Delta Check, and one consolidated commit. Unexpected paths are a hard containment
+   failure, and uncertain or overlapping writes are rejected for replanning by
+   `plan-fixes`. Never contain, verify, stage, or commit while a worker remains
+   live.
 5. Address P0/P1 findings. Accept P2/P3 as follow-up backlog items.
    When `DARK_MODE_ACTIVE` is present under P-017, this local review gate is the
    authoritative readiness signal for PR preparation: hosted Copilot/GitHub

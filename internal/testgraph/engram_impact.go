@@ -96,13 +96,13 @@ func (engramFirstImpactProvider) ResolveImpact(
 		if runErr != nil {
 			return fallback()
 		}
+		if !engramResultProvesSymbol(result, symbol) {
+			return fallback()
+		}
 		mergeEngramMappedImpact(&impact, result)
 		rootID := engramResultRootID(result)
 		if rootID == "" {
-			if len(impact.DirectCallers) == 0 && !engramResultHasDirectImpact(result) {
-				return fallback()
-			}
-			continue
+			return fallback()
 		}
 		directCallers, runErr := runEngramJSON(
 			ctx,
@@ -125,7 +125,9 @@ func (engramFirstImpactProvider) ResolveImpact(
 		if runErr != nil {
 			return fallback()
 		}
-		mergeEngramGraphImpact(&impact, directCallers, true)
+		if !mergeEngramGraphImpact(&impact, directCallers, true) {
+			return fallback()
+		}
 		if depth > 1 {
 			transitive, runErr := runEngramJSON(
 				ctx,
@@ -148,7 +150,9 @@ func (engramFirstImpactProvider) ResolveImpact(
 			if runErr != nil {
 				return fallback()
 			}
-			mergeEngramGraphImpact(&impact, transitive, false)
+			if !mergeEngramGraphImpact(&impact, transitive, false) {
+				return fallback()
+			}
 		}
 	}
 	return normalizeEngramImpact(impact), nil
@@ -366,7 +370,7 @@ func engramChangedExportedSymbols(
 		if err != nil {
 			return nil, false, err
 		}
-		for name := range headExports {
+		for name := range unionExportedGoSymbols(baseExports, headExports) {
 			if index := strings.LastIndex(name, "."); index >= 0 {
 				name = name[index+1:]
 			}
@@ -455,10 +459,10 @@ func parseExportedGoSymbols(filename string, raw []byte, exists bool) (map[strin
 					}
 				case *ast.ValueSpec:
 					for _, name := range item.Names {
-						if !ast.IsExported(name.Name) || item.Type == nil {
+						if !ast.IsExported(name.Name) {
 							continue
 						}
-						value, err := formatGoNode(item.Type)
+						value, err := formatGoNode(item)
 						if err != nil {
 							return nil, err
 						}
@@ -489,6 +493,17 @@ func mapsEqual(left, right map[string]string) bool {
 		}
 	}
 	return true
+}
+
+func unionExportedGoSymbols(left, right map[string]string) map[string]bool {
+	out := make(map[string]bool, len(left)+len(right))
+	for name := range left {
+		out[name] = true
+	}
+	for name := range right {
+		out[name] = true
+	}
+	return out
 }
 
 type engramImpactNode struct {
@@ -526,31 +541,32 @@ func mergeEngramMappedImpact(impact *ops.ImpactNeighborhood, raw json.RawMessage
 	)...)
 }
 
-func mergeEngramGraphImpact(impact *ops.ImpactNeighborhood, raw json.RawMessage, direct bool) {
+func mergeEngramGraphImpact(impact *ops.ImpactNeighborhood, raw json.RawMessage, direct bool) bool {
 	var result struct {
-		Nodes []engramImpactNode `json:"nodes"`
-		Edges []struct {
+		Nodes *[]engramImpactNode `json:"nodes"`
+		Edges *[]struct {
 			From string `json:"from"`
 			To   string `json:"to"`
 			Type string `json:"type"`
 		} `json:"edges"`
 	}
-	if json.Unmarshal(raw, &result) != nil {
-		return
+	if json.Unmarshal(raw, &result) != nil || result.Nodes == nil || result.Edges == nil {
+		return false
 	}
-	paths := engramNodePaths(result.Nodes)
+	paths := engramNodePaths(*result.Nodes)
 	if direct {
 		impact.DirectCallers = append(impact.DirectCallers, paths...)
 	}
 	impact.Importers = append(impact.Importers, paths...)
 	impact.AffectedFiles = append(impact.AffectedFiles, paths...)
-	for _, edge := range result.Edges {
+	for _, edge := range *result.Edges {
 		impact.Edges = append(impact.Edges, ops.ImpactEdge{
 			From: edge.From,
 			To:   edge.To,
 			Kind: edge.Type,
 		})
 	}
+	return true
 }
 
 func engramResultRootID(raw json.RawMessage) string {
@@ -563,17 +579,21 @@ func engramResultRootID(raw json.RawMessage) string {
 	return strings.TrimSpace(result.Root.ID)
 }
 
-func engramResultHasDirectImpact(raw json.RawMessage) bool {
+func engramResultProvesSymbol(raw json.RawMessage, symbol string) bool {
 	var result struct {
 		Source            string           `json:"source"`
 		SymbolLevelProven bool             `json:"symbol_level_proven"`
-		DirectCallers     []string         `json:"direct_callers"`
-		AffectedFiles     []string         `json:"affected_files"`
-		Edges             []ops.ImpactEdge `json:"edges"`
+		Root              engramImpactNode `json:"root"`
+		Symbol            engramImpactNode `json:"symbol"`
 	}
-	return json.Unmarshal(raw, &result) == nil &&
-		(result.Source == "engram" || result.SymbolLevelProven ||
-			len(result.DirectCallers) > 0 || len(result.AffectedFiles) > 0 || len(result.Edges) > 0)
+	if json.Unmarshal(raw, &result) != nil || result.Source != "engram" || !result.SymbolLevelProven {
+		return false
+	}
+	name := strings.TrimSpace(result.Root.Name)
+	if name == "" {
+		name = strings.TrimSpace(result.Symbol.Name)
+	}
+	return strings.TrimSpace(result.Root.ID) != "" && name == symbol
 }
 
 func engramNodePaths(nodes []engramImpactNode) []string {

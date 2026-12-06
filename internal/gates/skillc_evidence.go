@@ -185,16 +185,21 @@ func ComputeOwnedPathsDigest(ctx context.Context, workspace, commitOrHEAD string
 	if len(owned) == 0 {
 		return "", errors.New("owned paths are empty")
 	}
+	normalized := make(map[string]bool, len(owned))
+	canonical := make([]string, 0, len(owned))
 	for _, rel := range owned {
 		if err := validateSkillCOwnedPath(rel); err != nil {
 			return "", err
+		}
+		if !normalized[rel] {
+			normalized[rel] = true
+			canonical = append(canonical, rel)
 		}
 	}
 	commit, err := resolveSkillCCommit(ctx, workspace, commitOrHEAD)
 	if err != nil {
 		return "", err
 	}
-	canonical := append([]string(nil), owned...)
 	sort.Strings(canonical)
 	projection := make([]map[string]string, 0, len(canonical))
 	for _, rel := range canonical {

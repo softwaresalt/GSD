@@ -1537,6 +1537,8 @@ type ReviewAuthorityContext struct {
 	AllowedScopePaths      []string                          `json:"allowed_scope_paths,omitempty"`
 	ModelRoutes            []ops.ReviewModelRoute            `json:"model_routes,omitempty"`
 	DeclaredDegradation    bool                              `json:"declared_degradation,omitempty"`
+	Cycle1Proof            *ops.ReviewCycle1Proof            `json:"cycle1_proof,omitempty"`
+	DocsOnlyTierB          bool                              `json:"docs_only_tier_b,omitempty"`
 }
 
 func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
@@ -1603,6 +1605,10 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		input.NeighborFiles = authority.NeighborFiles
 		input.CallerAuthorityModelRoutes = append([]ops.ReviewModelRoute(nil), authority.ModelRoutes...)
 		input.CallerAuthorityDegradation = authority.DeclaredDegradation
+		input.CallerAuthorityCycle1Proof = authority.Cycle1Proof
+		input.CallerAuthorityDocsOnlyTierB = authority.DocsOnlyTierB
+		input.CallerAuthoritySubjectID = authority.SubjectID
+		input.CallerAuthorityCandidateHead = authority.CandidateHeadOrTreeOID
 		if len(input.ChangedFiles) == 0 {
 			input.ChangedFiles = append(append([]string(nil), authority.ChangedFiles...), authority.NeighborFiles...)
 		}

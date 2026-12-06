@@ -141,19 +141,33 @@ Enforce the two-speed review and test cadence across Stage and Ship (`workflow.p
      Maintainability persona or a static ten-persona roster. Apply docs-only
      pruning only when the packet proves all paths are eligible non-Tier-A
      prose; never prune Tier-A control-plane/evidence surfaces.
+     There is no fixed five-reviewer cap; dispatch every persona in the packet-derived selected roster.
    * Validate every caller-bound reviewer result with
      `gsd review validate-verdict`, record the converged cycle with
      `gsd review record-cycle`, and reject partial fan-out, invalid
      acknowledgements, or spoofed Cycle-1 proof. Cycle `2+` is delta-scoped
      only under the validated two-distinct-model proof.
    * When a validated P0/P1 is C1-in-scope, run
-     `gsd review plan-fixes --max-workers 3`; execute each `fix_dag.json`
+     `gsd review plan-fixes --input-json <validated-findings.json> --max-workers 3`;
+     execute each `fix_dag.json`
      wave with at most three disjoint edit-only workers in the single active
      worktree. Workers may edit only their complete `owned_paths` and MUST NOT
      invoke Git or backlog tools, mutate `.gsd/**` or
-     `{{BACKLOG_DIRECTORY}}/**`, stage, commit, or push.
-     After every wave Ship runs `git diff --name-only` containment, then its
-     consolidated verification and single commit. Preserve the
+     `{{BACKLOG_DIRECTORY}}/**`, stage, commit, or push. For a Fix-DAG worker,
+     edit-only means read and edit owned paths only: no shell, process
+     execution, test, build, lint, Git, backlog, staging, commit, or push.
+     Before dispatch, Ship captures an attributable pre-wave tracked-and-untracked snapshot
+     bound to worker identities, nodes, and
+     complete `owned_paths`; it records tracked state and content hashes and
+     enumerates untracked paths with
+     `git ls-files --others --exclude-standard`, then hashes each enumerated
+     untracked file. On normal or failed completion, Ship must cancel, drain, and join every worker
+     and collect its
+     terminal state. Only after all workers are terminal does Ship compare
+     `git diff --name-only` and the current untracked set from
+     `git ls-files --others --exclude-standard` against the snapshot and wave
+     ownership union, then run consolidated verification and one commit. Never
+     run containment or verification while a worker is live. Preserve the
      `Post-Fix Delta Check` after the fix; it is not a review-fix cycle.
    * Resolve all in-scope `P0`/`P1` findings (`P0=0, P1=0`), complete the
      Pre-Readiness Documentation Consistency Audit, and emit

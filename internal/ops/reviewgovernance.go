@@ -170,6 +170,10 @@ type ReviewerExpectation struct {
 	ReviewID               string   `json:"review_id"`
 	SubjectID              string   `json:"subject_id"`
 	CandidateHeadOrTreeOID string   `json:"candidate_head_or_tree_oid"`
+	Persona                string   `json:"persona,omitempty"`
+	ReviewPass             int      `json:"review_pass,omitempty"`
+	FixCyclesCompleted     int      `json:"fix_cycles_completed,omitempty"`
+	ScopeMode              string   `json:"scope_mode,omitempty"`
 	AssignedRequiredPaths  []string `json:"assigned_required_paths"`
 	DeletedPaths           []string `json:"deleted_paths,omitempty"`
 	AllowedScopePaths      []string `json:"allowed_scope_paths"`

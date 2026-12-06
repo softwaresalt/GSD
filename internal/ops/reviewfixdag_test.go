@@ -106,6 +106,25 @@ func TestValidateReviewerVerdict(t *testing.T) {
 			if _, err := ValidateReviewerVerdict(tc.raw, expected); err == nil {
 				t.Fatalf("%s: accepted %s", reviewVerdictMarker, tc.name)
 			}
+
+			leaf := []byte(`[
+				{"file":"internal/ops/reviewfixdag.go","line":17,"severity":"P1","autofix_class":"safe_auto","category":"correctness","finding":"leaf blocker"}
+			]`)
+			leafVerdicts, err := ValidateReviewerVerdict(leaf, ReviewerExpectation{
+				ReviewID:               expected.ReviewID,
+				SubjectID:              expected.SubjectID,
+				CandidateHeadOrTreeOID: head,
+				Persona:                "Correctness Reviewer",
+				ReviewPass:             2,
+				FixCyclesCompleted:     1,
+				ScopeMode:              "delta",
+				AllowedScopePaths:      expected.AllowedScopePaths,
+			})
+			if err != nil || len(leafVerdicts) != 1 || leafVerdicts[0].Verdict != "FAIL" ||
+				leafVerdicts[0].Findings[0].Summary != "leaf blocker" ||
+				leafVerdicts[0].Findings[0].Severity != "P1" {
+				t.Fatalf("%s: adversarial leaf output rejected: %#v %v", reviewVerdictMarker, leafVerdicts, err)
+			}
 		})
 	}
 }
@@ -162,12 +181,51 @@ func TestPlanReviewFixes(t *testing.T) {
 		{ID: "F-1", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"internal/ops/shared.go"}},
 		{ID: "F-2", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"internal/ops/./shared.go"}},
 	}
-	serialized, err := PlanReviewFixes(overlap, nil, 3)
-	if err != nil {
-		t.Fatalf("%s: overlapping work should serialize: %v", reviewFixDAGMarker, err)
+	if _, err := PlanReviewFixes(overlap, nil, 3); err == nil {
+		t.Fatalf("%s: path alias overlap was accepted", reviewFixDAGMarker)
 	}
-	if len(serialized.Waves) != 2 {
-		t.Fatalf("%s: overlap did not serialize into distinct waves: %#v", reviewFixDAGMarker, serialized)
+	ancestor := []ReviewFixFinding{
+		{ID: "F-1", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"internal/ops"}},
+		{ID: "F-2", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"internal/ops/child.go"}},
+	}
+	if _, err := PlanReviewFixes(ancestor, nil, 3); err == nil {
+		t.Fatalf("%s: ancestor/descendant overlap was accepted", reviewFixDAGMarker)
+	}
+	caseAlias := []ReviewFixFinding{
+		{ID: "F-1", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"internal/ops/Case.go"}},
+		{ID: "F-2", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"internal/ops/case.go"}},
+	}
+	if _, err := PlanReviewFixes(caseAlias, nil, 3); err == nil {
+		t.Fatalf("%s: case-folded overlap was accepted", reviewFixDAGMarker)
+	}
+	root := t.TempDir()
+	real := filepath.Join(root, "real.go")
+	link := filepath.Join(root, "alias.go")
+	if err := os.WriteFile(real, []byte("package x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err == nil {
+		physicalAlias := []ReviewFixFinding{
+			{ID: "F-1", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"real.go"}},
+			{ID: "F-2", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"alias.go"}},
+		}
+		if _, err := PlanReviewFixes(physicalAlias, nil, 3, root); err == nil {
+			t.Fatalf("%s: symlink alias overlap was accepted", reviewFixDAGMarker)
+		}
+	}
+	realDir := filepath.Join(root, "real-dir")
+	aliasDir := filepath.Join(root, "alias-dir")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, aliasDir); err == nil {
+		directoryAlias := []ReviewFixFinding{
+			{ID: "F-1", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"real-dir/new.go"}},
+			{ID: "F-2", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"alias-dir/new.go"}},
+		}
+		if _, err := PlanReviewFixes(directoryAlias, nil, 3, root); err == nil {
+			t.Fatalf("%s: symlinked-directory alias overlap was accepted", reviewFixDAGMarker)
+		}
 	}
 }
 
@@ -204,6 +262,17 @@ func TestDurableReviewCycleReceipt(t *testing.T) {
 	}
 	if !reflect.DeepEqual(loaded, receipt) {
 		t.Fatalf("%s: receipt round trip=%#v, want %#v", reviewReceiptMarker, loaded, receipt)
+	}
+	receiptWithEmpty := receipt
+	receiptWithEmpty.FixCommits = []string{}
+	receiptWithEmpty.Attestations = []ReviewCycleAttestation{}
+	receiptWithEmpty.RequiredPersonas = []string{}
+	receiptNil := receipt
+	receiptNil.FixCommits = nil
+	receiptNil.Attestations = nil
+	receiptNil.RequiredPersonas = nil
+	if err := validateReviewCycleReceiptContinuity(receiptNil, receiptWithEmpty); err != nil {
+		t.Fatalf("%s: nil/empty prefixes disagree: %v", reviewReceiptMarker, err)
 	}
 	raw, err := os.ReadFile(wantPath)
 	if err != nil {

@@ -341,6 +341,49 @@ func TestPrepareReviewPacketCycleTwoDeltaAndValidation(t *testing.T) {
 	}
 }
 
+func TestPrepareReviewPacketPersistsAuthoritativeRoster(t *testing.T) {
+	repo := newReviewPacketRepo(t)
+	base := packetGit(t, repo, "rev-parse", "HEAD")
+	writePacketFile(t, repo, "internal/feature/review.go", "package feature\n")
+	packetGit(t, repo, "add", "internal/feature/review.go")
+	packetGit(t, repo, "commit", "-q", "-m", "feature")
+	last := packetGit(t, repo, "rev-parse", "HEAD")
+	writePacketFile(t, repo, "internal/feature/review.go", "package feature\n\nconst token = true\n")
+	packetGit(t, repo, "add", "internal/feature/review.go")
+	packetGit(t, repo, "commit", "-q", "-m", "fix")
+	head := packetGit(t, repo, "rev-parse", "HEAD")
+
+	docsOnly := false
+	attestations := []ReviewCycleAttestation{
+		{Persona: "Correctness Reviewer", ReviewPass: 1, Verdict: "FAIL", HeadOID: last},
+		{Persona: "Go Reviewer", ReviewPass: 2, Verdict: "FAIL", HeadOID: head},
+	}
+	options := ReviewPacketOptions{
+		BaseRef: base, HeadRef: head, LastReviewedHead: last, ReviewPass: 3,
+		Phase: "ship", AllowNoImpactProvider: true, DocsOnlyTierB: &docsOnly,
+		Cycle2Attestations: attestations,
+	}
+	result, err := PrepareReviewPacket(context.Background(), repo, nil, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted RequiredReviewRoster
+	if err := json.Unmarshal(mustRead(t, filepath.Join(result.PacketDir, "required_roster.json")), &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(persisted, result.RequiredRoster) {
+		t.Fatalf("persisted roster %#v disagrees with result %#v", persisted, result.RequiredRoster)
+	}
+	for _, persona := range []string{"Correctness Reviewer", "Go Reviewer", "rubber-duck"} {
+		if !containsRoster(persisted.Personas, persona) {
+			t.Fatalf("prior/latest failure persona %q omitted from %#v", persona, persisted.Personas)
+		}
+	}
+	if _, err := PrepareReviewPacket(context.Background(), repo, nil, options); err != nil {
+		t.Fatalf("sealed packet replacement failed: %v", err)
+	}
+}
+
 func TestReviewPacketWorktreeOverlapExcludesReviewPaths(t *testing.T) {
 	const marker = "246.001-T:TestReviewPacketWorktreeOverlapExcludesReviewPaths"
 	repo := newReviewPacketRepo(t)

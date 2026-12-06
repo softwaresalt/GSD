@@ -35,7 +35,7 @@ const ReviewUsage = `gsd review {harvest-pr,escape-prompt,graduate,prepare-packe
   gsd review escape-prompt [--since <ref>] [--files <csv>] [--changed <csv>] [--max-tokens 150] [--workspace <path>] [--format toon|json|text]
   gsd review graduate [--threshold 3] [--apply] [--workspace <path>] [--format toon|json|text]
   gsd review prepare-packet --base <ref> [--head <ref>|HEAD] [--last-reviewed-head <ref>] --review-pass <n> [--fix-cycles-completed <n>] [--phase <phase>] [--shipment <id> --subject <id>] [--workspace <path>] [--format toon|json|text]
-  gsd review validate-verdict --input-json <path> --review-id <id> --subject <id> --candidate-head <40-hex> --assigned-paths <csv> --allowed-paths <csv> [--deleted-paths <csv>] [--workspace <path>] [--format toon|json|text]
+  gsd review validate-verdict --input-json <path> --review-id <id> --subject <id> --candidate-head <40-hex> --assigned-paths <csv> --allowed-paths <csv> [--persona <name>] [--review-pass <n>] [--fix-cycles-completed <n>] [--scope-mode <mode>] [--deleted-paths <csv>] [--workspace <path>] [--format toon|json|text]
   gsd review record-cycle --shipment <id> --input-json <path> [--workspace <path>] [--format toon|json|text]
   gsd review plan-fixes --input-json <path> [--max-workers 3] [--workspace <path>] [--format toon|json|text]
 `
@@ -76,6 +76,7 @@ func parseReviewOptions(args []string) (map[string]string, map[string]bool, erro
 		"--fix-cycles-completed": true, "--phase": true, "--shipment": true, "--subject": true,
 		"--review-id": true, "--candidate-head": true, "--assigned-paths": true,
 		"--allowed-paths": true, "--deleted-paths": true, "--max-workers": true,
+		"--persona": true, "--scope-mode": true,
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -133,6 +134,7 @@ func runReviewPreparePacket(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "review prepare-packet review pass 2+ requires --last-reviewed-head")
 		return 2
 	}
+	var cycle2Attestations []ops.ReviewCycleAttestation
 	if reviewPass >= 2 {
 		if values["--shipment"] == "" || values["--subject"] == "" {
 			writeln(stderr, "review prepare-packet review pass 2+ requires --shipment and --subject")
@@ -180,6 +182,25 @@ func runReviewPreparePacket(args []string, stdout, stderr io.Writer) int {
 		// The packet builder receives these through the caller-authenticated
 		// path rather than re-reading mutable reviewer JSON.
 		values["--cycle1-package-paths"] = strings.Join(packagePaths, ",")
+		receipt, receiptErr := ops.ReadReviewCycleReceipt(
+			context.Background(),
+			workspace,
+			values["--shipment"],
+		)
+		if receiptErr != nil {
+			writef(stderr, "load cycle-2 dispatch receipt: %v\n", receiptErr)
+			return 1
+		}
+		cycle2Attestations = append([]ops.ReviewCycleAttestation(nil), receipt.Attestations...)
+	}
+	docsOnlyTierB, err := reviewDocsOnlyTierB(
+		workspace,
+		values["--base"],
+		reviewHeadRef(values),
+	)
+	if err != nil {
+		writef(stderr, "derive docs-only Tier B authority: %v\n", err)
+		return 1
 	}
 	packet, err := reviewPreparePacketCommand(
 		context.Background(),
@@ -193,33 +214,13 @@ func runReviewPreparePacket(args []string, stdout, stderr io.Writer) int {
 			FixCyclesCompleted: fixCycles,
 			Phase:              values["--phase"],
 			Cycle1PackagePaths: splitWorkflowCSV(values["--cycle1-package-paths"]),
+			DocsOnlyTierB:      &docsOnlyTierB,
+			Cycle2Attestations: cycle2Attestations,
 		},
 	)
 	if err != nil {
 		writef(stderr, "prepare review packet: %v\n", err)
 		return 1
-	}
-	docsOnlyTierB, err := reviewDocsOnlyTierB(workspace, packet.BaseOID, packet.HeadOID)
-	if err != nil {
-		writef(stderr, "derive docs-only Tier B authority: %v\n", err)
-		return 1
-	}
-	packet.RequiredRoster.DocsOnlyTierB = docsOnlyTierB
-	if reviewPass >= 2 {
-		receipt, receiptErr := ops.ReadReviewCycleReceipt(
-			context.Background(),
-			workspace,
-			values["--shipment"],
-		)
-		if receiptErr != nil {
-			writef(stderr, "load cycle-2 dispatch receipt: %v\n", receiptErr)
-			return 1
-		}
-		packet.RequiredRoster.Personas, err = reviewCycle2Dispatch(receipt, packet)
-		if err != nil {
-			writef(stderr, "derive cycle-2 dispatch: %v\n", err)
-			return 1
-		}
 	}
 	return emitWorkflowValue(packet, reviewFormat(values), stdout, stderr)
 }
@@ -241,10 +242,24 @@ func runReviewValidateVerdict(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "read review verdict: %v\n", err)
 		return 1
 	}
+	reviewPass, err := reviewIntegerOption(values, "--review-pass", 1)
+	if err != nil || reviewPass < 1 {
+		writeln(stderr, "--review-pass must be a positive integer")
+		return 2
+	}
+	fixCycles, err := reviewIntegerOption(values, "--fix-cycles-completed", 0)
+	if err != nil || fixCycles < 0 {
+		writeln(stderr, "--fix-cycles-completed must be zero or greater")
+		return 2
+	}
 	verdicts, err := reviewValidateVerdictCommand(raw, ops.ReviewerExpectation{
 		ReviewID:               values["--review-id"],
 		SubjectID:              values["--subject"],
 		CandidateHeadOrTreeOID: values["--candidate-head"],
+		Persona:                values["--persona"],
+		ReviewPass:             reviewPass,
+		FixCyclesCompleted:     fixCycles,
+		ScopeMode:              values["--scope-mode"],
 		AssignedRequiredPaths:  splitWorkflowCSV(values["--assigned-paths"]),
 		AllowedScopePaths:      splitWorkflowCSV(values["--allowed-paths"]),
 		DeletedPaths:           splitWorkflowCSV(values["--deleted-paths"]),
@@ -314,7 +329,7 @@ func runReviewPlanFixes(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "decode review fix input: %v\n", err)
 		return 1
 	}
-	plan, err := reviewPlanFixesCommand(input.Findings, input.ImpactEdges, maxWorkers)
+	plan, err := reviewPlanFixesCommand(input.Findings, input.ImpactEdges, maxWorkers, workspace)
 	if err != nil {
 		writef(stderr, "plan review fixes: %v\n", err)
 		return 1
@@ -343,6 +358,7 @@ func reviewIntegerOption(values map[string]string, name string, fallback int) (i
 	if raw == "" {
 		return fallback, nil
 	}
+
 	return strconv.Atoi(raw)
 }
 
@@ -383,8 +399,9 @@ func reviewPlanFixesCommand(
 	findings []ops.ReviewFixFinding,
 	impactEdges []ops.ImpactEdge,
 	maxWorkers int,
+	workspaceRoots ...string,
 ) (ops.ReviewFixDAG, error) {
-	return ops.PlanReviewFixes(findings, impactEdges, maxWorkers)
+	return ops.PlanReviewFixes(findings, impactEdges, maxWorkers, workspaceRoots...)
 }
 
 func reviewCycle1Proof(
@@ -406,18 +423,55 @@ func reviewCycle1Proof(
 	if err != nil {
 		return nil, fmt.Errorf("review cycle-1 proof: resolve candidate: %w", err)
 	}
-	if err := reviewRequireGitAncestor(ctx, workspace, receipt.BaseOID, receipt.Cycle1HeadOID); err != nil {
+	baseContinuous, err := reviewGitAncestor(ctx, workspace, receipt.BaseOID, receipt.Cycle1HeadOID)
+	if err != nil {
 		return nil, fmt.Errorf("review cycle-1 proof: base continuity: %w", err)
 	}
-	if err := reviewRequireGitAncestor(ctx, workspace, receipt.Cycle1HeadOID, candidateOID); err != nil {
+	if !baseContinuous {
+		return nil, fmt.Errorf("review cycle-1 proof: base continuity: %s is not an ancestor of %s", receipt.BaseOID, receipt.Cycle1HeadOID)
+	}
+	cycle1IsAncestor, err := reviewGitAncestor(ctx, workspace, receipt.Cycle1HeadOID, candidateOID)
+	if err != nil {
 		return nil, err
 	}
+	if !cycle1IsAncestor {
+		return nil, fmt.Errorf("%s is not an ancestor of %s", receipt.Cycle1HeadOID, candidateOID)
+	}
+	required := make(map[string]bool, len(receipt.RequiredPersonas))
+	for _, persona := range receipt.RequiredPersonas {
+		required[strings.ToLower(strings.TrimSpace(persona))] = true
+	}
+	if len(required) == 0 || len(receipt.Attestations) == 0 {
+		return nil, errors.New("review cycle-1 proof: complete required-persona attestations are required")
+	}
+	completePass := make(map[string]bool, len(required))
+	latestPassOne := make(map[string]int, len(required))
+	validatedVerdict := ""
 	for index, attestation := range receipt.Attestations {
-		if attestation.ReviewPass == 1 && attestation.HeadOID != receipt.Cycle1HeadOID {
+		if attestation.ReviewPass != 1 {
+			continue
+		}
+		persona := strings.ToLower(strings.TrimSpace(attestation.Persona))
+		if !required[persona] {
+			return nil, fmt.Errorf("review cycle-1 proof: attestation %d persona %q is outside the persisted roster", index, attestation.Persona)
+		}
+		if attestation.HeadOID != receipt.Cycle1HeadOID {
 			return nil, fmt.Errorf(
 				"review cycle-1 proof: attestation %d head does not match cycle-1 head",
 				index,
 			)
+		}
+		latestPassOne[persona] = index
+		completePass[persona] = attestation.Verdict == "PASS"
+		validatedVerdict = attestation.Verdict
+	}
+	for persona := range required {
+		attestationIndex, ok := latestPassOne[persona]
+		if !ok {
+			return nil, fmt.Errorf("review cycle-1 proof: pass-1 attestation for %q is missing", persona)
+		}
+		if !completePass[persona] {
+			return nil, fmt.Errorf("review cycle-1 proof: pass-1 attestation %d for %q is not PASS", attestationIndex, persona)
 		}
 	}
 	return &ops.ReviewCycle1Proof{
@@ -426,8 +480,8 @@ func reviewCycle1Proof(
 		Cycle1HeadOID:       receipt.Cycle1HeadOID,
 		CandidateHeadOID:    candidateOID,
 		DistinctModelRoutes: receipt.DistinctModelRoutes,
-		Verdict:             "PASS",
-		Cycle1IsAncestor:    true,
+		Verdict:             validatedVerdict,
+		Cycle1IsAncestor:    cycle1IsAncestor,
 	}, nil
 }
 
@@ -467,7 +521,7 @@ func reviewDocsOnlyTierB(workspace, baseOID, headOID string) (bool, error) {
 	return true, nil
 }
 
-func reviewRequireGitAncestor(ctx context.Context, workspace, ancestorOID, descendantOID string) error {
+func reviewGitAncestor(ctx context.Context, workspace, ancestorOID, descendantOID string) (bool, error) {
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "--no-optional-locks", "merge-base", "--is-ancestor", ancestorOID, descendantOID},
@@ -477,12 +531,12 @@ func reviewRequireGitAncestor(ctx context.Context, workspace, ancestorOID, desce
 		WorkspaceRoot:  workspace,
 	})
 	if err != nil {
-		return fmt.Errorf("verify ancestry: %w", err)
+		return false, fmt.Errorf("verify ancestry: %w", err)
 	}
 	if result.ExitCode != 0 {
-		return fmt.Errorf("%s is not an ancestor of %s", ancestorOID, descendantOID)
+		return false, nil
 	}
-	return nil
+	return true, nil
 }
 
 func reviewCommittedPackagePaths(
@@ -555,87 +609,6 @@ func reviewCommittedChanges(
 	}
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
 	return changes, nil
-}
-
-func reviewCycle2Dispatch(
-	receipt ops.ReviewCycleReceipt,
-	packet ops.ReviewPacketResult,
-) ([]string, error) {
-	originating := make(map[string]bool)
-	for _, attestation := range receipt.Attestations {
-		if attestation.ReviewPass == 1 &&
-			attestation.HeadOID == receipt.Cycle1HeadOID &&
-			attestation.Verdict == "FAIL" {
-			originating[attestation.Persona] = true
-		}
-	}
-	if len(originating) == 0 {
-		return append([]string(nil), packet.RequiredRoster.Personas...), nil
-	}
-
-	rawDelta, err := os.ReadFile(filepath.Join(packet.PacketDir, "delta.diff"))
-	if err != nil {
-		return nil, fmt.Errorf("read packet delta: %w", err)
-	}
-	selected := map[string]bool{"rubber-duck": true}
-	for persona := range originating {
-		selected[persona] = true
-	}
-	lowerDelta := strings.ToLower(string(rawDelta))
-	roster := map[string]bool{}
-	for _, persona := range packet.RequiredRoster.Personas {
-		roster[persona] = true
-	}
-	if roster["Security Reviewer"] && reviewDeltaHasSecurityToken(lowerDelta) {
-		selected["Security Reviewer"] = true
-	}
-	if roster["Concurrency Reviewer"] {
-		selected["Concurrency Reviewer"] = true
-	}
-
-	preferred := []string{
-		"Correctness Reviewer",
-		"Security Reviewer",
-		"rubber-duck",
-		"Go Reviewer",
-		"Python Reviewer",
-		"TypeScript Reviewer",
-		"Rust Reviewer",
-		"Concurrency Reviewer",
-		"Architecture Strategist",
-		"Template Integrity Reviewer",
-		"Schema-CLI-Docs Coupling Reviewer",
-		"Agent-Native Parity Reviewer",
-		"Scope Boundary Auditor",
-		"Constitution Reviewer",
-		"Evidence Consistency Reviewer",
-	}
-	out := make([]string, 0, len(selected))
-	for _, persona := range preferred {
-		if selected[persona] {
-			out = append(out, persona)
-			delete(selected, persona)
-		}
-	}
-	remaining := make([]string, 0, len(selected))
-	for persona := range selected {
-		remaining = append(remaining, persona)
-	}
-	sort.Strings(remaining)
-	return append(out, remaining...), nil
-}
-
-func reviewDeltaHasSecurityToken(delta string) bool {
-	tokens := []string{
-		"auth", "credential", "crypto", "permission", "secret", "signature",
-		"symlink", "token", "traversal", "injection", "tls", "ssh",
-	}
-	for _, token := range tokens {
-		if strings.Contains(delta, token) {
-			return true
-		}
-	}
-	return false
 }
 
 func reviewDecodeStrictJSON(raw []byte, target any) error {

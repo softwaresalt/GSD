@@ -56,6 +56,8 @@ type ReviewPacketOptions struct {
 	FixCyclesCompleted    int
 	Phase                 string
 	Cycle1PackagePaths    []string
+	DocsOnlyTierB         *bool
+	Cycle2Attestations    []ReviewCycleAttestation
 	AllowNoImpactProvider bool
 }
 
@@ -246,6 +248,17 @@ func PrepareReviewPacket(
 	if err != nil {
 		return ReviewPacketResult{}, fmt.Errorf("review packet: build roster: %w", err)
 	}
+	if opts.DocsOnlyTierB != nil && roster.DocsOnlyTierB != *opts.DocsOnlyTierB {
+		return ReviewPacketResult{}, fmt.Errorf(
+			"review packet: caller docs-only Tier B authority %t disagrees with committed roster authority %t",
+			*opts.DocsOnlyTierB,
+			roster.DocsOnlyTierB,
+		)
+	}
+	roster.DocsOnlyTierB = roster.DocsOnlyTierB || opts.DocsOnlyTierB != nil && *opts.DocsOnlyTierB
+	if opts.ReviewPass >= 2 && len(opts.Cycle2Attestations) != 0 {
+		roster.Personas = reviewPacketCycle2Dispatch(roster.Personas, deltaDiff, opts.Cycle2Attestations, opts.ReviewPass)
+	}
 
 	payloads := make(map[string][]byte)
 	payloads["branch.diff"] = normalizeReviewPacketLF(branchDiff)
@@ -384,28 +397,15 @@ func PrepareReviewPacket(
 		)
 	}
 
-	packetRel := path.Join(".gsd", "runtime", "tmp", "review-packet", headOID)
-	packetRoot, err := openReviewPacketDirectory(root, packetRel)
-	if err != nil {
-		return ReviewPacketResult{}, err
-	}
-	defer func() { _ = packetRoot.Close() }()
-	if err := resetReviewPacketDirectory(packetRoot); err != nil {
-		return ReviewPacketResult{}, err
-	}
 	names := make([]string, 0, len(payloads))
 	for name := range payloads {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	for _, name := range names {
-		if err := writeReviewPacketFile(packetRoot, name, payloads[name]); err != nil {
-			return ReviewPacketResult{}, err
-		}
-	}
-	packetDir, err := ResolveContainedPath(root, filepath.FromSlash(packetRel))
+	packetRel := path.Join(".gsd", "runtime", "tmp", "review-packet", headOID)
+	packetDir, err := publishReviewPacket(root, packetRel, names, payloads)
 	if err != nil {
-		return ReviewPacketResult{}, fmt.Errorf("review packet: resolve packet directory: %w", err)
+		return ReviewPacketResult{}, err
 	}
 	return ReviewPacketResult{
 		SchemaVersion:       ReviewPacketSchemaVersion,
@@ -880,6 +880,63 @@ func reviewPacketSortedUnique(values []string) []string {
 	return out
 }
 
+func reviewPacketCycle2Dispatch(
+	roster []string,
+	deltaDiff []byte,
+	attestations []ReviewCycleAttestation,
+	reviewPass int,
+) []string {
+	selected := map[string]bool{"rubber-duck": true}
+	for _, attestation := range attestations {
+		if attestation.ReviewPass < reviewPass && attestation.Verdict == "FAIL" {
+			selected[attestation.Persona] = true
+		}
+	}
+	rosterSet := reviewGovStringSet(roster)
+	lowerDelta := strings.ToLower(string(deltaDiff))
+	if rosterSet["Security Reviewer"] && reviewPacketDeltaHasSecurityToken(lowerDelta) {
+		selected["Security Reviewer"] = true
+	}
+	if rosterSet["Concurrency Reviewer"] {
+		selected["Concurrency Reviewer"] = true
+	}
+	if len(selected) == 1 {
+		return append([]string(nil), roster...)
+	}
+	preferred := []string{
+		"Correctness Reviewer", "Security Reviewer", "rubber-duck", "Go Reviewer",
+		"Python Reviewer", "TypeScript Reviewer", "Rust Reviewer", "Concurrency Reviewer",
+		"Architecture Strategist", "Template Integrity Reviewer",
+		"Schema-CLI-Docs Coupling Reviewer", "Agent-Native Parity Reviewer",
+		"Scope Boundary Auditor", "Constitution Reviewer", "Evidence Consistency Reviewer",
+	}
+	out := make([]string, 0, len(selected))
+	for _, persona := range preferred {
+		if selected[persona] {
+			out = append(out, persona)
+			delete(selected, persona)
+		}
+	}
+	remaining := make([]string, 0, len(selected))
+	for persona := range selected {
+		remaining = append(remaining, persona)
+	}
+	sort.Strings(remaining)
+	return append(out, remaining...)
+}
+
+func reviewPacketDeltaHasSecurityToken(delta string) bool {
+	for _, token := range []string{
+		"auth", "credential", "crypto", "permission", "secret", "signature",
+		"symlink", "token", "traversal", "injection", "tls", "ssh",
+	} {
+		if strings.Contains(delta, token) {
+			return true
+		}
+	}
+	return false
+}
+
 func normalizeReviewPathChanges(changes []ReviewPathChange) []ReviewPathChange {
 	out := append([]ReviewPathChange(nil), changes...)
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
@@ -1261,30 +1318,159 @@ func openReviewPacketDirectory(workspace, relative string) (*os.Root, error) {
 	return current, nil
 }
 
-func resetReviewPacketDirectory(root *os.Root) error {
-	dir, err := root.Open(".")
+func publishReviewPacket(
+	workspace, packetRel string,
+	names []string,
+	payloads map[string][]byte,
+) (string, error) {
+	packetRel = path.Clean(packetRel)
+	if err := reviewPacketValidateLexicalPOSIXPath(packetRel); err != nil {
+		return "", fmt.Errorf("review packet: invalid packet path: %w", err)
+	}
+	parentRel := path.Dir(packetRel)
+	leaf := path.Base(packetRel)
+	parentRoot, err := openReviewPacketDirectory(workspace, parentRel)
 	if err != nil {
-		return fmt.Errorf("review packet: open packet root for reset: %w", err)
+		return "", err
 	}
-	entries, readErr := dir.ReadDir(-1)
-	closeErr := dir.Close()
-	if readErr != nil {
-		return fmt.Errorf("review packet: list packet root for reset: %w", readErr)
+	defer func() { _ = parentRoot.Close() }()
+	parentPath, err := ResolveContainedPath(workspace, filepath.FromSlash(parentRel))
+	if err != nil {
+		return "", fmt.Errorf("review packet: resolve packet parent: %w", err)
 	}
-	if closeErr != nil {
-		return fmt.Errorf("review packet: close packet root after listing: %w", closeErr)
+	stagePath, err := os.MkdirTemp(parentPath, "."+leaf+".stage-")
+	if err != nil {
+		return "", fmt.Errorf("review packet: create staging directory: %w", err)
 	}
-	for _, entry := range entries {
-		name := entry.Name()
-		info, err := root.Lstat(name)
+	stageLeaf := filepath.Base(stagePath)
+	stageRoot, err := os.OpenRoot(stagePath)
+	if err != nil {
+		_ = os.Remove(stagePath)
+		return "", fmt.Errorf("review packet: open staging directory: %w", err)
+	}
+	stageOK := false
+	stageClosed := false
+	defer func() {
+		if !stageClosed {
+			_ = stageRoot.Close()
+		}
+		if !stageOK {
+			_ = removeReviewPacketEntry(parentRoot, stageLeaf, true)
+		}
+	}()
+	for _, name := range names {
+		if err := writeReviewPacketFile(stageRoot, name, payloads[name]); err != nil {
+			return "", fmt.Errorf("review packet: stage %q: %w", name, err)
+		}
+	}
+	if err := reviewPacketVerifyTree(stagePath, names, payloads); err != nil {
+		return "", fmt.Errorf("review packet: staged seal: %w", err)
+	}
+	if err := stageRoot.Close(); err != nil {
+		return "", fmt.Errorf("review packet: close staged directory: %w", err)
+	}
+	stageClosed = true
+	lockLeaf := ".review-packet-" + sha256ReviewFix(strings.ToLower(packetRel))[:16] + ".lock"
+	release, err := acquireOSLockFileInRoot(parentRoot, lockLeaf)
+	if err != nil {
+		return "", fmt.Errorf("review packet: acquire publication lock: %w", err)
+	}
+	defer release()
+
+	finalPath, err := ResolveContainedPath(workspace, filepath.FromSlash(packetRel))
+	if err != nil {
+		return "", fmt.Errorf("review packet: resolve destination: %w", err)
+	}
+	if info, statErr := parentRoot.Lstat(leaf); statErr == nil {
+		if !info.IsDir() || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return "", fmt.Errorf("review packet: destination %q is not a regular directory", packetRel)
+		}
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		return "", fmt.Errorf("review packet: inspect destination: %w", statErr)
+	}
+
+	backupLeaf := "." + leaf + ".backup-" + strings.TrimPrefix(stageLeaf, "."+leaf+".stage-")
+	hadOld := false
+	if _, err := parentRoot.Lstat(leaf); err == nil {
+		if err := os.Rename(finalPath, filepath.Join(parentPath, backupLeaf)); err != nil {
+			return "", fmt.Errorf("review packet: preserve previous publication: %w", err)
+		}
+		hadOld = true
+	}
+	if err := os.Rename(stagePath, finalPath); err != nil {
+		if hadOld {
+			if rollbackErr := os.Rename(filepath.Join(parentPath, backupLeaf), finalPath); rollbackErr != nil {
+				return "", errors.Join(
+					fmt.Errorf("review packet: publish staged directory: %w", err),
+					fmt.Errorf("review packet: restore previous publication: %w", rollbackErr),
+				)
+			}
+		}
+		return "", fmt.Errorf("review packet: publish staged directory: %w", err)
+	}
+	stageOK = true
+	if err := reviewPacketVerifyTree(finalPath, names, payloads); err != nil {
+		publishErr := fmt.Errorf("review packet: published seal changed: %w", err)
+		if moveErr := os.Rename(finalPath, stagePath); moveErr != nil {
+			return "", errors.Join(publishErr, fmt.Errorf("review packet: quarantine changed publication: %w", moveErr))
+		}
+		stageOK = false
+		if hadOld {
+			if rollbackErr := os.Rename(filepath.Join(parentPath, backupLeaf), finalPath); rollbackErr != nil {
+				return "", errors.Join(publishErr, fmt.Errorf("review packet: restore previous publication: %w", rollbackErr))
+			}
+		}
+		return "", publishErr
+	}
+	if hadOld {
+		if err := removeReviewPacketEntry(parentRoot, backupLeaf, true); err != nil {
+			return "", fmt.Errorf("review packet: remove previous publication: %w", err)
+		}
+	}
+	return finalPath, nil
+}
+
+func reviewPacketVerifyTree(root string, names []string, payloads map[string][]byte) error {
+	seen := map[string]bool{}
+	returnPath := func(current string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relative, err := filepath.Rel(root, current)
 		if err != nil {
-			return fmt.Errorf("review packet: inspect stale packet entry %q: %w", name, err)
+			return err
+		}
+		relative = filepath.ToSlash(relative)
+		info, err := entry.Info()
+		if err != nil {
+			return err
 		}
 		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return fmt.Errorf("review packet: stale packet entry %q is a symlink or irregular file", name)
+			return fmt.Errorf("%q is a symlink or irregular file", relative)
 		}
-		if err := removeReviewPacketEntry(root, name, info.IsDir()); err != nil {
-			return fmt.Errorf("review packet: remove stale packet entry %q: %w", name, err)
+		if entry.IsDir() {
+			return nil
+		}
+		want, ok := payloads[relative]
+		if !ok {
+			return fmt.Errorf("unexpected file %q", relative)
+		}
+		raw, err := os.ReadFile(current)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(raw, want) {
+			return fmt.Errorf("file %q differs from sealed bytes", relative)
+		}
+		seen[relative] = true
+		return nil
+	}
+	if err := filepath.WalkDir(root, returnPath); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if !seen[name] {
+			return fmt.Errorf("sealed file %q is missing", name)
 		}
 	}
 	return nil
@@ -1422,6 +1608,10 @@ func writeReviewPacketFile(root *os.Root, relative string, data []byte) error {
 	if _, err := file.Write(data); err != nil {
 		_ = file.Close()
 		return fmt.Errorf("review packet: write output %q: %w", relative, err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("review packet: sync output %q: %w", relative, err)
 	}
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("review packet: close output %q: %w", relative, err)

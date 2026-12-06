@@ -30,6 +30,9 @@ across different model routes:
 * Cycle-1 code/Tier-A review requires at least 3 distinct model routes;
   caller-proven pure Tier-B docs-only review and proof-backed Cycle `2+`
   delta review may use 2
+* There is no fixed five-reviewer cap; dispatch every persona in the packet-derived selected roster.
+  Model-route reuse is valid, but persona
+  truncation, replacement, or partial aggregation is not
 * use the packet's lean Core Triad — Correctness, Security, and frontier
   `rubber-duck` inheriting maintainability — plus installed language and
   evidence-triggered personas; do not restore a separate maintenance persona
@@ -91,10 +94,18 @@ breaking a related invariant.
 Ship executes `fix_dag.json` in the one active worktree with no more than three
 file-disjoint edit-only workers per wave. Each worker edits only its complete
 node `owned_paths` and MUST NOT run Git or backlog tools, mutate `.gsd/**` or
-`.backlogit/**`, stage, commit, or push. Ship checks `git diff --name-only` against the union of
-wave `owned_paths` after every wave, then performs consolidated verification,
-the preserved `Post-Fix Delta Check`, and one commit. The Post-Fix Delta Check
-does not consume a re-review cycle.
+`.backlogit/**`, stage, commit, or push. For these workers, edit-only means read and edit owned paths only:
+no shell, process execution, test, build, lint,
+Git, backlog, staging, commit, or push. Before dispatch, Ship records
+an attributable pre-wave tracked-and-untracked snapshot bound to worker
+identities, node IDs, and complete `owned_paths`: capture tracked status and
+content hashes, and enumerate untracked paths with
+`git ls-files --others --exclude-standard`, then hash each enumerated
+untracked file. On normal or failed completion, Ship must cancel, drain, and join every worker.
+Only after all workers are terminal does Ship run `git diff --name-only` plus the untracked-set comparison
+against the snapshot and wave-owned union, then perform consolidated
+verification, the preserved `Post-Fix Delta Check`, and one commit. The
+Post-Fix Delta Check does not consume a re-review cycle.
 
 **Recursion rules**:
 

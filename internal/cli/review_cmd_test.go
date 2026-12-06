@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -58,24 +59,24 @@ func TestReviewCommandFormatContract(t *testing.T) {
 
 func TestReviewPreparePacketCommand(t *testing.T) {
 	workspace := t.TempDir()
-	mustWorkflowGit(t, workspace, "init", "-q")
-	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
-	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	mustReviewWorkflowGit(t, workspace, "init", "-q")
+	mustReviewWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustReviewWorkflowGit(t, workspace, "config", "user.name", "Test")
 	if err := os.MkdirAll(filepath.Join(workspace, "internal", "cli"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "base.go"), []byte("package cli\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustWorkflowGit(t, workspace, "add", ".")
-	mustWorkflowGit(t, workspace, "commit", "-qm", "base")
-	base := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "base")
+	base := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "base.go"), []byte("package cli\n\nconst prepared = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustWorkflowGit(t, workspace, "add", ".")
-	mustWorkflowGit(t, workspace, "commit", "-qm", "head")
-	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "head")
+	head := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	var rc int
 	requireReviewCLIImplementation(t, reviewPreparePacketMarker, func() {
 		var stdout, stderr strings.Builder
@@ -190,30 +191,30 @@ func TestReviewPlanFixesCommand(t *testing.T) {
 
 func TestReviewCycle2LoadsAuthenticatedProof(t *testing.T) {
 	workspace := t.TempDir()
-	mustWorkflowGit(t, workspace, "init", "-q")
-	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
-	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	mustReviewWorkflowGit(t, workspace, "init", "-q")
+	mustReviewWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustReviewWorkflowGit(t, workspace, "config", "user.name", "Test")
 	if err := os.MkdirAll(filepath.Join(workspace, "internal", "cli"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "cycle.go"), []byte("package cli\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustWorkflowGit(t, workspace, "add", ".")
-	mustWorkflowGit(t, workspace, "commit", "-qm", "base")
-	base := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "base")
+	base := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "cycle.go"), []byte("package cli\n\nconst cycle1 = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustWorkflowGit(t, workspace, "add", ".")
-	mustWorkflowGit(t, workspace, "commit", "-qm", "cycle one")
-	cycle1 := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "cycle one")
+	cycle1 := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "cycle.go"), []byte("package cli\n\nconst cycle1 = true\nconst cycle2 = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustWorkflowGit(t, workspace, "add", ".")
-	mustWorkflowGit(t, workspace, "commit", "-qm", "cycle two")
-	candidate := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "cycle two")
+	candidate := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	_, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, "253-S", ops.ReviewCycleReceipt{
 		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:          "253-S",
@@ -221,7 +222,17 @@ func TestReviewCycle2LoadsAuthenticatedProof(t *testing.T) {
 		BaseOID:             base,
 		Cycle1HeadOID:       cycle1,
 		DistinctModelRoutes: 3,
-		FixCommits:          []string{candidate},
+		RequiredPersonas: []string{
+			"Correctness Reviewer",
+			"Security Reviewer",
+			"rubber-duck",
+		},
+		FixCommits: []string{candidate},
+		Attestations: []ops.ReviewCycleAttestation{
+			{Persona: "Correctness Reviewer", ReviewPass: 1, HeadOID: cycle1, Verdict: "PASS"},
+			{Persona: "Security Reviewer", ReviewPass: 1, HeadOID: cycle1, Verdict: "PASS"},
+			{Persona: "rubber-duck", ReviewPass: 1, HeadOID: cycle1, Verdict: "PASS"},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -248,11 +259,54 @@ func TestReviewCycle2LoadsAuthenticatedProof(t *testing.T) {
 	}
 }
 
+func TestReviewCycle1ProofRejectsIncompleteOrNonPassEvidence(t *testing.T) {
+	workspace := t.TempDir()
+	mustReviewWorkflowGit(t, workspace, "init", "-q")
+	mustReviewWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustReviewWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeReviewCLIInput(t, workspace, "base.txt", "base\n")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "base")
+	base := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	writeReviewCLIInput(t, workspace, "base.txt", "base\ncycle1\n")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "cycle1")
+	cycle1 := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	writeReviewCLIInput(t, workspace, "base.txt", "base\ncycle1\ncandidate\n")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "candidate")
+	candidate := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	receipt := ops.ReviewCycleReceipt{
+		SchemaVersion: ops.ReviewCycleReceiptSchemaVersion, ShipmentID: "253-S", SubjectID: "246-F",
+		BaseOID: base, Cycle1HeadOID: cycle1, DistinctModelRoutes: 3,
+		RequiredPersonas: []string{"Correctness Reviewer", "Security Reviewer"},
+		Attestations: []ops.ReviewCycleAttestation{{
+			Persona: "Correctness Reviewer", ReviewPass: 1, HeadOID: cycle1, Verdict: "PASS",
+		}},
+	}
+	if _, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, "253-S", receipt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reviewCycle1Proof(context.Background(), workspace, "253-S", "246-F", candidate); err == nil {
+		t.Fatal("incomplete PASS roster admitted")
+	}
+	receipt.Attestations = append(receipt.Attestations, ops.ReviewCycleAttestation{
+		Persona: "Security Reviewer", ReviewPass: 1, HeadOID: cycle1, Verdict: "FAIL",
+	})
+	if _, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, "253-S", receipt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reviewCycle1Proof(context.Background(), workspace, "253-S", "246-F", candidate); err == nil {
+		t.Fatal("non-PASS cycle-1 evidence admitted")
+	}
+}
+
 func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 	workspace := t.TempDir()
-	mustWorkflowGit(t, workspace, "init", "-q")
-	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
-	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	mustReviewWorkflowGit(t, workspace, "init", "-q")
+	mustReviewWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustReviewWorkflowGit(t, workspace, "config", "user.name", "Test")
 	if err := os.MkdirAll(filepath.Join(workspace, "docs"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -260,15 +314,15 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 	if err := os.WriteFile(guide, []byte("# Guide\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustWorkflowGit(t, workspace, "add", ".")
-	mustWorkflowGit(t, workspace, "commit", "-qm", "base")
-	base := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "base")
+	base := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	if err := os.WriteFile(guide, []byte("# Guide\n\nUpdated.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustWorkflowGit(t, workspace, "add", ".")
-	mustWorkflowGit(t, workspace, "commit", "-qm", "docs change")
-	docsHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "docs change")
+	docsHead := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
 
 	docsOnly := false
 	var err error
@@ -301,9 +355,9 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "code.go"), []byte("package cli\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustWorkflowGit(t, workspace, "add", ".")
-	mustWorkflowGit(t, workspace, "commit", "-qm", "docs to code")
-	codeHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "docs to code")
+	codeHead := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	docsOnly, err = reviewDocsOnlyTierB(workspace, base, codeHead)
 	if err != nil {
 		t.Fatalf("%s: code transition authority: %v", reviewDocsOnlyMarker, err)
@@ -331,6 +385,18 @@ func writeReviewCLIInput(t *testing.T, workspace, name, body string) {
 	if err := os.WriteFile(filepath.Join(workspace, name), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func mustReviewWorkflowGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func requireReviewCLIImplementation(t *testing.T, marker string, fn func()) {
@@ -385,23 +451,23 @@ func TestReviewEscapePromptAcceptsFilesAndSinceSelection(t *testing.T) {
 		}
 	}
 
-	mustWorkflowGit(t, workspace, "init", "-q")
-	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
-	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	mustReviewWorkflowGit(t, workspace, "init", "-q")
+	mustReviewWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustReviewWorkflowGit(t, workspace, "config", "user.name", "Test")
 	if err := os.MkdirAll(filepath.Join(workspace, "internal", "cli"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "review_cmd.go"), []byte("package cli\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustWorkflowGit(t, workspace, "add", ".")
-	mustWorkflowGit(t, workspace, "commit", "-qm", "base")
-	base := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "base")
+	base := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "review_cmd.go"), []byte("package cli\n\nconst changed = true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustWorkflowGit(t, workspace, "add", ".")
-	mustWorkflowGit(t, workspace, "commit", "-qm", "change")
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "change")
 	// Recreate the ignored learning index after the fixture's second commit.
 	if err := os.MkdirAll(filepath.Dir(indexPath), 0o700); err != nil {
 		t.Fatal(err)

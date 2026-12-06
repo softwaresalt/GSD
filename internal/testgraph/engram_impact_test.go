@@ -103,6 +103,82 @@ func TestEngramFirstImpactExpandsForExportedSignature(t *testing.T) {
 	})
 }
 
+func TestEngramFirstImpactDetectsUntypedExportChange(t *testing.T) {
+	root, baseOID, headOID := setupEngramImpactGitFixture(
+		t,
+		"pkg/api/untyped_export.go",
+		"package api\n\nconst Value = 1\n",
+		"package api\n\nconst Value = 2\n",
+	)
+	fake := installEngramImpactFake(t, root)
+
+	impact, err := NewEngramFirstImpactProvider().ResolveImpact(
+		context.Background(),
+		root,
+		baseOID,
+		headOID,
+		[]string{"pkg/api/untyped_export.go"},
+	)
+	if err != nil {
+		t.Fatalf("resolve impact: %v", err)
+	}
+	if impact.Source != "engram" || fake.maxDepth <= 1 {
+		t.Fatalf("untyped export change did not receive exported-impact expansion: impact=%#v depth=%d", impact, fake.maxDepth)
+	}
+}
+
+func TestEngramFirstImpactSymmetricallyDetectsRemovedExport(t *testing.T) {
+	root, baseOID, headOID := setupEngramImpactGitFixture(
+		t,
+		"pkg/api/removed_export.go",
+		"package api\n\nfunc Removed() int { return 1 }\n",
+		"package api\n\nfunc Replacement() int { return 2 }\n",
+	)
+
+	symbols, exportedChange, err := engramChangedExportedSymbols(
+		context.Background(), root, baseOID, headOID, []string{"pkg/api/removed_export.go"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exportedChange {
+		t.Fatal("removed export was not classified as an exported change")
+	}
+	for _, want := range []string{"Removed", "Replacement"} {
+		if !slices.Contains(symbols, want) {
+			t.Fatalf("symbols=%v, missing %q", symbols, want)
+		}
+	}
+}
+
+func TestEngramFirstImpactFallsBackWhenRemovedSymbolProofIsIncomplete(t *testing.T) {
+	root, baseOID, headOID := setupEngramImpactGitFixture(
+		t,
+		"pkg/api/incomplete_proof.go",
+		"package api\n\nfunc Removed() int { return 1 }\n",
+		"package api\n\nfunc Replacement() int { return 2 }\n",
+	)
+	fake := installEngramImpactFake(t, root)
+	fake.incompleteSymbols["Removed"] = true
+
+	impact, err := NewEngramFirstImpactProvider().ResolveImpact(
+		context.Background(),
+		root,
+		baseOID,
+		headOID,
+		[]string{"pkg/api/incomplete_proof.go"},
+	)
+	if err != nil {
+		t.Fatalf("resolve impact: %v", err)
+	}
+	if impact.Source != "testgraph_fallback" || impact.SymbolLevelProven {
+		t.Fatalf("incomplete removed-symbol proof was not conservative: %#v", impact)
+	}
+	if !slices.Contains(fake.mapSymbols, "Removed") {
+		t.Fatalf("removed symbol was never proved: %v", fake.mapSymbols)
+	}
+}
+
 func TestEngramFirstImpactFallsBackToTestgraph(t *testing.T) {
 	root, baseOID, headOID := setupEngramImpactGitFixture(
 		t,
@@ -179,12 +255,14 @@ type engramImpactFake struct {
 	sawWorkspaceStatus bool
 	boundWorkspace     bool
 	unavailable        bool
+	incompleteSymbols  map[string]bool
+	mapSymbols         []string
 }
 
 func installEngramImpactFake(t *testing.T, root string) *engramImpactFake {
 	t.Helper()
 	original := engramImpactExec
-	fake := &engramImpactFake{root: root, original: original}
+	fake := &engramImpactFake{root: root, original: original, incompleteSymbols: map[string]bool{}}
 	engramImpactExec = fake.exec
 	t.Cleanup(func() { engramImpactExec = original })
 	return fake
@@ -226,12 +304,46 @@ func (f *engramImpactFake) exec(ctx context.Context, spec ops.ExecSpec) (ops.Exe
 			}
 		}
 	}
+	symbol := ""
+	for index, arg := range args {
+		if arg == "--" && index+1 < len(args) {
+			symbol = args[index+1]
+		}
+	}
+	if slices.Contains(args, "map-code") {
+		f.mapSymbols = append(f.mapSymbols, symbol)
+	}
 	if depth > f.maxDepth {
 		f.maxDepth = depth
+	}
+	if f.incompleteSymbols[symbol] {
+		return ops.ExecResult{Stdout: engramImpactRPC(map[string]any{
+			"source":              "engram",
+			"symbol_level_proven": false,
+		})}, nil
+	}
+	if slices.Contains(args, "query-graph") {
+		return ops.ExecResult{Stdout: engramImpactRPC(map[string]any{
+			"nodes": []map[string]string{{
+				"id":        "file:pkg/consumer/consumer.go",
+				"name":      "consumer",
+				"file_path": "pkg/consumer/consumer.go",
+			}},
+			"edges": []map[string]string{{
+				"from": "file:pkg/consumer/consumer.go",
+				"to":   "symbol:" + symbol,
+				"type": "calls",
+			}},
+		})}, nil
 	}
 	return ops.ExecResult{Stdout: engramImpactRPC(map[string]any{
 		"source":              "engram",
 		"symbol_level_proven": true,
+		"root": map[string]string{
+			"id":        "symbol:" + symbol,
+			"name":      symbol,
+			"file_path": "pkg/api",
+		},
 		"direct_callers": []string{
 			"pkg/consumer/consumer.go",
 		},
@@ -246,10 +358,7 @@ func (f *engramImpactFake) exec(ctx context.Context, spec ops.ExecSpec) (ops.Exe
 			"to":   "pkg/api",
 			"kind": "calls",
 		}},
-		"symbols": []map[string]string{{
-			"name":      "Value",
-			"file_path": "pkg/api",
-		}},
+		"symbols": []map[string]string{},
 	})}, nil
 }
 

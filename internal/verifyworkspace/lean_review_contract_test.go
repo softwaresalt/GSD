@@ -22,6 +22,7 @@ func TestLeanDynamicReviewContract(t *testing.T) {
 	leanReviewScopeContract(t, root)
 	leanReviewParallelFixContract(t, root)
 	leanReview251SDefectContract(t, root)
+	leanReview253SRemediationContract(t, root)
 }
 
 func leanReviewLanguageAndPersonaContract(t *testing.T, root string) {
@@ -81,6 +82,7 @@ func leanReviewPersonaResolutionContract(t *testing.T, root string) {
 	displayNames := []string{
 		"Correctness Reviewer",
 		"Security Reviewer",
+		"rubber-duck",
 		"Go Reviewer",
 		"Concurrency Reviewer",
 		"Architecture Strategist",
@@ -100,6 +102,7 @@ func leanReviewPersonaResolutionContract(t *testing.T, root string) {
 	for _, rel := range []string{
 		"correctness-reviewer.agent.md",
 		"security-reviewer.agent.md",
+		"rubber-duck.agent.md",
 		"go-reviewer.agent.md",
 		"concurrency-reviewer.agent.md",
 		"architecture-strategist.agent.md",
@@ -112,6 +115,119 @@ func leanReviewPersonaResolutionContract(t *testing.T, root string) {
 	} {
 		if info, err := os.Stat(filepath.Join(root, ".github", "agents", "subagents", rel)); err != nil || !info.Mode().IsRegular() {
 			t.Errorf("%s: dynamic roster persona %q is not installed: %v", leanReviewMarker, rel, err)
+		}
+	}
+}
+
+func leanReview253SRemediationContract(t *testing.T, root string) {
+	t.Helper()
+
+	for _, rel := range []string{
+		"templates/agents/review/rubber-duck.agent.md.tmpl",
+		".github/agents/subagents/rubber-duck.agent.md",
+	} {
+		text := wave4Read(t, root, rel)
+		for _, required := range []string{"name: \"rubber-duck\"", "maintainability", "coupling", "subagent_depth: 0"} {
+			if !strings.Contains(text, required) {
+				t.Errorf("%s: %s missing rubber-duck identity contract %q", leanReviewMarker, rel, required)
+			}
+		}
+	}
+
+	personaSurfaces := []string{
+		"templates/skills/review/SKILL.md.tmpl",
+		".github/skills/review/SKILL.md",
+		"templates/agents/adversarial-review.agent.md.tmpl",
+		".github/agents/subagents/adversarial-review.agent.md",
+		"templates/instructions/adversarial-review.instructions.md.tmpl",
+		".github/instructions/adversarial-review.instructions.md",
+		"templates/agents/_ship.agent.md.tmpl",
+		".github/agents/_ship.agent.md",
+		"templates/skills/gsd-dark-mode/SKILL.md.tmpl",
+		".github/skills/gsd-dark-mode/SKILL.md",
+	}
+	for _, rel := range personaSurfaces {
+		text := wave4Read(t, root, rel)
+		for _, clause := range []string{
+			"There is no fixed five-reviewer cap",
+			"every persona in the packet-derived selected roster",
+		} {
+			if !strings.Contains(text, clause) {
+				t.Errorf("%s: %s lost dynamic-roster completeness clause %q", leanReviewMarker, rel, clause)
+			}
+		}
+	}
+
+	workerSurfaces := personaSurfaces
+	for _, rel := range workerSurfaces {
+		text := wave4Read(t, root, rel)
+		for _, clause := range []string{
+			"edit-only means read and edit owned paths only",
+			"pre-wave tracked-and-untracked snapshot",
+			"`git ls-files --others --exclude-standard`",
+			"cancel, drain, and join every worker",
+			"all workers are terminal",
+		} {
+			if !strings.Contains(text, clause) {
+				t.Errorf("%s: %s lost parallel-worker lifecycle clause %q", leanReviewMarker, rel, clause)
+			}
+		}
+	}
+
+	for _, rel := range []string{
+		".github/skills/review/SKILL.md",
+		"templates/skills/review/SKILL.md.tmpl",
+	} {
+		text := wave4Read(t, root, rel)
+		for _, clause := range []string{
+			"report-only review MUST NOT invoke `gsd review record-cycle`",
+			"`rubber-duck.agent.md`",
+		} {
+			if !strings.Contains(text, clause) {
+				t.Errorf("%s: %s lost report-only/persona contract %q", leanReviewMarker, rel, clause)
+			}
+		}
+	}
+
+	wideRoster, err := ops.BuildDynamicReviewRoster(ops.ReviewRosterRequest{
+		Workspace:  root,
+		ReviewPass: 1,
+		Phase:      "ship",
+		Changes: []ops.ReviewPathChange{
+			{Path: "internal/pkgone/file.go", Mode: "100644"},
+			{Path: "internal/pkgtwo/file.go", Mode: "100644"},
+			{Path: "internal/pkgthree/file.go", Mode: "100644"},
+			{Path: "internal/pkgfour/file.go", Mode: "100644"},
+			{Path: "templates/skills/example/SKILL.md.tmpl", Mode: "100644"},
+			{Path: ".github/instructions/example.instructions.md", Mode: "100644"},
+			{Path: "docs/closure/example.md", Mode: "100644"},
+		},
+		ScopeDiff: []byte("+func PublicContract() {}\n+// CLI: --example"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wideRoster.Personas) <= 5 {
+		t.Fatalf("%s: wide-roster fixture did not require more than five personas: %v", leanReviewMarker, wideRoster.Personas)
+	}
+	for _, required := range []string{
+		"Architecture Strategist",
+		"Scope Boundary Auditor",
+		"Template Integrity Reviewer",
+		"Constitution Reviewer",
+		"Evidence Consistency Reviewer",
+	} {
+		if !slices.Contains(wideRoster.Personas, required) {
+			t.Errorf("%s: full dynamic roster silently dropped %q: %v", leanReviewMarker, required, wideRoster.Personas)
+		}
+	}
+
+	for _, rel := range []string{
+		"templates/skills/gsd-dark-mode/SKILL.md.tmpl",
+		".github/skills/gsd-dark-mode/SKILL.md",
+	} {
+		if text := wave4Read(t, root, rel); !strings.Contains(text, "gsd review plan-fixes --input-json <validated-findings.json> --max-workers 3") {
+			t.Errorf("%s: %s plan-fixes example omits --input-json", leanReviewMarker, rel)
 		}
 	}
 }
@@ -270,12 +386,8 @@ func leanReviewParallelFixContract(t *testing.T, root string) {
 	overlap := append([]ops.ReviewFixFinding(nil), findings[:2]...)
 	overlap[0].OwnedPaths = []string{"shared/file.go"}
 	overlap[1].OwnedPaths = []string{"shared/file.go"}
-	serialized, err := ops.PlanReviewFixes(overlap, nil, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(serialized.Waves) != 2 || len(serialized.Waves[0].Nodes) != 1 || len(serialized.Waves[1].Nodes) != 1 {
-		t.Fatalf("%s: overlapping owned_paths were not serialized: %#v", leanReviewMarker, serialized)
+	if _, err := ops.PlanReviewFixes(overlap, nil, 3); err == nil {
+		t.Fatalf("%s: overlapping owned_paths were accepted instead of rejected for replanning", leanReviewMarker)
 	}
 	if _, err := ops.PlanReviewFixes(findings, nil, 4); err == nil {
 		t.Fatalf("%s: worker count above three was accepted", leanReviewMarker)
@@ -348,8 +460,8 @@ func leanReview251SDefectContract(t *testing.T, root string) {
 			if fixture.severity != "P0" {
 				t.Fatalf("%s: synthetic 251-S fixture must retain P0 severity: %s", leanReviewMarker, fixture.severity)
 			}
-			if len(roster.Personas) < 3 || len(roster.Personas) > 5 {
-				t.Fatalf("%s: %s routed to %d personas, want 3-5: %v", leanReviewMarker, fixture.name, len(roster.Personas), roster.Personas)
+			if len(roster.Personas) < 3 {
+				t.Fatalf("%s: %s routed to %d personas, want every required persona (minimum 3): %v", leanReviewMarker, fixture.name, len(roster.Personas), roster.Personas)
 			}
 			for _, required := range []string{"Correctness Reviewer", "Security Reviewer", "rubber-duck", "Go Reviewer"} {
 				if !slices.Contains(roster.Personas, required) {

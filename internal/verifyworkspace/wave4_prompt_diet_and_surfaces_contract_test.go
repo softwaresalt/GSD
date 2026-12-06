@@ -121,8 +121,8 @@ func wave4TokenContract(root string) (wave4TokenStats, []string) {
 	stats := wave4TokenStats{PerFile: map[string]int{}}
 	agents := wave4U42AgentFilesNoFatal(root)
 	stats.Files = len(agents)
-	if len(agents) != 18 {
-		return stats, []string{fmt.Sprintf("U4.2 agent count=%d, want 18", len(agents))}
+	if len(agents) != 19 {
+		return stats, []string{fmt.Sprintf("U4.2 agent count=%d, want 19", len(agents))}
 	}
 	for _, rel := range agents {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
@@ -428,8 +428,8 @@ func wave4EqualTools(got, want []string) bool {
 func wave4LeanProblems(root string) []string {
 	var problems []string
 	installed := wave4FilesNoFatal(root, ".github/agents", ".agent.md")
-	if len(installed) != 20 {
-		problems = append(problems, fmt.Sprintf("installed agent count=%d, want 20", len(installed)))
+	if len(installed) != 21 {
+		problems = append(problems, fmt.Sprintf("installed agent count=%d, want 21", len(installed)))
 	}
 	for _, rel := range installed {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
