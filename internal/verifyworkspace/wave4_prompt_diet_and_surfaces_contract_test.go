@@ -371,7 +371,7 @@ func wave4ExpectedTools(role string, guarded string) []string {
 		return append(append([]string{}, readOnly...), "agent/runSubagent")
 	case "evidence-consistency-reviewer":
 		return append(append([]string{}, readOnly...), "execute/runInTerminal")
-	case "correctness-reviewer", "security-reviewer", "go-reviewer", "python-reviewer":
+	case "correctness-reviewer", "security-reviewer", "go-reviewer":
 		return append(append([]string{}, readOnly...), "gsd/git_diff", "gsd/git_show_blob")
 	default:
 		return readOnly
@@ -391,7 +391,7 @@ func wave4TemplateForAgent(rel string) string {
 		return "templates/agents/adversarial-review.agent.md.tmpl"
 	case "learnings-researcher":
 		return "templates/agents/research/learnings-researcher.agent.md.tmpl"
-	case "go-reviewer", "python-reviewer":
+	case "go-reviewer":
 		return "templates/agents/review/technology-reviewer.agent.md.tmpl"
 	default:
 		return "templates/agents/review/" + base + ".agent.md.tmpl"
@@ -423,18 +423,6 @@ func wave4EqualTools(got, want []string) bool {
 		}
 	}
 	return true
-}
-
-func wave4EqualTransitionalTools(role string, got, want []string) bool {
-	if wave4EqualTools(got, want) {
-		return true
-	}
-	switch role {
-	case "correctness-reviewer", "security-reviewer", "go-reviewer", "python-reviewer":
-		return len(want) == len(wave4ReadOnlyTools())+2 && wave4EqualTools(got, want[:len(wave4ReadOnlyTools())])
-	default:
-		return false
-	}
 }
 
 func wave4LeanProblems(root string) []string {
@@ -470,7 +458,7 @@ func wave4LeanProblems(root string) []string {
 			want = append(want[:len(want)-1], guarded...)
 			want = append(want, "todo")
 		}
-		if !wave4EqualTransitionalTools(role, got, want) {
+		if !wave4EqualTools(got, want) {
 			problems = append(problems, fmt.Sprintf("%s tools differ from exact %s allowlist: got=%v want=%v", rel, role, got, want))
 		}
 		templateRel := wave4TemplateForAgent(rel)
@@ -490,7 +478,7 @@ func wave4LeanProblems(root string) []string {
 			}
 		}
 		wantTemplate := wave4ExpectedTools(role, "{{BACKLOG_TOOLS_GUARDED}}")
-		if !wave4EqualTransitionalTools(role, wave4ToolList(templateParsed.Data["tools"]), wantTemplate) {
+		if !wave4EqualTools(wave4ToolList(templateParsed.Data["tools"]), wantTemplate) {
 			problems = append(problems, fmt.Sprintf("%s tools differ from exact template allowlist", templateRel))
 		}
 		for _, wildcard := range []string{"vscode", "execute", "search/*", "edit/*"} {
