@@ -26,7 +26,13 @@ import (
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/modelrouting"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/verifyworkspace"
 	"github.com/softwaresalt/GSD/internal/version"
+)
+
+const (
+	gitReadActivationCLIMarker             = "246.006-T:TestGitReadActivationCLI"
+	gitReadActivationVerifyWorkspaceMarker = "246.006-T:TestGitReadActivationVerifyWorkspace"
 )
 
 func init() {
@@ -42,6 +48,60 @@ func recoverTopology225(t *testing.T) {
 			t.Fatalf("unexpected production panic: %v; want %s", value, marker)
 		}
 		t.Fatalf("production RED stub panic: %s", marker)
+	}
+}
+
+func recoverGitReadActivation246006(t *testing.T, marker string) {
+	t.Helper()
+	value := recover()
+	if value == nil {
+		return
+	}
+	if fmt.Sprint(value) != marker {
+		t.Fatalf("%s: unexpected production RED stub panic: %v", marker, value)
+	}
+	t.Fatalf("%s", marker)
+}
+
+func TestGitReadActivationMarkersAreUnique(t *testing.T) {
+	markers := []string{
+		gitReadActivationCLIMarker,
+		gitReadActivationVerifyWorkspaceMarker,
+	}
+	seen := map[string]bool{}
+	for _, marker := range markers {
+		if marker == "" || seen[marker] {
+			t.Fatalf("246.006-T:TestGitReadActivationMarkersAreUnique: empty or duplicate marker %q", marker)
+		}
+		seen[marker] = true
+	}
+}
+
+func TestGitReadActivationCLI(t *testing.T) {
+	const marker = gitReadActivationCLIMarker
+	defer recoverGitReadActivation246006(t, marker)
+
+	reg := ops.NewRegistry()
+	if err := registerGitReadOperationsForCLI(reg); err != nil {
+		t.Fatalf("%s: register CLI Git operations: %v", marker, err)
+	}
+	want := []string{"git_diff", "git_show_blob"}
+	if got := reg.ProjectionAllowlist(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s: CLI activation allowlist = %v, want %v", marker, got, want)
+	}
+}
+
+func TestGitReadActivationVerifyWorkspace(t *testing.T) {
+	const marker = gitReadActivationVerifyWorkspaceMarker
+	defer recoverGitReadActivation246006(t, marker)
+
+	reg := ops.NewRegistry()
+	if err := verifyworkspace.RegisterGitReadOperationsForVerify(reg); err != nil {
+		t.Fatalf("%s: register verify-workspace Git operations: %v", marker, err)
+	}
+	want := []string{"git_diff", "git_show_blob"}
+	if got := reg.ProjectionAllowlist(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s: verify-workspace activation allowlist = %v, want %v", marker, got, want)
 	}
 }
 
@@ -123,16 +183,16 @@ func TestProductionRegistryAllowlistMatchesMCPConfig(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"checkpoint_scan", "review_record-result", "review_recover-recording"}
+	want := []string{"checkpoint_scan", "git_diff", "git_show_blob", "review_record-result", "review_recover-recording"}
 	if got := ops.DefaultRegistry().ProjectionAllowlist(); !reflect.DeepEqual(got, want) {
-		t.Errorf("registry allowlist = %v, want %v", got, want)
+		t.Errorf("246.006-T:TestProductionRegistryAllowlistMatchesMCPConfig: registry allowlist = %v, want %v", got, want)
 	}
 	if got := cfg.MCPServers["gsd"].Tools; !reflect.DeepEqual(got, want) {
-		t.Errorf(".mcp.json gsd tools = %v, want %v", got, want)
+		t.Errorf("246.006-T:TestProductionRegistryAllowlistMatchesMCPConfig: .mcp.json gsd tools = %v, want %v", got, want)
 	}
-	for _, can := range want[1:] {
+	for _, can := range want {
 		if _, ok := ops.DefaultRegistry().LookupCanonical(can); !ok {
-			t.Errorf("%s not registered", can)
+			t.Errorf("246.006-T:TestProductionRegistryAllowlistMatchesMCPConfig: %s not registered", can)
 		}
 	}
 }

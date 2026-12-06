@@ -43,6 +43,14 @@ func init() {
 	if err := ops.RegisterReviewOperations(ops.DefaultRegistry()); err != nil {
 		panic(err)
 	}
+	if err := RegisterGitReadOperationsForVerify(ops.DefaultRegistry()); err != nil {
+		panic(err)
+	}
+}
+
+// RegisterGitReadOperationsForVerify is the verify-workspace activation boundary.
+func RegisterGitReadOperationsForVerify(reg *ops.Registry) error {
+	return ops.RegisterGitReadOperations(reg)
 }
 
 // VerifySummary holds summary check counts for VerifyReport.
