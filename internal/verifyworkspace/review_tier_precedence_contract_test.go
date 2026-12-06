@@ -116,11 +116,20 @@ func TestReviewTierPrecedenceContract(t *testing.T) {
 		t.Fatalf("%s: rendered template retains unresolved placeholders", marker)
 	}
 	normalizedMirror := strings.ReplaceAll(string(mirror), "Python Reviewer", "Go Reviewer")
-	if got := strings.Count(string(mirror), "Python Reviewer"); got != 2 {
-		t.Fatalf("%s: legacy Python Reviewer allowlist count=%d, want 2", marker, got)
+	const wantReviewerCount = 2
+	if got := strings.Count(rendered, "Go Reviewer"); got != wantReviewerCount {
+		t.Fatalf("%s: rendered Go Reviewer allowlist count=%d, want %d", marker, got, wantReviewerCount)
+	}
+	pythonReviewerCount := strings.Count(string(mirror), "Python Reviewer")
+	goReviewerCount := strings.Count(string(mirror), "Go Reviewer")
+	if pythonReviewerCount != 0 && (pythonReviewerCount != wantReviewerCount || goReviewerCount != 0) {
+		t.Fatalf("%s: mirror reviewer identities are mixed or incomplete: Python=%d Go=%d want=%d", marker, pythonReviewerCount, goReviewerCount, wantReviewerCount)
+	}
+	if pythonReviewerCount == 0 && goReviewerCount != wantReviewerCount {
+		t.Fatalf("%s: mirror Go Reviewer allowlist count=%d, want %d", marker, goReviewerCount, wantReviewerCount)
 	}
 	if rendered != normalizedMirror {
-		t.Fatalf("%s: rendered template and mirror differ outside the 2-occurrence Python/Go reviewer allowlist", marker)
+		t.Fatalf("%s: rendered template and mirror differ outside the Python/Go reviewer identity transition", marker)
 	}
 }
 
