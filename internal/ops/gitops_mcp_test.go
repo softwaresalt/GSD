@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-func TestGitReadMCP_RegisterAndRemainInactive(t *testing.T) {
-	const marker = "246.005-T:TestGitReadMCP_RegisterAndRemainInactive"
+func TestGitReadMCP_RegisterAndActivateDefaultRegistry(t *testing.T) {
+	const marker = "246.005-T:TestGitReadMCP_RegisterAndActivateDefaultRegistry"
 	reg := NewRegistry()
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := RegisterGitReadOperations(reg); err != nil {
@@ -43,11 +43,15 @@ func TestGitReadMCP_RegisterAndRemainInactive(t *testing.T) {
 	assertGitReadParam(t, marker, show.Params, "rev", ParamString, true)
 	assertGitReadParam(t, marker, show.Params, "path", ParamString, true)
 	assertGitReadParam(t, marker, show.Params, "max_bytes", ParamInt, false)
-	if _, ok := DefaultRegistry().LookupCanonical("git_diff"); ok {
-		t.Fatal(marker + ": git_diff wired into DefaultRegistry before activation")
+	for _, canonical := range wantAllowlist {
+		if _, ok := DefaultRegistry().LookupCanonical(canonical); !ok {
+			t.Fatalf("%s: %s missing from DefaultRegistry", marker, canonical)
+		}
 	}
-	if _, ok := DefaultRegistry().LookupCanonical("git_show_blob"); ok {
-		t.Fatal(marker + ": git_show_blob wired into DefaultRegistry before activation")
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := ActivateDefaultRegistry(); err != nil {
+			t.Fatalf("%s: default activation %d: %v", marker, attempt+1, err)
+		}
 	}
 }
 

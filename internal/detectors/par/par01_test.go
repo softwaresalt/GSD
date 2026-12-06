@@ -46,7 +46,7 @@ artifacts:
 				"type":    "stdio",
 				"command": ".\\.bin\\gsd.exe",
 				"args":    []string{"mcp"},
-				"tools":   []string{"checkpoint_scan", "review_record-result", "review_recover-recording"},
+				"tools":   []string{"checkpoint_scan", "git_diff", "git_show_blob", "review_record-result", "review_recover-recording"},
 			},
 		},
 	}
@@ -346,7 +346,7 @@ artifacts:
 	mcpPayload := map[string]any{
 		"mcpServers": map[string]any{
 			"gsd": map[string]any{
-				"tools": []string{"checkpoint_scan", "review_record-result", "review_recover-recording"},
+				"tools": []string{"checkpoint_scan", "git_diff", "git_show_blob", "review_record-result", "review_recover-recording"},
 			},
 		},
 	}
@@ -553,6 +553,7 @@ field_mapping:
 
 	t.Run("partial_registry_projection_allowlist_merges_canonical_mcp_tools", func(t *testing.T) {
 		ws := validParWorkspace(t)
+		writeParTestFile(t, ws, ".mcp.json", `{"mcpServers":{"gsd":{"tools":["checkpoint_scan","review_record-result","review_recover-recording"]}}}`)
 		orig := projectionAllowlistFunc
 		projectionAllowlistFunc = func() []string { return []string{"checkpoint_scan"} }
 		t.Cleanup(func() { projectionAllowlistFunc = orig })

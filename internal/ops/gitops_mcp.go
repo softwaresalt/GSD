@@ -55,8 +55,7 @@ func GitShowBlobSpec() OperationSpec {
 	}
 }
 
-// RegisterGitReadOperations registers the read-only Git MCP projections on reg.
-// The operations remain inactive in DefaultRegistry until a later activation unit.
+// RegisterGitReadOperations idempotently registers the read-only Git MCP projections on reg.
 func RegisterGitReadOperations(reg *Registry) error {
 	for _, spec := range []OperationSpec{GitDiffSpec(), GitShowBlobSpec()} {
 		if _, ok := reg.Get(spec.Namespace, spec.Name); ok {

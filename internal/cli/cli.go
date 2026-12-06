@@ -219,10 +219,6 @@ func Run(argv []string, stdout, stderr io.Writer) int {
 	return RunWith(argv, os.Stdin, stdout, stderr, ops.DefaultRegistry())
 }
 
-func registerGitReadOperationsForCLI(reg *ops.Registry) error {
-	return ops.RegisterGitReadOperations(reg)
-}
-
 // MCPUsage is the `gsd mcp` usage text.
 const MCPUsage = `gsd mcp — MCP stdio (JSON-RPC 2.0) server for projected operations
 
@@ -2080,12 +2076,6 @@ func init() {
 		panic(err)
 	}
 	if err := ops.DefaultRegistry().Register(gitops.SyncMainSpec()); err != nil {
-		panic(err)
-	}
-	if err := ops.RegisterReviewOperations(ops.DefaultRegistry()); err != nil {
-		panic(err)
-	}
-	if err := registerGitReadOperationsForCLI(ops.DefaultRegistry()); err != nil {
 		panic(err)
 	}
 	// checkpoint/create (CLI-only) and checkpoint/scan (MCP-projected) register

@@ -251,13 +251,14 @@ func TestRegistryDefensiveCopies(t *testing.T) {
 	}
 }
 
-func TestDefaultRegistryIsStableAndEmpty(t *testing.T) {
+func TestDefaultRegistryIsStableAndAuthoritative(t *testing.T) {
 	r1, r2 := DefaultRegistry(), DefaultRegistry()
 	if r1 == nil || r1 != r2 {
 		t.Fatal("DefaultRegistry must return one non-nil instance")
 	}
-	if len(DefaultRegistry().List()) != 0 {
-		t.Fatal("DefaultRegistry must be empty at Foundation-1")
+	want := []string{"git_diff", "git_show_blob", "review_record-result", "review_recover-recording"}
+	if got := DefaultRegistry().ProjectionAllowlist(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("DefaultRegistry projection allowlist = %v, want %v", got, want)
 	}
 }
 

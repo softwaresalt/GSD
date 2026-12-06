@@ -271,8 +271,7 @@ func ReviewRecoverRecordingSpec() OperationSpec {
 	}
 }
 
-// RegisterReviewOperations registers the review operations on reg. It is
-// idempotent and is called by the binaries' init, never by package ops itself.
+// RegisterReviewOperations idempotently registers the review operations on reg.
 func RegisterReviewOperations(reg *Registry) error {
 	for _, spec := range []OperationSpec{ReviewRecordResultSpec(), ReviewRecoverRecordingSpec()} {
 		if _, ok := reg.Get(spec.Namespace, spec.Name); ok {
