@@ -180,7 +180,7 @@ func TestEngramFirstImpactFallsBackWhenRemovedSymbolProofIsIncomplete(t *testing
 }
 
 func TestEngramFirstImpactFallsBackForSameNameInMultipleChangedFiles(t *testing.T) {
-	root, baseOID, headOID := setupEngramImpactGitFixture(
+	root, baseOID, _ := setupEngramImpactGitFixture(
 		t,
 		"pkg/api/one.go",
 		"package api\n\nfunc Shared() int { return 1 }\n",
@@ -189,7 +189,7 @@ func TestEngramFirstImpactFallsBackForSameNameInMultipleChangedFiles(t *testing.
 	writeFile(t, root, "pkg/api/two.go", "package api\n\nfunc Shared() int { return 3 }\n")
 	runGitForTest(t, root, "add", "--", "pkg/api/two.go")
 	runGitForTest(t, root, "commit", "-m", "add duplicate symbol")
-	headOID = strings.TrimSpace(runGitForTest(t, root, "rev-parse", "HEAD^{commit}"))
+	headOID := strings.TrimSpace(runGitForTest(t, root, "rev-parse", "HEAD^{commit}"))
 	fake := installEngramImpactFake(t, root)
 
 	impact, err := NewEngramFirstImpactProvider().ResolveImpact(
