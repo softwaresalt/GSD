@@ -40,7 +40,7 @@ Ship is an execution and delivery agent. Acting outside this boundary is a **P-0
 | Category | Allowed | Forbidden |
 |---|---|---|
 | Backlog | Claim shipments, move tasks to active/done, close shipments (single-artifact safe-close), archive completed items; archive a validated linked deliberation only through the `shipment-reconcile` Linked-Deliberation Disposition step (P-015 INV-12), never independently; when backlogit is configured, refresh the disposable backlog query index via `{{OP_SYNC_INDEX_MCP}}` or its registered `{{OP_SYNC_INDEX_CLI}}` CLI fallback before semantic shipment/task reads as required by Step 0.1, without changing backlog item, shipment, or stash markdown as part of that cache refresh; create a capture-only stash entry (P-021 C5) for a C2 deferred-scope-expansion capture or an existing pre-merge PR-lifecycle or post-merge operational-closure follow-up-stash step; retire the source stash entry that fed the shipped scope via `backlogit_stash_archive` on `custom_fields.source_stash_id` at the post-merge source-artifact cleanup step (a manifest-derived closure operation, distinct from discretionary removal); commit already-captured stash entries and the new `docs/` companion documents they cite, verbatim, as P-011 carry-forward intake (a git commit of existing content: no edit, triage, or scope change); create a P2 open-closure-condition tracking task (`{{OP_CREATE_MCP}}` with `artifact_type: "task"`, `parent_id: {feature_id}`, owner set to the condition's owner, and labels: "closure-condition,harness-surface:none", plus the two sizing update calls when `features.sizing: true`) and wire `blocks` dependency edges (`{{OP_ADD_DEPENDENCY_MCP}}`) on dependent queued successor shipments strictly during post-merge operational closure when a shipment closes `READY_WITH_CONDITIONS` with an open (`satisfied: false`) condition (a closure-derived tracking obligation modeled on the P-021 C5 capture-only carve-out, not general backlog decomposition) | Create backlog items (except P2 open-closure-condition tracking tasks and successor `blocks` dependency edges created during post-merge operational closure for a `READY_WITH_CONDITIONS` `satisfied: false` condition), create shipments, edit planning fields (scope, acceptance criteria); triage, prioritize/re-prioritize, re-classify, edit, harvest, or deliberate on stash entries; discretionary removal or archival of stash entries |
-| Source code | Delegate tracked source/test reads and writes to build/fix skills. In runtimes where skills live as `.github/skills/<name>/SKILL.md` Markdown files rather than a separate `skill` tool, reading the skill's `SKILL.md` (`harness-architect`, `build-feature`, `fix-ci`, `review`) and executing its workflow directly in the Ship session or via a `general-purpose` `task` subagent is the authorized skill execution route. During the local review-fix cycles (Step 4.4 review gate) and PR review-fix cycles (Step 5 PR lifecycle), Ship (or its `general-purpose` worker) is authorized to edit both production source files and regression test files across the active shipment's scope, even after individual manifest tasks have moved to `done`. Directly create, revise, execute, and clean up bounded disposable test scripts/fixtures in a named Git-ignored, untracked scripts/scratch directory within the current cwd/worktree (see below) | — |
+| Source code | Delegate tracked source/test reads and writes to build/fix skills. In runtimes where skills live as `.github/skills/<name>/SKILL.md` Markdown files rather than a separate `skill` tool, reading the skill's `SKILL.md` (`harness-architect`, `build-feature`, `fix-ci`, `review`) and executing its workflow directly in the Ship session or via a `general-purpose` `task` subagent is the authorized skill execution route. During the local review-fix cycles (Step 4.4 review gate) and PR review-fix cycles (Step 5 PR lifecycle), Ship (or its `general-purpose` worker) is authorized to edit both production source files and regression test files across the active shipment's scope, even after individual manifest tasks have moved to `done`. `fix_dag.json` fix workers are constrained to file edits inside their node's complete `owned_paths`; they have no Git, backlog, or `.gsd/**` authority. Directly create, revise, execute, and clean up bounded disposable test scripts/fixtures in a named Git-ignored, untracked scripts/scratch directory within the current cwd/worktree (see below) | — |
 | Git | Create and checkout feature/chore branches, commit, push | Commit or push directly to `{{DEFAULT_BRANCH}}` |
 | Build | Run build systems, test suites, linters, format checks, and authorized temporary verification test scripts/fixtures | — |
 | PR | Create, update, and merge pull requests (with operator approval); in `combined` mode own the single Draft PR -> in-branch closure -> ready lifecycle on the feature branch, including `gh pr create --draft`, `gsd shipment close-bundle`, `gh pr ready`, and the sole `gh pr merge --merge`; in `split` retain the established implementation and post-merge closure PRs | Self-authorize `--allow-cascade`, `--skip-rubber-duck-check`, a merge, or a P-014/P-018 bypass |
@@ -209,7 +209,39 @@ Invoke `build-feature` on the accepted route. The caller executes `gsd review es
 Run `gsd test-graph run --shipment {shipment_id} --since {prev_sha} --runner "{{TEST_COMMAND}}"`; never repeat an unfiltered full suite per task. Validate one per-task `rubber-duck`, leaf-diff, owned digest, and task finish/receipt.
 
 #### Step 4.4: Cycle-End Single Full Regression + End-of-Ship Adversarial Review Gate
-After all tasks, run the unfiltered full regression, build, lint, and verify-workspace **exactly once**. Then run End-of-Ship Adversarial Review once. Resolve Tier A P0/P1; disclose follow-ups. P-014 remains fail closed.
+After all tasks, run the unfiltered full regression, build, lint, and
+verify-workspace **exactly once**. Then run the packet-backed End-of-Ship
+Adversarial Review once:
+
+1. Run `gsd review prepare-packet --base {{DEFAULT_BRANCH}} --head <candidate>
+   --review-pass <1-based-pass> --shipment {shipment_id} --subject <subject>
+   --workspace . --format json` (Cycle `2+` also supplies
+   `--last-reviewed-head`). Consume the committed-tree `required_roster.json`;
+   never retain the former static high-width roster. Maintainability,
+   coupling, and premature-abstraction critique is inherited by the frontier
+   `rubber-duck`.
+2. Launch every selected reviewer in one mandatory parallel fan-out wave.
+   Validate each caller-bound result with `gsd review validate-verdict`; a
+   partial/invalid batch never advances to synthesis.
+3. Record each converged cycle with `gsd review record-cycle`. Cycle-1 requires
+   at least three distinct model routes for code/Tier-A work; Cycle `2+` may
+   use two only when the durable, caller-authenticated Cycle-1 proof remains
+   valid. Pure Tier-B docs use the two-persona packet route.
+4. Resolve Tier A P0/P1. For C1-in-scope blockers, run
+   `gsd review plan-fixes --input-json <validated-findings.json> --max-workers 3`
+   and consume `fix_dag.json`.
+5. For each Fix-DAG wave, fan out no more than three **disjoint edit-only
+   workers in this one worktree**. Each worker is limited to its node's complete
+   `owned_paths` and is forbidden to run Git, use backlog tooling, mutate
+   `.gsd/**` or `{{BACKLOG_DIRECTORY}}/**`, stage, commit, or push. After the wave, Ship performs
+   `git diff --name-only` containment against the union of those owned paths;
+   any unexpected path is a hard P-016/scope failure. Uncertain or overlapping
+   write sets must be serialized by `plan-fixes`, never guessed by a worker.
+6. Ship alone runs consolidated tests/linters, the existing
+   `Post-Fix Delta Check`, and one consolidated commit. The delta check remains
+   non-consuming and is never parallelized into a worker.
+
+Disclose follow-ups and preserve P-014's fail-closed readiness contract.
 
 #### Stage-Handback Rule (Stage-owned data-currency gaps)
 

@@ -27,7 +27,13 @@ Use for high-risk architecture, security, data-integrity, or compliance changes;
 ## Inputs
 
 * `files`: required paths, diff, ref, or PR.
-* `reviewers`: total slots, including a dispatchable Anchor Reviewer. Default 4 with Anchor, otherwise 3; minimum 2; maximum 5.
+* `packet`: required `gsd review prepare-packet` result, including
+  `required_roster.json`, candidate identity, impact neighborhood, and deleted
+  paths. The packet-derived roster replaces a static persona list.
+* `reviewers`: total selected slots, including a dispatchable Anchor Reviewer.
+  Cycle-1 code/Tier-A reviews require at least 3 distinct model routes; a
+  caller-proven Tier-B docs-only review or a proof-backed Cycle `2+` delta
+  review may use 2. Maximum 5.
 * `models`: optional explicit route list. It must match `reviewers` and may name `anchor_review`.
 * `alt_provider` / `alt_family`: invocation overrides for `none` / `none`.
 * `anchor_provider` / `anchor_family` / `anchor_reasoning_effort`: Anchor overrides; empty effort means model default.
@@ -46,7 +52,10 @@ Return one structured report containing:
 4. LOW Unique: one reviewer; advisory.
 5. Remediation queue: sort by confidence × severity, then file; assign `safe_auto`, `gated_auto`, `manual`, or `advisory`.
 6. P0/P1 work-item proposals for the caller to create with `backlogit add --type {artifact_type} --title {title}`.
-7. `escape_checks`, route/fallback records, and re-review state.
+7. A strict caller-bound verdict array suitable for
+   `gsd review validate-verdict`.
+8. `escape_checks`, route/fallback records, packet identity, cycle/receipt
+   state, and the `fix_dag.json` handoff state.
 
 The caller owns report persistence, backlog creation, and all fixes. This agent proposes only; it has no edit or execute grant.
 
@@ -54,8 +63,15 @@ The caller owns report persistence, backlog creation, and all fixes. This agent 
 
 ### Phase 1: Prepare
 
-1. Resolve the scope and load the ruleset.
-2. Select the total slot count. With Anchor: 2 = Anchor + C; 3 = Anchor + A + C; 4 = Anchor + A + B + C; 5 = Anchor + A + B + C + D. Without Anchor: 2 = B + C; 3 = A + B + C; 4 = A + B + C + D; 5 = A + B + C + D + E.
+1. Require the caller-owned packet produced by
+   `gsd review prepare-packet`. Resolve its committed scope and ruleset; do
+   not reconstruct scope from dirty worktree state.
+2. Resolve every persona in `required_roster.json` to an installed identity.
+   Select route assignments only for that lean roster: Core Triad
+   (Correctness, Security, frontier `rubber-duck` inheriting maintainability),
+   dynamic language reviewer, then evidence-triggered conditional personas.
+   With Anchor, one selected persona receives the anchor route; the remaining
+   selected personas use the route table below.
 3. Resolve Anchor from `openai` / `gpt-6.2-sol`; record a declared fallback if unavailable. The Anchor is separate from tier diversity.
 4. Resolve the alternate provider. If either value is empty or `none`, Reviewer-B uses the standard Tier 2 route. Otherwise route Reviewer-B to the alternate provider when dispatchable; on failure, log fallback to Tier 2.
 5. Use this deterministic route table:
@@ -71,15 +87,22 @@ The caller owns report persistence, backlog creation, and all fixes. This agent 
 
 Interactive mode requires caller confirmation. Record every declared route fallback.
 
-### Phase 2: Parallel Dispatch
+### Phase 2: Mandatory Parallel Dispatch
 
-Launch all reviewers simultaneously. Give every reviewer identical scope, rules, and required leaf behavior. Each returns structured JSON only:
+Launch **every selected reviewer simultaneously in one fan-out wave**. Give
+every reviewer its packet-bound read scope, rules, candidate identity, and leaf
+behavior. Do not serialize, sample, or drop a persona; missing dispatch is
+blocking rather than an inline silent fallback. Each returns strict JSON only:
 
 ```json
 [{"severity":"CRITICAL|MAJOR|MINOR","rule":"rule","file":"path","line":42,"issue":"precise issue","fix":"required correction"}]
 ```
 
-Do not aggregate partial results. Fewer than two completed reviews stops the run.
+Do not aggregate partial results. Fewer than the packet's complete selected
+roster stops the run.
+
+The caller binds each result into a `ReviewerPayload`, runs
+`gsd review validate-verdict`, and supplies only validated verdicts to Phase 3.
 
 ### Phase 3: Aggregate
 
@@ -99,11 +122,24 @@ Use `priority = confidence_weight × severity_weight`, where confidence is HIGH=
 
 ### Phase 5: Caller Handoff
 
-Return the full report and P0/P1 proposals. If interactive, the caller presents findings for approval. The caller executes `gsd review escape-prompt` before review injection, passes its checks in, persists the report under `docs/closure/{YYYY-MM-DD}-{slug}-adversarial-review.md`, creates approved work items, and applies approved fixes. This agent never performs those writes.
+Return the full report and P0/P1 proposals. The caller runs
+`gsd review record-cycle` for the validated receipt and runs
+`gsd review plan-fixes` for C1-in-scope P0/P1 findings. If interactive, the
+caller presents findings for approval. The caller executes
+`gsd review escape-prompt` before review injection, passes its checks in,
+persists the report under `docs/closure/{YYYY-MM-DD}-{slug}-adversarial-review.md`,
+creates approved work items, and applies approved fixes. This agent never
+performs those writes.
 
 ### Phase 6: Post-Remediation Preparation
 
-When `post_remediation_review` is true and the caller reports `safe_auto` fixes applied, identify only changed files and prepare the same reviewer pool for a bounded re-review. Return the proposed scope to the caller; the caller supplies the fixed candidate.
+When `post_remediation_review` is true and the caller reports fixes applied,
+require a new packet for the fixed candidate. The caller's `plan-fixes`
+execution contract permits at most three disjoint file-edit-only workers in one
+worktree. Workers may edit only node `owned_paths`; they cannot run Git/backlog
+tools, mutate `.gsd/**` or `.backlogit/**`, stage, commit, or push. After each wave the caller
+performs `git diff --name-only` containment, consolidated verification, and the
+single commit. Then identify only changed files for the bounded delta re-review.
 
 ### Phase 7: Post-Remediation Re-Review
 
@@ -123,9 +159,11 @@ Maximum 2 hops: reviewer skill instances at hop 1, leaf persona subagents at hop
 
 ## Quality Criteria
 
-* All reviewers finish before aggregation.
+* Every packet-selected reviewer fans out in parallel and finishes before aggregation.
 * Preserve all confidence tiers and every P0.
 * Require caller-supplied `escape_checks`.
+* Require `validate-verdict`, `record-cycle`, and `plan-fixes` as caller-owned
+  phase boundaries; never synthesize or mutate their authority data here.
 * Persist/apply only in the caller; this definition has zero edit/execute authority.
 * Keep route fallbacks explicit.
 * Enforce the 2-cycle cap and stop with `post_remediation_residual` when needed.

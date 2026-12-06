@@ -2,7 +2,7 @@
 name: Security Reviewer
 description: "Reviews code changes for security vulnerabilities: injection vectors, auth/authz bypasses, secrets exposure, insecure deserialization, SSRF, and path traversal"
 maturity: stable
-tools: read/readFile, search/changes, search/codebase, search/fileSearch, search/listDirectory, search/textSearch, search/usages
+tools: read/readFile, search/changes, search/codebase, search/fileSearch, search/listDirectory, search/textSearch, search/usages, gsd/git_diff, gsd/git_show_blob
 max_subagent_tier: 2
 reasoning_effort: "high"
 model_provider: "microsoft"
@@ -28,8 +28,7 @@ Report actionable, exploitable security vulnerabilities in code changes.
 
 Invoke conditionally for security-sensitive diff surfaces:
 
-* File path patterns: `auth*.py`, `permission*.py`, `middleware*.py`, `views.py`, `api.py`
-* Content keywords: `login`, `token`, `password`, `permission`, `role`, `secret`, `key`, `credential`
+`cmd/gsd/**`, `internal/cli/**`, `internal/gates/**`, `internal/verifyworkspace/**`, `scripts/**`, `.github/workflows/**`
 
 ## Confidence Threshold
 

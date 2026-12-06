@@ -117,7 +117,7 @@ and `{{DOCS_MEMORY}}/` artifacts.
      evidence file, and return a structured `ProposedAction` (`ActionRisk: destructive`,
      `ActionResult: blocked`) instead of running the mutating cascade.
 
-### Step 2: Cycle-End Multi-Persona Adversarial Review + Per-Task `rubber-duck`
+### Step 2: Packet-Backed Parallel Adversarial Review + Per-Task `rubber-duck`
 
 Enforce the two-speed review and test cadence across Stage and Ship (`workflow.pr_mode: "combined"` single-PR default or `"split"` Plan PR -> Ship PR, with semantic-only branch slugs satisfying `BRANCH_CONTAINS_BACKLOG_ID` and **one fresh isolated Ship session per shipment**):
 
@@ -131,15 +131,30 @@ Enforce the two-speed review and test cadence across Stage and Ship (`workflow.p
      `gsd gate pre-review --base {{DEFAULT_BRANCH}} --json`,
      `gsd gate line-endings --json`, and markdown lint over touched Markdown
      files).
-   * Invoke the **End-of-Ship Adversarial Review** **including `rubber-duck`**
-     (external/second-opinion adversarial review when available, degrading cleanly
-     to same-roster adversarial review if unavailable) across the active review
-     roster (`Correctness Reviewer`, `Security Reviewer`,
-     `Concurrency Reviewer`, `Evidence Consistency Reviewer`,
-     `Architecture Strategist`, `Maintainability Reviewer`,
-     `Scope Boundary Auditor`, `Constitution Reviewer`,
-     `Template Integrity Reviewer`, and `rubber-duck`) on the branch diff
-     against `{{DEFAULT_BRANCH}}` (applying docs-only persona pruning ONLY when the diff passes all `review` skill `P-014.1` non-Tier-A prose eligibility exclusions — never pruning changes that touch Tier A control-plane/evidence surfaces such as `{{BACKLOG_DIRECTORY}}/stash.jsonl`, checkpoints, `reconcile/**`, `{{DOCS_CLOSURE}}/evidence/**`, or gate-read frontmatter keys — and applying the `MECHANICAL_CLOSURE_ALLOWLIST` deterministic fast-path only on non-Tier-A allowlisted `post-merge/{capability_slug}` closure branches).
+   * Invoke the **End-of-Ship Adversarial Review** over the branch diff against
+     `{{DEFAULT_BRANCH}}` through `gsd review prepare-packet`. Consume its
+     committed-tree dynamic `required_roster.json` — Core Triad
+     (`Correctness Reviewer`, `Security Reviewer`, frontier `rubber-duck` that
+     inherits maintainability), extension-derived language reviewer, and
+     evidence-triggered conditional personas — then fan out every selected
+     reviewer in one mandatory parallel wave. Do not retain a static
+     Maintainability persona or a static ten-persona roster. Apply docs-only
+     pruning only when the packet proves all paths are eligible non-Tier-A
+     prose; never prune Tier-A control-plane/evidence surfaces.
+   * Validate every caller-bound reviewer result with
+     `gsd review validate-verdict`, record the converged cycle with
+     `gsd review record-cycle`, and reject partial fan-out, invalid
+     acknowledgements, or spoofed Cycle-1 proof. Cycle `2+` is delta-scoped
+     only under the validated two-distinct-model proof.
+   * When a validated P0/P1 is C1-in-scope, run
+     `gsd review plan-fixes --max-workers 3`; execute each `fix_dag.json`
+     wave with at most three disjoint edit-only workers in the single active
+     worktree. Workers may edit only their complete `owned_paths` and MUST NOT
+     invoke Git or backlog tools, mutate `.gsd/**` or
+     `{{BACKLOG_DIRECTORY}}/**`, stage, commit, or push.
+     After every wave Ship runs `git diff --name-only` containment, then its
+     consolidated verification and single commit. Preserve the
+     `Post-Fix Delta Check` after the fix; it is not a review-fix cycle.
    * Resolve all in-scope `P0`/`P1` findings (`P0=0, P1=0`), complete the
      Pre-Readiness Documentation Consistency Audit, and emit
      `LOCAL_REVIEW_READY` before PR creation.

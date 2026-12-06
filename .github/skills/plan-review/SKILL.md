@@ -101,7 +101,7 @@ The identity paths are installed artifact paths, not template source paths.
 | Persona | Installed identity file | Focus used in all modes | Trigger / routing |
 |---|---|---|---|
 | Constitution Reviewer | `.github/agents/subagents/constitution-reviewer.agent.md` | Map plan units against constitutional principles and flag violations. | Always-on |
-| Python Reviewer | `.github/agents/subagents/python-reviewer.agent.md` | Evaluate proposed Python type signatures, error handling, package boundaries, and verification steps. | Always-on |
+| Go Reviewer | `.github/agents/subagents/go-reviewer.agent.md` | Evaluate proposed Go type signatures, error handling, package boundaries, and verification steps. | Always-on |
 | Scope Boundary Auditor | `.github/agents/subagents/scope-boundary-auditor.agent.md` | Verify units stay within declared scope and detect scope creep, YAGNI, and unnecessary complexity. | Always-on |
 | Learnings Researcher | `.github/agents/subagents/learnings-researcher.agent.md` | Search `docs/compound/` for prior solutions relevant to the plan's scope. | Always-on |
 | Architecture Strategist | `.github/agents/subagents/architecture-strategist.agent.md` | Review cohesion, coupling, module boundaries, and dependency chains. | Cross-model; prefer `model_routing.anchor_review` when available |
@@ -123,7 +123,7 @@ persona.
 | Persona Subagent | Focus |
 |---|---|
 | **Constitution Reviewer** | Map plan units against constitutional principles. Flag violations. Never request volatile self-referential counts, own-commit SHAs, or live worktree hashes in plans. |
-| **Python Reviewer** | Evaluate proposed type signatures, error handling patterns, package boundaries, and verification steps. |
+| **Go Reviewer** | Evaluate proposed type signatures, error handling patterns, package boundaries, and verification steps. |
 | **Scope Boundary Auditor** | Verify units stay within declared scope. Detect scope creep, YAGNI, unnecessary complexity. Never request self-referential file-count denominators, own-commit SHAs, or live worktree hashes in plans. |
 | **Learnings Researcher** | Search `docs/compound/` for prior solutions relevant to the plan's scope. Report P0 if the plan contradicts a known past resolution; P1 if it ignores a highly relevant prior solution. |
 
