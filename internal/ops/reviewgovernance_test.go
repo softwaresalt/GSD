@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,6 +14,115 @@ import (
 	"testing"
 	"time"
 )
+
+func TestBuildReviewCoverageMatrixU3ProofDeltaAndDocsOnly(t *testing.T) {
+	routes := []ReviewModelRoute{
+		{RouteID: "alpha", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
+		{RouteID: "beta", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "medium"},
+	}
+	proof := ReviewCycle1Proof{
+		SubjectID:           "246.003-T",
+		BaseOID:             strings.Repeat("a", 40),
+		Cycle1HeadOID:       strings.Repeat("b", 40),
+		CandidateHeadOID:    strings.Repeat("c", 40),
+		DistinctModelRoutes: 3,
+		Verdict:             "PASS",
+		Cycle1IsAncestor:    true,
+	}
+
+	t.Run("valid ancestor proof covers all personas", func(t *testing.T) {
+		plan, err := BuildReviewCoverageMatrix(ReviewCoverageRequest{
+			Adversarial:                  true,
+			Cycle:                        2,
+			CallerAuthorityModelRoutes:   routes,
+			CallerAuthorityCycle1Proof:   &proof,
+			CallerAuthoritySubjectID:     proof.SubjectID,
+			CallerAuthorityCandidateHead: proof.CandidateHeadOID,
+			ChangedFiles:                 []string{"internal/testgraph/engram_impact.go", "internal/testgraph/engram_impact_test.go"},
+			ChangedSincePriorCycle:       []string{"internal/testgraph/engram_impact.go"},
+			NeighborFiles:                []string{"internal/testgraph/engram_impact_test.go"},
+			Personas:                     []string{"Correctness Reviewer", "rubber-duck", "Security Reviewer"},
+		})
+		if err != nil {
+			t.Fatalf("246.003-T:valid ancestor proof rejected: %v", err)
+		}
+		assigned := map[string]bool{}
+		for _, assignment := range plan.Assignments {
+			assigned[assignment.Persona] = true
+		}
+		for _, persona := range []string{"Correctness Reviewer", "rubber-duck", "Security Reviewer"} {
+			if !assigned[persona] {
+				t.Fatalf("246.003-T:persona %q omitted from %#v", persona, plan.Assignments)
+			}
+		}
+		if !plan.Complete || len(plan.Assignments) != 3 {
+			t.Fatalf("246.003-T:persona/routing coverage incomplete: %#v", plan)
+		}
+	})
+
+	t.Run("foreign and stale proofs are rejected", func(t *testing.T) {
+		foreign := proof
+		foreign.SubjectID = "foreign"
+		foreignReq := ReviewCoverageRequest{
+			Adversarial: true, Cycle: 2, CallerAuthorityModelRoutes: routes,
+			CallerAuthorityCycle1Proof: &foreign, CallerAuthoritySubjectID: proof.SubjectID,
+			CallerAuthorityCandidateHead: proof.CandidateHeadOID,
+			ChangedFiles:                 []string{"internal/testgraph/engram_impact.go"},
+			ChangedSincePriorCycle:       []string{"internal/testgraph/engram_impact.go"},
+		}
+		if _, err := BuildReviewCoverageMatrix(foreignReq); !errors.Is(err, ErrInsufficientAdversarialModels) {
+			t.Fatalf("246.003-T:foreign proof error=%v", err)
+		}
+
+		stale := proof
+		stale.Cycle1IsAncestor = false
+		staleReq := foreignReq
+		staleReq.CallerAuthorityCycle1Proof = &stale
+		if _, err := BuildReviewCoverageMatrix(staleReq); !errors.Is(err, ErrInsufficientAdversarialModels) {
+			t.Fatalf("246.003-T:stale proof error=%v", err)
+		}
+	})
+
+	t.Run("JSON cannot forge caller proof", func(t *testing.T) {
+		raw := []byte(`{"adversarial":true,"cycle":2,"CallerAuthorityCycle1Proof":{},"CallerAuthorityDocsOnlyTierB":true,"CallerAuthoritySubjectID":"forged","CallerAuthorityCandidateHead":"forged"}`)
+		var decoded ReviewCoverageRequest
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.CallerAuthorityCycle1Proof != nil || decoded.CallerAuthorityDocsOnlyTierB ||
+			decoded.CallerAuthoritySubjectID != "" || decoded.CallerAuthorityCandidateHead != "" {
+			t.Fatal("246.003-T:JSON supplied caller-authoritative downgrade")
+		}
+	})
+
+	t.Run("docs-only Tier B admits two routes", func(t *testing.T) {
+		plan, err := BuildReviewCoverageMatrix(ReviewCoverageRequest{
+			Adversarial:                  true,
+			Cycle:                        1,
+			CallerAuthorityDocsOnlyTierB: true,
+			CallerAuthorityModelRoutes:   routes,
+			ChangedFiles:                 []string{"docs/guide.md"},
+			Personas:                     []string{"Evidence Consistency Reviewer", "rubber-duck"},
+		})
+		if err != nil || !plan.Complete || len(plan.Assignments) != 2 {
+			t.Fatalf("246.003-T:docs-only Tier B plan=%#v err=%v", plan, err)
+		}
+	})
+
+	t.Run("docs-only flag rejects docs-to-code transition", func(t *testing.T) {
+		_, err := BuildReviewCoverageMatrix(ReviewCoverageRequest{
+			Adversarial:                  true,
+			Cycle:                        1,
+			CallerAuthorityDocsOnlyTierB: true,
+			CallerAuthorityModelRoutes:   routes,
+			ChangedFiles:                 []string{"docs/guide.md", "internal/testgraph/engram_impact.go"},
+			Personas:                     []string{"Evidence Consistency Reviewer", "rubber-duck"},
+		})
+		if !errors.Is(err, ErrInsufficientAdversarialModels) {
+			t.Fatalf("246.003-T:docs-to-code downgrade accepted: %v", err)
+		}
+	})
+}
 
 func TestReviewGovernance(t *testing.T) {
 	const marker = "240.003-T:TestReviewGovernance"
