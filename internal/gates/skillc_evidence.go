@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -56,6 +57,8 @@ type SkillCEvidenceResult struct {
 
 var skillCHex40 = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var skillCHex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+const ownedPathTombstoneV1 = "GSD_OWNED_PATH_TOMBSTONE_V1"
 
 func EvaluateSkillCEvidence(ctx context.Context, opts SkillCEvidenceOptions) SkillCEvidenceResult {
 	result := SkillCEvidenceResult{Passed: true}
@@ -182,16 +185,29 @@ func ComputeOwnedPathsDigest(ctx context.Context, workspace, commitOrHEAD string
 	if len(owned) == 0 {
 		return "", errors.New("owned paths are empty")
 	}
+	for _, rel := range owned {
+		if err := validateSkillCOwnedPath(rel); err != nil {
+			return "", err
+		}
+	}
+	commit, err := resolveSkillCCommit(ctx, workspace, commitOrHEAD)
+	if err != nil {
+		return "", err
+	}
 	canonical := append([]string(nil), owned...)
 	sort.Strings(canonical)
 	projection := make([]map[string]string, 0, len(canonical))
 	for _, rel := range canonical {
-		raw, err := gitBlob(ctx, workspace, commitOrHEAD, rel)
+		raw, exists, err := gitOwnedBlob(ctx, workspace, commit, rel)
 		if err != nil {
 			return "", err
 		}
+		if !exists {
+			projection = append(projection, map[string]string{"path": rel, "tombstone": ownedPathTombstoneV1})
+			continue
+		}
 		if rel == filepath.ToSlash(".gsd/harness-manifest.yaml") {
-			manifestEntry, err := scopedManifest(ctx, workspace, commitOrHEAD, raw, canonical)
+			manifestEntry, err := scopedManifest(ctx, workspace, commit, raw, canonical)
 			if err != nil {
 				return "", err
 			}
@@ -206,6 +222,32 @@ func ComputeOwnedPathsDigest(ctx context.Context, workspace, commitOrHEAD string
 	data, _ := json.Marshal(projection)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func resolveSkillCCommit(ctx context.Context, workspace, commitOrHEAD string) (string, error) {
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{"git"}, Argv: []string{"git", "rev-parse", "--verify", "--end-of-options", commitOrHEAD + "^{commit}"},
+		Dir: workspace, Env: SanitizeSkillCGitEnv(), WorkspaceRoot: workspace,
+	})
+	if err != nil {
+		return "", err
+	}
+	if result.ExitCode != 0 {
+		return "", fmt.Errorf("resolve commit %q: %s", commitOrHEAD, strings.TrimSpace(string(result.Stderr)))
+	}
+	commit := strings.TrimSpace(string(result.Stdout))
+	if !skillCHex40.MatchString(commit) {
+		return "", fmt.Errorf("resolved commit is not 40-character lowercase hex: %q", commit)
+	}
+	return commit, nil
+}
+
+func validateSkillCOwnedPath(rel string) error {
+	if rel == "" || path.IsAbs(rel) || filepath.IsAbs(rel) || strings.Contains(rel, `\`) ||
+		rel != path.Clean(rel) || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || strings.Contains(rel, ":") {
+		return fmt.Errorf("invalid owned path %q", rel)
+	}
+	return nil
 }
 
 func scopedManifest(ctx context.Context, workspace, commit string, raw []byte, owned []string) (map[string]any, error) {
@@ -255,8 +297,8 @@ func scopedManifest(ctx context.Context, workspace, commit string, raw []byte, o
 }
 
 func gitBlob(ctx context.Context, workspace, commit, rel string) ([]byte, error) {
-	if rel == "" || filepath.IsAbs(rel) || strings.Contains(rel, `\`) {
-		return nil, fmt.Errorf("invalid owned path %q", rel)
+	if err := validateSkillCOwnedPath(rel); err != nil {
+		return nil, err
 	}
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist: []string{"git"}, Argv: []string{"git", "show", commit + ":" + rel},
@@ -269,6 +311,24 @@ func gitBlob(ctx context.Context, workspace, commit, rel string) ([]byte, error)
 		return nil, fmt.Errorf("git show %s:%s: %s", commit, rel, strings.TrimSpace(string(result.Stderr)))
 	}
 	return result.Stdout, nil
+}
+
+func gitOwnedBlob(ctx context.Context, workspace, commit, rel string) ([]byte, bool, error) {
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{"git"}, Argv: []string{"git", "cat-file", "-e", commit + ":" + rel},
+		Dir: workspace, Env: SanitizeSkillCGitEnv(), WorkspaceRoot: workspace,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if result.ExitCode != 0 {
+		return nil, false, nil
+	}
+	raw, err := gitBlob(ctx, workspace, commit, rel)
+	if err != nil {
+		return nil, false, err
+	}
+	return raw, true, nil
 }
 
 func SanitizeSkillCGitEnv() []string {

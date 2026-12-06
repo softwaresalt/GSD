@@ -120,6 +120,55 @@ func TestComputeOwnedPathsDigestUsesCandidateTemplateVariables(t *testing.T) {
 	}
 }
 
+func TestComputeOwnedPathsDigestCanonicalizesDeletedOwnedPath(t *testing.T) {
+	ws := initSkillCGit(t)
+	manifest := "schema_version: \"1.1.0\"\nvariables_used: {}\nartifacts:\n  - path: deleted.md\n    sha256: aaa\n"
+	writeSkillCFile(t, ws, ".gsd/harness-manifest.yaml", manifest)
+	writeSkillCFile(t, ws, "deleted.md", "deleted\n")
+	gitSkillC(t, ws, "add", ".")
+	gitSkillC(t, ws, "commit", "-m", "before deletion")
+
+	gitSkillC(t, ws, "rm", "deleted.md")
+	gitSkillC(t, ws, "commit", "-m", "delete owned path")
+	head := gitSkillC(t, ws, "rev-parse", "HEAD")
+
+	got, err := ComputeOwnedPathsDigest(context.Background(), ws, head, []string{".gsd/harness-manifest.yaml", "deleted.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := ComputeOwnedPathsDigest(context.Background(), ws, head, []string{".gsd/harness-manifest.yaml", "deleted.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != again {
+		t.Fatalf("deleted-path digest unstable: %s != %s", got, again)
+	}
+
+	writeSkillCFile(t, ws, "deleted.md", "dirty recreation\n")
+	dirty, err := ComputeOwnedPathsDigest(context.Background(), ws, head, []string{".gsd/harness-manifest.yaml", "deleted.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dirty != got {
+		t.Fatalf("dirty worktree changed deleted-path digest: %s != %s", dirty, got)
+	}
+}
+
+func TestComputeOwnedPathsDigestRejectsInvalidCommitAndPathBeforeTombstone(t *testing.T) {
+	ws := initSkillCGit(t)
+	writeSkillCFile(t, ws, ".gsd/harness-manifest.yaml", "schema_version: \"1.1.0\"\nartifacts: []\nvariables_used: {}\n")
+	gitSkillC(t, ws, "add", ".")
+	gitSkillC(t, ws, "commit", "-m", "fixture")
+	head := gitSkillC(t, ws, "rev-parse", "HEAD")
+
+	if _, err := ComputeOwnedPathsDigest(context.Background(), ws, "not-a-commit", []string{".gsd/harness-manifest.yaml", "missing.md"}); err == nil {
+		t.Fatal("invalid commit accepted as a tombstone")
+	}
+	if _, err := ComputeOwnedPathsDigest(context.Background(), ws, head, []string{".gsd/harness-manifest.yaml", "../missing.md"}); err == nil {
+		t.Fatal("invalid owned path accepted as a tombstone")
+	}
+}
+
 func TestSkillCEvidenceRejectsDirtyOwnedPath(t *testing.T) {
 	res := EvaluateSkillCEvidence(context.Background(), SkillCEvidenceOptions{
 		Workspace: ".", Mode: ModeTaskFinishCandidate,

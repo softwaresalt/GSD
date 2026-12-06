@@ -234,6 +234,42 @@ func TestWorkflowCompositeOwnedPathsDigestStableForUnchangedBlob(t *testing.T) {
 	}
 }
 
+func TestWorkflowCompositeOwnedPathsDigestAllowsDeletedManifestOwnedPath(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	manifestPath := filepath.Join(workspace, ".gsd", "harness-manifest.yaml")
+	if err := os.MkdirAll(filepath.Dir(manifestPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := "schema_version: \"1.1.0\"\nartifacts:\n  - path: deleted.md\n    sha256: aaa\nvariables_used: {}\n"
+	if err := os.WriteFile(manifestPath, []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deletedPath := filepath.Join(workspace, "deleted.md")
+	if err := os.WriteFile(deletedPath, []byte("delete me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "fixture")
+	mustWorkflowGit(t, workspace, "rm", "deleted.md")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "delete owned path")
+
+	owned := []string{".gsd/harness-manifest.yaml", "deleted.md"}
+	got, err := computeOwnedPathsDigest(workspace, "HEAD", owned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := computeOwnedPathsDigest(workspace, "HEAD", owned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != again {
+		t.Fatalf("deleted manifest-owned digest unstable: %s != %s", got, again)
+	}
+}
+
 func TestWorkflowCompositeRejectsMalformedTaskBeforeMutation(t *testing.T) {
 	workspace := t.TempDir()
 	var stdout, stderr strings.Builder
