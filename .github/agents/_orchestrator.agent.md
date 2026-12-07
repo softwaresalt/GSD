@@ -141,6 +141,20 @@ For `split`, execute this Plan-PR handoff before Step 2:
 4. Give Ship one eligible ID and preserved scope. Ship owns `gsd session`, task receipts, `gsd review escape-prompt`, pre-PR, PR, closure, and release. Orchestrator never supplies `--allow-cascade` or `--skip-rubber-duck-check`.
 5. Verify terminal shipment/closure state, then select the next eligible successor.
 
+### Step 2.5: Review-Cycle Remediation Controller Handoff
+
+### Review-Fix Remediation Handoff (`MaxReviewFixCycles = 2`)
+
+When Cycle 2 leaves unresolved C1-in-scope P0/P1 findings, emit `REMEDIATION_INTERVIEW_REQUIRED` and halt before Fix 3. Use the typed handoff `type: review_fix_remediation`, `threshold_kind: review_fix_cycles`, `threshold_count: 2`, `mode: remediation`, `handoff: inline`. The invoking controller is the Orchestrator when present; a standalone Ship session may perform the same strictly bounded inline handoff directly under the P-010 read-only carve-out.
+
+Before the handoff, the controller compiles the P-013.6 payload and resolves `gsd routing resolve --workspace . --site ship --kind escalation --json`; the resolved `ship.escalation` route grounds `gsd-interview-me (mode: remediation)` and never supplies mutation authority. The skill is strictly read-only: it performs zero file, Git, backlog, checkpoint, receipt, or extension-grant writes. It cannot authorize `brainstorm`, `deliberate`, `plan`, or `spec` handoffs. `ESCALATION_DEGRADED` falls back to an operator halt rather than an ungrounded continuation.
+
+The controller exclusively owns guarded Checkpoint V1 persistence, including dark-mode phase `review-cycle-2-remediation-interview`, and writes to the canonical `.gsd/runtime/receipts/review/{shipment_id}-extension-grant.json` only after an explicit bounded grant. Every finding must crystallize to exactly one P-021 C4 disposition: `FIX_IN_SCOPE`, `DEFER_C2`, `ACCEPT_RESIDUAL`, or `GRANT_EXTENSION`. An extension is `+1` by default and `+2` maximum; it enumerates only `FIX_IN_SCOPE` IDs and never expands `owned_paths` or the active File Budget.
+
+Pure C1-failing out-of-scope residuals take the normal P-021 C2/C3/C5 capture path without a remediation interview. In P-017 dark mode, remediation never auto-assumes an answer or Cycle 3 authority: persist the pre-grounded `Q1..Q4` checkpoint, emit `DARK_MODE_HALTED`, clear `DARK_MODE_ACTIVE`, and wait for operator disposition. The preserved `Post-Fix Delta Check` remains non-consuming and does not advance or exhaust this cycle budget.
+
+The Orchestrator routes the returned inline crystallization back to Ship only through checkpoint-attested `gsd session resume`; `DEFER_C2` or an architectural pivot routes to Stage. The Orchestrator remains a controller and MUST NOT perform Ship fixes or expand shipment `owned_paths`.
+
 ### Step 3: Iteration Decision
 Continue while bounded scope remains and stop conditions stay clear, preserving one active shipment, branch, and release-unit PR.
 
