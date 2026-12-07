@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -14,9 +15,165 @@ import (
 	"time"
 )
 
+func TestBuildReviewCoverageMatrixU3ProofDeltaAndDocsOnly(t *testing.T) {
+	routes := []ReviewModelRoute{
+		{RouteID: "alpha", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
+		{RouteID: "beta", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "medium"},
+	}
+	proof := ReviewCycle1Proof{
+		SubjectID:           "246.003-T",
+		BaseOID:             strings.Repeat("a", 40),
+		Cycle1HeadOID:       strings.Repeat("b", 40),
+		CandidateHeadOID:    strings.Repeat("c", 40),
+		DistinctModelRoutes: 3,
+		Verdict:             "PASS",
+		Cycle1IsAncestor:    true,
+	}
+
+	t.Run("valid ancestor proof covers all personas", func(t *testing.T) {
+		plan, err := BuildReviewCoverageMatrix(ReviewCoverageRequest{
+			Adversarial:                  true,
+			Cycle:                        2,
+			CallerAuthorityModelRoutes:   routes,
+			CallerAuthorityCycle1Proof:   &proof,
+			CallerAuthoritySubjectID:     proof.SubjectID,
+			CallerAuthorityCandidateHead: proof.CandidateHeadOID,
+			ChangedFiles:                 []string{"internal/testgraph/engram_impact.go", "internal/testgraph/engram_impact_test.go"},
+			ChangedSincePriorCycle:       []string{"internal/testgraph/engram_impact.go"},
+			NeighborFiles:                []string{"internal/testgraph/engram_impact_test.go"},
+			Personas:                     []string{"Correctness Reviewer", "rubber-duck", "Security Reviewer"},
+		})
+		if err != nil {
+			t.Fatalf("246.003-T:valid ancestor proof rejected: %v", err)
+		}
+		assigned := map[string]bool{}
+		for _, assignment := range plan.Assignments {
+			assigned[assignment.Persona] = true
+		}
+		for _, persona := range []string{"Correctness Reviewer", "rubber-duck", "Security Reviewer"} {
+			if !assigned[persona] {
+				t.Fatalf("246.003-T:persona %q omitted from %#v", persona, plan.Assignments)
+			}
+		}
+		if !plan.Complete || len(plan.Assignments) != 3 {
+			t.Fatalf("246.003-T:persona/routing coverage incomplete: %#v", plan)
+		}
+	})
+
+	t.Run("foreign and stale proofs are rejected", func(t *testing.T) {
+		foreign := proof
+		foreign.SubjectID = "foreign"
+		foreignReq := ReviewCoverageRequest{
+			Adversarial: true, Cycle: 2, CallerAuthorityModelRoutes: routes,
+			CallerAuthorityCycle1Proof: &foreign, CallerAuthoritySubjectID: proof.SubjectID,
+			CallerAuthorityCandidateHead: proof.CandidateHeadOID,
+			ChangedFiles:                 []string{"internal/testgraph/engram_impact.go"},
+			ChangedSincePriorCycle:       []string{"internal/testgraph/engram_impact.go"},
+		}
+		if _, err := BuildReviewCoverageMatrix(foreignReq); !errors.Is(err, ErrInsufficientAdversarialModels) {
+			t.Fatalf("246.003-T:foreign proof error=%v", err)
+		}
+
+		stale := proof
+		stale.Cycle1IsAncestor = false
+		staleReq := foreignReq
+		staleReq.CallerAuthorityCycle1Proof = &stale
+		if _, err := BuildReviewCoverageMatrix(staleReq); !errors.Is(err, ErrInsufficientAdversarialModels) {
+			t.Fatalf("246.003-T:stale proof error=%v", err)
+		}
+	})
+
+	t.Run("degraded cycle two retains validated proof", func(t *testing.T) {
+		plan, err := BuildReviewCoverageMatrix(ReviewCoverageRequest{
+			Adversarial:                  true,
+			Cycle:                        2,
+			CallerAuthorityDegradation:   true,
+			CallerAuthorityModelRoutes:   routes,
+			CallerAuthorityCycle1Proof:   &proof,
+			CallerAuthoritySubjectID:     proof.SubjectID,
+			CallerAuthorityCandidateHead: proof.CandidateHeadOID,
+			ChangedFiles:                 []string{"internal/testgraph/engram_impact.go"},
+			ChangedSincePriorCycle:       []string{"internal/testgraph/engram_impact.go"},
+			Personas:                     []string{"Correctness Reviewer"},
+		})
+		if err != nil {
+			t.Fatalf("246.003-T:degraded cycle-2 proof rejected: %v", err)
+		}
+		if !plan.Complete || len(plan.Assignments) == 0 {
+			t.Fatalf("246.003-T:degraded cycle-2 plan incomplete: %#v", plan)
+		}
+	})
+
+	t.Run("JSON cannot forge caller proof", func(t *testing.T) {
+		raw := []byte(`{"adversarial":true,"cycle":2,"CallerAuthorityCycle1Proof":{},"CallerAuthorityDocsOnlyTierB":true,"CallerAuthoritySubjectID":"forged","CallerAuthorityCandidateHead":"forged"}`)
+		var decoded ReviewCoverageRequest
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.CallerAuthorityCycle1Proof != nil || decoded.CallerAuthorityDocsOnlyTierB ||
+			decoded.CallerAuthoritySubjectID != "" || decoded.CallerAuthorityCandidateHead != "" {
+			t.Fatal("246.003-T:JSON supplied caller-authoritative downgrade")
+		}
+	})
+
+	t.Run("docs-only Tier B admits two routes", func(t *testing.T) {
+		for _, changed := range []string{"docs/guide.md", "docs/guide.markdown", "docs/guide.txt", "README", "CHANGELOG"} {
+			plan, err := BuildReviewCoverageMatrix(ReviewCoverageRequest{
+				Adversarial:                  true,
+				Cycle:                        1,
+				CallerAuthorityDocsOnlyTierB: true,
+				CallerAuthorityModelRoutes:   routes,
+				ChangedFiles:                 []string{changed},
+				Personas:                     []string{"Evidence Consistency Reviewer", "rubber-duck"},
+			})
+			if err != nil || !plan.Complete || len(plan.Assignments) != 2 {
+				t.Fatalf("246.003-T:docs-only Tier B path %q plan=%#v err=%v", changed, plan, err)
+			}
+		}
+	})
+
+	t.Run("docs-only prose producer paths classify semantic", func(t *testing.T) {
+		roots := defaultReviewProseRoots()
+		for _, changed := range []string{"docs/guide.txt", "README", "CHANGELOG", "notes.txt"} {
+			got := ClassifyReviewFindingTier(roots, ReviewFindingInput{Path: changed})
+			if got != ReviewTierSemantic {
+				t.Fatalf("246.003-T: path %q tier=%q, want semantic", changed, got)
+			}
+		}
+	})
+
+	t.Run("docs-only flag rejects docs-to-code transition", func(t *testing.T) {
+		_, err := BuildReviewCoverageMatrix(ReviewCoverageRequest{
+			Adversarial:                  true,
+			Cycle:                        1,
+			CallerAuthorityDocsOnlyTierB: true,
+			CallerAuthorityModelRoutes:   routes,
+			ChangedFiles:                 []string{"docs/guide.md", "internal/testgraph/engram_impact.go"},
+			Personas:                     []string{"Evidence Consistency Reviewer", "rubber-duck"},
+		})
+		if !errors.Is(err, ErrInsufficientAdversarialModels) {
+			t.Fatalf("246.003-T:docs-to-code downgrade accepted: %v", err)
+		}
+	})
+
+	t.Run("docs-only Tier B rejects Tier A prose extensions", func(t *testing.T) {
+		_, err := BuildReviewCoverageMatrix(ReviewCoverageRequest{
+			Adversarial:                  true,
+			Cycle:                        1,
+			CallerAuthorityDocsOnlyTierB: true,
+			CallerAuthorityModelRoutes:   routes,
+			ChangedFiles:                 []string{"internal/notes.txt"},
+			Personas:                     []string{"Evidence Consistency Reviewer", "rubber-duck"},
+		})
+		if !errors.Is(err, ErrInsufficientAdversarialModels) {
+			t.Fatalf("246.003-T: Tier A text file admitted: %v", err)
+		}
+	})
+}
+
 func TestReviewGovernance(t *testing.T) {
 	const marker = "240.003-T:TestReviewGovernance"
-	root := t.TempDir()
+	root := reviewGovNonGitFixture(t)
 	write := func(rel, content string) {
 		t.Helper()
 		name := filepath.Join(root, filepath.FromSlash(rel))
@@ -306,7 +463,7 @@ func TestConservativeReviewProseRootsIgnoreCandidateConfig(t *testing.T) {
 }
 
 func TestValidateReviewerPayloadPreflightDeletedPaths(t *testing.T) {
-	root := t.TempDir()
+	root := reviewGovNonGitFixture(t)
 	const (
 		deletedPath       = "internal/ops/deleted.go"
 		tombstoneEvidence = `{"deleted":true}`
@@ -512,6 +669,72 @@ func TestValidateReviewerPayloadPreflightUsesGitCandidateDespiteDirtyWorktree(t 
 	); err == nil || !strings.Contains(err.Error(), "deleted in the candidate") {
 		t.Fatalf("candidate-deleted path accepted as live: %v", err)
 	}
+}
+
+func TestReviewGovResolveCandidateSourceRejectsNestedWorkspace(t *testing.T) {
+	root := t.TempDir()
+	reviewGovTestRunGit(t, root, "init", "-q")
+	workspace := filepath.Join(root, "nested", "workspace")
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := reviewGovResolveCandidateSource(context.Background(), workspace, strings.Repeat("a", 40))
+	if err == nil || !strings.Contains(err.Error(), "below the Git working tree root") {
+		t.Fatalf("nested workspace below Git root accepted: %v", err)
+	}
+}
+
+func TestReviewGovResolveCandidateSourceFailsClosedOnGitProbeError(t *testing.T) {
+	workspace := t.TempDir()
+	t.Setenv("PATH", filepath.Join(workspace, "missing-bin"))
+	_, err := reviewGovResolveCandidateSource(context.Background(), workspace, "snapshot-tree")
+	if err == nil || !strings.Contains(err.Error(), "probe Git workspace") {
+		t.Fatalf("Git probe error fell back to snapshot mode: %v", err)
+	}
+}
+
+func TestReviewGovResolveCandidateSourceFailsClosedOnInvalidGitfile(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(workspace, ".git"),
+		[]byte("gitdir: missing-git-dir\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := reviewGovResolveCandidateSource(context.Background(), workspace, "snapshot-tree")
+	if err == nil || !strings.Contains(err.Error(), "probe Git workspace failed") {
+		t.Fatalf("invalid .git marker fell back to snapshot mode: %v", err)
+	}
+}
+
+func reviewGovNonGitFixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	executableBytes, err := os.ReadFile(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "git-bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitName := "git"
+	if filepath.Ext(executable) == ".exe" {
+		gitName += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(bin, gitName), executableBytes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("GSD_OPS_EXEC_HELPER", "1")
+	t.Setenv("GSD_OPS_EXEC_GIT_NOT_REPOSITORY", "1")
+	return root
 }
 
 func reviewGovTestRunGit(t *testing.T, root string, args ...string) string {

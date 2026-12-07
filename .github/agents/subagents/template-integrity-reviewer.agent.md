@@ -33,13 +33,16 @@ Return a JSON array of findings:
     "file": "{{file_path}}",
     "line": {{line_number}},
     "severity": "P0|P1|P2|P3",
+    "c1_in_scope": true,
     "autofix_class": "safe_auto|gated_auto|manual|advisory",
     "category": "template-integrity",
     "finding": "Description of the template or installed-artifact integrity defect",
-    "recommendation": "Specific remediation that restores frontmatter, placeholder, markdown, or cross-reference integrity"
+    "fix": "Specific remediation that restores frontmatter, placeholder, markdown, or cross-reference integrity"
   }
 ]
 ```
+
+For every finding, set `c1_in_scope` to `true` only when the proposed fix is an exact C1 same-contract-surface completion of the authorized change; set it to `false` otherwise.
 
 ## Severity Guide
 

@@ -1537,6 +1537,8 @@ type ReviewAuthorityContext struct {
 	AllowedScopePaths      []string                          `json:"allowed_scope_paths,omitempty"`
 	ModelRoutes            []ops.ReviewModelRoute            `json:"model_routes,omitempty"`
 	DeclaredDegradation    bool                              `json:"declared_degradation,omitempty"`
+	Cycle1Proof            *ops.ReviewCycle1Proof            `json:"cycle1_proof,omitempty"`
+	DocsOnlyTierB          bool                              `json:"docs_only_tier_b,omitempty"`
 }
 
 func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
@@ -1603,6 +1605,35 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		input.NeighborFiles = authority.NeighborFiles
 		input.CallerAuthorityModelRoutes = append([]ops.ReviewModelRoute(nil), authority.ModelRoutes...)
 		input.CallerAuthorityDegradation = authority.DeclaredDegradation
+		input.CallerAuthorityCycle1Proof = authority.Cycle1Proof
+		input.CallerAuthorityDocsOnlyTierB = authority.DocsOnlyTierB
+		input.CallerAuthoritySubjectID = authority.SubjectID
+		input.CallerAuthorityCandidateHead = authority.CandidateHeadOrTreeOID
+		input.ProseRoots = proseRoots
+		if input.CallerAuthorityDocsOnlyTierB {
+			baseRef := strings.TrimSpace(extra["--base"])
+			if baseRef == "" {
+				baseRef = "refs/remotes/origin/main"
+			}
+			baseOID, baseErr := workflowResolveCommit(context.Background(), opts.Workspace, baseRef)
+			if baseErr != nil {
+				return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, fmt.Errorf("resolve docs-only Tier B base: %w", baseErr))
+			}
+			verified, verifyErr := reviewCandidateDocsOnlyTierB(
+				context.Background(),
+				opts.Workspace,
+				baseOID,
+				authority.CandidateHeadOrTreeOID,
+				authority.ChangedFiles,
+				proseRoots,
+			)
+			if verifyErr != nil {
+				return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, fmt.Errorf("verify docs-only Tier B authority: %w", verifyErr))
+			}
+			if !verified {
+				return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, errors.New("docs-only Tier B authority does not match the bound committed candidate"))
+			}
+		}
 		if len(input.ChangedFiles) == 0 {
 			input.ChangedFiles = append(append([]string(nil), authority.ChangedFiles...), authority.NeighborFiles...)
 		}

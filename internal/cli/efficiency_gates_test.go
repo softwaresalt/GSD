@@ -773,6 +773,15 @@ review_manifest: docs/reviews/cli-cadence-review.md
 			t.Fatal(err)
 		}
 		runGit("add", ".gsd/config.yaml")
+		runGit("commit", "-qm", "trusted review base")
+		trustedBaseOID := runGit("rev-parse", "HEAD")
+		if err := os.MkdirAll(filepath.Join(root, "docs"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "docs", "guide.md"), []byte("# Guide\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", "docs/guide.md")
 		runGit("commit", "-qm", "trusted review config")
 		runGit("update-ref", "refs/remotes/origin/main", runGit("rev-parse", "HEAD"))
 		trustedCandidateOID := runGit("rev-parse", "HEAD")
@@ -804,6 +813,46 @@ review_manifest: docs/reviews/cli-cadence-review.md
 			"--mode", "coverage-matrix", "--context-file", contextPath, "--input", input})
 		if code != 0 || payload["complete"] != true {
 			t.Fatalf("code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+		docsContextPath := writeInput(t, root, "context-docs.json", ReviewAuthorityContext{
+			SubjectID: "subject-docs", CandidateHeadOrTreeOID: trustedCandidateOID, Cycle: 1,
+			ExpectedReviewID: "review-docs", DocsOnlyTierB: true,
+			ChangedFiles: []string{"docs/guide.md"},
+			ModelRoutes: []ops.ReviewModelRoute{
+				{RouteID: "a", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
+				{RouteID: "b", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
+			},
+		})
+		docsCoverage := writeInput(t, root, "coverage-docs-authority.json", map[string]any{
+			"adversarial": true, "cycle": 99,
+			"changed_files": []string{"docs/guide.md"},
+		})
+		if code, docsPayload, docsStderr := runJSON([]string{"gate", "review-governance", "--workspace", root,
+			"--mode", "coverage-matrix", "--context-file", docsContextPath, "--base", trustedBaseOID, "--input", docsCoverage}); code != 0 ||
+			docsPayload["complete"] != true {
+			t.Fatalf("caller docs-only authority missing: code=%d payload=%v stderr=%q", code, docsPayload, docsStderr)
+		}
+		proofContextPath := writeInput(t, root, "context-proof.json", ReviewAuthorityContext{
+			SubjectID: "subject-proof", CandidateHeadOrTreeOID: trustedCandidateOID, Cycle: 2,
+			ExpectedReviewID: "review-proof",
+			ChangedFiles:     []string{"internal/a.go"}, NeighborFiles: []string{"internal/a_test.go"},
+			ModelRoutes: []ops.ReviewModelRoute{
+				{RouteID: "a", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
+				{RouteID: "b", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
+			},
+			Cycle1Proof: &ops.ReviewCycle1Proof{
+				SubjectID: "subject-proof", BaseOID: strings.Repeat("a", 40),
+				Cycle1HeadOID: strings.Repeat("b", 40), CandidateHeadOID: trustedCandidateOID,
+				DistinctModelRoutes: 3, Verdict: "PASS", Cycle1IsAncestor: true,
+			},
+		})
+		proofCoverage := writeInput(t, root, "coverage-proof.json", map[string]any{
+			"adversarial": true, "changed_files": []string{"internal/a.go"},
+		})
+		if code, proofPayload, proofStderr := runJSON([]string{"gate", "review-governance", "--workspace", root,
+			"--mode", "coverage-matrix", "--context-file", proofContextPath, "--input", proofCoverage}); code != 0 ||
+			proofPayload["complete"] != true {
+			t.Fatalf("caller cycle-1 proof missing: code=%d payload=%v stderr=%q", code, proofPayload, proofStderr)
 		}
 		fabricated := writeInput(t, root, "coverage-fabricated.json", map[string]any{
 			"adversarial": true, "cycle": 99, "distinct_model_routes": 3,
@@ -891,6 +940,94 @@ review_manifest: docs/reviews/cli-cadence-review.md
 			"--mode", "ack-preflight", "--context-file", deletedContext, "--input", deletedPayload})
 		if code != 0 || payload["status"] != "pass" {
 			t.Fatalf("deleted payload rejected: code=%d payload=%v stderr=%q", code, payload, stderr)
+		}
+	})
+}
+
+func TestReviewCandidateDocsOnlyTierBRejectsHiddenImmutableTreeChanges(t *testing.T) {
+	t.Run("hidden code change", func(t *testing.T) {
+		workspace := t.TempDir()
+		mustReviewWorkflowGit(t, workspace, "init", "-q")
+		mustReviewWorkflowGit(t, workspace, "config", "user.email", "test@example.invalid")
+		mustReviewWorkflowGit(t, workspace, "config", "user.name", "Test")
+		if err := os.MkdirAll(filepath.Join(workspace, "docs"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workspace, "docs", "guide.md"), []byte("# Guide\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mustReviewWorkflowGit(t, workspace, "add", ".")
+		mustReviewWorkflowGit(t, workspace, "commit", "-qm", "base")
+		baseOID := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+		if err := os.WriteFile(filepath.Join(workspace, "docs", "guide.md"), []byte("# Updated guide\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(workspace, "internal"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workspace, "internal", "hidden.go"), []byte("package internal\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mustReviewWorkflowGit(t, workspace, "add", ".")
+		treeOID := mustReviewWorkflowGit(t, workspace, "write-tree")
+		roots, err := ops.ConservativeReviewProseRoots(workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		verified, err := reviewCandidateDocsOnlyTierB(
+			context.Background(),
+			workspace,
+			baseOID,
+			treeOID,
+			[]string{"docs/guide.md"},
+			roots,
+		)
+		if err == nil || verified {
+			t.Fatalf("immutable tree with hidden code admitted: verified=%v err=%v", verified, err)
+		}
+	})
+
+	t.Run("removed base gate-read frontmatter", func(t *testing.T) {
+		workspace := t.TempDir()
+		mustReviewWorkflowGit(t, workspace, "init", "-q")
+		mustReviewWorkflowGit(t, workspace, "config", "user.email", "test@example.invalid")
+		mustReviewWorkflowGit(t, workspace, "config", "user.name", "Test")
+		if err := os.MkdirAll(filepath.Join(workspace, "docs"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		closure := filepath.Join(workspace, "docs", "closure.md")
+		if err := os.WriteFile(closure, []byte("---\nclosure_status: READY\n---\n\n# Closure\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mustReviewWorkflowGit(t, workspace, "add", ".")
+		mustReviewWorkflowGit(t, workspace, "commit", "-qm", "base with gate")
+		baseOID := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+		if err := os.WriteFile(closure, []byte("# Closure\n\nGate removed.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mustReviewWorkflowGit(t, workspace, "add", "docs/closure.md")
+		treeOID := mustReviewWorkflowGit(t, workspace, "write-tree")
+		roots, err := ops.ConservativeReviewProseRoots(workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		verified, err := reviewCandidateDocsOnlyTierB(
+			context.Background(),
+			workspace,
+			baseOID,
+			treeOID,
+			[]string{"docs/closure.md"},
+			roots,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if verified {
+			t.Fatal("immutable tree removing base-side gate-read frontmatter was admitted")
 		}
 	})
 }

@@ -44,7 +44,7 @@
       "env": {
         "GSD_MCP_DEFAULT_FORMAT": "toon"
       },
-      "tools": ["checkpoint_scan", "review_record-result", "review_recover-recording"]
+      "tools": ["checkpoint_scan", "git_diff", "git_show_blob", "review_record-result", "review_recover-recording"]
     }
   }
 }

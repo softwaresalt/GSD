@@ -37,14 +37,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// init registers the MCP-projected review operations so the production
-// registry matches the .mcp.json allowlist wherever this package is linked.
-func init() {
-	if err := ops.RegisterReviewOperations(ops.DefaultRegistry()); err != nil {
-		panic(err)
-	}
-}
-
 // VerifySummary holds summary check counts for VerifyReport.
 type VerifySummary struct {
 	TotalChecks int `json:"total_checks"`

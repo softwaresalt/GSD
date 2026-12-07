@@ -30,6 +30,8 @@ const (
 	MaxSemanticProsePasses = 1
 	// MinAdversarialDistinctModels preserves adversarial model-route diversity.
 	MinAdversarialDistinctModels = 3
+	// MinAdversarialDeltaDistinctModels preserves cross-model coverage on delta reviews.
+	MinAdversarialDeltaDistinctModels = 2
 	// MaxAckValidationDuration bounds reviewer-payload source verification.
 	MaxAckValidationDuration      = 5 * time.Second
 	maxReviewPayloadFiles         = 128
@@ -130,18 +132,23 @@ type ReviewModelRoute struct {
 
 // ReviewCoverageRequest defines reviewer routes and the candidate read scope.
 type ReviewCoverageRequest struct {
-	Adversarial                bool               `json:"adversarial,omitempty"`
-	DeclaredDegradation        bool               `json:"declared_degradation,omitempty"`
-	ChangedFiles               []string           `json:"changed_files,omitempty"`
-	ChangedSincePriorCycle     []string           `json:"changed_since_prior_cycle,omitempty"`
-	NeighborFiles              []string           `json:"neighbor_files,omitempty"`
-	ModelRoutes                []string           `json:"model_routes,omitempty"`
-	Models                     []string           `json:"models,omitempty"`
-	Personas                   []string           `json:"personas,omitempty"`
-	DistinctModelRoutes        int                `json:"distinct_model_routes,omitempty"`
-	CallerAuthorityModelRoutes []ReviewModelRoute `json:"-"`
-	CallerAuthorityDegradation bool               `json:"-"`
-	Cycle                      int                `json:"cycle"`
+	Adversarial                  bool                  `json:"adversarial,omitempty"`
+	DeclaredDegradation          bool                  `json:"declared_degradation,omitempty"`
+	ChangedFiles                 []string              `json:"changed_files,omitempty"`
+	ChangedSincePriorCycle       []string              `json:"changed_since_prior_cycle,omitempty"`
+	NeighborFiles                []string              `json:"neighbor_files,omitempty"`
+	ModelRoutes                  []string              `json:"model_routes,omitempty"`
+	Models                       []string              `json:"models,omitempty"`
+	Personas                     []string              `json:"personas,omitempty"`
+	DistinctModelRoutes          int                   `json:"distinct_model_routes,omitempty"`
+	CallerAuthorityModelRoutes   []ReviewModelRoute    `json:"-"`
+	CallerAuthorityDegradation   bool                  `json:"-"`
+	CallerAuthorityCycle1Proof   *ReviewCycle1Proof    `json:"-"`
+	CallerAuthorityDocsOnlyTierB bool                  `json:"-"`
+	CallerAuthoritySubjectID     string                `json:"-"`
+	CallerAuthorityCandidateHead string                `json:"-"`
+	ProseRoots                   ReviewProseRootConfig `json:"-"`
+	Cycle                        int                   `json:"cycle"`
 }
 
 // ReviewCoverageAssignment assigns a disjoint read slice to one route/persona.
@@ -164,6 +171,10 @@ type ReviewerExpectation struct {
 	ReviewID               string   `json:"review_id"`
 	SubjectID              string   `json:"subject_id"`
 	CandidateHeadOrTreeOID string   `json:"candidate_head_or_tree_oid"`
+	Persona                string   `json:"persona,omitempty"`
+	ReviewPass             int      `json:"review_pass,omitempty"`
+	FixCyclesCompleted     int      `json:"fix_cycles_completed,omitempty"`
+	ScopeMode              string   `json:"scope_mode,omitempty"`
 	AssignedRequiredPaths  []string `json:"assigned_required_paths"`
 	DeletedPaths           []string `json:"deleted_paths,omitempty"`
 	AllowedScopePaths      []string `json:"allowed_scope_paths"`
@@ -375,6 +386,11 @@ func ClassifyReviewFindingTier(roots ReviewProseRootConfig, f ReviewFindingInput
 	if reviewGovPathInRoot(canonical, roots.ClosureEvidenceRoot) {
 		return ReviewTierBehavioral
 	}
+	lowerExt := path.Ext(lower)
+	lowerBase := path.Base(lower)
+	if lowerExt == ".txt" || lowerBase == "readme" || lowerBase == "changelog" {
+		return ReviewTierSemantic
+	}
 	if !reviewGovIsProseFile(canonical) {
 		return ReviewTierBehavioral
 	}
@@ -523,8 +539,49 @@ func BuildReviewCoverageMatrix(req ReviewCoverageRequest) (ReviewCoveragePlan, e
 		routes = append(routes, req.Models...)
 		routes = reviewGovUniqueSorted(routes)
 	}
-	if req.Adversarial && !req.CallerAuthorityDegradation && len(routes) < MinAdversarialDistinctModels {
-		return ReviewCoveragePlan{}, fmt.Errorf("%w: got %d distinct routes, require %d", ErrInsufficientAdversarialModels, len(routes), MinAdversarialDistinctModels)
+	if req.Adversarial {
+		if req.Cycle < 2 && req.CallerAuthorityCycle1Proof != nil {
+			return ReviewCoveragePlan{}, fmt.Errorf(
+				"%w: cycle-1 proof is valid only for cycle 2+",
+				ErrInsufficientAdversarialModels,
+			)
+		}
+		if req.Cycle >= 2 && req.CallerAuthorityCycle1Proof != nil {
+			if err := validateReviewCycle1Proof(req); err != nil {
+				return ReviewCoveragePlan{}, fmt.Errorf("%w: %v", ErrInsufficientAdversarialModels, err)
+			}
+		}
+	}
+	if req.Adversarial && !req.CallerAuthorityDegradation {
+		minRoutes := MinAdversarialDistinctModels
+		switch {
+		case req.Cycle >= 2:
+			if req.CallerAuthorityCycle1Proof != nil {
+				minRoutes = MinAdversarialDeltaDistinctModels
+			} else if len(routes) < MinAdversarialDistinctModels {
+				return ReviewCoveragePlan{}, fmt.Errorf(
+					"%w: got %d distinct routes, require %d or caller-authenticated cycle-1 proof",
+					ErrInsufficientAdversarialModels,
+					len(routes),
+					MinAdversarialDistinctModels,
+				)
+			}
+		case req.CallerAuthorityDocsOnlyTierB:
+			if err := validateReviewDocsOnlyTierB(req); err != nil {
+				return ReviewCoveragePlan{}, fmt.Errorf("%w: %v", ErrInsufficientAdversarialModels, err)
+			}
+			minRoutes = MinAdversarialDeltaDistinctModels
+		}
+		if len(routes) < minRoutes {
+			return ReviewCoveragePlan{}, fmt.Errorf(
+				"%w: got %d distinct routes, require %d",
+				ErrInsufficientAdversarialModels,
+				len(routes),
+				minRoutes,
+			)
+		}
+	} else if !req.Adversarial && req.CallerAuthorityCycle1Proof != nil {
+		return ReviewCoveragePlan{}, fmt.Errorf("%w: caller-authenticated cycle-1 proof requires an adversarial review", ErrInsufficientAdversarialModels)
 	}
 	if len(routes) == 0 {
 		routes = []string{"standard"}
@@ -562,10 +619,16 @@ func BuildReviewCoverageMatrix(req ReviewCoverageRequest) (ReviewCoveragePlan, e
 		CoveredPaths:      append([]string(nil), scope...),
 		Complete:          true,
 	}
-	plan.Assignments = make([]ReviewCoverageAssignment, len(routes))
-	for i, route := range routes {
-		persona := personas[i%len(personas)]
-		plan.Assignments[i] = ReviewCoverageAssignment{ModelRoute: route, Persona: persona}
+	assignmentCount := len(routes)
+	if len(personas) > assignmentCount {
+		assignmentCount = len(personas)
+	}
+	plan.Assignments = make([]ReviewCoverageAssignment, assignmentCount)
+	for i := range plan.Assignments {
+		plan.Assignments[i] = ReviewCoverageAssignment{
+			ModelRoute: routes[i%len(routes)],
+			Persona:    personas[i%len(personas)],
+		}
 	}
 	covered := map[string]bool{}
 	for i, name := range scope {
@@ -579,6 +642,66 @@ func BuildReviewCoverageMatrix(req ReviewCoverageRequest) (ReviewCoveragePlan, e
 		}
 	}
 	return plan, nil
+}
+
+func validateReviewCycle1Proof(req ReviewCoverageRequest) error {
+	proof := req.CallerAuthorityCycle1Proof
+	if proof == nil {
+		return errors.New("cycle-1 proof is required")
+	}
+	if strings.TrimSpace(req.CallerAuthoritySubjectID) == "" ||
+		strings.TrimSpace(req.CallerAuthorityCandidateHead) == "" {
+		return errors.New("caller-authoritative subject and candidate head are required")
+	}
+	if proof.SubjectID != req.CallerAuthoritySubjectID {
+		return errors.New("cycle-1 proof subject does not match caller-authoritative subject")
+	}
+	if proof.CandidateHeadOID != req.CallerAuthorityCandidateHead {
+		return errors.New("cycle-1 proof candidate does not match caller-authoritative candidate")
+	}
+	if !reviewGovValidFullOID(proof.BaseOID) ||
+		!reviewGovValidFullOID(proof.Cycle1HeadOID) ||
+		!reviewGovValidFullOID(proof.CandidateHeadOID) {
+		return errors.New("cycle-1 proof requires full base, cycle-1, and candidate OIDs")
+	}
+	if proof.Verdict != "PASS" {
+		return errors.New("cycle-1 proof must bind a PASS verdict")
+	}
+	if proof.DistinctModelRoutes < MinAdversarialDistinctModels {
+		return fmt.Errorf("cycle-1 proof records %d routes, require %d", proof.DistinctModelRoutes, MinAdversarialDistinctModels)
+	}
+	if !proof.Cycle1IsAncestor {
+		return errors.New("cycle-1 head must be an ancestor of the candidate")
+	}
+	return nil
+}
+
+func validateReviewDocsOnlyTierB(req ReviewCoverageRequest) error {
+	if req.Cycle != 1 {
+		return errors.New("docs-only Tier B admission is valid only on cycle 1")
+	}
+	if len(req.ChangedFiles) == 0 {
+		return errors.New("docs-only Tier B admission requires changed files")
+	}
+	for _, name := range req.ChangedFiles {
+		canonical, err := reviewGovCanonicalPathSet([]string{name})
+		if err != nil {
+			return err
+		}
+		if !IsReviewProsePath(canonical[0]) ||
+			ClassifyReviewFindingTier(req.ProseRoots, ReviewFindingInput{Path: canonical[0]}) != ReviewTierSemantic {
+			return fmt.Errorf("changed path %q is not documentation", name)
+		}
+	}
+	return nil
+}
+
+// IsReviewProsePath reports whether a path is accepted by the docs-only review producer contract.
+func IsReviewProsePath(name string) bool {
+	lower := strings.ToLower(path.Clean(strings.ReplaceAll(name, `\`, "/")))
+	ext := path.Ext(lower)
+	base := path.Base(lower)
+	return ext == ".md" || ext == ".markdown" || ext == ".txt" || base == "readme" || base == "changelog"
 }
 
 func reviewGovCallerRouteIdentity(route ReviewModelRoute) (string, string, error) {
@@ -798,14 +921,13 @@ func reviewGovResolveCandidateSource(ctx context.Context, workspaceRoot, candida
 
 	probe, err := reviewGovRunGit(ctx, root, []string{"rev-parse", "--show-toplevel"}, 64<<10)
 	if err != nil {
-		if !hasGitMarker {
-			return reviewGovCandidateSource{workspaceRoot: root}, nil
-		}
 		return reviewGovCandidateSource{}, fmt.Errorf("review payload: probe Git workspace: %w", err)
 	}
 	if probe.ExitCode != 0 {
 		stderr := strings.ToLower(string(probe.Stderr))
-		if strings.Contains(stderr, "not a git repository") || strings.Contains(stderr, "not in a git directory") {
+		notRepository := strings.Contains(stderr, "not a git repository") ||
+			strings.Contains(stderr, "not in a git directory")
+		if !hasGitMarker && notRepository {
 			return reviewGovCandidateSource{workspaceRoot: root}, nil
 		}
 		return reviewGovCandidateSource{}, fmt.Errorf(
@@ -831,7 +953,7 @@ func reviewGovResolveCandidateSource(ctx context.Context, workspaceRoot, candida
 		return reviewGovCandidateSource{}, errors.New("review payload: Git working tree is not bound to the workspace root")
 	}
 	if rel != "." {
-		return reviewGovCandidateSource{workspaceRoot: root}, nil
+		return reviewGovCandidateSource{}, errors.New("review payload: workspace resolves below the Git working tree root")
 	}
 	if !reviewGovValidCandidateOID(candidateOID) {
 		return reviewGovCandidateSource{}, fmt.Errorf("review payload: candidate Git OID %q is invalid", candidateOID)
@@ -1371,7 +1493,7 @@ func reviewGovPathInRoot(target, root string) bool {
 
 func reviewGovIsProseFile(target string) bool {
 	lower := strings.ToLower(target)
-	return strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".markdown")
+	return strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".markdown") || strings.HasSuffix(lower, ".txt")
 }
 
 func isPRBodyTarget(target string) bool {

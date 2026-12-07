@@ -59,8 +59,23 @@ func NewRegistry() *Registry {
 
 var defaultRegistry = NewRegistry()
 
+func init() {
+	if err := ActivateDefaultRegistry(); err != nil {
+		panic(fmt.Errorf("activate default operation registry: %w", err))
+	}
+}
+
 // DefaultRegistry returns the process-wide production registry.
 func DefaultRegistry() *Registry { return defaultRegistry }
+
+// ActivateDefaultRegistry registers the operations owned by the ops package.
+// Repeated calls are safe because each operation registration is idempotent.
+func ActivateDefaultRegistry() error {
+	if err := RegisterReviewOperations(defaultRegistry); err != nil {
+		return err
+	}
+	return RegisterGitReadOperations(defaultRegistry)
+}
 
 func validateSpec(s OperationSpec) error {
 	if !identRe.MatchString(s.Namespace) {

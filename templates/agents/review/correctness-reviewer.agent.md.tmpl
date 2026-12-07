@@ -2,7 +2,7 @@
 name: Correctness Reviewer
 description: "Reviews code changes for logic errors, edge cases, state bugs, and invariant violations"
 maturity: stable
-tools: read/readFile, search/changes, search/codebase, search/fileSearch, search/listDirectory, search/textSearch, search/usages
+tools: read/readFile, search/changes, search/codebase, search/fileSearch, search/listDirectory, search/textSearch, search/usages, gsd/git_diff, gsd/git_show_blob
 max_subagent_tier: 1
 reasoning_effort: "{{TIER_1_REASONING_EFFORT}}"
 model_provider: "{{TIER_1_PROVIDER}}"
@@ -37,12 +37,15 @@ Return a JSON array of findings:
     "file": "{{file_path}}",
     "line": {{line_number}},
     "severity": "P0|P1|P2|P3",
+    "c1_in_scope": true,
     "autofix_class": "safe_auto|gated_auto|manual|advisory",
     "category": "correctness",
     "finding": "Description of the logic or behavioral concern"
   }
 ]
 ```
+
+For every finding, set `c1_in_scope` to `true` only when the proposed fix is an exact C1 same-contract-surface completion of the authorized change; set it to `false` otherwise.
 
 ## Behavioral Constraints
 

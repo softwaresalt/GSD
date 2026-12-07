@@ -2,8 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -12,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/preprci"
 	"github.com/softwaresalt/GSD/internal/session"
@@ -204,7 +203,7 @@ func TestWorkflowLinuxHostGatesFailBeforeGuestAcceptance(t *testing.T) {
 	}
 }
 
-func TestWorkflowCompositeOwnedPathsDigestStableForUnchangedBlob(t *testing.T) {
+func TestWorkflowCompositeOwnedPathsDigestUsesCanonicalLiveProjection(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
 	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
@@ -212,25 +211,69 @@ func TestWorkflowCompositeOwnedPathsDigestStableForUnchangedBlob(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(workspace, "internal", "one"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	owned := filepath.Join(workspace, "internal", "one", "owned.go")
-	if err := os.WriteFile(owned, []byte("package one\n"), 0o644); err != nil {
+	ownedFile := filepath.Join(workspace, "internal", "one", "owned.go")
+	if err := os.WriteFile(ownedFile, []byte("package one\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	mustWorkflowGit(t, workspace, "add", ".")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "fixture")
-	blob := mustWorkflowGit(t, workspace, "rev-parse", "HEAD:internal/one/owned.go")
-
-	got, err := computeOwnedPathsDigest(workspace, "HEAD", []string{
+	owned := []string{
 		"internal/one/owned.go",
 		"internal/one/missing.go",
-	})
+	}
+	got, err := computeOwnedPathsDigest(workspace, "HEAD", owned)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256([]byte("internal/one/missing.go\x00MISSING\ninternal/one/owned.go\x00" + blob + "\n"))
-	want := hex.EncodeToString(sum[:])
+	want, err := gates.ComputeOwnedPathsDigest(context.Background(), workspace, "HEAD", owned)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got != want {
-		t.Fatalf("digest = %q, want %q", got, want)
+		t.Fatalf("workflow digest = %q, canonical digest = %q", got, want)
+	}
+}
+
+func TestWorkflowCompositeOwnedPathsDigestAllowsDeletedManifestOwnedPath(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	manifestPath := filepath.Join(workspace, ".gsd", "harness-manifest.yaml")
+	if err := os.MkdirAll(filepath.Dir(manifestPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := "schema_version: \"1.1.0\"\nartifacts:\n  - path: deleted.md\n    sha256: aaa\nvariables_used: {}\n"
+	if err := os.WriteFile(manifestPath, []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deletedPath := filepath.Join(workspace, "deleted.md")
+	if err := os.WriteFile(deletedPath, []byte("delete me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "fixture")
+	mustWorkflowGit(t, workspace, "rm", "deleted.md")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "delete owned path")
+
+	owned := []string{".gsd/harness-manifest.yaml", "deleted.md"}
+	got, err := computeOwnedPathsDigest(workspace, "HEAD", owned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := computeOwnedPathsDigest(workspace, "HEAD", owned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != again {
+		t.Fatalf("deleted manifest-owned digest unstable: %s != %s", got, again)
+	}
+	want, err := gates.ComputeOwnedPathsDigest(context.Background(), workspace, "HEAD", owned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("workflow deleted digest = %q, canonical digest = %q", got, want)
 	}
 }
 

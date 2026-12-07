@@ -2078,9 +2078,6 @@ func init() {
 	if err := ops.DefaultRegistry().Register(gitops.SyncMainSpec()); err != nil {
 		panic(err)
 	}
-	if err := ops.RegisterReviewOperations(ops.DefaultRegistry()); err != nil {
-		panic(err)
-	}
 	// checkpoint/create (CLI-only) and checkpoint/scan (MCP-projected) register
 	// themselves from the checkpoint package's init.
 }

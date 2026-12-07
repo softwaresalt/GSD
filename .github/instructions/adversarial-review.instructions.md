@@ -22,13 +22,31 @@ Escalate from standard code review to adversarial review when:
 
 ## Multi-Model Dispatch Protocol
 
-The adversarial-review agent dispatches multiple independent reviewer
-instances across different model tiers:
+The adversarial-review caller prepares the committed candidate with
+`gsd review prepare-packet`, consumes its dynamic `required_roster.json`, and
+dispatches every selected independent reviewer in one parallel fan-out wave
+across different model routes:
 
-* use at least 3 parallel reviewers when available
+* Cycle-1 code/Tier-A review requires at least 3 distinct model routes;
+  caller-proven pure Tier-B docs-only review and proof-backed Cycle `2+`
+  delta review may use 2
+* There is no fixed five-reviewer cap; dispatch every persona in the packet-derived selected roster.
+  Model-route reuse is valid, but persona
+  truncation, replacement, or partial aggregation is not
+* use the packet's lean Core Triad — Correctness, Security, and frontier
+  `rubber-duck` inheriting maintainability — plus installed language and
+  evidence-triggered personas; do not restore a separate maintenance persona
 * prefer cross-model diversity: Tier 1, Tier 2, and Tier 3 reviewers
 * each reviewer operates independently and does not see other reviewers'
   findings until consensus assembly
+* missing or partial fan-out blocks aggregation; never silently substitute an
+  inline pass or drop a selected persona
+
+Each caller-bound reviewer result MUST pass
+`gsd review validate-verdict` before aggregation. Persist the validated
+shipment cycle with `gsd review record-cycle`. For C1-in-scope P0/P1 findings,
+run `gsd review plan-fixes`; that boundary, not reviewer prose, authorizes the
+Fix-DAG.
 
 ## Anchor Reviewer Support
 
@@ -68,15 +86,31 @@ slot. Log the fallback. Do not halt the review.
 
 ## Post-Remediation Re-Review
 
-After `safe_auto` fixes are applied from the remediation plan, the
-adversarial-review agent re-dispatches the same reviewer pool over the fixed
-files to verify no new issues were introduced. This prevents a targeted fix
-from inadvertently breaking a related invariant.
+After fixes from the validated remediation plan are applied, prepare a new
+committed candidate packet and re-dispatch the selected delta roster to verify
+no new issues were introduced. This prevents a targeted fix from inadvertently
+breaking a related invariant.
+
+Ship executes `fix_dag.json` in the one active worktree with no more than three
+file-disjoint edit-only workers per wave. Each worker edits only its complete
+node `owned_paths` and MUST NOT run Git or backlog tools, mutate `.gsd/**` or
+`.backlogit/**`, stage, commit, or push. For these workers, edit-only means read and edit owned paths only:
+no shell, process execution, test, build, lint,
+Git, backlog, staging, commit, or push. Before dispatch, Ship records
+an attributable pre-wave tracked-and-untracked snapshot bound to worker
+identities, node IDs, and complete `owned_paths`: capture tracked status and
+content hashes, and enumerate untracked paths with
+`git ls-files --others --exclude-standard`, then hash each enumerated
+untracked file. On normal or failed completion, Ship must cancel, drain, and join every worker.
+Only after all workers are terminal does Ship run `git diff --name-only` plus the untracked-set comparison
+against the snapshot and wave-owned union, then perform consolidated
+verification, the preserved `Post-Fix Delta Check`, and one commit. The
+Post-Fix Delta Check does not consume a re-review cycle.
 
 **Recursion rules**:
 
 * Maximum 2 re-review cycles per invocation.
-* Re-review scope is limited to files modified by `safe_auto` fixes only —
+* Re-review scope is limited to files modified by the fix wave only —
   not the full original scope.
 * If the cap is reached and findings remain, they are recorded as
   `post_remediation_residual` in the output report. No further fixes are

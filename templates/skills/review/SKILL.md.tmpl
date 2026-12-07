@@ -6,7 +6,9 @@ argument-hint: "[mode:autofix|mode:report-only] [branch name or file paths]"
 
 # Code Review
 
-Reviews code changes using dynamically selected reviewer personas. Spawns persona subagents that return structured findings, then merges and deduplicates into a unified report.
+Reviews code changes using a packet-derived dynamic reviewer roster. Required
+persona subagents must fan out in parallel, return strict verdicts, and be
+validated before findings are merged into a unified report.
 
 Follow
 `.github/instructions/strict-safety.instructions.md`: for high-risk diffs, call
@@ -44,6 +46,8 @@ Check arguments for `mode:autofix` or `mode:report-only`. Strip the mode token b
 - Return structured findings plus a readiness outcome to caller
 - Do not write a review artifact
 - Do not create backlog follow-up items
+- A report-only review MUST NOT invoke `gsd review record-cycle`, write any
+  record-cycle input, or persist a review-cycle receipt
 - Safe for the ship agent to invoke during the build loop
 
 ### Stage-run analysis posture (report-only)
@@ -146,21 +150,30 @@ P-017, this local review record is the authoritative merge-readiness signal:
 
 ## Reviewer Personas
 
-Run this multi-persona review **once at the end of a full Ship cycle** (`End-of-Ship Adversarial Review` over the complete shipment diff, while individual tasks use a fast `rubber-duck` micro-review). **Docs-only persona pruning (overrides `Always-On` below)**: when the candidate diff touches ONLY non-Tier-A documentation or backlog prose (`{{DOCS_ROOT}}/**`, `{{BACKLOG_DIRECTORY}}/**`, `README.md`, `CHANGELOG.md`) and zero source, template, schema, control-plane, or workflow files, this rule **overrides** the default `Always-On` table below — skip language/correctness/maintainability/concurrency/security code personas and dispatch ONLY **Constitution Reviewer**, **Evidence Consistency Reviewer**, **Scope Boundary Auditor**, and **Learnings Researcher** (plus `rubber-duck`).
+Run this review **once at the end of a full Ship cycle** over the complete
+shipment diff (`End-of-Ship Adversarial Review`). Individual tasks use a fast
+`rubber-duck` micro-review.
 
-### Always-On (every review)
+The caller derives `required_roster.json` from `gsd review prepare-packet`;
+never retain a static ten-persona list. The lean roster is:
+
+### Core Triad (non-docs reviews)
 
 | Persona Subagent | Focus |
 |---|---|
-| **Constitution Reviewer** | Constitutional compliance |
-| **{{PRIMARY_LANGUAGE}} Reviewer** | Language-specific safety and correctness |
-| **Correctness Reviewer** | Logic errors, edge cases, and behavioral correctness |
-| **Maintainability Reviewer** | Complexity, coupling, and premature abstraction |
-| **Learnings Researcher** | Search compound library for related past issues |
+| **Correctness Reviewer** | Logic errors, edge cases, state, invariants, and behavioral correctness |
+| **Security Reviewer** | Exploitable security defects; skipped only after committed-tree Tier-A/Tier-B classification proves the candidate is pure non-control-plane prose |
+| **Frontier `rubber-duck`** (`rubber-duck.agent.md`) | Independent Tier 3 second opinion, including the maintainability, coupling, and premature-abstraction review formerly assigned to a separate maintenance persona |
 
-### Conditional (based on changed files)
+### Dynamic extensions
+
+Add the **{{PRIMARY_LANGUAGE}} Reviewer** for every extension present in the
+committed diff when that reviewer is installed. Add conditional personas only
+when the packet's evidence triggers their domain.
 
 Use a different model from the caller when available to force genuine diversity of critique. Cross-model is preferred but not blocking. For high-risk template, policy, review-surface, or schema/skill diffs, one eligible conditional persona may use the `model_routing.anchor_review` anchor reviewer route when model-specific dispatch is available. If unavailable, record declared degradation and apply the same rubric with the caller's model rather than skipping the persona.
+
+### Conditional (based on changed files)
 
 | Persona Subagent | Select when diff touches | Suggested Model |
 |---|---|---|
@@ -173,6 +186,19 @@ Use a different model from the caller when available to force genuine diversity 
 | **Schema-CLI-Docs Coupling Reviewer** | Cross-domain diffs spanning schemas, CLI verification logic, install/tune skills, and operator docs | Different from caller |
 | **Evidence Consistency Reviewer** | `{{DOCS_CLOSURE}}/**`, `{{DOCS_MEMORY}}/**`, `{{BACKLOG_DIRECTORY}}/**`, `{{DOCS_ROOT}}/reviews/**`, or any file whose frontmatter carries a key read by the workspace's own gates (`closure_status`, `compaction_status`, `conditions[].satisfied`); also required when Step 1.5 retrieves a matching class trigger; the shipment-level audit obligation is unconditional (every shipment, fast-path with a recorded no-documentation-surface outcome, per `.github/instructions/shipment-documentation-audit.instructions.md`) | Different from caller |
 
+**Docs-only override:** a candidate proven by caller-authoritative committed-tree
+classification to be pure Tier-B prose uses exactly **Evidence Consistency
+Reviewer + frontier `rubber-duck`**. This override cannot be selected from
+untrusted packet JSON and never applies to Tier-A control-plane or evidence
+paths.
+
+Every selected persona must resolve to an installed
+`.github/agents/subagents/*.agent.md` before dispatch. A missing selected
+identity is `TOOL_UNAVAILABLE`, not a reason to silently prune the roster.
+There is no fixed five-reviewer cap; dispatch every persona in the packet-derived selected roster.
+Run them in one wave, with the complete selected count
+preserved through validation and aggregation.
+
 ## Workflow
 
 ### Step 1: Determine Review Scope
@@ -181,9 +207,19 @@ Use a different model from the caller when available to force genuine diversity 
 2. Categorize each file by type and domain
 3. Identify which instruction files apply (via `applyTo` patterns)
 
-After determining the complete review file scope, the caller runs
-`gsd review escape-prompt --files <complete-comma-separated-review-file-scope>
---max-tokens 150 --format toon`; bind the returned checks as `escape_checks`.
+After determining the complete review file scope, the caller runs:
+
+```text
+gsd review prepare-packet --base {{DEFAULT_BRANCH}} --head <candidate>
+  --review-pass <1-based-pass> --last-reviewed-head <prior-head-when-pass-2-plus>
+  --shipment <shipment-id> --subject <subject-id> --workspace . --format toon
+gsd review escape-prompt --files <complete-comma-separated-review-file-scope>
+  --max-tokens 150 --format toon
+```
+
+Bind the packet's committed-tree identity, impact neighborhood, dynamic roster,
+deleted paths, and `escape_checks`. Cycle `2+` is admitted only by
+caller-authenticated Cycle-1 proof; never derive that proof from reviewer JSON.
 If and only if that filtered selection fails with
 `no escape checks fit 150-token budget`, retry once without `--files` and carry
 the unfiltered checks. Keep every other failure blocking. The review skill
@@ -216,14 +252,24 @@ hosted round at a time.
 
 ### Step 2: Route Personas
 
-1. Always-on: spawn Constitution Reviewer, {{PRIMARY_LANGUAGE}} Reviewer, Correctness Reviewer, Maintainability Reviewer, Learnings Researcher
-2. Conditional: analyze changed file paths, content patterns, and workspace agent-native signals to select additional personas:
+1. Consume the packet's lean `required_roster.json`; do not construct an
+   unrelated static roster. Verify the Core Triad for normal diffs or the
+   two-persona docs-only override, then verify each dynamically selected
+   **{{PRIMARY_LANGUAGE}} Reviewer** language identity and conditional
+   persona.
+2. Conditional evidence follows the packet rules:
    * Select **Security Reviewer** (`security-reviewer.agent.md`) when the diff touches: authentication or authorization code, public endpoint handlers, user input processing, permission or role checks, secret or credential management, or files matching `{{SECURITY_REVIEW_PATTERNS}}`
    * Select **Template Integrity Reviewer** (`template-integrity-reviewer.agent.md`) when the diff touches template files, Markdown harness artifacts, review/policy/instruction assets, or generated-artifact reference tables
    * Select **Schema-CLI-Docs Coupling Reviewer** (`schema-cli-docs-coupling-reviewer.agent.md`) when the diff spans schema files, `src/` verification logic, install/tune skills, or operator-facing documentation in the same change set
    * Select **Evidence Consistency Reviewer** (`evidence-consistency-reviewer.agent.md`) when the diff touches `{{DOCS_CLOSURE}}/**`, `{{DOCS_MEMORY}}/**`, `{{BACKLOG_DIRECTORY}}/**`, `{{DOCS_ROOT}}/reviews/**`, or any file whose frontmatter carries a key read by the workspace's own gates (`closure_status`, `compaction_status`, `conditions[].satisfied`), or when Step 1.5 marked it required, or when the shipment's universal documentation consistency audit (`.github/instructions/shipment-documentation-audit.instructions.md`) requires a non-fast-path review. The audit obligation itself applies to every shipment; a shipment that touches no documentation surface may fast-path, but must record that outcome. It reads the branch tree (`git show <rev>:<path>`, `git grep ... <rev>`), never the working tree. The review caller passes the candidate revision `<rev>`: `HEAD` for a committed branch, or, for a pre-commit review (such as the docs-route review that runs before the task commit while `HEAD` is still the baseline), a candidate tree built from a temporary index (`GIT_INDEX_FILE=<scratch path>`, `git read-tree HEAD`, `git add -A -- <owned paths>`, `git write-tree`), which includes the pending changes without touching the real index or advancing `HEAD`, so the persona sees the newly added evidence rather than the old documents
 3. When `model_routing.anchor_review` is dispatchable and the diff touches high-risk template, policy, review-surface, or schema/skill contracts, assign the anchor reviewer to one triggered conditional persona (Template Integrity Reviewer by default, otherwise Schema-CLI-Docs Coupling Reviewer). If model-specific dispatch is unavailable, record `TOOL_DEGRADED: model-specific-review-routing — declared fallback: same-model rubric pass` and apply the same rubric.
-4. Before spawning, run
+4. Select **Scope Boundary Auditor** only for Stage plan-review, Cycle-1
+   changes spanning more than three packages or five files, or new CLI/config
+   schema evidence. It is not selected for a small Cycle-2 bug fix.
+5. Select **Constitution Reviewer** only for policy, instruction, governance
+   operations, dependency-manifest, destructive-action, or semantic drift
+   evidence. Routine source deltas do not trigger it.
+6. Before spawning, run
    `gsd gate review-governance --mode coverage-matrix --context-file <review-authority-context.json> --input <coverage-request.json> --workspace . [--base <trusted-workspace-base>] [--trusted-bootstrap] --json`.
    Preserve at least three distinct adversarial model routes when required and
    restrict cycle-2+ reads to changed files plus one-hop neighbors.
@@ -242,7 +288,11 @@ hosted round at a time.
 
 ### Step 3: Spawn Persona Subagents
 
-Spawn all selected personas. Each receives:
+Spawn every selected persona in one mandatory parallel fan-out wave. There is
+no fixed five-reviewer cap; dispatch every persona in the packet-derived selected roster.
+Do not
+serialize personas, stop after a partial batch, or silently replace a missing
+subagent with an inline pass. Each receives:
 
 - The list of changed files with line ranges
 - The diff content relevant to their domain
@@ -254,7 +304,18 @@ Persona responses remain a JSON array. Before Step 3.5, the caller—not persona
 ### Step 3.5: ACK and Source-Fingerprint Preflight
 
 Step 3.5 accepts that caller-bound `ReviewerPayload` envelope, not the raw
-persona array. Before synthesis, run
+persona array. Strictly validate every reviewer with:
+
+```text
+gsd review validate-verdict --input-json <reviewer-envelope.json>
+  --review-id <id> --subject <id> --candidate-head <40-hex>
+  --persona <name> --review-pass <n> --fix-cycles-completed <n>
+  --scope-mode <full_branch|delta>
+  --assigned-paths <csv> --allowed-paths <csv>
+  [--deleted-paths <csv>] --workspace . --format json
+```
+
+Before synthesis, also run
 `gsd gate review-governance --mode ack-preflight --context-file <review-authority-context.json> --input <reviewer-payload.json> --workspace . [--base <trusted-workspace-base>] [--trusted-bootstrap] --json`.
 The caller-owned context—not reviewer input—must bind `ReviewID`, `SubjectID`,
 candidate head/tree identity, required paths, and allowed scope. Enforce the
@@ -285,6 +346,11 @@ As each persona returns:
    `gsd gate review-governance --mode findings-yield --context-file <review-authority-context.json> --input <classified-outcomes.json> --workspace . [--base <trusted-workspace-base>] [--trusted-bootstrap] --json`
    and retain the `true_positive`, `duplicate`, and `invalid_evidence` totals.
 7. Report the readiness outcome, tier, and P0-P3 finding counts in the session output
+8. For interactive or autofix mode only, persist the validated cycle with
+   `gsd review record-cycle --shipment <shipment-id> --input-json <cycle-receipt.json>
+   --workspace . --format json`; never populate Cycle-1 proof from reviewer
+   output. A report-only review MUST NOT invoke `gsd review record-cycle` or
+   persist a record-cycle receipt.
 
 ### Step 5: Apply Actions (mode-dependent)
 
@@ -305,6 +371,43 @@ As each persona returns:
 
 1. Return structured findings and the readiness outcome to caller
 2. No side effects: no edits, no review artifact, no follow-up items (the Stage-run analysis posture above is the only exception)
+
+### Review-fix planning and parallel execution
+
+After validated P0/P1 findings are C1-classified, the caller runs:
+
+```text
+gsd review plan-fixes --input-json <validated-finding-set.json>
+  --max-workers 3 --workspace . --format json
+```
+
+Ship consumes the resulting `fix_dag.json`. For each wave, dispatch at most
+three disjoint edit-only workers in the **one active worktree**. A worker may
+edit only files named in its node's complete `owned_paths`; it MUST NOT run Git,
+invoke backlog tools, or mutate `{{BACKLOG_DIRECTORY}}/**` or `.gsd/**`
+(including review receipts); it also cannot stage or commit anything. After
+each wave's work is terminal, Ship performs consolidated containment and
+verification itself before one Ship-owned commit.
+For a Fix-DAG worker, edit-only means read and edit owned paths only: no shell,
+process execution, test, build, lint, Git, backlog, staging, commit, or push
+operation is permitted.
+
+Before dispatch, Ship captures an attributable pre-wave tracked-and-untracked snapshot
+for the exact worktree. Bind each worker identity to its node and
+`owned_paths`; capture tracked state with `git status --porcelain=v1
+--untracked-files=all` plus attributable content hashes, enumerate untracked
+paths with `git ls-files --others --exclude-standard`, and hash each enumerated
+untracked file. On normal or failed completion, Ship must cancel, drain, and join every worker,
+collecting
+each terminal result. Containment and verification begin only after all workers are terminal.
+Ship then compares `git diff --name-only` and the new
+untracked-path set from `git ls-files --others --exclude-standard` against the
+pre-wave snapshot and the union of wave `owned_paths`, rejects unexpected
+paths, and runs consolidated verification. Never infer worker completion from
+the first result or run containment while a worker is still live. Uncertain or
+overlapping write sets must be rejected for replanning; the caller never
+dispatches overlapping workers. This parallel fix mechanism does not replace
+or consume the Post-Fix Delta Check below.
 
 When the diff changes runtime surfaces, include an explicit recommendation for whether follow-up runtime verification is required and which mode (`manual`, `api`, `browser`) is appropriate.
 
@@ -351,7 +454,8 @@ Binding scope rules:
 
 ## Quality Criteria
 
-* Every changed file is reviewed by at least the always-on personas
+* Every required path is covered by the packet's dynamic roster
+* All selected personas fan out in parallel and produce validated verdicts
 * All P0 findings are addressed before the review is marked complete
 * P1 findings require explicit acknowledgment (fix or defer with rationale)
 * The review report accurately reflects all findings and their resolution status

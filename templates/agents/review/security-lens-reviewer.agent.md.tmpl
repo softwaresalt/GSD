@@ -71,17 +71,20 @@ Return a JSON array of findings:
 ```json
 [
   {
-    "section": "Plan section or task title",
+    "file": "{{file_path}}",
+    "line": {{line_number}},
     "severity": "P0|P1|P2|P3",
+    "c1_in_scope": true,
     "autofix_class": "manual|advisory",
     "category": "security-plan",
     "confidence": 0.0,
-    "dimension": "attack-surface|auth-gap|data-exposure|trust-boundary|secrets-management|threat-model",
-    "finding": "Description of the security gap and the specific plan section that introduces it",
-    "recommendation": "Specific design change or explicit decision needed before implementation proceeds"
+    "finding": "Attack-surface, auth-gap, data-exposure, trust-boundary, secrets-management, or threat-model concern in the named plan/task section",
+    "fix": "Specific design change or explicit decision needed before implementation proceeds"
   }
 ]
 ```
+
+For every finding, set `c1_in_scope` to `true` only when the proposed fix is an exact C1 same-contract-surface completion of the authorized change; set it to `false` otherwise.
 
 ## Severity Guide
 

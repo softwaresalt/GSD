@@ -123,16 +123,16 @@ func TestProductionRegistryAllowlistMatchesMCPConfig(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"checkpoint_scan", "review_record-result", "review_recover-recording"}
+	want := []string{"checkpoint_scan", "git_diff", "git_show_blob", "review_record-result", "review_recover-recording"}
 	if got := ops.DefaultRegistry().ProjectionAllowlist(); !reflect.DeepEqual(got, want) {
-		t.Errorf("registry allowlist = %v, want %v", got, want)
+		t.Errorf("246.006-T:TestProductionRegistryAllowlistMatchesMCPConfig: registry allowlist = %v, want %v", got, want)
 	}
 	if got := cfg.MCPServers["gsd"].Tools; !reflect.DeepEqual(got, want) {
-		t.Errorf(".mcp.json gsd tools = %v, want %v", got, want)
+		t.Errorf("246.006-T:TestProductionRegistryAllowlistMatchesMCPConfig: .mcp.json gsd tools = %v, want %v", got, want)
 	}
-	for _, can := range want[1:] {
+	for _, can := range want {
 		if _, ok := ops.DefaultRegistry().LookupCanonical(can); !ok {
-			t.Errorf("%s not registered", can)
+			t.Errorf("246.006-T:TestProductionRegistryAllowlistMatchesMCPConfig: %s not registered", can)
 		}
 	}
 }

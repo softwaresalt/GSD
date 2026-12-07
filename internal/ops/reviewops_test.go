@@ -169,8 +169,10 @@ func TestRegisterReviewOperations_VerifyProjection(t *testing.T) {
 	if !reflect.DeepEqual(got, []string{"review_record-result", "review_recover-recording"}) {
 		t.Errorf("allowlist = %v", got)
 	}
-	if len(DefaultRegistry().List()) != 0 {
-		t.Error("ops package must not register into the default registry")
+	for _, canonical := range want {
+		if _, ok := DefaultRegistry().LookupCanonical(canonical); !ok {
+			t.Errorf("%s missing from DefaultRegistry", canonical)
+		}
 	}
 }
 
