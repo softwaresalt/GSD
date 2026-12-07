@@ -772,7 +772,13 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		if err := os.WriteFile(filepath.Join(root, ".gsd", "config.yaml"), []byte(baseConfig), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		runGit("add", ".gsd/config.yaml")
+		if err := os.MkdirAll(filepath.Join(root, "docs"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "docs", "guide.md"), []byte("# Guide\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", ".gsd/config.yaml", "docs/guide.md")
 		runGit("commit", "-qm", "trusted review config")
 		runGit("update-ref", "refs/remotes/origin/main", runGit("rev-parse", "HEAD"))
 		trustedCandidateOID := runGit("rev-parse", "HEAD")
@@ -808,6 +814,7 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		docsContextPath := writeInput(t, root, "context-docs.json", ReviewAuthorityContext{
 			SubjectID: "subject-docs", CandidateHeadOrTreeOID: trustedCandidateOID, Cycle: 1,
 			ExpectedReviewID: "review-docs", DocsOnlyTierB: true,
+			ChangedFiles: []string{"docs/guide.md"},
 			ModelRoutes: []ops.ReviewModelRoute{
 				{RouteID: "a", ModelFamily: "family-a", ModelProvider: "provider-a", ReasoningEffort: "high"},
 				{RouteID: "b", ModelFamily: "family-b", ModelProvider: "provider-b", ReasoningEffort: "high"},
