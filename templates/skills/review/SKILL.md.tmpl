@@ -354,6 +354,11 @@ As each persona returns:
 
 ### Step 5: Apply Actions (mode-dependent)
 
+Before any C1-in-scope P0/P1 edit in interactive or autofix mode, require the
+current `gsd review record-cycle` transition to report `CONTINUE`, then consume
+the matching `gsd review plan-fixes` DAG. A missing, stale, halted, or
+unauthoritative decision forbids the edit.
+
 **Interactive mode:**
 
 1. Present findings grouped by severity (P0 first)

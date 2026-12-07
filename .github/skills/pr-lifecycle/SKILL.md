@@ -122,6 +122,8 @@ Steps 3c and 6b, which remains the complete hosted-review inventory.
    test (see the operational restatement in
    `.github/instructions/circuit-breaker.instructions.md`'s "Review-Fix Cycle
    Definition" section): only a comment that passes C1 may be fixed directly.
+   Before any P0/P1 edit, require a matching `record-cycle` `CONTINUE` decision
+   and consume `plan-fixes`; direct hosted-review edits are forbidden without it.
    When `DARK_MODE_ACTIVE` is present and the operator is AFK, continue these
    bounded review-fix-push iterations autonomously: fix in-scope comments, commit and
    push, reply with the fixing commit, resolve bot-authored threads, and only halt

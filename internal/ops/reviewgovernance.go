@@ -182,6 +182,9 @@ func EvaluateReviewFixCycleBudget(in ReviewFixCycleInput) (ReviewFixCycleDecisio
 		if findingID == "" {
 			return ReviewFixCycleDecision{}, errors.New("review fix cycle: finding ID is required")
 		}
+		if findingID != finding.ID {
+			return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: finding ID %q is not canonical", finding.ID)
+		}
 		if findingIDs[findingID] {
 			return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: duplicate finding ID %q", findingID)
 		}
@@ -199,8 +202,11 @@ func EvaluateReviewFixCycleBudget(in ReviewFixCycleInput) (ReviewFixCycleDecisio
 			continue
 		}
 		autoDeferred = append(autoDeferred, findingID)
-		if severity == "P0" && reviewGovFindingInBranchDiff(finding, branchDiffPaths) &&
-			(finding.SecurityOrContainmentImpact || finding.BehavioralOrTestImpact) {
+		if finding.Disposition != "" &&
+			!reviewGovValidFindingDisposition(strings.ToUpper(strings.TrimSpace(finding.Disposition))) {
+			return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: finding %q disposition %q is unsupported", finding.ID, finding.Disposition)
+		}
+		if severity == "P0" && reviewGovFindingInBranchDiff(finding, branchDiffPaths) {
 			hardNonDeferrable = true
 			outOfScope = false
 		}
@@ -447,12 +453,20 @@ func reviewGovValidateExtensionGrant(
 	for _, finding := range in.Findings {
 		severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
 		if severity == "P0" && finding.C1InScope != nil && !*finding.C1InScope &&
-			reviewGovFindingInBranchDiff(finding, branchDiffPaths) &&
-			(finding.SecurityOrContainmentImpact || finding.BehavioralOrTestImpact) {
+			reviewGovFindingInBranchDiff(finding, branchDiffPaths) {
 			return false, enumerated, expansion
 		}
 	}
 	return true, enumerated, expansion
+}
+
+func reviewGovValidFindingDisposition(disposition string) bool {
+	switch disposition {
+	case "FIX_IN_SCOPE", "DEFER_C2", "ACCEPT_RESIDUAL", "GRANT_EXTENSION":
+		return true
+	default:
+		return false
+	}
 }
 
 func reviewGovDeduplicateStrings(values []string) []string {

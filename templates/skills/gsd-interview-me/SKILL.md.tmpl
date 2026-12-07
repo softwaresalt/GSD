@@ -63,6 +63,10 @@ when the work is a trivial, fully specified change.
 * `dark_factory`: (Optional) `true` only when the operator has used an explicit
   dark-mode trigger or the Orchestrator has already recorded `DARK_MODE_ACTIVE`.
   Defaults to `false`. See **Phase 0**.
+* `remediation_context`: (Required only in `mode: remediation`) The
+  controller-supplied `shipment_id`, branch, `head_oid`, review pass and cycle
+  count, prior fix commits, finding IDs and summaries, `owned_paths`, current
+  review-budget receipt, and P-013.6 grounding result. It is read-only input.
 
 ## Output
 
@@ -103,7 +107,8 @@ discovery over the repository and `{{DOCS_COMPOUND}}/`.
 2. If all five are explicit, skip the interactive rounds, run a brief **GROUND**
    verification of the stated facts, and proceed directly to **Movement 3
    (CRYSTALLIZE)**. Never re-ask what the input already answers.
-3. **Dark Factory Mode (`DARK_MODE_ACTIVE` under P-017)**: when `dark_factory: true`
+3. **Intake-mode Dark Factory (`DARK_MODE_ACTIVE` under P-017)**: only when
+   `mode: intake` and `dark_factory: true`
    or `DARK_MODE_ACTIVE` is recorded and the operator is AFK, do NOT stall on
    interactive questions for inferrable design branches. Run **Movement 1
    (GROUND)** to establish codebase facts, resolve each open design-tree frontier
@@ -130,6 +135,9 @@ discovery over the repository and `{{DOCS_COMPOUND}}/`.
 In `mode: remediation`, `GROUND` additionally loads the controller-supplied
 finding IDs, code/diff facts, owned paths, current review-pass budget evidence,
 and the P-013.6 grounding result without resolving or persisting a route itself.
+Classify every finding as `C1-Clear Mechanical Defect`, `C1-Boundary /
+Threat-Model Ambiguity`, or `C1-Out-of-Scope Expansion`, and compute the
+blast-radius delta before ELICIT.
 
 ### Movement 2: ELICIT — Design-Tree Frontier Rounds
 

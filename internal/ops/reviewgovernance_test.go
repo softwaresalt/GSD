@@ -1025,6 +1025,21 @@ func TestEvaluateReviewFixCycleBudget(t *testing.T) {
 			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
 		},
 		{
+			name: "in-diff-p0-with-unknown-impact-fails-closed",
+			input: func() ReviewFixCycleInput {
+				in := base("in-diff-p0-with-unknown-impact-fails-closed")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				findingWithoutImpact := finding("P0-unknown-impact", "P0", &no)
+				findingWithoutImpact.SecurityOrContainmentImpact = false
+				findingWithoutImpact.BehavioralOrTestImpact = false
+				in.Findings = []ReviewFixCycleFinding{findingWithoutImpact}
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
+		},
+		{
 			name: "false-in-branch-diff-flag-does-not-hide-authenticated-path",
 			input: func() ReviewFixCycleInput {
 				in := base("false-in-branch-diff-flag-does-not-hide-authenticated-path")

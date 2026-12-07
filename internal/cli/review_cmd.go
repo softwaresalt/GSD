@@ -297,6 +297,22 @@ func runReviewRecordCycle(args []string, stdout, stderr io.Writer) int {
 	}
 	var budgetDecision *ops.ReviewCycleBudgetDecision
 	if receipt.BudgetInput != nil {
+		persisted, readErr := ops.ReadReviewCycleReceipt(
+			context.Background(), workspace, values["--shipment"],
+		)
+		switch {
+		case readErr == nil:
+			if err := ops.InheritReviewCycleBudgetHistory(&receipt, persisted); err != nil {
+				writef(stderr, "authenticate review cycle budget history: %v\n", err)
+				return 1
+			}
+		case !errors.Is(readErr, os.ErrNotExist):
+			writef(stderr, "read prior review cycle receipt: %v\n", readErr)
+			return 1
+		case len(receipt.BudgetDecisions) != 0:
+			writeln(stderr, "initial budget decisions must be produced by the evaluator")
+			return 1
+		}
 		budgetInput := *receipt.BudgetInput
 		budgetInput.DarkMode = budgetInput.DarkMode || flags["--dark-mode"]
 		if grantPath := values["--extension-grant-file"]; grantPath != "" {
@@ -424,19 +440,37 @@ func readReviewExtensionGrant(
 	if err != nil || filepath.Clean(rel) != filepath.Clean(expectedRel) {
 		return nil, fmt.Errorf("grant path is not canonical path %s", filepath.ToSlash(expectedRel))
 	}
-	info, err := os.Lstat(resolved)
+	rootHandle, err := os.OpenRoot(root)
 	if err != nil {
-		return nil, fmt.Errorf("stat grant: %w", err)
+		return nil, fmt.Errorf("open workspace root: %w", err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+	defer func() { _ = rootHandle.Close() }()
+	file, err := rootHandle.Open(filepath.FromSlash(filepath.ToSlash(expectedRel)))
+	if err != nil {
+		return nil, fmt.Errorf("open grant: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat opened grant: %w", err)
+	}
+	pathInfo, err := os.Lstat(resolved)
+	if err != nil {
+		return nil, fmt.Errorf("stat grant path: %w", err)
+	}
+	if pathInfo.Mode()&os.ModeSymlink != 0 || !pathInfo.Mode().IsRegular() ||
+		!os.SameFile(info, pathInfo) {
 		return nil, errors.New("grant must be a regular non-symlink file")
 	}
 	if info.Size() > maxReviewExtensionGrantBytes {
 		return nil, fmt.Errorf("grant exceeds %d bytes", maxReviewExtensionGrantBytes)
 	}
-	raw, err := os.ReadFile(resolved)
+	raw, err := io.ReadAll(io.LimitReader(file, maxReviewExtensionGrantBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read grant: %w", err)
+	}
+	if int64(len(raw)) > maxReviewExtensionGrantBytes {
+		return nil, fmt.Errorf("grant exceeds %d bytes", maxReviewExtensionGrantBytes)
 	}
 	var grant ops.ReviewFixCycleExtensionGrant
 	if err := reviewDecodeStrictJSON(raw, &grant); err != nil {

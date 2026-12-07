@@ -142,7 +142,7 @@ artifacts:
   - path: "AGENTS.md"
     primitive: 9
     template: "foundation/AGENTS.md.tmpl"
-    checksum: "fe9e3ae8379702cf56aeebda71cbf900d33e63ec5e3bb5a02c905ad8e2b3c790"
+    checksum: "24851c143b198809601c48df96f335fdda2d71ef08c9ae49ab84f006f29535e7"
     note: "pre-existing, source-controlled global artifact; checksum refreshed 211-S/204-F/204.002-T (C2: foundation UTC rule for the memory-folder convention and file naming); template paragraph layout split is layout-only (sentence words identical; the root mirror keeps the sentence as Core Rule 8); checksum over the LF-normalized mirror; checksum refreshed 216-S/209.010-T (pack table row removed); 254-S/247.004-T: aligned MaxReviewFixCycles = 2 and controller-owned read-only remediation handoff (P-010/P-013.6/P-017/P-021); checksum over LF-normalized installed bytes"
   - path: ".github/copilot-instructions.md"
     primitive: 6
@@ -262,12 +262,12 @@ artifacts:
   - path: ".github/skills/pr-lifecycle/SKILL.md"
     primitive: 4
     template: "skills/pr-lifecycle/SKILL.md.tmpl"
-    checksum: "d81e510dbf3a9d15a382720a75a429fb3e76c8a6015d012d18eabcd71f057f0d"
+    checksum: "159408f46277436c5601cb9b8c7cad037195a43b26aad693c3f9c21fc1dde30f"
     note: "checksum refreshed 172-S/164.008-T (task 164.006-T added the PR-Body Concision Contract section after Step 3c: PR body carries only audit verdict, evidence-record pointer and deferred follow-up IDs, with an affirmative MUST NOT prohibition on pasting the category list, and current-HEAD readiness owned by the mutable PR body per D6; template and mirror changed together; checksum over the LF staged blob); installed by scoped merge-install (stash 8AC574F1) closing a pre-existing install gap: this skill is invoked by the installed pipeline agents but had never been rendered into this dogfood workspace, so every invocation was a dangling reference; DEFAULT_BRANCH resolved to 'main' via git symbolic-ref on     origin/HEAD; written LF-only and checksum computed with SHA-256 over the raw LF file bytes; checksum refreshed 216-S/209.015-T (agent-intercom removal: Agent-Intercom Communication table replaced by a Session-Output Reports section; template and mirror changed atomically); checksum refreshed 216-S/209.015-T Copilot review (the PR-ready approval wait is conditional on Step 5b, so a validated DARK_MODE_ACTIVE record continues to Step 5c; template and mirror changed atomically); 254-S/247.004-T: aligned MaxReviewFixCycles = 2 and controller-owned read-only remediation handoff (P-010/P-013.6/P-017/P-021); checksum over LF-normalized installed bytes"
   - path: ".github/skills/review/SKILL.md"
     primitive: 7
     template: "skills/review/SKILL.md.tmpl"
-    checksum: "ce7cb8d32307f9054f15d5ec4377f6596330dd95f3e2671e710e7f7a53288656"
+    checksum: "e05320153d35893efe3e9b8f24155ebc2597db1beb73a524ec98fc9dc21b8cd7"
     note: "checksum refreshed 247-S PR #117 final Copilot review round 4 (review-governance command prose now requires explicit trusted-bootstrap authority for first-harness, no-origin explicit-base, and non-Git snapshots while forbidding candidate config fallback; template and mirror changed atomically; checksum over LF-normalized mirror bytes); checksum refreshed 247-S PR #117 Copilot review round 3 (Tier A/Tier B P2/P3 disclosure, authority-owned deleted-path identities, and deterministic payload tombstones are documented; template and mirror changed atomically; checksum over LF-normalized mirror bytes); checksum refreshed 247-S PR #117 Copilot review round 1 (caller constructs the caller-bound ReviewerPayload envelope from each persona's normal JSON finding array before ACK preflight; template and mirror changed atomically; checksum over LF-normalized mirror bytes); checksum refreshed 172-S/164.008-T (task 164.004-T collision fix: the Evidence Consistency Reviewer conditional-persona table row and Step 2 routing line gain the every-shipment universal-audit clause (row, Step 2 routing line, and taxonomy-absent Step 1.5 item 6) and the repository-specific gate path replaced by the workspace's own gates, so they no longer contradict the universalized persona trigger; template and mirror changed together; checksum over the LF staged blob); installed by scoped merge-install (stash 8AC574F1) closing a pre-existing install gap: this skill is invoked by the installed pipeline agents but had never been rendered into this dogfood workspace, so every invocation was a dangling reference; ORIGINAL DANGLING NOTE (retained for history): references security-reviewer.agent.md, template-integrity-reviewer.agent.md, and schema-cli-docs-coupling-reviewer.agent.md, none of which are installed. SECURITY_REVIEW_PATTERNS synthesized for primary language Python and restricted to paths that actually exist and are git-tracked in this repository. RESOLVED (336F3AB7, U4-U6, 148.005-T/148.006-T): security-reviewer.agent.md is now installed by U5; template-integrity-reviewer.agent.md and schema-cli-docs-coupling-reviewer.agent.md are now installed by U6 -- all three under .github/agents/subagents/. This reference     no longer dangles; written LF-only and checksum computed with SHA-256 over the raw LF file bytes; checksum refreshed 216-S/209.015-T (agent-intercom removal: Agent-Intercom Communication (NON-NEGOTIABLE) section and per-step broadcast lines deleted, strict-safety paragraph kept, Step 4 list renumbered with a session-output readiness report; template and mirror changed atomically); 254-S/247.004-T: aligned MaxReviewFixCycles = 2 and controller-owned read-only remediation handoff (P-010/P-013.6/P-017/P-021); checksum over LF-normalized installed bytes"
   - path: ".github/skills/runtime-verification/SKILL.md"
     primitive: 10
@@ -497,7 +497,7 @@ artifacts:
   - path: ".github/skills/gsd-interview-me/SKILL.md"
     primitive: 4
     template: "skills/gsd-interview-me/SKILL.md.tmpl"
-    checksum: "99487d6e91c9f6069e82a2918ba8f34bd5a3dc8f98f2eec95e38b391851303cc"
+    checksum: "7451f8bcfaa4deb5c0658f8e7cfca4db0d2cfc0d01c0f51dce183d5508511811"
     note: "254-S/247.003-T: strictly read-only remediation mode, inline handoff, and P-017/P-021 disposition lock; LF-only SHA-256 over raw file bytes"
   - path: ".github/skills/browser-automation/SKILL.md"
     primitive: 10

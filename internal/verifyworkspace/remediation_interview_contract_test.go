@@ -65,6 +65,17 @@ func TestRemediationInterviewGovernanceSurfaceParity(t *testing.T) {
 					t.Errorf("%s: interview movement marker %q missing", pair[0], marker)
 				}
 			}
+			for _, marker := range []string{
+				"C1-Clear Mechanical Defect",
+				"C1-Boundary /",
+				"C1-Out-of-Scope Expansion",
+				"Intake-mode Dark Factory",
+				"remediation_context",
+			} {
+				if !strings.Contains(templateText, marker) || !strings.Contains(installedText, marker) {
+					t.Errorf("%s: remediation grounding marker %q missing", pair[0], marker)
+				}
+			}
 			continue
 		}
 
@@ -121,6 +132,19 @@ func TestRemediationInterviewConstitutionAndAutoDeferralContract(t *testing.T) {
 			if !strings.Contains(text, marker) {
 				t.Errorf("%s: missing %q", rel, marker)
 			}
+		}
+	}
+	for _, rel := range []string{
+		"templates/foundation/AGENTS.md.tmpl",
+		"AGENTS.md",
+	} {
+		text := readRemediationContractFile(t, root, rel)
+		if !strings.Contains(text, "Constitution version: 1.2.0") {
+			t.Errorf("%s: missing Constitution version 1.2.0 stamp", rel)
+		}
+		if rel == "templates/foundation/AGENTS.md.tmpl" &&
+			!strings.HasPrefix(text, "---\n") {
+			t.Errorf("%s: missing template frontmatter", rel)
 		}
 	}
 	for _, rel := range []string{
