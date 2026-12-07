@@ -645,6 +645,18 @@ func reviewCandidateDocsOnlyTierB(
 	if baseKind != "commit" {
 		return false, fmt.Errorf("docs-only Tier B base OID type is %q, want commit", baseKind)
 	}
+	effectiveBaseOID := baseOID
+	if candidateKind == "commit" {
+		mergeBase, err := reviewGitMergeBase(ctx, workspace, baseOID, candidateOID)
+		if err != nil {
+			return false, fmt.Errorf("resolve docs-only candidate merge base: %w", err)
+		}
+		effectiveBaseOID = mergeBase
+		roots, err = loadReviewProseRootsAtCommit(workspace, effectiveBaseOID)
+		if err != nil {
+			return false, err
+		}
+	}
 	normalizedChanges := make([]string, 0, len(changedFiles))
 	for _, name := range changedFiles {
 		normalized, err := normalizeWorkflowOwnedPath(name)
@@ -655,7 +667,7 @@ func reviewCandidateDocsOnlyTierB(
 	}
 	normalizedChanges = uniqueWorkflowStrings(normalizedChanges)
 	sort.Strings(normalizedChanges)
-	actualChanges, err := reviewCandidateDiffPaths(ctx, workspace, baseOID, candidateOID)
+	actualChanges, err := reviewCandidateDiffPaths(ctx, workspace, effectiveBaseOID, candidateOID)
 	if err != nil {
 		return false, err
 	}
@@ -667,7 +679,9 @@ func reviewCandidateDocsOnlyTierB(
 			ops.ClassifyReviewFindingTier(roots, ops.ReviewFindingInput{Path: normalized}) != ops.ReviewTierSemantic {
 			return false, nil
 		}
-		baseRaw, baseExists, baseRegular, err := reviewCommittedBlobState(ctx, workspace, baseOID, normalized)
+		baseRaw, baseExists, baseRegular, err := reviewCommittedBlobState(
+			ctx, workspace, effectiveBaseOID, normalized,
+		)
 		if err != nil {
 			return false, err
 		}

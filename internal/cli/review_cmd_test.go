@@ -610,6 +610,16 @@ func TestReviewDocsOnlyTierBUsesMergeBaseWhenBaseDiverges(t *testing.T) {
 	if !docsOnly {
 		t.Fatal("diverged base code caused docs-only authority to be denied")
 	}
+	roots, err := loadReviewProseRootsAtCommit(workspace, common)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := reviewCandidateDocsOnlyTierB(
+		context.Background(), workspace, divergedBase, head, []string{"docs/guide.md"}, roots,
+	)
+	if err != nil || !verified {
+		t.Fatalf("diverged base code invalidated committed candidate authority: verified=%v err=%v", verified, err)
+	}
 }
 
 func writeReviewCLIInput(t *testing.T, workspace, name, body string) {

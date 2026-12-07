@@ -539,14 +539,24 @@ func BuildReviewCoverageMatrix(req ReviewCoverageRequest) (ReviewCoveragePlan, e
 		routes = append(routes, req.Models...)
 		routes = reviewGovUniqueSorted(routes)
 	}
+	if req.Adversarial {
+		if req.Cycle < 2 && req.CallerAuthorityCycle1Proof != nil {
+			return ReviewCoveragePlan{}, fmt.Errorf(
+				"%w: cycle-1 proof is valid only for cycle 2+",
+				ErrInsufficientAdversarialModels,
+			)
+		}
+		if req.Cycle >= 2 && req.CallerAuthorityCycle1Proof != nil {
+			if err := validateReviewCycle1Proof(req); err != nil {
+				return ReviewCoveragePlan{}, fmt.Errorf("%w: %v", ErrInsufficientAdversarialModels, err)
+			}
+		}
+	}
 	if req.Adversarial && !req.CallerAuthorityDegradation {
 		minRoutes := MinAdversarialDistinctModels
 		switch {
 		case req.Cycle >= 2:
 			if req.CallerAuthorityCycle1Proof != nil {
-				if err := validateReviewCycle1Proof(req); err != nil {
-					return ReviewCoveragePlan{}, fmt.Errorf("%w: %v", ErrInsufficientAdversarialModels, err)
-				}
 				minRoutes = MinAdversarialDeltaDistinctModels
 			} else if len(routes) < MinAdversarialDistinctModels {
 				return ReviewCoveragePlan{}, fmt.Errorf(
@@ -561,10 +571,6 @@ func BuildReviewCoverageMatrix(req ReviewCoverageRequest) (ReviewCoveragePlan, e
 				return ReviewCoveragePlan{}, fmt.Errorf("%w: %v", ErrInsufficientAdversarialModels, err)
 			}
 			minRoutes = MinAdversarialDeltaDistinctModels
-		default:
-			if req.CallerAuthorityCycle1Proof != nil {
-				return ReviewCoveragePlan{}, fmt.Errorf("%w: cycle-1 proof is valid only for cycle 2+", ErrInsufficientAdversarialModels)
-			}
 		}
 		if len(routes) < minRoutes {
 			return ReviewCoveragePlan{}, fmt.Errorf(
@@ -574,7 +580,7 @@ func BuildReviewCoverageMatrix(req ReviewCoverageRequest) (ReviewCoveragePlan, e
 				minRoutes,
 			)
 		}
-	} else if req.CallerAuthorityCycle1Proof != nil {
+	} else if !req.Adversarial && req.CallerAuthorityCycle1Proof != nil {
 		return ReviewCoveragePlan{}, fmt.Errorf("%w: caller-authenticated cycle-1 proof requires an adversarial review", ErrInsufficientAdversarialModels)
 	}
 	if len(routes) == 0 {

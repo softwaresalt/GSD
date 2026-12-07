@@ -83,6 +83,27 @@ func TestBuildReviewCoverageMatrixU3ProofDeltaAndDocsOnly(t *testing.T) {
 		}
 	})
 
+	t.Run("degraded cycle two retains validated proof", func(t *testing.T) {
+		plan, err := BuildReviewCoverageMatrix(ReviewCoverageRequest{
+			Adversarial:                  true,
+			Cycle:                        2,
+			CallerAuthorityDegradation:   true,
+			CallerAuthorityModelRoutes:   routes,
+			CallerAuthorityCycle1Proof:   &proof,
+			CallerAuthoritySubjectID:     proof.SubjectID,
+			CallerAuthorityCandidateHead: proof.CandidateHeadOID,
+			ChangedFiles:                 []string{"internal/testgraph/engram_impact.go"},
+			ChangedSincePriorCycle:       []string{"internal/testgraph/engram_impact.go"},
+			Personas:                     []string{"Correctness Reviewer"},
+		})
+		if err != nil {
+			t.Fatalf("246.003-T:degraded cycle-2 proof rejected: %v", err)
+		}
+		if !plan.Complete || len(plan.Assignments) == 0 {
+			t.Fatalf("246.003-T:degraded cycle-2 plan incomplete: %#v", plan)
+		}
+	})
+
 	t.Run("JSON cannot forge caller proof", func(t *testing.T) {
 		raw := []byte(`{"adversarial":true,"cycle":2,"CallerAuthorityCycle1Proof":{},"CallerAuthorityDocsOnlyTierB":true,"CallerAuthoritySubjectID":"forged","CallerAuthorityCandidateHead":"forged"}`)
 		var decoded ReviewCoverageRequest
