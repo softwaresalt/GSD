@@ -5,7 +5,7 @@ closure_status: "READY_WITH_CONDITIONS"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: cc36d336cb53a3f6439a9c2735607aaa72cda218
+last_code_affecting_head: 2da79d75f018a363379f0c194f4c72ee6ee4ddd1
 close_path: "cascade"
 close_evidence: docs/closure/evidence/253-S-246-F-close-evidence.json
 conditions:
@@ -20,12 +20,12 @@ conditions:
 
 Shipment `253-S` delivers the lean dynamic review packet and Fix-DAG CLI,
 Engram-first impact selection, Git read MCP projections, deterministic reviewer
-routing, and template/contract parity. Draft PR `#126` is the mutable readiness
+routing, and template/contract parity. Open PR `#126` is the mutable readiness
 surface; this record does not assert that the PR has merged.
 
 The immutable last code-affecting revision is
-`cc36d336cb53a3f6439a9c2735607aaa72cda218` after the required Copilot C1
-review-fix reanchors. The successful combined close
+`2da79d75f018a363379f0c194f4c72ee6ee4ddd1` after the required C1 immutable
+tree-candidate review fix and closure reanchor. The successful combined close
 selected `CASCADE`, verified the backlog engine, archived the complete scope as
 shipped/done, and recorded postcondition `pass` at
 `docs/closure/evidence/253-S-246-F-close-evidence.json`.
@@ -45,12 +45,18 @@ The first C1 review-fix commit `7493c5a2bf88cb1dfb063e4580fb445c3da11868`
 and the final second/third-round fixes through
 `cc36d336cb53a3f6439a9c2735607aaa72cda218` replaced the prior anchors using the
 approved in-branch reanchor path after passing delta test and review proofs.
+The immutable-tree authority fix
+`2da79d75f018a363379f0c194f4c72ee6ee4ddd1` then reanchored the closure after
+focused Go build/test evidence, CI verification, and a P0/P1 correctness delta
+review.
 Prior runs are retained immutably at
 `docs/closure/evidence/253-S-246-F-close-evidence.superseded-3183ddd29b1cc9ca76fe152454c25f26.json`
 and
 `docs/closure/evidence/253-S-246-F-close-evidence.superseded-2e0818f6aa35ddb4da770212830079ab.json`,
 and
-`docs/closure/evidence/253-S-246-F-close-evidence.superseded-f436f1cc2d38cfaf13b64eb675d49c8f.json`.
+`docs/closure/evidence/253-S-246-F-close-evidence.superseded-f436f1cc2d38cfaf13b64eb675d49c8f.json`,
+and
+`docs/closure/evidence/253-S-246-F-close-evidence.superseded-0d86ece4539e3661b7497f22a9111530.json`.
 The current evidence's preserved `post_close.bundle.command_executed --sha`
 records the original successful backlog shipment operation at
 `646e48760f66ee094237ba6b59fb2fc351716ed2`; it is historical execution evidence,
