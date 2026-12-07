@@ -26,6 +26,10 @@ import (
 const ReviewGovernanceSchemaVersion = "1.0.0"
 
 const (
+	// MaxReviewFixCycles bounds autonomous review-fix rounds before operator disposition.
+	MaxReviewFixCycles = 2
+	// MaxRemediationExtensionCycles bounds cumulative remediation extensions.
+	MaxRemediationExtensionCycles = 2
 	// MaxSemanticProsePasses bounds Tier B semantic review churn.
 	MaxSemanticProsePasses = 1
 	// MinAdversarialDistinctModels preserves adversarial model-route diversity.
@@ -38,6 +42,431 @@ const (
 	maxReviewPayloadBytes         = 8 << 20
 	reviewDeletedTombstoneContent = `{"deleted":true}`
 )
+
+// ReviewFixCycleFinding is one residual finding evaluated by the review-fix
+// cycle budget.
+type ReviewFixCycleFinding struct {
+	ID                          string   `json:"id"`
+	Severity                    string   `json:"severity"`
+	C1InScope                   *bool    `json:"c1_in_scope"`
+	Path                        string   `json:"path,omitempty"`
+	TargetPath                  string   `json:"target_path,omitempty"`
+	OwnedPaths                  []string `json:"owned_paths,omitempty"`
+	InBranchDiff                bool     `json:"in_branch_diff,omitempty"`
+	SecurityOrContainmentImpact bool     `json:"security_or_containment_impact,omitempty"`
+	BehavioralOrTestImpact      bool     `json:"behavioral_or_test_impact,omitempty"`
+	Disposition                 string   `json:"disposition,omitempty"`
+}
+
+// ReviewFixCycleExtensionGrant records one explicit bounded operator grant.
+type ReviewFixCycleExtensionGrant struct {
+	GrantID                string   `json:"grant_id,omitempty"`
+	ShipmentID             string   `json:"shipment_id"`
+	SubjectID              string   `json:"subject_id"`
+	HeadOID                string   `json:"head_oid"`
+	AncestorHeadOID        string   `json:"ancestor_head_oid"`
+	ReviewPass             int      `json:"review_pass"`
+	CycleExtensionGranted  int      `json:"cycle_extension_granted"`
+	FixInScopeIDs          []string `json:"fix_in_scope_ids"`
+	OwnedPaths             []string `json:"owned_paths,omitempty"`
+	Provenance             string   `json:"provenance,omitempty"`
+	DarkFactory            bool     `json:"dark_factory,omitempty"`
+	ExtensionsGrantedTotal int      `json:"extensions_granted_total,omitempty"`
+}
+
+// ReviewFixCycleInput is the caller-authenticated state for one review-pass
+// budget transition.
+type ReviewFixCycleInput struct {
+	ShipmentID                 string                        `json:"shipment_id"`
+	SubjectID                  string                        `json:"subject_id"`
+	HeadOID                    string                        `json:"head_oid"`
+	AncestorHeadOID            string                        `json:"ancestor_head_oid"`
+	ReviewPass                 int                           `json:"review_pass"`
+	PreviousReviewPass         int                           `json:"previous_review_pass,omitempty"`
+	FixCyclesCompleted         int                           `json:"fix_cycles_completed"`
+	PreviousFixCyclesCompleted int                           `json:"previous_fix_cycles_completed,omitempty"`
+	PreviousOpenP0P1           int                           `json:"previous_open_p0_p1,omitempty"`
+	OpenP0P1                   int                           `json:"open_p0_p1,omitempty"`
+	PreviousFixDiffLines       int                           `json:"previous_fix_diff_lines,omitempty"`
+	FixDiffLines               int                           `json:"fix_diff_lines,omitempty"`
+	OwnedPaths                 []string                      `json:"owned_paths,omitempty"`
+	BranchDiffPaths            []string                      `json:"branch_diff_paths,omitempty"`
+	FixPaths                   []string                      `json:"fix_paths,omitempty"`
+	Findings                   []ReviewFixCycleFinding       `json:"findings,omitempty"`
+	ExtensionsGrantedTotal     int                           `json:"extensions_granted_total,omitempty"`
+	AppliedGrantIDs            []string                      `json:"applied_grant_ids,omitempty"`
+	PreviousBudgetStatus       string                        `json:"previous_budget_status,omitempty"`
+	ExtensionGrant             *ReviewFixCycleExtensionGrant `json:"extension_grant,omitempty"`
+	DarkMode                   bool                          `json:"dark_mode,omitempty"`
+	RedPhaseCase               string                        `json:"-"`
+}
+
+// ReviewFixCycleDecision is the deterministic disposition of one review-pass
+// budget transition.
+type ReviewFixCycleDecision struct {
+	BudgetStatus            string   `json:"budget_status"`
+	Warnings                []string `json:"warnings,omitempty"`
+	Signals                 []string `json:"signals,omitempty"`
+	ReviewPass              int      `json:"review_pass"`
+	FixCyclesCompleted      int      `json:"fix_cycles_completed"`
+	ExtensionsGrantedTotal  int      `json:"extensions_granted_total,omitempty"`
+	AppliedGrantID          string   `json:"applied_grant_id,omitempty"`
+	GrantApplied            bool     `json:"grant_applied,omitempty"`
+	AutoDeferredFindingIDs  []string `json:"auto_deferred_finding_ids,omitempty"`
+	UnenumeratedInScopeP0P1 []string `json:"unenumerated_in_scope_p0_p1,omitempty"`
+	ExpansionPaths          []string `json:"expansion_paths,omitempty"`
+}
+
+// EvaluateReviewFixCycleBudget enforces the bounded review/remediation state
+// machine.
+func EvaluateReviewFixCycleBudget(in ReviewFixCycleInput) (ReviewFixCycleDecision, error) {
+	decision := ReviewFixCycleDecision{
+		ReviewPass:             in.ReviewPass,
+		FixCyclesCompleted:     in.FixCyclesCompleted,
+		ExtensionsGrantedTotal: in.ExtensionsGrantedTotal,
+	}
+	if strings.TrimSpace(in.ShipmentID) == "" || strings.TrimSpace(in.SubjectID) == "" ||
+		strings.TrimSpace(in.HeadOID) == "" || strings.TrimSpace(in.AncestorHeadOID) == "" {
+		return ReviewFixCycleDecision{}, errors.New("review fix cycle: shipment, subject, head, and ancestor identity are required")
+	}
+	if in.ReviewPass < 1 || in.FixCyclesCompleted < 0 ||
+		in.PreviousFixCyclesCompleted < 0 || in.OpenP0P1 < 0 ||
+		in.PreviousOpenP0P1 < 0 || in.ExtensionsGrantedTotal < 0 ||
+		in.ExtensionsGrantedTotal > MaxRemediationExtensionCycles {
+		return ReviewFixCycleDecision{}, errors.New("review fix cycle: state counters are invalid")
+	}
+	if in.FixCyclesCompleted != in.ReviewPass-1 ||
+		in.FixCyclesCompleted > MaxReviewFixCycles+in.ExtensionsGrantedTotal {
+		return ReviewFixCycleDecision{}, errors.New("review fix cycle: pass and completed-fix counters are inconsistent")
+	}
+	if in.PreviousReviewPass < 0 || in.PreviousReviewPass > in.ReviewPass {
+		return ReviewFixCycleDecision{}, errors.New("review fix cycle: review pass regressed")
+	}
+	if in.PreviousReviewPass > 0 {
+		passDelta := in.ReviewPass - in.PreviousReviewPass
+		if passDelta > 1 {
+			return ReviewFixCycleDecision{}, errors.New("review fix cycle: unapproved review-pass skip")
+		}
+		fixDelta := in.FixCyclesCompleted - in.PreviousFixCyclesCompleted
+		expectedFixDelta := passDelta
+		if passDelta == 0 && fixDelta != 0 || passDelta == 1 && fixDelta != 1 {
+			return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: non-monotonic fix state (pass delta %d, fix delta %d, want %d)", passDelta, fixDelta, expectedFixDelta)
+		}
+	}
+	if in.FixCyclesCompleted < in.PreviousFixCyclesCompleted {
+		return ReviewFixCycleDecision{}, errors.New("review fix cycle: completed fix cycles regressed")
+	}
+
+	ownedPaths, err := reviewGovPathSet(in.OwnedPaths)
+	if err != nil {
+		return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: owned paths: %w", err)
+	}
+	branchDiffPaths, err := reviewGovPathSet(in.BranchDiffPaths)
+	if err != nil {
+		return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: branch diff paths: %w", err)
+	}
+
+	var (
+		inScopeP0P1       []string
+		autoDeferred      []string
+		hardNonDeferrable bool
+		outOfScope        = true
+		p0P1Findings      = 0
+		findingIDs        = make(map[string]bool, len(in.Findings))
+	)
+	for _, finding := range in.Findings {
+		if finding.C1InScope == nil {
+			return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: finding %q is missing c1_in_scope", finding.ID)
+		}
+		findingID := strings.TrimSpace(finding.ID)
+		if findingID == "" {
+			return ReviewFixCycleDecision{}, errors.New("review fix cycle: finding ID is required")
+		}
+		if findingIDs[findingID] {
+			return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: duplicate finding ID %q", findingID)
+		}
+		findingIDs[findingID] = true
+		severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
+		isP0P1 := severity == "P0" || severity == "P1"
+		if isP0P1 {
+			p0P1Findings++
+		}
+		if *finding.C1InScope {
+			outOfScope = false
+			if isP0P1 {
+				inScopeP0P1 = append(inScopeP0P1, findingID)
+			}
+			continue
+		}
+		autoDeferred = append(autoDeferred, findingID)
+		if severity == "P0" && reviewGovFindingInBranchDiff(finding, branchDiffPaths) &&
+			(finding.SecurityOrContainmentImpact || finding.BehavioralOrTestImpact) {
+			hardNonDeferrable = true
+			outOfScope = false
+		}
+	}
+	sort.Strings(inScopeP0P1)
+	sort.Strings(autoDeferred)
+
+	decision.UnenumeratedInScopeP0P1 = []string{}
+	decision.ExpansionPaths = reviewGovSharedExpansionPaths(in.FixPaths, ownedPaths)
+	sort.Strings(decision.ExpansionPaths)
+	blastRadiusExpanded := len(decision.ExpansionPaths) > 0
+
+	if in.FixCyclesCompleted == 1 && in.PreviousFixCyclesCompleted == 0 {
+		nonConvergent := in.PreviousOpenP0P1 > 0 && in.OpenP0P1 >= in.PreviousOpenP0P1
+		diffGrew := in.PreviousFixDiffLines > 0 && in.FixDiffLines > in.PreviousFixDiffLines
+		if nonConvergent || diffGrew {
+			decision.Warnings = []string{"REVIEW_NON_CONVERGENT"}
+		}
+	}
+
+	pureC1FalseResiduals := len(in.Findings) > 0 && outOfScope && !hardNonDeferrable
+	unknownOpenFindings := in.OpenP0P1 > p0P1Findings
+	hasInScopeBlockers := len(inScopeP0P1) > 0 || hardNonDeferrable || unknownOpenFindings
+	if pureC1FalseResiduals && !unknownOpenFindings && !blastRadiusExpanded {
+		decision.BudgetStatus = "AUTO_DEFER_C2"
+		decision.AutoDeferredFindingIDs = append([]string(nil), autoDeferred...)
+		return decision, nil
+	}
+
+	limitReached := hasInScopeBlockers &&
+		in.FixCyclesCompleted >= MaxReviewFixCycles+in.ExtensionsGrantedTotal
+	remediationRequired := blastRadiusExpanded || limitReached
+	if !remediationRequired {
+		decision.BudgetStatus = "CONTINUE"
+		if in.ExtensionGrant != nil &&
+			reviewGovStringSet(in.AppliedGrantIDs)[in.ExtensionGrant.GrantID] {
+			grantValid, _, _ := reviewGovValidateExtensionGrant(
+				in, in.ExtensionGrant, ownedPaths, branchDiffPaths, inScopeP0P1, p0P1Findings,
+			)
+			if grantValid {
+				decision.GrantApplied = true
+				decision.AppliedGrantID = in.ExtensionGrant.GrantID
+			}
+		}
+		return decision, nil
+	}
+
+	decision.Signals = append(decision.Signals, "REMEDIATION_INTERVIEW_REQUIRED")
+	if blastRadiusExpanded {
+		decision.Signals = append(decision.Signals, "BLAST_RADIUS_EXPANDED")
+	}
+	decision.BudgetStatus = "REMEDIATION_INTERVIEW_REQUIRED"
+
+	if in.ExtensionGrant != nil && !in.DarkMode && !blastRadiusExpanded {
+		grant := in.ExtensionGrant
+		grantValid, unenumerated, expansion := reviewGovValidateExtensionGrant(
+			in, grant, ownedPaths, branchDiffPaths, inScopeP0P1, p0P1Findings,
+		)
+		decision.UnenumeratedInScopeP0P1 = unenumerated
+		decision.ExpansionPaths = expansion
+		if grantValid {
+			alreadyApplied := reviewGovStringSet(in.AppliedGrantIDs)[grant.GrantID]
+			extensionTotal := in.ExtensionsGrantedTotal
+			if alreadyApplied {
+				decision.GrantApplied = true
+				decision.AppliedGrantID = grant.GrantID
+			} else if extensionTotal+grant.CycleExtensionGranted <= MaxRemediationExtensionCycles {
+				extensionTotal += grant.CycleExtensionGranted
+				decision.GrantApplied = true
+				decision.AppliedGrantID = grant.GrantID
+			}
+			decision.ExtensionsGrantedTotal = extensionTotal
+			if decision.GrantApplied && in.FixCyclesCompleted < MaxReviewFixCycles+extensionTotal {
+				decision.BudgetStatus = "CONTINUE"
+				decision.Signals = nil
+			}
+		}
+	}
+
+	if in.DarkMode {
+		decision.BudgetStatus = "DARK_MODE_HALTED"
+		decision.Signals = []string{"REMEDIATION_INTERVIEW_REQUIRED", "DARK_MODE_HALTED"}
+		decision.GrantApplied = false
+		decision.AppliedGrantID = ""
+		decision.ExtensionsGrantedTotal = in.ExtensionsGrantedTotal
+	}
+	return decision, nil
+}
+
+func reviewGovPathSet(values []string) (map[string]bool, error) {
+	result := make(map[string]bool, len(values))
+	for _, raw := range values {
+		clean, ok := reviewGovCanonicalSlashPath(raw)
+		if !ok {
+			return nil, fmt.Errorf("%q is not a clean workspace-relative path", raw)
+		}
+		result[clean] = true
+	}
+	return result, nil
+}
+
+func reviewGovSharedExpansionPaths(values []string, owned map[string]bool) []string {
+	expansion := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, raw := range values {
+		clean, ok := reviewGovCanonicalSlashPath(raw)
+		if !ok || owned[clean] {
+			continue
+		}
+		shared := strings.HasPrefix(clean, "internal/ops/") ||
+			strings.HasPrefix(clean, "internal/gates/") ||
+			strings.HasPrefix(clean, "internal/session/") ||
+			strings.HasPrefix(clean, "internal/deploy/")
+		if shared && !seen[clean] {
+			seen[clean] = true
+			expansion = append(expansion, clean)
+		}
+	}
+	return expansion
+}
+
+func reviewGovFindingInBranchDiff(finding ReviewFixCycleFinding, branchDiffPaths map[string]bool) bool {
+	hasFindingPath := false
+	for _, raw := range []string{finding.Path, finding.TargetPath} {
+		clean, ok := reviewGovCanonicalSlashPath(raw)
+		if !ok {
+			continue
+		}
+		hasFindingPath = true
+		if branchDiffPaths[clean] {
+			return true
+		}
+	}
+	if hasFindingPath {
+		return false
+	}
+	for _, raw := range finding.OwnedPaths {
+		clean, ok := reviewGovCanonicalSlashPath(raw)
+		if ok && branchDiffPaths[clean] {
+			return true
+		}
+	}
+	return false
+}
+
+func reviewGovValidateExtensionGrant(
+	in ReviewFixCycleInput,
+	grant *ReviewFixCycleExtensionGrant,
+	owned map[string]bool,
+	branchDiffPaths map[string]bool,
+	inScopeP0P1 []string,
+	p0P1Findings int,
+) (bool, []string, []string) {
+	if grant == nil || strings.TrimSpace(grant.GrantID) == "" ||
+		grant.CycleExtensionGranted < 1 ||
+		grant.CycleExtensionGranted > MaxRemediationExtensionCycles ||
+		grant.ShipmentID != in.ShipmentID ||
+		grant.SubjectID != in.SubjectID ||
+		grant.HeadOID != in.HeadOID ||
+		grant.AncestorHeadOID != in.AncestorHeadOID ||
+		grant.ReviewPass != in.ReviewPass ||
+		grant.DarkFactory ||
+		strings.TrimSpace(grant.Provenance) != "operator" ||
+		strings.Contains(strings.ToUpper(grant.Provenance), "[ASSUMED]") {
+		return false, nil, nil
+	}
+	if in.OpenP0P1 != p0P1Findings {
+		return false, nil, nil
+	}
+
+	fixIDs := reviewGovStringSet(grant.FixInScopeIDs)
+	duplicateFixID := len(fixIDs) != len(grant.FixInScopeIDs)
+	enumerated := make([]string, 0)
+	validFixIDs := make(map[string]bool, len(inScopeP0P1))
+	for _, id := range inScopeP0P1 {
+		validFixIDs[id] = true
+		if !fixIDs[id] {
+			enumerated = append(enumerated, id)
+		}
+	}
+	sort.Strings(enumerated)
+	if duplicateFixID || len(enumerated) > 0 || len(fixIDs) != len(validFixIDs) {
+		return false, enumerated, nil
+	}
+	for id := range fixIDs {
+		if !validFixIDs[id] {
+			return false, enumerated, nil
+		}
+	}
+	if len(fixIDs) == 0 {
+		return false, enumerated, nil
+	}
+
+	expansion := make([]string, 0)
+	invalidPath := false
+	addExpansion := func(raw string) {
+		if raw == "" {
+			return
+		}
+		clean, ok := reviewGovCanonicalSlashPath(raw)
+		if !ok {
+			invalidPath = true
+			return
+		}
+		if ok && !owned[clean] {
+			expansion = append(expansion, clean)
+		}
+	}
+	for _, raw := range grant.OwnedPaths {
+		addExpansion(raw)
+	}
+	for _, finding := range in.Findings {
+		if !fixIDs[finding.ID] {
+			continue
+		}
+		addExpansion(finding.Path)
+		addExpansion(finding.TargetPath)
+		for _, raw := range finding.OwnedPaths {
+			addExpansion(raw)
+		}
+	}
+	sort.Strings(expansion)
+	expansion = reviewGovDeduplicateStrings(expansion)
+	if invalidPath || len(expansion) > 0 {
+		return false, enumerated, expansion
+	}
+	alreadyApplied := reviewGovStringSet(in.AppliedGrantIDs)[grant.GrantID]
+	remaining := MaxRemediationExtensionCycles - in.ExtensionsGrantedTotal
+	if alreadyApplied && in.ExtensionsGrantedTotal < grant.CycleExtensionGranted {
+		return false, enumerated, expansion
+	}
+	if !alreadyApplied && grant.CycleExtensionGranted > remaining {
+		return false, enumerated, expansion
+	}
+	if grant.ExtensionsGrantedTotal != 0 {
+		wantTotal := in.ExtensionsGrantedTotal + grant.CycleExtensionGranted
+		if alreadyApplied {
+			wantTotal = in.ExtensionsGrantedTotal
+		}
+		if grant.ExtensionsGrantedTotal != wantTotal {
+			return false, enumerated, expansion
+		}
+	}
+	for _, finding := range in.Findings {
+		severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
+		if severity == "P0" && finding.C1InScope != nil && !*finding.C1InScope &&
+			reviewGovFindingInBranchDiff(finding, branchDiffPaths) &&
+			(finding.SecurityOrContainmentImpact || finding.BehavioralOrTestImpact) {
+			return false, enumerated, expansion
+		}
+	}
+	return true, enumerated, expansion
+}
+
+func reviewGovDeduplicateStrings(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	result := values[:0]
+	for _, value := range values {
+		if len(result) == 0 || result[len(result)-1] != value {
+			result = append(result, value)
+		}
+	}
+	return result
+}
 
 // ReviewGateTier identifies the deterministic review-gate precedence tier.
 type ReviewGateTier string

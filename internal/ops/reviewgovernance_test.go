@@ -766,3 +766,605 @@ func reviewGovTestSanitizedGitEnv() []string {
 		"GIT_OPTIONAL_LOCKS=0",
 	)
 }
+
+func TestMaxReviewFixCycles(t *testing.T) {
+	if MaxReviewFixCycles != 2 {
+		t.Fatalf("247.001-T:MaxReviewFixCycles=%d, want 2", MaxReviewFixCycles)
+	}
+	if MaxRemediationExtensionCycles != 2 {
+		t.Fatalf("247.001-T:MaxRemediationExtensionCycles=%d, want 2", MaxRemediationExtensionCycles)
+	}
+}
+
+func TestEvaluateReviewFixCycleBudget(t *testing.T) {
+	yes, no := true, false
+	base := func(caseID string) ReviewFixCycleInput {
+		return ReviewFixCycleInput{
+			ShipmentID:         "254-S",
+			SubjectID:          "247.001-T",
+			HeadOID:            "head-1",
+			AncestorHeadOID:    "ancestor-1",
+			ReviewPass:         1,
+			FixCyclesCompleted: 0,
+			OwnedPaths:         []string{"internal/ops/reviewgovernance.go", "internal/ops/reviewgovernance_test.go"},
+			BranchDiffPaths:    []string{"internal/ops/reviewgovernance.go"},
+			RedPhaseCase:       caseID,
+		}
+	}
+	finding := func(id, severity string, inScope *bool) ReviewFixCycleFinding {
+		return ReviewFixCycleFinding{
+			ID:                     id,
+			Severity:               severity,
+			C1InScope:              inScope,
+			Path:                   "internal/ops/reviewgovernance.go",
+			TargetPath:             "internal/ops/reviewgovernance.go",
+			OwnedPaths:             []string{"internal/ops/reviewgovernance.go"},
+			InBranchDiff:           true,
+			BehavioralOrTestImpact: true,
+		}
+	}
+	grant := func(in ReviewFixCycleInput, grantID string, extensionCycles int, fixIDs ...string) *ReviewFixCycleExtensionGrant {
+		return &ReviewFixCycleExtensionGrant{
+			GrantID:               grantID,
+			ShipmentID:            in.ShipmentID,
+			SubjectID:             in.SubjectID,
+			HeadOID:               in.HeadOID,
+			AncestorHeadOID:       in.AncestorHeadOID,
+			ReviewPass:            in.ReviewPass,
+			CycleExtensionGranted: extensionCycles,
+			FixInScopeIDs:         fixIDs,
+			OwnedPaths:            append([]string(nil), in.OwnedPaths...),
+			Provenance:            "operator",
+		}
+	}
+
+	for _, tc := range []struct {
+		name               string
+		input              ReviewFixCycleInput
+		wantStatus         string
+		wantReviewPass     int
+		wantFixCycles      int
+		wantWarnings       []string
+		wantSignals        []string
+		wantExtensions     int
+		wantAutoDeferred   []string
+		wantGrantApplied   bool
+		wantError          bool
+		wantUnenumerated   []string
+		wantExpansionPaths []string
+	}{
+		{
+			name: "pass-1-fix-0",
+			input: func() ReviewFixCycleInput {
+				in := base("pass-1-fix-0")
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{finding("P1-1", "P1", &yes)}
+				return in
+			}(),
+			wantStatus: "CONTINUE", wantReviewPass: 1, wantFixCycles: 0,
+		},
+		{
+			name: "pass-2-fix-1",
+			input: func() ReviewFixCycleInput {
+				in := base("pass-2-fix-1")
+				in.PreviousReviewPass = 1
+				in.ReviewPass = 2
+				in.PreviousFixCyclesCompleted = 0
+				in.FixCyclesCompleted = 1
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{finding("P1-2", "P1", &yes)}
+				return in
+			}(),
+			wantStatus: "CONTINUE", wantReviewPass: 2, wantFixCycles: 1,
+		},
+		{
+			name: "pass-3-fix-2-trips",
+			input: func() ReviewFixCycleInput {
+				in := base("pass-3-fix-2-trips")
+				in.PreviousReviewPass = 2
+				in.ReviewPass = 3
+				in.PreviousFixCyclesCompleted = 1
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{finding("P1-3", "P1", &yes)}
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
+		},
+		{
+			name: "same-pass-grant-transition",
+			input: func() ReviewFixCycleInput {
+				in := base("same-pass-grant-transition")
+				in.ReviewPass = 3
+				in.PreviousReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.PreviousFixCyclesCompleted = 2
+				in.PreviousBudgetStatus = "REMEDIATION_INTERVIEW_REQUIRED"
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{finding("P1-3", "P1", &yes)}
+				in.ExtensionGrant = grant(in, "grant-1", 1, "P1-3")
+				return in
+			}(),
+			wantStatus: "CONTINUE", wantReviewPass: 3, wantFixCycles: 2,
+			wantExtensions: 1, wantGrantApplied: true,
+		},
+		{
+			name: "same-pass-grant-is-idempotent",
+			input: func() ReviewFixCycleInput {
+				in := base("same-pass-grant-is-idempotent")
+				in.ReviewPass = 3
+				in.PreviousReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.PreviousFixCyclesCompleted = 2
+				in.PreviousBudgetStatus = "REMEDIATION_INTERVIEW_REQUIRED"
+				in.OpenP0P1 = 1
+				in.ExtensionsGrantedTotal = 1
+				in.AppliedGrantIDs = []string{"grant-1"}
+				in.Findings = []ReviewFixCycleFinding{finding("P1-3", "P1", &yes)}
+				in.ExtensionGrant = grant(in, "grant-1", 1, "P1-3")
+				return in
+			}(),
+			wantStatus: "CONTINUE", wantReviewPass: 3, wantFixCycles: 2,
+			wantExtensions: 1, wantGrantApplied: true,
+		},
+		{
+			name: "duplicate-finding-ids-fail-closed",
+			input: func() ReviewFixCycleInput {
+				in := base("duplicate-finding-ids-fail-closed")
+				in.ReviewPass = 3
+				in.PreviousReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.PreviousFixCyclesCompleted = 2
+				in.PreviousBudgetStatus = "REMEDIATION_INTERVIEW_REQUIRED"
+				in.OpenP0P1 = 2
+				in.Findings = []ReviewFixCycleFinding{
+					finding("P1-duplicate", "P1", &yes),
+					finding("P1-duplicate", "P1", &yes),
+				}
+				in.ExtensionGrant = grant(in, "grant-duplicate", 1, "P1-duplicate")
+				return in
+			}(),
+			wantError: true,
+		},
+		{
+			name: "post-cap-pass-4-without-grant",
+			input: func() ReviewFixCycleInput {
+				in := base("post-cap-pass-4-without-grant")
+				in.PreviousReviewPass = 3
+				in.ReviewPass = 4
+				in.PreviousFixCyclesCompleted = 2
+				in.FixCyclesCompleted = 3
+				in.ExtensionsGrantedTotal = 1
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{finding("P1-4", "P1", &yes)}
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 4, wantFixCycles: 3,
+			wantExtensions: 1,
+		},
+		{
+			name: "post-cap-pass-4-second-grant",
+			input: func() ReviewFixCycleInput {
+				in := base("post-cap-pass-4-second-grant")
+				in.PreviousReviewPass = 4
+				in.ReviewPass = 4
+				in.PreviousFixCyclesCompleted = 3
+				in.FixCyclesCompleted = 3
+				in.ExtensionsGrantedTotal = 1
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{finding("P1-4", "P1", &yes)}
+				in.ExtensionGrant = grant(in, "grant-2", 1, "P1-4")
+				return in
+			}(),
+			wantStatus: "CONTINUE", wantReviewPass: 4, wantFixCycles: 3,
+			wantExtensions: 2, wantGrantApplied: true,
+		},
+		{
+			name: "post-cap-pass-5-bounded",
+			input: func() ReviewFixCycleInput {
+				in := base("post-cap-pass-5-bounded")
+				in.PreviousReviewPass = 4
+				in.ReviewPass = 5
+				in.PreviousFixCyclesCompleted = 3
+				in.FixCyclesCompleted = 4
+				in.ExtensionsGrantedTotal = 2
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{finding("P1-5", "P1", &yes)}
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 5, wantFixCycles: 4,
+			wantExtensions: 2,
+		},
+		{
+			name: "single-grant-cannot-exceed-cumulative-cap",
+			input: func() ReviewFixCycleInput {
+				in := base("single-grant-cannot-exceed-cumulative-cap")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{finding("P1-over", "P1", &yes)}
+				in.ExtensionGrant = grant(in, "grant-over", 3, "P1-over")
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
+		},
+		{
+			name: "unapproved-pass-skip",
+			input: func() ReviewFixCycleInput {
+				in := base("unapproved-pass-skip")
+				in.PreviousReviewPass = 1
+				in.ReviewPass = 3
+				in.PreviousFixCyclesCompleted = 0
+				in.FixCyclesCompleted = 2
+				return in
+			}(),
+			wantError: true,
+		},
+		{
+			name: "nil-c1-fails-closed",
+			input: func() ReviewFixCycleInput {
+				in := base("nil-c1-fails-closed")
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{finding("P1-nil", "P1", nil)}
+				return in
+			}(),
+			wantError: true,
+		},
+		{
+			name: "in-diff-p0-cannot-auto-defer",
+			input: func() ReviewFixCycleInput {
+				in := base("in-diff-p0-cannot-auto-defer")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				f := finding("P0-security", "P0", &no)
+				f.SecurityOrContainmentImpact = true
+				in.Findings = []ReviewFixCycleFinding{f}
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
+		},
+		{
+			name: "false-in-branch-diff-flag-does-not-hide-authenticated-path",
+			input: func() ReviewFixCycleInput {
+				in := base("false-in-branch-diff-flag-does-not-hide-authenticated-path")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				f := finding("P0-security-false-flag", "P0", &no)
+				f.Path = "./internal/ops/reviewgovernance.go"
+				f.TargetPath = ""
+				f.InBranchDiff = false
+				f.SecurityOrContainmentImpact = true
+				in.Findings = []ReviewFixCycleFinding{f}
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
+		},
+		{
+			name: "missing-in-branch-diff-flag-does-not-hide-authenticated-target-path",
+			input: func() ReviewFixCycleInput {
+				in := base("missing-in-branch-diff-flag-does-not-hide-authenticated-target-path")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{{
+					ID:                     "P0-behavior-missing-flag",
+					Severity:               "P0",
+					C1InScope:              &no,
+					TargetPath:             "internal/ops/reviewgovernance.go",
+					BehavioralOrTestImpact: true,
+				}}
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
+		},
+		{
+			name: "owned-path-fallback-applies-only-without-finding-paths",
+			input: func() ReviewFixCycleInput {
+				in := base("owned-path-fallback-applies-only-without-finding-paths")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{{
+					ID:                     "P0-owned-path",
+					Severity:               "P0",
+					C1InScope:              &no,
+					OwnedPaths:             []string{"./internal/ops/reviewgovernance.go"},
+					BehavioralOrTestImpact: true,
+				}}
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
+		},
+		{
+			name: "owned-path-does-not-override-explicit-outside-finding-path",
+			input: func() ReviewFixCycleInput {
+				in := base("owned-path-does-not-override-explicit-outside-finding-path")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{{
+					ID:                     "P0-outside-owned",
+					Severity:               "P0",
+					C1InScope:              &no,
+					Path:                   "docs/security-followup.md",
+					OwnedPaths:             []string{"internal/ops/reviewgovernance.go"},
+					BehavioralOrTestImpact: true,
+				}}
+				return in
+			}(),
+			wantStatus: "AUTO_DEFER_C2", wantReviewPass: 3, wantFixCycles: 2,
+			wantAutoDeferred: []string{"P0-outside-owned"},
+		},
+		{
+			name: "reported-in-diff-p0-outside-authenticated-branch-diff-can-auto-defer",
+			input: func() ReviewFixCycleInput {
+				in := base("reported-in-diff-p0-outside-authenticated-branch-diff-can-auto-defer")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				f := finding("P0-outside", "P0", &no)
+				f.SecurityOrContainmentImpact = true
+				f.Path = "docs/security-followup.md"
+				f.TargetPath = "docs/security-followup.md"
+				f.OwnedPaths = []string{"docs/security-followup.md"}
+				in.Findings = []ReviewFixCycleFinding{f}
+				return in
+			}(),
+			wantStatus: "AUTO_DEFER_C2", wantReviewPass: 3, wantFixCycles: 2,
+			wantAutoDeferred: []string{"P0-outside"},
+		},
+		{
+			name: "pure-c1-false-auto-defers",
+			input: func() ReviewFixCycleInput {
+				in := base("pure-c1-false-auto-defers")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{{
+					ID: "P1-out", Severity: "P1", C1InScope: &no,
+					Path: "docs/followup.md", OwnedPaths: []string{"docs/followup.md"},
+				}}
+				return in
+			}(),
+			wantStatus: "AUTO_DEFER_C2", wantReviewPass: 3, wantFixCycles: 2,
+			wantAutoDeferred: []string{"P1-out"},
+		},
+		{
+			name: "unknown-open-p0-p1-prevents-auto-defer",
+			input: func() ReviewFixCycleInput {
+				in := base("unknown-open-p0-p1-prevents-auto-defer")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 2
+				in.Findings = []ReviewFixCycleFinding{{
+					ID: "P1-out", Severity: "P1", C1InScope: &no,
+					Path: "docs/followup.md", OwnedPaths: []string{"docs/followup.md"},
+				}}
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
+		},
+		{
+			name: "extension-cap-rejects-third-grant",
+			input: func() ReviewFixCycleInput {
+				in := base("extension-cap-rejects-third-grant")
+				in.ReviewPass = 5
+				in.FixCyclesCompleted = 4
+				in.ExtensionsGrantedTotal = 2
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{finding("P1-cap", "P1", &yes)}
+				in.ExtensionGrant = grant(in, "grant-3", 1, "P1-cap")
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 5, wantFixCycles: 4,
+			wantExtensions: 2,
+		},
+		{
+			name: "grant-rejects-unenumerated-p0-p1",
+			input: func() ReviewFixCycleInput {
+				in := base("grant-rejects-unenumerated-p0-p1")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 2
+				in.Findings = []ReviewFixCycleFinding{
+					finding("P1-listed", "P1", &yes),
+					finding("P0-missing", "P0", &yes),
+				}
+				in.ExtensionGrant = grant(in, "grant-partial", 1, "P1-listed")
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
+			wantUnenumerated: []string{"P0-missing"},
+		},
+		{
+			name: "grant-rejects-open-count-mismatch",
+			input: func() ReviewFixCycleInput {
+				in := base("grant-rejects-open-count-mismatch")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 2
+				in.Findings = []ReviewFixCycleFinding{finding("P1-listed", "P1", &yes)}
+				in.ExtensionGrant = grant(in, "grant-count-mismatch", 1, "P1-listed")
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
+		},
+		{
+			name: "grant-rejects-owned-path-expansion",
+			input: func() ReviewFixCycleInput {
+				in := base("grant-rejects-owned-path-expansion")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{finding("P1-expand", "P1", &yes)}
+				in.ExtensionGrant = grant(in, "grant-expand", 1, "P1-expand")
+				in.ExtensionGrant.OwnedPaths = append(in.ExtensionGrant.OwnedPaths, "internal/gates/new.go")
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
+			wantExpansionPaths: []string{"internal/gates/new.go"},
+		},
+		{
+			name: "dark-mode-halts-and-rejects-grant",
+			input: func() ReviewFixCycleInput {
+				in := base("dark-mode-halts-and-rejects-grant")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				in.DarkMode = true
+				in.Findings = []ReviewFixCycleFinding{finding("P1-dark", "P1", &yes)}
+				in.ExtensionGrant = grant(in, "grant-dark", 1, "P1-dark")
+				return in
+			}(),
+			wantStatus: "DARK_MODE_HALTED", wantReviewPass: 3, wantFixCycles: 2,
+			wantSignals: []string{"REMEDIATION_INTERVIEW_REQUIRED", "DARK_MODE_HALTED"},
+		},
+		{
+			name: "dark-factory-provenance-rejected",
+			input: func() ReviewFixCycleInput {
+				in := base("dark-factory-provenance-rejected")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{finding("P1-factory", "P1", &yes)}
+				in.ExtensionGrant = grant(in, "grant-factory", 1, "P1-factory")
+				in.ExtensionGrant.DarkFactory = true
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
+		},
+		{
+			name: "assumed-provenance-rejected",
+			input: func() ReviewFixCycleInput {
+				in := base("assumed-provenance-rejected")
+				in.ReviewPass = 3
+				in.FixCyclesCompleted = 2
+				in.OpenP0P1 = 1
+				in.Findings = []ReviewFixCycleFinding{finding("P1-assumed", "P1", &yes)}
+				in.ExtensionGrant = grant(in, "grant-assumed", 1, "P1-assumed")
+				in.ExtensionGrant.Provenance = "[ASSUMED]"
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 3, wantFixCycles: 2,
+		},
+		{
+			name: "cycle-1-non-convergent-warning",
+			input: func() ReviewFixCycleInput {
+				in := base("cycle-1-non-convergent-warning")
+				in.ReviewPass = 2
+				in.FixCyclesCompleted = 1
+				in.PreviousReviewPass = 1
+				in.PreviousFixCyclesCompleted = 0
+				in.PreviousOpenP0P1 = 1
+				in.OpenP0P1 = 1
+				in.PreviousFixDiffLines = 10
+				in.FixDiffLines = 16
+				in.Findings = []ReviewFixCycleFinding{finding("P1-grow", "P1", &yes)}
+				return in
+			}(),
+			wantStatus: "CONTINUE", wantReviewPass: 2, wantFixCycles: 1,
+			wantWarnings: []string{"REVIEW_NON_CONVERGENT"},
+		},
+		{
+			name: "cycle-1-shared-infra-blast-radius-trips",
+			input: func() ReviewFixCycleInput {
+				in := base("cycle-1-shared-infra-blast-radius-trips")
+				in.ReviewPass = 2
+				in.FixCyclesCompleted = 1
+				in.PreviousReviewPass = 1
+				in.PreviousFixCyclesCompleted = 0
+				in.OpenP0P1 = 1
+				in.FixPaths = []string{
+					"internal/ops/shared.go",
+					"internal/gates/copilot_review.go",
+					"internal/session/recovery.go",
+					"internal/deploy/release.go",
+				}
+				in.Findings = []ReviewFixCycleFinding{finding("P1-blast", "P1", &yes)}
+				return in
+			}(),
+			wantStatus: "REMEDIATION_INTERVIEW_REQUIRED", wantReviewPass: 2, wantFixCycles: 1,
+			wantSignals: []string{"BLAST_RADIUS_EXPANDED"}, wantExpansionPaths: []string{
+				"internal/ops/shared.go",
+				"internal/gates/copilot_review.go",
+				"internal/session/recovery.go",
+				"internal/deploy/release.go",
+			},
+		},
+		{
+			name: "cycle-1-non-shared-path-does-not-early-trip",
+			input: func() ReviewFixCycleInput {
+				in := base("cycle-1-non-shared-path-does-not-early-trip")
+				in.ReviewPass = 2
+				in.FixCyclesCompleted = 1
+				in.PreviousReviewPass = 1
+				in.PreviousFixCyclesCompleted = 0
+				in.OpenP0P1 = 1
+				in.FixPaths = []string{"docs/followup.md"}
+				in.Findings = []ReviewFixCycleFinding{finding("P1-doc", "P1", &yes)}
+				return in
+			}(),
+			wantStatus: "CONTINUE", wantReviewPass: 2, wantFixCycles: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertReviewFixCycleRed(t, tc.input, func(decision ReviewFixCycleDecision, err error) {
+				if (err != nil) != tc.wantError {
+					t.Fatalf("247.001-T:%s: error=%v, wantError=%v", tc.name, err, tc.wantError)
+				}
+				if decision.BudgetStatus != tc.wantStatus ||
+					decision.ReviewPass != tc.wantReviewPass ||
+					decision.FixCyclesCompleted != tc.wantFixCycles {
+					t.Fatalf("247.001-T:%s: decision=%#v", tc.name, decision)
+				}
+				for _, want := range tc.wantWarnings {
+					if !reviewGovStringSet(decision.Warnings)[want] {
+						t.Fatalf("247.001-T:%s: warnings=%v missing %s", tc.name, decision.Warnings, want)
+					}
+				}
+				for _, want := range tc.wantSignals {
+					if !reviewGovStringSet(decision.Signals)[want] {
+						t.Fatalf("247.001-T:%s: signals=%v missing %s", tc.name, decision.Signals, want)
+					}
+				}
+				if decision.ExtensionsGrantedTotal != tc.wantExtensions ||
+					decision.GrantApplied != tc.wantGrantApplied {
+					t.Fatalf("247.001-T:%s: grant state=%#v", tc.name, decision)
+				}
+				if len(tc.wantAutoDeferred) > 0 &&
+					!reviewGovStringsEqualSets(decision.AutoDeferredFindingIDs, tc.wantAutoDeferred) {
+					t.Fatalf("247.001-T:%s: auto deferred=%v want %v", tc.name, decision.AutoDeferredFindingIDs, tc.wantAutoDeferred)
+				}
+				if len(tc.wantUnenumerated) > 0 &&
+					!reviewGovStringsEqualSets(decision.UnenumeratedInScopeP0P1, tc.wantUnenumerated) {
+					t.Fatalf("247.001-T:%s: unenumerated=%v want %v", tc.name, decision.UnenumeratedInScopeP0P1, tc.wantUnenumerated)
+				}
+				if len(tc.wantExpansionPaths) > 0 &&
+					!reviewGovStringsEqualSets(decision.ExpansionPaths, tc.wantExpansionPaths) {
+					t.Fatalf("247.001-T:%s: expansion paths=%v want %v", tc.name, decision.ExpansionPaths, tc.wantExpansionPaths)
+				}
+			})
+		})
+	}
+}
+
+func assertReviewFixCycleRed(t *testing.T, in ReviewFixCycleInput, verify func(ReviewFixCycleDecision, error)) {
+	t.Helper()
+	verify(EvaluateReviewFixCycleBudget(in))
+}
+
+func reviewGovStringsEqualSets(left, right []string) bool {
+	l := reviewGovStringSet(left)
+	r := reviewGovStringSet(right)
+	if len(l) != len(r) {
+		return false
+	}
+	for value := range l {
+		if !r[value] {
+			return false
+		}
+	}
+	return true
+}
