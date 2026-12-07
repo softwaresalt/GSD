@@ -5,7 +5,7 @@ closure_status: "READY_WITH_CONDITIONS"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: cd60e1d957611965921d9084f5efcdbc0c4b26b9
+last_code_affecting_head: cc36d336cb53a3f6439a9c2735607aaa72cda218
 close_path: "cascade"
 close_evidence: docs/closure/evidence/253-S-246-F-close-evidence.json
 conditions:
@@ -24,7 +24,7 @@ routing, and template/contract parity. Draft PR `#126` is the mutable readiness
 surface; this record does not assert that the PR has merged.
 
 The immutable last code-affecting revision is
-`cd60e1d957611965921d9084f5efcdbc0c4b26b9` after the required Copilot C1
+`cc36d336cb53a3f6439a9c2735607aaa72cda218` after the required Copilot C1
 review-fix reanchors. The successful combined close
 selected `CASCADE`, verified the backlog engine, archived the complete scope as
 shipped/done, and recorded postcondition `pass` at
@@ -42,13 +42,15 @@ P-017 CASCADE authority. The final evidence records
 `postcondition_verdict: pass`.
 
 The first C1 review-fix commit `7493c5a2bf88cb1dfb063e4580fb445c3da11868`
-and the second-round fix through
-`cd60e1d957611965921d9084f5efcdbc0c4b26b9` replaced the prior anchors using the
+and the final second/third-round fixes through
+`cc36d336cb53a3f6439a9c2735607aaa72cda218` replaced the prior anchors using the
 approved in-branch reanchor path after passing delta test and review proofs.
 Prior runs are retained immutably at
 `docs/closure/evidence/253-S-246-F-close-evidence.superseded-3183ddd29b1cc9ca76fe152454c25f26.json`
 and
-`docs/closure/evidence/253-S-246-F-close-evidence.superseded-2e0818f6aa35ddb4da770212830079ab.json`.
+`docs/closure/evidence/253-S-246-F-close-evidence.superseded-2e0818f6aa35ddb4da770212830079ab.json`,
+and
+`docs/closure/evidence/253-S-246-F-close-evidence.superseded-f436f1cc2d38cfaf13b64eb675d49c8f.json`.
 The current evidence's preserved `post_close.bundle.command_executed --sha`
 records the original successful backlog shipment operation at
 `646e48760f66ee094237ba6b59fb2fc351716ed2`; it is historical execution evidence,
