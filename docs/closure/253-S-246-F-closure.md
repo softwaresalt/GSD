@@ -5,7 +5,7 @@ closure_status: "READY_WITH_CONDITIONS"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: 646e48760f66ee094237ba6b59fb2fc351716ed2
+last_code_affecting_head: 7493c5a2bf88cb1dfb063e4580fb445c3da11868
 close_path: "cascade"
 close_evidence: docs/closure/evidence/253-S-246-F-close-evidence.json
 conditions:
@@ -24,7 +24,8 @@ routing, and template/contract parity. Draft PR `#126` is the mutable readiness
 surface; this record does not assert that the PR has merged.
 
 The immutable last code-affecting revision is
-`646e48760f66ee094237ba6b59fb2fc351716ed2`. The successful combined close
+`7493c5a2bf88cb1dfb063e4580fb445c3da11868` after the required Copilot C1
+review-fix reanchor. The successful combined close
 selected `CASCADE`, verified the backlog engine, archived the complete scope as
 shipped/done, and recorded postcondition `pass` at
 `docs/closure/evidence/253-S-246-F-close-evidence.json`.
@@ -39,6 +40,17 @@ transitioned it through `queued -> active -> done`, archived it with
 P-017 CASCADE authority. The final evidence records
 `eligible_for_cascade_ship: true`, `mutation_state: completed`, and
 `postcondition_verdict: pass`.
+
+The C1 review fix commit `7493c5a2bf88cb1dfb063e4580fb445c3da11868`
+replaced the initial anchor using the approved in-branch reanchor path after
+passing delta test and review proofs. The prior run is retained immutably at
+`docs/closure/evidence/253-S-246-F-close-evidence.superseded-3183ddd29b1cc9ca76fe152454c25f26.json`.
+The current evidence's preserved `post_close.bundle.command_executed --sha`
+records the original successful backlog shipment operation at
+`646e48760f66ee094237ba6b59fb2fc351716ed2`; it is historical execution evidence,
+not the mutable review anchor. The authoritative
+reanchored value is the top-level `last_code_affecting_head` plus
+`reanchored_at`, `supersedes_run_id`, and `superseded_sha256`.
 
 ## Invariants and validator evidence
 
