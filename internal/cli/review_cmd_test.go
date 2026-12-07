@@ -444,6 +444,19 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 	if gateDocsOnly {
 		t.Fatalf("%s: gate-changing Markdown retained Tier B authority", reviewDocsOnlyMarker)
 	}
+	if err := os.WriteFile(closure, []byte("# Closure\n\nGate fields removed.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustReviewWorkflowGit(t, workspace, "add", "docs/closure.md")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "remove gate frontmatter")
+	removedGateHead := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	gateRemovalOnly, err := reviewDocsOnlyTierB(workspace, gateHead, removedGateHead)
+	if err != nil {
+		t.Fatalf("%s: gate-frontmatter removal authority: %v", reviewDocsOnlyMarker, err)
+	}
+	if gateRemovalOnly {
+		t.Fatalf("%s: gate-frontmatter removal retained Tier B authority", reviewDocsOnlyMarker)
+	}
 	roots, err := ops.ResolveReviewProseRoots(workspace)
 	if err != nil {
 		t.Fatal(err)

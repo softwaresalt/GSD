@@ -772,13 +772,16 @@ review_manifest: docs/reviews/cli-cadence-review.md
 		if err := os.WriteFile(filepath.Join(root, ".gsd", "config.yaml"), []byte(baseConfig), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		runGit("add", ".gsd/config.yaml")
+		runGit("commit", "-qm", "trusted review base")
+		trustedBaseOID := runGit("rev-parse", "HEAD")
 		if err := os.MkdirAll(filepath.Join(root, "docs"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(root, "docs", "guide.md"), []byte("# Guide\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		runGit("add", ".gsd/config.yaml", "docs/guide.md")
+		runGit("add", "docs/guide.md")
 		runGit("commit", "-qm", "trusted review config")
 		runGit("update-ref", "refs/remotes/origin/main", runGit("rev-parse", "HEAD"))
 		trustedCandidateOID := runGit("rev-parse", "HEAD")
@@ -825,7 +828,7 @@ review_manifest: docs/reviews/cli-cadence-review.md
 			"changed_files": []string{"docs/guide.md"},
 		})
 		if code, docsPayload, docsStderr := runJSON([]string{"gate", "review-governance", "--workspace", root,
-			"--mode", "coverage-matrix", "--context-file", docsContextPath, "--input", docsCoverage}); code != 0 ||
+			"--mode", "coverage-matrix", "--context-file", docsContextPath, "--base", trustedBaseOID, "--input", docsCoverage}); code != 0 ||
 			docsPayload["complete"] != true {
 			t.Fatalf("caller docs-only authority missing: code=%d payload=%v stderr=%q", code, docsPayload, docsStderr)
 		}

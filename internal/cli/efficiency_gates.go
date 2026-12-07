@@ -1611,12 +1611,10 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		input.CallerAuthorityCandidateHead = authority.CandidateHeadOrTreeOID
 		input.ProseRoots = proseRoots
 		if input.CallerAuthorityDocsOnlyTierB {
-			verified, verifyErr := reviewCandidateDocsOnlyTierB(
-				context.Background(),
+			verified, verifyErr := reviewDocsOnlyTierB(
 				opts.Workspace,
+				extra["--base"],
 				authority.CandidateHeadOrTreeOID,
-				authority.ChangedFiles,
-				proseRoots,
 			)
 			if verifyErr != nil {
 				return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, fmt.Errorf("verify docs-only Tier B authority: %w", verifyErr))

@@ -507,7 +507,7 @@ func reviewDocsOnlyTierB(workspace, baseOID, headOID string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("resolve docs-only merge base: %w", err)
 	}
-	roots, err := ops.ResolveReviewProseRoots(workspace)
+	roots, err := loadReviewProseRootsAtCommit(workspace, mergeBase)
 	if err != nil {
 		return false, err
 	}
@@ -533,8 +533,30 @@ func reviewDocsOnlyTierB(workspace, baseOID, headOID string) (bool, error) {
 		if !regular || reviewHasMachineGateFrontmatter(raw) {
 			return false, nil
 		}
+		baseRaw, baseRegular, err := reviewCommittedBlob(ctx, workspace, mergeBase, change.Path)
+		if err != nil {
+			return false, err
+		}
+		if baseRegular && reviewHasMachineGateFrontmatter(baseRaw) {
+			return false, nil
+		}
 	}
 	return true, nil
+}
+
+func loadReviewProseRootsAtCommit(workspace, commitOID string) (ops.ReviewProseRootConfig, error) {
+	root, err := efficiencyGitWorkspaceRoot(workspace)
+	if err != nil {
+		return ops.ReviewProseRootConfig{}, err
+	}
+	raw, exists, err := readReviewBaseConfig(root, commitOID)
+	if err != nil {
+		return ops.ReviewProseRootConfig{}, err
+	}
+	if !exists {
+		return ops.ConservativeReviewProseRoots(root)
+	}
+	return parseImmutableReviewProseRoots(root, raw)
 }
 
 func reviewCandidateDocsOnlyTierB(
