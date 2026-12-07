@@ -544,6 +544,24 @@ func reviewDocsOnlyTierB(workspace, baseOID, headOID string) (bool, error) {
 	return true, nil
 }
 
+func reviewObjectKind(ctx context.Context, workspace, oid string) (string, error) {
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist:      []string{"git"},
+		Argv:           []string{"git", "cat-file", "-t", oid},
+		Dir:            workspace,
+		Env:            gates.SanitizedGitEnv(),
+		MaxOutputBytes: 1 << 10,
+		WorkspaceRoot:  workspace,
+	})
+	if err != nil {
+		return "", fmt.Errorf("inspect docs-only candidate OID: %w", err)
+	}
+	if result.ExitCode != 0 {
+		return "", fmt.Errorf("inspect docs-only candidate OID: %s", strings.TrimSpace(string(result.Stderr)))
+	}
+	return strings.TrimSpace(string(result.Stdout)), nil
+}
+
 func loadReviewProseRootsAtCommit(workspace, commitOID string) (ops.ReviewProseRootConfig, error) {
 	root, err := efficiencyGitWorkspaceRoot(workspace)
 	if err != nil {
@@ -561,21 +579,51 @@ func loadReviewProseRootsAtCommit(workspace, commitOID string) (ops.ReviewProseR
 
 func reviewCandidateDocsOnlyTierB(
 	ctx context.Context,
-	workspace, candidateOID string,
+	workspace, baseOID, candidateOID string,
 	changedFiles []string,
 	roots ops.ReviewProseRootConfig,
 ) (bool, error) {
+	if !workflowHex40.MatchString(baseOID) {
+		return false, errors.New("docs-only Tier B base OID must be a full lowercase commit OID")
+	}
 	if !workflowHex40.MatchString(candidateOID) {
 		return false, errors.New("docs-only Tier B candidate OID must be a full lowercase commit or tree OID")
 	}
 	if len(changedFiles) == 0 {
 		return false, errors.New("docs-only Tier B authority requires changed files")
 	}
+	candidateKind, err := reviewObjectKind(ctx, workspace, candidateOID)
+	if err != nil {
+		return false, err
+	}
+	if candidateKind != "commit" && candidateKind != "tree" {
+		return false, fmt.Errorf("docs-only Tier B candidate OID type is %q, want commit or tree", candidateKind)
+	}
+	normalizedChanges := make([]string, 0, len(changedFiles))
 	for _, name := range changedFiles {
 		normalized, err := normalizeWorkflowOwnedPath(name)
 		if err != nil {
 			return false, err
 		}
+		normalizedChanges = append(normalizedChanges, normalized)
+	}
+	normalizedChanges = uniqueWorkflowStrings(normalizedChanges)
+	if candidateKind == "commit" {
+		changes, err := reviewCommittedChanges(ctx, workspace, baseOID, candidateOID)
+		if err != nil {
+			return false, err
+		}
+		actual := make([]string, 0, len(changes))
+		for _, change := range changes {
+			actual = append(actual, change.Path)
+		}
+		actual = uniqueWorkflowStrings(actual)
+		sort.Strings(normalizedChanges)
+		if !equalStrings(actual, normalizedChanges) {
+			return false, fmt.Errorf("docs-only Tier B changed files do not match the bound commit diff")
+		}
+	}
+	for _, normalized := range normalizedChanges {
 		if !ops.IsReviewProsePath(normalized) ||
 			ops.ClassifyReviewFindingTier(roots, ops.ReviewFindingInput{Path: normalized}) != ops.ReviewTierSemantic {
 			return false, nil

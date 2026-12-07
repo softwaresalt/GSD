@@ -1611,11 +1611,29 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		input.CallerAuthorityCandidateHead = authority.CandidateHeadOrTreeOID
 		input.ProseRoots = proseRoots
 		if input.CallerAuthorityDocsOnlyTierB {
+			baseRef := strings.TrimSpace(extra["--base"])
+			if baseRef == "" {
+				baseRef = "refs/remotes/origin/main"
+			}
+			baseOID, baseErr := workflowResolveCommit(context.Background(), opts.Workspace, baseRef)
+			if baseErr != nil {
+				return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, fmt.Errorf("resolve docs-only Tier B base: %w", baseErr))
+			}
 			verified, verifyErr := reviewDocsOnlyTierB(
 				opts.Workspace,
-				extra["--base"],
+				baseRef,
 				authority.CandidateHeadOrTreeOID,
 			)
+			if verifyErr != nil {
+				verified, verifyErr = reviewCandidateDocsOnlyTierB(
+					context.Background(),
+					opts.Workspace,
+					baseOID,
+					authority.CandidateHeadOrTreeOID,
+					authority.ChangedFiles,
+					proseRoots,
+				)
+			}
 			if verifyErr != nil {
 				return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, fmt.Errorf("verify docs-only Tier B authority: %w", verifyErr))
 			}

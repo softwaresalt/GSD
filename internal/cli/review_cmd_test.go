@@ -462,19 +462,19 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	verified, err := reviewCandidateDocsOnlyTierB(
-		context.Background(), workspace, docsHead, []string{"docs/guide.md"}, roots,
+		context.Background(), workspace, base, docsHead, []string{"docs/guide.md"}, roots,
 	)
 	if err != nil || !verified {
 		t.Fatalf("%s: committed candidate docs-only revalidation=%v err=%v", reviewDocsOnlyMarker, verified, err)
 	}
 	verified, err = reviewCandidateDocsOnlyTierB(
-		context.Background(), workspace, gateHead, []string{"docs/guide.md", "docs/closure.md"}, roots,
+		context.Background(), workspace, base, gateHead, []string{"docs/guide.md", "docs/closure.md"}, roots,
 	)
 	if err != nil || verified {
 		t.Fatalf("%s: candidate gate frontmatter admitted=%v err=%v", reviewDocsOnlyMarker, verified, err)
 	}
 	if _, err := reviewCandidateDocsOnlyTierB(
-		context.Background(), workspace, "HEAD", []string{"docs/guide.md"}, roots,
+		context.Background(), workspace, base, "HEAD", []string{"docs/guide.md"}, roots,
 	); err == nil {
 		t.Fatalf("%s: mutable candidate ref admitted", reviewDocsOnlyMarker)
 	}
@@ -487,7 +487,7 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "executable prose")
 	executableHead := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	verified, err = reviewCandidateDocsOnlyTierB(
-		context.Background(), workspace, executableHead, []string{"docs/executable.md"}, roots,
+		context.Background(), workspace, removedGateHead, executableHead, []string{"docs/executable.md"}, roots,
 	)
 	if err != nil || verified {
 		t.Fatalf("%s: executable prose admitted=%v err=%v", reviewDocsOnlyMarker, verified, err)
@@ -500,7 +500,7 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "oversized prose")
 	oversizedHead := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	if _, err := reviewCandidateDocsOnlyTierB(
-		context.Background(), workspace, oversizedHead, []string{"docs/oversized.md"}, roots,
+		context.Background(), workspace, executableHead, oversizedHead, []string{"docs/oversized.md"}, roots,
 	); err == nil || !strings.Contains(err.Error(), "output exceeds limit") {
 		t.Fatalf("%s: oversized blob did not fail bounded read: %v", reviewDocsOnlyMarker, err)
 	}
@@ -508,10 +508,22 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "delete prose")
 	deletedHead := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	verified, err = reviewCandidateDocsOnlyTierB(
-		context.Background(), workspace, deletedHead, []string{"docs/guide.md"}, roots,
+		context.Background(), workspace, oversizedHead, deletedHead, []string{"docs/guide.md"}, roots,
 	)
 	if err != nil || verified {
 		t.Fatalf("%s: deleted prose admitted=%v err=%v", reviewDocsOnlyMarker, verified, err)
+	}
+	treeGuide := filepath.Join(workspace, "docs", "tree-guide.txt")
+	if err := os.WriteFile(treeGuide, []byte("temporary tree candidate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustReviewWorkflowGit(t, workspace, "add", "docs/tree-guide.txt")
+	treeOID := mustReviewWorkflowGit(t, workspace, "write-tree")
+	verified, err = reviewCandidateDocsOnlyTierB(
+		context.Background(), workspace, deletedHead, treeOID, []string{"docs/tree-guide.txt"}, roots,
+	)
+	if err != nil || !verified {
+		t.Fatalf("%s: immutable temporary-index tree rejected=%v err=%v", reviewDocsOnlyMarker, verified, err)
 	}
 
 	if err := os.MkdirAll(filepath.Join(workspace, "internal", "cli"), 0o700); err != nil {
