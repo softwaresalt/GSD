@@ -229,13 +229,230 @@ func TestReviewRecordCycleCommand(t *testing.T) {
 	}
 }
 
+func TestReviewRecordCycleWritesCONTINUEAndPlannerGates(t *testing.T) {
+	workspace := t.TempDir()
+	yes := true
+	head := strings.Repeat("c", 40)
+	receipt := ops.ReviewCycleReceipt{
+		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+		ShipmentID:          "254-S",
+		SubjectID:           "247.002-T",
+		BaseOID:             strings.Repeat("a", 40),
+		Cycle1HeadOID:       strings.Repeat("b", 40),
+		DistinctModelRoutes: 3,
+		BudgetInput: &ops.ReviewFixCycleInput{
+			ShipmentID:         "254-S",
+			SubjectID:          "247.002-T",
+			HeadOID:            head,
+			AncestorHeadOID:    strings.Repeat("b", 40),
+			ReviewPass:         1,
+			FixCyclesCompleted: 0,
+			OpenP0P1:           1,
+			OwnedPaths: []string{
+				"internal/ops/reviewfixdag.go",
+			},
+			BranchDiffPaths: []string{"internal/ops/reviewfixdag.go"},
+			Findings: []ops.ReviewFixCycleFinding{{
+				ID:                     "P1-budget",
+				Severity:               "P1",
+				C1InScope:              &yes,
+				Path:                   "internal/ops/reviewfixdag.go",
+				BehavioralOrTestImpact: true,
+			}},
+		},
+	}
+	raw, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReviewCLIInput(t, workspace, "receipt.json", string(raw))
+
+	var stdout, stderr strings.Builder
+	if rc := runReview([]string{
+		"record-cycle",
+		"--shipment", "254-S",
+		"--input-json", "receipt.json",
+		"--workspace", workspace,
+		"--format", "json",
+	}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("247.002-T:record-cycle rc=%d stderr=%q", rc, stderr.String())
+	}
+
+	fixInput := struct {
+		ShipmentID string                 `json:"shipment_id"`
+		SubjectID  string                 `json:"subject_id"`
+		HeadOID    string                 `json:"head_oid"`
+		ReviewPass int                    `json:"review_pass"`
+		Findings   []ops.ReviewFixFinding `json:"findings"`
+	}{
+		ShipmentID: "254-S",
+		SubjectID:  "247.002-T",
+		HeadOID:    head,
+		ReviewPass: 1,
+		Findings: []ops.ReviewFixFinding{{
+			ID:         "P1-budget",
+			Severity:   "P1",
+			C1InScope:  &yes,
+			OwnedPaths: []string{"internal/ops/reviewfixdag.go"},
+		}},
+	}
+	raw, err = json.Marshal(fixInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReviewCLIInput(t, workspace, "fixes.json", string(raw))
+	stdout.Reset()
+	stderr.Reset()
+	if rc := runReview([]string{
+		"plan-fixes",
+		"--input-json", "fixes.json",
+		"--workspace", workspace,
+		"--format", "json",
+	}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("247.002-T:matching planner gate rc=%d stderr=%q", rc, stderr.String())
+	}
+	fixInput.HeadOID = strings.Repeat("d", 40)
+	raw, err = json.Marshal(fixInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReviewCLIInput(t, workspace, "stale-fixes.json", string(raw))
+	stdout.Reset()
+	stderr.Reset()
+	if rc := runReview([]string{
+		"plan-fixes",
+		"--input-json", "stale-fixes.json",
+		"--workspace", workspace,
+		"--format", "json",
+	}, &stdout, &stderr); rc == 0 {
+		t.Fatal("247.002-T:stale planner gate unexpectedly passed")
+	}
+}
+
+func TestReviewRecordCycleExtensionGrantAudit(t *testing.T) {
+	workspace := t.TempDir()
+	yes := true
+	head := strings.Repeat("c", 40)
+	grantPath := filepath.Join(".gsd", "runtime", "receipts", "review", "254-S-extension-grant.json")
+	receipt := ops.ReviewCycleReceipt{
+		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+		ShipmentID:          "254-S",
+		SubjectID:           "247.002-T",
+		BaseOID:             strings.Repeat("a", 40),
+		Cycle1HeadOID:       strings.Repeat("b", 40),
+		DistinctModelRoutes: 3,
+		BudgetInput: &ops.ReviewFixCycleInput{
+			ShipmentID:         "254-S",
+			SubjectID:          "247.002-T",
+			HeadOID:            head,
+			AncestorHeadOID:    strings.Repeat("b", 40),
+			ReviewPass:         3,
+			FixCyclesCompleted: 2,
+			OpenP0P1:           1,
+			OwnedPaths:         []string{"internal/ops/reviewfixdag.go"},
+			BranchDiffPaths:    []string{"internal/ops/reviewfixdag.go"},
+			Findings: []ops.ReviewFixCycleFinding{{
+				ID:        "P1-extension",
+				Severity:  "P1",
+				C1InScope: &yes,
+				Path:      "internal/ops/reviewfixdag.go",
+			}},
+		},
+	}
+	grant := ops.ReviewFixCycleExtensionGrant{
+		GrantID:               "grant-247.002-1",
+		ShipmentID:            "254-S",
+		SubjectID:             "247.002-T",
+		HeadOID:               head,
+		AncestorHeadOID:       strings.Repeat("b", 40),
+		ReviewPass:            3,
+		CycleExtensionGranted: 1,
+		FixInScopeIDs:         []string{"P1-extension"},
+		OwnedPaths:            []string{"internal/ops/reviewfixdag.go"},
+		Provenance:            "operator",
+	}
+	grantRaw, err := json.Marshal(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantAbs := filepath.Join(workspace, grantPath)
+	if err := os.MkdirAll(filepath.Dir(grantAbs), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(grantAbs, grantRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	receiptRaw, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReviewCLIInput(t, workspace, "receipt.json", string(receiptRaw))
+
+	var stdout, stderr strings.Builder
+	if rc := runReview([]string{
+		"record-cycle",
+		"--shipment", "254-S",
+		"--input-json", "receipt.json",
+		"--extension-grant-file", grantPath,
+		"--workspace", workspace,
+		"--format", "json",
+	}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("247.002-T:extension grant rc=%d stderr=%q", rc, stderr.String())
+	}
+	stored, err := ops.ReadReviewCycleReceipt(context.Background(), workspace, "254-S")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.BudgetDecisions) != 1 ||
+		stored.BudgetDecisions[0].BudgetStatus != "CONTINUE" ||
+		!stored.BudgetDecisions[0].GrantApplied {
+		t.Fatalf("247.002-T:unexpected extension decision: %#v", stored.BudgetDecisions)
+	}
+	auditRaw, err := os.ReadFile(filepath.Join(workspace, ".gsd", "gates", "remediation-extension-audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(auditRaw, []byte(`"grant_applied":true`)) ||
+		!bytes.Contains(auditRaw, []byte(`"applied_grant_id":"grant-247.002-1"`)) {
+		t.Fatalf("247.002-T:audit record missing grant evidence: %s", auditRaw)
+	}
+}
+
 func TestReviewPlanFixesCommand(t *testing.T) {
 	workspace := t.TempDir()
 	yes := true
+	head := strings.Repeat("c", 40)
+	_, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, "254-S", ops.ReviewCycleReceipt{
+		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+		ShipmentID:          "254-S",
+		SubjectID:           "247.002-T",
+		BaseOID:             strings.Repeat("a", 40),
+		Cycle1HeadOID:       strings.Repeat("b", 40),
+		DistinctModelRoutes: 3,
+		BudgetDecisions: []ops.ReviewCycleBudgetDecision{{
+			ShipmentID:      "254-S",
+			SubjectID:       "247.002-T",
+			HeadOID:         head,
+			AncestorHeadOID: strings.Repeat("b", 40),
+			ReviewPass:      1,
+			BudgetStatus:    "CONTINUE",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	input := struct {
-		Findings []ops.ReviewFixFinding `json:"findings"`
-		Edges    []ops.ImpactEdge       `json:"impact_edges"`
+		ShipmentID string                 `json:"shipment_id"`
+		SubjectID  string                 `json:"subject_id"`
+		HeadOID    string                 `json:"head_oid"`
+		ReviewPass int                    `json:"review_pass"`
+		Findings   []ops.ReviewFixFinding `json:"findings"`
+		Edges      []ops.ImpactEdge       `json:"impact_edges"`
 	}{
+		ShipmentID: "254-S",
+		SubjectID:  "247.002-T",
+		HeadOID:    head,
+		ReviewPass: 1,
 		Findings: []ops.ReviewFixFinding{{
 			ID:         "U4-1",
 			Severity:   "P1",

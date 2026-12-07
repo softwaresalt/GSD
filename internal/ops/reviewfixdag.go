@@ -77,6 +77,10 @@ type ReviewFixFinding struct {
 	OwnedPaths []string `json:"owned_paths"`
 	DependsOn  []string `json:"depends_on,omitempty"`
 	Persona    string   `json:"persona,omitempty"`
+	ShipmentID string   `json:"shipment_id,omitempty"`
+	SubjectID  string   `json:"subject_id,omitempty"`
+	HeadOID    string   `json:"head_oid,omitempty"`
+	ReviewPass int      `json:"review_pass,omitempty"`
 }
 
 // ReviewFixNode is one file-disjoint remediation unit in a Fix-DAG wave.
@@ -125,15 +129,78 @@ type ReviewCycleAttestation struct {
 
 // ReviewCycleReceipt is the durable shipment-scoped review continuity record.
 type ReviewCycleReceipt struct {
-	SchemaVersion       string                   `json:"schema_version"`
-	ShipmentID          string                   `json:"shipment_id"`
-	SubjectID           string                   `json:"subject_id"`
-	BaseOID             string                   `json:"base_oid"`
-	Cycle1HeadOID       string                   `json:"cycle1_head_oid"`
-	DistinctModelRoutes int                      `json:"distinct_model_routes"`
-	RequiredPersonas    []string                 `json:"required_personas,omitempty"`
-	FixCommits          []string                 `json:"fix_commits,omitempty"`
-	Attestations        []ReviewCycleAttestation `json:"attestations,omitempty"`
+	SchemaVersion       string                      `json:"schema_version"`
+	ShipmentID          string                      `json:"shipment_id"`
+	SubjectID           string                      `json:"subject_id"`
+	BaseOID             string                      `json:"base_oid"`
+	Cycle1HeadOID       string                      `json:"cycle1_head_oid"`
+	DistinctModelRoutes int                         `json:"distinct_model_routes"`
+	RequiredPersonas    []string                    `json:"required_personas,omitempty"`
+	FixCommits          []string                    `json:"fix_commits,omitempty"`
+	Attestations        []ReviewCycleAttestation    `json:"attestations,omitempty"`
+	BudgetInput         *ReviewFixCycleInput        `json:"budget_input,omitempty"`
+	BudgetDecisions     []ReviewCycleBudgetDecision `json:"budget_decisions,omitempty"`
+}
+
+// ReviewCycleBudgetDecision is the durable caller-bound budget transition for
+// one review pass.
+type ReviewCycleBudgetDecision struct {
+	ShipmentID             string   `json:"shipment_id"`
+	SubjectID              string   `json:"subject_id"`
+	HeadOID                string   `json:"head_oid"`
+	AncestorHeadOID        string   `json:"ancestor_head_oid"`
+	ReviewPass             int      `json:"review_pass"`
+	BudgetStatus           string   `json:"budget_status"`
+	Warnings               []string `json:"warnings,omitempty"`
+	Signals                []string `json:"signals,omitempty"`
+	FixCyclesCompleted     int      `json:"fix_cycles_completed"`
+	ExtensionsGrantedTotal int      `json:"extensions_granted_total,omitempty"`
+	AppliedGrantID         string   `json:"applied_grant_id,omitempty"`
+	GrantApplied           bool     `json:"grant_applied,omitempty"`
+	AutoDeferredFindingIDs []string `json:"auto_deferred_finding_ids,omitempty"`
+	UnenumeratedInScope    []string `json:"unenumerated_in_scope_p0_p1,omitempty"`
+	ExpansionPaths         []string `json:"expansion_paths,omitempty"`
+}
+
+// AppendReviewCycleBudgetDecision evaluates and records one caller-authenticated
+// budget transition without persisting the input payload as a reusable grant.
+func AppendReviewCycleBudgetDecision(
+	receipt *ReviewCycleReceipt,
+	input ReviewFixCycleInput,
+) (ReviewCycleBudgetDecision, error) {
+	if receipt == nil {
+		return ReviewCycleBudgetDecision{}, errors.New("review receipt: receipt is required")
+	}
+	if input.ShipmentID != receipt.ShipmentID || input.SubjectID != receipt.SubjectID {
+		return ReviewCycleBudgetDecision{}, errors.New("review receipt: budget identity does not match receipt")
+	}
+	if !reviewGovValidFullOID(input.HeadOID) || !reviewGovValidFullOID(input.AncestorHeadOID) {
+		return ReviewCycleBudgetDecision{}, errors.New("review receipt: budget head identities must be full commit OIDs")
+	}
+	decision, err := EvaluateReviewFixCycleBudget(input)
+	if err != nil {
+		return ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: evaluate budget: %w", err)
+	}
+	record := ReviewCycleBudgetDecision{
+		ShipmentID:             input.ShipmentID,
+		SubjectID:              input.SubjectID,
+		HeadOID:                input.HeadOID,
+		AncestorHeadOID:        input.AncestorHeadOID,
+		ReviewPass:             input.ReviewPass,
+		BudgetStatus:           decision.BudgetStatus,
+		Warnings:               append([]string(nil), decision.Warnings...),
+		Signals:                append([]string(nil), decision.Signals...),
+		FixCyclesCompleted:     decision.FixCyclesCompleted,
+		ExtensionsGrantedTotal: decision.ExtensionsGrantedTotal,
+		AppliedGrantID:         decision.AppliedGrantID,
+		GrantApplied:           decision.GrantApplied,
+		AutoDeferredFindingIDs: append([]string(nil), decision.AutoDeferredFindingIDs...),
+		UnenumeratedInScope:    append([]string(nil), decision.UnenumeratedInScopeP0P1...),
+		ExpansionPaths:         append([]string(nil), decision.ExpansionPaths...),
+	}
+	receipt.BudgetInput = nil
+	receipt.BudgetDecisions = append(receipt.BudgetDecisions, record)
+	return record, nil
 }
 
 type reviewerVerdictWire struct {
@@ -525,6 +592,11 @@ func PlanReviewFixes(
 			pathOwners[name] = append(pathOwners[name], finding.ID)
 		}
 	}
+	if len(nodes) > 0 {
+		if err := enforceReviewFixBudgetGate(context.Background(), workspaceRoot, findings); err != nil {
+			return ReviewFixDAG{}, err
+		}
+	}
 	for id := range nodes {
 		for _, dependency := range nodes[id].DependsOn {
 			if _, ok := nodes[dependency]; !ok {
@@ -636,6 +708,80 @@ func PlanReviewFixes(
 		}
 	}
 	return plan, nil
+}
+
+func enforceReviewFixBudgetGate(
+	ctx context.Context,
+	workspaceRoot string,
+	findings []ReviewFixFinding,
+) error {
+	var (
+		shipmentID string
+		subjectID  string
+		headOID    string
+		reviewPass int
+		hasAny     bool
+		missingAny bool
+	)
+	for _, finding := range findings {
+		severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
+		if finding.C1InScope == nil || !*finding.C1InScope || (severity != "P0" && severity != "P1") {
+			continue
+		}
+		identityPresent := strings.TrimSpace(finding.ShipmentID) != "" ||
+			strings.TrimSpace(finding.SubjectID) != "" ||
+			strings.TrimSpace(finding.HeadOID) != "" ||
+			finding.ReviewPass != 0
+		hasAny = hasAny || identityPresent
+		if !identityPresent {
+			missingAny = true
+			continue
+		}
+		if shipmentID == "" {
+			shipmentID = strings.TrimSpace(finding.ShipmentID)
+			subjectID = strings.TrimSpace(finding.SubjectID)
+			headOID = strings.TrimSpace(finding.HeadOID)
+			reviewPass = finding.ReviewPass
+			continue
+		}
+		if shipmentID != strings.TrimSpace(finding.ShipmentID) ||
+			subjectID != strings.TrimSpace(finding.SubjectID) ||
+			headOID != strings.TrimSpace(finding.HeadOID) ||
+			reviewPass != finding.ReviewPass {
+			return errors.New("review fix DAG: budget identity is inconsistent across blocking findings")
+		}
+	}
+	if !hasAny {
+		return nil
+	}
+	if missingAny {
+		return errors.New("review fix DAG: budget identity is missing from one or more blocking findings")
+	}
+	if shipmentID == "" || subjectID == "" || !reviewGovValidFullOID(headOID) || reviewPass < 1 {
+		return errors.New("review fix DAG: complete budget identity is required for blocking findings")
+	}
+	receipt, err := ReadReviewCycleReceipt(ctx, workspaceRoot, shipmentID)
+	if err != nil {
+		return fmt.Errorf("review fix DAG: load budget decision: %w", err)
+	}
+	var latest *ReviewCycleBudgetDecision
+	for index := range receipt.BudgetDecisions {
+		decision := &receipt.BudgetDecisions[index]
+		if decision.SubjectID == subjectID {
+			latest = decision
+		}
+	}
+	if latest == nil {
+		return errors.New("review fix DAG: missing CONTINUE review budget decision")
+	}
+	if latest.ShipmentID != shipmentID || latest.HeadOID != headOID ||
+		latest.ReviewPass != reviewPass {
+		return errors.New("review fix DAG: stale review budget decision")
+	}
+	if latest.BudgetStatus != "CONTINUE" {
+		return fmt.Errorf("review fix DAG: review budget status %s blocks remediation planning", latest.BudgetStatus)
+	}
+	return nil
 }
 
 func addReviewFixDependency(nodes map[string]ReviewFixNode, predecessor, successor string) {
@@ -888,6 +1034,9 @@ func validateReviewCycleReceipt(shipmentID string, receipt ReviewCycleReceipt) e
 	if strings.TrimSpace(receipt.SubjectID) == "" {
 		return errors.New("review receipt: subject_id is required")
 	}
+	if receipt.BudgetInput != nil {
+		return errors.New("review receipt: budget_input is transient and cannot be persisted")
+	}
 	if !reviewGovValidFullOID(receipt.BaseOID) || !reviewGovValidFullOID(receipt.Cycle1HeadOID) {
 		return errors.New("review receipt: base_oid and cycle1_head_oid must be full commit OIDs")
 	}
@@ -941,6 +1090,20 @@ func validateReviewCycleReceipt(shipmentID string, receipt ReviewCycleReceipt) e
 			return errors.New("review receipt: required persona is empty")
 		}
 	}
+	for index, decision := range receipt.BudgetDecisions {
+		if decision.ShipmentID != receipt.ShipmentID ||
+			decision.SubjectID != receipt.SubjectID ||
+			!reviewGovValidFullOID(decision.HeadOID) ||
+			!reviewGovValidFullOID(decision.AncestorHeadOID) ||
+			decision.ReviewPass < 1 {
+			return fmt.Errorf("review receipt: budget decision %d identity is invalid", index)
+		}
+		switch decision.BudgetStatus {
+		case "CONTINUE", "AUTO_DEFER_C2", "REMEDIATION_INTERVIEW_REQUIRED", "DARK_MODE_HALTED":
+		default:
+			return fmt.Errorf("review receipt: budget decision %d status %q is unsupported", index, decision.BudgetStatus)
+		}
+	}
 	return nil
 }
 
@@ -966,6 +1129,11 @@ func validateReviewCycleReceiptContinuity(previous, next ReviewCycleReceipt) err
 		len(previous.Attestations) > 0 &&
 			!reflect.DeepEqual(previous.Attestations, next.Attestations[:len(previous.Attestations)]) {
 		return errors.New("review receipt: update would rewrite attestation continuity")
+	}
+	if len(next.BudgetDecisions) < len(previous.BudgetDecisions) ||
+		len(previous.BudgetDecisions) > 0 &&
+			!reflect.DeepEqual(previous.BudgetDecisions, next.BudgetDecisions[:len(previous.BudgetDecisions)]) {
+		return errors.New("review receipt: update would rewrite budget decision continuity")
 	}
 	return nil
 }
