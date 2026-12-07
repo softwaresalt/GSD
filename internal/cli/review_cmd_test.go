@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -425,9 +426,85 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 		t.Fatalf("%s: docs-only admission rejected: %v", reviewDocsOnlyMarker, err)
 	}
 
+	closure := filepath.Join(workspace, "docs", "closure.md")
+	if err := os.WriteFile(
+		closure,
+		[]byte("---\n\"closure_status\" : READY\ncompaction_status: done\n---\n\n# Closure\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	mustReviewWorkflowGit(t, workspace, "add", ".")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "gate-changing frontmatter")
+	gateHead := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	gateDocsOnly, err := reviewDocsOnlyTierB(workspace, base, gateHead)
+	if err != nil {
+		t.Fatalf("%s: gate-frontmatter authority: %v", reviewDocsOnlyMarker, err)
+	}
+	if gateDocsOnly {
+		t.Fatalf("%s: gate-changing Markdown retained Tier B authority", reviewDocsOnlyMarker)
+	}
+	roots, err := ops.ResolveReviewProseRoots(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := reviewCandidateDocsOnlyTierB(
+		context.Background(), workspace, docsHead, []string{"docs/guide.md"}, roots,
+	)
+	if err != nil || !verified {
+		t.Fatalf("%s: committed candidate docs-only revalidation=%v err=%v", reviewDocsOnlyMarker, verified, err)
+	}
+	verified, err = reviewCandidateDocsOnlyTierB(
+		context.Background(), workspace, gateHead, []string{"docs/guide.md", "docs/closure.md"}, roots,
+	)
+	if err != nil || verified {
+		t.Fatalf("%s: candidate gate frontmatter admitted=%v err=%v", reviewDocsOnlyMarker, verified, err)
+	}
+	if _, err := reviewCandidateDocsOnlyTierB(
+		context.Background(), workspace, "HEAD", []string{"docs/guide.md"}, roots,
+	); err == nil {
+		t.Fatalf("%s: mutable candidate ref admitted", reviewDocsOnlyMarker)
+	}
+	executable := filepath.Join(workspace, "docs", "executable.md")
+	if err := os.WriteFile(executable, []byte("# Executable docs\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustReviewWorkflowGit(t, workspace, "add", "docs/executable.md")
+	mustReviewWorkflowGit(t, workspace, "update-index", "--chmod=+x", "docs/executable.md")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "executable prose")
+	executableHead := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	verified, err = reviewCandidateDocsOnlyTierB(
+		context.Background(), workspace, executableHead, []string{"docs/executable.md"}, roots,
+	)
+	if err != nil || verified {
+		t.Fatalf("%s: executable prose admitted=%v err=%v", reviewDocsOnlyMarker, verified, err)
+	}
+	oversized := filepath.Join(workspace, "docs", "oversized.md")
+	if err := os.WriteFile(oversized, bytes.Repeat([]byte("x"), 4<<20+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustReviewWorkflowGit(t, workspace, "add", "docs/oversized.md")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "oversized prose")
+	oversizedHead := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	if _, err := reviewCandidateDocsOnlyTierB(
+		context.Background(), workspace, oversizedHead, []string{"docs/oversized.md"}, roots,
+	); err == nil || !strings.Contains(err.Error(), "output exceeds limit") {
+		t.Fatalf("%s: oversized blob did not fail bounded read: %v", reviewDocsOnlyMarker, err)
+	}
+	mustReviewWorkflowGit(t, workspace, "rm", "-q", "docs/guide.md")
+	mustReviewWorkflowGit(t, workspace, "commit", "-qm", "delete prose")
+	deletedHead := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	verified, err = reviewCandidateDocsOnlyTierB(
+		context.Background(), workspace, deletedHead, []string{"docs/guide.md"}, roots,
+	)
+	if err != nil || verified {
+		t.Fatalf("%s: deleted prose admitted=%v err=%v", reviewDocsOnlyMarker, verified, err)
+	}
+
 	if err := os.MkdirAll(filepath.Join(workspace, "internal", "cli"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.WriteFile(filepath.Join(workspace, "internal", "cli", "code.go"), []byte("package cli\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -453,6 +530,21 @@ func TestReviewDocsOnlyTierBDerivesFromCommittedTree(t *testing.T) {
 	})
 	if !errors.Is(err, ops.ErrInsufficientAdversarialModels) {
 		t.Fatalf("%s: docs-to-code transition accepted with %v", reviewDocsOnlyMarker, err)
+	}
+}
+
+func TestReviewMachineGateFrontmatter(t *testing.T) {
+	for _, raw := range []string{
+		"---\n\"shipment_id\" : 253-S\n---\n",
+		"---\n'closure_status': READY\n---\n",
+		"---\ninvalid: [\n---\n",
+	} {
+		if !reviewHasMachineGateFrontmatter([]byte(raw)) {
+			t.Fatalf("machine-gate frontmatter not detected: %q", raw)
+		}
+	}
+	if reviewHasMachineGateFrontmatter([]byte("---\ntitle: Guide\n---\n")) {
+		t.Fatal("ordinary prose frontmatter classified as machine-gate evidence")
 	}
 }
 

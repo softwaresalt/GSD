@@ -23,6 +23,7 @@ import (
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/reviewescape"
 	"github.com/softwaresalt/GSD/internal/testgraph"
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -525,8 +526,129 @@ func reviewDocsOnlyTierB(workspace, baseOID, headOID string) (bool, error) {
 		if change.Mode != "100644" || !ops.IsReviewProsePath(change.Path) || tier != ops.ReviewTierSemantic {
 			return false, nil
 		}
+		raw, regular, err := reviewCommittedBlob(ctx, workspace, head, change.Path)
+		if err != nil {
+			return false, err
+		}
+		if !regular || reviewHasMachineGateFrontmatter(raw) {
+			return false, nil
+		}
 	}
 	return true, nil
+}
+
+func reviewCandidateDocsOnlyTierB(
+	ctx context.Context,
+	workspace, candidateOID string,
+	changedFiles []string,
+	roots ops.ReviewProseRootConfig,
+) (bool, error) {
+	if !workflowHex40.MatchString(candidateOID) {
+		return false, errors.New("docs-only Tier B candidate OID must be a full lowercase commit or tree OID")
+	}
+	if len(changedFiles) == 0 {
+		return false, errors.New("docs-only Tier B authority requires changed files")
+	}
+	for _, name := range changedFiles {
+		normalized, err := normalizeWorkflowOwnedPath(name)
+		if err != nil {
+			return false, err
+		}
+		if !ops.IsReviewProsePath(normalized) ||
+			ops.ClassifyReviewFindingTier(roots, ops.ReviewFindingInput{Path: normalized}) != ops.ReviewTierSemantic {
+			return false, nil
+		}
+		raw, regular, err := reviewCommittedBlob(ctx, workspace, candidateOID, normalized)
+		if err != nil {
+			return false, err
+		}
+		if !regular || reviewHasMachineGateFrontmatter(raw) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func reviewCommittedBlob(ctx context.Context, workspace, candidateOID, rel string) ([]byte, bool, error) {
+	entry, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist:      []string{"git"},
+		Argv:           []string{"git", "ls-tree", "-z", candidateOID, "--", rel},
+		Dir:            workspace,
+		Env:            gates.SanitizedGitEnv(),
+		MaxOutputBytes: 4 << 10,
+		WorkspaceRoot:  workspace,
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("inspect candidate docs-only blob %s: %w", rel, err)
+	}
+	if entry.ExitCode != 0 {
+		return nil, false, fmt.Errorf("inspect candidate docs-only blob %s: %s", rel, strings.TrimSpace(string(entry.Stderr)))
+	}
+	record := bytes.TrimSuffix(entry.Stdout, []byte{0})
+	metadata, listedPath, ok := bytes.Cut(record, []byte{'\t'})
+	if !ok || bytes.IndexByte(record, 0) >= 0 || string(listedPath) != rel {
+		return nil, false, nil
+	}
+	fields := bytes.Fields(metadata)
+	if len(fields) != 3 || !workflowHex40.MatchString(string(fields[2])) {
+		return nil, false, fmt.Errorf("inspect candidate docs-only blob %s: malformed ls-tree record", rel)
+	}
+	if string(fields[0]) != "100644" || string(fields[1]) != "blob" {
+		return nil, false, nil
+	}
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist:      []string{"git"},
+		Argv:           []string{"git", "cat-file", "blob", string(fields[2])},
+		Dir:            workspace,
+		Env:            gates.SanitizedGitEnv(),
+		MaxOutputBytes: 4 << 20,
+		WorkspaceRoot:  workspace,
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("read candidate docs-only blob %s: %w", rel, err)
+	}
+	if result.ExitCode != 0 {
+		return nil, false, fmt.Errorf("read candidate docs-only blob %s: %s", rel, strings.TrimSpace(string(result.Stderr)))
+	}
+	return result.Stdout, true, nil
+}
+
+func reviewHasMachineGateFrontmatter(raw []byte) bool {
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+		return false
+	}
+	closing := -1
+	for index, line := range lines[1:] {
+		if strings.TrimSpace(line) == "---" {
+			closing = index + 1
+			break
+		}
+	}
+	if closing < 0 {
+		return true
+	}
+	var frontmatter map[string]any
+	document := strings.Join(lines[1:closing], "\n")
+	if err := yaml.Unmarshal([]byte(document), &frontmatter); err != nil || frontmatter == nil {
+		return true
+	}
+	keys := map[string]bool{
+		"artifact_type": true, "id": true, "shipment_id": true, "feature_id": true,
+		"closure_status": true, "compaction_status": true, "compaction": true,
+		"conditions": true, "verdict": true, "p0_open": true, "p1_open": true,
+		"schema_version": true, "status": true, "archived_status": true,
+		"dependencies": true, "items": true, "attempts": true,
+		"last_code_affecting_head": true, "observed_revision": true,
+		"close_path": true, "close_evidence": true,
+		"closure_mode": true, "merge_commit_sha": true, "merge_commit": true,
+	}
+	for key := range frontmatter {
+		if keys[strings.ToLower(key)] {
+			return true
+		}
+	}
+	return false
 }
 
 func reviewGitMergeBase(ctx context.Context, workspace, leftOID, rightOID string) (string, error) {

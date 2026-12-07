@@ -1610,6 +1610,21 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		input.CallerAuthoritySubjectID = authority.SubjectID
 		input.CallerAuthorityCandidateHead = authority.CandidateHeadOrTreeOID
 		input.ProseRoots = proseRoots
+		if input.CallerAuthorityDocsOnlyTierB {
+			verified, verifyErr := reviewCandidateDocsOnlyTierB(
+				context.Background(),
+				opts.Workspace,
+				authority.CandidateHeadOrTreeOID,
+				authority.ChangedFiles,
+				proseRoots,
+			)
+			if verifyErr != nil {
+				return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, fmt.Errorf("verify docs-only Tier B authority: %w", verifyErr))
+			}
+			if !verified {
+				return efficiencyJSONOrText(stdout, stderr, opts.JSON, nil, errors.New("docs-only Tier B authority does not match the bound committed candidate"))
+			}
+		}
 		if len(input.ChangedFiles) == 0 {
 			input.ChangedFiles = append(append([]string(nil), authority.ChangedFiles...), authority.NeighborFiles...)
 		}
