@@ -39,7 +39,7 @@ Return a JSON array of findings:
     "autofix_class": "safe_auto|gated_auto|manual|advisory",
     "category": "schema-cli-docs-coupling",
     "finding": "Description of the schema / CLI / docs mismatch",
-    "recommendation": "Specific cross-domain update needed to restore coupling"
+    "fix": "Specific cross-domain update needed to restore coupling"
   }
 ]
 ```

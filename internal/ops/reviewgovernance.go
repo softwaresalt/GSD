@@ -132,22 +132,23 @@ type ReviewModelRoute struct {
 
 // ReviewCoverageRequest defines reviewer routes and the candidate read scope.
 type ReviewCoverageRequest struct {
-	Adversarial                  bool               `json:"adversarial,omitempty"`
-	DeclaredDegradation          bool               `json:"declared_degradation,omitempty"`
-	ChangedFiles                 []string           `json:"changed_files,omitempty"`
-	ChangedSincePriorCycle       []string           `json:"changed_since_prior_cycle,omitempty"`
-	NeighborFiles                []string           `json:"neighbor_files,omitempty"`
-	ModelRoutes                  []string           `json:"model_routes,omitempty"`
-	Models                       []string           `json:"models,omitempty"`
-	Personas                     []string           `json:"personas,omitempty"`
-	DistinctModelRoutes          int                `json:"distinct_model_routes,omitempty"`
-	CallerAuthorityModelRoutes   []ReviewModelRoute `json:"-"`
-	CallerAuthorityDegradation   bool               `json:"-"`
-	CallerAuthorityCycle1Proof   *ReviewCycle1Proof `json:"-"`
-	CallerAuthorityDocsOnlyTierB bool               `json:"-"`
-	CallerAuthoritySubjectID     string             `json:"-"`
-	CallerAuthorityCandidateHead string             `json:"-"`
-	Cycle                        int                `json:"cycle"`
+	Adversarial                  bool                  `json:"adversarial,omitempty"`
+	DeclaredDegradation          bool                  `json:"declared_degradation,omitempty"`
+	ChangedFiles                 []string              `json:"changed_files,omitempty"`
+	ChangedSincePriorCycle       []string              `json:"changed_since_prior_cycle,omitempty"`
+	NeighborFiles                []string              `json:"neighbor_files,omitempty"`
+	ModelRoutes                  []string              `json:"model_routes,omitempty"`
+	Models                       []string              `json:"models,omitempty"`
+	Personas                     []string              `json:"personas,omitempty"`
+	DistinctModelRoutes          int                   `json:"distinct_model_routes,omitempty"`
+	CallerAuthorityModelRoutes   []ReviewModelRoute    `json:"-"`
+	CallerAuthorityDegradation   bool                  `json:"-"`
+	CallerAuthorityCycle1Proof   *ReviewCycle1Proof    `json:"-"`
+	CallerAuthorityDocsOnlyTierB bool                  `json:"-"`
+	CallerAuthoritySubjectID     string                `json:"-"`
+	CallerAuthorityCandidateHead string                `json:"-"`
+	ProseRoots                   ReviewProseRootConfig `json:"-"`
+	Cycle                        int                   `json:"cycle"`
 }
 
 // ReviewCoverageAssignment assigns a disjoint read slice to one route/persona.
@@ -384,6 +385,11 @@ func ClassifyReviewFindingTier(roots ReviewProseRootConfig, f ReviewFindingInput
 	}
 	if reviewGovPathInRoot(canonical, roots.ClosureEvidenceRoot) {
 		return ReviewTierBehavioral
+	}
+	lowerExt := path.Ext(lower)
+	lowerBase := path.Base(lower)
+	if lowerExt == ".txt" || lowerBase == "readme" || lowerBase == "changelog" {
+		return ReviewTierSemantic
 	}
 	if !reviewGovIsProseFile(canonical) {
 		return ReviewTierBehavioral
@@ -676,12 +682,20 @@ func validateReviewDocsOnlyTierB(req ReviewCoverageRequest) error {
 		if err != nil {
 			return err
 		}
-		lower := strings.ToLower(canonical[0])
-		if !strings.HasSuffix(lower, ".md") && !strings.HasSuffix(lower, ".markdown") {
+		if !IsReviewProsePath(canonical[0]) ||
+			ClassifyReviewFindingTier(req.ProseRoots, ReviewFindingInput{Path: canonical[0]}) != ReviewTierSemantic {
 			return fmt.Errorf("changed path %q is not documentation", name)
 		}
 	}
 	return nil
+}
+
+// IsReviewProsePath reports whether a path is accepted by the docs-only review producer contract.
+func IsReviewProsePath(name string) bool {
+	lower := strings.ToLower(path.Clean(strings.ReplaceAll(name, `\`, "/")))
+	ext := path.Ext(lower)
+	base := path.Base(lower)
+	return ext == ".md" || ext == ".markdown" || ext == ".txt" || base == "readme" || base == "changelog"
 }
 
 func reviewGovCallerRouteIdentity(route ReviewModelRoute) (string, string, error) {
@@ -1473,7 +1487,7 @@ func reviewGovPathInRoot(target, root string) bool {
 
 func reviewGovIsProseFile(target string) bool {
 	lower := strings.ToLower(target)
-	return strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".markdown")
+	return strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".markdown") || strings.HasSuffix(lower, ".txt")
 }
 
 func isPRBodyTarget(target string) bool {

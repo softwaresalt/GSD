@@ -402,7 +402,7 @@ artifacts:
   - path: ".github/agents/subagents/constitution-reviewer.agent.md"
     primitive: 7
     template: "agents/review/constitution-reviewer.agent.md.tmpl"
-    checksum: "9f2325af9505c85b8383efae8b6413970153c493e8500d3799bd5886f7d2f53c"
+    checksum: "6ebc334558779e8d8eee5007fd09b72b8d0c3de5656c3b57fb49abd7249a4555"
     note: "installed 156-S/148.004-T (U4, 336F3AB7): always-on review persona, resolves the plan-review/SKILL.md L255 DANGLING reference. TIER_1_REASONING_EFFORT='' (unset), TIER_1_PROVIDER='' (unset), TIER_1_FAMILY='gpt-5.6-luna' bound from config.model_routing.tier1. Zero unresolved named placeholders except the closed EXEMPT_OUTPUT_SCHEMA_EXEMPLARS allow-list (D8-D): {{file_path}}, {{line_number}}, {{principle_number}}, each retained verbatim inside a fenced JSON output-schema block. Written LF-only and checksum computed with SHA-256 over the raw LF file bytes. Checksum refreshed 162-S/154.002-T (SHIP-4, 701073F9): completed the principle checklist to add Principle X (Agent Context Efficiency) and Principle XI, carrying its NON-NEGOTIABLE marker verbatim, per .github/instructions/constitution.instructions.md:76-86; template and mirror amended together and re-verified to agree; coverage asserted in tests/test_p007_restore_approval_gate_contract.py."
   - path: ".github/agents/subagents/scope-boundary-auditor.agent.md"
     primitive: 7
@@ -412,7 +412,7 @@ artifacts:
   - path: ".github/agents/subagents/architecture-strategist.agent.md"
     primitive: 7
     template: "agents/review/architecture-strategist.agent.md.tmpl"
-    checksum: "e2c92fde16a9dbe13f4a8e746e4c6c82a6567894e3b76b11d016137cfe924032"
+    checksum: "2335e74bdafb60f70c2429095e34fed1ae217de2dea5fd4bc3fbc9ea03414f94"
     note: "installed 156-S/148.004-T (U4, 336F3AB7): always-on review persona, resolves the plan-review/SKILL.md L255 DANGLING reference. TIER_1_REASONING_EFFORT='' (unset), TIER_1_PROVIDER='' (unset), TIER_1_FAMILY='gpt-5.6-luna' bound from config.model_routing.tier1. Zero unresolved named placeholders except the closed EXEMPT_OUTPUT_SCHEMA_EXEMPLARS allow-list (D8-D): {{file_path}}, each retained verbatim inside a fenced JSON output-schema block. Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/learnings-researcher.agent.md"
     primitive: 7
@@ -432,27 +432,27 @@ artifacts:
   - path: ".github/agents/subagents/security-lens-reviewer.agent.md"
     primitive: 7
     template: "agents/review/security-lens-reviewer.agent.md.tmpl"
-    checksum: "602cf4e86a727648d8c1457c8f7e84f7c18aa4adefffad79ddd19af2d07b6ff3"
+    checksum: "73daf419a677d1cc73076b0dafd86da7d3824713895b8f76ba7213783acb6665"
     note: "installed 156-S/148.005-T (U5, 336F3AB7): security/parity review persona, resolves the plan-review/SKILL.md L255 DANGLING reference. TIER_2_REASONING_EFFORT='' (unset), TIER_2_PROVIDER='' (unset), TIER_2_FAMILY='claude-sonnet-5' bound from config.model_routing.tier2 (legacy string form). Zero unresolved named placeholders (no output-schema exemplars in this template). Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/agent-native-parity-reviewer.agent.md"
     primitive: 7
     template: "agents/review/agent-native-parity-reviewer.agent.md.tmpl"
-    checksum: "1554272a0c29ed8a81d02e5105321e13d172143f6ad84f16d7140e2043317bea"
+    checksum: "7d9cbfe9608ece8b43b24c99afc4ac0d5fd21b5e5bf6dc2fd9e3311689fd782c"
     note: "installed 156-S/148.005-T (U5, 336F3AB7): security/parity review persona, resolves the plan-review/SKILL.md L255 DANGLING reference. TIER_1_REASONING_EFFORT='' (unset), TIER_1_PROVIDER='' (unset), TIER_1_FAMILY='gpt-5.6-luna' bound from config.model_routing.tier1. Zero unresolved named placeholders except the closed EXEMPT_OUTPUT_SCHEMA_EXEMPLARS allow-list (D8-D): {{file_path}}, {{line_number}}. Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/template-integrity-reviewer.agent.md"
     primitive: 7
     template: "agents/review/template-integrity-reviewer.agent.md.tmpl"
-    checksum: "c17b5199cb7569a3f73adbbbd0aac661650cd0620acc81b23c8828e496cd3e79"
+    checksum: "5e59cc27b4db0c64beb0499308790af70cc30cf72678c7cbb8f6ddfbedd8e098"
     note: "installed 156-S/148.006-T (U6, 336F3AB7): domain review persona, resolves the review/SKILL.md L265 DANGLING reference. TIER_1_REASONING_EFFORT='' (unset), TIER_1_PROVIDER='' (unset), TIER_1_FAMILY='gpt-5.6-luna' bound from config.model_routing.tier1. Zero unresolved named placeholders except the closed EXEMPT_OUTPUT_SCHEMA_EXEMPLARS allow-list (D8-D): {{file_path}}, {{line_number}}. Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/evidence-consistency-reviewer.agent.md"
     primitive: 7
     template: "agents/review/evidence-consistency-reviewer.agent.md.tmpl"
-    checksum: "a79a57b7b865a6c4650a6522acb38db1b3bb93b45ca39ac3391fa5ea159f5488"
+    checksum: "4be0d9724c851e3216d04b1b12d5952caebf18851c56a93f4111d714a0998da3"
     note: "refreshed 172-S/164.004-T (164-F): persona trigger universalized from conditional to every-shipment with technology-agnostic wording; rubric points at .github/instructions/shipment-documentation-audit.instructions.md instead of carrying categories; branch-tree-only constraint preserved; checksum over the LF staged blob. Original install: installed 170-S/162.004-T (162-F): evidence-consistency review persona (10-point branch-tree-only checklist from the 2026-09-07 hosted-review taxonomy). TIER_2_REASONING_EFFORT='high', TIER_2_PROVIDER='anthropic', TIER_2_FAMILY='claude-sonnet-5.5', TIER_2_CONTEXT_TIER='long_context' bound from config.model_routing.tier2. Zero unresolved placeholders (no output-schema placeholders). Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/schema-cli-docs-coupling-reviewer.agent.md"
     primitive: 7
     template: "agents/review/schema-cli-docs-coupling-reviewer.agent.md.tmpl"
-    checksum: "d02738519513179b0f79b39ff2d392e1c3954709a5e2e20572f59838bfefd655"
+    checksum: "c00bfbe0bfaa7b4e87e1a0cee24df6579d89b448bd88434ec1a29542153c614f"
     note: "installed 156-S/148.006-T (U6, 336F3AB7): domain review persona, resolves the review/SKILL.md L265 DANGLING reference. TIER_1_REASONING_EFFORT='' (unset), TIER_1_PROVIDER='' (unset), TIER_1_FAMILY='gpt-5.6-luna' bound from config.model_routing.tier1. Zero unresolved named placeholders except the closed EXEMPT_OUTPUT_SCHEMA_EXEMPLARS allow-list (D8-D): {{file_path}}, {{line_number}}. Written LF-only and checksum computed with SHA-256 over the raw LF file bytes."
   - path: ".github/agents/subagents/concurrency-reviewer.agent.md"
     primitive: 7

@@ -518,14 +518,11 @@ func reviewDocsOnlyTierB(workspace, baseOID, headOID string) (bool, error) {
 		return false, nil
 	}
 	for _, change := range changes {
-		ext := strings.ToLower(path.Ext(change.Path))
-		baseName := strings.ToLower(path.Base(change.Path))
-		prose := ext == ".md" || ext == ".txt" || baseName == "readme" || baseName == "changelog"
 		tier := ops.ClassifyReviewFindingTier(
 			roots,
 			ops.ReviewFindingInput{Path: change.Path},
 		)
-		if change.Mode != "100644" || !prose || tier != ops.ReviewTierSemantic {
+		if change.Mode != "100644" || !ops.IsReviewProsePath(change.Path) || tier != ops.ReviewTierSemantic {
 			return false, nil
 		}
 	}

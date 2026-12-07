@@ -37,7 +37,7 @@ Return a JSON array of findings:
     "autofix_class": "safe_auto|gated_auto|manual|advisory",
     "category": "agent-native-parity",
     "finding": "Description of the parity or tool-contract concern",
-    "recommendation": "Specific recommendation for restoring parity or simplifying the tool boundary"
+    "fix": "Specific recommendation for restoring parity or simplifying the tool boundary"
   }
 ]
 ```

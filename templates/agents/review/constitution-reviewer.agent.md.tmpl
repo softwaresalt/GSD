@@ -54,8 +54,8 @@ Return a JSON array of findings:
     "c1_in_scope": true,
     "autofix_class": "safe_auto|gated_auto|manual|advisory",
     "category": "constitution",
-    "principle": "{{principle_number}}",
-    "finding": "Description of the constitutional violation"
+    "finding": "Principle {{principle_number}}: description of the constitutional violation",
+    "fix": "Specific remediation that restores compliance with the cited principle"
   }
 ]
 ```

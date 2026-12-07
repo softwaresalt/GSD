@@ -96,16 +96,28 @@ func TestBuildReviewCoverageMatrixU3ProofDeltaAndDocsOnly(t *testing.T) {
 	})
 
 	t.Run("docs-only Tier B admits two routes", func(t *testing.T) {
-		plan, err := BuildReviewCoverageMatrix(ReviewCoverageRequest{
-			Adversarial:                  true,
-			Cycle:                        1,
-			CallerAuthorityDocsOnlyTierB: true,
-			CallerAuthorityModelRoutes:   routes,
-			ChangedFiles:                 []string{"docs/guide.md"},
-			Personas:                     []string{"Evidence Consistency Reviewer", "rubber-duck"},
-		})
-		if err != nil || !plan.Complete || len(plan.Assignments) != 2 {
-			t.Fatalf("246.003-T:docs-only Tier B plan=%#v err=%v", plan, err)
+		for _, changed := range []string{"docs/guide.md", "docs/guide.markdown", "docs/guide.txt", "README", "CHANGELOG"} {
+			plan, err := BuildReviewCoverageMatrix(ReviewCoverageRequest{
+				Adversarial:                  true,
+				Cycle:                        1,
+				CallerAuthorityDocsOnlyTierB: true,
+				CallerAuthorityModelRoutes:   routes,
+				ChangedFiles:                 []string{changed},
+				Personas:                     []string{"Evidence Consistency Reviewer", "rubber-duck"},
+			})
+			if err != nil || !plan.Complete || len(plan.Assignments) != 2 {
+				t.Fatalf("246.003-T:docs-only Tier B path %q plan=%#v err=%v", changed, plan, err)
+			}
+		}
+	})
+
+	t.Run("docs-only prose producer paths classify semantic", func(t *testing.T) {
+		roots := defaultReviewProseRoots()
+		for _, changed := range []string{"docs/guide.txt", "README", "CHANGELOG", "notes.txt"} {
+			got := ClassifyReviewFindingTier(roots, ReviewFindingInput{Path: changed})
+			if got != ReviewTierSemantic {
+				t.Fatalf("246.003-T: path %q tier=%q, want semantic", changed, got)
+			}
 		}
 	})
 
@@ -120,6 +132,20 @@ func TestBuildReviewCoverageMatrixU3ProofDeltaAndDocsOnly(t *testing.T) {
 		})
 		if !errors.Is(err, ErrInsufficientAdversarialModels) {
 			t.Fatalf("246.003-T:docs-to-code downgrade accepted: %v", err)
+		}
+	})
+
+	t.Run("docs-only Tier B rejects Tier A prose extensions", func(t *testing.T) {
+		_, err := BuildReviewCoverageMatrix(ReviewCoverageRequest{
+			Adversarial:                  true,
+			Cycle:                        1,
+			CallerAuthorityDocsOnlyTierB: true,
+			CallerAuthorityModelRoutes:   routes,
+			ChangedFiles:                 []string{"internal/notes.txt"},
+			Personas:                     []string{"Evidence Consistency Reviewer", "rubber-duck"},
+		})
+		if !errors.Is(err, ErrInsufficientAdversarialModels) {
+			t.Fatalf("246.003-T: Tier A text file admitted: %v", err)
 		}
 	})
 }

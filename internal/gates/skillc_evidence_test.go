@@ -74,6 +74,23 @@ func TestComputeOwnedPathsDigestEntryScopedManifest(t *testing.T) {
 	}
 }
 
+func TestComputeOwnedPathsDigestHandlesOwnedBlobAboveExecOutputCap(t *testing.T) {
+	ws := initSkillCGit(t)
+	writeSkillCFile(t, ws, "large.bin", strings.Repeat("x", 17<<20))
+	gitSkillC(t, ws, "add", "large.bin")
+	gitSkillC(t, ws, "commit", "-m", "large owned blob")
+
+	head := gitSkillC(t, ws, "rev-parse", "HEAD")
+	digest, err := ComputeOwnedPathsDigest(context.Background(), ws, head, []string{"large.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := ComputeOwnedPathsDigest(context.Background(), ws, head, []string{"large.bin"})
+	if err != nil || again != digest {
+		t.Fatalf("large owned blob digest unstable: %q %q %v", digest, again, err)
+	}
+}
+
 func TestComputeOwnedPathsDigestUsesCandidateTemplateVariables(t *testing.T) {
 	ws := initSkillCGit(t)
 	manifest := "schema_version: \"1.1.0\"\nvariables_used:\n  KEEP: stable\n  OTHER: candidate\nartifacts:\n  - path: one.tmpl\n    sha256: aaa\n"

@@ -203,7 +203,7 @@ func ComputeOwnedPathsDigest(ctx context.Context, workspace, commitOrHEAD string
 	sort.Strings(canonical)
 	projection := make([]map[string]string, 0, len(canonical))
 	for _, rel := range canonical {
-		raw, exists, err := gitOwnedBlob(ctx, workspace, commit, rel)
+		objectID, exists, err := gitOwnedObjectID(ctx, workspace, commit, rel)
 		if err != nil {
 			return "", err
 		}
@@ -212,6 +212,10 @@ func ComputeOwnedPathsDigest(ctx context.Context, workspace, commitOrHEAD string
 			continue
 		}
 		if rel == filepath.ToSlash(".gsd/harness-manifest.yaml") {
+			raw, err := gitBlob(ctx, workspace, commit, rel)
+			if err != nil {
+				return "", err
+			}
 			manifestEntry, err := scopedManifest(ctx, workspace, commit, raw, canonical)
 			if err != nil {
 				return "", err
@@ -221,8 +225,7 @@ func ComputeOwnedPathsDigest(ctx context.Context, workspace, commitOrHEAD string
 			projection = append(projection, map[string]string{"path": rel, "sha256": hex.EncodeToString(sum[:])})
 			continue
 		}
-		sum := sha256.Sum256(raw)
-		projection = append(projection, map[string]string{"path": rel, "sha256": hex.EncodeToString(sum[:])})
+		projection = append(projection, map[string]string{"path": rel, "object_id": objectID})
 	}
 	data, _ := json.Marshal(projection)
 	sum := sha256.Sum256(data)
@@ -318,22 +321,23 @@ func gitBlob(ctx context.Context, workspace, commit, rel string) ([]byte, error)
 	return result.Stdout, nil
 }
 
-func gitOwnedBlob(ctx context.Context, workspace, commit, rel string) ([]byte, bool, error) {
+func gitOwnedObjectID(ctx context.Context, workspace, commit, rel string) (string, bool, error) {
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
-		Allowlist: []string{"git"}, Argv: []string{"git", "cat-file", "-e", commit + ":" + rel},
-		Dir: workspace, Env: SanitizeSkillCGitEnv(), WorkspaceRoot: workspace,
+		Allowlist: []string{"git"},
+		Argv:      []string{"git", "rev-parse", "--verify", "--end-of-options", commit + ":" + rel},
+		Dir:       workspace, Env: SanitizeSkillCGitEnv(), WorkspaceRoot: workspace,
 	})
 	if err != nil {
-		return nil, false, err
+		return "", false, err
 	}
 	if result.ExitCode != 0 {
-		return nil, false, nil
+		return "", false, nil
 	}
-	raw, err := gitBlob(ctx, workspace, commit, rel)
-	if err != nil {
-		return nil, false, err
+	objectID := strings.TrimSpace(string(result.Stdout))
+	if !skillCHex40.MatchString(objectID) && !skillCHex64.MatchString(objectID) {
+		return "", false, fmt.Errorf("resolved %s object id is invalid: %q", rel, objectID)
 	}
-	return raw, true, nil
+	return objectID, true, nil
 }
 
 func SanitizeSkillCGitEnv() []string {

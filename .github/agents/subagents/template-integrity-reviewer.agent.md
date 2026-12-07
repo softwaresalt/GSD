@@ -37,7 +37,7 @@ Return a JSON array of findings:
     "autofix_class": "safe_auto|gated_auto|manual|advisory",
     "category": "template-integrity",
     "finding": "Description of the template or installed-artifact integrity defect",
-    "recommendation": "Specific remediation that restores frontmatter, placeholder, markdown, or cross-reference integrity"
+    "fix": "Specific remediation that restores frontmatter, placeholder, markdown, or cross-reference integrity"
   }
 ]
 ```

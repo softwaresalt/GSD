@@ -36,7 +36,7 @@ Return a JSON array of findings:
     "c1_in_scope": true,
     "category": "architecture",
     "finding": "Description of the architectural concern",
-    "recommendation": "Specific recommendation for improvement"
+    "fix": "Specific recommendation for improvement"
   }
 ]
 ```

@@ -1609,6 +1609,7 @@ func runGateReviewGovernance(args []string, stdout, stderr io.Writer) int {
 		input.CallerAuthorityDocsOnlyTierB = authority.DocsOnlyTierB
 		input.CallerAuthoritySubjectID = authority.SubjectID
 		input.CallerAuthorityCandidateHead = authority.CandidateHeadOrTreeOID
+		input.ProseRoots = proseRoots
 		if len(input.ChangedFiles) == 0 {
 			input.ChangedFiles = append(append([]string(nil), authority.ChangedFiles...), authority.NeighborFiles...)
 		}

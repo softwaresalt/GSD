@@ -101,9 +101,8 @@ Return a JSON array of findings:
     "c1_in_scope": true,
     "autofix_class": "safe_auto|gated_auto|manual|advisory",
     "category": "evidence-consistency",
-    "checklist_point": 1,
-    "finding": "Description of the inconsistency, naming both sides of the contradiction",
-    "recommendation": "Specific remediation that makes the evidence graph self-consistent on the branch tree"
+    "finding": "Checklist point 1: description of the inconsistency, naming both sides of the contradiction",
+    "fix": "Specific remediation that makes the evidence graph self-consistent on the branch tree"
   }
 ]
 ```
