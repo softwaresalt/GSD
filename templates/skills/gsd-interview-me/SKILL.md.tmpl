@@ -59,7 +59,7 @@ when the work is a trivial, fully specified change.
   prompts: it resolves to the caller-specified target, or to `inline` when none is
   given.
 * In `mode: remediation`, `max_rounds` is locked to `1`, the only valid
-  `handoff` is `inline`, and the four findings-frontier prompts are `Q1..Q4`.
+  invocation declares `handoff: inline`, and the four findings-frontier prompts are `Q1..Q4`.
 * `dark_factory`: (Optional) `true` only when the operator has used an explicit
   dark-mode trigger or the Orchestrator has already recorded `DARK_MODE_ACTIVE`.
   Defaults to `false`. See **Phase 0**.
