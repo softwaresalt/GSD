@@ -562,6 +562,45 @@ func reviewObjectKind(ctx context.Context, workspace, oid string) (string, error
 	return strings.TrimSpace(string(result.Stdout)), nil
 }
 
+func reviewCandidateDiffPaths(ctx context.Context, workspace, baseOID, candidateOID string) ([]string, error) {
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{"git"},
+		Argv: []string{
+			"git", "--no-optional-locks", "diff-tree", "-r", "--no-commit-id",
+			"--name-only", "-z", "--no-renames", baseOID, candidateOID, "--",
+		},
+		Dir:            workspace,
+		Env:            gates.SanitizedGitEnv(),
+		MaxOutputBytes: 4 << 20,
+		WorkspaceRoot:  workspace,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read docs-only candidate diff: %w", err)
+	}
+	if result.ExitCode != 0 {
+		return nil, fmt.Errorf(
+			"read docs-only candidate diff: git diff-tree exited %d: %s",
+			result.ExitCode,
+			strings.TrimSpace(string(result.Stderr)),
+		)
+	}
+	records := bytes.Split(result.Stdout, []byte{0})
+	paths := make([]string, 0, len(records))
+	for _, record := range records {
+		if len(record) == 0 {
+			continue
+		}
+		normalized, err := normalizeWorkflowOwnedPath(string(record))
+		if err != nil {
+			return nil, fmt.Errorf("read docs-only candidate diff: %w", err)
+		}
+		paths = append(paths, normalized)
+	}
+	paths = uniqueWorkflowStrings(paths)
+	sort.Strings(paths)
+	return paths, nil
+}
+
 func loadReviewProseRootsAtCommit(workspace, commitOID string) (ops.ReviewProseRootConfig, error) {
 	root, err := efficiencyGitWorkspaceRoot(workspace)
 	if err != nil {
@@ -599,6 +638,13 @@ func reviewCandidateDocsOnlyTierB(
 	if candidateKind != "commit" && candidateKind != "tree" {
 		return false, fmt.Errorf("docs-only Tier B candidate OID type is %q, want commit or tree", candidateKind)
 	}
+	baseKind, err := reviewObjectKind(ctx, workspace, baseOID)
+	if err != nil {
+		return false, err
+	}
+	if baseKind != "commit" {
+		return false, fmt.Errorf("docs-only Tier B base OID type is %q, want commit", baseKind)
+	}
 	normalizedChanges := make([]string, 0, len(changedFiles))
 	for _, name := range changedFiles {
 		normalized, err := normalizeWorkflowOwnedPath(name)
@@ -608,24 +654,24 @@ func reviewCandidateDocsOnlyTierB(
 		normalizedChanges = append(normalizedChanges, normalized)
 	}
 	normalizedChanges = uniqueWorkflowStrings(normalizedChanges)
-	if candidateKind == "commit" {
-		changes, err := reviewCommittedChanges(ctx, workspace, baseOID, candidateOID)
+	sort.Strings(normalizedChanges)
+	actualChanges, err := reviewCandidateDiffPaths(ctx, workspace, baseOID, candidateOID)
+	if err != nil {
+		return false, err
+	}
+	if !equalStrings(actualChanges, normalizedChanges) {
+		return false, errors.New("docs-only Tier B changed files do not match the bound candidate diff")
+	}
+	for _, normalized := range actualChanges {
+		if !ops.IsReviewProsePath(normalized) ||
+			ops.ClassifyReviewFindingTier(roots, ops.ReviewFindingInput{Path: normalized}) != ops.ReviewTierSemantic {
+			return false, nil
+		}
+		baseRaw, baseExists, baseRegular, err := reviewCommittedBlobState(ctx, workspace, baseOID, normalized)
 		if err != nil {
 			return false, err
 		}
-		actual := make([]string, 0, len(changes))
-		for _, change := range changes {
-			actual = append(actual, change.Path)
-		}
-		actual = uniqueWorkflowStrings(actual)
-		sort.Strings(normalizedChanges)
-		if !equalStrings(actual, normalizedChanges) {
-			return false, fmt.Errorf("docs-only Tier B changed files do not match the bound commit diff")
-		}
-	}
-	for _, normalized := range normalizedChanges {
-		if !ops.IsReviewProsePath(normalized) ||
-			ops.ClassifyReviewFindingTier(roots, ops.ReviewFindingInput{Path: normalized}) != ops.ReviewTierSemantic {
+		if baseExists && (!baseRegular || reviewHasMachineGateFrontmatter(baseRaw)) {
 			return false, nil
 		}
 		raw, regular, err := reviewCommittedBlob(ctx, workspace, candidateOID, normalized)
@@ -640,6 +686,14 @@ func reviewCandidateDocsOnlyTierB(
 }
 
 func reviewCommittedBlob(ctx context.Context, workspace, candidateOID, rel string) ([]byte, bool, error) {
+	raw, _, regular, err := reviewCommittedBlobState(ctx, workspace, candidateOID, rel)
+	return raw, regular, err
+}
+
+func reviewCommittedBlobState(
+	ctx context.Context,
+	workspace, candidateOID, rel string,
+) ([]byte, bool, bool, error) {
 	entry, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist:      []string{"git"},
 		Argv:           []string{"git", "ls-tree", "-z", candidateOID, "--", rel},
@@ -649,22 +703,22 @@ func reviewCommittedBlob(ctx context.Context, workspace, candidateOID, rel strin
 		WorkspaceRoot:  workspace,
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("inspect candidate docs-only blob %s: %w", rel, err)
+		return nil, false, false, fmt.Errorf("inspect candidate docs-only blob %s: %w", rel, err)
 	}
 	if entry.ExitCode != 0 {
-		return nil, false, fmt.Errorf("inspect candidate docs-only blob %s: %s", rel, strings.TrimSpace(string(entry.Stderr)))
+		return nil, false, false, fmt.Errorf("inspect candidate docs-only blob %s: %s", rel, strings.TrimSpace(string(entry.Stderr)))
 	}
 	record := bytes.TrimSuffix(entry.Stdout, []byte{0})
 	metadata, listedPath, ok := bytes.Cut(record, []byte{'\t'})
 	if !ok || bytes.IndexByte(record, 0) >= 0 || string(listedPath) != rel {
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	fields := bytes.Fields(metadata)
 	if len(fields) != 3 || !workflowHex40.MatchString(string(fields[2])) {
-		return nil, false, fmt.Errorf("inspect candidate docs-only blob %s: malformed ls-tree record", rel)
+		return nil, false, false, fmt.Errorf("inspect candidate docs-only blob %s: malformed ls-tree record", rel)
 	}
 	if string(fields[0]) != "100644" || string(fields[1]) != "blob" {
-		return nil, false, nil
+		return nil, true, false, nil
 	}
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 		Allowlist:      []string{"git"},
@@ -675,12 +729,12 @@ func reviewCommittedBlob(ctx context.Context, workspace, candidateOID, rel strin
 		WorkspaceRoot:  workspace,
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("read candidate docs-only blob %s: %w", rel, err)
+		return nil, true, false, fmt.Errorf("read candidate docs-only blob %s: %w", rel, err)
 	}
 	if result.ExitCode != 0 {
-		return nil, false, fmt.Errorf("read candidate docs-only blob %s: %s", rel, strings.TrimSpace(string(result.Stderr)))
+		return nil, true, false, fmt.Errorf("read candidate docs-only blob %s: %s", rel, strings.TrimSpace(string(result.Stderr)))
 	}
-	return result.Stdout, true, nil
+	return result.Stdout, true, true, nil
 }
 
 func reviewHasMachineGateFrontmatter(raw []byte) bool {

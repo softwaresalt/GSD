@@ -944,6 +944,94 @@ review_manifest: docs/reviews/cli-cadence-review.md
 	})
 }
 
+func TestReviewCandidateDocsOnlyTierBRejectsHiddenImmutableTreeChanges(t *testing.T) {
+	t.Run("hidden code change", func(t *testing.T) {
+		workspace := t.TempDir()
+		mustReviewWorkflowGit(t, workspace, "init", "-q")
+		mustReviewWorkflowGit(t, workspace, "config", "user.email", "test@example.invalid")
+		mustReviewWorkflowGit(t, workspace, "config", "user.name", "Test")
+		if err := os.MkdirAll(filepath.Join(workspace, "docs"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workspace, "docs", "guide.md"), []byte("# Guide\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mustReviewWorkflowGit(t, workspace, "add", ".")
+		mustReviewWorkflowGit(t, workspace, "commit", "-qm", "base")
+		baseOID := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+		if err := os.WriteFile(filepath.Join(workspace, "docs", "guide.md"), []byte("# Updated guide\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(workspace, "internal"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workspace, "internal", "hidden.go"), []byte("package internal\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mustReviewWorkflowGit(t, workspace, "add", ".")
+		treeOID := mustReviewWorkflowGit(t, workspace, "write-tree")
+		roots, err := ops.ConservativeReviewProseRoots(workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		verified, err := reviewCandidateDocsOnlyTierB(
+			context.Background(),
+			workspace,
+			baseOID,
+			treeOID,
+			[]string{"docs/guide.md"},
+			roots,
+		)
+		if err == nil || verified {
+			t.Fatalf("immutable tree with hidden code admitted: verified=%v err=%v", verified, err)
+		}
+	})
+
+	t.Run("removed base gate-read frontmatter", func(t *testing.T) {
+		workspace := t.TempDir()
+		mustReviewWorkflowGit(t, workspace, "init", "-q")
+		mustReviewWorkflowGit(t, workspace, "config", "user.email", "test@example.invalid")
+		mustReviewWorkflowGit(t, workspace, "config", "user.name", "Test")
+		if err := os.MkdirAll(filepath.Join(workspace, "docs"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		closure := filepath.Join(workspace, "docs", "closure.md")
+		if err := os.WriteFile(closure, []byte("---\nclosure_status: READY\n---\n\n# Closure\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mustReviewWorkflowGit(t, workspace, "add", ".")
+		mustReviewWorkflowGit(t, workspace, "commit", "-qm", "base with gate")
+		baseOID := mustReviewWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+		if err := os.WriteFile(closure, []byte("# Closure\n\nGate removed.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mustReviewWorkflowGit(t, workspace, "add", "docs/closure.md")
+		treeOID := mustReviewWorkflowGit(t, workspace, "write-tree")
+		roots, err := ops.ConservativeReviewProseRoots(workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		verified, err := reviewCandidateDocsOnlyTierB(
+			context.Background(),
+			workspace,
+			baseOID,
+			treeOID,
+			[]string{"docs/closure.md"},
+			roots,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if verified {
+			t.Fatal("immutable tree removing base-side gate-read frontmatter was admitted")
+		}
+	})
+}
+
 func TestReviewGovernanceTrustedBootstrap(t *testing.T) {
 	writeJSON := func(t *testing.T, root, name string, value any) string {
 		t.Helper()
