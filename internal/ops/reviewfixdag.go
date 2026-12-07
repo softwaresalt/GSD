@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -226,6 +227,8 @@ func reviewCycleFindingDispositions(
 		disposition := strings.ToUpper(strings.TrimSpace(finding.Disposition))
 		if extensionIDs[finding.ID] {
 			disposition = "GRANT_EXTENSION"
+		} else if disposition == "GRANT_EXTENSION" && !decision.GrantApplied {
+			disposition = "FIX_IN_SCOPE"
 		} else if disposition == "" && finding.C1InScope != nil {
 			if *finding.C1InScope {
 				disposition = "FIX_IN_SCOPE"
@@ -238,22 +241,6 @@ func reviewCycleFindingDispositions(
 		}
 	}
 	return dispositions
-}
-
-// InheritReviewCycleBudgetHistory binds an incoming receipt to budget history
-// that was loaded from the durable receipt surface.
-func InheritReviewCycleBudgetHistory(
-	receipt *ReviewCycleReceipt,
-	persisted ReviewCycleReceipt,
-) error {
-	if receipt == nil {
-		return errors.New("review receipt: receipt is required")
-	}
-	if !reflect.DeepEqual(receipt.BudgetDecisions, persisted.BudgetDecisions) {
-		return errors.New("review receipt: submitted budget history does not match durable state")
-	}
-	receipt.budgetAuthority = len(persisted.BudgetDecisions) > 0
-	return nil
 }
 
 func validateReviewBudgetPriorState(
@@ -921,14 +908,7 @@ func reviewExtensionAuditContains(
 		if err := json.Unmarshal([]byte(line), &item); err != nil {
 			return false, fmt.Errorf("review fix DAG: decode extension audit: %w", err)
 		}
-		candidate := item.Decision
-		if candidate.GrantApplied &&
-			candidate.ShipmentID == decision.ShipmentID &&
-			candidate.SubjectID == decision.SubjectID &&
-			candidate.HeadOID == decision.HeadOID &&
-			candidate.ReviewPass == decision.ReviewPass &&
-			candidate.AppliedGrantID == decision.AppliedGrantID &&
-			candidate.BudgetStatus == "CONTINUE" {
+		if reflect.DeepEqual(item.Decision, decision) {
 			return true, nil
 		}
 	}
@@ -1129,6 +1109,145 @@ func WriteReviewCycleReceipt(
 	return receiptPath, nil
 }
 
+// RecordReviewCycleBudgetTransition evaluates one budget input against durable
+// history and publishes any required audit evidence before exposing the new
+// receipt decision.
+func RecordReviewCycleBudgetTransition(
+	ctx context.Context,
+	workspaceRoot, shipmentID string,
+	receipt ReviewCycleReceipt,
+	input ReviewFixCycleInput,
+) (string, ReviewCycleBudgetDecision, error) {
+	if ctx == nil {
+		return "", ReviewCycleBudgetDecision{}, errors.New("review receipt: context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", ReviewCycleBudgetDecision{}, err
+	}
+	root, receiptDir, receiptPath, relPath, err := reviewReceiptPaths(workspaceRoot, shipmentID)
+	if err != nil {
+		return "", ReviewCycleBudgetDecision{}, err
+	}
+	if err := ensureReviewReceiptDir(root, receiptDir); err != nil {
+		return "", ReviewCycleBudgetDecision{}, err
+	}
+	lockRoot, err := os.OpenRoot(receiptDir)
+	if err != nil {
+		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: open lock root: %w", err)
+	}
+	defer func() { _ = lockRoot.Close() }()
+	lockLeaf := reviewReceiptLockLeaf(root, relPath)
+	release, err := acquireOSLockFileInRoot(lockRoot, lockLeaf)
+	if err != nil {
+		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: acquire lock: %w", err)
+	}
+	defer release()
+
+	previous, readErr := readReviewCycleReceiptLocked(ctx, receiptPath, shipmentID)
+	switch {
+	case readErr == nil:
+		if !reflect.DeepEqual(receipt.BudgetDecisions, previous.BudgetDecisions) {
+			return "", ReviewCycleBudgetDecision{}, errors.New("review receipt: submitted budget history does not match durable state")
+		}
+		receipt.budgetAuthority = len(previous.BudgetDecisions) > 0
+	case errors.Is(readErr, os.ErrNotExist):
+		if len(receipt.BudgetDecisions) != 0 {
+			return "", ReviewCycleBudgetDecision{}, errors.New("review receipt: initial budget decisions must be produced by the evaluator")
+		}
+	default:
+		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: read existing receipt: %w", readErr)
+	}
+	decision, err := AppendReviewCycleBudgetDecision(&receipt, input)
+	if err != nil {
+		return "", ReviewCycleBudgetDecision{}, err
+	}
+	if err := validateReviewCycleReceipt(shipmentID, receipt); err != nil {
+		return "", ReviewCycleBudgetDecision{}, err
+	}
+	if readErr == nil {
+		if err := validateReviewCycleReceiptContinuity(previous, receipt); err != nil {
+			return "", ReviewCycleBudgetDecision{}, err
+		}
+	}
+	if decision.GrantApplied {
+		if err := writeReviewExtensionAudit(root, decision); err != nil {
+			return "", ReviewCycleBudgetDecision{}, err
+		}
+	}
+	raw, err := json.MarshalIndent(receipt, "", "  ")
+	if err != nil {
+		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: marshal: %w", err)
+	}
+	raw = append(raw, '\n')
+	if err := AtomicWriteManagedTextForRelPath(receiptPath, filepath.ToSlash(relPath), raw, 0o644); err != nil {
+		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: write: %w", err)
+	}
+	return receiptPath, decision, nil
+}
+
+type reviewExtensionAuditRecord struct {
+	RecordedAtUTC string                    `json:"recorded_at_utc"`
+	Decision      ReviewCycleBudgetDecision `json:"decision"`
+}
+
+func writeReviewExtensionAudit(root string, decision ReviewCycleBudgetDecision) error {
+	relDir := filepath.Join(".gsd", "gates")
+	auditDir, err := ResolveContainedPath(root, relDir)
+	if err != nil {
+		return fmt.Errorf("review receipt: resolve audit directory: %w", err)
+	}
+	if err := ensureReviewReceiptDir(root, auditDir); err != nil {
+		return fmt.Errorf("review receipt: create audit directory: %w", err)
+	}
+	relPath := filepath.Join(relDir, "remediation-extension-audit.jsonl")
+	auditPath, err := ResolveContainedPath(root, relPath)
+	if err != nil {
+		return fmt.Errorf("review receipt: resolve extension audit: %w", err)
+	}
+	existing := []byte{}
+	if info, statErr := os.Lstat(auditPath); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return errors.New("review receipt: extension audit is not a regular file")
+		}
+		existing, err = os.ReadFile(auditPath)
+		if err != nil {
+			return fmt.Errorf("review receipt: read extension audit: %w", err)
+		}
+		for _, line := range strings.Split(string(existing), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var record reviewExtensionAuditRecord
+			if err := json.Unmarshal([]byte(line), &record); err != nil {
+				return fmt.Errorf("review receipt: decode extension audit: %w", err)
+			}
+			if reflect.DeepEqual(record.Decision, decision) {
+				return nil
+			}
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("review receipt: stat extension audit: %w", statErr)
+	}
+	recordRaw, err := json.Marshal(reviewExtensionAuditRecord{
+		RecordedAtUTC: time.Now().UTC().Format(time.RFC3339Nano),
+		Decision:      decision,
+	})
+	if err != nil {
+		return fmt.Errorf("review receipt: marshal extension audit: %w", err)
+	}
+	updated := append([]byte(nil), existing...)
+	if len(updated) > 0 && updated[len(updated)-1] != '\n' {
+		updated = append(updated, '\n')
+	}
+	updated = append(updated, recordRaw...)
+	updated = append(updated, '\n')
+	if err := AtomicWriteManagedTextForRelPath(auditPath, filepath.ToSlash(relPath), updated, 0o644); err != nil {
+		return fmt.Errorf("review receipt: write extension audit: %w", err)
+	}
+	return nil
+}
+
 // ReadReviewCycleReceipt reloads the shipment's durable review-cycle record.
 func ReadReviewCycleReceipt(
 	ctx context.Context,
@@ -1178,7 +1297,6 @@ func readReviewCycleReceiptLocked(ctx context.Context, receiptPath, shipmentID s
 	if err := validateReviewCycleReceipt(shipmentID, receipt); err != nil {
 		return ReviewCycleReceipt{}, err
 	}
-	receipt.budgetAuthority = len(receipt.BudgetDecisions) > 0
 	return receipt, nil
 }
 

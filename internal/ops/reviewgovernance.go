@@ -194,6 +194,16 @@ func EvaluateReviewFixCycleBudget(in ReviewFixCycleInput) (ReviewFixCycleDecisio
 		if isP0P1 {
 			p0P1Findings++
 		}
+		disposition := strings.ToUpper(strings.TrimSpace(finding.Disposition))
+		if disposition != "" && !reviewGovValidFindingDisposition(disposition) {
+			return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: finding %q disposition %q is unsupported", finding.ID, finding.Disposition)
+		}
+		if *finding.C1InScope && disposition == "DEFER_C2" {
+			return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: in-scope finding %q cannot be deferred C2", finding.ID)
+		}
+		if !*finding.C1InScope && (disposition == "FIX_IN_SCOPE" || disposition == "GRANT_EXTENSION") {
+			return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: out-of-scope finding %q cannot authorize an in-scope disposition", finding.ID)
+		}
 		if *finding.C1InScope {
 			outOfScope = false
 			if isP0P1 {
@@ -202,10 +212,6 @@ func EvaluateReviewFixCycleBudget(in ReviewFixCycleInput) (ReviewFixCycleDecisio
 			continue
 		}
 		autoDeferred = append(autoDeferred, findingID)
-		if finding.Disposition != "" &&
-			!reviewGovValidFindingDisposition(strings.ToUpper(strings.TrimSpace(finding.Disposition))) {
-			return ReviewFixCycleDecision{}, fmt.Errorf("review fix cycle: finding %q disposition %q is unsupported", finding.ID, finding.Disposition)
-		}
 		if severity == "P0" && reviewGovFindingInBranchDiff(finding, branchDiffPaths) {
 			hardNonDeferrable = true
 			outOfScope = false

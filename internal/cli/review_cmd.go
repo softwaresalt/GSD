@@ -295,24 +295,8 @@ func runReviewRecordCycle(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "decode review cycle receipt: %v\n", err)
 		return 1
 	}
-	var budgetDecision *ops.ReviewCycleBudgetDecision
+	var path string
 	if receipt.BudgetInput != nil {
-		persisted, readErr := ops.ReadReviewCycleReceipt(
-			context.Background(), workspace, values["--shipment"],
-		)
-		switch {
-		case readErr == nil:
-			if err := ops.InheritReviewCycleBudgetHistory(&receipt, persisted); err != nil {
-				writef(stderr, "authenticate review cycle budget history: %v\n", err)
-				return 1
-			}
-		case !errors.Is(readErr, os.ErrNotExist):
-			writef(stderr, "read prior review cycle receipt: %v\n", readErr)
-			return 1
-		case len(receipt.BudgetDecisions) != 0:
-			writeln(stderr, "initial budget decisions must be produced by the evaluator")
-			return 1
-		}
 		budgetInput := *receipt.BudgetInput
 		budgetInput.DarkMode = budgetInput.DarkMode || flags["--dark-mode"]
 		if grantPath := values["--extension-grant-file"]; grantPath != "" {
@@ -323,30 +307,34 @@ func runReviewRecordCycle(args []string, stdout, stderr io.Writer) int {
 			}
 			budgetInput.ExtensionGrant = grant
 		}
-		decision, err := ops.AppendReviewCycleBudgetDecision(&receipt, budgetInput)
+		transitionPath, _, err := ops.RecordReviewCycleBudgetTransition(
+			context.Background(),
+			workspace,
+			values["--shipment"],
+			receipt,
+			budgetInput,
+		)
 		if err != nil {
 			writef(stderr, "record review cycle budget: %v\n", err)
 			return 1
 		}
-		budgetDecision = &decision
+		path = transitionPath
+		receipt, err = ops.ReadReviewCycleReceipt(
+			context.Background(), workspace, values["--shipment"],
+		)
+		if err != nil {
+			writef(stderr, "reload review cycle receipt: %v\n", err)
+			return 1
+		}
 	} else if values["--extension-grant-file"] != "" {
 		writeln(stderr, "--extension-grant-file requires budget_input")
 		return 2
-	}
-	if budgetDecision != nil && budgetDecision.GrantApplied {
-		if err := preflightReviewExtensionAudit(workspace); err != nil {
-			writef(stderr, "preflight review extension audit: %v\n", err)
-			return 1
-		}
-	}
-	path, err := reviewRecordCycleCommand(context.Background(), workspace, values["--shipment"], receipt)
-	if err != nil {
-		writef(stderr, "record review cycle: %v\n", err)
-		return 1
-	}
-	if budgetDecision != nil && budgetDecision.GrantApplied {
-		if err := appendReviewExtensionAudit(workspace, *budgetDecision); err != nil {
-			writef(stderr, "append review extension audit: %v\n", err)
+	} else {
+		path, err = reviewRecordCycleCommand(
+			context.Background(), workspace, values["--shipment"], receipt,
+		)
+		if err != nil {
+			writef(stderr, "record review cycle: %v\n", err)
 			return 1
 		}
 	}
@@ -477,83 +465,6 @@ func readReviewExtensionGrant(
 		return nil, fmt.Errorf("decode grant: %w", err)
 	}
 	return &grant, nil
-}
-
-func appendReviewExtensionAudit(
-	workspace string,
-	decision ops.ReviewCycleBudgetDecision,
-) error {
-	auditPath, err := reviewExtensionAuditPath(workspace)
-	if err != nil {
-		return err
-	}
-	record := struct {
-		RecordedAtUTC             string                        `json:"recorded_at_utc"`
-		ReviewCycleBudgetDecision ops.ReviewCycleBudgetDecision `json:"decision"`
-	}{
-		RecordedAtUTC:             time.Now().UTC().Format(time.RFC3339Nano),
-		ReviewCycleBudgetDecision: decision,
-	}
-	raw, err := json.Marshal(record)
-	if err != nil {
-		return fmt.Errorf("marshal extension audit: %w", err)
-	}
-	raw = append(raw, '\n')
-	file, err := os.OpenFile(auditPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
-	if err != nil {
-		return fmt.Errorf("open extension audit: %w", err)
-	}
-	if _, err := file.Write(raw); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("append extension audit: %w", err)
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("sync extension audit: %w", err)
-	}
-	return file.Close()
-}
-
-func preflightReviewExtensionAudit(workspace string) error {
-	auditPath, err := reviewExtensionAuditPath(workspace)
-	if err != nil {
-		return err
-	}
-	file, err := os.OpenFile(auditPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
-	if err != nil {
-		return fmt.Errorf("open extension audit: %w", err)
-	}
-	return file.Close()
-}
-
-func reviewExtensionAuditPath(workspace string) (string, error) {
-	root, err := ops.ResolveContainedPath(workspace, ".")
-	if err != nil {
-		return "", fmt.Errorf("resolve workspace root: %w", err)
-	}
-	auditDir, err := ops.ResolveContainedPath(root, filepath.Join(".gsd", "gates"))
-	if err != nil {
-		return "", fmt.Errorf("resolve audit directory: %w", err)
-	}
-	if err := os.MkdirAll(auditDir, 0o755); err != nil {
-		return "", fmt.Errorf("create audit directory: %w", err)
-	}
-	auditDir, err = ops.ResolveContainedPath(root, auditDir)
-	if err != nil {
-		return "", fmt.Errorf("verify audit directory: %w", err)
-	}
-	auditPath, err := ops.ResolveContainedPath(root, filepath.Join(auditDir, "remediation-extension-audit.jsonl"))
-	if err != nil {
-		return "", fmt.Errorf("resolve audit file: %w", err)
-	}
-	if info, statErr := os.Lstat(auditPath); statErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return "", errors.New("extension audit path is not a regular file")
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return "", fmt.Errorf("stat extension audit: %w", statErr)
-	}
-	return auditPath, nil
 }
 
 func reviewHeadRef(values map[string]string) string {
