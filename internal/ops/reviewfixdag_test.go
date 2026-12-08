@@ -525,6 +525,72 @@ func TestPlanReviewFixesRejectsUnboundBlockingFinding(t *testing.T) {
 	}
 }
 
+func TestPlanReviewFixesAcceptsReceiptBoundEmptyPlan(t *testing.T) {
+	workspace := t.TempDir()
+	receipt := ReviewCycleReceipt{
+		SchemaVersion:       ReviewCycleReceiptSchemaVersion,
+		ShipmentID:          "254-S",
+		SubjectID:           "247.002-T",
+		BaseOID:             strings.Repeat("a", 40),
+		Cycle1HeadOID:       strings.Repeat("b", 40),
+		DistinctModelRoutes: 3,
+	}
+	input := ReviewFixCycleInput{
+		ShipmentID:         receipt.ShipmentID,
+		SubjectID:          receipt.SubjectID,
+		HeadOID:            strings.Repeat("c", 40),
+		AncestorHeadOID:    receipt.Cycle1HeadOID,
+		ReviewPass:         1,
+		FixCyclesCompleted: 0,
+	}
+	if _, err := AppendReviewCycleBudgetDecision(&receipt, input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteReviewCycleReceipt(
+		context.Background(),
+		workspace,
+		receipt.ShipmentID,
+		receipt,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := PlanReviewFixesWithBinding(
+		nil,
+		nil,
+		3,
+		ReviewFixPlanBinding{
+			ShipmentID: receipt.ShipmentID,
+			SubjectID:  receipt.SubjectID,
+			HeadOID:    input.HeadOID,
+			ReviewPass: input.ReviewPass,
+		},
+		workspace,
+	)
+	if err != nil {
+		t.Fatalf("receipt-bound empty plan rejected: %v", err)
+	}
+	if len(plan.Waves) != 0 {
+		t.Fatalf("receipt-bound empty plan contains waves: %#v", plan.Waves)
+	}
+}
+
+func TestPlanReviewFixesAcceptsUnboundNonblockingPlan(t *testing.T) {
+	yes := true
+	plan, err := PlanReviewFixes([]ReviewFixFinding{{
+		ID:         "P2-budget",
+		Severity:   "P2",
+		C1InScope:  &yes,
+		OwnedPaths: []string{"internal/ops/reviewfixdag.go"},
+	}}, nil, 3, t.TempDir())
+	if err != nil {
+		t.Fatalf("unbound nonblocking plan rejected: %v", err)
+	}
+	if len(plan.Waves) != 0 {
+		t.Fatalf("nonblocking plan contains waves: %#v", plan.Waves)
+	}
+}
+
 func TestPlanReviewFixesRejectsPartiallyBoundBlockingFinding(t *testing.T) {
 	yes := true
 	_, err := PlanReviewFixes([]ReviewFixFinding{

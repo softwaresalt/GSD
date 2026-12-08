@@ -312,6 +312,45 @@ func TestReviewRecordCycleWritesCONTINUEAndPlannerGates(t *testing.T) {
 		t.Fatalf("247.002-T:matching planner gate rc=%d stderr=%q", rc, stderr.String())
 	}
 
+	for _, tc := range []struct {
+		name     string
+		findings []ops.ReviewFixFinding
+	}{
+		{name: "empty", findings: nil},
+		{
+			name: "only nonblocking",
+			findings: []ops.ReviewFixFinding{{
+				ID:         "P2-budget",
+				Severity:   "P2",
+				C1InScope:  &yes,
+				OwnedPaths: []string{"internal/ops/reviewfixdag.go"},
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			omitted := fixInput
+			omitted.Findings = tc.findings
+			raw, err := json.Marshal(omitted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeReviewCLIInput(t, workspace, "omitted-fixes.json", string(raw))
+			stdout.Reset()
+			stderr.Reset()
+			if rc := runReview([]string{
+				"plan-fixes",
+				"--input-json", "omitted-fixes.json",
+				"--workspace", workspace,
+				"--format", "json",
+			}, &stdout, &stderr); rc == 0 {
+				t.Fatal("planner accepted a plan that omitted CONTINUE blocking findings")
+			}
+			if !strings.Contains(stderr.String(), "do not exactly match") {
+				t.Fatalf("planner did not validate the bound CONTINUE finding set: %q", stderr.String())
+			}
+		})
+	}
+
 	wrongPaths := fixInput
 	wrongPaths.Findings = append([]ops.ReviewFixFinding(nil), fixInput.Findings...)
 	wrongPaths.Findings[0].OwnedPaths = []string{"internal/cli/review_cmd.go"}

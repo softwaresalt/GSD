@@ -374,18 +374,10 @@ func runReviewPlanFixes(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "decode review fix input: %v\n", err)
 		return 1
 	}
-	blocking := false
-	for index := range input.Findings {
-		finding := &input.Findings[index]
-		if finding.C1InScope != nil && *finding.C1InScope &&
-			(finding.Severity == "P0" || finding.Severity == "P1") {
-			blocking = true
-		}
-	}
-	if blocking && (strings.TrimSpace(input.ShipmentID) == "" ||
+	if strings.TrimSpace(input.ShipmentID) == "" ||
 		strings.TrimSpace(input.SubjectID) == "" ||
-		strings.TrimSpace(input.HeadOID) == "" || input.ReviewPass < 1) {
-		writeln(stderr, "review plan-fixes requires shipment_id, subject_id, head_oid, and review_pass for blocking findings")
+		strings.TrimSpace(input.HeadOID) == "" || input.ReviewPass < 1 {
+		writeln(stderr, "review plan-fixes requires shipment_id, subject_id, head_oid, and review_pass")
 		return 1
 	}
 	for index := range input.Findings {
@@ -394,7 +386,18 @@ func runReviewPlanFixes(args []string, stdout, stderr io.Writer) int {
 		input.Findings[index].HeadOID = input.HeadOID
 		input.Findings[index].ReviewPass = input.ReviewPass
 	}
-	plan, err := reviewPlanFixesCommand(input.Findings, input.ImpactEdges, maxWorkers, workspace)
+	plan, err := reviewPlanFixesCommand(
+		input.Findings,
+		input.ImpactEdges,
+		maxWorkers,
+		ops.ReviewFixPlanBinding{
+			ShipmentID: input.ShipmentID,
+			SubjectID:  input.SubjectID,
+			HeadOID:    input.HeadOID,
+			ReviewPass: input.ReviewPass,
+		},
+		workspace,
+	)
 	if err != nil {
 		writef(stderr, "plan review fixes: %v\n", err)
 		return 1
@@ -526,9 +529,16 @@ func reviewPlanFixesCommand(
 	findings []ops.ReviewFixFinding,
 	impactEdges []ops.ImpactEdge,
 	maxWorkers int,
+	binding ops.ReviewFixPlanBinding,
 	workspaceRoots ...string,
 ) (ops.ReviewFixDAG, error) {
-	return ops.PlanReviewFixes(findings, impactEdges, maxWorkers, workspaceRoots...)
+	return ops.PlanReviewFixesWithBinding(
+		findings,
+		impactEdges,
+		maxWorkers,
+		binding,
+		workspaceRoots...,
+	)
 }
 
 func reviewCycle1Proof(

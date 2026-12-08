@@ -84,6 +84,15 @@ type ReviewFixFinding struct {
 	ReviewPass int      `json:"review_pass,omitempty"`
 }
 
+// ReviewFixPlanBinding identifies the durable CONTINUE receipt that authorizes
+// one remediation plan.
+type ReviewFixPlanBinding struct {
+	ShipmentID string `json:"shipment_id"`
+	SubjectID  string `json:"subject_id"`
+	HeadOID    string `json:"head_oid"`
+	ReviewPass int    `json:"review_pass"`
+}
+
 // ReviewFixNode is one file-disjoint remediation unit in a Fix-DAG wave.
 type ReviewFixNode struct {
 	ID         string   `json:"id"`
@@ -667,6 +676,34 @@ func PlanReviewFixes(
 	maxWorkers int,
 	workspaceRoots ...string,
 ) (ReviewFixDAG, error) {
+	return planReviewFixes(
+		findings,
+		impactEdges,
+		maxWorkers,
+		ReviewFixPlanBinding{},
+		workspaceRoots...,
+	)
+}
+
+// PlanReviewFixesWithBinding validates a remediation plan even when it contains
+// no blocking findings, using caller-authoritative receipt identity.
+func PlanReviewFixesWithBinding(
+	findings []ReviewFixFinding,
+	impactEdges []ImpactEdge,
+	maxWorkers int,
+	binding ReviewFixPlanBinding,
+	workspaceRoots ...string,
+) (ReviewFixDAG, error) {
+	return planReviewFixes(findings, impactEdges, maxWorkers, binding, workspaceRoots...)
+}
+
+func planReviewFixes(
+	findings []ReviewFixFinding,
+	impactEdges []ImpactEdge,
+	maxWorkers int,
+	binding ReviewFixPlanBinding,
+	workspaceRoots ...string,
+) (ReviewFixDAG, error) {
 	if maxWorkers == 0 {
 		maxWorkers = 3
 	}
@@ -730,10 +767,8 @@ func PlanReviewFixes(
 			pathOwners[name] = append(pathOwners[name], finding.ID)
 		}
 	}
-	if len(nodes) > 0 {
-		if err := enforceReviewFixBudgetGate(context.Background(), workspaceRoot, findings); err != nil {
-			return ReviewFixDAG{}, err
-		}
+	if err := enforceReviewFixBudgetGate(context.Background(), workspaceRoot, binding, findings); err != nil {
+		return ReviewFixDAG{}, err
 	}
 	for id := range nodes {
 		for _, dependency := range nodes[id].DependsOn {
@@ -851,8 +886,25 @@ func PlanReviewFixes(
 func enforceReviewFixBudgetGate(
 	ctx context.Context,
 	workspaceRoot string,
+	binding ReviewFixPlanBinding,
 	findings []ReviewFixFinding,
 ) error {
+	needsBudgetBinding := binding.ShipmentID != "" || binding.SubjectID != "" ||
+		binding.HeadOID != "" || binding.ReviewPass != 0
+	if !needsBudgetBinding {
+		for _, finding := range findings {
+			severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
+			if finding.C1InScope != nil && *finding.C1InScope &&
+				(severity == "P0" || severity == "P1") {
+				needsBudgetBinding = true
+				break
+			}
+		}
+	}
+	if !needsBudgetBinding {
+		return nil
+	}
+
 	var (
 		shipmentID string
 		subjectID  string
@@ -861,15 +913,43 @@ func enforceReviewFixBudgetGate(
 		hasAny     bool
 		missingAny bool
 	)
+	binding.ShipmentID = strings.TrimSpace(binding.ShipmentID)
+	binding.SubjectID = strings.TrimSpace(binding.SubjectID)
+	binding.HeadOID = strings.TrimSpace(binding.HeadOID)
+	bindingAny := binding.ShipmentID != "" || binding.SubjectID != "" ||
+		binding.HeadOID != "" || binding.ReviewPass != 0
+	bindingComplete := binding.ShipmentID != "" && binding.SubjectID != "" &&
+		binding.HeadOID != "" && binding.ReviewPass > 0
+	if bindingAny && !bindingComplete {
+		return errors.New("review fix DAG: complete caller budget identity is required")
+	}
+	if bindingComplete {
+		shipmentID = binding.ShipmentID
+		subjectID = binding.SubjectID
+		headOID = binding.HeadOID
+		reviewPass = binding.ReviewPass
+		hasAny = true
+	}
 	for _, finding := range findings {
 		severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
-		if finding.C1InScope == nil || !*finding.C1InScope || (severity != "P0" && severity != "P1") {
+		if finding.C1InScope == nil || !*finding.C1InScope ||
+			(severity != "P0" && severity != "P1") {
 			continue
 		}
+		identityAny := strings.TrimSpace(finding.ShipmentID) != "" ||
+			strings.TrimSpace(finding.SubjectID) != "" ||
+			strings.TrimSpace(finding.HeadOID) != "" ||
+			finding.ReviewPass != 0
 		identityComplete := strings.TrimSpace(finding.ShipmentID) != "" &&
 			strings.TrimSpace(finding.SubjectID) != "" &&
 			strings.TrimSpace(finding.HeadOID) != "" &&
 			finding.ReviewPass > 0
+		if !identityAny {
+			if !bindingComplete {
+				missingAny = true
+			}
+			continue
+		}
 		hasAny = hasAny || identityComplete
 		if !identityComplete {
 			missingAny = true
