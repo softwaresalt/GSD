@@ -17,7 +17,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -308,6 +307,13 @@ func validateReviewBudgetPriorState(
 			return errors.New("review receipt: first budget transition contains unowned prior state")
 		}
 		return nil
+	}
+	for _, decision := range decisions {
+		if decision.SubjectID == input.SubjectID &&
+			decision.HeadOID == input.HeadOID &&
+			decision.ReviewPass == input.ReviewPass {
+			return errors.New("review receipt: immutable budget decision already exists for this subject, head, and review pass")
+		}
 	}
 	last := decisions[len(decisions)-1]
 	if input.PreviousReviewPass != last.ReviewPass ||
@@ -1303,14 +1309,35 @@ func writeReviewExtensionAudit(root string, decision ReviewCycleBudgetDecision) 
 	if err := ensureReviewReceiptDir(root, auditDir); err != nil {
 		return fmt.Errorf("review receipt: create audit directory: %w", err)
 	}
-	auditRoot, err := os.OpenRoot(auditDir)
+	lockRelDir := filepath.Join(".gsd", "runtime", "locks")
+	lockDir, err := ResolveContainedPath(root, lockRelDir)
+	if err != nil {
+		return fmt.Errorf("review receipt: resolve extension audit lock directory: %w", err)
+	}
+	if err := ensureReviewReceiptDir(root, lockDir); err != nil {
+		return fmt.Errorf("review receipt: create extension audit lock directory: %w", err)
+	}
+	auditRoot, err := os.OpenRoot(lockDir)
 	if err != nil {
 		return fmt.Errorf("review receipt: open extension audit lock root: %w", err)
 	}
 	defer func() { _ = auditRoot.Close() }()
-	release, err := acquireReviewExtensionAuditLock(auditRoot, "remediation-extension-audit.lock")
-	if err != nil {
-		return err
+	var release func()
+	for attempt := 0; attempt < 500; attempt++ {
+		release, err = acquirePersistentOSLockFileInRoot(
+			auditRoot,
+			"remediation-extension-audit.lock",
+		)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, ErrRecordingActive) {
+			return fmt.Errorf("review receipt: acquire extension audit lock: %w", err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if release == nil {
+		return fmt.Errorf("review receipt: acquire extension audit lock: %w", ErrRecordingActive)
 	}
 	defer release()
 	relPath := filepath.Join(relDir, "remediation-extension-audit.jsonl")
@@ -1360,52 +1387,6 @@ func writeReviewExtensionAudit(root string, decision ReviewCycleBudgetDecision) 
 		return fmt.Errorf("review receipt: write extension audit: %w", err)
 	}
 	return nil
-}
-
-func acquireReviewExtensionAuditLock(
-	dirRoot *os.Root,
-	lockLeaf string,
-) (func(), error) {
-	if dirRoot == nil {
-		return nil, fmt.Errorf("review receipt: acquire extension audit lock: nil root")
-	}
-	for attempt := 0; attempt < 500; attempt++ {
-		lockFile, err := dirRoot.OpenFile(
-			lockLeaf,
-			os.O_CREATE|os.O_EXCL|os.O_RDWR,
-			0o600,
-		)
-		if err == nil {
-			info, statErr := lockFile.Stat()
-			inspectErr := InspectRegularSingleLinkFile(lockFile)
-			closeErr := lockFile.Close()
-			switch {
-			case statErr != nil:
-				_ = dirRoot.Remove(lockLeaf)
-				return nil, fmt.Errorf("review receipt: stat extension audit lock: %w", statErr)
-			case inspectErr != nil:
-				_ = dirRoot.Remove(lockLeaf)
-				return nil, fmt.Errorf("review receipt: inspect extension audit lock: %w", inspectErr)
-			case closeErr != nil:
-				_ = dirRoot.Remove(lockLeaf)
-				return nil, fmt.Errorf("review receipt: close extension audit lock: %w", closeErr)
-			}
-			var releaseOnce sync.Once
-			return func() {
-				releaseOnce.Do(func() {
-					current, statErr := dirRoot.Lstat(lockLeaf)
-					if statErr == nil && os.SameFile(info, current) {
-						_ = dirRoot.Remove(lockLeaf)
-					}
-				})
-			}, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("review receipt: create extension audit lock: %w", err)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	return nil, fmt.Errorf("review receipt: acquire extension audit lock: %w", ErrRecordingActive)
 }
 
 // ReadReviewCycleReceipt reloads the shipment's durable review-cycle record.

@@ -572,6 +572,36 @@ func TestAppendReviewCycleBudgetDecisionRequiresDurablePriorState(t *testing.T) 
 	}
 }
 
+func TestAppendReviewCycleBudgetDecisionRejectsDuplicatePassBinding(t *testing.T) {
+	receipt := ops.ReviewCycleReceipt{
+		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+		ShipmentID:          "254-S",
+		SubjectID:           "247.002-T",
+		BaseOID:             strings.Repeat("a", 40),
+		Cycle1HeadOID:       strings.Repeat("b", 40),
+		DistinctModelRoutes: 3,
+	}
+	head := strings.Repeat("c", 40)
+	input := ops.ReviewFixCycleInput{
+		ShipmentID:         "254-S",
+		SubjectID:          "247.002-T",
+		HeadOID:            head,
+		AncestorHeadOID:    strings.Repeat("b", 40),
+		ReviewPass:         1,
+		FixCyclesCompleted: 0,
+	}
+	if _, err := ops.AppendReviewCycleBudgetDecision(&receipt, input); err != nil {
+		t.Fatal(err)
+	}
+	input.PreviousReviewPass = 1
+	input.PreviousFixCyclesCompleted = 0
+	input.PreviousBudgetStatus = receipt.BudgetDecisions[0].BudgetStatus
+	if _, err := ops.AppendReviewCycleBudgetDecision(&receipt, input); err == nil ||
+		!strings.Contains(err.Error(), "immutable budget decision already exists") {
+		t.Fatalf("duplicate subject/head/pass binding was accepted: %v", err)
+	}
+}
+
 func TestReviewPlanFixesCommand(t *testing.T) {
 	workspace := t.TempDir()
 	yes := true
