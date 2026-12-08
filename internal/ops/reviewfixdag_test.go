@@ -57,6 +57,15 @@ func TestReviewExtensionAuditSerializesCrossShipmentWriters(t *testing.T) {
 			GrantApplied:   true,
 			AppliedGrantID: "grant-255",
 		},
+		{
+			ShipmentID:     "256-S",
+			SubjectID:      "249.002-T",
+			HeadOID:        strings.Repeat("c", 40),
+			ReviewPass:     3,
+			BudgetStatus:   "CONTINUE",
+			GrantApplied:   true,
+			AppliedGrantID: "grant-256",
+		},
 	}
 	for _, decision := range decisions {
 		decision := decision
@@ -84,10 +93,10 @@ func TestReviewExtensionAuditSerializesCrossShipmentWriters(t *testing.T) {
 	lines := strings.FieldsFunc(strings.TrimSpace(string(raw)), func(r rune) bool {
 		return r == '\n'
 	})
-	if len(lines) != 2 {
+	if len(lines) != len(decisions) {
 		t.Fatalf("247.002-T:cross-shipment audit lost a committed record: %q", raw)
 	}
-	for _, grantID := range []string{"grant-254", "grant-255"} {
+	for _, grantID := range []string{"grant-254", "grant-255", "grant-256"} {
 		if !bytes.Contains(raw, []byte(grantID)) {
 			t.Fatalf("247.002-T:cross-shipment audit missing %s: %q", grantID, raw)
 		}
@@ -513,6 +522,34 @@ func TestPlanReviewFixesRejectsUnboundBlockingFinding(t *testing.T) {
 	}}, nil, 3, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "CONTINUE budget identity is required") {
 		t.Fatalf("unbound blocking planner input was accepted: %v", err)
+	}
+}
+
+func TestPlanReviewFixesRejectsPartiallyBoundBlockingFinding(t *testing.T) {
+	yes := true
+	_, err := PlanReviewFixes([]ReviewFixFinding{
+		{
+			ID:         "F-1",
+			Severity:   "P1",
+			C1InScope:  &yes,
+			OwnedPaths: []string{"internal/ops/a.go"},
+			SubjectID:  "247.002-T",
+			HeadOID:    strings.Repeat("c", 40),
+			ReviewPass: 1,
+		},
+		{
+			ID:         "F-2",
+			Severity:   "P1",
+			C1InScope:  &yes,
+			OwnedPaths: []string{"internal/ops/b.go"},
+			ShipmentID: "254-S",
+			SubjectID:  "247.002-T",
+			HeadOID:    strings.Repeat("c", 40),
+			ReviewPass: 1,
+		},
+	}, nil, 3, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "identity is missing") {
+		t.Fatalf("partially bound blocking planner input was accepted: %v", err)
 	}
 }
 
