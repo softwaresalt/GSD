@@ -1,15 +1,19 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,7 +40,10 @@ const (
 )
 
 var (
-	workflowTaskPattern = regexp.MustCompile(`^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*-T$`)
+	workflowTaskPattern     = regexp.MustCompile(`^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*-T$`)
+	workflowShipmentPattern = regexp.MustCompile(
+		`^[A-Za-z0-9][A-Za-z0-9._-]*-S$`,
+	)
 	workflowHex40       = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	runCloseBundleFunc  = shipmentclose.RunCloseBundle
 	workflowRunnerNames = []string{
@@ -73,42 +80,60 @@ type workflowRubberDuckReceipt struct {
 }
 
 type workflowPrePRReceipt struct {
-	SchemaVersion     string   `json:"schema_version"`
-	ShipmentID        string   `json:"shipment_id"`
-	HeadSHA           string   `json:"head_sha"`
-	CandidateTree     string   `json:"candidate_tree_sha"`
-	CanonicalRunner   string   `json:"canonical_runner"`
-	TaskIDs           []string `json:"task_ids"`
-	Passed            bool     `json:"passed"`
-	SkippedRubber     bool     `json:"skipped_rubber_duck_check,omitempty"`
-	CreatedAtUTC      string   `json:"created_at_utc"`
-	ShaperTokensSaved int      `json:"shaper_tokens_saved,omitempty"`
-	ToonTokensSaved   int      `json:"toon_tokens_saved,omitempty"`
+	SchemaVersion         string   `json:"schema_version"`
+	ShipmentID            string   `json:"shipment_id"`
+	HeadSHA               string   `json:"head_sha"`
+	CandidateTree         string   `json:"candidate_tree_sha"`
+	CodeTreeDigest        string   `json:"code_tree_digest,omitempty"`
+	MergeBaseSHA          string   `json:"merge_base_sha,omitempty"`
+	CanonicalRunner       string   `json:"canonical_runner"`
+	LinuxCIMode           string   `json:"linux_ci_mode,omitempty"`
+	LinuxCIStatus         string   `json:"linux_ci_status,omitempty"`
+	SkippedRubber         bool     `json:"skipped_rubber_duck_check,omitempty"`
+	OSArchToolFingerprint string   `json:"os_arch_tool_fingerprint,omitempty"`
+	TaskIDs               []string `json:"task_ids"`
+	Passed                bool     `json:"passed"`
+	CreatedAtUTC          string   `json:"created_at_utc"`
+	ShaperTokensSaved     int      `json:"shaper_tokens_saved,omitempty"`
+	ToonTokensSaved       int      `json:"toon_tokens_saved,omitempty"`
+}
+
+type workflowPrePRReuseIdentity struct {
+	ShipmentID            string
+	CandidateHeadSHA      string
+	CodeTreeDigest        string
+	MergeBaseSHA          string
+	CanonicalRunner       string
+	LinuxCIMode           string
+	LinuxCIStatus         string
+	SkippedRubber         bool
+	OSArchToolFingerprint string
 }
 
 type workflowOptions struct {
-	workspace      string
-	shipment       string
-	task           string
-	head           string
-	sessionID      string
-	baseline       string
-	ownedCSV       string
-	baseRef        string
-	sinceRef       string
-	runner         string
-	verdict        string
-	operatorReason string
-	format         string
-	json           bool
-	skipRubber     bool
-	runnerProvided bool
-	p0             int
-	p1             int
-	linuxCI        bool
-	linuxCIFull    bool
-	noLinuxCI      bool
-	requireLinux   bool
+	workspace       string
+	shipment        string
+	task            string
+	head            string
+	sessionID       string
+	baseline        string
+	ownedCSV        string
+	baseRef         string
+	baseRefProvided bool
+	sinceRef        string
+	runner          string
+	verdict         string
+	operatorReason  string
+	format          string
+	json            bool
+	skipRubber      bool
+	runnerProvided  bool
+	p0              int
+	p1              int
+	linuxCI         bool
+	linuxCIFull     bool
+	noLinuxCI       bool
+	requireLinux    bool
 }
 
 // WorkflowUsage is the gsd workflow command help text.
@@ -215,6 +240,7 @@ func parseWorkflowArgs(args []string, allowedBool map[string]bool) (workflowOpti
 	opts.ownedCSV = values["--owned"]
 	if values["--base"] != "" {
 		opts.baseRef = values["--base"]
+		opts.baseRefProvided = true
 	}
 	opts.sinceRef = values["--since"]
 	if values["--runner"] != "" {
@@ -560,6 +586,10 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "workflow pre-pr requires --shipment")
 		return 2
 	}
+	if !workflowShipmentPattern.MatchString(opts.shipment) {
+		writeln(stderr, "workflow pre-pr requires a safe single-token --shipment")
+		return 2
+	}
 	ctx := context.Background()
 	if err := verifyWorkflowSession(ctx, opts.workspace, opts.shipment, opts.sessionID); err != nil {
 		writef(stderr, "session verification: %v\n", err)
@@ -588,6 +618,56 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	head, err := workflowResolveCommit(ctx, opts.workspace, "HEAD")
 	if err != nil {
 		writef(stderr, "resolve HEAD: %v\n", err)
+		return 2
+	}
+	if err := validateWorkflowPrePRReusePrerequisites(
+		ctx, opts.workspace, opts.skipRubber, opts.operatorReason,
+	); err != nil {
+		writef(stderr, "pre-PR reuse prerequisites: %v\n", err)
+		return 2
+	}
+	if opts.skipRubber {
+		audit := map[string]any{
+			"shipment_id": opts.shipment, "head_sha": head, "operator_reason": opts.operatorReason,
+			"created_at_utc": time.Now().UTC().Format(time.RFC3339Nano),
+		}
+		if err := appendWorkflowJSONL(
+			opts.workspace,
+			filepath.Join(".gsd", "gates", "rubber-duck-override-audit.jsonl"),
+			audit,
+		); err != nil {
+			writef(stderr, "audit rubber-duck override: %v\n", err)
+			return 2
+		}
+	}
+	codeTreeDigest, err := computeCodeRelevantTreeDigest(ctx, opts.workspace, head)
+	if err != nil {
+		writef(stderr, "pre-PR code-relevant tree digest: %v\n", err)
+		return 2
+	}
+	mergeBase, err := workflowPrePRMergeBase(ctx, opts.workspace, opts.baseRef, opts.baseRefProvided, head)
+	if err != nil {
+		writef(stderr, "resolve pre-PR merge base: %v\n", err)
+		return 2
+	}
+	linuxMode := workflowPrePRLinuxMode(linuxCI, opts.linuxCIFull)
+	expectedLinuxStatus := "SKIPPED_NOT_REQUESTED"
+	if linuxCI {
+		expectedLinuxStatus = preprci.IsolatedLinuxExecutedPass
+	}
+	identity := workflowPrePRReuseIdentity{
+		ShipmentID:            opts.shipment,
+		CandidateHeadSHA:      head,
+		CodeTreeDigest:        codeTreeDigest,
+		MergeBaseSHA:          mergeBase,
+		CanonicalRunner:       strings.Join(argv, " "),
+		LinuxCIMode:           linuxMode,
+		LinuxCIStatus:         expectedLinuxStatus,
+		SkippedRubber:         opts.skipRubber,
+		OSArchToolFingerprint: workflowPrePROSArchToolFingerprint(argv),
+	}
+	if err := runWorkflowPrePRFastHygiene(ctx, opts.workspace, head, mergeBase); err != nil {
+		writef(stderr, "pre-PR fast hygiene: %v\n", err)
 		return 2
 	}
 	taskIDs := make([]string, 0, len(manifest))
@@ -632,25 +712,51 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		}
 
 	}
+	var reusableReceipt workflowPrePRReceipt
+	receiptErr := readWorkflowJSON(
+		opts.workspace,
+		filepath.Join(".gsd", "runtime", "receipts", "pre-pr", opts.shipment+".json"),
+		&reusableReceipt,
+	)
+	if receiptErr != nil && !os.IsNotExist(receiptErr) {
+		writef(stderr, "read pre-PR receipt: %v\n", receiptErr)
+		return 2
+	}
+	if receiptErr == nil {
+		reusable, reusableErr := workflowPrePRReceiptReusable(
+			ctx, opts.workspace, reusableReceipt, identity,
+		)
+		if reusableErr != nil {
+			writef(stderr, "verify pre-PR receipt reuse: %v\n", reusableErr)
+			return 2
+		}
+		if reusable {
+			currentTree, treeErr := workflowGitOutput(
+				ctx, opts.workspace, "rev-parse", "--verify", head+"^{tree}",
+			)
+			if treeErr != nil {
+				writef(stderr, "resolve reused candidate tree: %v\n", treeErr)
+				return 2
+			}
+			return emitWorkflowValue(map[string]any{
+				"passed":                true,
+				"status":                "PRE_PR_RECEIPT_REUSED",
+				"shipment_id":           opts.shipment,
+				"head_sha":              head,
+				"candidate_tree_sha":    currentTree,
+				"code_tree_digest":      codeTreeDigest,
+				"linux_ci_status":       reusableReceipt.LinuxCIStatus,
+				"canonical_runner":      identity.CanonicalRunner,
+				"output":                "PRE_PR_RECEIPT_REUSED",
+				"fast_hygiene_executed": true,
+			}, opts.format, stdout, stderr)
+		}
+	}
 	linuxStatus := "SKIPPED_NOT_REQUESTED"
 	if linuxCI {
 		linuxStatus, err = runWorkflowLinuxCIWithConfig(ctx, opts.workspace, head, opts.baseRef, opts.linuxCIFull, linuxCfg)
 		if err != nil {
 			return workflowFailure(stderr, "pre-PR Linux CI", err.Error())
-		}
-	}
-	if opts.skipRubber {
-		if strings.TrimSpace(opts.operatorReason) == "" {
-			writeln(stderr, "--skip-rubber-duck-check requires --operator-reason")
-			return 2
-		}
-		audit := map[string]any{
-			"shipment_id": opts.shipment, "head_sha": head, "operator_reason": opts.operatorReason,
-			"created_at_utc": time.Now().UTC().Format(time.RFC3339Nano),
-		}
-		if err := appendWorkflowJSONL(opts.workspace, filepath.Join(".gsd", "gates", "rubber-duck-override-audit.jsonl"), audit); err != nil {
-			writef(stderr, "audit rubber-duck override: %v\n", err)
-			return 2
 		}
 	}
 	execResult, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
@@ -686,8 +792,12 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	}
 	receipt := workflowPrePRReceipt{
 		SchemaVersion: "1.0.0", ShipmentID: opts.shipment, HeadSHA: head, CandidateTree: tree,
-		CanonicalRunner: strings.Join(argv, " "), TaskIDs: taskIDs, Passed: true, SkippedRubber: opts.skipRubber,
-		CreatedAtUTC: time.Now().UTC().Format(time.RFC3339Nano), ShaperTokensSaved: shaperSaved,
+		CodeTreeDigest: codeTreeDigest, MergeBaseSHA: mergeBase,
+		CanonicalRunner: identity.CanonicalRunner, LinuxCIMode: linuxMode,
+		LinuxCIStatus: linuxStatus, SkippedRubber: opts.skipRubber,
+		OSArchToolFingerprint: identity.OSArchToolFingerprint, TaskIDs: taskIDs,
+		Passed: true, CreatedAtUTC: time.Now().UTC().Format(time.RFC3339Nano),
+		ShaperTokensSaved: shaperSaved,
 	}
 	receipt.ToonTokensSaved = workflowTOONSavings(receipt)
 	if err := writeWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "pre-pr", opts.shipment+".json"), receipt); err != nil {
@@ -696,8 +806,8 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	}
 	return emitWorkflowValue(map[string]any{
 		"passed": true, "shipment_id": opts.shipment, "head_sha": head, "candidate_tree_sha": tree,
-		"linux_ci_status":  linuxStatus,
-		"canonical_runner": strings.Join(argv, " "), "output": shaped,
+		"code_tree_digest": codeTreeDigest, "linux_ci_status": linuxStatus,
+		"canonical_runner": identity.CanonicalRunner, "output": shaped,
 	}, opts.format, stdout, stderr)
 }
 
@@ -1209,6 +1319,286 @@ func computeOwnedPathsDigest(workspace, commitOrHEAD string, manifestOwnedPaths 
 	return gates.ComputeOwnedPathsDigest(context.Background(), workspace, commitOrHEAD, paths)
 }
 
+func computeCodeRelevantTreeDigest(ctx context.Context, workspace, head string) (string, error) {
+	resolvedHead, err := workflowResolveCommit(ctx, workspace, head)
+	if err != nil {
+		return "", fmt.Errorf("resolve code-relevant tree head: %w", err)
+	}
+	roots, err := ops.ResolveReviewProseRoots(workspace)
+	if err != nil {
+		return "", fmt.Errorf("resolve code-relevant prose roots: %w", err)
+	}
+	raw, err := workflowGitOutputBytes(
+		ctx, workspace, "ls-tree", "-r", "-z", "--full-tree", resolvedHead,
+	)
+	if err != nil {
+		return "", fmt.Errorf("read code-relevant tree: %w", err)
+	}
+	digest := sha256.New()
+	records := bytes.Split(raw, []byte{0})
+	for _, record := range records {
+		if len(record) == 0 {
+			continue
+		}
+		tab := bytes.IndexByte(record, '\t')
+		if tab < 0 {
+			return "", errors.New("read code-relevant tree: malformed git ls-tree record")
+		}
+		meta := strings.Fields(string(record[:tab]))
+		if len(meta) != 3 {
+			return "", errors.New("read code-relevant tree: malformed git ls-tree metadata")
+		}
+		mode, oid := meta[0], meta[2]
+		rel, err := normalizeWorkflowOwnedPath(string(record[tab+1:]))
+		if err != nil {
+			return "", fmt.Errorf("read code-relevant tree path: %w", err)
+		}
+		if isWorkflowPureProsePath(roots, rel, mode) {
+			continue
+		}
+		_, _ = digest.Write([]byte(mode))
+		_, _ = digest.Write([]byte{0})
+		_, _ = digest.Write([]byte(oid))
+		_, _ = digest.Write([]byte{0})
+		_, _ = digest.Write([]byte(rel))
+		_, _ = digest.Write([]byte{0})
+	}
+	return fmt.Sprintf("%x", digest.Sum(nil)), nil
+}
+
+func validateWorkflowPrePRReusePrerequisites(
+	ctx context.Context, workspace string, skippedRubber bool, operatorReason string,
+) error {
+	if skippedRubber {
+		if err := gates.ValidateOperatorReason(operatorReason); err != nil {
+			return fmt.Errorf("--skip-rubber-duck-check requires a valid --operator-reason: %w", err)
+		}
+	}
+	raw, err := workflowGitOutputBytes(
+		ctx, workspace, "status", "--porcelain=v1", "-z",
+		"--untracked-files=all", "--no-renames",
+	)
+	if err != nil {
+		return fmt.Errorf("check code-relevant working tree: %w", err)
+	}
+	ignored, err := workflowGitOutputBytes(
+		ctx, workspace, "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
+	)
+	if err != nil {
+		return fmt.Errorf("check ignored untracked working tree: %w", err)
+	}
+	roots, err := ops.ResolveReviewProseRoots(workspace)
+	if err != nil {
+		return fmt.Errorf("resolve code-relevant prose roots: %w", err)
+	}
+	paths := make([]string, 0)
+	for _, record := range bytes.Split(raw, []byte{0}) {
+		if len(record) == 0 {
+			continue
+		}
+		if len(record) < 4 || record[2] != ' ' {
+			return errors.New("check code-relevant working tree: malformed git status record")
+		}
+		paths = append(paths, string(record[3:]))
+	}
+	for _, record := range bytes.Split(ignored, []byte{0}) {
+		if len(record) > 0 {
+			paths = append(paths, string(record))
+		}
+	}
+	for _, rawPath := range paths {
+		rel, err := normalizeWorkflowOwnedPath(rawPath)
+		if err != nil {
+			return fmt.Errorf("check code-relevant working tree: %w", err)
+		}
+		mode, err := workflowWorkingTreePathMode(workspace, rel)
+		if err != nil {
+			return fmt.Errorf("check code-relevant working tree: %w", err)
+		}
+		if !isWorkflowCodeTreeExcludedPath(roots, rel, mode) {
+			return fmt.Errorf("code-relevant working tree is dirty: %s", rel)
+		}
+	}
+	return nil
+}
+
+func workflowPrePRReceiptReusable(
+	ctx context.Context,
+	workspace string,
+	receipt workflowPrePRReceipt,
+	identity workflowPrePRReuseIdentity,
+) (bool, error) {
+	if !receipt.Passed ||
+		receipt.SchemaVersion != "1.0.0" ||
+		receipt.ShipmentID != identity.ShipmentID ||
+		receipt.CodeTreeDigest == "" ||
+		receipt.CodeTreeDigest != identity.CodeTreeDigest ||
+		receipt.MergeBaseSHA != identity.MergeBaseSHA ||
+		receipt.CanonicalRunner != identity.CanonicalRunner ||
+		receipt.LinuxCIMode != identity.LinuxCIMode ||
+		receipt.LinuxCIStatus != identity.LinuxCIStatus ||
+		receipt.SkippedRubber != identity.SkippedRubber ||
+		receipt.OSArchToolFingerprint == "" ||
+		receipt.OSArchToolFingerprint != identity.OSArchToolFingerprint {
+		return false, nil
+	}
+	linuxRequired := identity.LinuxCIMode == "linux-ci" ||
+		identity.LinuxCIMode == "linux-ci-full"
+	switch {
+	case linuxRequired:
+		if identity.LinuxCIStatus != preprci.IsolatedLinuxExecutedPass ||
+			receipt.LinuxCIStatus != preprci.IsolatedLinuxExecutedPass {
+			return false, nil
+		}
+	case identity.LinuxCIMode == "disabled":
+		if identity.LinuxCIStatus != "SKIPPED_NOT_REQUESTED" ||
+			receipt.LinuxCIStatus != "SKIPPED_NOT_REQUESTED" {
+			return false, nil
+		}
+	default:
+		return false, nil
+	}
+	return workflowReceiptHeadIsAncestor(
+		ctx, workspace, receipt.HeadSHA, identity.CandidateHeadSHA,
+	), nil
+}
+
+func runWorkflowPrePRFastHygiene(ctx context.Context, workspace, head, mergeBase string) error {
+	generic, err := preprci.RunGenericCIGates(ctx, workspace, mergeBase)
+	if err != nil {
+		return err
+	}
+	if !generic.Pass {
+		return fmt.Errorf("fast pre-PR hygiene failed: %s", strings.Join(generic.Errors, "; "))
+	}
+	rawPaths, err := workflowGitOutputBytes(
+		ctx, workspace, "ls-tree", "-r", "-z", "--name-only", head,
+	)
+	if err != nil {
+		return fmt.Errorf("list fast pre-PR hygiene paths: %w", err)
+	}
+	paths := make([]string, 0)
+	for _, raw := range bytes.Split(rawPaths, []byte{0}) {
+		if len(raw) == 0 {
+			continue
+		}
+		rel, err := normalizeWorkflowOwnedPath(string(raw))
+		if err != nil {
+			return fmt.Errorf("list fast pre-PR hygiene paths: %w", err)
+		}
+		paths = append(paths, rel)
+	}
+	report, err := gates.EvaluateLineEndingPreflightContext(ctx, workspace, paths)
+	if err != nil {
+		return fmt.Errorf("fast pre-PR line-ending check: %w", err)
+	}
+	if report.HasViolations() {
+		return fmt.Errorf(
+			"fast pre-PR line-ending check failed: crlf=%d lone_cr=%d mixed=%d bom=%d missing_eof_newline=%d",
+			report.CRLFCount,
+			report.LoneCRCount,
+			report.MixedNewlineCount,
+			report.BOMCount,
+			report.MissingEOFNewlineCount,
+		)
+	}
+	return nil
+}
+
+func isWorkflowPureProsePath(roots ops.ReviewProseRootConfig, rel, mode string) bool {
+	if mode != "100644" {
+		return false
+	}
+	rel = filepath.ToSlash(rel)
+	lower := strings.ToLower(rel)
+	switch {
+	case rel == "AGENTS.md",
+		strings.HasPrefix(lower, ".github/"),
+		strings.HasPrefix(lower, "templates/"),
+		strings.HasPrefix(lower, "schemas/"),
+		strings.HasPrefix(lower, ".backlogit/"),
+		strings.HasPrefix(lower, ".backlog/"):
+		return false
+	}
+	ext := strings.ToLower(path.Ext(lower))
+	if ext != ".md" && ext != ".txt" {
+		return false
+	}
+	return ops.ClassifyReviewFindingTier(
+		roots, ops.ReviewFindingInput{Path: rel},
+	) == ops.ReviewTierSemantic
+}
+
+func isWorkflowCodeTreeExcludedPath(
+	roots ops.ReviewProseRootConfig, rel, mode string,
+) bool {
+	lower := strings.ToLower(filepath.ToSlash(rel))
+	if strings.HasPrefix(lower, ".gsd/runtime/") ||
+		strings.HasPrefix(lower, ".gsd/gates/") {
+		return true
+	}
+	return isWorkflowPureProsePath(roots, rel, mode)
+}
+
+func workflowWorkingTreePathMode(workspace, rel string) (string, error) {
+	abs, err := ops.ResolveContainedPath(workspace, rel)
+	if err != nil {
+		return "", err
+	}
+	info, statErr := os.Lstat(abs)
+	if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "120000", nil
+	}
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return "", statErr
+	}
+
+	indexRaw, err := workflowGitOutputBytes(
+		context.Background(), workspace, "--literal-pathspecs", "ls-files", "-s", "-z", "--", rel,
+	)
+	if err != nil {
+		return "", err
+	}
+	indexMode := workflowGitEntryMode(indexRaw)
+	if statErr == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+		return "100755", nil
+	}
+	if indexMode != "" {
+		return indexMode, nil
+	}
+	if statErr == nil && info.Mode().IsRegular() {
+		return "100644", nil
+	}
+
+	headRaw, err := workflowGitOutputBytes(
+		context.Background(), workspace, "ls-tree", "-z", "HEAD", "--", rel,
+	)
+	if err != nil {
+		return "", err
+	}
+	if headMode := workflowGitEntryMode(headRaw); headMode != "" {
+		return headMode, nil
+	}
+	return "100644", nil
+}
+
+func workflowGitEntryMode(raw []byte) string {
+	for _, record := range bytes.Split(raw, []byte{0}) {
+		if len(record) == 0 {
+			continue
+		}
+		meta := record
+		if tab := bytes.IndexByte(meta, '\t'); tab >= 0 {
+			meta = meta[:tab]
+		}
+		fields := bytes.Fields(meta)
+		if len(fields) > 0 {
+			return string(fields[0])
+		}
+	}
+	return ""
+}
+
 func boolCount(values ...bool) int {
 	count := 0
 	for _, value := range values {
@@ -1217,6 +1607,70 @@ func boolCount(values ...bool) int {
 		}
 	}
 	return count
+}
+
+func workflowPrePRMergeBase(
+	ctx context.Context,
+	workspace, baseRef string,
+	baseRefProvided bool,
+	head string,
+) (string, error) {
+	mergeBase, err := workflowGitOutput(ctx, workspace, "merge-base", baseRef, head)
+	if err == nil && workflowHex40.MatchString(mergeBase) {
+		return mergeBase, nil
+	}
+	if err == nil {
+		return "", fmt.Errorf("git merge-base did not return one full OID: %q", mergeBase)
+	}
+	if baseRefProvided {
+		return "", err
+	}
+	return head, nil
+}
+
+func workflowPrePRLinuxMode(enabled, full bool) string {
+	if !enabled {
+		return "disabled"
+	}
+	if full {
+		return "linux-ci-full"
+	}
+	return "linux-ci"
+}
+
+func workflowPrePROSArchToolFingerprint(argv []string) string {
+	executable, err := os.Executable()
+	executableState := ""
+	if err != nil {
+		executable = ""
+	} else if info, statErr := os.Stat(executable); statErr == nil {
+		executableState = fmt.Sprintf(
+			"%d:%d", info.Size(), info.ModTime().UnixNano(),
+		)
+	}
+	toolPath := ""
+	toolState := ""
+	if len(argv) > 0 {
+		if resolved, lookErr := exec.LookPath(argv[0]); lookErr == nil {
+			toolPath = resolved
+			if info, statErr := os.Stat(resolved); statErr == nil {
+				toolState = fmt.Sprintf(
+					"%d:%d", info.Size(), info.ModTime().UnixNano(),
+				)
+			}
+		}
+	}
+	values := []string{
+		runtime.GOOS,
+		runtime.GOARCH,
+		executable,
+		executableState,
+		toolPath,
+		toolState,
+		strings.Join(argv, "\x00"),
+	}
+	sum := sha256.Sum256([]byte(strings.Join(values, "\x00")))
+	return fmt.Sprintf("%x", sum[:])
 }
 
 func resolveWorkflowLinuxMode(opts workflowOptions, cfg preprci.PrePRConfig) (bool, bool, error) {

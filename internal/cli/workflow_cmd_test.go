@@ -648,6 +648,253 @@ func TestWorkflowTOONSavingsIsProducerMeasured(t *testing.T) {
 	}
 }
 
+func TestWorkflowPrePRTreeSHAReceiptReuseDigest(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	files := map[string]string{
+		"internal/feature.go":                   "package feature\n",
+		"docs/guide.md":                         "# Guide\n",
+		".github/instructions/harness.md":       "# Harness\n",
+		"templates/agent.md.tmpl":               "# Agent\n",
+		"AGENTS.md":                             "# Agents\n",
+		"schemas/contract.json":                 "{}\n",
+		"docs/closure/evidence/result.json":     "{}\n",
+		".backlogit/queue/shipment-manifest.md": "---\nid: 249-S\n---\n",
+	}
+	for rel, content := range files {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+	baseline := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	original, err := computeCodeRelevantTreeDigest(context.Background(), workspace, baseline)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	writeWorkflowHarnessFile(t, workspace, "docs/guide.md", "# Guide\n\nLater prose.\n")
+	mustWorkflowGit(t, workspace, "add", "docs/guide.md")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "docs-only prose")
+	docsOnly, err := computeCodeRelevantTreeDigest(
+		context.Background(),
+		workspace,
+		mustWorkflowGit(t, workspace, "rev-parse", "HEAD"),
+	)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if docsOnly != original {
+		t.Fatalf("pure-prose docs changed code-relevant digest: %s != %s", docsOnly, original)
+	}
+
+	previous := docsOnly
+	for _, rel := range []string{
+		"internal/feature.go",
+		".github/instructions/harness.md",
+		"templates/agent.md.tmpl",
+		"AGENTS.md",
+		"schemas/contract.json",
+		"docs/closure/evidence/result.json",
+		".backlogit/queue/shipment-manifest.md",
+	} {
+		writeWorkflowHarnessFile(t, workspace, rel, files[rel]+"changed\n")
+		mustWorkflowGit(t, workspace, "add", rel)
+		mustWorkflowGit(t, workspace, "commit", "-qm", "code-relevant "+rel)
+		current, digestErr := computeCodeRelevantTreeDigest(
+			context.Background(),
+			workspace,
+			mustWorkflowGit(t, workspace, "rev-parse", "HEAD"),
+		)
+		if digestErr != nil {
+			t.Fatalf("%v", digestErr)
+		}
+		if current == previous {
+			t.Fatalf("code-relevant path %s did not change digest %s", rel, current)
+		}
+		previous = current
+	}
+
+	mustWorkflowGit(t, workspace, "update-index", "--chmod=+x", "docs/guide.md")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "prose executable mode")
+	executable, err := computeCodeRelevantTreeDigest(
+		context.Background(),
+		workspace,
+		mustWorkflowGit(t, workspace, "rev-parse", "HEAD"),
+	)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if executable == previous {
+		t.Fatal("executable prose mode did not change code-relevant digest")
+	}
+}
+
+func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "internal/feature.go", "package feature\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, true, "",
+	); err == nil {
+		t.Fatal("rubber-duck override without operator reason was accepted")
+	}
+	for _, reason := range []string{"tiny", "line\nbreak"} {
+		if err := validateWorkflowPrePRReusePrerequisites(
+			context.Background(), workspace, true, reason,
+		); err == nil {
+			t.Fatalf("rubber-duck override with invalid operator reason %q was accepted", reason)
+		}
+	}
+	writeWorkflowHarnessFile(t, workspace, "internal/feature.go", "package changed\n")
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err == nil {
+		t.Fatal("dirty code-relevant tree was accepted")
+	}
+	mustWorkflowGit(t, workspace, "add", "internal/feature.go")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "clean tree")
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, true, "bounded local override",
+	); err != nil {
+		t.Fatalf("%v", err)
+	}
+
+	writeWorkflowHarnessFile(t, workspace, ".gitignore",
+		".gsd/runtime/\nignored.go\ndocs/ignored.md\n")
+	mustWorkflowGit(t, workspace, "add", ".gitignore")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "ignore generated and prose paths")
+	writeWorkflowHarnessFile(t, workspace, ".gsd/runtime/state.json", "{}\n")
+	writeWorkflowHarnessFile(t, workspace, "docs/ignored.md", "# Ignored prose\n")
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatalf("ignored runtime or pure-prose state blocked reuse: %v", err)
+	}
+	writeWorkflowHarnessFile(t, workspace, "ignored.go", "package ignored\n")
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err == nil {
+		t.Fatal("ignored untracked code-relevant file was accepted")
+	}
+}
+
+func TestWorkflowPrePRTreeSHAReceiptReuseBinding(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "internal/feature.go", "package feature\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	receipt := workflowPrePRReceipt{
+		SchemaVersion:         "1.0.0",
+		ShipmentID:            "249-S",
+		HeadSHA:               head,
+		CodeTreeDigest:        strings.Repeat("a", 64),
+		MergeBaseSHA:          head,
+		CanonicalRunner:       "go test ./...",
+		LinuxCIMode:           "linux-ci-full",
+		LinuxCIStatus:         preprci.IsolatedLinuxExecutedPass,
+		OSArchToolFingerprint: strings.Repeat("b", 64),
+		Passed:                true,
+	}
+	identity := workflowPrePRReuseIdentity{
+		ShipmentID:            "249-S",
+		CandidateHeadSHA:      head,
+		CodeTreeDigest:        receipt.CodeTreeDigest,
+		MergeBaseSHA:          head,
+		CanonicalRunner:       receipt.CanonicalRunner,
+		LinuxCIMode:           receipt.LinuxCIMode,
+		LinuxCIStatus:         receipt.LinuxCIStatus,
+		OSArchToolFingerprint: receipt.OSArchToolFingerprint,
+	}
+
+	reusable, err := workflowPrePRReceiptReusable(
+		context.Background(), workspace, receipt, identity,
+	)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if !reusable {
+		t.Fatal("matching full execution tuple was not reusable")
+	}
+	receipt.LinuxCIStatus = preprci.IsolatedLinuxUnavailable
+	reusable, err = workflowPrePRReceiptReusable(
+		context.Background(), workspace, receipt, identity,
+	)
+	if err != nil || reusable {
+		t.Fatalf("Linux-unavailable receipt reused: reusable=%v err=%v", reusable, err)
+	}
+	receipt = func() workflowPrePRReceipt {
+		copy := receipt
+		copy.LinuxCIStatus = preprci.IsolatedLinuxExecutedPass
+		copy.LinuxCIMode = "linux-ci"
+		return copy
+	}()
+	reusable, err = workflowPrePRReceiptReusable(
+		context.Background(), workspace, receipt, identity,
+	)
+	if err != nil || reusable {
+		t.Fatalf("Linux full-mode downgrade reused: reusable=%v err=%v", reusable, err)
+	}
+	receipt.LinuxCIMode = identity.LinuxCIMode
+	receipt.SkippedRubber = true
+	reusable, err = workflowPrePRReceiptReusable(
+		context.Background(), workspace, receipt, identity,
+	)
+	if err != nil || reusable {
+		t.Fatalf("rubber-duck downgrade reused: reusable=%v err=%v", reusable, err)
+	}
+}
+
+func TestWorkflowPrePRTreeSHAReceiptReuseFastHygiene(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "README.md", "# First\n\n# Unchanged baseline defect\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+	mergeBase := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	writeWorkflowHarnessFile(t, workspace, "docs/changed.md", "# Valid change\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "valid markdown change")
+	if err := runWorkflowPrePRFastHygiene(
+		context.Background(), workspace, "HEAD", mergeBase,
+	); err != nil {
+		t.Fatalf("%v", err)
+	}
+
+	writeWorkflowHarnessFile(t, workspace, "docs/changed.md", "# First\n\n# Changed markdown defect\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "invalid markdown change")
+	if err := runWorkflowPrePRFastHygiene(
+		context.Background(), workspace, "HEAD", mergeBase,
+	); err == nil {
+		t.Fatal("changed Markdown was not examined by fast hygiene")
+	}
+}
+
+func writeWorkflowHarnessFile(t *testing.T, workspace, rel, content string) {
+	t.Helper()
+	target := filepath.Join(workspace, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWorkflowPrePRReceiptFreshnessAcceptsAncestorWithUnchangedOwnedPaths(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
