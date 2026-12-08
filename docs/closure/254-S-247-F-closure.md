@@ -5,7 +5,7 @@ closure_status: "READY_WITH_CONDITIONS"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: 737521041090cd53e81a99e5364fab9d57e3f6b5
+last_code_affecting_head: d246df425f1af462997a6e29368a9cf7d920203c
 close_path: "cascade"
 close_evidence: docs/closure/evidence/254-S-247-F-close-evidence.json
 conditions:
@@ -28,8 +28,8 @@ Pull request `#127` is the mutable readiness surface; this record does not asser
 that the pull request has merged.
 
 The immutable last code-affecting revision is
-`737521041090cd53e81a99e5364fab9d57e3f6b5`. The flat post-fix delta checks
-reported P0=0 and P1=0 after the local P1 remediation and both in-scope
+`d246df425f1af462997a6e29368a9cf7d920203c`. The flat post-fix delta checks
+reported P0=0 and P1=0 after the local P1 remediation and all three in-scope
 Copilot remediation rounds. Phase 1 CI passed for the draft PR at branch
 revision `9195c2a3b14609436fc11121157fe33f83e2559b`.
 
@@ -56,6 +56,12 @@ The round-2 review-fix commit
 the case-variant inline-grant fix and C4 policy correction passed. The
 intermediate evidence is retained at
 `docs/closure/evidence/254-S-247-F-close-evidence.superseded-45d2bf4a2916e4542cdfa8394f9d572c.json`.
+
+The final review-fix commit
+`d246df425f1af462997a6e29368a9cf7d920203c` reanchored the closure after the
+cross-host continuation prerequisite and test-contract hardening passed. Its
+prior evidence is retained at
+`docs/closure/evidence/254-S-247-F-close-evidence.superseded-d7749a50976b1b96f5110afcc16e9bcc.json`.
 
 No linked deliberation disposition was required. The source stash `64E835D3`
 was already archived and required no further retirement.
