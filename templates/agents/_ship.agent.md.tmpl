@@ -266,6 +266,11 @@ contain, test, stage, or commit while a worker remains live.
 
 Disclose follow-ups and preserve P-014's fail-closed readiness contract.
 
+### Review-Fix Remediation Handoff (`MaxReviewFixCycles = 2`)
+
+`MaxReviewFixCycles = 2`: Cycle-2 halt before Fix 3; unresolved in-scope P0/P1; controller-owned P-013.6 grounding/checkpoint/canonical grant: `gsd-interview-me (mode: remediation; handoff: inline)`; P-010 strictly read-only. P-017 `DARK_MODE_HALTED`/no auto-assume. P-021 C4: `FIX_IN_SCOPE`/`DEFER_C2`/`ACCEPT_RESIDUAL`/`GRANT_EXTENSION`; +1/+2 never expands `owned_paths`. `MAXIMUM_RETRY_THRESHOLD = 3`; `build-feature = 5`; `fix-ci = 5`; `Post-Fix Delta Check` non-consuming.
+
+
 #### Stage-Handback Rule (Stage-owned data-currency gaps)
 
 Record a Stage-owned stale planning-data gap as a **named blocker routed to Stage** in the readiness and follow-up record. Outcome is `READY_WITH_FOLLOWUPS`; this is not a hard halt unless the gap contradicts a machine-readable gate field, which produces `BLOCKED`. Ship cites P-021, captures the deferred entry when applicable, and does not edit Stage-owned data. Re-run readiness after Stage publishes the correction.

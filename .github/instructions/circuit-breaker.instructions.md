@@ -169,7 +169,7 @@ breaker.
 | Consecutive same-check failures in fix-ci   | 3     | Halt fix-ci, report check stability issue           |
 | Total fix-ci cycles per PR                  | 5     | Halt, leave PR open for manual intervention (skill-managed) |
 | Consecutive task failures                   | 3     | Halt session, prompt operator for guidance          |
-| Review-fix cycles per task                  | 3     | Accept remaining findings as backlog items, move on |
+| Review-fix cycles per task                  | 2     | Halt unresolved C1-in-scope findings for remediation handoff; C1-failing residuals follow P-021 C2 |
 | Tasks attempted in session                  | 20    | Halt, write memory checkpoint, exit session         |
 | Session stalls                              | 3     | Halt, write checkpoint, prompt operator             |
 
@@ -218,18 +218,22 @@ template.
 
 A review-fix cycle is one complete iteration of: (1) invoke review skill →
 (2) parse findings → (3) apply fixes. Cycle counting starts at 0 (first review).
-After 3 fix cycles: every remaining finding that FAILS the P-021 C1
+After `MaxReviewFixCycles = 2`: every remaining finding that FAILS the P-021 C1
 same-contract-surface test (below) is captured as a new backlog item — a
 P-021 C2 `DEFERRED SCOPE EXPANSION` entry, not an informal note — before the
 task is committed and moved to `done`. A finding that PASSES C1 and
-remains unresolved SOLELY because this 3-cycle budget is exhausted is
+remains unresolved SOLELY because this 2-cycle budget is exhausted is
 different: per the Symmetric guard below, it is never captured as a deferred
 scope expansion (it was never out of scope) and it MUST NOT be silently closed
 as a backlog item either — halt the task instead and escalate that in-scope
 finding to the operator for explicit disposition (extend the cycle-count
 limit, or explicitly accept documented residual risk).
 
-**Scope bound (P-021 C1)**: the 3-cycle count above bounds HOW MANY cycles are
+### Review-Fix Remediation Handoff (`MaxReviewFixCycles = 2`)
+
+`MaxReviewFixCycles = 2`: Cycle-2 halt before Fix 3; unresolved in-scope P0/P1; controller-owned P-013.6 grounding/checkpoint/canonical grant: `gsd-interview-me (mode: remediation; handoff: inline)`; P-010 strictly read-only. P-017 `DARK_MODE_HALTED`/no auto-assume. P-021 C4: `FIX_IN_SCOPE`/`DEFER_C2`/`ACCEPT_RESIDUAL`/`GRANT_EXTENSION`; +1/+2 never expands `owned_paths`. `MAXIMUM_RETRY_THRESHOLD = 3`; `build-feature = 5`; `fix-ci = 5`; `Post-Fix Delta Check` non-consuming.
+
+**Scope bound (P-021 C1)**: the 2-cycle count above bounds HOW MANY cycles are
 permitted; it does not by itself bound WHAT may be fixed within a cycle. Every
 finding raised during a review-fix cycle MUST also pass the P-021 C1
 same-contract-surface test before it is fixed: a finding is in scope ONLY if
@@ -268,7 +272,7 @@ to an unresolved in-scope one, which halts and escalates to the operator
 instead.
 
 These scope rules narrow WHAT is fixed inside a cycle; they do not relax, widen,
-or otherwise alter the 3-cycle count semantics above.
+or otherwise alter the `MaxReviewFixCycles = 2` semantics above.
 
 ## Stall Detection
 

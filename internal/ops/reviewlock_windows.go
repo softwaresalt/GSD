@@ -36,6 +36,18 @@ const (
 var createLockFileFunc = syscall.CreateFile
 
 func acquireOSLockFileInRoot(dirRoot *os.Root, lockLeaf string) (func(), error) {
+	return acquireOSLockFileInRootMode(dirRoot, lockLeaf, true)
+}
+
+func acquirePersistentOSLockFileInRoot(dirRoot *os.Root, lockLeaf string) (func(), error) {
+	return acquireOSLockFileInRootMode(dirRoot, lockLeaf, false)
+}
+
+func acquireOSLockFileInRootMode(
+	dirRoot *os.Root,
+	lockLeaf string,
+	removeOnRelease bool,
+) (func(), error) {
 	if dirRoot == nil {
 		return nil, fmt.Errorf("%w: nil review lock root", ErrPathEscape)
 	}
@@ -135,9 +147,11 @@ func acquireOSLockFileInRoot(dirRoot *os.Root, lockLeaf string) (func(), error) 
 		var releaseOnce sync.Once
 		release := func() {
 			releaseOnce.Do(func() {
-				if err := InspectRegularSingleLinkFile(f); err == nil {
-					if cur, lerr := dirRoot.Lstat(lockLeaf); lerr == nil && os.SameFile(fdStat, cur) {
-						_ = dirRoot.Remove(lockLeaf)
+				if removeOnRelease {
+					if err := InspectRegularSingleLinkFile(f); err == nil {
+						if cur, lerr := dirRoot.Lstat(lockLeaf); lerr == nil && os.SameFile(fdStat, cur) {
+							_ = dirRoot.Remove(lockLeaf)
+						}
 					}
 				}
 				_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &overlapped)

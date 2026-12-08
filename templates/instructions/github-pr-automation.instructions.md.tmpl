@@ -436,13 +436,18 @@ and reference rather than through a fix.
 
 ### 1.8 Stop Conditions for Shadow-Review Cycles
 
+### Review-Fix Remediation Handoff (`MaxReviewFixCycles = 2`)
+
+`MaxReviewFixCycles = 2`: Cycle-2 halt before Fix 3; unresolved in-scope P0/P1; controller-owned P-013.6 grounding/checkpoint/canonical grant: `gsd-interview-me (mode: remediation; handoff: inline)`; P-010 strictly read-only. P-017 `DARK_MODE_HALTED`/no auto-assume. P-021 C4: `FIX_IN_SCOPE`/`DEFER_C2`/`ACCEPT_RESIDUAL`/`GRANT_EXTENSION`; +1/+2 never expands `owned_paths`. `MAXIMUM_RETRY_THRESHOLD = 3`; `build-feature = 5`; `fix-ci = 5`; `Post-Fix Delta Check` non-consuming.
+
 | Counter | Limit | Action |
 |---------|-------|--------|
-| Review-fix-push cycles | 3 | For each remaining comment that FAILS P-021 C1: accept as a backlog follow-up via a full P-021 C2 capture (not an informal note). An in-scope comment unresolved solely because this cycle budget is exhausted is NOT captured this way — see the P-021 C4 annotation below. |
+| Review-fix-push cycles | 2 | For each remaining comment that FAILS P-021 C1: accept as a backlog follow-up via a full P-021 C2 capture (not an informal note). An in-scope comment unresolved solely because this cycle budget is exhausted is NOT captured this way — see the P-021 C4 annotation below. |
 | Same comment re-raised after fix | 2 | Escalate to operator — likely a fundamental disagreement |
 
 A review-body finding fixed by a push counts as a review-fix cycle. An in-scope
-body finding left unhandled at the cycle limit follows the P-021 C3/C4 halt below.
+body finding left unhandled at `MaxReviewFixCycles = 2` follows the typed remediation
+handoff above before any third fix push.
 
 **P-021 C4 annotation**: reaching the review-fix-push cycle limit does not
 authorize expanding into an out-of-scope comment, and neither does an operator

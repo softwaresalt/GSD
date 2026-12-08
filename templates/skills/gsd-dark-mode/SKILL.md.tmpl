@@ -117,6 +117,10 @@ and `{{DOCS_MEMORY}}/` artifacts.
      evidence file, and return a structured `ProposedAction` (`ActionRisk: destructive`,
      `ActionResult: blocked`) instead of running the mutating cascade.
 
+### Review-Fix Remediation Handoff (`MaxReviewFixCycles = 2`)
+
+`MaxReviewFixCycles = 2`: Cycle-2 halt before Fix 3; unresolved in-scope P0/P1; controller-owned P-013.6 grounding/checkpoint/canonical grant: `gsd-interview-me (mode: remediation; handoff: inline)`; P-010 strictly read-only. P-017 `DARK_MODE_HALTED`/no auto-assume. P-021 C4: `FIX_IN_SCOPE`/`DEFER_C2`/`ACCEPT_RESIDUAL`/`GRANT_EXTENSION`; +1/+2 never expands `owned_paths`. `MAXIMUM_RETRY_THRESHOLD = 3`; `build-feature = 5`; `fix-ci = 5`; `Post-Fix Delta Check` non-consuming.
+
 ### Step 2: Packet-Backed Parallel Adversarial Review + Per-Task `rubber-duck`
 
 Enforce the two-speed review and test cadence across Stage and Ship (`workflow.pr_mode: "combined"` single-PR default or `"split"` Plan PR -> Ship PR, with semantic-only branch slugs satisfying `BRANCH_CONTAINS_BACKLOG_ID` and **one fresh isolated Ship session per shipment**):

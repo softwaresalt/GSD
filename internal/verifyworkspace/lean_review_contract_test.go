@@ -1,6 +1,7 @@
 package verifyworkspace_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -365,7 +366,44 @@ func leanReviewParallelFixContract(t *testing.T, root string) {
 		{ID: "F-3", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"c/three.go"}},
 		{ID: "F-4", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"d/four.go"}},
 	}
-	plan, err := ops.PlanReviewFixes(findings, nil, 3)
+	workspace := t.TempDir()
+	receipt := ops.ReviewCycleReceipt{
+		SchemaVersion:       ops.ReviewCycleReceiptSchemaVersion,
+		ShipmentID:          "246-S",
+		SubjectID:           "246.009-T",
+		BaseOID:             strings.Repeat("a", 40),
+		Cycle1HeadOID:       strings.Repeat("b", 40),
+		DistinctModelRoutes: 3,
+	}
+	head := strings.Repeat("c", 40)
+	budgetInput := ops.ReviewFixCycleInput{
+		ShipmentID:         receipt.ShipmentID,
+		SubjectID:          receipt.SubjectID,
+		HeadOID:            head,
+		AncestorHeadOID:    receipt.Cycle1HeadOID,
+		ReviewPass:         1,
+		FixCyclesCompleted: 0,
+		OpenP0P1:           len(findings),
+	}
+	for index := range findings {
+		findings[index].ShipmentID = receipt.ShipmentID
+		findings[index].SubjectID = receipt.SubjectID
+		findings[index].HeadOID = head
+		findings[index].ReviewPass = 1
+		budgetInput.Findings = append(budgetInput.Findings, ops.ReviewFixCycleFinding{
+			ID:         findings[index].ID,
+			Severity:   findings[index].Severity,
+			C1InScope:  findings[index].C1InScope,
+			OwnedPaths: findings[index].OwnedPaths,
+		})
+	}
+	if _, err := ops.AppendReviewCycleBudgetDecision(&receipt, budgetInput); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, receipt.ShipmentID, receipt); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ops.PlanReviewFixes(findings, nil, 3, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,10 +424,31 @@ func leanReviewParallelFixContract(t *testing.T, root string) {
 	overlap := append([]ops.ReviewFixFinding(nil), findings[:2]...)
 	overlap[0].OwnedPaths = []string{"shared/file.go"}
 	overlap[1].OwnedPaths = []string{"shared/file.go"}
-	if _, err := ops.PlanReviewFixes(overlap, nil, 3); err == nil {
-		t.Fatalf("%s: overlapping owned_paths were accepted instead of rejected for replanning", leanReviewMarker)
+	overlapWorkspace := t.TempDir()
+	overlapReceipt := receipt
+	overlapReceipt.BudgetDecisions = nil
+	overlapBudgetInput := budgetInput
+	overlapBudgetInput.OpenP0P1 = len(overlap)
+	overlapBudgetInput.Findings = overlapBudgetInput.Findings[:2]
+	overlapBudgetInput.Findings = append([]ops.ReviewFixCycleFinding(nil), overlapBudgetInput.Findings...)
+	overlapBudgetInput.Findings[0].OwnedPaths = []string{"shared/file.go"}
+	overlapBudgetInput.Findings[1].OwnedPaths = []string{"shared/file.go"}
+	if _, err := ops.AppendReviewCycleBudgetDecision(&overlapReceipt, overlapBudgetInput); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := ops.PlanReviewFixes(findings, nil, 4); err == nil {
+	if _, err := ops.WriteReviewCycleReceipt(
+		context.Background(),
+		overlapWorkspace,
+		overlapReceipt.ShipmentID,
+		overlapReceipt,
+	); err != nil {
+		t.Fatal(err)
+	}
+	_, err = ops.PlanReviewFixes(overlap, nil, 3, overlapWorkspace)
+	if err == nil || !strings.Contains(err.Error(), "overlapping or aliased owned paths") {
+		t.Fatalf("%s: overlap error missing from replanning failure: %v", leanReviewMarker, err)
+	}
+	if _, err := ops.PlanReviewFixes(findings, nil, 4, workspace); err == nil {
 		t.Fatalf("%s: worker count above three was accepted", leanReviewMarker)
 	}
 

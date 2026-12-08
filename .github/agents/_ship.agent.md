@@ -249,7 +249,7 @@ P-011 Carry-forward commit handling and the P-021 capture-only exception remain 
    Perform the local adversarial review before PR creation/presentation and carry
    its reviewed HEAD into the PR readiness block; do not rely on hosted review as a
    substitute while the operator is AFK.
-6. Circuit breaker: max 3 review-fix cycles per task. Review-fix builds and tests may use the workspace-local
+6. Circuit breaker: `MaxReviewFixCycles = 2` per task. Review-fix builds and tests may use the workspace-local
    `GOTMPDIR`/`TEMP`/`TMP`/`GOCACHE` scratch settings described in Step 2 item 5.
 7. **Review-pattern retrieval record**: the `review` skill performs Step 1.5 Review-Pattern Retrieval
    and Evidence Consistency Reviewer routing before persona routing. Before claiming local readiness,
@@ -262,6 +262,10 @@ P-011 Carry-forward commit handling and the P-021 capture-only exception remain 
    route's pre-commit review, so it validates the new evidence rather than the baseline.
 
 **Out-of-scope findings do not by themselves block readiness**: a finding that fails the P-021 C1 same-contract-surface test (an out-of-scope finding) is captured via P-021 C2 and recorded in `Follow-ups`; the capture does not resolve it, so the `Blocking findings` line keeps reporting the actual unresolved counts for in-scope work, and any independent blocking condition (an unresolved in-scope P0/P1 finding, or the machine-readable gate contradiction in the Stage-Handback Rule below) still yields `Outcome: BLOCKED`. When no independent blocking condition remains, the out-of-scope observation, regardless of whether it was tagged P0, P1, P2, or P3, yields `Outcome: READY_WITH_FOLLOWUPS` rather than `BLOCKED`, so P-021 C1 out-of-scope deferral alone never creates a P-001/P-014 deadlock.
+
+### Review-Fix Remediation Handoff (`MaxReviewFixCycles = 2`)
+
+`MaxReviewFixCycles = 2`: Cycle-2 halt before Fix 3; unresolved in-scope P0/P1; controller-owned P-013.6 grounding/checkpoint/canonical grant: `gsd-interview-me (mode: remediation; handoff: inline)`; P-010 strictly read-only. P-017 `DARK_MODE_HALTED`/no auto-assume. P-021 C4: `FIX_IN_SCOPE`/`DEFER_C2`/`ACCEPT_RESIDUAL`/`GRANT_EXTENSION`; +1/+2 never expands `owned_paths`. `MAXIMUM_RETRY_THRESHOLD = 3`; `build-feature = 5`; `fix-ci = 5`; `Post-Fix Delta Check` non-consuming.
 
 #### Stage-Handback Rule (Stage-owned data-currency gaps)
 
@@ -438,8 +442,8 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
 |---|---|---|
 | Build/test fix attempts per task | 5 | Mark task blocked, exit loop |
 | Consecutive task failures | 3 | Halt, prompt operator |
-| Review-fix cycles per task | 3 | Accept remaining as backlog items |
-| Review comment fix cycles per PR | 3 | Present PR with remaining unresolved comments listed for operator |
+| Review-fix cycles per task | 2 | Route unresolved C1-in-scope findings through the remediation handoff |
+| Review comment fix cycles per PR | 2 | Route unresolved C1-in-scope comments through the remediation handoff |
 | Fix-CI cycles per PR | 5 | Halt, leave PR for manual intervention |
 | Tasks attempted in session | 20 | Halt, checkpoint, exit |
 | Session stalls | 3 | Halt, write checkpoint, prompt operator |

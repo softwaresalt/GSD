@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -77,6 +78,19 @@ type ReviewFixFinding struct {
 	OwnedPaths []string `json:"owned_paths"`
 	DependsOn  []string `json:"depends_on,omitempty"`
 	Persona    string   `json:"persona,omitempty"`
+	ShipmentID string   `json:"shipment_id,omitempty"`
+	SubjectID  string   `json:"subject_id,omitempty"`
+	HeadOID    string   `json:"head_oid,omitempty"`
+	ReviewPass int      `json:"review_pass,omitempty"`
+}
+
+// ReviewFixPlanBinding identifies the durable CONTINUE receipt that authorizes
+// one remediation plan.
+type ReviewFixPlanBinding struct {
+	ShipmentID string `json:"shipment_id"`
+	SubjectID  string `json:"subject_id"`
+	HeadOID    string `json:"head_oid"`
+	ReviewPass int    `json:"review_pass"`
 }
 
 // ReviewFixNode is one file-disjoint remediation unit in a Fix-DAG wave.
@@ -125,15 +139,293 @@ type ReviewCycleAttestation struct {
 
 // ReviewCycleReceipt is the durable shipment-scoped review continuity record.
 type ReviewCycleReceipt struct {
-	SchemaVersion       string                   `json:"schema_version"`
-	ShipmentID          string                   `json:"shipment_id"`
-	SubjectID           string                   `json:"subject_id"`
-	BaseOID             string                   `json:"base_oid"`
-	Cycle1HeadOID       string                   `json:"cycle1_head_oid"`
-	DistinctModelRoutes int                      `json:"distinct_model_routes"`
-	RequiredPersonas    []string                 `json:"required_personas,omitempty"`
-	FixCommits          []string                 `json:"fix_commits,omitempty"`
-	Attestations        []ReviewCycleAttestation `json:"attestations,omitempty"`
+	SchemaVersion       string                      `json:"schema_version"`
+	ShipmentID          string                      `json:"shipment_id"`
+	SubjectID           string                      `json:"subject_id"`
+	BaseOID             string                      `json:"base_oid"`
+	Cycle1HeadOID       string                      `json:"cycle1_head_oid"`
+	DistinctModelRoutes int                         `json:"distinct_model_routes"`
+	RequiredPersonas    []string                    `json:"required_personas,omitempty"`
+	FixCommits          []string                    `json:"fix_commits,omitempty"`
+	Attestations        []ReviewCycleAttestation    `json:"attestations,omitempty"`
+	BudgetInput         *ReviewFixCycleInput        `json:"budget_input,omitempty"`
+	BudgetDecisions     []ReviewCycleBudgetDecision `json:"budget_decisions,omitempty"`
+	budgetAuthority     bool
+}
+
+// ReviewCycleBudgetDecision is the durable caller-bound budget transition for
+// one review pass.
+type ReviewCycleBudgetDecision struct {
+	ShipmentID             string              `json:"shipment_id"`
+	SubjectID              string              `json:"subject_id"`
+	HeadOID                string              `json:"head_oid"`
+	AncestorHeadOID        string              `json:"ancestor_head_oid"`
+	ReviewPass             int                 `json:"review_pass"`
+	BudgetStatus           string              `json:"budget_status"`
+	Warnings               []string            `json:"warnings,omitempty"`
+	Signals                []string            `json:"signals,omitempty"`
+	FixCyclesCompleted     int                 `json:"fix_cycles_completed"`
+	ExtensionsGrantedTotal int                 `json:"extensions_granted_total,omitempty"`
+	AppliedGrantID         string              `json:"applied_grant_id,omitempty"`
+	GrantApplied           bool                `json:"grant_applied,omitempty"`
+	AutoDeferredFindingIDs []string            `json:"auto_deferred_finding_ids,omitempty"`
+	UnenumeratedInScope    []string            `json:"unenumerated_in_scope_p0_p1,omitempty"`
+	ExpansionPaths         []string            `json:"expansion_paths,omitempty"`
+	FindingDispositions    map[string]string   `json:"finding_dispositions,omitempty"`
+	FindingOwnedPaths      map[string][]string `json:"finding_owned_paths,omitempty"`
+}
+
+// AppendReviewCycleBudgetDecision evaluates and records one caller-authenticated
+// budget transition without persisting the input payload as a reusable grant.
+func AppendReviewCycleBudgetDecision(
+	receipt *ReviewCycleReceipt,
+	input ReviewFixCycleInput,
+) (ReviewCycleBudgetDecision, error) {
+	if receipt == nil {
+		return ReviewCycleBudgetDecision{}, errors.New("review receipt: receipt is required")
+	}
+	if input.ShipmentID != receipt.ShipmentID || input.SubjectID != receipt.SubjectID {
+		return ReviewCycleBudgetDecision{}, errors.New("review receipt: budget identity does not match receipt")
+	}
+	if !reviewGovValidFullOID(input.HeadOID) || !reviewGovValidFullOID(input.AncestorHeadOID) {
+		return ReviewCycleBudgetDecision{}, errors.New("review receipt: budget head identities must be full commit OIDs")
+	}
+	if len(receipt.BudgetDecisions) > 0 && !receipt.budgetAuthority {
+		return ReviewCycleBudgetDecision{}, errors.New("review receipt: prior budget decisions were not loaded from durable state")
+	}
+	if err := validateReviewBudgetPriorState(receipt.BudgetDecisions, input); err != nil {
+		return ReviewCycleBudgetDecision{}, err
+	}
+	decision, err := EvaluateReviewFixCycleBudget(input)
+	if err != nil {
+		return ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: evaluate budget: %w", err)
+	}
+	findingOwnedPaths, err := reviewCycleFindingOwnedPaths(input)
+	if err != nil {
+		return ReviewCycleBudgetDecision{}, err
+	}
+	record := ReviewCycleBudgetDecision{
+		ShipmentID:             input.ShipmentID,
+		SubjectID:              input.SubjectID,
+		HeadOID:                input.HeadOID,
+		AncestorHeadOID:        input.AncestorHeadOID,
+		ReviewPass:             input.ReviewPass,
+		BudgetStatus:           decision.BudgetStatus,
+		Warnings:               append([]string(nil), decision.Warnings...),
+		Signals:                append([]string(nil), decision.Signals...),
+		FixCyclesCompleted:     decision.FixCyclesCompleted,
+		ExtensionsGrantedTotal: decision.ExtensionsGrantedTotal,
+		AppliedGrantID:         decision.AppliedGrantID,
+		GrantApplied:           decision.GrantApplied,
+		AutoDeferredFindingIDs: append([]string(nil), decision.AutoDeferredFindingIDs...),
+		UnenumeratedInScope:    append([]string(nil), decision.UnenumeratedInScopeP0P1...),
+		ExpansionPaths:         append([]string(nil), decision.ExpansionPaths...),
+		FindingDispositions:    reviewCycleFindingDispositions(input, decision),
+		FindingOwnedPaths:      findingOwnedPaths,
+	}
+	for _, previous := range receipt.BudgetDecisions {
+		if previous.SubjectID != input.SubjectID ||
+			previous.HeadOID != input.HeadOID ||
+			previous.ReviewPass != input.ReviewPass {
+			continue
+		}
+		if previous.BudgetStatus == "CONTINUE" &&
+			previous.GrantApplied &&
+			previous.AppliedGrantID != "" &&
+			input.ExtensionGrant != nil &&
+			previous.AppliedGrantID == input.ExtensionGrant.GrantID &&
+			reflect.DeepEqual(previous, record) {
+			receipt.BudgetInput = nil
+			receipt.budgetAuthority = true
+			return previous, nil
+		}
+		if previous.BudgetStatus != "REMEDIATION_INTERVIEW_REQUIRED" &&
+			previous.BudgetStatus != "DARK_MODE_HALTED" {
+			return ReviewCycleBudgetDecision{}, errors.New("review receipt: immutable budget decision already exists for this subject, head, and review pass")
+		}
+		if record.BudgetStatus != "CONTINUE" || !record.GrantApplied {
+			return ReviewCycleBudgetDecision{}, errors.New("review receipt: budget halt for this subject, head, and review pass was not continued by a valid operator grant")
+		}
+	}
+	receipt.BudgetInput = nil
+	receipt.BudgetDecisions = append(receipt.BudgetDecisions, record)
+	receipt.budgetAuthority = true
+	return record, nil
+}
+
+func reviewCycleFindingOwnedPaths(input ReviewFixCycleInput) (map[string][]string, error) {
+	ownedPaths := make(map[string][]string, len(input.Findings))
+	for _, finding := range input.Findings {
+		severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
+		if finding.C1InScope == nil || !*finding.C1InScope ||
+			(severity != "P0" && severity != "P1") {
+			continue
+		}
+		findingID := strings.TrimSpace(finding.ID)
+		if findingID == "" {
+			return nil, errors.New("review receipt: finding ID is required for owned-path binding")
+		}
+		if _, exists := ownedPaths[findingID]; exists {
+			return nil, fmt.Errorf("review receipt: duplicate finding ID %q for owned-path binding", finding.ID)
+		}
+		raw := append([]string(nil), finding.OwnedPaths...)
+		raw = append(raw, finding.Path, finding.TargetPath)
+		paths, err := reviewFixCanonicalPathsWithoutEmpty(raw)
+		if err != nil {
+			return nil, fmt.Errorf("review receipt: finding %q owned paths: %w", finding.ID, err)
+		}
+		ownedPaths[findingID] = paths
+	}
+	return ownedPaths, nil
+}
+
+func reviewFixCanonicalPathsWithoutEmpty(values []string) ([]string, error) {
+	seen := make(map[string]bool, len(values))
+	paths := make([]string, 0, len(values))
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" {
+			continue
+		}
+		clean, ok := reviewFixCanonicalPath(value)
+		if !ok {
+			return nil, fmt.Errorf("invalid workspace-relative path %q", value)
+		}
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		paths = append(paths, clean)
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
+func reviewCycleFindingDispositions(
+	input ReviewFixCycleInput,
+	decision ReviewFixCycleDecision,
+) map[string]string {
+	dispositions := make(map[string]string, len(input.Findings))
+	extensionIDs := reviewGovStringSet(nil)
+	if decision.GrantApplied && input.ExtensionGrant != nil {
+		extensionIDs = reviewGovStringSet(input.ExtensionGrant.FixInScopeIDs)
+	}
+	for _, finding := range input.Findings {
+		disposition := strings.ToUpper(strings.TrimSpace(finding.Disposition))
+		if extensionIDs[finding.ID] {
+			disposition = "GRANT_EXTENSION"
+		} else if disposition == "GRANT_EXTENSION" && !decision.GrantApplied {
+			disposition = "FIX_IN_SCOPE"
+		} else if disposition == "" && finding.C1InScope != nil {
+			if *finding.C1InScope {
+				disposition = "FIX_IN_SCOPE"
+			} else {
+				disposition = "DEFER_C2"
+			}
+		}
+		if disposition != "" {
+			dispositions[finding.ID] = disposition
+		}
+	}
+	return dispositions
+}
+
+func validateReviewBudgetPriorState(
+	decisions []ReviewCycleBudgetDecision,
+	input ReviewFixCycleInput,
+) error {
+	if len(decisions) == 0 {
+		if input.PreviousReviewPass != 0 || input.PreviousFixCyclesCompleted != 0 ||
+			input.PreviousBudgetStatus != "" || input.ExtensionsGrantedTotal != 0 ||
+			len(input.AppliedGrantIDs) != 0 {
+			return errors.New("review receipt: first budget transition contains unowned prior state")
+		}
+		return nil
+	}
+	sameBindingIndex := -1
+	for index, decision := range decisions {
+		if decision.SubjectID == input.SubjectID &&
+			decision.HeadOID == input.HeadOID &&
+			decision.ReviewPass == input.ReviewPass {
+			sameBindingIndex = index
+		}
+	}
+	if sameBindingIndex >= 0 {
+		decision := decisions[sameBindingIndex]
+		isLatest := sameBindingIndex == len(decisions)-1
+		haltTransition := isLatest &&
+			(decision.BudgetStatus == "REMEDIATION_INTERVIEW_REQUIRED" ||
+				decision.BudgetStatus == "DARK_MODE_HALTED") &&
+			input.ExtensionGrant != nil
+		idempotentGrantRetry := isLatest &&
+			decision.BudgetStatus == "CONTINUE" &&
+			decision.GrantApplied &&
+			input.ExtensionGrant != nil &&
+			decision.AppliedGrantID == input.ExtensionGrant.GrantID
+		if !haltTransition && !idempotentGrantRetry {
+			return errors.New("review receipt: immutable budget decision already exists for this subject, head, and review pass")
+		}
+	}
+	priorDecisions := decisions
+	last := priorDecisions[len(priorDecisions)-1]
+	if idempotentGrantRetry := last.BudgetStatus == "CONTINUE" &&
+		last.GrantApplied &&
+		input.ExtensionGrant != nil &&
+		last.AppliedGrantID == input.ExtensionGrant.GrantID; idempotentGrantRetry {
+		matchesLast := input.PreviousReviewPass == last.ReviewPass &&
+			input.PreviousFixCyclesCompleted == last.FixCyclesCompleted &&
+			input.PreviousBudgetStatus == last.BudgetStatus &&
+			input.ExtensionsGrantedTotal == last.ExtensionsGrantedTotal
+		if !matchesLast {
+			switch {
+			case len(decisions) > 1:
+				previous := decisions[len(decisions)-2]
+				if input.PreviousReviewPass == previous.ReviewPass &&
+					input.PreviousFixCyclesCompleted == previous.FixCyclesCompleted &&
+					input.PreviousBudgetStatus == previous.BudgetStatus &&
+					input.ExtensionsGrantedTotal == previous.ExtensionsGrantedTotal {
+					priorDecisions = decisions[:len(decisions)-1]
+					last = previous
+				}
+			case input.PreviousReviewPass == 0 &&
+				input.PreviousFixCyclesCompleted == 0 &&
+				input.PreviousBudgetStatus == "" &&
+				input.ExtensionsGrantedTotal == 0:
+				priorDecisions = nil
+			}
+		}
+	}
+	if len(priorDecisions) == 0 {
+		// The durable CONTINUE decision can be the idempotent retry of a first
+		// transition, whose caller-visible prior state was still empty.
+		if input.PreviousReviewPass != 0 ||
+			input.PreviousFixCyclesCompleted != 0 ||
+			input.PreviousBudgetStatus != "" ||
+			input.ExtensionsGrantedTotal != 0 {
+			return errors.New("review receipt: budget transition does not match durable prior state")
+		}
+	} else if input.PreviousReviewPass != last.ReviewPass ||
+		input.PreviousFixCyclesCompleted != last.FixCyclesCompleted ||
+		input.PreviousBudgetStatus != last.BudgetStatus ||
+		input.ExtensionsGrantedTotal != last.ExtensionsGrantedTotal {
+		return errors.New("review receipt: budget transition does not match durable prior state")
+	}
+	authorizedGrantIDs := make(map[string]bool)
+	for _, decision := range priorDecisions {
+		if decision.GrantApplied && decision.AppliedGrantID != "" {
+			authorizedGrantIDs[decision.AppliedGrantID] = true
+		}
+	}
+	submittedGrantIDs := reviewGovStringSet(input.AppliedGrantIDs)
+	if len(submittedGrantIDs) != len(input.AppliedGrantIDs) ||
+		len(submittedGrantIDs) != len(authorizedGrantIDs) {
+		return errors.New("review receipt: applied grant IDs do not match durable grant history")
+	}
+	for id := range submittedGrantIDs {
+		if !authorizedGrantIDs[id] {
+			return errors.New("review receipt: applied grant IDs do not match durable grant history")
+		}
+	}
+	return nil
 }
 
 type reviewerVerdictWire struct {
@@ -462,6 +754,34 @@ func PlanReviewFixes(
 	maxWorkers int,
 	workspaceRoots ...string,
 ) (ReviewFixDAG, error) {
+	return planReviewFixes(
+		findings,
+		impactEdges,
+		maxWorkers,
+		ReviewFixPlanBinding{},
+		workspaceRoots...,
+	)
+}
+
+// PlanReviewFixesWithBinding validates a remediation plan even when it contains
+// no blocking findings, using caller-authoritative receipt identity.
+func PlanReviewFixesWithBinding(
+	findings []ReviewFixFinding,
+	impactEdges []ImpactEdge,
+	maxWorkers int,
+	binding ReviewFixPlanBinding,
+	workspaceRoots ...string,
+) (ReviewFixDAG, error) {
+	return planReviewFixes(findings, impactEdges, maxWorkers, binding, workspaceRoots...)
+}
+
+func planReviewFixes(
+	findings []ReviewFixFinding,
+	impactEdges []ImpactEdge,
+	maxWorkers int,
+	binding ReviewFixPlanBinding,
+	workspaceRoots ...string,
+) (ReviewFixDAG, error) {
 	if maxWorkers == 0 {
 		maxWorkers = 3
 	}
@@ -524,6 +844,9 @@ func PlanReviewFixes(
 		for _, name := range paths {
 			pathOwners[name] = append(pathOwners[name], finding.ID)
 		}
+	}
+	if err := enforceReviewFixBudgetGate(context.Background(), workspaceRoot, binding, findings); err != nil {
+		return ReviewFixDAG{}, err
 	}
 	for id := range nodes {
 		for _, dependency := range nodes[id].DependsOn {
@@ -636,6 +959,228 @@ func PlanReviewFixes(
 		}
 	}
 	return plan, nil
+}
+
+func enforceReviewFixBudgetGate(
+	ctx context.Context,
+	workspaceRoot string,
+	binding ReviewFixPlanBinding,
+	findings []ReviewFixFinding,
+) error {
+	needsBudgetBinding := binding.ShipmentID != "" || binding.SubjectID != "" ||
+		binding.HeadOID != "" || binding.ReviewPass != 0
+	if !needsBudgetBinding {
+		for _, finding := range findings {
+			severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
+			if finding.C1InScope != nil && *finding.C1InScope &&
+				(severity == "P0" || severity == "P1") {
+				needsBudgetBinding = true
+				break
+			}
+		}
+	}
+	if !needsBudgetBinding {
+		return nil
+	}
+
+	var (
+		shipmentID string
+		subjectID  string
+		headOID    string
+		reviewPass int
+		hasAny     bool
+		missingAny bool
+	)
+	binding.ShipmentID = strings.TrimSpace(binding.ShipmentID)
+	binding.SubjectID = strings.TrimSpace(binding.SubjectID)
+	binding.HeadOID = strings.TrimSpace(binding.HeadOID)
+	bindingAny := binding.ShipmentID != "" || binding.SubjectID != "" ||
+		binding.HeadOID != "" || binding.ReviewPass != 0
+	bindingComplete := binding.ShipmentID != "" && binding.SubjectID != "" &&
+		binding.HeadOID != "" && binding.ReviewPass > 0
+	if bindingAny && !bindingComplete {
+		return errors.New("review fix DAG: complete caller budget identity is required")
+	}
+	if bindingComplete {
+		shipmentID = binding.ShipmentID
+		subjectID = binding.SubjectID
+		headOID = binding.HeadOID
+		reviewPass = binding.ReviewPass
+		hasAny = true
+	}
+	for _, finding := range findings {
+		severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
+		if finding.C1InScope == nil || !*finding.C1InScope ||
+			(severity != "P0" && severity != "P1") {
+			continue
+		}
+		identityAny := strings.TrimSpace(finding.ShipmentID) != "" ||
+			strings.TrimSpace(finding.SubjectID) != "" ||
+			strings.TrimSpace(finding.HeadOID) != "" ||
+			finding.ReviewPass != 0
+		identityComplete := strings.TrimSpace(finding.ShipmentID) != "" &&
+			strings.TrimSpace(finding.SubjectID) != "" &&
+			strings.TrimSpace(finding.HeadOID) != "" &&
+			finding.ReviewPass > 0
+		if !identityAny {
+			if !bindingComplete {
+				missingAny = true
+			}
+			continue
+		}
+		hasAny = hasAny || identityComplete
+		if !identityComplete {
+			missingAny = true
+			continue
+		}
+		if shipmentID == "" {
+			shipmentID = strings.TrimSpace(finding.ShipmentID)
+			subjectID = strings.TrimSpace(finding.SubjectID)
+			headOID = strings.TrimSpace(finding.HeadOID)
+			reviewPass = finding.ReviewPass
+			continue
+		}
+		if shipmentID != strings.TrimSpace(finding.ShipmentID) ||
+			subjectID != strings.TrimSpace(finding.SubjectID) ||
+			headOID != strings.TrimSpace(finding.HeadOID) ||
+			reviewPass != finding.ReviewPass {
+			return errors.New("review fix DAG: budget identity is inconsistent across blocking findings")
+		}
+	}
+	if !hasAny {
+		return errors.New("review fix DAG: CONTINUE budget identity is required for blocking findings")
+	}
+	if missingAny {
+		return errors.New("review fix DAG: budget identity is missing from one or more blocking findings")
+	}
+	if shipmentID == "" || subjectID == "" || !reviewGovValidFullOID(headOID) || reviewPass < 1 {
+		return errors.New("review fix DAG: complete budget identity is required for blocking findings")
+	}
+	receipt, err := ReadReviewCycleReceipt(ctx, workspaceRoot, shipmentID)
+	if err != nil {
+		return fmt.Errorf("review fix DAG: load budget decision: %w", err)
+	}
+	var latest *ReviewCycleBudgetDecision
+	for index := range receipt.BudgetDecisions {
+		decision := &receipt.BudgetDecisions[index]
+		if decision.SubjectID == subjectID {
+			latest = decision
+		}
+	}
+	if latest == nil {
+		return errors.New("review fix DAG: missing CONTINUE review budget decision")
+	}
+	if latest.ShipmentID != shipmentID || latest.HeadOID != headOID ||
+		latest.ReviewPass != reviewPass {
+		return errors.New("review fix DAG: stale review budget decision")
+	}
+	if latest.BudgetStatus != "CONTINUE" {
+		return fmt.Errorf("review fix DAG: review budget status %s blocks remediation planning", latest.BudgetStatus)
+	}
+	if latest.GrantApplied {
+		ok, err := reviewExtensionAuditContains(workspaceRoot, *latest)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("review fix DAG: grant-backed CONTINUE lacks durable extension audit")
+		}
+	}
+	return reviewFixBudgetFindingsMatch(*latest, findings)
+}
+
+func reviewFixBudgetFindingsMatch(
+	decision ReviewCycleBudgetDecision,
+	findings []ReviewFixFinding,
+) error {
+	planned := make(map[string][]string)
+	for _, finding := range findings {
+		severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
+		if finding.C1InScope == nil || !*finding.C1InScope || (severity != "P0" && severity != "P1") {
+			continue
+		}
+		paths, err := reviewFixCanonicalPathsWithoutEmpty(finding.OwnedPaths)
+		if err != nil {
+			return fmt.Errorf("review fix DAG: finding %q owned paths: %w", finding.ID, err)
+		}
+		planned[finding.ID] = paths
+	}
+
+	authorized := make(map[string][]string)
+	for findingID, disposition := range decision.FindingDispositions {
+		paths, ok := decision.FindingOwnedPaths[findingID]
+		if !ok {
+			continue
+		}
+		switch disposition {
+		case "FIX_IN_SCOPE", "GRANT_EXTENSION":
+			authorized[findingID] = paths
+		}
+	}
+	if len(planned) != len(authorized) {
+		return errors.New("review fix DAG: planner findings do not exactly match CONTINUE finding IDs")
+	}
+	for findingID, plannedPaths := range planned {
+		authorizedPaths, ok := authorized[findingID]
+		if !ok {
+			return fmt.Errorf("review fix DAG: planner finding %q is not authorized by CONTINUE", findingID)
+		}
+		authorizedPaths, err := reviewFixCanonicalPathsWithoutEmpty(authorizedPaths)
+		if err != nil {
+			return fmt.Errorf("review fix DAG: CONTINUE finding %q owned paths: %w", findingID, err)
+		}
+		if !slices.Equal(plannedPaths, authorizedPaths) {
+			return fmt.Errorf(
+				"review fix DAG: planner finding %q owned paths do not match CONTINUE",
+				findingID,
+			)
+		}
+	}
+	return nil
+}
+
+func reviewExtensionAuditContains(
+	workspaceRoot string,
+	decision ReviewCycleBudgetDecision,
+) (bool, error) {
+	root, err := ResolveContainedPath(workspaceRoot, ".")
+	if err != nil {
+		return false, fmt.Errorf("review fix DAG: resolve audit workspace: %w", err)
+	}
+	auditPath, err := ResolveContainedPath(
+		root,
+		filepath.Join(".gsd", "gates", "remediation-extension-audit.jsonl"),
+	)
+	if err != nil {
+		return false, fmt.Errorf("review fix DAG: resolve extension audit: %w", err)
+	}
+	info, err := os.Lstat(auditPath)
+	if err != nil {
+		return false, fmt.Errorf("review fix DAG: stat extension audit: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return false, errors.New("review fix DAG: extension audit is not a regular file")
+	}
+	raw, err := os.ReadFile(auditPath)
+	if err != nil {
+		return false, fmt.Errorf("review fix DAG: read extension audit: %w", err)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var item struct {
+			Decision ReviewCycleBudgetDecision `json:"decision"`
+		}
+		if err := json.Unmarshal([]byte(line), &item); err != nil {
+			return false, fmt.Errorf("review fix DAG: decode extension audit: %w", err)
+		}
+		if reflect.DeepEqual(item.Decision, decision) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func addReviewFixDependency(nodes map[string]ReviewFixNode, predecessor, successor string) {
@@ -809,11 +1354,17 @@ func WriteReviewCycleReceipt(
 	previous, readErr := readReviewCycleReceiptLocked(ctx, receiptPath, shipmentID)
 	switch {
 	case readErr == nil:
+		if len(receipt.BudgetDecisions) > 0 && !receipt.budgetAuthority &&
+			!reflect.DeepEqual(receipt.BudgetDecisions, previous.BudgetDecisions) {
+			return "", errors.New("review receipt: caller supplied a new unauthenticated budget decision")
+		}
 		if err := validateReviewCycleReceiptContinuity(previous, receipt); err != nil {
 			return "", err
 		}
 	case !errors.Is(readErr, os.ErrNotExist):
 		return "", fmt.Errorf("review receipt: read existing receipt: %w", readErr)
+	case len(receipt.BudgetDecisions) > 0 && !receipt.budgetAuthority:
+		return "", errors.New("review receipt: initial budget decisions must be produced by the evaluator")
 	}
 	raw, err := json.MarshalIndent(receipt, "", "  ")
 	if err != nil {
@@ -824,6 +1375,219 @@ func WriteReviewCycleReceipt(
 		return "", fmt.Errorf("review receipt: write: %w", err)
 	}
 	return receiptPath, nil
+}
+
+// RecordReviewCycleBudgetTransition evaluates one budget input against durable
+// history and publishes any required audit evidence before exposing the new
+// receipt decision.
+func RecordReviewCycleBudgetTransition(
+	ctx context.Context,
+	workspaceRoot, shipmentID string,
+	receipt ReviewCycleReceipt,
+	input ReviewFixCycleInput,
+) (string, ReviewCycleBudgetDecision, error) {
+	if ctx == nil {
+		return "", ReviewCycleBudgetDecision{}, errors.New("review receipt: context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", ReviewCycleBudgetDecision{}, err
+	}
+	root, receiptDir, receiptPath, relPath, err := reviewReceiptPaths(workspaceRoot, shipmentID)
+	if err != nil {
+		return "", ReviewCycleBudgetDecision{}, err
+	}
+	if err := ensureReviewReceiptDir(root, receiptDir); err != nil {
+		return "", ReviewCycleBudgetDecision{}, err
+	}
+	lockRoot, err := os.OpenRoot(receiptDir)
+	if err != nil {
+		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: open lock root: %w", err)
+	}
+	defer func() { _ = lockRoot.Close() }()
+	lockLeaf := reviewReceiptLockLeaf(root, relPath)
+	release, err := acquireOSLockFileInRoot(lockRoot, lockLeaf)
+	if err != nil {
+		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: acquire lock: %w", err)
+	}
+	defer release()
+
+	previous, readErr := readReviewCycleReceiptLocked(ctx, receiptPath, shipmentID)
+	switch {
+	case readErr == nil:
+		if !reflect.DeepEqual(receipt.BudgetDecisions, previous.BudgetDecisions) {
+			decision, retry, retryErr := replayReviewCycleBudgetTransitionRetry(receipt, previous, input)
+			if retryErr != nil {
+				return "", ReviewCycleBudgetDecision{}, retryErr
+			}
+			if retry {
+				if decision.GrantApplied {
+					if err := writeReviewExtensionAudit(root, decision); err != nil {
+						return "", ReviewCycleBudgetDecision{}, err
+					}
+				}
+				return receiptPath, decision, nil
+			}
+			return "", ReviewCycleBudgetDecision{}, errors.New("review receipt: submitted budget history does not match durable state")
+		}
+		receipt.budgetAuthority = len(previous.BudgetDecisions) > 0
+	case errors.Is(readErr, os.ErrNotExist):
+		if len(receipt.BudgetDecisions) != 0 {
+			return "", ReviewCycleBudgetDecision{}, errors.New("review receipt: initial budget decisions must be produced by the evaluator")
+		}
+	default:
+		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: read existing receipt: %w", readErr)
+	}
+	decision, err := AppendReviewCycleBudgetDecision(&receipt, input)
+	if err != nil {
+		return "", ReviewCycleBudgetDecision{}, err
+	}
+	if err := validateReviewCycleReceipt(shipmentID, receipt); err != nil {
+		return "", ReviewCycleBudgetDecision{}, err
+	}
+	if readErr == nil {
+		if err := validateReviewCycleReceiptContinuity(previous, receipt); err != nil {
+			return "", ReviewCycleBudgetDecision{}, err
+		}
+	}
+	if decision.GrantApplied {
+		if err := writeReviewExtensionAudit(root, decision); err != nil {
+			return "", ReviewCycleBudgetDecision{}, err
+		}
+	}
+	raw, err := json.MarshalIndent(receipt, "", "  ")
+	if err != nil {
+		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: marshal: %w", err)
+	}
+	raw = append(raw, '\n')
+	if err := AtomicWriteManagedTextForRelPath(receiptPath, filepath.ToSlash(relPath), raw, 0o644); err != nil {
+		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: write: %w", err)
+	}
+	return receiptPath, decision, nil
+}
+
+func replayReviewCycleBudgetTransitionRetry(
+	submitted, durable ReviewCycleReceipt,
+	input ReviewFixCycleInput,
+) (ReviewCycleBudgetDecision, bool, error) {
+	if len(durable.BudgetDecisions) != len(submitted.BudgetDecisions)+1 ||
+		!reflect.DeepEqual(
+			submitted.BudgetDecisions,
+			durable.BudgetDecisions[:len(submitted.BudgetDecisions)],
+		) {
+		return ReviewCycleBudgetDecision{}, false, nil
+	}
+	persisted := durable.BudgetDecisions[len(durable.BudgetDecisions)-1]
+	if persisted.BudgetStatus != "CONTINUE" ||
+		!persisted.GrantApplied ||
+		input.ExtensionGrant == nil ||
+		persisted.AppliedGrantID != input.ExtensionGrant.GrantID {
+		return ReviewCycleBudgetDecision{}, false, nil
+	}
+	candidate := submitted
+	candidate.budgetAuthority = len(candidate.BudgetDecisions) > 0
+	decision, err := AppendReviewCycleBudgetDecision(&candidate, input)
+	if err != nil {
+		return ReviewCycleBudgetDecision{}, false, err
+	}
+	candidate.budgetAuthority = false
+	if !reflect.DeepEqual(candidate, durable) || !reflect.DeepEqual(decision, persisted) {
+		return ReviewCycleBudgetDecision{}, false, errors.New("review receipt: submitted budget retry does not match durable state")
+	}
+	return persisted, true, nil
+}
+
+type reviewExtensionAuditRecord struct {
+	RecordedAtUTC string                    `json:"recorded_at_utc"`
+	Decision      ReviewCycleBudgetDecision `json:"decision"`
+}
+
+func writeReviewExtensionAudit(root string, decision ReviewCycleBudgetDecision) error {
+	relDir := filepath.Join(".gsd", "gates")
+	auditDir, err := ResolveContainedPath(root, relDir)
+	if err != nil {
+		return fmt.Errorf("review receipt: resolve audit directory: %w", err)
+	}
+	if err := ensureReviewReceiptDir(root, auditDir); err != nil {
+		return fmt.Errorf("review receipt: create audit directory: %w", err)
+	}
+	lockRelDir := filepath.Join(".gsd", "runtime", "locks")
+	lockDir, err := ResolveContainedPath(root, lockRelDir)
+	if err != nil {
+		return fmt.Errorf("review receipt: resolve extension audit lock directory: %w", err)
+	}
+	if err := ensureReviewReceiptDir(root, lockDir); err != nil {
+		return fmt.Errorf("review receipt: create extension audit lock directory: %w", err)
+	}
+	auditRoot, err := os.OpenRoot(lockDir)
+	if err != nil {
+		return fmt.Errorf("review receipt: open extension audit lock root: %w", err)
+	}
+	defer func() { _ = auditRoot.Close() }()
+	var release func()
+	for attempt := 0; attempt < 500; attempt++ {
+		release, err = acquirePersistentOSLockFileInRoot(
+			auditRoot,
+			"remediation-extension-audit.lock",
+		)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, ErrRecordingActive) {
+			return fmt.Errorf("review receipt: acquire extension audit lock: %w", err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if release == nil {
+		return fmt.Errorf("review receipt: acquire extension audit lock: %w", ErrRecordingActive)
+	}
+	defer release()
+	relPath := filepath.Join(relDir, "remediation-extension-audit.jsonl")
+	auditPath, err := ResolveContainedPath(root, relPath)
+	if err != nil {
+		return fmt.Errorf("review receipt: resolve extension audit: %w", err)
+	}
+	existing := []byte{}
+	if info, statErr := os.Lstat(auditPath); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return errors.New("review receipt: extension audit is not a regular file")
+		}
+		existing, err = os.ReadFile(auditPath)
+		if err != nil {
+			return fmt.Errorf("review receipt: read extension audit: %w", err)
+		}
+		for _, line := range strings.Split(string(existing), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var record reviewExtensionAuditRecord
+			if err := json.Unmarshal([]byte(line), &record); err != nil {
+				return fmt.Errorf("review receipt: decode extension audit: %w", err)
+			}
+			if reflect.DeepEqual(record.Decision, decision) {
+				return nil
+			}
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("review receipt: stat extension audit: %w", statErr)
+	}
+	recordRaw, err := json.Marshal(reviewExtensionAuditRecord{
+		RecordedAtUTC: time.Now().UTC().Format(time.RFC3339Nano),
+		Decision:      decision,
+	})
+	if err != nil {
+		return fmt.Errorf("review receipt: marshal extension audit: %w", err)
+	}
+	updated := append([]byte(nil), existing...)
+	if len(updated) > 0 && updated[len(updated)-1] != '\n' {
+		updated = append(updated, '\n')
+	}
+	updated = append(updated, recordRaw...)
+	updated = append(updated, '\n')
+	if err := AtomicWriteManagedTextForRelPath(auditPath, filepath.ToSlash(relPath), updated, 0o644); err != nil {
+		return fmt.Errorf("review receipt: write extension audit: %w", err)
+	}
+	return nil
 }
 
 // ReadReviewCycleReceipt reloads the shipment's durable review-cycle record.
@@ -888,6 +1652,9 @@ func validateReviewCycleReceipt(shipmentID string, receipt ReviewCycleReceipt) e
 	if strings.TrimSpace(receipt.SubjectID) == "" {
 		return errors.New("review receipt: subject_id is required")
 	}
+	if receipt.BudgetInput != nil {
+		return errors.New("review receipt: budget_input is transient and cannot be persisted")
+	}
 	if !reviewGovValidFullOID(receipt.BaseOID) || !reviewGovValidFullOID(receipt.Cycle1HeadOID) {
 		return errors.New("review receipt: base_oid and cycle1_head_oid must be full commit OIDs")
 	}
@@ -941,6 +1708,20 @@ func validateReviewCycleReceipt(shipmentID string, receipt ReviewCycleReceipt) e
 			return errors.New("review receipt: required persona is empty")
 		}
 	}
+	for index, decision := range receipt.BudgetDecisions {
+		if decision.ShipmentID != receipt.ShipmentID ||
+			decision.SubjectID != receipt.SubjectID ||
+			!reviewGovValidFullOID(decision.HeadOID) ||
+			!reviewGovValidFullOID(decision.AncestorHeadOID) ||
+			decision.ReviewPass < 1 {
+			return fmt.Errorf("review receipt: budget decision %d identity is invalid", index)
+		}
+		switch decision.BudgetStatus {
+		case "CONTINUE", "AUTO_DEFER_C2", "REMEDIATION_INTERVIEW_REQUIRED", "DARK_MODE_HALTED":
+		default:
+			return fmt.Errorf("review receipt: budget decision %d status %q is unsupported", index, decision.BudgetStatus)
+		}
+	}
 	return nil
 }
 
@@ -966,6 +1747,11 @@ func validateReviewCycleReceiptContinuity(previous, next ReviewCycleReceipt) err
 		len(previous.Attestations) > 0 &&
 			!reflect.DeepEqual(previous.Attestations, next.Attestations[:len(previous.Attestations)]) {
 		return errors.New("review receipt: update would rewrite attestation continuity")
+	}
+	if len(next.BudgetDecisions) < len(previous.BudgetDecisions) ||
+		len(previous.BudgetDecisions) > 0 &&
+			!reflect.DeepEqual(previous.BudgetDecisions, next.BudgetDecisions[:len(previous.BudgetDecisions)]) {
+		return errors.New("review receipt: update would rewrite budget decision continuity")
 	}
 	return nil
 }

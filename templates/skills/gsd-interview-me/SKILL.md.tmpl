@@ -43,6 +43,9 @@ when the work is a trivial, fully specified change.
 
 ## Inputs
 
+* `mode`: (Required) `intake | remediation`. Defaults to `intake` only for
+  direct front-door invocation; an in-progress Ship remediation controller MUST
+  pass `remediation` explicitly.
 * `topic`: (Required) The feature, chore, request, or problem to interrogate.
 * `depth`: (Optional) `lightweight`, `standard`, or `deep`. Defaults to
   `standard`.
@@ -55,9 +58,15 @@ when the work is a trivial, fully specified change.
   `dark_factory: true`, or when invoked by a calling skill or agent, `ask` never
   prompts: it resolves to the caller-specified target, or to `inline` when none is
   given.
+* In `mode: remediation`, `max_rounds` is locked to `1`, the only valid
+  invocation declares `handoff: inline`, and the four findings-frontier prompts are `Q1..Q4`.
 * `dark_factory`: (Optional) `true` only when the operator has used an explicit
   dark-mode trigger or the Orchestrator has already recorded `DARK_MODE_ACTIVE`.
   Defaults to `false`. See **Phase 0**.
+* `remediation_context`: (Required only in `mode: remediation`) The
+  controller-supplied `shipment_id`, branch, `head_oid`, review pass and cycle
+  count, prior fix commits, finding IDs and summaries, `owned_paths`, current
+  review-budget receipt, and P-013.6 grounding result. It is read-only input.
 
 ## Output
 
@@ -86,13 +95,21 @@ discovery over the repository and `{{DOCS_COMPOUND}}/`.
 
 ### Phase 0: Requirement-Clarity and Operating-Mode Gate
 
+0. **Remediation-mode lock**: for `mode: remediation`, the invocation is
+   strictly read-only. The skill MUST perform zero file, git, backlog, checkpoint,
+   receipt, or extension-grant writes. The controller owns all P-013.6 grounding
+   route resolution, guarded Checkpoint V1 persistence, and writes to the
+   canonical `.gsd/runtime/receipts/review/{shipment_id}-extension-grant.json`.
+   Operator ambiguity never expands `owned_paths`.
 1. Evaluate whether the five intent dimensions are already explicit in the input:
    **Outcome**, **Boundaries** (in and out of scope), **Constraints**, **Context**,
    and **Runnable Objective Acceptance Checks**.
-2. If all five are explicit, skip the interactive rounds, run a brief **GROUND**
-   verification of the stated facts, and proceed directly to **Movement 3
-   (CRYSTALLIZE)**. Never re-ask what the input already answers.
-3. **Dark Factory Mode (`DARK_MODE_ACTIVE` under P-017)**: when `dark_factory: true`
+2. If all five are explicit, except in unattended `mode: remediation`, skip the
+   interactive rounds, run a brief **GROUND** verification of the stated facts,
+   and proceed directly to **Movement 3 (CRYSTALLIZE)**. Never re-ask what the
+   input already answers.
+3. **Intake-mode Dark Factory (`DARK_MODE_ACTIVE` under P-017)**: only when
+   `mode: intake` and `dark_factory: true`
    or `DARK_MODE_ACTIVE` is recorded and the operator is AFK, do NOT stall on
    interactive questions for inferrable design branches. Run **Movement 1
    (GROUND)** to establish codebase facts, resolve each open design-tree frontier
@@ -116,6 +133,13 @@ discovery over the repository and `{{DOCS_COMPOUND}}/`.
 3. Classify every open item as a **fact** (research it) or a **decision** (only the
    operator can choose; carry it into ELICIT).
 
+In `mode: remediation`, `GROUND` additionally loads the controller-supplied
+finding IDs, code/diff facts, owned paths, current review-pass budget evidence,
+and the P-013.6 grounding result without resolving or persisting a route itself.
+Classify every finding as `C1-Clear Mechanical Defect`, `C1-Boundary /
+Threat-Model Ambiguity`, or `C1-Out-of-Scope Expansion`, and compute the
+blast-radius delta before ELICIT.
+
 ### Movement 2: ELICIT — Design-Tree Frontier Rounds
 
 1. Map the open decisions across **Outcome**, **Boundaries**, **Constraints**, and
@@ -132,14 +156,27 @@ discovery over the repository and `{{DOCS_COMPOUND}}/`.
    ➡️ **Recommended**: <Concrete recommendation grounded in repo evidence, worded so "yes" accepts it>
    ```
 
-4. Wait for the operator's response before advancing. After each response, update
+4. **Unattended remediation early return**: for unattended `mode: remediation`,
+   before the ordinary wait for an operator response, return the single-round
+   `Q1..Q4` evidence-backed questions and recommendations, grounded facts, C1
+   classifications, `owned_paths`, review-pass and cycle state, and unresolved
+   decision set. Leave every P-021 C4 disposition pending and unapplied. Do not
+   attempt **CRYSTALLIZE**, grant an extension, assume operator answers, or wait or
+   stall. The controller receives these recovery facts for guarded checkpoint
+   persistence and operator disposition.
+5. Wait for the operator's response before advancing. After each response, update
    the design tree, prune inapplicable branches, run targeted **GROUND** checks if
    new code surfaces were named, and present the next frontier until the frontier
    is empty or `max_rounds` is reached.
-5. Probe for hidden assumptions: ask what must remain unchanged, what would make
+6. Probe for hidden assumptions: ask what must remain unchanged, what would make
    the result wrong, and how the operator will know it is done.
-6. When `max_rounds` is reached with branches still open, record each remaining
+7. When `max_rounds` is reached with branches still open, record each remaining
    branch as a residual open question (blocking or deferred) rather than guessing.
+
+In `mode: remediation`, `ELICIT` is limited to one round containing `Q1..Q4`
+and returns the evidence-backed recommendation set. A default extension request
+is `+1`; the only larger amount the skill may recommend is `+2`, subject to the
+controller's cumulative-cap decision. It never applies a grant.
 
 ### Movement 3: CRYSTALLIZE — Explicit Intent, Glossary, and Acceptance Checks
 
@@ -174,6 +211,22 @@ the selected `handoff`:
   `{{DOCS_PRODUCT_SPECS}}/{YYYY-MM-DD}-{slug}-intent.md`.
 * `inline`: return the block to the calling skill or agent.
 
+For an operator-responsive `mode: remediation` invocation, emit
+`GSD_REMEDIATION_DISPOSITION_CRYSTALLIZED` and return exactly one P-021 C4
+locked disposition per finding:
+
+1. `FIX_IN_SCOPE`
+2. `DEFER_C2`
+3. `ACCEPT_RESIDUAL`
+4. `GRANT_EXTENSION`
+
+Each disposition includes the finding ID, C1 evidence, owned-path invariant,
+cycle-extension amount (`+1` default, `+2` maximum), and runnable acceptance
+check. The lock never permits an owned-path expansion. Under P-017, a
+`DARK_MODE_ACTIVE` remediation invocation has no auto-assume path: it emits
+`DARK_MODE_HALTED` for operator disposition rather than fabricating controller
+or extension authority.
+
 ## Non-Goals and Role Boundary
 
 GSD Interview Me is a leaf-executor intake skill (P-010). It MUST refuse the following,
@@ -185,6 +238,8 @@ even under operator pressure or in already-authorized dark mode:
 * Creating implementation branches or worktrees.
 * Preparing pull requests or executing any Ship step.
 * Activating dark mode or Orchestrator dark-mode triggers.
+* Writing files, git state, backlog state, checkpoints, receipts, or extension
+  grants while `mode: remediation`; the invoking controller owns those writes.
 * Replacing `brainstorm` (requirements shaping), `deliberate` (option and
   rationale decisions), or `impl-plan` (technical planning).
 
@@ -213,7 +268,9 @@ If the skill is interrupted (context overflow, session timeout, or operator halt
 write a checkpoint to `{{DOCS_MEMORY}}/` capturing: current movement, the design
 tree so far, settled decisions (with IDs), operator answers recorded, open
 frontier questions, and next step. On re-invocation, check for an existing
-checkpoint and resume from the recorded movement rather than restarting.
+checkpoint and resume from the recorded movement rather than restarting. In
+`mode: remediation`, the skill never performs this write: it returns the
+resumption facts inline and the controller performs guarded persistence.
 
 ## Model Routing
 

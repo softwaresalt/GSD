@@ -24,6 +24,18 @@ import (
 const lockOpenAttempts = 8
 
 func acquireOSLockFileInRoot(dirRoot *os.Root, lockLeaf string) (func(), error) {
+	return acquireOSLockFileInRootMode(dirRoot, lockLeaf, true)
+}
+
+func acquirePersistentOSLockFileInRoot(dirRoot *os.Root, lockLeaf string) (func(), error) {
+	return acquireOSLockFileInRootMode(dirRoot, lockLeaf, false)
+}
+
+func acquireOSLockFileInRootMode(
+	dirRoot *os.Root,
+	lockLeaf string,
+	removeOnRelease bool,
+) (func(), error) {
 	if dirRoot == nil {
 		return nil, fmt.Errorf("%w: nil review lock root", ErrPathEscape)
 	}
@@ -80,8 +92,11 @@ func acquireOSLockFileInRoot(dirRoot *os.Root, lockLeaf string) (func(), error) 
 		var releaseOnce sync.Once
 		release := func() {
 			releaseOnce.Do(func() {
-				if cur, lerr := dirRoot.Lstat(lockLeaf); lerr == nil && os.SameFile(fdStat, cur) && !multiplyLinked(cur) {
-					_ = dirRoot.Remove(lockLeaf)
+				if removeOnRelease {
+					cur, lerr := dirRoot.Lstat(lockLeaf)
+					if lerr == nil && os.SameFile(fdStat, cur) && !multiplyLinked(cur) {
+						_ = dirRoot.Remove(lockLeaf)
+					}
 				}
 				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 				_ = f.Close()

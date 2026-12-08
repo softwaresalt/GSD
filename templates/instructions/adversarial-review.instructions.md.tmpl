@@ -106,23 +106,22 @@ against the snapshot and wave-owned union, then perform consolidated
 verification, the preserved `Post-Fix Delta Check`, and one commit. The
 Post-Fix Delta Check does not consume a re-review cycle.
 
+### Review-Fix Remediation Handoff (`MaxReviewFixCycles = 2`)
+
+`MaxReviewFixCycles = 2`: Cycle-2 halt before Fix 3; unresolved in-scope P0/P1; controller-owned P-013.6 grounding/checkpoint/canonical grant: `gsd-interview-me (mode: remediation; handoff: inline)`; P-010 strictly read-only. P-017 `DARK_MODE_HALTED`/no auto-assume. P-021 C4: `FIX_IN_SCOPE`/`DEFER_C2`/`ACCEPT_RESIDUAL`/`GRANT_EXTENSION`; +1/+2 never expands `owned_paths`. `MAXIMUM_RETRY_THRESHOLD = 3`; `build-feature = 5`; `fix-ci = 5`; `Post-Fix Delta Check` non-consuming.
+
 **Recursion rules**:
 
 * Maximum 2 re-review cycles per invocation.
 * Re-review scope is limited to files modified by the fix wave only —
   not the full original scope.
-* If the cap is reached and findings remain, they are recorded as
-  `post_remediation_residual` in the output report. No further fixes are
-  applied automatically.
+* If `MaxReviewFixCycles = 2` is reached with C1-in-scope findings, use the typed remediation handoff above; no third fix is applied automatically. C1-failing residuals are recorded as `post_remediation_residual` and follow P-021 C2/C3/C5.
 * The recursion cap is a hard limit. The agent MUST NOT recurse more than
   twice, regardless of the number or severity of residual findings.
 * `post_remediation_review: false` disables the re-review phase entirely for
   callers that manage their own fix-verify loop.
 
-**Cap reached with residual findings**: When 2 cycles complete and residual
-findings remain, the output report records them as follow-up backlog items
-with `post_remediation_residual: true`. The operator should review these
-before merge.
+**Cap reached with residual findings**: When 2 cycles complete, unresolved C1-in-scope findings enter the controller-owned remediation handoff; only C1-failing residuals are recorded as follow-up backlog items with `post_remediation_residual: true`.
 
 ## Consensus Assembly
 

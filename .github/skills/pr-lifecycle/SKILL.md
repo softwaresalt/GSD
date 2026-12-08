@@ -126,17 +126,20 @@ Steps 3c and 6b, which remains the complete hosted-review inventory.
    bounded review-fix-push iterations autonomously: fix in-scope comments, commit and
    push, reply with the fixing commit, resolve bot-authored threads, and only halt
    for unsafe changes, unresolved P0/P1 findings, elevated blocking review, or
-   circuit-breaker limits.
+   circuit-breaker limits. At `MaxReviewFixCycles = 2`, an unresolved C1-in-scope P0/P1 uses the typed remediation handoff below; it MUST NOT receive a third autonomous fix-push.
 3. For non-GitHub repositories, apply bounded fixes directly when they
    are clearly actionable and pass the same P-021 C1 test.
-4. Re-run the relevant validation after each fix cycle, including the review skill's Post-Fix Delta Check
+4. For both GitHub and non-GitHub paths, before any P0/P1 edit require a
+   matching `record-cycle` `CONTINUE` decision and consume `plan-fixes`; direct
+   review edits are forbidden without them.
+5. Re-run the relevant validation after each fix cycle, including the review skill's Post-Fix Delta Check
    before each review-fix commit is pushed (this applies whether or not shadow review is enabled; see Step 4b item 4).
-5. Before every code-changing fix push, require successful full local build
+6. Before every code-changing fix push, require successful full local build
    evidence. Documentation-only/backlog-only fixes may record full-build
    non-applicability. Halt on missing or failed build evidence.
-6. Keep the PR description and review context aligned with the latest
+7. Keep the PR description and review context aligned with the latest
    branch state.
-7. **Out-of-scope disposition (P-021 C2/C3)**: every comment that fails the C1
+8. **Out-of-scope disposition (P-021 C2/C3)**: every comment that fails the C1
    test in step 2/3 above MUST follow this required ordered, capture-first
    sequence instead of being fixed — the loop terminates honestly rather than
    by expansion:
@@ -389,12 +392,16 @@ The skill is complete only when one of these outcomes is explicit:
 * the PR feedback and CI loop is blocked with a clear reason
 * the PR was merged after explicit user approval
 
+### Review-Fix Remediation Handoff (`MaxReviewFixCycles = 2`)
+
+`MaxReviewFixCycles = 2`: Cycle-2 halt before Fix 3; unresolved in-scope P0/P1; controller-owned P-013.6 grounding/checkpoint/canonical grant: `gsd-interview-me (mode: remediation; handoff: inline)`; P-010 strictly read-only. P-017 `DARK_MODE_HALTED`/no auto-assume. P-021 C4: `FIX_IN_SCOPE`/`DEFER_C2`/`ACCEPT_RESIDUAL`/`GRANT_EXTENSION`; +1/+2 never expands `owned_paths`. `MAXIMUM_RETRY_THRESHOLD = 3`; `build-feature = 5`; `fix-ci = 5`; `Post-Fix Delta Check` non-consuming.
+
 ## Stop Conditions
 
 | Counter | Limit | Action |
 |---|---|---|
 | Fix-CI delegation cycles | 5 | Halt, leave PR for manual intervention |
-| Review-fix cycles | 3 | For each remaining advisory shadow-review comment that FAILS P-021 C1: accept as a backlog follow-up via a full P-021 C2 capture carrying the full six-field payload above (not an informal note). An in-scope comment unresolved solely because this cycle budget is exhausted is NOT captured this way — see the P-021 C4 annotation below. |
+| Review-fix cycles | 2 | For each remaining advisory shadow-review comment that FAILS P-021 C1: accept as a backlog follow-up via a full P-021 C2 capture carrying the full six-field payload above (not an informal note). An in-scope comment unresolved solely because this cycle budget is exhausted is NOT captured this way — see the P-021 C4 annotation below. |
 
 **P-021 C4 annotation**: reaching the review-fix cycle limit does not authorize
 expanding into an out-of-scope comment, and neither does an operator

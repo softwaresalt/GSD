@@ -251,6 +251,21 @@ func TestSkillRefsGSDInterviewMeReplacesGrillMe(t *testing.T) {
 	if stageInterviewRefs == 0 {
 		t.Errorf("expected .github/agents/_stage.agent.md to reference installed gsd-interview-me skill")
 	}
+	for _, rel := range []string{
+		"templates/skills/gsd-interview-me/SKILL.md.tmpl",
+		".github/skills/gsd-interview-me/SKILL.md",
+	} {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		if !strings.Contains(text, "mode: remediation") ||
+			!strings.Contains(text, "handoff: inline") ||
+			!strings.Contains(text, "strictly read-only") {
+			t.Errorf("%s: declared remediation interview skill contract is incomplete", rel)
+		}
+	}
 }
 
 func TestSkillRefsSymlinkAgentRejected(t *testing.T) {

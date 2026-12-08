@@ -354,6 +354,11 @@ As each persona returns:
 
 ### Step 5: Apply Actions (mode-dependent)
 
+Before any C1-in-scope P0/P1 edit in interactive or autofix mode, require the
+current `gsd review record-cycle` transition to report `CONTINUE`, then consume
+the matching `gsd review plan-fixes` DAG. A missing, stale, halted, or
+unauthoritative decision forbids the edit.
+
 **Interactive mode:**
 
 1. Present findings grouped by severity (P0 first)
@@ -421,6 +426,10 @@ compliance-critical surfaces), recommend escalation to the `adversarial-review` 
 (`.github/agents/subagents/adversarial-review.agent.md`, following
 `.github/instructions/adversarial-review.instructions.md`) for multi-model consensus validation
 before blocking the build.
+
+### Review-Fix Remediation Handoff (`MaxReviewFixCycles = 2`)
+
+`MaxReviewFixCycles = 2`: Cycle-2 halt before Fix 3; unresolved in-scope P0/P1; controller-owned P-013.6 grounding/checkpoint/canonical grant: `gsd-interview-me (mode: remediation; handoff: inline)`; P-010 strictly read-only. P-017 `DARK_MODE_HALTED`/no auto-assume. P-021 C4: `FIX_IN_SCOPE`/`DEFER_C2`/`ACCEPT_RESIDUAL`/`GRANT_EXTENSION`; +1/+2 never expands `owned_paths`. `MAXIMUM_RETRY_THRESHOLD = 3`; `build-feature = 5`; `fix-ci = 5`; `Post-Fix Delta Check` non-consuming.
 
 ### Post-Fix Delta Check
 

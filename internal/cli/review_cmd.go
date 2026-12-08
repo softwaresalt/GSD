@@ -37,7 +37,7 @@ const ReviewUsage = `gsd review {harvest-pr,escape-prompt,graduate,prepare-packe
   gsd review graduate [--threshold 3] [--apply] [--workspace <path>] [--format toon|json|text]
   gsd review prepare-packet --base <ref> [--head <ref>|HEAD] [--last-reviewed-head <ref>] --review-pass <n> [--fix-cycles-completed <n>] [--phase <phase>] [--shipment <id> --subject <id>] [--workspace <path>] [--format toon|json|text]
   gsd review validate-verdict --input-json <path> --review-id <id> --subject <id> --candidate-head <40-hex> --persona <name> --review-pass <n> --fix-cycles-completed <n> --scope-mode <mode> --assigned-paths <csv> --allowed-paths <csv> [--deleted-paths <csv>] [--workspace <path>] [--format toon|json|text]
-  gsd review record-cycle --shipment <id> --input-json <path> [--workspace <path>] [--format toon|json|text]
+  gsd review record-cycle --shipment <id> --input-json <path> [--dark-mode] [--extension-grant-file <path>] [--workspace <path>] [--format toon|json|text]
   gsd review plan-fixes --input-json <path> [--max-workers 3] [--workspace <path>] [--format toon|json|text]
 `
 
@@ -77,7 +77,7 @@ func parseReviewOptions(args []string) (map[string]string, map[string]bool, erro
 		"--fix-cycles-completed": true, "--phase": true, "--shipment": true, "--subject": true,
 		"--review-id": true, "--candidate-head": true, "--assigned-paths": true,
 		"--allowed-paths": true, "--deleted-paths": true, "--max-workers": true,
-		"--persona": true, "--scope-mode": true,
+		"--persona": true, "--scope-mode": true, "--extension-grant-file": true,
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -93,7 +93,7 @@ func parseReviewOptions(args []string) (map[string]string, map[string]bool, erro
 			values[arg] = args[i]
 			continue
 		}
-		if arg == "--apply" {
+		if arg == "--apply" || arg == "--dark-mode" {
 			flags[arg] = true
 			continue
 		}
@@ -275,7 +275,7 @@ func runReviewValidateVerdict(args []string, stdout, stderr io.Writer) int {
 }
 
 func runReviewRecordCycle(args []string, stdout, stderr io.Writer) int {
-	values, _, err := parseReviewOptions(args)
+	values, flags, err := parseReviewOptions(args)
 	if err != nil {
 		writeln(stderr, err.Error())
 		return 2
@@ -295,10 +295,66 @@ func runReviewRecordCycle(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "decode review cycle receipt: %v\n", err)
 		return 1
 	}
-	path, err := reviewRecordCycleCommand(context.Background(), workspace, values["--shipment"], receipt)
-	if err != nil {
-		writef(stderr, "record review cycle: %v\n", err)
-		return 1
+	var path string
+	if receipt.BudgetInput != nil {
+		var submittedFields struct {
+			BudgetInput map[string]json.RawMessage `json:"budget_input"`
+		}
+		if err := json.Unmarshal(raw, &submittedFields); err != nil {
+			writef(stderr, "inspect review cycle receipt: %v\n", err)
+			return 1
+		}
+		inlineGrantPresent := receipt.BudgetInput.ExtensionGrant != nil
+		for field := range submittedFields.BudgetInput {
+			if strings.EqualFold(field, "extension_grant") {
+				inlineGrantPresent = true
+				break
+			}
+		}
+		if inlineGrantPresent {
+			writeln(stderr, "inline budget_input.extension_grant is not accepted; use --extension-grant-file with the canonical controller-written grant file")
+			return 2
+		}
+		budgetInput := *receipt.BudgetInput
+		budgetInput.DarkMode = budgetInput.DarkMode || flags["--dark-mode"]
+		if grantPath := values["--extension-grant-file"]; grantPath != "" {
+			grant, err := readReviewExtensionGrant(workspace, values["--shipment"], grantPath)
+			if err != nil {
+				writef(stderr, "read review extension grant: %v\n", err)
+				return 1
+			}
+			budgetInput.ExtensionGrant = grant
+		}
+		transitionPath, _, err := ops.RecordReviewCycleBudgetTransition(
+			context.Background(),
+			workspace,
+			values["--shipment"],
+			receipt,
+			budgetInput,
+		)
+		if err != nil {
+			writef(stderr, "record review cycle budget: %v\n", err)
+			return 1
+		}
+		path = transitionPath
+		receipt, err = ops.ReadReviewCycleReceipt(
+			context.Background(), workspace, values["--shipment"],
+		)
+		if err != nil {
+			writef(stderr, "reload review cycle receipt: %v\n", err)
+			return 1
+		}
+	} else if values["--extension-grant-file"] != "" {
+		writeln(stderr, "--extension-grant-file requires budget_input")
+		return 2
+	} else {
+		path, err = reviewRecordCycleCommand(
+			context.Background(), workspace, values["--shipment"], receipt,
+		)
+		if err != nil {
+			writef(stderr, "record review cycle: %v\n", err)
+			return 1
+		}
 	}
 	return emitWorkflowValue(map[string]any{"receipt_path": path, "receipt": receipt}, reviewFormat(values), stdout, stderr)
 }
@@ -325,6 +381,10 @@ func runReviewPlanFixes(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	var input struct {
+		ShipmentID  string                 `json:"shipment_id"`
+		SubjectID   string                 `json:"subject_id"`
+		HeadOID     string                 `json:"head_oid"`
+		ReviewPass  int                    `json:"review_pass"`
 		Findings    []ops.ReviewFixFinding `json:"findings"`
 		ImpactEdges []ops.ImpactEdge       `json:"impact_edges,omitempty"`
 	}
@@ -332,7 +392,30 @@ func runReviewPlanFixes(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "decode review fix input: %v\n", err)
 		return 1
 	}
-	plan, err := reviewPlanFixesCommand(input.Findings, input.ImpactEdges, maxWorkers, workspace)
+	if strings.TrimSpace(input.ShipmentID) == "" ||
+		strings.TrimSpace(input.SubjectID) == "" ||
+		strings.TrimSpace(input.HeadOID) == "" || input.ReviewPass < 1 {
+		writeln(stderr, "review plan-fixes requires shipment_id, subject_id, head_oid, and review_pass")
+		return 1
+	}
+	for index := range input.Findings {
+		input.Findings[index].ShipmentID = input.ShipmentID
+		input.Findings[index].SubjectID = input.SubjectID
+		input.Findings[index].HeadOID = input.HeadOID
+		input.Findings[index].ReviewPass = input.ReviewPass
+	}
+	plan, err := reviewPlanFixesCommand(
+		input.Findings,
+		input.ImpactEdges,
+		maxWorkers,
+		ops.ReviewFixPlanBinding{
+			ShipmentID: input.ShipmentID,
+			SubjectID:  input.SubjectID,
+			HeadOID:    input.HeadOID,
+			ReviewPass: input.ReviewPass,
+		},
+		workspace,
+	)
 	if err != nil {
 		writef(stderr, "plan review fixes: %v\n", err)
 		return 1
@@ -346,6 +429,63 @@ func reviewWorkspace(values map[string]string) string {
 		return "."
 	}
 	return workspace
+}
+
+const maxReviewExtensionGrantBytes int64 = 64 << 10
+
+func readReviewExtensionGrant(
+	workspace, shipmentID, candidate string,
+) (*ops.ReviewFixCycleExtensionGrant, error) {
+	root, err := ops.ResolveContainedPath(workspace, ".")
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace root: %w", err)
+	}
+	expectedRel := filepath.Join(".gsd", "runtime", "receipts", "review", shipmentID+"-extension-grant.json")
+	resolved, err := ops.ResolveContainedPath(root, candidate)
+	if err != nil {
+		return nil, fmt.Errorf("resolve grant path: %w", err)
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || filepath.Clean(rel) != filepath.Clean(expectedRel) {
+		return nil, fmt.Errorf("grant path is not canonical path %s", filepath.ToSlash(expectedRel))
+	}
+	rootHandle, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("open workspace root: %w", err)
+	}
+	defer func() { _ = rootHandle.Close() }()
+	file, err := rootHandle.Open(filepath.FromSlash(filepath.ToSlash(expectedRel)))
+	if err != nil {
+		return nil, fmt.Errorf("open grant: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat opened grant: %w", err)
+	}
+	pathInfo, err := os.Lstat(resolved)
+	if err != nil {
+		return nil, fmt.Errorf("stat grant path: %w", err)
+	}
+	if pathInfo.Mode()&os.ModeSymlink != 0 || !pathInfo.Mode().IsRegular() ||
+		!os.SameFile(info, pathInfo) {
+		return nil, errors.New("grant must be a regular non-symlink file")
+	}
+	if info.Size() > maxReviewExtensionGrantBytes {
+		return nil, fmt.Errorf("grant exceeds %d bytes", maxReviewExtensionGrantBytes)
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, maxReviewExtensionGrantBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read grant: %w", err)
+	}
+	if int64(len(raw)) > maxReviewExtensionGrantBytes {
+		return nil, fmt.Errorf("grant exceeds %d bytes", maxReviewExtensionGrantBytes)
+	}
+	var grant ops.ReviewFixCycleExtensionGrant
+	if err := reviewDecodeStrictJSON(raw, &grant); err != nil {
+		return nil, fmt.Errorf("decode grant: %w", err)
+	}
+	return &grant, nil
 }
 
 func reviewHeadRef(values map[string]string) string {
@@ -407,9 +547,16 @@ func reviewPlanFixesCommand(
 	findings []ops.ReviewFixFinding,
 	impactEdges []ops.ImpactEdge,
 	maxWorkers int,
+	binding ops.ReviewFixPlanBinding,
 	workspaceRoots ...string,
 ) (ops.ReviewFixDAG, error) {
-	return ops.PlanReviewFixes(findings, impactEdges, maxWorkers, workspaceRoots...)
+	return ops.PlanReviewFixesWithBinding(
+		findings,
+		impactEdges,
+		maxWorkers,
+		binding,
+		workspaceRoots...,
+	)
 }
 
 func reviewCycle1Proof(
