@@ -497,7 +497,7 @@ artifacts:
   - path: ".github/skills/gsd-interview-me/SKILL.md"
     primitive: 4
     template: "skills/gsd-interview-me/SKILL.md.tmpl"
-    checksum: "7451f8bcfaa4deb5c0658f8e7cfca4db0d2cfc0d01c0f51dce183d5508511811"
+    checksum: "b953e428cbccc2341f97207acb2eeac67208b05fd479b8b8254d27f473249527"
     note: "254-S/247.003-T: strictly read-only remediation mode, inline handoff, and P-017/P-021 disposition lock; LF-only SHA-256 over raw file bytes"
   - path: ".github/skills/browser-automation/SKILL.md"
     primitive: 10

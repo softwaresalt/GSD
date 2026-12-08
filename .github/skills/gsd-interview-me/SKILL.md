@@ -104,9 +104,10 @@ discovery over the repository and `docs/compound/`.
 1. Evaluate whether the five intent dimensions are already explicit in the input:
    **Outcome**, **Boundaries** (in and out of scope), **Constraints**, **Context**,
    and **Runnable Objective Acceptance Checks**.
-2. If all five are explicit, skip the interactive rounds, run a brief **GROUND**
-   verification of the stated facts, and proceed directly to **Movement 3
-   (CRYSTALLIZE)**. Never re-ask what the input already answers.
+2. If all five are explicit, except in unattended `mode: remediation`, skip the
+   interactive rounds, run a brief **GROUND** verification of the stated facts,
+   and proceed directly to **Movement 3 (CRYSTALLIZE)**. Never re-ask what the
+   input already answers.
 3. **Intake-mode Dark Factory (`DARK_MODE_ACTIVE` under P-017)**: only when
    `mode: intake` and `dark_factory: true`
    or `DARK_MODE_ACTIVE` is recorded and the operator is AFK, do NOT stall on
@@ -155,13 +156,21 @@ blast-radius delta before ELICIT.
    ➡️ **Recommended**: <Concrete recommendation grounded in repo evidence, worded so "yes" accepts it>
    ```
 
-4. Wait for the operator's response before advancing. After each response, update
+4. **Unattended remediation early return**: for unattended `mode: remediation`,
+   before the ordinary wait for an operator response, return the single-round
+   `Q1..Q4` evidence-backed questions and recommendations, grounded facts, C1
+   classifications, `owned_paths`, review-pass and cycle state, and unresolved
+   decision set. Leave every P-021 C4 disposition pending and unapplied. Do not
+   attempt **CRYSTALLIZE**, grant an extension, assume operator answers, or wait or
+   stall. The controller receives these recovery facts for guarded checkpoint
+   persistence and operator disposition.
+5. Wait for the operator's response before advancing. After each response, update
    the design tree, prune inapplicable branches, run targeted **GROUND** checks if
    new code surfaces were named, and present the next frontier until the frontier
    is empty or `max_rounds` is reached.
-5. Probe for hidden assumptions: ask what must remain unchanged, what would make
+6. Probe for hidden assumptions: ask what must remain unchanged, what would make
    the result wrong, and how the operator will know it is done.
-6. When `max_rounds` is reached with branches still open, record each remaining
+7. When `max_rounds` is reached with branches still open, record each remaining
    branch as a residual open question (blocking or deferred) rather than guessing.
 
 In `mode: remediation`, `ELICIT` is limited to one round containing `Q1..Q4`
@@ -202,8 +211,9 @@ the selected `handoff`:
   `docs/product-specs/{YYYY-MM-DD}-{slug}-intent.md`.
 * `inline`: return the block to the calling skill or agent.
 
-For `mode: remediation`, emit `GSD_REMEDIATION_DISPOSITION_CRYSTALLIZED` and
-return exactly one P-021 C4 locked disposition per finding:
+For an operator-responsive `mode: remediation` invocation, emit
+`GSD_REMEDIATION_DISPOSITION_CRYSTALLIZED` and return exactly one P-021 C4
+locked disposition per finding:
 
 1. `FIX_IN_SCOPE`
 2. `DEFER_C2`
