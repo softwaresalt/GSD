@@ -306,10 +306,12 @@ func TestPlanReviewFixes(t *testing.T) {
 		{ID: "F-3", Severity: "P2", C1InScope: &yes, OwnedPaths: []string{"docs/followup.md"}},
 	}
 	edges := []ImpactEdge{{From: "internal/ops/b.go", To: "internal/ops/a.go", Kind: "imports"}}
+	workspace := t.TempDir()
+	findings = bindReviewFixPlanReceipt(t, workspace, findings)
 	var plan ReviewFixDAG
 	var err error
 	requireReviewFixDAGImplementation(t, reviewFixDAGMarker, func() {
-		plan, err = PlanReviewFixes(findings, edges, 3)
+		plan, err = PlanReviewFixes(findings, edges, 3, workspace)
 	})
 	if err != nil {
 		t.Fatalf("%s: plan rejected: %v", reviewFixDAGMarker, err)
@@ -491,13 +493,77 @@ func TestPlanReviewFixesRejectsOwnedHardlinkAmbiguity(t *testing.T) {
 		if err := os.Remove(filepath.Join(workspace, "alias.go")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
-		_, err := PlanReviewFixes([]ReviewFixFinding{{
+		findings := bindReviewFixPlanReceipt(t, workspace, []ReviewFixFinding{{
 			ID: "F-1", Severity: "P1", C1InScope: &yes, OwnedPaths: []string{"owned-dir"},
-		}}, nil, 3, workspace)
+		}})
+		_, err := PlanReviewFixes(findings, nil, 3, workspace)
 		if err != nil {
 			t.Fatalf("directory link count caused rejection: %v", err)
 		}
 	})
+}
+
+func TestPlanReviewFixesRejectsUnboundBlockingFinding(t *testing.T) {
+	yes := true
+	_, err := PlanReviewFixes([]ReviewFixFinding{{
+		ID:         "F-1",
+		Severity:   "P1",
+		C1InScope:  &yes,
+		OwnedPaths: []string{"internal/ops/reviewfixdag.go"},
+	}}, nil, 3, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "CONTINUE budget identity is required") {
+		t.Fatalf("unbound blocking planner input was accepted: %v", err)
+	}
+}
+
+func bindReviewFixPlanReceipt(
+	t *testing.T,
+	workspace string,
+	findings []ReviewFixFinding,
+) []ReviewFixFinding {
+	t.Helper()
+	head := strings.Repeat("c", 40)
+	receipt := ReviewCycleReceipt{
+		SchemaVersion:       ReviewCycleReceiptSchemaVersion,
+		ShipmentID:          "254-S",
+		SubjectID:           "247.002-T",
+		BaseOID:             strings.Repeat("a", 40),
+		Cycle1HeadOID:       strings.Repeat("b", 40),
+		DistinctModelRoutes: 3,
+	}
+	input := ReviewFixCycleInput{
+		ShipmentID:         receipt.ShipmentID,
+		SubjectID:          receipt.SubjectID,
+		HeadOID:            head,
+		AncestorHeadOID:    receipt.Cycle1HeadOID,
+		ReviewPass:         1,
+		FixCyclesCompleted: 0,
+	}
+	bound := append([]ReviewFixFinding(nil), findings...)
+	for index := range bound {
+		bound[index].ShipmentID = receipt.ShipmentID
+		bound[index].SubjectID = receipt.SubjectID
+		bound[index].HeadOID = head
+		bound[index].ReviewPass = 1
+		severity := strings.ToUpper(strings.TrimSpace(bound[index].Severity))
+		if severity == "P0" || severity == "P1" {
+			input.OpenP0P1++
+		}
+		input.Findings = append(input.Findings, ReviewFixCycleFinding{
+			ID:         bound[index].ID,
+			Severity:   bound[index].Severity,
+			C1InScope:  bound[index].C1InScope,
+			OwnedPaths: bound[index].OwnedPaths,
+		})
+	}
+	input.PreviousOpenP0P1 = 0
+	if _, err := AppendReviewCycleBudgetDecision(&receipt, input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteReviewCycleReceipt(context.Background(), workspace, receipt.ShipmentID, receipt); err != nil {
+		t.Fatal(err)
+	}
+	return bound
 }
 
 func TestDurableReviewCycleReceipt(t *testing.T) {

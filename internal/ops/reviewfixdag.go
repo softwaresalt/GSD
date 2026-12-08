@@ -883,7 +883,7 @@ func enforceReviewFixBudgetGate(
 		}
 	}
 	if !hasAny {
-		return nil
+		return errors.New("review fix DAG: CONTINUE budget identity is required for blocking findings")
 	}
 	if missingAny {
 		return errors.New("review fix DAG: budget identity is missing from one or more blocking findings")
