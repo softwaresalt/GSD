@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,6 +47,7 @@ var (
 	)
 	workflowHex40                  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	runCloseBundleFunc             = shipmentclose.RunCloseBundle
+	markWorkflowInBranchClosedFunc = session.MarkInBranchClosed
 	newWorkflowPrePRImpactProvider = testgraph.NewEngramFirstImpactProvider
 	workflowRunnerNames            = []string{
 		"go", "python", "python3", "pytest", "npx", "npm", "pnpm", "yarn", "bun",
@@ -78,6 +80,152 @@ type workflowRubberDuckReceipt struct {
 	P0               int    `json:"p0"`
 	P1               int    `json:"p1"`
 	CreatedAtUTC     string `json:"created_at_utc"`
+}
+
+type workflowSharedFileReceiptLineageRequest struct {
+	Marker              string
+	Workspace           string
+	ShipmentID          string
+	TaskID              string
+	CandidateHeadSHA    string
+	Receipt             workflowTaskReceipt
+	ReceiptOwnedPaths   []string
+	ReceiptOwnedDigest  string
+	ActiveShipmentTasks []string
+	SkillCEvidenceHead  string
+	SkillCEvidencePaths []string
+}
+
+type workflowReviewReceiptWriterRequest struct {
+	Marker        string
+	Workspace     string
+	ShipmentID    string
+	FixCommitSHA  string
+	ChangedPaths  []string
+	ClosureSource string
+}
+
+func verifyWorkflowSharedFileReceiptLineage(
+	ctx context.Context,
+	request workflowSharedFileReceiptLineageRequest,
+) error {
+	if request.Workspace == "" {
+		request.Workspace = "."
+	}
+	if request.Receipt.ShipmentID != request.ShipmentID || request.Receipt.TaskID != request.TaskID {
+		return errors.New("receipt shipment or task identity does not match the lineage request")
+	}
+	owned := workflowUniquePathsPreservingOrder(request.ReceiptOwnedPaths)
+	if len(owned) == 0 {
+		var err error
+		owned, err = workflowTaskOwnedPaths(request.Workspace, request.TaskID, request.Receipt.HeadSHA)
+		if err != nil {
+			return fmt.Errorf("load historical receipt owned paths: %w", err)
+		}
+	}
+	receiptDigest, err := computeOwnedPathsDigest(request.Workspace, request.Receipt.HeadSHA, owned)
+	if err != nil {
+		return fmt.Errorf("compute historical receipt owned-path digest: %w", err)
+	}
+	if request.ReceiptOwnedDigest != "" && request.ReceiptOwnedDigest != receiptDigest {
+		return errors.New("historical receipt owned-path digest does not match the supplied owned-path set")
+	}
+	if request.Receipt.OwnedPathsDigest != receiptDigest {
+		return errors.New("task receipt owned_paths_digest does not match its historical head")
+	}
+	if !workflowReceiptHeadIsAncestor(ctx, request.Workspace, request.Receipt.HeadSHA, request.CandidateHeadSHA) {
+		return errors.New("task receipt head is not an ancestor of the candidate head")
+	}
+	if request.SkillCEvidenceHead != "" && request.SkillCEvidenceHead != request.Receipt.HeadSHA {
+		return errors.New("SkillC evidence head is not bound to the historical receipt head")
+	}
+	if len(request.SkillCEvidencePaths) > 0 && !equalStrings(request.SkillCEvidencePaths, owned) {
+		return errors.New("SkillC evidence paths are not bound to the historical receipt paths")
+	}
+	skillC := gates.EvaluateSkillCEvidence(ctx, gates.SkillCEvidenceOptions{
+		Workspace: request.Workspace, Mode: gates.ModeTaskPersisted,
+		ShipmentID: request.ShipmentID, TaskID: request.TaskID,
+		HeadSHA: request.Receipt.HeadSHA, OwnedPaths: owned,
+		OwnedPathsDigest: request.Receipt.OwnedPathsDigest,
+	})
+	if !skillC.Passed {
+		return fmt.Errorf("historical task SkillC receipt: %s", strings.Join(skillC.Errors, "; "))
+	}
+	return verifyWorkflowReceiptPathLineage(ctx, request, owned)
+}
+
+func writeWorkflowReviewReceipt(
+	ctx context.Context,
+	request workflowReviewReceiptWriterRequest,
+) error {
+	if request.Workspace == "" {
+		request.Workspace = "."
+	}
+	if !workflowShipmentPattern.MatchString(request.ShipmentID) {
+		return errors.New("review receipt shipment_id is invalid")
+	}
+	if !workflowHex40.MatchString(request.FixCommitSHA) {
+		return errors.New("review receipt fix_commit_sha is invalid")
+	}
+	if request.ClosureSource != "in_branch_close_bundle" {
+		return fmt.Errorf("unsupported review receipt closure source %q", request.ClosureSource)
+	}
+	changed, err := workflowSingleCommitChangedPaths(ctx, request.Workspace, request.FixCommitSHA)
+	if err != nil {
+		return fmt.Errorf("verify review-fix commit: %w", err)
+	}
+	if !equalStrings(changed, workflowUniquePathsPreservingOrder(request.ChangedPaths)) {
+		return errors.New("review receipt changed paths do not match the committed closure delta")
+	}
+	owned, err := workflowShipmentHistoricalOwnedPathUnion(
+		request.Workspace, request.ShipmentID, request.FixCommitSHA,
+	)
+	if err != nil {
+		return fmt.Errorf("resolve shipment historical File Budget: %w", err)
+	}
+	for _, changedPath := range changed {
+		if !owned[changedPath] {
+			return fmt.Errorf("review-fix commit changes path %s outside the shipment File Budget", changedPath)
+		}
+	}
+	receipt, err := ops.ReadReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID)
+	if err != nil {
+		return fmt.Errorf("load durable review receipt: %w", err)
+	}
+	for _, commit := range receipt.FixCommits {
+		if commit == request.FixCommitSHA {
+			return nil
+		}
+	}
+	receipt.FixCommits = append(receipt.FixCommits, request.FixCommitSHA)
+	if _, err := ops.WriteReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID, receipt); err != nil {
+		return fmt.Errorf("atomically append closure fix commit: %w", err)
+	}
+	return nil
+}
+
+func recordInBranchWorkflowReviewReceipt(
+	ctx context.Context,
+	workspace, shipmentID, anchorSHA string,
+) error {
+	head, err := workflowResolveCommit(ctx, workspace, "HEAD")
+	if err != nil {
+		return fmt.Errorf("resolve closure HEAD: %w", err)
+	}
+	if head != anchorSHA {
+		return errors.New("anchor does not identify the current closure commit")
+	}
+	changed, err := workflowSingleCommitChangedPaths(ctx, workspace, head)
+	if err != nil {
+		return fmt.Errorf("derive closure delta: %w", err)
+	}
+	if err := writeWorkflowReviewReceipt(ctx, workflowReviewReceiptWriterRequest{
+		Workspace: workspace, ShipmentID: shipmentID, FixCommitSHA: head,
+		ChangedPaths: changed, ClosureSource: "in_branch_close_bundle",
+	}); err != nil {
+		return fmt.Errorf("write durable review receipt: %w", err)
+	}
+	return nil
 }
 
 type workflowPrePRReceipt struct {
@@ -697,27 +845,20 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	}
 	sort.Strings(taskIDs)
 	for _, taskID := range taskIDs {
-		owned, ownErr := workflowTaskOwnedPaths(opts.workspace, taskID, head)
-		if ownErr != nil {
-			return workflowFailure(stderr, "pre-pr receipt verification", ownErr.Error())
-		}
-		digest, digestErr := computeOwnedPathsDigest(opts.workspace, head, owned)
-		if digestErr != nil {
-			return workflowFailure(stderr, "pre-pr digest", digestErr.Error())
-		}
 		var taskReceipt workflowTaskReceipt
 		if err := readWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "tasks", taskID+".json"), &taskReceipt); err != nil {
 			return workflowFailure(stderr, "pre-pr task receipt", fmt.Sprintf("%s: %v", taskID, err))
 		}
-		if !workflowTaskReceiptFresh(ctx, opts.workspace, taskReceipt, opts.shipment, taskID, head, digest) {
-			return workflowFailure(stderr, "pre-pr task receipt", fmt.Sprintf("%s is stale or invalid for the current owned-path set", taskID))
+		owned, ownErr := workflowTaskOwnedPaths(opts.workspace, taskID, taskReceipt.HeadSHA)
+		if ownErr != nil {
+			return workflowFailure(stderr, "pre-pr historical receipt verification", taskID+": "+ownErr.Error())
 		}
-		skillC := gates.EvaluateSkillCEvidence(ctx, gates.SkillCEvidenceOptions{
-			Workspace: opts.workspace, Mode: gates.ModeTaskPersisted, ShipmentID: opts.shipment,
-			TaskID: taskID, HeadSHA: head, OwnedPaths: owned, OwnedPathsDigest: digest,
-		})
-		if !skillC.Passed {
-			return workflowFailure(stderr, "pre-pr SkillC", taskID+": "+strings.Join(skillC.Errors, "; "))
+		if err := verifyWorkflowSharedFileReceiptLineage(ctx, workflowSharedFileReceiptLineageRequest{
+			Workspace: opts.workspace, ShipmentID: opts.shipment, TaskID: taskID,
+			CandidateHeadSHA: head, Receipt: taskReceipt, ReceiptOwnedPaths: owned,
+			ReceiptOwnedDigest: taskReceipt.OwnedPathsDigest, ActiveShipmentTasks: taskIDs,
+		}); err != nil {
+			return workflowFailure(stderr, "pre-pr task receipt lineage", taskID+": "+err.Error())
 		}
 		if opts.skipRubber {
 			continue
@@ -726,10 +867,15 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		if err := readWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", taskID+".json"), &duck); err != nil {
 			return workflowFailure(stderr, "pre-pr rubber-duck receipt", fmt.Sprintf("%s: %v", taskID, err))
 		}
-		if !workflowRubberDuckReceiptFresh(ctx, opts.workspace, duck, opts.shipment, taskID, head, digest) {
-			return workflowFailure(stderr, "pre-pr rubber-duck receipt", fmt.Sprintf("%s is stale or did not pass", taskID))
+		duckOwned, ownErr := workflowTaskOwnedPaths(opts.workspace, taskID, duck.HeadSHA)
+		if ownErr != nil {
+			return workflowFailure(stderr, "pre-pr historical rubber-duck verification", taskID+": "+ownErr.Error())
 		}
-
+		if err := verifyWorkflowRubberDuckReceiptLineage(
+			ctx, opts.workspace, opts.shipment, taskID, head, taskIDs, duck, duckOwned,
+		); err != nil {
+			return workflowFailure(stderr, "pre-pr rubber-duck receipt lineage", taskID+": "+err.Error())
+		}
 	}
 	var reusableReceipt workflowPrePRReceipt
 	receiptErr := readWorkflowJSON(
@@ -1067,6 +1213,327 @@ func workflowRubberDuckReceiptFresh(ctx context.Context, workspace string, recei
 		receipt.OwnedPathsDigest == digest && workflowReceiptHeadIsAncestor(ctx, workspace, receipt.HeadSHA, head)
 }
 
+func verifyWorkflowRubberDuckReceiptLineage(
+	ctx context.Context,
+	workspace, shipmentID, taskID, candidateHead string,
+	activeTasks []string,
+	receipt workflowRubberDuckReceipt,
+	owned []string,
+) error {
+	if receipt.SchemaVersion != "1.0.0" ||
+		receipt.ShipmentID != shipmentID ||
+		receipt.TaskID != taskID ||
+		receipt.Verdict != "PASS" ||
+		receipt.P0 != 0 ||
+		receipt.P1 != 0 {
+		return errors.New("rubber-duck receipt identity or verdict is invalid")
+	}
+	digest, err := computeOwnedPathsDigest(workspace, receipt.HeadSHA, owned)
+	if err != nil {
+		return fmt.Errorf("compute historical rubber-duck digest: %w", err)
+	}
+	if receipt.OwnedPathsDigest != digest {
+		return errors.New("rubber-duck receipt owned_paths_digest does not match its historical head")
+	}
+	if !workflowReceiptHeadIsAncestor(ctx, workspace, receipt.HeadSHA, candidateHead) {
+		return errors.New("rubber-duck receipt head is not an ancestor of the candidate head")
+	}
+	return verifyWorkflowReceiptPathLineage(ctx, workflowSharedFileReceiptLineageRequest{
+		Workspace: workspace, ShipmentID: shipmentID, TaskID: taskID,
+		CandidateHeadSHA: candidateHead, ActiveShipmentTasks: activeTasks,
+		Receipt: workflowTaskReceipt{
+			ShipmentID: receipt.ShipmentID, TaskID: receipt.TaskID,
+			HeadSHA: receipt.HeadSHA, OwnedPathsDigest: receipt.OwnedPathsDigest,
+		},
+	}, owned)
+}
+
+func verifyWorkflowReceiptPathLineage(
+	ctx context.Context,
+	request workflowSharedFileReceiptLineageRequest,
+	owned []string,
+) error {
+	if len(owned) == 0 {
+		return errors.New("historical receipt owned paths are empty")
+	}
+	for _, ownedPath := range owned {
+		raw, err := workflowGitOutputBytes(
+			ctx,
+			request.Workspace,
+			"rev-list",
+			"--full-history",
+			request.Receipt.HeadSHA+".."+request.CandidateHeadSHA,
+			"--",
+			ownedPath,
+		)
+		if err != nil {
+			return fmt.Errorf("traverse historical lineage for %s: %w", ownedPath, err)
+		}
+		for _, commit := range strings.Fields(string(raw)) {
+			if err := verifyWorkflowLineageCommit(ctx, request, ownedPath, commit); err != nil {
+				return fmt.Errorf("path %s commit %s: %w", ownedPath, commit, err)
+			}
+		}
+	}
+	return nil
+}
+
+func verifyWorkflowLineageCommit(
+	ctx context.Context,
+	request workflowSharedFileReceiptLineageRequest,
+	ownedPath, commit string,
+) error {
+	mergeCheck, err := workflowGitOutput(
+		ctx, request.Workspace, "rev-list", "--parents", "-n", "1", commit,
+	)
+	if err != nil {
+		return err
+	}
+	parents := strings.Fields(mergeCheck)
+	if len(parents) != 2 {
+		return errors.New("merge or root commit modified an owned path without verifiable single-parent lineage")
+	}
+	verified, err := verifyWorkflowSiblingLineageCommit(ctx, request, ownedPath, commit)
+	if err != nil {
+		return err
+	}
+	if verified {
+		return nil
+	}
+	receipt, err := ops.ReadReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID)
+	if err != nil {
+		return fmt.Errorf("commit is not sibling-attested and durable review receipt is unavailable: %w", err)
+	}
+	attested := false
+	for _, fixCommit := range receipt.FixCommits {
+		if fixCommit == commit {
+			attested = true
+			break
+		}
+	}
+	if !attested {
+		return errors.New("commit is neither a verified same-shipment sibling receipt nor an attested fix_commit_sha")
+	}
+	union, err := workflowShipmentOwnedPathUnion(
+		ctx, request.Workspace, request.ShipmentID, request.ActiveShipmentTasks,
+	)
+	if err != nil {
+		return err
+	}
+	changed, err := workflowSingleCommitChangedPaths(ctx, request.Workspace, commit)
+	if err != nil {
+		return err
+	}
+	for _, changedPath := range changed {
+		if !union[changedPath] {
+			return fmt.Errorf("attested commit changes path %s outside the shipment File Budget", changedPath)
+		}
+	}
+	return nil
+}
+
+func verifyWorkflowSiblingLineageCommit(
+	ctx context.Context,
+	request workflowSharedFileReceiptLineageRequest,
+	ownedPath, commit string,
+) (bool, error) {
+	for _, siblingID := range request.ActiveShipmentTasks {
+		if siblingID == request.TaskID {
+			continue
+		}
+		var receipt workflowTaskReceipt
+		receiptPath := filepath.Join(".gsd", "runtime", "receipts", "tasks", siblingID+".json")
+		if err := readWorkflowJSON(request.Workspace, receiptPath, &receipt); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return false, fmt.Errorf("load sibling task receipt %s: %w", siblingID, err)
+		}
+		if receipt.HeadSHA != commit ||
+			receipt.ShipmentID != request.ShipmentID ||
+			receipt.TaskID != siblingID ||
+			!receipt.Passed ||
+			!receipt.Executed {
+			continue
+		}
+		siblingOwned, err := workflowTaskOwnedPaths(request.Workspace, siblingID, commit)
+		if err != nil {
+			return false, fmt.Errorf("load sibling %s historical File Budget: %w", siblingID, err)
+		}
+		if !slices.Contains(siblingOwned, ownedPath) {
+			continue
+		}
+		digest, err := computeOwnedPathsDigest(request.Workspace, commit, siblingOwned)
+		if err != nil {
+			return false, err
+		}
+		if receipt.OwnedPathsDigest != digest {
+			return false, fmt.Errorf("sibling %s receipt digest does not match its historical head", siblingID)
+		}
+		skillC := gates.EvaluateSkillCEvidence(ctx, gates.SkillCEvidenceOptions{
+			Workspace: request.Workspace, Mode: gates.ModeTaskPersisted,
+			ShipmentID: request.ShipmentID, TaskID: siblingID, HeadSHA: commit,
+			OwnedPaths: siblingOwned, OwnedPathsDigest: digest,
+		})
+		if !skillC.Passed {
+			return false, fmt.Errorf("sibling %s historical SkillC receipt: %s", siblingID, strings.Join(skillC.Errors, "; "))
+		}
+		var duck workflowRubberDuckReceipt
+		duckPath := filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", siblingID+".json")
+		if err := readWorkflowJSON(request.Workspace, duckPath, &duck); err != nil {
+			return false, fmt.Errorf("load sibling %s rubber-duck receipt: %w", siblingID, err)
+		}
+		if duck.SchemaVersion != "1.0.0" ||
+			duck.ShipmentID != request.ShipmentID ||
+			duck.TaskID != siblingID ||
+			duck.HeadSHA != commit ||
+			duck.Verdict != "PASS" ||
+			duck.P0 != 0 ||
+			duck.P1 != 0 ||
+			duck.OwnedPathsDigest != digest {
+			return false, fmt.Errorf("sibling %s rubber-duck receipt does not pass at its historical head", siblingID)
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func workflowShipmentHistoricalOwnedPathUnion(
+	workspace, shipmentID, commit string,
+) (map[string]bool, error) {
+	backlog, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return nil, fmt.Errorf("resolve backlog root: %w", err)
+	}
+	relBacklog, err := filepath.Rel(workspace, backlog)
+	if err != nil {
+		return nil, fmt.Errorf("resolve backlog root: %w", err)
+	}
+	manifest, err := workflowHistoricalShipmentManifestIDs(
+		workspace, filepath.ToSlash(relBacklog), shipmentID, commit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("read shipment manifest: %w", err)
+	}
+	union := make(map[string]bool)
+	taskCount := 0
+	for _, memberID := range manifest {
+		if !workflowTaskPattern.MatchString(memberID) {
+			continue
+		}
+		taskCount++
+		owned, err := workflowTaskOwnedPaths(workspace, memberID, commit)
+		if err != nil {
+			return nil, fmt.Errorf("load manifest task %s File Budget at %s: %w", memberID, commit, err)
+		}
+		for _, ownedPath := range owned {
+			union[ownedPath] = true
+		}
+	}
+	if taskCount == 0 {
+		return nil, errors.New("shipment manifest has no task members")
+	}
+	return union, nil
+}
+
+func workflowHistoricalShipmentManifestIDs(
+	workspace, relBacklog, shipmentID, commit string,
+) ([]string, error) {
+	var raw []byte
+	for _, area := range []string{"queue", "archive"} {
+		rel := path.Join(relBacklog, area, shipmentID+".md")
+		out, err := workflowGitOutputBytes(
+			context.Background(), workspace, "show", commit+":"+rel,
+		)
+		if err == nil {
+			raw = out
+			break
+		}
+	}
+	if raw == nil {
+		return nil, fmt.Errorf("shipment %s file is not present at %s", shipmentID, commit)
+	}
+	frontmatter, err := workflowMarkdownFrontmatter(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse shipment %s: %w", shipmentID, err)
+	}
+	var manifest struct {
+		CustomFields struct {
+			Items []string `yaml:"items"`
+		} `yaml:"custom_fields"`
+	}
+	if err := yaml.Unmarshal(frontmatter, &manifest); err != nil {
+		return nil, fmt.Errorf("parse shipment %s frontmatter: %w", shipmentID, err)
+	}
+	if len(manifest.CustomFields.Items) == 0 {
+		return nil, fmt.Errorf("shipment %s has no readable member list at %s", shipmentID, commit)
+	}
+	return manifest.CustomFields.Items, nil
+}
+
+func workflowShipmentOwnedPathUnion(
+	ctx context.Context,
+	workspace, shipmentID string,
+	taskIDs []string,
+) (map[string]bool, error) {
+	union := make(map[string]bool)
+	for _, taskID := range taskIDs {
+		var receipt workflowTaskReceipt
+		rel := filepath.Join(".gsd", "runtime", "receipts", "tasks", taskID+".json")
+		if err := readWorkflowJSON(workspace, rel, &receipt); err != nil {
+			return nil, fmt.Errorf("load authoritative task receipt for %s: %w", taskID, err)
+		}
+		owned, err := workflowTaskOwnedPaths(workspace, taskID, receipt.HeadSHA)
+		if err != nil {
+			return nil, fmt.Errorf("load shipment File Budget for %s: %w", taskID, err)
+		}
+		digest, err := computeOwnedPathsDigest(workspace, receipt.HeadSHA, owned)
+		if err != nil {
+			return nil, err
+		}
+		skillC := gates.EvaluateSkillCEvidence(ctx, gates.SkillCEvidenceOptions{
+			Workspace: workspace, Mode: gates.ModeTaskPersisted,
+			ShipmentID: shipmentID, TaskID: taskID, HeadSHA: receipt.HeadSHA,
+			OwnedPaths: owned, OwnedPathsDigest: digest,
+		})
+		if !skillC.Passed || receipt.OwnedPathsDigest != digest {
+			return nil, fmt.Errorf(
+				"authoritative task receipt for %s has invalid historical SkillC or digest",
+				taskID,
+			)
+		}
+		for _, ownedPath := range owned {
+			union[ownedPath] = true
+		}
+	}
+	return union, nil
+}
+
+func workflowSingleCommitChangedPaths(
+	ctx context.Context,
+	workspace, commit string,
+) ([]string, error) {
+	resolved, err := workflowResolveCommit(ctx, workspace, commit)
+	if err != nil {
+		return nil, err
+	}
+	parents, err := workflowGitOutput(
+		ctx, workspace, "rev-list", "--parents", "-n", "1", resolved,
+	)
+	if err != nil {
+		return nil, err
+	}
+	fields := strings.Fields(parents)
+	if len(fields) != 2 {
+		return nil, errors.New("commit must have exactly one parent")
+	}
+	changed, err := workflowCommittedChangedPaths(ctx, workspace, fields[1], resolved)
+	if err != nil {
+		return nil, err
+	}
+	return changed, nil
+}
+
 func workflowReceiptHeadIsAncestor(ctx context.Context, workspace, receiptHead, candidateHead string) bool {
 	if !workflowHex40.MatchString(receiptHead) || !workflowHex40.MatchString(candidateHead) {
 		return false
@@ -1209,10 +1676,22 @@ func runShipmentCloseBundle(args []string, stdout, stderr io.Writer) int {
 				if !ok || !workflowHex40.MatchString(previousAnchor) {
 					return errors.New("read verified reanchor close evidence: last_code_affecting_head is missing or invalid")
 				}
+				lease, err := session.Status(ctx, workspace, shipmentID)
+				if err != nil {
+					return fmt.Errorf("read verified reanchor session: %w", err)
+				}
+				if lease.AnchorSHA != previousAnchor && lease.AnchorSHA != opts.AnchorSHA {
+					return errors.New("read verified reanchor close evidence: previous anchor does not match the persisted session anchor")
+				}
 				transition.AllowReanchor = opts.AllowReanchor
 				transition.PreviousAnchorSHA = previousAnchor
 			}
-			_, transitionErr := session.MarkInBranchClosed(ctx, workspace, transition)
+			if err := recordInBranchWorkflowReviewReceipt(
+				ctx, workspace, shipmentID, opts.AnchorSHA,
+			); err != nil {
+				return fmt.Errorf("record in-branch closure receipt: %w", err)
+			}
+			_, transitionErr := markWorkflowInBranchClosedFunc(ctx, workspace, transition)
 			return transitionErr
 		}
 	} else if mergeSHA != "" {
@@ -1437,19 +1916,37 @@ func workflowTaskOwnedPaths(workspace, taskID, commit string) ([]string, error) 
 }
 
 func workflowMarkdownBody(raw []byte) (string, error) {
+	frontmatter, err := workflowMarkdownFrontmatter(raw)
+	if err != nil {
+		return "", err
+	}
+	if frontmatter == nil {
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		if !utf8.Valid(raw) {
+			return "", errors.New("task file is not valid UTF-8")
+		}
+		return text, nil
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	rest := strings.TrimPrefix(text, "---\n")
+	end := strings.Index(rest, "\n---\n")
+	return rest[end+5:], nil
+}
+
+func workflowMarkdownFrontmatter(raw []byte) ([]byte, error) {
 	if !utf8.Valid(raw) {
-		return "", errors.New("task file is not valid UTF-8")
+		return nil, errors.New("file is not valid UTF-8")
 	}
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	if !strings.HasPrefix(text, "---\n") {
-		return text, nil
+		return nil, nil
 	}
 	rest := strings.TrimPrefix(text, "---\n")
 	end := strings.Index(rest, "\n---\n")
 	if end < 0 {
-		return "", errors.New("unterminated frontmatter")
+		return nil, errors.New("unterminated frontmatter")
 	}
-	return rest[end+5:], nil
+	return []byte(rest[:end]), nil
 }
 
 func workflowGitOutputBytes(ctx context.Context, workspace string, args ...string) ([]byte, error) {

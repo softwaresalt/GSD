@@ -19,6 +19,287 @@ import (
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
 
+func TestWorkflowSharedFileReceiptLineage(t *testing.T) {
+	t.Run("HistoricalTupleAndSameShipmentSibling", func(t *testing.T) {
+		f := newWorkflowReceiptLineageFixture(t)
+		request := f.lineageRequest("248.001-T", f.firstHead, f.siblingHead)
+		request.SkillCEvidenceHead = request.Receipt.HeadSHA
+		request.SkillCEvidencePaths = append([]string(nil), request.ReceiptOwnedPaths...)
+		if err := verifyWorkflowSharedFileReceiptLineage(context.Background(), request); err != nil {
+			t.Fatalf("verified sibling lineage was rejected: %v", err)
+		}
+	})
+	t.Run("CloseBundleReceiptThenPrePR", func(t *testing.T) {
+		f := newWorkflowReceiptLineageFixture(t)
+		writeWorkflowHarnessFile(t, f.workspace, "internal/shared/owned.go", "package shared\n\nconst Closure = true\n")
+		mustWorkflowGit(t, f.workspace, "add", "internal/shared/owned.go")
+		mustWorkflowGit(t, f.workspace, "commit", "-qm", "closure: attest committed delta")
+		anchor := mustWorkflowGit(t, f.workspace, "rev-parse", "HEAD")
+		lease, err := session.Acquire(context.Background(), f.workspace, session.AcquireOptions{
+			ShipmentID: f.shipment, SessionID: "close-bundle-receipt", Role: session.RoleShip,
+			PID: os.Getpid(), PRMode: "combined", AnchorSHA: anchor, BaseSHA: f.siblingHead,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		originalResolve := shipmentclose.ResolveBacklogitBinaryFunc
+		originalRun := runCloseBundleFunc
+		originalMark := markWorkflowInBranchClosedFunc
+		shipmentclose.ResolveBacklogitBinaryFunc = func(string) (shipmentclose.ResolvedBinary, error) {
+			return shipmentclose.ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("a", 64)}, nil
+		}
+		markWorkflowInBranchClosedFunc = func(
+			ctx context.Context,
+			workspace string,
+			opts session.MarkInBranchClosedOptions,
+		) (*session.Lease, error) {
+			review, err := ops.ReadReviewCycleReceipt(ctx, workspace, opts.ShipmentID)
+			if err != nil {
+				t.Fatalf("MarkInBranchClosed ran before the durable review receipt: %v", err)
+			}
+			if !slices.Contains(review.FixCommits, anchor) {
+				t.Fatalf("MarkInBranchClosed ran before receipt %s was durable: %#v", anchor, review.FixCommits)
+			}
+			return session.MarkInBranchClosed(ctx, workspace, opts)
+		}
+		runCloseBundleFunc = func(ctx context.Context, opts shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
+			for range 2 {
+				if err := opts.SessionTransitionFunc(ctx); err != nil {
+					return shipmentclose.CloseBundleResult{ExitCode: 5, Message: err.Error()}
+				}
+			}
+			return shipmentclose.CloseBundleResult{ExitCode: 0, Message: "closed"}
+		}
+		t.Cleanup(func() {
+			shipmentclose.ResolveBacklogitBinaryFunc = originalResolve
+			runCloseBundleFunc = originalRun
+			markWorkflowInBranchClosedFunc = originalMark
+		})
+		var stdout, stderr strings.Builder
+		rc := Run([]string{
+			"shipment", "close-bundle", "--workspace", f.workspace,
+			"--shipment", f.shipment, "--feature", "248-F",
+			"--session-id", lease.SessionID,
+			"--anchor-sha", anchor, "--in-branch", "--json",
+		}, &stdout, &stderr)
+		if rc != 0 {
+			t.Fatalf("close-bundle failed: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+		}
+		closureHead := mustWorkflowGit(t, f.workspace, "rev-parse", "HEAD")
+		review, err := ops.ReadReviewCycleReceipt(context.Background(), f.workspace, f.shipment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(review.FixCommits, closureHead) {
+			t.Fatalf("closure commit %s was not atomically recorded: %#v", closureHead, review.FixCommits)
+		}
+		if count := slices.Index(review.FixCommits, closureHead); count < 0 ||
+			len(review.FixCommits) != 1 {
+			t.Fatalf("repeated transition was not receipt-idempotent: %#v", review.FixCommits)
+		}
+		stdout.Reset()
+		stderr.Reset()
+		rc = Run([]string{
+			"workflow", "pre-pr", "--workspace", f.workspace,
+			"--shipment", f.shipment, "--json",
+		}, &stdout, &stderr)
+		if rc != 0 {
+			t.Fatalf("pre-pr rejected closure receipt lineage: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+		}
+	})
+	t.Run("UnattestedAndUnrelatedEditsFailClosed", func(t *testing.T) {
+		f := newWorkflowReceiptLineageFixture(t)
+		writeWorkflowHarnessFile(t, f.workspace, "internal/shared/owned.go", "package shared\n\nconst Unattested = true\n")
+		mustWorkflowGit(t, f.workspace, "add", "internal/shared/owned.go")
+		mustWorkflowGit(t, f.workspace, "commit", "-qm", "fix: prose-only is not authority")
+		head := mustWorkflowGit(t, f.workspace, "rev-parse", "HEAD")
+		request := f.lineageRequest("248.001-T", f.firstHead, head)
+		if err := verifyWorkflowSharedFileReceiptLineage(context.Background(), request); err == nil ||
+			!strings.Contains(err.Error(), "neither a verified") {
+			t.Fatalf("unattested shared-file edit was accepted: %v", err)
+		}
+		var stdout, stderr strings.Builder
+		rc := Run([]string{
+			"workflow", "pre-pr", "--workspace", f.workspace,
+			"--shipment", f.shipment, "--json",
+		}, &stdout, &stderr)
+		if rc == 0 || !strings.Contains(stderr.String(), "receipt lineage") {
+			t.Fatalf("pre-pr accepted unattested edit: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+		}
+	})
+	t.Run("UnrelatedOnlyCommitCannotBeAttested", func(t *testing.T) {
+		f := newWorkflowReceiptLineageFixture(t)
+		writeWorkflowHarnessFile(t, f.workspace, "unrelated.txt", "not owned\n")
+		mustWorkflowGit(t, f.workspace, "add", "unrelated.txt")
+		mustWorkflowGit(t, f.workspace, "commit", "-qm", "fix: unrelated only")
+		head := mustWorkflowGit(t, f.workspace, "rev-parse", "HEAD")
+		changed, err := workflowSingleCommitChangedPaths(
+			context.Background(), f.workspace, head,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = writeWorkflowReviewReceipt(
+			context.Background(),
+			workflowReviewReceiptWriterRequest{
+				Workspace: f.workspace, ShipmentID: f.shipment,
+				FixCommitSHA: head, ChangedPaths: changed,
+				ClosureSource: "in_branch_close_bundle",
+			},
+		)
+		if err == nil || !strings.Contains(err.Error(), "outside the shipment File Budget") {
+			t.Fatalf("unrelated-only commit was attested: %v", err)
+		}
+		receipt, err := ops.ReadReviewCycleReceipt(context.Background(), f.workspace, f.shipment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(receipt.FixCommits, head) {
+			t.Fatalf("unrelated-only commit was persisted in review receipt: %#v", receipt.FixCommits)
+		}
+	})
+	t.Run("AttestedOutOfBudgetEditFailsClosed", func(t *testing.T) {
+		f := newWorkflowReceiptLineageFixture(t)
+		writeWorkflowHarnessFile(t, f.workspace, "internal/shared/owned.go", "package shared\n\nconst Mixed = true\n")
+		writeWorkflowHarnessFile(t, f.workspace, "unrelated.txt", "not owned\n")
+		mustWorkflowGit(t, f.workspace, "add", "internal/shared/owned.go", "unrelated.txt")
+		mustWorkflowGit(t, f.workspace, "commit", "-qm", "fix: mixed scope")
+		head := mustWorkflowGit(t, f.workspace, "rev-parse", "HEAD")
+		receipt, err := ops.ReadReviewCycleReceipt(context.Background(), f.workspace, f.shipment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt.FixCommits = append(receipt.FixCommits, head)
+		if _, err := ops.WriteReviewCycleReceipt(context.Background(), f.workspace, f.shipment, receipt); err != nil {
+			t.Fatal(err)
+		}
+		request := f.lineageRequest("248.001-T", f.firstHead, head)
+		if err := verifyWorkflowSharedFileReceiptLineage(context.Background(), request); err == nil ||
+			!strings.Contains(err.Error(), "outside the shipment File Budget") {
+			t.Fatalf("attested out-of-budget edit was accepted: %v", err)
+		}
+	})
+}
+
+type workflowReceiptLineageFixture struct {
+	workspace   string
+	shipment    string
+	taskIDs     []string
+	firstHead   string
+	siblingHead string
+}
+
+func newWorkflowReceiptLineageFixture(t *testing.T) workflowReceiptLineageFixture {
+	t.Helper()
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	files := map[string]string{
+		"go.mod":                   "module example.invalid/receipt-lineage\n\ngo 1.24.0\n",
+		"internal/shared/owned.go": "package shared\n\nconst Initial = true\n",
+		".backlogit/queue/248-S.md": `---
+id: 248-S
+artifact_type: shipment
+status: active
+custom_fields:
+  items:
+    - 248.001-T
+    - 248.002-T
+---
+`,
+		".backlogit/queue/248.001-T.md": workflowReceiptLineageTask("248.001-T"),
+		".backlogit/queue/248.002-T.md": workflowReceiptLineageTask("248.002-T"),
+	}
+	for rel, content := range files {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "lineage fixture")
+	base := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	review := ops.ReviewCycleReceipt{
+		SchemaVersion: ops.ReviewCycleReceiptSchemaVersion,
+		ShipmentID:    "248-S", SubjectID: "248-F", BaseOID: base, Cycle1HeadOID: base,
+		DistinctModelRoutes: ops.MinAdversarialDistinctModels,
+	}
+	if _, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, review.ShipmentID, review); err != nil {
+		t.Fatal(err)
+	}
+
+	writeWorkflowHarnessFile(t, workspace, "internal/shared/owned.go", "package shared\n\nconst First = true\n")
+	mustWorkflowGit(t, workspace, "add", "internal/shared/owned.go")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "feat: first task")
+	first := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	writeWorkflowLineageReceipts(t, workspace, "248.001-T", first)
+
+	writeWorkflowHarnessFile(t, workspace, "internal/shared/owned.go", "package shared\n\nconst First, Sibling = true, true\n")
+	mustWorkflowGit(t, workspace, "add", "internal/shared/owned.go")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "feat: sibling task")
+	sibling := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	writeWorkflowLineageReceipts(t, workspace, "248.002-T", sibling)
+	return workflowReceiptLineageFixture{
+		workspace: workspace, shipment: "248-S",
+		taskIDs:   []string{"248.001-T", "248.002-T"},
+		firstHead: first, siblingHead: sibling,
+	}
+}
+
+func workflowReceiptLineageTask(taskID string) string {
+	return `---
+id: ` + taskID + `
+artifact_type: task
+status: active
+---
+
+## File Budget
+
+- internal/shared/owned.go
+`
+}
+
+func writeWorkflowLineageReceipts(t *testing.T, workspace, taskID, head string) {
+	t.Helper()
+	owned := []string{"internal/shared/owned.go"}
+	digest, err := computeOwnedPathsDigest(workspace, head, owned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := workflowTaskReceipt{
+		SchemaVersion: "1.0.0", ShipmentID: "248-S", TaskID: taskID,
+		HeadSHA: head, OwnedPathsDigest: digest, Passed: true, Executed: true,
+	}
+	duck := workflowRubberDuckReceipt{
+		SchemaVersion: "1.0.0", ShipmentID: "248-S", TaskID: taskID,
+		HeadSHA: head, OwnedPathsDigest: digest, Verdict: "PASS",
+	}
+	if err := writeWorkflowJSON(workspace, filepath.Join(".gsd", "runtime", "receipts", "tasks", taskID+".json"), task); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeWorkflowJSON(workspace, filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", taskID+".json"), duck); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f workflowReceiptLineageFixture) lineageRequest(
+	taskID, receiptHead, candidateHead string,
+) workflowSharedFileReceiptLineageRequest {
+	receiptPath := filepath.Join(".gsd", "runtime", "receipts", "tasks", taskID+".json")
+	var receipt workflowTaskReceipt
+	if err := readWorkflowJSON(f.workspace, receiptPath, &receipt); err != nil {
+		panic(err)
+	}
+	owned, err := workflowTaskOwnedPaths(f.workspace, taskID, receiptHead)
+	if err != nil {
+		panic(err)
+	}
+	return workflowSharedFileReceiptLineageRequest{
+		Workspace: f.workspace, ShipmentID: f.shipment, TaskID: taskID,
+		CandidateHeadSHA: candidateHead, Receipt: receipt,
+		ReceiptOwnedPaths: owned, ReceiptOwnedDigest: receipt.OwnedPathsDigest,
+		ActiveShipmentTasks: append([]string(nil), f.taskIDs...),
+	}
+}
+
 func TestWorkflowFormatEqualsAndLinuxFlags(t *testing.T) {
 	opts, flags, err := parseWorkflowArgs([]string{"--format=toon", "--linux-ci"}, map[string]bool{"--linux-ci": true})
 	if err != nil {
@@ -389,12 +670,48 @@ func TestCloseBundleWiresApprovalFlags(t *testing.T) {
 
 func TestCloseBundleWiresAuthorizedInBranchReanchorSessionTransition(t *testing.T) {
 	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "fix.txt", "base\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/queue/249-S.md", `---
+id: 249-S
+artifact_type: shipment
+status: active
+custom_fields:
+  items:
+    - 242.001-T
+---
+`)
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/queue/242.001-T.md", `---
+id: 242.001-T
+artifact_type: task
+status: active
+---
+
+## File Budget
+
+- fix.txt
+`)
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "base")
+	previousAnchor := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	review := ops.ReviewCycleReceipt{
+		SchemaVersion: ops.ReviewCycleReceiptSchemaVersion, ShipmentID: "249-S",
+		SubjectID: "242-F", BaseOID: previousAnchor, Cycle1HeadOID: previousAnchor,
+		DistinctModelRoutes: ops.MinAdversarialDistinctModels,
+	}
+	if _, err := ops.WriteReviewCycleReceipt(context.Background(), workspace, review.ShipmentID, review); err != nil {
+		t.Fatal(err)
+	}
+	writeWorkflowHarnessFile(t, workspace, "fix.txt", "review fix\n")
+	mustWorkflowGit(t, workspace, "add", "fix.txt")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "fix: close bundle")
+	newAnchor := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
 	if err := os.MkdirAll(filepath.Join(workspace, ".gsd"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	previousAnchor := strings.Repeat("a", 40)
-	newAnchor := strings.Repeat("b", 40)
-	base := strings.Repeat("c", 40)
+	base := previousAnchor
 	lease, err := session.Acquire(context.Background(), workspace, session.AcquireOptions{
 		ShipmentID: "249-S", SessionID: "reanchor-cli", Role: session.RoleShip,
 		PID: os.Getpid(), PRMode: "combined", AnchorSHA: previousAnchor, BaseSHA: base,
@@ -423,20 +740,40 @@ func TestCloseBundleWiresAuthorizedInBranchReanchorSessionTransition(t *testing.
 
 	originalResolve := shipmentclose.ResolveBacklogitBinaryFunc
 	originalRun := runCloseBundleFunc
+	originalMark := markWorkflowInBranchClosedFunc
 	shipmentclose.ResolveBacklogitBinaryFunc = func(string) (shipmentclose.ResolvedBinary, error) {
 		return shipmentclose.ResolvedBinary{Path: "backlogit", SHA256: strings.Repeat("d", 64)}, nil
 	}
 	t.Cleanup(func() {
 		shipmentclose.ResolveBacklogitBinaryFunc = originalResolve
 		runCloseBundleFunc = originalRun
+		markWorkflowInBranchClosedFunc = originalMark
 	})
+	receiptObservedBeforeMark := false
+	markWorkflowInBranchClosedFunc = func(
+		ctx context.Context,
+		workspace string,
+		opts session.MarkInBranchClosedOptions,
+	) (*session.Lease, error) {
+		review, err := ops.ReadReviewCycleReceipt(ctx, workspace, opts.ShipmentID)
+		if err != nil {
+			t.Fatalf("reanchor MarkInBranchClosed ran before the durable review receipt: %v", err)
+		}
+		receiptObservedBeforeMark = slices.Contains(review.FixCommits, newAnchor)
+		if !receiptObservedBeforeMark {
+			t.Fatalf("reanchor MarkInBranchClosed ran before fix commit %s was durable: %#v", newAnchor, review.FixCommits)
+		}
+		return session.MarkInBranchClosed(ctx, workspace, opts)
+	}
 	runCloseBundleFunc = func(ctx context.Context, opts shipmentclose.CloseBundleOptions) shipmentclose.CloseBundleResult {
 		if !opts.ReanchorInBranch || !opts.AllowReanchor ||
 			!opts.DeltaProofPassed || !opts.ReviewProofPassed || strings.TrimSpace(opts.OperatorReason) == "" {
 			return shipmentclose.CloseBundleResult{ExitCode: 2, Message: "missing reanchor approval or proof"}
 		}
-		if err := opts.SessionTransitionFunc(ctx); err != nil {
-			return shipmentclose.CloseBundleResult{ExitCode: 5, Message: err.Error()}
+		for range 2 {
+			if err := opts.SessionTransitionFunc(ctx); err != nil {
+				return shipmentclose.CloseBundleResult{ExitCode: 5, Message: err.Error()}
+			}
 		}
 		return shipmentclose.CloseBundleResult{ExitCode: 0, Message: "reanchored"}
 	}
@@ -467,6 +804,16 @@ func TestCloseBundleWiresAuthorizedInBranchReanchorSessionTransition(t *testing.
 	}
 	if lease.AnchorSHA != newAnchor || lease.BaseSHA != base || lease.InBranchClosedAtUTC != closedAt {
 		t.Fatalf("CLI reanchor did not preserve session transition semantics: %+v", lease)
+	}
+	review, err = ops.ReadReviewCycleReceipt(context.Background(), workspace, "249-S")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !receiptObservedBeforeMark || !slices.Contains(review.FixCommits, newAnchor) {
+		t.Fatalf("reanchor fix commit was not durably recorded before transition: %#v", review.FixCommits)
+	}
+	if len(review.FixCommits) != 1 {
+		t.Fatalf("repeated reanchor transition was not receipt-idempotent: %#v", review.FixCommits)
 	}
 }
 
@@ -1093,7 +1440,7 @@ status: active
 	stdout.Reset()
 	stderr.Reset()
 	rc = Run([]string{"workflow", "pre-pr", "--workspace", workspace, "--shipment", "249-S", "--json"}, &stdout, &stderr)
-	if rc == 0 || !strings.Contains(stderr.String(), "stale or invalid") {
+	if rc == 0 || !strings.Contains(stderr.String(), "task receipt lineage") {
 		t.Fatalf("pre-pr accepted owned-path drift: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
 	}
 }
