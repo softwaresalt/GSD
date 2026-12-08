@@ -5,7 +5,7 @@ closure_status: "READY_WITH_CONDITIONS"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: 52946a3a479e03779d58b7bdc260f15d65430e8a
+last_code_affecting_head: 5c2da933dcae91178ce62d84e575e8ed97c84ad3
 close_path: "cascade"
 close_evidence: docs/closure/evidence/254-S-247-F-close-evidence.json
 conditions:
@@ -28,10 +28,10 @@ Pull request `#127` is the mutable readiness surface; this record does not asser
 that the pull request has merged.
 
 The immutable last code-affecting revision is
-`52946a3a479e03779d58b7bdc260f15d65430e8a`. The flat post-fix delta check
-reported P0=0 and P1=0 after one in-scope P1 remediation. Phase 1 CI passed for
-the draft PR at branch revision
-`9195c2a3b14609436fc11121157fe33f83e2559b`.
+`5c2da933dcae91178ce62d84e575e8ed97c84ad3`. The flat post-fix delta checks
+reported P0=0 and P1=0 after the local P1 remediation and the two in-scope
+Copilot continuation-contract fixes. Phase 1 CI passed for the draft PR at
+branch revision `9195c2a3b14609436fc11121157fe33f83e2559b`.
 
 ## Recovery and close evidence
 
@@ -43,6 +43,13 @@ verified the closure engine, archived `247-F` and all five tasks with terminal
 `archived_status: done`, archived shipment `254-S` with
 `archived_status: shipped`, and recorded postcondition `pass` at
 `docs/closure/evidence/254-S-247-F-close-evidence.json`.
+
+The review-fix commit `5c2da933dcae91178ce62d84e575e8ed97c84ad3` advanced the
+last code-affecting revision after the closure bundle had completed. The
+approved in-branch reanchor preserved the earlier close operation at
+`docs/closure/evidence/254-S-247-F-close-evidence.superseded-98ffe9330c2f12d2ba85dbdc3cb51bb1.json`
+and updated the authoritative evidence only after focused build, test, and
+review-proof validation passed.
 
 No linked deliberation disposition was required. The source stash `64E835D3`
 was already archived and required no further retirement.
