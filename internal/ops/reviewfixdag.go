@@ -223,6 +223,30 @@ func AppendReviewCycleBudgetDecision(
 		FindingDispositions:    reviewCycleFindingDispositions(input, decision),
 		FindingOwnedPaths:      findingOwnedPaths,
 	}
+	for _, previous := range receipt.BudgetDecisions {
+		if previous.SubjectID != input.SubjectID ||
+			previous.HeadOID != input.HeadOID ||
+			previous.ReviewPass != input.ReviewPass {
+			continue
+		}
+		if previous.BudgetStatus == "CONTINUE" &&
+			previous.GrantApplied &&
+			previous.AppliedGrantID != "" &&
+			input.ExtensionGrant != nil &&
+			previous.AppliedGrantID == input.ExtensionGrant.GrantID &&
+			reflect.DeepEqual(previous, record) {
+			receipt.BudgetInput = nil
+			receipt.budgetAuthority = true
+			return previous, nil
+		}
+		if previous.BudgetStatus != "REMEDIATION_INTERVIEW_REQUIRED" &&
+			previous.BudgetStatus != "DARK_MODE_HALTED" {
+			return ReviewCycleBudgetDecision{}, errors.New("review receipt: immutable budget decision already exists for this subject, head, and review pass")
+		}
+		if record.BudgetStatus != "CONTINUE" || !record.GrantApplied {
+			return ReviewCycleBudgetDecision{}, errors.New("review receipt: budget halt for this subject, head, and review pass was not continued by a valid operator grant")
+		}
+	}
 	receipt.BudgetInput = nil
 	receipt.BudgetDecisions = append(receipt.BudgetDecisions, record)
 	receipt.budgetAuthority = true
@@ -317,22 +341,76 @@ func validateReviewBudgetPriorState(
 		}
 		return nil
 	}
-	for _, decision := range decisions {
+	sameBindingIndex := -1
+	for index, decision := range decisions {
 		if decision.SubjectID == input.SubjectID &&
 			decision.HeadOID == input.HeadOID &&
 			decision.ReviewPass == input.ReviewPass {
+			sameBindingIndex = index
+		}
+	}
+	if sameBindingIndex >= 0 {
+		decision := decisions[sameBindingIndex]
+		isLatest := sameBindingIndex == len(decisions)-1
+		haltTransition := isLatest &&
+			(decision.BudgetStatus == "REMEDIATION_INTERVIEW_REQUIRED" ||
+				decision.BudgetStatus == "DARK_MODE_HALTED") &&
+			input.ExtensionGrant != nil
+		idempotentGrantRetry := isLatest &&
+			decision.BudgetStatus == "CONTINUE" &&
+			decision.GrantApplied &&
+			input.ExtensionGrant != nil &&
+			decision.AppliedGrantID == input.ExtensionGrant.GrantID
+		if !haltTransition && !idempotentGrantRetry {
 			return errors.New("review receipt: immutable budget decision already exists for this subject, head, and review pass")
 		}
 	}
-	last := decisions[len(decisions)-1]
-	if input.PreviousReviewPass != last.ReviewPass ||
+	priorDecisions := decisions
+	last := priorDecisions[len(priorDecisions)-1]
+	if idempotentGrantRetry := last.BudgetStatus == "CONTINUE" &&
+		last.GrantApplied &&
+		input.ExtensionGrant != nil &&
+		last.AppliedGrantID == input.ExtensionGrant.GrantID; idempotentGrantRetry {
+		matchesLast := input.PreviousReviewPass == last.ReviewPass &&
+			input.PreviousFixCyclesCompleted == last.FixCyclesCompleted &&
+			input.PreviousBudgetStatus == last.BudgetStatus &&
+			input.ExtensionsGrantedTotal == last.ExtensionsGrantedTotal
+		if !matchesLast {
+			switch {
+			case len(decisions) > 1:
+				previous := decisions[len(decisions)-2]
+				if input.PreviousReviewPass == previous.ReviewPass &&
+					input.PreviousFixCyclesCompleted == previous.FixCyclesCompleted &&
+					input.PreviousBudgetStatus == previous.BudgetStatus &&
+					input.ExtensionsGrantedTotal == previous.ExtensionsGrantedTotal {
+					priorDecisions = decisions[:len(decisions)-1]
+					last = previous
+				}
+			case input.PreviousReviewPass == 0 &&
+				input.PreviousFixCyclesCompleted == 0 &&
+				input.PreviousBudgetStatus == "" &&
+				input.ExtensionsGrantedTotal == 0:
+				priorDecisions = nil
+			}
+		}
+	}
+	if len(priorDecisions) == 0 {
+		// The durable CONTINUE decision can be the idempotent retry of a first
+		// transition, whose caller-visible prior state was still empty.
+		if input.PreviousReviewPass != 0 ||
+			input.PreviousFixCyclesCompleted != 0 ||
+			input.PreviousBudgetStatus != "" ||
+			input.ExtensionsGrantedTotal != 0 {
+			return errors.New("review receipt: budget transition does not match durable prior state")
+		}
+	} else if input.PreviousReviewPass != last.ReviewPass ||
 		input.PreviousFixCyclesCompleted != last.FixCyclesCompleted ||
 		input.PreviousBudgetStatus != last.BudgetStatus ||
 		input.ExtensionsGrantedTotal != last.ExtensionsGrantedTotal {
 		return errors.New("review receipt: budget transition does not match durable prior state")
 	}
 	authorizedGrantIDs := make(map[string]bool)
-	for _, decision := range decisions {
+	for _, decision := range priorDecisions {
 		if decision.GrantApplied && decision.AppliedGrantID != "" {
 			authorizedGrantIDs[decision.AppliedGrantID] = true
 		}
@@ -1337,6 +1415,18 @@ func RecordReviewCycleBudgetTransition(
 	switch {
 	case readErr == nil:
 		if !reflect.DeepEqual(receipt.BudgetDecisions, previous.BudgetDecisions) {
+			decision, retry, retryErr := replayReviewCycleBudgetTransitionRetry(receipt, previous, input)
+			if retryErr != nil {
+				return "", ReviewCycleBudgetDecision{}, retryErr
+			}
+			if retry {
+				if decision.GrantApplied {
+					if err := writeReviewExtensionAudit(root, decision); err != nil {
+						return "", ReviewCycleBudgetDecision{}, err
+					}
+				}
+				return receiptPath, decision, nil
+			}
 			return "", ReviewCycleBudgetDecision{}, errors.New("review receipt: submitted budget history does not match durable state")
 		}
 		receipt.budgetAuthority = len(previous.BudgetDecisions) > 0
@@ -1373,6 +1463,37 @@ func RecordReviewCycleBudgetTransition(
 		return "", ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: write: %w", err)
 	}
 	return receiptPath, decision, nil
+}
+
+func replayReviewCycleBudgetTransitionRetry(
+	submitted, durable ReviewCycleReceipt,
+	input ReviewFixCycleInput,
+) (ReviewCycleBudgetDecision, bool, error) {
+	if len(durable.BudgetDecisions) != len(submitted.BudgetDecisions)+1 ||
+		!reflect.DeepEqual(
+			submitted.BudgetDecisions,
+			durable.BudgetDecisions[:len(submitted.BudgetDecisions)],
+		) {
+		return ReviewCycleBudgetDecision{}, false, nil
+	}
+	persisted := durable.BudgetDecisions[len(durable.BudgetDecisions)-1]
+	if persisted.BudgetStatus != "CONTINUE" ||
+		!persisted.GrantApplied ||
+		input.ExtensionGrant == nil ||
+		persisted.AppliedGrantID != input.ExtensionGrant.GrantID {
+		return ReviewCycleBudgetDecision{}, false, nil
+	}
+	candidate := submitted
+	candidate.budgetAuthority = len(candidate.BudgetDecisions) > 0
+	decision, err := AppendReviewCycleBudgetDecision(&candidate, input)
+	if err != nil {
+		return ReviewCycleBudgetDecision{}, false, err
+	}
+	candidate.budgetAuthority = false
+	if !reflect.DeepEqual(candidate, durable) || !reflect.DeepEqual(decision, persisted) {
+		return ReviewCycleBudgetDecision{}, false, errors.New("review receipt: submitted budget retry does not match durable state")
+	}
+	return persisted, true, nil
 }
 
 type reviewExtensionAuditRecord struct {

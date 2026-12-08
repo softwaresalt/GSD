@@ -297,6 +297,18 @@ func runReviewRecordCycle(args []string, stdout, stderr io.Writer) int {
 	}
 	var path string
 	if receipt.BudgetInput != nil {
+		var submittedFields struct {
+			BudgetInput map[string]json.RawMessage `json:"budget_input"`
+		}
+		if err := json.Unmarshal(raw, &submittedFields); err != nil {
+			writef(stderr, "inspect review cycle receipt: %v\n", err)
+			return 1
+		}
+		_, inlineGrantPresent := submittedFields.BudgetInput["extension_grant"]
+		if inlineGrantPresent {
+			writeln(stderr, "inline budget_input.extension_grant is not accepted; use --extension-grant-file with the canonical controller-written grant file")
+			return 2
+		}
 		budgetInput := *receipt.BudgetInput
 		budgetInput.DarkMode = budgetInput.DarkMode || flags["--dark-mode"]
 		if grantPath := values["--extension-grant-file"]; grantPath != "" {
