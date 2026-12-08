@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,66 @@ func TestReviewFixDAGMarkersAreUnique(t *testing.T) {
 			t.Fatalf("246.002-T:TestReviewFixDAGMarkersAreUnique: duplicate marker %q", marker)
 		}
 		seen[marker] = true
+	}
+}
+
+func TestReviewExtensionAuditSerializesCrossShipmentWriters(t *testing.T) {
+	workspace := t.TempDir()
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	decisions := []ReviewCycleBudgetDecision{
+		{
+			ShipmentID:     "254-S",
+			SubjectID:      "247.002-T",
+			HeadOID:        strings.Repeat("a", 40),
+			ReviewPass:     3,
+			BudgetStatus:   "CONTINUE",
+			GrantApplied:   true,
+			AppliedGrantID: "grant-254",
+		},
+		{
+			ShipmentID:     "255-S",
+			SubjectID:      "248.002-T",
+			HeadOID:        strings.Repeat("b", 40),
+			ReviewPass:     3,
+			BudgetStatus:   "CONTINUE",
+			GrantApplied:   true,
+			AppliedGrantID: "grant-255",
+		},
+	}
+	for _, decision := range decisions {
+		decision := decision
+		go func() {
+			<-start
+			results <- writeReviewExtensionAudit(workspace, decision)
+		}()
+	}
+	close(start)
+	for range decisions {
+		if err := <-results; err != nil {
+			t.Fatalf("247.002-T:cross-shipment audit writer failed: %v", err)
+		}
+	}
+
+	raw, err := os.ReadFile(filepath.Join(
+		workspace,
+		".gsd",
+		"gates",
+		"remediation-extension-audit.jsonl",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.FieldsFunc(strings.TrimSpace(string(raw)), func(r rune) bool {
+		return r == '\n'
+	})
+	if len(lines) != 2 {
+		t.Fatalf("247.002-T:cross-shipment audit lost a committed record: %q", raw)
+	}
+	for _, grantID := range []string{"grant-254", "grant-255"} {
+		if !bytes.Contains(raw, []byte(grantID)) {
+			t.Fatalf("247.002-T:cross-shipment audit missing %s: %q", grantID, raw)
+		}
 	}
 }
 

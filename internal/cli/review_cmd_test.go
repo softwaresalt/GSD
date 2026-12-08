@@ -311,6 +311,45 @@ func TestReviewRecordCycleWritesCONTINUEAndPlannerGates(t *testing.T) {
 	}, &stdout, &stderr); rc != 0 {
 		t.Fatalf("247.002-T:matching planner gate rc=%d stderr=%q", rc, stderr.String())
 	}
+
+	wrongPaths := fixInput
+	wrongPaths.Findings = append([]ops.ReviewFixFinding(nil), fixInput.Findings...)
+	wrongPaths.Findings[0].OwnedPaths = []string{"internal/cli/review_cmd.go"}
+	raw, err = json.Marshal(wrongPaths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReviewCLIInput(t, workspace, "wrong-paths.json", string(raw))
+	stdout.Reset()
+	stderr.Reset()
+	if rc := runReview([]string{
+		"plan-fixes",
+		"--input-json", "wrong-paths.json",
+		"--workspace", workspace,
+		"--format", "json",
+	}, &stdout, &stderr); rc == 0 {
+		t.Fatal("247.002-T:planner accepted CONTINUE with mismatched owned paths")
+	}
+
+	wrongID := fixInput
+	wrongID.Findings = append([]ops.ReviewFixFinding(nil), fixInput.Findings...)
+	wrongID.Findings[0].ID = "P1-substituted"
+	raw, err = json.Marshal(wrongID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReviewCLIInput(t, workspace, "wrong-id.json", string(raw))
+	stdout.Reset()
+	stderr.Reset()
+	if rc := runReview([]string{
+		"plan-fixes",
+		"--input-json", "wrong-id.json",
+		"--workspace", workspace,
+		"--format", "json",
+	}, &stdout, &stderr); rc == 0 {
+		t.Fatal("247.002-T:planner accepted CONTINUE with a substituted finding ID")
+	}
+
 	fixInput.HeadOID = strings.Repeat("d", 40)
 	raw, err = json.Marshal(fixInput)
 	if err != nil {
@@ -552,6 +591,13 @@ func TestReviewPlanFixesCommand(t *testing.T) {
 		AncestorHeadOID:    strings.Repeat("b", 40),
 		ReviewPass:         1,
 		FixCyclesCompleted: 0,
+		OpenP0P1:           1,
+		Findings: []ops.ReviewFixCycleFinding{{
+			ID:         "U4-1",
+			Severity:   "P1",
+			C1InScope:  &yes,
+			OwnedPaths: []string{"internal/cli/review_cmd.go", "internal/cli/review_cmd_test.go"},
+		}},
 	})
 	if err != nil {
 		t.Fatal(err)

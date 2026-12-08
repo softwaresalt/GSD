@@ -147,22 +147,23 @@ type ReviewCycleReceipt struct {
 // ReviewCycleBudgetDecision is the durable caller-bound budget transition for
 // one review pass.
 type ReviewCycleBudgetDecision struct {
-	ShipmentID             string            `json:"shipment_id"`
-	SubjectID              string            `json:"subject_id"`
-	HeadOID                string            `json:"head_oid"`
-	AncestorHeadOID        string            `json:"ancestor_head_oid"`
-	ReviewPass             int               `json:"review_pass"`
-	BudgetStatus           string            `json:"budget_status"`
-	Warnings               []string          `json:"warnings,omitempty"`
-	Signals                []string          `json:"signals,omitempty"`
-	FixCyclesCompleted     int               `json:"fix_cycles_completed"`
-	ExtensionsGrantedTotal int               `json:"extensions_granted_total,omitempty"`
-	AppliedGrantID         string            `json:"applied_grant_id,omitempty"`
-	GrantApplied           bool              `json:"grant_applied,omitempty"`
-	AutoDeferredFindingIDs []string          `json:"auto_deferred_finding_ids,omitempty"`
-	UnenumeratedInScope    []string          `json:"unenumerated_in_scope_p0_p1,omitempty"`
-	ExpansionPaths         []string          `json:"expansion_paths,omitempty"`
-	FindingDispositions    map[string]string `json:"finding_dispositions,omitempty"`
+	ShipmentID             string              `json:"shipment_id"`
+	SubjectID              string              `json:"subject_id"`
+	HeadOID                string              `json:"head_oid"`
+	AncestorHeadOID        string              `json:"ancestor_head_oid"`
+	ReviewPass             int                 `json:"review_pass"`
+	BudgetStatus           string              `json:"budget_status"`
+	Warnings               []string            `json:"warnings,omitempty"`
+	Signals                []string            `json:"signals,omitempty"`
+	FixCyclesCompleted     int                 `json:"fix_cycles_completed"`
+	ExtensionsGrantedTotal int                 `json:"extensions_granted_total,omitempty"`
+	AppliedGrantID         string              `json:"applied_grant_id,omitempty"`
+	GrantApplied           bool                `json:"grant_applied,omitempty"`
+	AutoDeferredFindingIDs []string            `json:"auto_deferred_finding_ids,omitempty"`
+	UnenumeratedInScope    []string            `json:"unenumerated_in_scope_p0_p1,omitempty"`
+	ExpansionPaths         []string            `json:"expansion_paths,omitempty"`
+	FindingDispositions    map[string]string   `json:"finding_dispositions,omitempty"`
+	FindingOwnedPaths      map[string][]string `json:"finding_owned_paths,omitempty"`
 }
 
 // AppendReviewCycleBudgetDecision evaluates and records one caller-authenticated
@@ -190,6 +191,10 @@ func AppendReviewCycleBudgetDecision(
 	if err != nil {
 		return ReviewCycleBudgetDecision{}, fmt.Errorf("review receipt: evaluate budget: %w", err)
 	}
+	findingOwnedPaths, err := reviewCycleFindingOwnedPaths(input)
+	if err != nil {
+		return ReviewCycleBudgetDecision{}, err
+	}
 	record := ReviewCycleBudgetDecision{
 		ShipmentID:             input.ShipmentID,
 		SubjectID:              input.SubjectID,
@@ -207,11 +212,59 @@ func AppendReviewCycleBudgetDecision(
 		UnenumeratedInScope:    append([]string(nil), decision.UnenumeratedInScopeP0P1...),
 		ExpansionPaths:         append([]string(nil), decision.ExpansionPaths...),
 		FindingDispositions:    reviewCycleFindingDispositions(input, decision),
+		FindingOwnedPaths:      findingOwnedPaths,
 	}
 	receipt.BudgetInput = nil
 	receipt.BudgetDecisions = append(receipt.BudgetDecisions, record)
 	receipt.budgetAuthority = true
 	return record, nil
+}
+
+func reviewCycleFindingOwnedPaths(input ReviewFixCycleInput) (map[string][]string, error) {
+	ownedPaths := make(map[string][]string, len(input.Findings))
+	for _, finding := range input.Findings {
+		severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
+		if finding.C1InScope == nil || !*finding.C1InScope ||
+			(severity != "P0" && severity != "P1") {
+			continue
+		}
+		findingID := strings.TrimSpace(finding.ID)
+		if findingID == "" {
+			return nil, errors.New("review receipt: finding ID is required for owned-path binding")
+		}
+		if _, exists := ownedPaths[findingID]; exists {
+			return nil, fmt.Errorf("review receipt: duplicate finding ID %q for owned-path binding", finding.ID)
+		}
+		raw := append([]string(nil), finding.OwnedPaths...)
+		raw = append(raw, finding.Path, finding.TargetPath)
+		paths, err := reviewFixCanonicalPathsWithoutEmpty(raw)
+		if err != nil {
+			return nil, fmt.Errorf("review receipt: finding %q owned paths: %w", finding.ID, err)
+		}
+		ownedPaths[findingID] = paths
+	}
+	return ownedPaths, nil
+}
+
+func reviewFixCanonicalPathsWithoutEmpty(values []string) ([]string, error) {
+	seen := make(map[string]bool, len(values))
+	paths := make([]string, 0, len(values))
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" {
+			continue
+		}
+		clean, ok := reviewFixCanonicalPath(value)
+		if !ok {
+			return nil, fmt.Errorf("invalid workspace-relative path %q", value)
+		}
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		paths = append(paths, clean)
+	}
+	sort.Strings(paths)
+	return paths, nil
 }
 
 func reviewCycleFindingDispositions(
@@ -868,6 +921,56 @@ func enforceReviewFixBudgetGate(
 			return errors.New("review fix DAG: grant-backed CONTINUE lacks durable extension audit")
 		}
 	}
+	return reviewFixBudgetFindingsMatch(*latest, findings)
+}
+
+func reviewFixBudgetFindingsMatch(
+	decision ReviewCycleBudgetDecision,
+	findings []ReviewFixFinding,
+) error {
+	planned := make(map[string][]string)
+	for _, finding := range findings {
+		severity := strings.ToUpper(strings.TrimSpace(finding.Severity))
+		if finding.C1InScope == nil || !*finding.C1InScope || (severity != "P0" && severity != "P1") {
+			continue
+		}
+		paths, err := reviewFixCanonicalPathsWithoutEmpty(finding.OwnedPaths)
+		if err != nil {
+			return fmt.Errorf("review fix DAG: finding %q owned paths: %w", finding.ID, err)
+		}
+		planned[finding.ID] = paths
+	}
+
+	authorized := make(map[string][]string)
+	for findingID, disposition := range decision.FindingDispositions {
+		paths, ok := decision.FindingOwnedPaths[findingID]
+		if !ok {
+			continue
+		}
+		switch disposition {
+		case "FIX_IN_SCOPE", "GRANT_EXTENSION":
+			authorized[findingID] = paths
+		}
+	}
+	if len(planned) != len(authorized) {
+		return errors.New("review fix DAG: planner findings do not exactly match CONTINUE finding IDs")
+	}
+	for findingID, plannedPaths := range planned {
+		authorizedPaths, ok := authorized[findingID]
+		if !ok {
+			return fmt.Errorf("review fix DAG: planner finding %q is not authorized by CONTINUE", findingID)
+		}
+		authorizedPaths, err := reviewFixCanonicalPathsWithoutEmpty(authorizedPaths)
+		if err != nil {
+			return fmt.Errorf("review fix DAG: CONTINUE finding %q owned paths: %w", findingID, err)
+		}
+		if !slices.Equal(plannedPaths, authorizedPaths) {
+			return fmt.Errorf(
+				"review fix DAG: planner finding %q owned paths do not match CONTINUE",
+				findingID,
+			)
+		}
+	}
 	return nil
 }
 
@@ -1199,6 +1302,27 @@ func writeReviewExtensionAudit(root string, decision ReviewCycleBudgetDecision) 
 	if err := ensureReviewReceiptDir(root, auditDir); err != nil {
 		return fmt.Errorf("review receipt: create audit directory: %w", err)
 	}
+	auditRoot, err := os.OpenRoot(auditDir)
+	if err != nil {
+		return fmt.Errorf("review receipt: open extension audit lock root: %w", err)
+	}
+	defer func() { _ = auditRoot.Close() }()
+	const auditLockLeaf = "remediation-extension-audit.lock"
+	var release func()
+	for attempt := 0; attempt < 500; attempt++ {
+		release, err = acquireOSLockFileInRoot(auditRoot, auditLockLeaf)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, ErrRecordingActive) {
+			return fmt.Errorf("review receipt: acquire extension audit lock: %w", err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if release == nil {
+		return fmt.Errorf("review receipt: acquire extension audit lock: %w", ErrRecordingActive)
+	}
+	defer release()
 	relPath := filepath.Join(relDir, "remediation-extension-audit.jsonl")
 	auditPath, err := ResolveContainedPath(root, relPath)
 	if err != nil {
