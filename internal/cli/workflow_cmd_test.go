@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -62,6 +64,33 @@ type workflowGuestRecorder struct {
 func (g *workflowGuestRecorder) Exec(_ context.Context, spec preprci.GuestExecSpec) (ops.ExecResult, error) {
 	g.specs = append(g.specs, spec)
 	return ops.ExecResult{}, g.err
+}
+
+type workflowImpactCall struct {
+	workspace string
+	baseOID   string
+	headOID   string
+	paths     []string
+}
+
+type workflowImpactRecorder struct {
+	impact ops.ImpactNeighborhood
+	err    error
+	calls  []workflowImpactCall
+}
+
+func (r *workflowImpactRecorder) ResolveImpact(
+	_ context.Context,
+	workspace, baseOID, headOID string,
+	paths []string,
+) (ops.ImpactNeighborhood, error) {
+	r.calls = append(r.calls, workflowImpactCall{
+		workspace: workspace,
+		baseOID:   baseOID,
+		headOID:   headOID,
+		paths:     append([]string(nil), paths...),
+	})
+	return r.impact, r.err
 }
 
 func TestWorkflowLinuxCIExecutesAgainstContainedSnapshot(t *testing.T) {
@@ -1152,6 +1181,294 @@ func TestWorkflowPrePRRunnerRejectsShellEvalNoOpAndFilteredCommands(t *testing.T
 			}
 		})
 	}
+}
+
+func TestWorkflowPrePRSelectiveAndDaemonWiring(t *testing.T) {
+	const marker = "HARNESS_U3_RED:TestWorkflowPrePRSelectiveAndDaemonWiring"
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	files := map[string]string{
+		"go.mod":                                  "module example.invalid/workflow-wiring\n\ngo 1.24.0\n",
+		"internal/changed/changed.go":             "package changed\n",
+		"internal/changed/changed_test.go":        "package changed\nimport \"testing\"\nfunc TestChanged(t *testing.T) {}\n",
+		"internal/untouched/untouched.go":         "package untouched\n",
+		"internal/untouched/untouched_test.go":    "package untouched\nimport \"testing\"\nfunc TestUntouched(t *testing.T) {}\n",
+		"internal/verifyworkspace/verify.go":      "package verifyworkspace\n",
+		"internal/verifyworkspace/verify_test.go": "package verifyworkspace\nimport \"testing\"\nfunc TestVerify(t *testing.T) {}\n",
+		"internal/startupscript/startup.go":       "package startupscript\n",
+		"internal/startupscript/startup_test.go":  "package startupscript\nimport \"testing\"\nfunc TestStartup(t *testing.T) {}\n",
+		"templates/agent.md.tmpl":                 "# Agent\n",
+		".github/instructions/harness.md":         "# Harness\n",
+		"schemas/harness.json":                    "{}\n",
+		"start.ps1":                               "# harness\n",
+		".mcp.json":                               "{}\n",
+		".gsd/config.yaml":                        "{}\n",
+		".gsd/gates.yaml":                         "{}\n",
+	}
+	for rel, content := range files {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "harness fixture")
+	oid := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	changedPaths := []string{
+		"internal/changed/changed.go",
+		"templates/agent.md.tmpl",
+		".github/instructions/harness.md",
+		"schemas/harness.json",
+		"start.ps1",
+		".mcp.json",
+		".gsd/config.yaml",
+	}
+	impact := ops.ImpactNeighborhood{
+		Source:        "engram",
+		ChangedPaths:  append([]string(nil), changedPaths...),
+		DeltaPaths:    append([]string(nil), changedPaths...),
+		AffectedFiles: []string{"internal/changed/changed.go"},
+	}
+	originalImpactProvider := newWorkflowPrePRImpactProvider
+	t.Cleanup(func() {
+		newWorkflowPrePRImpactProvider = originalImpactProvider
+	})
+	newOptions := func(
+		host, guest preprci.GuestRunner,
+		runner, paths []string,
+		requestOpts workflowOptions,
+		cfg preprci.PrePRConfig,
+	) workflowPrePRSelectiveWiringOptions {
+		requestOpts.workspace = workspace
+		return workflowPrePRSelectiveWiringOptions{
+			Workspace:    workspace,
+			MergeBase:    oid,
+			Head:         oid,
+			ChangedPaths: append([]string(nil), paths...),
+			RunnerArgv:   append([]string(nil), runner...),
+			HostRunner:   host,
+			GuestRunner:  guest,
+			Target:       preprci.AdapterTarget{AdapterID: "golang", ModuleRootRel: ".", Manifest: "go.mod"},
+			Request:      buildWorkflowPrePRCheckRequest(requestOpts, cfg, oid),
+			GuestFlags:   []string{"-race"},
+		}
+	}
+
+	requireWorkflowProductionStubPanic(t, marker, func() {
+		provider := &workflowImpactRecorder{impact: impact}
+		factoryCalls := 0
+		newWorkflowPrePRImpactProvider = func() ops.ImpactProvider {
+			factoryCalls++
+			return provider
+		}
+		host := &workflowGuestRecorder{}
+		guest := &workflowGuestRecorder{}
+		result, err := runWorkflowPrePRSelectiveAndDaemonWiring(
+			context.Background(),
+			newOptions(
+				host, guest, []string{"go", "test", "./..."}, changedPaths,
+				workflowOptions{}, preprci.PrePRConfig{},
+			),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if factoryCalls != 1 {
+			t.Fatalf("impact provider factory calls=%d, want 1", factoryCalls)
+		}
+		requireWorkflowSingleImpactResolution(t, provider, workspace, oid, oid, changedPaths)
+		for _, want := range []string{
+			"./internal/changed",
+			"./internal/verifyworkspace",
+			"./internal/startupscript",
+		} {
+			if !slices.Contains(result.Partition.ImpactedTests, want) {
+				t.Fatalf("impacted partition missing %q: %#v", want, result.Partition.ImpactedTests)
+			}
+		}
+		if result.Partition.FullSuiteFallback {
+			t.Fatal("non-Go harness paths unexpectedly forced the full suite")
+		}
+		requireWorkflowEquivalentGoPartitions(t, host.specs, guest.specs)
+
+		for _, tc := range []struct {
+			name string
+			opts workflowOptions
+			cfg  preprci.PrePRConfig
+		}{
+			{name: "CLI full mode", opts: workflowOptions{linuxCIFull: true}},
+			{name: "config full mode", cfg: preprci.PrePRConfig{Full: true}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fullProvider := &workflowImpactRecorder{impact: impact}
+				newWorkflowPrePRImpactProvider = func() ops.ImpactProvider {
+					return fullProvider
+				}
+				fullHost := &workflowGuestRecorder{}
+				fullGuest := &workflowGuestRecorder{}
+				options := newOptions(
+					fullHost, fullGuest, []string{"go", "test", "./..."}, changedPaths,
+					tc.opts, tc.cfg,
+				)
+				fullResult, fullErr := runWorkflowPrePRSelectiveAndDaemonWiring(
+					context.Background(), options,
+				)
+				if fullErr != nil {
+					t.Fatal(fullErr)
+				}
+				if !fullResult.Partition.Full {
+					t.Fatal("full mode was not retained in the host partition")
+				}
+				requireWorkflowEquivalentGoPartitions(t, fullHost.specs, fullGuest.specs)
+				if got := workflowGoNonDaemonPackages(fullHost.specs); !slices.Equal(got, []string{"./..."}) {
+					t.Fatalf("full host partition=%#v, want ./...", got)
+				}
+			})
+		}
+
+		fallbackProvider := &workflowImpactRecorder{impact: ops.ImpactNeighborhood{
+			Source:        "engram",
+			ChangedPaths:  []string{".gsd/gates.yaml"},
+			DeltaPaths:    []string{".gsd/gates.yaml"},
+			AffectedFiles: []string{".gsd/gates.yaml"},
+		}}
+		fallbackFactoryCalls := 0
+		newWorkflowPrePRImpactProvider = func() ops.ImpactProvider {
+			fallbackFactoryCalls++
+			return fallbackProvider
+		}
+		fallbackHost := &workflowGuestRecorder{}
+		fallbackGuest := &workflowGuestRecorder{}
+		fallback, err := runWorkflowPrePRSelectiveAndDaemonWiring(
+			context.Background(),
+			newOptions(
+				fallbackHost, fallbackGuest, []string{"go", "test", "./..."}, []string{".gsd/gates.yaml"},
+				workflowOptions{}, preprci.PrePRConfig{},
+			),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fallbackFactoryCalls != 1 {
+			t.Fatalf("fallback impact provider factory calls=%d, want 1", fallbackFactoryCalls)
+		}
+		requireWorkflowSingleImpactResolution(
+			t, fallbackProvider, workspace, oid, oid, []string{".gsd/gates.yaml"},
+		)
+		if !fallback.Partition.FullSuiteFallback {
+			t.Fatal(".gsd/gates.yaml did not select FullSuiteFallback")
+		}
+		requireWorkflowEquivalentGoPartitions(t, fallbackHost.specs, fallbackGuest.specs)
+		if got := workflowGoNonDaemonPackages(fallbackHost.specs); !slices.Equal(got, []string{"./..."}) {
+			t.Fatalf("fallback host partition=%#v, want ./...", got)
+		}
+
+		nonGoProvider := &workflowImpactRecorder{impact: impact}
+		nonGoFactoryCalls := 0
+		newWorkflowPrePRImpactProvider = func() ops.ImpactProvider {
+			nonGoFactoryCalls++
+			return nonGoProvider
+		}
+		nonGoHost := &workflowGuestRecorder{}
+		nonGoGuest := &workflowGuestRecorder{}
+		nonGoRunner := []string{"python", "-m", "pytest"}
+		_, err = runWorkflowPrePRSelectiveAndDaemonWiring(
+			context.Background(),
+			newOptions(
+				nonGoHost, nonGoGuest, nonGoRunner, changedPaths,
+				workflowOptions{}, preprci.PrePRConfig{},
+			),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nonGoFactoryCalls != 1 {
+			t.Fatalf("non-Go impact provider factory calls=%d, want 1", nonGoFactoryCalls)
+		}
+		requireWorkflowSingleImpactResolution(t, nonGoProvider, workspace, oid, oid, changedPaths)
+		if len(nonGoHost.specs) == 0 || !slices.Equal(nonGoHost.specs[0].Argv, nonGoRunner) {
+			t.Fatalf("non-Go runner was not preserved verbatim: %#v", nonGoHost.specs)
+		}
+		if len(nonGoGuest.specs) == 0 {
+			t.Fatal("WSL guest did not consume the selective Go partition for a non-Go host runner")
+		}
+	})
+}
+
+func requireWorkflowProductionStubPanic(t *testing.T, marker string, call func()) {
+	t.Helper()
+	defer func() {
+		got := recover()
+		if got == nil {
+			return
+		}
+		recovered, ok := got.(string)
+		if !ok || recovered != marker {
+			t.Fatalf("%s: wrong production stub marker: %v", marker, got)
+		}
+		t.Fatalf("%s", marker)
+	}()
+	call()
+}
+
+func requireWorkflowSingleImpactResolution(
+	t *testing.T,
+	provider *workflowImpactRecorder,
+	workspace, baseOID, headOID string,
+	paths []string,
+) {
+	t.Helper()
+	if len(provider.calls) != 1 {
+		t.Fatalf("impact provider calls=%d, want 1", len(provider.calls))
+	}
+	call := provider.calls[0]
+	if call.workspace != workspace || call.baseOID != baseOID || call.headOID != headOID ||
+		!slices.Equal(call.paths, paths) {
+		t.Fatalf("impact resolution inputs=%#v", call)
+	}
+}
+
+func requireWorkflowEquivalentGoPartitions(t *testing.T, host, guest []preprci.GuestExecSpec) {
+	t.Helper()
+	hostPackages := workflowGoNonDaemonPackages(host)
+	guestPackages := workflowGoNonDaemonPackages(guest)
+	if len(hostPackages) == 0 || !slices.Equal(hostPackages, guestPackages) {
+		t.Fatalf("host and guest Go partitions differ: host=%#v guest=%#v", hostPackages, guestPackages)
+	}
+	if !workflowHasSerializedDaemonInvocation(host) || !workflowHasSerializedDaemonInvocation(guest) {
+		t.Fatalf("serialized daemon lane missing: host=%#v guest=%#v", host, guest)
+	}
+}
+
+func workflowGoNonDaemonPackages(specs []preprci.GuestExecSpec) []string {
+	seen := map[string]bool{}
+	for _, spec := range specs {
+		if len(spec.Argv) == 0 || spec.Argv[0] != "go" {
+			continue
+		}
+		pattern := slices.Index(spec.Argv, "-skip")
+		if pattern < 0 || pattern+2 >= len(spec.Argv) {
+			continue
+		}
+		for _, pkg := range spec.Argv[pattern+2:] {
+			seen[pkg] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for pkg := range seen {
+		out = append(out, pkg)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func workflowHasSerializedDaemonInvocation(specs []preprci.GuestExecSpec) bool {
+	for _, spec := range specs {
+		if len(spec.Argv) >= 2 && spec.Argv[0] == "go" &&
+			slices.Contains(spec.Argv, "-p") && slices.Contains(spec.Argv, "-run") {
+			return true
+		}
+	}
+	return false
 }
 
 func TestWorkflowTaskFinishAcceptsCommittedHeadLeafSnapshot(t *testing.T) {

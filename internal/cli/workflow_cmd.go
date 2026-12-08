@@ -44,9 +44,10 @@ var (
 	workflowShipmentPattern = regexp.MustCompile(
 		`^[A-Za-z0-9][A-Za-z0-9._-]*-S$`,
 	)
-	workflowHex40       = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	runCloseBundleFunc  = shipmentclose.RunCloseBundle
-	workflowRunnerNames = []string{
+	workflowHex40                  = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	runCloseBundleFunc             = shipmentclose.RunCloseBundle
+	newWorkflowPrePRImpactProvider = testgraph.NewEngramFirstImpactProvider
+	workflowRunnerNames            = []string{
 		"go", "python", "python3", "pytest", "npx", "npm", "pnpm", "yarn", "bun",
 		"cargo", "dotnet", "mvn", "mvnw", "gradle", "gradlew",
 	}
@@ -581,7 +582,9 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return workflowFailure(stderr, "pre-PR Linux CI", err.Error())
 	}
+	linuxFull := resolveWorkflowPrePRFullMode(opts, linuxCfg)
 	linuxCfg.RequireLinuxRuntime = requireLinux
+	linuxCfg.Full = linuxFull
 	if opts.shipment == "" {
 		writeln(stderr, "workflow pre-pr requires --shipment")
 		return 2
@@ -650,7 +653,23 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "resolve pre-PR merge base: %v\n", err)
 		return 2
 	}
-	linuxMode := workflowPrePRLinuxMode(linuxCI, opts.linuxCIFull)
+	changedPaths, err := workflowCommittedChangedPaths(ctx, opts.workspace, mergeBase, head)
+	if err != nil {
+		writef(stderr, "derive pre-PR delta: %v\n", err)
+		return 2
+	}
+	selective, err := resolveWorkflowPrePRSelectivePartition(ctx, workflowPrePRSelectiveWiringOptions{
+		Workspace:    opts.workspace,
+		MergeBase:    mergeBase,
+		Head:         head,
+		ChangedPaths: changedPaths,
+		Request:      buildWorkflowPrePRCheckRequest(opts, linuxCfg, mergeBase),
+	})
+	if err != nil {
+		writef(stderr, "resolve pre-PR impact partition: %v\n", err)
+		return 2
+	}
+	linuxMode := workflowPrePRLinuxMode(linuxCI, linuxFull)
 	expectedLinuxStatus := "SKIPPED_NOT_REQUESTED"
 	if linuxCI {
 		expectedLinuxStatus = preprci.IsolatedLinuxExecutedPass
@@ -754,19 +773,22 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	}
 	linuxStatus := "SKIPPED_NOT_REQUESTED"
 	if linuxCI {
-		linuxStatus, err = runWorkflowLinuxCIWithConfig(ctx, opts.workspace, head, opts.baseRef, opts.linuxCIFull, linuxCfg)
+		linuxStatus, err = runWorkflowLinuxCIWithConfig(
+			ctx, opts.workspace, head, mergeBase, linuxFull, linuxCfg, selective.Partition,
+		)
 		if err != nil {
 			return workflowFailure(stderr, "pre-PR Linux CI", err.Error())
 		}
 	}
-	execResult, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
-		Allowlist:      workflowRunnerNames,
-		Argv:           argv,
-		Dir:            opts.workspace,
-		Env:            gates.SanitizedGitEnv(),
-		MaxOutputBytes: 16 << 20,
-		WorkspaceRoot:  opts.workspace,
-	})
+	execResult, err := runWorkflowPrePRHostPartition(ctx, workflowPrePRSelectiveWiringOptions{
+		Workspace:  opts.workspace,
+		RunnerArgv: argv,
+		HostRunner: workflowNativeGuestRunner{},
+		Target: preprci.AdapterTarget{
+			AdapterID: "golang", ModuleRootRel: ".", Manifest: "go.mod",
+		},
+		HostFlags: workflowGoRunnerFlags(argv),
+	}, selective.Partition)
 	if err != nil {
 		writef(stderr, "run pre-PR suite: %v\n", err)
 		return 2
@@ -809,6 +831,229 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		"code_tree_digest": codeTreeDigest, "linux_ci_status": linuxStatus,
 		"canonical_runner": identity.CanonicalRunner, "output": shaped,
 	}, opts.format, stdout, stderr)
+}
+
+type workflowPrePRSelectiveWiringOptions struct {
+	Workspace    string
+	MergeBase    string
+	Head         string
+	ChangedPaths []string
+	RunnerArgv   []string
+	HostRunner   preprci.GuestRunner
+	GuestRunner  preprci.GuestRunner
+	Target       preprci.AdapterTarget
+	Request      preprci.CheckRequest
+	HostFlags    []string
+	GuestFlags   []string
+}
+
+type workflowPrePRSelectiveWiringResult struct {
+	Partition preprci.CheckRequest
+	Impact    ops.ImpactNeighborhood
+}
+
+func runWorkflowPrePRSelectiveAndDaemonWiring(
+	ctx context.Context,
+	opts workflowPrePRSelectiveWiringOptions,
+) (workflowPrePRSelectiveWiringResult, error) {
+	result, err := resolveWorkflowPrePRSelectivePartition(ctx, opts)
+	if err != nil {
+		return result, err
+	}
+	if _, err := runWorkflowPrePRHostPartition(ctx, opts, result.Partition); err != nil {
+		return result, err
+	}
+	if opts.GuestRunner == nil {
+		return result, errors.New("pre-PR selective wiring requires a guest runner")
+	}
+	if _, err := preprci.RunTwoPhaseGoTests(
+		ctx, opts.GuestRunner, opts.Target, result.Partition, opts.GuestFlags,
+	); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func resolveWorkflowPrePRSelectivePartition(
+	ctx context.Context,
+	opts workflowPrePRSelectiveWiringOptions,
+) (workflowPrePRSelectiveWiringResult, error) {
+	changedPaths := workflowUniquePathsPreservingOrder(opts.ChangedPaths)
+	impact, err := newWorkflowPrePRImpactProvider().ResolveImpact(
+		ctx, opts.Workspace, opts.MergeBase, opts.Head, changedPaths,
+	)
+	if err != nil {
+		return workflowPrePRSelectiveWiringResult{}, fmt.Errorf("resolve impact: %w", err)
+	}
+	graph, err := testgraph.Build(opts.Workspace, "workflow-pre-pr", opts.MergeBase)
+	if err != nil {
+		return workflowPrePRSelectiveWiringResult{
+			Impact: impact,
+		}, fmt.Errorf("build test graph for impact partition: %w", err)
+	}
+	impactPaths := append(append([]string(nil), changedPaths...), impact.AffectedFiles...)
+	selection := testgraph.SelectImpacted(graph, impactPaths, false, "")
+	impacted := append([]string(nil), selection.SelectedTests...)
+	zeroEdge := append([]string(nil), selection.SkippedTests...)
+	allTests := uniqueWorkflowStrings(append(
+		append([]string(nil), selection.SelectedTests...),
+		selection.SkippedTests...,
+	))
+	if !selection.FullSuiteFallback && workflowHasHarnessNonGoTrigger(changedPaths) {
+		allSet := workflowStringSet(allTests)
+		for _, target := range []string{
+			"./internal/verifyworkspace",
+			"./internal/startupscript",
+		} {
+			if allSet[target] {
+				impacted = append(impacted, target)
+			}
+		}
+		impacted = uniqueWorkflowStrings(impacted)
+		impactedSet := workflowStringSet(impacted)
+		zeroEdge = zeroEdge[:0]
+		for _, target := range allTests {
+			if !impactedSet[target] {
+				zeroEdge = append(zeroEdge, target)
+			}
+		}
+	}
+	partition := opts.Request
+	partition.ImpactedTests = uniqueWorkflowStrings(impacted)
+	partition.ZeroEdgeTests = uniqueWorkflowStrings(zeroEdge)
+	partition.FullSuiteFallback = selection.FullSuiteFallback
+	if selection.FullSuiteFallback {
+		partition.ImpactedTests = []string{"./..."}
+		partition.ZeroEdgeTests = nil
+	}
+	return workflowPrePRSelectiveWiringResult{
+		Partition: partition,
+		Impact:    impact,
+	}, nil
+}
+
+func runWorkflowPrePRHostPartition(
+	ctx context.Context,
+	opts workflowPrePRSelectiveWiringOptions,
+	partition preprci.CheckRequest,
+) (ops.ExecResult, error) {
+	if opts.HostRunner == nil {
+		return ops.ExecResult{}, errors.New("pre-PR selective wiring requires a host runner")
+	}
+	if workflowIsGoTestRunner(opts.RunnerArgv) {
+		runner := &workflowCapturingGuestRunner{delegate: opts.HostRunner}
+		_, err := preprci.RunTwoPhaseGoTests(
+			ctx, runner, opts.Target, partition, opts.HostFlags,
+		)
+		result := runner.Result()
+		if err != nil && result.ExitCode == 0 {
+			result.ExitCode = 1
+		}
+		return result, err
+	}
+	return opts.HostRunner.Exec(ctx, preprci.GuestExecSpec{
+		Allowlist:      workflowRunnerNames,
+		Argv:           append([]string(nil), opts.RunnerArgv...),
+		Dir:            opts.Workspace,
+		Env:            gates.SanitizedGitEnv(),
+		MaxOutputBytes: 16 << 20,
+		WorkspaceRoot:  opts.Workspace,
+	})
+}
+
+type workflowNativeGuestRunner struct{}
+
+func (workflowNativeGuestRunner) Exec(
+	ctx context.Context,
+	spec preprci.GuestExecSpec,
+) (ops.ExecResult, error) {
+	tmpDir := filepath.Join(spec.WorkspaceRoot, ".gsd", "runtime", "tmp")
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		return ops.ExecResult{}, fmt.Errorf("prepare Go test temp directory: %w", err)
+	}
+	return ops.ExecFixedArgv(ctx, spec)
+}
+
+type workflowCapturingGuestRunner struct {
+	delegate preprci.GuestRunner
+	results  []ops.ExecResult
+}
+
+func (r *workflowCapturingGuestRunner) Exec(
+	ctx context.Context,
+	spec preprci.GuestExecSpec,
+) (ops.ExecResult, error) {
+	result, err := r.delegate.Exec(ctx, spec)
+	r.results = append(r.results, result)
+	return result, err
+}
+
+func (r *workflowCapturingGuestRunner) Result() ops.ExecResult {
+	var result ops.ExecResult
+	for _, current := range r.results {
+		result.Stdout = append(result.Stdout, current.Stdout...)
+		result.Stderr = append(result.Stderr, current.Stderr...)
+		if current.ExitCode != 0 {
+			result.ExitCode = current.ExitCode
+		}
+	}
+	return result
+}
+
+func workflowIsGoTestRunner(argv []string) bool {
+	return len(argv) >= 2 && argv[0] == "go" && argv[1] == "test"
+}
+
+func workflowGoRunnerFlags(argv []string) []string {
+	if !workflowIsGoTestRunner(argv) {
+		return nil
+	}
+	flags := make([]string, 0, len(argv)-3)
+	for _, arg := range argv[2:] {
+		if arg == "./..." {
+			continue
+		}
+		flags = append(flags, arg)
+	}
+	return flags
+}
+
+func workflowHasHarnessNonGoTrigger(paths []string) bool {
+	for _, raw := range paths {
+		name := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+		switch {
+		case strings.HasPrefix(name, "templates/"),
+			strings.HasPrefix(name, ".github/"),
+			strings.HasPrefix(name, "schemas/"),
+			strings.HasPrefix(name, ".gsd/"),
+			name == ".mcp.json",
+			strings.HasPrefix(path.Base(name), "start."):
+			return true
+		}
+	}
+	return false
+}
+
+func workflowStringSet(values []string) map[string]bool {
+	set := make(map[string]bool, len(values))
+	for _, value := range values {
+		set[value] = true
+	}
+	return set
+}
+
+func workflowUniquePathsPreservingOrder(values []string) []string {
+	seen := make(map[string]bool, len(values))
+	out := make([]string, 0, len(values))
+	for _, raw := range values {
+		value := strings.TrimSpace(raw)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
 }
 
 func workflowTaskReceiptFresh(ctx context.Context, workspace string, receipt workflowTaskReceipt, shipmentID, taskID, head, digest string) bool {
@@ -1687,7 +1932,31 @@ func resolveWorkflowLinuxMode(opts workflowOptions, cfg preprci.PrePRConfig) (bo
 	return enabled || requireRuntime, requireRuntime, nil
 }
 
-func runWorkflowLinuxCIWithConfig(ctx context.Context, workspace, head, baseRef string, full bool, cfg preprci.PrePRConfig) (string, error) {
+func resolveWorkflowPrePRFullMode(opts workflowOptions, cfg preprci.PrePRConfig) bool {
+	return opts.linuxCIFull || cfg.Full
+}
+
+func buildWorkflowPrePRCheckRequest(
+	opts workflowOptions,
+	cfg preprci.PrePRConfig,
+	mergeBase string,
+) preprci.CheckRequest {
+	return preprci.CheckRequest{
+		WorkspaceRoot:  opts.workspace,
+		DeltaWorkspace: opts.workspace,
+		MergeBase:      mergeBase,
+		Full:           resolveWorkflowPrePRFullMode(opts, cfg),
+	}
+}
+
+func runWorkflowLinuxCIWithConfig(
+	ctx context.Context,
+	workspace, head, baseRef string,
+	full bool,
+	cfg preprci.PrePRConfig,
+	partitions ...preprci.CheckRequest,
+) (string, error) {
+	full = full || cfg.Full
 	cfg.Full = full
 	snapshot, err := preprci.CreateContainedSnapshot(ctx, workspace, head, cfg)
 	if err != nil {
@@ -1704,7 +1973,9 @@ func runWorkflowLinuxCIWithConfig(ctx context.Context, workspace, head, baseRef 
 		}
 		return preprci.IsolatedLinuxUnavailable, nil
 	}
-	return runWorkflowLinuxCIPreparedGuestWithConfig(ctx, workspace, snapshot, baseRef, full, cfg, guest)
+	return runWorkflowLinuxCIPreparedGuestWithConfig(
+		ctx, workspace, snapshot, baseRef, full, cfg, guest, partitions...,
+	)
 }
 
 func runWorkflowLinuxCIInGuest(ctx context.Context, workspace, head string, full, requireRuntime bool, guest preprci.GuestRunner) (string, error) {
@@ -1749,7 +2020,14 @@ func runWorkflowLinuxHostCI(ctx context.Context, workspace, snapshot, baseRef st
 	return nil
 }
 
-func runWorkflowLinuxCIPreparedGuestWithConfig(ctx context.Context, workspace, snapshot, baseRef string, full bool, cfg preprci.PrePRConfig, guest preprci.GuestRunner) (string, error) {
+func runWorkflowLinuxCIPreparedGuestWithConfig(
+	ctx context.Context,
+	workspace, snapshot, baseRef string,
+	full bool,
+	cfg preprci.PrePRConfig,
+	guest preprci.GuestRunner,
+	partitions ...preprci.CheckRequest,
+) (string, error) {
 	targets, err := preprci.DiscoverAdapterTargets(snapshot, []preprci.Adapter{preprci.GolangAdapter{}})
 	if err != nil {
 		return preprci.IsolatedLinuxUnavailable, err
@@ -1761,7 +2039,33 @@ func runWorkflowLinuxCIPreparedGuestWithConfig(ctx context.Context, workspace, s
 		}
 		ran = true
 		adapter := preprci.GolangAdapter{}
+		if len(partitions) == 0 {
+			argv := []string{"go", "test", "-race", "-count=1", "./..."}
+			result, execErr := guest.Exec(ctx, preprci.GuestExecSpec{
+				Allowlist:     []string{"go"},
+				Argv:          argv,
+				Dir:           target.ModuleRootRel,
+				Env:           preprci.ChildEnvironment(snapshot),
+				WorkspaceRoot: snapshot,
+			})
+			if execErr != nil {
+				status := preprci.IsolatedLinuxUnavailable
+				if !cfg.RequireLinuxRuntime {
+					return status, nil
+				}
+				return status, execErr
+			}
+			if result.ExitCode != 0 {
+				return preprci.IsolatedLinuxExecutedFail, fmt.Errorf("isolated Linux Go tests exited %d", result.ExitCode)
+			}
+			continue
+		}
 		req := preprci.CheckRequest{WorkspaceRoot: snapshot, DeltaWorkspace: workspace, MergeBase: baseRef, Full: full}
+		req = partitions[0]
+		req.WorkspaceRoot = snapshot
+		req.DeltaWorkspace = workspace
+		req.MergeBase = baseRef
+		req.Full = full
 		report, err := adapter.RunIsolatedLinuxChecks(ctx, guest, target, req)
 		if err != nil {
 			if report.IsolatedLinuxStatus == preprci.IsolatedLinuxUnavailable && !cfg.RequireLinuxRuntime {
