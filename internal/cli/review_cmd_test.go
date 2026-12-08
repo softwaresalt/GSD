@@ -579,47 +579,54 @@ func TestReviewRecordCycleRejectsInlineExtensionGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeReviewCLIInput(t, workspace, "receipt.json", string(raw))
-
-	var stdout, stderr strings.Builder
-	if rc := runReview([]string{
-		"record-cycle",
-		"--shipment", "254-S",
-		"--input-json", "receipt.json",
-		"--workspace", workspace,
-		"--format", "json",
-	}, &stdout, &stderr); rc != 2 {
-		t.Fatalf("inline extension grant rc=%d, stderr=%q", rc, stderr.String())
+	caseVariant := bytes.Replace(
+		raw,
+		[]byte(`"extension_grant":`),
+		[]byte(`"Extension_Grant":`),
+		1,
+	)
+	if bytes.Equal(caseVariant, raw) {
+		t.Fatal("failed to construct case-variant extension grant input")
 	}
-	if !strings.Contains(stderr.String(), "inline budget_input.extension_grant") {
-		t.Fatalf("inline extension grant rejection is not explicit: %q", stderr.String())
-	}
-
 	receipt.BudgetInput.ExtensionGrant = nil
-	raw, err = json.Marshal(receipt)
+	withoutGrant, err := json.Marshal(receipt)
 	if err != nil {
 		t.Fatal(err)
 	}
 	nullGrant := bytes.Replace(
-		raw,
+		withoutGrant,
 		[]byte(`"budget_input":{`),
 		[]byte(`"budget_input":{"extension_grant":null,`),
 		1,
 	)
-	if bytes.Equal(nullGrant, raw) {
+	if bytes.Equal(nullGrant, withoutGrant) {
 		t.Fatal("failed to construct explicit null extension grant input")
 	}
-	writeReviewCLIInput(t, workspace, "receipt-null.json", string(nullGrant))
-	stdout.Reset()
-	stderr.Reset()
-	if rc := runReview([]string{
-		"record-cycle",
-		"--shipment", "254-S",
-		"--input-json", "receipt-null.json",
-		"--workspace", workspace,
-		"--format", "json",
-	}, &stdout, &stderr); rc != 2 {
-		t.Fatalf("explicit null inline extension grant rc=%d, stderr=%q", rc, stderr.String())
+
+	for _, tc := range []struct {
+		name  string
+		input []byte
+	}{
+		{name: "standard key", input: raw},
+		{name: "case variant", input: caseVariant},
+		{name: "explicit null", input: nullGrant},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeReviewCLIInput(t, workspace, "receipt.json", string(tc.input))
+			var stdout, stderr strings.Builder
+			if rc := runReview([]string{
+				"record-cycle",
+				"--shipment", "254-S",
+				"--input-json", "receipt.json",
+				"--workspace", workspace,
+				"--format", "json",
+			}, &stdout, &stderr); rc != 2 {
+				t.Fatalf("inline extension grant rc=%d, stderr=%q", rc, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "inline budget_input.extension_grant") {
+				t.Fatalf("inline extension grant rejection is not explicit: %q", stderr.String())
+			}
+		})
 	}
 }
 

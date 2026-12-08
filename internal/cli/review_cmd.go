@@ -304,7 +304,13 @@ func runReviewRecordCycle(args []string, stdout, stderr io.Writer) int {
 			writef(stderr, "inspect review cycle receipt: %v\n", err)
 			return 1
 		}
-		_, inlineGrantPresent := submittedFields.BudgetInput["extension_grant"]
+		inlineGrantPresent := receipt.BudgetInput.ExtensionGrant != nil
+		for field := range submittedFields.BudgetInput {
+			if strings.EqualFold(field, "extension_grant") {
+				inlineGrantPresent = true
+				break
+			}
+		}
 		if inlineGrantPresent {
 			writeln(stderr, "inline budget_input.extension_grant is not accepted; use --extension-grant-file with the canonical controller-written grant file")
 			return 2
