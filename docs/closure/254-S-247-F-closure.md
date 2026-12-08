@@ -5,7 +5,7 @@ closure_status: "READY_WITH_CONDITIONS"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: d246df425f1af462997a6e29368a9cf7d920203c
+last_code_affecting_head: e60d1f38bdc322bf75bda704d36e2e9a25f8a87c
 close_path: "cascade"
 close_evidence: docs/closure/evidence/254-S-247-F-close-evidence.json
 conditions:
@@ -28,10 +28,10 @@ Pull request `#127` is the mutable readiness surface; this record does not asser
 that the pull request has merged.
 
 The immutable last code-affecting revision is
-`d246df425f1af462997a6e29368a9cf7d920203c`. The flat post-fix delta checks
-reported P0=0 and P1=0 after the local P1 remediation and all three in-scope
-Copilot remediation rounds. Phase 1 CI passed for the draft PR at branch
-revision `9195c2a3b14609436fc11121157fe33f83e2559b`.
+`e60d1f38bdc322bf75bda704d36e2e9a25f8a87c`. The flat post-fix delta checks
+reported P0=0 and P1=0 after the local P1 remediation and the Copilot review
+rounds, including the operator-authorized +1 cycle. Phase 1 CI passed for the
+draft PR at branch revision `9195c2a3b14609436fc11121157fe33f83e2559b`.
 
 ## Recovery and close evidence
 
@@ -62,6 +62,16 @@ The final review-fix commit
 cross-host continuation prerequisite and test-contract hardening passed. Its
 prior evidence is retained at
 `docs/closure/evidence/254-S-247-F-close-evidence.superseded-d7749a50976b1b96f5110afcc16e9bcc.json`.
+
+The operator-authorized +1 review-fix commit
+`e60d1f38bdc322bf75bda704d36e2e9a25f8a87c` became the new last
+code-affecting revision after the unattended remediation early-return contract
+passed targeted verification and a flat P0=0/P1=0 delta review. The subsequent
+closure reanchor updated the authoritative evidence without changing the
+original close operation; its review proof is recorded at
+`docs/reviews/2026-12-08-254-s-plus1-delta-review.md`. The prior evidence is
+retained at
+`docs/closure/evidence/254-S-247-F-close-evidence.superseded-f9b35c8f8550e44c8ff80a383a900b3d.json`.
 
 No linked deliberation disposition was required. The source stash `64E835D3`
 was already archived and required no further retirement.
