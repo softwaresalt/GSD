@@ -2,6 +2,7 @@ package preprci
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -97,12 +98,13 @@ func TestGolangAdapterHonorsIsolatedFullMode(t *testing.T) {
 	adapter := GolangAdapter{}
 	target := AdapterTarget{AdapterID: "golang", ModuleRootRel: "."}
 	for _, tc := range []struct {
-		name     string
-		request  CheckRequest
-		wantArgs []string
+		name        string
+		request     CheckRequest
+		wantPackage string
 	}{
-		{name: "selective", request: CheckRequest{WorkspaceRoot: t.TempDir(), SelectedTests: []string{"./internal/preprci"}}, wantArgs: []string{"go", "test", "-race", "-count=1", "./internal/preprci"}},
-		{name: "full", request: CheckRequest{WorkspaceRoot: t.TempDir(), Full: true, SelectedTests: []string{"./internal/preprci"}}, wantArgs: []string{"go", "test", "-race", "-count=1", "./..."}},
+		{name: "legacy_selected", request: CheckRequest{WorkspaceRoot: t.TempDir(), SelectedTests: []string{"./internal/preprci"}}, wantPackage: "./internal/preprci"},
+		{name: "full", request: CheckRequest{WorkspaceRoot: t.TempDir(), Full: true, SelectedTests: []string{"./internal/preprci"}}, wantPackage: "./..."},
+		{name: "legacy_default", request: CheckRequest{WorkspaceRoot: t.TempDir()}, wantPackage: "./..."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guest := &recordingGuest{}
@@ -116,9 +118,190 @@ func TestGolangAdapterHonorsIsolatedFullMode(t *testing.T) {
 			if err != nil || report.IsolatedLinuxStatus != IsolatedLinuxExecutedPass {
 				t.Fatalf("report=%#v err=%v", report, err)
 			}
-			if len(guest.specs) != 1 || !slices.Equal(guest.specs[0].Argv, tc.wantArgs) {
-				t.Fatalf("argv=%#v want %#v", guest.specs, tc.wantArgs)
+			pattern := defaultSerializedDaemonPattern
+			wantStandard := []string{"go", "test", "-race", "-json", "-count=1", "-skip", pattern, tc.wantPackage}
+			wantDaemon := []string{"go", "test", "-race", "-json", "-p", "1", "-count=1", "-run", pattern, "./..."}
+			if len(guest.specs) != 2 {
+				t.Fatalf("expected standard and serialized invocations, got %#v", guest.specs)
+			}
+			if !slices.Equal(guest.specs[0].Argv, wantStandard) {
+				t.Fatalf("standard argv=%#v want %#v", guest.specs[0].Argv, wantStandard)
+			}
+			if !slices.Equal(guest.specs[1].Argv, wantDaemon) {
+				t.Fatalf("serialized argv=%#v want %#v", guest.specs[1].Argv, wantDaemon)
 			}
 		})
 	}
+}
+
+func TestGolangAdapterSelective(t *testing.T) {
+	t.Run("Phase1", func(t *testing.T) {
+		runner := &recordingGuest{}
+		req := CheckRequest{
+			WorkspaceRoot:           t.TempDir(),
+			ImpactedTests:           []string{"./internal/changed"},
+			ZeroEdgeTests:           []string{"./internal/untouched"},
+			SerializedDaemonPattern: "^(TestLiveDaemon|TestKBDBDirectMCPStdioConformance)",
+		}
+		var err error
+		requireProductionStubPanic(t, "HARNESS_U2_RED:TestGolangAdapterSelective/Phase1", func() {
+			_, err = RunTwoPhaseGoTests(context.Background(), runner, AdapterTarget{ModuleRootRel: "."}, req, []string{"-race"})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(runner.specs) != 3 {
+			t.Fatalf("expected impacted, zero-edge, and serialized invocations, got %#v", runner.specs)
+		}
+		if !slices.Equal(runner.specs[0].Argv, []string{"go", "test", "-race", "-json", "-count=1", "-skip", req.SerializedDaemonPattern, "./internal/changed"}) {
+			t.Fatalf("unexpected impacted argv: %#v", runner.specs[0].Argv)
+		}
+		if !slices.Equal(runner.specs[1].Argv, []string{"go", "test", "-race", "-json", "-skip", req.SerializedDaemonPattern, "./internal/untouched"}) {
+			t.Fatalf("unexpected zero-edge argv: %#v", runner.specs[1].Argv)
+		}
+	})
+	t.Run("FullFallback", func(t *testing.T) {
+		runner := &recordingGuest{}
+		req := CheckRequest{
+			WorkspaceRoot:           t.TempDir(),
+			ImpactedTests:           []string{"./internal/changed"},
+			ZeroEdgeTests:           []string{"./internal/untouched"},
+			FullSuiteFallback:       true,
+			SerializedDaemonPattern: "^(TestLiveDaemon|TestKBDBDirectMCPStdioConformance)",
+		}
+		var err error
+		requireProductionStubPanic(t, "HARNESS_U2_RED:TestGolangAdapterSelective/FullFallback", func() {
+			_, err = RunTwoPhaseGoTests(context.Background(), runner, AdapterTarget{ModuleRootRel: "."}, req, nil)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"go", "test", "-json", "-count=1", "-skip", req.SerializedDaemonPattern, "./..."}
+		if len(runner.specs) != 2 || !slices.Equal(runner.specs[0].Argv, want) {
+			t.Fatalf("full-suite fallback argv=%#v want %#v", runner.specs, want)
+		}
+	})
+	t.Run("JSON", func(t *testing.T) {
+		raw := []byte("{\"Action\":\"fail\",\"Package\":\"example/one\",\"Elapsed\":0.1}\n" +
+			"{\"Action\":\"output\",\"Package\":\"example/two\",\"Output\":\"WARNING: DATA RACE\\n\"}\n" +
+			"{\"Action\":\"output\",\"Package\":\"example/three\",\"Output\":\"[build failed]\\n\"}\n" +
+			"{\"Action\":\"pass\",\"Package\":\"example/clean\",\"Elapsed\":0.2}\r\n" +
+			"{malformed after CRLF}\n")
+		var summary GoTestFailureSummary
+		var err error
+		requireProductionStubPanic(t, "HARNESS_U2_RED:TestGolangAdapterSelective/JSON", func() {
+			summary, err = ParseGoTestJSON(raw)
+		})
+		if err == nil {
+			t.Fatal("LF-only parser accepted CR-framed JSON")
+		}
+		if !slices.Equal(summary.FailedPackages, []string{"example/one"}) || !summary.HasDataRace || !summary.HasBuildOrTimeoutError {
+			t.Fatalf("unexpected JSON summary: %#v", summary)
+		}
+	})
+	t.Run("Retry", func(t *testing.T) {
+		pattern := "^(TestLiveDaemon|TestKBDBDirectMCPStdioConformance)"
+		for _, tc := range []struct {
+			name             string
+			serializedDaemon []bool
+			selectionFlag    string
+		}{
+			{name: "standard"},
+			{name: "serialized", serializedDaemon: []bool{true}, selectionFlag: "-run"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				runner := &recordingGuest{}
+				req := CheckRequest{
+					WorkspaceRoot:           t.TempDir(),
+					SerializedDaemonPattern: pattern,
+				}
+				var err error
+				requireProductionStubPanic(t, "HARNESS_U2_RED:TestGolangAdapterSelective/Retry/"+tc.name, func() {
+					_, err = RunIsolatedPackageRetry(
+						context.Background(),
+						runner,
+						AdapterTarget{ModuleRootRel: "."},
+						req,
+						"./internal/flake",
+						[]string{"-race"},
+						tc.serializedDaemon...,
+					)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				selectionFlag := tc.selectionFlag
+				if selectionFlag == "" {
+					selectionFlag = "-skip"
+				}
+				want := []string{"go", "test", "-race", "-json", "-p", "1", "-count=1", selectionFlag, pattern, "./internal/flake"}
+				if len(runner.specs) != 1 || !slices.Equal(runner.specs[0].Argv, want) {
+					t.Fatalf("retry must preserve the failing lane flags: got %#v want %#v", runner.specs, want)
+				}
+			})
+		}
+	})
+}
+
+func TestSerializedDaemonLane(t *testing.T) {
+	runner := &recordingGuest{}
+	req := CheckRequest{WorkspaceRoot: t.TempDir()}
+	var err error
+	requireProductionStubPanic(t, "HARNESS_U2_RED:TestSerializedDaemonLane", func() {
+		_, err = RunTwoPhaseGoTests(context.Background(), runner, AdapterTarget{ModuleRootRel: "."}, req, []string{"-race"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultPattern := "^(TestLiveDaemon|TestKBDBDirectMCPStdioConformance)"
+	wantStandard := []string{"go", "test", "-race", "-json", "-count=1", "-skip", defaultPattern, "./..."}
+	wantDaemon := []string{"go", "test", "-race", "-json", "-p", "1", "-count=1", "-run", defaultPattern, "./..."}
+	if len(runner.specs) != 2 {
+		t.Fatalf("expected standard and serialized invocations, got %#v", runner.specs)
+	}
+	if !slices.Equal(runner.specs[0].Argv, wantStandard) {
+		t.Fatalf("standard argv=%#v want %#v", runner.specs[0].Argv, wantStandard)
+	}
+	if !slices.Equal(runner.specs[1].Argv, wantDaemon) {
+		t.Fatalf("serialized lane argv=%#v want %#v", runner.specs[1].Argv, wantDaemon)
+	}
+}
+
+func TestWSLContainedCache(t *testing.T) {
+	workspace := t.TempDir()
+	snapshot := "/tmp/gsd-ci-fixture"
+	var env []string
+	requireProductionStubPanic(t, "HARNESS_U2_RED:TestWSLContainedCache", func() {
+		env = containedWSLGuestEnvironment(workspace, snapshot, ChildEnvironment(workspace))
+	})
+	joined := strings.Join(env, "\n")
+	cacheRoot := "/var/tmp/gsd-ci-cache/" + guestPathID(workspace)
+	for _, want := range []string{
+		"GOCACHE=" + cacheRoot + "/go-build",
+		"GOMODCACHE=" + cacheRoot + "/pkg/mod",
+		"GOPATH=" + cacheRoot + "/gopath",
+		"GIT_CEILING_DIRECTORIES=" + snapshot,
+	} {
+		if !strings.Contains(joined, want+"\n") && !strings.HasSuffix(joined, want) {
+			t.Fatalf("persistent contained cache missing %q in %q", want, joined)
+		}
+	}
+	if strings.Contains(joined, snapshot+"/.gsd/runtime/tmp/gocache") || strings.Contains(joined, snapshot+"/.gsd/runtime/tmp/gomodcache") {
+		t.Fatalf("WSL cache is still inside the ephemeral snapshot: %q", joined)
+	}
+}
+
+func requireProductionStubPanic(t *testing.T, marker string, call func()) {
+	t.Helper()
+	defer func() {
+		got := recover()
+		if got == nil {
+			return
+		}
+		if fmt.Sprint(got) != marker {
+			t.Fatalf("%s: wrong production stub marker: %v", marker, got)
+		}
+		t.Fatalf("%s", marker)
+	}()
+	call()
 }

@@ -77,7 +77,7 @@ func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.
 		argv = append(argv, "--distribution", r.distro)
 	}
 	argv = append(argv, "--cd", guestDir, "--exec", "env")
-	argv = append(argv, containedGuestEnvironment(guestRoot, spec.Env)...)
+	argv = append(argv, containedWSLGuestEnvironment(root, guestRoot, spec.Env)...)
 	argv = append(argv, spec.Argv...)
 	return execGuestFixedArgv(ctx, ops.ExecSpec{
 		Allowlist: []string{r.executable}, Argv: argv, Dir: r.hostRoot,
@@ -228,6 +228,28 @@ func containedGuestEnvironment(root string, inherited []string) []string {
 	return env
 }
 
+func containedWSLGuestEnvironment(workspaceRoot, snapshotRoot string, inherited []string) []string {
+	cacheRoot := path.Join("/var/tmp/gsd-ci-cache", guestPathID(workspaceRoot))
+	overrides := map[string]string{
+		"GOCACHE":    path.Join(cacheRoot, "go-build"),
+		"GOMODCACHE": path.Join(cacheRoot, "pkg/mod"),
+		"GOPATH":     path.Join(cacheRoot, "gopath"),
+	}
+	env := containedGuestEnvironment(snapshotRoot, inherited)
+	out := make([]string, 0, len(env))
+	for _, assignment := range env {
+		name, _, _ := strings.Cut(assignment, "=")
+		if _, replaced := overrides[name]; !replaced {
+			out = append(out, assignment)
+		}
+	}
+	return append(out,
+		"GOCACHE="+overrides["GOCACHE"],
+		"GOMODCACHE="+overrides["GOMODCACHE"],
+		"GOPATH="+overrides["GOPATH"],
+	)
+}
+
 func windowsPathToWSL(value string) (string, error) {
 	abs, err := filepath.Abs(value)
 	if err != nil {
@@ -361,11 +383,15 @@ func AdapterEnabled(cfg PrePRConfig, adapterID string) bool {
 }
 
 type CheckRequest struct {
-	WorkspaceRoot  string   `json:"workspace_root"`
-	DeltaWorkspace string   `json:"delta_workspace,omitempty"`
-	MergeBase      string   `json:"merge_base,omitempty"`
-	SelectedTests  []string `json:"selected_tests,omitempty"`
-	Full           bool     `json:"full,omitempty"`
+	WorkspaceRoot           string   `json:"workspace_root"`
+	DeltaWorkspace          string   `json:"delta_workspace,omitempty"`
+	MergeBase               string   `json:"merge_base,omitempty"`
+	SelectedTests           []string `json:"selected_tests,omitempty"`
+	ImpactedTests           []string `json:"impacted_tests,omitempty"`
+	ZeroEdgeTests           []string `json:"zero_edge_tests,omitempty"`
+	Full                    bool     `json:"full,omitempty"`
+	FullSuiteFallback       bool     `json:"full_suite_fallback,omitempty"`
+	SerializedDaemonPattern string   `json:"serialized_daemon_pattern,omitempty"`
 }
 
 type AdapterReport struct {

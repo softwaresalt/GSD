@@ -2,7 +2,9 @@ package preprci
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/format"
@@ -18,6 +20,8 @@ import (
 )
 
 var goVersionPattern = regexp.MustCompile(`\bgo(1\.[0-9]+(?:\.[0-9]+)?)\b`)
+
+const defaultSerializedDaemonPattern = "^(TestLiveDaemon|TestKBDBDirectMCPStdioConformance)"
 
 type GolangAdapter struct{}
 
@@ -98,24 +102,177 @@ func (GolangAdapter) RunHostChecks(ctx context.Context, target AdapterTarget, re
 }
 
 func (GolangAdapter) RunIsolatedLinuxChecks(ctx context.Context, guest GuestRunner, target AdapterTarget, req CheckRequest) (AdapterReport, error) {
-	argv := []string{"go", "test", "-race", "-count=1"}
-	if req.Full {
-		argv = append(argv, "./...")
-	} else {
-		argv = append(argv, req.SelectedTests...)
-		if len(req.SelectedTests) == 0 {
-			argv = append(argv, "./...")
+	_, err := RunTwoPhaseGoTests(ctx, guest, target, req, []string{"-race"})
+	report := AdapterReport{AdapterID: "golang", Target: target, IsolatedLinuxStatus: IsolatedLinuxExecutedPass}
+	if err != nil {
+		report.IsolatedLinuxStatus = IsolatedLinuxExecutedFail
+		var executionErr *goTestExecutionError
+		if errors.As(err, &executionErr) {
+			report.IsolatedLinuxStatus = IsolatedLinuxUnavailable
 		}
-	}
-	result, err := guest.Exec(ctx, GuestExecSpec{
-		Allowlist: []string{"go"}, Argv: argv, Dir: filepath.FromSlash(target.ModuleRootRel),
-		Env: ChildEnvironment(req.WorkspaceRoot), WorkspaceRoot: req.WorkspaceRoot,
-	})
-	report := AdapterReport{AdapterID: "golang", Target: target, IsolatedLinuxStatus: ClassifyLinuxResult(true, result, err)}
-	if err != nil || report.IsolatedLinuxStatus != IsolatedLinuxExecutedPass {
 		return report, err
 	}
 	return report, nil
+}
+
+// GoTestFailureSummary is the structured failure classification for go test -json output.
+type GoTestFailureSummary struct {
+	FailedPackages         []string
+	HasDataRace            bool
+	HasBuildOrTimeoutError bool
+}
+
+// RunTwoPhaseGoTests runs the selective cached phase and serialized daemon phase.
+func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterTarget, req CheckRequest, flags []string) (GoTestFailureSummary, error) {
+	impacted := req.ImpactedTests
+	zeroEdge := req.ZeroEdgeTests
+	if req.Full || req.FullSuiteFallback {
+		impacted = []string{"./..."}
+		zeroEdge = nil
+	} else if len(impacted) == 0 && len(zeroEdge) == 0 {
+		impacted = req.SelectedTests
+		if len(impacted) == 0 {
+			impacted = []string{"./..."}
+		}
+	}
+
+	pattern := req.SerializedDaemonPattern
+	if pattern == "" {
+		pattern = defaultSerializedDaemonPattern
+	}
+
+	var combined GoTestFailureSummary
+	if len(impacted) > 0 {
+		argv := append([]string{"go", "test"}, flags...)
+		argv = append(argv, "-json", "-count=1", "-skip", pattern)
+		argv = append(argv, impacted...)
+		summary, err := runGoTestJSON(ctx, runner, target, req.WorkspaceRoot, argv)
+		combined = mergeGoTestFailureSummary(combined, summary)
+		if err != nil {
+			return combined, err
+		}
+	}
+	if len(zeroEdge) > 0 {
+		argv := append([]string{"go", "test"}, flags...)
+		argv = append(argv, "-json", "-skip", pattern)
+		argv = append(argv, zeroEdge...)
+		summary, err := runGoTestJSON(ctx, runner, target, req.WorkspaceRoot, argv)
+		combined = mergeGoTestFailureSummary(combined, summary)
+		if err != nil {
+			return combined, err
+		}
+	}
+
+	argv := append([]string{"go", "test"}, flags...)
+	argv = append(argv, "-json", "-p", "1", "-count=1", "-run", pattern, "./...")
+	summary, err := runGoTestJSON(ctx, runner, target, req.WorkspaceRoot, argv)
+	combined = mergeGoTestFailureSummary(combined, summary)
+	return combined, err
+}
+
+// ParseGoTestJSON parses LF-delimited go test -json output.
+func ParseGoTestJSON(output []byte) (GoTestFailureSummary, error) {
+	var summary GoTestFailureSummary
+	seenFailed := make(map[string]bool)
+	for lineNumber, line := range bytes.Split(output, []byte{'\n'}) {
+		if len(line) == 0 {
+			continue
+		}
+		if line[len(line)-1] == '\r' {
+			return summary, fmt.Errorf("go test json line %d uses CRLF framing", lineNumber+1)
+		}
+		var event struct {
+			Action  string `json:"Action"`
+			Package string `json:"Package"`
+			Output  string `json:"Output"`
+		}
+		if err := json.Unmarshal(line, &event); err != nil {
+			return summary, fmt.Errorf("parse go test json line %d: %w", lineNumber+1, err)
+		}
+		switch event.Action {
+		case "fail":
+			if event.Package != "" && !seenFailed[event.Package] {
+				seenFailed[event.Package] = true
+				summary.FailedPackages = append(summary.FailedPackages, event.Package)
+			}
+		case "output":
+			if strings.Contains(event.Output, "DATA RACE") {
+				summary.HasDataRace = true
+			}
+			lower := strings.ToLower(event.Output)
+			if strings.Contains(lower, "[build failed]") ||
+				strings.Contains(lower, "test timed out") ||
+				strings.Contains(lower, "timeout") {
+				summary.HasBuildOrTimeoutError = true
+			}
+		}
+	}
+	return summary, nil
+}
+
+// RunIsolatedPackageRetry reruns one failed package in the original host or guest lane.
+func RunIsolatedPackageRetry(ctx context.Context, runner GuestRunner, target AdapterTarget, req CheckRequest, failedPackage string, flags []string, serializedDaemon ...bool) (GoTestFailureSummary, error) {
+	pattern := req.SerializedDaemonPattern
+	if pattern == "" {
+		pattern = defaultSerializedDaemonPattern
+	}
+	argv := append([]string{"go", "test"}, flags...)
+	selectionFlag := "-skip"
+	if len(serializedDaemon) > 0 && serializedDaemon[0] {
+		selectionFlag = "-run"
+	}
+	argv = append(argv, "-json", "-p", "1", "-count=1", selectionFlag, pattern, failedPackage)
+	return runGoTestJSON(ctx, runner, target, req.WorkspaceRoot, argv)
+}
+
+func runGoTestJSON(ctx context.Context, runner GuestRunner, target AdapterTarget, workspace string, argv []string) (GoTestFailureSummary, error) {
+	result, execErr := runner.Exec(ctx, GuestExecSpec{
+		Allowlist: []string{"go"}, Argv: argv, Dir: filepath.FromSlash(target.ModuleRootRel),
+		Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
+	})
+	summary, parseErr := ParseGoTestJSON(result.Stdout)
+	if parseErr != nil {
+		return summary, parseErr
+	}
+	if execErr != nil {
+		return summary, &goTestExecutionError{
+			command: strings.Join(argv, " "),
+			err:     execErr,
+		}
+	}
+	if result.ExitCode != 0 {
+		return summary, fmt.Errorf("%s: exit %d: %s", strings.Join(argv, " "), result.ExitCode, RedactOutput(result.Stderr))
+	}
+	return summary, nil
+}
+
+type goTestExecutionError struct {
+	command string
+	err     error
+}
+
+func (e *goTestExecutionError) Error() string {
+	return fmt.Sprintf("%s: %v", e.command, e.err)
+}
+
+func (e *goTestExecutionError) Unwrap() error {
+	return e.err
+}
+
+func mergeGoTestFailureSummary(dst, src GoTestFailureSummary) GoTestFailureSummary {
+	dst.HasDataRace = dst.HasDataRace || src.HasDataRace
+	dst.HasBuildOrTimeoutError = dst.HasBuildOrTimeoutError || src.HasBuildOrTimeoutError
+	seen := make(map[string]bool, len(dst.FailedPackages)+len(src.FailedPackages))
+	for _, pkg := range dst.FailedPackages {
+		seen[pkg] = true
+	}
+	for _, pkg := range src.FailedPackages {
+		if !seen[pkg] {
+			dst.FailedPackages = append(dst.FailedPackages, pkg)
+			seen[pkg] = true
+		}
+	}
+	return dst
 }
 
 func buildCandidateGSDBinary(ctx context.Context, workspace, moduleRoot string) (string, error) {
