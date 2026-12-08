@@ -63,15 +63,16 @@ The skill NEVER self-authorizes `--allow-cascade` or `--skip-rubber-duck-check`.
 
 ### Converged-Head Full-Suite Contract
 
-Every canonical full-suite entry — pre-PR creation, post-review verification of
-a changed `HEAD`, and the hosted-review final canonical test step — routes
-through
-`gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`.
-Never run a redundant standalone full `{{TEST_COMMAND}}` / `go test ./...`
-immediately before or after pre-PR. Targeted package, file, or test-name checks
-remain allowed while repairing a review or CI finding. A valid unchanged
-code-relevant-tree reuse must report `PRE_PR_RECEIPT_REUSED`; retain that
-attestation while the command's fast non-code hygiene checks continue.
+For each converged `HEAD`, run the canonical full-suite command
+`gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
+exactly once for pre-PR creation, after a review or CI repair converges, and
+for final hosted-review verification, and never run a redundant standalone
+full `{{TEST_COMMAND}}` / `go test ./...` immediately before or after pre-PR. A
+code change that creates a new converged `HEAD` requires one new invocation
+for that new `HEAD`. Targeted package, file, or test-name checks remain allowed
+while repairing a review or CI finding. A valid unchanged code-relevant-tree
+reuse must report `PRE_PR_RECEIPT_REUSED`; retain that attestation while the
+command's fast non-code hygiene checks continue.
 
 Treat `ZERO_EDGE_FLAKE_RECOVERED` as a post-suite recovery signal, never a
 mid-suite backlog mutation. After every host and Linux lane finishes, carry
