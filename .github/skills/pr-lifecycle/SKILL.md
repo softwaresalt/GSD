@@ -122,8 +122,6 @@ Steps 3c and 6b, which remains the complete hosted-review inventory.
    test (see the operational restatement in
    `.github/instructions/circuit-breaker.instructions.md`'s "Review-Fix Cycle
    Definition" section): only a comment that passes C1 may be fixed directly.
-   Before any P0/P1 edit, require a matching `record-cycle` `CONTINUE` decision
-   and consume `plan-fixes`; direct hosted-review edits are forbidden without it.
    When `DARK_MODE_ACTIVE` is present and the operator is AFK, continue these
    bounded review-fix-push iterations autonomously: fix in-scope comments, commit and
    push, reply with the fixing commit, resolve bot-authored threads, and only halt
@@ -131,14 +129,17 @@ Steps 3c and 6b, which remains the complete hosted-review inventory.
    circuit-breaker limits. At `MaxReviewFixCycles = 2`, an unresolved C1-in-scope P0/P1 uses the typed remediation handoff below; it MUST NOT receive a third autonomous fix-push.
 3. For non-GitHub repositories, apply bounded fixes directly when they
    are clearly actionable and pass the same P-021 C1 test.
-4. Re-run the relevant validation after each fix cycle, including the review skill's Post-Fix Delta Check
+4. For both GitHub and non-GitHub paths, before any P0/P1 edit require a
+   matching `record-cycle` `CONTINUE` decision and consume `plan-fixes`; direct
+   review edits are forbidden without them.
+5. Re-run the relevant validation after each fix cycle, including the review skill's Post-Fix Delta Check
    before each review-fix commit is pushed (this applies whether or not shadow review is enabled; see Step 4b item 4).
-5. Before every code-changing fix push, require successful full local build
+6. Before every code-changing fix push, require successful full local build
    evidence. Documentation-only/backlog-only fixes may record full-build
    non-applicability. Halt on missing or failed build evidence.
-6. Keep the PR description and review context aligned with the latest
+7. Keep the PR description and review context aligned with the latest
    branch state.
-7. **Out-of-scope disposition (P-021 C2/C3)**: every comment that fails the C1
+8. **Out-of-scope disposition (P-021 C2/C3)**: every comment that fails the C1
    test in step 2/3 above MUST follow this required ordered, capture-first
    sequence instead of being fixed — the loop terminates honestly rather than
    by expansion:

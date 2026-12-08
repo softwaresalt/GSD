@@ -112,6 +112,18 @@ func TestRemediationInterviewGovernanceSurfaceParity(t *testing.T) {
 			t.Errorf("legacy review cap remains: %q", legacy)
 		}
 	}
+	for _, rel := range []string{
+		"templates/instructions/circuit-breaker.instructions.md.tmpl",
+		"templates/foundation/constitution.instructions.md.tmpl",
+	} {
+		normalized := normalizeMarkdownWhitespace(readRemediationContractFile(t, root, rel))
+		if !strings.Contains(normalized, "Review-fix cycles per task | 2 |") {
+			t.Errorf("%s: two-cycle review limit row missing after Markdown whitespace normalization", rel)
+		}
+		if strings.Contains(normalized, "Review-fix cycles per task | 3 |") {
+			t.Errorf("%s: padded three-cycle review limit regression detected", rel)
+		}
+	}
 }
 
 func TestRemediationInterviewConstitutionAndAutoDeferralContract(t *testing.T) {
@@ -217,6 +229,10 @@ func readRemediationContractFile(t *testing.T, root, rel string) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+func normalizeMarkdownWhitespace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
 }
 
 func extractRemediationContractSection(t *testing.T, path, text, heading string) string {

@@ -262,7 +262,7 @@ artifacts:
   - path: ".github/skills/pr-lifecycle/SKILL.md"
     primitive: 4
     template: "skills/pr-lifecycle/SKILL.md.tmpl"
-    checksum: "159408f46277436c5601cb9b8c7cad037195a43b26aad693c3f9c21fc1dde30f"
+    checksum: "bc8e4cc46d3e19ec9ec10815d4e47054675791d73acc74ca6dd290eaf210ff9b"
     note: "checksum refreshed 172-S/164.008-T (task 164.006-T added the PR-Body Concision Contract section after Step 3c: PR body carries only audit verdict, evidence-record pointer and deferred follow-up IDs, with an affirmative MUST NOT prohibition on pasting the category list, and current-HEAD readiness owned by the mutable PR body per D6; template and mirror changed together; checksum over the LF staged blob); installed by scoped merge-install (stash 8AC574F1) closing a pre-existing install gap: this skill is invoked by the installed pipeline agents but had never been rendered into this dogfood workspace, so every invocation was a dangling reference; DEFAULT_BRANCH resolved to 'main' via git symbolic-ref on     origin/HEAD; written LF-only and checksum computed with SHA-256 over the raw LF file bytes; checksum refreshed 216-S/209.015-T (agent-intercom removal: Agent-Intercom Communication table replaced by a Session-Output Reports section; template and mirror changed atomically); checksum refreshed 216-S/209.015-T Copilot review (the PR-ready approval wait is conditional on Step 5b, so a validated DARK_MODE_ACTIVE record continues to Step 5c; template and mirror changed atomically); 254-S/247.004-T: aligned MaxReviewFixCycles = 2 and controller-owned read-only remediation handoff (P-010/P-013.6/P-017/P-021); checksum over LF-normalized installed bytes"
   - path: ".github/skills/review/SKILL.md"
     primitive: 7
