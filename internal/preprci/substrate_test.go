@@ -2,8 +2,11 @@ package preprci
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -298,6 +301,125 @@ func TestIsolatedLinuxClassification(t *testing.T) {
 	}
 }
 
+func TestLinuxGuestFingerprintUsesBoundedFixedArgvProbes(t *testing.T) {
+	workspace := t.TempDir()
+	original := execGuestFixedArgv
+	t.Cleanup(func() { execGuestFixedArgv = original })
+
+	var calls []ops.ExecSpec
+	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		calls = append(calls, spec)
+		return ops.ExecResult{
+			Stdout: []byte(strings.Join(spec.Argv, "\x00")),
+		}, nil
+	}
+
+	for _, tc := range []struct {
+		name  string
+		guest GuestRunner
+		want  []string
+	}{
+		{
+			name:  "native",
+			guest: nativeLinuxGuestRunner{},
+			want:  []string{"go\x00version", "go\x00env"},
+		},
+		{
+			name: "wsl",
+			guest: wslLinuxGuestRunner{
+				executable: "wsl.exe", distro: "Ubuntu-24.04", hostRoot: workspace,
+			},
+			want: []string{
+				"wsl.exe\x00--version",
+				"wsl.exe\x00--distribution\x00Ubuntu-24.04\x00--exec\x00cat",
+				"wsl.exe\x00--distribution\x00Ubuntu-24.04\x00--exec\x00uname",
+				"wsl.exe\x00--distribution\x00Ubuntu-24.04\x00--exec\x00go\x00version",
+				"wsl.exe\x00--distribution\x00Ubuntu-24.04\x00--exec\x00go\x00env",
+			},
+		},
+		{
+			name: "docker",
+			guest: dockerLinuxGuestRunner{
+				executable: "docker.exe", image: "golang:test", hostRoot: workspace,
+			},
+			want: []string{
+				"docker.exe\x00version",
+				"docker.exe\x00info",
+				"docker.exe\x00image\x00inspect",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls = nil
+			fingerprint, err := LinuxGuestFingerprint(context.Background(), workspace, tc.guest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(fingerprint) != 64 {
+				t.Fatalf("fingerprint=%q", fingerprint)
+			}
+			if len(calls) != len(tc.want) {
+				t.Fatalf("probe count=%d, want %d: %#v", len(calls), len(tc.want), calls)
+			}
+			for i, spec := range calls {
+				joined := strings.Join(spec.Argv, "\x00")
+				if !strings.HasPrefix(joined, tc.want[i]) {
+					t.Fatalf("probe %d argv=%q, want prefix %q", i, joined, tc.want[i])
+				}
+				if len(spec.Allowlist) != 1 || spec.Allowlist[0] != spec.Argv[0] {
+					t.Fatalf("probe %d allowlist=%q argv=%q", i, spec.Allowlist, spec.Argv)
+				}
+				if spec.MaxOutputBytes <= 0 || spec.MaxOutputBytes > guestFingerprintOutputMax {
+					t.Fatalf("probe %d output limit=%d", i, spec.MaxOutputBytes)
+				}
+			}
+		})
+	}
+}
+
+func TestLinuxGuestFingerprintDetectsSelectedStateAndFailsClosed(t *testing.T) {
+	workspace := t.TempDir()
+	original := execGuestFixedArgv
+	t.Cleanup(func() { execGuestFixedArgv = original })
+
+	imageIdentity := "sha256:one"
+	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		joined := strings.Join(spec.Argv, "\x00")
+		switch {
+		case strings.Contains(joined, "\x00image\x00inspect\x00"):
+			return ops.ExecResult{Stdout: []byte(imageIdentity)}, nil
+		case strings.HasPrefix(joined, "docker.exe\x00version"):
+			return ops.ExecResult{Stdout: []byte("27.0.1")}, nil
+		case strings.HasPrefix(joined, "docker.exe\x00info"):
+			return ops.ExecResult{Stdout: []byte("daemon-one")}, nil
+		default:
+			return ops.ExecResult{}, fmt.Errorf("unexpected probe: %q", joined)
+		}
+	}
+	guest := dockerLinuxGuestRunner{
+		executable: "docker.exe", image: "golang:test", hostRoot: workspace,
+	}
+	first, err := LinuxGuestFingerprint(context.Background(), workspace, guest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imageIdentity = "sha256:two"
+	second, err := LinuxGuestFingerprint(context.Background(), workspace, guest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("Docker image identity mutation did not change fingerprint")
+	}
+
+	execGuestFixedArgv = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
+		return ops.ExecResult{ExitCode: 1, Stderr: []byte("unavailable")}, nil
+	}
+	if _, err := LinuxGuestFingerprint(context.Background(), workspace, guest); err == nil {
+		t.Fatal("failed fixed-argv guest probe did not fail closed")
+	}
+}
+
 func TestWSLGuestUsesNativeCopyAndModuleRoot(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skipf("WSL host path mapping is Windows-specific on %s", runtime.GOOS)
@@ -341,6 +463,179 @@ func TestWSLGuestUsesNativeCopyAndModuleRoot(t *testing.T) {
 			argv[i] = calls[i].Argv
 		}
 		t.Fatalf("WSL calls did not copy into native tmpfs and select module root: %#v", argv)
+	}
+}
+
+func TestWSLCachePathStaysUnderOriginalWorkspaceAndIsKeyed(t *testing.T) {
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	snapshot := "/tmp/gsd-ci-snapshot"
+	wslWorkspace := filepath.ToSlash(filepath.Clean(workspace))
+	if runtime.GOOS == "windows" {
+		var err error
+		wslWorkspace, err = windowsPathToWSL(workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	cacheRoot := path.Join(wslWorkspace, ".gsd/runtime/preprci-wsl-cache", guestPathID(workspace))
+	otherCacheRoot := containedWSLGuestCacheRoot(filepath.Join(workspace, "other"))
+	if got := containedWSLGuestCacheRoot(workspace); got != cacheRoot {
+		t.Fatalf("cache root=%q want %q", got, cacheRoot)
+	}
+
+	env := containedWSLGuestEnvironment(cacheRoot, snapshot, ChildEnvironment(workspace))
+	joined := strings.Join(env, "\n")
+	for _, want := range []string{
+		"GOCACHE=" + path.Join(cacheRoot, "go-build"),
+		"GOMODCACHE=" + path.Join(cacheRoot, "pkg/mod"),
+		"GOPATH=" + path.Join(cacheRoot, "gopath"),
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("workspace-contained cache missing %q in %q", want, joined)
+		}
+	}
+	if cacheRoot == otherCacheRoot {
+		t.Fatalf("cache root is not workspace-keyed: %q", cacheRoot)
+	}
+	if strings.Contains(cacheRoot, snapshot) || strings.Contains(joined, "/var/tmp/") {
+		t.Fatalf("cache escaped the original workspace: %q", joined)
+	}
+}
+
+func TestWSLGuestCacheRejectsEscapingRuntimeLink(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skipf("WSL host path mapping is Windows-specific on %s", runtime.GOOS)
+	}
+	ws := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(ws, ".gsd")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := prepareWSLGuestCacheRoot(ws); err == nil {
+		t.Fatal("WSL cache accepted a .gsd link outside the workspace")
+	}
+}
+
+func TestWSLGuestCacheUsesHostRootInsteadOfSnapshot(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skipf("WSL host path mapping is Windows-specific on %s", runtime.GOOS)
+	}
+	hostRoot := t.TempDir()
+	snapshotRoot := filepath.Join(hostRoot, ".gsd", "runtime", "tmp", "snapshot")
+	if err := os.MkdirAll(snapshotRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := execGuestFixedArgv
+	t.Cleanup(func() { execGuestFixedArgv = original })
+	var execution ops.ExecSpec
+	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		if slices.Contains(spec.Argv, "--cd") {
+			execution = spec
+		}
+		return ops.ExecResult{}, nil
+	}
+	runner := wslLinuxGuestRunner{executable: "wsl.exe", hostRoot: hostRoot}
+	if _, err := runner.Exec(context.Background(), GuestExecSpec{
+		WorkspaceRoot: snapshotRoot, Dir: ".", Env: ChildEnvironment(hostRoot), Argv: []string{"go", "test", "./..."},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hostWSLRoot, err := windowsPathToWSL(hostRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheRoot := path.Join(hostWSLRoot, ".gsd/runtime/preprci-wsl-cache", guestPathID(hostRoot))
+	guestRoot := path.Join("/tmp", "gsd-ci-"+guestPathID(snapshotRoot))
+	joined := strings.Join(execution.Argv, "\n")
+	for _, want := range []string{
+		"GOCACHE=" + path.Join(cacheRoot, "go-build"),
+		"GIT_CEILING_DIRECTORIES=" + guestRoot,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("WSL execution missing %q in %#v", want, execution.Argv)
+		}
+	}
+	snapshotWSLRoot, err := windowsPathToWSL(snapshotRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(joined, snapshotWSLRoot+"/.gsd/runtime/preprci-wsl-cache") {
+		t.Fatalf("WSL cache was keyed from the ephemeral snapshot: %#v", execution.Argv)
+	}
+}
+
+func TestWSLGuestCleanupOutlivesCancelledExecution(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skipf("WSL host path mapping is Windows-specific on %s", runtime.GOOS)
+	}
+	ws := t.TempDir()
+	original := execGuestFixedArgv
+	t.Cleanup(func() { execGuestFixedArgv = original })
+	executionCtx, cancelExecution := context.WithCancel(context.Background())
+	var cleanupContexts int
+	execGuestFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		joined := strings.Join(spec.Argv, " ")
+		switch {
+		case slices.Contains(spec.Argv, "--cd"):
+			cancelExecution()
+		case strings.Contains(joined, "--exec rm -rf"):
+			if ctx.Err() != nil {
+				t.Fatalf("WSL cleanup inherited cancellation: %v", ctx.Err())
+			}
+			if _, ok := ctx.Deadline(); !ok {
+				t.Fatal("WSL cleanup context has no deadline")
+			}
+			cleanupContexts++
+		}
+		return ops.ExecResult{}, nil
+	}
+	runner := wslLinuxGuestRunner{executable: "wsl.exe", hostRoot: ws}
+	_, err := runner.Exec(executionCtx, GuestExecSpec{
+		WorkspaceRoot: ws, Dir: ".", Env: ChildEnvironment(ws), Argv: []string{"go", "test", "./..."},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleanupContexts != 1 {
+		t.Fatalf("expected one bounded WSL cleanup, got %d", cleanupContexts)
+	}
+}
+
+func TestWSLGuestSetupCancellationCleansSnapshot(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skipf("WSL host path mapping is Windows-specific on %s", runtime.GOOS)
+	}
+	ws := t.TempDir()
+	original := execGuestFixedArgv
+	t.Cleanup(func() { execGuestFixedArgv = original })
+	executionCtx, cancelExecution := context.WithCancel(context.Background())
+	cleanupCalls := 0
+	execGuestFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		joined := strings.Join(spec.Argv, " ")
+		switch {
+		case slices.Contains(spec.Argv, "cp"):
+			cancelExecution()
+			return ops.ExecResult{}, context.Canceled
+		case strings.Contains(joined, "--exec rm -rf"):
+			if ctx.Err() != nil {
+				t.Fatalf("WSL setup cleanup inherited cancellation: %v", ctx.Err())
+			}
+			if _, ok := ctx.Deadline(); !ok {
+				t.Fatal("WSL setup cleanup context has no deadline")
+			}
+			cleanupCalls++
+		}
+		return ops.ExecResult{}, nil
+	}
+	runner := wslLinuxGuestRunner{executable: "wsl.exe", hostRoot: ws}
+	_, err := runner.Exec(executionCtx, GuestExecSpec{
+		WorkspaceRoot: ws, Dir: ".", Env: ChildEnvironment(ws), Argv: []string{"go", "test", "./..."},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+	if cleanupCalls != 1 {
+		t.Fatalf("expected setup cleanup after mkdir, got %d calls", cleanupCalls)
 	}
 }
 
@@ -394,6 +689,110 @@ func TestDockerGuestUsesVolumeCopyNotHostBind(t *testing.T) {
 			argv[i] = calls[i].Argv
 		}
 		t.Fatalf("Docker calls did not volume-copy and select module root: %#v", argv)
+	}
+}
+
+func TestDockerGuestSetupCancellationCleansCreatedResources(t *testing.T) {
+	ws := t.TempDir()
+	for _, tc := range []struct {
+		name          string
+		cancelCommand string
+		wantContainer int
+		omitCreateID  bool
+	}{
+		{name: "container creation", cancelCommand: "create", wantContainer: 0},
+		{name: "volume copy", cancelCommand: "cp", wantContainer: 1},
+		{name: "volume copy without create ID", cancelCommand: "cp", wantContainer: 1, omitCreateID: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := execGuestFixedArgv
+			t.Cleanup(func() { execGuestFixedArgv = original })
+			executionCtx, cancelExecution := context.WithCancel(context.Background())
+			volumeCleanups := 0
+			containerCleanups := 0
+			execGuestFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+				operation := ""
+				if len(spec.Argv) > 1 {
+					operation = spec.Argv[1]
+				}
+				if operation == "volume" && len(spec.Argv) > 2 {
+					operation = "volume-" + spec.Argv[2]
+				}
+				switch {
+				case operation == tc.cancelCommand:
+					cancelExecution()
+					return ops.ExecResult{}, context.Canceled
+				case operation == "create":
+					if !tc.omitCreateID {
+						return ops.ExecResult{Stdout: []byte("container-id\n")}, nil
+					}
+				case operation == "rm":
+					containerCleanups++
+					assertFreshGuestCleanupContext(t, ctx)
+				case operation == "volume-rm":
+					volumeCleanups++
+					assertFreshGuestCleanupContext(t, ctx)
+				}
+				return ops.ExecResult{}, nil
+			}
+			runner := dockerLinuxGuestRunner{executable: "docker.exe", image: "golang:test", hostRoot: ws}
+			_, err := runner.Exec(executionCtx, GuestExecSpec{
+				WorkspaceRoot: ws, Dir: ".", Env: ChildEnvironment(ws), Argv: []string{"go", "test", "./..."},
+			})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected cancellation, got %v", err)
+			}
+			if volumeCleanups != 1 || containerCleanups != tc.wantContainer {
+				t.Fatalf("cleanup calls container=%d volume=%d want container=%d volume=1", containerCleanups, volumeCleanups, tc.wantContainer)
+			}
+		})
+	}
+}
+
+func TestDockerGuestCleanupOutlivesCancelledExecution(t *testing.T) {
+	ws := t.TempDir()
+	original := execGuestFixedArgv
+	t.Cleanup(func() { execGuestFixedArgv = original })
+	executionCtx, cancelExecution := context.WithCancel(context.Background())
+	var cleanupCalls int
+	execGuestFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		result := ops.ExecResult{}
+		switch {
+		case len(spec.Argv) > 1 && spec.Argv[1] == "create":
+			result.Stdout = []byte("container-id\n")
+		case len(spec.Argv) > 1 && spec.Argv[1] == "run":
+			cancelExecution()
+		case len(spec.Argv) > 1 && (spec.Argv[1] == "rm" ||
+			spec.Argv[1] == "volume" && len(spec.Argv) > 2 && spec.Argv[2] == "rm"):
+			if ctx.Err() != nil {
+				t.Fatalf("Docker cleanup inherited cancellation: %v", ctx.Err())
+			}
+			if _, ok := ctx.Deadline(); !ok {
+				t.Fatal("Docker cleanup context has no deadline")
+			}
+			cleanupCalls++
+		}
+		return result, nil
+	}
+	runner := dockerLinuxGuestRunner{executable: "docker.exe", image: "golang:test", hostRoot: ws}
+	_, err := runner.Exec(executionCtx, GuestExecSpec{
+		WorkspaceRoot: ws, Dir: ".", Env: ChildEnvironment(ws), Argv: []string{"go", "test", "./..."},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleanupCalls != 2 {
+		t.Fatalf("expected container and volume cleanup, got %d calls", cleanupCalls)
+	}
+}
+
+func assertFreshGuestCleanupContext(t *testing.T, ctx context.Context) {
+	t.Helper()
+	if ctx.Err() != nil {
+		t.Fatalf("cleanup inherited cancellation: %v", ctx.Err())
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		t.Fatal("cleanup context has no deadline")
 	}
 }
 
