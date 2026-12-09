@@ -3360,7 +3360,7 @@ func workflowIgnoredUntrackedPathspecs() []string {
 		"Makefile", "GNUmakefile", "Dockerfile", "CMakeLists.txt", "meson.build",
 		"BUILD", "BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel", "*.mk", "*.lock",
 		"*.json", "*.yaml", "*.yml", "*.toml", "*.xml", "*.ini", "*.cfg", "*.conf",
-		"*.tmpl", ".env", ".env.*", ".envrc", ".npmrc", ".yarnrc", ".editorconfig",
+		"*.tmpl", ".envrc", ".npmrc", ".yarnrc", ".editorconfig",
 		".copilot", ".github", "templates", "schemas", "AGENTS.md",
 		".backlog", ".backlogit", ".gsd", ".worktrees",
 		":(glob,exclude).copilot/**",

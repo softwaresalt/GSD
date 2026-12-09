@@ -1498,6 +1498,50 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	}
 }
 
+func TestWorkflowPrePRReusePrerequisitesIgnoresLocalEnvSecrets(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, ".gitignore", ".env\n.env.*\n")
+	writeWorkflowHarnessFile(t, workspace, "internal/feature.go", "package feature\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+	const secret = "OPERATOR_LOCAL_SECRET_MUST_NOT_BE_REPORTED"
+	writeWorkflowHarnessFile(t, workspace, ".env.local", "TOKEN="+secret+"\n")
+	err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if err != nil {
+		t.Fatalf("ignored local env secret blocked reuse: %v", err)
+	}
+	writeWorkflowHarnessFile(t, workspace, "internal/dirty.go", "package dirty\n")
+	err = validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if err == nil {
+		t.Fatal("dirty code was accepted while ignored env secret was present")
+	}
+	if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), ".env.local") {
+		t.Fatalf("ignored local env state entered the error: %v", err)
+	}
+	if err := os.Remove(filepath.Join(workspace, "internal/dirty.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	writeWorkflowHarnessFile(t, workspace, ".env", "TRACKED=baseline\n")
+	mustWorkflowGit(t, workspace, "add", "-f", ".env")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "track env fixture")
+	writeWorkflowHarnessFile(t, workspace, ".env", "TRACKED=changed\n")
+	err = validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if err == nil || err.Error() != "code-relevant working tree is dirty: .env" {
+		t.Fatalf("tracked env change was not detected: %v", err)
+	}
+}
+
 func TestWorkflowPrePRTreeSHAReceiptReuseBinding(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
