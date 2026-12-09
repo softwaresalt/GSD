@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 )
 
 func TestWorkflowSharedFileReceiptLineage(t *testing.T) {
+	stubWorkflowPrePRVerifyWorkspace(t)
 	t.Run("HistoricalTupleAndSameShipmentSibling", func(t *testing.T) {
 		f := newWorkflowReceiptLineageFixture(t)
 		request := f.lineageRequest("248.001-T", f.firstHead, f.siblingHead)
@@ -1517,6 +1519,22 @@ func TestWorkflowPrePRTreeSHAReceiptReuseBinding(t *testing.T) {
 
 func TestWorkflowPrePRTreeSHAReceiptReuseFastHygiene(t *testing.T) {
 	workspace := t.TempDir()
+	original := runWorkflowVerifyWorkspaceFunc
+	verifyCalls := 0
+	verifyExit := 0
+	runWorkflowVerifyWorkspaceFunc = func(args []string, stdout, stderr io.Writer) int {
+		verifyCalls++
+		want := []string{"--workspace", workspace, "--json"}
+		if !slices.Equal(args, want) {
+			t.Fatalf("verify-workspace args = %q, want %q", args, want)
+		}
+		if verifyExit != 0 {
+			_, _ = io.WriteString(stderr, strings.Repeat("verify failure detail ", 2000))
+		}
+		return verifyExit
+	}
+	t.Cleanup(func() { runWorkflowVerifyWorkspaceFunc = original })
+
 	mustWorkflowGit(t, workspace, "init", "-q")
 	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
 	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
@@ -1533,6 +1551,21 @@ func TestWorkflowPrePRTreeSHAReceiptReuseFastHygiene(t *testing.T) {
 	); err != nil {
 		t.Fatalf("%v", err)
 	}
+	if verifyCalls != 1 {
+		t.Fatalf("verify-workspace calls = %d, want 1", verifyCalls)
+	}
+
+	verifyExit = 1
+	err := runWorkflowPrePRFastHygiene(
+		context.Background(), workspace, "HEAD", mergeBase,
+	)
+	if err == nil || !strings.Contains(err.Error(), "verify-workspace failed (exit 1)") {
+		t.Fatalf("verify-workspace failure did not block hygiene: %v", err)
+	}
+	if len(err.Error()) > workflowVerifyWorkspaceOutputLimit+256 {
+		t.Fatalf("verify-workspace failure output was not bounded: %d bytes", len(err.Error()))
+	}
+	verifyExit = 0
 
 	writeWorkflowHarnessFile(t, workspace, "docs/changed.md", "# First\n\n# Changed markdown defect\n")
 	mustWorkflowGit(t, workspace, "add", ".")
@@ -1542,6 +1575,16 @@ func TestWorkflowPrePRTreeSHAReceiptReuseFastHygiene(t *testing.T) {
 	); err == nil {
 		t.Fatal("changed Markdown was not examined by fast hygiene")
 	}
+	if verifyCalls != 3 {
+		t.Fatalf("verify-workspace calls = %d, want 3", verifyCalls)
+	}
+}
+
+func stubWorkflowPrePRVerifyWorkspace(t *testing.T) {
+	t.Helper()
+	original := runWorkflowVerifyWorkspaceFunc
+	runWorkflowVerifyWorkspaceFunc = func([]string, io.Writer, io.Writer) int { return 0 }
+	t.Cleanup(func() { runWorkflowVerifyWorkspaceFunc = original })
 }
 
 func writeWorkflowHarnessFile(t *testing.T, workspace, rel, content string) {
@@ -1649,6 +1692,7 @@ func TestWorkflowPrePRReceiptFreshnessRejectsOwnedDriftAndNonAncestor(t *testing
 }
 
 func TestWorkflowPrePRAcceptsEarlierReceiptsAndRejectsLaterOwnedDrift(t *testing.T) {
+	stubWorkflowPrePRVerifyWorkspace(t)
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
 	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")

@@ -54,7 +54,10 @@ var (
 	newWorkflowPrePRImpactProvider = testgraph.NewEngramFirstImpactProvider
 	resolveWorkflowLinuxGuest      = preprci.ResolveLinuxGuest
 	fingerprintWorkflowLinuxGuest  = preprci.LinuxGuestFingerprint
-	workflowRunnerNames            = []string{
+	runWorkflowVerifyWorkspaceFunc = func(args []string, stdout, stderr io.Writer) int {
+		return runVerifyWorkspace(args, stdout, stderr)
+	}
+	workflowRunnerNames = []string{
 		"go", "python", "python3", "pytest", "npx", "npm", "pnpm", "yarn", "bun",
 		"cargo", "dotnet", "mvn", "mvnw", "gradle", "gradlew",
 	}
@@ -3507,6 +3510,9 @@ func verifyWorkflowCommittedFlakeDisposition(
 }
 
 func runWorkflowPrePRFastHygiene(ctx context.Context, workspace, head, mergeBase string) error {
+	if err := runWorkflowPrePRVerifyWorkspace(ctx, workspace); err != nil {
+		return err
+	}
 	generic, err := preprci.RunGenericCIGates(ctx, workspace, mergeBase)
 	if err != nil {
 		return err
@@ -3546,6 +3552,63 @@ func runWorkflowPrePRFastHygiene(ctx context.Context, workspace, head, mergeBase
 		)
 	}
 	return nil
+}
+
+const workflowVerifyWorkspaceOutputLimit = 16 << 10
+
+type workflowBoundedOutput struct {
+	buffer    bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (w *workflowBoundedOutput) Write(p []byte) (int, error) {
+	original := len(p)
+	remaining := w.limit - w.buffer.Len()
+	if remaining > 0 {
+		_, _ = w.buffer.Write(p[:min(remaining, len(p))])
+	}
+	if len(p) > remaining {
+		w.truncated = true
+	}
+	return original, nil
+}
+
+func (w *workflowBoundedOutput) String() string {
+	output := w.buffer.String()
+	if w.truncated {
+		output += "\n[output truncated]"
+	}
+	return output
+}
+
+func runWorkflowPrePRVerifyWorkspace(ctx context.Context, workspace string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("fast pre-PR verify-workspace: %w", err)
+	}
+	stdout := workflowBoundedOutput{limit: workflowVerifyWorkspaceOutputLimit}
+	stderr := workflowBoundedOutput{limit: workflowVerifyWorkspaceOutputLimit}
+	exitCode := runWorkflowVerifyWorkspaceFunc(
+		[]string{"--workspace", workspace, "--json"},
+		&stdout,
+		&stderr,
+	)
+	if exitCode == 0 {
+		return nil
+	}
+	raw := strings.TrimSpace(strings.Join([]string{stdout.String(), stderr.String()}, "\n"))
+	excerpt := truncateWorkflowUTF8(
+		strings.TrimSpace(preprci.RedactOutput([]byte(raw))),
+		workflowVerifyWorkspaceOutputLimit,
+	)
+	if excerpt == "" {
+		excerpt = "no output"
+	}
+	return fmt.Errorf(
+		"fast pre-PR verify-workspace failed (exit %d): %s",
+		exitCode,
+		excerpt,
+	)
 }
 
 func isWorkflowPureProsePath(roots ops.ReviewProseRootConfig, rel, mode string) bool {
