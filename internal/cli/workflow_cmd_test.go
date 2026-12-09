@@ -1498,15 +1498,43 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	writeWorkflowHarnessFile(t, workspace, ".backlogit/hooks_queue.jsonl", "{}\n")
 	writeWorkflowHarnessFile(t, workspace, ".backlogit/runtime/hooks/state.json", "{}\n")
 	writeWorkflowHarnessFile(t, workspace, ".backlogit/logs/hooks.log", "runtime\n")
-	scratchPrefix := ".proof-scratch/" + strings.Repeat("runtime-cache-segment-with-long-name/", 20)
-	scratchRecordsBytes := 0
-	for i := 0; i < 5600; i++ {
-		rel := fmt.Sprintf("%s%05d-%s.json", scratchPrefix, i, strings.Repeat("x", 32))
-		scratchRecordsBytes += len(rel) + 1
+	scratchFilePrefix := ".proof-scratch/" +
+		strings.Repeat("runtime-cache-segment-with-long-name/", 20)
+	const scratchFixtureFiles = 12
+	const scratchExpectedFiles = 5600
+	scratchExpectedRecordsBytes := 0
+	for i := 0; i < scratchFixtureFiles; i++ {
+		rel := fmt.Sprintf("%s%05d-%s.json", scratchFilePrefix, i, strings.Repeat("x", 32))
 		writeWorkflowHarnessFile(t, workspace, rel, "{}\n")
 	}
-	if scratchRecordsBytes <= workflowReadLimit {
-		t.Fatalf("scratch records = %d bytes, want more than output limit %d", scratchRecordsBytes, workflowReadLimit)
+	for i := 0; i < scratchExpectedFiles; i++ {
+		rel := fmt.Sprintf("%s%05d-%s.json", scratchFilePrefix, i, strings.Repeat("x", 32))
+		scratchExpectedRecordsBytes += len(rel) + 1
+	}
+	if scratchExpectedRecordsBytes <= workflowReadLimit {
+		t.Fatalf(
+			"conceptual scratch records = %d bytes, want more than output limit %d",
+			scratchExpectedRecordsBytes,
+			workflowReadLimit,
+		)
+	}
+	const proofScratchExclusion = ":(glob,exclude)**/.proof-scratch/**"
+	if !slices.Contains(workflowIgnoredUntrackedPathspecs(), proofScratchExclusion) {
+		t.Fatalf("proof scratch subtree is not excluded from ignored-path enumeration")
+	}
+	ignoredProofScratchOutput, err := workflowGitOutputBytes(
+		context.Background(), workspace,
+		"ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
+		":(glob).proof-scratch/**", proofScratchExclusion,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ignoredProofScratchOutput) != 0 {
+		t.Fatalf(
+			"bounded proof scratch fixture entered ignored-path output: %q",
+			ignoredProofScratchOutput,
+		)
 	}
 	if err := validateWorkflowPrePRReusePrerequisites(
 		context.Background(), workspace, false, "",
