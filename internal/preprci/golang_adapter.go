@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/softwaresalt/GSD/internal/gates"
@@ -142,8 +143,9 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 	}
 
 	var combined GoTestFailureSummary
+	phase1Flags := goTestPhaseOneFlags(flags)
 	if len(impacted) > 0 {
-		argv := append([]string{"go", "test"}, flags...)
+		argv := append([]string{"go", "test"}, phase1Flags...)
 		argv = append(argv, "-json", "-count=1", "-skip", pattern)
 		argv = append(argv, impacted...)
 		summary, err := runGoTestJSON(ctx, runner, target, req.WorkspaceRoot, argv)
@@ -153,7 +155,7 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 		}
 	}
 	if len(zeroEdge) > 0 {
-		argv := append([]string{"go", "test"}, flags...)
+		argv := append([]string{"go", "test"}, phase1Flags...)
 		argv = append(argv, "-json", "-skip", pattern)
 		argv = append(argv, zeroEdge...)
 		summary, err := runGoTestJSON(ctx, runner, target, req.WorkspaceRoot, argv)
@@ -163,11 +165,37 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 		}
 	}
 
-	argv := append([]string{"go", "test"}, flags...)
+	argv := append([]string{"go", "test"}, goTestPhaseTwoFlags(flags)...)
 	argv = append(argv, "-json", "-p", "1", "-count=1", "-run", pattern, "./...")
 	summary, err := runGoTestJSON(ctx, runner, target, req.WorkspaceRoot, argv)
 	combined = mergeGoTestFailureSummary(combined, summary)
 	return combined, err
+}
+
+func goTestPhaseOneFlags(flags []string) []string {
+	out := slices.Clone(flags)
+	for _, flag := range flags {
+		if flag == "-p" || strings.HasPrefix(flag, "-p=") {
+			return out
+		}
+	}
+	return append(out, "-p", "2")
+}
+
+func goTestPhaseTwoFlags(flags []string) []string {
+	out := make([]string, 0, len(flags))
+	for i := 0; i < len(flags); i++ {
+		switch {
+		case flags[i] == "-p":
+			if i+1 < len(flags) {
+				i++
+			}
+		case strings.HasPrefix(flags[i], "-p="):
+		default:
+			out = append(out, flags[i])
+		}
+	}
+	return out
 }
 
 // ParseGoTestJSON parses LF-delimited go test -json output.
