@@ -1332,21 +1332,66 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	}
 
 	writeWorkflowHarnessFile(t, workspace, ".gitignore",
-		".gsd/runtime/\nignored.go\ndocs/ignored.md\n")
+		".gsd/runtime/\n.gsd/config.yaml\n.proof-scratch/\n"+
+			"ignored.go\nignored.py\nignored.ts\nignored.rs\nCargo.lock\ndocs/ignored.md\n")
 	mustWorkflowGit(t, workspace, "add", ".gitignore")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "ignore generated and prose paths")
 	writeWorkflowHarnessFile(t, workspace, ".gsd/runtime/state.json", "{}\n")
 	writeWorkflowHarnessFile(t, workspace, "docs/ignored.md", "# Ignored prose\n")
+	scratchPrefix := ".proof-scratch/" + strings.Repeat("runtime-cache-segment-with-long-name/", 20)
+	scratchRecordsBytes := 0
+	for i := 0; i < 5600; i++ {
+		rel := fmt.Sprintf("%s%05d-%s.json", scratchPrefix, i, strings.Repeat("x", 32))
+		scratchRecordsBytes += len(rel) + 1
+		writeWorkflowHarnessFile(t, workspace, rel, "{}\n")
+	}
+	if scratchRecordsBytes <= workflowReadLimit {
+		t.Fatalf("scratch records = %d bytes, want more than output limit %d", scratchRecordsBytes, workflowReadLimit)
+	}
 	if err := validateWorkflowPrePRReusePrerequisites(
 		context.Background(), workspace, false, "",
 	); err != nil {
-		t.Fatalf("ignored runtime or pure-prose state blocked reuse: %v", err)
+		t.Fatalf("large ignored scratch, runtime, or pure-prose state blocked reuse: %v", err)
 	}
-	writeWorkflowHarnessFile(t, workspace, "ignored.go", "package ignored\n")
-	if err := validateWorkflowPrePRReusePrerequisites(
+	for _, tc := range []struct {
+		path    string
+		content string
+	}{
+		{path: "ignored.go", content: "package ignored\n"},
+		{path: "ignored.py", content: "print('ignored')\n"},
+		{path: "ignored.ts", content: "export const ignored = true\n"},
+		{path: "ignored.rs", content: "fn main() {}\n"},
+		{path: "Cargo.lock", content: "version = 4\n"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			writeWorkflowHarnessFile(t, workspace, tc.path, tc.content)
+			t.Cleanup(func() {
+				if err := os.Remove(filepath.Join(workspace, tc.path)); err != nil && !os.IsNotExist(err) {
+					t.Errorf("remove ignored fixture: %v", err)
+				}
+			})
+			err := validateWorkflowPrePRReusePrerequisites(
+				context.Background(), workspace, false, "",
+			)
+			if err == nil {
+				t.Fatal("ignored untracked code-relevant file was accepted")
+			}
+			if strings.Contains(err.Error(), "exec output exceeds limit") ||
+				!strings.Contains(err.Error(), tc.path) {
+				t.Fatalf("ignored file was not detected without enumerating scratch: %v", err)
+			}
+		})
+	}
+	writeWorkflowHarnessFile(t, workspace, ".gsd/config.yaml", "backlog:\n  directory: .backlogit\n")
+	err := validateWorkflowPrePRReusePrerequisites(
 		context.Background(), workspace, false, "",
-	); err == nil {
-		t.Fatal("ignored untracked code-relevant file was accepted")
+	)
+	if err == nil {
+		t.Fatal("ignored untracked harness config was accepted")
+	}
+	if strings.Contains(err.Error(), "exec output exceeds limit") ||
+		!strings.Contains(err.Error(), ".gsd/config.yaml") {
+		t.Fatalf("ignored harness config was not detected without enumerating scratch: %v", err)
 	}
 }
 

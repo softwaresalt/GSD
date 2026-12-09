@@ -3273,7 +3273,9 @@ func validateWorkflowPrePRReusePrerequisites(
 		return fmt.Errorf("check code-relevant working tree: %w", err)
 	}
 	ignored, err := workflowGitOutputBytes(
-		ctx, workspace, "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
+		ctx, workspace, append([]string{
+			"ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
+		}, workflowIgnoredUntrackedPathspecs()...)...,
 	)
 	if err != nil {
 		return fmt.Errorf("check ignored untracked working tree: %w", err)
@@ -3311,6 +3313,64 @@ func validateWorkflowPrePRReusePrerequisites(
 		}
 	}
 	return nil
+}
+
+func workflowIgnoredUntrackedPathspecs() []string {
+	return []string{
+		"*.go", "go.mod", "go.sum", "go.work", "go.work.sum",
+		"*.py", "*.pyi", "pyproject.toml", "Pipfile", "Pipfile.lock", "poetry.lock",
+		"requirements.txt", "requirements-*.txt", "uv.lock",
+		"*.js", "*.jsx", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.mts", "*.cts",
+		"package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
+		"pnpm-lock.yaml", "bun.lock", "bun.lockb", "deno.lock",
+		"*.rs", "Cargo.toml", "Cargo.lock",
+		"*.c", "*.h", "*.cc", "*.cpp", "*.cxx", "*.hh", "*.hpp", "*.hxx",
+		"*.java", "*.kt", "*.kts", "pom.xml", "build.gradle", "build.gradle.kts",
+		"settings.gradle", "settings.gradle.kts", "gradle.lockfile",
+		"*.cs", "*.csx", "*.fs", "*.fsx", "*.csproj", "*.fsproj", "*.vbproj", "*.sln",
+		"*.props", "*.targets", "packages.lock.json", "global.json",
+		"*.sh", "*.bash", "*.zsh", "*.fish", "*.ksh", "*.ps1", "*.psm1", "*.psd1",
+		"*.bat", "*.cmd", "*.rb", "*.rake", "Gemfile", "Gemfile.lock", "Rakefile",
+		"*.gemspec", "*.php", "composer.json", "composer.lock",
+		"Makefile", "GNUmakefile", "Dockerfile", "CMakeLists.txt", "meson.build",
+		"BUILD", "BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel", "*.mk", "*.lock",
+		"*.json", "*.yaml", "*.yml", "*.toml", "*.xml", "*.ini", "*.cfg", "*.conf",
+		"*.tmpl", ".env", ".env.*", ".envrc", ".npmrc", ".yarnrc", ".editorconfig",
+		".github", "templates", "schemas", "AGENTS.md", ".backlog", ".backlogit", ".gsd",
+		":(glob,exclude)**/.proof-scratch/**",
+		":(glob,exclude)**/.gsd/runtime/**",
+		":(glob,exclude)**/.gsd/gates/**",
+		":(glob,exclude)**/.gsd/cache/**",
+		":(glob,exclude)**/.gsd/logs/**",
+		":(glob,exclude)**/.gsd/sessions/**",
+		":(glob,exclude)**/.gsd/state/**",
+		":(glob,exclude)**/.cache/**",
+		":(glob,exclude)**/cache/**",
+		":(glob,exclude)**/node_modules/**",
+		":(glob,exclude)**/.yarn/**",
+		":(glob,exclude)**/.pnpm-store/**",
+		":(glob,exclude)**/vendor/**",
+		":(glob,exclude)**/Pods/**",
+		":(glob,exclude)**/.gradle/**",
+		":(glob,exclude)**/__pycache__/**",
+		":(glob,exclude)**/.pytest_cache/**",
+		":(glob,exclude)**/.mypy_cache/**",
+		":(glob,exclude)**/.ruff_cache/**",
+		":(glob,exclude)**/.tox/**",
+		":(glob,exclude)**/.nox/**",
+		":(glob,exclude)**/.venv/**",
+		":(glob,exclude)**/venv/**",
+		":(glob,exclude)**/.bin/**",
+		":(glob,exclude)**/bin/**",
+		":(glob,exclude)**/obj/**",
+		":(glob,exclude)**/build/**",
+		":(glob,exclude)**/dist/**",
+		":(glob,exclude)**/target/**",
+		":(glob,exclude)**/out/**",
+		":(glob,exclude)**/coverage/**",
+		":(glob,exclude)**/.engram/**",
+		":(glob,exclude)**/.kbdb/**",
+	}
 }
 
 func workflowPrePRReceiptReusable(
