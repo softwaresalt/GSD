@@ -1335,7 +1335,7 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 		"!/.copilot/\n/.copilot/*\n!/.copilot/kbdb-mcp-shim.cjs\n"+
 			".github/copilot/\n.vscode/mcp.json\n.cursor/mcp.json\n.claude/mcp.json\n.worktrees/\n"+
 			".gsd/runtime/\n.gsd/config.yaml\n.proof-scratch/\n.bin/\n"+
-			"ignored.go\nignored.py\nignored.ts\nignored.rs\nCargo.lock\ndocs/ignored.md\n"+
+			"ignored.go\nignored.py\nignored.ts\nignored.rs\nCargo.lock\ndocs/ignored.md\ndocs/scratch/\n"+
 			"**/.*.lock\n"+
 			".backlogit/.locks/\n.backlogit/checkpoints/\n.backlogit/hooks_queue.jsonl\n"+
 			".backlogit/runtime/\n.backlogit/logs/\n.backlogit/*.db\n"+
@@ -1374,6 +1374,7 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	}
 	writeWorkflowHarnessFile(t, workspace, ".gsd/runtime/state.json", "{}\n")
 	writeWorkflowHarnessFile(t, workspace, "docs/ignored.md", "# Ignored prose\n")
+	writeWorkflowHarnessFile(t, workspace, "docs/scratch/registry.yaml", "runtime: disposable\n")
 	writeWorkflowHarnessFile(t, workspace, ".backlogit/.locks/.163-S.lock", "pid=163\n")
 	writeWorkflowHarnessFile(t, workspace, ".backlogit/queue/.240.001-T.md.lock", "pid=240\n")
 	writeWorkflowHarnessFile(t, workspace, ".backlogit/backlogit.db", "runtime\n")
@@ -1397,6 +1398,19 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	); err != nil {
 		t.Fatalf("large ignored scratch, runtime, or pure-prose state blocked reuse: %v", err)
 	}
+	const trackedDocsScratch = "docs/scratch/registry.yaml"
+	mustWorkflowGit(t, workspace, "add", "-f", trackedDocsScratch)
+	mustWorkflowGit(t, workspace, "commit", "-qm", "track docs scratch fixture")
+	writeWorkflowHarnessFile(t, workspace, trackedDocsScratch, "runtime: tracked\n")
+	trackedDocsScratchErr := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if trackedDocsScratchErr == nil || !strings.Contains(
+		trackedDocsScratchErr.Error(), trackedDocsScratch,
+	) {
+		t.Fatalf("tracked docs scratch change was not detected: %v", trackedDocsScratchErr)
+	}
+	mustWorkflowGit(t, workspace, "checkout", "--", trackedDocsScratch)
 	for _, rel := range []string{
 		".backlogit/stash.jsonl",
 		".backlogit/queue/foreign-task.md",
