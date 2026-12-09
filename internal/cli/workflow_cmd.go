@@ -3866,12 +3866,6 @@ func isWorkflowPureProsePath(roots ops.ReviewProseRootConfig, rel, mode string) 
 	) == ops.ReviewTierSemantic
 }
 
-func isWorkflowCodeTreeExcludedPath(
-	roots ops.ReviewProseRootConfig, rel, mode string,
-) bool {
-	return isWorkflowCodeTreeExcludedPathWithRuntime(roots, rel, mode, true)
-}
-
 func isWorkflowCodeTreeExcludedPathWithRuntime(
 	roots ops.ReviewProseRootConfig, rel, mode string, ignoredUntracked bool,
 ) bool {
@@ -4089,11 +4083,18 @@ func inspectWorkflowIgnoredSourceMarker(workspace, rel string) error {
 	if err != nil {
 		return fmt.Errorf("inspect ignored runtime path %s: %w", rel, err)
 	}
-	defer file.Close()
 	var prefix [2]byte
-	n, err := io.ReadFull(file, prefix[:])
-	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
-		return fmt.Errorf("inspect ignored runtime path %s: %w", rel, err)
+	n, readErr := io.ReadFull(file, prefix[:])
+	closeErr := file.Close()
+	if readErr != nil && readErr != io.ErrUnexpectedEOF && readErr != io.EOF {
+		readErr = fmt.Errorf("inspect ignored runtime path %s: %w", rel, readErr)
+		if closeErr != nil {
+			return errors.Join(readErr, fmt.Errorf("close ignored runtime path %s: %w", rel, closeErr))
+		}
+		return readErr
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close ignored runtime path %s: %w", rel, closeErr)
 	}
 	if n == len(prefix) && prefix == [2]byte{'#', '!'} {
 		return fmt.Errorf("code-relevant working tree is dirty: %s", rel)
@@ -4421,27 +4422,6 @@ func buildWorkflowPrePRCheckRequest(
 		MergeBase:      mergeBase,
 		Full:           resolveWorkflowPrePRFullMode(opts, cfg),
 	}
-}
-
-func runWorkflowLinuxCIWithConfig(
-	ctx context.Context,
-	workspace, head, baseRef string,
-	full bool,
-	cfg preprci.PrePRConfig,
-	partitions ...preprci.CheckRequest,
-) (string, error) {
-	full = full || cfg.Full
-	cfg.Full = full
-	guest, err := preprci.ResolveLinuxGuest(ctx, workspace, cfg)
-	if err != nil {
-		if cfg.RequireLinuxRuntime {
-			return preprci.IsolatedLinuxUnavailable, err
-		}
-		return preprci.IsolatedLinuxUnavailable, nil
-	}
-	return runWorkflowLinuxCIWithSelectedGuest(
-		ctx, workspace, head, baseRef, full, cfg, guest, partitions...,
-	)
 }
 
 func runWorkflowLinuxCIWithSelectedGuest(

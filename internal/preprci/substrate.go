@@ -194,11 +194,11 @@ func LinuxGuestFingerprint(
 	guest GuestRunner,
 ) (string, error) {
 	if strings.TrimSpace(workspace) == "" {
-		return "", errors.New("Linux guest fingerprint requires a workspace")
+		return "", errors.New("linux guest fingerprint requires a workspace")
 	}
 	workspace, err := filepath.Abs(workspace)
 	if err != nil {
-		return "", fmt.Errorf("resolve Linux guest fingerprint workspace: %w", err)
+		return "", fmt.Errorf("resolve linux guest fingerprint workspace: %w", err)
 	}
 	digest := sha256.New()
 	switch runner := guest.(type) {
@@ -266,7 +266,7 @@ func LinuxGuestFingerprint(
 	case *dockerLinuxGuestRunner:
 		return LinuxGuestFingerprint(ctx, workspace, *runner)
 	default:
-		return "", fmt.Errorf("unsupported Linux guest runner %T", guest)
+		return "", fmt.Errorf("unsupported linux guest runner %T", guest)
 	}
 	return fmt.Sprintf("%x", digest.Sum(nil)), nil
 }
