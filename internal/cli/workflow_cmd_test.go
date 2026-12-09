@@ -1402,12 +1402,19 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 		".bin/bun-cache/.npm/example/tool",
 		"#!/usr/bin/env node\n",
 	)
+	writeWorkflowHarnessFile(
+		t,
+		workspace,
+		".bin/mcp/install.ps1",
+		"Write-Output 'managed MCP runtime'\n",
+	)
 	for _, rel := range []string{
 		".bin/bun-cache/.npm/example/index.ts",
 		".bin/bun-cache/.npm/example/tool",
+		".bin/mcp/install.ps1",
 	} {
 		if isWorkflowIgnoredSourceSniffPath(rel) {
-			t.Fatalf("managed package cache path %s entered source-sniff traversal", rel)
+			t.Fatalf("managed runtime path %s entered source-sniff traversal", rel)
 		}
 	}
 	if err := validateWorkflowPrePRReusePrerequisites(
@@ -1420,6 +1427,7 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 		content string
 	}{
 		{rel: ".bin/hidden.go", content: "package hidden\n"},
+		{rel: ".bin/install.ps1", content: "Write-Output 'operator source'\n"},
 		{rel: ".bin/helper", content: "#!/usr/bin/env sh\nexit 0\n"},
 		{rel: "bin/hidden.py", content: "print('hidden')\n"},
 		{rel: "build/generated.rs", content: "fn main() {}\n"},
