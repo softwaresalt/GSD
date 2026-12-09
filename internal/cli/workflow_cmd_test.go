@@ -1334,6 +1334,7 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	writeWorkflowHarnessFile(t, workspace, ".gitignore",
 		".gsd/runtime/\n.gsd/config.yaml\n.proof-scratch/\n"+
 			"ignored.go\nignored.py\nignored.ts\nignored.rs\nCargo.lock\ndocs/ignored.md\n"+
+			"**/.*.lock\n"+
 			".backlogit/.locks/\n.backlogit/checkpoints/\n.backlogit/hooks_queue.jsonl\n"+
 			".backlogit/runtime/\n.backlogit/logs/\n.backlogit/*.db\n"+
 			".backlogit/*.db-shm\n.backlogit/*.db-wal\n"+
@@ -1343,6 +1344,7 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	writeWorkflowHarnessFile(t, workspace, ".gsd/runtime/state.json", "{}\n")
 	writeWorkflowHarnessFile(t, workspace, "docs/ignored.md", "# Ignored prose\n")
 	writeWorkflowHarnessFile(t, workspace, ".backlogit/.locks/.163-S.lock", "pid=163\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/queue/.240.001-T.md.lock", "pid=240\n")
 	writeWorkflowHarnessFile(t, workspace, ".backlogit/backlogit.db", "runtime\n")
 	writeWorkflowHarnessFile(t, workspace, ".backlogit/backlogit.db-shm", "runtime\n")
 	writeWorkflowHarnessFile(t, workspace, ".backlogit/backlogit.db-wal", "runtime\n")

@@ -3337,6 +3337,7 @@ func workflowIgnoredUntrackedPathspecs() []string {
 		"*.json", "*.yaml", "*.yml", "*.toml", "*.xml", "*.ini", "*.cfg", "*.conf",
 		"*.tmpl", ".env", ".env.*", ".envrc", ".npmrc", ".yarnrc", ".editorconfig",
 		".github", "templates", "schemas", "AGENTS.md", ".backlog", ".backlogit", ".gsd",
+		":(glob,exclude)**/.*.lock",
 		":(glob,exclude)**/.proof-scratch/**",
 		":(glob,exclude).backlogit/.locks/**",
 		":(glob,exclude).backlogit/hooks_queue.jsonl",
