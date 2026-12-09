@@ -211,8 +211,8 @@ For each comment requiring a fix:
    source code, require the current converged `HEAD` to pass
    `gsd workflow pre-pr --linux-ci` before pushing. Accept
    `PRE_PR_RECEIPT_REUSED` only from that command. If the result reports
-   `ZERO_EDGE_FLAKE_RECOVERED`, wait for all lanes to finish, then commit or
-   carry forward its generated stash/residual-risk artifacts before push. If
+   `ZERO_EDGE_FLAKE_RECOVERED`, wait for all lanes to finish, then carry
+   forward and commit its generated stash/residual-risk artifacts before push. If
    the fix is documentation-only or backlog-only, record full-suite
    non-applicability. Halt on missing or failed evidence.
 6. **Push**: Push the fix commit before posting any "fixed" reply or resolving
@@ -880,7 +880,7 @@ After diagnosing and fixing CI failures:
    repairing, then run
    `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
    for the converged `HEAD` before pushing. Do not rerun a standalone full
-   `go test ./...`. Commit or carry forward any post-suite
+   `go test ./...`. Carry forward and commit any post-suite
    `ZERO_EDGE_FLAKE_RECOVERED` stash/residual-risk artifacts. If the fix is
    documentation-only or backlog-only, record full-suite
    non-applicability. Halt on missing or failed evidence.

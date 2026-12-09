@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -337,6 +338,16 @@ func TestWorkflowLinuxConfigAndCLIPrecedence(t *testing.T) {
 	if err != nil || enabled || required {
 		t.Fatalf("explicit disable lost precedence: enabled=%v required=%v err=%v", enabled, required, err)
 	}
+	if err := validateWorkflowRequiredLinuxStatus(
+		true, preprci.IsolatedLinuxUnavailable,
+	); err == nil {
+		t.Fatal("explicit/config-enabled Linux availability downgrade was accepted")
+	}
+	if err := validateWorkflowRequiredLinuxStatus(
+		false, preprci.IsolatedLinuxUnavailable,
+	); err != nil {
+		t.Fatalf("non-Linux mode rejected unavailable isolated runtime: %v", err)
+	}
 }
 
 type workflowGuestRecorder struct {
@@ -347,6 +358,15 @@ type workflowGuestRecorder struct {
 func (g *workflowGuestRecorder) Exec(_ context.Context, spec preprci.GuestExecSpec) (ops.ExecResult, error) {
 	g.specs = append(g.specs, spec)
 	return ops.ExecResult{}, g.err
+}
+
+type workflowGuestFunc func(context.Context, preprci.GuestExecSpec) (ops.ExecResult, error)
+
+func (f workflowGuestFunc) Exec(
+	ctx context.Context,
+	spec preprci.GuestExecSpec,
+) (ops.ExecResult, error) {
+	return f(ctx, spec)
 }
 
 type workflowImpactCall struct {
@@ -1109,6 +1129,171 @@ func TestWorkflowPrePRTreeSHAReceiptReuseDigest(t *testing.T) {
 	}
 }
 
+func TestWorkflowPrePRTreeSHAReceiptReuseFingerprint(t *testing.T) {
+	toolDir := t.TempDir()
+	toolName := "runner"
+	linterName := "golangci-lint"
+	if runtime.GOOS == "windows" {
+		toolName += ".exe"
+		linterName += ".exe"
+	}
+	runner := filepath.Join(toolDir, toolName)
+	linter := filepath.Join(toolDir, linterName)
+	for path, content := range map[string]string{
+		runner: "runner-one", linter: "linter-one",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", toolDir)
+	t.Setenv("GOFLAGS", "-trimpath")
+	t.Setenv("GOENV", filepath.Join(toolDir, "go.env"))
+	if err := os.WriteFile(os.Getenv("GOENV"), []byte("GOPROXY=direct\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	first := workflowPrePROSArchToolFingerprint([]string{runner, "test"})
+	t.Setenv("ARBITRARY_EXECUTION_INPUT", "one")
+	if got := workflowPrePROSArchToolFingerprint([]string{runner, "test"}); got == first {
+		t.Fatal("unlisted execution environment variable did not invalidate fingerprint")
+	}
+	t.Setenv("ARBITRARY_EXECUTION_INPUT", "two")
+	arbitraryChanged := workflowPrePROSArchToolFingerprint([]string{runner, "test"})
+	t.Setenv("SERVICE_TOKEN", "secret-one")
+	secretOne := workflowPrePROSArchToolFingerprint([]string{runner, "test"})
+	t.Setenv("SERVICE_TOKEN", "secret-two")
+	if got := workflowPrePROSArchToolFingerprint([]string{runner, "test"}); got == secretOne {
+		t.Fatal("hashed secret environment value did not invalidate fingerprint")
+	}
+	secretDigest := workflowPrePROSArchToolFingerprint([]string{runner, "test"})
+	if arbitraryChanged == secretDigest {
+		t.Fatal("secret environment mutation was not represented in fingerprint")
+	}
+	t.Setenv("GOFLAGS", "-buildvcs=false")
+	if got := workflowPrePROSArchToolFingerprint([]string{runner, "test"}); got == secretDigest {
+		t.Fatal("GOFLAGS did not invalidate execution fingerprint")
+	}
+
+	goenvChanged := workflowPrePROSArchToolFingerprint([]string{runner, "test"})
+	if err := os.WriteFile(os.Getenv("GOENV"), []byte("GOPROXY=off---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := workflowPrePROSArchToolFingerprint([]string{runner, "test"}); got == goenvChanged {
+		t.Fatal("GOENV file bytes did not invalidate execution fingerprint")
+	}
+
+	toolInfo, err := os.Stat(runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolState := workflowPrePROSArchToolFingerprint([]string{runner, "test"})
+	if err := os.WriteFile(runner, []byte("runner-two"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(runner, toolInfo.ModTime(), toolInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if got := workflowPrePROSArchToolFingerprint([]string{runner, "test"}); got == toolState {
+		t.Fatal("runner bytes did not invalidate execution fingerprint")
+	}
+
+	linterState := workflowPrePROSArchToolFingerprint([]string{runner, "test"})
+	if err := os.WriteFile(linter, []byte("linter-two"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := workflowPrePROSArchToolFingerprint([]string{runner, "test"}); got == linterState {
+		t.Fatal("linter bytes did not invalidate execution fingerprint")
+	}
+}
+
+func TestWorkflowPrePRExecutionFingerprintIncludesLinuxGuestAndFailsClosed(t *testing.T) {
+	originalResolve := resolveWorkflowLinuxGuest
+	originalFingerprint := fingerprintWorkflowLinuxGuest
+	t.Cleanup(func() {
+		resolveWorkflowLinuxGuest = originalResolve
+		fingerprintWorkflowLinuxGuest = originalFingerprint
+	})
+
+	workspace := t.TempDir()
+	guest := &workflowGuestRecorder{}
+	resolveCalls := 0
+	guestState := strings.Repeat("a", 64)
+	resolveWorkflowLinuxGuest = func(
+		context.Context, string, preprci.PrePRConfig,
+	) (preprci.GuestRunner, error) {
+		resolveCalls++
+		return guest, nil
+	}
+	fingerprintWorkflowLinuxGuest = func(
+		context.Context, string, preprci.GuestRunner,
+	) (string, error) {
+		return guestState, nil
+	}
+
+	hostFingerprint, noGuest, err := workflowPrePRExecutionFingerprint(
+		context.Background(), workspace, []string{"go", "test"}, false, preprci.PrePRConfig{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noGuest != nil || resolveCalls != 0 {
+		t.Fatalf("disabled Linux mode selected guest=%T calls=%d", noGuest, resolveCalls)
+	}
+	if want := workflowPrePROSArchToolFingerprintForWorkspace(
+		workspace, []string{"go", "test"},
+	); hostFingerprint != want {
+		t.Fatalf("no-Linux fingerprint=%q, want preserved host fingerprint %q", hostFingerprint, want)
+	}
+
+	first, selected, err := workflowPrePRExecutionFingerprint(
+		context.Background(), workspace, []string{"go", "test"}, true, preprci.PrePRConfig{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selected != guest || first == hostFingerprint {
+		t.Fatalf("Linux fingerprint did not bind selected guest: selected=%T equal-host=%v", selected, first == hostFingerprint)
+	}
+	guestState = strings.Repeat("b", 64)
+	second, _, err := workflowPrePRExecutionFingerprint(
+		context.Background(), workspace, []string{"go", "test"}, true, preprci.PrePRConfig{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second == first {
+		t.Fatal("selected Linux guest drift did not change combined fingerprint")
+	}
+
+	resolveWorkflowLinuxGuest = func(
+		context.Context, string, preprci.PrePRConfig,
+	) (preprci.GuestRunner, error) {
+		return nil, os.ErrNotExist
+	}
+	if _, _, err := workflowPrePRExecutionFingerprint(
+		context.Background(), workspace, []string{"go", "test"}, true, preprci.PrePRConfig{},
+	); err == nil {
+		t.Fatal("unavailable enabled Linux guest did not fail closed")
+	}
+
+	resolveWorkflowLinuxGuest = func(
+		context.Context, string, preprci.PrePRConfig,
+	) (preprci.GuestRunner, error) {
+		return guest, nil
+	}
+	fingerprintWorkflowLinuxGuest = func(
+		context.Context, string, preprci.GuestRunner,
+	) (string, error) {
+		return "malformed", nil
+	}
+	if _, _, err := workflowPrePRExecutionFingerprint(
+		context.Background(), workspace, []string{"go", "test"}, true, preprci.PrePRConfig{},
+	); err == nil {
+		t.Fatal("malformed enabled Linux guest fingerprint did not fail closed")
+	}
+}
+
 func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
@@ -1172,16 +1357,23 @@ func TestWorkflowPrePRTreeSHAReceiptReuseBinding(t *testing.T) {
 	mustWorkflowGit(t, workspace, "add", ".")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
 	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	codeTreeDigest, err := computeCodeRelevantTreeDigest(
+		context.Background(), workspace, head,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
 	receipt := workflowPrePRReceipt{
 		SchemaVersion:         "1.0.0",
 		ShipmentID:            "249-S",
 		HeadSHA:               head,
-		CodeTreeDigest:        strings.Repeat("a", 64),
+		CodeTreeDigest:        codeTreeDigest,
 		MergeBaseSHA:          head,
 		CanonicalRunner:       "go test ./...",
 		LinuxCIMode:           "linux-ci-full",
 		LinuxCIStatus:         preprci.IsolatedLinuxExecutedPass,
 		OSArchToolFingerprint: strings.Repeat("b", 64),
+		TaskIDs:               []string{"249.001-T"},
 		Passed:                true,
 	}
 	identity := workflowPrePRReuseIdentity{
@@ -1215,17 +1407,84 @@ func TestWorkflowPrePRTreeSHAReceiptReuseBinding(t *testing.T) {
 		t.Fatalf("unpersisted recovery disposition reused: reusable=%v err=%v", reusable, err)
 	}
 	receipt.DeferredStashID = "A1B2C3D4"
-	receipt.ResidualRiskCitation = "P-021 C3 residual risk: deferred to stash A1B2C3D4"
+	receipt.DeferredStashFeature = "249-F"
+	receipt.ResidualRiskCitation = "P-021 C3 residual risk: zero-edge flake recoveries were deferred to stash A1B2C3D4 for Stage deliberation"
+	receipt.DeferredStashLineSHA = ""
 	receipt.ZeroEdgeRecoveries[0].StashID = receipt.DeferredStashID
 	receipt.ZeroEdgeRecoveries[0].ResidualRiskCitation = receipt.ResidualRiskCitation
+	receiptsOnly := receipt.ResidualRiskCitation
+	reusable, err = workflowPrePRReceiptReusable(
+		context.Background(), workspace, receipt, identity,
+	)
+	if err != nil || reusable {
+		t.Fatalf("working-tree-only recovery evidence reused: reusable=%v err=%v", reusable, err)
+	}
+	stashText := workflowDeferredFlakeCaptureText(workflowDeferredFlakeCaptureRequest{
+		ShipmentID: receipt.ShipmentID, FeatureID: "249-F",
+		TaskIDs: []string{"249.001-T"}, PRNumber: "N/A", ReviewThreadID: "N/A",
+		Head: receipt.HeadSHA, MergeBase: receipt.MergeBaseSHA,
+		Recoveries: receipt.ZeroEdgeRecoveries,
+	})
+	stashLine := []byte(
+		`{"id":"A1B2C3D4","text":` + strconv.Quote(stashText) + "}",
+	)
+	writeWorkflowHarnessFile(
+		t, workspace, ".backlogit/stash.jsonl",
+		string(stashLine)+"\n",
+	)
+	lineSum := sha256.Sum256(stashLine)
+	receipt.DeferredStashLineSHA = fmt.Sprintf("%x", lineSum[:])
+	committedDisposition := receipt
+	reusable, err = workflowPrePRReceiptReusable(
+		context.Background(), workspace, committedDisposition, identity,
+	)
+	if err != nil || reusable {
+		t.Fatalf("uncommitted recovery disposition reused: reusable=%v err=%v", reusable, err)
+	}
+	mustWorkflowGit(t, workspace, "add", ".backlogit/stash.jsonl")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "persist flake carry-forward")
+	identity.CandidateHeadSHA = mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	identity.CodeTreeDigest, err = computeCodeRelevantTreeDigest(
+		context.Background(), workspace, identity.CandidateHeadSHA,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity.CodeTreeDigest == receipt.CodeTreeDigest {
+		t.Fatal("committed stash disposition did not change the candidate code-tree digest")
+	}
 	reusable, err = workflowPrePRReceiptReusable(
 		context.Background(), workspace, receipt, identity,
 	)
 	if err != nil || !reusable {
-		t.Fatalf("persisted recovery disposition was not reused: reusable=%v err=%v", reusable, err)
+		t.Fatalf("committed recovery disposition was not reused: reusable=%v err=%v", reusable, err)
 	}
+	if receipt.ResidualRiskCitation != receiptsOnly ||
+		receipt.ZeroEdgeRecoveries[0].StashID != receipt.DeferredStashID ||
+		receipt.DeferredStashLineSHA == "" {
+		t.Fatal("receipt reuse did not preserve recovery carry-forward fields")
+	}
+	validDigest := receipt.DeferredStashLineSHA
+	receipt.DeferredStashLineSHA = strings.Repeat("0", 64)
+	reusable, err = workflowPrePRReceiptReusable(
+		context.Background(), workspace, receipt, identity,
+	)
+	if err != nil || reusable {
+		t.Fatalf("mismatched committed stash-line digest reused: reusable=%v err=%v", reusable, err)
+	}
+	receipt.DeferredStashLineSHA = validDigest
+	receipt.ZeroEdgeRecoveries[0].Package = "./internal/changed"
+	reusable, err = workflowPrePRReceiptReusable(
+		context.Background(), workspace, receipt, identity,
+	)
+	if err != nil || reusable {
+		t.Fatalf("unparsed stash P-021 evidence reused: reusable=%v err=%v", reusable, err)
+	}
+	receipt.ZeroEdgeRecoveries[0].Package = "./internal/untouched"
 	receipt.ZeroEdgeRecoveries = nil
 	receipt.DeferredStashID = ""
+	receipt.DeferredStashLineSHA = ""
+	receipt.DeferredStashFeature = ""
 	receipt.ResidualRiskCitation = ""
 	receipt.LinuxCIStatus = preprci.IsolatedLinuxUnavailable
 	reusable, err = workflowPrePRReceiptReusable(
@@ -1746,6 +2005,34 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 		})
 	})
 
+	t.Run("ModuleRootMappingAdmitsFullImportPath", func(t *testing.T) {
+		workspace := t.TempDir()
+		writeWorkflowHarnessFile(t, workspace, "go.mod", "module example.invalid/rooted\n\ngo 1.24.0\n")
+		packagePath := "example.invalid/rooted"
+		if got := workflowZeroDiffPackages(workspace, []string{"."}, []string{"internal/child.go"}); !slices.Equal(got, []string{packagePath}) {
+			t.Fatalf("module-root zero-diff mapping=%#v", got)
+		}
+		if got := workflowZeroDiffPackages(workspace, []string{"."}, []string{"root.go"}); len(got) != 0 {
+			t.Fatalf("root source diff admitted module-root retry: %#v", got)
+		}
+		runner := &workflowGuestRecorder{}
+		req := request(
+			"R11-ZERO-EDGE:ModuleRootMappingAdmitsFullImportPath",
+			packagePath, "host", runner,
+		)
+		req.Workspace = workspace
+		req.Lane.CheckRequest.WorkspaceRoot = workspace
+		req.ZeroEdgePackages = []string{"."}
+		req.ZeroDiffPackages = []string{packagePath}
+		result, err := runWorkflowZeroEdgeFlakeRetry(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !result.Recovered || len(runner.specs) != 1 {
+			t.Fatalf("module-root retry result=%#v specs=%d", result, len(runner.specs))
+		}
+	})
+
 	t.Run("RecoveryTelemetryRedactedAndBounded", func(t *testing.T) {
 		marker := "R11-ZERO-EDGE:RecoveryTelemetryRedactedAndBounded"
 		runner := &workflowGuestRecorder{}
@@ -1831,6 +2118,11 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 			if err := os.WriteFile(source, []byte("replaced-after-pin"), 0o700); err != nil {
 				t.Fatal(err)
 			}
+			line := []byte(`{"id":"A1B2C3D4","priority":"high","kind":"bug","text":` +
+				strconv.Quote(executed.Argv[len(executed.Argv)-1]) + "}")
+			writeWorkflowHarnessFile(
+				t, req.Workspace, ".backlogit/stash.jsonl", string(line)+"\n",
+			)
 			return ops.ExecResult{Stdout: []byte(`{"stash_id":"A1B2C3D4"}`)}, nil
 		}
 		requireWorkflowProductionStubPanic(t, marker, func() {
@@ -1856,6 +2148,16 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 			if !strings.Contains(result.ResidualRiskCitation, "P-021 C3") ||
 				!strings.Contains(result.ResidualRiskCitation, result.StashID) {
 				t.Fatalf("residual-risk citation = %q", result.ResidualRiskCitation)
+			}
+			if result.FeatureID != req.FeatureID {
+				t.Fatalf("captured feature ID = %q", result.FeatureID)
+			}
+			sum := sha256.Sum256([]byte(
+				`{"id":"A1B2C3D4","priority":"high","kind":"bug","text":` +
+					strconv.Quote(executed.Argv[len(executed.Argv)-1]) + "}",
+			))
+			if result.StashLineSHA256 != fmt.Sprintf("%x", sum[:]) {
+				t.Fatalf("stash line digest = %q", result.StashLineSHA256)
 			}
 			if executed.Argv[0] == source ||
 				!strings.Contains(executed.Argv[0], filepath.Join(".gsd", "runtime", "tmp")) {
@@ -2100,6 +2402,55 @@ func TestWorkflowPrePRSelectiveAndDaemonWiring(t *testing.T) {
 			t.Fatal("non-Go harness paths unexpectedly forced the full suite")
 		}
 		requireWorkflowEquivalentGoPartitions(t, host.specs, guest.specs)
+
+		t.Run("RecoveredZeroEdgeFailureContinuesSerializedDaemonPhase", func(t *testing.T) {
+			zeroEdge := "./internal/untouched"
+			fullPackage := "example.invalid/workflow-wiring/internal/untouched"
+			var specs []preprci.GuestExecSpec
+			runner := workflowGuestFunc(func(
+				_ context.Context,
+				spec preprci.GuestExecSpec,
+			) (ops.ExecResult, error) {
+				specs = append(specs, spec)
+				serialized := slices.Contains(spec.Argv, "-run")
+				isRetry := slices.Contains(spec.Argv, "-p") && slices.Contains(spec.Argv, "-count=1")
+				if serialized || isRetry {
+					return ops.ExecResult{}, nil
+				}
+				return ops.ExecResult{
+					ExitCode: 1,
+					Stdout: []byte(
+						`{"Action":"fail","Package":"` + fullPackage + `"}` + "\n",
+					),
+				}, nil
+			})
+			ctx, session := workflowWithZeroEdgeFlakeSession(context.Background(), []string{zeroEdge})
+			summary, recovered, err := runWorkflowTwoPhaseGoTestsRecovering(
+				ctx,
+				workflowZeroEdgeFlakeLane{
+					Name: "host", Runner: runner,
+					Target: preprci.AdapterTarget{AdapterID: "golang", ModuleRootRel: ".", Manifest: "go.mod"},
+					CheckRequest: preprci.CheckRequest{
+						WorkspaceRoot: workspace, DeltaWorkspace: workspace,
+						ZeroEdgeTests: []string{zeroEdge},
+					},
+				},
+				[]string{zeroEdge}, nil,
+			)
+			if err != nil || !recovered {
+				t.Fatalf("recovery did not complete remaining phase: recovered=%v err=%v summary=%#v", recovered, err, summary)
+			}
+			if len(specs) != 3 {
+				t.Fatalf("two-phase executions after recovery=%d, want initial retry and daemon", len(specs))
+			}
+			if !slices.Contains(specs[len(specs)-1].Argv, "-run") {
+				t.Fatalf("serialized daemon phase did not run after recovery: %#v", specs)
+			}
+			_, recoveries := session.values()
+			if len(recoveries) != 1 || recoveries[0].Package != fullPackage {
+				t.Fatalf("recovery telemetry=%#v", recoveries)
+			}
+		})
 
 		for _, tc := range []struct {
 			name string

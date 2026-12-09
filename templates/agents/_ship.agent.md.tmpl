@@ -333,7 +333,7 @@ After all tasks in the queue are complete and Step 4.4's canonical pre-PR run
    `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
    for that new converged `HEAD`; do not invoke a standalone full `{{TEST_COMMAND}}` /
    `go test ./...`. A matching receipt may return `PRE_PR_RECEIPT_REUSED`.
-   Commit or carry forward every post-suite `ZERO_EDGE_FLAKE_RECOVERED` stash
+   Carry forward and commit every post-suite `ZERO_EDGE_FLAKE_RECOVERED` stash
    capture and its cited residual-risk document before PR readiness.
 1a. **TOPOLOGY_GATE: lifecycle (before pre-PR verification)** — if the `pipeline-topology` gate is installed for this workspace,
     before running the canonical pre-PR command, run

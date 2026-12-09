@@ -47,10 +47,13 @@ var (
 		`^[A-Za-z0-9][A-Za-z0-9._-]*-S$`,
 	)
 	workflowHex40                  = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	workflowHex64                  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	workflowGoPackagePath          = regexp.MustCompile(`^(?:\./)?[A-Za-z0-9][A-Za-z0-9._~-]*(?:/[A-Za-z0-9][A-Za-z0-9._~-]*)*$`)
 	runCloseBundleFunc             = shipmentclose.RunCloseBundle
 	markWorkflowInBranchClosedFunc = session.MarkInBranchClosed
 	newWorkflowPrePRImpactProvider = testgraph.NewEngramFirstImpactProvider
+	resolveWorkflowLinuxGuest      = preprci.ResolveLinuxGuest
+	fingerprintWorkflowLinuxGuest  = preprci.LinuxGuestFingerprint
 	workflowRunnerNames            = []string{
 		"go", "python", "python3", "pytest", "npx", "npm", "pnpm", "yarn", "bun",
 		"cargo", "dotnet", "mvn", "mvnw", "gradle", "gradlew",
@@ -249,6 +252,8 @@ type workflowPrePRReceipt struct {
 	ToonTokensSaved       int                             `json:"toon_tokens_saved,omitempty"`
 	ZeroEdgeRecoveries    []workflowZeroEdgeFlakeRecovery `json:"zero_edge_flake_recoveries,omitempty"`
 	DeferredStashID       string                          `json:"deferred_flake_stash_id,omitempty"`
+	DeferredStashLineSHA  string                          `json:"deferred_flake_stash_line_sha256,omitempty"`
+	DeferredStashFeature  string                          `json:"deferred_flake_stash_feature_id,omitempty"`
 	ResidualRiskCitation  string                          `json:"residual_risk_citation,omitempty"`
 }
 
@@ -833,6 +838,12 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	if linuxCI {
 		expectedLinuxStatus = preprci.IsolatedLinuxExecutedPass
 	}
+	executionFingerprint, selectedLinuxGuest, err := workflowPrePRExecutionFingerprint(
+		ctx, opts.workspace, argv, linuxCI, linuxCfg,
+	)
+	if err != nil {
+		return workflowFailure(stderr, "pre-PR Linux guest fingerprint", err.Error())
+	}
 	identity := workflowPrePRReuseIdentity{
 		ShipmentID:            opts.shipment,
 		CandidateHeadSHA:      head,
@@ -842,7 +853,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		LinuxCIMode:           linuxMode,
 		LinuxCIStatus:         expectedLinuxStatus,
 		SkippedRubber:         opts.skipRubber,
-		OSArchToolFingerprint: workflowPrePROSArchToolFingerprint(argv),
+		OSArchToolFingerprint: executionFingerprint,
 	}
 	if err := runWorkflowPrePRFastHygiene(ctx, opts.workspace, head, mergeBase); err != nil {
 		writef(stderr, "pre-PR fast hygiene: %v\n", err)
@@ -915,28 +926,35 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			return emitWorkflowValue(map[string]any{
-				"passed":                     true,
-				"status":                     "PRE_PR_RECEIPT_REUSED",
-				"shipment_id":                opts.shipment,
-				"head_sha":                   head,
-				"candidate_tree_sha":         currentTree,
-				"code_tree_digest":           codeTreeDigest,
-				"linux_ci_status":            reusableReceipt.LinuxCIStatus,
-				"canonical_runner":           identity.CanonicalRunner,
-				"zero_edge_flake_recoveries": reusableReceipt.ZeroEdgeRecoveries,
-				"deferred_flake_stash_id":    reusableReceipt.DeferredStashID,
-				"residual_risk_citation":     reusableReceipt.ResidualRiskCitation,
-				"output":                     "PRE_PR_RECEIPT_REUSED",
-				"fast_hygiene_executed":      true,
+				"passed":                           true,
+				"status":                           "PRE_PR_RECEIPT_REUSED",
+				"shipment_id":                      opts.shipment,
+				"head_sha":                         head,
+				"candidate_tree_sha":               currentTree,
+				"code_tree_digest":                 codeTreeDigest,
+				"linux_ci_status":                  reusableReceipt.LinuxCIStatus,
+				"canonical_runner":                 identity.CanonicalRunner,
+				"os_arch_tool_fingerprint":         identity.OSArchToolFingerprint,
+				"zero_edge_flake_recoveries":       reusableReceipt.ZeroEdgeRecoveries,
+				"deferred_flake_stash_id":          reusableReceipt.DeferredStashID,
+				"deferred_flake_stash_line_sha256": reusableReceipt.DeferredStashLineSHA,
+				"deferred_flake_stash_feature_id":  reusableReceipt.DeferredStashFeature,
+				"residual_risk_citation":           reusableReceipt.ResidualRiskCitation,
+				"output":                           "PRE_PR_RECEIPT_REUSED",
+				"fast_hygiene_executed":            true,
 			}, opts.format, stdout, stderr)
 		}
 	}
 	linuxStatus := "SKIPPED_NOT_REQUESTED"
 	if linuxCI {
-		linuxStatus, err = runWorkflowLinuxCIWithConfig(
-			ctx, opts.workspace, head, mergeBase, linuxFull, linuxCfg, selective.Partition,
+		linuxStatus, err = runWorkflowLinuxCIWithSelectedGuest(
+			ctx, opts.workspace, head, mergeBase, linuxFull, linuxCfg,
+			selectedLinuxGuest, selective.Partition,
 		)
 		if err != nil {
+			return workflowFailure(stderr, "pre-PR Linux CI", err.Error())
+		}
+		if err := validateWorkflowRequiredLinuxStatus(linuxCI, linuxStatus); err != nil {
 			return workflowFailure(stderr, "pre-PR Linux CI", err.Error())
 		}
 	}
@@ -1003,6 +1021,23 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 			recoveries[i] = bounded
 		}
 	}
+	finalFingerprint, _, fingerprintErr := workflowPrePRExecutionFingerprint(
+		ctx, opts.workspace, argv, linuxCI, linuxCfg,
+	)
+	if fingerprintErr != nil {
+		return workflowFailure(
+			stderr,
+			"pre-PR execution fingerprint",
+			fingerprintErr.Error(),
+		)
+	}
+	if finalFingerprint != identity.OSArchToolFingerprint {
+		return workflowFailure(
+			stderr,
+			"pre-PR execution fingerprint",
+			"execution environment, tools, or selected Linux guest state changed while test lanes were running",
+		)
+	}
 	tree, err := workflowGitOutput(ctx, opts.workspace, "rev-parse", "--verify", head+"^{tree}")
 	if err != nil {
 		writef(stderr, "resolve candidate tree: %v\n", err)
@@ -1017,6 +1052,8 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		Passed: true, CreatedAtUTC: time.Now().UTC().Format(time.RFC3339Nano),
 		ShaperTokensSaved: shaperSaved, ZeroEdgeRecoveries: recoveries,
 		DeferredStashID:      deferredCapture.StashID,
+		DeferredStashLineSHA: deferredCapture.StashLineSHA256,
+		DeferredStashFeature: deferredCapture.FeatureID,
 		ResidualRiskCitation: deferredCapture.ResidualRiskCitation,
 	}
 	receipt.ToonTokensSaved = workflowTOONSavings(receipt)
@@ -1027,10 +1064,14 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	return emitWorkflowValue(map[string]any{
 		"passed": true, "shipment_id": opts.shipment, "head_sha": head, "candidate_tree_sha": tree,
 		"code_tree_digest": codeTreeDigest, "linux_ci_status": linuxStatus,
-		"canonical_runner": identity.CanonicalRunner, "output": shaped,
-		"zero_edge_flake_recoveries": recoveries,
-		"deferred_flake_stash_id":    deferredCapture.StashID,
-		"residual_risk_citation":     deferredCapture.ResidualRiskCitation,
+		"canonical_runner":                 identity.CanonicalRunner,
+		"os_arch_tool_fingerprint":         identity.OSArchToolFingerprint,
+		"output":                           shaped,
+		"zero_edge_flake_recoveries":       recoveries,
+		"deferred_flake_stash_id":          deferredCapture.StashID,
+		"deferred_flake_stash_line_sha256": deferredCapture.StashLineSHA256,
+		"deferred_flake_stash_feature_id":  deferredCapture.FeatureID,
+		"residual_risk_citation":           deferredCapture.ResidualRiskCitation,
 	}, opts.format, stdout, stderr)
 }
 
@@ -1119,10 +1160,10 @@ func runWorkflowZeroEdgeFlakeRetry(
 			request.FailedPackage,
 		)
 	}
-	if !workflowPackageInSet(request.FailedPackage, request.ZeroEdgePackages) {
+	if !workflowPackageInSet(request.Workspace, request.FailedPackage, request.ZeroEdgePackages) {
 		return workflowZeroEdgeFlakeRetryResult{}, errors.New("failed package is not zero-edge")
 	}
-	if !workflowPackageInSet(request.FailedPackage, request.ZeroDiffPackages) {
+	if !workflowPackageInSet(request.Workspace, request.FailedPackage, request.ZeroDiffPackages) {
 		return workflowZeroEdgeFlakeRetryResult{}, errors.New("failed package has a source diff")
 	}
 	retrySummary, err := preprci.RunIsolatedPackageRetry(
@@ -1173,6 +1214,8 @@ type workflowDeferredFlakeCaptureRequest struct {
 
 type workflowDeferredFlakeCaptureResult struct {
 	StashID              string
+	StashLineSHA256      string
+	FeatureID            string
 	ResidualRiskCitation string
 }
 
@@ -1321,8 +1364,16 @@ func captureWorkflowDeferredFlake(
 	if err != nil {
 		return workflowDeferredFlakeCaptureResult{}, err
 	}
+	stashLineSHA, err := workflowLocalDeferredStashLineDigest(
+		request.Workspace, backlogName, stashID,
+	)
+	if err != nil {
+		return workflowDeferredFlakeCaptureResult{}, err
+	}
 	return workflowDeferredFlakeCaptureResult{
-		StashID: stashID,
+		StashID:         stashID,
+		StashLineSHA256: stashLineSHA,
+		FeatureID:       request.FeatureID,
 		ResidualRiskCitation: fmt.Sprintf(
 			"P-021 C3 residual risk: zero-edge flake recoveries were deferred to stash %s for Stage deliberation",
 			stashID,
@@ -1330,11 +1381,13 @@ func captureWorkflowDeferredFlake(
 	}, nil
 }
 
-func workflowPackageInSet(pkg string, values []string) bool {
+func workflowPackageInSet(workspace, pkg string, values []string) bool {
+	modulePath := workflowGoModulePath(workspace)
+	pkg = workflowCanonicalGoPackage(modulePath, pkg)
 	for _, value := range values {
-		value = strings.TrimSpace(value)
+		value = workflowCanonicalGoPackage(modulePath, value)
 		relative := strings.TrimPrefix(value, "./")
-		if value == pkg || (relative != "" && strings.HasSuffix(pkg, "/"+relative)) {
+		if value == pkg || (relative != "" && relative != "." && strings.HasSuffix(pkg, "/"+relative)) {
 			return true
 		}
 	}
@@ -1746,6 +1799,149 @@ func workflowDeferredFlakeCaptureText(request workflowDeferredFlakeCaptureReques
 	)
 }
 
+type workflowDeferredFlakeCaptureEvidence struct {
+	ExpansionStatement   string
+	C1Rationale          string
+	ShipmentID           string
+	FeatureID            string
+	TaskIDs              []string
+	PRNumber             string
+	ReviewThreadID       string
+	Head                 string
+	MergeBase            string
+	Packages             []string
+	RequiresDeliberation bool
+	Kind                 string
+	ProvisionalPriority  string
+	FailureExcerpt       string
+}
+
+func parseWorkflowDeferredFlakeCaptureText(text string) (workflowDeferredFlakeCaptureEvidence, bool) {
+	const (
+		prefix          = "DEFERRED SCOPE EXPANSION. expansion statement: "
+		rationaleMarker = ". P-021 C1 rationale: "
+		sourceMarker    = ". source refs: "
+		requiresMarker  = ". requires deliberation: "
+		kindMarker      = ". kind: "
+		priorityMarker  = ". provisional priority: "
+		excerptMarker   = ". bounded redacted failure excerpt: "
+	)
+	rest, ok := strings.CutPrefix(text, prefix)
+	if !ok {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	expansion, rest, ok := strings.Cut(rest, rationaleMarker)
+	if !ok {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	rationale, rest, ok := strings.Cut(rest, sourceMarker)
+	if !ok {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	sourceRefs, rest, ok := strings.Cut(rest, requiresMarker)
+	if !ok {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	requires, rest, ok := strings.Cut(rest, kindMarker)
+	if !ok || requires != "true" {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	kind, rest, ok := strings.Cut(rest, priorityMarker)
+	if !ok {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	priority, rest, ok := strings.Cut(rest, excerptMarker)
+	if !ok || !strings.HasSuffix(rest, ".") {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	excerpt := strings.TrimSuffix(rest, ".")
+	source, ok := strings.CutPrefix(sourceRefs, "shipment ")
+	if !ok {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	shipment, source, ok := strings.Cut(source, ", feature ")
+	if !ok {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	feature, source, ok := strings.Cut(source, ", task ")
+	if !ok {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	tasks, source, ok := strings.Cut(source, ", PR ")
+	if !ok {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	pr, source, ok := strings.Cut(source, ", review-thread ")
+	if !ok {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	thread, source, ok := strings.Cut(source, ", head ")
+	if !ok {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	head, source, ok := strings.Cut(source, ", merge-base ")
+	if !ok {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	mergeBase, source, ok := strings.Cut(source, ", packages ")
+	if !ok || strings.TrimSpace(source) == "" ||
+		strings.TrimSpace(expansion) == "" ||
+		strings.TrimSpace(rationale) == "" ||
+		kind != "bug" || priority != "high" {
+		return workflowDeferredFlakeCaptureEvidence{}, false
+	}
+	return workflowDeferredFlakeCaptureEvidence{
+		ExpansionStatement:   expansion,
+		C1Rationale:          rationale,
+		ShipmentID:           shipment,
+		FeatureID:            feature,
+		TaskIDs:              strings.Split(tasks, ","),
+		PRNumber:             pr,
+		ReviewThreadID:       thread,
+		Head:                 head,
+		MergeBase:            mergeBase,
+		Packages:             strings.Split(source, ", "),
+		RequiresDeliberation: true,
+		Kind:                 kind,
+		ProvisionalPriority:  priority,
+		FailureExcerpt:       excerpt,
+	}, true
+}
+
+func workflowLocalDeferredStashLineDigest(
+	workspace, backlogName, stashID string,
+) (string, error) {
+	rel := filepath.ToSlash(filepath.Join(backlogName, "stash.jsonl"))
+	raw, _, err := ops.ReadContainedReviewFile(workspace, rel, workflowReadLimit)
+	if err != nil {
+		return "", fmt.Errorf("read post-capture stash file: %w", err)
+	}
+	var digest string
+	for _, line := range bytes.Split(raw, []byte{'\n'}) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var entry struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(line, &entry); err != nil {
+			return "", fmt.Errorf("parse post-capture stash line: %w", err)
+		}
+		if entry.ID != stashID {
+			continue
+		}
+		if digest != "" {
+			return "", fmt.Errorf("post-capture stash ID %s is not unique", stashID)
+		}
+		sum := sha256.Sum256(line)
+		digest = fmt.Sprintf("%x", sum[:])
+	}
+	if digest == "" {
+		return "", fmt.Errorf("post-capture stash file does not contain ID %s", stashID)
+	}
+	return digest, nil
+}
+
 func workflowParseStashID(stdout []byte) (string, error) {
 	var value any
 	if err := json.Unmarshal(stdout, &value); err != nil {
@@ -1788,13 +1984,6 @@ func runWorkflowTwoPhaseGoTestsRecovering(
 	lane workflowZeroEdgeFlakeLane,
 	zeroEdgePackages, changedPaths []string,
 ) (preprci.GoTestFailureSummary, bool, error) {
-	capture := &workflowCapturingGuestRunner{delegate: lane.Runner}
-	summary, err := preprci.RunTwoPhaseGoTests(
-		ctx, capture, lane.Target, lane.CheckRequest, lane.Flags,
-	)
-	if err == nil {
-		return summary, false, nil
-	}
 	zeroDiff := workflowZeroDiffPackages(
 		lane.CheckRequest.DeltaWorkspace,
 		zeroEdgePackages,
@@ -1803,67 +1992,128 @@ func runWorkflowTwoPhaseGoTestsRecovering(
 	if session := workflowZeroEdgeFlakeSessionFromContext(ctx); session != nil {
 		zeroDiff, _ = session.values()
 	}
-	serializedDaemon := false
-	if len(capture.results) > 0 {
-		last := capture.resultsSpec[len(capture.resultsSpec)-1]
-		serializedDaemon = slices.Contains(last.Argv, "-run")
+	recovering := &workflowZeroEdgeRecoveringGuestRunner{
+		delegate:         lane.Runner,
+		lane:             lane,
+		zeroEdgePackages: append([]string(nil), zeroEdgePackages...),
+		zeroDiffPackages: append([]string(nil), zeroDiff...),
+		ctx:              ctx,
 	}
-	excerpt := capture.Result()
+	summary, err := preprci.RunTwoPhaseGoTests(
+		ctx, recovering, lane.Target, lane.CheckRequest, lane.Flags,
+	)
+	if err != nil {
+		return summary, recovering.recovered, err
+	}
+	return summary, recovering.recovered, nil
+}
+
+type workflowZeroEdgeRecoveringGuestRunner struct {
+	delegate         preprci.GuestRunner
+	lane             workflowZeroEdgeFlakeLane
+	zeroEdgePackages []string
+	zeroDiffPackages []string
+	ctx              context.Context
+	recovered        bool
+}
+
+func (r *workflowZeroEdgeRecoveringGuestRunner) Exec(
+	ctx context.Context,
+	spec preprci.GuestExecSpec,
+) (ops.ExecResult, error) {
+	result, execErr := r.delegate.Exec(ctx, spec)
+	if execErr != nil || result.ExitCode == 0 {
+		return result, execErr
+	}
+	summary, err := preprci.ParseGoTestJSON(result.Stdout)
+	if err != nil {
+		return result, nil
+	}
 	failedPackage := ""
 	if len(summary.FailedPackages) == 1 {
 		failedPackage = summary.FailedPackages[0]
 	}
-	retryLane := lane
-	retryLane.SerializedDaemon = serializedDaemon
-	result, retryErr := runWorkflowZeroEdgeFlakeRetry(ctx, workflowZeroEdgeFlakeRetryRequest{
-		Workspace:        lane.CheckRequest.WorkspaceRoot,
-		MergeBase:        lane.CheckRequest.MergeBase,
-		FailedPackage:    failedPackage,
-		FailureSummary:   summary,
-		FailureExcerpt:   append(append([]byte(nil), excerpt.Stdout...), excerpt.Stderr...),
-		ZeroEdgePackages: zeroEdgePackages,
-		ZeroDiffPackages: zeroDiff,
-		Lane:             retryLane,
-	})
+	retryLane := r.lane
+	retryLane.SerializedDaemon = slices.Contains(spec.Argv, "-run")
+	retry, retryErr := runWorkflowZeroEdgeFlakeRetry(
+		r.ctx,
+		workflowZeroEdgeFlakeRetryRequest{
+			Workspace:        r.lane.CheckRequest.WorkspaceRoot,
+			MergeBase:        r.lane.CheckRequest.MergeBase,
+			FailedPackage:    failedPackage,
+			FailureSummary:   summary,
+			FailureExcerpt:   append(append([]byte(nil), result.Stdout...), result.Stderr...),
+			ZeroEdgePackages: r.zeroEdgePackages,
+			ZeroDiffPackages: r.zeroDiffPackages,
+			Lane:             retryLane,
+		},
+	)
 	if retryErr != nil {
-		return summary, false, retryErr
+		return result, retryErr
 	}
-	workflowZeroEdgeFlakeSessionFromContext(ctx).record(result.Telemetry)
-	return summary, true, nil
+	workflowZeroEdgeFlakeSessionFromContext(r.ctx).record(retry.Telemetry)
+	r.recovered = true
+	return ops.ExecResult{}, nil
 }
 
 func workflowZeroDiffPackages(workspace string, zeroEdge, changedPaths []string) []string {
-	modulePath := ""
-	if raw, err := os.ReadFile(filepath.Join(workspace, "go.mod")); err == nil {
-		for _, line := range strings.Split(string(raw), "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "module ") {
-				modulePath = strings.TrimSpace(strings.TrimPrefix(line, "module "))
-				break
-			}
-		}
-	}
+	modulePath := workflowGoModulePath(workspace)
 	out := make([]string, 0, len(zeroEdge))
 	for _, pkg := range zeroEdge {
-		dir := strings.TrimPrefix(pkg, "./")
-		if modulePath != "" {
+		dir := pkg
+		moduleRoot := pkg == "."
+		switch {
+		case pkg == ".":
+			dir = ""
+		case modulePath != "" && pkg == modulePath:
+			dir = ""
+			moduleRoot = true
+		case modulePath != "":
 			dir = strings.TrimPrefix(pkg, modulePath+"/")
+			dir = strings.TrimPrefix(dir, "./")
+		default:
 			dir = strings.TrimPrefix(dir, "./")
 		}
 		prefix := strings.TrimSuffix(filepath.ToSlash(dir), "/") + "/"
 		changed := false
 		for _, changedPath := range changedPaths {
 			normalized := filepath.ToSlash(changedPath)
-			if normalized == strings.TrimSuffix(prefix, "/") || strings.HasPrefix(normalized, prefix) {
+			if moduleRoot {
+				changed = !strings.Contains(normalized, "/")
+			} else if normalized == strings.TrimSuffix(prefix, "/") || strings.HasPrefix(normalized, prefix) {
 				changed = true
+			}
+			if changed {
 				break
 			}
 		}
 		if !changed {
-			out = append(out, pkg)
+			out = append(out, workflowCanonicalGoPackage(modulePath, pkg))
 		}
 	}
 	return out
+}
+
+func workflowGoModulePath(workspace string) string {
+	raw, err := os.ReadFile(filepath.Join(workspace, "go.mod"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "module ") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "module "))
+		}
+	}
+	return ""
+}
+
+func workflowCanonicalGoPackage(modulePath, pkg string) string {
+	pkg = strings.TrimSpace(pkg)
+	if pkg == "." && modulePath != "" {
+		return modulePath
+	}
+	return pkg
 }
 
 func runWorkflowPrePRSelectiveAndDaemonWiring(
@@ -3070,7 +3320,6 @@ func workflowPrePRReceiptReusable(
 		receipt.SchemaVersion != "1.0.0" ||
 		receipt.ShipmentID != identity.ShipmentID ||
 		receipt.CodeTreeDigest == "" ||
-		receipt.CodeTreeDigest != identity.CodeTreeDigest ||
 		receipt.MergeBaseSHA != identity.MergeBaseSHA ||
 		receipt.CanonicalRunner != identity.CanonicalRunner ||
 		receipt.LinuxCIMode != identity.LinuxCIMode ||
@@ -3078,6 +3327,10 @@ func workflowPrePRReceiptReusable(
 		receipt.SkippedRubber != identity.SkippedRubber ||
 		receipt.OSArchToolFingerprint == "" ||
 		receipt.OSArchToolFingerprint != identity.OSArchToolFingerprint {
+		return false, nil
+	}
+	if receipt.CodeTreeDigest != identity.CodeTreeDigest &&
+		len(receipt.ZeroEdgeRecoveries) == 0 {
 		return false, nil
 	}
 	linuxRequired := identity.LinuxCIMode == "linux-ci" ||
@@ -3098,6 +3351,8 @@ func workflowPrePRReceiptReusable(
 	}
 	if len(receipt.ZeroEdgeRecoveries) > 0 {
 		if strings.TrimSpace(receipt.DeferredStashID) == "" ||
+			!workflowHex64.MatchString(receipt.DeferredStashLineSHA) ||
+			strings.TrimSpace(receipt.DeferredStashFeature) == "" ||
 			strings.TrimSpace(receipt.ResidualRiskCitation) == "" {
 			return false, nil
 		}
@@ -3115,10 +3370,140 @@ func workflowPrePRReceiptReusable(
 				return false, nil
 			}
 		}
+		committed, err := verifyWorkflowCommittedFlakeDisposition(
+			ctx, workspace, identity.CandidateHeadSHA, receipt,
+		)
+		if err != nil {
+			return false, err
+		}
+		if !committed {
+			return false, nil
+		}
+		if receipt.CodeTreeDigest != identity.CodeTreeDigest {
+			changed, err := workflowCommittedChangedPaths(
+				ctx, workspace, receipt.HeadSHA, identity.CandidateHeadSHA,
+			)
+			if err != nil {
+				return false, err
+			}
+			backlog, err := backlogroot.Resolve(workspace, nil)
+			if err != nil {
+				return false, err
+			}
+			relBacklog, err := filepath.Rel(workspace, backlog)
+			if err != nil {
+				return false, err
+			}
+			allowed := []string{
+				filepath.ToSlash(filepath.Join(relBacklog, "stash.jsonl")),
+				filepath.ToSlash(filepath.Join(relBacklog, "archive", "stash.jsonl")),
+			}
+			if len(changed) != 1 || !slices.Contains(allowed, changed[0]) {
+				return false, nil
+			}
+		}
 	}
 	return workflowReceiptHeadIsAncestor(
 		ctx, workspace, receipt.HeadSHA, identity.CandidateHeadSHA,
 	), nil
+}
+
+func verifyWorkflowCommittedFlakeDisposition(
+	ctx context.Context,
+	workspace, candidateHead string,
+	receipt workflowPrePRReceipt,
+) (bool, error) {
+	if !workflowHex40.MatchString(candidateHead) {
+		return false, nil
+	}
+	expectedCitation := fmt.Sprintf(
+		"P-021 C3 residual risk: zero-edge flake recoveries were deferred to stash %s for Stage deliberation",
+		receipt.DeferredStashID,
+	)
+	if receipt.ResidualRiskCitation != expectedCitation {
+		return false, nil
+	}
+	backlog, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return false, nil
+	}
+	rel, err := filepath.Rel(workspace, backlog)
+	if err != nil {
+		return false, fmt.Errorf("resolve relative backlog root for flake disposition: %w", err)
+	}
+	found := 0
+	var evidence []byte
+	for _, stashPath := range []string{"stash.jsonl", filepath.Join("archive", "stash.jsonl")} {
+		raw, err := workflowGitOutputBytes(
+			ctx,
+			workspace,
+			"show",
+			candidateHead+":"+filepath.ToSlash(filepath.Join(rel, stashPath)),
+		)
+		if err != nil {
+			continue
+		}
+		for _, line := range bytes.Split(raw, []byte{'\n'}) {
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			var entry struct {
+				ID   string `json:"id"`
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal(line, &entry); err != nil {
+				return false, nil
+			}
+			if entry.ID == receipt.DeferredStashID {
+				found++
+				sum := sha256.Sum256(line)
+				if fmt.Sprintf("%x", sum[:]) == receipt.DeferredStashLineSHA {
+					evidence = append([]byte(nil), line...)
+				}
+			}
+		}
+	}
+	if found != 1 || len(evidence) == 0 {
+		return false, nil
+	}
+	var entry struct {
+		ID   string `json:"id"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(evidence, &entry); err != nil ||
+		entry.ID != receipt.DeferredStashID {
+		return false, nil
+	}
+	parsed, ok := parseWorkflowDeferredFlakeCaptureText(entry.Text)
+	if !ok || parsed.ShipmentID != receipt.ShipmentID ||
+		parsed.FeatureID != receipt.DeferredStashFeature ||
+		parsed.Head != receipt.HeadSHA ||
+		parsed.MergeBase != receipt.MergeBaseSHA ||
+		!equalStrings(parsed.TaskIDs, receipt.TaskIDs) {
+		return false, nil
+	}
+	locations := make([]string, 0, len(receipt.ZeroEdgeRecoveries))
+	for _, recovery := range receipt.ZeroEdgeRecoveries {
+		locations = append(locations, recovery.Lane+":"+recovery.Package)
+	}
+	if parsed.PRNumber != "N/A" || parsed.ReviewThreadID != "N/A" ||
+		!equalStrings(parsed.Packages, locations) {
+		return false, nil
+	}
+	expected := workflowDeferredFlakeCaptureText(workflowDeferredFlakeCaptureRequest{
+		ShipmentID:     receipt.ShipmentID,
+		FeatureID:      receipt.DeferredStashFeature,
+		TaskIDs:        receipt.TaskIDs,
+		PRNumber:       "N/A",
+		ReviewThreadID: "N/A",
+		Head:           receipt.HeadSHA,
+		MergeBase:      receipt.MergeBaseSHA,
+		Recoveries:     receipt.ZeroEdgeRecoveries,
+	})
+	if entry.Text != expected {
+		return false, nil
+	}
+	return true, nil
 }
 
 func runWorkflowPrePRFastHygiene(ctx context.Context, workspace, head, mergeBase string) error {
@@ -3297,38 +3682,176 @@ func workflowPrePRLinuxMode(enabled, full bool) string {
 }
 
 func workflowPrePROSArchToolFingerprint(argv []string) string {
-	executable, err := os.Executable()
-	executableState := ""
-	if err != nil {
-		executable = ""
-	} else if info, statErr := os.Stat(executable); statErr == nil {
-		executableState = fmt.Sprintf(
-			"%d:%d", info.Size(), info.ModTime().UnixNano(),
-		)
-	}
-	toolPath := ""
-	toolState := ""
+	return workflowPrePROSArchToolFingerprintForWorkspace(".", argv)
+}
+
+func workflowPrePROSArchToolFingerprintForWorkspace(workspace string, argv []string) string {
+	executable, _ := os.Executable()
+	runnerPath := ""
 	if len(argv) > 0 {
-		if resolved, lookErr := exec.LookPath(argv[0]); lookErr == nil {
-			toolPath = resolved
-			if info, statErr := os.Stat(resolved); statErr == nil {
-				toolState = fmt.Sprintf(
-					"%d:%d", info.Size(), info.ModTime().UnixNano(),
-				)
-			}
+		runnerPath = workflowResolveFingerprintTool(workspace, argv[0])
+	}
+	linterPath := workflowResolveFingerprintTool(workspace, "golangci-lint")
+	goPath := workflowResolveFingerprintTool(workspace, "go")
+	values := []string{
+		"goos=" + runtime.GOOS,
+		"goarch=" + runtime.GOARCH,
+		"gsd=" + workflowFingerprintToolState(executable, nil),
+		"runner=" + workflowFingerprintToolState(runnerPath, []string{"--version"}),
+		"linter=" + workflowFingerprintToolState(linterPath, []string{"version"}),
+		"go=" + workflowFingerprintToolState(goPath, []string{"version"}),
+		strings.Join(argv, "\x00"),
+	}
+	environment := os.Environ()
+	sort.Strings(environment)
+	for _, entry := range environment {
+		name, value, found := strings.Cut(entry, "=")
+		if !found {
+			name, value = entry, ""
+		}
+		if workflowSensitiveEnvironmentName(name) {
+			sum := sha256.Sum256([]byte(value))
+			value = "sha256:" + fmt.Sprintf("%x", sum[:])
+		}
+		values = append(values, "env="+name+"="+value)
+	}
+	goenv := strings.TrimSpace(os.Getenv("GOENV"))
+	if goenv == "" {
+		if configDir, err := os.UserConfigDir(); err == nil {
+			goenv = filepath.Join(configDir, "go", "env")
 		}
 	}
-	values := []string{
-		runtime.GOOS,
-		runtime.GOARCH,
-		executable,
-		executableState,
-		toolPath,
-		toolState,
-		strings.Join(argv, "\x00"),
+	if goenv != "" && goenv != "off" {
+		values = append(values, "GOENV_FILE="+workflowFileBytesFingerprint(goenv))
 	}
 	sum := sha256.Sum256([]byte(strings.Join(values, "\x00")))
 	return fmt.Sprintf("%x", sum[:])
+}
+
+func workflowPrePRExecutionFingerprint(
+	ctx context.Context,
+	workspace string,
+	argv []string,
+	linuxEnabled bool,
+	cfg preprci.PrePRConfig,
+) (string, preprci.GuestRunner, error) {
+	hostFingerprint := workflowPrePROSArchToolFingerprintForWorkspace(workspace, argv)
+	if !linuxEnabled {
+		return hostFingerprint, nil, nil
+	}
+	guest, err := resolveWorkflowLinuxGuest(ctx, workspace, cfg)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve selected Linux guest: %w", err)
+	}
+	guestFingerprint, err := fingerprintWorkflowLinuxGuest(ctx, workspace, guest)
+	if err != nil {
+		return "", nil, fmt.Errorf("fingerprint selected Linux guest: %w", err)
+	}
+	if !workflowHex64.MatchString(guestFingerprint) {
+		return "", nil, errors.New("selected Linux guest fingerprint is not a SHA-256 digest")
+	}
+	sum := sha256.Sum256([]byte(
+		"host-os-arch-tool\x00" + hostFingerprint + "\x00linux-guest\x00" + guestFingerprint,
+	))
+	return fmt.Sprintf("%x", sum[:]), guest, nil
+}
+
+func workflowResolveFingerprintTool(workspace, name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	resolved, err := exec.LookPath(name)
+	if err != nil && (strings.ContainsAny(name, `/\`) || filepath.IsAbs(name)) {
+		candidate := name
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(workspace, candidate)
+		}
+		resolved, err = filepath.Abs(candidate)
+	}
+	if err != nil {
+		return ""
+	}
+	absolute, err := filepath.Abs(resolved)
+	if err == nil {
+		resolved = absolute
+	}
+	if actual, err := filepath.EvalSymlinks(resolved); err == nil {
+		resolved = actual
+	}
+	return filepath.Clean(resolved)
+}
+
+func workflowFingerprintToolState(filename string, versionArgs []string) string {
+	bytesFingerprint := workflowFileBytesFingerprint(filename)
+	if filename == "" || len(versionArgs) == 0 {
+		return bytesFingerprint
+	}
+	return bytesFingerprint + ":version=" + workflowToolVersionFingerprint(filename, versionArgs)
+}
+
+func workflowToolVersionFingerprint(filename string, args []string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, filename, args...)
+	output, err := command.CombinedOutput()
+	limited := truncateWorkflowUTF8(string(output), 16<<10)
+	status := "ok"
+	if ctx.Err() != nil {
+		status = ctx.Err().Error()
+	} else if err != nil {
+		status = err.Error()
+	}
+	sum := sha256.Sum256([]byte(status + "\x00" + limited))
+	return fmt.Sprintf("%x", sum[:])
+}
+
+func workflowSensitiveEnvironmentName(name string) bool {
+	normalized := strings.ToUpper(strings.TrimSpace(name))
+	for _, marker := range []string{
+		"TOKEN",
+		"SECRET",
+		"PASSWORD",
+		"PASSWD",
+		"CREDENTIAL",
+		"PRIVATE_KEY",
+		"API_KEY",
+		"ACCESS_KEY",
+		"_KEY",
+		"AUTH",
+		"AUTHORIZATION",
+		"BEARER",
+		"COOKIE",
+	} {
+		if strings.Contains(normalized, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowFileBytesFingerprint(filename string) string {
+	if strings.TrimSpace(filename) == "" {
+		return "unresolved"
+	}
+	file, err := os.Open(filename)
+	if err != nil {
+		return filename + ":unreadable:" + err.Error()
+	}
+	defer func() { _ = file.Close() }()
+	digest := sha256.New()
+	size, err := io.Copy(digest, file)
+	if err != nil {
+		return filename + ":unreadable:" + err.Error()
+	}
+	return fmt.Sprintf("%s:%d:%x", filename, size, digest.Sum(nil))
+}
+
+func validateWorkflowRequiredLinuxStatus(enabled bool, status string) error {
+	if enabled && status == preprci.IsolatedLinuxUnavailable {
+		return errors.New("enabled isolated Linux runtime returned ISOLATED_LINUX_UNAVAILABLE")
+	}
+	return nil
 }
 
 func resolveWorkflowLinuxMode(opts workflowOptions, cfg preprci.PrePRConfig) (bool, bool, error) {
@@ -3371,6 +3894,31 @@ func runWorkflowLinuxCIWithConfig(
 ) (string, error) {
 	full = full || cfg.Full
 	cfg.Full = full
+	guest, err := preprci.ResolveLinuxGuest(ctx, workspace, cfg)
+	if err != nil {
+		if cfg.RequireLinuxRuntime {
+			return preprci.IsolatedLinuxUnavailable, err
+		}
+		return preprci.IsolatedLinuxUnavailable, nil
+	}
+	return runWorkflowLinuxCIWithSelectedGuest(
+		ctx, workspace, head, baseRef, full, cfg, guest, partitions...,
+	)
+}
+
+func runWorkflowLinuxCIWithSelectedGuest(
+	ctx context.Context,
+	workspace, head, baseRef string,
+	full bool,
+	cfg preprci.PrePRConfig,
+	guest preprci.GuestRunner,
+	partitions ...preprci.CheckRequest,
+) (string, error) {
+	if guest == nil {
+		return preprci.IsolatedLinuxUnavailable, errors.New("selected Linux guest is nil")
+	}
+	full = full || cfg.Full
+	cfg.Full = full
 	snapshot, err := preprci.CreateContainedSnapshot(ctx, workspace, head, cfg)
 	if err != nil {
 		return preprci.IsolatedLinuxUnavailable, err
@@ -3378,13 +3926,6 @@ func runWorkflowLinuxCIWithConfig(
 	defer func() { _ = preprci.RemoveContainedSnapshot(workspace, snapshot) }()
 	if err := runWorkflowLinuxHostCI(ctx, workspace, snapshot, baseRef, full, cfg); err != nil {
 		return preprci.IsolatedLinuxExecutedFail, err
-	}
-	guest, err := preprci.ResolveLinuxGuest(ctx, workspace, cfg)
-	if err != nil {
-		if cfg.RequireLinuxRuntime {
-			return preprci.IsolatedLinuxUnavailable, err
-		}
-		return preprci.IsolatedLinuxUnavailable, nil
 	}
 	return runWorkflowLinuxCIPreparedGuestWithConfig(
 		ctx, workspace, snapshot, baseRef, full, cfg, guest, partitions...,

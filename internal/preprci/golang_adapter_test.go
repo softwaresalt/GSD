@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -270,21 +272,33 @@ func TestSerializedDaemonLane(t *testing.T) {
 func TestWSLContainedCache(t *testing.T) {
 	workspace := t.TempDir()
 	snapshot := "/tmp/gsd-ci-fixture"
+	wslWorkspace := filepath.ToSlash(filepath.Clean(workspace))
+	if runtime.GOOS == "windows" {
+		var err error
+		wslWorkspace, err = windowsPathToWSL(workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	var env []string
 	requireProductionStubPanic(t, "HARNESS_U2_RED:TestWSLContainedCache", func() {
-		env = containedWSLGuestEnvironment(workspace, snapshot, ChildEnvironment(workspace))
+		cacheRoot := containedWSLGuestCacheRoot(workspace)
+		env = containedWSLGuestEnvironment(cacheRoot, snapshot, ChildEnvironment(workspace))
 	})
 	joined := strings.Join(env, "\n")
-	cacheRoot := "/var/tmp/gsd-ci-cache/" + guestPathID(workspace)
+	cacheRoot := path.Join(wslWorkspace, ".gsd/runtime/preprci-wsl-cache", guestPathID(workspace))
 	for _, want := range []string{
-		"GOCACHE=" + cacheRoot + "/go-build",
-		"GOMODCACHE=" + cacheRoot + "/pkg/mod",
-		"GOPATH=" + cacheRoot + "/gopath",
+		"GOCACHE=" + path.Join(cacheRoot, "go-build"),
+		"GOMODCACHE=" + path.Join(cacheRoot, "pkg/mod"),
+		"GOPATH=" + path.Join(cacheRoot, "gopath"),
 		"GIT_CEILING_DIRECTORIES=" + snapshot,
 	} {
 		if !strings.Contains(joined, want+"\n") && !strings.HasSuffix(joined, want) {
 			t.Fatalf("persistent contained cache missing %q in %q", want, joined)
 		}
+	}
+	if strings.Contains(cacheRoot, snapshot) || strings.Contains(joined, "/var/tmp/") {
+		t.Fatalf("WSL cache escaped the original workspace: %q", joined)
 	}
 	if strings.Contains(joined, snapshot+"/.gsd/runtime/tmp/gocache") || strings.Contains(joined, snapshot+"/.gsd/runtime/tmp/gomodcache") {
 		t.Fatalf("WSL cache is still inside the ephemeral snapshot: %q", joined)

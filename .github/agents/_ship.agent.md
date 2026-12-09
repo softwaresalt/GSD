@@ -328,8 +328,8 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
    receipt. After the End-of-Ship review converges again, re-run
    `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
    for the new converged `HEAD`; never substitute a standalone full `go test ./...`.
-   A matching receipt may report `PRE_PR_RECEIPT_REUSED`. Commit or carry
-   forward every post-suite `ZERO_EDGE_FLAKE_RECOVERED` stash capture and its
+   A matching receipt may report `PRE_PR_RECEIPT_REUSED`. Carry forward and
+   commit every post-suite `ZERO_EDGE_FLAKE_RECOVERED` stash capture and its
    cited residual-risk document before PR readiness. Documentation-only and
    backlog-only PRs may record full-suite non-applicability instead. Capture
    the command and successful result, or non-applicability rationale, in PR

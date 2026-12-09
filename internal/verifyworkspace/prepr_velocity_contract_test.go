@@ -18,36 +18,43 @@ type prePRVelocityPair struct {
 }
 
 var (
-	prePRCanonicalCommandRE       = regexp.MustCompile(`(?i)\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,320}\s--linux-ci\b`)
-	prePRReceiptReuseRE           = regexp.MustCompile(`\bPRE_PR_RECEIPT_REUSED\b`)
-	prePRZeroEdgeRecoveryRE       = regexp.MustCompile(`\bZERO_EDGE_FLAKE_RECOVERED\b`)
-	prePRCanonicalRunRE           = regexp.MustCompile(`(?i)\b(?:run|rerun|execute|route|routes|must route)\b[^.;\n]{0,180}\b(?:canonical|converged|pre-pr|full[- ]suite|full regression)\b|\b(?:canonical|converged)[^.;\n]{0,180}\b(?:exactly once|pre-pr|full[- ]suite|full regression)\b`)
-	prePRExactlyOnceRE            = regexp.MustCompile(`(?i)\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,320}\s--linux-ci\b[^.;\n]{0,160}\bexactly once\b|\bexactly once\b[^.;\n]{0,160}\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,320}\s--linux-ci\b`)
-	prePRRedundantFullRE          = regexp.MustCompile(`(?i)\b(?:redundant|standalone|separate|duplicate)\b[^.;\n]{0,100}\b(?:full[- ](?:suite|test|regression)|configured_test_command|standalone_suite_command)\b`)
-	prePRStandaloneProhibitionRE  = regexp.MustCompile(`(?i)\b(?:never|do not|don't|must not|not)\b[^.;\n]{0,100}\b(?:run|rerun|execute|perform|add|invoke)?\b[^.;\n]{0,100}\b(?:redundant|standalone|separate|duplicate)\b[^.;\n]{0,100}\b(?:full[- ](?:suite|test|regression)|configured_test_command|standalone_suite_command)\b`)
-	prePRPositiveSuiteRE          = regexp.MustCompile(`(?i)\b(?:run|rerun|execute|perform|add|invoke)\b[^.;\n]{0,120}\b(?:standalone[_ ]suite_command|standalone\s+full|separate\s+full|redundant\s+(?:standalone\s+)?full)\b`)
-	prePRDuplicateCanonicalRE     = regexp.MustCompile(`(?i)\b(?:run|rerun|execute)\b[^.;\n]{0,100}\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,160}\b(?:twice|two times|again|a second time|multiple times|same\s+(?:converged\s+)?head)\b`)
-	prePRChangedHeadRE            = regexp.MustCompile(`(?i)\b(?:new|changed|different)\s+(?:converged\s+)?head\b`)
-	prePRCommandNegationRE        = regexp.MustCompile(`(?i)\b(?:do not|don't|must not|never|skip|omit|avoid|without)\b[^.;\n]{0,100}\bgsd\s+workflow\s+pre-pr\b|\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,100}\b(?:is not|must not|should not|cannot|can't)\b`)
-	prePRFastChecksRE             = regexp.MustCompile(`(?i)\b(?:fast|hygiene|fast non-code hygiene)\b[^.;\n]{0,90}\bchecks?\b[^.;\n]{0,70}\b(?:execute|executes|run|runs|continue|continues|still execute|still run)\b|\b(?:command|pre-pr)\b[^.;\n]{0,100}\b(?:executes|runs|still executes)\b[^.;\n]{0,70}\bfast\b[^.;\n]{0,50}\bchecks?\b|\b(?:never replaces|preserves|retains?)\b[^.;\n]{0,100}\bfast\b[^.;\n]{0,60}\bhygiene checks?\b`)
-	prePRFastChecksNegationRE     = regexp.MustCompile(`(?i)\b(?:fast|hygiene)\b[^.;\n]{0,90}\bchecks?\b[^.;\n]{0,70}\b(?:do not|don't|must not|skip|skip(?:ped)?|omit|omit(?:ted)?|without|disabled)\b|\b(?:do not|don't|must not|skip|omit|without)\b[^.;\n]{0,100}\b(?:fast|hygiene)\b[^.;\n]{0,50}\bchecks?\b`)
-	prePRLaneCompletionRE         = regexp.MustCompile(`(?i)\b(?:all|every)\b[^.;\n]{0,35}\b(?:host and linux|host|linux)?\s*lanes?\b[^.;\n]{0,45}\b(?:finish|finishes|finished|complete|completes|completed)\b|\b(?:all|every)\s+(?:host\s+and\s+linux|host\s+and\s+windows|test)\s+lanes?\b`)
-	prePRBeforeCaptureRE          = regexp.MustCompile(`(?i)\b(?:finish|finishes|finished|complete|completes|completed)\b[^.;\n]{0,20}\b(?:all|every)\b[^.;\n]{0,50}\blanes?\b[^.;\n]{0,30}\bbefore\b[^.;\n]{0,100}\b(?:capture|captured|create|created|commit|committed|carry|carry-forward|stash)\b|\b(?:all|every)\b[^.;\n]{0,50}\blanes?\b[^.;\n]{0,55}\b(?:finish|finishes|finished|complete|completes|completed)\b[^.;\n]{0,100}\b(?:before|then|and then|after which)\b[^.;\n]{0,100}\b(?:capture|captured|create|created|commit|committed|carry|carry-forward|stash)\b|\b(?:after|only after|once)\b[^.;\n]{0,40}\b(?:all|every)\b[^.;\n]{0,35}\blanes?\b[^.;\n]{0,55}\b(?:finish|finishes|finished|complete|completes|completed)\b[^.;\n]{0,100}\b(?:capture|captured|create|created|commit|committed|carry|carry-forward|stash)\b`)
-	prePRCaptureInversionRE       = regexp.MustCompile(`(?i)\b(?:capture|captured|create|created|commit|committed|carry|carry-forward|stash)\b[^.;\n]{0,100}\bbefore\b[^.;\n]{0,80}\b(?:all|every)\b[^.;\n]{0,35}\blanes?\b|\bwhile\b[^.;\n]{0,50}\b(?:all|every)\b[^.;\n]{0,35}\blanes?\b[^.;\n]{0,40}\b(?:run|running)\b[^.;\n]{0,80}\b(?:capture|create|mutate|commit)\b`)
-	prePRRecoveryNegationRE       = regexp.MustCompile(`(?i)\b(?:do not|does not|doesn't|must not|never|need not)\b[^.;\n]{0,100}\b(?:wait|finish|complete)\b[^.;\n]{0,100}\b(?:all|every)\b[^.;\n]{0,35}\blanes?\b|\b(?:all|every)\b[^.;\n]{0,35}\blanes?\b[^.;\n]{0,50}\b(?:need not|do not|does not|must not)\b[^.;\n]{0,50}\b(?:finish|complete)\b`)
-	prePRCarryForwardRE           = regexp.MustCompile(`(?i)\b(?:carry forward|carry-forward|carried forward|carried-forward)\b`)
-	prePRCommitRE                 = regexp.MustCompile(`(?i)\b(?:commit|commits|committed|committing)\b`)
-	prePRCarryCommitNegationRE    = regexp.MustCompile(`(?i)\b(?:carry|carry-forward|commit|commits)\b[^.;\n]{0,80}\b(?:without|instead of|do not|don't|must not|never)\b[^.;\n]{0,80}\b(?:carry|carry-forward|commit|commits|committing)\b|\b(?:do not|don't|must not|never)\b[^.;\n]{0,80}\b(?:carry|carry-forward|commit|commits|committing)\b`)
-	prePRCarryCommitAlternativeRE = regexp.MustCompile(`(?i)\b(?:carry forward|carry-forward|commit|commits|committed)\b[^.;\n]{0,45}\bor\b[^.;\n]{0,45}\b(?:carry forward|carry-forward|commit|commits|committed)\b`)
-	prePRTargetedRepairRE         = regexp.MustCompile(`(?i)\btargeted\b[^.;\n]{0,100}\b(?:format|lint|package|file|test[- ]name|repair|check|validation)\b[^.;\n]{0,100}\b(?:allowed|remain allowed|may|continue)\b|\b(?:allowed|may continue)\b[^.;\n]{0,100}\btargeted\b`)
-	prePRTargetedRepairNegationRE = regexp.MustCompile(`(?i)\btargeted\b[^.;\n]{0,100}\b(?:not allowed|forbidden|must not|never|cannot|can't)\b|\b(?:not allowed|forbidden|must not|never|cannot|can't)\b[^.;\n]{0,100}\btargeted\b`)
-	prePRNegationRE               = regexp.MustCompile(`(?i)\b(?:never|do not|don't|must not|may not|cannot|can't|without|skip|omit|avoid|forbidden|not permitted|not allowed)\b`)
-	prePRSuiteAlternativeRE       = regexp.MustCompile(`(?i)\bnot\s+(?:a\s+)?(?:standalone|separate|redundant)?\s*full(?:\s|[-])?(?:suite|test|regression)\b`)
-	prePRRunnerOptionRE           = regexp.MustCompile(`(?i)--runner\b`)
-	prePRListItemRE               = regexp.MustCompile(`^(?:[-*+]|\d+[.)])\s+`)
-	prePRQuotedExampleRE          = regexp.MustCompile(`(?i)^(?:example|quoted example|illustrative example|for example|e\.g\.|do not copy)(?:\s*\([^)]*\))?\s*[:,]?`)
-	prePROnlyQuotedRE             = regexp.MustCompile(`^["“].*["”][.!?]?$`)
-	prePRFencedMarkerRE           = regexp.MustCompile("^\\s*(```|~~~)")
+	prePRCanonicalCommandRE         = regexp.MustCompile(`(?i)\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,320}\s--linux-ci\b`)
+	prePRReceiptReuseRE             = regexp.MustCompile(`\bPRE_PR_RECEIPT_REUSED\b`)
+	prePRZeroEdgeRecoveryRE         = regexp.MustCompile(`\bZERO_EDGE_FLAKE_RECOVERED\b`)
+	prePRCanonicalRunRE             = regexp.MustCompile(`(?i)\b(?:run|rerun|execute|route|routes|must route)\b[^.;\n]{0,180}\b(?:canonical|converged|pre-pr|full[- ]suite|full regression)\b|\b(?:canonical|converged)[^.;\n]{0,180}\b(?:exactly once|pre-pr|full[- ]suite|full regression)\b`)
+	prePRExactlyOnceRE              = regexp.MustCompile(`(?i)\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,320}\s--linux-ci\b[^.;\n]{0,160}\bexactly once\b|\bexactly once\b[^.;\n]{0,160}\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,320}\s--linux-ci\b`)
+	prePRRedundantFullRE            = regexp.MustCompile(`(?i)\b(?:redundant|standalone|separate|duplicate)\b[^.;\n]{0,100}\b(?:full[- ](?:suite|test|regression)|configured_test_command|standalone_suite_command)\b`)
+	prePRStandaloneProhibitionRE    = regexp.MustCompile(`(?i)\b(?:never|do not|don't|must not|not)\b[^.;\n]{0,100}\b(?:run|rerun|execute|perform|add|invoke)?\b[^.;\n]{0,100}\b(?:redundant|standalone|separate|duplicate)\b[^.;\n]{0,100}\b(?:full[- ](?:suite|test|regression)|configured_test_command|standalone_suite_command)\b`)
+	prePRPositiveSuiteRE            = regexp.MustCompile(`(?i)\b(?:run|rerun|execute|perform|add|invoke)\b[^.;\n]{0,120}\b(?:standalone[_ ]suite_command|standalone\s+full|separate\s+full|redundant\s+(?:standalone\s+)?full)\b`)
+	prePRDuplicateCanonicalRE       = regexp.MustCompile(`(?i)\b(?:run|rerun|execute)\b[^.;\n]{0,100}\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,160}\b(?:twice|two times|again|a second time|multiple times|same\s+(?:converged\s+)?head)\b`)
+	prePRChangedHeadRE              = regexp.MustCompile(`(?i)\b(?:new|changed|different)\s+(?:converged\s+)?head\b`)
+	prePRCommandNegationRE          = regexp.MustCompile(`(?i)\b(?:do not|don't|must not|never|skip|omit|avoid|without)\b[^.;\n]{0,100}\bgsd\s+workflow\s+pre-pr\b|\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,100}\b(?:is not|must not|should not|cannot|can't)\b`)
+	prePRFastChecksRE               = regexp.MustCompile(`(?i)\b(?:fast|hygiene|fast non-code hygiene)\b[^.;\n]{0,90}\bchecks?\b[^.;\n]{0,70}\b(?:execute|executes|run|runs|continue|continues|still execute|still run)\b|\b(?:command|pre-pr)\b[^.;\n]{0,100}\b(?:executes|runs|still executes)\b[^.;\n]{0,70}\bfast\b[^.;\n]{0,50}\bchecks?\b|\b(?:never replaces|preserves|retains?)\b[^.;\n]{0,100}\bfast\b[^.;\n]{0,60}\bhygiene checks?\b`)
+	prePRFastChecksNegationRE       = regexp.MustCompile(`(?i)\b(?:fast|hygiene)\b[^.;\n]{0,90}\bchecks?\b[^.;\n]{0,70}\b(?:do not|don't|must not|skip|skip(?:ped)?|omit|omit(?:ted)?|without|disabled)\b|\b(?:do not|don't|must not|skip|omit|without)\b[^.;\n]{0,100}\b(?:fast|hygiene)\b[^.;\n]{0,50}\bchecks?\b`)
+	prePRLaneCompletionRE           = regexp.MustCompile(`(?i)\b(?:all|every)\b[^.;\n]{0,35}\b(?:host and linux|host|linux)?\s*lanes?\b[^.;\n]{0,45}\b(?:finish|finishes|finished|complete|completes|completed)\b|\b(?:all|every)\s+(?:host\s+and\s+linux|host\s+and\s+windows|test)\s+lanes?\b`)
+	prePRBeforeCaptureRE            = regexp.MustCompile(`(?i)\b(?:finish|finishes|finished|complete|completes|completed)\b[^.;\n]{0,20}\b(?:all|every)\b[^.;\n]{0,50}\blanes?\b[^.;\n]{0,30}\bbefore\b[^.;\n]{0,100}\b(?:capture|captured|create|created|commit|committed|carry|carry-forward|stash)\b|\b(?:all|every)\b[^.;\n]{0,50}\blanes?\b[^.;\n]{0,55}\b(?:finish|finishes|finished|complete|completes|completed)\b[^.;\n]{0,100}\b(?:before|then|and then|after which)\b[^.;\n]{0,100}\b(?:capture|captured|create|created|commit|committed|carry|carry-forward|stash)\b|\b(?:after|only after|once)\b[^.;\n]{0,40}\b(?:all|every)\b[^.;\n]{0,35}\blanes?\b[^.;\n]{0,55}\b(?:finish|finishes|finished|complete|completes|completed)\b[^.;\n]{0,100}\b(?:capture|captured|create|created|commit|committed|carry|carry-forward|stash)\b`)
+	prePRCaptureInversionRE         = regexp.MustCompile(`(?i)\b(?:capture|captured|create|created|commit|committed|carry|carry-forward|stash)\b[^.;\n]{0,100}\bbefore\b[^.;\n]{0,80}\b(?:all|every)\b[^.;\n]{0,35}\blanes?\b|\bwhile\b[^.;\n]{0,50}\b(?:all|every)\b[^.;\n]{0,35}\blanes?\b[^.;\n]{0,40}\b(?:run|running)\b[^.;\n]{0,80}\b(?:capture|create|mutate|commit)\b`)
+	prePRRecoveryNegationRE         = regexp.MustCompile(`(?i)\b(?:do not|does not|doesn't|must not|never|need not)\b[^.;\n]{0,100}\b(?:wait|finish|complete)\b[^.;\n]{0,100}\b(?:all|every)\b[^.;\n]{0,35}\blanes?\b|\b(?:all|every)\b[^.;\n]{0,35}\blanes?\b[^.;\n]{0,50}\b(?:need not|do not|does not|must not)\b[^.;\n]{0,50}\b(?:finish|complete)\b`)
+	prePRCarryAndCommitRE           = regexp.MustCompile(`(?i)\b(?:carry forward|carry-forward)\s+and\s+(?:commit|commits|committed|committing)\b`)
+	prePRRecoveryArtifactRE         = regexp.MustCompile(`(?i)\b(?:generated|post-suite)\b[^.;\n]{0,100}\b(?:artifact|artifacts|stash|residual-risk|evidence|entry|entries)\b`)
+	prePRCarryCommitOptionalRE      = regexp.MustCompile(`(?i)\b(?:may|might|can|could|optionally|optionality|optional|as needed|if needed|if desired|if appropriate|if available|if present|only if|unless|required only|when needed|when necessary|when possible|where applicable|not required|do not require|does not require|unrequired|need not|unnecessary)\b`)
+	prePRCarryCommitSubjectRE       = regexp.MustCompile(`(?i)\b(?:carry|carrying|carried|carry-forward|commit|commits|committed|committing|requirement|obligation)\b`)
+	prePRCarryCommitNegationRE      = regexp.MustCompile(`(?i)\b(?:carry|carrying|carried|carry-forward|commit|commits|committing)\b[^.;\n]{0,80}\b(?:without|instead of|do not|don't|must not|never|skip|omit)\b[^.;\n]{0,80}\b(?:carry|carrying|carried|carry-forward|commit|commits|committing)\b|\b(?:do not|don't|must not|never|skip|omit)\b[^.;\n]{0,80}\b(?:carry|carrying|carried|carry-forward|commit|commits|committing)\b`)
+	prePRCarryCommitAlternativeRE   = regexp.MustCompile(`(?i)(?:\b(?:commit|commits|committed|committing)\b(?:\s+(?:a|an|and|any|artifacts?|branch|document(?:s)?|entries|entry|evidence|every|feature|generated|its|on|plus|post-suite|residual-risk|stash|the|their)){0,16}\s+or\s+(?:to\s+)?(?:carry forward|carry-forward)\b|\b(?:carry forward|carry-forward)\b(?:\s+(?:a|an|and|any|artifacts?|branch|document(?:s)?|entries|entry|evidence|every|feature|generated|its|on|plus|post-suite|residual-risk|stash|the|their)){0,16}\s+or\s+(?:to\s+)?(?:commit|commits|committed|committing)\b)`)
+	prePRReviewConvergenceRE        = regexp.MustCompile(`(?i)\bend-of-ship\b[^.;\n]{0,60}\breview\b[^.;\n]{0,40}\bconverg(?:e|es|ed|ing|ence)\b`)
+	prePRReviewLeadRE               = regexp.MustCompile(`(?i)\b(?:only\s+)?after\b|\bonce\b`)
+	prePRReviewSequenceRE           = regexp.MustCompile(`(?i)\b(?:and\s+)?then\b|\bbefore\b`)
+	prePRReviewAfterCommandRE       = regexp.MustCompile(`(?i)\b(?:only\s+)?after\b`)
+	prePRReviewDisallowedSequenceRE = regexp.MustCompile(`(?i)\bthen\b|\bafter which\b|\bpre-pr\s+review\b`)
+	prePRTargetedRepairRE           = regexp.MustCompile(`(?i)\btargeted\b[^.;\n]{0,100}\b(?:format|lint|package|file|test[- ]name|repair|check|validation)\b[^.;\n]{0,100}\b(?:allowed|remain allowed|may|continue)\b|\b(?:allowed|may continue)\b[^.;\n]{0,100}\btargeted\b`)
+	prePRTargetedRepairNegationRE   = regexp.MustCompile(`(?i)\btargeted\b[^.;\n]{0,100}\b(?:not allowed|forbidden|must not|never|cannot|can't)\b|\b(?:not allowed|forbidden|must not|never|cannot|can't)\b[^.;\n]{0,100}\btargeted\b`)
+	prePRNegationRE                 = regexp.MustCompile(`(?i)\b(?:never|do not|don't|must not|may not|cannot|can't|without|skip|omit|avoid|forbidden|not permitted|not allowed)\b`)
+	prePRSuiteAlternativeRE         = regexp.MustCompile(`(?i)\bnot\s+(?:a\s+)?(?:standalone|separate|redundant)?\s*full(?:\s|[-])?(?:suite|test|regression)\b`)
+	prePRRunnerOptionRE             = regexp.MustCompile(`(?i)--runner\b`)
+	prePRListItemRE                 = regexp.MustCompile(`^(?:[-*+]|\d+[.)])\s+`)
+	prePRQuotedExampleRE            = regexp.MustCompile(`(?i)^(?:example|quoted example|illustrative example|for example|e\.g\.|do not copy)(?:\s*\([^)]*\))?\s*[:,]?`)
+	prePROnlyQuotedRE               = regexp.MustCompile(`^["“].*["”][.!?]?$`)
+	prePRFencedMarkerRE             = regexp.MustCompile("^\\s*(```|~~~)")
 )
 
 func prePRVelocityPairs() []prePRVelocityPair {
@@ -160,7 +167,9 @@ func prePRVelocityCanonicalClause(paragraph string) (string, bool) {
 
 func prePRVelocityContradictions(text string) []string {
 	var contradictions []string
+	boundCarryCommitSeen := false
 	for _, paragraph := range prePRVelocityOperativeParagraphs(text) {
+		paragraphHasZeroEdge := prePRZeroEdgeRecoveryRE.MatchString(paragraph)
 		for _, clause := range prePRVelocityClauses(paragraph) {
 			if match := prePRDuplicateCanonicalRE.FindStringIndex(clause); match != nil &&
 				!prePRNegationRE.MatchString(clause[:match[1]]) &&
@@ -177,6 +186,20 @@ func prePRVelocityContradictions(text string) []string {
 			}
 		}
 		for _, clause := range prePRVelocityClauses(paragraph) {
+			if prePRCarryCommitAlternativeRE.MatchString(clause) {
+				contradictions = append(contradictions, clause)
+			}
+			if paragraphHasZeroEdge {
+				if prePRVelocityValidCarryAndCommitClause(clause) {
+					boundCarryCommitSeen = true
+				} else if boundCarryCommitSeen &&
+					(prePRCarryCommitOptionalRE.MatchString(clause) ||
+						prePRCarryCommitNegationRE.MatchString(clause)) &&
+					(prePRCarryCommitSubjectRE.MatchString(clause) ||
+						prePRRecoveryArtifactRE.MatchString(clause)) {
+					contradictions = append(contradictions, clause)
+				}
+			}
 			inversion := prePRCaptureInversionRE.FindStringIndex(clause)
 			if (inversion != nil && !prePRNegationRE.MatchString(clause[:inversion[1]])) ||
 				prePRRecoveryNegationRE.MatchString(clause) {
@@ -185,6 +208,61 @@ func prePRVelocityContradictions(text string) []string {
 		}
 	}
 	return contradictions
+}
+
+func prePRVelocityValidCarryAndCommitClause(clause string) bool {
+	return prePRCarryAndCommitRE.MatchString(clause) &&
+		prePRRecoveryArtifactRE.MatchString(clause) &&
+		!prePRCarryCommitOptionalRE.MatchString(clause) &&
+		!prePRCarryCommitNegationRE.MatchString(clause) &&
+		!prePRCarryCommitAlternativeRE.MatchString(clause)
+}
+
+func prePRVelocityCarryAndCommitClause(text string) bool {
+	for _, paragraph := range prePRVelocityOperativeParagraphs(text) {
+		if !prePRZeroEdgeRecoveryRE.MatchString(paragraph) {
+			continue
+		}
+		for _, clause := range prePRVelocityClauses(paragraph) {
+			if prePRVelocityValidCarryAndCommitClause(clause) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func prePRVelocityReviewBeforeCanonical(text string) bool {
+	foundValidOrdering := false
+	for _, paragraph := range prePRVelocityOperativeParagraphs(text) {
+		command := prePRCanonicalCommandRE.FindStringIndex(paragraph)
+		review := prePRReviewConvergenceRE.FindStringIndex(paragraph)
+		if command == nil {
+			continue
+		}
+		if review == nil {
+			if prePRExactlyOnceRE.MatchString(paragraph) {
+				return false
+			}
+			continue
+		}
+		validOrdering := false
+		if review[0] < command[0] {
+			beforeReview := paragraph[:review[0]]
+			between := paragraph[review[1]:command[0]]
+			validOrdering = prePRReviewLeadRE.MatchString(beforeReview) ||
+				prePRReviewSequenceRE.MatchString(between)
+		} else if command[0] < review[0] {
+			between := paragraph[command[1]:review[0]]
+			validOrdering = prePRReviewAfterCommandRE.MatchString(between) &&
+				!prePRReviewDisallowedSequenceRE.MatchString(between)
+		}
+		if !validOrdering {
+			return false
+		}
+		foundValidOrdering = true
+	}
+	return foundValidOrdering
 }
 
 func prePRVelocityRelevantClauseSet(text string) []string {
@@ -220,10 +298,7 @@ func prePRVelocityRelevantClauseSet(text string) []string {
 					set["zero-edge-recovery: all host/Linux lanes finish before capture/mutation"] = struct{}{}
 				}
 			}
-			if prePRCarryForwardRE.MatchString(paragraph) &&
-				prePRCommitRE.MatchString(paragraph) &&
-				!prePRCarryCommitNegationRE.MatchString(paragraph) &&
-				!prePRCarryCommitAlternativeRE.MatchString(paragraph) {
+			if prePRVelocityCarryAndCommitClause(paragraph) {
 				set["zero-edge-recovery: carry-forward + commit generated evidence before readiness"] = struct{}{}
 			}
 		}
@@ -307,19 +382,13 @@ func prePRVelocityProblems(text string) []string {
 				}
 			}
 		}
-		if prePRZeroEdgeRecoveryRE.MatchString(paragraph) &&
-			prePRCarryForwardRE.MatchString(paragraph) &&
-			prePRCommitRE.MatchString(paragraph) &&
-			!prePRCarryCommitNegationRE.MatchString(paragraph) &&
-			!prePRCarryCommitAlternativeRE.MatchString(paragraph) {
-			carryAndCommit = true
-		}
 		for _, clause := range clauses {
 			if prePRTargetedRepairRE.MatchString(clause) && !prePRTargetedRepairNegationRE.MatchString(clause) {
 				targetedRepair = true
 			}
 		}
 	}
+	carryAndCommit = prePRVelocityCarryAndCommitClause(text)
 
 	if !canonical {
 		problems = append(problems, "missing exactly-one converged-head gsd workflow pre-pr --linux-ci command")
@@ -404,6 +473,14 @@ func TestPrePRVelocityTemplateMirrorParity(t *testing.T) {
 			if problems := prePRVelocityProblems(string(mirrorRaw)); len(problems) != 0 {
 				t.Fatalf("%s contract failed: %s", pair.mirror, strings.Join(problems, "; "))
 			}
+			if pair.name == "ship-agent" || pair.name == "dark-mode-skill" {
+				if !prePRVelocityReviewBeforeCanonical(rendered) {
+					t.Fatalf("%s contract failed: missing review-convergence-before-canonical-prePR ordering", pair.template)
+				}
+				if !prePRVelocityReviewBeforeCanonical(string(mirrorRaw)) {
+					t.Fatalf("%s contract failed: missing review-convergence-before-canonical-prePR ordering", pair.mirror)
+				}
+			}
 			templateClauses := prePRVelocityRelevantClauseSet(rendered)
 			mirrorClauses := prePRVelocityRelevantClauseSet(string(mirrorRaw))
 			onlyTemplate, onlyMirror := prePRVelocityClauseDifference(templateClauses, mirrorClauses)
@@ -416,7 +493,7 @@ func TestPrePRVelocityTemplateMirrorParity(t *testing.T) {
 
 func TestPrePRVelocityRejectsContradictoryFullSuiteGuidance(t *testing.T) {
 	valid := strings.Join([]string{
-		"Run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD.",
+		"Only after the End-of-Ship Adversarial Review converges, run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD.",
 		"Never run a redundant standalone full go test ./... before or after it.",
 		"Preserve PRE_PR_RECEIPT_REUSED while fast hygiene checks execute.",
 		"When ZERO_EDGE_FLAKE_RECOVERED appears, after all host and Linux lanes finish, carry forward and commit the generated stash.",
@@ -466,8 +543,8 @@ func TestPrePRVelocityRejectsContradictoryFullSuiteGuidance(t *testing.T) {
 	t.Run("canonical-command-requires-explicit-exactly-once", func(t *testing.T) {
 		mutated := strings.Replace(
 			valid,
-			"Run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD.",
-			"Run gsd workflow pre-pr --linux-ci because every canonical full-suite entry routes through it.",
+			"run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD.",
+			"run gsd workflow pre-pr --linux-ci because every canonical full-suite entry routes through it.",
 			1,
 		)
 		if len(prePRVelocityProblems(mutated)) == 0 {
@@ -478,8 +555,8 @@ func TestPrePRVelocityRejectsContradictoryFullSuiteGuidance(t *testing.T) {
 	t.Run("canonical-facts-share-one-clause", func(t *testing.T) {
 		mutated := strings.Replace(
 			valid,
-			"Run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD.",
-			"Run the canonical full regression exactly once for the converged HEAD. Route through gsd workflow pre-pr --linux-ci.",
+			"run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD.",
+			"run the canonical full regression exactly once for the converged HEAD. Route through gsd workflow pre-pr --linux-ci.",
 			1,
 		)
 		if len(prePRVelocityProblems(mutated)) == 0 {
@@ -490,8 +567,8 @@ func TestPrePRVelocityRejectsContradictoryFullSuiteGuidance(t *testing.T) {
 	t.Run("canonical-and-standalone-facts-share-paragraph", func(t *testing.T) {
 		mutated := strings.Replace(
 			valid,
-			"Run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD.\nNever",
-			"Run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD.\n\nNever",
+			"run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD.\nNever",
+			"run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD.\n\nNever",
 			1,
 		)
 		if len(prePRVelocityProblems(mutated)) == 0 {
@@ -500,9 +577,31 @@ func TestPrePRVelocityRejectsContradictoryFullSuiteGuidance(t *testing.T) {
 	})
 
 	t.Run("canonical-command-rejects-negation", func(t *testing.T) {
-		mutated := strings.Replace(valid, "Run gsd workflow pre-pr", "Do not run gsd workflow pre-pr", 1)
+		mutated := strings.Replace(valid, "run gsd workflow pre-pr", "do not run gsd workflow pre-pr", 1)
 		if len(prePRVelocityProblems(mutated)) == 0 {
 			t.Fatal("negated canonical pre-PR command was accepted")
+		}
+	})
+
+	t.Run("review-converges-before-canonical-pre-pr", func(t *testing.T) {
+		if !prePRVelocityReviewBeforeCanonical(valid) {
+			t.Fatal("valid review-convergence-before-canonical-prePR ordering was rejected")
+		}
+		mutations := []string{
+			"Run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD.\nThe End-of-Ship Adversarial Review converges.",
+			"Run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD, then the End-of-Ship Adversarial Review converges.",
+			"Run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD, after which the End-of-Ship Adversarial Review converges.",
+			"Run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD following pre-PR review; the End-of-Ship Adversarial Review converges later.",
+			"Run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD before the End-of-Ship Adversarial Review converges.",
+			"Run gsd workflow pre-pr --linux-ci exactly once after pre-PR review, while the End-of-Ship Adversarial Review has converged only in documentation.",
+		}
+		for _, mutation := range mutations {
+			mutation := mutation
+			t.Run(strings.Fields(mutation)[0], func(t *testing.T) {
+				if prePRVelocityReviewBeforeCanonical(mutation) {
+					t.Fatalf("missing or reversed review ordering was accepted: %q", mutation)
+				}
+			})
 		}
 	})
 
@@ -536,6 +635,76 @@ func TestPrePRVelocityRejectsContradictoryFullSuiteGuidance(t *testing.T) {
 		mutated := strings.Replace(valid, "carry forward and commit the generated stash", "carry forward the generated stash without committing it", 1)
 		if !strings.Contains(strings.Join(prePRVelocityProblems(mutated), "; "), "both carry-forward and commit") {
 			t.Fatalf("carry-forward without commit was accepted: %v", prePRVelocityProblems(mutated))
+		}
+	})
+
+	t.Run("carry-forward-and-commit-share-one-operative-clause", func(t *testing.T) {
+		mutations := []string{
+			"When ZERO_EDGE_FLAKE_RECOVERED appears, carry forward the generated stash artifacts. Commit them before readiness.",
+			"When ZERO_EDGE_FLAKE_RECOVERED appears, carry forward the generated stash artifacts; commit them before readiness.",
+			"When ZERO_EDGE_FLAKE_RECOVERED appears, carry forward, and commit the generated stash artifacts before readiness.",
+			"When ZERO_EDGE_FLAKE_RECOVERED appears, carry forward, then commit the generated stash artifacts before readiness.",
+			"When ZERO_EDGE_FLAKE_RECOVERED appears, optionally carry forward and commit the generated stash artifacts before readiness.",
+			"When ZERO_EDGE_FLAKE_RECOVERED appears, carry forward and commit generated documentation before readiness. Preserve the generated stash artifacts separately.",
+		}
+		for _, mutation := range mutations {
+			mutation := mutation
+			t.Run(strings.Fields(mutation)[0], func(t *testing.T) {
+				if prePRVelocityCarryAndCommitClause(mutation) {
+					t.Fatalf("punctuated, optional, or unrelated carry/commit clause was accepted: %q", mutation)
+				}
+			})
+		}
+	})
+
+	t.Run("carry-forward-or-commit-disjunction-is-global", func(t *testing.T) {
+		mutations := []string{
+			"Commit or carry forward the generated stash evidence before readiness.",
+			"Carry forward or commit the generated stash evidence before readiness.",
+			"Commit the generated stash entry and its residual-risk document or carry forward those artifacts before readiness.",
+		}
+		for _, mutation := range mutations {
+			mutated := valid + "\n\n" + mutation
+			contradictions := prePRVelocityContradictions(mutated)
+			found := false
+			for _, contradiction := range contradictions {
+				if prePRCarryCommitAlternativeRE.MatchString(contradiction) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("global carry/commit disjunction was accepted: %q", mutation)
+			}
+		}
+	})
+
+	t.Run("later-zero-edge-clause-cannot-weaken-carry-forward-and-commit", func(t *testing.T) {
+		mutations := []string{
+			"For a later ZERO_EDGE_FLAKE_RECOVERED event, carrying forward and committing the generated stash artifacts is optional.",
+			"For a later ZERO_EDGE_FLAKE_RECOVERED event, the generated stash artifacts need not be carried forward and committed.",
+			"For a later ZERO_EDGE_FLAKE_RECOVERED event, commit the generated stash artifacts without carrying them forward.",
+			"For a later ZERO_EDGE_FLAKE_RECOVERED event, do not commit the generated carry-forward stash artifacts.",
+			"For a later ZERO_EDGE_FLAKE_RECOVERED event, this carry-forward and commit requirement is optional.",
+			"For a later ZERO_EDGE_FLAKE_RECOVERED event, commit the generated stash artifacts only if a downstream consumer requests them.",
+		}
+		for _, mutation := range mutations {
+			mutated := valid + "\n\n" + mutation
+			contradictions := prePRVelocityContradictions(mutated)
+			found := false
+			for _, contradiction := range contradictions {
+				if prePRCarryCommitOptionalRE.MatchString(contradiction) ||
+					prePRCarryCommitNegationRE.MatchString(contradiction) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("later ZERO_EDGE carry/commit weakening was accepted: %q; contradictions: %q", mutation, contradictions)
+			}
+			if problems := prePRVelocityProblems(mutated); len(problems) == 0 {
+				t.Fatalf("later ZERO_EDGE carry/commit weakening passed the contract: %q", mutation)
+			}
 		}
 	})
 

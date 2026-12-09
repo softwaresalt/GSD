@@ -130,12 +130,6 @@ Enforce the two-speed review and test cadence across Stage and Ship (`workflow.p
 2. **Per-Task `rubber-duck` + End-of-Ship Adversarial Review (Ship)**:
    * During task execution, run DAG-scoped selective tests (`gsd test-graph run --shipment {shipment_id} --since {prev_sha} --runner "go test ./..."`, which argument-normalizes `--runner` including trailing Go flags, runs the configured Cargo suite on impacted Rust nodes without `.rs` path filters, and falls back to `go test ./...` when global manifests change or selective execution is unsupported) and a fast per-task `rubber-duck` micro-review — never run full test-suite regressions or full multi-model adversarial reviews after every minor task.
    * Start the shipment session lease with `gsd session acquire` (or use checkpoint-attested `gsd session resume` only for recovery), verify it with `gsd session verify --shipment {shipment_id} --session-id {session_id}`, bind task evidence through `gsd workflow task-finish` and `gsd workflow rubber-duck-receipt`, and shape or budget-check all bulky evidence with `gsd shape --format toon`, `gsd format toon`, and `gsd tokenize --format toon`. The skill may record `gsd tokenomics --format toon`, but never supplies `--skip-rubber-duck-check` or `--allow-cascade` itself.
-   * **Exactly once for the converged pre-PR `HEAD`**: run
-     `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`.
-     This command owns the canonical host/Linux full-suite, build, lint,
-     verify-workspace, line-ending, and markdown gates. Never add a redundant
-     standalone full `go test ./...` immediately before or after it; targeted
-     repair checks remain allowed.
    * Invoke the **End-of-Ship Adversarial Review** over the branch diff against
      `main` through `gsd review prepare-packet`. Consume its
      committed-tree dynamic `required_roster.json` — Core Triad
@@ -177,6 +171,15 @@ Enforce the two-speed review and test cadence across Stage and Ship (`workflow.p
    * Resolve all in-scope `P0`/`P1` findings (`P0=0, P1=0`), complete the
      Pre-Readiness Documentation Consistency Audit, and emit
      `LOCAL_REVIEW_READY` before PR creation.
+   * **Exactly once for the converged pre-PR `HEAD`**: only after the
+     End-of-Ship Adversarial Review converges, run
+     `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`.
+     This command owns the canonical host/Linux full-suite, build, lint,
+     verify-workspace, line-ending, and markdown gates. Never add a redundant
+     standalone full `go test ./...` immediately before or after it; targeted
+     repair checks remain allowed. If a code-changing review fix advances `HEAD`,
+     rerun the End-of-Ship Adversarial Review to convergence and then rerun
+     canonical pre-PR exactly once for the new converged `HEAD`.
 
 ### Converged-Head Receipt and Recovery Handling
 
@@ -295,8 +298,8 @@ rules:
      for that changed converged `HEAD`; use targeted checks during repair, never
      a redundant standalone full test run. Update PR/MR body `Reviewed HEAD` to
      match the newly reviewed `HEAD`, retain `PRE_PR_RECEIPT_REUSED` when
-     applicable, and commit any post-suite
-     `ZERO_EDGE_FLAKE_RECOVERED` stash/residual-risk carry-forward before
+     applicable, and carry forward and commit any post-suite
+     `ZERO_EDGE_FLAKE_RECOVERED` stash/residual-risk artifacts before
      authorizing merge.
    * In `combined`, an in-scope P-021 C1 code fix must refresh closure evidence with the full
      `--reanchor-in-branch --allow-reanchor --anchor-sha {new_head_sha}
