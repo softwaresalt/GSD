@@ -3492,6 +3492,7 @@ func workflowIgnoredUntrackedPathspecs() []string {
 		":(glob,exclude)**/.gsd/logs/**",
 		":(glob,exclude)**/.gsd/sessions/**",
 		":(glob,exclude)**/.gsd/state/**",
+		":(glob,exclude).bin/bun-cache/**",
 		":(glob,exclude)**/node_modules/**",
 		":(glob,exclude)**/.yarn/**",
 		":(glob,exclude)**/.pnpm-store/**",
@@ -3890,7 +3891,7 @@ func isWorkflowIgnoredRuntimePath(rel string) bool {
 		return true
 	}
 	for _, dir := range []string{
-		".git", ".cache", "cache", "node_modules", ".yarn", ".pnpm-store", "vendor", "pods",
+		".git", ".cache", "cache", "node_modules", ".yarn", ".pnpm-store", "bun-cache", "vendor", "pods",
 		".gradle", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
 		".tox", ".nox", ".venv", "venv", ".bin", "bin", "obj", "build", "dist",
 		"target", "out", "coverage", ".engram", ".kbdb",
@@ -3952,7 +3953,7 @@ func isWorkflowIgnoredSourceSniffPath(rel string) bool {
 
 func workflowPathHasIgnoredDependencyOrVCSMetadata(rel string) bool {
 	for _, dir := range []string{
-		".git", ".hg", ".svn", "node_modules", ".yarn", ".pnpm-store", "pods",
+		".git", ".hg", ".svn", "node_modules", ".yarn", ".pnpm-store", "bun-cache", "pods",
 		".gradle", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
 		".tox", ".nox", ".venv", "venv",
 	} {

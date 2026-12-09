@@ -1390,10 +1390,30 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 		"node_modules/example/index.ts",
 		"export const dependency = true\n",
 	)
+	writeWorkflowHarnessFile(
+		t,
+		workspace,
+		".bin/bun-cache/.npm/example/index.ts",
+		"export const cachedDependency = true\n",
+	)
+	writeWorkflowHarnessFile(
+		t,
+		workspace,
+		".bin/bun-cache/.npm/example/tool",
+		"#!/usr/bin/env node\n",
+	)
+	for _, rel := range []string{
+		".bin/bun-cache/.npm/example/index.ts",
+		".bin/bun-cache/.npm/example/tool",
+	} {
+		if isWorkflowIgnoredSourceSniffPath(rel) {
+			t.Fatalf("managed package cache path %s entered source-sniff traversal", rel)
+		}
+	}
 	if err := validateWorkflowPrePRReusePrerequisites(
 		context.Background(), workspace, false, "",
 	); err != nil {
-		t.Fatalf("binary, secret, or data hidden under ignored .bin blocked reuse: %v", err)
+		t.Fatalf("binary, package cache, secret, or data hidden under ignored .bin blocked reuse: %v", err)
 	}
 	for _, fixture := range []struct {
 		rel     string
