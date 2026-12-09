@@ -1333,11 +1333,22 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 
 	writeWorkflowHarnessFile(t, workspace, ".gitignore",
 		".gsd/runtime/\n.gsd/config.yaml\n.proof-scratch/\n"+
-			"ignored.go\nignored.py\nignored.ts\nignored.rs\nCargo.lock\ndocs/ignored.md\n")
+			"ignored.go\nignored.py\nignored.ts\nignored.rs\nCargo.lock\ndocs/ignored.md\n"+
+			".backlogit/.locks/\n.backlogit/checkpoints/\n.backlogit/hooks_queue.jsonl\n"+
+			".backlogit/runtime/\n.backlogit/logs/\n.backlogit/*.db\n"+
+			".backlogit/*.db-shm\n.backlogit/*.db-wal\n"+
+			".backlogit/stash.jsonl\n.backlogit/queue/*.md\n")
 	mustWorkflowGit(t, workspace, "add", ".gitignore")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "ignore generated and prose paths")
 	writeWorkflowHarnessFile(t, workspace, ".gsd/runtime/state.json", "{}\n")
 	writeWorkflowHarnessFile(t, workspace, "docs/ignored.md", "# Ignored prose\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/.locks/.163-S.lock", "pid=163\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/backlogit.db", "runtime\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/backlogit.db-shm", "runtime\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/backlogit.db-wal", "runtime\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/hooks_queue.jsonl", "{}\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/runtime/hooks/state.json", "{}\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/logs/hooks.log", "runtime\n")
 	scratchPrefix := ".proof-scratch/" + strings.Repeat("runtime-cache-segment-with-long-name/", 20)
 	scratchRecordsBytes := 0
 	for i := 0; i < 5600; i++ {
@@ -1353,6 +1364,40 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	); err != nil {
 		t.Fatalf("large ignored scratch, runtime, or pure-prose state blocked reuse: %v", err)
 	}
+	for _, rel := range []string{
+		".backlogit/stash.jsonl",
+		".backlogit/queue/foreign-task.md",
+		".backlogit/checkpoints/operator.json",
+	} {
+		writeWorkflowHarnessFile(
+			t, workspace, rel,
+			`{"id":"FOREIGN","text":"source change"}`+"\n",
+		)
+		sourceErr := validateWorkflowPrePRReusePrerequisites(
+			context.Background(), workspace, false, "",
+		)
+		if sourceErr == nil {
+			t.Fatalf("ignored untracked backlog source %s was accepted", rel)
+		}
+		if !strings.Contains(sourceErr.Error(), filepath.ToSlash(rel)) {
+			t.Fatalf("ignored backlog source %s was not detected: %v", rel, sourceErr)
+		}
+		if err := os.Remove(filepath.Join(workspace, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const trackedCheckpoint = ".backlogit/checkpoints/tracked.json"
+	writeWorkflowHarnessFile(t, workspace, trackedCheckpoint, "{}\n")
+	mustWorkflowGit(t, workspace, "add", "-f", trackedCheckpoint)
+	mustWorkflowGit(t, workspace, "commit", "-qm", "track checkpoint fixture")
+	writeWorkflowHarnessFile(t, workspace, trackedCheckpoint, "{\"state\":\"foreign\"}\n")
+	err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if err == nil || !strings.Contains(err.Error(), trackedCheckpoint) {
+		t.Fatalf("tracked checkpoint change was not detected: %v", err)
+	}
+	mustWorkflowGit(t, workspace, "checkout", "--", trackedCheckpoint)
 	for _, tc := range []struct {
 		path    string
 		content string
@@ -1383,7 +1428,7 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 		})
 	}
 	writeWorkflowHarnessFile(t, workspace, ".gsd/config.yaml", "backlog:\n  directory: .backlogit\n")
-	err := validateWorkflowPrePRReusePrerequisites(
+	err = validateWorkflowPrePRReusePrerequisites(
 		context.Background(), workspace, false, "",
 	)
 	if err == nil {
