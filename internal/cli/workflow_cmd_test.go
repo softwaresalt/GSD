@@ -1332,7 +1332,7 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	}
 
 	writeWorkflowHarnessFile(t, workspace, ".gitignore",
-		".gsd/runtime/\n.gsd/config.yaml\n.proof-scratch/\n"+
+		".gsd/runtime/\n.gsd/config.yaml\n.proof-scratch/\n.bin/\n"+
 			"ignored.go\nignored.py\nignored.ts\nignored.rs\nCargo.lock\ndocs/ignored.md\n"+
 			"**/.*.lock\n"+
 			".backlogit/.locks/\n.backlogit/checkpoints/\n.backlogit/hooks_queue.jsonl\n"+
@@ -1341,6 +1341,35 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 			".backlogit/stash.jsonl\n.backlogit/queue/*.md\n")
 	mustWorkflowGit(t, workspace, "add", ".gitignore")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "ignore generated and prose paths")
+	const collapsedIgnoredDir = ".bin/tmp/reuse-prerequisite/001/"
+	writeWorkflowHarnessFile(t, workspace, collapsedIgnoredDir+"artifact.txt", "no code\n")
+	mustWorkflowGit(t, workspace, "init", "-q", filepath.FromSlash(collapsedIgnoredDir))
+	ignoredOutput, err := workflowGitOutputBytes(
+		context.Background(), workspace, append([]string{
+			"ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
+		}, workflowIgnoredUntrackedPathspecs()...)...,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ignoredOutput), collapsedIgnoredDir) {
+		t.Fatalf("fixture did not produce collapsed ignored directory record %q: %q", collapsedIgnoredDir, ignoredOutput)
+	}
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatalf("collapsed ignored directory containing no code blocked reuse: %v", err)
+	}
+	writeWorkflowHarnessFile(t, workspace, "ignored.go", "package ignored\n")
+	ignoredLeafErr := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if ignoredLeafErr == nil || !strings.Contains(ignoredLeafErr.Error(), "ignored.go") {
+		t.Fatalf("ignored Go leaf beside collapsed directory was not detected: %v", ignoredLeafErr)
+	}
+	if err := os.Remove(filepath.Join(workspace, "ignored.go")); err != nil {
+		t.Fatal(err)
+	}
 	writeWorkflowHarnessFile(t, workspace, ".gsd/runtime/state.json", "{}\n")
 	writeWorkflowHarnessFile(t, workspace, "docs/ignored.md", "# Ignored prose\n")
 	writeWorkflowHarnessFile(t, workspace, ".backlogit/.locks/.163-S.lock", "pid=163\n")
@@ -1393,7 +1422,7 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	mustWorkflowGit(t, workspace, "add", "-f", trackedCheckpoint)
 	mustWorkflowGit(t, workspace, "commit", "-qm", "track checkpoint fixture")
 	writeWorkflowHarnessFile(t, workspace, trackedCheckpoint, "{\"state\":\"foreign\"}\n")
-	err := validateWorkflowPrePRReusePrerequisites(
+	err = validateWorkflowPrePRReusePrerequisites(
 		context.Background(), workspace, false, "",
 	)
 	if err == nil || !strings.Contains(err.Error(), trackedCheckpoint) {

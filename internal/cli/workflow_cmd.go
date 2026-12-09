@@ -3295,9 +3295,10 @@ func validateWorkflowPrePRReusePrerequisites(
 		paths = append(paths, string(record[3:]))
 	}
 	for _, record := range bytes.Split(ignored, []byte{0}) {
-		if len(record) > 0 {
-			paths = append(paths, string(record))
+		if len(record) == 0 || record[len(record)-1] == '/' {
+			continue
 		}
+		paths = append(paths, string(record))
 	}
 	for _, rawPath := range paths {
 		rel, err := normalizeWorkflowOwnedPath(rawPath)
