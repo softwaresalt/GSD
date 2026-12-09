@@ -718,18 +718,18 @@ func TestDockerGuestSetupCancellationCleansCreatedResources(t *testing.T) {
 				if operation == "volume" && len(spec.Argv) > 2 {
 					operation = "volume-" + spec.Argv[2]
 				}
-				switch {
-				case operation == tc.cancelCommand:
+				switch operation {
+				case tc.cancelCommand:
 					cancelExecution()
 					return ops.ExecResult{}, context.Canceled
-				case operation == "create":
+				case "create":
 					if !tc.omitCreateID {
 						return ops.ExecResult{Stdout: []byte("container-id\n")}, nil
 					}
-				case operation == "rm":
+				case "rm":
 					containerCleanups++
 					assertFreshGuestCleanupContext(t, ctx)
-				case operation == "volume-rm":
+				case "volume-rm":
 					volumeCleanups++
 					assertFreshGuestCleanupContext(t, ctx)
 				}
