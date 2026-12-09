@@ -1354,7 +1354,7 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 			".backlogit/stash.jsonl\n.backlogit/queue/*.md\n")
 	mustWorkflowGit(t, workspace, "add", ".gitignore")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "ignore generated and prose paths")
-	const collapsedIgnoredDir = ".bin/tmp/reuse-prerequisite/001/"
+	const collapsedIgnoredDir = ".bin/reuse-prerequisite/001/"
 	writeWorkflowHarnessFile(t, workspace, collapsedIgnoredDir+"artifact.txt", "no code\n")
 	mustWorkflowGit(t, workspace, "init", "-q", filepath.FromSlash(collapsedIgnoredDir))
 	ignoredOutput, err := workflowGitOutputBytes(
@@ -1390,31 +1390,34 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 		"node_modules/example/index.ts",
 		"export const dependency = true\n",
 	)
-	writeWorkflowHarnessFile(
-		t,
-		workspace,
-		".bin/bun-cache/.npm/example/index.ts",
-		"export const cachedDependency = true\n",
-	)
-	writeWorkflowHarnessFile(
-		t,
-		workspace,
-		".bin/bun-cache/.npm/example/tool",
-		"#!/usr/bin/env node\n",
-	)
-	writeWorkflowHarnessFile(
-		t,
-		workspace,
-		".bin/mcp/install.ps1",
-		"Write-Output 'managed MCP runtime'\n",
-	)
-	for _, rel := range []string{
-		".bin/bun-cache/.npm/example/index.ts",
-		".bin/bun-cache/.npm/example/tool",
-		".bin/mcp/install.ps1",
+	for _, managedDir := range []string{"bun-cache", "mcp", "mingit", "py", "tmp"} {
+		managedDir := managedDir
+		t.Run("ManagedBin/"+managedDir, func(t *testing.T) {
+			source := ".bin/" + managedDir + "/nested/runtime.go"
+			script := ".bin/" + managedDir + "/nested/install.ps1"
+			writeWorkflowHarnessFile(t, workspace, source, "package runtime\n")
+			writeWorkflowHarnessFile(t, workspace, script, "Write-Output 'managed runtime'\n")
+			for _, rel := range []string{".bin/" + managedDir, source, script} {
+				if isWorkflowIgnoredSourceSniffPath(rel) {
+					t.Fatalf("managed runtime path %s entered source-sniff traversal", rel)
+				}
+			}
+			if err := validateWorkflowPrePRReusePrerequisites(
+				context.Background(), workspace, false, "",
+			); err != nil {
+				t.Fatalf("managed runtime directory %s blocked reuse: %v", managedDir, err)
+			}
+		})
+	}
+	for _, excluded := range []string{
+		".bin/bun-cache/**",
+		".bin/mcp/**",
+		".bin/mingit/**",
+		".bin/py/**",
+		".bin/tmp/**",
 	} {
-		if isWorkflowIgnoredSourceSniffPath(rel) {
-			t.Fatalf("managed runtime path %s entered source-sniff traversal", rel)
+		if !slices.Contains(workflowIgnoredUntrackedPathspecs(), ":(glob,exclude)"+excluded) {
+			t.Fatalf("managed runtime subtree %s is not excluded from ignored-path enumeration", excluded)
 		}
 	}
 	if err := validateWorkflowPrePRReusePrerequisites(
@@ -1423,19 +1426,20 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 		t.Fatalf("binary, package cache, secret, or data hidden under ignored .bin blocked reuse: %v", err)
 	}
 	for _, fixture := range []struct {
+		name    string
 		rel     string
 		content string
 	}{
-		{rel: ".bin/hidden.go", content: "package hidden\n"},
-		{rel: ".bin/install.ps1", content: "Write-Output 'operator source'\n"},
-		{rel: ".bin/helper", content: "#!/usr/bin/env sh\nexit 0\n"},
-		{rel: "bin/hidden.py", content: "print('hidden')\n"},
-		{rel: "build/generated.rs", content: "fn main() {}\n"},
-		{rel: "vendor/hidden.ts", content: "export const hidden = true\n"},
-		{rel: "cache/helper", content: "#!/bin/sh\nexit 0\n"},
-		{rel: ".gsd/cache/hidden.go", content: "package hidden\n"},
+		{name: "DirectBinGo", rel: ".bin/hidden.go", content: "package hidden\n"},
+		{name: "DirectBinInstallScript", rel: ".bin/install.ps1", content: "Write-Output 'operator source'\n"},
+		{name: "DirectBinInjectedScript", rel: ".bin/helper", content: "#!/usr/bin/env sh\nexit 0\n"},
+		{name: "GenericBin", rel: "bin/hidden.py", content: "print('hidden')\n"},
+		{name: "Build", rel: "build/generated.rs", content: "fn main() {}\n"},
+		{name: "Vendor", rel: "vendor/hidden.ts", content: "export const hidden = true\n"},
+		{name: "Cache", rel: "cache/helper", content: "#!/bin/sh\nexit 0\n"},
+		{name: "GSDCache", rel: ".gsd/cache/hidden.go", content: "package hidden\n"},
 	} {
-		t.Run(filepath.ToSlash(fixture.rel), func(t *testing.T) {
+		t.Run(fixture.name, func(t *testing.T) {
 			writeWorkflowHarnessFile(t, workspace, fixture.rel, fixture.content)
 			err := validateWorkflowPrePRReusePrerequisites(
 				context.Background(), workspace, false, "",

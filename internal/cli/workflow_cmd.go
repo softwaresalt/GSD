@@ -3494,6 +3494,9 @@ func workflowIgnoredUntrackedPathspecs() []string {
 		":(glob,exclude)**/.gsd/state/**",
 		":(glob,exclude).bin/bun-cache/**",
 		":(glob,exclude).bin/mcp/**",
+		":(glob,exclude).bin/mingit/**",
+		":(glob,exclude).bin/py/**",
+		":(glob,exclude).bin/tmp/**",
 		":(glob,exclude)**/node_modules/**",
 		":(glob,exclude)**/.yarn/**",
 		":(glob,exclude)**/.pnpm-store/**",
@@ -3958,7 +3961,13 @@ func isWorkflowIgnoredSourceSniffPath(rel string) bool {
 func isWorkflowManagedBinRuntimePath(rel string) bool {
 	rel = strings.Trim(filepath.ToSlash(rel), "/")
 	lower := strings.ToLower(rel)
-	return lower == ".bin/mcp" || strings.HasPrefix(lower, ".bin/mcp/")
+	for _, dir := range []string{"bun-cache", "mcp", "mingit", "py", "tmp"} {
+		root := ".bin/" + dir
+		if lower == root || strings.HasPrefix(lower, root+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func workflowPathHasIgnoredDependencyOrVCSMetadata(rel string) bool {
