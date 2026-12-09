@@ -22,7 +22,10 @@ import (
 
 var goVersionPattern = regexp.MustCompile(`\bgo(1\.[0-9]+(?:\.[0-9]+)?)\b`)
 
-const defaultSerializedDaemonPattern = "^(TestLiveDaemon|TestKBDBDirectMCPStdioConformance)"
+const (
+	defaultGoTestTimeout           = "-timeout=20m"
+	defaultSerializedDaemonPattern = "^(TestLiveDaemon|TestKBDBDirectMCPStdioConformance)"
+)
 
 type GolangAdapter struct{}
 
@@ -143,7 +146,7 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 	}
 
 	var combined GoTestFailureSummary
-	phase1Flags := goTestPhaseOneFlags(flags)
+	phase1Flags := goTestWithDefaultTimeout(goTestPhaseOneFlags(flags))
 	if len(impacted) > 0 {
 		argv := append([]string{"go", "test"}, phase1Flags...)
 		argv = append(argv, "-json", "-count=1", "-skip", pattern)
@@ -165,7 +168,7 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 		}
 	}
 
-	argv := append([]string{"go", "test"}, goTestPhaseTwoFlags(flags)...)
+	argv := append([]string{"go", "test"}, goTestWithDefaultTimeout(goTestPhaseTwoFlags(flags))...)
 	argv = append(argv, "-json", "-p", "1", "-count=1", "-run", pattern, "./...")
 	summary, err := runGoTestJSON(ctx, runner, target, req.WorkspaceRoot, argv)
 	combined = mergeGoTestFailureSummary(combined, summary)
@@ -196,6 +199,16 @@ func goTestPhaseTwoFlags(flags []string) []string {
 		}
 	}
 	return out
+}
+
+func goTestWithDefaultTimeout(flags []string) []string {
+	out := slices.Clone(flags)
+	for _, flag := range flags {
+		if flag == "-timeout" || strings.HasPrefix(flag, "-timeout=") {
+			return out
+		}
+	}
+	return append(out, defaultGoTestTimeout)
 }
 
 // ParseGoTestJSON parses LF-delimited go test -json output.
@@ -244,7 +257,7 @@ func RunIsolatedPackageRetry(ctx context.Context, runner GuestRunner, target Ada
 	if pattern == "" {
 		pattern = defaultSerializedDaemonPattern
 	}
-	argv := append([]string{"go", "test"}, flags...)
+	argv := append([]string{"go", "test"}, goTestWithDefaultTimeout(flags)...)
 	selectionFlag := "-skip"
 	if len(serializedDaemon) > 0 && serializedDaemon[0] {
 		selectionFlag = "-run"

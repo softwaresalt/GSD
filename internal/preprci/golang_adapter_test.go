@@ -121,8 +121,8 @@ func TestGolangAdapterHonorsIsolatedFullMode(t *testing.T) {
 				t.Fatalf("report=%#v err=%v", report, err)
 			}
 			pattern := defaultSerializedDaemonPattern
-			wantStandard := []string{"go", "test", "-race", "-p", "2", "-json", "-count=1", "-skip", pattern, tc.wantPackage}
-			wantDaemon := []string{"go", "test", "-race", "-json", "-p", "1", "-count=1", "-run", pattern, "./..."}
+			wantStandard := []string{"go", "test", "-race", "-p", "2", "-timeout=20m", "-json", "-count=1", "-skip", pattern, tc.wantPackage}
+			wantDaemon := []string{"go", "test", "-race", "-timeout=20m", "-json", "-p", "1", "-count=1", "-run", pattern, "./..."}
 			if len(guest.specs) != 2 {
 				t.Fatalf("expected standard and serialized invocations, got %#v", guest.specs)
 			}
@@ -155,10 +155,10 @@ func TestGolangAdapterSelective(t *testing.T) {
 		if len(runner.specs) != 3 {
 			t.Fatalf("expected impacted, zero-edge, and serialized invocations, got %#v", runner.specs)
 		}
-		if !slices.Equal(runner.specs[0].Argv, []string{"go", "test", "-race", "-p", "2", "-json", "-count=1", "-skip", req.SerializedDaemonPattern, "./internal/changed"}) {
+		if !slices.Equal(runner.specs[0].Argv, []string{"go", "test", "-race", "-p", "2", "-timeout=20m", "-json", "-count=1", "-skip", req.SerializedDaemonPattern, "./internal/changed"}) {
 			t.Fatalf("unexpected impacted argv: %#v", runner.specs[0].Argv)
 		}
-		if !slices.Equal(runner.specs[1].Argv, []string{"go", "test", "-race", "-p", "2", "-json", "-skip", req.SerializedDaemonPattern, "./internal/untouched"}) {
+		if !slices.Equal(runner.specs[1].Argv, []string{"go", "test", "-race", "-p", "2", "-timeout=20m", "-json", "-skip", req.SerializedDaemonPattern, "./internal/untouched"}) {
 			t.Fatalf("unexpected zero-edge argv: %#v", runner.specs[1].Argv)
 		}
 	})
@@ -181,8 +181,8 @@ func TestGolangAdapterSelective(t *testing.T) {
 				if _, err := RunTwoPhaseGoTests(context.Background(), runner, AdapterTarget{ModuleRootRel: "."}, req, tc.flags); err != nil {
 					t.Fatal(err)
 				}
-				wantPhase1 := append(slices.Clone(tc.want), "-json", "-count=1", "-skip", req.SerializedDaemonPattern, "./internal/changed")
-				wantDaemon := []string{"go", "test", "-race", "-json", "-p", "1", "-count=1", "-run", req.SerializedDaemonPattern, "./..."}
+				wantPhase1 := append(slices.Clone(tc.want), "-timeout=20m", "-json", "-count=1", "-skip", req.SerializedDaemonPattern, "./internal/changed")
+				wantDaemon := []string{"go", "test", "-race", "-timeout=20m", "-json", "-p", "1", "-count=1", "-run", req.SerializedDaemonPattern, "./..."}
 				if len(runner.specs) != 2 {
 					t.Fatalf("expected phase 1 and daemon invocations, got %#v", runner.specs)
 				}
@@ -191,6 +191,40 @@ func TestGolangAdapterSelective(t *testing.T) {
 				}
 				if !slices.Equal(runner.specs[1].Argv, wantDaemon) {
 					t.Fatalf("daemon lane must contain only -p 1: got %#v want %#v", runner.specs[1].Argv, wantDaemon)
+				}
+			})
+		}
+	})
+	t.Run("ExplicitTimeout", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			flags []string
+		}{
+			{name: "separate", flags: []string{"-race", "-timeout", "7m"}},
+			{name: "equals", flags: []string{"-race", "-timeout=7m"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				runner := &recordingGuest{}
+				req := CheckRequest{
+					WorkspaceRoot:           t.TempDir(),
+					ImpactedTests:           []string{"./internal/changed"},
+					SerializedDaemonPattern: "daemon-pattern",
+				}
+				if _, err := RunTwoPhaseGoTests(context.Background(), runner, AdapterTarget{ModuleRootRel: "."}, req, tc.flags); err != nil {
+					t.Fatal(err)
+				}
+				wantPhase1 := append([]string{"go", "test"}, tc.flags...)
+				wantPhase1 = append(wantPhase1, "-p", "2", "-json", "-count=1", "-skip", req.SerializedDaemonPattern, "./internal/changed")
+				wantDaemon := append([]string{"go", "test"}, tc.flags...)
+				wantDaemon = append(wantDaemon, "-json", "-p", "1", "-count=1", "-run", req.SerializedDaemonPattern, "./...")
+				if len(runner.specs) != 2 {
+					t.Fatalf("expected phase 1 and daemon invocations, got %#v", runner.specs)
+				}
+				if !slices.Equal(runner.specs[0].Argv, wantPhase1) {
+					t.Fatalf("phase 1 lost explicit timeout: got %#v want %#v", runner.specs[0].Argv, wantPhase1)
+				}
+				if !slices.Equal(runner.specs[1].Argv, wantDaemon) {
+					t.Fatalf("daemon lane lost explicit timeout: got %#v want %#v", runner.specs[1].Argv, wantDaemon)
 				}
 			})
 		}
@@ -211,7 +245,7 @@ func TestGolangAdapterSelective(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"go", "test", "-p", "2", "-json", "-count=1", "-skip", req.SerializedDaemonPattern, "./..."}
+		want := []string{"go", "test", "-p", "2", "-timeout=20m", "-json", "-count=1", "-skip", req.SerializedDaemonPattern, "./..."}
 		if len(runner.specs) != 2 || !slices.Equal(runner.specs[0].Argv, want) {
 			t.Fatalf("full-suite fallback argv=%#v want %#v", runner.specs, want)
 		}
@@ -269,12 +303,39 @@ func TestGolangAdapterSelective(t *testing.T) {
 				if selectionFlag == "" {
 					selectionFlag = "-skip"
 				}
-				want := []string{"go", "test", "-race", "-json", "-p", "1", "-count=1", selectionFlag, pattern, "./internal/flake"}
+				want := []string{"go", "test", "-race", "-timeout=20m", "-json", "-p", "1", "-count=1", selectionFlag, pattern, "./internal/flake"}
 				if len(runner.specs) != 1 || !slices.Equal(runner.specs[0].Argv, want) {
 					t.Fatalf("retry must preserve the failing lane flags: got %#v want %#v", runner.specs, want)
 				}
 			})
 		}
+		t.Run("ExplicitTimeout", func(t *testing.T) {
+			for _, flags := range [][]string{
+				{"-race", "-timeout", "7m"},
+				{"-race", "-timeout=7m"},
+			} {
+				runner := &recordingGuest{}
+				req := CheckRequest{
+					WorkspaceRoot:           t.TempDir(),
+					SerializedDaemonPattern: pattern,
+				}
+				if _, err := RunIsolatedPackageRetry(
+					context.Background(),
+					runner,
+					AdapterTarget{ModuleRootRel: "."},
+					req,
+					"./internal/flake",
+					flags,
+				); err != nil {
+					t.Fatal(err)
+				}
+				want := append([]string{"go", "test"}, flags...)
+				want = append(want, "-json", "-p", "1", "-count=1", "-skip", pattern, "./internal/flake")
+				if len(runner.specs) != 1 || !slices.Equal(runner.specs[0].Argv, want) {
+					t.Fatalf("retry replaced explicit timeout: got %#v want %#v", runner.specs, want)
+				}
+			}
+		})
 	})
 }
 
@@ -289,8 +350,8 @@ func TestSerializedDaemonLane(t *testing.T) {
 		t.Fatal(err)
 	}
 	defaultPattern := "^(TestLiveDaemon|TestKBDBDirectMCPStdioConformance)"
-	wantStandard := []string{"go", "test", "-race", "-p", "2", "-json", "-count=1", "-skip", defaultPattern, "./..."}
-	wantDaemon := []string{"go", "test", "-race", "-json", "-p", "1", "-count=1", "-run", defaultPattern, "./..."}
+	wantStandard := []string{"go", "test", "-race", "-p", "2", "-timeout=20m", "-json", "-count=1", "-skip", defaultPattern, "./..."}
+	wantDaemon := []string{"go", "test", "-race", "-timeout=20m", "-json", "-p", "1", "-count=1", "-run", defaultPattern, "./..."}
 	if len(runner.specs) != 2 {
 		t.Fatalf("expected standard and serialized invocations, got %#v", runner.specs)
 	}
