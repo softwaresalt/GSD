@@ -1695,6 +1695,78 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	}
 }
 
+func TestWorkflowPrePRReusePrerequisitesRootIgnoredRuntimeArtifacts(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(
+		t,
+		workspace,
+		".gitignore",
+		"*.exe\n*.exe~\n*.dll\n*.so\n*.dylib\n*.test\n*.out\n*.zip\n",
+	)
+	writeWorkflowHarnessFile(t, workspace, "internal/feature.go", "package feature\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+	for _, rel := range []string{
+		"gsd.exe",
+		"runner.exe~",
+		"helper.dll",
+		"helper.so",
+		"helper.dylib",
+		"runner.test",
+		"coverage.out",
+		"gsd.zip",
+	} {
+		t.Run(rel, func(t *testing.T) {
+			writeWorkflowHarnessFile(t, workspace, rel, "runtime artifact\n")
+			t.Cleanup(func() {
+				if err := os.Remove(filepath.Join(workspace, rel)); err != nil {
+					t.Errorf("remove runtime artifact: %v", err)
+				}
+			})
+			if err := validateWorkflowPrePRReusePrerequisites(
+				context.Background(), workspace, false, "",
+			); err != nil {
+				t.Fatalf("root ignored runtime artifact blocked reuse: %v", err)
+			}
+		})
+	}
+
+	t.Run("nested suspicious executable", func(t *testing.T) {
+		const rel = "build/tool.exe"
+		writeWorkflowHarnessFile(t, workspace, rel, "#!/bin/sh\nexit 0\n")
+		t.Cleanup(func() {
+			if err := os.RemoveAll(filepath.Join(workspace, "build")); err != nil {
+				t.Errorf("remove build fixture: %v", err)
+			}
+		})
+		err := validateWorkflowPrePRReusePrerequisites(
+			context.Background(), workspace, false, "",
+		)
+		if err == nil || !strings.Contains(err.Error(), rel) {
+			t.Fatalf("nested suspicious executable was not detected: %v", err)
+		}
+	})
+
+	t.Run("tracked root executable", func(t *testing.T) {
+		const rel = "tracked.exe"
+		writeWorkflowHarnessFile(t, workspace, rel, "baseline\n")
+		mustWorkflowGit(t, workspace, "add", "-f", rel)
+		mustWorkflowGit(t, workspace, "commit", "-qm", "track root executable")
+		writeWorkflowHarnessFile(t, workspace, rel, "changed\n")
+		err := validateWorkflowPrePRReusePrerequisites(
+			context.Background(), workspace, false, "",
+		)
+		if err == nil || err.Error() != "code-relevant working tree is dirty: "+rel {
+			t.Fatalf("tracked root executable change was not detected: %v", err)
+		}
+		mustWorkflowGit(t, workspace, "checkout", "--", rel)
+	})
+}
+
 func TestWorkflowPrePRReusePrerequisitesIgnoresLocalEnvSecrets(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")

@@ -3393,6 +3393,13 @@ func validateWorkflowPrePRReusePrerequisites(
 		if err != nil {
 			return fmt.Errorf("check ignored untracked path: %w", err)
 		}
+		rootRuntimeArtifact, err := isWorkflowRootIgnoredRuntimeArtifact(workspace, rel)
+		if err != nil {
+			return fmt.Errorf("check ignored untracked root artifact: %w", err)
+		}
+		if rootRuntimeArtifact {
+			return nil
+		}
 		if isWorkflowIgnoredSourceSniffPath(rel) {
 			return inspectWorkflowIgnoredSourceMarker(workspace, rel)
 		}
@@ -3940,6 +3947,35 @@ func workflowPathHasSegment(rel, segment string) bool {
 		}
 	}
 	return false
+}
+
+func isWorkflowRootIgnoredRuntimeArtifact(workspace, rel string) (bool, error) {
+	rel = strings.Trim(filepath.ToSlash(rel), "/")
+	if rel == "" || strings.Contains(rel, "/") {
+		return false, nil
+	}
+	lower := strings.ToLower(rel)
+	knownArtifact := false
+	for _, suffix := range []string{
+		".exe", ".exe~", ".dll", ".so", ".dylib", ".test", ".out", ".zip",
+	} {
+		if strings.HasSuffix(lower, suffix) {
+			knownArtifact = true
+			break
+		}
+	}
+	if !knownArtifact {
+		return false, nil
+	}
+	abs, err := ops.ResolveContainedPath(workspace, rel)
+	if err != nil {
+		return false, fmt.Errorf("resolve %s: %w", rel, err)
+	}
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return false, fmt.Errorf("inspect %s: %w", rel, err)
+	}
+	return info.Mode().IsRegular(), nil
 }
 
 func isWorkflowEditorLocalArtifact(rel string) bool {
