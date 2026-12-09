@@ -3736,22 +3736,9 @@ func runWorkflowPrePRFastHygiene(ctx context.Context, workspace, head, mergeBase
 	if !generic.Pass {
 		return fmt.Errorf("fast pre-PR hygiene failed: %s", strings.Join(generic.Errors, "; "))
 	}
-	rawPaths, err := workflowGitOutputBytes(
-		ctx, workspace, "ls-tree", "-r", "-z", "--name-only", head,
-	)
+	paths, err := workflowPrePRFastHygienePaths(ctx, workspace, mergeBase, head)
 	if err != nil {
 		return fmt.Errorf("list fast pre-PR hygiene paths: %w", err)
-	}
-	paths := make([]string, 0)
-	for _, raw := range bytes.Split(rawPaths, []byte{0}) {
-		if len(raw) == 0 {
-			continue
-		}
-		rel, err := normalizeWorkflowOwnedPath(string(raw))
-		if err != nil {
-			return fmt.Errorf("list fast pre-PR hygiene paths: %w", err)
-		}
-		paths = append(paths, rel)
 	}
 	report, err := gates.EvaluateLineEndingPreflightContext(ctx, workspace, paths)
 	if err != nil {
@@ -3768,6 +3755,34 @@ func runWorkflowPrePRFastHygiene(ctx context.Context, workspace, head, mergeBase
 		)
 	}
 	return nil
+}
+
+func workflowPrePRFastHygienePaths(ctx context.Context, workspace, mergeBase, head string) ([]string, error) {
+	rawPaths, err := workflowGitOutputBytes(
+		ctx,
+		workspace,
+		"diff",
+		"--name-only",
+		"--diff-filter=ACMRT",
+		"-z",
+		mergeBase+"..."+head,
+		"--",
+	)
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0)
+	for _, raw := range bytes.Split(rawPaths, []byte{0}) {
+		if len(raw) == 0 {
+			continue
+		}
+		rel, err := normalizeWorkflowOwnedPath(string(raw))
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, rel)
+	}
+	return uniqueWorkflowStrings(paths), nil
 }
 
 const workflowVerifyWorkspaceOutputLimit = 16 << 10

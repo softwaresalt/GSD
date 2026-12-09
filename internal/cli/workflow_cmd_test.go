@@ -2113,14 +2113,27 @@ func TestWorkflowPrePRTreeSHAReceiptReuseFastHygiene(t *testing.T) {
 	mustWorkflowGit(t, workspace, "init", "-q")
 	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
 	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
-	writeWorkflowHarnessFile(t, workspace, "README.md", "# First\n\n# Unchanged baseline defect\n")
+	writeWorkflowHarnessFile(t, workspace, "README.md", "# Baseline missing EOF newline")
+	writeWorkflowHarnessFile(t, workspace, "docs/deleted.txt", "delete me\n")
 	mustWorkflowGit(t, workspace, "add", ".")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
 	mergeBase := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
 
 	writeWorkflowHarnessFile(t, workspace, "docs/changed.md", "# Valid change\n")
+	if err := os.Remove(filepath.Join(workspace, "docs", "deleted.txt")); err != nil {
+		t.Fatal(err)
+	}
 	mustWorkflowGit(t, workspace, "add", ".")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "valid markdown change")
+	paths, err := workflowPrePRFastHygienePaths(
+		context.Background(), workspace, mergeBase, "HEAD",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(paths, []string{"docs/changed.md"}) {
+		t.Fatalf("fast hygiene paths = %q, want changed non-deleted path only", paths)
+	}
 	if err := runWorkflowPrePRFastHygiene(
 		context.Background(), workspace, "HEAD", mergeBase,
 	); err != nil {
@@ -2131,7 +2144,7 @@ func TestWorkflowPrePRTreeSHAReceiptReuseFastHygiene(t *testing.T) {
 	}
 
 	verifyExit = 1
-	err := runWorkflowPrePRFastHygiene(
+	err = runWorkflowPrePRFastHygiene(
 		context.Background(), workspace, "HEAD", mergeBase,
 	)
 	if err == nil || !strings.Contains(err.Error(), "verify-workspace failed (exit 1)") {
@@ -2142,6 +2155,17 @@ func TestWorkflowPrePRTreeSHAReceiptReuseFastHygiene(t *testing.T) {
 	}
 	verifyExit = 0
 
+	writeWorkflowHarnessFile(t, workspace, "docs/bad-eof.txt", "missing EOF newline")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "invalid line ending change")
+	err = runWorkflowPrePRFastHygiene(
+		context.Background(), workspace, "HEAD", mergeBase,
+	)
+	if err == nil || !strings.Contains(err.Error(), "missing_eof_newline=1") {
+		t.Fatalf("changed missing-EOF file did not block hygiene: %v", err)
+	}
+
+	writeWorkflowHarnessFile(t, workspace, "docs/bad-eof.txt", "fixed EOF newline\n")
 	writeWorkflowHarnessFile(t, workspace, "docs/changed.md", "# First\n\n# Changed markdown defect\n")
 	mustWorkflowGit(t, workspace, "add", ".")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "invalid markdown change")
@@ -2150,8 +2174,8 @@ func TestWorkflowPrePRTreeSHAReceiptReuseFastHygiene(t *testing.T) {
 	); err == nil {
 		t.Fatal("changed Markdown was not examined by fast hygiene")
 	}
-	if verifyCalls != 3 {
-		t.Fatalf("verify-workspace calls = %d, want 3", verifyCalls)
+	if verifyCalls != 4 {
+		t.Fatalf("verify-workspace calls = %d, want 4", verifyCalls)
 	}
 }
 
