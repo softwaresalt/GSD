@@ -3284,7 +3284,8 @@ func validateWorkflowPrePRReusePrerequisites(
 	if err != nil {
 		return fmt.Errorf("resolve code-relevant prose roots: %w", err)
 	}
-	paths := make([]string, 0)
+	trackedPaths := make([]string, 0)
+	untrackedPaths := make([]string, 0)
 	for _, record := range bytes.Split(raw, []byte{0}) {
 		if len(record) == 0 {
 			continue
@@ -3292,15 +3293,20 @@ func validateWorkflowPrePRReusePrerequisites(
 		if len(record) < 4 || record[2] != ' ' {
 			return errors.New("check code-relevant working tree: malformed git status record")
 		}
-		paths = append(paths, string(record[3:]))
+		if string(record[:2]) == "??" {
+			untrackedPaths = append(untrackedPaths, string(record[3:]))
+		} else {
+			trackedPaths = append(trackedPaths, string(record[3:]))
+		}
 	}
+	ignoredPaths := make([]string, 0)
 	for _, record := range bytes.Split(ignored, []byte{0}) {
 		if len(record) == 0 || record[len(record)-1] == '/' {
 			continue
 		}
-		paths = append(paths, string(record))
+		ignoredPaths = append(ignoredPaths, string(record))
 	}
-	for _, rawPath := range paths {
+	checkPath := func(rawPath string, allowIgnoredRuntime bool) error {
 		rel, err := normalizeWorkflowOwnedPath(rawPath)
 		if err != nil {
 			return fmt.Errorf("check code-relevant working tree: %w", err)
@@ -3309,8 +3315,26 @@ func validateWorkflowPrePRReusePrerequisites(
 		if err != nil {
 			return fmt.Errorf("check code-relevant working tree: %w", err)
 		}
-		if !isWorkflowCodeTreeExcludedPath(roots, rel, mode) {
+		if !isWorkflowCodeTreeExcludedPathWithRuntime(
+			roots, rel, mode, allowIgnoredRuntime,
+		) {
 			return fmt.Errorf("code-relevant working tree is dirty: %s", rel)
+		}
+		return nil
+	}
+	for _, rawPath := range trackedPaths {
+		if err := checkPath(rawPath, false); err != nil {
+			return err
+		}
+	}
+	for _, rawPath := range ignoredPaths {
+		if err := checkPath(rawPath, true); err != nil {
+			return err
+		}
+	}
+	for _, rawPath := range untrackedPaths {
+		if err := checkPath(rawPath, true); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -3337,7 +3361,14 @@ func workflowIgnoredUntrackedPathspecs() []string {
 		"BUILD", "BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel", "*.mk", "*.lock",
 		"*.json", "*.yaml", "*.yml", "*.toml", "*.xml", "*.ini", "*.cfg", "*.conf",
 		"*.tmpl", ".env", ".env.*", ".envrc", ".npmrc", ".yarnrc", ".editorconfig",
-		".github", "templates", "schemas", "AGENTS.md", ".backlog", ".backlogit", ".gsd",
+		".copilot", ".github", "templates", "schemas", "AGENTS.md",
+		".backlog", ".backlogit", ".gsd", ".worktrees",
+		":(glob,exclude).copilot/**",
+		":(glob,exclude).github/copilot/**",
+		":(glob,exclude).vscode/mcp.json",
+		":(glob,exclude).cursor/mcp.json",
+		":(glob,exclude).claude/mcp.json",
+		":(glob,exclude).worktrees/**",
 		":(glob,exclude)**/.*.lock",
 		":(glob,exclude)**/.proof-scratch/**",
 		":(glob,exclude).backlogit/.locks/**",
@@ -3347,9 +3378,22 @@ func workflowIgnoredUntrackedPathspecs() []string {
 		":(glob,exclude).backlogit/*.db",
 		":(glob,exclude).backlogit/*.db-shm",
 		":(glob,exclude).backlogit/*.db-wal",
+		":(glob,exclude).gsd/staging/**",
+		":(glob,exclude).gsd/metrics/**",
+		":(glob,exclude).gsd/test-graphs/**",
 		":(glob,exclude)**/.gsd/runtime/**",
 		":(glob,exclude)**/.gsd/gates/**",
 		":(glob,exclude)**/.gsd/cache/**",
+		":(glob,exclude).gsd/gsd",
+		":(glob,exclude).gsd/gsd.exe",
+		":(glob,exclude).gsd/*.exe",
+		":(glob,exclude).gsd/*.old",
+		":(glob,exclude).gsd/*.bak",
+		":(glob,exclude).gsd/*.zip",
+		":(glob,exclude).gsd/SHA256SUMS",
+		":(glob,exclude).gsd/runtime-manifest.json",
+		":(glob,exclude).gsd/activation-intent.json",
+		":(glob,exclude).gsd/worktree-baseline.json",
 		":(glob,exclude)**/.gsd/logs/**",
 		":(glob,exclude)**/.gsd/sessions/**",
 		":(glob,exclude)**/.gsd/state/**",
@@ -3707,12 +3751,53 @@ func isWorkflowPureProsePath(roots ops.ReviewProseRootConfig, rel, mode string) 
 func isWorkflowCodeTreeExcludedPath(
 	roots ops.ReviewProseRootConfig, rel, mode string,
 ) bool {
-	lower := strings.ToLower(filepath.ToSlash(rel))
-	if strings.HasPrefix(lower, ".gsd/runtime/") ||
-		strings.HasPrefix(lower, ".gsd/gates/") {
+	return isWorkflowCodeTreeExcludedPathWithRuntime(roots, rel, mode, true)
+}
+
+func isWorkflowCodeTreeExcludedPathWithRuntime(
+	roots ops.ReviewProseRootConfig, rel, mode string, ignoredUntracked bool,
+) bool {
+	if ignoredUntracked && isWorkflowIgnoredRuntimePath(rel) {
 		return true
 	}
 	return isWorkflowPureProsePath(roots, rel, mode)
+}
+
+func isWorkflowIgnoredRuntimePath(rel string) bool {
+	rel = filepath.ToSlash(rel)
+	lower := strings.ToLower(rel)
+	if rel == ".copilot/kbdb-mcp-shim.cjs" {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(lower, ".copilot/"),
+		strings.HasPrefix(lower, ".github/copilot/"),
+		lower == ".vscode/mcp.json",
+		lower == ".cursor/mcp.json",
+		lower == ".claude/mcp.json",
+		strings.HasPrefix(lower, ".worktrees/"),
+		strings.HasPrefix(lower, ".gsd/staging/"),
+		strings.HasPrefix(lower, ".gsd/metrics/"),
+		strings.HasPrefix(lower, ".gsd/test-graphs/"),
+		strings.HasPrefix(lower, ".gsd/runtime/"),
+		strings.HasPrefix(lower, ".gsd/gates/"),
+		strings.HasPrefix(lower, ".gsd/cache/"),
+		strings.HasPrefix(lower, ".gsd/logs/"),
+		strings.HasPrefix(lower, ".gsd/sessions/"),
+		strings.HasPrefix(lower, ".gsd/state/"),
+		lower == ".gsd/gsd",
+		lower == ".gsd/gsd.exe",
+		lower == ".gsd/sha256sums",
+		lower == ".gsd/runtime-manifest.json",
+		lower == ".gsd/activation-intent.json",
+		lower == ".gsd/worktree-baseline.json":
+		return true
+	}
+	if !strings.HasPrefix(lower, ".gsd/") || strings.Contains(strings.TrimPrefix(lower, ".gsd/"), "/") {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(lower))
+	return ext == ".exe" || ext == ".old" || ext == ".bak" || ext == ".zip"
 }
 
 func workflowWorkingTreePathMode(workspace, rel string) (string, error) {

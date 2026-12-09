@@ -1332,7 +1332,9 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	}
 
 	writeWorkflowHarnessFile(t, workspace, ".gitignore",
-		".gsd/runtime/\n.gsd/config.yaml\n.proof-scratch/\n.bin/\n"+
+		"!/.copilot/\n/.copilot/*\n!/.copilot/kbdb-mcp-shim.cjs\n"+
+			".github/copilot/\n.vscode/mcp.json\n.cursor/mcp.json\n.claude/mcp.json\n.worktrees/\n"+
+			".gsd/runtime/\n.gsd/config.yaml\n.proof-scratch/\n.bin/\n"+
 			"ignored.go\nignored.py\nignored.ts\nignored.rs\nCargo.lock\ndocs/ignored.md\n"+
 			"**/.*.lock\n"+
 			".backlogit/.locks/\n.backlogit/checkpoints/\n.backlogit/hooks_queue.jsonl\n"+
@@ -1458,16 +1460,41 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 			}
 		})
 	}
-	writeWorkflowHarnessFile(t, workspace, ".gsd/config.yaml", "backlog:\n  directory: .backlogit\n")
-	err = validateWorkflowPrePRReusePrerequisites(
-		context.Background(), workspace, false, "",
-	)
-	if err == nil {
-		t.Fatal("ignored untracked harness config was accepted")
-	}
-	if strings.Contains(err.Error(), "exec output exceeds limit") ||
-		!strings.Contains(err.Error(), ".gsd/config.yaml") {
-		t.Fatalf("ignored harness config was not detected without enumerating scratch: %v", err)
+	for _, tc := range []struct {
+		name      string
+		path      string
+		content   string
+		wantDirty bool
+	}{
+		{
+			name:    "copilot command history excluded",
+			path:    ".copilot/command-history-state.json",
+			content: "{}\n",
+		},
+		{
+			name:      "gsd config detected",
+			path:      ".gsd/config.yaml",
+			content:   "backlog:\n  directory: .backlogit\n",
+			wantDirty: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeWorkflowHarnessFile(t, workspace, tc.path, tc.content)
+			err := validateWorkflowPrePRReusePrerequisites(
+				context.Background(), workspace, false, "",
+			)
+			switch {
+			case tc.wantDirty && err == nil:
+				t.Fatal("ignored untracked harness config was accepted")
+			case !tc.wantDirty && err != nil:
+				t.Fatalf("ignored runtime state blocked reuse: %v", err)
+			case tc.wantDirty && !strings.Contains(err.Error(), tc.path):
+				t.Fatalf("ignored harness config was not detected without enumerating scratch: %v", err)
+			}
+			if removeErr := os.Remove(filepath.Join(workspace, tc.path)); removeErr != nil {
+				t.Fatal(removeErr)
+			}
+		})
 	}
 }
 
