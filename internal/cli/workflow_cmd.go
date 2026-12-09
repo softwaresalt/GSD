@@ -3368,6 +3368,9 @@ func validateWorkflowPrePRReusePrerequisites(
 		if err != nil {
 			return fmt.Errorf("check code-relevant working tree: %w", err)
 		}
+		if allowIgnoredRuntime && isWorkflowEditorLocalArtifact(rel) {
+			return nil
+		}
 		if allowIgnoredRuntime && isWorkflowIgnoredRuntimePath(rel) {
 			if isWorkflowIgnoredSourceSniffPath(rel) {
 				return inspectWorkflowIgnoredSourceMarker(workspace, rel)
@@ -3459,6 +3462,10 @@ func workflowIgnoredUntrackedPathspecs() []string {
 		":(glob)**",
 		":(glob,exclude)**/.env",
 		":(glob,exclude)**/.env.*",
+		":(glob,exclude)**/*.code-workspace",
+		":(glob,exclude)**/*.copilot",
+		":(glob,exclude)**/*.prj",
+		":(glob,exclude)**/*.pui",
 		":(glob,exclude).copilot/**",
 		":(glob,exclude).github/copilot/**",
 		":(glob,exclude).vscode/mcp.json",
@@ -3931,6 +3938,14 @@ func workflowPathHasSegment(rel, segment string) bool {
 		if part == segment {
 			return true
 		}
+	}
+	return false
+}
+
+func isWorkflowEditorLocalArtifact(rel string) bool {
+	switch strings.ToLower(path.Ext(strings.Trim(filepath.ToSlash(rel), "/"))) {
+	case ".code-workspace", ".copilot", ".prj", ".pui":
+		return true
 	}
 	return false
 }

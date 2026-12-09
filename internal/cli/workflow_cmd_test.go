@@ -1739,6 +1739,62 @@ func TestWorkflowPrePRReusePrerequisitesIgnoresLocalEnvSecrets(t *testing.T) {
 	}
 }
 
+func TestWorkflowPrePRReusePrerequisitesEditorLocalArtifacts(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		path      string
+		tracked   bool
+		wantDirty bool
+	}{
+		{
+			name:      "tracked code workspace",
+			path:      "project.code-workspace",
+			tracked:   true,
+			wantDirty: true,
+		},
+		{name: "ignored code workspace", path: "project.code-workspace"},
+		{name: "ignored copilot project", path: "project.copilot"},
+		{name: "ignored project file", path: "project.prj"},
+		{name: "ignored UI project", path: "project.pui"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			mustWorkflowGit(t, workspace, "init", "-q")
+			mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+			mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+			writeWorkflowHarnessFile(
+				t,
+				workspace,
+				".gitignore",
+				"*.code-workspace\n*.copilot\n*.prj\n*.pui\n",
+			)
+			writeWorkflowHarnessFile(t, workspace, "internal/feature.go", "package feature\n")
+			if tc.tracked {
+				writeWorkflowHarnessFile(t, workspace, tc.path, "baseline\n")
+				mustWorkflowGit(t, workspace, "add", ".gitignore", "internal/feature.go")
+				mustWorkflowGit(t, workspace, "add", "-f", tc.path)
+			} else {
+				mustWorkflowGit(t, workspace, "add", ".")
+			}
+			mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+			writeWorkflowHarnessFile(t, workspace, tc.path, "operator-local change\n")
+			err := validateWorkflowPrePRReusePrerequisites(
+				context.Background(), workspace, false, "",
+			)
+			if tc.wantDirty {
+				if err == nil || !strings.Contains(err.Error(), tc.path) {
+					t.Fatalf("tracked editor-local change was not detected: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ignored editor-local artifact blocked reuse: %v", err)
+			}
+		})
+	}
+}
+
 func TestWorkflowPrePRReusePrerequisitesRejectsIgnoredSourceSymlinks(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
