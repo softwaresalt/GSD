@@ -46,15 +46,17 @@ var (
 	workflowShipmentPattern = regexp.MustCompile(
 		`^[A-Za-z0-9][A-Za-z0-9._-]*-S$`,
 	)
-	workflowHex40                  = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	workflowHex64                  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	workflowGoPackagePath          = regexp.MustCompile(`^(?:\./)?[A-Za-z0-9][A-Za-z0-9._~-]*(?:/[A-Za-z0-9][A-Za-z0-9._~-]*)*$`)
-	runCloseBundleFunc             = shipmentclose.RunCloseBundle
-	markWorkflowInBranchClosedFunc = session.MarkInBranchClosed
-	newWorkflowPrePRImpactProvider = testgraph.NewEngramFirstImpactProvider
-	resolveWorkflowLinuxGuest      = preprci.ResolveLinuxGuest
-	fingerprintWorkflowLinuxGuest  = preprci.LinuxGuestFingerprint
-	runWorkflowVerifyWorkspaceFunc = func(args []string, stdout, stderr io.Writer) int {
+	workflowHex40                   = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	workflowHex64                   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	workflowGoPackagePath           = regexp.MustCompile(`^(?:\./)?[A-Za-z0-9][A-Za-z0-9._~-]*(?:/[A-Za-z0-9][A-Za-z0-9._~-]*)*$`)
+	runCloseBundleFunc              = shipmentclose.RunCloseBundle
+	markWorkflowInBranchClosedFunc  = session.MarkInBranchClosed
+	newWorkflowPrePRImpactProvider  = testgraph.NewEngramFirstImpactProvider
+	resolveWorkflowLinuxGuest       = preprci.ResolveLinuxGuest
+	fingerprintWorkflowLinuxGuest   = preprci.LinuxGuestFingerprint
+	workflowExecutionFingerprint    = workflowPrePRExecutionFingerprint
+	workflowPrePRFinalReuseRaceHook = func() {}
+	runWorkflowVerifyWorkspaceFunc  = func(args []string, stdout, stderr io.Writer) int {
 		return runVerifyWorkspace(args, stdout, stderr)
 	}
 	workflowRunnerNames = []string{
@@ -263,6 +265,7 @@ type workflowPrePRReceipt struct {
 type workflowPrePRReuseIdentity struct {
 	ShipmentID            string
 	CandidateHeadSHA      string
+	CandidateTreeSHA      string
 	CodeTreeDigest        string
 	MergeBaseSHA          string
 	CanonicalRunner       string
@@ -784,6 +787,13 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "resolve HEAD: %v\n", err)
 		return 2
 	}
+	candidateTree, err := workflowGitOutput(
+		ctx, opts.workspace, "rev-parse", "--verify", head+"^{tree}",
+	)
+	if err != nil {
+		writef(stderr, "resolve candidate tree: %v\n", err)
+		return 2
+	}
 	if err := validateWorkflowPrePRReusePrerequisites(
 		ctx, opts.workspace, opts.skipRubber, opts.operatorReason,
 	); err != nil {
@@ -841,7 +851,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	if linuxCI {
 		expectedLinuxStatus = preprci.IsolatedLinuxExecutedPass
 	}
-	executionFingerprint, selectedLinuxGuest, err := workflowPrePRExecutionFingerprint(
+	executionFingerprint, selectedLinuxGuest, err := workflowExecutionFingerprint(
 		ctx, opts.workspace, argv, linuxCI, linuxCfg,
 	)
 	if err != nil {
@@ -850,6 +860,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 	identity := workflowPrePRReuseIdentity{
 		ShipmentID:            opts.shipment,
 		CandidateHeadSHA:      head,
+		CandidateTreeSHA:      candidateTree,
 		CodeTreeDigest:        codeTreeDigest,
 		MergeBaseSHA:          mergeBase,
 		CanonicalRunner:       strings.Join(argv, " "),
@@ -921,11 +932,44 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		if reusable {
-			currentTree, treeErr := workflowGitOutput(
-				ctx, opts.workspace, "rev-parse", "--verify", head+"^{tree}",
+			workflowPrePRFinalReuseRaceHook()
+			finalFingerprint, _, fingerprintErr := workflowExecutionFingerprint(
+				ctx, opts.workspace, argv, linuxCI, linuxCfg,
 			)
-			if treeErr != nil {
-				writef(stderr, "resolve reused candidate tree: %v\n", treeErr)
+			if fingerprintErr != nil {
+				writef(
+					stderr,
+					"pre-PR reuse final execution fingerprint recheck: %v\n",
+					fingerprintErr,
+				)
+				return 2
+			}
+			if finalFingerprint != identity.OSArchToolFingerprint {
+				writeln(
+					stderr,
+					"candidate identity changed after pre-PR receipt reuse validation",
+				)
+				return 2
+			}
+			if err := validateWorkflowPrePRReusePrerequisites(
+				ctx, opts.workspace, opts.skipRubber, opts.operatorReason,
+			); err != nil {
+				writef(stderr, "pre-PR reuse final clean-tree recheck: %v\n", err)
+				return 2
+			}
+			finalHead, finalTree, identityErr := workflowResolveHeadAndTree(
+				ctx, opts.workspace,
+			)
+			if identityErr != nil {
+				writef(stderr, "pre-PR reuse final identity recheck: %v\n", identityErr)
+				return 2
+			}
+			if finalHead != identity.CandidateHeadSHA ||
+				finalTree != identity.CandidateTreeSHA {
+				writeln(
+					stderr,
+					"candidate identity changed after pre-PR receipt reuse validation",
+				)
 				return 2
 			}
 			return emitWorkflowValue(map[string]any{
@@ -933,7 +977,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 				"status":                           "PRE_PR_RECEIPT_REUSED",
 				"shipment_id":                      opts.shipment,
 				"head_sha":                         head,
-				"candidate_tree_sha":               currentTree,
+				"candidate_tree_sha":               finalTree,
 				"code_tree_digest":                 codeTreeDigest,
 				"linux_ci_status":                  reusableReceipt.LinuxCIStatus,
 				"canonical_runner":                 identity.CanonicalRunner,
@@ -1024,7 +1068,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 			recoveries[i] = bounded
 		}
 	}
-	finalFingerprint, _, fingerprintErr := workflowPrePRExecutionFingerprint(
+	finalFingerprint, _, fingerprintErr := workflowExecutionFingerprint(
 		ctx, opts.workspace, argv, linuxCI, linuxCfg,
 	)
 	if fingerprintErr != nil {
@@ -3019,6 +3063,26 @@ func workflowResolveCommit(ctx context.Context, workspace, value string) (string
 	return sha, nil
 }
 
+func workflowResolveHeadAndTree(ctx context.Context, workspace string) (string, string, error) {
+	raw, err := workflowGitOutput(
+		ctx,
+		workspace,
+		"rev-parse",
+		"HEAD^{commit}",
+		"HEAD^{tree}",
+	)
+	if err != nil {
+		return "", "", err
+	}
+	lines := strings.Fields(raw)
+	if len(lines) != 2 ||
+		!workflowHex40.MatchString(lines[0]) ||
+		!workflowHex40.MatchString(lines[1]) {
+		return "", "", fmt.Errorf("resolved HEAD and tree are not two lowercase commit object IDs: %q", raw)
+	}
+	return lines[0], lines[1], nil
+}
+
 func workflowGitOutput(ctx context.Context, workspace string, args ...string) (string, error) {
 	argv := append([]string{"git"}, args...)
 	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
@@ -3299,17 +3363,16 @@ func validateWorkflowPrePRReusePrerequisites(
 			trackedPaths = append(trackedPaths, string(record[3:]))
 		}
 	}
-	ignoredPaths := make([]string, 0)
-	for _, record := range bytes.Split(ignored, []byte{0}) {
-		if len(record) == 0 || record[len(record)-1] == '/' {
-			continue
-		}
-		ignoredPaths = append(ignoredPaths, string(record))
-	}
 	checkPath := func(rawPath string, allowIgnoredRuntime bool) error {
 		rel, err := normalizeWorkflowOwnedPath(rawPath)
 		if err != nil {
 			return fmt.Errorf("check code-relevant working tree: %w", err)
+		}
+		if allowIgnoredRuntime && isWorkflowIgnoredRuntimePath(rel) {
+			if isWorkflowIgnoredSourceSniffPath(rel) {
+				return inspectWorkflowIgnoredSourceMarker(workspace, rel)
+			}
+			return nil
 		}
 		mode, err := workflowWorkingTreePathMode(workspace, rel)
 		if err != nil {
@@ -3322,13 +3385,64 @@ func validateWorkflowPrePRReusePrerequisites(
 		}
 		return nil
 	}
+	checkIgnoredPath := func(rawPath string) error {
+		rel, err := normalizeWorkflowOwnedPath(rawPath)
+		if err != nil {
+			return fmt.Errorf("check ignored untracked path: %w", err)
+		}
+		if isWorkflowIgnoredSourceSniffPath(rel) {
+			return inspectWorkflowIgnoredSourceMarker(workspace, rel)
+		}
+		return checkPath(rawPath, true)
+	}
+	checkIgnoredRecord := func(rawPath string) error {
+		if len(rawPath) == 0 || rawPath[len(rawPath)-1] != '/' {
+			return checkIgnoredPath(rawPath)
+		}
+		rel, err := normalizeWorkflowOwnedPath(strings.TrimSuffix(rawPath, "/"))
+		if err != nil {
+			return fmt.Errorf("check ignored untracked directory: %w", err)
+		}
+		if isWorkflowIgnoredRuntimePath(rel) && !isWorkflowIgnoredSourceSniffPath(rel) {
+			return nil
+		}
+		root, err := ops.ResolveContainedPath(workspace, rel)
+		if err != nil {
+			return fmt.Errorf("resolve ignored untracked directory %s: %w", rel, err)
+		}
+		return filepath.WalkDir(root, func(current string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return fmt.Errorf("inspect ignored untracked directory %s: %w", rel, walkErr)
+			}
+			currentRel, err := filepath.Rel(workspace, current)
+			if err != nil {
+				return fmt.Errorf("resolve ignored untracked path under %s: %w", rel, err)
+			}
+			currentRel = filepath.ToSlash(currentRel)
+			if entry.IsDir() {
+				if workflowPathHasIgnoredDependencyOrVCSMetadata(currentRel) {
+					return filepath.SkipDir
+				}
+				if currentRel != rel &&
+					isWorkflowIgnoredRuntimePath(currentRel) &&
+					!isWorkflowIgnoredSourceSniffPath(currentRel) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			return checkIgnoredPath(currentRel)
+		})
+	}
 	for _, rawPath := range trackedPaths {
 		if err := checkPath(rawPath, false); err != nil {
 			return err
 		}
 	}
-	for _, rawPath := range ignoredPaths {
-		if err := checkPath(rawPath, true); err != nil {
+	for _, record := range bytes.Split(ignored, []byte{0}) {
+		if len(record) == 0 {
+			continue
+		}
+		if err := checkIgnoredRecord(string(record)); err != nil {
 			return err
 		}
 	}
@@ -3342,27 +3456,9 @@ func validateWorkflowPrePRReusePrerequisites(
 
 func workflowIgnoredUntrackedPathspecs() []string {
 	return []string{
-		"*.go", "go.mod", "go.sum", "go.work", "go.work.sum",
-		"*.py", "*.pyi", "pyproject.toml", "Pipfile", "Pipfile.lock", "poetry.lock",
-		"requirements.txt", "requirements-*.txt", "uv.lock",
-		"*.js", "*.jsx", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.mts", "*.cts",
-		"package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
-		"pnpm-lock.yaml", "bun.lock", "bun.lockb", "deno.lock",
-		"*.rs", "Cargo.toml", "Cargo.lock",
-		"*.c", "*.h", "*.cc", "*.cpp", "*.cxx", "*.hh", "*.hpp", "*.hxx",
-		"*.java", "*.kt", "*.kts", "pom.xml", "build.gradle", "build.gradle.kts",
-		"settings.gradle", "settings.gradle.kts", "gradle.lockfile",
-		"*.cs", "*.csx", "*.fs", "*.fsx", "*.csproj", "*.fsproj", "*.vbproj", "*.sln",
-		"*.props", "*.targets", "packages.lock.json", "global.json",
-		"*.sh", "*.bash", "*.zsh", "*.fish", "*.ksh", "*.ps1", "*.psm1", "*.psd1",
-		"*.bat", "*.cmd", "*.rb", "*.rake", "Gemfile", "Gemfile.lock", "Rakefile",
-		"*.gemspec", "*.php", "composer.json", "composer.lock",
-		"Makefile", "GNUmakefile", "Dockerfile", "CMakeLists.txt", "meson.build",
-		"BUILD", "BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel", "*.mk", "*.lock",
-		"*.json", "*.yaml", "*.yml", "*.toml", "*.xml", "*.ini", "*.cfg", "*.conf",
-		"*.tmpl", ".envrc", ".npmrc", ".yarnrc", ".editorconfig",
-		".copilot", ".github", "templates", "schemas", "AGENTS.md",
-		".backlog", ".backlogit", ".gsd", ".worktrees",
+		":(glob)**",
+		":(glob,exclude)**/.env",
+		":(glob,exclude)**/.env.*",
 		":(glob,exclude).copilot/**",
 		":(glob,exclude).github/copilot/**",
 		":(glob,exclude).vscode/mcp.json",
@@ -3371,7 +3467,6 @@ func workflowIgnoredUntrackedPathspecs() []string {
 		":(glob,exclude).worktrees/**",
 		":(glob,exclude)**/.*.lock",
 		":(glob,exclude)**/.proof-scratch/**",
-		":(glob,exclude)docs/scratch/**",
 		":(glob,exclude).backlogit/.locks/**",
 		":(glob,exclude).backlogit/hooks_queue.jsonl",
 		":(glob,exclude).backlogit/runtime/**",
@@ -3384,7 +3479,6 @@ func workflowIgnoredUntrackedPathspecs() []string {
 		":(glob,exclude).gsd/test-graphs/**",
 		":(glob,exclude)**/.gsd/runtime/**",
 		":(glob,exclude)**/.gsd/gates/**",
-		":(glob,exclude)**/.gsd/cache/**",
 		":(glob,exclude).gsd/gsd",
 		":(glob,exclude).gsd/gsd.exe",
 		":(glob,exclude).gsd/*.exe",
@@ -3398,12 +3492,9 @@ func workflowIgnoredUntrackedPathspecs() []string {
 		":(glob,exclude)**/.gsd/logs/**",
 		":(glob,exclude)**/.gsd/sessions/**",
 		":(glob,exclude)**/.gsd/state/**",
-		":(glob,exclude)**/.cache/**",
-		":(glob,exclude)**/cache/**",
 		":(glob,exclude)**/node_modules/**",
 		":(glob,exclude)**/.yarn/**",
 		":(glob,exclude)**/.pnpm-store/**",
-		":(glob,exclude)**/vendor/**",
 		":(glob,exclude)**/Pods/**",
 		":(glob,exclude)**/.gradle/**",
 		":(glob,exclude)**/__pycache__/**",
@@ -3414,14 +3505,6 @@ func workflowIgnoredUntrackedPathspecs() []string {
 		":(glob,exclude)**/.nox/**",
 		":(glob,exclude)**/.venv/**",
 		":(glob,exclude)**/venv/**",
-		":(glob,exclude)**/.bin/**",
-		":(glob,exclude)**/bin/**",
-		":(glob,exclude)**/obj/**",
-		":(glob,exclude)**/build/**",
-		":(glob,exclude)**/dist/**",
-		":(glob,exclude)**/target/**",
-		":(glob,exclude)**/out/**",
-		":(glob,exclude)**/coverage/**",
 		":(glob,exclude)**/.engram/**",
 		":(glob,exclude)**/.kbdb/**",
 	}
@@ -3765,6 +3848,9 @@ func isWorkflowCodeTreeExcludedPathWithRuntime(
 }
 
 func isWorkflowIgnoredRuntimePath(rel string) bool {
+	// These roots are execution-owned, disposable state, not product source.
+	// Excluding them must not broaden into source directories: build-like roots
+	// are still enumerated and sniffed for source markers by the caller.
 	rel = filepath.ToSlash(rel)
 	lower := strings.ToLower(rel)
 	if rel == ".copilot/kbdb-mcp-shim.cjs" {
@@ -3777,7 +3863,12 @@ func isWorkflowIgnoredRuntimePath(rel string) bool {
 		lower == ".cursor/mcp.json",
 		lower == ".claude/mcp.json",
 		strings.HasPrefix(lower, ".worktrees/"),
+		strings.HasPrefix(lower, ".proof-scratch/"),
 		strings.HasPrefix(lower, "docs/scratch/"),
+		strings.HasPrefix(lower, ".backlogit/.locks/"),
+		lower == ".backlogit/hooks_queue.jsonl",
+		strings.HasPrefix(lower, ".backlogit/runtime/"),
+		strings.HasPrefix(lower, ".backlogit/logs/"),
 		strings.HasPrefix(lower, ".gsd/staging/"),
 		strings.HasPrefix(lower, ".gsd/metrics/"),
 		strings.HasPrefix(lower, ".gsd/test-graphs/"),
@@ -3795,11 +3886,153 @@ func isWorkflowIgnoredRuntimePath(rel string) bool {
 		lower == ".gsd/worktree-baseline.json":
 		return true
 	}
+	if base := path.Base(lower); base == ".env" || strings.HasPrefix(base, ".env.") {
+		return true
+	}
+	for _, dir := range []string{
+		".git", ".cache", "cache", "node_modules", ".yarn", ".pnpm-store", "vendor", "pods",
+		".gradle", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+		".tox", ".nox", ".venv", "venv", ".bin", "bin", "obj", "build", "dist",
+		"target", "out", "coverage", ".engram", ".kbdb",
+	} {
+		if workflowPathHasSegment(lower, dir) {
+			return true
+		}
+	}
+	switch path.Base(lower) {
+	case ".backlogit.db", "backlogit.db", "hooks_queue.jsonl":
+		return strings.Contains(lower, ".backlogit/")
+	}
+	if strings.HasPrefix(path.Base(lower), ".") && strings.HasSuffix(lower, ".lock") {
+		return true
+	}
+	if strings.HasPrefix(lower, ".backlogit/") {
+		base := path.Base(lower)
+		if strings.HasSuffix(base, ".db") || strings.HasSuffix(base, ".db-shm") ||
+			strings.HasSuffix(base, ".db-wal") {
+			return true
+		}
+	}
 	if !strings.HasPrefix(lower, ".gsd/") || strings.Contains(strings.TrimPrefix(lower, ".gsd/"), "/") {
 		return false
 	}
 	ext := strings.ToLower(path.Ext(lower))
 	return ext == ".exe" || ext == ".old" || ext == ".bak" || ext == ".zip"
+}
+
+func workflowPathHasSegment(rel, segment string) bool {
+	rel = strings.Trim(filepath.ToSlash(rel), "/")
+	for _, part := range strings.Split(rel, "/") {
+		if part == segment {
+			return true
+		}
+	}
+	return false
+}
+
+func isWorkflowIgnoredSourceSniffPath(rel string) bool {
+	rel = strings.Trim(filepath.ToSlash(rel), "/")
+	lower := strings.ToLower(rel)
+	if workflowPathHasIgnoredDependencyOrVCSMetadata(lower) {
+		return false
+	}
+	if strings.HasPrefix(lower, "docs/scratch/") {
+		return true
+	}
+	for _, dir := range []string{
+		".cache", "cache", "vendor", ".bin", "bin", "obj", "build",
+		"dist", "target", "out", "coverage",
+	} {
+		if workflowPathHasSegment(lower, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowPathHasIgnoredDependencyOrVCSMetadata(rel string) bool {
+	for _, dir := range []string{
+		".git", ".hg", ".svn", "node_modules", ".yarn", ".pnpm-store", "pods",
+		".gradle", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+		".tox", ".nox", ".venv", "venv",
+	} {
+		if workflowPathHasSegment(strings.ToLower(rel), dir) {
+			return true
+		}
+	}
+	return false
+}
+
+func inspectWorkflowIgnoredSourceMarker(workspace, rel string) error {
+	rel, err := normalizeWorkflowOwnedPath(rel)
+	if err != nil {
+		return fmt.Errorf("inspect ignored source marker: %w", err)
+	}
+	if workflowPathHasIgnoredDependencyOrVCSMetadata(rel) {
+		return nil
+	}
+	base := path.Base(strings.ToLower(rel))
+	if base == ".env" || strings.HasPrefix(base, ".env.") {
+		return nil
+	}
+	if workflowIsKnownSourceExtension(path.Ext(strings.ToLower(rel))) {
+		return fmt.Errorf("code-relevant working tree is dirty: %s", rel)
+	}
+	parent, err := ops.ResolveContainedPath(workspace, filepath.FromSlash(path.Dir(rel)))
+	if err != nil {
+		return fmt.Errorf("resolve ignored runtime path %s: %w", rel, err)
+	}
+	abs := filepath.Join(parent, filepath.FromSlash(path.Base(rel)))
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return fmt.Errorf("inspect ignored runtime path %s: %w", rel, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("code-relevant working tree is dirty: %s", rel)
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	if isWorkflowIgnoredDocsScratchPath(rel) {
+		ext := strings.ToLower(path.Ext(rel))
+		if info.Mode()&0o111 != 0 || ext == ".exe" || ext == ".com" {
+			return fmt.Errorf("code-relevant working tree is dirty: %s", rel)
+		}
+	}
+	file, err := os.Open(abs)
+	if err != nil {
+		return fmt.Errorf("inspect ignored runtime path %s: %w", rel, err)
+	}
+	defer file.Close()
+	var prefix [2]byte
+	n, err := io.ReadFull(file, prefix[:])
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+		return fmt.Errorf("inspect ignored runtime path %s: %w", rel, err)
+	}
+	if n == len(prefix) && prefix == [2]byte{'#', '!'} {
+		return fmt.Errorf("code-relevant working tree is dirty: %s", rel)
+	}
+	return nil
+}
+
+func isWorkflowIgnoredDocsScratchPath(rel string) bool {
+	return strings.HasPrefix(strings.ToLower(filepath.ToSlash(rel)), "docs/scratch/")
+}
+
+func workflowIsKnownSourceExtension(ext string) bool {
+	switch ext {
+	case ".go", ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
+		".mts", ".cts", ".rs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hh",
+		".hpp", ".hxx", ".java", ".kt", ".kts", ".cs", ".csx", ".fs", ".fsx",
+		".vb", ".vbs", ".sh", ".bash", ".zsh", ".fish", ".ksh", ".ps1",
+		".psm1", ".psd1", ".bat", ".cmd", ".rb", ".rake", ".php", ".pl",
+		".pm", ".lua", ".swift", ".scala", ".sc", ".dart", ".ex", ".exs",
+		".erl", ".hrl", ".hs", ".lhs", ".clj", ".cljs", ".cljc", ".edn",
+		".groovy", ".gradle", ".s", ".asm", ".sql", ".vue", ".svelte":
+		return true
+	default:
+		return false
+	}
 }
 
 func workflowWorkingTreePathMode(workspace, rel string) (string, error) {

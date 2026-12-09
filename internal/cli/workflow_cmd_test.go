@@ -1330,12 +1330,23 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	); err != nil {
 		t.Fatalf("%v", err)
 	}
+	writeWorkflowHarnessFile(t, workspace, ".bin/unignored-hidden.go", "package hidden\n")
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err == nil || !strings.Contains(err.Error(), ".bin/unignored-hidden.go") {
+		t.Fatalf("untracked source hidden under .bin was not detected: %v", err)
+	}
+	if err := os.Remove(filepath.Join(workspace, ".bin", "unignored-hidden.go")); err != nil {
+		t.Fatal(err)
+	}
 
 	writeWorkflowHarnessFile(t, workspace, ".gitignore",
 		"!/.copilot/\n/.copilot/*\n!/.copilot/kbdb-mcp-shim.cjs\n"+
 			".github/copilot/\n.vscode/mcp.json\n.cursor/mcp.json\n.claude/mcp.json\n.worktrees/\n"+
-			".gsd/runtime/\n.gsd/config.yaml\n.proof-scratch/\n.bin/\n"+
-			"ignored.go\nignored.py\nignored.ts\nignored.rs\nCargo.lock\ndocs/ignored.md\ndocs/scratch/\n"+
+			".gsd/runtime/\n.gsd/cache/\n.gsd/config.yaml\n.proof-scratch/\n.bin/\nbin/\nbuild/\nvendor/\ncache/\n"+
+			"node_modules/\n"+
+			"ignored.go\nignored.py\nignored.ts\nignored.rs\nignored-tool\nignored.polyglot\n"+
+			"ignored-source/\nCargo.lock\ndocs/ignored.md\ndocs/scratch/\n"+
 			"**/.*.lock\n"+
 			".backlogit/.locks/\n.backlogit/checkpoints/\n.backlogit/hooks_queue.jsonl\n"+
 			".backlogit/runtime/\n.backlogit/logs/\n.backlogit/*.db\n"+
@@ -1362,6 +1373,53 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	); err != nil {
 		t.Fatalf("collapsed ignored directory containing no code blocked reuse: %v", err)
 	}
+	writeWorkflowHarnessFile(
+		t,
+		workspace,
+		".bin/tool",
+		"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+	)
+	if err := os.Chmod(filepath.Join(workspace, ".bin", "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeWorkflowHarnessFile(t, workspace, ".bin/config.json", `{"kind":"data"}`+"\n")
+	writeWorkflowHarnessFile(t, workspace, ".bin/operator-token", "secret-data\n")
+	writeWorkflowHarnessFile(
+		t,
+		workspace,
+		"node_modules/example/index.ts",
+		"export const dependency = true\n",
+	)
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatalf("binary, secret, or data hidden under ignored .bin blocked reuse: %v", err)
+	}
+	for _, fixture := range []struct {
+		rel     string
+		content string
+	}{
+		{rel: ".bin/hidden.go", content: "package hidden\n"},
+		{rel: ".bin/helper", content: "#!/usr/bin/env sh\nexit 0\n"},
+		{rel: "bin/hidden.py", content: "print('hidden')\n"},
+		{rel: "build/generated.rs", content: "fn main() {}\n"},
+		{rel: "vendor/hidden.ts", content: "export const hidden = true\n"},
+		{rel: "cache/helper", content: "#!/bin/sh\nexit 0\n"},
+		{rel: ".gsd/cache/hidden.go", content: "package hidden\n"},
+	} {
+		t.Run(filepath.ToSlash(fixture.rel), func(t *testing.T) {
+			writeWorkflowHarnessFile(t, workspace, fixture.rel, fixture.content)
+			err := validateWorkflowPrePRReusePrerequisites(
+				context.Background(), workspace, false, "",
+			)
+			if err == nil || !strings.Contains(err.Error(), filepath.ToSlash(fixture.rel)) {
+				t.Fatalf("source marker hidden in ignored runtime directory was not detected: %v", err)
+			}
+			if err := os.Remove(filepath.Join(workspace, fixture.rel)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 	writeWorkflowHarnessFile(t, workspace, "ignored.go", "package ignored\n")
 	ignoredLeafErr := validateWorkflowPrePRReusePrerequisites(
 		context.Background(), workspace, false, "",
@@ -1370,6 +1428,31 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 		t.Fatalf("ignored Go leaf beside collapsed directory was not detected: %v", ignoredLeafErr)
 	}
 	if err := os.Remove(filepath.Join(workspace, "ignored.go")); err != nil {
+		t.Fatal(err)
+	}
+	const collapsedSourceDir = "ignored-source/"
+	writeWorkflowHarnessFile(t, workspace, collapsedSourceDir+"feature.go", "package ignored\n")
+	mustWorkflowGit(t, workspace, "init", "-q", filepath.FromSlash(collapsedSourceDir))
+	ignoredOutput, err = workflowGitOutputBytes(
+		context.Background(), workspace, append([]string{
+			"ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
+		}, workflowIgnoredUntrackedPathspecs()...)...,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ignoredOutput), collapsedSourceDir) {
+		t.Fatalf("fixture did not produce collapsed ignored source directory record %q: %q", collapsedSourceDir, ignoredOutput)
+	}
+	collapsedSourceErr := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if collapsedSourceErr == nil || !strings.Contains(
+		collapsedSourceErr.Error(), collapsedSourceDir+"feature.go",
+	) {
+		t.Fatalf("source under collapsed ignored directory was not detected: %v", collapsedSourceErr)
+	}
+	if err := os.RemoveAll(filepath.Join(workspace, filepath.FromSlash(collapsedSourceDir))); err != nil {
 		t.Fatal(err)
 	}
 	writeWorkflowHarnessFile(t, workspace, ".gsd/runtime/state.json", "{}\n")
@@ -1397,6 +1480,66 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 		context.Background(), workspace, false, "",
 	); err != nil {
 		t.Fatalf("large ignored scratch, runtime, or pure-prose state blocked reuse: %v", err)
+	}
+	const ignoredDocsScratchProbe = "docs/scratch/test_probe.py"
+	writeWorkflowHarnessFile(t, workspace, ignoredDocsScratchProbe, "raise RuntimeError('dirty')\n")
+	ignoredDocsScratchErr := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if ignoredDocsScratchErr == nil || !strings.Contains(
+		ignoredDocsScratchErr.Error(), ignoredDocsScratchProbe,
+	) {
+		t.Fatalf(
+			"source-like ignored docs scratch file was not detected: %v",
+			ignoredDocsScratchErr,
+		)
+	}
+	if err := os.Remove(filepath.Join(workspace, filepath.FromSlash(ignoredDocsScratchProbe))); err != nil {
+		t.Fatal(err)
+	}
+	const ignoredDocsScratchData = "docs/scratch/operator-note"
+	writeWorkflowHarnessFile(t, workspace, ignoredDocsScratchData, "plain disposable data\n")
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatalf("non-executable ignored docs scratch data blocked reuse: %v", err)
+	}
+	if err := os.Remove(filepath.Join(workspace, filepath.FromSlash(ignoredDocsScratchData))); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		path       string
+		executable bool
+	}{
+		{
+			name:       "extensionless Unix executable",
+			path:       "docs/scratch/operator-tool",
+			executable: runtime.GOOS != "windows",
+		},
+		{name: "Windows executable", path: "docs/scratch/operator-tool.exe"},
+		{name: "DOS executable", path: "docs/scratch/operator-tool.com"},
+	} {
+		t.Run("ignored docs scratch "+tc.name, func(t *testing.T) {
+			if tc.name == "extensionless Unix executable" && runtime.GOOS == "windows" {
+				t.Skip("Windows does not expose Unix executable permission bits")
+			}
+			writeWorkflowHarnessFile(t, workspace, tc.path, "not source and no shebang\n")
+			if tc.executable {
+				if err := os.Chmod(filepath.Join(workspace, filepath.FromSlash(tc.path)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := validateWorkflowPrePRReusePrerequisites(
+				context.Background(), workspace, false, "",
+			)
+			if err == nil || !strings.Contains(err.Error(), tc.path) {
+				t.Fatalf("ignored executable docs scratch file was not detected: %v", err)
+			}
+			if err := os.Remove(filepath.Join(workspace, filepath.FromSlash(tc.path))); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 	const trackedDocsScratch = "docs/scratch/registry.yaml"
 	mustWorkflowGit(t, workspace, "add", "-f", trackedDocsScratch)
@@ -1446,17 +1589,25 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	}
 	mustWorkflowGit(t, workspace, "checkout", "--", trackedCheckpoint)
 	for _, tc := range []struct {
-		path    string
-		content string
+		path       string
+		content    string
+		executable bool
 	}{
 		{path: "ignored.go", content: "package ignored\n"},
 		{path: "ignored.py", content: "print('ignored')\n"},
 		{path: "ignored.ts", content: "export const ignored = true\n"},
 		{path: "ignored.rs", content: "fn main() {}\n"},
+		{path: "ignored-tool", content: "#!/bin/sh\nexit 0\n", executable: true},
+		{path: "ignored.polyglot", content: "#!/bin/sh\n\"\"\":\nexit 0\n\":\"\"\"\n"},
 		{path: "Cargo.lock", content: "version = 4\n"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			writeWorkflowHarnessFile(t, workspace, tc.path, tc.content)
+			if tc.executable {
+				if err := os.Chmod(filepath.Join(workspace, tc.path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			t.Cleanup(func() {
 				if err := os.Remove(filepath.Join(workspace, tc.path)); err != nil && !os.IsNotExist(err) {
 					t.Errorf("remove ignored fixture: %v", err)
@@ -1553,6 +1704,64 @@ func TestWorkflowPrePRReusePrerequisitesIgnoresLocalEnvSecrets(t *testing.T) {
 	)
 	if err == nil || err.Error() != "code-relevant working tree is dirty: .env" {
 		t.Fatalf("tracked env change was not detected: %v", err)
+	}
+}
+
+func TestWorkflowPrePRReusePrerequisitesRejectsIgnoredSourceSymlinks(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(
+		t,
+		workspace,
+		".gitignore",
+		".proof-scratch/\ndocs/scratch/\n.bin/\nnode_modules/\n.env\n.env.*\n",
+	)
+	writeWorkflowHarnessFile(t, workspace, "internal/feature.go", "package feature\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+	targetRel := ".proof-scratch/operator-data"
+	target := filepath.Join(workspace, filepath.FromSlash(targetRel))
+	writeWorkflowHarnessFile(t, workspace, targetRel, "plain data\n")
+	createSymlink := func(link string) {
+		t.Helper()
+		if err := os.Symlink(target, link); err != nil {
+			if runtime.GOOS != "windows" {
+				t.Fatalf("symlink creation failed on %s: %v", runtime.GOOS, err)
+			}
+			t.Skipf("symlink creation unavailable on %s: %v", runtime.GOOS, err)
+		}
+	}
+	for _, rel := range []string{"docs/scratch/operator-tool", ".bin/operator-tool"} {
+		link := filepath.Join(workspace, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		createSymlink(link)
+		err := validateWorkflowPrePRReusePrerequisites(
+			context.Background(), workspace, false, "",
+		)
+		if err == nil || !strings.Contains(err.Error(), rel) {
+			t.Fatalf("ignored source-capable symlink %s was accepted: %v", rel, err)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, rel := range []string{"node_modules/operator-cache", ".env.local"} {
+		link := filepath.Join(workspace, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		createSymlink(link)
+	}
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatalf("dependency cache or local env symlink blocked reuse: %v", err)
 	}
 }
 
@@ -1897,6 +2106,55 @@ func TestWorkflowPrePRReceiptFreshnessRejectsOwnedDriftAndNonAncestor(t *testing
 	}
 }
 
+func TestWorkflowPrePRReusePrerequisitesAttestedRuntimeCannotMaskIgnoredSource(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(
+		t,
+		workspace,
+		".gitignore",
+		".copilot/\n.worktrees/\n.proof-scratch/\n.backlogit/runtime/\n.gsd/runtime/\nignored-source/\nbuild/\n",
+	)
+	writeWorkflowHarnessFile(t, workspace, "internal/feature.go", "package feature\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+	writeWorkflowHarnessFile(t, workspace, ".copilot/agent.go", "package agent\n")
+	writeWorkflowHarnessFile(t, workspace, ".worktrees/probe.go", "package probe\n")
+	writeWorkflowHarnessFile(t, workspace, ".proof-scratch/proof.go", "package proof\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/runtime/cache.go", "package cache\n")
+	writeWorkflowHarnessFile(t, workspace, ".gsd/runtime/cache.go", "package cache\n")
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatalf("attested disposable runtime roots blocked reuse: %v", err)
+	}
+
+	writeWorkflowHarnessFile(t, workspace, "ignored-source/feature.go", "package ignored\n")
+	err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if err == nil || !strings.Contains(err.Error(), "ignored-source/feature.go") {
+		t.Fatalf("ordinary ignored source was masked by attested runtime roots: %v", err)
+	}
+	if strings.Contains(err.Error(), ".proof-scratch") {
+		t.Fatalf("attested proof state entered source error: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(workspace, "ignored-source")); err != nil {
+		t.Fatal(err)
+	}
+
+	writeWorkflowHarnessFile(t, workspace, "build/generated.go", "package generated\n")
+	err = validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if err == nil || !strings.Contains(err.Error(), "build/generated.go") {
+		t.Fatalf("sniffed runtime-output source was masked by attested roots: %v", err)
+	}
+}
+
 func TestWorkflowPrePRAcceptsEarlierReceiptsAndRejectsLaterOwnedDrift(t *testing.T) {
 	stubWorkflowPrePRVerifyWorkspace(t)
 	workspace := t.TempDir()
@@ -1904,8 +2162,9 @@ func TestWorkflowPrePRAcceptsEarlierReceiptsAndRejectsLaterOwnedDrift(t *testing
 	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
 	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
 	for rel, content := range map[string]string{
-		"go.mod":   "module example.invalid/prepr\n\ngo 1.23\n",
-		"owned.go": "package prepr\n",
+		".gitignore": "ignored-reuse-mutation\ndocs/scratch/\n",
+		"go.mod":     "module example.invalid/prepr\n\ngo 1.23\n",
+		"owned.go":   "package prepr\n",
 		".backlogit/queue/249-S.md": `---
 id: 249-S
 artifact_type: shipment
@@ -1966,6 +2225,140 @@ status: active
 	if rc != 0 {
 		t.Fatalf("multi-commit pre-pr rejected valid ancestor receipts: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
 	}
+
+	previousVerify := runWorkflowVerifyWorkspaceFunc
+	runWorkflowVerifyWorkspaceFunc = func(args []string, stdout, stderr io.Writer) int {
+		writeWorkflowHarnessFile(t, workspace, "ignored-reuse-mutation", "#!/bin/sh\n")
+		if err := os.Chmod(filepath.Join(workspace, "ignored-reuse-mutation"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return 0
+	}
+	t.Cleanup(func() { runWorkflowVerifyWorkspaceFunc = previousVerify })
+	stdout.Reset()
+	stderr.Reset()
+	rc = Run([]string{"workflow", "pre-pr", "--workspace", workspace, "--shipment", "249-S", "--json"}, &stdout, &stderr)
+	if rc == 0 || !strings.Contains(stderr.String(), "pre-PR reuse final clean-tree recheck") ||
+		strings.Contains(stdout.String(), "PRE_PR_RECEIPT_REUSED") {
+		t.Fatalf("mutation after first prerequisite check emitted reuse: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	if err := os.Remove(filepath.Join(workspace, "ignored-reuse-mutation")); err != nil {
+		t.Fatal(err)
+	}
+	runWorkflowVerifyWorkspaceFunc = previousVerify
+
+	previousGoFlags, hadGoFlags := os.LookupEnv("GOFLAGS")
+	runWorkflowVerifyWorkspaceFunc = func(args []string, stdout, stderr io.Writer) int {
+		if err := os.Setenv("GOFLAGS", "-buildvcs=false -reuse-mutation=1"); err != nil {
+			t.Fatal(err)
+		}
+		return 0
+	}
+	stdout.Reset()
+	stderr.Reset()
+	rc = Run([]string{"workflow", "pre-pr", "--workspace", workspace, "--shipment", "249-S", "--json"}, &stdout, &stderr)
+	if rc == 0 || !strings.Contains(stderr.String(), "candidate identity changed") ||
+		strings.Contains(stdout.String(), "PRE_PR_RECEIPT_REUSED") {
+		t.Fatalf("fingerprint mutation after identity resolution emitted reuse: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	if hadGoFlags {
+		if err := os.Setenv("GOFLAGS", previousGoFlags); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.Unsetenv("GOFLAGS"); err != nil {
+		t.Fatal(err)
+	}
+	runWorkflowVerifyWorkspaceFunc = previousVerify
+
+	previousRaceHook := workflowPrePRFinalReuseRaceHook
+	hookCalled := false
+	workflowPrePRFinalReuseRaceHook = func() {
+		hookCalled = true
+		writeWorkflowHarnessFile(t, workspace, "docs/scratch/final-hook-tool.exe", "no shebang\n")
+	}
+	t.Cleanup(func() { workflowPrePRFinalReuseRaceHook = previousRaceHook })
+	stdout.Reset()
+	stderr.Reset()
+	rc = Run([]string{"workflow", "pre-pr", "--workspace", workspace, "--shipment", "249-S", "--json"}, &stdout, &stderr)
+	if !hookCalled {
+		t.Fatalf("final reuse race hook was not reached: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	if rc == 0 || !strings.Contains(stderr.String(), "pre-PR reuse final clean-tree recheck") ||
+		strings.Contains(stdout.String(), "PRE_PR_RECEIPT_REUSED") {
+		t.Fatalf("final clean-tree race emitted reuse: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	if err := os.Remove(filepath.Join(workspace, "docs", "scratch", "final-hook-tool.exe")); err != nil {
+		t.Fatal(err)
+	}
+
+	workflowPrePRFinalReuseRaceHook = func() {}
+	previousFingerprint := workflowExecutionFingerprint
+	t.Cleanup(func() { workflowExecutionFingerprint = previousFingerprint })
+	fingerprintCalls := 0
+	workflowExecutionFingerprint = func(
+		ctx context.Context,
+		fingerprintWorkspace string,
+		argv []string,
+		linuxEnabled bool,
+		cfg preprci.PrePRConfig,
+	) (string, preprci.GuestRunner, error) {
+		fingerprint, guest, err := previousFingerprint(
+			ctx, fingerprintWorkspace, argv, linuxEnabled, cfg,
+		)
+		fingerprintCalls++
+		if err == nil && fingerprintCalls == 2 {
+			writeWorkflowHarnessFile(
+				t, workspace, "docs/scratch/fingerprint-generated.go", "package generated\n",
+			)
+		}
+		return fingerprint, guest, err
+	}
+	stdout.Reset()
+	stderr.Reset()
+	rc = Run([]string{"workflow", "pre-pr", "--workspace", workspace, "--shipment", "249-S", "--json"}, &stdout, &stderr)
+	workflowExecutionFingerprint = previousFingerprint
+	if rc == 0 || !strings.Contains(stderr.String(), "pre-PR reuse final clean-tree recheck") ||
+		strings.Contains(stdout.String(), "PRE_PR_RECEIPT_REUSED") {
+		t.Fatalf("fingerprint-created ignored source emitted reuse: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	if err := os.Remove(filepath.Join(workspace, "docs", "scratch", "fingerprint-generated.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	previousGoFlags, hadGoFlags = os.LookupEnv("GOFLAGS")
+	workflowPrePRFinalReuseRaceHook = func() {
+		if err := os.Setenv("GOFLAGS", "-buildvcs=false -final-reuse-mutation=1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout.Reset()
+	stderr.Reset()
+	rc = Run([]string{"workflow", "pre-pr", "--workspace", workspace, "--shipment", "249-S", "--json"}, &stdout, &stderr)
+	if rc == 0 || !strings.Contains(stderr.String(), "candidate identity changed") ||
+		strings.Contains(stdout.String(), "PRE_PR_RECEIPT_REUSED") {
+		t.Fatalf("final fingerprint race emitted reuse: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	if hadGoFlags {
+		if err := os.Setenv("GOFLAGS", previousGoFlags); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.Unsetenv("GOFLAGS"); err != nil {
+		t.Fatal(err)
+	}
+
+	workflowPrePRFinalReuseRaceHook = func() {
+		writeWorkflowHarnessFile(t, workspace, "race-hook.md", "# Race hook\n")
+		mustWorkflowGit(t, workspace, "add", "race-hook.md")
+		mustWorkflowGit(t, workspace, "commit", "-qm", "final identity race")
+	}
+	stdout.Reset()
+	stderr.Reset()
+	rc = Run([]string{"workflow", "pre-pr", "--workspace", workspace, "--shipment", "249-S", "--json"}, &stdout, &stderr)
+	if rc == 0 || !strings.Contains(stderr.String(), "candidate identity changed") ||
+		strings.Contains(stdout.String(), "PRE_PR_RECEIPT_REUSED") {
+		t.Fatalf("final identity race emitted reuse: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	workflowPrePRFinalReuseRaceHook = previousRaceHook
 
 	if err := os.WriteFile(filepath.Join(workspace, "owned.go"), []byte("package changed\n"), 0o644); err != nil {
 		t.Fatal(err)
