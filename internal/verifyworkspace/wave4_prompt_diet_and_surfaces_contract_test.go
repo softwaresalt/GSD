@@ -108,6 +108,22 @@ func wave4Replace(t *testing.T, root, rel, old, replacement string) {
 	}
 }
 
+func wave4ReplaceAll(t *testing.T, root, rel, old, replacement string) {
+	t.Helper()
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, old) {
+		t.Fatalf("%s does not contain mutation needle %q", rel, old)
+	}
+	if err := os.WriteFile(path, []byte(strings.ReplaceAll(text, old, replacement)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type wave4TokenStats struct {
 	Files      int
 	Total      int
@@ -881,7 +897,7 @@ func TestPREscapeLoopAndPrePRLinuxCI(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(copyRoot, ".gsd", "harness-manifest.yaml"), []byte(wave4Read(t, root, ".gsd/harness-manifest.yaml")), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		wave4Replace(t, copyRoot, ".github/skills/pr-lifecycle/SKILL.md", "--linux-ci --format toon", "--format toon")
+		wave4ReplaceAll(t, copyRoot, ".github/skills/pr-lifecycle/SKILL.md", "--linux-ci", "")
 		problems := wave4WorkflowProblems(copyRoot)
 		if len(problems) == 0 || !strings.Contains(strings.Join(problems, "; "), "pre-pr --linux-ci") {
 			t.Fatalf("linux-ci mutation was not rejected: %v", problems)
