@@ -19,6 +19,8 @@ type prePRVelocityPair struct {
 
 var (
 	prePRCanonicalCommandRE         = regexp.MustCompile(`(?i)\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,320}\s--linux-ci\b`)
+	prePRConvergedHeadRE            = regexp.MustCompile(`(?i)\b(?:new\s+)?(?:converged|current)(?:[- ]+pre-pr)?(?:[- ]+branch)?[- ]+head\b`)
+	prePRConvergedReviewHeadRE      = regexp.MustCompile(`(?i)\breview\b[^.;\n]{0,120}\bconverg(?:e|es|ed|ing|ence)\b[^.;\n]{0,180}\b(?:that|this)\s+head\b|\b(?:that|this)\s+head\b[^.;\n]{0,180}\breview\b[^.;\n]{0,120}\bconverg(?:e|es|ed|ing|ence)\b`)
 	prePRReceiptReuseRE             = regexp.MustCompile(`\bPRE_PR_RECEIPT_REUSED\b`)
 	prePRZeroEdgeRecoveryRE         = regexp.MustCompile(`\bZERO_EDGE_FLAKE_RECOVERED\b`)
 	prePRCanonicalRunRE             = regexp.MustCompile(`(?i)\b(?:run|rerun|execute|route|routes|must route)\b[^.;\n]{0,180}\b(?:canonical|converged|pre-pr|full[- ]suite|full regression)\b|\b(?:canonical|converged)[^.;\n]{0,180}\b(?:exactly once|pre-pr|full[- ]suite|full regression)\b`)
@@ -55,6 +57,7 @@ var (
 	prePRQuotedExampleRE            = regexp.MustCompile(`(?i)^(?:example|quoted example|illustrative example|for example|e\.g\.|do not copy)(?:\s*\([^)]*\))?\s*[:,]?`)
 	prePROnlyQuotedRE               = regexp.MustCompile(`^["“].*["”][.!?]?$`)
 	prePRFencedMarkerRE             = regexp.MustCompile("^\\s*(```|~~~)")
+	prePRManifestChecksumRE         = regexp.MustCompile(`(?i)^[0-9a-f]{64}$`)
 )
 
 func prePRVelocityPairs() []prePRVelocityPair {
@@ -155,14 +158,47 @@ func prePRVelocityClauses(paragraph string) []string {
 
 func prePRVelocityCanonicalClause(paragraph string) (string, bool) {
 	for _, clause := range prePRVelocityClauses(paragraph) {
+		normalizedClause := strings.ReplaceAll(clause, "`", "")
 		if prePRCanonicalCommandRE.MatchString(clause) &&
 			!prePRCommandNegationRE.MatchString(clause) &&
 			prePRCanonicalRunRE.MatchString(clause) &&
-			prePRExactlyOnceRE.MatchString(clause) {
+			prePRExactlyOnceRE.MatchString(clause) &&
+			(prePRConvergedHeadRE.MatchString(normalizedClause) ||
+				prePRConvergedReviewHeadRE.MatchString(normalizedClause)) {
 			return clause, true
 		}
 	}
 	return "", false
+}
+
+func prePRVelocityManifestArtifactProblems(manifest map[string]any, mirror string, installedRaw []byte) []string {
+	artifacts, ok := manifest["artifacts"].([]any)
+	if !ok {
+		return []string{"manifest artifacts must be a list"}
+	}
+	var matches []map[string]any
+	for _, raw := range artifacts {
+		entry, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if path, _ := entry["path"].(string); path == mirror {
+			matches = append(matches, entry)
+		}
+	}
+	if len(matches) != 1 {
+		return []string{mirror + ": manifest must contain exactly one artifact entry"}
+	}
+	checksum, ok := matches[0]["checksum"].(string)
+	if !ok || !prePRManifestChecksumRE.MatchString(checksum) {
+		return []string{mirror + ": manifest checksum must be exactly 64 hexadecimal characters"}
+	}
+	normalized := []byte(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(string(installedRaw)))
+	sum := sha256.Sum256(normalized)
+	if !strings.EqualFold(checksum, hex.EncodeToString(sum[:])) {
+		return []string{mirror + ": manifest checksum does not match LF-normalized installed bytes"}
+	}
+	return nil
 }
 
 func prePRVelocityContradictions(text string) []string {
@@ -449,6 +485,10 @@ func TestPrePRVelocityTemplateMirrorParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	vars, toolCtx := prePRVelocityRenderContext(t, root)
+	manifest, err := loadYAMLFile(filepath.Join(root, ".gsd", "harness-manifest.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, pair := range prePRVelocityPairs() {
 		pair := pair
@@ -465,6 +505,9 @@ func TestPrePRVelocityTemplateMirrorParity(t *testing.T) {
 			mirrorRaw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(pair.mirror)))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if problems := prePRVelocityManifestArtifactProblems(manifest, pair.mirror, mirrorRaw); len(problems) != 0 {
+				t.Fatalf("installed mirror manifest parity failed: %s", strings.Join(problems, "; "))
 			}
 
 			if problems := prePRVelocityProblems(rendered); len(problems) != 0 {
@@ -486,6 +529,98 @@ func TestPrePRVelocityTemplateMirrorParity(t *testing.T) {
 			onlyTemplate, onlyMirror := prePRVelocityClauseDifference(templateClauses, mirrorClauses)
 			if len(onlyTemplate) != 0 || len(onlyMirror) != 0 {
 				t.Fatalf("U6 pre-PR parity drift:\n  template-only: %q\n  mirror-only:   %q", onlyTemplate, onlyMirror)
+			}
+		})
+	}
+}
+
+func TestPrePRVelocityManifestArtifactContract(t *testing.T) {
+	const mirror = ".github/agents/_ship.agent.md"
+	installed := []byte("# installed\r\n")
+	lfSum := sha256.Sum256([]byte("# installed\n"))
+	validChecksum := hex.EncodeToString(lfSum[:])
+	validEntry := func() map[string]any {
+		return map[string]any{"path": mirror, "checksum": validChecksum}
+	}
+	manifest := func(entries ...any) map[string]any {
+		return map[string]any{"artifacts": entries}
+	}
+
+	tests := []struct {
+		name        string
+		manifest    map[string]any
+		installed   []byte
+		wantPass    bool
+		wantFailure string
+	}{
+		{
+			name:      "lf-normalized-checksum",
+			manifest:  manifest(validEntry()),
+			installed: installed,
+			wantPass:  true,
+		},
+		{
+			name:      "lone-cr-is-lf-normalized",
+			manifest:  manifest(validEntry()),
+			installed: []byte("# installed\r"),
+			wantPass:  true,
+		},
+		{
+			name:      "uppercase-checksum",
+			manifest:  manifest(map[string]any{"path": mirror, "checksum": strings.ToUpper(validChecksum)}),
+			installed: installed,
+			wantPass:  true,
+		},
+		{
+			name:        "missing-entry",
+			manifest:    manifest(),
+			installed:   installed,
+			wantFailure: "exactly one artifact entry",
+		},
+		{
+			name:        "duplicate-entry",
+			manifest:    manifest(validEntry(), validEntry()),
+			installed:   installed,
+			wantFailure: "exactly one artifact entry",
+		},
+		{
+			name: "short-checksum",
+			manifest: manifest(map[string]any{
+				"path": mirror, "checksum": "abcd",
+			}),
+			installed:   installed,
+			wantFailure: "64 hexadecimal",
+		},
+		{
+			name: "non-hex-checksum",
+			manifest: manifest(map[string]any{
+				"path": mirror, "checksum": strings.Repeat("g", 64),
+			}),
+			installed:   installed,
+			wantFailure: "64 hexadecimal",
+		},
+		{
+			name: "stale-checksum",
+			manifest: manifest(map[string]any{
+				"path": mirror, "checksum": strings.Repeat("0", 64),
+			}),
+			installed:   installed,
+			wantFailure: "LF-normalized installed bytes",
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			problems := prePRVelocityManifestArtifactProblems(tc.manifest, mirror, tc.installed)
+			if tc.wantPass {
+				if len(problems) != 0 {
+					t.Fatalf("valid manifest/checksum rejected: %v", problems)
+				}
+				return
+			}
+			if !strings.Contains(strings.Join(problems, "; "), tc.wantFailure) {
+				t.Fatalf("failure mismatch: got %v want substring %q", problems, tc.wantFailure)
 			}
 		})
 	}
@@ -561,6 +696,24 @@ func TestPrePRVelocityRejectsContradictoryFullSuiteGuidance(t *testing.T) {
 		)
 		if len(prePRVelocityProblems(mutated)) == 0 {
 			t.Fatal("canonical command, run, and exact-once facts were accumulated across clauses")
+		}
+	})
+
+	t.Run("canonical-head-qualifier-shares-one-clause", func(t *testing.T) {
+		mutations := []string{
+			"run gsd workflow pre-pr --linux-ci exactly once for the current revision. Apply it to the converged HEAD.",
+			"Run gsd workflow pre-pr --linux-ci exactly once. The target is the converged HEAD.",
+		}
+		for _, mutation := range mutations {
+			mutated := strings.Replace(
+				valid,
+				"run gsd workflow pre-pr --linux-ci exactly once for the converged HEAD.",
+				mutation,
+				1,
+			)
+			if len(prePRVelocityProblems(mutated)) == 0 {
+				t.Fatalf("head qualifier outside the canonical clause satisfied the contract: %q", mutation)
+			}
 		}
 	})
 
