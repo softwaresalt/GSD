@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -26,6 +27,7 @@ const (
 	defaultGoTestTimeout           = "-timeout=20m"
 	defaultSerializedDaemonPattern = "^(TestLiveDaemon|TestKBDBDirectMCPStdioConformance)"
 	goTestDiagnosticTailBytes      = 8 << 10
+	goTestStderrTailBytes          = 4 << 10
 )
 
 type GolangAdapter struct{}
@@ -286,9 +288,13 @@ func runGoTestJSON(ctx context.Context, runner GuestRunner, target AdapterTarget
 		if len(summary.FailedPackages) > 0 {
 			failedPackages = strings.Join(summary.FailedPackages, ", ")
 		}
-		stdoutTail := redactGoTestDiagnosticTail(result.Stdout)
+		stdoutTail := redactGoTestDiagnosticTail(result.Stdout, goTestDiagnosticTailBytes)
 		if stdoutTail == "" {
 			stdoutTail = "<empty>"
+		}
+		stderrTail := redactGoTestDiagnosticTail(result.Stderr, goTestStderrTailBytes)
+		if stderrTail == "" {
+			stderrTail = "<empty>"
 		}
 		return summary, fmt.Errorf(
 			"%s: exit %d; failed packages: %s; stdout tail:\n%s; stderr: %s",
@@ -296,17 +302,22 @@ func runGoTestJSON(ctx context.Context, runner GuestRunner, target AdapterTarget
 			result.ExitCode,
 			failedPackages,
 			stdoutTail,
-			RedactOutput(result.Stderr),
+			stderrTail,
 		)
 	}
 	return summary, nil
 }
 
-func redactGoTestDiagnosticTail(raw []byte) string {
-	if len(raw) > goTestDiagnosticTailBytes {
-		raw = raw[len(raw)-goTestDiagnosticTailBytes:]
+func redactGoTestDiagnosticTail(raw []byte, maxBytes int) string {
+	redacted := RedactOutput(raw)
+	if len(redacted) > maxBytes {
+		start := len(redacted) - maxBytes
+		for start < len(redacted) && !utf8.RuneStart(redacted[start]) {
+			start++
+		}
+		redacted = redacted[start:]
 	}
-	return strings.TrimSpace(RedactOutput(raw))
+	return strings.TrimSpace(redacted)
 }
 
 type goTestExecutionError struct {

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/softwaresalt/GSD/internal/ops"
 )
@@ -280,13 +281,18 @@ func TestGolangAdapterSelective(t *testing.T) {
 		}
 	})
 	t.Run("NonzeroDiagnostic", func(t *testing.T) {
-		early := `{"Action":"output","Package":"example/fail","Output":"` +
-			"EARLY-NOISE-" + strings.Repeat("x", goTestDiagnosticTailBytes*2) +
-			`"}` + "\n"
-		tail := "{\"Action\":\"output\",\"Package\":\"example/fail\",\"Output\":\"xoxb-1234567890SECRET\\n\"}\n" +
-			"{\"Action\":\"fail\",\"Package\":\"example/fail\",\"Elapsed\":0.1}\n"
+		secret := "xoxb-" + strings.Repeat("S", 64)
+		framePrefix := `{"Action":"output","Package":"example/fail","Output":"` +
+			strings.Repeat("p", 1024) + secret
+		frameSuffix := `"}` + "\n" +
+			`{"Action":"fail","Package":"example/fail","Elapsed":0.1}` + "\n"
+		trailing := strings.Repeat(
+			"t",
+			goTestDiagnosticTailBytes+16-len(secret)-len(frameSuffix),
+		)
+		stdout := framePrefix + trailing + frameSuffix
 		runner := &recordingGuest{result: ops.ExecResult{
-			Stdout:   []byte(early + tail),
+			Stdout:   []byte(stdout),
 			ExitCode: 1,
 		}}
 		_, err := runGoTestJSON(
@@ -305,12 +311,43 @@ func TestGolangAdapterSelective(t *testing.T) {
 				t.Fatalf("diagnostic missing %q: %s", want, diagnostic)
 			}
 		}
-		for _, unwanted := range []string{"EARLY-NOISE-", "xoxb-1234567890SECRET"} {
+		for _, unwanted := range []string{secret, strings.Repeat("S", 32)} {
 			if strings.Contains(diagnostic, unwanted) {
 				t.Fatalf("diagnostic contains unbounded or unredacted output %q: %s", unwanted, diagnostic)
 			}
 		}
-		if len(diagnostic) > goTestDiagnosticTailBytes+2048 {
+		if !utf8.ValidString(diagnostic) {
+			t.Fatal("diagnostic is not valid UTF-8")
+		}
+		if len(diagnostic) > goTestDiagnosticTailBytes+goTestStderrTailBytes+2048 {
+			t.Fatalf("diagnostic is not bounded: %d bytes", len(diagnostic))
+		}
+	})
+	t.Run("HugeNonzeroStderrDiagnostic", func(t *testing.T) {
+		secret := "xoxb-1234567890STDERRSECRET"
+		runner := &recordingGuest{result: ops.ExecResult{
+			Stdout:   []byte("{\"Action\":\"fail\",\"Package\":\"example/fail\",\"Elapsed\":0.1}\n"),
+			Stderr:   []byte(secret + strings.Repeat("stderr-output-", 16<<10)),
+			ExitCode: 1,
+		}}
+		_, err := runGoTestJSON(
+			context.Background(),
+			runner,
+			AdapterTarget{ModuleRootRel: "."},
+			t.TempDir(),
+			[]string{"go", "test", "-json", "./example/fail"},
+		)
+		if err == nil {
+			t.Fatal("nonzero command unexpectedly passed")
+		}
+		diagnostic := err.Error()
+		if strings.Contains(diagnostic, secret) {
+			t.Fatalf("diagnostic contains stderr secret: %s", diagnostic)
+		}
+		if !utf8.ValidString(diagnostic) {
+			t.Fatal("diagnostic is not valid UTF-8")
+		}
+		if len(diagnostic) > goTestDiagnosticTailBytes+goTestStderrTailBytes+2048 {
 			t.Fatalf("diagnostic is not bounded: %d bytes", len(diagnostic))
 		}
 	})
