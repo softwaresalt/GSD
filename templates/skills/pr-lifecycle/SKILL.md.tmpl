@@ -54,7 +54,7 @@ narration is not required:
 
 Resolve `workflow.pr_mode` before touching the PR:
 
-* **`combined`**: keep `1 Shipment == 1 Branch == 1 PR == 1 Merge`. Start with `gsd session acquire` (or operator-confirmed checkpoint-attested `gsd session resume`), run `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --runner "{{TEST_COMMAND}}" --linux-ci --format toon`, create `gh pr create --draft`, and only then wait for green hosted Phase 1 CI on `last_code_affecting_head`. Perform Phase 2 `gsd shipment close-bundle ... --in-branch` and closure evidence on the same branch, then push and run `gh pr ready <pr>`. Hosted-review C1 fixes use the explicit `--reanchor-in-branch --allow-reanchor --anchor-sha --delta-proof-passed --review-proof-passed --operator-reason` close-bundle syntax. Merge once with `gh pr merge <pr> --merge`, then run `gsd session release ... --merge-sha ...`; perform zero post-merge git commits.
+* **`combined`**: keep `1 Shipment == 1 Branch == 1 PR == 1 Merge`. Start with `gsd session acquire` (or operator-confirmed checkpoint-attested `gsd session resume`), run the canonical converged-head command below, create `gh pr create --draft`, and only then wait for green hosted Phase 1 CI on `last_code_affecting_head`. Perform Phase 2 `gsd shipment close-bundle ... --in-branch` and closure evidence on the same branch, then push and run `gh pr ready <pr>`. Hosted-review C1 fixes use the explicit `--reanchor-in-branch --allow-reanchor --anchor-sha --delta-proof-passed --review-proof-passed --operator-reason` close-bundle syntax. Merge once with `gh pr merge <pr> --merge`, then run `gsd session release ... --merge-sha ...`; perform zero post-merge git commits.
 * **`split`**: preserve the existing Plan PR, implementation PR, and post-merge closure PR workflow.
 
 Shape diagnostics with `gsd shape --format toon` / `gsd format toon`, verify compact payloads with
@@ -90,7 +90,7 @@ Fail closed if the capture or carry-forward commit is missing.
    * reviewed HEAD SHA
    * outcome (`READY`, `READY_WITH_FOLLOWUPS`, or `BLOCKED`)
    * blocking-finding summary
-   * successful converged-head `gsd workflow pre-pr --linux-ci` evidence for code-changing PRs, or explicit non-applicability
+   * successful converged-head canonical pre-PR evidence for code-changing PRs, or explicit non-applicability
      for documentation-only/backlog-only PRs
    * follow-up item IDs or residual-risk notes when applicable
 4. Halt instead of creating/updating the PR if the calling agent cannot provide
@@ -99,7 +99,7 @@ Fail closed if the capture or carry-forward commit is missing.
    reports `BLOCKED`.
 6. Halt instead of creating/updating the PR if code was added, removed, or changed
    and the readiness evidence lacks a successful converged-head
-   `gsd workflow pre-pr --linux-ci` command/result.
+   canonical pre-PR command/result.
 7. Push the branch if it is not already available on the remote.
 
 ### Step 2: Create or update the pull request
@@ -156,8 +156,8 @@ Steps 3c and 6b, which remains the complete hosted-review inventory.
    before each review-fix commit is pushed (this applies whether or not shadow review is enabled; see Step 4b item 4).
 6. Before every code-changing fix push, require targeted repair checks plus,
    once the repair converges, a successful
-   `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
-   result for the current `HEAD`. Never replace that canonical rerun with a
+   canonical converged-head pre-PR result for the current `HEAD`. Never replace
+   that rerun with a
    redundant standalone full `{{TEST_COMMAND}}` / `go test ./...`.
    Documentation-only/backlog-only fixes may record full-suite
    non-applicability. Halt on missing or failed evidence.
@@ -254,7 +254,7 @@ Omitting the list is not enough to prevent recurrence; this prohibition is the r
    CI polling protocol in `.github/instructions/github-pr-automation.instructions.md` Part 2
    for status monitoring, failure extraction, and fix-push-poll loops.
 3. Ensure code-changing CI remediation pushes include successful
-   converged-head `gsd workflow pre-pr --linux-ci` evidence (with any valid
+   canonical converged-head pre-PR evidence (with any valid
    `PRE_PR_RECEIPT_REUSED` attestation), or documentation-only/backlog-only remediation records explicit
    non-applicability.
 4. Let `fix-ci` own the remediation loop for failing checks and
@@ -291,7 +291,7 @@ local review readiness verification defined in
    - **Check 1**: A local review readiness record exists for the current `headRefOid`.
    - **Check 2**: The local review outcome is `READY` or `READY_WITH_FOLLOWUPS`.
    - **Check 3**: Any residual P2/P3 findings are explicitly tracked as follow-up items or residual-risk notes.
-   - **Check 4**: Code-changing PRs include successful `gsd workflow pre-pr --linux-ci` evidence for the reviewed HEAD, or
+   - **Check 4**: Code-changing PRs include successful canonical pre-PR evidence for the reviewed HEAD, or
      documentation-only/backlog-only PRs explicitly mark full-suite non-applicability.
 3. If any check fails, **halt immediately**. Do not present the PR as
    merge-ready. Report the blocking condition to the operator.

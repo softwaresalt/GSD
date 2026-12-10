@@ -20,23 +20,17 @@ comment addressing, and CI status monitoring.
 
 ## Converged-Head Full-Suite Contract
 
-For each converged `HEAD`, run the canonical full-suite command
+After the End-of-Ship Adversarial Review converges, run
 `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
-exactly once for initial pre-PR preparation, after hosted-review or CI repair,
-and for the final hosted-review verification, and do not run a redundant
-standalone full `{{TEST_COMMAND}}` / `go test ./...` immediately before or after
-it. A code change that creates a new converged `HEAD` requires one new
-invocation for that new `HEAD`. Targeted package, file, or test-name checks
-remain allowed during repair. A valid unchanged code-relevant-tree short-circuit
-reports `PRE_PR_RECEIPT_REUSED`; retain that evidence while the command still
-executes its fast non-code hygiene checks.
+exactly once for the converged `HEAD`; never add a redundant standalone full
+`{{TEST_COMMAND}}` / `go test ./...` immediately before or after it. Targeted
+repair checks remain allowed; a code change requires fresh review convergence
+and one canonical run for the new `HEAD`.
 
-`ZERO_EDGE_FLAKE_RECOVERED` is emitted only after an isolated same-lane retry
-succeeds. Pre-PR creates no `{{BACKLOG_DIRECTORY}}` mutation during host or Linux
-test execution; after every lane finishes, the generated `P-021 C2` stash entry
-and any cited companion residual-risk document must be carried forward and
-committed on the feature branch before the next push/readiness claim. Missing
-capture or carry-forward evidence fails closed.
+Keep `PRE_PR_RECEIPT_REUSED`; fast hygiene checks still execute. When
+`ZERO_EDGE_FLAKE_RECOVERED` appears, all host/Linux lanes finish before capture;
+then carry forward and commit generated stash artifacts and cited residual-risk
+documents before readiness. Missing evidence fails closed.
 
 ---
 
@@ -200,22 +194,13 @@ For each comment requiring a fix:
    by the comment's `path` and `line`/`start_line` fields.
 2. **Apply the fix**: Make the minimal targeted change that resolves the
    issue without introducing scope creep.
-3. **Verify locally**: First run relevant targeted format, lint, package, or
-   test-name checks to diagnose the repair. Once the review fix converges, run
-   the canonical
-   `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
-   full-suite step. Do not add a redundant standalone full `{{TEST_COMMAND}}` /
-   `go test ./...`.
+3. **Verify locally**: Use targeted repair checks, then apply the
+   `## Converged-Head Full-Suite Contract` after convergence.
 4. **Commit**: Use a `fix:` conventional commit referencing the comment
    (e.g., `fix: address copilot review — null check on user input`).
-5. **Canonical gate before PR update**: If the fix adds, removes, or changes
-   source code, require the current converged `HEAD` to pass
-   `gsd workflow pre-pr --linux-ci` before pushing. Accept
-   `PRE_PR_RECEIPT_REUSED` only from that command. If the result reports
-   `ZERO_EDGE_FLAKE_RECOVERED`, wait for all lanes to finish, then carry
-   forward and commit its generated stash/residual-risk artifacts before push. If
-   the fix is documentation-only or backlog-only, record full-suite
-   non-applicability. Halt on missing or failed evidence.
+5. **Canonical gate before PR update**: Code-changing fixes require passing
+   converged-head pre-PR evidence under the contract; docs/backlog-only fixes
+   record non-applicability. Halt on missing or failed evidence.
 6. **Push**: Push the fix commit before posting any "fixed" reply or resolving
    the review thread, so the reviewer and PR timeline can see the referenced fix.
 
@@ -611,11 +596,6 @@ with its disposition (`fixed in <sha>`, `deferred to stash <id>`, or
 `declined: <rationale>`). A body-only finding must never be reported as "0
 comments".
 
-If the workspace uses a different readiness artifact, the PR body must still
-contain the reviewed HEAD SHA, the outcome, successful converged-head pre-PR evidence
-(or explicit non-applicability), and the follow-up handling summary so the merge
-gate can confirm the current PR state without relying on hidden local state.
-
 #### 1.9.3 Advisory Bot Identity
 
 The Copilot review bot appears under different login strings depending
@@ -638,41 +618,27 @@ Evaluate five checks in order. All five must pass for merge readiness.
 
 **Check 1 — Local review coverage (record covers current HEAD)**:
 
-1. Record `headRefOid` from the query response.
-2. Parse the PR `body` for the `## Local Review Readiness` block (or the
-   equivalent repository-approved marker).
-3. Extract `Reviewed HEAD`.
-4. If the block is missing or `Reviewed HEAD` does not match `headRefOid`, the
-   local review is stale or absent. Halt and require the caller to rerun local review
-   for the current HEAD.
+Require the PR's `## Local Review Readiness` `Reviewed HEAD` to equal
+`headRefOid`; otherwise the review is stale/absent and the gate halts until
+review covers the current HEAD.
 
 **Check 2 — Local readiness outcome (no unresolved blocking findings)**:
 
-1. Extract `Outcome` and `Blocking findings` from the local readiness block.
-2. If `Outcome` is `BLOCKED`, **GATE FAILS**. Halt and report the blocking local review.
-3. If `Blocking findings` reports any unresolved P0 or P1 findings, **GATE FAILS** even
-   if the outcome string is malformed or overly optimistic.
-4. If `Outcome` is `READY` or `READY_WITH_FOLLOWUPS` and blocking findings are clear,
-   proceed to Check 3.
+Require `Outcome` to be `READY` or `READY_WITH_FOLLOWUPS` and `Blocking
+findings` to report no unresolved P0/P1. `BLOCKED`, malformed optimism, or any
+P0/P1 fails and halts; otherwise continue.
 
 **Check 3 — Follow-up handling is explicit**:
 
-1. If `Outcome` is `READY`, the `Follow-ups` field may be `none`.
-2. If `Outcome` is `READY_WITH_FOLLOWUPS`, the `Follow-ups` field must list
-   follow-up item IDs, queued backlog work, or explicit residual-risk notes.
-3. If the field is missing or empty for `READY_WITH_FOLLOWUPS`, **GATE FAILS**.
-4. Otherwise, proceed to Check 4.
+`READY` may record `Follow-ups: none`; `READY_WITH_FOLLOWUPS` requires item IDs,
+queued work, or explicit residual-risk notes. Missing/empty handling fails.
 
 **Check 4 — Canonical pre-PR evidence for code-changing PRs**:
 
-1. If the PR adds, removes, or changes source code, the readiness block must list
-   `gsd workflow pre-pr --linux-ci` and a successful result (or
-   `PRE_PR_RECEIPT_REUSED`) for the current converged `HEAD`.
-2. If the PR is documentation-only or backlog-only, the readiness block may state
-   `Canonical full suite: not applicable` with a short rationale.
-3. If full-suite applicability is ambiguous, required evidence is missing, or the
-   recorded `gsd workflow pre-pr --linux-ci` result failed, **GATE FAILS**.
-4. Otherwise, proceed to Check 5.
+Code changes require successful current-HEAD `gsd workflow pre-pr --linux-ci`
+evidence (or `PRE_PR_RECEIPT_REUSED`); docs/backlog-only changes require a
+rationalized non-applicability record. Ambiguous, missing, or failed evidence
+blocks; otherwise continue.
 
 **Check 5 — Copilot-review completion & thread resolution (P-018, fail-closed)**:
 
@@ -877,14 +843,9 @@ gh run view <run_id> --log-failed
 After diagnosing and fixing CI failures:
 
 1. Run the failing checks locally first (per fix-ci skill protocol).
-2. If the fix adds, removes, or changes source code, use targeted checks while
-   repairing, then run
-   `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
-   for the converged `HEAD` before pushing. Do not rerun a standalone full
-   `{{TEST_COMMAND}}` / `go test ./...`. Carry forward and commit any
-   post-suite `ZERO_EDGE_FLAKE_RECOVERED` stash/residual-risk artifacts. If the
-   fix is documentation-only or backlog-only, record full-suite
-   non-applicability. Halt on missing or failed evidence.
+2. Apply the `## Converged-Head Full-Suite Contract` for source changes, or
+   record non-applicability for documentation-only/backlog-only fixes. Halt on
+   missing or failed evidence.
 3. Commit and push the fix.
 4. Wait for CI to re-trigger (Section 2.1 timing).
 5. Poll for new check results (Section 2.3 cadence).
