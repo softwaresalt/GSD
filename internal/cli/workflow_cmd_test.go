@@ -2673,6 +2673,92 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 	target := preprci.AdapterTarget{
 		AdapterID: "golang", ModuleRootRel: ".", Manifest: "go.mod",
 	}
+	t.Run("NonAdmissibleFailuresReturnOriginalExecution", func(t *testing.T) {
+		phase2ExecErr := fmt.Errorf("phase 2 execution unavailable")
+		for _, tc := range []struct {
+			name             string
+			argv             []string
+			failedPackages   []string
+			zeroEdgePackages []string
+			execErr          error
+		}{
+			{
+				name:             "Phase2Failure",
+				argv:             []string{"go", "test", "-json", "-p", "1", "-count=1", "-run", "serialized", "./..."},
+				failedPackages:   []string{"example.invalid/untouched"},
+				zeroEdgePackages: []string{"./internal/untouched"},
+			},
+			{
+				name:             "Phase2ExecutionError",
+				argv:             []string{"go", "test", "-json", "-run=serialized", "./..."},
+				failedPackages:   []string{"example.invalid/untouched"},
+				zeroEdgePackages: []string{"./internal/untouched"},
+				execErr:          phase2ExecErr,
+			},
+			{
+				name:             "MultiplePhase1Packages",
+				argv:             []string{"go", "test", "-json", "-skip", "serialized", "./..."},
+				failedPackages:   []string{"example.invalid/one", "example.invalid/two"},
+				zeroEdgePackages: []string{"./internal/one", "./internal/two"},
+			},
+			{
+				name:             "ImpactedPhase1Package",
+				argv:             []string{"go", "test", "-json", "-skip", "serialized", "./..."},
+				failedPackages:   []string{"example.invalid/changed"},
+				zeroEdgePackages: []string{"./internal/untouched"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var stdout strings.Builder
+				for _, pkg := range tc.failedPackages {
+					fmt.Fprintf(
+						&stdout,
+						"{\"Action\":\"fail\",\"Package\":%q}\n",
+						pkg,
+					)
+				}
+				want := ops.ExecResult{
+					ExitCode: 1,
+					Stdout:   []byte(stdout.String()),
+					Stderr:   []byte("original phase diagnostics"),
+				}
+				calls := 0
+				runner := workflowGuestFunc(func(
+					_ context.Context,
+					_ preprci.GuestExecSpec,
+				) (ops.ExecResult, error) {
+					calls++
+					return want, tc.execErr
+				})
+				recovering := &workflowZeroEdgeRecoveringGuestRunner{
+					delegate:         runner,
+					lane:             workflowZeroEdgeFlakeLane{Name: "host", Runner: runner, Target: target},
+					zeroEdgePackages: tc.zeroEdgePackages,
+					zeroDiffPackages: tc.failedPackages,
+				}
+
+				got, err := recovering.Exec(
+					context.Background(),
+					preprci.GuestExecSpec{Argv: tc.argv},
+				)
+				if err != tc.execErr {
+					t.Fatalf("execution error changed: got=%v want=%v", err, tc.execErr)
+				}
+				if calls != 1 {
+					t.Fatalf("non-admissible failure executed %d commands, want 1", calls)
+				}
+				if got.ExitCode != want.ExitCode ||
+					!slices.Equal(got.Stdout, want.Stdout) ||
+					!slices.Equal(got.Stderr, want.Stderr) {
+					t.Fatalf("execution result was not preserved: got=%#v want=%#v", got, want)
+				}
+				if recovering.recovered {
+					t.Fatal("non-admissible failure was marked recovered")
+				}
+			})
+		}
+	})
+
 	request := func(marker, pkg, lane string, runner preprci.GuestRunner) workflowZeroEdgeFlakeRetryRequest {
 		return workflowZeroEdgeFlakeRetryRequest{
 			Marker:           marker,

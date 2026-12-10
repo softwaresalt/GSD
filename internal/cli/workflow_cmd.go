@@ -1181,37 +1181,9 @@ func runWorkflowZeroEdgeFlakeRetry(
 	ctx context.Context,
 	request workflowZeroEdgeFlakeRetryRequest,
 ) (workflowZeroEdgeFlakeRetryResult, error) {
-	if request.Lane.Runner == nil {
-		return workflowZeroEdgeFlakeRetryResult{}, errors.New("zero-edge flake retry requires a runner")
-	}
-	if request.FailureSummary.HasDataRace {
-		return workflowZeroEdgeFlakeRetryResult{}, errors.New("data-race failure is not retryable")
-	}
-	if request.FailureSummary.HasBuildOrTimeoutError {
-		return workflowZeroEdgeFlakeRetryResult{}, errors.New("build or timeout failure is not retryable")
-	}
-	failed := workflowUniquePathsPreservingOrder(request.FailureSummary.FailedPackages)
-	if len(failed) != 1 {
-		return workflowZeroEdgeFlakeRetryResult{}, fmt.Errorf(
-			"isolated zero-edge retry requires exactly one failed package, got %d",
-			len(failed),
-		)
-	}
 	request.FailedPackage = strings.TrimSpace(request.FailedPackage)
-	if request.FailedPackage == "" || request.FailedPackage != failed[0] {
-		return workflowZeroEdgeFlakeRetryResult{}, errors.New("structured failed package does not match the retry package")
-	}
-	if !workflowGoPackagePath.MatchString(request.FailedPackage) {
-		return workflowZeroEdgeFlakeRetryResult{}, fmt.Errorf(
-			"invalid Go package path %q",
-			request.FailedPackage,
-		)
-	}
-	if !workflowPackageInSet(request.Workspace, request.FailedPackage, request.ZeroEdgePackages) {
-		return workflowZeroEdgeFlakeRetryResult{}, errors.New("failed package is not zero-edge")
-	}
-	if !workflowPackageInSet(request.Workspace, request.FailedPackage, request.ZeroDiffPackages) {
-		return workflowZeroEdgeFlakeRetryResult{}, errors.New("failed package has a source diff")
+	if err := validateWorkflowZeroEdgeFlakeRetry(request); err != nil {
+		return workflowZeroEdgeFlakeRetryResult{}, err
 	}
 	retrySummary, err := preprci.RunIsolatedPackageRetry(
 		ctx,
@@ -1241,6 +1213,42 @@ func runWorkflowZeroEdgeFlakeRetry(
 		Recovered: true,
 		Telemetry: telemetry,
 	}, nil
+}
+
+func validateWorkflowZeroEdgeFlakeRetry(request workflowZeroEdgeFlakeRetryRequest) error {
+	if request.Lane.Runner == nil {
+		return errors.New("zero-edge flake retry requires a runner")
+	}
+	if request.FailureSummary.HasDataRace {
+		return errors.New("data-race failure is not retryable")
+	}
+	if request.FailureSummary.HasBuildOrTimeoutError {
+		return errors.New("build or timeout failure is not retryable")
+	}
+	failed := workflowUniquePathsPreservingOrder(request.FailureSummary.FailedPackages)
+	if len(failed) != 1 {
+		return fmt.Errorf(
+			"isolated zero-edge retry requires exactly one failed package, got %d",
+			len(failed),
+		)
+	}
+	request.FailedPackage = strings.TrimSpace(request.FailedPackage)
+	if request.FailedPackage == "" || request.FailedPackage != failed[0] {
+		return errors.New("structured failed package does not match the retry package")
+	}
+	if !workflowGoPackagePath.MatchString(request.FailedPackage) {
+		return fmt.Errorf(
+			"invalid Go package path %q",
+			request.FailedPackage,
+		)
+	}
+	if !workflowPackageInSet(request.Workspace, request.FailedPackage, request.ZeroEdgePackages) {
+		return errors.New("failed package is not zero-edge")
+	}
+	if !workflowPackageInSet(request.Workspace, request.FailedPackage, request.ZeroDiffPackages) {
+		return errors.New("failed package has a source diff")
+	}
+	return nil
 }
 
 type workflowDeferredFlakeCaptureRequest struct {
@@ -2069,7 +2077,11 @@ func (r *workflowZeroEdgeRecoveringGuestRunner) Exec(
 	spec preprci.GuestExecSpec,
 ) (ops.ExecResult, error) {
 	result, execErr := r.delegate.Exec(ctx, spec)
-	if execErr != nil || result.ExitCode == 0 {
+	phase2 := slices.Contains(spec.Argv, "-run") ||
+		slices.ContainsFunc(spec.Argv, func(arg string) bool {
+			return strings.HasPrefix(arg, "-run=")
+		})
+	if execErr != nil || result.ExitCode == 0 || phase2 {
 		return result, execErr
 	}
 	summary, err := preprci.ParseGoTestJSON(result.Stdout)
@@ -2081,20 +2093,20 @@ func (r *workflowZeroEdgeRecoveringGuestRunner) Exec(
 		failedPackage = summary.FailedPackages[0]
 	}
 	retryLane := r.lane
-	retryLane.SerializedDaemon = slices.Contains(spec.Argv, "-run")
-	retry, retryErr := runWorkflowZeroEdgeFlakeRetry(
-		r.ctx,
-		workflowZeroEdgeFlakeRetryRequest{
-			Workspace:        r.lane.CheckRequest.WorkspaceRoot,
-			MergeBase:        r.lane.CheckRequest.MergeBase,
-			FailedPackage:    failedPackage,
-			FailureSummary:   summary,
-			FailureExcerpt:   append(append([]byte(nil), result.Stdout...), result.Stderr...),
-			ZeroEdgePackages: r.zeroEdgePackages,
-			ZeroDiffPackages: r.zeroDiffPackages,
-			Lane:             retryLane,
-		},
-	)
+	request := workflowZeroEdgeFlakeRetryRequest{
+		Workspace:        r.lane.CheckRequest.WorkspaceRoot,
+		MergeBase:        r.lane.CheckRequest.MergeBase,
+		FailedPackage:    failedPackage,
+		FailureSummary:   summary,
+		FailureExcerpt:   append(append([]byte(nil), result.Stdout...), result.Stderr...),
+		ZeroEdgePackages: r.zeroEdgePackages,
+		ZeroDiffPackages: r.zeroDiffPackages,
+		Lane:             retryLane,
+	}
+	if err := validateWorkflowZeroEdgeFlakeRetry(request); err != nil {
+		return result, execErr
+	}
+	retry, retryErr := runWorkflowZeroEdgeFlakeRetry(r.ctx, request)
 	if retryErr != nil {
 		return result, retryErr
 	}
