@@ -12,7 +12,7 @@ conditions:
   - condition: "Current-HEAD Phase 2 CI, P-014 readiness, and P-018 completion remain explicit release contingencies."
     satisfied: true
     evidence: "docs/closure/255-S-248-F-closure.md#releasability"
-  - condition: "Deferred follow-ups 255C70DF, 8DC35DB5, and 752683E0 remain explicitly disclosed to Stage."
+  - condition: "Deferred follow-ups 255C70DF, 8DC35DB5, 752683E0, and AA107A88 remain explicitly disclosed to Stage."
     satisfied: true
     evidence: "docs/closure/255-S-248-F-closure.md#follow-ups"
 ---
@@ -55,6 +55,10 @@ No linked deliberation disposition was required.
 - Canonical
   `gsd workflow pre-pr --shipment 255-S --session-id ship-255-S-20261208T084543686Z --linux-ci`
   passed with `ISOLATED_LINUX_EXECUTED_PASS`.
+- A redundant post-closure rerun at `f93a18b` reached the same unchanged Go
+  code tree but exposed unrelated Windows fixture failures in
+  `internal/docsonlycheck` and `internal/startupscript`; these were capture-only
+  dispositions and did not mutate the authorized shipment surfaces.
 - `go build ./...` passed.
 - `golangci-lint run --new-from-rev main` reported `0 issues`.
 - `gsd verify-workspace --workspace . --gsd-home . --json` reported no blockers.
@@ -120,8 +124,9 @@ Outcome: `AUDIT_FOLLOWUPS`.
 The audit applied to the committed shipment documentation and evidence tree at
 observed revision `404324741a0195c545a2b7f98c32be5e155071e6`. No unresolved
 in-scope P0/P1 inconsistency remained. Existing out-of-scope findings are
-captured as `255C70DF` and `8DC35DB5`. The Phase 2 closure-evidence delta is
-covered separately by the bounded candidate-tree re-audit before its commit.
+captured as `255C70DF`, `8DC35DB5`, and `AA107A88`. The Phase 2
+closure-evidence delta is covered separately by the bounded candidate-tree
+re-audit before its commit.
 
 ## Follow-ups
 
@@ -129,6 +134,9 @@ covered separately by the bounded candidate-tree re-audit before its commit.
 - `8DC35DB5`: canonical pre-PR command and cross-surface test-breadth hardening.
 - `752683E0`: preserve retry stderr in the aggregated zero-edge failure
   diagnostic and assert it.
+- `AA107A88`: independently reproduce and stabilize the Windows gitlink and
+  raced-symlink fixture failures observed by the redundant closure-HEAD
+  pre-PR rerun.
 
 These disclosures remain open outside the shipment and do not clear or alter
 the in-scope `P0=0, P1=0` readiness result.
