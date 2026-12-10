@@ -1177,6 +1177,19 @@ type workflowZeroEdgeFlakeRetryResult struct {
 	Telemetry workflowZeroEdgeFlakeRecovery
 }
 
+type workflowBoundedCauseError struct {
+	message string
+	cause   error
+}
+
+func (e *workflowBoundedCauseError) Error() string {
+	return e.message
+}
+
+func (e *workflowBoundedCauseError) Unwrap() error {
+	return e.cause
+}
+
 func runWorkflowZeroEdgeFlakeRetry(
 	ctx context.Context,
 	request workflowZeroEdgeFlakeRetryRequest,
@@ -1195,10 +1208,16 @@ func runWorkflowZeroEdgeFlakeRetry(
 		request.Lane.SerializedDaemon,
 	)
 	if err != nil {
-		return workflowZeroEdgeFlakeRetryResult{}, fmt.Errorf("isolated zero-edge retry failed: %w", err)
+		return workflowZeroEdgeFlakeRetryResult{}, errors.Join(
+			workflowBoundedWrappedError("isolated zero-edge retry failed", err),
+			workflowGoTestSummaryError("retry failure diagnostics", retrySummary),
+		)
 	}
 	if retrySummary.HasDataRace || retrySummary.HasBuildOrTimeoutError || len(retrySummary.FailedPackages) != 0 {
-		return workflowZeroEdgeFlakeRetryResult{}, errors.New("isolated zero-edge retry remained unhealthy")
+		return workflowZeroEdgeFlakeRetryResult{}, workflowGoTestSummaryError(
+			"isolated zero-edge retry remained unhealthy",
+			retrySummary,
+		)
 	}
 	telemetry, err := workflowBoundRecoveryTelemetry(workflowZeroEdgeFlakeRecovery{
 		Event:           "ZERO_EDGE_FLAKE_RECOVERED",
@@ -1438,15 +1457,58 @@ func captureWorkflowDeferredFlake(
 
 func workflowPackageInSet(workspace, pkg string, values []string) bool {
 	modulePath := workflowGoModulePath(workspace)
+	pkg = strings.TrimSpace(pkg)
 	pkg = workflowCanonicalGoPackage(modulePath, pkg)
 	for _, value := range values {
-		value = workflowCanonicalGoPackage(modulePath, value)
-		relative := strings.TrimPrefix(value, "./")
-		if value == pkg || (relative != "" && relative != "." && strings.HasSuffix(pkg, "/"+relative)) {
+		value = strings.TrimSpace(value)
+		if value == pkg || workflowCanonicalGoPackage(modulePath, value) == pkg {
 			return true
 		}
 	}
 	return false
+}
+
+func workflowBoundedWrappedError(context string, err error) error {
+	detail := workflowBoundedRecoveryExcerpt([]byte(err.Error()))
+	return &workflowBoundedCauseError{
+		message: workflowBoundedRecoveryExcerpt([]byte(context + ": " + detail)),
+		cause:   err,
+	}
+}
+
+func workflowGoTestSummaryError(
+	context string,
+	summary preprci.GoTestFailureSummary,
+) error {
+	packages := strings.Join(summary.FailedPackages, ", ")
+	tests := strings.Join(summary.FailedTests, ", ")
+	if packages == "" {
+		packages = "<none>"
+	}
+	if tests == "" {
+		tests = "<none>"
+	}
+	outputPackages := make([]string, 0, len(summary.FailedPackageOutput))
+	for pkg := range summary.FailedPackageOutput {
+		outputPackages = append(outputPackages, pkg)
+	}
+	sort.Strings(outputPackages)
+	var output strings.Builder
+	for _, pkg := range outputPackages {
+		if output.Len() > 0 {
+			output.WriteByte('\n')
+		}
+		output.WriteString(pkg)
+		output.WriteString(": ")
+		output.WriteString(summary.FailedPackageOutput[pkg])
+	}
+	return errors.New(workflowBoundedRecoveryExcerpt([]byte(fmt.Sprintf(
+		"%s; failed packages: %s; failed tests: %s; failed package output: %s",
+		context,
+		packages,
+		tests,
+		output.String(),
+	))))
 }
 
 func workflowBoundedRecoveryExcerpt(raw []byte) string {
@@ -2108,7 +2170,12 @@ func (r *workflowZeroEdgeRecoveringGuestRunner) Exec(
 	}
 	retry, retryErr := runWorkflowZeroEdgeFlakeRetry(r.ctx, request)
 	if retryErr != nil {
-		return result, retryErr
+		originalResult := append(append([]byte(nil), result.Stdout...), result.Stderr...)
+		return result, errors.Join(
+			retryErr,
+			workflowGoTestSummaryError("original phase-1 failure diagnostics", summary),
+			errors.New(workflowBoundedRecoveryExcerpt(originalResult)),
+		)
 	}
 	workflowZeroEdgeFlakeSessionFromContext(r.ctx).record(retry.Telemetry)
 	r.recovered = true
@@ -2171,6 +2238,12 @@ func workflowCanonicalGoPackage(modulePath, pkg string) string {
 	pkg = strings.TrimSpace(pkg)
 	if pkg == "." && modulePath != "" {
 		return modulePath
+	}
+	if modulePath != "" && strings.HasPrefix(pkg, "./") {
+		relative := strings.TrimPrefix(pkg, "./")
+		if relative != "" {
+			return strings.TrimSuffix(modulePath, "/") + "/" + relative
+		}
 	}
 	return pkg
 }

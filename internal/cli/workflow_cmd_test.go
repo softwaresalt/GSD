@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -2944,6 +2945,139 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 				t.Fatalf("retry calls=%d, want 1", len(runner.specs))
 			}
 		})
+	})
+
+	t.Run("RetryFailurePreservesOriginalAndRetryDiagnostics", func(t *testing.T) {
+		workspace := t.TempDir()
+		writeWorkflowHarnessFile(
+			t,
+			workspace,
+			"go.mod",
+			"module example.invalid/diagnostics\n\ngo 1.24.0\n",
+		)
+		packagePath := "example.invalid/diagnostics/internal/untouched"
+		originalStdout := []byte(strings.Join([]string{
+			`{"Action":"output","Package":"` + packagePath + `","Test":"TestOriginalFailure","Output":"original assertion failed\n"}`,
+			`{"Action":"fail","Package":"` + packagePath + `","Test":"TestOriginalFailure"}`,
+			`{"Action":"fail","Package":"` + packagePath + `"}`,
+		}, "\n") + "\n")
+		original := ops.ExecResult{
+			ExitCode: 1,
+			Stdout:   originalStdout,
+			Stderr:   []byte("original stderr diagnostic"),
+		}
+		retryCause := fmt.Errorf("retry guest unavailable")
+		retryResult := ops.ExecResult{
+			ExitCode: 1,
+			Stdout: []byte(
+				`{"Action":"fail","Package":"` + packagePath + `"}` + "\n",
+			),
+			Stderr: []byte("retry stderr diagnostic"),
+		}
+		calls := 0
+		runner := workflowGuestFunc(func(
+			_ context.Context,
+			_ preprci.GuestExecSpec,
+		) (ops.ExecResult, error) {
+			calls++
+			if calls == 1 {
+				return original, nil
+			}
+			return retryResult, retryCause
+		})
+		recovering := &workflowZeroEdgeRecoveringGuestRunner{
+			delegate:         runner,
+			lane:             workflowZeroEdgeFlakeLane{Name: "host", Runner: runner, Target: target},
+			zeroEdgePackages: []string{"./internal/untouched"},
+			zeroDiffPackages: []string{"./internal/untouched"},
+			ctx:              context.Background(),
+		}
+		recovering.lane.CheckRequest.WorkspaceRoot = workspace
+
+		got, err := recovering.Exec(context.Background(), preprci.GuestExecSpec{
+			Argv: []string{"go", "test", "-json", "-skip", "serialized", "./internal/untouched"},
+		})
+		if err == nil {
+			t.Fatal("retry failure was reported as recovered")
+		}
+		if !errors.Is(err, retryCause) {
+			t.Fatalf("retry cause was not preserved: %v", err)
+		}
+		diagnostic := err.Error()
+		for _, want := range []string{
+			"retry guest unavailable",
+			packagePath,
+			"TestOriginalFailure",
+			"original assertion failed",
+		} {
+			if !strings.Contains(diagnostic, want) {
+				t.Fatalf("retry error missing %q: %s", want, diagnostic)
+			}
+		}
+		if len(diagnostic) > 6<<10 {
+			t.Fatalf("retry error was not bounded: len=%d", len(diagnostic))
+		}
+		if calls != 2 {
+			t.Fatalf("retry calls=%d, want initial plus retry", calls)
+		}
+		if got.ExitCode != original.ExitCode ||
+			!slices.Equal(got.Stdout, original.Stdout) ||
+			!slices.Equal(got.Stderr, original.Stderr) {
+			t.Fatalf("retry failure lost the original result: got=%#v want=%#v", got, original)
+		}
+	})
+
+	t.Run("PackageSetNormalizationUsesExactModulePath", func(t *testing.T) {
+		workspace := t.TempDir()
+		writeWorkflowHarnessFile(
+			t,
+			workspace,
+			"go.mod",
+			"module example.invalid/module\n\ngo 1.24.0\n",
+		)
+		for _, tc := range []struct {
+			name   string
+			pkg    string
+			values []string
+			want   bool
+		}{
+			{
+				name:   "RelativeEntryMapsToModuleImport",
+				pkg:    "example.invalid/module/internal/foo",
+				values: []string{"./internal/foo"},
+				want:   true,
+			},
+			{
+				name:   "RelativePackageAndEntryAreExact",
+				pkg:    "./internal/foo",
+				values: []string{"./internal/foo"},
+				want:   true,
+			},
+			{
+				name:   "AbsoluteImportIsExact",
+				pkg:    "example.invalid/module/internal/foo",
+				values: []string{"example.invalid/module/internal/foo"},
+				want:   true,
+			},
+			{
+				name:   "RootMapsToModulePath",
+				pkg:    "example.invalid/module",
+				values: []string{"."},
+				want:   true,
+			},
+			{
+				name:   "SuffixCollisionRejected",
+				pkg:    "attacker.invalid/other/internal/foo",
+				values: []string{"./internal/foo"},
+				want:   false,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := workflowPackageInSet(workspace, tc.pkg, tc.values); got != tc.want {
+					t.Fatalf("workflowPackageInSet(%q, %#v)=%v, want %v", tc.pkg, tc.values, got, tc.want)
+				}
+			})
+		}
 	})
 
 	t.Run("ModuleRootMappingAdmitsFullImportPath", func(t *testing.T) {
