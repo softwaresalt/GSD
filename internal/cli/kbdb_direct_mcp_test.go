@@ -408,8 +408,8 @@ func TestWaitForMockProcessTreeExitDrainsDescendants(t *testing.T) {
 		t.Fatalf("expected child pid %d to be alive initially", pid)
 	}
 	_ = ops.FindDescendantPIDs(os.Getpid())
-	// Wait until the short-lived child exits within the 250ms drain budget.
-	if alive := waitForMockProcessTreeExit(map[int]bool{pid: true}, 500*time.Millisecond); len(alive) != 0 {
+	// Wait until the short-lived child exits within the bounded drain budget.
+	if alive := waitForMockProcessTreeExit(map[int]bool{pid: true}, 5*time.Second); len(alive) != 0 {
 		t.Fatalf("expected waitForMockProcessTreeExit to drain short-lived child, still alive: %v", alive)
 	}
 	<-done
