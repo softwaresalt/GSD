@@ -87,13 +87,14 @@ func TestCommittedGoFilesIgnoreDeletedTrackedPaths(t *testing.T) {
 }
 
 type recordingGuest struct {
-	specs []GuestExecSpec
-	err   error
+	specs  []GuestExecSpec
+	result ops.ExecResult
+	err    error
 }
 
 func (g *recordingGuest) Exec(_ context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
 	g.specs = append(g.specs, spec)
-	return ops.ExecResult{}, g.err
+	return g.result, g.err
 }
 
 func TestGolangAdapterHonorsIsolatedFullMode(t *testing.T) {
@@ -253,7 +254,7 @@ func TestGolangAdapterSelective(t *testing.T) {
 	t.Run("JSON", func(t *testing.T) {
 		raw := []byte("{\"Action\":\"fail\",\"Package\":\"example/one\",\"Elapsed\":0.1}\n" +
 			"{\"Action\":\"output\",\"Package\":\"example/two\",\"Output\":\"WARNING: DATA RACE\\n\"}\n" +
-			"{\"Action\":\"output\",\"Package\":\"example/three\",\"Output\":\"[build failed]\\n\"}\n" +
+			"{\"Action\":\"output\",\"Package\":\"example/three\",\"Output\":\"timeout is a supported setting\\n\"}\n" +
 			"{\"Action\":\"pass\",\"Package\":\"example/clean\",\"Elapsed\":0.2}\r\n" +
 			"{malformed after CRLF}\n")
 		var summary GoTestFailureSummary
@@ -264,8 +265,53 @@ func TestGolangAdapterSelective(t *testing.T) {
 		if err == nil {
 			t.Fatal("LF-only parser accepted CR-framed JSON")
 		}
-		if !slices.Equal(summary.FailedPackages, []string{"example/one"}) || !summary.HasDataRace || !summary.HasBuildOrTimeoutError {
+		if !slices.Equal(summary.FailedPackages, []string{"example/one"}) || !summary.HasDataRace || summary.HasBuildOrTimeoutError {
 			t.Fatalf("unexpected JSON summary: %#v", summary)
+		}
+	})
+	t.Run("JSONTimeoutMarker", func(t *testing.T) {
+		raw := []byte("{\"Action\":\"output\",\"Package\":\"example/timeout\",\"Output\":\"panic: test timed out after 30s\\n\"}\n")
+		summary, err := ParseGoTestJSON(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !summary.HasBuildOrTimeoutError {
+			t.Fatalf("actual Go timeout marker was not classified: %#v", summary)
+		}
+	})
+	t.Run("NonzeroDiagnostic", func(t *testing.T) {
+		early := `{"Action":"output","Package":"example/fail","Output":"` +
+			"EARLY-NOISE-" + strings.Repeat("x", goTestDiagnosticTailBytes*2) +
+			`"}` + "\n"
+		tail := "{\"Action\":\"output\",\"Package\":\"example/fail\",\"Output\":\"xoxb-1234567890SECRET\\n\"}\n" +
+			"{\"Action\":\"fail\",\"Package\":\"example/fail\",\"Elapsed\":0.1}\n"
+		runner := &recordingGuest{result: ops.ExecResult{
+			Stdout:   []byte(early + tail),
+			ExitCode: 1,
+		}}
+		_, err := runGoTestJSON(
+			context.Background(),
+			runner,
+			AdapterTarget{ModuleRootRel: "."},
+			t.TempDir(),
+			[]string{"go", "test", "-json", "./example/fail"},
+		)
+		if err == nil {
+			t.Fatal("nonzero command unexpectedly passed")
+		}
+		diagnostic := err.Error()
+		for _, want := range []string{"example/fail", "stdout tail", "[REDACTED]"} {
+			if !strings.Contains(diagnostic, want) {
+				t.Fatalf("diagnostic missing %q: %s", want, diagnostic)
+			}
+		}
+		for _, unwanted := range []string{"EARLY-NOISE-", "xoxb-1234567890SECRET"} {
+			if strings.Contains(diagnostic, unwanted) {
+				t.Fatalf("diagnostic contains unbounded or unredacted output %q: %s", unwanted, diagnostic)
+			}
+		}
+		if len(diagnostic) > goTestDiagnosticTailBytes+2048 {
+			t.Fatalf("diagnostic is not bounded: %d bytes", len(diagnostic))
 		}
 	})
 	t.Run("Retry", func(t *testing.T) {

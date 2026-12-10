@@ -25,6 +25,7 @@ var goVersionPattern = regexp.MustCompile(`\bgo(1\.[0-9]+(?:\.[0-9]+)?)\b`)
 const (
 	defaultGoTestTimeout           = "-timeout=20m"
 	defaultSerializedDaemonPattern = "^(TestLiveDaemon|TestKBDBDirectMCPStdioConformance)"
+	goTestDiagnosticTailBytes      = 8 << 10
 )
 
 type GolangAdapter struct{}
@@ -242,8 +243,7 @@ func ParseGoTestJSON(output []byte) (GoTestFailureSummary, error) {
 			}
 			lower := strings.ToLower(event.Output)
 			if strings.Contains(lower, "[build failed]") ||
-				strings.Contains(lower, "test timed out") ||
-				strings.Contains(lower, "timeout") {
+				strings.Contains(lower, "panic: test timed out after") {
 				summary.HasBuildOrTimeoutError = true
 			}
 		}
@@ -282,9 +282,31 @@ func runGoTestJSON(ctx context.Context, runner GuestRunner, target AdapterTarget
 		}
 	}
 	if result.ExitCode != 0 {
-		return summary, fmt.Errorf("%s: exit %d: %s", strings.Join(argv, " "), result.ExitCode, RedactOutput(result.Stderr))
+		failedPackages := "<none>"
+		if len(summary.FailedPackages) > 0 {
+			failedPackages = strings.Join(summary.FailedPackages, ", ")
+		}
+		stdoutTail := redactGoTestDiagnosticTail(result.Stdout)
+		if stdoutTail == "" {
+			stdoutTail = "<empty>"
+		}
+		return summary, fmt.Errorf(
+			"%s: exit %d; failed packages: %s; stdout tail:\n%s; stderr: %s",
+			strings.Join(argv, " "),
+			result.ExitCode,
+			failedPackages,
+			stdoutTail,
+			RedactOutput(result.Stderr),
+		)
 	}
 	return summary, nil
+}
+
+func redactGoTestDiagnosticTail(raw []byte) string {
+	if len(raw) > goTestDiagnosticTailBytes {
+		raw = raw[len(raw)-goTestDiagnosticTailBytes:]
+	}
+	return strings.TrimSpace(RedactOutput(raw))
 }
 
 type goTestExecutionError struct {
