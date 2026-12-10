@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/version"
 )
 
 func TestPrePRCISubstrateDiscoverTargetsAndReportsUnregistered(t *testing.T) {
@@ -502,6 +503,175 @@ func TestWSLCachePathStaysUnderOriginalWorkspaceAndIsKeyed(t *testing.T) {
 	}
 }
 
+func TestContainedGuestEnvironmentLeavesWorkspaceDiscoverable(t *testing.T) {
+	workspaceEnv := containedGuestEnvironment("/workspace", nil)
+	if got := environmentValue(t, workspaceEnv, "GIT_CEILING_DIRECTORIES"); got != "/" {
+		t.Fatalf("/workspace ceiling=%q, want /", got)
+	}
+
+	parent := t.TempDir()
+	workspace := filepath.Join(parent, "workspace")
+	packageCWD := filepath.Join(workspace, "internal", "cli")
+	for _, root := range []string{
+		filepath.Join(parent, "sibling"),
+		packageCWD,
+	} {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makePrePRCIHomeFixture(t, parent)
+	makePrePRCIHomeFixture(t, filepath.Join(parent, "sibling"))
+	makePrePRCIHomeFixture(t, workspace)
+
+	oldCWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(packageCWD); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(oldCWD) })
+	t.Setenv("GSD_HOME", "")
+	t.Setenv("HOME", filepath.Join(parent, "isolated-home"))
+	t.Setenv("USERPROFILE", filepath.Join(parent, "isolated-home"))
+
+	guestRoot := filepath.ToSlash(workspace)
+	env := containedGuestEnvironment(guestRoot, nil)
+	ceiling := environmentValue(t, env, "GIT_CEILING_DIRECTORIES")
+	t.Setenv("GIT_CEILING_DIRECTORIES", ceiling)
+	if got := ceiling; got != path.Dir(guestRoot) {
+		t.Fatalf("GIT_CEILING_DIRECTORIES=%q, want %q", got, path.Dir(guestRoot))
+	}
+	if got, err := version.HomeE(); err != nil || filepath.Clean(got) != filepath.Clean(workspace) {
+		t.Fatalf("HomeE() = %q, %v; want workspace %q", got, err, workspace)
+	}
+
+	for _, marker := range []string{
+		"AGENTS.md",
+		"templates/foundation/AGENTS.md.tmpl",
+		"internal/deploy/deploy.go",
+	} {
+		if err := os.Remove(filepath.Join(workspace, filepath.FromSlash(marker))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("GIT_CEILING_DIRECTORIES", ceiling)
+	if got, err := version.HomeE(); err != nil || got != "" {
+		t.Fatalf("HomeE() crossed contained parent: got %q, %v", got, err)
+	}
+
+	rootEnv := containedGuestEnvironment("/", nil)
+	if got := environmentValue(t, rootEnv, "GIT_CEILING_DIRECTORIES"); got != "/" {
+		t.Fatalf("root ceiling=%q, want /", got)
+	}
+}
+
+func TestChildEnvironmentLeavesWorkspaceDiscoverable(t *testing.T) {
+	parent := t.TempDir()
+	workspace := filepath.Join(parent, "workspace")
+	packageCWD := filepath.Join(workspace, "internal", "cli")
+	for _, root := range []string{
+		filepath.Join(parent, "sibling"),
+		packageCWD,
+	} {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makePrePRCIHomeFixture(t, parent)
+	makePrePRCIHomeFixture(t, filepath.Join(parent, "sibling"))
+	makePrePRCIHomeFixture(t, workspace)
+
+	oldCWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(packageCWD); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(oldCWD) })
+	t.Setenv("GSD_HOME", "")
+	t.Setenv("HOME", filepath.Join(parent, "isolated-home"))
+	t.Setenv("USERPROFILE", filepath.Join(parent, "isolated-home"))
+
+	env := ChildEnvironment(workspace)
+	ceiling := environmentValueLast(t, env, "GIT_CEILING_DIRECTORIES")
+	t.Setenv("GIT_CEILING_DIRECTORIES", ceiling)
+	if got := ceiling; got != filepath.Dir(workspace) {
+		t.Fatalf("GIT_CEILING_DIRECTORIES=%q, want %q", got, filepath.Dir(workspace))
+	}
+	if got, err := version.HomeE(); err != nil || filepath.Clean(got) != filepath.Clean(workspace) {
+		t.Fatalf("HomeE() = %q, %v; want workspace %q", got, err, workspace)
+	}
+}
+
+func environmentValue(t *testing.T, env []string, name string) string {
+	t.Helper()
+	for _, assignment := range env {
+		key, value, found := strings.Cut(assignment, "=")
+		if found && key == name {
+			return value
+		}
+	}
+	t.Fatalf("%s missing from environment", name)
+	return ""
+}
+
+func environmentValueLast(t *testing.T, env []string, name string) string {
+	t.Helper()
+	var value string
+	found := false
+	for _, assignment := range env {
+		key, candidate, ok := strings.Cut(assignment, "=")
+		if ok && key == name {
+			value = candidate
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("%s missing from environment", name)
+	}
+	return value
+}
+
+func makePrePRCIHomeFixture(t *testing.T, root string) {
+	t.Helper()
+	for _, rel := range []string{
+		"templates/foundation/AGENTS.md.tmpl",
+		"templates/harness-config.yaml.tmpl",
+		"templates/packs/capability-pack-registry.yaml",
+		"templates/backlog/registries/backlogit.registry.yaml",
+		"templates/scripts/.env.local.tmpl",
+		"templates/scripts/start.ps1.tmpl",
+		"templates/scripts/start.sh.tmpl",
+		"schemas/harness-config.schema.json",
+		"schemas/harness-manifest.schema.json",
+		"AGENTS.md",
+		"README.md",
+		".github/agents/auto-mergeinstall.agent.md",
+		".github/agents/auto-tune.agent.md",
+		".github/skills/workspace-discovery/SKILL.md",
+		".github/skills/install-harness/SKILL.md",
+		".github/skills/tune-harness/SKILL.md",
+		".github/skills/verify-harness/SKILL.md",
+		".github/instructions/fixture.md",
+		".github/prompts/install-harness.prompt.md",
+		".github/prompts/tune-harness.prompt.md",
+		".github/policies/fixture.md",
+		"scripts/fixture.ps1",
+		"internal/deploy/deploy.go",
+	} {
+		filename := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(filename), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filename, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestWSLGuestCacheRejectsEscapingRuntimeLink(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skipf("WSL host path mapping is Windows-specific on %s", runtime.GOOS)
@@ -549,7 +719,7 @@ func TestWSLGuestCacheUsesHostRootInsteadOfSnapshot(t *testing.T) {
 	joined := strings.Join(execution.Argv, "\n")
 	for _, want := range []string{
 		"GOCACHE=" + path.Join(cacheRoot, "go-build"),
-		"GIT_CEILING_DIRECTORIES=" + guestRoot,
+		"GIT_CEILING_DIRECTORIES=" + path.Dir(guestRoot),
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("WSL execution missing %q in %#v", want, execution.Argv)
