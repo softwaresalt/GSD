@@ -27,6 +27,8 @@ const (
 	defaultGoTestTimeout           = "-timeout=20m"
 	defaultSerializedDaemonPattern = "^(TestLiveDaemon|TestKBDBDirectMCPStdioConformance)"
 	goTestDiagnosticTailBytes      = 8 << 10
+	goTestPackageDiagnosticBytes   = 4 << 10
+	goTestFailedTestsBytes         = 4 << 10
 	goTestStderrTailBytes          = 4 << 10
 )
 
@@ -125,6 +127,8 @@ func (GolangAdapter) RunIsolatedLinuxChecks(ctx context.Context, guest GuestRunn
 // GoTestFailureSummary is the structured failure classification for go test -json output.
 type GoTestFailureSummary struct {
 	FailedPackages         []string
+	FailedTests            []string
+	FailedPackageOutput    map[string]string
 	HasDataRace            bool
 	HasBuildOrTimeoutError bool
 }
@@ -218,6 +222,10 @@ func goTestWithDefaultTimeout(flags []string) []string {
 func ParseGoTestJSON(output []byte) (GoTestFailureSummary, error) {
 	var summary GoTestFailureSummary
 	seenFailed := make(map[string]bool)
+	seenFailedTests := make(map[string]bool)
+	packageOutput := make(map[string]string)
+	testOutput := make(map[string]string)
+	failedTestOutput := make(map[string]string)
 	for lineNumber, line := range bytes.Split(output, []byte{'\n'}) {
 		if len(line) == 0 {
 			continue
@@ -228,6 +236,7 @@ func ParseGoTestJSON(output []byte) (GoTestFailureSummary, error) {
 		var event struct {
 			Action  string `json:"Action"`
 			Package string `json:"Package"`
+			Test    string `json:"Test"`
 			Output  string `json:"Output"`
 		}
 		if err := json.Unmarshal(line, &event); err != nil {
@@ -239,7 +248,51 @@ func ParseGoTestJSON(output []byte) (GoTestFailureSummary, error) {
 				seenFailed[event.Package] = true
 				summary.FailedPackages = append(summary.FailedPackages, event.Package)
 			}
+			if event.Test != "" {
+				key := event.Package + "\x00" + event.Test
+				if !seenFailedTests[key] {
+					seenFailedTests[key] = true
+					summary.FailedTests = append(summary.FailedTests, event.Test)
+					failedTestOutput[event.Package] = appendRedactedGoTestDiagnostic(
+						failedTestOutput[event.Package],
+						testOutput[key],
+						goTestPackageDiagnosticBytes,
+					)
+					summary.FailedPackageOutput = storeGoTestPackageDiagnostic(
+						summary.FailedPackageOutput,
+						event.Package,
+						failedTestOutput[event.Package],
+					)
+				}
+			} else if event.Package != "" {
+				combined := appendRedactedGoTestDiagnostic(
+					packageOutput[event.Package],
+					failedTestOutput[event.Package],
+					goTestPackageDiagnosticBytes,
+				)
+				summary.FailedPackageOutput = storeGoTestPackageDiagnostic(
+					summary.FailedPackageOutput,
+					event.Package,
+					combined,
+				)
+			}
 		case "output":
+			if event.Package != "" {
+				if event.Test != "" {
+					key := event.Package + "\x00" + event.Test
+					testOutput[key] = appendRedactedGoTestDiagnostic(
+						testOutput[key],
+						event.Output,
+						goTestPackageDiagnosticBytes,
+					)
+				} else {
+					packageOutput[event.Package] = appendRedactedGoTestDiagnostic(
+						packageOutput[event.Package],
+						event.Output,
+						goTestPackageDiagnosticBytes,
+					)
+				}
+			}
 			if strings.Contains(event.Output, "DATA RACE") {
 				summary.HasDataRace = true
 			}
@@ -286,7 +339,10 @@ func runGoTestJSON(ctx context.Context, runner GuestRunner, target AdapterTarget
 	if result.ExitCode != 0 {
 		failedPackages := "<none>"
 		if len(summary.FailedPackages) > 0 {
-			failedPackages = strings.Join(summary.FailedPackages, ", ")
+			failedPackages = redactGoTestDiagnosticTail(
+				[]byte(strings.Join(summary.FailedPackages, ", ")),
+				goTestFailedTestsBytes,
+			)
 		}
 		stdoutTail := redactGoTestDiagnosticTail(result.Stdout, goTestDiagnosticTailBytes)
 		if stdoutTail == "" {
@@ -296,11 +352,21 @@ func runGoTestJSON(ctx context.Context, runner GuestRunner, target AdapterTarget
 		if stderrTail == "" {
 			stderrTail = "<empty>"
 		}
+		failedTests := redactGoTestDiagnosticTail(
+			[]byte(strings.Join(summary.FailedTests, ", ")),
+			goTestFailedTestsBytes,
+		)
+		if failedTests == "" {
+			failedTests = "<none>"
+		}
+		packageOutput := formatFailedGoTestPackageOutput(summary)
 		return summary, fmt.Errorf(
-			"%s: exit %d; failed packages: %s; stdout tail:\n%s; stderr: %s",
-			strings.Join(argv, " "),
+			"%s: exit %d; failed packages: %s; failed tests: %s; failed package output:\n%s; stdout tail:\n%s; stderr: %s",
+			redactGoTestDiagnosticTail([]byte(strings.Join(argv, " ")), goTestDiagnosticTailBytes),
 			result.ExitCode,
 			failedPackages,
+			failedTests,
+			packageOutput,
 			stdoutTail,
 			stderrTail,
 		)
@@ -309,7 +375,13 @@ func runGoTestJSON(ctx context.Context, runner GuestRunner, target AdapterTarget
 }
 
 func redactGoTestDiagnosticTail(raw []byte, maxBytes int) string {
-	redacted := RedactOutput(raw)
+	return strings.TrimSpace(
+		appendRedactedGoTestDiagnostic("", string(raw), maxBytes),
+	)
+}
+
+func appendRedactedGoTestDiagnostic(existing, addition string, maxBytes int) string {
+	redacted := RedactOutput([]byte(existing + addition))
 	if len(redacted) > maxBytes {
 		start := len(redacted) - maxBytes
 		for start < len(redacted) && !utf8.RuneStart(redacted[start]) {
@@ -317,7 +389,48 @@ func redactGoTestDiagnosticTail(raw []byte, maxBytes int) string {
 		}
 		redacted = redacted[start:]
 	}
-	return strings.TrimSpace(redacted)
+	return redacted
+}
+
+func storeGoTestPackageDiagnostic(
+	output map[string]string,
+	pkg string,
+	excerpt string,
+) map[string]string {
+	if output == nil {
+		output = make(map[string]string)
+	}
+	output[pkg] = redactGoTestDiagnosticTail(
+		[]byte(excerpt),
+		goTestPackageDiagnosticBytes,
+	)
+	return output
+}
+
+func formatFailedGoTestPackageOutput(summary GoTestFailureSummary) string {
+	if len(summary.FailedPackages) == 0 {
+		return "<none>"
+	}
+	var output strings.Builder
+	for _, pkg := range summary.FailedPackages {
+		if output.Len() > 0 {
+			output.WriteByte('\n')
+		}
+		excerpt := redactGoTestDiagnosticTail(
+			[]byte(summary.FailedPackageOutput[pkg]),
+			goTestPackageDiagnosticBytes,
+		)
+		if excerpt == "" {
+			excerpt = "<empty>"
+		}
+		fmt.Fprintf(
+			&output,
+			"[%s]\n%s",
+			redactGoTestDiagnosticTail([]byte(pkg), goTestPackageDiagnosticBytes),
+			excerpt,
+		)
+	}
+	return output.String()
 }
 
 type goTestExecutionError struct {
@@ -345,6 +458,27 @@ func mergeGoTestFailureSummary(dst, src GoTestFailureSummary) GoTestFailureSumma
 			dst.FailedPackages = append(dst.FailedPackages, pkg)
 			seen[pkg] = true
 		}
+	}
+	seenTests := make(map[string]bool, len(dst.FailedTests)+len(src.FailedTests))
+	for _, test := range dst.FailedTests {
+		seenTests[test] = true
+	}
+	for _, test := range src.FailedTests {
+		if !seenTests[test] {
+			dst.FailedTests = append(dst.FailedTests, test)
+			seenTests[test] = true
+		}
+	}
+	for _, pkg := range src.FailedPackages {
+		dst.FailedPackageOutput = storeGoTestPackageDiagnostic(
+			dst.FailedPackageOutput,
+			pkg,
+			appendRedactedGoTestDiagnostic(
+				dst.FailedPackageOutput[pkg],
+				src.FailedPackageOutput[pkg],
+				goTestPackageDiagnosticBytes,
+			),
+		)
 	}
 	return dst
 }

@@ -2,6 +2,7 @@ package preprci
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -280,6 +281,43 @@ func TestGolangAdapterSelective(t *testing.T) {
 			t.Fatalf("actual Go timeout marker was not classified: %#v", summary)
 		}
 	})
+	t.Run("JSONFailedTestsAndPackageOutput", func(t *testing.T) {
+		secret := "xoxb-" + strings.Repeat("S", 64)
+		events := []struct {
+			Action  string `json:"Action"`
+			Package string `json:"Package"`
+			Test    string `json:"Test,omitempty"`
+			Output  string `json:"Output,omitempty"`
+		}{
+			{Action: "run", Package: "example/fail", Test: "TestEarly"},
+			{Action: "output", Package: "example/fail", Test: "TestEarly", Output: "early assertion: got 1 want 2 " + secret + "\n"},
+			{Action: "fail", Package: "example/fail", Test: "TestEarly"},
+			{Action: "output", Package: "example/fail", Test: "TestLater", Output: strings.Repeat("benign-", 2<<10)},
+			{Action: "pass", Package: "example/fail", Test: "TestLater"},
+			{Action: "fail", Package: "example/fail"},
+		}
+		raw := encodeGoTestEvents(t, events)
+
+		summary, err := ParseGoTestJSON(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(summary.FailedTests, []string{"TestEarly"}) {
+			t.Fatalf("unexpected failed tests: %#v", summary.FailedTests)
+		}
+		excerpt := summary.FailedPackageOutput["example/fail"]
+		for _, want := range []string{"early assertion", "[REDACTED]"} {
+			if !strings.Contains(excerpt, want) {
+				t.Fatalf("package excerpt missing %q: %s", want, excerpt)
+			}
+		}
+		if strings.Contains(excerpt, secret) || len(excerpt) > goTestPackageDiagnosticBytes {
+			t.Fatalf("package excerpt is not redacted and capped: %d bytes", len(excerpt))
+		}
+		if strings.Contains(excerpt, "benign-benign") {
+			t.Fatalf("passing test output displaced failed test diagnostics: %s", excerpt)
+		}
+	})
 	t.Run("NonzeroDiagnostic", func(t *testing.T) {
 		secret := "xoxb-" + strings.Repeat("S", 64)
 		framePrefix := `{"Action":"output","Package":"example/fail","Output":"` +
@@ -321,6 +359,60 @@ func TestGolangAdapterSelective(t *testing.T) {
 		}
 		if len(diagnostic) > goTestDiagnosticTailBytes+goTestStderrTailBytes+2048 {
 			t.Fatalf("diagnostic is not bounded: %d bytes", len(diagnostic))
+		}
+	})
+	t.Run("SevenPackageDiagnosticsSurvivePassingTail", func(t *testing.T) {
+		type event struct {
+			Action  string `json:"Action"`
+			Package string `json:"Package"`
+			Test    string `json:"Test,omitempty"`
+			Output  string `json:"Output,omitempty"`
+		}
+		var events []event
+		for i := 1; i <= 7; i++ {
+			pkg := fmt.Sprintf("example/fail%d", i)
+			test := fmt.Sprintf("TestFailure%d", i)
+			events = append(events,
+				event{Action: "output", Package: pkg, Test: test, Output: fmt.Sprintf("assertion failure marker %d\n", i)},
+				event{Action: "fail", Package: pkg, Test: test},
+				event{Action: "fail", Package: pkg},
+			)
+		}
+		events = append(events, event{
+			Action:  "output",
+			Package: "example/passing",
+			Test:    "TestBenignTail",
+			Output:  strings.Repeat("benign passing tail\n", 1024),
+		})
+		runner := &recordingGuest{result: ops.ExecResult{
+			Stdout:   encodeGoTestEvents(t, events),
+			ExitCode: 1,
+		}}
+		summary, err := runGoTestJSON(
+			context.Background(),
+			runner,
+			AdapterTarget{ModuleRootRel: "."},
+			t.TempDir(),
+			[]string{"go", "test", "-json", "./..."},
+		)
+		if err == nil {
+			t.Fatal("nonzero command unexpectedly passed")
+		}
+		diagnostic := err.Error()
+		for _, want := range []string{"failed tests:", "failed package output:", "TestFailure1", "TestFailure7"} {
+			if !strings.Contains(diagnostic, want) {
+				t.Fatalf("diagnostic missing %q: %s", want, diagnostic)
+			}
+		}
+		for i := 1; i <= 7; i++ {
+			pkg := fmt.Sprintf("example/fail%d", i)
+			marker := fmt.Sprintf("assertion failure marker %d", i)
+			if !strings.Contains(diagnostic, "["+pkg+"]") || !strings.Contains(diagnostic, marker) {
+				t.Fatalf("diagnostic lost %s failure excerpt: %s", pkg, diagnostic)
+			}
+		}
+		if len(summary.FailedPackages) != 7 || len(summary.FailedTests) != 7 {
+			t.Fatalf("unexpected failure summary: %#v", summary)
 		}
 	})
 	t.Run("HugeNonzeroStderrDiagnostic", func(t *testing.T) {
@@ -420,6 +512,23 @@ func TestGolangAdapterSelective(t *testing.T) {
 			}
 		})
 	})
+}
+
+func encodeGoTestEvents(t *testing.T, events any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		t.Fatal(err)
+	}
+	lines := make([]string, 0, len(items))
+	for _, item := range items {
+		lines = append(lines, string(item))
+	}
+	return []byte(strings.Join(lines, "\n") + "\n")
 }
 
 func TestSerializedDaemonLane(t *testing.T) {
