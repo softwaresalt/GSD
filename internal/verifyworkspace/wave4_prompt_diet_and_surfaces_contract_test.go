@@ -883,24 +883,38 @@ func TestPREscapeLoopAndPrePRLinuxCI(t *testing.T) {
 	})
 
 	t.Run("negative-linux-ci-hook", func(t *testing.T) {
-		copyRoot := wave4TempDir(t)
-		wave4CopyDirs(t, copyRoot, root, ".github/agents", ".github/instructions", ".github/skills", "templates/agents", "templates/instructions", "templates/skills")
-		if err := os.MkdirAll(filepath.Join(copyRoot, ".github"), 0o755); err != nil {
-			t.Fatal(err)
+		surfaces := []struct {
+			name string
+			rel  string
+		}{
+			{name: "template-ship", rel: "templates/agents/_ship.agent.md.tmpl"},
+			{name: "mirror-ship", rel: ".github/agents/_ship.agent.md"},
+			{name: "template-pr-lifecycle", rel: "templates/skills/pr-lifecycle/SKILL.md.tmpl"},
+			{name: "mirror-pr-lifecycle", rel: ".github/skills/pr-lifecycle/SKILL.md"},
 		}
-		if err := os.WriteFile(filepath.Join(copyRoot, ".github", "copilot-review-instructions.md"), []byte(wave4Read(t, root, ".github/copilot-review-instructions.md")), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(copyRoot, ".gsd"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(copyRoot, ".gsd", "harness-manifest.yaml"), []byte(wave4Read(t, root, ".gsd/harness-manifest.yaml")), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		wave4ReplaceAll(t, copyRoot, ".github/skills/pr-lifecycle/SKILL.md", "--linux-ci", "")
-		problems := wave4WorkflowProblems(copyRoot)
-		if len(problems) == 0 || !strings.Contains(strings.Join(problems, "; "), "pre-pr --linux-ci") {
-			t.Fatalf("linux-ci mutation was not rejected: %v", problems)
+		for _, surface := range surfaces {
+			t.Run(surface.name, func(t *testing.T) {
+				copyRoot := wave4TempDir(t)
+				wave4CopyDirs(t, copyRoot, root, ".github/agents", ".github/instructions", ".github/skills", "templates/agents", "templates/instructions", "templates/skills")
+				if err := os.MkdirAll(filepath.Join(copyRoot, ".github"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(copyRoot, ".github", "copilot-review-instructions.md"), []byte(wave4Read(t, root, ".github/copilot-review-instructions.md")), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(copyRoot, ".gsd"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(copyRoot, ".gsd", "harness-manifest.yaml"), []byte(wave4Read(t, root, ".gsd/harness-manifest.yaml")), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				wave4ReplaceAll(t, copyRoot, surface.rel, "--linux-ci", "")
+				problems := wave4WorkflowProblems(copyRoot)
+				want := surface.rel + " missing gsd workflow pre-pr --linux-ci"
+				if len(problems) == 0 || !strings.Contains(strings.Join(problems, "; "), want) {
+					t.Fatalf("linux-ci mutation of %s was not cited: %v", surface.rel, problems)
+				}
+			})
 		}
 	})
 }
