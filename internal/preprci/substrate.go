@@ -382,7 +382,7 @@ func containedGuestEnvironment(root string, inherited []string) []string {
 		"GOMODCACHE=" + path.Join(tmp, "gomodcache"),
 		"GOPATH=" + path.Join(tmp, "gopath"),
 		"GOLANGCI_LINT_CACHE=" + path.Join(tmp, "golangci-lint"),
-		"GIT_CEILING_DIRECTORIES=" + root,
+		"GIT_CEILING_DIRECTORIES=" + path.Dir(root),
 	}
 	for _, assignment := range inherited {
 		name, _, _ := strings.Cut(assignment, "=")
@@ -990,6 +990,6 @@ func ChildEnvironment(workspace string) []string {
 	return append(out,
 		"TEMP="+tmp, "TMP="+tmp, "TMPDIR="+tmp, "GOTMPDIR="+tmp,
 		"GOLANGCI_LINT_CACHE="+filepath.Join(tmp, "golangci-lint"),
-		"GIT_CEILING_DIRECTORIES="+workspace,
+		"GIT_CEILING_DIRECTORIES="+filepath.Dir(workspace),
 	)
 }

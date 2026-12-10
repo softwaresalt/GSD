@@ -577,7 +577,7 @@ func TestWSLContainedCache(t *testing.T) {
 		"GOCACHE=" + path.Join(cacheRoot, "go-build"),
 		"GOMODCACHE=" + path.Join(cacheRoot, "pkg/mod"),
 		"GOPATH=" + path.Join(cacheRoot, "gopath"),
-		"GIT_CEILING_DIRECTORIES=" + snapshot,
+		"GIT_CEILING_DIRECTORIES=" + path.Dir(snapshot),
 	} {
 		if !strings.Contains(joined, want+"\n") && !strings.HasSuffix(joined, want) {
 			t.Fatalf("persistent contained cache missing %q in %q", want, joined)
