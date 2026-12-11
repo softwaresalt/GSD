@@ -119,7 +119,9 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 		pids := ops.FindDescendantPIDs(childPID)
 		trackedDescendantsMu.Lock()
 		for _, pid := range pids {
-			trackedDescendants[pid] = true
+			if pid > 1 && pid != os.Getpid() {
+				trackedDescendants[pid] = true
+			}
 		}
 		trackedDescendantsMu.Unlock()
 	}
@@ -167,6 +169,9 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 			trackedDescendantsMu.Unlock()
 			liveOrphans := waitForMockProcessTreeExit(snapshot, 250*time.Millisecond)
 			for _, pid := range liveOrphans {
+				if pid <= 1 || pid == os.Getpid() {
+					continue
+				}
 				if p, perr := os.FindProcess(pid); perr == nil && p != nil {
 					_ = p.Kill()
 				}
@@ -401,8 +406,34 @@ func TestWaitForMockProcessTreeExitDrainsDescendants(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid := cmd.Process.Pid
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	done := make(chan struct{})
+	var waitErr error
+	go func() {
+		waitErr = cmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		for _, dpid := range ops.FindDescendantPIDs(pid) {
+			if dpid <= 1 || dpid == os.Getpid() {
+				continue
+			}
+			if descendant, err := os.FindProcess(dpid); err == nil {
+				_ = descendant.Kill()
+			}
+		}
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	})
 
 	if !ops.IsProcessAlive(pid) {
 		t.Fatalf("expected child pid %d to be alive initially", pid)
@@ -413,6 +444,9 @@ func TestWaitForMockProcessTreeExitDrainsDescendants(t *testing.T) {
 		t.Fatalf("expected waitForMockProcessTreeExit to drain short-lived child, still alive: %v", alive)
 	}
 	<-done
+	if waitErr != nil {
+		t.Fatalf("short-lived child wait failed: %v", waitErr)
+	}
 
 	// Verify runSingleKBDBSession drains normal mock sessions cleanly with 0 active processes.
 	t.Setenv("GSD_TEST_MOCK_KBDB_STDIO", "1")
