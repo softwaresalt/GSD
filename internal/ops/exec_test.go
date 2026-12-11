@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -28,7 +30,12 @@ func TestMain(m *testing.M) {
 			os.Exit(128)
 		}
 		if os.Getenv("GSD_OPS_EXEC_GRANDCHILD") == "1" {
-			deadline := time.Now().Add(7 * time.Second)
+			signal.Ignore(syscall.Signal(13))
+			duration := 7 * time.Second
+			if ms, err := strconv.Atoi(os.Getenv("GSD_OPS_EXEC_GRANDCHILD_MS")); err == nil {
+				duration = time.Duration(ms) * time.Millisecond
+			}
+			deadline := time.Now().Add(duration)
 			for time.Now().Before(deadline) {
 				_, _ = os.Stdout.WriteString("stdout-trickle")
 				_, _ = os.Stderr.WriteString("stderr-trickle")
@@ -44,6 +51,10 @@ func TestMain(m *testing.M) {
 			)
 			grandchild.Stdout = os.Stdout
 			grandchild.Stderr = os.Stderr
+			if os.Getenv("GSD_OPS_EXEC_GRANDCHILD_QUIET") == "1" {
+				grandchild.Stdout = io.Discard
+				grandchild.Stderr = io.Discard
+			}
 			if err := grandchild.Start(); err != nil {
 				os.Exit(5)
 			}
@@ -52,6 +63,9 @@ func TestMain(m *testing.M) {
 			}
 			if os.Getenv("GSD_OPS_EXEC_PIPE_HOLDER_WAIT") == "1" {
 				time.Sleep(time.Minute)
+			}
+			if os.Getenv("GSD_OPS_EXEC_PIPE_HOLDER_FAIL") == "1" {
+				os.Exit(3)
 			}
 			os.Exit(0)
 		}
@@ -243,9 +257,6 @@ func TestExecFixedArgv_UsesPackageCommandHookAfterValidation(t *testing.T) {
 }
 
 func TestExecFixedArgv_PipeHoldingGrandchildDoesNotSurvive(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows Job Object behavior")
-	}
 	exe := os.Args[0]
 	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
 	start := time.Now()
@@ -255,6 +266,7 @@ func TestExecFixedArgv_PipeHoldingGrandchildDoesNotSurvive(t *testing.T) {
 		Env: append(helperEnv(),
 			"GSD_OPS_EXEC_PIPE_HOLDER=1",
 			"GSD_OPS_EXEC_PID_FILE="+pidFile,
+			"GSD_OPS_EXEC_GRANDCHILD_MS=12000",
 		),
 	})
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
@@ -269,10 +281,7 @@ func TestExecFixedArgv_PipeHoldingGrandchildDoesNotSurvive(t *testing.T) {
 	}
 }
 
-func TestExecFixedArgv_CancellationKillsJobTree(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows Job Object behavior")
-	}
+func TestExecFixedArgv_CancellationKillsProcessTree(t *testing.T) {
 	exe := os.Args[0]
 	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -284,6 +293,7 @@ func TestExecFixedArgv_CancellationKillsJobTree(t *testing.T) {
 			"GSD_OPS_EXEC_PIPE_HOLDER=1",
 			"GSD_OPS_EXEC_PIPE_HOLDER_WAIT=1",
 			"GSD_OPS_EXEC_PID_FILE="+pidFile,
+			"GSD_OPS_EXEC_GRANDCHILD_MS=12000",
 		),
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -292,6 +302,140 @@ func TestExecFixedArgv_CancellationKillsJobTree(t *testing.T) {
 	pid := readHelperPID(t, pidFile)
 	if !waitProcessDead(pid, 3*time.Second) {
 		t.Fatalf("grandchild %d survived cancellation", pid)
+	}
+}
+
+func TestExecFixedArgv_UnixPGIDCleanWaitLeavesDescendantUntouched(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process-group behavior")
+	}
+	exe := os.Args[0]
+	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
+	_, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{exe},
+		Argv:      []string{exe},
+		Env: append(helperEnv(),
+			"GSD_OPS_EXEC_PIPE_HOLDER=1",
+			"GSD_OPS_EXEC_PID_FILE="+pidFile,
+			"GSD_OPS_EXEC_GRANDCHILD_QUIET=1",
+			"GSD_OPS_EXEC_GRANDCHILD_MS=12000",
+		),
+	})
+	if err != nil {
+		t.Fatalf("ExecFixedArgv clean wait error = %v", err)
+	}
+	pid := readHelperPID(t, pidFile)
+	t.Cleanup(func() {
+		process, findErr := os.FindProcess(pid)
+		if findErr == nil {
+			_ = process.Kill()
+		}
+		_ = waitProcessDead(pid, 3*time.Second)
+	})
+	if !IsProcessAlive(pid) {
+		t.Fatalf("clean-Wait descendant %d was killed despite no cancellation", pid)
+	}
+}
+
+func TestExecFixedArgv_UnixPGIDNonZeroWaitKillsDescendantAndMapsExitCode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process-group behavior")
+	}
+	exe := os.Args[0]
+	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
+	res, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{exe},
+		Argv:      []string{exe},
+		Env: append(helperEnv(),
+			"GSD_OPS_EXEC_PIPE_HOLDER=1",
+			"GSD_OPS_EXEC_PIPE_HOLDER_FAIL=1",
+			"GSD_OPS_EXEC_PID_FILE="+pidFile,
+			"GSD_OPS_EXEC_GRANDCHILD_QUIET=1",
+			"GSD_OPS_EXEC_GRANDCHILD_MS=12000",
+		),
+	})
+	if err != nil {
+		t.Fatalf("ExecFixedArgv non-zero wait error = %v", err)
+	}
+	if res.ExitCode != 3 {
+		t.Fatalf("exit = %d, want 3", res.ExitCode)
+	}
+	pid := readHelperPID(t, pidFile)
+	if !waitProcessDead(pid, 3*time.Second) {
+		t.Fatalf("grandchild %d survived non-zero wait cleanup", pid)
+	}
+}
+
+func TestExecFixedArgv_UnixRunnerReturnsRawWaitResult(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX runner behavior")
+	}
+	exe := os.Args[0]
+	cmd := exec.Command(exe)
+	cmd.Env = append(helperEnv(), "GSD_OPS_EXEC_FAIL=1")
+	err := runFixedArgvCommand(context.Background(), cmd)
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("runner error = %T %v, want raw *exec.ExitError", err, err)
+	}
+	if exitErr.ExitCode() != 3 {
+		t.Fatalf("raw exit = %d, want 3", exitErr.ExitCode())
+	}
+}
+
+func TestExecFixedArgv_UnixPGIDSafetyGuard(t *testing.T) {
+	src, err := os.ReadFile("exec_unix.go")
+	if errors.Is(err, os.ErrNotExist) {
+		src, err = os.ReadFile(filepath.Join("internal", "ops", "exec_unix.go"))
+	}
+	if err != nil {
+		t.Fatalf("read exec_unix.go: %v", err)
+	}
+	guard := string(src)
+	const predicate = "pid > 1 && pid != os.Getpid() && pid != syscall.Getpgrp()"
+	for _, required := range []string{
+		"Setpgid: true",
+		predicate,
+		"syscall.Kill(-pid, syscall.SIGKILL)",
+		"return os.ErrProcessDone",
+	} {
+		if !strings.Contains(guard, required) {
+			t.Fatalf("exec_unix.go is missing required PGID safety clause %q", required)
+		}
+	}
+
+	currentPID := os.Getpid()
+	currentPGRP := currentPID + 100000
+	if runtime.GOOS != "windows" {
+		out, psErr := exec.Command("ps", "-o", "pgid=", "-p", strconv.Itoa(currentPID)).Output()
+		if psErr != nil {
+			t.Fatalf("read current process group: %v", psErr)
+		}
+		currentPGRP, err = strconv.Atoi(strings.TrimSpace(string(out)))
+		if err != nil {
+			t.Fatalf("parse current process group %q: %v", out, err)
+		}
+	}
+	safe := func(pid int) bool {
+		return pid > 1 && pid != currentPID && pid != currentPGRP
+	}
+	for _, tc := range []struct {
+		name string
+		pid  int
+		want bool
+	}{
+		{name: "negative boundary", pid: -1, want: false},
+		{name: "zero boundary", pid: 0, want: false},
+		{name: "one boundary", pid: 1, want: false},
+		{name: "two boundary", pid: 2, want: true},
+		{name: "current pid", pid: currentPID, want: false},
+		{name: "current pgrp", pid: currentPGRP, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := safe(tc.pid); got != tc.want {
+				t.Fatalf("guard(%d) = %t, want %t", tc.pid, got, tc.want)
+			}
+		})
 	}
 }
 
