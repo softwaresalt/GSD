@@ -153,6 +153,43 @@ func TestGolangAdapterSelective(t *testing.T) {
 		requireProductionStubPanic(t, "HARNESS_U2_RED:TestGolangAdapterSelective/Phase1", func() {
 			_, err = RunTwoPhaseGoTests(context.Background(), runner, AdapterTarget{ModuleRootRel: "."}, req, []string{"-race"})
 		})
+		t.Run("BuildConstraintsAndTags", func(t *testing.T) {
+			workspace := t.TempDir()
+			for rel, content := range map[string]string{
+				"go.mod":                  "module example.invalid/constraints\n\ngo 1.24.0\n",
+				"linux/linux_test.go":     "//go:build linux\n\npackage linux\n",
+				"windows/windows_test.go": "//go:build windows\n\npackage windows\n",
+				"tagged/tagged_test.go":   "//go:build integration\n\npackage tagged\n",
+			} {
+				name := filepath.Join(workspace, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runner := &recordingGuest{}
+			request := CheckRequest{
+				WorkspaceRoot: workspace,
+				GOOS:          "linux",
+				GOARCH:        "amd64",
+				ImpactedTests: []string{"./linux", "./windows", "./tagged"},
+			}
+			if _, err := RunTwoPhaseGoTests(
+				context.Background(), runner, AdapterTarget{ModuleRootRel: "."},
+				request, []string{"-tags=integration"},
+			); err != nil {
+				t.Fatal(err)
+			}
+			if len(runner.specs) != 2 {
+				t.Fatalf("executions=%d want phase 1 and serialized phase 2", len(runner.specs))
+			}
+			packages := runner.specs[0].Argv[len(runner.specs[0].Argv)-2:]
+			if !slices.Equal(packages, []string{"./linux", "./tagged"}) {
+				t.Fatalf("Linux/tagged package partition=%#v", packages)
+			}
+		})
 		if err != nil {
 			t.Fatal(err)
 		}

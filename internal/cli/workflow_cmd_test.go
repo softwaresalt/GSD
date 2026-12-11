@@ -41,6 +41,12 @@ func TestWorkflowSharedFileReceiptLineage(t *testing.T) {
 		mustWorkflowGit(t, f.workspace, "add", "internal/shared/owned.go")
 		mustWorkflowGit(t, f.workspace, "commit", "-qm", "closure: attest committed delta")
 		anchor := mustWorkflowGit(t, f.workspace, "rev-parse", "HEAD")
+		writeWorkflowHarnessFile(
+			t, f.workspace, "docs/closure/248-S-248-F.md",
+			"# Closure\n\nValidated closure documentation.\n",
+		)
+		mustWorkflowGit(t, f.workspace, "add", "docs/closure/248-S-248-F.md")
+		mustWorkflowGit(t, f.workspace, "commit", "-qm", "docs: carry forward closure evidence")
 		lease, err := session.Acquire(context.Background(), f.workspace, session.AcquireOptions{
 			ShipmentID: f.shipment, SessionID: "close-bundle-receipt", Role: session.RoleShip,
 			PID: os.Getpid(), PRMode: "combined", AnchorSHA: anchor, BaseSHA: f.siblingHead,
@@ -96,12 +102,15 @@ func TestWorkflowSharedFileReceiptLineage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Contains(review.FixCommits, closureHead) {
-			t.Fatalf("closure commit %s was not atomically recorded: %#v", closureHead, review.FixCommits)
+		if !slices.Contains(review.FixCommits, anchor) {
+			t.Fatalf("immutable code anchor %s was not atomically recorded: %#v", anchor, review.FixCommits)
 		}
-		if count := slices.Index(review.FixCommits, closureHead); count < 0 ||
+		if count := slices.Index(review.FixCommits, anchor); count < 0 ||
 			len(review.FixCommits) != 1 {
 			t.Fatalf("repeated transition was not receipt-idempotent: %#v", review.FixCommits)
+		}
+		if slices.Contains(review.FixCommits, closureHead) {
+			t.Fatalf("documentation carry-forward HEAD %s replaced the immutable code anchor", closureHead)
 		}
 		stdout.Reset()
 		stderr.Reset()
@@ -929,6 +938,16 @@ func TestCloseBundleRejectsReanchorWithoutMatchingVerifiedCloseEvidence(t *testi
 				t.Fatalf("failed evidence verification mutated lease: %+v", persisted)
 			}
 		})
+	}
+	if workflowGoTestFailFastEnabled([]string{
+		"go", "test", "-failfast=false", "-failfast=True", "./...",
+	}) != true {
+		t.Fatal("later true failfast spelling did not enable fail-fast")
+	}
+	if workflowGoTestFailFastEnabled([]string{
+		"go", "test", "-failfast=True", "-failfast=false", "./...",
+	}) != false {
+		t.Fatal("later false failfast spelling did not disable fail-fast")
 	}
 }
 
@@ -2121,6 +2140,189 @@ func TestWorkflowPrePRTreeSHAReceiptReuseBinding(t *testing.T) {
 	}
 }
 
+func TestWorkflowPrePRReceiptReuseRejectsUnrelatedStashDelta(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	oldLine := `{"id":"OLD","text":"preserve this entry"}`
+	writeWorkflowHarnessFile(t, workspace, "owned.go", "package owned\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/stash.jsonl", oldLine+"\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "receipt boundary")
+	receiptHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	receiptDigest, err := computeCodeRelevantTreeDigest(
+		context.Background(), workspace, receiptHead,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery := workflowZeroEdgeFlakeRecovery{
+		Event: "ZERO_EDGE_FLAKE_RECOVERED", Lane: "host",
+		Package:         "example.invalid/reuse/internal/untouched",
+		RedactedExcerpt: "assertion failed",
+	}
+	receipt := workflowPrePRReceipt{
+		SchemaVersion: "1.0.0", ShipmentID: "255-S", HeadSHA: receiptHead,
+		CodeTreeDigest: receiptDigest, MergeBaseSHA: receiptHead,
+		CanonicalRunner: "go test ./...", LinuxCIMode: "linux-ci-full",
+		LinuxCIStatus:         preprci.IsolatedLinuxExecutedPass,
+		OSArchToolFingerprint: strings.Repeat("d", 64),
+		TaskIDs:               []string{"255.001-T"},
+		Passed:                true,
+		DeferredStashID:       "A1B2C3D4",
+		DeferredStashFeature:  "247-F",
+		ResidualRiskCitation: "P-021 C3 residual risk: zero-edge flake recoveries were deferred " +
+			"to stash A1B2C3D4 for Stage deliberation",
+		ZeroEdgeRecoveries: []workflowZeroEdgeFlakeRecovery{recovery},
+	}
+	receipt.ZeroEdgeRecoveries[0].StashID = receipt.DeferredStashID
+	receipt.ZeroEdgeRecoveries[0].ResidualRiskCitation = receipt.ResidualRiskCitation
+	stashText := workflowDeferredFlakeCaptureText(workflowDeferredFlakeCaptureRequest{
+		ShipmentID: receipt.ShipmentID, FeatureID: receipt.DeferredStashFeature,
+		TaskIDs: receipt.TaskIDs, PRNumber: "N/A", ReviewThreadID: "N/A",
+		Head: receiptHead, MergeBase: receipt.MergeBaseSHA,
+		Recoveries: receipt.ZeroEdgeRecoveries,
+	})
+	recoveryLine := []byte(`{"id":"A1B2C3D4","text":` + strconv.Quote(stashText) + "}")
+	receipt.DeferredStashLineSHA = fmt.Sprintf("%x", sha256.Sum256(recoveryLine))
+	writeWorkflowHarnessFile(
+		t, workspace, ".backlogit/stash.jsonl",
+		oldLine+"\n"+string(recoveryLine)+"\n",
+	)
+	mustWorkflowGit(t, workspace, "add", ".backlogit/stash.jsonl")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "add recovery disposition")
+	candidateHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	candidateDigest, err := computeCodeRelevantTreeDigest(
+		context.Background(), workspace, candidateHead,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := workflowPrePRReuseIdentity{
+		ShipmentID: receipt.ShipmentID, CandidateHeadSHA: candidateHead,
+		CodeTreeDigest: candidateDigest, MergeBaseSHA: receipt.MergeBaseSHA,
+		CanonicalRunner: receipt.CanonicalRunner, LinuxCIMode: receipt.LinuxCIMode,
+		LinuxCIStatus:         receipt.LinuxCIStatus,
+		OSArchToolFingerprint: receipt.OSArchToolFingerprint,
+	}
+	reusable, err := workflowPrePRReceiptReusable(
+		context.Background(), workspace, receipt, identity,
+	)
+	if err != nil || !reusable {
+		t.Fatalf("exact recovery-line carry-forward was rejected: reusable=%v err=%v", reusable, err)
+	}
+	writeWorkflowHarnessFile(
+		t, workspace, ".backlogit/stash.jsonl",
+		`{"id":"OLD","text":"edited after capture"}`+"\n"+string(recoveryLine)+"\n",
+	)
+	mustWorkflowGit(t, workspace, "add", ".backlogit/stash.jsonl")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "mutate unrelated stash entry")
+	identity.CandidateHeadSHA = mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	identity.CodeTreeDigest, err = computeCodeRelevantTreeDigest(
+		context.Background(), workspace, identity.CandidateHeadSHA,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reusable, err = workflowPrePRReceiptReusable(
+		context.Background(), workspace, receipt, identity,
+	)
+	if err != nil || reusable {
+		t.Fatalf("unrelated stash mutation was reused: reusable=%v err=%v", reusable, err)
+	}
+}
+
+func TestWorkflowCodeTreeDigestTracksGateReadFrontmatter(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	closure := "---\nclosure_status: READY\ncompaction_status: done\nconditions: []\n---\n\n# Closure\n\nReady.\n"
+	writeWorkflowHarnessFile(t, workspace, "docs/closure/255-S.md", closure)
+	writeWorkflowHarnessFile(t, workspace, "docs/notes.md", "# Notes\n\nFirst.\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	before, err := computeCodeRelevantTreeDigest(context.Background(), workspace, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkflowHarnessFile(
+		t, workspace, "docs/notes.md",
+		"# Notes\n\nPure prose changed.\n",
+	)
+	mustWorkflowGit(t, workspace, "add", "docs/notes.md")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "prose-only")
+	proseHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	afterProse, err := computeCodeRelevantTreeDigest(context.Background(), workspace, proseHead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterProse != before {
+		t.Fatal("ordinary prose changed the code-tree digest")
+	}
+	writeWorkflowHarnessFile(
+		t, workspace, "docs/closure/255-S.md",
+		strings.Replace(closure, "closure_status: READY", "closure_status: BLOCKED", 1),
+	)
+	mustWorkflowGit(t, workspace, "add", "docs/closure/255-S.md")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "change closure gate input")
+	gateHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	afterGate, err := computeCodeRelevantTreeDigest(context.Background(), workspace, gateHead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterGate == before {
+		t.Fatal("closure gate-read frontmatter did not change the code-tree digest")
+	}
+	writeWorkflowHarnessFile(
+		t, workspace, "docs/closure/255-S.md",
+		strings.Replace(closure, "closure_status: READY", "closure_status: READY_WITH_CONDITIONS", 1),
+	)
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err == nil || !strings.Contains(err.Error(), "docs/closure/255-S.md") {
+		t.Fatalf("dirty closure gate-read frontmatter was accepted: %v", err)
+	}
+}
+
+func TestWorkflowPrePRRuntimeExclusionsUseResolvedBacklogRoot(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(
+		t, workspace, ".gitignore",
+		".backlog/*.db\n.backlog/*.db-shm\n.backlog/*.db-wal\n.backlog/hooks_queue.jsonl\n.backlog/runtime/\n.backlog/logs/\n.backlog/.locks/\n",
+	)
+	writeWorkflowHarnessFile(t, workspace, ".backlog/queue/255-S.md", "# Shipment\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "backlog fixture")
+	for _, rel := range []string{
+		".backlog/backlogit.db",
+		".backlog/backlogit.db-shm",
+		".backlog/backlogit.db-wal",
+		".backlog/hooks_queue.jsonl",
+		".backlog/runtime/hook.json",
+		".backlog/logs/hook.log",
+		".backlog/.locks/255-S.lock",
+	} {
+		writeWorkflowHarnessFile(t, workspace, rel, "runtime\n")
+	}
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatalf(".backlog runtime state blocked reuse: %v", err)
+	}
+	writeWorkflowHarnessFile(t, workspace, ".backlog/hidden.go", "package hidden\n")
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err == nil || !strings.Contains(err.Error(), ".backlog/hidden.go") {
+		t.Fatalf("source artifact under .backlog was hidden by runtime exclusions: %v", err)
+	}
+}
+
 func TestWorkflowPrePRTreeSHAReceiptReuseFastHygiene(t *testing.T) {
 	workspace := t.TempDir()
 	original := runWorkflowVerifyWorkspaceFunc
@@ -2670,6 +2872,32 @@ func TestWorkflowPrePRRunnerRejectsShellEvalNoOpAndFilteredCommands(t *testing.T
 	}
 }
 
+func TestWorkflowGoTestFailFastEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		arg  string
+		want bool
+	}{
+		{arg: "-failfast", want: true},
+		{arg: "-failfast=1", want: true},
+		{arg: "-failfast=t", want: true},
+		{arg: "-failfast=T", want: true},
+		{arg: "-failfast=TRUE", want: true},
+		{arg: "-failfast=true", want: true},
+		{arg: "-failfast=True", want: true},
+		{arg: "-failfast=false", want: false},
+		{arg: "-failfast=invalid", want: false},
+		{arg: "-run=failfast", want: false},
+	} {
+		t.Run(tc.arg, func(t *testing.T) {
+			if got := workflowGoTestFailFastEnabled(
+				[]string{"go", "test", tc.arg, "./..."},
+			); got != tc.want {
+				t.Fatalf("workflowGoTestFailFastEnabled(%q)=%v, want %v", tc.arg, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 	target := preprci.AdapterTarget{
 		AdapterID: "golang", ModuleRootRel: ".", Manifest: "go.mod",
@@ -2706,6 +2934,12 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 				name:             "ImpactedPhase1Package",
 				argv:             []string{"go", "test", "-json", "-skip", "serialized", "./..."},
 				failedPackages:   []string{"example.invalid/changed"},
+				zeroEdgePackages: []string{"./internal/untouched"},
+			},
+			{
+				name:             "FailFastCanOmitPackages",
+				argv:             []string{"go", "test", "-failfast", "-json", "-skip", "serialized", "./..."},
+				failedPackages:   []string{"example.invalid/untouched"},
 				zeroEdgePackages: []string{"./internal/untouched"},
 			},
 		} {
@@ -3024,6 +3258,69 @@ func TestWorkflowZeroEdgeFlakeRetry(t *testing.T) {
 			!slices.Equal(got.Stdout, original.Stdout) ||
 			!slices.Equal(got.Stderr, original.Stderr) {
 			t.Fatalf("retry failure lost the original result: got=%#v want=%#v", got, original)
+		}
+	})
+
+	t.Run("RecoveryExcerptUsesStructuredFailureDiagnostics", func(t *testing.T) {
+		workspace := t.TempDir()
+		writeWorkflowHarnessFile(
+			t, workspace, "go.mod",
+			"module example.invalid/excerpt\n\ngo 1.24.0\n",
+		)
+		packagePath := "example.invalid/excerpt/internal/untouched"
+		var leading strings.Builder
+		for i := 0; i < 200; i++ {
+			fmt.Fprintf(
+				&leading,
+				"{\"Action\":\"output\",\"Package\":\"%s\",\"Output\":\"passing event %03d\\n\"}\n",
+				packagePath,
+				i,
+			)
+		}
+		initial := leading.String() +
+			`{"Action":"output","Package":"` + packagePath + `","Test":"TestFlaky","Output":"assertion failed at line 42\n"}` + "\n" +
+			`{"Action":"fail","Package":"` + packagePath + `","Test":"TestFlaky"}` + "\n" +
+			`{"Action":"fail","Package":"` + packagePath + `"}` + "\n"
+		calls := 0
+		runner := workflowGuestFunc(func(
+			_ context.Context,
+			_ preprci.GuestExecSpec,
+		) (ops.ExecResult, error) {
+			calls++
+			if calls == 1 {
+				return ops.ExecResult{ExitCode: 1, Stdout: []byte(initial)}, nil
+			}
+			return ops.ExecResult{}, nil
+		})
+		ctx, session := workflowWithZeroEdgeFlakeSession(
+			context.Background(), []string{"./internal/untouched"},
+		)
+		recovering := &workflowZeroEdgeRecoveringGuestRunner{
+			delegate:         runner,
+			lane:             workflowZeroEdgeFlakeLane{Name: "host", Runner: runner, Target: target},
+			zeroEdgePackages: []string{"./internal/untouched"},
+			zeroDiffPackages: []string{"./internal/untouched"},
+			ctx:              ctx,
+		}
+		recovering.lane.CheckRequest.WorkspaceRoot = workspace
+		_, err := recovering.Exec(ctx, preprci.GuestExecSpec{
+			Argv: []string{"go", "test", "-json", "-skip", "serialized", "./internal/untouched"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, recoveries := session.values()
+		if len(recoveries) != 1 {
+			t.Fatalf("recoveries=%#v", recoveries)
+		}
+		excerpt := recoveries[0].RedactedExcerpt
+		for _, want := range []string{packagePath, "TestFlaky", "assertion failed at line 42"} {
+			if !strings.Contains(excerpt, want) {
+				t.Fatalf("structured excerpt missing %q: %s", want, excerpt)
+			}
+		}
+		if strings.Contains(excerpt, "passing event 000") {
+			t.Fatalf("leading passing output displaced failure diagnostics: %s", excerpt)
 		}
 	})
 
@@ -3356,6 +3653,87 @@ func TestWorkflowZeroEdgeHarnessStructure(t *testing.T) {
 	}
 }
 
+func TestWorkflowNativeGuestRejectsEscapingRuntimeTemp(t *testing.T) {
+	workspace := t.TempDir()
+	runtimeRoot := filepath.Join(workspace, ".gsd", "runtime")
+	if err := os.MkdirAll(runtimeRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	tmp := filepath.Join(runtimeRoot, "tmp")
+	linkErr := os.Symlink(outside, tmp)
+	if linkErr != nil && runtime.GOOS == "windows" {
+		output, junctionErr := exec.Command("cmd", "/c", "mklink", "/J", tmp, outside).CombinedOutput()
+		if junctionErr != nil {
+			t.Skipf("directory symlink and junction unavailable: symlink=%v junction=%v: %s", linkErr, junctionErr, output)
+		}
+	} else if linkErr != nil {
+		t.Skipf("directory symlink unavailable: %v", linkErr)
+	}
+	_, err := (workflowNativeGuestRunner{}).Exec(
+		context.Background(),
+		preprci.GuestExecSpec{
+			WorkspaceRoot: workspace,
+			Dir:           ".",
+			Env:           preprci.ChildEnvironment(workspace),
+			Allowlist:     []string{"go"},
+			Argv:          []string{"go", "version"},
+		},
+	)
+	if err == nil {
+		t.Fatal("native guest accepted an escaping runtime temp link")
+	}
+	entries, readErr := os.ReadDir(outside)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("native guest wrote through escaping runtime temp: %v", entries)
+	}
+}
+
+func TestWorkflowPrePRPostLaneMutationInvalidatesFreshRun(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "owned.go", "package owned\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+	mutated := false
+	runner := workflowGuestFunc(func(
+		_ context.Context,
+		_ preprci.GuestExecSpec,
+	) (ops.ExecResult, error) {
+		if !mutated {
+			writeWorkflowHarnessFile(t, workspace, "owned.go", "package mutated\n")
+			mutated = true
+		}
+		return ops.ExecResult{}, nil
+	})
+	_, err := runWorkflowPrePRVerifiedHostPartition(
+		context.Background(),
+		workflowPrePRSelectiveWiringOptions{
+			Workspace:  workspace,
+			RunnerArgv: []string{"go", "test", "./..."},
+			HostRunner: runner,
+			Target: preprci.AdapterTarget{
+				AdapterID: "golang", ModuleRootRel: ".", Manifest: "go.mod",
+			},
+		},
+		preprci.CheckRequest{
+			WorkspaceRoot: workspace,
+			ImpactedTests: []string{"./..."},
+		},
+		false,
+		"",
+	)
+	if err == nil || !strings.Contains(err.Error(), "post-lane clean-tree recheck") ||
+		!strings.Contains(err.Error(), "owned.go") {
+		t.Fatalf("post-lane mutation was accepted: %v", err)
+	}
+}
+
 func createWorkflowFakeBacklogit(
 	t *testing.T, path, content string,
 ) shipmentclose.ResolvedBinary {
@@ -3627,6 +4005,133 @@ func TestWorkflowPrePRSelectiveAndDaemonWiring(t *testing.T) {
 		}
 		if len(nonGoGuest.specs) == 0 {
 			t.Fatal("WSL guest did not consume the selective Go partition for a non-Go host runner")
+		}
+	})
+}
+
+func TestWorkflowLinuxNestedModuleUsesFullSuiteWithoutRootRecovery(t *testing.T) {
+	workspace := t.TempDir()
+	for rel, content := range map[string]string{
+		"go.mod":                "module example.invalid/root\n\ngo 1.24.0\n",
+		"root.go":               "package root\n",
+		"nested/go.mod":         "module example.invalid/nested\n\ngo 1.24.0\n",
+		"nested/nested.go":      "package nested\n",
+		"nested/nested_test.go": "package nested\n\nimport \"testing\"\n\nfunc TestNested(t *testing.T) {}\n",
+	} {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+	}
+	guest := &workflowGuestRecorder{}
+	partition := preprci.CheckRequest{
+		ImpactedTests: []string{"./internal/root-only"},
+		ZeroEdgeTests: []string{"./internal/root-zero-edge"},
+	}
+	status, err := runWorkflowLinuxCIPreparedGuestWithConfig(
+		context.Background(), workspace, workspace, "HEAD", false,
+		preprci.PrePRConfig{RequireLinuxRuntime: true},
+		guest, partition,
+	)
+	if err != nil || status != preprci.IsolatedLinuxExecutedPass {
+		t.Fatalf("nested Linux execution: status=%q err=%v specs=%#v", status, err, guest.specs)
+	}
+	var nested []preprci.GuestExecSpec
+	for _, spec := range guest.specs {
+		if spec.Dir == "nested" {
+			nested = append(nested, spec)
+		}
+	}
+	if len(nested) != 2 {
+		t.Fatalf("nested module executions=%d want full phase and daemon phase: %#v", len(nested), nested)
+	}
+	for _, arg := range append([]string(nil), nested[0].Argv...) {
+		if arg == "./internal/root-only" || arg == "./internal/root-zero-edge" {
+			t.Fatalf("nested module inherited root package partition: %#v", nested[0].Argv)
+		}
+	}
+	if !slices.Contains(nested[0].Argv, "./...") {
+		t.Fatalf("nested module did not fall back to full suite: %#v", nested[0].Argv)
+	}
+}
+
+func TestWorkflowHostNestedModuleUsesFullSuiteWithoutRecovery(t *testing.T) {
+	workspace := t.TempDir()
+	for rel, content := range map[string]string{
+		"go.mod":                "module example.invalid/root\n\ngo 1.24.0\n",
+		"root.go":               "package root\n",
+		"nested/go.mod":         "module example.invalid/nested\n\ngo 1.24.0\n",
+		"nested/nested.go":      "package nested\n",
+		"nested/nested_test.go": "package nested\n\nimport \"testing\"\n\nfunc TestNested(t *testing.T) {}\n",
+	} {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+	}
+	options := workflowPrePRSelectiveWiringOptions{
+		Workspace:  workspace,
+		RunnerArgv: []string{"go", "test", "./..."},
+		Target: preprci.AdapterTarget{
+			AdapterID: "golang", ModuleRootRel: ".", Manifest: "go.mod",
+		},
+	}
+	partition := preprci.CheckRequest{
+		WorkspaceRoot:  workspace,
+		DeltaWorkspace: workspace,
+		ImpactedTests:  []string{"./internal/root-only"},
+		ZeroEdgeTests:  []string{"./internal/root-zero-edge"},
+	}
+
+	t.Run("ExecutesFullSuite", func(t *testing.T) {
+		host := &workflowGuestRecorder{}
+		options.HostRunner = host
+		result, err := runWorkflowPrePRHostPartition(
+			context.Background(), options, partition,
+		)
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("host nested execution: result=%#v err=%v specs=%#v", result, err, host.specs)
+		}
+		var nested []preprci.GuestExecSpec
+		for _, spec := range host.specs {
+			if spec.Dir == "nested" {
+				nested = append(nested, spec)
+			}
+		}
+		if len(nested) != 2 {
+			t.Fatalf("nested module executions=%d, want full and daemon phases: %#v", len(nested), nested)
+		}
+		for _, spec := range nested {
+			if !slices.Contains(spec.Argv, "./...") {
+				t.Fatalf("nested module did not execute full suite: %#v", spec.Argv)
+			}
+			if slices.Contains(spec.Argv, "./internal/root-only") ||
+				slices.Contains(spec.Argv, "./internal/root-zero-edge") {
+				t.Fatalf("nested module inherited root partition: %#v", spec.Argv)
+			}
+		}
+	})
+
+	t.Run("DoesNotRetryNestedFailure", func(t *testing.T) {
+		var nestedCalls int
+		host := workflowGuestFunc(func(
+			_ context.Context,
+			spec preprci.GuestExecSpec,
+		) (ops.ExecResult, error) {
+			if spec.Dir != "nested" {
+				return ops.ExecResult{}, nil
+			}
+			nestedCalls++
+			return ops.ExecResult{
+				ExitCode: 1,
+				Stdout: []byte(
+					`{"Action":"fail","Package":"example.invalid/nested"}` + "\n",
+				),
+			}, nil
+		})
+		options.HostRunner = host
+		result, err := runWorkflowPrePRHostPartition(
+			context.Background(), options, partition,
+		)
+		if err == nil || result.ExitCode == 0 {
+			t.Fatalf("nested failure did not propagate: result=%#v err=%v", result, err)
+		}
+		if nestedCalls != 1 {
+			t.Fatalf("nested module failure retried: calls=%d, want 1", nestedCalls)
 		}
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/build"
 	"go/format"
 	"os"
 	"os/exec"
@@ -112,6 +113,8 @@ func (GolangAdapter) RunHostChecks(ctx context.Context, target AdapterTarget, re
 }
 
 func (GolangAdapter) RunIsolatedLinuxChecks(ctx context.Context, guest GuestRunner, target AdapterTarget, req CheckRequest) (AdapterReport, error) {
+	req.GOOS = "linux"
+	req.GOARCH = "amd64"
 	_, err := RunTwoPhaseGoTests(ctx, guest, target, req, []string{"-race"})
 	report := AdapterReport{AdapterID: "golang", Target: target, IsolatedLinuxStatus: IsolatedLinuxExecutedPass}
 	if err != nil {
@@ -147,6 +150,15 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 			impacted = []string{"./..."}
 		}
 	}
+	var err error
+	impacted, err = filterBuildableGoPackages(req, target, impacted, flags)
+	if err != nil {
+		return GoTestFailureSummary{}, err
+	}
+	zeroEdge, err = filterBuildableGoPackages(req, target, zeroEdge, flags)
+	if err != nil {
+		return GoTestFailureSummary{}, err
+	}
 
 	pattern := req.SerializedDaemonPattern
 	if pattern == "" {
@@ -181,6 +193,125 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 	summary, err := runGoTestJSON(ctx, runner, target, req.WorkspaceRoot, argv)
 	combined = mergeGoTestFailureSummary(combined, summary)
 	return combined, err
+}
+
+func filterBuildableGoPackages(
+	req CheckRequest,
+	target AdapterTarget,
+	packages, flags []string,
+) ([]string, error) {
+	if len(packages) == 0 {
+		return nil, nil
+	}
+	moduleRoot, err := ops.ResolveContainedPath(req.WorkspaceRoot, target.ModuleRootRel)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Go module for buildable package filtering: %w", err)
+	}
+	modulePath, err := os.ReadFile(filepath.Join(moduleRoot, "go.mod"))
+	if errors.Is(err, os.ErrNotExist) {
+		return append([]string(nil), packages...), nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read Go module for buildable package filtering: %w", err)
+	}
+	module := ""
+	for _, line := range strings.Split(string(modulePath), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "module ") {
+			module = strings.TrimSpace(strings.TrimPrefix(line, "module "))
+			break
+		}
+	}
+	context := build.Default
+	context.GOOS = req.GOOS
+	context.GOARCH = req.GOARCH
+	if context.GOOS == "" {
+		context.GOOS = runtime.GOOS
+	}
+	if context.GOARCH == "" {
+		context.GOARCH = runtime.GOARCH
+	}
+	buildFlags := append([]string(nil), flags...)
+	if context.GOOS == runtime.GOOS && context.GOARCH == runtime.GOARCH {
+		buildFlags = append(buildFlags, strings.Fields(os.Getenv("GOFLAGS"))...)
+	}
+	context.BuildTags = append([]string(nil), goTestBuildTags(buildFlags)...)
+	filtered := make([]string, 0, len(packages))
+	for _, pkg := range packages {
+		if pkg == "./..." || strings.Contains(pkg, "...") {
+			filtered = append(filtered, pkg)
+			continue
+		}
+		rel := ""
+		switch {
+		case pkg == ".":
+		case strings.HasPrefix(pkg, "./"):
+			rel = strings.TrimPrefix(pkg, "./")
+		case module != "" && pkg == module:
+		case module != "" && strings.HasPrefix(pkg, module+"/"):
+			rel = strings.TrimPrefix(pkg, module+"/")
+		default:
+			filtered = append(filtered, pkg)
+			continue
+		}
+		dir, err := ops.ResolveContainedPath(moduleRoot, filepath.FromSlash(rel))
+		if err != nil {
+			return nil, fmt.Errorf("contain Go package %q: %w", pkg, err)
+		}
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			filtered = append(filtered, pkg)
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read Go package %q: %w", pkg, err)
+		}
+		buildable := false
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+				continue
+			}
+			match, err := context.MatchFile(dir, entry.Name())
+			if err != nil {
+				return nil, fmt.Errorf("evaluate Go build constraints for %q: %w", pkg, err)
+			}
+			if match {
+				buildable = true
+				break
+			}
+		}
+		if buildable {
+			filtered = append(filtered, pkg)
+		}
+	}
+	return filtered, nil
+}
+
+func goTestBuildTags(flags []string) []string {
+	var tags []string
+	for i := 0; i < len(flags); i++ {
+		value := ""
+		switch {
+		case flags[i] == "-tags" || flags[i] == "--tags":
+			if i+1 < len(flags) {
+				i++
+				value = flags[i]
+			}
+		case strings.HasPrefix(flags[i], "-tags="):
+			value = strings.TrimPrefix(flags[i], "-tags=")
+		case strings.HasPrefix(flags[i], "--tags="):
+			value = strings.TrimPrefix(flags[i], "--tags=")
+		}
+		for _, tag := range strings.FieldsFunc(value, func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t'
+		}) {
+			tag = strings.TrimSpace(tag)
+			if tag != "" && !slices.Contains(tags, tag) {
+				tags = append(tags, tag)
+			}
+		}
+	}
+	return tags
 }
 
 func goTestPhaseOneFlags(flags []string) []string {

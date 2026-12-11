@@ -168,6 +168,29 @@ func writeWorkflowReviewReceipt(
 	ctx context.Context,
 	request workflowReviewReceiptWriterRequest,
 ) error {
+	if err := validateWorkflowReviewReceiptRequest(ctx, request); err != nil {
+		return err
+	}
+	receipt, err := ops.ReadReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID)
+	if err != nil {
+		return fmt.Errorf("load durable review receipt: %w", err)
+	}
+	for _, commit := range receipt.FixCommits {
+		if commit == request.FixCommitSHA {
+			return nil
+		}
+	}
+	receipt.FixCommits = append(receipt.FixCommits, request.FixCommitSHA)
+	if _, err := ops.WriteReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID, receipt); err != nil {
+		return fmt.Errorf("atomically append closure fix commit: %w", err)
+	}
+	return nil
+}
+
+func validateWorkflowReviewReceiptRequest(
+	ctx context.Context,
+	request workflowReviewReceiptWriterRequest,
+) error {
 	if request.Workspace == "" {
 		request.Workspace = "."
 	}
@@ -198,19 +221,6 @@ func writeWorkflowReviewReceipt(
 			return fmt.Errorf("review-fix commit changes path %s outside the shipment File Budget", changedPath)
 		}
 	}
-	receipt, err := ops.ReadReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID)
-	if err != nil {
-		return fmt.Errorf("load durable review receipt: %w", err)
-	}
-	for _, commit := range receipt.FixCommits {
-		if commit == request.FixCommitSHA {
-			return nil
-		}
-	}
-	receipt.FixCommits = append(receipt.FixCommits, request.FixCommitSHA)
-	if _, err := ops.WriteReviewCycleReceipt(ctx, request.Workspace, request.ShipmentID, receipt); err != nil {
-		return fmt.Errorf("atomically append closure fix commit: %w", err)
-	}
 	return nil
 }
 
@@ -218,24 +228,77 @@ func recordInBranchWorkflowReviewReceipt(
 	ctx context.Context,
 	workspace, shipmentID, anchorSHA string,
 ) error {
-	head, err := workflowResolveCommit(ctx, workspace, "HEAD")
+	changed, err := workflowSingleCommitChangedPaths(ctx, workspace, anchorSHA)
 	if err != nil {
-		return fmt.Errorf("resolve closure HEAD: %w", err)
-	}
-	if head != anchorSHA {
-		return errors.New("anchor does not identify the current closure commit")
-	}
-	changed, err := workflowSingleCommitChangedPaths(ctx, workspace, head)
-	if err != nil {
-		return fmt.Errorf("derive closure delta: %w", err)
+		return fmt.Errorf("derive immutable closure delta: %w", err)
 	}
 	if err := writeWorkflowReviewReceipt(ctx, workflowReviewReceiptWriterRequest{
-		Workspace: workspace, ShipmentID: shipmentID, FixCommitSHA: head,
+		Workspace: workspace, ShipmentID: shipmentID, FixCommitSHA: anchorSHA,
 		ChangedPaths: changed, ClosureSource: "in_branch_close_bundle",
 	}); err != nil {
 		return fmt.Errorf("write durable review receipt: %w", err)
 	}
 	return nil
+}
+
+func precheckInBranchWorkflowReviewReceipt(
+	ctx context.Context,
+	workspace, shipmentID, anchorSHA string,
+) (string, error) {
+	currentHead, err := workflowResolveCommit(ctx, workspace, "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("resolve pre-close HEAD: %w", err)
+	}
+	if !workflowReceiptHeadIsAncestor(ctx, workspace, anchorSHA, currentHead) {
+		return "", errors.New("immutable code anchor is not an ancestor of the pre-close HEAD")
+	}
+	anchorPaths, err := workflowSingleCommitChangedPaths(ctx, workspace, anchorSHA)
+	if err != nil {
+		return "", fmt.Errorf("derive immutable code delta: %w", err)
+	}
+	request := workflowReviewReceiptWriterRequest{
+		Workspace: workspace, ShipmentID: shipmentID, FixCommitSHA: anchorSHA,
+		ChangedPaths: anchorPaths, ClosureSource: "in_branch_close_bundle",
+	}
+	if err := validateWorkflowReviewReceiptRequest(ctx, request); err != nil {
+		return "", err
+	}
+	carryForwardPaths, err := workflowCommittedChangedPaths(ctx, workspace, anchorSHA, currentHead)
+	if err != nil {
+		return "", fmt.Errorf("derive post-anchor carry-forward delta: %w", err)
+	}
+	roots, err := ops.ResolveReviewProseRoots(workspace)
+	if err != nil {
+		return "", fmt.Errorf("resolve carry-forward prose roots: %w", err)
+	}
+	backlog, backlogErr := backlogroot.Resolve(workspace, nil)
+	relBacklog := ""
+	if backlogErr == nil {
+		relBacklog, err = filepath.Rel(workspace, backlog)
+		if err != nil {
+			return "", fmt.Errorf("resolve relative carry-forward backlog root: %w", err)
+		}
+		relBacklog = filepath.ToSlash(relBacklog)
+	}
+	for _, rel := range carryForwardPaths {
+		mode, err := workflowWorkingTreePathMode(workspace, rel)
+		if err != nil {
+			return "", fmt.Errorf("resolve post-anchor path %s: %w", rel, err)
+		}
+		if isWorkflowPureProsePath(roots, rel, mode) {
+			continue
+		}
+		if relBacklog != "" &&
+			(rel == path.Join(relBacklog, "stash.jsonl") ||
+				rel == path.Join(relBacklog, "archive", "stash.jsonl")) {
+			continue
+		}
+		return "", fmt.Errorf(
+			"post-anchor carry-forward path %s is not validated documentation or flake disposition",
+			rel,
+		)
+	}
+	return currentHead, nil
 }
 
 type workflowPrePRReceipt struct {
@@ -1005,7 +1068,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 			return workflowFailure(stderr, "pre-PR Linux CI", err.Error())
 		}
 	}
-	execResult, err := runWorkflowPrePRHostPartition(ctx, workflowPrePRSelectiveWiringOptions{
+	execResult, err := runWorkflowPrePRVerifiedHostPartition(ctx, workflowPrePRSelectiveWiringOptions{
 		Workspace:  opts.workspace,
 		RunnerArgv: argv,
 		HostRunner: workflowNativeGuestRunner{},
@@ -1013,7 +1076,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 			AdapterID: "golang", ModuleRootRel: ".", Manifest: "go.mod",
 		},
 		HostFlags: workflowGoRunnerFlags(argv),
-	}, selective.Partition)
+	}, selective.Partition, opts.skipRubber, opts.operatorReason)
 	if err != nil {
 		writef(stderr, "run pre-PR suite: %v\n", err)
 		return 2
@@ -2160,12 +2223,15 @@ func (r *workflowZeroEdgeRecoveringGuestRunner) Exec(
 		MergeBase:        r.lane.CheckRequest.MergeBase,
 		FailedPackage:    failedPackage,
 		FailureSummary:   summary,
-		FailureExcerpt:   append(append([]byte(nil), result.Stdout...), result.Stderr...),
+		FailureExcerpt:   workflowStructuredFailureExcerpt(summary),
 		ZeroEdgePackages: r.zeroEdgePackages,
 		ZeroDiffPackages: r.zeroDiffPackages,
 		Lane:             retryLane,
 	}
 	if err := validateWorkflowZeroEdgeFlakeRetry(request); err != nil {
+		return result, execErr
+	}
+	if workflowGoTestFailFastEnabled(spec.Argv) {
 		return result, execErr
 	}
 	retry, retryErr := runWorkflowZeroEdgeFlakeRetry(r.ctx, request)
@@ -2266,13 +2332,16 @@ func runWorkflowPrePRSelectiveAndDaemonWiring(
 	if opts.GuestRunner == nil {
 		return result, errors.New("pre-PR selective wiring requires a guest runner")
 	}
+	guestPartition := result.Partition
+	guestPartition.GOOS = "linux"
+	guestPartition.GOARCH = "amd64"
 	_, _, err = runWorkflowTwoPhaseGoTestsRecovering(
 		ctx,
 		workflowZeroEdgeFlakeLane{
 			Name:         "wsl",
 			Runner:       opts.GuestRunner,
 			Target:       opts.Target,
-			CheckRequest: result.Partition,
+			CheckRequest: guestPartition,
 			Flags:        opts.GuestFlags,
 		},
 		result.Partition.ZeroEdgeTests,
@@ -2351,6 +2420,8 @@ func runWorkflowPrePRHostPartition(
 		return ops.ExecResult{}, errors.New("pre-PR selective wiring requires a host runner")
 	}
 	if workflowIsGoTestRunner(opts.RunnerArgv) {
+		partition.GOOS = runtime.GOOS
+		partition.GOARCH = runtime.GOARCH
 		runner := &workflowCapturingGuestRunner{delegate: opts.HostRunner}
 		_, recovered, err := runWorkflowTwoPhaseGoTestsRecovering(
 			ctx,
@@ -2371,7 +2442,45 @@ func runWorkflowPrePRHostPartition(
 		if err != nil && result.ExitCode == 0 {
 			result.ExitCode = 1
 		}
-		return result, err
+		if err != nil || result.ExitCode != 0 {
+			return result, err
+		}
+		targets, err := preprci.DiscoverAdapterTargets(
+			opts.Workspace, []preprci.Adapter{preprci.GolangAdapter{}},
+		)
+		if err != nil {
+			return result, fmt.Errorf("discover host adapter targets: %w", err)
+		}
+		for _, target := range targets {
+			if target.AdapterID != "golang" || target.ModuleRootRel == "." {
+				continue
+			}
+			nestedRequest := partition
+			nestedRequest.FullSuiteFallback = true
+			nestedRequest.ImpactedTests = []string{"./..."}
+			nestedRequest.ZeroEdgeTests = nil
+			nestedRequest.SelectedTests = nil
+			nestedRunner := &workflowCapturingGuestRunner{delegate: opts.HostRunner}
+			_, nestedErr := preprci.RunTwoPhaseGoTests(
+				ctx, nestedRunner, target, nestedRequest, opts.HostFlags,
+			)
+			nestedResult := nestedRunner.Result()
+			result.Stdout = append(result.Stdout, nestedResult.Stdout...)
+			result.Stderr = append(result.Stderr, nestedResult.Stderr...)
+			if nestedResult.ExitCode != 0 {
+				result.ExitCode = nestedResult.ExitCode
+			}
+			if nestedErr != nil {
+				if result.ExitCode == 0 {
+					result.ExitCode = 1
+				}
+				return result, nestedErr
+			}
+			if result.ExitCode != 0 {
+				return result, nil
+			}
+		}
+		return result, nil
 	}
 	return opts.HostRunner.Exec(ctx, preprci.GuestExecSpec{
 		Allowlist:      workflowRunnerNames,
@@ -2383,17 +2492,104 @@ func runWorkflowPrePRHostPartition(
 	})
 }
 
+func runWorkflowPrePRVerifiedHostPartition(
+	ctx context.Context,
+	opts workflowPrePRSelectiveWiringOptions,
+	partition preprci.CheckRequest,
+	skippedRubber bool,
+	operatorReason string,
+) (ops.ExecResult, error) {
+	result, err := runWorkflowPrePRHostPartition(ctx, opts, partition)
+	if err != nil || result.ExitCode != 0 {
+		return result, err
+	}
+	if err := validateWorkflowPrePRReusePrerequisites(
+		ctx, opts.Workspace, skippedRubber, operatorReason,
+	); err != nil {
+		return result, fmt.Errorf("post-lane clean-tree recheck: %w", err)
+	}
+	return result, nil
+}
+
 type workflowNativeGuestRunner struct{}
 
 func (workflowNativeGuestRunner) Exec(
 	ctx context.Context,
 	spec preprci.GuestExecSpec,
 ) (ops.ExecResult, error) {
-	tmpDir := filepath.Join(spec.WorkspaceRoot, ".gsd", "runtime", "tmp")
+	tmpRel := filepath.Join(".gsd", "runtime", "tmp")
+	tmpDir, err := ops.ResolveContainedPath(spec.WorkspaceRoot, tmpRel)
+	if err != nil {
+		return ops.ExecResult{}, fmt.Errorf("contain Go test temp directory: %w", err)
+	}
 	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
 		return ops.ExecResult{}, fmt.Errorf("prepare Go test temp directory: %w", err)
 	}
+	tmpDir, err = ops.ResolveContainedPath(spec.WorkspaceRoot, tmpRel)
+	if err != nil {
+		return ops.ExecResult{}, fmt.Errorf("revalidate Go test temp directory: %w", err)
+	}
+	for i, assignment := range spec.Env {
+		name, _, _ := strings.Cut(assignment, "=")
+		switch name {
+		case "TEMP", "TMP", "TMPDIR", "GOTMPDIR":
+			spec.Env[i] = name + "=" + tmpDir
+		}
+	}
 	return ops.ExecFixedArgv(ctx, spec)
+}
+
+func workflowStructuredFailureExcerpt(summary preprci.GoTestFailureSummary) []byte {
+	var excerpt strings.Builder
+	if len(summary.FailedPackages) > 0 {
+		fmt.Fprintf(&excerpt, "failed packages: %s\n", strings.Join(summary.FailedPackages, ", "))
+	}
+	if len(summary.FailedTests) > 0 {
+		fmt.Fprintf(&excerpt, "failed tests: %s\n", strings.Join(summary.FailedTests, ", "))
+	}
+	for _, pkg := range summary.FailedPackages {
+		if output := strings.TrimSpace(summary.FailedPackageOutput[pkg]); output != "" {
+			fmt.Fprintf(
+				&excerpt,
+				"%s:\n%s\n",
+				pkg,
+				workflowUTF8Tail(output, 768),
+			)
+		}
+	}
+	return []byte(excerpt.String())
+}
+
+func workflowUTF8Tail(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	start := len(value) - limit
+	for start < len(value) && !utf8.RuneStart(value[start]) {
+		start++
+	}
+	return strings.ToValidUTF8(value[start:], "\uFFFD")
+}
+
+func workflowGoTestFailFastEnabled(argv []string) bool {
+	enabled := false
+	for _, arg := range argv {
+		switch {
+		case arg == "-failfast", arg == "--failfast":
+			enabled = true
+		case strings.HasPrefix(arg, "-failfast="):
+			value, err := strconv.ParseBool(strings.TrimPrefix(arg, "-failfast="))
+			if err == nil {
+				enabled = value
+			}
+		case strings.HasPrefix(arg, "--failfast="):
+			value, err := strconv.ParseBool(strings.TrimPrefix(arg, "--failfast="))
+			if err == nil {
+				enabled = value
+			}
+		}
+	}
+	return enabled
 }
 
 type workflowCapturingGuestRunner struct {
@@ -2933,6 +3129,16 @@ func runShipmentCloseBundle(args []string, stdout, stderr io.Writer) int {
 		Resolved: resolved, Timeout: timeout,
 	}
 	if flags["--in-branch"] {
+		validatedClosureHead := ""
+		if !flags["--reanchor-in-branch"] {
+			validatedClosureHead, err = precheckInBranchWorkflowReviewReceipt(
+				ctx, workspace, shipmentID, opts.AnchorSHA,
+			)
+			if err != nil {
+				writef(stderr, "pre-close review receipt eligibility: %v\n", err)
+				return 2
+			}
+		}
 		opts.SessionTransitionFunc = func(ctx context.Context) error {
 			transition := session.MarkInBranchClosedOptions{
 				ShipmentID: shipmentID, SessionID: effectiveSessionID,
@@ -2963,6 +3169,15 @@ func runShipmentCloseBundle(args []string, stdout, stderr io.Writer) int {
 				}
 				transition.AllowReanchor = opts.AllowReanchor
 				transition.PreviousAnchorSHA = previousAnchor
+			}
+			if validatedClosureHead != "" {
+				currentHead, err := workflowResolveCommit(ctx, workspace, "HEAD")
+				if err != nil {
+					return fmt.Errorf("resolve validated closure HEAD: %w", err)
+				}
+				if currentHead != validatedClosureHead {
+					return errors.New("validated pre-close HEAD changed during destructive closure")
+				}
 			}
 			if err := recordInBranchWorkflowReviewReceipt(
 				ctx, workspace, shipmentID, opts.AnchorSHA,
@@ -3393,7 +3608,15 @@ func computeCodeRelevantTreeDigest(ctx context.Context, workspace, head string) 
 		if err != nil {
 			return "", fmt.Errorf("read code-relevant tree path: %w", err)
 		}
+		gateReadFrontmatter := false
 		if isWorkflowPureProsePath(roots, rel, mode) {
+			blob, _, readErr := workflowGitBlobAt(ctx, workspace, resolvedHead, rel)
+			if readErr != nil {
+				return "", fmt.Errorf("inspect code-relevant frontmatter %s: %w", rel, readErr)
+			}
+			gateReadFrontmatter = workflowBytesHaveGateReadFrontmatter(blob)
+		}
+		if isWorkflowPureProsePath(roots, rel, mode) && !gateReadFrontmatter {
 			continue
 		}
 		_, _ = digest.Write([]byte(mode))
@@ -3424,7 +3647,7 @@ func validateWorkflowPrePRReusePrerequisites(
 	ignored, err := workflowGitOutputBytes(
 		ctx, workspace, append([]string{
 			"ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
-		}, workflowIgnoredUntrackedPathspecs()...)...,
+		}, workflowIgnoredUntrackedPathspecsForWorkspace(workspace)...)...,
 	)
 	if err != nil {
 		return fmt.Errorf("check ignored untracked working tree: %w", err)
@@ -3466,9 +3689,17 @@ func validateWorkflowPrePRReusePrerequisites(
 		if err != nil {
 			return fmt.Errorf("check code-relevant working tree: %w", err)
 		}
-		if !isWorkflowCodeTreeExcludedPathWithRuntime(
+		excluded := isWorkflowCodeTreeExcludedPathWithRuntime(
 			roots, rel, mode, allowIgnoredRuntime,
-		) {
+		)
+		if excluded && isWorkflowPureProsePath(roots, rel, mode) {
+			blob, err := workflowWorkingTreeFrontmatterBlob(workspace, rel)
+			if err != nil {
+				return fmt.Errorf("inspect code-relevant working-tree frontmatter: %w", err)
+			}
+			excluded = !workflowBytesHaveGateReadFrontmatter(blob)
+		}
+		if !excluded {
 			return fmt.Errorf("code-relevant working tree is dirty: %s", rel)
 		}
 		return nil
@@ -3612,6 +3843,29 @@ func workflowIgnoredUntrackedPathspecs() []string {
 		":(glob,exclude)**/.engram/**",
 		":(glob,exclude)**/.kbdb/**",
 	}
+}
+
+func workflowIgnoredUntrackedPathspecsForWorkspace(workspace string) []string {
+	specs := workflowIgnoredUntrackedPathspecs()
+	root, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return specs
+	}
+	rel, err := filepath.Rel(workspace, root)
+	if err != nil {
+		return specs
+	}
+	rel = filepath.ToSlash(rel)
+	specs = slices.DeleteFunc(specs, func(spec string) bool {
+		return strings.Contains(spec, ".backlogit/")
+	})
+	for _, suffix := range []string{
+		"/.locks/**", "/hooks_queue.jsonl", "/runtime/**", "/logs/**",
+		"/*.db", "/*.db-shm", "/*.db-wal",
+	} {
+		specs = append(specs, ":(glob,exclude)"+rel+suffix)
+	}
+	return specs
 }
 
 func workflowPrePRReceiptReusable(
@@ -3807,7 +4061,129 @@ func verifyWorkflowCommittedFlakeDisposition(
 	if entry.Text != expected {
 		return false, nil
 	}
-	return true, nil
+	return workflowFlakeDispositionDeltaExact(
+		ctx, workspace, rel, receipt.HeadSHA, candidateHead, evidence,
+	)
+}
+
+func workflowFlakeDispositionDeltaExact(
+	ctx context.Context,
+	workspace, backlogRel, oldHead, newHead string,
+	line []byte,
+) (bool, error) {
+	paths := []string{
+		filepath.ToSlash(path.Join(backlogRel, "stash.jsonl")),
+		filepath.ToSlash(path.Join(backlogRel, "archive", "stash.jsonl")),
+	}
+	oldBlobs := make(map[string][]byte, len(paths))
+	newBlobs := make(map[string][]byte, len(paths))
+	for _, rel := range paths {
+		oldBlob, oldExists, err := workflowGitBlobAt(ctx, workspace, oldHead, rel)
+		if err != nil {
+			return false, fmt.Errorf("read old flake disposition blob %s: %w", rel, err)
+		}
+		if oldExists {
+			oldBlobs[rel] = oldBlob
+		}
+		newBlob, newExists, err := workflowGitBlobAt(ctx, workspace, newHead, rel)
+		if err != nil {
+			return false, fmt.Errorf("read new flake disposition blob %s: %w", rel, err)
+		}
+		if newExists {
+			newBlobs[rel] = newBlob
+		}
+	}
+	for i, addedPath := range paths {
+		other := paths[1-i]
+		expected := append([]byte(nil), oldBlobs[addedPath]...)
+		if len(expected) > 0 && expected[len(expected)-1] != '\n' {
+			expected = append(expected, '\n')
+		}
+		expected = append(expected, line...)
+		if len(expected) == 0 || expected[len(expected)-1] != '\n' {
+			expected = append(expected, '\n')
+		}
+		if bytes.Equal(newBlobs[addedPath], expected) &&
+			bytes.Equal(newBlobs[other], oldBlobs[other]) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func workflowGitBlobAt(
+	ctx context.Context,
+	workspace, revision, rel string,
+) ([]byte, bool, error) {
+	entry, err := workflowGitOutputBytes(
+		ctx, workspace, "ls-tree", "-z", revision, "--", rel,
+	)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(entry) == 0 {
+		return nil, false, nil
+	}
+	blob, err := workflowGitOutputBytes(ctx, workspace, "show", revision+":"+rel)
+	if err != nil {
+		return nil, false, err
+	}
+	return blob, true, nil
+}
+
+func workflowWorkingTreeFrontmatterBlob(workspace, rel string) ([]byte, error) {
+	abs, err := ops.ResolveContainedPath(workspace, rel)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(abs)
+	if err == nil {
+		return raw, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	blob, _, err := workflowGitBlobAt(context.Background(), workspace, "HEAD", rel)
+	return blob, err
+}
+
+func workflowBytesHaveGateReadFrontmatter(raw []byte) bool {
+	text := strings.TrimPrefix(string(raw), "\uFEFF")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if !strings.HasPrefix(text, "---\n") {
+		return false
+	}
+	rest := strings.TrimPrefix(text, "---\n")
+	end := strings.Index(rest, "\n---")
+	if end < 0 {
+		return false
+	}
+	frontmatter := rest[:end]
+	var values map[string]any
+	if err := yaml.Unmarshal([]byte(frontmatter), &values); err == nil {
+		for _, key := range []string{
+			"closure_status", "compaction_status", "compaction", "conditions",
+			"closure_mode", "last_code_affecting_head", "merge_commit_sha",
+			"close_path", "close_evidence",
+		} {
+			if _, ok := values[key]; ok {
+				return true
+			}
+		}
+		return false
+	}
+	for _, line := range strings.Split(frontmatter, "\n") {
+		key, _, ok := strings.Cut(strings.TrimSpace(line), ":")
+		key = strings.Trim(strings.TrimSpace(key), `"'`)
+		if ok && slices.Contains([]string{
+			"closure_status", "compaction_status", "compaction", "conditions",
+			"closure_mode", "last_code_affecting_head", "merge_commit_sha",
+			"close_path", "close_evidence",
+		}, key) {
+			return true
+		}
+	}
+	return false
 }
 
 func runWorkflowPrePRFastHygiene(ctx context.Context, workspace, head, mergeBase string) error {
@@ -3978,10 +4354,7 @@ func isWorkflowIgnoredRuntimePath(rel string) bool {
 		strings.HasPrefix(lower, ".worktrees/"),
 		strings.HasPrefix(lower, ".proof-scratch/"),
 		strings.HasPrefix(lower, "docs/scratch/"),
-		strings.HasPrefix(lower, ".backlogit/.locks/"),
-		lower == ".backlogit/hooks_queue.jsonl",
-		strings.HasPrefix(lower, ".backlogit/runtime/"),
-		strings.HasPrefix(lower, ".backlogit/logs/"),
+		isWorkflowBacklogRuntimePath(lower),
 		strings.HasPrefix(lower, ".gsd/staging/"),
 		strings.HasPrefix(lower, ".gsd/metrics/"),
 		strings.HasPrefix(lower, ".gsd/test-graphs/"),
@@ -4014,12 +4387,12 @@ func isWorkflowIgnoredRuntimePath(rel string) bool {
 	}
 	switch path.Base(lower) {
 	case ".backlogit.db", "backlogit.db", "hooks_queue.jsonl":
-		return strings.Contains(lower, ".backlogit/")
+		return isWorkflowBacklogRootPath(lower)
 	}
 	if strings.HasPrefix(path.Base(lower), ".") && strings.HasSuffix(lower, ".lock") {
 		return true
 	}
-	if strings.HasPrefix(lower, ".backlogit/") {
+	if isWorkflowBacklogRootPath(lower) {
 		base := path.Base(lower)
 		if strings.HasSuffix(base, ".db") || strings.HasSuffix(base, ".db-shm") ||
 			strings.HasSuffix(base, ".db-wal") {
@@ -4031,6 +4404,24 @@ func isWorkflowIgnoredRuntimePath(rel string) bool {
 	}
 	ext := strings.ToLower(path.Ext(lower))
 	return ext == ".exe" || ext == ".old" || ext == ".bak" || ext == ".zip"
+}
+
+func isWorkflowBacklogRootPath(lower string) bool {
+	return strings.HasPrefix(lower, ".backlog/") ||
+		strings.HasPrefix(lower, ".backlogit/")
+}
+
+func isWorkflowBacklogRuntimePath(lower string) bool {
+	for _, root := range backlogroot.CandidateNames {
+		prefix := root + "/"
+		if strings.HasPrefix(lower, prefix+".locks/") ||
+			lower == prefix+"hooks_queue.jsonl" ||
+			strings.HasPrefix(lower, prefix+"runtime/") ||
+			strings.HasPrefix(lower, prefix+"logs/") {
+			return true
+		}
+	}
+	return false
 }
 
 func workflowPathHasSegment(rel, segment string) bool {
@@ -4621,6 +5012,14 @@ func runWorkflowLinuxCIPreparedGuestWithConfig(
 		req.DeltaWorkspace = workspace
 		req.MergeBase = baseRef
 		req.Full = full
+		req.GOOS = "linux"
+		req.GOARCH = "amd64"
+		if target.ModuleRootRel != "." {
+			req.FullSuiteFallback = true
+			req.ImpactedTests = []string{"./..."}
+			req.ZeroEdgeTests = nil
+			req.SelectedTests = nil
+		}
 		failureSummary, _, err := runWorkflowTwoPhaseGoTestsRecovering(
 			ctx,
 			workflowZeroEdgeFlakeLane{

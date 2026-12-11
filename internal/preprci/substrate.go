@@ -76,10 +76,14 @@ func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.
 	if err != nil {
 		return ops.ExecResult{}, err
 	}
-	guestRoot := path.Join("/tmp", "gsd-ci-"+guestPathID(root))
+	guestRoot := path.Join("/tmp", "gsd-ci-"+guestPathID(r.hostRoot))
 	guestDir := path.Join(guestRoot, filepath.ToSlash(rel))
 	copySpec := ops.ExecSpec{Allowlist: []string{r.executable}, Dir: r.hostRoot, Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot}
-	result, err := r.execWSL(ctx, copySpec, "--exec", "mkdir", "-p", guestRoot)
+	result, err := r.execWSL(ctx, copySpec, "--exec", "rm", "-rf", guestRoot)
+	if err != nil || result.ExitCode != 0 {
+		return result, guestCommandError("clear WSL snapshot", result, err)
+	}
+	result, err = r.execWSL(ctx, copySpec, "--exec", "mkdir", "-p", guestRoot)
 	if err != nil || result.ExitCode != 0 {
 		return result, guestCommandError("mkdir WSL snapshot", result, err)
 	}
@@ -248,26 +252,70 @@ func LinuxGuestFingerprint(
 	case *wslLinuxGuestRunner:
 		return LinuxGuestFingerprint(ctx, workspace, *runner)
 	case dockerLinuxGuestRunner:
-		appendGuestFingerprintValue(digest, "kind", []byte("docker"))
-		appendGuestFingerprintValue(digest, "executable", []byte(fingerprintGuestExecutable(runner.executable)))
-		appendGuestFingerprintValue(digest, "image", []byte(runner.image))
-		for _, probe := range []struct {
-			label string
-			argv  []string
-		}{
-			{"docker-version", []string{runner.executable, "version", "--format", "{{.Server.Version}}"}},
-			{"docker-identity", []string{runner.executable, "info", "--format", "{{.ID}}|{{.ServerVersion}}|{{.Driver}}|{{.OSType}}|{{.Architecture}}"}},
-			{"docker-image", []string{runner.executable, "image", "inspect", "--format", "{{.Id}}|{{join .RepoDigests \",\"}}|{{.Os}}|{{.Architecture}}", runner.image}},
-		} {
-			if err := fingerprintGuestArgvProbe(ctx, digest, workspace, probe.label, probe.argv); err != nil {
-				return "", err
-			}
-		}
+		return dockerLinuxGuestFingerprint(ctx, workspace, digest, &runner)
 	case *dockerLinuxGuestRunner:
-		return LinuxGuestFingerprint(ctx, workspace, *runner)
+		return dockerLinuxGuestFingerprint(ctx, workspace, digest, runner)
 	default:
 		return "", fmt.Errorf("unsupported linux guest runner %T", guest)
 	}
+	return fmt.Sprintf("%x", digest.Sum(nil)), nil
+}
+
+func dockerLinuxGuestFingerprint(
+	ctx context.Context,
+	workspace string,
+	digest hash.Hash,
+	runner *dockerLinuxGuestRunner,
+) (string, error) {
+	appendGuestFingerprintValue(digest, "kind", []byte("docker"))
+	appendGuestFingerprintValue(digest, "executable", []byte(fingerprintGuestExecutable(runner.executable)))
+	appendGuestFingerprintValue(digest, "configured-image", []byte(runner.image))
+	for _, probe := range []struct {
+		label string
+		argv  []string
+	}{
+		{"docker-version", []string{runner.executable, "version", "--format", "{{.Server.Version}}"}},
+		{"docker-identity", []string{runner.executable, "info", "--format", "{{.ID}}|{{.ServerVersion}}|{{.Driver}}|{{.OSType}}|{{.Architecture}}"}},
+	} {
+		if err := fingerprintGuestArgvProbe(ctx, digest, workspace, probe.label, probe.argv); err != nil {
+			return "", err
+		}
+	}
+	pull, err := execGuestFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{runner.executable},
+		Argv:      []string{runner.executable, "pull", runner.image},
+		Dir:       workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
+		MaxOutputBytes: guestFingerprintOutputMax,
+	})
+	if err != nil {
+		return "", fmt.Errorf("pull Docker image %q: %w", runner.image, err)
+	}
+	if pull.ExitCode != 0 {
+		return "", guestCommandError("pull Docker image "+runner.image, pull, nil)
+	}
+	inspect, err := execGuestFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{runner.executable},
+		Argv: []string{
+			runner.executable, "image", "inspect", "--format",
+			"{{.Id}}|{{join .RepoDigests \",\"}}|{{.Os}}|{{.Architecture}}",
+			runner.image,
+		},
+		Dir: workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
+		MaxOutputBytes: guestFingerprintOutputMax,
+	})
+	if err != nil {
+		return "", fmt.Errorf("inspect pulled Docker image %q: %w", runner.image, err)
+	}
+	if inspect.ExitCode != 0 {
+		return "", guestCommandError("inspect pulled Docker image "+runner.image, inspect, nil)
+	}
+	identity, _, _ := strings.Cut(strings.TrimSpace(string(inspect.Stdout)), "|")
+	identity = strings.TrimSpace(identity)
+	if !strings.HasPrefix(identity, "sha256:") || len(identity) < len("sha256:")+64 {
+		return "", fmt.Errorf("docker image %q did not resolve to an immutable image ID", runner.image)
+	}
+	runner.image = identity
+	appendGuestFingerprintValue(digest, "docker-image", append([]byte(identity+"\x00"), inspect.Stdout...))
 	return fmt.Sprintf("%x", digest.Sum(nil)), nil
 }
 
@@ -424,7 +472,11 @@ func containedWSLGuestCacheRoot(workspaceRoot string) string {
 }
 
 func prepareWSLGuestCacheRoot(workspaceRoot string) (string, error) {
-	wslWorkspaceRoot, err := windowsPathToWSL(workspaceRoot)
+	physicalRoot, err := ops.ResolveContainedPath(workspaceRoot, ".")
+	if err != nil {
+		return "", fmt.Errorf("pin WSL workspace cache root: %w", err)
+	}
+	wslWorkspaceRoot, err := windowsPathToWSL(physicalRoot)
 	if err != nil {
 		return "", err
 	}
@@ -432,15 +484,53 @@ func prepareWSLGuestCacheRoot(workspaceRoot string) (string, error) {
 		".gsd/runtime/preprci-wsl-cache",
 		guestPathID(workspaceRoot),
 	))
-	cacheRoot, err := ops.ResolveContainedPath(workspaceRoot, cacheRel)
+	cacheRoot, err := ops.ResolveContainedPath(physicalRoot, cacheRel)
 	if err != nil {
 		return "", fmt.Errorf("contain WSL guest cache: %w", err)
 	}
 	if err := os.MkdirAll(cacheRoot, 0o700); err != nil {
 		return "", fmt.Errorf("create WSL guest cache: %w", err)
 	}
-	if _, err := ops.ResolveContainedPath(workspaceRoot, cacheRel); err != nil {
+	if _, err = ops.ResolveContainedPath(physicalRoot, cacheRel); err != nil {
 		return "", fmt.Errorf("contain WSL guest cache: %w", err)
+	}
+	for _, child := range []string{
+		filepath.Join("go-build"),
+		filepath.Join("pkg", "mod"),
+		filepath.Join("gopath"),
+	} {
+		childRel := filepath.Join(cacheRel, child)
+		childRoot, err := ops.ResolveContainedPath(physicalRoot, childRel)
+		if err != nil {
+			return "", fmt.Errorf("contain WSL guest cache child %s: %w", filepath.ToSlash(child), err)
+		}
+		if err := os.MkdirAll(childRoot, 0o700); err != nil {
+			return "", fmt.Errorf("create WSL guest cache child %s: %w", filepath.ToSlash(child), err)
+		}
+		childRoot, err = ops.ResolveContainedPath(physicalRoot, childRel)
+		if err != nil {
+			return "", fmt.Errorf("revalidate WSL guest cache child %s: %w", filepath.ToSlash(child), err)
+		}
+		info, err := os.Lstat(childRoot)
+		if err != nil {
+			return "", fmt.Errorf("stat WSL guest cache child %s: %w", filepath.ToSlash(child), err)
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("WSL guest cache child %s is not a directory", filepath.ToSlash(child))
+		}
+		guestChild, err := windowsPathToWSL(childRoot)
+		if err != nil {
+			return "", err
+		}
+		expectedChild := path.Join(wslWorkspaceRoot, filepath.ToSlash(childRel))
+		if path.Clean(guestChild) != path.Clean(expectedChild) {
+			return "", fmt.Errorf(
+				"WSL guest cache child %s resolves to %s, expected %s",
+				filepath.ToSlash(child),
+				guestChild,
+				expectedChild,
+			)
+		}
 	}
 	return path.Join(wslWorkspaceRoot, filepath.ToSlash(cacheRel)), nil
 }
@@ -501,7 +591,7 @@ func ResolveLinuxGuest(ctx context.Context, workspace string, cfg PrePRConfig) (
 			Dir:       workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
 		})
 		if err == nil && result.ExitCode == 0 && strings.TrimSpace(string(result.Stdout)) != "" {
-			return dockerLinuxGuestRunner{executable: executable, image: image, hostRoot: workspace}, nil
+			return &dockerLinuxGuestRunner{executable: executable, image: image, hostRoot: workspace}, nil
 		}
 		failures = append(failures, executable+" unavailable")
 	}
@@ -581,6 +671,8 @@ type CheckRequest struct {
 	WorkspaceRoot           string   `json:"workspace_root"`
 	DeltaWorkspace          string   `json:"delta_workspace,omitempty"`
 	MergeBase               string   `json:"merge_base,omitempty"`
+	GOOS                    string   `json:"goos,omitempty"`
+	GOARCH                  string   `json:"goarch,omitempty"`
 	SelectedTests           []string `json:"selected_tests,omitempty"`
 	ImpactedTests           []string `json:"impacted_tests,omitempty"`
 	ZeroEdgeTests           []string `json:"zero_edge_tests,omitempty"`
