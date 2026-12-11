@@ -13,7 +13,7 @@ alt_review_family: "{{ALT_REVIEW_FAMILY}}"
 anchor_review_provider: "{{ANCHOR_REVIEW_PROVIDER}}"
 anchor_review_family: "{{ANCHOR_REVIEW_FAMILY}}"
 anchor_review_reasoning_effort: "{{ANCHOR_REVIEW_REASONING_EFFORT}}"
-subagent_depth: 2
+subagent_depth: 1
 ---
 
 # Adversarial Review
@@ -30,11 +30,9 @@ Use for high-risk architecture, security, data-integrity, or compliance changes;
 * `packet`: required `gsd review prepare-packet` result, including
   `required_roster.json`, candidate identity, impact neighborhood, and deleted
   paths. The packet-derived roster replaces a static persona list.
-* `reviewers`: the exact total of packet-selected persona slots, including a
-  dispatchable Anchor Reviewer.
-  Cycle-1 code/Tier-A reviews require at least 3 distinct model routes; a
-  caller-proven Tier-B docs-only review or a proof-backed Cycle `2+` delta
-  review may use 2. There is no fixed five-reviewer cap.
+* `reviewers`: exact packet-selected persona-slot count, including Anchor.
+  Cycle-1 code/Tier-A requires 3 distinct routes; caller-proven Tier-B docs-only
+  or proof-backed Cycle `2+` delta may use 2. There is no fixed five-reviewer cap.
 * `models`: optional explicit route list. It must match `reviewers` and may name `anchor_review`.
 * `alt_provider` / `alt_family`: invocation overrides for `{{ALT_REVIEW_PROVIDER}}` / `{{ALT_REVIEW_FAMILY}}`.
 * `anchor_provider` / `anchor_family` / `anchor_reasoning_effort`: Anchor overrides; empty effort means model default.
@@ -94,11 +92,11 @@ paths. Route reuse is allowed; packet-persona loss is not.
 
 ### Phase 2: Mandatory Parallel Dispatch
 
-Launch **every selected reviewer simultaneously in one fan-out wave**. Give
-every reviewer its packet-bound read scope, rules, candidate identity, and leaf
-behavior. There is no fixed five-reviewer cap. Dispatch every persona in the
-packet-derived selected roster. Do not serialize, sample, or drop a persona; missing dispatch is
-blocking rather than an inline silent fallback. Each returns strict JSON only:
+Fan out **every packet-selected persona simultaneously** with packet-bound scope,
+rules, and candidate identity. Dispatch only leaf persona subagents with
+`subagent_depth: 0`. Recursive spawning of `Adversarial Review` and spawning any
+non-leaf coordinator/orchestrator are prohibited. Never serialize, sample, or
+drop a persona; incomplete dispatch blocks aggregation. Each returns strict JSON:
 
 ```json
 [{"severity":"CRITICAL|MAJOR|MINOR","rule":"rule","file":"path","line":42,"issue":"precise issue","fix":"required correction","c1_in_scope":true}]
@@ -175,7 +173,9 @@ post_remediation:
 
 ## Subagent Depth
 
-Maximum 2 hops: reviewer skill instances at hop 1, leaf persona subagents at hop 2. No further delegation.
+Maximum 1 hop: dispatch only `subagent_depth: 0` leaf persona subagents; they
+MUST NOT delegate. Recursive `Adversarial Review` or non-leaf
+coordinator/orchestrator spawning is prohibited.
 
 ## Quality Criteria
 

@@ -606,7 +606,7 @@ artifacts:
   - path: ".github/agents/subagents/adversarial-review.agent.md"
     primitive: 7
     template: "agents/adversarial-review.agent.md.tmpl"
-    checksum: "460ece0fee9a27346267d6576367e6696507e5f3ad3434cf3a6dd1808487c5b7"
+    checksum: "b248956053a52f664af8d1368a2df2ebad5d75630055fa6d58526d7b5efbb3a7"
     note: "installed 212.002-T (core harness consolidation U2): adversarial-review subagent rendered from template; LF-only SHA-256 over raw file bytes"
   - path: ".github/skills/gsd-show-dag-queue/SKILL.md"
     primitive: 4
