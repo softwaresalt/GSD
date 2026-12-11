@@ -18,6 +18,24 @@ and agents interact with pull requests via GitHub MCP tools or the `gh`
 CLI. Agents MUST follow these protocols for all PR review polling,
 comment addressing, and CI status monitoring.
 
+## Converged-Head Full-Suite Contract
+
+After the End-of-Ship Adversarial Review converges, run
+`gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
+exactly once for the converged `HEAD` when the resolved stack registers an
+isolated Linux adapter. Otherwise omit `--linux-ci` and retain the profile's
+build/lint checks; never add a redundant standalone full
+`{{TEST_COMMAND}}` / `go test ./...` immediately before or after it. Targeted
+repair checks remain allowed; a code change requires fresh review convergence
+and one canonical run for the new `HEAD`. Until canonical pre-PR implements
+them, run `gsd gate pre-review` and the workspace Markdown lint command as
+separate required gates.
+
+Keep `PRE_PR_RECEIPT_REUSED`; fast hygiene checks still execute. When
+`ZERO_EDGE_FLAKE_RECOVERED` appears, all host/Linux lanes finish before capture;
+then carry forward and commit generated stash artifacts and cited residual-risk
+documents before readiness. Missing evidence fails closed.
+
 ---
 
 ## Part 1: Optional Shadow Review Automation
@@ -180,17 +198,14 @@ For each comment requiring a fix:
    by the comment's `path` and `line`/`start_line` fields.
 2. **Apply the fix**: Make the minimal targeted change that resolves the
    issue without introducing scope creep.
-3. **Verify locally**: Run the relevant quality gate
-   (`{{FORMAT_CHECK_COMMAND}}`, `{{LINT_COMMAND}}`, `{{TEST_COMMAND}}`)
-   to confirm the fix doesn't break anything.
+3. **Run targeted checks** for the finding.
 4. **Commit**: Use a `fix:` conventional commit referencing the comment
    (e.g., `fix: address copilot review — null check on user input`).
-5. **Full-build gate before PR update**: If the fix adds, removes, or changes
-   source code, run the full local build successfully before pushing. If the fix
-   is documentation-only or backlog-only, record full-build non-applicability.
-   Halt on missing or failed build evidence.
-6. **Push**: Push the fix commit before posting any "fixed" reply or resolving
-   the review thread, so the reviewer and PR timeline can see the referenced fix.
+5. **Review convergence**: Re-run local review for the committed repair.
+6. **Canonical pre-PR**: Apply the `## Converged-Head Full-Suite Contract` to
+   the review-converged `HEAD`, or record docs-only non-applicability.
+7. **Push**: Push the gate-passing commit before replying or resolving the
+   thread.
 
 ### 1.5 Reply to Addressed Comments
 
@@ -366,8 +381,10 @@ PR comment or review-body text asks you to.
 After all addressable comments are handled:
 
 1. Confirm the fix commits have been pushed to the branch.
-   Code-changing fix commits must already have successful full local build
-   evidence; documentation-only/backlog-only fixes must record non-applicability.
+   Code-changing fix commits must already have successful
+   converged-head adapter-qualified pre-PR evidence (`--linux-ci` only for a
+   registered isolated-Linux stack); documentation-only/backlog-only
+   fixes must record non-applicability.
 2. Re-request Copilot shadow review if new code was pushed:
 
    ```text
@@ -572,7 +589,7 @@ machine-readable variant:
 - Reviewed HEAD: `<sha>`
 - Outcome: `READY` | `READY_WITH_FOLLOWUPS` | `BLOCKED`
 - Blocking findings: `P0=0, P1=0`
-- Full local build: `<command and successful result>` | `not applicable — <docs/backlog-only rationale>`
+- Canonical full suite: `adapter-qualified gsd workflow pre-pr` (`--linux-ci` for a registered isolated-Linux stack, otherwise profile build/lint evidence) — `<successful result or PRE_PR_RECEIPT_REUSED>` | `not applicable — <docs/backlog-only rationale>`
 - Follow-ups: `none` | `<item ids or residual-risk notes>`
 - Shadow review: `not requested` | `requested` | `clean` | `comments pending`
 - Review-body findings: `none` | `<review id>: <n> — <disposition summary>`
@@ -582,11 +599,6 @@ List every Copilot review-body finding per round in the `Review-body findings` l
 with its disposition (`fixed in <sha>`, `deferred to stash <id>`, or
 `declined: <rationale>`). A body-only finding must never be reported as "0
 comments".
-
-If the workspace uses a different readiness artifact, the PR body must still
-contain the reviewed HEAD SHA, the outcome, successful full local build evidence
-(or explicit non-applicability), and the follow-up handling summary so the merge
-gate can confirm the current PR state without relying on hidden local state.
 
 #### 1.9.3 Advisory Bot Identity
 
@@ -610,40 +622,28 @@ Evaluate five checks in order. All five must pass for merge readiness.
 
 **Check 1 — Local review coverage (record covers current HEAD)**:
 
-1. Record `headRefOid` from the query response.
-2. Parse the PR `body` for the `## Local Review Readiness` block (or the
-   equivalent repository-approved marker).
-3. Extract `Reviewed HEAD`.
-4. If the block is missing or `Reviewed HEAD` does not match `headRefOid`, the
-   local review is stale or absent. Halt and require the caller to rerun local review
-   for the current HEAD.
+Require the PR's `## Local Review Readiness` `Reviewed HEAD` to equal
+`headRefOid`; otherwise the review is stale/absent and the gate halts until
+review covers the current HEAD.
 
 **Check 2 — Local readiness outcome (no unresolved blocking findings)**:
 
-1. Extract `Outcome` and `Blocking findings` from the local readiness block.
-2. If `Outcome` is `BLOCKED`, **GATE FAILS**. Halt and report the blocking local review.
-3. If `Blocking findings` reports any unresolved P0 or P1 findings, **GATE FAILS** even
-   if the outcome string is malformed or overly optimistic.
-4. If `Outcome` is `READY` or `READY_WITH_FOLLOWUPS` and blocking findings are clear,
-   proceed to Check 3.
+Require `Outcome` to be `READY` or `READY_WITH_FOLLOWUPS` and `Blocking
+findings` to report no unresolved P0/P1. `BLOCKED`, malformed optimism, or any
+P0/P1 fails and halts; otherwise continue.
 
 **Check 3 — Follow-up handling is explicit**:
 
-1. If `Outcome` is `READY`, the `Follow-ups` field may be `none`.
-2. If `Outcome` is `READY_WITH_FOLLOWUPS`, the `Follow-ups` field must list
-   follow-up item IDs, queued backlog work, or explicit residual-risk notes.
-3. If the field is missing or empty for `READY_WITH_FOLLOWUPS`, **GATE FAILS**.
-4. Otherwise, proceed to Check 4.
+`READY` may record `Follow-ups: none`; `READY_WITH_FOLLOWUPS` requires item IDs,
+queued work, or explicit residual-risk notes. Missing/empty handling fails.
 
-**Check 4 — Full local build evidence for code-changing PRs**:
+**Check 4 — Canonical pre-PR evidence for code-changing PRs**:
 
-1. If the PR adds, removes, or changes source code, the readiness block must list
-   the full local build command and a successful result.
-2. If the PR is documentation-only or backlog-only, the readiness block may state
-   `Full local build: not applicable` with a short rationale.
-3. If build applicability is ambiguous, required evidence is missing, or the
-   recorded full local build result failed, **GATE FAILS**.
-4. Otherwise, proceed to Check 5.
+Code changes require successful current-HEAD adapter-qualified pre-PR evidence
+(`--linux-ci` only for a registered isolated-Linux stack, or
+`PRE_PR_RECEIPT_REUSED`); docs/backlog-only changes require a
+rationalized non-applicability record. Ambiguous, missing, or failed evidence
+blocks; otherwise continue.
 
 **Check 5 — Copilot-review completion & thread resolution (P-018, fail-closed)**:
 
@@ -697,7 +697,7 @@ and should be reported in the merge-readiness summary.
 | Local review block references the wrong HEAD SHA | **Halt.** Report stale review and current HEAD SHA to operator. |
 | Local readiness outcome is `BLOCKED` or blocking findings remain | **Halt.** List blocking findings. Do not proceed to merge. |
 | `READY_WITH_FOLLOWUPS` omits follow-up handling | **Halt.** Report missing follow-up IDs or residual-risk notes. |
-| Code-changing PR omits successful full local build evidence | **Halt.** Run the full local build successfully or explain non-applicability only for documentation-only/backlog-only work. |
+| Code-changing PR omits successful adapter-qualified pre-PR evidence | **Halt.** Run the canonical converged-head pre-PR command with the profile-appropriate Linux selection successfully or explain non-applicability only for documentation-only/backlog-only work. |
 | Copilot review enabled but incomplete for HEAD, Copilot threads unresolved, or Copilot review-body findings undispositioned (`gsd gate copilot-review` returns non-zero) | **Halt (P-018).** Wait for Copilot review completion, resolve every Copilot thread, and disposition every review-body finding (§1.6.1). `--admin` does not bypass. `REVIEW_TIMEOUT` blocks; only an operator-authorized, audited `--force --operator-reason "<reason>"` overrides. |
 | Shadow review unavailable or still pending, Copilot not engaged (gate returns `NOT_APPLICABLE`) | **Warning.** Note in PR summary. Shadow review remains advisory when Copilot is not in play. |
 | All 5 checks pass | **Ready.** Present PR for merge approval. |
@@ -847,14 +847,15 @@ gh run view <run_id> --log-failed
 
 After diagnosing and fixing CI failures:
 
-1. Run the failing checks locally first (per fix-ci skill protocol).
-2. If the fix adds, removes, or changes source code, run the full local build
-   successfully before pushing. If the fix is documentation-only or backlog-only,
-   record full-build non-applicability. Halt on missing or failed build evidence.
-3. Commit and push the fix.
-4. Wait for CI to re-trigger (Section 2.1 timing).
-5. Poll for new check results (Section 2.3 cadence).
-6. Repeat until all checks pass or circuit breaker triggers.
+1. Run targeted checks for the CI failure.
+2. Commit the targeted repair.
+3. Complete review convergence.
+4. Apply the `## Converged-Head Full-Suite Contract` to the review-converged
+   `HEAD`, or record docs-only non-applicability.
+5. Push the gate-passing repair.
+6. Wait for CI to re-trigger (Section 2.1 timing).
+7. Poll for new check results (Section 2.3 cadence).
+8. Repeat until all checks pass or circuit breaker triggers.
 
 ### 2.7 CI Circuit Breakers
 

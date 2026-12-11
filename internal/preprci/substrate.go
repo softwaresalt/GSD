@@ -2,21 +2,27 @@ package preprci
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -29,12 +35,37 @@ type GuestRunner interface {
 	Exec(context.Context, GuestExecSpec) (ops.ExecResult, error)
 }
 
+// GoGuestEnvironment describes the effective Go environment used by a Linux guest.
+type GoGuestEnvironment struct {
+	GOOS             string
+	GOARCH           string
+	GOVERSION        string
+	GOFLAGS          string
+	CGOEnabled       string
+	ReleaseTags      []string
+	ToolTags         []string
+	ToolTagsComplete bool
+}
+
+type linuxGuestGoEnvironmentProvider interface {
+	LinuxGoEnvironment(context.Context, string) (GoGuestEnvironment, error)
+}
+
 type nativeLinuxGuestRunner struct{}
 
 var execGuestFixedArgv = ops.ExecFixedArgv
 
+const (
+	guestCleanupTimeout       = 30 * time.Second
+	guestFingerprintOutputMax = 64 << 10
+)
+
 func (nativeLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
 	return ops.ExecFixedArgv(ctx, spec)
+}
+
+func (r nativeLinuxGuestRunner) LinuxGoEnvironment(ctx context.Context, workspace string) (GoGuestEnvironment, error) {
+	return linuxGoEnvironmentFromRunner(ctx, workspace, r)
 }
 
 type wslLinuxGuestRunner struct {
@@ -55,6 +86,10 @@ func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.
 	if err != nil {
 		return ops.ExecResult{}, err
 	}
+	cacheRoot, err := prepareWSLGuestCacheRoot(r.hostRoot)
+	if err != nil {
+		return ops.ExecResult{}, err
+	}
 	dir, err := ops.ResolveContainedPath(root, spec.Dir)
 	if err != nil {
 		return ops.ExecResult{}, err
@@ -63,21 +98,30 @@ func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.
 	if err != nil {
 		return ops.ExecResult{}, err
 	}
-	guestRoot := path.Join("/tmp", "gsd-ci-"+guestPathID(root))
+	guestRoot := path.Join("/tmp", "gsd-ci-"+guestPathID(r.hostRoot))
 	guestDir := path.Join(guestRoot, filepath.ToSlash(rel))
 	copySpec := ops.ExecSpec{Allowlist: []string{r.executable}, Dir: r.hostRoot, Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot}
-	if result, err := r.execGuestCopy(ctx, copySpec, guestRoot, linuxRoot); err != nil || result.ExitCode != 0 {
+	result, err := r.execWSL(ctx, copySpec, "--exec", "rm", "-rf", guestRoot)
+	if err != nil || result.ExitCode != 0 {
+		return result, guestCommandError("clear WSL snapshot", result, err)
+	}
+	result, err = r.execWSL(ctx, copySpec, "--exec", "mkdir", "-p", guestRoot)
+	if err != nil || result.ExitCode != 0 {
+		return result, guestCommandError("mkdir WSL snapshot", result, err)
+	}
+	defer runGuestCleanup(func(cleanupCtx context.Context) {
+		_, _ = r.execWSL(cleanupCtx, copySpec, "--exec", "rm", "-rf", guestRoot)
+	})
+	result, err = r.execWSL(ctx, copySpec, "--exec", "cp", "-a", linuxRoot+"/.", guestRoot)
+	if err != nil || result.ExitCode != 0 {
 		return result, guestCommandError("prepare WSL snapshot", result, err)
 	}
-	defer func() {
-		_, _ = r.execWSL(ctx, copySpec, "--exec", "rm", "-rf", guestRoot)
-	}()
 	argv := []string{r.executable}
 	if r.distro != "" {
 		argv = append(argv, "--distribution", r.distro)
 	}
 	argv = append(argv, "--cd", guestDir, "--exec", "env")
-	argv = append(argv, containedGuestEnvironment(guestRoot, spec.Env)...)
+	argv = append(argv, containedWSLGuestEnvironment(cacheRoot, guestRoot, spec.Env)...)
 	argv = append(argv, spec.Argv...)
 	return execGuestFixedArgv(ctx, ops.ExecSpec{
 		Allowlist: []string{r.executable}, Argv: argv, Dir: r.hostRoot,
@@ -85,11 +129,8 @@ func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.
 	})
 }
 
-func (r wslLinuxGuestRunner) execGuestCopy(ctx context.Context, spec ops.ExecSpec, guestRoot, linuxRoot string) (ops.ExecResult, error) {
-	if result, err := r.execWSL(ctx, spec, "--exec", "mkdir", "-p", guestRoot); err != nil || result.ExitCode != 0 {
-		return result, guestCommandError("mkdir WSL snapshot", result, err)
-	}
-	return r.execWSL(ctx, spec, "--exec", "cp", "-a", linuxRoot+"/.", guestRoot)
+func (r wslLinuxGuestRunner) LinuxGoEnvironment(ctx context.Context, workspace string) (GoGuestEnvironment, error) {
+	return linuxGoEnvironmentFromRunner(ctx, workspace, r)
 }
 
 func (r wslLinuxGuestRunner) execWSL(ctx context.Context, spec ops.ExecSpec, args ...string) (ops.ExecResult, error) {
@@ -113,6 +154,11 @@ func (r dockerLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (o
 	if err != nil {
 		return ops.ExecResult{}, err
 	}
+	identity, err := resolveDockerImage(ctx, r.hostRoot, &r)
+	if err != nil {
+		return ops.ExecResult{}, err
+	}
+	r.image = identity
 	dir, err := ops.ResolveContainedPath(root, spec.Dir)
 	if err != nil {
 		return ops.ExecResult{}, err
@@ -124,14 +170,33 @@ func (r dockerLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (o
 	guestRoot := "/workspace"
 	guestDir := path.Join(guestRoot, filepath.ToSlash(rel))
 	volume := "gsd-ci-" + guestPathID(root)
-	copyID, err := r.prepareDockerVolume(ctx, volume, root)
-	if err != nil {
-		return ops.ExecResult{}, err
+	result, err := r.execDocker(ctx, "volume", "create", volume)
+	if err != nil || result.ExitCode != 0 {
+		return result, guestCommandError("create Docker volume", result, err)
 	}
-	defer func() {
-		_, _ = r.execDocker(ctx, "rm", "-f", copyID)
-		_, _ = r.execDocker(ctx, "volume", "rm", "-f", volume)
-	}()
+	defer runGuestCleanup(func(cleanupCtx context.Context) {
+		_, _ = r.execDocker(cleanupCtx, "volume", "rm", "-f", volume)
+	})
+	var copyNonce [8]byte
+	if _, err := rand.Read(copyNonce[:]); err != nil {
+		return ops.ExecResult{}, fmt.Errorf("name Docker copy container: %w", err)
+	}
+	copyContainer := volume + "-" + hex.EncodeToString(copyNonce[:])
+	result, err = r.execDocker(ctx, "create", "--name", copyContainer, "--mount", "type=volume,src="+volume+",dst=/workspace", r.image, "true")
+	if err != nil || result.ExitCode != 0 {
+		return result, guestCommandError("create Docker copy container", result, err)
+	}
+	defer runGuestCleanup(func(cleanupCtx context.Context) {
+		_, _ = r.execDocker(cleanupCtx, "rm", "-f", copyContainer)
+	})
+	copyID := strings.TrimSpace(string(result.Stdout))
+	if copyID == "" {
+		copyID = copyContainer
+	}
+	result, err = r.execDocker(ctx, "cp", root+"/.", copyID+":/workspace")
+	if err != nil || result.ExitCode != 0 {
+		return result, guestCommandError("copy snapshot into Docker volume", result, err)
+	}
 	argv := []string{
 		r.executable, "run", "--rm", "--cap-drop=ALL", "--security-opt=no-new-privileges",
 		"--pids-limit=512", "--mount", "type=volume,src=" + volume + ",dst=" + guestRoot,
@@ -148,27 +213,8 @@ func (r dockerLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (o
 	})
 }
 
-func (r dockerLinuxGuestRunner) prepareDockerVolume(ctx context.Context, volume, root string) (string, error) {
-	if result, err := r.execDocker(ctx, "volume", "create", volume); err != nil || result.ExitCode != 0 {
-		return "", guestCommandError("create Docker volume", result, err)
-	}
-	result, err := r.execDocker(ctx, "create", "--mount", "type=volume,src="+volume+",dst=/workspace", r.image, "true")
-	if err != nil || result.ExitCode != 0 {
-		_, _ = r.execDocker(ctx, "volume", "rm", "-f", volume)
-		return "", guestCommandError("create Docker copy container", result, err)
-	}
-	containerID := strings.TrimSpace(string(result.Stdout))
-	if containerID == "" {
-		_, _ = r.execDocker(ctx, "volume", "rm", "-f", volume)
-		return "", errors.New("create Docker copy container returned no ID")
-	}
-	result, err = r.execDocker(ctx, "cp", root+"/.", containerID+":/workspace")
-	if err != nil || result.ExitCode != 0 {
-		_, _ = r.execDocker(ctx, "rm", "-f", containerID)
-		_, _ = r.execDocker(ctx, "volume", "rm", "-f", volume)
-		return "", guestCommandError("copy snapshot into Docker volume", result, err)
-	}
-	return containerID, nil
+func (r dockerLinuxGuestRunner) LinuxGoEnvironment(ctx context.Context, workspace string) (GoGuestEnvironment, error) {
+	return linuxGoEnvironmentFromRunner(ctx, workspace, r)
 }
 
 func (r dockerLinuxGuestRunner) execDocker(ctx context.Context, args ...string) (ops.ExecResult, error) {
@@ -177,6 +223,492 @@ func (r dockerLinuxGuestRunner) execDocker(ctx context.Context, args ...string) 
 		Allowlist: []string{r.executable}, Argv: argv, Dir: r.hostRoot,
 		Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot,
 	})
+}
+
+// LinuxGuestFingerprint identifies the selected Linux execution facility and
+// hashes its bounded runtime and tool-state probe outputs.
+func LinuxGuestFingerprint(
+	ctx context.Context,
+	workspace string,
+	guest GuestRunner,
+) (string, error) {
+	if strings.TrimSpace(workspace) == "" {
+		return "", errors.New("linux guest fingerprint requires a workspace")
+	}
+	workspace, err := filepath.Abs(workspace)
+	if err != nil {
+		return "", fmt.Errorf("resolve linux guest fingerprint workspace: %w", err)
+	}
+	digest := sha256.New()
+	switch runner := guest.(type) {
+	case nativeLinuxGuestRunner, *nativeLinuxGuestRunner:
+		appendGuestFingerprintValue(digest, "kind", []byte("native-go-host"))
+		appendGuestFingerprintValue(digest, "go-runtime", []byte(runtime.GOOS+"/"+runtime.GOARCH+" "+runtime.Version()))
+		if err := fingerprintGuestProbe(
+			ctx, digest, workspace, "native-go-version",
+			"go", "version",
+		); err != nil {
+			return "", err
+		}
+		if err := fingerprintGuestProbe(
+			ctx, digest, workspace, "native-go-env",
+			"go", "env", "GOOS", "GOARCH", "GOVERSION", "GOROOT", "GOTOOLDIR", "GOTOOLCHAIN",
+			"CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT", "GO386", "GOAMD64", "GOARM",
+			"GOARM64", "GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
+		); err != nil {
+			return "", err
+		}
+	case wslLinuxGuestRunner:
+		appendGuestFingerprintValue(digest, "kind", []byte("wsl"))
+		appendGuestFingerprintValue(digest, "executable", []byte(fingerprintGuestExecutable(runner.executable)))
+		appendGuestFingerprintValue(digest, "configured-distro", []byte(runner.distro))
+		if err := fingerprintGuestProbe(
+			ctx, digest, workspace, "wsl-version",
+			runner.executable, "--version",
+		); err != nil {
+			return "", err
+		}
+		prefix := []string{runner.executable}
+		if runner.distro != "" {
+			prefix = append(prefix, "--distribution", runner.distro)
+		}
+		for _, probe := range []struct {
+			label string
+			argv  []string
+		}{
+			{"wsl-distro", []string{"--exec", "cat", "/etc/os-release"}},
+			{"wsl-machine", []string{"--exec", "uname", "-a"}},
+			{"wsl-go-version", []string{"--exec", "go", "version"}},
+			{"wsl-go-env", []string{
+				"--exec", "go", "env", "GOOS", "GOARCH", "GOVERSION", "GOROOT",
+				"GOTOOLDIR", "GOTOOLCHAIN", "CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT",
+				"GO386", "GOAMD64", "GOARM", "GOARM64", "GOMIPS", "GOMIPS64",
+				"GOPPC64", "GORISCV64", "GOWASM",
+			}},
+		} {
+			argv := append(append([]string(nil), prefix...), probe.argv...)
+			if err := fingerprintGuestArgvProbe(ctx, digest, workspace, probe.label, argv); err != nil {
+				return "", err
+			}
+		}
+	case *wslLinuxGuestRunner:
+		return LinuxGuestFingerprint(ctx, workspace, *runner)
+	case dockerLinuxGuestRunner:
+		return dockerLinuxGuestFingerprint(ctx, workspace, digest, &runner)
+	case *dockerLinuxGuestRunner:
+		return dockerLinuxGuestFingerprint(ctx, workspace, digest, runner)
+	default:
+		return "", fmt.Errorf("unsupported linux guest runner %T", guest)
+	}
+	return fmt.Sprintf("%x", digest.Sum(nil)), nil
+}
+
+func dockerLinuxGuestFingerprint(
+	ctx context.Context,
+	workspace string,
+	digest hash.Hash,
+	runner *dockerLinuxGuestRunner,
+) (string, error) {
+	appendGuestFingerprintValue(digest, "kind", []byte("docker"))
+	appendGuestFingerprintValue(digest, "executable", []byte(fingerprintGuestExecutable(runner.executable)))
+	appendGuestFingerprintValue(digest, "configured-image", []byte(runner.image))
+	for _, probe := range []struct {
+		label string
+		argv  []string
+	}{
+		{"docker-version", []string{runner.executable, "version", "--format", "{{.Server.Version}}"}},
+		{"docker-identity", []string{runner.executable, "info", "--format", "{{.ID}}|{{.ServerVersion}}|{{.Driver}}|{{.OSType}}|{{.Architecture}}"}},
+	} {
+		if err := fingerprintGuestArgvProbe(ctx, digest, workspace, probe.label, probe.argv); err != nil {
+			return "", err
+		}
+	}
+	identity, inspect, err := resolveDockerImageWithInspect(ctx, workspace, runner)
+	if err != nil {
+		return "", err
+	}
+	runner.image = identity
+	appendGuestFingerprintValue(digest, "docker-image", append([]byte(identity+"\x00"), inspect...))
+	return fmt.Sprintf("%x", digest.Sum(nil)), nil
+}
+
+func resolveDockerImage(
+	ctx context.Context,
+	workspace string,
+	runner *dockerLinuxGuestRunner,
+) (string, error) {
+	identity, _, err := resolveDockerImageWithInspect(ctx, workspace, runner)
+	return identity, err
+}
+
+func resolveDockerImageWithInspect(
+	ctx context.Context,
+	workspace string,
+	runner *dockerLinuxGuestRunner,
+) (string, []byte, error) {
+	inspect, err := inspectDockerImage(ctx, workspace, runner)
+	if err != nil {
+		return "", nil, err
+	}
+	if inspect.ExitCode != 0 {
+		if !dockerImageAbsent(inspect) {
+			return "", nil, guestCommandError("inspect Docker image "+runner.image, inspect, nil)
+		}
+		if err := pullDockerImage(ctx, workspace, runner); err != nil {
+			return "", nil, err
+		}
+		inspect, err = inspectDockerImage(ctx, workspace, runner)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if inspect.ExitCode != 0 {
+		return "", nil, guestCommandError("inspect Docker image "+runner.image+" after pull", inspect, nil)
+	}
+	identity, _, _ := strings.Cut(strings.TrimSpace(string(inspect.Stdout)), "|")
+	identity = strings.TrimSpace(identity)
+	if !strings.HasPrefix(identity, "sha256:") || len(identity) < len("sha256:")+64 {
+		return "", nil, fmt.Errorf("docker image %q did not resolve to an immutable image ID", runner.image)
+	}
+	return identity, inspect.Stdout, nil
+}
+
+func inspectDockerImage(
+	ctx context.Context,
+	workspace string,
+	runner *dockerLinuxGuestRunner,
+) (ops.ExecResult, error) {
+	inspect, err := execGuestFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{runner.executable},
+		Argv: []string{
+			runner.executable, "image", "inspect", "--format",
+			"{{.Id}}|{{join .RepoDigests \",\"}}|{{.Os}}|{{.Architecture}}",
+			runner.image,
+		},
+		Dir: workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
+		MaxOutputBytes: guestFingerprintOutputMax,
+	})
+	if err != nil {
+		return inspect, fmt.Errorf("inspect Docker image %q: %w", runner.image, err)
+	}
+	return inspect, nil
+}
+
+func dockerImageAbsent(result ops.ExecResult) bool {
+	output := strings.ToLower(string(result.Stdout) + "\n" + string(result.Stderr))
+	return strings.Contains(output, "no such image") ||
+		strings.Contains(output, "no such object") ||
+		strings.Contains(output, "not found")
+}
+
+func pullDockerImage(
+	ctx context.Context,
+	workspace string,
+	runner *dockerLinuxGuestRunner,
+) error {
+	pull, err := execGuestFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{runner.executable},
+		Argv:      []string{runner.executable, "pull", runner.image},
+		Dir:       workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
+		MaxOutputBytes: guestFingerprintOutputMax,
+	})
+	if err != nil {
+		return fmt.Errorf("pull Docker image %q: %w", runner.image, err)
+	}
+	if pull.ExitCode != 0 {
+		return guestCommandError("pull Docker image "+runner.image, pull, nil)
+	}
+	return nil
+}
+
+// ResolveLinuxGuestGoEnvironment reports the guest's effective Go environment.
+// Unknown custom runners intentionally return known=false so callers can avoid
+// build-constraint filtering rather than guess the execution context.
+func ResolveLinuxGuestGoEnvironment(
+	ctx context.Context,
+	workspace string,
+	guest GuestRunner,
+) (environment GoGuestEnvironment, known bool, err error) {
+	provider, ok := guest.(linuxGuestGoEnvironmentProvider)
+	if !ok {
+		return GoGuestEnvironment{}, false, nil
+	}
+	environment, err = provider.LinuxGoEnvironment(ctx, workspace)
+	if err != nil {
+		return GoGuestEnvironment{}, false, err
+	}
+	if environment.GOOS == "" || environment.GOARCH == "" ||
+		environment.GOVERSION == "" || len(environment.ReleaseTags) == 0 ||
+		(environment.CGOEnabled != "0" && environment.CGOEnabled != "1") ||
+		(len(environment.ToolTags) == 0 && !environment.ToolTagsComplete) {
+		return GoGuestEnvironment{}, false, nil
+	}
+	return environment, true, nil
+}
+
+func linuxGoEnvironmentFromRunner(
+	ctx context.Context,
+	workspace string,
+	runner GuestRunner,
+) (GoGuestEnvironment, error) {
+	result, err := runner.Exec(ctx, GuestExecSpec{
+		Allowlist: []string{"go"},
+		Argv: []string{
+			"go", "env", "-json", "GOOS", "GOARCH", "GOVERSION", "GOFLAGS", "CGO_ENABLED",
+			"GOEXPERIMENT", "GO386", "GOAMD64", "GOARM", "GOARM64", "GOMIPS",
+			"GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
+		},
+		Dir:           ".",
+		Env:           ChildEnvironment(workspace),
+		WorkspaceRoot: workspace,
+	})
+	if err != nil {
+		return GoGuestEnvironment{}, fmt.Errorf("resolve Linux guest Go environment: %w", err)
+	}
+	if result.ExitCode != 0 {
+		return GoGuestEnvironment{}, guestCommandError("resolve Linux guest Go environment", result, nil)
+	}
+	var probe goGuestEnvironmentProbe
+	if err := json.Unmarshal(result.Stdout, &probe); err != nil {
+		return GoGuestEnvironment{}, fmt.Errorf("parse Linux guest Go environment: %w", err)
+	}
+	releaseTags, err := goReleaseTags(probe.GOVERSION)
+	if err != nil {
+		return GoGuestEnvironment{}, fmt.Errorf("parse Linux guest Go version: %w", err)
+	}
+	toolTags, toolTagsComplete := goToolTags(probe)
+	return GoGuestEnvironment{
+		GOOS:             probe.GOOS,
+		GOARCH:           probe.GOARCH,
+		GOVERSION:        probe.GOVERSION,
+		GOFLAGS:          probe.GOFLAGS,
+		CGOEnabled:       probe.CGOEnabled,
+		ReleaseTags:      releaseTags,
+		ToolTags:         toolTags,
+		ToolTagsComplete: toolTagsComplete,
+	}, nil
+}
+
+type goGuestEnvironmentProbe struct {
+	GOOS         string `json:"GOOS"`
+	GOARCH       string `json:"GOARCH"`
+	GOVERSION    string `json:"GOVERSION"`
+	GOFLAGS      string `json:"GOFLAGS"`
+	CGOEnabled   string `json:"CGO_ENABLED"`
+	GOEXPERIMENT string `json:"GOEXPERIMENT"`
+	GO386        string `json:"GO386"`
+	GOAMD64      string `json:"GOAMD64"`
+	GOARM        string `json:"GOARM"`
+	GOARM64      string `json:"GOARM64"`
+	GOMIPS       string `json:"GOMIPS"`
+	GOMIPS64     string `json:"GOMIPS64"`
+	GOPPC64      string `json:"GOPPC64"`
+	GORISCV64    string `json:"GORISCV64"`
+	GOWASM       string `json:"GOWASM"`
+}
+
+func goReleaseTags(goVersion string) ([]string, error) {
+	value := strings.TrimPrefix(goVersion, "devel ")
+	if !strings.HasPrefix(value, "go1.") {
+		return nil, fmt.Errorf("unexpected GOVERSION %q", goVersion)
+	}
+	value = strings.TrimPrefix(value, "go1.")
+	minorEnd := 0
+	for minorEnd < len(value) && value[minorEnd] >= '0' && value[minorEnd] <= '9' {
+		minorEnd++
+	}
+	if minorEnd > 0 {
+		value = value[:minorEnd]
+	}
+	minor, err := strconv.Atoi(value)
+	if err != nil {
+		return nil, fmt.Errorf("unexpected GOVERSION %q: %w", goVersion, err)
+	}
+	tags := make([]string, minor)
+	for i := 1; i <= minor; i++ {
+		tags[i-1] = "go1." + strconv.Itoa(i)
+	}
+	return tags, nil
+}
+
+func goToolTags(probe goGuestEnvironmentProbe) ([]string, bool) {
+	tags := make([]string, 0)
+	for _, experiment := range strings.Split(probe.GOEXPERIMENT, ",") {
+		experiment = strings.TrimSpace(experiment)
+		if experiment != "" && experiment != "none" {
+			tags = append(tags, "goexperiment."+experiment)
+		}
+	}
+	switch probe.GOARCH {
+	case "386":
+		if probe.GO386 == "" {
+			return nil, false
+		}
+		tags = append(tags, probe.GOARCH+"."+probe.GO386)
+	case "amd64":
+		level := strings.TrimPrefix(probe.GOAMD64, "v")
+		maxLevel, err := strconv.Atoi(level)
+		if err != nil || maxLevel < 1 || maxLevel > 4 {
+			return nil, false
+		}
+		for i := 1; i <= maxLevel; i++ {
+			tags = append(tags, fmt.Sprintf("%s.v%d", probe.GOARCH, i))
+		}
+	case "arm":
+		arm, _, _ := strings.Cut(probe.GOARM, ",")
+		level, err := strconv.Atoi(arm)
+		if err != nil || level < 5 || level > 7 {
+			return nil, false
+		}
+		for i := 5; i <= level; i++ {
+			tags = append(tags, fmt.Sprintf("%s.%d", probe.GOARCH, i))
+		}
+	case "arm64":
+		appendArm64Tags := func(major, minor int) {
+			for i := 0; i <= minor; i++ {
+				tags = append(tags, fmt.Sprintf("%s.v%d.%d", probe.GOARCH, major, i))
+			}
+		}
+		majorText, minorText, ok := strings.Cut(
+			strings.TrimPrefix(probe.GOARM64, "v"), ".",
+		)
+		if ok {
+			major, majorErr := strconv.Atoi(majorText)
+			minor, minorErr := strconv.Atoi(minorText)
+			if majorErr != nil || minorErr != nil {
+				return nil, false
+			}
+			appendArm64Tags(major, minor)
+			if major == 9 {
+				appendArm64Tags(8, min(minor+5, 9))
+			}
+		} else {
+			return nil, false
+		}
+	case "mips", "mipsle":
+		if probe.GOMIPS == "" {
+			return nil, false
+		}
+		tags = append(tags, probe.GOARCH+"."+probe.GOMIPS)
+	case "mips64", "mips64le":
+		if probe.GOMIPS64 == "" {
+			return nil, false
+		}
+		tags = append(tags, probe.GOARCH+"."+probe.GOMIPS64)
+	case "ppc64", "ppc64le":
+		level := strings.TrimPrefix(probe.GOPPC64, "power")
+		maxLevel, err := strconv.Atoi(level)
+		if err != nil || maxLevel < 8 || maxLevel > 10 {
+			return nil, false
+		}
+		for i := 8; i <= maxLevel; i++ {
+			tags = append(tags, fmt.Sprintf("%s.power%d", probe.GOARCH, i))
+		}
+	case "riscv64":
+		level := strings.TrimPrefix(probe.GORISCV64, "rva")
+		level = strings.TrimSuffix(level, "u64")
+		maxLevel, err := strconv.Atoi(level)
+		if err != nil || maxLevel < 20 {
+			return nil, false
+		}
+		tags = append(tags, probe.GOARCH+".rva20u64")
+		if maxLevel >= 22 {
+			tags = append(tags, probe.GOARCH+".rva22u64")
+		}
+		if maxLevel >= 23 {
+			tags = append(tags, probe.GOARCH+".rva23u64")
+		}
+	case "wasm":
+		for _, feature := range strings.Split(probe.GOWASM, ",") {
+			feature = strings.TrimSpace(feature)
+			switch feature {
+			case "satconv", "signext":
+				tags = append(tags, probe.GOARCH+"."+feature)
+			case "":
+			default:
+				return nil, false
+			}
+		}
+		return tags, true
+	case "loong64", "s390x":
+		// These architectures do not currently expose feature-level build tags.
+	default:
+		return nil, false
+	}
+	return tags, true
+}
+
+func fingerprintGuestProbe(
+	ctx context.Context,
+	digest hash.Hash,
+	workspace, label, executable string,
+	args ...string,
+) error {
+	argv := append([]string{executable}, args...)
+	return fingerprintGuestArgvProbe(ctx, digest, workspace, label, argv)
+}
+
+func fingerprintGuestArgvProbe(
+	ctx context.Context,
+	digest hash.Hash,
+	workspace, label string,
+	argv []string,
+) error {
+	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
+		return fmt.Errorf("fingerprint %s: empty argv", label)
+	}
+	result, err := execGuestFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{argv[0]}, Argv: argv, Dir: workspace,
+		Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
+		MaxOutputBytes: guestFingerprintOutputMax,
+	})
+	if err != nil {
+		return fmt.Errorf("fingerprint %s: %w", label, err)
+	}
+	if result.ExitCode != 0 {
+		return guestCommandError("fingerprint "+label, result, nil)
+	}
+	if len(bytes.TrimSpace(result.Stdout)) == 0 {
+		return fmt.Errorf("fingerprint %s: probe returned empty output", label)
+	}
+	appendGuestFingerprintValue(digest, label+"-stdout", result.Stdout)
+	appendGuestFingerprintValue(digest, label+"-stderr", result.Stderr)
+	return nil
+}
+
+func appendGuestFingerprintValue(digest hash.Hash, label string, value []byte) {
+	_, _ = digest.Write([]byte(label))
+	_, _ = digest.Write([]byte{0})
+	_, _ = digest.Write(value)
+	_, _ = digest.Write([]byte{0})
+}
+
+func fingerprintGuestExecutable(name string) string {
+	resolved, err := exec.LookPath(name)
+	if err != nil {
+		return name + ":unresolved:" + err.Error()
+	}
+	absolute, err := filepath.Abs(resolved)
+	if err != nil {
+		return resolved + ":unresolved:" + err.Error()
+	}
+	file, err := os.Open(absolute)
+	if err != nil {
+		return absolute + ":unreadable:" + err.Error()
+	}
+	defer func() { _ = file.Close() }()
+	sum := sha256.New()
+	size, err := io.Copy(sum, file)
+	if err != nil {
+		return absolute + ":unreadable:" + err.Error()
+	}
+	return fmt.Sprintf("%s:%d:%x", absolute, size, sum.Sum(nil))
+}
+
+func runGuestCleanup(cleanup func(context.Context)) {
+	ctx, cancel := context.WithTimeout(context.Background(), guestCleanupTimeout)
+	defer cancel()
+	cleanup(ctx)
 }
 
 func guestPathID(root string) string {
@@ -217,7 +749,7 @@ func containedGuestEnvironment(root string, inherited []string) []string {
 		"GOMODCACHE=" + path.Join(tmp, "gomodcache"),
 		"GOPATH=" + path.Join(tmp, "gopath"),
 		"GOLANGCI_LINT_CACHE=" + path.Join(tmp, "golangci-lint"),
-		"GIT_CEILING_DIRECTORIES=" + root,
+		"GIT_CEILING_DIRECTORIES=" + path.Dir(root),
 	}
 	for _, assignment := range inherited {
 		name, _, _ := strings.Cut(assignment, "=")
@@ -226,6 +758,100 @@ func containedGuestEnvironment(root string, inherited []string) []string {
 		}
 	}
 	return env
+}
+
+func containedWSLGuestEnvironment(cacheRoot, snapshotRoot string, inherited []string) []string {
+	overrides := map[string]string{
+		"GOCACHE":    path.Join(cacheRoot, "go-build"),
+		"GOMODCACHE": path.Join(cacheRoot, "pkg/mod"),
+		"GOPATH":     path.Join(cacheRoot, "gopath"),
+	}
+	env := containedGuestEnvironment(snapshotRoot, inherited)
+	out := make([]string, 0, len(env))
+	for _, assignment := range env {
+		name, _, _ := strings.Cut(assignment, "=")
+		if _, replaced := overrides[name]; !replaced {
+			out = append(out, assignment)
+		}
+	}
+	return append(out,
+		"GOCACHE="+overrides["GOCACHE"],
+		"GOMODCACHE="+overrides["GOMODCACHE"],
+		"GOPATH="+overrides["GOPATH"],
+	)
+}
+
+func containedWSLGuestCacheRoot(workspaceRoot string) string {
+	wslRoot := filepath.ToSlash(filepath.Clean(workspaceRoot))
+	if mapped, err := windowsPathToWSL(workspaceRoot); err == nil {
+		wslRoot = mapped
+	}
+	wslRoot = path.Clean(wslRoot)
+	return path.Join(wslRoot, ".gsd/runtime/preprci-wsl-cache", guestPathID(workspaceRoot))
+}
+
+func prepareWSLGuestCacheRoot(workspaceRoot string) (string, error) {
+	physicalRoot, err := ops.ResolveContainedPath(workspaceRoot, ".")
+	if err != nil {
+		return "", fmt.Errorf("pin WSL workspace cache root: %w", err)
+	}
+	wslWorkspaceRoot, err := windowsPathToWSL(physicalRoot)
+	if err != nil {
+		return "", err
+	}
+	cacheRel := filepath.FromSlash(path.Join(
+		".gsd/runtime/preprci-wsl-cache",
+		guestPathID(workspaceRoot),
+	))
+	cacheRoot, err := ops.ResolveContainedPath(physicalRoot, cacheRel)
+	if err != nil {
+		return "", fmt.Errorf("contain WSL guest cache: %w", err)
+	}
+	if err := os.MkdirAll(cacheRoot, 0o700); err != nil {
+		return "", fmt.Errorf("create WSL guest cache: %w", err)
+	}
+	if _, err = ops.ResolveContainedPath(physicalRoot, cacheRel); err != nil {
+		return "", fmt.Errorf("contain WSL guest cache: %w", err)
+	}
+	for _, child := range []string{
+		filepath.Join("go-build"),
+		filepath.Join("pkg", "mod"),
+		filepath.Join("gopath"),
+	} {
+		childRel := filepath.Join(cacheRel, child)
+		childRoot, err := ops.ResolveContainedPath(physicalRoot, childRel)
+		if err != nil {
+			return "", fmt.Errorf("contain WSL guest cache child %s: %w", filepath.ToSlash(child), err)
+		}
+		if err := os.MkdirAll(childRoot, 0o700); err != nil {
+			return "", fmt.Errorf("create WSL guest cache child %s: %w", filepath.ToSlash(child), err)
+		}
+		childRoot, err = ops.ResolveContainedPath(physicalRoot, childRel)
+		if err != nil {
+			return "", fmt.Errorf("revalidate WSL guest cache child %s: %w", filepath.ToSlash(child), err)
+		}
+		info, err := os.Lstat(childRoot)
+		if err != nil {
+			return "", fmt.Errorf("stat WSL guest cache child %s: %w", filepath.ToSlash(child), err)
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("WSL guest cache child %s is not a directory", filepath.ToSlash(child))
+		}
+		guestChild, err := windowsPathToWSL(childRoot)
+		if err != nil {
+			return "", err
+		}
+		expectedChild := path.Join(wslWorkspaceRoot, filepath.ToSlash(childRel))
+		if path.Clean(guestChild) != path.Clean(expectedChild) {
+			return "", fmt.Errorf(
+				"WSL guest cache child %s resolves to %s, expected %s",
+				filepath.ToSlash(child),
+				guestChild,
+				expectedChild,
+			)
+		}
+	}
+	return path.Join(wslWorkspaceRoot, filepath.ToSlash(cacheRel)), nil
 }
 
 func windowsPathToWSL(value string) (string, error) {
@@ -264,7 +890,7 @@ func ResolveLinuxGuest(ctx context.Context, workspace string, cfg PrePRConfig) (
 			argv = append(argv, "--distribution", cfg.WSLDistro)
 		}
 		argv = append(argv, "--exec", "go", "version")
-		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		result, err := execGuestFixedArgv(ctx, ops.ExecSpec{
 			Allowlist: []string{executable}, Argv: argv, Dir: workspace,
 			Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
 		})
@@ -278,13 +904,13 @@ func ResolveLinuxGuest(ctx context.Context, workspace string, cfg PrePRConfig) (
 		image = "golang:1.24-bookworm"
 	}
 	for _, executable := range []string{"docker.exe", "docker"} {
-		result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		result, err := execGuestFixedArgv(ctx, ops.ExecSpec{
 			Allowlist: []string{executable},
 			Argv:      []string{executable, "version", "--format", "{{.Server.Version}}"},
 			Dir:       workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
 		})
 		if err == nil && result.ExitCode == 0 && strings.TrimSpace(string(result.Stdout)) != "" {
-			return dockerLinuxGuestRunner{executable: executable, image: image, hostRoot: workspace}, nil
+			return &dockerLinuxGuestRunner{executable: executable, image: image, hostRoot: workspace}, nil
 		}
 		failures = append(failures, executable+" unavailable")
 	}
@@ -361,11 +987,24 @@ func AdapterEnabled(cfg PrePRConfig, adapterID string) bool {
 }
 
 type CheckRequest struct {
-	WorkspaceRoot  string   `json:"workspace_root"`
-	DeltaWorkspace string   `json:"delta_workspace,omitempty"`
-	MergeBase      string   `json:"merge_base,omitempty"`
-	SelectedTests  []string `json:"selected_tests,omitempty"`
-	Full           bool     `json:"full,omitempty"`
+	WorkspaceRoot           string   `json:"workspace_root"`
+	DeltaWorkspace          string   `json:"delta_workspace,omitempty"`
+	MergeBase               string   `json:"merge_base,omitempty"`
+	GOOS                    string   `json:"goos,omitempty"`
+	GOARCH                  string   `json:"goarch,omitempty"`
+	GOVERSION               string   `json:"goversion,omitempty"`
+	GOFLAGS                 string   `json:"goflags,omitempty"`
+	CGOEnabled              string   `json:"cgo_enabled,omitempty"`
+	GoReleaseTags           []string `json:"go_release_tags,omitempty"`
+	GoToolTags              []string `json:"go_tool_tags,omitempty"`
+	GoEnvironmentResolved   bool     `json:"go_environment_resolved,omitempty"`
+	UnfilteredGoSuite       bool     `json:"unfiltered_go_suite,omitempty"`
+	SelectedTests           []string `json:"selected_tests,omitempty"`
+	ImpactedTests           []string `json:"impacted_tests,omitempty"`
+	ZeroEdgeTests           []string `json:"zero_edge_tests,omitempty"`
+	Full                    bool     `json:"full,omitempty"`
+	FullSuiteFallback       bool     `json:"full_suite_fallback,omitempty"`
+	SerializedDaemonPattern string   `json:"serialized_daemon_pattern,omitempty"`
 }
 
 type AdapterReport struct {
@@ -769,6 +1408,6 @@ func ChildEnvironment(workspace string) []string {
 	return append(out,
 		"TEMP="+tmp, "TMP="+tmp, "TMPDIR="+tmp, "GOTMPDIR="+tmp,
 		"GOLANGCI_LINT_CACHE="+filepath.Join(tmp, "golangci-lint"),
-		"GIT_CEILING_DIRECTORIES="+workspace,
+		"GIT_CEILING_DIRECTORIES="+filepath.Dir(workspace),
 	)
 }

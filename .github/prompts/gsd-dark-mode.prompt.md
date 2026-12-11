@@ -38,10 +38,12 @@ Copilot review resolution.
    condition triggers `DARK_MODE_HALTED` (preserving `P-021` non-bypass and the
    per-closure destructive `gsd shipment cascade-close` approval rule).
 3. Enforce mandatory pre-PR multi-persona adversarial review including
-   `rubber-duck` on all decisions/plans and code, plus full local build/test/lint/gate
-   verification before opening any PR.
+   `rubber-duck` on all decisions/plans and code. Only after that review
+   converges on `HEAD`, require a successful
+   `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
+   before opening any PR; never add a redundant standalone full test.
 4. In `workflow.pr_mode: "combined"`, enforce the `74AF1E14` lifecycle:
-   `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --runner "go test ./..." --format toon` ->
+   `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon` ->
    `gh pr create --draft` -> green Phase 1 CI on `last_code_affecting_head` ->
    `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch
    --anchor-sha {last_code_affecting_head} --format toon` ->

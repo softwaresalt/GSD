@@ -14,7 +14,7 @@ subagent_depth: 2
 
 # Ship
 
-Required pre-PR gate: `gsd workflow pre-pr --shipment {shipment_id} --linux-ci --format toon` before `gh pr create --draft`.
+Required pre-PR gate: run the adapter-qualified `gsd workflow pre-pr --shipment {shipment_id} --format toon` before `gh pr create --draft`; append `--linux-ci` only when an isolated Linux adapter is registered.
 
 
 You are the Ship agent for the **gsd** repository. Your purpose is to
@@ -193,10 +193,9 @@ A `harness-surface:none` task skips T2 and T3.
 P-011 Carry-forward commit handling and the P-021 capture-only exception remain subject to the Role Boundary allowlist.
 
 
-### Step 3: Cycle-End Single Full Regression + End-of-Ship Adversarial Review Gate
+### Step 3: Cycle-End End-of-Ship Adversarial Review + Converged-Head Pre-PR Gate
 
-1. **Single Pre-PR Full Regression (`go test ./...`)**: Once all tasks in the shipment are complete, first run the unfiltered full test suite (`go test ./...`), `go build ./...`, `golangci-lint run`, and `gsd verify-workspace --workspace . --gsd-home . --json` **once** over the completed shipment branch so behavioral regressions are caught before multi-persona review fan-out.
-2. **Prepare the packet**: Run `gsd review prepare-packet --base main --head
+1. **Prepare the packet**: Run `gsd review prepare-packet --base main --head
    <candidate> --review-pass <1-based-pass> --shipment {shipment_id} --subject
    <subject> --workspace . --format json`; Cycle `2+` additionally supplies
    `--last-reviewed-head`. Consume the committed-tree `required_roster.json`,
@@ -204,11 +203,11 @@ P-011 Carry-forward commit handling and the P-021 capture-only exception remain 
    maintainability, coupling, and premature-abstraction critique through the
    installed `rubber-duck.agent.md`. There is no fixed five-reviewer cap:
    launch every persona in the packet-derived selected roster.
-3. **Mandatory parallel fan-out**: Launch every selected reviewer simultaneously
+2. **Mandatory parallel fan-out**: Launch every selected reviewer simultaneously
    and validate each caller-bound result with
    `gsd review validate-verdict`. A partial or invalid batch never reaches
    synthesis.
-4. **Record and remediate**: Run `gsd review record-cycle` after convergence.
+3. **Record and remediate**: Run `gsd review record-cycle` after convergence.
    For C1-in-scope P0/P1 findings, run
    `gsd review plan-fixes --input-json <validated-findings.json> --max-workers 3`
    and consume `fix_dag.json`. Dispatch no more than three disjoint edit-only
@@ -240,7 +239,7 @@ P-011 Carry-forward commit handling and the P-021 capture-only exception remain 
    failure, and uncertain or overlapping writes are rejected for replanning by
    `plan-fixes`. Never contain, verify, stage, or commit while a worker remains
    live.
-5. Address P0/P1 findings. Accept P2/P3 as follow-up backlog items.
+4. Address P0/P1 findings. Accept P2/P3 as follow-up backlog items.
    When `DARK_MODE_ACTIVE` is present under P-017, this local review gate is the
    authoritative readiness signal for PR preparation: hosted Copilot/GitHub
    review is optional advisory shadow review by default, cannot replace local
@@ -249,9 +248,9 @@ P-011 Carry-forward commit handling and the P-021 capture-only exception remain 
    Perform the local adversarial review before PR creation/presentation and carry
    its reviewed HEAD into the PR readiness block; do not rely on hosted review as a
    substitute while the operator is AFK.
-6. Circuit breaker: `MaxReviewFixCycles = 2` per task. Review-fix builds and tests may use the workspace-local
+5. Circuit breaker: `MaxReviewFixCycles = 2` per task. Review-fix builds and tests may use the workspace-local
    `GOTMPDIR`/`TEMP`/`TMP`/`GOCACHE` scratch settings described in Step 2 item 5.
-7. **Review-pattern retrieval record**: the `review` skill performs Step 1.5 Review-Pattern Retrieval
+6. **Review-pattern retrieval record**: the `review` skill performs Step 1.5 Review-Pattern Retrieval
    and Evidence Consistency Reviewer routing before persona routing. Before claiming local readiness,
    record its result (`PATTERN_RETRIEVAL_OK {n} classes`, `PATTERN_RETRIEVAL_EMPTY`, or the
    `TOOL_DEGRADED: pattern-retrieval` record) in the PR readiness block. After each review-fix commit, run
@@ -260,6 +259,36 @@ P-011 Carry-forward commit handling and the P-021 capture-only exception remain 
    candidate revision: `HEAD` for committed work, or a candidate tree built from a temporary index (see
    review skill Step 2; it includes pending changes without touching the real index) for the docs
    route's pre-commit review, so it validates the new evidence rather than the baseline.
+7. **Canonical converged-head pre-PR run**: Only after the packet-backed
+      End-of-Ship review converges, run
+      `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
+      exactly once for that converged `HEAD` when the resolved stack has an
+      isolated Linux adapter; otherwise omit
+      `--linux-ci` and retain the profile's build/lint checks. The command owns the
+      available host/isolated test lanes plus build, lint, verify-workspace, and
+      line-ending checks. Run `gsd gate pre-review` and the workspace Markdown lint
+      command as separate required gates until canonical pre-PR implements them;
+      never add a
+   redundant standalone full `go test ./...` run before or after it. Targeted
+   package or test-name checks remain allowed while repairing a finding. After
+   any **review or CI code fix**, follow this strict repair sequence: apply the
+   fix → run a targeted/delta review on the resulting candidate → run the
+   converged adapter-qualified `gsd workflow pre-pr` for that candidate →
+   commit and push that exact candidate → require current-HEAD hosted CI to be
+   green → only then run Copilot/readiness gates and merge. Earlier CI,
+   pre-PR, or readiness evidence from the pre-fix `HEAD` is stale and MUST NOT
+   satisfy the repaired candidate.
+
+   A valid unchanged-tree short-circuit must report
+   `PRE_PR_RECEIPT_REUSED` instead of rerunning the full suite; retain its
+   attestation while still allowing the fast hygiene checks to execute.
+
+   A `ZERO_EDGE_FLAKE_RECOVERED` event is a post-suite recovery signal: pre-PR
+   must finish every host and Linux lane before the generated `P-021 C2` stash
+   entry is created, then Ship carries forward and commits that stash entry
+   plus any cited companion residual-risk document on the feature branch before
+   PR readiness. Never create or mutate `.backlogit/` state mid-suite. Capture
+   failure or an omitted carry-forward commit is a hard pre-PR failure.
 
 **Out-of-scope findings do not by themselves block readiness**: a finding that fails the P-021 C1 same-contract-surface test (an out-of-scope finding) is captured via P-021 C2 and recorded in `Follow-ups`; the capture does not resolve it, so the `Blocking findings` line keeps reporting the actual unresolved counts for in-scope work, and any independent blocking condition (an unresolved in-scope P0/P1 finding, or the machine-readable gate contradiction in the Stage-Handback Rule below) still yields `Outcome: BLOCKED`. When no independent blocking condition remains, the out-of-scope observation, regardless of whether it was tagged P0, P1, P2, or P3, yields `Outcome: READY_WITH_FOLLOWUPS` rather than `BLOCKED`, so P-021 C1 out-of-scope deferral alone never creates a P-001/P-014 deadlock.
 
@@ -296,17 +325,24 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
 
 #### `74AF1E14` Mode Contract (NON-NEGOTIABLE)
 
-* **`combined` Phase 1 — Draft PR**: acquire the one active lease with `gsd session acquire` (use `gsd session resume` only after explicit checkpoint recovery), verify it with `gsd session verify --shipment {shipment_id} --session-id {session_id}`, run `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon` after the 1x End-of-Ship review converges on `last_code_affecting_head`, push `feat/{capability_slug}`, create or reuse exactly one `gh pr create --draft` PR, and then require hosted Phase 1 CI green for that immutable `last_code_affecting_head`.
+* **`combined` Phase 1 — Draft PR**: acquire the one active lease with `gsd session acquire` (use `gsd session resume` only after explicit checkpoint recovery), verify it with `gsd session verify --shipment {shipment_id} --session-id {session_id}`, run the adapter-qualified `gsd workflow pre-pr` command (`--linux-ci` only when an isolated Linux adapter is registered) after the 1x End-of-Ship review converges on `last_code_affecting_head`, push `feat/{capability_slug}`, create or reuse exactly one `gh pr create --draft` PR, and then require hosted Phase 1 CI green for that immutable `last_code_affecting_head`.
 * **`combined` Phase 2 — In-Branch Closure**: on the same Draft-PR branch run `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch --anchor-sha {last_code_affecting_head} --format toon`. `SAFE_CLOSE` is the default. Ship MUST NOT self-authorize `--allow-cascade` or `--skip-rubber-duck-check`; any exception requires an independent, per-closure operator approval with `--operator-reason`, and the rubber-duck receipt remains separately required. Run `gsd compact-context --check --format toon`; invoke compact-context only when `candidates_found: true`, retire every distinct `custom_fields.source_stash_id` from all explicit manifest members, write and validate `docs/closure/{shipment_id}-{feature_id}-closure.md` through `gsd gate closure-evidence`, run bounded candidate-tree Delta Re-Audit, and commit all Phase 2 evidence onto the feature branch.
-* **`combined` Phase 3 — Ready, Review, Merge, Release**: push closure commits, run `gh pr ready <pr>`, engage Copilot and pass `gsd gate copilot-review`. If a C1 code fix advances HEAD, refresh the bundle with the full syntax `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch --reanchor-in-branch --allow-reanchor --anchor-sha {new_head_sha} --delta-proof-passed --review-proof-passed --operator-reason "P-021 C1 review fix <thread_or_commit>" --format toon` and refresh the closure evidence. Merge exactly once with `gh pr merge <pr> --merge`; after confirming the merge, immediately run `gsd session release --shipment {shipment_id} --session-id {session_id} --merge-sha {merged_sha} --format toon`. Zero post-merge git commits are permitted in `combined`.
+* **`combined` Phase 3 — Ready, Review, Merge, Release**: push closure commits, run `gh pr ready <pr>`, engage Copilot and pass `gsd gate copilot-review`. If a C1 review or CI code fix is required, follow the strict repair sequence in item 7 above, then refresh the bundle with the full syntax `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch --reanchor-in-branch --allow-reanchor --anchor-sha {new_head_sha} --delta-proof-passed --review-proof-passed --operator-reason "P-021 C1 review fix <thread_or_commit>" --format toon` and refresh the closure evidence. Merge exactly once with `gh pr merge <pr> --merge`; after confirming the merge, immediately run `gsd session release --shipment {shipment_id} --session-id {session_id} --merge-sha {merged_sha} --format toon`. Zero post-merge git commits are permitted in `combined`.
 * **`split`**: retain the Stage Plan PR, Ship implementation PR, and the existing post-merge closure-branch/PR procedure below; never run the `combined` in-branch close sequence.
 
 1. **TOPOLOGY_GATE: lifecycle (before PR push)** — run
    `gsd gate pipeline-topology --mode agent --shipment {shipment_id} --phase lifecycle --json`. Exit 0 proceeds;
    exit 1/2 halts immediately with the reported token/message (never inferred, never fail-open).
-   Re-run `go test ./...` and `go build ./...` here ONLY if a Step 3 review-fix or Pre-Readiness Documentation Consistency Audit commit modified code after Step 3 item 1's Single Pre-PR Full Regression passed (otherwise carry forward Step 3 item 1's passing full-regression and full-build evidence without repeating the suite). Documentation-only and backlog-only PRs may record full-build
-   non-applicability instead. Capture the command and successful result, or
-   non-applicability rationale, in PR readiness evidence.
+   A review or CI code fix invalidates prior pre-PR, review, CI, and readiness
+   evidence. Follow the strict repair sequence in item 7 above for the
+   resulting candidate, including adapter-qualified converged pre-PR with
+   `--linux-ci` only when an isolated Linux adapter is registered; never
+   substitute a standalone full `go test ./...`. A matching receipt may report
+   `PRE_PR_RECEIPT_REUSED`. Carry forward and commit every post-suite
+   `ZERO_EDGE_FLAKE_RECOVERED` stash capture and its cited residual-risk
+   document before PR readiness. Documentation-only and backlog-only PRs may
+   record full-suite non-applicability instead. Capture the command and
+   successful result, or non-applicability rationale, in PR readiness evidence.
 2. **TOPOLOGY_GATE: lifecycle (before PR creation)** — before pushing the branch and invoking `pr-lifecycle` below, run
    `gsd gate pipeline-topology --mode agent --shipment {shipment_id} --phase lifecycle --json`. Same exit-code
    handling as above.
@@ -314,17 +350,20 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
 3. Handle CI feedback via the `fix-ci` skill if needed. The build/CI-fix loop carries the SAME P-021 classification requirement as the review-fix loop: classify every CI/build failure against **P-021 C1** before fixing it, per the "P-021 Scope Classification and Defer-Capture Procedure" above. A build or CI failure whose real fix lies outside the approved scope is deferred via that procedure, never expanded into.
    In dark mode, wait patiently for requested hosted review to complete or time
    out per `.github/instructions/github-pr-automation.instructions.md`. For each
-   actionable bot comment, apply the fix, commit and push it, reply to the comment
-   with the fixing commit, resolve the bot-authored thread via GraphQL, and
-   continue bounded iterations until clean, follow-up-only, or unsafe.
+   actionable bot comment, follow the strict repair sequence in item 7 above
+   through current-HEAD CI green, reply to the comment with the fixing commit,
+   resolve the bot-authored thread via GraphQL, and continue bounded iterations
+   until clean, follow-up-only, or unsafe.
 4a. **P-014 Local Review Readiness Gate (NON-NEGOTIABLE)**: Before presenting the PR as
    merge-ready, read `.github/instructions/github-pr-automation.instructions.md` and
    execute the §1.9 Pre-Merge Review Readiness Verification:
    - Ensure the PR body contains the `## Local Review Readiness` block for the current HEAD.
    - Confirm the local review readiness record covers the current HEAD.
    - Confirm the recorded outcome is `READY` or `READY_WITH_FOLLOWUPS`.
-   - Confirm code-changing PRs include full local build evidence, or a
-     documentation-only/backlog-only PR records full-build non-applicability.
+   - Confirm code-changing PRs include successful adapter-qualified pre-PR
+     evidence (including `--linux-ci` for registered isolated-Linux stacks, or
+     `PRE_PR_RECEIPT_REUSED`), or a documentation-only/backlog-only
+     PR records canonical full-suite non-applicability.
    - Confirm any residual P2/P3 findings have explicit follow-up handling.
    - If any check fails: halt. Record a P-014 violation via P-005 telemetry. Do not proceed.
    - If all checks pass: log `P-014 GATE PASSED: local readiness verified at HEAD={headRefOid}`.

@@ -130,11 +130,6 @@ Enforce the two-speed review and test cadence across Stage and Ship (`workflow.p
 2. **Per-Task `rubber-duck` + End-of-Ship Adversarial Review (Ship)**:
    * During task execution, run DAG-scoped selective tests (`gsd test-graph run --shipment {shipment_id} --since {prev_sha} --runner "{{TEST_COMMAND}}"`, which argument-normalizes `--runner` including trailing Go flags, runs the configured Cargo suite on impacted Rust nodes without `.rs` path filters, and falls back to `{{TEST_COMMAND}}` when global manifests change or selective execution is unsupported) and a fast per-task `rubber-duck` micro-review — never run full test-suite regressions or full multi-model adversarial reviews after every minor task.
    * Start the shipment session lease with `gsd session acquire` (or use checkpoint-attested `gsd session resume` only for recovery), verify it with `gsd session verify --shipment {shipment_id} --session-id {session_id}`, bind task evidence through `gsd workflow task-finish` and `gsd workflow rubber-duck-receipt`, and shape or budget-check all bulky evidence with `gsd shape --format toon`, `gsd format toon`, and `gsd tokenize --format toon`. The skill may record `gsd tokenomics --format toon`, but never supplies `--skip-rubber-duck-check` or `--allow-cascade` itself.
-   * **Exactly once before PR push**: run full local build and quality gates (`{{BUILD_CHECK_COMMAND}}`,
-     `{{LINT_COMMAND}}`, `{{TEST_COMMAND}}`, `gsd verify-workspace --workspace . --json`,
-     `gsd gate pre-review --base {{DEFAULT_BRANCH}} --json`,
-     `gsd gate line-endings --json`, and markdown lint over touched Markdown
-     files).
    * Invoke the **End-of-Ship Adversarial Review** over the branch diff against
      `{{DEFAULT_BRANCH}}` through `gsd review prepare-packet`. Consume its
      committed-tree dynamic `required_roster.json` — Core Triad
@@ -176,6 +171,33 @@ Enforce the two-speed review and test cadence across Stage and Ship (`workflow.p
    * Resolve all in-scope `P0`/`P1` findings (`P0=0, P1=0`), complete the
      Pre-Readiness Documentation Consistency Audit, and emit
      `LOCAL_REVIEW_READY` before PR creation.
+   * **Exactly once for the converged pre-PR `HEAD`**: only after the
+     End-of-Ship Adversarial Review converges, run
+     `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
+     when the resolved stack registers an isolated Linux adapter; otherwise
+     omit `--linux-ci` and retain the profile's build/lint checks. The command
+     owns the available host/isolated test lanes, build, lint,
+     verify-workspace, and line-ending checks. Until canonical pre-PR implements
+     them, run `gsd gate pre-review` and the workspace Markdown lint command as
+     separate required gates. Never add a redundant
+     standalone full `{{TEST_COMMAND}}` / `go test ./...` immediately before or
+     after it; targeted repair checks remain allowed. If a code-changing review
+     fix advances `HEAD`, rerun the End-of-Ship Adversarial Review to convergence
+     and then rerun canonical pre-PR exactly once for the new converged `HEAD`.
+
+### Converged-Head Receipt and Recovery Handling
+
+On any canonical pre-PR, post-review, or hosted-review full-suite entry, reuse a
+passing receipt only through the command's `PRE_PR_RECEIPT_REUSED` attestation;
+the short-circuit never replaces the fast non-code hygiene checks. A changed
+converged `HEAD` must rerun the same adapter-qualified `gsd workflow pre-pr`
+command, not a standalone full test command.
+
+When pre-PR reports `ZERO_EDGE_FLAKE_RECOVERED`, preserve the zero-mid-suite
+mutation boundary: all host and Linux lanes finish before the `P-021 C2` stash
+entry is captured. Then carry forward and commit that generated stash entry
+and any cited companion residual-risk document on the feature branch before
+readiness. A missing capture or carry-forward commit blocks the run.
 
 ### Step 3: Carry-Forward Commit Handling (`P-011`)
 
@@ -209,10 +231,12 @@ rules:
 1. **Open PR/MR with Readiness Evidence**:
    * Push the shipment branch and open the PR/MR targeting `{{DEFAULT_BRANCH}}`
      with complete `## Local Review Readiness` (`Reviewed HEAD` matching the
-     branch `HEAD`, `P0=0`, `P1=0`, full local build evidence) and
+     branch `HEAD`, `P0=0`, `P1=0`, and successful adapter-qualified pre-PR
+     evidence (`--linux-ci` only for a registered isolated-Linux stack)) and
      `## Documentation Consistency Audit` blocks.
-   * In `workflow.pr_mode: "combined"`, use `gh pr create --draft` after
-     `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --format toon`,
+   * In `workflow.pr_mode: "combined"`, use `gh pr create --draft` after the
+     adapter-qualified `gsd workflow pre-pr` result (`--linux-ci` only for a
+     registered isolated-Linux stack),
      wait for Phase 1 CI green on `last_code_affecting_head`, then run
      `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch
      --anchor-sha {last_code_affecting_head} --format toon` on the same branch. Run
@@ -273,10 +297,14 @@ rules:
      or separate explicit operator merge approval; otherwise halt with
      `DARK_MODE_HALTED` and await explicit operator approval.
    * Whenever commits (including carry-forward or review fixes) advance `HEAD`
-     after the prior local review, re-run local review and applicable
-     build/quality gates for that changed `HEAD`, update PR/MR body `Reviewed HEAD`
-     to match the newly reviewed `HEAD`, and verify local readiness checks pass
-     before authorizing merge.
+     after the prior local review, re-run local review and the same
+     adapter-qualified `gsd workflow pre-pr` command
+     for that changed converged `HEAD`; use targeted checks during repair, never
+     a redundant standalone full test run. Update PR/MR body `Reviewed HEAD` to
+     match the newly reviewed `HEAD`, retain `PRE_PR_RECEIPT_REUSED` when
+     applicable, and carry forward and commit any post-suite
+     `ZERO_EDGE_FLAKE_RECOVERED` stash/residual-risk artifacts before
+     authorizing merge.
    * In `combined`, an in-scope P-021 C1 code fix must refresh closure evidence with the full
      `--reanchor-in-branch --allow-reanchor --anchor-sha {new_head_sha}
      --delta-proof-passed --review-proof-passed
