@@ -627,8 +627,8 @@ artifacts:
   - path: ".github/prompts/gsd-dark-mode.prompt.md"
     primitive: 6
     template: "prompts/gsd-dark-mode.prompt.md.tmpl"
-    checksum: "13a1d36f55d386e8a5edd4d55dba7ff35c653c099b45ce535ab68da690a6c5f0"
-    note: "installed 243-S/236.006-T (4CBA8629): /gsd-dark-mode prompt shim rendered from prompts/gsd-dark-mode.prompt.md.tmpl; LF-only SHA-256 over raw file bytes; 255-S review-fix cycle 3 (PR #128): made --linux-ci conditional on an available isolated Linux adapter and retained profile build/lint otherwise"
+    checksum: "d1d882904c79eed04be0df6760622ed29f47d296a1e616477468e91e1ebbd37a"
+    note: "installed 243-S/236.006-T (4CBA8629): /gsd-dark-mode prompt shim rendered from prompts/gsd-dark-mode.prompt.md.tmpl; LF-only SHA-256 over raw file bytes"
 variables_used:
   TESTDRIVE_BINARY_PATH: ".bin/testdrive"
   KBDB_SOURCES_PATH: ".kbdb/config/sources.yaml"
