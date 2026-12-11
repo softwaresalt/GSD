@@ -27,6 +27,7 @@ func TestLeanDynamicReviewContract(t *testing.T) {
 	leanReview251SDefectContract(t, root)
 	leanReview253SRemediationContract(t, root)
 	leanReviewAdversarialDepthContract(t, root)
+	leanReviewPlanningHarnessContract(t, root)
 }
 
 func leanReviewAdversarialDepthContract(t *testing.T, root string) {
@@ -59,6 +60,57 @@ func leanReviewAdversarialDepthContract(t *testing.T, root string) {
 			}
 			for _, finding := range leanReviewContractErrors(section) {
 				t.Errorf("%s: %s section %q %s", leanReviewMarker, rel, heading, finding)
+			}
+		}
+	}
+}
+
+func leanReviewPlanningHarnessContract(t *testing.T, root string) {
+	t.Helper()
+
+	installHarness := wave4Read(t, root, ".github/skills/install-harness/SKILL.md")
+	installDepthContract := "`adversarial-review.agent.md` is a standalone agent at depth 1 (dispatches multiple parallel leaf persona subagents only; never self-nests)"
+	if !strings.Contains(installHarness, installDepthContract) {
+		t.Errorf("%s: install-harness lost the depth-1 leaf-only adversarial-review contract %q", leanReviewMarker, installDepthContract)
+	}
+	for _, depthTwo := range []string{"depth 2", "depth-2"} {
+		if strings.Contains(strings.ToLower(installHarness), depthTwo) {
+			t.Errorf("%s: install-harness retains prohibited %q adversarial-review guidance", leanReviewMarker, depthTwo)
+		}
+	}
+
+	for _, rel := range []string{
+		"templates/skills/impl-plan/SKILL.md.tmpl",
+		".github/skills/impl-plan/SKILL.md",
+	} {
+		text := strings.Join(strings.Fields(wave4Read(t, root, rel)), " ")
+		for _, clause := range []string{
+			"Run Engram `impact_analysis` for every symbol that the plan changes, renames, or retires",
+			"Corroborate every empty `impact_analysis` result with a workspace caller/reference grep",
+			"run a literal-surface grep across `templates/` and `.github/`",
+			"Apply ART-02's verifiable **passengers vs. luggage** width budget",
+			"existing exact-stem colocated test",
+		} {
+			if !strings.Contains(text, clause) {
+				t.Errorf("%s: %s lost impl-plan ART-02/blast-radius contract %q", leanReviewMarker, rel, clause)
+			}
+		}
+	}
+
+	for _, rel := range []string{
+		"templates/skills/harvest/SKILL.md.tmpl",
+		".github/skills/harvest/SKILL.md",
+	} {
+		text := strings.Join(strings.Fields(wave4Read(t, root, rel)), " ")
+		for _, clause := range []string{
+			"Apply ART-02's verifiable **passengers vs. luggage** width budget",
+			"Before completing harvest, verify that every budgeted primary source file with an existing exact-stem colocated test",
+			"the same task, an active sibling, or an archive-resident `done` sibling",
+			"shipment-union File Budget",
+			"incomplete passenger/test pairing must halt harvest",
+		} {
+			if !strings.Contains(text, clause) {
+				t.Errorf("%s: %s lost harvest ART-02 completeness contract %q", leanReviewMarker, rel, clause)
 			}
 		}
 	}
