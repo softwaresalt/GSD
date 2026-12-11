@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -19,6 +20,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +35,21 @@ type GuestRunner interface {
 	Exec(context.Context, GuestExecSpec) (ops.ExecResult, error)
 }
 
+// GoGuestEnvironment describes the effective Go environment used by a Linux guest.
+type GoGuestEnvironment struct {
+	GOOS        string
+	GOARCH      string
+	GOVERSION   string
+	GOFLAGS     string
+	CGOEnabled  string
+	ReleaseTags []string
+	ToolTags    []string
+}
+
+type linuxGuestGoEnvironmentProvider interface {
+	LinuxGoEnvironment(context.Context, string) (GoGuestEnvironment, error)
+}
+
 type nativeLinuxGuestRunner struct{}
 
 var execGuestFixedArgv = ops.ExecFixedArgv
@@ -44,6 +61,10 @@ const (
 
 func (nativeLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
 	return ops.ExecFixedArgv(ctx, spec)
+}
+
+func (r nativeLinuxGuestRunner) LinuxGoEnvironment(ctx context.Context, workspace string) (GoGuestEnvironment, error) {
+	return linuxGoEnvironmentFromRunner(ctx, workspace, r)
 }
 
 type wslLinuxGuestRunner struct {
@@ -107,6 +128,10 @@ func (r wslLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (ops.
 	})
 }
 
+func (r wslLinuxGuestRunner) LinuxGoEnvironment(ctx context.Context, workspace string) (GoGuestEnvironment, error) {
+	return linuxGoEnvironmentFromRunner(ctx, workspace, r)
+}
+
 func (r wslLinuxGuestRunner) execWSL(ctx context.Context, spec ops.ExecSpec, args ...string) (ops.ExecResult, error) {
 	argv := []string{r.executable}
 	if r.distro != "" {
@@ -128,6 +153,11 @@ func (r dockerLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (o
 	if err != nil {
 		return ops.ExecResult{}, err
 	}
+	identity, err := resolveDockerImage(ctx, r.hostRoot, &r)
+	if err != nil {
+		return ops.ExecResult{}, err
+	}
+	r.image = identity
 	dir, err := ops.ResolveContainedPath(root, spec.Dir)
 	if err != nil {
 		return ops.ExecResult{}, err
@@ -180,6 +210,10 @@ func (r dockerLinuxGuestRunner) Exec(ctx context.Context, spec GuestExecSpec) (o
 		Allowlist: []string{r.executable}, Argv: argv, Dir: r.hostRoot,
 		Env: ChildEnvironment(r.hostRoot), WorkspaceRoot: r.hostRoot,
 	})
+}
+
+func (r dockerLinuxGuestRunner) LinuxGoEnvironment(ctx context.Context, workspace string) (GoGuestEnvironment, error) {
+	return linuxGoEnvironmentFromRunner(ctx, workspace, r)
 }
 
 func (r dockerLinuxGuestRunner) execDocker(ctx context.Context, args ...string) (ops.ExecResult, error) {
@@ -281,9 +315,61 @@ func dockerLinuxGuestFingerprint(
 			return "", err
 		}
 	}
-	if err := pullDockerImage(ctx, workspace, runner); err != nil {
+	identity, inspect, err := resolveDockerImageWithInspect(ctx, workspace, runner)
+	if err != nil {
 		return "", err
 	}
+	runner.image = identity
+	appendGuestFingerprintValue(digest, "docker-image", append([]byte(identity+"\x00"), inspect...))
+	return fmt.Sprintf("%x", digest.Sum(nil)), nil
+}
+
+func resolveDockerImage(
+	ctx context.Context,
+	workspace string,
+	runner *dockerLinuxGuestRunner,
+) (string, error) {
+	identity, _, err := resolveDockerImageWithInspect(ctx, workspace, runner)
+	return identity, err
+}
+
+func resolveDockerImageWithInspect(
+	ctx context.Context,
+	workspace string,
+	runner *dockerLinuxGuestRunner,
+) (string, []byte, error) {
+	inspect, err := inspectDockerImage(ctx, workspace, runner)
+	if err != nil {
+		return "", nil, err
+	}
+	if inspect.ExitCode != 0 {
+		if !dockerImageAbsent(inspect) {
+			return "", nil, guestCommandError("inspect Docker image "+runner.image, inspect, nil)
+		}
+		if err := pullDockerImage(ctx, workspace, runner); err != nil {
+			return "", nil, err
+		}
+		inspect, err = inspectDockerImage(ctx, workspace, runner)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if inspect.ExitCode != 0 {
+		return "", nil, guestCommandError("inspect Docker image "+runner.image+" after pull", inspect, nil)
+	}
+	identity, _, _ := strings.Cut(strings.TrimSpace(string(inspect.Stdout)), "|")
+	identity = strings.TrimSpace(identity)
+	if !strings.HasPrefix(identity, "sha256:") || len(identity) < len("sha256:")+64 {
+		return "", nil, fmt.Errorf("docker image %q did not resolve to an immutable image ID", runner.image)
+	}
+	return identity, inspect.Stdout, nil
+}
+
+func inspectDockerImage(
+	ctx context.Context,
+	workspace string,
+	runner *dockerLinuxGuestRunner,
+) (ops.ExecResult, error) {
 	inspect, err := execGuestFixedArgv(ctx, ops.ExecSpec{
 		Allowlist: []string{runner.executable},
 		Argv: []string{
@@ -295,19 +381,16 @@ func dockerLinuxGuestFingerprint(
 		MaxOutputBytes: guestFingerprintOutputMax,
 	})
 	if err != nil {
-		return "", fmt.Errorf("inspect pulled Docker image %q: %w", runner.image, err)
+		return inspect, fmt.Errorf("inspect Docker image %q: %w", runner.image, err)
 	}
-	if inspect.ExitCode != 0 {
-		return "", guestCommandError("inspect pulled Docker image "+runner.image, inspect, nil)
-	}
-	identity, _, _ := strings.Cut(strings.TrimSpace(string(inspect.Stdout)), "|")
-	identity = strings.TrimSpace(identity)
-	if !strings.HasPrefix(identity, "sha256:") || len(identity) < len("sha256:")+64 {
-		return "", fmt.Errorf("docker image %q did not resolve to an immutable image ID", runner.image)
-	}
-	runner.image = identity
-	appendGuestFingerprintValue(digest, "docker-image", append([]byte(identity+"\x00"), inspect.Stdout...))
-	return fmt.Sprintf("%x", digest.Sum(nil)), nil
+	return inspect, nil
+}
+
+func dockerImageAbsent(result ops.ExecResult) bool {
+	output := strings.ToLower(string(result.Stdout) + "\n" + string(result.Stderr))
+	return strings.Contains(output, "no such image") ||
+		strings.Contains(output, "no such object") ||
+		strings.Contains(output, "not found")
 }
 
 func pullDockerImage(
@@ -328,6 +411,188 @@ func pullDockerImage(
 		return guestCommandError("pull Docker image "+runner.image, pull, nil)
 	}
 	return nil
+}
+
+// ResolveLinuxGuestGoEnvironment reports the guest's effective Go environment.
+// Unknown custom runners intentionally return known=false so callers can avoid
+// build-constraint filtering rather than guess the execution context.
+func ResolveLinuxGuestGoEnvironment(
+	ctx context.Context,
+	workspace string,
+	guest GuestRunner,
+) (environment GoGuestEnvironment, known bool, err error) {
+	provider, ok := guest.(linuxGuestGoEnvironmentProvider)
+	if !ok {
+		return GoGuestEnvironment{}, false, nil
+	}
+	environment, err = provider.LinuxGoEnvironment(ctx, workspace)
+	if err != nil {
+		return GoGuestEnvironment{}, false, err
+	}
+	if environment.GOOS == "" || environment.GOARCH == "" ||
+		environment.GOVERSION == "" || len(environment.ReleaseTags) == 0 ||
+		(environment.CGOEnabled != "0" && environment.CGOEnabled != "1") {
+		return GoGuestEnvironment{}, false, nil
+	}
+	return environment, true, nil
+}
+
+func linuxGoEnvironmentFromRunner(
+	ctx context.Context,
+	workspace string,
+	runner GuestRunner,
+) (GoGuestEnvironment, error) {
+	result, err := runner.Exec(ctx, GuestExecSpec{
+		Allowlist: []string{"go"},
+		Argv: []string{
+			"go", "env", "-json", "GOOS", "GOARCH", "GOVERSION", "GOFLAGS", "CGO_ENABLED",
+			"GOEXPERIMENT", "GO386", "GOAMD64", "GOARM", "GOARM64", "GOMIPS",
+			"GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
+		},
+		Dir:           ".",
+		Env:           ChildEnvironment(workspace),
+		WorkspaceRoot: workspace,
+	})
+	if err != nil {
+		return GoGuestEnvironment{}, fmt.Errorf("resolve Linux guest Go environment: %w", err)
+	}
+	if result.ExitCode != 0 {
+		return GoGuestEnvironment{}, guestCommandError("resolve Linux guest Go environment", result, nil)
+	}
+	var probe goGuestEnvironmentProbe
+	if err := json.Unmarshal(result.Stdout, &probe); err != nil {
+		return GoGuestEnvironment{}, fmt.Errorf("parse Linux guest Go environment: %w", err)
+	}
+	releaseTags, err := goReleaseTags(probe.GOVERSION)
+	if err != nil {
+		return GoGuestEnvironment{}, fmt.Errorf("parse Linux guest Go version: %w", err)
+	}
+	return GoGuestEnvironment{
+		GOOS:        probe.GOOS,
+		GOARCH:      probe.GOARCH,
+		GOVERSION:   probe.GOVERSION,
+		GOFLAGS:     probe.GOFLAGS,
+		CGOEnabled:  probe.CGOEnabled,
+		ReleaseTags: releaseTags,
+		ToolTags:    goToolTags(probe),
+	}, nil
+}
+
+type goGuestEnvironmentProbe struct {
+	GOOS         string `json:"GOOS"`
+	GOARCH       string `json:"GOARCH"`
+	GOVERSION    string `json:"GOVERSION"`
+	GOFLAGS      string `json:"GOFLAGS"`
+	CGOEnabled   string `json:"CGO_ENABLED"`
+	GOEXPERIMENT string `json:"GOEXPERIMENT"`
+	GO386        string `json:"GO386"`
+	GOAMD64      string `json:"GOAMD64"`
+	GOARM        string `json:"GOARM"`
+	GOARM64      string `json:"GOARM64"`
+	GOMIPS       string `json:"GOMIPS"`
+	GOMIPS64     string `json:"GOMIPS64"`
+	GOPPC64      string `json:"GOPPC64"`
+	GORISCV64    string `json:"GORISCV64"`
+	GOWASM       string `json:"GOWASM"`
+}
+
+func goReleaseTags(goVersion string) ([]string, error) {
+	value := strings.TrimPrefix(goVersion, "devel ")
+	if !strings.HasPrefix(value, "go1.") {
+		return nil, fmt.Errorf("unexpected GOVERSION %q", goVersion)
+	}
+	value = strings.TrimPrefix(value, "go1.")
+	minorEnd := 0
+	for minorEnd < len(value) && value[minorEnd] >= '0' && value[minorEnd] <= '9' {
+		minorEnd++
+	}
+	if minorEnd > 0 {
+		value = value[:minorEnd]
+	}
+	minor, err := strconv.Atoi(value)
+	if err != nil {
+		return nil, fmt.Errorf("unexpected GOVERSION %q: %w", goVersion, err)
+	}
+	tags := make([]string, minor)
+	for i := 1; i <= minor; i++ {
+		tags[i-1] = "go1." + strconv.Itoa(i)
+	}
+	return tags, nil
+}
+
+func goToolTags(probe goGuestEnvironmentProbe) []string {
+	tags := make([]string, 0)
+	for _, experiment := range strings.Split(probe.GOEXPERIMENT, ",") {
+		experiment = strings.TrimSpace(experiment)
+		if experiment != "" && experiment != "none" {
+			tags = append(tags, "goexperiment."+experiment)
+		}
+	}
+	switch probe.GOARCH {
+	case "386":
+		if probe.GO386 != "" {
+			tags = append(tags, probe.GOARCH+"."+probe.GO386)
+		}
+	case "amd64":
+		level := strings.TrimPrefix(probe.GOAMD64, "v")
+		maxLevel, _ := strconv.Atoi(level)
+		for i := 1; i <= maxLevel; i++ {
+			tags = append(tags, fmt.Sprintf("%s.v%d", probe.GOARCH, i))
+		}
+	case "arm":
+		arm, _, _ := strings.Cut(probe.GOARM, ",")
+		level, _ := strconv.Atoi(arm)
+		for i := 5; i <= level; i++ {
+			tags = append(tags, fmt.Sprintf("%s.%d", probe.GOARCH, i))
+		}
+	case "arm64":
+		appendArm64Tags := func(major, minor int) {
+			for i := 0; i <= minor; i++ {
+				tags = append(tags, fmt.Sprintf("%s.v%d.%d", probe.GOARCH, major, i))
+			}
+		}
+		majorText, minorText, ok := strings.Cut(
+			strings.TrimPrefix(probe.GOARM64, "v"), ".",
+		)
+		if ok {
+			major, majorErr := strconv.Atoi(majorText)
+			minor, minorErr := strconv.Atoi(minorText)
+			if majorErr == nil && minorErr == nil {
+				appendArm64Tags(major, minor)
+				if major == 9 {
+					appendArm64Tags(8, min(minor+5, 9))
+				}
+			}
+		}
+	case "mips", "mipsle":
+		if probe.GOMIPS != "" {
+			tags = append(tags, probe.GOARCH+"."+probe.GOMIPS)
+		}
+	case "mips64", "mips64le":
+		if probe.GOMIPS64 != "" {
+			tags = append(tags, probe.GOARCH+"."+probe.GOMIPS64)
+		}
+	case "ppc64", "ppc64le":
+		level := strings.TrimPrefix(probe.GOPPC64, "power")
+		maxLevel, _ := strconv.Atoi(level)
+		for i := 8; i <= maxLevel; i++ {
+			tags = append(tags, fmt.Sprintf("%s.power%d", probe.GOARCH, i))
+		}
+	case "riscv64":
+		level := strings.TrimPrefix(probe.GORISCV64, "rva")
+		level = strings.TrimSuffix(level, "u64")
+		maxLevel, _ := strconv.Atoi(level)
+		tags = append(tags, probe.GOARCH+".rva20u64")
+		if maxLevel >= 22 {
+			tags = append(tags, probe.GOARCH+".rva22u64")
+		}
+		if maxLevel >= 23 {
+			tags = append(tags, probe.GOARCH+".rva23u64")
+		}
+	case "wasm":
+		tags = append(tags, probe.GOARCH+".satconv", probe.GOARCH+".signext")
+	}
+	return tags
 }
 
 func fingerprintGuestProbe(
@@ -684,6 +949,13 @@ type CheckRequest struct {
 	MergeBase               string   `json:"merge_base,omitempty"`
 	GOOS                    string   `json:"goos,omitempty"`
 	GOARCH                  string   `json:"goarch,omitempty"`
+	GOVERSION               string   `json:"goversion,omitempty"`
+	GOFLAGS                 string   `json:"goflags,omitempty"`
+	CGOEnabled              string   `json:"cgo_enabled,omitempty"`
+	GoReleaseTags           []string `json:"go_release_tags,omitempty"`
+	GoToolTags              []string `json:"go_tool_tags,omitempty"`
+	GoEnvironmentResolved   bool     `json:"go_environment_resolved,omitempty"`
+	UnfilteredGoSuite       bool     `json:"unfiltered_go_suite,omitempty"`
 	SelectedTests           []string `json:"selected_tests,omitempty"`
 	ImpactedTests           []string `json:"impacted_tests,omitempty"`
 	ZeroEdgeTests           []string `json:"zero_edge_tests,omitempty"`

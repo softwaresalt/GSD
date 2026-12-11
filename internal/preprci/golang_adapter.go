@@ -113,9 +113,23 @@ func (GolangAdapter) RunHostChecks(ctx context.Context, target AdapterTarget, re
 }
 
 func (GolangAdapter) RunIsolatedLinuxChecks(ctx context.Context, guest GuestRunner, target AdapterTarget, req CheckRequest) (AdapterReport, error) {
-	req.GOOS = "linux"
-	req.GOARCH = "amd64"
-	_, err := RunTwoPhaseGoTests(ctx, guest, target, req, []string{"-race"})
+	environment, known, err := ResolveLinuxGuestGoEnvironment(ctx, req.WorkspaceRoot, guest)
+	if err != nil {
+		return AdapterReport{}, err
+	}
+	if known {
+		req.GOOS = environment.GOOS
+		req.GOARCH = environment.GOARCH
+		req.GOVERSION = environment.GOVERSION
+		req.GOFLAGS = environment.GOFLAGS
+		req.CGOEnabled = environment.CGOEnabled
+		req.GoReleaseTags = environment.ReleaseTags
+		req.GoToolTags = environment.ToolTags
+		req.GoEnvironmentResolved = true
+	} else {
+		req.UnfilteredGoSuite = true
+	}
+	_, err = RunTwoPhaseGoTests(ctx, guest, target, req, []string{"-race"})
 	report := AdapterReport{AdapterID: "golang", Target: target, IsolatedLinuxStatus: IsolatedLinuxExecutedPass}
 	if err != nil {
 		report.IsolatedLinuxStatus = IsolatedLinuxExecutedFail
@@ -141,7 +155,7 @@ type GoTestFailureSummary struct {
 func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterTarget, req CheckRequest, flags []string) (GoTestFailureSummary, error) {
 	impacted := req.ImpactedTests
 	zeroEdge := req.ZeroEdgeTests
-	if req.Full || req.FullSuiteFallback {
+	if req.Full || req.FullSuiteFallback || req.UnfilteredGoSuite {
 		impacted = []string{"./..."}
 		zeroEdge = nil
 	} else if len(impacted) == 0 && len(zeroEdge) == 0 {
@@ -171,7 +185,7 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 		argv := append([]string{"go", "test"}, phase1Flags...)
 		argv = append(argv, "-json", "-count=1", "-skip", pattern)
 		argv = append(argv, impacted...)
-		summary, err := runGoTestJSON(ctx, runner, target, req.WorkspaceRoot, argv)
+		summary, err := runGoTestJSONForRequest(ctx, runner, target, req, argv)
 		combined = mergeGoTestFailureSummary(combined, summary)
 		if err != nil {
 			return combined, err
@@ -181,7 +195,7 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 		argv := append([]string{"go", "test"}, phase1Flags...)
 		argv = append(argv, "-json", "-skip", pattern)
 		argv = append(argv, zeroEdge...)
-		summary, err := runGoTestJSON(ctx, runner, target, req.WorkspaceRoot, argv)
+		summary, err := runGoTestJSONForRequest(ctx, runner, target, req, argv)
 		combined = mergeGoTestFailureSummary(combined, summary)
 		if err != nil {
 			return combined, err
@@ -190,7 +204,7 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 
 	argv := append([]string{"go", "test"}, goTestWithDefaultTimeout(goTestPhaseTwoFlags(flags))...)
 	argv = append(argv, "-json", "-p", "1", "-count=1", "-run", pattern, "./...")
-	summary, err := runGoTestJSON(ctx, runner, target, req.WorkspaceRoot, argv)
+	summary, err := runGoTestJSONForRequest(ctx, runner, target, req, argv)
 	combined = mergeGoTestFailureSummary(combined, summary)
 	return combined, err
 }
@@ -231,11 +245,18 @@ func filterBuildableGoPackages(
 	if context.GOARCH == "" {
 		context.GOARCH = runtime.GOARCH
 	}
-	buildFlags := append([]string(nil), flags...)
-	if context.GOOS == runtime.GOOS && context.GOARCH == runtime.GOARCH {
-		buildFlags = append(buildFlags, strings.Fields(os.Getenv("GOFLAGS"))...)
+	goFlags := ""
+	if req.GoEnvironmentResolved || req.GOFLAGS != "" {
+		goFlags = req.GOFLAGS
+	} else if context.GOOS == runtime.GOOS && context.GOARCH == runtime.GOARCH {
+		goFlags = os.Getenv("GOFLAGS")
 	}
-	context.BuildTags = append([]string(nil), goTestBuildTags(buildFlags)...)
+	context.BuildTags = goTestBuildTags(flags, strings.Fields(goFlags))
+	if req.GoEnvironmentResolved {
+		context.ReleaseTags = append([]string(nil), req.GoReleaseTags...)
+		context.ToolTags = append([]string(nil), req.GoToolTags...)
+		context.CgoEnabled = req.CGOEnabled == "1"
+	}
 	filtered := make([]string, 0, len(packages))
 	for _, pkg := range packages {
 		if pkg == "./..." || strings.Contains(pkg, "...") {
@@ -287,21 +308,46 @@ func filterBuildableGoPackages(
 	return filtered, nil
 }
 
-func goTestBuildTags(flags []string) []string {
+func goTestBuildTags(flags, goFlags []string) []string {
+	tags, specified := goCommandLineBuildTags(flags)
+	if !specified {
+		tags, _ = goCommandLineBuildTags(goFlags)
+	}
+	raceEnabled, raceSpecified := goCommandLineRaceFlag(goFlags)
+	if commandLineRaceEnabled, commandLineSpecified := goCommandLineRaceFlag(flags); commandLineSpecified {
+		raceEnabled, raceSpecified = commandLineRaceEnabled, true
+	}
+	if raceSpecified && raceEnabled && !slices.Contains(tags, "race") {
+		tags = append(tags, "race")
+	}
+	return tags
+}
+
+func goCommandLineBuildTags(flags []string) ([]string, bool) {
 	var tags []string
+	specified := false
 	for i := 0; i < len(flags); i++ {
 		value := ""
+		hasTags := false
 		switch {
 		case flags[i] == "-tags" || flags[i] == "--tags":
+			hasTags = true
 			if i+1 < len(flags) {
 				i++
 				value = flags[i]
 			}
 		case strings.HasPrefix(flags[i], "-tags="):
+			hasTags = true
 			value = strings.TrimPrefix(flags[i], "-tags=")
 		case strings.HasPrefix(flags[i], "--tags="):
+			hasTags = true
 			value = strings.TrimPrefix(flags[i], "--tags=")
 		}
+		if !hasTags {
+			continue
+		}
+		specified = true
+		tags = nil
 		for _, tag := range strings.FieldsFunc(value, func(r rune) bool {
 			return r == ',' || r == ' ' || r == '\t'
 		}) {
@@ -311,7 +357,21 @@ func goTestBuildTags(flags []string) []string {
 			}
 		}
 	}
-	return tags
+	return tags, specified
+}
+
+func goCommandLineRaceFlag(flags []string) (enabled, specified bool) {
+	for _, flag := range flags {
+		switch flag {
+		case "-race":
+			enabled, specified = true, true
+		case "-race=true":
+			enabled, specified = true, true
+		case "-race=false":
+			enabled, specified = false, true
+		}
+	}
+	return enabled, specified
 }
 
 func goTestPhaseOneFlags(flags []string) []string {
@@ -450,13 +510,49 @@ func RunIsolatedPackageRetry(ctx context.Context, runner GuestRunner, target Ada
 		selectionFlag = "-run"
 	}
 	argv = append(argv, "-json", "-p", "1", "-count=1", selectionFlag, pattern, failedPackage)
-	return runGoTestJSON(ctx, runner, target, req.WorkspaceRoot, argv)
+	return runGoTestJSONForRequest(ctx, runner, target, req, argv)
 }
 
 func runGoTestJSON(ctx context.Context, runner GuestRunner, target AdapterTarget, workspace string, argv []string) (GoTestFailureSummary, error) {
+	return runGoTestJSONWithEnvironment(ctx, runner, target, workspace, nil, argv)
+}
+
+func runGoTestJSONForRequest(
+	ctx context.Context,
+	runner GuestRunner,
+	target AdapterTarget,
+	req CheckRequest,
+	argv []string,
+) (GoTestFailureSummary, error) {
+	overrides := map[string]string{}
+	if req.GOOS != "" {
+		overrides["GOOS"] = req.GOOS
+	}
+	if req.GOARCH != "" {
+		overrides["GOARCH"] = req.GOARCH
+	}
+	if req.CGOEnabled != "" {
+		overrides["CGO_ENABLED"] = req.CGOEnabled
+	}
+	if req.GoEnvironmentResolved || req.GOFLAGS != "" {
+		overrides["GOFLAGS"] = req.GOFLAGS
+	}
+	return runGoTestJSONWithEnvironment(
+		ctx, runner, target, req.WorkspaceRoot, overrides, argv,
+	)
+}
+
+func runGoTestJSONWithEnvironment(
+	ctx context.Context,
+	runner GuestRunner,
+	target AdapterTarget,
+	workspace string,
+	environment map[string]string,
+	argv []string,
+) (GoTestFailureSummary, error) {
 	result, execErr := runner.Exec(ctx, GuestExecSpec{
 		Allowlist: []string{"go"}, Argv: argv, Dir: filepath.FromSlash(target.ModuleRootRel),
-		Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
+		Env: replaceEnvironment(ChildEnvironment(workspace), environment), WorkspaceRoot: workspace,
 	})
 	summary, parseErr := ParseGoTestJSON(result.Stdout)
 	if execErr != nil {

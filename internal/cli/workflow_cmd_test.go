@@ -232,6 +232,7 @@ custom_fields:
 	mustWorkflowGit(t, workspace, "add", ".")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "lineage fixture")
 	base := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	mustWorkflowGit(t, workspace, "branch", "main", base)
 	review := ops.ReviewCycleReceipt{
 		SchemaVersion: ops.ReviewCycleReceiptSchemaVersion,
 		ShipmentID:    "248-S", SubjectID: "248-F", BaseOID: base, Cycle1HeadOID: base,
@@ -363,13 +364,54 @@ func TestWorkflowLinuxConfigAndCLIPrecedence(t *testing.T) {
 }
 
 type workflowGuestRecorder struct {
-	specs []preprci.GuestExecSpec
-	err   error
+	specs       []preprci.GuestExecSpec
+	err         error
+	goos        string
+	goarch      string
+	goflags     string
+	goversion   string
+	cgoEnabled  string
+	releaseTags []string
+	toolTags    []string
 }
 
 func (g *workflowGuestRecorder) Exec(_ context.Context, spec preprci.GuestExecSpec) (ops.ExecResult, error) {
 	g.specs = append(g.specs, spec)
 	return ops.ExecResult{}, g.err
+}
+
+func (g *workflowGuestRecorder) LinuxGoEnvironment(
+	context.Context, string,
+) (preprci.GoGuestEnvironment, error) {
+	goos := g.goos
+	if goos == "" {
+		goos = "linux"
+	}
+	goarch := g.goarch
+	if goarch == "" {
+		goarch = "amd64"
+	}
+	goversion := g.goversion
+	if goversion == "" {
+		goversion = "go1.24.0"
+	}
+	cgoEnabled := g.cgoEnabled
+	if cgoEnabled == "" {
+		cgoEnabled = "1"
+	}
+	releaseTags := g.releaseTags
+	if len(releaseTags) == 0 {
+		releaseTags = []string{"go1.24"}
+	}
+	toolTags := g.toolTags
+	if len(toolTags) == 0 {
+		toolTags = []string{goarch + ".v1"}
+	}
+	return preprci.GoGuestEnvironment{
+		GOOS: goos, GOARCH: goarch, GOVERSION: goversion,
+		GOFLAGS: g.goflags, CGOEnabled: cgoEnabled,
+		ReleaseTags: releaseTags, ToolTags: toolTags,
+	}, nil
 }
 
 type workflowGuestFunc func(context.Context, preprci.GuestExecSpec) (ops.ExecResult, error)
@@ -1065,6 +1107,41 @@ func TestWorkflowTOONSavingsIsProducerMeasured(t *testing.T) {
 	)
 	if shapedSaved <= 0 {
 		t.Fatalf("shaper savings=%d, want positive producer measurement", shapedSaved)
+	}
+}
+
+func TestWorkflowPrePRMergeBaseFailsClosedWhenBaseCannotResolve(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "tracked.txt", "baseline\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+
+	for _, explicit := range []bool{false, true} {
+		if got, err := workflowPrePRMergeBase(
+			context.Background(), workspace, "missing-base", explicit, head,
+		); err == nil || got != "" {
+			t.Fatalf("explicit=%t unresolved base returned %q, err=%v", explicit, got, err)
+		} else if !strings.Contains(err.Error(), "--base") {
+			t.Fatalf("explicit=%t error is not actionable: %v", explicit, err)
+		}
+	}
+
+	mustWorkflowGit(t, workspace, "checkout", "--orphan", "unrelated")
+	mustWorkflowGit(t, workspace, "rm", "-rf", ".")
+	writeWorkflowHarnessFile(t, workspace, "unrelated.txt", "unrelated\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "unrelated")
+	unrelatedHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	if got, err := workflowPrePRMergeBase(
+		context.Background(), workspace, head, false, unrelatedHead,
+	); err == nil || got != "" {
+		t.Fatalf("unrelated history returned %q, err=%v", got, err)
+	} else if !strings.Contains(err.Error(), "--base") {
+		t.Fatalf("unrelated history error is not actionable: %v", err)
 	}
 }
 
@@ -2611,6 +2688,7 @@ status: active
 	mustWorkflowGit(t, workspace, "add", ".")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "receipt boundary")
 	receiptHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	mustWorkflowGit(t, workspace, "branch", "main", receiptHead)
 	digest, err := computeOwnedPathsDigest(workspace, receiptHead, []string{"owned.go"})
 	if err != nil {
 		t.Fatal(err)
@@ -2639,6 +2717,23 @@ status: active
 	rc := Run([]string{"workflow", "pre-pr", "--workspace", workspace, "--shipment", "249-S", "--json"}, &stdout, &stderr)
 	if rc != 0 {
 		t.Fatalf("multi-commit pre-pr rejected valid ancestor receipts: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+
+	previousImpactProvider := newWorkflowPrePRImpactProvider
+	impactCalls := 0
+	newWorkflowPrePRImpactProvider = func() ops.ImpactProvider {
+		impactCalls++
+		return &workflowImpactRecorder{}
+	}
+	stdout.Reset()
+	stderr.Reset()
+	rc = Run([]string{"workflow", "pre-pr", "--workspace", workspace, "--shipment", "249-S", "--json"}, &stdout, &stderr)
+	newWorkflowPrePRImpactProvider = previousImpactProvider
+	if rc != 0 || !strings.Contains(stdout.String(), "PRE_PR_RECEIPT_REUSED") {
+		t.Fatalf("matching receipt did not reuse cleanly: rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+	}
+	if impactCalls != 0 {
+		t.Fatalf("matching receipt initialized impact graph %d times", impactCalls)
 	}
 
 	previousVerify := runWorkflowVerifyWorkspaceFunc
@@ -4049,6 +4144,60 @@ func TestWorkflowLinuxNestedModuleUsesFullSuiteWithoutRootRecovery(t *testing.T)
 	}
 	if !slices.Contains(nested[0].Argv, "./...") {
 		t.Fatalf("nested module did not fall back to full suite: %#v", nested[0].Argv)
+	}
+}
+
+func TestWorkflowLinuxGuestUsesResolvedGoEnvironmentForFilteringAndExecution(t *testing.T) {
+	workspace := t.TempDir()
+	for rel, content := range map[string]string{
+		"go.mod":                  "module example.invalid/guestenv\n\ngo 1.24.0\n",
+		"armonly/armonly_test.go": "//go:build linux && arm64\n\npackage armonly\n",
+		"race/race_test.go":       "//go:build race\n\npackage race\n",
+		"old/old_test.go":         "//go:build go1.24\n\npackage old\n",
+		"new/new_test.go":         "//go:build go1.25\n\npackage newpkg\n",
+		"cgo/cgo_test.go":         "//go:build cgo\n\npackage cgopkg\n",
+		"nocgo/nocgo_test.go":     "//go:build !cgo\n\npackage nocgo\n",
+	} {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+	}
+	guest := &workflowGuestRecorder{
+		goos: "linux", goarch: "arm64", goflags: "-tags=guesttag",
+		goversion: "go1.24.6", cgoEnabled: "0",
+		releaseTags: []string{"go1.24"}, toolTags: []string{"arm64.v8.0"},
+	}
+	partition := preprci.CheckRequest{
+		ImpactedTests: []string{"./armonly", "./race", "./old", "./new", "./cgo", "./nocgo"},
+	}
+	status, err := runWorkflowLinuxCIPreparedGuestWithConfig(
+		context.Background(), workspace, workspace, "HEAD", false,
+		preprci.PrePRConfig{RequireLinuxRuntime: true},
+		guest, partition,
+	)
+	if err != nil || status != preprci.IsolatedLinuxExecutedPass {
+		t.Fatalf("guest environment execution: status=%q err=%v specs=%#v", status, err, guest.specs)
+	}
+	if len(guest.specs) < 2 {
+		t.Fatalf("guest executions=%d, want phase and daemon lanes", len(guest.specs))
+	}
+	phase := guest.specs[0]
+	if !slices.Contains(phase.Argv, "./armonly") || !slices.Contains(phase.Argv, "./race") {
+		t.Fatalf("ARM64/race filtering dropped buildable packages: %#v", phase.Argv)
+	}
+	for _, want := range []string{"./old", "./nocgo"} {
+		if !slices.Contains(phase.Argv, want) {
+			t.Fatalf("guest context filtering dropped %s: %#v", want, phase.Argv)
+		}
+	}
+	for _, unwanted := range []string{"./new", "./cgo"} {
+		if slices.Contains(phase.Argv, unwanted) {
+			t.Fatalf("guest context filtering retained %s: %#v", unwanted, phase.Argv)
+		}
+	}
+	if !slices.Contains(phase.Env, "GOOS=linux") ||
+		!slices.Contains(phase.Env, "GOARCH=arm64") ||
+		!slices.Contains(phase.Env, "GOFLAGS=-tags=guesttag") ||
+		!slices.Contains(phase.Env, "CGO_ENABLED=0") {
+		t.Fatalf("execution environment did not preserve resolved guest context: %#v", phase.Env)
 	}
 }
 

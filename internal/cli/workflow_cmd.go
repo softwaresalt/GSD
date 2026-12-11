@@ -887,28 +887,6 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "resolve pre-PR merge base: %v\n", err)
 		return 2
 	}
-	changedPaths, err := workflowCommittedChangedPaths(ctx, opts.workspace, mergeBase, head)
-	if err != nil {
-		writef(stderr, "derive pre-PR delta: %v\n", err)
-		return 2
-	}
-	selective, err := resolveWorkflowPrePRSelectivePartition(ctx, workflowPrePRSelectiveWiringOptions{
-		Workspace:    opts.workspace,
-		MergeBase:    mergeBase,
-		Head:         head,
-		ChangedPaths: changedPaths,
-		Request:      buildWorkflowPrePRCheckRequest(opts, linuxCfg, mergeBase),
-	})
-	if err != nil {
-		writef(stderr, "resolve pre-PR impact partition: %v\n", err)
-		return 2
-	}
-	zeroDiffPackages := workflowZeroDiffPackages(
-		opts.workspace,
-		selective.Partition.ZeroEdgeTests,
-		changedPaths,
-	)
-	ctx, flakeSession := workflowWithZeroEdgeFlakeSession(ctx, zeroDiffPackages)
 	linuxMode := workflowPrePRLinuxMode(linuxCI, linuxFull)
 	expectedLinuxStatus := "SKIPPED_NOT_REQUESTED"
 	if linuxCI {
@@ -1055,6 +1033,28 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 			}, opts.format, stdout, stderr)
 		}
 	}
+	changedPaths, err := workflowCommittedChangedPaths(ctx, opts.workspace, mergeBase, head)
+	if err != nil {
+		writef(stderr, "derive pre-PR delta: %v\n", err)
+		return 2
+	}
+	selective, err := resolveWorkflowPrePRSelectivePartition(ctx, workflowPrePRSelectiveWiringOptions{
+		Workspace:    opts.workspace,
+		MergeBase:    mergeBase,
+		Head:         head,
+		ChangedPaths: changedPaths,
+		Request:      buildWorkflowPrePRCheckRequest(opts, linuxCfg, mergeBase),
+	})
+	if err != nil {
+		writef(stderr, "resolve pre-PR impact partition: %v\n", err)
+		return 2
+	}
+	zeroDiffPackages := workflowZeroDiffPackages(
+		opts.workspace,
+		selective.Partition.ZeroEdgeTests,
+		changedPaths,
+	)
+	ctx, flakeSession := workflowWithZeroEdgeFlakeSession(ctx, zeroDiffPackages)
 	linuxStatus := "SKIPPED_NOT_REQUESTED"
 	if linuxCI {
 		linuxStatus, err = runWorkflowLinuxCIWithSelectedGuest(
@@ -4670,7 +4670,7 @@ func boolCount(values ...bool) int {
 func workflowPrePRMergeBase(
 	ctx context.Context,
 	workspace, baseRef string,
-	baseRefProvided bool,
+	_ bool,
 	head string,
 ) (string, error) {
 	mergeBase, err := workflowGitOutput(ctx, workspace, "merge-base", baseRef, head)
@@ -4678,12 +4678,15 @@ func workflowPrePRMergeBase(
 		return mergeBase, nil
 	}
 	if err == nil {
-		return "", fmt.Errorf("git merge-base did not return one full OID: %q", mergeBase)
+		return "", fmt.Errorf(
+			"resolve base ref %q: git merge-base did not return one full OID; pass --base <ref>: %q",
+			baseRef, mergeBase,
+		)
 	}
-	if baseRefProvided {
-		return "", err
-	}
-	return head, nil
+	return "", fmt.Errorf(
+		"resolve base ref %q for %s: %w; pass --base <ref> pointing to a related commit",
+		baseRef, head, err,
+	)
 }
 
 func workflowPrePRLinuxMode(enabled, full bool) string {
@@ -5012,8 +5015,26 @@ func runWorkflowLinuxCIPreparedGuestWithConfig(
 		req.DeltaWorkspace = workspace
 		req.MergeBase = baseRef
 		req.Full = full
-		req.GOOS = "linux"
-		req.GOARCH = "amd64"
+		environment, known, err := preprci.ResolveLinuxGuestGoEnvironment(
+			ctx, snapshot, guest,
+		)
+		if err != nil {
+			return preprci.IsolatedLinuxUnavailable, fmt.Errorf(
+				"resolve selected Linux guest Go environment: %w", err,
+			)
+		}
+		if known {
+			req.GOOS = environment.GOOS
+			req.GOARCH = environment.GOARCH
+			req.GOVERSION = environment.GOVERSION
+			req.GOFLAGS = environment.GOFLAGS
+			req.CGOEnabled = environment.CGOEnabled
+			req.GoReleaseTags = environment.ReleaseTags
+			req.GoToolTags = environment.ToolTags
+			req.GoEnvironmentResolved = true
+		} else {
+			req.UnfilteredGoSuite = true
+		}
 		if target.ModuleRootRel != "." {
 			req.FullSuiteFallback = true
 			req.ImpactedTests = []string{"./..."}

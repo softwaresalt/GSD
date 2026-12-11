@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/build"
 	"os"
 	"os/exec"
 	"path"
@@ -90,14 +91,86 @@ func TestCommittedGoFilesIgnoreDeletedTrackedPaths(t *testing.T) {
 }
 
 type recordingGuest struct {
-	specs  []GuestExecSpec
-	result ops.ExecResult
-	err    error
+	specs   []GuestExecSpec
+	result  ops.ExecResult
+	err     error
+	goos    string
+	goarch  string
+	goflags string
 }
 
 func (g *recordingGuest) Exec(_ context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
 	g.specs = append(g.specs, spec)
 	return g.result, g.err
+}
+
+func (g *recordingGuest) LinuxGoEnvironment(context.Context, string) (GoGuestEnvironment, error) {
+	goos := g.goos
+	if goos == "" {
+		goos = "linux"
+	}
+	goarch := g.goarch
+	if goarch == "" {
+		goarch = "amd64"
+	}
+	return GoGuestEnvironment{
+		GOOS: goos, GOARCH: goarch, GOVERSION: runtime.Version(),
+		GOFLAGS: g.goflags, CGOEnabled: "1",
+		ReleaseTags: build.Default.ReleaseTags, ToolTags: build.Default.ToolTags,
+	}, nil
+}
+
+type unknownGoEnvironmentGuest struct {
+	specs []GuestExecSpec
+}
+
+func (g *unknownGoEnvironmentGuest) Exec(_ context.Context, spec GuestExecSpec) (ops.ExecResult, error) {
+	g.specs = append(g.specs, spec)
+	return ops.ExecResult{}, nil
+}
+
+func TestLinuxGoEnvironmentProbeCapturesCompleteBuildContext(t *testing.T) {
+	guest := &recordingGuest{
+		result: ops.ExecResult{Stdout: []byte(`{
+			"GOOS":"linux",
+			"GOARCH":"amd64",
+			"GOVERSION":"go1.25.3",
+			"GOFLAGS":"-tags=guesttag",
+			"CGO_ENABLED":"0",
+			"GOEXPERIMENT":"arenas",
+			"GOAMD64":"v2"
+		}`)},
+	}
+	environment, err := linuxGoEnvironmentFromRunner(
+		context.Background(), t.TempDir(), guest,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if environment.GOOS != "linux" || environment.GOARCH != "amd64" ||
+		environment.GOVERSION != "go1.25.3" || environment.GOFLAGS != "-tags=guesttag" ||
+		environment.CGOEnabled != "0" {
+		t.Fatalf("incomplete guest environment: %#v", environment)
+	}
+	if len(environment.ReleaseTags) == 0 ||
+		environment.ReleaseTags[len(environment.ReleaseTags)-1] != "go1.25" {
+		t.Fatalf("release tags=%#v", environment.ReleaseTags)
+	}
+	if !slices.Equal(environment.ToolTags, []string{
+		"goexperiment.arenas", "amd64.v1", "amd64.v2",
+	}) {
+		t.Fatalf("tool tags=%#v", environment.ToolTags)
+	}
+	if len(guest.specs) != 1 {
+		t.Fatalf("probe executions=%d", len(guest.specs))
+	}
+	for _, key := range []string{
+		"GOVERSION", "CGO_ENABLED", "GOEXPERIMENT", "GOAMD64", "GOARM64", "GOWASM",
+	} {
+		if !slices.Contains(guest.specs[0].Argv, key) {
+			t.Fatalf("probe omitted %s: %#v", key, guest.specs[0].Argv)
+		}
+	}
 }
 
 func TestGolangAdapterHonorsIsolatedFullMode(t *testing.T) {
@@ -156,10 +229,13 @@ func TestGolangAdapterSelective(t *testing.T) {
 		t.Run("BuildConstraintsAndTags", func(t *testing.T) {
 			workspace := t.TempDir()
 			for rel, content := range map[string]string{
-				"go.mod":                  "module example.invalid/constraints\n\ngo 1.24.0\n",
-				"linux/linux_test.go":     "//go:build linux\n\npackage linux\n",
-				"windows/windows_test.go": "//go:build windows\n\npackage windows\n",
-				"tagged/tagged_test.go":   "//go:build integration\n\npackage tagged\n",
+				"go.mod":                    "module example.invalid/constraints\n\ngo 1.24.0\n",
+				"linux/linux_test.go":       "//go:build linux\n\npackage linux\n",
+				"windows/windows_test.go":   "//go:build windows\n\npackage windows\n",
+				"tagged/tagged_test.go":     "//go:build integration\n\npackage tagged\n",
+				"arm64/arm64_test.go":       "//go:build arm64\n\npackage arm64\n",
+				"raceonly/raceonly_test.go": "//go:build race\n\npackage raceonly\n",
+				"goflags/goflags_test.go":   "//go:build guesttag\n\npackage goflags\n",
 			} {
 				name := filepath.Join(workspace, filepath.FromSlash(rel))
 				if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
@@ -173,21 +249,146 @@ func TestGolangAdapterSelective(t *testing.T) {
 			request := CheckRequest{
 				WorkspaceRoot: workspace,
 				GOOS:          "linux",
-				GOARCH:        "amd64",
-				ImpactedTests: []string{"./linux", "./windows", "./tagged"},
+				GOARCH:        "arm64",
+				GOFLAGS:       "-tags=guesttag",
+				ImpactedTests: []string{
+					"./linux", "./windows", "./tagged", "./arm64", "./raceonly", "./goflags",
+				},
 			}
 			if _, err := RunTwoPhaseGoTests(
 				context.Background(), runner, AdapterTarget{ModuleRootRel: "."},
-				request, []string{"-tags=integration"},
+				request, []string{"-race", "-tags=integration"},
 			); err != nil {
 				t.Fatal(err)
 			}
 			if len(runner.specs) != 2 {
 				t.Fatalf("executions=%d want phase 1 and serialized phase 2", len(runner.specs))
 			}
-			packages := runner.specs[0].Argv[len(runner.specs[0].Argv)-2:]
-			if !slices.Equal(packages, []string{"./linux", "./tagged"}) {
+			packages := runner.specs[0].Argv[len(runner.specs[0].Argv)-4:]
+			if !slices.Equal(packages, []string{
+				"./linux", "./tagged", "./arm64", "./raceonly",
+			}) {
 				t.Fatalf("Linux/tagged package partition=%#v", packages)
+			}
+		})
+		t.Run("CommandLineTagsOverrideGOFLAGS", func(t *testing.T) {
+			for _, tc := range []struct {
+				name        string
+				command     []string
+				environment []string
+				want        []string
+			}{
+				{
+					name:        "command_line_wins",
+					command:     []string{"-race", "-tags=integration"},
+					environment: []string{"-tags=guesttag"},
+					want:        []string{"integration", "race"},
+				},
+				{
+					name:        "environment_used_without_override",
+					command:     []string{"-race"},
+					environment: []string{"-tags=guesttag"},
+					want:        []string{"guesttag", "race"},
+				},
+				{
+					name:        "last_command_line_value_wins",
+					command:     []string{"-tags=first", "-tags", "last"},
+					environment: []string{"-tags=guesttag"},
+					want:        []string{"last"},
+				},
+				{
+					name:        "empty_command_line_value_clears_environment",
+					command:     []string{"-tags="},
+					environment: []string{"-tags=guesttag"},
+					want:        nil,
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					if got := goTestBuildTags(tc.command, tc.environment); !slices.Equal(got, tc.want) {
+						t.Fatalf("effective tags=%#v want %#v", got, tc.want)
+					}
+				})
+			}
+		})
+		t.Run("ResolvedGuestContextFiltersVersionToolAndCGO", func(t *testing.T) {
+			workspace := t.TempDir()
+			for rel, content := range map[string]string{
+				"go.mod":                  "module example.invalid/guest-context\n\ngo 1.25.0\n",
+				"old/old_test.go":         "//go:build go1.24\n\npackage old\n",
+				"new/new_test.go":         "//go:build go1.25\n\npackage newpkg\n",
+				"cgo/cgo_test.go":         "//go:build cgo\n\npackage cgopkg\n",
+				"nocgo/nocgo_test.go":     "//go:build !cgo\n\npackage nocgo\n",
+				"tool/tool_test.go":       "//go:build amd64.v2\n\npackage tool\n",
+				"nottool/nottool_test.go": "//go:build amd64.v3\n\npackage nottool\n",
+			} {
+				name := filepath.Join(workspace, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			packages := []string{"./old", "./new", "./cgo", "./nocgo", "./tool", "./nottool"}
+			for _, tc := range []struct {
+				name       string
+				version    string
+				cgoEnabled string
+				toolTags   []string
+				want       []string
+			}{
+				{
+					name:       "older_no_cgo_v1",
+					version:    "go1.24.6",
+					cgoEnabled: "0",
+					toolTags:   []string{"amd64.v1"},
+					want:       []string{"./old", "./nocgo"},
+				},
+				{
+					name:       "newer_cgo_v2",
+					version:    "go1.25.1",
+					cgoEnabled: "1",
+					toolTags:   []string{"amd64.v1", "amd64.v2"},
+					want:       []string{"./old", "./new", "./cgo", "./tool"},
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					releaseTags, err := goReleaseTags(tc.version)
+					if err != nil {
+						t.Fatal(err)
+					}
+					filtered, err := filterBuildableGoPackages(
+						CheckRequest{
+							WorkspaceRoot: workspace, GOOS: "linux", GOARCH: "amd64",
+							GOVERSION: tc.version, CGOEnabled: tc.cgoEnabled,
+							GoReleaseTags: releaseTags, GoToolTags: tc.toolTags,
+							GoEnvironmentResolved: true,
+						},
+						AdapterTarget{ModuleRootRel: "."}, packages, nil,
+					)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(filtered, tc.want) {
+						t.Fatalf("filtered packages=%#v want %#v", filtered, tc.want)
+					}
+				})
+			}
+		})
+		t.Run("UnknownEnvironmentUsesFullSuite", func(t *testing.T) {
+			runner := &unknownGoEnvironmentGuest{}
+			req := CheckRequest{
+				WorkspaceRoot: t.TempDir(),
+				ImpactedTests: []string{"./internal/changed"},
+				ZeroEdgeTests: []string{"./internal/untouched"},
+			}
+			if _, err := (GolangAdapter{}).RunIsolatedLinuxChecks(
+				context.Background(), runner, AdapterTarget{ModuleRootRel: "."}, req,
+			); err != nil {
+				t.Fatal(err)
+			}
+			if len(runner.specs) != 2 || !slices.Contains(runner.specs[0].Argv, "./...") {
+				t.Fatalf("unknown environment did not use unfiltered suite: %#v", runner.specs)
 			}
 		})
 		if err != nil {
