@@ -5,14 +5,14 @@ closure_status: "READY_WITH_CONDITIONS"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: 89c334952d82b52f5d280576ab4da332204c50d2
+last_code_affecting_head: 9226d5e6a96ef61b3d2e3c524e25303a73359208
 close_path: "cascade"
 close_evidence: docs/closure/evidence/255-S-248-F-close-evidence.json
 conditions:
   - condition: "Current-HEAD Phase 2 CI, P-014 readiness, and P-018 completion remain explicit release contingencies."
     satisfied: true
     evidence: "docs/closure/255-S-248-F-closure.md#releasability"
-  - condition: "Deferred follow-ups 255C70DF, 8DC35DB5, 752683E0, and AA107A88 remain explicitly disclosed to Stage."
+  - condition: "Deferred follow-ups 255C70DF, 8DC35DB5, 752683E0, AA107A88, 3D5841F4, C0171570, and BC9C6496 remain explicitly disclosed to Stage."
     satisfied: true
     evidence: "docs/closure/255-S-248-F-closure.md#follow-ups"
 ---
@@ -28,9 +28,9 @@ verification parity. Pull request `#128` is the mutable readiness surface;
 this record does not assert that the pull request has merged.
 
 The immutable last code-affecting revision is
-`89c334952d82b52f5d280576ab4da332204c50d2`. The flat
-`b81daf2..89c3349` Correctness Reviewer delta review bound `P0=0` and
-`P1=0`; three nonblocking P2 residual risks are disclosed below.
+`9226d5e6a96ef61b3d2e3c524e25303a73359208`. The flat
+`8ec4dff..9226d5e` Post-Fix Delta Check bound `P0=0` and `P1=0`; the
+nonblocking P2 residual risks are disclosed below.
 
 ## Recovery and close evidence
 
@@ -56,6 +56,11 @@ No linked deliberation disposition was required.
   `89c334952d82b52f5d280576ab4da332204c50d2` passed: `detect code changes`,
   `markdownlint`, `pipeline-topology (ambient)`, `test`, and `ci gate`.
   Current-HEAD P-018 completion remains a release contingency.
+- The review-fix tree at
+  `9226d5e6a96ef61b3d2e3c524e25303a73359208` passed focused regressions,
+  `go test ./internal/cli ./internal/preprci`, `go build ./...`,
+  `golangci-lint run --new-from-rev main`, and the bounded Post-Fix Delta
+  Check with `P0=0, P1=0`.
 - Canonical
   `gsd workflow pre-pr --shipment 255-S --session-id ship-255-S-20261208T084543686Z --linux-ci`
   passed with `ISOLATED_LINUX_EXECUTED_PASS`.
@@ -126,10 +131,11 @@ artifacts outside shipment scope.
 Outcome: `AUDIT_FOLLOWUPS`.
 
 The audit applied to the shipment documentation and evidence tree at observed
-code revision `89c334952d82b52f5d280576ab4da332204c50d2`, then to the bounded
+code revision `9226d5e6a96ef61b3d2e3c524e25303a73359208`, then to the bounded
 candidate-tree re-anchor delta before its commit. No unresolved in-scope P0/P1
 inconsistency remained. Existing out-of-scope findings are captured as
-`255C70DF`, `8DC35DB5`, `752683E0`, and `AA107A88`.
+`255C70DF`, `8DC35DB5`, `752683E0`, `AA107A88`, `3D5841F4`, `C0171570`,
+and `BC9C6496`.
 
 ## Follow-ups
 
@@ -140,12 +146,11 @@ inconsistency remained. Existing out-of-scope findings are captured as
 - `AA107A88`: independently reproduce and stabilize the Windows gitlink and
   raced-symlink fixture failures observed by the redundant closure-HEAD
   pre-PR rerun.
-- Flat Correctness Reviewer residual risk: aggregate failed-package diagnostics
-  are not bounded across all failed packages.
-- Flat Correctness Reviewer residual risk: execution-error diagnostics do not
-  yet apply the same redaction and size bounds as ordinary nonzero exits.
-- Flat Correctness Reviewer residual risk: a missing adapter target is skipped
-  without retaining enough target/manifest detail for diagnosis.
+- `3D5841F4`: bound aggregate failed-package diagnostics across all failed
+  packages.
+- `C0171570`: apply redaction and size bounds to execution-error diagnostics.
+- `BC9C6496`: retain target and manifest detail for unregistered adapter
+  targets.
 
 These disclosures remain open outside the shipment and do not clear or alter
 the in-scope `P0=0, P1=0` readiness result.
