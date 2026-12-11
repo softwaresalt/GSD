@@ -29,7 +29,7 @@ Resumed Stage under `workflow.pr_mode: "combined"` and `DARK_MODE_ACTIVE` (P-017
 - Plan (rev 2, reviewed): `docs/plans/2026-12-11-tooling-relief-review-nesting-windows-prepr-art02-plan.md`
 - Plan Review (Pass 2 PASS): `docs/reviews/2026-12-11-tooling-relief-review-nesting-windows-prepr-art02-plan-review.md`
 - Feature: `250-F` (`.backlogit/queue/250-F.md`)
-- Tasks: `250.001-T` through `250.013-T` (`.backlogit/queue/250.001-T.md`..`250.013-T.md`), `4` M + `9` S (`unsized: 0`), `<= 3` files each across 4 strictly monotonic waves
+- Tasks: `250.001-T` through `250.013-T` (relocated after execution to `.backlogit/archive/250.001-T.md` through `.backlogit/archive/250.013-T.md`), `4` M + `9` S (`unsized: 0`), `<= 3` files each across 4 strictly monotonic waves
 - Shipment: `257-S` (`.backlogit/queue/257-S.md`), `queue_position: 1`, `implementation_branch: "feat/tooling-relief-review-nesting-windows-prepr-art02"`
 
 ## Combined-Mode Stash Disposition (Step 5.6)
