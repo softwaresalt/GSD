@@ -56,6 +56,9 @@ func art02ParseLanguageProfile(raw []byte) (*art02LanguageProfile, error) {
 		if normalized == "" {
 			return nil, errors.New("workspace profile language values must be non-empty strings")
 		}
+		if !art02HasLanguagePatternMapping(normalized) {
+			return nil, fmt.Errorf("workspace profile language %q is not supported by ART-02 source/companion pattern mapping", strings.TrimSpace(language))
+		}
 		if !seen[normalized] {
 			seen[normalized] = true
 			languages = append(languages, normalized)
@@ -90,6 +93,15 @@ func art02NormalizeLanguage(language string) string {
 		return "kotlin"
 	default:
 		return strings.ToLower(strings.TrimSpace(language))
+	}
+}
+
+func art02HasLanguagePatternMapping(language string) bool {
+	switch language {
+	case "go", "typescript", "javascript", "python", "rust", "csharp", "java", "kotlin":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -326,7 +338,6 @@ func art02ClassifyBudgetPaths(profile *art02LanguageProfile, manifestMap map[str
 		}
 	}
 	pairedMirrors := map[string]bool{}
-	pairedTemplates := map[string]bool{}
 	for _, mirror := range normalized {
 		if !strings.HasPrefix(mirror, ".github/") {
 			continue
@@ -338,7 +349,6 @@ func art02ClassifyBudgetPaths(profile *art02LanguageProfile, manifestMap map[str
 		normalizedTemplate, err := art02NormalizeBudgetPath(template)
 		if err == nil && seen[normalizedTemplate] {
 			pairedMirrors[mirror] = true
-			pairedTemplates[normalizedTemplate] = true
 		}
 	}
 	manifestPaired := false
@@ -348,7 +358,7 @@ func art02ClassifyBudgetPaths(profile *art02LanguageProfile, manifestMap map[str
 	classification := &art02BudgetClassification{}
 	for _, rel := range normalized {
 		switch {
-		case pairedTests[rel], pairedMirrors[rel], pairedTemplates[rel], rel == ".gsd/harness-manifest.yaml" && manifestPaired:
+		case pairedTests[rel], pairedMirrors[rel], rel == ".gsd/harness-manifest.yaml" && manifestPaired:
 			classification.Luggage = append(classification.Luggage, rel)
 		default:
 			classification.Passengers = append(classification.Passengers, rel)

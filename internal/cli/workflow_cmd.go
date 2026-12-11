@@ -417,18 +417,23 @@ func (batch *workflowHistoricalVerificationBatch) preparePhaseC(ctx context.Cont
 	}
 	lineageKeys := make(map[string]bool)
 	ancestorKeys := make(map[string]bool)
+	pathsByRange := make(map[string][]string)
 	for taskID, receipt := range batch.taskReceipts {
 		ancestorKey := workflowHistoricalKey(receipt.HeadSHA, batch.candidateHead)
 		ancestorKeys[ancestorKey] = true
 		for _, rel := range batch.owned[workflowHistoricalKey(receipt.HeadSHA, taskID)] {
-			lineageKeys[workflowHistoricalKey(receipt.HeadSHA, batch.candidateHead, rel)] = true
+			key := workflowHistoricalKey(receipt.HeadSHA, batch.candidateHead, rel)
+			lineageKeys[key] = true
+			pathsByRange[receipt.HeadSHA] = append(pathsByRange[receipt.HeadSHA], rel)
 		}
 	}
 	for taskID, receipt := range batch.duckReceipts {
 		ancestorKey := workflowHistoricalKey(receipt.HeadSHA, batch.candidateHead)
 		ancestorKeys[ancestorKey] = true
 		for _, rel := range batch.owned[workflowHistoricalKey(receipt.HeadSHA, taskID)] {
-			lineageKeys[workflowHistoricalKey(receipt.HeadSHA, batch.candidateHead, rel)] = true
+			key := workflowHistoricalKey(receipt.HeadSHA, batch.candidateHead, rel)
+			lineageKeys[key] = true
+			pathsByRange[receipt.HeadSHA] = append(pathsByRange[receipt.HeadSHA], rel)
 		}
 	}
 	for key := range ancestorKeys {
@@ -442,20 +447,110 @@ func (batch *workflowHistoricalVerificationBatch) preparePhaseC(ctx context.Cont
 		batch.ancestors[key] = err == nil
 	}
 	for key := range lineageKeys {
-		parts := strings.Split(key, "\x00")
-		if len(parts) != 3 {
-			return errors.New("malformed historical lineage key")
+		batch.lineages[key] = []string{}
+	}
+	for start, paths := range pathsByRange {
+		for _, chunk := range workflowChunkGitPathArgs(paths) {
+			args := []string{
+				"git", "--no-optional-locks", "--literal-pathspecs",
+				"log", "--full-history", "--no-renames", "-m",
+				"--format=%x00GSDLINEAGE%x00%H%x00%P%x00", "--raw", "-z",
+				start + ".." + batch.candidateHead, "--",
+			}
+			args = append(args, chunk...)
+			result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+				Allowlist: []string{"git"}, Argv: args, Dir: batch.workspace,
+				Env: gates.SanitizedGitEnv(), MaxOutputBytes: workflowGitBatchOutputLimit,
+				WorkspaceRoot: batch.workspace,
+			})
+			if err != nil {
+				return err
+			}
+			if result.ExitCode != 0 {
+				return fmt.Errorf(
+					"git log historical lineage failed (exit %d): %s",
+					result.ExitCode, strings.TrimSpace(string(result.Stderr)),
+				)
+			}
+			if err := batch.parseHistoricalLineageStream(
+				start, chunk, result.Stdout,
+			); err != nil {
+				return err
+			}
 		}
-		raw, err := workflowGitOutputBytes(
-			ctx, batch.workspace, "rev-list", "--full-history",
-			parts[0]+".."+parts[1], "--", parts[2],
-		)
-		if err != nil {
-			return err
-		}
-		batch.lineages[key] = strings.Fields(string(raw))
 	}
 	return nil
+}
+
+func (batch *workflowHistoricalVerificationBatch) parseHistoricalLineageStream(
+	start string, paths []string, raw []byte,
+) error {
+	const marker = "GSDLINEAGE"
+	pathSet := stringSet(paths)
+	records := bytes.Split(raw, []byte{0})
+	for i := 0; i < len(records); {
+		if len(records[i]) == 0 && i+1 >= len(records) {
+			return nil
+		}
+		if len(records[i]) == 0 && i+1 < len(records) &&
+			string(records[i+1]) == marker {
+			i++
+		}
+		if i >= len(records) || string(records[i]) != marker ||
+			i+2 >= len(records) {
+			return errors.New("malformed historical lineage commit header")
+		}
+		commit := string(records[i+1])
+		parentsRaw := string(records[i+2])
+		if !workflowHex40.MatchString(commit) {
+			return errors.New("malformed historical lineage commit metadata")
+		}
+		parents := strings.Fields(parentsRaw)
+		for _, parent := range parents {
+			if !workflowHex40.MatchString(parent) {
+				return fmt.Errorf("malformed historical lineage parent %q", parent)
+			}
+		}
+		batch.parents[commit] = append([]string{commit}, parents...)
+
+		i += 3
+		if i >= len(records) || len(records[i]) != 0 {
+			return fmt.Errorf("malformed historical lineage change separator for %s", commit)
+		}
+		i++
+		for i < len(records) {
+			if len(records[i]) == 0 {
+				if i+1 >= len(records) || string(records[i+1]) == marker {
+					break
+				}
+				return fmt.Errorf("malformed historical lineage change for %s", commit)
+			}
+			if i+1 >= len(records) {
+				return fmt.Errorf("malformed historical lineage path for %s", commit)
+			}
+			metadata := bytes.TrimPrefix(records[i], []byte{'\n'})
+			rel := string(records[i+1])
+			if len(metadata) == 0 || metadata[0] != ':' || !pathSet[rel] {
+				return fmt.Errorf("malformed historical lineage change for %s", commit)
+			}
+			batch.changed[commit] = appendUniqueWorkflowString(
+				batch.changed[commit], rel,
+			)
+			key := workflowHistoricalKey(start, batch.candidateHead, rel)
+			batch.lineages[key] = appendUniqueWorkflowString(
+				batch.lineages[key], commit,
+			)
+			i += 2
+		}
+	}
+	return nil
+}
+
+func appendUniqueWorkflowString(values []string, value string) []string {
+	if slices.Contains(values, value) {
+		return values
+	}
+	return append(values, value)
 }
 
 func workflowComputeOwnedPathsDigestFromTree(
@@ -572,9 +667,14 @@ func verifyWorkflowSharedFileReceiptLineage(
 	owned := workflowUniquePathsPreservingOrder(request.ReceiptOwnedPaths)
 	if len(owned) == 0 {
 		if request.Batch != nil {
-			owned = request.Batch.owned[workflowHistoricalKey(
+			key := workflowHistoricalKey(
 				request.Receipt.HeadSHA, request.TaskID,
-			)]
+			)
+			var ok bool
+			owned, ok = request.Batch.owned[key]
+			if !ok || len(owned) == 0 {
+				return errors.New("historical batch is missing receipt owned paths")
+			}
 		} else {
 			var err error
 			owned, err = workflowTaskOwnedPathsContext(
@@ -587,9 +687,13 @@ func verifyWorkflowSharedFileReceiptLineage(
 	}
 	receiptDigest := ""
 	if request.Batch != nil {
-		receiptDigest = request.Batch.digests[workflowHistoricalKey(
+		var ok bool
+		receiptDigest, ok = request.Batch.digests[workflowHistoricalKey(
 			request.Receipt.HeadSHA, request.TaskID,
 		)]
+		if !ok || receiptDigest == "" {
+			return errors.New("historical batch is missing receipt digest")
+		}
 	}
 	if receiptDigest == "" {
 		var err error
@@ -3532,9 +3636,12 @@ func verifyWorkflowRubberDuckReceiptLineageWithBatch(
 	}
 	digest := ""
 	if batch != nil {
-		digest = batch.digests[workflowHistoricalKey(receipt.HeadSHA, taskID)]
-	}
-	if digest == "" {
+		var ok bool
+		digest, ok = batch.digests[workflowHistoricalKey(receipt.HeadSHA, taskID)]
+		if !ok || digest == "" {
+			return errors.New("historical batch is missing rubber-duck digest")
+		}
+	} else {
 		var err error
 		digest, err = computeOwnedPathsDigestContext(
 			ctx, workspace, receipt.HeadSHA, owned,
@@ -3565,9 +3672,8 @@ func (request workflowSharedFileReceiptLineageRequest) workflowReceiptHeadIsAnce
 ) bool {
 	if request.Batch != nil {
 		key := workflowHistoricalKey(request.Receipt.HeadSHA, request.CandidateHeadSHA)
-		if ancestor, ok := request.Batch.ancestors[key]; ok {
-			return ancestor
-		}
+		ancestor, ok := request.Batch.ancestors[key]
+		return ok && ancestor
 	}
 	return workflowReceiptHeadIsAncestor(
 		ctx, request.Workspace, request.Receipt.HeadSHA, request.CandidateHeadSHA,
@@ -3585,11 +3691,15 @@ func verifyWorkflowReceiptPathLineage(
 	for _, ownedPath := range owned {
 		var commits []string
 		if request.Batch != nil {
-			commits = request.Batch.lineages[workflowHistoricalKey(
+			key := workflowHistoricalKey(
 				request.Receipt.HeadSHA, request.CandidateHeadSHA, ownedPath,
-			)]
-		}
-		if commits == nil {
+			)
+			var ok bool
+			commits, ok = request.Batch.lineages[key]
+			if !ok {
+				return fmt.Errorf("historical batch is missing lineage for %s", ownedPath)
+			}
+		} else {
 			raw, err := workflowGitOutputBytes(
 				ctx,
 				request.Workspace,
@@ -3620,9 +3730,12 @@ func verifyWorkflowLineageCommit(
 ) error {
 	parents := []string(nil)
 	if request.Batch != nil {
-		parents = request.Batch.parents[commit]
-	}
-	if parents == nil {
+		var ok bool
+		parents, ok = request.Batch.parents[commit]
+		if !ok {
+			return fmt.Errorf("historical batch is missing parent metadata for %s", commit)
+		}
+	} else {
 		mergeCheck, err := workflowGitOutput(
 			ctx, request.Workspace, "rev-list", "--parents", "-n", "1", commit,
 		)
@@ -3678,9 +3791,12 @@ func verifyWorkflowLineageCommit(
 	}
 	changed := []string(nil)
 	if request.Batch != nil {
-		changed = request.Batch.changed[commit]
-	}
-	if changed == nil {
+		var ok bool
+		changed, ok = request.Batch.changed[commit]
+		if !ok {
+			return fmt.Errorf("historical batch is missing changed paths for %s", commit)
+		}
+	} else {
 		var err error
 		changed, err = workflowSingleCommitChangedPaths(ctx, request.Workspace, commit)
 		if err != nil {
@@ -3731,9 +3847,14 @@ func verifyWorkflowSiblingLineageCommit(
 		}
 		siblingOwned := []string(nil)
 		if request.Batch != nil {
-			siblingOwned = request.Batch.owned[workflowHistoricalKey(commit, siblingID)]
-		}
-		if siblingOwned == nil {
+			var ok bool
+			siblingOwned, ok = request.Batch.owned[workflowHistoricalKey(commit, siblingID)]
+			if !ok {
+				return false, fmt.Errorf(
+					"historical batch is missing sibling %s owned paths", siblingID,
+				)
+			}
+		} else {
 			var err error
 			siblingOwned, err = workflowTaskOwnedPathsContext(
 				ctx, request.Workspace, siblingID, commit,
@@ -3747,9 +3868,14 @@ func verifyWorkflowSiblingLineageCommit(
 		}
 		digest := ""
 		if request.Batch != nil {
-			digest = request.Batch.digests[workflowHistoricalKey(commit, siblingID)]
-		}
-		if digest == "" {
+			var ok bool
+			digest, ok = request.Batch.digests[workflowHistoricalKey(commit, siblingID)]
+			if !ok || digest == "" {
+				return false, fmt.Errorf(
+					"historical batch is missing sibling %s digest", siblingID,
+				)
+			}
+		} else {
 			var err error
 			digest, err = computeOwnedPathsDigestContext(
 				ctx, request.Workspace, commit, siblingOwned,
@@ -4677,6 +4803,7 @@ func workflowReadGitBlobsByOID(
 		}
 	}
 	const maxObjectsPerBatch = 256
+	retainedBytes := int64(0)
 	for start := 0; start < len(unique); start += maxObjectsPerBatch {
 		end := min(start+maxObjectsPerBatch, len(unique))
 		batch := unique[start:end]
@@ -4721,8 +4848,15 @@ func workflowReadGitBlobsByOID(
 				size > int64(len(result.Stdout)-offset) {
 				return nil, fmt.Errorf("invalid git cat-file size for %s", expectedOID)
 			}
+			if size > int64(workflowGitBatchOutputLimit)-retainedBytes {
+				return nil, fmt.Errorf(
+					"aggregate git blob retention exceeds %d bytes",
+					workflowGitBatchOutputLimit,
+				)
+			}
 			blobEnd := offset + int(size)
 			blob := append([]byte(nil), result.Stdout[offset:blobEnd]...)
+			retainedBytes += size
 			offset = blobEnd
 			if offset >= len(result.Stdout) || result.Stdout[offset] != '\n' {
 				return nil, fmt.Errorf("read git cat-file separator for %s", expectedOID)
@@ -5213,11 +5347,10 @@ func validateWorkflowPrePRReusePrerequisites(
 		if excluded && isWorkflowPureProsePath(roots, check.rel, mode) {
 			var blob []byte
 			if state.Exists[check.rel] {
-				abs, err := ops.ResolveContainedPath(workspace, check.rel)
-				if err != nil {
-					return fmt.Errorf("inspect code-relevant working-tree frontmatter: %w", err)
-				}
-				blob, err = os.ReadFile(abs)
+				var err error
+				blob, _, err = ops.ReadContainedReviewFile(
+					workspace, check.rel, workflowReadLimit,
+				)
 				if err != nil {
 					return fmt.Errorf("inspect code-relevant working-tree frontmatter: %w", err)
 				}

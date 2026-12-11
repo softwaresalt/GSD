@@ -68,6 +68,9 @@ func RunGenericCIGates(ctx context.Context, workspace, mergeBase string) (Generi
 		}
 		seen[rel] = true
 		pathAttrs := attrs[rel]
+		if pathAttrs.text == "unset" {
+			continue
+		}
 		isMarkdown := strings.EqualFold(filepath.Ext(rel), ".md") &&
 			!strings.HasPrefix(rel, ".backlogit/") &&
 			!strings.HasPrefix(rel, "references/")
@@ -336,6 +339,7 @@ func gitBlobOIDsBatch(ctx context.Context, workspace string, paths []string) (ma
 		if len(records) == 0 || len(records[len(records)-1]) != 0 {
 			return nil, fmt.Errorf("git ls-tree: malformed unterminated output")
 		}
+		seenPath := make(map[string]bool, len(chunk))
 		for _, record := range records[:len(records)-1] {
 			tab := bytes.IndexByte(record, '\t')
 			if tab < 0 {
@@ -347,7 +351,8 @@ func gitBlobOIDsBatch(ctx context.Context, workspace string, paths []string) (ma
 				return nil, fmt.Errorf("git ls-tree: malformed record for %q", rel)
 			}
 			mode, objectType, oid := metadata[0], metadata[1], metadata[2]
-			if objectType != "blob" || mode != "100644" && mode != "100755" {
+			seenPath[rel] = true
+			if objectType != "blob" || mode != "100644" && mode != "100755" && mode != "120000" {
 				continue
 			}
 			if !genericGateHex40.MatchString(oid) {
@@ -357,6 +362,11 @@ func gitBlobOIDsBatch(ctx context.Context, workspace string, paths []string) (ma
 				return nil, fmt.Errorf("git ls-tree: conflicting blob OIDs for %q", rel)
 			}
 			result[rel] = oid
+		}
+		for _, rel := range chunk {
+			if !seenPath[rel] {
+				return nil, fmt.Errorf("git ls-tree: no object for selected path %q", rel)
+			}
 		}
 	}
 	return result, nil

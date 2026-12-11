@@ -90,6 +90,16 @@ func (it art02Item) isOpen() bool {
 	return it.InQueue && (s == "queued" || s == "active" || (!it.Parsed && s == ""))
 }
 
+func (it art02Item) canSupplyBudgetCompanions() bool {
+	if !it.Parsed || !it.isTask() {
+		return false
+	}
+	if it.InQueue {
+		return it.isOpen()
+	}
+	return it.Status == "done"
+}
+
 // DetectART02 executes ART-02 against ctx. It validates queued/active task items under the
 // workspace backlog queue. ctx.TargetFiles limits which items findings are emitted for, but the
 // full queued/active dependency graph is always loaded so cycles are detected across scope.
@@ -615,10 +625,10 @@ func art02ItemBudgetPaths(it art02Item) []string {
 }
 
 func art02BudgetUnion(task art02Item, items []art02Item) map[string]bool {
-	byID := make(map[string]*art02Item, len(items))
+	byID := make(map[string][]*art02Item, len(items))
 	for i := range items {
-		if items[i].ID != "" {
-			byID[items[i].ID] = &items[i]
+		if items[i].ID != "" && items[i].canSupplyBudgetCompanions() {
+			byID[items[i].ID] = append(byID[items[i].ID], &items[i])
 		}
 	}
 	members := map[string]bool{task.ID: true}
@@ -653,12 +663,10 @@ func art02BudgetUnion(task art02Item, items []art02Item) map[string]bool {
 	}
 	union := map[string]bool{}
 	for id := range members {
-		member := byID[id]
-		if member == nil || !member.isTask() {
-			continue
-		}
-		for _, path := range art02ItemBudgetPaths(*member) {
-			union[path] = true
+		for _, member := range byID[id] {
+			for _, path := range art02ItemBudgetPaths(*member) {
+				union[path] = true
+			}
 		}
 	}
 	return union

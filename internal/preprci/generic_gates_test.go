@@ -112,6 +112,105 @@ func TestGenericCIGatesFiltersUnmanagedBinaryBeforeBlobFetch(t *testing.T) {
 	}
 }
 
+func TestGenericCIGatesMarkdownTextUnsetSkipsBlobFetch(t *testing.T) {
+	large := bytes.Repeat([]byte{0xff}, genericGateMaxBlobBytes+1)
+	ws, base := genericGateRepo(t, map[string][]byte{
+		".gitattributes": []byte("*.md -text\n"),
+	})
+	commitRawGenericGateBlob(t, ws, "large.md", large)
+	commitGenericGateIndex(t, ws, "candidate")
+
+	original := genericGateExecFixedArgv
+	t.Cleanup(func() { genericGateExecFixedArgv = original })
+	var blobFetches int
+	genericGateExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		if containsArg(spec.Argv, "cat-file") {
+			blobFetches++
+		}
+		return original(ctx, spec)
+	}
+	report, err := RunGenericCIGates(context.Background(), ws, base)
+	if err != nil || !report.Pass {
+		t.Fatalf("text=unset markdown rejected: report=%#v err=%v", report, err)
+	}
+	if blobFetches != 0 {
+		t.Fatalf("text=unset markdown entered blob fetch: %d cat-file calls", blobFetches)
+	}
+}
+
+func TestGenericCIGatesUnspecifiedMarkdownRemainsManaged(t *testing.T) {
+	ws, base := genericGateRepo(t, map[string][]byte{
+		"baseline.txt": []byte("before\n"),
+	})
+	commitRawGenericGateBlob(t, ws, "fixture.md", []byte("# one\n# two\n"))
+	commitGenericGateIndex(t, ws, "candidate")
+
+	original := genericGateExecFixedArgv
+	t.Cleanup(func() { genericGateExecFixedArgv = original })
+	var blobFetches int
+	genericGateExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		if containsArg(spec.Argv, "cat-file") {
+			blobFetches++
+		}
+		return original(ctx, spec)
+	}
+	report, err := RunGenericCIGates(context.Background(), ws, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Pass {
+		t.Fatalf("invalid unspecified markdown passed: %#v", report)
+	}
+	if blobFetches == 0 {
+		t.Fatal("unspecified markdown did not enter blob fetch")
+	}
+}
+
+func TestGenericCIGatesFetchesSymlinkBlobAndExcludesGitlink(t *testing.T) {
+	ws, base := genericGateRepo(t, map[string][]byte{
+		".gitattributes": []byte("* text eol=lf\n"),
+		"baseline.txt":   []byte("before\n"),
+	})
+	symlinkOID := commitRawGenericGateBlobWithMode(t, ws, "link.md", []byte("# target\n"), "120000")
+	updateGenericGateIndex(t, ws, "module", "160000", base)
+	commitGenericGateIndex(t, ws, "candidate")
+
+	original := genericGateExecFixedArgv
+	t.Cleanup(func() { genericGateExecFixedArgv = original })
+	var catFileInput string
+	genericGateExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		if containsArg(spec.Argv, "cat-file") {
+			data, err := io.ReadAll(spec.Stdin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			catFileInput = string(data)
+			spec.Stdin = strings.NewReader(catFileInput)
+		}
+		return original(ctx, spec)
+	}
+	report, err := RunGenericCIGates(context.Background(), ws, base)
+	if err != nil || !report.Pass {
+		t.Fatalf("symlink blob rejected: report=%#v err=%v", report, err)
+	}
+	if got := strings.Fields(catFileInput); len(got) != 1 || got[0] != symlinkOID {
+		t.Fatalf("cat-file OIDs=%v want only symlink %s", got, symlinkOID)
+	}
+}
+
+func TestGitBlobOIDsBatchRejectsMissingSelectedPath(t *testing.T) {
+	original := genericGateExecFixedArgv
+	t.Cleanup(func() { genericGateExecFixedArgv = original })
+	genericGateExecFixedArgv = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
+		return ops.ExecResult{ExitCode: 0}, nil
+	}
+
+	_, err := gitBlobOIDsBatch(context.Background(), t.TempDir(), []string{"missing.md"})
+	if err == nil || !strings.Contains(err.Error(), "no object for selected path") {
+		t.Fatalf("missing selected path error=%v", err)
+	}
+}
+
 func TestGenericCIGatesBatchesGitAndSharesBlobs(t *testing.T) {
 	ws, base := genericGateRepo(t, map[string][]byte{
 		".gitattributes": []byte("*.txt text eol=lf\n"),
@@ -184,6 +283,11 @@ func genericGateRepo(t *testing.T, files map[string][]byte) (workspace, base str
 
 func commitRawGenericGateBlob(t *testing.T, workspace, rel string, data []byte) {
 	t.Helper()
+	commitRawGenericGateBlobWithMode(t, workspace, rel, data, "100644")
+}
+
+func commitRawGenericGateBlobWithMode(t *testing.T, workspace, rel string, data []byte, mode string) string {
+	t.Helper()
 	run := func(argv []string, stdin io.Reader) ops.ExecResult {
 		t.Helper()
 		result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
@@ -196,7 +300,19 @@ func commitRawGenericGateBlob(t *testing.T, workspace, rel string, data []byte) 
 		return result
 	}
 	oid := strings.TrimSpace(string(run([]string{"git", "hash-object", "-w", "--stdin"}, bytes.NewReader(data)).Stdout))
-	run([]string{"git", "update-index", "--add", "--cacheinfo", "100644," + oid + "," + rel}, nil)
+	updateGenericGateIndex(t, workspace, rel, mode, oid)
+	return oid
+}
+
+func updateGenericGateIndex(t *testing.T, workspace, rel, mode, oid string) {
+	t.Helper()
+	result, err := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		Allowlist: []string{"git"}, Argv: []string{"git", "update-index", "--add", "--cacheinfo", mode + "," + oid + "," + rel},
+		Dir: workspace, Env: os.Environ(), WorkspaceRoot: workspace,
+	})
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("git update-index: err=%v stderr=%s", err, result.Stderr)
+	}
 }
 
 func commitGenericGateIndex(t *testing.T, workspace, message string) {

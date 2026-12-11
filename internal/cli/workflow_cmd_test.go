@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -274,6 +275,27 @@ func TestWorkflowPrePRReusePrerequisitesUsesLazyBatchedGitLookup(t *testing.T) {
 	}
 }
 
+func TestWorkflowPrePRReusePrerequisitesBoundsDirtyExistingProse(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "docs/large.md", "# Large\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+	writeWorkflowHarnessFile(
+		t, workspace, "docs/large.md",
+		"# Large\n\n"+strings.Repeat("x", workflowReadLimit),
+	)
+
+	err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversize dirty prose read was not bounded: %v", err)
+	}
+}
+
 func TestWorkflowHistoricalReceiptBatchDeduplicatesSameCommit(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
@@ -361,6 +383,145 @@ custom_fields:
 	}
 }
 
+func TestWorkflowHistoricalReceiptBatchBatchesDistinctOwnedPaths(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+
+	const taskCount = 8
+	taskIDs := make([]string, 0, taskCount)
+	ownedByTask := make(map[string][]string, taskCount)
+	files := map[string]string{
+		"go.mod": "module example.invalid/batch-distinct\n\ngo 1.24.0\n",
+	}
+	for i := range taskCount {
+		taskID := fmt.Sprintf("248.%03d-T", i+1)
+		ownedPath := fmt.Sprintf("internal/owned/task%02d.go", i+1)
+		taskIDs = append(taskIDs, taskID)
+		ownedByTask[taskID] = []string{ownedPath}
+		files[ownedPath] = fmt.Sprintf("package owned\n\nconst Task%02d = false\n", i+1)
+		files[".backlogit/queue/"+taskID+".md"] = workflowReceiptLineageTaskWithPaths(taskID, ownedByTask[taskID])
+	}
+	var manifestItems strings.Builder
+	for _, taskID := range taskIDs {
+		fmt.Fprintf(&manifestItems, "    - %s\n", taskID)
+	}
+	files[".backlogit/queue/248-S.md"] = `---
+id: 248-S
+artifact_type: shipment
+status: active
+custom_fields:
+  items:
+` + manifestItems.String() + "---\n"
+	for rel, content := range files {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "distinct same-commit fixture")
+	receiptHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	for _, taskID := range taskIDs {
+		writeWorkflowLineageReceiptsForPaths(
+			t, workspace, taskID, receiptHead, ownedByTask[taskID],
+		)
+	}
+
+	fixCommits := make(map[string]string, taskCount)
+	for i, taskID := range taskIDs {
+		ownedPath := ownedByTask[taskID][0]
+		writeWorkflowHarnessFile(
+			t, workspace, ownedPath,
+			fmt.Sprintf("package owned\n\nconst Task%02d = true\n", i+1),
+		)
+		mustWorkflowGit(t, workspace, "add", ownedPath)
+		mustWorkflowGit(t, workspace, "commit", "-qm", "fix: distinct task "+taskID)
+		fixCommits[ownedPath] = mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	}
+	candidateHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	review := ops.ReviewCycleReceipt{
+		SchemaVersion: ops.ReviewCycleReceiptSchemaVersion,
+		ShipmentID:    "248-S", SubjectID: "248-F", BaseOID: receiptHead,
+		Cycle1HeadOID:       receiptHead,
+		DistinctModelRoutes: ops.MinAdversarialDistinctModels,
+		FixCommits:          make([]string, 0, len(fixCommits)),
+	}
+	for _, taskID := range taskIDs {
+		review.FixCommits = append(review.FixCommits, fixCommits[ownedByTask[taskID][0]])
+	}
+	if _, err := ops.WriteReviewCycleReceipt(
+		context.Background(), workspace, review.ShipmentID, review,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	original := workflowExecFixedArgv
+	gitCalls := 0
+	revListCalls := 0
+	lineageLogCalls := 0
+	workflowExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		if len(spec.Argv) > 0 && spec.Argv[0] == "git" {
+			gitCalls++
+		}
+		if slices.Contains(spec.Argv, "rev-list") {
+			revListCalls++
+		}
+		if slices.Contains(spec.Argv, "log") &&
+			slices.Contains(spec.Argv, "--format=%x00GSDLINEAGE%x00%H%x00%P%x00") {
+			lineageLogCalls++
+		}
+		return original(ctx, spec)
+	}
+	t.Cleanup(func() { workflowExecFixedArgv = original })
+
+	batch, err := newWorkflowHistoricalVerificationBatch(
+		context.Background(), workspace, "248-S", candidateHead, taskIDs, false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revListCalls != 0 {
+		t.Fatalf("Phase C used %d per-path rev-list calls", revListCalls)
+	}
+	if lineageLogCalls != 1 {
+		t.Fatalf("Phase C used %d batched lineage log calls, want 1", lineageLogCalls)
+	}
+	for _, taskID := range taskIDs {
+		ownedPath := ownedByTask[taskID][0]
+		key := workflowHistoricalKey(receiptHead, candidateHead, ownedPath)
+		commits, ok := batch.lineages[key]
+		if !ok {
+			t.Fatalf("lineage cache missing %s", ownedPath)
+		}
+		if !slices.Equal(commits, []string{fixCommits[ownedPath]}) {
+			t.Fatalf("lineage %s = %v, want %s", ownedPath, commits, fixCommits[ownedPath])
+		}
+		if parents := batch.parents[fixCommits[ownedPath]]; len(parents) != 2 {
+			t.Fatalf("parent metadata for %s = %v", ownedPath, parents)
+		}
+		if changed := batch.changed[fixCommits[ownedPath]]; !slices.Equal(changed, []string{ownedPath}) {
+			t.Fatalf("changed paths for %s = %v", ownedPath, changed)
+		}
+	}
+
+	preparedCalls := gitCalls
+	for _, taskID := range taskIDs {
+		ownedPath := ownedByTask[taskID][0]
+		request := workflowSharedFileReceiptLineageRequest{
+			Workspace: workspace, ShipmentID: "248-S", TaskID: taskID,
+			CandidateHeadSHA: candidateHead, Receipt: batch.taskReceipts[taskID],
+			ActiveShipmentTasks: taskIDs, Batch: batch,
+		}
+		if err := verifyWorkflowReceiptPathLineage(
+			context.Background(), request, []string{ownedPath},
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if gitCalls != preparedCalls {
+		t.Fatalf("batched consumers spawned %d fallback Git calls", gitCalls-preparedCalls)
+	}
+}
+
 func TestWorkflowGitBlobBatchFailsClosedAndHonorsCancellation(t *testing.T) {
 	const oid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	original := workflowExecFixedArgv
@@ -431,6 +592,31 @@ func TestWorkflowGitBlobBatchFailsClosedAndHonorsCancellation(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("AggregateRetainedLimit", func(t *testing.T) {
+		workflowExecFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+			var stdout bytes.Buffer
+			input, err := io.ReadAll(spec.Stdin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, rawOID := range bytes.Fields(input) {
+				blob := bytes.Repeat([]byte{'x'}, 32<<10)
+				fmt.Fprintf(&stdout, "%s blob %d\n", rawOID, len(blob))
+				stdout.Write(blob)
+				stdout.WriteByte('\n')
+			}
+			return ops.ExecResult{Stdout: stdout.Bytes()}, nil
+		}
+		oids := make([]string, 0, 513)
+		for i := range 513 {
+			oids = append(oids, fmt.Sprintf("%040x", i+1))
+		}
+		_, err := workflowReadGitBlobsByOID(context.Background(), t.TempDir(), oids)
+		if err == nil || !strings.Contains(err.Error(), "aggregate") {
+			t.Fatalf("aggregate blob retention limit was not enforced: %v", err)
+		}
+	})
 
 	t.Run("Cancellation", func(t *testing.T) {
 		workflowExecFixedArgv = original
@@ -508,6 +694,14 @@ custom_fields:
 }
 
 func workflowReceiptLineageTask(taskID string) string {
+	return workflowReceiptLineageTaskWithPaths(taskID, []string{"internal/shared/owned.go"})
+}
+
+func workflowReceiptLineageTaskWithPaths(taskID string, owned []string) string {
+	var paths strings.Builder
+	for _, rel := range owned {
+		fmt.Fprintf(&paths, "- %s\n", rel)
+	}
 	return `---
 id: ` + taskID + `
 artifact_type: task
@@ -516,13 +710,20 @@ status: active
 
 ## File Budget
 
-- internal/shared/owned.go
-`
+` + paths.String()
 }
 
 func writeWorkflowLineageReceipts(t *testing.T, workspace, taskID, head string) {
 	t.Helper()
-	owned := []string{"internal/shared/owned.go"}
+	writeWorkflowLineageReceiptsForPaths(
+		t, workspace, taskID, head, []string{"internal/shared/owned.go"},
+	)
+}
+
+func writeWorkflowLineageReceiptsForPaths(
+	t *testing.T, workspace, taskID, head string, owned []string,
+) {
+	t.Helper()
 	digest, err := computeOwnedPathsDigest(workspace, head, owned)
 	if err != nil {
 		t.Fatal(err)

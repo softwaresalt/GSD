@@ -477,8 +477,19 @@ func TestART02LanguageAgnosticBudgetPairing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(got.Passengers) != 3 || len(got.Luggage) != 6 {
-				t.Fatalf("paired classification = %d passengers/%d luggage, want 3/6: %+v", len(got.Passengers), len(got.Luggage), got)
+			if len(got.Passengers) != 4 || len(got.Luggage) != 5 {
+				t.Fatalf("paired classification = %d passengers/%d luggage, want 4/5: %+v", len(got.Passengers), len(got.Luggage), got)
+			}
+			templateIsPassenger := false
+			for _, passenger := range got.Passengers {
+				templateIsPassenger = templateIsPassenger || passenger == "templates/agents/reviewer.agent.md.tmpl"
+			}
+			mirrorIsLuggage := false
+			for _, luggage := range got.Luggage {
+				mirrorIsLuggage = mirrorIsLuggage || luggage == ".github/agents/reviewer.agent.md"
+			}
+			if !templateIsPassenger || !mirrorIsLuggage {
+				t.Fatalf("template/mirror pairing must keep template as passenger and mirror as luggage: %+v", got)
 			}
 
 			unpaired := []string{
@@ -518,11 +529,9 @@ func TestART02WidthUsesPassengersAcrossLanguages(t *testing.T) {
 				t.Fatal(err)
 			}
 			second := "pkg/second" + tc.extension
-			third := "pkg/third" + tc.extension
 			paired := []string{
 				"`" + tc.primaryOne + "`", "`" + tc.testOne + "`",
 				"`" + second + "`", "`" + art02ColocatedTestCandidates(profile, second)[0] + "`",
-				"`" + third + "`", "`" + art02ColocatedTestCandidates(profile, third)[0] + "`",
 				"`templates/agents/reviewer.agent.md.tmpl`",
 				"`.github/agents/reviewer.agent.md`",
 				"`.gsd/harness-manifest.yaml`",
@@ -588,6 +597,23 @@ func TestART02BudgetProfileFailsClosed(t *testing.T) {
 		rel := writeArt02Task(t, root, art02Task{id: "200.071-T"})
 		requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "workspace profile", rel)
 	})
+	t.Run("unsupported language", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			primary   string
+			secondary []string
+		}{
+			{name: "primary", primary: "brainfuck"},
+			{name: "secondary", primary: "go", secondary: []string{"brainfuck"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := newArt02Workspace(t)
+				writeART02Profile(t, root, tc.primary, tc.secondary...)
+				rel := writeArt02Task(t, root, art02Task{id: "200.072-T"})
+				requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "not supported", rel)
+			})
+		}
+	})
 }
 
 func TestValidateART02BudgetCompletenessUnionAndCutoff(t *testing.T) {
@@ -622,10 +648,14 @@ func TestValidateART02BudgetCompletenessUnionAndCutoff(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, filepath.FromSlash(archiveRel))); err != nil {
 		t.Fatal(err)
 	}
-	writeArt02File(t, root, ".backlogit/archive/200.081-T.md", string(raw))
+	archivedDone := strings.Replace(string(raw), "status: queued", "status: done", 1)
+	writeArt02File(t, root, ".backlogit/archive/200.081-T.md", archivedDone)
 	if hasArt02Finding(DetectART02(detectors.NewDetectorContext(root)), "missing colocated test", primary) {
 		t.Fatalf("archive-resident done sibling must satisfy the feature union")
 	}
+	writeArt02File(t, root, ".backlogit/archive/200.081-T.md", strings.Replace(archivedDone, "status: done", "status: queued", 1))
+	requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "missing colocated test", primary)
+	writeArt02File(t, root, ".backlogit/archive/200.081-T.md", archivedDone)
 
 	archiveShipmentRel := ".backlogit/archive/201.001-T.md"
 	writeArt02File(t, root, archiveShipmentRel, (art02Task{
@@ -651,6 +681,36 @@ func TestValidateART02BudgetCompletenessUnionAndCutoff(t *testing.T) {
 	forcedRel := art02QueueDir + "/200.083-T.md"
 	writeArt02File(t, root, forcedRel, forcedBody)
 	requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "missing colocated test", forcedRel)
+}
+
+func TestART02BudgetUnionRequiresEligibleTaskResidency(t *testing.T) {
+	target := parseART02Item((art02Task{id: "200.080-T", status: "active", budget: []string{"`internal/alpha/thing.go`"}}).render())
+	target.InQueue = true
+	for _, tc := range []struct {
+		name      string
+		inQueue   bool
+		status    string
+		wantUsage bool
+	}{
+		{name: "queue queued", inQueue: true, status: "queued", wantUsage: true},
+		{name: "queue active", inQueue: true, status: "active", wantUsage: true},
+		{name: "queue done", inQueue: true, status: "done", wantUsage: false},
+		{name: "archive done", inQueue: false, status: "done", wantUsage: true},
+		{name: "archive queued", inQueue: false, status: "queued", wantUsage: false},
+		{name: "archive active", inQueue: false, status: "active", wantUsage: false},
+		{name: "archive noncanonical done", inQueue: false, status: "Done", wantUsage: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			supplier := parseART02Item((art02Task{
+				id: "200.081-T", status: tc.status, budget: []string{"`internal/alpha/thing_test.go`"},
+			}).render())
+			supplier.InQueue = tc.inQueue
+			union := art02BudgetUnion(target, []art02Item{target, supplier})
+			if got := union["internal/alpha/thing_test.go"]; got != tc.wantUsage {
+				t.Fatalf("companion supplied = %v, want %v for residency/status %v/%q", got, tc.wantUsage, tc.inQueue, tc.status)
+			}
+		})
+	}
 }
 
 func TestValidateART02BudgetCompletenessRefusesSymlinkTest(t *testing.T) {
