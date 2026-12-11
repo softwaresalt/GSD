@@ -2,6 +2,7 @@ package gates
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,7 +10,21 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
+
+func leafDiffTestCommand(t *testing.T, timeout time.Duration, name string, args ...string) (*exec.Cmd, context.CancelFunc) {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok {
+		if remaining := time.Until(deadline); remaining < timeout {
+			timeout = remaining
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 5 * time.Second
+	return cmd, cancel
+}
 
 func TestLeafDiff_ParentClaimWritesBeforeSnapshotCauseZeroFalseHalts(t *testing.T) {
 	dir := wtRepo(t)
@@ -262,7 +277,8 @@ func TestLeafDiff_CLIRoundTrip(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	build := exec.Command("go", "build", "-o", bin, "../../cmd/gsd")
+	build, cancelBuild := leafDiffTestCommand(t, 2*time.Minute, "go", "build", "-o", bin, "../../cmd/gsd")
+	defer cancelBuild()
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build CLI: %v %s", err, out)
 	}
@@ -272,7 +288,8 @@ func TestLeafDiff_CLIRoundTrip(t *testing.T) {
 	cfWrite(t, dir, ".backlogit/hooks_queue.jsonl", "{\"event\":\"claim\"}\n")
 	run := func(args ...string) (int, []byte) {
 		t.Helper()
-		cmd := exec.Command(bin, args...)
+		cmd, cancel := leafDiffTestCommand(t, 30*time.Second, bin, args...)
+		defer cancel()
 		var out bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &out
 		err := cmd.Run()

@@ -1,6 +1,7 @@
 package gates
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -17,6 +18,19 @@ import (
 )
 
 const engineProbeHelperEnv = "GSD_ENGINE_PROBE_HELPER"
+
+func engineRegistryTestCommand(t *testing.T, timeout time.Duration, name string, args ...string) (*exec.Cmd, context.CancelFunc) {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok {
+		if remaining := time.Until(deadline); remaining < timeout {
+			timeout = remaining
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 5 * time.Second
+	return cmd, cancel
+}
 
 // TestMain lets the test binary double as a fake backlogit executable so the
 // CLI probe is exercised without requiring a real backlogit install.
@@ -1023,7 +1037,8 @@ func TestEngineRegistryRegistryOnlyDiscovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command(self)
+			cmd, cancel := engineRegistryTestCommand(t, 30*time.Second, self)
+			defer cancel()
 			cmd.Dir = cwd
 			cmd.Env = append(os.Environ(), engineProbeHelperEnv+"=workspace-discovery")
 			out, err := cmd.Output()
