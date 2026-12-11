@@ -1201,6 +1201,258 @@ func installedReader(workspacePath string, readers []installedArtifactReader) in
 	}
 }
 
+func checkInstalledAgentFrontmatter(workspacePath string, readInstalled installedArtifactReader) []string {
+	var errs []string
+	agentDirs := []struct {
+		path string
+		rel  string
+	}{
+		{path: filepath.Join(workspacePath, ".github", "agents"), rel: ".github/agents"},
+		{path: filepath.Join(workspacePath, ".github", "agents", "subagents"), rel: ".github/agents/subagents"},
+	}
+	for _, dir := range agentDirs {
+		entries, err := os.ReadDir(dir.path)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, fmt.Sprintf("%s: unable to scan agent definitions: %v", dir.rel, err))
+			}
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".agent.md") {
+				continue
+			}
+			rel := path.Join(dir.rel, entry.Name())
+			raw, missing, err := readInstalled(rel)
+			if err != nil {
+				if !missing && !errors.Is(err, os.ErrNotExist) {
+					errs = append(errs, fmt.Sprintf("%s: unable to read installed agent: %v", rel, err))
+				}
+				continue
+			}
+			if missing {
+				continue
+			}
+			parsed := frontmatter.ParseFrontmatter(raw, frontmatter.ModeInstalled)
+			findings, checkErr := frontmatter.CheckAgent(parsed, frontmatter.AgentProfileFor(rel), frontmatter.ModeInstalled)
+			if checkErr != nil {
+				errs = append(errs, fmt.Sprintf("%s: agent frontmatter check failed: %v", rel, checkErr))
+				continue
+			}
+			for _, finding := range findings {
+				if !finding.Informational {
+					errs = append(errs, fmt.Sprintf("%s: %s %s", rel, finding.Code, finding.Key))
+				}
+			}
+		}
+	}
+	return errs
+}
+
+func markdownSection(text, heading string) (string, bool) {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	headingLevel, headingText, ok := markdownATXHeading(heading)
+	if !ok {
+		return "", false
+	}
+	start := -1
+	var section []string
+	var fenceChar byte
+	fenceLength := 0
+	for i, line := range lines {
+		if fenceChar != 0 {
+			if markdownFenceClose(line, fenceChar, fenceLength) {
+				fenceChar = 0
+				fenceLength = 0
+			}
+			continue
+		}
+		if char, length, ok := markdownFenceOpen(line); ok {
+			fenceChar = char
+			fenceLength = length
+			continue
+		}
+
+		level, title, isHeading := markdownATXHeading(line)
+		if start < 0 {
+			if isHeading && level == headingLevel && title == headingText {
+				start = i + 1
+			}
+			continue
+		}
+		if isHeading && level <= headingLevel {
+			break
+		}
+		if markdownIndentedCode(line) {
+			continue
+		}
+		section = append(section, line)
+	}
+	if start < 0 {
+		return "", false
+	}
+	return strings.Join(section, "\n"), true
+}
+
+func markdownATXHeading(line string) (int, string, bool) {
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 || indent >= len(line) || line[indent] != '#' {
+		return 0, "", false
+	}
+	endHashes := indent
+	for endHashes < len(line) && line[endHashes] == '#' {
+		endHashes++
+	}
+	level := endHashes - indent
+	if level < 1 || level > 6 || endHashes < len(line) && line[endHashes] != ' ' && line[endHashes] != '\t' {
+		return 0, "", false
+	}
+	title := strings.TrimSpace(line[endHashes:])
+	if title != "" {
+		closing := len(title)
+		for closing > 0 && title[closing-1] == '#' {
+			closing--
+		}
+		if closing < len(title) && closing > 0 && (title[closing-1] == ' ' || title[closing-1] == '\t') {
+			title = strings.TrimSpace(title[:closing])
+		}
+	}
+	return level, title, true
+}
+
+func markdownFenceOpen(line string) (byte, int, bool) {
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 || indent >= len(line) || line[indent] != '`' && line[indent] != '~' {
+		return 0, 0, false
+	}
+	char := line[indent]
+	end := indent
+	for end < len(line) && line[end] == char {
+		end++
+	}
+	length := end - indent
+	if length < 3 || char == '`' && strings.Contains(line[end:], "`") {
+		return 0, 0, false
+	}
+	return char, length, true
+}
+
+func markdownFenceClose(line string, char byte, openingLength int) bool {
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 || indent >= len(line) || line[indent] != char {
+		return false
+	}
+	end := indent
+	for end < len(line) && line[end] == char {
+		end++
+	}
+	return end-indent >= openingLength && strings.TrimSpace(line[end:]) == ""
+}
+
+func markdownIndentedCode(line string) bool {
+	if strings.HasPrefix(line, "\t") {
+		return true
+	}
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' {
+		indent++
+	}
+	return indent >= 4
+}
+
+func adversarialDepthSectionErrors(raw []byte, heading string) []string {
+	section, found := markdownSection(string(raw), heading)
+	if !found {
+		return []string{fmt.Sprintf("missing anchored section %q", heading)}
+	}
+	normalized := strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(section, "`", "")), " "))
+	sentences := strings.FieldsFunc(normalized, func(r rune) bool { return r == '.' || r == ';' || r == '\n' })
+	leafOnly := false
+	antiRecursion := false
+	for _, sentence := range sentences {
+		if strings.Contains(sentence, "dispatch only") &&
+			strings.Contains(sentence, "subagent_depth: 0") &&
+			strings.Contains(sentence, "leaf") {
+			leafOnly = true
+		}
+		if strings.Contains(sentence, "recursive") &&
+			strings.Contains(sentence, "adversarial review") &&
+			strings.Contains(sentence, "prohibit") {
+			antiRecursion = true
+		}
+	}
+	var errs []string
+	if !leafOnly {
+		errs = append(errs, fmt.Sprintf("section %q missing affirmative leaf-only dispatch contract", heading))
+	}
+	if !antiRecursion {
+		errs = append(errs, fmt.Sprintf("section %q missing affirmative anti-recursion contract", heading))
+	}
+	contradictions := []*regexp.Regexp{
+		regexp.MustCompile(`\bnot\s+(?:a\s+)?(?:explicitly\s+)?prohibit(?:ed|ion)?\b`),
+		regexp.MustCompile(`\b(?:recursive|recursion|adversarial review|non-leaf)[^.;]{0,160}\b(?:allowed|permitted|supported|optional)\b`),
+		regexp.MustCompile(`\b(?:allow|permit|support)[^.;]{0,120}\b(?:recursive|recursion|non-leaf|delegate|delegation)\b`),
+		regexp.MustCompile(`\bdelegat(?:e|ion|ing)\b[^.;]{0,80}\b(?:allowed|permitted|supported)\b`),
+		regexp.MustCompile(`\b(?:may|can|must|should)\s+(?:recursively\s+)?(?:delegate|spawn\s+(?:an?\s+)?non-leaf|spawn\s+adversarial review)\b`),
+		regexp.MustCompile(`\bdispatch\s+(?:any|all|non-leaf)\b`),
+	}
+	for _, contradiction := range contradictions {
+		if contradiction.MatchString(normalized) {
+			errs = append(errs, fmt.Sprintf("section %q contains contradictory anti-recursion language %q", heading, contradiction.FindString(normalized)))
+		}
+	}
+	return errs
+}
+
+func checkAdversarialReviewDepthGuard(readInstalled installedArtifactReader) map[string]any {
+	const rel = ".github/agents/subagents/adversarial-review.agent.md"
+	raw, missing, err := readInstalled(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]any{"path": rel, "ok": true, "status": "not_installed", "errors": []string{}}
+		}
+		return map[string]any{
+			"path": rel, "ok": false, "status": "read_error",
+			"errors": []string{fmt.Sprintf("failed closed while reading adversarial review agent: %v", err)},
+		}
+	}
+	if missing {
+		return map[string]any{"path": rel, "ok": true, "status": "not_installed", "errors": []string{}}
+	}
+
+	var errs []string
+	parsed := frontmatter.ParseFrontmatter(raw, frontmatter.ModeInstalled)
+	if parsed.Error != nil {
+		errs = append(errs, parsed.Error.Message)
+	} else {
+		depth, ok := parsed.Data["subagent_depth"].(int)
+		if !ok {
+			if depth64, ok64 := parsed.Data["subagent_depth"].(int64); ok64 && depth64 == 1 {
+				depth, ok = 1, true
+			}
+		}
+		if !ok || depth != 1 {
+			errs = append(errs, fmt.Sprintf("subagent_depth must be the integer 1, got %T(%v)", parsed.Data["subagent_depth"], parsed.Data["subagent_depth"]))
+		}
+	}
+	for _, heading := range []string{
+		"## Subagent Depth",
+		"### Phase 2: Mandatory Parallel Dispatch",
+	} {
+		errs = append(errs, adversarialDepthSectionErrors(raw, heading)...)
+	}
+	return map[string]any{"path": rel, "ok": len(errs) == 0, "status": "validated", "errors": errs}
+}
+
 // hasDotDotComponent rejects ".." segments that IsLocal tolerates when they stay inside the root.
 func hasDotDotComponent(native string) bool {
 	for _, part := range strings.FieldsFunc(native, func(r rune) bool { return r == '/' || r == filepath.Separator }) {
@@ -2551,25 +2803,7 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	}
 
 	// Frontmatter conformity check
-	var fmErrors []string
-	agentsDir := filepath.Join(wsAbs, ".github", "agents")
-	if entries, err := os.ReadDir(agentsDir); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".agent.md") {
-				raw, _, err := readInstalled(".github/agents/" + e.Name())
-				if err != nil {
-					continue
-				}
-				parsed := frontmatter.ParseFrontmatter(raw, frontmatter.ModeInstalled)
-				findings, _ := frontmatter.CheckAgent(parsed, frontmatter.AgentProfileFor(".github/agents/"+e.Name()), frontmatter.ModeInstalled)
-				for _, fe := range findings {
-					if !fe.Informational {
-						fmErrors = append(fmErrors, fmt.Sprintf("%s: %s %s", ".github/agents/"+e.Name(), fe.Code, fe.Key))
-					}
-				}
-			}
-		}
-	}
+	fmErrors := checkInstalledAgentFrontmatter(wsAbs, readInstalled)
 	skillsDir := filepath.Join(wsAbs, ".github", "skills")
 	if entries, err := os.ReadDir(skillsDir); err == nil {
 		for _, e := range entries {
@@ -2590,6 +2824,7 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 		"ok":     len(fmErrors) == 0,
 		"errors": fmErrors,
 	}
+	targetedChecks["adversarial_review_depth_guard"] = checkAdversarialReviewDepthGuard(readInstalled)
 
 	checkCopilotCodeReviewInstruction(report, wsAbs, manifest, homeAbs, readInstalled)
 	checkCapabilityPackEnforcement(report, wsAbs, manifest, config, readInstalled)

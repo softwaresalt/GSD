@@ -6,9 +6,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/softwaresalt/GSD/internal/frontmatter"
 	"github.com/softwaresalt/GSD/internal/ops"
 )
 
@@ -24,6 +26,190 @@ func TestLeanDynamicReviewContract(t *testing.T) {
 	leanReviewParallelFixContract(t, root)
 	leanReview251SDefectContract(t, root)
 	leanReview253SRemediationContract(t, root)
+	leanReviewAdversarialDepthContract(t, root)
+}
+
+func leanReviewAdversarialDepthContract(t *testing.T, root string) {
+	t.Helper()
+	for _, rel := range []string{
+		"templates/agents/adversarial-review.agent.md.tmpl",
+		".github/agents/subagents/adversarial-review.agent.md",
+	} {
+		raw := []byte(wave4Read(t, root, rel))
+		mode := frontmatter.ModeInstalled
+		if strings.HasSuffix(rel, ".tmpl") {
+			mode = frontmatter.ModeTemplate
+		}
+		parsed := frontmatter.ParseFrontmatter(raw, mode)
+		if parsed.Error != nil {
+			t.Fatalf("%s: %s frontmatter parse failed: %s", leanReviewMarker, rel, parsed.Error.Message)
+		}
+		depth, ok := parsed.Data["subagent_depth"].(int)
+		if !ok || depth != 1 {
+			t.Errorf("%s: %s must declare integer subagent_depth: 1, got %T(%v)", leanReviewMarker, rel, parsed.Data["subagent_depth"], parsed.Data["subagent_depth"])
+		}
+		for _, heading := range []string{
+			"### Phase 2: Mandatory Parallel Dispatch",
+			"## Subagent Depth",
+		} {
+			section, found := leanReviewMarkdownSection(string(raw), heading)
+			if !found {
+				t.Errorf("%s: %s missing anchored section %q", leanReviewMarker, rel, heading)
+				continue
+			}
+			for _, finding := range leanReviewContractErrors(section) {
+				t.Errorf("%s: %s section %q %s", leanReviewMarker, rel, heading, finding)
+			}
+		}
+	}
+}
+
+func leanReviewMarkdownSection(text, heading string) (string, bool) {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	headingLevel, headingText, ok := leanReviewATXHeading(heading)
+	if !ok {
+		return "", false
+	}
+	start := -1
+	var section []string
+	var fenceChar byte
+	fenceLength := 0
+	for i, line := range lines {
+		if fenceChar != 0 {
+			if leanReviewFenceClose(line, fenceChar, fenceLength) {
+				fenceChar = 0
+				fenceLength = 0
+			}
+			continue
+		}
+		if char, length, ok := leanReviewFenceOpen(line); ok {
+			fenceChar = char
+			fenceLength = length
+			continue
+		}
+
+		level, title, isHeading := leanReviewATXHeading(line)
+		if start < 0 {
+			if isHeading && level == headingLevel && title == headingText {
+				start = i + 1
+			}
+			continue
+		}
+		if isHeading && level <= headingLevel {
+			break
+		}
+		if leanReviewIndentedCode(line) {
+			continue
+		}
+		section = append(section, line)
+	}
+	if start < 0 {
+		return "", false
+	}
+	return strings.Join(section, "\n"), true
+}
+
+func leanReviewATXHeading(line string) (int, string, bool) {
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 || indent >= len(line) || line[indent] != '#' {
+		return 0, "", false
+	}
+	endHashes := indent
+	for endHashes < len(line) && line[endHashes] == '#' {
+		endHashes++
+	}
+	level := endHashes - indent
+	if level < 1 || level > 6 || endHashes < len(line) && line[endHashes] != ' ' && line[endHashes] != '\t' {
+		return 0, "", false
+	}
+	title := strings.TrimSpace(line[endHashes:])
+	if closing := strings.TrimRight(title, "#"); len(closing) < len(title) && closing != "" &&
+		(closing[len(closing)-1] == ' ' || closing[len(closing)-1] == '\t') {
+		title = strings.TrimSpace(closing)
+	}
+	return level, title, true
+}
+
+func leanReviewFenceOpen(line string) (byte, int, bool) {
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 || indent >= len(line) || line[indent] != '`' && line[indent] != '~' {
+		return 0, 0, false
+	}
+	char := line[indent]
+	end := indent
+	for end < len(line) && line[end] == char {
+		end++
+	}
+	length := end - indent
+	if length < 3 || char == '`' && strings.Contains(line[end:], "`") {
+		return 0, 0, false
+	}
+	return char, length, true
+}
+
+func leanReviewFenceClose(line string, char byte, openingLength int) bool {
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 || indent >= len(line) || line[indent] != char {
+		return false
+	}
+	end := indent
+	for end < len(line) && line[end] == char {
+		end++
+	}
+	return end-indent >= openingLength && strings.TrimSpace(line[end:]) == ""
+}
+
+func leanReviewIndentedCode(line string) bool {
+	if strings.HasPrefix(line, "\t") {
+		return true
+	}
+	return len(line)-len(strings.TrimLeft(line, " ")) >= 4
+}
+
+func leanReviewContractErrors(section string) []string {
+	normalized := strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(section, "`", "")), " "))
+	leafOnly := false
+	antiRecursion := false
+	for _, sentence := range strings.FieldsFunc(normalized, func(r rune) bool { return r == '.' || r == ';' || r == '\n' }) {
+		leafOnly = leafOnly ||
+			strings.Contains(sentence, "dispatch only") &&
+				strings.Contains(sentence, "subagent_depth: 0") &&
+				strings.Contains(sentence, "leaf")
+		antiRecursion = antiRecursion ||
+			strings.Contains(sentence, "recursive") &&
+				strings.Contains(sentence, "adversarial review") &&
+				strings.Contains(sentence, "prohibit")
+	}
+	var errs []string
+	if !leafOnly {
+		errs = append(errs, "missing affirmative leaf-only dispatch contract")
+	}
+	if !antiRecursion {
+		errs = append(errs, "missing affirmative anti-recursion contract")
+	}
+	contradictions := []*regexp.Regexp{
+		regexp.MustCompile(`\bnot\s+(?:a\s+)?(?:explicitly\s+)?prohibit(?:ed|ion)?\b`),
+		regexp.MustCompile(`\b(?:recursive|recursion|adversarial review|non-leaf)[^.;]{0,160}\b(?:allowed|permitted|supported|optional)\b`),
+		regexp.MustCompile(`\b(?:allow|permit|support)[^.;]{0,120}\b(?:recursive|recursion|non-leaf|delegate|delegation)\b`),
+		regexp.MustCompile(`\bdelegat(?:e|ion|ing)\b[^.;]{0,80}\b(?:allowed|permitted|supported)\b`),
+		regexp.MustCompile(`\b(?:may|can|must|should)\s+(?:recursively\s+)?(?:delegate|spawn\s+(?:an?\s+)?non-leaf|spawn\s+adversarial review)\b`),
+		regexp.MustCompile(`\bdispatch\s+(?:any|all|non-leaf)\b`),
+	}
+	for _, contradiction := range contradictions {
+		if contradiction.MatchString(normalized) {
+			errs = append(errs, "contains contradictory anti-recursion language "+strconv.Quote(contradiction.FindString(normalized)))
+		}
+	}
+	return errs
 }
 
 func leanReviewLanguageAndPersonaContract(t *testing.T, root string) {

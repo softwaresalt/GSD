@@ -268,6 +268,284 @@ func TestVerifyWorkspaceOnRepository(t *testing.T) {
 	}
 }
 
+func TestAdversarialReviewDepthGuard(t *testing.T) {
+	const validContract = `Maximum 1 hop: dispatch only ` + "`subagent_depth: 0`" + ` leaf persona subagents; they MUST NOT delegate.
+Recursive spawning of ` + "`Adversarial Review`" + ` and spawning any non-leaf coordinator/orchestrator are prohibited.`
+
+	makeWorkspace := func(t *testing.T, frontmatterLine, subagentSection, phase2Section string) string {
+		t.Helper()
+		ws := t.TempDir()
+		rel := filepath.Join(".github", "agents", "subagents", "adversarial-review.agent.md")
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(ws, rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		raw := "---\nname: Adversarial Review\n" + frontmatterLine + "\n---\n\n# Adversarial Review\n\n### Phase 2: Mandatory Parallel Dispatch\n\n" +
+			phase2Section + "\n\n## Subagent Depth\n\n" + subagentSection + "\n"
+		if err := os.WriteFile(filepath.Join(ws, rel), []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return ws
+	}
+	runGuard := func(t *testing.T, ws string) map[string]any {
+		t.Helper()
+		return checkAdversarialReviewDepthGuard(installedReader(ws, nil))
+	}
+
+	t.Run("pass", func(t *testing.T) {
+		check := runGuard(t, makeWorkspace(t, "subagent_depth: 1", validContract, validContract))
+		if check["ok"] != true {
+			t.Fatalf("valid depth guard failed: %v", check)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		depth string
+	}{
+		{"depth two", "subagent_depth: 2"},
+		{"depth zero", "subagent_depth: 0"},
+		{"string depth", `subagent_depth: "1"`},
+		{"float depth", "subagent_depth: 1.0"},
+		{"boolean depth", "subagent_depth: true"},
+		{"missing depth", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := runGuard(t, makeWorkspace(t, tc.depth, validContract, validContract))
+			if check["ok"] != false {
+				t.Fatalf("invalid depth unexpectedly passed: %v", check)
+			}
+		})
+	}
+
+	t.Run("requires anchored guard in both sections", func(t *testing.T) {
+		for _, sections := range [][2]string{
+			{"Dispatch only `subagent_depth: 0` leaf persona subagents.", validContract},
+			{validContract, "Dispatch only `subagent_depth: 0` leaf persona subagents."},
+			{"", ""},
+		} {
+			check := runGuard(t, makeWorkspace(t, "subagent_depth: 1", sections[0], sections[1]))
+			if check["ok"] != false {
+				t.Fatalf("unanchored/missing anti-recursion contract passed: %v", check)
+			}
+		}
+	})
+
+	t.Run("unanchored phrases do not satisfy guard", func(t *testing.T) {
+		ws := makeWorkspace(t, "subagent_depth: 1", "Depth one only.", "Fan out.")
+		path := filepath.Join(ws, ".github", "agents", "subagents", "adversarial-review.agent.md")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, []byte("\n## Later\n\n"+validContract+"\n")...)
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if check := runGuard(t, ws); check["ok"] != false {
+			t.Fatalf("phrases outside guarded sections passed: %v", check)
+		}
+	})
+
+	t.Run("rejects contradictory recursion semantics", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			contract string
+		}{
+			{
+				name: "not prohibited",
+				contract: "Dispatch only `subagent_depth: 0` leaf persona subagents.\n" +
+					"Recursive spawning of `Adversarial Review` is not prohibited.",
+			},
+			{
+				name: "recursion allowed",
+				contract: "Dispatch only `subagent_depth: 0` leaf persona subagents.\n" +
+					"Recursive spawning of `Adversarial Review` is prohibited but also allowed in recovery.",
+			},
+			{
+				name: "delegation permitted",
+				contract: "Dispatch only `subagent_depth: 0` leaf persona subagents.\n" +
+					"Recursive spawning of `Adversarial Review` is prohibited. Delegation may be permitted.",
+			},
+			{
+				name: "terms split across clauses",
+				contract: "Dispatch only leaf persona subagents. The required value is `subagent_depth: 0`.\n" +
+					"Recursive spawning of `Adversarial Review` is prohibited.",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				check := runGuard(t, makeWorkspace(t, "subagent_depth: 1", tc.contract, tc.contract))
+				if check["ok"] != false {
+					t.Fatalf("contradictory or non-affirmative contract passed: %v", check)
+				}
+			})
+		}
+	})
+
+	t.Run("contract scanning excludes code", func(t *testing.T) {
+		for _, prefix := range []string{
+			"```markdown\n" + validContract + "\n```\n",
+			"~~~~markdown\n" + validContract + "\n~~~~\n",
+			"\t" + strings.ReplaceAll(validContract, "\n", "\n\t") + "\n",
+			"    " + strings.ReplaceAll(validContract, "\n", "\n    ") + "\n",
+		} {
+			contract := prefix + "No executable contract here."
+			check := runGuard(t, makeWorkspace(t, "subagent_depth: 1", contract, contract))
+			if check["ok"] != false {
+				t.Fatalf("contract text from code block satisfied guard: %v", check)
+			}
+		}
+	})
+
+	t.Run("not installed is skipped", func(t *testing.T) {
+		check := runGuard(t, t.TempDir())
+		if check["ok"] != true || check["status"] != "not_installed" {
+			t.Fatalf("absent optional agent must skip cleanly: %v", check)
+		}
+	})
+
+	t.Run("non-not-exist read error fails closed", func(t *testing.T) {
+		check := checkAdversarialReviewDepthGuard(func(string) ([]byte, bool, error) {
+			return nil, false, fmt.Errorf("unsafe containment failure")
+		})
+		if check["ok"] != false || check["status"] != "read_error" {
+			t.Fatalf("non-not-exist read error did not fail closed: %v", check)
+		}
+	})
+
+	t.Run("symlink read error fails closed", func(t *testing.T) {
+		ws := t.TempDir()
+		target := filepath.Join(t.TempDir(), "adversarial-review.agent.md")
+		if err := os.WriteFile(target, []byte("---\nname: x\n---\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(ws, ".github", "agents", "subagents")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(dir, "adversarial-review.agent.md")); err != nil {
+			t.Skipf("symlink creation unavailable: %v", err)
+		}
+		check := runGuard(t, ws)
+		if check["ok"] != false || check["status"] != "read_error" {
+			t.Fatalf("symlink read error did not fail closed: %v", check)
+		}
+	})
+}
+
+func TestMarkdownSectionAnchoringAndBoundaries(t *testing.T) {
+	valid := "Dispatch only `subagent_depth: 0` leaf persona subagents. Recursive spawning of `Adversarial Review` is prohibited."
+	for _, tc := range []struct {
+		name    string
+		text    string
+		heading string
+		want    string
+		found   bool
+	}{
+		{
+			name:    "three space heading",
+			text:    "   ## Subagent Depth\n" + valid,
+			heading: "## Subagent Depth",
+			want:    valid,
+			found:   true,
+		},
+		{
+			name:    "four space heading is code",
+			text:    "    ## Subagent Depth\n" + valid,
+			heading: "## Subagent Depth",
+			found:   false,
+		},
+		{
+			name:    "tab heading is code",
+			text:    "\t## Subagent Depth\n" + valid,
+			heading: "## Subagent Depth",
+			found:   false,
+		},
+		{
+			name:    "fenced heading does not anchor",
+			text:    "```markdown\n## Subagent Depth\n```\n" + valid,
+			heading: "## Subagent Depth",
+			found:   false,
+		},
+		{
+			name:    "tilde fence excludes fake text",
+			text:    "## Subagent Depth\n~~~text\n" + valid + "\n~~~\nActual.",
+			heading: "## Subagent Depth",
+			want:    "Actual.",
+			found:   true,
+		},
+		{
+			name:    "mismatched fence marker does not close",
+			text:    "## Subagent Depth\n````text\n" + valid + "\n~~~\n### Nested\n" + valid,
+			heading: "## Subagent Depth",
+			want:    "",
+			found:   true,
+		},
+		{
+			name:    "short fence does not close",
+			text:    "## Subagent Depth\n````text\n" + valid + "\n```\n### Nested\n" + valid,
+			heading: "## Subagent Depth",
+			want:    "",
+			found:   true,
+		},
+		{
+			name:    "indented code excluded",
+			text:    "## Subagent Depth\n    " + valid + "\nActual.",
+			heading: "## Subagent Depth",
+			want:    "Actual.",
+			found:   true,
+		},
+		{
+			name:    "nested heading retained",
+			text:    "## Subagent Depth\nOverview.\n### Nested\n" + valid + "\n## Next",
+			heading: "## Subagent Depth",
+			want:    "Overview.\n### Nested\n" + valid,
+			found:   true,
+		},
+		{
+			name:    "same level terminates",
+			text:    "## Subagent Depth\nOverview.\n## Next\n" + valid,
+			heading: "## Subagent Depth",
+			want:    "Overview.",
+			found:   true,
+		},
+		{
+			name:    "closing hash heading",
+			text:    "## Subagent Depth ##\n" + valid,
+			heading: "## Subagent Depth",
+			want:    valid,
+			found:   true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, found := markdownSection(tc.text, tc.heading)
+			if found != tc.found {
+				t.Fatalf("found = %v, want %v; section %q", found, tc.found, got)
+			}
+			if strings.TrimSpace(got) != tc.want {
+				t.Fatalf("section = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAgentFrontmatterConformityIncludesSubagents(t *testing.T) {
+	ws := t.TempDir()
+	rel := ".github/agents/subagents/broken.agent.md"
+	path := filepath.Join(ws, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := "---\ndescription: missing name\nmax_subagent_tier: 1\nsubagent_depth: 0\n---\n# Broken\n"
+	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	findings := checkInstalledAgentFrontmatter(ws, installedReader(ws, nil))
+	joined := strings.Join(findings, "\n")
+	if !strings.Contains(joined, rel) || !strings.Contains(joined, "name") {
+		t.Fatalf("subagent frontmatter was not scanned: %v", findings)
+	}
+}
+
 func TestAgentSkillReferencesDogfoodWorkspace(t *testing.T) {
 	home := version.Home()
 	names, err := CoreTemplateSkillNames(home, home)
