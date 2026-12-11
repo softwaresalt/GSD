@@ -160,6 +160,7 @@ func TestART02SoundnessLinterDetectsViolationsAndPassesValidQueue(t *testing.T) 
 		deps:   []string{"199.001-T"},
 		refs:   []string{"docs/plan.md", "stash:ABCD1234", "pr:12", "commit:abc123"},
 		labels: []string{"harness-surface:none"},
+		budget: []string{"`internal/a/a.go`", "`internal/a/b.go`"},
 	})
 	if got := DetectART02(detectors.NewDetectorContext(root)); len(got) != 0 {
 		t.Fatalf("expected 0 findings on a valid queue, got %+v", got)
@@ -390,6 +391,7 @@ func TestART02RejectsSymlinkEscapingReferenceAndRespectsBacklogRootOverride(t *t
 				}
 			})
 		}
+
 	})
 
 	t.Run("symlink_backlog_root_emits_high_finding_and_stops", func(t *testing.T) {
@@ -427,4 +429,264 @@ func TestART02RejectsSymlinkEscapingReferenceAndRespectsBacklogRootOverride(t *t
 			t.Fatalf("expected 0 findings when backlog is absent without override, got %+v", findings)
 		}
 	})
+}
+
+func writeART02Profile(t *testing.T, root, primary string, secondary ...string) {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString("---\nschema_version: \"1.1.0\"\nlanguages:\n  primary: ")
+	fmt.Fprintf(&b, "%q\n", primary)
+	if len(secondary) > 0 {
+		b.WriteString("  secondary:\n")
+		for _, language := range secondary {
+			fmt.Fprintf(&b, "    - %q\n", language)
+		}
+	}
+	writeArt02File(t, root, ".gsd/workspace-profile.yaml", b.String())
+}
+
+func TestART02LanguageAgnosticBudgetPairing(t *testing.T) {
+	tests := []struct {
+		name       string
+		primary    string
+		primaryOne string
+		testOne    string
+	}{
+		{name: "go", primary: "go", primaryOne: "pkg/item.go", testOne: "pkg/item_test.go"},
+		{name: "typescript", primary: "typescript", primaryOne: "src/item.ts", testOne: "src/item.test.ts"},
+		{name: "python", primary: "python", primaryOne: "pkg/item.py", testOne: "pkg/test_item.py"},
+		{name: "rust", primary: "rust", primaryOne: "src/item.rs", testOne: "src/item_test.rs"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			profile, err := art02ParseLanguageProfile([]byte(fmt.Sprintf("schema_version: %q\nlanguages:\n  primary: %q\n", "1.1.0", tc.primary)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			second := "pkg/second" + filepath.Ext(tc.primaryOne)
+			third := "pkg/third" + filepath.Ext(tc.primaryOne)
+			paired := []string{
+				tc.primaryOne, tc.testOne,
+				second, art02ColocatedTestCandidates(profile, second)[0],
+				third, art02ColocatedTestCandidates(profile, third)[0],
+				"templates/agents/reviewer.agent.md.tmpl",
+				".github/agents/reviewer.agent.md",
+				".gsd/harness-manifest.yaml",
+			}
+			got, err := art02ClassifyBudgetPaths(profile, map[string]string{".github/agents/reviewer.agent.md": "templates/agents/reviewer.agent.md.tmpl"}, paired)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Passengers) != 3 || len(got.Luggage) != 6 {
+				t.Fatalf("paired classification = %d passengers/%d luggage, want 3/6: %+v", len(got.Passengers), len(got.Luggage), got)
+			}
+
+			unpaired := []string{
+				tc.primaryOne,
+				art02ColocatedTestCandidates(profile, "pkg/unrelated"+filepath.Ext(tc.primaryOne))[0],
+				".github/agents/unrelated.md",
+				".gsd/harness-manifest.yaml",
+			}
+			got, err = art02ClassifyBudgetPaths(profile, nil, unpaired)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Passengers) != 4 || len(got.Luggage) != 0 {
+				t.Fatalf("unpaired classification = %d passengers/%d luggage, want 4/0: %+v", len(got.Passengers), len(got.Luggage), got)
+			}
+		})
+	}
+}
+
+func TestART02WidthUsesPassengersAcrossLanguages(t *testing.T) {
+	tests := []struct {
+		name       string
+		primary    string
+		primaryOne string
+		testOne    string
+		extension  string
+	}{
+		{name: "go", primary: "go", primaryOne: "pkg/item.go", testOne: "pkg/item_test.go", extension: ".go"},
+		{name: "typescript", primary: "typescript", primaryOne: "src/item.ts", testOne: "src/item.test.ts", extension: ".ts"},
+		{name: "python", primary: "python", primaryOne: "pkg/item.py", testOne: "pkg/test_item.py", extension: ".py"},
+		{name: "rust", primary: "rust", primaryOne: "src/item.rs", testOne: "src/item_test.rs", extension: ".rs"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			profile, err := art02ParseLanguageProfile([]byte(fmt.Sprintf("schema_version: %q\nlanguages:\n  primary: %q\n", "1.1.0", tc.primary)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			second := "pkg/second" + tc.extension
+			third := "pkg/third" + tc.extension
+			paired := []string{
+				"`" + tc.primaryOne + "`", "`" + tc.testOne + "`",
+				"`" + second + "`", "`" + art02ColocatedTestCandidates(profile, second)[0] + "`",
+				"`" + third + "`", "`" + art02ColocatedTestCandidates(profile, third)[0] + "`",
+				"`templates/agents/reviewer.agent.md.tmpl`",
+				"`.github/agents/reviewer.agent.md`",
+				"`.gsd/harness-manifest.yaml`",
+			}
+			root := newArt02Workspace(t)
+			writeART02Profile(t, root, tc.primary)
+			pairedRel := writeArt02Task(t, root, art02Task{id: "200.065-T", budget: paired})
+			if hasArt02Finding(DetectART02(detectors.NewDetectorContext(root)), "width", pairedRel) {
+				t.Fatalf("three passengers with verified luggage must pass width")
+			}
+
+			wideRel := writeArt02Task(t, root, art02Task{
+				id: "200.066-T",
+				budget: []string{
+					"`pkg/one" + tc.extension + "`", "`pkg/two" + tc.extension + "`",
+					"`pkg/three" + tc.extension + "`", "`pkg/four" + tc.extension + "`",
+				},
+			})
+			requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "width", wideRel)
+
+			unrelatedTest := art02ColocatedTestCandidates(profile, "pkg/unrelated"+tc.extension)[0]
+			unpairedRel := writeArt02Task(t, root, art02Task{
+				id: "200.067-T",
+				budget: []string{
+					"`" + tc.primaryOne + "`", "`" + unrelatedTest + "`",
+					"`.github/agents/unrelated.md`", "`.gsd/harness-manifest.yaml`",
+				},
+			})
+			requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "width", unpairedRel)
+
+			testOnlyRel := writeArt02Task(t, root, art02Task{
+				id: "200.068-T",
+				budget: []string{
+					"`" + art02ColocatedTestCandidates(profile, "pkg/a"+tc.extension)[0] + "`",
+					"`" + art02ColocatedTestCandidates(profile, "pkg/b"+tc.extension)[0] + "`",
+					"`" + art02ColocatedTestCandidates(profile, "pkg/c"+tc.extension)[0] + "`",
+					"`" + art02ColocatedTestCandidates(profile, "pkg/d"+tc.extension)[0] + "`",
+				},
+			})
+			requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "width", testOnlyRel)
+		})
+	}
+}
+
+func TestART02BudgetProfileFailsClosed(t *testing.T) {
+	t.Run("malformed", func(t *testing.T) {
+		root := newArt02Workspace(t)
+		writeArt02File(t, root, ".gsd/workspace-profile.yaml", "schema_version: \"1.1.0\"\nlanguages: [broken\n")
+		rel := writeArt02Task(t, root, art02Task{id: "200.070-T"})
+		requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "workspace profile", rel)
+	})
+	t.Run("symlink", func(t *testing.T) {
+		root := newArt02Workspace(t)
+		outside := t.TempDir()
+		target := filepath.Join(outside, "profile.yaml")
+		if err := os.WriteFile(target, []byte("schema_version: \"1.1.0\"\nlanguages:\n  primary: go\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writeArt02File(t, root, ".gsd/keep", "")
+		if err := os.Symlink(target, filepath.Join(root, ".gsd", "workspace-profile.yaml")); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		rel := writeArt02Task(t, root, art02Task{id: "200.071-T"})
+		requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "workspace profile", rel)
+	})
+}
+
+func TestValidateART02BudgetCompletenessUnionAndCutoff(t *testing.T) {
+	root := newArt02Workspace(t)
+	writeART02Profile(t, root, "go")
+	writeArt02File(t, root, "internal/alpha/thing.go", "package alpha\n")
+	writeArt02File(t, root, "internal/alpha/thing_test.go", "package alpha\n")
+
+	primary := writeArt02Task(t, root, art02Task{id: "200.080-T", budget: []string{"`internal/alpha/thing.go`"}})
+	findings := DetectART02(detectors.NewDetectorContext(root))
+	requireArt02Finding(t, findings, "missing colocated test", primary)
+	requireArt02Finding(t, ValidateART02BudgetCompleteness(root), "missing colocated test", primary)
+
+	writeArt02File(t, root, primary, (art02Task{
+		id:     "200.080-T",
+		budget: []string{"`internal/alpha/thing.go`", "`internal/alpha/thing_test.go`"},
+	}).render())
+	if hasArt02Finding(DetectART02(detectors.NewDetectorContext(root)), "missing colocated test", primary) {
+		t.Fatalf("same-task exact-stem test must satisfy completeness")
+	}
+
+	writeArt02File(t, root, primary, (art02Task{id: "200.080-T", budget: []string{"`internal/alpha/thing.go`"}}).render())
+	writeArt02Task(t, root, art02Task{id: "200.081-T", budget: []string{"`internal/alpha/thing_test.go`"}})
+	if hasArt02Finding(DetectART02(detectors.NewDetectorContext(root)), "missing colocated test", primary) {
+		t.Fatalf("active sibling must satisfy the feature union")
+	}
+	archiveRel := art02QueueDir + "/200.081-T.md"
+	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(archiveRel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(archiveRel))); err != nil {
+		t.Fatal(err)
+	}
+	writeArt02File(t, root, ".backlogit/archive/200.081-T.md", string(raw))
+	if hasArt02Finding(DetectART02(detectors.NewDetectorContext(root)), "missing colocated test", primary) {
+		t.Fatalf("archive-resident done sibling must satisfy the feature union")
+	}
+
+	archiveShipmentRel := ".backlogit/archive/201.001-T.md"
+	writeArt02File(t, root, archiveShipmentRel, (art02Task{
+		id: "201.001-T", parent: "201-F", status: "done", budget: []string{"`internal/alpha/thing_test.go`"},
+	}).render())
+	writeArt02File(t, root, ".backlogit/queue/200-S.md", "---\nartifact_type: shipment\nid: 200-S\nstatus: active\ncustom_fields:\n  items:\n    - 200.080-T\n    - 201.001-T\n---\n")
+	if hasArt02Finding(ValidateART02BudgetCompleteness(root), "missing colocated test", primary) {
+		t.Fatalf("archive-resident shipment member must satisfy the shipment union")
+	}
+
+	legacyBody := (art02Task{id: "200.082-T", budget: []string{"`internal/alpha/thing.go`"}}).render()
+	legacyBody = strings.Replace(legacyBody, "artifact_type: task\n", "artifact_type: task\ncreated_at: 2026-12-05T00:00:00Z\n", 1)
+	legacyRel := art02QueueDir + "/200.082-T.md"
+	writeArt02File(t, root, legacyRel, legacyBody)
+	if hasArt02Finding(DetectART02(detectors.NewDetectorContext(root)), "missing colocated test", legacyRel) {
+		t.Fatalf("pre-cutoff legacy task must be exempt")
+	}
+
+	writeArt02File(t, root, "internal/alpha/forced.go", "package alpha\n")
+	writeArt02File(t, root, "internal/alpha/forced_test.go", "package alpha\n")
+	forcedBody := (art02Task{id: "200.083-T", budget: []string{"`internal/alpha/forced.go`"}}).render()
+	forcedBody = strings.Replace(forcedBody, "artifact_type: task\n", "artifact_type: task\ncreated_at: 2026-12-05T00:00:00Z\ncustom_fields:\n  enforce_companion_completeness: true\n", 1)
+	forcedRel := art02QueueDir + "/200.083-T.md"
+	writeArt02File(t, root, forcedRel, forcedBody)
+	requireArt02Finding(t, DetectART02(detectors.NewDetectorContext(root)), "missing colocated test", forcedRel)
+}
+
+func TestValidateART02BudgetCompletenessRefusesSymlinkTest(t *testing.T) {
+	root := newArt02Workspace(t)
+	writeART02Profile(t, root, "go")
+	writeArt02File(t, root, "internal/alpha/thing.go", "package alpha\n")
+	outside := t.TempDir()
+	target := filepath.Join(outside, "thing_test.go")
+	if err := os.WriteFile(target, []byte("package alpha\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeArt02File(t, root, "internal/alpha/keep", "")
+	if err := os.Symlink(target, filepath.Join(root, "internal", "alpha", "thing_test.go")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	rel := writeArt02Task(t, root, art02Task{id: "200.090-T", budget: []string{"`internal/alpha/thing.go`"}})
+	if hasArt02Finding(DetectART02(detectors.NewDetectorContext(root)), "missing colocated test", rel) {
+		t.Fatalf("symlinked test must be ignored as a regular contained-file candidate")
+	}
+}
+
+func TestART02NormalizesAndRejectsUnsafeBudgetPaths(t *testing.T) {
+	profile, err := art02ParseLanguageProfile([]byte("schema_version: \"1.2.0\"\nlanguages:\n  primary: go\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := art02ClassifyBudgetPaths(profile, nil, []string{`internal\a\thing.go`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Passengers) != 1 || got.Passengers[0] != "internal/a/thing.go" {
+		t.Fatalf("normalized paths = %+v", got)
+	}
+	for _, p := range []string{"../escape.go", "/absolute.go", `C:\escape.go`, `\\server\share\escape.go`} {
+		if _, err := art02ClassifyBudgetPaths(profile, nil, []string{p}); err == nil {
+			t.Fatalf("unsafe path %q was accepted", p)
+		}
+	}
 }

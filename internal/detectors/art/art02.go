@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -24,7 +25,7 @@ const (
 	VersionART02    = "1.0.0"
 	CategoryART02   = "artifact_hygiene"
 	// DescriptionART02 documents what ART-02 verifies.
-	DescriptionART02 = "Plan and work-item soundness linter: validates queued/active backlog task items for task width, backticked File Budget paths, harness-surface labels, acceptance criteria, resolvable parent/dependency/reference links, dependency cycles, and duplicate sibling titles."
+	DescriptionART02 = "Plan and work-item soundness linter: validates queued/active backlog task items for passenger/luggage task width, companion completeness, backticked File Budget paths, harness-surface labels, acceptance criteria, resolvable parent/dependency/reference links, dependency cycles, and duplicate sibling titles."
 
 	// defaultMaxFilesPerTask is the default task-width budget (files per task).
 	defaultMaxFilesPerTask = 3
@@ -54,6 +55,9 @@ type art02Item struct {
 	Labels               []string
 	Deps                 []string
 	Refs                 []string
+	ShipmentItems        []string
+	CreatedAt            string
+	EnforceCompleteness  bool
 	Rel                  string // workspace-relative slash path
 	Body                 string
 	InQueue              bool
@@ -71,6 +75,7 @@ type art02Frontmatter struct {
 	Labels           []string       `yaml:"labels"`
 	Dependencies     []any          `yaml:"dependencies"`
 	References       []string       `yaml:"references"`
+	CreatedAt        string         `yaml:"created_at"`
 	CustomFields     map[string]any `yaml:"custom_fields"`
 }
 
@@ -102,6 +107,12 @@ func DetectART02(ctx detectors.DetectorContext) []detectors.DetectorFinding {
 	}
 	scope := art02Scope(ctx)
 	maxFiles := art02MaxFiles(ctx)
+	profile, manifestMap, companionErr := art02LoadCompanionConfig(root)
+	if companionErr != nil {
+		// Continue the independent ART-02 validations, but always expose an explicit
+		// fail-closed finding instead of silently using fallback pairing rules.
+		profile = art02UniversalLanguageProfile()
+	}
 
 	known := make(map[string]bool, len(items))
 	for _, it := range items {
@@ -124,6 +135,17 @@ func DetectART02(ctx detectors.DetectorContext) []detectors.DetectorFinding {
 	inScope := func(rel string) bool { return scope == nil || scope[rel] }
 
 	var findings []detectors.DetectorFinding
+	if companionErr != nil {
+		affected := []string{".gsd"}
+		for _, id := range openIDs {
+			if inScope(open[id].Rel) {
+				affected = append(affected, open[id].Rel)
+			}
+		}
+		findings = append(findings, art02Finding("high",
+			fmt.Sprintf("ART-02 workspace profile or manifest could not be loaded safely: %v", companionErr),
+			"Repair or replace the malformed, symlinked, reparse-point, or oversized .gsd companion metadata.", 1.0, affected...))
+	}
 	for _, id := range openIDs {
 		it := open[id]
 		if inScope(it.Rel) && it.ImplementationBranch != "" {
@@ -137,10 +159,21 @@ func DetectART02(ctx detectors.DetectorContext) []detectors.DetectorFinding {
 		if !it.isTask() || !inScope(it.Rel) {
 			continue
 		}
-		findings = append(findings, validateART02Task(root, *it, known, maxFiles)...)
+		findings = append(findings, validateART02Task(root, *it, known, maxFiles, profile, manifestMap)...)
 	}
 	findings = append(findings, art02Duplicates(openIDs, open, inScope)...)
 	findings = append(findings, art02Cycles(openIDs, open, inScope)...)
+	if companionErr == nil {
+		for _, finding := range ValidateART02BudgetCompleteness(root, items) {
+			emit := false
+			for _, artifact := range finding.AffectedArtifacts {
+				emit = emit || artifact == ".gsd" || inScope(artifact)
+			}
+			if emit {
+				findings = append(findings, finding)
+			}
+		}
+	}
 	return findings
 }
 
@@ -327,8 +360,23 @@ func parseART02Item(raw string) art02Item {
 	}
 	it := art02Item{
 		ID: fm.ID, ArtifactType: strings.TrimSpace(fm.ArtifactType), ParentID: strings.TrimSpace(fm.ParentID),
-		Title: fm.Title, Status: fm.Status, Complexity: comp, BatchHomogeneity: hom,
+		Title: fm.Title, Status: fm.Status, Complexity: comp, BatchHomogeneity: hom, CreatedAt: strings.TrimSpace(fm.CreatedAt),
 		ImplementationBranch: implBranch, Labels: fm.Labels, Refs: fm.References, Body: body, Parsed: true,
+	}
+	if fm.CustomFields != nil {
+		if enforce, ok := fm.CustomFields["enforce_companion_completeness"].(bool); ok {
+			it.EnforceCompleteness = enforce
+		}
+		switch members := fm.CustomFields["items"].(type) {
+		case []any:
+			for _, member := range members {
+				if id, ok := member.(string); ok && strings.TrimSpace(id) != "" {
+					it.ShipmentItems = append(it.ShipmentItems, strings.TrimSpace(id))
+				}
+			}
+		case []string:
+			it.ShipmentItems = append(it.ShipmentItems, members...)
+		}
 	}
 	for _, d := range fm.Dependencies {
 		switch v := d.(type) {
@@ -397,7 +445,7 @@ func art02Finding(severity, summary, recommendation string, confidence float64, 
 	}
 }
 
-func validateART02Task(root string, it art02Item, known map[string]bool, maxFiles int) []detectors.DetectorFinding {
+func validateART02Task(root string, it art02Item, known map[string]bool, maxFiles int, profile *art02LanguageProfile, manifestMap map[string]string) []detectors.DetectorFinding {
 	if !it.Parsed {
 		return []detectors.DetectorFinding{art02Finding("high",
 			fmt.Sprintf("Unparseable frontmatter in work item %s", it.ID),
@@ -407,7 +455,7 @@ func validateART02Task(root string, it art02Item, known map[string]bool, maxFile
 
 	// File budget: width and backticked paths.
 	budgetLines, _ := art02Section(it.Body, "File Budget")
-	entries := 0
+	var budgetPaths []string
 	for _, line := range budgetLines {
 		if !strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "* ") {
 			continue
@@ -416,12 +464,24 @@ func validateART02Task(root string, it art02Item, known map[string]bool, maxFile
 		if text == "" {
 			continue
 		}
-		entries++
 		if !art02BacktickRe.MatchString(text) {
 			out = append(out, art02Finding("low",
 				fmt.Sprintf("File Budget entry in %s is not a backticked path: %s", it.ID, text),
 				"Wrap each File Budget path in backticks, e.g. - `internal/pkg/file.go`.", 0.9, it.Rel))
+			continue
 		}
+		path, ok := art02BacktickedPath(text)
+		if !ok {
+			continue
+		}
+		normalized, err := art02NormalizeBudgetPath(path)
+		if err != nil {
+			out = append(out, art02Finding("high",
+				fmt.Sprintf("File Budget entry in %s has an unsafe path %q: %v", it.ID, path, err),
+				"Use a normalized workspace-relative File Budget path without traversal, drive, UNC, or absolute prefixes.", 1.0, it.Rel))
+			continue
+		}
+		budgetPaths = append(budgetPaths, normalized)
 	}
 	effMaxFiles := maxFiles
 	isMech := strings.EqualFold(it.BatchHomogeneity, "mechanical")
@@ -436,10 +496,17 @@ func validateART02Task(root string, it art02Item, known map[string]bool, maxFile
 	if isMech && (strings.EqualFold(it.Complexity, "trivial") || strings.EqualFold(it.Complexity, "low")) && effMaxFiles < 25 {
 		effMaxFiles = 25
 	}
-	if entries > effMaxFiles {
+	classification, classifyErr := art02ClassifyBudgetPaths(profile, manifestMap, budgetPaths)
+	if classifyErr != nil {
+		out = append(out, art02Finding("high",
+			fmt.Sprintf("Task %s File Budget cannot be classified safely: %v", it.ID, classifyErr),
+			"Repair the File Budget paths and profile language metadata before validation.", 1.0, it.Rel))
+		classification = &art02BudgetClassification{Passengers: budgetPaths}
+	}
+	if len(classification.Passengers) > effMaxFiles {
 		out = append(out, art02Finding("medium",
-			fmt.Sprintf("Task width budget exceeded in %s: File Budget lists %d files (max %d)", it.ID, entries, effMaxFiles),
-			fmt.Sprintf("Split the task so its File Budget names at most %d files.", effMaxFiles), 0.95, it.Rel))
+			fmt.Sprintf("Task width budget exceeded in %s: %d passengers and %d verifiably paired luggage files (max %d passengers)", it.ID, len(classification.Passengers), len(classification.Luggage), effMaxFiles),
+			fmt.Sprintf("Split the task or pair verifiable companion files so it has at most %d passengers.", effMaxFiles), 0.95, it.Rel))
 	}
 
 	// Harness surface label.
@@ -513,6 +580,157 @@ func validateART02Task(root string, it art02Item, known map[string]bool, maxFile
 		}
 	}
 	return out
+}
+
+func art02BacktickedPath(text string) (string, bool) {
+	text = strings.TrimSpace(text)
+	if len(text) < 2 || text[0] != '`' {
+		return "", false
+	}
+	end := strings.IndexByte(text[1:], '`')
+	if end < 0 {
+		return "", false
+	}
+	return text[1 : end+1], true
+}
+
+func art02ItemBudgetPaths(it art02Item) []string {
+	lines, _ := art02Section(it.Body, "File Budget")
+	var paths []string
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "- ") && !strings.HasPrefix(line, "* ") {
+			continue
+		}
+		path, ok := art02BacktickedPath(line[2:])
+		if !ok {
+			continue
+		}
+		normalized, err := art02NormalizeBudgetPath(path)
+		if err == nil {
+			paths = append(paths, normalized)
+		}
+	}
+	return paths
+}
+
+func art02BudgetUnion(task art02Item, items []art02Item) map[string]bool {
+	byID := make(map[string]*art02Item, len(items))
+	for i := range items {
+		if items[i].ID != "" {
+			byID[items[i].ID] = &items[i]
+		}
+	}
+	members := map[string]bool{task.ID: true}
+	foundShipment := false
+	for i := range items {
+		shipment := items[i]
+		if shipment.ArtifactType != "shipment" || !shipment.isOpen() {
+			continue
+		}
+		contains := false
+		for _, memberID := range shipment.ShipmentItems {
+			if memberID == task.ID {
+				contains = true
+				break
+			}
+		}
+		if !contains {
+			continue
+		}
+		foundShipment = true
+		for _, memberID := range shipment.ShipmentItems {
+			members[memberID] = true
+		}
+	}
+	if !foundShipment {
+		for i := range items {
+			sibling := items[i]
+			if sibling.isTask() && sibling.ParentID == task.ParentID {
+				members[sibling.ID] = true
+			}
+		}
+	}
+	union := map[string]bool{}
+	for id := range members {
+		member := byID[id]
+		if member == nil || !member.isTask() {
+			continue
+		}
+		for _, path := range art02ItemBudgetPaths(*member) {
+			union[path] = true
+		}
+	}
+	return union
+}
+
+func art02EnforcesBudgetCompleteness(it art02Item) bool {
+	if it.EnforceCompleteness {
+		return true
+	}
+	createdAt := strings.TrimSpace(it.CreatedAt)
+	if createdAt == "" {
+		return true
+	}
+	created, err := time.Parse(time.RFC3339Nano, createdAt)
+	if err != nil {
+		return true
+	}
+	return !created.Before(time.Date(2026, time.December, 11, 0, 0, 0, 0, time.UTC))
+}
+
+func validateART02BudgetCompleteness(root string, items []art02Item, profile *art02LanguageProfile, inScope func(string) bool) []detectors.DetectorFinding {
+	var findings []detectors.DetectorFinding
+	for _, it := range items {
+		if !it.isTask() || !it.isOpen() || !it.Parsed || !inScope(it.Rel) || !art02EnforcesBudgetCompleteness(it) {
+			continue
+		}
+		ownPaths := art02ItemBudgetPaths(it)
+		classification, err := art02ClassifyBudgetPaths(profile, nil, ownPaths)
+		if err != nil {
+			continue
+		}
+		union := art02BudgetUnion(it, items)
+		reported := map[string]bool{}
+		for _, primary := range classification.Passengers {
+			if !art02IsPrimarySource(profile, primary) {
+				continue
+			}
+			for _, candidate := range art02ColocatedTestCandidates(profile, primary) {
+				if !art02ExistingRegularContainedFile(root, candidate) || union[candidate] || reported[candidate] {
+					continue
+				}
+				reported[candidate] = true
+				findings = append(findings, art02Finding("medium",
+					fmt.Sprintf("Task %s File Budget is missing colocated test %s for primary source %s", it.ID, candidate, primary),
+					"Add the existing exact-stem colocated test to this task or to another active task in the shipment/feature File Budget union.", 0.98, it.Rel))
+			}
+		}
+	}
+	return findings
+}
+
+// ValidateART02BudgetCompleteness validates existing exact-stem test coverage
+// across a task's shipment or feature File Budget union. Supplying items avoids a
+// duplicate backlog scan for detector callers; pre-harvest callers may omit it.
+func ValidateART02BudgetCompleteness(root string, supplied ...[]art02Item) []detectors.DetectorFinding {
+	var items []art02Item
+	if len(supplied) > 0 {
+		items = supplied[0]
+	} else {
+		var loadFindings []detectors.DetectorFinding
+		items, loadFindings = loadART02Items(root)
+		if len(loadFindings) > 0 {
+			return loadFindings
+		}
+	}
+	profile, _, err := art02LoadCompanionConfig(root)
+	if err != nil {
+		return []detectors.DetectorFinding{art02Finding("high",
+			fmt.Sprintf("ART-02 workspace profile or manifest could not be loaded safely: %v", err),
+			"Repair or replace the malformed, symlinked, reparse-point, or oversized .gsd companion metadata.", 1.0, ".gsd")}
+	}
+	return validateART02BudgetCompleteness(root, items, profile, func(string) bool { return true })
 }
 
 func art02RefExists(root, ref string) bool {
