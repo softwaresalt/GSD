@@ -47,6 +47,20 @@ func TestMain(m *testing.M) {
 			if err := grandchild.Start(); err != nil {
 				os.Exit(5)
 			}
+			if pidFile := os.Getenv("GSD_OPS_EXEC_PID_FILE"); pidFile != "" {
+				_ = os.WriteFile(pidFile, []byte(strconv.Itoa(grandchild.Process.Pid)), 0o644)
+			}
+			if os.Getenv("GSD_OPS_EXEC_PIPE_HOLDER_WAIT") == "1" {
+				time.Sleep(time.Minute)
+			}
+			os.Exit(0)
+		}
+		if os.Getenv("GSD_OPS_EXEC_STDIN") == "1" {
+			data, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				os.Exit(6)
+			}
+			_, _ = os.Stdout.Write(data)
 			os.Exit(0)
 		}
 		if os.Getenv("GSD_OPS_EXEC_PWD") == "1" {
@@ -179,6 +193,161 @@ func TestExecFixedArgv_RunsAllowlistedExecutable(t *testing.T) {
 	if res.ExitCode != 0 {
 		t.Fatalf("exit = %d", res.ExitCode)
 	}
+}
+
+func TestExecFixedArgv_PipesStdin(t *testing.T) {
+	exe := os.Args[0]
+	const input = "stdin-through-job-object"
+	res, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{exe},
+		Argv:      []string{exe},
+		Env:       append(helperEnv(), "GSD_OPS_EXEC_STDIN=1"),
+		Stdin:     strings.NewReader(input),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(res.Stdout); got != input {
+		t.Fatalf("stdin result = %q, want %q", got, input)
+	}
+}
+
+func TestExecFixedArgv_UsesPackageCommandHookAfterValidation(t *testing.T) {
+	exe := os.Args[0]
+	prev := runFixedArgvCommand
+	t.Cleanup(func() { runFixedArgvCommand = prev })
+	hookErr := errors.New("injected command hook failure")
+	var calls int
+	runFixedArgvCommand = func(context.Context, *exec.Cmd) error {
+		calls++
+		return hookErr
+	}
+
+	_, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{exe},
+		Argv:      []string{exe},
+		Env:       helperEnv(),
+	})
+	if calls != 1 || !errors.Is(err, hookErr) {
+		t.Fatalf("hook calls=%d err=%v, want one call wrapping %v", calls, err, hookErr)
+	}
+
+	_, err = ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{"git"},
+		Argv:      []string{exe},
+		Env:       helperEnv(),
+	})
+	if !errors.Is(err, ErrExecNotAllowed) || calls != 1 {
+		t.Fatalf("validation bypassed hook gate: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestExecFixedArgv_PipeHoldingGrandchildDoesNotSurvive(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows Job Object behavior")
+	}
+	exe := os.Args[0]
+	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
+	start := time.Now()
+	_, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{exe},
+		Argv:      []string{exe},
+		Env: append(helperEnv(),
+			"GSD_OPS_EXEC_PIPE_HOLDER=1",
+			"GSD_OPS_EXEC_PID_FILE="+pidFile,
+		),
+	})
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("ExecFixedArgv pipe-holder error = %v, want nil or exec.ErrWaitDelay", err)
+	}
+	pid := readHelperPID(t, pidFile)
+	if !waitProcessDead(pid, 3*time.Second) {
+		t.Fatalf("pipe-holding grandchild %d survived ExecFixedArgv return", pid)
+	}
+	if elapsed := time.Since(start); elapsed > 12*time.Second {
+		t.Fatalf("pipe-holding job teardown took %v, want <= 12s", elapsed)
+	}
+}
+
+func TestExecFixedArgv_CancellationKillsJobTree(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows Job Object behavior")
+	}
+	exe := os.Args[0]
+	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(500*time.Millisecond, cancel)
+	_, err := ExecFixedArgv(ctx, ExecSpec{
+		Allowlist: []string{exe},
+		Argv:      []string{exe},
+		Env: append(helperEnv(),
+			"GSD_OPS_EXEC_PIPE_HOLDER=1",
+			"GSD_OPS_EXEC_PIPE_HOLDER_WAIT=1",
+			"GSD_OPS_EXEC_PID_FILE="+pidFile,
+		),
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	pid := readHelperPID(t, pidFile)
+	if !waitProcessDead(pid, 3*time.Second) {
+		t.Fatalf("grandchild %d survived cancellation", pid)
+	}
+}
+
+func TestExecFixedArgv_PreAssignmentFailureKillsAndReapsSuspendedChild(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows Job Object behavior")
+	}
+	prev := runFixedArgvBeforeAssignment
+	t.Cleanup(func() { runFixedArgvBeforeAssignment = prev })
+	hookErr := errors.New("injected assignment failure")
+	childPID := 0
+	runFixedArgvBeforeAssignment = func(cmd *exec.Cmd) error {
+		childPID = cmd.Process.Pid
+		return hookErr
+	}
+
+	exe := os.Args[0]
+	start := time.Now()
+	_, err := ExecFixedArgv(context.Background(), ExecSpec{
+		Allowlist: []string{exe},
+		Argv:      []string{exe},
+		Env:       append(helperEnv(), "GSD_OPS_EXEC_SLEEP_MS=60000"),
+	})
+	if !errors.Is(err, hookErr) {
+		t.Fatalf("err = %v, want injected assignment failure", err)
+	}
+	if childPID <= 0 || !waitProcessDead(childPID, 3*time.Second) {
+		t.Fatalf("pre-assignment child %d was not killed and reaped", childPID)
+	}
+	if elapsed := time.Since(start); elapsed > hangBound {
+		t.Fatalf("pre-assignment cleanup took %v", elapsed)
+	}
+}
+
+func readHelperPID(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatalf("parse helper pid %q: %v", data, err)
+	}
+	return pid
+}
+
+func waitProcessDead(pid int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if !IsProcessAlive(pid) {
+			return true
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return !IsProcessAlive(pid)
 }
 
 func TestExecFixedArgv_RejectsExecutableNotOnAllowlist(t *testing.T) {

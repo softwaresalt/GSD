@@ -45,12 +45,23 @@ type ExecSpec struct {
 	Dir       string
 	// Env, when non-nil, replaces the child environment.
 	Env []string
+	// Stdin, when non-nil, supplies the child's standard input.
+	Stdin io.Reader
 	// MaxOutputBytes caps each of stdout and stderr; <= 0 selects
 	// DefaultMaxExecOutputBytes.
 	MaxOutputBytes int64
 	// WorkspaceRoot, when non-empty, requires Dir (relative Dir is resolved
 	// against it) to resolve inside it.
 	WorkspaceRoot string
+}
+
+var (
+	runFixedArgvCommand          = runFixedArgvDefault
+	runFixedArgvBeforeAssignment func(*exec.Cmd) error
+)
+
+func runFixedArgvDefault(_ context.Context, cmd *exec.Cmd) error {
+	return cmd.Run()
 }
 
 // ExecResult is the outcome of a completed process.
@@ -133,8 +144,12 @@ func ExecFixedArgv(ctx context.Context, spec ExecSpec) (ExecResult, error) {
 	if spec.Env != nil {
 		cmd.Env = spec.Env
 	}
+	cmd.Stdin = spec.Stdin
 	cmd.Stdout, cmd.Stderr = out, errb
-	runErr := cmd.Run()
+	if runFixedArgvCommand == nil {
+		return ExecResult{}, errors.New("exec: no process runner configured")
+	}
+	runErr := runFixedArgvCommand(runCtx, cmd)
 	res := ExecResult{Stdout: out.Bytes(), Stderr: errb.Bytes()}
 	if overflow.Load() {
 		return res, fmt.Errorf("%w: limit %d bytes", ErrExecOutputTooLarge, limit)
