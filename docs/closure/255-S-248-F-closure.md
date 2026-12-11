@@ -5,14 +5,14 @@ closure_status: "READY_WITH_CONDITIONS"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: 947fe3c156d08d48349676acfa822afaac38812f
+last_code_affecting_head: 1e3a0e73a52d43815fd755575cd024cc80442d81
 close_path: "cascade"
 close_evidence: docs/closure/evidence/255-S-248-F-close-evidence.json
 conditions:
   - condition: "Current-HEAD Phase 2 CI, P-014 readiness, and P-018 completion remain explicit release contingencies."
     satisfied: true
     evidence: "docs/closure/255-S-248-F-closure.md#releasability"
-  - condition: "Deferred follow-ups 255C70DF, 8DC35DB5, 752683E0, AA107A88, 3D5841F4, C0171570, and BC9C6496 remain explicitly disclosed to Stage."
+  - condition: "Deferred follow-ups 255C70DF, 8DC35DB5, 752683E0, AA107A88, 3D5841F4, C0171570, BC9C6496, and 43A3908F remain explicitly disclosed to Stage."
     satisfied: true
     evidence: "docs/closure/255-S-248-F-closure.md#follow-ups"
 ---
@@ -28,8 +28,8 @@ verification parity. Pull request `#128` is the mutable readiness surface;
 this record does not assert that the pull request has merged.
 
 The immutable last code-affecting revision is
-`947fe3c156d08d48349676acfa822afaac38812f`. The bounded Post-Fix Delta
-Checks across `8ec4dff..947fe3c` bound `P0=0` and `P1=0`; the nonblocking P2
+`1e3a0e73a52d43815fd755575cd024cc80442d81`. The bounded Post-Fix Delta
+Checks across `8ec4dff..1e3a0e7` bound `P0=0` and `P1=0`; the nonblocking P2
 residual risks are disclosed below.
 
 ## Recovery and close evidence
@@ -57,7 +57,7 @@ No linked deliberation disposition was required.
   `markdownlint`, `pipeline-topology (ambient)`, `test`, and `ci gate`.
   Current-HEAD P-018 completion remains a release contingency.
 - The review-fix tree at
-  `947fe3c156d08d48349676acfa822afaac38812f` passed focused regressions,
+  `1e3a0e73a52d43815fd755575cd024cc80442d81` passed focused regressions,
   `go test ./internal/preprci`, `go test ./internal/cli`, `go build ./...`,
   `golangci-lint run --new-from-rev main`, and the bounded Post-Fix Delta
   Check with `P0=0, P1=0`.
@@ -131,11 +131,11 @@ artifacts outside shipment scope.
 Outcome: `AUDIT_FOLLOWUPS`.
 
 The audit applied to the shipment documentation and evidence tree at observed
-code revision `947fe3c156d08d48349676acfa822afaac38812f`, then to the bounded
+code revision `1e3a0e73a52d43815fd755575cd024cc80442d81`, then to the bounded
 candidate-tree re-anchor delta before its commit. No unresolved in-scope P0/P1
 inconsistency remained. Existing out-of-scope findings are captured as
 `255C70DF`, `8DC35DB5`, `752683E0`, `AA107A88`, `3D5841F4`, `C0171570`,
-and `BC9C6496`.
+`BC9C6496`, and `43A3908F`.
 
 ## Follow-ups
 
@@ -151,6 +151,9 @@ and `BC9C6496`.
 - `C0171570`: apply redaction and size bounds to execution-error diagnostics.
 - `BC9C6496`: retain target and manifest detail for unregistered adapter
   targets.
+- `43A3908F`: make dark-mode prompt and install-harness guidance conditional
+  on registered Linux adapter availability; the paths are outside `255-S`'s
+  File Budget.
 
 These disclosures remain open outside the shipment and do not clear or alter
 the in-scope `P0=0, P1=0` readiness result.
