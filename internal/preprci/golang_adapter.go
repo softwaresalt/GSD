@@ -19,6 +19,7 @@ import (
 
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
+	"github.com/softwaresalt/GSD/internal/shipmentclose"
 )
 
 var goVersionPattern = regexp.MustCompile(`\bgo(1\.[0-9]+(?:\.[0-9]+)?)\b`)
@@ -327,14 +328,18 @@ func runGoTestJSON(ctx context.Context, runner GuestRunner, target AdapterTarget
 		Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
 	})
 	summary, parseErr := ParseGoTestJSON(result.Stdout)
-	if parseErr != nil {
-		return summary, parseErr
-	}
 	if execErr != nil {
-		return summary, &goTestExecutionError{
+		executionErr := &goTestExecutionError{
 			command: strings.Join(argv, " "),
 			err:     execErr,
 		}
+		if parseErr != nil {
+			return summary, errors.Join(executionErr, parseErr)
+		}
+		return summary, executionErr
+	}
+	if parseErr != nil {
+		return summary, parseErr
 	}
 	if result.ExitCode != 0 {
 		failedPackages := "<none>"
@@ -380,8 +385,13 @@ func redactGoTestDiagnosticTail(raw []byte, maxBytes int) string {
 	)
 }
 
+func redactSensitiveGoTestOutput(raw []byte) string {
+	text := extraSecretPattern.ReplaceAllString(string(raw), "[REDACTED]")
+	return shipmentclose.Redact(strings.ToValidUTF8(text, "\uFFFD"))
+}
+
 func appendRedactedGoTestDiagnostic(existing, addition string, maxBytes int) string {
-	redacted := RedactOutput([]byte(existing + addition))
+	redacted := redactSensitiveGoTestOutput([]byte(existing + addition))
 	if len(redacted) > maxBytes {
 		start := len(redacted) - maxBytes
 		for start < len(redacted) && !utf8.RuneStart(redacted[start]) {

@@ -173,9 +173,13 @@ Enforce the two-speed review and test cadence across Stage and Ship (`workflow.p
      `LOCAL_REVIEW_READY` before PR creation.
    * **Exactly once for the converged pre-PR `HEAD`**: only after the
      End-of-Ship Adversarial Review converges, run
-     `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`.
-     This command owns the canonical host/Linux full-suite, build, lint,
-     verify-workspace, line-ending, and markdown gates. Never add a redundant
+     `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
+     when the resolved stack registers an isolated Linux adapter; otherwise
+     omit `--linux-ci` and retain the profile's build/lint checks. The command
+     owns the available host/isolated test lanes, build, lint,
+     verify-workspace, and line-ending checks. Until canonical pre-PR implements
+     them, run `gsd gate pre-review` and the workspace Markdown lint command as
+     separate required gates. Never add a redundant
      standalone full `go test ./...` immediately before or after it; targeted
      repair checks remain allowed. If a code-changing review fix advances `HEAD`,
      rerun the End-of-Ship Adversarial Review to convergence and then rerun
@@ -186,9 +190,8 @@ Enforce the two-speed review and test cadence across Stage and Ship (`workflow.p
 On any canonical pre-PR, post-review, or hosted-review full-suite entry, reuse a
 passing receipt only through the command's `PRE_PR_RECEIPT_REUSED` attestation;
 the short-circuit never replaces the fast non-code hygiene checks. A changed
-converged `HEAD` must rerun
-`gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`,
-not a standalone full test command.
+converged `HEAD` must rerun the same adapter-qualified `gsd workflow pre-pr`
+command, not a standalone full test command.
 
 When pre-PR reports `ZERO_EDGE_FLAKE_RECOVERED`, preserve the zero-mid-suite
 mutation boundary: all host and Linux lanes finish before the `P-021 C2` stash
@@ -228,11 +231,12 @@ rules:
 1. **Open PR/MR with Readiness Evidence**:
    * Push the shipment branch and open the PR/MR targeting `main`
      with complete `## Local Review Readiness` (`Reviewed HEAD` matching the
-     branch `HEAD`, `P0=0`, `P1=0`, canonical `gsd workflow pre-pr --linux-ci`
-     evidence) and
+     branch `HEAD`, `P0=0`, `P1=0`, and successful adapter-qualified pre-PR
+     evidence (`--linux-ci` only for a registered isolated-Linux stack)) and
      `## Documentation Consistency Audit` blocks.
-   * In `workflow.pr_mode: "combined"`, use `gh pr create --draft` after
-     `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`,
+   * In `workflow.pr_mode: "combined"`, use `gh pr create --draft` after the
+     adapter-qualified `gsd workflow pre-pr` result (`--linux-ci` only for a
+     registered isolated-Linux stack),
      wait for Phase 1 CI green on `last_code_affecting_head`, then run
      `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch
      --anchor-sha {last_code_affecting_head} --format toon` on the same branch. Run
@@ -293,8 +297,8 @@ rules:
      or separate explicit operator merge approval; otherwise halt with
      `DARK_MODE_HALTED` and await explicit operator approval.
    * Whenever commits (including carry-forward or review fixes) advance `HEAD`
-     after the prior local review, re-run local review and
-     `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
+     after the prior local review, re-run local review and the same
+     adapter-qualified `gsd workflow pre-pr` command
      for that changed converged `HEAD`; use targeted checks during repair, never
      a redundant standalone full test run. Update PR/MR body `Reviewed HEAD` to
      match the newly reviewed `HEAD`, retain `PRE_PR_RECEIPT_REUSED` when

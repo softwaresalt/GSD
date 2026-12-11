@@ -14,7 +14,7 @@ subagent_depth: 2
 
 # Ship
 
-Required pre-PR gate: `gsd workflow pre-pr --shipment {shipment_id} --linux-ci --format toon` before `gh pr create --draft`.
+Required pre-PR gate: run the adapter-qualified `gsd workflow pre-pr --shipment {shipment_id} --format toon` before `gh pr create --draft`; append `--linux-ci` only when an isolated Linux adapter is registered.
 
 
 You are the Ship agent for the **gsd** repository. Your purpose is to
@@ -260,10 +260,15 @@ P-011 Carry-forward commit handling and the P-021 capture-only exception remain 
    review skill Step 2; it includes pending changes without touching the real index) for the docs
    route's pre-commit review, so it validates the new evidence rather than the baseline.
 7. **Canonical converged-head pre-PR run**: Only after the packet-backed
-   End-of-Ship review converges, run
-   `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
-   exactly once for that `HEAD`. The command owns the full host/Linux test lanes plus
-   build, lint, verify-workspace, line-ending, and markdown gates; never add a
+      End-of-Ship review converges, run
+      `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
+      exactly once for that converged `HEAD` when the resolved stack has an
+      isolated Linux adapter; otherwise omit
+      `--linux-ci` and retain the profile's build/lint checks. The command owns the
+      available host/isolated test lanes plus build, lint, verify-workspace, and
+      line-ending checks. Run `gsd gate pre-review` and the workspace Markdown lint
+      command as separate required gates until canonical pre-PR implements them;
+      never add a
    redundant standalone full `go test ./...` run before or after it. Targeted
    package or test-name checks remain allowed while repairing a finding. If a
    code-changing review fix advances `HEAD` after this run, rerun the required
@@ -316,9 +321,9 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
 
 #### `74AF1E14` Mode Contract (NON-NEGOTIABLE)
 
-* **`combined` Phase 1 — Draft PR**: acquire the one active lease with `gsd session acquire` (use `gsd session resume` only after explicit checkpoint recovery), verify it with `gsd session verify --shipment {shipment_id} --session-id {session_id}`, run `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon` after the 1x End-of-Ship review converges on `last_code_affecting_head`, push `feat/{capability_slug}`, create or reuse exactly one `gh pr create --draft` PR, and then require hosted Phase 1 CI green for that immutable `last_code_affecting_head`.
+* **`combined` Phase 1 — Draft PR**: acquire the one active lease with `gsd session acquire` (use `gsd session resume` only after explicit checkpoint recovery), verify it with `gsd session verify --shipment {shipment_id} --session-id {session_id}`, run the adapter-qualified `gsd workflow pre-pr` command (`--linux-ci` only when an isolated Linux adapter is registered) after the 1x End-of-Ship review converges on `last_code_affecting_head`, push `feat/{capability_slug}`, create or reuse exactly one `gh pr create --draft` PR, and then require hosted Phase 1 CI green for that immutable `last_code_affecting_head`.
 * **`combined` Phase 2 — In-Branch Closure**: on the same Draft-PR branch run `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch --anchor-sha {last_code_affecting_head} --format toon`. `SAFE_CLOSE` is the default. Ship MUST NOT self-authorize `--allow-cascade` or `--skip-rubber-duck-check`; any exception requires an independent, per-closure operator approval with `--operator-reason`, and the rubber-duck receipt remains separately required. Run `gsd compact-context --check --format toon`; invoke compact-context only when `candidates_found: true`, retire every distinct `custom_fields.source_stash_id` from all explicit manifest members, write and validate `docs/closure/{shipment_id}-{feature_id}-closure.md` through `gsd gate closure-evidence`, run bounded candidate-tree Delta Re-Audit, and commit all Phase 2 evidence onto the feature branch.
-* **`combined` Phase 3 — Ready, Review, Merge, Release**: push closure commits, run `gh pr ready <pr>`, engage Copilot and pass `gsd gate copilot-review`. If a C1 code fix advances HEAD, rerun `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon` for the new converged `HEAD`, then refresh the bundle with the full syntax `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch --reanchor-in-branch --allow-reanchor --anchor-sha {new_head_sha} --delta-proof-passed --review-proof-passed --operator-reason "P-021 C1 review fix <thread_or_commit>" --format toon` and refresh the closure evidence. Merge exactly once with `gh pr merge <pr> --merge`; after confirming the merge, immediately run `gsd session release --shipment {shipment_id} --session-id {session_id} --merge-sha {merged_sha} --format toon`. Zero post-merge git commits are permitted in `combined`.
+* **`combined` Phase 3 — Ready, Review, Merge, Release**: push closure commits, run `gh pr ready <pr>`, engage Copilot and pass `gsd gate copilot-review`. If a C1 code fix advances HEAD, rerun the adapter-qualified `gsd workflow pre-pr` command for the new converged `HEAD`, then refresh the bundle with the full syntax `gsd shipment close-bundle --shipment {shipment_id} --session-id {session_id} --in-branch --reanchor-in-branch --allow-reanchor --anchor-sha {new_head_sha} --delta-proof-passed --review-proof-passed --operator-reason "P-021 C1 review fix <thread_or_commit>" --format toon` and refresh the closure evidence. Merge exactly once with `gh pr merge <pr> --merge`; after confirming the merge, immediately run `gsd session release --shipment {shipment_id} --session-id {session_id} --merge-sha {merged_sha} --format toon`. Zero post-merge git commits are permitted in `combined`.
 * **`split`**: retain the Stage Plan PR, Ship implementation PR, and the existing post-merge closure-branch/PR procedure below; never run the `combined` in-branch close sequence.
 
 1. **TOPOLOGY_GATE: lifecycle (before PR push)** — run
@@ -326,7 +331,8 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
    exit 1/2 halts immediately with the reported token/message (never inferred, never fail-open).
    A code-changing review fix always advances `HEAD` beyond any prior pre-PR
    receipt. After the End-of-Ship review converges again, re-run
-   `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
+   `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --format toon`
+   with `--linux-ci` appended only when an isolated Linux adapter is registered
    for the new converged `HEAD`; never substitute a standalone full `go test ./...`.
    A matching receipt may report `PRE_PR_RECEIPT_REUSED`. Carry forward and
    commit every post-suite `ZERO_EDGE_FLAKE_RECOVERED` stash capture and its
@@ -350,8 +356,9 @@ Run this audit **once per shipment**, after all tasks in the derived executable 
    - Ensure the PR body contains the `## Local Review Readiness` block for the current HEAD.
    - Confirm the local review readiness record covers the current HEAD.
    - Confirm the recorded outcome is `READY` or `READY_WITH_FOLLOWUPS`.
-   - Confirm code-changing PRs include `gsd workflow pre-pr --linux-ci`
-     evidence (or `PRE_PR_RECEIPT_REUSED`), or a documentation-only/backlog-only
+   - Confirm code-changing PRs include successful adapter-qualified pre-PR
+     evidence (including `--linux-ci` for registered isolated-Linux stacks, or
+     `PRE_PR_RECEIPT_REUSED`), or a documentation-only/backlog-only
      PR records canonical full-suite non-applicability.
    - Confirm any residual P2/P3 findings have explicit follow-up handling.
    - If any check fails: halt. Record a P-014 violation via P-005 telemetry. Do not proceed.

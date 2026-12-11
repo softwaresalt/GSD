@@ -63,14 +63,19 @@ The skill NEVER self-authorizes `--allow-cascade` or `--skip-rubber-duck-check`.
 
 ### Converged-Head Full-Suite Contract
 
-For each converged `HEAD`, run the canonical full-suite command
+For each converged `HEAD`, run
 `gsd workflow pre-pr --shipment {shipment_id} --session-id {session_id} --linux-ci --format toon`
-exactly once for pre-PR creation, after a review or CI repair converges, and
+exactly once when the resolved stack registers an isolated Linux adapter;
+otherwise run the same command without `--linux-ci` and retain the profile's
+build/lint checks. Do this for pre-PR creation, after a review or CI repair
+converges, and
 for final hosted-review verification, and never run a redundant standalone
 full `go test ./...` immediately before or after pre-PR. A code change that
 creates a new converged `HEAD` requires one new invocation for that new `HEAD`.
 Targeted package, file, or test-name checks remain allowed while repairing a
-review or CI finding. A valid unchanged code-relevant-tree reuse must report
+review or CI finding. Until canonical pre-PR implements them, run
+`gsd gate pre-review` and the workspace Markdown lint command as separate
+required gates. A valid unchanged code-relevant-tree reuse must report
 `PRE_PR_RECEIPT_REUSED`; retain that attestation while the command's fast
 non-code hygiene checks continue.
 

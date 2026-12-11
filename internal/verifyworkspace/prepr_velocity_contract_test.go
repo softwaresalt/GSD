@@ -19,6 +19,8 @@ type prePRVelocityPair struct {
 
 var (
 	prePRCanonicalCommandRE         = regexp.MustCompile(`(?i)\bgsd\s+workflow\s+pre-pr\b[^.;\n]{0,320}\s--linux-ci\b`)
+	prePRAdapterQualificationRE     = regexp.MustCompile(`(?is)\bisolated linux adapter\b.{0,500}--linux-ci\b|--linux-ci\b.{0,500}\bisolated linux adapter\b`)
+	prePRSeparateQualityGatesRE     = regexp.MustCompile(`(?is)\bgsd\s+gate\s+pre-review\b.{0,300}\bMarkdown\s+lint\b.{0,160}\bseparat(?:e|ely)\b.{0,100}\brequired\s+gates\b`)
 	prePRConvergedHeadRE            = regexp.MustCompile(`(?i)\b(?:new\s+)?(?:converged|current)(?:[- ]+pre-pr)?(?:[- ]+branch)?[- ]+head\b`)
 	prePRConvergedReviewHeadRE      = regexp.MustCompile(`(?i)\breview\b[^.;\n]{0,120}\bconverg(?:e|es|ed|ing|ence)\b[^.;\n]{0,180}\b(?:that|this)\s+head\b|\b(?:that|this)\s+head\b[^.;\n]{0,180}\breview\b[^.;\n]{0,120}\bconverg(?:e|es|ed|ing|ence)\b`)
 	prePRReceiptReuseRE             = regexp.MustCompile(`\bPRE_PR_RECEIPT_REUSED\b`)
@@ -425,7 +427,6 @@ func prePRVelocityProblems(text string) []string {
 		}
 	}
 	carryAndCommit = prePRVelocityCarryAndCommitClause(text)
-
 	if !canonical {
 		problems = append(problems, "missing exactly-one converged-head gsd workflow pre-pr --linux-ci command")
 	}
@@ -515,6 +516,17 @@ func TestPrePRVelocityTemplateMirrorParity(t *testing.T) {
 			}
 			if problems := prePRVelocityProblems(string(mirrorRaw)); len(problems) != 0 {
 				t.Fatalf("%s contract failed: %s", pair.mirror, strings.Join(problems, "; "))
+			}
+			for surface, raw := range map[string]string{
+				pair.template: rendered,
+				pair.mirror:   string(mirrorRaw),
+			} {
+				if !prePRAdapterQualificationRE.MatchString(raw) {
+					t.Fatalf("%s contract failed: missing adapter-qualified isolated-Linux selection guard", surface)
+				}
+				if !prePRSeparateQualityGatesRE.MatchString(raw) {
+					t.Fatalf("%s contract failed: missing separate required pre-review and Markdown lint gates", surface)
+				}
 			}
 			if pair.name == "ship-agent" || pair.name == "dark-mode-skill" {
 				if !prePRVelocityReviewBeforeCanonical(rendered) {

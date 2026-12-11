@@ -3,6 +3,7 @@ package preprci
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -417,9 +418,10 @@ func TestGolangAdapterSelective(t *testing.T) {
 	})
 	t.Run("HugeNonzeroStderrDiagnostic", func(t *testing.T) {
 		secret := "xoxb-1234567890STDERRSECRET"
+		finalMarker := "FINAL_STDERR_FAILURE_MARKER"
 		runner := &recordingGuest{result: ops.ExecResult{
 			Stdout:   []byte("{\"Action\":\"fail\",\"Package\":\"example/fail\",\"Elapsed\":0.1}\n"),
-			Stderr:   []byte(secret + strings.Repeat("stderr-output-", 16<<10)),
+			Stderr:   []byte(strings.Repeat("stderr-output-", 16<<10) + secret + "\n" + finalMarker),
 			ExitCode: 1,
 		}}
 		_, err := runGoTestJSON(
@@ -436,11 +438,43 @@ func TestGolangAdapterSelective(t *testing.T) {
 		if strings.Contains(diagnostic, secret) {
 			t.Fatalf("diagnostic contains stderr secret: %s", diagnostic)
 		}
+		if !strings.Contains(diagnostic, finalMarker) {
+			t.Fatalf("diagnostic lost final stderr marker: %s", diagnostic)
+		}
 		if !utf8.ValidString(diagnostic) {
 			t.Fatal("diagnostic is not valid UTF-8")
 		}
 		if len(diagnostic) > goTestDiagnosticTailBytes+goTestStderrTailBytes+2048 {
 			t.Fatalf("diagnostic is not bounded: %d bytes", len(diagnostic))
+		}
+	})
+	t.Run("ExecutionErrorSurvivesMalformedFrame", func(t *testing.T) {
+		execCause := errors.New("guest process unavailable")
+		runner := &recordingGuest{
+			result: ops.ExecResult{Stdout: []byte(
+				"{\"Action\":\"fail\",\"Package\":\"example/partial\"}\n" +
+					"{malformed-frame}\n",
+			)},
+			err: execCause,
+		}
+		summary, err := runGoTestJSON(
+			context.Background(),
+			runner,
+			AdapterTarget{ModuleRootRel: "."},
+			t.TempDir(),
+			[]string{"go", "test", "-json", "./..."},
+		)
+		if err == nil {
+			t.Fatal("execution and parse failures unexpectedly passed")
+		}
+		if !errors.Is(err, execCause) {
+			t.Fatalf("execution cause was lost: %v", err)
+		}
+		if !strings.Contains(err.Error(), "parse go test json") {
+			t.Fatalf("parse diagnostic was lost: %v", err)
+		}
+		if !slices.Equal(summary.FailedPackages, []string{"example/partial"}) {
+			t.Fatalf("partial summary was lost: %#v", summary)
 		}
 	})
 	t.Run("Retry", func(t *testing.T) {
