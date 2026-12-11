@@ -130,18 +130,13 @@ Use `priority = confidence_weight × severity_weight`, where confidence is HIGH=
 
 ### Phase 5: Caller Handoff
 
-Caller handoffs:
-
-1. `gsd review validate-verdict` consumes only caller-bound `ReviewerPayload`,
-   not raw persona arrays; bind acknowledgement, candidate, and authority.
-2. `gsd review record-cycle` consumes a complete `ReviewCycleReceipt`, not raw
-   verdicts; supply shipment/subject/candidate, routes, personas, attestations,
-   and applicable budget state.
-3. Only after that receipt's `CONTINUE`, `gsd review plan-fixes` consumes a
-   shipment/subject/head/pass-bound finding envelope:
-   `shipment_id`, `subject_id`, `head_oid`, `review_pass`, C1-in-scope P0/P1
-   findings, and optional `impact_edges`. Preserve P-021 C1/C2/C3/C4
-   disposition; never submit reports, raw verdicts, or receipts to `plan-fixes`.
+The caller binds persona arrays into `ReviewerPayload` before
+`gsd review validate-verdict`; it then supplies a complete
+`ReviewCycleReceipt` to `gsd review record-cycle`, not raw verdicts. Only a
+`CONTINUE` receipt authorizes `gsd review plan-fixes` with
+`shipment_id`, `subject_id`, `head_oid`, `review_pass`, C1-in-scope P0/P1
+findings, and optional `impact_edges`; never pass reports, raw verdicts, or a
+receipt as the planning envelope.
 
 The caller runs `gsd review escape-prompt` before injection, presents interactive
 approvals, persists the report under
@@ -151,16 +146,16 @@ no-self-nesting rules.
 
 ### Phase 6: Post-Remediation Preparation
 
-When `post_remediation_review` is true after fixes, require a new packet. The
-caller executes `plan-fixes` with at most three disjoint edit-only workers in
-one worktree; each edits only complete
-node `owned_paths`, with no shell/process/test/build/lint/Git/backlog,
-`.gsd/**` or `.backlogit/**` mutation, staging, commit, or push.
-Before a wave, bind worker/node/path identities and snapshot tracked status and
-content hashes plus the `git ls-files --others --exclude-standard` set and
-hashes. After canceling, draining, and joining every worker, compare
-`git diff --name-only` and untracked paths, verify containment/results, make one
-caller commit, and re-review only changed files.
+After fixes require a new packet. `plan-fixes` permits at most three disjoint
+workers in one worktree, each editing only node `owned_paths`; edit-only means read and edit owned paths only, with no process/test/build/lint/Git/backlog/
+`.gsd/**`/`.backlogit/**` mutation, staging, commit, or push.
+
+The caller captures an attributable pre-wave tracked-and-untracked snapshot,
+binds worker identities and complete paths, records status/content hashes,
+uses `git ls-files --others --exclude-standard`, and hashes each untracked file.
+After dispatch it must cancel, drain, and join every worker. Only after all workers are terminal may it compare `git diff --name-only` and untracked sets,
+verify containment, make one caller commit, and select changed files for delta
+re-review.
 
 ### Phase 7: Post-Remediation Re-Review
 

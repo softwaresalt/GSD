@@ -606,8 +606,8 @@ artifacts:
   - path: ".github/agents/subagents/adversarial-review.agent.md"
     primitive: 7
     template: "agents/adversarial-review.agent.md.tmpl"
-    checksum: "b8995d1a554239261168fc0d2cac18e78ece0aec9b8dce5d16e8b432f411728e"
-    note: "installed 212.002-T (core harness consolidation U2); 257-S cycle-1 P1 agent-native parity repair: template and installed mirror changed atomically to define caller-bound ReviewerPayload validation, complete ReviewCycleReceipt persistence, and shipment/subject/head/pass-bound fix planning while preserving leaf-only depth-0 and P-021 controls; raw-LF SHA-256 template 3595bb269ec786b5e14e9fd546f19e0e649701dfcb2e7ff6e8ac4f9b793774b2 and installed b8995d1a554239261168fc0d2cac18e78ece0aec9b8dce5d16e8b432f411728e; checksum field is the installed artifact hash"
+    checksum: "c320310904415115efdd914feb78f38ef33f8862a0b8b6901bf1c63862e1989b"
+    note: "installed 212.002-T (core harness consolidation U2); 257-S cycle-1 P1 agent-native parity repair: template and installed mirror changed atomically to define caller-bound ReviewerPayload validation, complete ReviewCycleReceipt persistence, shipment/subject/head/pass-bound fix planning, and preserved parallel edit-worker snapshot/join guarantees while retaining leaf-only depth-0 and P-021 controls; raw-LF SHA-256 template feb0e29936ac0e79feb436125e274d4cebdd3d87b1045b58476c76a80bc1a4d5 and installed c320310904415115efdd914feb78f38ef33f8862a0b8b6901bf1c63862e1989b; checksum field is the installed artifact hash"
   - path: ".github/skills/gsd-show-dag-queue/SKILL.md"
     primitive: 4
     template: "skills/gsd-show-dag-queue/SKILL.md.tmpl"
