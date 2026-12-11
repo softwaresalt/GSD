@@ -244,7 +244,7 @@ artifacts:
   - path: ".github/skills/impl-plan/SKILL.md"
     primitive: 4
     template: "skills/impl-plan/SKILL.md.tmpl"
-    checksum: "e196564ffa5e16d81ef6953262ee71a9eac1b99e830645413c38a223b15b57c8"
+    checksum: "a22b9c23a6a81f470a53740433d208e7bd63cd91a5dbfc587730064bc1c2bd45"
     note: "installed by scoped merge-install (stash 8AC574F1) closing a pre-existing install gap: this skill is invoked by the installed pipeline agents but had never been rendered into this dogfood workspace, so every invocation was a dangling reference; the template's leading `## ` title was promoted to `# ` so the installed artifact satisfies MD041/MD025/MD001 per P-008; written LF-only and checksum computed with SHA-256 over the raw LF file bytes;     checksum refreshed 199-S/193.003-T (skill name: frontmatter key); checksum refreshed 216-S/209.014-T (agent-intercom removal: Required Protocol intercom paragraph deleted; template and mirror changed atomically)"
   - path: ".github/skills/operational-closure/SKILL.md"
     primitive: 10

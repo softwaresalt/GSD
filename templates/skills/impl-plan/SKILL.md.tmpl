@@ -46,6 +46,13 @@ kbdb for documentation and API questions.
 
 Search the learnings library (`{{DOCS_COMPOUND}}/`) for relevant past solutions BEFORE deeper repo analysis. Treat retrieval as mandatory pre-planning context, not an optional fallback.
 
+#### Pre-Budget Blast-Radius & Surface Completeness (REQUIRED)
+
+Before sizing implementation units or establishing their File Budgets:
+
+1. Run Engram `impact_analysis` for every symbol that the plan changes, renames, or retires. Corroborate every empty `impact_analysis` result with a workspace caller/reference grep before treating it as isolated (the `129-s` learning); when `ENGRAM_DEGRADED` is declared or `agent-engram` is not installed, fall back to workspace caller/reference grep for the symbol.
+2. When retiring or renaming a CLI flag, gate, or readiness field, run a literal-surface grep across `templates/` and `.github/`, plus `schemas/` and documentation where the field or flag may be defined or consumed. Include every affected source, test, template, and installed mirror discovered by that grep in the File Budget before unit sizing.
+
 Use workspace search tools to understand:
 
 * Existing patterns and conventions in the codebase
@@ -87,6 +94,16 @@ For each unit, specify:
 * Which files are affected
 * What tests verify the change
 * Execution posture (test-first, characterization-first, migration-first, spike)
+
+Apply ART-02's verifiable **passengers vs. luggage** width budget: count
+primary objective-driving files as passengers against the unit's `<= 3` width
+cap, while explicitly listing tracked luggage as exact-stem paired colocated
+tests, paired installed `.github/` mirrors, and paired `.gsd/harness-manifest.yaml`
+entries. Before harvest, prove that every budgeted primary source file with an
+existing exact-stem colocated test has that test present in the same unit, an
+active sibling, or an archive-resident `done` sibling in the shipment-union
+File Budget; ART-02 flags incomplete passenger/test pairing rather than allowing
+missing tests to disappear outside the budget.
 
 #### Dependency Graph
 
