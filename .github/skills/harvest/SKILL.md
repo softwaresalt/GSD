@@ -89,8 +89,20 @@ Map the plan into the backlog hierarchy:
 
 Before creating anything, apply backlog shaping rules:
 
-1. Keep tasks small enough to fit a focused implementation session
-   (the 2-hour rule): behavioral code tasks target `<= 3–4` files, while homogeneous mechanical tasks of the same domain (`complexity: trivial` or `low` with `batch_homogeneity: mechanical` / `batch-homogeneity:mechanical` label) may group up to `25` files into `1–2` cohesive tasks without artificial sequential `blocks` chains.
+1. Apply ART-02's verifiable **passengers vs. luggage** width budget. Count
+   primary objective-driving files as passengers against the task width:
+   behavioral code tasks target `<= 3` passenger files, while homogeneous
+   mechanical tasks of the same domain (`complexity: trivial` or `low` with
+   `batch_homogeneity: mechanical` / `batch-homogeneity:mechanical` label)
+   may group up to `25` passenger files into `1–2` cohesive tasks without
+   artificial sequential `blocks` chains. Explicitly list tracked luggage in
+   each task's `## File Budget`: exact-stem paired colocated tests, paired
+   installed `.github/` mirrors, and paired `.gsd/harness-manifest.yaml`
+   entries. Before completing harvest, verify that every budgeted primary
+   source file with an existing exact-stem colocated test has that test in the
+   same task, an active sibling, or an archive-resident `done` sibling in the
+   shipment-union File Budget; incomplete passenger/test pairing must halt
+   harvest rather than allow the test to disappear outside the budget.
 2. Keep each task within a single skill domain.
 3. Require a verifiable exit state for every task and subtask.
 4. Preserve plan references so downstream execution can trace work
