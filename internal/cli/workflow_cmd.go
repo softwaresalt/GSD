@@ -2430,21 +2430,54 @@ func runWorkflowPrePRHostPartition(
 		return ops.ExecResult{}, errors.New("pre-PR selective wiring requires a host runner")
 	}
 	if workflowIsGoTestRunner(opts.RunnerArgv) {
-		partition.GOOS = runtime.GOOS
-		partition.GOARCH = runtime.GOARCH
-		runner := &workflowCapturingGuestRunner{delegate: opts.HostRunner}
-		_, recovered, err := runWorkflowTwoPhaseGoTestsRecovering(
-			ctx,
-			workflowZeroEdgeFlakeLane{
-				Name:         "host",
-				Runner:       runner,
-				Target:       opts.Target,
-				CheckRequest: partition,
-				Flags:        opts.HostFlags,
-			},
-			partition.ZeroEdgeTests,
-			nil,
+		environment, goExperiment, known := resolveWorkflowHostGoEnvironment(
+			ctx, opts.Workspace, opts.HostRunner,
 		)
+		delegate := opts.HostRunner
+		if known {
+			partition.GOOS = environment.GOOS
+			partition.GOARCH = environment.GOARCH
+			partition.GOVERSION = environment.GOVERSION
+			partition.GOFLAGS = environment.GOFLAGS
+			partition.CGOEnabled = environment.CGOEnabled
+			partition.GoReleaseTags = environment.ReleaseTags
+			partition.GoToolTags = environment.ToolTags
+			partition.GoEnvironmentResolved = true
+			delegate = workflowGoEnvironmentRunner{
+				delegate: opts.HostRunner,
+				overrides: map[string]string{
+					"GOOS":         environment.GOOS,
+					"GOARCH":       environment.GOARCH,
+					"GOFLAGS":      environment.GOFLAGS,
+					"CGO_ENABLED":  environment.CGOEnabled,
+					"GOEXPERIMENT": goExperiment,
+				},
+			}
+		} else {
+			partition.UnfilteredGoSuite = true
+			partition.ZeroEdgeTests = nil
+		}
+		runner := &workflowCapturingGuestRunner{delegate: delegate}
+		var err error
+		recovered := false
+		if known {
+			_, recovered, err = runWorkflowTwoPhaseGoTestsRecovering(
+				ctx,
+				workflowZeroEdgeFlakeLane{
+					Name:         "host",
+					Runner:       runner,
+					Target:       opts.Target,
+					CheckRequest: partition,
+					Flags:        opts.HostFlags,
+				},
+				partition.ZeroEdgeTests,
+				nil,
+			)
+		} else {
+			_, err = preprci.RunTwoPhaseGoTests(
+				ctx, runner, opts.Target, partition, opts.HostFlags,
+			)
+		}
 		result := runner.Result()
 		if recovered {
 			result.ExitCode = 0
@@ -2470,7 +2503,7 @@ func runWorkflowPrePRHostPartition(
 			nestedRequest.ImpactedTests = []string{"./..."}
 			nestedRequest.ZeroEdgeTests = nil
 			nestedRequest.SelectedTests = nil
-			nestedRunner := &workflowCapturingGuestRunner{delegate: opts.HostRunner}
+			nestedRunner := &workflowCapturingGuestRunner{delegate: delegate}
 			_, nestedErr := preprci.RunTwoPhaseGoTests(
 				ctx, nestedRunner, target, nestedRequest, opts.HostFlags,
 			)
@@ -2500,6 +2533,214 @@ func runWorkflowPrePRHostPartition(
 		MaxOutputBytes: 16 << 20,
 		WorkspaceRoot:  opts.Workspace,
 	})
+}
+
+type workflowHostGoEnvironmentProbe struct {
+	GOOS         string `json:"GOOS"`
+	GOARCH       string `json:"GOARCH"`
+	GOVERSION    string `json:"GOVERSION"`
+	GOFLAGS      string `json:"GOFLAGS"`
+	CGOEnabled   string `json:"CGO_ENABLED"`
+	GOEXPERIMENT string `json:"GOEXPERIMENT"`
+	GO386        string `json:"GO386"`
+	GOAMD64      string `json:"GOAMD64"`
+	GOARM        string `json:"GOARM"`
+	GOARM64      string `json:"GOARM64"`
+	GOMIPS       string `json:"GOMIPS"`
+	GOMIPS64     string `json:"GOMIPS64"`
+	GOPPC64      string `json:"GOPPC64"`
+	GORISCV64    string `json:"GORISCV64"`
+	GOWASM       string `json:"GOWASM"`
+}
+
+func resolveWorkflowHostGoEnvironment(
+	ctx context.Context,
+	workspace string,
+	runner preprci.GuestRunner,
+) (preprci.GoGuestEnvironment, string, bool) {
+	result, err := runner.Exec(ctx, preprci.GuestExecSpec{
+		Allowlist: []string{"go"},
+		Argv: []string{
+			"go", "env", "-json", "GOOS", "GOARCH", "GOVERSION", "GOFLAGS",
+			"CGO_ENABLED", "GOEXPERIMENT", "GO386", "GOAMD64", "GOARM", "GOARM64",
+			"GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
+		},
+		Dir:            ".",
+		Env:            preprci.ChildEnvironment(workspace),
+		MaxOutputBytes: 1 << 20,
+		WorkspaceRoot:  workspace,
+	})
+	if err != nil || result.ExitCode != 0 {
+		return preprci.GoGuestEnvironment{}, "", false
+	}
+	var probe workflowHostGoEnvironmentProbe
+	if err := json.Unmarshal(result.Stdout, &probe); err != nil {
+		return preprci.GoGuestEnvironment{}, "", false
+	}
+	releaseTags, err := workflowGoReleaseTags(probe.GOVERSION)
+	if err != nil || probe.GOOS == "" || probe.GOARCH == "" ||
+		(probe.CGOEnabled != "0" && probe.CGOEnabled != "1") {
+		return preprci.GoGuestEnvironment{}, "", false
+	}
+	toolTags, complete := workflowGoToolTags(probe)
+	if !complete {
+		return preprci.GoGuestEnvironment{}, "", false
+	}
+	return preprci.GoGuestEnvironment{
+		GOOS: probe.GOOS, GOARCH: probe.GOARCH, GOVERSION: probe.GOVERSION,
+		GOFLAGS: probe.GOFLAGS, CGOEnabled: probe.CGOEnabled,
+		ReleaseTags: releaseTags, ToolTags: toolTags,
+		ToolTagsComplete: true,
+	}, probe.GOEXPERIMENT, true
+}
+
+func workflowGoReleaseTags(goVersion string) ([]string, error) {
+	value := strings.TrimPrefix(goVersion, "devel ")
+	if !strings.HasPrefix(value, "go1.") {
+		return nil, fmt.Errorf("unexpected GOVERSION %q", goVersion)
+	}
+	value = strings.TrimPrefix(value, "go1.")
+	minorEnd := 0
+	for minorEnd < len(value) && value[minorEnd] >= '0' && value[minorEnd] <= '9' {
+		minorEnd++
+	}
+	minor, err := strconv.Atoi(value[:minorEnd])
+	if err != nil || minorEnd == 0 {
+		return nil, fmt.Errorf("unexpected GOVERSION %q", goVersion)
+	}
+	tags := make([]string, minor)
+	for i := 1; i <= minor; i++ {
+		tags[i-1] = "go1." + strconv.Itoa(i)
+	}
+	return tags, nil
+}
+
+func workflowGoToolTags(probe workflowHostGoEnvironmentProbe) ([]string, bool) {
+	tags := make([]string, 0)
+	for _, experiment := range strings.Split(probe.GOEXPERIMENT, ",") {
+		experiment = strings.TrimSpace(experiment)
+		if experiment != "" && experiment != "none" {
+			tags = append(tags, "goexperiment."+experiment)
+		}
+	}
+	switch probe.GOARCH {
+	case "386":
+		if probe.GO386 == "" {
+			return nil, false
+		}
+		tags = append(tags, probe.GOARCH+"."+probe.GO386)
+	case "amd64":
+		level, err := strconv.Atoi(strings.TrimPrefix(probe.GOAMD64, "v"))
+		if err != nil || level < 1 || level > 4 {
+			return nil, false
+		}
+		for i := 1; i <= level; i++ {
+			tags = append(tags, fmt.Sprintf("%s.v%d", probe.GOARCH, i))
+		}
+	case "arm":
+		arm, _, _ := strings.Cut(probe.GOARM, ",")
+		level, err := strconv.Atoi(arm)
+		if err != nil || level < 5 || level > 7 {
+			return nil, false
+		}
+		for i := 5; i <= level; i++ {
+			tags = append(tags, fmt.Sprintf("%s.%d", probe.GOARCH, i))
+		}
+	case "arm64":
+		majorText, minorText, ok := strings.Cut(
+			strings.TrimPrefix(probe.GOARM64, "v"), ".",
+		)
+		major, majorErr := strconv.Atoi(majorText)
+		minor, minorErr := strconv.Atoi(minorText)
+		if !ok || majorErr != nil || minorErr != nil {
+			return nil, false
+		}
+		appendLevel := func(levelMajor, levelMinor int) {
+			for i := 0; i <= levelMinor; i++ {
+				tags = append(tags, fmt.Sprintf("%s.v%d.%d", probe.GOARCH, levelMajor, i))
+			}
+		}
+		appendLevel(major, minor)
+		if major == 9 {
+			appendLevel(8, min(minor+5, 9))
+		}
+	case "mips", "mipsle":
+		if probe.GOMIPS == "" {
+			return nil, false
+		}
+		tags = append(tags, probe.GOARCH+"."+probe.GOMIPS)
+	case "mips64", "mips64le":
+		if probe.GOMIPS64 == "" {
+			return nil, false
+		}
+		tags = append(tags, probe.GOARCH+"."+probe.GOMIPS64)
+	case "ppc64", "ppc64le":
+		level, err := strconv.Atoi(strings.TrimPrefix(probe.GOPPC64, "power"))
+		if err != nil || level < 8 || level > 10 {
+			return nil, false
+		}
+		for i := 8; i <= level; i++ {
+			tags = append(tags, fmt.Sprintf("%s.power%d", probe.GOARCH, i))
+		}
+	case "riscv64":
+		level, err := strconv.Atoi(strings.TrimSuffix(
+			strings.TrimPrefix(probe.GORISCV64, "rva"), "u64",
+		))
+		if err != nil || level < 20 {
+			return nil, false
+		}
+		tags = append(tags, probe.GOARCH+".rva20u64")
+		if level >= 22 {
+			tags = append(tags, probe.GOARCH+".rva22u64")
+		}
+		if level >= 23 {
+			tags = append(tags, probe.GOARCH+".rva23u64")
+		}
+	case "wasm":
+		for _, feature := range strings.Split(probe.GOWASM, ",") {
+			feature = strings.TrimSpace(feature)
+			switch feature {
+			case "satconv", "signext":
+				tags = append(tags, probe.GOARCH+"."+feature)
+			case "":
+			default:
+				return nil, false
+			}
+		}
+	case "loong64", "s390x":
+	default:
+		return nil, false
+	}
+	return tags, true
+}
+
+type workflowGoEnvironmentRunner struct {
+	delegate  preprci.GuestRunner
+	overrides map[string]string
+}
+
+func (r workflowGoEnvironmentRunner) Exec(
+	ctx context.Context,
+	spec preprci.GuestExecSpec,
+) (ops.ExecResult, error) {
+	environment := append([]string(nil), spec.Env...)
+	for name, value := range r.overrides {
+		environment = workflowReplaceEnvironmentValue(environment, name, value)
+	}
+	spec.Env = environment
+	return r.delegate.Exec(ctx, spec)
+}
+
+func workflowReplaceEnvironmentValue(environment []string, name, value string) []string {
+	assignment := name + "=" + value
+	for i, existing := range environment {
+		existingName, _, _ := strings.Cut(existing, "=")
+		if strings.EqualFold(existingName, name) {
+			environment[i] = assignment
+			return environment
+		}
+	}
+	return append(environment, assignment)
 }
 
 func runWorkflowPrePRVerifiedHostPartition(
@@ -4149,32 +4390,26 @@ func workflowPrePRReceiptReusable(
 			if err != nil {
 				return false, err
 			}
-			proseCandidates := make([]string, 0, len(changed))
+			oldProseCandidates := make([]string, 0, len(changed))
+			newProseCandidates := make([]string, 0, len(changed))
 			for _, rel := range changed {
-				entry, ok := candidateTree.Entries[rel]
-				if !ok {
-					continue
+				oldEntry, oldExists := oldTree.Entries[rel]
+				newEntry, newExists := candidateTree.Entries[rel]
+				if oldExists && isWorkflowPureProsePath(roots, rel, oldEntry.Mode) {
+					oldProseCandidates = append(oldProseCandidates, rel)
 				}
-				if isWorkflowPureProsePath(roots, rel, entry.Mode) {
-					proseCandidates = append(proseCandidates, rel)
-				}
-			}
-			deletedProseCandidates := make([]string, 0, len(changed))
-			for _, rel := range changed {
-				if _, ok := candidateTree.Entries[rel]; ok {
-					continue
-				}
-				entry, ok := oldTree.Entries[rel]
-				if ok && isWorkflowPureProsePath(roots, rel, entry.Mode) {
-					deletedProseCandidates = append(deletedProseCandidates, rel)
+				if newExists && isWorkflowPureProsePath(roots, rel, newEntry.Mode) {
+					newProseCandidates = append(newProseCandidates, rel)
 				}
 			}
 			if err := oldTree.loadBlobs(
-				ctx, workspace, deletedProseCandidates,
+				ctx, workspace, oldProseCandidates,
 			); err != nil {
 				return false, err
 			}
-			if err := candidateTree.loadBlobs(ctx, workspace, proseCandidates); err != nil {
+			if err := candidateTree.loadBlobs(
+				ctx, workspace, newProseCandidates,
+			); err != nil {
 				return false, err
 			}
 			stashChanged := false
@@ -4183,20 +4418,9 @@ func workflowPrePRReceiptReusable(
 					stashChanged = true
 					continue
 				}
-				entry, ok := candidateTree.Entries[rel]
-				blob, blobOK := candidateTree.blob(rel)
-				if ok {
-					if !isWorkflowPureProsePath(roots, rel, entry.Mode) {
-						return false, nil
-					}
-				} else {
-					entry, ok = oldTree.Entries[rel]
-					if !ok || !isWorkflowPureProsePath(roots, rel, entry.Mode) {
-						return false, nil
-					}
-					blob, blobOK = oldTree.blob(rel)
-				}
-				if !blobOK || workflowBytesHaveGateReadFrontmatter(blob) {
+				if !workflowCompanionPathPureProseOnExistingSides(
+					roots, rel, oldTree, candidateTree,
+				) {
 					return false, nil
 				}
 			}
@@ -4208,6 +4432,27 @@ func workflowPrePRReceiptReusable(
 	return workflowReceiptHeadIsAncestor(
 		ctx, workspace, receipt.HeadSHA, identity.CandidateHeadSHA,
 	), nil
+}
+
+func workflowCompanionPathPureProseOnExistingSides(
+	roots ops.ReviewProseRootConfig,
+	rel string,
+	oldTree, candidateTree workflowGitTreeSnapshot,
+) bool {
+	for _, tree := range []workflowGitTreeSnapshot{oldTree, candidateTree} {
+		entry, exists := tree.Entries[rel]
+		if !exists {
+			continue
+		}
+		blob, ok := tree.blob(rel)
+		if !isWorkflowPureProsePath(roots, rel, entry.Mode) ||
+			!ok || workflowBytesHaveGateReadFrontmatter(blob) {
+			return false
+		}
+	}
+	_, existedBefore := oldTree.Entries[rel]
+	_, existsAfter := candidateTree.Entries[rel]
+	return existedBefore || existsAfter
 }
 
 func verifyWorkflowCommittedFlakeDisposition(

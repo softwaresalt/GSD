@@ -198,15 +198,14 @@ For each comment requiring a fix:
    by the comment's `path` and `line`/`start_line` fields.
 2. **Apply the fix**: Make the minimal targeted change that resolves the
    issue without introducing scope creep.
-3. **Verify locally**: Use targeted repair checks, then apply the
-   `## Converged-Head Full-Suite Contract` after convergence.
+3. **Run targeted checks** for the finding.
 4. **Commit**: Use a `fix:` conventional commit referencing the comment
    (e.g., `fix: address copilot review — null check on user input`).
-5. **Canonical gate before PR update**: Code-changing fixes require passing
-   converged-head pre-PR evidence under the contract; docs/backlog-only fixes
-   record non-applicability. Halt on missing or failed evidence.
-6. **Push**: Push the fix commit before posting any "fixed" reply or resolving
-   the review thread, so the reviewer and PR timeline can see the referenced fix.
+5. **Review convergence**: Re-run local review for the committed repair.
+6. **Canonical pre-PR**: Apply the `## Converged-Head Full-Suite Contract` to
+   the review-converged `HEAD`, or record docs-only non-applicability.
+7. **Push**: Push the gate-passing commit before replying or resolving the
+   thread.
 
 ### 1.5 Reply to Addressed Comments
 
@@ -848,14 +847,15 @@ gh run view <run_id> --log-failed
 
 After diagnosing and fixing CI failures:
 
-1. Run the failing checks locally first (per fix-ci skill protocol).
-2. Apply the `## Converged-Head Full-Suite Contract` for source changes, or
-   record non-applicability for documentation-only/backlog-only fixes. Halt on
-   missing or failed evidence.
-3. Commit and push the fix.
-4. Wait for CI to re-trigger (Section 2.1 timing).
-5. Poll for new check results (Section 2.3 cadence).
-6. Repeat until all checks pass or circuit breaker triggers.
+1. Run targeted checks for the CI failure.
+2. Commit the targeted repair.
+3. Complete review convergence.
+4. Apply the `## Converged-Head Full-Suite Contract` to the review-converged
+   `HEAD`, or record docs-only non-applicability.
+5. Push the gate-passing repair.
+6. Wait for CI to re-trigger (Section 2.1 timing).
+7. Poll for new check results (Section 2.3 cadence).
+8. Repeat until all checks pass or circuit breaker triggers.
 
 ### 2.7 CI Circuit Breakers
 

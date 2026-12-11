@@ -377,6 +377,39 @@ type workflowGuestRecorder struct {
 
 func (g *workflowGuestRecorder) Exec(_ context.Context, spec preprci.GuestExecSpec) (ops.ExecResult, error) {
 	g.specs = append(g.specs, spec)
+	if len(spec.Argv) > 1 && spec.Argv[0] == "go" && spec.Argv[1] == "env" {
+		environment, _ := g.LinuxGoEnvironment(context.Background(), spec.WorkspaceRoot)
+		probe := map[string]string{
+			"GOOS":         environment.GOOS,
+			"GOARCH":       environment.GOARCH,
+			"GOVERSION":    environment.GOVERSION,
+			"GOFLAGS":      environment.GOFLAGS,
+			"CGO_ENABLED":  environment.CGOEnabled,
+			"GOEXPERIMENT": "",
+		}
+		switch environment.GOARCH {
+		case "386":
+			probe["GO386"] = "sse2"
+		case "amd64":
+			probe["GOAMD64"] = "v1"
+		case "arm":
+			probe["GOARM"] = "7,softfloat"
+		case "arm64":
+			probe["GOARM64"] = "v8.0"
+		case "mips", "mipsle":
+			probe["GOMIPS"] = "hardfloat"
+		case "mips64", "mips64le":
+			probe["GOMIPS64"] = "hardfloat"
+		case "ppc64", "ppc64le":
+			probe["GOPPC64"] = "power8"
+		case "riscv64":
+			probe["GORISCV64"] = "rva20u64"
+		case "wasm":
+			probe["GOWASM"] = ""
+		}
+		raw, err := json.Marshal(probe)
+		return ops.ExecResult{Stdout: raw}, err
+	}
 	return ops.ExecResult{}, g.err
 }
 
@@ -2362,6 +2395,82 @@ func TestWorkflowPrePRReceiptReuseRejectsUnrelatedStashDelta(t *testing.T) {
 	}
 }
 
+func TestWorkflowCompanionPathRequiresPureProseOnEveryExistingSide(t *testing.T) {
+	roots := ops.ReviewProseRootConfig{
+		DocsRoot:            "docs",
+		DocsClosureRoot:     "docs/closure",
+		ClosureEvidenceRoot: "docs/closure/evidence",
+	}
+	const rel = "docs/recovery.md"
+	pure := []byte("# Recovery\n\nPure prose.\n")
+	gated := []byte("---\nclosure_status: READY\n---\n\n# Recovery\n")
+	tree := func(mode string, blob []byte, exists bool) workflowGitTreeSnapshot {
+		snapshot := workflowGitTreeSnapshot{
+			Entries: map[string]workflowGitTreeEntry{},
+			Blobs:   map[string][]byte{},
+		}
+		if exists {
+			snapshot.Entries[rel] = workflowGitTreeEntry{Mode: mode, Type: "blob"}
+			snapshot.Blobs[rel] = append([]byte(nil), blob...)
+		}
+		return snapshot
+	}
+	for _, tc := range []struct {
+		name         string
+		old          workflowGitTreeSnapshot
+		candidate    workflowGitTreeSnapshot
+		wantEligible bool
+	}{
+		{
+			name:         "addition",
+			old:          tree("100644", nil, false),
+			candidate:    tree("100644", pure, true),
+			wantEligible: true,
+		},
+		{
+			name:         "removal",
+			old:          tree("100644", pure, true),
+			candidate:    tree("100644", nil, false),
+			wantEligible: true,
+		},
+		{
+			name:         "modification",
+			old:          tree("100644", pure, true),
+			candidate:    tree("100644", []byte("# Recovery\n\nUpdated.\n"), true),
+			wantEligible: true,
+		},
+		{
+			name:      "old frontmatter",
+			old:       tree("100644", gated, true),
+			candidate: tree("100644", pure, true),
+		},
+		{
+			name:      "new frontmatter",
+			old:       tree("100644", pure, true),
+			candidate: tree("100644", gated, true),
+		},
+		{
+			name:      "old executable mode",
+			old:       tree("100755", pure, true),
+			candidate: tree("100644", pure, true),
+		},
+		{
+			name:      "new symlink mode",
+			old:       tree("100644", pure, true),
+			candidate: tree("120000", pure, true),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eligible := workflowCompanionPathPureProseOnExistingSides(
+				roots, rel, tc.old, tc.candidate,
+			)
+			if eligible != tc.wantEligible {
+				t.Fatalf("eligible=%v want %v", eligible, tc.wantEligible)
+			}
+		})
+	}
+}
+
 func TestWorkflowCodeTreeDigestTracksGateReadFrontmatter(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
@@ -4340,6 +4449,126 @@ func TestWorkflowLinuxGuestUsesResolvedGoEnvironmentForFilteringAndExecution(t *
 		!slices.Contains(phase.Env, "CGO_ENABLED=0") {
 		t.Fatalf("execution environment did not preserve resolved guest context: %#v", phase.Env)
 	}
+}
+
+func TestWorkflowHostUsesResolvedGoEnvironmentForFilteringAndExecution(t *testing.T) {
+	workspace := t.TempDir()
+	for rel, content := range map[string]string{
+		"go.mod":                  "module example.invalid/hostenv\n\ngo 1.24.0\n",
+		"armonly/armonly_test.go": "//go:build linux && arm64 && goexperiment.arenas\n\npackage armonly\n",
+		"old/old_test.go":         "//go:build go1.24\n\npackage old\n",
+		"new/new_test.go":         "//go:build go1.25\n\npackage newpkg\n",
+		"cgo/cgo_test.go":         "//go:build cgo\n\npackage cgopkg\n",
+		"nocgo/nocgo_test.go":     "//go:build !cgo\n\npackage nocgo\n",
+	} {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+	}
+	options := workflowPrePRSelectiveWiringOptions{
+		Workspace:  workspace,
+		RunnerArgv: []string{"go", "test", "./..."},
+		Target: preprci.AdapterTarget{
+			AdapterID: "golang", ModuleRootRel: ".", Manifest: "go.mod",
+		},
+		HostFlags: []string{"-race"},
+	}
+	partition := preprci.CheckRequest{
+		WorkspaceRoot:  workspace,
+		DeltaWorkspace: workspace,
+		ImpactedTests: []string{
+			"./armonly", "./old", "./new", "./cgo", "./nocgo",
+		},
+	}
+
+	t.Run("ResolvedContext", func(t *testing.T) {
+		var tests []preprci.GuestExecSpec
+		probes := 0
+		host := workflowGuestFunc(func(
+			_ context.Context,
+			spec preprci.GuestExecSpec,
+		) (ops.ExecResult, error) {
+			if len(spec.Argv) > 1 && spec.Argv[1] == "env" {
+				probes++
+				return ops.ExecResult{Stdout: []byte(`{
+					"GOOS":"linux",
+					"GOARCH":"arm64",
+					"GOVERSION":"go1.24.6",
+					"GOFLAGS":"-tags=hosttag",
+					"CGO_ENABLED":"0",
+					"GOEXPERIMENT":"arenas",
+					"GOARM64":"v8.1"
+				}`)}, nil
+			}
+			tests = append(tests, spec)
+			return ops.ExecResult{}, nil
+		})
+		options.HostRunner = host
+		result, err := runWorkflowPrePRHostPartition(
+			context.Background(), options, partition,
+		)
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("host execution: result=%#v err=%v", result, err)
+		}
+		if probes != 1 {
+			t.Fatalf("host Go environment probes=%d, want 1", probes)
+		}
+		if len(tests) < 2 {
+			t.Fatalf("host test executions=%d, want phase and daemon lanes", len(tests))
+		}
+		phase := tests[0]
+		for _, want := range []string{"./armonly", "./old", "./nocgo"} {
+			if !slices.Contains(phase.Argv, want) {
+				t.Fatalf("resolved host context dropped %s: %#v", want, phase.Argv)
+			}
+		}
+		for _, unwanted := range []string{"./new", "./cgo"} {
+			if slices.Contains(phase.Argv, unwanted) {
+				t.Fatalf("resolved host context retained %s: %#v", unwanted, phase.Argv)
+			}
+		}
+		for _, assignment := range []string{
+			"GOOS=linux", "GOARCH=arm64", "GOFLAGS=-tags=hosttag",
+			"CGO_ENABLED=0", "GOEXPERIMENT=arenas",
+		} {
+			if !slices.Contains(phase.Env, assignment) {
+				t.Fatalf("resolved host environment missing %s: %#v", assignment, phase.Env)
+			}
+		}
+	})
+
+	t.Run("UnknownContextUsesUnfilteredSuiteWithoutRecovery", func(t *testing.T) {
+		testRuns := 0
+		host := workflowGuestFunc(func(
+			_ context.Context,
+			spec preprci.GuestExecSpec,
+		) (ops.ExecResult, error) {
+			if len(spec.Argv) > 1 && spec.Argv[1] == "env" {
+				return ops.ExecResult{ExitCode: 1}, nil
+			}
+			testRuns++
+			return ops.ExecResult{
+				ExitCode: 1,
+				Stdout: []byte(
+					`{"Action":"fail","Package":"example.invalid/hostenv/internal/untouched"}` +
+						"\n",
+				),
+			}, nil
+		})
+		options.HostRunner = host
+		_, err := runWorkflowPrePRHostPartition(
+			context.Background(), options, preprci.CheckRequest{
+				WorkspaceRoot:  workspace,
+				DeltaWorkspace: workspace,
+				ImpactedTests:  []string{"./internal/changed"},
+				ZeroEdgeTests:  []string{"./internal/untouched"},
+			},
+		)
+		if err == nil {
+			t.Fatal("unknown-context host failure unexpectedly passed")
+		}
+		if testRuns != 1 {
+			t.Fatalf("unknown-context failure runs=%d, want one unfiltered run without recovery or phase two", testRuns)
+		}
+	})
 }
 
 func TestWorkflowHostNestedModuleUsesFullSuiteWithoutRecovery(t *testing.T) {

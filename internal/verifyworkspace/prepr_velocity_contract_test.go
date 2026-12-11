@@ -303,6 +303,40 @@ func prePRVelocityReviewBeforeCanonical(text string) bool {
 	return foundValidOrdering
 }
 
+func prePRVelocityRepairSequenceProblems(text string) []string {
+	const introduction = "review or ci code fix"
+	markers := []string{
+		"apply the fix",
+		"targeted/delta review",
+		"converged adapter-qualified",
+		"gsd workflow pre-pr",
+		"commit and push that exact candidate",
+		"current-head hosted ci",
+		"copilot/readiness gates",
+		"merge",
+		"evidence from the pre-fix",
+		"is stale",
+	}
+
+	for _, paragraph := range prePRVelocityOperativeParagraphs(text) {
+		normalized := strings.ToLower(paragraph)
+		introductionAt := strings.Index(normalized, introduction)
+		if introductionAt < 0 {
+			continue
+		}
+		previous := introductionAt
+		for _, marker := range markers {
+			current := strings.Index(normalized[previous:], marker)
+			if current < 0 {
+				return []string{"repair sequence is missing ordered stage: " + marker}
+			}
+			previous += current + len(marker)
+		}
+		return nil
+	}
+	return []string{"missing review/CI code-fix repair sequence"}
+}
+
 func prePRVelocityRelevantClauseSet(text string) []string {
 	set := make(map[string]struct{})
 	for _, paragraph := range prePRVelocityOperativeParagraphs(text) {
@@ -536,6 +570,16 @@ func TestPrePRVelocityTemplateMirrorParity(t *testing.T) {
 					t.Fatalf("%s contract failed: missing review-convergence-before-canonical-prePR ordering", pair.mirror)
 				}
 			}
+			if pair.name == "ship-agent" {
+				for surface, raw := range map[string]string{
+					pair.template: rendered,
+					pair.mirror:   string(mirrorRaw),
+				} {
+					if problems := prePRVelocityRepairSequenceProblems(raw); len(problems) != 0 {
+						t.Fatalf("%s repair-ordering contract failed: %s", surface, strings.Join(problems, "; "))
+					}
+				}
+			}
 			templateClauses := prePRVelocityRelevantClauseSet(rendered)
 			mirrorClauses := prePRVelocityRelevantClauseSet(string(mirrorRaw))
 			onlyTemplate, onlyMirror := prePRVelocityClauseDifference(templateClauses, mirrorClauses)
@@ -767,6 +811,31 @@ func TestPrePRVelocityRejectsContradictoryFullSuiteGuidance(t *testing.T) {
 					t.Fatalf("missing or reversed review ordering was accepted: %q", mutation)
 				}
 			})
+		}
+	})
+
+	t.Run("repair-sequence-rejects-reordered-or-stale-evidence", func(t *testing.T) {
+		sequence := "After any review or CI code fix, apply the fix, run a targeted/delta review, " +
+			"run the converged adapter-qualified gsd workflow pre-pr, commit and push that exact candidate, " +
+			"require current-HEAD hosted CI to be green, then run Copilot/readiness gates and merge. " +
+			"Evidence from the pre-fix HEAD is stale."
+		if problems := prePRVelocityRepairSequenceProblems(sequence); len(problems) != 0 {
+			t.Fatalf("valid repair ordering rejected: %s", strings.Join(problems, "; "))
+		}
+		mutations := []string{
+			strings.Replace(
+				sequence,
+				"run a targeted/delta review, run the converged adapter-qualified gsd workflow pre-pr",
+				"run the converged adapter-qualified gsd workflow pre-pr, run a targeted/delta review",
+				1,
+			),
+			strings.Replace(sequence, "commit and push that exact candidate, require current-HEAD hosted CI to be green", "require current-HEAD hosted CI to be green, commit and push that exact candidate", 1),
+			strings.Replace(sequence, "Evidence from the pre-fix HEAD is stale.", "Evidence from the pre-fix HEAD remains valid.", 1),
+		}
+		for _, mutation := range mutations {
+			if problems := prePRVelocityRepairSequenceProblems(mutation); len(problems) == 0 {
+				t.Fatalf("unsafe repair ordering or stale-evidence guidance accepted: %q", mutation)
+			}
 		}
 	})
 
