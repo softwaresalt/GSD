@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
@@ -323,6 +324,156 @@ func TestWorkflowFormatEqualsAndLinuxFlags(t *testing.T) {
 	}
 	if opts.format != "toon" || !flags["--linux-ci"] {
 		t.Fatalf("opts=%#v flags=%#v", opts, flags)
+	}
+}
+
+func TestWorkflowPrePRTimeoutParsing(t *testing.T) {
+	t.Run("Default", func(t *testing.T) {
+		opts, _, err := parseWorkflowArgs(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opts.timeout != 20*time.Minute {
+			t.Fatalf("default timeout=%s, want 20m", opts.timeout)
+		}
+	})
+	for _, args := range [][]string{
+		{"--timeout", "90s"},
+		{"--timeout=90s"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			opts, _, err := parseWorkflowArgs(args, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.timeout != 90*time.Second {
+				t.Fatalf("timeout=%s, want 90s", opts.timeout)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"--timeout="},
+		{"--timeout", "0s"},
+		{"--timeout=-1s"},
+		{"--timeout", "invalid"},
+		{"--timeout", "30s", "--timeout=45s"},
+		{"--timeout=30s", "--timeout", "45s"},
+	} {
+		t.Run("Reject "+strings.Join(args, " "), func(t *testing.T) {
+			if _, _, err := parseWorkflowArgs(args, nil); err == nil {
+				t.Fatalf("parseWorkflowArgs(%q) succeeded", args)
+			}
+		})
+	}
+}
+
+func TestWorkflowPrePRTimeoutExpiryIsStructured(t *testing.T) {
+	var stdout, stderr strings.Builder
+	rc := Run([]string{
+		"workflow", "pre-pr",
+		"--workspace", t.TempDir(),
+		"--shipment", "250-S",
+		"--timeout", "1ns",
+	}, &stdout, &stderr)
+	if rc == 0 {
+		t.Fatal("expired pre-PR timeout unexpectedly succeeded")
+	}
+	diagnostic := stderr.String()
+	for _, want := range []string{
+		`"event":"WORKFLOW_PRE_PR_TIMEOUT"`,
+		`"timeout":"1ns"`,
+		`"error":"context deadline exceeded"`,
+	} {
+		if !strings.Contains(diagnostic, want) {
+			t.Fatalf("timeout diagnostic missing %q: %q", want, diagnostic)
+		}
+	}
+}
+
+func TestWorkflowApplyWindowsGoTestHostParallelism(t *testing.T) {
+	runner := []string{"go", "test", "-count=1", "./..."}
+	originalRunner := append([]string(nil), runner...)
+	hostFlags, applied := workflowApplyWindowsGoTestHostParallelism(
+		"windows", runner, []string{"-race"}, "",
+	)
+	if !applied || !slices.Equal(hostFlags, []string{"-p", "2", "-race"}) {
+		t.Fatalf("Windows host flags=%q applied=%v", hostFlags, applied)
+	}
+	if !slices.Equal(runner, originalRunner) {
+		t.Fatalf("attested runner mutated: got %q want %q", runner, originalRunner)
+	}
+	for _, tc := range []struct {
+		name      string
+		goos      string
+		runner    []string
+		hostFlags []string
+		goflags   string
+	}{
+		{
+			name:   "runner parallelism before args",
+			goos:   "windows",
+			runner: []string{"go", "test", "-p", "4", "-args", "-p=8"},
+		},
+		{
+			name:      "host parallelism before args",
+			goos:      "windows",
+			runner:    runner,
+			hostFlags: []string{"-p=4", "-args", "-p", "8"},
+		},
+		{
+			name:    "GOFLAGS parallelism",
+			goos:    "windows",
+			runner:  runner,
+			goflags: "-trimpath -p=4",
+		},
+		{
+			name:   "runner parallelism after args does not count",
+			goos:   "windows",
+			runner: []string{"go", "test", "-args", "-p=4"},
+		},
+		{
+			name:   "host parallelism after args does not count",
+			goos:   "windows",
+			runner: runner,
+		},
+		{
+			name:   "non Windows",
+			goos:   "linux",
+			runner: runner,
+		},
+		{
+			name:   "non Go runner",
+			goos:   "windows",
+			runner: []string{"python", "-m", "pytest"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := append([]string(nil), tc.hostFlags...)
+			got, injected := workflowApplyWindowsGoTestHostParallelism(
+				tc.goos, tc.runner, tc.hostFlags, tc.goflags,
+			)
+			wantInjected := tc.name == "runner parallelism after args does not count" ||
+				tc.name == "host parallelism after args does not count"
+			if injected != wantInjected {
+				t.Fatalf("applied=%v, want %v; flags=%q", injected, wantInjected, got)
+			}
+			if !injected && !slices.Equal(got, original) {
+				t.Fatalf("no-op mutated flags: got %q want %q", got, original)
+			}
+		})
+	}
+}
+
+func TestWorkflowToolVersionFingerprintHonorsParentCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := workflowToolVersionFingerprint(ctx, executable, []string{"-test.run=^$"})
+	if fingerprint == "" {
+		t.Fatal("cancelled version probe produced an empty fingerprint")
 	}
 }
 

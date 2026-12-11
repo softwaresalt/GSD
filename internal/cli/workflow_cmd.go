@@ -37,9 +37,10 @@ import (
 )
 
 const (
-	workflowOutputTokens = 2400
-	workflowDigestTokens = 120
-	workflowReadLimit    = 4 << 20
+	workflowOutputTokens        = 2400
+	workflowDigestTokens        = 120
+	workflowReadLimit           = 4 << 20
+	defaultWorkflowPrePRTimeout = 20 * time.Minute
 )
 
 var (
@@ -129,12 +130,16 @@ func verifyWorkflowSharedFileReceiptLineage(
 	owned := workflowUniquePathsPreservingOrder(request.ReceiptOwnedPaths)
 	if len(owned) == 0 {
 		var err error
-		owned, err = workflowTaskOwnedPaths(request.Workspace, request.TaskID, request.Receipt.HeadSHA)
+		owned, err = workflowTaskOwnedPathsContext(
+			ctx, request.Workspace, request.TaskID, request.Receipt.HeadSHA,
+		)
 		if err != nil {
 			return fmt.Errorf("load historical receipt owned paths: %w", err)
 		}
 	}
-	receiptDigest, err := computeOwnedPathsDigest(request.Workspace, request.Receipt.HeadSHA, owned)
+	receiptDigest, err := computeOwnedPathsDigestContext(
+		ctx, request.Workspace, request.Receipt.HeadSHA, owned,
+	)
 	if err != nil {
 		return fmt.Errorf("compute historical receipt owned-path digest: %w", err)
 	}
@@ -212,7 +217,7 @@ func validateWorkflowReviewReceiptRequest(
 		return errors.New("review receipt changed paths do not match the committed closure delta")
 	}
 	owned, err := workflowShipmentHistoricalOwnedPathUnion(
-		request.Workspace, request.ShipmentID, request.FixCommitSHA,
+		ctx, request.Workspace, request.ShipmentID, request.FixCommitSHA,
 	)
 	if err != nil {
 		return fmt.Errorf("resolve shipment historical File Budget: %w", err)
@@ -282,7 +287,7 @@ func precheckInBranchWorkflowReviewReceipt(
 		relBacklog = filepath.ToSlash(relBacklog)
 	}
 	for _, rel := range carryForwardPaths {
-		mode, err := workflowWorkingTreePathMode(workspace, rel)
+		mode, err := workflowWorkingTreePathModeContext(ctx, workspace, rel)
 		if err != nil {
 			return "", fmt.Errorf("resolve post-anchor path %s: %w", rel, err)
 		}
@@ -324,6 +329,7 @@ type workflowPrePRReceipt struct {
 	DeferredStashLineSHA  string                          `json:"deferred_flake_stash_line_sha256,omitempty"`
 	DeferredStashFeature  string                          `json:"deferred_flake_stash_feature_id,omitempty"`
 	ResidualRiskCitation  string                          `json:"residual_risk_citation,omitempty"`
+	HostGoTestFlags       []string                        `json:"host_go_test_flags,omitempty"`
 }
 
 type workflowPrePRReuseIdentity struct {
@@ -363,6 +369,7 @@ type workflowOptions struct {
 	linuxCIFull     bool
 	noLinuxCI       bool
 	requireLinux    bool
+	timeout         time.Duration
 }
 
 // WorkflowUsage is the gsd workflow command help text.
@@ -376,6 +383,7 @@ Usage:
     --verdict PASS|FAIL [--p0 <n>] [--p1 <n>] [--session-id <id>] [--workspace <path>]
   gsd workflow pre-pr --shipment <id> [--runner <command>] [--skip-rubber-duck-check --operator-reason <reason>]
     [--linux-ci|--linux-ci-full|--no-linux-ci] [--require-linux-runtime]
+    [--timeout <duration>]
     [--session-id <id>] [--workspace <path>] [--json|--format toon|json|text]
 `
 
@@ -400,7 +408,10 @@ func runWorkflow(args []string, stdout, stderr io.Writer) int {
 }
 
 func parseWorkflowArgs(args []string, allowedBool map[string]bool) (workflowOptions, map[string]bool, error) {
-	opts := workflowOptions{workspace: ".", baseRef: "main", runner: "go test ./...", format: "text"}
+	opts := workflowOptions{
+		workspace: ".", baseRef: "main", runner: "go test ./...", format: "text",
+		timeout: defaultWorkflowPrePRTimeout,
+	}
 	seen := map[string]bool{}
 	values := map[string]string{}
 	bools := map[string]bool{}
@@ -408,10 +419,22 @@ func parseWorkflowArgs(args []string, allowedBool map[string]bool) (workflowOpti
 		"--workspace": true, "-w": true, "--shipment": true, "--task": true, "--head": true,
 		"--session-id": true, "--baseline": true, "--owned": true, "--base": true,
 		"--since": true, "--runner": true, "--verdict": true, "--operator-reason": true,
-		"--format": true, "--p0": true, "--p1": true,
+		"--format": true, "--p0": true, "--p1": true, "--timeout": true,
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if strings.HasPrefix(arg, "--timeout=") {
+			if seen["--timeout"] {
+				return opts, nil, errors.New("duplicate workflow argument: --timeout")
+			}
+			seen["--timeout"] = true
+			value := strings.TrimPrefix(arg, "--timeout=")
+			if value == "" {
+				return opts, nil, errors.New("--timeout requires a non-empty duration")
+			}
+			values["--timeout"] = value
+			continue
+		}
 		if strings.HasPrefix(arg, "--format=") {
 			if seen["--format"] {
 				return opts, nil, errors.New("duplicate workflow argument: --format")
@@ -497,6 +520,16 @@ func parseWorkflowArgs(args []string, allowedBool map[string]bool) (workflowOpti
 			}
 			*dest = n
 		}
+	}
+	if raw := values["--timeout"]; raw != "" {
+		timeout, err := time.ParseDuration(raw)
+		if err != nil {
+			return opts, nil, fmt.Errorf("--timeout must be a valid duration: %w", err)
+		}
+		if timeout <= 0 {
+			return opts, nil, errors.New("--timeout must be greater than zero")
+		}
+		opts.timeout = timeout
 	}
 	return opts, bools, nil
 }
@@ -779,7 +812,7 @@ func runWorkflowRubberDuckReceipt(args []string, stdout, stderr io.Writer) int {
 	return emitWorkflowValue(receipt, opts.format, stdout, stderr)
 }
 
-func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
+func runWorkflowPrePR(args []string, stdout, stderr io.Writer) (exitCode int) {
 	opts, flags, err := parseWorkflowArgs(args, map[string]bool{
 		"--skip-rubber-duck-check": true, "--linux-ci": true, "--linux-ci-full": true,
 		"--no-linux-ci": true, "--require-linux-runtime": true,
@@ -821,7 +854,13 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "workflow pre-pr requires a safe single-token --shipment")
 		return 2
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), opts.timeout)
+	defer cancel()
+	defer func() {
+		if exitCode != 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			workflowWritePrePRTimeoutDiagnostic(stderr, opts.timeout)
+		}
+	}()
 	if err := verifyWorkflowSession(ctx, opts.workspace, opts.shipment, opts.sessionID); err != nil {
 		writef(stderr, "session verification: %v\n", err)
 		return 2
@@ -831,6 +870,9 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		writef(stderr, "invalid pre-PR runner attestation: %v\n", err)
 		return 2
 	}
+	hostGoTestFlags, _ := workflowApplyWindowsGoTestHostParallelism(
+		runtime.GOOS, argv, workflowGoRunnerFlags(argv), os.Getenv("GOFLAGS"),
+	)
 	backlog, err := backlogroot.Resolve(opts.workspace, nil)
 	if err != nil {
 		writef(stderr, "resolve backlog root: %v\n", err)
@@ -927,7 +969,9 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		if err := readWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "tasks", taskID+".json"), &taskReceipt); err != nil {
 			return workflowFailure(stderr, "pre-pr task receipt", fmt.Sprintf("%s: %v", taskID, err))
 		}
-		owned, ownErr := workflowTaskOwnedPaths(opts.workspace, taskID, taskReceipt.HeadSHA)
+		owned, ownErr := workflowTaskOwnedPathsContext(
+			ctx, opts.workspace, taskID, taskReceipt.HeadSHA,
+		)
 		if ownErr != nil {
 			return workflowFailure(stderr, "pre-pr historical receipt verification", taskID+": "+ownErr.Error())
 		}
@@ -945,7 +989,9 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		if err := readWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", taskID+".json"), &duck); err != nil {
 			return workflowFailure(stderr, "pre-pr rubber-duck receipt", fmt.Sprintf("%s: %v", taskID, err))
 		}
-		duckOwned, ownErr := workflowTaskOwnedPaths(opts.workspace, taskID, duck.HeadSHA)
+		duckOwned, ownErr := workflowTaskOwnedPathsContext(
+			ctx, opts.workspace, taskID, duck.HeadSHA,
+		)
 		if ownErr != nil {
 			return workflowFailure(stderr, "pre-pr historical rubber-duck verification", taskID+": "+ownErr.Error())
 		}
@@ -1029,6 +1075,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 				"deferred_flake_stash_line_sha256": reusableReceipt.DeferredStashLineSHA,
 				"deferred_flake_stash_feature_id":  reusableReceipt.DeferredStashFeature,
 				"residual_risk_citation":           reusableReceipt.ResidualRiskCitation,
+				"host_go_test_flags":               hostGoTestFlags,
 				"output":                           "PRE_PR_RECEIPT_REUSED",
 				"fast_hygiene_executed":            true,
 			}, opts.format, stdout, stderr)
@@ -1076,7 +1123,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		Target: preprci.AdapterTarget{
 			AdapterID: "golang", ModuleRootRel: ".", Manifest: "go.mod",
 		},
-		HostFlags: workflowGoRunnerFlags(argv),
+		HostFlags: hostGoTestFlags,
 	}, selective.Partition, opts.skipRubber, opts.operatorReason)
 	if err != nil {
 		writef(stderr, "run pre-PR suite: %v\n", err)
@@ -1166,6 +1213,7 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		DeferredStashLineSHA: deferredCapture.StashLineSHA256,
 		DeferredStashFeature: deferredCapture.FeatureID,
 		ResidualRiskCitation: deferredCapture.ResidualRiskCitation,
+		HostGoTestFlags:      hostGoTestFlags,
 	}
 	receipt.ToonTokensSaved = workflowTOONSavings(receipt)
 	if err := writeWorkflowJSON(opts.workspace, filepath.Join(".gsd", "runtime", "receipts", "pre-pr", opts.shipment+".json"), receipt); err != nil {
@@ -1183,7 +1231,21 @@ func runWorkflowPrePR(args []string, stdout, stderr io.Writer) int {
 		"deferred_flake_stash_line_sha256": deferredCapture.StashLineSHA256,
 		"deferred_flake_stash_feature_id":  deferredCapture.FeatureID,
 		"residual_risk_citation":           deferredCapture.ResidualRiskCitation,
+		"host_go_test_flags":               hostGoTestFlags,
 	}, opts.format, stdout, stderr)
+}
+
+func workflowWritePrePRTimeoutDiagnostic(stderr io.Writer, timeout time.Duration) {
+	raw, err := json.Marshal(map[string]any{
+		"event":   "WORKFLOW_PRE_PR_TIMEOUT",
+		"timeout": timeout.String(),
+		"error":   context.DeadlineExceeded.Error(),
+	})
+	if err != nil {
+		writeln(stderr, "WORKFLOW_PRE_PR_TIMEOUT timeout="+timeout.String())
+		return
+	}
+	writeln(stderr, string(raw))
 }
 
 type workflowPrePRSelectiveWiringOptions struct {
@@ -2899,6 +2961,33 @@ func workflowIsGoTestRunner(argv []string) bool {
 	return len(argv) >= 2 && argv[0] == "go" && argv[1] == "test"
 }
 
+func workflowApplyWindowsGoTestHostParallelism(
+	goos string,
+	runnerArgv, hostFlags []string,
+	goflagsEnv string,
+) ([]string, bool) {
+	flags := append([]string(nil), hostFlags...)
+	if goos != "windows" || !workflowIsGoTestRunner(runnerArgv) ||
+		workflowDeclaresGoTestParallelism(runnerArgv[2:]) ||
+		workflowDeclaresGoTestParallelism(flags) ||
+		workflowDeclaresGoTestParallelism(strings.Fields(goflagsEnv)) {
+		return flags, false
+	}
+	return append([]string{"-p", "2"}, flags...), true
+}
+
+func workflowDeclaresGoTestParallelism(args []string) bool {
+	for _, arg := range args {
+		if arg == "-args" {
+			return false
+		}
+		if arg == "-p" || strings.HasPrefix(arg, "-p=") {
+			return true
+		}
+	}
+	return false
+}
+
 func workflowGoRunnerFlags(argv []string) []string {
 	if !workflowIsGoTestRunner(argv) {
 		return nil
@@ -2977,7 +3066,9 @@ func verifyWorkflowRubberDuckReceiptLineage(
 		receipt.P1 != 0 {
 		return errors.New("rubber-duck receipt identity or verdict is invalid")
 	}
-	digest, err := computeOwnedPathsDigest(workspace, receipt.HeadSHA, owned)
+	digest, err := computeOwnedPathsDigestContext(
+		ctx, workspace, receipt.HeadSHA, owned,
+	)
 	if err != nil {
 		return fmt.Errorf("compute historical rubber-duck digest: %w", err)
 	}
@@ -3105,14 +3196,18 @@ func verifyWorkflowSiblingLineageCommit(
 			!receipt.Executed {
 			continue
 		}
-		siblingOwned, err := workflowTaskOwnedPaths(request.Workspace, siblingID, commit)
+		siblingOwned, err := workflowTaskOwnedPathsContext(
+			ctx, request.Workspace, siblingID, commit,
+		)
 		if err != nil {
 			return false, fmt.Errorf("load sibling %s historical File Budget: %w", siblingID, err)
 		}
 		if !slices.Contains(siblingOwned, ownedPath) {
 			continue
 		}
-		digest, err := computeOwnedPathsDigest(request.Workspace, commit, siblingOwned)
+		digest, err := computeOwnedPathsDigestContext(
+			ctx, request.Workspace, commit, siblingOwned,
+		)
 		if err != nil {
 			return false, err
 		}
@@ -3148,6 +3243,7 @@ func verifyWorkflowSiblingLineageCommit(
 }
 
 func workflowShipmentHistoricalOwnedPathUnion(
+	ctx context.Context,
 	workspace, shipmentID, commit string,
 ) (map[string]bool, error) {
 	backlog, err := backlogroot.Resolve(workspace, nil)
@@ -3158,8 +3254,8 @@ func workflowShipmentHistoricalOwnedPathUnion(
 	if err != nil {
 		return nil, fmt.Errorf("resolve backlog root: %w", err)
 	}
-	manifest, err := workflowHistoricalShipmentManifestIDs(
-		workspace, filepath.ToSlash(relBacklog), shipmentID, commit,
+	manifest, err := workflowHistoricalShipmentManifestIDsContext(
+		ctx, workspace, filepath.ToSlash(relBacklog), shipmentID, commit,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("read shipment manifest: %w", err)
@@ -3171,7 +3267,7 @@ func workflowShipmentHistoricalOwnedPathUnion(
 			continue
 		}
 		taskCount++
-		owned, err := workflowTaskOwnedPaths(workspace, memberID, commit)
+		owned, err := workflowTaskOwnedPathsContext(ctx, workspace, memberID, commit)
 		if err != nil {
 			return nil, fmt.Errorf("load manifest task %s File Budget at %s: %w", memberID, commit, err)
 		}
@@ -3188,11 +3284,20 @@ func workflowShipmentHistoricalOwnedPathUnion(
 func workflowHistoricalShipmentManifestIDs(
 	workspace, relBacklog, shipmentID, commit string,
 ) ([]string, error) {
+	return workflowHistoricalShipmentManifestIDsContext(
+		context.Background(), workspace, relBacklog, shipmentID, commit,
+	)
+}
+
+func workflowHistoricalShipmentManifestIDsContext(
+	ctx context.Context,
+	workspace, relBacklog, shipmentID, commit string,
+) ([]string, error) {
 	var raw []byte
 	for _, area := range []string{"queue", "archive"} {
 		rel := path.Join(relBacklog, area, shipmentID+".md")
 		out, err := workflowGitOutputBytes(
-			context.Background(), workspace, "show", commit+":"+rel,
+			ctx, workspace, "show", commit+":"+rel,
 		)
 		if err == nil {
 			raw = out
@@ -3232,11 +3337,15 @@ func workflowShipmentOwnedPathUnion(
 		if err := readWorkflowJSON(workspace, rel, &receipt); err != nil {
 			return nil, fmt.Errorf("load authoritative task receipt for %s: %w", taskID, err)
 		}
-		owned, err := workflowTaskOwnedPaths(workspace, taskID, receipt.HeadSHA)
+		owned, err := workflowTaskOwnedPathsContext(
+			ctx, workspace, taskID, receipt.HeadSHA,
+		)
 		if err != nil {
 			return nil, fmt.Errorf("load shipment File Budget for %s: %w", taskID, err)
 		}
-		digest, err := computeOwnedPathsDigest(workspace, receipt.HeadSHA, owned)
+		digest, err := computeOwnedPathsDigestContext(
+			ctx, workspace, receipt.HeadSHA, owned,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -3674,6 +3783,13 @@ func workflowGitOutput(ctx context.Context, workspace string, args ...string) (s
 }
 
 func workflowTaskOwnedPaths(workspace, taskID, commit string) ([]string, error) {
+	return workflowTaskOwnedPathsContext(context.Background(), workspace, taskID, commit)
+}
+
+func workflowTaskOwnedPathsContext(
+	ctx context.Context,
+	workspace, taskID, commit string,
+) ([]string, error) {
 	backlog, err := backlogroot.Resolve(workspace, nil)
 	if err != nil {
 		return nil, fmt.Errorf("resolve backlog root: %w", err)
@@ -3686,7 +3802,7 @@ func workflowTaskOwnedPaths(workspace, taskID, commit string) ([]string, error) 
 	var raw []byte
 	for _, area := range []string{"queue", "archive"} {
 		rel := path.Join(relBacklog, area, taskID+".md")
-		out, showErr := workflowGitOutputBytes(context.Background(), workspace,
+		out, showErr := workflowGitOutputBytes(ctx, workspace,
 			"show", commit+":"+rel)
 		if showErr == nil {
 			raw = out
@@ -3837,6 +3953,16 @@ func normalizeWorkflowOwnedPath(value string) (string, error) {
 }
 
 func computeOwnedPathsDigest(workspace, commitOrHEAD string, manifestOwnedPaths []string) (string, error) {
+	return computeOwnedPathsDigestContext(
+		context.Background(), workspace, commitOrHEAD, manifestOwnedPaths,
+	)
+}
+
+func computeOwnedPathsDigestContext(
+	ctx context.Context,
+	workspace, commitOrHEAD string,
+	manifestOwnedPaths []string,
+) (string, error) {
 	paths := make([]string, 0, len(manifestOwnedPaths))
 	for _, raw := range manifestOwnedPaths {
 		normalized, err := normalizeWorkflowOwnedPath(raw)
@@ -3846,7 +3972,7 @@ func computeOwnedPathsDigest(workspace, commitOrHEAD string, manifestOwnedPaths 
 		paths = append(paths, normalized)
 	}
 	paths = uniqueWorkflowStrings(paths)
-	return gates.ComputeOwnedPathsDigest(context.Background(), workspace, commitOrHEAD, paths)
+	return gates.ComputeOwnedPathsDigest(ctx, workspace, commitOrHEAD, paths)
 }
 
 type workflowGitTreeEntry struct {
@@ -4105,7 +4231,7 @@ func validateWorkflowPrePRReusePrerequisites(
 			}
 			return nil
 		}
-		mode, err := workflowWorkingTreePathMode(workspace, rel)
+		mode, err := workflowWorkingTreePathModeContext(ctx, workspace, rel)
 		if err != nil {
 			return fmt.Errorf("check code-relevant working tree: %w", err)
 		}
@@ -4113,7 +4239,7 @@ func validateWorkflowPrePRReusePrerequisites(
 			roots, rel, mode, allowIgnoredRuntime,
 		)
 		if excluded && isWorkflowPureProsePath(roots, rel, mode) {
-			blob, err := workflowWorkingTreeFrontmatterBlob(workspace, rel)
+			blob, err := workflowWorkingTreeFrontmatterBlobContext(ctx, workspace, rel)
 			if err != nil {
 				return fmt.Errorf("inspect code-relevant working-tree frontmatter: %w", err)
 			}
@@ -4616,6 +4742,13 @@ func workflowGitBlobAt(
 }
 
 func workflowWorkingTreeFrontmatterBlob(workspace, rel string) ([]byte, error) {
+	return workflowWorkingTreeFrontmatterBlobContext(context.Background(), workspace, rel)
+}
+
+func workflowWorkingTreeFrontmatterBlobContext(
+	ctx context.Context,
+	workspace, rel string,
+) ([]byte, error) {
 	abs, err := ops.ResolveContainedPath(workspace, rel)
 	if err != nil {
 		return nil, err
@@ -4627,7 +4760,7 @@ func workflowWorkingTreeFrontmatterBlob(workspace, rel string) ([]byte, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	blob, _, err := workflowGitBlobAt(context.Background(), workspace, "HEAD", rel)
+	blob, _, err := workflowGitBlobAt(ctx, workspace, "HEAD", rel)
 	return blob, err
 }
 
@@ -5083,6 +5216,13 @@ func workflowIsKnownSourceExtension(ext string) bool {
 }
 
 func workflowWorkingTreePathMode(workspace, rel string) (string, error) {
+	return workflowWorkingTreePathModeContext(context.Background(), workspace, rel)
+}
+
+func workflowWorkingTreePathModeContext(
+	ctx context.Context,
+	workspace, rel string,
+) (string, error) {
 	abs, err := ops.ResolveContainedPath(workspace, rel)
 	if err != nil {
 		return "", err
@@ -5096,7 +5236,7 @@ func workflowWorkingTreePathMode(workspace, rel string) (string, error) {
 	}
 
 	indexRaw, err := workflowGitOutputBytes(
-		context.Background(), workspace, "--literal-pathspecs", "ls-files", "-s", "-z", "--", rel,
+		ctx, workspace, "--literal-pathspecs", "ls-files", "-s", "-z", "--", rel,
 	)
 	if err != nil {
 		return "", err
@@ -5113,7 +5253,7 @@ func workflowWorkingTreePathMode(workspace, rel string) (string, error) {
 	}
 
 	headRaw, err := workflowGitOutputBytes(
-		context.Background(), workspace, "ls-tree", "-z", "HEAD", "--", rel,
+		ctx, workspace, "ls-tree", "-z", "HEAD", "--", rel,
 	)
 	if err != nil {
 		return "", err
@@ -5188,6 +5328,14 @@ func workflowPrePROSArchToolFingerprint(argv []string) string {
 }
 
 func workflowPrePROSArchToolFingerprintForWorkspace(workspace string, argv []string) string {
+	return workflowPrePROSArchToolFingerprintForWorkspaceContext(context.Background(), workspace, argv)
+}
+
+func workflowPrePROSArchToolFingerprintForWorkspaceContext(
+	ctx context.Context,
+	workspace string,
+	argv []string,
+) string {
 	executable, _ := os.Executable()
 	runnerPath := ""
 	if len(argv) > 0 {
@@ -5198,10 +5346,10 @@ func workflowPrePROSArchToolFingerprintForWorkspace(workspace string, argv []str
 	values := []string{
 		"goos=" + runtime.GOOS,
 		"goarch=" + runtime.GOARCH,
-		"gsd=" + workflowFingerprintToolState(executable, nil),
-		"runner=" + workflowFingerprintToolState(runnerPath, []string{"--version"}),
-		"linter=" + workflowFingerprintToolState(linterPath, []string{"version"}),
-		"go=" + workflowFingerprintToolState(goPath, []string{"version"}),
+		"gsd=" + workflowFingerprintToolStateContext(ctx, executable, nil),
+		"runner=" + workflowFingerprintToolStateContext(ctx, runnerPath, []string{"--version"}),
+		"linter=" + workflowFingerprintToolStateContext(ctx, linterPath, []string{"version"}),
+		"go=" + workflowFingerprintToolStateContext(ctx, goPath, []string{"version"}),
 		strings.Join(argv, "\x00"),
 	}
 	environment := os.Environ()
@@ -5237,7 +5385,7 @@ func workflowPrePRExecutionFingerprint(
 	linuxEnabled bool,
 	cfg preprci.PrePRConfig,
 ) (string, preprci.GuestRunner, error) {
-	hostFingerprint := workflowPrePROSArchToolFingerprintForWorkspace(workspace, argv)
+	hostFingerprint := workflowPrePROSArchToolFingerprintForWorkspaceContext(ctx, workspace, argv)
 	if !linuxEnabled {
 		return hostFingerprint, nil, nil
 	}
@@ -5285,19 +5433,33 @@ func workflowResolveFingerprintTool(workspace, name string) string {
 }
 
 func workflowFingerprintToolState(filename string, versionArgs []string) string {
+	return workflowFingerprintToolStateContext(context.Background(), filename, versionArgs)
+}
+
+func workflowFingerprintToolStateContext(
+	parent context.Context,
+	filename string,
+	versionArgs []string,
+) string {
 	bytesFingerprint := workflowFileBytesFingerprint(filename)
 	if filename == "" || len(versionArgs) == 0 {
 		return bytesFingerprint
 	}
-	return bytesFingerprint + ":version=" + workflowToolVersionFingerprint(filename, versionArgs)
+	return bytesFingerprint + ":version=" + workflowToolVersionFingerprint(parent, filename, versionArgs)
 }
 
-func workflowToolVersionFingerprint(filename string, args []string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func workflowToolVersionFingerprint(parent context.Context, filename string, args []string) string {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, filename, args...)
-	output, err := command.CombinedOutput()
-	limited := truncateWorkflowUTF8(string(output), 16<<10)
+	argv := append([]string{filename}, args...)
+	result, err := ops.ExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist:      []string{filename},
+		Argv:           argv,
+		Dir:            ".",
+		MaxOutputBytes: 16 << 10,
+		WorkspaceRoot:  ".",
+	})
+	limited := truncateWorkflowUTF8(string(append(result.Stdout, result.Stderr...)), 16<<10)
 	status := "ok"
 	if ctx.Err() != nil {
 		status = ctx.Err().Error()
