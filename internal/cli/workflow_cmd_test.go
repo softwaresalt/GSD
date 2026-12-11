@@ -197,6 +197,252 @@ func TestWorkflowSharedFileReceiptLineage(t *testing.T) {
 	})
 }
 
+func TestWorkflowPrePRReusePrerequisitesUsesLazyBatchedGitLookup(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "docs/one.md", "# One\n\nClean.\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+	original := workflowExecFixedArgv
+	calls := make([]string, 0)
+	workflowExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		calls = append(calls, strings.Join(spec.Argv, " "))
+		return original(ctx, spec)
+	}
+	t.Cleanup(func() { workflowExecFixedArgv = original })
+
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range calls {
+		if strings.Contains(call, " ls-tree ") {
+			t.Fatalf("clean tree performed lazy HEAD lookup: %s", call)
+		}
+	}
+
+	for i := range 12 {
+		writeWorkflowHarnessFile(
+			t, workspace, fmt.Sprintf("docs/dirty-%02d.md", i), "# Dirty\n\nPure prose.\n",
+		)
+		writeWorkflowHarnessFile(
+			t, workspace, fmt.Sprintf("docs/tracked-%02d.md", i), "# Tracked\n\nPure prose.\n",
+		)
+	}
+	mustWorkflowGit(t, workspace, "add", "docs/tracked-*.md")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "tracked prose")
+	for i := range 12 {
+		rel := fmt.Sprintf("docs/tracked-%02d.md", i)
+		writeWorkflowHarnessFile(t, workspace, rel, "# Tracked\n\nChanged pure prose.\n")
+		if i%2 == 0 {
+			if err := os.Remove(filepath.Join(workspace, filepath.FromSlash(rel))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mustWorkflowGit(t, workspace, "add", "-A", "docs/tracked-*.md")
+	calls = nil
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatal(err)
+	}
+	countCommand := func(needle string) int {
+		count := 0
+		for _, call := range calls {
+			if strings.Contains(call, needle) {
+				count++
+			}
+		}
+		return count
+	}
+	for _, tc := range []struct {
+		needle string
+		want   int
+	}{
+		{needle: " ls-files -s -z ", want: 1},
+		{needle: " ls-tree -z HEAD ", want: 1},
+		{needle: " cat-file --batch", want: 1},
+	} {
+		if got := countCommand(tc.needle); got != tc.want {
+			t.Fatalf("%q calls = %d, want %d; calls=%q", tc.needle, got, tc.want, calls)
+		}
+	}
+}
+
+func TestWorkflowHistoricalReceiptBatchDeduplicatesSameCommit(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	taskIDs := make([]string, 0, 8)
+	files := map[string]string{
+		"go.mod":                   "module example.invalid/batch\n\ngo 1.24.0\n",
+		"internal/shared/owned.go": "package batch\n",
+	}
+	for i := range 8 {
+		taskID := fmt.Sprintf("248.%03d-T", i+1)
+		taskIDs = append(taskIDs, taskID)
+		files[".backlogit/queue/"+taskID+".md"] = workflowReceiptLineageTask(taskID)
+	}
+	var manifestItems strings.Builder
+	for _, taskID := range taskIDs {
+		fmt.Fprintf(&manifestItems, "    - %s\n", taskID)
+	}
+	files[".backlogit/queue/248-S.md"] = `---
+id: 248-S
+artifact_type: shipment
+status: active
+custom_fields:
+  items:
+` + manifestItems.String() + "---\n"
+	for rel, content := range files {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "same commit fixture")
+	head := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	digest, err := computeOwnedPathsDigest(workspace, head, []string{"internal/shared/owned.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, taskID := range taskIDs {
+		writeWorkflowLineageReceipts(t, workspace, taskID, head)
+	}
+
+	original := workflowExecFixedArgv
+	gitCalls := 0
+	workflowExecFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		if len(spec.Argv) > 0 && spec.Argv[0] == "git" {
+			gitCalls++
+		}
+		return original(ctx, spec)
+	}
+	t.Cleanup(func() { workflowExecFixedArgv = original })
+
+	batch, err := newWorkflowHistoricalVerificationBatch(
+		context.Background(), workspace, "248-S", head, taskIDs, false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, taskID := range taskIDs {
+		key := workflowHistoricalKey(head, taskID)
+		if batch.digests[key] != digest {
+			t.Fatalf("%s digest = %q, want byte-identical %q", taskID, batch.digests[key], digest)
+		}
+	}
+	preparedCalls := gitCalls
+	for _, taskID := range taskIDs {
+		receipt := batch.taskReceipts[taskID]
+		owned := batch.owned[workflowHistoricalKey(head, taskID)]
+		err := verifyWorkflowSharedFileReceiptLineage(
+			context.Background(),
+			workflowSharedFileReceiptLineageRequest{
+				Workspace: workspace, ShipmentID: "248-S", TaskID: taskID,
+				CandidateHeadSHA: head, Receipt: receipt, ReceiptOwnedPaths: owned,
+				ReceiptOwnedDigest:  receipt.OwnedPathsDigest,
+				ActiveShipmentTasks: taskIDs, Batch: batch,
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if gitCalls != preparedCalls {
+		t.Fatalf("receipt validators spawned %d extra Git calls after preparation", gitCalls-preparedCalls)
+	}
+	if preparedCalls > 8 {
+		t.Fatalf("same-commit historical batch spawned %d Git calls, want <= 8", preparedCalls)
+	}
+}
+
+func TestWorkflowGitBlobBatchFailsClosedAndHonorsCancellation(t *testing.T) {
+	const oid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	original := workflowExecFixedArgv
+	t.Cleanup(func() { workflowExecFixedArgv = original })
+
+	t.Run("NonBlob", func(t *testing.T) {
+		catCalls := 0
+		workflowExecFixedArgv = func(
+			_ context.Context, spec ops.ExecSpec,
+		) (ops.ExecResult, error) {
+			if slices.Contains(spec.Argv, "cat-file") {
+				catCalls++
+			}
+			return ops.ExecResult{
+				Stdout: []byte("120000 blob " + oid + "\tlink\x00"),
+			}, nil
+		}
+		tree, err := workflowReadGitPathsAtRevision(
+			context.Background(), t.TempDir(), "HEAD", []string{"link"}, true,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tree.Blobs) != 0 || catCalls != 0 {
+			t.Fatalf("non-blob fetched as blob: blobs=%d cat=%d", len(tree.Blobs), catCalls)
+		}
+		workflowExecFixedArgv = func(
+			context.Context, ops.ExecSpec,
+		) (ops.ExecResult, error) {
+			return ops.ExecResult{
+				Stdout: []byte("120000 blob " + oid + "\tlink\x00"),
+			}, nil
+		}
+		if _, _, err := workflowGitBlobAt(
+			context.Background(), t.TempDir(), "HEAD", "link",
+		); err == nil {
+			t.Fatal("non-regular blob lookup was accepted")
+		}
+	})
+
+	t.Run("MalformedOID", func(t *testing.T) {
+		workflowExecFixedArgv = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
+			return ops.ExecResult{Stdout: []byte("100644 blob nope\tfile\x00")}, nil
+		}
+		if _, err := workflowReadGitPathsAtRevision(
+			context.Background(), t.TempDir(), "HEAD", []string{"file"}, false,
+		); err == nil {
+			t.Fatal("malformed ls-tree OID was accepted")
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		stdout string
+	}{
+		{name: "MalformedHeader", stdout: "malformed\n"},
+		{name: "Oversize", stdout: oid + " blob " + strconv.Itoa(workflowReadLimit+1) + "\n"},
+		{name: "MalformedSeparator", stdout: oid + " blob 1\nx!"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workflowExecFixedArgv = func(context.Context, ops.ExecSpec) (ops.ExecResult, error) {
+				return ops.ExecResult{Stdout: []byte(tc.stdout)}, nil
+			}
+			if _, err := workflowReadGitBlobsByOID(
+				context.Background(), t.TempDir(), []string{oid},
+			); err == nil {
+				t.Fatalf("%s batch output was accepted", tc.name)
+			}
+		})
+	}
+
+	t.Run("Cancellation", func(t *testing.T) {
+		workflowExecFixedArgv = original
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := workflowReadGitBlobsByOID(ctx, t.TempDir(), []string{oid})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled batch error = %v, want context.Canceled", err)
+		}
+	})
+}
+
 type workflowReceiptLineageFixture struct {
 	workspace   string
 	shipment    string
