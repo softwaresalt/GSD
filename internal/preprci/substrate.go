@@ -37,13 +37,14 @@ type GuestRunner interface {
 
 // GoGuestEnvironment describes the effective Go environment used by a Linux guest.
 type GoGuestEnvironment struct {
-	GOOS        string
-	GOARCH      string
-	GOVERSION   string
-	GOFLAGS     string
-	CGOEnabled  string
-	ReleaseTags []string
-	ToolTags    []string
+	GOOS             string
+	GOARCH           string
+	GOVERSION        string
+	GOFLAGS          string
+	CGOEnabled       string
+	ReleaseTags      []string
+	ToolTags         []string
+	ToolTagsComplete bool
 }
 
 type linuxGuestGoEnvironmentProvider interface {
@@ -251,7 +252,9 @@ func LinuxGuestFingerprint(
 		}
 		if err := fingerprintGuestProbe(
 			ctx, digest, workspace, "native-go-env",
-			"go", "env", "GOOS", "GOARCH", "GOVERSION", "GOROOT", "GOTOOLDIR", "GOTOOLCHAIN", "CGO_ENABLED",
+			"go", "env", "GOOS", "GOARCH", "GOVERSION", "GOROOT", "GOTOOLDIR", "GOTOOLCHAIN",
+			"CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT", "GO386", "GOAMD64", "GOARM",
+			"GOARM64", "GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
 		); err != nil {
 			return "", err
 		}
@@ -276,7 +279,12 @@ func LinuxGuestFingerprint(
 			{"wsl-distro", []string{"--exec", "cat", "/etc/os-release"}},
 			{"wsl-machine", []string{"--exec", "uname", "-a"}},
 			{"wsl-go-version", []string{"--exec", "go", "version"}},
-			{"wsl-go-env", []string{"--exec", "go", "env", "GOOS", "GOARCH", "GOVERSION", "GOROOT", "GOTOOLDIR", "GOTOOLCHAIN", "CGO_ENABLED"}},
+			{"wsl-go-env", []string{
+				"--exec", "go", "env", "GOOS", "GOARCH", "GOVERSION", "GOROOT",
+				"GOTOOLDIR", "GOTOOLCHAIN", "CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT",
+				"GO386", "GOAMD64", "GOARM", "GOARM64", "GOMIPS", "GOMIPS64",
+				"GOPPC64", "GORISCV64", "GOWASM",
+			}},
 		} {
 			argv := append(append([]string(nil), prefix...), probe.argv...)
 			if err := fingerprintGuestArgvProbe(ctx, digest, workspace, probe.label, argv); err != nil {
@@ -431,7 +439,8 @@ func ResolveLinuxGuestGoEnvironment(
 	}
 	if environment.GOOS == "" || environment.GOARCH == "" ||
 		environment.GOVERSION == "" || len(environment.ReleaseTags) == 0 ||
-		(environment.CGOEnabled != "0" && environment.CGOEnabled != "1") {
+		(environment.CGOEnabled != "0" && environment.CGOEnabled != "1") ||
+		(len(environment.ToolTags) == 0 && !environment.ToolTagsComplete) {
 		return GoGuestEnvironment{}, false, nil
 	}
 	return environment, true, nil
@@ -467,14 +476,16 @@ func linuxGoEnvironmentFromRunner(
 	if err != nil {
 		return GoGuestEnvironment{}, fmt.Errorf("parse Linux guest Go version: %w", err)
 	}
+	toolTags, toolTagsComplete := goToolTags(probe)
 	return GoGuestEnvironment{
-		GOOS:        probe.GOOS,
-		GOARCH:      probe.GOARCH,
-		GOVERSION:   probe.GOVERSION,
-		GOFLAGS:     probe.GOFLAGS,
-		CGOEnabled:  probe.CGOEnabled,
-		ReleaseTags: releaseTags,
-		ToolTags:    goToolTags(probe),
+		GOOS:             probe.GOOS,
+		GOARCH:           probe.GOARCH,
+		GOVERSION:        probe.GOVERSION,
+		GOFLAGS:          probe.GOFLAGS,
+		CGOEnabled:       probe.CGOEnabled,
+		ReleaseTags:      releaseTags,
+		ToolTags:         toolTags,
+		ToolTagsComplete: toolTagsComplete,
 	}, nil
 }
 
@@ -520,7 +531,7 @@ func goReleaseTags(goVersion string) ([]string, error) {
 	return tags, nil
 }
 
-func goToolTags(probe goGuestEnvironmentProbe) []string {
+func goToolTags(probe goGuestEnvironmentProbe) ([]string, bool) {
 	tags := make([]string, 0)
 	for _, experiment := range strings.Split(probe.GOEXPERIMENT, ",") {
 		experiment = strings.TrimSpace(experiment)
@@ -530,18 +541,25 @@ func goToolTags(probe goGuestEnvironmentProbe) []string {
 	}
 	switch probe.GOARCH {
 	case "386":
-		if probe.GO386 != "" {
-			tags = append(tags, probe.GOARCH+"."+probe.GO386)
+		if probe.GO386 == "" {
+			return nil, false
 		}
+		tags = append(tags, probe.GOARCH+"."+probe.GO386)
 	case "amd64":
 		level := strings.TrimPrefix(probe.GOAMD64, "v")
-		maxLevel, _ := strconv.Atoi(level)
+		maxLevel, err := strconv.Atoi(level)
+		if err != nil || maxLevel < 1 || maxLevel > 4 {
+			return nil, false
+		}
 		for i := 1; i <= maxLevel; i++ {
 			tags = append(tags, fmt.Sprintf("%s.v%d", probe.GOARCH, i))
 		}
 	case "arm":
 		arm, _, _ := strings.Cut(probe.GOARM, ",")
-		level, _ := strconv.Atoi(arm)
+		level, err := strconv.Atoi(arm)
+		if err != nil || level < 5 || level > 7 {
+			return nil, false
+		}
 		for i := 5; i <= level; i++ {
 			tags = append(tags, fmt.Sprintf("%s.%d", probe.GOARCH, i))
 		}
@@ -557,31 +575,42 @@ func goToolTags(probe goGuestEnvironmentProbe) []string {
 		if ok {
 			major, majorErr := strconv.Atoi(majorText)
 			minor, minorErr := strconv.Atoi(minorText)
-			if majorErr == nil && minorErr == nil {
-				appendArm64Tags(major, minor)
-				if major == 9 {
-					appendArm64Tags(8, min(minor+5, 9))
-				}
+			if majorErr != nil || minorErr != nil {
+				return nil, false
 			}
+			appendArm64Tags(major, minor)
+			if major == 9 {
+				appendArm64Tags(8, min(minor+5, 9))
+			}
+		} else {
+			return nil, false
 		}
 	case "mips", "mipsle":
-		if probe.GOMIPS != "" {
-			tags = append(tags, probe.GOARCH+"."+probe.GOMIPS)
+		if probe.GOMIPS == "" {
+			return nil, false
 		}
+		tags = append(tags, probe.GOARCH+"."+probe.GOMIPS)
 	case "mips64", "mips64le":
-		if probe.GOMIPS64 != "" {
-			tags = append(tags, probe.GOARCH+"."+probe.GOMIPS64)
+		if probe.GOMIPS64 == "" {
+			return nil, false
 		}
+		tags = append(tags, probe.GOARCH+"."+probe.GOMIPS64)
 	case "ppc64", "ppc64le":
 		level := strings.TrimPrefix(probe.GOPPC64, "power")
-		maxLevel, _ := strconv.Atoi(level)
+		maxLevel, err := strconv.Atoi(level)
+		if err != nil || maxLevel < 8 || maxLevel > 10 {
+			return nil, false
+		}
 		for i := 8; i <= maxLevel; i++ {
 			tags = append(tags, fmt.Sprintf("%s.power%d", probe.GOARCH, i))
 		}
 	case "riscv64":
 		level := strings.TrimPrefix(probe.GORISCV64, "rva")
 		level = strings.TrimSuffix(level, "u64")
-		maxLevel, _ := strconv.Atoi(level)
+		maxLevel, err := strconv.Atoi(level)
+		if err != nil || maxLevel < 20 {
+			return nil, false
+		}
 		tags = append(tags, probe.GOARCH+".rva20u64")
 		if maxLevel >= 22 {
 			tags = append(tags, probe.GOARCH+".rva22u64")
@@ -590,9 +619,23 @@ func goToolTags(probe goGuestEnvironmentProbe) []string {
 			tags = append(tags, probe.GOARCH+".rva23u64")
 		}
 	case "wasm":
-		tags = append(tags, probe.GOARCH+".satconv", probe.GOARCH+".signext")
+		for _, feature := range strings.Split(probe.GOWASM, ",") {
+			feature = strings.TrimSpace(feature)
+			switch feature {
+			case "satconv", "signext":
+				tags = append(tags, probe.GOARCH+"."+feature)
+			case "":
+			default:
+				return nil, false
+			}
+		}
+		return tags, true
+	case "loong64", "s390x":
+		// These architectures do not currently expose feature-level build tags.
+	default:
+		return nil, false
 	}
-	return tags
+	return tags, true
 }
 
 func fingerprintGuestProbe(

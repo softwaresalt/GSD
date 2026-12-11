@@ -141,6 +141,7 @@ func TestLinuxGoEnvironmentProbeCapturesCompleteBuildContext(t *testing.T) {
 			"GOAMD64":"v2"
 		}`)},
 	}
+
 	environment, err := linuxGoEnvironmentFromRunner(
 		context.Background(), t.TempDir(), guest,
 	)
@@ -170,6 +171,106 @@ func TestLinuxGoEnvironmentProbeCapturesCompleteBuildContext(t *testing.T) {
 		if !slices.Contains(guest.specs[0].Argv, key) {
 			t.Fatalf("probe omitted %s: %#v", key, guest.specs[0].Argv)
 		}
+	}
+}
+
+func TestLinuxGuestFingerprintIncludesEffectiveGoBuildSettings(t *testing.T) {
+	workspace := t.TempDir()
+	original := execGuestFixedArgv
+	t.Cleanup(func() { execGuestFixedArgv = original })
+
+	var calls []GuestExecSpec
+	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		calls = append(calls, spec)
+		return ops.ExecResult{Stdout: []byte(strings.Join(spec.Argv, "\x00"))}, nil
+	}
+	if _, err := LinuxGuestFingerprint(
+		context.Background(), workspace, nativeLinuxGuestRunner{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	var environment []string
+	for _, call := range calls {
+		if len(call.Argv) >= 2 && call.Argv[0] == "go" && call.Argv[1] == "env" {
+			environment = call.Argv
+		}
+	}
+	for _, key := range []string{
+		"GOFLAGS", "GOEXPERIMENT", "GO386", "GOAMD64", "GOARM", "GOARM64",
+		"GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
+	} {
+		if !slices.Contains(environment, key) {
+			t.Fatalf("fingerprint omitted %s: %#v", key, environment)
+		}
+	}
+}
+
+func TestGoToolTagsRejectIncompleteArchitectureContext(t *testing.T) {
+	_, complete := goToolTags(goGuestEnvironmentProbe{
+		GOARCH: "amd64",
+	})
+	if complete {
+		t.Fatal("missing GOAMD64 was treated as complete")
+	}
+	_, complete = goToolTags(goGuestEnvironmentProbe{
+		GOARCH: "wasm",
+		GOWASM: "unknown",
+	})
+	if complete {
+		t.Fatal("unknown GOWASM setting was treated as complete")
+	}
+}
+
+func TestGolangAdapterPreservesTestBinaryArgsAndCoverageProfile(t *testing.T) {
+	runner := &recordingGuest{}
+	req := CheckRequest{
+		WorkspaceRoot: t.TempDir(),
+		ImpactedTests: []string{"./internal/changed"},
+		ZeroEdgeTests: []string{"./internal/untouched"},
+	}
+	flags := []string{
+		"-race", "-coverprofile=coverage.out", "-args", "-test.v", "-custom=value",
+	}
+	if _, err := RunTwoPhaseGoTests(
+		context.Background(), runner, AdapterTarget{ModuleRootRel: "."}, req, flags,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.specs) != 2 {
+		t.Fatalf("coverage run executions=%d want ordinary full and daemon", len(runner.specs))
+	}
+	ordinary := runner.specs[0].Argv
+	daemon := runner.specs[1].Argv
+	if !slices.Contains(ordinary, "-coverprofile=coverage.out") ||
+		!slices.Contains(ordinary, "./...") {
+		t.Fatalf("ordinary phase did not retain full-suite coverage: %#v", ordinary)
+	}
+	if slices.Contains(daemon, "-coverprofile=coverage.out") {
+		t.Fatalf("daemon phase overwrote ordinary coverage: %#v", daemon)
+	}
+	for _, argv := range [][]string{ordinary, daemon} {
+		argsIndex := slices.Index(argv, "-args")
+		packageIndex := slices.Index(argv, "./...")
+		if argsIndex < 0 || packageIndex < 0 || packageIndex > argsIndex {
+			t.Fatalf("test args or package operands are misordered: %#v", argv)
+		}
+		if !slices.Equal(argv[argsIndex+1:], []string{"-test.v", "-custom=value"}) {
+			t.Fatalf("test-binary args changed: %#v", argv)
+		}
+	}
+	if _, err := RunIsolatedPackageRetry(
+		context.Background(), runner, AdapterTarget{ModuleRootRel: "."},
+		req, "./internal/daemon", flags, true,
+	); err != nil {
+		t.Fatal(err)
+	}
+	retry := runner.specs[len(runner.specs)-1].Argv
+	if slices.Contains(retry, "-coverprofile=coverage.out") {
+		t.Fatalf("serialized retry overwrote ordinary coverage: %#v", retry)
+	}
+	if argsIndex := slices.Index(retry, "-args"); argsIndex < 0 ||
+		slices.Index(retry, "./internal/daemon") > argsIndex {
+		t.Fatalf("retry operands are misordered: %#v", retry)
 	}
 }
 

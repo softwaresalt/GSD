@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -2202,10 +2203,7 @@ func (r *workflowZeroEdgeRecoveringGuestRunner) Exec(
 	spec preprci.GuestExecSpec,
 ) (ops.ExecResult, error) {
 	result, execErr := r.delegate.Exec(ctx, spec)
-	phase2 := slices.Contains(spec.Argv, "-run") ||
-		slices.ContainsFunc(spec.Argv, func(arg string) bool {
-			return strings.HasPrefix(arg, "-run=")
-		})
+	phase2 := workflowGoTestRunSelectorBeforeArgs(spec.Argv)
 	if execErr != nil || result.ExitCode == 0 || phase2 {
 		return result, execErr
 	}
@@ -2231,7 +2229,7 @@ func (r *workflowZeroEdgeRecoveringGuestRunner) Exec(
 	if err := validateWorkflowZeroEdgeFlakeRetry(request); err != nil {
 		return result, execErr
 	}
-	if workflowGoTestFailFastEnabled(spec.Argv) {
+	if workflowEffectiveGoTestFailFastEnabled(spec.Argv, spec.Env) {
 		return result, execErr
 	}
 	retry, retryErr := runWorkflowZeroEdgeFlakeRetry(r.ctx, request)
@@ -2246,6 +2244,18 @@ func (r *workflowZeroEdgeRecoveringGuestRunner) Exec(
 	workflowZeroEdgeFlakeSessionFromContext(r.ctx).record(retry.Telemetry)
 	r.recovered = true
 	return ops.ExecResult{}, nil
+}
+
+func workflowGoTestRunSelectorBeforeArgs(argv []string) bool {
+	for _, arg := range argv {
+		switch {
+		case arg == "-args":
+			return false
+		case arg == "-run", strings.HasPrefix(arg, "-run="):
+			return true
+		}
+	}
+	return false
 }
 
 func workflowZeroDiffPackages(workspace string, zeroEdge, changedPaths []string) []string {
@@ -2572,24 +2582,48 @@ func workflowUTF8Tail(value string, limit int) string {
 }
 
 func workflowGoTestFailFastEnabled(argv []string) bool {
+	enabled, _ := workflowApplyGoTestFailFastFlags(false, argv)
+	return enabled
+}
+
+func workflowEffectiveGoTestFailFastEnabled(argv, env []string) bool {
 	enabled := false
+	for _, assignment := range env {
+		name, value, ok := strings.Cut(assignment, "=")
+		if ok && name == "GOFLAGS" {
+			enabled, _ = workflowApplyGoTestFailFastFlags(enabled, strings.Fields(value))
+		}
+	}
+	enabled, _ = workflowApplyGoTestFailFastFlags(enabled, argv)
+	return enabled
+}
+
+func workflowApplyGoTestFailFastFlags(enabled bool, argv []string) (bool, bool) {
+	seen := false
 	for _, arg := range argv {
 		switch {
-		case arg == "-failfast", arg == "--failfast":
+		case arg == "-args":
+			return enabled, seen
+		case arg == "-failfast", arg == "--failfast", arg == "-test.failfast":
 			enabled = true
-		case strings.HasPrefix(arg, "-failfast="):
-			value, err := strconv.ParseBool(strings.TrimPrefix(arg, "-failfast="))
+			seen = true
+		case strings.HasPrefix(arg, "-failfast="),
+			strings.HasPrefix(arg, "-test.failfast="):
+			_, valueText, _ := strings.Cut(arg, "=")
+			value, err := strconv.ParseBool(valueText)
 			if err == nil {
 				enabled = value
+				seen = true
 			}
 		case strings.HasPrefix(arg, "--failfast="):
 			value, err := strconv.ParseBool(strings.TrimPrefix(arg, "--failfast="))
 			if err == nil {
 				enabled = value
+				seen = true
 			}
 		}
 	}
-	return enabled
+	return enabled, seen
 }
 
 type workflowCapturingGuestRunner struct {
@@ -3574,6 +3608,156 @@ func computeOwnedPathsDigest(workspace, commitOrHEAD string, manifestOwnedPaths 
 	return gates.ComputeOwnedPathsDigest(context.Background(), workspace, commitOrHEAD, paths)
 }
 
+type workflowGitTreeEntry struct {
+	Mode string
+	Type string
+	OID  string
+}
+
+type workflowGitTreeSnapshot struct {
+	Entries map[string]workflowGitTreeEntry
+	Blobs   map[string][]byte
+}
+
+func readWorkflowGitTreeSnapshot(
+	ctx context.Context,
+	workspace, revision string,
+) (workflowGitTreeSnapshot, error) {
+	raw, err := workflowGitOutputBytes(
+		ctx, workspace, "ls-tree", "-r", "-z", "--full-tree", revision,
+	)
+	if err != nil {
+		return workflowGitTreeSnapshot{}, err
+	}
+	tree := workflowGitTreeSnapshot{
+		Entries: make(map[string]workflowGitTreeEntry),
+		Blobs:   make(map[string][]byte),
+	}
+	for _, record := range bytes.Split(raw, []byte{0}) {
+		if len(record) == 0 {
+			continue
+		}
+		tab := bytes.IndexByte(record, '\t')
+		if tab < 0 {
+			return workflowGitTreeSnapshot{}, errors.New("malformed git ls-tree record")
+		}
+		meta := strings.Fields(string(record[:tab]))
+		if len(meta) != 3 {
+			return workflowGitTreeSnapshot{}, errors.New("malformed git ls-tree metadata")
+		}
+		rel, err := normalizeWorkflowOwnedPath(string(record[tab+1:]))
+		if err != nil {
+			return workflowGitTreeSnapshot{}, fmt.Errorf("read git tree path: %w", err)
+		}
+		tree.Entries[rel] = workflowGitTreeEntry{
+			Mode: meta[0], Type: meta[1], OID: meta[2],
+		}
+	}
+	return tree, nil
+}
+
+func (tree *workflowGitTreeSnapshot) loadBlobs(
+	ctx context.Context,
+	workspace string,
+	paths []string,
+) error {
+	ordered := workflowUniquePathsPreservingOrder(paths)
+	type request struct {
+		path string
+		oid  string
+	}
+	requests := make([]request, 0, len(ordered))
+	seenOIDs := make(map[string]bool)
+	for _, rel := range ordered {
+		if _, ok := tree.Blobs[rel]; ok {
+			continue
+		}
+		entry, ok := tree.Entries[rel]
+		if !ok || entry.Type != "blob" {
+			return fmt.Errorf("git tree path %s is not a blob", rel)
+		}
+		if !seenOIDs[entry.OID] {
+			requests = append(requests, request{path: rel, oid: entry.OID})
+			seenOIDs[entry.OID] = true
+		}
+	}
+	if len(requests) == 0 {
+		return nil
+	}
+	var input strings.Builder
+	for _, item := range requests {
+		input.WriteString(item.oid)
+		input.WriteByte('\n')
+	}
+	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "cat-file", "--batch")
+	cmd.Dir = workspace
+	cmd.Env = gates.SanitizedGitEnv()
+	cmd.Stdin = strings.NewReader(input.String())
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("open git cat-file batch: %w", err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start git cat-file batch: %w", err)
+	}
+	reader := bufio.NewReader(pipe)
+	byOID := make(map[string][]byte, len(requests))
+	var readErr error
+	for _, item := range requests {
+		header, err := reader.ReadString('\n')
+		if err != nil {
+			readErr = fmt.Errorf("read git cat-file header for %s: %w", item.path, err)
+			break
+		}
+		fields := strings.Fields(header)
+		if len(fields) != 3 || fields[0] != item.oid || fields[1] != "blob" {
+			readErr = fmt.Errorf("malformed git cat-file header for %s", item.path)
+			break
+		}
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || size < 0 || size > workflowReadLimit {
+			readErr = fmt.Errorf("invalid git cat-file size for %s", item.path)
+			break
+		}
+		blob := make([]byte, size)
+		if _, err := io.ReadFull(reader, blob); err != nil {
+			readErr = fmt.Errorf("read git cat-file blob for %s: %w", item.path, err)
+			break
+		}
+		separator, err := reader.ReadByte()
+		if err != nil || separator != '\n' {
+			readErr = fmt.Errorf("read git cat-file separator for %s", item.path)
+			break
+		}
+		byOID[item.oid] = blob
+	}
+	if readErr != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return readErr
+	}
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("git cat-file batch failed: %s", strings.TrimSpace(stderr.String()))
+	}
+	for _, rel := range ordered {
+		entry, ok := tree.Entries[rel]
+		if !ok {
+			continue
+		}
+		if blob, ok := byOID[entry.OID]; ok {
+			tree.Blobs[rel] = blob
+		}
+	}
+	return nil
+}
+
+func (tree workflowGitTreeSnapshot) blob(rel string) ([]byte, bool) {
+	blob, ok := tree.Blobs[rel]
+	return blob, ok
+}
+
 func computeCodeRelevantTreeDigest(ctx context.Context, workspace, head string) (string, error) {
 	resolvedHead, err := workflowResolveCommit(ctx, workspace, head)
 	if err != nil {
@@ -3583,37 +3767,32 @@ func computeCodeRelevantTreeDigest(ctx context.Context, workspace, head string) 
 	if err != nil {
 		return "", fmt.Errorf("resolve code-relevant prose roots: %w", err)
 	}
-	raw, err := workflowGitOutputBytes(
-		ctx, workspace, "ls-tree", "-r", "-z", "--full-tree", resolvedHead,
-	)
+	tree, err := readWorkflowGitTreeSnapshot(ctx, workspace, resolvedHead)
 	if err != nil {
 		return "", fmt.Errorf("read code-relevant tree: %w", err)
 	}
+	prose := make([]string, 0)
+	for rel, entry := range tree.Entries {
+		if isWorkflowPureProsePath(roots, rel, entry.Mode) {
+			prose = append(prose, rel)
+		}
+	}
+	sort.Strings(prose)
+	if err := tree.loadBlobs(ctx, workspace, prose); err != nil {
+		return "", fmt.Errorf("read code-relevant prose blobs: %w", err)
+	}
 	digest := sha256.New()
-	records := bytes.Split(raw, []byte{0})
-	for _, record := range records {
-		if len(record) == 0 {
-			continue
-		}
-		tab := bytes.IndexByte(record, '\t')
-		if tab < 0 {
-			return "", errors.New("read code-relevant tree: malformed git ls-tree record")
-		}
-		meta := strings.Fields(string(record[:tab]))
-		if len(meta) != 3 {
-			return "", errors.New("read code-relevant tree: malformed git ls-tree metadata")
-		}
-		mode, oid := meta[0], meta[2]
-		rel, err := normalizeWorkflowOwnedPath(string(record[tab+1:]))
-		if err != nil {
-			return "", fmt.Errorf("read code-relevant tree path: %w", err)
-		}
+	paths := make([]string, 0, len(tree.Entries))
+	for rel := range tree.Entries {
+		paths = append(paths, rel)
+	}
+	sort.Strings(paths)
+	for _, rel := range paths {
+		entry := tree.Entries[rel]
+		mode, oid := entry.Mode, entry.OID
 		gateReadFrontmatter := false
 		if isWorkflowPureProsePath(roots, rel, mode) {
-			blob, _, readErr := workflowGitBlobAt(ctx, workspace, resolvedHead, rel)
-			if readErr != nil {
-				return "", fmt.Errorf("inspect code-relevant frontmatter %s: %w", rel, readErr)
-			}
+			blob, _ := tree.blob(rel)
 			gateReadFrontmatter = workflowBytesHaveGateReadFrontmatter(blob)
 		}
 		if isWorkflowPureProsePath(roots, rel, mode) && !gateReadFrontmatter {
@@ -3928,8 +4107,18 @@ func workflowPrePRReceiptReusable(
 				return false, nil
 			}
 		}
+		oldTree, err := readWorkflowGitTreeSnapshot(ctx, workspace, receipt.HeadSHA)
+		if err != nil {
+			return false, err
+		}
+		candidateTree, err := readWorkflowGitTreeSnapshot(
+			ctx, workspace, identity.CandidateHeadSHA,
+		)
+		if err != nil {
+			return false, err
+		}
 		committed, err := verifyWorkflowCommittedFlakeDisposition(
-			ctx, workspace, identity.CandidateHeadSHA, receipt,
+			ctx, workspace, receipt, oldTree, candidateTree,
 		)
 		if err != nil {
 			return false, err
@@ -3952,11 +4141,66 @@ func workflowPrePRReceiptReusable(
 			if err != nil {
 				return false, err
 			}
-			allowed := []string{
+			allowedStash := []string{
 				filepath.ToSlash(filepath.Join(relBacklog, "stash.jsonl")),
 				filepath.ToSlash(filepath.Join(relBacklog, "archive", "stash.jsonl")),
 			}
-			if len(changed) != 1 || !slices.Contains(allowed, changed[0]) {
+			roots, err := ops.ResolveReviewProseRoots(workspace)
+			if err != nil {
+				return false, err
+			}
+			proseCandidates := make([]string, 0, len(changed))
+			for _, rel := range changed {
+				entry, ok := candidateTree.Entries[rel]
+				if !ok {
+					continue
+				}
+				if isWorkflowPureProsePath(roots, rel, entry.Mode) {
+					proseCandidates = append(proseCandidates, rel)
+				}
+			}
+			deletedProseCandidates := make([]string, 0, len(changed))
+			for _, rel := range changed {
+				if _, ok := candidateTree.Entries[rel]; ok {
+					continue
+				}
+				entry, ok := oldTree.Entries[rel]
+				if ok && isWorkflowPureProsePath(roots, rel, entry.Mode) {
+					deletedProseCandidates = append(deletedProseCandidates, rel)
+				}
+			}
+			if err := oldTree.loadBlobs(
+				ctx, workspace, deletedProseCandidates,
+			); err != nil {
+				return false, err
+			}
+			if err := candidateTree.loadBlobs(ctx, workspace, proseCandidates); err != nil {
+				return false, err
+			}
+			stashChanged := false
+			for _, rel := range changed {
+				if slices.Contains(allowedStash, rel) {
+					stashChanged = true
+					continue
+				}
+				entry, ok := candidateTree.Entries[rel]
+				blob, blobOK := candidateTree.blob(rel)
+				if ok {
+					if !isWorkflowPureProsePath(roots, rel, entry.Mode) {
+						return false, nil
+					}
+				} else {
+					entry, ok = oldTree.Entries[rel]
+					if !ok || !isWorkflowPureProsePath(roots, rel, entry.Mode) {
+						return false, nil
+					}
+					blob, blobOK = oldTree.blob(rel)
+				}
+				if !blobOK || workflowBytesHaveGateReadFrontmatter(blob) {
+					return false, nil
+				}
+			}
+			if !stashChanged {
 				return false, nil
 			}
 		}
@@ -3968,12 +4212,10 @@ func workflowPrePRReceiptReusable(
 
 func verifyWorkflowCommittedFlakeDisposition(
 	ctx context.Context,
-	workspace, candidateHead string,
+	workspace string,
 	receipt workflowPrePRReceipt,
+	oldTree, candidateTree workflowGitTreeSnapshot,
 ) (bool, error) {
-	if !workflowHex40.MatchString(candidateHead) {
-		return false, nil
-	}
 	expectedCitation := fmt.Sprintf(
 		"P-021 C3 residual risk: zero-edge flake recoveries were deferred to stash %s for Stage deliberation",
 		receipt.DeferredStashID,
@@ -3989,16 +4231,30 @@ func verifyWorkflowCommittedFlakeDisposition(
 	if err != nil {
 		return false, fmt.Errorf("resolve relative backlog root for flake disposition: %w", err)
 	}
+	stashPaths := []string{
+		filepath.ToSlash(path.Join(rel, "stash.jsonl")),
+		filepath.ToSlash(path.Join(rel, "archive", "stash.jsonl")),
+	}
+	existingStashPaths := func(tree workflowGitTreeSnapshot) []string {
+		paths := make([]string, 0, len(stashPaths))
+		for _, rel := range stashPaths {
+			if _, ok := tree.Entries[rel]; ok {
+				paths = append(paths, rel)
+			}
+		}
+		return paths
+	}
+	if err := oldTree.loadBlobs(ctx, workspace, existingStashPaths(oldTree)); err != nil {
+		return false, err
+	}
+	if err := candidateTree.loadBlobs(ctx, workspace, existingStashPaths(candidateTree)); err != nil {
+		return false, err
+	}
 	found := 0
 	var evidence []byte
-	for _, stashPath := range []string{"stash.jsonl", filepath.Join("archive", "stash.jsonl")} {
-		raw, err := workflowGitOutputBytes(
-			ctx,
-			workspace,
-			"show",
-			candidateHead+":"+filepath.ToSlash(filepath.Join(rel, stashPath)),
-		)
-		if err != nil {
+	for _, stashRel := range stashPaths {
+		raw, ok := candidateTree.blob(stashRel)
+		if !ok {
 			continue
 		}
 		for _, line := range bytes.Split(raw, []byte{'\n'}) {
@@ -4061,41 +4317,25 @@ func verifyWorkflowCommittedFlakeDisposition(
 	if entry.Text != expected {
 		return false, nil
 	}
-	return workflowFlakeDispositionDeltaExact(
-		ctx, workspace, rel, receipt.HeadSHA, candidateHead, evidence,
-	)
+	return workflowFlakeDispositionDeltaExact(oldTree, candidateTree, rel, evidence), nil
 }
 
 func workflowFlakeDispositionDeltaExact(
-	ctx context.Context,
-	workspace, backlogRel, oldHead, newHead string,
+	oldTree, newTree workflowGitTreeSnapshot,
+	backlogRel string,
 	line []byte,
-) (bool, error) {
+) bool {
 	paths := []string{
 		filepath.ToSlash(path.Join(backlogRel, "stash.jsonl")),
 		filepath.ToSlash(path.Join(backlogRel, "archive", "stash.jsonl")),
 	}
-	oldBlobs := make(map[string][]byte, len(paths))
-	newBlobs := make(map[string][]byte, len(paths))
-	for _, rel := range paths {
-		oldBlob, oldExists, err := workflowGitBlobAt(ctx, workspace, oldHead, rel)
-		if err != nil {
-			return false, fmt.Errorf("read old flake disposition blob %s: %w", rel, err)
-		}
-		if oldExists {
-			oldBlobs[rel] = oldBlob
-		}
-		newBlob, newExists, err := workflowGitBlobAt(ctx, workspace, newHead, rel)
-		if err != nil {
-			return false, fmt.Errorf("read new flake disposition blob %s: %w", rel, err)
-		}
-		if newExists {
-			newBlobs[rel] = newBlob
-		}
-	}
 	for i, addedPath := range paths {
 		other := paths[1-i]
-		expected := append([]byte(nil), oldBlobs[addedPath]...)
+		oldAdded, _ := oldTree.blob(addedPath)
+		newAdded, _ := newTree.blob(addedPath)
+		oldOther, _ := oldTree.blob(other)
+		newOther, _ := newTree.blob(other)
+		expected := append([]byte(nil), oldAdded...)
 		if len(expected) > 0 && expected[len(expected)-1] != '\n' {
 			expected = append(expected, '\n')
 		}
@@ -4103,12 +4343,11 @@ func workflowFlakeDispositionDeltaExact(
 		if len(expected) == 0 || expected[len(expected)-1] != '\n' {
 			expected = append(expected, '\n')
 		}
-		if bytes.Equal(newBlobs[addedPath], expected) &&
-			bytes.Equal(newBlobs[other], oldBlobs[other]) {
-			return true, nil
+		if bytes.Equal(newAdded, expected) && bytes.Equal(newOther, oldOther) {
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 func workflowGitBlobAt(
@@ -4319,7 +4558,7 @@ func isWorkflowPureProsePath(roots ops.ReviewProseRootConfig, rel, mode string) 
 		return false
 	}
 	ext := strings.ToLower(path.Ext(lower))
-	if ext != ".md" && ext != ".txt" {
+	if ext != ".md" {
 		return false
 	}
 	return ops.ClassifyReviewFindingTier(

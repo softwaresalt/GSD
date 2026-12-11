@@ -981,16 +981,6 @@ func TestCloseBundleRejectsReanchorWithoutMatchingVerifiedCloseEvidence(t *testi
 			}
 		})
 	}
-	if workflowGoTestFailFastEnabled([]string{
-		"go", "test", "-failfast=false", "-failfast=True", "./...",
-	}) != true {
-		t.Fatal("later true failfast spelling did not enable fail-fast")
-	}
-	if workflowGoTestFailFastEnabled([]string{
-		"go", "test", "-failfast=True", "-failfast=false", "./...",
-	}) != false {
-		t.Fatal("later false failfast spelling did not disable fail-fast")
-	}
 }
 
 func TestCloseBundleRejectsMissingSplitMergeProofBeforeExecution(t *testing.T) {
@@ -1185,8 +1175,19 @@ func TestWorkflowPrePRTreeSHAReceiptReuseDigest(t *testing.T) {
 	if docsOnly != original {
 		t.Fatalf("pure-prose docs changed code-relevant digest: %s != %s", docsOnly, original)
 	}
+	writeWorkflowHarnessFile(t, workspace, "docs/requirements.txt", "dependency manifest marker\n")
+	mustWorkflowGit(t, workspace, "add", "docs/requirements.txt")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "txt path is not assumed prose")
+	textHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	textDigest, err := computeCodeRelevantTreeDigest(context.Background(), workspace, textHead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if textDigest == docsOnly {
+		t.Fatal(".txt path was excluded as pure prose")
+	}
 
-	previous := docsOnly
+	previous := textDigest
 	for _, rel := range []string{
 		"internal/feature.go",
 		".github/instructions/harness.md",
@@ -2225,6 +2226,10 @@ func TestWorkflowPrePRReceiptReuseRejectsUnrelatedStashDelta(t *testing.T) {
 	oldLine := `{"id":"OLD","text":"preserve this entry"}`
 	writeWorkflowHarnessFile(t, workspace, "owned.go", "package owned\n")
 	writeWorkflowHarnessFile(t, workspace, ".backlogit/stash.jsonl", oldLine+"\n")
+	writeWorkflowHarnessFile(
+		t, workspace, "docs/obsolete-recovery-note.md",
+		"# Obsolete\n\nPure prose to delete.\n",
+	)
 	mustWorkflowGit(t, workspace, "add", ".")
 	mustWorkflowGit(t, workspace, "commit", "-qm", "receipt boundary")
 	receiptHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
@@ -2288,6 +2293,53 @@ func TestWorkflowPrePRReceiptReuseRejectsUnrelatedStashDelta(t *testing.T) {
 	)
 	if err != nil || !reusable {
 		t.Fatalf("exact recovery-line carry-forward was rejected: reusable=%v err=%v", reusable, err)
+	}
+	writeWorkflowHarnessFile(t, workspace, "docs/recovery-note.md", "# Recovery\n\nPure prose companion.\n")
+	mustWorkflowGit(t, workspace, "add", "docs/recovery-note.md")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "add pure prose recovery companion")
+	identity.CandidateHeadSHA = mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	identity.CodeTreeDigest, err = computeCodeRelevantTreeDigest(
+		context.Background(), workspace, identity.CandidateHeadSHA,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reusable, err = workflowPrePRReceiptReusable(
+		context.Background(), workspace, receipt, identity,
+	)
+	if err != nil || !reusable {
+		t.Fatalf("exact stash delta with pure-prose companion rejected: reusable=%v err=%v", reusable, err)
+	}
+	mustWorkflowGit(t, workspace, "rm", "docs/obsolete-recovery-note.md")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "delete pure prose recovery companion")
+	identity.CandidateHeadSHA = mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	identity.CodeTreeDigest, err = computeCodeRelevantTreeDigest(
+		context.Background(), workspace, identity.CandidateHeadSHA,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reusable, err = workflowPrePRReceiptReusable(
+		context.Background(), workspace, receipt, identity,
+	)
+	if err != nil || !reusable {
+		t.Fatalf("exact stash delta with pure-prose deletion rejected: reusable=%v err=%v", reusable, err)
+	}
+	writeWorkflowHarnessFile(t, workspace, "docs/dependency.txt", "manifest-like code input\n")
+	mustWorkflowGit(t, workspace, "add", "docs/dependency.txt")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "add code-relevant txt companion")
+	identity.CandidateHeadSHA = mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	identity.CodeTreeDigest, err = computeCodeRelevantTreeDigest(
+		context.Background(), workspace, identity.CandidateHeadSHA,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reusable, err = workflowPrePRReceiptReusable(
+		context.Background(), workspace, receipt, identity,
+	)
+	if err != nil || reusable {
+		t.Fatalf("exact stash delta with code-relevant txt companion reused: reusable=%v err=%v", reusable, err)
 	}
 	writeWorkflowHarnessFile(
 		t, workspace, ".backlogit/stash.jsonl",
@@ -2979,6 +3031,9 @@ func TestWorkflowGoTestFailFastEnabled(t *testing.T) {
 		{arg: "-failfast=TRUE", want: true},
 		{arg: "-failfast=true", want: true},
 		{arg: "-failfast=True", want: true},
+		{arg: "-test.failfast", want: true},
+		{arg: "-test.failfast=true", want: true},
+		{arg: "-test.failfast=false", want: false},
 		{arg: "-failfast=false", want: false},
 		{arg: "-failfast=invalid", want: false},
 		{arg: "-run=failfast", want: false},
@@ -2988,6 +3043,92 @@ func TestWorkflowGoTestFailFastEnabled(t *testing.T) {
 				[]string{"go", "test", tc.arg, "./..."},
 			); got != tc.want {
 				t.Fatalf("workflowGoTestFailFastEnabled(%q)=%v, want %v", tc.arg, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWorkflowEffectiveGoTestFailFastEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		argv []string
+		env  []string
+		want bool
+	}{
+		{
+			name: "later_command_line_true",
+			argv: []string{"go", "test", "-failfast=false", "-failfast=True", "./..."},
+			want: true,
+		},
+		{
+			name: "later_command_line_false",
+			argv: []string{"go", "test", "-failfast=True", "-failfast=false", "./..."},
+		},
+		{
+			name: "environment_enables",
+			argv: []string{"go", "test", "./..."},
+			env:  []string{"GOFLAGS=-failfast"},
+			want: true,
+		},
+		{
+			name: "command_line_disables_environment",
+			argv: []string{"go", "test", "-failfast=false", "./..."},
+			env:  []string{"GOFLAGS=-failfast"},
+		},
+		{
+			name: "command_line_test_false_disables_environment",
+			argv: []string{"go", "test", "-test.failfast=false", "./..."},
+			env:  []string{"GOFLAGS=-test.failfast"},
+		},
+		{
+			name: "command_line_enables_environment",
+			argv: []string{"go", "test", "-failfast", "./..."},
+			env:  []string{"GOFLAGS=-failfast=false"},
+			want: true,
+		},
+		{
+			name: "test_binary_flag_does_not_override",
+			argv: []string{"go", "test", "./...", "-args", "-failfast=false"},
+			env:  []string{"GOFLAGS=-failfast"},
+			want: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := workflowEffectiveGoTestFailFastEnabled(tc.argv, tc.env); got != tc.want {
+				t.Fatalf("effective failfast=%v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWorkflowGoTestRunSelectorBeforeArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		argv []string
+		want bool
+	}{
+		{
+			name: "separate flag before args",
+			argv: []string{"go", "test", "-run", "phase2", "./..."},
+			want: true,
+		},
+		{
+			name: "joined flag before args",
+			argv: []string{"go", "test", "-run=phase2", "./..."},
+			want: true,
+		},
+		{
+			name: "separate test binary flag after args",
+			argv: []string{"go", "test", "./...", "-args", "-run", "custom"},
+		},
+		{
+			name: "joined test binary flag after args",
+			argv: []string{"go", "test", "./...", "-args", "-run=custom"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := workflowGoTestRunSelectorBeforeArgs(tc.argv); got != tc.want {
+				t.Fatalf("workflowGoTestRunSelectorBeforeArgs(%q)=%v, want %v", tc.argv, got, tc.want)
 			}
 		})
 	}

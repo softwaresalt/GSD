@@ -155,7 +155,9 @@ type GoTestFailureSummary struct {
 func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterTarget, req CheckRequest, flags []string) (GoTestFailureSummary, error) {
 	impacted := req.ImpactedTests
 	zeroEdge := req.ZeroEdgeTests
-	if req.Full || req.FullSuiteFallback || req.UnfilteredGoSuite {
+	phaseFlags, binaryArgs := splitGoTestArgs(flags)
+	coverageRun := goTestHasCoverageProfile(phaseFlags)
+	if req.Full || req.FullSuiteFallback || req.UnfilteredGoSuite || coverageRun {
 		impacted = []string{"./..."}
 		zeroEdge = nil
 	} else if len(impacted) == 0 && len(zeroEdge) == 0 {
@@ -165,11 +167,11 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 		}
 	}
 	var err error
-	impacted, err = filterBuildableGoPackages(req, target, impacted, flags)
+	impacted, err = filterBuildableGoPackages(req, target, impacted, phaseFlags)
 	if err != nil {
 		return GoTestFailureSummary{}, err
 	}
-	zeroEdge, err = filterBuildableGoPackages(req, target, zeroEdge, flags)
+	zeroEdge, err = filterBuildableGoPackages(req, target, zeroEdge, phaseFlags)
 	if err != nil {
 		return GoTestFailureSummary{}, err
 	}
@@ -180,11 +182,12 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 	}
 
 	var combined GoTestFailureSummary
-	phase1Flags := goTestWithDefaultTimeout(goTestPhaseOneFlags(flags))
+	phase1Flags := goTestWithDefaultTimeout(goTestPhaseOneFlags(phaseFlags))
 	if len(impacted) > 0 {
 		argv := append([]string{"go", "test"}, phase1Flags...)
 		argv = append(argv, "-json", "-count=1", "-skip", pattern)
 		argv = append(argv, impacted...)
+		argv = appendGoTestBinaryArgs(argv, binaryArgs)
 		summary, err := runGoTestJSONForRequest(ctx, runner, target, req, argv)
 		combined = mergeGoTestFailureSummary(combined, summary)
 		if err != nil {
@@ -195,6 +198,7 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 		argv := append([]string{"go", "test"}, phase1Flags...)
 		argv = append(argv, "-json", "-skip", pattern)
 		argv = append(argv, zeroEdge...)
+		argv = appendGoTestBinaryArgs(argv, binaryArgs)
 		summary, err := runGoTestJSONForRequest(ctx, runner, target, req, argv)
 		combined = mergeGoTestFailureSummary(combined, summary)
 		if err != nil {
@@ -202,8 +206,13 @@ func RunTwoPhaseGoTests(ctx context.Context, runner GuestRunner, target AdapterT
 		}
 	}
 
-	argv := append([]string{"go", "test"}, goTestWithDefaultTimeout(goTestPhaseTwoFlags(flags))...)
+	phase2Flags := goTestPhaseTwoFlags(phaseFlags)
+	if coverageRun {
+		phase2Flags = removeGoTestCoverageProfile(phase2Flags)
+	}
+	argv := append([]string{"go", "test"}, goTestWithDefaultTimeout(phase2Flags)...)
 	argv = append(argv, "-json", "-p", "1", "-count=1", "-run", pattern, "./...")
+	argv = appendGoTestBinaryArgs(argv, binaryArgs)
 	summary, err := runGoTestJSONForRequest(ctx, runner, target, req, argv)
 	combined = mergeGoTestFailureSummary(combined, summary)
 	return combined, err
@@ -400,6 +409,48 @@ func goTestPhaseTwoFlags(flags []string) []string {
 	return out
 }
 
+func splitGoTestArgs(flags []string) (phase, binary []string) {
+	for i, flag := range flags {
+		if flag == "-args" {
+			return slices.Clone(flags[:i]), slices.Clone(flags[i+1:])
+		}
+	}
+	return slices.Clone(flags), nil
+}
+
+func appendGoTestBinaryArgs(argv, binary []string) []string {
+	if len(binary) == 0 {
+		return argv
+	}
+	return append(append(argv, "-args"), binary...)
+}
+
+func goTestHasCoverageProfile(flags []string) bool {
+	for _, flag := range flags {
+		if flag == "-coverprofile" || strings.HasPrefix(flag, "-coverprofile=") {
+			return true
+		}
+	}
+	return false
+}
+
+func removeGoTestCoverageProfile(flags []string) []string {
+	out := make([]string, 0, len(flags))
+	for i := 0; i < len(flags); i++ {
+		if flags[i] == "-coverprofile" {
+			if i+1 < len(flags) {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(flags[i], "-coverprofile=") {
+			continue
+		}
+		out = append(out, flags[i])
+	}
+	return out
+}
+
 func goTestWithDefaultTimeout(flags []string) []string {
 	out := slices.Clone(flags)
 	for _, flag := range flags {
@@ -504,12 +555,18 @@ func RunIsolatedPackageRetry(ctx context.Context, runner GuestRunner, target Ada
 	if pattern == "" {
 		pattern = defaultSerializedDaemonPattern
 	}
-	argv := append([]string{"go", "test"}, goTestWithDefaultTimeout(flags)...)
+	phaseFlags, binaryArgs := splitGoTestArgs(flags)
+	serialized := len(serializedDaemon) > 0 && serializedDaemon[0]
+	if serialized {
+		phaseFlags = removeGoTestCoverageProfile(phaseFlags)
+	}
+	argv := append([]string{"go", "test"}, goTestWithDefaultTimeout(phaseFlags)...)
 	selectionFlag := "-skip"
-	if len(serializedDaemon) > 0 && serializedDaemon[0] {
+	if serialized {
 		selectionFlag = "-run"
 	}
 	argv = append(argv, "-json", "-p", "1", "-count=1", selectionFlag, pattern, failedPackage)
+	argv = appendGoTestBinaryArgs(argv, binaryArgs)
 	return runGoTestJSONForRequest(ctx, runner, target, req, argv)
 }
 
