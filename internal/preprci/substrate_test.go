@@ -350,7 +350,6 @@ func TestLinuxGuestFingerprintUsesBoundedFixedArgvProbes(t *testing.T) {
 			want: []string{
 				"docker.exe\x00version",
 				"docker.exe\x00info",
-				"docker.exe\x00pull",
 				"docker.exe\x00image\x00inspect",
 			},
 		},
@@ -428,14 +427,12 @@ func TestLinuxGuestFingerprintDetectsSelectedStateAndFailsClosed(t *testing.T) {
 	}
 }
 
-func TestLinuxGuestFingerprintPullsExistingDockerTagBeforeInspect(t *testing.T) {
+func TestLinuxGuestFingerprintReusesAndPinsExistingDockerImage(t *testing.T) {
 	workspace := t.TempDir()
 	original := execGuestFixedArgv
 	t.Cleanup(func() { execGuestFixedArgv = original })
 
-	stale := "sha256:" + strings.Repeat("a", 64)
-	fresh := "sha256:" + strings.Repeat("b", 64)
-	current := stale
+	local := "sha256:" + strings.Repeat("a", 64)
 	pulled := false
 	inspected := 0
 	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
@@ -443,14 +440,10 @@ func TestLinuxGuestFingerprintPullsExistingDockerTagBeforeInspect(t *testing.T) 
 		switch {
 		case strings.Contains(joined, "\x00pull\x00"):
 			pulled = true
-			current = fresh
 			return ops.ExecResult{}, nil
 		case strings.Contains(joined, "\x00image\x00inspect\x00"):
 			inspected++
-			if !pulled {
-				t.Fatal("Docker image inspected before configured tag was pulled")
-			}
-			return ops.ExecResult{Stdout: []byte(current + "|golang:test|linux|amd64")}, nil
+			return ops.ExecResult{Stdout: []byte(local + "|golang:test|linux|arm64")}, nil
 		default:
 			return ops.ExecResult{Stdout: []byte(joined)}, nil
 		}
@@ -464,8 +457,11 @@ func TestLinuxGuestFingerprintPullsExistingDockerTagBeforeInspect(t *testing.T) 
 	if inspected != 1 {
 		t.Fatalf("inspect count=%d, want 1", inspected)
 	}
-	if guest.image != fresh {
-		t.Fatalf("selected Docker image=%q, want refreshed immutable %q", guest.image, fresh)
+	if pulled {
+		t.Fatal("locally available Docker image was pulled")
+	}
+	if guest.image != local {
+		t.Fatalf("selected Docker image=%q, want immutable local %q", guest.image, local)
 	}
 }
 
@@ -966,7 +962,9 @@ func TestDockerGuestUsesVolumeCopyNotHostBind(t *testing.T) {
 	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
 		calls = append(calls, spec)
 		result := ops.ExecResult{}
-		if len(spec.Argv) > 1 && spec.Argv[1] == "create" {
+		if slices.Contains(spec.Argv, "inspect") {
+			result.Stdout = []byte("sha256:" + strings.Repeat("d", 64) + "|golang:test|linux|amd64")
+		} else if len(spec.Argv) > 1 && spec.Argv[1] == "create" {
 			result.Stdout = []byte("container-id\n")
 		}
 		return result, nil
@@ -1037,6 +1035,10 @@ func TestDockerGuestSetupCancellationCleansCreatedResources(t *testing.T) {
 				case tc.cancelCommand:
 					cancelExecution()
 					return ops.ExecResult{}, context.Canceled
+				case "image":
+					return ops.ExecResult{
+						Stdout: []byte("sha256:" + strings.Repeat("e", 64) + "|golang:test|linux|amd64"),
+					}, nil
 				case "create":
 					if !tc.omitCreateID {
 						return ops.ExecResult{Stdout: []byte("container-id\n")}, nil
@@ -1073,6 +1075,8 @@ func TestDockerGuestCleanupOutlivesCancelledExecution(t *testing.T) {
 	execGuestFixedArgv = func(ctx context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
 		result := ops.ExecResult{}
 		switch {
+		case slices.Contains(spec.Argv, "inspect"):
+			result.Stdout = []byte("sha256:" + strings.Repeat("f", 64) + "|golang:test|linux|amd64")
 		case len(spec.Argv) > 1 && spec.Argv[1] == "create":
 			result.Stdout = []byte("container-id\n")
 		case len(spec.Argv) > 1 && spec.Argv[1] == "run":
