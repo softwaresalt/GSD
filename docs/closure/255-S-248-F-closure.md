@@ -5,7 +5,7 @@ closure_status: "READY_WITH_CONDITIONS"
 compaction_status: "done"
 closure_mode: in_branch
 merge_commit_sha: null
-last_code_affecting_head: 1e3a0e73a52d43815fd755575cd024cc80442d81
+last_code_affecting_head: 6253237554620a3f1858fdc4d74a86f394947d03
 close_path: "cascade"
 close_evidence: docs/closure/evidence/255-S-248-F-close-evidence.json
 conditions:
@@ -28,8 +28,8 @@ verification parity. Pull request `#128` is the mutable readiness surface;
 this record does not assert that the pull request has merged.
 
 The immutable last code-affecting revision is
-`1e3a0e73a52d43815fd755575cd024cc80442d81`. The bounded Post-Fix Delta
-Checks across `8ec4dff..1e3a0e7` bound `P0=0` and `P1=0`; the nonblocking P2
+`6253237554620a3f1858fdc4d74a86f394947d03`. The bounded Post-Fix Delta
+Checks across `8ec4dff..6253237` bound `P0=0` and `P1=0`; the nonblocking P2
 residual risks are disclosed below.
 
 ## Recovery and close evidence
@@ -57,7 +57,7 @@ No linked deliberation disposition was required.
   `markdownlint`, `pipeline-topology (ambient)`, `test`, and `ci gate`.
   Current-HEAD P-018 completion remains a release contingency.
 - The review-fix tree at
-  `1e3a0e73a52d43815fd755575cd024cc80442d81` passed focused regressions,
+  `6253237554620a3f1858fdc4d74a86f394947d03` passed focused regressions,
   `go test ./internal/preprci`, `go test ./internal/cli`, `go build ./...`,
   `golangci-lint run --new-from-rev main`, and the bounded Post-Fix Delta
   Check with `P0=0, P1=0`.
@@ -131,7 +131,7 @@ artifacts outside shipment scope.
 Outcome: `AUDIT_FOLLOWUPS`.
 
 The audit applied to the shipment documentation and evidence tree at observed
-code revision `1e3a0e73a52d43815fd755575cd024cc80442d81`, then to the bounded
+code revision `6253237554620a3f1858fdc4d74a86f394947d03`, then to the bounded
 candidate-tree re-anchor delta before its commit. No unresolved in-scope P0/P1
 inconsistency remained. Existing out-of-scope findings are captured as
 `255C70DF`, `8DC35DB5`, `752683E0`, `AA107A88`, `3D5841F4`, `C0171570`,
