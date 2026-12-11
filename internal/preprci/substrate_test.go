@@ -310,8 +310,12 @@ func TestLinuxGuestFingerprintUsesBoundedFixedArgvProbes(t *testing.T) {
 	var calls []ops.ExecSpec
 	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
 		calls = append(calls, spec)
+		stdout := strings.Join(spec.Argv, "\x00")
+		if slices.Contains(spec.Argv, "inspect") {
+			stdout = "sha256:" + strings.Repeat("a", 64) + "|golang:test@sha256:" + strings.Repeat("b", 64) + "|linux|amd64"
+		}
 		return ops.ExecResult{
-			Stdout: []byte(strings.Join(spec.Argv, "\x00")),
+			Stdout: []byte(stdout),
 		}, nil
 	}
 
@@ -346,6 +350,7 @@ func TestLinuxGuestFingerprintUsesBoundedFixedArgvProbes(t *testing.T) {
 			want: []string{
 				"docker.exe\x00version",
 				"docker.exe\x00info",
+				"docker.exe\x00pull",
 				"docker.exe\x00image\x00inspect",
 			},
 		},
@@ -383,7 +388,7 @@ func TestLinuxGuestFingerprintDetectsSelectedStateAndFailsClosed(t *testing.T) {
 	original := execGuestFixedArgv
 	t.Cleanup(func() { execGuestFixedArgv = original })
 
-	imageIdentity := "sha256:one"
+	imageIdentity := "sha256:" + strings.Repeat("1", 64)
 	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
 		joined := strings.Join(spec.Argv, "\x00")
 		switch {
@@ -393,6 +398,8 @@ func TestLinuxGuestFingerprintDetectsSelectedStateAndFailsClosed(t *testing.T) {
 			return ops.ExecResult{Stdout: []byte("27.0.1")}, nil
 		case strings.HasPrefix(joined, "docker.exe\x00info"):
 			return ops.ExecResult{Stdout: []byte("daemon-one")}, nil
+		case strings.HasPrefix(joined, "docker.exe\x00pull"):
+			return ops.ExecResult{Stdout: []byte("pulled")}, nil
 		default:
 			return ops.ExecResult{}, fmt.Errorf("unexpected probe: %q", joined)
 		}
@@ -404,7 +411,7 @@ func TestLinuxGuestFingerprintDetectsSelectedStateAndFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	imageIdentity = "sha256:two"
+	imageIdentity = "sha256:" + strings.Repeat("2", 64)
 	second, err := LinuxGuestFingerprint(context.Background(), workspace, guest)
 	if err != nil {
 		t.Fatal(err)
@@ -418,6 +425,106 @@ func TestLinuxGuestFingerprintDetectsSelectedStateAndFailsClosed(t *testing.T) {
 	}
 	if _, err := LinuxGuestFingerprint(context.Background(), workspace, guest); err == nil {
 		t.Fatal("failed fixed-argv guest probe did not fail closed")
+	}
+}
+
+func TestLinuxGuestFingerprintPullsExistingDockerTagBeforeInspect(t *testing.T) {
+	workspace := t.TempDir()
+	original := execGuestFixedArgv
+	t.Cleanup(func() { execGuestFixedArgv = original })
+
+	stale := "sha256:" + strings.Repeat("a", 64)
+	fresh := "sha256:" + strings.Repeat("b", 64)
+	current := stale
+	pulled := false
+	inspected := 0
+	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		joined := strings.Join(spec.Argv, "\x00")
+		switch {
+		case strings.Contains(joined, "\x00pull\x00"):
+			pulled = true
+			current = fresh
+			return ops.ExecResult{}, nil
+		case strings.Contains(joined, "\x00image\x00inspect\x00"):
+			inspected++
+			if !pulled {
+				t.Fatal("Docker image inspected before configured tag was pulled")
+			}
+			return ops.ExecResult{Stdout: []byte(current + "|golang:test|linux|amd64")}, nil
+		default:
+			return ops.ExecResult{Stdout: []byte(joined)}, nil
+		}
+	}
+	guest := &dockerLinuxGuestRunner{
+		executable: "docker.exe", image: "golang:test", hostRoot: workspace,
+	}
+	if _, err := LinuxGuestFingerprint(context.Background(), workspace, guest); err != nil {
+		t.Fatal(err)
+	}
+	if inspected != 1 {
+		t.Fatalf("inspect count=%d, want 1", inspected)
+	}
+	if guest.image != fresh {
+		t.Fatalf("selected Docker image=%q, want refreshed immutable %q", guest.image, fresh)
+	}
+}
+
+func TestLinuxGuestFingerprintPullsAndPinsMissingDockerImage(t *testing.T) {
+	workspace := t.TempDir()
+	original := execGuestFixedArgv
+	t.Cleanup(func() { execGuestFixedArgv = original })
+	present := false
+	var pulled int
+	var calls []ops.ExecSpec
+	execGuestFixedArgv = func(_ context.Context, spec ops.ExecSpec) (ops.ExecResult, error) {
+		calls = append(calls, spec)
+		joined := strings.Join(spec.Argv, "\x00")
+		switch {
+		case strings.Contains(joined, "\x00image\x00inspect\x00") && !present:
+			return ops.ExecResult{ExitCode: 1, Stderr: []byte("No such image")}, nil
+		case strings.Contains(joined, "\x00image\x00inspect\x00"):
+			return ops.ExecResult{Stdout: []byte("sha256:" + strings.Repeat("c", 64) + "||linux|amd64")}, nil
+		case strings.Contains(joined, "\x00pull\x00"):
+			pulled++
+			present = true
+			return ops.ExecResult{}, nil
+		default:
+			return ops.ExecResult{Stdout: []byte(joined)}, nil
+		}
+	}
+	guest := &dockerLinuxGuestRunner{
+		executable: "docker.exe", image: "golang:test", hostRoot: workspace,
+	}
+	if _, err := LinuxGuestFingerprint(context.Background(), workspace, guest); err != nil {
+		t.Fatal(err)
+	}
+	if pulled != 1 {
+		t.Fatalf("pull count=%d, want 1", pulled)
+	}
+	want := "sha256:" + strings.Repeat("c", 64)
+	if guest.image != want {
+		t.Fatalf("selected Docker image=%q, want immutable %q", guest.image, want)
+	}
+	calls = nil
+	if _, err := guest.Exec(context.Background(), GuestExecSpec{
+		WorkspaceRoot: workspace,
+		Dir:           ".",
+		Env:           ChildEnvironment(workspace),
+		Argv:          []string{"go", "test", "./..."},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var createSeen, runSeen bool
+	for _, spec := range calls {
+		if slices.Contains(spec.Argv, "create") && slices.Contains(spec.Argv, want) {
+			createSeen = true
+		}
+		if slices.Contains(spec.Argv, "run") && slices.Contains(spec.Argv, want) {
+			runSeen = true
+		}
+	}
+	if !createSeen || !runSeen {
+		t.Fatalf("immutable Docker image was not bound to copy and execution: %#v", calls)
 	}
 }
 
@@ -686,6 +793,38 @@ func TestWSLGuestCacheRejectsEscapingRuntimeLink(t *testing.T) {
 	}
 }
 
+func TestWSLGuestCacheRejectsEscapingChildLink(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skipf("WSL host path mapping is Windows-specific on %s", runtime.GOOS)
+	}
+	workspace := t.TempDir()
+	cacheRel := filepath.Join(
+		".gsd", "runtime", "preprci-wsl-cache", guestPathID(workspace),
+	)
+	cacheRoot := filepath.Join(workspace, cacheRel)
+	if err := os.MkdirAll(cacheRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	link := filepath.Join(cacheRoot, "go-build")
+	if err := os.Symlink(outside, link); err != nil {
+		output, junctionErr := exec.Command("cmd", "/c", "mklink", "/J", link, outside).CombinedOutput()
+		if junctionErr != nil {
+			t.Skipf("directory symlink and junction unavailable: symlink=%v junction=%v: %s", err, junctionErr, output)
+		}
+	}
+	if _, err := prepareWSLGuestCacheRoot(workspace); err == nil {
+		t.Fatal("WSL cache accepted a child link outside the workspace")
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("WSL cache wrote through escaping child link: %v", entries)
+	}
+}
+
 func TestWSLGuestCacheUsesHostRootInsteadOfSnapshot(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skipf("WSL host path mapping is Windows-specific on %s", runtime.GOOS)
@@ -715,7 +854,7 @@ func TestWSLGuestCacheUsesHostRootInsteadOfSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	cacheRoot := path.Join(hostWSLRoot, ".gsd/runtime/preprci-wsl-cache", guestPathID(hostRoot))
-	guestRoot := path.Join("/tmp", "gsd-ci-"+guestPathID(snapshotRoot))
+	guestRoot := path.Join("/tmp", "gsd-ci-"+guestPathID(hostRoot))
 	joined := strings.Join(execution.Argv, "\n")
 	for _, want := range []string{
 		"GOCACHE=" + path.Join(cacheRoot, "go-build"),
@@ -749,6 +888,9 @@ func TestWSLGuestCleanupOutlivesCancelledExecution(t *testing.T) {
 		case slices.Contains(spec.Argv, "--cd"):
 			cancelExecution()
 		case strings.Contains(joined, "--exec rm -rf"):
+			if executionCtx.Err() == nil {
+				return ops.ExecResult{}, nil
+			}
 			if ctx.Err() != nil {
 				t.Fatalf("WSL cleanup inherited cancellation: %v", ctx.Err())
 			}
@@ -787,6 +929,9 @@ func TestWSLGuestSetupCancellationCleansSnapshot(t *testing.T) {
 			cancelExecution()
 			return ops.ExecResult{}, context.Canceled
 		case strings.Contains(joined, "--exec rm -rf"):
+			if executionCtx.Err() == nil {
+				return ops.ExecResult{}, nil
+			}
 			if ctx.Err() != nil {
 				t.Fatalf("WSL setup cleanup inherited cancellation: %v", ctx.Err())
 			}
