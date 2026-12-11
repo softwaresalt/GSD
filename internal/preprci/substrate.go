@@ -281,17 +281,8 @@ func dockerLinuxGuestFingerprint(
 			return "", err
 		}
 	}
-	pull, err := execGuestFixedArgv(ctx, ops.ExecSpec{
-		Allowlist: []string{runner.executable},
-		Argv:      []string{runner.executable, "pull", runner.image},
-		Dir:       workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
-		MaxOutputBytes: guestFingerprintOutputMax,
-	})
-	if err != nil {
-		return "", fmt.Errorf("pull Docker image %q: %w", runner.image, err)
-	}
-	if pull.ExitCode != 0 {
-		return "", guestCommandError("pull Docker image "+runner.image, pull, nil)
+	if err := pullDockerImage(ctx, workspace, runner); err != nil {
+		return "", err
 	}
 	inspect, err := execGuestFixedArgv(ctx, ops.ExecSpec{
 		Allowlist: []string{runner.executable},
@@ -317,6 +308,26 @@ func dockerLinuxGuestFingerprint(
 	runner.image = identity
 	appendGuestFingerprintValue(digest, "docker-image", append([]byte(identity+"\x00"), inspect.Stdout...))
 	return fmt.Sprintf("%x", digest.Sum(nil)), nil
+}
+
+func pullDockerImage(
+	ctx context.Context,
+	workspace string,
+	runner *dockerLinuxGuestRunner,
+) error {
+	pull, err := execGuestFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{runner.executable},
+		Argv:      []string{runner.executable, "pull", runner.image},
+		Dir:       workspace, Env: ChildEnvironment(workspace), WorkspaceRoot: workspace,
+		MaxOutputBytes: guestFingerprintOutputMax,
+	})
+	if err != nil {
+		return fmt.Errorf("pull Docker image %q: %w", runner.image, err)
+	}
+	if pull.ExitCode != 0 {
+		return guestCommandError("pull Docker image "+runner.image, pull, nil)
+	}
+	return nil
 }
 
 func fingerprintGuestProbe(
