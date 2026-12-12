@@ -46,6 +46,8 @@ const (
 	defaultWorkflowPrePRTimeout          = 20 * time.Minute
 	workflowHistoricalMetadataEntryLimit = 64 << 10
 	workflowHistoricalMetadataByteLimit  = 16 << 20
+	workflowReceiptMaxBytes              = 1 << 20
+	workflowReceiptMaxDepth              = 32
 )
 
 var (
@@ -213,7 +215,7 @@ func newWorkflowHistoricalVerificationBatch(
 	for _, taskID := range taskIDs {
 		var storedTaskReceipt workflowTaskReceipt
 		rel := filepath.Join(".gsd", "runtime", "receipts", "tasks", taskID+".json")
-		if err := readWorkflowJSON(workspace, rel, &storedTaskReceipt); err != nil {
+		if err := readWorkflowBoundedReceiptJSON(workspace, rel, &storedTaskReceipt); err != nil {
 			return nil, fmt.Errorf("load task receipt %s: %w", taskID, err)
 		}
 		receipt := workflowTaskReceipt{
@@ -239,7 +241,7 @@ func newWorkflowHistoricalVerificationBatch(
 		if !skipRubber {
 			var storedDuckReceipt workflowRubberDuckReceipt
 			rel = filepath.Join(".gsd", "runtime", "receipts", "rubber-duck", taskID+".json")
-			if err := readWorkflowJSON(workspace, rel, &storedDuckReceipt); err != nil {
+			if err := readWorkflowBoundedReceiptJSON(workspace, rel, &storedDuckReceipt); err != nil {
 				return nil, fmt.Errorf("load rubber-duck receipt %s: %w", taskID, err)
 			}
 			duck := workflowRubberDuckReceipt{
@@ -6305,11 +6307,11 @@ func runWorkflowPrePRVerifyWorkspace(ctx context.Context, workspace string) erro
 		&stdout,
 		&stderr,
 	)
-	if exitCode == 0 {
-		return nil
-	}
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("fast pre-PR verify-workspace: %w", err)
+	}
+	if exitCode == 0 {
+		return nil
 	}
 	raw := strings.TrimSpace(strings.Join([]string{stdout.String(), stderr.String()}, "\n"))
 	excerpt := truncateWorkflowUTF8(
@@ -7229,6 +7231,36 @@ func readWorkflowJSON(workspace, rel string, value any) error {
 		return errors.New("receipt is not valid UTF-8")
 	}
 	return json.Unmarshal(raw, value)
+}
+
+func readWorkflowBoundedReceiptJSON(workspace, rel string, value any) error {
+	raw, _, err := ops.ReadContainedReviewFile(workspace, rel, workflowReceiptMaxBytes)
+	if err != nil {
+		return err
+	}
+	parsed := ops.ParseBoundedJSON(
+		raw,
+		rel,
+		ops.BoundedLimits{
+			MaxBytes: workflowReceiptMaxBytes,
+			MaxDepth: workflowReceiptMaxDepth,
+		},
+	)
+	if parsed.Quarantine != nil {
+		return fmt.Errorf(
+			"receipt JSON quarantined (%s): %s",
+			parsed.Quarantine.Reason,
+			parsed.Quarantine.Detail,
+		)
+	}
+	canonical, err := json.Marshal(parsed.Value)
+	if err != nil {
+		return fmt.Errorf("encode validated receipt JSON: %w", err)
+	}
+	if err := json.Unmarshal(canonical, value); err != nil {
+		return fmt.Errorf("decode validated receipt JSON: %w", err)
+	}
+	return nil
 }
 
 func appendWorkflowJSONL(workspace, rel string, value any) error {

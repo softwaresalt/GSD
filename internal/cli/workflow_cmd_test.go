@@ -349,6 +349,75 @@ custom_fields:
 	}
 }
 
+func TestWorkflowHistoricalReceiptBatchRejectsInvalidReceiptJSON(t *testing.T) {
+	f := newWorkflowReceiptLineageFixture(t)
+	const taskID = "248.001-T"
+	invalidCases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "DuplicateKey",
+			content: `{"schema_version":"1.0.0","schema_version":"1.0.1"}`,
+			want:    "duplicate object key",
+		},
+		{
+			name:    "OverDepth",
+			content: `{"padding":` + strings.Repeat("[", 33) + `0` + strings.Repeat("]", 33) + `}`,
+			want:    "too_deep",
+		},
+		{
+			name:    "Oversize",
+			content: `{"padding":"` + strings.Repeat("x", workflowReceiptMaxBytes) + `"}`,
+			want:    "exceeds maximum allowed size",
+		},
+		{
+			name:    "TrailingData",
+			content: `{"schema_version":"1.0.0"} {}`,
+			want:    "trailing data",
+		},
+		{
+			name:    "Malformed",
+			content: `{"schema_version":}`,
+			want:    "receipt JSON quarantined (malformed)",
+		},
+	}
+	for _, receiptKind := range []string{"Task", "RubberDuck"} {
+		for _, tc := range invalidCases {
+			t.Run(receiptKind+"/"+tc.name, func(t *testing.T) {
+				writeWorkflowLineageReceipts(
+					t, f.workspace, taskID, f.firstHead,
+				)
+				receiptRel := filepath.Join(
+					".gsd", "runtime", "receipts", "tasks", taskID+".json",
+				)
+				if receiptKind == "RubberDuck" {
+					receiptRel = filepath.Join(
+						".gsd", "runtime", "receipts", "rubber-duck", taskID+".json",
+					)
+				}
+				writeWorkflowHarnessFile(t, f.workspace, receiptRel, tc.content)
+
+				_, err := newWorkflowHistoricalVerificationBatch(
+					context.Background(),
+					f.workspace,
+					f.shipment,
+					f.firstHead,
+					[]string{taskID},
+					false,
+				)
+				if err == nil {
+					t.Fatal("invalid historical receipt JSON was accepted")
+				}
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("batch error = %v, want %q", err, tc.want)
+				}
+			})
+		}
+	}
+}
+
 func TestWorkflowPrePRReusePrerequisitesBoundsDirtyExistingProse(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
@@ -999,6 +1068,25 @@ func TestWorkflowPrePRVerifyWorkspacePropagatesContext(t *testing.T) {
 	err := runWorkflowPrePRVerifyWorkspace(ctx, t.TempDir())
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("verify-workspace error = %v, want context deadline exceeded", err)
+	}
+}
+
+func TestWorkflowPrePRVerifyWorkspaceRejectsCancellationAfterSuccess(t *testing.T) {
+	original := runWorkflowVerifyWorkspaceFunc
+	ctx, cancel := context.WithCancel(context.Background())
+	runWorkflowVerifyWorkspaceFunc = func(
+		_ context.Context,
+		_ []string,
+		_, _ io.Writer,
+	) int {
+		cancel()
+		return 0
+	}
+	t.Cleanup(func() { runWorkflowVerifyWorkspaceFunc = original })
+
+	err := runWorkflowPrePRVerifyWorkspace(ctx, t.TempDir())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("verify-workspace error = %v, want context canceled", err)
 	}
 }
 
