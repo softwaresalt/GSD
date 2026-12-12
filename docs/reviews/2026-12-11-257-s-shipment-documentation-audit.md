@@ -3,8 +3,8 @@ title: "257-S Shipment Documentation Consistency Audit"
 schema_version: "1.0.0"
 shipment_id: "257-S"
 outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "ca57fe75c350baebf9e6e14d7509f11493e8a9cb"
-last_code_affecting_head: "ca57fe75c350baebf9e6e14d7509f11493e8a9cb"
+observed_revision: "f7433818a22f9f431292ebdbd4a1534756c6b37b"
+last_code_affecting_head: "f7433818a22f9f431292ebdbd4a1534756c6b37b"
 ---
 
 # 257-S Shipment Documentation Consistency Audit
@@ -12,7 +12,7 @@ last_code_affecting_head: "ca57fe75c350baebf9e6e14d7509f11493e8a9cb"
 The audit covered the shipment-created or touched documentation, backlog,
 instruction, agent, skill, template, manifest, plan, review, and memory
 surfaces visible at observed revision
-`ca57fe75c350baebf9e6e14d7509f11493e8a9cb`. Its immutable code subject is
+`f7433818a22f9f431292ebdbd4a1534756c6b37b`. Its immutable code subject is
 the same revision.
 
 ## Outcome
@@ -69,6 +69,17 @@ failure; that path is outside `250.005-T`'s C1 file budget and is captured as
 `70285d93e34d35816dbe2df5697240ca337c9d6a`, where `B4E68BE2`, `C5CB9BDC`, and
 the existing `DB5C9415` / `08CA8DFC` entries remain separately bounded.
 
+The operator-authorized `250.014-T` amendment is recorded at code head
+`f7433818a22f9f431292ebdbd4a1534756c6b37b`. The scoped implementation routes
+sealed review-packet directory preserve, install, rollback, and quarantine
+renames through bounded retry handling for transient Windows `errno 5` and
+`errno 32` failures while returning non-transient errors immediately. The
+deterministic RED receipt passed its cadence validator, the targeted
+`TestPrepareReviewPacket` suite passed, `go test ./internal/ops/...` passed,
+and `golangci-lint run --new-from-rev main` reported zero issues. The task and
+rubber-duck receipts bind the owned-path digest
+`10df0242bbc5bc6526f5854752429de2b1d5a1bd07d39106f17cab22331c8c02`.
+
 ## Task Evidence
 
 The implementation commits are historical source anchors. Review-fix commits
@@ -100,3 +111,4 @@ their canonical session paths and are validated by `workflow pre-pr`.
 | `250.011-T` | `18ac830` | `09f9cbd7e15d3f461fff1b5e1df06cb8c266d383` | `129145ca0ffbcab369135d1efe956a33a45a8306f80a77fb545a832c40d0d533` |
 | `250.012-T` | `12be970` | `e303f89c4d472680181ab68cd0990d641b483321` | `a2a07308f60dbe466224ac1991b66ad5cc8e8337e0c93a50b8de105057b893a2` |
 | `250.013-T` | `85ea0c9` | `a31b8fc2f814010d6316ab0e9370844996f6933e` | `08297c089df7b22486361928863fd6486bfac7d71b84b1c44f460c9d8f95db58` |
+| `250.014-T` | `f7433818a22f9f431292ebdbd4a1534756c6b37b` | `f7433818a22f9f431292ebdbd4a1534756c6b37b` | `10df0242bbc5bc6526f5854752429de2b1d5a1bd07d39106f17cab22331c8c02` |
