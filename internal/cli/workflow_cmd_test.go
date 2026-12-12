@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/softwaresalt/GSD/internal/backlogroot"
 	"github.com/softwaresalt/GSD/internal/gates"
 	"github.com/softwaresalt/GSD/internal/ops"
 	"github.com/softwaresalt/GSD/internal/preprci"
@@ -2603,7 +2604,6 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 	for _, rel := range []string{
 		".backlogit/stash.jsonl",
 		".backlogit/queue/foreign-task.md",
-		".backlogit/checkpoints/operator.json",
 	} {
 		writeWorkflowHarnessFile(
 			t, workspace, rel,
@@ -2621,6 +2621,16 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 		if err := os.Remove(filepath.Join(workspace, rel)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	const untrackedCheckpoint = ".backlogit/checkpoints/operator.json"
+	writeWorkflowHarnessFile(t, workspace, untrackedCheckpoint, "{}\n")
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatalf("untracked backlog checkpoint JSON blocked reuse: %v", err)
+	}
+	if err := os.Remove(filepath.Join(workspace, filepath.FromSlash(untrackedCheckpoint))); err != nil {
+		t.Fatal(err)
 	}
 	const trackedCheckpoint = ".backlogit/checkpoints/tracked.json"
 	writeWorkflowHarnessFile(t, workspace, trackedCheckpoint, "{}\n")
@@ -2706,6 +2716,82 @@ func TestWorkflowPrePRTreeSHAReceiptReusePrerequisites(t *testing.T) {
 				t.Fatal(removeErr)
 			}
 		})
+	}
+}
+
+func TestWorkflowPrePRReusePrerequisitesConfiguredCheckpointJSON(t *testing.T) {
+	workspace := t.TempDir()
+	t.Setenv(backlogroot.OverrideEnv, ".backlog")
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(
+		t, workspace, ".gitignore",
+		".backlog/checkpoints/\n.backlogit/checkpoints/\n",
+	)
+	writeWorkflowHarnessFile(t, workspace, ".backlog/queue/257-S.md", "# Shipment\n")
+	writeWorkflowHarnessFile(t, workspace, ".backlogit/queue/other-S.md", "# Other\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+	const allowed = ".backlog/checkpoints/checkpoint-20261211-180000.json"
+	writeWorkflowHarnessFile(t, workspace, allowed, `{"schema_version":1}`+"\n")
+	if err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	); err != nil {
+		t.Fatalf("configured untracked checkpoint JSON blocked reuse: %v", err)
+	}
+	if err := os.Remove(filepath.Join(workspace, filepath.FromSlash(allowed))); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{name: "checkpoint lookalike", path: ".backlog/checkpoints-lookalike/cp.json"},
+		{name: "nested checkpoint", path: ".backlog/checkpoints/nested/cp.json"},
+		{name: "other extension", path: ".backlog/checkpoints/cp.jsonl"},
+		{name: "non-configured backlog root", path: ".backlogit/checkpoints/cp.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeWorkflowHarnessFile(t, workspace, tc.path, "{}\n")
+			t.Cleanup(func() {
+				_ = os.Remove(filepath.Join(workspace, filepath.FromSlash(tc.path)))
+			})
+			err := validateWorkflowPrePRReusePrerequisites(
+				context.Background(), workspace, false, "",
+			)
+			if err == nil || !strings.Contains(err.Error(), tc.path) {
+				t.Fatalf("checkpoint lookalike was accepted or misidentified: %v", err)
+			}
+			if err := os.Remove(filepath.Join(workspace, filepath.FromSlash(tc.path))); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	const prefix = ".backlog/checkpoints/"
+	for _, traversal := range []string{
+		prefix + "../escape.json",
+		prefix + "nested/../escape.json",
+	} {
+		allowed, err := isWorkflowUntrackedBacklogCheckpointJSON(workspace, prefix, traversal)
+		if err == nil || allowed {
+			t.Fatalf("traversal checkpoint path %q was accepted: allowed=%t err=%v", traversal, allowed, err)
+		}
+	}
+
+	const tracked = ".backlog/checkpoints/tracked.json"
+	writeWorkflowHarnessFile(t, workspace, tracked, "{}\n")
+	mustWorkflowGit(t, workspace, "add", "-f", tracked)
+	mustWorkflowGit(t, workspace, "commit", "-qm", "track checkpoint")
+	writeWorkflowHarnessFile(t, workspace, tracked, `{"state":"changed"}`+"\n")
+	err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if err == nil || !strings.Contains(err.Error(), tracked) {
+		t.Fatalf("tracked checkpoint modification was accepted: %v", err)
 	}
 }
 

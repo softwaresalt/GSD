@@ -5496,6 +5496,10 @@ func validateWorkflowPrePRReusePrerequisites(
 	if err != nil {
 		return fmt.Errorf("resolve code-relevant prose roots: %w", err)
 	}
+	checkpointPrefix, err := resolveWorkflowBacklogCheckpointPrefix(workspace)
+	if err != nil {
+		return fmt.Errorf("resolve backlog checkpoint prefix: %w", err)
+	}
 	trackedPaths := make([]string, 0)
 	untrackedPaths := make([]string, 0)
 	for _, record := range bytes.Split(raw, []byte{0}) {
@@ -5524,6 +5528,17 @@ func validateWorkflowPrePRReusePrerequisites(
 		}
 		if allowIgnoredRuntime && isWorkflowEditorLocalArtifact(rel) {
 			return pathCheck{}, false, nil
+		}
+		if allowIgnoredRuntime && checkpointPrefix != "" {
+			checkpointJSON, err := isWorkflowUntrackedBacklogCheckpointJSON(
+				workspace, checkpointPrefix, rel,
+			)
+			if err != nil {
+				return pathCheck{}, false, err
+			}
+			if checkpointJSON {
+				return pathCheck{}, false, nil
+			}
 		}
 		if allowIgnoredRuntime && isWorkflowIgnoredRuntimePath(rel) {
 			if isWorkflowIgnoredSourceSniffPath(rel) {
@@ -5727,6 +5742,61 @@ func validateWorkflowPrePRReusePrerequisites(
 		}
 	}
 	return nil
+}
+
+func resolveWorkflowBacklogCheckpointPrefix(workspace string) (string, error) {
+	root, err := backlogroot.Resolve(workspace, nil)
+	if err != nil {
+		return "", nil
+	}
+	rel, err := filepath.Rel(workspace, root)
+	if err != nil {
+		return "", fmt.Errorf("relativize backlog root: %w", err)
+	}
+	normalized, err := normalizeWorkflowOwnedPath(filepath.ToSlash(rel))
+	if err != nil {
+		return "", fmt.Errorf("normalize backlog root: %w", err)
+	}
+	prefix := path.Join(normalized, "checkpoints")
+	if _, err := ops.ResolveContainedPath(workspace, filepath.FromSlash(prefix)); err != nil {
+		return "", fmt.Errorf("contain checkpoint directory %s: %w", prefix, err)
+	}
+	checkpointAbs := filepath.Join(workspace, filepath.FromSlash(prefix))
+	info, err := os.Lstat(checkpointAbs)
+	if err == nil && !info.IsDir() {
+		return "", fmt.Errorf("checkpoint path is not a directory: %s", prefix)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return "", fmt.Errorf("inspect checkpoint directory %s: %w", prefix, err)
+	}
+	if err == nil && backlogroot.IsSymlinkOrReparsePoint(checkpointAbs) {
+		return "", fmt.Errorf("checkpoint directory is a symlink or reparse point: %s", prefix)
+	}
+	return prefix + "/", nil
+}
+
+func isWorkflowUntrackedBacklogCheckpointJSON(
+	workspace, checkpointPrefix, rel string,
+) (bool, error) {
+	normalized, err := normalizeWorkflowOwnedPath(rel)
+	if err != nil {
+		return false, fmt.Errorf("normalize checkpoint path: %w", err)
+	}
+	if !strings.HasPrefix(normalized, checkpointPrefix) {
+		return false, nil
+	}
+	name := strings.TrimPrefix(normalized, checkpointPrefix)
+	if name == "" || strings.Contains(name, "/") || path.Ext(name) != ".json" {
+		return false, nil
+	}
+	if _, err := ops.ResolveContainedPath(workspace, filepath.FromSlash(normalized)); err != nil {
+		return false, fmt.Errorf("contain checkpoint path %s: %w", normalized, err)
+	}
+	info, err := os.Lstat(filepath.Join(workspace, filepath.FromSlash(normalized)))
+	if err != nil {
+		return false, fmt.Errorf("inspect checkpoint path %s: %w", normalized, err)
+	}
+	return info.Mode().IsRegular(), nil
 }
 
 func workflowIgnoredUntrackedPathspecs() []string {
