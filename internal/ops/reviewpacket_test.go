@@ -448,17 +448,18 @@ func TestPrepareReviewPacketDoesNotRetryNonTransientDirectoryRename(t *testing.T
 		concreteWindowsErrnoEnabled = originalEnabled
 		reviewPacketRename = originalRename
 	})
-	concreteWindowsErrnoEnabled = false
 	tests := []struct {
-		name string
-		err  error
+		name                   string
+		err                    error
+		windowsErrnoClassified bool
 	}{
-		{name: "invalid argument", err: syscall.EINVAL},
-		{name: "permission", err: fs.ErrPermission},
+		{name: "invalid argument", err: syscall.EINVAL, windowsErrnoClassified: true},
+		{name: "permission", err: fs.ErrPermission, windowsErrnoClassified: true},
 		{name: "windows errno without windows classification", err: syscall.Errno(5)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			concreteWindowsErrnoEnabled = tt.windowsErrnoClassified
 			attempts := 0
 			reviewPacketRename = func(src, dst string) error {
 				attempts++
