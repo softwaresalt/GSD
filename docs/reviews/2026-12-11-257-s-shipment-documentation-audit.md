@@ -3,8 +3,8 @@ title: "257-S Shipment Documentation Consistency Audit"
 schema_version: "1.0.0"
 shipment_id: "257-S"
 outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "f4256cf86d8bfb781f58a71e90fed3bfc8e0f90f"
-last_code_affecting_head: "f4256cf86d8bfb781f58a71e90fed3bfc8e0f90f"
+observed_revision: "5640be04c8ad27c8f89f5dcefa082a76ce84801c"
+last_code_affecting_head: "5640be04c8ad27c8f89f5dcefa082a76ce84801c"
 ---
 
 # 257-S Shipment Documentation Consistency Audit
@@ -12,7 +12,7 @@ last_code_affecting_head: "f4256cf86d8bfb781f58a71e90fed3bfc8e0f90f"
 The audit covered the shipment-created or touched documentation, backlog,
 instruction, agent, skill, template, manifest, plan, review, and memory
 surfaces visible at observed revision
-`f4256cf86d8bfb781f58a71e90fed3bfc8e0f90f`. Its immutable code subject is
+`5640be04c8ad27c8f89f5dcefa082a76ce84801c`. Its immutable code subject is
 the same revision.
 
 ## Outcome
@@ -97,6 +97,15 @@ quarantine-exhaustion hardening observations are `9EB8E72E` and `265D9604`.
 These captures are follow-ups, not evidence that the canonical `workflow
 pre-pr` gate has passed.
 
+The subsequent bounded review-fix delta at
+`6637ef462f73ff9051b06d10bbac13073ad87cc6` enabled concrete Windows
+classification in the permission fail-fast test and clarified the historical
+receipt anchor. Code head `5640be04c8ad27c8f89f5dcefa082a76ce84801c`
+then narrowed the packet-specific retry predicate to Windows `errno 5` and
+`errno 32` exactly and exercised a transient failure on the restore performed
+after quarantine. The full targeted review-packet harness and scoped lint
+passed after both corrections.
+
 ## Task Evidence
 
 The implementation commits are historical source anchors. Review-fix commits
@@ -116,6 +125,8 @@ delta review and full scoped regression, not by a rewritten receipt for the
 completed task. It does not claim that either runtime receipt payload is
 committed. The full passed task and rubber-duck payloads remain at their
 canonical session paths and are validated by `workflow pre-pr`.
+For `250.014-T`, that current-state validation remains pending until the
+shipment's canonical pre-PR run; the row above is explicitly historical.
 
 | Task | Source implementation commit | Task-finish head | Owned-path digest |
 |---|---|---|---|
