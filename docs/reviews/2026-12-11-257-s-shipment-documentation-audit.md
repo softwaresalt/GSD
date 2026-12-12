@@ -3,8 +3,8 @@ title: "257-S Shipment Documentation Consistency Audit"
 schema_version: "1.0.0"
 shipment_id: "257-S"
 outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "baabde43311bea2052d4e4902d30f4e6d141843c"
-last_code_affecting_head: "baabde43311bea2052d4e4902d30f4e6d141843c"
+observed_revision: "ca57fe75c350baebf9e6e14d7509f11493e8a9cb"
+last_code_affecting_head: "ca57fe75c350baebf9e6e14d7509f11493e8a9cb"
 ---
 
 # 257-S Shipment Documentation Consistency Audit
@@ -12,7 +12,7 @@ last_code_affecting_head: "baabde43311bea2052d4e4902d30f4e6d141843c"
 The audit covered the shipment-created or touched documentation, backlog,
 instruction, agent, skill, template, manifest, plan, review, and memory
 surfaces visible at observed revision
-`baabde43311bea2052d4e4902d30f4e6d141843c`. Its immutable code subject is
+`ca57fe75c350baebf9e6e14d7509f11493e8a9cb`. Its immutable code subject is
 the same revision.
 
 ## Outcome
@@ -52,6 +52,16 @@ rubber-duck receipts were refreshed accordingly. The bounded flat-leaf review
 then tightened the same test to require an unwrapped `*exec.ExitError`, and a
 second receipt refresh binds that verification.
 
+The Windows timing remediation at
+`ca57fe75c350baebf9e6e14d7509f11493e8a9cb` restored the `workflow pre-pr`
+default timeout to 45 minutes and its Windows package parallelism default to
+`-p 4`. The focused timeout and host-parallelism regressions passed, and
+`golangci-lint run --new-from-rev main` reported zero issues. The unfiltered
+Windows `internal/cli` run and selective package run exposed the unrelated
+pre-existing `TestGatePipelineTopologyForceNeverOverridesUnusableHoldScan`
+failure plus unrelated live-kbdb/runtime timeouts; those paths are outside
+`250.005-T`'s C1 file budget and are captured as `C5CB9BDC`.
+
 ## Task Evidence
 
 The implementation commits are historical source anchors. Review-fix commits
@@ -74,7 +84,7 @@ their canonical session paths and are validated by `workflow pre-pr`.
 | `250.002-T` | `3cf2773` | `d6d03e99e8bf1b7cce8842dd725c8373e1286423` | `c7d64c371b4aa3afb9d9b0960a1e55be5884cc07b4420c97e228c2a9ecae1b6f` |
 | `250.003-T` | `5474934` | `baabde43311bea2052d4e4902d30f4e6d141843c` | `a27551cfd078cb7552becfd1dce338f4482eedbc1a3591dde1b559a301d3c991` |
 | `250.004-T` | `65a4cb5` | `71595d1318ca7798ebafc0e8a57418584fc077f5` | `774f491f2b41c33f6b494baf06a03c257be28788a76b42f878cc85fbef2d7b4e` |
-| `250.005-T` | `5178b6a` | `87a8304856db5b142545ccc66d6d9e0b0367d868` | `f408730332eefaa2dca94a0ad309db3ae587ef67d87c92c8b020d7ac63b6eeef` |
+| `250.005-T` | `5178b6a` | `ca57fe75c350baebf9e6e14d7509f11493e8a9cb` | `fb7fbe529c5b9770218ef73c0468670fcd4bc77aeb1e66b87fbe714014bacec8` |
 | `250.006-T` | `929184f` | `87a8304856db5b142545ccc66d6d9e0b0367d868` | `f408730332eefaa2dca94a0ad309db3ae587ef67d87c92c8b020d7ac63b6eeef` |
 | `250.007-T` | `64cf328` | `ea4c57a74977468b1c6080f86a9a0ad5a917960b` | `1ec65823fde175b668f390ea30ed2b51ecb20ef5b17788636116e1658d416c7c` |
 | `250.008-T` | `108e091` | `842d904b4b21e410a1076f2a4aaf8b5e9b285844` | `631ce3fb7cebd05818f41c0b6e5ccaf7070b77b5c4209ba14459d0748fcfa208` |
