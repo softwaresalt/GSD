@@ -393,11 +393,12 @@ func TestWorkflowHistoricalReceiptBatchRejectsInvalidReceiptJSON(t *testing.T) {
 				receiptRel := filepath.Join(
 					".gsd", "runtime", "receipts", "tasks", taskID+".json",
 				)
-				if receiptKind == "RubberDuck" {
+				switch receiptKind {
+				case "RubberDuck":
 					receiptRel = filepath.Join(
 						".gsd", "runtime", "receipts", "rubber-duck", taskID+".json",
 					)
-				} else if receiptKind == "Review" {
+				case "Review":
 					receiptRel = filepath.Join(
 						".gsd", "runtime", "receipts", "review", f.shipment+".json",
 					)

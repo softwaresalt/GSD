@@ -5311,18 +5311,6 @@ func workflowParseGitIndexEntries(raw []byte) (map[string]workflowGitTreeEntry, 
 	return entries, nil
 }
 
-func workflowParseGitIndexModes(raw []byte) (map[string]string, error) {
-	entries, err := workflowParseGitIndexEntries(raw)
-	if err != nil {
-		return nil, err
-	}
-	modes := make(map[string]string, len(entries))
-	for rel, entry := range entries {
-		modes[rel] = entry.Mode
-	}
-	return modes, nil
-}
-
 func workflowReadWorkingTreeBatchState(
 	ctx context.Context,
 	workspace string,
@@ -5421,14 +5409,6 @@ func workflowReadWorkingTreeBatchState(
 		}
 	}
 	return state, nil
-}
-
-func (state *workflowWorkingTreeBatchState) loadDeletedBlobs(
-	ctx context.Context,
-	workspace string,
-	paths []string,
-) error {
-	return state.loadVersionBlobs(ctx, workspace, paths)
 }
 
 func (state *workflowWorkingTreeBatchState) loadVersionBlobs(
@@ -6217,13 +6197,6 @@ func workflowGitBlobAt(
 }
 
 func workflowWorkingTreeFrontmatterBlob(workspace, rel string) ([]byte, error) {
-	return workflowWorkingTreeFrontmatterBlobContext(context.Background(), workspace, rel)
-}
-
-func workflowWorkingTreeFrontmatterBlobContext(
-	ctx context.Context,
-	workspace, rel string,
-) ([]byte, error) {
 	abs, err := ops.ResolveContainedPath(workspace, rel)
 	if err != nil {
 		return nil, err
@@ -6235,7 +6208,7 @@ func workflowWorkingTreeFrontmatterBlobContext(
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	blob, _, err := workflowGitBlobAt(ctx, workspace, "HEAD", rel)
+	blob, _, err := workflowGitBlobAt(context.Background(), workspace, "HEAD", rel)
 	return blob, err
 }
 
