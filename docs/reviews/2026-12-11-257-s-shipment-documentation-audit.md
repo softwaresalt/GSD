@@ -35,7 +35,9 @@ boundaries. Unrelated operator entry `3DF4EB99` remains active and unmodified.
 The pre-review documentation delta from observed revision
 `796882edb8b0546f9bcd1fda94f486ed7c811d21` corrected the plan-review H1
 structure and removed its duplicate summary heading; all referenced IDs,
-statuses, verdicts, and archive paths remain consistent.
+statuses, verdicts, and archive paths remain consistent. The final line-ending
+delta restored the required EOF newline on `.backlogit/queue/250-F.md` without
+changing feature identity, status, scope, or linked artifacts.
 
 ## Task Evidence
 
