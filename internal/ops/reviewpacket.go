@@ -128,7 +128,7 @@ var reviewPacketRename = os.Rename
 func renameReviewPacketDirectory(src, dst string) error {
 	for attempt := 0; ; attempt++ {
 		err := reviewPacketRename(src, dst)
-		if err == nil || attempt >= len(windowsRenameBackoffs) || !isTransientRenameError(err) {
+		if err == nil || attempt >= len(windowsRenameBackoffs) || !isConcreteWindowsTransientError(err) {
 			return err
 		}
 		time.Sleep(windowsRenameBackoffs[attempt])
