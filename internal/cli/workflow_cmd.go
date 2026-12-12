@@ -190,8 +190,9 @@ func newWorkflowHistoricalVerificationBatch(
 		return nil, fmt.Errorf("inspect review-cycle receipt %s: %w", shipmentID, statErr)
 	}
 	if statErr == nil {
-		storedReviewReceipt, err := ops.ReadReviewCycleReceipt(ctx, workspace, shipmentID)
-		if err != nil {
+		rel := filepath.Join(".gsd", "runtime", "receipts", "review", shipmentID+".json")
+		var storedReviewReceipt ops.ReviewCycleReceipt
+		if err := readWorkflowBoundedReceiptJSON(workspace, rel, &storedReviewReceipt); err != nil {
 			return nil, fmt.Errorf("load review-cycle receipt %s: %w", shipmentID, err)
 		}
 		reviewReceipt := ops.ReviewCycleReceipt{

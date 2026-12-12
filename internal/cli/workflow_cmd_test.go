@@ -383,7 +383,7 @@ func TestWorkflowHistoricalReceiptBatchRejectsInvalidReceiptJSON(t *testing.T) {
 			want:    "receipt JSON quarantined (malformed)",
 		},
 	}
-	for _, receiptKind := range []string{"Task", "RubberDuck"} {
+	for _, receiptKind := range []string{"Task", "RubberDuck", "Review"} {
 		for _, tc := range invalidCases {
 			t.Run(receiptKind+"/"+tc.name, func(t *testing.T) {
 				writeWorkflowLineageReceipts(
@@ -395,6 +395,10 @@ func TestWorkflowHistoricalReceiptBatchRejectsInvalidReceiptJSON(t *testing.T) {
 				if receiptKind == "RubberDuck" {
 					receiptRel = filepath.Join(
 						".gsd", "runtime", "receipts", "rubber-duck", taskID+".json",
+					)
+				} else if receiptKind == "Review" {
+					receiptRel = filepath.Join(
+						".gsd", "runtime", "receipts", "review", f.shipment+".json",
 					)
 				}
 				writeWorkflowHarnessFile(t, f.workspace, receiptRel, tc.content)
