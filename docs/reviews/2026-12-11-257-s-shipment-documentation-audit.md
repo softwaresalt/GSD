@@ -3,8 +3,8 @@ title: "257-S Shipment Documentation Consistency Audit"
 schema_version: "1.0.0"
 shipment_id: "257-S"
 outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "f7433818a22f9f431292ebdbd4a1534756c6b37b"
-last_code_affecting_head: "f7433818a22f9f431292ebdbd4a1534756c6b37b"
+observed_revision: "f4256cf86d8bfb781f58a71e90fed3bfc8e0f90f"
+last_code_affecting_head: "f4256cf86d8bfb781f58a71e90fed3bfc8e0f90f"
 ---
 
 # 257-S Shipment Documentation Consistency Audit
@@ -12,7 +12,7 @@ last_code_affecting_head: "f7433818a22f9f431292ebdbd4a1534756c6b37b"
 The audit covered the shipment-created or touched documentation, backlog,
 instruction, agent, skill, template, manifest, plan, review, and memory
 surfaces visible at observed revision
-`f7433818a22f9f431292ebdbd4a1534756c6b37b`. Its immutable code subject is
+`f4256cf86d8bfb781f58a71e90fed3bfc8e0f90f`. Its immutable code subject is
 the same revision.
 
 ## Outcome
@@ -80,6 +80,23 @@ and `golangci-lint run --new-from-rev main` reported zero issues. The task and
 rubber-duck receipts bind the owned-path digest
 `10df0242bbc5bc6526f5854752429de2b1d5a1bd07d39106f17cab22331c8c02`.
 
+The bounded flat-leaf delta review from
+`8388ec09de0480ef915f1696eb3ccfde0e6e55dc` to
+`98a331a4ecd63e0057ab26449730f25373d54931` included the
+`6f767d483a7c3158dbd606139ce3633acfb8dbf7` operator-authorized plan and
+shipment amendment. The re-audit accounted explicitly for active stashes
+`0C2861E9`, `83BAC60E`, and `6494974F`; `6494974F` remains active for the
+unrelated KBDB and Git flakes after the `250.014-T` Windows rename issue was
+fixed. The review's in-scope retry-classification finding was corrected at
+immutable code head `f4256cf86d8bfb781f58a71e90fed3bfc8e0f90f`: retries are
+now limited to concrete Windows transient errnos, while tests cover immediate
+failure for non-transient errors, retry-budget exhaustion, and byte-identical
+restoration after rollback and quarantine. The local Stage-owned planning-data
+handoff is `26EB39DD`; the broader rename-ancestor containment and
+quarantine-exhaustion hardening observations are `9EB8E72E` and `265D9604`.
+These captures are follow-ups, not evidence that the canonical `workflow
+pre-pr` gate has passed.
+
 ## Task Evidence
 
 The implementation commits are historical source anchors. Review-fix commits
@@ -91,10 +108,14 @@ The implementation commits are historical source anchors. Review-fix commits
 state, with bounded review-receipt parsing completed at
 `60f2c2c773b02b3fd2f8a85e6b691841c1763aaf` and checkpoint carry-forward
 admission completed at `783f7a6a6add8696af25ba0ce653f206d5b021b6`.
-The table summarizes the latest task-finish head and owned-path digest after
-the last owned-path change; it does not claim that the runtime receipt payload
-itself is committed. The full passed task and rubber-duck payloads remain at
-their canonical session paths and are validated by `workflow pre-pr`.
+The table summarizes the authoritative per-task completion anchors. For
+`250.014-T`, the row is the historical task-finish anchor
+`f7433818a22f9f431292ebdbd4a1534756c6b37b`; the later immutable
+`f4256cf86d8bfb781f58a71e90fed3bfc8e0f90f` review-fix head is covered by the
+delta review and full scoped regression, not by a rewritten receipt for the
+completed task. It does not claim that either runtime receipt payload is
+committed. The full passed task and rubber-duck payloads remain at their
+canonical session paths and are validated by `workflow pre-pr`.
 
 | Task | Source implementation commit | Task-finish head | Owned-path digest |
 |---|---|---|---|
