@@ -2,8 +2,8 @@
 title: "257-S Shipment Documentation Consistency Audit"
 schema_version: "1.0.0"
 shipment_id: "257-S"
-outcome: "AUDIT_FINDINGS_RESOLVED"
-observed_revision: "66ce579873674acf4ad598d1737f540700134b3c"
+outcome: "AUDIT_FOLLOWUPS"
+observed_revision: "3997f2e37b22b74e5a7254426692ded47f6a7627"
 last_code_affecting_head: "60f2c2c773b02b3fd2f8a85e6b691841c1763aaf"
 ---
 
@@ -12,18 +12,25 @@ last_code_affecting_head: "60f2c2c773b02b3fd2f8a85e6b691841c1763aaf"
 The audit covered the shipment-created or touched documentation, backlog,
 instruction, agent, skill, template, manifest, plan, review, and memory
 surfaces visible at observed revision
-`66ce579873674acf4ad598d1737f540700134b3c`. Its immutable code subject is
+`3997f2e37b22b74e5a7254426692ded47f6a7627`. Its immutable code subject is
 `60f2c2c773b02b3fd2f8a85e6b691841c1763aaf`.
 
 ## Outcome
 
-`AUDIT_FINDINGS_RESOLVED`
+`AUDIT_FOLLOWUPS`
 
 The audit found stale queue-path references and over-broad statements about
 runtime-only receipts in the prior form of this record. Those path references
 and claims are corrected here. The outcome records the corrected evidence
-semantics; the mutable PR body remains authoritative for the current-HEAD
-readiness claim.
+semantics and the separately captured out-of-scope follow-ups; the mutable PR
+body remains authoritative for the current-HEAD readiness claim.
+
+## Delta Re-Audit
+
+The post-review stash delta was checked at observed revision
+`3997f2e37b22b74e5a7254426692ded47f6a7627`. Entries `DB5C9415` and
+`08CA8DFC` are active P-021 deferred-scope captures with distinct C1
+boundaries. Unrelated operator entry `3DF4EB99` remains active and unmodified.
 
 ## Task Evidence
 
