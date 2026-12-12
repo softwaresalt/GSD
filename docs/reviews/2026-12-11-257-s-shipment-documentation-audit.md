@@ -3,8 +3,8 @@ title: "257-S Shipment Documentation Consistency Audit"
 schema_version: "1.0.0"
 shipment_id: "257-S"
 outcome: "AUDIT_FINDINGS_RESOLVED"
-observed_revision: "5b3c71a8dcb0c3e2fe54d2afe335d28fc464b413"
-last_code_affecting_head: "89615debc874c959c7ba48011ce866866661b720"
+observed_revision: "66ce579873674acf4ad598d1737f540700134b3c"
+last_code_affecting_head: "60f2c2c773b02b3fd2f8a85e6b691841c1763aaf"
 ---
 
 # 257-S Shipment Documentation Consistency Audit
@@ -12,8 +12,8 @@ last_code_affecting_head: "89615debc874c959c7ba48011ce866866661b720"
 The audit covered the shipment-created or touched documentation, backlog,
 instruction, agent, skill, template, manifest, plan, review, and memory
 surfaces visible at observed revision
-`5b3c71a8dcb0c3e2fe54d2afe335d28fc464b413`. Its immutable code subject is
-`89615debc874c959c7ba48011ce866866661b720`.
+`66ce579873674acf4ad598d1737f540700134b3c`. Its immutable code subject is
+`60f2c2c773b02b3fd2f8a85e6b691841c1763aaf`.
 
 ## Outcome
 
@@ -32,7 +32,9 @@ The implementation commits are historical source anchors. Review-fix commits
 `e02b8aea13e958a6f9ed52d6b7486d098efbe6b6`, and
 `cd96eb8bb5016c6d86d70aa8cb4b78dd6d372d36`,
 `10043d76976d98f7ee2c2df99e18e0c22f34d778`, and
-`89615debc874c959c7ba48011ce866866661b720` complete the final code state.
+`89615debc874c959c7ba48011ce866866661b720` complete the pre-delta code
+state, with bounded review-receipt parsing completed at
+`60f2c2c773b02b3fd2f8a85e6b691841c1763aaf`.
 The table summarizes the latest task-finish head and owned-path digest after
 the last owned-path change; it does not claim that the runtime receipt payload
 itself is committed. The full passed task and rubber-duck payloads remain at
@@ -44,8 +46,8 @@ their canonical session paths and are validated by `workflow pre-pr`.
 | `250.002-T` | `3cf2773` | `d6d03e99e8bf1b7cce8842dd725c8373e1286423` | `c7d64c371b4aa3afb9d9b0960a1e55be5884cc07b4420c97e228c2a9ecae1b6f` |
 | `250.003-T` | `5474934` | `450339aa3b16ca5af52b3e089fec23a1fcc2a7fd` | `f7f148ff313882c61094dbf7861b4be2f9a8de0741e86cdc6f425e5815515c78` |
 | `250.004-T` | `65a4cb5` | `71595d1318ca7798ebafc0e8a57418584fc077f5` | `774f491f2b41c33f6b494baf06a03c257be28788a76b42f878cc85fbef2d7b4e` |
-| `250.005-T` | `5178b6a` | `df8a30e732feed6a578e4c831d7932bc45d8420c` | `fd22b4d72a71a336e5b92b8b3713f62428129e6e2160f93cd7d08ddea58cc5d6` |
-| `250.006-T` | `929184f` | `97170cd13540339f0c3c7a9b1b001c1c1361362b` | `fd22b4d72a71a336e5b92b8b3713f62428129e6e2160f93cd7d08ddea58cc5d6` |
+| `250.005-T` | `5178b6a` | `c6d5dfa9963cc31d124ed0a630a71a18d6a5ade7` | `489df441b56c7d666b4fcb88eb925bb45be47cd60554dcc793f66a67546d67eb` |
+| `250.006-T` | `929184f` | `66ce579873674acf4ad598d1737f540700134b3c` | `489df441b56c7d666b4fcb88eb925bb45be47cd60554dcc793f66a67546d67eb` |
 | `250.007-T` | `64cf328` | `ea4c57a74977468b1c6080f86a9a0ad5a917960b` | `1ec65823fde175b668f390ea30ed2b51ecb20ef5b17788636116e1658d416c7c` |
 | `250.008-T` | `108e091` | `842d904b4b21e410a1076f2a4aaf8b5e9b285844` | `631ce3fb7cebd05818f41c0b6e5ccaf7070b77b5c4209ba14459d0748fcfa208` |
 | `250.009-T` | `ab9a9e1` | `bb955ad7f3ef4edacedfb801bc22c646bb92543c` | `0e4fb3a2a5c5ffd73c272eabdc91b346cb04a39c4ac1d0b55569cb138d5f16cf` |
