@@ -3,8 +3,8 @@ title: "257-S Shipment Documentation Consistency Audit"
 schema_version: "1.0.0"
 shipment_id: "257-S"
 outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "a73e2661b05e5343eb4b7b113ad552f282217a3e"
-last_code_affecting_head: "a73e2661b05e5343eb4b7b113ad552f282217a3e"
+observed_revision: "baabde43311bea2052d4e4902d30f4e6d141843c"
+last_code_affecting_head: "baabde43311bea2052d4e4902d30f4e6d141843c"
 ---
 
 # 257-S Shipment Documentation Consistency Audit
@@ -12,7 +12,7 @@ last_code_affecting_head: "a73e2661b05e5343eb4b7b113ad552f282217a3e"
 The audit covered the shipment-created or touched documentation, backlog,
 instruction, agent, skill, template, manifest, plan, review, and memory
 surfaces visible at observed revision
-`a73e2661b05e5343eb4b7b113ad552f282217a3e`. Its immutable code subject is
+`baabde43311bea2052d4e4902d30f4e6d141843c`. Its immutable code subject is
 the same revision.
 
 ## Outcome
@@ -48,7 +48,9 @@ The Linux pre-PR runner then exposed a test-fixture mismatch under Go 1.27:
 the POSIX runner installs `exec.Cmd.Cancel`, which requires a
 `CommandContext`-created command. The C1 test correction at the new code head
 constructs that fixture with `exec.CommandContext`; the `250.003-T` task and
-rubber-duck receipts were refreshed accordingly.
+rubber-duck receipts were refreshed accordingly. The bounded flat-leaf review
+then tightened the same test to require an unwrapped `*exec.ExitError`, and a
+second receipt refresh binds that verification.
 
 ## Task Evidence
 
@@ -70,7 +72,7 @@ their canonical session paths and are validated by `workflow pre-pr`.
 |---|---|---|---|
 | `250.001-T` | `9ee4968` | `1ed2c44f23ae07dfb9979bb4c6852be77532b6bf` | `59f7760b0776ce66f48ef5c5d39aef91ba8b9ee4fc8c2bd7379b03c7a8be2339` |
 | `250.002-T` | `3cf2773` | `d6d03e99e8bf1b7cce8842dd725c8373e1286423` | `c7d64c371b4aa3afb9d9b0960a1e55be5884cc07b4420c97e228c2a9ecae1b6f` |
-| `250.003-T` | `5474934` | `a73e2661b05e5343eb4b7b113ad552f282217a3e` | `acad7c792720b12815ebd7c9ae5c4858fd23f69f3ed38aaaca22bffac2ae4de6` |
+| `250.003-T` | `5474934` | `baabde43311bea2052d4e4902d30f4e6d141843c` | `a27551cfd078cb7552becfd1dce338f4482eedbc1a3591dde1b559a301d3c991` |
 | `250.004-T` | `65a4cb5` | `71595d1318ca7798ebafc0e8a57418584fc077f5` | `774f491f2b41c33f6b494baf06a03c257be28788a76b42f878cc85fbef2d7b4e` |
 | `250.005-T` | `5178b6a` | `87a8304856db5b142545ccc66d6d9e0b0367d868` | `f408730332eefaa2dca94a0ad309db3ae587ef67d87c92c8b020d7ac63b6eeef` |
 | `250.006-T` | `929184f` | `87a8304856db5b142545ccc66d6d9e0b0367d868` | `f408730332eefaa2dca94a0ad309db3ae587ef67d87c92c8b020d7ac63b6eeef` |
