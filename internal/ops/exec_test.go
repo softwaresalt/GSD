@@ -371,7 +371,7 @@ func TestExecFixedArgv_UnixRunnerReturnsRawWaitResult(t *testing.T) {
 		t.Skip("POSIX runner behavior")
 	}
 	exe := os.Args[0]
-	cmd := exec.Command(exe)
+	cmd := exec.CommandContext(context.Background(), exe)
 	cmd.Env = append(helperEnv(), "GSD_OPS_EXEC_FAIL=1")
 	err := runFixedArgvCommand(context.Background(), cmd)
 	var exitErr *exec.ExitError
