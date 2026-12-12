@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -125,10 +126,16 @@ type reviewPacketFileEntry struct {
 
 var reviewPacketRename = os.Rename
 
+func isReviewPacketTransientWindowsRenameError(err error) bool {
+	var errno syscall.Errno
+	return concreteWindowsErrnoEnabled && errors.As(err, &errno) &&
+		(errno == syscall.Errno(5) || errno == syscall.Errno(32))
+}
+
 func renameReviewPacketDirectory(src, dst string) error {
 	for attempt := 0; ; attempt++ {
 		err := reviewPacketRename(src, dst)
-		if err == nil || attempt >= len(windowsRenameBackoffs) || !isConcreteWindowsTransientError(err) {
+		if err == nil || attempt >= len(windowsRenameBackoffs) || !isReviewPacketTransientWindowsRenameError(err) {
 			return err
 		}
 		time.Sleep(windowsRenameBackoffs[attempt])

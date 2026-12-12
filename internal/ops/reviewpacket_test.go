@@ -456,6 +456,7 @@ func TestPrepareReviewPacketDoesNotRetryNonTransientDirectoryRename(t *testing.T
 		{name: "invalid argument", err: syscall.EINVAL, windowsErrnoClassified: true},
 		{name: "permission", err: fs.ErrPermission, windowsErrnoClassified: true},
 		{name: "windows errno without windows classification", err: syscall.Errno(5)},
+		{name: "lock violation outside packet retry contract", err: syscall.Errno(33), windowsErrnoClassified: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -526,6 +527,7 @@ func TestPrepareReviewPacketRetriesQuarantineDirectoryRename(t *testing.T) {
 	originalRename := reviewPacketRename
 	originalBackoffs := windowsRenameBackoffs
 	quarantineAttempts := 0
+	rollbackAttempts := 0
 	tampered := false
 	reviewPacketRename = func(src, dst string) error {
 		if strings.Contains(filepath.Base(src), ".stage-") &&
@@ -541,6 +543,13 @@ func TestPrepareReviewPacketRetriesQuarantineDirectoryRename(t *testing.T) {
 			quarantineAttempts++
 			if quarantineAttempts == 1 {
 				return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.Errno(32)}
+			}
+		}
+		if filepath.Clean(dst) == filepath.Clean(finalPath) &&
+			strings.Contains(filepath.Base(src), ".backup-") {
+			rollbackAttempts++
+			if rollbackAttempts == 1 {
+				return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.Errno(5)}
 			}
 		}
 		return os.Rename(src, dst)
@@ -563,6 +572,9 @@ func TestPrepareReviewPacketRetriesQuarantineDirectoryRename(t *testing.T) {
 	}
 	if quarantineAttempts < 2 {
 		t.Fatalf("250.014-T:%s: quarantine attempts = %d, want at least 2", t.Name(), quarantineAttempts)
+	}
+	if rollbackAttempts < 2 {
+		t.Fatalf("250.014-T:%s: quarantine rollback attempts = %d, want at least 2", t.Name(), rollbackAttempts)
 	}
 	if got := snapshotReviewPacketTree(t, finalPath); !reflect.DeepEqual(got, originalTree) {
 		t.Fatalf("250.014-T:%s: quarantine rollback changed previous sealed packet", t.Name())
