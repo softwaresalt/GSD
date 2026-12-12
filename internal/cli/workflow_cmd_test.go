@@ -911,27 +911,74 @@ func TestWorkflowPrePRTimeoutExpiryIsStructured(t *testing.T) {
 	}
 }
 
-func TestWorkflowTaskFinishTimeoutExpiryIsStructured(t *testing.T) {
-	var stdout, stderr strings.Builder
-	rc := Run([]string{
-		"workflow", "task-finish",
-		"--workspace", t.TempDir(),
-		"--shipment", "250-S",
-		"--task", "250.001-T",
-		"--timeout", "1ns",
-	}, &stdout, &stderr)
-	if rc == 0 {
-		t.Fatal("expired task-finish timeout unexpectedly succeeded")
-	}
-	diagnostic := stderr.String()
-	for _, want := range []string{
-		`"event":"WORKFLOW_TASK_FINISH_TIMEOUT"`,
-		`"timeout":"1ns"`,
-		`"error":"context deadline exceeded"`,
+func TestWorkflowTimeoutRejectedOutsidePrePR(t *testing.T) {
+	for _, args := range [][]string{
+		{
+			"workflow", "task-finish",
+			"--shipment", "250-S", "--task", "250.001-T",
+			"--timeout", "1ns",
+		},
+		{
+			"workflow", "rubber-duck-receipt",
+			"--shipment", "250-S", "--task", "250.001-T",
+			"--head", strings.Repeat("a", 40), "--verdict", "PASS",
+			"--timeout=1ns",
+		},
 	} {
-		if !strings.Contains(diagnostic, want) {
-			t.Fatalf("timeout diagnostic missing %q: %q", want, diagnostic)
-		}
+		t.Run(args[1], func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			rc := Run(args, &stdout, &stderr)
+			if rc != 2 {
+				t.Fatalf("rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "--timeout is only supported by workflow pre-pr") {
+				t.Fatalf("unexpected timeout rejection: %q", stderr.String())
+			}
+		})
+	}
+}
+
+func TestWorkflowHistoricalBatchUsesReceiptSnapshot(t *testing.T) {
+	f := newWorkflowReceiptLineageFixture(t)
+	batch, err := newWorkflowHistoricalVerificationBatch(
+		context.Background(), f.workspace, f.shipment, f.siblingHead, f.taskIDs, false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := f.lineageRequest("248.001-T", f.firstHead, f.siblingHead)
+	request.Batch = batch
+	if err := os.RemoveAll(filepath.Join(f.workspace, ".gsd", "runtime", "receipts")); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyWorkflowSharedFileReceiptLineage(
+		context.Background(), request,
+	); err != nil {
+		t.Fatalf("batch reread persisted receipt evidence: %v", err)
+	}
+}
+
+func TestWorkflowPrePRReusePrerequisitesRejectsStagedGateReadProse(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	writeWorkflowHarnessFile(t, workspace, "docs/closure.md", "# Closure\n\nBenign.\n")
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "baseline")
+
+	writeWorkflowHarnessFile(
+		t, workspace, "docs/closure.md",
+		"---\nclosure_status: completed\n---\n\n# Closure\n\nStaged gate input.\n",
+	)
+	mustWorkflowGit(t, workspace, "add", "docs/closure.md")
+	writeWorkflowHarnessFile(t, workspace, "docs/closure.md", "# Closure\n\nBenign worktree.\n")
+
+	err := validateWorkflowPrePRReusePrerequisites(
+		context.Background(), workspace, false, "",
+	)
+	if err == nil || !strings.Contains(err.Error(), "docs/closure.md") {
+		t.Fatalf("staged gate-read prose hidden by benign worktree: %v", err)
 	}
 }
 

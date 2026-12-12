@@ -53,8 +53,9 @@ type VerifyReport struct {
 }
 
 var (
-	placeholderTokenRe = regexp.MustCompile(`\{\{[A-Z][A-Z0-9_]*\}\}`)
-	frontmatterLeadRe  = regexp.MustCompile(`(?s)^---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n`)
+	placeholderTokenRe            = regexp.MustCompile(`\{\{[A-Z][A-Z0-9_]*\}\}`)
+	frontmatterLeadRe             = regexp.MustCompile(`(?s)^---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n`)
+	verifyWorkspaceCommandContext = exec.CommandContext
 
 	retrievalEnforcedPacks = map[string]bool{
 		"agent-engram":  true,
@@ -294,9 +295,15 @@ func powershellQuotedList(items []string) string {
 }
 
 func resolveDefaultBranch(workspacePath string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	return resolveDefaultBranchContext(context.Background(), workspacePath)
+}
+
+func resolveDefaultBranchContext(ctx context.Context, workspacePath string) string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	cmd := verifyWorkspaceCommandContext(
+		ctx, "git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD",
+	)
 	cmd.Dir = workspacePath
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -550,7 +557,23 @@ func toStrSlice(v any) []string {
 	return nil
 }
 
-func deriveTemplateVariables(workspacePath string, manifest, config, profile, registry map[string]any, configAuthoritative bool) map[string]string {
+func deriveTemplateVariables(
+	workspacePath string,
+	manifest, config, profile, registry map[string]any,
+	configAuthoritative bool,
+) map[string]string {
+	return deriveTemplateVariablesContext(
+		context.Background(), workspacePath, manifest, config, profile, registry,
+		configAuthoritative,
+	)
+}
+
+func deriveTemplateVariablesContext(
+	ctx context.Context,
+	workspacePath string,
+	manifest, config, profile, registry map[string]any,
+	configAuthoritative bool,
+) map[string]string {
 	vars := make(map[string]string)
 	if vu, ok := manifest["variables_used"].(map[string]any); ok {
 		for k, v := range vu {
@@ -680,7 +703,7 @@ func deriveTemplateVariables(workspacePath string, manifest, config, profile, re
 	setDef("COPILOT_CLI_ARGS_PS1", powershellQuotedList(copilotArgs))
 	setDef("COPILOT_CLI_ARGS_SH", posixQuotedList(copilotArgs))
 
-	setDef("DEFAULT_BRANCH", resolveDefaultBranch(workspacePath))
+	setDef("DEFAULT_BRANCH", resolveDefaultBranchContext(ctx, workspacePath))
 
 	backlogCfg, _ := config["backlog"].(map[string]any)
 	renderRawBacklogField := func(key string, value any, present bool, defaultValue any) string {
@@ -2513,7 +2536,9 @@ func VerifyWorkspaceMapContext(
 
 	_, hasMR := config["model_routing"].(map[string]any)
 	configAuthoritative := configValid && len(config) > 0 && hasMR
-	variables := deriveTemplateVariables(wsAbs, manifest, config, profile, registry, configAuthoritative)
+	variables := deriveTemplateVariablesContext(
+		ctx, wsAbs, manifest, config, profile, registry, configAuthoritative,
+	)
 	testdriveEnabled := slices.Contains(toStrSlice(config["capability_packs"]), "testdrive") ||
 		slices.Contains(toStrSlice(manifest["capability_packs"]), "testdrive")
 	if testdriveEnabled {

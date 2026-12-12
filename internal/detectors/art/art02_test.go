@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -444,6 +445,58 @@ func writeART02Profile(t *testing.T, root, primary string, secondary ...string) 
 		}
 	}
 	writeArt02File(t, root, ".gsd/workspace-profile.yaml", b.String())
+}
+
+func TestART02ParseManifestMapNormalizesTemplatePaths(t *testing.T) {
+	manifest := []byte(`artifacts:
+  - path: ".github/skills/review/SKILL.md"
+    template: "skills/review/SKILL.md.tmpl"
+  - path: ".github/skills/custom/SKILL.md"
+    template: "custom/templates/review/SKILL.md.tmpl"
+  - path: ".github/prompts/review.prompt.md"
+    template: "templates/prompts/review.prompt.md.tmpl"
+  - path: ".github/skills/escaped/SKILL.md"
+    template: "../outside/SKILL.md.tmpl"
+`)
+
+	got, err := art02ParseManifestMap(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		".github/skills/review/SKILL.md":   "templates/skills/review/SKILL.md.tmpl",
+		".github/skills/custom/SKILL.md":   "templates/custom/templates/review/SKILL.md.tmpl",
+		".github/prompts/review.prompt.md": "templates/prompts/review.prompt.md.tmpl",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("manifest map = %#v, want %#v", got, want)
+	}
+
+	classification, err := art02ClassifyBudgetPaths(
+		art02UniversalLanguageProfile(),
+		got,
+		[]string{
+			"templates/skills/review/SKILL.md.tmpl",
+			".github/skills/review/SKILL.md",
+			"templates/custom/templates/review/SKILL.md.tmpl",
+			".github/skills/custom/SKILL.md",
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mirror := range []string{
+		".github/skills/review/SKILL.md",
+		".github/skills/custom/SKILL.md",
+	} {
+		found := false
+		for _, luggage := range classification.Luggage {
+			found = found || luggage == mirror
+		}
+		if !found {
+			t.Fatalf("manifest mirror %q was not paired to its normalized template: %+v", mirror, classification)
+		}
+	}
 }
 
 func TestART02LanguageAgnosticBudgetPairing(t *testing.T) {

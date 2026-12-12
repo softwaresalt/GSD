@@ -169,13 +169,27 @@ func art02ParseManifestMap(raw []byte) (map[string]string, error) {
 	out := map[string]string{}
 	for _, artifact := range manifest.Artifacts {
 		path, pathErr := art02NormalizeBudgetPath(artifact.Path)
-		template, templateErr := art02NormalizeBudgetPath(artifact.Template)
+		template, templateErr := art02NormalizeManifestTemplatePath(artifact.Template)
 		if pathErr != nil || templateErr != nil || !strings.HasPrefix(path, ".github/") || !strings.HasPrefix(template, "templates/") {
 			continue
 		}
 		out[path] = template
 	}
 	return out, nil
+}
+
+func art02NormalizeManifestTemplatePath(raw string) (string, error) {
+	normalized, err := art02NormalizeBudgetPath(raw)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasPrefix(normalized, "templates/") {
+		return normalized, nil
+	}
+	if normalized == "templates" {
+		return "", fmt.Errorf("path %q does not name a template below templates", raw)
+	}
+	return art02NormalizeBudgetPath("templates/" + normalized)
 }
 
 func art02NormalizeBudgetPath(raw string) (string, error) {
@@ -356,7 +370,7 @@ func art02ClassifyBudgetPaths(profile *art02LanguageProfile, manifestMap map[str
 		if template == "" {
 			template = art02CanonicalTemplateForMirror(mirror)
 		}
-		normalizedTemplate, err := art02NormalizeBudgetPath(template)
+		normalizedTemplate, err := art02NormalizeManifestTemplatePath(template)
 		if err == nil && seen[normalizedTemplate] {
 			pairedMirrors[mirror] = true
 		}

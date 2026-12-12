@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -110,6 +111,24 @@ func TestResolveBacklogitBinaryForWorkspaceHonorsContextCancellation(t *testing.
 	_, _, err := resolveBacklogitBinaryForWorkspaceContext(ctx, workspace)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("resolve error = %v, want context.Canceled", err)
+	}
+}
+
+func TestResolveDefaultBranchHonorsCallerContext(t *testing.T) {
+	original := verifyWorkspaceCommandContext
+	t.Cleanup(func() { verifyWorkspaceCommandContext = original })
+	verifyWorkspaceCommandContext = func(
+		ctx context.Context, name string, args ...string,
+	) *exec.Cmd {
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			t.Fatalf("git probe context was not canceled by caller: %v", ctx.Err())
+		}
+		return exec.CommandContext(ctx, name, args...)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if branch := resolveDefaultBranchContext(ctx, t.TempDir()); branch != "main" {
+		t.Fatalf("branch = %q, want fallback main", branch)
 	}
 }
 
