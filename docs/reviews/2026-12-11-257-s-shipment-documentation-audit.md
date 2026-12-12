@@ -3,8 +3,8 @@ title: "257-S Shipment Documentation Consistency Audit"
 schema_version: "1.0.0"
 shipment_id: "257-S"
 outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "5640be04c8ad27c8f89f5dcefa082a76ce84801c"
-last_code_affecting_head: "5640be04c8ad27c8f89f5dcefa082a76ce84801c"
+observed_revision: "235c433fca324ac332a9a7a9dd477aa03d29603e"
+last_code_affecting_head: "235c433fca324ac332a9a7a9dd477aa03d29603e"
 ---
 
 # 257-S Shipment Documentation Consistency Audit
@@ -12,7 +12,7 @@ last_code_affecting_head: "5640be04c8ad27c8f89f5dcefa082a76ce84801c"
 The audit covered the shipment-created or touched documentation, backlog,
 instruction, agent, skill, template, manifest, plan, review, and memory
 surfaces visible at observed revision
-`5640be04c8ad27c8f89f5dcefa082a76ce84801c`. Its immutable code subject is
+`235c433fca324ac332a9a7a9dd477aa03d29603e`. Its immutable code subject is
 the same revision.
 
 ## Outcome
@@ -98,9 +98,9 @@ These captures are follow-ups, not evidence that the canonical `workflow
 pre-pr` gate has passed.
 
 The subsequent bounded review-fix delta at
-`6637ef462f73ff9051b06d10bbac13073ad87cc6` enabled concrete Windows
+`7b1fa1e440b6e8b69cbd9bbf894875ac3775a0fb` enabled concrete Windows
 classification in the permission fail-fast test and clarified the historical
-receipt anchor. Code head `5640be04c8ad27c8f89f5dcefa082a76ce84801c`
+receipt anchor. Code head `235c433fca324ac332a9a7a9dd477aa03d29603e`
 then narrowed the packet-specific retry predicate to Windows `errno 5` and
 `errno 32` exactly and exercised a transient failure on the restore performed
 after quarantine. The full targeted review-packet harness and scoped lint
