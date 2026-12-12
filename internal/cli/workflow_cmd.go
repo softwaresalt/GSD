@@ -43,7 +43,7 @@ const (
 	workflowReadLimit                    = 4 << 20
 	workflowGitBatchArgvLimit            = 15 << 10
 	workflowGitBatchOutputLimit          = 16 << 20
-	defaultWorkflowPrePRTimeout          = 20 * time.Minute
+	defaultWorkflowPrePRTimeout          = 45 * time.Minute
 	workflowHistoricalMetadataEntryLimit = 64 << 10
 	workflowHistoricalMetadataByteLimit  = 16 << 20
 	workflowReceiptMaxBytes              = 1 << 20
@@ -3792,7 +3792,7 @@ func workflowApplyWindowsGoTestHostParallelism(
 		workflowDeclaresGoTestParallelism(strings.Fields(goflagsEnv)) {
 		return flags, false
 	}
-	return append([]string{"-p", "2"}, flags...), true
+	return append([]string{"-p", "4"}, flags...), true
 }
 
 func workflowDeclaresGoTestParallelism(args []string) bool {

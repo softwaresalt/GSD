@@ -931,8 +931,8 @@ func TestWorkflowPrePRTimeoutParsing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if opts.timeout != 20*time.Minute {
-			t.Fatalf("default timeout=%s, want 20m", opts.timeout)
+		if opts.timeout != 45*time.Minute {
+			t.Fatalf("default timeout=%s, want 45m", opts.timeout)
 		}
 	})
 	for _, args := range [][]string{
@@ -1104,7 +1104,7 @@ func TestWorkflowApplyWindowsGoTestHostParallelism(t *testing.T) {
 	hostFlags, applied := workflowApplyWindowsGoTestHostParallelism(
 		"windows", runner, []string{"-race"}, "",
 	)
-	if !applied || !slices.Equal(hostFlags, []string{"-p", "2", "-race"}) {
+	if !applied || !slices.Equal(hostFlags, []string{"-p", "4", "-race"}) {
 		t.Fatalf("Windows host flags=%q applied=%v", hostFlags, applied)
 	}
 	if !slices.Equal(runner, originalRunner) {
