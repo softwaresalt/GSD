@@ -32,6 +32,11 @@ The post-review stash delta was checked at observed revision
 `08CA8DFC` are active P-021 deferred-scope captures with distinct C1
 boundaries. Unrelated operator entry `3DF4EB99` remains active and unmodified.
 
+The pre-review documentation delta from observed revision
+`796882edb8b0546f9bcd1fda94f486ed7c811d21` corrected the plan-review H1
+structure and removed its duplicate summary heading; all referenced IDs,
+statuses, verdicts, and archive paths remain consistent.
+
 ## Task Evidence
 
 The implementation commits are historical source anchors. Review-fix commits
