@@ -2263,8 +2263,14 @@ func ReportHasFailures(report map[string]any) bool {
 	return false
 }
 
-// VerifyWorkspaceMap runs deterministic workspace verification and returns the full report map.
-func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]any, error) {
+// VerifyWorkspaceMapContext runs deterministic workspace verification with context cancellation.
+func VerifyWorkspaceMapContext(
+	ctx context.Context,
+	workspacePath, gsdHome, stagingDir string,
+) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	wsAbs, err := filepath.Abs(workspacePath)
 	if err != nil {
 		return nil, err
@@ -2839,7 +2845,7 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 			"ok":     len(surfErrs) == 0,
 			"errors": surfErrs,
 		}
-		engineCheck, engineWarnings := checkBacklogitEngineCompatibility(wsAbs)
+		engineCheck, engineWarnings := checkBacklogitEngineCompatibilityContext(ctx, wsAbs)
 		targetedChecks["backlogit_engine_compatibility"] = engineCheck
 		warnings = append(warnings, engineWarnings...)
 	}
@@ -2898,6 +2904,13 @@ func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]a
 	return report, nil
 }
 
+// VerifyWorkspaceMap runs deterministic workspace verification and returns the full report map.
+func VerifyWorkspaceMap(workspacePath, gsdHome, stagingDir string) (map[string]any, error) {
+	return VerifyWorkspaceMapContext(
+		context.Background(), workspacePath, gsdHome, stagingDir,
+	)
+}
+
 // defaultLookupBacklogitBinary resolves an explicitly opted-in backlogit binary.
 func defaultLookupBacklogitBinary() (string, bool) {
 	name := strings.TrimSpace(os.Getenv("GSD_BACKLOGIT_BIN"))
@@ -2929,6 +2942,16 @@ func operationSubstrateCommandAllowed(command string) (bool, error) {
 }
 
 func resolveBacklogitBinaryForWorkspace(workspacePath string) (string, bool, error) {
+	return resolveBacklogitBinaryForWorkspaceContext(context.Background(), workspacePath)
+}
+
+func resolveBacklogitBinaryForWorkspaceContext(
+	ctx context.Context,
+	workspacePath string,
+) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	if explicit := strings.TrimSpace(os.Getenv("GSD_BACKLOGIT_BIN")); explicit != "" {
 		if reflect.ValueOf(lookupBacklogitBinaryFunc).Pointer() != reflect.ValueOf(defaultLookupBacklogitBinary).Pointer() {
 			p, found := lookupBacklogitBinaryFunc()
@@ -2980,7 +3003,7 @@ func resolveBacklogitBinaryForWorkspace(workspacePath string) (string, bool, err
 		if backlogroot.IsSymlinkOrReparsePoint(candidate) || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.Mode().IsRegular() {
 			return "", false, fmt.Errorf("%w: workspace backlogit candidate %s is not a regular non-linked file", ops.ErrPathEscape, rel)
 		}
-		tracked, trackedErr := ops.ExecFixedArgv(context.Background(), ops.ExecSpec{
+		tracked, trackedErr := ops.ExecFixedArgv(ctx, ops.ExecSpec{
 			Allowlist:      []string{"git"},
 			Argv:           []string{"git", "ls-files", "-z", "--", ".bin"},
 			Dir:            workspacePath,
@@ -3012,7 +3035,14 @@ func resolveBacklogitBinaryForWorkspace(workspacePath string) (string, bool, err
 // the engine compatibility registry. It is advisory: drift yields a warning,
 // never a failure, so CI environments with older pinned binaries stay green.
 func checkBacklogitEngineCompatibility(workspacePath string) (map[string]any, []map[string]any) {
-	bin, found, err := resolveBacklogitBinaryForWorkspace(workspacePath)
+	return checkBacklogitEngineCompatibilityContext(context.Background(), workspacePath)
+}
+
+func checkBacklogitEngineCompatibilityContext(
+	ctx context.Context,
+	workspacePath string,
+) (map[string]any, []map[string]any) {
+	bin, found, err := resolveBacklogitBinaryForWorkspaceContext(ctx, workspacePath)
 	if err != nil {
 		return map[string]any{"ok": true, "probed": false, "status": "binary_refused", "error": err.Error()}, nil
 	}

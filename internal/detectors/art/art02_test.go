@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -614,6 +615,96 @@ func TestART02BudgetProfileFailsClosed(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestART02RecognizesMetadataLanguagesAsNoOpFormats(t *testing.T) {
+	profile, err := art02ParseLanguageProfile([]byte(`schema_version: "1.1.0"
+languages:
+  primary: go
+  secondary:
+    - markdown
+    - md
+    - yaml
+    - yml
+    - json
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLanguages := []string{"go", "markdown", "yaml", "json"}
+	if strings.Join(profile.Languages, ",") != strings.Join(wantLanguages, ",") {
+		t.Fatalf("normalized languages = %v, want %v", profile.Languages, wantLanguages)
+	}
+	exts := art02LanguageExts(profile)
+	if len(exts) != 1 || exts[".go"] != "go" {
+		t.Fatalf("metadata formats must be zero-pattern no-ops; source mappings = %v", exts)
+	}
+	for _, relPath := range []string{"docs/guide.md", "config/settings.yml", "config/settings.yaml", "data/items.json"} {
+		if art02IsPrimarySource(profile, relPath) {
+			t.Fatalf("%s must not be classified as primary source", relPath)
+		}
+		if candidates := art02ColocatedTestCandidates(profile, relPath); len(candidates) != 0 {
+			t.Fatalf("%s test candidates = %v, want none", relPath, candidates)
+		}
+	}
+}
+
+func TestART02LanguageProfilesPreserveSourceMappingsAndRejectUnknowns(t *testing.T) {
+	tests := []struct {
+		language string
+		source   string
+		test     string
+	}{
+		{language: "go", source: "pkg/item.go", test: "pkg/item_test.go"},
+		{language: "typescript", source: "src/item.ts", test: "src/item.test.ts"},
+		{language: "python", source: "pkg/item.py", test: "pkg/test_item.py"},
+		{language: "rust", source: "src/item.rs", test: "src/item_test.rs"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.language, func(t *testing.T) {
+			profile, err := art02ParseLanguageProfile([]byte(fmt.Sprintf(
+				"schema_version: %q\nlanguages:\n  primary: %q\n",
+				"1.1.0", tc.language,
+			)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !art02IsPrimarySource(profile, tc.source) {
+				t.Fatalf("%s not recognized as %s primary source", tc.source, tc.language)
+			}
+			candidates := art02ColocatedTestCandidates(profile, tc.source)
+			if len(candidates) == 0 || !slices.Contains(candidates, tc.test) {
+				t.Fatalf("%s test candidates = %v, want %s", tc.source, candidates, tc.test)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name      string
+		primary   string
+		secondary []string
+	}{
+		{name: "unknown primary", primary: "unknownlang"},
+		{name: "unknown secondary", primary: "go", secondary: []string{"unknownlang"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parts := []string{
+				`schema_version: "1.1.0"`,
+				"languages:",
+				"  primary: " + tc.primary,
+			}
+			if len(tc.secondary) > 0 {
+				parts = append(parts, "  secondary:")
+				for _, language := range tc.secondary {
+					parts = append(parts, "    - "+language)
+				}
+			}
+			_, err := art02ParseLanguageProfile([]byte(strings.Join(parts, "\n")))
+			if err == nil || !strings.Contains(err.Error(), "not supported") {
+				t.Fatalf("expected unsupported-language error, got %v", err)
+			}
+		})
+	}
 }
 
 func TestValidateART02BudgetCompletenessUnionAndCutoff(t *testing.T) {

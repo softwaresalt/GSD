@@ -275,6 +275,80 @@ func TestWorkflowPrePRReusePrerequisitesUsesLazyBatchedGitLookup(t *testing.T) {
 	}
 }
 
+func TestWorkflowHistoricalReceiptBatchRejectsMixedOwnedAndOutsideCommit(t *testing.T) {
+	workspace := t.TempDir()
+	mustWorkflowGit(t, workspace, "init", "-q")
+	mustWorkflowGit(t, workspace, "config", "user.email", "test@example.com")
+	mustWorkflowGit(t, workspace, "config", "user.name", "Test")
+	const (
+		taskID    = "248.001-T"
+		ownedPath = "internal/shared/owned.go"
+		outside   = "unrelated.txt"
+	)
+	files := map[string]string{
+		"go.mod":                             "module example.invalid/batch-mixed\n\ngo 1.24.0\n",
+		ownedPath:                            "package shared\n",
+		".backlogit/queue/" + taskID + ".md": workflowReceiptLineageTaskWithPaths(taskID, []string{ownedPath}),
+		".backlogit/queue/248-S.md": `---
+id: 248-S
+artifact_type: shipment
+status: active
+custom_fields:
+  items:
+    - 248.001-T
+---
+`,
+	}
+	for rel, content := range files {
+		writeWorkflowHarnessFile(t, workspace, rel, content)
+	}
+	mustWorkflowGit(t, workspace, "add", ".")
+	mustWorkflowGit(t, workspace, "commit", "-qm", "receipt fixture")
+	receiptHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	writeWorkflowLineageReceiptsForPaths(
+		t, workspace, taskID, receiptHead, []string{ownedPath},
+	)
+
+	writeWorkflowHarnessFile(t, workspace, ownedPath, "package shared\n\nconst Owned = true\n")
+	writeWorkflowHarnessFile(t, workspace, outside, "outside shipment union\n")
+	mustWorkflowGit(t, workspace, "add", ownedPath, outside)
+	mustWorkflowGit(t, workspace, "commit", "-qm", "fix: mixed owned and outside")
+	fixHead := mustWorkflowGit(t, workspace, "rev-parse", "HEAD")
+	review := ops.ReviewCycleReceipt{
+		SchemaVersion: ops.ReviewCycleReceiptSchemaVersion,
+		ShipmentID:    "248-S", SubjectID: "248-F", BaseOID: receiptHead,
+		Cycle1HeadOID: receiptHead, DistinctModelRoutes: ops.MinAdversarialDistinctModels,
+		FixCommits: []string{fixHead},
+	}
+	if _, err := ops.WriteReviewCycleReceipt(
+		context.Background(), workspace, review.ShipmentID, review,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	batch, err := newWorkflowHistoricalVerificationBatch(
+		context.Background(), workspace, "248-S", fixHead, []string{taskID}, false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := batch.changed[fixHead]
+	if !slices.Equal(changed, []string{ownedPath, outside}) {
+		t.Fatalf("complete changed paths = %v, want %v", changed, []string{ownedPath, outside})
+	}
+	request := workflowSharedFileReceiptLineageRequest{
+		Workspace: workspace, ShipmentID: "248-S", TaskID: taskID,
+		CandidateHeadSHA: fixHead, Receipt: batch.taskReceipts[taskID],
+		ActiveShipmentTasks: []string{taskID}, Batch: batch,
+	}
+	err = verifyWorkflowReceiptPathLineage(
+		context.Background(), request, []string{ownedPath},
+	)
+	if err == nil || !strings.Contains(err.Error(), "outside the shipment File Budget") {
+		t.Fatalf("mixed attested commit was accepted: %v", err)
+	}
+}
+
 func TestWorkflowPrePRReusePrerequisitesBoundsDirtyExistingProse(t *testing.T) {
 	workspace := t.TempDir()
 	mustWorkflowGit(t, workspace, "init", "-q")
@@ -834,6 +908,50 @@ func TestWorkflowPrePRTimeoutExpiryIsStructured(t *testing.T) {
 		if !strings.Contains(diagnostic, want) {
 			t.Fatalf("timeout diagnostic missing %q: %q", want, diagnostic)
 		}
+	}
+}
+
+func TestWorkflowTaskFinishTimeoutExpiryIsStructured(t *testing.T) {
+	var stdout, stderr strings.Builder
+	rc := Run([]string{
+		"workflow", "task-finish",
+		"--workspace", t.TempDir(),
+		"--shipment", "250-S",
+		"--task", "250.001-T",
+		"--timeout", "1ns",
+	}, &stdout, &stderr)
+	if rc == 0 {
+		t.Fatal("expired task-finish timeout unexpectedly succeeded")
+	}
+	diagnostic := stderr.String()
+	for _, want := range []string{
+		`"event":"WORKFLOW_TASK_FINISH_TIMEOUT"`,
+		`"timeout":"1ns"`,
+		`"error":"context deadline exceeded"`,
+	} {
+		if !strings.Contains(diagnostic, want) {
+			t.Fatalf("timeout diagnostic missing %q: %q", want, diagnostic)
+		}
+	}
+}
+
+func TestWorkflowPrePRVerifyWorkspacePropagatesContext(t *testing.T) {
+	original := runWorkflowVerifyWorkspaceFunc
+	runWorkflowVerifyWorkspaceFunc = func(
+		ctx context.Context,
+		_ []string,
+		_, _ io.Writer,
+	) int {
+		<-ctx.Done()
+		return 2
+	}
+	t.Cleanup(func() { runWorkflowVerifyWorkspaceFunc = original })
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	err := runWorkflowPrePRVerifyWorkspace(ctx, t.TempDir())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("verify-workspace error = %v, want context deadline exceeded", err)
 	}
 }
 
@@ -3164,7 +3282,7 @@ func TestWorkflowPrePRTreeSHAReceiptReuseFastHygiene(t *testing.T) {
 	original := runWorkflowVerifyWorkspaceFunc
 	verifyCalls := 0
 	verifyExit := 0
-	runWorkflowVerifyWorkspaceFunc = func(args []string, stdout, stderr io.Writer) int {
+	runWorkflowVerifyWorkspaceFunc = func(_ context.Context, args []string, stdout, stderr io.Writer) int {
 		verifyCalls++
 		want := []string{"--workspace", workspace, "--json"}
 		if !slices.Equal(args, want) {
@@ -3249,7 +3367,7 @@ func TestWorkflowPrePRTreeSHAReceiptReuseFastHygiene(t *testing.T) {
 func stubWorkflowPrePRVerifyWorkspace(t *testing.T) {
 	t.Helper()
 	original := runWorkflowVerifyWorkspaceFunc
-	runWorkflowVerifyWorkspaceFunc = func([]string, io.Writer, io.Writer) int { return 0 }
+	runWorkflowVerifyWorkspaceFunc = func(context.Context, []string, io.Writer, io.Writer) int { return 0 }
 	t.Cleanup(func() { runWorkflowVerifyWorkspaceFunc = original })
 }
 
@@ -3496,7 +3614,7 @@ status: active
 	}
 
 	previousVerify := runWorkflowVerifyWorkspaceFunc
-	runWorkflowVerifyWorkspaceFunc = func(args []string, stdout, stderr io.Writer) int {
+	runWorkflowVerifyWorkspaceFunc = func(_ context.Context, args []string, stdout, stderr io.Writer) int {
 		writeWorkflowHarnessFile(t, workspace, "ignored-reuse-mutation", "#!/bin/sh\n")
 		if err := os.Chmod(filepath.Join(workspace, "ignored-reuse-mutation"), 0o755); err != nil {
 			t.Fatal(err)
@@ -3517,7 +3635,7 @@ status: active
 	runWorkflowVerifyWorkspaceFunc = previousVerify
 
 	previousGoFlags, hadGoFlags := os.LookupEnv("GOFLAGS")
-	runWorkflowVerifyWorkspaceFunc = func(args []string, stdout, stderr io.Writer) int {
+	runWorkflowVerifyWorkspaceFunc = func(_ context.Context, args []string, stdout, stderr io.Writer) int {
 		if err := os.Setenv("GOFLAGS", "-buildvcs=false -reuse-mutation=1"); err != nil {
 			t.Fatal(err)
 		}

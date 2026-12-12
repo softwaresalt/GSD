@@ -32,6 +32,8 @@ import (
 	"github.com/softwaresalt/GSD/internal/shipmentclose"
 	"github.com/softwaresalt/GSD/internal/testgraph"
 	"github.com/softwaresalt/GSD/internal/toon"
+	"github.com/softwaresalt/GSD/internal/verifyworkspace"
+	"github.com/softwaresalt/GSD/internal/version"
 	"gopkg.in/yaml.v3"
 )
 
@@ -61,8 +63,8 @@ var (
 	workflowPrePRFinalReuseRaceHook = func() {}
 	workflowExecFixedArgv           = ops.ExecFixedArgv
 	workflowTemplateVariablePattern = regexp.MustCompile(`{{([A-Z0-9_]+)}}`)
-	runWorkflowVerifyWorkspaceFunc  = func(args []string, stdout, stderr io.Writer) int {
-		return runVerifyWorkspace(args, stdout, stderr)
+	runWorkflowVerifyWorkspaceFunc  = func(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+		return runWorkflowVerifyWorkspaceContext(ctx, args, stdout, stderr)
 	}
 	workflowRunnerNames = []string{
 		"go", "python", "python3", "pytest", "npx", "npm", "pnpm", "yarn", "bun",
@@ -479,6 +481,9 @@ func (batch *workflowHistoricalVerificationBatch) preparePhaseC(ctx context.Cont
 			}
 		}
 	}
+	if err := batch.prepareHistoricalChangedPaths(ctx); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -533,14 +538,95 @@ func (batch *workflowHistoricalVerificationBatch) parseHistoricalLineageStream(
 			if len(metadata) == 0 || metadata[0] != ':' || !pathSet[rel] {
 				return fmt.Errorf("malformed historical lineage change for %s", commit)
 			}
-			batch.changed[commit] = appendUniqueWorkflowString(
-				batch.changed[commit], rel,
-			)
 			key := workflowHistoricalKey(start, batch.candidateHead, rel)
 			batch.lineages[key] = appendUniqueWorkflowString(
 				batch.lineages[key], commit,
 			)
 			i += 2
+		}
+	}
+	return nil
+}
+
+func (batch *workflowHistoricalVerificationBatch) prepareHistoricalChangedPaths(
+	ctx context.Context,
+) error {
+	commits := make([]string, 0, len(batch.parents))
+	for commit := range batch.parents {
+		commits = append(commits, commit)
+		batch.changed[commit] = []string{}
+	}
+	sort.Strings(commits)
+	if len(commits) == 0 {
+		return nil
+	}
+	result, err := workflowExecFixedArgv(ctx, ops.ExecSpec{
+		Allowlist: []string{"git"},
+		Argv: []string{
+			"git", "--no-optional-locks", "diff-tree", "--stdin", "--root",
+			"--format=%x00GSDCHANGE%x00%H%x00", "--no-renames",
+			"--name-only", "-r", "-z",
+		},
+		Dir: batch.workspace, Stdin: strings.NewReader(strings.Join(commits, "\n") + "\n"),
+		Env: gates.SanitizedGitEnv(), MaxOutputBytes: workflowGitBatchOutputLimit,
+		WorkspaceRoot: batch.workspace,
+	})
+	if err != nil {
+		return err
+	}
+	if result.ExitCode != 0 {
+		return fmt.Errorf(
+			"git diff-tree historical changed paths failed (exit %d): %s",
+			result.ExitCode, strings.TrimSpace(string(result.Stderr)),
+		)
+	}
+	return batch.parseHistoricalChangedPathStream(result.Stdout)
+}
+
+func (batch *workflowHistoricalVerificationBatch) parseHistoricalChangedPathStream(
+	raw []byte,
+) error {
+	const marker = "GSDCHANGE"
+	records := bytes.Split(raw, []byte{0})
+	for i := 0; i < len(records); {
+		if len(records[i]) == 0 && i+1 < len(records) &&
+			string(records[i+1]) == marker {
+			i++
+		}
+		if i >= len(records) {
+			return nil
+		}
+		if string(records[i]) != marker || i+2 >= len(records) {
+			return errors.New("malformed historical diff-tree commit header")
+		}
+		commit := string(records[i+1])
+		if !workflowHex40.MatchString(commit) {
+			return errors.New("malformed historical diff-tree commit metadata")
+		}
+		i += 2
+		if i >= len(records) || len(records[i]) != 0 {
+			return fmt.Errorf("malformed historical diff-tree separator for %s", commit)
+		}
+		i++
+		for i < len(records) {
+			if len(records[i]) == 0 {
+				if i+1 >= len(records) {
+					return nil
+				}
+				if string(records[i+1]) == marker {
+					break
+				}
+				return fmt.Errorf("malformed historical diff-tree path for %s", commit)
+			}
+			rel := string(bytes.TrimPrefix(records[i], []byte{'\n'}))
+			if rel == marker || strings.TrimSpace(rel) == "" {
+				return fmt.Errorf("malformed historical diff-tree path for %s", commit)
+			}
+			if _, ok := batch.changed[commit]; !ok {
+				return fmt.Errorf("unexpected historical diff-tree commit %s", commit)
+			}
+			batch.changed[commit] = appendUniqueWorkflowString(batch.changed[commit], rel)
+			i++
 		}
 	}
 	return nil
@@ -1095,7 +1181,7 @@ func parseWorkflowArgs(args []string, allowedBool map[string]bool) (workflowOpti
 	return opts, bools, nil
 }
 
-func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
+func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) (exitCode int) {
 	opts, _, err := parseWorkflowArgs(args, nil)
 	if err != nil {
 		writeln(stderr, err.Error())
@@ -1107,6 +1193,13 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	opts.workspace = workspace
+	ctx, cancel := context.WithTimeout(context.Background(), opts.timeout)
+	defer cancel()
+	defer func() {
+		if exitCode != 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			workflowWriteTaskFinishTimeoutDiagnostic(stderr, opts.timeout)
+		}
+	}()
 	if !workflowTaskPattern.MatchString(opts.task) {
 		writeln(stderr, "--task must match [A-Za-z0-9]+(?:.[A-Za-z0-9]+)*-T")
 		return 2
@@ -1115,7 +1208,6 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		writeln(stderr, "workflow task-finish requires --shipment")
 		return 2
 	}
-	ctx := context.Background()
 	if err := verifyWorkflowSession(ctx, opts.workspace, opts.shipment, opts.sessionID); err != nil {
 		writef(stderr, "session verification: %v\n", err)
 		return 2
@@ -1308,6 +1400,19 @@ func runWorkflowTaskFinish(args []string, stdout, stderr io.Writer) int {
 		"docs_only": docsOnly, "tests_executed": run.Executed, "output": shaped,
 	}
 	return emitWorkflowValue(payload, opts.format, stdout, stderr)
+}
+
+func workflowWriteTaskFinishTimeoutDiagnostic(stderr io.Writer, timeout time.Duration) {
+	raw, err := json.Marshal(map[string]any{
+		"event":   "WORKFLOW_TASK_FINISH_TIMEOUT",
+		"timeout": timeout.String(),
+		"error":   context.DeadlineExceeded.Error(),
+	})
+	if err != nil {
+		writeln(stderr, "WORKFLOW_TASK_FINISH_TIMEOUT timeout="+timeout.String())
+		return
+	}
+	writeln(stderr, string(raw))
 }
 
 func runWorkflowRubberDuckReceipt(args []string, stdout, stderr io.Writer) int {
@@ -5946,12 +6051,16 @@ func runWorkflowPrePRVerifyWorkspace(ctx context.Context, workspace string) erro
 	stdout := workflowBoundedOutput{limit: workflowVerifyWorkspaceOutputLimit}
 	stderr := workflowBoundedOutput{limit: workflowVerifyWorkspaceOutputLimit}
 	exitCode := runWorkflowVerifyWorkspaceFunc(
+		ctx,
 		[]string{"--workspace", workspace, "--json"},
 		&stdout,
 		&stderr,
 	)
 	if exitCode == 0 {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("fast pre-PR verify-workspace: %w", err)
 	}
 	raw := strings.TrimSpace(strings.Join([]string{stdout.String(), stderr.String()}, "\n"))
 	excerpt := truncateWorkflowUTF8(
@@ -5966,6 +6075,51 @@ func runWorkflowPrePRVerifyWorkspace(ctx context.Context, workspace string) erro
 		exitCode,
 		excerpt,
 	)
+}
+
+func runWorkflowVerifyWorkspaceContext(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+) int {
+	workspace := ""
+	emitJSON := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--workspace":
+			if i+1 >= len(args) {
+				writeln(stderr, "verify-workspace requires --workspace <path>")
+				return 2
+			}
+			i++
+			workspace = args[i]
+		case "--json":
+			emitJSON = true
+		default:
+			writef(stderr, "Unknown verify-workspace argument: %s\n", args[i])
+			return 2
+		}
+	}
+	home, err := version.HomeE()
+	if err != nil {
+		writeln(stderr, err)
+		return 1
+	}
+	report, err := verifyworkspace.VerifyWorkspaceMapContext(ctx, workspace, home, "")
+	if err != nil {
+		writeln(stderr, err)
+		return 2
+	}
+	if emitJSON {
+		raw, _ := json.MarshalIndent(report, "", "  ")
+		writeln(stdout, string(raw))
+	} else {
+		writeln(stdout, report["status"])
+	}
+	if verifyworkspace.ReportHasFailures(report) {
+		return 1
+	}
+	return 0
 }
 
 func isWorkflowPureProsePath(roots ops.ReviewProseRootConfig, rel, mode string) bool {

@@ -56,8 +56,8 @@ func art02ParseLanguageProfile(raw []byte) (*art02LanguageProfile, error) {
 		if normalized == "" {
 			return nil, errors.New("workspace profile language values must be non-empty strings")
 		}
-		if !art02HasLanguagePatternMapping(normalized) {
-			return nil, fmt.Errorf("workspace profile language %q is not supported by ART-02 source/companion pattern mapping", strings.TrimSpace(language))
+		if !art02IsSupportedLanguage(normalized) {
+			return nil, fmt.Errorf("workspace profile language %q is not supported by ART-02", strings.TrimSpace(language))
 		}
 		if !seen[normalized] {
 			seen[normalized] = true
@@ -91,6 +91,12 @@ func art02NormalizeLanguage(language string) string {
 		return "java"
 	case "kt", "kotlin":
 		return "kotlin"
+	case "md", "markdown":
+		return "markdown"
+	case "yaml", "yml":
+		return "yaml"
+	case "json":
+		return "json"
 	default:
 		return strings.ToLower(strings.TrimSpace(language))
 	}
@@ -103,6 +109,10 @@ func art02HasLanguagePatternMapping(language string) bool {
 	default:
 		return false
 	}
+}
+
+func art02IsSupportedLanguage(language string) bool {
+	return art02HasLanguagePatternMapping(language) || language == "markdown" || language == "yaml" || language == "json"
 }
 
 func art02LoadCompanionConfig(root string) (*art02LanguageProfile, map[string]string, error) {

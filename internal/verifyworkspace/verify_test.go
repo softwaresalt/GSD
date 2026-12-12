@@ -2,7 +2,9 @@ package verifyworkspace
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -90,6 +92,24 @@ func TestVerifyWorkspace_EngineCompatibilityUsesTargetWorkspaceNotCallerEnv(t *t
 	check, _ := checks["backlogit_engine_compatibility"].(map[string]any)
 	if check["engine_verdict"] != "VERIFIED" {
 		t.Fatalf("231.002-T:TestVerifyWorkspace_EngineCompatibilityUsesTargetWorkspaceNotCallerEnv: target workspace must govern probe: %v", check)
+	}
+}
+
+func TestResolveBacklogitBinaryForWorkspaceHonorsContextCancellation(t *testing.T) {
+	workspace := t.TempDir()
+	binary := filepath.Join(workspace, ".bin", "backlogit.exe")
+	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("fixture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_BACKLOGIT_BIN", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, err := resolveBacklogitBinaryForWorkspaceContext(ctx, workspace)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("resolve error = %v, want context.Canceled", err)
 	}
 }
 
