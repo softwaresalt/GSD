@@ -99,8 +99,9 @@ pre-pr` gate has passed.
 
 The subsequent bounded review-fix delta at
 `7b1fa1e440b6e8b69cbd9bbf894875ac3775a0fb` enabled concrete Windows
-classification in the permission fail-fast test and clarified the historical
-receipt anchor. Code head `235c433fca324ac332a9a7a9dd477aa03d29603e`
+classification in the permission fail-fast test; the accompanying
+documentation delta clarified the historical receipt anchor. Code head
+`235c433fca324ac332a9a7a9dd477aa03d29603e`
 then narrowed the packet-specific retry predicate to Windows `errno 5` and
 `errno 32` exactly and exercised a transient failure on the restore performed
 after quarantine. The full targeted review-packet harness and scoped lint
@@ -120,13 +121,16 @@ admission completed at `783f7a6a6add8696af25ba0ce653f206d5b021b6`.
 The table summarizes the authoritative per-task completion anchors. For
 `250.014-T`, the row is the historical task-finish anchor
 `f7433818a22f9f431292ebdbd4a1534756c6b37b`; the later immutable
-`f4256cf86d8bfb781f58a71e90fed3bfc8e0f90f` review-fix head is covered by the
-delta review and full scoped regression, not by a rewritten receipt for the
-completed task. It does not claim that either runtime receipt payload is
+`f4256cf86d8bfb781f58a71e90fed3bfc8e0f90f`,
+`7b1fa1e440b6e8b69cbd9bbf894875ac3775a0fb`, and
+`235c433fca324ac332a9a7a9dd477aa03d29603e` review-fix heads are covered by
+the delta reviews and full scoped regressions, not by rewritten receipts for
+the completed task. It does not claim that either runtime receipt payload is
 committed. The full passed task and rubber-duck payloads remain at their
 canonical session paths and are validated by `workflow pre-pr`.
 For `250.014-T`, that current-state validation remains pending until the
-shipment's canonical pre-PR run; the row above is explicitly historical.
+shipment's canonical pre-PR run; the `250.014-T` table row below is explicitly
+historical.
 
 | Task | Source implementation commit | Task-finish head | Owned-path digest |
 |---|---|---|---|
