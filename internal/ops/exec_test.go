@@ -374,9 +374,9 @@ func TestExecFixedArgv_UnixRunnerReturnsRawWaitResult(t *testing.T) {
 	cmd := exec.CommandContext(context.Background(), exe)
 	cmd.Env = append(helperEnv(), "GSD_OPS_EXEC_FAIL=1")
 	err := runFixedArgvCommand(context.Background(), cmd)
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("runner error = %T %v, want raw *exec.ExitError", err, err)
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("runner error = %T %v, want unwrapped *exec.ExitError", err, err)
 	}
 	if exitErr.ExitCode() != 3 {
 		t.Fatalf("raw exit = %d, want 3", exitErr.ExitCode())
