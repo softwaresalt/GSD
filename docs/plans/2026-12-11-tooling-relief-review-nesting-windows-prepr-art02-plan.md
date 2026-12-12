@@ -470,3 +470,25 @@ Requires plan hardening: yes
 ## Plan Review
 
 Review pass 2: **PASS** (plan revision 2). See `docs/reviews/2026-12-11-tooling-relief-review-nesting-windows-prepr-art02-plan-review.md`.
+
+## Operator-Authorized Amendment (U14 / 250.014-T)
+
+The operator explicitly authorized adding one focused task (`U14` / `250.014-T`) to feature `250-F` and active shipment `257-S` to resolve the transient Windows `Access is denied` (`errno 5`) directory-rename failure in `internal/ops/reviewpacket.go:1391-1420` (`TestPrepareReviewPacketPersistsAuthoritativeRoster`), which actively blocks `257-S`'s canonical `workflow pre-pr` gate (referenced by active stash `6494974F`; `6494974F`, `3DF4EB99`, and `83BAC60E` remain active and `256-S` remains untouched and `queued`).
+
+### U14: Add Windows retry/backoff to review packet directory replacement (`250.014-T`)
+
+* **Depends on**: `250.004-T` (already `done`)
+* **Wave**: `5` (post-recovery operator-authorized amendment)
+* **Cadence**: `per_task_full`
+* **Surface**: `harness-surface:harness-architect`
+* **Size / Complexity**: `S` / `low`
+* **Reference Stash**: `6494974F` (kept active — also tracks unrelated KBDB/Git flakes)
+* **Files affected** (2):
+  * `internal/ops/reviewpacket.go`
+  * `internal/ops/reviewpacket_test.go`
+* **Changes**:
+  * Route the directory rename/swap operations in `publishReviewPacket` (`internal/ops/reviewpacket.go:1391-1420`: `finalPath -> backupPath`, `stagePath -> finalPath`, quarantine `finalPath -> stagePath`, and rollback `backupPath -> finalPath`) through a Windows-safe retry helper that retries transient Windows `ERROR_ACCESS_DENIED` (`errno 5`) and `ERROR_SHARING_VIOLATION` (`errno 32`) errors with bounded backoff consistent with `internal/ops/atomicwrite.go` (`windowsRenameBackoffs`), while failing immediately on non-transient errors.
+  * Add deterministic unit tests in `internal/ops/reviewpacket_test.go` proving transient `errno 5` and `errno 32` errors during sealed packet replacement retry and succeed, while non-transient errors fail immediately without retrying.
+* **Verification**:
+  * `go test ./internal/ops/...` passes cleanly.
+  * `golangci-lint run --new-from-rev main` passes with 0 findings.
