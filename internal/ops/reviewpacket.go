@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -120,6 +121,18 @@ type reviewPacketFileEntry struct {
 	Exported bool   `json:"exported"`
 	Skipped  string `json:"skipped,omitempty"`
 	Target   string `json:"target,omitempty"`
+}
+
+var reviewPacketRename = os.Rename
+
+func renameReviewPacketDirectory(src, dst string) error {
+	for attempt := 0; ; attempt++ {
+		err := reviewPacketRename(src, dst)
+		if err == nil || attempt >= len(windowsRenameBackoffs) || !isTransientRenameError(err) {
+			return err
+		}
+		time.Sleep(windowsRenameBackoffs[attempt])
+	}
 }
 
 type reviewPacketFileBudget struct {
@@ -1389,14 +1402,14 @@ func publishReviewPacket(
 	backupLeaf := "." + leaf + ".backup-" + strings.TrimPrefix(stageLeaf, "."+leaf+".stage-")
 	hadOld := false
 	if _, err := parentRoot.Lstat(leaf); err == nil {
-		if err := os.Rename(finalPath, filepath.Join(parentPath, backupLeaf)); err != nil {
+		if err := renameReviewPacketDirectory(finalPath, filepath.Join(parentPath, backupLeaf)); err != nil {
 			return "", fmt.Errorf("review packet: preserve previous publication: %w", err)
 		}
 		hadOld = true
 	}
-	if err := os.Rename(stagePath, finalPath); err != nil {
+	if err := renameReviewPacketDirectory(stagePath, finalPath); err != nil {
 		if hadOld {
-			if rollbackErr := os.Rename(filepath.Join(parentPath, backupLeaf), finalPath); rollbackErr != nil {
+			if rollbackErr := renameReviewPacketDirectory(filepath.Join(parentPath, backupLeaf), finalPath); rollbackErr != nil {
 				return "", errors.Join(
 					fmt.Errorf("review packet: publish staged directory: %w", err),
 					fmt.Errorf("review packet: restore previous publication: %w", rollbackErr),
@@ -1408,12 +1421,12 @@ func publishReviewPacket(
 	stageOK = true
 	if err := reviewPacketVerifyTree(finalPath, names, payloads); err != nil {
 		publishErr := fmt.Errorf("review packet: published seal changed: %w", err)
-		if moveErr := os.Rename(finalPath, stagePath); moveErr != nil {
+		if moveErr := renameReviewPacketDirectory(finalPath, stagePath); moveErr != nil {
 			return "", errors.Join(publishErr, fmt.Errorf("review packet: quarantine changed publication: %w", moveErr))
 		}
 		stageOK = false
 		if hadOld {
-			if rollbackErr := os.Rename(filepath.Join(parentPath, backupLeaf), finalPath); rollbackErr != nil {
+			if rollbackErr := renameReviewPacketDirectory(filepath.Join(parentPath, backupLeaf), finalPath); rollbackErr != nil {
 				return "", errors.Join(publishErr, fmt.Errorf("review packet: restore previous publication: %w", rollbackErr))
 			}
 		}
