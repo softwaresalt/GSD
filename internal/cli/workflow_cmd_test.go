@@ -394,6 +394,8 @@ func TestWorkflowHistoricalReceiptBatchRejectsInvalidReceiptJSON(t *testing.T) {
 					".gsd", "runtime", "receipts", "tasks", taskID+".json",
 				)
 				switch receiptKind {
+				case "Task":
+					// The default task receipt path is already initialized above.
 				case "RubberDuck":
 					receiptRel = filepath.Join(
 						".gsd", "runtime", "receipts", "rubber-duck", taskID+".json",
