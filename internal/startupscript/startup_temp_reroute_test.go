@@ -125,16 +125,58 @@ func TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment(t
 				}
 			}
 			rootOpen := strings.Index(windowsBlock, "$rootRawHandle = $nativePathMethods::CreateFileW(")
-			rootCheck := strings.Index(windowsBlock, "$rootItem = Get-Item -LiteralPath $RepoRoot")
+			rootCheck := strings.Index(windowsBlock, "$rootAttributes = Test-GsdPinnedDirectoryAttributes ")
 			directoryCreation := strings.Index(windowsBlock, "foreach ($relativeSegments in @(")
 			if rootOpen < 0 || rootCheck < rootOpen || directoryCreation < rootCheck {
-				t.Fatalf("%s: %s must verify the pinned workspace root after CreateFileW and before directory creation", startupTempMarker, item.path)
+				t.Fatalf("%s: %s must inspect the pinned workspace root handle after CreateFileW and before directory creation", startupTempMarker, item.path)
 			}
 			rootVerification := windowsBlock[rootCheck:directoryCreation]
-			for _, required := range []string{"PSIsContainer", "[IO.FileAttributes]::ReparsePoint"} {
+			for _, required := range []string{`Test-GsdPinnedDirectoryAttributes $rootRawHandle $RepoRoot`} {
 				if !strings.Contains(rootVerification, required) {
 					t.Fatalf("%s: %s pinned-root verification missing %q", startupTempMarker, item.path, required)
 				}
+			}
+			for _, required := range []string{"GetFileInformationByHandle", "0x10", "0x400"} {
+				if !strings.Contains(windowsBlock, required) {
+					t.Fatalf("%s: %s pinned-directory attribute helper missing %q", startupTempMarker, item.path, required)
+				}
+			}
+			for _, required := range []string{"Protect-GsdPinnedDirectoryFromMutation", "[UInt32]0x1"} {
+				if !strings.Contains(windowsBlock, required) {
+					t.Fatalf("%s: %s pinned-directory mutation guard missing %q", startupTempMarker, item.path, required)
+				}
+			}
+			for _, required := range []string{
+				"CreateDirectoryW",
+				`$childAttributes = Test-GsdPinnedDirectoryAttributes $childRawHandle $createdPath`,
+			} {
+				if !strings.Contains(windowsBlock, required) {
+					t.Fatalf("%s: %s pinned child verification missing %q", startupTempMarker, item.path, required)
+				}
+			}
+			childCreation := strings.Index(windowsBlock, `[GsdStartupDirectoryPin.NativeMethods]::CreateDirectoryW($createdPath`)
+			childOpen := strings.Index(windowsBlock, "$childRawHandle = $nativePathMethods::CreateFileW(")
+			childCheck := strings.Index(windowsBlock, "$childAttributes = Test-GsdPinnedDirectoryAttributes ")
+			childGuard := strings.Index(windowsBlock, "$childGuardAttributes = Protect-GsdPinnedDirectoryFromMutation ")
+			if childCreation < 0 || childOpen <= childCreation || childCheck <= childOpen || childGuard <= childCheck {
+				t.Fatalf("%s: %s must create, open, inspect, and guard each child handle before advancing", startupTempMarker, item.path)
+			}
+			for _, forbidden := range []string{
+				"[IO.Directory]::CreateDirectory($createdPath)",
+				"$childItem = Get-Item -LiteralPath $createdPath",
+			} {
+				if strings.Contains(windowsBlock, forbidden) {
+					t.Fatalf("%s: %s retains path-based child creation or verification %q", startupTempMarker, item.path, forbidden)
+				}
+			}
+			copilotLaunch := strings.Index(text, "& $copilotExe @copilotArguments")
+			pinClose := strings.Index(text, "Close-GsdPinnedHandles")
+			pinDisposeAfterLaunch := -1
+			if copilotLaunch >= 0 {
+				pinDisposeAfterLaunch = strings.Index(text[copilotLaunch:], "Close-GsdPinnedHandles")
+			}
+			if copilotLaunch < 0 || pinClose < 0 || pinDisposeAfterLaunch < 0 {
+				t.Fatalf("%s: %s must retain pinned handles through the Copilot process lifetime", startupTempMarker, item.path)
 			}
 			beforeWindows := text[:windowsStart]
 			for _, forbidden := range []string{`[IO.Directory]::CreateDirectory($workspaceBinDirectory)`, `[string[]]@(".bin", "bun-cache")`} {
@@ -1002,7 +1044,7 @@ $method = $type.DefinePInvokeMethod(
 )
 $method.SetImplementationFlags([Reflection.MethodImplAttributes]::PreserveSig)
 $native = $type.CreateType()
-$raw = $native::CreateFileW($args[0], [UInt32]0x80, [UInt32]0x3, [IntPtr]::Zero, [UInt32]3, [UInt32]0x02200000, [IntPtr]::Zero)
+$raw = $native::CreateFileW($args[0], [UInt32]0x81, [UInt32]0x3, [IntPtr]::Zero, [UInt32]3, [UInt32]0x02200000, [IntPtr]::Zero)
 if ($raw.ToInt64() -eq -1) { exit 1 }
 $handle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($raw, $true)
 try {
@@ -1035,7 +1077,7 @@ try {
 	if err == nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		t.Skipf("%s: this Windows filesystem permits directory inode rename despite FILE_SHARE_DELETE omission", startupTempMarker)
+		t.Fatalf("%s: Windows filesystem permitted directory rename despite FILE_SHARE_DELETE omission", startupTempMarker)
 	}
 	if waitErr := cmd.Wait(); waitErr != nil {
 		t.Fatalf("%s: pinned-handle probe failed: %v", startupTempMarker, waitErr)
