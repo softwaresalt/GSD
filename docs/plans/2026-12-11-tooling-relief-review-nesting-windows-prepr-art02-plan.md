@@ -492,3 +492,28 @@ The operator explicitly authorized adding one focused task (`U14` / `250.014-T`)
 * **Verification**:
   * `go test ./internal/ops/...` passes cleanly.
   * `golangci-lint run --new-from-rev main` passes with 0 findings.
+
+## Operator-Authorized Amendment (U15 / 250.015-T)
+
+The operator explicitly authorized adding one focused task (`U15` / `250.015-T`) to feature `250-F` and active shipment `257-S` to close the pre-existing Windows ancestor-swap TOCTOU race in `start.ps1:260-282` and `templates/scripts/start.ps1.tmpl` (`TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment/raced_ancestor_swap_stays_contained`, source stash `8CD9213D`), which actively blocks `257-S`'s canonical `workflow pre-pr` gate. Stash `8CD9213D` remains active in `.backlogit/stash.jsonl` so Ship's Phase 2 in-branch `close-bundle` retires it atomically alongside `F713D138`, `33BAE33D`, `B8666AD6`, and `35B6EE3A` (while `3DF4EB99`, `83BAC60E`, and `6494974F` remain active and `256-S` remains untouched and `queued`).
+
+### U15: Close Windows startup ancestor-swap TOCTOU window in `start.ps1` (`250.015-T`)
+
+* **Depends on**: `250.014-T` (already `done`)
+* **Wave**: `6` (post-recovery operator-authorized amendment)
+* **Cadence**: `per_task_full`
+* **Surface**: `harness-surface:harness-architect`
+* **Size / Complexity**: `S` / `medium`
+* **Source Stash**: `8CD9213D` (kept active for atomic retirement during `257-S` Phase 2 `close-bundle`)
+* **Files affected** (3):
+  * `templates/scripts/start.ps1.tmpl`
+  * `start.ps1`
+  * `internal/startupscript/startup_temp_reroute_test.go`
+* **Changes**:
+  * In `templates/scripts/start.ps1.tmpl` and `start.ps1` (lines 260–282): eliminate the Windows ancestor-swap TOCTOU window by pinning each directory segment handle with `CreateFileW` (`FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`, share mode `0x3` without `FILE_SHARE_DELETE`), verifying directory and non-reparse-point attributes directly on the pinned handle via `GetFileInformationByHandle` (instead of path-based `Get-Item -LiteralPath`) before creating or descending into the next child segment, and using single-segment creation (`CreateDirectoryW`) so no child entry is ever created through a swapped symlink.
+  * Preserve full parity between `templates/scripts/start.ps1.tmpl` and `start.ps1`. Note: `start.ps1` is tracked in `.gsd/harness-manifest.yaml` (`template: "scripts/start.ps1.tmpl"`), so Ship must refresh `start.ps1`'s raw-LF staged-blob SHA-256 checksum in `.gsd/harness-manifest.yaml` (already owned by `257-S`'s shipment union File Budget via `250.001-T`/`250.011-T`/`250.012-T`/`250.013-T`) and verify `gsd verify-workspace --workspace . --json` reports zero checksum drift.
+  * Strengthen/verify `TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment` in `internal/startupscript/startup_temp_reroute_test.go` so `raced_ancestor_swap_stays_contained` passes deterministically across repeated runs.
+* **Verification**:
+  * `go test -count=5 -run TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment ./internal/startupscript` passes cleanly with zero entries outside the fixture workspace.
+  * `.\.bin\gsd.exe verify-workspace --workspace . --json` passes with zero checksum drift on `start.ps1`.
+
