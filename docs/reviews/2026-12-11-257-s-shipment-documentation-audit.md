@@ -3,8 +3,8 @@ title: "257-S Shipment Documentation Consistency Audit"
 schema_version: "1.0.0"
 shipment_id: "257-S"
 outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "235c433fca324ac332a9a7a9dd477aa03d29603e"
-last_code_affecting_head: "235c433fca324ac332a9a7a9dd477aa03d29603e"
+observed_revision: "eebd602a5ce230109e4b43f54f997a4e20219a2f"
+last_code_affecting_head: "eebd602a5ce230109e4b43f54f997a4e20219a2f"
 ---
 
 # 257-S Shipment Documentation Consistency Audit
@@ -12,7 +12,7 @@ last_code_affecting_head: "235c433fca324ac332a9a7a9dd477aa03d29603e"
 The audit covered the shipment-created or touched documentation, backlog,
 instruction, agent, skill, template, manifest, plan, review, and memory
 surfaces visible at observed revision
-`235c433fca324ac332a9a7a9dd477aa03d29603e`. Its immutable code subject is
+`eebd602a5ce230109e4b43f54f997a4e20219a2f`. Its immutable code subject is
 the same revision.
 
 ## Outcome
@@ -107,6 +107,16 @@ then narrowed the packet-specific retry predicate to Windows `errno 5` and
 after quarantine. The full targeted review-packet harness and scoped lint
 passed after both corrections.
 
+The operator-authorized bounded diagnostic amendment at
+`eebd602a5ce230109e4b43f54f997a4e20219a2f` retains the final 4096 bytes of
+child `stderr` while draining the pipe to EOF and includes the trimmed capture
+on initialize, tools/list, get_status, pipelined-read, and reap failures. The
+focused mock test proves an early child EOF reports the exact diagnostic line.
+The prescribed targeted CLI suite passed, and
+`golangci-lint run --new-from-rev main` reported zero issues. Refreshed
+`250.008-T` receipts bind the owned-path digest
+`12876b6c7ae24687a827c9b0adccbf1add27d0a5477bf87538fa1af64c2d42e0`.
+
 ## Task Evidence
 
 The implementation commits are historical source anchors. Review-fix commits
@@ -141,7 +151,7 @@ historical.
 | `250.005-T` | `5178b6a` | `ca57fe75c350baebf9e6e14d7509f11493e8a9cb` | `fb7fbe529c5b9770218ef73c0468670fcd4bc77aeb1e66b87fbe714014bacec8` |
 | `250.006-T` | `929184f` | `70285d93e34d35816dbe2df5697240ca337c9d6a` | `fb7fbe529c5b9770218ef73c0468670fcd4bc77aeb1e66b87fbe714014bacec8` |
 | `250.007-T` | `64cf328` | `ea4c57a74977468b1c6080f86a9a0ad5a917960b` | `1ec65823fde175b668f390ea30ed2b51ecb20ef5b17788636116e1658d416c7c` |
-| `250.008-T` | `108e091` | `842d904b4b21e410a1076f2a4aaf8b5e9b285844` | `631ce3fb7cebd05818f41c0b6e5ccaf7070b77b5c4209ba14459d0748fcfa208` |
+| `250.008-T` | `108e091` | `eebd602a5ce230109e4b43f54f997a4e20219a2f` | `12876b6c7ae24687a827c9b0adccbf1add27d0a5477bf87538fa1af64c2d42e0` |
 | `250.009-T` | `ab9a9e1` | `bb955ad7f3ef4edacedfb801bc22c646bb92543c` | `0e4fb3a2a5c5ffd73c272eabdc91b346cb04a39c4ac1d0b55569cb138d5f16cf` |
 | `250.010-T` | `3f6d9d7` | `5b3c71a8dcb0c3e2fe54d2afe335d28fc464b413` | `f2b2b9af70c61fce2b37ca06be525d32b161fe9e184196a64bbb1d0dd3e2a4e3` |
 | `250.011-T` | `18ac830` | `09f9cbd7e15d3f461fff1b5e1df06cb8c266d383` | `129145ca0ffbcab369135d1efe956a33a45a8306f80a77fb545a832c40d0d533` |
