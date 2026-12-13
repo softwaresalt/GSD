@@ -36,6 +36,32 @@ type KBDBConformanceReport struct {
 	EarlyMessagePipeliningSupported bool          `json:"early_message_pipelining_supported"`
 }
 
+const kbdbStderrCaptureLimit = 4096
+
+type boundedStderrCapture struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (c *boundedStderrCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.buf = append(c.buf, p...)
+	if len(c.buf) > kbdbStderrCaptureLimit {
+		overflow := len(c.buf) - kbdbStderrCaptureLimit
+		copy(c.buf, c.buf[overflow:])
+		c.buf = c.buf[:kbdbStderrCaptureLimit]
+	}
+	return len(p), nil
+}
+
+func (c *boundedStderrCapture) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.TrimSpace(string(c.buf))
+}
+
 func resolveKBDBBinary(workspaceDir string) (string, error) {
 	exeSuffix := ""
 	if runtime.GOOS == "windows" {
@@ -70,11 +96,21 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 	}
 	cmd.Stderr = stderrW
 	stderrEOF := make(chan struct{})
+	stderrCapture := &boundedStderrCapture{}
 	go func() {
-		_, _ = io.Copy(io.Discard, stderrR)
+		_, _ = io.Copy(stderrCapture, stderrR)
 		_ = stderrR.Close()
 		close(stderrEOF)
 	}()
+	stderrText := func(wait bool) string {
+		if wait {
+			select {
+			case <-stderrEOF:
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+		return stderrCapture.String()
+	}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -261,7 +297,7 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 		}
 		line1, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
-			return 0, fmt.Errorf("read initialize: %w", err)
+			return 0, fmt.Errorf("read initialize: %w stderr=%q", err, stderrText(true))
 		}
 		if err := verifyRPCResponse(line1, 1, false, false); err != nil {
 			return 0, fmt.Errorf("initialize verification: %w", err)
@@ -271,14 +307,14 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 		}
 		line2, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
-			return 0, fmt.Errorf("read tools/list: %w", err)
+			return 0, fmt.Errorf("read tools/list: %w stderr=%q", err, stderrText(true))
 		}
 		if err := verifyRPCResponse(line2, 2, true, false); err != nil {
 			return 0, fmt.Errorf("tools/list verification: %w", err)
 		}
 		line3, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
-			return 0, fmt.Errorf("read get_status: %w", err)
+			return 0, fmt.Errorf("read get_status: %w stderr=%q", err, stderrText(true))
 		}
 		if err := verifyRPCResponse(line3, 3, false, true); err != nil {
 			return 0, fmt.Errorf("get_status verification: %w", err)
@@ -289,14 +325,14 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 		}
 		line1, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
-			return 0, fmt.Errorf("pipelined initialize read: %w", err)
+			return 0, fmt.Errorf("pipelined initialize read: %w stderr=%q", err, stderrText(true))
 		}
 		if err := verifyRPCResponse(line1, 1, false, false); err != nil {
 			return 0, fmt.Errorf("pipelined initialize verification: %w", err)
 		}
 		line2, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
-			return 0, fmt.Errorf("pipelined tools/list read: %w", err)
+			return 0, fmt.Errorf("pipelined tools/list read: %w stderr=%q", err, stderrText(true))
 		}
 		if err := verifyRPCResponse(line2, 2, true, false); err != nil {
 			return 0, fmt.Errorf("pipelined tools/list verification: %w", err)
@@ -309,7 +345,7 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 	werr := reap(false, kbdbSessionEOFTimeout())
 	eofDur := time.Since(eofStart)
 	if werr != nil {
-		return eofDur, fmt.Errorf("process exited non-zero or timed out after EOF: %w", werr)
+		return eofDur, fmt.Errorf("process exited non-zero or timed out after EOF: %w stderr=%q", werr, stderrText(false))
 	}
 	if eofDur > kbdbSessionEOFTimeout() {
 		return eofDur, fmt.Errorf("EOF exit latency %v exceeded %v threshold", eofDur, kbdbSessionEOFTimeout())
@@ -528,6 +564,43 @@ func TestMCPStdioConformanceRunnerWithMockServer(t *testing.T) {
 	t.Setenv("GSD_TEST_SPAWN_ORPHAN", "1")
 	if _, err := RunKBDBDirectStdioConformance(ctx, exe, []string{"-test.run=^TestMCPStdioConformanceRunnerWithMockServer$"}, t.TempDir()); err == nil {
 		t.Fatal("expected conformance runner to fail when mock server leaves an orphaned descendant behind")
+	}
+}
+
+func TestKBDBStderrEOFMockServer(t *testing.T) {
+	if os.Getenv("GSD_TEST_KBDB_STDERR_EOF") != "1" {
+		t.Skip("mock subprocess helper")
+	}
+	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+		os.Exit(2)
+	}
+	_, _ = fmt.Fprintln(os.Stderr, "mock kbdb startup failure: diagnostic detail")
+	os.Exit(0)
+}
+
+func TestKBDBReportsStderrOnInitializeEOF(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_TEST_KBDB_STDERR_EOF", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err = runSingleKBDBSession(
+		ctx,
+		exe,
+		[]string{"-test.run=^TestKBDBStderrEOFMockServer$"},
+		t.TempDir(),
+		false,
+		nil,
+		nil,
+	)
+	if err == nil {
+		t.Fatal("expected initialize EOF error")
+	}
+	if !strings.Contains(err.Error(), `stderr="mock kbdb startup failure: diagnostic detail"`) {
+		t.Fatalf("initialize error did not include child stderr: %v", err)
 	}
 }
 
