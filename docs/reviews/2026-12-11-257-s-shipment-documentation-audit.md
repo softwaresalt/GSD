@@ -117,6 +117,19 @@ The prescribed targeted CLI suite passed, and
 `250.008-T` receipts bind the owned-path digest
 `12876b6c7ae24687a827c9b0adccbf1add27d0a5477bf87538fa1af64c2d42e0`.
 
+The operator-authorized `250.015-T` implementation at
+`fce1cb7e69a3f0071091f8d3505b18b803a6adda` closes the Windows ancestor-swap
+window in the installed and templated PowerShell launchers. Both paths now
+pin the complete ancestor chain, create one child segment at a time with
+`CreateDirectoryW`, inspect directory and non-reparse attributes directly on
+each pinned handle, retain mutation guards through Copilot execution, and
+dispose pins before reporting failures. The full containment contract passed
+five consecutive runs, the scoped lint result is zero issues, and the
+rubber-duck receipt records `P0=0 P1=0` for owned-path digest
+`cb1178a7c1abc17e469c5f5de68b25ef36df001e12496d23ff720c4c0fed1be1`. The
+pre-existing `.env.local` handle-hardening observation remains independently
+captured as out-of-scope follow-up `D77D4B00`.
+
 ## Task Evidence
 
 The implementation commits are historical source anchors. Review-fix commits
@@ -158,3 +171,4 @@ historical.
 | `250.012-T` | `12be970` | `e303f89c4d472680181ab68cd0990d641b483321` | `a2a07308f60dbe466224ac1991b66ad5cc8e8337e0c93a50b8de105057b893a2` |
 | `250.013-T` | `85ea0c9` | `a31b8fc2f814010d6316ab0e9370844996f6933e` | `08297c089df7b22486361928863fd6486bfac7d71b84b1c44f460c9d8f95db58` |
 | `250.014-T` | `f7433818a22f9f431292ebdbd4a1534756c6b37b` | `f7433818a22f9f431292ebdbd4a1534756c6b37b` | `10df0242bbc5bc6526f5854752429de2b1d5a1bd07d39106f17cab22331c8c02` |
+| `250.015-T` | `fce1cb7e69a3f0071091f8d3505b18b803a6adda` | `fce1cb7e69a3f0071091f8d3505b18b803a6adda` | `cb1178a7c1abc17e469c5f5de68b25ef36df001e12496d23ff720c4c0fed1be1` |
