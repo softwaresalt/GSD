@@ -424,8 +424,31 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 		if _, err := io.WriteString(stdin, initReq+initNotif+listReq); err != nil {
 			return 0, fmt.Errorf("write pipelined requests: %w", err)
 		}
-		line1, _, err := readLine(kbdbSessionReadTimeout())
+		line1, line1Bytes, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
+			if line1 == "" && errors.Is(err, io.EOF) {
+				exitedBeforeReap := false
+				select {
+				case <-waitDoneCh:
+					exitedBeforeReap = true
+				case <-time.After(100 * time.Millisecond):
+				}
+				_ = stdin.Close()
+				cleanupErr := reap(!exitedBeforeReap, kbdbSessionEOFTimeout())
+				stderr := stderrText(true)
+				exitErr := waitErr
+				if exitedBeforeReap && line1Bytes == 0 && stderrCapture.BytesSeen() == 0 &&
+					reapClean && (exitErr == nil || errors.As(exitErr, new(*exec.ExitError))) {
+					return 0, &kbdbImmediateInitializeEOFError{
+						exitErr: exitErr,
+						stderr:  stderr,
+					}
+				}
+				return 0, fmt.Errorf(
+					"pipelined initialize read: %w exit=%v stderr=%q cleanup=%v",
+					err, exitErr, stderr, cleanupErr,
+				)
+			}
 			return 0, fmt.Errorf("pipelined initialize read: %w stderr=%q", err, stderrText(true))
 		}
 		if err := verifyRPCResponse(line1, 1, false, false); err != nil {
@@ -827,6 +850,32 @@ func TestKBDBRetriesTransientZeroByteInitializeEOF(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("transient initialize EOF did not recover: %v", err)
+	}
+	assertKBDBInitializeEOFAttempts(t, counterPath, 2)
+}
+
+func TestKBDBRetriesTransientPipelinedZeroByteInitializeEOF(t *testing.T) {
+	counterPath := filepath.Join(t.TempDir(), "attempts")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_MODE", "transient")
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_COUNTER", counterPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err = runSingleKBDBSession(
+		ctx,
+		exe,
+		[]string{"-test.run=^TestKBDBInitializeEOFRetryMockServer$"},
+		t.TempDir(),
+		true,
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("transient pipelined initialize EOF did not recover: %v", err)
 	}
 	assertKBDBInitializeEOFAttempts(t, counterPath, 2)
 }
