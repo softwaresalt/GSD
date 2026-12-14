@@ -48,15 +48,21 @@ func (e *kbdbImmediateInitializeEOFError) Error() string {
 	return fmt.Sprintf("read initialize: %v exit=%v stderr=%q", io.EOF, e.exitErr, e.stderr)
 }
 
+func (e *kbdbImmediateInitializeEOFError) Unwrap() error {
+	return io.EOF
+}
+
 type boundedStderrCapture struct {
-	mu  sync.Mutex
-	buf []byte
+	mu        sync.Mutex
+	buf       []byte
+	bytesSeen int
 }
 
 func (c *boundedStderrCapture) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	c.bytesSeen += len(p)
 	c.buf = append(c.buf, p...)
 	if len(c.buf) > kbdbStderrCaptureLimit {
 		overflow := len(c.buf) - kbdbStderrCaptureLimit
@@ -70,6 +76,12 @@ func (c *boundedStderrCapture) String() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return strings.TrimSpace(string(c.buf))
+}
+
+func (c *boundedStderrCapture) BytesSeen() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.bytesSeen
 }
 
 func resolveKBDBBinary(workspaceDir string) (string, error) {
@@ -201,6 +213,8 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 		trackedDescendantsMu.Unlock()
 	}
 
+	// waitErr is published by closing waitDoneCh and must only be read after
+	// observing that close.
 	var waitErr error
 	waitDoneCh := make(chan struct{})
 	go func() {
@@ -210,11 +224,16 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 	}()
 	var reapOnce sync.Once
 	var reapErr error
+	reapClean := false
 	reap := func(killFirst bool, timeout time.Duration) error {
 		reapOnce.Do(func() {
 			sampleDescendants()
 			if killFirst && cmd.Process != nil {
-				_ = cmd.Process.Kill()
+				select {
+				case <-waitDoneCh:
+				default:
+					_ = cmd.Process.Kill()
+				}
 			}
 			select {
 			case <-waitDoneCh:
@@ -258,8 +277,9 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 				orphanHeld = true
 				_ = waitForMockProcessTreeExit(snapshot, 500*time.Millisecond)
 			}
+			reapClean = !orphanHeld && !errors.Is(reapErr, exec.ErrWaitDelay)
 			if activeCounter != nil {
-				if !orphanHeld && !errors.Is(reapErr, exec.ErrWaitDelay) {
+				if reapClean {
 					atomic.AddInt32(activeCounter, -1)
 				}
 			}
@@ -275,23 +295,24 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 	}()
 
 	reader := bufio.NewReader(stdout)
-	readLine := func(timeout time.Duration) (string, error) {
+	readLine := func(timeout time.Duration) (string, int, error) {
 		type res struct {
-			line string
-			err  error
+			line    string
+			rawSize int
+			err     error
 		}
 		ch := make(chan res, 1)
 		go func() {
 			s, rerr := reader.ReadString('\n')
-			ch <- res{line: strings.TrimSpace(s), err: rerr}
+			ch <- res{line: strings.TrimSpace(s), rawSize: len(s), err: rerr}
 		}()
 		select {
 		case r := <-ch:
-			return r.line, r.err
+			return r.line, r.rawSize, r.err
 		case <-time.After(timeout):
-			return "", errors.New("timeout waiting for MCP response line")
+			return "", 0, errors.New("timeout waiting for MCP response line")
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", 0, ctx.Err()
 		}
 	}
 
@@ -337,26 +358,30 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 		if _, err := io.WriteString(stdin, initReq); err != nil {
 			return 0, fmt.Errorf("write initialize: %w", err)
 		}
-		line1, err := readLine(kbdbSessionReadTimeout())
+		line1, line1Bytes, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
 			if line1 == "" && errors.Is(err, io.EOF) {
-				_ = stdin.Close()
 				exitedBeforeReap := false
 				select {
 				case <-waitDoneCh:
 					exitedBeforeReap = true
 				case <-time.After(100 * time.Millisecond):
 				}
-				exitErr := reap(!exitedBeforeReap, kbdbSessionEOFTimeout())
+				_ = stdin.Close()
+				cleanupErr := reap(!exitedBeforeReap, kbdbSessionEOFTimeout())
 				stderr := stderrText(true)
-				if exitedBeforeReap && stderr == "" &&
-					(exitErr == nil || errors.As(exitErr, new(*exec.ExitError))) {
+				exitErr := waitErr
+				if exitedBeforeReap && line1Bytes == 0 && stderrCapture.BytesSeen() == 0 &&
+					reapClean && (exitErr == nil || errors.As(exitErr, new(*exec.ExitError))) {
 					return 0, &kbdbImmediateInitializeEOFError{
 						exitErr: exitErr,
 						stderr:  stderr,
 					}
 				}
-				return 0, fmt.Errorf("read initialize: %w exit=%v stderr=%q", err, exitErr, stderr)
+				return 0, fmt.Errorf(
+					"read initialize: %w exit=%v stderr=%q cleanup=%v",
+					err, exitErr, stderr, cleanupErr,
+				)
 			}
 			return 0, fmt.Errorf("read initialize: %w stderr=%q", err, stderrText(true))
 		}
@@ -366,14 +391,14 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 		if _, err := io.WriteString(stdin, initNotif+listReq+statusReq); err != nil {
 			return 0, fmt.Errorf("write post-init requests: %w", err)
 		}
-		line2, err := readLine(kbdbSessionReadTimeout())
+		line2, _, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
 			return 0, fmt.Errorf("read tools/list: %w stderr=%q", err, stderrText(true))
 		}
 		if err := verifyRPCResponse(line2, 2, true, false); err != nil {
 			return 0, fmt.Errorf("tools/list verification: %w", err)
 		}
-		line3, err := readLine(kbdbSessionReadTimeout())
+		line3, _, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
 			return 0, fmt.Errorf("read get_status: %w stderr=%q", err, stderrText(true))
 		}
@@ -384,14 +409,14 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 		if _, err := io.WriteString(stdin, initReq+initNotif+listReq); err != nil {
 			return 0, fmt.Errorf("write pipelined requests: %w", err)
 		}
-		line1, err := readLine(kbdbSessionReadTimeout())
+		line1, _, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
 			return 0, fmt.Errorf("pipelined initialize read: %w stderr=%q", err, stderrText(true))
 		}
 		if err := verifyRPCResponse(line1, 1, false, false); err != nil {
 			return 0, fmt.Errorf("pipelined initialize verification: %w", err)
 		}
-		line2, err := readLine(kbdbSessionReadTimeout())
+		line2, _, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
 			return 0, fmt.Errorf("pipelined tools/list read: %w stderr=%q", err, stderrText(true))
 		}
@@ -674,6 +699,17 @@ func TestKBDBInitializeEOFRetryMockServer(t *testing.T) {
 	if counterPath == "" {
 		os.Exit(90)
 	}
+	mode = strings.TrimSpace(mode)
+	switch mode {
+	case "transient", "persistent", "stderr", "active":
+	default:
+		os.Exit(92)
+	}
+	reader := bufio.NewReader(os.Stdin)
+	initLine, err := reader.ReadString('\n')
+	if err != nil {
+		os.Exit(93)
+	}
 	attempt := 1
 	if raw, err := os.ReadFile(counterPath); err == nil {
 		previous, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
@@ -694,11 +730,21 @@ func TestKBDBInitializeEOFRetryMockServer(t *testing.T) {
 	case "stderr":
 		_, _ = fmt.Fprintln(os.Stderr, "mock initialize stderr")
 		os.Exit(0)
-	default:
-		os.Exit(92)
+	case "active":
+		_ = os.Stdout.Close()
+		_, _ = io.ReadAll(os.Stdin)
+		os.Exit(0)
 	}
 
-	sc := bufio.NewScanner(os.Stdin)
+	var initReq struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(initLine), &initReq); err != nil {
+		os.Exit(94)
+	}
+	fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"kbdb","version":"mock"}}}`+"\n", string(initReq.ID))
+
+	sc := bufio.NewScanner(reader)
 	for sc.Scan() {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
@@ -708,8 +754,6 @@ func TestKBDBInitializeEOFRetryMockServer(t *testing.T) {
 			continue
 		}
 		switch req.Method {
-		case "initialize":
-			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"kbdb","version":"mock"}}}`+"\n", string(req.ID))
 		case "tools/list":
 			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"get_status"}]}}`+"\n", string(req.ID))
 		case "tools/call":
@@ -768,6 +812,9 @@ func TestKBDBExhaustsZeroByteInitializeEOFRetries(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected persistent initialize EOF to fail")
 	}
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("initialize retry exhaustion did not preserve EOF: %v", err)
+	}
 	for _, diagnostic := range []string{"exit=", "stderr="} {
 		if !strings.Contains(err.Error(), diagnostic) {
 			t.Fatalf("initialize error missing %q diagnostic: %v", diagnostic, err)
@@ -803,6 +850,39 @@ func TestKBDBDoesNotRetryInitializeEOFWithStderr(t *testing.T) {
 		t.Fatalf("initialize error did not include child stderr: %v", err)
 	}
 	assertKBDBInitializeEOFAttempts(t, counterPath, 1)
+}
+
+func TestKBDBDoesNotRetryInitializeEOFForActiveProcess(t *testing.T) {
+	counterPath := filepath.Join(t.TempDir(), "attempts")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_MODE", "active")
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_COUNTER", counterPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var active int32
+
+	_, err = runSingleKBDBSession(
+		ctx,
+		exe,
+		[]string{"-test.run=^TestKBDBInitializeEOFRetryMockServer$"},
+		t.TempDir(),
+		false,
+		&active,
+		nil,
+	)
+	if err == nil {
+		t.Fatal("expected active-process initialize EOF to fail")
+	}
+	if !strings.Contains(err.Error(), "cleanup=") {
+		t.Fatalf("active-process initialize error missing cleanup diagnostic: %v", err)
+	}
+	assertKBDBInitializeEOFAttempts(t, counterPath, 1)
+	if active != 0 {
+		t.Fatalf("post-EOF active process count = %d, want 0", active)
+	}
 }
 
 func assertKBDBInitializeEOFAttempts(t *testing.T, counterPath string, want int) {
