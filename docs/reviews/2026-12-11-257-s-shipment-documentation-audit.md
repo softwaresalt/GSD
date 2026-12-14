@@ -3,8 +3,8 @@ title: "257-S Shipment Documentation Consistency Audit"
 schema_version: "1.0.0"
 shipment_id: "257-S"
 outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "3dc41563d9d7ed7ea37786f5d39f5976028ac896"
-last_code_affecting_head: "3dc41563d9d7ed7ea37786f5d39f5976028ac896"
+observed_revision: "ffabb308369db7f77970e35933edfb0b66afa211"
+last_code_affecting_head: "ffabb308369db7f77970e35933edfb0b66afa211"
 ---
 
 # 257-S Shipment Documentation Consistency Audit
@@ -12,7 +12,7 @@ last_code_affecting_head: "3dc41563d9d7ed7ea37786f5d39f5976028ac896"
 The audit covered the shipment-created or touched documentation, backlog,
 instruction, agent, skill, template, manifest, plan, review, and memory
 surfaces visible at observed revision
-`3dc41563d9d7ed7ea37786f5d39f5976028ac896`. Its immutable code subject is
+`ffabb308369db7f77970e35933edfb0b66afa211`. Its immutable code subject is
 the same revision.
 
 ## Outcome
@@ -144,6 +144,17 @@ issues. Refreshed `250.008-T` receipts bind the owned-path digest
 superseding the prior historical digest
 `12876b6c7ae24687a827c9b0adccbf1add27d0a5477bf87538fa1af64c2d42e0`.
 
+The bounded flat-leaf review of that amendment found and fixed an in-scope
+classification flaw: a parent-initiated stdin close could induce an active
+child's exit, and a nonzero child exit could mask incomplete orphan cleanup.
+At `ffabb308369db7f77970e35933edfb0b66afa211`, natural child exit is observed
+before any stdin shutdown, cleanup completion is tracked separately from the
+child wait error, retry eligibility uses raw stdout/stderr byte counts, and
+focused coverage proves the active-process path never retries. The reviewed
+task receipt now binds owned-path digest
+`62a3b4272357dd894a970368f9716a74152ad46eb06123120903c8c7241163ff`,
+superseding the interim `46fc885670...` amendment digest.
+
 ## Task Evidence
 
 The implementation commits are historical source anchors. Review-fix commits
@@ -178,7 +189,7 @@ historical.
 | `250.005-T` | `5178b6a` | `ca57fe75c350baebf9e6e14d7509f11493e8a9cb` | `fb7fbe529c5b9770218ef73c0468670fcd4bc77aeb1e66b87fbe714014bacec8` |
 | `250.006-T` | `929184f` | `70285d93e34d35816dbe2df5697240ca337c9d6a` | `fb7fbe529c5b9770218ef73c0468670fcd4bc77aeb1e66b87fbe714014bacec8` |
 | `250.007-T` | `64cf328` | `ea4c57a74977468b1c6080f86a9a0ad5a917960b` | `1ec65823fde175b668f390ea30ed2b51ecb20ef5b17788636116e1658d416c7c` |
-| `250.008-T` | `108e091` | `3dc41563d9d7ed7ea37786f5d39f5976028ac896` | `46fc8856704440b06d006d4e2ed48e63ab2c9215c0745e824ae725dc7d504e83` |
+| `250.008-T` | `108e091` | `ffabb308369db7f77970e35933edfb0b66afa211` | `62a3b4272357dd894a970368f9716a74152ad46eb06123120903c8c7241163ff` |
 | `250.009-T` | `ab9a9e1` | `bb955ad7f3ef4edacedfb801bc22c646bb92543c` | `0e4fb3a2a5c5ffd73c272eabdc91b346cb04a39c4ac1d0b55569cb138d5f16cf` |
 | `250.010-T` | `3f6d9d7` | `5b3c71a8dcb0c3e2fe54d2afe335d28fc464b413` | `f2b2b9af70c61fce2b37ca06be525d32b161fe9e184196a64bbb1d0dd3e2a4e3` |
 | `250.011-T` | `18ac830` | `09f9cbd7e15d3f461fff1b5e1df06cb8c266d383` | `129145ca0ffbcab369135d1efe956a33a45a8306f80a77fb545a832c40d0d533` |
