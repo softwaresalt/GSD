@@ -160,7 +160,7 @@ an immediate parent exit could precede the one-time descendant sample. At
 `3b50bba8a426dd72a40c3108eb8cb288c95ea9e5`, sampling begins when the child
 session starts and continues until `Wait` completes; cleanup joins that
 sampler before classifying the process tree, so retries cannot overlap a
-previous attempt's live descendant. The final task receipt binds owned-path
+previous attempt's live descendant. The task receipt at that stage binds owned-path
 digest `f4f0f783c82f196cfe214d7191c071fa9e4f88468906abdd611a5085b951ce07`,
 superseding `62a3b427235...`.
 
@@ -179,7 +179,9 @@ prescribed command
 passed, and `golangci-lint run --new-from-rev main` reported zero issues.
 The refreshed session-local `250.008-T` task and rubber-duck receipts bind
 owned-path digest
-`2ec382e72bf6c82587b295cbcf96f4e0ddcfd674e68147d4c05ceb4b46e064bb` with
+`2ec382e72bf6c82587b295cbcf96f4e0ddcfd674e68147d4c05ceb4b46e064bb`,
+superseding
+`f4f0f783c82f196cfe214d7191c071fa9e4f88468906abdd611a5085b951ce07`, with
 `P0=0 P1=0`. OS-backed process-tree containment beyond this retry boundary
 remains the separately active P-021 C2 follow-up `85CB1FBE`.
 
