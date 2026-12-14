@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,15 @@ type KBDBConformanceReport struct {
 }
 
 const kbdbStderrCaptureLimit = 4096
+
+type kbdbImmediateInitializeEOFError struct {
+	exitErr error
+	stderr  string
+}
+
+func (e *kbdbImmediateInitializeEOFError) Error() string {
+	return fmt.Sprintf("read initialize: %v exit=%v stderr=%q", io.EOF, e.exitErr, e.stderr)
+}
 
 type boundedStderrCapture struct {
 	mu  sync.Mutex
@@ -86,6 +96,35 @@ func resolveKBDBBinary(workspaceDir string) (string, error) {
 }
 
 func runSingleKBDBSession(ctx context.Context, binPath string, args []string, workspaceDir string, pipelined bool, activeCounter *int32, peakCounter *int32) (time.Duration, error) {
+	var lastErr error
+	backoffs := []time.Duration{250 * time.Millisecond, 500 * time.Millisecond}
+	for attempt := 0; attempt <= len(backoffs); attempt++ {
+		dur, err := runSingleKBDBSessionAttempt(ctx, binPath, args, workspaceDir, pipelined, activeCounter, peakCounter)
+		if err == nil {
+			return dur, nil
+		}
+		var immediateEOF *kbdbImmediateInitializeEOFError
+		if !errors.As(err, &immediateEOF) {
+			return dur, err
+		}
+		lastErr = err
+		if attempt == len(backoffs) {
+			break
+		}
+		timer := time.NewTimer(backoffs[attempt])
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return 0, ctx.Err()
+		}
+	}
+	return 0, lastErr
+}
+
+func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []string, workspaceDir string, pipelined bool, activeCounter *int32, peakCounter *int32) (time.Duration, error) {
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Dir = workspaceDir
 	cmd.WaitDelay = 500 * time.Millisecond
@@ -162,11 +201,12 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 		trackedDescendantsMu.Unlock()
 	}
 
-	waitCh := make(chan error, 1)
+	var waitErr error
+	waitDoneCh := make(chan struct{})
 	go func() {
-		err := cmd.Wait()
+		waitErr = cmd.Wait()
 		waitDone.Store(true)
-		waitCh <- err
+		close(waitDoneCh)
 	}()
 	var reapOnce sync.Once
 	var reapErr error
@@ -177,12 +217,14 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 				_ = cmd.Process.Kill()
 			}
 			select {
-			case reapErr = <-waitCh:
+			case <-waitDoneCh:
+				reapErr = waitErr
 			case <-time.After(timeout):
 				if cmd.Process != nil {
 					_ = cmd.Process.Kill()
 				}
-				reapErr = <-waitCh
+				<-waitDoneCh
+				reapErr = waitErr
 				if reapErr == nil {
 					reapErr = errors.New("process did not exit within timeout")
 				}
@@ -297,6 +339,25 @@ func runSingleKBDBSession(ctx context.Context, binPath string, args []string, wo
 		}
 		line1, err := readLine(kbdbSessionReadTimeout())
 		if err != nil {
+			if line1 == "" && errors.Is(err, io.EOF) {
+				_ = stdin.Close()
+				exitedBeforeReap := false
+				select {
+				case <-waitDoneCh:
+					exitedBeforeReap = true
+				case <-time.After(100 * time.Millisecond):
+				}
+				exitErr := reap(!exitedBeforeReap, kbdbSessionEOFTimeout())
+				stderr := stderrText(true)
+				if exitedBeforeReap && stderr == "" &&
+					(exitErr == nil || errors.As(exitErr, new(*exec.ExitError))) {
+					return 0, &kbdbImmediateInitializeEOFError{
+						exitErr: exitErr,
+						stderr:  stderr,
+					}
+				}
+				return 0, fmt.Errorf("read initialize: %w exit=%v stderr=%q", err, exitErr, stderr)
+			}
 			return 0, fmt.Errorf("read initialize: %w stderr=%q", err, stderrText(true))
 		}
 		if err := verifyRPCResponse(line1, 1, false, false); err != nil {
@@ -601,6 +662,161 @@ func TestKBDBReportsStderrOnInitializeEOF(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `stderr="mock kbdb startup failure: diagnostic detail"`) {
 		t.Fatalf("initialize error did not include child stderr: %v", err)
+	}
+}
+
+func TestKBDBInitializeEOFRetryMockServer(t *testing.T) {
+	mode := os.Getenv("GSD_TEST_KBDB_INIT_EOF_MODE")
+	if mode == "" {
+		t.Skip("mock subprocess helper")
+	}
+	counterPath := os.Getenv("GSD_TEST_KBDB_INIT_EOF_COUNTER")
+	if counterPath == "" {
+		os.Exit(90)
+	}
+	attempt := 1
+	if raw, err := os.ReadFile(counterPath); err == nil {
+		previous, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if parseErr == nil {
+			attempt = previous + 1
+		}
+	}
+	if err := os.WriteFile(counterPath, []byte(strconv.Itoa(attempt)), 0o600); err != nil {
+		os.Exit(91)
+	}
+	switch mode {
+	case "transient":
+		if attempt == 1 {
+			os.Exit(0)
+		}
+	case "persistent":
+		os.Exit(0)
+	case "stderr":
+		_, _ = fmt.Fprintln(os.Stderr, "mock initialize stderr")
+		os.Exit(0)
+	default:
+		os.Exit(92)
+	}
+
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"kbdb","version":"mock"}}}`+"\n", string(req.ID))
+		case "tools/list":
+			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"get_status"}]}}`+"\n", string(req.ID))
+		case "tools/call":
+			fmt.Printf(`{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}`+"\n", string(req.ID))
+		}
+	}
+	os.Exit(0)
+}
+
+func TestKBDBRetriesTransientZeroByteInitializeEOF(t *testing.T) {
+	counterPath := filepath.Join(t.TempDir(), "attempts")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_MODE", "transient")
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_COUNTER", counterPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err = runSingleKBDBSession(
+		ctx,
+		exe,
+		[]string{"-test.run=^TestKBDBInitializeEOFRetryMockServer$"},
+		t.TempDir(),
+		false,
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("transient initialize EOF did not recover: %v", err)
+	}
+	assertKBDBInitializeEOFAttempts(t, counterPath, 2)
+}
+
+func TestKBDBExhaustsZeroByteInitializeEOFRetries(t *testing.T) {
+	counterPath := filepath.Join(t.TempDir(), "attempts")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_MODE", "persistent")
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_COUNTER", counterPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err = runSingleKBDBSession(
+		ctx,
+		exe,
+		[]string{"-test.run=^TestKBDBInitializeEOFRetryMockServer$"},
+		t.TempDir(),
+		false,
+		nil,
+		nil,
+	)
+	if err == nil {
+		t.Fatal("expected persistent initialize EOF to fail")
+	}
+	for _, diagnostic := range []string{"exit=", "stderr="} {
+		if !strings.Contains(err.Error(), diagnostic) {
+			t.Fatalf("initialize error missing %q diagnostic: %v", diagnostic, err)
+		}
+	}
+	assertKBDBInitializeEOFAttempts(t, counterPath, 3)
+}
+
+func TestKBDBDoesNotRetryInitializeEOFWithStderr(t *testing.T) {
+	counterPath := filepath.Join(t.TempDir(), "attempts")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_MODE", "stderr")
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_COUNTER", counterPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err = runSingleKBDBSession(
+		ctx,
+		exe,
+		[]string{"-test.run=^TestKBDBInitializeEOFRetryMockServer$"},
+		t.TempDir(),
+		false,
+		nil,
+		nil,
+	)
+	if err == nil {
+		t.Fatal("expected initialize EOF with stderr to fail")
+	}
+	if !strings.Contains(err.Error(), `stderr="mock initialize stderr"`) {
+		t.Fatalf("initialize error did not include child stderr: %v", err)
+	}
+	assertKBDBInitializeEOFAttempts(t, counterPath, 1)
+}
+
+func assertKBDBInitializeEOFAttempts(t *testing.T, counterPath string, want int) {
+	t.Helper()
+	raw, err := os.ReadFile(counterPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("initialize attempts = %d, want %d", got, want)
 	}
 }
 
