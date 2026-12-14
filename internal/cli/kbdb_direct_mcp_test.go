@@ -222,6 +222,20 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 		waitDone.Store(true)
 		close(waitDoneCh)
 	}()
+	descendantSamplingDone := make(chan struct{})
+	go func() {
+		defer close(descendantSamplingDone)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			sampleDescendants()
+			select {
+			case <-waitDoneCh:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	var reapOnce sync.Once
 	var reapErr error
 	reapClean := false
@@ -249,6 +263,7 @@ func runSingleKBDBSessionAttempt(ctx context.Context, binPath string, args []str
 				}
 			}
 			// Verify no orphaned descendant continues holding the session's stderr pipe open after exit.
+			<-descendantSamplingDone
 			orphanHeld := false
 			select {
 			case <-stderrEOF:
@@ -691,6 +706,10 @@ func TestKBDBReportsStderrOnInitializeEOF(t *testing.T) {
 }
 
 func TestKBDBInitializeEOFRetryMockServer(t *testing.T) {
+	if os.Getenv("GSD_TEST_KBDB_INIT_EOF_ORPHAN_CHILD") == "1" {
+		time.Sleep(5 * time.Second)
+		os.Exit(0)
+	}
 	mode := os.Getenv("GSD_TEST_KBDB_INIT_EOF_MODE")
 	if mode == "" {
 		t.Skip("mock subprocess helper")
@@ -701,7 +720,7 @@ func TestKBDBInitializeEOFRetryMockServer(t *testing.T) {
 	}
 	mode = strings.TrimSpace(mode)
 	switch mode {
-	case "transient", "persistent", "stderr", "active":
+	case "transient", "persistent", "stderr", "active", "orphan":
 	default:
 		os.Exit(92)
 	}
@@ -733,6 +752,29 @@ func TestKBDBInitializeEOFRetryMockServer(t *testing.T) {
 	case "active":
 		_ = os.Stdout.Close()
 		_, _ = io.ReadAll(os.Stdin)
+		os.Exit(0)
+	case "orphan":
+		exe, err := os.Executable()
+		if err != nil {
+			os.Exit(95)
+		}
+		child := exec.Command(exe, "-test.run=^TestKBDBInitializeEOFRetryMockServer$")
+		child.Env = append(
+			os.Environ(),
+			"GSD_TEST_KBDB_INIT_EOF_ORPHAN_CHILD=1",
+		)
+		child.Stdin = nil
+		child.Stdout = nil
+		child.Stderr = nil
+		if err := child.Start(); err != nil {
+			os.Exit(96)
+		}
+		if pidPath := os.Getenv("GSD_TEST_KBDB_INIT_EOF_ORPHAN_PID"); pidPath != "" {
+			if err := os.WriteFile(pidPath, []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
+				_ = child.Process.Kill()
+				os.Exit(97)
+			}
+		}
 		os.Exit(0)
 	}
 
@@ -882,6 +924,46 @@ func TestKBDBDoesNotRetryInitializeEOFForActiveProcess(t *testing.T) {
 	assertKBDBInitializeEOFAttempts(t, counterPath, 1)
 	if active != 0 {
 		t.Fatalf("post-EOF active process count = %d, want 0", active)
+	}
+}
+
+func TestKBDBDoesNotRetryInitializeEOFWithLiveDescendant(t *testing.T) {
+	tempDir := t.TempDir()
+	counterPath := filepath.Join(tempDir, "attempts")
+	pidPath := filepath.Join(tempDir, "orphan.pid")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_MODE", "orphan")
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_COUNTER", counterPath)
+	t.Setenv("GSD_TEST_KBDB_INIT_EOF_ORPHAN_PID", pidPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err = runSingleKBDBSession(
+		ctx,
+		exe,
+		[]string{"-test.run=^TestKBDBInitializeEOFRetryMockServer$"},
+		tempDir,
+		false,
+		nil,
+		nil,
+	)
+	if err == nil {
+		t.Fatal("expected initialize EOF with live descendant to fail")
+	}
+	assertKBDBInitializeEOFAttempts(t, counterPath, 1)
+	raw, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alive := waitForMockProcessTreeExit(map[int]bool{pid: true}, time.Second); len(alive) != 0 {
+		t.Fatalf("initialize EOF retry left descendant alive: %v", alive)
 	}
 }
 
