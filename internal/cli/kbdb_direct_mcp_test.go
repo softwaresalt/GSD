@@ -1057,6 +1057,8 @@ func TestKBDBDirectMCPStdioConformance(t *testing.T) {
 		t.Fatalf("spike artifact %s does not record verdict: DIRECT_NATIVE_READY", spikeDoc)
 	}
 
+	// Keep the Stage artifact check unconditional while requiring explicit opt-in
+	// for the workspace binary probe that depends on a live kbdb runtime.
 	if os.Getenv("GSD_REQUIRE_REAL_KBDB") != "1" {
 		t.Skip("live workspace kbdb.exe conformance probe requires GSD_REQUIRE_REAL_KBDB=1 (covered by TestMCPStdioConformanceRunnerWithMockServer in default go test ./...)")
 	}
