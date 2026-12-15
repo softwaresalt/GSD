@@ -1428,9 +1428,15 @@ func adversarialDepthSectionErrors(raw []byte, heading string) []string {
 		regexp.MustCompile(`\b(?:may|can|must|should)\s+(?:recursively\s+)?(?:delegate|spawn\s+(?:an?\s+)?non-leaf|spawn\s+adversarial review)\b`),
 		regexp.MustCompile(`\bdispatch\s+(?:any|all|non-leaf)\b`),
 	}
-	for _, contradiction := range contradictions {
-		if contradiction.MatchString(normalized) {
-			errs = append(errs, fmt.Sprintf("section %q contains contradictory anti-recursion language %q", heading, contradiction.FindString(normalized)))
+	negatedPermission := regexp.MustCompile(
+		`\b(?:(?:do|does|did|must|should|shall|can|will)\s+not|cannot|can't|never)\s+(?:\w+\s+){0,3}(?:allow|permit|support)\b|\bnot\s+(?:explicitly\s+)?(?:allowed|permitted|supported|optional)\b(?:\s+(?:or|and)\s+(?:allowed|permitted|supported)){0,2}`,
+	)
+	for _, sentence := range sentences {
+		positiveText := negatedPermission.ReplaceAllString(sentence, " ")
+		for _, contradiction := range contradictions {
+			if contradiction.MatchString(positiveText) {
+				errs = append(errs, fmt.Sprintf("section %q contains contradictory anti-recursion language %q", heading, contradiction.FindString(positiveText)))
+			}
 		}
 	}
 	return errs
@@ -2871,6 +2877,9 @@ func VerifyWorkspaceMapContext(
 			"errors": surfErrs,
 		}
 		engineCheck, engineWarnings := checkBacklogitEngineCompatibilityContext(ctx, wsAbs)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		targetedChecks["backlogit_engine_compatibility"] = engineCheck
 		warnings = append(warnings, engineWarnings...)
 	}
@@ -3074,7 +3083,7 @@ func checkBacklogitEngineCompatibilityContext(
 	if !found {
 		return map[string]any{"ok": true, "probed": false, "status": "binary_not_installed"}, nil
 	}
-	ver, commit, _, err := gates.ProbeBacklogitVersionFunc(bin, 30*time.Second)
+	ver, commit, _, err := probeBacklogitVersionForVerificationContext(ctx, bin, 30*time.Second)
 	if err != nil {
 		return map[string]any{"ok": true, "probed": false, "status": "probe_failed", "error": err.Error()}, nil
 	}
@@ -3097,6 +3106,55 @@ func checkBacklogitEngineCompatibilityContext(
 		})
 	}
 	return check, warns
+}
+
+func probeBacklogitVersionForVerificationContext(
+	parent context.Context,
+	binaryPath string,
+	timeout time.Duration,
+) (version, commit string, latency time.Duration, err error) {
+	if reflect.ValueOf(gates.ProbeBacklogitVersionFunc).Pointer() !=
+		reflect.ValueOf(gates.ProbeBacklogitVersionCLI).Pointer() {
+		return gates.ProbeBacklogitVersionFunc(binaryPath, timeout)
+	}
+	if strings.TrimSpace(binaryPath) == "" {
+		return "", "", 0, errors.New("backlogit binary path is empty")
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binaryPath, "version", "--no-update-check", "--format", "json")
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Env = gates.SanitizedRuntimeProbeEnvironment()
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	start := time.Now()
+	runErr := cmd.Run()
+	latency = time.Since(start)
+	if runErr != nil {
+		if parent.Err() != nil {
+			return "", "", latency, fmt.Errorf("backlogit version probe canceled: %w", parent.Err())
+		}
+		if ctx.Err() != nil {
+			return "", "", latency, fmt.Errorf("backlogit version probe timed out after %s: %w", timeout, ctx.Err())
+		}
+		return "", "", latency, fmt.Errorf("backlogit version probe failed: %w", runErr)
+	}
+	var payload struct {
+		Version string `json:"version"`
+		Current string `json:"current"`
+		Commit  string `json:"commit"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
+		return "", "", latency, fmt.Errorf("backlogit version probe returned invalid JSON: %w", err)
+	}
+	version = strings.TrimSpace(payload.Version)
+	if version == "" {
+		version = strings.TrimSpace(payload.Current)
+	}
+	if version == "" {
+		return "", "", latency, errors.New("backlogit version probe reported no version")
+	}
+	return version, strings.TrimSpace(payload.Commit), latency, nil
 }
 
 // VerifyWorkspace runs VerifyWorkspaceMap and returns a structured VerifyReport.

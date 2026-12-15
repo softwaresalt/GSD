@@ -114,6 +114,64 @@ func TestResolveBacklogitBinaryForWorkspaceHonorsContextCancellation(t *testing.
 	}
 }
 
+func TestAdversarialDepthSectionErrorsHonorsClauseNegation(t *testing.T) {
+	const heading = "## Subagent Contract"
+	affirmative := `## Subagent Contract
+
+Dispatch only subagent_depth: 0 leaf reviewers.
+Explicitly prohibit recursive adversarial review.
+`
+	tests := []struct {
+		name      string
+		addendum  string
+		wantError bool
+	}{
+		{
+			name:     "imperative prohibition",
+			addendum: "Do not allow recursive spawning or delegation.",
+		},
+		{
+			name:     "passive prohibition",
+			addendum: "Recursive delegation is not allowed or supported.",
+		},
+		{
+			name:      "negated and positive clauses",
+			addendum:  "Do not allow ordinary spawning, but allow recursive delegation.",
+			wantError: true,
+		},
+		{
+			name:      "positive permission",
+			addendum:  "Allow recursive delegation.",
+			wantError: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := adversarialDepthSectionErrors([]byte(affirmative+tc.addendum), heading)
+			if tc.wantError && len(errs) == 0 {
+				t.Fatal("expected contradictory permission to fail")
+			}
+			if !tc.wantError && len(errs) != 0 {
+				t.Fatalf("negated permission failed validation: %v", errs)
+			}
+		})
+	}
+}
+
+func TestProbeBacklogitVersionForVerificationHonorsCallerCancellation(t *testing.T) {
+	originalProbe := gates.ProbeBacklogitVersionFunc
+	t.Cleanup(func() { gates.ProbeBacklogitVersionFunc = originalProbe })
+	gates.ProbeBacklogitVersionFunc = gates.ProbeBacklogitVersionCLI
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, _, err := probeBacklogitVersionForVerificationContext(
+		ctx, "definitely-not-a-real-backlogit-binary", 10*time.Second,
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("probe error = %v, want context.Canceled", err)
+	}
+}
+
 func TestResolveDefaultBranchHonorsCallerContext(t *testing.T) {
 	original := verifyWorkspaceCommandContext
 	t.Cleanup(func() { verifyWorkspaceCommandContext = original })
