@@ -1057,12 +1057,13 @@ func TestKBDBDirectMCPStdioConformance(t *testing.T) {
 		t.Fatalf("spike artifact %s does not record verdict: DIRECT_NATIVE_READY", spikeDoc)
 	}
 
+	if os.Getenv("GSD_REQUIRE_REAL_KBDB") != "1" {
+		t.Skip("live workspace kbdb.exe conformance probe requires GSD_REQUIRE_REAL_KBDB=1 (covered by TestMCPStdioConformanceRunnerWithMockServer in default go test ./...)")
+	}
+
 	kbdbBin, err := resolveKBDBBinary(wsRoot)
 	if err != nil {
-		if os.Getenv("GSD_REQUIRE_REAL_KBDB") == "1" {
-			t.Fatalf("KBDB_BINARY_UNAVAILABLE: real kbdb binary required when GSD_REQUIRE_REAL_KBDB=1: %v", err)
-		}
-		t.Skip("real kbdb binary not installed on this runner; skipping real-binary probe (covered by TestMCPStdioConformanceRunnerWithMockServer)")
+		t.Fatalf("KBDB_BINARY_UNAVAILABLE: real kbdb binary required when GSD_REQUIRE_REAL_KBDB=1: %v", err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), kbdbConformanceSuiteTimeout())
