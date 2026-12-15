@@ -3,8 +3,8 @@ title: "257-S Shipment Documentation Consistency Audit"
 schema_version: "1.0.0"
 shipment_id: "257-S"
 outcome: "AUDIT_FOLLOWUPS"
-observed_revision: "1a23fd4eb9c195696fb67f9626f914187d7d8b08"
-last_code_affecting_head: "1a23fd4eb9c195696fb67f9626f914187d7d8b08"
+observed_revision: "00fd2bd1b16cd3ac6cfe5117f40eab9b21f41523"
+last_code_affecting_head: "00fd2bd1b16cd3ac6cfe5117f40eab9b21f41523"
 ---
 
 # 257-S Shipment Documentation Consistency Audit
@@ -12,7 +12,7 @@ last_code_affecting_head: "1a23fd4eb9c195696fb67f9626f914187d7d8b08"
 The audit covered the shipment-created or touched documentation, backlog,
 instruction, agent, skill, template, manifest, plan, review, and memory
 surfaces visible at observed revision
-`1a23fd4eb9c195696fb67f9626f914187d7d8b08`. Its immutable code subject is
+`00fd2bd1b16cd3ac6cfe5117f40eab9b21f41523`. Its immutable code subject is
 the same revision.
 
 ## Outcome
@@ -218,14 +218,16 @@ The complete `internal/preprci` suite then passed, the selective task receipt
 passed after clearing the inherited `BACKLOGIT_WORKSPACE_DIR`, and scoped lint
 reported zero issues. The bounded post-review fix at
 `1a23fd4eb9c195696fb67f9626f914187d7d8b08` added platform-appropriate
-case-insensitive matching for configured roots on Windows and proved the
-regression with an upper-case directory fixture. The refreshed task and
+case-insensitive matching for configured roots on Windows. The subsequent
+review fix at `00fd2bd1b16cd3ac6cfe5117f40eab9b21f41523` replaced byte
+lower-casing with segment-boundary `EqualFold` comparison and added ASCII
+and Unicode case-equivalent fixtures. The refreshed task and
 rubber-duck receipts bind owned-path digest
-`3ba3eb90eb17b6d94a3527cd86107e1ba09dba93ac8c7490295d7a8bda42197e` with
+`690d29db35878696daf0eb79adefc0bb4ed052be87d37bfdbe0359ad736fbc67` with
 `P0=0 P1=0`.
 
 The bounded documentation delta re-audit at observed revision
-`ff25df250da24b2cba876ecdbb4e7b20870ca830` checked the task archive, shipment,
+`1aed7e6bb5a1f376f0434431091737cb68bebb55` checked the task archive, shipment,
 stash, Stage-plan amendment, audit record, and one-hop schema/caller evidence.
 It retained `AUDIT_FOLLOWUPS`: end-to-end `excluded_roots` schema and snapshot
 propagation need the separately captured C2 expansion `E980C23D`, while the
@@ -276,4 +278,4 @@ historical.
 | `250.013-T` | `85ea0c9` | `a31b8fc2f814010d6316ab0e9370844996f6933e` | `08297c089df7b22486361928863fd6486bfac7d71b84b1c44f460c9d8f95db58` |
 | `250.014-T` | `f7433818a22f9f431292ebdbd4a1534756c6b37b` | `f7433818a22f9f431292ebdbd4a1534756c6b37b` | `10df0242bbc5bc6526f5854752429de2b1d5a1bd07d39106f17cab22331c8c02` |
 | `250.015-T` | `fce1cb7e69a3f0071091f8d3505b18b803a6adda` | `fce1cb7e69a3f0071091f8d3505b18b803a6adda` | `cb1178a7c1abc17e469c5f5de68b25ef36df001e12496d23ff720c4c0fed1be1` |
-| `250.016-T` | `e273cd0940ffb49257c50d425b2344c21b3ad8d0` | `1a23fd4eb9c195696fb67f9626f914187d7d8b08` | `3ba3eb90eb17b6d94a3527cd86107e1ba09dba93ac8c7490295d7a8bda42197e` |
+| `250.016-T` | `e273cd0940ffb49257c50d425b2344c21b3ad8d0` | `00fd2bd1b16cd3ac6cfe5117f40eab9b21f41523` | `690d29db35878696daf0eb79adefc0bb4ed052be87d37bfdbe0359ad736fbc67` |
