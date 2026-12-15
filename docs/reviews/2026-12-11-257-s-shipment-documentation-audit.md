@@ -229,6 +229,12 @@ rubber-duck receipts bind owned-path digest
 `9f13b714faf7ae2bda3edd086f0e0da55b1191188fcb9040d82438c2c2092b40` with
 `P0=0 P1=0`.
 
+The operator explicitly approved P-021 C4 disposition `ACCEPT_RESIDUAL` for
+the excluded Windows junction `os.SameFile` aliasing edge case in
+`internal/preprci/substrate.go` (`250.016-T`). This bounded residual risk is
+accepted as a follow-up boundary, with no further code changes authorized for
+shipment `257-S`.
+
 The bounded documentation delta re-audit at observed revision
 `1aed7e6bb5a1f376f0434431091737cb68bebb55` checked the task archive, shipment,
 stash, Stage-plan amendment, audit record, and one-hop schema/caller evidence.
