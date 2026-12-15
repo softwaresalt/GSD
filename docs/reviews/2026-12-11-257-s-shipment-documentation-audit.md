@@ -231,7 +231,9 @@ rubber-duck receipts bind owned-path digest
 
 The operator explicitly approved P-021 C4 disposition `ACCEPT_RESIDUAL` for
 the excluded Windows junction `os.SameFile` aliasing edge case in
-`internal/preprci/substrate.go` (`250.016-T`). This bounded residual risk is
+`internal/preprci/substrate.go` (`250.016-T`). The active Ship session records
+the disposition on 2026-12-14 UTC, with independently persisted follow-up
+boundary `F6E3F216`. This bounded residual risk is
 accepted as a follow-up boundary, with no further code changes authorized for
 shipment `257-S`.
 
@@ -244,6 +246,20 @@ U15/U16 planning-data reconciliation is captured as `E961015F`. The new
 captures were persisted and re-read before this record was amended, and no
 in-scope P0/P1 evidence inconsistency remained after the bounded Windows
 case-matching fix.
+
+The Phase 1 hosted Linux run at
+`5ddc75323fa1455af2ccfcb13e85df0975cbe3e6` exposed a scheduler-sensitive
+in-scope failure in the `250.008-T` KBDB EOF fixture. The bounded P-021 C1 fix
+at `a994e4ac1852c43c6af9409d5a4f4e3775b94a04` owns the stdout pipe separately
+from `cmd.Wait` and synchronizes descendant observation through an explicit
+fixture handshake. The targeted regression set passed ten consecutive runs,
+scoped lint reported zero issues, and the post-fix flat-leaf delta review
+reported no P0/P1 findings. This delta remains inside
+`internal/cli/kbdb_direct_mcp_test.go`, one of `250.008-T`'s declared owned
+paths. The candidate closure artifacts for this delta were re-audited as a
+bounded set: the revised observed code head, close evidence, closure record,
+source-stash disposition, and existing follow-up IDs remain mutually
+consistent; the outcome remains `AUDIT_FOLLOWUPS`.
 
 ## Task Evidence
 
