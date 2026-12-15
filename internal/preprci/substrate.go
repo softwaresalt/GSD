@@ -1136,11 +1136,20 @@ func DiscoverAdapterTargetsWithConfig(workspace string, adapters []Adapter, cfg 
 }
 
 func adapterRootExcluded(relSlash, root string) bool {
-	if runtime.GOOS == "windows" {
-		relSlash = strings.ToLower(relSlash)
-		root = strings.ToLower(root)
+	if runtime.GOOS != "windows" {
+		return relSlash == root || strings.HasPrefix(relSlash, root+"/")
 	}
-	return relSlash == root || strings.HasPrefix(relSlash, root+"/")
+	relParts := strings.Split(relSlash, "/")
+	rootParts := strings.Split(root, "/")
+	if len(relParts) < len(rootParts) {
+		return false
+	}
+	for i, part := range rootParts {
+		if !strings.EqualFold(part, relParts[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func ValidateTarNoLinks(tarPath string) error {

@@ -87,12 +87,15 @@ func TestDiscoverAdapterTargetsSkipsDefaultNonDotRoots(t *testing.T) {
 
 func TestDiscoverAdapterTargetsHonorsConfiguredExcludedRoots(t *testing.T) {
 	ws := t.TempDir()
-	writePrePRFixture(t, ws, ".gsd/config.yaml", "workflow:\n  pre_pr:\n    excluded_roots:\n      - scratch_out\n")
+	writePrePRFixture(t, ws, ".gsd/config.yaml", "workflow:\n  pre_pr:\n    excluded_roots:\n      - scratch_out\n      - ς\n")
 	excludedRoot := "scratch_out"
+	unicodeExcludedRoot := "ς"
 	if runtime.GOOS == "windows" {
 		excludedRoot = strings.ToUpper(excludedRoot)
+		unicodeExcludedRoot = "Σ"
 	}
 	writePrePRFixture(t, ws, excludedRoot+"/generated/go.mod", "fixture")
+	writePrePRFixture(t, ws, unicodeExcludedRoot+"/generated/go.mod", "fixture")
 	writePrePRFixture(t, ws, "legitimate/go.mod", "fixture")
 
 	targets, err := DiscoverAdapterTargets(ws, []Adapter{fakeAdapter{id: "golang"}})
