@@ -1084,9 +1084,19 @@ func DiscoverAdapterTargetsWithConfig(workspace string, adapters []Adapter, cfg 
 	for _, adapter := range adapters {
 		registered[adapter.ID()] = adapter
 	}
-	excludedRoots := make(map[string]bool, len(DefaultExcludedRoots())+len(cfg.ExcludedRoots))
+	excludedRoots := make([]adapterExcludedRoot, 0, len(DefaultExcludedRoots())+len(cfg.ExcludedRoots))
 	for _, root := range append(DefaultExcludedRoots(), cfg.ExcludedRoots...) {
-		excludedRoots[filepath.ToSlash(filepath.Clean(strings.TrimSpace(root)))] = true
+		relSlash := filepath.ToSlash(filepath.Clean(strings.TrimSpace(root)))
+		if relSlash == "." || !filepath.IsLocal(relSlash) {
+			continue
+		}
+		excluded := adapterExcludedRoot{relSlash: relSlash}
+		if runtime.GOOS == "windows" {
+			if info, err := os.Stat(filepath.Join(workspace, filepath.FromSlash(relSlash))); err == nil && info.IsDir() {
+				excluded.info = info
+			}
+		}
+		excludedRoots = append(excludedRoots, excluded)
 	}
 	targets := make([]AdapterTarget, 0)
 	err := filepath.WalkDir(workspace, func(p string, d fs.DirEntry, err error) error {
@@ -1105,8 +1115,8 @@ func DiscoverAdapterTargetsWithConfig(workspace string, adapters []Adapter, cfg 
 					return filepath.SkipDir
 				}
 			}
-			for root := range excludedRoots {
-				if adapterRootExcluded(relSlash, root) {
+			for _, root := range excludedRoots {
+				if adapterRootExcluded(relSlash, d, root) {
 					return filepath.SkipDir
 				}
 			}
@@ -1135,21 +1145,23 @@ func DiscoverAdapterTargetsWithConfig(workspace string, adapters []Adapter, cfg 
 	return targets, err
 }
 
-func adapterRootExcluded(relSlash, root string) bool {
-	if runtime.GOOS != "windows" {
-		return relSlash == root || strings.HasPrefix(relSlash, root+"/")
+type adapterExcludedRoot struct {
+	relSlash string
+	info     fs.FileInfo
+}
+
+func adapterRootExcluded(relSlash string, dir fs.DirEntry, root adapterExcludedRoot) bool {
+	if relSlash == root.relSlash || strings.HasPrefix(relSlash, root.relSlash+"/") {
+		return true
 	}
-	relParts := strings.Split(relSlash, "/")
-	rootParts := strings.Split(root, "/")
-	if len(relParts) < len(rootParts) {
+	if root.info == nil {
 		return false
 	}
-	for i, part := range rootParts {
-		if !strings.EqualFold(part, relParts[i]) {
-			return false
-		}
+	info, err := dir.Info()
+	if err != nil {
+		return false
 	}
-	return true
+	return os.SameFile(info, root.info)
 }
 
 func ValidateTarNoLinks(tarPath string) error {

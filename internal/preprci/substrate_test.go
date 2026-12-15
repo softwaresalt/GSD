@@ -87,15 +87,13 @@ func TestDiscoverAdapterTargetsSkipsDefaultNonDotRoots(t *testing.T) {
 
 func TestDiscoverAdapterTargetsHonorsConfiguredExcludedRoots(t *testing.T) {
 	ws := t.TempDir()
-	writePrePRFixture(t, ws, ".gsd/config.yaml", "workflow:\n  pre_pr:\n    excluded_roots:\n      - scratch_out\n      - ς\n")
+	writePrePRFixture(t, ws, ".gsd/config.yaml", "workflow:\n  pre_pr:\n    excluded_roots:\n      - scratch_out\n      - unicodeſ\n")
 	excludedRoot := "scratch_out"
-	unicodeExcludedRoot := "ς"
 	if runtime.GOOS == "windows" {
 		excludedRoot = strings.ToUpper(excludedRoot)
-		unicodeExcludedRoot = "Σ"
 	}
 	writePrePRFixture(t, ws, excludedRoot+"/generated/go.mod", "fixture")
-	writePrePRFixture(t, ws, unicodeExcludedRoot+"/generated/go.mod", "fixture")
+	writePrePRFixture(t, ws, "unicodeS/generated/go.mod", "fixture")
 	writePrePRFixture(t, ws, "legitimate/go.mod", "fixture")
 
 	targets, err := DiscoverAdapterTargets(ws, []Adapter{fakeAdapter{id: "golang"}})
@@ -103,8 +101,9 @@ func TestDiscoverAdapterTargetsHonorsConfiguredExcludedRoots(t *testing.T) {
 		t.Fatal(err)
 	}
 	roots := adapterTargetRoots(targets)
-	if !slices.Equal(roots, []string{"legitimate"}) {
-		t.Fatalf("discovered roots = %v, want configured root excluded", roots)
+	wantRoots := []string{"legitimate", "unicodeS/generated"}
+	if !slices.Equal(roots, wantRoots) {
+		t.Fatalf("discovered roots = %v, want %v", roots, wantRoots)
 	}
 }
 
