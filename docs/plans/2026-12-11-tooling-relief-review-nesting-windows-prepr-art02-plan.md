@@ -517,3 +517,27 @@ The operator explicitly authorized adding one focused task (`U15` / `250.015-T`)
   * `go test -count=5 -run TestStartupScriptsAndTemplatesEnforceAgentTempDirAndGitCeilingContainment ./internal/startupscript` passes cleanly with zero entries outside the fixture workspace.
   * `.\.bin\gsd.exe verify-workspace --workspace . --json` passes with zero checksum drift on `start.ps1`.
 
+## Operator-Authorized Amendment (U16 / 250.016-T)
+
+The operator explicitly authorized adding one focused task (`U16` / `250.016-T`) to feature `250-F` and active shipment `257-S` to harden `DiscoverAdapterTargets` (`internal/preprci/substrate.go`, source stash `3AA05833`) so `.worktrees/` (actively used by the operator), `.proof-scratch/`, and all `.`-prefixed directories are excluded by design and `excludedRoots` is configurable via `.gsd/config.yaml` rather than hardcoded. Stash `3AA05833` remains active in `.backlogit/stash.jsonl` so Ship's Phase 2 in-branch `close-bundle` retires it atomically alongside `F713D138`, `33BAE33D`, `B8666AD6`, `35B6EE3A`, and `8CD9213D` (while `3DF4EB99`, `83BAC60E`, `6494974F`, `DE1AFF2D`, `938B7736`, `85CB1FBE`, and `1CF798FB` remain active and `256-S` remains untouched and `queued`).
+
+### U16: Make pre-PR `DiscoverAdapterTargets` root exclusions configurable and exclude all dot-prefixed directories (`250.016-T`)
+
+* **Depends on**: `250.015-T` (already `done`)
+* **Wave**: `7` (post-recovery operator-authorized amendment)
+* **Cadence**: `per_task_full`
+* **Surface**: `harness-surface:harness-architect`
+* **Size / Complexity**: `S` / `low`
+* **Source Stash**: `3AA05833` (kept active for atomic retirement during `257-S` Phase 2 `close-bundle`)
+* **Files affected** (2):
+  * `internal/preprci/substrate.go`
+  * `internal/preprci/substrate_test.go`
+* **Changes**:
+  * Add `ExcludedRoots []string` (`json:"excluded_roots,omitempty" yaml:"excluded_roots,omitempty"`) to `PrePRConfig` in `internal/preprci/substrate.go`, loaded from `.gsd/config.yaml` `workflow.pre_pr.excluded_roots` via `LoadPrePRConfig`.
+  * Provide `DefaultExcludedRoots()` returning the default root exclusions (`references`, `vendor`, `node_modules`, `.git`, `.gsd`, `.backlogit`, `.bin`, `.copilot`, `.proof-scratch`, `.worktrees`).
+  * Exclude all `.`-prefixed directories by design during `DiscoverAdapterTargets` / `DiscoverAdapterTargetsWithConfig` (checking `strings.HasPrefix(name, ".")` for any directory segment, in addition to merged default + configured `ExcludedRoots`), while preserving `DiscoverAdapterTargets(workspace, adapters)` signature compatibility (loading workspace `PrePRConfig` when present and falling back to defaults if `.gsd/config.yaml` is absent).
+  * Add deterministic unit tests in `internal/preprci/substrate_test.go` proving: (a) `.worktrees/*`, `.proof-scratch/*`, and arbitrary `.foo/*` directories containing `go.mod` are skipped by default; (b) default non-dot roots (`references`, `vendor`, `node_modules`) remain skipped; (c) custom `workflow.pre_pr.excluded_roots` entries in `.gsd/config.yaml` (e.g., `scratch_out`) are honored; (d) legitimate nested modules remain discovered.
+* **Verification**:
+  * `go test ./internal/preprci/...` passes cleanly.
+  * `golangci-lint run --new-from-rev main` passes with 0 findings.
+
