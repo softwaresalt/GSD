@@ -1106,7 +1106,7 @@ func DiscoverAdapterTargetsWithConfig(workspace string, adapters []Adapter, cfg 
 				}
 			}
 			for root := range excludedRoots {
-				if relSlash == root || strings.HasPrefix(relSlash, root+"/") {
+				if adapterRootExcluded(relSlash, root) {
 					return filepath.SkipDir
 				}
 			}
@@ -1133,6 +1133,14 @@ func DiscoverAdapterTargetsWithConfig(workspace string, adapters []Adapter, cfg 
 		return targets[i].ModuleRootRel < targets[j].ModuleRootRel
 	})
 	return targets, err
+}
+
+func adapterRootExcluded(relSlash, root string) bool {
+	if runtime.GOOS == "windows" {
+		relSlash = strings.ToLower(relSlash)
+		root = strings.ToLower(root)
+	}
+	return relSlash == root || strings.HasPrefix(relSlash, root+"/")
 }
 
 func ValidateTarNoLinks(tarPath string) error {
